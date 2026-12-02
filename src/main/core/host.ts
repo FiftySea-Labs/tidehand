@@ -1010,7 +1010,7 @@ export function createCoreHost(
       'files.saveText': async (input) => {
         if (!platform.showSaveDialog) throw new HostError('ACTION_UNSUPPORTED');
         const rawName = typeof input.defaultName === 'string' ? input.defaultName : 'export.md';
-        const safeName = rawName.replace(/[\/\\\0]/g, '_').slice(0, 120) || 'export.md';
+        const safeName = rawName.replace(/[/\\\0]/g, '_').slice(0, 120) || 'export.md';
         const content = typeof input.content === 'string' ? input.content : '';
         if (Buffer.byteLength(content, 'utf8') > 20_000_000) throw new HostError('FILE_TOO_LARGE');
         const filePath = await platform.showSaveDialog({ defaultPath: safeName });
@@ -1131,7 +1131,7 @@ export function createCoreHost(
           throw new HostError('INVALID_INPUT');
         }
         const { artifact, bytes } = artifacts.read(input.artifactId, input.runId);
-        const safeName = artifact.name.replace(/[\/\\\0]/g, '_');
+        const safeName = artifact.name.replace(/[/\\\0]/g, '_');
         const filePath = await platform.showSaveDialog({ defaultPath: safeName });
         if (!filePath) return false;
         await writeFile(filePath, bytes, { mode: 0o600 });

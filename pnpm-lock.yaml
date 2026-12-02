@@ -20,6 +20,9 @@ importers:
       '@speed-highlight/core':
         specifier: ^2.2.3
         version: 2.2.3
+      '@tidehand/i18n':
+        specifier: workspace:*
+        version: link:packages/i18n
       '@tidehand/remote-client':
         specifier: workspace:*
         version: link:packages/remote-client
@@ -121,6 +124,8 @@ importers:
         specifier: 8.4.0
         version: 8.4.0(@types/node@24.19.4)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.0)
 
+  packages/i18n: {}
+
   packages/mobile-updates-worker:
     devDependencies:
       '@cloudflare/workers-types':
@@ -144,6 +149,9 @@ importers:
       '@noble/hashes':
         specifier: ^1.8.0
         version: 1.8.0
+      '@tidehand/i18n':
+        specifier: workspace:*
+        version: link:../i18n
       fflate:
         specifier: ^0.8.3
         version: 0.8.3

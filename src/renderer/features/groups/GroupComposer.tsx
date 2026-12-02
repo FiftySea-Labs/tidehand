@@ -1,3 +1,4 @@
+import { translateForDesktop } from '@tidehand/i18n/desktop';
 import { createEffect, createMemo, createSignal, For, Show } from 'solid-js';
 import type { Run } from '../../../shared/host';
 import { usePreferences } from '../../i18n/preferences';
@@ -27,7 +28,7 @@ export function GroupComposer(props: {
   onCancelMemberRun: (runId: string) => void;
   onCancelRound: () => void;
 }) {
-  const { tr } = usePreferences();
+  const { t } = usePreferences();
   const [draft, setDraft] = createSignal('');
   const [pickedMentions, setPickedMentions] = createSignal<Array<{ label: string; botId: string }>>([]);
   const [paletteIndex, setPaletteIndex] = createSignal(0);
@@ -52,15 +53,13 @@ export function GroupComposer(props: {
     if (!m) return [];
     const q = m.query;
     const out: MentionChoice[] = [];
-    if ('all'.startsWith(q) || 'everyone'.startsWith(q) || '所有人'.startsWith(q) || !q) {
+    const zhAllAlias = translateForDesktop('zh-CN')('desktop.groups.allMentionAlias');
+    if ('all'.startsWith(q) || 'everyone'.startsWith(q) || zhAllAlias.startsWith(q) || !q) {
       out.push({
         kind: 'all',
         id: '__all__',
         label: '@all',
-        subtitle: tr(
-          `Ask all ${props.members.length} members in parallel`,
-          `并行提问全部 ${props.members.length} 位成员`,
-        ),
+        subtitle: t('desktop.nav.askAllMembersInParallel', { count: props.members.length }),
       });
     }
     for (const bot of props.members) {
@@ -165,18 +164,13 @@ export function GroupComposer(props: {
   const routingHint = createMemo(() => {
     if (props.replyTo?.sender.kind === 'bot' && props.replyTo.sender.botId) {
       const target = botsById().get(props.replyTo.sender.botId);
-      if (target) return tr(`Will reply to @${target.name}`, `将直接回复 @${target.name}`);
+      if (target) return t('desktop.nav.willReplyTo', { name: target.name });
     }
     if (props.groupChat.defaultResponder === 'mentions_only') {
-      return tr('Type @ to pick BOTs — messages without @ stay quiet', '输入 @ 点名成员；未 @ 时仅记录不触发回复');
+      return t('desktop.nav.typeToPickBotsMessages');
     }
     const lead = leadBot();
-    return lead
-      ? tr(
-          `Type @ to mention · Lead @${lead.name} responds by default`,
-          `输入 @ 点名成员 · 未 @ 时默认由主持 @${lead.name} 响应`,
-        )
-      : tr('Type @ to mention a BOT', '输入 @ 点名成员');
+    return lead ? t('desktop.nav.typeToMentionLeadResponds', { name: lead.name }) : t('desktop.nav.typeToMentionABot');
   });
 
   return (
@@ -190,9 +184,9 @@ export function GroupComposer(props: {
                 <span class="group-activity-member">
                   <span class="group-activity-dot" aria-hidden="true" />
                   <strong>{member?.name ?? run.request.executor.id}</strong>
-                  <span>{tr('thinking…', '思考中…')}</span>
+                  <span>{t('desktop.nav.thinking')}</span>
                   <button type="button" class="group-activity-skip" onClick={() => props.onCancelMemberRun(run.id)}>
-                    {tr('Skip', '跳过')}
+                    {t('desktop.nav.skip')}
                   </button>
                 </span>
               );
@@ -200,14 +194,14 @@ export function GroupComposer(props: {
           </For>
           <button type="button" class="group-activity-stop-all" onClick={props.onCancelRound}>
             <Icon name="close" />
-            <span>{tr('Stop all', '全部停止')}</span>
+            <span>{t('desktop.nav.stopAll')}</span>
           </button>
         </div>
       </Show>
 
       <div class="group-composer-wrap">
         <Show when={mentionChoices().length > 0}>
-          <div class="group-mention-palette" role="listbox" aria-label={tr('Mention a BOT', '点名助手')}>
+          <div class="group-mention-palette" role="listbox" aria-label={t('desktop.nav.mentionABot')}>
             <For each={mentionChoices()}>
               {(choice, idx) => (
                 <button
@@ -245,13 +239,13 @@ export function GroupComposer(props: {
             <div class="group-reply-bar">
               <Icon name="chat" />
               <span>
-                {tr('Replying to', '回复')} <strong>{reply().sender.displayName}</strong>:{' '}
+                {t('desktop.nav.replyingTo')} <strong>{reply().sender.displayName}</strong>:{' '}
                 {renderMentionDisplayText(reply().text).slice(0, 100)}
               </span>
               <button
                 type="button"
                 class="icon-button"
-                aria-label={tr('Clear reply', '取消回复')}
+                aria-label={t('desktop.nav.clearReply')}
                 onClick={props.onClearReply}
               >
                 <Icon name="close" />
@@ -270,11 +264,7 @@ export function GroupComposer(props: {
             rows={1}
             disabled={props.readOnly || props.groupChat.archived || props.members.length === 0}
             value={draft()}
-            placeholder={
-              props.readOnly
-                ? tr('Read-only access', '当前为只读权限')
-                : tr('Message the group… (type @ to mention BOTs or @all)', '在群里发消息…（输入 @ 点名助手或 @all）')
-            }
+            placeholder={props.readOnly ? t('desktop.nav.readOnlyAccess') : t('desktop.nav.messageTheGroupTypeTo')}
             onInput={(e) => {
               setDraft(e.currentTarget.value);
               setCaretPos(e.currentTarget.selectionStart ?? e.currentTarget.value.length);
@@ -287,7 +277,7 @@ export function GroupComposer(props: {
             type="button"
             class="icon-button send-button"
             disabled={props.readOnly || props.sending || !draft().trim() || props.members.length === 0}
-            aria-label={tr('Send message', '发送消息')}
+            aria-label={t('desktop.nav.sendMessage')}
             onClick={submit}
           >
             <Icon name="send" />

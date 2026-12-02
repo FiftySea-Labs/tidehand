@@ -34,7 +34,7 @@ function formatCount(n: number | undefined): string {
  * token and throughput metrics.
  */
 export function TraceWaterfall(props: { run: Run; defaultOpen?: boolean }) {
-  const { tr } = usePreferences();
+  const { t } = usePreferences();
   const [open, setOpen] = createSignal(props.defaultOpen === true);
 
   const totalTokens = createMemo(() => {
@@ -66,7 +66,7 @@ export function TraceWaterfall(props: { run: Run; defaultOpen?: boolean }) {
     if (timing?.queuedMs && timing.queuedMs >= 50) {
       list.push({
         id: 'phase-queue',
-        label: tr('Queue wait', '排队等待'),
+        label: t('desktop.execution.queueWait'),
         kind: 'queue',
         status: 'muted',
         offsetPct: 0,
@@ -79,8 +79,8 @@ export function TraceWaterfall(props: { run: Run; defaultOpen?: boolean }) {
       list.push({
         id: 'phase-ttft',
         label: props.run.reasoning?.trim()
-          ? tr('Thinking / TTFT', '思考与首字响应')
-          : tr('First token (TTFT)', '首字响应'),
+          ? t('desktop.execution.thinkingTtft')
+          : t('desktop.execution.firstTokenTtft'),
         kind: 'ttft',
         status: 'ok',
         offsetPct: 0,
@@ -113,7 +113,7 @@ export function TraceWaterfall(props: { run: Run; defaultOpen?: boolean }) {
       const widthPct = Math.max(4, Math.min(100 - offsetPct, (timing.generationMs / spanMs) * 100));
       list.push({
         id: 'phase-gen',
-        label: tr('Output stream', '流式输出'),
+        label: t('desktop.execution.outputStream'),
         kind: 'generation',
         status: props.run.status === 'failed' ? 'failed' : 'ok',
         offsetPct,
@@ -129,7 +129,7 @@ export function TraceWaterfall(props: { run: Run; defaultOpen?: boolean }) {
   const hasData = () => spans().length > 0 || totalTokens() !== undefined || props.run.timing?.durationMs !== undefined;
 
   const summaryLabel = () => {
-    const parts: string[] = [tr('Timeline', '耗时瀑布')];
+    const parts: string[] = [t('desktop.execution.timeline')];
     const dur =
       props.run.timing?.durationMs ??
       (props.run.startedAt && props.run.endedAt ? props.run.endedAt - props.run.startedAt : undefined);
@@ -141,7 +141,7 @@ export function TraceWaterfall(props: { run: Run; defaultOpen?: boolean }) {
 
   return (
     <Show when={hasData()}>
-      <section class="trace-waterfall" aria-label={tr('Execution trace waterfall', '运行耗时瀑布')}>
+      <section class="trace-waterfall" aria-label={t('desktop.execution.executionTraceWaterfall')}>
         <button
           type="button"
           class="trace-waterfall-toggle"
@@ -185,43 +185,43 @@ export function TraceWaterfall(props: { run: Run; defaultOpen?: boolean }) {
               <div class="trace-metrics-strip">
                 <Show when={props.run.usage?.inputTokens !== undefined}>
                   <span class="trace-metric">
-                    <span class="muted">{tr('Input', '输入')}</span>
+                    <span class="muted">{t('desktop.settingsModels.input')}</span>
                     <strong>{formatCount(props.run.usage?.inputTokens)}</strong>
                   </span>
                 </Show>
                 <Show when={(props.run.usage?.cacheReadTokens ?? props.run.usage?.cachedTokens) !== undefined}>
                   <span class="trace-metric">
-                    <span class="muted">{tr('Cached', '缓存命中')}</span>
+                    <span class="muted">{t('desktop.execution.cached')}</span>
                     <strong>{formatCount(props.run.usage?.cacheReadTokens ?? props.run.usage?.cachedTokens)}</strong>
                   </span>
                 </Show>
                 <Show when={props.run.usage?.outputTokens !== undefined}>
                   <span class="trace-metric">
-                    <span class="muted">{tr('Output', '输出')}</span>
+                    <span class="muted">{t('desktop.settingsModels.output')}</span>
                     <strong>{formatCount(props.run.usage?.outputTokens)}</strong>
                   </span>
                 </Show>
                 <Show when={props.run.usage?.reasoningTokens !== undefined && props.run.usage.reasoningTokens > 0}>
                   <span class="trace-metric">
-                    <span class="muted">{tr('Reasoning', '推理')}</span>
+                    <span class="muted">{t('desktop.usage.reasoning')}</span>
                     <strong>{formatCount(props.run.usage?.reasoningTokens)}</strong>
                   </span>
                 </Show>
                 <Show when={totalTokens() !== undefined}>
                   <span class="trace-metric">
-                    <span class="muted">{tr('Total', '总计')}</span>
+                    <span class="muted">{t('desktop.execution.total')}</span>
                     <strong>{formatCount(totalTokens())}</strong>
                   </span>
                 </Show>
                 <Show when={props.run.timing?.tokensPerSec !== undefined}>
                   <span class="trace-metric">
-                    <span class="muted">{tr('Speed', '速度')}</span>
+                    <span class="muted">{t('desktop.execution.speed')}</span>
                     <strong>{props.run.timing?.tokensPerSec} tok/s</strong>
                   </span>
                 </Show>
                 <Show when={typeof props.run.usage?.reportedCostUsd === 'number'}>
                   <span class="trace-metric">
-                    <span class="muted">{tr('Cost', '费用')}</span>
+                    <span class="muted">{t('desktop.usage.cost')}</span>
                     <strong>${props.run.usage!.reportedCostUsd!.toFixed(4)}</strong>
                   </span>
                 </Show>

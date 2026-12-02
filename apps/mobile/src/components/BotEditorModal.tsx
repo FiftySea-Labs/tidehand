@@ -3,17 +3,17 @@ import { Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, View } from
 import type { MobileBotSummary } from '../features/bots/botChatStore';
 import type { MobileBotGroup } from '../features/groups/groupChatStore';
 import { formatRemoteErrorMessage } from '../features/security/aclPermissions';
-import type { MobileLanguage } from '../i18n';
+import { tMobile, type MobileLanguage } from '../i18n';
 import { useMobileTheme } from '../theme/ThemeProvider';
 import { KeyboardAwareBottomSheet } from './KeyboardAwareBottomSheet';
 import { Reicon } from './Reicon';
 
 const AVATAR_COLOR_PRESETS = [
-  { id: 'coral', zh: '珊瑚', en: 'Coral' },
-  { id: 'cobalt', zh: '石板蓝', en: 'Slate' },
-  { id: 'forest', zh: '苔绿', en: 'Sage' },
-  { id: 'amber', zh: '琥珀', en: 'Amber' },
-  { id: 'graphite', zh: '墨黑', en: 'Graphite' },
+  { id: 'coral', labelKey: 'mobile.avatarColor.coral' as const },
+  { id: 'cobalt', labelKey: 'mobile.avatarColor.cobalt' as const },
+  { id: 'forest', labelKey: 'mobile.avatarColor.forest' as const },
+  { id: 'amber', labelKey: 'mobile.avatarColor.amber' as const },
+  { id: 'graphite', labelKey: 'mobile.avatarColor.graphite' as const },
 ] as const;
 
 /**
@@ -180,13 +180,7 @@ export function BotEditorModal(props: {
     <KeyboardAwareBottomSheet visible={props.visible} onClose={props.onClose} maxHeightRatio={0.9}>
       <View style={[styles.sheetHead, { borderBottomColor: theme.colors.border }]}>
         <Text style={{ color: theme.colors.text, fontSize: 16, fontWeight: '700', flex: 1 }}>
-          {isEdit
-            ? props.language === 'zh-CN'
-              ? '编辑助手'
-              : 'Edit BOT'
-            : props.language === 'zh-CN'
-              ? '新建助手'
-              : 'New BOT'}
+          {isEdit ? tMobile(props.language, 'mobile.bots.editBot') : tMobile(props.language, 'mobile.bots.newBot')}
         </Text>
         <Pressable onPress={props.onClose} hitSlop={8}>
           <Reicon name="x" color={theme.colors.muted} size={17} />
@@ -202,15 +196,13 @@ export function BotEditorModal(props: {
       <ScrollView contentContainerStyle={{ padding: 16, gap: 16 }} style={{ maxHeight: 540 }}>
         <View style={{ gap: 8 }}>
           <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '600' }}>
-            {props.language === 'zh-CN' ? '名称 *' : 'Name *'}
+            {tMobile(props.language, 'mobile.bots.name')}
           </Text>
           <TextInput
             maxLength={120}
             value={name}
             onChangeText={setName}
-            placeholder={
-              props.language === 'zh-CN' ? '例如：代码审阅助手、周报整理' : 'e.g. Code Reviewer, Weekly Digest'
-            }
+            placeholder={tMobile(props.language, 'mobile.bots.eGCodeReviewerWeekly')}
             placeholderTextColor={theme.colors.muted}
             style={[
               styles.input,
@@ -221,17 +213,13 @@ export function BotEditorModal(props: {
 
         <View style={{ gap: 8 }}>
           <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '600' }}>
-            {props.language === 'zh-CN' ? '角色与指令 *' : 'Role & instructions *'}
+            {tMobile(props.language, 'mobile.bots.roleInstructions')}
           </Text>
           <TextInput
             multiline
             value={role}
             onChangeText={setRole}
-            placeholder={
-              props.language === 'zh-CN'
-                ? '描述这个助手负责什么、偏好风格与输出要求…'
-                : 'Describe what this BOT owns, its style, and output format…'
-            }
+            placeholder={tMobile(props.language, 'mobile.bots.describeWhatThisBotOwns')}
             placeholderTextColor={theme.colors.muted}
             style={[
               styles.input,
@@ -243,7 +231,7 @@ export function BotEditorModal(props: {
 
         <View style={{ gap: 8 }}>
           <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '600' }}>
-            {props.language === 'zh-CN' ? '标识色' : 'Avatar accent'}
+            {tMobile(props.language, 'mobile.bots.avatarAccent')}
           </Text>
           <View style={styles.chipRow}>
             {AVATAR_COLOR_PRESETS.map((preset) => {
@@ -267,7 +255,7 @@ export function BotEditorModal(props: {
                       fontWeight: active ? '600' : '500',
                     }}
                   >
-                    {props.language === 'zh-CN' ? preset.zh : preset.en}
+                    {tMobile(props.language, preset.labelKey)}
                   </Text>
                 </Pressable>
               );
@@ -277,9 +265,7 @@ export function BotEditorModal(props: {
 
         <Pressable onPress={() => setShowAdvanced((v) => !v)} style={[styles.rowBetween, { paddingVertical: 4 }]}>
           <Text style={{ color: theme.colors.textSecondary, fontSize: 13.5, fontWeight: '600' }}>
-            {props.language === 'zh-CN'
-              ? '更多设置（简介、分组、开场白与权限）'
-              : 'More options (summary, group, starters, safety)'}
+            {tMobile(props.language, 'mobile.bots.moreOptionsSummaryGroupStarters')}
           </Text>
           <Reicon
             name={showAdvanced ? 'chevronDown' : 'chevronRight'}
@@ -293,13 +279,13 @@ export function BotEditorModal(props: {
           <View style={{ gap: 14 }}>
             <View style={{ gap: 6 }}>
               <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '600' }}>
-                {props.language === 'zh-CN' ? '一句话简介' : 'Summary'}
+                {tMobile(props.language, 'mobile.bots.summary')}
               </Text>
               <TextInput
                 maxLength={240}
                 value={summary}
                 onChangeText={setSummary}
-                placeholder={props.language === 'zh-CN' ? '显示在列表标题下方（可选）' : 'Shown under title (optional)'}
+                placeholder={tMobile(props.language, 'mobile.bots.shownUnderTitleOptional')}
                 placeholderTextColor={theme.colors.muted}
                 style={[
                   styles.input,
@@ -315,7 +301,7 @@ export function BotEditorModal(props: {
             {props.ownerAccess && props.botGroups.length > 0 ? (
               <View style={{ gap: 6 }}>
                 <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '600' }}>
-                  {props.language === 'zh-CN' ? '所属分组' : 'Group'}
+                  {tMobile(props.language, 'mobile.bots.group2')}
                 </Text>
                 <View style={styles.chipRow}>
                   <Pressable
@@ -331,7 +317,7 @@ export function BotEditorModal(props: {
                     <Text
                       style={{ color: !groupId ? theme.colors.accent : theme.colors.textSecondary, fontSize: 12.5 }}
                     >
-                      {props.language === 'zh-CN' ? '未分组' : 'Ungrouped'}
+                      {tMobile(props.language, 'mobile.bots.ungrouped')}
                     </Text>
                   </Pressable>
                   {props.botGroups.map((g) => {
@@ -362,15 +348,13 @@ export function BotEditorModal(props: {
 
             <View style={{ gap: 6 }}>
               <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '600' }}>
-                {props.language === 'zh-CN'
-                  ? '快捷开场白（每行一条，最多 4 条）'
-                  : 'Starter prompts (one per line, up to 4)'}
+                {tMobile(props.language, 'mobile.bots.starterPromptsOnePerLine')}
               </Text>
               <TextInput
                 multiline
                 value={startersText}
                 onChangeText={setStartersText}
-                placeholder={props.language === 'zh-CN' ? '帮我总结今天的改动' : 'Summarize today’s changes'}
+                placeholder={tMobile(props.language, 'mobile.bots.summarizeTodaysChanges')}
                 placeholderTextColor={theme.colors.muted}
                 style={[
                   styles.input,
@@ -387,7 +371,7 @@ export function BotEditorModal(props: {
 
             <View style={styles.rowBetween}>
               <Text style={{ color: theme.colors.text, fontSize: 14, flex: 1 }}>
-                {props.language === 'zh-CN' ? '允许联网搜索' : 'Allow web search'}
+                {tMobile(props.language, 'mobile.bots.allowWebSearch')}
               </Text>
               <Switch
                 value={allowWebSearch}
@@ -400,12 +384,8 @@ export function BotEditorModal(props: {
               <View style={styles.rowBetween}>
                 <Text style={{ color: theme.colors.text, fontSize: 14, flex: 1 }}>
                   {isEdit
-                    ? props.language === 'zh-CN'
-                      ? '收紧为「每次询问审批」'
-                      : 'Tighten to Ask before tools'
-                    : props.language === 'zh-CN'
-                      ? '默认每次操作均询问审批'
-                      : 'Ask before running tools'}
+                    ? tMobile(props.language, 'mobile.bots.tightenToAskBeforeTools')
+                    : tMobile(props.language, 'mobile.bots.askBeforeRunningTools')}
                 </Text>
                 <Switch
                   value={tightenToAsk}
@@ -419,7 +399,7 @@ export function BotEditorModal(props: {
             {isEdit && props.bot?.allowShell ? (
               <View style={styles.rowBetween}>
                 <Text style={{ color: theme.colors.text, fontSize: 14, flex: 1 }}>
-                  {props.language === 'zh-CN' ? '关闭 Shell 执行权限' : 'Disable Shell execution'}
+                  {tMobile(props.language, 'mobile.bots.disableShellExecution')}
                 </Text>
                 <Switch
                   value={disableShell}
@@ -430,9 +410,7 @@ export function BotEditorModal(props: {
             ) : null}
 
             <Text style={{ color: theme.colors.muted, fontSize: 11.5, lineHeight: 16 }}>
-              {props.language === 'zh-CN'
-                ? 'Mac 主机将自动分配独立安全工作区；高危提权与本地目录挂载仅在 Mac 端设置。'
-                : 'Mac automatically assigns an isolated workspace; privilege elevation and custom paths stay desktop-only.'}
+              {tMobile(props.language, 'mobile.bots.macAutomaticallyAssignsAnIsolated')}
             </Text>
           </View>
         ) : null}
@@ -447,12 +425,8 @@ export function BotEditorModal(props: {
             {busy
               ? '…'
               : isEdit
-                ? props.language === 'zh-CN'
-                  ? '保存修改'
-                  : 'Save changes'
-                : props.language === 'zh-CN'
-                  ? '创建助手'
-                  : 'Create BOT'}
+                ? tMobile(props.language, 'mobile.bots.saveChanges')
+                : tMobile(props.language, 'mobile.bots.createBot')}
           </Text>
         </Pressable>
 
@@ -465,12 +439,8 @@ export function BotEditorModal(props: {
           >
             <Text style={{ color: theme.colors.dangerFg, fontSize: 14, fontWeight: '600' }}>
               {confirmArchive
-                ? props.language === 'zh-CN'
-                  ? '再次点击确认归档此助手'
-                  : 'Tap again to confirm archive'
-                : props.language === 'zh-CN'
-                  ? '归档此助手'
-                  : 'Archive BOT'}
+                ? tMobile(props.language, 'mobile.bots.tapAgainToConfirmArchive')
+                : tMobile(props.language, 'mobile.bots.archiveBot')}
             </Text>
           </Pressable>
         ) : null}

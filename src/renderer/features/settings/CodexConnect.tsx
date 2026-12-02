@@ -19,7 +19,7 @@ type PendingSubscriptionAction = 'local' | 'browser';
  * placement as a dedicated second step only for subscription methods.
  */
 export function CodexConnect(props: { onClose: () => void; onApi: () => void }) {
-  const { tr } = usePreferences();
+  const { t } = usePreferences();
   const local = createHostQuery<LocalCodexInfo>('models.localCodex');
   const action = createHostAction();
   const runtime = createRuntimePreparation('codex');
@@ -64,23 +64,16 @@ export function CodexConnect(props: { onClose: () => void; onApi: () => void }) 
           retry = setTimeout(() => checkLogin(id, attempt, remaining - 1), 2_000);
         } else {
           setWaiting(undefined);
-          setStatus(
-            tr('Sign-in has not finished yet. Start sign-in again to retry.', '登录尚未完成，请重新发起登录后重试。'),
-          );
+          setStatus(t('desktop.settingsModels.signInHasNotFinished2'));
         }
       })
       .catch((error) => {
         if (generation !== attempt) return;
         setWaiting(undefined);
         if (error instanceof HostFailure && error.code === 'MODEL_AUTH_FAILED') {
-          setStatus(
-            tr(
-              'Browser sign-in did not complete. Please try signing in again.',
-              '浏览器授权未完成或已失败，请重新发起登录。',
-            ),
-          );
+          setStatus(t('desktop.settingsModels.browserSignInDidNot'));
         } else {
-          setStatus(tr('Could not verify the signed-in account. Please try again.', '无法核验已登录账号，请重试。'));
+          setStatus(t('desktop.settingsModels.couldNotVerifyTheSigned'));
         }
       });
   }
@@ -143,28 +136,23 @@ export function CodexConnect(props: { onClose: () => void; onApi: () => void }) 
           {(url) => (
             <div class="provider-login-panel" role="status">
               <div class="provider-login-head">
-                <strong>{tr('Waiting for browser sign-in', '等待浏览器完成登录')}</strong>
-                <span class="status-chip picked">{tr('In progress', '进行中')}</span>
+                <strong>{t('desktop.settingsModels.waitingForBrowserSignIn')}</strong>
+                <span class="status-chip picked">{t('desktop.flows.inProgress')}</span>
               </div>
-              <p class="muted">
-                {tr(
-                  'Opened the official OpenAI sign-in page in your browser. Once you finish signing in, TideHand will save the account automatically.',
-                  '已在浏览器中打开 OpenAI 官方登录页。完成授权后，搭把手会自动保存账号并返回。',
-                )}
-              </p>
+              <p class="muted">{t('desktop.settingsModels.openedTheOfficialOpenaiSign')}</p>
               <div class="actions">
                 <Action
                   primary
                   disabled={action.pending()}
                   onClick={() => void action.execute(() => invoke('links.open', { url: url() }))}
                 >
-                  {tr('Reopen sign-in page', '重新打开登录页')}
+                  {t('desktop.settingsModels.reopenSignInPage')}
                 </Action>
                 <Action disabled={action.pending()} onClick={signIn}>
-                  {tr('Start a new sign-in', '重新发起登录')}
+                  {t('desktop.settingsModels.startANewSignIn')}
                 </Action>
                 <Action disabled={action.pending()} onClick={cancelSignIn}>
-                  {tr('Cancel', '取消')}
+                  {t('common.action.cancel')}
                 </Action>
               </div>
             </div>
@@ -180,8 +168,8 @@ export function CodexConnect(props: { onClose: () => void; onApi: () => void }) 
               pending={action.pending() || runtime.pending()}
               confirmLabel={
                 kind() === 'local'
-                  ? tr('Connect local account', '连接本机账号')
-                  : tr('Continue to browser sign-in', '前往浏览器登录')
+                  ? t('desktop.settingsModels.connectLocalAccount')
+                  : t('desktop.settingsModels.continueToBrowserSignIn')
               }
               onBack={() => {
                 setPendingAction(undefined);
@@ -205,21 +193,15 @@ export function CodexConnect(props: { onClose: () => void; onApi: () => void }) 
               </span>
               <span class="connect-option-copy">
                 <strong>
-                  {tr('Reuse local Codex account', '复用本机已登录的 Codex 账号')}
+                  {t('desktop.settingsModels.reuseLocalCodexAccount')}
                   <Show when={localReady()}>
-                    <span class="status-chip picked">{tr('Detected', '已检测到')}</span>
+                    <span class="status-chip picked">{t('desktop.settingsModels.detected')}</span>
                   </Show>
                 </strong>
                 <span class="muted">
                   {localReady()
-                    ? tr(
-                        'Use the ChatGPT subscription already signed in on this Mac without signing in again.',
-                        '直接使用这台 Mac 上已登录的 ChatGPT 订阅账号，无需重新登录。',
-                      )
-                    : tr(
-                        'No local Codex sign-in detected on this Mac. Sign in via browser below instead.',
-                        '未在本机检测到已登录的 Codex 账号；可直接在下方浏览器登录。',
-                      )}
+                    ? t('desktop.settingsModels.useTheChatgptSubscriptionAlready')
+                    : t('desktop.settingsModels.noLocalCodexSignIn')}
                 </span>
               </span>
               <Icon name="next" />
@@ -237,15 +219,10 @@ export function CodexConnect(props: { onClose: () => void; onApi: () => void }) 
               <span class="connect-option-copy">
                 <strong>
                   {hasPeers()
-                    ? tr('Sign in with another ChatGPT account', '登录另一个 ChatGPT 订阅账号')
-                    : tr('Sign in with ChatGPT subscription', '用浏览器登录 ChatGPT 订阅账号')}
+                    ? t('desktop.settingsModels.signInWithAnotherChatgpt')
+                    : t('desktop.settingsModels.signInWithChatgptSubscription')}
                 </strong>
-                <span class="muted">
-                  {tr(
-                    'Use your ChatGPT Plus, Pro, or Team plan. Saved in an isolated TideHand profile without affecting local CLI login.',
-                    '使用 ChatGPT Plus / Pro / Team 订阅额度，凭据独立保存在搭把手中，不影响本机原有登录。',
-                  )}
-                </span>
+                <span class="muted">{t('desktop.settingsModels.useYourChatgptPlusPro')}</span>
               </span>
               <Icon name="next" />
             </button>
@@ -255,13 +232,8 @@ export function CodexConnect(props: { onClose: () => void; onApi: () => void }) 
                 <Icon name="key" />
               </span>
               <span class="connect-option-copy">
-                <strong>{tr('Use an OpenAI API key', '使用 OpenAI API Key')}</strong>
-                <span class="muted">
-                  {tr(
-                    'Connect with an OpenAI Platform key billed by usage instead of a ChatGPT subscription.',
-                    '填写 OpenAI Platform 密钥，按调用量计费（不消耗 ChatGPT 订阅额度）。',
-                  )}
-                </span>
+                <strong>{t('desktop.settingsModels.useAnOpenaiApiKey')}</strong>
+                <span class="muted">{t('desktop.settingsModels.connectWithAnOpenaiPlatform')}</span>
               </span>
               <Icon name="next" />
             </button>

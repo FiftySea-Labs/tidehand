@@ -1,3 +1,4 @@
+import { translateForMain } from '@tidehand/i18n/main';
 import { HostError, type Data, type Handlers, type Item, type Run, type Store } from '../../shared/host';
 import {
   ALLOWED_SHORTCUT_IDS,
@@ -299,16 +300,12 @@ export function createCoreSettings(
         return { supported: false, shown: false };
       }
       const prefs = get().notifications;
-      const language = getLanguage();
-      const title = language === 'en' ? 'TideHand · Test Notification' : '搭把手 · 测试通知';
+      const t = translateForMain(getLanguage());
+      const title = t('main.notifications.testTitle');
       const body =
         prefs.summarize !== false
-          ? language === 'en'
-            ? 'Desktop notifications and detailed previews are working.'
-            : '桌面通知与详情摘要展示已正常工作。'
-          : language === 'en'
-            ? 'Desktop notifications are working (summary previews are off).'
-            : '桌面通知已正常工作（当前已关闭详情摘要）。';
+          ? t('main.notifications.testBodySummaryOn')
+          : t('main.notifications.testBodySummaryOff');
       let dispose: (() => void) | undefined;
       dispose = hooks.notify.show({
         title,
@@ -389,26 +386,18 @@ export function createCoreSettings(
             : typeof details?.target === 'string' && details.target.trim()
               ? details.target.trim()
               : undefined;
+    const t = translateForMain(language);
     const isInput = record.kind === 'input';
-    const actionTag =
-      language === 'en' ? (isInput ? 'Input needed' : 'Approval needed') : isInput ? '等待输入' : '需要授权';
-    const title = entityName
-      ? `${entityName} · ${actionTag}`
-      : language === 'en'
-        ? `TideHand · ${actionTag}`
-        : `搭把手 · ${actionTag}`;
+    const actionTag = isInput ? t('main.notifications.inputNeeded') : t('main.notifications.approvalNeeded');
+    const title = entityName ? `${entityName} · ${actionTag}` : `${t('common.appName')} · ${actionTag}`;
     const parts = [toolLabel, detailText].filter((v): v is string => Boolean(v));
     const summaryBody =
       parts.length > 0
         ? parts.join(': ')
         : entityName
-          ? language === 'en'
-            ? isInput
-              ? `${entityName} is waiting for your reply.`
-              : `${entityName} is waiting for approval.`
-            : isInput
-              ? `${entityName} 正在等待你的补充回复。`
-              : `${entityName} 正在等待你的授权确认。`
+          ? isInput
+            ? t('main.notifications.waitingReply', { entity: entityName })
+            : t('main.notifications.waitingApproval', { entity: entityName })
           : undefined;
     return { title, summaryBody, path: resolveAttentionPath(run) };
   }
@@ -425,19 +414,18 @@ export function createCoreSettings(
     const allowed = primed && prefs[kind] && Boolean(hooks.notify?.isSupported());
     const record = store.put('notification_deliveries', { id, kind, status: allowed ? 'requested' : 'skipped' });
     if (!allowed || !hooks.notify) return;
-    const language = getLanguage();
-    const english = { approval: 'Needs your attention', completion: 'Run finished', failure: 'Run needs review' };
-    const chinese = { approval: '有待处理事项', completion: '运行已完成', failure: '运行需要检查' };
-    const baseBody = (language === 'en' ? english : chinese)[kind];
+    const t = translateForMain(getLanguage());
+    const baseBodyKey =
+      kind === 'approval'
+        ? 'main.notifications.defaultApproval'
+        : kind === 'completion'
+          ? 'main.notifications.defaultCompletion'
+          : 'main.notifications.defaultFailure';
+    const baseBody = t(baseBodyKey);
     const includeSummary = prefs.summarize !== false;
     const cleanSummary =
       includeSummary && summaryBody ? redactOutboundText(summaryBody).replace(/\s+/g, ' ').trim().slice(0, 140) : '';
-    const title =
-      includeSummary && customTitle
-        ? redactOutboundText(customTitle).slice(0, 80)
-        : language === 'en'
-          ? 'TideHand'
-          : '搭把手';
+    const title = includeSummary && customTitle ? redactOutboundText(customTitle).slice(0, 80) : t('common.appName');
     const body = cleanSummary || baseBody;
     let dispose: (() => void) | undefined;
     dispose = hooks.notify.show({
@@ -482,24 +470,16 @@ export function createCoreSettings(
       const entityName = resolveEntityName(run) ?? entity?.name;
       const snippet = run.text?.replace(/\s+/g, ' ').trim().slice(0, 120);
       const errorText = typeof run.error === 'string' && run.error.trim() ? run.error.trim() : undefined;
+      const t = translateForMain(language);
       const statusLabel =
-        decision.kind === 'failure'
-          ? language === 'en'
-            ? 'Run failed'
-            : '运行失败'
-          : language === 'en'
-            ? 'Run finished'
-            : '运行完成';
+        decision.kind === 'failure' ? t('main.notifications.runFailed') : t('main.notifications.runFinished');
       const customTitle = entityName ? `${entityName} · ${statusLabel}` : undefined;
       const summaryBody =
         decision.kind === 'failure'
           ? errorText
-            ? language === 'en'
-              ? `Error: ${errorText}`
-              : `原因：${errorText}`
-            : snippet || (language === 'en' ? 'Tap to inspect error details.' : '点击查看失败详情。')
-          : snippet ||
-            (entityName ? (language === 'en' ? `${entityName} finished.` : `${entityName} 已完成运行。`) : undefined);
+            ? t('main.notifications.errorReason', { error: errorText })
+            : snippet || t('main.notifications.inspectErrorDetails')
+          : snippet || (entityName ? t('main.notifications.entityFinished', { entity: entityName }) : undefined);
       const targetPath =
         run.request.executor.kind === 'bot' && run.request.target.sessionId
           ? `bots/${run.request.executor.id}/${run.request.target.sessionId}`

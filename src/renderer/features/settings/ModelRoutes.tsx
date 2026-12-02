@@ -21,7 +21,7 @@ export { ImpactRows };
  * with member summaries, and centralized workspace/companion/subagent/auxiliary defaults.
  */
 export function ModelRoutes(props: { botId?: string; routeId?: string }) {
-  const { t, tr } = usePreferences();
+  const { t } = usePreferences();
   const catalog = createHostQuery<ModelDirectory>('models.list');
   const [editor, setEditor] = createSignal<ModelRoute | 'new'>();
   const [preview, setPreview] = createSignal(false);
@@ -41,9 +41,12 @@ export function ModelRoutes(props: { botId?: string; routeId?: string }) {
 
   const routes = () => catalog.data()?.routes.filter((route) => !route.removed) ?? [];
   const sections = () => [
-    { title: t('byModel'), rows: routes().filter((route) => route.kind === 'modelRoute') },
-    { title: t('byProvider'), rows: routes().filter((route) => route.kind === 'providerRoute' && !route.accountPool) },
-    { title: tr('Subscription accounts', '订阅账号分配'), rows: routes().filter((route) => route.accountPool) },
+    { title: t('desktop.base.byModel'), rows: routes().filter((route) => route.kind === 'modelRoute') },
+    {
+      title: t('desktop.base.byProvider'),
+      rows: routes().filter((route) => route.kind === 'providerRoute' && !route.accountPool),
+    },
+    { title: t('desktop.settingsModels.subscriptionAccounts'), rows: routes().filter((route) => route.accountPool) },
   ];
 
   const memberPreview = (route: ModelRoute) => {
@@ -73,13 +76,13 @@ export function ModelRoutes(props: { botId?: string; routeId?: string }) {
           <>
             <Show when={routes().length > 0}>
               <Action icon="layers" onClick={() => setShowMap(!showMap())}>
-                {showMap() ? tr('Hide map', '收起关系图') : tr('Routing map', '路由关系图')}
+                {showMap() ? t('desktop.settingsModels.hideMap') : t('desktop.settingsModels.routingMap')}
               </Action>
             </Show>
             <RemoteLockBox inline>
-              <Action onClick={() => setPreview(true)}>{t('previewRouting')}</Action>
+              <Action onClick={() => setPreview(true)}>{t('desktop.base.previewRouting')}</Action>
               <Action primary icon="plus" onClick={() => setEditor('new')}>
-                {t('newRoute')}
+                {t('desktop.base.newRoute')}
               </Action>
             </RemoteLockBox>
           </>
@@ -97,7 +100,7 @@ export function ModelRoutes(props: { botId?: string; routeId?: string }) {
         when={routes().length > 0}
         fallback={
           <Show when={!catalog.loading()}>
-            <Empty icon="layers" compact label={t('noRoutes')} />
+            <Empty icon="layers" compact label={t('desktop.base.noRoutes')} />
           </Show>
         }
       >
@@ -132,18 +135,20 @@ export function ModelRoutes(props: { botId?: string; routeId?: string }) {
                               <span class="smart-route-title-line">
                                 <strong>{route.name}</strong>
                                 <Show when={route.automatic && !route.accountPool}>
-                                  <span class="status-chip">{tr('Automatic', '自动')}</span>
+                                  <span class="status-chip">{t('desktop.settingsModels.automatic')}</span>
                                 </Show>
                                 <Show when={!route.enabled}>
                                   <span class="status-chip">
-                                    {route.automatic && !route.accountPool ? tr('Hidden', '已隐藏') : t('paused')}
+                                    {route.automatic && !route.accountPool
+                                      ? t('desktop.settingsModels.hidden')
+                                      : t('desktop.base.paused')}
                                   </span>
                                 </Show>
                               </span>
                               <small class="muted">
                                 {[
-                                  strategyLabel(route.strategy, tr),
-                                  `${enabledCount()}/${route.candidates.length} ${tr('enabled sources', '已启用来源')}`,
+                                  strategyLabel(route.strategy, t),
+                                  `${enabledCount()}/${route.candidates.length} ${t('desktop.settingsModels.enabledSources')}`,
                                   memberPreview(route),
                                 ]
                                   .filter(Boolean)
@@ -158,15 +163,15 @@ export function ModelRoutes(props: { botId?: string; routeId?: string }) {
                               label={
                                 route.automatic && !route.accountPool
                                   ? route.enabled
-                                    ? tr('Hide', '隐藏')
-                                    : tr('Show', '显示')
+                                    ? t('desktop.settingsModels.hide')
+                                    : t('desktop.settingsModels.show')
                                   : route.enabled
-                                    ? tr('Pause', '停用')
-                                    : tr('Enable', '启用')
+                                    ? t('desktop.bots.pause')
+                                    : t('common.action.enable')
                               }
                               confirm={
                                 route.enabled && !route.automatic
-                                  ? tr('Pause this route for future runs?', '停用此路由在后续运行中的使用？')
+                                  ? t('desktop.settingsModels.pauseThisRouteForFuture')
                                   : undefined
                               }
                               input={() => ({ id: route.id, expectedVersion: route.version, enabled: !route.enabled })}
@@ -188,10 +193,8 @@ export function ModelRoutes(props: { botId?: string; routeId?: string }) {
           <div class="computer-group-note">
             <Icon name="monitor" />
             <div>
-              <strong>{tr('Computer groups', '电脑组')}</strong>
-              <span class="muted">
-                {tr('Available when this app supports paired desktop execution.', '此应用接入配对桌面执行后可用。')}
-              </span>
+              <strong>{t('desktop.settingsModels.computerGroups')}</strong>
+              <span class="muted">{t('desktop.settingsModels.availableWhenThisAppSupports')}</span>
             </div>
           </div>
         </section>
@@ -214,11 +217,11 @@ function RoutingPreview(props: { onClose: () => void }) {
   const [preview, setPreview] = createSignal<RoutePreviewData>();
   const action = createHostAction();
   return (
-    <Modal title={t('previewRouting')} onClose={props.onClose} class="routing-preview-modal">
+    <Modal title={t('desktop.base.previewRouting')} onClose={props.onClose} class="routing-preview-modal">
       <div class="live-stack">
         <ModelPicker
-          label={t('model')}
-          emptyLabel={t('noModel')}
+          label={t('desktop.base.model')}
+          emptyLabel={t('desktop.base.noModel')}
           selection={selection()}
           autoOpen
           onChange={(value) => {
@@ -237,7 +240,7 @@ function RoutingPreview(props: { onClose: () => void }) {
               )
             }
           >
-            {t('previewRouting')}
+            {t('desktop.base.previewRouting')}
           </Action>
         </div>
         <ErrorNotice error={action.error()} />

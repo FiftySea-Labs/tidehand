@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { type Data, type Execution, type Item, type Models, type Run } from '../../shared/host';
+import type { Data, Execution, Item, Models, Run } from '../../shared/host';
 import { createRemoteAclEnforcer, createRemoteAclStore } from '../remote/acl';
 import { createRuntime } from '../runtime/runs';
 import { createScheduler } from '../schedules/index';

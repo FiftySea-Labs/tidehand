@@ -62,39 +62,31 @@ import {
   canRunFlow,
   formatRemoteErrorMessage,
 } from '../../../src/features/security/aclPermissions';
-import { translateMobile, type MobileLanguage } from '../../../src/i18n';
+import { tMobile, translateMobile, type MobileLanguage } from '../../../src/i18n';
 import { useMobileTheme } from '../../../src/theme/ThemeProvider';
 
 function formatRunStatusLabel(status: string, language: MobileLanguage): string {
   const key = status.toLowerCase();
-  if (language === 'zh-CN') {
-    if (key === 'succeeded' || key === 'completed' || key === 'done') return '成功';
-    if (key === 'failed' || key === 'error') return '失败';
-    if (key === 'running' || key === 'preparing') return '运行中';
-    if (key === 'queued' || key === 'pending') return '排队中';
-    if (key === 'cancelled' || key === 'canceled') return '已取消';
-    return status;
-  }
-  if (key === 'succeeded' || key === 'completed' || key === 'done') return 'Succeeded';
-  if (key === 'failed' || key === 'error') return 'Failed';
-  if (key === 'running' || key === 'preparing') return 'Running';
-  if (key === 'queued' || key === 'pending') return 'Queued';
-  if (key === 'cancelled' || key === 'canceled') return 'Cancelled';
+  if (key === 'succeeded' || key === 'completed' || key === 'done') return tMobile(language, 'domain.status.succeeded');
+  if (key === 'failed' || key === 'error') return tMobile(language, 'domain.status.failed');
+  if (key === 'running' || key === 'preparing') return tMobile(language, 'domain.status.running');
+  if (key === 'queued' || key === 'pending') return tMobile(language, 'domain.status.queued');
+  if (key === 'cancelled' || key === 'canceled') return tMobile(language, 'domain.status.cancelled');
   return status;
 }
 
 function formatFieldErrorText(code: string, language: MobileLanguage): string {
   if (code === 'INVALID_NUMBER') {
-    return language === 'zh-CN' ? '请输入有效数字' : 'Please enter a valid number';
+    return tMobile(language, 'mobile.flows.pleaseEnterAValidNumber');
   }
   if (code === 'INVALID_OPTION') {
-    return language === 'zh-CN' ? '请选择有效选项' : 'Please select a valid option';
+    return tMobile(language, 'mobile.flows.pleaseSelectAValidOption');
   }
   if (code === 'INVALID_JSON') {
-    return language === 'zh-CN' ? 'JSON 格式不正确' : 'Invalid JSON syntax';
+    return tMobile(language, 'mobile.flows.invalidJsonSyntax');
   }
   if (code === 'INVALID_ATTACHMENT') {
-    return language === 'zh-CN' ? '请先上传有效文件' : 'Please upload a valid attachment';
+    return tMobile(language, 'mobile.flows.pleaseUploadAValidAttachment');
   }
   return translateMobile(language, 'flowMissingField');
 }
@@ -620,8 +612,8 @@ export default function FlowDetailScreen() {
         op: 'add',
         ref: 'new_step',
         kind: 'instruction',
-        title: language === 'zh-CN' ? `步骤 ${stepNum}` : `Step ${stepNum}`,
-        instruction: language === 'zh-CN' ? '描述该步骤需要完成的任务' : 'Describe what this step should do',
+        title: tMobile(language, 'mobile.flows.step', { stepNum }),
+        instruction: tMobile(language, 'mobile.flows.describeWhatThisStepShould'),
         required: true,
       },
       ...(shouldConnect && lastStep
@@ -719,13 +711,7 @@ export default function FlowDetailScreen() {
                     fontWeight: active ? '600' : '500',
                   }}
                 >
-                  {tab === 'canvas'
-                    ? language === 'zh-CN'
-                      ? '画布'
-                      : 'Canvas'
-                    : language === 'zh-CN'
-                      ? '运行记录'
-                      : 'Runs'}
+                  {tab === 'canvas' ? tMobile(language, 'mobile.flows.canvas') : tMobile(language, 'domain.nav.runs')}
                 </Text>
               </Pressable>
             );
@@ -734,7 +720,7 @@ export default function FlowDetailScreen() {
         {flow?.paused ? (
           <View style={[styles.pausedPill, { backgroundColor: theme.colors.warningBg }]}>
             <Text style={{ color: theme.colors.warningFg, fontSize: 12, fontWeight: '600' }}>
-              {language === 'zh-CN' ? '已暂停' : 'Paused'}
+              {tMobile(language, 'common.state.paused')}
             </Text>
           </View>
         ) : null}
@@ -767,7 +753,7 @@ export default function FlowDetailScreen() {
           {inputPresets.length > 0 ? (
             <View style={{ gap: 6 }}>
               <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '600' }}>
-                {language === 'zh-CN' ? '预设参数' : 'Presets'}
+                {tMobile(language, 'mobile.flows.presets')}
               </Text>
               <View style={styles.optionRow}>
                 {inputPresets.map((preset) => (
@@ -867,16 +853,10 @@ export default function FlowDetailScreen() {
                     >
                       <Text style={{ color: theme.colors.text, fontSize: 13, fontWeight: '600' }}>
                         {uploadingFieldName === field.name
-                          ? language === 'zh-CN'
-                            ? '上传中…'
-                            : 'Uploading…'
+                          ? tMobile(language, 'mobile.flows.uploading')
                           : field.type === 'image'
-                            ? language === 'zh-CN'
-                              ? '+ 选择图片'
-                              : '+ Pick image'
-                            : language === 'zh-CN'
-                              ? '+ 选择文件'
-                              : '+ Pick file'}
+                            ? tMobile(language, 'mobile.flows.pickImage')
+                            : tMobile(language, 'mobile.flows.pickFile')}
                       </Text>
                     </Pressable>
                     {uploadedItems.length > 0 ? (
@@ -923,9 +903,7 @@ export default function FlowDetailScreen() {
                     placeholder={
                       field.placeholder ??
                       (field.type === 'directory'
-                        ? language === 'zh-CN'
-                          ? '输入主机上的目录路径（如 ~/Projects/app）'
-                          : 'Host directory path (e.g. ~/Projects/app)'
+                        ? tMobile(language, 'mobile.flows.hostDirectoryPathEG')
                         : field.type === 'json'
                           ? '{ }'
                           : undefined)
@@ -998,7 +976,7 @@ export default function FlowDetailScreen() {
         ) : (
           <View style={[styles.secondaryBtn, { backgroundColor: theme.colors.quiet, borderRadius: theme.radius.pill }]}>
             <Text style={{ color: theme.colors.muted, fontSize: 13, fontWeight: '500' }}>
-              {language === 'zh-CN' ? '当前共享权限仅支持查看此流程' : 'View-only access to this flow'}
+              {tMobile(language, 'mobile.flows.viewOnlyAccessToThis')}
             </Text>
           </View>
         )}
@@ -1081,7 +1059,7 @@ export default function FlowDetailScreen() {
           }}
           hitSlop={10}
           style={styles.backBtn}
-          accessibilityLabel={language === 'zh-CN' ? '更多流程操作' : 'More flow actions'}
+          accessibilityLabel={tMobile(language, 'mobile.flows.moreFlowActions')}
           testID="flow.definitionButton"
         >
           <Reicon name="moreHorizontal" color={theme.colors.text} size={18} />
@@ -1140,8 +1118,8 @@ export default function FlowDetailScreen() {
               >
                 {(
                   [
-                    ['new', language === 'zh-CN' ? '新建对话' : 'New conversation'],
-                    ['latest', language === 'zh-CN' ? '追加到最近对话' : 'Latest conversation'],
+                    ['new', tMobile(language, 'mobile.flows.newConversation')],
+                    ['latest', tMobile(language, 'mobile.flows.latestConversation')],
                   ] as const
                 ).map(([sm, label]) => {
                   const active = handoffSessionMode === sm;
@@ -1220,7 +1198,7 @@ export default function FlowDetailScreen() {
                 style={styles.sheetRow}
               >
                 <Text style={{ color: theme.colors.text, fontSize: 15, fontWeight: '500' }}>
-                  {language === 'zh-CN' ? '查看流程定义与版本' : 'View definition & versions'}
+                  {tMobile(language, 'mobile.flows.viewDefinitionVersions')}
                 </Text>
                 <Reicon name="chevronRight" color={theme.colors.muted} size={15} boxSize={18} />
               </Pressable>
@@ -1238,12 +1216,8 @@ export default function FlowDetailScreen() {
                   >
                     <Text style={{ color: theme.colors.text, fontSize: 15, fontWeight: '500' }}>
                       {flow?.paused
-                        ? language === 'zh-CN'
-                          ? '恢复此流程'
-                          : 'Resume Flow'
-                        : language === 'zh-CN'
-                          ? '暂停此流程'
-                          : 'Pause Flow'}
+                        ? tMobile(language, 'mobile.flows.resumeFlow')
+                        : tMobile(language, 'mobile.flows.pauseFlow')}
                     </Text>
                     <Reicon name="chevronRight" color={theme.colors.muted} size={15} boxSize={18} />
                   </Pressable>
@@ -1258,7 +1232,7 @@ export default function FlowDetailScreen() {
                     ]}
                   >
                     <Text style={{ color: theme.colors.text, fontSize: 15, fontWeight: '500' }}>
-                      {language === 'zh-CN' ? '导出 .flow.json' : 'Export .flow.json'}
+                      {tMobile(language, 'mobile.flows.exportFlowJson')}
                     </Text>
                     <Reicon name="chevronRight" color={theme.colors.muted} size={15} boxSize={18} />
                   </Pressable>
@@ -1273,7 +1247,7 @@ export default function FlowDetailScreen() {
                     ]}
                   >
                     <Text style={{ color: theme.colors.text, fontSize: 15, fontWeight: '500' }}>
-                      {language === 'zh-CN' ? '编辑或归档此流程' : 'Edit or archive Flow'}
+                      {tMobile(language, 'mobile.flows.editOrArchiveFlow')}
                     </Text>
                     <Reicon name="chevronRight" color={theme.colors.muted} size={15} boxSize={18} />
                   </Pressable>
@@ -1291,7 +1265,7 @@ export default function FlowDetailScreen() {
                   ]}
                 >
                   <Text style={{ color: theme.colors.text, fontSize: 15, fontWeight: '500' }}>
-                    {language === 'zh-CN' ? '为此流程添加定时' : 'Add schedule for this Flow'}
+                    {tMobile(language, 'mobile.flows.addScheduleForThisFlow')}
                   </Text>
                   <Reicon name="chevronRight" color={theme.colors.muted} size={15} boxSize={18} />
                 </Pressable>

@@ -1,3 +1,4 @@
+import { normalizeLocale, weekdayOrder } from '@tidehand/i18n';
 import { createSignal, For, Show } from 'solid-js';
 import { routeStrategy, strategies, type RouteStrategy, type RouteWindow } from '../../../shared/model-routing';
 import { createHostAction, createHostQuery, invoke } from '../../app/host';
@@ -38,11 +39,11 @@ export type RouteInspectionData = {
 };
 
 export function PreviewRows(props: { data: RoutePreviewData }) {
-  const { tr, language } = usePreferences();
+  const { language, t } = usePreferences();
   return (
     <div class="route-preview-results">
       <p class="muted route-preview-summary">
-        {[props.data.effective, strategyLabel(props.data.ranking ?? '', tr)].filter(Boolean).join(' · ')}
+        {[props.data.effective, strategyLabel(props.data.ranking ?? '', t)].filter(Boolean).join(' · ')}
       </p>
       <ul class="route-preview-list">
         <For each={props.data.candidates}>
@@ -55,7 +56,11 @@ export function PreviewRows(props: { data: RoutePreviewData }) {
                 <div class="route-preview-item-head">
                   <strong>{title}</strong>
                   <span class={`status-chip ${picked ? 'picked' : skipped ? 'muted' : 'backup'}`}>
-                    {picked ? tr('Selected', '会选中') : skipped ? tr('Skipped', '跳过') : tr('Backup', '备用')}
+                    {picked
+                      ? t('desktop.settingsModels.selected')
+                      : skipped
+                        ? t('desktop.flows.skipped')
+                        : t('desktop.settingsModels.backup')}
                   </span>
                 </div>
                 <ErrorNotice error={item.reason} showCode={false} />
@@ -63,12 +68,12 @@ export function PreviewRows(props: { data: RoutePreviewData }) {
                   <div class="route-preview-meta muted">
                     <Show when={item.retryAt}>
                       <span>
-                        {tr('Resets', '重置时间')} · {timestamp(item.retryAt, language())}
+                        {t('desktop.settingsModels.resets2')} · {timestamp(item.retryAt, language())}
                       </span>
                     </Show>
                     <Show when={item.quotaObservedAt}>
                       <span>
-                        {tr('Quota checked', '额度读取')} · {timestamp(item.quotaObservedAt, language())}
+                        {t('desktop.settingsModels.quotaChecked')} · {timestamp(item.quotaObservedAt, language())}
                       </span>
                     </Show>
                   </div>
@@ -83,21 +88,21 @@ export function PreviewRows(props: { data: RoutePreviewData }) {
 }
 
 export function ImpactRows(props: { rows: RouteInspectionData['affected'] }) {
-  const { tr } = usePreferences();
+  const { t } = usePreferences();
   const label = (type: string) =>
     ({
-      default: tr('Flow default', '流程默认'),
-      'bot-default': tr('Companion default', '伙伴默认'),
-      routes: tr('Route', '路由'),
-      bots: tr('Companion', '伙伴'),
-      flows: tr('Flow', '流程'),
-      schedules: tr('Schedule', '定时'),
-      subagent: tr('Subagent', '子代理'),
-      auxiliary: tr('Auxiliary model', '辅助模型'),
+      default: t('desktop.settingsModels.flowDefault'),
+      'bot-default': t('desktop.settingsModels.companionDefault'),
+      routes: t('desktop.settingsModels.route'),
+      bots: t('desktop.settingsModels.companion'),
+      flows: t('desktop.nav.flow'),
+      schedules: t('desktop.nav.schedule'),
+      subagent: t('desktop.settingsModels.subagent'),
+      auxiliary: t('desktop.settingsModels.auxiliaryModel'),
     })[type] ?? type;
   return (
     <ul class="impact-list">
-      <For each={props.rows} fallback={<li class="muted">{tr('No saved references', '没有已保存的引用')}</li>}>
+      <For each={props.rows} fallback={<li class="muted">{t('desktop.settingsModels.noSavedReferences')}</li>}>
         {(row) => <li>{[label(row.type), row.name || row.id].filter(Boolean).join(' · ')}</li>}
       </For>
     </ul>
@@ -109,7 +114,7 @@ export function ImpactRows(props: { rows: RouteInspectionData['affected'] }) {
  * Uses explicit Save/Cancel actions so cancelling a new draft never persists an empty route.
  */
 export function RouteEditorView(props: { route?: ModelRoute; catalog?: ModelDirectory; onClose: () => void }) {
-  const { t, tr, language } = usePreferences();
+  const { t, language } = usePreferences();
   const [name, setName] = createSignal(props.route?.name ?? '');
   const [kind, setKind] = createSignal<ModelRoute['kind']>(props.route?.kind ?? 'modelRoute');
   const [strategy, setStrategy] = createSignal<RouteStrategy>(routeStrategy(props.route?.strategy) ?? 'expiring');
@@ -283,16 +288,20 @@ export function RouteEditorView(props: { route?: ModelRoute; catalog?: ModelDire
   }
 
   return (
-    <form class="route-editor-view" aria-label={props.route ? props.route.name : t('newRoute')} onSubmit={handleSubmit}>
+    <form
+      class="route-editor-view"
+      aria-label={props.route ? props.route.name : t('desktop.base.newRoute')}
+      onSubmit={handleSubmit}
+    >
       <header class="route-editor-header">
         <button type="button" class="breadcrumb" onClick={props.onClose}>
           <Icon name="back" />
-          {t('routes')}
+          {t('desktop.base.routes')}
         </button>
         <div class="route-editor-title-bar">
-          <h2>{props.route ? props.route.name : t('newRoute')}</h2>
+          <h2>{props.route ? props.route.name : t('desktop.base.newRoute')}</h2>
           <Show when={props.route?.automatic}>
-            <span class="status-chip">{tr('Automatic group', '自动归组')}</span>
+            <span class="status-chip">{t('desktop.settingsModels.automaticGroup')}</span>
           </Show>
         </div>
       </header>
@@ -302,15 +311,15 @@ export function RouteEditorView(props: { route?: ModelRoute; catalog?: ModelDire
           <Show when={!props.route?.automatic}>
             <div class="setting-row">
               <label for="route-name-input" class="setting-label">
-                <span>{t('name')}</span>
+                <span>{t('desktop.base.name')}</span>
               </label>
               <input
                 id="route-name-input"
                 class="setting-input"
                 type="text"
                 required
-                aria-label={t('name')}
-                placeholder={tr('e.g. Daily coding', '例如：主力模型')}
+                aria-label={t('desktop.base.name')}
+                placeholder={t('desktop.settingsModels.eGDailyCoding')}
                 value={name()}
                 onInput={(event) => setName(event.currentTarget.value)}
               />
@@ -320,22 +329,19 @@ export function RouteEditorView(props: { route?: ModelRoute; catalog?: ModelDire
           <Show when={!props.route}>
             <div class="setting-row">
               <div class="setting-label">
-                <span>{t('routeType')}</span>
+                <span>{t('desktop.base.routeType')}</span>
                 <small class="muted">
                   {kind() === 'modelRoute'
-                    ? tr('Combine specific models across any connections.', '把多个指定模型合成一个可选项。')
-                    : tr(
-                        'Combine whole providers and pick models as usual.',
-                        '把多个供应商合成一组，选模时照常选模型。',
-                      )}
+                    ? t('desktop.settingsModels.combineSpecificModelsAcrossAny')
+                    : t('desktop.settingsModels.combineWholeProvidersAndPick')}
                 </small>
               </div>
               <ChoiceGroup
-                label={t('routeType')}
+                label={t('desktop.base.routeType')}
                 value={kind()}
                 items={[
-                  { value: 'modelRoute', label: t('byModel') },
-                  { value: 'providerRoute', label: t('byProvider') },
+                  { value: 'modelRoute', label: t('desktop.base.byModel') },
+                  { value: 'providerRoute', label: t('desktop.base.byProvider') },
                 ]}
                 onChange={(value) => {
                   setKind(value);
@@ -347,28 +353,28 @@ export function RouteEditorView(props: { route?: ModelRoute; catalog?: ModelDire
 
           <div class="setting-row">
             <label for="route-strategy-select" class="setting-label">
-              <span>{tr('Selection strategy', '选法')}</span>
-              <small class="muted">{strategyDescription(activeStrategy(), tr)}</small>
+              <span>{t('desktop.settingsModels.selectionStrategy')}</span>
+              <small class="muted">{strategyDescription(activeStrategy(), t)}</small>
             </label>
             <select
               id="route-strategy-select"
               class="setting-select"
-              aria-label={tr('Selection strategy', '选法')}
+              aria-label={t('desktop.settingsModels.selectionStrategy')}
               value={activeStrategy()}
               onChange={(event) => setStrategy(event.currentTarget.value as RouteStrategy)}
             >
               <For each={mainOptions()}>
                 {(value) => (
                   <option value={value} selected={activeStrategy() === value}>
-                    {strategyLabel(value, tr)}
+                    {strategyLabel(value, t)}
                   </option>
                 )}
               </For>
-              <optgroup label={tr('More strategies', '更多选法')}>
+              <optgroup label={t('desktop.settingsModels.moreStrategies')}>
                 <For each={strategies.slice(3)}>
                   {(value) => (
                     <option value={value} selected={activeStrategy() === value}>
-                      {strategyLabel(value, tr)}
+                      {strategyLabel(value, t)}
                     </option>
                   )}
                 </For>
@@ -379,13 +385,13 @@ export function RouteEditorView(props: { route?: ModelRoute; catalog?: ModelDire
           <Show when={kind() === 'modelRoute' && effortOptions().length > 0}>
             <div class="setting-row">
               <div class="setting-label">
-                <span>{tr('Reasoning effort', '推理强度')}</span>
+                <span>{t('desktop.settingsModels.reasoningEffort')}</span>
               </div>
               <ChoiceGroup
-                label={tr('Reasoning effort', '推理强度')}
+                label={t('desktop.settingsModels.reasoningEffort')}
                 value={effort()}
                 items={[
-                  { value: '', label: tr('Model default', '模型默认') },
+                  { value: '', label: t('desktop.settingsModels.modelDefault') },
                   ...effortOptions().map((value) => ({ value, label: value })),
                 ]}
                 onChange={setEffort}
@@ -395,11 +401,8 @@ export function RouteEditorView(props: { route?: ModelRoute; catalog?: ModelDire
 
           <div class="setting-row">
             <SwitchField
-              label={tr('Switch sources when unavailable', '出问题时自动换来源')}
-              description={tr(
-                'Automatically try the next eligible source when the current one hits a limit or error.',
-                '当前来源限流或不可用时，按规则尝试下一个可用来源。',
-              )}
+              label={t('desktop.settingsModels.switchSourcesWhenUnavailable')}
+              description={t('desktop.settingsModels.automaticallyTryTheNextEligible')}
               checked={automatic()}
               onChange={setAutomatic}
             />
@@ -409,17 +412,13 @@ export function RouteEditorView(props: { route?: ModelRoute; catalog?: ModelDire
 
       <section class="route-editor-section">
         <div class="route-section-head">
-          <h3>{tr('Available sources', '可用的来源')}</h3>
+          <h3>{t('desktop.settingsModels.availableSources')}</h3>
           <span class="muted">{entries().length}</span>
         </div>
 
         <Show
           when={entries().length > 0}
-          fallback={
-            <p class="muted route-empty-note">
-              {tr('No sources added yet. Choose one below.', '还没有来源，从下方添加已连接的来源。')}
-            </p>
-          }
+          fallback={<p class="muted route-empty-note">{t('desktop.settingsModels.noSourcesAddedYetChoose')}</p>}
         >
           <ul class="route-candidate-list">
             <For each={entries()}>
@@ -440,8 +439,8 @@ export function RouteEditorView(props: { route?: ModelRoute; catalog?: ModelDire
                     <span
                       class="drag-handle"
                       role="presentation"
-                      title={tr('Drag to reorder', '拖拽排序')}
-                      aria-label={tr('Drag to reorder', '拖拽排序') + ' · ' + candidateLabel(entry)}
+                      title={t('desktop.settingsModels.dragToReorder')}
+                      aria-label={t('desktop.settingsModels.dragToReorder') + ' · ' + candidateLabel(entry)}
                       onPointerDown={(event) => beginCandidateDrag(event, index())}
                     >
                       <Icon name="menu" />
@@ -454,7 +453,7 @@ export function RouteEditorView(props: { route?: ModelRoute; catalog?: ModelDire
                   </span>
                   <Show when={activeStrategy() === 'weighted'}>
                     <label class="route-weight">
-                      <span class="muted">{tr('Weight', '权重')}</span>
+                      <span class="muted">{t('desktop.settingsModels.weight')}</span>
                       <input
                         type="number"
                         min="1"
@@ -462,7 +461,7 @@ export function RouteEditorView(props: { route?: ModelRoute; catalog?: ModelDire
                         step="1"
                         required
                         value={entry.weight ?? 1}
-                        aria-label={tr('Weight', '权重') + ' · ' + candidateLabel(entry)}
+                        aria-label={t('desktop.settingsModels.weight') + ' · ' + candidateLabel(entry)}
                         onChange={(event) => {
                           const weight = event.currentTarget.valueAsNumber;
                           if (Number.isInteger(weight) && weight >= 1 && weight <= 1000) {
@@ -482,7 +481,7 @@ export function RouteEditorView(props: { route?: ModelRoute; catalog?: ModelDire
                         <Show when={modelEfforts.length > 0 || Boolean(entry.effort)}>
                           <select
                             class="setting-select route-candidate-effort"
-                            aria-label={tr('Effort override', '推理强度覆盖') + ' · ' + candidateLabel(entry)}
+                            aria-label={t('desktop.settingsModels.effortOverride') + ' · ' + candidateLabel(entry)}
                             value={entry.effort ?? ''}
                             onChange={(event) => {
                               const nextEffort = event.currentTarget.value || undefined;
@@ -491,7 +490,7 @@ export function RouteEditorView(props: { route?: ModelRoute; catalog?: ModelDire
                               );
                             }}
                           >
-                            <option value="">{tr('Route effort', '跟随路由')}</option>
+                            <option value="">{t('desktop.settingsModels.routeEffort')}</option>
                             <For each={[...new Set([...modelEfforts, ...(entry.effort ? [entry.effort] : [])])]}>
                               {(tier) => <option value={tier}>{tier}</option>}
                             </For>
@@ -504,26 +503,26 @@ export function RouteEditorView(props: { route?: ModelRoute; catalog?: ModelDire
                     <div class="row-secondary">
                       <IconButton
                         icon="up"
-                        label={tr('Move up', '上移')}
+                        label={t('desktop.settingsModels.moveUp')}
                         disabled={index() === 0}
                         onClick={() => move(index(), -1)}
                       />
                       <IconButton
                         icon="down"
-                        label={tr('Move down', '下移')}
+                        label={t('desktop.settingsModels.moveDown')}
                         disabled={index() === entries().length - 1}
                         onClick={() => move(index(), 1)}
                       />
                       <Show when={!props.route?.automatic}>
                         <IconButton
                           icon="close"
-                          label={tr('Remove candidate', '移除候选')}
+                          label={t('desktop.settingsModels.removeCandidate')}
                           onClick={() => setEntries((all) => all.filter((item) => item !== entry))}
                         />
                       </Show>
                     </div>
                     <SwitchControl
-                      label={t('enabled') + ' · ' + candidateLabel(entry)}
+                      label={t('desktop.base.enabled') + ' · ' + candidateLabel(entry)}
                       checked={entry.enabled !== false}
                       onChange={(enabled) =>
                         setEntries((all) => all.map((item) => (item === entry ? { ...item, enabled } : item)))
@@ -539,12 +538,12 @@ export function RouteEditorView(props: { route?: ModelRoute; catalog?: ModelDire
         <Show when={!props.route?.automatic}>
           <div class="route-add-source">
             <label for="route-add-candidate" class="muted">
-              {tr('Add source', '添加来源')}
+              {t('desktop.settingsModels.addSource')}
             </label>
             <select
               id="route-add-candidate"
               class="setting-select"
-              aria-label={tr('Available candidates', '可添加的候选')}
+              aria-label={t('desktop.settingsModels.availableCandidates')}
               value=""
               disabled={remaining().length === 0}
               onChange={(event) => {
@@ -555,8 +554,8 @@ export function RouteEditorView(props: { route?: ModelRoute; catalog?: ModelDire
             >
               <option value="">
                 {remaining().length === 0
-                  ? tr('All compatible sources added', '已添加全部可选来源')
-                  : tr('Choose a source to add…', '选择一个来源加入…')}
+                  ? t('desktop.settingsModels.allCompatibleSourcesAdded')
+                  : t('desktop.settingsModels.chooseASourceToAdd')}
               </option>
               <For each={remaining()}>
                 {(entry) => <option value={candidateKey(entry)}>{candidateLabel(entry)}</option>}
@@ -568,11 +567,11 @@ export function RouteEditorView(props: { route?: ModelRoute; catalog?: ModelDire
 
       <Show when={kind() === 'modelRoute'}>
         <section class="route-editor-section">
-          <h3>{tr('Exceptions', '例外')}</h3>
+          <h3>{t('desktop.settingsModels.exceptions')}</h3>
           <div class="settings-rows compact-rows">
             <div class="setting-row">
               <SwitchField
-                label={tr('Prefer models with image input', '有图片时优先支持图片的模型')}
+                label={t('desktop.settingsModels.preferModelsWithImageInput')}
                 checked={preferImages()}
                 onChange={setPreferImages}
               />
@@ -591,7 +590,7 @@ export function RouteEditorView(props: { route?: ModelRoute; catalog?: ModelDire
 
       <section class="route-editor-section route-inspect-section">
         <div class="route-section-head">
-          <h3>{tr('Test & inspection', '预览与使用记录')}</h3>
+          <h3>{t('desktop.settingsModels.testInspection')}</h3>
           <Action
             icon="play"
             disabled={invalid() || previewAction.pending()}
@@ -603,7 +602,7 @@ export function RouteEditorView(props: { route?: ModelRoute; catalog?: ModelDire
               );
             }}
           >
-            {t('previewRouting')}
+            {t('desktop.base.previewRouting')}
           </Action>
         </div>
 
@@ -611,15 +610,15 @@ export function RouteEditorView(props: { route?: ModelRoute; catalog?: ModelDire
           <div class="route-preview-controls">
             <Show when={kind() === 'providerRoute' && keys().length > 0}>
               <SelectField
-                label={t('model')}
+                label={t('desktop.base.model')}
                 value={previewModel()}
                 onChange={setPreviewModel}
-                items={[{ value: '', label: tr('First available model', '首个可用模型') }, ...keys()]}
+                items={[{ value: '', label: t('desktop.settingsModels.firstAvailableModel') }, ...keys()]}
               />
             </Show>
             <Show when={preferImages()}>
               <SwitchField
-                label={tr('Preview an input with an image', '模拟含图片的输入')}
+                label={t('desktop.settingsModels.previewAnInputWithAn')}
                 checked={includeImages()}
                 onChange={setIncludeImages}
               />
@@ -635,14 +634,14 @@ export function RouteEditorView(props: { route?: ModelRoute; catalog?: ModelDire
         <Show when={props.route}>
           <div class="route-inspection-grid">
             <div>
-              <h4>{tr('Recent decisions', '最近选择')}</h4>
+              <h4>{t('desktop.settingsModels.recentDecisions')}</h4>
               <Loading active={inspection.loading()} />
               <Show when={inspection.data()}>
                 {(value) => (
                   <ul class="route-recent-list">
                     <For
                       each={value().recent}
-                      fallback={<li class="muted">{tr('No runs used this route yet.', '暂无用过这条路由的运行。')}</li>}
+                      fallback={<li class="muted">{t('desktop.settingsModels.noRunsUsedThisRoute')}</li>}
                     >
                       {(row) => (
                         <li>
@@ -650,8 +649,8 @@ export function RouteEditorView(props: { route?: ModelRoute; catalog?: ModelDire
                             {row.connectionName} · {row.modelId}
                           </strong>
                           <span class="muted">
-                            {strategyLabel(row.routingReason, tr)}
-                            <Show when={row.fallbackReason}> · {tr('Switched source', '已换来源')}</Show>
+                            {strategyLabel(row.routingReason, t)}
+                            <Show when={row.fallbackReason}> · {t('desktop.settingsModels.switchedSource')}</Show>
                           </span>
                         </li>
                       )}
@@ -662,7 +661,7 @@ export function RouteEditorView(props: { route?: ModelRoute; catalog?: ModelDire
             </div>
 
             <div>
-              <h4>{tr('Used by', '使用位置')}</h4>
+              <h4>{t('desktop.settingsModels.usedBy2')}</h4>
               <Show when={inspection.data()}>{(value) => <ImpactRows rows={value().affected} />}</Show>
             </div>
           </div>
@@ -672,11 +671,8 @@ export function RouteEditorView(props: { route?: ModelRoute; catalog?: ModelDire
             <div class="route-danger-zone">
               <CommandButton
                 action="models.removeRoute"
-                label={tr('Remove route', '删除路由')}
-                confirm={tr(
-                  'Remove this route? Affected selections will need a replacement.',
-                  '删除这条路由？使用它的配置需要重新选择。',
-                )}
+                label={t('desktop.settingsModels.removeRoute')}
+                confirm={t('desktop.settingsModels.removeThisRouteAffectedSelections')}
                 input={() => ({ id: props.route?.id, expectedVersion: props.route?.version })}
                 onSuccess={props.onClose}
               />
@@ -688,9 +684,9 @@ export function RouteEditorView(props: { route?: ModelRoute; catalog?: ModelDire
       <footer class="route-editor-footer">
         <ErrorNotice error={saveAction.error()} />
         <div class="actions">
-          <Action onClick={props.onClose}>{t('cancel')}</Action>
+          <Action onClick={props.onClose}>{t('desktop.base.cancel')}</Action>
           <button type="submit" class="action primary" disabled={invalid() || saveAction.pending()}>
-            {saveAction.pending() ? tr('Working…', '正在处理…') : t('save')}
+            {saveAction.pending() ? t('desktop.settingsCapabilities.working') : t('desktop.base.save')}
           </button>
         </div>
       </footer>
@@ -704,14 +700,14 @@ function TimeRules(props: {
   language: string;
   routes: ModelRoute[];
 }) {
-  const { tr } = usePreferences();
+  const { t } = usePreferences();
   const hours = Array.from({ length: 24 }, (_, value) => ({
     value: String(value),
     label: String(value).padStart(2, '0') + ':00',
   }));
   const weekdays = () => {
     const formatter = new Intl.DateTimeFormat(props.language, { weekday: 'short', timeZone: 'UTC' });
-    return (props.language === 'en' ? [0, 1, 2, 3, 4, 5, 6] : [1, 2, 3, 4, 5, 6, 0]).map((day) => ({
+    return weekdayOrder(normalizeLocale(props.language)).map((day) => ({
       day,
       label: formatter.format(new Date(Date.UTC(2026, 10, 22 + day))),
     }));
@@ -723,40 +719,35 @@ function TimeRules(props: {
     <Show when={props.routes.length > 0 || props.windows.length > 0}>
       <div class="route-time-rules">
         <div class="route-section-head">
-          <h4>{tr('Time exceptions', '时段例外')}</h4>
+          <h4>{t('desktop.settingsModels.timeExceptions')}</h4>
           <Action
             icon="plus"
             disabled={props.windows.length >= 8 || !props.routes.length}
             onClick={() => props.setWindows([...props.windows, { start: 9, end: 17, days: [], routeId: '' }])}
           >
-            {tr('Add time exception', '添加时段例外')}
+            {t('desktop.settingsModels.addTimeException')}
           </Action>
         </div>
-        <p class="muted route-time-hint">
-          {tr(
-            'Uses this Mac’s local time. With no days selected, the rule applies every day.',
-            '使用此 Mac 的本地时间。未指定星期时每天生效。',
-          )}
-        </p>
+        <p class="muted route-time-hint">{t('desktop.settingsModels.usesThisMacsLocalTime')}</p>
         <ul class="live-rows">
           <For each={props.windows}>
             {(rule, index) => (
               <li class="live-row live-stack">
                 <div class="route-hours">
                   <SelectField
-                    label={tr('From', '开始')}
+                    label={t('desktop.settingsModels.from')}
                     value={String(rule.start)}
                     items={hours}
                     onChange={(value) => change(index(), { start: Number(value) })}
                   />
                   <SelectField
-                    label={tr('Until', '结束')}
+                    label={t('desktop.settingsModels.until')}
                     value={String(rule.end)}
                     items={hours}
                     onChange={(value) => change(index(), { end: Number(value) })}
                   />
                   <SelectField
-                    label={tr('Switch to', '改走')}
+                    label={t('desktop.settingsModels.switchTo')}
                     value={rule.routeId}
                     onChange={(routeId) => change(index(), { routeId })}
                     items={[
@@ -766,7 +757,7 @@ function TimeRules(props: {
                   />
                 </div>
                 <div class="route-days-bar">
-                  <div class="route-day-pills" role="group" aria-label={tr('Days of week', '生效星期')}>
+                  <div class="route-day-pills" role="group" aria-label={t('desktop.settingsModels.daysOfWeek')}>
                     <For each={weekdays()}>
                       {(item) => {
                         const active = () => rule.days.includes(item.day);
@@ -789,7 +780,7 @@ function TimeRules(props: {
                   </div>
                   <IconButton
                     icon="trash"
-                    label={tr('Remove exception', '移除例外')}
+                    label={t('desktop.settingsModels.removeException')}
                     onClick={() => props.setWindows(props.windows.filter((item) => item !== rule))}
                   />
                 </div>

@@ -1,3 +1,4 @@
+import { tMobile } from '../../i18n';
 import {
   openPushNotification,
   RemoteProtocolError,
@@ -47,8 +48,8 @@ export function decryptIncomingPushNotification(
   } catch {
     return {
       decrypted: false,
-      title: lang === 'zh-CN' ? '搭把手' : 'TideHand',
-      body: lang === 'zh-CN' ? '搭把手有新的待处理提醒' : 'TideHand has a new pending item',
+      title: tMobile(lang, 'common.appName'),
+      body: tMobile(lang, 'mobile.inbox.tidehandHasANewPending'),
       deepLink: 'tidehand://inbox',
       requiresUnlock: true,
       quickActions: [],

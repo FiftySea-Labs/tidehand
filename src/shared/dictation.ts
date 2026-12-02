@@ -1,3 +1,4 @@
+import type { SharedStaticKey } from '@tidehand/i18n/shared';
 import type { ModelSelection } from './host';
 
 export type DictationMode = 'cloud' | 'local';
@@ -28,13 +29,11 @@ export type DictationConfig = {
 export type DictationLocalModelDescriptor = {
   id: DictationLocalModelId;
   name: string;
-  summary: string;
-  summaryZh: string;
+  summaryKey: SharedStaticKey;
   downloadBytes: number;
   recommended?: boolean;
   supportsMixedZhEn: boolean;
-  languages: string;
-  languagesZh: string;
+  languagesKey: SharedStaticKey;
 };
 
 export type DictationDownloadProgress = {
@@ -87,33 +86,27 @@ export const DICTATION_LOCAL_MODELS: readonly DictationLocalModelDescriptor[] = 
   {
     id: 'sensevoice-small-int8',
     name: 'SenseVoiceSmall (int8)',
-    summary: 'Recommended for Chinese/English mixed speech, <150ms local latency, built-in punctuation.',
-    summaryZh: '推荐中英混说日常听写，本机延迟 <150ms，自带标点恢复。',
+    summaryKey: 'presets.dictation.sensevoice.summary',
     downloadBytes: 237_431_441,
     recommended: true,
     supportsMixedZhEn: true,
-    languages: 'zh / en / yue / ja / ko',
-    languagesZh: '中文 / 英文 / 粤语 / 日语 / 韩语',
+    languagesKey: 'presets.dictation.sensevoice.languages',
   },
   {
     id: 'parakeet-tdt-0.6b-v3',
     name: 'Parakeet TDT 0.6B v3',
-    summary: 'High-accuracy English dictation for technical terms and fast speech.',
-    summaryZh: '高精度英文听写，擅长技术术语与较快语速。',
+    summaryKey: 'presets.dictation.parakeet.summary',
     downloadBytes: 670_576_784,
     supportsMixedZhEn: false,
-    languages: 'en',
-    languagesZh: '英文',
+    languagesKey: 'presets.dictation.parakeet.languages',
   },
   {
     id: 'whisper-turbo-int8',
     name: 'Whisper Large v3 Turbo (int8)',
-    summary: 'Broad 99-language offline coverage.',
-    summaryZh: '覆盖 99 种语言的通用离线语音识别模型。',
+    summaryKey: 'presets.dictation.whisper.summary',
     downloadBytes: 1_311_742_559,
     supportsMixedZhEn: true,
-    languages: '99 languages',
-    languagesZh: '99 种语言',
+    languagesKey: 'presets.dictation.whisper.languages',
   },
 ] as const;
 

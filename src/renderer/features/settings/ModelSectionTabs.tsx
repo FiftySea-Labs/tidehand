@@ -13,13 +13,13 @@ export function ModelSettingsHeader(props: { active: 'models' | 'routes'; title?
   return (
     <header class="model-settings-header">
       <div class="model-settings-top">
-        <h2>{props.title ?? (props.active === 'routes' ? t('routes') : t('models'))}</h2>
-        <nav class="model-settings-tabs" aria-label={t('models')}>
+        <h2>{props.title ?? (props.active === 'routes' ? t('desktop.base.routes') : t('desktop.base.models'))}</h2>
+        <nav class="model-settings-tabs" aria-label={t('desktop.base.models')}>
           <a href={href('settings/models')} aria-current={props.active === 'models' ? 'page' : undefined}>
-            {t('providers')}
+            {t('desktop.base.providers')}
           </a>
           <a href={href('settings/models/routes')} aria-current={props.active === 'routes' ? 'page' : undefined}>
-            {t('routes')}
+            {t('desktop.base.routes')}
           </a>
         </nav>
       </div>

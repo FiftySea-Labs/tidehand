@@ -1,3 +1,4 @@
+import type { DesktopTranslate } from '@tidehand/i18n/desktop';
 import { createSignal, createUniqueId, For, Show } from 'solid-js';
 import { computeQuotaPaceRemainingPercent } from '../../../shared/model-routing';
 import { isManagedRuntime, type ManagedRuntime } from '../../../shared/model-runtimes';
@@ -20,24 +21,20 @@ import type { ModelConnection, ModelDirectory } from './model-types';
 
 type LifecycleAction = 'pause' | 'disconnect' | 'remove';
 
-function providerName(
-  kind: ModelConnection['kind'],
-  t: ReturnType<typeof usePreferences>['t'],
-  tr: ReturnType<typeof usePreferences>['tr'],
-) {
+function providerName(kind: ModelConnection['kind'], t: DesktopTranslate) {
   switch (kind) {
     case 'codex':
-      return t('codex');
+      return t('desktop.base.codex');
     case 'pi':
-      return t('pi');
+      return t('desktop.base.pi');
     case 'opencode':
-      return tr('OpenCode (ACP)', 'OpenCode (ACP)');
+      return t('desktop.settingsModels.opencodeAcp');
     case 'claude':
-      return tr('Claude Code', 'Claude Code');
+      return t('desktop.settingsModels.claudeCode');
     case 'antigravity':
-      return tr('Antigravity', 'Antigravity');
+      return t('desktop.settingsModels.antigravity');
     case 'acp-plugin':
-      return tr('ACP Plugin Engine', 'ACP 插件引擎');
+      return t('desktop.settingsModels.acpPluginEngine');
   }
 }
 
@@ -52,7 +49,7 @@ export function ProviderDetail(props: {
   onEdit: () => void;
   onAddModel: () => void;
 }) {
-  const { t, tr, language } = usePreferences();
+  const { t, language } = usePreferences();
   const [tab, setTab] = createSignal<'account' | 'catalogue'>('account');
   const [feedback, setFeedback] = createSignal('');
   const [loginUrl, setLoginUrl] = createSignal<string>();
@@ -108,31 +105,31 @@ export function ProviderDetail(props: {
       ? presetLabel(preset, language())
       : props.connection.kind === 'codex'
         ? 'OpenAI'
-        : providerName(props.connection.kind, t, tr);
+        : providerName(props.connection.kind, t);
     return [vendor, props.connection.accountLabel, props.connection.protocol].filter(Boolean).join(' · ');
   };
 
   const statusText = () =>
     props.connection.disconnected
-      ? tr('Disconnected', '已断开')
+      ? t('desktop.settingsModels.disconnected')
       : props.connection.enabled
-        ? t('enabled')
-        : t('paused');
+        ? t('desktop.base.enabled')
+        : t('desktop.base.paused');
 
   const statusTone = () => (props.connection.disconnected ? 'warn' : props.connection.enabled ? 'passed' : 'muted');
 
   const checkMeta = (value?: string) =>
     value === 'passed'
-      ? { label: tr('Verified', '已验证'), tone: 'passed' }
+      ? { label: t('desktop.settingsModels.verified'), tone: 'passed' }
       : value === 'failed'
-        ? { label: t('failed'), tone: 'warn' }
-        : { label: tr('Not yet verified', '尚未验证'), tone: 'muted' };
+        ? { label: t('desktop.base.failed'), tone: 'warn' }
+        : { label: t('desktop.settingsModels.notYetVerified'), tone: 'muted' };
 
   function run(command: string, input: Record<string, unknown> = {}) {
     setFeedback('');
     void action.execute(
       () => invoke(command, { connectionId: props.connection.id, ...input }),
-      () => setFeedback(tr('Completed', '已完成')),
+      () => setFeedback(t('desktop.settingsModels.completed')),
     );
   }
 
@@ -149,7 +146,7 @@ export function ProviderDetail(props: {
             <span class={`status-chip ${statusTone()}`}>{statusText()}</span>
             <Show when={isSubscription()}>
               <span class="status-chip">
-                {isStandalone() ? tr('Standalone', '独立连接') : tr('Account pool', '账号池')}
+                {isStandalone() ? t('desktop.settingsModels.standalone') : t('desktop.settingsModels.accountPool')}
               </span>
             </Show>
             <Show
@@ -159,22 +156,22 @@ export function ProviderDetail(props: {
                 !props.connection.hasCredential
               }
             >
-              <span class="status-chip picked">{tr('Free tier', '免费体验')}</span>
+              <span class="status-chip picked">{t('desktop.settingsModels.freeTier')}</span>
             </Show>
           </div>
           <span class="muted">{subtitle()}</span>
         </div>
         <RemoteLockBox inline class="actions">
           <Action icon="edit" onClick={props.onEdit}>
-            {t('edit')}
+            {t('desktop.base.edit')}
           </Action>
           <div class="provider-more-wrap">
             <button
               type="button"
               class="icon-button outlined provider-more-trigger"
               popovertarget={menuId}
-              aria-label={tr('More actions', '更多操作')}
-              title={tr('More actions', '更多操作')}
+              aria-label={t('common.action.moreActions')}
+              title={t('common.action.moreActions')}
             >
               <Icon name="more" />
             </button>
@@ -190,7 +187,7 @@ export function ProviderDetail(props: {
                   }}
                 >
                   <Icon name="up" />
-                  <span>{tr('Move connection up', '上移连接')}</span>
+                  <span>{t('desktop.settingsModels.moveConnectionUp')}</span>
                 </button>
                 <button
                   type="button"
@@ -202,7 +199,7 @@ export function ProviderDetail(props: {
                   }}
                 >
                   <Icon name="down" />
-                  <span>{tr('Move connection down', '下移连接')}</span>
+                  <span>{t('desktop.settingsModels.moveConnectionDown')}</span>
                 </button>
               </Show>
               <Show when={!props.connection.disconnected}>
@@ -223,7 +220,7 @@ export function ProviderDetail(props: {
                       }}
                     >
                       <Icon name="play" />
-                      <span>{tr('Enable', '启用')}</span>
+                      <span>{t('common.action.enable')}</span>
                     </button>
                   }
                 >
@@ -236,7 +233,7 @@ export function ProviderDetail(props: {
                     }}
                   >
                     <Icon name="eyeOff" />
-                    <span>{tr('Pause', '停用')}</span>
+                    <span>{t('desktop.bots.pause')}</span>
                   </button>
                 </Show>
                 <Show when={isSubscription()}>
@@ -249,7 +246,7 @@ export function ProviderDetail(props: {
                     }}
                   >
                     <Icon name="plug" />
-                    <span>{tr('Sign out / Disconnect', '退出登录 / 断开授权')}</span>
+                    <span>{t('desktop.settingsModels.signOutDisconnect')}</span>
                   </button>
                 </Show>
               </Show>
@@ -262,7 +259,7 @@ export function ProviderDetail(props: {
                 }}
               >
                 <Icon name="trash" />
-                <span>{tr('Remove connection', '删除连接')}</span>
+                <span>{t('desktop.settingsModels.removeConnection')}</span>
               </button>
             </div>
           </div>
@@ -276,7 +273,7 @@ export function ProviderDetail(props: {
           aria-selected={tab() === 'account' ? 'true' : 'false'}
           onClick={() => setTab('account')}
         >
-          {tr('Connection and account', '连接与账号')}
+          {t('desktop.settingsModels.connectionAndAccount')}
         </button>
         <button
           type="button"
@@ -284,7 +281,7 @@ export function ProviderDetail(props: {
           aria-selected={tab() === 'catalogue' ? 'true' : 'false'}
           onClick={() => setTab('catalogue')}
         >
-          {tr('Model catalogue', '模型目录')}
+          {t('desktop.settingsModels.modelCatalogue')}
           <span class="tab-count">{models().length}</span>
         </button>
       </div>
@@ -302,19 +299,19 @@ export function ProviderDetail(props: {
 
           <div class="verification-strip">
             <div class="verification-cell">
-              <span class="muted">{t('configure')}</span>
+              <span class="muted">{t('desktop.base.configure')}</span>
               <span class={`status-chip ${checkMeta(props.connection.configStatus).tone}`}>
                 {checkMeta(props.connection.configStatus).label}
               </span>
             </div>
             <div class="verification-cell">
-              <span class="muted">{tr('Model catalogue', '模型目录')}</span>
+              <span class="muted">{t('desktop.settingsModels.modelCatalogue')}</span>
               <span class={`status-chip ${checkMeta(props.connection.catalogStatus).tone}`}>
                 {checkMeta(props.connection.catalogStatus).label}
               </span>
             </div>
             <div class="verification-cell">
-              <span class="muted">{tr('Authentication', '认证')}</span>
+              <span class="muted">{t('desktop.settingsModels.authentication')}</span>
               <span class={`status-chip ${checkMeta(props.connection.authStatus).tone}`}>
                 {checkMeta(props.connection.authStatus).label}
               </span>
@@ -323,7 +320,7 @@ export function ProviderDetail(props: {
 
           <Show when={props.connection.baseUrl}>
             <div class="provider-info-row">
-              <span class="muted">{t('endpoint')}</span>
+              <span class="muted">{t('desktop.base.endpoint')}</span>
               <span class="live-wrap">{props.connection.baseUrl}</span>
             </div>
           </Show>
@@ -336,53 +333,41 @@ export function ProviderDetail(props: {
             }
           >
             <div class="guidance-note">
-              <span class="status-chip warn">
-                {tr('Free tier · Data may be retained', '免费体验 · 数据可能被留存')}
-              </span>
-              <p class="muted">
-                {tr(
-                  'OpenCode Zen free models have dynamic rate limits and may retain prompts for model improvement. Avoid sending sensitive data, or add an OpenCode API key to upgrade to zero-retention Zen / Go models.',
-                  'OpenCode Zen 免费模型存在动态限流，且请求内容可能被留存用于模型改进。请勿发送敏感信息，或填入 OpenCode API Key 升级为零留存付费 Zen / Go 模型。',
-                )}
-              </p>
+              <span class="status-chip warn">{t('desktop.settingsModels.freeTierDataMayBe')}</span>
+              <p class="muted">{t('desktop.settingsModels.opencodeZenFreeModelsHave')}</p>
               <Action icon="key" onClick={props.onEdit}>
-                {tr('Add OpenCode API key', '填入 OpenCode API Key')}
+                {t('desktop.settingsModels.addOpencodeApiKey')}
               </Action>
             </div>
           </Show>
 
           <Show when={props.connection.kind === 'acp-plugin'}>
             <div class="provider-section">
-              <h4>{tr('Standalone ACP engine boundaries', '单机 ACP 引擎能力与边界')}</h4>
+              <h4>{t('desktop.settingsModels.standaloneAcpEngineBoundaries')}</h4>
               <Show when={props.connection.pluginEngineId}>
                 <div class="provider-info-row">
-                  <span class="muted">{tr('Engine ID', '引擎标识')}</span>
+                  <span class="muted">{t('desktop.settingsModels.engineId2')}</span>
                   <code>{props.connection.pluginEngineId}</code>
                 </div>
               </Show>
               <div class="import-source-pills">
                 <span class={`status-chip ${props.connection.pluginCapabilities?.tools ? 'passed' : 'muted'}`}>
                   {props.connection.pluginCapabilities?.tools
-                    ? tr('Tools: declared', '受控工具：已声明')
-                    : tr('Tools: fail-closed', '受控工具：未声明（拒绝）')}
+                    ? t('desktop.settingsModels.toolsDeclared')
+                    : t('desktop.settingsModels.toolsFailClosed')}
                 </span>
                 <span class={`status-chip ${props.connection.pluginCapabilities?.permissionGate ? 'passed' : 'muted'}`}>
                   {props.connection.pluginCapabilities?.permissionGate
-                    ? tr('Permission gate: declared', '每轮权限闸：已声明')
-                    : tr('Permission gate: fail-closed', '每轮权限闸：未声明（拒绝）')}
+                    ? t('desktop.settingsModels.permissionGateDeclared')
+                    : t('desktop.settingsModels.permissionGateFailClosed')}
                 </span>
                 <span class={`status-chip ${props.connection.pluginCapabilities?.efforts ? 'passed' : 'muted'}`}>
                   {props.connection.pluginCapabilities?.efforts
-                    ? tr('Efforts: declared', '推理强度：已声明')
-                    : tr('Efforts: none', '推理强度：无')}
+                    ? t('desktop.settingsModels.effortsDeclared')
+                    : t('desktop.settingsModels.effortsNone')}
                 </span>
               </div>
-              <p class="muted">
-                {tr(
-                  'Local standalone ACP only. Unsupported capabilities fail closed without falling back to built-in harnesses.',
-                  '仅限单机本地运行；缺失协议能力时显式降级或 fail-closed 拒绝，绝不静默回落到其他引擎。',
-                )}
-              </p>
+              <p class="muted">{t('desktop.settingsModels.localStandaloneAcpOnlyUnsupported')}</p>
             </div>
           </Show>
 
@@ -393,20 +378,20 @@ export function ProviderDetail(props: {
           >
             <div class="provider-section">
               <div class="provider-section-head">
-                <h4>{tr('Remaining quota', '剩余额度')}</h4>
+                <h4>{t('desktop.settingsModels.remainingQuota')}</h4>
                 <Show when={props.connection.reportsQuota && props.connection.authStatus === 'passed'}>
                   <Action
                     icon="refresh"
                     disabled={action.pending() || !props.connection.enabled}
                     onClick={() => run('models.refreshQuota')}
                   >
-                    {tr('Refresh quota', '刷新额度')}
+                    {t('desktop.settingsModels.refreshQuota')}
                   </Action>
                 </Show>
               </div>
               <Show
                 when={quotaWindows().length > 0}
-                fallback={<p class="muted">{tr('No recent quota snapshot yet.', '暂无最新额度读数。')}</p>}
+                fallback={<p class="muted">{t('desktop.settingsModels.noRecentQuotaSnapshotYet')}</p>}
               >
                 <div class="quota-meters">
                   <For each={quotaWindows()}>
@@ -424,7 +409,7 @@ export function ProviderDetail(props: {
                             </span>
                             <Show when={win.resetsAt}>
                               <span class="muted">
-                                {tr('Resets', '重置')} · {timestamp(win.resetsAt, language())}
+                                {t('desktop.settingsModels.resets')} · {timestamp(win.resetsAt, language())}
                               </span>
                             </Show>
                           </div>
@@ -434,10 +419,7 @@ export function ProviderDetail(props: {
                               <span
                                 class="quota-bar-pace"
                                 style={{ left: `${pacePct}%` }}
-                                title={tr(
-                                  `Window time left: ${Math.round(pacePct!)}%`,
-                                  `周期剩余时间：${Math.round(pacePct!)}%`,
-                                )}
+                                title={t('desktop.settingsModels.windowTimeLeft', { p0: Math.round(pacePct!) })}
                               />
                             </Show>
                           </div>
@@ -453,7 +435,7 @@ export function ProviderDetail(props: {
           <Show when={isSubscription()}>
             <div class="provider-section">
               <div class="provider-section-head">
-                <h4>{tr('Account & pool policy', '账号与账号池策略')}</h4>
+                <h4>{t('desktop.settingsModels.accountPoolPolicy')}</h4>
                 <div class="actions">
                   <Show when={props.connection.kind === 'codex' && props.connection.authMode !== 'local'}>
                     <Action
@@ -465,7 +447,7 @@ export function ProviderDetail(props: {
                         )
                       }
                     >
-                      {tr('Renew sign-in', '续登')}
+                      {t('desktop.settingsModels.renewSignIn')}
                     </Action>
                   </Show>
                   <Show
@@ -482,7 +464,7 @@ export function ProviderDetail(props: {
                         run('models.connectLocalCodex', { poolMode: isStandalone() ? 'standalone' : 'pooled' })
                       }
                     >
-                      {tr('Reconnect local Codex', '重新连接本机 Codex')}
+                      {t('desktop.settingsModels.reconnectLocalCodex')}
                     </Action>
                   </Show>
                   <Show when={props.connection.kind === 'claude' && props.connection.authMode === 'subscription'}>
@@ -495,7 +477,7 @@ export function ProviderDetail(props: {
                         )
                       }
                     >
-                      {tr('Renew sign-in', '续登')}
+                      {t('desktop.settingsModels.renewSignIn')}
                     </Action>
                   </Show>
                   <Show
@@ -512,7 +494,7 @@ export function ProviderDetail(props: {
                         run('models.connectLocalClaude', { poolMode: isStandalone() ? 'standalone' : 'pooled' })
                       }
                     >
-                      {tr('Reconnect local Claude Code', '重新连接本机 Claude Code')}
+                      {t('desktop.settingsModels.reconnectLocalClaudeCode')}
                     </Action>
                   </Show>
                   <Show when={props.connection.kind === 'antigravity' && props.connection.authMode === 'subscription'}>
@@ -527,7 +509,7 @@ export function ProviderDetail(props: {
                         )
                       }
                     >
-                      {tr('Renew sign-in', '续登')}
+                      {t('desktop.settingsModels.renewSignIn')}
                     </Action>
                   </Show>
                   <Show
@@ -544,12 +526,12 @@ export function ProviderDetail(props: {
                         run('models.connectLocalAntigravity', { poolMode: isStandalone() ? 'standalone' : 'pooled' })
                       }
                     >
-                      {tr('Reconnect local Antigravity', '重新连接本机 Antigravity')}
+                      {t('desktop.settingsModels.reconnectLocalAntigravity')}
                     </Action>
                   </Show>
                   <Show when={props.connection.authMode === 'oauth' && oauthDescriptor()}>
                     <Action disabled={action.pending()} onClick={() => setRenewOAuth(true)}>
-                      {tr('Renew sign-in', '续登')}
+                      {t('desktop.settingsModels.renewSignIn')}
                     </Action>
                   </Show>
                   <Show
@@ -561,7 +543,7 @@ export function ProviderDetail(props: {
                           run('models.setPoolMembership', { expectedVersion: props.connection.version, pooled: false })
                         }
                       >
-                        {tr('Split out of pool', '拆出为独立连接')}
+                        {t('desktop.settingsModels.splitOutOfPool')}
                       </Action>
                     }
                   >
@@ -571,7 +553,7 @@ export function ProviderDetail(props: {
                         run('models.setPoolMembership', { expectedVersion: props.connection.version, pooled: true })
                       }
                     >
-                      {tr('Merge into account pool', '合并进账号池')}
+                      {t('desktop.settingsModels.mergeIntoAccountPool')}
                     </Action>
                   </Show>
                 </div>
@@ -582,7 +564,7 @@ export function ProviderDetail(props: {
                   <div class="provider-login-bar">
                     <CommandButton
                       action="links.open"
-                      label={tr('Open official login', '打开官方登录')}
+                      label={t('desktop.settingsModels.openOfficialLogin')}
                       input={() => ({ url: url() })}
                     />
                     <Action
@@ -590,11 +572,11 @@ export function ProviderDetail(props: {
                       onClick={() =>
                         void action.execute(
                           () => navigator.clipboard.writeText(url()),
-                          () => setFeedback(tr('Link copied', '链接已复制')),
+                          () => setFeedback(t('desktop.settingsModels.linkCopied')),
                         )
                       }
                     >
-                      {tr('Copy login link', '复制登录链接')}
+                      {t('desktop.settingsModels.copyLoginLink')}
                     </Action>
                     <Action
                       onClick={() =>
@@ -611,13 +593,13 @@ export function ProviderDetail(props: {
                           (result) =>
                             setFeedback(
                               result.ready
-                                ? tr('Connected', '已连接')
-                                : tr('Finish signing in in your browser.', '请在浏览器完成登录。'),
+                                ? t('domain.status.connected')
+                                : t('desktop.settingsModels.finishSigningInInYour2'),
                             ),
                         )
                       }
                     >
-                      {tr('Check signed-in account', '检查已登录账号')}
+                      {t('desktop.settingsModels.checkSignedInAccount')}
                     </Action>
                   </div>
                 )}
@@ -626,11 +608,8 @@ export function ProviderDetail(props: {
               <div class="settings-rows compact-rows">
                 <div class="setting-row">
                   <SwitchField
-                    label={tr('Accept new tasks', '允许接新任务')}
-                    description={tr(
-                      'When off, new runs skip this account while existing bound conversations keep working.',
-                      '关闭后仅暂停该账号承接新分配，不影响已绑定的进行中对话。',
-                    )}
+                    label={t('desktop.settingsModels.acceptNewTasks')}
+                    description={t('desktop.settingsModels.whenOffNewRunsSkip')}
                     checked={props.connection.acceptTasks !== false}
                     disabled={action.pending()}
                     onChange={(value) =>
@@ -639,12 +618,12 @@ export function ProviderDetail(props: {
                   />
                 </div>
                 <div class="setting-row">
-                  <span>{tr('Concurrent runs', '并发上限')}</span>
+                  <span>{t('desktop.settingsModels.concurrentRuns')}</span>
                   <SelectField
                     label=""
                     value={String(props.connection.concurrency ?? '')}
                     items={[
-                      { value: '', label: tr('Unlimited', '不限制') },
+                      { value: '', label: t('desktop.settingsRemote.unlimited') },
                       ...[...new Set([1, 2, 3, 4, 5, 10, props.connection.concurrency ?? 1])]
                         .sort((a, b) => a - b)
                         .map((value) => ({ value: String(value), label: String(value) })),
@@ -660,7 +639,7 @@ export function ProviderDetail(props: {
                 <Show when={props.connection.kind === 'codex'}>
                   <div class="setting-row">
                     <SwitchField
-                      label={tr('Use paid credits after included quota', '套餐用完后允许使用付费额度')}
+                      label={t('desktop.settingsModels.usePaidCreditsAfterIncluded')}
                       checked={props.connection.allowCredits === true}
                       disabled={action.pending()}
                       onChange={(value) =>
@@ -678,17 +657,19 @@ export function ProviderDetail(props: {
 
           <Show when={pools().length > 0}>
             <div class="provider-section">
-              <h4>{tr('Smart routing', '参与的路由')}</h4>
+              <h4>{t('desktop.settingsModels.smartRouting')}</h4>
               <div class="provider-route-links">
                 <For each={pools()}>
                   {(route) => (
                     <div class="provider-route-link-row">
                       <span>
-                        <strong>{route.accountPool ? tr('Account allocation', '账号分配') : route.name}</strong>
-                        <small class="muted"> · {strategyLabel(route.strategy, tr)}</small>
+                        <strong>
+                          {route.accountPool ? t('desktop.settingsModels.accountAllocation') : route.name}
+                        </strong>
+                        <small class="muted"> · {strategyLabel(route.strategy, t)}</small>
                       </span>
                       <a class="text-link" href={href('settings/models/routes/route/' + route.id)}>
-                        {tr('Adjust routing', '调整路由')}
+                        {t('desktop.settingsModels.adjustRouting')}
                       </a>
                     </div>
                   )}
@@ -713,7 +694,10 @@ export function ProviderDetail(props: {
       </Show>
 
       <Show when={renewOAuth() && oauthPreset() && oauthDescriptor()}>
-        <Modal title={tr('Renew sign-in', '续登') + ' · ' + props.connection.name} onClose={() => setRenewOAuth(false)}>
+        <Modal
+          title={t('desktop.settingsModels.renewSignIn') + ' · ' + props.connection.name}
+          onClose={() => setRenewOAuth(false)}
+        >
           <OAuthConnect
             preset={oauthPreset()!}
             descriptor={oauthDescriptor()!}
@@ -733,7 +717,7 @@ export function ProviderDetail(props: {
 }
 
 function LifecycleConfirmModal(props: { connection: ModelConnection; mode: LifecycleAction; onClose: () => void }) {
-  const { t, tr } = usePreferences();
+  const { t } = usePreferences();
   const action = createHostAction();
   const affected = createHostQuery<Array<{ type: string; id?: string; name?: string }>>('models.previewImpact', () => ({
     id: props.connection.id,
@@ -742,31 +726,22 @@ function LifecycleConfirmModal(props: { connection: ModelConnection; mode: Lifec
   const copy = () => {
     if (props.mode === 'pause') {
       return {
-        title: tr('Pause connection', '停用连接'),
-        body: tr(
-          'Pause this connection for future runs? Saved authorization and settings remain intact.',
-          '停用此连接在后续运行中的使用？已保存的授权与配置会保留。',
-        ),
-        confirm: tr('Pause', '停用'),
+        title: t('desktop.settingsModels.pauseConnection'),
+        body: t('desktop.settingsModels.pauseThisConnectionForFuture'),
+        confirm: t('desktop.bots.pause'),
       };
     }
     if (props.mode === 'disconnect') {
       return {
-        title: tr('Disconnect authorization', '断开授权'),
-        body: tr(
-          'Stop using this authorization in TideHand? The connection ID and history remain available for reconnection.',
-          '停止在搭把手中使用这份授权？连接标识和历史记录会保留，可随时重新连接。',
-        ),
-        confirm: tr('Disconnect', '断开'),
+        title: t('desktop.settingsModels.disconnectAuthorization'),
+        body: t('desktop.settingsModels.stopUsingThisAuthorizationIn'),
+        confirm: t('desktop.settingsModels.disconnect'),
       };
     }
     return {
-      title: tr('Remove connection', '删除连接'),
-      body: tr(
-        'Remove this connection and its saved authorization? Past run history remains readable.',
-        '删除此连接及其保存的授权？已有运行历史仍可查看。',
-      ),
-      confirm: tr('Remove connection', '删除连接'),
+      title: t('desktop.settingsModels.removeConnection'),
+      body: t('desktop.settingsModels.removeThisConnectionAndIts'),
+      confirm: t('desktop.settingsModels.removeConnection'),
     };
   };
 
@@ -800,16 +775,16 @@ function LifecycleConfirmModal(props: { connection: ModelConnection; mode: Lifec
       <div class="live-stack">
         <p>{copy().body}</p>
         <div class="provider-impact-box">
-          <h3>{tr('Used by', '受影响的使用位置')}</h3>
+          <h3>{t('desktop.settingsModels.usedBy')}</h3>
           <Loading active={affected.loading()} />
           <Show when={affected.data()}>{(rows) => <ImpactRows rows={rows()} />}</Show>
           <ErrorNotice error={affected.error()} onRetry={affected.refresh} />
         </div>
         <ErrorNotice error={action.error()} />
         <div class="dialog-footer-actions">
-          <Action onClick={props.onClose}>{t('cancel')}</Action>
+          <Action onClick={props.onClose}>{t('desktop.base.cancel')}</Action>
           <Action primary disabled={action.pending()} onClick={confirm}>
-            {action.pending() ? tr('Working…', '正在处理…') : copy().confirm}
+            {action.pending() ? t('desktop.settingsCapabilities.working') : copy().confirm}
           </Action>
         </div>
       </div>
@@ -818,7 +793,7 @@ function LifecycleConfirmModal(props: { connection: ModelConnection; mode: Lifec
 }
 
 function ConnectionRuntime(props: { kind: ManagedRuntime; connection: ModelConnection }) {
-  const { tr } = usePreferences();
+  const { t } = usePreferences();
   const runtime = createRuntimePreparation(props.kind);
   const action = createHostAction();
   const working = () => ['locating', 'downloading', 'verifying', 'installing'].includes(runtime.status().phase);
@@ -839,9 +814,9 @@ function ConnectionRuntime(props: { kind: ManagedRuntime; connection: ModelConne
       </Show>
       <Show when={props.connection.executable}>
         <div class="provider-info-row">
-          <span class="muted">{tr('Runtime override', '运行时覆盖')}</span>
+          <span class="muted">{t('desktop.settingsModels.runtimeOverride')}</span>
           <Action disabled={action.pending()} onClick={() => prepare(true)}>
-            {tr('Use the app-managed version', '使用应用管理的版本')}
+            {t('desktop.settingsModels.useTheAppManagedVersion')}
           </Action>
         </div>
       </Show>

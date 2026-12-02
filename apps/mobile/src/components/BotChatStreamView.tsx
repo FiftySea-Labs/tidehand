@@ -15,7 +15,7 @@ import type { MobileChatAttachment, MobileChatMessage } from '../features/bots/b
 import type { MobileControlActionRecord } from '../features/bots/controlAndInsightsStore';
 import type { MobileArtifactRecord, MobileTurnChangeSetSummary } from '../features/files/diffAndFilesStore';
 import { formatRemoteErrorMessage } from '../features/security/aclPermissions';
-import { translateMobile, type MobileLanguage } from '../i18n';
+import { tMobile, translateMobile, type MobileLanguage } from '../i18n';
 import { useSessionQueued, useSessionStream } from '../stores/remoteStores';
 import { useMobileTheme } from '../theme/ThemeProvider';
 import { AppliedActionList } from './AppliedActionList';
@@ -75,17 +75,11 @@ const BotChatMessageRow = React.memo(function BotChatMessageRow(props: {
         : undefined;
     const statusText =
       d.status === 'succeeded'
-        ? language === 'zh-CN'
-          ? '已完成'
-          : 'Done'
+        ? tMobile(language, 'mobile.bots.done')
         : d.status === 'cancelled'
-          ? language === 'zh-CN'
-            ? '已取消'
-            : 'Cancelled'
+          ? tMobile(language, 'domain.status.cancelled')
           : d.status === 'failed'
-            ? language === 'zh-CN'
-              ? '失败'
-              : 'Failed'
+            ? tMobile(language, 'domain.status.failed')
             : d.status;
     return (
       <Pressable onLongPress={() => props.onLongPress(msg)} style={styles.messageRow}>
@@ -149,7 +143,7 @@ const BotChatMessageRow = React.memo(function BotChatMessageRow(props: {
           }}
         >
           <Text style={{ color: theme.colors.muted, fontSize: 12 }} numberOfLines={1}>
-            {msg.kind === 'compaction' ? (language === 'zh-CN' ? '已压缩上下文' : 'Context compacted') : msg.text}
+            {msg.kind === 'compaction' ? tMobile(language, 'mobile.bots.contextCompacted') : msg.text}
           </Text>
         </View>
       </View>
@@ -345,15 +339,13 @@ const BotLiveStreamFooter = React.memo(function BotLiveStreamFooter(props: {
                       if (!nextText || !props.sessionId) return;
                       void props
                         .onUpdateQueuedMessage(props.sessionId, q.runId, nextText)
-                        .then(() =>
-                          props.onNotice(props.language === 'zh-CN' ? '已更新排队消息' : 'Queued message updated'),
-                        )
+                        .then(() => props.onNotice(tMobile(props.language, 'mobile.bots.queuedMessageUpdated')))
                         .catch((err) => props.onNotice(formatRemoteErrorMessage(err, props.language)));
                     }}
                     hitSlop={6}
                   >
                     <Text style={{ color: theme.colors.accent, fontSize: 12, fontWeight: '600' }}>
-                      {props.language === 'zh-CN' ? '保存' : 'Save'}
+                      {tMobile(props.language, 'common.action.save')}
                     </Text>
                   </Pressable>
                   <Pressable onPress={() => setEditingQueuedRunId(null)} hitSlop={6}>
@@ -374,7 +366,7 @@ const BotLiveStreamFooter = React.memo(function BotLiveStreamFooter(props: {
                       hitSlop={6}
                     >
                       <Text style={{ color: theme.colors.textSecondary, fontSize: 11.5, fontWeight: '600' }}>
-                        {props.language === 'zh-CN' ? '编辑' : 'Edit'}
+                        {tMobile(props.language, 'common.action.edit')}
                       </Text>
                     </Pressable>
                   ) : null}
@@ -389,7 +381,7 @@ const BotLiveStreamFooter = React.memo(function BotLiveStreamFooter(props: {
                       hitSlop={6}
                     >
                       <Text style={{ color: theme.colors.accent, fontSize: 11.5, fontWeight: '600' }}>
-                        {props.language === 'zh-CN' ? '插话' : 'Steer'}
+                        {tMobile(props.language, 'mobile.bots.steer')}
                       </Text>
                     </Pressable>
                   ) : null}

@@ -7,7 +7,7 @@ import type {
   MobileUsageSummary,
 } from '../features/bots/controlAndInsightsStore';
 import { formatRemoteErrorMessage } from '../features/security/aclPermissions';
-import type { MobileLanguage } from '../i18n';
+import { tMobile, type MobileLanguage } from '../i18n';
 import { useMobileTheme } from '../theme/ThemeProvider';
 import { Reicon } from './Reicon';
 
@@ -38,10 +38,10 @@ function formatUsd(n?: number | null): string {
 }
 
 function rangeLabel(range: UsageRangeKey, lang: MobileLanguage): string {
-  if (range === 'today') return lang === 'zh-CN' ? '今天' : 'Today';
-  if (range === '7d') return lang === 'zh-CN' ? '7 天' : '7d';
-  if (range === '30d') return lang === 'zh-CN' ? '30 天' : '30d';
-  return lang === 'zh-CN' ? '全部' : 'All';
+  if (range === 'today') return tMobile(lang, 'common.time.today');
+  if (range === '7d') return tMobile(lang, 'mobile.bots.7d');
+  if (range === '30d') return tMobile(lang, 'mobile.bots.30d');
+  return tMobile(lang, 'mobile.inbox.all');
 }
 
 /**
@@ -123,7 +123,7 @@ export function UsageOverviewModal(props: {
       <SafeAreaView style={[styles.screen, { backgroundColor: theme.colors.background }]} edges={['top', 'bottom']}>
         <View style={[styles.header, { borderBottomColor: theme.colors.border }]}>
           <Text style={{ color: theme.colors.text, fontSize: 18, fontWeight: '700', flex: 1 }}>
-            {props.language === 'zh-CN' ? '用量与配额' : 'Usage & Quotas'}
+            {tMobile(props.language, 'mobile.settings.usageQuotas')}
           </Text>
           <Pressable
             onPress={() => void loadAll(range, true)}
@@ -131,7 +131,7 @@ export function UsageOverviewModal(props: {
             style={{ paddingHorizontal: 6, paddingVertical: 4 }}
           >
             <Text style={{ color: theme.colors.accent, fontSize: 13.5, fontWeight: '600' }}>
-              {props.language === 'zh-CN' ? '刷新' : 'Refresh'}
+              {tMobile(props.language, 'common.action.refresh')}
             </Text>
           </Pressable>
           <Pressable onPress={props.onClose} hitSlop={8} style={{ padding: 4 }}>
@@ -194,7 +194,7 @@ export function UsageOverviewModal(props: {
                   style={[styles.kpiCell, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border }]}
                 >
                   <Text style={{ color: theme.colors.muted, fontSize: 12 }}>
-                    {props.language === 'zh-CN' ? '总 Token' : 'Total Tokens'}
+                    {tMobile(props.language, 'mobile.bots.totalTokens')}
                   </Text>
                   <Text style={{ color: theme.colors.text, fontSize: 22, fontWeight: '700' }}>
                     {formatTokens(totals?.totalTokens)}
@@ -204,7 +204,7 @@ export function UsageOverviewModal(props: {
                   style={[styles.kpiCell, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border }]}
                 >
                   <Text style={{ color: theme.colors.muted, fontSize: 12 }}>
-                    {props.language === 'zh-CN' ? '预估 API 费用' : 'Est. API Cost'}
+                    {tMobile(props.language, 'mobile.bots.estApiCost')}
                   </Text>
                   <Text style={{ color: theme.colors.text, fontSize: 22, fontWeight: '700' }}>
                     {formatUsd(totals?.apiCostUsd)}
@@ -214,7 +214,7 @@ export function UsageOverviewModal(props: {
                   style={[styles.kpiCell, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border }]}
                 >
                   <Text style={{ color: theme.colors.muted, fontSize: 12 }}>
-                    {props.language === 'zh-CN' ? '执行次数' : 'Runs'}
+                    {tMobile(props.language, 'mobile.bots.runs')}
                   </Text>
                   <Text style={{ color: theme.colors.text, fontSize: 20, fontWeight: '700' }}>
                     {totals?.runCount ?? 0}
@@ -224,7 +224,7 @@ export function UsageOverviewModal(props: {
                   style={[styles.kpiCell, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border }]}
                 >
                   <Text style={{ color: theme.colors.muted, fontSize: 12 }}>
-                    {props.language === 'zh-CN' ? '缓存命中' : 'Cache Hit'}
+                    {tMobile(props.language, 'mobile.bots.cacheHit')}
                   </Text>
                   <Text style={{ color: theme.colors.text, fontSize: 20, fontWeight: '700' }}>
                     {typeof totals?.cacheHitRate === 'number' ? `${Math.round(totals.cacheHitRate * 100)}%` : '—'}
@@ -238,13 +238,13 @@ export function UsageOverviewModal(props: {
                   style={[styles.section, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border }]}
                 >
                   <Text style={{ color: theme.colors.text, fontSize: 15, fontWeight: '600' }}>
-                    {props.language === 'zh-CN' ? '我的个人配额' : 'My Personal Quota'}
+                    {tMobile(props.language, 'mobile.bots.myPersonalQuota')}
                   </Text>
                   <View style={{ gap: 10 }}>
                     <View style={{ gap: 4 }}>
                       <View style={styles.rowBetween}>
                         <Text style={{ color: theme.colors.textSecondary, fontSize: 13 }}>
-                          {props.language === 'zh-CN' ? '今日 Token' : 'Daily Tokens'}
+                          {tMobile(props.language, 'mobile.bots.dailyTokens')}
                         </Text>
                         <Text style={{ color: theme.colors.text, fontSize: 13, fontWeight: '600' }}>
                           {formatTokens(quotas.dailyTokensUsed)}
@@ -272,7 +272,7 @@ export function UsageOverviewModal(props: {
                       <View style={{ gap: 4 }}>
                         <View style={styles.rowBetween}>
                           <Text style={{ color: theme.colors.textSecondary, fontSize: 13 }}>
-                            {props.language === 'zh-CN' ? '本月费用' : 'Monthly Spend'}
+                            {tMobile(props.language, 'mobile.bots.monthlySpend')}
                           </Text>
                           <Text style={{ color: theme.colors.text, fontSize: 13, fontWeight: '600' }}>
                             {formatUsd(quotas.monthlyUsdSpent)} /{' '}
@@ -306,7 +306,7 @@ export function UsageOverviewModal(props: {
                   style={[styles.section, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border }]}
                 >
                   <Text style={{ color: theme.colors.text, fontSize: 15, fontWeight: '600' }}>
-                    {props.language === 'zh-CN' ? '模型账号配额' : 'Account Quotas'}
+                    {tMobile(props.language, 'mobile.bots.accountQuotas')}
                   </Text>
                   {quotas.connections.map((conn) => (
                     <View key={conn.connectionId} style={{ gap: 6 }}>
@@ -316,7 +316,7 @@ export function UsageOverviewModal(props: {
                       </Text>
                       {conn.windows.length === 0 ? (
                         <Text style={{ color: theme.colors.muted, fontSize: 12 }}>
-                          {props.language === 'zh-CN' ? '暂无窗口配额数据' : 'No quota window data'}
+                          {tMobile(props.language, 'mobile.bots.noQuotaWindowData')}
                         </Text>
                       ) : (
                         conn.windows.map((win, idx) => (
@@ -357,7 +357,7 @@ export function UsageOverviewModal(props: {
                   style={[styles.section, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border }]}
                 >
                   <Text style={{ color: theme.colors.text, fontSize: 15, fontWeight: '600' }}>
-                    {props.language === 'zh-CN' ? '按模型分布' : 'By Model'}
+                    {tMobile(props.language, 'mobile.bots.byModel')}
                   </Text>
                   {breakdown.model.slice(0, 8).map((row) => (
                     <View key={row.key} style={{ gap: 4 }}>
@@ -391,7 +391,7 @@ export function UsageOverviewModal(props: {
                   style={[styles.section, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border }]}
                 >
                   <Text style={{ color: theme.colors.text, fontSize: 15, fontWeight: '600' }}>
-                    {props.language === 'zh-CN' ? '按助手/ 流程分布' : 'By BOT / Flow'}
+                    {tMobile(props.language, 'mobile.bots.byBotFlow')}
                   </Text>
                   {breakdown.executor.slice(0, 8).map((row) => (
                     <View key={row.key} style={{ gap: 4 }}>

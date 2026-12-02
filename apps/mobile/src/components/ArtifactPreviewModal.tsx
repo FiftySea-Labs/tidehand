@@ -5,7 +5,7 @@ import { SafeAreaProvider, SafeAreaView, initialWindowMetrics } from 'react-nati
 import { WebView } from 'react-native-webview';
 import { buildSandboxedArtifactHtml, isArtifactNavigationAllowed } from '../features/attention/attentionStore';
 import type { ArtifactPreviewKind } from '../features/media/binaryUtils';
-import type { MobileLanguage } from '../i18n';
+import { tMobile, type MobileLanguage } from '../i18n';
 import { useMobileTheme } from '../theme/ThemeProvider';
 import { Reicon } from './Reicon';
 import { RichMessageContent } from './RichMessageContent';
@@ -44,9 +44,7 @@ export function ArtifactPreviewModal(props: {
     try {
       const available = await Sharing.isAvailableAsync().catch(() => false);
       if (!available) {
-        setShareNote(
-          props.language === 'zh-CN' ? '当前设备暂不支持系统分享' : 'System sharing is unavailable on this device',
-        );
+        setShareNote(tMobile(props.language, 'mobile.workspace.systemSharingIsUnavailableOn'));
         return;
       }
       await Sharing.shareAsync(payload.localUri, {
@@ -54,7 +52,7 @@ export function ArtifactPreviewModal(props: {
         dialogTitle: payload.name,
       });
     } catch {
-      setShareNote(props.language === 'zh-CN' ? '分享未能完成' : 'Could not open share sheet');
+      setShareNote(tMobile(props.language, 'mobile.workspace.couldNotOpenShareSheet'));
     } finally {
       setSharing(false);
     }
@@ -92,7 +90,7 @@ export function ArtifactPreviewModal(props: {
                 style={[styles.shareBtn, { backgroundColor: theme.colors.quiet, borderRadius: theme.radius.pill }]}
               >
                 <Text style={{ color: theme.colors.text, fontSize: 12.5, fontWeight: '600' }}>
-                  {props.language === 'zh-CN' ? '分享/保存' : 'Share'}
+                  {tMobile(props.language, 'mobile.workspace.share')}
                 </Text>
               </Pressable>
             ) : null}
@@ -122,9 +120,7 @@ export function ArtifactPreviewModal(props: {
                 ]}
               >
                 <Text style={{ color: theme.colors.muted, fontSize: 11.5 }}>
-                  {props.language === 'zh-CN'
-                    ? '零出网 CSP 沙箱视图（已阻止外部网络与跳转）'
-                    : 'Zero-egress CSP sandbox (external network & navigation blocked)'}
+                  {tMobile(props.language, 'mobile.workspace.zeroEgressCspSandboxExternal')}
                 </Text>
               </View>
               <WebView
@@ -158,9 +154,7 @@ export function ArtifactPreviewModal(props: {
                 {payload.name}
               </Text>
               <Text style={{ color: theme.colors.muted, fontSize: 13, marginTop: 4, textAlign: 'center' }}>
-                {props.language === 'zh-CN'
-                  ? '此文件格式需通过系统应用查看，请点击右上角「分享/保存」。'
-                  : 'Use the Share button above to open or save this file in a system app.'}
+                {tMobile(props.language, 'mobile.workspace.useTheShareButtonAbove')}
               </Text>
             </View>
           )}

@@ -24,7 +24,7 @@ export function TurnDiffModal(props: {
   initialFile?: string;
   onClose: () => void;
 }) {
-  const { tr } = usePreferences();
+  const { t } = usePreferences();
   const detail = createHostQuery<TurnChangeSetDetail>('turnChanges.get', () =>
     props.flowId
       ? { flowId: props.flowId, changeSetId: props.changeSet.id }
@@ -107,7 +107,7 @@ export function TurnDiffModal(props: {
   }
 
   return (
-    <Modal title={tr('Workspace file diff', '工作区文件改动 Diff')} class="modal-wide" onClose={props.onClose}>
+    <Modal title={t('desktop.execution.workspaceFileDiff')} class="modal-wide" onClose={props.onClose}>
       <div class="turn-diff-modal">
         <Loading active={detail.loading()} />
         <ErrorNotice error={detail.error() ?? revertError()} onRetry={detail.refresh} />
@@ -115,7 +115,7 @@ export function TurnDiffModal(props: {
           {(data) => (
             <>
               <Show when={data().diffs.length > 1}>
-                <div class="turn-diff-tabs" role="tablist" aria-label={tr('Changed files', '改动文件')}>
+                <div class="turn-diff-tabs" role="tablist" aria-label={t('desktop.execution.changedFiles')}>
                   <For each={data().diffs}>
                     {(file) => (
                       <button
@@ -154,7 +154,7 @@ export function TurnDiffModal(props: {
                       when={file().hunks.length > 0}
                       fallback={
                         <pre class="turn-diff-raw">
-                          <code>{file().unifiedDiff || tr('No text diff available', '暂无文本差异')}</code>
+                          <code>{file().unifiedDiff || t('desktop.execution.noTextDiffAvailable')}</code>
                         </pre>
                       }
                     >
@@ -191,8 +191,8 @@ export function TurnDiffModal(props: {
                                         onClick={() => void handleRevertHunk(file().path, row.hunkIndex)}
                                       >
                                         {revertingKey() === key()
-                                          ? tr('Reverting…', '撤销中…')
-                                          : tr('Revert hunk', '撤销此块')}
+                                          ? t('desktop.execution.reverting')
+                                          : t('desktop.execution.revertHunk')}
                                       </button>
                                     </RemoteLockBox>
                                   </Show>

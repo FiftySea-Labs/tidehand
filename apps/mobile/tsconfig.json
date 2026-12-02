@@ -11,6 +11,12 @@
     "resolveJsonModule": true,
     "paths": {
       "@/*": ["./src/*"],
+      "@tidehand/i18n": ["../../packages/i18n/src/index.ts"],
+      "@tidehand/i18n/shared": ["../../packages/i18n/src/shared.ts"],
+      "@tidehand/i18n/mobile": ["../../packages/i18n/src/mobile.ts"],
+      "@tidehand/i18n/errors": ["../../packages/i18n/src/error-mapper.ts"],
+      "@tidehand/i18n/schedule": ["../../packages/i18n/src/schedule-format.ts"],
+      "@tidehand/i18n/format": ["../../packages/i18n/src/format.ts"],
       "@tidehand/remote-protocol": ["../../packages/remote-protocol/src/index.ts"],
       "@tidehand/remote-protocol/noble": ["../../packages/remote-protocol/src/crypto/noble.ts"],
       "@tidehand/remote-client": ["../../packages/remote-client/src/index.ts"]

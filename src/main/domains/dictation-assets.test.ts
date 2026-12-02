@@ -6,6 +6,7 @@ import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
+import { translateForShared } from '@tidehand/i18n/shared';
 import type { HostError } from '../../shared/host';
 import { DICTATION_LOCAL_MODELS } from '../../shared/dictation';
 import { extractVerifiedTarBz2, streamDownloadFile } from './dictation/downloader';
@@ -24,9 +25,10 @@ function sha256(buf: Buffer): string {
 }
 
 test('Dictation manifests stay synchronized with localized descriptors and strict host allowlist', () => {
+  const tZh = translateForShared('zh-CN');
   for (const descriptor of DICTATION_LOCAL_MODELS) {
-    assert.ok(descriptor.summaryZh.trim().length > 0, `Missing summaryZh for ${descriptor.id}`);
-    assert.ok(descriptor.languagesZh.trim().length > 0, `Missing languagesZh for ${descriptor.id}`);
+    assert.ok(tZh(descriptor.summaryKey).trim().length > 0, `Missing zh-CN summary for ${descriptor.id}`);
+    assert.ok(tZh(descriptor.languagesKey).trim().length > 0, `Missing zh-CN languages for ${descriptor.id}`);
     const manifest = DICTATION_MODEL_MANIFESTS[descriptor.id];
     assert.ok(manifest, `Missing manifest for ${descriptor.id}`);
     assert.equal(descriptor.downloadBytes, manifest.totalBytes, `Byte count mismatch for ${descriptor.id}`);

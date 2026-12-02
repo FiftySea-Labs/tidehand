@@ -1819,7 +1819,7 @@ export function createFlows(
     const quietMarker = prepared?.metadata?.silentWhenNoUpdate === true && run.text.trim() === NO_UPDATE_MARKER;
     const noUpdate = run.status === 'succeeded' && (!!noUpdateStage || quietMarker);
     const outputMode = prepared?.metadata?.outputMode as FlowOutputMode | undefined;
-    const wantsStructured = outputMode === 'json' || outputMode === 'table' || /^\s*(?:```json|[\[{])/i.test(run.text);
+    const wantsStructured = outputMode === 'json' || outputMode === 'table' || /^\s*(?:```json|[[{])/i.test(run.text);
     const structured = !noUpdate && wantsStructured ? extractStructuredJson(run.text) : undefined;
 
     if (

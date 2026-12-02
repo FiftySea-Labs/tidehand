@@ -22,7 +22,7 @@ export function ContextGauge(props: {
   busy?: boolean;
   onNewConversation: () => void;
 }) {
-  const { tr } = usePreferences();
+  const { t } = usePreferences();
   let wrapRef: HTMLDivElement | undefined;
   const [open, setOpen] = createSignal(false);
   const compactAction = createHostAction();
@@ -96,11 +96,11 @@ export function ContextGauge(props: {
         class={`context-gauge-trigger tone-${tone()}`}
         aria-expanded={open() ? 'true' : 'false'}
         aria-haspopup="dialog"
-        aria-label={tr(`Context usage ${percent()}%`, `上下文占用 ${percent()}%`)}
+        aria-label={t('desktop.bots.contextUsage', { p0: percent() })}
         title={
           context.data()
-            ? `${tr('Context', '上下文')}: ${formatCompactTokens(context.data()!.usedTokens)} / ${formatCompactTokens(context.data()!.windowTokens)} (${percent()}%)`
-            : tr('Context usage', '上下文占用')
+            ? `${t('desktop.bots.context')}: ${formatCompactTokens(context.data()!.usedTokens)} / ${formatCompactTokens(context.data()!.windowTokens)} (${percent()}%)`
+            : t('desktop.bots.contextUsage2')
         }
         onClick={() => setOpen((v) => !v)}
       >
@@ -122,8 +122,8 @@ export function ContextGauge(props: {
       </button>
 
       <Show when={open()}>
-        <div role="dialog" aria-label={tr('Context window', '上下文窗口')} class="action-popover context-popover">
-          <Show when={context.data()} fallback={<p class="muted">{tr('Calculating context…', '正在计算上下文…')}</p>}>
+        <div role="dialog" aria-label={t('desktop.bots.contextWindow')} class="action-popover context-popover">
+          <Show when={context.data()} fallback={<p class="muted">{t('desktop.bots.calculatingContext')}</p>}>
             {(info) => {
               const total = () => Math.max(1, info().windowTokens);
               const cat = () => info().categories;
@@ -131,13 +131,13 @@ export function ContextGauge(props: {
               return (
                 <div class="context-popover-body">
                   <div class="context-popover-head">
-                    <strong>{tr('Context window', '上下文窗口')}</strong>
+                    <strong>{t('desktop.bots.contextWindow')}</strong>
                     <span class={`context-pct tone-${tone()}`}>{percent()}%</span>
                   </div>
                   <p class="muted context-tokens-line">
                     {formatCompactTokens(info().usedTokens)} / {formatCompactTokens(info().windowTokens)}
                     {' · '}
-                    {info().estimated ? tr('estimated', '估算') : tr('reported', '实测')}
+                    {info().estimated ? t('desktop.bots.estimated') : t('desktop.bots.reported')}
                   </p>
                   <div class="context-bar" aria-hidden="true">
                     <span class="ctx-seg ctx-system" style={{ width: segPct(cat().system) }} />
@@ -149,28 +149,28 @@ export function ContextGauge(props: {
                     <div>
                       <dt>
                         <i class="ctx-dot ctx-system" />
-                        {tr('System & rules', '身份与规则')}
+                        {t('desktop.bots.systemRules')}
                       </dt>
                       <dd>{formatCompactTokens(cat().system)}</dd>
                     </div>
                     <div>
                       <dt>
                         <i class="ctx-dot ctx-memory" />
-                        {tr('Memory', '生效记忆')}
+                        {t('desktop.bots.memory')}
                       </dt>
                       <dd>{formatCompactTokens(cat().memory)}</dd>
                     </div>
                     <div>
                       <dt>
                         <i class="ctx-dot ctx-tools" />
-                        {tr('Tools & skills', '工具与技能')}
+                        {t('desktop.bots.toolsSkills')}
                       </dt>
                       <dd>{formatCompactTokens(cat().tools + cat().skills)}</dd>
                     </div>
                     <div>
                       <dt>
                         <i class="ctx-dot ctx-messages" />
-                        {tr('Messages', '对话消息')}
+                        {t('desktop.bots.messages')}
                       </dt>
                       <dd>{formatCompactTokens(cat().messages)}</dd>
                     </div>
@@ -178,7 +178,7 @@ export function ContextGauge(props: {
                   <Show when={info().lastCompaction}>
                     {(last) => (
                       <p class="muted context-compaction-note">
-                        {tr('Last compacted:', '上次压缩：')} {formatCompactTokens(last().beforeTokens)} →{' '}
+                        {t('desktop.bots.lastCompacted')} {formatCompactTokens(last().beforeTokens)} →{' '}
                         {formatCompactTokens(last().afterTokens)}
                       </p>
                     )}
@@ -186,7 +186,7 @@ export function ContextGauge(props: {
                   <Show when={compactedNote()}>
                     {(note) => (
                       <p class="context-compaction-ok">
-                        {tr('Compacted:', '已压缩：')} {note()}
+                        {t('desktop.bots.compacted')} {note()}
                       </p>
                     )}
                   </Show>
@@ -202,7 +202,7 @@ export function ContextGauge(props: {
                       }
                       onClick={compact}
                     >
-                      {compactAction.pending() ? tr('Compacting…', '压缩中…') : tr('Compact', '压缩上下文')}
+                      {compactAction.pending() ? t('desktop.bots.compacting') : t('desktop.bots.compact')}
                     </Action>
                     <Action
                       disabled={props.disabled}
@@ -211,7 +211,7 @@ export function ContextGauge(props: {
                         props.onNewConversation();
                       }}
                     >
-                      {tr('New chat', '新建对话')}
+                      {t('desktop.bots.newChat')}
                     </Action>
                   </div>
                 </div>

@@ -15,7 +15,7 @@ import {
 import { SafeAreaView } from 'react-native-safe-area-context';
 import type { MobileGlobalSearchHit, MobileGlobalSearchKind } from '../features/bots/controlAndInsightsStore';
 import { formatRemoteErrorMessage } from '../features/security/aclPermissions';
-import type { MobileLanguage } from '../i18n';
+import { tMobile, type MobileLanguage } from '../i18n';
 import { useMobileTheme } from '../theme/ThemeProvider';
 import { Reicon, type ReiconName } from './Reicon';
 
@@ -29,14 +29,14 @@ const KIND_FILTERS: readonly ('all' | MobileGlobalSearchKind)[] = [
 ];
 
 function kindLabel(kind: 'all' | MobileGlobalSearchKind, lang: MobileLanguage): string {
-  if (kind === 'all') return lang === 'zh-CN' ? '全部' : 'All';
+  if (kind === 'all') return tMobile(lang, 'mobile.inbox.all');
   if (kind === 'bot') return 'BOT';
-  if (kind === 'group_chat') return lang === 'zh-CN' ? '群聊' : 'Groups';
-  if (kind === 'flow') return lang === 'zh-CN' ? '流程' : 'Flows';
-  if (kind === 'session') return lang === 'zh-CN' ? '对话' : 'Sessions';
-  if (kind === 'message') return lang === 'zh-CN' ? '消息' : 'Messages';
-  if (kind === 'memory') return lang === 'zh-CN' ? '记忆' : 'Memory';
-  return lang === 'zh-CN' ? '定时' : 'Schedules';
+  if (kind === 'group_chat') return tMobile(lang, 'mobile.workspace.groups');
+  if (kind === 'flow') return tMobile(lang, 'domain.nav.flows');
+  if (kind === 'session') return tMobile(lang, 'mobile.workspace.sessions');
+  if (kind === 'message') return tMobile(lang, 'mobile.workspace.messages');
+  if (kind === 'memory') return tMobile(lang, 'mobile.bots.memory');
+  return tMobile(lang, 'domain.nav.schedules');
 }
 
 function kindIcon(kind: MobileGlobalSearchKind): ReiconName {
@@ -182,11 +182,7 @@ export function GlobalSearchModal(props: {
               ref={inputRef}
               value={query}
               onChangeText={setQuery}
-              placeholder={
-                props.language === 'zh-CN'
-                  ? '搜索助手、群聊、流程、消息或记忆…'
-                  : 'Search BOTs, groups, flows, messages, memory…'
-              }
+              placeholder={tMobile(props.language, 'mobile.workspace.searchBotsGroupsFlowsMessages')}
               placeholderTextColor={theme.colors.muted}
               returnKeyType="search"
               autoCorrect={false}
@@ -201,7 +197,7 @@ export function GlobalSearchModal(props: {
           </View>
           <Pressable onPress={props.onClose} hitSlop={8} style={{ paddingHorizontal: 4 }}>
             <Text style={{ color: theme.colors.accent, fontSize: 15, fontWeight: '600' }}>
-              {props.language === 'zh-CN' ? '取消' : 'Cancel'}
+              {tMobile(props.language, 'common.action.cancel')}
             </Text>
           </Pressable>
         </View>
@@ -254,7 +250,7 @@ export function GlobalSearchModal(props: {
           <View style={styles.centerBox}>
             <Reicon name="search" color={theme.colors.muted} size={24} boxSize={32} />
             <Text style={{ color: theme.colors.muted, fontSize: 14, marginTop: 8 }}>
-              {props.language === 'zh-CN' ? '输入关键词检索当前主机' : 'Type keywords to search this Mac'}
+              {tMobile(props.language, 'mobile.workspace.typeKeywordsToSearchThis')}
             </Text>
           </View>
         ) : (
@@ -271,7 +267,7 @@ export function GlobalSearchModal(props: {
             ListEmptyComponent={
               <View style={styles.centerBox}>
                 <Text style={{ color: theme.colors.muted, fontSize: 14 }}>
-                  {props.language === 'zh-CN' ? '没有找到匹配结果' : 'No matching results'}
+                  {tMobile(props.language, 'mobile.workspace.noMatchingResults')}
                 </Text>
               </View>
             }

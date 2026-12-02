@@ -47,7 +47,7 @@ export function RouteFlowMap(props: {
   routes: ModelRoute[];
   onSelectRoute: (route: ModelRoute) => void;
 }) {
-  const { t, tr } = usePreferences();
+  const { t } = usePreferences();
 
   const buildBand = (title: string, items: ModelRoute[]): FlowBand | undefined => {
     if (!items.length) return undefined;
@@ -96,17 +96,17 @@ export function RouteFlowMap(props: {
   const bands = () =>
     [
       buildBand(
-        t('byModel'),
+        t('desktop.base.byModel'),
         props.routes.filter((route) => route.kind === 'modelRoute'),
       ),
       buildBand(
-        t('byProvider'),
+        t('desktop.base.byProvider'),
         props.routes.filter((route) => route.kind === 'providerRoute' && !route.accountPool),
       ),
     ].filter((band): band is FlowBand => !!band);
 
   return (
-    <section class="route-flow-map" aria-label={tr('Routing map', '路由关系图')}>
+    <section class="route-flow-map" aria-label={t('desktop.settingsModels.routingMap')}>
       <For each={bands()}>
         {(band, bandIndex) => {
           const height = Math.max(bandHeight(band.routes.length), bandHeight(band.sources.length));
@@ -114,7 +114,7 @@ export function RouteFlowMap(props: {
             <div class={['route-flow-band', { 'has-divider': bandIndex() > 0 }]}>
               <div class="route-flow-head">
                 <span>{band.title}</span>
-                <span>{tr('Sources', '来源')}</span>
+                <span>{t('desktop.settingsModels.sources2')}</span>
               </div>
               <div class="route-flow-canvas" style={{ 'min-height': `${height}px` }}>
                 <div class="route-flow-col">
@@ -130,7 +130,7 @@ export function RouteFlowMap(props: {
                         </span>
                         <span class="route-flow-route-copy">
                           <strong>{route.name}</strong>
-                          <small class="muted">{strategyLabel(route.strategy, tr)}</small>
+                          <small class="muted">{strategyLabel(route.strategy, t)}</small>
                         </span>
                       </button>
                     )}

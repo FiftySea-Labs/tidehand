@@ -2,7 +2,9 @@ import { createEffect, createMemo, createSignal, For, onCleanup, Show } from 'so
 import type { AppCatalogCategory } from '../../../shared/app-catalog';
 import { createHostQuery, invoke } from '../../app/host';
 import { RemoteLockBox, useRemoteContext } from '../../app/remote-context';
-import { usePreferences } from '../../i18n/preferences';
+import type { DesktopTranslate } from '@tidehand/i18n/desktop';
+import { translateForShared } from '@tidehand/i18n/shared';
+import { useI18n, usePreferences } from '../../i18n/preferences';
 import { Action, Empty, Modal } from '../../ui/components';
 import { Icon } from '../../ui/icons';
 import { CommandButton, ErrorNotice, Loading, Status, SwitchControl } from '../../ui/live';
@@ -14,10 +16,10 @@ import type { AppCatalogResponse, AppCatalogViewEntry, McpServer } from './capab
 type AppsTab = 'catalog' | 'connected' | 'local';
 type CategoryFilter = 'all' | AppCatalogCategory;
 
-function transportChip(server: McpServer, tr: (en: string, zh: string) => string): string {
-  if (server.transport === 'stdio') return tr('Local stdio', '本机命令');
-  if (server.authKind === 'oauth') return tr('HTTP · OAuth', 'HTTP · OAuth');
-  if (server.authKind === 'headers') return tr('HTTP · Key', 'HTTP · 凭据');
+function transportChip(server: McpServer, t: DesktopTranslate): string {
+  if (server.transport === 'stdio') return t('desktop.settingsCapabilities.localStdio');
+  if (server.authKind === 'oauth') return t('desktop.settingsCapabilities.httpOauth');
+  if (server.authKind === 'headers') return t('desktop.settingsCapabilities.httpKey');
   return 'HTTP';
 }
 
@@ -29,7 +31,8 @@ function statusDotClass(server: McpServer): string {
 }
 
 export function McpSettings(props: { initialTab?: AppsTab } = {}) {
-  const { t, tr, language } = usePreferences();
+  const { t } = usePreferences();
+  const { t: ti } = useI18n();
   const remote = useRemoteContext();
   const servers = createHostQuery<McpServer[]>('tools.list', () => ({}), true);
   const catalog = createHostQuery<AppCatalogResponse>('apps.catalog', () => (remote.isRemote() ? undefined : {}), true);
@@ -145,11 +148,13 @@ export function McpSettings(props: { initialTab?: AppsTab } = {}) {
     return entries.filter((entry) => {
       if (cat !== 'all' && entry.category !== cat) return false;
       if (!term) return true;
+      const tEn = translateForShared('en');
+      const tZh = translateForShared('zh-CN');
       return (
         entry.name.toLowerCase().includes(term) ||
-        (entry.nameZh ?? '').toLowerCase().includes(term) ||
-        entry.tagline.toLowerCase().includes(term) ||
-        entry.taglineZh.toLowerCase().includes(term)
+        tZh(entry.nameKey).toLowerCase().includes(term) ||
+        tEn(entry.taglineKey).toLowerCase().includes(term) ||
+        tZh(entry.taglineKey).toLowerCase().includes(term)
       );
     });
   });
@@ -203,28 +208,28 @@ export function McpSettings(props: { initialTab?: AppsTab } = {}) {
   }
 
   const categories: { value: CategoryFilter; label: () => string }[] = [
-    { value: 'all', label: () => t('all') },
-    { value: 'productivity', label: () => tr('Productivity', '办公协作') },
-    { value: 'development', label: () => tr('Development', '研发工具') },
+    { value: 'all', label: () => t('desktop.base.all') },
+    { value: 'productivity', label: () => t('desktop.settingsCapabilities.productivity') },
+    { value: 'development', label: () => t('desktop.settingsCapabilities.development') },
     { value: 'macos', label: () => 'macOS' },
-    { value: 'knowledge', label: () => tr('Knowledge', '文档知识') },
+    { value: 'knowledge', label: () => t('desktop.settingsCapabilities.knowledge') },
   ];
 
   return (
     <>
       <div class="model-settings-header">
         <div class="model-settings-top">
-          <h2>{t('mcp')}</h2>
+          <h2>{t('desktop.base.mcp')}</h2>
           <RemoteLockBox inline class="live-actions model-settings-actions">
             <Action icon="globe" onClick={() => setRegistryOpen(true)}>
-              {tr('Registry', '在线市场')}
+              {t('desktop.settingsCapabilities.registry')}
             </Action>
             <Action primary icon="plus" onClick={() => setEditor('new')}>
-              {tr('Add custom MCP', '添加自定义 MCP')}
+              {t('desktop.settingsCapabilities.addCustomMcp')}
             </Action>
           </RemoteLockBox>
         </div>
-        <div class="model-settings-tabs" role="tablist" aria-label={t('mcp')}>
+        <div class="model-settings-tabs" role="tablist" aria-label={t('desktop.base.mcp')}>
           <button
             type="button"
             role="tab"
@@ -232,7 +237,7 @@ export function McpSettings(props: { initialTab?: AppsTab } = {}) {
             aria-selected={tab() === 'catalog' ? 'true' : 'false'}
             onClick={() => setTab('catalog')}
           >
-            {tr('Catalog', '精选目录')}
+            {t('desktop.settingsCapabilities.catalog')}
           </button>
           <button
             type="button"
@@ -241,7 +246,7 @@ export function McpSettings(props: { initialTab?: AppsTab } = {}) {
             aria-selected={tab() === 'connected' ? 'true' : 'false'}
             onClick={() => setTab('connected')}
           >
-            <span>{tr('Connected', '已接入')}</span>
+            <span>{t('desktop.settingsCapabilities.connected')}</span>
             <Show when={(servers.data()?.length ?? 0) > 0}>
               <span class="tab-count">{servers.data()!.length}</span>
             </Show>
@@ -253,7 +258,7 @@ export function McpSettings(props: { initialTab?: AppsTab } = {}) {
             aria-selected={tab() === 'local' ? 'true' : 'false'}
             onClick={() => setTab('local')}
           >
-            {tr('Local', '本机能力')}
+            {t('desktop.settingsCapabilities.local')}
           </button>
         </div>
       </div>
@@ -268,11 +273,11 @@ export function McpSettings(props: { initialTab?: AppsTab } = {}) {
               <input
                 type="search"
                 value={query()}
-                placeholder={tr('Search apps…', '搜索应用…')}
+                placeholder={t('desktop.settingsCapabilities.searchApps')}
                 onInput={(event) => setQuery(event.currentTarget.value)}
               />
             </label>
-            <div class="route-day-pills" role="group" aria-label={tr('Category', '分类')}>
+            <div class="route-day-pills" role="group" aria-label={t('desktop.settingsCapabilities.category')}>
               <For each={categories}>
                 {(item) => (
                   <button
@@ -295,24 +300,24 @@ export function McpSettings(props: { initialTab?: AppsTab } = {}) {
             when={filteredCatalog().length}
             fallback={
               <Show when={!catalog.loading()}>
-                <Empty icon="plug" compact label={t('noMatches')} />
+                <Empty icon="plug" compact label={t('desktop.base.noMatches')} />
               </Show>
             }
           >
             <ul class="apps-catalog-grid">
               <For each={filteredCatalog()}>
                 {(entry) => {
-                  const title = () => (language() === 'zh-CN' && entry.nameZh ? entry.nameZh : entry.name);
-                  const tagline = () => (language() === 'zh-CN' ? entry.taglineZh : entry.tagline);
+                  const title = () => ti(entry.nameKey);
+                  const tagline = () => ti(entry.taglineKey);
                   const connectedCount = () => entry.installedServers.length;
                   const authLabel = () =>
                     entry.transport === 'stdio'
-                      ? tr('Local Mac', '本机 Mac')
+                      ? t('desktop.settingsCapabilities.localMac')
                       : entry.authKind === 'oauth'
                         ? 'OAuth'
                         : entry.authKind === 'headers'
-                          ? tr('API Key', '令牌')
-                          : tr('Open', '免登录');
+                          ? t('desktop.settingsCapabilities.apiKey2')
+                          : t('desktop.settingsCapabilities.open');
                   return (
                     <li class="apps-catalog-row">
                       <div class="apps-catalog-main">
@@ -322,8 +327,8 @@ export function McpSettings(props: { initialTab?: AppsTab } = {}) {
                           <Show when={connectedCount() > 0}>
                             <span class="status-chip passed">
                               {connectedCount() === 1
-                                ? tr('Connected', '已接入')
-                                : tr(`${connectedCount()} accounts`, `${connectedCount()} 个账号`)}
+                                ? t('desktop.settingsCapabilities.connected')
+                                : t('desktop.settingsCapabilities.accounts', { p0: connectedCount() })}
                             </span>
                           </Show>
                         </div>
@@ -332,10 +337,10 @@ export function McpSettings(props: { initialTab?: AppsTab } = {}) {
                       <div class="apps-catalog-actions">
                         <Action onClick={() => setConnectingEntry(entry)}>
                           {connectedCount() > 0 && entry.multiAccount
-                            ? tr('Add account', '添加账号')
+                            ? t('desktop.settingsCapabilities.addAccount')
                             : connectedCount() > 0
-                              ? tr('Reconnect', '重新配置')
-                              : tr('Connect', '连接')}
+                              ? t('desktop.settingsCapabilities.reconnect')
+                              : t('desktop.nav.connect')}
                         </Action>
                       </div>
                     </li>
@@ -355,7 +360,7 @@ export function McpSettings(props: { initialTab?: AppsTab } = {}) {
             when={servers.data()?.length}
             fallback={
               <Show when={!servers.loading()}>
-                <Empty icon="plug" compact label={t('noServers')} />
+                <Empty icon="plug" compact label={t('desktop.base.noServers')} />
               </Show>
             }
           >
@@ -373,36 +378,36 @@ export function McpSettings(props: { initialTab?: AppsTab } = {}) {
                         <div class="apps-catalog-title">
                           <span class={statusDotClass(server)} />
                           <strong>{server.name}</strong>
-                          <span class="status-chip">{transportChip(server, tr)}</span>
+                          <span class="status-chip">{transportChip(server, t)}</span>
                           <Show when={isProgressiveActive()}>
-                            <span class="status-chip info">{tr('Progressive', '渐进发现')}</span>
+                            <span class="status-chip info">{t('desktop.settingsCapabilities.progressive')}</span>
                           </Show>
                           <Show when={server.authKind === 'oauth'}>
                             <span
                               class={`status-chip ${server.oauthStatus === 'signed_in' ? 'passed' : server.oauthStatus === 'expired' ? 'warn' : ''}`}
                             >
                               {server.oauthStatus === 'signed_in'
-                                ? tr('Signed in', '已登录')
+                                ? t('desktop.settingsCapabilities.signedIn')
                                 : server.oauthStatus === 'pending' || oauthServerId() === server.id
-                                  ? tr('Waiting sign-in…', '等待浏览器登录…')
+                                  ? t('desktop.settingsCapabilities.waitingSignIn')
                                   : server.oauthStatus === 'expired'
-                                    ? tr('Expired', '授权已过期')
-                                    : tr('Sign-in needed', '待登录')}
+                                    ? t('desktop.settingsCapabilities.expired')
+                                    : t('desktop.settingsCapabilities.signInNeeded')}
                             </span>
                           </Show>
                         </div>
-                        <Status value={server.enabled ? server.status : t('paused')} />
+                        <Status value={server.enabled ? server.status : t('desktop.base.paused')} />
                       </div>
                       <p class="muted app-server-target">
                         {server.transport === 'http' ? server.url : server.command}
                         <Show when={server.tools.length > 0}>
                           {' · '}
                           {enabledToolCount() < server.tools.length
-                            ? tr(
-                                `${enabledToolCount()}/${server.tools.length} tools`,
-                                `${enabledToolCount()}/${server.tools.length} 个工具已启用`,
-                              )
-                            : tr(`${server.tools.length} tools`, `${server.tools.length} 个工具`)}
+                            ? t('desktop.settingsCapabilities.tools', {
+                                p0: enabledToolCount(),
+                                count: server.tools.length,
+                              })
+                            : t('desktop.settingsCapabilities.tools2', { count: server.tools.length })}
                         </Show>
                       </p>
                       <div class="live-actions row-secondary">
@@ -417,38 +422,38 @@ export function McpSettings(props: { initialTab?: AppsTab } = {}) {
                                   onClick={() => void startServerOAuth(server)}
                                 >
                                   {oauthServerId() === server.id
-                                    ? tr('Signing in…', '登录中…')
-                                    : tr('Sign in', '登录授权')}
+                                    ? t('desktop.settingsCapabilities.signingIn')
+                                    : t('desktop.settingsCapabilities.signIn')}
                                 </Action>
                               }
                             >
                               <CommandButton
                                 action="tools.oauthSignOut"
-                                label={tr('Sign out', '退出登录')}
+                                label={t('desktop.settingsCapabilities.signOut')}
                                 input={() => ({ serverId: server.id, expectedVersion: server.version })}
                               />
                             </Show>
                           </Show>
-                          <Action onClick={() => setEditor(server)}>{t('edit')}</Action>
+                          <Action onClick={() => setEditor(server)}>{t('desktop.base.edit')}</Action>
                           <Action
                             disabled={!server.enabled || testingServerId() === server.id}
                             onClick={() => void runTestConnection(server)}
                           >
                             {testingServerId() === server.id
-                              ? tr('Working…', '正在处理…')
-                              : tr('Test connection', '测试连接')}
+                              ? t('desktop.settingsCapabilities.working')
+                              : t('desktop.settingsCapabilities.testConnection')}
                           </Action>
                         </RemoteLockBox>
                         <CommandButton
                           action="tools.setEnabled"
-                          label={server.enabled ? tr('Pause', '停用') : tr('Enable', '启用')}
+                          label={server.enabled ? t('desktop.bots.pause') : t('common.action.enable')}
                           input={() => ({ id: server.id, expectedVersion: server.version, enabled: !server.enabled })}
                         />
                         <RemoteLockBox inline>
                           <CommandButton
                             action="tools.delete"
-                            label={tr('Remove', '移除')}
-                            confirm={tr('Remove this app connection?', '移除此应用连接？')}
+                            label={t('common.action.remove')}
+                            confirm={t('desktop.settingsCapabilities.removeThisAppConnection')}
                             input={() => ({ id: server.id, expectedVersion: server.version })}
                           />
                         </RemoteLockBox>
@@ -457,31 +462,31 @@ export function McpSettings(props: { initialTab?: AppsTab } = {}) {
                       <Show when={server.tools.length}>
                         <details class="live-disclosure app-tools-disclosure">
                           <summary>
-                            {tr(
-                              `Available tools (${enabledToolCount()}/${server.tools.length})`,
-                              `可用工具（${enabledToolCount()}/${server.tools.length}）`,
-                            )}
+                            {t('desktop.settingsCapabilities.availableTools', {
+                              p0: enabledToolCount(),
+                              count: server.tools.length,
+                            })}
                           </summary>
                           <div class="app-tools-mode-row">
-                            <span class="muted">{tr('Tool discovery', '工具发现模式')}</span>
+                            <span class="muted">{t('desktop.settingsCapabilities.toolDiscovery')}</span>
                             <select
                               class="setting-select app-tools-mode-select"
-                              aria-label={tr('Tool discovery mode', '工具发现模式')}
+                              aria-label={t('desktop.settingsCapabilities.toolDiscoveryMode')}
                               value={discoveryMode()}
                               disabled={toolBusyKey() === `${server.id}:mode`}
                               onChange={(e) =>
                                 void setProgressiveMode(server, e.currentTarget.value as 'auto' | 'always' | 'never')
                               }
                             >
-                              <option value="auto">{tr('Auto (>12 tools)', '自动（>12 个工具时渐进）')}</option>
-                              <option value="always">{tr('Always progressive', '始终渐进发现')}</option>
-                              <option value="never">{tr('Always direct', '始终直接注入')}</option>
+                              <option value="auto">{t('desktop.settingsCapabilities.auto12Tools')}</option>
+                              <option value="always">{t('desktop.settingsCapabilities.alwaysProgressive')}</option>
+                              <option value="never">{t('desktop.settingsCapabilities.alwaysDirect')}</option>
                             </select>
                           </div>
                           <div class="app-tools-mode-row">
-                            <span class="muted">{tr('Auto-allow read-only tools', '只读工具免逐次确认')}</span>
+                            <span class="muted">{t('desktop.settingsCapabilities.autoAllowReadOnlyTools')}</span>
                             <SwitchControl
-                              label={tr('Auto-allow read-only tools', '只读工具免逐次确认')}
+                              label={t('desktop.settingsCapabilities.autoAllowReadOnlyTools')}
                               checked={server.trustReadOnlyHint === true}
                               disabled={toolBusyKey() === `${server.id}:readonly`}
                               onChange={(checked) => void toggleTrustReadOnly(server, checked)}
@@ -501,13 +506,17 @@ export function McpSettings(props: { initialTab?: AppsTab } = {}) {
                                       <div class="app-tool-item-head">
                                         <span class="app-tool-name">{tool.name}</span>
                                         <Show when={isDestructive()}>
-                                          <span class="status-chip danger">{tr('Destructive', '破坏性')}</span>
+                                          <span class="status-chip danger">
+                                            {t('desktop.settingsCapabilities.destructive')}
+                                          </span>
                                         </Show>
                                         <Show when={isReadOnly()}>
-                                          <span class="status-chip passed">{tr('Read-only', '只读')}</span>
+                                          <span class="status-chip passed">{t('common.state.readOnly')}</span>
                                         </Show>
                                         <Show when={isExternal()}>
-                                          <span class="status-chip warn">{tr('External', '外部交互')}</span>
+                                          <span class="status-chip warn">
+                                            {t('desktop.settingsCapabilities.external')}
+                                          </span>
                                         </Show>
                                       </div>
                                       <Show when={tool.description}>
@@ -595,7 +604,7 @@ interface RegistryMcpItem {
 }
 
 function McpRegistryModal(props: { onInstalled: () => void; onClose: () => void }) {
-  const { tr } = usePreferences();
+  const { t } = usePreferences();
   const [search, setSearch] = createSignal('');
   const [busyId, setBusyId] = createSignal('');
   const [error, setError] = createSignal<unknown>();
@@ -624,20 +633,20 @@ function McpRegistryModal(props: { onInstalled: () => void; onClose: () => void 
   }
 
   return (
-    <Modal title={tr('MCP Registry', 'MCP 在线市场')} class="modal-wide" onClose={props.onClose}>
+    <Modal title={t('desktop.settingsCapabilities.mcpRegistry')} class="modal-wide" onClose={props.onClose}>
       <div class="live-stack">
         <div class="registry-search-bar">
           <label class="search-field compact-search">
             <Icon name="search" />
             <input
               type="search"
-              placeholder={tr('Search MCP servers…', '搜索 MCP 服务…')}
+              placeholder={t('desktop.settingsCapabilities.searchMcpServers')}
               value={search()}
               onInput={(e) => setSearch(e.currentTarget.value)}
             />
           </label>
           <Show when={results.data()?.source === 'fallback'}>
-            <span class="status-chip">{tr('Curated offline catalog', '离线精选目录')}</span>
+            <span class="status-chip">{t('desktop.settingsCapabilities.curatedOfflineCatalog')}</span>
           </Show>
         </div>
         <Loading active={results.loading()} />
@@ -654,7 +663,7 @@ function McpRegistryModal(props: { onInstalled: () => void; onClose: () => void 
                       <span class="status-chip">v{entry.version}</span>
                     </Show>
                     <Show when={entry.verified}>
-                      <span class="status-chip passed">{tr('Verified', '精选')}</span>
+                      <span class="status-chip passed">{t('desktop.settingsCapabilities.verified')}</span>
                     </Show>
                   </div>
                   <Show when={entry.id !== entry.name}>
@@ -664,7 +673,9 @@ function McpRegistryModal(props: { onInstalled: () => void; onClose: () => void 
                 </div>
                 <div class="local-server-action">
                   <Action primary disabled={busyId() === entry.id} onClick={() => void installEntry(entry)}>
-                    {busyId() === entry.id ? tr('Installing…', '安装中…') : tr('Install', '安装')}
+                    {busyId() === entry.id
+                      ? t('desktop.settingsCapabilities.installing')
+                      : t('desktop.settingsCapabilities.install')}
                   </Action>
                 </div>
               </li>

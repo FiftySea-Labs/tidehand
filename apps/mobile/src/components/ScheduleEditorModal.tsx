@@ -4,23 +4,23 @@ import { formatRemoteScheduleHuman } from '@tidehand/remote-protocol';
 import type { MobileBotSummary, MobileConversationItem } from '../features/bots/botChatStore';
 import type { MobileFlowSummary, MobileScheduleSummary } from '../features/flows/flowStore';
 import { formatRemoteErrorMessage } from '../features/security/aclPermissions';
-import type { MobileLanguage } from '../i18n';
+import { tMobile, type MobileLanguage } from '../i18n';
 import { useMobileTheme } from '../theme/ThemeProvider';
 import { KeyboardAwareBottomSheet } from './KeyboardAwareBottomSheet';
 import { Reicon } from './Reicon';
 
 type ScheduleFrequency = 'daily' | 'weekdays' | 'weekly' | 'monthly' | 'hourly' | 'interval' | 'once' | 'cron';
 
-const FREQUENCIES: Array<{ id: ScheduleFrequency; zh: string; en: string }> = [
-  { id: 'weekdays', zh: '工作日', en: 'Weekdays' },
-  { id: 'daily', zh: '每天', en: 'Daily' },
-  { id: 'weekly', zh: '每周', en: 'Weekly' },
-  { id: 'monthly', zh: '每月', en: 'Monthly' },
-  { id: 'hourly', zh: '每小时', en: 'Hourly' },
-  { id: 'interval', zh: '固定间隔', en: 'Interval' },
-  { id: 'once', zh: '仅一次', en: 'Once' },
-  { id: 'cron', zh: 'Cron', en: 'Cron' },
-];
+const FREQUENCIES = [
+  { id: 'weekdays' as ScheduleFrequency, labelKey: 'mobile.scheduleFreq.weekdays' as const },
+  { id: 'daily' as ScheduleFrequency, labelKey: 'mobile.scheduleFreq.daily' as const },
+  { id: 'weekly' as ScheduleFrequency, labelKey: 'mobile.scheduleFreq.weekly' as const },
+  { id: 'monthly' as ScheduleFrequency, labelKey: 'mobile.scheduleFreq.monthly' as const },
+  { id: 'hourly' as ScheduleFrequency, labelKey: 'mobile.scheduleFreq.hourly' as const },
+  { id: 'interval' as ScheduleFrequency, labelKey: 'mobile.scheduleFreq.interval' as const },
+  { id: 'once' as ScheduleFrequency, labelKey: 'mobile.scheduleFreq.once' as const },
+  { id: 'cron' as ScheduleFrequency, labelKey: 'mobile.scheduleFreq.cron' as const },
+] as const;
 
 function resolveLocalTimeZone(): string {
   try {
@@ -282,12 +282,8 @@ export function ScheduleEditorModal(props: {
       <View style={[styles.sheetHead, { borderBottomColor: theme.colors.border }]}>
         <Text style={{ color: theme.colors.text, fontSize: 16, fontWeight: '700', flex: 1 }}>
           {isEdit
-            ? props.language === 'zh-CN'
-              ? '编辑定时'
-              : 'Edit schedule'
-            : props.language === 'zh-CN'
-              ? '新建定时'
-              : 'New schedule'}
+            ? tMobile(props.language, 'mobile.flows.editSchedule')
+            : tMobile(props.language, 'mobile.flows.newSchedule')}
         </Text>
         <Pressable onPress={props.onClose} hitSlop={8}>
           <Reicon name="x" color={theme.colors.muted} size={17} />
@@ -305,10 +301,10 @@ export function ScheduleEditorModal(props: {
         <View style={styles.chipRow}>
           {(
             [
-              ['workdays9', props.language === 'zh-CN' ? '工作日 09:00' : 'Weekdays 09:00'],
-              ['fri16', props.language === 'zh-CN' ? '周五 16:00' : 'Fri 16:00'],
-              ['every2h', props.language === 'zh-CN' ? '每 2 小时' : 'Every 2h'],
-              ['month1', props.language === 'zh-CN' ? '每月 1 日' : '1st of month'],
+              ['workdays9', tMobile(props.language, 'mobile.flows.weekdays0900')],
+              ['fri16', tMobile(props.language, 'mobile.flows.fri1600')],
+              ['every2h', tMobile(props.language, 'mobile.flows.every2h')],
+              ['month1', tMobile(props.language, 'mobile.flows.1stOfMonth')],
             ] as const
           ).map(([id, label]) => (
             <Pressable
@@ -323,13 +319,13 @@ export function ScheduleEditorModal(props: {
 
         <View style={{ gap: 6 }}>
           <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '600' }}>
-            {props.language === 'zh-CN' ? '定时名称 *' : 'Schedule name *'}
+            {tMobile(props.language, 'mobile.flows.scheduleName')}
           </Text>
           <TextInput
             maxLength={160}
             value={name}
             onChangeText={setName}
-            placeholder={props.language === 'zh-CN' ? '例如：晨间简报推送' : 'e.g. Morning briefing'}
+            placeholder={tMobile(props.language, 'mobile.flows.eGMorningBriefing')}
             placeholderTextColor={theme.colors.muted}
             style={[
               styles.input,
@@ -342,13 +338,13 @@ export function ScheduleEditorModal(props: {
         {!isEdit ? (
           <View style={{ gap: 8 }}>
             <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '600' }}>
-              {props.language === 'zh-CN' ? '执行对象' : 'Target'}
+              {tMobile(props.language, 'mobile.flows.target')}
             </Text>
             <View style={[styles.segTrack, { backgroundColor: theme.colors.quiet }]}>
               {(
                 [
-                  ['flow', props.language === 'zh-CN' ? '流程' : 'Flow'],
-                  ['bot', props.language === 'zh-CN' ? '助手' : 'BOT'],
+                  ['flow', tMobile(props.language, 'mobile.flows.flow')],
+                  ['bot', tMobile(props.language, 'domain.nav.bot')],
                 ] as const
               ).map(([m, label]) => {
                 const active = mode === m;
@@ -403,13 +399,13 @@ export function ScheduleEditorModal(props: {
             {targetChatSessions.length > 0 ? (
               <View style={{ gap: 8 }}>
                 <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '600' }}>
-                  {props.language === 'zh-CN' ? '结果去向' : 'Result delivery'}
+                  {tMobile(props.language, 'mobile.flows.resultDelivery')}
                 </Text>
                 <View style={[styles.segTrack, { backgroundColor: theme.colors.quiet }]}>
                   {(
                     [
-                      ['conversation', props.language === 'zh-CN' ? '发到指定对话' : 'Conversation'],
-                      ['background', props.language === 'zh-CN' ? '独立后台运行' : 'Background'],
+                      ['conversation', tMobile(props.language, 'mobile.flows.conversation')],
+                      ['background', tMobile(props.language, 'mobile.flows.background')],
                     ] as const
                   ).map(([dm, label]) => {
                     const active = deliveryMode === dm;
@@ -472,15 +468,13 @@ export function ScheduleEditorModal(props: {
             ) : null}
             <View style={{ gap: 6 }}>
               <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '600' }}>
-                {props.language === 'zh-CN' ? '触发时发送给助手的指令 *' : 'Prompt sent to BOT *'}
+                {tMobile(props.language, 'mobile.flows.promptSentToBot')}
               </Text>
               <TextInput
                 multiline
                 value={instruction}
                 onChangeText={setInstruction}
-                placeholder={
-                  props.language === 'zh-CN' ? '例如：汇总昨日待办并给出今日优先级' : 'e.g. Summarize pending work'
-                }
+                placeholder={tMobile(props.language, 'mobile.flows.eGSummarizePendingWork')}
                 placeholderTextColor={theme.colors.muted}
                 style={[
                   styles.input,
@@ -500,7 +494,7 @@ export function ScheduleEditorModal(props: {
         {/* Frequency */}
         <View style={{ gap: 8 }}>
           <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '600' }}>
-            {props.language === 'zh-CN' ? '触发频率' : 'Frequency'}
+            {tMobile(props.language, 'mobile.flows.frequency')}
           </Text>
           <View style={styles.chipRow}>
             {FREQUENCIES.map((f) => {
@@ -521,7 +515,7 @@ export function ScheduleEditorModal(props: {
                   ]}
                 >
                   <Text style={{ color: active ? theme.colors.accent : theme.colors.textSecondary, fontSize: 12.5 }}>
-                    {props.language === 'zh-CN' ? f.zh : f.en}
+                    {tMobile(props.language, f.labelKey)}
                   </Text>
                 </Pressable>
               );
@@ -538,7 +532,7 @@ export function ScheduleEditorModal(props: {
           frequency === 'once' ? (
             <View style={{ gap: 4 }}>
               <Text style={{ color: theme.colors.muted, fontSize: 12 }}>
-                {props.language === 'zh-CN' ? '时间 (HH:MM)' : 'Time (HH:MM)'}
+                {tMobile(props.language, 'mobile.flows.timeHhMm')}
               </Text>
               <TextInput
                 value={time}
@@ -560,7 +554,7 @@ export function ScheduleEditorModal(props: {
           {frequency === 'weekly' ? (
             <View style={{ gap: 4 }}>
               <Text style={{ color: theme.colors.muted, fontSize: 12 }}>
-                {props.language === 'zh-CN' ? '星期（0=周日, 1=周一 … 6=周六）' : 'Weekday (0=Sun … 6=Sat)'}
+                {tMobile(props.language, 'mobile.flows.weekday0Sun6Sat')}
               </Text>
               <TextInput
                 value={weekday}
@@ -581,7 +575,7 @@ export function ScheduleEditorModal(props: {
           {frequency === 'monthly' ? (
             <View style={{ gap: 4 }}>
               <Text style={{ color: theme.colors.muted, fontSize: 12 }}>
-                {props.language === 'zh-CN' ? '每月第几天 (1-31)' : 'Day of month (1-31)'}
+                {tMobile(props.language, 'mobile.flows.dayOfMonth131')}
               </Text>
               <TextInput
                 value={dayOfMonth}
@@ -602,7 +596,7 @@ export function ScheduleEditorModal(props: {
           {frequency === 'hourly' ? (
             <View style={{ gap: 4 }}>
               <Text style={{ color: theme.colors.muted, fontSize: 12 }}>
-                {props.language === 'zh-CN' ? '每小时第几分钟 (0-59)' : 'Minute of hour (0-59)'}
+                {tMobile(props.language, 'mobile.flows.minuteOfHour059')}
               </Text>
               <TextInput
                 value={minute}
@@ -623,7 +617,7 @@ export function ScheduleEditorModal(props: {
           {frequency === 'interval' ? (
             <View style={{ gap: 4 }}>
               <Text style={{ color: theme.colors.muted, fontSize: 12 }}>
-                {props.language === 'zh-CN' ? '间隔分钟数（≥5）' : 'Interval minutes (≥5)'}
+                {tMobile(props.language, 'mobile.flows.intervalMinutes5')}
               </Text>
               <TextInput
                 value={intervalMinutes}
@@ -644,7 +638,7 @@ export function ScheduleEditorModal(props: {
           {frequency === 'once' ? (
             <View style={{ gap: 4 }}>
               <Text style={{ color: theme.colors.muted, fontSize: 12 }}>
-                {props.language === 'zh-CN' ? '日期 (YYYY-MM-DD)' : 'Date (YYYY-MM-DD)'}
+                {tMobile(props.language, 'mobile.flows.dateYyyyMmDd')}
               </Text>
               <TextInput
                 value={date}
@@ -666,7 +660,7 @@ export function ScheduleEditorModal(props: {
           {frequency === 'cron' ? (
             <View style={{ gap: 4 }}>
               <Text style={{ color: theme.colors.muted, fontSize: 12 }}>
-                {props.language === 'zh-CN' ? '5 段 Cron 表达式' : '5-field Cron expression'}
+                {tMobile(props.language, 'mobile.flows.5FieldCronExpression')}
               </Text>
               <TextInput
                 value={cronExpr}
@@ -697,7 +691,7 @@ export function ScheduleEditorModal(props: {
             </Text>
             <Pressable onPress={() => void handlePreview()} hitSlop={8}>
               <Text style={{ color: theme.colors.accent, fontSize: 12.5, fontWeight: '600' }}>
-                {props.language === 'zh-CN' ? '预览 4 次' : 'Preview 4×'}
+                {tMobile(props.language, 'mobile.flows.preview4')}
               </Text>
             </Pressable>
           </View>
@@ -722,12 +716,8 @@ export function ScheduleEditorModal(props: {
             {busy
               ? '…'
               : isEdit
-                ? props.language === 'zh-CN'
-                  ? '保存定时'
-                  : 'Save schedule'
-                : props.language === 'zh-CN'
-                  ? '创建定时'
-                  : 'Create schedule'}
+                ? tMobile(props.language, 'mobile.flows.saveSchedule')
+                : tMobile(props.language, 'mobile.flows.createSchedule')}
           </Text>
         </Pressable>
 
@@ -739,12 +729,8 @@ export function ScheduleEditorModal(props: {
           >
             <Text style={{ color: theme.colors.dangerFg, fontSize: 14, fontWeight: '600' }}>
               {confirmDelete
-                ? props.language === 'zh-CN'
-                  ? '再次点击确认删除此定时'
-                  : 'Tap again to confirm delete'
-                : props.language === 'zh-CN'
-                  ? '删除此定时'
-                  : 'Delete schedule'}
+                ? tMobile(props.language, 'mobile.flows.tapAgainToConfirmDelete')
+                : tMobile(props.language, 'mobile.flows.deleteSchedule')}
             </Text>
           </Pressable>
         ) : null}

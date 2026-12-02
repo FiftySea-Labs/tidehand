@@ -27,7 +27,7 @@ export function UsageBarChart(props: {
   onGroupByChange: (next: UsageGroupBy) => void;
   onSelectDay: (day: string) => void;
 }) {
-  const { tr } = usePreferences();
+  const { t } = usePreferences();
 
   const legendMap = createMemo(() => {
     const map = new Map<string, UsageSeriesLegendItem>();
@@ -59,8 +59,8 @@ export function UsageBarChart(props: {
   );
 
   const displayName = (item: UsageSeriesLegendItem) => {
-    if (item.key === '__other__') return tr('Other', '其他');
-    if (props.groupBy === 'trigger') return triggerLabel(item.label, tr);
+    if (item.key === '__other__') return t('desktop.usage.other');
+    if (props.groupBy === 'trigger') return triggerLabel(item.label, t);
     return item.label;
   };
 
@@ -74,18 +74,12 @@ export function UsageBarChart(props: {
 
   const bucketTitle = () => {
     if (props.bucketKind === 'month') {
-      return props.metric === 'cost'
-        ? tr('Monthly API estimate', '按月 API 估算费用')
-        : tr('Monthly tokens', '按月 Token 消耗');
+      return props.metric === 'cost' ? t('desktop.usage.monthlyApiEstimate') : t('desktop.usage.monthlyTokens');
     }
     if (props.bucketKind === 'week') {
-      return props.metric === 'cost'
-        ? tr('Weekly API estimate', '按周 API 估算费用')
-        : tr('Weekly tokens', '按周 Token 消耗');
+      return props.metric === 'cost' ? t('desktop.usage.weeklyApiEstimate') : t('desktop.usage.weeklyTokens');
     }
-    return props.metric === 'cost'
-      ? tr('Daily API estimate (30d)', '近 30 天每日 API 估算费用')
-      : tr('Daily tokens (30d)', '近 30 天每日 Token');
+    return props.metric === 'cost' ? t('desktop.usage.dailyApiEstimate30d') : t('desktop.usage.dailyTokens30d');
   };
 
   return (
@@ -94,18 +88,18 @@ export function UsageBarChart(props: {
         <div class="usage-section-title">
           <h3>{bucketTitle()}</h3>
           <Show when={props.selectedDay}>
-            <span class="muted">{tr(`Focused: ${props.selectedDay}`, `已聚焦：${props.selectedDay}`)}</span>
+            <span class="muted">{t('desktop.usage.focused', { selectedDay: props.selectedDay ?? '' })}</span>
           </Show>
         </div>
         <ChoiceGroup
-          label={tr('Stack by', '柱图分色维度')}
+          label={t('desktop.usage.stackBy')}
           value={props.groupBy}
           onChange={props.onGroupByChange}
           items={[
-            { value: 'model', label: tr('Model', '按模型') },
-            { value: 'provider', label: tr('Provider', '按供应商') },
-            { value: 'harness', label: tr('Engine', '按引擎') },
-            { value: 'trigger', label: tr('Source', '按来源') },
+            { value: 'model', label: t('desktop.usage.model2') },
+            { value: 'provider', label: t('desktop.usage.provider2') },
+            { value: 'harness', label: t('desktop.usage.engine2') },
+            { value: 'trigger', label: t('desktop.usage.source') },
           ]}
         />
       </header>
@@ -115,12 +109,7 @@ export function UsageBarChart(props: {
         fallback={
           <div class="usage-chart-empty" role="status">
             <span class="muted">
-              {props.metric === 'cost'
-                ? tr(
-                    'No pay-as-you-go API spend in this window (subscription and local runs are $0).',
-                    '当前窗口内暂无按量 API 估算支出（订阅套餐与本机模型计为 $0）。',
-                  )
-                : tr('No token usage recorded in this window yet.', '当前窗口内暂无 Token 消耗记录。')}
+              {props.metric === 'cost' ? t('desktop.usage.noPayAsYouGo') : t('desktop.usage.noTokenUsageRecordedIn')}
             </span>
           </div>
         }
@@ -195,7 +184,7 @@ export function UsageBarChart(props: {
                         </For>
                         <Show when={entries().length > 1}>
                           <div class="usage-chart-tooltip-row usage-chart-tooltip-total">
-                            <span>{tr('Total', '合计')}</span>
+                            <span>{t('desktop.usage.total')}</span>
                             <span class="usage-num">{formatVal(total())}</span>
                           </div>
                         </Show>

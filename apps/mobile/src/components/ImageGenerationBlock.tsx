@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { Animated, Image, Pressable, StyleSheet, Text, View } from 'react-native';
 import { formatRemoteErrorMessage } from '../features/security/aclPermissions';
-import type { MobileLanguage } from '../i18n';
+import { tMobile, type MobileLanguage } from '../i18n';
 import { useMobileTheme } from '../theme/ThemeProvider';
 import { ArtifactPreviewModal, type MobileArtifactPreviewPayload } from './ArtifactPreviewModal';
 import { Reicon } from './Reicon';
@@ -117,7 +117,7 @@ export function MobileImageGenerationBlock(props: {
         if (res.localUri) {
           setLocalUri(res.localUri);
         } else {
-          setLoadError(language === 'zh-CN' ? '图片缓存不可用' : 'Image cache unavailable');
+          setLoadError(tMobile(language, 'mobile.bots.imageCacheUnavailable'));
         }
       })
       .catch((err) => {
@@ -148,10 +148,8 @@ export function MobileImageGenerationBlock(props: {
         <Reicon name="shieldAlert" color={theme.colors.muted} size={15} boxSize={18} />
         <Text style={{ color: theme.colors.textSecondary, fontSize: 13, flex: 1 }}>
           {block.status === 'interrupted'
-            ? language === 'zh-CN'
-              ? '生图已中断'
-              : 'Image generation interrupted'
-            : block.error || (language === 'zh-CN' ? '生图失败' : 'Image generation failed')}
+            ? tMobile(language, 'mobile.bots.imageGenerationInterrupted')
+            : block.error || tMobile(language, 'mobile.bots.imageGenerationFailed')}
         </Text>
       </View>
     );
@@ -181,7 +179,7 @@ export function MobileImageGenerationBlock(props: {
         </Animated.View>
         <View style={[styles.centerPill, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border }]}>
           <Text style={{ color: theme.colors.text, fontSize: 12.5, fontWeight: '600' }}>
-            {language === 'zh-CN' ? `正在生成图片… ${elapsedSec}s` : `Generating image… ${elapsedSec}s`}
+            {tMobile(language, 'mobile.bots.generatingImageS', { elapsedSec })}
           </Text>
         </View>
       </View>
@@ -231,9 +229,7 @@ export function MobileImageGenerationBlock(props: {
         >
           {!props.canDownload ? (
             <Text style={{ color: theme.colors.muted, fontSize: 13, textAlign: 'center', paddingHorizontal: 16 }}>
-              {language === 'zh-CN'
-                ? '请在 Mac 端升级或开启图片下载权限以查看原图'
-                : 'Upgrade Mac host or enable downloads to view image'}
+              {tMobile(language, 'mobile.bots.upgradeMacHostOrEnable')}
             </Text>
           ) : loadError ? (
             <View style={{ alignItems: 'center', gap: 10, paddingHorizontal: 16 }}>
@@ -243,13 +239,13 @@ export function MobileImageGenerationBlock(props: {
                 style={[styles.retryPill, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border }]}
               >
                 <Text style={{ color: theme.colors.text, fontSize: 12.5, fontWeight: '600' }}>
-                  {language === 'zh-CN' ? '重试加载' : 'Retry'}
+                  {tMobile(language, 'mobile.bots.retry')}
                 </Text>
               </Pressable>
             </View>
           ) : (
             <Text style={{ color: theme.colors.textSecondary, fontSize: 12.5, fontWeight: '500' }}>
-              {language === 'zh-CN' ? `正在加载原图… ${loadingPct ?? 0}%` : `Loading image… ${loadingPct ?? 0}%`}
+              {tMobile(language, 'mobile.bots.loadingImage', { loadingPct0: loadingPct ?? 0 })}
             </Text>
           )}
         </View>

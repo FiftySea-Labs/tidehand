@@ -20,13 +20,9 @@ export function SubscriptionPlacementPicker(props: {
   onBack: () => void;
   onConfirm: () => void;
 }) {
-  const { tr } = usePreferences();
+  const { t } = usePreferences();
 
-  const question = () =>
-    tr(
-      `How should this account work with your existing ${props.vendor} account?`,
-      `新账号如何与已有 ${props.vendor} 账号配合？`,
-    );
+  const question = () => t('desktop.settingsModels.howShouldThisAccountWork', { vendor: props.vendor });
 
   return (
     <div class="placement-picker" data-testid="subscription-placement-picker">
@@ -48,15 +44,10 @@ export function SubscriptionPlacementPicker(props: {
           </span>
           <span class="connect-option-copy">
             <strong>
-              {tr(`Join ${props.vendor} account pool`, `加入 ${props.vendor} 账号池（自动轮换额度）`)}
-              <span class="status-chip picked">{tr('Recommended', '推荐')}</span>
+              {t('desktop.settingsModels.joinAccountPool2', { vendor: props.vendor })}
+              <span class="status-chip picked">{t('desktop.settingsGeneral.recommended')}</span>
             </strong>
-            <span class="muted">
-              {tr(
-                'Auto-rotate across your subscriptions. Switches to another available account when one hits its quota or concurrency limit.',
-                '与已有订阅账号合并使用。某个账号额度用尽或并发满时，自动切换到另一个可用账号，适合多账号扩容。',
-              )}
-            </span>
+            <span class="muted">{t('desktop.settingsModels.autoRotateAcrossYourSubscriptions')}</span>
           </span>
           <span class={['placement-check', { 'is-active': props.value === 'pooled' }]} aria-hidden="true">
             <Show when={props.value === 'pooled'}>
@@ -77,13 +68,8 @@ export function SubscriptionPlacementPicker(props: {
             <Icon name="user" />
           </span>
           <span class="connect-option-copy">
-            <strong>{tr('Keep as standalone connection (manual pick)', '保留为独立连接（手动单独选用）')}</strong>
-            <span class="muted">
-              {tr(
-                'Appears as its own connection in the model picker so you can pin it to specific BOTs or flows without auto-rotation.',
-                '作为单独的一条连接显示在模型选择器中，方便为指定助手或流程固定使用该账号，不参与自动轮换。',
-              )}
-            </span>
+            <strong>{t('desktop.settingsModels.keepAsStandaloneConnectionManual')}</strong>
+            <span class="muted">{t('desktop.settingsModels.appearsAsItsOwnConnection')}</span>
           </span>
           <span class={['placement-check', { 'is-active': props.value === 'standalone' }]} aria-hidden="true">
             <Show when={props.value === 'standalone'}>
@@ -93,13 +79,11 @@ export function SubscriptionPlacementPicker(props: {
         </button>
       </div>
 
-      <p class="placement-hint muted">
-        {tr('You can merge or split accounts anytime in provider details.', '后续随时可在供应商详情页中合并或拆出。')}
-      </p>
+      <p class="placement-hint muted">{t('desktop.settingsModels.youCanMergeOrSplit')}</p>
 
       <div class="dialog-footer-actions">
         <Action disabled={props.pending} onClick={props.onBack}>
-          {props.backLabel ?? tr('Back', '上一步')}
+          {props.backLabel ?? t('desktop.settingsModels.back')}
         </Action>
         <Action primary disabled={props.pending} onClick={props.onConfirm}>
           {props.confirmLabel}

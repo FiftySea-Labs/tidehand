@@ -1,3 +1,4 @@
+import type { SharedStaticKey } from '@tidehand/i18n/shared';
 import { HostError } from '../../shared/host';
 import type { CuaPermissionsState } from './cua-driver-runtime';
 
@@ -11,8 +12,7 @@ export interface CuaPermissionStep {
   granted: boolean;
   status: string;
   settingsUrl: string;
-  labelEn: string;
-  labelZh: string;
+  labelKey: SharedStaticKey;
 }
 
 export interface CuaSafetyGuardOptions {
@@ -123,16 +123,14 @@ export function buildMacPermissionGuidance(snapshot: CuaPermissionsState): CuaPe
       granted: snapshot.screenRecording === 'granted',
       status: snapshot.screenRecording,
       settingsUrl: 'x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture',
-      labelEn: 'Screen Recording (capture desktop screenshots)',
-      labelZh: '屏幕录制（用于截取桌面画面）',
+      labelKey: 'presets.cua.screenRecording',
     },
     {
       id: 'accessibility',
       granted: snapshot.accessibility === 'granted',
       status: snapshot.accessibility,
       settingsUrl: 'x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility',
-      labelEn: 'Accessibility (read UI tree & send click/keyboard input)',
-      labelZh: '辅助功能（用于读取界面树与模拟键鼠操作）',
+      labelKey: 'presets.cua.accessibility',
     },
   ];
 }

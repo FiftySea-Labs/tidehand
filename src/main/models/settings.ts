@@ -13,7 +13,7 @@ import { isManagedRuntime, type ManagedRuntime, type RuntimeStatus } from '../..
 import { refreshAccountQuota } from './account-quota';
 import { readExternalConnectionQuota, supportsConnectionQuota } from './quota-providers';
 import { providerPreset, modelProtocol } from '../../shared/provider-presets';
-import { type LocalScanContext } from './local-import';
+import type { LocalScanContext } from './local-import';
 import { discoverLocalModelServers } from './local-servers';
 import type { OAuthService } from './oauth';
 import { readPickerPrefs, recordRecentSelection, toggleFavoriteSelection } from './picker-prefs';
@@ -72,7 +72,7 @@ function automaticDefault(store: Store): ModelSelection | undefined {
   const rank = (item: Connection) =>
     item.kind === 'opencode' && item.authMode === 'free'
       ? 99
-      : item.kind === 'codex' && !!item.accountFingerprint
+      : item.kind === 'codex' && item.accountFingerprint
         ? 0
         : item.presetId === 'anthropic-api'
           ? 1

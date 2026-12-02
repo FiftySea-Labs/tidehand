@@ -1,6 +1,6 @@
 import { createSignal, onCleanup, Show } from 'solid-js';
 import { invoke } from '../../app/host';
-import { usePreferences } from '../../i18n/preferences';
+import { useI18n, usePreferences } from '../../i18n/preferences';
 import { Action, Field, Modal } from '../../ui/components';
 import { ErrorNotice } from '../../ui/live';
 import type { AppCatalogViewEntry, McpServer } from './capability-types';
@@ -15,11 +15,12 @@ export function AppCatalogConnectModal(props: {
   onConnected: () => void;
   onClose: () => void;
 }) {
-  const { language, tr } = usePreferences();
-  const displayName = () => (language() === 'zh-CN' && props.entry.nameZh ? props.entry.nameZh : props.entry.name);
+  const { t } = usePreferences();
+  const { t: ti } = useI18n();
+  const displayName = () => ti(props.entry.nameKey);
   const existingCount = () => props.entry.installedServers.length;
   const [accountLabel, setAccountLabel] = createSignal(
-    existingCount() > 0 ? tr(`Account ${existingCount() + 1}`, `账号 ${existingCount() + 1}`) : '',
+    existingCount() > 0 ? t('desktop.settingsCapabilities.account', { p0: existingCount() + 1 }) : '',
   );
   const [credential, setCredential] = createSignal('');
   const [clientId, setClientId] = createSignal('');
@@ -147,28 +148,28 @@ export function AppCatalogConnectModal(props: {
 
   return (
     <Modal
-      title={tr(`Connect ${displayName()}`, `连接 ${displayName()}`)}
+      title={t('desktop.settingsCapabilities.connect', { p0: displayName() })}
       onClose={() => {
         void cancelOAuth();
         props.onClose();
       }}
     >
       <div class="app-connect-body">
-        <p class="muted">{language() === 'zh-CN' ? props.entry.taglineZh : props.entry.tagline}</p>
+        <p class="muted">{ti(props.entry.taglineKey)}</p>
 
         <Show when={props.entry.multiAccount}>
           <Field
-            label={tr('Account label (optional)', '账号标签（可选）')}
+            label={t('desktop.settingsCapabilities.accountLabelOptional')}
             value={accountLabel()}
             onInput={setAccountLabel}
-            placeholder={tr('e.g. Work or Personal', '例如：工作 / 个人')}
+            placeholder={t('desktop.settingsCapabilities.eGWorkOrPersonal')}
           />
         </Show>
 
         <Show when={props.entry.authKind === 'headers' && props.entry.credentialField}>
           {(field) => (
             <Field
-              label={language() === 'zh-CN' ? field().labelZh : field().label}
+              label={ti(field().labelKey)}
               type="password"
               required
               value={credential()}
@@ -180,16 +181,14 @@ export function AppCatalogConnectModal(props: {
 
         <Show when={props.entry.authKind === 'oauth'}>
           <details class="live-disclosure">
-            <summary>{tr('Custom OAuth app (optional)', '自定义 OAuth 客户端（可选）')}</summary>
+            <summary>{t('desktop.settingsCapabilities.customOauthAppOptional')}</summary>
             <Field
-              label={tr('Client ID', '客户端 ID')}
+              label={t('desktop.settingsCapabilities.clientId')}
               value={clientId()}
               onInput={setClientId}
-              placeholder={tr('Leave empty when server supports dynamic registration', '服务端支持自动注册时可留空')}
+              placeholder={t('desktop.settingsCapabilities.leaveEmptyWhenServerSupports')}
             />
-            <p class="muted">
-              {tr('Callback URL: http://127.0.0.1:28417/callback', '回调地址：http://127.0.0.1:28417/callback')}
-            </p>
+            <p class="muted">{t('desktop.settingsCapabilities.callbackUrlHttp1270')}</p>
           </details>
         </Show>
 
@@ -197,28 +196,23 @@ export function AppCatalogConnectModal(props: {
           <div class="app-connect-note">
             <p class="muted">
               {props.runtimes.npx
-                ? tr(`Local runtime ready: ${props.runtimes.npx}`, `本机运行时已就绪：${props.runtimes.npx}`)
-                : tr('Requires Node.js / npx installed on this Mac.', '需要本机已安装 Node.js / npx。')}
+                ? t('desktop.settingsCapabilities.localRuntimeReady', { npx: props.runtimes.npx })
+                : t('desktop.settingsCapabilities.requiresNodeJsNpxInstalled')}
             </p>
             <Action onClick={() => void invoke('apps.openMacAutomation')}>
-              {tr('Open macOS Automation Settings', '打开 macOS 自动化权限设置')}
+              {t('desktop.settingsCapabilities.openMacosAutomationSettings')}
             </Action>
           </div>
         </Show>
 
         <Show when={waitingOAuth()}>
           <div class="app-connect-note">
-            <p>
-              {tr(
-                'Finish signing in with your browser. TideHand will complete the connection automatically.',
-                '请在浏览器中完成登录授权，搭把手会自动完成连接。',
-              )}
-            </p>
+            <p>{t('desktop.settingsCapabilities.finishSigningInWithYour')}</p>
             <div class="live-actions">
               <Action onClick={() => void openExternalUrl(authorizeUrl())}>
-                {tr('Open sign-in page again', '重新打开登录页')}
+                {t('desktop.settingsCapabilities.openSignInPageAgain')}
               </Action>
-              <Action onClick={() => void cancelOAuth()}>{tr('Cancel', '取消')}</Action>
+              <Action onClick={() => void cancelOAuth()}>{t('common.action.cancel')}</Action>
             </div>
           </div>
         </Show>
@@ -227,7 +221,9 @@ export function AppCatalogConnectModal(props: {
 
         <div class="dialog-footer-actions">
           <Show when={props.entry.docsUrl}>
-            <Action onClick={() => void invoke('apps.openDocs', { id: props.entry.id })}>{tr('Docs', '文档')}</Action>
+            <Action onClick={() => void invoke('apps.openDocs', { id: props.entry.id })}>
+              {t('desktop.settingsCapabilities.docs')}
+            </Action>
           </Show>
           <Show when={!waitingOAuth()}>
             <Action
@@ -240,10 +236,10 @@ export function AppCatalogConnectModal(props: {
               onClick={() => void handleConnect()}
             >
               {busy()
-                ? tr('Connecting…', '正在连接…')
+                ? t('desktop.settingsCapabilities.connecting')
                 : props.entry.authKind === 'oauth'
-                  ? tr('Sign in in browser', '在浏览器中登录')
-                  : tr('Connect', '连接')}
+                  ? t('desktop.settingsCapabilities.signInInBrowser')
+                  : t('desktop.nav.connect')}
             </Action>
           </Show>
         </div>

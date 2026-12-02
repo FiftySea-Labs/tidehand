@@ -16,7 +16,7 @@ export function RewindPreviewModal(props: {
   onClose: () => void;
   onCompleted: (result: RewindCommitResult) => void;
 }) {
-  const { t, tr } = usePreferences();
+  const { t } = usePreferences();
   const preview = createHostQuery<RewindPreview>('conversations.rewindPreview', () => ({
     botId: props.botId,
     sessionId: props.sessionId,
@@ -51,7 +51,7 @@ export function RewindPreviewModal(props: {
   }
 
   return (
-    <Modal title={tr('Rewind conversation', '回退到此处（Rewind）')} onClose={props.onClose}>
+    <Modal title={t('desktop.bots.rewindConversation')} onClose={props.onClose}>
       <div class="live-stack rewind-modal">
         <Loading active={preview.loading()} />
         <ErrorNotice error={preview.error() ?? commit.error()} onRetry={preview.refresh} />
@@ -60,20 +60,15 @@ export function RewindPreviewModal(props: {
           {(data) => (
             <>
               <p class="rewind-summary">
-                {tr(
-                  `This will roll back ${data().removedMessageCount} message${data().removedMessageCount === 1 ? '' : 's'} (${data().removedUserTurns} turn${data().removedUserTurns === 1 ? '' : 's'}) and restore your prompt into the input box.`,
-                  `将回退此后的 ${data().removedMessageCount} 条消息（共 ${data().removedUserTurns} 轮对话），并把该条提问回填到输入框以便修改重发。`,
-                )}
+                {t('desktop.bots.rewindSummary', {
+                  count: data().removedMessageCount,
+                  turns: data().removedUserTurns,
+                })}
               </p>
 
               <Show when={data().filesToRevert.length > 0}>
                 <div class="rewind-section">
-                  <strong>
-                    {tr(
-                      `Workspace files (${data().filesToRevert.length})`,
-                      `关联工作区文件改动（${data().filesToRevert.length} 个）`,
-                    )}
-                  </strong>
+                  <strong>{t('desktop.bots.workspaceFiles3', { count: data().filesToRevert.length })}</strong>
                   <ul class="rewind-file-list">
                     <For each={data().filesToRevert}>
                       {(file) => (
@@ -84,7 +79,7 @@ export function RewindPreviewModal(props: {
                           <span class="turn-file-path">{file.path}</span>
                           <Show when={file.conflict}>
                             <span class="turn-changes-badge is-warning" title={file.conflictReason}>
-                              {tr('Conflict', '存在外部修改冲突')}
+                              {t('desktop.bots.conflict')}
                             </span>
                           </Show>
                         </li>
@@ -92,20 +87,12 @@ export function RewindPreviewModal(props: {
                     </For>
                   </ul>
                   <CheckField
-                    label={tr(
-                      'Also revert workspace file changes (saves a safety backup first)',
-                      '同时撤销上述工作区文件改动（回滚前自动创建安全备份）',
-                    )}
+                    label={t('desktop.bots.alsoRevertWorkspaceFileChanges')}
                     checked={restoreFiles()}
                     onChange={setRestoreFiles}
                   />
                   <Show when={data().hasConflicts && restoreFiles()}>
-                    <p class="rewind-warning">
-                      {tr(
-                        'Some files were modified outside this conversation. Reverting files may be rejected to avoid overwriting manual edits; uncheck to rewind conversation only.',
-                        '部分文件在对话外被修改过，直接回滚文件会触发冲突拦截；可取消勾选仅回退对话并保留磁盘文件。',
-                      )}
-                    </p>
+                    <p class="rewind-warning">{t('desktop.bots.someFilesWereModifiedOutside')}</p>
                   </Show>
                 </div>
               </Show>
@@ -113,18 +100,18 @@ export function RewindPreviewModal(props: {
               <Show when={data().affectedMemoryIds.length > 0 || data().affectedCandidateIds.length > 0}>
                 <div class="rewind-section">
                   <p class="rewind-warning">
-                    {tr(
-                      `F17 source safety: ${data().affectedMemoryIds.length} active memory item(s) and ${data().affectedCandidateIds.length} candidate(s) derived from these messages will be invalidated.`,
-                      `F17 删源保护：来源于被回退消息的 ${data().affectedMemoryIds.length} 条生效记忆与 ${data().affectedCandidateIds.length} 条记忆建议将同步失效。`,
-                    )}
+                    {t('desktop.bots.f17SourceSafetyActiveMemory', {
+                      count: data().affectedMemoryIds.length,
+                      count2: data().affectedCandidateIds.length,
+                    })}
                   </p>
                 </div>
               </Show>
 
               <div class="dialog-footer-actions">
-                <Action onClick={props.onClose}>{t('cancel')}</Action>
+                <Action onClick={props.onClose}>{t('desktop.base.cancel')}</Action>
                 <Action primary disabled={commit.pending()} onClick={confirmRewind}>
-                  {tr('Confirm rewind', '确认回退')}
+                  {t('desktop.bots.confirmRewind')}
                 </Action>
               </div>
             </>

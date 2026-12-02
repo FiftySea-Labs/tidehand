@@ -15,7 +15,7 @@ export function PermissionPolicySection(props: {
   archived?: boolean;
   onChange: (next: ExecutorPermissionPolicy) => void;
 }) {
-  const { t, tr } = usePreferences();
+  const { t } = usePreferences();
   const remote = useRemoteContext();
   const [confirmTrusted, setConfirmTrusted] = createSignal(false);
 
@@ -24,12 +24,7 @@ export function PermissionPolicySection(props: {
   function selectPolicy(next: ExecutorPermissionPolicy) {
     if (props.archived || next === props.policy) return;
     if (remote.isRemote() && (next === 'trusted' || policyRank(next) > policyRank(props.policy))) {
-      remote.notifyRemoteReadOnly(
-        tr(
-          'Elevating permission policy can only be done on the host computer.',
-          '提高权限策略仅支持在被控主机本机操作。',
-        ),
-      );
+      remote.notifyRemoteReadOnly(t('desktop.execution.elevatingPermissionPolicyCanOnly'));
       return;
     }
     if (next === 'trusted') {
@@ -42,35 +37,29 @@ export function PermissionPolicySection(props: {
   return (
     <>
       <section class="detail-section">
-        <h3>{tr('Permission policy', '权限策略')}</h3>
+        <h3>{t('desktop.bots.permissionPolicy')}</h3>
         <ChoiceGroup<ExecutorPermissionPolicy>
-          label={tr('Permission policy', '权限策略')}
+          label={t('desktop.bots.permissionPolicy')}
           value={props.policy}
           items={[
-            { value: 'ask', label: tr('Ask', '谨慎询问') },
-            { value: 'workspace_auto', label: tr('Workspace', '工作区自动') },
-            { value: 'trusted', label: tr('Trusted', '高信任') },
+            { value: 'ask', label: t('desktop.bots.ask') },
+            { value: 'workspace_auto', label: t('desktop.bots.workspace') },
+            { value: 'trusted', label: t('desktop.bots.trusted') },
           ]}
           onChange={selectPolicy}
         />
       </section>
 
       <Show when={confirmTrusted()}>
-        <Modal title={tr('Enable trusted policy?', '启用高信任权限？')} onClose={() => setConfirmTrusted(false)}>
+        <Modal title={t('desktop.bots.enableTrustedPolicy')} onClose={() => setConfirmTrusted(false)}>
           <div class="live-stack">
             <p>
               {props.executorKind === 'flow'
-                ? tr(
-                    'Trusted mode allows this Flow to invoke its explicitly enabled non-destructive MCP tools without asking each time (useful for scheduled runs). Destructive tools and cross-model data handoffs still require your approval.',
-                    '高信任模式允许此流程免逐次确认调用其已启用的非破坏性 MCP 工具（适合无人值守定时运行）；涉及删除类危险工具或跨模型数据交接时仍会强制请求你的审批。',
-                  )
-                : tr(
-                    'Trusted mode allows this BOT to invoke its explicitly enabled non-destructive MCP tools without asking each time. Destructive tools and cross-model data handoffs still require your approval.',
-                    '高信任模式允许此助手免逐次确认调用其已启用的非破坏性 MCP 工具；涉及删除类危险工具或跨模型数据交接时仍会强制请求你的审批。',
-                  )}
+                ? t('desktop.execution.trustedModeAllowsThisFlow')
+                : t('desktop.execution.trustedModeAllowsThisBot')}
             </p>
             <div class="dialog-footer-actions">
-              <Action onClick={() => setConfirmTrusted(false)}>{t('cancel')}</Action>
+              <Action onClick={() => setConfirmTrusted(false)}>{t('desktop.base.cancel')}</Action>
               <Action
                 primary
                 onClick={() => {
@@ -78,7 +67,7 @@ export function PermissionPolicySection(props: {
                   props.onChange('trusted');
                 }}
               >
-                {tr('Enable trusted', '确认启用')}
+                {t('desktop.bots.enableTrusted')}
               </Action>
             </div>
           </div>

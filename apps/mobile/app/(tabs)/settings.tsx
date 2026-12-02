@@ -32,7 +32,7 @@ import {
   isOwnerAcl,
 } from '../../src/features/security/aclPermissions';
 import type { AppLockTimeoutPreset } from '../../src/features/security/appLock';
-import { translateMobile } from '../../src/i18n';
+import { tMobile, translateMobile } from '../../src/i18n';
 import { useMobileTheme } from '../../src/theme/ThemeProvider';
 import {
   MOBILE_ACCENTS,
@@ -50,25 +50,41 @@ const ACCENTS: readonly MobileConcreteAccentId[] = ['coral', 'cobalt', 'forest',
 const FONT_SIZES: readonly MobileFontSizePreset[] = ['small', 'default', 'large', 'xlarge'];
 const DENSITIES: readonly MobileDensityPreset[] = ['compact', 'standard', 'spacious'];
 
-const DENSITY_LABELS: Record<MobileDensityPreset, { 'zh-CN': string; en: string }> = {
-  compact: { 'zh-CN': '紧凑', en: 'Compact' },
-  standard: { 'zh-CN': '标准', en: 'Standard' },
-  spacious: { 'zh-CN': '宽松', en: 'Spacious' },
+const DENSITY_LABEL_KEYS: Record<
+  MobileDensityPreset,
+  'domain.appearance.density.compact' | 'domain.appearance.density.standard' | 'domain.appearance.density.spacious'
+> = {
+  compact: 'domain.appearance.density.compact',
+  standard: 'domain.appearance.density.standard',
+  spacious: 'domain.appearance.density.spacious',
 };
 
-const PRESET_LABELS: Record<MobileThemePresetId, { 'zh-CN': string; en: string }> = {
-  stone: { 'zh-CN': '暖石', en: 'Stone' },
-  paper: { 'zh-CN': '素纸', en: 'Paper' },
-  slate: { 'zh-CN': '灰岩', en: 'Slate' },
-  sage: { 'zh-CN': '鼠尾草', en: 'Sage' },
-  'high-contrast': { 'zh-CN': '高对比', en: 'Contrast' },
+const PRESET_LABEL_KEYS: Record<
+  MobileThemePresetId,
+  | 'domain.appearance.preset.stone'
+  | 'domain.appearance.preset.paper'
+  | 'domain.appearance.preset.slate'
+  | 'domain.appearance.preset.sage'
+  | 'domain.appearance.preset.highContrast'
+> = {
+  stone: 'domain.appearance.preset.stone',
+  paper: 'domain.appearance.preset.paper',
+  slate: 'domain.appearance.preset.slate',
+  sage: 'domain.appearance.preset.sage',
+  'high-contrast': 'domain.appearance.preset.highContrast',
 };
 
-const FONT_LABELS: Record<MobileFontSizePreset, { 'zh-CN': string; en: string }> = {
-  small: { 'zh-CN': '小', en: 'Small' },
-  default: { 'zh-CN': '标准', en: 'Default' },
-  large: { 'zh-CN': '大', en: 'Large' },
-  xlarge: { 'zh-CN': '特大', en: 'Extra large' },
+const FONT_LABEL_KEYS: Record<
+  MobileFontSizePreset,
+  | 'domain.appearance.font.small'
+  | 'domain.appearance.font.default'
+  | 'domain.appearance.font.large'
+  | 'domain.appearance.font.xlarge'
+> = {
+  small: 'domain.appearance.font.small',
+  default: 'domain.appearance.font.default',
+  large: 'domain.appearance.font.large',
+  xlarge: 'domain.appearance.font.xlarge',
 };
 
 function tapHaptic() {
@@ -184,22 +200,19 @@ export default function SettingsTab() {
       if (res.forwarded > 0) {
         setPushTestFeedback({
           ok: true,
-          text:
-            language === 'zh-CN'
-              ? '测试推送已投递，请留意系统通知横幅。'
-              : 'Test push forwarded. Watch for the notification banner.',
+          text: tMobile(language, 'mobile.settings.testPushForwardedWatchFor'),
         });
       } else {
         const reason = res.results[0]?.error || res.results[0]?.outcome || 'unforwarded';
         setPushTestFeedback({
           ok: false,
-          text: language === 'zh-CN' ? `网关未转发推送（${reason}）` : `Gateway did not forward push (${reason})`,
+          text: tMobile(language, 'mobile.settings.gatewayDidNotForwardPush', { reason }),
         });
       }
     } catch (err) {
       setPushTestFeedback({
         ok: false,
-        text: err instanceof Error ? err.message : language === 'zh-CN' ? '测试推送失败' : 'Test push failed',
+        text: err instanceof Error ? err.message : tMobile(language, 'mobile.settings.testPushFailed'),
       });
     } finally {
       setPushTestBusy(false);
@@ -271,7 +284,7 @@ export default function SettingsTab() {
           </View>
           <View style={styles.rowBetween}>
             <Text style={{ color: theme.colors.text, fontSize: 16.5, fontWeight: '600', flex: 1 }} numberOfLines={1}>
-              {activeHost?.hostName ?? (language === 'zh-CN' ? '未连接 Mac' : 'Not connected')}
+              {activeHost?.hostName ?? tMobile(language, 'mobile.settings.notConnected')}
             </Text>
             <View
               style={[
@@ -372,16 +385,12 @@ export default function SettingsTab() {
                   <Reicon name="clock" color={theme.colors.textSecondary} size={17} />
                   <View style={{ flex: 1 }}>
                     <Text style={{ color: theme.colors.text, fontSize: 15, fontWeight: '500' }}>
-                      {language === 'zh-CN' ? '用量与配额' : 'Usage & Quotas'}
+                      {tMobile(language, 'mobile.settings.usageQuotas')}
                     </Text>
                     <Text style={{ color: theme.colors.muted, fontSize: 12, marginTop: 2 }}>
                       {effectiveAcl && !effectiveAcl.isOwner
-                        ? language === 'zh-CN'
-                          ? '查看个人 Token 消耗与配额进度'
-                          : 'View personal token usage and quota limits'
-                        : language === 'zh-CN'
-                          ? '主机 Token 分布、费用估算与账号配额'
-                          : 'Host token breakdown, estimated cost & account quotas'}
+                        ? tMobile(language, 'mobile.settings.viewPersonalTokenUsageAnd')
+                        : tMobile(language, 'mobile.settings.hostTokenBreakdownEstimatedCost')}
                     </Text>
                   </View>
                 </View>
@@ -405,12 +414,10 @@ export default function SettingsTab() {
                   <Reicon name="sliders" color={theme.colors.textSecondary} size={17} />
                   <View style={{ flex: 1 }}>
                     <Text style={{ color: theme.colors.text, fontSize: 15, fontWeight: '500' }}>
-                      {language === 'zh-CN' ? 'AI 能力与扩展' : 'AI Capabilities'}
+                      {tMobile(language, 'mobile.settings.aiCapabilities')}
                     </Text>
                     <Text style={{ color: theme.colors.muted, fontSize: 12, marginTop: 2 }}>
-                      {language === 'zh-CN'
-                        ? '查看并启停本机已有 MCP 服务与技能'
-                        : 'Inspect and toggle existing MCP servers & skills'}
+                      {tMobile(language, 'mobile.settings.inspectAndToggleExistingMcp')}
                     </Text>
                   </View>
                 </View>
@@ -421,7 +428,7 @@ export default function SettingsTab() {
             <View style={{ paddingHorizontal: 18, paddingVertical: 14, gap: 8 }}>
               <View style={styles.rowBetween}>
                 <Text style={{ color: theme.colors.text, fontSize: 14.5, fontWeight: '600' }}>
-                  {language === 'zh-CN' ? '当前共享身份与权限' : 'Access role & permissions'}
+                  {tMobile(language, 'mobile.settings.accessRolePermissions')}
                 </Text>
                 <View style={[styles.badge, { backgroundColor: theme.colors.quiet, borderRadius: theme.radius.pill }]}>
                   <Text style={{ color: theme.colors.textSecondary, fontSize: 12, fontWeight: '600' }}>
@@ -432,40 +439,24 @@ export default function SettingsTab() {
               <View style={styles.pills}>
                 {[
                   effectiveAcl?.isOwner
-                    ? language === 'zh-CN'
-                      ? '完整管理权限'
-                      : 'Full management'
+                    ? tMobile(language, 'mobile.settings.fullManagement')
                     : effectiveAcl?.capabilities?.canCreateDedicatedBot
-                      ? language === 'zh-CN'
-                        ? `专属助手额度剩余 ${effectiveAcl.capabilities.remainingDedicatedBotSlots ?? 0}`
-                        : `Dedicated BOT slots: ${effectiveAcl.capabilities.remainingDedicatedBotSlots ?? 0}`
-                      : language === 'zh-CN'
-                        ? '仅限授权助手'
-                        : 'Granted BOTs only',
+                      ? tMobile(language, 'mobile.settings.dedicatedBotSlots', {
+                          p0: effectiveAcl.capabilities.remainingDedicatedBotSlots ?? 0,
+                        })
+                      : tMobile(language, 'mobile.settings.grantedBotsOnly'),
                   effectiveAcl?.capabilities?.canApproveTools === 'full'
-                    ? language === 'zh-CN'
-                      ? '可审批工具'
-                      : 'Tool approvals'
+                    ? tMobile(language, 'mobile.settings.toolApprovals')
                     : effectiveAcl?.capabilities?.canApproveTools === 'low_risk_only'
-                      ? language === 'zh-CN'
-                        ? '低风险自审批'
-                        : 'Low-risk approvals'
-                      : language === 'zh-CN'
-                        ? '审批委托主机主人'
-                        : 'Approvals delegated to owner',
+                      ? tMobile(language, 'mobile.settings.lowRiskApprovals')
+                      : tMobile(language, 'mobile.settings.approvalsDelegatedToOwner'),
                   effectiveAcl?.capabilities?.workspaceBrowseAndDiff
-                    ? language === 'zh-CN'
-                      ? '可浏览工作区'
-                      : 'Workspace browse'
+                    ? tMobile(language, 'mobile.settings.workspaceBrowse')
                     : null,
                   effectiveAcl?.capabilities?.memoryAccess === 'full'
-                    ? language === 'zh-CN'
-                      ? '记忆可读写'
-                      : 'Full memory'
+                    ? tMobile(language, 'mobile.settings.fullMemory')
                     : effectiveAcl?.capabilities?.memoryAccess === 'dedicated_only'
-                      ? language === 'zh-CN'
-                        ? '仅专属助手记忆'
-                        : 'Dedicated memory'
+                      ? tMobile(language, 'mobile.settings.dedicatedMemory')
                       : null,
                 ]
                   .filter((x): x is string => Boolean(x))
@@ -482,9 +473,7 @@ export default function SettingsTab() {
                   ))}
               </View>
               <Text style={{ color: theme.colors.muted, fontSize: 11.5, lineHeight: 16 }}>
-                {language === 'zh-CN'
-                  ? '新增成员、调整共享权限、管理配对设备与模型密钥请在 Mac 桌面端设置中操作。'
-                  : 'Managing members, ACL permissions, paired devices, and model credentials is available on Mac.'}
+                {tMobile(language, 'mobile.settings.managingMembersAclPermissionsPaired')}
               </Text>
             </View>
           </View>
@@ -575,7 +564,7 @@ export default function SettingsTab() {
                         fontWeight: selected ? '600' : '500',
                       }}
                     >
-                      {PRESET_LABELS[p][language]}
+                      {tMobile(language, PRESET_LABEL_KEYS[p])}
                     </Text>
                   </Pressable>
                 );
@@ -618,12 +607,12 @@ export default function SettingsTab() {
           {appIconState.supported ? (
             <View style={{ gap: 8 }} testID="settings.appIcon">
               <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '600' }}>
-                {language === 'zh-CN' ? '应用图标' : 'App icon'}
+                {tMobile(language, 'mobile.settings.appIcon')}
               </Text>
               <View style={styles.appIconGrid} accessibilityRole="radiogroup">
                 {appIconState.icons.map((item) => {
                   const selected = appIconState.current === item.id;
-                  const label = language === 'zh-CN' ? item.labelZh : item.labelEn;
+                  const label = tMobile(language, item.labelKey);
                   return (
                     <Pressable
                       key={item.id}
@@ -669,9 +658,7 @@ export default function SettingsTab() {
               </View>
               {appIconState.pendingRestartHint ? (
                 <Text style={{ color: theme.colors.muted, fontSize: 11.5 }}>
-                  {language === 'zh-CN'
-                    ? '返回主屏幕后自动切换新图标。'
-                    : 'Applies when you return to the home screen.'}
+                  {tMobile(language, 'mobile.settings.appliesWhenYouReturnTo')}
                 </Text>
               ) : null}
               {appIconState.error ? (
@@ -710,7 +697,7 @@ export default function SettingsTab() {
                         fontWeight: active ? '600' : '500',
                       }}
                     >
-                      {FONT_LABELS[sz][language]}
+                      {tMobile(language, FONT_LABEL_KEYS[sz])}
                     </Text>
                   </Pressable>
                 );
@@ -721,7 +708,7 @@ export default function SettingsTab() {
           {/* 3 density presets aligned to 4px grid (AGENTS.md §3 & §6) */}
           <View style={{ gap: 8 }}>
             <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '600' }}>
-              {language === 'zh-CN' ? '布局密度' : 'Layout density'}
+              {tMobile(language, 'mobile.settings.layoutDensity')}
             </Text>
             <View style={styles.pills}>
               {DENSITIES.map((d) => {
@@ -749,7 +736,7 @@ export default function SettingsTab() {
                         fontWeight: active ? '600' : '500',
                       }}
                     >
-                      {DENSITY_LABELS[d][language]}
+                      {tMobile(language, DENSITY_LABEL_KEYS[d])}
                     </Text>
                   </Pressable>
                 );
@@ -780,9 +767,9 @@ export default function SettingsTab() {
                   fontWeight: highContrastBoost ? '600' : '500',
                 }}
               >
-                {language === 'zh-CN'
-                  ? `高对比增强：${highContrastBoost ? '开' : '关'}`
-                  : `High contrast: ${highContrastBoost ? 'On' : 'Off'}`}
+                {tMobile(language, 'mobile.settings.highContrastState', {
+                  state: tMobile(language, highContrastBoost ? 'common.state.on' : 'common.state.off'),
+                })}
               </Text>
             </Pressable>
             <Pressable
@@ -806,9 +793,9 @@ export default function SettingsTab() {
                   fontWeight: reduceMotion ? '600' : '500',
                 }}
               >
-                {language === 'zh-CN'
-                  ? `减弱动效：${reduceMotion ? '开' : '关'}`
-                  : `Reduce motion: ${reduceMotion ? 'On' : 'Off'}`}
+                {tMobile(language, 'mobile.settings.reduceMotionState', {
+                  state: tMobile(language, reduceMotion ? 'common.state.on' : 'common.state.off'),
+                })}
               </Text>
             </Pressable>
           </View>
@@ -901,9 +888,7 @@ export default function SettingsTab() {
                   {pushStatus?.registered
                     ? translateMobile(language, 'pushRegistered')
                     : Platform.OS === 'android' && !gmsAvailable
-                      ? language === 'zh-CN'
-                        ? '未检测到 GMS · 已启用无 FCM 加密后台保活通知'
-                        : 'No GMS detected · Using encrypted foreground keepalive'
+                      ? tMobile(language, 'mobile.settings.noGmsDetectedUsingEncrypted')
                       : translateMobile(language, 'pushUnavailable')}
                 </Text>
               </View>
@@ -921,7 +906,7 @@ export default function SettingsTab() {
             >
               <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
                 <Text style={{ color: theme.colors.text, fontSize: 14.5, fontWeight: '500' }}>
-                  {language === 'zh-CN' ? '推送触发级别' : 'Push notification level'}
+                  {tMobile(language, 'mobile.settings.pushNotificationLevel')}
                 </Text>
                 <Pressable
                   disabled={pushTestBusy}
@@ -936,21 +921,17 @@ export default function SettingsTab() {
                 >
                   <Text style={{ color: theme.colors.accent, fontSize: 12.5, fontWeight: '600' }}>
                     {pushTestBusy
-                      ? language === 'zh-CN'
-                        ? '发送中…'
-                        : 'Sending…'
-                      : language === 'zh-CN'
-                        ? '测试推送'
-                        : 'Test push'}
+                      ? tMobile(language, 'mobile.settings.sending')
+                      : tMobile(language, 'mobile.settings.testPush')}
                   </Text>
                 </Pressable>
               </View>
               <View style={styles.pills}>
                 {(
                   [
-                    ['needs_me', language === 'zh-CN' ? '仅需介入' : 'Needs me'],
-                    ['all', language === 'zh-CN' ? '全部' : 'All'],
-                    ['off', language === 'zh-CN' ? '关闭' : 'Off'],
+                    ['needs_me', tMobile(language, 'mobile.settings.needsMe')],
+                    ['all', tMobile(language, 'mobile.inbox.all')],
+                    ['off', tMobile(language, 'common.state.off')],
                   ] as const
                 ).map(([opt, label]) => {
                   const active = pushLevel === opt;
@@ -991,9 +972,7 @@ export default function SettingsTab() {
               >
                 {pushTestFeedback
                   ? pushTestFeedback.text
-                  : language === 'zh-CN'
-                    ? '默认仅在需要授权、提问输入或运行失败时推送，Mac 窗口在前台时自动抑制。'
-                    : 'Default alerts only on approvals, input requests, and failures, paused when Mac is active.'}
+                  : tMobile(language, 'mobile.settings.defaultAlertsOnlyOnApprovals')}
               </Text>
             </View>
           ) : null}
@@ -1008,14 +987,14 @@ export default function SettingsTab() {
               }}
             >
               <Text style={{ color: theme.colors.text, fontSize: 14.5, fontWeight: '500' }}>
-                {language === 'zh-CN' ? '安卓后台保活（无 GMS 机型）' : 'Android background keepalive'}
+                {tMobile(language, 'mobile.settings.androidBackgroundKeepalive')}
               </Text>
               <View style={styles.pills}>
                 {(
                   [
-                    ['auto', language === 'zh-CN' ? '自动（无 GMS 开启）' : 'Auto (No GMS)'],
-                    ['always', language === 'zh-CN' ? '始终开启' : 'Always on'],
-                    ['off', language === 'zh-CN' ? '关闭' : 'Off'],
+                    ['auto', tMobile(language, 'mobile.settings.autoNoGms')],
+                    ['always', tMobile(language, 'mobile.settings.alwaysOn')],
+                    ['off', tMobile(language, 'common.state.off')],
                   ] as const
                 ).map(([opt, label]) => {
                   const active = nonGmsKeepaliveMode === opt;
@@ -1060,7 +1039,7 @@ export default function SettingsTab() {
             <View style={styles.settingRowLeft}>
               <Reicon name="fileText" color={theme.colors.textSecondary} size={17} />
               <Text style={{ color: theme.colors.text, fontSize: 15, fontWeight: '500' }}>
-                {language === 'zh-CN' ? '连接安全与状态详情' : 'Connection security & diagnostics'}
+                {tMobile(language, 'mobile.settings.connectionSecurityDiagnostics')}
               </Text>
             </View>
             <Reicon name="chevronRight" color={theme.colors.muted} size={15} boxSize={18} />
@@ -1074,9 +1053,24 @@ export default function SettingsTab() {
               ]}
             >
               <Text style={{ color: theme.colors.textSecondary, fontSize: 12, lineHeight: 18 }}>
-                {language === 'zh-CN'
-                  ? `• 本机客户端：${clientBuildLabel}${updateSnapshot.currentUpdateId && !updateSnapshot.isEmbeddedLaunch ? ` · ${otaTagLabel}` : ''}\n• 远端宿主：${activeHost ? `${activeHost.hostName}${remoteHostBuildLabel ? ` · ${remoteHostBuildLabel}` : ''}` : '未配对'}\n• 身份角色：${getAclRoleLabel(effectiveAcl, language)}\n• 当前链路：${isOnline ? (connectionState.route === 'lan' ? '局域网直连 (LAN)' : connectionState.route === 'overlay' ? '虚拟内网直连 (Overlay)' : '端到端加密中继 (Relay)') : connectionState.kind}\n• 主机指纹：${activeHost?.hostPubKey ? `${activeHost.hostPubKey.slice(0, 14)}…` : '未配对'}\n• 本机设备 ID：${activeHost?.deviceId ?? '未分配'}\n• 完整操作审计请在 Mac「设置 → 远程与手机」查看`
-                  : `• Local client: ${clientBuildLabel}${updateSnapshot.currentUpdateId && !updateSnapshot.isEmbeddedLaunch ? ` · ${otaTagLabel}` : ''}\n• Remote host: ${activeHost ? `${activeHost.hostName}${remoteHostBuildLabel ? ` · ${remoteHostBuildLabel}` : ''}` : 'Unpaired'}\n• Role: ${getAclRoleLabel(effectiveAcl, language)}\n• Active route: ${isOnline ? (connectionState.route === 'lan' ? 'LAN direct' : connectionState.route === 'overlay' ? 'Virtual LAN direct' : 'E2EE relay') : connectionState.kind}\n• Host key: ${activeHost?.hostPubKey ? `${activeHost.hostPubKey.slice(0, 14)}…` : 'Unpaired'}\n• Device ID: ${activeHost?.deviceId ?? 'Unassigned'}\n• Full remote audit history is stored on your Mac host`}
+                {tMobile(language, 'mobile.settings.diagnosticsSummary', {
+                  client: `${clientBuildLabel}${updateSnapshot.currentUpdateId && !updateSnapshot.isEmbeddedLaunch ? ` · ${otaTagLabel}` : ''}`,
+                  host: activeHost
+                    ? `${activeHost.hostName}${remoteHostBuildLabel ? ` · ${remoteHostBuildLabel}` : ''}`
+                    : tMobile(language, 'mobile.settings.unpaired'),
+                  role: getAclRoleLabel(effectiveAcl, language),
+                  route: isOnline
+                    ? connectionState.route === 'lan'
+                      ? tMobile(language, 'mobile.settings.routeLanDirect')
+                      : connectionState.route === 'overlay'
+                        ? tMobile(language, 'mobile.settings.routeOverlayDirect')
+                        : tMobile(language, 'mobile.settings.routeE2eeRelay')
+                    : connectionState.kind,
+                  hostKey: activeHost?.hostPubKey
+                    ? `${activeHost.hostPubKey.slice(0, 14)}…`
+                    : tMobile(language, 'mobile.settings.unpaired'),
+                  deviceId: activeHost?.deviceId ?? tMobile(language, 'mobile.settings.unassigned'),
+                })}
               </Text>
               {securityEvents.length > 0 ? (
                 <Text style={{ color: theme.colors.muted, fontSize: 11.5, lineHeight: 17 }}>
@@ -1107,13 +1101,13 @@ export default function SettingsTab() {
                       events: securityEvents,
                     });
                     await Clipboard.setStringAsync(report).catch(() => {});
-                    setDiagNotice(language === 'zh-CN' ? '已复制脱敏诊断报告' : 'Redacted diagnostics copied');
+                    setDiagNotice(tMobile(language, 'mobile.settings.redactedDiagnosticsCopied'));
                     setTimeout(() => setDiagNotice(null), 2_000);
                   }}
                   style={[styles.diagBtn, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border }]}
                 >
                   <Text style={{ color: theme.colors.text, fontSize: 12, fontWeight: '600' }}>
-                    {language === 'zh-CN' ? '复制诊断' : 'Copy diagnostics'}
+                    {tMobile(language, 'mobile.settings.copyDiagnostics')}
                   </Text>
                 </Pressable>
                 <Pressable
@@ -1141,14 +1135,14 @@ export default function SettingsTab() {
                       await Sharing.shareAsync(target, { mimeType: 'application/json' }).catch(() => {});
                     } else {
                       await Clipboard.setStringAsync(report).catch(() => {});
-                      setDiagNotice(language === 'zh-CN' ? '已复制到剪贴板' : 'Copied to clipboard');
+                      setDiagNotice(tMobile(language, 'mobile.settings.copiedToClipboard'));
                       setTimeout(() => setDiagNotice(null), 2_000);
                     }
                   }}
                   style={[styles.diagBtn, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border }]}
                 >
                   <Text style={{ color: theme.colors.text, fontSize: 12, fontWeight: '600' }}>
-                    {language === 'zh-CN' ? '导出日志' : 'Export JSON'}
+                    {tMobile(language, 'mobile.settings.exportJson')}
                   </Text>
                 </Pressable>
               </View>
@@ -1243,12 +1237,8 @@ export default function SettingsTab() {
                 }}
               >
                 {updateSnapshot.preferences.autoOtaEnabled
-                  ? language === 'zh-CN'
-                    ? '已开启'
-                    : 'On'
-                  : language === 'zh-CN'
-                    ? '已关闭'
-                    : 'Off'}
+                  ? tMobile(language, 'mobile.settings.on')
+                  : tMobile(language, 'mobile.settings.off')}
               </Text>
             </View>
           </Pressable>
@@ -1368,8 +1358,8 @@ export default function SettingsTab() {
           <View style={styles.pills}>
             {(
               [
-                ['zh-CN', '简体中文（搭把手）'],
-                ['en', 'English (TideHand)'],
+                ['zh-CN', tMobile(language, 'mobile.settings.langZhWithBrand')],
+                ['en', tMobile(language, 'mobile.settings.langEnWithBrand')],
               ] as const
             ).map(([code, label]) => {
               const active = language === code;
@@ -1420,7 +1410,7 @@ export default function SettingsTab() {
           ]}
         >
           <Text style={{ color: theme.colors.dangerFg, fontSize: 14.5, fontWeight: '600' }}>
-            {language === 'zh-CN' ? '断开并重新配对 Mac' : 'Disconnect & Pair Again'}
+            {tMobile(language, 'mobile.settings.disconnectPairAgain')}
           </Text>
         </Pressable>
       </ScrollView>

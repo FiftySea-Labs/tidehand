@@ -3,7 +3,7 @@ import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { useRouter } from 'expo-router';
 import { resolveMobileSettingsTarget, type MobileControlActionRecord } from '../features/bots/controlAndInsightsStore';
 import { formatRemoteErrorMessage } from '../features/security/aclPermissions';
-import type { MobileLanguage } from '../i18n';
+import { tMobile, type MobileLanguage } from '../i18n';
 import { useMobileTheme } from '../theme/ThemeProvider';
 import { Reicon } from './Reicon';
 
@@ -29,13 +29,11 @@ export function AppliedActionList(props: {
     setPendingId(action.id);
     try {
       await props.onUndo(action.id);
-      props.onNotice?.(props.language === 'zh-CN' ? '已撤销操作' : 'Action undone');
+      props.onNotice?.(tMobile(props.language, 'mobile.bots.actionUndone'));
     } catch (err) {
       const code = (err as { code?: string } | null)?.code;
       if (code === 'CONTROL_ACTION_STALE') {
-        props.onNotice?.(
-          props.language === 'zh-CN' ? '该配置已被后续修改，无法在此撤销' : 'Modified afterward — cannot undo here',
-        );
+        props.onNotice?.(tMobile(props.language, 'mobile.bots.modifiedAfterwardCannotUndoHere'));
       } else {
         props.onNotice?.(formatRemoteErrorMessage(err, props.language));
       }
@@ -51,11 +49,7 @@ export function AppliedActionList(props: {
       router.push('/(tabs)/settings');
       return;
     }
-    props.onNotice?.(
-      props.language === 'zh-CN'
-        ? '此项为主机安全配置，请在 Mac 端设置中打开'
-        : 'Host-only setting — open Settings on your Mac',
-    );
+    props.onNotice?.(tMobile(props.language, 'mobile.bots.hostOnlySettingOpenSettings'));
   }
 
   return (
@@ -92,12 +86,8 @@ export function AppliedActionList(props: {
               >
                 <Text style={{ color: theme.colors.text, fontSize: 11.5, fontWeight: '600' }}>
                   {isLinkOnly
-                    ? props.language === 'zh-CN'
-                      ? '打开设置'
-                      : 'Settings'
-                    : props.language === 'zh-CN'
-                      ? '查看'
-                      : 'View'}
+                    ? tMobile(props.language, 'mobile.bots.settings')
+                    : tMobile(props.language, 'mobile.bots.view')}
                 </Text>
               </Pressable>
             ) : null}
@@ -117,14 +107,14 @@ export function AppliedActionList(props: {
                 hitSlop={6}
               >
                 <Text style={{ color: theme.colors.accent, fontSize: 11.5, fontWeight: '600' }}>
-                  {props.language === 'zh-CN' ? '撤销' : 'Undo'}
+                  {tMobile(props.language, 'mobile.bots.undo')}
                 </Text>
               </Pressable>
             ) : null}
 
             {!isLinkOnly && action.undone ? (
               <Text style={{ color: theme.colors.muted, fontSize: 11.5 }}>
-                {props.language === 'zh-CN' ? '已撤销' : 'Undone'}
+                {tMobile(props.language, 'mobile.bots.undone')}
               </Text>
             ) : null}
           </View>

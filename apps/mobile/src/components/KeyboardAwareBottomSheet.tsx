@@ -1,4 +1,6 @@
-import React, { useEffect, useState } from 'react';
+import type React from 'react';
+import { useEffect, useState } from 'react';
+import { currentMobileLanguage, tMobile } from '../i18n';
 import {
   Keyboard,
   LayoutAnimation,
@@ -99,7 +101,7 @@ function KeyboardAwareBottomSheetContent(props: {
         <Pressable
           testID={props.testID ? `${props.testID}.backdrop` : undefined}
           accessibilityRole="button"
-          accessibilityLabel="Dismiss"
+          accessibilityLabel={tMobile(currentMobileLanguage(), 'common.action.dismiss')}
           style={styles.backdrop}
           onPress={() => {
             Keyboard.dismiss();

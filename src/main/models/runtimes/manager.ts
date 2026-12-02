@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { HostError } from '../../../shared/host';
 import type { ManagedRuntime, RuntimeStatus } from '../../../shared/model-runtimes';
-import { ChildProcesses, executablePath } from '../process';
+import { type ChildProcesses, executablePath } from '../process';
 import { darwinArm64Fallbacks, resolveManagedRuntimeAssets, type RuntimeAsset } from './assets';
 import type { RuntimeFetch } from './download';
 import { installRuntime, runtimeDirectory, withInstallLock } from './install';

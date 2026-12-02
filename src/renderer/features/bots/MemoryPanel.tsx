@@ -21,7 +21,7 @@ function formatKb(bytes: number): string {
 }
 
 export function MemoryPanel(props: { bot: Bot }) {
-  const { t, tr, language } = usePreferences();
+  const { t, language } = usePreferences();
   const [query, setQuery] = createSignal('');
   const [debouncedQuery, setDebouncedQuery] = createSignal('');
   const [editor, setEditor] = createSignal<Memory | 'new'>();
@@ -54,21 +54,19 @@ export function MemoryPanel(props: { bot: Bot }) {
   return (
     <>
       <section class="detail-section">
-        <h3>{t('memory')}</h3>
+        <h3>{t('desktop.base.memory')}</h3>
         <Show when={budget.data()}>
           {(info) => (
-            <div class="memory-budget-bar" aria-label={tr('Essential memory budget', '常驻记忆预算')}>
+            <div class="memory-budget-bar" aria-label={t('desktop.bots.essentialMemoryBudget')}>
               <div class="memory-budget-row">
                 <span class="muted">
-                  {tr(
-                    `Always-on ${formatKb(info().essentialBytes)} / ${formatKb(info().essentialLimit)}`,
-                    `常驻注入 ${formatKb(info().essentialBytes)} / ${formatKb(info().essentialLimit)}`,
-                  )}
+                  {t('desktop.bots.alwaysOn', {
+                    essentialBytes: formatKb(info().essentialBytes),
+                    essentialLimit: formatKb(info().essentialLimit),
+                  })}
                 </span>
                 <Show when={info().searchableCount > 0}>
-                  <span class="muted">
-                    {tr(`${info().searchableCount} on-demand`, `${info().searchableCount} 条按需检索`)}
-                  </span>
+                  <span class="muted">{t('desktop.bots.onDemand', { searchableCount: info().searchableCount })}</span>
                 </Show>
               </div>
               <div class="memory-budget-track">
@@ -77,13 +75,13 @@ export function MemoryPanel(props: { bot: Bot }) {
             </div>
           )}
         </Show>
-        <Field label={t('search')} type="search" value={query()} onInput={setQuery} />
+        <Field label={t('desktop.base.search')} type="search" value={query()} onInput={setQuery} />
         <div class="live-actions">
           <Action icon="plus" onClick={() => setEditor('new')}>
-            {t('addMemory')}
+            {t('desktop.base.addMemory')}
           </Action>
           <RemoteLockBox inline>
-            <Action onClick={() => setReview(true)}>{tr('Review settings', '回顾设置')}</Action>
+            <Action onClick={() => setReview(true)}>{t('desktop.bots.reviewSettings')}</Action>
           </RemoteLockBox>
         </div>
         <Loading active={list.loading()} />
@@ -92,7 +90,7 @@ export function MemoryPanel(props: { bot: Bot }) {
           when={list.data()?.length}
           fallback={
             <Show when={!list.loading()}>
-              <Empty icon="layers" compact label={t('noMemory')} />
+              <Empty icon="layers" compact label={t('desktop.base.noMemory')} />
             </Show>
           }
         >
@@ -106,21 +104,22 @@ export function MemoryPanel(props: { bot: Bot }) {
                     <p>{memory.text}</p>
                     <div class="memory-row-meta">
                       <span class={`memory-tier-pill is-${tier()}`}>
-                        {tier() === 'essential' ? tr('Always-on', '常驻') : tr('On-demand', '按需')}
+                        {tier() === 'essential' ? t('desktop.bots.alwaysOn2') : t('desktop.bots.onDemand2')}
                       </span>
                       <span class="muted">
-                        {t(memory.enabled ? 'active' : 'paused')} · {timestamp(memory.updatedAt, language())}
+                        {t(memory.enabled ? 'desktop.base.active' : 'desktop.base.paused')} ·{' '}
+                        {timestamp(memory.updatedAt, language())}
                       </span>
                     </div>
                     <Show when={memory.sourceRefs?.length}>
                       <small class="muted live-wrap">{memory.sourceRefs?.join(', ')}</small>
                     </Show>
                     <div class="live-actions row-secondary">
-                      <Action onClick={() => setEditor(memory)}>{t('edit')}</Action>
+                      <Action onClick={() => setEditor(memory)}>{t('desktop.base.edit')}</Action>
                       <CommandButton
                         action="memory.setTier"
                         label={
-                          tier() === 'essential' ? tr('Move to on-demand', '改为按需') : tr('Pin always-on', '设为常驻')
+                          tier() === 'essential' ? t('desktop.bots.moveToOnDemand') : t('desktop.bots.pinAlwaysOn')
                         }
                         input={() => ({
                           botId: props.bot.id,
@@ -129,10 +128,10 @@ export function MemoryPanel(props: { bot: Bot }) {
                           tier: nextTier(),
                         })}
                       />
-                      <Action onClick={() => setHistory(memory)}>{tr('Versions', '版本')}</Action>
+                      <Action onClick={() => setHistory(memory)}>{t('desktop.bots.versions')}</Action>
                       <CommandButton
                         action="memory.setEnabled"
-                        label={memory.enabled ? tr('Pause', '停用') : tr('Enable', '启用')}
+                        label={memory.enabled ? t('desktop.bots.pause') : t('common.action.enable')}
                         input={() => ({
                           botId: props.bot.id,
                           id: memory.id,
@@ -142,8 +141,8 @@ export function MemoryPanel(props: { bot: Bot }) {
                       />
                       <CommandButton
                         action="memory.delete"
-                        label={tr('Delete', '删除')}
-                        confirm={tr('Delete this memory?', '删除这条记忆？')}
+                        label={t('common.action.delete')}
+                        confirm={t('desktop.bots.deleteThisMemory')}
                         input={() => ({ botId: props.bot.id, id: memory.id, expectedVersion: memory.version })}
                       />
                     </div>
@@ -155,10 +154,10 @@ export function MemoryPanel(props: { bot: Bot }) {
         </Show>
       </section>
       <section class="detail-section">
-        <h3>{t('memoryCandidates')}</h3>
+        <h3>{t('desktop.base.memoryCandidates')}</h3>
         <Loading active={suggestions.loading()} />
         <ErrorNotice error={suggestions.error()} onRetry={suggestions.refresh} />
-        <Show when={suggestions.data()?.length} fallback={<p class="muted">{t('noSuggestions')}</p>}>
+        <Show when={suggestions.data()?.length} fallback={<p class="muted">{t('desktop.base.noSuggestions')}</p>}>
           <ul class="live-rows">
             <For each={suggestions.data()}>
               {(item) => (
@@ -170,10 +169,10 @@ export function MemoryPanel(props: { bot: Bot }) {
                   </Show>
                   <Show when={item.status === 'pending'}>
                     <div class="live-actions row-secondary">
-                      <Action onClick={() => setCandidate(item)}>{tr('Review suggestion', '审阅建议')}</Action>
+                      <Action onClick={() => setCandidate(item)}>{t('desktop.bots.reviewSuggestion')}</Action>
                       <CommandButton
                         action="memory.rejectCandidate"
-                        label={t('deny')}
+                        label={t('desktop.base.deny')}
                         input={() => ({ botId: props.bot.id, candidateId: item.id, expectedVersion: item.version })}
                       />
                     </div>
@@ -207,17 +206,21 @@ export function MemoryPanel(props: { bot: Bot }) {
 }
 
 function MemoryEditor(props: { botId: string; memory?: Memory; candidate?: MemorySuggestion; onClose: () => void }) {
-  const { t, tr } = usePreferences();
+  const { t } = usePreferences();
   const [body, setBody] = createSignal(props.memory?.text ?? props.candidate?.text ?? '');
   const [tier, setTier] = createSignal<MemoryTier>(props.memory?.tier === 'searchable' ? 'searchable' : 'essential');
   return (
     <Modal
-      title={props.candidate ? tr('Review suggestion', '审阅建议') : t(props.memory ? 'memory' : 'newMemory')}
+      title={
+        props.candidate
+          ? t('desktop.bots.reviewSuggestion')
+          : t(props.memory ? 'desktop.base.memory' : 'desktop.base.newMemory')
+      }
       onClose={props.onClose}
     >
       <LiveForm
         disabled={!body().trim()}
-        label={props.candidate ? tr('Apply suggestion', '采纳建议') : undefined}
+        label={props.candidate ? t('desktop.bots.applySuggestion') : undefined}
         onSubmit={() => {
           if (props.candidate)
             return invoke('memory.applyCandidate', {
@@ -237,15 +240,15 @@ function MemoryEditor(props: { botId: string; memory?: Memory; candidate?: Memor
         }}
         onSuccess={props.onClose}
       >
-        <Field label={t('memory')} required multiline value={body()} onInput={setBody} />
+        <Field label={t('desktop.base.memory')} required multiline value={body()} onInput={setBody} />
         <div class="field">
-          <span>{tr('Injection mode', '使用方式')}</span>
+          <span>{t('desktop.bots.injectionMode')}</span>
           <ChoiceGroup<MemoryTier>
-            label={tr('Injection mode', '使用方式')}
+            label={t('desktop.bots.injectionMode')}
             value={tier()}
             items={[
-              { value: 'essential', label: tr('Always-on (≤8 KB)', '常驻注入（≤8 KB）') },
-              { value: 'searchable', label: tr('On-demand search', '按需检索') },
+              { value: 'essential', label: t('desktop.bots.alwaysOn8Kb') },
+              { value: 'searchable', label: t('desktop.bots.onDemandSearch') },
             ]}
             onChange={setTier}
           />
@@ -256,13 +259,13 @@ function MemoryEditor(props: { botId: string; memory?: Memory; candidate?: Memor
 }
 
 function MemoryHistory(props: { botId: string; memory: Memory; onClose: () => void }) {
-  const { tr, language } = usePreferences();
+  const { language, t } = usePreferences();
   const revisions = createHostQuery<Revision[]>('memory.revisions', () => ({
     botId: props.botId,
     id: props.memory.id,
   }));
   return (
-    <Modal title={tr('Memory versions', '记忆版本')} onClose={props.onClose}>
+    <Modal title={t('desktop.bots.memoryVersions')} onClose={props.onClose}>
       <Loading active={revisions.loading()} />
       <ErrorNotice error={revisions.error()} onRetry={revisions.refresh} />
       <ul class="live-rows">
@@ -273,7 +276,7 @@ function MemoryHistory(props: { botId: string; memory: Memory; onClose: () => vo
               <span class="muted">{timestamp(item.updatedAt, language())}</span>
               <CommandButton
                 action="memory.revert"
-                label={tr('Restore this version', '恢复此版本')}
+                label={t('desktop.bots.restoreThisVersion')}
                 input={() => ({
                   botId: props.botId,
                   id: props.memory.id,
@@ -292,11 +295,11 @@ function MemoryHistory(props: { botId: string; memory: Memory; onClose: () => vo
 }
 
 function ReviewEditor(props: { botId: string; onClose: () => void }) {
-  const { tr } = usePreferences();
+  const { t } = usePreferences();
   const settings = createHostQuery<ReviewSettings>('memory.reviewSettings', () => ({ botId: props.botId }));
   const sessions = createHostQuery<Conversation[]>('conversations.list', () => ({ botId: props.botId }));
   return (
-    <Modal title={tr('Experience review', '经验回顾')} onClose={props.onClose}>
+    <Modal title={t('desktop.bots.experienceReview')} onClose={props.onClose}>
       <Loading active={settings.loading() || sessions.loading()} />
       <ErrorNotice
         error={settings.error() ?? sessions.error()}
@@ -323,7 +326,7 @@ function ReviewFields(props: {
   sessions: Conversation[];
   onClose: () => void;
 }) {
-  const { t, tr } = usePreferences();
+  const { t } = usePreferences();
   const [enabled, setEnabled] = createSignal(props.settings.enabled ?? false);
   const [time, setTime] = createSignal(
     `${String(props.settings.hour ?? 18).padStart(2, '0')}:${String(props.settings.minute ?? 0).padStart(2, '0')}`,
@@ -349,13 +352,13 @@ function ReviewFields(props: {
       disabled={enabled() && (!selected().length || !time() || !timezone().trim())}
       onSuccess={props.onClose}
     >
-      <CheckField label={tr('Enable experience review', '启用经验回顾')} checked={enabled()} onChange={setEnabled} />
+      <CheckField label={t('desktop.bots.enableExperienceReview')} checked={enabled()} onChange={setEnabled} />
       <div class="field-grid">
-        <Field label={t('time')} type="time" required value={time()} onInput={setTime} />
-        <Field label={t('timezone')} required value={timezone()} onInput={setTimezone} />
+        <Field label={t('desktop.base.time')} type="time" required value={time()} onInput={setTime} />
+        <Field label={t('desktop.base.timezone')} required value={timezone()} onInput={setTimezone} />
       </div>
       <fieldset class="live-fieldset">
-        <legend>{t('conversations')}</legend>
+        <legend>{t('desktop.base.conversations')}</legend>
         <For each={props.sessions}>
           {(session) => (
             <CheckField

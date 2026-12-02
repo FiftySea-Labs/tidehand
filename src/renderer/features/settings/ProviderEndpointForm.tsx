@@ -1,7 +1,8 @@
+import { normalizeLocale, resolveCatalogDisplayName } from '@tidehand/i18n';
 import { createMemo, createSignal, For, Show } from 'solid-js';
 import { modelProtocols, type ModelProtocol, type ProviderPreset } from '../../../shared/provider-presets';
 import { createHostAction, HostFailure, invoke } from '../../app/host';
-import { usePreferences } from '../../i18n/preferences';
+import { useI18n, usePreferences } from '../../i18n/preferences';
 import { Action, Field } from '../../ui/components';
 import { Icon } from '../../ui/icons';
 import { CheckField, ErrorNotice, LiveForm, SelectField } from '../../ui/live';
@@ -10,7 +11,7 @@ import { createRuntimePreparation, RuntimeProgress } from './RuntimePreparation'
 type Suggested = { modelId: string; name: string };
 
 export function presetLabel(preset: ProviderPreset, language: string) {
-  return language === 'en' ? (preset.nameEn ?? preset.name) : preset.name;
+  return resolveCatalogDisplayName(normalizeLocale(language), preset.name, preset.englishName);
 }
 
 function validBase(value: string) {
@@ -38,7 +39,8 @@ export function ProviderEndpointForm(props: {
   localGuidance?: LocalGuidanceInfo;
   onClose: () => void;
 }) {
-  const { t, tr, language } = usePreferences();
+  const { t, language } = usePreferences();
+  const { t: ti } = useI18n();
   const runtime = createRuntimePreparation('pi');
   const localServiceState = () => {
     const id = props.preset?.id;
@@ -151,10 +153,12 @@ export function ProviderEndpointForm(props: {
     <>
       <div class="wizard-steps" aria-hidden="true">
         <span class={['wizard-step', { 'is-active': step() === 'connection', 'is-done': step() === 'models' }]}>
-          1 · {tr('Connection', '连接信息')}
+          1 · {t('desktop.settingsModels.connection')}
         </span>
         <Icon name="next" />
-        <span class={['wizard-step', { 'is-active': step() === 'models' }]}>2 · {tr('Select models', '选择模型')}</span>
+        <span class={['wizard-step', { 'is-active': step() === 'models' }]}>
+          2 · {t('desktop.settingsModels.selectModels')}
+        </span>
       </div>
 
       <Show
@@ -166,18 +170,16 @@ export function ProviderEndpointForm(props: {
                 <Show when={localServiceState()}>
                   <span class={`status-chip ${localServiceState()?.reachable ? 'passed' : 'muted'}`}>
                     {localServiceState()?.reachable
-                      ? tr('Local server reachable', '本机服务在线')
-                      : tr('Start local server before testing', '请先启动本机服务')}
+                      ? t('desktop.settingsModels.localServerReachable')
+                      : t('desktop.settingsModels.startLocalServerBeforeTesting')}
                   </span>
                 </Show>
-                <p class="muted">
-                  {language() === 'zh-CN' ? props.preset?.guidance?.summaryZh : props.preset?.guidance?.summary}
-                </p>
+                <p class="muted">{props.preset?.guidance ? ti(props.preset.guidance.summaryKey) : ''}</p>
               </div>
             </Show>
             <Show when={!props.preset || props.preset.editable}>
               <Field
-                label={t('endpoint')}
+                label={t('desktop.base.endpoint')}
                 type="url"
                 required
                 value={baseUrl()}
@@ -191,14 +193,14 @@ export function ProviderEndpointForm(props: {
             </Show>
             <Show when={!props.preset}>
               <Field
-                label={t('name')}
+                label={t('desktop.base.name')}
                 required
                 value={name()}
-                placeholder={tr('My AI provider', '我的 AI 供应商')}
+                placeholder={t('desktop.settingsModels.myAiProvider')}
                 onInput={setName}
               />
               <SelectField
-                label={tr('API format', '接口格式')}
+                label={t('desktop.settingsModels.apiFormat2')}
                 value={protocol()}
                 onChange={(value) => setProtocol(value as ModelProtocol)}
                 items={modelProtocols.map((value, index) => ({
@@ -219,7 +221,7 @@ export function ProviderEndpointForm(props: {
                         void links.execute(() => invoke('models.openProviderDocs', { id: props.preset?.id }))
                       }
                     >
-                      {tr('Get an API key', '获取 API Key')}
+                      {t('desktop.settingsModels.getAnApiKey')}
                     </button>
                   </Show>
                 </div>
@@ -238,32 +240,32 @@ export function ProviderEndpointForm(props: {
             </Show>
             <Show when={!props.preset}>
               <details class="live-disclosure">
-                <summary>{tr('Advanced', '高级')}</summary>
+                <summary>{t('desktop.settingsModels.advanced')}</summary>
                 <For each={headers().map((item) => item.id)}>
                   {(id) => {
                     const header = () => headers().find((item) => item.id === id);
                     return (
                       <div class="provider-headers">
                         <Field
-                          label={tr('Header name', '请求头名称')}
+                          label={t('desktop.settingsModels.headerName')}
                           value={header()?.name ?? ''}
                           onInput={(name) => updateHeader(id, { name })}
                         />
                         <Field
-                          label={tr('Header value', '请求头值')}
+                          label={t('desktop.settingsCapabilities.headerValue')}
                           type="password"
                           value={header()?.value ?? ''}
                           onInput={(value) => updateHeader(id, { value })}
                         />
                         <Action onClick={() => setHeaders((items) => items.filter((item) => item.id !== id))}>
-                          {tr('Remove', '移除')}
+                          {t('common.action.remove')}
                         </Action>
                       </div>
                     );
                   }}
                 </For>
                 <Action onClick={() => setHeaders((items) => [...items, { id: nextHeader++, name: '', value: '' }])}>
-                  {tr('Add request header', '添加请求头')}
+                  {t('desktop.settingsModels.addRequestHeader')}
                 </Action>
               </details>
             </Show>
@@ -277,7 +279,7 @@ export function ProviderEndpointForm(props: {
                   discover();
                 }}
               >
-                {tr('Continue', '继续')}
+                {t('common.action.continue')}
               </Action>
             </footer>
           </div>
@@ -308,10 +310,12 @@ export function ProviderEndpointForm(props: {
                 verify.clearError();
               }}
             >
-              {tr('Edit connection', '编辑连接')}
+              {t('desktop.settingsModels.editConnection')}
             </Action>
             <Action icon="refresh" disabled={!ready() || verify.pending()} onClick={discover}>
-              {verify.pending() ? tr('Finding models…', '正在发现模型…') : tr('Find available models', '发现可用模型')}
+              {verify.pending()
+                ? t('desktop.settingsModels.findingModels')
+                : t('desktop.settingsModels.findAvailableModels')}
             </Action>
           </div>
           <Show when={runtime.pending()}>
@@ -322,15 +326,15 @@ export function ProviderEndpointForm(props: {
             <fieldset class="provider-model-list">
               <div class="provider-model-list-head">
                 <legend>
-                  {tr('Models to add', '要添加的模型')} ({picked().length}/{catalogue().length})
+                  {t('desktop.settingsModels.modelsToAdd')} ({picked().length}/{catalogue().length})
                 </legend>
                 <Show when={visible().length > 1}>
                   <div class="live-actions">
                     <button type="button" class="text-link" onClick={() => selectAllVisible(true)}>
-                      {tr('Select all', '全选')}
+                      {t('common.action.selectAll')}
                     </button>
                     <button type="button" class="text-link" onClick={() => selectAllVisible(false)}>
-                      {tr('Clear', '清空')}
+                      {t('common.action.clear')}
                     </button>
                   </div>
                 </Show>
@@ -340,8 +344,8 @@ export function ProviderEndpointForm(props: {
                   <Icon name="search" />
                   <input
                     type="search"
-                    aria-label={tr('Search models', '搜索模型')}
-                    placeholder={tr('Search models', '搜索模型')}
+                    aria-label={t('desktop.settingsModels.searchModels')}
+                    placeholder={t('desktop.settingsModels.searchModels')}
                     value={query()}
                     onInput={(event) => setQuery(event.currentTarget.value)}
                   />
@@ -362,13 +366,13 @@ export function ProviderEndpointForm(props: {
           </Show>
           <div class="provider-manual-model">
             <Field
-              label={t('modelId')}
+              label={t('desktop.base.modelId')}
               value={manualId()}
-              placeholder={tr('Enter exact model ID', '输入精确模型 ID')}
+              placeholder={t('desktop.settingsModels.enterExactModelId')}
               onInput={setManualId}
             />
             <Action disabled={!manualId().trim()} onClick={addManual}>
-              {tr('Add model', '添加模型')}
+              {t('desktop.settingsModels.addModel')}
             </Action>
           </div>
         </LiveForm>

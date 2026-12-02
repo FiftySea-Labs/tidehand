@@ -30,18 +30,18 @@ export function FlowWorkspace(props: {
       <WorkspaceLayout
         panel={props.panel}
         name={t(props.flow.name)}
-        inspectorLabel={t('flowDetails')}
+        inspectorLabel={t('desktop.base.flowDetails')}
         mark={<FlowMark />}
         inspector={<FlowInspector flow={props.flow} schedules={props.schedules} />}
       >
         <div class="flow-runs">
           <div class="flow-runs-header">
-            <h2>{t('runHistory')}</h2>
+            <h2>{t('desktop.base.runHistory')}</h2>
             <Action icon="play" primary onClick={() => setRunForm(true)}>
-              {t('run')}
+              {t('desktop.base.run')}
             </Action>
           </div>
-          <Show when={history().length} fallback={<Empty icon="clock" label={t('noRuns')} />}>
+          <Show when={history().length} fallback={<Empty icon="clock" label={t('desktop.base.noRuns')} />}>
             <div class="entry-list">
               <For each={history()}>{(run) => <RunEntry run={run} inFlow selected={selected()?.id === run.id} />}</For>
             </div>
@@ -50,9 +50,9 @@ export function FlowWorkspace(props: {
             {(run) => (
               <section class="flow-result">
                 <div class="flow-runs-header">
-                  <h2>{t('result')}</h2>
+                  <h2>{t('desktop.base.result')}</h2>
                   <a class="text-link" href={href(`runs/${run.id}`)}>
-                    {t('runDetails')}
+                    {t('desktop.base.runDetails')}
                     <Icon name="next" />
                   </a>
                 </div>
@@ -63,14 +63,14 @@ export function FlowWorkspace(props: {
         </div>
       </WorkspaceLayout>
       <Show when={runForm()}>
-        <Modal title={t('run')} onClose={() => setRunForm(false)}>
-          <PreviewForm finish="run">
+        <Modal title={t('desktop.base.run')} onClose={() => setRunForm(false)}>
+          <PreviewForm finish="desktop.base.run">
             <Field label={t(props.flow.input)} multiline />
             <KeyValues
               items={[
-                [t('context'), t('isolatedContext')],
-                [t('model'), t('workspaceDefault')],
-                [t('permissions'), t('noFolders')],
+                [t('desktop.base.context'), t('desktop.base.isolatedContext')],
+                [t('desktop.base.model'), t('desktop.base.workspaceDefault')],
+                [t('desktop.base.permissions'), t('desktop.base.noFolders')],
               ]}
             />
           </PreviewForm>
@@ -94,10 +94,10 @@ function FlowInspector(props: { flow: ExampleFlow; schedules: readonly ExampleSc
         <h2>{t(props.flow.name)}</h2>
       </div>
       <ChoiceGroup
-        label={t('flowDetails')}
+        label={t('desktop.base.flowDetails')}
         items={[
-          { value: 'definition', label: t('definition') },
-          { value: 'schedules', label: t('schedules') },
+          { value: 'definition', label: t('desktop.base.definition') },
+          { value: 'schedules', label: t('desktop.base.schedules') },
         ]}
         value={tab()}
         onChange={setTab}
@@ -112,27 +112,27 @@ function FlowInspector(props: { flow: ExampleFlow; schedules: readonly ExampleSc
       >
         <div class="flow-definition">
           <section>
-            <h3>{t('goal')}</h3>
+            <h3>{t('desktop.base.goal')}</h3>
             <p>{t(props.flow.goal)}</p>
           </section>
           <section>
-            <h3>{t('steps')}</h3>
+            <h3>{t('desktop.base.steps')}</h3>
             <ol>
               <For each={props.flow.steps}>{(step) => <li>{t(step)}</li>}</For>
             </ol>
           </section>
           <KeyValues
             items={[
-              [t('inputs'), t(props.flow.input)],
-              [t('output'), t(props.flow.output)],
-              [t('model'), t('workspaceDefault')],
+              [t('desktop.base.inputs'), t(props.flow.input)],
+              [t('desktop.base.output'), t(props.flow.output)],
+              [t('desktop.base.model'), t('desktop.base.workspaceDefault')],
             ]}
           />
-          <Action onClick={() => setEditing(true)}>{t('edit')}</Action>
+          <Action onClick={() => setEditing(true)}>{t('desktop.base.edit')}</Action>
         </div>
       </Show>
       <Show when={editing()}>
-        <Modal title={t('definition')} onClose={() => setEditing(false)}>
+        <Modal title={t('desktop.base.definition')} onClose={() => setEditing(false)}>
           <FlowForm flow={props.flow} />
         </Modal>
       </Show>

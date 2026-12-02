@@ -23,7 +23,7 @@ import { digest, id, integer, object, optionalText, terminal, text, version } fr
 import { checkExecutor, executorRef, type createSkills } from './skills';
 import {
   botCallTools,
-  createCalls,
+  type createCalls,
   DELEGATE_TO_BOT_SPEC,
   DELETE_FLOW_SPEC,
   deleteFlowSchema,

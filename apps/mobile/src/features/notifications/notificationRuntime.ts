@@ -1,3 +1,4 @@
+import { tMobile } from '../../i18n';
 export const APPROVAL_L2_CATEGORY_ID = 'TIDEHAND_APPROVAL_L2';
 export const ACTION_ALLOW_ONCE = 'allow_once';
 export const ACTION_DENY = 'deny';
@@ -125,7 +126,7 @@ export async function registerNotificationCategories(language: 'en' | 'zh-CN' = 
     await mod.setNotificationCategoryAsync(APPROVAL_L2_CATEGORY_ID, [
       {
         identifier: ACTION_ALLOW_ONCE,
-        buttonTitle: language === 'zh-CN' ? '允许一次' : 'Allow once',
+        buttonTitle: tMobile(language, 'mobile.inbox.allowOnce'),
         options: {
           opensAppToForeground: false,
           isAuthenticationRequired: false,
@@ -133,7 +134,7 @@ export async function registerNotificationCategories(language: 'en' | 'zh-CN' = 
       },
       {
         identifier: ACTION_DENY,
-        buttonTitle: language === 'zh-CN' ? '拒绝' : 'Decline',
+        buttonTitle: tMobile(language, 'mobile.inbox.decline'),
         options: {
           opensAppToForeground: false,
           isDestructive: true,

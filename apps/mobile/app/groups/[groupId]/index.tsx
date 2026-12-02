@@ -42,7 +42,7 @@ import {
   isOwnerAcl,
 } from '../../../src/features/security/aclPermissions';
 import { createSessionSwitchGuard, type SessionSwitchGuard } from '../../../src/features/bots/sessionSwitchGuard';
-import { translateMobile, type MobileLanguage } from '../../../src/i18n';
+import { tMobile, translateMobile, type MobileLanguage } from '../../../src/i18n';
 import {
   useAttentionStore,
   useGroupMessages,
@@ -106,7 +106,7 @@ const GroupLiveStreamFooter = React.memo(function GroupLiveStreamFooter(props: {
               <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flex: 1 }}>
                 <View style={[styles.liveDot, { backgroundColor: theme.colors.accent }]} />
                 <Text style={{ color: theme.colors.text, fontSize: 13.5, fontWeight: '700' }} numberOfLines={1}>
-                  {speaker ?? (props.language === 'zh-CN' ? '助手正在回复…' : 'BOT responding…')}
+                  {speaker ?? tMobile(props.language, 'mobile.bots.botResponding')}
                 </Text>
               </View>
               <Pressable
@@ -115,7 +115,7 @@ const GroupLiveStreamFooter = React.memo(function GroupLiveStreamFooter(props: {
                 style={[styles.skipBtn, { backgroundColor: theme.colors.quiet }]}
               >
                 <Text style={{ color: theme.colors.textSecondary, fontSize: 11.5, fontWeight: '600' }}>
-                  {props.language === 'zh-CN' ? '跳过' : 'Skip'}
+                  {tMobile(props.language, 'mobile.bots.skip')}
                 </Text>
               </Pressable>
             </View>
@@ -208,9 +208,7 @@ const GroupChatMessageRow = React.memo(function GroupChatMessageRow(props: {
       <View style={styles.botHeader}>
         <Text style={{ color: theme.colors.text, fontSize: 13.5, fontWeight: '700' }}>{msg.sender.displayName}</Text>
         {msg.routingMeta?.reason === 'lead' ? (
-          <Text style={{ color: theme.colors.muted, fontSize: 11.5 }}>
-            {language === 'zh-CN' ? '主持回复' : 'Lead'}
-          </Text>
+          <Text style={{ color: theme.colors.muted, fontSize: 11.5 }}>{tMobile(language, 'mobile.bots.lead')}</Text>
         ) : msg.routingMeta?.reason === 'mention' ? (
           <Text style={{ color: theme.colors.accent, fontSize: 11.5 }}>@</Text>
         ) : null}
@@ -607,7 +605,7 @@ export default function GroupChatScreen() {
                 >
                   {activeSession?.title && sessions.length > 1
                     ? `${groupChat?.name ?? 'Group'} · ${activeSession.title}`
-                    : `${groupChat?.name ?? (language === 'zh-CN' ? '群聊' : 'Group')} (${memberBots.length})`}
+                    : `${groupChat?.name ?? tMobile(language, 'mobile.bots.group')} (${memberBots.length})`}
                 </Text>
                 <Reicon name="chevronDown" color={theme.colors.muted} size={13} boxSize={15} />
               </LiquidGlassSurface>
@@ -618,7 +616,7 @@ export default function GroupChatScreen() {
             <Pressable
               onPress={() => setShowInspector(true)}
               hitSlop={8}
-              accessibilityLabel={language === 'zh-CN' ? '群聊详情' : 'Group details'}
+              accessibilityLabel={tMobile(language, 'mobile.bots.groupDetails')}
               testID="group.headerMoreButton"
             >
               <LiquidGlassSurface
@@ -696,9 +694,7 @@ export default function GroupChatScreen() {
                   ]}
                 >
                   <Text style={{ color: theme.colors.textSecondary, fontSize: 12, flex: 1 }} numberOfLines={1}>
-                    {language === 'zh-CN'
-                      ? `回复 ${replyTo.sender.displayName}：`
-                      : `Replying to ${replyTo.sender.displayName}: `}
+                    {tMobile(language, 'mobile.bots.replyingTo', { displayName: replyTo.sender.displayName })}
                     {renderMobileMentionText(replyTo.text)}
                   </Text>
                   <Pressable onPress={() => setReplyTo(null)} hitSlop={6}>
@@ -722,12 +718,8 @@ export default function GroupChatScreen() {
                   <Reicon name="lock" color={theme.colors.muted} size={15} boxSize={18} />
                   <Text style={{ color: theme.colors.textSecondary, fontSize: 13.5, flex: 1 }}>
                     {groupChat?.archived
-                      ? language === 'zh-CN'
-                        ? '此群聊已归档，可在右上角详情中恢复'
-                        : 'This group chat is archived — restore it from details'
-                      : language === 'zh-CN'
-                        ? '当前为只读权限'
-                        : 'Read-only access'}
+                      ? tMobile(language, 'mobile.bots.thisGroupChatIsArchived')
+                      : tMobile(language, 'mobile.bots.readOnlyAccess')}
                   </Text>
                 </LiquidGlassSurface>
               ) : (
@@ -746,9 +738,7 @@ export default function GroupChatScreen() {
                     placeholder={
                       voiceListening
                         ? translateMobile(language, 'chatVoiceListening')
-                        : language === 'zh-CN'
-                          ? '输入消息（@ 点名成员或 @all）…'
-                          : 'Message group (@ to mention)…'
+                        : tMobile(language, 'mobile.bots.messageGroupToMention')
                     }
                     placeholderTextColor={voiceListening ? theme.colors.accent : theme.colors.muted}
                   />
@@ -811,14 +801,14 @@ export default function GroupChatScreen() {
                 onPress={async () => {
                   if (actionMsg?.text) {
                     await Clipboard.setStringAsync(actionMsg.text).catch(() => {});
-                    flashNotice(language === 'zh-CN' ? '已复制消息全文' : 'Message copied');
+                    flashNotice(tMobile(language, 'mobile.bots.messageCopied'));
                   }
                   setActionMsg(null);
                 }}
                 style={styles.sheetRow}
               >
                 <Text style={{ color: theme.colors.text, fontSize: 15, fontWeight: '500' }}>
-                  {language === 'zh-CN' ? '复制全文' : 'Copy text'}
+                  {tMobile(language, 'mobile.bots.copyText')}
                 </Text>
               </Pressable>
               {writable && actionMsg ? (
@@ -834,7 +824,7 @@ export default function GroupChatScreen() {
                   ]}
                 >
                   <Text style={{ color: theme.colors.text, fontSize: 15, fontWeight: '500' }}>
-                    {language === 'zh-CN' ? '引用回复' : 'Quote reply'}
+                    {tMobile(language, 'mobile.bots.quoteReply')}
                   </Text>
                 </Pressable>
               ) : null}
@@ -851,7 +841,7 @@ export default function GroupChatScreen() {
                   ]}
                 >
                   <Text style={{ color: theme.colors.text, fontSize: 15, fontWeight: '500' }}>
-                    {language === 'zh-CN' ? '重新生成此成员回复' : 'Retry this BOT reply'}
+                    {tMobile(language, 'mobile.bots.retryThisBotReply')}
                   </Text>
                 </Pressable>
               ) : null}

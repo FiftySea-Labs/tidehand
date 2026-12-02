@@ -12,13 +12,13 @@ import './bots.css';
 type Dialog = 'artifact' | 'attachments';
 
 const plan = [
-  ['planOne', 'planOneTime'],
-  ['planTwo', 'planTwoTime'],
-  ['planThree', 'planThreeTime'],
+  ['desktop.base.planOne', 'desktop.base.planOneTime'],
+  ['desktop.base.planTwo', 'desktop.base.planTwoTime'],
+  ['desktop.base.planThree', 'desktop.base.planThreeTime'],
 ] as const;
 
 export function BotWorkspace(props: { bot: ExampleBot; panel: WorkspacePanel; schedules: readonly ExampleSchedule[] }) {
-  const { t, language } = usePreferences();
+  const { t } = usePreferences();
   const [dialog, setDialog] = createSignal<Dialog>();
   const [draftConversation, setDraftConversation] = createSignal(false);
   let draft!: HTMLTextAreaElement;
@@ -31,14 +31,14 @@ export function BotWorkspace(props: { bot: ExampleBot; panel: WorkspacePanel; sc
     queueMicrotask(() => draft.focus());
   }
 
-  const atTime = () => (language() === 'zh-CN' ? props.bot.time : `${props.bot.time} AM`);
+  const atTime = () => t('desktop.bots.exampleTime', { time: props.bot.time });
 
   return (
     <>
       <WorkspaceLayout
         panel={props.panel}
         name={t(props.bot.name)}
-        inspectorLabel={t('details')}
+        inspectorLabel={t('desktop.base.details')}
         mark={<Avatar bot={props.bot} size="small" />}
         actions={
           <>
@@ -46,8 +46,8 @@ export function BotWorkspace(props: { bot: ExampleBot; panel: WorkspacePanel; sc
               class="icon-button outlined"
               type="button"
               popovertarget="bot-conversations"
-              aria-label={t('conversations')}
-              title={t('conversations')}
+              aria-label={t('desktop.base.conversations')}
+              title={t('desktop.base.conversations')}
             >
               <Icon name="more" />
             </button>
@@ -68,7 +68,9 @@ export function BotWorkspace(props: { bot: ExampleBot; panel: WorkspacePanel; sc
                 onClick={() => showConversation(true)}
               >
                 <Icon name="plus" />
-                <span>{t(draftConversation() ? 'draftConversation' : 'newConversation')}</span>
+                <span>
+                  {t(draftConversation() ? 'desktop.base.draftConversation' : 'desktop.base.newConversation')}
+                </span>
               </button>
             </div>
           </>
@@ -77,18 +79,23 @@ export function BotWorkspace(props: { bot: ExampleBot; panel: WorkspacePanel; sc
         footer={
           <div class="composer-wrap">
             <div class="composer">
-              <IconButton icon="plus" label={t('attachments')} onClick={() => setDialog('attachments')} />
-              <textarea ref={draft} rows={1} aria-label={t('message')} placeholder={t('message')} />
-              <IconButton class="send-button" icon="send" label={t('send')} disabled />
+              <IconButton icon="plus" label={t('desktop.base.attachments')} onClick={() => setDialog('attachments')} />
+              <textarea
+                ref={draft}
+                rows={1}
+                aria-label={t('desktop.base.message')}
+                placeholder={t('desktop.base.message')}
+              />
+              <IconButton class="send-button" icon="send" label={t('desktop.base.send')} disabled />
             </div>
           </div>
         }
       >
-        <Show when={!draftConversation()} fallback={<Empty icon="chat" label={t('noConversation')} />}>
+        <Show when={!draftConversation()} fallback={<Empty icon="chat" label={t('desktop.base.noConversation')} />}>
           <div class="transcript">
-            <div class="message-date">{t('today')}</div>
+            <div class="message-date">{t('desktop.base.today')}</div>
             <div class="message-user">
-              <span class="sr-only">{t('user')}</span>
+              <span class="sr-only">{t('desktop.base.user')}</span>
               <p>{t(props.bot.prompt)}</p>
             </div>
             <article class="message-bot">
@@ -101,7 +108,7 @@ export function BotWorkspace(props: { bot: ExampleBot; panel: WorkspacePanel; sc
                 <p>{t(props.bot.reply)}</p>
                 <Show when={props.bot.id === 'harbor'}>
                   <section class="plan">
-                    <h2>{t('planTitle')}</h2>
+                    <h2>{t('desktop.base.planTitle')}</h2>
                     <ul>
                       <For each={plan}>
                         {([item, day]) => (
@@ -121,8 +128,8 @@ export function BotWorkspace(props: { bot: ExampleBot; panel: WorkspacePanel; sc
                       <Icon name="file" />
                     </span>
                     <span class="entry-copy">
-                      <strong>{t('briefFile')}</strong>
-                      <span>{t('markdown')}</span>
+                      <strong>{t('desktop.base.briefFile')}</strong>
+                      <span>{t('desktop.base.markdown')}</span>
                     </span>
                     <Icon name="next" />
                   </button>
@@ -133,10 +140,10 @@ export function BotWorkspace(props: { bot: ExampleBot; panel: WorkspacePanel; sc
         </Show>
       </WorkspaceLayout>
       <Show when={dialog() === 'artifact'}>
-        <Modal title={t('briefFile')} onClose={() => setDialog(undefined)}>
+        <Modal title={t('desktop.base.briefFile')} onClose={() => setDialog(undefined)}>
           <div class="artifact-copy">
-            <p class="preview-label">{t('exampleOutput')}</p>
-            <h2>{t('brief')}</h2>
+            <p class="preview-label">{t('desktop.base.exampleOutput')}</p>
+            <h2>{t('desktop.base.brief')}</h2>
             <ul>
               <For each={plan}>{([item]) => <li>{t(item)}</li>}</For>
             </ul>
@@ -144,8 +151,8 @@ export function BotWorkspace(props: { bot: ExampleBot; panel: WorkspacePanel; sc
         </Modal>
       </Show>
       <Show when={dialog() === 'attachments'}>
-        <Modal title={t('attachments')} onClose={() => setDialog(undefined)}>
-          <Empty icon="attachment" compact label={t('unavailable')} />
+        <Modal title={t('desktop.base.attachments')} onClose={() => setDialog(undefined)}>
+          <Empty icon="attachment" compact label={t('desktop.base.unavailable')} />
         </Modal>
       </Show>
     </>

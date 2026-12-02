@@ -14,7 +14,7 @@ import type { Flow } from './live-types';
  * or multi-BOT group chat for open-ended follow-up discussion while preserving Flow's stateless boundary.
  */
 export function FlowHandoffModal(props: { flow: Flow; run: Run; onClose: () => void }) {
-  const { tr } = usePreferences();
+  const { t } = usePreferences();
   const bots = createHostQuery<Bot[]>('bots.list', () => ({}));
   const groupChats = createHostQuery<GroupChat[]>('groupChats.list', () => ({}));
   const activeBots = () => (bots.data() ?? []).filter((bot) => !bot.archived);
@@ -41,24 +41,19 @@ export function FlowHandoffModal(props: { flow: Flow; run: Run; onClose: () => v
   const hasTarget = () => (targetKind() === 'group' ? Boolean(groupChatId()) : Boolean(botId()));
 
   return (
-    <Modal title={tr('Continue in conversation', '转交继续聊')} onClose={props.onClose}>
+    <Modal title={t('desktop.flows.continueInConversation')} onClose={props.onClose}>
       <Loading active={bots.loading()} />
       <ErrorNotice error={bots.error() ?? groupChats.error()} onRetry={bots.refresh} />
       <Show
         when={activeBots().length > 0 || activeGroups().length > 0}
         fallback={
           <Show when={!bots.loading()}>
-            <p class="muted">
-              {tr(
-                'Create an active BOT first to continue discussing this result.',
-                '请先创建一个活跃的助手再转交继续讨论。',
-              )}
-            </p>
+            <p class="muted">{t('desktop.flows.createAnActiveBotFirst')}</p>
           </Show>
         }
       >
         <LiveForm
-          label={tr('Handoff & open', '转交并打开对话')}
+          label={t('desktop.flows.handoffOpen')}
           disabled={!hasTarget()}
           onSubmit={() =>
             invoke<{ targetKind?: 'bot' | 'group'; botId?: string; groupChatId?: string; sessionId: string }>(
@@ -91,19 +86,14 @@ export function FlowHandoffModal(props: { flow: Flow; run: Run; onClose: () => v
             }
           }}
         >
-          <p class="muted">
-            {tr(
-              'Brings this run’s goal, redacted inputs, and result into a conversation while keeping the Flow stateless.',
-              '将携带本次运行的目标、脱敏输入与结果进入对话讨论，不会污染流程自身的独立上下文。',
-            )}
-          </p>
+          <p class="muted">{t('desktop.flows.bringsThisRunsGoalRedacted')}</p>
           <Show when={activeGroups().length > 0 && activeBots().length > 0}>
             <ChoiceGroup<'bot' | 'group'>
-              label={tr('Destination', '转交对象类型')}
+              label={t('desktop.flows.destination')}
               value={targetKind()}
               items={[
-                { value: 'bot', label: tr('BOT', '助手') },
-                { value: 'group', label: tr('Group chat', '多助手群聊') },
+                { value: 'bot', label: t('domain.nav.bot') },
+                { value: 'group', label: t('desktop.bots.groupChat') },
               ]}
               onChange={setTargetKind}
             />
@@ -112,7 +102,7 @@ export function FlowHandoffModal(props: { flow: Flow; run: Run; onClose: () => v
             when={targetKind() === 'group'}
             fallback={
               <SelectField
-                label={tr('Target BOT', '目标助手')}
+                label={t('desktop.flows.targetBot')}
                 required
                 value={botId()}
                 items={activeBots().map((bot) => ({ value: bot.id, label: bot.name }))}
@@ -121,7 +111,7 @@ export function FlowHandoffModal(props: { flow: Flow; run: Run; onClose: () => v
             }
           >
             <SelectField
-              label={tr('Target group chat', '目标群聊')}
+              label={t('desktop.flows.targetGroupChat')}
               required
               value={groupChatId()}
               items={activeGroups().map((gc) => ({ value: gc.id, label: gc.name }))}
@@ -129,20 +119,15 @@ export function FlowHandoffModal(props: { flow: Flow; run: Run; onClose: () => v
             />
           </Show>
           <ChoiceGroup<'new' | 'latest'>
-            label={tr('Conversation', '对话方式')}
+            label={t('desktop.flows.conversation')}
             value={sessionMode()}
             items={[
-              { value: 'new', label: tr('New conversation', '新建对话') },
-              { value: 'latest', label: tr('Latest conversation', '追加到最近对话') },
+              { value: 'new', label: t('desktop.flows.newConversation') },
+              { value: 'latest', label: t('desktop.flows.latestConversation') },
             ]}
             onChange={setSessionMode}
           />
-          <Field
-            label={tr('Follow-up question (optional)', '附言 / 想继续追问的问题（可选）')}
-            multiline
-            value={note()}
-            onInput={setNote}
-          />
+          <Field label={t('desktop.flows.followUpQuestionOptional')} multiline value={note()} onInput={setNote} />
         </LiveForm>
       </Show>
     </Modal>

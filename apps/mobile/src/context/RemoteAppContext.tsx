@@ -1,5 +1,6 @@
 import '../transport/polyfills';
-import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import type React from 'react';
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { AppState, Platform, type AppStateStatus } from 'react-native';
 import Constants from 'expo-constants';
 import * as FileSystem from 'expo-file-system';
@@ -20,7 +21,7 @@ import {
   type RelayEnvironment,
   type RemoteRpcClient,
 } from '@tidehand/remote-protocol';
-import type { MobileLanguage } from '../i18n';
+import { clearFormatCaches, setCurrentMobileLanguage, type MobileLanguage } from '../i18n';
 import {
   createAttentionController,
   type A2uiSurfaceActionInput,
@@ -767,6 +768,7 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
 
   const languageRef = useRef<MobileLanguage>(language);
   languageRef.current = language;
+  setCurrentMobileLanguage(language);
   const relayEnvRef = useRef<RelayEnvironment>(relayEnv);
   relayEnvRef.current = relayEnv;
   const relayEnvHydratedRef = useRef(false);
@@ -1955,6 +1957,9 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
 
     const appSub = AppState.addEventListener('change', (next) => {
       const mapped = mapAppState(next);
+      if (mapped === 'active') {
+        clearFormatCaches();
+      }
       void poolRef.current?.onAppStateChange(mapped);
       if (mapped === 'active' && networkKindRef.current === 'wifi' && activeHostRef.current) {
         setTimeout(() => {
@@ -3538,7 +3543,7 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
     async (rpc: RemoteRpcClient, groupChatId: string, groupSessionId: string, runIds: string[], roundId?: string) => {
       if (runIds.length === 0) return;
       activeGroupSessionRef.current.set(groupChatId, groupSessionId);
-      let botIdByRunId = new Map<string, string>();
+      const botIdByRunId = new Map<string, string>();
       if (roundId) {
         const round = await rpc.invoke<MobileGroupRound>('groupChats.rounds.get', { roundId }).catch(() => null);
         if (round && Array.isArray(round.targetBotIds) && Array.isArray(round.activeRunIds)) {

@@ -24,7 +24,7 @@ import {
   type TailLogsResponse,
 } from '../../shared/diagnostics';
 import { redactText, redactValue } from './redact';
-import { BoundedLogWriter, localIsoTimestamp } from './writer';
+import { type BoundedLogWriter, localIsoTimestamp } from './writer';
 
 const DEFAULT_RING_CAPACITY = 2_000;
 const MAX_MSG_CHARS = 2_000;

@@ -18,7 +18,7 @@ import { ScheduleEditor } from './ScheduleEditor';
  * and inspecting recent trigger history without leaving the current entity.
  */
 export function EntitySchedules(props: { owner: ObjectRef; defaultSessionId?: string; archived: boolean }) {
-  const { t, tr, language } = usePreferences();
+  const { t, language } = usePreferences();
   const schedules = createHostQuery<ScheduleListResult>('schedules.list', () => ({}), true);
   const bots = createHostQuery<Bot[]>('bots.list', () => ({}));
   const flows = createHostQuery<Flow[]>('flows.list', () => ({}));
@@ -70,9 +70,9 @@ export function EntitySchedules(props: { owner: ObjectRef; defaultSessionId?: st
     <>
       <section class="detail-section">
         <div class="detail-section-head">
-          <h3>{t('schedules')}</h3>
+          <h3>{t('desktop.base.schedules')}</h3>
           <Show when={!props.archived}>
-            <IconButton icon="plus" label={t('newSchedule')} onClick={() => setCreating(true)} />
+            <IconButton icon="plus" label={t('desktop.base.newSchedule')} onClick={() => setCreating(true)} />
           </Show>
         </div>
         <Loading active={schedules.loading()} />
@@ -82,7 +82,7 @@ export function EntitySchedules(props: { owner: ObjectRef; defaultSessionId?: st
             when={related().length}
             fallback={
               <Show when={schedules.data()}>
-                <p class="inspector-group-empty">{t('noSchedules')}</p>
+                <p class="inspector-group-empty">{t('desktop.base.noSchedules')}</p>
               </Show>
             }
           >
@@ -103,7 +103,7 @@ export function EntitySchedules(props: { owner: ObjectRef; defaultSessionId?: st
                           <span class="muted">{formatScheduleHuman(rule, language())}</span>
                           <Show when={rule.enabled && rule.nextAt}>
                             <span class="muted entity-schedule-next">
-                              {tr('Next', '下次')} {timestamp(rule.nextAt, language(), rule.timeZone)}
+                              {t('desktop.operations.next2')} {timestamp(rule.nextAt, language(), rule.timeZone)}
                             </span>
                           </Show>
                         </span>
@@ -113,7 +113,7 @@ export function EntitySchedules(props: { owner: ObjectRef; defaultSessionId?: st
                           <button
                             type="button"
                             class="mini-icon-btn"
-                            title={tr('Run trial now', '立即试跑')}
+                            title={t('desktop.operations.runTrialNow')}
                             disabled={action.pending()}
                             onClick={() => runNow(rule)}
                           >
@@ -122,7 +122,7 @@ export function EntitySchedules(props: { owner: ObjectRef; defaultSessionId?: st
                           <button
                             type="button"
                             class="mini-icon-btn"
-                            title={t('edit')}
+                            title={t('desktop.base.edit')}
                             onClick={() => setEditing(rule)}
                           >
                             <Icon name="edit" />
@@ -139,9 +139,9 @@ export function EntitySchedules(props: { owner: ObjectRef; defaultSessionId?: st
                     <Show when={isOpen()}>
                       <div class="entity-schedule-history">
                         <div class="entity-schedule-history-head">
-                          <span class="muted">{tr('Recent triggers', '最近触发记录')}</span>
+                          <span class="muted">{t('desktop.operations.recentTriggers')}</span>
                           <a class="text-link" href={href(`schedules/${rule.id}`)}>
-                            {tr('Full log', '完整记录')}
+                            {t('desktop.operations.fullLog')}
                           </a>
                         </div>
                         <Loading active={occurrences.loading()} />
@@ -149,7 +149,7 @@ export function EntitySchedules(props: { owner: ObjectRef; defaultSessionId?: st
                           when={(occurrences.data()?.length ?? 0) > 0}
                           fallback={
                             <Show when={!occurrences.loading()}>
-                              <span class="muted">{tr('No triggers yet', '暂无触发记录')}</span>
+                              <span class="muted">{t('desktop.operations.noTriggersYet')}</span>
                             </Show>
                           }
                         >
@@ -161,7 +161,7 @@ export function EntitySchedules(props: { owner: ObjectRef; defaultSessionId?: st
                                   <span class="muted">{occ.nominalLocal.replace('T', ' ')}</span>
                                   <Show when={occ.runId}>
                                     <a class="text-link" href={href(`runs/${occ.runId}`)}>
-                                      {tr('Run', '运行')}
+                                      {t('desktop.operations.run')}
                                     </a>
                                   </Show>
                                   <Show when={!occ.runId && occ.reason}>
@@ -183,7 +183,7 @@ export function EntitySchedules(props: { owner: ObjectRef; defaultSessionId?: st
       </section>
 
       <Show when={creating()}>
-        <Modal title={t('newSchedule')} class="modal-wide" onClose={() => setCreating(false)}>
+        <Modal title={t('desktop.base.newSchedule')} class="modal-wide" onClose={() => setCreating(false)}>
           <ScheduleEditor
             bots={bots.data() ?? []}
             flows={flows.data() ?? []}
@@ -200,7 +200,7 @@ export function EntitySchedules(props: { owner: ObjectRef; defaultSessionId?: st
 
       <Show when={editing()} keyed>
         {(rule) => (
-          <Modal title={t('edit')} class="modal-wide" onClose={() => setEditing(undefined)}>
+          <Modal title={t('desktop.base.edit')} class="modal-wide" onClose={() => setEditing(undefined)}>
             <ScheduleEditor
               bots={bots.data() ?? []}
               flows={flows.data() ?? []}

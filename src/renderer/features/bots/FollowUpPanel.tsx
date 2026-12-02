@@ -15,7 +15,7 @@ const OPEN_FOLLOW_UP_STATUSES = new Set(['pending', 'queued', 'awaiting', 'faile
  * existing open Follow-Up items are rendered only when present so users can close them cleanly.
  */
 export function FollowUpPanel(props: { bot: Bot; session?: Conversation }) {
-  const { t, tr, language } = usePreferences();
+  const { t, language } = usePreferences();
   const [response, setResponse] = createSignal<FollowUp>();
   const items = createHostQuery<FollowUp[]>('followUps.list', () => ({ botId: props.bot.id }), true);
   const history = createHostQuery<Run[]>('runs.list', () => ({}), true);
@@ -30,7 +30,7 @@ export function FollowUpPanel(props: { bot: Bot; session?: Conversation }) {
     <>
       <Show when={openLegacyFollowUps().length > 0}>
         <section class="detail-section">
-          <h3>{tr('Legacy follow-ups', '历史待处理跟进')}</h3>
+          <h3>{t('desktop.bots.legacyFollowUps')}</h3>
           <ErrorNotice error={items.error()} onRetry={items.refresh} />
           <ul class="live-rows">
             <For each={openLegacyFollowUps()}>
@@ -43,25 +43,25 @@ export function FollowUpPanel(props: { bot: Bot; session?: Conversation }) {
                     <time class="muted">{timestamp(item.dueAt, language())}</time>
                   </Show>
                   <a class="text-link" href={href(`bots/${props.bot.id}/${item.sessionId}`)}>
-                    {t('session')}
+                    {t('desktop.base.session')}
                   </a>
                   <Show when={item.runId}>
                     <a class="text-link" href={href(`runs/${item.runId}`)}>
-                      {t('runDetails')}
+                      {t('desktop.base.runDetails')}
                     </a>
                   </Show>
                   <div class="live-actions row-secondary">
                     <Show when={item.status === 'awaiting'}>
-                      <Action onClick={() => setResponse(item)}>{tr('Answer', '回答')}</Action>
+                      <Action onClick={() => setResponse(item)}>{t('desktop.bots.answer')}</Action>
                     </Show>
                     <CommandButton
                       action="followUps.ignore"
-                      label={tr('Ignore', '忽略')}
+                      label={t('desktop.bots.ignore')}
                       input={() => ({ botId: props.bot.id, id: item.id, expectedVersion: item.version })}
                     />
                     <CommandButton
                       action="followUps.close"
-                      label={tr('End', '结束')}
+                      label={t('desktop.bots.end')}
                       input={() => ({ botId: props.bot.id, id: item.id, expectedVersion: item.version })}
                     />
                   </div>
@@ -72,9 +72,9 @@ export function FollowUpPanel(props: { bot: Bot; session?: Conversation }) {
         </section>
       </Show>
       <section class="detail-section">
-        <h3>{t('activity')}</h3>
+        <h3>{t('desktop.base.activity')}</h3>
         <ErrorNotice error={history.error()} onRetry={history.refresh} />
-        <Show when={botActivity().length} fallback={<p class="muted">{t('noActivity')}</p>}>
+        <Show when={botActivity().length} fallback={<p class="muted">{t('desktop.base.noActivity')}</p>}>
           <For each={botActivity()}>
             {(run) => (
               <a class="detail-row" href={href(`runs/${run.id}`)}>
@@ -97,13 +97,13 @@ export function FollowUpPanel(props: { bot: Bot; session?: Conversation }) {
 }
 
 function FollowUpResponse(props: { botId: string; item: FollowUp; onClose: () => void }) {
-  const { t, tr } = usePreferences();
+  const { t } = usePreferences();
   const [body, setBody] = createSignal('');
   return (
-    <Modal title={tr('Answer follow-up', '回答跟进')} onClose={props.onClose}>
+    <Modal title={t('desktop.bots.answerFollowUp')} onClose={props.onClose}>
       <LiveForm
         disabled={!body().trim()}
-        label={t('send')}
+        label={t('desktop.base.send')}
         onSubmit={() =>
           invoke('followUps.respond', {
             botId: props.botId,
@@ -115,7 +115,7 @@ function FollowUpResponse(props: { botId: string; item: FollowUp; onClose: () =>
         }
         onSuccess={props.onClose}
       >
-        <Field label={t('message')} required multiline value={body()} onInput={setBody} />
+        <Field label={t('desktop.base.message')} required multiline value={body()} onInput={setBody} />
       </LiveForm>
     </Modal>
   );

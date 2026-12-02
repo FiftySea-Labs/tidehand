@@ -37,7 +37,7 @@ interface RemoteSkillPreviewData {
 }
 
 export function SkillSettings() {
-  const { t, tr } = usePreferences();
+  const { t } = usePreferences();
   const skills = createHostQuery<Skill[]>('skills.list');
   const executors = createExecutorDirectory();
   const [adding, setAdding] = createSignal(false);
@@ -48,19 +48,19 @@ export function SkillSettings() {
   return (
     <>
       <header class="settings-section-head">
-        <h2>{t('skills')}</h2>
+        <h2>{t('desktop.base.skills')}</h2>
         <RemoteLockBox inline class="live-actions">
           <Action icon="compass" onClick={() => setRegistryOpen(true)}>
-            {tr('Online registry', '在线搜索技能')}
+            {t('desktop.settingsCapabilities.onlineRegistry')}
           </Action>
           <Action icon="search" onClick={() => setDiscovering(true)}>
-            {tr('Discover local', '发现本机技能')}
+            {t('desktop.settingsCapabilities.discoverLocal')}
           </Action>
           <Action icon="cloud" onClick={() => setInstallingGh(true)}>
-            {tr('Install from GitHub', '从 GitHub 安装')}
+            {t('desktop.settingsCapabilities.installFromGithub')}
           </Action>
           <Action primary icon="plus" onClick={() => setAdding(true)}>
-            {t('addSkill')}
+            {t('desktop.base.addSkill')}
           </Action>
         </RemoteLockBox>
       </header>
@@ -70,7 +70,7 @@ export function SkillSettings() {
         when={skills.data()?.length}
         fallback={
           <Show when={!skills.loading()}>
-            <Empty icon="sparkles" compact label={t('noSkills')} />
+            <Empty icon="sparkles" compact label={t('desktop.base.noSkills')} />
           </Show>
         }
       >
@@ -80,29 +80,29 @@ export function SkillSettings() {
               <li class="live-row">
                 <div class="live-step-head">
                   <strong>{skill.name}</strong>
-                  <span class="muted">{t(skill.enabled ? 'enabled' : 'paused')}</span>
+                  <span class="muted">{t(skill.enabled ? 'desktop.base.enabled' : 'desktop.base.paused')}</span>
                 </div>
                 <p class="muted">{skill.path}</p>
                 <p class="muted">{skill.status}</p>
                 <div class="live-actions row-secondary">
-                  <Action onClick={() => setBinding(skill)}>{tr('Bind to an object', '绑定对象')}</Action>
+                  <Action onClick={() => setBinding(skill)}>{t('desktop.settingsCapabilities.bindToAnObject')}</Action>
                   <RemoteLockBox inline>
                     <CommandButton
                       action="skills.refresh"
-                      label={tr('Refresh', '刷新')}
+                      label={t('common.action.refresh')}
                       input={() => ({ id: skill.id, expectedVersion: skill.version })}
                     />
                   </RemoteLockBox>
                   <CommandButton
                     action="skills.setEnabled"
-                    label={skill.enabled ? tr('Pause', '停用') : tr('Enable', '启用')}
+                    label={skill.enabled ? t('desktop.bots.pause') : t('common.action.enable')}
                     input={() => ({ id: skill.id, expectedVersion: skill.version, enabled: !skill.enabled })}
                   />
                   <RemoteLockBox inline>
                     <CommandButton
                       action="skills.remove"
-                      label={tr('Remove', '移除')}
-                      confirm={tr('Remove this skill from the workspace?', '从工作区移除此 Skill？')}
+                      label={t('common.action.remove')}
+                      confirm={t('desktop.settingsCapabilities.removeThisSkillFromThe')}
                       input={() => ({ id: skill.id, expectedVersion: skill.version })}
                     />
                   </RemoteLockBox>
@@ -116,7 +116,7 @@ export function SkillSettings() {
                             <span>{executors.label(target)}</span>
                             <CommandButton
                               action="skills.unbind"
-                              label={tr('Unbind', '解除绑定')}
+                              label={t('desktop.settingsCapabilities.unbind')}
                               input={() => ({ skillId: skill.id, executor: target })}
                             />
                           </div>
@@ -172,7 +172,7 @@ function formatInstalls(count?: number): string | undefined {
 }
 
 function SkillRegistryModal(props: { onInstalled: () => void; onClose: () => void }) {
-  const { tr } = usePreferences();
+  const { t } = usePreferences();
   const [search, setSearch] = createSignal('');
   const [sourceFilter, setSourceFilter] = createSignal<SkillSearchSourceFilter>('all');
   const [busyId, setBusyId] = createSignal('');
@@ -217,12 +217,7 @@ function SkillRegistryModal(props: { onInstalled: () => void; onClose: () => voi
         slug: entry.slug,
       });
       setPreviewItem(undefined);
-      setInstalledNotice(
-        tr(
-          `Installed "${entry.name}". Bind it to a BOT or Flow to activate.`,
-          `已安装「${entry.name}」，绑定到助手或流程后即可生效。`,
-        ),
-      );
+      setInstalledNotice(t('desktop.settingsCapabilities.installedBindItToA', { name: entry.name }));
       props.onInstalled();
     } catch (err) {
       setError(err);
@@ -232,26 +227,23 @@ function SkillRegistryModal(props: { onInstalled: () => void; onClose: () => voi
   }
 
   return (
-    <Modal title={tr('Skill Online Registry', '技能在线检索')} class="modal-wide" onClose={props.onClose}>
+    <Modal title={t('desktop.settingsCapabilities.skillOnlineRegistry')} class="modal-wide" onClose={props.onClose}>
       <div class="live-stack">
         <div class="registry-search-bar">
           <label class="search-field compact-search">
             <Icon name="search" />
             <input
               type="search"
-              placeholder={tr(
-                'Search skills by keyword (e.g. pdf, browser, finance)…',
-                '按关键字搜索技能（如 pdf、research、finance）…',
-              )}
+              placeholder={t('desktop.settingsCapabilities.searchSkillsByKeywordE')}
               value={search()}
               onInput={(e) => setSearch(e.currentTarget.value)}
             />
           </label>
           <ChoiceGroup
-            label={tr('Registry source', '检索平台')}
+            label={t('desktop.settingsCapabilities.registrySource')}
             value={sourceFilter()}
             items={[
-              { value: 'all' as SkillSearchSourceFilter, label: tr('All', '全部') },
+              { value: 'all' as SkillSearchSourceFilter, label: t('desktop.settingsRemote.all') },
               { value: 'skills.sh' as SkillSearchSourceFilter, label: 'Skills.sh' },
               { value: 'clawhub' as SkillSearchSourceFilter, label: 'ClawHub' },
             ]}
@@ -259,7 +251,7 @@ function SkillRegistryModal(props: { onInstalled: () => void; onClose: () => voi
           />
         </div>
         <Show when={results.data()?.source === 'fallback'}>
-          <span class="status-chip">{tr('Curated offline catalog', '离线精选目录')}</span>
+          <span class="status-chip">{t('desktop.settingsCapabilities.curatedOfflineCatalog')}</span>
         </Show>
         <Show when={installedNotice()}>
           {(msg) => (
@@ -276,16 +268,20 @@ function SkillRegistryModal(props: { onInstalled: () => void; onClose: () => voi
             <div class="guidance-note" data-testid="skill-preview-panel">
               <div class="live-step-head">
                 <strong>
-                  {tr('SKILL.md Preview', 'SKILL.md 安装前审阅')} · {current.data.name}
+                  {t('desktop.settingsCapabilities.skillMdPreview')} · {current.data.name}
                 </strong>
                 <div class="live-actions">
-                  <Action onClick={() => setPreviewItem(undefined)}>{tr('Close preview', '收起预览')}</Action>
+                  <Action onClick={() => setPreviewItem(undefined)}>
+                    {t('desktop.settingsCapabilities.closePreview')}
+                  </Action>
                   <Action
                     primary
                     disabled={busyId() === current.entry.id}
                     onClick={() => void installEntry(current.entry)}
                   >
-                    {busyId() === current.entry.id ? tr('Installing…', '安装中…') : tr('Confirm install', '确认安装')}
+                    {busyId() === current.entry.id
+                      ? t('desktop.settingsCapabilities.installing')
+                      : t('desktop.settingsCapabilities.confirmInstall')}
                   </Action>
                 </div>
               </div>
@@ -301,7 +297,7 @@ function SkillRegistryModal(props: { onInstalled: () => void; onClose: () => voi
           when={(results.data()?.entries ?? []).length > 0}
           fallback={
             <Show when={!results.loading()}>
-              <Empty icon="sparkles" compact label={tr('No matching skills found', '未搜到匹配的技能')} />
+              <Empty icon="sparkles" compact label={t('desktop.settingsCapabilities.noMatchingSkillsFound')} />
             </Show>
           }
         >
@@ -319,13 +315,13 @@ function SkillRegistryModal(props: { onInstalled: () => void; onClose: () => voi
                             ? 'Skills.sh'
                             : entry.sourceKind === 'clawhub'
                               ? 'ClawHub'
-                              : tr('Curated', '精选')}
+                              : t('desktop.settingsCapabilities.curated')}
                         </span>
                         <Show when={countLabel}>
                           <span class="status-chip">{countLabel}</span>
                         </Show>
                         <Show when={entry.verified}>
-                          <span class="status-chip passed">{tr('Featured', '精选')}</span>
+                          <span class="status-chip passed">{t('desktop.settingsCapabilities.featured')}</span>
                         </Show>
                       </div>
                       <small class="muted">{entry.source}</small>
@@ -333,10 +329,14 @@ function SkillRegistryModal(props: { onInstalled: () => void; onClose: () => voi
                     </div>
                     <div class="live-actions local-server-action">
                       <Action disabled={previewBusyId() === entry.id} onClick={() => void openPreview(entry)}>
-                        {previewBusyId() === entry.id ? tr('Loading…', '加载中…') : tr('Preview', '预览')}
+                        {previewBusyId() === entry.id
+                          ? t('desktop.settingsCapabilities.loading')
+                          : t('common.action.preview')}
                       </Action>
                       <Action primary disabled={busyId() === entry.id} onClick={() => void installEntry(entry)}>
-                        {busyId() === entry.id ? tr('Installing…', '安装中…') : tr('Install', '安装')}
+                        {busyId() === entry.id
+                          ? t('desktop.settingsCapabilities.installing')
+                          : t('desktop.settingsCapabilities.install')}
                       </Action>
                     </div>
                   </li>
@@ -351,13 +351,13 @@ function SkillRegistryModal(props: { onInstalled: () => void; onClose: () => voi
 }
 
 function InstallGitHubSkillModal(props: { onClose: () => void }) {
-  const { tr } = usePreferences();
+  const { t } = usePreferences();
   const [source, setSource] = createSignal('');
   const [name, setName] = createSignal('');
   return (
-    <Modal title={tr('Install skill from GitHub', '从 GitHub 安装 Skill')} onClose={props.onClose}>
+    <Modal title={t('desktop.settingsCapabilities.installSkillFromGithub')} onClose={props.onClose}>
       <LiveForm
-        label={tr('Install', '安装')}
+        label={t('desktop.settingsCapabilities.install')}
         disabled={!source().trim()}
         onSubmit={() =>
           invoke('skills.installFromGitHub', {
@@ -371,20 +371,20 @@ function InstallGitHubSkillModal(props: { onClose: () => void }) {
         }}
       >
         <Field
-          label={tr('GitHub repository or URL', 'GitHub 仓库或路径')}
+          label={t('desktop.settingsCapabilities.githubRepositoryOrUrl')}
           required
           placeholder="owner/repo/skills/my-skill"
           value={source()}
           onInput={setSource}
         />
-        <Field label={tr('Display name (optional)', '显示名称（可选）')} value={name()} onInput={setName} />
+        <Field label={t('desktop.settingsCapabilities.displayNameOptional')} value={name()} onInput={setName} />
       </LiveForm>
     </Modal>
   );
 }
 
 function DiscoverSkillsModal(props: { onImported: () => void; onClose: () => void }) {
-  const { tr } = usePreferences();
+  const { t } = usePreferences();
   const discovered = createHostQuery<DiscoveredSkill[]>('skills.discover');
   const [importingPath, setImportingPath] = createSignal('');
   const [error, setError] = createSignal<unknown>();
@@ -405,21 +405,16 @@ function DiscoverSkillsModal(props: { onImported: () => void; onClose: () => voi
   }
 
   return (
-    <Modal title={tr('Discover local skills', '发现本机技能')} onClose={props.onClose}>
+    <Modal title={t('desktop.settingsCapabilities.discoverLocalSkills')} onClose={props.onClose}>
       <div class="app-connect-body">
-        <p class="muted">
-          {tr(
-            'Read-only scan of ~/.agents/skills and ~/.claude/skills. Skills are never enabled until imported and bound.',
-            '只读扫描 ~/.agents/skills 与 ~/.claude/skills，导入并绑定后才会对对象生效。',
-          )}
-        </p>
+        <p class="muted">{t('desktop.settingsCapabilities.readOnlyScanOfAgents')}</p>
         <Loading active={discovered.loading()} />
         <ErrorNotice error={discovered.error() ?? error()} onRetry={discovered.refresh} />
         <Show
           when={discovered.data()?.length}
           fallback={
             <Show when={!discovered.loading()}>
-              <Empty icon="sparkles" compact label={tr('No local skills found', '未发现本机技能目录')} />
+              <Empty icon="sparkles" compact label={t('desktop.settingsCapabilities.noLocalSkillsFound')} />
             </Show>
           }
         >
@@ -434,10 +429,12 @@ function DiscoverSkillsModal(props: { onImported: () => void; onClose: () => voi
                     </div>
                     <Show
                       when={!item.alreadyAdded}
-                      fallback={<span class="status-chip passed">{tr('Imported', '已导入')}</span>}
+                      fallback={<span class="status-chip passed">{t('desktop.settingsModels.imported')}</span>}
                     >
                       <Action disabled={importingPath() === item.path} onClick={() => void importSkill(item)}>
-                        {importingPath() === item.path ? tr('Importing…', '导入中…') : tr('Import', '导入')}
+                        {importingPath() === item.path
+                          ? t('desktop.settingsCapabilities.importing')
+                          : t('common.action.import')}
                       </Action>
                     </Show>
                   </div>
@@ -455,11 +452,11 @@ function DiscoverSkillsModal(props: { onImported: () => void; onClose: () => voi
 }
 
 function AddSkill(props: { onClose: () => void }) {
-  const { t, tr } = usePreferences();
+  const { t } = usePreferences();
   const [path, setPath] = createSignal('');
   const [name, setName] = createSignal('');
   return (
-    <Modal title={t('addSkill')} onClose={props.onClose}>
+    <Modal title={t('desktop.base.addSkill')} onClose={props.onClose}>
       <LiveForm
         disabled={!path().trim()}
         onSubmit={() =>
@@ -472,14 +469,14 @@ function AddSkill(props: { onClose: () => void }) {
         onSuccess={props.onClose}
       >
         <LocalPathField
-          label={t('path')}
+          label={t('desktop.base.path')}
           required
-          placeholder={tr('Absolute folder or SKILL.md path', '目录或 SKILL.md 的绝对路径')}
+          placeholder={t('desktop.settingsCapabilities.absoluteFolderOrSkillMd')}
           value={path()}
           onChange={setPath}
           choices={['directory', 'file']}
         />
-        <Field label={t('name')} value={name()} onInput={setName} />
+        <Field label={t('desktop.base.name')} value={name()} onInput={setName} />
       </LiveForm>
     </Modal>
   );
@@ -490,11 +487,11 @@ function BindSkill(props: {
   executors: ReturnType<typeof createExecutorDirectory>;
   onClose: () => void;
 }) {
-  const { tr } = usePreferences();
+  const { t } = usePreferences();
   const [target, setTarget] = createSignal('');
   const [required, setRequired] = createSignal(false);
   return (
-    <Modal title={tr('Bind skill', '绑定 Skill')} onClose={props.onClose}>
+    <Modal title={t('desktop.settingsCapabilities.bindSkill')} onClose={props.onClose}>
       <LiveForm
         disabled={!parseRef(target())}
         onSubmit={() =>
@@ -508,7 +505,7 @@ function BindSkill(props: {
       >
         <CapabilityTarget chosen={target()} onChange={setTarget} directory={props.executors} />
         <CheckField
-          label={tr('Require skill for this object', '此对象必须使用该 Skill')}
+          label={t('desktop.settingsCapabilities.requireSkillForThisObject')}
           checked={required()}
           onChange={setRequired}
         />

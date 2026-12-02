@@ -1,3 +1,4 @@
+import { tMobile } from '../../i18n';
 import { requireOptionalNativeModule } from 'expo-modules-core';
 
 interface SpeechRecognitionNativeModule {
@@ -54,7 +55,7 @@ export async function startSystemVoiceDictation(options: {
   });
 
   nativeMod.start({
-    lang: options.language === 'zh-CN' ? 'zh-CN' : 'en-US',
+    lang: tMobile(options.language, 'mobile.flows.enUs'),
     interimResults: true,
     continuous: false,
   });

@@ -1,32 +1,32 @@
-import type { Message } from '../../i18n/en';
+import type { DesktopStaticKey } from '@tidehand/i18n/desktop';
 
 export interface ExampleFlow {
   id: 'weekly' | 'review';
-  name: Message;
-  goal: Message;
-  steps: readonly Message[];
-  input: Message;
-  output: Message;
+  name: DesktopStaticKey;
+  goal: DesktopStaticKey;
+  steps: readonly DesktopStaticKey[];
+  input: DesktopStaticKey;
+  output: DesktopStaticKey;
   lastRun?: 'brief-01' | 'review-01';
 }
 
 export const exampleFlows: readonly ExampleFlow[] = [
   {
     id: 'weekly',
-    name: 'weeklyFlow',
-    goal: 'weeklyGoal',
-    steps: ['weeklyStep1', 'weeklyStep2', 'weeklyStep3'],
-    input: 'weeklyInput',
-    output: 'weeklyOutput',
+    name: 'desktop.base.weeklyFlow',
+    goal: 'desktop.base.weeklyGoal',
+    steps: ['desktop.base.weeklyStep1', 'desktop.base.weeklyStep2', 'desktop.base.weeklyStep3'],
+    input: 'desktop.base.weeklyInput',
+    output: 'desktop.base.weeklyOutput',
     lastRun: 'brief-01',
   },
   {
     id: 'review',
-    name: 'reviewFlow',
-    goal: 'reviewGoal',
-    steps: ['reviewStep1', 'reviewStep2'],
-    input: 'reviewInput',
-    output: 'reviewOutput',
+    name: 'desktop.base.reviewFlow',
+    goal: 'desktop.base.reviewGoal',
+    steps: ['desktop.base.reviewStep1', 'desktop.base.reviewStep2'],
+    input: 'desktop.base.reviewInput',
+    output: 'desktop.base.reviewOutput',
     lastRun: 'review-01',
   },
 ];

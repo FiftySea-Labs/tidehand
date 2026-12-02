@@ -25,7 +25,7 @@ type PendingSubscriptionAction = 'local' | 'browser';
  * Mirrors CodexConnect's two-step multi-account placement flow for consistency.
  */
 export function ClaudeConnect(props: { onClose: () => void; onApi: () => void }) {
-  const { tr } = usePreferences();
+  const { t } = usePreferences();
   const local = createHostQuery<LocalClaudeInfo>('models.localClaude');
   const action = createHostAction();
   const [connection, setConnection] = createSignal<ModelConnection>();
@@ -69,17 +69,13 @@ export function ClaudeConnect(props: { onClose: () => void; onApi: () => void })
           retry = setTimeout(() => pollLogin(id, attempt, remaining - 1), 2_000);
         } else {
           setWaiting(undefined);
-          setStatus(
-            tr('Sign-in has not finished yet. Start sign-in again to retry.', '登录尚未完成，请重新发起登录后重试。'),
-          );
+          setStatus(t('desktop.settingsModels.signInHasNotFinished2'));
         }
       })
       .catch(() => {
         if (generation === attempt) {
           setWaiting(undefined);
-          setStatus(
-            tr('Could not verify Claude Code sign-in. Please try again.', '无法核验 Claude Code 登录态，请重试。'),
-          );
+          setStatus(t('desktop.settingsModels.couldNotVerifyClaudeCode'));
         }
       });
   }
@@ -139,28 +135,23 @@ export function ClaudeConnect(props: { onClose: () => void; onApi: () => void })
           {(url) => (
             <div class="provider-login-panel" role="status">
               <div class="provider-login-head">
-                <strong>{tr('Waiting for browser sign-in', '等待浏览器完成登录')}</strong>
-                <span class="status-chip picked">{tr('In progress', '进行中')}</span>
+                <strong>{t('desktop.settingsModels.waitingForBrowserSignIn')}</strong>
+                <span class="status-chip picked">{t('desktop.flows.inProgress')}</span>
               </div>
-              <p class="muted">
-                {tr(
-                  'Opened the official Claude Code authorization page in your browser. Once you finish signing in, TideHand will save the account automatically.',
-                  '已在浏览器中打开 Claude Code 官方授权页。完成登录后，搭把手会自动保存账号并返回。',
-                )}
-              </p>
+              <p class="muted">{t('desktop.settingsModels.openedTheOfficialClaudeCode')}</p>
               <div class="actions">
                 <Action
                   primary
                   disabled={action.pending()}
                   onClick={() => void action.execute(() => invoke('links.open', { url: url() }))}
                 >
-                  {tr('Reopen sign-in page', '重新打开登录页')}
+                  {t('desktop.settingsModels.reopenSignInPage')}
                 </Action>
                 <Action disabled={action.pending()} onClick={signIn}>
-                  {tr('Start a new sign-in', '重新发起登录')}
+                  {t('desktop.settingsModels.startANewSignIn')}
                 </Action>
                 <Action disabled={action.pending()} onClick={cancelLogin}>
-                  {tr('Cancel', '取消')}
+                  {t('common.action.cancel')}
                 </Action>
               </div>
             </div>
@@ -176,8 +167,8 @@ export function ClaudeConnect(props: { onClose: () => void; onApi: () => void })
               pending={action.pending()}
               confirmLabel={
                 kind() === 'local'
-                  ? tr('Connect local account', '连接本机账号')
-                  : tr('Continue to browser sign-in', '前往浏览器登录')
+                  ? t('desktop.settingsModels.connectLocalAccount')
+                  : t('desktop.settingsModels.continueToBrowserSignIn')
               }
               onBack={() => {
                 setPendingAction(undefined);
@@ -201,26 +192,19 @@ export function ClaudeConnect(props: { onClose: () => void; onApi: () => void })
               </span>
               <span class="connect-option-copy">
                 <strong>
-                  {tr('Reuse local Claude Code account', '复用本机已登录的 Claude Code 账号')}
+                  {t('desktop.settingsModels.reuseLocalClaudeCodeAccount')}
                   <Show when={localReady()}>
-                    <span class="status-chip picked">{tr('Detected', '已检测到')}</span>
+                    <span class="status-chip picked">{t('desktop.settingsModels.detected')}</span>
                   </Show>
                 </strong>
                 <span class="muted">
                   {localReady()
                     ? local.data()?.label
-                      ? tr(
-                          `Use the Claude subscription already signed in on this Mac (${local.data()?.label}) without signing in again.`,
-                          `直接使用这台 Mac 上已登录的 Claude 订阅账号（${local.data()?.label}），无需重新登录。`,
-                        )
-                      : tr(
-                          'Use the Claude subscription already signed in on this Mac without signing in again.',
-                          '直接使用这台 Mac 上已登录的 Claude 订阅账号，无需重新登录。',
-                        )
-                    : tr(
-                        'No local Claude Code sign-in detected on this Mac. Sign in via browser below instead.',
-                        '未在本机检测到已登录的 Claude Code 账号；可直接在下方浏览器登录。',
-                      )}
+                      ? t('desktop.settingsModels.useTheClaudeSubscriptionAlready', {
+                          label: local.data()?.label ?? '',
+                        })
+                      : t('desktop.settingsModels.useTheClaudeSubscriptionAlready2')
+                    : t('desktop.settingsModels.noLocalClaudeCodeSign')}
                 </span>
               </span>
               <Icon name="next" />
@@ -238,15 +222,10 @@ export function ClaudeConnect(props: { onClose: () => void; onApi: () => void })
               <span class="connect-option-copy">
                 <strong>
                   {hasPeers()
-                    ? tr('Sign in with another Claude account', '登录另一个 Claude 订阅账号')
-                    : tr('Sign in with Claude subscription', '用浏览器登录 Claude 订阅账号')}
+                    ? t('desktop.settingsModels.signInWithAnotherClaude')
+                    : t('desktop.settingsModels.signInWithClaudeSubscription')}
                 </strong>
-                <span class="muted">
-                  {tr(
-                    'Use your Claude Pro or Max plan. Saved in an isolated TideHand profile without affecting local CLI login.',
-                    '使用 Claude Pro / Max 订阅额度，凭据独立保存在搭把手中，不影响本机原有登录。',
-                  )}
-                </span>
+                <span class="muted">{t('desktop.settingsModels.useYourClaudeProOr')}</span>
               </span>
               <Icon name="next" />
             </button>
@@ -256,13 +235,8 @@ export function ClaudeConnect(props: { onClose: () => void; onApi: () => void })
                 <Icon name="key" />
               </span>
               <span class="connect-option-copy">
-                <strong>{tr('Use an Anthropic API key', '使用 Anthropic API Key')}</strong>
-                <span class="muted">
-                  {tr(
-                    'Connect with an Anthropic Console key billed by usage instead of a Claude subscription.',
-                    '填写 Anthropic Console 密钥，按调用量计费（不消耗 Claude 订阅额度）。',
-                  )}
-                </span>
+                <strong>{t('desktop.settingsModels.useAnAnthropicApiKey')}</strong>
+                <span class="muted">{t('desktop.settingsModels.connectWithAnAnthropicConsole')}</span>
               </span>
               <Icon name="next" />
             </button>

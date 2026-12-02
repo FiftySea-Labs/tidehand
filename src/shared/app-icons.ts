@@ -6,6 +6,8 @@
  * shipped IDs. Unknown IDs gracefully normalize to `default`.
  */
 
+import type { SharedStaticKey } from '@tidehand/i18n/shared';
+
 export const APP_ICON_IDS = ['default', 'porcelain', 'abyssal', 'coral', 'copper', 'glass', 'blueprint'] as const;
 
 export type AppIconId = (typeof APP_ICON_IDS)[number];
@@ -14,8 +16,7 @@ export const DEFAULT_APP_ICON_ID: AppIconId = 'default';
 
 export interface AppIconMetadata {
   id: AppIconId;
-  labelEn: string;
-  labelZh: string;
+  labelKey: SharedStaticKey;
   isDefault: boolean;
   androidBackground: string;
   /** Native iOS alternate icon set name (`AppIcon-<id>`), or null for the primary icon. */
@@ -27,56 +28,49 @@ const IOS_ALTERNATE_PREFIX = 'AppIcon-';
 export const APP_ICON_CATALOG: readonly AppIconMetadata[] = [
   {
     id: 'default',
-    labelEn: 'Classic',
-    labelZh: '经典暖炭',
+    labelKey: 'presets.appIcon.default',
     isDefault: true,
     androidBackground: '#1C1B1A',
     iosAlternateName: null,
   },
   {
     id: 'porcelain',
-    labelEn: 'Porcelain',
-    labelZh: '瓷白暖石',
+    labelKey: 'presets.appIcon.porcelain',
     isDefault: false,
     androidBackground: '#F5F3F0',
     iosAlternateName: `${IOS_ALTERNATE_PREFIX}porcelain`,
   },
   {
     id: 'abyssal',
-    labelEn: 'Abyssal',
-    labelZh: '深海潮蓝',
+    labelKey: 'presets.appIcon.abyssal',
     isDefault: false,
     androidBackground: '#111F33',
     iosAlternateName: `${IOS_ALTERNATE_PREFIX}abyssal`,
   },
   {
     id: 'coral',
-    labelEn: 'Coral',
-    labelZh: '珊瑚赤潮',
+    labelKey: 'presets.appIcon.coral',
     isDefault: false,
     androidBackground: '#DC523A',
     iosAlternateName: `${IOS_ALTERNATE_PREFIX}coral`,
   },
   {
     id: 'copper',
-    labelEn: 'Copper',
-    labelZh: '暖铜金属',
+    labelKey: 'presets.appIcon.copper',
     isDefault: false,
     androidBackground: '#1C1816',
     iosAlternateName: `${IOS_ALTERNATE_PREFIX}copper`,
   },
   {
     id: 'glass',
-    labelEn: 'Glass',
-    labelZh: '凝霜玻璃',
+    labelKey: 'presets.appIcon.glass',
     isDefault: false,
     androidBackground: '#DAE4F0',
     iosAlternateName: `${IOS_ALTERNATE_PREFIX}glass`,
   },
   {
     id: 'blueprint',
-    labelEn: 'Line',
-    labelZh: '极简线条',
+    labelKey: 'presets.appIcon.blueprint',
     isDefault: false,
     androidBackground: '#151618',
     iosAlternateName: `${IOS_ALTERNATE_PREFIX}blueprint`,

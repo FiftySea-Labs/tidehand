@@ -36,7 +36,7 @@ function isContinuationAfterName(ch: string | undefined, nameEndsWithAsciiWord: 
 
 /** Formats a structured wire mention token inserted by composer autocomplete. */
 export function formatBotMentionToken(member: MentionableMember): string {
-  const safeName = member.name.replace(/[\[\]()]/g, '').trim() || member.id;
+  const safeName = member.name.replace(/[[\]()]/g, '').trim() || member.id;
   return `@[${safeName}](bot:${member.id})`;
 }
 

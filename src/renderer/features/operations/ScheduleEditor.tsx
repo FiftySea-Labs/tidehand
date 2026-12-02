@@ -31,7 +31,7 @@ export function ScheduleEditor(props: {
   lockOwner?: boolean;
   onSave: (rule: Schedule) => void;
 }) {
-  const { t, tr, language } = usePreferences();
+  const { t, language } = usePreferences();
   // Enforce strict owner === target: normalize legacy cross-owned schedules to their actual target.
   const initialOwner: ObjectRef | undefined = props.existing
     ? { kind: props.existing.mode, id: props.existing.targetId }
@@ -110,7 +110,7 @@ export function ScheduleEditor(props: {
 
   const quickPresets = () => [
     {
-      label: tr('Weekdays 09:00', '工作日 09:00'),
+      label: t('desktop.operations.weekdays0900'),
       apply: () => {
         setFrequency('weekdays');
         setTime('09:00');
@@ -118,7 +118,7 @@ export function ScheduleEditor(props: {
       },
     },
     {
-      label: tr('Fridays 16:00', '周五 16:00'),
+      label: t('desktop.operations.fridays1600'),
       apply: () => {
         setFrequency('weekly');
         setWeekday('5');
@@ -127,7 +127,7 @@ export function ScheduleEditor(props: {
       },
     },
     {
-      label: tr('Every 2h', '每 2 小时'),
+      label: t('desktop.operations.every2h'),
       apply: () => {
         setFrequency('interval');
         setIntervalMinutes('120');
@@ -135,7 +135,7 @@ export function ScheduleEditor(props: {
       },
     },
     {
-      label: tr('Monthly 1st', '每月 1 日'),
+      label: t('desktop.operations.monthly1st'),
       apply: () => {
         setFrequency('monthly');
         setDayOfMonth('1');
@@ -146,14 +146,14 @@ export function ScheduleEditor(props: {
   ];
 
   const frequencyItems = (): Array<{ value: ScheduleFrequency; label: string }> => [
-    { value: 'daily', label: t('daily') },
-    { value: 'weekdays', label: tr('Weekdays', '工作日') },
-    { value: 'weekly', label: t('weekly') },
-    { value: 'monthly', label: tr('Monthly', '每月') },
-    { value: 'hourly', label: tr('Hourly', '每小时') },
-    { value: 'interval', label: tr('Every N minutes', '固定间隔') },
-    { value: 'cron', label: tr('Cron (5-field)', 'Cron 表达式') },
-    { value: 'once', label: t('once') },
+    { value: 'daily', label: t('desktop.base.daily') },
+    { value: 'weekdays', label: t('desktop.operations.weekdays') },
+    { value: 'weekly', label: t('desktop.base.weekly') },
+    { value: 'monthly', label: t('desktop.operations.monthly') },
+    { value: 'hourly', label: t('desktop.operations.hourly') },
+    { value: 'interval', label: t('desktop.operations.everyNMinutes') },
+    { value: 'cron', label: t('desktop.operations.cron5Field') },
+    { value: 'once', label: t('desktop.base.once') },
   ];
 
   const empty = () => ({ value: '', label: '—' });
@@ -197,10 +197,10 @@ export function ScheduleEditor(props: {
       }
       onSuccess={(result) => props.onSave(result as Schedule)}
     >
-      <Field label={t('name')} value={name()} onInput={setName} required />
+      <Field label={t('desktop.base.name')} value={name()} onInput={setName} required />
       <Show when={!props.lockOwner}>
         <SelectField
-          label={tr('Executor', '执行对象')}
+          label={t('desktop.operations.executor')}
           required
           value={ownerKey()}
           onChange={changeOwner}
@@ -210,14 +210,14 @@ export function ScheduleEditor(props: {
               .filter((bot) => !bot.archived || bot.id === initialOwner?.id)
               .map((bot) => ({
                 value: refKey({ kind: 'bot', id: bot.id }),
-                label: `${t('botMode')} · ${bot.name}`,
+                label: `${t('desktop.base.botMode')} · ${bot.name}`,
                 disabled: bot.archived,
               })),
             ...props.flows
               .filter((flow) => !flow.archived || flow.id === initialOwner?.id)
               .map((flow) => ({
                 value: refKey({ kind: 'flow', id: flow.id }),
-                label: `${t('flowMode')} · ${flow.name}`,
+                label: `${t('desktop.base.flowMode')} · ${flow.name}`,
                 disabled: flow.archived,
               })),
           ]}
@@ -225,11 +225,11 @@ export function ScheduleEditor(props: {
       </Show>
       <Show when={mode() === 'bot' && botOwner()}>
         <ChoiceGroup<'conversation' | 'background'>
-          label={tr('Result delivery', '结果去向')}
+          label={t('desktop.operations.resultDelivery')}
           value={deliveryMode()}
           items={[
-            { value: 'conversation', label: tr('Send to conversation', '发到指定对话') },
-            { value: 'background', label: tr('Background only', '独立后台运行') },
+            { value: 'conversation', label: t('desktop.operations.sendToConversation') },
+            { value: 'background', label: t('desktop.operations.backgroundOnly') },
           ]}
           onChange={(next) => {
             setDeliveryMode(next);
@@ -241,13 +241,13 @@ export function ScheduleEditor(props: {
         />
         <Show when={deliveryMode() === 'conversation'}>
           <SelectField
-            label={tr('Target conversation', '目标对话')}
+            label={t('desktop.operations.targetConversation')}
             required
             value={sessionId()}
             onChange={setSessionId}
             items={[
               ...(activeChatSessions().length === 0 && !sessionId()
-                ? [{ value: '', label: tr('No active conversation yet', '暂无可用对话') }]
+                ? [{ value: '', label: t('desktop.operations.noActiveConversationYet') }]
                 : []),
               ...activeChatSessions().map((session) => ({
                 value: session.id,
@@ -259,7 +259,7 @@ export function ScheduleEditor(props: {
                       value: sessionId(),
                       label:
                         sessions.data()?.find((session) => session.id === sessionId())?.title ??
-                        tr('Unavailable conversation', '对话已不可用'),
+                        t('desktop.operations.unavailableConversation'),
                     },
                   ]
                 : []),
@@ -267,7 +267,13 @@ export function ScheduleEditor(props: {
           />
         </Show>
         <ErrorNotice error={sessions.error()} onRetry={sessions.refresh} />
-        <Field label={t('instructions')} required multiline value={instruction()} onInput={setInstruction} />
+        <Field
+          label={t('desktop.base.instructions')}
+          required
+          multiline
+          value={instruction()}
+          onInput={setInstruction}
+        />
       </Show>
       <Show when={mode() === 'flow'}>
         <FlowInputFields
@@ -289,7 +295,7 @@ export function ScheduleEditor(props: {
       </div>
 
       <SelectField
-        label={t('frequency')}
+        label={t('desktop.base.frequency')}
         value={frequency()}
         items={frequencyItems()}
         onChange={(value) => {
@@ -300,7 +306,7 @@ export function ScheduleEditor(props: {
       <div class="field-grid">
         <Show when={frequency() === 'once'}>
           <Field
-            label={t('date')}
+            label={t('desktop.base.date')}
             type="date"
             required
             value={date()}
@@ -312,9 +318,9 @@ export function ScheduleEditor(props: {
         </Show>
         <Show when={frequency() === 'weekly'}>
           <SelectField
-            label={t('weekday')}
+            label={t('desktop.base.weekday')}
             value={weekday()}
-            items={weekdays.map((item, index) => ({ value: String(index), label: t(item) }))}
+            items={weekdays.map((item, index) => ({ value: String(index), label: t(`desktop.base.${item}`) }))}
             onChange={(value) => {
               setWeekday(value);
               setPreview(undefined);
@@ -323,7 +329,7 @@ export function ScheduleEditor(props: {
         </Show>
         <Show when={frequency() === 'monthly'}>
           <Field
-            label={tr('Day of month (1–31)', '每月几日（1–31）')}
+            label={t('desktop.operations.dayOfMonth131')}
             type="number"
             required
             value={dayOfMonth()}
@@ -335,7 +341,7 @@ export function ScheduleEditor(props: {
         </Show>
         <Show when={frequency() === 'hourly'}>
           <Field
-            label={tr('Minute (0–59)', '分钟（0–59）')}
+            label={t('desktop.operations.minute059')}
             type="number"
             required
             value={minute()}
@@ -347,7 +353,7 @@ export function ScheduleEditor(props: {
         </Show>
         <Show when={frequency() === 'interval'}>
           <Field
-            label={tr('Interval (minutes, ≥5)', '间隔分钟数（≥5）')}
+            label={t('desktop.operations.intervalMinutes5')}
             type="number"
             required
             value={intervalMinutes()}
@@ -359,7 +365,7 @@ export function ScheduleEditor(props: {
         </Show>
         <Show when={needsClock()}>
           <Field
-            label={t('time')}
+            label={t('desktop.base.time')}
             type="time"
             required
             value={time()}
@@ -372,7 +378,7 @@ export function ScheduleEditor(props: {
       </div>
       <Show when={frequency() === 'cron'}>
         <Field
-          label={tr('Cron expression (min hr dom mon dow)', 'Cron 表达式（分 时 日 月 周）')}
+          label={t('desktop.operations.cronExpressionMinHrDom')}
           required
           value={cronExpr()}
           onInput={(value) => {
@@ -385,7 +391,7 @@ export function ScheduleEditor(props: {
         {humanSummary()} · {timeZone()}
       </p>
       <Field
-        label={t('timezone')}
+        label={t('desktop.base.timezone')}
         required
         value={timeZone()}
         onInput={(value) => {
@@ -402,7 +408,7 @@ export function ScheduleEditor(props: {
           )
         }
       >
-        {tr('Preview upcoming times', '预览触发时间')}
+        {t('desktop.operations.previewUpcomingTimes')}
       </Action>
       <ErrorNotice error={previewAction.error()} />
       <Show when={preview()}>
@@ -410,17 +416,17 @@ export function ScheduleEditor(props: {
           <p class="muted live-wrap">
             {items()
               .map((value) => timestamp(value, language(), timeZone()))
-              .join('\n') || t('noRecentRun')}
+              .join('\n') || t('desktop.base.noRecentRun')}
           </p>
         )}
       </Show>
-      <CheckField label={t('enabled')} checked={enabled()} onChange={setEnabled} />
+      <CheckField label={t('desktop.base.enabled')} checked={enabled()} onChange={setEnabled} />
       <Show when={frequency() === 'once'}>
-        <CheckField label={tr('Catch up when read-only', '只读时补跑')} checked={catchUp()} onChange={setCatchUp} />
+        <CheckField label={t('desktop.operations.catchUpWhenReadOnly')} checked={catchUp()} onChange={setCatchUp} />
       </Show>
       <ModelPicker
-        label={t('modelOverride')}
-        emptyLabel={t('noOverride')}
+        label={t('desktop.base.modelOverride')}
+        emptyLabel={t('desktop.base.noOverride')}
         selection={modelOverride()}
         onChange={setModelOverride}
       />

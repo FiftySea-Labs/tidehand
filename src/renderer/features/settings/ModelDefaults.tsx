@@ -17,7 +17,7 @@ type Target = 'bot' | 'flow' | Bot | { modelRole: 'subagent' | 'auxiliary'; slot
  * subagents, and the ordered three-slot auxiliary chain.
  */
 export function ModelDefaults(props: { directory?: ModelDirectory; botId?: string }) {
-  const { t, tr } = usePreferences();
+  const { t } = usePreferences();
   const remote = useRemoteContext();
   const bots = createHostQuery<Bot[]>('bots.list');
   const handoffPolicy = createHostQuery<{ policy: CrossProviderHandoffPolicy }>(
@@ -37,11 +37,15 @@ export function ModelDefaults(props: { directory?: ModelDirectory; botId?: strin
   }
 
   const defaultLabel = (scope: 'bot' | 'flow') =>
-    scope === 'bot' ? tr('Default companion model', '伙伴默认模型') : tr('Default flow model', '流程默认模型');
+    scope === 'bot' ? t('desktop.settingsModels.defaultCompanionModel') : t('desktop.settingsModels.defaultFlowModel');
 
   const auxSlots = [0, 1, 2].map((slot) => ({ modelRole: 'auxiliary' as const, slot }));
   const auxLabel = (slot: number) =>
-    [tr('Preferred', '首选'), tr('First backup', '第一备用'), tr('Second backup', '第二备用')][slot];
+    [
+      t('desktop.settingsModels.preferred'),
+      t('desktop.settingsModels.firstBackup'),
+      t('desktop.settingsModels.secondBackup'),
+    ][slot];
 
   const orderedBots = () =>
     (bots.data() ?? [])
@@ -64,7 +68,7 @@ export function ModelDefaults(props: { directory?: ModelDirectory; botId?: strin
     <>
       <RemoteLockBox>
         <section class="model-defaults">
-          <h3>{tr('Default models', '默认模型')}</h3>
+          <h3>{t('desktop.settingsModels.defaultModels')}</h3>
           <div class="settings-rows compact-rows">
             <For each={['flow', 'bot'] as const}>
               {(scope) => {
@@ -76,7 +80,7 @@ export function ModelDefaults(props: { directory?: ModelDirectory; botId?: strin
                     <div class="setting-label">
                       <span>{defaultLabel(scope)}</span>
                       <Show when={inherited()}>
-                        <small class="muted">{tr('Inherits flow default', '沿用流程默认')}</small>
+                        <small class="muted">{t('desktop.settingsModels.inheritsFlowDefault')}</small>
                       </Show>
                     </div>
                     <button
@@ -84,7 +88,7 @@ export function ModelDefaults(props: { directory?: ModelDirectory; botId?: strin
                       class={['model-value-button', { 'is-placeholder': !label() }]}
                       onClick={() => setTarget(scope)}
                     >
-                      <span>{label() || t('noModel')}</span>
+                      <span>{label() || t('desktop.base.noModel')}</span>
                       <Icon name="down" />
                     </button>
                   </div>
@@ -93,23 +97,21 @@ export function ModelDefaults(props: { directory?: ModelDirectory; botId?: strin
             </For>
             <div class="setting-row">
               <div class="setting-label">
-                <span>{tr('Cross-provider handoff', '跨供应商模型交接')}</span>
+                <span>{t('desktop.settingsModels.crossProviderHandoff')}</span>
               </div>
               <select
                 class="setting-select"
-                aria-label={tr('Cross-provider handoff policy', '跨供应商模型交接策略')}
+                aria-label={t('desktop.settingsModels.crossProviderHandoffPolicy')}
                 value={handoffPolicy.data()?.policy ?? 'ask_on_cross_provider'}
                 disabled={handoffAction.pending()}
                 onChange={(e) => updateHandoffPolicy(e.currentTarget.value as CrossProviderHandoffPolicy)}
               >
-                <option value="ask_on_cross_provider">
-                  {tr('Ask only on automatic cross-provider fallback', '仅自动跨供应商降级时确认')}
-                </option>
+                <option value="ask_on_cross_provider">{t('desktop.settingsModels.askOnlyOnAutomaticCross')}</option>
                 <option value="trust_configured_routes">
-                  {tr('Trust configured routes automatically', '信任已配置路由内自动交接')}
+                  {t('desktop.settingsModels.trustConfiguredRoutesAutomatically')}
                 </option>
                 <option value="strict_always_ask">
-                  {tr('Always ask when switching connections', '切换任何连接时均确认')}
+                  {t('desktop.settingsModels.alwaysAskWhenSwitchingConnections')}
                 </option>
               </select>
             </div>
@@ -119,7 +121,7 @@ export function ModelDefaults(props: { directory?: ModelDirectory; botId?: strin
 
       <Show when={orderedBots().length > 0 || bots.error()}>
         <section class="model-defaults">
-          <h3>{tr('Companion models', '伙伴模型')}</h3>
+          <h3>{t('desktop.settingsModels.companionModels')}</h3>
           <ErrorNotice error={bots.error()} onRetry={bots.refresh} />
           <ErrorNotice error={resetAction.error()} />
           <div class="settings-rows compact-rows">
@@ -141,7 +143,7 @@ export function ModelDefaults(props: { directory?: ModelDirectory; botId?: strin
                             disabled={resetAction.pending()}
                             onClick={() => resetBotOverride(bot)}
                           >
-                            {tr('Reset', '恢复默认')}
+                            {t('desktop.settingsGeneral.reset')}
                           </button>
                         </div>
                       </Show>
@@ -150,7 +152,7 @@ export function ModelDefaults(props: { directory?: ModelDirectory; botId?: strin
                         class={['model-value-button', { 'is-placeholder': !label() }]}
                         onClick={() => setTarget(bot)}
                       >
-                        <span>{label() || t('inheritDefault')}</span>
+                        <span>{label() || t('desktop.base.inheritDefault')}</span>
                         <Icon name="down" />
                       </button>
                     </div>
@@ -163,14 +165,12 @@ export function ModelDefaults(props: { directory?: ModelDirectory; botId?: strin
       </Show>
 
       <section class="model-defaults">
-        <h3>{tr('Subagent and auxiliary models', '子代理与辅助模型')}</h3>
+        <h3>{t('desktop.settingsModels.subagentAndAuxiliaryModels')}</h3>
         <div class="settings-rows compact-rows">
           <div class="setting-row">
             <div class="setting-label">
-              <span>{tr('Subagent', '子代理')}</span>
-              <small class="muted">
-                {tr('Used for child runs on the same authorized source.', '用于同一已授权来源上的子运行。')}
-              </small>
+              <span>{t('desktop.settingsModels.subagent')}</span>
+              <small class="muted">{t('desktop.settingsModels.usedForChildRunsOn')}</small>
             </div>
             <button
               type="button"
@@ -179,7 +179,7 @@ export function ModelDefaults(props: { directory?: ModelDirectory; botId?: strin
             >
               <span>
                 {modelLabel(props.directory, props.directory?.roleDefaults?.subagent ?? undefined) ||
-                  tr('Follow the original model', '沿用原模型')}
+                  t('desktop.settingsModels.followTheOriginalModel')}
               </span>
               <Icon name="down" />
             </button>
@@ -187,10 +187,8 @@ export function ModelDefaults(props: { directory?: ModelDirectory; botId?: strin
 
           <div class="setting-row auxiliary-chain-row">
             <div class="setting-label">
-              <span>{tr('Auxiliary models', '辅助模型')}</span>
-              <small class="muted">
-                {tr('Ordered fallback slots for background reviews.', '后台复核按顺位尝试的备用槽位。')}
-              </small>
+              <span>{t('desktop.settingsModels.auxiliaryModels')}</span>
+              <small class="muted">{t('desktop.settingsModels.orderedFallbackSlotsForBackground')}</small>
             </div>
             <div class="auxiliary-slots">
               <For each={auxSlots}>
@@ -205,7 +203,7 @@ export function ModelDefaults(props: { directory?: ModelDirectory; botId?: strin
                         class={['model-value-button', { 'is-placeholder': !label() }]}
                         onClick={() => setTarget(item)}
                       >
-                        <span>{label() || tr('Follow the original model', '沿用原模型')}</span>
+                        <span>{label() || t('desktop.settingsModels.followTheOriginalModel')}</span>
                         <Icon name="down" />
                       </button>
                     </div>
@@ -225,8 +223,8 @@ export function ModelDefaults(props: { directory?: ModelDirectory; botId?: strin
                 ? defaultLabel(item)
                 : 'modelRole' in item
                   ? item.modelRole === 'subagent'
-                    ? tr('Subagent', '子代理')
-                    : `${tr('Auxiliary', '辅助模型')} · ${auxLabel(item.slot ?? 0)}`
+                    ? t('desktop.settingsModels.subagent')
+                    : `${t('desktop.settingsModels.auxiliary')} · ${auxLabel(item.slot ?? 0)}`
                   : item.name
             }
             target={item}
@@ -240,7 +238,7 @@ export function ModelDefaults(props: { directory?: ModelDirectory; botId?: strin
 }
 
 function SelectionEditor(props: { title: string; target: Target; directory?: ModelDirectory; onClose: () => void }) {
-  const { t, tr } = usePreferences();
+  const { t } = usePreferences();
   const role = typeof props.target === 'object' && 'modelRole' in props.target ? props.target : undefined;
   const roleVersion = props.directory?.roleDefaults?.version ?? 0;
   const initial =
@@ -285,20 +283,20 @@ function SelectionEditor(props: { title: string; target: Target; directory?: Mod
       <LiveForm onSubmit={save} onSuccess={props.onClose}>
         <Show when={props.target === 'bot'}>
           <SwitchField
-            label={tr('Use the default flow model', '沿用流程默认模型')}
+            label={t('desktop.settingsModels.useTheDefaultFlowModel')}
             checked={inheritFlow()}
             onChange={setInheritFlow}
           />
         </Show>
         <Show when={!inheritFlow()}>
           <ModelPicker
-            label={t('model')}
+            label={t('desktop.base.model')}
             emptyLabel={
               role
-                ? tr('Follow the original model', '沿用原模型')
+                ? t('desktop.settingsModels.followTheOriginalModel')
                 : typeof props.target === 'object'
-                  ? t('inheritDefault')
-                  : t('noModel')
+                  ? t('desktop.base.inheritDefault')
+                  : t('desktop.base.noModel')
             }
             requireTools={role?.modelRole === 'auxiliary'}
             selection={selection()}
@@ -308,14 +306,8 @@ function SelectionEditor(props: { title: string; target: Target; directory?: Mod
           <Show when={role}>
             <p class="muted">
               {role?.modelRole === 'subagent'
-                ? tr(
-                    'Applies to TideHand child runs on the same authorized source.',
-                    '用于同一已授权来源上的搭把手子运行。',
-                  )
-                : tr(
-                    'Used for memory reviews on the original connection. Previewing a slot does not advance rotation.',
-                    '在原连接执行记忆复核。辅助槽解析不推进轮转。',
-                  )}
+                ? t('desktop.settingsModels.appliesToTidehandChildRuns')
+                : t('desktop.settingsModels.usedForMemoryReviewsOn')}
             </p>
           </Show>
         </Show>

@@ -30,7 +30,7 @@ export function RemoteContextProvider(
     onSwitchToLocal: () => Promise<void>;
   }>,
 ) {
-  const { tr } = usePreferences();
+  const { t } = usePreferences();
   const [toastMessage, setToastMessage] = createSignal<string>();
   let toastTimer: ReturnType<typeof setTimeout> | undefined;
 
@@ -39,12 +39,7 @@ export function RemoteContextProvider(
   });
 
   function notifyRemoteReadOnly(reason?: string) {
-    const text =
-      reason?.trim() ||
-      tr(
-        'Not editable over relay/remote mode. Change this on the host computer.',
-        '中继模式暂不支持修改，请在被控主机本机操作。',
-      );
+    const text = reason?.trim() || t('desktop.nav.notEditableOverRelayRemote');
     setToastMessage(text);
     if (toastTimer) clearTimeout(toastTimer);
     toastTimer = setTimeout(() => {

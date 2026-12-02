@@ -1,3 +1,4 @@
+import type { DesktopTranslate } from '@tidehand/i18n/desktop';
 import type { CostKind, UsageDisplayCurrency } from '../../../shared/usage';
 
 const CNY_PER_USD = 7.2;
@@ -36,18 +37,18 @@ export function formatUsd(
 export function formatRunCost(
   costKind: CostKind,
   costUsd: number | null | undefined,
-  tr: (en: string, zh: string) => string,
+  t: DesktopTranslate,
   currency: UsageDisplayCurrency = 'USD',
 ): { primary: string; secondary?: string } {
   const zero = currency === 'CNY' ? '¥0.00' : '$0.00';
-  if (costKind === 'free') return { primary: zero, secondary: tr('Local', '本地') };
+  if (costKind === 'free') return { primary: zero, secondary: t('desktop.usage.local') };
   if (costKind === 'subscription_value') {
     return {
       primary: zero,
       secondary:
         costUsd !== null && costUsd !== undefined
-          ? tr(`≈${formatUsd(costUsd, false, currency)} incl.`, `折算 ≈${formatUsd(costUsd, false, currency)}`)
-          : tr('Plan', '套餐内'),
+          ? t('desktop.usage.incl', { p0: formatUsd(costUsd, false, currency) })
+          : t('desktop.usage.plan2'),
     };
   }
   if (costKind === 'actual_estimate' && costUsd !== null && costUsd !== undefined) {
@@ -70,20 +71,16 @@ export function formatDurationMs(ms: number | null | undefined): string {
   return `${mins}m ${secs}s`;
 }
 
-export function formatResetIn(
-  resetsAt: number | undefined,
-  now: number,
-  tr: (en: string, zh: string) => string,
-): string {
+export function formatResetIn(resetsAt: number | undefined, now: number, t: DesktopTranslate): string {
   if (!resetsAt || resetsAt <= now) return '';
   const diffMin = Math.max(1, Math.round((resetsAt - now) / 60_000));
-  if (diffMin < 60) return tr(`Resets in ${diffMin}m`, `${diffMin} 分钟后重置`);
+  if (diffMin < 60) return t('desktop.usage.resetsInM', { diffMin });
   const hours = Math.floor(diffMin / 60);
   const mins = diffMin % 60;
-  if (hours < 24) return tr(`Resets in ${hours}h ${mins}m`, `${hours} 小时 ${mins} 分后重置`);
+  if (hours < 24) return t('desktop.usage.resetsInHM', { hours, mins });
   const days = Math.floor(hours / 24);
   const remH = hours % 24;
-  return tr(`Resets in ${days}d ${remH}h`, `${days} 天 ${remH} 小时后重置`);
+  return t('desktop.usage.resetsInDH', { days, remH });
 }
 
 export function chartColorVar(colorIndex: number): string {
@@ -91,28 +88,28 @@ export function chartColorVar(colorIndex: number): string {
   return 'var(--muted)';
 }
 
-export function triggerLabel(trigger: string, tr: (en: string, zh: string) => string): string {
+export function triggerLabel(trigger: string, t: DesktopTranslate): string {
   switch (trigger) {
     case 'bot_message':
-      return tr('BOT chat', '助手对话');
+      return t('desktop.usage.botChat');
     case 'flow_manual':
-      return tr('Flow manual', '手动流程');
+      return t('desktop.usage.flowManual');
     case 'object_call':
-      return tr('Object call', '跨对象调用');
+      return t('desktop.usage.objectCall');
     case 'schedule':
-      return tr('Scheduled', '定时运行');
+      return t('desktop.usage.scheduled');
     case 'schedule_trial':
-      return tr('Schedule trial', '定时试跑');
+      return t('desktop.operations.scheduleTrial');
     case 'follow_up':
-      return tr('Follow-up', '主动跟进');
+      return t('desktop.usage.followUp');
     case 'memory_review':
-      return tr('Memory review', '经验回顾');
+      return t('desktop.usage.memoryReview');
     default:
       return trigger;
   }
 }
 
-export function harnessLabel(harness: string | undefined, tr: (en: string, zh: string) => string): string {
+export function harnessLabel(harness: string | undefined, t: DesktopTranslate): string {
   switch (harness) {
     case 'codex':
       return 'Codex';
@@ -125,7 +122,7 @@ export function harnessLabel(harness: string | undefined, tr: (en: string, zh: s
     case 'antigravity':
       return 'Antigravity';
     case 'acp-plugin':
-      return tr('ACP Plugin', 'ACP 插件');
+      return t('desktop.usage.acpPlugin');
     default:
       return harness || '—';
   }
