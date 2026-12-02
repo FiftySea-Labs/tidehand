@@ -8,6 +8,7 @@ import * as Localization from 'expo-localization';
 import * as Network from 'expo-network';
 import { router } from 'expo-router';
 import type { EntityAvatarConfig } from '@tidehand/avatar-kit';
+import type { MentionCandidate, StructuredContextRef } from '@tidehand/composer-kit';
 import { reconcileReconnectedHost } from '@tidehand/remote-client';
 import {
   formatRemoteScheduleHuman,
@@ -281,6 +282,24 @@ interface RemoteAppContextValue {
   createBotConversation: (botId: string, title?: string) => Promise<MobileConversationItem | undefined>;
   renameBotConversation: (botId: string, sessionId: string, title: string) => Promise<void>;
   archiveBotConversation: (botId: string, sessionId: string) => Promise<void>;
+  setConversationPinned: (botId: string, sessionId: string, pinned: boolean) => Promise<void>;
+  markConversationRead: (botId: string, sessionId: string) => Promise<void>;
+  setConversationPlanMode: (botId: string, sessionId: string, enabled: boolean) => Promise<void>;
+  exportConversationMarkdown: (
+    botId: string,
+    sessionId: string,
+  ) => Promise<{ fileName: string; markdown: string } | undefined>;
+  deleteConversationPreview: (
+    botId: string,
+    sessionId: string,
+  ) => Promise<{ messageCount?: number; runCount?: number; activeRunCount?: number } | undefined>;
+  deleteConversation: (botId: string, sessionId: string) => Promise<void>;
+  getMentionCatalog: (params: {
+    botId?: string;
+    groupChatId?: string;
+    query?: string;
+    fileLimit?: number;
+  }) => Promise<{ hasWorkspace: boolean; truncatedFiles: boolean; items: MentionCandidate[] }>;
   searchBotConversations: (
     botId: string,
     query: string,
@@ -292,6 +311,7 @@ interface RemoteAppContextValue {
     attachmentIds?: string[],
     attachmentPreviews?: MobileChatAttachment[],
     location?: MobileLocationSnapshot,
+    contextRefs?: StructuredContextRef[],
   ) => Promise<void>;
   retryBotMessage: (botId: string, sessionId: string, messageId?: string) => Promise<void>;
   editAndResendBotMessage: (botId: string, sessionId: string, messageId: string, text: string) => Promise<void>;
@@ -322,6 +342,7 @@ interface RemoteAppContextValue {
     sessionId: string | undefined,
     text: string,
     replyToMessageId?: string,
+    contextRefs?: StructuredContextRef[],
   ) => Promise<void>;
   cancelGroupRound: (roundId: string) => Promise<void>;
   cancelGroupMemberRun: (runId: string) => Promise<void>;
@@ -361,6 +382,12 @@ interface RemoteAppContextValue {
   archiveGroupChat: (groupChatId: string, expectedVersion: number) => Promise<void>;
   restoreGroupChat: (groupChatId: string, expectedVersion: number) => Promise<void>;
   createGroupSession: (groupChatId: string, title?: string) => Promise<MobileGroupSession | undefined>;
+  renameGroupSession: (groupChatId: string, groupSessionId: string, title: string) => Promise<void>;
+  setGroupSessionPinned: (groupChatId: string, groupSessionId: string, pinned: boolean) => Promise<void>;
+  markGroupSessionRead: (groupChatId: string, groupSessionId: string) => Promise<void>;
+  archiveGroupSession: (groupChatId: string, groupSessionId: string) => Promise<void>;
+  restoreGroupSession: (groupChatId: string, groupSessionId: string) => Promise<void>;
+  deleteGroupSession: (groupChatId: string, groupSessionId: string) => Promise<void>;
   retryGroupMemberRun: (runId: string) => Promise<void>;
   getGroupRound: (roundId: string) => Promise<MobileGroupRound | null>;
   listModels: () => Promise<MobileModelCatalog>;
@@ -1462,7 +1489,7 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
       }
 
       // Round 2: open initial BOT in a single composite RPC (`conversations.openBot`).
-      if (botList && botList[0]) {
+      if (botList?.[0]) {
         const firstBotId = botList[0].id;
         const opened = await chatCtrl
           .openBot(firstBotId)
@@ -1690,7 +1717,7 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
         if (networkKindRef.current !== 'wifi') return;
         if (lanUpgradeInFlightRef.current.has(hostId)) return;
         const currentConn = connectionsByHostRef.current.get(hostId);
-        if (!currentConn || currentConn.route !== 'relay') return;
+        if (currentConn?.route !== 'relay') return;
         const cred = credsByHostRef.current.get(hostId);
         if (!cred) return;
         const dynamicLanHints = lanHintsByHostRef.current.get(hostId);
@@ -1746,7 +1773,7 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
         if (networkKindRef.current === 'none') return;
         if (overlayUpgradeInFlightRef.current.has(hostId)) return;
         const currentConn = connectionsByHostRef.current.get(hostId);
-        if (!currentConn || currentConn.route !== 'relay') return;
+        if (currentConn?.route !== 'relay') return;
         const cred = credsByHostRef.current.get(hostId);
         if (!cred) return;
         const dynamicOverlayHints = overlayHintsByHostRef.current.get(hostId) ?? cred.overlayHints;
@@ -2454,6 +2481,165 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
     }
   }, []);
 
+  const setConversationPinned = useCallback(async (botId: string, sessionId: string, pinned: boolean) => {
+    const ctrl = chatCtrlRef.current;
+    if (!ctrl) return;
+    await ctrl.setConversationPinned(botId, sessionId, pinned);
+    setConversationsByBot((prev) => ({
+      ...prev,
+      [botId]: (prev[botId] ?? []).map((c) =>
+        c.id === sessionId
+          ? {
+              ...c,
+              pinned,
+              runtimeSummary: c.runtimeSummary ? { ...c.runtimeSummary, pinned } : c.runtimeSummary,
+            }
+          : c,
+      ),
+    }));
+  }, []);
+
+  const markConversationRead = useCallback(async (botId: string, sessionId: string) => {
+    const ctrl = chatCtrlRef.current;
+    if (!ctrl) return;
+    await ctrl.markConversationRead(botId, sessionId).catch(() => {});
+    setConversationsByBot((prev) => ({
+      ...prev,
+      [botId]: (prev[botId] ?? []).map((c) =>
+        c.id === sessionId && c.runtimeSummary?.unreadDone
+          ? {
+              ...c,
+              runtimeSummary: {
+                ...c.runtimeSummary,
+                unreadDone: false,
+                state: c.runtimeSummary.state === 'unread_done' ? 'idle' : c.runtimeSummary.state,
+              },
+            }
+          : c,
+      ),
+    }));
+  }, []);
+
+  const setConversationPlanMode = useCallback(async (botId: string, sessionId: string, enabled: boolean) => {
+    const ctrl = chatCtrlRef.current;
+    if (!ctrl) return;
+    await ctrl.setConversationPlanMode(botId, sessionId, enabled);
+    setConversationsByBot((prev) => ({
+      ...prev,
+      [botId]: (prev[botId] ?? []).map((c) =>
+        c.id === sessionId
+          ? {
+              ...c,
+              planMode: enabled,
+              runtimeSummary: c.runtimeSummary ? { ...c.runtimeSummary, planMode: enabled } : c.runtimeSummary,
+            }
+          : c,
+      ),
+    }));
+  }, []);
+
+  const exportConversationMarkdown = useCallback(async (botId: string, sessionId: string) => {
+    const ctrl = chatCtrlRef.current;
+    if (!ctrl) return undefined;
+    return ctrl.exportConversationMarkdown(botId, sessionId);
+  }, []);
+
+  const deleteConversationPreview = useCallback(async (botId: string, sessionId: string) => {
+    const ctrl = chatCtrlRef.current;
+    if (!ctrl) return undefined;
+    return ctrl.deleteConversationPreview(botId, sessionId);
+  }, []);
+
+  const deleteConversation = useCallback(async (botId: string, sessionId: string) => {
+    const ctrl = chatCtrlRef.current;
+    if (!ctrl) return;
+    await ctrl.deleteConversation(botId, sessionId);
+    setConversationsByBot((prev) => ({
+      ...prev,
+      [botId]: (prev[botId] ?? []).filter((c) => c.id !== sessionId),
+    }));
+  }, []);
+
+  const getMentionCatalog = useCallback(
+    async (params: {
+      botId?: string;
+      groupChatId?: string;
+      query?: string;
+      fileLimit?: number;
+    }): Promise<{ hasWorkspace: boolean; truncatedFiles: boolean; items: MentionCandidate[] }> => {
+      const rpc = getActiveRpc();
+      if (rpc?.hasNegotiatedCapability('composer-ux-v1')) {
+        try {
+          const res = await rpc.invoke<{
+            hasWorkspace?: boolean;
+            truncatedFiles?: boolean;
+            items?: MentionCandidate[];
+          }>('composer.mentionCatalog', {
+            ...(params.botId ? { botId: params.botId } : {}),
+            ...(params.groupChatId ? { groupChatId: params.groupChatId } : {}),
+            ...(params.query ? { query: params.query } : {}),
+            fileLimit: params.fileLimit ?? 600,
+          });
+          if (res && Array.isArray(res.items)) {
+            return {
+              hasWorkspace: Boolean(res.hasWorkspace),
+              truncatedFiles: Boolean(res.truncatedFiles),
+              items: res.items,
+            };
+          }
+        } catch {
+          // Fall through to local roster fallback for older hosts.
+        }
+      }
+      // Graceful fallback when connected to a host predating `composer-ux-v1`.
+      const items: MentionCandidate[] = [];
+      const roster = useRosterStore.getState();
+      const flowList = useFlowStore.getState().flows;
+      const targetGroup = params.groupChatId ? roster.groupChats.find((g) => g.id === params.groupChatId) : undefined;
+      if (targetGroup) {
+        items.push({
+          kind: 'all',
+          id: '__all__',
+          label: 'all',
+          subtitle: String(targetGroup.memberBotIds.length),
+        });
+      }
+      const memberSet = new Set(targetGroup?.memberBotIds ?? []);
+      for (const bot of roster.bots) {
+        if (bot.archived) continue;
+        if (!targetGroup && bot.id === params.botId) continue;
+        items.push({
+          kind: 'bot',
+          id: bot.id,
+          label: bot.name,
+          subtitle: bot.summary || bot.role,
+          groupMember: memberSet.has(bot.id),
+          lead: targetGroup?.leadBotId === bot.id,
+        });
+      }
+      for (const flow of flowList) {
+        if (flow.archived) continue;
+        items.push({
+          kind: 'flow',
+          id: flow.id,
+          label: flow.name,
+        });
+      }
+      const sessions = params.botId ? (conversationsByBotRef.current[params.botId] ?? []) : [];
+      for (const sess of sessions.slice(0, 12)) {
+        if (sess.archived) continue;
+        items.push({
+          kind: 'session',
+          id: sess.id,
+          label: sess.title,
+          updatedAt: sess.updatedAt,
+        });
+      }
+      return { hasWorkspace: false, truncatedFiles: false, items };
+    },
+    [getActiveRpc],
+  );
+
   const searchBotConversations = useCallback(
     async (
       botId: string,
@@ -2505,10 +2691,11 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
       attachmentIds?: string[],
       attachmentPreviews?: MobileChatAttachment[],
       location?: MobileLocationSnapshot,
+      contextRefs?: StructuredContextRef[],
     ) => {
       const ctrl = chatCtrlRef.current;
       const trimmed = text.trim();
-      if (!ctrl || (!trimmed && !attachmentIds?.length)) return;
+      if (!ctrl || (!trimmed && !attachmentIds?.length && !contextRefs?.length)) return;
       const optimistic: MobileChatMessage = {
         id: `local-${Date.now()}`,
         role: 'user',
@@ -2539,6 +2726,7 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
         text: trimmed,
         attachmentIds,
         ...(clientContext ? { clientContext } : {}),
+        contextRefs,
       });
       if (res.runId) {
         registerRunTarget(res.runId, { kind: 'bot', botId, sessionId });
@@ -3642,10 +3830,15 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
     async (groupChatId: string, requestedSessionId?: string): Promise<string | undefined> => {
       const rpc = getActiveRpc();
       if (!rpc) return requestedSessionId ?? groupSessionsByChatRef.current[groupChatId]?.[0]?.id;
-      const sessions = await rpc.invoke<MobileGroupSession[]>('groupChats.sessions.list', { groupChatId });
+      const sessions = await rpc.invoke<MobileGroupSession[]>('groupChats.sessions.list', {
+        groupChatId,
+        includeArchived: true,
+      });
       setProjectedGroupSessions(groupChatId, sessions);
       const target =
-        (requestedSessionId ? sessions.find((s) => s.id === requestedSessionId) : undefined) ?? sessions[0];
+        (requestedSessionId ? sessions.find((s) => s.id === requestedSessionId) : undefined) ??
+        sessions.find((s) => !s.archived) ??
+        sessions[0];
       if (!target) return undefined;
       activeGroupSessionRef.current.set(groupChatId, target.id);
       const page = await rpc.invoke<{ items: MobileGroupMessage[] }>('groupChats.messages.page', {
@@ -3700,7 +3893,13 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
   );
 
   const sendGroupMessage = useCallback(
-    async (groupChatId: string, sessionId: string | undefined, text: string, replyToMessageId?: string) => {
+    async (
+      groupChatId: string,
+      sessionId: string | undefined,
+      text: string,
+      replyToMessageId?: string,
+      contextRefs?: StructuredContextRef[],
+    ) => {
       const rpc = getActiveRpc();
       if (!rpc) return;
       const reqId = `mob_grp_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
@@ -3710,6 +3909,7 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
         requestId: reqId,
         text,
         ...(replyToMessageId ? { replyToMessageId } : {}),
+        ...(contextRefs?.length ? { contextRefs } : {}),
       });
       const targetSid = res?.groupSessionId ?? sessionId;
       if (targetSid && Array.isArray(res?.runIds) && res.runIds.length > 0) {
@@ -3860,6 +4060,109 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
         activeGroupSessionRef.current.set(groupChatId, created.id);
       }
       return created;
+    },
+    [getActiveRpc],
+  );
+
+  const renameGroupSession = useCallback(
+    async (groupChatId: string, groupSessionId: string, title: string) => {
+      const rpc = getActiveRpc();
+      const trimmed = title.trim();
+      if (!rpc || !trimmed) return;
+      await rpc.invoke('groupChats.sessions.rename', { groupChatId, groupSessionId, title: trimmed });
+      setGroupSessionsByChat((prev) => ({
+        ...prev,
+        [groupChatId]: (prev[groupChatId] ?? []).map((s) => (s.id === groupSessionId ? { ...s, title: trimmed } : s)),
+      }));
+    },
+    [getActiveRpc],
+  );
+
+  const setGroupSessionPinned = useCallback(
+    async (groupChatId: string, groupSessionId: string, pinned: boolean) => {
+      const rpc = getActiveRpc();
+      if (!rpc) return;
+      await rpc.invoke('groupChats.sessions.setPinned', { groupChatId, groupSessionId, pinned });
+      setGroupSessionsByChat((prev) => ({
+        ...prev,
+        [groupChatId]: (prev[groupChatId] ?? []).map((s) =>
+          s.id === groupSessionId
+            ? {
+                ...s,
+                pinned,
+                runtimeSummary: s.runtimeSummary ? { ...s.runtimeSummary, pinned } : s.runtimeSummary,
+              }
+            : s,
+        ),
+      }));
+    },
+    [getActiveRpc],
+  );
+
+  const markGroupSessionRead = useCallback(
+    async (groupChatId: string, groupSessionId: string) => {
+      const rpc = getActiveRpc();
+      if (!rpc) return;
+      await rpc.invoke('groupChats.sessions.markRead', { groupChatId, groupSessionId }).catch(() => {});
+      setGroupSessionsByChat((prev) => ({
+        ...prev,
+        [groupChatId]: (prev[groupChatId] ?? []).map((s) =>
+          s.id === groupSessionId && s.runtimeSummary?.unreadDone
+            ? {
+                ...s,
+                runtimeSummary: {
+                  ...s.runtimeSummary,
+                  unreadDone: false,
+                  state: s.runtimeSummary.state === 'unread_done' ? 'idle' : s.runtimeSummary.state,
+                },
+              }
+            : s,
+        ),
+      }));
+    },
+    [getActiveRpc],
+  );
+
+  const archiveGroupSession = useCallback(
+    async (groupChatId: string, groupSessionId: string) => {
+      const rpc = getActiveRpc();
+      if (!rpc) return;
+      await rpc.invoke('groupChats.sessions.archive', { groupChatId, groupSessionId });
+      setGroupSessionsByChat((prev) => ({
+        ...prev,
+        [groupChatId]: (prev[groupChatId] ?? []).map((s) => (s.id === groupSessionId ? { ...s, archived: true } : s)),
+      }));
+    },
+    [getActiveRpc],
+  );
+
+  const restoreGroupSession = useCallback(
+    async (groupChatId: string, groupSessionId: string) => {
+      const rpc = getActiveRpc();
+      if (!rpc) return;
+      await rpc.invoke('groupChats.sessions.restore', { groupChatId, groupSessionId });
+      setGroupSessionsByChat((prev) => ({
+        ...prev,
+        [groupChatId]: (prev[groupChatId] ?? []).map((s) => (s.id === groupSessionId ? { ...s, archived: false } : s)),
+      }));
+    },
+    [getActiveRpc],
+  );
+
+  const deleteGroupSession = useCallback(
+    async (groupChatId: string, groupSessionId: string) => {
+      const rpc = getActiveRpc();
+      if (!rpc) return;
+      await rpc.invoke('groupChats.sessions.delete', {
+        groupChatId,
+        groupSessionId,
+        confirmed: true,
+        confirmedHighRisk: true,
+      });
+      setGroupSessionsByChat((prev) => ({
+        ...prev,
+        [groupChatId]: (prev[groupChatId] ?? []).filter((s) => s.id !== groupSessionId),
+      }));
     },
     [getActiveRpc],
   );
@@ -4320,6 +4623,13 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
       createBotConversation,
       renameBotConversation,
       archiveBotConversation,
+      setConversationPinned,
+      markConversationRead,
+      setConversationPlanMode,
+      exportConversationMarkdown,
+      deleteConversationPreview,
+      deleteConversation,
+      getMentionCatalog,
       searchBotConversations,
       sendBotMessage,
       retryBotMessage,
@@ -4348,6 +4658,12 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
       archiveGroupChat,
       restoreGroupChat,
       createGroupSession,
+      renameGroupSession,
+      setGroupSessionPinned,
+      markGroupSessionRead,
+      archiveGroupSession,
+      restoreGroupSession,
+      deleteGroupSession,
       retryGroupMemberRun,
       getGroupRound,
       listModels,
@@ -4452,6 +4768,13 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
       createBotConversation,
       renameBotConversation,
       archiveBotConversation,
+      setConversationPinned,
+      markConversationRead,
+      setConversationPlanMode,
+      exportConversationMarkdown,
+      deleteConversationPreview,
+      deleteConversation,
+      getMentionCatalog,
       searchBotConversations,
       sendBotMessage,
       retryBotMessage,
@@ -4480,6 +4803,12 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
       archiveGroupChat,
       restoreGroupChat,
       createGroupSession,
+      renameGroupSession,
+      setGroupSessionPinned,
+      markGroupSessionRead,
+      archiveGroupSession,
+      restoreGroupSession,
+      deleteGroupSession,
       retryGroupMemberRun,
       getGroupRound,
       listModels,

@@ -37,6 +37,7 @@ export const MOBILE_REMOTE_CAPABILITIES = [
   'capabilities-manage-v1',
   MOBILE_CONTEXT_CAPABILITY,
   MOBILE_DEVICE_HANDOFF_CAPABILITY,
+  'composer-ux-v1',
 ] as const;
 
 export interface ConnectPairedHostOptions {

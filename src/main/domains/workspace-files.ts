@@ -228,7 +228,7 @@ export function createWorkspaceFiles(store: Store, getBot: (botId: string) => { 
 
       const walk = async (root: string, rootLabel: string, writable: boolean, currentDir: string, depth: number) => {
         if (depth > MAX_DEPTH || scanned >= MAX_SCAN_ENTRIES) return;
-        let entries;
+        let entries: import('node:fs').Dirent[];
         try {
           entries = await readdir(currentDir, { withFileTypes: true });
         } catch {
@@ -293,7 +293,7 @@ export function createWorkspaceFiles(store: Store, getBot: (botId: string) => { 
           if (scanned >= MAX_SCAN_ENTRIES || items.length >= limit) truncated = true;
           return;
         }
-        let entries;
+        let entries: import('node:fs').Dirent[];
         try {
           entries = await readdir(currentDir, { withFileTypes: true });
         } catch {
@@ -410,5 +410,184 @@ export function createWorkspaceFiles(store: Store, getBot: (botId: string) => { 
     },
   };
 
-  return { handlers };
+  /**
+   * Lists workspace files and directories for `@` composer mention autocomplete,
+   * returning relative display paths only (never raw host absolute paths) and
+   * enforcing symlink & sensitive-path filtering.
+   */
+  async function listMentionEntries(
+    botId: string,
+    rawQuery = '',
+    maxEntries = 600,
+  ): Promise<{
+    hasWorkspace: boolean;
+    truncated: boolean;
+    items: Array<{ kind: 'file' | 'dir'; relPath: string; name: string; size?: number }>;
+  }> {
+    let bot: { id: string; workspacePath?: string };
+    try {
+      bot = getBot(botId);
+    } catch {
+      return { hasWorkspace: false, truncated: false, items: [] };
+    }
+    const roots = await resolveApprovedRootsAsync(store, botId, bot.workspacePath);
+    if (!roots.length) return { hasWorkspace: false, truncated: false, items: [] };
+
+    const q = rawQuery.trim().toLowerCase();
+    const scanCap = Math.min(1_200, Math.max(250, maxEntries * 2));
+    const items: Array<{ kind: 'file' | 'dir'; relPath: string; name: string; size?: number }> = [];
+    let scanned = 0;
+    let truncated = false;
+
+    const walk = async (root: string, rootLabel: string, currentDir: string, depth: number) => {
+      if (depth > MAX_DEPTH || scanned >= scanCap || items.length >= maxEntries) {
+        if (scanned >= scanCap || items.length >= maxEntries) truncated = true;
+        return;
+      }
+      let entries: import('node:fs').Dirent[];
+      try {
+        entries = await readdir(currentDir, { withFileTypes: true });
+      } catch {
+        return;
+      }
+      entries.sort((a, b) => {
+        const aDir = a.isDirectory() ? 0 : 1;
+        const bDir = b.isDirectory() ? 0 : 1;
+        return aDir - bDir || a.name.localeCompare(b.name);
+      });
+      const resolved = await resolveEntriesConcurrently(root, currentDir, entries);
+      for (const entry of resolved) {
+        if (scanned >= scanCap || items.length >= maxEntries) {
+          truncated = true;
+          break;
+        }
+        scanned++;
+        const displayPath = roots.length > 1 ? `${rootLabel}/${entry.rel}` : entry.rel;
+        const matches = !q || displayPath.toLowerCase().includes(q) || entry.name.toLowerCase().includes(q);
+        if (entry.isDirectory) {
+          if (matches) {
+            items.push({ kind: 'dir', relPath: displayPath, name: entry.name });
+          }
+          if (depth < MAX_DEPTH) await walk(root, rootLabel, entry.real, depth + 1);
+          continue;
+        }
+        if (entry.isFile && matches) {
+          items.push({ kind: 'file', relPath: displayPath, name: entry.name, size: entry.size });
+        }
+      }
+    };
+
+    for (const entry of roots) await walk(entry.root, entry.label, entry.root, 0);
+    return { hasWorkspace: true, truncated, items };
+  }
+
+  /**
+   * Safely resolves a `@file` or `@dir` mention reference strictly within a BOT's
+   * approved workspace/read grants. Returns bounded text or directory listing, or
+   * `undefined` when out-of-scope, sensitive, or unreadable.
+   */
+  async function readMentionTarget(
+    botId: string,
+    kind: 'file' | 'dir',
+    requestedRelPath: string,
+    maxInlineBytes = 10_000,
+  ): Promise<
+    | { kind: 'file'; displayPath: string; bytes: number; excerpt?: string; truncated?: boolean; binary?: boolean }
+    | { kind: 'dir'; displayPath: string; entries: string[]; truncated: boolean }
+    | undefined
+  > {
+    let bot: { id: string; workspacePath?: string };
+    try {
+      bot = getBot(botId);
+    } catch {
+      return undefined;
+    }
+    const roots = resolveApprovedRoots(store, botId, bot.workspacePath);
+    if (!roots.length) return undefined;
+
+    // Resolve multi-root prefixed displayPath (`rootLabel/rel`) or primary root relative path.
+    let candidatePath = requestedRelPath.replace(/^\/+/, '');
+    let scopedRoots = roots;
+    if (roots.length > 1) {
+      const slash = candidatePath.indexOf('/');
+      if (slash > 0) {
+        const prefix = candidatePath.slice(0, slash);
+        const matchRoot = roots.find((r) => r.label === prefix);
+        if (matchRoot) {
+          scopedRoots = [matchRoot];
+          candidatePath = candidatePath.slice(slash + 1);
+        }
+      }
+    }
+
+    let resolved: {
+      realPath: string;
+      relPath: string;
+      matchedRoot: { root: string; label: string; writable: boolean };
+    };
+    try {
+      resolved = resolveTargetInRoots(candidatePath, scopedRoots, false);
+    } catch {
+      return undefined;
+    }
+
+    try {
+      const info = statSync(resolved.realPath);
+      const displayPath = roots.length > 1 ? `${resolved.matchedRoot.label}/${resolved.relPath}` : resolved.relPath;
+      if (kind === 'file') {
+        if (!info.isFile()) return undefined;
+        if (info.size > MAX_LIGHT_EDIT_BYTES) {
+          return { kind: 'file', displayPath, bytes: info.size, truncated: true };
+        }
+        const buf = readFileSync(resolved.realPath);
+        if (buf.subarray(0, Math.min(buf.length, 512)).includes(0)) {
+          return { kind: 'file', displayPath, bytes: info.size, binary: true };
+        }
+        const fullText = new TextDecoder('utf-8', { fatal: false }).decode(buf);
+        const truncated = fullText.length > maxInlineBytes;
+        return {
+          kind: 'file',
+          displayPath,
+          bytes: info.size,
+          excerpt: truncated ? fullText.slice(0, maxInlineBytes) : fullText,
+          truncated,
+        };
+      }
+
+      if (!info.isDirectory()) return undefined;
+      const entries: string[] = [];
+      let dirTruncated = false;
+      const collectDir = async (dirPath: string, depth: number) => {
+        if (depth > 2 || entries.length >= 50) {
+          if (entries.length >= 50) dirTruncated = true;
+          return;
+        }
+        let rawEntries: import('node:fs').Dirent[];
+        try {
+          rawEntries = await readdir(dirPath, { withFileTypes: true });
+        } catch {
+          return;
+        }
+        rawEntries.sort((a, b) => a.name.localeCompare(b.name));
+        const safeEntries = await resolveEntriesConcurrently(resolved.matchedRoot.root, dirPath, rawEntries);
+        for (const item of safeEntries) {
+          if (entries.length >= 50) {
+            dirTruncated = true;
+            break;
+          }
+          const subRel = relative(resolved.realPath, item.real).replace(/\\/g, '/');
+          entries.push(item.isDirectory ? `${subRel}/` : subRel);
+          if (item.isDirectory && depth < 2) {
+            await collectDir(item.real, depth + 1);
+          }
+        }
+      };
+      await collectDir(resolved.realPath, 0);
+      return { kind: 'dir', displayPath, entries, truncated: dirTruncated };
+    } catch {
+      return undefined;
+    }
+  }
+
+  return { handlers, listMentionEntries, readMentionTarget };
 }

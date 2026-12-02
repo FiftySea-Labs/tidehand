@@ -9,6 +9,14 @@ import {
   type NativeScrollEvent,
   type NativeSyntheticEvent,
 } from 'react-native';
+import {
+  buildAssistantFoldSummary,
+  COLLAPSED_USER_LINES_MOBILE,
+  isAssistantMessageCollapsible,
+  LONG_USER_LINES_MOBILE,
+  renderMentionDisplayText,
+  shouldAutoCollapseUserMessage,
+} from '@tidehand/composer-kit';
 import { LegendList, type LegendListRef } from '@legendapp/list';
 import type { A2uiSurfaceActionInput, MobileAttentionItem } from '../features/attention/attentionStore';
 import type { MobileChatAttachment, MobileChatMessage } from '../features/bots/botChatStore';
@@ -21,6 +29,7 @@ import { useMobileTheme } from '../theme/ThemeProvider';
 import { AppliedActionList } from './AppliedActionList';
 import { AttentionCard, InteractiveUiBlockCard } from './AttentionCard';
 import { ChatAttachmentGallery } from './ChatAttachmentGallery';
+import { MobileMentionText } from './MobileMentionText';
 import { Reicon } from './Reicon';
 import { RichMessageContent } from './RichMessageContent';
 import { RunActivityPanel } from './RunActivityPanel';
@@ -62,6 +71,10 @@ const BotChatMessageRow = React.memo(function BotChatMessageRow(props: {
 }) {
   const { theme } = useMobileTheme();
   const { msg, language } = props;
+  const [delegationExpanded, setDelegationExpanded] = useState(false);
+  const [userExpanded, setUserExpanded] = useState(false);
+  const [measuredUserLines, setMeasuredUserLines] = useState<number | undefined>(undefined);
+  const [assistantFolded, setAssistantFolded] = useState(false);
 
   if (msg.kind === 'delegation_result' && msg.delegation) {
     const d = msg.delegation;
@@ -113,16 +126,31 @@ const BotChatMessageRow = React.memo(function BotChatMessageRow(props: {
             </View>
           </View>
           {summaryText ? (
-            <Text
-              style={{
-                color: isErr ? theme.colors.dangerFg : theme.colors.textSecondary,
-                fontSize: 13,
-                lineHeight: 19,
-              }}
-              numberOfLines={6}
-            >
-              {summaryText}
-            </Text>
+            <>
+              <Text
+                style={{
+                  color: isErr ? theme.colors.dangerFg : theme.colors.textSecondary,
+                  fontSize: 13,
+                  lineHeight: 19,
+                }}
+                numberOfLines={delegationExpanded ? undefined : 6}
+              >
+                {summaryText}
+              </Text>
+              {summaryText.length > 200 || summaryText.split('\n').length > 6 ? (
+                <Pressable
+                  onPress={() => setDelegationExpanded((v) => !v)}
+                  hitSlop={6}
+                  style={{ alignSelf: 'flex-start', paddingTop: 2 }}
+                >
+                  <Text style={{ color: theme.colors.accent, fontSize: 12, fontWeight: '600' }}>
+                    {delegationExpanded
+                      ? tMobile(language, 'common.longMsg.collapse')
+                      : tMobile(language, 'common.longMsg.expandReply')}
+                  </Text>
+                </Pressable>
+              ) : null}
+            </>
           ) : null}
         </View>
       </Pressable>
@@ -151,6 +179,11 @@ const BotChatMessageRow = React.memo(function BotChatMessageRow(props: {
   }
 
   if (msg.role === 'user') {
+    const foldInfo = shouldAutoCollapseUserMessage(renderMentionDisplayText(msg.text), { platform: 'mobile' });
+    const actualLines = measuredUserLines ?? foldInfo.estimatedLines;
+    const canFoldUser =
+      foldInfo.shouldCollapse || (measuredUserLines !== undefined && measuredUserLines > LONG_USER_LINES_MOBILE);
+    const isUserCollapsed = canFoldUser && !userExpanded;
     return (
       <Pressable onLongPress={() => props.onLongPress(msg)} style={styles.messageRow}>
         <View style={[styles.userBubble, { backgroundColor: theme.colors.selected, borderRadius: 20 }]}>
@@ -163,9 +196,41 @@ const BotChatMessageRow = React.memo(function BotChatMessageRow(props: {
             />
           ) : null}
           {msg.text.trim().length > 0 ? (
-            <Text style={{ color: theme.colors.text, fontSize: theme.typography.base + 1, lineHeight: 22 }}>
-              {msg.text}
-            </Text>
+            <>
+              <MobileMentionText
+                text={msg.text}
+                numberOfLines={isUserCollapsed ? COLLAPSED_USER_LINES_MOBILE : undefined}
+                onTextLayout={(e) => {
+                  const count = e.nativeEvent.lines?.length ?? 0;
+                  if (count > 0 && measuredUserLines === undefined && !isUserCollapsed) {
+                    setMeasuredUserLines(count);
+                  }
+                }}
+                style={{ color: theme.colors.text, fontSize: theme.typography.base + 1, lineHeight: 22 }}
+              />
+              {canFoldUser ? (
+                <Pressable
+                  onPress={() => setUserExpanded((v) => !v)}
+                  hitSlop={6}
+                  style={{
+                    alignSelf: 'flex-end',
+                    marginTop: 6,
+                    paddingHorizontal: 10,
+                    paddingVertical: 4,
+                    borderRadius: 999,
+                    borderWidth: StyleSheet.hairlineWidth,
+                    borderColor: theme.colors.border,
+                    backgroundColor: theme.colors.raised,
+                  }}
+                >
+                  <Text style={{ color: theme.colors.textSecondary, fontSize: 11.5, fontWeight: '600' }}>
+                    {userExpanded
+                      ? tMobile(language, 'common.longMsg.collapse')
+                      : tMobile(language, 'common.longMsg.expandAll', { lines: actualLines })}
+                  </Text>
+                </Pressable>
+              ) : null}
+            </>
           ) : null}
         </View>
       </Pressable>
@@ -175,10 +240,82 @@ const BotChatMessageRow = React.memo(function BotChatMessageRow(props: {
   const msgArtifacts = props.artifacts;
   const msgChanges = props.changes;
   const msgActions = props.actions;
+  const canFoldAssistant = isAssistantMessageCollapsible(msg.text);
+  const assistantSummary = canFoldAssistant && assistantFolded ? buildAssistantFoldSummary(msg.text) : undefined;
 
   return (
     <Pressable onLongPress={() => props.onLongPress(msg)} style={[styles.messageRow, styles.assistantFlow]}>
-      <RichMessageContent text={msg.text} language={language} />
+      {assistantSummary ? (
+        <View
+          style={{
+            flexDirection: 'row',
+            alignItems: 'center',
+            gap: 10,
+            paddingHorizontal: 14,
+            paddingVertical: 11,
+            borderRadius: 14,
+            borderWidth: StyleSheet.hairlineWidth,
+            borderColor: theme.colors.border,
+            backgroundColor: theme.colors.quiet,
+          }}
+        >
+          <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
+            <Text style={{ color: theme.colors.text, fontSize: 13.5, fontWeight: '600' }} numberOfLines={1}>
+              {assistantSummary.headline}
+            </Text>
+            <Text style={{ color: theme.colors.muted, fontSize: 11.5 }} numberOfLines={1}>
+              {assistantSummary.codeBlockCount > 0
+                ? tMobile(language, 'common.longMsg.foldedMetaWithCode', {
+                    chars: assistantSummary.charCount.toLocaleString(),
+                    blocks: assistantSummary.codeBlockCount,
+                  })
+                : tMobile(language, 'common.longMsg.foldedMeta', {
+                    chars: assistantSummary.charCount.toLocaleString(),
+                  })}
+            </Text>
+          </View>
+          <Pressable
+            onPress={() => setAssistantFolded(false)}
+            hitSlop={6}
+            style={{
+              paddingHorizontal: 10,
+              paddingVertical: 5,
+              borderRadius: 999,
+              borderWidth: StyleSheet.hairlineWidth,
+              borderColor: theme.colors.border,
+              backgroundColor: theme.colors.raised,
+            }}
+          >
+            <Text style={{ color: theme.colors.text, fontSize: 12, fontWeight: '600' }}>
+              {tMobile(language, 'common.longMsg.expandReply')}
+            </Text>
+          </Pressable>
+        </View>
+      ) : (
+        <>
+          {canFoldAssistant ? (
+            <View style={{ flexDirection: 'row', justifyContent: 'flex-end', marginBottom: -4 }}>
+              <Pressable
+                onPress={() => setAssistantFolded(true)}
+                hitSlop={6}
+                style={{
+                  paddingHorizontal: 9,
+                  paddingVertical: 3,
+                  borderRadius: 999,
+                  borderWidth: StyleSheet.hairlineWidth,
+                  borderColor: theme.colors.border,
+                  backgroundColor: theme.colors.surface,
+                }}
+              >
+                <Text style={{ color: theme.colors.muted, fontSize: 11, fontWeight: '600' }}>
+                  {tMobile(language, 'common.longMsg.collapseReply')}
+                </Text>
+              </Pressable>
+            </View>
+          ) : null}
+          <RichMessageContent text={msg.text} language={language} />
+        </>
+      )}
       {(msg.uiBlocks ?? []).map((block, idx) => (
         <InteractiveUiBlockCard
           key={`${msg.id}-ui-${idx}`}

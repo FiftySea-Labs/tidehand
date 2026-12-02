@@ -126,6 +126,7 @@ export function createRemoteGateway(deps: RemoteGatewayDeps) {
         'capabilities-manage-v1',
         MOBILE_CONTEXT_CAPABILITY,
         MOBILE_DEVICE_HANDOFF_CAPABILITY,
+        'composer-ux-v1',
       ]
     : [
         'diff-v1',
@@ -143,6 +144,7 @@ export function createRemoteGateway(deps: RemoteGatewayDeps) {
         'capabilities-manage-v1',
         MOBILE_CONTEXT_CAPABILITY,
         MOBILE_DEVICE_HANDOFF_CAPABILITY,
+        'composer-ux-v1',
       ];
   const hostCapabilities = new Set(deps.supportedCapabilities ?? defaultCapabilities);
   const deviceCapabilities = new Map<string, Set<string>>();
@@ -911,6 +913,15 @@ export function createRemoteGateway(deps: RemoteGatewayDeps) {
       });
     }
 
+    if (action === 'composer.mentionCatalog') {
+      const { principalId: _ignoredPrincipal, ...rest } = input;
+      return deps.invokeHostAction('composer.mentionCatalog', {
+        ...rest,
+        principalId: policy.id,
+        origin: buildAuthoritativeOrigin(device, policy),
+      });
+    }
+
     if (action === 'usage.summary' || action === 'usage.breakdown') {
       if (!isOwnerPolicy(policy)) {
         const {
@@ -1164,7 +1175,10 @@ export function createRemoteGateway(deps: RemoteGatewayDeps) {
         response = nativeResult;
       } else {
         const forwardedInput: Data =
-          kind === 'write' || action === 'sidebarPrefs.get'
+          kind === 'write' ||
+          action === 'sidebarPrefs.get' ||
+          action === 'conversations.list' ||
+          action === 'groupChats.sessions.list'
             ? {
                 ...effectiveInput,
                 origin: buildAuthoritativeOrigin(device, policy),

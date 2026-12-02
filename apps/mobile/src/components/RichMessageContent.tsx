@@ -3,6 +3,7 @@ import { Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-n
 import * as Clipboard from 'expo-clipboard';
 import * as Haptics from 'expo-haptics';
 import * as WebBrowser from 'expo-web-browser';
+import { COLLAPSED_CODE_LINES, LONG_CODE_LINES } from '@tidehand/composer-kit';
 import { formatMathExpression, tableToCsv, type CodeTokenKind } from '../features/bots/codeHighlight';
 import {
   getRichContentCacheStats,
@@ -15,7 +16,8 @@ import { tMobile, type MobileLanguage } from '../i18n';
 import { useMobileTheme } from '../theme/ThemeProvider';
 import { Reicon } from './Reicon';
 
-const COLLAPSED_CODE_LINE_THRESHOLD = 64;
+const COLLAPSED_CODE_LINE_THRESHOLD = LONG_CODE_LINES;
+const COLLAPSED_CODE_PREVIEW_LINES = COLLAPSED_CODE_LINES;
 
 export {
   getRichContentCacheStats,
@@ -199,7 +201,7 @@ const CollapsibleCodeBlock = React.memo(function CollapsibleCodeBlock(props: {
   const isLong = lines.length > COLLAPSED_CODE_LINE_THRESHOLD;
   const [expanded, setExpanded] = useState(false);
   const visibleCode = useMemo(
-    () => (isLong && !expanded ? lines.slice(0, COLLAPSED_CODE_LINE_THRESHOLD).join('\n') : props.code),
+    () => (isLong && !expanded ? lines.slice(0, COLLAPSED_CODE_PREVIEW_LINES).join('\n') : props.code),
     [expanded, isLong, lines, props.code],
   );
   const isMermaid = props.language.toLowerCase() === 'mermaid';
@@ -252,9 +254,9 @@ const CollapsibleCodeBlock = React.memo(function CollapsibleCodeBlock(props: {
         >
           <Text style={{ color: theme.colors.accent, fontSize: 12, fontWeight: '600' }}>
             {expanded
-              ? tMobile(props.uiLanguage, 'mobile.bots.collapseCode')
-              : tMobile(props.uiLanguage, 'mobile.bots.showMoreLines', {
-                  p0: lines.length - COLLAPSED_CODE_LINE_THRESHOLD,
+              ? tMobile(props.uiLanguage, 'common.longMsg.collapseCode')
+              : tMobile(props.uiLanguage, 'common.longMsg.showMoreCode', {
+                  lines: lines.length - COLLAPSED_CODE_PREVIEW_LINES,
                 })}
           </Text>
         </Pressable>

@@ -1,3 +1,9 @@
+import {
+  buildAssistantFoldSummary,
+  isAssistantMessageCollapsible,
+  shouldAutoCollapseUserMessage,
+  type StructuredContextRef,
+} from '@tidehand/composer-kit';
 import type { DesktopTranslate } from '@tidehand/i18n/desktop';
 import { createEffect, createMemo, createSignal, For, onCleanup, Show } from 'solid-js';
 import type { Run } from '../../../shared/host';
@@ -23,12 +29,13 @@ import { MarkdownContent } from '../../shared/execution/MarkdownContent';
 import { MessageSteps } from '../../shared/execution/MessageSteps';
 import { Avatar } from '../bots/Avatar';
 import type { Bot } from '../bots/live-types';
+import { MentionInlineText } from '../bots/MentionInlineText';
 import { GroupAvatar } from './GroupAvatar';
 import { GroupComposer } from './GroupComposer';
 import { GroupInspector } from './GroupInspector';
+import { GroupSessionPopover } from './GroupSessionPopover';
 import {
   renderMentionDisplayText,
-  splitMentionSegments,
   type BotGroup,
   type GroupChat,
   type GroupMessage,
@@ -68,10 +75,11 @@ export function GroupChatPage(props: {
   const { language, t, format } = usePreferences();
   const sessions = createHostQuery<GroupSession[]>(
     'groupChats.sessions.list',
-    () => ({ groupChatId: props.groupChat.id }),
+    () => ({ groupChatId: props.groupChat.id, includeArchived: true }),
     true,
   );
-  const selectedSessionId = () => props.sessionId ?? sessions.data()?.[0]?.id;
+  const activeGroupSessions = createMemo(() => (sessions.data() ?? []).filter((s) => !s.archived));
+  const selectedSessionId = () => props.sessionId ?? activeGroupSessions()[0]?.id ?? sessions.data()?.[0]?.id;
   const messages = createHostQuery<GroupMessagePage>(
     'groupChats.messages.page',
     () =>
@@ -85,6 +93,8 @@ export function GroupChatPage(props: {
 
   const [replyTo, setReplyTo] = createSignal<GroupMessage>();
   const [copiedId, setCopiedId] = createSignal<string>();
+  const [expandedUserIds, setExpandedUserIds] = createSignal<Record<string, boolean>>({});
+  const [foldedBotIds, setFoldedBotIds] = createSignal<Record<string, boolean>>({});
   const scrollController = createChatScrollController({ thresholdPx: 120 });
   onCleanup(() => scrollController.dispose());
 
@@ -142,7 +152,22 @@ export function GroupChatPage(props: {
     },
   );
 
-  function sendMessage(wireText: string) {
+  // Automatically mark unread completed group sessions as read when opened.
+  createEffect(
+    () => {
+      const sid = selectedSessionId();
+      const activeSession = (sessions.data() ?? []).find((s) => s.id === sid);
+      return { sid, unread: activeSession?.runtimeSummary?.unreadDone ?? false };
+    },
+    ({ sid, unread }) => {
+      if (!sid || !unread) return;
+      void invoke('groupChats.sessions.markRead', { groupChatId: props.groupChat.id, groupSessionId: sid })
+        .then(() => refreshHostViews())
+        .catch(() => {});
+    },
+  );
+
+  function sendMessage(wireText: string, contextRefs?: StructuredContextRef[]) {
     const currentReply = replyTo();
     setReplyTo(undefined);
     scrollController.pinToBottom();
@@ -153,6 +178,7 @@ export function GroupChatPage(props: {
           groupSessionId: selectedSessionId(),
           requestId: requestId(),
           text: wireText,
+          ...(contextRefs?.length ? { contextRefs } : {}),
           ...(currentReply ? { replyToMessageId: currentReply.id } : {}),
         }),
       (res) => {
@@ -222,6 +248,16 @@ export function GroupChatPage(props: {
       inspectorTitle={props.groupChat.name}
       inspectorSubtitle={t('desktop.nav.botsInGroup', { count: memberBots().length })}
       mark={<GroupAvatar members={memberBots()} size="small" />}
+      actions={
+        <GroupSessionPopover
+          groupChat={props.groupChat}
+          sessions={sessions.data() ?? []}
+          selected={selectedSessionId()}
+          readOnly={readOnly()}
+          onSelect={(sid) => go(`groups/${props.groupChat.id}/${sid}`)}
+          onCreate={createSession}
+        />
+      }
       scrollRef={bindScrollRef}
       panel={props.panel}
       inspector={
@@ -230,7 +266,7 @@ export function GroupChatPage(props: {
             groupChat={props.groupChat}
             allBots={props.allBots}
             botGroups={props.botGroups}
-            sessions={sessions.data() ?? []}
+            sessions={activeGroupSessions()}
             activeSessionId={selectedSessionId()}
             canManage={props.canManage}
             onSelectSession={(sid) => go(`groups/${props.groupChat.id}/${sid}`)}
@@ -248,6 +284,7 @@ export function GroupChatPage(props: {
           sending={action.pending()}
           onClearReply={() => setReplyTo(undefined)}
           onSend={sendMessage}
+          onNewConversation={createSession}
           onCancelMemberRun={cancelMemberRun}
           onCancelRound={cancelRound}
         />
@@ -282,7 +319,11 @@ export function GroupChatPage(props: {
               }
 
               if (msg.sender.kind === 'user') {
-                const segments = splitMentionSegments(msg.text);
+                const foldInfo = shouldAutoCollapseUserMessage(renderMentionDisplayText(msg.text), {
+                  platform: 'desktop',
+                });
+                const isExpanded = () => Boolean(expandedUserIds()[msg.id]);
+                const isCollapsed = () => foldInfo.shouldCollapse && !isExpanded();
                 return (
                   <div class="message-user-row" data-message-id={msg.id}>
                     <div class="message-user">
@@ -294,17 +335,30 @@ export function GroupChatPage(props: {
                           </div>
                         )}
                       </Show>
-                      <p class="live-wrap">
-                        <For each={segments}>
-                          {(seg) =>
-                            seg.kind === 'mention' ? (
-                              <span class="group-mention-chip">{seg.text}</span>
-                            ) : (
-                              <>{seg.text}</>
-                            )
-                          }
-                        </For>
-                      </p>
+                      <div class={['user-msg-fold', { 'is-collapsed': isCollapsed() }]}>
+                        <p class="live-wrap">
+                          <MentionInlineText text={msg.text} />
+                        </p>
+                        <Show when={isCollapsed()}>
+                          <div class="user-msg-fold-mask" aria-hidden="true" />
+                        </Show>
+                      </div>
+                      <Show when={foldInfo.shouldCollapse}>
+                        <div class="user-msg-fold-bar">
+                          <button
+                            type="button"
+                            class="user-msg-fold-btn"
+                            onClick={() => setExpandedUserIds((prev) => ({ ...prev, [msg.id]: !prev[msg.id] }))}
+                          >
+                            <span>
+                              {isExpanded()
+                                ? t('common.longMsg.collapse')
+                                : t('common.longMsg.expandAll', { lines: foldInfo.estimatedLines })}
+                            </span>
+                            <Icon name={isExpanded() ? 'up' : 'down'} />
+                          </button>
+                        </div>
+                      </Show>
                     </div>
                     <div class="message-actions message-actions-user">
                       <button
@@ -336,21 +390,66 @@ export function GroupChatPage(props: {
               };
               const run = msg.runId ? runsById().get(msg.runId) : undefined;
               const badge = routingReasonLabel(msg.routingMeta?.reason, t);
+              const canFoldBot = isAssistantMessageCollapsible(msg.text);
+              const isFoldedBot = () => canFoldBot && Boolean(foldedBotIds()[msg.id]);
+              const botSummary = canFoldBot ? buildAssistantFoldSummary(msg.text) : undefined;
 
               return (
-                <article class="message-bot" data-message-id={msg.id}>
+                <article class={['message-bot', { 'is-folded': isFoldedBot() }]} data-message-id={msg.id}>
                   <div class="message-copy">
-                    <div class="message-author">
-                      <Avatar bot={senderBot} size="small" />
-                      <strong>{senderBot.name}</strong>
-                      <Show when={badge}>{(label) => <span class="group-routing-badge">{label()}</span>}</Show>
-                      <time>{timestamp(msg.createdAt, language())}</time>
-                    </div>
-                    <MessageSteps run={run} />
-                    <Show when={msg.text.trim()}>
-                      <div class="message-bubble">
-                        <MarkdownContent text={msg.text} disabled={readOnly()} />
-                      </div>
+                    <Show
+                      when={isFoldedBot() && botSummary}
+                      fallback={
+                        <>
+                          <div class="message-author">
+                            <Avatar bot={senderBot} size="small" />
+                            <strong>{senderBot.name}</strong>
+                            <Show when={badge}>{(label) => <span class="group-routing-badge">{label()}</span>}</Show>
+                            <time>{timestamp(msg.createdAt, language())}</time>
+                            <Show when={canFoldBot}>
+                              <button
+                                type="button"
+                                class="assistant-fold-pill"
+                                onClick={() => setFoldedBotIds((prev) => ({ ...prev, [msg.id]: true }))}
+                              >
+                                <Icon name="up" />
+                                <span>{t('common.longMsg.collapseReply')}</span>
+                              </button>
+                            </Show>
+                          </div>
+                          <MessageSteps run={run} />
+                          <Show when={msg.text.trim()}>
+                            <div class="message-bubble">
+                              <MarkdownContent text={msg.text} disabled={readOnly()} />
+                            </div>
+                          </Show>
+                        </>
+                      }
+                    >
+                      {(summary) => (
+                        <div class="assistant-folded-card">
+                          <Avatar bot={senderBot} size="small" />
+                          <div class="assistant-folded-copy">
+                            <strong>{summary().headline}</strong>
+                            <span>
+                              {summary().codeBlockCount > 0
+                                ? t('common.longMsg.foldedMetaWithCode', {
+                                    chars: summary().charCount.toLocaleString(),
+                                    blocks: summary().codeBlockCount,
+                                  })
+                                : t('common.longMsg.foldedMeta', { chars: summary().charCount.toLocaleString() })}
+                            </span>
+                          </div>
+                          <button
+                            type="button"
+                            class="assistant-expand-pill"
+                            onClick={() => setFoldedBotIds((prev) => ({ ...prev, [msg.id]: false }))}
+                          >
+                            <span>{t('common.longMsg.expandReply')}</span>
+                            <Icon name="down" />
+                          </button>
+                        </div>
+                      )}
                     </Show>
                     <Show
                       when={(msg.uiBlocks ?? run?.uiBlocks ?? []).some((block) => block.kind === 'image_generation')}

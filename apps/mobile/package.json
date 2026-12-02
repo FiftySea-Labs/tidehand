@@ -17,6 +17,7 @@
     "@noble/curves": "^1.9.7",
     "@noble/hashes": "^1.8.0",
     "@tidehand/avatar-kit": "file:../../packages/avatar-kit",
+    "@tidehand/composer-kit": "file:../../packages/composer-kit",
     "@tidehand/i18n": "file:../../packages/i18n",
     "@tidehand/remote-client": "file:../../packages/remote-client",
     "@tidehand/remote-protocol": "file:../../packages/remote-protocol",

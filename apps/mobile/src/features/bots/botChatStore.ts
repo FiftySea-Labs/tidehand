@@ -1,4 +1,5 @@
 import type { EntityAvatarConfig } from '@tidehand/avatar-kit';
+import type { ConversationRuntimeSummary, StructuredContextRef } from '@tidehand/composer-kit';
 import {
   MOBILE_CONTEXT_CAPABILITY,
   type FlowStepExecutionState,
@@ -37,6 +38,9 @@ export interface MobileConversationItem {
   version?: number;
   updatedAt?: number;
   archived?: boolean;
+  pinned?: boolean;
+  planMode?: boolean;
+  runtimeSummary?: ConversationRuntimeSummary;
 }
 
 export interface MobileChatAttachment {
@@ -437,7 +441,14 @@ export function createBotChatController(
 ) {
   const outbox = new Map<
     string,
-    { botId: string; sessionId: string; text: string; attachmentIds?: string[]; requestId: string }
+    {
+      botId: string;
+      sessionId: string;
+      text: string;
+      attachmentIds?: string[];
+      contextRefs?: StructuredContextRef[];
+      requestId: string;
+    }
   >();
   const activeRuns = new Map<string, MobileActiveRunStream>();
   const listeners = new Set<() => void>();
@@ -745,6 +756,7 @@ export function createBotChatController(
       text: string;
       attachmentIds?: string[];
       clientContext?: MobileClientContext;
+      contextRefs?: StructuredContextRef[];
       draftKey?: string;
     }): Promise<{ runId?: string; messageId?: string; requestId: string }> {
       const key = params.draftKey ?? `${params.botId}:${params.sessionId}:${params.text}`;
@@ -755,6 +767,7 @@ export function createBotChatController(
           sessionId: params.sessionId,
           text: params.text,
           attachmentIds: params.attachmentIds,
+          contextRefs: params.contextRefs,
           requestId: makeId(),
         };
         outbox.set(key, entry);
@@ -770,6 +783,7 @@ export function createBotChatController(
         requestId: entry.requestId,
         ...(entry.attachmentIds?.length ? { attachmentIds: entry.attachmentIds } : {}),
         ...(includeClientContext ? { clientContext: params.clientContext } : {}),
+        ...(entry.contextRefs?.length ? { contextRefs: entry.contextRefs } : {}),
       });
 
       outbox.delete(key);
@@ -822,6 +836,76 @@ export function createBotChatController(
         botId,
         sessionId,
         ...(typeof expectedVersion === 'number' ? { expectedVersion } : {}),
+      });
+    },
+
+    async setConversationPinned(
+      botId: string,
+      sessionId: string,
+      pinned: boolean,
+    ): Promise<MobileConversationItem | undefined> {
+      return client.invoke<MobileConversationItem | undefined>('conversations.setPinned', {
+        botId,
+        sessionId,
+        pinned,
+      });
+    },
+
+    async markConversationRead(botId: string, sessionId: string): Promise<void> {
+      await client.invoke('conversations.markRead', { botId, sessionId });
+    },
+
+    async setConversationPlanMode(
+      botId: string,
+      sessionId: string,
+      enabled: boolean,
+    ): Promise<MobileConversationItem | undefined> {
+      return client.invoke<MobileConversationItem | undefined>('conversations.setPlanMode', {
+        botId,
+        sessionId,
+        enabled,
+      });
+    },
+
+    async exportConversationMarkdown(
+      botId: string,
+      sessionId: string,
+    ): Promise<{ fileName: string; markdown: string }> {
+      return client.invoke<{ fileName: string; markdown: string }>('conversations.exportMarkdown', {
+        botId,
+        sessionId,
+        includeSteps: true,
+      });
+    },
+
+    async deleteConversationPreview(
+      botId: string,
+      sessionId: string,
+    ): Promise<{
+      version?: number;
+      messages?: number;
+      messageCount?: number;
+      runCount?: number;
+      activeRunCount?: number;
+    }> {
+      return client.invoke('conversations.deletePreview', { botId, sessionId });
+    },
+
+    async deleteConversation(botId: string, sessionId: string, expectedVersion?: number): Promise<void> {
+      let resolvedVersion = expectedVersion;
+      if (resolvedVersion === undefined) {
+        const preview = await client.invoke<{ version?: number }>('conversations.deletePreview', {
+          botId,
+          sessionId,
+        });
+        resolvedVersion = preview?.version;
+      }
+      await client.invoke('conversations.delete', {
+        botId,
+        sessionId,
+        ...(resolvedVersion !== undefined ? { expectedVersion: resolvedVersion } : {}),
+        confirmed: true,
+        confirmedHighRisk: true,
       });
     },
 

@@ -258,6 +258,28 @@
   line-height: 1.58;
   color: var(--code-text);
 }
+.md-code-fold-btn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  width: 100%;
+  padding: 8px 12px;
+  border-top: 1px solid var(--line);
+  background: var(--code-header-bg);
+  color: var(--accent);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color var(--motion-fast) var(--ease-out);
+}
+.md-code-fold-btn:hover {
+  background: var(--hover);
+}
+.md-code-fold-btn .icon {
+  width: 14px;
+  height: 14px;
+}
 .shj-code .shj-syn-kwd {
   color: var(--syntax-keyword);
   font-weight: 500;

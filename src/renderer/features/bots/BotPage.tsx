@@ -1,4 +1,5 @@
 import { resolveBotAvatar, resolveEntityAvatarState, type EntityAvatarConfig } from '@tidehand/avatar-kit';
+import type { StructuredContextRef } from '@tidehand/composer-kit';
 import { createEffect, createMemo, createSignal, createUniqueId, For, onCleanup, Show } from 'solid-js';
 import type { ControlActionRecord, Run } from '../../../shared/host';
 import {
@@ -152,7 +153,7 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
   onCleanup(() => scrollController.dispose());
   let input: HTMLTextAreaElement | undefined;
   let findInput: HTMLInputElement | undefined;
-  let mainHostEl: HTMLElement | undefined;
+  let _mainHostEl: HTMLElement | undefined;
   let splitContainerEl: HTMLDivElement | undefined;
 
   const SPLIT_MIN_WIDTH = 1040;
@@ -167,7 +168,7 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
 
   // Measure available workspace width so split view strictly enforces the >= 1040px gate.
   function bindMainHost(el: HTMLElement) {
-    mainHostEl = el;
+    _mainHostEl = el;
     const target = el.parentElement ?? el;
     setWorkspaceWidth(target.clientWidth);
     if (typeof ResizeObserver === 'undefined') return;
@@ -255,7 +256,7 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
           payload?: Record<string, unknown>;
         }
       | undefined;
-    if (!rt || rt.kind !== 'remote_run_event') return;
+    if (rt?.kind !== 'remote_run_event') return;
     if (rt.hostId && rt.hostId !== remote.activeHost()?.hostId) return;
     const runId = typeof rt.payload?.runId === 'string' ? rt.payload.runId : '';
     if (!runId) return;
@@ -608,9 +609,41 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
     }
   }
 
-  function send(messageText: string, attachmentIds: string[]) {
+  // Automatically mark unread completed conversations as read when opened/viewed.
+  createEffect(
+    () => ({
+      sid: selected(),
+      unread: session()?.runtimeSummary?.unreadDone ?? false,
+    }),
+    ({ sid, unread }) => {
+      if (!sid || !unread) return;
+      void invoke('conversations.markRead', { botId: props.bot.id, sessionId: sid })
+        .then(() => refreshHostViews())
+        .catch(() => {});
+    },
+  );
+
+  function togglePlanMode() {
+    const sid = selected();
+    if (!sid || props.bot.archived || session()?.archived) return;
+    const nextEnabled = !session()?.planMode;
+    void action.execute(
+      () =>
+        invoke('conversations.setPlanMode', {
+          botId: props.bot.id,
+          sessionId: sid,
+          enabled: nextEnabled,
+        }),
+      () => {
+        refreshHostViews();
+        showNotice(nextEnabled ? t('common.session.planModeOn') : t('common.session.planModeOff'));
+      },
+    );
+  }
+
+  function send(messageText: string, attachmentIds: string[], contextRefs?: StructuredContextRef[]) {
     if (
-      (!messageText.trim() && !attachmentIds.length) ||
+      (!messageText.trim() && !attachmentIds.length && !(contextRefs?.length ?? 0)) ||
       props.bot.archived ||
       session()?.archived ||
       burningAnnotations()
@@ -633,6 +666,7 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
           requestId: requestId(),
           text: messageText,
           ...(finalIds.length ? { attachmentIds: finalIds } : {}),
+          ...(contextRefs?.length ? { contextRefs } : {}),
           ...(replyId ? { replyToMessageId: replyId } : {}),
         });
       },
@@ -958,6 +992,7 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
         }}
         onNewConversation={() => selectSession('new')}
         onCompact={compactSession}
+        onTogglePlanMode={togglePlanMode}
         onExport={() => exportSession()}
         onPreviewAttachment={(att) => setPreviewTarget({ attachment: att })}
         inputRef={(el) => {
@@ -1326,10 +1361,34 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
                 bot={props.bot}
                 sessions={sessions.data() ?? []}
                 selected={selected()}
+                draftSessionId={draft().trim() ? selected() : undefined}
                 canSplit={canSplit()}
                 secondarySessionId={splitActive() ? secondarySessionId() : undefined}
                 onSelect={selectSession}
                 onOpenSplit={openSplitSession}
+                onStopSession={(sid) => {
+                  const sessionActiveRuns = (runs.data() ?? []).filter(
+                    (r) =>
+                      r.request.executor.kind === 'bot' &&
+                      r.request.executor.id === props.bot.id &&
+                      r.request.target.sessionId === sid &&
+                      activeRunStatuses.has(r.status),
+                  );
+                  const targetRun = sessionActiveRuns.find((r) => r.status !== 'queued') ?? sessionActiveRuns[0];
+                  if (targetRun) {
+                    void action.execute(() => invoke('runs.cancel', { runId: targetRun.id }), refreshHostViews);
+                  }
+                }}
+                onCompactSession={(sid) => {
+                  if (props.bot.archived) return;
+                  void action.execute(
+                    () => invoke('conversations.compact', { botId: props.bot.id, sessionId: sid }),
+                    () => {
+                      refreshHostViews();
+                      showNotice(t('desktop.bots.contextCompacted'));
+                    },
+                  );
+                }}
                 onExport={(sid) => exportSession(sid)}
                 onPromoteToFlow={() => {
                   setDraft(t('desktop.bots.pleaseDistillTheWorkflowWe'));
