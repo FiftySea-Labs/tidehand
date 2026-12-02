@@ -5,11 +5,26 @@ import { usePreferences } from '../../i18n/preferences';
 import { LocalPathField } from '../../ui/LocalPathField';
 import { Action, ChoiceGroup, Field, Modal } from '../../ui/components';
 import { CheckField, ErrorNotice, LiveForm } from '../../ui/live';
-import type { McpServer } from './capability-types';
+import type { McpServer, RegistryInputFieldHint } from './capability-types';
 
-type PairRow = { key: string; value: string; secret?: boolean; savedSecret?: boolean };
+export interface McpEditorPreset {
+  name: string;
+  transport: McpTransportKind;
+  url?: string;
+  authKind?: McpAuthKind;
+  command?: string;
+  args?: string[];
+  envHints?: RegistryInputFieldHint[];
+  headerHints?: RegistryInputFieldHint[];
+}
 
-function initialPairs(plain?: Record<string, string>, secretKeys?: string[]): PairRow[] {
+type PairRow = { key: string; value: string; secret?: boolean; savedSecret?: boolean; hint?: string };
+
+function initialPairs(
+  plain?: Record<string, string>,
+  secretKeys?: string[],
+  hints?: RegistryInputFieldHint[],
+): PairRow[] {
   const rows: PairRow[] = Object.entries(plain ?? {}).map(([key, value]) => ({
     key,
     value,
@@ -18,6 +33,17 @@ function initialPairs(plain?: Record<string, string>, secretKeys?: string[]): Pa
   }));
   for (const key of secretKeys ?? []) {
     rows.push({ key, value: '', secret: true, savedSecret: true });
+  }
+  if (rows.length === 0 && hints?.length) {
+    for (const hint of hints) {
+      rows.push({
+        key: hint.name,
+        value: hint.defaultValue ?? '',
+        secret: Boolean(hint.secret),
+        savedSecret: false,
+        hint: hint.description,
+      });
+    }
   }
   return rows.length ? rows : [{ key: '', value: '', secret: false, savedSecret: false }];
 }
@@ -56,26 +82,34 @@ function parseArgLines(raw: string): string[] {
  * Form-driven MCP server editor supporting both remote Streamable HTTP/OAuth
  * servers and local stdio commands with automatic runtime resolution.
  */
-export function McpEditorModal(props: { server?: McpServer; onClose: () => void }) {
+export function McpEditorModal(props: { server?: McpServer; preset?: McpEditorPreset; onClose: () => void }) {
   const { t } = usePreferences();
-  const [transport, setTransport] = createSignal<McpTransportKind>(props.server?.transport ?? 'http');
-  const [name, setName] = createSignal(props.server?.name ?? '');
+  const preset = props.preset;
+  const [transport, setTransport] = createSignal<McpTransportKind>(
+    props.server?.transport ?? preset?.transport ?? 'http',
+  );
+  const [name, setName] = createSignal(props.server?.name ?? preset?.name ?? '');
   const [accountLabel, setAccountLabel] = createSignal(props.server?.accountLabel ?? '');
+  const [switchedToHttpHint, setSwitchedToHttpHint] = createSignal(false);
   // HTTP fields
-  const [url, setUrl] = createSignal(props.server?.url ?? '');
-  const [authKind, setAuthKind] = createSignal<McpAuthKind>(props.server?.authKind ?? 'oauth');
+  const [url, setUrl] = createSignal(props.server?.url ?? preset?.url ?? '');
+  const [authKind, setAuthKind] = createSignal<McpAuthKind>(
+    props.server?.authKind ?? preset?.authKind ?? (preset?.headerHints?.length ? 'headers' : 'oauth'),
+  );
   const [oauthClientId, setOauthClientId] = createSignal(props.server?.oauthClientId ?? '');
   const [headerRows, setHeaderRows] = createSignal<PairRow[]>(
-    initialPairs(props.server?.headers, props.server?.secretHeaderNames),
+    initialPairs(props.server?.headers, props.server?.secretHeaderNames, preset?.headerHints),
   );
   const [clearSecretHeaders, setClearSecretHeaders] = createSignal(false);
   // Stdio fields
-  const [command, setCommand] = createSignal(props.server?.command ?? '');
+  const [command, setCommand] = createSignal(props.server?.command ?? preset?.command ?? '');
   const [resolvedPath, setResolvedPath] = createSignal('');
   const [resolveError, setResolveError] = createSignal<unknown>();
-  const [argsText, setArgsText] = createSignal((props.server?.args ?? []).join('\n'));
+  const [argsText, setArgsText] = createSignal((props.server?.args ?? preset?.args ?? []).join('\n'));
   const [cwd, setCwd] = createSignal(props.server?.cwd ?? '');
-  const [envRows, setEnvRows] = createSignal<PairRow[]>(initialPairs(props.server?.env, props.server?.secretNames));
+  const [envRows, setEnvRows] = createSignal<PairRow[]>(
+    initialPairs(props.server?.env, props.server?.secretNames, preset?.envHints),
+  );
   const [clearSecretEnv, setClearSecretEnv] = createSignal(false);
 
   async function resolveRuntime() {
@@ -206,6 +240,16 @@ export function McpEditorModal(props: { server?: McpServer; onClose: () => void 
                   placeholder={t('desktop.settingsCapabilities.commandNameNpxUvxOr')}
                   value={command()}
                   onChange={(value) => {
+                    const trimmed = value.trim();
+                    if (!props.server && /^https?:\/\/\S+$/iu.test(trimmed)) {
+                      setTransport('http');
+                      setUrl(trimmed);
+                      setCommand('');
+                      setSwitchedToHttpHint(true);
+                      setResolvedPath('');
+                      setResolveError(undefined);
+                      return;
+                    }
                     setCommand(value);
                     setResolvedPath('');
                     setResolveError(undefined);
@@ -231,7 +275,7 @@ export function McpEditorModal(props: { server?: McpServer; onClose: () => void 
                 onChange={setCwd}
                 choices={['directory']}
               />
-              <details class="live-disclosure">
+              <details class="live-disclosure" open={Boolean(preset?.envHints?.length)}>
                 <summary>{t('desktop.settingsCapabilities.environmentVariables')}</summary>
                 <div class="kv-editor">
                   <For each={envRows()}>
@@ -287,6 +331,9 @@ export function McpEditorModal(props: { server?: McpServer; onClose: () => void 
             </>
           }
         >
+          <Show when={switchedToHttpHint()}>
+            <p class="muted">{t('desktop.settingsCapabilities.switchedToRemoteHttp')}</p>
+          </Show>
           <Field
             label={t('desktop.base.endpoint')}
             required

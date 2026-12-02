@@ -88,8 +88,9 @@ export async function readBoundedText(response: Response, limit = MAX_MCP_HTTP_R
 }
 
 /**
- * Follows at most 3 same-origin 307/308 redirects so credentials never leak
- * across origins on redirect.
+ * Follows at most 3 same-origin HTTP redirects (301/302/303/307/308) so
+ * credentials never leak across origins on redirect while supporting canonical
+ * trailing-slash redirects on remote MCP endpoints.
  */
 export async function fetchSameOriginSafe(
   url: string,
@@ -98,16 +99,28 @@ export async function fetchSameOriginSafe(
 ): Promise<Response> {
   const initialOrigin = new URL(url).origin;
   let current = url;
+  let currentInit: RequestInit = init;
   for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
-    const response = await fetchImpl(current, { ...init, redirect: 'manual' });
-    if (response.status === 307 || response.status === 308) {
+    const response = await fetchImpl(current, { ...currentInit, redirect: 'manual' });
+    if (
+      response.status === 301 ||
+      response.status === 302 ||
+      response.status === 303 ||
+      response.status === 307 ||
+      response.status === 308
+    ) {
       const location = response.headers.get('location');
       if (!location) return response;
       const next = new URL(location, current);
       if (next.origin !== initialOrigin) {
+        await response.body?.cancel().catch(() => {});
         throw new HostError('MCP_CONNECTION_FAILED', { reason: 'cross_origin_redirect' });
       }
+      await response.body?.cancel().catch(() => {});
       current = next.href;
+      if (response.status === 303) {
+        currentInit = { ...currentInit, method: 'GET', body: undefined };
+      }
       continue;
     }
     return response;

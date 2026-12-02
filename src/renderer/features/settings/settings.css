@@ -2651,6 +2651,71 @@
 .app-server-row .live-step-head .action {
   white-space: nowrap;
 }
+.mcp-discovery-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px 16px;
+  padding: 12px 16px;
+  border-radius: var(--radius-row);
+  background: var(--inspector);
+  border: 1px solid var(--line);
+}
+.mcp-discovery-banner p {
+  margin: 0;
+  font-size: 13px;
+}
+.mcp-diagnostic-detail {
+  margin-top: 8px;
+}
+.mcp-diagnostic-pre,
+.mcp-export-pre {
+  margin: 8px 0 0;
+  padding: 12px;
+  border-radius: var(--radius-row);
+  background: var(--inspector);
+  border: 1px solid var(--line);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 280px;
+  overflow: auto;
+}
+.mcp-import-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  max-height: 320px;
+  overflow: auto;
+}
+.mcp-import-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 10px 4px;
+}
+.mcp-import-row + .mcp-import-row {
+  border-top: 1px solid var(--line);
+}
+.mcp-import-row input[type="checkbox"] {
+  margin-top: 4px;
+  flex: none;
+  accent-color: var(--accent);
+}
+.mcp-import-row-body {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+  flex: 1;
+}
+.mcp-import-row-body p {
+  margin: 0;
+  font-size: 12.5px;
+  overflow-wrap: anywhere;
+}
 @media (max-width: 640px) {
   .kv-row {
     grid-template-columns: minmax(0, 1fr);

@@ -52,6 +52,9 @@ export interface McpServer {
   oauthLastError?: string;
   enabled: boolean;
   status: string;
+  protocol?: string;
+  lastErrorDetail?: string;
+  optedOutCount?: number;
   disabledTools?: string[];
   progressiveDiscovery?: 'auto' | 'always' | 'never';
   trustReadOnlyHint?: boolean;
@@ -66,6 +69,35 @@ export interface McpServer {
       openWorldHint?: boolean;
     };
   }[];
+}
+
+export interface RegistryInputFieldHint {
+  name: string;
+  description?: string;
+  required?: boolean;
+  secret?: boolean;
+  defaultValue?: string;
+}
+
+export interface McpImportPreviewItem {
+  key: string;
+  name: string;
+  source: 'json' | 'claude' | 'cursor' | 'codex';
+  sourcePath?: string;
+  transport: McpTransportKind;
+  url?: string;
+  authKind?: McpAuthKind;
+  command?: string;
+  args?: string[];
+  cwd?: string;
+  envKeys: string[];
+  secretEnvKeys: string[];
+  headerKeys: string[];
+  secretHeaderKeys: string[];
+  duplicateOf?: { id: string; name: string };
+  warnings: string[];
+  valid: boolean;
+  error?: string;
 }
 
 export interface AppCatalogViewEntry extends AppCatalogEntry {
