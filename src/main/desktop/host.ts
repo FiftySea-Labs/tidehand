@@ -1,4 +1,5 @@
-import { clipboard, dialog, powerSaveBlocker, screen, shell, systemPreferences } from 'electron';
+import { execFileSync } from 'node:child_process';
+import { clipboard, dialog, powerMonitor, powerSaveBlocker, screen, shell, systemPreferences } from 'electron';
 import type { HostChangeDetail } from '../../shared/host';
 import { createCoreHost, type CoreHostAdapters, type CoreHostPlatformHooks } from '../core/host';
 import type { MacPermissionsSnapshot } from '../integrations/computer-use';
@@ -27,7 +28,43 @@ function probeMacPermissions(): MacPermissionsSnapshot {
   return { screenRecording, accessibility };
 }
 
+let cachedSecureInput = { checkedAt: 0, active: false };
+const SECURE_INPUT_CACHE_MS = 500;
+
+function isMacSecureInputActive(): boolean {
+  if (process.platform !== 'darwin') return false;
+  const now = Date.now();
+  if (now - cachedSecureInput.checkedAt < SECURE_INPUT_CACHE_MS) {
+    return cachedSecureInput.active;
+  }
+  try {
+    const out = execFileSync('/usr/sbin/ioreg', ['-l', '-w', '0', '-r', '-c', 'IOHIDSystem'], {
+      encoding: 'utf8',
+      timeout: 400,
+      stdio: ['ignore', 'pipe', 'ignore'],
+    });
+    const active = /"kCGSSessionSecureInputPID"\s*=\s*[1-9]\d*/u.test(out);
+    cachedSecureInput = { checkedAt: now, active };
+    return active;
+  } catch {
+    cachedSecureInput = { checkedAt: now, active: false };
+    return false;
+  }
+}
+
 function createElectronPlatformHooks(): CoreHostPlatformHooks {
+  let screenLocked = false;
+  try {
+    powerMonitor.on('lock-screen', () => {
+      screenLocked = true;
+    });
+    powerMonitor.on('unlock-screen', () => {
+      screenLocked = false;
+    });
+  } catch {
+    // Ignore when powerMonitor is unavailable in non-GUI tests.
+  }
+
   return {
     secretBackend: electronSecretBackend,
     fetchRuntimeAsset,
@@ -98,6 +135,15 @@ function createElectronPlatformHooks(): CoreHostPlatformHooks {
           return undefined;
         }
       },
+      isScreenLocked: () => {
+        if (screenLocked) return true;
+        try {
+          return powerMonitor.getSystemIdleState(1) === 'locked';
+        } catch {
+          return false;
+        }
+      },
+      isSecureInputEnabled: isMacSecureInputActive,
     },
   };
 }

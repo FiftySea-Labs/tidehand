@@ -24,6 +24,10 @@ export interface CuaSafetyGuardOptions {
   getCursorPoint?: () => ScreenPoint | undefined;
   /** Pixel displacement threshold that triggers user-control yield (default 24px). */
   yieldThresholdPx?: number;
+  /** Returns true when the OS session screen is locked; mutating desktop actions fail closed. */
+  isScreenLocked?: () => boolean;
+  /** Returns true when macOS Secure Event Input (password field) is active; mutating actions fail closed. */
+  isSecureInputEnabled?: () => boolean;
 }
 
 /**
@@ -84,6 +88,12 @@ export function createCuaSafetyGuard(options: CuaSafetyGuardOptions = {}) {
   async function runGuarded<T>(mutating: boolean, action: () => Promise<T>): Promise<T> {
     if (!mutating) {
       return action();
+    }
+    if (options.isScreenLocked?.()) {
+      throw new HostError('CUA_SCREEN_LOCKED');
+    }
+    if (options.isSecureInputEnabled?.()) {
+      throw new HostError('CUA_SECURE_INPUT_ACTIVE');
     }
     assertNoUserInterference();
     acquire();

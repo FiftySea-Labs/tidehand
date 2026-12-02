@@ -190,6 +190,11 @@ export function createComputerUse(store: Store, profileRoot: string, options?: C
       return settingsView();
     },
 
+    'computer.cancelInstall': () => {
+      runtime.cancelInstall();
+      return settingsView();
+    },
+
     'computer.saveSettings': async (input) => {
       const current = settings();
       const enabled = input.enabled === undefined ? current.enabled : bool(input.enabled, 'enabled');

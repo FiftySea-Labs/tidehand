@@ -217,6 +217,8 @@ export class CuaDriverRuntime {
   private downloadTotalBytes?: number;
   private driverPermissions?: CuaPermissionsState;
   private installPromise?: Promise<CuaDriverSnapshot>;
+  private installAbortController?: AbortController;
+  private installCancelled = false;
   private startPromise?: Promise<CuaDriverSnapshot>;
   private epoch = 0;
 
@@ -292,6 +294,25 @@ export class CuaDriverRuntime {
   }
 
   /**
+   * Cancels an in-flight driver download cleanly without leaving an error state.
+   */
+  cancelInstall(): CuaDriverSnapshot {
+    if (this.installAbortController) {
+      this.installCancelled = true;
+      this.installAbortController.abort();
+      this.installAbortController = undefined;
+    }
+    if (this.status === 'downloading') {
+      this.status = this.resolveBinary() ? 'installed' : 'not_installed';
+      this.downloadReceivedBytes = undefined;
+      this.downloadTotalBytes = undefined;
+      this.lastError = undefined;
+      this.onStateChange?.();
+    }
+    return this.snapshot();
+  }
+
+  /**
    * Downloads, verifies (asset SHA-256 + binary SHA-256), and atomically installs
    * the pinned `trycua/cua` binary into TideHand's workspace runtime directory.
    */
@@ -308,6 +329,8 @@ export class CuaDriverRuntime {
 
     const runInstall = async (): Promise<CuaDriverSnapshot> => {
       const abortController = new AbortController();
+      this.installAbortController = abortController;
+      this.installCancelled = false;
       const combinedSignal = signal ? AbortSignal.any([signal, abortController.signal]) : abortController.signal;
       const runtimeDir = dirname(managedCuaDriverPath(this.profileRoot, pinned.version));
       const stagingDir = join(runtimeDir, `.staging-${Date.now()}`);
@@ -360,13 +383,23 @@ export class CuaDriverRuntime {
         this.onStateChange?.();
         return this.snapshot();
       } catch (error) {
-        this.status = 'error';
         this.downloadReceivedBytes = undefined;
         this.downloadTotalBytes = undefined;
+        if (this.installCancelled || abortController.signal.aborted) {
+          this.status = this.resolveBinary() ? 'installed' : 'not_installed';
+          this.lastError = undefined;
+          this.onStateChange?.();
+          return this.snapshot();
+        }
+        this.status = 'error';
         this.lastError = error instanceof HostError ? error.code : 'COMPUTER_DRIVER_INSTALL_FAILED';
         this.onStateChange?.();
         throw error instanceof HostError ? error : new HostError('COMPUTER_DRIVER_INSTALL_FAILED');
       } finally {
+        if (this.installAbortController === abortController) {
+          this.installAbortController = undefined;
+        }
+        this.installCancelled = false;
         rmSync(stagingDir, { recursive: true, force: true });
       }
     };

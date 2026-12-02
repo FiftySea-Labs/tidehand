@@ -121,7 +121,7 @@ export const APP_CATALOG: readonly AppCatalogEntry[] = [
     transport: 'stdio',
     authKind: 'none',
     command: 'npx',
-    args: ['-y', 'mcp-icloud@2.1.4'],
+    args: ['-y', 'mcp-icloud@2.2.2'],
     macAutomation: ['calendar', 'contacts', 'mail', 'notes', 'reminders', 'messages', 'safari'],
     docsUrl: 'https://github.com/MrGo2/icloud-mcp',
   },

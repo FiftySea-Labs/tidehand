@@ -754,6 +754,25 @@ export function createWebSearch(store: Store, secrets?: DomainSecrets, options: 
 
   const handlers: Handlers = {
     'webSearch.settings': () => settingsView(),
+    'webSearch.test': async (input) => {
+      const query = optionalText(input.query, 'query', 200) || 'TideHand AI';
+      const startedAt = Date.now();
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), SEARCH_TIMEOUT_MS);
+      try {
+        const raw = (await executeTool({ query, limit: 3 }, controller.signal)) as unknown as WebSearchResponse;
+        const results = Array.isArray(raw?.results) ? raw.results : [];
+        return {
+          ok: true,
+          provider: raw?.provider ?? readRecord().provider,
+          resultCount: results.length,
+          latencyMs: Math.max(1, Date.now() - startedAt),
+          ...(results[0]?.title ? { sampleTitle: results[0].title } : {}),
+        };
+      } finally {
+        clearTimeout(timer);
+      }
+    },
     'webSearch.saveSettings': async (input) => {
       const current = readRecord();
       const provider = input.provider === undefined ? current.provider : normalizeProvider(input.provider);
