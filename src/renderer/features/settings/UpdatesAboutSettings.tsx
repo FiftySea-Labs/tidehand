@@ -313,7 +313,16 @@ export function UpdatesAboutSettings(props: { desktop?: boolean }) {
                     </small>
                   </div>
                   <div class="live-actions">
-                    <Action disabled={action.pending() || upd().status === 'checking'} onClick={checkUpdates}>
+                    <Action
+                      disabled={
+                        action.pending() ||
+                        upd().status === 'checking' ||
+                        upd().status === 'downloading' ||
+                        upd().status === 'superseding' ||
+                        upd().status === 'installing'
+                      }
+                      onClick={checkUpdates}
+                    >
                       {t('desktop.settingsGeneral.checkNow')}
                     </Action>
                     <Show when={upd().status === 'available' && upd().nativeSupported}>

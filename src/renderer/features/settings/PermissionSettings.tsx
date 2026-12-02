@@ -38,7 +38,6 @@ export function PermissionSettings() {
   function toggleRemoteChatContent(enabled: boolean) {
     const current = desktopSettings.data();
     if (!current) return;
-    setRemoteChatContentEnabled(enabled);
     void privacyAction.execute(
       () =>
         invoke('settings.updateBehavior', {
@@ -49,7 +48,10 @@ export function PermissionSettings() {
             remoteChatContentEnabled: enabled,
           },
         }),
-      () => desktopSettings.refresh(),
+      () => {
+        setRemoteChatContentEnabled(enabled);
+        desktopSettings.refresh();
+      },
     );
   }
 

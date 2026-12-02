@@ -1019,5 +1019,82 @@ test('public repo zero-release error without 404 resolves to up_to_date, missing
   equal(blocked.blocked, true);
   equal(blocked.reasons?.includes('runtime_download'), true);
 
+  // Wrapped ERR_UPDATER_LATEST_VERSION_NOT_FOUND errors from GitHubProvider must NOT mask network/500/429/timeout failures.
+  const wrappedOffline = Object.assign(
+    new Error(
+      'Unable to find latest version on GitHub (https://github.com/FiftySea-Labs/tidehand/releases/latest): net::ERR_INTERNET_DISCONNECTED\nHeaders: set-cookie: secret=1',
+    ),
+    { code: 'ERR_UPDATER_LATEST_VERSION_NOT_FOUND' },
+  );
+  equal(classifyDesktopUpdateError(wrappedOffline).code, 'UPDATE_NETWORK_UNREACHABLE');
+  equal(classifyDesktopUpdateError(wrappedOffline).treatAsNoRelease, false);
+
+  const wrapped500 = Object.assign(
+    new Error('Unable to find latest version on GitHub: HttpError: 500 Internal Server Error'),
+    { code: 'ERR_UPDATER_LATEST_VERSION_NOT_FOUND' },
+  );
+  equal(classifyDesktopUpdateError(wrapped500).code, 'UPDATE_SERVER_ERROR');
+  equal(classifyDesktopUpdateError(wrapped500).treatAsNoRelease, false);
+
+  const wrapped429 = Object.assign(
+    new Error('Unable to find latest version on GitHub: HttpError: 429 Too Many Requests'),
+    { code: 'ERR_UPDATER_LATEST_VERSION_NOT_FOUND' },
+  );
+  equal(classifyDesktopUpdateError(wrapped429).code, 'UPDATE_RATE_LIMITED');
+  equal(classifyDesktopUpdateError(wrapped429).treatAsNoRelease, false);
+
+  const wrappedTimeout = Object.assign(new Error('Unable to find latest version on GitHub: ETIMEDOUT'), {
+    code: 'ERR_UPDATER_LATEST_VERSION_NOT_FOUND',
+  });
+  equal(classifyDesktopUpdateError(wrappedTimeout).code, 'UPDATE_CHECK_TIMEOUT');
+  equal(classifyDesktopUpdateError(wrappedTimeout).treatAsNoRelease, false);
+
+  // Verify real createElectronUpdaterBackend logs no-release info and sanitized failure summaries without cookies.
+  const backendLogs: Array<{ level: string; message: string; data?: Record<string, unknown> }> = [];
+  let adapterErr: Error | null = noPublishedErr;
+  const realBackend = await createElectronUpdaterBackend({
+    platform: 'darwin',
+    loadUpdater: async () => ({
+      autoDownload: true,
+      autoInstallOnAppQuit: true,
+      allowPrerelease: false,
+      allowDowngrade: false,
+      channel: null,
+      setFeedURL() {},
+      async checkForUpdates() {
+        if (adapterErr) throw adapterErr;
+        return null;
+      },
+      async downloadUpdate() {},
+      quitAndInstall() {},
+      on() {},
+    }),
+  });
+  const backendService = createUpdateService({
+    store: createMemoryStore(),
+    currentVersion: '0.1.0',
+    isPackaged: true,
+    getActiveRunCount: () => 0,
+    openExternalUrl: async () => {},
+    backend: realBackend!,
+    onLog: (level, message, data) => backendLogs.push({ level, message, data }),
+  });
+
+  const noPubViaBackend = await backendService.checkForUpdates();
+  equal(noPubViaBackend.status, 'up_to_date');
+  equal(
+    backendLogs.some((e) => e.level === 'info' && e.data?.code === 'UPDATE_NOT_PUBLISHED'),
+    true,
+  );
+
+  adapterErr = wrappedOffline;
+  const offlineViaBackend = await backendService.checkForUpdates();
+  equal(offlineViaBackend.status, 'error');
+  equal(offlineViaBackend.errorCode, 'UPDATE_NETWORK_UNREACHABLE');
+  const warnLog = backendLogs.find((e) => e.level === 'warn' && e.data?.errorCode === 'UPDATE_NETWORK_UNREACHABLE');
+  equal(typeof warnLog?.data?.summary, 'string');
+  equal(String(warnLog?.data?.summary).includes('set-cookie'), false);
+
+  backendService.dispose();
   service.dispose();
 });

@@ -193,6 +193,7 @@ export const REMOTE_DENIED_DESKTOP_ACTIONS = [
   'attachments.stageFromPath',
   'attachments.reveal',
   'settings.revealData',
+  'settings.openLoginItemsSettings',
   'settings.updateNotifications',
   'links.open',
   'apps.openDocs',

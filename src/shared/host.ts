@@ -556,6 +556,7 @@ export interface TideHandBridge {
       pairUri?: string;
       hostContextChanged?: boolean;
       language?: 'en' | 'zh-CN';
+      behavior?: import('./settings-places').DesktopBehavior;
       runtime?: import('./model-runtimes').RuntimeStatus;
       appearance?: import('./appearance').AppearanceSnapshot;
     }) => void,

@@ -11,6 +11,7 @@ import {
 import {
   classifyDesktopUpdateError,
   createReadonlyReleaseBackend,
+  sanitizeUpdateErrorSummary,
   type UpdateBackend,
   type UpdateBackendConfig,
   type UpdateDownloadProgress,
@@ -322,6 +323,7 @@ export function createUpdateService(options: UpdateServiceOptions) {
           errorMessage = errorCode;
           options.onLog?.('warn', 'Desktop update download failed', {
             errorCode,
+            summary: sanitizeUpdateErrorSummary(error),
             channel: prefs.channel,
             currentVersion: options.currentVersion,
           });
@@ -359,6 +361,13 @@ export function createUpdateService(options: UpdateServiceOptions) {
         void refreshStaticPolicy();
 
         if (!result.available || !result.release) {
+          if (result.noReleaseReason) {
+            options.onLog?.('info', 'Desktop update check found no published release yet', {
+              code: result.noReleaseReason,
+              channel: prefs.channel,
+              currentVersion: options.currentVersion,
+            });
+          }
           if (!hadDownloaded) {
             availableRelease = undefined;
             status = 'up_to_date';
@@ -409,6 +418,7 @@ export function createUpdateService(options: UpdateServiceOptions) {
           errorMessage = classified.code;
           options.onLog?.('warn', 'Desktop update check failed', {
             errorCode: classified.code,
+            summary: sanitizeUpdateErrorSummary(error),
             channel: prefs.channel,
             currentVersion: options.currentVersion,
           });

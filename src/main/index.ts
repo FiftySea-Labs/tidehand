@@ -804,9 +804,9 @@ async function startDesktopApp() {
             policyBaseUrl,
           },
           isWindowFocused: () => [...windows].some((w) => !w.isDestroyed() && w.isFocused()),
-          onBehaviorChange: () => {
+          onBehaviorChange: (behavior) => {
             syncTrayState();
-            notifyRenderer({ scopes: ['settings'] });
+            broadcastToWindows({ behavior, scopes: ['settings'] });
           },
           onLanguageChange: (language) => {
             setMenu(language);
@@ -1071,7 +1071,7 @@ app.on('before-quit', (event) => {
 });
 
 app.on('window-all-closed', () => {
-  const keepInBackground = host?.getBehavior().keepRunningInBackground ?? true;
+  const keepInBackground = host ? host.getBehavior().keepRunningInBackground : false;
   if (!keepInBackground) {
     app.quit();
   }

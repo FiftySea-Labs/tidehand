@@ -1,3 +1,4 @@
+import { mkdirSync } from 'node:fs';
 import { translateForMain } from '@tidehand/i18n/main';
 import { HostError, type Data, type Handlers, type Item, type Run, type Store } from '../../shared/host';
 import {
@@ -294,6 +295,7 @@ export function createCoreSettings(
     'settings.revealData': (input) => {
       if (!hooks.revealData) throw new HostError('ACTION_UNSUPPORTED');
       const target = input?.target === 'workspaces' ? defaultBotWorkspacesRoot(root) : root;
+      mkdirSync(target, { recursive: true, mode: 0o700 });
       hooks.revealData(target);
       return { opened: true, path: target };
     },

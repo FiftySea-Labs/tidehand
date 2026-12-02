@@ -68,19 +68,23 @@ function sanitizeFlowForExport(flow: Flow): { data: Data; strippedExtra: string[
     };
   });
 
-  const preRunGuard = flow.preRunGuard
-    ? {
+  let preRunGuard: Data | undefined;
+  if (flow.preRunGuard) {
+    const rawPath = typeof flow.preRunGuard.path === 'string' ? flow.preRunGuard.path.trim() : '';
+    const isAbsolutePath = /^(?:\/|[a-zA-Z]:[\\/])/.test(rawPath);
+    if (flow.preRunGuard.mode === 'file_exists' && (!rawPath || isAbsolutePath)) {
+      strippedExtra.add('preRunGuard');
+    } else {
+      if (isAbsolutePath) strippedExtra.add('preRunGuard.path');
+      preRunGuard = {
         mode: flow.preRunGuard.mode,
         ...(typeof flow.preRunGuard.applyOnManual === 'boolean'
           ? { applyOnManual: flow.preRunGuard.applyOnManual }
           : {}),
-        ...(typeof flow.preRunGuard.path === 'string' &&
-        flow.preRunGuard.path.trim() &&
-        !/^(?:\/|[a-zA-Z]:[\\/])/.test(flow.preRunGuard.path.trim())
-          ? { path: sanitizeText(flow.preRunGuard.path) }
-          : {}),
-      }
-    : undefined;
+        ...(rawPath && !isAbsolutePath ? { path: sanitizeText(rawPath) } : {}),
+      };
+    }
+  }
 
   return {
     strippedExtra: [...strippedExtra],
@@ -208,10 +212,21 @@ export function createPortability(store: Store, bots: Bots, flows: Flows) {
       delete cleanData.workspacePath;
       delete cleanData.selection;
       delete cleanData.dedicatedPrincipalId;
+      delete cleanData.browserProfile;
 
       if (importedKind === 'bot') {
         const created = bots.handlers['bots.save']!(cleanData);
         return { kind: 'bot', entity: created };
+      }
+
+      if (Array.isArray(cleanData.steps)) {
+        cleanData.steps = cleanData.steps.map((step) => {
+          if (!step || typeof step !== 'object' || Array.isArray(step)) return step;
+          const sanitizedStep = { ...(step as Data) };
+          delete sanitizedStep.targetBotId;
+          delete sanitizedStep.targetFlowId;
+          return sanitizedStep;
+        });
       }
 
       const created = flows.handlers['flows.save']!({ definition: cleanData });

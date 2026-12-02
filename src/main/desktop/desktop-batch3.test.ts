@@ -1,12 +1,13 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
-import { strFromU8, unzipSync } from 'fflate';
+import { strFromU8, strToU8, unzipSync, zipSync } from 'fflate';
 import { HostError, type Data, type Models } from '../../shared/host';
 import { ALLOWED_SHORTCUT_IDS } from '../../shared/settings-places';
 import { APP_SHORTCUT_DEFINITIONS, eventToShortcutChord, findShortcutConflict } from '../../renderer/app/shortcuts';
+import { applyPreferenceBridgeEvent } from '../../renderer/i18n/preferences';
 import { createCoreSettings } from '../core/settings';
 import { createDomains } from '../domains';
 import { createDictation } from '../domains/dictation';
@@ -350,6 +351,59 @@ describe('Desktop Batch 3: FTS5 global search, mid-history edit, workspace tree/
       assert.deepEqual(importedDag.entity.steps[0]?.position, { x: 100, y: 120 });
       assert.equal(importedDag.entity.steps[1]?.approvalPrompt, 'Proceed with release?');
       assert.equal(importedDag.entity.steps[2]?.maxIterations, 2);
+
+      // Legacy absolute file_exists preRunGuard is dropped on export so the package remains re-importable,
+      // and hand-edited host-bound fields (browserProfile / step.targetBotId) are stripped on import.
+      const absGuardFlow = domains.handlers['flows.save']!({
+        name: 'Abs Guard Flow',
+        goal: 'Test absolute guard stripping',
+        steps: ['Check status'],
+        output: 'Status',
+      }) as Record<string, unknown> & { id: string };
+      store.put('flows', {
+        ...absGuardFlow,
+        preRunGuard: { mode: 'file_exists', path: '/etc/hosts', applyOnManual: false },
+      });
+      const exportedAbsGuard = domains.handlers['portability.exportEntity']!({
+        kind: 'flow',
+        id: absGuardFlow.id,
+      }) as { zipBase64: string };
+      const absManifest = JSON.parse(
+        strFromU8(unzipSync(new Uint8Array(Buffer.from(exportedAbsGuard.zipBase64, 'base64')))['manifest.json']!),
+      ) as { strippedFields: string[] };
+      assert.ok(absManifest.strippedFields.includes('preRunGuard'));
+      const reimportedAbsGuard = domains.handlers['portability.importEntity']!({
+        zipBase64: exportedAbsGuard.zipBase64,
+      }) as { entity: { preRunGuard?: unknown } };
+      assert.equal(reimportedAbsGuard.entity.preRunGuard, undefined);
+
+      const tamperedZip = zipSync({
+        'manifest.json': strToU8(
+          JSON.stringify({ format: 'tidehand-portable-v1', kind: 'flow', name: 'Tampered', exportedAt: '2026-12-02' }),
+        ),
+        'entity.json': strToU8(
+          JSON.stringify({
+            name: 'Tampered Flow',
+            goal: 'Verify defense-in-depth import stripping',
+            browserProfile: { mode: 'named', profileId: 'local-profile-1' },
+            steps: [
+              {
+                id: 's1',
+                kind: 'instruction',
+                instruction: 'Do safe work',
+                required: true,
+                targetBotId: 'local-bot-secret',
+              },
+            ],
+            output: 'Done',
+          }),
+        ),
+      });
+      const importedTampered = domains.handlers['portability.importEntity']!({
+        zipBase64: Buffer.from(tamperedZip).toString('base64'),
+      }) as { entity: { browserProfile?: unknown; steps: Array<{ targetBotId?: unknown }> } };
+      assert.equal(importedTampered.entity.browserProfile, undefined);
+      assert.equal(importedTampered.entity.steps[0]?.targetBotId, undefined);
     } finally {
       await dictation.close();
       await domains.close();
@@ -395,10 +449,37 @@ describe('Desktop Batch 3: FTS5 global search, mid-history edit, workspace tree/
       assert.equal(revealed.length, 2);
       assert.equal(revealed[0], dir);
       assert.ok(revealed[1]?.endsWith('bots'));
+      assert.equal(existsSync(revealed[1]!), true, 'revealData(workspaces) should ensure bots dir exists');
     } finally {
       store.close();
       rmSync(dir, { recursive: true, force: true });
     }
+
+    // Verify high-frequency non-settings bridge events never trigger settings.get IPC refreshes.
+    let refreshCount = 0;
+    let lastRemoteContent: boolean | undefined;
+    let lastLang: string | undefined;
+    const handlers = {
+      setLanguage: (lang: string) => {
+        lastLang = lang;
+      },
+      setRemoteChatContent: (enabled: boolean) => {
+        lastRemoteContent = enabled;
+      },
+      refreshRemoteChatContent: () => {
+        refreshCount += 1;
+      },
+    };
+    applyPreferenceBridgeEvent({ runtime: { kind: 'codex', phase: 'downloading' } }, handlers);
+    applyPreferenceBridgeEvent({ appearance: { themeId: 'stone' } }, handlers);
+    applyPreferenceBridgeEvent({ language: 'zh-CN' }, handlers);
+    assert.equal(refreshCount, 0);
+    assert.equal(lastLang, 'zh-CN');
+    applyPreferenceBridgeEvent({ behavior: { remoteChatContentEnabled: true } }, handlers);
+    assert.equal(lastRemoteContent, true);
+    assert.equal(refreshCount, 0);
+    applyPreferenceBridgeEvent({ hostContextChanged: true }, handlers);
+    assert.equal(refreshCount, 1);
 
     // macOS Option+A produces key="å" with code="KeyA".
     assert.equal(
