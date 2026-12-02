@@ -45,6 +45,7 @@ import type { createBotGroups } from './bot-groups';
 import type { createGroupChats } from './group-chats';
 import { ASK_USER_SPEC, executeAskUser } from './ask-user-tool';
 import { executeRequestUserLocation, REQUEST_USER_LOCATION_SPEC } from './device-location-tool';
+import { executeOfferMobileActions, OFFER_MOBILE_ACTIONS_SPEC } from './mobile-action-tools';
 import {
   executeSecretHandoffTool,
   REQUEST_MCP_SETUP_SPEC,
@@ -708,6 +709,7 @@ function stepLabel(name: string, input: Data, serverName?: string, toolLabel?: s
   if (name === OPEN_SETTINGS_LINK_SPEC.name) return 'Link to Settings';
   if (name === ASK_USER_SPEC.name) return 'Ask user for clarification';
   if (name === REQUEST_USER_LOCATION_SPEC.name) return 'Request user location';
+  if (name === OFFER_MOBILE_ACTIONS_SPEC.name) return 'Offer mobile quick actions';
   if (name === REQUEST_SECRET_HANDOFF_SPEC.name) return 'Request Vault secret';
   if (name === REQUEST_MCP_SETUP_SPEC.name) return 'Set up MCP server';
   if (name === FLOW_REQUEST_APPROVAL_SPEC.name) return 'Flow approval checkpoint';
@@ -1262,13 +1264,16 @@ export function createTools(
           registerSpec(GET_FLOW_RUN_SPEC);
         }
         if (run.request.trigger === 'bot_message') {
-          const isGroupChannel = run.request.origin?.kind === 'channel' && run.request.origin?.chatType === 'group';
+          const isExternalChannel = run.request.origin?.kind === 'channel';
+          const isGroupChannel = isExternalChannel && run.request.origin?.chatType === 'group';
           const isNativeGroupChat = run.request.origin?.isGroupChat === true;
           registerSpec(RENDER_INTERACTIVE_CARD_SPEC);
+          if (!isExternalChannel) {
+            registerSpec(OFFER_MOBILE_ACTIONS_SPEC);
+          }
           for (const spec of SETTINGS_TOOL_SPECS) registerSpec(spec);
           if (!isGroupChannel && !isNativeGroupChat) {
             registerSpec(ASK_USER_SPEC);
-            const isExternalChannel = run.request.origin?.kind === 'channel';
             const targetSessionId =
               typeof run.request.target?.sessionId === 'string' ? run.request.target.sessionId : '';
             const targetSession = targetSessionId
@@ -2943,6 +2948,10 @@ export function createTools(
         source: 'tool',
       });
       return { ok: true, rendered: true, title: parsed.title, bytes: htmlBytes };
+    }
+
+    if (name === OFFER_MOBILE_ACTIONS_SPEC.name) {
+      return executeOfferMobileActions({ execution, input, intent });
     }
 
     if (name === RENDER_INTERACTIVE_CARD_TOOL.name) {

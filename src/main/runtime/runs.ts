@@ -690,7 +690,7 @@ export function createRuntime(store: WorkspaceStore, now = Date.now, parallelism
             {
               blockId: block.id,
               kind: block.kind,
-              ...(block.kind === 'image_generation' ? { block } : {}),
+              ...(block.kind === 'image_generation' || block.kind === 'mobile_actions' ? { block } : {}),
             },
           );
           publish();

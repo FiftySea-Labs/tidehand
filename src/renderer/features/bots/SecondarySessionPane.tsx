@@ -11,6 +11,7 @@ import { ErrorNotice, Loading, Status } from '../../ui/live';
 import { StreamingIndicator } from '../../ui/StreamingIndicator';
 import type { A2uiUserAction } from '../../shared/execution/a2ui';
 import { A2uiCard } from '../../shared/execution/A2uiCard';
+import { MobileActionsCard } from '../../shared/execution/MobileActionsCard';
 import { annotatedFileName, burnAnnotationsToPng } from '../../shared/execution/annotation-burn-in';
 import { createChatScrollController } from '../../shared/execution/chat-scroll';
 import { HtmlArtifactFrame } from '../../shared/execution/HtmlArtifactFrame';
@@ -451,6 +452,8 @@ export function SecondarySessionPane(props: {
                               botId={props.bot.id}
                               onPreviewAttachment={(att) => props.onPreviewAttachment(att, false)}
                             />
+                          ) : block.kind === 'mobile_actions' ? (
+                            <MobileActionsCard block={block} onNotice={props.onNotice} />
                           ) : (
                             <A2uiCard block={block} disabled />
                           )

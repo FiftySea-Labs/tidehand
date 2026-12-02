@@ -12,7 +12,9 @@ import { ForcedUpdateGate } from '../src/components/ForcedUpdateGate';
 import { NativeShareIntentBridge } from '../src/components/NativeShareIntentBridge';
 import { MobileUpdateProvider } from '../src/context/MobileUpdateContext';
 import { RemoteAppProvider } from '../src/context/RemoteAppContext';
+import { ensureLocalReminderNotificationSetup } from '../src/features/actions/mobileActionExecutor';
 import { hydrateLocationPreferences } from '../src/features/location/locationPreferences';
+import { hydrateScreenshotQuickAttachPreference } from '../src/features/media/screenshotQuickAttach';
 import { useMobileLanguage } from '../src/stores/remoteStores';
 import { MobileThemeProvider, useMobileTheme } from '../src/theme/ThemeProvider';
 
@@ -54,6 +56,8 @@ export default function RootLayout() {
   useFonts(GEIST_FONTS);
   useEffect(() => {
     void hydrateLocationPreferences();
+    void hydrateScreenshotQuickAttachPreference();
+    void ensureLocalReminderNotificationSetup();
   }, []);
   return (
     <GestureHandlerRootView style={{ flex: 1 }}>

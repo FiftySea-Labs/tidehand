@@ -94,12 +94,15 @@ export default {
           },
         },
         NSBonjourServices: ['_tidehand._tcp'],
+        LSApplicationQueriesSchemes: ['maps'],
         NSLocalNetworkUsageDescription:
           'TideHand uses your local Wi-Fi network to connect directly to your Mac with end-to-end encryption.',
         NSCameraUsageDescription:
           'TideHand uses the camera to scan your Mac pairing QR code and capture photos you attach to a conversation.',
         NSPhotoLibraryUsageDescription:
           'TideHand accesses photos you select so you can share them with your BOTs on your Mac.',
+        NSCalendarsWriteOnlyAccessUsageDescription:
+          'TideHand adds events to your calendar only when you tap Add to Calendar on an action card.',
         NSMicrophoneUsageDescription: 'TideHand uses the microphone only when you press to dictate a voice message.',
         NSSpeechRecognitionUsageDescription:
           'TideHand uses on-device speech recognition to transcribe your voice input.',
@@ -130,6 +133,12 @@ export default {
         'android.permission.USE_BIOMETRIC',
         'android.permission.USE_FINGERPRINT',
         ...(enableSelfUpdateApk ? ['android.permission.REQUEST_INSTALL_PACKAGES'] : []),
+      ],
+      // Strip excess audio/video/write-storage permissions merged by expo-media-library@17.1.x.
+      blockedPermissions: [
+        'android.permission.READ_MEDIA_VIDEO',
+        'android.permission.READ_MEDIA_AUDIO',
+        'android.permission.WRITE_EXTERNAL_STORAGE',
       ],
       intentFilters: [
         {
@@ -177,6 +186,20 @@ export default {
           isIosBackgroundLocationEnabled: false,
           isAndroidBackgroundLocationEnabled: false,
           isAndroidForegroundServiceEnabled: false,
+        },
+      ],
+      [
+        'expo-calendar',
+        {
+          calendarPermission: 'TideHand adds events to your calendar only when you tap Add to Calendar.',
+          remindersPermission: false,
+        },
+      ],
+      [
+        'expo-media-library',
+        {
+          photosPermission: 'TideHand accesses the screenshot you choose to attach to a conversation.',
+          savePhotosPermission: false,
         },
       ],
       [

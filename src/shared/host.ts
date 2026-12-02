@@ -1,3 +1,4 @@
+import type { MobileActionCardBlock } from '@tidehand/remote-protocol';
 import type { ImageAnnotationSummary } from './image-annotation';
 
 export type Data = Record<string, unknown>;
@@ -417,7 +418,12 @@ export type ImageGenerationUiBlock = {
   completedAt?: number;
 };
 
-export type UiBlock = McpAppUiBlock | A2uiSurfaceBlock | HtmlArtifactUiBlock | ImageGenerationUiBlock;
+export type UiBlock =
+  | McpAppUiBlock
+  | A2uiSurfaceBlock
+  | HtmlArtifactUiBlock
+  | ImageGenerationUiBlock
+  | MobileActionCardBlock;
 
 export type RunErrorCandidate = {
   connectionName?: string;

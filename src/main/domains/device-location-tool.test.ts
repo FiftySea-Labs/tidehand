@@ -124,10 +124,11 @@ test('mobile-context protocol strips coordinates in city mode and validates boun
   assert.ok(ctx);
   assert.equal(ctx.timezone, 'Asia/Shanghai');
   const lines = formatMobileTurnContextLines(ctx);
-  assert.equal(lines.length, 2);
+  assert.equal(lines.length, 3);
   assert.match(lines[0]!, /timezone=Asia\/Shanghai/);
   assert.match(lines[1]!, /city-level/);
   assert.equal(lines[1]!.includes('31.188'), false);
+  assert.match(lines[2]!, /offer_mobile_actions/);
 });
 
 test('request_user_location short-circuits when turn already attached satisfying precision and prompts when upgrade needed', async () => {

@@ -27,6 +27,7 @@ import { EntityAvatar } from '../../avatar/EntityAvatar';
 import { runToAvatarSnapshot } from '../../avatar/live-state';
 import type { A2uiUserAction } from '../a2ui';
 import { A2uiCard } from '../A2uiCard';
+import { MobileActionsCard } from '../MobileActionsCard';
 import { AttachmentPreviewModal, formatBytes, type ArtifactPreviewTarget } from '../AttachmentPreviewModal';
 import { HtmlArtifactFrame } from '../HtmlArtifactFrame';
 import { ImageGenerationBlock } from '../ImageGenerationBlock';
@@ -506,6 +507,8 @@ export function RunDetailCanvas(props: {
                       />
                     ) : block.kind === 'image_generation' ? (
                       <ImageGenerationBlock block={block} owner={props.run.request.executor} />
+                    ) : block.kind === 'mobile_actions' ? (
+                      <MobileActionsCard block={block} onNotice={emitNotice} />
                     ) : (
                       <A2uiCard
                         block={block}

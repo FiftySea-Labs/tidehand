@@ -79,25 +79,32 @@ export async function selectPhotoFromCamera(): Promise<PickedMobileAssetMeta | n
   };
 }
 
-/** Picks photo metadata immediately so UI can show an optimistic preparing chip before reading bytes. */
-export async function selectPhotoFromLibrary(): Promise<PickedMobileAssetMeta | null> {
+/** Picks up to `maxSelection` compressed photos from the library (P1-3). */
+export async function selectPhotosFromLibrary(maxSelection = 4): Promise<PickedMobileAssetMeta[]> {
   const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
   if (!perm.granted) {
     throw new Error('PHOTO_PERMISSION_DENIED');
   }
+  const boundedLimit = Math.max(1, Math.min(4, Math.floor(maxSelection)));
   const res = await ImagePicker.launchImageLibraryAsync({
     mediaTypes: ['images'],
-    quality: 0.72,
-    allowsMultipleSelection: false,
+    quality: 0.78,
+    allowsMultipleSelection: boundedLimit > 1,
+    selectionLimit: boundedLimit,
   });
-  if (res.canceled || !res.assets?.[0]) return null;
-  const asset = res.assets[0];
-  return {
-    name: asset.fileName || `image-${Date.now()}.jpg`,
+  if (res.canceled || !res.assets?.length) return [];
+  return res.assets.slice(0, boundedLimit).map((asset, idx) => ({
+    name: asset.fileName || `image-${Date.now()}-${idx + 1}.jpg`,
     mimeType: asset.mimeType || 'image/jpeg',
     uri: asset.uri,
     isImage: true,
-  };
+  }));
+}
+
+/** Picks photo metadata immediately so UI can show an optimistic preparing chip before reading bytes. */
+export async function selectPhotoFromLibrary(): Promise<PickedMobileAssetMeta | null> {
+  const picked = await selectPhotosFromLibrary(1);
+  return picked[0] ?? null;
 }
 
 /** Picks document metadata immediately so UI can show an optimistic preparing chip before reading bytes. */

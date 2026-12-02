@@ -1,4 +1,5 @@
 import {
+  MOBILE_ACTION_HANDOFF_CAPABILITY,
   MOBILE_CONTEXT_CAPABILITY,
   MOBILE_DEVICE_HANDOFF_CAPABILITY,
   type MobileNetworkKind,
@@ -39,6 +40,7 @@ export const MOBILE_REMOTE_CAPABILITIES = [
   MOBILE_DEVICE_HANDOFF_CAPABILITY,
   'composer-ux-v1',
   'library-v1',
+  MOBILE_ACTION_HANDOFF_CAPABILITY,
 ] as const;
 
 export interface ConnectPairedHostOptions {

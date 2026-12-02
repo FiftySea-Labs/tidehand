@@ -19,6 +19,7 @@ import {
   encodeLocationAttentionAnswer,
   extractAttentionPresentation,
   formatBytesCompact,
+  normalizeMobileActionCard,
   resolveLocalizedText,
   type AttentionIconName,
   type BrowserSensitiveKind,
@@ -41,6 +42,7 @@ import { tMobile, translateMobile, type MobileLanguage } from '../i18n';
 import { useMobileTheme } from '../theme/ThemeProvider';
 import { ArtifactPreviewModal, type MobileArtifactPreviewPayload } from './ArtifactPreviewModal';
 import { MobileImageGenerationBlock, type MobileImageGenerationBlockData } from './ImageGenerationBlock';
+import { MobileActionsBlockCard } from './MobileActionsBlockCard';
 import { Reicon, type ReiconName } from './Reicon';
 
 interface MobileAskQuestion {
@@ -1736,6 +1738,12 @@ export const InteractiveUiBlockCard = React.memo(function InteractiveUiBlockCard
         />
       </>
     );
+  }
+
+  if (kind === 'mobile_actions') {
+    const parsedCard = normalizeMobileActionCard(block);
+    if (!parsedCard) return null;
+    return <MobileActionsBlockCard block={parsedCard} language={language} />;
   }
 
   if (kind !== 'a2ui') return null;

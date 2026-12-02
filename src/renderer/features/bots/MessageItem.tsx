@@ -14,6 +14,7 @@ import { Icon } from '../../ui/icons';
 import { Status, timestamp } from '../../ui/live';
 import { formatBytes } from '../../shared/execution/AttachmentPreviewModal';
 import { A2uiCard } from '../../shared/execution/A2uiCard';
+import { MobileActionsCard } from '../../shared/execution/MobileActionsCard';
 import { AppliedActionList } from '../../shared/execution/AppliedActionLine';
 import { HtmlArtifactFrame } from '../../shared/execution/HtmlArtifactFrame';
 import { ImageGenerationBlock } from '../../shared/execution/ImageGenerationBlock';
@@ -516,6 +517,8 @@ export function MessageItem(props: {
                     botId={props.bot.id}
                     onPreviewAttachment={props.onPreviewAttachment}
                   />
+                ) : block.kind === 'mobile_actions' ? (
+                  <MobileActionsCard block={block} onNotice={props.onNotice} />
                 ) : (
                   <A2uiCard
                     block={block}

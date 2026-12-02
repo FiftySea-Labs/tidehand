@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+  MOBILE_ACTION_HANDOFF_CAPABILITY,
   MOBILE_CONTEXT_CAPABILITY,
   MOBILE_DEVICE_HANDOFF_CAPABILITY,
   type RemoteRpcClient,
 } from '@tidehand/remote-protocol';
+import { resolveLocalReminderDelaySeconds } from './features/actions/mobileActionExecutor';
 import { createBotChatController } from './features/bots/botChatStore';
 import { buildMobileClientContext, formatReverseGeocodedPlace } from './features/location/locationClient';
 import {
@@ -16,14 +18,22 @@ import {
   setLocationCapabilityEnabled,
   setSessionCityLocationAllowed,
 } from './features/location/locationPreferences';
+import {
+  getScreenshotQuickAttachEnabled,
+  resetScreenshotQuickAttachForTests,
+  selectMatchingScreenshotAsset,
+  setScreenshotQuickAttachEnabled,
+  subscribeScreenshotQuickAttachPreference,
+} from './features/media/screenshotQuickAttach';
 import { prepareNativeShareBatch } from './features/share/nativeShareBridge';
 import { MOBILE_REMOTE_CAPABILITIES } from './transport/connectHost';
 import { interceptIncomingDeepLink } from './transport/pairIntentStore';
 
-test('MOBILE_REMOTE_CAPABILITIES advertises mobile-context-v1 and mobile-device-handoff-v1', () => {
+test('MOBILE_REMOTE_CAPABILITIES advertises mobile-context-v1, mobile-device-handoff-v1, and mobile-action-handoff-v1', () => {
   const caps = new Set<string>(MOBILE_REMOTE_CAPABILITIES);
   assert.equal(caps.has(MOBILE_CONTEXT_CAPABILITY), true);
   assert.equal(caps.has(MOBILE_DEVICE_HANDOFF_CAPABILITY), true);
+  assert.equal(caps.has(MOBILE_ACTION_HANDOFF_CAPABILITY), true);
 });
 
 test('buildMobileClientContext and formatReverseGeocodedPlace preserve privacy and deduplicate place parts', () => {
@@ -142,4 +152,100 @@ test('botChatStore.sendMessage only attaches clientContext when host negotiated 
     clientContext: sampleContext,
   });
   assert.deepEqual(calls[1]!.input.clientContext, sampleContext);
+});
+
+test('P1 mobileActionExecutor computes future reminder delays and screenshotQuickAttach preference notifies subscribers', () => {
+  const nowMs = Date.parse('2026-12-02T12:00:00.000Z');
+  assert.equal(resolveLocalReminderDelaySeconds({ delayMinutes: 15 }, nowMs), 900);
+  assert.equal(resolveLocalReminderDelaySeconds({ triggerAt: '2026-12-02T12:00:02.000Z' }, nowMs), 5);
+  assert.equal(resolveLocalReminderDelaySeconds({ triggerAt: '2026-12-01T12:00:00.000Z' }, nowMs), null);
+
+  resetScreenshotQuickAttachForTests();
+  assert.equal(getScreenshotQuickAttachEnabled(), true);
+  let notifications = 0;
+  const off = subscribeScreenshotQuickAttachPreference(() => {
+    notifications += 1;
+  });
+  setScreenshotQuickAttachEnabled(false);
+  assert.equal(getScreenshotQuickAttachEnabled(), false);
+  assert.equal(notifications, 1);
+  off();
+  resetScreenshotQuickAttachForTests();
+});
+
+test('P1 CR regressions: screenshot matcher rejects stale photos, prefers screenshot subtype, and app.config blocks excess Android permissions', async () => {
+  const capturedAt = Date.parse('2026-12-02T14:00:00.000Z');
+  // Never fall back to an unrelated older private photo when screenshot hasn't landed yet.
+  assert.equal(
+    selectMatchingScreenshotAsset(
+      [{ id: 'old-1', filename: 'IMG_0001.JPG', creationTime: capturedAt - 60_000 }],
+      capturedAt,
+    ),
+    null,
+  );
+  // Prefer explicit iOS screenshot subtype over a nearby non-screenshot photo.
+  const picked = selectMatchingScreenshotAsset(
+    [
+      { id: 'cam-1', filename: 'IMG_0002.JPG', creationTime: capturedAt - 1_000, mediaSubtypes: [] },
+      { id: 'shot-1', filename: 'IMG_0003.PNG', creationTime: capturedAt + 500, mediaSubtypes: ['screenshot'] },
+    ],
+    capturedAt,
+  );
+  assert.equal(picked?.id, 'shot-1');
+
+  // Verify app.config.ts declares iOS maps query scheme and blocks excess Android media/storage permissions.
+  const fs = await import('node:fs');
+  const path = await import('node:path');
+  const cfgSrc = fs.readFileSync(path.resolve(process.cwd(), 'app.config.ts'), 'utf8');
+  assert.match(cfgSrc, /LSApplicationQueriesSchemes:\s*\['maps'\]/);
+  assert.match(cfgSrc, /'android\.permission\.READ_MEDIA_VIDEO'/);
+  assert.match(cfgSrc, /'android\.permission\.READ_MEDIA_AUDIO'/);
+  assert.match(cfgSrc, /'android\.permission\.WRITE_EXTERNAL_STORAGE'/);
+  assert.match(cfgSrc, /remindersPermission:\s*false/);
+});
+
+test('P1 CR regression: botChatStore ignores incomplete ui_block stubs and ingests full mobile_actions streaming blocks', () => {
+  type TopicEvent = { topic: string; seq: number; type: string; payload: Record<string, unknown> };
+  const holder: { listener: ((ev: TopicEvent) => void) | null } = { listener: null };
+  const mockClient = {
+    hasNegotiatedCapability: () => true,
+    onTopicEvent: (fn: (ev: TopicEvent) => void) => {
+      holder.listener = fn;
+      return () => {
+        holder.listener = null;
+      };
+    },
+    invoke: async () => ({}),
+    subscribe: async () => ({ topics: [] }),
+  } as unknown as RemoteRpcClient;
+
+  const ctrl = createBotChatController(mockClient);
+  assert.ok(holder.listener);
+  // Incomplete stub (missing `id`) must be ignored.
+  holder.listener({
+    topic: 'run:run-stream-1',
+    seq: 1,
+    type: 'ui_block',
+    payload: { blockId: 'b1', kind: 'mobile_actions' },
+  });
+  assert.equal(ctrl.getActiveRun('run-stream-1')?.uiBlocks, undefined);
+
+  // Complete mobile_actions block is attached immediately during streaming.
+  holder.listener({
+    topic: 'run:run-stream-1',
+    seq: 2,
+    type: 'ui_block',
+    payload: {
+      blockId: 'mobile-actions:1',
+      kind: 'mobile_actions',
+      block: {
+        id: 'mobile-actions:1',
+        kind: 'mobile_actions',
+        title: 'Quick actions',
+        actions: [{ id: 'a1', kind: 'open_maps', label: 'Navigate', query: 'Shanghai' }],
+      },
+    },
+  });
+  assert.equal(ctrl.getActiveRun('run-stream-1')?.uiBlocks?.length, 1);
+  assert.equal(ctrl.getActiveRun('run-stream-1')?.uiBlocks?.[0]?.id, 'mobile-actions:1');
 });

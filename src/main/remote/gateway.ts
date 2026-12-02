@@ -8,6 +8,7 @@ import {
   isValidPayloadValue,
   MAX_FRAME_BYTES,
   MIN_SUPPORTED_MOBILE_VERSION,
+  MOBILE_ACTION_HANDOFF_CAPABILITY,
   MOBILE_CONTEXT_CAPABILITY,
   MOBILE_DEVICE_HANDOFF_CAPABILITY,
   normalizeMobileClientContext,
@@ -128,6 +129,7 @@ export function createRemoteGateway(deps: RemoteGatewayDeps) {
         MOBILE_DEVICE_HANDOFF_CAPABILITY,
         'composer-ux-v1',
         'library-v1',
+        MOBILE_ACTION_HANDOFF_CAPABILITY,
       ]
     : [
         'diff-v1',
@@ -147,6 +149,7 @@ export function createRemoteGateway(deps: RemoteGatewayDeps) {
         MOBILE_DEVICE_HANDOFF_CAPABILITY,
         'composer-ux-v1',
         'library-v1',
+        MOBILE_ACTION_HANDOFF_CAPABILITY,
       ];
   const hostCapabilities = new Set(deps.supportedCapabilities ?? defaultCapabilities);
   const deviceCapabilities = new Map<string, Set<string>>();

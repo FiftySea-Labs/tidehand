@@ -498,14 +498,15 @@ export function createBotChatController(
         current.stepResults = nextStepResults as Record<string, FlowStepExecutionState>;
       }
     } else if (ev.type === 'ui_block' || ev.type === 'run.uiBlock') {
-      const block = (ev.payload.block ?? ev.payload) as Record<string, unknown>;
-      if (block && typeof block === 'object') {
-        const blockId = typeof block.id === 'string' ? block.id : undefined;
-        const existing = current.uiBlocks ?? [];
-        const idx = blockId
-          ? existing.findIndex((item) => item && typeof item === 'object' && item.id === blockId)
-          : -1;
-        current.uiBlocks = idx >= 0 ? existing.map((item, i) => (i === idx ? block : item)) : [...existing, block];
+      const candidate = ev.payload.block ?? ev.payload;
+      if (candidate && typeof candidate === 'object' && !Array.isArray(candidate)) {
+        const block = candidate as Record<string, unknown>;
+        const blockId = typeof block.id === 'string' && block.id.length > 0 ? block.id : undefined;
+        if (blockId) {
+          const existing = current.uiBlocks ?? [];
+          const idx = existing.findIndex((item) => item && typeof item === 'object' && item.id === blockId);
+          current.uiBlocks = idx >= 0 ? existing.map((item, i) => (i === idx ? block : item)) : [...existing, block];
+        }
       }
     } else if (ev.type === 'settled' || ev.type === 'run.settled') {
       current.status = typeof ev.payload.status === 'string' ? ev.payload.status : 'succeeded';

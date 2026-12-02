@@ -101,6 +101,10 @@ import {
   subscribeLibraryComposerHandoff,
 } from '../../../src/features/library/libraryHandoffStore';
 import {
+  fetchMostRecentScreenshotAsset,
+  useScreenshotQuickAttachEnabled,
+} from '../../../src/features/media/screenshotQuickAttach';
+import {
   consumeIncomingShareForBot,
   formatIncomingShareText,
   subscribeIncomingShare,
@@ -109,7 +113,7 @@ import {
   readPickedFileBytes,
   selectDocumentFile,
   selectPhotoFromCamera,
-  selectPhotoFromLibrary,
+  selectPhotosFromLibrary,
   type PickedMobileAssetMeta,
 } from '../../../src/features/media/pickerClient';
 import { startSystemVoiceDictation, type VoiceDictationSession } from '../../../src/features/media/voiceInput';
@@ -313,7 +317,11 @@ export default function BotChatScreen() {
   const [attachments, setAttachments] = useState<ComposerAttachmentItem[]>([]);
   const [attachedLocation, setAttachedLocation] = useState<MobileLocationSnapshot | null>(null);
   const [locatingAttachment, setLocatingAttachment] = useState(false);
+  const [showScreenshotPill, setShowScreenshotPill] = useState(false);
+  const screenshotTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const screenshotCapturedAtRef = useRef<number>(0);
   const locationPrefs = useLocationPreferences();
+  const screenshotQuickAttachEnabled = useScreenshotQuickAttachEnabled();
   const [feedbackNotice, setFeedbackNotice] = useState<string | null>(null);
   const [voiceListening, setVoiceListening] = useState(false);
   const [selectedModelKey, setSelectedModelKey] = useState<string | undefined>(undefined);
@@ -1133,19 +1141,139 @@ export default function BotChatScreen() {
     }
   }
 
+  const MAX_DRAFT_ATTACHMENTS = 8;
+
+  async function enqueuePickedAssets(assets: readonly PickedMobileAssetMeta[]) {
+    const remaining = Math.max(0, MAX_DRAFT_ATTACHMENTS - attachments.length);
+    if (remaining <= 0) {
+      flashNotice(tMobile(language, 'mobile.bots.attachmentLimitReached', { max: MAX_DRAFT_ATTACHMENTS }));
+      return;
+    }
+    const batch = assets.slice(0, remaining);
+    if (assets.length > remaining) {
+      flashNotice(tMobile(language, 'mobile.bots.attachmentLimitReached', { max: MAX_DRAFT_ATTACHMENTS }));
+    }
+
+    const queued = batch.map((picked) => ({
+      localId: `att-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      picked,
+      abort: new AbortController(),
+    }));
+
+    // Show optimistic chips + thumbnails immediately before reading & hashing bytes (P5).
+    setAttachments((prev) => [
+      ...prev,
+      ...queued.map(({ localId, picked, abort }) => ({
+        localId,
+        name: picked.name,
+        status: 'preparing' as const,
+        percent: 0,
+        uri: picked.uri,
+        isImage: picked.isImage,
+        sourceAsset: picked,
+        abort,
+      })),
+    ]);
+
+    // Upload at most 2 attachments concurrently to avoid saturating mobile bandwidth/memory.
+    const concurrency = 2;
+    let cursor = 0;
+    const workers = Array.from({ length: Math.min(concurrency, queued.length) }, async () => {
+      while (cursor < queued.length) {
+        const current = queued[cursor++];
+        if (!current) break;
+        await uploadAssetForItem(current.localId, current.picked, current.abort);
+      }
+    });
+    await Promise.all(workers);
+  }
+
+  async function handleAttachRecentScreenshot() {
+    if (screenshotTimerRef.current) {
+      clearTimeout(screenshotTimerRef.current);
+      screenshotTimerRef.current = null;
+    }
+    setShowScreenshotPill(false);
+    if (!botId) return;
+    const result = await fetchMostRecentScreenshotAsset(screenshotCapturedAtRef.current);
+    if (!result.ok) {
+      if (result.code === 'PERMISSION_DENIED') {
+        Alert.alert(
+          tMobile(language, 'mobile.bots.screenshotPermissionDeniedTitle'),
+          tMobile(language, 'mobile.bots.screenshotPermissionDeniedBody'),
+          [
+            { text: tMobile(language, 'mobile.inbox.decline'), style: 'cancel' },
+            {
+              text: tMobile(language, 'mobile.inbox.locationOpenSettings'),
+              onPress: () => void Linking.openSettings().catch(() => {}),
+            },
+          ],
+        );
+        return;
+      }
+      if (result.code === 'LIMITED_LIBRARY') {
+        flashNotice(tMobile(language, 'mobile.bots.screenshotLimitedLibraryHint'));
+        return;
+      }
+      flashNotice(tMobile(language, 'mobile.bots.screenshotAttachFailed'));
+      return;
+    }
+    await enqueuePickedAssets([result.asset]);
+  }
+
+  // Foreground screenshot quick-attach listener (P1-2): never reads photos until user taps the pill.
+  useEffect(() => {
+    if (!canChat || !screenshotQuickAttachEnabled || Platform.OS === 'web') {
+      setShowScreenshotPill(false);
+      return;
+    }
+    let sub: { remove(): void } | undefined;
+    let active = true;
+    void import('expo-screen-capture')
+      .then((ScreenCapture) => {
+        if (!active || typeof ScreenCapture.addScreenshotListener !== 'function') return;
+        sub = ScreenCapture.addScreenshotListener(() => {
+          screenshotCapturedAtRef.current = Date.now();
+          setShowScreenshotPill(true);
+          if (screenshotTimerRef.current) clearTimeout(screenshotTimerRef.current);
+          screenshotTimerRef.current = setTimeout(() => {
+            screenshotTimerRef.current = null;
+            setShowScreenshotPill(false);
+          }, 6_000);
+        });
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+      sub?.remove();
+      if (screenshotTimerRef.current) {
+        clearTimeout(screenshotTimerRef.current);
+        screenshotTimerRef.current = null;
+      }
+    };
+  }, [canChat, screenshotQuickAttachEnabled]);
+
   async function handlePickAndUpload(kind: 'camera' | 'library' | 'file' | 'clipboard') {
     setShowAttachSheet(false);
     if (!botId) return;
-    let picked: PickedMobileAssetMeta | null = null;
+    const remaining = Math.max(0, MAX_DRAFT_ATTACHMENTS - attachments.length);
+    if (remaining <= 0) {
+      flashNotice(tMobile(language, 'mobile.bots.attachmentLimitReached', { max: MAX_DRAFT_ATTACHMENTS }));
+      return;
+    }
+    let pickedList: PickedMobileAssetMeta[] = [];
     try {
-      picked =
-        kind === 'camera'
-          ? await selectPhotoFromCamera()
-          : kind === 'library'
-            ? await selectPhotoFromLibrary()
+      if (kind === 'library') {
+        pickedList = await selectPhotosFromLibrary(Math.min(4, remaining));
+      } else {
+        const single =
+          kind === 'camera'
+            ? await selectPhotoFromCamera()
             : kind === 'clipboard'
               ? await selectImageFromClipboard()
               : await selectDocumentFile();
+        if (single) pickedList = [single];
+      }
     } catch (err) {
       const code = err instanceof Error ? err.message : '';
       if (code === 'CLIPBOARD_NO_IMAGE') {
@@ -1155,25 +1283,8 @@ export default function BotChatScreen() {
       }
       return;
     }
-    if (!picked) return;
-
-    const localId = `att-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-    const abort = new AbortController();
-    // Show optimistic chip + thumbnail immediately before reading & hashing bytes (P5).
-    setAttachments((prev) => [
-      ...prev,
-      {
-        localId,
-        name: picked!.name,
-        status: 'preparing',
-        percent: 0,
-        uri: picked!.uri,
-        isImage: picked!.isImage,
-        sourceAsset: picked!,
-        abort,
-      },
-    ]);
-    await uploadAssetForItem(localId, picked, abort);
+    if (pickedList.length === 0) return;
+    await enqueuePickedAssets(pickedList);
   }
 
   // Claim any incoming OS share batch destined for this BOT (P2-1).
@@ -1489,7 +1600,7 @@ export default function BotChatScreen() {
   const showComposerStatusStrip =
     canChat && !anyModalOpen && (chatKeyboardHeight > 0 || (Platform.OS === 'web' && composerFocused));
   const composerExtraHeight =
-    (attachments.length > 0 || attachedLocation ? 44 : 0) +
+    (attachments.length > 0 || attachedLocation || showScreenshotPill || voiceListening ? 44 : 0) +
     (quotedMessage || editingMessageId ? 40 : 0) +
     (showComposerStatusStrip ? 38 : 0);
   // The list container shrinks by `chatKeyboardHeight`, so `bottomComposerClearance`
@@ -1729,8 +1840,58 @@ export default function BotChatScreen() {
                 </View>
               ) : null}
 
-              {attachments.length > 0 || attachedLocation ? (
+              {attachments.length > 0 || attachedLocation || showScreenshotPill || voiceListening ? (
                 <View style={styles.attachChipsRow}>
+                  {voiceListening ? (
+                    <Pressable
+                      onPress={() => void handleVoiceToggle()}
+                      style={[
+                        styles.attachChip,
+                        {
+                          backgroundColor: theme.colors.selected,
+                          borderColor: theme.colors.accent,
+                        },
+                      ]}
+                    >
+                      <Reicon name="mic" color={theme.colors.accent} size={13} boxSize={16} />
+                      <Text style={{ color: theme.colors.accent, fontSize: 12, fontWeight: '600' }}>
+                        {tMobile(language, 'mobile.bots.voiceListeningHint')}
+                      </Text>
+                    </Pressable>
+                  ) : null}
+                  {showScreenshotPill ? (
+                    <View
+                      style={[
+                        styles.attachChip,
+                        {
+                          backgroundColor: theme.colors.selected,
+                          borderColor: theme.colors.accent,
+                        },
+                      ]}
+                    >
+                      <Pressable
+                        onPress={() => void handleAttachRecentScreenshot()}
+                        style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}
+                      >
+                        <Reicon name="image" color={theme.colors.accent} size={13} boxSize={16} />
+                        <Text style={{ color: theme.colors.accent, fontSize: 12, fontWeight: '600' }}>
+                          {tMobile(language, 'mobile.bots.screenshotAttachPrompt')}
+                        </Text>
+                      </Pressable>
+                      <Pressable
+                        onPress={() => {
+                          if (screenshotTimerRef.current) {
+                            clearTimeout(screenshotTimerRef.current);
+                            screenshotTimerRef.current = null;
+                          }
+                          setShowScreenshotPill(false);
+                        }}
+                        hitSlop={8}
+                      >
+                        <Reicon name="x" color={theme.colors.accent} size={12} boxSize={14} />
+                      </Pressable>
+                    </View>
+                  ) : null}
                   {attachedLocation ? (
                     <View
                       style={[
