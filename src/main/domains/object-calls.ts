@@ -860,7 +860,31 @@ export function createCalls(store: Store, runs: Runs, bots: Bots, flows: Flows, 
         return store
           .list<Call>(table)
           .filter((row) => row.parentRunId === runId)
-          .map((row) => ({ ...row, status: runs.get(row.childRunId)?.status ?? row.status }));
+          .map((row) => {
+            const childRun = runs.get(row.childRunId);
+            const targetRecord = store.get<Item & { name?: string }>(
+              row.target.kind === 'bot' ? 'bots' : 'flows',
+              row.target.id,
+            );
+            const targetName =
+              typeof targetRecord?.name === 'string' && targetRecord.name.trim() ? targetRecord.name.trim() : undefined;
+            const durationMs =
+              childRun?.timing?.durationMs ??
+              (childRun?.endedAt
+                ? Math.max(0, childRun.endedAt - (childRun.startedAt ?? childRun.createdAt))
+                : undefined);
+            const trimmedText = childRun?.text?.trim();
+            const resultExcerpt = trimmedText ? trimmedText.replace(/\s+/g, ' ').slice(0, 240) : undefined;
+            return {
+              ...row,
+              status: childRun?.status ?? row.status,
+              ...(targetName ? { targetName } : {}),
+              ...(durationMs !== undefined ? { durationMs } : {}),
+              ...(resultExcerpt ? { resultExcerpt } : {}),
+              ...(childRun?.error ? { error: childRun.error } : {}),
+              ...(childRun?.needsVerification ? { needsVerification: true } : {}),
+            };
+          });
       },
     },
   };

@@ -312,8 +312,29 @@ export type RunStep = {
   startedAt: number;
   endedAt?: number;
   summary?: string;
+  inputPreview?: string;
+  outputPreview?: string;
+  outputBytes?: number;
+  outputTruncated?: boolean;
   error?: string;
   errorDetail?: string;
+};
+
+export type ChildRunSummary = Item & {
+  rootRunId: string;
+  parentRunId: string;
+  childRunId: string;
+  executor: ObjectRef;
+  target: ObjectRef;
+  required: boolean;
+  stepId?: string;
+  status: string;
+  createdAt: number;
+  needsVerification?: boolean;
+  targetName?: string;
+  durationMs?: number;
+  resultExcerpt?: string;
+  error?: string;
 };
 
 export type RunUsage = {

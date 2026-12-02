@@ -93,9 +93,6 @@ export function DesktopContent(props: {
                 onNew={() => props.onNew('newSchedule')}
               />
             </Match>
-            <Match when={props.page === 'runs'}>
-              <DesktopRuns runId={props.parts[1]} bots={props.bots} flows={props.flows} />
-            </Match>
             <Match when={props.page === 'inbox'}>
               <DesktopAttention />
             </Match>
@@ -154,6 +151,11 @@ export function DesktopContent(props: {
             panel={props.panel}
           />
         )}
+      </Match>
+      <Match when={props.page === 'runs'}>
+        <main id="main-content" class="runs-shell-main" tabindex={-1}>
+          <DesktopRuns runId={props.parts[1]} bots={props.bots} flows={props.flows} />
+        </main>
       </Match>
       <Match when={flow()?.id} keyed>
         {(id) => (

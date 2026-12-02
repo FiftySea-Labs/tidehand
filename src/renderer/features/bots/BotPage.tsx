@@ -45,6 +45,7 @@ import { SecondarySessionPane } from './SecondarySessionPane';
 import { SessionPopover } from './SessionPopover';
 import { SideQuestionView, type SideQuestionEntry } from './SideQuestionView';
 import { TurnDiffModal } from '../../shared/execution/TurnDiffModal';
+import { consumeBotDraft } from '../../shared/execution/run-detail/run-detail-utils';
 import type {
   AsyncBotTaskItem,
   AttachmentMeta,
@@ -177,6 +178,18 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
     ro.observe(target);
     onCleanup(() => ro.disconnect());
   }
+
+  // Consume any diagnosis draft staged from Run Detail when opening or switching to this BOT.
+  createEffect(
+    () => ({ botId: props.bot.id, sessionParam: props.sessionId }),
+    ({ botId }) => {
+      const staged = consumeBotDraft(botId);
+      if (staged) {
+        setDraft((prev) => (prev.trim() ? `${prev}\n\n${staged}` : staged));
+        queueMicrotask(() => input?.focus());
+      }
+    },
+  );
 
   // Clear ephemeral side-question state whenever right rail closes or active session changes.
   createEffect(

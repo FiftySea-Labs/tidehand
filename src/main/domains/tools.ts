@@ -20,6 +20,7 @@ import {
   type ValidatePreparedContext,
 } from '../../shared/host';
 import { formatToolStepErrorDetail } from '../../shared/tool-errors';
+import { redactOutboundText, redactValue } from '../diagnostics/redact';
 import { digest, id, integer, object, optionalText, terminal, text, version } from './common';
 import { checkExecutor, executorRef, type createSkills } from './skills';
 import {
@@ -721,11 +722,59 @@ function stepLabel(name: string, input: Data, serverName?: string, toolLabel?: s
   return toolLabel ?? name;
 }
 
+const MAX_STEP_PREVIEW_CHARS = 4_096;
+
 function redactSummary(input: Data): string | undefined {
   const summary = JSON.stringify(input, (key, value) =>
     /token|password|secret|api.?key|authorization|credential|cookie/i.test(key) ? '…' : value,
   );
   return summary === '{}' ? undefined : summary.slice(0, 400);
+}
+
+/**
+ * Produces a bounded, secret-redacted JSON preview of tool arguments for run inspection.
+ */
+export function buildRedactedInputPreview(input: Data | undefined): string | undefined {
+  if (!input || Object.keys(input).length === 0) return undefined;
+  try {
+    const cleaned = redactValue(input, { maxLength: MAX_STEP_PREVIEW_CHARS });
+    const serialized = JSON.stringify(cleaned, null, 2);
+    if (!serialized || serialized === '{}') return undefined;
+    const redacted = redactOutboundText(serialized);
+    return redacted.length > MAX_STEP_PREVIEW_CHARS ? `${redacted.slice(0, MAX_STEP_PREVIEW_CHARS)}…` : redacted;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Produces a bounded, secret-redacted preview and byte size metadata for a tool output.
+ */
+export function buildRedactedOutputPreview(
+  rawResult: unknown,
+  spilled = false,
+): { outputPreview?: string; outputBytes?: number; outputTruncated?: boolean } {
+  if (rawResult === undefined || rawResult === null) return {};
+  try {
+    const rawSerialized = typeof rawResult === 'string' ? rawResult : JSON.stringify(rawResult, null, 2);
+    if (!rawSerialized) return {};
+    const outputBytes = Buffer.byteLength(rawSerialized, 'utf8');
+    const cleanedText =
+      typeof rawResult === 'string'
+        ? redactOutboundText(rawResult)
+        : redactOutboundText(JSON.stringify(redactValue(rawResult, { maxLength: MAX_STEP_PREVIEW_CHARS }), null, 2));
+    const truncated =
+      rawSerialized.length > MAX_STEP_PREVIEW_CHARS || cleanedText.length > MAX_STEP_PREVIEW_CHARS || spilled;
+    const outputPreview =
+      cleanedText.length > MAX_STEP_PREVIEW_CHARS ? `${cleanedText.slice(0, MAX_STEP_PREVIEW_CHARS)}…` : cleanedText;
+    return {
+      outputPreview,
+      outputBytes,
+      ...(truncated ? { outputTruncated: true } : {}),
+    };
+  } catch {
+    return {};
+  }
 }
 
 export function createTools(
@@ -3144,6 +3193,7 @@ export function createTools(
       store.put<Receipt>(ledger, { ...row, status, error, updatedAt: Date.now() });
     const foundMeta = mcp.find(effectiveName);
     const startedAt = Date.now();
+    const inputPreview = buildRedactedInputPreview(input);
     const baseStep = {
       id: key,
       kind: (crossTools.has(effectiveName) ? 'child_run' : 'tool') as 'tool' | 'child_run',
@@ -3151,6 +3201,7 @@ export function createTools(
       label: stepLabel(name, input, foundMeta?.server.name, foundMeta?.tool.name),
       startedAt,
       summary: redactSummary(input),
+      ...(inputPreview ? { inputPreview } : {}),
     };
     write('waiting');
     execution.recordStep?.({ ...baseStep, status: 'running' });
@@ -3158,8 +3209,9 @@ export function createTools(
       try {
         const rawResult = await perform(execution, key, name, input, () => write('intent'));
         const result = toolResultCache.spillIfNeeded(execution.run.id, effectiveName, rawResult);
+        const outputMeta = buildRedactedOutputPreview(rawResult, result !== rawResult);
         write('confirmed');
-        execution.recordStep?.({ ...baseStep, status: 'confirmed', endedAt: Date.now() });
+        execution.recordStep?.({ ...baseStep, ...outputMeta, status: 'confirmed', endedAt: Date.now() });
         return remember(key, { ok: true, result });
       } catch (cause) {
         const error = cause instanceof HostError ? cause : new HostError('TOOL_EXECUTION_FAILED');

@@ -666,6 +666,7 @@ try {
       used.push(completed.actualModel.connectionName);
       if (index === 1) {
         await go(page, 'runs/' + completed.id);
+        await page.locator('.run-disclosure-strip.is-audit').click();
         await page.getByText('Two-source round robin · Round robin', { exact: true }).waitFor();
         await screenshot(page, '11-routed-run.png');
       }

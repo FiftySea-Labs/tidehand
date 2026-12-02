@@ -1,0 +1,800 @@
+import type { DesktopTranslate } from '@tidehand/i18n/desktop';
+import { createEffect, createMemo, createSignal, For, Show } from 'solid-js';
+import type { FlowStepExecutionState, FlowStepKindShared } from '../../../../shared/flow-graph';
+import type { ChildRunSummary, Run, RunStep } from '../../../../shared/host';
+import { href } from '../../../app/navigation';
+import { usePreferences } from '../../../i18n/preferences';
+import { ChoiceGroup } from '../../../ui/components';
+import { Icon, type IconName } from '../../../ui/icons';
+import { Status } from '../../../ui/live';
+import { StreamingIndicator } from '../../../ui/StreamingIndicator';
+import { formatBytes } from '../AttachmentPreviewModal';
+import { MarkdownContent } from '../MarkdownContent';
+import type { DeclaredFlowStep } from '../MessageSteps';
+import { TraceWaterfall } from '../TraceWaterfall';
+import { formatCompactDuration, formatReadableToolName, isFailedRunStatus } from './run-detail-utils';
+
+export type ToolReceiptRecord = {
+  id: string;
+  toolName: string;
+  toolCallId?: string;
+  status: string;
+  error?: string;
+  updatedAt?: number;
+};
+
+function stepKindIcon(kind: FlowStepKindShared | undefined): IconName {
+  switch (kind) {
+    case 'object_call':
+      return 'chat';
+    case 'tool':
+      return 'terminal';
+    case 'condition':
+      return 'compass';
+    case 'approval':
+      return 'shield';
+    case 'flow_call':
+      return 'layers';
+    default:
+      return 'checklist';
+  }
+}
+
+function formatStepErrorCode(error: string | undefined, errorDetail: string | undefined, t: DesktopTranslate): string {
+  if (!error) return '';
+  let label = error;
+  switch (error) {
+    case 'INVALID_FIELD':
+      label = t('desktop.execution.invalidParameter');
+      break;
+    case 'FLOW_INPUT_REQUIRED':
+      label = t('desktop.execution.missingRequiredInput');
+      break;
+    case 'INVALID_FLOW_INPUT':
+      label = t('desktop.execution.invalidFlowInput');
+      break;
+    case 'MCP_INVALID_TOOL_INPUT':
+      label = t('domain.status.MCP_INVALID_TOOL_INPUT');
+      break;
+    case 'TOOL_APPROVAL_DENIED':
+      label = t('desktop.execution.approvalDeclined');
+      break;
+    case 'TOOL_PERMISSION_REQUIRED':
+      label = t('desktop.execution.permissionRequired');
+      break;
+    case 'RESOURCE_OUT_OF_SCOPE':
+      label = t('desktop.execution.pathOutsideAllowedScope');
+      break;
+    case 'SENSITIVE_PATH_BLOCKED':
+      label = t('desktop.execution.protectedPathBlocked');
+      break;
+    case 'WORKSPACE_NOT_BOUND':
+      label = t('desktop.execution.workspaceNotBound');
+      break;
+    case 'EDIT_TARGET_NOT_FOUND':
+      label = t('desktop.execution.targetTextNotFound');
+      break;
+    case 'INVALID_DIRECTORY':
+      label = t('desktop.execution.invalidDirectory');
+      break;
+    case 'OBJECT_CALL_CYCLE':
+      label = t('desktop.execution.callCycleBlocked');
+      break;
+    case 'OBJECT_CALL_DEPTH':
+      label = t('desktop.execution.maxCallDepthExceeded');
+      break;
+    default:
+      break;
+  }
+  return errorDetail && errorDetail !== label ? `${label} · ${errorDetail}` : label;
+}
+
+/**
+ * Unified, progressive-disclosure execution timeline shared by standalone Run Detail
+ * and Flow Runs. Merges declared Flow DAG steps (with per-step output, branch, cache,
+ * and typed answers), reasoning stream, deduplicated tool calls (with redacted I/O),
+ * named child runs, and an interactive timing waterfall.
+ */
+export function RunExecutionTimeline(props: {
+  run: Run;
+  active: boolean;
+  declaredSteps?: DeclaredFlowStep[];
+  stepResults?: Record<string, FlowStepExecutionState>;
+  receipts?: ToolReceiptRecord[];
+  children?: ChildRunSummary[];
+  targetNamesById?: ReadonlyMap<string, string>;
+  open: boolean;
+  onToggleOpen: (open: boolean) => void;
+  focusAnchor?: { key: string; nonce: number };
+  onRunFromStep?: (stepId: string) => void;
+  onRunSoloStep?: (stepId: string) => void;
+  flowArchived?: boolean;
+}) {
+  const { t } = usePreferences();
+  const [viewMode, setViewMode] = createSignal<'steps' | 'waterfall'>('steps');
+  const [expandedKeys, setExpandedKeys] = createSignal<Record<string, boolean>>({});
+  const [fullOutputKeys, setFullOutputKeys] = createSignal<Record<string, boolean>>({});
+  const [reasoningOpen, setReasoningOpen] = createSignal(false);
+  const [copiedKey, setCopiedKey] = createSignal<string>();
+  let containerRef: HTMLElement | undefined;
+
+  const declared = () => props.declaredSteps ?? [];
+  const runtimeSteps = () => props.run.steps ?? [];
+  const reasoning = () => props.run.reasoning?.trim() ?? '';
+  const childRuns = () => props.children ?? [];
+
+  // Merge tool steps with any historical receipts not already covered by `run.steps`.
+  const unifiedToolSteps = createMemo(() => {
+    const steps = runtimeSteps().filter((s) => s.kind !== 'child_run');
+    const coveredIds = new Set(steps.map((s) => s.id));
+    const extras: RunStep[] = [];
+    for (const receipt of props.receipts ?? []) {
+      if (coveredIds.has(receipt.id)) continue;
+      extras.push({
+        id: receipt.id,
+        kind: 'tool',
+        name: receipt.toolName,
+        label: formatReadableToolName(receipt.toolName),
+        status:
+          receipt.status === 'confirmed'
+            ? 'confirmed'
+            : receipt.status === 'failed'
+              ? 'failed'
+              : receipt.status === 'unknown'
+                ? 'unknown'
+                : 'running',
+        startedAt: receipt.updatedAt ?? props.run.startedAt ?? props.run.createdAt,
+        endedAt: receipt.updatedAt,
+        ...(receipt.error ? { error: receipt.error } : {}),
+      });
+    }
+    return [...steps, ...extras];
+  });
+
+  // Auto-expand the first failing step when viewing a failed run or when explicitly focused.
+  createEffect(
+    () => props.run.id,
+    () => {
+      setViewMode('steps');
+      setFullOutputKeys({});
+      setReasoningOpen(false);
+      const initial: Record<string, boolean> = {};
+      if (isFailedRunStatus(props.run.status)) {
+        const failedDeclared = declared().find((s) => props.stepResults?.[s.id]?.status === 'failed');
+        if (failedDeclared) initial[`declared:${failedDeclared.id}`] = true;
+        const failedStep = unifiedToolSteps().find((s) => s.status === 'failed' || s.status === 'unknown');
+        if (failedStep) initial[`step:${failedStep.id}`] = true;
+      }
+      setExpandedKeys(initial);
+    },
+  );
+
+  // React to explicit locate-step clicks from Failure Diagnosis banner or Waterfall lanes.
+  createEffect(
+    () => props.focusAnchor,
+    (anchor) => {
+      if (!anchor) return;
+      setViewMode('steps');
+      setExpandedKeys((prev) => ({ ...prev, [anchor.key]: true }));
+      queueMicrotask(() => {
+        const el = containerRef?.querySelector(`[data-step-anchor="${CSS.escape(anchor.key)}"]`);
+        el?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      });
+    },
+  );
+
+  const hasWaterfallData = createMemo(
+    () =>
+      !props.active &&
+      ((props.run.steps?.length ?? 0) > 0 ||
+        props.run.timing?.durationMs !== undefined ||
+        props.run.timing?.ttftMs !== undefined),
+  );
+
+  const hasAnyContent = createMemo(
+    () =>
+      declared().length > 0 ||
+      unifiedToolSteps().length > 0 ||
+      childRuns().length > 0 ||
+      reasoning().length > 0 ||
+      hasWaterfallData(),
+  );
+
+  const summaryText = createMemo(() => {
+    const parts: string[] = [];
+    if (declared().length > 0) {
+      const results = props.stepResults;
+      let done = 0;
+      if (results) {
+        for (const st of Object.values(results)) {
+          if (st.status === 'succeeded' || st.status === 'cached' || st.status === 'skipped') done += 1;
+        }
+      } else if (props.run.status === 'succeeded') {
+        done = declared().length;
+      }
+      parts.push(t('desktop.flows.stepsProgress', { done, total: declared().length }));
+    }
+    if (unifiedToolSteps().length > 0) {
+      parts.push(t('desktop.operations.toolCountCompact', { count: unifiedToolSteps().length }));
+    }
+    if (childRuns().length > 0) {
+      parts.push(t('desktop.operations.childRunCountCompact', { count: childRuns().length }));
+    }
+    if (parts.length === 0 && reasoning()) {
+      parts.push(t('desktop.operations.reasoningProcess'));
+    }
+    return parts.join(' · ');
+  });
+
+  const durationText = () =>
+    formatCompactDuration(props.run.startedAt ?? props.run.createdAt, props.run.endedAt, props.run.timing?.durationMs);
+
+  const isFailed = () => isFailedRunStatus(props.run.status);
+
+  function toggleRow(key: string) {
+    setExpandedKeys((prev) => ({ ...prev, [key]: !prev[key] }));
+  }
+
+  async function copyText(key: string, text: string) {
+    if (!text) return;
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedKey(key);
+      setTimeout(() => {
+        if (copiedKey() === key) setCopiedKey(undefined);
+      }, 1500);
+    } catch {
+      // Ignore clipboard error when unfocused.
+    }
+  }
+
+  function handleSelectWaterfallStep(stepId: string) {
+    const key = `step:${stepId}`;
+    setViewMode('steps');
+    setExpandedKeys((prev) => ({ ...prev, [key]: true }));
+    queueMicrotask(() => {
+      const el = containerRef?.querySelector(`[data-step-anchor="${CSS.escape(key)}"]`);
+      el?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    });
+  }
+
+  return (
+    <Show when={hasAnyContent()}>
+      <section ref={containerRef} class="run-timeline-section" aria-label={t('desktop.flows.executionTrace')}>
+        <button
+          type="button"
+          class="run-disclosure-strip"
+          aria-expanded={props.open ? 'true' : 'false'}
+          onClick={() => props.onToggleOpen(!props.open)}
+        >
+          <span class={['run-disclosure-strip-main', { 'is-live': props.active, 'is-failed': isFailed() }]}>
+            <span
+              class={[
+                'run-strip-dot',
+                { 'is-live': props.active, 'is-failed': isFailed(), 'is-ok': !props.active && !isFailed() },
+              ]}
+            />
+            <Show
+              when={props.active}
+              fallback={
+                <span class="run-disclosure-strip-label">
+                  {t('desktop.operations.executionSummary', { summary: summaryText() })}
+                </span>
+              }
+            >
+              <StreamingIndicator
+                compact
+                label={t('desktop.operations.executionSummary', { summary: summaryText() })}
+              />
+            </Show>
+          </span>
+          <span class="run-disclosure-strip-trailing">
+            <Show when={durationText() && !props.active}>
+              <span class="run-strip-dur">{durationText()}</span>
+            </Show>
+            <span>{props.open ? t('desktop.operations.collapse') : t('desktop.operations.expand')}</span>
+            <Icon name={props.open ? 'up' : 'down'} />
+          </span>
+        </button>
+
+        <Show when={props.open}>
+          <div class="run-timeline-body">
+            <Show when={hasWaterfallData()}>
+              <div class="run-timeline-toolbar">
+                <ChoiceGroup<'steps' | 'waterfall'>
+                  label={t('desktop.flows.executionTrace')}
+                  value={viewMode()}
+                  items={[
+                    { value: 'steps', label: t('desktop.operations.stepsList') },
+                    { value: 'waterfall', label: t('desktop.operations.waterfall') },
+                  ]}
+                  onChange={setViewMode}
+                />
+              </div>
+            </Show>
+
+            <Show
+              when={viewMode() === 'waterfall' && hasWaterfallData()}
+              fallback={
+                <div class="run-timeline-stack">
+                  {/* 1. Reasoning disclosure */}
+                  <Show when={reasoning()}>
+                    <div class="run-reasoning-card">
+                      <button
+                        type="button"
+                        class="run-reasoning-toggle"
+                        aria-expanded={reasoningOpen() ? 'true' : 'false'}
+                        onClick={() => setReasoningOpen((v) => !v)}
+                      >
+                        <Icon name={reasoningOpen() ? 'down' : 'next'} />
+                        <span>{t('desktop.operations.reasoningProcess')}</span>
+                        <Show when={props.active}>
+                          <span class="muted">· {t('desktop.execution.thinking')}</span>
+                        </Show>
+                      </button>
+                      <Show when={reasoningOpen()}>
+                        <div class="run-reasoning-body">
+                          <p class="live-wrap">{reasoning()}</p>
+                        </div>
+                      </Show>
+                    </div>
+                  </Show>
+
+                  {/* 2. Declared Flow DAG Steps (with per-step output, branch, cache, typed answer & quick debug) */}
+                  <Show when={declared().length > 0}>
+                    <div class="run-step-group">
+                      <For each={declared()}>
+                        {(item, index) => {
+                          const anchorKey = () => `declared:${item.id}`;
+                          const outcome = () => props.stepResults?.[item.id];
+                          const state = () => {
+                            if (outcome()?.status) return outcome()!.status;
+                            if (props.run.status === 'succeeded') return 'succeeded';
+                            if (props.active) return 'running';
+                            return 'pending';
+                          };
+                          const isStepFailed = () => state() === 'failed';
+                          const isStepRunning = () => state() === 'running' || state() === 'waiting_approval';
+                          const isStepSkipped = () => state() === 'skipped' || state() === 'pending';
+                          const expanded = () => Boolean(expandedKeys()[anchorKey()]);
+                          const stepTitle = () => item.title?.trim() || item.instruction.trim();
+                          const stepDur = () =>
+                            formatCompactDuration(outcome()?.startedAt, outcome()?.endedAt, outcome()?.durationMs);
+                          const hasDetail = () =>
+                            Boolean(
+                              outcome()?.output?.trim() ||
+                                outcome()?.error ||
+                                (outcome()?.typedAnswer && Object.keys(outcome()!.typedAnswer!).length > 0) ||
+                                (item.title &&
+                                  item.instruction.trim() &&
+                                  item.title.trim() !== item.instruction.trim()),
+                            );
+                          const outputText = () => outcome()?.output?.trim() ?? '';
+                          const isLongOutput = () => outputText().length > 900;
+                          const showFullOut = () => Boolean(fullOutputKeys()[anchorKey()]);
+
+                          return (
+                            <article
+                              data-step-anchor={anchorKey()}
+                              class={[
+                                'run-step-card',
+                                {
+                                  'is-failed': isStepFailed(),
+                                  'is-running': isStepRunning(),
+                                  'is-muted': isStepSkipped(),
+                                  'is-focused': props.focusAnchor?.key === anchorKey(),
+                                },
+                              ]}
+                            >
+                              <button
+                                type="button"
+                                class="run-step-head"
+                                aria-expanded={expanded() ? 'true' : 'false'}
+                                onClick={() => toggleRow(anchorKey())}
+                              >
+                                <span class="run-step-head-left">
+                                  <span
+                                    class={[
+                                      'run-step-dot',
+                                      {
+                                        'is-ok': state() === 'succeeded' || state() === 'cached',
+                                        'is-failed': isStepFailed(),
+                                        'is-live': isStepRunning(),
+                                      },
+                                    ]}
+                                  />
+                                  <span class="run-step-kind-icon">
+                                    <Icon name={stepKindIcon(item.kind)} />
+                                  </span>
+                                  <span class="run-step-title">
+                                    {index() + 1}. {stepTitle()}
+                                  </span>
+                                  <Show when={outcome()?.branch}>
+                                    {(br) => (
+                                      <span class="run-step-badge is-branch">
+                                        {t('desktop.operations.branchTaken', {
+                                          branch: br() === 'yes' ? t('common.state.yes') : t('common.state.no'),
+                                        })}
+                                      </span>
+                                    )}
+                                  </Show>
+                                  <Show when={outcome()?.cached || state() === 'cached'}>
+                                    <span class="run-step-badge">{t('desktop.execution.cached')}</span>
+                                  </Show>
+                                  <Show when={typeof outcome()?.iteration === 'number' && outcome()!.iteration! > 1}>
+                                    <span class="run-step-badge">
+                                      {t('desktop.operations.iterationRound', { count: outcome()!.iteration! })}
+                                    </span>
+                                  </Show>
+                                  <Show when={!item.required}>
+                                    <span class="run-step-badge">{t('common.state.optional')}</span>
+                                  </Show>
+                                </span>
+                                <span class="run-step-head-right">
+                                  <Show
+                                    when={stepDur()}
+                                    fallback={
+                                      isStepSkipped() ? (
+                                        <span class="muted">{t('desktop.operations.stepNotRun')}</span>
+                                      ) : null
+                                    }
+                                  >
+                                    {(d) => <span class="run-step-dur">{d()}</span>}
+                                  </Show>
+                                  <Icon name={expanded() ? 'up' : 'down'} />
+                                </span>
+                              </button>
+
+                              <Show when={expanded()}>
+                                <div class="run-step-detail">
+                                  <Show
+                                    when={
+                                      item.title &&
+                                      item.instruction.trim() &&
+                                      item.title.trim() !== item.instruction.trim()
+                                    }
+                                  >
+                                    <p class="run-step-instruction muted">{item.instruction}</p>
+                                  </Show>
+
+                                  <Show when={outcome()?.error}>
+                                    <div class="run-step-error-box">
+                                      <div class="run-io-head">
+                                        <span class="run-io-label is-danger">{t('desktop.operations.stepError')}</span>
+                                        <button
+                                          type="button"
+                                          class="text-link run-mini-link"
+                                          onClick={() => void copyText(`${anchorKey()}:err`, outcome()!.error!)}
+                                        >
+                                          {copiedKey() === `${anchorKey()}:err`
+                                            ? t('common.action.copied')
+                                            : t('common.action.copy')}
+                                        </button>
+                                      </div>
+                                      <pre class="run-code-mini is-danger">{outcome()!.error}</pre>
+                                    </div>
+                                  </Show>
+
+                                  <Show
+                                    when={outcome()?.typedAnswer && Object.keys(outcome()!.typedAnswer!).length > 0}
+                                  >
+                                    <div class="run-io-block">
+                                      <div class="run-io-head">
+                                        <span class="run-io-label">{t('desktop.operations.typedAnswer')}</span>
+                                      </div>
+                                      <pre class="run-code-mini">{JSON.stringify(outcome()!.typedAnswer, null, 2)}</pre>
+                                    </div>
+                                  </Show>
+
+                                  <Show when={outputText()}>
+                                    <div class="run-io-block">
+                                      <div class="run-io-head">
+                                        <span class="run-io-label">{t('desktop.operations.stepOutput')}</span>
+                                        <div class="run-io-head-actions">
+                                          <Show when={isLongOutput()}>
+                                            <button
+                                              type="button"
+                                              class="text-link run-mini-link"
+                                              onClick={() =>
+                                                setFullOutputKeys((prev) => ({
+                                                  ...prev,
+                                                  [anchorKey()]: !prev[anchorKey()],
+                                                }))
+                                              }
+                                            >
+                                              {showFullOut()
+                                                ? t('desktop.operations.collapseOutput')
+                                                : t('desktop.operations.viewFullOutput')}
+                                            </button>
+                                          </Show>
+                                          <button
+                                            type="button"
+                                            class="text-link run-mini-link"
+                                            onClick={() => void copyText(`${anchorKey()}:out`, outputText())}
+                                          >
+                                            {copiedKey() === `${anchorKey()}:out`
+                                              ? t('common.action.copied')
+                                              : t('common.action.copy')}
+                                          </button>
+                                        </div>
+                                      </div>
+                                      <div class="run-step-md-output">
+                                        <MarkdownContent
+                                          text={
+                                            isLongOutput() && !showFullOut()
+                                              ? `${outputText().slice(0, 900)}…`
+                                              : outputText()
+                                          }
+                                          disabled
+                                        />
+                                      </div>
+                                    </div>
+                                  </Show>
+
+                                  <Show when={!hasDetail()}>
+                                    <p class="muted run-step-empty">{t('desktop.operations.noStepDetail')}</p>
+                                  </Show>
+
+                                  <Show
+                                    when={
+                                      !props.active &&
+                                      !props.flowArchived &&
+                                      (props.onRunFromStep || props.onRunSoloStep)
+                                    }
+                                  >
+                                    <div class="run-step-inline-actions">
+                                      <Show when={props.onRunFromStep}>
+                                        <button
+                                          type="button"
+                                          class="run-step-action-pill"
+                                          onClick={() => props.onRunFromStep?.(item.id)}
+                                        >
+                                          <Icon name="play" />
+                                          <span>{t('desktop.operations.runFromHere')}</span>
+                                        </button>
+                                      </Show>
+                                      <Show when={props.onRunSoloStep}>
+                                        <button
+                                          type="button"
+                                          class="run-step-action-pill"
+                                          onClick={() => props.onRunSoloStep?.(item.id)}
+                                        >
+                                          <span>{t('desktop.operations.runSoloStep')}</span>
+                                        </button>
+                                      </Show>
+                                    </div>
+                                  </Show>
+                                </div>
+                              </Show>
+                            </article>
+                          );
+                        }}
+                      </For>
+                    </div>
+                  </Show>
+
+                  {/* 3. Unified Tool & Memory Calls (deduplicated Run.steps + tools.receipts) */}
+                  <Show when={unifiedToolSteps().length > 0}>
+                    <div class="run-step-group">
+                      <For each={unifiedToolSteps()}>
+                        {(step) => {
+                          const anchorKey = () => `step:${step.id}`;
+                          const expanded = () => Boolean(expandedKeys()[anchorKey()]);
+                          const isStepFailed = () => step.status === 'failed' || step.status === 'unknown';
+                          const isStepRunning = () => step.status === 'running';
+                          const stepDur = () => formatCompactDuration(step.startedAt, step.endedAt);
+                          const inputText = () => step.inputPreview || step.summary || '';
+                          const outputText = () => step.outputPreview || '';
+                          const hasBothIo = () => Boolean(inputText() && (outputText() || step.error));
+                          const showFullOut = () => Boolean(fullOutputKeys()[anchorKey()]);
+                          const isLongOut = () => outputText().length > 720;
+
+                          return (
+                            <article
+                              data-step-anchor={anchorKey()}
+                              class={[
+                                'run-step-card',
+                                {
+                                  'is-failed': isStepFailed(),
+                                  'is-running': isStepRunning(),
+                                  'is-focused': props.focusAnchor?.key === anchorKey(),
+                                },
+                              ]}
+                            >
+                              <button
+                                type="button"
+                                class="run-step-head"
+                                aria-expanded={expanded() ? 'true' : 'false'}
+                                onClick={() => toggleRow(anchorKey())}
+                              >
+                                <span class="run-step-head-left">
+                                  <span
+                                    class={[
+                                      'run-step-dot',
+                                      {
+                                        'is-ok': step.status === 'confirmed',
+                                        'is-failed': isStepFailed(),
+                                        'is-live': isStepRunning(),
+                                      },
+                                    ]}
+                                  />
+                                  <span class="run-step-title">{step.label || formatReadableToolName(step.name)}</span>
+                                  <Show when={step.summary && !expanded()}>
+                                    <span class="run-step-param">{step.summary}</span>
+                                  </Show>
+                                </span>
+                                <span class="run-step-head-right">
+                                  <Show when={stepDur()}>{(d) => <span class="run-step-dur">{d()}</span>}</Show>
+                                  <Icon name={expanded() ? 'up' : 'down'} />
+                                </span>
+                              </button>
+
+                              <Show when={expanded()}>
+                                <div class="run-step-detail">
+                                  <div class={['run-io-layout', { 'is-two-col': hasBothIo() }]}>
+                                    <Show when={inputText()}>
+                                      <div class="run-io-block">
+                                        <div class="run-io-head">
+                                          <span class="run-io-label">{t('desktop.operations.stepInput')}</span>
+                                          <button
+                                            type="button"
+                                            class="text-link run-mini-link"
+                                            onClick={() => void copyText(`${anchorKey()}:in`, inputText())}
+                                          >
+                                            {copiedKey() === `${anchorKey()}:in`
+                                              ? t('common.action.copied')
+                                              : t('common.action.copy')}
+                                          </button>
+                                        </div>
+                                        <pre class="run-code-mini run-code-bounded">{inputText()}</pre>
+                                      </div>
+                                    </Show>
+
+                                    <Show when={step.error}>
+                                      <div class="run-io-block">
+                                        <div class="run-io-head">
+                                          <span class="run-io-label is-danger">
+                                            {t('desktop.operations.stepError')}
+                                          </span>
+                                          <button
+                                            type="button"
+                                            class="text-link run-mini-link"
+                                            onClick={() =>
+                                              void copyText(
+                                                `${anchorKey()}:err`,
+                                                formatStepErrorCode(step.error, step.errorDetail, t),
+                                              )
+                                            }
+                                          >
+                                            {copiedKey() === `${anchorKey()}:err`
+                                              ? t('common.action.copied')
+                                              : t('common.action.copy')}
+                                          </button>
+                                        </div>
+                                        <pre class="run-code-mini is-danger">
+                                          {formatStepErrorCode(step.error, step.errorDetail, t)}
+                                        </pre>
+                                      </div>
+                                    </Show>
+
+                                    <Show when={!step.error && outputText()}>
+                                      <div class="run-io-block">
+                                        <div class="run-io-head">
+                                          <span class="run-io-label">
+                                            {t('desktop.operations.stepOutput')}
+                                            <Show when={step.outputTruncated && typeof step.outputBytes === 'number'}>
+                                              {' · '}
+                                              {t('desktop.operations.outputTruncatedBytes', {
+                                                size: formatBytes(step.outputBytes!),
+                                              })}
+                                            </Show>
+                                          </span>
+                                          <div class="run-io-head-actions">
+                                            <Show when={isLongOut()}>
+                                              <button
+                                                type="button"
+                                                class="text-link run-mini-link"
+                                                onClick={() =>
+                                                  setFullOutputKeys((prev) => ({
+                                                    ...prev,
+                                                    [anchorKey()]: !prev[anchorKey()],
+                                                  }))
+                                                }
+                                              >
+                                                {showFullOut()
+                                                  ? t('desktop.operations.collapseOutput')
+                                                  : t('desktop.operations.viewFullOutput')}
+                                              </button>
+                                            </Show>
+                                            <button
+                                              type="button"
+                                              class="text-link run-mini-link"
+                                              onClick={() => void copyText(`${anchorKey()}:out`, outputText())}
+                                            >
+                                              {copiedKey() === `${anchorKey()}:out`
+                                                ? t('common.action.copied')
+                                                : t('common.action.copy')}
+                                            </button>
+                                          </div>
+                                        </div>
+                                        <pre class="run-code-mini run-code-bounded">
+                                          {isLongOut() && !showFullOut()
+                                            ? `${outputText().slice(0, 720)}…`
+                                            : outputText()}
+                                        </pre>
+                                      </div>
+                                    </Show>
+                                  </div>
+
+                                  <Show when={!inputText() && !outputText() && !step.error}>
+                                    <p class="muted run-step-empty">{t('desktop.operations.noStepDetail')}</p>
+                                  </Show>
+                                </div>
+                              </Show>
+                            </article>
+                          );
+                        }}
+                      </For>
+                    </div>
+                  </Show>
+
+                  {/* 4. Named Child Runs / Delegations */}
+                  <Show when={childRuns().length > 0}>
+                    <div class="run-step-group">
+                      <For each={childRuns()}>
+                        {(child) => {
+                          const targetName = () =>
+                            child.targetName ||
+                            props.targetNamesById?.get(child.target.id) ||
+                            (child.required
+                              ? t('desktop.operations.requiredChildRun')
+                              : t('desktop.operations.optionalChildRun'));
+                          const dur = () =>
+                            typeof child.durationMs === 'number'
+                              ? formatCompactDuration(undefined, undefined, child.durationMs)
+                              : '';
+                          const childStatus = () => (child.needsVerification ? 'unknown' : child.status);
+                          return (
+                            <a class="run-child-card" href={href(`runs/${child.childRunId}`)}>
+                              <div class="run-step-head">
+                                <span class="run-step-head-left">
+                                  <Icon name={child.target.kind === 'flow' ? 'checklist' : 'sparkles'} />
+                                  <span class="run-step-title">{targetName()}</span>
+                                  <Status value={childStatus()} />
+                                  <Show when={!child.required}>
+                                    <span class="run-step-badge">{t('common.state.optional')}</span>
+                                  </Show>
+                                </span>
+                                <span class="run-step-head-right">
+                                  <Show when={dur()}>{(d) => <span class="run-step-dur">{d()}</span>}</Show>
+                                  <span class="run-child-inspect">{t('desktop.operations.viewChildRun')}</span>
+                                  <Icon name="next" />
+                                </span>
+                              </div>
+                              <Show when={child.error || child.resultExcerpt}>
+                                <p
+                                  class={[
+                                    'run-child-excerpt',
+                                    { 'is-error': Boolean(child.error && !child.resultExcerpt) },
+                                  ]}
+                                >
+                                  {child.resultExcerpt || child.error}
+                                </p>
+                              </Show>
+                            </a>
+                          );
+                        }}
+                      </For>
+                    </div>
+                  </Show>
+                </div>
+              }
+            >
+              <TraceWaterfall run={props.run} embedded onSelectStep={handleSelectWaterfallStep} />
+            </Show>
+          </div>
+        </Show>
+      </section>
+    </Show>
+  );
+}
