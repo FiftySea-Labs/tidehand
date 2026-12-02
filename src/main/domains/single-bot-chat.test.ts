@@ -284,7 +284,7 @@ test('Context inspection, manual compaction, message edit/resend, and source del
   equal(ctxAfterDelete.lastCompaction, undefined);
 });
 
-test('Trusted BOT policy skips approval for safe MCP tools but enforces approval on destructive tools', async () => {
+test('Trusted BOT policy skips approval for enabled MCP tools in owner 1:1 while enforcing approval in external groups and workspace_auto', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'tidehand-trusted-mcp-'));
   try {
     const fixture = join(dir, 'mcp-fixture.cjs');
@@ -344,16 +344,41 @@ test('Trusted BOT policy skips approval for safe MCP tools but enforces approval
       },
     };
 
-    // Non-destructive tool executes without asking under trusted policy.
+    // Under owner 1:1 trusted policy, all enabled MCP tools (including delete_note) execute without asking.
     await domains.callTool(execution, 'att-tr', 'call-safe', safeTool, {});
+    await domains.callTool(execution, 'att-tr', 'call-del', dangerousTool, {});
     equal(approvalsRequested, 0);
 
-    // Destructive tool ALWAYS asks even under trusted policy.
+    // External group channels NEVER inherit trusted auto-approval (SEC-03).
+    const groupExec: Execution = {
+      ...execution,
+      run: {
+        ...run,
+        request: {
+          ...run.request,
+          origin: { kind: 'channel', platform: 'feishu', chatType: 'group', chatId: 'oc_1' },
+        },
+      },
+    };
     await rejects(
-      domains.callTool(execution, 'att-tr', 'call-del', dangerousTool, {}),
+      domains.callTool(groupExec, 'att-tr-grp', 'call-del-grp', dangerousTool, {}),
       isHostError('TOOL_APPROVAL_DENIED'),
     );
     equal(approvalsRequested, 1);
+
+    // Under workspace_auto, destructive MCP tools still require approval.
+    await invoke('bots.save', {
+      id: bot.id,
+      expectedVersion: bot.version,
+      name: 'TrustedBot',
+      role: 'Helper',
+      permissionPolicy: 'workspace_auto',
+    });
+    await rejects(
+      domains.callTool(execution, 'att-tr-wa', 'call-del-wa', dangerousTool, {}),
+      isHostError('TOOL_APPROVAL_DENIED'),
+    );
+    equal(approvalsRequested, 2);
     domains.close?.();
   } finally {
     rmSync(dir, { recursive: true, force: true });

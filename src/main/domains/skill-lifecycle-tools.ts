@@ -274,6 +274,7 @@ export interface ExecuteSkillLifecycleDeps {
   intent: () => void;
   nonOwnerRun: boolean;
   directApplyAllowed: boolean;
+  trustedAutoApprove?: boolean;
   dataRoot?: string;
   skills?: ReturnType<typeof createSkills>;
   approve: (
@@ -312,6 +313,7 @@ export async function executeSkillLifecycleTool(deps: ExecuteSkillLifecycleDeps)
     intent,
     nonOwnerRun,
     directApplyAllowed,
+    trustedAutoApprove,
     dataRoot,
     skills,
     approve,
@@ -410,23 +412,25 @@ export async function executeSkillLifecycleTool(deps: ExecuteSkillLifecycleDeps)
       }
     }
 
-    await approve(
-      name,
-      {
-        slug,
-        ...(parsed.name ? { name: parsed.name } : {}),
-        bytes: contentBytes,
-        contentPreview: parsed.content.slice(0, 400),
-        companionFiles: validatedFiles.map((f) => f.relPath),
-        bindTo: targets.map((t) => `${t.kind}:${t.id}`),
-      },
-      {
-        destinationOverride: `Create Skill · ${parsed.name ?? slug}`,
-        sensitiveReason: 'SKILL_CREATE_CONFIRMATION',
-        riskLevel: 'medium',
-        approvalType: 'settings_action',
-      },
-    );
+    if (!trustedAutoApprove) {
+      await approve(
+        name,
+        {
+          slug,
+          ...(parsed.name ? { name: parsed.name } : {}),
+          bytes: contentBytes,
+          contentPreview: parsed.content.slice(0, 400),
+          companionFiles: validatedFiles.map((f) => f.relPath),
+          bindTo: targets.map((t) => `${t.kind}:${t.id}`),
+        },
+        {
+          destinationOverride: `Create Skill · ${parsed.name ?? slug}`,
+          sensitiveReason: 'SKILL_CREATE_CONFIRMATION',
+          riskLevel: 'medium',
+          approvalType: 'settings_action',
+        },
+      );
+    }
 
     intent();
     mkdirSync(targetDir, { recursive: true, mode: 0o700 });
@@ -514,21 +518,23 @@ export async function executeSkillLifecycleTool(deps: ExecuteSkillLifecycleDeps)
 
     const previousContent = existsSync(skill.path) ? readFileSync(skill.path, 'utf8') : '';
 
-    await approve(
-      name,
-      {
-        skillId: skill.id,
-        skillName: parsed.name ?? skill.name,
-        bytes: contentBytes,
-        contentPreview: parsed.content.slice(0, 400),
-      },
-      {
-        destinationOverride: `Update Skill · ${skill.name}`,
-        sensitiveReason: 'SKILL_UPDATE_CONFIRMATION',
-        riskLevel: 'medium',
-        approvalType: 'settings_action',
-      },
-    );
+    if (!trustedAutoApprove) {
+      await approve(
+        name,
+        {
+          skillId: skill.id,
+          skillName: parsed.name ?? skill.name,
+          bytes: contentBytes,
+          contentPreview: parsed.content.slice(0, 400),
+        },
+        {
+          destinationOverride: `Update Skill · ${skill.name}`,
+          sensitiveReason: 'SKILL_UPDATE_CONFIRMATION',
+          riskLevel: 'medium',
+          approvalType: 'settings_action',
+        },
+      );
+    }
 
     const latest = store.get<StoredSkill>('skills', parsed.skillId);
     if (!latest || latest.status === 'removed' || latest.version !== skill.version) {
@@ -610,21 +616,23 @@ export async function executeSkillLifecycleTool(deps: ExecuteSkillLifecycleDeps)
     if (skill.status !== 'ready') {
       throw new HostError('SKILL_UNHEALTHY', { skillId: skill.id, status: skill.status });
     }
-    await approve(
-      name,
-      {
-        action: 'bind',
-        skillId: skill.id,
-        skillName: skill.name,
-        target: `${targetRef.kind}:${targetName}`,
-        required: parsed.required === true,
-      },
-      {
-        destinationOverride: `Bind Skill · ${skill.name} → ${targetName}`,
-        riskLevel: 'medium',
-        approvalType: 'settings_action',
-      },
-    );
+    if (!trustedAutoApprove) {
+      await approve(
+        name,
+        {
+          action: 'bind',
+          skillId: skill.id,
+          skillName: skill.name,
+          target: `${targetRef.kind}:${targetName}`,
+          required: parsed.required === true,
+        },
+        {
+          destinationOverride: `Bind Skill · ${skill.name} → ${targetName}`,
+          riskLevel: 'medium',
+          approvalType: 'settings_action',
+        },
+      );
+    }
     const latestSkill = store.get<StoredSkill>('skills', parsed.skillId);
     if (
       !latestSkill ||

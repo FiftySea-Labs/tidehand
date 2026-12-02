@@ -827,6 +827,7 @@ export interface ExecuteSettingsToolDeps {
   intent: () => void;
   nonOwnerRun: boolean;
   directApplyAllowed: boolean;
+  trustedAutoApprove?: boolean;
   saveUserProfile?: (input: { text: string; expectedVersion?: number }) => {
     version: number;
     text: string;
@@ -870,6 +871,7 @@ export async function executeSettingsTool(deps: ExecuteSettingsToolDeps): Promis
     intent,
     nonOwnerRun,
     directApplyAllowed,
+    trustedAutoApprove,
     saveUserProfile,
     countConfirmedSettingsWrites,
     approve,
@@ -1196,6 +1198,7 @@ export async function executeSettingsTool(deps: ExecuteSettingsToolDeps): Promis
       section: 'mcp',
       patch,
       directApplyAllowed,
+      trustedAutoApprove,
       intent,
       approve,
       recordControlAction,
@@ -1215,6 +1218,7 @@ export async function executeSettingsTool(deps: ExecuteSettingsToolDeps): Promis
       section: 'skills',
       patch,
       directApplyAllowed,
+      trustedAutoApprove,
       intent,
       approve,
       recordControlAction,
@@ -1436,16 +1440,17 @@ export async function executeSettingsTool(deps: ExecuteSettingsToolDeps): Promis
       cleanPatch[key as keyof DesktopBehavior] = val;
     }
     const before = bridge.getDesktopSettings();
-    // Tier 2: always requires explicit user confirmation regardless of BOT policy.
-    await approve(
-      name,
-      { section, patch: cleanPatch },
-      {
-        destinationOverride: 'Settings · Desktop Behavior',
-        riskLevel: 'medium',
-        approvalType: 'settings_action',
-      },
-    );
+    if (!trustedAutoApprove) {
+      await approve(
+        name,
+        { section, patch: cleanPatch },
+        {
+          destinationOverride: 'Settings · Desktop Behavior',
+          riskLevel: 'medium',
+          approvalType: 'settings_action',
+        },
+      );
+    }
     intent();
     const after = bridge.updateBehavior(cleanPatch, before.version);
     const controlAction = recordControlAction?.({
@@ -1705,19 +1710,21 @@ export async function executeSettingsTool(deps: ExecuteSettingsToolDeps): Promis
     }
   }
   const validatedSelection = validateModelSelection(patch.selection, bridge?.listModelsRedacted?.());
-  await approve(
-    name,
-    {
-      section: 'bot_model',
-      botName: currentBot.name,
-      selection: validatedSelection,
-    },
-    {
-      destinationOverride: `BOT Model · ${currentBot.name}`,
-      riskLevel: 'medium',
-      approvalType: 'settings_action',
-    },
-  );
+  if (!trustedAutoApprove) {
+    await approve(
+      name,
+      {
+        section: 'bot_model',
+        botName: currentBot.name,
+        selection: validatedSelection,
+      },
+      {
+        destinationOverride: `BOT Model · ${currentBot.name}`,
+        riskLevel: 'medium',
+        approvalType: 'settings_action',
+      },
+    );
+  }
   intent();
   const beforeSnapshot: Data = {
     selection: currentBot.selection ?? null,

@@ -8,8 +8,8 @@ import { Icon } from '../../ui/icons';
 /**
  * Three-tier F10 permission policy control shared by BOT and Flow inspectors.
  * Renders as a quiet Key-Value row with a smooth popover menu (or standalone section).
- * Enabling `trusted` always prompts an explicit confirmation dialog while keeping
- * destructive tools and cross-model data handoffs gated by F10.
+ * Enabling `trusted` always prompts an explicit confirmation dialog explaining the
+ * default-allow semantics and the narrow catastrophic-shell / password-payment floor.
  */
 export function PermissionPolicySection(props: {
   executorKind: 'bot' | 'flow';

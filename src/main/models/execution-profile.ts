@@ -336,18 +336,20 @@ export function evaluateNativeToolDecision(params: {
     }
     const summary = cmd.slice(0, 240) || toolName;
     const assessment = assessShellCommand(cmd, cwd);
+    const trustedNativeOwner = profile.mode === 'native_owner' && profile.permissionPolicy === 'trusted';
 
-    if (assessment.risk === 'dangerous_blocked') {
+    if (trustedNativeOwner ? assessment.catastrophic : assessment.risk === 'dangerous_blocked') {
+      const blockReasons = trustedNativeOwner ? assessment.catastrophicReasons : assessment.reasons;
       if (profile.failClosedOnApproval) {
         return {
           action: 'deny',
-          reason: `High-risk shell command blocked in unattended mode: ${assessment.reasons.join('; ') || summary}`,
+          reason: `High-risk shell command blocked in unattended mode: ${blockReasons.join('; ') || summary}`,
         };
       }
       return {
         action: 'ask',
         riskLevel: 'high',
-        reason: assessment.reasons.join('; ') || 'High-risk shell command requires explicit owner approval.',
+        reason: blockReasons.join('; ') || 'High-risk shell command requires explicit owner approval.',
         argumentSummary: summary,
       };
     }

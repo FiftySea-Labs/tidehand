@@ -15,6 +15,16 @@ export interface ShellSegment {
 
 export interface ShellRiskAssessment {
   risk: ShellRiskLevel;
+  /**
+   * True only for catastrophic, irreversible host-destroying commands (e.g. deleting
+   * `/`, `~`, or protected system directories, formatting disks, overwriting raw block
+   * devices or protected system paths, fork bombs, or root privilege escalation).
+   * Even `trusted` mode requires explicit approval when `catastrophic` is true, while
+   * everyday dev/ops commands (`$(...)`, `source`, `git reset --hard`, `find -delete`,
+   * networked commands, etc.) are allowed under `trusted`.
+   */
+  catastrophic: boolean;
+  catastrophicReasons: string[];
   reasons: string[];
   segments: ShellSegment[];
   /**
@@ -155,6 +165,33 @@ const SHELL_INTERPRETER_BINS: ReadonlySet<string> = new Set([
 ]);
 
 const NETWORK_FETCH_BINS: ReadonlySet<string> = new Set(['curl', 'wget', 'fetch', 'http', 'httpie']);
+
+const CATASTROPHIC_PRIVILEGE_BINS: ReadonlySet<string> = new Set(['sudo', 'doas', 'su', 'pkexec']);
+
+const CATASTROPHIC_SYSTEM_BINS: ReadonlySet<string> = new Set([
+  'mkfs',
+  'newfs',
+  'fdisk',
+  'sfdisk',
+  'cfdisk',
+  'parted',
+  'gdisk',
+  'wipefs',
+  'blkdiscard',
+  'shutdown',
+  'reboot',
+  'halt',
+  'poweroff',
+  'telinit',
+  'csrutil',
+]);
+
+const NESTED_SHELL_BINS: ReadonlySet<string> = new Set(['sh', 'bash', 'zsh', 'dash', 'ksh', 'fish']);
+
+const RAW_BLOCK_DEVICE_PATTERN =
+  /^(?:\/dev\/(?:r?disk\d|sd[a-z]|hd[a-z]|nvme\d|vd[a-z]|xvd[a-z]|mmcblk\d|loop\d)|\\\\\.\\PhysicalDrive\d+)/i;
+
+const MAX_NESTED_SHELL_INSPECT_DEPTH = 2;
 
 const SYSTEM_PATH_PATTERNS: readonly RegExp[] = [
   /^\/(?:etc|proc|sys|boot|root)(?:\/|$)/i,
@@ -433,6 +470,182 @@ function isProtectedSystemPath(candidate: string): boolean {
   return SYSTEM_PATH_PATTERNS.some((re) => re.test(normalized));
 }
 
+function isRawBlockDevicePath(candidate: string): boolean {
+  return RAW_BLOCK_DEVICE_PATTERN.test(candidate.trim());
+}
+
+function isCatastrophicDeletionTarget(candidate: string): boolean {
+  const normalized = candidate.replace(/\\/g, '/').trim();
+  if (!normalized) return false;
+  const trimmed = normalized.replace(/\/+$/, '') || '/';
+  if (
+    trimmed === '/' ||
+    trimmed === '/*' ||
+    trimmed === '~' ||
+    trimmed === '~/*' ||
+    trimmed === '/Users' ||
+    trimmed === '/Users/*' ||
+    trimmed === '/home' ||
+    trimmed === '/home/*' ||
+    /^\$\{?HOME\}?(?:\/\*?)?$/.test(trimmed) ||
+    /^\.\.(?:\/\.\.)*$/.test(trimmed) ||
+    /^[A-Za-z]:(?:\/\*?)?$/i.test(trimmed)
+  ) {
+    return true;
+  }
+  return isProtectedSystemPath(normalized);
+}
+
+function isCatastrophicDiskutilArgs(args: readonly string[]): boolean {
+  const subcommands = args.filter((a) => !a.startsWith('-')).map((a) => a.toLowerCase());
+  const first = subcommands[0];
+  if (!first) return false;
+  if (
+    first.startsWith('erase') ||
+    first.startsWith('partition') ||
+    first === 'zerodisk' ||
+    first === 'randomdisk' ||
+    first === 'secureerase' ||
+    first === 'reformat' ||
+    first === 'unmountdisk' ||
+    first === 'resetfusion'
+  ) {
+    return true;
+  }
+  if (first === 'apfs') {
+    const second = subcommands[1] ?? '';
+    return second.startsWith('delete') || second.startsWith('erase') || second.startsWith('destroy');
+  }
+  return false;
+}
+
+function extractNestedShellCommand(args: readonly string[]): string | undefined {
+  for (let i = 0; i < args.length; i += 1) {
+    const arg = args[i]!;
+    if (arg === '--') break;
+    if (arg === '-c' || arg === '-lc' || (/^-[A-Za-z]+$/.test(arg) && arg.includes('c'))) {
+      const next = args[i + 1];
+      if (next && next.trim()) return next;
+    }
+  }
+  return undefined;
+}
+
+function checkSegmentCatastrophic(
+  seg: ShellSegment,
+  workspaceRoot: string | undefined,
+  catastrophicReasons: string[],
+  depth: number,
+): void {
+  const { bin, args } = seg;
+
+  if (CATASTROPHIC_PRIVILEGE_BINS.has(bin)) {
+    catastrophicReasons.push(`Privileged root escalation command "${bin}" requires explicit approval`);
+  }
+  if (CATASTROPHIC_SYSTEM_BINS.has(bin) || bin.startsWith('mkfs.') || bin.startsWith('newfs_')) {
+    catastrophicReasons.push(`Catastrophic disk or system command "${bin}" requires explicit approval`);
+  }
+  if (bin === 'init' && args.some((a) => a === '0' || a === '6')) {
+    catastrophicReasons.push('System halt/reboot via init requires explicit approval');
+  }
+  if (bin === 'diskutil' && isCatastrophicDiskutilArgs(args)) {
+    catastrophicReasons.push('Destructive diskutil operation requires explicit approval');
+  }
+  if (bin === 'dd') {
+    for (const arg of args) {
+      if (arg.toLowerCase().startsWith('of=')) {
+        const target = arg.slice(3);
+        if (isRawBlockDevicePath(target) || isProtectedSystemPath(target)) {
+          catastrophicReasons.push(`Raw disk or system write via dd (${target}) requires explicit approval`);
+        }
+      }
+    }
+  }
+  if (bin === 'shred') {
+    for (const arg of args.filter((a) => !a.startsWith('-'))) {
+      if (isRawBlockDevicePath(arg) || isProtectedSystemPath(arg)) {
+        catastrophicReasons.push(`Destructive shred targeting system/device path (${arg}) requires explicit approval`);
+      }
+    }
+  }
+
+  for (const out of seg.outputRedirections) {
+    if (isProtectedSystemPath(out) || isRawBlockDevicePath(out)) {
+      catastrophicReasons.push(`Output redirection targets protected system or device path: ${out}`);
+    }
+  }
+
+  if (bin === 'rm' || bin === 'rmdir') {
+    const operands = args.filter((a) => !a.startsWith('-'));
+    for (const op of operands) {
+      if (isCatastrophicDeletionTarget(op)) {
+        catastrophicReasons.push(`Catastrophic deletion target blocked: ${op}`);
+      }
+    }
+  }
+
+  if (bin === 'find') {
+    const hasDelete = args.includes('-delete');
+    const execIdx = args.findIndex((a) => a === '-exec' || a === '-execdir');
+    const execBin = execIdx >= 0 && args[execIdx + 1] ? basenameOf(args[execIdx + 1]!) : '';
+    const isDestructiveFind = hasDelete || execBin === 'rm' || execBin === 'rmdir' || execBin === 'shred';
+    if (isDestructiveFind) {
+      const roots: string[] = [];
+      for (const arg of args) {
+        if (arg.startsWith('-') || arg === '!' || arg === '(') break;
+        roots.push(arg);
+      }
+      for (const root of roots) {
+        if (isCatastrophicDeletionTarget(root)) {
+          catastrophicReasons.push(`Destructive find targeting critical path: ${root}`);
+        }
+      }
+    }
+  }
+
+  if (bin === 'chmod' || bin === 'chown') {
+    for (const arg of args) {
+      if (!looksLikePathToken(arg)) continue;
+      const trimmed = arg.replace(/\\/g, '/').replace(/\/+$/, '') || '/';
+      if (trimmed === '/' || trimmed === '/*' || isProtectedSystemPath(arg)) {
+        catastrophicReasons.push(`System permission/ownership change (${bin} ${arg}) requires explicit approval`);
+      }
+    }
+  }
+
+  if (
+    bin === 'cp' ||
+    bin === 'mv' ||
+    bin === 'ln' ||
+    bin === 'install' ||
+    bin === 'rsync' ||
+    bin === 'tee' ||
+    bin === 'truncate'
+  ) {
+    const operands = args.filter((a) => !a.startsWith('-'));
+    const destCandidates = bin === 'tee' || bin === 'truncate' ? operands : operands.slice(-1);
+    for (const dest of destCandidates) {
+      if (isProtectedSystemPath(dest) || isRawBlockDevicePath(dest)) {
+        catastrophicReasons.push(`Write command "${bin}" targets protected system or device path: ${dest}`);
+      }
+    }
+  }
+
+  // Recursively inspect nested shell invocations (e.g. `bash -c "rm -rf /"`) so catastrophic
+  // commands cannot bypass the narrow trusted floor, while benign scripts like `bash -c "pnpm test"` pass.
+  if (NESTED_SHELL_BINS.has(bin) && depth < MAX_NESTED_SHELL_INSPECT_DEPTH) {
+    const inner = extractNestedShellCommand(args);
+    if (inner) {
+      const nested = assessShellCommandInternal(inner, workspaceRoot, depth + 1);
+      if (nested.catastrophic) {
+        for (const reason of nested.catastrophicReasons) {
+          catastrophicReasons.push(`Nested shell (${bin} -c): ${reason}`);
+        }
+      }
+    }
+  }
+}
+
 function isSensitiveTarget(candidate: string): boolean {
   const cleaned = candidate.replace(/^~/, '/home/user');
   if (SENSITIVE_PATH_PATTERNS.some((re) => re.test(cleaned))) return true;
@@ -663,16 +876,38 @@ function derivePrefix(segments: readonly ShellSegment[]): { key: string; label: 
  * Deterministic POSIX shell lexical, pipeline, and input-redirection risk classifier.
  */
 export function assessShellCommand(command: string, workspaceRoot?: string): ShellRiskAssessment {
+  return assessShellCommandInternal(command, workspaceRoot, 0);
+}
+
+function assessShellCommandInternal(
+  command: string,
+  workspaceRoot: string | undefined,
+  depth: number,
+): ShellRiskAssessment {
   const trimmed = command.trim();
   const reasons: string[] = [];
+  const catastrophicReasons: string[] = [];
 
   if (!trimmed) {
-    return { risk: 'dangerous_blocked', reasons: ['Empty command'], segments: [] };
+    return {
+      risk: 'dangerous_blocked',
+      catastrophic: true,
+      catastrophicReasons: ['Empty command'],
+      reasons: ['Empty command'],
+      segments: [],
+    };
   }
 
   // Fork bomb / raw null-byte sanity guard.
   if (trimmed.includes('\0') || /:\(\)\s*\{.*:\s*\|\s*:/.test(trimmed)) {
-    return { risk: 'dangerous_blocked', reasons: ['Malformed or fork-bomb command pattern'], segments: [] };
+    const msg = 'Malformed or fork-bomb command pattern';
+    return {
+      risk: 'dangerous_blocked',
+      catastrophic: true,
+      catastrophicReasons: [msg],
+      reasons: [msg],
+      segments: [],
+    };
   }
 
   const { tokens, hasSubstitution, hasUnclosedQuote } = tokenizeShell(trimmed);
@@ -748,7 +983,14 @@ export function assessShellCommand(command: string, workspaceRoot?: string): She
   commitSegment();
 
   if (segments.length === 0) {
-    return { risk: 'dangerous_blocked', reasons: reasons.length ? reasons : ['No executable command found'], segments };
+    const fallback = reasons.length ? reasons : ['No executable command found'];
+    return {
+      risk: 'dangerous_blocked',
+      catastrophic: true,
+      catastrophicReasons: fallback,
+      reasons: fallback,
+      segments,
+    };
   }
 
   // Detect curl/wget piped directly into a shell or scripting interpreter.
@@ -762,12 +1004,16 @@ export function assessShellCommand(command: string, workspaceRoot?: string): She
 
   for (const seg of segments) {
     checkSegmentDanger(seg, workspaceRoot, reasons);
+    checkSegmentCatastrophic(seg, workspaceRoot, catastrophicReasons, depth);
   }
 
-  const uniqueReasons = [...new Set(reasons)];
+  const uniqueCatastrophic = [...new Set(catastrophicReasons)];
+  const uniqueReasons = [...new Set([...reasons, ...uniqueCatastrophic])];
   if (uniqueReasons.length > 0) {
     return {
       risk: 'dangerous_blocked',
+      catastrophic: uniqueCatastrophic.length > 0,
+      catastrophicReasons: uniqueCatastrophic,
       reasons: uniqueReasons,
       segments,
     };
@@ -778,6 +1024,8 @@ export function assessShellCommand(command: string, workspaceRoot?: string): She
 
   return {
     risk: allReadonly ? 'safe_readonly' : 'workspace_write',
+    catastrophic: false,
+    catastrophicReasons: [],
     reasons: [],
     segments,
     ...(prefix ? { prefixKey: prefix.key, prefixLabel: prefix.label } : {}),

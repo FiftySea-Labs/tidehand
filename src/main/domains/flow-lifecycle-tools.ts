@@ -259,6 +259,7 @@ export interface ExecuteFlowLifecycleDeps {
   intent: () => void;
   principalPolicy?: PrincipalAclPolicy;
   nonOwnerRun: boolean;
+  trustedAutoApprove?: boolean;
   flows: () => Flows;
   skills?: ReturnType<typeof createSkills>;
   approve: (
@@ -297,6 +298,7 @@ export async function executeFlowLifecycleTool(deps: ExecuteFlowLifecycleDeps): 
     intent,
     principalPolicy,
     nonOwnerRun,
+    trustedAutoApprove,
     flows,
     skills,
     approve,
@@ -434,22 +436,24 @@ export async function executeFlowLifecycleTool(deps: ExecuteFlowLifecycleDeps): 
     }
   }
 
-  await approve(
-    name,
-    {
-      flowId: existing.id,
-      flowName: typeof mergedDefinition.name === 'string' ? mergedDefinition.name : existing.name,
-      changedFields: [...patchKeys, ...(opsList?.length ? [`ops(${opsList.length})`] : [])],
-      stepCount: Array.isArray(mergedDefinition.steps) ? mergedDefinition.steps.length : existing.steps.length,
-      ...(uniqueSkillIds !== undefined ? { skillCount: uniqueSkillIds.length } : {}),
-    },
-    {
-      destinationOverride: `Update Flow · ${existing.name}`,
-      sensitiveReason: 'FLOW_UPDATE_CONFIRMATION',
-      riskLevel: 'medium',
-      approvalType: 'flow_lifecycle',
-    },
-  );
+  if (!trustedAutoApprove) {
+    await approve(
+      name,
+      {
+        flowId: existing.id,
+        flowName: typeof mergedDefinition.name === 'string' ? mergedDefinition.name : existing.name,
+        changedFields: [...patchKeys, ...(opsList?.length ? [`ops(${opsList.length})`] : [])],
+        stepCount: Array.isArray(mergedDefinition.steps) ? mergedDefinition.steps.length : existing.steps.length,
+        ...(uniqueSkillIds !== undefined ? { skillCount: uniqueSkillIds.length } : {}),
+      },
+      {
+        destinationOverride: `Update Flow · ${existing.name}`,
+        sensitiveReason: 'FLOW_UPDATE_CONFIRMATION',
+        riskLevel: 'medium',
+        approvalType: 'flow_lifecycle',
+      },
+    );
+  }
 
   const latest = flowsApi.active(parsed.flowId);
   if (latest.version !== existing.version) {

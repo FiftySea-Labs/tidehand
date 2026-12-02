@@ -403,7 +403,7 @@ test('Conversational Schedule tools enforce L2/L3 approval with next-3 preview, 
     const bot = harness.domains.handlers['bots.save']({
       name: 'Digest Bot',
       role: 'News monitor',
-      permissionPolicy: 'trusted', // Even under trusted policy, schedule mutations MUST ask L2/L3 approval!
+      permissionPolicy: 'workspace_auto',
     }) as { id: string };
 
     const msg = harness.domains.handlers['conversations.send']({

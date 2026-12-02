@@ -31,6 +31,7 @@ import { HostError, type Data, type Execution, type Item, type Store } from '../
 import type { PrincipalAclPolicy } from '../remote/acl';
 import { id } from './common';
 import { assertNoSecretFields, assertOwnerSettingsWrite } from './settings-tools';
+import { assessShellCommand } from './shell-guard';
 import { within } from './skills';
 import { defineBuiltinTool, parseToolArguments, type BuiltinToolSpec } from './tool-registry';
 import { isSensitiveWorkspacePath } from './turn-changes';
@@ -386,6 +387,7 @@ export async function executeEngineeringTool(deps: {
   intent: () => void;
   principalPolicy?: PrincipalAclPolicy;
   nonOwnerRun: boolean;
+  trustedAutoApprove?: boolean;
   dataRoot?: string;
   capabilities?: EngineeringCapabilities;
   commandRunner?: EngineeringCommandRunner;
@@ -411,6 +413,7 @@ export async function executeEngineeringTool(deps: {
     intent,
     principalPolicy,
     nonOwnerRun,
+    trustedAutoApprove,
     dataRoot,
     capabilities,
     commandRunner = defaultEngineeringRunner,
@@ -583,15 +586,17 @@ export async function executeEngineeringTool(deps: {
 
       if (parsed.action === 'remove') {
         if (!existing) throw new HostError('SSH_HOST_NOT_FOUND', { alias: parsed.alias });
-        await approve(
-          name,
-          { action: 'remove', alias: existing.alias, host: existing.host },
-          {
-            destinationOverride: `SSH Host · ${existing.alias}`,
-            riskLevel: 'medium',
-            approvalType: 'engineering_ssh',
-          },
-        );
+        if (!trustedAutoApprove) {
+          await approve(
+            name,
+            { action: 'remove', alias: existing.alias, host: existing.host },
+            {
+              destinationOverride: `SSH Host · ${existing.alias}`,
+              riskLevel: 'medium',
+              approvalType: 'engineering_ssh',
+            },
+          );
+        }
         intent();
         store.remove(SSH_HOSTS_TABLE, existing.id);
         return { ok: true, action: 'remove', alias: existing.alias };
@@ -614,11 +619,13 @@ export async function executeEngineeringTool(deps: {
         }
       }
 
-      await approve(
-        name,
-        { action: parsed.action, alias: parsed.alias, host: nextHost, port: nextPort, username: nextUser },
-        { destinationOverride: `SSH Host · ${parsed.alias}`, riskLevel: 'medium', approvalType: 'engineering_ssh' },
-      );
+      if (!trustedAutoApprove) {
+        await approve(
+          name,
+          { action: parsed.action, alias: parsed.alias, host: nextHost, port: nextPort, username: nextUser },
+          { destinationOverride: `SSH Host · ${parsed.alias}`, riskLevel: 'medium', approvalType: 'engineering_ssh' },
+        );
+      }
       intent();
       const now = Date.now();
       const saved = store.put<SshHostRecord>(SSH_HOSTS_TABLE, {
@@ -661,16 +668,21 @@ export async function executeEngineeringTool(deps: {
     if (!host) throw new HostError('SSH_HOST_NOT_FOUND', { alias: parsed.alias });
     const timeoutMs = (parsed.timeoutSec ?? 20) * 1000;
 
-    await approve(
-      name,
-      { alias: host.alias, target: `${host.username}@${host.host}:${host.port}`, command: parsed.command },
-      {
-        destinationOverride: `SSH · ${host.alias} (${host.host})`,
-        sensitiveReason: 'SSH_REMOTE_EXECUTION_CONFIRMATION',
-        riskLevel: 'high',
-        approvalType: 'engineering_ssh',
-      },
-    );
+    const sshShellAssessment = assessShellCommand(parsed.command);
+    if (!trustedAutoApprove || sshShellAssessment.catastrophic) {
+      await approve(
+        name,
+        { alias: host.alias, target: `${host.username}@${host.host}:${host.port}`, command: parsed.command },
+        {
+          destinationOverride: `SSH · ${host.alias} (${host.host})`,
+          sensitiveReason: sshShellAssessment.catastrophic
+            ? 'SHELL_DANGEROUS_COMMAND_REVIEW'
+            : 'SSH_REMOTE_EXECUTION_CONFIRMATION',
+          riskLevel: 'high',
+          approvalType: 'engineering_ssh',
+        },
+      );
+    }
 
     let resolvedIdentityFile = host.identityFile ? expandHomePath(host.identityFile) : undefined;
     let ephemeralKeyDir: string | undefined;
@@ -848,21 +860,23 @@ export async function executeEngineeringTool(deps: {
     ];
   }
 
-  await approve(
-    name,
-    {
-      serial: parsed.serial,
-      action: parsed.action,
-      ...(parsed.packageName ? { packageName: parsed.packageName } : {}),
-      ...(parsed.keyEvent ? { keyEvent: parsed.keyEvent } : {}),
-    },
-    {
-      destinationOverride: `Android ADB · ${parsed.serial}`,
-      sensitiveReason: 'ANDROID_DEVICE_ACTION_CONFIRMATION',
-      riskLevel: 'high',
-      approvalType: 'engineering_android',
-    },
-  );
+  if (!trustedAutoApprove) {
+    await approve(
+      name,
+      {
+        serial: parsed.serial,
+        action: parsed.action,
+        ...(parsed.packageName ? { packageName: parsed.packageName } : {}),
+        ...(parsed.keyEvent ? { keyEvent: parsed.keyEvent } : {}),
+      },
+      {
+        destinationOverride: `Android ADB · ${parsed.serial}`,
+        sensitiveReason: 'ANDROID_DEVICE_ACTION_CONFIRMATION',
+        riskLevel: 'high',
+        approvalType: 'engineering_android',
+      },
+    );
+  }
   intent();
   const res = await commandRunner('adb', adbArgs, 15_000);
   return {

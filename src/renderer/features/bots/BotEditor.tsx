@@ -2,6 +2,7 @@ import { resolveBotAvatar, type EntityAvatarConfig } from '@tidehand/avatar-kit'
 import { createSignal, For, Show } from 'solid-js';
 import { createHostAction, createHostQuery, invoke, refreshHostViews } from '../../app/host';
 import { href } from '../../app/navigation';
+import { useRemoteContext } from '../../app/remote-context';
 import { usePreferences } from '../../i18n/preferences';
 import { AvatarPicker } from '../../shared/avatar/AvatarPicker';
 import { Action, ChoiceGroup, Empty, Field, Modal, PageHead } from '../../ui/components';
@@ -15,6 +16,7 @@ import type { Bot, BotPermissionPolicy } from './live-types';
 
 export function BotEditor(props: { bot?: Bot; onSave: (bot: Bot) => void }) {
   const { t } = usePreferences();
+  const remote = useRemoteContext();
   const [name, setName] = createSignal(props.bot?.name ?? '');
   const [summary, setSummary] = createSignal(props.bot?.summary ?? '');
   const [role, setRole] = createSignal(props.bot?.role ?? '');
@@ -29,7 +31,21 @@ export function BotEditor(props: { bot?: Bot; onSave: (bot: Bot) => void }) {
   const [permissionPolicy, setPermissionPolicy] = createSignal<BotPermissionPolicy>(
     props.bot?.permissionPolicy ?? 'workspace_auto',
   );
+  const [confirmTrusted, setConfirmTrusted] = createSignal(false);
   const [starterPrompts, setStarterPrompts] = createSignal<string[]>(props.bot?.starterPrompts ?? []);
+
+  function handleSelectPermissionPolicy(next: BotPermissionPolicy) {
+    if (next === permissionPolicy()) return;
+    if (next === 'trusted') {
+      if (remote.isRemote()) {
+        remote.notifyRemoteReadOnly(t('desktop.bots.trustedPermissionModeCanOnly'));
+        return;
+      }
+      setConfirmTrusted(true);
+      return;
+    }
+    setPermissionPolicy(next);
+  }
 
   function updateStarter(index: number, value: string) {
     setStarterPrompts((items) => items.map((item, i) => (i === index ? value : item)));
@@ -102,7 +118,7 @@ export function BotEditor(props: { bot?: Bot; onSave: (bot: Bot) => void }) {
             { value: 'workspace_auto', label: t('desktop.bots.workspaceAuto') },
             { value: 'trusted', label: t('desktop.bots.trusted') },
           ]}
-          onChange={setPermissionPolicy}
+          onChange={handleSelectPermissionPolicy}
         />
       </div>
       <div class="field">
@@ -140,6 +156,25 @@ export function BotEditor(props: { bot?: Bot; onSave: (bot: Bot) => void }) {
           </div>
         </Show>
       </div>
+      <Show when={confirmTrusted()}>
+        <Modal title={t('desktop.bots.enableTrustedPolicy')} onClose={() => setConfirmTrusted(false)}>
+          <div class="live-stack">
+            <p>{t('desktop.bots.trustedModeAllowsThisBot')}</p>
+            <div class="dialog-footer-actions">
+              <Action onClick={() => setConfirmTrusted(false)}>{t('desktop.base.cancel')}</Action>
+              <Action
+                primary
+                onClick={() => {
+                  setConfirmTrusted(false);
+                  setPermissionPolicy('trusted');
+                }}
+              >
+                {t('desktop.bots.enableTrusted')}
+              </Action>
+            </div>
+          </div>
+        </Modal>
+      </Show>
     </LiveForm>
   );
 }

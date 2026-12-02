@@ -617,11 +617,13 @@ export async function executeBotCollabTool(deps: ExecuteBotCollabDeps): Promise<
     }
     for (const botId of parsed.memberBotIds) bots().active(botId);
 
-    await approve(
-      name,
-      { action: 'create', name: parsed.name, memberCount: parsed.memberBotIds.length },
-      { destinationOverride: `Create Group Chat · ${parsed.name}`, riskLevel: 'medium', approvalType: 'bot_collab' },
-    );
+    if (!trustedAutoApprove) {
+      await approve(
+        name,
+        { action: 'create', name: parsed.name, memberCount: parsed.memberBotIds.length },
+        { destinationOverride: `Create Group Chat · ${parsed.name}`, riskLevel: 'medium', approvalType: 'bot_collab' },
+      );
+    }
     intent();
     const saved = groupChats.handlers['groupChats.save']({
       name: parsed.name,
@@ -651,20 +653,22 @@ export async function executeBotCollabTool(deps: ExecuteBotCollabDeps): Promise<
     const currentSet = new Set(currentMembers);
     const addBotIds = parsed.memberBotIds.filter((idVal) => !currentSet.has(idVal));
     const removeBotIds = currentMembers.filter((idVal) => !desiredSet.has(idVal));
-    await approve(
-      name,
-      {
-        action: 'update_members',
-        groupChatId: parsed.groupChatId,
-        name: existing.name,
-        memberCount: parsed.memberBotIds.length,
-      },
-      {
-        destinationOverride: `Update Group Chat · ${existing.name ?? parsed.groupChatId}`,
-        riskLevel: 'medium',
-        approvalType: 'bot_collab',
-      },
-    );
+    if (!trustedAutoApprove) {
+      await approve(
+        name,
+        {
+          action: 'update_members',
+          groupChatId: parsed.groupChatId,
+          name: existing.name,
+          memberCount: parsed.memberBotIds.length,
+        },
+        {
+          destinationOverride: `Update Group Chat · ${existing.name ?? parsed.groupChatId}`,
+          riskLevel: 'medium',
+          approvalType: 'bot_collab',
+        },
+      );
+    }
     intent();
     const updated = groupChats.handlers['groupChats.updateMembers']({
       groupChatId: parsed.groupChatId,
@@ -687,15 +691,17 @@ export async function executeBotCollabTool(deps: ExecuteBotCollabDeps): Promise<
   const existing = groupChats.handlers['groupChats.get']({ groupChatId: parsed.groupChatId }) as Data & {
     name?: string;
   };
-  await approve(
-    name,
-    { action: 'send', groupChatId: parsed.groupChatId, name: existing.name, textPreview: parsed.text.slice(0, 300) },
-    {
-      destinationOverride: `Group Chat · ${existing.name ?? parsed.groupChatId}`,
-      riskLevel: 'medium',
-      approvalType: 'bot_collab',
-    },
-  );
+  if (!trustedAutoApprove) {
+    await approve(
+      name,
+      { action: 'send', groupChatId: parsed.groupChatId, name: existing.name, textPreview: parsed.text.slice(0, 300) },
+      {
+        destinationOverride: `Group Chat · ${existing.name ?? parsed.groupChatId}`,
+        riskLevel: 'medium',
+        approvalType: 'bot_collab',
+      },
+    );
+  }
   intent();
   const sent = groupChats.handlers['groupChats.send']({
     groupChatId: parsed.groupChatId,

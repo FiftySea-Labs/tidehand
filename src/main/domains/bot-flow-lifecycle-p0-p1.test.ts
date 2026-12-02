@@ -264,7 +264,7 @@ test('P0 end-to-end BOT migration flow: create_bot + AGENTS.md + create_skill + 
     const chief = harness.domains.handlers['bots.save']({
       name: '大总管',
       role: '统筹一切',
-      permissionPolicy: 'trusted',
+      permissionPolicy: 'workspace_auto',
     }) as { id: string };
     const sent = harness.domains.handlers['conversations.send']({
       botId: chief.id,

@@ -346,6 +346,7 @@ test('P2-2 Multi-BOT async background tasks (start/get/cancel) and manage_group_
     let groupCreateResult: Data | undefined;
     let groupListResult: Data | undefined;
     let groupUpdateResult: Data | undefined;
+    let bossPrimaryDone = false;
 
     h.setModel(async (execution, attemptId) => {
       if (execution.run.request.executor.id === workerA.id) {
@@ -359,6 +360,10 @@ test('P2-2 Multi-BOT async background tasks (start/get/cancel) and manage_group_
         });
         return { text: 'Worker B slow' };
       }
+      if (bossPrimaryDone) {
+        return { text: 'Wakeup acknowledged' };
+      }
+      bossPrimaryDone = true;
 
       // Boss starts two background tasks
       const startedA = (await execution.callTool(attemptId, 't1', 'tool_call', {
@@ -414,22 +419,7 @@ test('P2-2 Multi-BOT async background tasks (start/get/cancel) and manage_group_
       text: 'Coordinate team',
     }) as { runId: string };
 
-    // Group create & update_members require F10 approval
-    const grpAttn1 = await h.waitAttention(submitted.runId);
-    h.runtime.handlers['attention.respond']({
-      attentionId: grpAttn1.id,
-      expectedVersion: grpAttn1.version,
-      requestId: 'resp-grp-1',
-      decision: 'allow',
-    });
-    const grpAttn2 = await h.waitAttention(submitted.runId);
-    h.runtime.handlers['attention.respond']({
-      attentionId: grpAttn2.id,
-      expectedVersion: grpAttn2.version,
-      requestId: 'resp-grp-2',
-      decision: 'allow',
-    });
-
+    // Under owner `trusted` policy, background task delegation and manage_group_chat execute without prompts.
     const done = await h.waitRun(submitted.runId);
     assert.equal(done.status, 'succeeded');
     assert.equal(cancelResult?.cancelled, true);

@@ -486,6 +486,7 @@ export async function executeScheduleTool(
   hooks?: ScheduleToolHooks,
   principalPolicy?: PrincipalAclPolicy,
   directApply = false,
+  trustedAutoApprove = false,
 ): Promise<Data> {
   const { run } = execution;
   const nonOwner = Boolean(principalPolicy && !isOwnerPolicy(principalPolicy));
@@ -957,21 +958,23 @@ export async function executeScheduleTool(
     const existing = getActiveRule(store, input.scheduleId);
     assertWritableRule(run, existing, name);
 
-    await approveAction(
-      name,
-      {
-        scheduleId: existing.id,
-        name: existing.name,
-        mode: existing.mode,
-        frequency: existing.frequency,
-        destructive: true,
-      },
-      {
-        destinationOverride: `Schedule (${existing.name})`,
-        sensitiveReason: 'SCHEDULE_DELETE_CONFIRMATION',
-        destructive: true,
-      },
-    );
+    if (!trustedAutoApprove) {
+      await approveAction(
+        name,
+        {
+          scheduleId: existing.id,
+          name: existing.name,
+          mode: existing.mode,
+          frequency: existing.frequency,
+          destructive: true,
+        },
+        {
+          destinationOverride: `Schedule (${existing.name})`,
+          sensitiveReason: 'SCHEDULE_DELETE_CONFIRMATION',
+          destructive: true,
+        },
+      );
+    }
 
     const latest = getActiveRule(store, input.scheduleId);
     if (latest.version !== existing.version) throw new HostError('TOOL_TARGET_CHANGED');
@@ -1003,18 +1006,20 @@ export async function executeScheduleTool(
       throw new HostError('TOOL_NOT_AVAILABLE', { toolName: name });
     }
 
-    await approveAction(
-      name,
-      {
-        scheduleId: existing.id,
-        name: existing.name,
-        mode: existing.mode,
-        frequency: existing.frequency,
-      },
-      {
-        destinationOverride: `Schedule (${existing.name})`,
-      },
-    );
+    if (!trustedAutoApprove) {
+      await approveAction(
+        name,
+        {
+          scheduleId: existing.id,
+          name: existing.name,
+          mode: existing.mode,
+          frequency: existing.frequency,
+        },
+        {
+          destinationOverride: `Schedule (${existing.name})`,
+        },
+      );
+    }
 
     const latest = getActiveRule(store, input.scheduleId);
     if (latest.version !== existing.version) throw new HostError('TOOL_TARGET_CHANGED');

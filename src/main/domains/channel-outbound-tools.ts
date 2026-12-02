@@ -99,6 +99,7 @@ export interface ExecuteChannelOutboundDeps {
   input: Data;
   intent: () => void;
   principalPolicy?: PrincipalAclPolicy;
+  trustedAutoApprove?: boolean;
   channelBridge?: ChannelBridge;
   approve: (
     toolName: string,
@@ -113,7 +114,7 @@ export interface ExecuteChannelOutboundDeps {
 }
 
 export async function executeChannelOutboundTool(deps: ExecuteChannelOutboundDeps): Promise<Data> {
-  const { execution, name, input, intent, principalPolicy, channelBridge, approve } = deps;
+  const { execution, name, input, intent, principalPolicy, trustedAutoApprove, channelBridge, approve } = deps;
   if (!channelBridge) {
     throw new HostError('TOOL_NOT_AVAILABLE', {
       toolName: name,
@@ -167,7 +168,7 @@ export async function executeChannelOutboundTool(deps: ExecuteChannelOutboundDep
         reason: 'Scheduled/Flow autonomous IM delivery is only allowed to an owner DM with pushSchedules enabled.',
       });
     }
-  } else {
+  } else if (!trustedAutoApprove) {
     await approve(
       name,
       {
