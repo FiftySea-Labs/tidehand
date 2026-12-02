@@ -1,16 +1,24 @@
-import { Show } from 'solid-js';
-import { Icon, TideMark } from '../../ui/icons';
+import { type AvatarLiveState, type EntityAvatarConfig, resolveBotAvatar } from '@tidehand/avatar-kit';
+import { EntityAvatar, type EntityAvatarSize } from '../../shared/avatar/EntityAvatar';
 
-export function Avatar(props: { bot: { id: string; avatarColor?: string }; size?: 'small' | 'medium' | 'large' }) {
-  const tone = () => (props.bot.avatarColor ? `avatar-tone-${props.bot.avatarColor}` : `avatar-${props.bot.id}`);
+export function Avatar(props: {
+  bot: { id: string; name?: string; avatarColor?: string; avatar?: EntityAvatarConfig };
+  size?: EntityAvatarSize;
+  state?: AvatarLiveState;
+  alive?: boolean;
+  hideEyes?: boolean;
+  class?: string;
+}) {
   return (
-    <span class={`avatar ${tone()} avatar-${props.size ?? 'medium'}`} aria-hidden="true">
-      <Show
-        when={props.bot.id === 'harbor'}
-        fallback={<Icon name={props.bot.id === 'atlas' ? 'compass' : 'feather'} />}
-      >
-        <TideMark />
-      </Show>
-    </span>
+    <EntityAvatar
+      entity="bot"
+      config={resolveBotAvatar(props.bot)}
+      name={props.bot.name}
+      size={props.size ?? 'medium'}
+      state={props.state}
+      alive={props.alive}
+      hideEyes={props.hideEyes}
+      class={props.class}
+    />
   );
 }

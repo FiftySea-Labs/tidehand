@@ -1,3 +1,4 @@
+import type { AvatarLiveState } from '@tidehand/avatar-kit';
 import { createSignal, Show } from 'solid-js';
 import type { ExecutorPermissionPolicy, ModelSelection } from '../../../shared/host';
 import { createHostAction, createHostQuery, invoke, refreshHostViews } from '../../app/host';
@@ -23,7 +24,7 @@ import type { Bot, Conversation } from './live-types';
  * Structured BOT inspector with a calm right-rail layout:
  * centered identity, neutral segmented tabs, shared Model/Workspace/Permission/Capabilities, and Schedules.
  */
-export function BotInspector(props: { bot: Bot; session?: Conversation }) {
+export function BotInspector(props: { bot: Bot; session?: Conversation; liveState?: AvatarLiveState }) {
   const { t } = usePreferences();
   const [tab, setTab] = createSignal<'overview' | 'files' | 'memory' | 'activity'>('overview');
   const [inviteOpen, setInviteOpen] = createSignal(false);
@@ -73,7 +74,7 @@ export function BotInspector(props: { bot: Bot; session?: Conversation }) {
   return (
     <>
       <div class="inspector-identity">
-        <Avatar bot={props.bot} size="large" />
+        <Avatar bot={props.bot} size="large" state={props.liveState} alive />
         <h2>{props.bot.name}</h2>
         <span class="live-wrap">{props.bot.summary || props.bot.role}</span>
       </div>

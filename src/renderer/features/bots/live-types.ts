@@ -1,3 +1,4 @@
+import type { EntityAvatarConfig } from '@tidehand/avatar-kit';
 import type { BrowserProfileBinding } from '../../../shared/browser';
 import type {
   A2uiSurfaceBlock,
@@ -39,6 +40,7 @@ export interface Bot {
   role: string;
   summary?: string;
   avatarColor?: string;
+  avatar?: EntityAvatarConfig;
   workspacePath?: string;
   hasWorkspace?: boolean;
   workspaceLabel?: string;

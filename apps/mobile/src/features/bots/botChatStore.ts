@@ -1,3 +1,4 @@
+import type { EntityAvatarConfig } from '@tidehand/avatar-kit';
 import type { FlowStepExecutionState, RemoteRpcClient } from '@tidehand/remote-protocol';
 
 export interface MobileBotSummary {
@@ -6,6 +7,7 @@ export interface MobileBotSummary {
   role?: string;
   summary?: string;
   avatarColor?: string;
+  avatar?: EntityAvatarConfig;
   hasWorkspace?: boolean;
   workspaceLabel?: string;
   starterPrompts?: string[];

@@ -1,5 +1,6 @@
 import { existsSync, realpathSync, statSync } from 'node:fs';
 import { isAbsolute } from 'node:path';
+import { type EntityAvatarConfig, normalizeAvatarTone, normalizeEntityAvatarConfig } from '@tidehand/avatar-kit';
 import { normalizeBrowserProfileBinding, type BrowserProfileBinding } from '../../shared/browser';
 import {
   HostError,
@@ -62,7 +63,6 @@ import { BOT_CAPABILITY_PROMPT } from './capability-prompt';
 import { formatWorkspaceRosterPrompt } from './object-calls';
 import { consumeRunDeliverableAttachments } from './attach-file-tool';
 
-const AVATAR_COLORS = new Set(['coral', 'slate', 'sage', 'amber', 'ink']);
 const PERMISSION_POLICIES = new Set<BotPermissionPolicy>(['ask', 'workspace_auto', 'trusted']);
 
 export type Bot = Item & {
@@ -71,6 +71,7 @@ export type Bot = Item & {
   role: string;
   summary?: string;
   avatarColor?: string;
+  avatar?: EntityAvatarConfig;
   workspacePath?: string;
   permissionPolicy?: BotPermissionPolicy;
   permissionPolicyExplicit?: boolean;
@@ -169,8 +170,18 @@ function normalizePermissionPolicy(value: unknown): BotPermissionPolicy {
 
 function normalizeAvatarColor(value: unknown): string | undefined {
   if (value === undefined || value === null || value === '') return undefined;
-  if (typeof value === 'string' && AVATAR_COLORS.has(value)) return value;
+  const normalized = normalizeAvatarTone(value);
+  if (normalized) return normalized;
   throw new HostError('INVALID_FIELD', { field: 'avatarColor' });
+}
+
+function normalizeBotAvatar(value: unknown): EntityAvatarConfig | undefined {
+  if (value === undefined || value === null) return undefined;
+  try {
+    return normalizeEntityAvatarConfig(value, 'bot');
+  } catch {
+    throw new HostError('INVALID_FIELD', { field: 'avatar' });
+  }
 }
 
 function normalizeAutoCompactThreshold(value: unknown): number | undefined {
@@ -597,9 +608,18 @@ export function createBots(
           const summary = Object.hasOwn(input, 'summary')
             ? optionalText(input.summary, 'summary', 240)
             : previous?.summary;
-          const avatarColor = Object.hasOwn(input, 'avatarColor')
+          const rawAvatar = Object.hasOwn(input, 'avatar') ? normalizeBotAvatar(input.avatar) : previous?.avatar;
+          const explicitColor = Object.hasOwn(input, 'avatarColor')
             ? normalizeAvatarColor(input.avatarColor)
-            : previous?.avatarColor;
+            : previous?.avatarColor
+              ? normalizeAvatarTone(previous.avatarColor)
+              : undefined;
+          // Keep structured `avatar.tone` and legacy `avatarColor` synchronized.
+          const avatar =
+            rawAvatar && explicitColor && !Object.hasOwn(input, 'avatar')
+              ? ({ ...rawAvatar, tone: explicitColor } as EntityAvatarConfig)
+              : rawAvatar;
+          const avatarColor = avatar ? avatar.tone : explicitColor;
           let workspacePath = Object.hasOwn(input, 'workspacePath')
             ? normalizeWorkspacePath(input.workspacePath)
             : previous?.workspacePath;
@@ -647,6 +667,7 @@ export function createBots(
             role: text(input.role ?? input.instructions, 'role'),
             ...(summary !== undefined ? { summary } : {}),
             ...(avatarColor !== undefined ? { avatarColor } : {}),
+            ...(avatar !== undefined ? { avatar } : {}),
             ...(workspacePath !== undefined ? { workspacePath } : {}),
             permissionPolicy,
             ...(permissionPolicyExplicit ? { permissionPolicyExplicit: true } : {}),

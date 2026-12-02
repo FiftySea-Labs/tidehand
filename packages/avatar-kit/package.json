@@ -1,0 +1,12 @@
+{
+  "name": "@tidehand/avatar-kit",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Shared zero-dependency BOT and Flow avatar catalog, unified semantic tone palettes, deterministic defaults, and live 7-state arbiter for TideHand desktop and mobile.",
+  "main": "./src/index.ts",
+  "types": "./src/index.ts",
+  "exports": {
+    ".": "./src/index.ts"
+  }
+}

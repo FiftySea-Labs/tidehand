@@ -201,7 +201,9 @@
   content-visibility: auto;
   contain-intrinsic-size: auto 128px;
 }
-.message-bot .avatar-small {
+.message-bot .avatar-small,
+.message-bot .entity-avatar-small,
+.message-bot .entity-avatar-sm {
   margin-top: 2px;
 }
 .message-copy {

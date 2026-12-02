@@ -1,3 +1,4 @@
+import type { EntityAvatarConfig } from '@tidehand/avatar-kit';
 import {
   buildInitialFlowInputValues,
   formatRemoteScheduleHuman,
@@ -58,6 +59,7 @@ export interface MobileFlowSummary {
   version: number;
   name: string;
   goal?: string;
+  avatar?: EntityAvatarConfig;
   output?: string;
   completion?: string;
   outputMode?: MobileFlowOutputMode;

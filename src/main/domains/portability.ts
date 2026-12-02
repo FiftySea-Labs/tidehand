@@ -37,6 +37,7 @@ function sanitizeBotForExport(bot: Bot): Data {
     role: sanitizeText(bot.role),
     ...(bot.summary ? { summary: sanitizeText(bot.summary) } : {}),
     ...(bot.avatarColor ? { avatarColor: bot.avatarColor } : {}),
+    ...(bot.avatar && bot.avatar.kind !== 'image' ? { avatar: bot.avatar } : {}),
     permissionPolicy: bot.permissionPolicy ?? 'ask',
     ...(bot.allowWebSearch ? { allowWebSearch: true } : {}),
     ...(bot.allowShell ? { allowShell: true } : {}),
@@ -66,6 +67,7 @@ function sanitizeFlowForExport(flow: Flow): Data {
     ...(flow.allowWorkspaceWrite ? { allowWorkspaceWrite: true } : {}),
     ...(flow.allowWebSearch ? { allowWebSearch: true } : {}),
     ...(flow.allowShell ? { allowShell: true } : {}),
+    ...(flow.avatar && flow.avatar.kind !== 'image' ? { avatar: flow.avatar } : {}),
     permissionPolicy: flow.permissionPolicy ?? 'ask',
   };
 }

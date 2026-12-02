@@ -9,6 +9,7 @@ import { RunResult } from '../operations/Runs';
 import { ScheduleLinks } from '../operations/ScheduleLinks';
 import type { ExampleRun, ExampleSchedule } from '../operations/examples';
 import type { ExampleFlow } from './examples';
+import { FlowAvatar } from './FlowAvatar';
 import { FlowForm } from './Flows';
 import './flows.css';
 
@@ -31,7 +32,7 @@ export function FlowWorkspace(props: {
         panel={props.panel}
         name={t(props.flow.name)}
         inspectorLabel={t('desktop.base.flowDetails')}
-        mark={<FlowMark />}
+        mark={<FlowAvatar flow={{ id: props.flow.id, name: t(props.flow.name) }} size="small" />}
         inspector={<FlowInspector flow={props.flow} schedules={props.schedules} />}
       >
         <div class="flow-runs">
@@ -90,7 +91,7 @@ function FlowInspector(props: { flow: ExampleFlow; schedules: readonly ExampleSc
   return (
     <>
       <div class="inspector-identity">
-        <FlowMark />
+        <FlowAvatar flow={{ id: props.flow.id, name: t(props.flow.name) }} size="large" />
         <h2>{t(props.flow.name)}</h2>
       </div>
       <ChoiceGroup
@@ -137,13 +138,5 @@ function FlowInspector(props: { flow: ExampleFlow; schedules: readonly ExampleSc
         </Modal>
       </Show>
     </>
-  );
-}
-
-function FlowMark() {
-  return (
-    <span class="item-mark">
-      <Icon name="checklist" />
-    </span>
   );
 }

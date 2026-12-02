@@ -1,5 +1,7 @@
+import type { AvatarLiveState, EntityAvatarConfig } from '@tidehand/avatar-kit';
 import { createEffect, createMemo, createSignal, For, onCleanup, Show } from 'solid-js';
 import { Avatar } from '../features/bots/Avatar';
+import { FlowAvatar } from '../features/flows/FlowAvatar';
 import { GroupAvatar } from '../features/groups/GroupAvatar';
 import type { BotGroup, GroupChat, SidebarItemRef, SidebarSortMode } from '../features/groups/live-types';
 import type { RemoteHostPublicEntry } from '../features/remote/remote-clients-types';
@@ -14,6 +16,11 @@ type EntityRow = {
   name: string;
   title: string;
   avatarColor?: string;
+  avatar?: EntityAvatarConfig;
+  allowShell?: boolean;
+  allowWebSearch?: boolean;
+  executionMode?: string;
+  edges?: readonly unknown[];
   groupId?: string;
   updatedAt?: number;
 };
@@ -78,6 +85,7 @@ export function Sidebar(props: {
   selectedFlow?: string;
   pinnedKeys?: ReadonlySet<string>;
   waitingKeys?: ReadonlySet<string>;
+  entityStates?: ReadonlyMap<string, AvatarLiveState>;
   pinOrder?: readonly SidebarItemRef[];
   itemOrder?: readonly SidebarItemRef[];
   sortMode?: SidebarSortMode;
@@ -175,6 +183,8 @@ export function Sidebar(props: {
     Boolean(props.pinnedKeys?.has(`${entityKind}:${id}`));
   const isWaiting = (entityKind: 'bot' | 'group' | 'flow', id: string) =>
     Boolean(props.waitingKeys?.has(`${entityKind}:${id}`));
+  const entityState = (entityKind: 'bot' | 'group' | 'flow', id: string): AvatarLiveState =>
+    props.entityStates?.get(`${entityKind}:${id}`) ?? (isWaiting(entityKind, id) ? 'waiting' : 'idle');
 
   const botsById = createMemo(() => new Map(props.bots.map((b) => [b.id, b])));
   const manualRank = createMemo(() => {
@@ -427,10 +437,18 @@ export function Sidebar(props: {
           <Show
             when={item.kind === 'bot'}
             fallback={
-              <GroupAvatar members={(item as Extract<UnifiedRosterItem, { kind: 'group' }>).memberBots} size="small" />
+              <GroupAvatar
+                members={(item as Extract<UnifiedRosterItem, { kind: 'group' }>).memberBots}
+                size="small"
+                state={entityState('group', item.id)}
+              />
             }
           >
-            <Avatar bot={(item as Extract<UnifiedRosterItem, { kind: 'bot' }>).bot} size="small" />
+            <Avatar
+              bot={(item as Extract<UnifiedRosterItem, { kind: 'bot' }>).bot}
+              size="small"
+              state={entityState('bot', item.id)}
+            />
           </Show>
           <span class="entry-copy">
             <span class="sidebar-entry-title-row">
@@ -578,9 +596,7 @@ export function Sidebar(props: {
                         aria-current={props.selectedFlow === flow.id ? 'page' : undefined}
                         onClick={props.onNavigate}
                       >
-                        <span class="item-mark">
-                          <Icon name="checklist" />
-                        </span>
+                        <FlowAvatar flow={flow} size="small" state={entityState('flow', flow.id)} />
                         <span class="entry-copy">
                           <span class="sidebar-entry-title-row">
                             <strong>{flow.name}</strong>
@@ -608,9 +624,7 @@ export function Sidebar(props: {
                         aria-current={props.selectedFlow === flow.id ? 'page' : undefined}
                         onClick={props.onNavigate}
                       >
-                        <span class="item-mark">
-                          <Icon name="checklist" />
-                        </span>
+                        <FlowAvatar flow={flow} size="small" state={entityState('flow', flow.id)} />
                         <span class="entry-copy">
                           <strong>{flow.name}</strong>
                           <span>{flow.title}</span>
@@ -646,9 +660,7 @@ export function Sidebar(props: {
                       aria-current={props.selectedFlow === flow.id ? 'page' : undefined}
                       onClick={props.onNavigate}
                     >
-                      <span class="item-mark">
-                        <Icon name="checklist" />
-                      </span>
+                      <FlowAvatar flow={flow} size="small" state={entityState('flow', flow.id)} />
                       <span class="entry-copy">
                         <strong>{flow.name}</strong>
                         <span>{flow.title}</span>

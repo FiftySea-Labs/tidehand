@@ -5,6 +5,7 @@ import { Action, ChoiceGroup, Empty, Field, PageHead, PreviewForm } from '../../
 import { Icon } from '../../ui/icons';
 import { exampleRuns } from '../operations/examples';
 import type { ExampleFlow } from './examples';
+import { FlowAvatar } from './FlowAvatar';
 
 export function FlowCatalog(props: { flows: readonly ExampleFlow[]; onNew: () => void }) {
   const { t } = usePreferences();
@@ -41,9 +42,7 @@ export function FlowCatalog(props: { flows: readonly ExampleFlow[]; onNew: () =>
           <For each={props.flows}>
             {(flow) => (
               <a class="entry" href={href(`flows/${flow.id}`)}>
-                <span class="item-mark">
-                  <Icon name="checklist" />
-                </span>
+                <FlowAvatar flow={{ id: flow.id, name: t(flow.name) }} size="medium" />
                 <span class="entry-copy">
                   <strong>{t(flow.name)}</strong>
                   <span>{t(flow.goal)}</span>

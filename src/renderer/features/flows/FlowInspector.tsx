@@ -1,3 +1,4 @@
+import type { AvatarLiveState } from '@tidehand/avatar-kit';
 import { createEffect, createMemo, createSignal, For, Show } from 'solid-js';
 import { detectLoopEdges, type FlowStepExecutionState } from '../../../shared/flow-graph';
 import type { ExecutorPermissionPolicy, ModelSelection } from '../../../shared/host';
@@ -12,6 +13,7 @@ import { InspectorCapabilities } from '../../shared/inspector/InspectorCapabilit
 import { ModelSelectionRow } from '../../shared/inspector/ModelSelectionRow';
 import { PermissionPolicySection } from '../../shared/inspector/PermissionPolicySection';
 import { WorkspaceFolderSection } from '../../shared/inspector/WorkspaceFolderSection';
+import { FlowAvatar } from './FlowAvatar';
 import { FlowNodeInspector } from './canvas/FlowNodeInspector';
 import type { Flow, FlowNotifyPolicy, FlowPreRunGuard, FlowPreRunGuardMode, FlowStep } from './live-types';
 
@@ -22,6 +24,7 @@ import type { Flow, FlowNotifyPolicy, FlowPreRunGuard, FlowPreRunGuardMode, Flow
  */
 export function FlowInspector(props: {
   flow: Flow;
+  liveState?: AvatarLiveState;
   selectedStepId?: string;
   stepResults?: Record<string, FlowStepExecutionState>;
   onSelectStep?: (stepId: string | undefined) => void;
@@ -88,6 +91,7 @@ export function FlowInspector(props: {
           layout: props.flow.layout,
           executionMode: props.flow.executionMode,
           paused: props.flow.paused,
+          ...(props.flow.avatar !== undefined ? { avatar: props.flow.avatar } : {}),
           inputFields: props.flow.inputFields,
           output: props.flow.output,
           completion: props.flow.completion,
@@ -106,9 +110,7 @@ export function FlowInspector(props: {
       fallback={
         <>
           <div class="inspector-identity">
-            <span class="item-mark">
-              <Icon name="checklist" />
-            </span>
+            <FlowAvatar flow={props.flow} size="large" state={props.liveState} />
             <h2 class="live-wrap">{props.flow.name}</h2>
           </div>
 
