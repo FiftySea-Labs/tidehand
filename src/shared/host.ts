@@ -225,6 +225,7 @@ export type AttachmentMeta = Item & {
   groupChatId?: string;
   messageId?: string;
   runId?: string;
+  uploadedByPrincipalId?: string;
   origin?: AttachmentOrigin;
   caption?: string;
   name: string;
@@ -549,6 +550,7 @@ export interface Domains {
     bytes: Buffer;
     localPath?: string;
   };
+  invalidateLibraryWorkspaceCache?(botId?: string): void;
   ensureSession(botId: string, purpose: 'schedule' | 'call', purposeRef: string, title?: string): string;
   appendSteeredMessage?(botId: string, sessionId: string, runId: string, text: string, attachmentIds?: string[]): Item;
   tick?(now: number): void;

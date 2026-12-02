@@ -72,7 +72,7 @@ function colLettersToIndex(letters: string): number {
 // Minimal RFC-4180 CSV parser & standard OOXML (.xlsx / .docx / .pptx) codecs
 // ---------------------------------------------------------------------------
 
-function parseCsvRows(text: string): string[][] {
+function parseCsvRows(text: string, delimiter = ','): string[][] {
   const rows: string[][] = [];
   let row: string[] = [];
   let cell = '';
@@ -90,7 +90,7 @@ function parseCsvRows(text: string): string[][] {
       }
     } else if (ch === '"') {
       inQuotes = true;
-    } else if (ch === ',') {
+    } else if (ch === delimiter) {
       row.push(cell);
       cell = '';
     } else if (ch === '\n' || ch === '\r') {
@@ -472,8 +472,7 @@ export function previewSpreadsheetBuffer(
   const limit = Math.max(1, Math.min(MAX_SHEET_ROWS_RETURNED, Math.floor(maxRows)));
   if (lower === '.csv' || lower === '.tsv') {
     const rawText = strFromU8(buffer);
-    const normalized = lower === '.tsv' ? rawText.replace(/\t/g, ',') : rawText;
-    const allRows = parseCsvRows(redact(normalized));
+    const allRows = parseCsvRows(redact(rawText), lower === '.tsv' ? '\t' : ',');
     const slice = allRows.slice(0, limit).map((row) => row.slice(0, MAX_SHEET_COLS_RETURNED));
     return {
       sheets: ['Sheet1'],
@@ -522,6 +521,9 @@ export function previewDocxBuffer(
   if (!docBuf) {
     throw new HostError('INVALID_DOCUMENT', { reason: 'DOCX archive is missing word/document.xml.' });
   }
+  if (docBuf.byteLength > MAX_XLSX_ENTRY_BYTES) {
+    throw new HostError('DOCUMENT_TOO_LARGE', { reason: 'DOCX document XML exceeds size limit.' });
+  }
   const xml = strFromU8(docBuf);
   const paragraphs: string[] = [];
   let truncated = false;
@@ -565,6 +567,16 @@ export function previewPptxBuffer(
       return true;
     },
   });
+  let actualTotalBytes = 0;
+  for (const [name, content] of Object.entries(files)) {
+    if (content.byteLength > MAX_XLSX_ENTRY_BYTES) {
+      throw new HostError('DOCUMENT_TOO_LARGE', { reason: `PPTX entry ${name} exceeds size limit.` });
+    }
+    actualTotalBytes += content.byteLength;
+    if (actualTotalBytes > MAX_XLSX_TOTAL_UNCOMPRESSED_BYTES) {
+      throw new HostError('DOCUMENT_TOO_LARGE', { reason: 'PPTX archive exceeds uncompressed size limit.' });
+    }
+  }
   const slideEntries = Object.entries(files)
     .map(([name, bytes]) => {
       const m = /slide(\d+)\.xml$/i.exec(name);

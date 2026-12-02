@@ -35,6 +35,15 @@ function extLabel(name: string): string {
   return name.slice(dot + 1, dot + 6).toUpperCase();
 }
 
+function safeDecodeItemId(raw: string | undefined): string | undefined {
+  if (!raw) return undefined;
+  try {
+    return decodeURIComponent(raw);
+  } catch {
+    return raw;
+  }
+}
+
 /**
  * Workspace Library view aggregating BOT/Group Chat attachments, deliverables, Flow outputs,
  * run artifacts, and allowlisted documents from BOT isolated default workspaces.
@@ -50,7 +59,7 @@ export function DesktopLibrary(props: { itemId?: string; bots: readonly Bot[] })
   const [sourceFilter, setSourceFilter] = createSignal<string>('all'); // 'all' | 'kind:bot' | 'kind:flow' | 'kind:group' | 'bot:<id>' | ...
   const [sort, setSort] = createSignal<LibrarySortMode>('newest');
   const [viewMode, setViewMode] = createSignal<'list' | 'grid'>('list');
-  const [selectedId, setSelectedId] = createSignal<string | undefined>(props.itemId);
+  const [selectedId, setSelectedId] = createSignal<string | undefined>(safeDecodeItemId(props.itemId));
   const [extraItems, setExtraItems] = createSignal<LibraryItem[]>([]);
   const [extraCursor, setExtraCursor] = createSignal<string | undefined>(undefined);
   const [loadingMore, setLoadingMore] = createSignal(false);
@@ -59,7 +68,7 @@ export function DesktopLibrary(props: { itemId?: string; bots: readonly Bot[] })
   createEffect(
     () => props.itemId,
     (incoming) => {
-      if (incoming) setSelectedId(decodeURIComponent(incoming));
+      setSelectedId(safeDecodeItemId(incoming));
     },
   );
 
@@ -119,11 +128,25 @@ export function DesktopLibrary(props: { itemId?: string; bots: readonly Bot[] })
 
   const nextCursor = () => (extraItems().length > 0 ? extraCursor() : listQuery.data()?.nextCursor);
 
-  const selectedItem = createMemo(() => {
+  const selectedFromList = createMemo(() => {
     const id = selectedId();
     if (!id) return undefined;
     return allItems().find((item) => item.id === id);
   });
+
+  // Fallback single-item fetch for deep links pointing to items outside the currently loaded page/filter.
+  const deepLinkItemQuery = createHostQuery<LibraryItem>(
+    'library.get',
+    () => {
+      const id = selectedId();
+      if (!id || selectedFromList()) return undefined;
+      return { itemId: id };
+    },
+    true,
+    { scopes: ['attachments', 'artifacts', 'workspace_files'], debounceMs: 200 },
+  );
+
+  const selectedItem = createMemo(() => selectedFromList() ?? deepLinkItemQuery.data());
 
   const facets = () => listQuery.data()?.facets;
 

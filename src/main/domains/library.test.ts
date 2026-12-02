@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -9,12 +9,14 @@ import {
   REMOTE_DENIED_DESKTOP_ACTIONS,
 } from '../../../packages/remote-protocol/src/allowlist';
 import { createRemoteAclStore } from '../remote/acl';
+import { projectRemoteResult } from '../remote/projector';
 import { createArtifacts } from '../storage/artifacts';
 import { openWorkspace } from '../storage/sqlite';
 import { createAttachments } from './attachments';
 import { ensureDefaultBotWorkspace } from './bot-workspace';
 import { collectFallbackFlowRunOutputs } from './flow-run-sandbox';
 import { createLibrary } from './library';
+import { previewSpreadsheetBuffer } from './office-docs-tools';
 
 function makeTempDir(prefix: string): string {
   return mkdtempSync(join(tmpdir(), prefix));
@@ -328,5 +330,187 @@ test('collectFallbackFlowRunOutputs archives valid sandbox outputs while filteri
     assert.equal(deduped.length, 0);
   } finally {
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('Library enforces M18 fail-closed on missing group sessions, isolates unbound drafts, and blocks L2 hidden/symlink bypasses', () => {
+  const root = makeTempDir('tidehand-library-hardening-');
+  const store = openWorkspace(root);
+  try {
+    const aclStore = createRemoteAclStore(store);
+    const attachments = createAttachments(store, root);
+    const library = createLibrary({ store, attachments, dataRoot: root, aclStore });
+
+    const isoDir = ensureDefaultBotWorkspace(root, 'bot-shared').path;
+    mkdirSync(join(isoDir, '.hidden'), { recursive: true });
+    writeFileSync(join(isoDir, '.hidden', 'secret.md'), '# Hidden secret');
+    mkdirSync(join(isoDir, 'node_modules'), { recursive: true });
+    writeFileSync(join(isoDir, 'node_modules', 'dep.md'), '# Dep doc');
+    writeFileSync(join(isoDir, 'raw.bin'), Buffer.from([0, 1, 2, 3, 4]));
+    symlinkSync(join(isoDir, 'raw.bin'), join(isoDir, 'fake-doc.md'));
+
+    store.put('bots', { id: 'bot-shared', name: 'Shared BOT', version: 1, workspacePath: isoDir });
+    store.put('group_chats', { id: 'grp-1', name: 'Family Group', version: 1, memberBotIds: ['bot-shared'] });
+
+    // Owner unbound draft attachment on bot-shared (no sessionId, no runId, no uploadedByPrincipalId).
+    const ownerDraft = attachments.stageBytes(
+      { kind: 'bot', id: 'bot-shared' },
+      'owner-draft.md',
+      Buffer.from('# Owner Unsent Draft'),
+      'text/markdown',
+      { origin: 'upload' },
+    );
+
+    // Group attachment referencing a deleted group session -> must fail closed for non-owner!
+    const orphanGroupAtt = attachments.stageBytes(
+      { kind: 'bot', id: 'bot-shared' },
+      'deleted-group-session.md',
+      Buffer.from('# Deleted Group Session'),
+      'text/markdown',
+      { groupChatId: 'grp-1', sessionId: 'deleted-gs-1', origin: 'deliverable' },
+    );
+
+    // Family member's own session + attachment.
+    store.put('bot_sessions', {
+      id: 'sess-m1',
+      botId: 'bot-shared',
+      title: 'M1 Session',
+      ownerPrincipalId: 'member-1',
+      visibility: 'private',
+      updatedAt: Date.now(),
+    });
+    const m1Att = attachments.stageBytes(
+      { kind: 'bot', id: 'bot-shared' },
+      'm1-note.md',
+      Buffer.from('# Member 1 Note'),
+      'text/markdown',
+      { sessionId: 'sess-m1', origin: 'upload' },
+    );
+
+    aclStore.savePrincipal({
+      id: 'member-1',
+      displayName: 'Member 1',
+      preset: 'family',
+      bots: { defaultMode: 'none', grants: { 'bot-shared': 'chat_isolated' }, canCreateDedicatedBot: false },
+      groups: { defaultMode: 'none', grants: { 'grp-1': 'chat_isolated' } },
+      flows: { defaultMode: 'none', grants: {}, canToggleSchedules: false },
+      capabilities: {
+        workspaceBrowseAndDiff: true,
+        artifactDownload: true,
+        attachmentUpload: true,
+      },
+    });
+    aclStore.savePrincipal({
+      id: 'member-2',
+      displayName: 'Member 2',
+      preset: 'family',
+      bots: { defaultMode: 'none', grants: { 'bot-shared': 'chat_isolated' }, canCreateDedicatedBot: false },
+      groups: { defaultMode: 'none', grants: { 'grp-1': 'chat_isolated' } },
+      flows: { defaultMode: 'none', grants: {}, canToggleSchedules: false },
+      capabilities: {
+        workspaceBrowseAndDiff: false,
+        artifactDownload: true,
+        attachmentUpload: true,
+      },
+    });
+
+    // Member 1 must NOT see Owner's unbound draft or deleted group session attachment.
+    const m1List = library.handlers['library.list']({ principalId: 'member-1' }) as {
+      items: Array<{ id: string; name: string }>;
+    };
+    const m1Ids = m1List.items.map((i) => i.id);
+    assert.ok(m1Ids.includes(`att:${m1Att.id}`));
+    assert.ok(!m1Ids.includes(`att:${ownerDraft.id}`), 'Owner unbound draft must be isolated from non-owners');
+    assert.ok(!m1Ids.includes(`att:${orphanGroupAtt.id}`), 'Deleted group session attachment must fail closed');
+    assert.throws(
+      () => library.handlers['library.preview']({ itemId: `att:${ownerDraft.id}`, principalId: 'member-1' }),
+      /LIBRARY_ITEM_NOT_FOUND/,
+    );
+    assert.throws(
+      () => library.handlers['library.preview']({ itemId: `att:${orphanGroupAtt.id}`, principalId: 'member-1' }),
+      /LIBRARY_ITEM_NOT_FOUND/,
+    );
+
+    // Member 1 stages to target -> tagged with uploadedByPrincipalId='member-1', invisible to Member 2!
+    const m1Staged = library.handlers['library.stageToTarget']({
+      itemId: `att:${m1Att.id}`,
+      targetKind: 'bot',
+      targetId: 'bot-shared',
+      principalId: 'member-1',
+    }) as { attachment: { id: string; uploadedByPrincipalId?: string } };
+    assert.equal(m1Staged.attachment.uploadedByPrincipalId, 'member-1');
+    assert.throws(
+      () =>
+        library.handlers['library.preview']({
+          itemId: `att:${m1Staged.attachment.id}`,
+          principalId: 'member-2',
+        }),
+      /LIBRARY_ITEM_NOT_FOUND/,
+    );
+
+    // Direct L2 hidden directory, ignored directory, and symlink-to-non-allowlisted target MUST be blocked!
+    const hiddenId = `ws:bot-shared:${Buffer.from('.hidden/secret.md', 'utf8').toString('base64url')}`;
+    const ignoredId = `ws:bot-shared:${Buffer.from('node_modules/dep.md', 'utf8').toString('base64url')}`;
+    const symlinkId = `ws:bot-shared:${Buffer.from('fake-doc.md', 'utf8').toString('base64url')}`;
+    assert.throws(() => library.handlers['library.preview']({ itemId: hiddenId }), /SENSITIVE_PATH_BLOCKED/);
+    assert.throws(() => library.handlers['library.preview']({ itemId: ignoredId }), /SENSITIVE_PATH_BLOCKED/);
+    assert.throws(() => library.handlers['library.preview']({ itemId: symlinkId }), /SENSITIVE_PATH_BLOCKED/);
+  } finally {
+    store.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('Library remote preview respects 700 KiB relay ceiling, projector preserves base64 dataUrl, and TSV preserves commas', () => {
+  const root = makeTempDir('tidehand-library-remote-');
+  const store = openWorkspace(root);
+  try {
+    const aclStore = createRemoteAclStore(store);
+    const attachments = createAttachments(store, root);
+    const library = createLibrary({ store, attachments, dataRoot: root, aclStore });
+
+    store.put('bots', { id: 'bot-1', name: 'Visual BOT', version: 1 });
+    store.put('bot_sessions', { id: 'sess-1', botId: 'bot-1', title: 'Design', updatedAt: Date.now() });
+
+    // Large PNG (> 450 KiB, < 15 MiB) -> inline on local, TRANSFER_REQUIRED on remote.
+    const bigPng = Buffer.alloc(520 * 1024, 0x42);
+    const bigAtt = attachments.stageBytes({ kind: 'bot', id: 'bot-1' }, 'poster.png', bigPng, 'image/png', {
+      sessionId: 'sess-1',
+      origin: 'deliverable',
+    });
+
+    const localPreview = library.handlers['library.preview']({ itemId: `att:${bigAtt.id}` }) as {
+      previewKind: string;
+      dataUrl?: string;
+    };
+    assert.equal(localPreview.previewKind, 'image');
+    assert.ok(localPreview.dataUrl?.startsWith('data:image/png;base64,'));
+
+    const remotePreview = library.handlers['library.preview']({
+      itemId: `att:${bigAtt.id}`,
+      remote: true,
+    }) as { previewKind: string; dataUrl?: string; reason?: string };
+    assert.equal(remotePreview.previewKind, 'image');
+    assert.equal(remotePreview.dataUrl, undefined);
+    assert.equal(remotePreview.reason, 'TRANSFER_REQUIRED');
+
+    // Projector must preserve binary dataUrl verbatim while still redacting paths in metadata.
+    const rawDataUrl = 'data:image/png;base64,AAAA/var/secret/token1234567890abcdef==';
+    const projected = projectRemoteResult('library.preview', {
+      item: { id: 'att:1', name: 'img.png', caption: 'from /Users/alice/secret.png' },
+      previewKind: 'image',
+      dataUrl: rawDataUrl,
+    }) as { dataUrl?: string; item?: { caption?: string } };
+    assert.equal(projected.dataUrl, rawDataUrl);
+    assert.ok(!projected.item?.caption?.includes('/Users/alice/'));
+
+    // TSV cells containing commas must NOT be split across columns.
+    const tsv = Buffer.from('Name\tAmount\n"Smith, Jane"\t1,234.50\n', 'utf8');
+    const parsedTsv = previewSpreadsheetBuffer(new Uint8Array(tsv), '.tsv');
+    assert.deepEqual(parsedTsv.rows[0], ['Name', 'Amount']);
+    assert.deepEqual(parsedTsv.rows[1], ['Smith, Jane', '1,234.50']);
+  } finally {
+    store.close();
+    rmSync(root, { recursive: true, force: true });
   }
 });

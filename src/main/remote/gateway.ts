@@ -930,10 +930,11 @@ export function createRemoteGateway(deps: RemoteGatewayDeps) {
       action === 'library.preview' ||
       action === 'library.stageToTarget'
     ) {
-      const { principalId: _ignoredPrincipal, ...rest } = input;
+      const { principalId: _ignoredPrincipal, remote: _ignoredRemote, ...rest } = input;
       return deps.invokeHostAction(action, {
         ...rest,
         principalId: policy.id,
+        ...(action === 'library.preview' ? { remote: true } : {}),
       });
     }
 

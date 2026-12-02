@@ -69,6 +69,10 @@ export function collectFallbackFlowRunOutputs(
       }
       const rel = relative(realRoot, real).replace(/\\/g, '/');
       if (!rel || rel.startsWith('..') || isSensitiveWorkspacePath(rel)) continue;
+      const segments = rel.split('/');
+      if (segments.some((seg) => !seg || seg.startsWith('.') || FALLBACK_IGNORED_DIRS.has(seg.toLowerCase()))) {
+        continue;
+      }
       if (info.isDirectory()) {
         if (!FALLBACK_IGNORED_DIRS.has(entry.name.toLowerCase())) {
           walk(real, depth + 1);
@@ -77,14 +81,15 @@ export function collectFallbackFlowRunOutputs(
       }
       if (!info.isFile()) continue;
       if (info.size <= 0 || info.size > FALLBACK_MAX_BYTES) continue;
-      const ext = extname(entry.name).toLowerCase();
-      if (FALLBACK_IGNORED_EXTS.has(ext)) continue;
+      const realName = basename(real);
+      const ext = extname(realName).toLowerCase();
+      if (FALLBACK_IGNORED_EXTS.has(ext) || FALLBACK_IGNORED_EXTS.has(extname(entry.name).toLowerCase())) continue;
       try {
         const bytes = readFileSync(real);
         const sha256 = createHash('sha256').update(bytes).digest('hex');
         if (seenHashes.has(sha256)) continue;
         seenHashes.add(sha256);
-        collected.push({ name: basename(real), bytes, sha256 });
+        collected.push({ name: realName, bytes, sha256 });
       } catch {
         // Skip unreadable transient files.
       }

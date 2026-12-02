@@ -5,8 +5,7 @@ import { providerPreset } from '../../shared/provider-presets';
 import { oauthAllowedHosts } from '../../shared/provider-oauth';
 import { mkdirSync } from 'node:fs';
 import { writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join, resolve } from 'node:path';
 import { monitorEventLoopDelay } from 'node:perf_hooks';
 import {
   HostError,
@@ -236,6 +235,11 @@ export function createCoreHost(
       if (awake && pendingNotification) {
         pendingNotification = false;
         settings.deliver();
+      }
+      if (
+        detail?.scopes?.some((scope) => scope === 'workspace_files' || scope === 'turn_change_sets' || scope === 'bots')
+      ) {
+        domains?.invalidateLibraryWorkspaceCache?.();
       }
       onChange(detail);
     }, 50);
@@ -1200,7 +1204,23 @@ export function createCoreHost(
         const mode = input.mode === 'export' || input.mode === 'openSystem' ? input.mode : 'reveal';
         if (!domains.resolveLibraryItemForLocalAction) throw new HostError('ACTION_UNSUPPORTED');
         const resolved = domains.resolveLibraryItemForLocalAction(input.itemId.trim());
-        const safeName = resolved.item.name.replace(/[/\\\0]/g, '_') || 'document';
+        const rawLeaf = basename(resolved.item.name.replace(/\\/g, '/'))
+          .replace(/[\0-\x1f\x7f/\\]/g, '_')
+          .trim()
+          .slice(0, 180);
+        const safeName = !rawLeaf || rawLeaf === '.' || rawLeaf === '..' ? 'document' : rawLeaf;
+
+        const materializeReadableCopy = async (): Promise<string> => {
+          const shaPrefix = (resolved.item.sha256 || '').replace(/[^0-9a-f]/gi, '').slice(0, 16) || 'item';
+          const copyDir = resolve(root, 'tmp-open', shaPrefix);
+          mkdirSync(copyDir, { recursive: true, mode: 0o700 });
+          const targetPath = resolve(copyDir, safeName);
+          if (!targetPath.startsWith(`${copyDir}/`) && targetPath !== copyDir) {
+            throw new HostError('RESOURCE_OUT_OF_SCOPE');
+          }
+          await writeFile(targetPath, resolved.bytes, { mode: 0o600 });
+          return targetPath;
+        };
 
         if (mode === 'export') {
           if (!platform.showSaveDialog) throw new HostError('ACTION_UNSUPPORTED');
@@ -1214,13 +1234,10 @@ export function createCoreHost(
         if (mode === 'openSystem') {
           if (resolved.item.dangerous) throw new HostError('DANGEROUS_FILE_BLOCKED');
           if (!platform.openPath) throw new HostError('ACTION_UNSUPPORTED');
-          let targetPath = resolved.item.entryKind === 'workspace_doc' ? resolved.localPath : undefined;
-          if (!targetPath) {
-            const previewDir = join(tmpdir(), 'tidehand-open', resolved.item.sha256.slice(0, 16) || 'item');
-            mkdirSync(previewDir, { recursive: true, mode: 0o700 });
-            targetPath = join(previewDir, safeName);
-            await writeFile(targetPath, resolved.bytes, { mode: 0o600 });
-          }
+          const targetPath =
+            resolved.item.entryKind === 'workspace_doc' && resolved.localPath
+              ? resolved.localPath
+              : await materializeReadableCopy();
           await platform.openPath(targetPath);
           return { ok: true, opened: true };
         }
@@ -1231,11 +1248,8 @@ export function createCoreHost(
           platform.showItemInFolder(resolved.localPath);
           return { ok: true, revealed: true };
         }
-        // For managed UUID blobs, materialize a readable temp copy with its semantic filename before revealing.
-        const revealDir = join(tmpdir(), 'tidehand-open', resolved.item.sha256.slice(0, 16) || 'item');
-        mkdirSync(revealDir, { recursive: true, mode: 0o700 });
-        const readablePath = join(revealDir, safeName);
-        await writeFile(readablePath, resolved.bytes, { mode: 0o600 });
+        // For managed UUID blobs, materialize a readable private copy with its semantic filename before revealing.
+        const readablePath = await materializeReadableCopy();
         platform.showItemInFolder(readablePath);
         return { ok: true, revealed: true };
       },

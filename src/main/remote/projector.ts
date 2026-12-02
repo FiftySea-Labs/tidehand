@@ -490,6 +490,19 @@ export function projectRemoteResult(action: string, value: unknown): unknown {
   if (action === 'workspace.tree') {
     return projectWorkspaceTree(value);
   }
+  if (action === 'library.preview' && value && typeof value === 'object' && !Array.isArray(value)) {
+    const raw = value as Record<string, unknown>;
+    const { dataUrl, ...rest } = raw;
+    const projected = sanitizeGenericValue(rest) as Record<string, unknown>;
+    // Preserve valid binary data URLs verbatim so text/path redaction never corrupts base64 payloads.
+    if (
+      typeof dataUrl === 'string' &&
+      /^data:(?:image\/[a-z0-9.+-]+|application\/pdf);base64,[A-Za-z0-9+/=]+$/i.test(dataUrl)
+    ) {
+      projected.dataUrl = dataUrl;
+    }
+    return projected;
+  }
 
   return sanitizeGenericValue(value);
 }

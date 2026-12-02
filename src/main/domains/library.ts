@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, realpathSync, type Stats, statSync } from 'node:fs';
 import { basename, extname, join, relative, resolve } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import type { EntityAvatarConfig } from '@tidehand/avatar-kit';
@@ -52,9 +52,12 @@ import { isSensitiveWorkspacePath } from './turn-changes';
 const WORKSPACE_SCAN_MAX_DEPTH = 4;
 const WORKSPACE_SCAN_MAX_FILES_PER_BOT = 200;
 const WORKSPACE_SCAN_MAX_FILE_BYTES = MAX_ATTACHMENT_BYTES;
+const WORKSPACE_EAGER_HASH_MAX_BYTES = 10 * 1024 * 1024;
 const WORKSPACE_CACHE_TTL_MS = 30_000;
 const MAX_INLINE_TEXT_PREVIEW_BYTES = 256 * 1024;
+const MAX_REMOTE_INLINE_TEXT_PREVIEW_BYTES = 180 * 1024;
 const MAX_INLINE_BINARY_PREVIEW_BYTES = 15 * 1024 * 1024;
+const MAX_REMOTE_INLINE_BINARY_PREVIEW_BYTES = 450 * 1024;
 const MAX_OFFICE_PREVIEW_BYTES = 16 * 1024 * 1024;
 const DEFAULT_PAGE_LIMIT = 50;
 const MAX_PAGE_LIMIT = 100;
@@ -236,6 +239,14 @@ function isBinaryBuffer(buf: Buffer): boolean {
   return sample.includes(0);
 }
 
+function hasDisallowedWorkspaceSegment(relPath: string): boolean {
+  const segments = relPath.split('/');
+  return segments.some(
+    (seg) =>
+      !seg || seg === '.' || seg === '..' || seg.startsWith('.') || WORKSPACE_IGNORED_DIRS.has(seg.toLowerCase()),
+  );
+}
+
 /**
  * Workspace Library aggregation domain.
  *
@@ -251,6 +262,7 @@ export function createLibrary(options: LibraryDomainOptions) {
   const { store, attachments, artifacts, dataRoot, aclStore } = options;
   const workspaceDocCache = new Map<string, WorkspaceCacheEntry>();
   const fileHashCache = new Map<string, string>();
+  let lastSqlSyncFingerprint = '';
 
   function resolvePolicy(principalId?: string): PrincipalAclPolicy | undefined {
     if (!principalId || !aclStore) return undefined;
@@ -315,7 +327,14 @@ export function createLibrary(options: LibraryDomainOptions) {
           continue;
         }
         const relPath = relative(rootReal, real).replace(/\\/g, '/');
-        if (!relPath || relPath.startsWith('..') || isSensitiveWorkspacePath(relPath)) continue;
+        if (
+          !relPath ||
+          relPath.startsWith('..') ||
+          hasDisallowedWorkspaceSegment(relPath) ||
+          isSensitiveWorkspacePath(relPath)
+        ) {
+          continue;
+        }
         if (info.isDirectory()) {
           if (!WORKSPACE_IGNORED_DIRS.has(entry.name.toLowerCase())) {
             walk(real, depth + 1);
@@ -324,26 +343,29 @@ export function createLibrary(options: LibraryDomainOptions) {
         }
         if (!info.isFile()) continue;
         if (info.size <= 0 || info.size > WORKSPACE_SCAN_MAX_FILE_BYTES) continue;
-        if (!isWorkspaceLibraryWhitelistFile(entry.name)) continue;
+        const realName = basename(real);
+        if (!isWorkspaceLibraryWhitelistFile(entry.name) || !isWorkspaceLibraryWhitelistFile(realName)) continue;
 
-        const { mimeType, dangerous } = classifyAttachment(entry.name);
+        const { mimeType, dangerous } = classifyAttachment(realName);
         let sha256 = '';
-        try {
-          sha256 = computeFileSha256(real, info.mtimeMs, info.size);
-        } catch {
-          continue;
+        if (info.size <= WORKSPACE_EAGER_HASH_MAX_BYTES) {
+          try {
+            sha256 = computeFileSha256(real, info.mtimeMs, info.size);
+          } catch {
+            continue;
+          }
         }
         docs.push({
           id: encodeWorkspaceDocId(bot.id, relPath),
           botId: bot.id,
           relPath,
           realPath: real,
-          name: basename(real),
+          name: realName,
           bytes: info.size,
           mtimeMs: Math.floor(info.mtimeMs),
           sha256,
           mimeType,
-          category: classifyLibraryCategory(entry.name, mimeType),
+          category: classifyLibraryCategory(realName, mimeType),
           dangerous,
         });
       }
@@ -409,21 +431,18 @@ export function createLibrary(options: LibraryDomainOptions) {
     if (!db) return;
     try {
       const l1 = items.filter((i) => i.entryKind === 'attachment' || i.entryKind === 'artifact');
-      const countRow = db.prepare('SELECT COUNT(*) AS cnt FROM library_items').get() as { cnt?: number } | undefined;
+      const fingerprint = l1
+        .map(
+          (i) =>
+            `${i.id}|${i.origin}|${i.provenance.sourceKind}:${i.provenance.sourceId}|${i.provenance.sessionId ?? ''}|${i.provenance.messageId ?? ''}|${i.provenance.runId ?? ''}|${i.caption ?? ''}|${i.bytes}`,
+        )
+        .join('\n');
+      if (fingerprint === lastSqlSyncFingerprint) return;
+
       const existingIds = new Set(
         (db.prepare('SELECT id FROM library_items').all() as Array<{ id: string }>).map((r) => r.id),
       );
       const currentIds = new Set(l1.map((i) => i.id));
-      let changed = (countRow?.cnt ?? 0) !== l1.length;
-      if (!changed) {
-        for (const id of currentIds) {
-          if (!existingIds.has(id)) {
-            changed = true;
-            break;
-          }
-        }
-      }
-      if (!changed) return;
 
       const upsert = db.prepare(`INSERT INTO library_items (
         id, entry_kind, origin, source_kind, source_id, session_id, message_id, run_id,
@@ -474,6 +493,7 @@ export function createLibrary(options: LibraryDomainOptions) {
           if (!currentIds.has(staleId)) del.run(staleId);
         }
         db.exec('COMMIT');
+        lastSqlSyncFingerprint = fingerprint;
       } catch {
         db.exec('ROLLBACK');
       }
@@ -521,6 +541,7 @@ export function createLibrary(options: LibraryDomainOptions) {
     item: LibraryItem,
     policy: PrincipalAclPolicy | undefined,
     maps: ReturnType<typeof buildLookupMaps>,
+    uploadedByPrincipalId?: string,
   ): boolean {
     if (!policy || isOwnerPolicy(policy)) return true;
 
@@ -544,26 +565,159 @@ export function createLibrary(options: LibraryDomainOptions) {
       if (!isGroupReadable(mode)) return false;
       if (provenance.sessionId) {
         const gs = maps.groupSessions.get(provenance.sessionId);
-        if (gs && !canAccessGroupSession(policy, mode, gs)) return false;
+        if (!gs || !canAccessGroupSession(policy, mode, gs)) return false;
       }
       if (provenance.runId) {
         const run = maps.runs.get(provenance.runId);
-        if (run && !resolveRunAccess(store, policy, run).readable) return false;
+        if (!run || !resolveRunAccess(store, policy, run).readable) return false;
+      }
+      if (!provenance.sessionId && !provenance.runId) {
+        return uploadedByPrincipalId === policy.id;
       }
       return true;
     }
 
-    // BOT L1 item
+    // BOT L1 item (fail-closed on missing session/run and isolate unbound drafts to their uploader).
     const mode = getBotGrantMode(policy, provenance.sourceId);
     if (!isBotReadable(mode)) return false;
     if (provenance.sessionId) {
       const session = maps.sessions.get(provenance.sessionId);
       if (!session || !canAccessSession(policy, mode, session)) return false;
-    } else if (provenance.runId) {
+    }
+    if (provenance.runId) {
       const run = maps.runs.get(provenance.runId);
       if (!run || !resolveRunAccess(store, policy, run).readable) return false;
     }
+    if (!provenance.sessionId && !provenance.runId) {
+      return uploadedByPrincipalId === policy.id;
+    }
     return true;
+  }
+
+  function buildSingleAttachmentItem(
+    att: AttachmentMeta,
+    maps: ReturnType<typeof buildLookupMaps>,
+    fallback?: { messageId: string; sessionId?: string; groupChatId?: string },
+  ): LibraryItem | undefined {
+    const run = att.runId ? maps.runs.get(att.runId) : undefined;
+    const groupChatId =
+      att.groupChatId ??
+      fallback?.groupChatId ??
+      (run?.request.trigger === 'group_message' ? run.request.target.groupChatId : undefined);
+    const owner: ObjectRef = att.owner ?? { kind: 'bot', id: att.botId };
+    const sourceKind: LibrarySourceKind = groupChatId ? 'group' : owner.kind === 'flow' ? 'flow' : 'bot';
+    const sourceId = groupChatId ?? owner.id;
+    if (!sourceId) return undefined;
+
+    const sessionId =
+      att.sessionId ??
+      fallback?.sessionId ??
+      (groupChatId ? run?.request.target.groupSessionId : run?.request.target.sessionId);
+    const messageId =
+      att.messageId ?? fallback?.messageId ?? (att.runId && sourceKind !== 'flow' ? `run:${att.runId}` : undefined);
+
+    const origin: LibraryOrigin =
+      att.origin ??
+      (att.originalAttachmentId || att.annotationSummary ? 'annotation' : att.runId ? 'deliverable' : 'upload');
+
+    const sourceInfo = resolveSourceInfo(maps, sourceKind, sourceId);
+    const sessionTitle =
+      sourceKind === 'group'
+        ? sessionId
+          ? maps.groupSessions.get(sessionId)?.title
+          : undefined
+        : sessionId
+          ? maps.sessions.get(sessionId)?.title
+          : undefined;
+
+    const provenance: LibraryProvenance = {
+      sourceKind,
+      sourceId,
+      sourceName: sourceInfo.name,
+      ...(sourceInfo.archived ? { sourceArchived: true } : {}),
+      ...(sourceInfo.avatar ? { sourceAvatar: sourceInfo.avatar } : {}),
+      ...(sourceInfo.avatarColor ? { sourceAvatarColor: sourceInfo.avatarColor } : {}),
+      ...(sessionId ? { sessionId } : {}),
+      ...(sessionTitle ? { sessionTitle } : {}),
+      ...(messageId ? { messageId } : {}),
+      ...(att.runId ? { runId: att.runId } : {}),
+      ...(run?.status ? { runStatus: run.status } : {}),
+    };
+
+    return {
+      id: `att:${att.id}`,
+      entryKind: 'attachment',
+      origin,
+      name: att.name,
+      category: classifyLibraryCategory(att.name, att.mimeType),
+      mimeType: att.mimeType,
+      bytes: att.bytes,
+      sha256: att.sha256,
+      ...(att.width ? { width: att.width } : {}),
+      ...(att.height ? { height: att.height } : {}),
+      ...(att.dangerous ? { dangerous: true } : {}),
+      ...(att.caption ? { caption: att.caption } : {}),
+      ...(att.originalAttachmentId ? { originalAttachmentId: att.originalAttachmentId } : {}),
+      createdAt: typeof att.createdAt === 'number' && Number.isFinite(att.createdAt) ? att.createdAt : 0,
+      status: attachments.blobExists(att.id) ? 'available' : 'missing',
+      provenance,
+    };
+  }
+
+  function buildSingleArtifactItem(
+    art: ArtifactRecord,
+    maps: ReturnType<typeof buildLookupMaps>,
+  ): LibraryItem | undefined {
+    const run = maps.runs.get(art.runId);
+    const owner: ObjectRef | undefined = art.owner ?? run?.request.executor;
+    const groupChatId = run?.request.trigger === 'group_message' ? run.request.target.groupChatId : undefined;
+    const sourceKind: LibrarySourceKind = groupChatId ? 'group' : owner?.kind === 'flow' ? 'flow' : 'bot';
+    const sourceId = groupChatId ?? owner?.id ?? '';
+    if (!sourceId) return undefined;
+
+    const { mimeType, dangerous } = classifyAttachment(art.name, art.mimeType);
+    const sourceInfo = resolveSourceInfo(maps, sourceKind, sourceId);
+    const sessionId = groupChatId ? run?.request.target.groupSessionId : run?.request.target.sessionId;
+    const sessionTitle =
+      sourceKind === 'group'
+        ? sessionId
+          ? maps.groupSessions.get(sessionId)?.title
+          : undefined
+        : sessionId
+          ? maps.sessions.get(sessionId)?.title
+          : undefined;
+    const artifactPath = artifacts?.filePath?.(art.id);
+    const available = artifactPath ? existsSync(artifactPath) : true;
+    const createdAt =
+      typeof art.createdAt === 'number' && Number.isFinite(art.createdAt)
+        ? art.createdAt
+        : (run?.endedAt ?? run?.createdAt ?? 0);
+
+    return {
+      id: `art:${art.id}`,
+      entryKind: 'artifact',
+      origin: 'artifact',
+      name: art.name,
+      category: classifyLibraryCategory(art.name, mimeType),
+      mimeType,
+      bytes: art.bytes,
+      sha256: art.sha256,
+      ...(dangerous ? { dangerous: true } : {}),
+      createdAt,
+      status: available ? 'available' : 'missing',
+      provenance: {
+        sourceKind,
+        sourceId,
+        sourceName: sourceInfo.name,
+        ...(sourceInfo.archived ? { sourceArchived: true } : {}),
+        ...(sourceInfo.avatar ? { sourceAvatar: sourceInfo.avatar } : {}),
+        ...(sourceInfo.avatarColor ? { sourceAvatarColor: sourceInfo.avatarColor } : {}),
+        ...(sessionId ? { sessionId } : {}),
+        ...(sessionTitle ? { sessionTitle } : {}),
+        runId: art.runId,
+        ...(run?.status ? { runStatus: run.status } : {}),
+      },
+    };
   }
 
   function collectAllLibraryItems(optionsInput: {
@@ -576,145 +730,36 @@ export function createLibrary(options: LibraryDomainOptions) {
     const rawArtifacts = store.list<ArtifactRecord>('artifacts');
     const fallbackMsgs = buildAttachmentMessageFallbackIndex(rawAttachments);
 
-    const l1Items: LibraryItem[] = [];
+    const l1Entries: Array<{ item: LibraryItem; uploadedByPrincipalId?: string }> = [];
     const l1HashesByBot = new Map<string, Set<string>>();
 
     for (const att of rawAttachments) {
-      const run = att.runId ? maps.runs.get(att.runId) : undefined;
-      const fallback = fallbackMsgs.get(att.id);
-      const groupChatId =
-        att.groupChatId ??
-        fallback?.groupChatId ??
-        (run?.request.trigger === 'group_message' ? run.request.target.groupChatId : undefined);
-      const owner: ObjectRef = att.owner ?? { kind: 'bot', id: att.botId };
-      const sourceKind: LibrarySourceKind = groupChatId ? 'group' : owner.kind === 'flow' ? 'flow' : 'bot';
-      const sourceId = groupChatId ?? owner.id;
-      if (!sourceId) continue;
+      const item = buildSingleAttachmentItem(att, maps, fallbackMsgs.get(att.id));
+      if (!item) continue;
+      l1Entries.push({ item, uploadedByPrincipalId: att.uploadedByPrincipalId });
 
-      const sessionId =
-        att.sessionId ??
-        fallback?.sessionId ??
-        (groupChatId ? run?.request.target.groupSessionId : run?.request.target.sessionId);
-      const messageId =
-        att.messageId ?? fallback?.messageId ?? (att.runId && sourceKind !== 'flow' ? `run:${att.runId}` : undefined);
-
-      const origin: LibraryOrigin =
-        att.origin ??
-        (att.originalAttachmentId || att.annotationSummary ? 'annotation' : att.runId ? 'deliverable' : 'upload');
-
-      const sourceInfo = resolveSourceInfo(maps, sourceKind, sourceId);
-      const sessionTitle =
-        sourceKind === 'group'
-          ? sessionId
-            ? maps.groupSessions.get(sessionId)?.title
-            : undefined
-          : sessionId
-            ? maps.sessions.get(sessionId)?.title
-            : undefined;
-
-      const provenance: LibraryProvenance = {
-        sourceKind,
-        sourceId,
-        sourceName: sourceInfo.name,
-        ...(sourceInfo.archived ? { sourceArchived: true } : {}),
-        ...(sourceInfo.avatar ? { sourceAvatar: sourceInfo.avatar } : {}),
-        ...(sourceInfo.avatarColor ? { sourceAvatarColor: sourceInfo.avatarColor } : {}),
-        ...(sessionId ? { sessionId } : {}),
-        ...(sessionTitle ? { sessionTitle } : {}),
-        ...(messageId ? { messageId } : {}),
-        ...(att.runId ? { runId: att.runId } : {}),
-        ...(run?.status ? { runStatus: run.status } : {}),
-      };
-
-      const item: LibraryItem = {
-        id: `att:${att.id}`,
-        entryKind: 'attachment',
-        origin,
-        name: att.name,
-        category: classifyLibraryCategory(att.name, att.mimeType),
-        mimeType: att.mimeType,
-        bytes: att.bytes,
-        sha256: att.sha256,
-        ...(att.width ? { width: att.width } : {}),
-        ...(att.height ? { height: att.height } : {}),
-        ...(att.dangerous ? { dangerous: true } : {}),
-        ...(att.caption ? { caption: att.caption } : {}),
-        ...(att.originalAttachmentId ? { originalAttachmentId: att.originalAttachmentId } : {}),
-        createdAt: typeof att.createdAt === 'number' && Number.isFinite(att.createdAt) ? att.createdAt : 0,
-        status: attachments.blobExists(att.id) ? 'available' : 'missing',
-        provenance,
-      };
-      l1Items.push(item);
-
-      if (sourceKind === 'bot' && att.sha256) {
-        let set = l1HashesByBot.get(sourceId);
+      if (item.provenance.sourceKind === 'bot' && att.sha256) {
+        let set = l1HashesByBot.get(item.provenance.sourceId);
         if (!set) {
           set = new Set<string>();
-          l1HashesByBot.set(sourceId, set);
+          l1HashesByBot.set(item.provenance.sourceId, set);
         }
         set.add(att.sha256);
       }
     }
 
     for (const art of rawArtifacts) {
-      const run = maps.runs.get(art.runId);
-      const owner: ObjectRef | undefined = art.owner ?? run?.request.executor;
-      const groupChatId = run?.request.trigger === 'group_message' ? run.request.target.groupChatId : undefined;
-      const sourceKind: LibrarySourceKind = groupChatId ? 'group' : owner?.kind === 'flow' ? 'flow' : 'bot';
-      const sourceId = groupChatId ?? owner?.id ?? '';
-      if (!sourceId) continue;
-
-      const { mimeType, dangerous } = classifyAttachment(art.name, art.mimeType);
-      const sourceInfo = resolveSourceInfo(maps, sourceKind, sourceId);
-      const sessionId = groupChatId ? run?.request.target.groupSessionId : run?.request.target.sessionId;
-      const sessionTitle =
-        sourceKind === 'group'
-          ? sessionId
-            ? maps.groupSessions.get(sessionId)?.title
-            : undefined
-          : sessionId
-            ? maps.sessions.get(sessionId)?.title
-            : undefined;
-      const artifactPath = artifacts?.filePath?.(art.id);
-      const available = artifactPath ? existsSync(artifactPath) : true;
-      const createdAt =
-        typeof art.createdAt === 'number' && Number.isFinite(art.createdAt)
-          ? art.createdAt
-          : (run?.endedAt ?? run?.createdAt ?? 0);
-
-      l1Items.push({
-        id: `art:${art.id}`,
-        entryKind: 'artifact',
-        origin: 'artifact',
-        name: art.name,
-        category: classifyLibraryCategory(art.name, mimeType),
-        mimeType,
-        bytes: art.bytes,
-        sha256: art.sha256,
-        ...(dangerous ? { dangerous: true } : {}),
-        createdAt,
-        status: available ? 'available' : 'missing',
-        provenance: {
-          sourceKind,
-          sourceId,
-          sourceName: sourceInfo.name,
-          ...(sourceInfo.archived ? { sourceArchived: true } : {}),
-          ...(sourceInfo.avatar ? { sourceAvatar: sourceInfo.avatar } : {}),
-          ...(sourceInfo.avatarColor ? { sourceAvatarColor: sourceInfo.avatarColor } : {}),
-          ...(sessionId ? { sessionId } : {}),
-          ...(sessionTitle ? { sessionTitle } : {}),
-          runId: art.runId,
-          ...(run?.status ? { runStatus: run.status } : {}),
-        },
-      });
+      const item = buildSingleArtifactItem(art, maps);
+      if (!item) continue;
+      l1Entries.push({ item });
     }
 
-    syncSqlMaterializedTable(l1Items);
+    syncSqlMaterializedTable(l1Entries.map((entry) => entry.item));
 
     const visibleItems: LibraryItem[] = [];
-    for (const item of l1Items) {
-      if (isItemAccessibleByPolicy(item, optionsInput.policy, maps)) {
-        visibleItems.push(item);
+    for (const entry of l1Entries) {
+      if (isItemAccessibleByPolicy(entry.item, optionsInput.policy, maps, entry.uploadedByPrincipalId)) {
+        visibleItems.push(entry.item);
       }
     }
 
@@ -738,7 +783,7 @@ export function createLibrary(options: LibraryDomainOptions) {
         const docs = scanDefaultBotWorkspace(bot, optionsInput.forceRefresh);
         const l1Hashes = l1HashesByBot.get(bot.id);
         for (const doc of docs) {
-          if (l1Hashes?.has(doc.sha256)) continue; // Deduplicate against L1 managed attachment of same BOT.
+          if (doc.sha256 && l1Hashes?.has(doc.sha256)) continue; // Deduplicate against L1 managed attachment of same BOT.
           visibleItems.push({
             id: doc.id,
             entryKind: 'workspace_doc',
@@ -767,6 +812,128 @@ export function createLibrary(options: LibraryDomainOptions) {
     return { items: visibleItems, maps };
   }
 
+  function resolveWorkspaceDocTarget(
+    itemId: string,
+    policy: PrincipalAclPolicy | undefined,
+    maps: ReturnType<typeof buildLookupMaps>,
+  ): { bot: BotRecord; targetReal: string; normalizedRel: string; info: Stats } | undefined {
+    const decoded = decodeWorkspaceDocId(itemId);
+    if (!decoded || !dataRoot) return undefined;
+    if (policy && !isOwnerPolicy(policy)) {
+      if (!policy.capabilities.workspaceBrowseAndDiff) {
+        throw new HostError('ACL_FORBIDDEN', { capability: 'workspaceBrowseAndDiff' });
+      }
+      if (!isBotReadable(getBotGrantMode(policy, decoded.botId))) {
+        throw new HostError('LIBRARY_ITEM_NOT_FOUND');
+      }
+    }
+    const bot = maps.bots.get(decoded.botId);
+    if (
+      !bot ||
+      bot.archived === true ||
+      !bot.workspacePath ||
+      !isDefaultBotWorkspace(dataRoot, bot.id, bot.workspacePath)
+    ) {
+      throw new HostError('LIBRARY_ITEM_NOT_FOUND');
+    }
+    if (
+      isSensitiveWorkspacePath(decoded.relPath) ||
+      hasDisallowedWorkspaceSegment(decoded.relPath) ||
+      !isWorkspaceLibraryWhitelistFile(basename(decoded.relPath))
+    ) {
+      throw new HostError('SENSITIVE_PATH_BLOCKED');
+    }
+    let rootReal: string;
+    let targetReal: string;
+    try {
+      rootReal = realpathSync(bot.workspacePath);
+      const candidate = resolve(rootReal, decoded.relPath);
+      if (!within(rootReal, candidate)) throw new HostError('RESOURCE_OUT_OF_SCOPE');
+      targetReal = realpathSync(candidate);
+      if (!within(rootReal, targetReal)) throw new HostError('RESOURCE_OUT_OF_SCOPE');
+    } catch (err) {
+      if (err instanceof HostError) throw err;
+      throw new HostError('LIBRARY_ITEM_NOT_FOUND');
+    }
+    const normalizedRel = relative(rootReal, targetReal).replace(/\\/g, '/');
+    if (
+      !normalizedRel ||
+      normalizedRel.startsWith('..') ||
+      hasDisallowedWorkspaceSegment(normalizedRel) ||
+      isSensitiveWorkspacePath(normalizedRel) ||
+      !isWorkspaceLibraryWhitelistFile(basename(targetReal))
+    ) {
+      throw new HostError('SENSITIVE_PATH_BLOCKED');
+    }
+    let info: Stats;
+    try {
+      info = statSync(targetReal);
+    } catch {
+      throw new HostError('LIBRARY_ITEM_NOT_FOUND');
+    }
+    if (!info.isFile() || info.size <= 0 || info.size > WORKSPACE_SCAN_MAX_FILE_BYTES) {
+      throw new HostError('RESOURCE_UNREADABLE');
+    }
+    return { bot, targetReal, normalizedRel, info };
+  }
+
+  function resolveSingleItemMeta(itemId: string, policy: PrincipalAclPolicy | undefined): LibraryItem {
+    const maps = buildLookupMaps();
+    if (itemId.startsWith('att:')) {
+      const attId = itemId.slice(4);
+      const meta = store.get<AttachmentMeta>('attachments', attId);
+      if (!meta) throw new HostError('LIBRARY_ITEM_NOT_FOUND');
+      const fallback =
+        !meta.messageId && !meta.runId ? buildAttachmentMessageFallbackIndex([meta]).get(meta.id) : undefined;
+      const item = buildSingleAttachmentItem(meta, maps, fallback);
+      if (!item || !isItemAccessibleByPolicy(item, policy, maps, meta.uploadedByPrincipalId)) {
+        throw new HostError('LIBRARY_ITEM_NOT_FOUND');
+      }
+      return item;
+    }
+    if (itemId.startsWith('art:')) {
+      const artId = itemId.slice(4);
+      const art = store.get<ArtifactRecord>('artifacts', artId);
+      if (!art) throw new HostError('LIBRARY_ITEM_NOT_FOUND');
+      const item = buildSingleArtifactItem(art, maps);
+      if (!item || !isItemAccessibleByPolicy(item, policy, maps)) {
+        throw new HostError('LIBRARY_ITEM_NOT_FOUND');
+      }
+      return item;
+    }
+    const ws = resolveWorkspaceDocTarget(itemId, policy, maps);
+    if (ws) {
+      const name = basename(ws.targetReal);
+      const { mimeType, dangerous } = classifyAttachment(name);
+      const sha256 =
+        ws.info.size <= WORKSPACE_EAGER_HASH_MAX_BYTES
+          ? computeFileSha256(ws.targetReal, ws.info.mtimeMs, ws.info.size)
+          : '';
+      return {
+        id: encodeWorkspaceDocId(ws.bot.id, ws.normalizedRel),
+        entryKind: 'workspace_doc',
+        origin: 'workspace_doc',
+        name,
+        category: classifyLibraryCategory(name, mimeType),
+        mimeType,
+        bytes: ws.info.size,
+        sha256,
+        ...(dangerous ? { dangerous: true } : {}),
+        createdAt: Math.floor(ws.info.mtimeMs),
+        status: 'available',
+        provenance: {
+          sourceKind: 'bot',
+          sourceId: ws.bot.id,
+          sourceName: ws.bot.name || ws.bot.id,
+          ...(ws.bot.avatar ? { sourceAvatar: ws.bot.avatar } : {}),
+          ...(ws.bot.avatarColor ? { sourceAvatarColor: ws.bot.avatarColor } : {}),
+          workspaceRelPath: ws.normalizedRel,
+        },
+      };
+    }
+    throw new HostError('LIBRARY_ITEM_NOT_FOUND');
+  }
+
   function resolveSingleItemWithBytes(
     itemId: string,
     policy: PrincipalAclPolicy | undefined,
@@ -782,9 +949,12 @@ export function createLibrary(options: LibraryDomainOptions) {
       const attId = itemId.slice(4);
       const meta = store.get<AttachmentMeta>('attachments', attId);
       if (!meta) throw new HostError('LIBRARY_ITEM_NOT_FOUND');
-      const { items } = collectAllLibraryItems({ policy, includeWorkspaceDocs: false });
-      const item = items.find((entry) => entry.id === itemId);
-      if (!item) throw new HostError('LIBRARY_ITEM_NOT_FOUND');
+      const fallback =
+        !meta.messageId && !meta.runId ? buildAttachmentMessageFallbackIndex([meta]).get(meta.id) : undefined;
+      const item = buildSingleAttachmentItem(meta, maps, fallback);
+      if (!item || !isItemAccessibleByPolicy(item, policy, maps, meta.uploadedByPrincipalId)) {
+        throw new HostError('LIBRARY_ITEM_NOT_FOUND');
+      }
       const bytes = attachments.readBlob(meta);
       const owner: ObjectRef = meta.owner ?? { kind: 'bot', id: meta.botId };
       const localPath = attachments.readAttachmentFilePath(owner, attId).path;
@@ -795,61 +965,22 @@ export function createLibrary(options: LibraryDomainOptions) {
       const artId = itemId.slice(4);
       const art = store.get<ArtifactRecord>('artifacts', artId);
       if (!art || !artifacts) throw new HostError('LIBRARY_ITEM_NOT_FOUND');
-      const { items } = collectAllLibraryItems({ policy, includeWorkspaceDocs: false });
-      const item = items.find((entry) => entry.id === itemId);
-      if (!item) throw new HostError('LIBRARY_ITEM_NOT_FOUND');
+      const item = buildSingleArtifactItem(art, maps);
+      if (!item || !isItemAccessibleByPolicy(item, policy, maps)) {
+        throw new HostError('LIBRARY_ITEM_NOT_FOUND');
+      }
       const { bytes } = artifacts.read(art.id, art.runId);
       const localPath = artifacts.filePath?.(art.id);
       return { item, bytes, localPath };
     }
 
-    const decoded = decodeWorkspaceDocId(itemId);
-    if (decoded && dataRoot) {
-      if (policy && !isOwnerPolicy(policy)) {
-        if (!policy.capabilities.workspaceBrowseAndDiff) {
-          throw new HostError('ACL_FORBIDDEN', { capability: 'workspaceBrowseAndDiff' });
-        }
-        if (!isBotReadable(getBotGrantMode(policy, decoded.botId))) {
-          throw new HostError('LIBRARY_ITEM_NOT_FOUND');
-        }
-      }
-      const bot = maps.bots.get(decoded.botId);
-      if (!bot || !bot.workspacePath || !isDefaultBotWorkspace(dataRoot, bot.id, bot.workspacePath)) {
-        throw new HostError('LIBRARY_ITEM_NOT_FOUND');
-      }
-      if (isSensitiveWorkspacePath(decoded.relPath) || !isWorkspaceLibraryWhitelistFile(basename(decoded.relPath))) {
-        throw new HostError('SENSITIVE_PATH_BLOCKED');
-      }
-      let rootReal: string;
-      let targetReal: string;
-      try {
-        rootReal = realpathSync(bot.workspacePath);
-        const candidate = resolve(rootReal, decoded.relPath);
-        if (!within(rootReal, candidate)) throw new HostError('RESOURCE_OUT_OF_SCOPE');
-        targetReal = realpathSync(candidate);
-        if (!within(rootReal, targetReal)) throw new HostError('RESOURCE_OUT_OF_SCOPE');
-      } catch (err) {
-        if (err instanceof HostError) throw err;
-        throw new HostError('LIBRARY_ITEM_NOT_FOUND');
-      }
-      const normalizedRel = relative(rootReal, targetReal).replace(/\\/g, '/');
-      if (!normalizedRel || normalizedRel.startsWith('..') || isSensitiveWorkspacePath(normalizedRel)) {
-        throw new HostError('SENSITIVE_PATH_BLOCKED');
-      }
-      let info;
-      try {
-        info = statSync(targetReal);
-      } catch {
-        throw new HostError('LIBRARY_ITEM_NOT_FOUND');
-      }
-      if (!info.isFile() || info.size <= 0 || info.size > WORKSPACE_SCAN_MAX_FILE_BYTES) {
-        throw new HostError('RESOURCE_UNREADABLE');
-      }
-      const bytes = readFileSync(targetReal);
-      const name = basename(targetReal);
+    const ws = resolveWorkspaceDocTarget(itemId, policy, maps);
+    if (ws) {
+      const bytes = readFileSync(ws.targetReal);
+      const name = basename(ws.targetReal);
       const { mimeType, dangerous } = classifyAttachment(name);
       const item: LibraryItem = {
-        id: encodeWorkspaceDocId(bot.id, normalizedRel),
+        id: encodeWorkspaceDocId(ws.bot.id, ws.normalizedRel),
         entryKind: 'workspace_doc',
         origin: 'workspace_doc',
         name,
@@ -858,29 +989,35 @@ export function createLibrary(options: LibraryDomainOptions) {
         bytes: bytes.byteLength,
         sha256: sha256Buffer(bytes),
         ...(dangerous ? { dangerous: true } : {}),
-        createdAt: Math.floor(info.mtimeMs),
+        createdAt: Math.floor(ws.info.mtimeMs),
         status: 'available',
         provenance: {
           sourceKind: 'bot',
-          sourceId: bot.id,
-          sourceName: bot.name || bot.id,
-          ...(bot.archived ? { sourceArchived: true } : {}),
-          ...(bot.avatar ? { sourceAvatar: bot.avatar } : {}),
-          ...(bot.avatarColor ? { sourceAvatarColor: bot.avatarColor } : {}),
-          workspaceRelPath: normalizedRel,
+          sourceId: ws.bot.id,
+          sourceName: ws.bot.name || ws.bot.id,
+          ...(ws.bot.avatar ? { sourceAvatar: ws.bot.avatar } : {}),
+          ...(ws.bot.avatarColor ? { sourceAvatarColor: ws.bot.avatarColor } : {}),
+          workspaceRelPath: ws.normalizedRel,
         },
       };
-      return { item, bytes, localPath: targetReal };
+      return { item, bytes, localPath: ws.targetReal };
     }
 
     throw new HostError('LIBRARY_ITEM_NOT_FOUND');
   }
 
-  function buildPreviewPayload(item: LibraryItem, bytes: Buffer, requestedSheet?: string): LibraryPreviewPayload {
+  function buildPreviewPayload(
+    item: LibraryItem,
+    bytes: Buffer,
+    requestedSheet?: string,
+    isRemote = false,
+  ): LibraryPreviewPayload {
     const ext = extname(item.name).toLowerCase();
+    const maxBinaryBytes = isRemote ? MAX_REMOTE_INLINE_BINARY_PREVIEW_BYTES : MAX_INLINE_BINARY_PREVIEW_BYTES;
+    const maxTextBytes = isRemote ? MAX_REMOTE_INLINE_TEXT_PREVIEW_BYTES : MAX_INLINE_TEXT_PREVIEW_BYTES;
 
     if (item.category === 'image') {
-      if (bytes.byteLength <= MAX_INLINE_BINARY_PREVIEW_BYTES) {
+      if (bytes.byteLength <= maxBinaryBytes) {
         const mime = item.mimeType.startsWith('image/') ? item.mimeType : 'image/png';
         return {
           item,
@@ -888,16 +1025,22 @@ export function createLibrary(options: LibraryDomainOptions) {
           dataUrl: `data:${mime};base64,${bytes.toString('base64')}`,
         };
       }
+      if (isRemote && bytes.byteLength <= MAX_INLINE_BINARY_PREVIEW_BYTES) {
+        return { item, previewKind: 'image', reason: 'TRANSFER_REQUIRED' };
+      }
       return { item, previewKind: 'unsupported', reason: 'FILE_TOO_LARGE_FOR_PREVIEW' };
     }
 
     if (item.category === 'pdf') {
-      if (bytes.byteLength <= MAX_INLINE_BINARY_PREVIEW_BYTES) {
+      if (bytes.byteLength <= maxBinaryBytes) {
         return {
           item,
           previewKind: 'pdf',
           dataUrl: `data:application/pdf;base64,${bytes.toString('base64')}`,
         };
+      }
+      if (isRemote && bytes.byteLength <= MAX_INLINE_BINARY_PREVIEW_BYTES) {
+        return { item, previewKind: 'pdf', reason: 'TRANSFER_REQUIRED' };
       }
       return { item, previewKind: 'unsupported', reason: 'FILE_TOO_LARGE_FOR_PREVIEW' };
     }
@@ -907,7 +1050,12 @@ export function createLibrary(options: LibraryDomainOptions) {
         return { item, previewKind: 'unsupported', reason: 'FILE_TOO_LARGE_FOR_PREVIEW' };
       }
       try {
-        const sheet = previewSpreadsheetBuffer(new Uint8Array(bytes), ext, requestedSheet, 100);
+        const sheet = previewSpreadsheetBuffer(new Uint8Array(bytes), ext, requestedSheet, isRemote ? 80 : 100);
+        if (isRemote) {
+          sheet.rows = sheet.rows.map((row) =>
+            row.map((cell) => (cell.length > 512 ? `${cell.slice(0, 512)}…` : cell)),
+          );
+        }
         return { item, previewKind: 'sheet', sheet };
       } catch {
         return { item, previewKind: 'unsupported', reason: 'OFFICE_PREVIEW_FAILED' };
@@ -919,7 +1067,10 @@ export function createLibrary(options: LibraryDomainOptions) {
         return { item, previewKind: 'unsupported', reason: 'FILE_TOO_LARGE_FOR_PREVIEW' };
       }
       try {
-        const docx = previewDocxBuffer(new Uint8Array(bytes), 120);
+        const docx = previewDocxBuffer(new Uint8Array(bytes), isRemote ? 100 : 120);
+        if (isRemote) {
+          docx.paragraphs = docx.paragraphs.map((p) => (p.length > 2000 ? `${p.slice(0, 2000)}…` : p));
+        }
         return { item, previewKind: 'docx', docx };
       } catch {
         return { item, previewKind: 'unsupported', reason: 'OFFICE_PREVIEW_FAILED' };
@@ -931,7 +1082,14 @@ export function createLibrary(options: LibraryDomainOptions) {
         return { item, previewKind: 'unsupported', reason: 'FILE_TOO_LARGE_FOR_PREVIEW' };
       }
       try {
-        const pptx = previewPptxBuffer(new Uint8Array(bytes), 40);
+        const pptx = previewPptxBuffer(new Uint8Array(bytes), isRemote ? 32 : 40);
+        if (isRemote) {
+          pptx.slides = pptx.slides.map((s) => ({
+            ...s,
+            title: s.title.slice(0, 300),
+            lines: s.lines.map((l) => (l.length > 600 ? `${l.slice(0, 600)}…` : l)),
+          }));
+        }
         return { item, previewKind: 'pptx', pptx };
       } catch {
         return { item, previewKind: 'unsupported', reason: 'OFFICE_PREVIEW_FAILED' };
@@ -939,33 +1097,33 @@ export function createLibrary(options: LibraryDomainOptions) {
     }
 
     if (ext === '.html' || ext === '.htm') {
-      if (bytes.byteLength <= MAX_INLINE_TEXT_PREVIEW_BYTES) {
+      if (bytes.byteLength <= maxTextBytes) {
         return { item, previewKind: 'html', text: bytes.toString('utf8'), truncated: false };
       }
       return {
         item,
         previewKind: 'html',
-        text: bytes.subarray(0, MAX_INLINE_TEXT_PREVIEW_BYTES).toString('utf8'),
+        text: bytes.subarray(0, maxTextBytes).toString('utf8'),
         truncated: true,
       };
     }
 
     if (ext === '.md' || ext === '.markdown') {
-      const truncated = bytes.byteLength > MAX_INLINE_TEXT_PREVIEW_BYTES;
+      const truncated = bytes.byteLength > maxTextBytes;
       return {
         item,
         previewKind: 'markdown',
-        text: bytes.subarray(0, MAX_INLINE_TEXT_PREVIEW_BYTES).toString('utf8'),
+        text: bytes.subarray(0, maxTextBytes).toString('utf8'),
         truncated,
       };
     }
 
     if (!isBinaryBuffer(bytes)) {
-      const truncated = bytes.byteLength > MAX_INLINE_TEXT_PREVIEW_BYTES;
+      const truncated = bytes.byteLength > maxTextBytes;
       return {
         item,
         previewKind: 'text',
-        text: bytes.subarray(0, MAX_INLINE_TEXT_PREVIEW_BYTES).toString('utf8'),
+        text: bytes.subarray(0, maxTextBytes).toString('utf8'),
         language: CODE_LANG_BY_EXT[ext],
         truncated,
       };
@@ -1087,19 +1245,17 @@ export function createLibrary(options: LibraryDomainOptions) {
       const itemId = text(input.itemId ?? input.id, 'itemId', 512);
       const principalId = optionalText(input.principalId, 'principalId', 128);
       const policy = resolvePolicy(principalId);
-      const { items } = collectAllLibraryItems({ policy, includeWorkspaceDocs: true });
-      const found = items.find((item) => item.id === itemId);
-      if (!found) throw new HostError('LIBRARY_ITEM_NOT_FOUND');
-      return found;
+      return resolveSingleItemMeta(itemId, policy);
     },
 
     'library.preview': (input): LibraryPreviewPayload => {
       const itemId = text(input.itemId ?? input.id, 'itemId', 512);
       const sheet = optionalText(input.sheet, 'sheet', 120);
       const principalId = optionalText(input.principalId, 'principalId', 128);
+      const isRemote = input.remote === true;
       const policy = resolvePolicy(principalId);
       const resolved = resolveSingleItemWithBytes(itemId, policy, true);
-      return buildPreviewPayload(resolved.item, resolved.bytes, sheet);
+      return buildPreviewPayload(resolved.item, resolved.bytes, sheet, isRemote);
     },
 
     'library.stageToTarget': (input): LibraryStageToTargetResult => {
@@ -1137,6 +1293,7 @@ export function createLibrary(options: LibraryDomainOptions) {
         resolved.item.mimeType,
         {
           origin: 'upload',
+          ...(policy && !isOwnerPolicy(policy) ? { uploadedByPrincipalId: policy.id } : {}),
           ...(resolved.item.caption ? { caption: resolved.item.caption } : {}),
         },
       );

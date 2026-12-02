@@ -262,6 +262,7 @@ export function createAttachments(store: Store, root?: string, assertOwner?: (ow
       groupChatId?: string;
       messageId?: string;
       runId?: string;
+      uploadedByPrincipalId?: string;
       origin?: AttachmentOrigin;
       caption?: string;
     },
@@ -291,6 +292,7 @@ export function createAttachments(store: Store, root?: string, assertOwner?: (ow
       ...(extras?.groupChatId ? { groupChatId: extras.groupChatId } : {}),
       ...(extras?.messageId ? { messageId: extras.messageId } : {}),
       ...(extras?.runId ? { runId: extras.runId } : {}),
+      ...(extras?.uploadedByPrincipalId ? { uploadedByPrincipalId: extras.uploadedByPrincipalId } : {}),
       origin: resolvedOrigin,
       ...(cleanCaption ? { caption: cleanCaption } : {}),
       name,

@@ -553,6 +553,9 @@ export function createDomains(
     resolveLibraryItemForLocalAction(itemId) {
       return library.resolveItemForLocalAction(itemId);
     },
+    invalidateLibraryWorkspaceCache(botId) {
+      library.invalidateWorkspaceCache(botId);
+    },
     tick(now) {
       followUps.tick(now);
       reviews.tick(now);

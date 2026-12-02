@@ -43,11 +43,6 @@ export function LibrarySendToBotModal(props: { item: LibraryItem; bots: readonly
           disabled={!botId()}
           onSubmit={async () => {
             const targetBotId = botId();
-            const staged = await invoke<LibraryStageToTargetResult>('library.stageToTarget', {
-              itemId: props.item.id,
-              targetKind: 'bot',
-              targetId: targetBotId,
-            });
             let targetSessionId: string | undefined;
             if (sessionMode() === 'new') {
               const created = await invoke<Conversation>('conversations.create', {
@@ -56,6 +51,11 @@ export function LibrarySendToBotModal(props: { item: LibraryItem; bots: readonly
               });
               targetSessionId = created.id;
             }
+            const staged = await invoke<LibraryStageToTargetResult>('library.stageToTarget', {
+              itemId: props.item.id,
+              targetKind: 'bot',
+              targetId: targetBotId,
+            });
             return { staged, targetSessionId };
           }}
           onSuccess={(res) => {
