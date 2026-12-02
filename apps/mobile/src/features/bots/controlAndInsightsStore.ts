@@ -243,10 +243,12 @@ export interface MobileSkillSummary {
   id: string;
   version: number;
   name: string;
+  description?: string;
   enabled: boolean;
   status: string;
   sourceUrl?: string;
   bindings: Array<{ kind: 'bot' | 'flow'; id: string }>;
+  optOuts?: Array<{ kind: 'bot' | 'flow'; id: string }>;
   updatedAt?: number;
 }
 

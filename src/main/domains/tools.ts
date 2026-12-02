@@ -192,7 +192,7 @@ import {
   WORKSPACE_WRITE_SPECS,
   WRITE_FILE_SPEC,
 } from './workspace-tools';
-import { executeRunShell, RUN_SHELL_SPEC } from './shell-tool';
+import { executeRunShell, isShellAllowed, RUN_SHELL_SPEC } from './shell-tool';
 import { isBrowserTrustedRedLine, isExternalGroupChannel, isNonOwnerRun, isTrustedOwnerBypass } from './trusted-policy';
 import { executeWebFetch, WEB_FETCH_SPEC } from './web-fetch';
 import { WEB_SEARCH_SPEC, type createWebSearch } from './web-search';
@@ -248,6 +248,7 @@ type PreparedToolIndex = {
 const ledger = 'tool_receipts';
 const grantsTable = 'grants';
 const mcpOptOutsTable = 'mcp_server_optouts';
+const computerOptOutsTable = 'computer_use_optouts';
 
 type McpServerOptOut = Item & {
   executor: ObjectRef;
@@ -255,8 +256,17 @@ type McpServerOptOut = Item & {
   disabledAt: number;
 };
 
+type ComputerUseOptOut = Item & {
+  executor: ObjectRef;
+  disabledAt: number;
+};
+
 function mcpOptOutKey(executor: ObjectRef, serverId: string): string {
   return `${executor.kind}:${executor.id}:${serverId}`;
+}
+
+function computerOptOutKey(executor: ObjectRef): string {
+  return `${executor.kind}:${executor.id}`;
 }
 const MAX_HTML_PREVIEW_BYTES = 512_000;
 const MAX_WRITE_INPUT_CHARS = 2_100_000;
@@ -376,8 +386,7 @@ const SESSION_HISTORY_READ_SPEC = defineBuiltinTool({
 const PROPOSE_MEMORY_SPEC = defineBuiltinTool({
   name: 'propose_memory',
   domain: 'memory_history',
-  description:
-    'Save or update a durable user preference, recurring rule, or project fact in BOT memory (Undoable direct save in owner 1:1, or pending approval under ask/group/non-owner).',
+  description: 'Save or update a durable preference, rule, or fact in BOT memory.',
   guidance:
     'Proactively call propose_memory when the user shares a lasting preference, standing instruction, correction, or durable project fact. Pass targetMemoryId when updating an existing memory. Never store temporary chatter or secrets.',
   searchAlias: 'propose_memory save_memory remember memory preference rule habit',
@@ -401,7 +410,7 @@ const FORGET_MEMORY_SPEC = defineBuiltinTool({
 const RENDER_HTML_PREVIEW_SPEC = defineBuiltinTool({
   name: 'render_html_preview',
   domain: 'presentation',
-  description: 'Render self-contained offline HTML/SVG/JS in sandbox iframe (no external URLs; use --th-* CSS vars).',
+  description: 'Render offline HTML/SVG/JS in sandbox iframe.',
   schema: renderHtmlPreviewSchema,
   annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   approvalTier: 'L0_auto',
@@ -867,10 +876,35 @@ export function createTools(
     return Boolean(store.get<McpServerOptOut>(mcpOptOutsTable, mcpOptOutKey(executor, serverId)));
   }
 
+  function isComputerUseOptedOut(executor: ObjectRef): boolean {
+    return Boolean(store.get<ComputerUseOptOut>(computerOptOutsTable, computerOptOutKey(executor)));
+  }
+
   const handlers: Handlers = {
     'grants.list': () => store.list<Grant>(grantsTable).filter((row) => !row.revoked),
     'tools.listOptOuts': (input) => {
       const all = store.list<McpServerOptOut>(mcpOptOutsTable);
+      if (input.executor && typeof input.executor === 'object') {
+        const exec = executorRef(input.executor);
+        return all.filter((row) => row.executor.kind === exec.kind && row.executor.id === exec.id);
+      }
+      return all;
+    },
+    'tools.clearOptOuts': (input) =>
+      store.transaction(() => {
+        const executor = executorRef(input.executor);
+        checkExecutor(store, executor);
+        let cleared = 0;
+        for (const row of store.list<McpServerOptOut>(mcpOptOutsTable)) {
+          if (row.executor.kind === executor.kind && row.executor.id === executor.id) {
+            store.remove(mcpOptOutsTable, row.id);
+            cleared++;
+          }
+        }
+        return { cleared };
+      }),
+    'computer.listOptOuts': (input) => {
+      const all = store.list<ComputerUseOptOut>(computerOptOutsTable);
       if (input.executor && typeof input.executor === 'object') {
         const exec = executorRef(input.executor);
         return all.filter((row) => row.executor.kind === exec.kind && row.executor.id === exec.id);
@@ -1083,6 +1117,8 @@ export function createTools(
       store.transaction(() => {
         const executor = executorRef(input.executor);
         checkExecutor(store, executor);
+        // Clear any explicit opt-out so globally enabled Computer Use is active for this executor.
+        store.remove(computerOptOutsTable, computerOptOutKey(executor));
         const existing = store
           .list<Grant>(grantsTable)
           .find(
@@ -1110,6 +1146,11 @@ export function createTools(
       store.transaction(() => {
         const executor = executorRef(input.executor);
         checkExecutor(store, executor);
+        store.put<ComputerUseOptOut>(computerOptOutsTable, {
+          id: computerOptOutKey(executor),
+          executor,
+          disabledAt: Date.now(),
+        });
         let revoked = 0;
         for (const grant of store.list<Grant>(grantsTable)) {
           if (
@@ -1252,7 +1293,9 @@ export function createTools(
           if (extras?.skills && !nonOwner) {
             registerSpec(CREATE_SKILL_SPEC);
             registerSpec(UPDATE_SKILL_SPEC);
-            registerSpec(READ_SKILL_SPEC);
+            if (extras.skills.activeFor(run.request.executor).length === 0) {
+              registerSpec(READ_SKILL_SPEC);
+            }
             registerSpec(BIND_SKILL_SPEC);
           }
           if (!nonOwner && extras?.getChannelBridge?.()) {
@@ -1336,11 +1379,19 @@ export function createTools(
         registerSpec(DOCS_MAKE_DOCX_SPEC);
         registerSpec(DOCS_MAKE_PPTX_SPEC);
       }
-      // Controlled run_shell: opt-in per BOT/Flow, requires a bound workspace, and NEVER exposed to non-owner ACL principals.
+      // Expose read_skill directly for owner runs whenever this executor has active local Skills so
+      // models can load full SKILL.md instructions on demand from the compact catalog index in one step.
+      // SEC-03: Never expose local host skills to non-owner principals.
+      if (!nonOwner && extras?.skills && extras.skills.activeFor(run.request.executor).length > 0) {
+        registerSpec({ ...READ_SKILL_SPEC, exposure: 'direct' });
+      }
+      // Controlled run_shell: default ON (opt-out) for interactive BOTs with a workspace;
+      // default OFF (opt-in) for unattended Flows. NEVER exposed to non-owner ACL principals.
       if (!nonOwner && ws.workspacePath) {
         const entityTable = run.request.executor.kind === 'bot' ? 'bots' : 'flows';
         const entity = store.get<Item & { allowShell?: boolean }>(entityTable, run.request.executor.id);
-        if (entity?.allowShell === true) {
+        const shellAllowed = isShellAllowed(run.request.executor.kind, entity);
+        if (shellAllowed) {
           registerSpec(RUN_SHELL_SPEC);
         }
       }
@@ -1371,8 +1422,12 @@ export function createTools(
         }
         if (computer?.isReady()) {
           const hasWildcard = used.has(COMPUTER_USE_GRANT_NAME);
+          // Once globally enabled & authorized by the user, Computer Use defaults ON (opt-out) for BOTs
+          // while remaining explicit opt-in for unattended Flows.
+          const botDefaultComputerUse =
+            run.request.executor.kind === 'bot' && !isComputerUseOptedOut(run.request.executor);
           for (const item of computer.listToolDefinitions()) {
-            if (hasWildcard || used.has(item.name)) tools.push(item);
+            if (botDefaultComputerUse || hasWildcard || used.has(item.name)) tools.push(item);
           }
         }
         // Apps (MCP servers) are enabled by default for all executors once ready, unless explicitly opted out.
@@ -1511,11 +1566,13 @@ export function createTools(
       entityTable,
       run.request.executor.id,
     );
+    const shellAllowed = isShellAllowed(run.request.executor.kind, entity);
     return digest([
       policy ? [policy.id, policy.version] : null,
-      entity?.allowShell === true,
+      shellAllowed,
       browser?.isEnabled() === true,
       entity?.browserProfile ?? null,
+      isComputerUseOptedOut(run.request.executor),
       extras?.getEngineeringCapabilities?.()?.ssh === true,
       extras?.getEngineeringCapabilities?.()?.android === true,
       extras?.approvalRules?.stamp(run.request.executor) ?? null,
@@ -2125,14 +2182,11 @@ export function createTools(
           'bots',
           execution.run.request.executor.id,
         );
-        if (entity?.allowShell !== true && Array.isArray(execution.prepared.tools)) {
+        if (!isShellAllowed('bot', entity) && Array.isArray(execution.prepared.tools)) {
           execution.prepared.tools = execution.prepared.tools.filter((tool) => tool.name !== RUN_SHELL_SPEC.name);
         }
         let nextSkillMeta: Data = {};
         if (result.section === 'skills') {
-          const bindings = store
-            .list<Item & { skillId: string; executor: ObjectRef; required: boolean }>('capability_refs')
-            .filter((row) => row.executor.kind === 'bot' && row.executor.id === execution.run.request.executor.id);
           const activeSkills = Array.isArray(execution.prepared.metadata?.skills)
             ? (execution.prepared.metadata.skills as Array<{ id: string; version: number; digest: string }>).filter(
                 (item) => {
@@ -2141,8 +2195,14 @@ export function createTools(
                 },
               )
             : undefined;
+          const executor = execution.run.request.executor;
           nextSkillMeta = {
-            skillBindingDigest: digest(bindings.map((ref) => [ref.skillId, ref.required]).sort()),
+            ...(extras?.skills
+              ? {
+                  skillBindingDigest: extras.skills.computeSkillBindingDigest(executor, execution.prepared),
+                  requiredSkillDigest: extras.skills.computeRequiredSkillDigest(executor, execution.prepared),
+                }
+              : {}),
             ...(activeSkills ? { skills: activeSkills } : {}),
           };
         }
@@ -2219,7 +2279,7 @@ export function createTools(
           'bots',
           execution.run.request.executor.id,
         );
-        if (entity?.allowShell !== true && Array.isArray(execution.prepared.tools)) {
+        if (!isShellAllowed('bot', entity) && Array.isArray(execution.prepared.tools)) {
           execution.prepared.tools = execution.prepared.tools.filter((tool) => tool.name !== RUN_SHELL_SPEC.name);
         }
         execution.prepared.metadata = {
@@ -2996,9 +3056,11 @@ export function createTools(
     if (isComputerToolName(name)) {
       if (!allowHostMcpAndCua) throw new HostError('TOOL_NOT_AVAILABLE', { toolName: name });
       if (!computer || !computer.isEnabled()) throw new HostError('COMPUTER_DISABLED');
-      const hasGrant = grants(execution.run).some(
-        (grant) => grant.toolName === COMPUTER_USE_GRANT_NAME || grant.toolName === name,
-      );
+      const botDefaultComputerUse =
+        execution.run.request.executor.kind === 'bot' && !isComputerUseOptedOut(execution.run.request.executor);
+      const hasGrant =
+        botDefaultComputerUse ||
+        grants(execution.run).some((grant) => grant.toolName === COMPUTER_USE_GRANT_NAME || grant.toolName === name);
       if (!hasGrant) throw new HostError('TOOL_PERMISSION_REQUIRED');
       const inspection = computer.inspectToolCall(name, input);
       const { policy } = resolveExecutorWorkspace(store, execution.run, runPolicy, extras?.dataRoot);

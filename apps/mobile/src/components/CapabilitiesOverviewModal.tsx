@@ -377,9 +377,11 @@ export function CapabilitiesOverviewModal(props: {
           ) : (
             <View style={[styles.card, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border }]}>
               {skills.map((skill, idx) => {
-                const boundToBot = props.botId
-                  ? skill.bindings.some((b) => b.kind === 'bot' && b.id === props.botId)
+                const isReady = skill.enabled && skill.status === 'ready';
+                const optedOut = props.botId
+                  ? (skill.optOuts ?? []).some((ref) => ref.kind === 'bot' && ref.id === props.botId)
                   : false;
+                const activeOnBot = isReady && !optedOut;
                 const rowBusy = busyKey === `skill:${skill.id}` || busyKey === `skill-bind:${skill.id}`;
                 return (
                   <View
@@ -397,34 +399,36 @@ export function CapabilitiesOverviewModal(props: {
                         {skill.name}
                       </Text>
                       <Text style={{ color: theme.colors.muted, fontSize: 12 }} numberOfLines={1}>
-                        {skill.status} · {skill.bindings.length} {tMobile(props.language, 'mobile.bots.bindings')}
+                        {skill.description
+                          ? skill.description
+                          : `${formatCapabilityStatus(skill.status, props.language)} · ${tMobile(props.language, 'mobile.bots.defaultOnAllBots')}`}
                       </Text>
                     </View>
 
                     {props.canManage ? (
                       <View style={styles.actionRow}>
-                        {props.botId && skill.enabled ? (
+                        {props.botId && isReady ? (
                           <Pressable
                             disabled={rowBusy}
-                            onPress={() => void handleToggleSkillBinding(skill, boundToBot)}
+                            onPress={() => void handleToggleSkillBinding(skill, activeOnBot)}
                             style={[
                               styles.bindPill,
                               {
-                                backgroundColor: boundToBot ? theme.colors.selected : theme.colors.quiet,
+                                backgroundColor: activeOnBot ? theme.colors.selected : theme.colors.quiet,
                                 borderRadius: theme.radius.pill,
                               },
                             ]}
                           >
                             <Text
                               style={{
-                                color: boundToBot ? theme.colors.accent : theme.colors.textSecondary,
+                                color: activeOnBot ? theme.colors.accent : theme.colors.textSecondary,
                                 fontSize: 12,
                                 fontWeight: '600',
                               }}
                             >
-                              {boundToBot
-                                ? tMobile(props.language, 'mobile.bots.bound')
-                                : tMobile(props.language, 'mobile.bots.bind')}
+                              {activeOnBot
+                                ? tMobile(props.language, 'mobile.bots.activeOnBot')
+                                : tMobile(props.language, 'mobile.bots.offOnBot')}
                             </Text>
                           </Pressable>
                         ) : null}

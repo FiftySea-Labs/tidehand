@@ -25,11 +25,14 @@ import {
   type Run,
   type Store,
 } from '../../shared/host';
+import { isOwnerPolicy, resolveRunPrincipalId, type RemoteAclStore } from '../remote/acl';
 import { bool, digest, id, object, optionalText, text, version } from './common';
 import type { Flows, FlowSkill } from './flows';
 import { fetchRemoteSkillPreview, resolveRuntimeFetch, type SkillRegistrySource } from './skill-registry';
 
 const MAX_SKILL_BYTES = 24_000;
+const MAX_REQUIRED_SKILL_CHARS = 16_000;
+const MAX_SKILL_CATALOG_CHARS = 8_000;
 
 export function within(root: string, target: string) {
   const path = relative(root, target);
@@ -81,6 +84,7 @@ export function checkExecutor(store: Store, executor: ObjectRef) {
 type Skill = Item & {
   version: number;
   name: string;
+  description?: string;
   path: string;
   root: string;
   enabled: boolean;
@@ -90,8 +94,10 @@ type Skill = Item & {
   updatedAt: number;
 };
 type Binding = Item & { skillId: string; executor: ObjectRef; required: boolean };
+type SkillOptOut = Item & { executor: ObjectRef; skillId: string; disabledAt: number };
 
 const bindingKey = (skillId: string, executor: ObjectRef) => skillId + ':' + executor.kind + ':' + executor.id;
+const skillOptOutKey = (executor: ObjectRef, skillId: string) => `${executor.kind}:${executor.id}:${skillId}`;
 
 export interface ParsedGitHubSkillSource {
   rawUrl: string;
@@ -322,6 +328,7 @@ function discoverLocalSkills(extraDirs: string[], existingPaths: Set<string>, da
 
 export interface CreateSkillsOptions {
   dataRoot?: string;
+  aclStore?: RemoteAclStore;
   fetchImpl?: typeof fetch;
   watchEnabled?: boolean;
   onHotReload?: (skillId: string) => void;
@@ -330,6 +337,7 @@ export interface CreateSkillsOptions {
 export function createSkills(store: Store, flows: Flows, options?: CreateSkillsOptions) {
   const skills = 'skills';
   const bound = 'capability_refs';
+  const optOutsTable = 'skill_optouts';
   const _fetchImpl = options?.fetchImpl ?? fetch;
   const watchEnabled = options?.watchEnabled !== false;
   const watchers = new Map<string, FSWatcher>();
@@ -340,19 +348,36 @@ export function createSkills(store: Store, flows: Flows, options?: CreateSkillsO
     if (!skill) throw new HostError('SKILL_NOT_FOUND');
     return skill;
   };
+  function isOptedOut(executor: ObjectRef, skillId: string): boolean {
+    return Boolean(store.get<SkillOptOut>(optOutsTable, skillOptOutKey(executor, skillId)));
+  }
+  function optOutsFor(executor: ObjectRef): SkillOptOut[] {
+    return store
+      .list<SkillOptOut>(optOutsTable)
+      .filter((row) => row.executor.kind === executor.kind && row.executor.id === executor.id);
+  }
+  function activeFor(executor: ObjectRef): Skill[] {
+    return store
+      .list<Skill>(skills)
+      .filter((row) => row.enabled && row.status === 'ready' && !isOptedOut(executor, row.id));
+  }
   function refresh(skill: Skill) {
     try {
       const content = readBoundedFile(skill.path, skill.root, MAX_SKILL_BYTES);
       if (!content.trim()) throw new HostError('SKILL_MANIFEST_REQUIRED');
       const contentDigest = digest(content);
-      if (contentDigest !== skill.contentDigest || skill.status !== 'ready') {
-        skill = store.put<Skill>(skills, {
+      const nextDescription = description(content);
+      if (contentDigest !== skill.contentDigest || skill.status !== 'ready' || nextDescription !== skill.description) {
+        const nextSkill: Skill = {
           ...skill,
           contentDigest,
           status: 'ready',
           version: skill.version + 1,
           updatedAt: Date.now(),
-        });
+        };
+        if (nextDescription !== undefined) nextSkill.description = nextDescription;
+        else delete nextSkill.description;
+        skill = store.put<Skill>(skills, nextSkill);
       }
       return { skill, content };
     } catch (error) {
@@ -426,15 +451,27 @@ export function createSkills(store: Store, flows: Flows, options?: CreateSkillsO
       checkExecutor(store, executor);
       const skill = get(text(input.skillId ?? input.id, 'skillId', 200));
       const key = bindingKey(skill.id, executor);
+      const optKey = skillOptOutKey(executor, skill.id);
       const previous = store.get<Binding>(bound, key);
       const required = input.required === true;
       if (attaching) {
         if (!skill.enabled) throw new HostError('SKILL_DISABLED');
-        if (previous?.required === required) return previous;
-        store.put<Binding>(bound, { id: key, skillId: skill.id, executor, required });
+        // Clear any explicit opt-out so this skill is active for the executor again.
+        store.remove(optOutsTable, optKey);
+        if (previous?.required !== required) {
+          store.put<Binding>(bound, { id: key, skillId: skill.id, executor, required });
+        }
       } else {
-        if (!previous) return { id: key };
-        store.remove(bound, key);
+        // Persist an explicit opt-out record so this skill is excluded for this executor.
+        store.put<SkillOptOut>(optOutsTable, {
+          id: optKey,
+          executor,
+          skillId: skill.id,
+          disabledAt: Date.now(),
+        });
+        if (previous) {
+          store.remove(bound, key);
+        }
       }
       const definitionVersion =
         executor.kind === 'flow'
@@ -454,14 +491,35 @@ export function createSkills(store: Store, flows: Flows, options?: CreateSkillsO
   const handlers: Handlers = {
     'skills.list': () => {
       const bindings = store.list<Binding>(bound);
+      const optOuts = store.list<SkillOptOut>(optOutsTable);
       return store
         .list<Skill>(skills)
         .filter((row) => row.status !== 'removed')
         .map((skill) => ({
           ...skill,
           bindings: bindings.filter((binding) => binding.skillId === skill.id).map((binding) => binding.executor),
+          optOuts: optOuts.filter((entry) => entry.skillId === skill.id).map((entry) => entry.executor),
         }));
     },
+    'skills.listOptOuts': (input) => {
+      const all = store.list<SkillOptOut>(optOutsTable);
+      if (input.executor && typeof input.executor === 'object') {
+        const exec = executorRef(input.executor);
+        return all.filter((row) => row.executor.kind === exec.kind && row.executor.id === exec.id);
+      }
+      return all;
+    },
+    'skills.clearOptOuts': (input) =>
+      store.transaction(() => {
+        const executor = executorRef(input.executor);
+        checkExecutor(store, executor);
+        let cleared = 0;
+        for (const row of optOutsFor(executor)) {
+          store.remove(optOutsTable, row.id);
+          cleared++;
+        }
+        return { cleared };
+      }),
     'skills.discover': (input) => {
       const extra = Array.isArray(input.directories)
         ? input.directories.filter((item): item is string => typeof item === 'string' && isAbsolute(item)).slice(0, 6)
@@ -483,10 +541,12 @@ export function createSkills(store: Store, flows: Flows, options?: CreateSkillsO
           watchSkill(updated);
           return updated;
         }
+        const desc = description(selected.content);
         const value: Skill = {
           id: id(),
           version: 1,
           name: optionalText(input.name, 'name', 120) ?? title(selected.content, selected.root),
+          ...(desc !== undefined ? { description: desc } : {}),
           path: selected.path,
           root: selected.root,
           enabled: true,
@@ -546,11 +606,13 @@ export function createSkills(store: Store, flows: Flows, options?: CreateSkillsO
       const realManifest = realpathSync(manifestPath);
       const realRoot = dirname(realManifest);
       return store.transaction(() => {
+        const desc = description(content!);
         const known = store.list<Skill>(skills).find((row) => row.path === realManifest && row.status !== 'removed');
         if (known) {
           const updated = store.put<Skill>(skills, {
             ...known,
             name: optionalText(input.name, 'name', 120) ?? title(content!, realRoot),
+            ...(desc !== undefined ? { description: desc } : {}),
             contentDigest: digest(content!),
             sourceUrl: resolvedSourceUrl,
             status: 'ready',
@@ -564,6 +626,7 @@ export function createSkills(store: Store, flows: Flows, options?: CreateSkillsO
           id: id(),
           version: 1,
           name: optionalText(input.name, 'name', 120) ?? title(content!, realRoot),
+          ...(desc !== undefined ? { description: desc } : {}),
           path: realManifest,
           root: realRoot,
           sourceUrl: resolvedSourceUrl,
@@ -602,11 +665,13 @@ export function createSkills(store: Store, flows: Flows, options?: CreateSkillsO
       const realManifest = realpathSync(manifestPath);
       const realRoot = dirname(realManifest);
       return store.transaction(() => {
+        const desc = description(preview.content);
         const known = store.list<Skill>(skills).find((row) => row.path === realManifest && row.status !== 'removed');
         if (known) {
           const updated = store.put<Skill>(skills, {
             ...known,
             name: optionalText(input.name, 'name', 120) ?? title(preview.content, realRoot),
+            ...(desc !== undefined ? { description: desc } : {}),
             contentDigest: digest(preview.content),
             sourceUrl: preview.resolvedUrl,
             status: 'ready',
@@ -620,6 +685,7 @@ export function createSkills(store: Store, flows: Flows, options?: CreateSkillsO
           id: id(),
           version: 1,
           name: optionalText(input.name, 'name', 120) ?? title(preview.content, realRoot),
+          ...(desc !== undefined ? { description: desc } : {}),
           path: realManifest,
           root: realRoot,
           sourceUrl: preview.resolvedUrl,
@@ -646,6 +712,9 @@ export function createSkills(store: Store, flows: Flows, options?: CreateSkillsO
       store.transaction(() => {
         const row = change(input);
         unwatchSkill(row.id);
+        for (const opt of store.list<SkillOptOut>(optOutsTable)) {
+          if (opt.skillId === row.id) store.remove(optOutsTable, opt.id);
+        }
         return store.put<Skill>(skills, {
           ...row,
           enabled: false,
@@ -663,29 +732,72 @@ export function createSkills(store: Store, flows: Flows, options?: CreateSkillsO
       .filter((row) => row.executor.kind === executor.kind && row.executor.id === executor.id);
   }
 
+  function requiredPinsFor(executor: ObjectRef, prepared?: PreparedRun): Array<{ skillId: string; required: boolean }> {
+    const snapshot = prepared?.metadata?.skillRefs;
+    const raw: Array<Binding | FlowSkill> =
+      executor.kind === 'flow' && Array.isArray(snapshot) ? snapshot : bindingsFor(executor);
+    return raw.filter((ref) => ref.required === true).map((ref) => ({ skillId: ref.skillId, required: true }));
+  }
+
+  function computeRequiredSkillDigest(executor: ObjectRef, prepared?: PreparedRun): string {
+    return digest(
+      requiredPinsFor(executor, prepared)
+        .map((ref) => [ref.skillId, ref.required])
+        .sort(),
+    );
+  }
+
+  function computeSkillBindingDigest(executor: ObjectRef, prepared?: PreparedRun): string {
+    const requiredPins = requiredPinsFor(executor, prepared)
+      .map((ref) => [ref.skillId, ref.required])
+      .sort();
+    const optOutIds = optOutsFor(executor)
+      .map((row) => row.skillId)
+      .sort();
+    const enabledIds = store
+      .list<Skill>(skills)
+      .filter((row) => row.enabled && row.status !== 'removed')
+      .map((row) => row.id)
+      .sort();
+    return digest([requiredPins, optOutIds, enabledIds]);
+  }
+
   function decorate(run: Run, prepared: PreparedRun) {
     const executor = run.request.executor;
-    const snapshot = prepared.metadata?.skillRefs;
-    const bindings: Array<Binding | FlowSkill> =
-      executor.kind === 'flow' && Array.isArray(snapshot) ? snapshot : bindingsFor(executor);
-    const active: Array<{ id: string; version: number; digest: string }> = [];
+    const principalPolicy = options?.aclStore?.resolvePolicy(resolveRunPrincipalId(run));
+    const isNonOwnerChannelDm =
+      run.request.origin?.kind === 'channel' &&
+      run.request.origin?.chatType !== 'group' &&
+      run.request.origin?.isOwner !== true;
+    const nonOwner = Boolean((principalPolicy && !isOwnerPolicy(principalPolicy)) || isNonOwnerChannelDm);
+    const requiredPins = nonOwner ? [] : requiredPinsFor(executor, prepared);
+    const requiredIds = new Set(requiredPins.map((ref) => ref.skillId));
+    const active: Array<{ id: string; version: number; digest: string; mode: 'inline' | 'catalog' }> = [];
     const diagnostics: Data[] = [];
-    let budget = 26_000;
-    for (const binding of bindings) {
-      const skill = get(binding.skillId);
+
+    // Tier 3: Explicitly required pinned skills (e.g. deterministic Flow definitions) are inlined directly.
+    let requiredBudget = MAX_REQUIRED_SKILL_CHARS;
+    for (const pin of requiredPins) {
+      const skill = get(pin.skillId);
+      if (isOptedOut(executor, skill.id)) {
+        throw new HostError('SKILL_UNAVAILABLE', { id: skill.id, reason: 'SKILL_OPTED_OUT' });
+      }
       const snapshot = skill.enabled && skill.status !== 'removed' ? refresh(skill) : { skill, content: undefined };
-      if (!snapshot.content || snapshot.content.length > budget) {
+      if (!snapshot.content || snapshot.content.length > requiredBudget) {
         const reason = snapshot.content
           ? 'SKILL_CONTEXT_LIMIT'
           : !skill.enabled
             ? 'SKILL_DISABLED'
             : snapshot.skill.status;
-        if (binding.required) throw new HostError('SKILL_UNAVAILABLE', { id: skill.id, reason });
-        diagnostics.push({ id: skill.id, reason });
-        continue;
+        throw new HostError('SKILL_UNAVAILABLE', { id: skill.id, reason });
       }
-      budget -= snapshot.content.length;
-      active.push({ id: skill.id, version: snapshot.skill.version, digest: snapshot.skill.contentDigest });
+      requiredBudget -= snapshot.content.length;
+      active.push({
+        id: skill.id,
+        version: snapshot.skill.version,
+        digest: snapshot.skill.contentDigest,
+        mode: 'inline',
+      });
       prepared.messages.splice(1, 0, {
         role: 'system',
         content:
@@ -695,27 +807,81 @@ export function createSkills(store: Store, flows: Flows, options?: CreateSkillsO
           snapshot.content,
       });
     }
-    const skillBindingDigest = digest(bindings.map((ref) => [ref.skillId, ref.required]).sort());
-    prepared.metadata = { ...prepared.metadata, skills: active, skillDiagnostics: diagnostics, skillBindingDigest };
-    prepared.contextFingerprint = digest([
-      prepared.contextFingerprint,
-      active,
-      bindings.map((ref) => [ref.skillId, ref.required]),
-    ]);
+
+    // Tier 1: All other enabled, non-opted-out skills are exposed via a compact catalog index;
+    // models load full instructions on demand via `read_skill({ skillId })`.
+    // SEC-03: Never expose local host skill catalog to non-owner principals.
+    const catalogCandidates = nonOwner
+      ? []
+      : activeFor(executor)
+          .filter((row) => !requiredIds.has(row.id))
+          .sort((a, b) => a.name.localeCompare(b.name));
+    const catalogLines: string[] = [];
+    let catalogBudget = MAX_SKILL_CATALOG_CHARS;
+    for (const candidate of catalogCandidates) {
+      const snapshot = refresh(candidate);
+      if (!snapshot.content) {
+        diagnostics.push({ id: candidate.id, reason: snapshot.skill.status });
+        continue;
+      }
+      const desc = snapshot.skill.description?.trim();
+      const line = desc
+        ? `- [${snapshot.skill.id}] ${snapshot.skill.name}: ${desc}`
+        : `- [${snapshot.skill.id}] ${snapshot.skill.name}`;
+      if (line.length + 1 > catalogBudget) {
+        diagnostics.push({ id: candidate.id, reason: 'SKILL_CATALOG_LIMIT' });
+        continue;
+      }
+      catalogBudget -= line.length + 1;
+      catalogLines.push(line);
+      active.push({
+        id: snapshot.skill.id,
+        version: snapshot.skill.version,
+        digest: snapshot.skill.contentDigest,
+        mode: 'catalog',
+      });
+    }
+    if (catalogLines.length > 0) {
+      prepared.messages.splice(1, 0, {
+        role: 'system',
+        content:
+          'Available local Skills (enabled by default; call read_skill({ skillId }) when a task matches to load full instructions):\n' +
+          catalogLines.join('\n'),
+      });
+    }
+
+    const skillBindingDigest = computeSkillBindingDigest(executor, prepared);
+    const requiredSkillDigest = computeRequiredSkillDigest(executor, prepared);
+    prepared.metadata = {
+      ...prepared.metadata,
+      skills: active,
+      skillDiagnostics: diagnostics,
+      skillBindingDigest,
+      requiredSkillDigest,
+    };
+    prepared.contextFingerprint = digest([prepared.contextFingerprint, active, skillBindingDigest]);
   }
   function validatePrepared(run: Run, prepared: PreparedRun) {
     if (prepared.metadata?.skillBindingDigest === undefined) return;
     const executor = run.request.executor;
-    const bindings =
-      executor.kind === 'flow' && Array.isArray(prepared.metadata.skillRefs)
-        ? (prepared.metadata.skillRefs as FlowSkill[])
-        : bindingsFor(executor);
-    if (digest(bindings.map((ref) => [ref.skillId, ref.required]).sort()) !== prepared.metadata.skillBindingDigest) {
+    // Validate required pinned skills & inlined skill content strictly;
+    // catalog-only opt-out changes (e.g. create_skill or settings updates) take effect on the next turn.
+    if (
+      prepared.metadata?.requiredSkillDigest !== undefined &&
+      computeRequiredSkillDigest(executor, prepared) !== prepared.metadata.requiredSkillDigest
+    ) {
       throw new HostError('SKILL_BINDINGS_CHANGED');
     }
-    for (const active of (prepared.metadata.skills ?? []) as Array<{ id: string; digest: string }>) {
+    for (const active of (prepared.metadata.skills ?? []) as Array<{
+      id: string;
+      digest: string;
+      mode?: 'inline' | 'catalog';
+    }>) {
+      if (active.mode === 'catalog') continue;
       const skill = get(active.id);
-      if (!skill.enabled || skill.status === 'removed') throw new HostError('SKILL_CHANGED', { id: active.id });
+      if (!skill.enabled || skill.status === 'removed' || isOptedOut(executor, skill.id)) {
+        throw new HostError('SKILL_CHANGED', { id: active.id });
+      }
       const current = refresh(skill);
       if (!current.content || current.skill.contentDigest !== active.digest)
         throw new HostError('SKILL_CHANGED', { id: active.id });
@@ -732,5 +898,15 @@ export function createSkills(store: Store, flows: Flows, options?: CreateSkillsO
   function close() {
     for (const skillId of [...watchers.keys()]) unwatchSkill(skillId);
   }
-  return { handlers, decorate, validatePrepared, readActiveSkillContent, close };
+  return {
+    handlers,
+    decorate,
+    validatePrepared,
+    readActiveSkillContent,
+    close,
+    isOptedOut,
+    activeFor,
+    computeSkillBindingDigest,
+    computeRequiredSkillDigest,
+  };
 }

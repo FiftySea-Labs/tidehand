@@ -35,7 +35,9 @@ import { runToAvatarSnapshot } from '../../shared/avatar/live-state';
 import { Avatar } from './Avatar';
 import { BotComposer } from './BotComposer';
 import { BotEditor, DeleteBotModal } from './BotEditor';
-import { BotInspector } from './BotInspector';
+import { BotInspector, type BotInspectorSubpage } from './BotInspector';
+import { GroupCreateForm } from '../groups/GroupCreateModal';
+import type { BotGroup } from '../groups/live-types';
 import { InlineAttentionCard } from '../../shared/execution/InlineAttentionCard';
 import { MarkdownContent } from '../../shared/execution/MarkdownContent';
 import { McpAppFrame } from '../../shared/execution/McpAppFrame';
@@ -129,6 +131,16 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
   const [older, setOlder] = createSignal<ConversationMessage[]>([]);
   const [olderCursor, setOlderCursor] = createSignal<number | null>();
   const [editing, setEditing] = createSignal(false);
+  const [inviteOpen, setInviteOpen] = createSignal(false);
+  const [inspectorSubpage, setInspectorSubpage] = createSignal<BotInspectorSubpage>('none');
+  createEffect(
+    () => props.bot.id,
+    () => {
+      setInspectorSubpage('none');
+    },
+  );
+  const allBots = createHostQuery<Bot[]>('bots.list', () => ({ includeArchived: false }));
+  const botGroups = createHostQuery<BotGroup[]>('botGroups.list', () => ({}));
   const [archiveConfirm, setArchiveConfirm] = createSignal(false);
   const [deleteConfirm, setDeleteConfirm] = createSignal(false);
   const [findOpen, setFindOpen] = createSignal(false);
@@ -1012,8 +1024,9 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
             <Icon name="cpu" />
             <span>{t('desktop.bots.connectAnAiModelProvider')}</span>
           </span>
-          <a class="action primary" href={href('settings/models')}>
-            {t('desktop.bots.configureModel')}
+          <a class="cold-start-link" href={href('settings/models')}>
+            <span>{t('desktop.bots.configureModel')}</span>
+            <Icon name="next" />
           </a>
         </div>
       </Show>
@@ -1296,7 +1309,9 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
           }
           inspectorTitle={props.bot.name}
           inspectorSubtitle={props.bot.summary || props.bot.role}
-          onEditInspectorIdentity={rightRailMode() === 'inspector' ? () => setEditing(true) : undefined}
+          onEditInspectorIdentity={
+            rightRailMode() === 'inspector' && inspectorSubpage() === 'none' ? () => setEditing(true) : undefined
+          }
           inspectorLeading={
             rightRailMode() === 'side_question' ? (
               <button
@@ -1310,6 +1325,19 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
               >
                 <Icon name="back" />
                 <span>{t('desktop.nav.backToDetails')}</span>
+              </button>
+            ) : inspectorSubpage() !== 'none' ? (
+              <button
+                type="button"
+                class="inspector-header-back is-subpage-title"
+                onClick={() => setInspectorSubpage('none')}
+              >
+                <Icon name="back" />
+                <span>
+                  {inspectorSubpage() === 'capabilities'
+                    ? t('desktop.execution.appsSkills')
+                    : t('desktop.execution.workspaceFolders')}
+                </span>
               </button>
             ) : undefined
           }
@@ -1399,59 +1427,96 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
           }
           inspectorActions={
             <Show when={rightRailMode() === 'inspector'}>
-              <div class="inspector-more-wrap">
-                <button
-                  type="button"
-                  class="icon-button inspector-chrome-btn"
-                  popovertarget={moreMenuId}
-                  aria-label={t('common.action.moreActions')}
-                  title={t('common.action.moreActions')}
-                >
-                  <Icon name="more" />
-                </button>
-                <div ref={moreMenuRef} id={moreMenuId} popover="auto" class="action-popover inspector-more-menu">
+              <Show
+                when={inspectorSubpage() === 'none'}
+                fallback={
+                  <Show when={inspectorSubpage() === 'capabilities'}>
+                    <a
+                      class="icon-button inspector-chrome-btn"
+                      href={href('settings/mcp')}
+                      title={t('desktop.execution.openGlobalCapabilities')}
+                      aria-label={t('desktop.execution.openGlobalCapabilities')}
+                    >
+                      <Icon name="settings" />
+                    </a>
+                  </Show>
+                }
+              >
+                <div class="inspector-more-wrap">
                   <button
                     type="button"
-                    class="nav-link"
-                    onClick={() => {
-                      moreMenuRef?.hidePopover?.();
-                      setEditing(true);
-                    }}
+                    class="icon-button inspector-chrome-btn"
+                    popovertarget={moreMenuId}
+                    aria-label={t('common.action.moreActions')}
+                    title={t('common.action.moreActions')}
                   >
-                    <Icon name="edit" />
-                    <span>{t('desktop.base.edit')}</span>
+                    <Icon name="more" />
                   </button>
-                  <button
-                    type="button"
-                    class="nav-link"
-                    onClick={() => {
-                      moreMenuRef?.hidePopover?.();
-                      setArchiveConfirm(true);
-                    }}
-                  >
-                    <Icon name="history" />
-                    <span>{props.bot.archived ? t('desktop.bots.restoreBot') : t('desktop.bots.archiveBot')}</span>
-                  </button>
-                  <button
-                    type="button"
-                    class="nav-link danger-link"
-                    onClick={() => {
-                      moreMenuRef?.hidePopover?.();
-                      setDeleteConfirm(true);
-                    }}
-                  >
-                    <Icon name="trash" />
-                    <span>{t('desktop.bots.deleteBotPermanently')}</span>
-                  </button>
+                  <div ref={moreMenuRef} id={moreMenuId} popover="auto" class="action-popover inspector-more-menu">
+                    <button
+                      type="button"
+                      class="nav-link"
+                      onClick={() => {
+                        moreMenuRef?.hidePopover?.();
+                        setEditing(true);
+                      }}
+                    >
+                      <Icon name="edit" />
+                      <span>{t('desktop.base.edit')}</span>
+                    </button>
+                    <Show when={!props.bot.archived && (allBots.data() ?? []).length >= 2}>
+                      <button
+                        type="button"
+                        class="nav-link"
+                        onClick={() => {
+                          moreMenuRef?.hidePopover?.();
+                          setInviteOpen(true);
+                        }}
+                      >
+                        <Icon name="chat" />
+                        <span>{t('desktop.bots.startGroupChatWithThis')}</span>
+                      </button>
+                    </Show>
+                    <button
+                      type="button"
+                      class="nav-link"
+                      onClick={() => {
+                        moreMenuRef?.hidePopover?.();
+                        setArchiveConfirm(true);
+                      }}
+                    >
+                      <Icon name="history" />
+                      <span>{props.bot.archived ? t('desktop.bots.restoreBot') : t('desktop.bots.archiveBot')}</span>
+                    </button>
+                    <button
+                      type="button"
+                      class="nav-link danger-link"
+                      onClick={() => {
+                        moreMenuRef?.hidePopover?.();
+                        setDeleteConfirm(true);
+                      }}
+                    >
+                      <Icon name="trash" />
+                      <span>{t('desktop.bots.deleteBotPermanently')}</span>
+                    </button>
+                  </div>
                 </div>
-              </div>
+              </Show>
             </Show>
           }
           inspector={
             <Show when={props.panel.open}>
               <Show
                 when={rightRailMode() === 'side_question'}
-                fallback={<BotInspector bot={props.bot} session={session()} liveState={botLiveState()} />}
+                fallback={
+                  <BotInspector
+                    bot={props.bot}
+                    session={session()}
+                    liveState={botLiveState()}
+                    subpage={inspectorSubpage()}
+                    onSubpageChange={setInspectorSubpage}
+                  />
+                }
               >
                 <SideQuestionView
                   bot={props.bot}
@@ -1618,6 +1683,22 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
             }}
           />
         )}
+      </Show>
+
+      <Show when={inviteOpen()}>
+        <Modal title={t('desktop.bots.startGroupChat')} onClose={() => setInviteOpen(false)}>
+          <GroupCreateForm
+            bots={allBots.data() ?? []}
+            botGroups={botGroups.data() ?? []}
+            sourceBotId={props.bot.id}
+            sourceSessionId={session()?.id}
+            onCancel={() => setInviteOpen(false)}
+            onCreated={(gc) => {
+              setInviteOpen(false);
+              go(`groups/${gc.id}`);
+            }}
+          />
+        </Modal>
       </Show>
 
       <Show when={editing()}>

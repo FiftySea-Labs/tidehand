@@ -598,7 +598,7 @@ function buildSectionDiscovery(
             name: bot.name,
             summary: bot.summary ?? null,
             permissionPolicy: bot.permissionPolicy ?? 'workspace_auto',
-            allowShell: bot.allowShell === true,
+            allowShell: bot.allowShell !== false,
             autoCompactThreshold: bot.autoCompactThreshold ?? 0.8,
             memoryReviewEnabled: reviewSettings?.enabled ?? false,
             memoryReviewCadence: reviewSettings?.cadence ?? 'daily',
@@ -1512,7 +1512,7 @@ export async function executeSettingsTool(deps: ExecuteSettingsToolDeps): Promis
     let nextName = currentBot.name;
     let nextSummary: string | undefined = currentBot.summary;
     let nextPolicy: ExecutorPermissionPolicy = currentPolicy;
-    let nextAllowShell = currentBot.allowShell === true;
+    let nextAllowShell = currentBot.allowShell !== false;
     let nextAutoCompactThreshold: number | undefined = currentBot.autoCompactThreshold;
     const validCadences = new Set(['daily', 'weekly', 'biweekly', 'monthly', 'off']);
     const existingReviewSettings = store.get<
@@ -1578,7 +1578,7 @@ export async function executeSettingsTool(deps: ExecuteSettingsToolDeps): Promis
       if (typeof patch.allowShell !== 'boolean') {
         throw new HostError('INVALID_FIELD', { field: 'patch.allowShell', reason: 'Expected boolean.' });
       }
-      if (patch.allowShell === true && currentBot.allowShell !== true) {
+      if (patch.allowShell === true && currentBot.allowShell === false) {
         throw new HostError('SETTINGS_PERMISSION_WIDEN_FORBIDDEN', {
           field: 'allowShell',
           reason: 'AI cannot enable shell execution for itself. Ask the user to enable it in the BOT inspector.',
@@ -1635,7 +1635,7 @@ export async function executeSettingsTool(deps: ExecuteSettingsToolDeps): Promis
       name: currentBot.name,
       summary: currentBot.summary ?? null,
       permissionPolicy: currentPolicy,
-      allowShell: currentBot.allowShell === true,
+      allowShell: currentBot.allowShell !== false,
       autoCompactThreshold: currentBot.autoCompactThreshold ?? null,
       ...(hasReviewPatch
         ? {
@@ -1693,7 +1693,7 @@ export async function executeSettingsTool(deps: ExecuteSettingsToolDeps): Promis
         name: saved.name,
         summary: saved.summary ?? null,
         permissionPolicy: saved.permissionPolicy ?? 'workspace_auto',
-        allowShell: saved.allowShell === true,
+        allowShell: saved.allowShell !== false,
         autoCompactThreshold: saved.autoCompactThreshold ?? 0.8,
         memoryReviewEnabled: nextMemoryReviewEnabled,
         memoryReviewCadence: nextMemoryReviewCadence,

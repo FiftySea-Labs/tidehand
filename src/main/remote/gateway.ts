@@ -609,7 +609,7 @@ export function createRemoteGateway(deps: RemoteGatewayDeps) {
       }
 
       const nextAllowShell =
-        Object.hasOwn(input, 'allowShell') && input.allowShell === false ? false : (existing.allowShell ?? false);
+        Object.hasOwn(input, 'allowShell') && input.allowShell === false ? false : existing.allowShell !== false;
 
       const owner = isOwnerPolicy(policy);
       const saveInput: Data = {
