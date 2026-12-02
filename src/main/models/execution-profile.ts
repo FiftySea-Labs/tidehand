@@ -2,6 +2,7 @@ import { existsSync, realpathSync } from 'node:fs';
 import { dirname, isAbsolute, normalize, relative, resolve } from 'node:path';
 import type { Data, ExecutorPermissionPolicy, PreparedRun, Run, ToolDefinition } from '../../shared/host';
 import { assessShellCommand } from '../domains/shell-guard';
+import { isUnattendedFailClosedRun } from '../domains/trusted-policy';
 import type { Kind } from './types';
 
 export type ToolExecutionMode = 'native_owner' | 'native_confined_workspace' | 'host_controlled_strict';
@@ -241,8 +242,7 @@ export function resolveExecutionProfile(params: {
   const isHeadlessOrBackground =
     run.request.trigger === 'flow_manual' ||
     run.request.trigger === 'object_call' ||
-    run.request.trigger === 'schedule' ||
-    run.request.trigger === 'schedule_trial' ||
+    isUnattendedFailClosedRun(run) ||
     run.request.origin?.sideThread === true ||
     run.request.origin?.asyncTask === true;
 

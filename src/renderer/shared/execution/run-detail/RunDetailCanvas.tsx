@@ -205,6 +205,40 @@ export function RunDetailCanvas(props: {
     return Array.isArray(raw) ? (raw as HandoffLink[]) : [];
   };
 
+  const browserAuthRequired = () => {
+    const raw = props.run.result?.browserAuthRequired;
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+    const rec = raw as Record<string, unknown>;
+    if (typeof rec.profileKey !== 'string' || typeof rec.profileName !== 'string') return undefined;
+    return {
+      profileKey: rec.profileKey,
+      profileName: rec.profileName,
+      url: typeof rec.url === 'string' ? rec.url : undefined,
+      domain: typeof rec.domain === 'string' ? rec.domain : undefined,
+    };
+  };
+
+  const unattendedBlocked = () => {
+    const raw = props.run.result?.unattendedBlocked;
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+    const rec = raw as Record<string, unknown>;
+    if (typeof rec.toolName !== 'string') return undefined;
+    return {
+      toolName: rec.toolName,
+      reason: typeof rec.reason === 'string' ? rec.reason : '',
+      domain: typeof rec.domain === 'string' ? rec.domain : undefined,
+      profileKey: typeof rec.profileKey === 'string' ? rec.profileKey : undefined,
+      profileName: typeof rec.profileName === 'string' ? rec.profileName : undefined,
+    };
+  };
+
+  function handleOpenBrowserForSignIn(profileKey: string, profileName: string, url?: string) {
+    void action.execute(
+      () => invoke('browser.openWindow', { profileKey, ...(url ? { url } : {}) }),
+      () => emitNotice(t('desktop.operations.openedBrowserProfileNotice', { profile: profileName })),
+    );
+  }
+
   const failedStepAnchor = createMemo(() =>
     isFailed() ? findFailedStepAnchor(props.run, declaredSteps(), stepResults()) : undefined,
   );
@@ -842,6 +876,68 @@ export function RunDetailCanvas(props: {
             <Icon name="shield" />
             <span>{t('desktop.operations.checkTheRecordedOutcomeBefore')}</span>
           </p>
+        </Show>
+
+        {/* Browser sign-in expiry recovery banner for unattended runs */}
+        <Show when={!isActive() && browserAuthRequired()}>
+          {(auth) => (
+            <div class="run-quiet-banner is-warning is-actionable" role="status">
+              <div class="run-quiet-banner-copy">
+                <Icon name="globe" />
+                <span>
+                  {auth().domain
+                    ? t('desktop.operations.browserAuthRequiredNoticeWithDomain', {
+                        domain: auth().domain!,
+                        profile: auth().profileName,
+                      })
+                    : t('desktop.operations.browserAuthRequiredNotice', { profile: auth().profileName })}
+                </span>
+              </div>
+              <Show when={!remote.isRemote()}>
+                <button
+                  type="button"
+                  class="run-diag-pill-link"
+                  disabled={action.pending()}
+                  onClick={() => handleOpenBrowserForSignIn(auth().profileKey, auth().profileName, auth().url)}
+                >
+                  <Icon name="globe" />
+                  <span>{t('desktop.operations.openBrowserProfileToSignIn', { profile: auth().profileName })}</span>
+                </button>
+              </Show>
+            </div>
+          )}
+        </Show>
+
+        {/* Unattended fast-fail approval block banner */}
+        <Show when={!isActive() && unattendedBlocked()}>
+          {(blocked) => (
+            <div class="run-quiet-banner is-warning is-actionable" role="status">
+              <div class="run-quiet-banner-copy">
+                <Icon name="shield" />
+                <span>
+                  {blocked().domain
+                    ? t('desktop.operations.unattendedApprovalBlockedNoticeWithDomain', {
+                        tool: blocked().toolName,
+                        domain: blocked().domain!,
+                      })
+                    : t('desktop.operations.unattendedApprovalBlockedNotice', { tool: blocked().toolName })}
+                </span>
+              </div>
+              <Show
+                when={!remote.isRemote() && blocked().profileKey && blocked().profileName && !browserAuthRequired()}
+              >
+                <button
+                  type="button"
+                  class="run-diag-pill-link"
+                  disabled={action.pending()}
+                  onClick={() => handleOpenBrowserForSignIn(blocked().profileKey!, blocked().profileName!)}
+                >
+                  <Icon name="globe" />
+                  <span>{t('desktop.operations.openBrowserProfileToSignIn', { profile: blocked().profileName! })}</span>
+                </button>
+              </Show>
+            </div>
+          )}
         </Show>
 
         {/* Quiet 0-Token skip / No-update banner */}

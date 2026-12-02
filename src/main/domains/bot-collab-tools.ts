@@ -33,6 +33,7 @@ import {
   extractPreservedParentOrigin,
   isExternalGroupChannel,
   isNonOwnerRun,
+  isUnattendedFailClosedRun,
   resolveNonOwnerAclPolicy,
 } from './trusted-policy';
 
@@ -356,7 +357,10 @@ export async function executeBotCollabTool(deps: ExecuteBotCollabDeps): Promise<
       typeof parentOrigin.delegationWakeupDepth === 'number' && Number.isFinite(parentOrigin.delegationWakeupDepth)
         ? Math.max(0, Math.trunc(parentOrigin.delegationWakeupDepth))
         : 0;
-    const preservedParentOrigin = extractPreservedParentOrigin(parentOrigin);
+    const preservedParentOrigin: Data = {
+      ...extractPreservedParentOrigin(parentOrigin),
+      ...(isUnattendedFailClosedRun(run) ? { unattended: true } : {}),
+    };
     const sideLabel = parsed.title?.trim() || parsed.request.slice(0, 48);
     const sideSessionRef = `side:${digest(key).slice(0, 16)}`;
     const sideSessionId = bots().ensureSession(selfBot.id, 'call', sideSessionRef, `Side Task · ${sideLabel}`);
@@ -453,7 +457,10 @@ export async function executeBotCollabTool(deps: ExecuteBotCollabDeps): Promise<
       typeof run.request.target.sessionId === 'string' && run.request.target.sessionId.trim()
         ? run.request.target.sessionId.trim()
         : undefined;
-    const preservedParentOrigin = extractPreservedParentOrigin(parentOrigin);
+    const preservedParentOrigin: Data = {
+      ...extractPreservedParentOrigin(parentOrigin),
+      ...(isUnattendedFailClosedRun(run) ? { unattended: true } : {}),
+    };
     const propagatedOrigin: Data = {
       ...preservedParentOrigin,
       callId: key,

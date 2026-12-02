@@ -263,6 +263,29 @@ function projectRunResultForList(result: unknown, isActive: boolean): unknown {
   const compact: Record<string, unknown> = {};
   if (raw.noUpdate !== undefined) compact.noUpdate = raw.noUpdate;
   if (raw.outputMode !== undefined) compact.outputMode = raw.outputMode;
+  if (
+    raw.browserAuthRequired &&
+    typeof raw.browserAuthRequired === 'object' &&
+    !Array.isArray(raw.browserAuthRequired)
+  ) {
+    const auth = raw.browserAuthRequired as Record<string, unknown>;
+    compact.browserAuthRequired = {
+      ...(typeof auth.profileKey === 'string' ? { profileKey: auth.profileKey } : {}),
+      ...(typeof auth.profileName === 'string' ? { profileName: truncateSanitizedText(auth.profileName, 80) } : {}),
+      ...(typeof auth.domain === 'string' ? { domain: truncateSanitizedText(auth.domain, 120) } : {}),
+      ...(typeof auth.detectedAt === 'number' ? { detectedAt: auth.detectedAt } : {}),
+    };
+  }
+  if (raw.unattendedBlocked && typeof raw.unattendedBlocked === 'object' && !Array.isArray(raw.unattendedBlocked)) {
+    const blocked = raw.unattendedBlocked as Record<string, unknown>;
+    compact.unattendedBlocked = {
+      ...(typeof blocked.toolName === 'string' ? { toolName: truncateSanitizedText(blocked.toolName, 80) } : {}),
+      ...(typeof blocked.reason === 'string' ? { reason: truncateSanitizedText(blocked.reason, 80) } : {}),
+      ...(typeof blocked.domain === 'string' ? { domain: truncateSanitizedText(blocked.domain, 120) } : {}),
+      ...(typeof blocked.riskLevel === 'string' ? { riskLevel: blocked.riskLevel } : {}),
+      ...(typeof blocked.blockedAt === 'number' ? { blockedAt: blocked.blockedAt } : {}),
+    };
+  }
   if (raw.summary !== undefined && typeof raw.summary === 'string') {
     compact.summary = truncateSanitizedText(raw.summary, SETTLED_RUN_TEXT_MAX_CHARS);
   }

@@ -171,7 +171,11 @@ export const enErrors = defineMessages('errors', {
   'errors.host.BROWSER_HANDOFF_UNAVAILABLE_UNATTENDED':
     'Interactive browser handoff is unavailable during unattended Flow or scheduled runs.',
   'errors.host.BROWSER_SECRET_TAINT_BLOCKED':
-    'Script evaluation is blocked on pages with sensitive password or payment fields.',
+    'Script evaluation is blocked on this page after password or Vault secret entry until the tab navigates away.',
+  'errors.host.BROWSER_SCRIPTED_PAGE_SECRET_BLOCKED':
+    'Vault secret injection is blocked after running page scripts on this document. Reload the page first or sign in manually.',
+  'errors.host.TOOL_APPROVAL_UNATTENDED_BLOCKED':
+    'This action requires owner confirmation and was stopped automatically because the run is unattended.',
   'errors.host.BROWSER_HUMAN_TAKEOVER_ACTIVE':
     'Human takeover is active; hand control back to resume browser automation.',
   'errors.host.BROWSER_STALE_REF': 'The page changed since the last snapshot. Take a fresh snapshot and retry.',

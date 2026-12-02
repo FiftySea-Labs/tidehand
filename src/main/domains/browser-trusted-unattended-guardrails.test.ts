@@ -1,0 +1,718 @@
+import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import test from 'node:test';
+import { HostError, type Data, type Execution, type PreparedRun, type Run } from '../../shared/host';
+import {
+  classifyBrowserEvaluateSensitivity,
+  ScriptedDocumentGuard,
+  SECRET_TAINT_TTL_MS,
+  SecretTaintTracker,
+} from '../browser/safety';
+import { evaluateRunNotification } from '../desktop/notification-policy';
+import { resolveExecutionProfile } from '../models/execution-profile';
+import { createRuntime } from '../runtime/runs';
+import { openWorkspace } from '../storage/sqlite';
+import { buildAttentionPresentation } from './attention-presenter';
+import { createDomains } from './index';
+import type { DomainSecrets } from './mcp';
+import {
+  clearRunBrowserAuthForOrigin,
+  consumeRunGuardrailNotices,
+  recordRunBrowserAuthRequired,
+  recordRunUnattendedBlock,
+} from './run-guardrails';
+import { TOOL_CALL_NAME } from './tool-registry';
+import { extractPreservedParentOrigin, isBrowserTrustedRedLine, isUnattendedFailClosedRun } from './trusted-policy';
+
+function createMemorySecrets(): DomainSecrets {
+  const map = new Map<string, string>();
+  return {
+    get: async (k: string) => map.get(k),
+    set: async (k: string, v: string) => {
+      map.set(k, v);
+    },
+    remove: async (k: string) => {
+      map.delete(k);
+    },
+  };
+}
+
+function makeExecution(
+  run: Run,
+  prepared: PreparedRun,
+  ask: (kind: 'approval' | 'input', details: Data) => Promise<Data>,
+): Execution {
+  return {
+    run,
+    prepared,
+    signal: new AbortController().signal,
+    delta: () => {},
+    attempt: () => 'att-0',
+    phase: () => {},
+    callTool: async () => ({}),
+    ask,
+  };
+}
+
+test('AC-1 & AC-2 (unit): classifyBrowserEvaluateSensitivity separates benign probes from password/payment/taint', () => {
+  const apiProbe = `(async()=>{try{const r=await fetch('/i/api/1.1/account/settings.json',{credentials:'include'});return 'status='+r.status;}catch(e){return 'err='+e.message}})()`;
+  const benignOnLogin = classifyBrowserEvaluateSensitivity(apiProbe, {
+    url: 'https://x.com/i/flow/login',
+    hasPasswordInput: true,
+    hasPaymentInput: false,
+    isTainted: false,
+  });
+  assert.equal(benignOnLogin.sensitive, false);
+  assert.equal(benignOnLogin.pageUrl, 'https://x.com/i/flow/login');
+  assert.equal(isBrowserTrustedRedLine('browser_evaluate', benignOnLogin), false);
+
+  const tainted = classifyBrowserEvaluateSensitivity('document.title', {
+    url: 'https://x.com/i/flow/login',
+    isTainted: true,
+  });
+  assert.equal(tainted.hardBlockCode, 'BROWSER_SECRET_TAINT_BLOCKED');
+  assert.equal(tainted.requiresApproval, false);
+
+  const cookieRead = classifyBrowserEvaluateSensitivity('document.cookie', {
+    url: 'https://x.com/home',
+  });
+  assert.equal(cookieRead.reason, 'BROWSER_EVAL_PASSWORD_ACCESS');
+  assert.equal(isBrowserTrustedRedLine('browser_evaluate', cookieRead), true);
+
+  // Bracket/optional cookie access, cookieStore, and multi-line password/cvv extraction are caught.
+  assert.equal(
+    classifyBrowserEvaluateSensitivity(`document['cookie']`, { url: 'https://x.com/home' }).reason,
+    'BROWSER_EVAL_PASSWORD_ACCESS',
+  );
+  assert.equal(
+    classifyBrowserEvaluateSensitivity(`document?.cookie`, { url: 'https://x.com/home' }).reason,
+    'BROWSER_EVAL_PASSWORD_ACCESS',
+  );
+  assert.equal(
+    classifyBrowserEvaluateSensitivity(`cookieStore.getAll()`, { url: 'https://x.com/home' }).reason,
+    'BROWSER_EVAL_PASSWORD_ACCESS',
+  );
+  assert.equal(
+    classifyBrowserEvaluateSensitivity(`const el = document.getElementById('password');\nreturn el.value;`, {
+      url: 'https://x.com/home',
+    }).reason,
+    'BROWSER_EVAL_PASSWORD_ACCESS',
+  );
+  assert.equal(
+    classifyBrowserEvaluateSensitivity(`document.getElementById('cvv').value`, {
+      url: 'https://shop.example.com/cart',
+    }).reason,
+    'BROWSER_EVAL_PAYMENT_ACCESS',
+  );
+
+  // Documentation/slug URLs containing billing/checkout/pay words are NOT payment pages.
+  for (const docUrl of [
+    'https://docs.example.com/billing-faq',
+    'https://docs.example.com/checkout-guide',
+    'https://example.com/pay-as-you-go',
+  ]) {
+    assert.equal(
+      classifyBrowserEvaluateSensitivity('document.title', { url: docUrl }).sensitive,
+      false,
+      `${docUrl} must not trigger BROWSER_EVAL_PAYMENT_PAGE`,
+    );
+  }
+
+  const pwdSelector = classifyBrowserEvaluateSensitivity('document.querySelector(\'input[type="password"]\').value', {
+    url: 'https://x.com/i/flow/login',
+  });
+  assert.equal(pwdSelector.reason, 'BROWSER_EVAL_PASSWORD_ACCESS');
+  assert.equal(isBrowserTrustedRedLine('browser_evaluate', pwdSelector), true);
+
+  const paymentSelector = classifyBrowserEvaluateSensitivity(
+    'document.querySelector(\'input[name="card_number"]\').value',
+    {
+      url: 'https://shop.example.com/cart',
+    },
+  );
+  assert.equal(paymentSelector.reason, 'BROWSER_EVAL_PAYMENT_ACCESS');
+  assert.equal(isBrowserTrustedRedLine('browser_evaluate', paymentSelector), true);
+
+  const paymentPage = classifyBrowserEvaluateSensitivity('document.body.innerText', {
+    url: 'https://shop.example.com/checkout',
+  });
+  assert.equal(paymentPage.reason, 'BROWSER_EVAL_PAYMENT_PAGE');
+  assert.equal(isBrowserTrustedRedLine('browser_evaluate', paymentPage), true);
+
+  // Presenter renders distinct reason keys, current domain, profile name, and concise script preview.
+  const presented = buildAttentionPresentation(
+    {
+      type: 'controlled_browser',
+      toolName: 'browser_evaluate',
+      reason: 'BROWSER_EVAL_PASSWORD_ACCESS',
+      url: 'https://x.com/i/flow/login',
+      profileName: 'Default',
+      riskLevel: 'high',
+      destructive: true,
+    },
+    'approval',
+    {
+      rawInput: { expression: 'document.querySelector(\'input[type="password"]\').value' },
+    },
+  );
+  assert.equal(presented.presentation.risk.reasons[0]?.key, 'attention.reason.browserEvalPasswordAccess');
+  assert.equal(presented.presentation.preview.kind, 'browser');
+  if (presented.presentation.preview.kind === 'browser') {
+    assert.equal(presented.presentation.preview.domain, 'x.com');
+    assert.equal(presented.presentation.preview.profileName, 'Default');
+    assert.equal(presented.presentation.preview.sensitiveField, 'password');
+    assert.match(presented.presentation.preview.elementHint ?? '', /password/);
+  }
+  // Multiline short expression must not append an ellipsis when normalized length <= 96.
+  const multilineShort = buildAttentionPresentation(
+    {
+      type: 'controlled_browser',
+      toolName: 'browser_evaluate',
+      reason: 'BROWSER_EVAL_PASSWORD_ACCESS',
+      url: 'https://x.com/i/flow/login',
+      profileName: 'Default',
+      riskLevel: 'high',
+      destructive: true,
+    },
+    'approval',
+    {
+      rawInput: { expression: `${'   \n'.repeat(30)}document.cookie` },
+    },
+  );
+  if (multilineShort.presentation.preview.kind === 'browser') {
+    assert.equal(multilineShort.presentation.preview.elementHint, 'document.cookie');
+  }
+});
+
+test('AC-3 (unit): SecretTaintTracker scopes by origin+pathname with TTL and ScriptedDocumentGuard resets only on new document load', () => {
+  let clock = 1_000_000;
+  const taint = new SecretTaintTracker(SECRET_TAINT_TTL_MS, () => clock);
+
+  taint.mark('tab-1', 'https://x.com/i/flow/login?redirect=/home');
+  assert.equal(taint.isTainted('tab-1', 'https://x.com/i/flow/login?step=2'), true);
+  // Same origin, different path (post-login redirect) releases taint cleanly.
+  assert.equal(taint.isTainted('tab-1', 'https://x.com/home'), false);
+
+  // Re-mark and verify TTL expiry.
+  taint.mark('tab-1', 'https://x.com/i/flow/login');
+  assert.equal(taint.isTainted('tab-1', 'https://x.com/i/flow/login'), true);
+  clock += SECRET_TAINT_TTL_MS + 1;
+  assert.equal(taint.isTainted('tab-1', 'https://x.com/i/flow/login'), false);
+
+  const scripted = new ScriptedDocumentGuard();
+  scripted.mark('tab-1', 3);
+  assert.equal(scripted.isScripted('tab-1', 3), true);
+  // Genuine document reload/navigation increments navGeneration and clears reverse guard.
+  assert.equal(scripted.isScripted('tab-1', 4), false);
+});
+
+test('AC-4 & AC-6 (unit): isUnattendedFailClosedRun, guardrail staging, and notification policy', () => {
+  const mkRun = (
+    trigger: Run['request']['trigger'],
+    origin?: Data,
+    result?: Data,
+    status: Run['status'] = 'succeeded',
+  ): Run => ({
+    id: 'run-g1',
+    version: 1,
+    status,
+    lastSeq: 0,
+    text: 'done',
+    request: {
+      requestId: 'req-g1',
+      trigger,
+      executor: { kind: 'flow', id: 'flow-1' },
+      target: { flowId: 'flow-1' },
+      input: {},
+      ...(origin ? { origin } : {}),
+    },
+    ...(result ? { result } : {}),
+    createdAt: Date.now(),
+    updatedAt: Date.now(),
+  });
+
+  assert.equal(isUnattendedFailClosedRun(mkRun('schedule')), true);
+  assert.equal(isUnattendedFailClosedRun(mkRun('schedule_trial')), true);
+  assert.equal(isUnattendedFailClosedRun(mkRun('flow_manual', { kind: 'webhook' })), true);
+  assert.equal(isUnattendedFailClosedRun(mkRun('bot_message', { kind: 'webhook' })), true);
+  assert.equal(isUnattendedFailClosedRun(mkRun('object_call', { unattended: true })), true);
+  assert.equal(isUnattendedFailClosedRun(mkRun('flow_manual')), false);
+  assert.equal(isUnattendedFailClosedRun(mkRun('bot_message')), false);
+  assert.deepEqual(extractPreservedParentOrigin({ unattended: true, principalId: 'p1' }), {
+    unattended: true,
+    principalId: 'p1',
+  });
+
+  // Native CLI execution profile shares the same unattended failClosedOnApproval predicate for webhooks.
+  const webhookBotProfile = resolveExecutionProfile({
+    run: mkRun('bot_message', { kind: 'webhook' }),
+    prepared: {
+      messages: [],
+      sessionMode: 'new_ephemeral',
+      metadata: { permissionPolicy: 'trusted' },
+    },
+    nonOwner: false,
+  });
+  assert.equal(webhookBotProfile.failClosedOnApproval, true);
+
+  // Notification policy: auth expiry / unattended block overrides noUpdate and on_error_only even on succeeded status.
+  const authExpiredRun = mkRun(
+    'schedule',
+    undefined,
+    {
+      noUpdate: true,
+      browserAuthRequired: { profileKey: 'default', profileName: 'Default', domain: 'x.com', detectedAt: Date.now() },
+    },
+    'succeeded',
+  );
+  assert.deepEqual(evaluateRunNotification(authExpiredRun, 'on_error_only'), { deliver: true, kind: 'failure' });
+  assert.deepEqual(evaluateRunNotification(authExpiredRun, 'never'), { deliver: false, reason: 'policy_never' });
+
+  // Staging helpers: same-origin non-login clears browserAuthRequired, while unattendedBlocked remains.
+  const dir = mkdtempSync(join(tmpdir(), 'th-guardrails-stage-'));
+  const store = openWorkspace(dir);
+  try {
+    recordRunBrowserAuthRequired(store, 'r1', {
+      profileKey: 'default',
+      profileName: 'Default',
+      url: 'https://x.com/i/flow/login',
+      domain: 'x.com',
+      detectedAt: 100,
+    });
+    // Subsequent handoff fallback without url/domain must preserve prior url/domain for the same profile.
+    recordRunBrowserAuthRequired(store, 'r1', {
+      profileKey: 'default',
+      profileName: 'Default',
+      detectedAt: 102,
+    });
+    const stagedBeforeClear = store.get<{ id: string; browserAuthRequired?: { url?: string; domain?: string } }>(
+      'run_guardrail_stage',
+      'r1',
+    );
+    assert.equal(stagedBeforeClear?.browserAuthRequired?.url, 'https://x.com/i/flow/login');
+    assert.equal(stagedBeforeClear?.browserAuthRequired?.domain, 'x.com');
+    recordRunUnattendedBlock(store, 'r1', {
+      toolName: 'browser_evaluate',
+      reason: 'BROWSER_EVAL_PASSWORD_ACCESS',
+      domain: 'x.com',
+      blockedAt: 101,
+    });
+    clearRunBrowserAuthForOrigin(store, 'r1', 'https://x.com/home');
+    const notices = consumeRunGuardrailNotices(store, 'r1');
+    assert.equal(notices.browserAuthRequired, undefined);
+    assert.equal(notices.unattendedBlocked?.toolName, 'browser_evaluate');
+    // Second consume is empty.
+    assert.deepEqual(consumeRunGuardrailNotices(store, 'r1'), {});
+  } finally {
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('AC-1..AC-6 (e2e Playwright): visible vs hidden login forms, bidirectional taint, unattended fail-closed, and settlement', async () => {
+  const server = createServer((req: IncomingMessage, res: ServerResponse) => {
+    const url = req.url ?? '/';
+    if (url.startsWith('/i/api/1.1/account/settings.json')) {
+      res.writeHead(403, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ errors: [{ code: 32, message: 'Could not authenticate you.' }] }));
+      return;
+    }
+    if (url.startsWith('/hidden-modal')) {
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+      res.end(`<!doctype html><html><head><title>Feed</title></head><body>
+        <h1>Public Feed</h1>
+        <input name="cardTitle" value="Not a payment field" />
+        <div aria-hidden="true" style="display:none"><input type="password" name="hidden_pw" /></div>
+        <div style="opacity:0"><input type="password" name="opacity_pw" style="width:200px;height:32px" /></div>
+        <div style="position:absolute;left:-9999px;top:0"><input type="password" name="offscreen_pw" style="width:200px;height:32px" /></div>
+      </body></html>`);
+      return;
+    }
+    if (url.startsWith('/visible-pw')) {
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+      res.end(`<!doctype html><html><head><title>Dashboard</title></head><body>
+        <h1>Session Check</h1>
+        <form><input id="neutral-pw" type="password" style="width:200px;height:32px" /></form>
+      </body></html>`);
+      return;
+    }
+    if (url.startsWith('/visible-card')) {
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+      res.end(`<!doctype html><html><head><title>Order Summary</title></head><body>
+        <h1>Enter Card</h1>
+        <form><input id="card" autocomplete="cc-number" style="width:220px;height:32px" /></form>
+      </body></html>`);
+      return;
+    }
+    if (url.startsWith('/i/flow/login')) {
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+      res.end(`<!doctype html><html><head><title>Sign in</title></head><body>
+        <h1>Sign in to X</h1>
+        <form><input id="pw" type="password" autocomplete="current-password" style="width:200px;height:32px" /></form>
+      </body></html>`);
+      return;
+    }
+    res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+    res.end(`<!doctype html><html><head><title>Home</title></head><body><h1>Home Timeline</h1></body></html>`);
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+  const port = (server.address() as { port: number }).port;
+  const baseUrl = `http://127.0.0.1:${port}`;
+
+  const dir = mkdtempSync(join(tmpdir(), 'th-browser-guard-e2e-'));
+  const store = openWorkspace(dir);
+  const runtime = createRuntime(store);
+  const domains = createDomains(store, runtime.runs, createMemorySecrets(), undefined, {
+    root: dir,
+    browserProfileRoot: dir,
+  });
+
+  try {
+    await domains.handlers['browser.saveSettings']!({ enabled: true, headless: true, allowLocalhost: true });
+    const flow = (await domains.handlers['flows.save']!({
+      name: 'X Scheduled Monitor',
+      goal: 'Summarize X list',
+      steps: [{ id: 's1', label: 'Fetch', kind: 'instruction', instruction: 'Inspect X list' }],
+      output: 'Markdown summary',
+      completion: 'List summary generated',
+      permissionPolicy: 'trusted',
+      silentWhenNoUpdate: true,
+    })) as { id: string };
+
+    // Seed a Vault entry for bidirectional taint verification.
+    await domains.handlers['vault.set']!({ name: 'X_PASS', value: 'super-secret-value-123', scope: 'custom' });
+
+    // 1. Scheduled trusted Flow: hidden password modal + non-payment `cardTitle` input
+    const schedRun = runtime.runs.start({
+      requestId: 'req-sched-hidden',
+      trigger: 'schedule',
+      executor: { kind: 'flow', id: flow.id },
+      target: { flowId: flow.id },
+      input: {},
+    });
+    const schedPrepared = await domains.prepare(schedRun);
+    const schedApprovals: Data[] = [];
+    const schedExec = makeExecution(schedRun, schedPrepared, async (_kind, details) => {
+      schedApprovals.push(details);
+      return { decision: 'allow' };
+    });
+
+    const hiddenOpen = (await domains.callTool(schedExec, 'att-1', 'c-1', 'browser_open', {
+      url: `${baseUrl}/hidden-modal`,
+    })) as { signals?: { loginWall?: boolean }; _browserPrimer?: string };
+    assert.equal(hiddenOpen.signals?.loginWall, undefined, 'Hidden password input must not trigger loginWall');
+    assert.match(hiddenOpen._browserPrimer ?? '', /Unattended run: browser_handoff is unavailable/i);
+
+    const hiddenEval = (await domains.callTool(schedExec, 'att-1', 'c-2', TOOL_CALL_NAME, {
+      name: 'browser_evaluate',
+      arguments: { expression: 'document.title' },
+    })) as { result: string; signals?: { loginWall?: boolean } };
+    assert.equal(hiddenEval.result, 'Feed');
+    assert.equal(hiddenEval.signals?.loginWall, undefined);
+    assert.equal(schedApprovals.length, 0);
+
+    // 2. Navigate to visible login wall: benign API probe still succeeds without PASSWORD_FIELD popup,
+    //    reports signals.loginWall=true, and stages browserAuthRequired.
+    const loginOpen = (await domains.callTool(schedExec, 'att-1', 'c-3', 'browser_open', {
+      url: `${baseUrl}/i/flow/login`,
+    })) as { signals?: { loginWall?: boolean } };
+    assert.equal(loginOpen.signals?.loginWall, true, 'Visible password input triggers loginWall signal');
+
+    const apiProbeEval = (await domains.callTool(schedExec, 'att-1', 'c-4', TOOL_CALL_NAME, {
+      name: 'browser_evaluate',
+      arguments: {
+        expression: `(async()=>{const r=await fetch('/i/api/1.1/account/settings.json',{credentials:'include'});return 'status='+r.status;})()`,
+      },
+    })) as { result: string; signals?: { loginWall?: boolean } };
+    assert.equal(apiProbeEval.result, 'status=403');
+    assert.equal(apiProbeEval.signals?.loginWall, true);
+    assert.equal(
+      schedApprovals.length,
+      0,
+      'Benign fetch probe on login page must not pop PASSWORD_FIELD under trusted',
+    );
+
+    // 3. Reverse isolation: browser_fill_secret on same scripted document fails immediately without approval card,
+    //    AND cannot be bypassed via same-document `location.hash` or `history.pushState` mutations!
+    await assert.rejects(
+      () =>
+        domains.callTool(schedExec, 'att-1', 'c-5', TOOL_CALL_NAME, {
+          name: 'browser_fill_secret',
+          arguments: { selector: '#pw', vaultName: 'X_PASS' },
+        }),
+      (err: unknown) => err instanceof HostError && err.code === 'BROWSER_SCRIPTED_PAGE_SECRET_BLOCKED',
+    );
+    await domains.callTool(schedExec, 'att-1', 'c-5b', TOOL_CALL_NAME, {
+      name: 'browser_evaluate',
+      arguments: { expression: `(location.hash = '#bypass', 'hashed')` },
+    });
+    await assert.rejects(
+      () =>
+        domains.callTool(schedExec, 'att-1', 'c-5c', TOOL_CALL_NAME, {
+          name: 'browser_fill_secret',
+          arguments: { selector: '#pw', vaultName: 'X_PASS' },
+        }),
+      (err: unknown) => err instanceof HostError && err.code === 'BROWSER_SCRIPTED_PAGE_SECRET_BLOCKED',
+    );
+    await domains.callTool(schedExec, 'att-1', 'c-5d', TOOL_CALL_NAME, {
+      name: 'browser_evaluate',
+      arguments: { expression: `(history.pushState({}, '', '/i/flow/login2'), 'pushed')` },
+    });
+    await assert.rejects(
+      () =>
+        domains.callTool(schedExec, 'att-1', 'c-5e', TOOL_CALL_NAME, {
+          name: 'browser_fill_secret',
+          arguments: { selector: '#pw', vaultName: 'X_PASS' },
+        }),
+      (err: unknown) => err instanceof HostError && err.code === 'BROWSER_SCRIPTED_PAGE_SECRET_BLOCKED',
+    );
+    assert.equal(schedApprovals.length, 0, 'Hard-blocked scripted page secret fill must not create approval card');
+
+    // 4. Unattended fail-closed: expression touching password input fails immediately with TOOL_APPROVAL_UNATTENDED_BLOCKED!
+    await assert.rejects(
+      () =>
+        domains.callTool(schedExec, 'att-1', 'c-6', TOOL_CALL_NAME, {
+          name: 'browser_evaluate',
+          arguments: { expression: 'document.querySelector("input[type=password]").value' },
+        }),
+      (err: unknown) => err instanceof HostError && err.code === 'TOOL_APPROVAL_UNATTENDED_BLOCKED',
+    );
+    assert.equal(schedApprovals.length, 0, 'Scheduled run must NEVER park in waiting_approval');
+
+    // 5. Settlement persists unattendedBlocked & browserAuthRequired and suppresses noUpdate.
+    await domains.callTool(schedExec, 'att-1', 'c-7', 'flow_report_no_update', { reason: 'no changes' });
+    domains.settle?.({ ...schedRun, status: 'succeeded', text: 'Login expired on X' }, schedPrepared);
+    const settledRun = store.get<Run>('runs', schedRun.id);
+    assert.equal(settledRun?.result?.noUpdate, undefined, 'Guardrail notices must suppress quiet noUpdate');
+    assert.equal(
+      (settledRun?.result?.browserAuthRequired as { profileName?: string } | undefined)?.profileName,
+      'Default',
+    );
+    assert.equal(
+      (settledRun?.result?.unattendedBlocked as { toolName?: string } | undefined)?.toolName,
+      'browser_evaluate',
+    );
+
+    // 6. Manual interactive Flow run: password-touching evaluate prompts approval WITH domain,
+    //    and after Vault secret fill (post-reload), tainted page synchronously rejects evaluate with 0 approvals,
+    //    then releases taint upon navigating to `/home` on the same origin!
+    const manualRun = runtime.runs.start({
+      requestId: 'req-manual-interactive',
+      trigger: 'flow_manual',
+      executor: { kind: 'flow', id: flow.id },
+      target: { flowId: flow.id },
+      input: {},
+    });
+    const manualPrepared = await domains.prepare(manualRun);
+    const manualApprovals: Data[] = [];
+    const manualExec = makeExecution(manualRun, manualPrepared, async (_kind, details) => {
+      manualApprovals.push(details);
+      return { decision: 'allow' };
+    });
+
+    // Reload login page so scripted-document guard clears for fresh Vault secret fill.
+    await domains.callTool(manualExec, 'att-2', 'm-1', 'browser_open', {
+      url: `${baseUrl}/i/flow/login`,
+    });
+    await domains.callTool(manualExec, 'att-2', 'm-2', TOOL_CALL_NAME, {
+      name: 'browser_fill_secret',
+      arguments: { selector: '#pw', vaultName: 'X_PASS' },
+    });
+    assert.equal(manualApprovals.length, 1);
+    assert.equal(manualApprovals[0]?.reason, 'VAULT_SECRET_FILL');
+    assert.match(String(manualApprovals[0]?.url ?? ''), /\/i\/flow\/login/);
+
+    // Now the page is tainted: browser_evaluate MUST hard-fail synchronously without creating a dead-end approval card!
+    await assert.rejects(
+      () =>
+        domains.callTool(manualExec, 'att-2', 'm-3', TOOL_CALL_NAME, {
+          name: 'browser_evaluate',
+          arguments: { expression: 'document.title' },
+        }),
+      (err: unknown) => err instanceof HostError && err.code === 'BROWSER_SECRET_TAINT_BLOCKED',
+    );
+    assert.equal(manualApprovals.length, 1, 'Tainted page evaluate must fail synchronously with 0 new approvals');
+
+    // Navigate to `/home` on the SAME origin: path-scoped taint releases cleanly!
+    await domains.callTool(manualExec, 'att-2', 'm-4', 'browser_open', {
+      url: `${baseUrl}/home`,
+    });
+    const postLoginEval = (await domains.callTool(manualExec, 'att-2', 'm-5', TOOL_CALL_NAME, {
+      name: 'browser_evaluate',
+      arguments: { expression: 'document.title' },
+    })) as { result: string };
+    assert.equal(postLoginEval.result, 'Home');
+    assert.equal(manualApprovals.length, 1);
+
+    // 7. Neutral-path DOM probe verification under `tsx`:
+    //    - `/visible-pw` (no `/login` in URL) MUST report `signals.loginWall = true`
+    //    - `/visible-card` (no `/checkout` in URL) MUST trigger `BROWSER_EVAL_PAYMENT_PAGE`
+    const neutralPwOpen = (await domains.callTool(manualExec, 'att-2', 'm-6', 'browser_open', {
+      url: `${baseUrl}/visible-pw`,
+    })) as { signals?: { loginWall?: boolean } };
+    assert.equal(
+      neutralPwOpen.signals?.loginWall,
+      true,
+      'Visible password input on neutral URL must set signals.loginWall=true',
+    );
+
+    await domains.callTool(manualExec, 'att-2', 'm-7', 'browser_open', {
+      url: `${baseUrl}/visible-card`,
+    });
+    const cardEval = (await domains.callTool(manualExec, 'att-2', 'm-8', TOOL_CALL_NAME, {
+      name: 'browser_evaluate',
+      arguments: { expression: 'document.title' },
+    })) as { result: string };
+    assert.equal(cardEval.result, 'Order Summary');
+    assert.equal(
+      manualApprovals.length,
+      2,
+      'Visible cc-number input on neutral URL must trigger payment page approval',
+    );
+    assert.equal(manualApprovals[1]?.reason, 'BROWSER_EVAL_PAYMENT_PAGE');
+
+    // 8. Scheduled parent Flow & BOT spawning real `object_call` / `start_bot_task` child runs
+    //    preserve `origin.unattended=true` so child BOTs fail closed instead of parking 24h in `waiting_approval`.
+    const specialistBot = (await domains.handlers['bots.save']!({
+      name: 'Browser Specialist',
+      instructions: 'Inspect pages safely',
+      permissionPolicy: 'trusted',
+    })) as { id: string };
+    const parentBot = (await domains.handlers['bots.save']!({
+      name: 'Scheduled Coordinator Bot',
+      instructions: 'Delegate browser work',
+      permissionPolicy: 'trusted',
+    })) as { id: string };
+
+    // 8a. Real `start_bot_task` from a webhook-triggered BOT propagates `origin.unattended = true`.
+    const parentConv = domains.handlers['conversations.create']!({
+      botId: parentBot.id,
+      title: 'Webhook Coord',
+    }) as { id: string };
+    const webhookParentBotRun = runtime.runs.start({
+      requestId: 'req-webhook-parent-bot',
+      trigger: 'bot_message',
+      executor: { kind: 'bot', id: parentBot.id },
+      target: { sessionId: parentConv.id },
+      input: { text: 'Delegate check' },
+      origin: { kind: 'webhook' },
+    });
+    const webhookParentBotPrepared = await domains.prepare(webhookParentBotRun);
+    const webhookParentBotExec = makeExecution(webhookParentBotRun, webhookParentBotPrepared, async () => ({
+      decision: 'allow',
+    }));
+    const asyncTask = (await domains.callTool(webhookParentBotExec, 'att-3a', 't-async', TOOL_CALL_NAME, {
+      name: 'start_bot_task',
+      arguments: { botId: specialistBot.id, request: 'Check cookies' },
+    })) as { childRunId: string };
+    const spawnedAsyncChild = store.get<Run>('runs', asyncTask.childRunId);
+    assert.ok(spawnedAsyncChild, 'start_bot_task must spawn a child run');
+    assert.equal(spawnedAsyncChild.request.trigger, 'object_call');
+    assert.equal(spawnedAsyncChild.request.origin?.unattended, true);
+    assert.equal(isUnattendedFailClosedRun(spawnedAsyncChild), true);
+
+    // 8b. Real `invoke_bot` from a scheduled Flow propagates `origin.unattended = true`.
+    const delegatingFlow = (await domains.handlers['flows.save']!({
+      name: 'Scheduled Delegating Flow',
+      goal: 'Delegate browser inspection to specialist BOT',
+      steps: [
+        {
+          id: 's_call',
+          label: 'Call Specialist',
+          kind: 'object_call',
+          targetBotId: specialistBot.id,
+          instruction: 'Inspect cookies',
+        },
+      ],
+      output: 'Summary',
+      completion: 'Done',
+      permissionPolicy: 'trusted',
+    })) as { id: string };
+    const delegatingSchedRun = runtime.runs.start({
+      requestId: 'req-sched-delegate-flow',
+      trigger: 'schedule',
+      executor: { kind: 'flow', id: delegatingFlow.id },
+      target: { flowId: delegatingFlow.id },
+      input: {},
+    });
+    const delegatingPrepared = await domains.prepare(delegatingSchedRun);
+    const invokeAbort = new AbortController();
+    const invokeFlowExec: Execution = {
+      ...makeExecution(delegatingSchedRun, delegatingPrepared, async () => ({ decision: 'allow' })),
+      signal: invokeAbort.signal,
+    };
+    let invokeErr: unknown;
+    const invokePromise = domains
+      .callTool(invokeFlowExec, 'att-3b', 't-invoke', 'invoke_bot', {
+        botId: specialistBot.id,
+        stepId: 's_call',
+        request: 'Inspect X cookies',
+      })
+      .catch((err) => {
+        invokeErr = err;
+        return undefined;
+      });
+    // Allow synchronous `runs.start` inside `object-calls.ts` to persist the child run, then abort the wait.
+    await new Promise((r) => setTimeout(r, 30));
+    invokeAbort.abort();
+    await invokePromise;
+    const spawnedCallChild = store
+      .list<Run>('runs')
+      .find(
+        (r) =>
+          r.request.parentRunId === delegatingSchedRun.id &&
+          r.request.trigger === 'object_call' &&
+          r.request.executor.id === specialistBot.id,
+      );
+    assert.ok(spawnedCallChild, `invoke_bot must spawn a child object_call run (err=${String(invokeErr)})`);
+    assert.equal(spawnedCallChild.request.origin?.unattended, true);
+    assert.equal(isUnattendedFailClosedRun(spawnedCallChild), true);
+
+    const childPrepared = await domains.prepare(spawnedCallChild);
+    const childApprovals: Data[] = [];
+    const childExec = makeExecution(spawnedCallChild, childPrepared, async (_kind, details) => {
+      childApprovals.push(details);
+      return { decision: 'allow' };
+    });
+    await assert.rejects(
+      () =>
+        domains.callTool(childExec, 'att-3', 'ch-1', TOOL_CALL_NAME, {
+          name: 'browser_evaluate',
+          arguments: { expression: 'document.cookie' },
+        }),
+      (err: unknown) => err instanceof HostError && err.code === 'TOOL_APPROVAL_UNATTENDED_BLOCKED',
+    );
+    assert.equal(childApprovals.length, 0, 'Unattended child BOT must fail closed with 0 approval prompts');
+
+    // 9. Non-owner external IM DM using an ephemeral browser profile must NOT stage `browserAuthRequired`.
+    const guestConv = domains.handlers['conversations.create']!({
+      botId: specialistBot.id,
+      title: 'Guest IM',
+    }) as { id: string };
+    const guestDmRun = runtime.runs.start({
+      requestId: 'req-guest-dm-login',
+      trigger: 'bot_message',
+      executor: { kind: 'bot', id: specialistBot.id },
+      target: { sessionId: guestConv.id },
+      input: { text: 'Open login' },
+      origin: { kind: 'channel', channelId: 'ch1', chatType: 'direct', isOwner: false, senderId: 'guest-1' },
+    });
+    const guestPrepared = await domains.prepare(guestDmRun);
+    const guestExec = makeExecution(guestDmRun, guestPrepared, async () => ({ decision: 'allow' }));
+    await domains.callTool(guestExec, 'att-4', 'g-1', 'browser_open', { url: `${baseUrl}/visible-pw` });
+    assert.equal(
+      store.get('run_guardrail_stage', guestDmRun.id),
+      undefined,
+      'Non-owner ephemeral profile must not stage browserAuthRequired',
+    );
+  } finally {
+    await domains.close?.();
+    await runtime.shutdown();
+    store.close();
+    server.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

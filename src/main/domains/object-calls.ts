@@ -24,7 +24,12 @@ import { digest, object, optionalText, text, terminal } from './common';
 import type { Bot, Bots } from './bots';
 import { recordFlowStep, type Flow, type Flows } from './flows';
 import { defineBuiltinTool, parseToolArguments, type BuiltinToolSpec } from './tool-registry';
-import { extractPreservedParentOrigin, isNonOwnerRun, resolveNonOwnerAclPolicy } from './trusted-policy';
+import {
+  extractPreservedParentOrigin,
+  isNonOwnerRun,
+  isUnattendedFailClosedRun,
+  resolveNonOwnerAclPolicy,
+} from './trusted-policy';
 
 type Call = Item & {
   rootRunId: string;
@@ -793,6 +798,7 @@ export function createCalls(store: Store, runs: Runs, bots: Bots, flows: Flows, 
       const fromStepId = child.kind === 'flow' ? optionalText(input.fromStepId, 'fromStepId', 120) : undefined;
       const propagatedOrigin: Data = {
         ...extractPreservedParentOrigin(parentOrigin),
+        ...(isUnattendedFailClosedRun(execution.run) ? { unattended: true } : {}),
         callId: key,
         caller: execution.run.request.executor,
         ...(fromStepId ? { fromStepId } : {}),

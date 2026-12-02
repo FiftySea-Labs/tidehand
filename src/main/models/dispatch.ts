@@ -10,6 +10,7 @@ import {
   type SwitchOffer,
 } from '../../shared/host';
 import { routeStrategy } from '../../shared/model-routing';
+import { isUnattendedFailClosedRun } from '../domains/trusted-policy';
 import { refreshRoutingQuota } from './account-quota';
 import type { OAuthService } from './oauth';
 import { clearCandidateFailure, recordCandidateFailure, reserveRoutePick, reserve } from './strategy';
@@ -546,13 +547,13 @@ export async function dispatch(
           return execution.callTool(attemptId, callId, name, input);
         },
         ask(details) {
-          // Unattended scheduled runs auto-dismiss interactive model questions instead of hanging 24h.
-          if (run.request.trigger === 'schedule') {
+          // Unattended scheduled/trial/webhook/child runs auto-dismiss interactive model questions instead of hanging 24h.
+          if (isUnattendedFailClosedRun(run)) {
             return Promise.resolve({
               decision: 'deny',
               unattended: true,
               answer:
-                'Unattended scheduled run cannot pause for interactive user input; proceed with safe defaults or report what needs human attention.',
+                'Unattended run cannot pause for interactive user input; proceed with safe defaults or report what needs human attention.',
             });
           }
           return execution.ask('input', details);
