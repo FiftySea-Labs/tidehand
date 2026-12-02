@@ -54,14 +54,23 @@ const PRESERVED_META_KEYS = [
   'secretTaintActive',
   'contentType',
   'attachmentId',
+  'ok',
+  'cwd',
   'exitCode',
   'timedOut',
   'truncated',
   'path',
   'filePath',
+  'startLine',
+  'endLine',
   'totalLines',
   'matchCount',
+  'activeSheet',
+  'sheets',
   'sheetName',
+  'totalRows',
+  'offsetRow',
+  'hasMore',
   'pageCount',
 ] as const;
 
@@ -90,6 +99,9 @@ function serializeForSpill(result: unknown): string {
     const record = result as Data;
     if (typeof record.tree === 'string' && Buffer.byteLength(record.tree, 'utf8') > TOOL_RESULT_OVERFLOW_BYTES * 0.7) {
       return record.tree;
+    }
+    if (typeof record.text === 'string' && Buffer.byteLength(record.text, 'utf8') > TOOL_RESULT_OVERFLOW_BYTES * 0.7) {
+      return record.text;
     }
     if (
       typeof record.content === 'string' &&

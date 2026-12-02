@@ -358,6 +358,11 @@ export async function executeBotCollabTool(deps: ExecuteBotCollabDeps): Promise<
       'threadId',
       'senderName',
       'senderId',
+      'isOwner',
+      'externalChat',
+      'isGroupChat',
+      'groupChatId',
+      'groupChatName',
     ]) {
       if (parentOrigin[field] !== undefined) preservedParentOrigin[field] = parentOrigin[field];
     }

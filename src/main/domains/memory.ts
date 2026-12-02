@@ -110,7 +110,11 @@ export function createMemory(store: Store, getBots: () => Bots) {
     return normalized;
   }
 
-  function save(input: Data, adoptedRefs?: string[], options?: { autoDemoteOnOverflow?: boolean }) {
+  function save(
+    input: Data,
+    adoptedRefs?: string[],
+    options?: { autoDemoteOnOverflow?: boolean; forceEnabled?: boolean },
+  ) {
     return store.transaction(() => {
       const botId = text(input.botId, 'botId', 200);
       getBots().active(botId);
@@ -120,7 +124,7 @@ export function createMemory(store: Store, getBots: () => Bots) {
       const sourceRefs =
         adoptedRefs ?? (input.sourceRefs === undefined ? (previous?.sourceRefs ?? []) : refs(botId, input.sourceRefs));
       const body = text(input.text, 'text', 4000);
-      const enabled = previous?.enabled ?? true;
+      const enabled = options?.forceEnabled === true ? true : (previous?.enabled ?? true);
       let tier = Object.hasOwn(input, 'tier') ? normalizeTier(input.tier) : effectiveTier(previous ?? {});
 
       if (enabled && tier === 'essential') {
@@ -528,7 +532,7 @@ export function createMemory(store: Store, getBots: () => Bots) {
             text: body,
           },
           validRefs,
-          { autoDemoteOnOverflow: true },
+          { autoDemoteOnOverflow: true, forceEnabled: true },
         );
         return { memory: saved, created: false, duplicate: false, beforeSnapshot };
       }

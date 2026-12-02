@@ -223,26 +223,32 @@ function compactAnnotations(annotations: ToolAnnotations): ToolAnnotations | und
   return Object.keys(out).length > 0 ? out : undefined;
 }
 
-function compactEagerSchema(node: unknown): unknown {
+function compactEagerSchema(node: unknown, stripDescriptions: boolean): unknown {
   if (node === null || typeof node !== 'object') return node;
   if (Array.isArray(node)) {
-    return node.map((item) => compactEagerSchema(item));
+    return node.map((item) => compactEagerSchema(item, stripDescriptions));
   }
   const record = node as Data;
   const out: Data = {};
   for (const [key, value] of Object.entries(record)) {
-    if (key === 'description') continue;
     if (key === 'additionalProperties' && value === false) continue;
+    if (key === 'description') {
+      if (stripDescriptions) continue;
+      if (typeof value === 'string' && value.length > 36) {
+        out[key] = `${value.slice(0, 33).trimEnd()}...`;
+        continue;
+      }
+    }
     if (key === 'properties' && isPlainRecord(value)) {
       const props: Data = {};
       for (const [propKey, propVal] of Object.entries(value)) {
-        props[propKey] = compactEagerSchema(propVal);
+        props[propKey] = compactEagerSchema(propVal, stripDescriptions);
       }
       out[key] = props;
     } else if (key === 'items') {
-      out[key] = compactEagerSchema(value);
+      out[key] = compactEagerSchema(value, stripDescriptions);
     } else {
-      out[key] = compactEagerSchema(value);
+      out[key] = compactEagerSchema(value, stripDescriptions);
     }
   }
   return out;
@@ -250,10 +256,14 @@ function compactEagerSchema(node: unknown): unknown {
 
 export function toToolDefinition(spec: BuiltinToolSpec): ToolDefinition {
   const annotations = compactAnnotations(spec.annotations);
+  // Tiered compaction: keep short field hints on compact tools and strip nested
+  // descriptions only on oversized schemas so total eager payload stays <= 12 KB.
+  const rawBytes = Buffer.byteLength(JSON.stringify(spec.inputSchema), 'utf8');
+  const stripDescriptions = rawBytes > 240;
   return {
     name: spec.name,
     description: spec.description,
-    inputSchema: compactEagerSchema(spec.inputSchema) as Data,
+    inputSchema: compactEagerSchema(spec.inputSchema, stripDescriptions) as Data,
     ...(annotations ? { annotations } : {}),
   };
 }

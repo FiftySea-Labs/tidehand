@@ -482,7 +482,24 @@ export function createChannels(
    * connected channels whose bound BOT matches the run executor.
    */
   function onRunSettled(run: Run) {
-    if (run.request.origin?.kind === 'channel') return;
+    if (run.request.origin?.kind === 'channel') {
+      // Forward parent-BOT replies triggered by async delegation wakeups back to the originating IM chat.
+      if (run.request.origin.delegationWakeup !== true) return;
+      if (run.status !== 'succeeded' && run.status !== 'partial') return;
+      const wakeupText = run.text.trim();
+      if (!wakeupText) return;
+      const channelId = typeof run.request.origin.channelId === 'string' ? run.request.origin.channelId : '';
+      const chatId = typeof run.request.origin.chatId === 'string' ? run.request.origin.chatId : '';
+      if (!channelId || !chatId) return;
+      const driver = liveDrivers.get(channelId);
+      if (!driver) return;
+      const deliveryKey = `${run.id}:${channelId}`;
+      if (store.get(deliveriesTable, deliveryKey)) return;
+      store.put(deliveriesTable, { id: deliveryKey, runId: run.id, channelId, sentAt: Date.now() });
+      const payload = redactForChannel(channelId, wakeupText.slice(0, 1800));
+      void driver.sendText(chatId, payload).catch(() => {});
+      return;
+    }
     const isSchedule = run.request.trigger === 'schedule';
     const isFollowUp = run.request.trigger === 'follow_up' && run.result?.followUpPublished !== false;
     if (!isSchedule && !isFollowUp) return;
