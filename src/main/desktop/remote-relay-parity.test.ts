@@ -399,6 +399,7 @@ test('Desktop Relay HostRouter degrades composer.mentionCatalog cleanly on legac
   const invokeCalls: string[] = [];
   let negotiatedComposerUx = false;
   let offline = false;
+  let disconnectMidFallback = false;
 
   const fakePool = {
     get activeHostId() {
@@ -417,6 +418,9 @@ test('Desktop Relay HostRouter degrades composer.mentionCatalog cleanly on legac
       if (offline) throw new RemoteProtocolError('HOST_OFFLINE', { hostId });
       if (action === 'composer.mentionCatalog') {
         throw new RemoteProtocolError('REMOTE_ACTION_NOT_ALLOWED', { action });
+      }
+      if (disconnectMidFallback) {
+        throw new RemoteProtocolError('TRANSPORT_CLOSED', { hostId });
       }
       if (action === 'bots.list') {
         return [
@@ -488,7 +492,26 @@ test('Desktop Relay HostRouter degrades composer.mentionCatalog cleanly on legac
   assert.equal(invokeCalls[0], 'composer.mentionCatalog');
   assert.equal((errorFallbackRes.value as { items: unknown[] }).items.length, 3);
 
-  // 4. Offline host: falls back to cached bots/flows/recentSessions.
+  // 4. Legacy host drops connection mid-fallback (both fast-path and catch-path): falls through to offline cache instead of returning empty.
+  disconnectMidFallback = true;
+  negotiatedComposerUx = false;
+  const midDropFastPathRes = await router.invoke('composer.mentionCatalog', { botId: 'bot-1' });
+  assert.equal(midDropFastPathRes.ok, true);
+  assert.deepEqual(
+    (midDropFastPathRes.value as { items: Array<{ kind: string; id: string }> }).items.map((i) => `${i.kind}:${i.id}`),
+    ['bot:bot-2', 'flow:flow-1', 'session:sess-1'],
+  );
+
+  negotiatedComposerUx = true;
+  const midDropCatchPathRes = await router.invoke('composer.mentionCatalog', { botId: 'bot-1' });
+  assert.equal(midDropCatchPathRes.ok, true);
+  assert.deepEqual(
+    (midDropCatchPathRes.value as { items: Array<{ kind: string; id: string }> }).items.map((i) => `${i.kind}:${i.id}`),
+    ['bot:bot-2', 'flow:flow-1', 'session:sess-1'],
+  );
+  disconnectMidFallback = false;
+
+  // 5. Offline host: falls back to cached bots/flows/recentSessions.
   offline = true;
   const offlineRes = await router.invoke('composer.mentionCatalog', { botId: 'bot-1' });
   assert.equal(offlineRes.ok, true);

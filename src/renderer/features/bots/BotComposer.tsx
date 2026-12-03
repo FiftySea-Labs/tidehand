@@ -130,6 +130,7 @@ export function BotComposer(props: {
   const [drillDir, setDrillDir] = createSignal<string | undefined>(undefined);
   const [recencyMap, setRecencyMap] = createSignal<Record<string, number>>(loadMentionRecency());
   const [catalogData, setCatalogData] = createSignal<MentionCatalogResponse | undefined>(undefined);
+  const [catalogTruncated, setCatalogTruncated] = createSignal(false);
   const [catalogLoading, setCatalogLoading] = createSignal(false);
   let plusWrapRef: HTMLDivElement | undefined;
   let queueListEl: HTMLUListElement | undefined;
@@ -205,20 +206,30 @@ export function BotComposer(props: {
   );
 
   // Fetch unified 7-entity mention catalog with 60s client TTL cache + debounced fallback when truncated.
+  // Use a primitive key so typing characters while the initial fetch is in flight does not cancel and
+  // restart the unfiltered request unless the unfiltered catalog is known to have truncated files.
   createEffect(
-    () => ({ active: trigger(), botId: props.bot.id, epoch: useMentionCatalogEpoch() }),
-    ({ active, botId }) => {
-      if (active?.mode !== 'mention') return;
+    () => {
+      const active = trigger();
+      if (active?.mode !== 'mention') return '';
+      const truncatedQuery = catalogTruncated() ? active.query.trim() : '';
+      return `${props.bot.id}\u0000${useMentionCatalogEpoch()}\u0000${truncatedQuery}`;
+    },
+    (fetchKey) => {
+      if (!fetchKey) return;
+      const [botId, , query] = fetchKey.split('\u0000');
+      if (!botId) return;
       const cacheKey = `bot:${botId}`;
       const cached = getCachedMentionCatalog(cacheKey);
       if (cached) {
+        setCatalogTruncated(Boolean(cached.truncatedFiles));
         setCatalogData(cached);
-        if (!cached.truncatedFiles || !active.query.trim()) return;
+        if (!cached.truncatedFiles || !query) return;
       } else {
+        setCatalogTruncated(false);
         setCatalogData(undefined);
       }
       let cancelled = false;
-      const query = cached?.truncatedFiles ? active.query.trim() : '';
       const delay = query ? 180 : 0;
       const timer = setTimeout(() => {
         setCatalogLoading(true);
@@ -229,7 +240,10 @@ export function BotComposer(props: {
         })
           .then((res) => {
             if (cancelled) return;
-            if (!query) setCachedMentionCatalog(cacheKey, res);
+            if (!query) {
+              setCachedMentionCatalog(cacheKey, res);
+              setCatalogTruncated(Boolean(res.truncatedFiles));
+            }
             setCatalogData(res);
           })
           .catch(() => {})

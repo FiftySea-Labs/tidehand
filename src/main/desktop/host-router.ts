@@ -457,19 +457,18 @@ export function createHostRouter(options: HostRouterOptions) {
       return { ok: false, error: { code: 'RPC_CANCELLED', details: { reason: 'host_switched' } } };
     }
 
-    // Fast-path fallback when connected to a legacy remote host predating `composer-ux-v1`.
-    if (action === 'composer.mentionCatalog') {
-      const session = remoteClients.getSession(activeHostId);
-      if (
-        session &&
-        typeof session.rpc?.hasNegotiatedCapability === 'function' &&
-        !session.rpc.hasNegotiatedCapability('composer-ux-v1')
-      ) {
-        return tryLegacyMentionCatalogFallback(activeHostId, input, remoteClients);
-      }
-    }
-
     try {
+      // Fast-path fallback when connected to a legacy remote host predating `composer-ux-v1`.
+      if (action === 'composer.mentionCatalog') {
+        const session = remoteClients.getSession(activeHostId);
+        if (
+          session &&
+          typeof session.rpc?.hasNegotiatedCapability === 'function' &&
+          !session.rpc.hasNegotiatedCapability('composer-ux-v1')
+        ) {
+          return await tryLegacyMentionCatalogFallback(activeHostId, input, remoteClients);
+        }
+      }
       const value = await remoteClients.invokeHost(activeHostId, action, input);
       return { ok: true, value };
     } catch (error) {
@@ -478,7 +477,18 @@ export function createHostRouter(options: HostRouterOptions) {
         (error instanceof RemoteProtocolError || error instanceof HostError) &&
         (error.code === 'REMOTE_ACTION_NOT_ALLOWED' || error.code === 'ACTION_UNSUPPORTED')
       ) {
-        return tryLegacyMentionCatalogFallback(activeHostId, input, remoteClients);
+        try {
+          return await tryLegacyMentionCatalogFallback(activeHostId, input, remoteClients);
+        } catch (fallbackError) {
+          if (
+            fallbackError instanceof RemoteProtocolError &&
+            (fallbackError.code === 'HOST_OFFLINE' || fallbackError.code === 'TRANSPORT_CLOSED')
+          ) {
+            const offlineFallback = await tryOfflineReadFallback(activeHostId, action, input);
+            if (offlineFallback) return offlineFallback;
+          }
+          return mapError(fallbackError);
+        }
       }
       if (
         error instanceof RemoteProtocolError &&

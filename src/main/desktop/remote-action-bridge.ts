@@ -1,6 +1,7 @@
 import { writeFile } from 'node:fs/promises';
 import { basename } from 'node:path';
 import type { MentionCandidate } from '@tidehand/composer-kit';
+import { RemoteProtocolError } from '@tidehand/remote-protocol';
 import type { Data, HostResponse, ObjectRef } from '../../shared/host';
 import { classifyAttachment } from '../domains/attachments';
 import {
@@ -499,9 +500,19 @@ export function buildMentionCatalogFallback(params: {
   };
 }
 
+function isOfflineTransportError(reason: unknown): reason is RemoteProtocolError {
+  return (
+    reason instanceof RemoteProtocolError && (reason.code === 'HOST_OFFLINE' || reason.code === 'TRANSPORT_CLOSED')
+  );
+}
+
 /**
  * Queries standard Tier-A remote lists to serve baseline `@` candidates when connected
  * to a host that does not negotiate `composer-ux-v1`.
+ *
+ * If every initiated sub-request fails due to offline transport, rethrows the offline
+ * error so `HostRouter` falls through to `tryOfflineReadFallback` instead of caching
+ * an empty catalog.
  */
 export async function tryLegacyMentionCatalogFallback(
   activeHostId: string,
@@ -512,16 +523,28 @@ export async function tryLegacyMentionCatalogFallback(
   const groupChatId =
     typeof input.groupChatId === 'string' && input.groupChatId.trim() ? input.groupChatId.trim() : undefined;
 
+  const botsPromise = remoteClients.invokeHost<MentionCatalogFallbackBot[]>(activeHostId, 'bots.list', {});
+  const flowsPromise = remoteClients.invokeHost<MentionCatalogFallbackFlow[]>(activeHostId, 'flows.list', {});
+  const sessionsPromise = botId
+    ? remoteClients.invokeHost<MentionCatalogFallbackSession[]>(activeHostId, 'conversations.list', { botId })
+    : undefined;
+  const groupPromise = groupChatId
+    ? remoteClients.invokeHost<MentionCatalogFallbackGroup>(activeHostId, 'groupChats.get', { id: groupChatId })
+    : undefined;
+
   const [botsRes, flowsRes, sessionsRes, groupRes] = await Promise.allSettled([
-    remoteClients.invokeHost<MentionCatalogFallbackBot[]>(activeHostId, 'bots.list', {}),
-    remoteClients.invokeHost<MentionCatalogFallbackFlow[]>(activeHostId, 'flows.list', {}),
-    botId
-      ? remoteClients.invokeHost<MentionCatalogFallbackSession[]>(activeHostId, 'conversations.list', { botId })
-      : Promise.resolve<MentionCatalogFallbackSession[]>([]),
-    groupChatId
-      ? remoteClients.invokeHost<MentionCatalogFallbackGroup>(activeHostId, 'groupChats.get', { id: groupChatId })
-      : Promise.resolve<MentionCatalogFallbackGroup | undefined>(undefined),
+    botsPromise,
+    flowsPromise,
+    sessionsPromise ?? Promise.resolve<MentionCatalogFallbackSession[]>([]),
+    groupPromise ?? Promise.resolve<MentionCatalogFallbackGroup | undefined>(undefined),
   ]);
+
+  const initiatedResults: PromiseSettledResult<unknown>[] = [botsRes, flowsRes];
+  if (sessionsPromise) initiatedResults.push(sessionsRes);
+  if (groupPromise) initiatedResults.push(groupRes);
+  if (initiatedResults.every((res) => res.status === 'rejected' && isOfflineTransportError(res.reason))) {
+    throw (initiatedResults[0] as PromiseRejectedResult).reason;
+  }
 
   return {
     ok: true,

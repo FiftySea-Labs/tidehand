@@ -63,6 +63,7 @@ export function GroupComposer(props: {
   const [paletteIndex, setPaletteIndex] = createSignal(0);
   const [dismissedTriggerKey, setDismissedTriggerKey] = createSignal<string>();
   const [catalogData, setCatalogData] = createSignal<MentionCatalogResponse>();
+  const [catalogTruncated, setCatalogTruncated] = createSignal(false);
   const [catalogLoading, setCatalogLoading] = createSignal(false);
   const [recencyMap, setRecencyMap] = createSignal<Record<string, number>>(loadMentionRecency());
   let textareaRef: HTMLTextAreaElement | undefined;
@@ -148,20 +149,30 @@ export function GroupComposer(props: {
   });
 
   // Fetch full 7-entity catalog (group members + lead BOT workspace files/dirs + skills + flows + sessions).
+  // Use a primitive key so typing characters while the initial fetch is in flight does not cancel and
+  // restart the unfiltered request unless the unfiltered catalog is known to have truncated files.
   createEffect(
-    () => ({ active: trigger(), groupChatId: props.groupChat.id, epoch: useMentionCatalogEpoch() }),
-    ({ active, groupChatId }) => {
-      if (active?.mode !== 'mention') return;
+    () => {
+      const active = trigger();
+      if (active?.mode !== 'mention') return '';
+      const truncatedQuery = catalogTruncated() ? active.query.trim() : '';
+      return `${props.groupChat.id}\u0000${useMentionCatalogEpoch()}\u0000${truncatedQuery}`;
+    },
+    (fetchKey) => {
+      if (!fetchKey) return;
+      const [groupChatId, , query] = fetchKey.split('\u0000');
+      if (!groupChatId) return;
       const cacheKey = `group:${groupChatId}`;
       const cached = getCachedMentionCatalog(cacheKey);
       if (cached) {
+        setCatalogTruncated(Boolean(cached.truncatedFiles));
         setCatalogData(cached);
-        if (!cached.truncatedFiles || !active.query.trim()) return;
+        if (!cached.truncatedFiles || !query) return;
       } else {
+        setCatalogTruncated(false);
         setCatalogData(undefined);
       }
       let cancelled = false;
-      const query = cached?.truncatedFiles ? active.query.trim() : '';
       const delay = query ? 180 : 0;
       const timer = setTimeout(() => {
         setCatalogLoading(true);
@@ -172,7 +183,10 @@ export function GroupComposer(props: {
         })
           .then((res) => {
             if (cancelled) return;
-            if (!query) setCachedMentionCatalog(cacheKey, res);
+            if (!query) {
+              setCachedMentionCatalog(cacheKey, res);
+              setCatalogTruncated(Boolean(res.truncatedFiles));
+            }
             setCatalogData(res);
           })
           .catch(() => {})
@@ -196,7 +210,14 @@ export function GroupComposer(props: {
   const mentionItems = createMemo(() => {
     const active = trigger();
     if (active?.mode !== 'mention') return [];
-    const items = catalogData()?.items?.length ? catalogData()!.items : localMemberCandidates();
+    const catalogItems = catalogData()?.items ?? [];
+    const hasGroupMembers = catalogItems.some((item) => item.kind === 'all' || item.kind === 'bot');
+    const items =
+      catalogItems.length === 0
+        ? localMemberCandidates()
+        : hasGroupMembers
+          ? catalogItems
+          : [...localMemberCandidates(), ...catalogItems];
     return rankMentionCandidates(items, active.query, {
       category: mentionCategory(),
       isGroupChat: true,
