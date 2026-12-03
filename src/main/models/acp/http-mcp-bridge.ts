@@ -1,4 +1,4 @@
-import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
+import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { writeFile } from 'node:fs/promises';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { join } from 'node:path';
@@ -18,6 +18,13 @@ export type AcpMcpBridgeOptions = {
    * Optional eager MCP tool count cap (e.g., 96 for providers enforcing a 128-tool cap).
    */
   maxEagerTools?: number;
+  /**
+   * Tool naming strategy:
+   * - `'stable'` (default): deterministic name derived from `tool.name` + SHA-256 suffix
+   *   so tool re-ordering or removal across turns can never alias to a different tool.
+   * - `'indexed'`: legacy positional `tidehand_${index}` naming for non-pooled bridges.
+   */
+  namingMode?: 'stable' | 'indexed';
 };
 
 export type ActiveToolTurn = {
@@ -82,6 +89,53 @@ const RUN_TOOL_NAME = 'tidehand_run_tool';
 
 type ExposedToolSpec = { name: string; description: string; inputSchema: Data };
 type DeferredToolSpec = { name: string; originalName: string; description: string; inputSchema: Data };
+
+/**
+ * Maps an arbitrary TideHand tool name to a deterministic, provider-safe MCP
+ * identifier (`<= 50` chars, `[a-z0-9_]+`). Unlike positional indices, this name
+ * never shifts when tools are added, removed, or reordered between turns.
+ */
+export function stableExposedToolName(originalName: string): string {
+  const slug = originalName
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/gu, '_')
+    .replace(/^_+|_+$/gu, '')
+    .slice(0, 32);
+  const digest = createHash('sha256').update(originalName).digest('hex').slice(0, 8);
+  return slug ? `tidehand_${slug}_${digest}` : `tidehand_${digest}`;
+}
+
+function stableJson(value: unknown): string {
+  if (value === null || typeof value !== 'object') return JSON.stringify(value);
+  if (Array.isArray(value)) return `[${value.map(stableJson).join(',')}]`;
+  const entries = Object.entries(value as Record<string, unknown>)
+    .filter(([, v]) => v !== undefined)
+    .sort(([a], [b]) => a.localeCompare(b));
+  return `{${entries.map(([k, v]) => `${JSON.stringify(k)}:${stableJson(v)}`).join(',')}}`;
+}
+
+/**
+ * Computes a deterministic fingerprint over the authorized tool roster, schemas,
+ * and MCP projection budgets so warm ACP pools never reuse a cached `tools/list`
+ * across turns whose tool set or schema changed.
+ */
+export function toolCatalogFingerprint(tools: ToolDefinition[], options: AcpMcpBridgeOptions = {}): string {
+  if (tools.length === 0) return 'notools';
+  const normalized = [...tools]
+    .sort((a, b) => a.name.localeCompare(b.name))
+    .map((tool) => ({
+      name: tool.name,
+      description: tool.description ?? '',
+      inputSchema: tool.inputSchema ?? {},
+    }));
+  const payload = stableJson({
+    maxEagerBytes: options.maxEagerBytes ?? null,
+    maxEagerTools: options.maxEagerTools ?? null,
+    namingMode: options.namingMode ?? 'stable',
+    tools: normalized,
+  });
+  return createHash('sha256').update(payload).digest('hex').slice(0, 16);
+}
 
 function toolDeclarationBytes(tool: ExposedToolSpec): number {
   return Buffer.byteLength(
@@ -370,8 +424,14 @@ export async function createAcpToolBridge(
   function rebuildCatalog(tools: ToolDefinition[]): void {
     exposedToOriginal = new Map();
     originalToExposed = new Map();
+    const useIndexed = options.namingMode === 'indexed';
     const mappings = tools.map((tool, index) => {
-      const exposedName = `tidehand_${index}`;
+      let exposedName = useIndexed ? `tidehand_${index}` : stableExposedToolName(tool.name);
+      if (exposedToOriginal.has(exposedName)) {
+        let suffix = 2;
+        while (exposedToOriginal.has(`${exposedName}_${suffix}`)) suffix += 1;
+        exposedName = `${exposedName}_${suffix}`;
+      }
       exposedToOriginal.set(exposedName, tool);
       originalToExposed.set(tool.name, exposedName);
       return { exposedName, original: tool };

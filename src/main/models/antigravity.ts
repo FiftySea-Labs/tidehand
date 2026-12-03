@@ -764,6 +764,7 @@ export function createAntigravity(
           bridgeOptions: { maxEagerBytes: ANTIGRAVITY_EAGER_TOOL_BUDGET_BYTES },
           poolable: true,
           poolKeySuffix: `${input.connection.authMode ?? 'subscription'}:${input.allowWebSearch === false ? 'noweb' : 'web'}`,
+          ...(input.effort ? { promptExtraParams: { _meta: { effort: input.effort } } } : {}),
           prepareSpawn: async (dir) => {
             const binary = await resolveBinary(input.connection, input.signal);
             input.signal.throwIfAborted();
@@ -790,7 +791,6 @@ export function createAntigravity(
               newSessionParams: {
                 _meta: { antigravity: { disabledTools } },
               },
-              ...(input.effort ? { promptExtraParams: { _meta: { effort: input.effort } } } : {}),
             };
           },
           afterInitialize: async (client, hello) => {
@@ -835,6 +835,9 @@ export function createAntigravity(
         },
         pool,
       );
+    },
+    evictConnection(connectionId: string) {
+      pool.evictConnection(connectionId);
     },
     close() {
       pool.close();

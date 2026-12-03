@@ -13,7 +13,7 @@ import { AcpSessionPool, discoverAcpCatalog, executeAcpTurn } from './acp';
 import { discoverLocalCli } from './acp-bridge';
 import { assertEndpointStatus, endpoint, readLimited } from './network';
 import { piProxy } from './pi-proxy';
-import { executablePath, processEnv, type ChildProcesses } from './process';
+import { executablePath, processEnv, workspace, type ChildProcesses } from './process';
 import { buildModelProxyEnv } from './proxy-env';
 import type { ResolveRuntime } from './runtimes/manager';
 import { probeRuntime } from './runtimes/probe';
@@ -163,50 +163,49 @@ export function createOpenCode(processes: ChildProcesses, root?: string, resolve
       const freeOnly = connection.authMode === 'free' && !credentials.apiKey;
       const proxyEnv = await buildModelProxyEnv({ targetUrl: 'https://opencode.ai' });
 
-      // Prepare an isolated OpenCode config in a temporary directory managed by discoverAcpCatalog.
-      const dir = join(sessionRoot, 'catalog-probe');
-      await mkdir(dir, { recursive: true, mode: 0o700 });
-      const config = join(dir, 'opencode.json');
-      await writeFile(
-        config,
-        JSON.stringify({
-          permission: { '*': 'deny' },
-          ...(freeOnly ? { enabled_providers: ['opencode'] } : {}),
-          instructions: [],
-          plugin: [],
-          mcp: {},
-        }),
-        { mode: 0o600 },
-      );
+      return workspace(async (dir) => {
+        const config = join(dir, 'opencode.json');
+        await writeFile(
+          config,
+          JSON.stringify({
+            permission: { '*': 'deny' },
+            ...(freeOnly ? { enabled_providers: ['opencode'] } : {}),
+            instructions: [],
+            plugin: [],
+            mcp: {},
+          }),
+          { mode: 0o600 },
+        );
 
-      const discoveryEnv: NodeJS.ProcessEnv = {
-        ...proxyEnv,
-        ...(credentials.envVars ?? {}),
-        OPENCODE_CONFIG: config,
-        OPENCODE_DISABLE_PROJECT_CONFIG: 'true',
-        OPENCODE_DISABLE_PLUGINS: 'true',
-        OPENCODE_DISABLE_EXTERNAL_SKILLS: 'true',
-        OPENCODE_DISABLE_AUTOUPDATE: 'true',
-        XDG_CONFIG_HOME: join(dir, 'xdg-config'),
-        XDG_DATA_HOME: join(dir, 'xdg-data'),
-        XDG_CACHE_HOME: join(dir, 'xdg-cache'),
-        ...(credentials.apiKey ? { OPENCODE_API_KEY: credentials.apiKey } : freeOnly ? { OPENCODE_API_KEY: '' } : {}),
-      };
+        const discoveryEnv: NodeJS.ProcessEnv = {
+          ...proxyEnv,
+          ...(credentials.envVars ?? {}),
+          OPENCODE_CONFIG: config,
+          OPENCODE_DISABLE_PROJECT_CONFIG: 'true',
+          OPENCODE_DISABLE_PLUGINS: 'true',
+          OPENCODE_DISABLE_EXTERNAL_SKILLS: 'true',
+          OPENCODE_DISABLE_AUTOUPDATE: 'true',
+          XDG_CONFIG_HOME: join(dir, 'xdg-config'),
+          XDG_DATA_HOME: join(dir, 'xdg-data'),
+          XDG_CACHE_HOME: join(dir, 'xdg-cache'),
+          ...(credentials.apiKey ? { OPENCODE_API_KEY: credentials.apiKey } : freeOnly ? { OPENCODE_API_KEY: '' } : {}),
+        };
 
-      const discovered = await discoverAcpCatalog({
-        processes,
-        command: executable,
-        args: ['acp'],
-        env: discoveryEnv,
-        tools: true,
-        formatName: formatOpenCodeModelName,
-        filterModel: (item) => !freeOnly || (isOpenCodeZenModel(item.modelId) && isFreeOpenCodeModel(item.modelId)),
+        const discovered = await discoverAcpCatalog({
+          processes,
+          command: executable,
+          args: ['acp'],
+          env: discoveryEnv,
+          tools: true,
+          formatName: formatOpenCodeModelName,
+          filterModel: (item) => !freeOnly || (isOpenCodeZenModel(item.modelId) && isFreeOpenCodeModel(item.modelId)),
+        });
+
+        const enriched = discovered.map((item) =>
+          isFreeOpenCodeModel(item.modelId) ? { ...item, price: { input: 0, output: 0 } } : item,
+        );
+        return sortOpenCodeModels(enriched);
       });
-
-      const enriched = discovered.map((item) =>
-        isFreeOpenCodeModel(item.modelId) ? { ...item, price: { input: 0, output: 0 } } : item,
-      );
-      return sortOpenCodeModels(enriched);
     },
     async run(input) {
       const executable = await resolveOpenCodeBinary(input.connection.executable, input.signal);
@@ -353,6 +352,9 @@ export function createOpenCode(processes: ChildProcesses, root?: string, resolve
       } finally {
         custom?.close();
       }
+    },
+    evictConnection(connectionId: string) {
+      pool.evictConnection(connectionId);
     },
     async forgetProfile(connection: Connection) {
       pool.evictConnection(connection.id);

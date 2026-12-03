@@ -503,4 +503,8 @@ export const zhCNDesktopSettingsModels = defineTranslation(enDesktopSettingsMode
   'desktop.settingsModels.acpRegistryBuiltInAvailable': '已有原生内建',
   'desktop.settingsModels.acpRegistryManualLink': '手动配置本地 ACP 命令',
   'desktop.settingsModels.acpRegistryBackToDirectory': '返回 ACP 注册表目录',
+  'desktop.settingsModels.stepCommittedWaiting': '等待本步推理完成…',
+  'desktop.settingsModels.acpRegistryConnectedNoModels':
+    '已接入 {name}，但暂未发现可用模型。请前往连接详情配置 API 密钥或环境变量后刷新模型列表。',
+  'desktop.settingsModels.acpRegistryOpenConnection': '前往连接详情',
 });

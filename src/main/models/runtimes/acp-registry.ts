@@ -1,11 +1,12 @@
 import { createHash } from 'node:crypto';
 import { constants } from 'node:fs';
-import { access, chmod, mkdir, mkdtemp, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { access, chmod, mkdir, mkdtemp, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, normalize, relative, resolve } from 'node:path';
-import { unzipSync } from 'fflate';
+import { unzip } from 'fflate';
 import * as tar from 'tar';
 import { HostError, type Data } from '../../../shared/host';
+import { compareSemver } from '../../../shared/model-runtimes';
 import { discoverLocalCli } from '../acp-bridge';
 import { getModelNetworkFetch } from '../proxy-env';
 import { record, str, type Connection } from '../types';
@@ -14,7 +15,12 @@ export const ACP_REGISTRY_URL = 'https://cdn.agentclientprotocol.com/registry/v1
 const CACHE_TTL_MS = 6 * 60 * 60 * 1000;
 const FETCH_TIMEOUT_MS = 12_000;
 const MAX_ARCHIVE_BYTES = 250 * 1024 * 1024;
+const MAX_EXTRACTED_BYTES = 512 * 1024 * 1024;
 const MAX_EXTRACTED_FILES = 2_000;
+const MAX_REDIRECT_HOPS = 5;
+
+const SAFE_IDENTIFIER_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/iu;
+const SAFE_VERSION_RE = /^[a-z0-9][a-z0-9._+-]{0,63}$/iu;
 
 export type AcpRegistryPlatformKey =
   | 'darwin-aarch64'
@@ -167,6 +173,41 @@ export function resolveAcpPlatformKey(
   return undefined;
 }
 
+export function isSafeRegistryIdentifier(value: string): boolean {
+  return SAFE_IDENTIFIER_RE.test(value) && !value.includes('..');
+}
+
+function sanitizeVersionSegment(version: string): string {
+  const trimmed = version.trim();
+  if (!SAFE_VERSION_RE.test(trimmed) || trimmed.includes('..')) {
+    throw new HostError('MODEL_RUNTIME_VERIFICATION_FAILED');
+  }
+  const safe = trimmed.replace(/[^a-zA-Z0-9._-]/gu, '_');
+  if (!isSafeRegistryIdentifier(safe)) {
+    throw new HostError('MODEL_RUNTIME_VERIFICATION_FAILED');
+  }
+  return safe;
+}
+
+function isDisallowedHost(hostname: string): boolean {
+  const host = hostname.toLowerCase().replace(/^\[|\]$/gu, '');
+  if (host === 'localhost' || host.endsWith('.localhost') || host === '::1' || host === '0.0.0.0') {
+    return true;
+  }
+  if (/^127\./u.test(host) || /^10\./u.test(host) || /^192\.168\./u.test(host) || /^169\.254\./u.test(host)) {
+    return true;
+  }
+  const rfc1918 = /^172\.(\d+)\./u.exec(host);
+  if (rfc1918) {
+    const second = Number(rfc1918[1]);
+    if (second >= 16 && second <= 31) return true;
+  }
+  if (/^(?:fc|fd|fe80)/iu.test(host) && host.includes(':')) {
+    return true;
+  }
+  return false;
+}
+
 function validateHttpsUrl(raw: string): string {
   let parsed: URL;
   try {
@@ -174,10 +215,85 @@ function validateHttpsUrl(raw: string): string {
   } catch {
     throw new HostError('MODEL_RUNTIME_DOWNLOAD_FAILED');
   }
-  if (parsed.protocol !== 'https:') {
+  if (parsed.protocol !== 'https:' || !parsed.hostname || isDisallowedHost(parsed.hostname)) {
     throw new HostError('MODEL_RUNTIME_DOWNLOAD_FAILED');
   }
   return parsed.toString();
+}
+
+async function fetchHttpsWithRedirectGuard(
+  fetchFn: typeof fetch,
+  initialUrl: string,
+  init: RequestInit,
+): Promise<{ response: Response; finalUrl: string }> {
+  let currentUrl = validateHttpsUrl(initialUrl);
+  for (let hop = 0; hop <= MAX_REDIRECT_HOPS; hop++) {
+    const response = await fetchFn(currentUrl, { ...init, redirect: 'manual' });
+    if (
+      response.status === 301 ||
+      response.status === 302 ||
+      response.status === 303 ||
+      response.status === 307 ||
+      response.status === 308
+    ) {
+      const location = response.headers.get('location');
+      if (!location || hop === MAX_REDIRECT_HOPS) {
+        throw new HostError('MODEL_RUNTIME_DOWNLOAD_FAILED', { status: response.status });
+      }
+      const nextUrl = new URL(location, currentUrl).toString();
+      currentUrl = validateHttpsUrl(nextUrl);
+      continue;
+    }
+    return { response, finalUrl: currentUrl };
+  }
+  throw new HostError('MODEL_RUNTIME_DOWNLOAD_FAILED');
+}
+
+async function readResponseBytesWithLimit(response: Response, maxBytes: number, agentId: string): Promise<Uint8Array> {
+  const declaredLen = response.headers.get('content-length');
+  if (declaredLen !== null) {
+    const parsedLen = Number(declaredLen);
+    if (Number.isFinite(parsedLen) && parsedLen > maxBytes) {
+      await response.body?.cancel().catch(() => {});
+      throw new HostError('MODEL_RUNTIME_VERIFICATION_FAILED', { agentId });
+    }
+  }
+  if (!response.body) {
+    const buf = new Uint8Array(await response.arrayBuffer());
+    if (buf.byteLength === 0 || buf.byteLength > maxBytes) {
+      throw new HostError('MODEL_RUNTIME_VERIFICATION_FAILED', { agentId });
+    }
+    return buf;
+  }
+
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value) continue;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => {});
+        throw new HostError('MODEL_RUNTIME_VERIFICATION_FAILED', { agentId });
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  if (total === 0) {
+    throw new HostError('MODEL_RUNTIME_VERIFICATION_FAILED', { agentId });
+  }
+  const merged = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    merged.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return merged;
 }
 
 function parseBinaryDist(raw: unknown): AcpBinaryDistribution | undefined {
@@ -186,12 +302,19 @@ function parseBinaryDist(raw: unknown): AcpBinaryDistribution | undefined {
   const cmd = str(obj.cmd);
   if (!archive || !cmd) return undefined;
   const args = Array.isArray(obj.args) ? obj.args.filter((v): v is string => typeof v === 'string') : undefined;
-  const sha256 = str(obj.sha256)?.toLowerCase();
+  let sha256: string | undefined;
+  if (obj.sha256 !== undefined) {
+    const rawHash = str(obj.sha256)?.trim().toLowerCase();
+    if (!rawHash || !/^[a-f0-9]{64}$/u.test(rawHash)) {
+      return undefined;
+    }
+    sha256 = rawHash;
+  }
   return {
     archive,
     cmd,
     ...(args && args.length > 0 ? { args } : {}),
-    ...(sha256 && /^[a-f0-9]{64}$/u.test(sha256) ? { sha256 } : {}),
+    ...(sha256 ? { sha256 } : {}),
   };
 }
 
@@ -215,7 +338,9 @@ export function parseAcpRegistryPayload(raw: unknown): RawAcpRegistryAgent[] {
     const obj = record(item);
     const id = str(obj.id)?.trim();
     const name = str(obj.name)?.trim();
-    if (!id || !name || !/^[a-z0-9._-]+$/iu.test(id) || seen.has(id)) continue;
+    if (!id || !name || !isSafeRegistryIdentifier(id) || seen.has(id)) continue;
+    const version = str(obj.version)?.trim() || 'latest';
+    if (!SAFE_VERSION_RE.test(version) || version.includes('..')) continue;
     const dist = record(obj.distribution);
     const rawBinary = record(dist.binary);
     const binary: Partial<Record<AcpRegistryPlatformKey, AcpBinaryDistribution>> = {};
@@ -231,7 +356,7 @@ export function parseAcpRegistryPayload(raw: unknown): RawAcpRegistryAgent[] {
     agents.push({
       id,
       name,
-      version: str(obj.version)?.trim() ?? 'latest',
+      version,
       description: str(obj.description)?.trim() ?? '',
       ...(str(obj.repository) ? { repository: str(obj.repository) } : {}),
       ...(str(obj.icon) ? { icon: str(obj.icon) } : {}),
@@ -258,60 +383,125 @@ function safeJoinWithin(root: string, entryPath: string): string {
   return target;
 }
 
+function unzipAsync(bytes: Uint8Array): Promise<Record<string, Uint8Array>> {
+  return new Promise((resolveZip, rejectZip) => {
+    unzip(bytes, (err, data) => {
+      if (err) rejectZip(err);
+      else resolveZip(data);
+    });
+  });
+}
+
 async function extractArchiveSafely(archiveBytes: Uint8Array, archiveUrl: string, destDir: string): Promise<void> {
-  const lower = archiveUrl.split('?', 1)[0].toLowerCase();
-  if (lower.endsWith('.zip')) {
-    const entries = unzipSync(archiveBytes);
+  const parsedPath = new URL(archiveUrl).pathname;
+  const lowerPath = parsedPath.toLowerCase();
+
+  if (lowerPath.endsWith('.zip')) {
+    const entries = await unzipAsync(archiveBytes);
     const names = Object.keys(entries);
     if (names.length > MAX_EXTRACTED_FILES) {
       throw new HostError('MODEL_RUNTIME_VERIFICATION_FAILED');
     }
+    let totalBytes = 0;
     for (const name of names) {
-      if (name.endsWith('/')) {
-        const dirPath = safeJoinWithin(destDir, name.slice(0, -1));
+      const normalized = name.replace(/\\/gu, '/');
+      if (normalized === '.' || normalized === './') continue;
+      if (normalized.endsWith('/')) {
+        const dirPath = safeJoinWithin(destDir, normalized.slice(0, -1));
         await mkdir(dirPath, { recursive: true, mode: 0o700 });
         continue;
       }
-      const outPath = safeJoinWithin(destDir, name);
+      const data = entries[name];
+      totalBytes += data.byteLength;
+      if (totalBytes > MAX_EXTRACTED_BYTES) {
+        throw new HostError('MODEL_RUNTIME_VERIFICATION_FAILED');
+      }
+      const outPath = safeJoinWithin(destDir, normalized);
       await mkdir(dirname(outPath), { recursive: true, mode: 0o700 });
-      await writeFile(outPath, entries[name]);
+      await writeFile(outPath, data);
     }
     return;
   }
 
-  if (lower.endsWith('.tar.gz') || lower.endsWith('.tgz')) {
+  if (lowerPath.endsWith('.tar.gz') || lowerPath.endsWith('.tgz')) {
     const tmpArchive = join(destDir, '.download.tar.gz');
     await writeFile(tmpArchive, archiveBytes, { mode: 0o600 });
     try {
       let count = 0;
+      let totalBytes = 0;
+      let violation: HostError | undefined;
       await tar.extract({
         file: tmpArchive,
         cwd: destDir,
         strict: true,
         preservePaths: false,
-        filter: (path, entry) => {
+        filter: (entryPath, entry) => {
+          if (violation) return false;
+          const normalized = entryPath.replace(/\\/gu, '/');
+          if (normalized === '.' || normalized === './') {
+            return false;
+          }
           count += 1;
           if (count > MAX_EXTRACTED_FILES) {
-            throw new HostError('MODEL_RUNTIME_VERIFICATION_FAILED');
+            violation = new HostError('MODEL_RUNTIME_VERIFICATION_FAILED');
+            return false;
           }
           const entryType = (entry as { type?: string }).type;
           if (entryType === 'SymbolicLink' || entryType === 'Link') {
             return false;
           }
-          safeJoinWithin(destDir, path);
+          const entrySize = (entry as { size?: number }).size ?? 0;
+          totalBytes += entrySize;
+          if (totalBytes > MAX_EXTRACTED_BYTES) {
+            violation = new HostError('MODEL_RUNTIME_VERIFICATION_FAILED');
+            return false;
+          }
+          try {
+            safeJoinWithin(destDir, normalized);
+          } catch {
+            violation = new HostError('MODEL_RUNTIME_VERIFICATION_FAILED');
+            return false;
+          }
           return true;
         },
       });
+      if (violation) {
+        throw violation;
+      }
     } finally {
       await rm(tmpArchive, { force: true }).catch(() => {});
     }
     return;
   }
 
-  // Raw single-file binary archive.
-  const base = lower.split('/').pop() || 'agent-bin';
-  const outPath = safeJoinWithin(destDir, base);
+  // Raw single-file binary archive (preserve original filename casing for case-sensitive filesystems).
+  const rawBase = decodeURIComponent(parsedPath.split('/').pop() || '') || 'agent-bin';
+  const outPath = safeJoinWithin(destDir, rawBase);
   await writeFile(outPath, archiveBytes, { mode: 0o755 });
+}
+
+function prerequisiteInstallCommand(tool: 'npx' | 'uvx', platform: NodeJS.Platform): string {
+  if (tool === 'npx') {
+    if (platform === 'win32') return 'winget install OpenJS.NodeJS';
+    if (platform === 'linux') return 'nvm install 24';
+    return 'brew install node';
+  }
+  if (platform === 'win32') return 'winget install astral-sh.uv';
+  if (platform === 'linux') return 'curl -LsSf https://astral.sh/uv/install.sh | sh';
+  return 'brew install uv';
+}
+
+async function nvmBinCandidates(name: string): Promise<string[]> {
+  const nvmDir = join(homedir(), '.nvm', 'versions', 'node');
+  try {
+    const entries = await readdir(nvmDir);
+    return entries
+      .filter((entry) => /^v?\d+\.\d+\.\d+/u.test(entry))
+      .sort((a, b) => compareSemver(b.replace(/^v/u, ''), a.replace(/^v/u, '')) ?? 0)
+      .map((entry) => join(nvmDir, entry, 'bin', name));
+  } catch {
+    return [];
+  }
 }
 
 export type AcpRegistryServiceOptions = {
@@ -330,24 +520,35 @@ type CachedRegistryFile = {
 };
 
 export function createAcpRegistryService(options: AcpRegistryServiceOptions) {
-  const platformKey = resolveAcpPlatformKey(options.platform, options.arch);
+  const targetPlatform = options.platform ?? process.platform;
+  const platformKey = resolveAcpPlatformKey(targetPlatform, options.arch);
   const cachePath = join(options.dataRoot, 'acp-registry-cache.json');
   const installRoot = join(options.runtimeRoot, 'acp-registry');
   const now = options.now ?? (() => Date.now());
   const discover =
     options.discoverCli ??
-    ((name: string) => {
+    (async (name: string) => {
       const home = homedir();
-      return discoverLocalCli(name, [
+      const extra: string[] = [
+        ...(name === 'npx'
+          ? [
+              '/opt/homebrew/opt/node@24/bin/npx',
+              '/usr/local/opt/node@24/bin/npx',
+              ...(await nvmBinCandidates('npx')),
+              join(home, '.fnm', 'current', 'bin', 'npx'),
+            ]
+          : []),
         '/opt/homebrew/bin/' + name,
         '/usr/local/bin/' + name,
         join(home, '.local', 'bin', name),
         join(home, '.cargo', 'bin', name),
         join(home, '.volta', 'bin', name),
-      ]);
+      ];
+      return discoverLocalCli(name, extra);
     });
 
   let memoryCache: CachedRegistryFile | undefined;
+  const inFlightInstalls = new Map<string, Promise<InstalledAcpAgent>>();
 
   async function readDiskCache(): Promise<CachedRegistryFile | undefined> {
     if (memoryCache) return memoryCache;
@@ -388,7 +589,7 @@ export function createAcpRegistryService(options: AcpRegistryServiceOptions) {
 
     const fetchFn = options.fetchImpl ?? getModelNetworkFetch();
     try {
-      const response = await fetchFn(ACP_REGISTRY_URL, {
+      const { response } = await fetchHttpsWithRedirectGuard(fetchFn, ACP_REGISTRY_URL, {
         headers: { accept: 'application/json' },
         signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
       });
@@ -428,9 +629,10 @@ export function createAcpRegistryService(options: AcpRegistryServiceOptions) {
   async function installedBinaryPath(agent: RawAcpRegistryAgent): Promise<string | undefined> {
     const binary = platformKey ? agent.distribution.binary?.[platformKey] : undefined;
     if (!binary) return undefined;
-    const safeVersion = agent.version.replace(/[^a-zA-Z0-9._-]/gu, '_');
-    const dir = join(installRoot, agent.id, safeVersion);
     try {
+      const safeVersion = sanitizeVersionSegment(agent.version);
+      const agentRoot = safeJoinWithin(installRoot, agent.id);
+      const dir = safeJoinWithin(agentRoot, safeVersion);
       const target = safeJoinWithin(dir, binary.cmd);
       await access(target, constants.X_OK);
       return target;
@@ -513,11 +715,7 @@ export function createAcpRegistryService(options: AcpRegistryServiceOptions) {
     };
   }
 
-  async function install(agentId: string): Promise<InstalledAcpAgent> {
-    const cleanId = agentId.trim();
-    if (!cleanId || !/^[a-z0-9._-]+$/iu.test(cleanId)) {
-      throw new HostError('INVALID_MODEL_INPUT', { field: 'agentId' });
-    }
+  async function performInstall(cleanId: string): Promise<InstalledAcpAgent> {
     const catalog = await loadCatalog(false);
     const agent = catalog.agents.find((item) => item.id === cleanId);
     if (!agent) {
@@ -534,7 +732,7 @@ export function createAcpRegistryService(options: AcpRegistryServiceOptions) {
         throw new HostError('MODEL_RUNTIME_MISSING', {
           agentId: cleanId,
           missingTool: 'npx',
-          installCommand: 'brew install node',
+          installCommand: prerequisiteInstallCommand('npx', targetPlatform),
         });
       }
       return {
@@ -551,7 +749,7 @@ export function createAcpRegistryService(options: AcpRegistryServiceOptions) {
         throw new HostError('MODEL_RUNTIME_MISSING', {
           agentId: cleanId,
           missingTool: 'uvx',
-          installCommand: 'brew install uv',
+          installCommand: prerequisiteInstallCommand('uvx', targetPlatform),
         });
       }
       return {
@@ -562,7 +760,7 @@ export function createAcpRegistryService(options: AcpRegistryServiceOptions) {
       };
     }
 
-    // Binary distribution: download, verify SHA-256, safely extract, and chmod +x.
+    // Binary distribution: download over HTTPS with redirect & byte-limit guards, verify SHA-256, safely extract, and chmod +x.
     const binary = dist.binary!;
     const existing = await installedBinaryPath(agent);
     if (existing) {
@@ -574,17 +772,14 @@ export function createAcpRegistryService(options: AcpRegistryServiceOptions) {
       };
     }
 
-    const archiveUrl = validateHttpsUrl(binary.archive);
     const fetchFn = options.fetchImpl ?? getModelNetworkFetch();
-    const response = await fetchFn(archiveUrl, { signal: AbortSignal.timeout(120_000) });
+    const { response, finalUrl } = await fetchHttpsWithRedirectGuard(fetchFn, binary.archive, {
+      signal: AbortSignal.timeout(120_000),
+    });
     if (!response.ok) {
       throw new HostError('MODEL_RUNTIME_DOWNLOAD_FAILED', { status: response.status, agentId: cleanId });
     }
-    const arrayBuffer = await response.arrayBuffer();
-    if (arrayBuffer.byteLength === 0 || arrayBuffer.byteLength > MAX_ARCHIVE_BYTES) {
-      throw new HostError('MODEL_RUNTIME_VERIFICATION_FAILED', { agentId: cleanId });
-    }
-    const bytes = new Uint8Array(arrayBuffer);
+    const bytes = await readResponseBytesWithLimit(response, MAX_ARCHIVE_BYTES, cleanId);
     if (binary.sha256) {
       const actualHash = createHash('sha256').update(bytes).digest('hex');
       if (actualHash !== binary.sha256) {
@@ -596,13 +791,13 @@ export function createAcpRegistryService(options: AcpRegistryServiceOptions) {
       }
     }
 
-    const safeVersion = agent.version.replace(/[^a-zA-Z0-9._-]/gu, '_');
-    const agentRoot = join(installRoot, agent.id);
-    const targetDir = join(agentRoot, safeVersion);
+    const safeVersion = sanitizeVersionSegment(agent.version);
+    const agentRoot = safeJoinWithin(installRoot, agent.id);
+    const targetDir = safeJoinWithin(agentRoot, safeVersion);
     await mkdir(agentRoot, { recursive: true, mode: 0o700 });
     const staging = await mkdtemp(join(agentRoot, '.staging-'));
     try {
-      await extractArchiveSafely(bytes, archiveUrl, staging);
+      await extractArchiveSafely(bytes, finalUrl, staging);
       const stagedCmd = safeJoinWithin(staging, binary.cmd);
       const info = await stat(stagedCmd).catch(() => undefined);
       if (!info || !info.isFile()) {
@@ -610,9 +805,11 @@ export function createAcpRegistryService(options: AcpRegistryServiceOptions) {
       }
       await chmod(stagedCmd, 0o755);
 
-      await rm(targetDir, { recursive: true, force: true }).catch(() => {});
-      await rename(staging, targetDir);
-      const finalCmd = safeJoinWithin(targetDir, binary.cmd);
+      // Re-assert targetDir containment directly beneath installRoot before replacing it.
+      const guardedTarget = safeJoinWithin(installRoot, join(agent.id, safeVersion));
+      await rm(guardedTarget, { recursive: true, force: true }).catch(() => {});
+      await rename(staging, guardedTarget);
+      const finalCmd = safeJoinWithin(guardedTarget, binary.cmd);
       return {
         agent,
         command: finalCmd,
@@ -623,6 +820,24 @@ export function createAcpRegistryService(options: AcpRegistryServiceOptions) {
       await rm(staging, { recursive: true, force: true }).catch(() => {});
       throw error;
     }
+  }
+
+  async function install(agentId: string): Promise<InstalledAcpAgent> {
+    const cleanId = agentId.trim();
+    if (!cleanId || !isSafeRegistryIdentifier(cleanId)) {
+      throw new HostError('INVALID_MODEL_INPUT', { field: 'agentId' });
+    }
+    const existingFlight = inFlightInstalls.get(cleanId);
+    if (existingFlight) {
+      return existingFlight;
+    }
+    const promise = performInstall(cleanId).finally(() => {
+      if (inFlightInstalls.get(cleanId) === promise) {
+        inFlightInstalls.delete(cleanId);
+      }
+    });
+    inFlightInstalls.set(cleanId, promise);
+    return promise;
   }
 
   return {

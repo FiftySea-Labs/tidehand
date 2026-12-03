@@ -12,7 +12,12 @@ import {
   type ChildProcesses,
 } from '../process';
 import { record, RunError, str, type ListedModel, type RuntimeInput, type RuntimeOutput } from '../types';
-import { createAcpToolBridge, type AcpMcpBridgeOptions, type AcpToolBridge } from './http-mcp-bridge';
+import {
+  createAcpToolBridge,
+  toolCatalogFingerprint,
+  type AcpMcpBridgeOptions,
+  type AcpToolBridge,
+} from './http-mcp-bridge';
 import { createAcpPermissionGate } from './permission-gate';
 import {
   ACP_CLIENT_CAPABILITIES,
@@ -46,6 +51,8 @@ export type AcpTurnProfile = {
   afterInitialize?(client: ProtocolClient, hello: Data): Promise<void>;
   /** Effective model ID sent to ACP `session/set_config_option`. Defaults to `input.modelId`. */
   effectiveModelId?: string;
+  /** Optional extra parameters merged into `session/prompt` (e.g., `_meta.effort`), preserved across warm pool hits. */
+  promptExtraParams?: Data;
   /** Optional MCP bridge budget options (e.g., 12 KB cap or 96-tool cap). */
   bridgeOptions?: AcpMcpBridgeOptions;
   /** Whether to prefer in-process Streamable HTTP MCP when the agent advertises `mcpCapabilities.http`. Default true. */
@@ -173,13 +180,19 @@ export async function executeAcpTurn(
   const canPool = Boolean(
     pool && profile.poolable && input.sessionMode !== 'new_ephemeral' && !profile.externalGateway,
   );
-  const poolKey = canPool
-    ? `${profile.profileId}:${input.connection.id}:${input.connection.identityEpoch}:${profile.poolKeySuffix ?? ''}:${input.tools.length > 0 ? 'tools' : 'notools'}`
+  const toolFingerprint = toolCatalogFingerprint(input.tools, profile.bridgeOptions);
+  const workspaceKey = input.executionProfile?.workspacePath ?? '';
+  const basePoolKey = canPool
+    ? `${profile.profileId}:${input.connection.id}:${input.connection.identityEpoch}:${profile.poolKeySuffix ?? ''}:${workspaceKey}:${toolFingerprint}`
     : undefined;
+  const poolEntryKey = (sid: string) => (basePoolKey ? `${basePoolKey}::${sid}` : undefined);
 
   let warmEntry: WarmAcpSession | undefined;
-  if (canPool && pool && poolKey && wantResume && input.handle) {
-    warmEntry = pool.take(poolKey, input.handle);
+  if (canPool && pool && basePoolKey && wantResume && input.handle) {
+    const takeKey = poolEntryKey(input.handle);
+    if (takeKey) {
+      warmEntry = pool.take(takeKey, input.handle);
+    }
   }
 
   let tempDir: string | undefined;
@@ -193,7 +206,8 @@ export async function executeAcpTurn(
   let currentEffort: string | undefined;
   let resumed = false;
   let sessionCwd = '';
-  let promptExtraParams: Data | undefined;
+  let warmAccountFingerprint: string | undefined;
+  let promptExtraParams: Data | undefined = profile.promptExtraParams;
   let handoffToPool = false;
   let activeComplete: ReturnType<typeof completion<RuntimeOutput>> | undefined;
 
@@ -232,7 +246,8 @@ export async function executeAcpTurn(
       effortConfigId = warmEntry.effortConfigId;
       currentEffort = warmEntry.currentEffort;
       resumed = true;
-      sessionCwd = input.executionProfile?.workspacePath ?? tmpdir();
+      sessionCwd = warmEntry.sessionCwd;
+      warmAccountFingerprint = warmEntry.accountFingerprint;
       if (bridge) {
         bridge.bindTurn(boundTurn);
       }
@@ -241,7 +256,9 @@ export async function executeAcpTurn(
       await mkdir(join(tempDir, 'work'), { recursive: true, mode: 0o700 });
       const spawnSpec = await profile.prepareSpawn(tempDir);
       sessionCwd = spawnSpec.cwd;
-      promptExtraParams = spawnSpec.promptExtraParams;
+      if (profile.promptExtraParams || spawnSpec.promptExtraParams) {
+        promptExtraParams = { ...(profile.promptExtraParams ?? {}), ...(spawnSpec.promptExtraParams ?? {}) };
+      }
 
       if (input.tools.length > 0) {
         bridge = await createAcpToolBridge(boundTurn, profile.bridgeOptions);
@@ -496,7 +513,7 @@ export async function executeAcpTurn(
               complete.reject(new RunError('EXECUTION_CANCELLED', 'cancelled'));
             } else if (answer.stopReason === 'end_turn' && gatewayOk) {
               if (!profile.externalGateway?.alreadySent) input.accepted({ sessionId: activeSessionId });
-              const accountFingerprint = profile.resolveAccountFingerprint?.();
+              const accountFingerprint = profile.resolveAccountFingerprint?.() ?? warmAccountFingerprint;
               complete.resolve({
                 text: translator.accumulatedText,
                 usage: promptUsage,
@@ -535,15 +552,18 @@ export async function executeAcpTurn(
       const result = await complete.promise;
 
       // Hand warm subprocess back to pool on clean end_turn for persistent sessions.
-      if (canPool && pool && poolKey && result.handle && activeClient.isAlive()) {
+      const storeKey = result.handle ? poolEntryKey(result.handle) : undefined;
+      if (canPool && pool && storeKey && result.handle && activeClient.isAlive()) {
         handoffToPool = true;
         const ownedTempDir = tempDir;
         const ownedDispose = profile.onDispose;
         pool.put({
-          key: poolKey,
+          key: storeKey,
           connectionId: input.connection.id,
           identityEpoch: input.connection.identityEpoch,
           sessionId: result.handle,
+          sessionCwd,
+          ...(result.accountFingerprint ? { accountFingerprint: result.accountFingerprint } : {}),
           client: activeClient,
           bridge,
           capabilities,

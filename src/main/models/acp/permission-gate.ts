@@ -1,6 +1,6 @@
 import { HostError, type Data } from '../../../shared/host';
 import { isControlledBridgeTool } from '../acp-bridge';
-import { AcpDirectoryGuard, isSensitiveCredentialPath, resolveTargetPathFailClosed } from '../acp-sandbox';
+import { AcpDirectoryGuard, isSensitiveCredentialPath } from '../acp-sandbox';
 import { record, str } from '../types';
 import type { AcpToolBridge } from './http-mcp-bridge';
 import { extractAcpToolName, extractAcpToolPaths } from './protocol';
@@ -77,8 +77,8 @@ export function createAcpPermissionGate(options: AcpPermissionGateOptions): AcpP
         const decision = guard.verifyWritePath(target, options.cwd);
         if (!decision.allowed) return false;
       } else {
-        const resolved = resolveTargetPathFailClosed(target, options.cwd);
-        if (!resolved || isSensitiveCredentialPath(resolved)) return false;
+        const decision = guard.verifyReadPath(target, options.cwd);
+        if (!decision.allowed) return false;
       }
     }
     return true;
@@ -120,13 +120,31 @@ export function createAcpPermissionGate(options: AcpPermissionGateOptions): AcpP
           !localAbort.signal.aborted
         ) {
           const releaseIdle = options.holdIdle();
+          let onAbort: (() => void) | undefined;
           try {
-            const answer = await options.ask({ message: params.message, schema: params.requestedSchema });
-            if (localAbort.signal.aborted || options.signal.aborted) {
+            const cancelledToken = Symbol('cancelled');
+            const abortPromise = new Promise<typeof cancelledToken>((resolveAbort) => {
+              onAbort = () => resolveAbort(cancelledToken);
+              if (localAbort.signal.aborted || options.signal.aborted) {
+                resolveAbort(cancelledToken);
+                return;
+              }
+              localAbort.signal.addEventListener('abort', onAbort, { once: true });
+              options.signal.addEventListener('abort', onAbort, { once: true });
+            });
+            const askPromise = options.ask({ message: params.message, schema: params.requestedSchema });
+            // Prevent unhandled rejection if ask rejects after cancellation wins the race.
+            askPromise.catch(() => {});
+            const winner = await Promise.race([askPromise, abortPromise]);
+            if (winner === cancelledToken || localAbort.signal.aborted || options.signal.aborted) {
               return { action: 'cancel' };
             }
-            return { action: 'accept', content: answer };
+            return { action: 'accept', content: winner };
           } finally {
+            if (onAbort) {
+              localAbort.signal.removeEventListener('abort', onAbort);
+              options.signal.removeEventListener('abort', onAbort);
+            }
             releaseIdle();
           }
         }

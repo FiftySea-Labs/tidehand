@@ -1,5 +1,5 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
-import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
+import { basename, delimiter, dirname, isAbsolute, join, resolve } from 'node:path';
 import { access, mkdir, mkdtemp, rm, stat } from 'node:fs/promises';
 import { closeSync, constants, openSync, readSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -29,7 +29,7 @@ export type ProtocolClientOptions = {
   ignoreNonJsonLines?: boolean;
 };
 
-function isNodeLauncher(path: string) {
+export function isNodeLauncher(path: string): boolean {
   let file: number | undefined;
   try {
     file = openSync(path, 'r');
@@ -116,17 +116,34 @@ export function terminate(child: ChildProcessWithoutNullStreams): void {
   child.once('close', () => clearTimeout(timer));
 }
 
+export function mergePathEnv(preferredDirs: readonly string[], existingPath?: string): string {
+  const seen = new Set<string>();
+  const merged: string[] = [];
+  const push = (dir: string | undefined) => {
+    const trimmed = dir?.trim();
+    if (!trimmed || seen.has(trimmed)) return;
+    seen.add(trimmed);
+    merged.push(trimmed);
+  };
+  for (const dir of preferredDirs) push(dir);
+  if (existingPath) {
+    for (const dir of existingPath.split(delimiter)) push(dir);
+  }
+  return merged.join(delimiter);
+}
+
 export function processEnv(dir: string, executable: string, values: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv {
   const location = dirname(executable);
-  const paths = [location, dirname(process.execPath), '/opt/homebrew/bin', '/usr/local/bin', '/usr/bin', '/bin'];
-  if (basename(executable) === 'codex') paths.splice(1, 0, join(location, '..', 'codex-path'));
+  const defaultPaths = [location, dirname(process.execPath), '/opt/homebrew/bin', '/usr/local/bin', '/usr/bin', '/bin'];
+  if (basename(executable) === 'codex') defaultPaths.splice(1, 0, join(location, '..', 'codex-path'));
+  const callerPaths = values.PATH ? values.PATH.split(delimiter).filter(Boolean) : [];
   return {
     HOME: dir,
     TMPDIR: tmpdir(),
-    PATH: paths.join(':'),
     LANG: 'en_US.UTF-8',
     NO_COLOR: '1',
     ...values,
+    PATH: mergePathEnv([...callerPaths, ...defaultPaths]),
   };
 }
 

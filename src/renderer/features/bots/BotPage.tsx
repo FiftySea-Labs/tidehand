@@ -497,6 +497,24 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
     return Boolean(dir && Array.isArray(dir.connections) && dir.connections.length === 0);
   };
 
+  const isStepCommittedConnection = createMemo(() => {
+    const dir = models.data();
+    if (!dir) return false;
+    const sel = props.bot.selection ?? dir.botSelection ?? dir.selection;
+    if (!sel) return false;
+    if (sel.kind === 'direct') {
+      return (
+        dir.connections.find((c) => c.id === sel.connectionId)?.pluginCapabilities?.streamingMode === 'step-committed'
+      );
+    }
+    const route = dir.routes.find((r) => r.id === sel.routeId);
+    const firstCandidateId = route?.candidates.find((c) => c.enabled !== false)?.connectionId;
+    if (!firstCandidateId) return false;
+    return (
+      dir.connections.find((c) => c.id === firstCandidateId)?.pluginCapabilities?.streamingMode === 'step-committed'
+    );
+  });
+
   createEffect(
     () => ({ q: findQuery(), total: findMatches().length }),
     () => {
@@ -1259,7 +1277,11 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
                       }
                     >
                       <div class="message-streaming-wait">
-                        <StreamingIndicator />
+                        <StreamingIndicator
+                          label={
+                            isStepCommittedConnection() ? t('desktop.settingsModels.stepCommittedWaiting') : undefined
+                          }
+                        />
                       </div>
                     </Show>
                   }

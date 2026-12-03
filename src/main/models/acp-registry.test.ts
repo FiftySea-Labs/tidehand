@@ -1,10 +1,11 @@
 import { createHash } from 'node:crypto';
-import { access, mkdtemp, rm } from 'node:fs/promises';
+import { access, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { equal, ok, rejects } from 'node:assert/strict';
 import { strToU8, zipSync } from 'fflate';
+import * as tar from 'tar';
 import { HostError } from '../../shared/host';
 import {
   createAcpRegistryService,
@@ -191,6 +192,152 @@ test('ACP registry falls back cleanly offline and installs SHA-256 verified zip 
       () => service.install('demo-npx'),
       (error) => error instanceof HostError && error.code === 'MODEL_RUNTIME_MISSING',
     );
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('ACP registry rejects traversal IDs/versions, invalid sha256, HTTP downgrade redirects, and handles tar.gz with ./ root safely', async () => {
+  // 1. Strict parser rejects "..", ".", invalid version, and malformed sha256.
+  const parsed = parseAcpRegistryPayload({
+    agents: [
+      { id: '..', name: 'DotDot', version: '1.0.0', distribution: { npx: { package: 'x' } } },
+      { id: '.', name: 'Dot', version: '1.0.0', distribution: { npx: { package: 'x' } } },
+      { id: 'bad-ver', name: 'BadVer', version: '..', distribution: { npx: { package: 'x' } } },
+      {
+        id: 'bad-sha-fmt',
+        name: 'BadShaFmt',
+        version: '1.0.0',
+        distribution: {
+          binary: {
+            'darwin-aarch64': {
+              archive: 'https://downloads.example.com/a.zip',
+              cmd: './a',
+              sha256: 'not-a-valid-hex-hash',
+            },
+          },
+        },
+      },
+    ],
+  });
+  equal(parsed.length, 0);
+
+  const dir = await mkdtemp(join(tmpdir(), 'tidehand-acp-reg-hardening-'));
+  try {
+    // 2. Build a real .tar.gz archive with leading `./` root entry (standard `tar -czf` output).
+    const tarSrc = join(dir, 'tar-src');
+    await mkdir(tarSrc, { recursive: true });
+    await writeFile(join(tarSrc, 'tar-agent'), '#!/bin/sh\necho ok\n');
+    const tarPath = join(dir, 'tar-agent.tar.gz');
+    await tar.create({ gzip: true, cwd: tarSrc, file: tarPath }, ['.']);
+    const { readFile } = await import('node:fs/promises');
+    const tarBytes = new Uint8Array(await readFile(tarPath));
+    const tarSha = createHash('sha256').update(tarBytes).digest('hex');
+
+    let downloadCalls = 0;
+    const rawBinBytes = Buffer.from('#!/bin/sh\necho raw\n');
+    const rawSha = createHash('sha256').update(rawBinBytes).digest('hex');
+
+    const payload = {
+      agents: [
+        {
+          id: 'tar-dot',
+          name: 'Tar With Root Dot',
+          version: '1.0.0',
+          description: 'Standard tar.gz with ./ root',
+          distribution: {
+            binary: {
+              'darwin-aarch64': {
+                archive: 'https://downloads.example.com/tar-agent.tar.gz',
+                cmd: './tar-agent',
+                sha256: tarSha,
+              },
+            },
+          },
+        },
+        {
+          id: 'downgrade-agent',
+          name: 'Downgrade Redirect',
+          version: '1.0.0',
+          description: 'Redirects HTTPS -> HTTP',
+          distribution: {
+            binary: {
+              'darwin-aarch64': {
+                archive: 'https://downloads.example.com/downgrade.zip',
+                cmd: './a',
+              },
+            },
+          },
+        },
+        {
+          id: 'cased-raw',
+          name: 'Case Preserved Raw Binary',
+          version: '1.0.0',
+          description: 'Raw single binary',
+          distribution: {
+            binary: {
+              'darwin-aarch64': {
+                archive: 'https://downloads.example.com/MyAgentBin',
+                cmd: './MyAgentBin',
+                sha256: rawSha,
+              },
+            },
+          },
+        },
+      ],
+    };
+
+    const service = createAcpRegistryService({
+      runtimeRoot: join(dir, 'rt'),
+      dataRoot: dir,
+      platform: 'darwin',
+      arch: 'arm64',
+      discoverCli: async () => undefined,
+      fetchImpl: async (url) => {
+        const href = String(url);
+        if (href.endsWith('registry.json')) {
+          return new Response(JSON.stringify(payload), { status: 200 });
+        }
+        if (href.endsWith('tar-agent.tar.gz')) {
+          downloadCalls += 1;
+          return new Response(Buffer.from(tarBytes), { status: 200 });
+        }
+        if (href.endsWith('downgrade.zip')) {
+          return new Response(null, {
+            status: 302,
+            headers: { location: 'http://insecure.example.com/downgrade.zip' },
+          });
+        }
+        if (href.endsWith('MyAgentBin')) {
+          return new Response(rawBinBytes, { status: 200 });
+        }
+        return new Response('Not found', { status: 404 });
+      },
+    });
+
+    // Reject traversal agentId directly on install().
+    await rejects(
+      () => service.install('..'),
+      (error) => error instanceof HostError && error.code === 'INVALID_MODEL_INPUT',
+    );
+
+    // Concurrent installs of standard tar.gz (with `./` root) succeed cleanly and single-flight deduplicate!
+    const [r1, r2] = await Promise.all([service.install('tar-dot'), service.install('tar-dot')]);
+    equal(r1.command, r2.command);
+    ok(r1.command.endsWith('/tar-agent'));
+    equal(downloadCalls, 1);
+    await access(r1.command);
+
+    // Reject HTTPS -> HTTP redirect downgrade.
+    await rejects(
+      () => service.install('downgrade-agent'),
+      (error) => error instanceof HostError && error.code === 'MODEL_RUNTIME_DOWNLOAD_FAILED',
+    );
+
+    // Preserve filename casing for raw binary downloads.
+    const rawInstalled = await service.install('cased-raw');
+    ok(rawInstalled.command.endsWith('/MyAgentBin'));
+    await access(rawInstalled.command);
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

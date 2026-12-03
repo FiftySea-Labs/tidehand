@@ -8,6 +8,8 @@ export type WarmAcpSession = {
   connectionId: string;
   identityEpoch: number;
   sessionId: string;
+  sessionCwd: string;
+  accountFingerprint?: string;
   client: ProtocolClient;
   bridge?: AcpToolBridge;
   capabilities: AcpAgentCapabilities;
@@ -55,16 +57,17 @@ export class AcpSessionPool {
   take(key: string, expectedSessionId?: string): WarmAcpSession | undefined {
     const entry = this.entries.get(key);
     if (!entry) return undefined;
-    this.entries.delete(key);
 
     if (!entry.client.isAlive()) {
+      this.entries.delete(key);
       this.disposeEntry(entry);
       return undefined;
     }
     if (expectedSessionId && entry.sessionId !== expectedSessionId) {
-      this.disposeEntry(entry);
+      // Do not evict or kill an unrelated live session occupying a different conversation.
       return undefined;
     }
+    this.entries.delete(key);
     // Clear idle disconnect handler before handing ownership back to the caller.
     entry.client.disconnect = undefined;
     return entry;

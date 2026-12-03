@@ -243,6 +243,10 @@ lines.on('line', async line => {
     }
 
     if (text.includes('CHECK_NATIVE_DENY')) {
+      const listed = session?.mcpServers?.[0]
+        ? await callMcpTool(session.mcpServers[0], 'tools/list', {})
+        : { tools: [] };
+      const exposedName = listed?.tools?.[0]?.name || 'tidehand_0';
       const nativePerm = await askClient('session/request_permission', {
         sessionId: params.sessionId,
         toolCall: { title: 'run_command' },
@@ -250,7 +254,7 @@ lines.on('line', async line => {
       });
       const bridgePerm = await askClient('session/request_permission', {
         sessionId: params.sessionId,
-        toolCall: { title: 'mcp_tidehand_tidehand_0' },
+        toolCall: { title: 'mcp_tidehand_' + exposedName },
         options: [{ optionId: 'allow_once', kind: 'allow_once' }],
       });
       send({

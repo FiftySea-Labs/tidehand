@@ -8,16 +8,21 @@ import { providerPreset } from '../../shared/provider-presets';
 import { openWorkspace } from '../storage/sqlite';
 import { resolveModelTariff } from '../usage/pricing';
 import { createModels } from './index';
-import { ChildProcesses } from './process';
-import type { Secrets } from './types';
+import { ChildProcesses, processEnv } from './process';
+import { TABLE } from './routes';
+import type { Connection, Secrets } from './types';
 import {
   AcpSessionPool,
+  createAcpPermissionGate,
   createAcpToolBridge,
+  ensureDeepSeekHarnessHome,
   executeAcpTurn,
   inspectLocalDeepSeekHarness,
   isNodeVersionSatisfied,
   LeadingThoughtSplitter,
   normalizeAcpUsage,
+  stableExposedToolName,
+  toolCatalogFingerprint,
 } from './acp/index';
 
 function memorySecrets(): Secrets {
@@ -151,6 +156,7 @@ test('In-process Streamable HTTP MCP bridge serves tools with Bearer auth, defer
     equal(backfilled.isError, false);
 
     // Unbinding turn fails closed on subsequent tool calls.
+    const alphaExposed = bridge.exposedNameFor('alpha')!;
     bridge.unbindTurn();
     const idleRes = await fetch(bridge.mcpUrl, {
       method: 'POST',
@@ -159,7 +165,7 @@ test('In-process Streamable HTTP MCP bridge serves tools with Bearer auth, defer
         jsonrpc: '2.0',
         id: 4,
         method: 'tools/call',
-        params: { name: 'tidehand_0', arguments: {} },
+        params: { name: alphaExposed, arguments: {} },
       }),
     });
     const idleJson = (await idleRes.json()) as { result: { isError: boolean } };
@@ -201,6 +207,16 @@ rl.on('line', async (line) => {
           sessionCapabilities: { resume: {}, close: {} },
           _meta: { steering: { supported: true } },
         },
+      },
+    });
+  }
+  if (f.method === 'session/resume') {
+    return send({
+      jsonrpc: '2.0',
+      id: f.id,
+      result: {
+        sessionId: f.params.sessionId,
+        configOptions: [{ id: 'model', currentValue: 'm1', options: [{ value: 'm1' }] }],
       },
     });
   }
@@ -258,6 +274,13 @@ rl.on('line', async (line) => {
     if (httpMcp) {
       const headers = { 'content-type': 'application/json' };
       for (const h of httpMcp.headers || []) headers[h.name] = h.value;
+      const listRes = await fetch(httpMcp.url, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ jsonrpc: '2.0', id: 98, method: 'tools/list' }),
+      });
+      const listJson = await listRes.json();
+      const firstTool = listJson.result?.tools?.[0]?.name || 'tidehand_0';
       const res = await fetch(httpMcp.url, {
         method: 'POST',
         headers,
@@ -265,7 +288,7 @@ rl.on('line', async (line) => {
           jsonrpc: '2.0',
           id: 99,
           method: 'tools/call',
-          params: { name: 'tidehand_0', arguments: { turn: turnCount } },
+          params: { name: firstTool, arguments: { turn: turnCount } },
         }),
       });
       await res.json();
@@ -420,6 +443,16 @@ rl.on('line', (line) => {
       result: { protocolVersion: 1, agentCapabilities: { mcpCapabilities: { http: true }, sessionCapabilities: { resume: {} } } },
     });
   }
+  if (f.method === 'session/resume') {
+    return send({
+      jsonrpc: '2.0',
+      id: f.id,
+      result: {
+        sessionId: f.params.sessionId,
+        configOptions: [{ id: 'model', currentValue: 'm1', options: [{ value: 'm1' }] }],
+      },
+    });
+  }
   if (f.method === 'session/new') {
     return send({
       jsonrpc: '2.0',
@@ -521,6 +554,7 @@ test('AcpSessionPool evicts idle entries via sweepIdle and evictConnection', () 
     connectionId: 'c1',
     identityEpoch: 1,
     sessionId: 's1',
+    sessionCwd: '/tmp/work',
     client: fakeClient,
     bridge: fakeBridge,
     capabilities: {
@@ -551,4 +585,331 @@ test('AcpSessionPool evicts idle entries via sweepIdle and evictConnection', () 
   assert.equal(closed, true);
   assert.equal(bridgeClosed, true);
   pool.close();
+});
+
+test('Stable tool naming prevents cross-turn tool aliasing and tool roster changes bust warm pool keys', async () => {
+  const executed: string[] = [];
+  const readFileTool = { name: 'read_file', description: 'Read', inputSchema: { type: 'object' } };
+  const runShellTool = { name: 'run_shell', description: 'Shell', inputSchema: { type: 'object' } };
+
+  const bridge = await createAcpToolBridge({
+    signal: new AbortController().signal,
+    tools: [readFileTool, runShellTool],
+    callTool: async (_id, name) => {
+      executed.push(name);
+      return { ok: true };
+    },
+  });
+
+  try {
+    const readExposed = bridge.exposedNameFor('read_file')!;
+    const shellExposed = bridge.exposedNameFor('run_shell')!;
+    equal(readExposed, stableExposedToolName('read_file'));
+    equal(shellExposed, stableExposedToolName('run_shell'));
+    assert.notEqual(readExposed, shellExposed);
+
+    // Rebind turn with only run_shell: calling cached read_file exposed name MUST fail closed and never execute run_shell.
+    bridge.bindTurn({
+      signal: new AbortController().signal,
+      tools: [runShellTool],
+      callTool: async (_id, name) => {
+        executed.push(name);
+        return { ok: true };
+      },
+    });
+    const res = await fetch(bridge.mcpUrl, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${bridge.token}` },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'tools/call',
+        params: { name: readExposed, arguments: {} },
+      }),
+    });
+    const body = (await res.json()) as { result: { isError?: boolean } };
+    equal(body.result.isError, true);
+    equal(executed.length, 0);
+  } finally {
+    bridge.close();
+  }
+
+  // Tool catalog fingerprint changes whenever tool roster or schema changes, preventing stale warm reuse.
+  const fpA = toolCatalogFingerprint([readFileTool, runShellTool]);
+  const fpB = toolCatalogFingerprint([runShellTool]);
+  const fpReordered = toolCatalogFingerprint([runShellTool, readFileTool]);
+  assert.notEqual(fpA, fpB);
+  equal(fpA, fpReordered);
+});
+
+test('Warm ACP pool isolates concurrent sessions, preserves effort/cwd/fingerprint on warm hits, and evicts on tool change', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'tidehand-acp-pool-iso-'));
+  const processes = new ChildProcesses();
+  const pool = new AcpSessionPool();
+  const fakeAgent = join(dir, 'fake-iso.mjs');
+
+  await writeFile(
+    fakeAgent,
+    `#!/usr/bin/env node
+import { createInterface } from 'node:readline';
+const send = (obj) => process.stdout.write(JSON.stringify(obj) + '\\n');
+let counter = 0;
+const rl = createInterface({ input: process.stdin });
+rl.on('line', (line) => {
+  const f = JSON.parse(line);
+  if (f.method === 'initialize') {
+    return send({
+      jsonrpc: '2.0',
+      id: f.id,
+      result: { protocolVersion: 1, agentCapabilities: { mcpCapabilities: { http: true }, sessionCapabilities: { resume: {}, close: {} } } },
+    });
+  }
+  if (f.method === 'session/resume') {
+    return send({
+      jsonrpc: '2.0',
+      id: f.id,
+      result: {
+        sessionId: f.params.sessionId,
+        configOptions: [{ id: 'model', currentValue: 'm1', options: [{ value: 'm1' }] }],
+      },
+    });
+  }
+  if (f.method === 'session/new') {
+    counter += 1;
+    return send({
+      jsonrpc: '2.0',
+      id: f.id,
+      result: {
+        sessionId: 'sess-' + process.pid + '-' + counter,
+        configOptions: [{ id: 'model', currentValue: 'm1', options: [{ value: 'm1' }] }],
+      },
+    });
+  }
+  if (f.method === 'session/prompt') {
+    const effort = f.params?._meta?.effort || 'none';
+    send({
+      jsonrpc: '2.0',
+      method: 'session/update',
+      params: {
+        sessionId: f.params.sessionId,
+        update: {
+          sessionUpdate: 'agent_message_chunk',
+          content: { text: JSON.stringify({ pid: process.pid, sid: f.params.sessionId, effort }) },
+        },
+      },
+    });
+    return send({ jsonrpc: '2.0', id: f.id, result: { stopReason: 'end_turn' } });
+  }
+});
+`,
+  );
+  await chmod(fakeAgent, 0o755);
+
+  try {
+    const connection = {
+      id: 'conn-iso-1',
+      version: 1,
+      name: 'Iso ACP',
+      kind: 'acp-plugin' as const,
+      enabled: true,
+      identityEpoch: 1,
+      executable: fakeAgent,
+      configStatus: 'passed' as const,
+      catalogStatus: 'passed' as const,
+      authStatus: 'passed' as const,
+    };
+    const runTurn = (opts: {
+      sessionMode: 'new_owned' | 'resume_owned';
+      handle?: string;
+      effort?: string;
+      tools?: Array<{ name: string; inputSchema: Data }>;
+    }) => {
+      let spawnCount = 0;
+      return executeAcpTurn(
+        processes,
+        {
+          connection,
+          modelId: 'm1',
+          effort: opts.effort,
+          credentials: {},
+          messages: [{ role: 'user', content: 'hi' }],
+          tools: opts.tools ?? [{ name: 't1', inputSchema: { type: 'object' } }],
+          sessionMode: opts.sessionMode,
+          handle: opts.handle,
+          signal: new AbortController().signal,
+          sent: () => {},
+          accepted: () => {},
+          delta: () => {},
+          callTool: async () => ({ ok: true }),
+          ask: async () => ({}),
+        },
+        {
+          profileId: 'iso-acp',
+          poolable: true,
+          ...(opts.effort ? { promptExtraParams: { _meta: { effort: opts.effort } } } : {}),
+          prepareSpawn: async (workDir) => {
+            spawnCount += 1;
+            return {
+              command: fakeAgent,
+              args: [],
+              cwd: join(workDir, 'work'),
+              env: process.env,
+            };
+          },
+          resolveAccountFingerprint: () => (spawnCount > 0 ? 'fp-initial-cold' : undefined),
+        },
+        pool,
+      );
+    };
+
+    // Session A and Session B coexist in the pool without evicting each other.
+    const a1 = await runTurn({ sessionMode: 'new_owned', effort: 'high' });
+    const b1 = await runTurn({ sessionMode: 'new_owned', effort: 'low' });
+    equal(pool.size, 2);
+    const a1Info = JSON.parse(a1.text!);
+    const b1Info = JSON.parse(b1.text!);
+    assert.notEqual(a1Info.pid, b1Info.pid);
+
+    // Resuming Session A hits its warm subprocess, keeps _meta.effort AND accountFingerprint!
+    const a2 = await runTurn({ sessionMode: 'resume_owned', handle: a1.handle, effort: 'high' });
+    const a2Info = JSON.parse(a2.text!);
+    equal(a2Info.pid, a1Info.pid);
+    equal(a2Info.effort, 'high');
+    equal(a2.accountFingerprint, 'fp-initial-cold');
+    // Session B is still warm in the pool!
+    equal(pool.size, 2);
+    const b2 = await runTurn({ sessionMode: 'resume_owned', handle: b1.handle, effort: 'low' });
+    equal(JSON.parse(b2.text!).pid, b1Info.pid);
+
+    // Changing tool roster misses warm pool and cold-starts a fresh subprocess.
+    const a3 = await runTurn({
+      sessionMode: 'resume_owned',
+      handle: a1.handle,
+      effort: 'high',
+      tools: [{ name: 't2', inputSchema: { type: 'object' } }],
+    });
+    assert.notEqual(JSON.parse(a3.text!).pid, a1Info.pid);
+  } finally {
+    pool.close();
+    await processes.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('AcpPermissionGate cancels blocked elicitation/create immediately and enforces read workspace boundaries', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'tidehand-perm-gate-'));
+  const workDir = join(dir, 'work');
+  const outsideDir = join(dir, 'outside');
+  await writeFile(join(dir, 'secret.txt'), 'nope').catch(() => {});
+  try {
+    let held = 0;
+    const gate = createAcpPermissionGate({
+      sessionId: 's-1',
+      cwd: workDir,
+      signal: new AbortController().signal,
+      allowedNativeTools: [/^read_file$/u],
+      holdIdle: () => {
+        held += 1;
+        return () => {
+          held -= 1;
+        };
+      },
+      ask: () => new Promise(() => {}),
+    });
+
+    // Blocked elicitation settles immediately upon $/cancel_request and releases holdIdle.
+    const pending = gate.handleRequest('elicitation/create', { sessionId: 's-1', message: 'Confirm?' }, 42);
+    equal(held, 1);
+    gate.cancelRequest(42);
+    const outcome = await pending;
+    deepEqual(outcome, { action: 'cancel' });
+    equal(held, 0);
+
+    // Read path inside cwd is allowed; read path outside cwd is denied.
+    const allowedRead = await gate.handleRequest('session/request_permission', {
+      sessionId: 's-1',
+      toolCall: { title: 'read_file', kind: 'read', locations: [{ path: join(workDir, 'notes.md') }] },
+      options: [{ optionId: 'allow_once', kind: 'allow_once' }],
+    });
+    equal((allowedRead.outcome as Data).outcome, 'selected');
+
+    const deniedOutside = await gate.handleRequest('session/request_permission', {
+      sessionId: 's-1',
+      toolCall: { title: 'read_file', kind: 'read', locations: [{ path: join(outsideDir, 'secret.txt') }] },
+      options: [{ optionId: 'allow_once', kind: 'allow_once' }],
+    });
+    equal((deniedOutside.outcome as Data).outcome, 'cancelled');
+    gate.dispose();
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('saveConnection preserves acp-plugin profileId, processEnv prepends Node PATH, and ensureDeepSeekHarnessHome blocks traversal', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'tidehand-dsh-save-'));
+  const store = openWorkspace(join(dir, 'ws'));
+  const secrets = memorySecrets();
+  const fakeDsh = join(dir, 'dsh');
+  await writeFile(fakeDsh, '#!/bin/sh\necho "0.2.2"\n');
+  await chmod(fakeDsh, 0o755);
+
+  try {
+    // 1. processEnv keeps caller Node 24 PATH at front without dropping standard system dirs.
+    const env = processEnv(dir, '/opt/dsh/dist/cli.js', { PATH: '/opt/homebrew/opt/node@24/bin' });
+    ok(env.PATH?.startsWith('/opt/homebrew/opt/node@24/bin:'));
+    ok(env.PATH?.includes('/usr/bin'));
+
+    // 2. ensureDeepSeekHarnessHome rejects traversal segments.
+    await rejects(
+      () => ensureDeepSeekHarnessHome(join(dir, 'rt'), '..'),
+      (error) => error instanceof HostError && error.code === 'INVALID_MODEL_INPUT',
+    );
+    await rejects(
+      () => ensureDeepSeekHarnessHome(join(dir, 'rt'), '.'),
+      (error) => error instanceof HostError && error.code === 'INVALID_MODEL_INPUT',
+    );
+
+    // 3. saveConnection preserves profileId on acp-plugin edits (e.g. rename).
+    const models = createModels(store, secrets, {
+      runtimeRoot: join(dir, 'rt'),
+      dataRoot: dir,
+      startRuntimeUpdateScheduler: false,
+    });
+    try {
+      store.put<Connection>(TABLE.connection, {
+        id: 'dsh-conn-1',
+        version: 1,
+        name: 'DeepSeek Harness (ACP)',
+        kind: 'acp-plugin',
+        presetId: 'deepseek-harness',
+        profileId: 'isolated-profile-abc',
+        executable: fakeDsh,
+        executableArgs: ['--profile', 'acp'],
+        pluginEngineId: 'acp-plugin:deepseek-harness:dsh',
+        authMode: 'api-key',
+        secretId: 'model-secret-1',
+        enabled: true,
+        identityEpoch: 1,
+        createdAt: Date.now(),
+        configStatus: 'passed',
+        catalogStatus: 'passed',
+        authStatus: 'passed',
+      });
+      await secrets.set('model-secret-1', JSON.stringify({ apiKey: 'sk-existing' }));
+
+      await models.handlers['models.saveConnection']({
+        id: 'dsh-conn-1',
+        expectedVersion: 1,
+        name: 'Renamed DSH',
+      });
+      const updated = store.get<Connection>(TABLE.connection, 'dsh-conn-1');
+      equal(updated?.name, 'Renamed DSH');
+      equal(updated?.profileId, 'isolated-profile-abc');
+    } finally {
+      await models.close?.();
+    }
+  } finally {
+    store.close();
+    await rm(dir, { recursive: true, force: true });
+  }
 });

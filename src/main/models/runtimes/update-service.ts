@@ -22,6 +22,8 @@ import {
   type ToolRuntimeSource,
 } from '../../../shared/model-runtimes';
 import { pinnedCuaDriverAsset, resolveInstalledCuaDriver } from '../../integrations/cua-driver-lock';
+import { DEEPSEEK_HARNESS_MIN_NODE_VERSION, discoverLocalNodeExecutable } from '../acp';
+import { mergePathEnv } from '../process';
 import { getModelNetworkFetch } from '../proxy-env';
 import { TABLE } from '../routes';
 import { resolveManagedRuntimeAssets, type RuntimeAsset, type RuntimePlatformKey } from './assets';
@@ -397,6 +399,7 @@ export function createRuntimeUpdateService(options: RuntimeUpdateServiceOptions)
     id: ToolRuntimeId,
     executable: string,
     args: string[] = ['--version'],
+    extraPathDirs: string[] = [],
   ): Promise<string | undefined> {
     let fileStat: { mtimeMs: number; size: number } | undefined;
     try {
@@ -414,7 +417,14 @@ export function createRuntimeUpdateService(options: RuntimeUpdateServiceOptions)
     try {
       const env: Record<string, string> = {
         HOME: homedir(),
-        PATH: `${dirname(executable)}:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin`,
+        PATH: mergePathEnv([
+          dirname(executable),
+          ...extraPathDirs,
+          '/opt/homebrew/bin',
+          '/usr/local/bin',
+          '/usr/bin',
+          '/bin',
+        ]),
       };
       if (id === 'codex') {
         // Isolate CODEX_HOME so probing `--version` never writes into ~/.codex.
@@ -486,12 +496,22 @@ export function createRuntimeUpdateService(options: RuntimeUpdateServiceOptions)
     }
 
     if (id === 'deepseek-harness') {
+      const node = await discoverLocalNodeExecutable({ minVersion: DEEPSEEK_HARNESS_MIN_NODE_VERSION });
+      const nodeDir = node.executable ? dirname(node.executable) : undefined;
       const found = await findFirstExecutable(
         ['dsh'],
-        [join(home, '.npm-global', 'bin'), join(home, '.local', 'bin'), join(home, '.volta', 'bin')],
+        [
+          ...(nodeDir ? [nodeDir] : []),
+          '/opt/homebrew/opt/node@24/bin',
+          '/usr/local/opt/node@24/bin',
+          join(home, '.npm-global', 'bin'),
+          join(home, '.local', 'bin'),
+          join(home, '.volta', 'bin'),
+          join(home, '.fnm', 'current', 'bin'),
+        ],
       );
       if (!found) return {};
-      const version = await runVersionCommand('deepseek-harness', found);
+      const version = await runVersionCommand('deepseek-harness', found, ['--version'], nodeDir ? [nodeDir] : []);
       return { path: found, version, source: 'local' };
     }
 

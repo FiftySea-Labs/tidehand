@@ -1,8 +1,8 @@
 import { createSignal, Show } from 'solid-js';
-import { createHostAction, createHostQuery, invoke } from '../../app/host';
+import { createHostQuery, invoke } from '../../app/host';
 import { usePreferences } from '../../i18n/preferences';
 import { Action, Field } from '../../ui/components';
-import { ErrorNotice, LiveForm } from '../../ui/live';
+import { LiveForm } from '../../ui/live';
 import type { ModelConnection } from './model-types';
 
 type LocalDeepSeekHarnessInfo = {
@@ -27,7 +27,6 @@ type LocalDeepSeekHarnessInfo = {
 export function DeepSeekHarnessConnect(props: { onClose: () => void }) {
   const { t } = usePreferences();
   const local = createHostQuery<LocalDeepSeekHarnessInfo>('models.localDeepSeekHarness');
-  const action = createHostAction();
   const [name, setName] = createSignal('DeepSeek Harness (ACP)');
   const [apiKey, setApiKey] = createSignal('');
   const [copiedCmd, setCopiedCmd] = createSignal<string>();
@@ -136,7 +135,7 @@ export function DeepSeekHarnessConnect(props: { onClose: () => void }) {
       </Show>
 
       <LiveForm
-        disabled={!ready() || !name().trim() || action.pending()}
+        disabled={!ready() || !name().trim()}
         onSubmit={() =>
           invoke<ModelConnection>('models.connectDeepSeekHarness', {
             name: name().trim(),
@@ -155,8 +154,6 @@ export function DeepSeekHarnessConnect(props: { onClose: () => void }) {
         />
         <p class="muted">{t('desktop.settingsModels.deepseekHarnessApiKeyHint')}</p>
       </LiveForm>
-
-      <ErrorNotice error={action.error()} showCode={false} />
     </div>
   );
 }

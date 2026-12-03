@@ -29,14 +29,29 @@ type AcpRegistryListResult = {
   error?: string;
 };
 
+type InstallAcpRegistryResult = {
+  connection: { id: string; name: string };
+  distributionKind: 'binary' | 'npx' | 'uvx';
+  discoveredModelCount: number;
+};
+
+function formatVersionLabel(version: string): string {
+  return /^\d/u.test(version) ? `v${version}` : version;
+}
+
 /**
  * Searchable official ACP Registry directory with one-click binary installation
  * and local npx/uvx agent onboarding, plus a clean jump to custom manual entry.
  */
-export function AcpRegistryConnect(props: { onClose: () => void; onSwitchCustom: () => void }) {
+export function AcpRegistryConnect(props: {
+  onClose: () => void;
+  onConnected?: (connectionId: string) => void;
+  onSwitchCustom: () => void;
+}) {
   const { t } = usePreferences();
   const [query, setQuery] = createSignal('');
   const [installingId, setInstallingId] = createSignal<string>();
+  const [pendingSetup, setPendingSetup] = createSignal<{ id: string; name: string }>();
   const action = createHostAction();
   const registry = createHostQuery<AcpRegistryListResult>('models.listAcpRegistry');
 
@@ -63,13 +78,27 @@ export function AcpRegistryConnect(props: { onClose: () => void; onSwitchCustom:
 
   function installAgent(agent: AcpRegistryAgentView) {
     setInstallingId(agent.id);
-    void action.execute(async () => {
-      try {
-        return await invoke('models.installAcpRegistryAgent', { agentId: agent.id });
-      } finally {
-        setInstallingId(undefined);
-      }
-    }, props.onClose);
+    setPendingSetup(undefined);
+    void action.execute(
+      async () => {
+        try {
+          return await invoke<InstallAcpRegistryResult>('models.installAcpRegistryAgent', { agentId: agent.id });
+        } finally {
+          setInstallingId(undefined);
+        }
+      },
+      (result) => {
+        if (result && result.discoveredModelCount === 0) {
+          setPendingSetup({ id: result.connection.id, name: result.connection.name });
+          void registry.refresh();
+          return;
+        }
+        if (result?.connection.id) {
+          props.onConnected?.(result.connection.id);
+        }
+        props.onClose();
+      },
+    );
   }
 
   function statusPill(agent: AcpRegistryAgentView) {
@@ -115,6 +144,25 @@ export function AcpRegistryConnect(props: { onClose: () => void; onSwitchCustom:
 
       <ErrorNotice error={action.error()} showCode={false} />
 
+      <Show when={pendingSetup()}>
+        {(setup) => (
+          <div class="guidance-note">
+            <p class="muted">{t('desktop.settingsModels.acpRegistryConnectedNoModels', { name: setup().name })}</p>
+            <div class="actions">
+              <Action
+                primary
+                onClick={() => {
+                  props.onConnected?.(setup().id);
+                  props.onClose();
+                }}
+              >
+                {t('desktop.settingsModels.acpRegistryOpenConnection')}
+              </Action>
+            </div>
+          </div>
+        )}
+      </Show>
+
       <Show when={!registry.loading()} fallback={<Loading active={true} />}>
         <Show
           when={filtered().length > 0}
@@ -130,7 +178,7 @@ export function AcpRegistryConnect(props: { onClose: () => void; onSwitchCustom:
                     <div class="acp-registry-copy">
                       <div class="acp-registry-title-line">
                         <strong>{agent.name}</strong>
-                        <span class="muted acp-registry-version">v{agent.version}</span>
+                        <span class="muted acp-registry-version">{formatVersionLabel(agent.version)}</span>
                         <span class={`status-chip ${pill.tone}`}>{pill.label}</span>
                         <Show when={agent.builtinSupported}>
                           <span class="status-chip muted">

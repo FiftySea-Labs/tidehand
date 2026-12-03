@@ -57,6 +57,7 @@ function initialChoiceForKind(kind?: 'codex' | 'claude' | 'antigravity' | 'openc
 export function ProviderWizard(props: {
   initialKind?: 'codex' | 'claude' | 'antigravity' | 'opencode';
   onClose: () => void;
+  onConnected?: (connectionId: string) => void;
 }) {
   const { t, language } = usePreferences();
   const { t: ti } = useI18n();
@@ -340,7 +341,11 @@ export function ProviderWizard(props: {
             <Icon name="back" />
             {t('desktop.base.back')}
           </button>
-          <AcpRegistryConnect onClose={props.onClose} onSwitchCustom={() => setActive('acp-plugin')} />
+          <AcpRegistryConnect
+            onClose={props.onClose}
+            onConnected={props.onConnected}
+            onSwitchCustom={() => setActive('acp-plugin')}
+          />
         </Match>
 
         <Match when={active() === 'acp-plugin'}>

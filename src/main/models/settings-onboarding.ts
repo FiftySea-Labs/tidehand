@@ -570,9 +570,22 @@ export function onboardingSettings(ports: OnboardingPorts): Handlers {
 
       const apiKey = str(input?.apiKey)?.trim();
       let secretId = existing?.secretId;
+      let effectiveApiKey = apiKey;
       if (apiKey) {
         secretId = 'model-' + randomUUID();
         await secrets.set(secretId, JSON.stringify({ apiKey }));
+      } else if (secretId) {
+        try {
+          const rawStored = await secrets.get(secretId);
+          if (rawStored) {
+            const parsed = JSON.parse(rawStored) as { apiKey?: unknown };
+            if (typeof parsed.apiKey === 'string' && parsed.apiKey.trim()) {
+              effectiveApiKey = parsed.apiKey.trim();
+            }
+          }
+        } catch {
+          // Proceed with local auth if stored secret cannot be decoded.
+        }
       }
 
       const displayName = str(input?.name)?.trim() || existing?.name || 'DeepSeek Harness (ACP)';
@@ -588,7 +601,7 @@ export function onboardingSettings(ports: OnboardingPorts): Handlers {
         pluginEngineId: engineKey,
         pluginCapabilities: { ...DEEPSEEK_HARNESS_CAPABILITIES },
         ...(secretId ? { secretId } : {}),
-        authMode: apiKey ? 'api-key' : 'local',
+        authMode: secretId ? 'api-key' : 'local',
         accountLabel: probed.dshVersion ? `dsh v${probed.dshVersion}` : 'DeepSeek Harness',
         enabled: true,
         disconnected: false,
@@ -604,7 +617,10 @@ export function onboardingSettings(ports: OnboardingPorts): Handlers {
       let discovered: ListedModel[] = [];
       try {
         if (runtime['acp-plugin'].catalog) {
-          discovered = await runtime['acp-plugin'].catalog(connection, apiKey ? { apiKey } : {});
+          discovered = await runtime['acp-plugin'].catalog(
+            connection,
+            effectiveApiKey ? { apiKey: effectiveApiKey } : {},
+          );
         }
       } catch {
         // Fall back to default DeepSeek Harness models if live catalog requires login first.
@@ -634,6 +650,9 @@ export function onboardingSettings(ports: OnboardingPorts): Handlers {
       }
       if (apiKey && existing?.secretId && existing.secretId !== secretId) {
         await secrets.remove(existing.secretId).catch(() => {});
+      }
+      if (existing) {
+        runtime['acp-plugin'].evictConnection?.(existing.id);
       }
       return publicConnection(connectionOf(connection.id));
     },
@@ -671,7 +690,11 @@ export function onboardingSettings(ports: OnboardingPorts): Handlers {
           models: true,
         },
         authMode: 'local',
-        accountLabel: installed.agent.version ? `v${installed.agent.version}` : installed.distributionKind,
+        accountLabel: installed.agent.version
+          ? /^\d/u.test(installed.agent.version)
+            ? `v${installed.agent.version}`
+            : installed.agent.version
+          : installed.distributionKind,
         enabled: true,
         disconnected: false,
         identityEpoch: (existing?.identityEpoch ?? 0) + 1,
@@ -698,6 +721,9 @@ export function onboardingSettings(ports: OnboardingPorts): Handlers {
           storeCatalog(connection, discovered);
         }
       });
+      if (existing) {
+        runtime['acp-plugin'].evictConnection?.(existing.id);
+      }
 
       return {
         connection: publicConnection(connectionOf(connection.id)),

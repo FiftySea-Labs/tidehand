@@ -1,16 +1,18 @@
 import { constants } from 'node:fs';
 import { access, mkdir } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import { isAbsolute, join } from 'node:path';
+import { basename, dirname, isAbsolute, join } from 'node:path';
 import { HostError, type Data } from '../../shared/host';
 import {
   AcpSessionPool,
+  DEEPSEEK_HARNESS_MIN_NODE_VERSION,
   DEEPSEEK_HARNESS_PRESET_ID,
   discoverAcpCatalog,
+  discoverLocalNodeExecutable,
   ensureDeepSeekHarnessHome,
   executeAcpTurn,
 } from './acp';
-import { processEnv, type ChildProcesses } from './process';
+import { isNodeLauncher, mergePathEnv, processEnv, type ChildProcesses } from './process';
 import { buildModelProxyEnv } from './proxy-env';
 import {
   asText,
@@ -49,7 +51,12 @@ export function parseAcpPluginManifest(raw: Data): AcpPluginManifest {
   if (protocol !== 'acp') throw new HostError('MODEL_ACP_PROTOCOL_UNSUPPORTED');
   const plugin = asText(raw.pluginId, 64);
   const engine = asText(raw.engineId, 64);
-  if (!/^[a-z0-9._-]+$/iu.test(plugin) || !/^[a-z0-9._-]+$/iu.test(engine)) {
+  if (
+    !/^[a-z0-9][a-z0-9._-]{0,63}$/iu.test(plugin) ||
+    plugin.includes('..') ||
+    !/^[a-z0-9][a-z0-9._-]{0,63}$/iu.test(engine) ||
+    engine.includes('..')
+  ) {
     throw new HostError('INVALID_MODEL_INPUT');
   }
   const name = asText(raw.name, 128);
@@ -118,17 +125,32 @@ export function createAcpPluginRuntime(processes: ChildProcesses, runtimeRoot?: 
   async function buildPluginEnv(
     connection: Connection,
     credentials: { apiKey?: string; envVars?: Record<string, string> },
+    command: string,
   ): Promise<NodeJS.ProcessEnv> {
-    const proxyEnv = await buildModelProxyEnv({ targetUrl: 'https://api.deepseek.com' });
+    const isDeepSeekHarness = connection.presetId === DEEPSEEK_HARNESS_PRESET_ID;
+    const proxyEnv = await buildModelProxyEnv(isDeepSeekHarness ? { targetUrl: 'https://api.deepseek.com' } : {});
     const env: NodeJS.ProcessEnv = {
       ...proxyEnv,
       ...(credentials.envVars ?? {}),
     };
-    if (connection.presetId === DEEPSEEK_HARNESS_PRESET_ID) {
+    const extraPathDirs: string[] = [];
+    if (isDeepSeekHarness) {
       env.DSH_HOME = await ensureDeepSeekHarnessHome(baseRoot, connection.profileId ?? connection.id);
       if (credentials.apiKey) {
         env.DEEPSEEK_API_KEY = credentials.apiKey;
       }
+      const node = await discoverLocalNodeExecutable({ minVersion: DEEPSEEK_HARNESS_MIN_NODE_VERSION });
+      if (node.executable) {
+        extraPathDirs.push(dirname(node.executable));
+      }
+    } else if (basename(command).toLowerCase().startsWith('npx') || isNodeLauncher(command)) {
+      const node = await discoverLocalNodeExecutable();
+      if (node.executable) {
+        extraPathDirs.push(dirname(node.executable));
+      }
+    }
+    if (extraPathDirs.length > 0) {
+      env.PATH = mergePathEnv(extraPathDirs, env.PATH);
     }
     return env;
   }
@@ -138,7 +160,7 @@ export function createAcpPluginRuntime(processes: ChildProcesses, runtimeRoot?: 
     async catalog(connection: Connection, credentials) {
       const command = await assertExecutable(connection.executable);
       const args = Array.isArray(connection.executableArgs) ? connection.executableArgs : [];
-      const env = await buildPluginEnv(connection, credentials);
+      const env = await buildPluginEnv(connection, credentials, command);
       const prefix = connection.pluginEngineId ?? connection.id;
       return discoverAcpCatalog({
         processes,
@@ -170,8 +192,9 @@ export function createAcpPluginRuntime(processes: ChildProcesses, runtimeRoot?: 
           extractLeadingThoughts: true,
           poolable: true,
           poolKeySuffix: command,
+          ...(input.effort && capabilities.efforts ? { promptExtraParams: { _meta: { effort: input.effort } } } : {}),
           prepareSpawn: async (dir) => {
-            const extraEnv = await buildPluginEnv(input.connection, input.credentials);
+            const extraEnv = await buildPluginEnv(input.connection, input.credentials, command);
             let cwd = join(dir, 'work');
             if (isDeepSeekHarness && input.sessionMode !== 'new_ephemeral' && extraEnv.DSH_HOME) {
               cwd = join(extraEnv.DSH_HOME, 'work');
@@ -182,14 +205,14 @@ export function createAcpPluginRuntime(processes: ChildProcesses, runtimeRoot?: 
               args,
               cwd,
               env: processEnv(dir, command, extraEnv),
-              ...(input.effort && capabilities.efforts
-                ? { promptExtraParams: { _meta: { effort: input.effort } } }
-                : {}),
             };
           },
         },
         pool,
       );
+    },
+    evictConnection(connectionId: string) {
+      pool.evictConnection(connectionId);
     },
     async forgetProfile(connection: Connection) {
       pool.evictConnection(connection.id);

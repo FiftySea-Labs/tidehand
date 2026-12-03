@@ -84,20 +84,22 @@ export class AcpDirectoryGuard {
   }
 
   setGrants(writableDirs: string[], readOnlyDirs: string[] = [], hostLibraryRoot?: string): number {
+    const resolveGrantDir = (dir: string) => {
+      if (existsSync(dir)) {
+        try {
+          return realpathSync(dir);
+        } catch {
+          return resolve(dir);
+        }
+      }
+      return resolveTargetPathFailClosed(dir, '/') ?? resolve(dir);
+    };
     const normalize = (list: string[]) => {
       const seen = new Set<string>();
       const out: string[] = [];
       for (const dir of list) {
         if (!dir || typeof dir !== 'string') continue;
-        const resolved = existsSync(dir)
-          ? (() => {
-              try {
-                return realpathSync(dir);
-              } catch {
-                return resolve(dir);
-              }
-            })()
-          : resolve(dir);
+        const resolved = resolveGrantDir(dir);
         if (!seen.has(resolved)) {
           seen.add(resolved);
           out.push(resolved);
@@ -107,17 +109,7 @@ export class AcpDirectoryGuard {
     };
     this.writableDirs = normalize(writableDirs);
     this.readOnlyDirs = normalize(readOnlyDirs);
-    this.hostLibraryRoot = hostLibraryRoot
-      ? existsSync(hostLibraryRoot)
-        ? (() => {
-            try {
-              return realpathSync(hostLibraryRoot);
-            } catch {
-              return resolve(hostLibraryRoot);
-            }
-          })()
-        : resolve(hostLibraryRoot)
-      : undefined;
+    this.hostLibraryRoot = hostLibraryRoot ? resolveGrantDir(hostLibraryRoot) : undefined;
     this.generation += 1;
     return this.generation;
   }
@@ -166,6 +158,48 @@ export class AcpDirectoryGuard {
     beforeCommit?.();
 
     // Fail closed if directory grants changed while validating.
+    if (this.generation !== snapGen) {
+      return {
+        allowed: false,
+        resolvedPath: resolved,
+        reason: 'DIRECTORY_GRANT_REVOKED_RACE',
+        generation: this.generation,
+      };
+    }
+    return { allowed: true, resolvedPath: resolved, generation: snapGen };
+  }
+
+  /**
+   * Verifies a read target against current writable, read-only, or library grants
+   * while blocking sensitive credential paths and TOCTOU grant revocation races.
+   */
+  verifyReadPath(
+    rawTarget: string,
+    cwd: string,
+    beforeCommit?: () => void,
+  ): { allowed: boolean; resolvedPath?: string; reason?: string; generation: number } {
+    const snapGen = this.generation;
+    const snapWritable = [...this.writableDirs];
+    const snapReadOnly = [...this.readOnlyDirs];
+    const snapLibrary = this.hostLibraryRoot;
+
+    const resolved = resolveTargetPathFailClosed(rawTarget, cwd);
+    if (!resolved) {
+      return { allowed: false, reason: 'PATH_UNRESOLVABLE_OR_DANGLING_SYMLINK', generation: snapGen };
+    }
+    if (isSensitiveCredentialPath(resolved)) {
+      return { allowed: false, resolvedPath: resolved, reason: 'SENSITIVE_CREDENTIAL_PATH', generation: snapGen };
+    }
+    const withinAllowed =
+      snapWritable.some((dir) => isSubpath(dir, resolved)) ||
+      snapReadOnly.some((dir) => isSubpath(dir, resolved)) ||
+      Boolean(snapLibrary && isSubpath(snapLibrary, resolved));
+    if (!withinAllowed) {
+      return { allowed: false, resolvedPath: resolved, reason: 'OUTSIDE_ALLOWED_DIRS', generation: snapGen };
+    }
+
+    beforeCommit?.();
+
     if (this.generation !== snapGen) {
       return {
         allowed: false,

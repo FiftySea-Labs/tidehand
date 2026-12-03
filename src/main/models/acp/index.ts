@@ -7,6 +7,8 @@ export {
   DEEPSEEK_HARNESS_NODE_INSTALL_COMMAND,
   DEEPSEEK_HARNESS_PLUGIN_ID,
   DEEPSEEK_HARNESS_PRESET_ID,
+  deepSeekNodeInstallCommand,
+  discoverLocalNodeExecutable,
   ensureDeepSeekHarnessHome,
   inspectLocalDeepSeekHarness,
   isNodeVersionSatisfied,
@@ -21,6 +23,8 @@ export {
 } from './driver';
 export {
   createAcpToolBridge,
+  stableExposedToolName,
+  toolCatalogFingerprint,
   type AcpMcpBridgeOptions,
   type AcpMcpServerSpec,
   type AcpToolBridge,
