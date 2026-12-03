@@ -342,6 +342,7 @@ export function createSkills(store: Store, flows: Flows, options?: CreateSkillsO
   const watchEnabled = options?.watchEnabled !== false;
   const watchers = new Map<string, FSWatcher>();
   const debounceTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  const startupTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
   const get = (skillId: string) => {
     const skill = store.get<Skill>(skills, skillId);
@@ -389,6 +390,11 @@ export function createSkills(store: Store, flows: Flows, options?: CreateSkillsO
   }
 
   function unwatchSkill(skillId: string) {
+    const startupTimer = startupTimers.get(skillId);
+    if (startupTimer) {
+      clearTimeout(startupTimer);
+      startupTimers.delete(skillId);
+    }
     const timer = debounceTimers.get(skillId);
     if (timer) {
       clearTimeout(timer);
@@ -405,6 +411,19 @@ export function createSkills(store: Store, flows: Flows, options?: CreateSkillsO
     }
   }
 
+  function reconcileSkill(skillId: string) {
+    const current = store.get<Skill>(skills, skillId);
+    if (!current || current.status === 'removed' || !current.enabled) {
+      unwatchSkill(skillId);
+      return;
+    }
+    const beforeVersion = current.version;
+    const result = refresh(current);
+    if (result.skill.version !== beforeVersion) {
+      options?.onHotReload?.(skillId);
+    }
+  }
+
   function watchSkill(skill: Skill) {
     if (!watchEnabled) return;
     if (!skill.enabled || skill.status === 'removed') {
@@ -412,29 +431,35 @@ export function createSkills(store: Store, flows: Flows, options?: CreateSkillsO
       return;
     }
     if (watchers.has(skill.id)) return;
+    const manifestName = basename(skill.path).toLowerCase();
     try {
       const watcher = watch(skill.root, (_event, fileName) => {
-        if (fileName && fileName !== 'SKILL.md') return;
+        if (fileName && basename(String(fileName)).toLowerCase() !== manifestName) return;
+        const startupTimer = startupTimers.get(skill.id);
+        if (startupTimer) {
+          clearTimeout(startupTimer);
+          startupTimers.delete(skill.id);
+        }
         const prev = debounceTimers.get(skill.id);
         if (prev) clearTimeout(prev);
         const timer = setTimeout(() => {
           debounceTimers.delete(skill.id);
-          const current = store.get<Skill>(skills, skill.id);
-          if (!current || current.status === 'removed' || !current.enabled) {
-            unwatchSkill(skill.id);
-            return;
-          }
-          const beforeVersion = current.version;
-          const result = refresh(current);
-          if (result.skill.version !== beforeVersion) {
-            options?.onHotReload?.(skill.id);
-          }
+          reconcileSkill(skill.id);
         }, 120);
         timer.unref();
         debounceTimers.set(skill.id, timer);
       });
       watcher.on('error', () => unwatchSkill(skill.id));
       watchers.set(skill.id, watcher);
+      // On macOS, libuv starts FSEvents asynchronously on a background run loop;
+      // run one lightweight settle check so edits immediately after registration
+      // are never missed during the watcher startup window.
+      const startupTimer = setTimeout(() => {
+        startupTimers.delete(skill.id);
+        reconcileSkill(skill.id);
+      }, 200);
+      startupTimer.unref();
+      startupTimers.set(skill.id, startupTimer);
     } catch {
       // Directory watching may be unsupported on some virtual filesystems.
     }
