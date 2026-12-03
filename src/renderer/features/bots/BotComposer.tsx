@@ -30,6 +30,12 @@ import { modelLabel, ModelPicker } from '../settings/ModelPicker';
 import type { ModelDirectory } from '../settings/model-types';
 import { formatBytes } from '../../shared/execution/AttachmentPreviewModal';
 import { ContextGauge } from './ContextGauge';
+import {
+  getCachedMentionCatalog,
+  type MentionCatalogResponse,
+  setCachedMentionCatalog,
+  useMentionCatalogEpoch,
+} from './mention-catalog-cache';
 import { loadMentionRecency, recordMentionUsage } from './mention-recency';
 import { PermissionPolicyPill } from './PermissionPolicyPill';
 import { UnifiedMentionPalette } from './UnifiedMentionPalette';
@@ -42,15 +48,6 @@ import type {
   SteerDeliveryResult,
   SteerMode,
 } from './live-types';
-
-type MentionCatalogResponse = {
-  hasWorkspace: boolean;
-  truncatedFiles: boolean;
-  items: MentionCandidate[];
-};
-
-const MENTION_CATALOG_TTL_MS = 60_000;
-const desktopCatalogCache = new Map<string, { fetchedAt: number; data: MentionCatalogResponse }>();
 
 const LONG_PASTE_CHARS = 4_000;
 const LONG_PASTE_LINES = 24;
@@ -209,18 +206,19 @@ export function BotComposer(props: {
 
   // Fetch unified 7-entity mention catalog with 60s client TTL cache + debounced fallback when truncated.
   createEffect(
-    () => ({ active: trigger(), botId: props.bot.id }),
+    () => ({ active: trigger(), botId: props.bot.id, epoch: useMentionCatalogEpoch() }),
     ({ active, botId }) => {
       if (active?.mode !== 'mention') return;
       const cacheKey = `bot:${botId}`;
-      const cached = desktopCatalogCache.get(cacheKey);
-      const now = Date.now();
-      if (cached && now - cached.fetchedAt < MENTION_CATALOG_TTL_MS) {
-        setCatalogData(cached.data);
-        if (!cached.data.truncatedFiles || !active.query.trim()) return;
+      const cached = getCachedMentionCatalog(cacheKey);
+      if (cached) {
+        setCatalogData(cached);
+        if (!cached.truncatedFiles || !active.query.trim()) return;
+      } else {
+        setCatalogData(undefined);
       }
       let cancelled = false;
-      const query = cached?.data.truncatedFiles ? active.query.trim() : '';
+      const query = cached?.truncatedFiles ? active.query.trim() : '';
       const delay = query ? 180 : 0;
       const timer = setTimeout(() => {
         setCatalogLoading(true);
@@ -231,7 +229,7 @@ export function BotComposer(props: {
         })
           .then((res) => {
             if (cancelled) return;
-            if (!query) desktopCatalogCache.set(cacheKey, { fetchedAt: Date.now(), data: res });
+            if (!query) setCachedMentionCatalog(cacheKey, res);
             setCatalogData(res);
           })
           .catch(() => {})

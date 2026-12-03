@@ -10,9 +10,11 @@ import {
   type RemoteStartupTarget,
 } from '../remote-client';
 import {
+  buildMentionCatalogFallback,
   DESKTOP_REMOTE_CAPABILITIES,
   isDesktopRemoteBridgedAction,
   tryHandleDesktopRemoteBridgeAction,
+  tryLegacyMentionCatalogFallback,
 } from './remote-action-bridge';
 
 const LOCAL_ALWAYS_PREFIXES = [
@@ -267,6 +269,27 @@ export function createHostRouter(options: HostRouterOptions) {
         return { ok: true, value: [] };
       case 'schedules.list':
         return { ok: true, value: { rules: [], occurrences: [] } };
+      case 'composer.mentionCatalog': {
+        const botId = typeof input.botId === 'string' && input.botId.trim() ? input.botId.trim() : undefined;
+        const groupChatId =
+          typeof input.groupChatId === 'string' && input.groupChatId.trim() ? input.groupChatId.trim() : undefined;
+        return {
+          ok: true,
+          value: buildMentionCatalogFallback({
+            botId,
+            groupChatId,
+            bots: cache?.bots ?? [],
+            flows: cache?.flows ?? [],
+            sessions: (cache?.recentSessions ?? []).map((s) => ({
+              id: s.sessionId,
+              botId: s.botId,
+              title: s.title,
+              purpose: 'chat',
+              updatedAt: s.updatedAt,
+            })),
+          }),
+        };
+      }
       case 'models.list':
         return {
           ok: true,
@@ -434,10 +457,29 @@ export function createHostRouter(options: HostRouterOptions) {
       return { ok: false, error: { code: 'RPC_CANCELLED', details: { reason: 'host_switched' } } };
     }
 
+    // Fast-path fallback when connected to a legacy remote host predating `composer-ux-v1`.
+    if (action === 'composer.mentionCatalog') {
+      const session = remoteClients.getSession(activeHostId);
+      if (
+        session &&
+        typeof session.rpc?.hasNegotiatedCapability === 'function' &&
+        !session.rpc.hasNegotiatedCapability('composer-ux-v1')
+      ) {
+        return tryLegacyMentionCatalogFallback(activeHostId, input, remoteClients);
+      }
+    }
+
     try {
       const value = await remoteClients.invokeHost(activeHostId, action, input);
       return { ok: true, value };
     } catch (error) {
+      if (
+        action === 'composer.mentionCatalog' &&
+        (error instanceof RemoteProtocolError || error instanceof HostError) &&
+        (error.code === 'REMOTE_ACTION_NOT_ALLOWED' || error.code === 'ACTION_UNSUPPORTED')
+      ) {
+        return tryLegacyMentionCatalogFallback(activeHostId, input, remoteClients);
+      }
       if (
         error instanceof RemoteProtocolError &&
         (error.code === 'HOST_OFFLINE' || error.code === 'TRANSPORT_CLOSED')

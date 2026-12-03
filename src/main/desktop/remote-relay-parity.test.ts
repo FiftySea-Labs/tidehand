@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { startRelayServer } from '@tidehand/remote-relay';
+import { RemoteProtocolError } from '@tidehand/remote-protocol';
 import { HostError, type Data, type HostResponse } from '../../shared/host';
 import { createDomains } from '../domains';
 import { createRuntime } from '../runtime/runs';
@@ -287,6 +288,51 @@ test('AC-M19-12/13/14: Desktop-to-Desktop over Relay bridges attachments.read/ex
     assert.ok(typeof (exportMdRes.value as { markdown: string }).markdown === 'string');
     assert.equal(previewRes.ok, true);
 
+    // 5b. composer-ux-v1: composer.mentionCatalog, conversations.setPinned, and conversations.markRead work over Relay.
+    const catalogRes = await router.invoke('composer.mentionCatalog', { botId: seededBot.id, fileLimit: 600 });
+    assert.equal(catalogRes.ok, true);
+    const catalog = catalogRes.value as {
+      hasWorkspace: boolean;
+      truncatedFiles: boolean;
+      items: Array<{ kind: string; id: string; label: string }>;
+    };
+    assert.equal(catalog.hasWorkspace, true);
+    assert.ok(
+      catalog.items.some((item) => item.kind === 'file' && item.label === 'README.md'),
+      'Remote host workspace README.md should appear in composer.mentionCatalog over Relay',
+    );
+    assert.ok(
+      catalog.items.some(
+        (item) => item.kind === 'bot' && item.id === createdBot.id && item.label === 'Renamed Over Relay',
+      ),
+      'Peer remote BOT should appear in composer.mentionCatalog over Relay',
+    );
+    assert.equal(
+      catalog.items.some((item) => item.kind === 'bot' && item.id === seededBot.id),
+      false,
+      'Current 1:1 BOT should not appear as a self-mention candidate',
+    );
+    assert.ok(
+      catalog.items.some((item) => item.kind === 'flow' && item.label === 'Relay Flow'),
+      'Remote Flow should appear in composer.mentionCatalog over Relay',
+    );
+    assert.ok(
+      catalog.items.some((item) => item.kind === 'session' && item.id === seededConv.id),
+      'Remote sibling session should appear in composer.mentionCatalog over Relay',
+    );
+    assert.equal(
+      JSON.stringify(catalog.items).includes(hostWorkspace),
+      false,
+      'Remote mention catalog must never leak raw host workspace paths',
+    );
+
+    const [pinRes, readRes] = await Promise.all([
+      router.invoke('conversations.setPinned', { botId: seededBot.id, sessionId: seededConv.id, pinned: true }),
+      router.invoke('conversations.markRead', { botId: seededBot.id, sessionId: seededConv.id }),
+    ]);
+    assert.equal(pinRes.ok, true);
+    assert.equal(readRes.ok, true);
+
     // 6. dictation.* routes to Client Mac locally; diagnostics.queryRunLogs MUST NOT leak to Client Mac logs.
     const dictRes = await router.invoke('dictation.getState', {});
     assert.equal(dictRes.ok, true);
@@ -346,4 +392,109 @@ test('AC-M19-11: models.list projection preserves safe connection display status
   assert.equal(conn.secretId, undefined);
   assert.equal(conn.apiKey, undefined);
   assert.equal(conn.headers, undefined);
+});
+
+test('Desktop Relay HostRouter degrades composer.mentionCatalog cleanly on legacy hosts and offline cache', async () => {
+  const hostId = 'legacy-host-1';
+  const invokeCalls: string[] = [];
+  let negotiatedComposerUx = false;
+  let offline = false;
+
+  const fakePool = {
+    get activeHostId() {
+      return hostId;
+    },
+    getSession(id: string) {
+      if (offline || id !== hostId) return undefined;
+      return {
+        rpc: {
+          hasNegotiatedCapability: (cap: string) => (cap === 'composer-ux-v1' ? negotiatedComposerUx : true),
+        },
+      };
+    },
+    async invokeHost(_id: string, action: string, _input?: Record<string, unknown>) {
+      invokeCalls.push(action);
+      if (offline) throw new RemoteProtocolError('HOST_OFFLINE', { hostId });
+      if (action === 'composer.mentionCatalog') {
+        throw new RemoteProtocolError('REMOTE_ACTION_NOT_ALLOWED', { action });
+      }
+      if (action === 'bots.list') {
+        return [
+          { id: 'bot-1', name: 'Chief', role: 'Coordinator', archived: false, updatedAt: 200 },
+          { id: 'bot-2', name: 'Collector', summary: 'Archives links', archived: false, updatedAt: 300 },
+          { id: 'bot-3', name: 'Archived Bot', archived: true, updatedAt: 100 },
+        ];
+      }
+      if (action === 'flows.list') {
+        return [{ id: 'flow-1', name: 'Daily Brief', goal: 'Summarize updates', archived: false, updatedAt: 250 }];
+      }
+      if (action === 'conversations.list') {
+        return [
+          { id: 'sess-1', botId: 'bot-1', title: 'Morning sync', purpose: 'chat', archived: false, updatedAt: 400 },
+        ];
+      }
+      if (action === 'groupChats.get') {
+        return { id: 'gc-1', memberBotIds: ['bot-1', 'bot-2'], leadBotId: 'bot-1', archived: false };
+      }
+      throw new RemoteProtocolError('REMOTE_ACTION_NOT_ALLOWED', { action });
+    },
+    async readOfflineCache() {
+      return {
+        bots: [
+          { id: 'bot-1', name: 'Chief', role: 'Coordinator', updatedAt: 200 },
+          { id: 'bot-2', name: 'Collector', role: 'Helper', updatedAt: 300 },
+        ],
+        flows: [{ id: 'flow-1', name: 'Daily Brief', goal: 'Summarize updates', updatedAt: 250 }],
+        recentSessions: [
+          { sessionId: 'sess-1', botId: 'bot-1', title: 'Offline Thread', updatedAt: 400, messages: [] },
+        ],
+      };
+    },
+  } as unknown as Parameters<typeof createHostRouter>[0]['remoteClients'];
+
+  const router = createHostRouter({
+    localInvoke: async () => ({ ok: false, error: { code: 'SHOULD_NOT_CALL_LOCAL' } }),
+    remoteClients: fakePool,
+  });
+
+  // 1. Legacy host (capability not negotiated): fast-path fallback without sending doomed composer.mentionCatalog RPC.
+  const botCatalogRes = await router.invoke('composer.mentionCatalog', { botId: 'bot-1' });
+  assert.equal(botCatalogRes.ok, true);
+  assert.equal(invokeCalls.includes('composer.mentionCatalog'), false);
+  const botItems = (botCatalogRes.value as { items: Array<{ kind: string; id: string; label: string }> }).items;
+  assert.deepEqual(
+    botItems.map((i) => `${i.kind}:${i.id}`),
+    ['bot:bot-2', 'flow:flow-1', 'session:sess-1'],
+  );
+
+  // 2. Legacy host in Group Chat context: returns @all, group members with lead flag, and flows.
+  const groupCatalogRes = await router.invoke('composer.mentionCatalog', { groupChatId: 'gc-1' });
+  assert.equal(groupCatalogRes.ok, true);
+  const groupItems = (
+    groupCatalogRes.value as {
+      items: Array<{ kind: string; id: string; groupMember?: boolean; lead?: boolean }>;
+    }
+  ).items;
+  assert.ok(groupItems.some((i) => i.kind === 'all' && i.id === '__all__'));
+  assert.ok(groupItems.some((i) => i.kind === 'bot' && i.id === 'bot-1' && i.lead === true && i.groupMember === true));
+  assert.ok(groupItems.some((i) => i.kind === 'bot' && i.id === 'bot-2' && !i.lead && i.groupMember === true));
+  assert.ok(groupItems.some((i) => i.kind === 'flow' && i.id === 'flow-1'));
+
+  // 3. Host throws REMOTE_ACTION_NOT_ALLOWED despite advertised capability: still degrades gracefully.
+  negotiatedComposerUx = true;
+  invokeCalls.length = 0;
+  const errorFallbackRes = await router.invoke('composer.mentionCatalog', { botId: 'bot-1' });
+  assert.equal(errorFallbackRes.ok, true);
+  assert.equal(invokeCalls[0], 'composer.mentionCatalog');
+  assert.equal((errorFallbackRes.value as { items: unknown[] }).items.length, 3);
+
+  // 4. Offline host: falls back to cached bots/flows/recentSessions.
+  offline = true;
+  const offlineRes = await router.invoke('composer.mentionCatalog', { botId: 'bot-1' });
+  assert.equal(offlineRes.ok, true);
+  const offlineItems = (offlineRes.value as { items: Array<{ kind: string; id: string }> }).items;
+  assert.deepEqual(
+    offlineItems.map((i) => `${i.kind}:${i.id}`),
+    ['bot:bot-2', 'flow:flow-1', 'session:sess-1'],
+  );
 });

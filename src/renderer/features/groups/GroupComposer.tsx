@@ -22,18 +22,15 @@ import { invoke } from '../../app/host';
 import { usePreferences } from '../../i18n/preferences';
 import { Icon } from '../../ui/icons';
 import type { Bot } from '../bots/live-types';
+import {
+  getCachedMentionCatalog,
+  type MentionCatalogResponse,
+  setCachedMentionCatalog,
+  useMentionCatalogEpoch,
+} from '../bots/mention-catalog-cache';
 import { loadMentionRecency, recordMentionUsage } from '../bots/mention-recency';
 import { UnifiedMentionPalette } from '../bots/UnifiedMentionPalette';
 import { renderMentionDisplayText, type GroupChat, type GroupMessage } from './live-types';
-
-type MentionCatalogResponse = {
-  hasWorkspace: boolean;
-  truncatedFiles: boolean;
-  items: MentionCandidate[];
-};
-
-const MENTION_CATALOG_TTL_MS = 60_000;
-const groupCatalogCache = new Map<string, { fetchedAt: number; data: MentionCatalogResponse }>();
 
 /**
  * Floating pill composer for Multi-BOT Group Chats.
@@ -152,18 +149,19 @@ export function GroupComposer(props: {
 
   // Fetch full 7-entity catalog (group members + lead BOT workspace files/dirs + skills + flows + sessions).
   createEffect(
-    () => ({ active: trigger(), groupChatId: props.groupChat.id }),
+    () => ({ active: trigger(), groupChatId: props.groupChat.id, epoch: useMentionCatalogEpoch() }),
     ({ active, groupChatId }) => {
       if (active?.mode !== 'mention') return;
       const cacheKey = `group:${groupChatId}`;
-      const cached = groupCatalogCache.get(cacheKey);
-      const now = Date.now();
-      if (cached && now - cached.fetchedAt < MENTION_CATALOG_TTL_MS) {
-        setCatalogData(cached.data);
-        if (!cached.data.truncatedFiles || !active.query.trim()) return;
+      const cached = getCachedMentionCatalog(cacheKey);
+      if (cached) {
+        setCatalogData(cached);
+        if (!cached.truncatedFiles || !active.query.trim()) return;
+      } else {
+        setCatalogData(undefined);
       }
       let cancelled = false;
-      const query = cached?.data.truncatedFiles ? active.query.trim() : '';
+      const query = cached?.truncatedFiles ? active.query.trim() : '';
       const delay = query ? 180 : 0;
       const timer = setTimeout(() => {
         setCatalogLoading(true);
@@ -174,7 +172,7 @@ export function GroupComposer(props: {
         })
           .then((res) => {
             if (cancelled) return;
-            if (!query) groupCatalogCache.set(cacheKey, { fetchedAt: Date.now(), data: res });
+            if (!query) setCachedMentionCatalog(cacheKey, res);
             setCatalogData(res);
           })
           .catch(() => {})
