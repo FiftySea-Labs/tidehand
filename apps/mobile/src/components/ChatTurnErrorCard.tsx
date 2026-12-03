@@ -1,0 +1,333 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import { Pressable, StyleSheet, Text, View } from 'react-native';
+import * as Clipboard from 'expo-clipboard';
+import type { HostErrorDetails } from '@tidehand/i18n';
+import type { MobileFailedRunSummary } from '../features/bots/botChatStore';
+import { formatMobileError, tMobile, type MobileLanguage } from '../i18n';
+import { useMobileTheme } from '../theme/ThemeProvider';
+import { Reicon } from './Reicon';
+import { RunActivityPanel } from './RunActivityPanel';
+
+function formatDurationCompact(ms: number | undefined): string | undefined {
+  if (typeof ms !== 'number' || !Number.isFinite(ms) || ms <= 0) return undefined;
+  if (ms < 1000) return `${Math.round(ms)}ms`;
+  return `${(ms / 1000).toFixed(1)}s`;
+}
+
+/**
+ * Calm inline error card rendered in the mobile conversation stream when a BOT
+ * run fails or is interrupted. Mirrors the desktop neutral card grammar:
+ * neutral surface, status red reserved for the leading alert icon, unified
+ * recovery actions, optional pre-failure activity trail, and collapsible
+ * technical diagnostics.
+ */
+export const ChatTurnErrorCard = React.memo(function ChatTurnErrorCard(props: {
+  failedRun: MobileFailedRunSummary;
+  language: MobileLanguage;
+  retrying?: boolean;
+  onRetry?: () => void;
+  onEditAndResend?: () => void;
+  onInspectRun?: (runId: string) => void;
+  onDismiss?: (runId: string) => void;
+  onNotice?: (text: string) => void;
+}) {
+  const { theme } = useMobileTheme();
+  const { failedRun, language } = props;
+  const [detailsOpen, setDetailsOpen] = useState(false);
+  const [copied, setCopied] = useState(false);
+
+  useEffect(() => {
+    setDetailsOpen(false);
+    setCopied(false);
+  }, [failedRun.runId]);
+
+  const formatted = useMemo(
+    () => formatMobileError(language, failedRun.error, failedRun.errorDetail as HostErrorDetails | undefined),
+    [failedRun.error, failedRun.errorDetail, language],
+  );
+
+  const title =
+    failedRun.status === 'interrupted'
+      ? tMobile(language, 'errors.turn.interruptedTitle')
+      : tMobile(language, 'errors.turn.title');
+
+  const diagnosticLines = useMemo(() => {
+    const lines: string[] = [];
+    const dur = formatDurationCompact(failedRun.durationMs);
+    const modelLine = [failedRun.modelLabel, dur].filter(Boolean).join(' · ');
+    if (modelLine) lines.push(`${tMobile(language, 'errors.turn.modelLabel')}: ${modelLine}`);
+    const errRef = typeof failedRun.errorDetail?.errRef === 'string' ? failedRun.errorDetail.errRef : undefined;
+    const codeParts = [failedRun.error, errRef ? `ref: ${errRef}` : undefined].filter(Boolean);
+    if (codeParts.length > 0) lines.push(`${tMobile(language, 'errors.turn.codeLabel')}: ${codeParts.join(' · ')}`);
+    const protocolMsg =
+      typeof failedRun.errorDetail?.protocolMessage === 'string' ? failedRun.errorDetail.protocolMessage : undefined;
+    const reason = typeof failedRun.errorDetail?.reason === 'string' ? failedRun.errorDetail.reason : undefined;
+    if (protocolMsg && protocolMsg !== formatted.message) {
+      lines.push(`${tMobile(language, 'errors.turn.detailLabel')}: ${protocolMsg}`);
+    } else if (reason && reason !== failedRun.error && reason !== formatted.message) {
+      lines.push(`${tMobile(language, 'errors.turn.detailLabel')}: ${reason}`);
+    }
+    return lines;
+  }, [failedRun, formatted.message, language]);
+
+  const hasPriorActivity = Boolean(failedRun.reasoningText?.trim() || (failedRun.steps?.length ?? 0) > 0);
+  const isRemoteRestricted =
+    failedRun.error === 'REMOTE_HOST_ACTION_LOCAL_ONLY' || failedRun.error === 'REMOTE_PRIVILEGE_REQUIRED';
+
+  const handleCopySummary = async () => {
+    const text = diagnosticLines.join('\n') || failedRun.error;
+    try {
+      await Clipboard.setStringAsync(text);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1_500);
+      props.onNotice?.(tMobile(language, 'common.action.copied'));
+    } catch {
+      // Clipboard unavailable.
+    }
+  };
+
+  return (
+    <View style={styles.wrap}>
+      {hasPriorActivity ? (
+        <RunActivityPanel
+          language={language}
+          reasoningText={failedRun.reasoningText ?? ''}
+          steps={failedRun.steps ?? []}
+        />
+      ) : null}
+
+      <View
+        accessibilityRole="alert"
+        style={[
+          styles.card,
+          {
+            backgroundColor: theme.colors.quiet,
+            borderColor: theme.colors.border,
+          },
+        ]}
+      >
+        <View style={styles.head}>
+          <View style={styles.iconWrap}>
+            <Reicon name="alertCircle" color={theme.colors.dangerFg} size={18} boxSize={20} />
+          </View>
+          <View style={styles.copy}>
+            <Text style={[styles.title, { color: theme.colors.text }]}>{title}</Text>
+            <Text style={[styles.desc, { color: theme.colors.textSecondary }]}>{formatted.message}</Text>
+          </View>
+          {props.onDismiss ? (
+            <Pressable
+              onPress={() => props.onDismiss?.(failedRun.runId)}
+              hitSlop={8}
+              accessibilityRole="button"
+              accessibilityLabel={tMobile(language, 'errors.turn.dismiss')}
+              style={styles.dismissBtn}
+            >
+              <Reicon name="x" color={theme.colors.muted} size={14} boxSize={20} />
+            </Pressable>
+          ) : null}
+        </View>
+
+        <View style={styles.actions}>
+          {props.onRetry && !isRemoteRestricted ? (
+            <Pressable
+              onPress={props.onRetry}
+              disabled={props.retrying}
+              style={[
+                styles.primaryBtn,
+                {
+                  backgroundColor: theme.colors.action,
+                  opacity: props.retrying ? 0.55 : 1,
+                },
+              ]}
+            >
+              <Reicon name="refresh" color={theme.colors.onAction} size={13} boxSize={14} />
+              <Text style={[styles.primaryBtnText, { color: theme.colors.onAction }]}>
+                {tMobile(language, 'common.action.retry')}
+              </Text>
+            </Pressable>
+          ) : null}
+
+          {props.onEditAndResend ? (
+            <Pressable
+              onPress={props.onEditAndResend}
+              style={[
+                styles.secondaryBtn,
+                {
+                  backgroundColor: theme.colors.surface,
+                  borderColor: theme.colors.border,
+                },
+              ]}
+            >
+              <Text style={[styles.secondaryBtnText, { color: theme.colors.text }]}>
+                {tMobile(language, 'errors.turn.editAndResend')}
+              </Text>
+            </Pressable>
+          ) : null}
+
+          <Pressable onPress={() => setDetailsOpen((v) => !v)} hitSlop={6} style={styles.disclosureBtn}>
+            <Text style={[styles.disclosureText, { color: theme.colors.muted }]}>
+              {tMobile(language, 'errors.turn.technicalDetails')}
+            </Text>
+            <Reicon
+              name={detailsOpen ? 'chevronDown' : 'chevronRight'}
+              color={theme.colors.muted}
+              size={12}
+              boxSize={14}
+            />
+          </Pressable>
+        </View>
+
+        {detailsOpen ? (
+          <View
+            style={[
+              styles.techBox,
+              {
+                backgroundColor: theme.colors.surface,
+                borderColor: theme.colors.border,
+              },
+            ]}
+          >
+            <View style={{ gap: 4 }}>
+              {diagnosticLines.map((line, idx) => (
+                <Text key={idx} selectable style={[styles.techLine, { color: theme.colors.textSecondary }]}>
+                  {line}
+                </Text>
+              ))}
+            </View>
+            <View style={[styles.techFoot, { borderTopColor: theme.colors.border }]}>
+              <Pressable onPress={() => void handleCopySummary()} hitSlop={6} style={styles.techFootBtn}>
+                <Reicon name={copied ? 'check' : 'copy'} color={theme.colors.muted} size={12} boxSize={14} />
+                <Text style={[styles.techFootCopy, { color: theme.colors.muted }]}>
+                  {copied ? tMobile(language, 'common.action.copied') : tMobile(language, 'errors.turn.copySummary')}
+                </Text>
+              </Pressable>
+              {props.onInspectRun ? (
+                <Pressable onPress={() => props.onInspectRun?.(failedRun.runId)} hitSlop={6} style={styles.techFootBtn}>
+                  <Text style={[styles.techFootLink, { color: theme.colors.accent }]}>
+                    {tMobile(language, 'errors.turn.runDetails')}
+                  </Text>
+                  <Reicon name="arrowUpRight" color={theme.colors.accent} size={12} boxSize={14} />
+                </Pressable>
+              ) : null}
+            </View>
+          </View>
+        ) : null}
+      </View>
+    </View>
+  );
+});
+
+const styles = StyleSheet.create({
+  wrap: {
+    gap: 8,
+  },
+  card: {
+    borderRadius: 14,
+    borderWidth: StyleSheet.hairlineWidth,
+    paddingHorizontal: 14,
+    paddingVertical: 12,
+    gap: 10,
+  },
+  head: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 10,
+  },
+  iconWrap: {
+    marginTop: 1,
+  },
+  copy: {
+    flex: 1,
+    minWidth: 0,
+    gap: 3,
+  },
+  title: {
+    fontSize: 13.5,
+    fontWeight: '600',
+    lineHeight: 19,
+  },
+  desc: {
+    fontSize: 13,
+    lineHeight: 19,
+  },
+  dismissBtn: {
+    marginTop: -2,
+    marginRight: -4,
+    padding: 2,
+  },
+  actions: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    alignItems: 'center',
+    gap: 8,
+  },
+  primaryBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingHorizontal: 13,
+    paddingVertical: 6,
+    borderRadius: 999,
+  },
+  primaryBtnText: {
+    fontSize: 12.5,
+    fontWeight: '600',
+  },
+  secondaryBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingHorizontal: 12,
+    paddingVertical: 5,
+    borderRadius: 999,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  secondaryBtnText: {
+    fontSize: 12.5,
+    fontWeight: '500',
+  },
+  disclosureBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 3,
+    marginLeft: 'auto',
+    paddingVertical: 4,
+    paddingHorizontal: 4,
+  },
+  disclosureText: {
+    fontSize: 12,
+    fontWeight: '500',
+  },
+  techBox: {
+    borderRadius: 10,
+    borderWidth: StyleSheet.hairlineWidth,
+    paddingHorizontal: 11,
+    paddingVertical: 9,
+    gap: 8,
+  },
+  techLine: {
+    fontSize: 11.5,
+    lineHeight: 17,
+    fontFamily: 'Courier',
+  },
+  techFoot: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingTop: 7,
+    borderTopWidth: StyleSheet.hairlineWidth,
+    gap: 10,
+  },
+  techFootBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+  },
+  techFootCopy: {
+    fontSize: 11.5,
+    fontWeight: '500',
+  },
+  techFootLink: {
+    fontSize: 12,
+    fontWeight: '600',
+  },
+});

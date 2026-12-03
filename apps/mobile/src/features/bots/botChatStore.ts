@@ -138,6 +138,29 @@ export interface MobileQueuedItem {
   lockedUntil?: number;
 }
 
+export interface MobileRunErrorDetail {
+  errRef?: string;
+  protocolCode?: string | number;
+  protocolMessage?: string;
+  reason?: string;
+  field?: string;
+  stderrTail?: string[];
+  [key: string]: unknown;
+}
+
+export interface MobileFailedRunSummary {
+  runId: string;
+  status: 'failed' | 'interrupted';
+  error: string;
+  errorDetail?: MobileRunErrorDetail;
+  endedAt?: number;
+  durationMs?: number;
+  modelLabel?: string;
+  reasoningText?: string;
+  steps?: Array<{ id: string; title: string; status: string; summary?: string }>;
+  userMessageId?: string;
+}
+
 export interface MobileActiveRunStream {
   runId: string;
   status: string;
@@ -146,7 +169,93 @@ export interface MobileActiveRunStream {
   steps: Array<{ id: string; title: string; status: string; summary?: string }>;
   stepResults?: Record<string, FlowStepExecutionState>;
   uiBlocks?: Array<Record<string, unknown>>;
+  error?: string;
+  errorDetail?: MobileRunErrorDetail;
+  endedAt?: number;
   lastSeq: number;
+}
+
+function asErrorDetail(raw: unknown): MobileRunErrorDetail | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  return raw as MobileRunErrorDetail;
+}
+
+export function normalizeMobileFailedRunSummary(raw: unknown): MobileFailedRunSummary | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const obj = raw as Record<string, unknown>;
+  const runId = typeof obj.id === 'string' ? obj.id : typeof obj.runId === 'string' ? obj.runId : '';
+  const status = obj.status === 'interrupted' ? 'interrupted' : obj.status === 'failed' ? 'failed' : null;
+  const error = typeof obj.error === 'string' && obj.error.trim() ? obj.error.trim() : '';
+  if (!runId || !status || !error) return null;
+  const actualModel =
+    obj.actualModel && typeof obj.actualModel === 'object' && !Array.isArray(obj.actualModel)
+      ? (obj.actualModel as Record<string, unknown>)
+      : undefined;
+  const modelParts = [
+    typeof actualModel?.connectionName === 'string' ? actualModel.connectionName : undefined,
+    typeof actualModel?.modelId === 'string' ? actualModel.modelId : undefined,
+  ].filter(Boolean);
+  const modelLabel =
+    typeof obj.modelLabel === 'string' ? obj.modelLabel : modelParts.length > 0 ? modelParts.join(' · ') : undefined;
+  const timing =
+    obj.timing && typeof obj.timing === 'object' && !Array.isArray(obj.timing)
+      ? (obj.timing as Record<string, unknown>)
+      : undefined;
+  const durationMs =
+    typeof obj.durationMs === 'number'
+      ? obj.durationMs
+      : typeof timing?.durationMs === 'number'
+        ? timing.durationMs
+        : undefined;
+  const req =
+    obj.request && typeof obj.request === 'object' && !Array.isArray(obj.request)
+      ? (obj.request as Record<string, unknown>)
+      : undefined;
+  const reqInput =
+    req?.input && typeof req.input === 'object' && !Array.isArray(req.input)
+      ? (req.input as Record<string, unknown>)
+      : undefined;
+  const userMessageId =
+    typeof obj.userMessageId === 'string'
+      ? obj.userMessageId
+      : typeof reqInput?.messageId === 'string'
+        ? reqInput.messageId
+        : undefined;
+  const reasoningText =
+    typeof obj.reasoningText === 'string'
+      ? obj.reasoningText
+      : typeof obj.reasoning === 'string'
+        ? obj.reasoning
+        : undefined;
+  const steps = Array.isArray(obj.steps)
+    ? obj.steps
+        .filter((s): s is Record<string, unknown> => Boolean(s && typeof s === 'object' && !Array.isArray(s)))
+        .map((s, idx) => ({
+          id: typeof s.id === 'string' ? s.id : `step-${idx}`,
+          title:
+            typeof s.title === 'string'
+              ? s.title
+              : typeof s.label === 'string'
+                ? s.label
+                : typeof s.name === 'string'
+                  ? s.name
+                  : 'Step',
+          status: typeof s.status === 'string' ? s.status : 'failed',
+          summary: typeof s.summary === 'string' ? s.summary : undefined,
+        }))
+    : undefined;
+  return {
+    runId,
+    status,
+    error,
+    ...(asErrorDetail(obj.errorDetail) ? { errorDetail: asErrorDetail(obj.errorDetail) } : {}),
+    ...(typeof obj.endedAt === 'number' ? { endedAt: obj.endedAt } : {}),
+    ...(typeof durationMs === 'number' ? { durationMs } : {}),
+    ...(modelLabel ? { modelLabel } : {}),
+    ...(reasoningText ? { reasoningText } : {}),
+    ...(steps && steps.length > 0 ? { steps } : {}),
+    ...(userMessageId ? { userMessageId } : {}),
+  };
 }
 
 export type InlineMarkdownSpan =
@@ -513,6 +622,14 @@ export function createBotChatController(
       if (typeof ev.payload.text === 'string' && ev.payload.text.length > current.text.length) {
         current.text = ev.payload.text;
       }
+      if (typeof ev.payload.error === 'string' && ev.payload.error.trim()) {
+        current.error = ev.payload.error.trim();
+      }
+      const detail = asErrorDetail(ev.payload.errorDetail);
+      if (detail) {
+        current.errorDetail = detail;
+      }
+      current.endedAt = Date.now();
     } else if (ev.type === 'started') {
       current.status = 'running';
     }
@@ -588,6 +705,14 @@ export function createBotChatController(
             if (typeof payload.text === 'string' && payload.text.length > current.text.length) {
               current.text = payload.text;
             }
+            if (typeof payload.error === 'string' && payload.error.trim()) {
+              current.error = payload.error.trim();
+            }
+            const detail = asErrorDetail(payload.errorDetail);
+            if (detail) {
+              current.errorDetail = detail;
+            }
+            current.endedAt = Date.now();
           }
         }
       }
@@ -682,6 +807,7 @@ export function createBotChatController(
     ): Promise<{
       sessions: MobileConversationItem[];
       activeSessionId?: string;
+      latestFailedRun?: MobileFailedRunSummary | null;
       page?: {
         messages: MobileChatMessage[];
         nextBeforeSeq?: number;
@@ -695,6 +821,7 @@ export function createBotChatController(
             sessions?: MobileConversationItem[];
             activeSessionId?: string | null;
             etag?: string;
+            latestFailedRun?: unknown;
             page?: {
               items?: MobileChatMessage[];
               messages?: MobileChatMessage[];
@@ -709,9 +836,10 @@ export function createBotChatController(
           const sessions = Array.isArray(raw?.sessions) ? raw.sessions : [];
           const activeSessionId =
             typeof raw?.activeSessionId === 'string' && raw.activeSessionId ? raw.activeSessionId : undefined;
+          const latestFailedRun = normalizeMobileFailedRunSummary(raw?.latestFailedRun);
           const rawPage = raw?.page;
           if (!activeSessionId || !rawPage) {
-            return { sessions, activeSessionId };
+            return { sessions, activeSessionId, latestFailedRun };
           }
           const messages = Array.isArray(rawPage.items)
             ? rawPage.items
@@ -722,6 +850,7 @@ export function createBotChatController(
           return {
             sessions,
             activeSessionId,
+            latestFailedRun,
             page: {
               messages,
               nextBeforeSeq,
@@ -918,11 +1047,17 @@ export function createBotChatController(
       return normalizeConversationSearchHits(raw);
     },
 
-    async retryMessage(botId: string, sessionId: string, messageId?: string): Promise<{ runId?: string }> {
+    async retryMessage(
+      botId: string,
+      sessionId: string,
+      messageId?: string,
+      runId?: string,
+    ): Promise<{ runId?: string }> {
       const res = await client.invoke<{ runId?: string }>('conversations.retry', {
         botId,
         sessionId,
         ...(messageId ? { messageId } : {}),
+        ...(runId ? { runId } : {}),
         requestId: makeId(),
       });
       if (res?.runId && !client.hasNegotiatedCapability('delta-sync-v1')) {

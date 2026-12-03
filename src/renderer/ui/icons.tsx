@@ -1,4 +1,5 @@
 import type { IconFunction } from 'reicon/createIcon';
+import AlertCircle from 'reicon/icons/AlertCircle';
 import ArrowLeft from 'reicon/icons/ArrowLeft';
 import ArrowSwapHorizontal from 'reicon/icons/ArrowSwapHorizontal';
 import ArrowUp from 'reicon/icons/ArrowUp';
@@ -72,6 +73,7 @@ import User from 'reicon/icons/User';
 import X from 'reicon/icons/X';
 
 export const icons = {
+  alertCircle: AlertCircle,
   back: ArrowLeft,
   send: ArrowUp,
   arrowUpRight: ArrowUpRight,

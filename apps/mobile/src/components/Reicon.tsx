@@ -40,7 +40,9 @@ export type ReiconName =
   | 'film'
   | 'filePdf'
   | 'folder'
-  | 'download';
+  | 'download'
+  | 'alertCircle'
+  | 'refresh';
 
 interface ReiconProps {
   name: ReiconName;
@@ -472,6 +474,31 @@ export const Reicon = React.memo(function Reicon({
               strokeLinejoin="round"
             />
             <Path d="M5 17.5h14" stroke={color} strokeWidth={strokeWidth} strokeLinecap="round" />
+          </>
+        )}
+        {name === 'alertCircle' && (
+          <>
+            <Circle cx={12} cy={12} r={9} stroke={color} strokeWidth={strokeWidth} />
+            <Line x1={12} y1={8} x2={12} y2={12.4} stroke={color} strokeWidth={strokeWidth} strokeLinecap="round" />
+            <Circle cx={12} cy={16} r={0.9} fill={color} />
+          </>
+        )}
+        {name === 'refresh' && (
+          <>
+            <Path
+              d="M20 12a8 8 0 1 1-2.3-5.6L20 8.5"
+              stroke={color}
+              strokeWidth={strokeWidth}
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            />
+            <Polyline
+              points="20 4.5 20 8.5 16 8.5"
+              stroke={color}
+              strokeWidth={strokeWidth}
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            />
           </>
         )}
       </Svg>

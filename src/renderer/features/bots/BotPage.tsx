@@ -20,10 +20,10 @@ import { Action, Empty, IconButton, Modal } from '../../ui/components';
 import { Icon } from '../../ui/icons';
 import { CommandButton, ErrorNotice, Loading, Status } from '../../ui/live';
 import { StreamingIndicator } from '../../ui/StreamingIndicator';
-import { SwitchOfferBanner } from '../operations/SwitchOfferBanner';
 import type { ModelDirectory } from '../settings/model-types';
 import type { A2uiUserAction } from '../../shared/execution/a2ui';
 import { A2uiCard } from '../../shared/execution/A2uiCard';
+import { ChatTurnErrorCard } from '../../shared/execution/ChatTurnErrorCard';
 import { MobileActionsCard } from '../../shared/execution/MobileActionsCard';
 import { ProactiveFeedbackCard } from '../../shared/execution/ProactiveFeedbackCard';
 import { AttachmentPreviewModal } from '../../shared/execution/AttachmentPreviewModal';
@@ -791,8 +791,11 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
     send(promptText, []);
   }
 
+  const [dismissedFailedRunId, setDismissedFailedRunId] = createSignal<string | null>(null);
+
   function retryRun(runId: string) {
     if (inProgress() || props.bot.archived || session()?.archived) return;
+    setDismissedFailedRunId(null);
     void action.execute(
       () =>
         invoke('conversations.retry', {
@@ -1313,31 +1316,29 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
           </Show>
         </Show>
 
-        <Show when={latestRun()?.error && !inProgress()}>
-          <ErrorNotice error={latestRun()?.error} detail={latestRun()?.errorDetail} />
+        <Show when={latestRun()?.error && !inProgress() && dismissedFailedRunId() !== latestRun()?.id}>
           <Show when={latestRun()}>
-            {(failed) => <SwitchOfferBanner run={failed()} onSwitched={refreshHostViews} />}
-          </Show>
-          <div class="failed-turn-actions">
-            <Show when={latestRun()?.id}>
-              {(runId) => (
-                <Action icon="refresh" onClick={() => retryRun(runId())}>
-                  {t('common.action.retry')}
-                </Action>
-              )}
-            </Show>
-            <Action
-              onClick={() => {
-                const previous = transcript().findLast((item) => item.role === 'user' && !!item.text)?.text;
-                if (previous) {
-                  setDraft(previous);
-                  input?.focus();
+            {(failed) => (
+              <ChatTurnErrorCard
+                run={failed()}
+                retrying={action.pending()}
+                onRetry={props.bot.archived || session()?.archived ? undefined : () => retryRun(failed().id)}
+                onEditAndResend={
+                  props.bot.archived || session()?.archived
+                    ? undefined
+                    : () => {
+                        const previous = transcript().findLast((item) => item.role === 'user' && !!item.text)?.text;
+                        if (previous) {
+                          setDraft(previous);
+                          input?.focus();
+                        }
+                      }
                 }
-              }}
-            >
-              {t('desktop.bots.reuseLastMessage')}
-            </Action>
-          </div>
+                onDismiss={() => setDismissedFailedRunId(failed().id)}
+                onSwitched={refreshHostViews}
+              />
+            )}
+          </Show>
         </Show>
       </div>
     </>

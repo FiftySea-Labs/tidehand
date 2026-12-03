@@ -1,0 +1,243 @@
+import type { HostErrorDetails } from '@tidehand/i18n';
+import { createEffect, createSignal, Show } from 'solid-js';
+import type { Run } from '../../../shared/host';
+import { href } from '../../app/navigation';
+import { SwitchOfferBanner } from '../../features/operations/SwitchOfferBanner';
+import { useI18n } from '../../i18n/preferences';
+import { Icon } from '../../ui/icons';
+import { MessageSteps } from './MessageSteps';
+import './chat-turn-error-card.css';
+
+function isModelConfigErrorCode(code: string | undefined): boolean {
+  if (!code) return false;
+  return (
+    (code.startsWith('MODEL_RUNTIME_') && code !== 'MODEL_RUNTIME_CANCELLED') ||
+    code === 'MODEL_NO_ELIGIBLE_CANDIDATE' ||
+    code === 'MODEL_SELECTION_REQUIRED' ||
+    code === 'MODEL_TOOLS_UNVERIFIED' ||
+    code === 'MODEL_AUTH_REQUIRED' ||
+    code === 'MODEL_AUTH_FAILED' ||
+    code === 'MODEL_CONNECTION_DISABLED' ||
+    code === 'MODEL_DISABLED' ||
+    code === 'MODEL_QUOTA_EXHAUSTED' ||
+    code === 'MODEL_PAYMENT_REQUIRED' ||
+    code === 'MODEL_CREDITS_DISABLED' ||
+    code === 'MODEL_ACCOUNT_PAUSED'
+  );
+}
+
+function formatDurationCompact(ms: number | undefined): string | undefined {
+  if (typeof ms !== 'number' || !Number.isFinite(ms) || ms <= 0) return undefined;
+  if (ms < 1000) return `${Math.round(ms)}ms`;
+  return `${(ms / 1000).toFixed(1)}s`;
+}
+
+/**
+ * Calm inline error card rendered inside the conversation stream when a BOT turn
+ * settles as failed or interrupted. Uses neutral surface styling with semantic
+ * red reserved strictly for the leading alert icon, keeps primary recovery actions
+ * unified inside the card, preserves any pre-failure thinking/tool rail above it,
+ * and folds technical diagnostic fields behind an expandable disclosure.
+ */
+export function ChatTurnErrorCard(props: {
+  run: Run;
+  retrying?: boolean;
+  onRetry?: () => void;
+  onEditAndResend?: () => void;
+  onDismiss?: () => void;
+  onSwitched?: (runId: string) => void;
+}) {
+  const { t, formatError } = useI18n();
+  const [detailsOpen, setDetailsOpen] = createSignal(false);
+  const [copiedSummary, setCopiedSummary] = createSignal(false);
+  let cardRef: HTMLElement | undefined;
+
+  createEffect(
+    () => props.run.id,
+    () => {
+      setDetailsOpen(false);
+      setCopiedSummary(false);
+    },
+  );
+
+  const formatted = () => formatError(props.run.error, props.run.errorDetail as HostErrorDetails | undefined);
+  const errorCode = () => props.run.error ?? '';
+  const isModelConfigError = () => isModelConfigErrorCode(errorCode());
+  const isRemoteRestricted = () =>
+    errorCode() === 'REMOTE_HOST_ACTION_LOCAL_ONLY' || errorCode() === 'REMOTE_PRIVILEGE_REQUIRED';
+  const showRetryAction = () => Boolean(props.onRetry && !isRemoteRestricted());
+
+  const titleText = () =>
+    props.run.status === 'interrupted' ? t('errors.turn.interruptedTitle') : t('errors.turn.title');
+
+  const hasPriorActivity = () => Boolean(props.run.reasoning?.trim() || (props.run.steps?.length ?? 0) > 0);
+
+  const modelSummary = () => {
+    const m = props.run.actualModel;
+    if (!m) return undefined;
+    const parts = [m.connectionName, m.modelId].filter(Boolean).join(' · ');
+    const harness = m.harness ? ` (${m.harness})` : '';
+    const dur = formatDurationCompact(props.run.timing?.durationMs);
+    const base = `${parts}${harness}`.trim();
+    if (!base) return dur;
+    return dur ? `${base} · ${dur}` : base;
+  };
+
+  const errRef = () => props.run.errorDetail?.errRef;
+
+  const diagnosticLines = () => {
+    const d = props.run.errorDetail;
+    const lines: string[] = [];
+    const model = modelSummary();
+    if (model) lines.push(`${t('errors.turn.modelLabel')}: ${model}`);
+    const codeParts = [errorCode() || undefined, errRef() ? `ref: ${errRef()}` : undefined].filter(Boolean);
+    if (codeParts.length > 0) lines.push(`${t('errors.turn.codeLabel')}: ${codeParts.join(' · ')}`);
+    if (d?.protocolMessage && d.protocolMessage !== formatted().message) {
+      lines.push(`${t('errors.turn.detailLabel')}: ${d.protocolMessage}`);
+    } else if (d?.reason && d.reason !== errorCode() && d.reason !== formatted().message) {
+      lines.push(`${t('errors.turn.detailLabel')}: ${d.reason}`);
+    }
+    if (d?.field) {
+      lines.push(`Field: ${d.field}`);
+    }
+    if (d?.stderrTail?.length) {
+      lines.push(`Stderr: ${d.stderrTail.slice(-3).join(' | ')}`);
+    }
+    return lines;
+  };
+
+  async function copyDiagnosticSummary() {
+    const payload = diagnosticLines().join('\n') || errRef() || errorCode();
+    if (!payload) return;
+    try {
+      await navigator.clipboard.writeText(payload);
+      setCopiedSummary(true);
+      setTimeout(() => setCopiedSummary(false), 1_500);
+    } catch {
+      // Clipboard may be unavailable without window focus.
+    }
+  }
+
+  return (
+    <div class="chat-error-wrap">
+      <Show when={hasPriorActivity()}>
+        <div class="chat-error-prior-steps">
+          <MessageSteps run={props.run} />
+        </div>
+      </Show>
+
+      <section ref={cardRef} class="chat-error-card" role="alert">
+        <span class="chat-error-icon" aria-hidden="true">
+          <Icon name="alertCircle" />
+        </span>
+
+        <div class="chat-error-body">
+          <div class="chat-error-head">
+            <div class="chat-error-copy">
+              <strong class="chat-error-title">{titleText()}</strong>
+              <p class="chat-error-desc">{formatted().message}</p>
+            </div>
+            <Show when={props.onDismiss}>
+              {(dismiss) => (
+                <button
+                  type="button"
+                  class="chat-error-dismiss"
+                  onClick={() => dismiss()()}
+                  aria-label={t('errors.turn.dismiss')}
+                  title={t('errors.turn.dismiss')}
+                >
+                  <Icon name="close" />
+                </button>
+              )}
+            </Show>
+          </div>
+
+          <div class="chat-error-actions">
+            <Show when={isModelConfigError()}>
+              <a class="chat-error-btn is-primary" href={href('settings/models')}>
+                <Icon name="sliders" />
+                <span>{t('errors.turn.modelSettings')}</span>
+              </a>
+            </Show>
+
+            <Show when={showRetryAction()}>
+              <button
+                type="button"
+                class={isModelConfigError() ? 'chat-error-btn is-secondary' : 'chat-error-btn is-primary'}
+                disabled={props.retrying}
+                onClick={() => props.onRetry?.()}
+              >
+                <Icon name="refresh" />
+                <span>{t('common.action.retry')}</span>
+              </button>
+            </Show>
+
+            <Show when={props.onEditAndResend}>
+              {(reuse) => (
+                <button type="button" class="chat-error-btn is-secondary" onClick={() => reuse()()}>
+                  <span>{t('errors.turn.editAndResend')}</span>
+                </button>
+              )}
+            </Show>
+
+            <button
+              type="button"
+              class="chat-error-disclosure-btn"
+              aria-expanded={detailsOpen() ? 'true' : 'false'}
+              onClick={() => {
+                const next = !detailsOpen();
+                setDetailsOpen(next);
+                if (next) {
+                  setTimeout(() => {
+                    const reduce = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+                    cardRef?.scrollIntoView({ block: 'nearest', behavior: reduce ? 'auto' : 'smooth' });
+                  }, 180);
+                }
+              }}
+            >
+              <span>{t('errors.turn.technicalDetails')}</span>
+              <Icon name={detailsOpen() ? 'up' : 'down'} />
+            </button>
+          </div>
+
+          <div class={['chat-error-tech-collapse', { 'is-open': detailsOpen() }]}>
+            <div class="chat-error-tech-collapse-inner">
+              <div class="chat-error-tech-box">
+                <div class="chat-error-tech-lines">
+                  {diagnosticLines().map((line) => (
+                    <div class="chat-error-tech-line">{line}</div>
+                  ))}
+                </div>
+                <div class="chat-error-tech-foot">
+                  <button type="button" class="chat-error-copy-btn" onClick={() => void copyDiagnosticSummary()}>
+                    <Icon name={copiedSummary() ? 'check' : 'copy'} />
+                    <span>{copiedSummary() ? t('common.action.copied') : t('errors.turn.copySummary')}</span>
+                  </button>
+                  <div class="chat-error-tech-links">
+                    <a class="chat-error-tech-link" href={href(`runs/${props.run.id}`)}>
+                      <span>{t('errors.turn.runDetails')}</span>
+                      <Icon name="arrowUpRight" />
+                    </a>
+                    <span class="chat-error-tech-sep" aria-hidden="true">
+                      ·
+                    </span>
+                    <a class="chat-error-tech-link" href={href('settings/diagnostics')}>
+                      <span>{t('errors.ui.diagnostics')}</span>
+                      <Icon name="arrowUpRight" />
+                    </a>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <Show when={!props.run.needsVerification && props.run.switchOffer}>
+            <div class="chat-error-switch-offer">
+              <SwitchOfferBanner run={props.run} onSwitched={props.onSwitched} />
+            </div>
+          </Show>
+        </div>
+      </section>
+    </div>
+  );
+}

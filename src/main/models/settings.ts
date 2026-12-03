@@ -1134,7 +1134,7 @@ export function modelSettings(
             {
               role: 'user',
               content: probeTools
-                ? `Call the ${connection.kind === 'codex' ? 'tidehand_probe' : 'tidehand_0'} tool once.`
+                ? `Call the ${connection.kind === 'codex' || connection.kind === 'pi' ? 'tidehand_probe' : 'tidehand_0'} tool once.`
                 : 'Reply with OK.',
             },
           ],

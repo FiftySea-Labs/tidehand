@@ -345,13 +345,16 @@ export function projectRunSummary(raw: unknown): unknown {
     out.steeredInputs = sanitizeGenericValue(run.steeredInputs);
   }
 
-  if (isActive) {
+  const isFailedDetail = status === 'failed' || status === 'interrupted';
+  if (isActive || isFailedDetail) {
     if (typeof run.reasoning === 'string' && run.reasoning.length > 0) {
-      out.reasoning = truncateSanitizedText(run.reasoning, ACTIVE_RUN_REASONING_MAX_CHARS);
+      out.reasoning = truncateSanitizedText(run.reasoning, isActive ? ACTIVE_RUN_REASONING_MAX_CHARS : 4_000);
     }
     if (Array.isArray(run.steps)) {
       out.steps = run.steps.map(projectRunStepCompact);
     }
+  }
+  if (isActive) {
     if (Array.isArray(run.uiBlocks)) {
       out.uiBlocks = run.uiBlocks.map((block) => {
         if (!block || typeof block !== 'object' || Array.isArray(block)) return block;
@@ -392,6 +395,7 @@ export function projectRemoteResult(action: string, value: unknown): unknown {
       sessions: projectRemoteResult('conversations.list', obj.sessions ?? []),
       page: obj.page ? projectRemoteResult('conversations.page', obj.page) : null,
       activeRuns: Array.isArray(obj.activeRuns) ? obj.activeRuns.map(projectRunSummary) : [],
+      latestFailedRun: obj.latestFailedRun ? projectRunSummary(obj.latestFailedRun) : null,
       turnChanges: projectRemoteResult('turnChanges.list', obj.turnChanges ?? []),
       controlActions: projectRemoteResult('controlActions.list', obj.controlActions ?? []),
     };

@@ -235,6 +235,42 @@ export interface PiProxyOptions {
   holdIdle?: () => () => void;
 }
 
+const SAFE_PI_TOOL_NAME = /^[a-zA-Z0-9_-]{1,64}$/u;
+const MAX_LOCAL_TOOL_RECOVERIES = 2;
+
+export interface PiToolBinding {
+  exposedName: string;
+  legacyName: string;
+  tool: RuntimeInput['tools'][number];
+}
+
+/**
+ * Resolves deterministic exposed tool names for Pi (`--no-builtin-tools`).
+ * Safe canonical tool names are exposed directly so models do not mismatch
+ * prompt instructions against opaque `tidehand_N` aliases; unsafe, overly long,
+ * or colliding names fall back to a unique `tidehand_<index>` identifier.
+ */
+export function resolvePiToolBindings(tools: RuntimeInput['tools']): PiToolBinding[] {
+  const claimed = new Set<string>();
+  return tools.map((tool, index) => {
+    const legacyName = `tidehand_${index}`;
+    const candidate = tool.name.trim();
+    let exposedName: string;
+    if (SAFE_PI_TOOL_NAME.test(candidate) && !claimed.has(candidate)) {
+      exposedName = candidate;
+    } else {
+      exposedName = legacyName;
+      let suffix = 0;
+      while (claimed.has(exposedName)) {
+        suffix += 1;
+        exposedName = `${legacyName}_${suffix}`;
+      }
+    }
+    claimed.add(exposedName);
+    return { exposedName, legacyName, tool };
+  });
+}
+
 export async function piProxy(input: RuntimeInput, options: PiProxyOptions = {}) {
   const token = randomUUID();
   const protocol = modelProtocol(input.protocol ?? input.connection.protocol);
@@ -246,19 +282,31 @@ export async function piProxy(input: RuntimeInput, options: PiProxyOptions = {})
         ? 'responses'
         : 'chat/completions';
   const pathname = (request: IncomingMessage) => request.url?.split('?', 1)[0];
-  const tools = new Map(input.tools.map((tool, index) => ['tidehand_' + index, tool]));
+  const bindings = resolvePiToolBindings(input.tools);
+  const tools = new Map<string, RuntimeInput['tools'][number]>();
+  for (const binding of bindings) {
+    tools.set(binding.exposedName, binding.tool);
+    if (!tools.has(binding.legacyName)) {
+      tools.set(binding.legacyName, binding.tool);
+    }
+  }
   let started = false;
   let inFlight = false;
   let accepted = false;
   let rejectionProven = false;
   const completedTools = new Set<string>();
+  const recoveredToolCalls = new Set<string>();
   const includedTools = new Set<string>();
   let providerError: string | undefined;
   let capturedUsage: RunUsage | undefined;
   const server = createServer((request, response) => {
-    void respond(request, response).catch(() => {
+    void respond(request, response).catch((error: unknown) => {
       if (pathname(request) === '/' + token + '/' + actionPath && !input.signal.aborted) {
-        providerError ??= inFlight ? 'EXECUTION_UNKNOWN' : 'MODEL_ENDPOINT_FAILED';
+        if (error instanceof HostError) {
+          providerError ??= error.code;
+        } else {
+          providerError ??= inFlight ? 'EXECUTION_UNKNOWN' : 'MODEL_ENDPOINT_FAILED';
+        }
       }
       if (!response.headersSent) response.writeHead(502, { 'Content-Type': 'application/json' });
       if (!response.writableEnded) response.end('{"error":{"message":"TideHand model gateway rejected the request"}}');
@@ -302,32 +350,69 @@ export async function piProxy(input: RuntimeInput, options: PiProxyOptions = {})
       ? content.tools.map((tool) => str(record(record(tool).function).name))
       : [];
     if (declared.some((name) => !name || !tools.has(name))) throw new HostError('MODEL_TOOL_DENIED');
+    const assistantToolCallIds = new Set<string>();
+    for (const message of upstreamMessages) {
+      if (message.role === 'assistant' && Array.isArray(message.tool_calls)) {
+        for (const call of message.tool_calls) {
+          const callId = str(record(call).id);
+          if (callId) assistantToolCallIds.add(callId);
+        }
+      }
+    }
     const returnedTools = upstreamMessages.filter(
       (message) =>
         message.role === 'tool' && typeof message.tool_call_id === 'string' && completedTools.has(message.tool_call_id),
     );
     const newTools = returnedTools.filter((message) => !includedTools.has(String(message.tool_call_id)));
-    if (providerError || inFlight || (started && newTools.length === 0)) {
+    const localErrorTools = started
+      ? upstreamMessages.filter((message) => {
+          if (message.role !== 'tool' || typeof message.tool_call_id !== 'string') return false;
+          const callId = message.tool_call_id;
+          if (completedTools.has(callId) || includedTools.has(callId)) return false;
+          return assistantToolCallIds.has(callId);
+        })
+      : [];
+    const canRecoverLocalToolError =
+      localErrorTools.length > 0 && recoveredToolCalls.size + localErrorTools.length <= MAX_LOCAL_TOOL_RECOVERIES;
+    if (providerError || inFlight || (started && newTools.length === 0 && !canRecoverLocalToolError)) {
       throw new HostError('MODEL_DUPLICATE_DISPATCH');
     }
     input.sent();
     started = true;
     inFlight = true;
     for (const message of newTools) includedTools.add(String(message.tool_call_id));
+    if (canRecoverLocalToolError) {
+      for (const message of localErrorTools) {
+        const callId = String(message.tool_call_id);
+        recoveredToolCalls.add(callId);
+        includedTools.add(callId);
+      }
+    }
+    const allowedToolCallIds = new Set<string>([...completedTools, ...recoveredToolCalls]);
+    const allowedToolMessages = new Set<Data>([
+      ...returnedTools,
+      ...upstreamMessages.filter(
+        (message) =>
+          message.role === 'tool' &&
+          typeof message.tool_call_id === 'string' &&
+          recoveredToolCalls.has(message.tool_call_id),
+      ),
+    ]);
     const continuation = upstreamMessages.filter(
       (message) =>
         (message.role === 'assistant' &&
           Array.isArray(message.tool_calls) &&
-          message.tool_calls.every((call) => completedTools.has(String(record(call).id)))) ||
-        returnedTools.includes(message),
+          message.tool_calls.every((call) => allowedToolCallIds.has(String(record(call).id)))) ||
+        allowedToolMessages.has(message),
     );
     const exposedTools = declared.flatMap((name) => {
       const tool = name ? tools.get(name) : undefined;
       if (!tool) return [];
       const rawDescription = tool.description || tool.name;
-      const description = rawDescription.startsWith(`[${tool.name}]`)
-        ? rawDescription
-        : `[${tool.name}] ${rawDescription}`;
+      const description =
+        name === tool.name || rawDescription.startsWith(`[${tool.name}]`)
+          ? rawDescription
+          : `[${tool.name}] ${rawDescription}`;
       return [{ type: 'function', function: { name, description, parameters: tool.inputSchema } }];
     });
     const injectedStreamOptions =

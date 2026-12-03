@@ -833,3 +833,78 @@ test('AC-RP-7: system proxy parsing, HTTP CONNECT tunnel agent, diagnostics, rel
 
   recovery.stop();
 });
+
+test('conversations.openBot exposes latestFailedRun when newest session run failed and clears once superseded', async () => {
+  const store = createMemoryStore();
+  let runs: unknown[] = [
+    {
+      id: 'run-failed-1',
+      status: 'failed',
+      createdAt: 200,
+      endedAt: 205,
+      error: 'MODEL_DUPLICATE_DISPATCH',
+      errorDetail: { errRef: 'runtime/MODEL_DUPLICATE_DISPATCH' },
+      reasoning: 'Attempting to delegate to peer BOT',
+      request: { executor: { kind: 'bot', id: 'bot-1' }, target: { sessionId: 's1' }, input: { messageId: 'm1' } },
+      actualModel: { connectionName: 'DeepSeek', modelId: 'deepseek-flash', harness: 'pi' },
+      timing: { durationMs: 1572 },
+    },
+  ];
+  const eventBus = createRemoteEventBus({ store });
+  const gateway = createRemoteGateway({
+    store,
+    eventBus,
+    hostVersion: '0.2.0',
+    getHostIdentity: async () => ({ hostId: 'host-fail', hostName: 'Host Fail' }),
+    isEnabled: () => true,
+    invokeHostAction: async (action, input = {}) => {
+      if (action === 'conversations.list') {
+        return { ok: true, value: [{ id: 's1', botId: input.botId, title: 'Chat', updatedAt: 200 }] };
+      }
+      if (action === 'conversations.page') {
+        return {
+          ok: true,
+          value: { items: [{ id: 'm1', seq: 1, role: 'user', text: 'hi', createdAt: 200 }], hasMore: false },
+        };
+      }
+      if (action === 'runs.list') {
+        return { ok: true, value: runs };
+      }
+      return { ok: true, value: [] };
+    },
+  });
+  const device = {
+    deviceId: 'dev-fail',
+    deviceName: 'iPhone',
+    platform: 'ios',
+    clientKind: 'mobile' as const,
+    principalId: 'owner',
+    transportMode: 'relay' as const,
+    capabilities: new Set(['delta-sync-v1', 'sync-v1']),
+  };
+
+  const first = await gateway.dispatchInvoke(device, 'conversations.openBot', { botId: 'bot-1' });
+  assert.equal(first.ok, true);
+  const v1 = first.value as { latestFailedRun: { id: string; error: string; reasoning?: string } | null };
+  assert.ok(v1.latestFailedRun);
+  assert.equal(v1.latestFailedRun.id, 'run-failed-1');
+  assert.equal(v1.latestFailedRun.error, 'MODEL_DUPLICATE_DISPATCH');
+  assert.equal(v1.latestFailedRun.reasoning, 'Attempting to delegate to peer BOT');
+
+  // Once a newer succeeded run lands in the same session, latestFailedRun must be null.
+  runs = [
+    ...runs,
+    {
+      id: 'run-ok-2',
+      status: 'succeeded',
+      createdAt: 300,
+      endedAt: 310,
+      text: 'Recovered reply',
+      request: { executor: { kind: 'bot', id: 'bot-1' }, target: { sessionId: 's1' } },
+    },
+  ];
+  const second = await gateway.dispatchInvoke(device, 'conversations.openBot', { botId: 'bot-1' });
+  assert.equal(second.ok, true);
+  const v2 = second.value as { latestFailedRun: unknown };
+  assert.equal(v2.latestFailedRun, null);
+});
