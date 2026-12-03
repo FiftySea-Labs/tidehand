@@ -1,8 +1,13 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+  ACTIVITY_THROTTLE_MS,
+  ActivityTracker,
+  buildPairingOutcomeEvent,
   clearRegisteredSecretsForTest,
   createEmptyPreferences,
+  DailyFeatureTracker,
+  detectAppUpgrade,
   encodeSentryEnvelope,
   ensureInstallId,
   evaluateTelemetryGate,
@@ -12,6 +17,7 @@ import {
   isRestrictedPrivacyRegion,
   isTelemetryDisabledByEnv,
   isValidInstallId,
+  OnboardingTracker,
   parsePersistedPreferences,
   parseSentryDsn,
   parseStackFrames,
@@ -476,4 +482,111 @@ test('sentry-envelope: setEnabled(false) aborts in-flight uploads and rejects un
   assert.equal(ok, false);
   assert.equal(aborted, true);
   assert.equal(capturedBody.includes('unsafe freeform'), false);
+});
+
+test('activity: 30-min throttle, local-midnight rollover, and zero idle timers', () => {
+  let day = '2026-12-03';
+  const tracker = new ActivityTracker({
+    throttleMs: ACTIVITY_THROTTLE_MS,
+    formatDate: () => day,
+  });
+
+  const t0 = 1_760_000_000_000;
+  const ev1 = tracker.record('launch', t0);
+  assert.equal(ev1?.name, 'app_active');
+  assert.equal(ev1?.name === 'app_active' ? ev1.props.trigger : null, 'launch');
+
+  // Rapid interactions within 30 minutes across windows are deduplicated
+  assert.equal(tracker.record('interaction', t0 + 5 * 60_000), null);
+  assert.equal(tracker.record('running', t0 + 29 * 60_000), null);
+
+  // After 30 minutes, real interaction emits once
+  const ev2 = tracker.record('interaction', t0 + ACTIVITY_THROTTLE_MS);
+  assert.equal(ev2?.name, 'app_active');
+  assert.equal(ev2?.name === 'app_active' ? ev2.props.trigger : null, 'interaction');
+
+  // Local-midnight rollover emits even if < 30 minutes since previous event
+  day = '2026-12-04';
+  const ev3 = tracker.record('interaction', t0 + ACTIVITY_THROTTLE_MS + 60_000);
+  assert.equal(ev3?.name, 'app_active');
+});
+
+test('activity: DailyFeatureTracker emits max 1 bitmap per local day and handles rollover', () => {
+  let day = '2026-12-03';
+  const tracker = new DailyFeatureTracker({ formatDate: () => day });
+  const appearance = { themeMode: 'auto' as const, themePreset: 'stone' as const, language: 'en' as const };
+  const t0 = 1_760_000_000_000;
+
+  // No features used -> nothing flushed
+  assert.equal(tracker.flush(appearance, t0), null);
+
+  assert.equal(tracker.mark('bot', appearance, t0), null);
+  assert.equal(tracker.mark('mcp', appearance, t0 + 1_000), null);
+
+  // Flush today -> emits once
+  const first = tracker.flush(appearance, t0 + 2_000);
+  assert.ok(first);
+  assert.equal(first.dateKey, '2026-12-03');
+  assert.equal(first.event.name, 'feature_used_daily');
+  if (first.event.name === 'feature_used_daily') {
+    assert.equal(first.event.props.usedBot, true);
+    assert.equal(first.event.props.usedMcp, true);
+    assert.equal(first.event.props.usedFlow, false);
+  }
+
+  // Second flush on same local day -> deduplicated
+  assert.equal(tracker.flush(appearance, t0 + 3_000), null);
+
+  // Next day rollover emits cleanly
+  day = '2026-12-04';
+  assert.equal(tracker.mark('flow', appearance, t0 + 86_400_000), null);
+  const second = tracker.flush(appearance, t0 + 86_405_000);
+  assert.ok(second);
+  assert.equal(second.dateKey, '2026-12-04');
+  if (second.event.name === 'feature_used_daily') {
+    assert.equal(second.event.props.usedBot, false);
+    assert.equal(second.event.props.usedFlow, true);
+  }
+});
+
+test('activity: OnboardingTracker, detectAppUpgrade, pairing_outcome, and persisted dedup metadata', () => {
+  const onboarding = new OnboardingTracker(['opened']);
+  assert.equal(onboarding.mark('opened', 1_760_000_000_000), null);
+  const step2 = onboarding.mark('model_configured', 1_760_000_001_000);
+  assert.ok(step2);
+  assert.deepEqual(step2.completedSteps, ['opened', 'model_configured']);
+  assert.equal(onboarding.mark('model_configured', 1_760_000_002_000), null);
+
+  assert.equal(detectAppUpgrade({ prevVersion: undefined, currentVersion: '0.1.0', source: 'native' }), null);
+  assert.equal(detectAppUpgrade({ prevVersion: '0.1.0', currentVersion: '0.1.0', source: 'native' }), null);
+  const upgraded = detectAppUpgrade({
+    prevVersion: '0.1.0',
+    currentVersion: '0.2.0',
+    source: 'native',
+    nowMs: 1_760_000_000_000,
+  });
+  assert.equal(upgraded?.name, 'app_upgraded');
+
+  const pairing = buildPairingOutcomeEvent({
+    route: 'relay',
+    method: 'qr',
+    outcome: 'failed',
+    failCode: 'pair/CODE_EXPIRED',
+    nowMs: 1_760_000_000_000,
+  });
+  assert.equal(pairing?.name, 'pairing_outcome');
+
+  const serialized = serializePersistedPreferences({
+    version: 1,
+    diagnosticsEnabled: true,
+    noticeAcknowledged: true,
+    lastSeenAppVersion: '0.2.0',
+    completedOnboardingSteps: ['opened', 'model_configured'],
+    lastFeatureDailyDate: '2026-12-03',
+  });
+  const parsed = parsePersistedPreferences(serialized);
+  assert.equal(parsed.corrupt, false);
+  assert.equal(parsed.preferences.lastSeenAppVersion, '0.2.0');
+  assert.deepEqual(parsed.preferences.completedOnboardingSteps, ['opened', 'model_configured']);
+  assert.equal(parsed.preferences.lastFeatureDailyDate, '2026-12-03');
 });

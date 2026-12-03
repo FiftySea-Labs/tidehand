@@ -77,7 +77,17 @@ export const enMobileSettings = defineMessages('mobile.settings', {
     'Sends scrubbed error stack traces when TideHand encounters an unexpected crash. Off by default.',
   'mobile.settings.resetAnonymousId': 'Reset anonymous ID',
   'mobile.settings.anonymousIdReset': 'Anonymous ID reset',
+  'mobile.settings.viewRecentReports': 'View recent reports',
+  'mobile.settings.recentReportsTitle': 'Recent telemetry reports',
+  'mobile.settings.recentReportsSubtitle': 'Showing up to the last 20 payloads actually dispatched in this session.',
+  'mobile.settings.noRecentReportsYet': 'No reports have been sent in this session yet.',
   'mobile.settings.telemetryPolicy': 'Telemetry policy',
+  'mobile.settings.telemetryNoticeNonEea':
+    'TideHand collects anonymous stability metrics (never chats, files, or keys). Crash reports are off by default.',
+  'mobile.settings.telemetryNoticeEea':
+    'Diagnostics and crash reporting are off by default. You can enable them anytime in Settings.',
+  'mobile.settings.telemetryNoticeSettings': 'Settings',
+  'mobile.settings.telemetryNoticeGotIt': 'Got it',
   'mobile.settings.crashRecoveryTitle': 'Something went wrong',
   'mobile.settings.crashRecoveryDesc': 'TideHand hit an unexpected screen error. Your conversations on Mac are safe.',
   'mobile.settings.crashRecoveryReload': 'Reload screen',

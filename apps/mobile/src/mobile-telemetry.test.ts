@@ -191,3 +191,78 @@ test('mobile telemetry: Layer B startup and remote-connect health signals pass a
   assert.equal(wire.includes('192.168.1.42'), false);
   assert.equal(failed.name === 'health_remote_connect' ? failed.props.failStage : undefined, 'timeout');
 });
+
+test('mobile telemetry: Phase 3 Layer C activity, OTA/native upgrades, pairing, daily features, and transparency log', async () => {
+  let clock = 1_764_756_000_000;
+  const mem = createMemoryStorage(null);
+  const postedBatches: Array<{ events: Array<{ name: string; props: Record<string, unknown> }> }> = [];
+  const fetchMock = (async (_url: unknown, init?: RequestInit) => {
+    postedBatches.push(JSON.parse(String(init?.body ?? '{}')));
+    return new Response(JSON.stringify({ accepted: 1 }), { status: 202 });
+  }) as typeof fetch;
+
+  const ctrl1 = createMobileTelemetryController({
+    platform: 'ios',
+    appVersion: '0.1.0',
+    gitCommit: '115734e',
+    otaUpdateId: 'ota-v1',
+    endpointRaw: 'https://telemetry.tidehand.app/v1/ingest',
+    regionRestrictedOverride: false,
+    getLanguage: () => 'zh-CN',
+    getAppearance: () => ({ mode: 'auto', preset: 'stone' }),
+    storage: mem.storage,
+    fetchImpl: fetchMock,
+    now: () => clock,
+  });
+
+  const snap1 = await ctrl1.hydrate();
+  assert.equal(snap1.noticeAcknowledged, false);
+  // Rapid interaction within 30 min is throttled
+  assert.equal(ctrl1.recordActivity('interaction'), false);
+  // Pairing & feature recording
+  assert.equal(ctrl1.recordPairingOutcome({ route: 'relay', method: 'qr', outcome: 'succeeded' }), true);
+  assert.equal(ctrl1.recordOnboardingStep('mobile_paired'), true);
+  assert.equal(ctrl1.recordOnboardingStep('mobile_paired'), false);
+  ctrl1.recordFeatureUsed('remoteMobile');
+  ctrl1.flushDailyFeatures();
+  await ctrl1.flushNow();
+
+  const ackSnap = await ctrl1.acknowledgeNotice();
+  assert.equal(ackSnap.noticeAcknowledged, true);
+  assert.ok(ackSnap.recentDispatched.length >= 1);
+
+  const names1 = postedBatches.flatMap((b) => b.events.map((e) => e.name));
+  assert.equal(names1.includes('app_active'), true);
+  assert.equal(names1.includes('onboarding_step'), true);
+  assert.equal(names1.includes('pairing_outcome'), true);
+  assert.equal(names1.includes('feature_used_daily'), true);
+  assert.equal(names1.includes('app_upgraded'), false);
+
+  // Restart after OTA update on same native version -> emits OTA app_upgraded, does not re-emit feature_used_daily
+  postedBatches.length = 0;
+  clock += 120_000;
+  const ctrl2 = createMobileTelemetryController({
+    platform: 'ios',
+    appVersion: '0.1.0',
+    gitCommit: '115734e',
+    otaUpdateId: 'ota-v2',
+    endpointRaw: 'https://telemetry.tidehand.app/v1/ingest',
+    regionRestrictedOverride: false,
+    storage: mem.storage,
+    fetchImpl: fetchMock,
+    now: () => clock,
+  });
+  await ctrl2.hydrate();
+  ctrl2.recordFeatureUsed('bot');
+  ctrl2.flushDailyFeatures();
+  await ctrl2.flushNow();
+
+  const events2 = postedBatches.flatMap((b) => b.events);
+  const otaUpgrade = events2.find((e) => e.name === 'app_upgraded');
+  assert.ok(otaUpgrade);
+  assert.equal(otaUpgrade.props.source, 'ota');
+  assert.equal(
+    events2.some((e) => e.name === 'feature_used_daily'),
+    false,
+  );
+});

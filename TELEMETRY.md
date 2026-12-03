@@ -45,7 +45,7 @@ The following data **never** leaves your device under any telemetry or crash-rep
 1. **Closed Allowlist Schema (`packages/telemetry/src/schema.ts`)**: Diagnostics and usage events accept only closed enums, bounded numbers, and validated `domain/CODE` error references. Unknown properties are dropped at construction time.
 2. **Unified Redaction Engine (`packages/telemetry/src/redact.ts`)**: Crash stack traces, exception messages, and breadcrumbs pass through 13 ordered redline redaction rules plus dynamic secret masking, replacing OS home paths (`/Users/<name>/`) and stripping query strings before leaving the device.
 3. **Anonymous Rotating Install ID**: Diagnostics use a random UUIDv4 unrelated to hardware or pairing keys. It rotates automatically every 180 days and can be reset manually anytime in Settings (**Reset anonymous ID**).
-4. **Transparency Preview**: Desktop Settings provides a **View recent reports** dialog showing the exact JSON payloads dispatched during the current session.
+4. **Transparency Preview**: Desktop and Mobile Settings provide a **View recent reports** dialog showing the exact JSON payloads dispatched during the current session.
 
 ---
 

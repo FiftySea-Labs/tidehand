@@ -26,6 +26,7 @@ import {
 import { FLOATING_TAB_BAR_CLEARANCE } from '../../src/components/FloatingGlassTabBar';
 import { HostSwitcherModal } from '../../src/components/HostSwitcherModal';
 import { Reicon } from '../../src/components/Reicon';
+import { SafeModal } from '../../src/components/SafeModal';
 import { useAdaptiveLayout } from '../../src/components/ResponsiveLayout';
 import { UsageOverviewModal } from '../../src/components/UsageOverviewModal';
 import { useMobileUpdates } from '../../src/context/MobileUpdateContext';
@@ -189,6 +190,7 @@ export default function SettingsTab() {
   const [showAuditPreview, setShowAuditPreview] = useState(false);
   const [diagNotice, setDiagNotice] = useState<string | null>(null);
   const [telemetryNotice, setTelemetryNotice] = useState<string | null>(null);
+  const [showRecentReportsModal, setShowRecentReportsModal] = useState(false);
   const telemetryState = useMobileTelemetryState();
   const [showHostSwitcher, setShowHostSwitcher] = useState(false);
   const [showUsageModal, setShowUsageModal] = useState(false);
@@ -1484,6 +1486,17 @@ export default function SettingsTab() {
               <Pressable
                 onPress={() => {
                   tapHaptic();
+                  setShowRecentReportsModal(true);
+                }}
+                style={[styles.diagBtn, { backgroundColor: theme.colors.quiet, borderColor: theme.colors.border }]}
+              >
+                <Text style={{ color: theme.colors.text, fontSize: 12, fontWeight: '600' }}>
+                  {tMobile(language, 'mobile.settings.viewRecentReports')}
+                </Text>
+              </Pressable>
+              <Pressable
+                onPress={() => {
+                  tapHaptic();
                   void WebBrowser.openBrowserAsync(MOBILE_TELEMETRY_POLICY_URL).catch(() => {});
                 }}
                 style={[styles.diagBtn, { backgroundColor: theme.colors.quiet, borderColor: theme.colors.border }]}
@@ -1493,6 +1506,67 @@ export default function SettingsTab() {
                 </Text>
               </Pressable>
             </View>
+            <SafeModal
+              visible={showRecentReportsModal}
+              animationType="slide"
+              presentationStyle="pageSheet"
+              onRequestClose={() => setShowRecentReportsModal(false)}
+            >
+              {() => (
+                <SafeAreaView style={{ flex: 1, backgroundColor: theme.colors.background }}>
+                  <View
+                    style={{
+                      flexDirection: 'row',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      paddingHorizontal: 18,
+                      paddingVertical: 14,
+                      borderBottomWidth: StyleSheet.hairlineWidth,
+                      borderBottomColor: theme.colors.border,
+                    }}
+                  >
+                    <Text style={{ color: theme.colors.text, fontSize: 16, fontWeight: '600' }}>
+                      {tMobile(language, 'mobile.settings.recentReportsTitle')}
+                    </Text>
+                    <Pressable onPress={() => setShowRecentReportsModal(false)} hitSlop={8}>
+                      <Text style={{ color: theme.colors.accent, fontSize: 14, fontWeight: '600' }}>
+                        {tMobile(language, 'mobile.settings.telemetryNoticeGotIt')}
+                      </Text>
+                    </Pressable>
+                  </View>
+                  <ScrollView contentContainerStyle={{ padding: 18, gap: 12 }}>
+                    <Text style={{ color: theme.colors.textSecondary, fontSize: 12.5, lineHeight: 18 }}>
+                      {tMobile(language, 'mobile.settings.recentReportsSubtitle')}
+                    </Text>
+                    {telemetryState.recentDispatched.length === 0 ? (
+                      <Text style={{ color: theme.colors.muted, fontSize: 13 }}>
+                        {tMobile(language, 'mobile.settings.noRecentReportsYet')}
+                      </Text>
+                    ) : (
+                      <View
+                        style={{
+                          backgroundColor: theme.colors.quiet,
+                          borderRadius: 12,
+                          padding: 12,
+                        }}
+                      >
+                        <Text
+                          selectable
+                          style={{
+                            color: theme.colors.text,
+                            fontFamily: Platform.OS === 'ios' ? 'Menlo' : 'monospace',
+                            fontSize: 11.5,
+                            lineHeight: 16,
+                          }}
+                        >
+                          {JSON.stringify(telemetryState.recentDispatched, null, 2)}
+                        </Text>
+                      </View>
+                    )}
+                  </ScrollView>
+                </SafeAreaView>
+              )}
+            </SafeModal>
             {telemetryNotice ? (
               <Text style={{ color: theme.colors.successFg, fontSize: 11.5, fontWeight: '600' }}>
                 {telemetryNotice}

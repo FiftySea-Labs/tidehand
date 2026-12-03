@@ -73,10 +73,10 @@ export default function PairScreen() {
   }, [activeExpiresAt]);
 
   const runPair = useCallback(
-    async (payload: PairUriPayload) => {
+    async (payload: PairUriPayload, method: 'qr' | 'manual' = 'qr') => {
       setLocalError(null);
       setScanOpen(false);
-      const ok = await pairWithPayload(payload);
+      const ok = await pairWithPayload(payload, { method });
       if (ok) {
         if (Platform.OS === 'ios') {
           void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
@@ -106,7 +106,7 @@ export default function PairScreen() {
       setLocalError(tMobile(language, 'mobile.pair.invalidPairingLink'));
       return;
     }
-    await runPair(parsed);
+    await runPair(parsed, 'manual');
   }
 
   const busy =
@@ -118,7 +118,7 @@ export default function PairScreen() {
     return (
       <PairQrScanner
         language={language}
-        onScanned={(payload) => void runPair(payload)}
+        onScanned={(payload) => void runPair(payload, 'qr')}
         onClose={() => setScanOpen(false)}
         onSwitchToPaste={() => {
           setScanOpen(false);

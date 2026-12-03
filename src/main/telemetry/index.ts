@@ -15,8 +15,14 @@ import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync 
 import { homedir, release as osRelease } from 'node:os';
 import { join } from 'node:path';
 import {
+  ActivityTracker,
+  type AppActiveTrigger,
+  buildPairingOutcomeEvent,
   type CaptureCrashContext,
   createFetchTelemetryTransport,
+  type DailyFeatureKey,
+  DailyFeatureTracker,
+  detectAppUpgrade,
   ensureInstallId,
   evaluateTelemetryGate,
   formatInstallIdPreview,
@@ -24,6 +30,11 @@ import {
   isRestrictedPrivacyRegion,
   isTelemetryDisabledByEnv,
   normalizeTelemetryEnvironment,
+  normalizeTelemetryLanguage,
+  normalizeTelemetryThemeMode,
+  normalizeTelemetryThemePreset,
+  type OnboardingStepName,
+  OnboardingTracker,
   type ParsedSentryDsn,
   type ParsedTelemetryEndpoint,
   parsePersistedPreferences,
@@ -73,6 +84,7 @@ export interface CreateDesktopTelemetryOptions {
   regionRestrictedOverride?: boolean;
   fetchImpl?: typeof fetch;
   getLanguage?: () => string | undefined;
+  getAppearance?: () => { mode?: string; preset?: string } | undefined;
   openExternalUrl?: (url: string) => Promise<void>;
   onSyncCrashReporter?: (payload: CrashReporterSyncPayload) => void;
   now?: () => number;
@@ -174,6 +186,37 @@ export function createDesktopTelemetryService(options: CreateDesktopTelemetryOpt
   const anyConfigured = Boolean(endpoint || sentryDsn);
   let cachedInstallId = '';
   let cachedInstallIdCreatedAt = 0;
+
+  const activityTracker = new ActivityTracker();
+  const dailyFeatureTracker = new DailyFeatureTracker();
+  const onboardingTracker = new OnboardingTracker();
+
+  function currentFeatureAppearance() {
+    const snap = options.getAppearance?.();
+    return {
+      themeMode: normalizeTelemetryThemeMode(snap?.mode),
+      themePreset: normalizeTelemetryThemePreset(snap?.preset),
+      language: normalizeTelemetryLanguage(options.getLanguage?.()),
+    };
+  }
+
+  function persistMetadataPatch(patch: Partial<PersistedTelemetryPreferences>): void {
+    if (!anyConfigured) return;
+    const parsed = loadParsedPreferences();
+    if (parsed.corrupt) return;
+    const seeded: PersistedTelemetryPreferences =
+      !parsed.preferences.installId && cachedInstallId
+        ? { ...parsed.preferences, installId: cachedInstallId, installIdCreatedAt: cachedInstallIdCreatedAt }
+        : parsed.preferences;
+    const ensured = ensureInstallId(seeded, now()).preferences;
+    cachedInstallId = ensured.installId!;
+    cachedInstallIdCreatedAt = ensured.installIdCreatedAt!;
+    try {
+      persistPreferences({ ...ensured, ...patch });
+    } catch {
+      // Never block app flow on non-critical metadata persistence.
+    }
+  }
 
   function resolveStateSnapshot(optionsArg: { persistIfAllowed?: boolean } = {}) {
     const nowMs = now();
@@ -421,6 +464,57 @@ export function createDesktopTelemetryService(options: CreateDesktopTelemetryOpt
     return queue.enqueue(rawEvent);
   }
 
+  function recordActivity(trigger: AppActiveTrigger): boolean {
+    if (!queue || checkGate('diagnostics').kind !== 'allowed') return false;
+    const event = activityTracker.record(trigger, now());
+    if (!event) return false;
+    return queue.enqueue(event);
+  }
+
+  function recordFeatureUsed(feature: DailyFeatureKey): void {
+    if (!queue || checkGate('diagnostics').kind !== 'allowed') return;
+    const rollover = dailyFeatureTracker.mark(feature, currentFeatureAppearance(), now());
+    if (rollover) {
+      if (queue.enqueue(rollover.event)) {
+        persistMetadataPatch({ lastFeatureDailyDate: rollover.dateKey });
+      }
+    }
+  }
+
+  function flushDailyFeatures(): boolean {
+    if (!queue || checkGate('diagnostics').kind !== 'allowed') return false;
+    const emission = dailyFeatureTracker.flush(currentFeatureAppearance(), now());
+    if (!emission) return false;
+    const enqueued = queue.enqueue(emission.event);
+    if (enqueued) {
+      persistMetadataPatch({ lastFeatureDailyDate: emission.dateKey });
+    }
+    return enqueued;
+  }
+
+  function recordOnboardingStep(step: OnboardingStepName): boolean {
+    if (!queue || checkGate('diagnostics').kind !== 'allowed') return false;
+    const result = onboardingTracker.mark(step, now());
+    if (!result) return false;
+    const enqueued = queue.enqueue(result.event);
+    if (enqueued) {
+      persistMetadataPatch({ completedOnboardingSteps: result.completedSteps });
+    }
+    return enqueued;
+  }
+
+  function recordPairingOutcome(input: {
+    route: 'lan' | 'relay';
+    method: 'qr' | 'manual';
+    outcome: 'succeeded' | 'failed';
+    failCode?: string;
+  }): boolean {
+    if (!queue || checkGate('diagnostics').kind !== 'allowed') return false;
+    const event = buildPairingOutcomeEvent({ ...input, nowMs: now() });
+    if (!event) return false;
+    return queue.enqueue(event);
+  }
+
   function addBreadcrumb(category: string, message: string, level: 'info' | 'warning' | 'error' = 'info'): void {
     if (!crashReporterWithFallback) return;
     if (checkGate('crash').kind !== 'allowed') return;
@@ -450,12 +544,56 @@ export function createDesktopTelemetryService(options: CreateDesktopTelemetryOpt
 
   async function initialize(): Promise<void> {
     await syncRuntimeState();
+    const parsed = loadParsedPreferences();
+    if (!parsed.corrupt) {
+      dailyFeatureTracker.setLastEmittedDateKey(parsed.preferences.lastFeatureDailyDate ?? null);
+      onboardingTracker.hydrate(parsed.preferences.completedOnboardingSteps ?? []);
+      if (anyConfigured && checkGate('diagnostics').kind === 'allowed') {
+        const prevVersion = parsed.preferences.lastSeenAppVersion;
+        if (prevVersion !== options.appVersion) {
+          const upgradeEvent = detectAppUpgrade({
+            prevVersion,
+            currentVersion: options.appVersion,
+            source: 'native',
+            nowMs: now(),
+          });
+          if (upgradeEvent) {
+            recordEvent(upgradeEvent);
+          }
+          persistMetadataPatch({ lastSeenAppVersion: options.appVersion });
+        }
+        recordActivity('launch');
+        recordOnboardingStep('opened');
+      }
+    }
+  }
+
+  async function flushNow(): Promise<void> {
+    await queue?.flushNow();
   }
 
   async function close(): Promise<void> {
-    await queue?.close();
+    flushDailyFeatures();
+    if (queue) {
+      await Promise.race([
+        queue.flushNow().catch(() => {}),
+        new Promise<void>((resolve) => {
+          const timer = setTimeout(resolve, 1_500);
+          timer.unref?.();
+        }),
+      ]);
+      await queue.close();
+    }
     crashReporterWithFallback?.setEnabled(false);
   }
+
+  const ALLOWED_RENDERER_FEATURES = new Set<DailyFeatureKey>(['bot', 'flow', 'groupChat', 'library', 'remoteMobile']);
+  const ALLOWED_RENDERER_ONBOARDING = new Set<OnboardingStepName>([
+    'opened',
+    'model_configured',
+    'first_turn_sent',
+    'mobile_paired',
+  ]);
 
   const handlers: Handlers = {
     'telemetry.getState': () => getPublicState(),
@@ -471,6 +609,28 @@ export function createDesktopTelemetryService(options: CreateDesktopTelemetryOpt
       return updatePreferences(patch);
     },
     'telemetry.resetInstallId': () => resetInstallId(),
+    'telemetry.recordRendererEvent': (input) => {
+      const kind = typeof input.kind === 'string' ? input.kind : '';
+      if (kind === 'interaction') {
+        return { recorded: recordActivity('interaction') };
+      }
+      if (kind === 'feature') {
+        const feature = typeof input.feature === 'string' ? (input.feature as DailyFeatureKey) : undefined;
+        if (feature && ALLOWED_RENDERER_FEATURES.has(feature)) {
+          recordFeatureUsed(feature);
+          return { recorded: true };
+        }
+        return { recorded: false };
+      }
+      if (kind === 'onboarding') {
+        const step = typeof input.step === 'string' ? (input.step as OnboardingStepName) : undefined;
+        if (step && ALLOWED_RENDERER_ONBOARDING.has(step)) {
+          return { recorded: recordOnboardingStep(step) };
+        }
+        return { recorded: false };
+      }
+      return { recorded: false };
+    },
     'telemetry.reportRendererCrash': async (input) => {
       const message = typeof input.message === 'string' ? input.message : 'Renderer error';
       const sent = await captureRendererCrash({
@@ -498,6 +658,12 @@ export function createDesktopTelemetryService(options: CreateDesktopTelemetryOpt
     updatePreferences,
     resetInstallId,
     recordEvent,
+    recordActivity,
+    recordFeatureUsed,
+    flushDailyFeatures,
+    recordOnboardingStep,
+    recordPairingOutcome,
+    flushNow,
     addBreadcrumb,
     captureException,
     captureRendererCrash,
