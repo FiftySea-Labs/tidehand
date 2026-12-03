@@ -68,7 +68,7 @@ export default {
     updates: updatesConfig,
     ios: {
       bundleIdentifier: BUNDLE_ID,
-      buildNumber: '28',
+      buildNumber: '29',
       supportsTablet: true,
       ...(appleTeamId ? { appleTeamId } : {}),
       entitlements: {
@@ -112,7 +112,7 @@ export default {
     },
     android: {
       package: ANDROID_PACKAGE,
-      versionCode: 15,
+      versionCode: 16,
       edgeToEdgeEnabled: true,
       softwareKeyboardLayoutMode: 'resize',
       ...(googleServicesFile ? { googleServicesFile } : {}),
