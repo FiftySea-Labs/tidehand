@@ -10,8 +10,7 @@ import {
   Text,
   View,
 } from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
-import { SafeModal } from './SafeModal';
+import { AdaptiveSheetModal } from './AdaptiveSheetFrame';
 import type {
   MobileMcpOptOut,
   MobileMcpServerSummary,
@@ -207,185 +206,98 @@ export function CapabilitiesOverviewModal(props: {
   }
 
   return (
-    <SafeModal
-      visible={props.visible}
-      animationType="slide"
-      presentationStyle={Platform.OS === 'ios' ? 'pageSheet' : 'fullScreen'}
-      onRequestClose={props.onClose}
-    >
-      <SafeAreaView style={[styles.screen, { backgroundColor: theme.colors.background }]} edges={['top', 'bottom']}>
-        <View style={[styles.header, { borderBottomColor: theme.colors.border }]}>
-          <Text style={{ color: theme.colors.text, fontSize: 18, fontWeight: '700', flex: 1 }} numberOfLines={1}>
-            {props.botName
-              ? tMobile(props.language, 'mobile.bots.capabilities', { botName: props.botName })
-              : tMobile(props.language, 'mobile.settings.aiCapabilities')}
+    <AdaptiveSheetModal visible={props.visible} onClose={props.onClose} maxWidth={760}>
+      <View style={[styles.header, { borderBottomColor: theme.colors.border }]}>
+        <Text style={{ color: theme.colors.text, fontSize: 18, fontWeight: '700', flex: 1 }} numberOfLines={1}>
+          {props.botName
+            ? tMobile(props.language, 'mobile.bots.capabilities', { botName: props.botName })
+            : tMobile(props.language, 'mobile.settings.aiCapabilities')}
+        </Text>
+        <Pressable onPress={() => void reload()} hitSlop={8} style={{ paddingHorizontal: 6, paddingVertical: 4 }}>
+          <Text style={{ color: theme.colors.accent, fontSize: 13.5, fontWeight: '600' }}>
+            {tMobile(props.language, 'common.action.refresh')}
           </Text>
-          <Pressable onPress={() => void reload()} hitSlop={8} style={{ paddingHorizontal: 6, paddingVertical: 4 }}>
-            <Text style={{ color: theme.colors.accent, fontSize: 13.5, fontWeight: '600' }}>
-              {tMobile(props.language, 'common.action.refresh')}
-            </Text>
-          </Pressable>
-          <Pressable onPress={props.onClose} hitSlop={8} style={{ padding: 4 }}>
-            <Reicon name="x" color={theme.colors.muted} size={18} />
-          </Pressable>
-        </View>
+        </Pressable>
+        <Pressable onPress={props.onClose} hitSlop={8} style={{ padding: 4 }}>
+          <Reicon name="x" color={theme.colors.muted} size={18} />
+        </Pressable>
+      </View>
 
-        <View style={{ paddingHorizontal: 16, paddingTop: 12 }}>
-          <View style={[styles.segTrack, { backgroundColor: theme.colors.quiet, borderRadius: theme.radius.pill }]}>
-            {(['mcp', 'skills'] as const).map((key) => {
-              const active = tab === key;
-              return (
-                <Pressable
-                  key={key}
-                  onPress={() => setTab(key)}
-                  style={[
-                    styles.segBtn,
-                    {
-                      backgroundColor: active ? theme.colors.surface : 'transparent',
-                      borderRadius: theme.radius.pill,
-                    },
-                  ]}
+      <View style={{ paddingHorizontal: 16, paddingTop: 12 }}>
+        <View style={[styles.segTrack, { backgroundColor: theme.colors.quiet, borderRadius: theme.radius.pill }]}>
+          {(['mcp', 'skills'] as const).map((key) => {
+            const active = tab === key;
+            return (
+              <Pressable
+                key={key}
+                onPress={() => setTab(key)}
+                style={[
+                  styles.segBtn,
+                  {
+                    backgroundColor: active ? theme.colors.surface : 'transparent',
+                    borderRadius: theme.radius.pill,
+                  },
+                ]}
+              >
+                <Text
+                  style={{
+                    color: active ? theme.colors.text : theme.colors.muted,
+                    fontSize: 13.5,
+                    fontWeight: active ? '600' : '500',
+                  }}
                 >
-                  <Text
-                    style={{
-                      color: active ? theme.colors.text : theme.colors.muted,
-                      fontSize: 13.5,
-                      fontWeight: active ? '600' : '500',
-                    }}
-                  >
-                    {key === 'mcp'
-                      ? `MCP (${servers.length})`
-                      : tMobile(props.language, 'mobile.bots.skills', { count: skills.length })}
-                  </Text>
-                </Pressable>
-              );
-            })}
-          </View>
-        </View>
-
-        {notice ? (
-          <View
-            style={[
-              styles.noticeBar,
-              {
-                backgroundColor: notice.kind === 'error' ? theme.colors.dangerBg : theme.colors.quiet,
-              },
-            ]}
-          >
-            <Text
-              style={{
-                color: notice.kind === 'error' ? theme.colors.dangerFg : theme.colors.textSecondary,
-                fontSize: 12.5,
-                lineHeight: 18,
-              }}
-            >
-              {notice.text}
-            </Text>
-          </View>
-        ) : null}
-
-        <ScrollView contentContainerStyle={styles.body}>
-          {loading && servers.length === 0 && skills.length === 0 ? (
-            <View style={styles.centerBox}>
-              <ActivityIndicator color={theme.colors.accent} />
-            </View>
-          ) : tab === 'mcp' ? (
-            servers.length === 0 ? (
-              <View style={styles.centerBox}>
-                <Text style={{ color: theme.colors.muted, fontSize: 14 }}>
-                  {tMobile(props.language, 'mobile.bots.noMcpServersConfiguredOn')}
+                  {key === 'mcp'
+                    ? `MCP (${servers.length})`
+                    : tMobile(props.language, 'mobile.bots.skills', { count: skills.length })}
                 </Text>
-              </View>
-            ) : (
-              <View style={[styles.card, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border }]}>
-                {servers.map((srv, idx) => {
-                  const isReady = srv.enabled && srv.status === 'ready';
-                  const boundToBot = isReady && !optedOutServerIds.has(srv.id);
-                  const rowBusy = busyKey === `mcp:${srv.id}` || busyKey === `mcp-bind:${srv.id}`;
-                  return (
-                    <View
-                      key={srv.id}
-                      style={[
-                        styles.itemRow,
-                        {
-                          borderTopWidth: idx === 0 ? 0 : StyleSheet.hairlineWidth,
-                          borderTopColor: theme.colors.border,
-                        },
-                      ]}
-                    >
-                      <View style={{ flex: 1, gap: 4 }}>
-                        <View style={styles.titleRow}>
-                          <Text style={{ color: theme.colors.text, fontSize: 15, fontWeight: '600' }} numberOfLines={1}>
-                            {srv.name}
-                          </Text>
-                          {srv.holdsSecrets ? (
-                            <Reicon name="lock" color={theme.colors.muted} size={12} boxSize={14} />
-                          ) : null}
-                        </View>
-                        <Text style={{ color: theme.colors.muted, fontSize: 12 }} numberOfLines={1}>
-                          {srv.transport.toUpperCase()} · {formatCapabilityStatus(srv.status, props.language)} ·{' '}
-                          {srv.tools.length} {tMobile(props.language, 'mobile.bots.tools')}
-                        </Text>
-                      </View>
+              </Pressable>
+            );
+          })}
+        </View>
+      </View>
 
-                      {props.canManage ? (
-                        <View style={styles.actionRow}>
-                          {props.botId && isReady ? (
-                            <Pressable
-                              disabled={rowBusy}
-                              onPress={() => void handleToggleMcpBinding(srv, boundToBot)}
-                              style={[
-                                styles.bindPill,
-                                {
-                                  backgroundColor: boundToBot ? theme.colors.selected : theme.colors.quiet,
-                                  borderRadius: theme.radius.pill,
-                                },
-                              ]}
-                            >
-                              <Text
-                                style={{
-                                  color: boundToBot ? theme.colors.accent : theme.colors.textSecondary,
-                                  fontSize: 12,
-                                  fontWeight: '600',
-                                }}
-                              >
-                                {boundToBot
-                                  ? tMobile(props.language, 'mobile.bots.bound')
-                                  : tMobile(props.language, 'mobile.bots.bind')}
-                              </Text>
-                            </Pressable>
-                          ) : null}
-                          <Switch
-                            value={srv.enabled}
-                            disabled={rowBusy}
-                            onValueChange={(val) => void handleToggleMcp(srv, val)}
-                            trackColor={{ false: theme.colors.quiet, true: theme.colors.accent }}
-                          />
-                        </View>
-                      ) : null}
-                    </View>
-                  );
-                })}
-              </View>
-            )
-          ) : skills.length === 0 ? (
+      {notice ? (
+        <View
+          style={[
+            styles.noticeBar,
+            {
+              backgroundColor: notice.kind === 'error' ? theme.colors.dangerBg : theme.colors.quiet,
+            },
+          ]}
+        >
+          <Text
+            style={{
+              color: notice.kind === 'error' ? theme.colors.dangerFg : theme.colors.textSecondary,
+              fontSize: 12.5,
+              lineHeight: 18,
+            }}
+          >
+            {notice.text}
+          </Text>
+        </View>
+      ) : null}
+
+      <ScrollView contentContainerStyle={styles.body}>
+        {loading && servers.length === 0 && skills.length === 0 ? (
+          <View style={styles.centerBox}>
+            <ActivityIndicator color={theme.colors.accent} />
+          </View>
+        ) : tab === 'mcp' ? (
+          servers.length === 0 ? (
             <View style={styles.centerBox}>
               <Text style={{ color: theme.colors.muted, fontSize: 14 }}>
-                {tMobile(props.language, 'mobile.bots.noLocalSkillsInstalledOn')}
+                {tMobile(props.language, 'mobile.bots.noMcpServersConfiguredOn')}
               </Text>
             </View>
           ) : (
             <View style={[styles.card, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border }]}>
-              {skills.map((skill, idx) => {
-                const isReady = skill.enabled && skill.status === 'ready';
-                const optedOut = props.botId
-                  ? (skill.optOuts ?? []).some((ref) => ref.kind === 'bot' && ref.id === props.botId)
-                  : false;
-                const activeOnBot = isReady && !optedOut;
-                const rowBusy = busyKey === `skill:${skill.id}` || busyKey === `skill-bind:${skill.id}`;
+              {servers.map((srv, idx) => {
+                const isReady = srv.enabled && srv.status === 'ready';
+                const boundToBot = isReady && !optedOutServerIds.has(srv.id);
+                const rowBusy = busyKey === `mcp:${srv.id}` || busyKey === `mcp-bind:${srv.id}`;
                 return (
                   <View
-                    key={skill.id}
+                    key={srv.id}
                     style={[
                       styles.itemRow,
                       {
@@ -395,13 +307,17 @@ export function CapabilitiesOverviewModal(props: {
                     ]}
                   >
                     <View style={{ flex: 1, gap: 4 }}>
-                      <Text style={{ color: theme.colors.text, fontSize: 15, fontWeight: '600' }} numberOfLines={1}>
-                        {skill.name}
-                      </Text>
+                      <View style={styles.titleRow}>
+                        <Text style={{ color: theme.colors.text, fontSize: 15, fontWeight: '600' }} numberOfLines={1}>
+                          {srv.name}
+                        </Text>
+                        {srv.holdsSecrets ? (
+                          <Reicon name="lock" color={theme.colors.muted} size={12} boxSize={14} />
+                        ) : null}
+                      </View>
                       <Text style={{ color: theme.colors.muted, fontSize: 12 }} numberOfLines={1}>
-                        {skill.description
-                          ? skill.description
-                          : `${formatCapabilityStatus(skill.status, props.language)} · ${tMobile(props.language, 'mobile.bots.defaultOnAllBots')}`}
+                        {srv.transport.toUpperCase()} · {formatCapabilityStatus(srv.status, props.language)} ·{' '}
+                        {srv.tools.length} {tMobile(props.language, 'mobile.bots.tools')}
                       </Text>
                     </View>
 
@@ -410,32 +326,32 @@ export function CapabilitiesOverviewModal(props: {
                         {props.botId && isReady ? (
                           <Pressable
                             disabled={rowBusy}
-                            onPress={() => void handleToggleSkillBinding(skill, activeOnBot)}
+                            onPress={() => void handleToggleMcpBinding(srv, boundToBot)}
                             style={[
                               styles.bindPill,
                               {
-                                backgroundColor: activeOnBot ? theme.colors.selected : theme.colors.quiet,
+                                backgroundColor: boundToBot ? theme.colors.selected : theme.colors.quiet,
                                 borderRadius: theme.radius.pill,
                               },
                             ]}
                           >
                             <Text
                               style={{
-                                color: activeOnBot ? theme.colors.accent : theme.colors.textSecondary,
+                                color: boundToBot ? theme.colors.accent : theme.colors.textSecondary,
                                 fontSize: 12,
                                 fontWeight: '600',
                               }}
                             >
-                              {activeOnBot
-                                ? tMobile(props.language, 'mobile.bots.activeOnBot')
-                                : tMobile(props.language, 'mobile.bots.offOnBot')}
+                              {boundToBot
+                                ? tMobile(props.language, 'mobile.bots.bound')
+                                : tMobile(props.language, 'mobile.bots.bind')}
                             </Text>
                           </Pressable>
                         ) : null}
                         <Switch
-                          value={skill.enabled}
+                          value={srv.enabled}
                           disabled={rowBusy}
-                          onValueChange={(val) => void handleToggleSkill(skill, val)}
+                          onValueChange={(val) => void handleToggleMcp(srv, val)}
                           trackColor={{ false: theme.colors.quiet, true: theme.colors.accent }}
                         />
                       </View>
@@ -444,14 +360,90 @@ export function CapabilitiesOverviewModal(props: {
                 );
               })}
             </View>
-          )}
+          )
+        ) : skills.length === 0 ? (
+          <View style={styles.centerBox}>
+            <Text style={{ color: theme.colors.muted, fontSize: 14 }}>
+              {tMobile(props.language, 'mobile.bots.noLocalSkillsInstalledOn')}
+            </Text>
+          </View>
+        ) : (
+          <View style={[styles.card, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border }]}>
+            {skills.map((skill, idx) => {
+              const isReady = skill.enabled && skill.status === 'ready';
+              const optedOut = props.botId
+                ? (skill.optOuts ?? []).some((ref) => ref.kind === 'bot' && ref.id === props.botId)
+                : false;
+              const activeOnBot = isReady && !optedOut;
+              const rowBusy = busyKey === `skill:${skill.id}` || busyKey === `skill-bind:${skill.id}`;
+              return (
+                <View
+                  key={skill.id}
+                  style={[
+                    styles.itemRow,
+                    {
+                      borderTopWidth: idx === 0 ? 0 : StyleSheet.hairlineWidth,
+                      borderTopColor: theme.colors.border,
+                    },
+                  ]}
+                >
+                  <View style={{ flex: 1, gap: 4 }}>
+                    <Text style={{ color: theme.colors.text, fontSize: 15, fontWeight: '600' }} numberOfLines={1}>
+                      {skill.name}
+                    </Text>
+                    <Text style={{ color: theme.colors.muted, fontSize: 12 }} numberOfLines={1}>
+                      {skill.description
+                        ? skill.description
+                        : `${formatCapabilityStatus(skill.status, props.language)} · ${tMobile(props.language, 'mobile.bots.defaultOnAllBots')}`}
+                    </Text>
+                  </View>
 
-          <Text style={{ color: theme.colors.muted, fontSize: 12, lineHeight: 18, paddingHorizontal: 4 }}>
-            {tMobile(props.language, 'mobile.bots.addingOrRemovingMcpServers')}
-          </Text>
-        </ScrollView>
-      </SafeAreaView>
-    </SafeModal>
+                  {props.canManage ? (
+                    <View style={styles.actionRow}>
+                      {props.botId && isReady ? (
+                        <Pressable
+                          disabled={rowBusy}
+                          onPress={() => void handleToggleSkillBinding(skill, activeOnBot)}
+                          style={[
+                            styles.bindPill,
+                            {
+                              backgroundColor: activeOnBot ? theme.colors.selected : theme.colors.quiet,
+                              borderRadius: theme.radius.pill,
+                            },
+                          ]}
+                        >
+                          <Text
+                            style={{
+                              color: activeOnBot ? theme.colors.accent : theme.colors.textSecondary,
+                              fontSize: 12,
+                              fontWeight: '600',
+                            }}
+                          >
+                            {activeOnBot
+                              ? tMobile(props.language, 'mobile.bots.activeOnBot')
+                              : tMobile(props.language, 'mobile.bots.offOnBot')}
+                          </Text>
+                        </Pressable>
+                      ) : null}
+                      <Switch
+                        value={skill.enabled}
+                        disabled={rowBusy}
+                        onValueChange={(val) => void handleToggleSkill(skill, val)}
+                        trackColor={{ false: theme.colors.quiet, true: theme.colors.accent }}
+                      />
+                    </View>
+                  ) : null}
+                </View>
+              );
+            })}
+          </View>
+        )}
+
+        <Text style={{ color: theme.colors.muted, fontSize: 12, lineHeight: 18, paddingHorizontal: 4 }}>
+          {tMobile(props.language, 'mobile.bots.addingOrRemovingMcpServers')}
+        </Text>
+      </ScrollView>
+    </AdaptiveSheetModal>
   );
 }
 

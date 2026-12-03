@@ -12,6 +12,7 @@ import {
 } from 'react-native';
 import * as Haptics from 'expo-haptics';
 import { type Href, useRouter } from 'expo-router';
+import { useIsFocused } from '@react-navigation/native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useShallow } from 'zustand/react/shallow';
 import { BotEditorModal } from '../../src/components/BotEditorModal';
@@ -22,6 +23,8 @@ import { GroupCreateModal } from '../../src/components/GroupChatModals';
 import { HostSwitcherModal } from '../../src/components/HostSwitcherModal';
 import { Reicon } from '../../src/components/Reicon';
 import { useAdaptiveLayout } from '../../src/components/ResponsiveLayout';
+import { hasActiveModalKeyScope } from '../../src/features/keyboard/keyCommands';
+import { useKeyCommand } from '../../src/features/keyboard/useKeyCommand';
 import {
   ManageGroupsAndSortModal,
   RosterCreateActionSheet,
@@ -267,6 +270,7 @@ const GroupRosterRow = React.memo(function GroupRosterRow(props: {
 
 export default function BotsTab() {
   const router = useRouter();
+  const isFocused = useIsFocused();
   const adaptive = useAdaptiveLayout();
   const { theme } = useMobileTheme();
   const { language, connectionState, activeHost, effectiveAcl, hostCapabilities, hostPoolEntries } =
@@ -396,6 +400,16 @@ export default function BotsTab() {
   const allowCreateBot = canCreateBotOnHost(effectiveAcl, hostCapabilities);
   const allowGlobalSearch = canGlobalSearchOnHost(hostCapabilities);
   const allowLibrary = canViewLibraryOnHost(hostCapabilities);
+
+  useKeyCommand(
+    'search',
+    () => {
+      if (hasActiveModalKeyScope()) return false;
+      setShowGlobalSearch(true);
+      return true;
+    },
+    isFocused && allowGlobalSearch && !showGlobalSearch,
+  );
   const showPlusHeaderAction = ownerAccess || allowCreateBot;
   const createMenuTransitionRef = useRef(createModalTransitionController());
   useEffect(() => {

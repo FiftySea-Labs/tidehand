@@ -1,5 +1,8 @@
 import Constants from 'expo-constants';
-import { Platform } from 'react-native';
+import { Dimensions, Platform } from 'react-native';
+import { resolveFallbackDeviceName } from './deviceIdentity';
+
+export { resolveFallbackDeviceName, TABLET_SHORTEST_SIDE_DP } from './deviceIdentity';
 
 /**
  * Resolves a human-readable device name and platform for QR pairing approval
@@ -11,8 +14,11 @@ export function resolveMobileDeviceIdentity(): { deviceName: string; platform: '
   if (rawName) {
     return { deviceName: rawName.slice(0, 80), platform };
   }
+  const isPad = platform === 'ios' && Boolean((Platform as { isPad?: boolean }).isPad);
+  const screen = Dimensions.get('window');
+  const shortestSide = Math.min(screen.width, screen.height);
   return {
-    deviceName: platform === 'ios' ? 'iPhone' : 'Android Phone',
+    deviceName: resolveFallbackDeviceName(platform, isPad, shortestSide),
     platform,
   };
 }

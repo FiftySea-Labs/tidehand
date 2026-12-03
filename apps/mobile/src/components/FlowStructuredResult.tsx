@@ -11,6 +11,7 @@ import type { MobileTurnChangeSetSummary } from '../features/files/diffAndFilesS
 import { tMobile, type MobileLanguage } from '../i18n';
 import { useMobileTheme } from '../theme/ThemeProvider';
 import { Reicon } from './Reicon';
+import { useAdaptiveLayout } from './ResponsiveLayout';
 import { HighlightedCodeText, RichMessageContent } from './RichMessageContent';
 import { SafeModal, useRetainedModalValue } from './SafeModal';
 import { TurnChangesCard } from './TurnChangesAndDiff';
@@ -144,6 +145,7 @@ export function FlowDefinitionModal(props: {
   onClose: () => void;
 }) {
   const { theme } = useMobileTheme();
+  const adaptive = useAdaptiveLayout();
   const [selectedVersion, setSelectedVersion] = useState<number | null>(null);
   const [versionSnapshot, setVersionSnapshot] = useState<MobileFlowSummary | null>(null);
   const [loadingVersion, setLoadingVersion] = useState(false);
@@ -180,10 +182,20 @@ export function FlowDefinitionModal(props: {
 
   return (
     <SafeModal visible={props.visible} transparent animationType="fade" onRequestClose={props.onClose}>
-      <Pressable style={styles.backdrop} onPress={props.onClose}>
+      <Pressable
+        style={[styles.backdrop, adaptive.useCenteredModal ? { justifyContent: 'center', alignItems: 'center' } : null]}
+        onPress={props.onClose}
+      >
         <Pressable
           onPress={() => {}}
-          style={[styles.sheet, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border }]}
+          style={[
+            styles.sheet,
+            {
+              backgroundColor: theme.colors.surface,
+              borderColor: theme.colors.border,
+              width: adaptive.useCenteredModal ? adaptive.modalCardWidth : '100%',
+            },
+          ]}
         >
           <View style={[styles.sheetHead, { borderBottomColor: theme.colors.border }]}>
             <Text style={{ color: theme.colors.text, fontSize: 16, fontWeight: '700', flex: 1 }} numberOfLines={1}>
@@ -318,6 +330,7 @@ export function ScheduleOccurrencesModal(props: {
   onClose: () => void;
 }) {
   const { theme } = useMobileTheme();
+  const adaptive = useAdaptiveLayout();
   const [items, setItems] = useState<MobileScheduleOccurrence[]>([]);
   const [loading, setLoading] = useState(false);
   const [retainedRule, clearRetainedRule] = useRetainedModalValue(props.rule);
@@ -356,10 +369,20 @@ export function ScheduleOccurrencesModal(props: {
       onRequestClose={props.onClose}
       onDismiss={clearRetainedRule}
     >
-      <Pressable style={styles.backdrop} onPress={props.onClose}>
+      <Pressable
+        style={[styles.backdrop, adaptive.useCenteredModal ? { justifyContent: 'center', alignItems: 'center' } : null]}
+        onPress={props.onClose}
+      >
         <Pressable
           onPress={() => {}}
-          style={[styles.sheet, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border }]}
+          style={[
+            styles.sheet,
+            {
+              backgroundColor: theme.colors.surface,
+              borderColor: theme.colors.border,
+              width: adaptive.useCenteredModal ? adaptive.modalCardWidth : '100%',
+            },
+          ]}
         >
           <View style={[styles.sheetHead, { borderBottomColor: theme.colors.border }]}>
             <View style={{ flex: 1, gap: 2 }}>

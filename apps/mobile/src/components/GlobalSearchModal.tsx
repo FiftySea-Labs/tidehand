@@ -11,11 +11,10 @@ import {
   View,
   type ListRenderItemInfo,
 } from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
 import type { MobileGlobalSearchHit, MobileGlobalSearchKind } from '../features/bots/controlAndInsightsStore';
 import { formatRemoteErrorMessage } from '../features/security/aclPermissions';
 import { tMobile, type MobileLanguage } from '../i18n';
-import { SafeModal } from './SafeModal';
+import { AdaptiveSheetModal } from './AdaptiveSheetFrame';
 import { useMobileTheme } from '../theme/ThemeProvider';
 import { Reicon, type ReiconName } from './Reicon';
 
@@ -166,113 +165,106 @@ export function GlobalSearchModal(props: {
   );
 
   return (
-    <SafeModal
-      visible={props.visible}
-      animationType="slide"
-      presentationStyle={Platform.OS === 'ios' ? 'pageSheet' : 'fullScreen'}
-      onRequestClose={props.onClose}
-    >
-      <SafeAreaView style={[styles.screen, { backgroundColor: theme.colors.background }]} edges={['top', 'bottom']}>
-        <View style={[styles.header, { borderBottomColor: theme.colors.border }]}>
-          <View style={[styles.searchBox, { backgroundColor: theme.colors.quiet, borderRadius: theme.radius.pill }]}>
-            <Reicon name="search" color={theme.colors.muted} size={16} boxSize={20} />
-            <TextInput
-              ref={inputRef}
-              value={query}
-              onChangeText={setQuery}
-              placeholder={tMobile(props.language, 'mobile.workspace.searchBotsGroupsFlowsMessages')}
-              placeholderTextColor={theme.colors.muted}
-              returnKeyType="search"
-              autoCorrect={false}
-              style={{ flex: 1, color: theme.colors.text, fontSize: 15, paddingVertical: 8 }}
-              testID="search.global.input"
-            />
-            {query.length > 0 ? (
-              <Pressable onPress={() => setQuery('')} hitSlop={8}>
-                <Reicon name="x" color={theme.colors.muted} size={14} boxSize={18} />
-              </Pressable>
-            ) : null}
-          </View>
-          <Pressable onPress={props.onClose} hitSlop={8} style={{ paddingHorizontal: 4 }}>
-            <Text style={{ color: theme.colors.accent, fontSize: 15, fontWeight: '600' }}>
-              {tMobile(props.language, 'common.action.cancel')}
-            </Text>
-          </Pressable>
-        </View>
-
-        <ScrollView
-          horizontal
-          showsHorizontalScrollIndicator={false}
-          contentContainerStyle={styles.filterRow}
-          style={{ flexGrow: 0 }}
-        >
-          {KIND_FILTERS.map((item) => {
-            const selected = filter === item;
-            return (
-              <Pressable
-                key={item}
-                onPress={() => setFilter(item)}
-                style={[
-                  styles.filterPill,
-                  {
-                    backgroundColor: selected ? theme.colors.action : theme.colors.quiet,
-                    borderRadius: theme.radius.pill,
-                  },
-                ]}
-              >
-                <Text
-                  style={{
-                    color: selected ? theme.colors.onAction : theme.colors.textSecondary,
-                    fontSize: 12.5,
-                    fontWeight: selected ? '600' : '500',
-                  }}
-                >
-                  {kindLabel(item, props.language)}
-                </Text>
-              </Pressable>
-            );
-          })}
-        </ScrollView>
-
-        {errorText ? (
-          <View style={[styles.errorBar, { backgroundColor: theme.colors.dangerBg }]}>
-            <Text style={{ color: theme.colors.dangerFg, fontSize: 13 }}>{errorText}</Text>
-          </View>
-        ) : null}
-
-        {loading ? (
-          <View style={styles.centerBox}>
-            <ActivityIndicator color={theme.colors.accent} />
-          </View>
-        ) : !query.trim() ? (
-          <View style={styles.centerBox}>
-            <Reicon name="search" color={theme.colors.muted} size={24} boxSize={32} />
-            <Text style={{ color: theme.colors.muted, fontSize: 14, marginTop: 8 }}>
-              {tMobile(props.language, 'mobile.workspace.typeKeywordsToSearchThis')}
-            </Text>
-          </View>
-        ) : (
-          <FlatList
-            data={visibleHits}
-            keyExtractor={hitKeyExtractor}
-            renderItem={renderHit}
-            contentContainerStyle={styles.listContent}
-            keyboardShouldPersistTaps="handled"
-            keyboardDismissMode="on-drag"
-            initialNumToRender={12}
-            maxToRenderPerBatch={10}
-            windowSize={5}
-            ListEmptyComponent={
-              <View style={styles.centerBox}>
-                <Text style={{ color: theme.colors.muted, fontSize: 14 }}>
-                  {tMobile(props.language, 'mobile.workspace.noMatchingResults')}
-                </Text>
-              </View>
-            }
+    <AdaptiveSheetModal visible={props.visible} onClose={props.onClose} maxWidth={760}>
+      <View style={[styles.header, { borderBottomColor: theme.colors.border }]}>
+        <View style={[styles.searchBox, { backgroundColor: theme.colors.quiet, borderRadius: theme.radius.pill }]}>
+          <Reicon name="search" color={theme.colors.muted} size={16} boxSize={20} />
+          <TextInput
+            ref={inputRef}
+            value={query}
+            onChangeText={setQuery}
+            placeholder={tMobile(props.language, 'mobile.workspace.searchBotsGroupsFlowsMessages')}
+            placeholderTextColor={theme.colors.muted}
+            returnKeyType="search"
+            autoCorrect={false}
+            style={{ flex: 1, color: theme.colors.text, fontSize: 15, paddingVertical: 8 }}
+            testID="search.global.input"
           />
-        )}
-      </SafeAreaView>
-    </SafeModal>
+          {query.length > 0 ? (
+            <Pressable onPress={() => setQuery('')} hitSlop={8}>
+              <Reicon name="x" color={theme.colors.muted} size={14} boxSize={18} />
+            </Pressable>
+          ) : null}
+        </View>
+        <Pressable onPress={props.onClose} hitSlop={8} style={{ paddingHorizontal: 4 }}>
+          <Text style={{ color: theme.colors.accent, fontSize: 15, fontWeight: '600' }}>
+            {tMobile(props.language, 'common.action.cancel')}
+          </Text>
+        </Pressable>
+      </View>
+
+      <ScrollView
+        horizontal
+        showsHorizontalScrollIndicator={false}
+        contentContainerStyle={styles.filterRow}
+        style={{ flexGrow: 0 }}
+      >
+        {KIND_FILTERS.map((item) => {
+          const selected = filter === item;
+          return (
+            <Pressable
+              key={item}
+              onPress={() => setFilter(item)}
+              style={[
+                styles.filterPill,
+                {
+                  backgroundColor: selected ? theme.colors.action : theme.colors.quiet,
+                  borderRadius: theme.radius.pill,
+                },
+              ]}
+            >
+              <Text
+                style={{
+                  color: selected ? theme.colors.onAction : theme.colors.textSecondary,
+                  fontSize: 12.5,
+                  fontWeight: selected ? '600' : '500',
+                }}
+              >
+                {kindLabel(item, props.language)}
+              </Text>
+            </Pressable>
+          );
+        })}
+      </ScrollView>
+
+      {errorText ? (
+        <View style={[styles.errorBar, { backgroundColor: theme.colors.dangerBg }]}>
+          <Text style={{ color: theme.colors.dangerFg, fontSize: 13 }}>{errorText}</Text>
+        </View>
+      ) : null}
+
+      {loading ? (
+        <View style={styles.centerBox}>
+          <ActivityIndicator color={theme.colors.accent} />
+        </View>
+      ) : !query.trim() ? (
+        <View style={styles.centerBox}>
+          <Reicon name="search" color={theme.colors.muted} size={24} boxSize={32} />
+          <Text style={{ color: theme.colors.muted, fontSize: 14, marginTop: 8 }}>
+            {tMobile(props.language, 'mobile.workspace.typeKeywordsToSearchThis')}
+          </Text>
+        </View>
+      ) : (
+        <FlatList
+          data={visibleHits}
+          keyExtractor={hitKeyExtractor}
+          renderItem={renderHit}
+          contentContainerStyle={styles.listContent}
+          keyboardShouldPersistTaps="handled"
+          keyboardDismissMode="on-drag"
+          initialNumToRender={12}
+          maxToRenderPerBatch={10}
+          windowSize={5}
+          ListEmptyComponent={
+            <View style={styles.centerBox}>
+              <Text style={{ color: theme.colors.muted, fontSize: 14 }}>
+                {tMobile(props.language, 'mobile.workspace.noMatchingResults')}
+              </Text>
+            </View>
+          }
+        />
+      )}
+    </AdaptiveSheetModal>
   );
 }
 

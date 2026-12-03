@@ -25,8 +25,11 @@ export interface AppLockState {
  * Mobile biometric app lock & background privacy veil controller (M16 §3.1).
  *
  * Security invariants:
- * - Raises `privacyShieldVisible` immediately on `inactive` / `background` so
- *   OS app-switcher screenshots never expose sensitive chats or approvals;
+ * - When App Lock is enabled (`timeout !== 'off'`), raises `privacyShieldVisible`
+ *   on `background`, and also on `inactive` whenever `shieldOnInactive` is enabled
+ *   (default `true` for phones so iOS App Switcher snapshots are shielded immediately;
+ *   disabled on iPad so Split View / Stage Manager focus transitions never blank live windows);
+ * - When App Lock is disabled (`timeout === 'off'`), never displays a false lock veil;
  * - Uses monotonic clock (`monotonicNow`) for `0s` / `1m` / `5m` relock elapsed
  *   checks so rolling back the system wall clock cannot bypass the lock;
  * - Stays strictly locked if biometric authentication fails or is cancelled.
@@ -34,10 +37,13 @@ export interface AppLockState {
 export function createAppLockController(options: {
   authenticator: BiometricAuthenticator;
   initialTimeout?: AppLockTimeoutPreset;
+  /** Whether transient `inactive` transitions raise the privacy shield when App Lock is enabled (default `true`). */
+  shieldOnInactive?: boolean;
   monotonicNow?: () => number;
   onChange?: (state: AppLockState) => void;
 }) {
   const mono = options.monotonicNow ?? (() => performance.now());
+  const shieldOnInactive = options.shieldOnInactive ?? true;
   let timeout: AppLockTimeoutPreset = options.initialTimeout ?? 'off';
   let locked = false;
   let privacyShieldVisible = false;
@@ -70,21 +76,24 @@ export function createAppLockController(options: {
 
   function onAppStateChange(next: MobileAppState): void {
     if (next === 'inactive') {
-      // Immediately cover app switcher preview without discarding active state.
-      privacyShieldVisible = true;
-      emit();
+      if (timeout !== 'off' && shieldOnInactive) {
+        privacyShieldVisible = true;
+        emit();
+      }
       return;
     }
 
     if (next === 'background') {
-      privacyShieldVisible = true;
-      if (backgroundedAtMono === null) {
-        backgroundedAtMono = mono();
+      if (timeout !== 'off') {
+        privacyShieldVisible = true;
+        if (backgroundedAtMono === null) {
+          backgroundedAtMono = mono();
+        }
+        if (timeout === 'immediate') {
+          locked = true;
+        }
+        emit();
       }
-      if (timeout === 'immediate') {
-        locked = true;
-      }
-      emit();
       return;
     }
 

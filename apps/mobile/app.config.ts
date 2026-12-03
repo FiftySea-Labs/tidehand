@@ -107,7 +107,7 @@ export default {
         NSSpeechRecognitionUsageDescription:
           'TideHand uses on-device speech recognition to transcribe your voice input.',
         NSFaceIDUsageDescription:
-          'TideHand uses Face ID to protect your remote conversations and approvals on this phone.',
+          'TideHand uses Face ID to protect your remote conversations and approvals on this device.',
       },
     },
     android: {
@@ -235,6 +235,8 @@ export default {
       './plugins/with-brand-assets',
       './plugins/with-ios-scene-lifecycle',
       './plugins/with-android-release-optimization',
+      './plugins/with-android-large-screen-rotation',
+      './plugins/with-android-optional-features',
     ],
     experiments: {
       typedRoutes: true,

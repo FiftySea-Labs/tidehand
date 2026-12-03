@@ -7,6 +7,7 @@ import { parsePairUri, type PairUriPayload } from '@tidehand/remote-protocol';
 import { translateMobile, type MobileLanguage } from '../i18n';
 import { useMobileTheme } from '../theme/ThemeProvider';
 import { Reicon } from './Reicon';
+import { useAdaptiveLayout } from './ResponsiveLayout';
 
 export interface PairQrScannerProps {
   language: MobileLanguage;
@@ -23,6 +24,7 @@ export interface PairQrScannerProps {
  */
 export function PairQrScanner({ language, onScanned, onClose, onSwitchToPaste }: PairQrScannerProps) {
   const insets = useSafeAreaInsets();
+  const adaptive = useAdaptiveLayout();
   const { theme } = useMobileTheme();
   const [permission, requestPermission] = useCameraPermissions();
   const [invalidHint, setInvalidHint] = useState<string | null>(null);
@@ -107,7 +109,12 @@ export function PairQrScanner({ language, onScanned, onClose, onSwitchToPaste }:
           </Pressable>
         </View>
 
-        <View style={styles.permissionContent}>
+        <View
+          style={[
+            styles.permissionContent,
+            { width: '100%', maxWidth: adaptive.isWide ? 480 : undefined, alignSelf: 'center' },
+          ]}
+        >
           <Reicon name="lock" color={theme.colors.muted} size={28} boxSize={40} />
           <Text
             style={{ color: theme.colors.text, fontSize: 20, fontWeight: '700', textAlign: 'center', marginTop: 16 }}
@@ -187,6 +194,11 @@ export function PairQrScanner({ language, onScanned, onClose, onSwitchToPaste }:
 
         <View style={styles.bottomGuide}>
           <Text style={styles.guideText}>{invalidHint ?? translateMobile(language, 'pairScanGuide')}</Text>
+          {adaptive.isWide ? (
+            <Text style={[styles.guideText, { fontSize: 12.5, opacity: 0.9 }]}>
+              {translateMobile(language, 'pairMultitaskingHint')}
+            </Text>
+          ) : null}
           <Pressable onPress={onSwitchToPaste} style={styles.pasteFallbackBtn}>
             <Text style={styles.pasteFallbackText}>{translateMobile(language, 'pairPasteAction')}</Text>
           </Pressable>

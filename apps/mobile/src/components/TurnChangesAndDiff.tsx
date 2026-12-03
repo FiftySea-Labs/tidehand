@@ -12,7 +12,6 @@ import {
 } from 'react-native';
 import * as Clipboard from 'expo-clipboard';
 import * as Haptics from 'expo-haptics';
-import { SafeAreaView } from 'react-native-safe-area-context';
 import {
   parseUnifiedDiff,
   type MobileTurnChangeSetDetail,
@@ -24,7 +23,7 @@ import { tMobile, translateMobile, type MobileLanguage } from '../i18n';
 import { useMobileTheme } from '../theme/ThemeProvider';
 import { Reicon } from './Reicon';
 import { HighlightedCodeText } from './RichMessageContent';
-import { SafeModal } from './SafeModal';
+import { AdaptiveSheetModal } from './AdaptiveSheetFrame';
 
 /**
  * Compact inline summary card rendered after assistant turns with file edits (M12 §3.2).
@@ -185,215 +184,195 @@ export function UnifiedDiffModal(props: {
     }
   }
 
-  const isIosSheet = Platform.OS === 'ios';
-
   return (
-    <SafeModal
-      visible={props.visible}
-      animationType="slide"
-      presentationStyle={isIosSheet ? 'pageSheet' : 'fullScreen'}
-      onRequestClose={props.onClose}
-    >
-      <SafeAreaView
-        style={[styles.fullModal, { backgroundColor: theme.colors.background }]}
-        edges={isIosSheet ? ['bottom'] : ['top', 'bottom']}
-      >
-        {isIosSheet ? (
-          <View style={styles.sheetGrabberWrap}>
-            <View style={[styles.sheetGrabber, { backgroundColor: theme.colors.border }]} />
-          </View>
-        ) : null}
-        <View style={[styles.modalHeader, { borderBottomColor: theme.colors.border }]}>
-          <Pressable onPress={props.onClose} hitSlop={12} style={styles.modalCloseBtn}>
-            <Reicon name="x" color={theme.colors.text} size={18} />
-          </Pressable>
-          <Text style={{ color: theme.colors.text, fontSize: 16, fontWeight: '600', flex: 1 }} numberOfLines={1}>
-            {translateMobile(props.language, 'diffTitle')}
-          </Text>
-          {props.detail?.isReversible && props.detail.status !== 'reverted' ? (
-            <Pressable
-              disabled={undoBusy}
-              onPress={() => void handleUndo()}
-              style={[
-                styles.undoBtn,
-                {
-                  backgroundColor: armedUndo ? theme.colors.danger : theme.colors.quiet,
-                  borderRadius: theme.radius.pill,
-                },
-              ]}
-            >
-              <Text
-                style={{
-                  color: armedUndo ? theme.colors.onAction : theme.colors.text,
-                  fontSize: 12.5,
-                  fontWeight: '600',
-                }}
-              >
-                {armedUndo
-                  ? translateMobile(props.language, 'diffUndoConfirm')
-                  : translateMobile(props.language, 'diffUndoTurn')}
-              </Text>
-            </Pressable>
-          ) : props.detail?.isReversible && props.detail.status === 'reverted' && props.onReapply ? (
-            <Pressable
-              disabled={undoBusy}
-              onPress={() => void handleReapply()}
-              style={[
-                styles.undoBtn,
-                {
-                  backgroundColor: theme.colors.action,
-                  borderRadius: theme.radius.pill,
-                },
-              ]}
-            >
-              <Text style={{ color: theme.colors.onAction, fontSize: 12.5, fontWeight: '600' }}>
-                {tMobile(props.language, 'mobile.workspace.reapply')}
-              </Text>
-            </Pressable>
-          ) : null}
-        </View>
-
-        {undoFeedback ? (
-          <View
+    <AdaptiveSheetModal visible={props.visible} onClose={props.onClose} showIosGrabber maxWidth={860}>
+      <View style={[styles.modalHeader, { borderBottomColor: theme.colors.border }]}>
+        <Pressable onPress={props.onClose} hitSlop={12} style={styles.modalCloseBtn}>
+          <Reicon name="x" color={theme.colors.text} size={18} />
+        </Pressable>
+        <Text style={{ color: theme.colors.text, fontSize: 16, fontWeight: '600', flex: 1 }} numberOfLines={1}>
+          {translateMobile(props.language, 'diffTitle')}
+        </Text>
+        {props.detail?.isReversible && props.detail.status !== 'reverted' ? (
+          <Pressable
+            disabled={undoBusy}
+            onPress={() => void handleUndo()}
             style={[
-              styles.banner,
-              { backgroundColor: conflicts.length ? theme.colors.dangerBg : theme.colors.successBg },
+              styles.undoBtn,
+              {
+                backgroundColor: armedUndo ? theme.colors.danger : theme.colors.quiet,
+                borderRadius: theme.radius.pill,
+              },
             ]}
           >
             <Text
               style={{
-                color: conflicts.length ? theme.colors.dangerFg : theme.colors.successFg,
+                color: armedUndo ? theme.colors.onAction : theme.colors.text,
                 fontSize: 12.5,
                 fontWeight: '600',
               }}
             >
-              {undoFeedback}
-              {conflicts.length ? `\n${conflicts.join(', ')}` : ''}
+              {armedUndo
+                ? translateMobile(props.language, 'diffUndoConfirm')
+                : translateMobile(props.language, 'diffUndoTurn')}
+            </Text>
+          </Pressable>
+        ) : props.detail?.isReversible && props.detail.status === 'reverted' && props.onReapply ? (
+          <Pressable
+            disabled={undoBusy}
+            onPress={() => void handleReapply()}
+            style={[
+              styles.undoBtn,
+              {
+                backgroundColor: theme.colors.action,
+                borderRadius: theme.radius.pill,
+              },
+            ]}
+          >
+            <Text style={{ color: theme.colors.onAction, fontSize: 12.5, fontWeight: '600' }}>
+              {tMobile(props.language, 'mobile.workspace.reapply')}
+            </Text>
+          </Pressable>
+        ) : null}
+      </View>
+
+      {undoFeedback ? (
+        <View
+          style={[
+            styles.banner,
+            { backgroundColor: conflicts.length ? theme.colors.dangerBg : theme.colors.successBg },
+          ]}
+        >
+          <Text
+            style={{
+              color: conflicts.length ? theme.colors.dangerFg : theme.colors.successFg,
+              fontSize: 12.5,
+              fontWeight: '600',
+            }}
+          >
+            {undoFeedback}
+            {conflicts.length ? `\n${conflicts.join(', ')}` : ''}
+          </Text>
+        </View>
+      ) : null}
+
+      {parsedFiles.length > 1 ? (
+        <ScrollView
+          horizontal
+          showsHorizontalScrollIndicator={false}
+          style={[styles.fileTabs, { borderBottomColor: theme.colors.border }]}
+          contentContainerStyle={{ paddingHorizontal: 14, gap: 8, alignItems: 'center' }}
+        >
+          {parsedFiles.map((f, idx) => {
+            const active = idx === activeFileIdx;
+            const leaf = f.path.split('/').at(-1) ?? f.path;
+            return (
+              <Pressable
+                key={`${f.path}-${idx}`}
+                onPress={() => setActiveFileIdx(idx)}
+                style={[
+                  styles.fileTab,
+                  {
+                    backgroundColor: active ? theme.colors.selected : theme.colors.quiet,
+                    borderColor: active ? theme.colors.accent : 'transparent',
+                  },
+                ]}
+              >
+                <Text
+                  style={{
+                    color: active ? theme.colors.accent : theme.colors.textSecondary,
+                    fontSize: 12,
+                    fontWeight: active ? '600' : '500',
+                  }}
+                >
+                  {leaf}
+                </Text>
+              </Pressable>
+            );
+          })}
+        </ScrollView>
+      ) : null}
+
+      {props.loading || !currentFile ? (
+        <View style={styles.centerEmpty}>
+          <Text style={{ color: theme.colors.muted, fontSize: 14 }}>
+            {props.loading ? '…' : translateMobile(props.language, 'workspaceFilesEmpty')}
+          </Text>
+        </View>
+      ) : (
+        <View style={{ flex: 1 }}>
+          <View
+            style={[styles.pathSubbar, { backgroundColor: theme.colors.quiet, borderBottomColor: theme.colors.border }]}
+          >
+            <Text
+              style={{
+                color: theme.colors.textSecondary,
+                fontSize: 12,
+                fontFamily: theme.typography.fontMono,
+                flex: 1,
+              }}
+            >
+              {currentFile.path}
+            </Text>
+            <Text style={{ color: theme.colors.successFg, fontSize: 12, fontWeight: '600' }}>
+              +{currentFile.additions}
+            </Text>
+            <Text style={{ color: theme.colors.dangerFg, fontSize: 12, fontWeight: '600' }}>
+              -{currentFile.deletions}
             </Text>
           </View>
-        ) : null}
 
-        {parsedFiles.length > 1 ? (
-          <ScrollView
-            horizontal
-            showsHorizontalScrollIndicator={false}
-            style={[styles.fileTabs, { borderBottomColor: theme.colors.border }]}
-            contentContainerStyle={{ paddingHorizontal: 14, gap: 8, alignItems: 'center' }}
-          >
-            {parsedFiles.map((f, idx) => {
-              const active = idx === activeFileIdx;
-              const leaf = f.path.split('/').at(-1) ?? f.path;
+          <FlatList
+            data={currentFile.lines}
+            keyExtractor={(_, idx) => String(idx)}
+            style={{ flex: 1 }}
+            contentContainerStyle={{ paddingBottom: 24 }}
+            initialNumToRender={40}
+            maxToRenderPerBatch={32}
+            windowSize={7}
+            renderItem={({ item: line }) => {
+              const bg =
+                line.kind === 'add'
+                  ? theme.colors.successBg
+                  : line.kind === 'del'
+                    ? theme.colors.dangerBg
+                    : line.kind === 'hunk'
+                      ? theme.colors.quiet
+                      : 'transparent';
+              const fg =
+                line.kind === 'add'
+                  ? theme.colors.successFg
+                  : line.kind === 'del'
+                    ? theme.colors.dangerFg
+                    : line.kind === 'hunk'
+                      ? theme.colors.muted
+                      : theme.colors.codeText;
+              const prefix = line.kind === 'add' ? '+' : line.kind === 'del' ? '-' : line.kind === 'hunk' ? '' : ' ';
+              const lineNo = line.kind === 'del' ? line.oldLine : line.newLine;
               return (
-                <Pressable
-                  key={`${f.path}-${idx}`}
-                  onPress={() => setActiveFileIdx(idx)}
-                  style={[
-                    styles.fileTab,
-                    {
-                      backgroundColor: active ? theme.colors.selected : theme.colors.quiet,
-                      borderColor: active ? theme.colors.accent : 'transparent',
-                    },
-                  ]}
-                >
+                <View style={[styles.diffLine, { backgroundColor: bg }]}>
+                  <Text style={[styles.lineNo, { color: theme.colors.muted, fontFamily: theme.typography.fontMono }]}>
+                    {lineNo ?? ''}
+                  </Text>
                   <Text
                     style={{
-                      color: active ? theme.colors.accent : theme.colors.textSecondary,
-                      fontSize: 12,
-                      fontWeight: active ? '600' : '500',
+                      color: fg,
+                      fontSize: 12.5,
+                      lineHeight: 19,
+                      fontFamily: theme.typography.fontMono,
+                      flex: 1,
                     }}
                   >
-                    {leaf}
+                    {prefix}
+                    {line.text}
                   </Text>
-                </Pressable>
+                </View>
               );
-            })}
-          </ScrollView>
-        ) : null}
-
-        {props.loading || !currentFile ? (
-          <View style={styles.centerEmpty}>
-            <Text style={{ color: theme.colors.muted, fontSize: 14 }}>
-              {props.loading ? '…' : translateMobile(props.language, 'workspaceFilesEmpty')}
-            </Text>
-          </View>
-        ) : (
-          <View style={{ flex: 1 }}>
-            <View
-              style={[
-                styles.pathSubbar,
-                { backgroundColor: theme.colors.quiet, borderBottomColor: theme.colors.border },
-              ]}
-            >
-              <Text
-                style={{
-                  color: theme.colors.textSecondary,
-                  fontSize: 12,
-                  fontFamily: theme.typography.fontMono,
-                  flex: 1,
-                }}
-              >
-                {currentFile.path}
-              </Text>
-              <Text style={{ color: theme.colors.successFg, fontSize: 12, fontWeight: '600' }}>
-                +{currentFile.additions}
-              </Text>
-              <Text style={{ color: theme.colors.dangerFg, fontSize: 12, fontWeight: '600' }}>
-                -{currentFile.deletions}
-              </Text>
-            </View>
-
-            <FlatList
-              data={currentFile.lines}
-              keyExtractor={(_, idx) => String(idx)}
-              style={{ flex: 1 }}
-              contentContainerStyle={{ paddingBottom: 24 }}
-              initialNumToRender={40}
-              maxToRenderPerBatch={32}
-              windowSize={7}
-              renderItem={({ item: line }) => {
-                const bg =
-                  line.kind === 'add'
-                    ? theme.colors.successBg
-                    : line.kind === 'del'
-                      ? theme.colors.dangerBg
-                      : line.kind === 'hunk'
-                        ? theme.colors.quiet
-                        : 'transparent';
-                const fg =
-                  line.kind === 'add'
-                    ? theme.colors.successFg
-                    : line.kind === 'del'
-                      ? theme.colors.dangerFg
-                      : line.kind === 'hunk'
-                        ? theme.colors.muted
-                        : theme.colors.codeText;
-                const prefix = line.kind === 'add' ? '+' : line.kind === 'del' ? '-' : line.kind === 'hunk' ? '' : ' ';
-                const lineNo = line.kind === 'del' ? line.oldLine : line.newLine;
-                return (
-                  <View style={[styles.diffLine, { backgroundColor: bg }]}>
-                    <Text style={[styles.lineNo, { color: theme.colors.muted, fontFamily: theme.typography.fontMono }]}>
-                      {lineNo ?? ''}
-                    </Text>
-                    <Text
-                      style={{
-                        color: fg,
-                        fontSize: 12.5,
-                        lineHeight: 19,
-                        fontFamily: theme.typography.fontMono,
-                        flex: 1,
-                      }}
-                    >
-                      {prefix}
-                      {line.text}
-                    </Text>
-                  </View>
-                );
-              }}
-            />
-          </View>
-        )}
-      </SafeAreaView>
-    </SafeModal>
+            }}
+          />
+        </View>
+      )}
+    </AdaptiveSheetModal>
   );
 }
 
@@ -560,108 +539,93 @@ export function WorkspaceFilesModal(props: {
   );
 
   return (
-    <SafeModal
-      visible={props.visible}
-      animationType="slide"
-      presentationStyle={isIosSheet ? 'pageSheet' : 'fullScreen'}
-      onRequestClose={props.onClose}
-    >
-      <SafeAreaView
-        style={[styles.fullModal, { backgroundColor: theme.colors.background }]}
-        edges={isIosSheet ? ['bottom'] : ['top', 'bottom']}
-      >
-        {isIosSheet ? (
-          <View style={styles.sheetGrabberWrap}>
-            <View style={[styles.sheetGrabber, { backgroundColor: theme.colors.border }]} />
-          </View>
-        ) : null}
-        <View style={[styles.modalHeader, { borderBottomColor: theme.colors.border }]}>
-          <Pressable
-            onPress={() => {
-              if (selectedFile) {
-                setSelectedFile(null);
-                setReadError(null);
-              } else {
-                props.onClose();
-              }
-            }}
-            hitSlop={12}
-            style={styles.modalCloseBtn}
-          >
-            <Reicon name={selectedFile ? 'back' : 'x'} color={theme.colors.text} size={18} />
+    <AdaptiveSheetModal visible={props.visible} onClose={props.onClose} showIosGrabber maxWidth={860}>
+      <View style={[styles.modalHeader, { borderBottomColor: theme.colors.border }]}>
+        <Pressable
+          onPress={() => {
+            if (selectedFile) {
+              setSelectedFile(null);
+              setReadError(null);
+            } else {
+              props.onClose();
+            }
+          }}
+          hitSlop={12}
+          style={styles.modalCloseBtn}
+        >
+          <Reicon name={selectedFile ? 'back' : 'x'} color={theme.colors.text} size={18} />
+        </Pressable>
+        <Text style={{ color: theme.colors.text, fontSize: 15.5, fontWeight: '600', flex: 1 }} numberOfLines={1}>
+          {selectedFile ? selectedFile.relativePath : translateMobile(props.language, 'workspaceFilesTitle')}
+        </Text>
+        {selectedFile ? (
+          <Pressable onPress={() => void copyContent()} hitSlop={8}>
+            <Reicon
+              name={copied ? 'check' : 'copy'}
+              color={copied ? theme.colors.successFg : theme.colors.muted}
+              size={16}
+            />
           </Pressable>
-          <Text style={{ color: theme.colors.text, fontSize: 15.5, fontWeight: '600', flex: 1 }} numberOfLines={1}>
-            {selectedFile ? selectedFile.relativePath : translateMobile(props.language, 'workspaceFilesTitle')}
-          </Text>
-          {selectedFile ? (
-            <Pressable onPress={() => void copyContent()} hitSlop={8}>
-              <Reicon
-                name={copied ? 'check' : 'copy'}
-                color={copied ? theme.colors.successFg : theme.colors.muted}
-                size={16}
-              />
-            </Pressable>
+        ) : (
+          <View style={{ width: 24 }} />
+        )}
+      </View>
+
+      {readError ? (
+        <View style={[styles.banner, { backgroundColor: theme.colors.dangerBg }]}>
+          <Text style={{ color: theme.colors.dangerFg, fontSize: 12.5, fontWeight: '600' }}>{readError}</Text>
+        </View>
+      ) : null}
+
+      {selectedFile ? (
+        <ScrollView style={{ flex: 1 }} contentContainerStyle={{ padding: 6 }}>
+          <ScrollView horizontal showsHorizontalScrollIndicator={false}>
+            <HighlightedCodeText
+              code={selectedFile.text}
+              language={selectedFile.relativePath.split('.').at(-1)}
+              fontSize={12.5}
+            />
+          </ScrollView>
+        </ScrollView>
+      ) : (
+        <View style={{ flex: 1 }}>
+          <View style={{ padding: 14 }}>
+            <TextInput
+              value={query}
+              onChangeText={setQuery}
+              placeholder={translateMobile(props.language, 'workspaceFilesSearch')}
+              placeholderTextColor={theme.colors.muted}
+              style={[
+                styles.searchInput,
+                {
+                  backgroundColor: theme.colors.surface,
+                  borderColor: theme.colors.border,
+                  color: theme.colors.text,
+                },
+              ]}
+            />
+          </View>
+          {loadingList ? (
+            <Text style={{ color: theme.colors.muted, textAlign: 'center', paddingVertical: 32 }}>…</Text>
           ) : (
-            <View style={{ width: 24 }} />
+            <FlatList
+              data={visibleNodes}
+              keyExtractor={(node) => `${node.kind}:${node.path}`}
+              renderItem={renderTreeNode}
+              contentContainerStyle={{ paddingHorizontal: 14, paddingBottom: 24 }}
+              initialNumToRender={20}
+              maxToRenderPerBatch={16}
+              windowSize={5}
+              ListEmptyComponent={
+                <Text style={{ color: theme.colors.muted, textAlign: 'center', paddingVertical: 32 }}>
+                  {translateMobile(props.language, 'workspaceFilesEmpty')}
+                </Text>
+              }
+            />
           )}
         </View>
-
-        {readError ? (
-          <View style={[styles.banner, { backgroundColor: theme.colors.dangerBg }]}>
-            <Text style={{ color: theme.colors.dangerFg, fontSize: 12.5, fontWeight: '600' }}>{readError}</Text>
-          </View>
-        ) : null}
-
-        {selectedFile ? (
-          <ScrollView style={{ flex: 1 }} contentContainerStyle={{ padding: 6 }}>
-            <ScrollView horizontal showsHorizontalScrollIndicator={false}>
-              <HighlightedCodeText
-                code={selectedFile.text}
-                language={selectedFile.relativePath.split('.').at(-1)}
-                fontSize={12.5}
-              />
-            </ScrollView>
-          </ScrollView>
-        ) : (
-          <View style={{ flex: 1 }}>
-            <View style={{ padding: 14 }}>
-              <TextInput
-                value={query}
-                onChangeText={setQuery}
-                placeholder={translateMobile(props.language, 'workspaceFilesSearch')}
-                placeholderTextColor={theme.colors.muted}
-                style={[
-                  styles.searchInput,
-                  {
-                    backgroundColor: theme.colors.surface,
-                    borderColor: theme.colors.border,
-                    color: theme.colors.text,
-                  },
-                ]}
-              />
-            </View>
-            {loadingList ? (
-              <Text style={{ color: theme.colors.muted, textAlign: 'center', paddingVertical: 32 }}>…</Text>
-            ) : (
-              <FlatList
-                data={visibleNodes}
-                keyExtractor={(node) => `${node.kind}:${node.path}`}
-                renderItem={renderTreeNode}
-                contentContainerStyle={{ paddingHorizontal: 14, paddingBottom: 24 }}
-                initialNumToRender={20}
-                maxToRenderPerBatch={16}
-                windowSize={5}
-                ListEmptyComponent={
-                  <Text style={{ color: theme.colors.muted, textAlign: 'center', paddingVertical: 32 }}>
-                    {translateMobile(props.language, 'workspaceFilesEmpty')}
-                  </Text>
-                }
-              />
-            )}
-          </View>
-        )}
-      </SafeAreaView>
-    </SafeModal>
+      )}
+    </AdaptiveSheetModal>
   );
 }
 

@@ -1,12 +1,15 @@
 import { useCallback, useEffect, useMemo } from 'react';
 import type { BottomTabBarProps } from '@react-navigation/bottom-tabs';
-import { Tabs, useGlobalSearchParams } from 'expo-router';
+import { Tabs, useGlobalSearchParams, useRouter } from 'expo-router';
 import { FloatingGlassTabBar } from '../../src/components/FloatingGlassTabBar';
+import { hasActiveModalKeyScope } from '../../src/features/keyboard/keyCommands';
+import { useKeyCommand } from '../../src/features/keyboard/useKeyCommand';
 import { translateMobile } from '../../src/i18n';
 import { useMobileLanguage, usePendingAttentionCount } from '../../src/stores/remoteStores';
 import { useMobileTheme } from '../../src/theme/ThemeProvider';
 
 export default function TabsLayout() {
+  const router = useRouter();
   const { theme, setMode } = useMobileTheme();
   const language = useMobileLanguage();
   const pendingAttentionCount = usePendingAttentionCount();
@@ -20,6 +23,27 @@ export default function TabsLayout() {
   }, [devMode, setMode]);
 
   const renderTabBar = useCallback((props: BottomTabBarProps) => <FloatingGlassTabBar {...props} />, []);
+
+  useKeyCommand('tabBots', () => {
+    if (hasActiveModalKeyScope()) return false;
+    router.navigate('/(tabs)/bots');
+    return true;
+  });
+  useKeyCommand('tabFlows', () => {
+    if (hasActiveModalKeyScope()) return false;
+    router.navigate('/(tabs)/flows');
+    return true;
+  });
+  useKeyCommand('tabInbox', () => {
+    if (hasActiveModalKeyScope()) return false;
+    router.navigate('/(tabs)/inbox');
+    return true;
+  });
+  useKeyCommand('tabSettings', () => {
+    if (hasActiveModalKeyScope()) return false;
+    router.navigate('/(tabs)/settings');
+    return true;
+  });
 
   const screenOptions = useMemo(
     () => ({

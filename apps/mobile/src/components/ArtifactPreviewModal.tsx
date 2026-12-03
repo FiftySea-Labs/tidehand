@@ -1,7 +1,6 @@
 import { useState } from 'react';
 import { Image, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import * as Sharing from 'expo-sharing';
-import { SafeAreaProvider, SafeAreaView, initialWindowMetrics } from 'react-native-safe-area-context';
 import { WebView } from 'react-native-webview';
 import { buildSandboxedArtifactHtml, isArtifactNavigationAllowed } from '../features/attention/attentionStore';
 import type { ArtifactPreviewKind } from '../features/media/binaryUtils';
@@ -9,7 +8,8 @@ import { tMobile, type MobileLanguage } from '../i18n';
 import { useMobileTheme } from '../theme/ThemeProvider';
 import { Reicon } from './Reicon';
 import { RichMessageContent } from './RichMessageContent';
-import { SafeModal, useRetainedModalValue } from './SafeModal';
+import { AdaptiveSheetModal } from './AdaptiveSheetFrame';
+import { useRetainedModalValue } from './SafeModal';
 
 export interface MobileArtifactPreviewPayload {
   name: string;
@@ -36,7 +36,6 @@ export function ArtifactPreviewModal(props: {
   const [sharing, setSharing] = useState(false);
   const [shareNote, setShareNote] = useState<string | null>(null);
   const [payload, clearRetainedPayload] = useRetainedModalValue(props.payload);
-  const isIosSheet = Platform.OS === 'ios';
 
   async function handleShare() {
     if (!payload?.localUri || sharing) return;
@@ -60,109 +59,93 @@ export function ArtifactPreviewModal(props: {
   }
 
   return (
-    <SafeModal
+    <AdaptiveSheetModal
       visible={Boolean(props.payload)}
-      animationType="slide"
-      presentationStyle={isIosSheet ? 'pageSheet' : 'fullScreen'}
-      onRequestClose={props.onClose}
+      onClose={props.onClose}
       onDismiss={clearRetainedPayload}
+      showIosGrabber
+      maxWidth={860}
     >
-      <SafeAreaProvider initialMetrics={initialWindowMetrics}>
-        <SafeAreaView
-          style={[styles.modal, { backgroundColor: theme.colors.background }]}
-          edges={isIosSheet ? ['bottom'] : ['top', 'bottom']}
-        >
-          {isIosSheet ? (
-            <View style={styles.grabberWrap}>
-              <View style={[styles.grabber, { backgroundColor: theme.colors.border }]} />
-            </View>
-          ) : null}
-
-          <View style={[styles.header, { borderBottomColor: theme.colors.border }]}>
-            <Pressable onPress={props.onClose} hitSlop={12} style={styles.iconBtn}>
-              <Reicon name="x" color={theme.colors.text} size={18} />
-            </Pressable>
-            <Text style={{ color: theme.colors.text, fontSize: 15.5, fontWeight: '600', flex: 1 }} numberOfLines={1}>
-              {payload?.name ?? ''}
+      <View style={[styles.header, { borderBottomColor: theme.colors.border }]}>
+        <Pressable onPress={props.onClose} hitSlop={12} style={styles.iconBtn}>
+          <Reicon name="x" color={theme.colors.text} size={18} />
+        </Pressable>
+        <Text style={{ color: theme.colors.text, fontSize: 15.5, fontWeight: '600', flex: 1 }} numberOfLines={1}>
+          {payload?.name ?? ''}
+        </Text>
+        {payload?.localUri ? (
+          <Pressable
+            disabled={sharing}
+            onPress={() => void handleShare()}
+            style={[styles.shareBtn, { backgroundColor: theme.colors.quiet, borderRadius: theme.radius.pill }]}
+          >
+            <Text style={{ color: theme.colors.text, fontSize: 12.5, fontWeight: '600' }}>
+              {tMobile(props.language, 'mobile.workspace.share')}
             </Text>
-            {payload?.localUri ? (
-              <Pressable
-                disabled={sharing}
-                onPress={() => void handleShare()}
-                style={[styles.shareBtn, { backgroundColor: theme.colors.quiet, borderRadius: theme.radius.pill }]}
-              >
-                <Text style={{ color: theme.colors.text, fontSize: 12.5, fontWeight: '600' }}>
-                  {tMobile(props.language, 'mobile.workspace.share')}
-                </Text>
-              </Pressable>
-            ) : null}
+          </Pressable>
+        ) : null}
+      </View>
+
+      {shareNote ? (
+        <View style={[styles.noticeBar, { backgroundColor: theme.colors.quiet }]}>
+          <Text style={{ color: theme.colors.textSecondary, fontSize: 12 }}>{shareNote}</Text>
+        </View>
+      ) : null}
+
+      {!payload ? null : payload.kind === 'image' && payload.localUri ? (
+        <ScrollView
+          style={{ flex: 1 }}
+          contentContainerStyle={styles.imageStage}
+          maximumZoomScale={4}
+          minimumZoomScale={1}
+        >
+          <Image source={{ uri: payload.localUri }} style={styles.previewImage} resizeMode="contain" />
+        </ScrollView>
+      ) : payload.kind === 'html' && payload.text !== undefined ? (
+        <View style={{ flex: 1 }}>
+          <View
+            style={[styles.noticeBar, { backgroundColor: theme.colors.quiet, borderBottomColor: theme.colors.border }]}
+          >
+            <Text style={{ color: theme.colors.muted, fontSize: 11.5 }}>
+              {tMobile(props.language, 'mobile.workspace.zeroEgressCspSandboxExternal')}
+            </Text>
           </View>
-
-          {shareNote ? (
-            <View style={[styles.noticeBar, { backgroundColor: theme.colors.quiet }]}>
-              <Text style={{ color: theme.colors.textSecondary, fontSize: 12 }}>{shareNote}</Text>
-            </View>
-          ) : null}
-
-          {!payload ? null : payload.kind === 'image' && payload.localUri ? (
-            <ScrollView
-              style={{ flex: 1 }}
-              contentContainerStyle={styles.imageStage}
-              maximumZoomScale={4}
-              minimumZoomScale={1}
-            >
-              <Image source={{ uri: payload.localUri }} style={styles.previewImage} resizeMode="contain" />
-            </ScrollView>
-          ) : payload.kind === 'html' && payload.text !== undefined ? (
-            <View style={{ flex: 1 }}>
-              <View
-                style={[
-                  styles.noticeBar,
-                  { backgroundColor: theme.colors.quiet, borderBottomColor: theme.colors.border },
-                ]}
-              >
-                <Text style={{ color: theme.colors.muted, fontSize: 11.5 }}>
-                  {tMobile(props.language, 'mobile.workspace.zeroEgressCspSandboxExternal')}
-                </Text>
-              </View>
-              <WebView
-                originWhitelist={['about:blank', 'data:*']}
-                source={{ html: buildSandboxedArtifactHtml(payload.text) }}
-                javaScriptEnabled
-                domStorageEnabled={false}
-                mixedContentMode="never"
-                allowFileAccess={false}
-                onShouldStartLoadWithRequest={(req) => isArtifactNavigationAllowed(req.url)}
-                style={{ flex: 1, backgroundColor: '#ffffff' }}
-              />
-            </View>
-          ) : payload.kind === 'pdf' && payload.localUri && Platform.OS === 'ios' ? (
-            <WebView
-              originWhitelist={['file://*']}
-              source={{ uri: payload.localUri }}
-              allowFileAccess
-              allowFileAccessFromFileURLs={false}
-              javaScriptEnabled={false}
-              style={{ flex: 1, backgroundColor: theme.colors.background }}
-            />
-          ) : payload.kind === 'text' && payload.text !== undefined ? (
-            <ScrollView contentContainerStyle={{ padding: 18, paddingBottom: 32 }}>
-              <RichMessageContent text={payload.text} language={props.language} />
-            </ScrollView>
-          ) : (
-            <View style={styles.binaryFallback}>
-              <Reicon name="fileText" color={theme.colors.muted} size={32} boxSize={44} />
-              <Text style={{ color: theme.colors.text, fontSize: 15, fontWeight: '600', marginTop: 12 }}>
-                {payload.name}
-              </Text>
-              <Text style={{ color: theme.colors.muted, fontSize: 13, marginTop: 4, textAlign: 'center' }}>
-                {tMobile(props.language, 'mobile.workspace.useTheShareButtonAbove')}
-              </Text>
-            </View>
-          )}
-        </SafeAreaView>
-      </SafeAreaProvider>
-    </SafeModal>
+          <WebView
+            originWhitelist={['about:blank', 'data:*']}
+            source={{ html: buildSandboxedArtifactHtml(payload.text) }}
+            javaScriptEnabled
+            domStorageEnabled={false}
+            mixedContentMode="never"
+            allowFileAccess={false}
+            onShouldStartLoadWithRequest={(req) => isArtifactNavigationAllowed(req.url)}
+            style={{ flex: 1, backgroundColor: '#ffffff' }}
+          />
+        </View>
+      ) : payload.kind === 'pdf' && payload.localUri && Platform.OS === 'ios' ? (
+        <WebView
+          originWhitelist={['file://*']}
+          source={{ uri: payload.localUri }}
+          allowFileAccess
+          allowFileAccessFromFileURLs={false}
+          javaScriptEnabled={false}
+          style={{ flex: 1, backgroundColor: theme.colors.background }}
+        />
+      ) : payload.kind === 'text' && payload.text !== undefined ? (
+        <ScrollView contentContainerStyle={{ padding: 18, paddingBottom: 32 }}>
+          <RichMessageContent text={payload.text} language={props.language} />
+        </ScrollView>
+      ) : (
+        <View style={styles.binaryFallback}>
+          <Reicon name="fileText" color={theme.colors.muted} size={32} boxSize={44} />
+          <Text style={{ color: theme.colors.text, fontSize: 15, fontWeight: '600', marginTop: 12 }}>
+            {payload.name}
+          </Text>
+          <Text style={{ color: theme.colors.muted, fontSize: 13, marginTop: 4, textAlign: 'center' }}>
+            {tMobile(props.language, 'mobile.workspace.useTheShareButtonAbove')}
+          </Text>
+        </View>
+      )}
+    </AdaptiveSheetModal>
   );
 }
 

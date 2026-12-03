@@ -63,6 +63,7 @@
     "tidehand-android-installer": "file:./modules/tidehand-android-installer",
     "tidehand-app-icon": "file:./modules/tidehand-app-icon",
     "tidehand-glass": "file:./modules/tidehand-glass",
+    "tidehand-key-commands": "file:./modules/tidehand-key-commands",
     "tidehand-push-seal": "file:./modules/tidehand-push-seal",
     "zustand": "^5.0.3"
   },

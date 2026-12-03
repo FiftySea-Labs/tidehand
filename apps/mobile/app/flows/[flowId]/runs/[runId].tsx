@@ -12,6 +12,7 @@ import {
 import { AttentionCard } from '../../../../src/components/AttentionCard';
 import { FlowStructuredResultView } from '../../../../src/components/FlowStructuredResult';
 import { Reicon } from '../../../../src/components/Reicon';
+import { useAdaptiveLayout } from '../../../../src/components/ResponsiveLayout';
 import { RunActivityPanel } from '../../../../src/components/RunActivityPanel';
 import { SafeModal } from '../../../../src/components/SafeModal';
 import { TurnChangesCard, UnifiedDiffModal } from '../../../../src/components/TurnChangesAndDiff';
@@ -81,6 +82,7 @@ export default function FlowRunDetailScreen() {
   const { flowId, runId } = useLocalSearchParams<{ flowId: string; runId: string }>();
   const router = useRouter();
   const insets = useSafeAreaInsets();
+  const adaptive = useAdaptiveLayout();
   const { theme } = useMobileTheme();
   const language = useHostSessionStore((s) => s.language);
   const effectiveAcl = useHostSessionStore((s) => s.effectiveAcl);
@@ -420,7 +422,17 @@ export default function FlowRunDetailScreen() {
       </View>
 
       <ScrollView
-        contentContainerStyle={styles.scrollBody}
+        contentContainerStyle={[
+          styles.scrollBody,
+          adaptive.isWide
+            ? {
+                width: '100%',
+                maxWidth: adaptive.detailMaxWidth,
+                alignSelf: 'center',
+                paddingHorizontal: adaptive.horizontalPadding,
+              }
+            : null,
+        ]}
         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => void loadRun()} />}
       >
         {/* Status & Meta Row */}
@@ -714,10 +726,23 @@ export default function FlowRunDetailScreen() {
         onRequestClose={() => setShowInputsModal(false)}
       >
         {() => (
-          <Pressable style={styles.backdrop} onPress={() => setShowInputsModal(false)}>
+          <Pressable
+            style={[
+              styles.backdrop,
+              adaptive.useCenteredModal ? { justifyContent: 'center', alignItems: 'center' } : null,
+            ]}
+            onPress={() => setShowInputsModal(false)}
+          >
             <Pressable
               onPress={() => {}}
-              style={[styles.sheet, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border }]}
+              style={[
+                styles.sheet,
+                {
+                  backgroundColor: theme.colors.surface,
+                  borderColor: theme.colors.border,
+                  width: adaptive.useCenteredModal ? adaptive.modalCardWidth : '100%',
+                },
+              ]}
             >
               <View style={[styles.sheetHead, { borderBottomColor: theme.colors.border }]}>
                 <Text style={{ color: theme.colors.text, fontSize: 15.5, fontWeight: '700' }}>
@@ -755,10 +780,23 @@ export default function FlowRunDetailScreen() {
         onRequestClose={() => setShowHandoffModal(false)}
       >
         {() => (
-          <Pressable style={styles.backdrop} onPress={() => setShowHandoffModal(false)}>
+          <Pressable
+            style={[
+              styles.backdrop,
+              adaptive.useCenteredModal ? { justifyContent: 'center', alignItems: 'center' } : null,
+            ]}
+            onPress={() => setShowHandoffModal(false)}
+          >
             <Pressable
               onPress={() => {}}
-              style={[styles.sheet, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border }]}
+              style={[
+                styles.sheet,
+                {
+                  backgroundColor: theme.colors.surface,
+                  borderColor: theme.colors.border,
+                  width: adaptive.useCenteredModal ? adaptive.modalCardWidth : '100%',
+                },
+              ]}
             >
               <View style={[styles.sheetHead, { borderBottomColor: theme.colors.border }]}>
                 <View style={{ flex: 1, gap: 2 }}>

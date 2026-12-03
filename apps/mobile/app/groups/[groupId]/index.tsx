@@ -13,6 +13,7 @@ import {
   type NativeSyntheticEvent,
 } from 'react-native';
 import { LegendList, type LegendListRef } from '@legendapp/list';
+import { useIsFocused } from '@react-navigation/native';
 import * as Clipboard from 'expo-clipboard';
 import * as Haptics from 'expo-haptics';
 import { useLocalSearchParams, useRouter } from 'expo-router';
@@ -35,6 +36,7 @@ import { LiquidGlassSurface } from '../../../src/components/LiquidGlassSurface';
 import { MobileMentionPalette } from '../../../src/components/MobileMentionPalette';
 import { MobileMentionText } from '../../../src/components/MobileMentionText';
 import { Reicon } from '../../../src/components/Reicon';
+import { useAdaptiveLayout } from '../../../src/components/ResponsiveLayout';
 import { RichMessageContent } from '../../../src/components/RichMessageContent';
 import { RunActivityPanel } from '../../../src/components/RunActivityPanel';
 import { SafeModal, useRetainedModalValue } from '../../../src/components/SafeModal';
@@ -42,6 +44,7 @@ import { useRemoteActions } from '../../../src/context/RemoteAppContext';
 import { createModalTransitionController } from '../../../src/features/ui/modalTransition';
 import type { MobileBotSummary } from '../../../src/features/bots/botChatStore';
 import { useMobileComposerKit } from '../../../src/features/composer/useMobileComposerKit';
+import { useKeyCommand } from '../../../src/features/keyboard/useKeyCommand';
 import { renderMobileMentionText, type MobileGroupMessage } from '../../../src/features/groups/groupChatStore';
 import { startSystemVoiceDictation, type VoiceDictationSession } from '../../../src/features/media/voiceInput';
 import {
@@ -251,6 +254,7 @@ const GroupChatMessageRow = React.memo(function GroupChatMessageRow(props: {
   }) => Promise<void>;
 }) {
   const { theme } = useMobileTheme();
+  const adaptive = useAdaptiveLayout();
   const { msg, language } = props;
   const [userExpanded, setUserExpanded] = useState(false);
   const [measuredUserLines, setMeasuredUserLines] = useState<number | undefined>(undefined);
@@ -273,45 +277,71 @@ const GroupChatMessageRow = React.memo(function GroupChatMessageRow(props: {
     const isUserCollapsed = canFoldUser && !userExpanded;
     return (
       <Pressable onLongPress={() => props.onLongPress(msg)} style={styles.userRow}>
-        <View style={[styles.userBubble, { backgroundColor: theme.colors.selected }]}>
-          {msg.replyPreview ? (
-            <Text style={{ color: theme.colors.muted, fontSize: 12 }} numberOfLines={1}>
-              {msg.replyPreview}
-            </Text>
-          ) : null}
-          <MobileMentionText
-            text={msg.text}
-            numberOfLines={isUserCollapsed ? COLLAPSED_USER_LINES_MOBILE : undefined}
-            onTextLayout={(e) => {
-              const count = e.nativeEvent.lines?.length ?? 0;
-              if (count > 0 && measuredUserLines === undefined && !isUserCollapsed) {
-                setMeasuredUserLines(count);
-              }
-            }}
-            style={{ color: theme.colors.text, fontSize: theme.typography.base + 1, lineHeight: 22 }}
-          />
-          {canFoldUser ? (
+        <View style={{ flexDirection: 'row', justifyContent: 'flex-end', alignItems: 'flex-start', gap: 6 }}>
+          {adaptive.isWide ? (
             <Pressable
-              onPress={() => setUserExpanded((v) => !v)}
-              hitSlop={6}
+              onPress={() => props.onLongPress(msg)}
+              hitSlop={8}
+              accessibilityRole="button"
+              accessibilityLabel={tMobile(language, 'common.action.moreActions')}
               style={{
-                alignSelf: 'flex-end',
-                marginTop: 6,
-                paddingHorizontal: 10,
-                paddingVertical: 4,
+                width: 26,
+                height: 24,
+                marginTop: 8,
                 borderRadius: 999,
-                borderWidth: StyleSheet.hairlineWidth,
-                borderColor: theme.colors.border,
-                backgroundColor: theme.colors.raised,
+                alignItems: 'center',
+                justifyContent: 'center',
+                backgroundColor: theme.colors.quiet,
               }}
             >
-              <Text style={{ color: theme.colors.textSecondary, fontSize: 11.5, fontWeight: '600' }}>
-                {userExpanded
-                  ? tMobile(language, 'common.longMsg.collapse')
-                  : tMobile(language, 'common.longMsg.expandAll', { lines: actualLines })}
-              </Text>
+              <Reicon name="moreHorizontal" color={theme.colors.muted} size={14} boxSize={16} />
             </Pressable>
           ) : null}
+          <View
+            style={[
+              styles.userBubble,
+              { backgroundColor: theme.colors.selected, maxWidth: adaptive.userBubbleMaxWidth },
+            ]}
+          >
+            {msg.replyPreview ? (
+              <Text style={{ color: theme.colors.muted, fontSize: 12 }} numberOfLines={1}>
+                {msg.replyPreview}
+              </Text>
+            ) : null}
+            <MobileMentionText
+              text={msg.text}
+              numberOfLines={isUserCollapsed ? COLLAPSED_USER_LINES_MOBILE : undefined}
+              onTextLayout={(e) => {
+                const count = e.nativeEvent.lines?.length ?? 0;
+                if (count > 0 && measuredUserLines === undefined && !isUserCollapsed) {
+                  setMeasuredUserLines(count);
+                }
+              }}
+              style={{ color: theme.colors.text, fontSize: theme.typography.base + 1, lineHeight: 22 }}
+            />
+            {canFoldUser ? (
+              <Pressable
+                onPress={() => setUserExpanded((v) => !v)}
+                hitSlop={6}
+                style={{
+                  alignSelf: 'flex-end',
+                  marginTop: 6,
+                  paddingHorizontal: 10,
+                  paddingVertical: 4,
+                  borderRadius: 999,
+                  borderWidth: StyleSheet.hairlineWidth,
+                  borderColor: theme.colors.border,
+                  backgroundColor: theme.colors.raised,
+                }}
+              >
+                <Text style={{ color: theme.colors.textSecondary, fontSize: 11.5, fontWeight: '600' }}>
+                  {userExpanded
+                    ? tMobile(language, 'common.longMsg.collapse')
+                    : tMobile(language, 'common.longMsg.expandAll', { lines: actualLines })}
+                </Text>
+              </Pressable>
+            ) : null}
+          </View>
         </View>
       </Pressable>
     );
@@ -380,25 +410,44 @@ const GroupChatMessageRow = React.memo(function GroupChatMessageRow(props: {
             ) : msg.routingMeta?.reason === 'mention' ? (
               <Text style={{ color: theme.colors.accent, fontSize: 11.5 }}>@</Text>
             ) : null}
-            {canFoldBot ? (
-              <Pressable
-                onPress={() => setBotFolded(true)}
-                hitSlop={6}
-                style={{
-                  marginLeft: 'auto',
-                  paddingHorizontal: 9,
-                  paddingVertical: 3,
-                  borderRadius: 999,
-                  borderWidth: StyleSheet.hairlineWidth,
-                  borderColor: theme.colors.border,
-                  backgroundColor: theme.colors.surface,
-                }}
-              >
-                <Text style={{ color: theme.colors.muted, fontSize: 11, fontWeight: '600' }}>
-                  {tMobile(language, 'common.longMsg.collapseReply')}
-                </Text>
-              </Pressable>
-            ) : null}
+            <View style={{ marginLeft: 'auto', flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+              {canFoldBot ? (
+                <Pressable
+                  onPress={() => setBotFolded(true)}
+                  hitSlop={6}
+                  style={{
+                    paddingHorizontal: 9,
+                    paddingVertical: 3,
+                    borderRadius: 999,
+                    borderWidth: StyleSheet.hairlineWidth,
+                    borderColor: theme.colors.border,
+                    backgroundColor: theme.colors.surface,
+                  }}
+                >
+                  <Text style={{ color: theme.colors.muted, fontSize: 11, fontWeight: '600' }}>
+                    {tMobile(language, 'common.longMsg.collapseReply')}
+                  </Text>
+                </Pressable>
+              ) : null}
+              {adaptive.isWide ? (
+                <Pressable
+                  onPress={() => props.onLongPress(msg)}
+                  hitSlop={8}
+                  accessibilityRole="button"
+                  accessibilityLabel={tMobile(language, 'common.action.moreActions')}
+                  style={{
+                    width: 26,
+                    height: 24,
+                    borderRadius: 999,
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    backgroundColor: theme.colors.quiet,
+                  }}
+                >
+                  <Reicon name="moreHorizontal" color={theme.colors.muted} size={14} boxSize={16} />
+                </Pressable>
+              ) : null}
+            </View>
           </View>
           <RichMessageContent text={msg.text} language={language} />
         </>
@@ -430,7 +479,9 @@ const GroupChatMessageRow = React.memo(function GroupChatMessageRow(props: {
 export default function GroupChatScreen() {
   const { groupId, sessionId: initialSessionParam } = useLocalSearchParams<{ groupId: string; sessionId?: string }>();
   const router = useRouter();
+  const isFocused = useIsFocused();
   const insets = useSafeAreaInsets();
+  const adaptive = useAdaptiveLayout();
   const { theme } = useMobileTheme();
   const { height: windowHeight } = useWindowDimensions();
   const { language, connectionState, effectiveAcl, hostCapabilities, activeHostId } = useHostSessionStore(
@@ -755,51 +806,67 @@ export default function GroupChatScreen() {
     setActionMsg(msg);
   }, []);
 
-  const renderMessage = useCallback(
-    ({ item: msg }: { item: MobileGroupMessage }) => (
-      <GroupChatMessageRow
-        msg={msg}
-        language={language}
-        allowDownloadAttach={allowDownloadAttach}
-        onLongPress={handleLongPressMsg}
-        onDownloadAttachment={downloadAttachment}
-        onSubmitA2ui={submitA2uiAction}
-      />
-    ),
-    [allowDownloadAttach, downloadAttachment, handleLongPressMsg, language, submitA2uiAction],
+  const centeredColumnStyle = useMemo(
+    () => ({
+      width: '100%' as const,
+      maxWidth: adaptive.isWide ? adaptive.readingMaxWidth : undefined,
+      alignSelf: 'center' as const,
+    }),
+    [adaptive.isWide, adaptive.readingMaxWidth],
   );
 
+  const renderMessage = useCallback(
+    ({ item: msg }: { item: MobileGroupMessage }) => (
+      <View style={centeredColumnStyle}>
+        <GroupChatMessageRow
+          msg={msg}
+          language={language}
+          allowDownloadAttach={allowDownloadAttach}
+          onLongPress={handleLongPressMsg}
+          onDownloadAttachment={downloadAttachment}
+          onSubmitA2ui={submitA2uiAction}
+        />
+      </View>
+    ),
+    [allowDownloadAttach, centeredColumnStyle, downloadAttachment, handleLongPressMsg, language, submitA2uiAction],
+  );
+
+  // Keep LegendList contentContainer full-width so touch/trackpad scrolling anywhere
+  // across the wide side gutters stays responsive on iPad and Android Tablet.
   const listContentContainerStyle = useMemo(
     () => ({
       paddingTop: topChromeHeight + 12,
       paddingBottom: bottomComposerClearance,
-      paddingHorizontal: 20,
+      paddingHorizontal: adaptive.horizontalPadding,
     }),
-    [bottomComposerClearance, topChromeHeight],
+    [adaptive.horizontalPadding, bottomComposerClearance, topChromeHeight],
   );
 
   const listFooter = useMemo(
     () => (
-      <GroupLiveStreamFooter
-        groupChatId={decodedId}
-        sessionId={activeSessionId}
-        messages={messages}
-        botsById={botsById}
-        language={language}
-        allowDownloadAttach={allowDownloadAttach}
-        onCancelMemberRun={cancelGroupMemberRun}
-        onDownloadAttachment={downloadAttachment}
-        onSubmitA2ui={submitA2uiAction}
-        onRespondAttention={respondAttention}
-        onLoadAttentionFullPayload={getAttentionFullPayload}
-        onRespondSwitchOffer={respondSwitchOffer}
-      />
+      <View style={centeredColumnStyle}>
+        <GroupLiveStreamFooter
+          groupChatId={decodedId}
+          sessionId={activeSessionId}
+          messages={messages}
+          botsById={botsById}
+          language={language}
+          allowDownloadAttach={allowDownloadAttach}
+          onCancelMemberRun={cancelGroupMemberRun}
+          onDownloadAttachment={downloadAttachment}
+          onSubmitA2ui={submitA2uiAction}
+          onRespondAttention={respondAttention}
+          onLoadAttentionFullPayload={getAttentionFullPayload}
+          onRespondSwitchOffer={respondSwitchOffer}
+        />
+      </View>
     ),
     [
       activeSessionId,
       allowDownloadAttach,
       botsById,
       cancelGroupMemberRun,
+      centeredColumnStyle,
       decodedId,
       downloadAttachment,
       getAttentionFullPayload,
@@ -812,6 +879,39 @@ export default function GroupChatScreen() {
   );
 
   const drawDistance = Math.max(480, Math.round(windowHeight * 1.2));
+
+  useKeyCommand(
+    'send',
+    () => {
+      const hasContent = draft.trim().length > 0 || composerKit.trayContextRefs.length > 0;
+      if (!isFocused || anyModalOpen || !writable || sending || !hasContent) return false;
+      void handleSend();
+      return true;
+    },
+    isFocused && !anyModalOpen && writable,
+  );
+
+  useKeyCommand(
+    'newSession',
+    () => {
+      if (!isFocused || anyModalOpen || !writable || !decodedId) return false;
+      const guard = sessionGuardRef.current!;
+      const seq = guard.beginManualSwitch();
+      void createGroupSession(decodedId)
+        .then((created) => {
+          if (!guard.isCurrent(seq)) return;
+          if (created) {
+            setSessionId(created.id);
+          }
+        })
+        .catch((err) => {
+          if (!guard.isCurrent(seq)) return;
+          flashNotice(formatRemoteErrorMessage(err, language));
+        });
+      return true;
+    },
+    isFocused && !anyModalOpen && writable,
+  );
 
   return (
     <View style={[styles.screen, { backgroundColor: theme.colors.background }]}>
@@ -923,222 +1023,244 @@ export default function GroupChatScreen() {
         <KeyboardStickyView
           enabled={!anyModalOpen}
           offset={{ closed: 0, opened: Math.max(insets.bottom - 10, 0) }}
-          style={[styles.composerDock, { bottom: Math.max(insets.bottom - 2, 12) }]}
+          style={[
+            styles.composerDock,
+            {
+              bottom: Math.max(insets.bottom - 2, 12),
+              left: 0,
+              right: 0,
+              paddingHorizontal: adaptive.isWide ? adaptive.horizontalPadding : 16,
+              alignItems: 'center',
+            },
+          ]}
         >
-          {notice ? (
-            <View
-              style={[styles.noticePill, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border }]}
-            >
-              <Text style={{ color: theme.colors.textSecondary, fontSize: 12, fontWeight: '500' }}>{notice}</Text>
-            </View>
-          ) : null}
+          <View
+            style={{
+              width: '100%',
+              maxWidth: adaptive.isWide ? adaptive.readingMaxWidth : undefined,
+              gap: 8,
+            }}
+          >
+            {notice ? (
+              <View
+                style={[styles.noticePill, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border }]}
+              >
+                <Text style={{ color: theme.colors.textSecondary, fontSize: 12, fontWeight: '500' }}>{notice}</Text>
+              </View>
+            ) : null}
 
-          {composerKit.trigger && writable ? (
-            <MobileMentionPalette
-              mode={composerKit.trigger.mode}
-              isGroupChat
-              hasWorkspace={composerKit.hasWorkspace}
-              language={language}
-              category={composerKit.category}
-              onCategoryChange={composerKit.setCategory}
-              drillDir={composerKit.drillDir}
-              onStepBackDir={composerKit.stepBackDir}
-              onDrillDir={composerKit.setDrillDir}
-              mentionItems={composerKit.mentionItems}
-              slashItems={composerKit.slashItems}
-              loading={composerKit.loading}
-              onSelectMention={composerKit.selectMention}
-              onSelectSlash={handleSelectSlashCommand}
-              onDismiss={composerKit.dismissPalette}
-            />
-          ) : null}
+            {composerKit.trigger && writable ? (
+              <MobileMentionPalette
+                mode={composerKit.trigger.mode}
+                isGroupChat
+                hasWorkspace={composerKit.hasWorkspace}
+                language={language}
+                category={composerKit.category}
+                onCategoryChange={composerKit.setCategory}
+                drillDir={composerKit.drillDir}
+                onStepBackDir={composerKit.stepBackDir}
+                onDrillDir={composerKit.setDrillDir}
+                mentionItems={composerKit.mentionItems}
+                slashItems={composerKit.slashItems}
+                loading={composerKit.loading}
+                onSelectMention={composerKit.selectMention}
+                onSelectSlash={handleSelectSlashCommand}
+                onDismiss={composerKit.dismissPalette}
+              />
+            ) : null}
 
-          {composerKit.trayContextRefs.length > 0 && writable ? (
-            <ScrollView
-              horizontal
-              showsHorizontalScrollIndicator={false}
-              keyboardShouldPersistTaps="always"
-              contentContainerStyle={styles.contextTray}
-            >
-              {composerKit.trayContextRefs.map((ctx) => (
-                <View
-                  key={`${ctx.kind}:${ctx.id}`}
-                  style={[
-                    styles.contextTrayChip,
-                    { backgroundColor: theme.colors.surface, borderColor: theme.colors.border },
-                  ]}
-                >
-                  <Reicon name="fileText" color={theme.colors.textSecondary} size={13} boxSize={16} />
-                  <Text
-                    style={{ color: theme.colors.text, fontSize: 12, fontWeight: '500', maxWidth: 160 }}
-                    numberOfLines={1}
+            {composerKit.trayContextRefs.length > 0 && writable ? (
+              <ScrollView
+                horizontal
+                showsHorizontalScrollIndicator={false}
+                keyboardShouldPersistTaps="always"
+                contentContainerStyle={styles.contextTray}
+              >
+                {composerKit.trayContextRefs.map((ctx) => (
+                  <View
+                    key={`${ctx.kind}:${ctx.id}`}
+                    style={[
+                      styles.contextTrayChip,
+                      { backgroundColor: theme.colors.surface, borderColor: theme.colors.border },
+                    ]}
                   >
-                    {ctx.label}
-                  </Text>
-                  <Pressable onPress={() => composerKit.removeTrayRef(ctx.kind, ctx.id)} hitSlop={6}>
-                    <Reicon name="x" color={theme.colors.muted} size={12} boxSize={14} />
-                  </Pressable>
-                </View>
-              ))}
-            </ScrollView>
-          ) : null}
+                    <Reicon name="fileText" color={theme.colors.textSecondary} size={13} boxSize={16} />
+                    <Text
+                      style={{ color: theme.colors.text, fontSize: 12, fontWeight: '500', maxWidth: 160 }}
+                      numberOfLines={1}
+                    >
+                      {ctx.label}
+                    </Text>
+                    <Pressable onPress={() => composerKit.removeTrayRef(ctx.kind, ctx.id)} hitSlop={6}>
+                      <Reicon name="x" color={theme.colors.muted} size={12} boxSize={14} />
+                    </Pressable>
+                  </View>
+                ))}
+              </ScrollView>
+            ) : null}
 
-          {replyTo ? (
-            <View
-              style={[
-                styles.noticePill,
-                {
-                  backgroundColor: theme.colors.surface,
-                  borderColor: theme.colors.border,
+            {replyTo ? (
+              <View
+                style={[
+                  styles.noticePill,
+                  {
+                    backgroundColor: theme.colors.surface,
+                    borderColor: theme.colors.border,
+                    flexDirection: 'row',
+                    alignItems: 'center',
+                    gap: 8,
+                  },
+                ]}
+              >
+                <Text style={{ color: theme.colors.textSecondary, fontSize: 12, flex: 1 }} numberOfLines={1}>
+                  {tMobile(language, 'mobile.bots.replyingTo', { displayName: replyTo.sender.displayName })}
+                  {renderMobileMentionText(replyTo.text)}
+                </Text>
+                <Pressable onPress={() => setReplyTo(null)} hitSlop={6}>
+                  <Reicon name="x" color={theme.colors.muted} size={13} boxSize={16} />
+                </Pressable>
+              </View>
+            ) : null}
+
+            {!writable ? (
+              <LiquidGlassSurface
+                cornerRadius={24}
+                glassStyle="regular"
+                contentStyle={{
+                  paddingHorizontal: 18,
+                  paddingVertical: 14,
                   flexDirection: 'row',
                   alignItems: 'center',
                   gap: 8,
-                },
-              ]}
-            >
-              <Text style={{ color: theme.colors.textSecondary, fontSize: 12, flex: 1 }} numberOfLines={1}>
-                {tMobile(language, 'mobile.bots.replyingTo', { displayName: replyTo.sender.displayName })}
-                {renderMobileMentionText(replyTo.text)}
-              </Text>
-              <Pressable onPress={() => setReplyTo(null)} hitSlop={6}>
-                <Reicon name="x" color={theme.colors.muted} size={13} boxSize={16} />
-              </Pressable>
-            </View>
-          ) : null}
-
-          {!writable ? (
-            <LiquidGlassSurface
-              cornerRadius={24}
-              glassStyle="regular"
-              contentStyle={{
-                paddingHorizontal: 18,
-                paddingVertical: 14,
-                flexDirection: 'row',
-                alignItems: 'center',
-                gap: 8,
-              }}
-            >
-              <Reicon name="lock" color={theme.colors.muted} size={15} boxSize={18} />
-              <Text style={{ color: theme.colors.textSecondary, fontSize: 13.5, flex: 1 }}>
-                {groupChat?.archived
-                  ? tMobile(language, 'mobile.bots.thisGroupChatIsArchived')
-                  : tMobile(language, 'mobile.bots.readOnlyAccess')}
-              </Text>
-            </LiquidGlassSurface>
-          ) : (
-            <LiquidGlassSurface cornerRadius={28} glassStyle="regular" interactive contentStyle={styles.composerInner}>
-              <Pressable
-                onPress={() => {
-                  void Haptics.selectionAsync().catch(() => {});
-                  composerKit.insertAtTrigger();
-                  inputRef.current?.focus();
                 }}
-                accessibilityLabel={tMobile(language, 'common.composer.mention.title')}
-                style={[styles.iconBtn, { backgroundColor: theme.colors.quiet }]}
               >
-                <Text style={{ color: theme.colors.accent, fontSize: 15, fontWeight: '700' }}>@</Text>
-              </Pressable>
-
-              <TextInput
-                ref={inputRef}
-                value={composerKit.trackedMentions.length === 0 ? draft : undefined}
-                style={[styles.input, { color: theme.colors.text, fontSize: theme.typography.base + 1 }]}
-                onChangeText={composerKit.onChangeText}
-                onSelectionChange={(e) => {
-                  const { start, end } = e.nativeEvent.selection;
-                  composerKit.onSelectionChange(start, end);
-                }}
-                multiline
-                placeholder={
-                  voiceListening
-                    ? translateMobile(language, 'chatVoiceListening')
-                    : tMobile(language, 'mobile.bots.messageGroupToMention')
-                }
-                placeholderTextColor={voiceListening ? theme.colors.accent : theme.colors.muted}
+                <Reicon name="lock" color={theme.colors.muted} size={15} boxSize={18} />
+                <Text style={{ color: theme.colors.textSecondary, fontSize: 13.5, flex: 1 }}>
+                  {groupChat?.archived
+                    ? tMobile(language, 'mobile.bots.thisGroupChatIsArchived')
+                    : tMobile(language, 'mobile.bots.readOnlyAccess')}
+                </Text>
+              </LiquidGlassSurface>
+            ) : (
+              <LiquidGlassSurface
+                cornerRadius={28}
+                glassStyle="regular"
+                interactive
+                contentStyle={styles.composerInner}
               >
-                {composerKit.trackedMentions.length > 0
-                  ? composerKit.draftSegments.map((seg, idx) =>
-                      seg.kind === 'mention' ? (
-                        <Text
-                          key={idx}
-                          style={{
-                            color:
-                              seg.mention.kind === 'skill'
-                                ? theme.avatarTones.violet.fg
-                                : seg.mention.kind === 'flow'
-                                  ? theme.avatarTones.amber.fg
-                                  : seg.mention.kind === 'session'
-                                    ? theme.avatarTones.teal.fg
-                                    : theme.colors.accent,
-                            backgroundColor:
-                              seg.mention.kind === 'skill'
-                                ? theme.avatarTones.violet.bg
-                                : seg.mention.kind === 'flow'
-                                  ? theme.avatarTones.amber.bg
-                                  : seg.mention.kind === 'session'
-                                    ? theme.avatarTones.teal.bg
-                                    : theme.colors.accentWash,
-                            fontWeight: '600',
-                          }}
-                        >
-                          {seg.text}
-                        </Text>
-                      ) : (
-                        <Text key={idx} style={{ color: theme.colors.text }}>
-                          {seg.text}
-                        </Text>
-                      ),
-                    )
-                  : null}
-              </TextInput>
-
-              <Pressable
-                onPress={() => void handleVoiceToggle()}
-                style={[styles.iconBtn, { backgroundColor: voiceListening ? theme.colors.selected : 'transparent' }]}
-              >
-                <Reicon
-                  name="mic"
-                  color={voiceListening ? theme.colors.accent : theme.colors.textSecondary}
-                  size={17}
-                  boxSize={22}
-                />
-              </Pressable>
-
-              {!draft.trim() && composerKit.trayContextRefs.length === 0 && activeRoundId ? (
                 <Pressable
-                  onPress={() => void cancelGroupRound(activeRoundId)}
-                  style={[styles.sendCircle, { backgroundColor: theme.colors.text }]}
+                  onPress={() => {
+                    void Haptics.selectionAsync().catch(() => {});
+                    composerKit.insertAtTrigger();
+                    inputRef.current?.focus();
+                  }}
+                  accessibilityLabel={tMobile(language, 'common.composer.mention.title')}
+                  style={[styles.iconBtn, { backgroundColor: theme.colors.quiet }]}
                 >
-                  <Reicon name="stop" color={theme.colors.background} size={15} boxSize={20} />
+                  <Text style={{ color: theme.colors.accent, fontSize: 15, fontWeight: '700' }}>@</Text>
                 </Pressable>
-              ) : (
+
+                <TextInput
+                  ref={inputRef}
+                  value={composerKit.trackedMentions.length === 0 ? draft : undefined}
+                  style={[styles.input, { color: theme.colors.text, fontSize: theme.typography.base + 1 }]}
+                  onChangeText={composerKit.onChangeText}
+                  onSelectionChange={(e) => {
+                    const { start, end } = e.nativeEvent.selection;
+                    composerKit.onSelectionChange(start, end);
+                  }}
+                  multiline
+                  placeholder={
+                    voiceListening
+                      ? translateMobile(language, 'chatVoiceListening')
+                      : tMobile(language, 'mobile.bots.messageGroupToMention')
+                  }
+                  placeholderTextColor={voiceListening ? theme.colors.accent : theme.colors.muted}
+                >
+                  {composerKit.trackedMentions.length > 0
+                    ? composerKit.draftSegments.map((seg, idx) =>
+                        seg.kind === 'mention' ? (
+                          <Text
+                            key={idx}
+                            style={{
+                              color:
+                                seg.mention.kind === 'skill'
+                                  ? theme.avatarTones.violet.fg
+                                  : seg.mention.kind === 'flow'
+                                    ? theme.avatarTones.amber.fg
+                                    : seg.mention.kind === 'session'
+                                      ? theme.avatarTones.teal.fg
+                                      : theme.colors.accent,
+                              backgroundColor:
+                                seg.mention.kind === 'skill'
+                                  ? theme.avatarTones.violet.bg
+                                  : seg.mention.kind === 'flow'
+                                    ? theme.avatarTones.amber.bg
+                                    : seg.mention.kind === 'session'
+                                      ? theme.avatarTones.teal.bg
+                                      : theme.colors.accentWash,
+                              fontWeight: '600',
+                            }}
+                          >
+                            {seg.text}
+                          </Text>
+                        ) : (
+                          <Text key={idx} style={{ color: theme.colors.text }}>
+                            {seg.text}
+                          </Text>
+                        ),
+                      )
+                    : null}
+                </TextInput>
+
                 <Pressable
-                  onPress={() => void handleSend()}
-                  disabled={sending || (!draft.trim() && composerKit.trayContextRefs.length === 0)}
-                  style={[
-                    styles.sendCircle,
-                    {
-                      backgroundColor:
-                        draft.trim() || composerKit.trayContextRefs.length > 0
-                          ? theme.colors.action
-                          : theme.colors.quiet,
-                    },
-                  ]}
+                  onPress={() => void handleVoiceToggle()}
+                  style={[styles.iconBtn, { backgroundColor: voiceListening ? theme.colors.selected : 'transparent' }]}
                 >
                   <Reicon
-                    name="arrowUp"
-                    color={
-                      draft.trim() || composerKit.trayContextRefs.length > 0
-                        ? theme.colors.onAction
-                        : theme.colors.muted
-                    }
-                    size={16}
-                    boxSize={20}
+                    name="mic"
+                    color={voiceListening ? theme.colors.accent : theme.colors.textSecondary}
+                    size={17}
+                    boxSize={22}
                   />
                 </Pressable>
-              )}
-            </LiquidGlassSurface>
-          )}
+
+                {!draft.trim() && composerKit.trayContextRefs.length === 0 && activeRoundId ? (
+                  <Pressable
+                    onPress={() => void cancelGroupRound(activeRoundId)}
+                    style={[styles.sendCircle, { backgroundColor: theme.colors.text }]}
+                  >
+                    <Reicon name="stop" color={theme.colors.background} size={15} boxSize={20} />
+                  </Pressable>
+                ) : (
+                  <Pressable
+                    onPress={() => void handleSend()}
+                    disabled={sending || (!draft.trim() && composerKit.trayContextRefs.length === 0)}
+                    style={[
+                      styles.sendCircle,
+                      {
+                        backgroundColor:
+                          draft.trim() || composerKit.trayContextRefs.length > 0
+                            ? theme.colors.action
+                            : theme.colors.quiet,
+                      },
+                    ]}
+                  >
+                    <Reicon
+                      name="arrowUp"
+                      color={
+                        draft.trim() || composerKit.trayContextRefs.length > 0
+                          ? theme.colors.onAction
+                          : theme.colors.muted
+                      }
+                      size={16}
+                      boxSize={20}
+                    />
+                  </Pressable>
+                )}
+              </LiquidGlassSurface>
+            )}
+          </View>
         </KeyboardStickyView>
       </View>
 
@@ -1156,10 +1278,23 @@ export default function GroupChatScreen() {
         {() => {
           const menuMsg = retainedActionMsg;
           return (
-            <Pressable style={styles.sheetBackdrop} onPress={() => setActionMsg(null)}>
+            <Pressable
+              style={[
+                styles.sheetBackdrop,
+                adaptive.useCenteredModal ? { justifyContent: 'center', alignItems: 'center' } : null,
+              ]}
+              onPress={() => setActionMsg(null)}
+            >
               <Pressable
                 onPress={() => {}}
-                style={[styles.sheet, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border }]}
+                style={[
+                  styles.sheet,
+                  {
+                    backgroundColor: theme.colors.surface,
+                    borderColor: theme.colors.border,
+                    width: adaptive.useCenteredModal ? Math.min(460, adaptive.modalCardWidth) : '100%',
+                  },
+                ]}
               >
                 <Pressable
                   onPress={async () => {

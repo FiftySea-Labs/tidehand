@@ -1,0 +1,6 @@
+{
+  "name": "tidehand-key-commands",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Cross-platform native hardware keyboard shortcuts host (iPadOS UIKeyCommand HUD & Android Ctrl/Meta dispatchKeyEvent) for TideHand Mobile."
+}
