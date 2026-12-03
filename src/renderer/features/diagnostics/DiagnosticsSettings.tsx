@@ -52,12 +52,15 @@ export function DiagnosticsSettings(props: { desktop?: boolean }) {
   const telemetryUpdate = createHostAction();
   const [feedbackOpen, setFeedbackOpen] = createSignal(false);
   const [recentReportsOpen, setRecentReportsOpen] = createSignal(false);
+  const [reportsCopied, setReportsCopied] = createSignal(false);
   const [toast, setToast] = createSignal('');
 
   const previewRemoteMode =
     typeof window !== 'undefined' ? new URLSearchParams(window.location.search).get('previewRemoteHosts') : null;
   const previewTelemetryMode =
     typeof window !== 'undefined' ? new URLSearchParams(window.location.search).get('previewTelemetry') : null;
+  const previewReportsMode =
+    typeof window !== 'undefined' ? new URLSearchParams(window.location.search).get('previewReports') : null;
   const previewRemoteState: RemoteClientsPublicState = createPreviewRemoteClientsState(
     previewRemoteMode === 'offline' ? 'offline' : previewRemoteMode === '1' ? 'multi' : 'empty',
   );
@@ -73,7 +76,36 @@ export function DiagnosticsSettings(props: { desktop?: boolean }) {
     crashReportsCustomized: false,
     noticeAcknowledged: true,
     installIdPreview: 'a4f2c910…',
-    recentDispatched: [],
+    recentDispatched:
+      previewTelemetryMode === '1' && previewReportsMode === '1'
+        ? [
+            {
+              dispatchedAt: 1_764_756_000_000,
+              kind: 'telemetry',
+              payload: {
+                schemaVersion: 1,
+                surface: 'desktop_main',
+                surfaceSchemaVersion: 1,
+                installId: 'a4f2c910-0000-4000-8000-000000000001',
+                appVersion: '0.1.0',
+                gitCommit: '115734e',
+                buildChannel: 'stable',
+                os: 'darwin',
+                osVersionMajor: '24',
+                arch: 'arm64',
+                localeLang: 'en',
+                events: [
+                  {
+                    name: 'health_startup',
+                    ts: 1_764_755_998_000,
+                    props: { startKind: 'cold', readyMs: 1180, rosetta: false },
+                  },
+                  { name: 'app_active', ts: 1_764_755_999_000, props: { trigger: 'launch' } },
+                ],
+              },
+            },
+          ]
+        : [],
   };
 
   const previewState: DiagnosticsState = {
@@ -415,7 +447,12 @@ export function DiagnosticsSettings(props: { desktop?: boolean }) {
                         >
                           {t('desktop.usage.resetAnonymousId')}
                         </Action>
-                        <Action onClick={() => setRecentReportsOpen(true)}>
+                        <Action
+                          onClick={() => {
+                            if (props.desktop) telemetryQuery.refresh();
+                            setRecentReportsOpen(true);
+                          }}
+                        >
                           {t('desktop.usage.viewRecentReports')}
                         </Action>
                         <Action disabled={!props.desktop} onClick={() => void openTelemetryPolicy()}>
@@ -435,6 +472,23 @@ export function DiagnosticsSettings(props: { desktop?: boolean }) {
 
       <Show when={recentReportsOpen()}>
         <Modal title={t('desktop.usage.recentReportsTitle')} onClose={() => setRecentReportsOpen(false)}>
+          <div class="diag-reports-head">
+            <p class="muted">{t('desktop.usage.recentReportsSubtitle')}</p>
+            <Show when={(telemetryState()?.recentDispatched.length ?? 0) > 0}>
+              <Action
+                onClick={() => {
+                  const raw = JSON.stringify(telemetryState()?.recentDispatched ?? [], null, 2);
+                  if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+                    void navigator.clipboard.writeText(raw).catch(() => {});
+                  }
+                  setReportsCopied(true);
+                  setTimeout(() => setReportsCopied(false), 2_000);
+                }}
+              >
+                {reportsCopied() ? t('desktop.usage.recentReportsCopied') : t('desktop.usage.copyRecentReportsJson')}
+              </Action>
+            </Show>
+          </div>
           <Show
             when={(telemetryState()?.recentDispatched.length ?? 0) > 0}
             fallback={<p class="muted">{t('desktop.usage.noRecentReportsYet')}</p>}

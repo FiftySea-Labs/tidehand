@@ -3,6 +3,7 @@
  * offline queue, and Sentry Envelope v4 crash reporting primitives.
  */
 
+export * from './activity';
 export * from './config';
 export * from './install-id';
 export * from './preferences';

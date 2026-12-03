@@ -29,6 +29,7 @@ import { exampleRuns, exampleSchedules } from '../features/operations/examples';
 import { RunDetail, RunList } from '../features/operations/Runs';
 import { ScheduleDetail, ScheduleForm, ScheduleList } from '../features/operations/Schedules';
 import { Settings } from '../features/settings/Settings';
+import { TelemetryNoticePill } from '../features/diagnostics/TelemetryNoticePill';
 import { ConnectRemoteHostModal } from '../features/remote/ConnectRemoteHostModal';
 import {
   createPreviewRemoteClientsState,
@@ -565,6 +566,35 @@ export function App() {
     queueMicrotask(() => navigationButton.focus({ preventScroll: true }));
   }
 
+  // Passive real-interaction pulse for Layer C `app_active` (throttled to 5m
+  // per window; Main enforces the authoritative 30m + midnight rollover gate).
+  if (desktop && typeof window !== 'undefined') {
+    let lastInteractionPulseAt = 0;
+    const INTERACTION_DEBOUNCE_MS = 5 * 60 * 1000;
+    const onUserInteraction = () => {
+      const nowMs = Date.now();
+      if (nowMs - lastInteractionPulseAt < INTERACTION_DEBOUNCE_MS) return;
+      lastInteractionPulseAt = nowMs;
+      void invoke('telemetry.recordRendererEvent', { kind: 'interaction' }).catch(() => {});
+    };
+    window.addEventListener('pointerdown', onUserInteraction, { passive: true });
+    window.addEventListener('keydown', onUserInteraction, { passive: true });
+    onCleanup(() => {
+      window.removeEventListener('pointerdown', onUserInteraction);
+      window.removeEventListener('keydown', onUserInteraction);
+    });
+  }
+
+  createEffect(
+    () => page(),
+    (currentPage) => {
+      if (!desktop) return;
+      if (currentPage === 'library') {
+        void invoke('telemetry.recordRendererEvent', { kind: 'feature', feature: 'library' }).catch(() => {});
+      }
+    },
+  );
+
   function toggleSidebar() {
     if (panels.compact()) {
       if (panels.navigationOpen()) closeMobileNav();
@@ -1081,6 +1111,7 @@ export function App() {
               </Modal>
             )}
           </Show>
+          <TelemetryNoticePill desktop={Boolean(desktop)} onOpenSettings={() => go('settings/diagnostics')} />
         </div>
       </EntityActionsProvider>
     </RemoteContextProvider>

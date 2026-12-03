@@ -289,7 +289,7 @@ interface RemoteAppContextValue {
   attentions: MobileAttentionItem[];
   allPendingAttentions: CrossHostAttentionItem[];
   pendingAttentionCount: number;
-  pairWithPayload: (payload: PairUriPayload) => Promise<boolean>;
+  pairWithPayload: (payload: PairUriPayload, options?: { method?: 'qr' | 'manual' }) => Promise<boolean>;
   cancelPairing: () => void;
   switchHost: (hostId: string) => Promise<void>;
   renameHost: (hostId: string, alias: string) => Promise<void>;
@@ -2312,7 +2312,7 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
   }, []);
 
   const pairWithPayload = useCallback(
-    async (payload: PairUriPayload): Promise<boolean> => {
+    async (payload: PairUriPayload, options?: { method?: 'qr' | 'manual' }): Promise<boolean> => {
       pairingAbortRef.current?.abort();
       const abort = new AbortController();
       pairingAbortRef.current = abort;
@@ -2335,6 +2335,7 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
           payload: effectivePayload,
           deviceName,
           platform,
+          method: options?.method ?? 'qr',
           signal: abort.signal,
           onPhase: (phase, info) => {
             setPairingState({ phase, verifyCode: info.verifyCode, hostHint: info.endpoint, expiresAt: pairExpiresAt });

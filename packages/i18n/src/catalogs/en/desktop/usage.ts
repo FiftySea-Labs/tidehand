@@ -254,6 +254,15 @@ export const enDesktopUsage = defineMessages('desktop.usage', {
   'desktop.usage.anonymousIdReset': 'Anonymous ID reset.',
   'desktop.usage.viewRecentReports': 'View recent reports',
   'desktop.usage.recentReportsTitle': 'Recent telemetry reports',
+  'desktop.usage.recentReportsSubtitle': 'Showing up to the last 20 payloads actually dispatched in this session.',
+  'desktop.usage.copyRecentReportsJson': 'Copy JSON',
+  'desktop.usage.recentReportsCopied': 'Copied JSON',
   'desktop.usage.noRecentReportsYet': 'No reports have been sent in this session yet.',
   'desktop.usage.telemetryPolicy': 'Telemetry policy',
+  'desktop.usage.telemetryNoticeNonEea':
+    'TideHand collects anonymous stability metrics (never chats, files, or keys). Crash reports are off by default.',
+  'desktop.usage.telemetryNoticeEea':
+    'Diagnostics and crash reporting are off by default. You can enable them anytime in Settings.',
+  'desktop.usage.telemetryNoticeSettings': 'Settings',
+  'desktop.usage.telemetryNoticeGotIt': 'Got it',
 });

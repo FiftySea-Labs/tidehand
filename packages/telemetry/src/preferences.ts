@@ -26,6 +26,14 @@ export interface PersistedTelemetryPreferences {
   /** Anonymous UUIDv4 rotated every 180 days. */
   installId?: string;
   installIdCreatedAt?: number;
+  /** Last observed native app version for `app_upgraded` detection. */
+  lastSeenAppVersion?: string;
+  /** Last observed mobile OTA update ID for OTA `app_upgraded` detection. */
+  lastSeenOtaId?: string;
+  /** Deduplicated onboarding milestones already emitted for this install. */
+  completedOnboardingSteps?: string[];
+  /** Local YYYY-MM-DD date key of the last emitted `feature_used_daily` bitmap. */
+  lastFeatureDailyDate?: string;
 }
 
 export interface ParsedPreferencesResult {
@@ -73,6 +81,21 @@ export function createEmptyPreferences(): PersistedTelemetryPreferences {
   return { version: 1 };
 }
 
+const SAFE_DATE_KEY_RE = /^\d{4}-\d{2}-\d{2}$/;
+const SAFE_TRACKED_VERSION_RE = /^[0-9A-Za-z._-]{1,40}$/;
+const ALLOWED_ONBOARDING_STEP_SET = new Set(['opened', 'model_configured', 'first_turn_sent', 'mobile_paired']);
+
+function sanitizeOnboardingSteps(raw: unknown): string[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const out: string[] = [];
+  for (const item of raw) {
+    if (typeof item === 'string' && ALLOWED_ONBOARDING_STEP_SET.has(item) && !out.includes(item)) {
+      out.push(item);
+    }
+  }
+  return out.length > 0 ? out : undefined;
+}
+
 /**
  * Parses serialized preference JSON. Malformed existing data fails CLOSED.
  */
@@ -104,6 +127,7 @@ export function parsePersistedPreferences(raw: string | null | undefined): Parse
         stored: true,
       };
     }
+    const completedOnboardingSteps = sanitizeOnboardingSteps(rec.completedOnboardingSteps);
     const prefs: PersistedTelemetryPreferences = {
       version: 1,
       ...(typeof rec.diagnosticsEnabled === 'boolean' ? { diagnosticsEnabled: rec.diagnosticsEnabled } : {}),
@@ -112,6 +136,16 @@ export function parsePersistedPreferences(raw: string | null | undefined): Parse
       ...(isValidInstallId(rec.installId) ? { installId: rec.installId } : {}),
       ...(typeof rec.installIdCreatedAt === 'number' && Number.isFinite(rec.installIdCreatedAt)
         ? { installIdCreatedAt: rec.installIdCreatedAt }
+        : {}),
+      ...(typeof rec.lastSeenAppVersion === 'string' && SAFE_TRACKED_VERSION_RE.test(rec.lastSeenAppVersion)
+        ? { lastSeenAppVersion: rec.lastSeenAppVersion }
+        : {}),
+      ...(typeof rec.lastSeenOtaId === 'string' && SAFE_TRACKED_VERSION_RE.test(rec.lastSeenOtaId)
+        ? { lastSeenOtaId: rec.lastSeenOtaId }
+        : {}),
+      ...(completedOnboardingSteps ? { completedOnboardingSteps } : {}),
+      ...(typeof rec.lastFeatureDailyDate === 'string' && SAFE_DATE_KEY_RE.test(rec.lastFeatureDailyDate)
+        ? { lastFeatureDailyDate: rec.lastFeatureDailyDate }
         : {}),
     };
     return { preferences: prefs, corrupt: false, stored: true };
@@ -128,6 +162,7 @@ export function parsePersistedPreferences(raw: string | null | undefined): Parse
  * Serializes ONLY explicit overrides and install metadata.
  */
 export function serializePersistedPreferences(prefs: PersistedTelemetryPreferences): string {
+  const completedOnboardingSteps = sanitizeOnboardingSteps(prefs.completedOnboardingSteps);
   const payload: PersistedTelemetryPreferences = {
     version: 1,
     ...(typeof prefs.diagnosticsEnabled === 'boolean' ? { diagnosticsEnabled: prefs.diagnosticsEnabled } : {}),
@@ -136,6 +171,16 @@ export function serializePersistedPreferences(prefs: PersistedTelemetryPreferenc
     ...(isValidInstallId(prefs.installId) ? { installId: prefs.installId } : {}),
     ...(typeof prefs.installIdCreatedAt === 'number' && Number.isFinite(prefs.installIdCreatedAt)
       ? { installIdCreatedAt: prefs.installIdCreatedAt }
+      : {}),
+    ...(typeof prefs.lastSeenAppVersion === 'string' && SAFE_TRACKED_VERSION_RE.test(prefs.lastSeenAppVersion)
+      ? { lastSeenAppVersion: prefs.lastSeenAppVersion }
+      : {}),
+    ...(typeof prefs.lastSeenOtaId === 'string' && SAFE_TRACKED_VERSION_RE.test(prefs.lastSeenOtaId)
+      ? { lastSeenOtaId: prefs.lastSeenOtaId }
+      : {}),
+    ...(completedOnboardingSteps ? { completedOnboardingSteps } : {}),
+    ...(typeof prefs.lastFeatureDailyDate === 'string' && SAFE_DATE_KEY_RE.test(prefs.lastFeatureDailyDate)
+      ? { lastFeatureDailyDate: prefs.lastFeatureDailyDate }
       : {}),
   };
   return `${JSON.stringify(payload, null, 2)}\n`;

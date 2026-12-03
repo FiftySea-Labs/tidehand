@@ -21,7 +21,12 @@ import {
 } from '../../shared/host';
 import { createDiagnosticsService, type DiagnosticsDesktopHooks } from '../diagnostics';
 import { createDesktopTelemetryService, type CrashReporterSyncPayload } from '../telemetry';
-import { buildDailyRuntimeHealthEvent, buildRunHealthEvents, buildUncleanExitEvent } from '../telemetry/health-signals';
+import {
+  buildDailyRuntimeHealthEvent,
+  buildRunHealthEvents,
+  buildUncleanExitEvent,
+  classifyToolCategory,
+} from '../telemetry/health-signals';
 import { resolveMainBuildCommit } from './build-info';
 import { createLogger } from '../diagnostics/logger';
 import { classifyAttachment } from '../domains/attachments';
@@ -358,6 +363,10 @@ export function createCoreHost(
     isPackaged: adapters.diagnostics?.isPackaged ?? false,
     fetchImpl: adapters.telemetry?.fetchImpl,
     getLanguage: () => getLanguageForTelemetry(),
+    getAppearance: () => {
+      const snap = adapters.appearance?.getSnapshot();
+      return snap ? { mode: snap.preference.mode, preset: snap.preference.themeId } : undefined;
+    },
     openExternalUrl: platform.openExternalUrl
       ? async (url) => {
           const parsed = new URL(url);
@@ -865,6 +874,27 @@ export function createCoreHost(
     for (const ev of buildRunHealthEvents(run)) {
       telemetry.recordEvent(ev);
     }
+    telemetry.recordActivity('running');
+    if (run.request.executor.kind === 'bot') {
+      telemetry.recordFeatureUsed('bot');
+      if (run.request.trigger === 'bot_message' || run.request.trigger === 'group_message') {
+        telemetry.recordOnboardingStep('first_turn_sent');
+      }
+    } else if (run.request.executor.kind === 'flow') {
+      telemetry.recordFeatureUsed('flow');
+    }
+    if (run.request.trigger === 'group_message') {
+      telemetry.recordFeatureUsed('groupChat');
+    }
+    if (isProactiveRun(run)) {
+      telemetry.recordFeatureUsed('proactiveTrigger');
+    }
+    for (const step of run.steps ?? []) {
+      if (step.kind !== 'tool') continue;
+      const cat = classifyToolCategory(step);
+      if (cat === 'mcp') telemetry.recordFeatureUsed('mcp');
+      else if (cat === 'skill') telemetry.recordFeatureUsed('skill');
+    }
     if (run.startedAt && run.endedAt && run.endedAt >= run.startedAt) {
       diagnostics.trace.record({
         category: 'run',
@@ -1119,6 +1149,19 @@ export function createCoreHost(
       ...remoteService.handlers,
       ...updates.handlers,
       ...models.handlers,
+      'models.saveConnection': async (input) => {
+        const saved = await models.handlers['models.saveConnection']!(input);
+        telemetry.recordOnboardingStep('model_configured');
+        return saved;
+      },
+      'remote.decidePairing': async (input) => {
+        const res = await remoteService.handlers['remote.decidePairing']!(input);
+        if (input.approve === true) {
+          telemetry.recordOnboardingStep('mobile_paired');
+          telemetry.recordFeatureUsed('remoteMobile');
+        }
+        return res;
+      },
       ...usage.handlers,
       ...diagnostics.handlers,
       ...telemetry.handlers,

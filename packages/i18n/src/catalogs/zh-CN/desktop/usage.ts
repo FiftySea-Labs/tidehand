@@ -248,6 +248,13 @@ export const zhCNDesktopUsage = defineTranslation(enDesktopUsage, {
   'desktop.usage.anonymousIdReset': '匿名安装标识已重置。',
   'desktop.usage.viewRecentReports': '查看最近上报',
   'desktop.usage.recentReportsTitle': '最近已发送的上报记录',
+  'desktop.usage.recentReportsSubtitle': '展示本次运行中实际发送的最近 20 条脱敏报文原文。',
+  'desktop.usage.copyRecentReportsJson': '复制 JSON',
+  'desktop.usage.recentReportsCopied': '已复制 JSON',
   'desktop.usage.noRecentReportsYet': '本次运行尚未发送任何上报记录。',
   'desktop.usage.telemetryPolicy': '数据上报说明',
+  'desktop.usage.telemetryNoticeNonEea': '搭把手仅收集匿名稳定性指标（绝不含对话、文件或密钥），崩溃报告默认关闭。',
+  'desktop.usage.telemetryNoticeEea': '诊断统计与崩溃报告默认关闭，你可随时在设置中开启或调整。',
+  'desktop.usage.telemetryNoticeSettings': '设置',
+  'desktop.usage.telemetryNoticeGotIt': '知道了',
 });

@@ -13,6 +13,7 @@ import { AppLockProvider } from '../src/components/AppLockGate';
 import { ForcedUpdateGate } from '../src/components/ForcedUpdateGate';
 import { KeyCommandHost } from '../src/components/KeyCommandHost';
 import { MobileErrorBoundary } from '../src/components/MobileErrorBoundary';
+import { MobileTelemetryNoticePill } from '../src/components/MobileTelemetryNoticePill';
 import { NativeShareIntentBridge } from '../src/components/NativeShareIntentBridge';
 import { MobileUpdateProvider } from '../src/context/MobileUpdateContext';
 import { RemoteAppProvider } from '../src/context/RemoteAppContext';
@@ -21,10 +22,15 @@ import { hydrateLocationPreferences } from '../src/features/location/locationPre
 import { hydrateScreenshotQuickAttachPreference } from '../src/features/media/screenshotQuickAttach';
 import {
   hydrateMobileTelemetry,
+  recordMobileFeatureUsed,
+  recordMobileOnboardingStep,
+  recordMobilePairingOutcome,
   recordMobileRemoteConnect,
   recordMobileStartup,
+  syncMobileTelemetryAppearance,
 } from '../src/features/telemetry/runtime';
 import { registerConnectTelemetryReporter } from '../src/transport/connectHost';
+import { registerPairingTelemetryReporter } from '../src/transport/pairingClient';
 import { useMobileLanguage } from '../src/stores/remoteStores';
 import { resolveWindowSizeClass } from '../src/theme/adaptiveLayout';
 import { MobileThemeProvider, useMobileTheme } from '../src/theme/ThemeProvider';
@@ -44,8 +50,11 @@ const GEIST_FONTS = {
 };
 
 function RootNavigator() {
-  const { theme } = useMobileTheme();
+  const { theme, mode, presetId } = useMobileTheme();
   const language = useMobileLanguage();
+  useEffect(() => {
+    syncMobileTelemetryAppearance({ mode, preset: presetId });
+  }, [mode, presetId]);
   const { width } = useWindowDimensions();
   const isWide = resolveWindowSizeClass(width) !== 'compact';
   const stackScreenOptions = useMemo(
@@ -66,6 +75,7 @@ function RootNavigator() {
             <StatusBar style={theme.scheme === 'dark' ? 'light' : 'dark'} />
             <AdaptiveTabletShell>
               <Stack screenOptions={stackScreenOptions} />
+              <MobileTelemetryNoticePill language={language} />
             </AdaptiveTabletShell>
           </KeyCommandHost>
         </AppLockProvider>
@@ -80,6 +90,16 @@ export default function RootLayout() {
   useEffect(() => {
     registerConnectTelemetryReporter((outcome) => {
       recordMobileRemoteConnect(outcome);
+      if (outcome.outcome === 'connected') {
+        recordMobileFeatureUsed('remoteMobile');
+      }
+    });
+    registerPairingTelemetryReporter((outcome) => {
+      recordMobilePairingOutcome(outcome);
+      if (outcome.outcome === 'succeeded') {
+        recordMobileOnboardingStep('mobile_paired');
+        recordMobileFeatureUsed('remoteMobile');
+      }
     });
     void hydrateMobileTelemetry().then(() => {
       if (!startupHealthRecorded) {

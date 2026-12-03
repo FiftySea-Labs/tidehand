@@ -3,18 +3,31 @@
  *
  * Uses `@tidehand/telemetry` with serialized SecureStore persistence (write
  * before mutating in-memory state), fail-closed corrupt handling, offline
- * EEA/UK/CH defaults, and zero-dependency Sentry Envelope v4 crash capture.
+ * EEA/UK/CH defaults, Layer C activity/feature/upgrade/onboarding trackers,
+ * and zero-dependency Sentry Envelope v4 crash capture.
  */
 
 import {
+  ActivityTracker,
+  type AppActiveTrigger,
+  buildPairingOutcomeEvent,
   type CaptureCrashContext,
   createFetchTelemetryTransport,
+  type DailyFeatureKey,
+  DailyFeatureTracker,
+  detectAppUpgrade,
+  type DispatchedTelemetryRecord,
   ensureInstallId,
   evaluateTelemetryGate,
   formatInstallIdPreview,
   generateAnonymousInstallId,
   isRestrictedPrivacyRegion,
   normalizeTelemetryEnvironment,
+  normalizeTelemetryLanguage,
+  normalizeTelemetryThemeMode,
+  normalizeTelemetryThemePreset,
+  type OnboardingStepName,
+  OnboardingTracker,
   parsePersistedPreferences,
   parseSentryDsn,
   parseTelemetryEndpoint,
@@ -50,7 +63,9 @@ export interface MobileTelemetryPublicState {
   diagnosticsCustomized: boolean;
   crashReportsEnabled: boolean;
   crashReportsCustomized: boolean;
+  noticeAcknowledged: boolean;
   installIdPreview: string;
+  recentDispatched: DispatchedTelemetryRecord[];
 }
 
 export interface CreateMobileTelemetryControllerOptions {
@@ -67,6 +82,7 @@ export interface CreateMobileTelemetryControllerOptions {
   allowLoopbackDev?: boolean;
   regionRestrictedOverride?: boolean;
   getLanguage?: () => string | undefined;
+  getAppearance?: () => { mode?: string; preset?: string } | undefined;
   storage: MobileTelemetryStorageAdapter;
   fetchImpl?: typeof fetch;
   now?: () => number;
@@ -99,6 +115,11 @@ export function createMobileTelemetryController(options: CreateMobileTelemetryCo
   let hydratePromise: Promise<MobileTelemetryPublicState> | null = null;
   let mutationQueue: Promise<void> = Promise.resolve();
   const listeners = new Set<() => void>();
+  const recentCrashFallback: DispatchedTelemetryRecord[] = [];
+
+  const activityTracker = new ActivityTracker();
+  const dailyFeatureTracker = new DailyFeatureTracker();
+  const onboardingTracker = new OnboardingTracker();
 
   function notify(): void {
     for (const listener of [...listeners]) {
@@ -134,6 +155,15 @@ export function createMobileTelemetryController(options: CreateMobileTelemetryCo
       installId: cachedInstallId,
       installIdCreatedAt: cachedInstallIdCreatedAt,
       rotated: ensured.rotated,
+    };
+  }
+
+  function currentAppearance() {
+    const snap = options.getAppearance?.();
+    return {
+      themeMode: normalizeTelemetryThemeMode(snap?.mode),
+      themePreset: normalizeTelemetryThemePreset(snap?.preset),
+      language: normalizeTelemetryLanguage(options.getLanguage?.()),
     };
   }
 
@@ -190,6 +220,15 @@ export function createMobileTelemetryController(options: CreateMobileTelemetryCo
         },
         fetchImpl: options.fetchImpl ?? globalThis.fetch,
         now,
+        onDispatched: (event) => {
+          if (queue) {
+            queue.recordExternalDispatched('crash', event);
+          } else {
+            recentCrashFallback.push({ dispatchedAt: now(), kind: 'crash', payload: event });
+            if (recentCrashFallback.length > 20) recentCrashFallback.shift();
+          }
+          notify();
+        },
       })
     : null;
 
@@ -214,7 +253,9 @@ export function createMobileTelemetryController(options: CreateMobileTelemetryCo
       diagnosticsCustomized: effective.diagnosticsCustomized,
       crashReportsEnabled: Boolean(sentryDsn) && activeReady && effective.crashReportsEnabled,
       crashReportsCustomized: effective.crashReportsCustomized,
+      noticeAcknowledged: effective.noticeAcknowledged,
       installIdPreview: anyConfigured ? formatInstallIdPreview(effective.installId) : 'none',
+      recentDispatched: queue ? queue.getRecentDispatched() : [...recentCrashFallback],
     };
   }
 
@@ -228,6 +269,78 @@ export function createMobileTelemetryController(options: CreateMobileTelemetryCo
     }
     // Note: on transient `unknown` (Keychain locked), pause without destroying pending queue.
     crashReporter?.setEnabled(crashVerdict.kind === 'allowed');
+  }
+
+  function scheduleMetadataPatch(patch: Partial<PersistedTelemetryPreferences>): void {
+    if (!anyConfigured) return;
+    const run = mutationQueue.then(async () => {
+      const parsed = currentParsed();
+      if (parsed.corrupt) return;
+      const ensured = ensureInstallId(parsed.preferences, now()).preferences;
+      const next: PersistedTelemetryPreferences = { ...ensured, ...patch };
+      const serialized = serializePersistedPreferences(next);
+      try {
+        await options.storage.writePreferences(serialized);
+        cachedRaw = serialized;
+      } catch {
+        // Non-critical Layer C dedup persistence should never disrupt UX.
+      }
+    });
+    mutationQueue = run.catch(() => {});
+  }
+
+  function recordEvent(rawEvent: unknown): boolean {
+    if (!queue || currentGate('diagnostics').kind !== 'allowed') return false;
+    return queue.enqueue(rawEvent);
+  }
+
+  function recordActivity(trigger: AppActiveTrigger): boolean {
+    if (!queue || currentGate('diagnostics').kind !== 'allowed') return false;
+    const event = activityTracker.record(trigger, now());
+    if (!event) return false;
+    return queue.enqueue(event);
+  }
+
+  function recordFeatureUsed(feature: DailyFeatureKey): void {
+    if (!queue || currentGate('diagnostics').kind !== 'allowed') return;
+    const rollover = dailyFeatureTracker.mark(feature, currentAppearance(), now());
+    if (rollover && queue.enqueue(rollover.event)) {
+      scheduleMetadataPatch({ lastFeatureDailyDate: rollover.dateKey });
+    }
+  }
+
+  function flushDailyFeatures(): boolean {
+    if (!queue || currentGate('diagnostics').kind !== 'allowed') return false;
+    const emission = dailyFeatureTracker.flush(currentAppearance(), now());
+    if (!emission) return false;
+    const enqueued = queue.enqueue(emission.event);
+    if (enqueued) {
+      scheduleMetadataPatch({ lastFeatureDailyDate: emission.dateKey });
+    }
+    return enqueued;
+  }
+
+  function recordOnboardingStep(step: OnboardingStepName): boolean {
+    if (!queue || currentGate('diagnostics').kind !== 'allowed') return false;
+    const result = onboardingTracker.mark(step, now());
+    if (!result) return false;
+    const enqueued = queue.enqueue(result.event);
+    if (enqueued) {
+      scheduleMetadataPatch({ completedOnboardingSteps: result.completedSteps });
+    }
+    return enqueued;
+  }
+
+  function recordPairingOutcome(input: {
+    route: 'lan' | 'relay';
+    method: 'qr' | 'manual';
+    outcome: 'succeeded' | 'failed';
+    failCode?: string;
+  }): boolean {
+    if (!queue || currentGate('diagnostics').kind !== 'allowed') return false;
+    const event = buildPairingOutcomeEvent({ ...input, nowMs: now() });
+    if (!event) return false;
+    return queue.enqueue(event);
   }
 
   async function hydrate(): Promise<MobileTelemetryPublicState> {
@@ -264,6 +377,43 @@ export function createMobileTelemetryController(options: CreateMobileTelemetryCo
           }
         }
         await syncGates();
+
+        const synced = currentParsed();
+        if (!readFailed && !synced.corrupt) {
+          dailyFeatureTracker.setLastEmittedDateKey(synced.preferences.lastFeatureDailyDate ?? null);
+          onboardingTracker.hydrate(synced.preferences.completedOnboardingSteps ?? []);
+          if (anyConfigured && currentGate('diagnostics').kind === 'allowed') {
+            const metaPatch: Partial<PersistedTelemetryPreferences> = {};
+            if (synced.preferences.lastSeenAppVersion !== options.appVersion) {
+              const upgrade = detectAppUpgrade({
+                prevVersion: synced.preferences.lastSeenAppVersion,
+                currentVersion: options.appVersion,
+                source: 'native',
+                nowMs: now(),
+              });
+              if (upgrade) recordEvent(upgrade);
+              metaPatch.lastSeenAppVersion = options.appVersion;
+            }
+            const otaId = options.otaUpdateId && options.otaUpdateId !== 'embedded' ? options.otaUpdateId : undefined;
+            if (otaId && synced.preferences.lastSeenOtaId !== otaId) {
+              const otaUpgrade = detectAppUpgrade({
+                prevVersion: synced.preferences.lastSeenAppVersion ?? options.appVersion,
+                currentVersion: options.appVersion,
+                source: 'ota',
+                prevOtaId: synced.preferences.lastSeenOtaId,
+                currentOtaId: otaId,
+                nowMs: now(),
+              });
+              if (otaUpgrade) recordEvent(otaUpgrade);
+              metaPatch.lastSeenOtaId = otaId;
+            }
+            if (Object.keys(metaPatch).length > 0) {
+              scheduleMetadataPatch(metaPatch);
+            }
+            recordActivity('launch');
+            recordOnboardingStep('opened');
+          }
+        }
         notify();
         return getSnapshot();
       })();
@@ -314,11 +464,22 @@ export function createMobileTelemetryController(options: CreateMobileTelemetryCo
         1_500,
       );
     }
+    if (queue && !wasAllowed && enabled && currentGate('diagnostics').kind === 'allowed') {
+      queue.enqueue({
+        name: 'telemetry_preference_changed',
+        ts: now(),
+        props: { target: 'diagnostics', to: 'on' },
+      });
+    }
     return nextState;
   }
 
   async function setCrashReportsEnabled(enabled: boolean): Promise<MobileTelemetryPublicState> {
     return commitUpdate((prev) => ({ ...prev, crashReportsEnabled: enabled }));
+  }
+
+  async function acknowledgeNotice(): Promise<MobileTelemetryPublicState> {
+    return commitUpdate((prev) => ({ ...prev, noticeAcknowledged: true }));
   }
 
   async function resetInstallId(): Promise<MobileTelemetryPublicState> {
@@ -329,18 +490,15 @@ export function createMobileTelemetryController(options: CreateMobileTelemetryCo
     }));
   }
 
-  function recordEvent(rawEvent: unknown): boolean {
-    if (!queue || currentGate('diagnostics').kind !== 'allowed') return false;
-    return queue.enqueue(rawEvent);
-  }
-
   async function captureException(error: unknown, context: CaptureCrashContext = {}): Promise<boolean> {
     if (!crashReporter || currentGate('crash').kind !== 'allowed') return false;
     return crashReporter.captureException(error, context);
   }
 
   async function flushNow(): Promise<void> {
-    await queue?.flushNow();
+    if (!queue) return;
+    await queue.flushNow();
+    notify();
   }
 
   function subscribe(listener: () => void): () => void {
@@ -354,8 +512,14 @@ export function createMobileTelemetryController(options: CreateMobileTelemetryCo
     subscribe,
     setDiagnosticsEnabled,
     setCrashReportsEnabled,
+    acknowledgeNotice,
     resetInstallId,
     recordEvent,
+    recordActivity,
+    recordFeatureUsed,
+    flushDailyFeatures,
+    recordOnboardingStep,
+    recordPairingOutcome,
     captureException,
     flushNow,
   };

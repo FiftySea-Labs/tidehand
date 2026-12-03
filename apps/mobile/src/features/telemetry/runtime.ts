@@ -8,7 +8,8 @@ import { AppState, Platform } from 'react-native';
 import Constants from 'expo-constants';
 import * as FileSystem from 'expo-file-system';
 import * as SecureStore from 'expo-secure-store';
-import type { CaptureCrashContext } from '@tidehand/telemetry';
+import type { AppActiveTrigger, CaptureCrashContext, DailyFeatureKey, OnboardingStepName } from '@tidehand/telemetry';
+import { currentMobileLanguage } from '../../i18n';
 import { resolveMobileBuildInfo } from '../diagnostics/buildInfo';
 import { buildMobileRemoteConnectEvent, buildMobileStartupEvent } from './healthSignals';
 import {
@@ -19,19 +20,40 @@ import {
 
 const QUEUE_FILE_PATH = `${FileSystem.documentDirectory ?? FileSystem.cacheDirectory ?? ''}tidehand-telemetry-queue-v1.json`;
 
+let cachedAppearance: { mode?: string; preset?: string } = { mode: 'auto', preset: 'stone' };
+
+export function syncMobileTelemetryAppearance(appearance: { mode?: string; preset?: string }): void {
+  cachedAppearance = appearance;
+}
+
+function readExpoUpdatesRuntime(): { isEmbeddedLaunch: boolean; updateId: string | null } {
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const Updates = require('expo-updates') as { isEmbeddedLaunch?: boolean; updateId?: string | null };
+    return {
+      isEmbeddedLaunch: Updates?.isEmbeddedLaunch ?? true,
+      updateId: typeof Updates?.updateId === 'string' && Updates.updateId.trim() ? Updates.updateId.trim() : null,
+    };
+  } catch {
+    return { isEmbeddedLaunch: true, updateId: null };
+  }
+}
+
 function resolveRuntimeMetadata() {
   const platform: 'ios' | 'android' = Platform.OS === 'android' ? 'android' : 'ios';
+  const updates = readExpoUpdatesRuntime();
   const build = resolveMobileBuildInfo({
     appVersion: Constants.expoConfig?.version,
     platform,
     iosBuildNumber: Constants.expoConfig?.ios?.buildNumber,
     androidVersionCode: Constants.expoConfig?.android?.versionCode,
     envCommit: process.env.EXPO_PUBLIC_GIT_COMMIT,
-    isEmbeddedLaunch: true,
+    isEmbeddedLaunch: updates.isEmbeddedLaunch,
   });
+  const otaUpdateId = updates.isEmbeddedLaunch ? 'embedded' : (updates.updateId ?? 'embedded');
   const osVersionRaw = String(Platform.Version ?? '0');
   const osVersionMajor = /^(\d{1,3})/.exec(osVersionRaw)?.[1] ?? '0';
-  return { platform, build, osVersionMajor };
+  return { platform, build, otaUpdateId, osVersionMajor };
 }
 
 const meta = resolveRuntimeMetadata();
@@ -41,10 +63,13 @@ const singleton = createMobileTelemetryController({
   appVersion: meta.build.appVersion,
   gitCommit: meta.build.gitCommit,
   buildNumber: meta.build.buildNumber,
+  otaUpdateId: meta.otaUpdateId,
   osVersionMajor: meta.osVersionMajor,
   endpointRaw: process.env.EXPO_PUBLIC_TIDEHAND_TELEMETRY_ENDPOINT ?? '',
   sentryDsnRaw: process.env.EXPO_PUBLIC_TIDEHAND_SENTRY_DSN ?? '',
   environmentRaw: process.env.EXPO_PUBLIC_TIDEHAND_TELEMETRY_ENV ?? 'production',
+  getLanguage: () => currentMobileLanguage(),
+  getAppearance: () => cachedAppearance,
   storage: {
     // Propagate Keychain / SecureStore read errors so the controller fails CLOSED
     // (`unknown` state) instead of treating an unreadable Keychain as fresh install.
@@ -96,7 +121,10 @@ function installGlobalJsErrorHook(): void {
   }
 
   AppState.addEventListener('change', (nextState) => {
-    if (nextState === 'background' || nextState === 'inactive') {
+    if (nextState === 'active') {
+      singleton.recordActivity('interaction');
+    } else if (nextState === 'background' || nextState === 'inactive') {
+      singleton.flushDailyFeatures();
       void singleton.flushNow();
     }
   });
@@ -121,6 +149,31 @@ export function setMobileCrashReportsEnabled(enabled: boolean): Promise<MobileTe
 
 export function resetMobileAnonymousId(): Promise<MobileTelemetryPublicState> {
   return singleton.resetInstallId();
+}
+
+export function acknowledgeMobileTelemetryNotice(): Promise<MobileTelemetryPublicState> {
+  return singleton.acknowledgeNotice();
+}
+
+export function recordMobileActivity(trigger: AppActiveTrigger): boolean {
+  return singleton.recordActivity(trigger);
+}
+
+export function recordMobileFeatureUsed(feature: DailyFeatureKey): void {
+  singleton.recordFeatureUsed(feature);
+}
+
+export function recordMobileOnboardingStep(step: OnboardingStepName): boolean {
+  return singleton.recordOnboardingStep(step);
+}
+
+export function recordMobilePairingOutcome(input: {
+  route: 'lan' | 'relay';
+  method: 'qr' | 'manual';
+  outcome: 'succeeded' | 'failed';
+  failCode?: string;
+}): boolean {
+  return singleton.recordPairingOutcome(input);
 }
 
 export function recordMobileStartup(readyMs: number): boolean {

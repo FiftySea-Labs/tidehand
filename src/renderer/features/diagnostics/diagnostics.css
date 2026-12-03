@@ -397,6 +397,20 @@
   flex-wrap: wrap;
 }
 
+.diag-reports-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 12px;
+  flex-wrap: wrap;
+}
+
+.diag-reports-head p {
+  margin: 0;
+  font-size: 13px;
+}
+
 .diag-reports-pre {
   margin: 0;
   max-height: 420px;
@@ -412,7 +426,106 @@
   word-break: break-word;
 }
 
+.telemetry-notice-dock {
+  position: fixed;
+  left: 50%;
+  bottom: 92px;
+  transform: translateX(-50%);
+  z-index: 60;
+  width: min(640px, calc(100vw - 48px));
+  pointer-events: none;
+  animation: telemetry-pill-enter var(--motion-enter, 260ms) var(--ease-out, ease-out) both;
+}
+
+.telemetry-notice-pill {
+  pointer-events: auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 12px 14px 12px 18px;
+  border-radius: 18px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  box-shadow: var(--shadow-float);
+  color: var(--text);
+  font-size: 13px;
+  line-height: 1.45;
+}
+
+.telemetry-notice-copy {
+  flex: 1 1 auto;
+  min-width: 0;
+  color: var(--muted);
+  overflow-wrap: break-word;
+}
+
+.telemetry-notice-actions {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.telemetry-notice-link,
+.telemetry-notice-dismiss {
+  appearance: none;
+  border: none;
+  background: transparent;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  padding: 6px 12px;
+  border-radius: 999px;
+  transition: background var(--motion-fast, 150ms) var(--ease-out, ease-out);
+}
+
+.telemetry-notice-link {
+  color: var(--accent);
+}
+
+.telemetry-notice-link:hover {
+  background: var(--hover);
+}
+
+.telemetry-notice-dismiss {
+  color: var(--text);
+  background: var(--quiet);
+}
+
+.telemetry-notice-dismiss:hover {
+  background: var(--hover);
+}
+
+@keyframes telemetry-pill-enter {
+  from {
+    opacity: 0;
+    transform: translate(-50%, 8px);
+  }
+  to {
+    opacity: 1;
+    transform: translate(-50%, 0);
+  }
+}
+
+:root[data-motion="reduce"] .telemetry-notice-dock {
+  animation: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .telemetry-notice-dock {
+    animation: none;
+  }
+}
+
 @media (max-width: 720px) {
+  .telemetry-notice-pill {
+    border-radius: 18px;
+    flex-wrap: wrap;
+    gap: 8px 12px;
+  }
   .diag-preview-grid {
     grid-template-columns: 1fr;
   }

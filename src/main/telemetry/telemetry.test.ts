@@ -178,6 +178,10 @@ test('desktop telemetry: fresh install uses one single installId, opt-out persis
     };
     assert.ok(persistedAfterInit.installId);
     assert.equal(svc.getPublicState().installIdPreview, `${persistedAfterInit.installId!.slice(0, 8)}…`);
+    await svc.flushNow();
+    for (const id of dispatchedInstallIds) {
+      assert.equal(id, persistedAfterInit.installId, 'Dispatched envelope installId must match persisted installId');
+    }
 
     // Turn OFF while network is completely stalled -> must persist immediately without blocking 10s
     hangFetch = true;
@@ -212,5 +216,85 @@ test('desktop telemetry: fresh install uses one single installId, opt-out persis
     const routed = await router.invoke('telemetry.getState', {});
     assert.equal(routed.ok, true);
     assert.equal(localCalls, 1);
+  });
+});
+
+test('desktop telemetry: Phase 3 Layer C activity throttle, daily feature dedup, upgrade detection, and renderer allowlist', async () => {
+  await withTempDir(async (dir) => {
+    let clock = 1_764_756_000_000;
+    const postedEvents: Array<{ name: string; props: Record<string, unknown> }> = [];
+    const fetchMock = (async (_url: unknown, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body ?? '{}')) as {
+        events?: Array<{ name: string; props: Record<string, unknown> }>;
+      };
+      if (Array.isArray(body.events)) postedEvents.push(...body.events);
+      return new Response(JSON.stringify({ accepted: body.events?.length ?? 0 }), { status: 202 });
+    }) as typeof fetch;
+
+    const svc1 = createDesktopTelemetryService({
+      root: dir,
+      appVersion: '0.1.0',
+      gitCommit: '115734e',
+      isPackaged: true,
+      endpointOverride: 'https://telemetry.tidehand.app/v1/ingest',
+      env: {},
+      regionRestrictedOverride: false,
+      getLanguage: () => 'zh-CN',
+      getAppearance: () => ({ mode: 'dark', preset: 'slate' }),
+      fetchImpl: fetchMock,
+      now: () => clock,
+    });
+    await svc1.initialize();
+
+    // Rapid interaction within 30m is throttled
+    assert.deepEqual(await svc1.handlers['telemetry.recordRendererEvent']!({ kind: 'interaction' }), {
+      recorded: false,
+    });
+    // Allowlisted renderer feature & onboarding work; unknown values are rejected
+    assert.deepEqual(await svc1.handlers['telemetry.recordRendererEvent']!({ kind: 'feature', feature: 'library' }), {
+      recorded: true,
+    });
+    assert.deepEqual(await svc1.handlers['telemetry.recordRendererEvent']!({ kind: 'feature', feature: 'prompt' }), {
+      recorded: false,
+    });
+    svc1.recordFeatureUsed('bot');
+    assert.equal(svc1.recordOnboardingStep('model_configured'), true);
+    assert.equal(svc1.recordOnboardingStep('model_configured'), false);
+
+    // Acknowledge notice
+    const acked = await svc1.updatePreferences({ noticeAcknowledged: true });
+    assert.equal(acked.noticeAcknowledged, true);
+
+    await svc1.close();
+
+    // Verify first run emitted launch, opened, model_configured, feature_used_daily — and NOT app_upgraded
+    const names1 = postedEvents.map((e) => e.name);
+    assert.equal(names1.includes('app_active'), true);
+    assert.equal(names1.includes('onboarding_step'), true);
+    assert.equal(names1.includes('feature_used_daily'), true);
+    assert.equal(names1.includes('app_upgraded'), false);
+
+    // Restart with upgraded version on same day -> emits app_upgraded, does NOT duplicate opened or feature_used_daily
+    postedEvents.length = 0;
+    clock += 60_000;
+    const svc2 = createDesktopTelemetryService({
+      root: dir,
+      appVersion: '0.2.0',
+      gitCommit: '115734e',
+      isPackaged: true,
+      endpointOverride: 'https://telemetry.tidehand.app/v1/ingest',
+      env: {},
+      regionRestrictedOverride: false,
+      fetchImpl: fetchMock,
+      now: () => clock,
+    });
+    await svc2.initialize();
+    svc2.recordFeatureUsed('flow');
+    await svc2.close();
+
+    const names2 = postedEvents.map((e) => e.name);
+    assert.equal(names2.includes('app_upgraded'), true);
+    assert.equal(names2.includes('onboarding_step'), false);
+    assert.equal(names2.includes('feature_used_daily'), false);
   });
 });
