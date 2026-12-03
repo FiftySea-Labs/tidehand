@@ -99,22 +99,39 @@ export function ProactiveFeedbackCard(props: {
 
           <Show when={canInteract()}>
             <div class="proactive-feedback-micro">
-              <button
-                type="button"
-                class="proactive-micro-btn"
-                disabled={action.pending()}
-                onClick={() => sendFeedbackAction('throttle', undefined, t('desktop.operations.proactiveThrottled'))}
+              <Show
+                when={
+                  props.block.sourceKind === 'heartbeat' ||
+                  props.block.sourceKind === 'watcher' ||
+                  props.block.sourceKind === 'webhook'
+                }
               >
-                {t('desktop.operations.proactiveThrottle')}
-              </button>
-              <button
-                type="button"
-                class="proactive-micro-btn"
-                disabled={action.pending()}
-                onClick={() => sendFeedbackAction('pause', undefined, t('desktop.operations.proactivePaused'))}
+                <button
+                  type="button"
+                  class="proactive-micro-btn"
+                  disabled={action.pending()}
+                  onClick={() => sendFeedbackAction('throttle', undefined, t('desktop.operations.proactiveThrottled'))}
+                >
+                  {t('desktop.operations.proactiveThrottle')}
+                </button>
+              </Show>
+              <Show
+                when={
+                  props.block.sourceKind === 'heartbeat' ||
+                  props.block.sourceKind === 'watcher' ||
+                  props.block.sourceKind === 'webhook' ||
+                  props.block.sourceKind === 'schedule'
+                }
               >
-                {t('desktop.operations.proactivePause')}
-              </button>
+                <button
+                  type="button"
+                  class="proactive-micro-btn"
+                  disabled={action.pending()}
+                  onClick={() => sendFeedbackAction('pause', undefined, t('desktop.operations.proactivePaused'))}
+                >
+                  {t('desktop.operations.proactivePause')}
+                </button>
+              </Show>
               <button
                 type="button"
                 class="proactive-micro-btn"

@@ -363,6 +363,7 @@ export function createBots(
       feedbackBlock?: ProactiveFeedbackUiBlock;
       urgent?: boolean;
     };
+    onBotDeleted?: (botId: string) => void;
   },
 ) {
   const autoCompactFailures = new Map<string, number>();
@@ -704,6 +705,8 @@ export function createBots(
     botId: string;
     sessionKey: string;
     sessionTitle: string;
+    sessionId?: string;
+    silentByDefault?: boolean;
     requestId: string;
     text: string;
     origin: Data;
@@ -711,15 +714,19 @@ export function createBots(
     const messageText = text(params.text, 'text');
     return store.transaction(() => {
       active(params.botId);
-      const existing = store
-        .list<Session>('bot_sessions')
-        .find(
-          (row) =>
-            row.botId === params.botId &&
-            row.purpose === 'channel' &&
-            row.purposeRef === params.sessionKey &&
-            !row.archived,
-        );
+      const explicitSession = params.sessionId ? store.get<Session>('bot_sessions', params.sessionId) : undefined;
+      const existing =
+        explicitSession && explicitSession.botId === params.botId && !explicitSession.archived
+          ? explicitSession
+          : store
+              .list<Session>('bot_sessions')
+              .find(
+                (row) =>
+                  row.botId === params.botId &&
+                  row.purpose === 'channel' &&
+                  row.purposeRef === params.sessionKey &&
+                  !row.archived,
+              );
       const session =
         existing ?? createSession(params.botId, params.sessionTitle.slice(0, 120), 'channel', params.sessionKey);
       const key = `${params.botId}:${params.requestId}`;
@@ -735,7 +742,11 @@ export function createBots(
         trigger: 'bot_message',
         executor: { kind: 'bot', id: params.botId },
         target: { sessionId: session.id },
-        input: { text: messageText, messageId },
+        input: {
+          text: messageText,
+          messageId,
+          ...(params.silentByDefault === true ? { silentByDefault: true } : {}),
+        },
         origin: params.origin,
       });
       writeMessage(session, 'user', messageText, { id: messageId, runId: run.id });
@@ -1086,6 +1097,7 @@ export function createBots(
         ] as const) {
           if (store.get(keyedTable, botId)) store.remove(keyedTable, botId);
         }
+        extras?.onBotDeleted?.(botId);
         for (const sched of store.list<
           Item & {
             version?: number;
@@ -2520,8 +2532,8 @@ export function createBots(
       return;
     }
 
-    const proactiveOutcome = !hasGuardrailNotice ? extras?.onProactiveSettle?.(run) : undefined;
-    if (proactiveOutcome?.suppressChatMessage) {
+    const proactiveOutcome = extras?.onProactiveSettle?.(run);
+    if (!hasGuardrailNotice && proactiveOutcome?.suppressChatMessage) {
       store.put<Run>('runs', {
         ...run,
         result: {

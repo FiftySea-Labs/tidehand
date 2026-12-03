@@ -15,7 +15,7 @@ import {
   type ProactiveDomain,
 } from './proactive';
 import { defineBuiltinTool, parseToolArguments, type BuiltinToolSpec } from './tool-registry';
-import { isNonOwnerRun } from './trusted-policy';
+import { isInteractiveOwnerTurn, isNonOwnerRun } from './trusted-policy';
 import type { PrincipalAclPolicy } from '../remote/acl';
 
 const proposalActionSchema = z.strictObject({
@@ -284,8 +284,8 @@ export async function executeProactiveTool(deps: {
     };
   }
 
-  // proactive_checklist_manage (owner 1:1 only)
-  if (run.request.trigger !== 'bot_message') {
+  // proactive_checklist_manage (interactive owner 1:1 only)
+  if (!isInteractiveOwnerTurn(run, principalPolicy)) {
     throw new HostError('TOOL_NOT_AVAILABLE', {
       toolName: name,
       reason: 'proactive_checklist_manage is only available in interactive owner conversations.',
@@ -297,8 +297,8 @@ export async function executeProactiveTool(deps: {
     input,
     PROACTIVE_CHECKLIST_MANAGE_SPEC.inputSchema,
   );
-  const cfg = proactive.getConfig(botId);
   if (parsed.action === 'list') {
+    const cfg = proactive.getConfig(botId);
     intent();
     return {
       enabled: cfg.enabled,
@@ -320,34 +320,38 @@ export async function executeProactiveTool(deps: {
   }
 
   intent();
-  const nowMs = Date.now();
-  let nextItems = [...cfg.checklistItems];
-  let nextEnabled = cfg.enabled;
-  let nextCadence: ProactiveCadence = cfg.cadence;
+  // Re-read config inside transaction after approval so concurrent edits or lastCheckDigest are never clobbered.
+  const saved = store.transaction(() => {
+    const freshCfg = proactive.getConfig(botId);
+    const nowMs = Date.now();
+    let nextItems = [...freshCfg.checklistItems];
+    let nextEnabled = freshCfg.enabled;
+    let nextCadence: ProactiveCadence = freshCfg.cadence;
 
-  if (parsed.action === 'add') {
-    if (!parsed.text) throw new HostError('INVALID_FIELD', { field: 'text' });
-    if (nextItems.length >= 20) throw new HostError('PROACTIVE_CHECKLIST_LIMIT');
-    nextItems.push({ id: id(), text: parsed.text, enabled: true, updatedAt: nowMs });
-  } else if (parsed.action === 'remove') {
-    if (!parsed.itemId) throw new HostError('INVALID_FIELD', { field: 'itemId' });
-    nextItems = nextItems.filter((item) => item.id !== parsed.itemId);
-  } else if (parsed.action === 'set_enabled') {
-    if (typeof parsed.enabled !== 'boolean') throw new HostError('INVALID_FIELD', { field: 'enabled' });
-    nextEnabled = parsed.enabled;
-  } else if (parsed.action === 'set_cadence') {
-    if (!parsed.cadence) throw new HostError('INVALID_FIELD', { field: 'cadence' });
-    nextCadence = parsed.cadence;
-  }
+    if (parsed.action === 'add') {
+      if (!parsed.text) throw new HostError('INVALID_FIELD', { field: 'text' });
+      if (nextItems.length >= 20) throw new HostError('PROACTIVE_CHECKLIST_LIMIT');
+      nextItems.push({ id: id(), text: parsed.text, enabled: true, updatedAt: nowMs });
+    } else if (parsed.action === 'remove') {
+      if (!parsed.itemId) throw new HostError('INVALID_FIELD', { field: 'itemId' });
+      nextItems = nextItems.filter((item) => item.id !== parsed.itemId);
+    } else if (parsed.action === 'set_enabled') {
+      if (typeof parsed.enabled !== 'boolean') throw new HostError('INVALID_FIELD', { field: 'enabled' });
+      nextEnabled = parsed.enabled;
+    } else if (parsed.action === 'set_cadence') {
+      if (!parsed.cadence) throw new HostError('INVALID_FIELD', { field: 'cadence' });
+      nextCadence = parsed.cadence;
+    }
 
-  const saved = store.put<ProactiveConfigRecord>(PROACTIVE_CONFIGS_TABLE, {
-    ...cfg,
-    version: cfg.version + 1,
-    enabled: nextEnabled,
-    cadence: nextCadence,
-    checklistItems: nextItems,
-    nextCheckAt: nextEnabled ? nowMs + cadenceToIntervalMs(nextCadence) : undefined,
-    updatedAt: nowMs,
+    return store.put<ProactiveConfigRecord>(PROACTIVE_CONFIGS_TABLE, {
+      ...freshCfg,
+      version: freshCfg.version + 1,
+      enabled: nextEnabled,
+      cadence: nextCadence,
+      checklistItems: nextItems,
+      nextCheckAt: nextEnabled ? nowMs + cadenceToIntervalMs(nextCadence) : undefined,
+      updatedAt: nowMs,
+    });
   });
   return {
     saved: true,

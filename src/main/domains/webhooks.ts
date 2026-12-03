@@ -14,7 +14,7 @@ import {
 import { bool, id, optionalText, text } from './common';
 import type { DomainSecrets } from './mcp';
 import { defineBuiltinTool, parseToolArguments, type BuiltinToolSpec } from './tool-registry';
-import { isNonOwnerRun } from './trusted-policy';
+import { isInteractiveOwnerTurn, isNonOwnerRun } from './trusted-policy';
 import type { PrincipalAclPolicy } from '../remote/acl';
 
 export interface InboundWebhookRecord extends Item {
@@ -98,13 +98,22 @@ export function signWebhookPayload(rawBody: string, secret: string, timestampSec
   return `sha256=${createHmac('sha256', secret).update(payload, 'utf8').digest('hex')}`;
 }
 
+function decodeStandardWebhookKey(secret: string): Buffer {
+  if (secret.startsWith('whsec_')) {
+    const encoded = secret.slice(6);
+    const decoded = Buffer.from(encoded, 'base64');
+    if (decoded.length > 0) return decoded;
+  }
+  return Buffer.from(secret, 'utf8');
+}
+
 export function signStandardWebhookPayload(
   rawBody: string,
   secret: string,
   webhookId: string,
   timestampSec: number,
 ): string {
-  const secretKey = secret.startsWith('whsec_') ? secret.slice(6) : secret;
+  const secretKey = decodeStandardWebhookKey(secret);
   const sig = createHmac('sha256', secretKey)
     .update(`${webhookId}.${timestampSec}.${rawBody}`, 'utf8')
     .digest('base64');
@@ -134,7 +143,7 @@ export function verifyWebhookSignature(params: {
     if (!tsStr || !wid) return false;
     const ts = Number.parseInt(tsStr, 10);
     if (!Number.isFinite(ts) || Math.abs(nowSec - ts) > MAX_TIMESTAMP_SKEW_SECONDS) return false;
-    const secretKey = params.secret.startsWith('whsec_') ? params.secret.slice(6) : params.secret;
+    const secretKey = decodeStandardWebhookKey(params.secret);
     const expectedB64 = createHmac('sha256', secretKey)
       .update(`${wid}.${ts}.${params.rawBody}`, 'utf8')
       .digest('base64');
@@ -262,6 +271,9 @@ export interface WebhookDispatchHook {
     summary?: string;
     payload?: unknown;
     sourceLabel?: string;
+    expectedBotId?: string;
+    expectedSourceKind?: 'local_api' | 'webhook' | 'schedule';
+    expectedSourceId?: string;
   }) => { woken: boolean; runId?: string } | void;
 }
 
@@ -275,7 +287,7 @@ export function createInboundWebhooks(
   const debounceTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
   function generateSecret(): string {
-    return `whsec_${randomBytes(24).toString('hex')}`;
+    return `whsec_${randomBytes(24).toString('base64')}`;
   }
 
   function get(webhookId: string): InboundWebhookRecord {
@@ -541,7 +553,14 @@ export function createInboundWebhooks(
       const secret = await secrets.get(existing.secretRef);
       if (!secret) throw new HostError('WEBHOOK_SECRET_MISSING');
 
-      const rawBody = text(input.rawBody ?? input.body, 'rawBody', 524_288);
+      const rawBodyCandidate = input.rawBody ?? input.body;
+      if (typeof rawBodyCandidate !== 'string' || rawBodyCandidate.length === 0) {
+        throw new HostError('INVALID_FIELD', { field: 'rawBody' });
+      }
+      if (Buffer.byteLength(rawBodyCandidate, 'utf8') > 524_288) {
+        throw new HostError('PAYLOAD_TOO_LARGE', { field: 'rawBody' });
+      }
+      const rawBody = rawBodyCandidate;
       const signatureHeader = optionalText(input.signature, 'signature', 512);
       const timestampHeader = optionalText(input.timestamp, 'timestamp', 64);
       const webhookIdHeader = optionalText(input.webhookIdHeader, 'webhookIdHeader', 160);
@@ -595,22 +614,50 @@ export function createInboundWebhooks(
         return { accepted: true, filtered: true, webhookId: existing.id, triggerCount: existing.triggerCount };
       }
 
-      // Direct wait wakeup support when payload/query supplies a waitId.
+      // Direct wait wakeup support when payload/query supplies a waitId (BOT-scoped, subject to cooldown & maxRuns).
       const waitId =
         optionalText(input.waitId, 'waitId', 200) ??
         (typeof parsedJson?.waitId === 'string' ? parsedJson.waitId.trim().slice(0, 200) : undefined);
-      if (waitId && hooks.onWakeWait) {
+      if (waitId && hooks.onWakeWait && existing.target.kind === 'bot') {
+        const maxRuns = existing.maxRuns ?? DEFAULT_MAX_RUNS;
+        const currentRunCount = existing.runCount ?? 0;
+        if (currentRunCount >= maxRuns) {
+          store.put<InboundWebhookRecord>(WEBHOOKS_TABLE, {
+            ...existing,
+            enabled: false,
+            pausedReason: 'MAX_RUNS_REACHED',
+            version: existing.version + 1,
+            updatedAt: nowMs,
+          });
+          throw new HostError('WEBHOOK_MAX_RUNS_REACHED', { maxRuns });
+        }
+        const cooldownMs = (existing.cooldownSeconds ?? DEFAULT_COOLDOWN_SECONDS) * 1000;
+        if (existing.lastTriggeredAt && nowMs - existing.lastTriggeredAt < cooldownMs) {
+          return {
+            accepted: true,
+            throttled: true,
+            webhookId: existing.id,
+            triggerCount: existing.triggerCount,
+          };
+        }
         const wakeResult = hooks.onWakeWait({
           waitId,
           summary: eventType ? `Webhook ${existing.name} (${eventType})` : `Webhook ${existing.name}`,
           payload: parsedJson ?? rawBody.slice(0, INLINE_PREVIEW_CHARS),
           sourceLabel: existing.name,
+          expectedBotId: existing.target.id,
+          expectedSourceKind: 'webhook',
+          expectedSourceId: existing.id,
         });
         if (wakeResult && wakeResult.woken) {
+          const nextRunCount = currentRunCount + 1;
+          const hitMax = nextRunCount >= maxRuns;
           const updated = store.put<InboundWebhookRecord>(WEBHOOKS_TABLE, {
             ...existing,
             triggerCount: existing.triggerCount + 1,
+            runCount: nextRunCount,
             lastTriggeredAt: nowMs,
+            ...(hitMax ? { enabled: false, pausedReason: 'MAX_RUNS_REACHED' } : {}),
             updatedAt: nowMs,
           });
           return {
@@ -735,7 +782,7 @@ export function createInboundWebhooks(
         .map(toPublicWebhook);
       return { count: items.length, webhooks: items };
     }
-    if (run.request.trigger !== 'bot_message') {
+    if (!isInteractiveOwnerTurn(run, principalPolicy)) {
       throw new HostError('TOOL_NOT_AVAILABLE', {
         toolName: name,
         reason: 'Webhooks may only be created or modified from interactive owner conversations.',
@@ -778,5 +825,31 @@ export function createInboundWebhooks(
     return { updated: true, webhook: updated };
   }
 
-  return { handlers, flushWebhookQueue, flushAllDueQueues, close, executeTool };
+  async function deleteForBot(botId: string): Promise<void> {
+    const owned = store
+      .list<InboundWebhookRecord>(WEBHOOKS_TABLE)
+      .filter((row) => row.target.kind === 'bot' && row.target.id === botId);
+    const ownedIds = new Set(owned.map((w) => w.id));
+    for (const w of owned) {
+      const timer = debounceTimers.get(w.id);
+      if (timer) {
+        clearTimeout(timer);
+        debounceTimers.delete(w.id);
+      }
+      store.remove(WEBHOOKS_TABLE, w.id);
+      if (secrets) {
+        await secrets.remove(w.secretRef).catch(() => {});
+      }
+    }
+    if (ownedIds.size > 0) {
+      for (const q of store.list<WebhookQueuedEventRecord>(WEBHOOK_QUEUE_TABLE)) {
+        if (ownedIds.has(q.webhookId)) store.remove(WEBHOOK_QUEUE_TABLE, q.id);
+      }
+      for (const d of store.list<WebhookDeliveryReceipt>(WEBHOOK_DELIVERIES_TABLE)) {
+        if (ownedIds.has(d.webhookId)) store.remove(WEBHOOK_DELIVERIES_TABLE, d.id);
+      }
+    }
+  }
+
+  return { handlers, flushWebhookQueue, flushAllDueQueues, deleteForBot, close, executeTool };
 }

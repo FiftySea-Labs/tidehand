@@ -181,16 +181,35 @@ function writeJson(res: ServerResponse, status: number, body: unknown): void {
   res.end(text);
 }
 
-async function readRawBody(req: IncomingMessage, maxBytes = 524_288): Promise<string> {
-  const chunks: Buffer[] = [];
-  let total = 0;
-  for await (const chunk of req) {
-    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-    total += buf.byteLength;
-    if (total > maxBytes) throw new RelayHttpError(413, 'PAYLOAD_TOO_LARGE');
-    chunks.push(buf);
-  }
-  return Buffer.concat(chunks).toString('utf8');
+async function readRawBody(req: IncomingMessage, maxBytes = 524_288, timeoutMs = 10_000): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const chunks: Buffer[] = [];
+    let total = 0;
+    let settled = false;
+    const finish = (err?: Error, body?: string) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (err) reject(err);
+      else resolve(body ?? '');
+    };
+    const timer = setTimeout(() => {
+      req.destroy();
+      finish(new RelayHttpError(408, 'REQUEST_TIMEOUT'));
+    }, timeoutMs);
+    req.on('data', (chunk: Buffer | string) => {
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      total += buf.byteLength;
+      if (total > maxBytes) {
+        req.destroy();
+        finish(new RelayHttpError(413, 'PAYLOAD_TOO_LARGE'));
+        return;
+      }
+      chunks.push(buf);
+    });
+    req.on('end', () => finish(undefined, Buffer.concat(chunks).toString('utf8')));
+    req.on('error', (err) => finish(err instanceof Error ? err : new RelayHttpError(400, 'INVALID_INPUT')));
+  });
 }
 
 async function readJsonBody(req: IncomingMessage): Promise<Record<string, unknown>> {

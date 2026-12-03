@@ -22,7 +22,7 @@ import {
 } from '../remote/acl';
 import type { Flows } from './flows';
 import { defineBuiltinTool, parseToolArguments, type BuiltinToolSpec } from './tool-registry';
-import { isExternalGroupChannel, isNonOwnerChannelDm, isNonOwnerRun } from './trusted-policy';
+import { isExternalGroupChannel, isInteractiveBotMessage, isNonOwnerChannelDm, isNonOwnerRun } from './trusted-policy';
 
 const FREQUENCIES = ['once', 'hourly', 'daily', 'weekdays', 'weekly', 'monthly', 'interval', 'cron'] as const;
 const INSTRUCTION_LIST_PREVIEW_CHARS = 1_000;
@@ -358,7 +358,7 @@ export function scheduleSpecsForRun(run: Run, principalPolicy?: PrincipalAclPoli
     return specs;
   }
   if (run.request.executor.kind === 'bot') {
-    if (run.request.trigger === 'bot_message') {
+    if (isInteractiveBotMessage(run)) {
       return [...ALL_SCHEDULE_SPECS];
     }
     if (run.request.trigger === 'schedule' || run.request.trigger === 'schedule_trial') {
@@ -604,7 +604,7 @@ export async function executeScheduleTool(
   }
 
   if (name === SCHEDULE_CREATE_SPEC.name) {
-    if (run.request.executor.kind !== 'bot' || run.request.trigger !== 'bot_message') {
+    if (run.request.executor.kind !== 'bot' || !isInteractiveBotMessage(run)) {
       throw new HostError('TOOL_NOT_AVAILABLE', { toolName: name });
     }
     const input = parseToolArguments(name, scheduleCreateSchema, rawInput, SCHEDULE_CREATE_SPEC.inputSchema);

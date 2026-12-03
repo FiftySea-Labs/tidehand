@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 import * as Haptics from 'expo-haptics';
 import type { ProactiveFeedbackUiBlock, ProactiveProposalAction } from '@tidehand/remote-protocol';
@@ -25,7 +25,19 @@ export const ProactiveFeedbackBlockCard = React.memo(function ProactiveFeedbackB
   const [localState, setLocalState] = useState(block.feedbackState ?? 'active');
   const [actedId, setActedId] = useState<string | undefined>(block.actedActionId);
 
+  useEffect(() => {
+    setLocalState(block.feedbackState ?? 'active');
+    setActedId(block.actedActionId);
+  }, [block.feedbackState, block.actedActionId]);
+
   const canInteract = Boolean(onFeedbackAction) && localState !== 'paused' && localState !== 'dismissed';
+  const canThrottle =
+    block.sourceKind === 'heartbeat' || block.sourceKind === 'watcher' || block.sourceKind === 'webhook';
+  const canPause =
+    block.sourceKind === 'heartbeat' ||
+    block.sourceKind === 'watcher' ||
+    block.sourceKind === 'webhook' ||
+    block.sourceKind === 'schedule';
 
   async function trigger(kind: 'act' | 'dismiss' | 'throttle' | 'pause', item?: ProactiveProposalAction) {
     if (!onFeedbackAction || busy) return;
@@ -102,16 +114,20 @@ export const ProactiveFeedbackBlockCard = React.memo(function ProactiveFeedbackB
 
       {canInteract ? (
         <View style={styles.microRow}>
-          <Pressable disabled={busy} onPress={() => void trigger('throttle')} hitSlop={6}>
-            <Text style={[styles.microText, { color: theme.colors.muted }]}>
-              {tMobile(language, 'mobile.bots.proactiveThrottle')}
-            </Text>
-          </Pressable>
-          <Pressable disabled={busy} onPress={() => void trigger('pause')} hitSlop={6}>
-            <Text style={[styles.microText, { color: theme.colors.muted }]}>
-              {tMobile(language, 'mobile.bots.proactivePause')}
-            </Text>
-          </Pressable>
+          {canThrottle ? (
+            <Pressable disabled={busy} onPress={() => void trigger('throttle')} hitSlop={6}>
+              <Text style={[styles.microText, { color: theme.colors.muted }]}>
+                {tMobile(language, 'mobile.bots.proactiveThrottle')}
+              </Text>
+            </Pressable>
+          ) : null}
+          {canPause ? (
+            <Pressable disabled={busy} onPress={() => void trigger('pause')} hitSlop={6}>
+              <Text style={[styles.microText, { color: theme.colors.muted }]}>
+                {tMobile(language, 'mobile.bots.proactivePause')}
+              </Text>
+            </Pressable>
+          ) : null}
           <Pressable disabled={busy} onPress={() => void trigger('dismiss')} hitSlop={6}>
             <Text style={[styles.microText, { color: theme.colors.muted }]}>
               {tMobile(language, 'mobile.bots.proactiveDismiss')}

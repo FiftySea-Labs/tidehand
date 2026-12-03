@@ -52,21 +52,28 @@ export function EntityAutomationSection(props: {
   let addMenuRef: HTMLDivElement | undefined;
 
   const isBot = () => props.owner.kind === 'bot';
+  const canQueryProactive = () => {
+    if (!isBot()) return false;
+    if (!remote.isRemote()) return true;
+    if (!remote.canManage()) return false;
+    const host = remote.activeHost() as { capabilities?: readonly string[] } | undefined;
+    return !Array.isArray(host?.capabilities) || host.capabilities.includes('proactive-v1');
+  };
   const schedules = createHostQuery<ScheduleListResult>('schedules.list', () => ({}), true);
   const webhooks = createHostQuery<WebhookItem[]>('webhooks.list', () => (remote.isRemote() ? undefined : {}), true);
   const proactiveConfig = createHostQuery<ProactiveConfigPublic>(
     'proactive.getConfig',
-    () => (isBot() ? { botId: props.owner.id } : undefined),
+    () => (canQueryProactive() ? { botId: props.owner.id } : undefined),
     true,
   );
   const watchers = createHostQuery<WorkspaceWatcherPublic[]>(
     'watchers.list',
-    () => (isBot() ? { botId: props.owner.id } : undefined),
+    () => (canQueryProactive() ? { botId: props.owner.id } : undefined),
     true,
   );
   const waits = createHostQuery<BotEventWaitPublic[]>(
     'waits.list',
-    () => (isBot() ? { botId: props.owner.id, includeClosed: false } : undefined),
+    () => (canQueryProactive() ? { botId: props.owner.id, includeClosed: false } : undefined),
     true,
   );
   const bots = createHostQuery<Bot[]>('bots.list', () => ({}));

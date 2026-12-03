@@ -129,6 +129,17 @@ function normalizeChecklist(raw: unknown): ProactiveChecklistItem[] {
 export interface ProactiveDomainOptions {
   getGlobalQuietHours?: () => QuietHoursConfig;
   now?: () => number;
+  onBriefingDelivered?: (params: {
+    botId: string;
+    botName: string;
+    sessionId: string;
+    count: number;
+    title: string;
+    summary: string;
+    botNotificationLevel?: Bot['notificationLevel'];
+  }) => void;
+  onWatcherToggled?: (watcherId: string, enabled: boolean) => void;
+  onScheduleChanged?: (scheduleId: string) => void;
 }
 
 export function createProactiveDomain(store: Store, runs: Runs, bots: Bots, options: ProactiveDomainOptions = {}) {
@@ -183,14 +194,16 @@ export function createProactiveDomain(store: Store, runs: Runs, bots: Bots, opti
 
   function computeDailyProactiveTokens(botId: string, nowMs = nowFn()): number {
     const dateKey = todayDateKey(botId, nowMs);
+    const tz = effectiveQuietHours(botId).timeZone;
+    const countedRunIds = new Set<string>();
     let total = 0;
-    for (const row of store.list<UsageLedgerRow>('usage_ledger')) {
+    for (const row of store.list<UsageLedgerRow & { runId?: string }>('usage_ledger')) {
       if (row.executorKind !== 'bot' || row.executorId !== botId) continue;
       const trig = row.trigger;
       if (trig !== 'proactive' && trig !== 'schedule') continue;
       if (row.day && row.day !== dateKey) continue;
       if (!row.day && typeof row.recordedAt === 'number') {
-        const rowDate = resolveLocalClockMinutes(row.recordedAt, effectiveQuietHours(botId).timeZone).dateKey;
+        const rowDate = resolveLocalClockMinutes(row.recordedAt, tz).dateKey;
         if (rowDate !== dateKey) continue;
       }
       const rowTotal =
@@ -199,14 +212,14 @@ export function createProactiveDomain(store: Store, runs: Runs, bots: Bots, opti
           : (typeof row.inputTokens === 'number' ? row.inputTokens : 0) +
             (typeof row.outputTokens === 'number' ? row.outputTokens : 0);
       total += Math.max(0, rowTotal);
+      if (typeof row.runId === 'string' && row.runId) countedRunIds.add(row.runId);
     }
-    // Also include audit-log recorded tokens when ledger rows are absent (e.g. unit tests / lightweight providers).
-    if (total === 0) {
-      for (const log of store.list<ProactiveAuditLogRecord>(PROACTIVE_AUDIT_LOGS_TABLE)) {
-        if (log.botId !== botId) continue;
-        const logDate = resolveLocalClockMinutes(log.createdAt, effectiveQuietHours(botId).timeZone).dateKey;
-        if (logDate === dateKey && log.tokensUsed > 0) total += log.tokensUsed;
-      }
+    // Always include audit-log recorded tokens (covers webhooks and lightweight/test providers) without double-counting ledger runs.
+    for (const log of store.list<ProactiveAuditLogRecord>(PROACTIVE_AUDIT_LOGS_TABLE)) {
+      if (log.botId !== botId || log.tokensUsed <= 0) continue;
+      if (log.runId && countedRunIds.has(log.runId)) continue;
+      const logDate = resolveLocalClockMinutes(log.createdAt, tz).dateKey;
+      if (logDate === dateKey) total += log.tokensUsed;
     }
     return total;
   }
@@ -425,6 +438,16 @@ export function createProactiveDomain(store: Store, runs: Runs, bots: Bots, opti
       for (const item of items) {
         store.put<PendingBriefingRecord>(PENDING_BRIEFINGS_TABLE, { ...item, deliveredAt: nowMs });
       }
+      options.onBriefingDelivered?.({
+        botId: first.botId,
+        botName: bot.name,
+        sessionId: targetSession.id,
+        count: items.length,
+        title: items.length === 1 ? first.title : `Morning briefing (${items.length})`,
+        summary:
+          items.length === 1 ? first.summary.slice(0, 180) : `${items.length} updates collected during quiet hours`,
+        botNotificationLevel: bot.notificationLevel,
+      });
       deliveredBatches += 1;
     }
     return deliveredBatches;
@@ -668,12 +691,26 @@ export function createProactiveDomain(store: Store, runs: Runs, bots: Bots, opti
       return { suppressChatMessage: true, deferredToBriefing: true };
     }
 
+    const originSourceKey =
+      typeof run.request.origin?.sourceKey === 'string' && run.request.origin.sourceKey.trim()
+        ? run.request.origin.sourceKey.trim()
+        : isWatcher && typeof run.request.origin?.watcherId === 'string'
+          ? `watcher:${run.request.origin.watcherId}`
+          : isWebhook && typeof run.request.origin?.webhookId === 'string'
+            ? `webhook:${run.request.origin.webhookId}`
+            : isSchedule && typeof run.request.origin?.scheduleId === 'string'
+              ? `schedule:${run.request.origin.scheduleId}`
+              : `${triggerKind}:${botId}`;
+
     const feedbackBlock: ProactiveFeedbackUiBlock | undefined = staged
       ? {
           id: `proactive:${run.id}`,
           kind: 'proactive_feedback',
           sourceKind: staged.sourceKind,
-          sourceKey: staged.sourceKey,
+          sourceKey:
+            staged.sourceKind === 'watcher' || staged.sourceKind === 'webhook' || staged.sourceKind === 'schedule'
+              ? originSourceKey
+              : staged.sourceKey,
           sourceLabel: staged.sourceLabel,
           ...(staged.reason ? { reason: staged.reason } : {}),
           dataSources: staged.dataSources.length > 0 ? staged.dataSources : toolsUsed.slice(0, 5),
@@ -686,7 +723,7 @@ export function createProactiveDomain(store: Store, runs: Runs, bots: Bots, opti
             id: `proactive:${run.id}`,
             kind: 'proactive_feedback',
             sourceKind: triggerKind,
-            sourceKey: `${triggerKind}:${botId}`,
+            sourceKey: originSourceKey,
             sourceLabel,
             dataSources: toolsUsed.slice(0, 5),
             actions: [],
@@ -870,7 +907,10 @@ export function createProactiveDomain(store: Store, runs: Runs, bots: Bots, opti
       bots.getSession(botId, sessionId, true);
 
       const msg = store.get<Message>('messages', messageId);
-      const targetBlock = msg?.uiBlocks?.find(
+      if (!msg || msg.botId !== botId || msg.sessionId !== sessionId) {
+        throw new HostError('PROACTIVE_FEEDBACK_NOT_FOUND');
+      }
+      const targetBlock = msg.uiBlocks?.find(
         (b): b is ProactiveFeedbackUiBlock => b.kind === 'proactive_feedback' && b.id === blockId,
       );
       if (!targetBlock) throw new HostError('PROACTIVE_FEEDBACK_NOT_FOUND');
@@ -878,6 +918,151 @@ export function createProactiveDomain(store: Store, runs: Runs, bots: Bots, opti
       const statsKey = `${botId}:${targetBlock.sourceKey}`;
       const nowMs = nowFn();
       const prevStats = store.get<ProactiveFeedbackStatsRecord>(PROACTIVE_FEEDBACK_STATS_TABLE, statsKey);
+
+      const parseRuleId = (prefix: string): string | undefined => {
+        if (!targetBlock.sourceKey.startsWith(`${prefix}:`)) return undefined;
+        const rest = targetBlock.sourceKey.slice(prefix.length + 1).trim();
+        return rest || undefined;
+      };
+
+      const applyThrottleForSource = (): { adjusted: 'throttled' | 'paused' | undefined; detail?: string } => {
+        if (targetBlock.sourceKind === 'heartbeat') {
+          const cfg = getConfig(botId);
+          const nextCadence = stepDownCadence(cfg.cadence);
+          if (nextCadence !== cfg.cadence) {
+            store.put<ProactiveConfigRecord>(PROACTIVE_CONFIGS_TABLE, {
+              ...cfg,
+              cadence: nextCadence,
+              version: cfg.version + 1,
+              nextCheckAt: nowMs + cadenceToIntervalMs(nextCadence),
+              updatedAt: nowMs,
+            });
+            return { adjusted: 'throttled', detail: nextCadence };
+          }
+          return { adjusted: undefined };
+        }
+        if (targetBlock.sourceKind === 'watcher') {
+          const watcherId = parseRuleId('watcher');
+          const watcher = watcherId
+            ? store.get<Item & { botId: string; cooldownSeconds: number; version: number; enabled: boolean }>(
+                'workspace_watchers',
+                watcherId,
+              )
+            : undefined;
+          if (watcher && watcher.botId === botId && watcher.cooldownSeconds < 86_400) {
+            const nextCooldown = Math.min(86_400, Math.max(60, watcher.cooldownSeconds * 2));
+            store.put('workspace_watchers', {
+              ...watcher,
+              cooldownSeconds: nextCooldown,
+              version: watcher.version + 1,
+              updatedAt: nowMs,
+            });
+            return { adjusted: 'throttled', detail: `${nextCooldown}s cooldown` };
+          }
+          return { adjusted: undefined };
+        }
+        if (targetBlock.sourceKind === 'webhook') {
+          const webhookId = parseRuleId('webhook');
+          const hook = webhookId
+            ? store.get<
+                Item & {
+                  target?: { kind?: string; id?: string };
+                  cooldownSeconds?: number;
+                  version: number;
+                  enabled: boolean;
+                }
+              >('inbound_webhooks', webhookId)
+            : undefined;
+          if (hook && hook.target?.kind === 'bot' && hook.target.id === botId) {
+            const currentCooldown = hook.cooldownSeconds ?? 300;
+            if (currentCooldown < 86_400) {
+              const nextCooldown = Math.min(86_400, Math.max(60, currentCooldown * 2));
+              store.put('inbound_webhooks', {
+                ...hook,
+                cooldownSeconds: nextCooldown,
+                version: hook.version + 1,
+                updatedAt: nowMs,
+              });
+              return { adjusted: 'throttled', detail: `${nextCooldown}s cooldown` };
+            }
+          }
+          return { adjusted: undefined };
+        }
+        return { adjusted: undefined };
+      };
+
+      const applyPauseForSource = (): boolean => {
+        if (targetBlock.sourceKind === 'heartbeat') {
+          const cfg = getConfig(botId);
+          store.put<ProactiveConfigRecord>(PROACTIVE_CONFIGS_TABLE, {
+            ...cfg,
+            enabled: false,
+            version: cfg.version + 1,
+            nextCheckAt: undefined,
+            updatedAt: nowMs,
+          });
+          return true;
+        }
+        if (targetBlock.sourceKind === 'watcher') {
+          const watcherId = parseRuleId('watcher');
+          const watcher = watcherId
+            ? store.get<Item & { botId: string; version: number; enabled: boolean }>('workspace_watchers', watcherId)
+            : undefined;
+          if (watcher && watcher.botId === botId) {
+            store.put('workspace_watchers', {
+              ...watcher,
+              enabled: false,
+              pausedReason: 'USER_PAUSED',
+              version: watcher.version + 1,
+              updatedAt: nowMs,
+            });
+            options.onWatcherToggled?.(watcher.id, false);
+            return true;
+          }
+          return false;
+        }
+        if (targetBlock.sourceKind === 'webhook') {
+          const webhookId = parseRuleId('webhook');
+          const hook = webhookId
+            ? store.get<Item & { target?: { kind?: string; id?: string }; version: number; enabled: boolean }>(
+                'inbound_webhooks',
+                webhookId,
+              )
+            : undefined;
+          if (hook && hook.target?.kind === 'bot' && hook.target.id === botId) {
+            store.put('inbound_webhooks', {
+              ...hook,
+              enabled: false,
+              pausedReason: 'USER_PAUSED',
+              version: hook.version + 1,
+              updatedAt: nowMs,
+            });
+            return true;
+          }
+          return false;
+        }
+        if (targetBlock.sourceKind === 'schedule') {
+          const scheduleId = parseRuleId('schedule');
+          const rule = scheduleId
+            ? store.get<Item & { mode?: string; targetId?: string; version: number; enabled: boolean }>(
+                'schedules',
+                scheduleId,
+              )
+            : undefined;
+          if (rule && rule.mode === 'bot' && rule.targetId === botId) {
+            store.put('schedules', {
+              ...rule,
+              enabled: false,
+              version: rule.version + 1,
+              updatedAt: nowMs,
+            });
+            options.onScheduleChanged?.(rule.id);
+            return true;
+          }
+          return false;
+        }
+        return false;
+      };
 
       if (action === 'act') {
         const proposalActionId = text(input.actionId, 'actionId', 80);
@@ -906,33 +1091,24 @@ export function createProactiveDomain(store: Store, runs: Runs, bots: Bots, opti
         const streak = (prevStats?.consecutiveIgnores ?? 0) + 1;
         updateMessageBlockState(botId, sessionId, messageId, blockId, 'dismissed');
         let autoAdjusted: 'throttled' | 'paused' | undefined;
-        if (streak >= IGNORE_STREAK_THRESHOLD && targetBlock.sourceKind === 'heartbeat') {
-          const cfg = getConfig(botId);
-          const nextCadence = stepDownCadence(cfg.cadence);
-          if (nextCadence !== cfg.cadence) {
-            store.put<ProactiveConfigRecord>(PROACTIVE_CONFIGS_TABLE, {
-              ...cfg,
-              cadence: nextCadence,
-              version: cfg.version + 1,
-              updatedAt: nowMs,
-            });
+        let adjustDetail: string | undefined;
+        if (streak >= IGNORE_STREAK_THRESHOLD) {
+          const throttled = applyThrottleForSource();
+          if (throttled.adjusted === 'throttled') {
             autoAdjusted = 'throttled';
-          } else {
-            store.put<ProactiveConfigRecord>(PROACTIVE_CONFIGS_TABLE, {
-              ...cfg,
-              enabled: false,
-              version: cfg.version + 1,
-              updatedAt: nowMs,
-            });
+            adjustDetail = throttled.detail;
+          } else if (applyPauseForSource()) {
             autoAdjusted = 'paused';
           }
-          appendSystemChatNotice(
-            botId,
-            sessionId,
-            autoAdjusted === 'throttled'
-              ? `You dismissed "${targetBlock.sourceLabel}" ${streak} times in a row, so I stepped its check frequency down to ${nextCadence}. You can adjust it anytime in Automation.`
-              : `You dismissed "${targetBlock.sourceLabel}" ${streak} times in a row, so I paused proactive check-ins for this assistant. Re-enable anytime in Automation.`,
-          );
+          if (autoAdjusted) {
+            appendSystemChatNotice(
+              botId,
+              sessionId,
+              autoAdjusted === 'throttled'
+                ? `You dismissed "${targetBlock.sourceLabel}" ${streak} times in a row, so I reduced its trigger frequency (${adjustDetail ?? 'lower cadence'}). You can adjust it anytime in Automation.`
+                : `You dismissed "${targetBlock.sourceLabel}" ${streak} times in a row, so I paused "${targetBlock.sourceLabel}". Re-enable anytime in Automation.`,
+            );
+          }
         }
         store.put<ProactiveFeedbackStatsRecord>(PROACTIVE_FEEDBACK_STATS_TABLE, {
           id: statsKey,
@@ -948,34 +1124,19 @@ export function createProactiveDomain(store: Store, runs: Runs, bots: Bots, opti
       }
 
       if (action === 'throttle') {
-        updateMessageBlockState(botId, sessionId, messageId, blockId, 'throttled');
-        const cfg = getConfig(botId);
-        const nextCadence = stepDownCadence(cfg.cadence);
-        if (targetBlock.sourceKind === 'heartbeat' && nextCadence !== cfg.cadence) {
-          store.put<ProactiveConfigRecord>(PROACTIVE_CONFIGS_TABLE, {
-            ...cfg,
-            cadence: nextCadence,
-            version: cfg.version + 1,
-            nextCheckAt: nowMs + cadenceToIntervalMs(nextCadence),
-            updatedAt: nowMs,
-          });
+        const result = applyThrottleForSource();
+        if (result.adjusted === 'throttled') {
+          updateMessageBlockState(botId, sessionId, messageId, blockId, 'throttled');
         }
-        return { ok: true, action: 'throttle', cadence: nextCadence };
+        return { ok: true, action: 'throttle', applied: result.adjusted === 'throttled', detail: result.detail };
       }
 
       if (action === 'pause') {
-        updateMessageBlockState(botId, sessionId, messageId, blockId, 'paused');
-        if (targetBlock.sourceKind === 'heartbeat') {
-          const cfg = getConfig(botId);
-          store.put<ProactiveConfigRecord>(PROACTIVE_CONFIGS_TABLE, {
-            ...cfg,
-            enabled: false,
-            version: cfg.version + 1,
-            nextCheckAt: undefined,
-            updatedAt: nowMs,
-          });
+        const paused = applyPauseForSource();
+        if (paused) {
+          updateMessageBlockState(botId, sessionId, messageId, blockId, 'paused');
         }
-        return { ok: true, action: 'pause' };
+        return { ok: true, action: 'pause', applied: paused };
       }
 
       throw new HostError('INVALID_FIELD', { field: 'action' });

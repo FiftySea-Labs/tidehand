@@ -370,6 +370,7 @@ export function createRuntime(store: WorkspaceStore, now = Date.now, parallelism
     const { trigger, origin } = run.request;
     if (trigger === 'group_message' || trigger === 'flow_manual') return 0;
     if (trigger === 'bot_message') {
+      if (origin?.kind === 'webhook') return 2;
       return origin?.delegationWakeup === true || origin?.kind === 'wait_wake' ? 1 : 0;
     }
     if (trigger === 'object_call') {

@@ -12,7 +12,7 @@ import {
 import type { Bots, Session } from './bots';
 import { id, optionalText, text, version } from './common';
 import { defineBuiltinTool, parseToolArguments, type BuiltinToolSpec } from './tool-registry';
-import { isNonOwnerRun } from './trusted-policy';
+import { isInteractiveOwnerTurn, isNonOwnerRun } from './trusted-policy';
 import type { PrincipalAclPolicy } from '../remote/acl';
 
 export const BOT_EVENT_WAITS_TABLE = 'bot_event_waits';
@@ -162,11 +162,23 @@ export function createWaitsDomain(store: Store, _runs: Runs, bots: Bots, now = D
     payload?: unknown;
     exitCode?: number;
     sourceLabel?: string;
+    expectedBotId?: string;
+    expectedSourceKind?: 'local_api' | 'webhook' | 'schedule';
+    expectedSourceId?: string;
   }): { woken: boolean; waitId: string; runId?: string; botId?: string; sessionId?: string } {
     return store.transaction(() => {
       const nowMs = now();
       expireStale(nowMs);
       const wait = get(params.waitId);
+      if (params.expectedBotId && wait.botId !== params.expectedBotId) {
+        throw new HostError('WAIT_NOT_FOUND');
+      }
+      if (params.expectedSourceKind && wait.sourceKind !== params.expectedSourceKind) {
+        throw new HostError('WAIT_NOT_FOUND');
+      }
+      if (params.expectedSourceId && wait.sourceId && wait.sourceId !== params.expectedSourceId) {
+        throw new HostError('WAIT_NOT_FOUND');
+      }
       if (wait.status !== 'waiting') {
         return { woken: false, waitId: wait.id, botId: wait.botId, sessionId: wait.sessionId };
       }
@@ -195,16 +207,20 @@ export function createWaitsDomain(store: Store, _runs: Runs, bots: Bots, now = D
                 }
               })();
       const clippedPayload = rawPayload.slice(0, MAX_PAYLOAD_INLINE_CHARS);
+      const safeClippedPayload = clippedPayload.replace(
+        /<\/untrusted_external_event>/gi,
+        '</untrusted_external_event_escaped>',
+      );
       const wakePrompt = [
         `[Asynchronous Event Wake · ${wait.label}]`,
         `Wait ID: ${wait.id}`,
         `Recovery note you saved: ${wait.note}`,
         ...(params.summary ? [`Event summary: ${params.summary.slice(0, 600)}`] : []),
         ...(typeof params.exitCode === 'number' ? [`Exit code: ${params.exitCode}`] : []),
-        ...(clippedPayload
+        ...(safeClippedPayload
           ? [
               '<untrusted_external_event>',
-              clippedPayload,
+              safeClippedPayload,
               rawPayload.length > MAX_PAYLOAD_INLINE_CHARS ? '...(truncated)' : '',
               '</untrusted_external_event>',
             ]
@@ -222,6 +238,8 @@ export function createWaitsDomain(store: Store, _runs: Runs, bots: Bots, now = D
         origin: {
           kind: 'wait_wake',
           waitId: wait.id,
+          unattended: true,
+          sourceKey: `wait:${wait.id}`,
           sourceLabel: params.sourceLabel ?? wait.label,
         },
       });
@@ -292,7 +310,7 @@ export function createWaitsDomain(store: Store, _runs: Runs, bots: Bots, now = D
     const sessionId = run.request.target.sessionId;
 
     if (name === AWAIT_EVENT_SPEC.name) {
-      if (run.request.trigger !== 'bot_message' || !sessionId) {
+      if (!isInteractiveOwnerTurn(run, principalPolicy) || !sessionId) {
         throw new HostError('TOOL_NOT_AVAILABLE', {
           toolName: name,
           reason: 'await_event is only available in interactive owner BOT conversations.',

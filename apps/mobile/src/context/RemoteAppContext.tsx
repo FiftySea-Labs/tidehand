@@ -14,6 +14,7 @@ import {
   formatRemoteScheduleHuman,
   isIosAtsSafeDirectEndpoint,
   RemoteProtocolError,
+  unwrapQuietHoursResponse,
   WorkspaceFrameCache,
   type BotEventWaitPublic,
   type BotNotificationLevel,
@@ -606,6 +607,7 @@ interface RemoteAppContextValue {
   sendProactiveFeedbackAction: (input: {
     botId: string;
     sessionId?: string;
+    messageId?: string;
     blockId: string;
     action: 'act' | 'dismiss' | 'throttle' | 'pause';
     actionId?: string;
@@ -613,7 +615,7 @@ interface RemoteAppContextValue {
   }) => Promise<void>;
   listBotWaits: (botId: string) => Promise<BotEventWaitPublic[]>;
   closeBotWait: (waitId: string) => Promise<void>;
-  setBotNotificationLevel: (botId: string, level: BotNotificationLevel) => Promise<void>;
+  setBotNotificationLevel: (botId: string, level: BotNotificationLevel | null) => Promise<void>;
   sendTestPush: () => Promise<{
     attempted: number;
     sent: number;
@@ -3467,11 +3469,16 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
     [getActiveRpc],
   );
 
+  const quietHoursVersionRef = useRef<number | undefined>(undefined);
+
   const getQuietHours = useCallback(async (): Promise<QuietHoursConfig | null> => {
     const rpc = getActiveRpc();
     if (!rpc) return null;
     try {
-      return await rpc.invoke<QuietHoursConfig>('settings.getQuietHours', {});
+      const res = await rpc.invoke<unknown>('settings.getQuietHours', {});
+      const unwrapped = unwrapQuietHoursResponse(res);
+      if (unwrapped?.version !== undefined) quietHoursVersionRef.current = unwrapped.version;
+      return unwrapped?.quietHours ?? null;
     } catch {
       return null;
     }
@@ -3481,7 +3488,13 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
     async (patch: Partial<QuietHoursConfig>): Promise<QuietHoursConfig | null> => {
       const rpc = getActiveRpc();
       if (!rpc) throw new RemoteProtocolError('HOST_OFFLINE');
-      return rpc.invoke<QuietHoursConfig>('settings.setQuietHours', patch);
+      const res = await rpc.invoke<unknown>('settings.setQuietHours', {
+        ...patch,
+        ...(quietHoursVersionRef.current !== undefined ? { expectedVersion: quietHoursVersionRef.current } : {}),
+      });
+      const unwrapped = unwrapQuietHoursResponse(res);
+      if (unwrapped?.version !== undefined) quietHoursVersionRef.current = unwrapped.version;
+      return unwrapped?.quietHours ?? null;
     },
     [getActiveRpc],
   );
@@ -3520,6 +3533,7 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
     async (input: {
       botId: string;
       sessionId?: string;
+      messageId?: string;
       blockId: string;
       action: 'act' | 'dismiss' | 'throttle' | 'pause';
       actionId?: string;
@@ -3556,7 +3570,7 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
   );
 
   const setBotNotificationLevel = useCallback(
-    async (botId: string, level: BotNotificationLevel) => {
+    async (botId: string, level: BotNotificationLevel | null) => {
       const rpc = getActiveRpc();
       if (!rpc) throw new RemoteProtocolError('HOST_OFFLINE');
       await rpc.invoke('bots.setNotificationLevel', { id: botId, notificationLevel: level });

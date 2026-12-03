@@ -93,6 +93,17 @@ export function createDomains(
   setEngineeringCapabilities(caps: EngineeringCapabilities): void;
   setCompactionSummarizer(fn: CompactionSummarizer | undefined): void;
   setGetGlobalQuietHours?(fn: () => QuietHoursConfig): void;
+  setOnBriefingDelivered?(
+    fn: (params: {
+      botId: string;
+      botName: string;
+      sessionId: string;
+      count: number;
+      title: string;
+      summary: string;
+      botNotificationLevel?: 'all' | 'needs_me' | 'muted';
+    }) => void,
+  ): void;
   startWatchers?(): void;
   dispatchWebhook?(input: Data): Promise<Data> | Data;
   wakeWait?(input: Data): Data;
@@ -126,6 +137,19 @@ export function createDomains(
   let flows: Flows;
   let proactive!: ProactiveDomain;
   let getGlobalQuietHours: (() => QuietHoursConfig) | undefined;
+  let onBriefingDeliveredHook:
+    | ((params: {
+        botId: string;
+        botName: string;
+        sessionId: string;
+        count: number;
+        title: string;
+        summary: string;
+        botNotificationLevel?: 'all' | 'needs_me' | 'muted';
+      }) => void)
+    | undefined;
+  let watchersRef: ReturnType<typeof createWatchersDomain> | undefined;
+  let webhooksRef: ReturnType<typeof createInboundWebhooks> | undefined;
   let scheduleChangeHook: ((scheduleId: string, exemptRunId?: string) => void) | undefined;
   let scheduleRunNowHook: ((scheduleId: string, requestId: string) => { id?: string; runId?: string }) | undefined;
   let codexSearchDelegate: CodexSearchDelegate | undefined;
@@ -180,6 +204,10 @@ export function createDomains(
         reviews.maybeTriggerEventReview(botId, 'session_boundary');
       },
       onProactiveSettle: (run) => proactive?.settleRun(run) ?? {},
+      onBotDeleted: (botId) => {
+        watchersRef?.stopForBot(botId);
+        void webhooksRef?.deleteForBot(botId);
+      },
     },
   );
   const botGroups = createBotGroups(store, {
@@ -207,15 +235,21 @@ export function createDomains(
   proactive = createProactiveDomain(store, runs, bots, {
     getGlobalQuietHours: () =>
       getGlobalQuietHours?.() ?? { enabled: false, start: '22:30', end: '08:00', allowUrgent: true },
+    onBriefingDelivered: (params) => onBriefingDeliveredHook?.(params),
+    onWatcherToggled: (watcherId, enabled) => {
+      watchersRef?.handlers['watchers.setEnabled']({ id: watcherId, enabled });
+    },
+    onScheduleChanged: (scheduleId) => scheduleChangeHook?.(scheduleId),
     ...(options.now ? { now: options.now } : {}),
   });
   const waits = createWaitsDomain(store, runs, bots, options.now);
   const watchers = createWatchersDomain(store, runs, bots, { proactive, ...(options.now ? { now: options.now } : {}) });
+  watchersRef = watchers;
   const webhooks = createInboundWebhooks(store, secrets, {
     dataRoot: root,
     ...(options.now ? { now: options.now } : {}),
-    onWakeWait: ({ waitId, summary, payload, sourceLabel }) =>
-      waits.wakeWait({ waitId, summary, payload, sourceLabel }),
+    onWakeWait: ({ waitId, summary, payload, sourceLabel, expectedBotId, expectedSourceKind, expectedSourceId }) =>
+      waits.wakeWait({ waitId, summary, payload, sourceLabel, expectedBotId, expectedSourceKind, expectedSourceId }),
     onWebhookTriggered: ({
       webhook,
       rawBody,
@@ -226,28 +260,34 @@ export function createDomains(
       omittedCount,
       eventType,
     }) => {
+      const neutralizeFence = (val: string) =>
+        val.replace(/<\/untrusted_external_event>/gi, '</untrusted_external_event_escaped>');
+      const extraText =
+        typeof parsedJson?.text === 'string' && parsedJson.text.trim() && !batchCount
+          ? neutralizeFence(parsedJson.text.trim().slice(0, 2000))
+          : undefined;
       const eventEnvelope = [
         `[Webhook · ${webhook.name}${eventType ? ` · ${eventType}` : ''}${batchCount && batchCount > 1 ? ` · ${batchCount} events` : ''}]`,
         ...(payloadFilePath ? [`Full payload saved to: ${payloadFilePath}`] : []),
         ...(omittedCount && omittedCount > 0 ? [`(${omittedCount} additional events omitted from preview)`] : []),
         '<untrusted_external_event>',
-        rawBody.slice(0, 4000),
+        ...(extraText ? [`Message: ${extraText}`, ''] : []),
+        neutralizeFence(rawBody.slice(0, 4000)),
         '</untrusted_external_event>',
       ].join('\n');
-      const summaryText =
-        typeof parsedJson?.text === 'string' && parsedJson.text.trim() && !batchCount
-          ? `${eventEnvelope}\n\n${parsedJson.text.trim()}`
-          : eventEnvelope;
       if (webhook.target.kind === 'bot') {
         const res = bots.submitChannelMessage({
           botId: webhook.target.id,
           sessionKey: `webhook:${webhook.id}`,
           sessionTitle: `Webhook · ${webhook.name}`,
+          ...(webhook.sessionId ? { sessionId: webhook.sessionId } : {}),
+          ...(webhook.silentByDefault === true ? { silentByDefault: true } : {}),
           requestId,
-          text: summaryText,
+          text: eventEnvelope,
           origin: {
             kind: 'webhook',
             webhookId: webhook.id,
+            sourceKey: `webhook:${webhook.id}`,
             unattended: true,
             sourceLabel: webhook.name,
           },
@@ -263,6 +303,7 @@ export function createDomains(
       return { runId: res.runId ?? res.id };
     },
   });
+  webhooksRef = webhooks;
   const skills = createSkills(store, flows, { dataRoot: root, aclStore });
   const mcp = createMcp(store, secrets, track);
   const browser = createControlledBrowser(store, options?.browserProfileRoot ?? defaultBrowserProfileRoot(), track, {
@@ -563,6 +604,9 @@ export function createDomains(
     },
     setGetGlobalQuietHours(fn) {
       getGlobalQuietHours = fn;
+    },
+    setOnBriefingDelivered(fn) {
+      onBriefingDeliveredHook = fn;
     },
     startWatchers() {
       watchers.startAll();

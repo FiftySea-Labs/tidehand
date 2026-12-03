@@ -1,5 +1,5 @@
 import { existsSync, realpathSync, statSync, watch, type FSWatcher } from 'node:fs';
-import { relative, resolve, sep } from 'node:path';
+import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { z } from 'zod';
 import type { WorkspaceWatcherKind, WorkspaceWatcherPublic } from '@tidehand/remote-protocol';
 import {
@@ -15,7 +15,7 @@ import type { Bot, Bots, Session } from './bots';
 import { bool, id, optionalText, text, version } from './common';
 import type { ProactiveDomain } from './proactive';
 import { defineBuiltinTool, parseToolArguments, type BuiltinToolSpec } from './tool-registry';
-import { isNonOwnerRun } from './trusted-policy';
+import { isInteractiveOwnerTurn, isNonOwnerRun } from './trusted-policy';
 import type { PrincipalAclPolicy } from '../remote/acl';
 
 export const WORKSPACE_WATCHERS_TABLE = 'workspace_watchers';
@@ -59,7 +59,7 @@ function matchesSimpleGlob(relPath: string, glob: string | undefined): boolean {
 
 function isWithin(root: string, candidate: string): boolean {
   const rel = relative(root, candidate);
-  return rel === '' || (!rel.startsWith('..') && !rel.startsWith(`..${sep}`));
+  return rel === '' || (!isAbsolute(rel) && !rel.startsWith('..') && !rel.startsWith(`..${sep}`));
 }
 
 export const watcherListSchema = z.strictObject({});
@@ -158,12 +158,29 @@ export function createWatchersDomain(
     if (cleanRel.includes('..')) {
       throw new HostError('WATCHER_PATH_OUTSIDE_WORKSPACE');
     }
-    const realRoot = realpathSync(bot.workspacePath);
+    if (!existsSync(bot.workspacePath)) {
+      throw new HostError('WATCHER_WORKSPACE_NOT_FOUND', {
+        reason: 'The assigned workspace folder no longer exists on disk.',
+      });
+    }
+    let realRoot: string;
+    try {
+      realRoot = realpathSync(bot.workspacePath);
+    } catch {
+      throw new HostError('WATCHER_WORKSPACE_NOT_FOUND', {
+        reason: 'Unable to resolve the assigned workspace folder.',
+      });
+    }
     const candidate = resolve(realRoot, cleanRel);
     if (!isWithin(realRoot, candidate) || !existsSync(candidate)) {
       throw new HostError('WATCHER_PATH_OUTSIDE_WORKSPACE');
     }
-    const realCandidate = realpathSync(candidate);
+    let realCandidate: string;
+    try {
+      realCandidate = realpathSync(candidate);
+    } catch {
+      throw new HostError('WATCHER_PATH_OUTSIDE_WORKSPACE');
+    }
     if (!isWithin(realRoot, realCandidate) || !statSync(realCandidate).isDirectory()) {
       throw new HostError('WATCHER_PATH_OUTSIDE_WORKSPACE');
     }
@@ -202,7 +219,17 @@ export function createWatchersDomain(
 
     const nowMs = nowFn();
     if (watcher.lastTriggeredAt && nowMs - watcher.lastTriggeredAt < watcher.cooldownSeconds * 1000) {
-      return { dispatched: false, reason: 'COOLDOWN_ACTIVE' };
+      const remainingMs = Math.max(50, watcher.cooldownSeconds * 1000 - (nowMs - watcher.lastTriggeredAt));
+      const deferred = { files: new Set(files) } as { files: Set<string>; timer?: ReturnType<typeof setTimeout> };
+      deferred.timer = setTimeout(() => {
+        try {
+          dispatchBatch(watcherId);
+        } catch {
+          // Guard background timer from throwing.
+        }
+      }, remainingMs);
+      pendingBatches.set(watcherId, deferred);
+      return { dispatched: false, reason: 'COOLDOWN_DEFERRED' };
     }
 
     if (watcher.runCount >= watcher.maxRuns) {
@@ -273,6 +300,7 @@ export function createWatchersDomain(
       origin: {
         kind: 'watcher',
         watcherId: watcher.id,
+        sourceKey: `watcher:${watcher.id}`,
         unattended: true,
         sourceLabel: watcher.name,
       },
@@ -325,8 +353,11 @@ export function createWatchersDomain(
     try {
       const { absDir } = resolveAuthorizedWatchDir(watcher.botId, watcher.relativePath);
       const fsWatcher = watch(absDir, { recursive: true }, (eventType, filename) => {
-        if (watcher.kind === 'file_added' && eventType !== 'rename') return;
         const name = typeof filename === 'string' ? filename : filename ? String(filename) : undefined;
+        if (watcher.kind === 'file_added') {
+          if (eventType !== 'rename' || !name) return;
+          if (!existsSync(join(absDir, name))) return;
+        }
         recordFileEvent(watcher.id, name);
       });
       fsWatcher.on('error', () => {
@@ -342,6 +373,14 @@ export function createWatchersDomain(
     if (!enableFsWatch) return;
     for (const row of store.list<WorkspaceWatcherRecord>(WORKSPACE_WATCHERS_TABLE)) {
       if (row.enabled) syncLiveWatcher(row);
+    }
+  }
+
+  function stopForBot(botId: string): void {
+    for (const row of store.list<WorkspaceWatcherRecord>(WORKSPACE_WATCHERS_TABLE)) {
+      if (row.botId === botId) {
+        stopLiveWatcher(row.id);
+      }
     }
   }
 
@@ -471,7 +510,7 @@ export function createWatchersDomain(
       const rows = store.list<WorkspaceWatcherRecord>(WORKSPACE_WATCHERS_TABLE).filter((w) => w.botId === botId);
       return { count: rows.length, watchers: rows };
     }
-    if (run.request.trigger !== 'bot_message') {
+    if (!isInteractiveOwnerTurn(run, principalPolicy)) {
       throw new HostError('TOOL_NOT_AVAILABLE', {
         toolName: name,
         reason: 'Watchers can only be created or modified from interactive owner conversations.',
@@ -513,6 +552,7 @@ export function createWatchersDomain(
     recordFileEvent,
     dispatchBatch,
     startAll,
+    stopForBot,
     close,
     executeTool,
   };

@@ -334,3 +334,22 @@ export function normalizeProactiveFeedbackBlock(raw: unknown): ProactiveFeedback
     createdAt: typeof obj.createdAt === 'number' && Number.isFinite(obj.createdAt) ? obj.createdAt : Date.now(),
   };
 }
+
+/**
+ * Unwraps either `{ quietHours, version }` (current host RPC envelope) or a bare
+ * `QuietHoursConfig` object into a normalized payload for desktop/mobile clients.
+ */
+export function unwrapQuietHoursResponse(raw: unknown): { quietHours: QuietHoursConfig; version?: number } | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const obj = raw as Record<string, unknown>;
+  if (obj.quietHours && typeof obj.quietHours === 'object') {
+    return {
+      quietHours: normalizeQuietHours(obj.quietHours),
+      ...(typeof obj.version === 'number' ? { version: obj.version } : {}),
+    };
+  }
+  if (typeof obj.start === 'string' && typeof obj.end === 'string') {
+    return { quietHours: normalizeQuietHours(obj) };
+  }
+  return null;
+}

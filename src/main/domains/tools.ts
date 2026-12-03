@@ -232,6 +232,8 @@ import { executeRunShell, isShellAllowed, RUN_SHELL_SPEC } from './shell-tool';
 import {
   isBrowserTrustedRedLine,
   isExternalGroupChannel,
+  isInteractiveBotMessage,
+  isInteractiveOwnerTurn,
   isNonOwnerRun,
   isTrustedOwnerBypass,
   isUnattendedFailClosedRun,
@@ -1305,16 +1307,21 @@ export function createTools(
       }
       // Allow both BOT and Flow runs to render offline HTML/SVG sandbox previews.
       registerSpec(RENDER_HTML_PREVIEW_SPEC);
+      const isReadOnlyHeartbeat = run.request.trigger === 'proactive' && run.request.origin?.readOnlyOnly === true;
+      const interactiveBotMessage = isInteractiveBotMessage(run);
+      const interactiveOwner = isInteractiveOwnerTurn(run, policy);
       if (run.request.executor.kind === 'bot') {
         // SEC-01: Non-owner runs never get create_flow, update_flow, or delete_flow.
-        if (run.request.trigger === 'bot_message' && !nonOwner) {
+        if (interactiveBotMessage && !nonOwner) {
           registerSpec(CREATE_FLOW_SPEC);
           if (extras?.flows) {
             registerSpec(UPDATE_FLOW_SPEC);
             registerSpec(DELETE_FLOW_SPEC);
           }
         }
-        registerSpec(INVOKE_FLOW_SPEC);
+        if (!isReadOnlyHeartbeat) {
+          registerSpec(INVOKE_FLOW_SPEC);
+        }
         if (
           extras?.flows &&
           (run.request.trigger === 'bot_message' ||
@@ -1326,7 +1333,7 @@ export function createTools(
           registerSpec(LIST_FLOW_RUNS_SPEC);
           registerSpec(GET_FLOW_RUN_SPEC);
         }
-        if (run.request.trigger === 'bot_message') {
+        if (interactiveBotMessage) {
           const isExternalChannel = run.request.origin?.kind === 'channel';
           const isGroupChannel = isExternalChannel && run.request.origin?.chatType === 'group';
           const isNativeGroupChat = run.request.origin?.isGroupChat === true;
@@ -1351,12 +1358,7 @@ export function createTools(
             }
           }
           if (extras?.bots) {
-            registerSpec(GET_BOT_SPEC);
-            registerSpec(DELEGATE_TO_BOT_SPEC);
-            registerSpec(START_BOT_TASK_SPEC);
-            registerSpec(GET_BOT_TASK_SPEC);
-            registerSpec(CANCEL_BOT_TASK_SPEC);
-            if (!nonOwner && !isGroupChannel && !isNativeGroupChat) {
+            if (interactiveOwner) {
               registerSpec(START_SIDE_TASK_SPEC);
               for (const spec of SESSION_LIFECYCLE_TOOL_SPECS) registerSpec(spec);
             }
@@ -1380,7 +1382,7 @@ export function createTools(
             registerSpec(CHANNEL_LIST_TARGETS_SPEC);
             registerSpec(CHANNEL_SEND_MESSAGE_SPEC);
           }
-          if (!nonOwner && !isGroupChannel && !isNativeGroupChat) {
+          if (interactiveOwner) {
             const engCaps = extras?.getEngineeringCapabilities?.();
             if (engCaps?.ssh === true) {
               for (const spec of SSH_TOOL_SPECS) registerSpec(spec);
@@ -1403,6 +1405,15 @@ export function createTools(
             }
           }
         }
+        // BOT-to-BOT delegation (with unattended provenance propagation) remains available to bot_message
+        // runs including webhook/wait_wake coordinators, while still blocked for Read-Only Heartbeats.
+        if (extras?.bots && !isReadOnlyHeartbeat && run.request.trigger === 'bot_message') {
+          registerSpec(GET_BOT_SPEC);
+          registerSpec(DELEGATE_TO_BOT_SPEC);
+          registerSpec(START_BOT_TASK_SPEC);
+          registerSpec(GET_BOT_TASK_SPEC);
+          registerSpec(CANCEL_BOT_TASK_SPEC);
+        }
         if (extras?.proactive && isBackgroundProactiveEligibleRun(run)) {
           registerSpec(PROACTIVE_EMIT_FEEDBACK_SPEC);
           registerSpec(PROACTIVE_STAY_SILENT_SPEC);
@@ -1421,7 +1432,7 @@ export function createTools(
         if (extras?.memory && memoryAllowed) {
           registerSpec(MEMORY_SEARCH_SPEC);
           registerSpec(MEMORY_LIST_SPEC);
-          if (run.request.trigger === 'bot_message') {
+          if (interactiveBotMessage) {
             registerSpec(PROPOSE_MEMORY_SPEC);
             registerSpec(FORGET_MEMORY_SPEC);
           }
@@ -1468,7 +1479,6 @@ export function createTools(
         registerSpec(DOCS_READ_SHEET_SPEC);
         for (const spec of CODE_NAV_SPECS) registerSpec(spec);
       }
-      const isReadOnlyHeartbeat = run.request.trigger === 'proactive' && run.request.origin?.readOnlyOnly === true;
       if (ws.allowWorkspaceWrite && !isReadOnlyHeartbeat) {
         for (const spec of WORKSPACE_WRITE_SPECS) registerSpec(spec);
         registerSpec(DOCS_MAKE_XLSX_SPEC);
@@ -1504,14 +1514,13 @@ export function createTools(
               run.request.trigger === 'group_message' || run.request.origin?.isGroupChat === true;
             const unattended =
               run.request.executor.kind === 'flow' ||
-              run.request.trigger === 'schedule' ||
-              run.request.trigger === 'schedule_trial' ||
-              run.request.origin?.kind === 'webhook' ||
+              isUnattendedFailClosedRun(run) ||
               isGroupChannel ||
               isNativeGroupChat ||
               nonOwner;
             for (const spec of BUILTIN_BROWSER_SPECS) {
               if (unattended && spec.name === BROWSER_HANDOFF_SPEC.name) continue;
+              if (isReadOnlyHeartbeat && spec.annotations.readOnlyHint !== true) continue;
               registerSpec(spec);
             }
           }
@@ -2106,6 +2115,33 @@ export function createTools(
         throw new HostError('PLAN_MODE_READ_ONLY', {
           toolName: name,
           hint: 'Plan Mode is enabled on this conversation. Only read-only analysis and inspection tools are allowed until Plan Mode is turned off.',
+        });
+      }
+    }
+
+    // Read-Only-First Heartbeat hard allowlist / default-deny guard: blocks all mutating,
+    // delegation, Flow invocation, CUA, browser write, and non-read-only MCP tools.
+    if (execution.run.request.trigger === 'proactive' && execution.run.request.origin?.readOnlyOnly === true) {
+      const index = preparedIndices.get(execution.prepared);
+      const spec = index?.all.find((item) => item.name === name);
+      const mcpFound = name.startsWith('mcp_') ? mcp.find(name) : undefined;
+      const isReadOnlyHeartbeatAllowed =
+        DISCOVERY_TOOL_NAMES.has(name) ||
+        name === PROACTIVE_EMIT_FEEDBACK_SPEC.name ||
+        name === PROACTIVE_STAY_SILENT_SPEC.name ||
+        (mcpFound !== undefined && mcpFound.tool.annotations?.readOnlyHint === true) ||
+        (spec !== undefined &&
+          spec.annotations.readOnlyHint === true &&
+          name !== INVOKE_FLOW_SPEC.name &&
+          name !== INVOKE_BOT_SPEC.name &&
+          name !== DELEGATE_TO_BOT_SPEC.name &&
+          name !== START_BOT_TASK_SPEC.name &&
+          name !== START_SIDE_TASK_SPEC.name);
+      if (!isReadOnlyHeartbeatAllowed) {
+        throw new HostError('PROACTIVE_READ_ONLY_BLOCKED', {
+          toolName: name,
+          reason:
+            'Proactive check-ins run in read-only mode. Emit a proposal action via proactive_emit_feedback so the owner can approve and run it interactively.',
         });
       }
     }
@@ -2715,24 +2751,6 @@ export function createTools(
         approve: async (toolName, previewPayload) => {
           await approve(execution, toolName, previewPayload);
         },
-      });
-    }
-
-    // Read-Only-First enforcement for Proactive Heartbeat check-ins (defense-in-depth).
-    if (
-      execution.run.request.trigger === 'proactive' &&
-      execution.run.request.origin?.readOnlyOnly === true &&
-      (workspaceWriteTools.has(name) ||
-        name === RUN_SHELL_SPEC.name ||
-        name === CHANNEL_SEND_MESSAGE_SPEC.name ||
-        name === DOCS_MAKE_XLSX_SPEC.name ||
-        name === DOCS_MAKE_DOCX_SPEC.name ||
-        name === DOCS_MAKE_PPTX_SPEC.name)
-    ) {
-      throw new HostError('PROACTIVE_READ_ONLY_BLOCKED', {
-        toolName: name,
-        reason:
-          'Proactive check-ins run in read-only mode. Emit a proposal action via proactive_emit_feedback so the owner can approve and run it interactively.',
       });
     }
 

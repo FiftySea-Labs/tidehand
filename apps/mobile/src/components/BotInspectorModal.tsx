@@ -93,7 +93,7 @@ export function BotInspectorModal(props: {
   }) => Promise<ProactiveConfigPublic | null>;
   onLoadWaits?: (botId: string) => Promise<BotEventWaitPublic[]>;
   onCloseWait?: (waitId: string) => Promise<void>;
-  onSetBotNotificationLevel?: (botId: string, level: BotNotificationLevel) => Promise<void>;
+  onSetBotNotificationLevel?: (botId: string, level: BotNotificationLevel | null) => Promise<void>;
   onOpenModelPicker: () => void;
   onOpenWorkspaceFiles: () => void;
   onOpenCapabilities?: () => void;
@@ -115,8 +115,8 @@ export function BotInspectorModal(props: {
   const [followUps, setFollowUps] = useState<MobileFollowUpRecord[]>([]);
   const [proactiveConfig, setProactiveConfig] = useState<ProactiveConfigPublic | null>(null);
   const [activeWaits, setActiveWaits] = useState<BotEventWaitPublic[]>([]);
-  const [botNotifyLevel, setBotNotifyLevel] = useState<BotNotificationLevel>(
-    (props.bot as { notificationLevel?: BotNotificationLevel } | undefined)?.notificationLevel ?? 'all',
+  const [botNotifyLevel, setBotNotifyLevel] = useState<BotNotificationLevel | 'inherit'>(
+    (props.bot as { notificationLevel?: BotNotificationLevel } | undefined)?.notificationLevel ?? 'inherit',
   );
   const [replyTargetId, setReplyTargetId] = useState<string | null>(null);
   const [replyDraft, setReplyDraft] = useState('');
@@ -136,6 +136,12 @@ export function BotInspectorModal(props: {
       }
     };
   }, []);
+
+  useEffect(() => {
+    setBotNotifyLevel(
+      (props.bot as { notificationLevel?: BotNotificationLevel } | undefined)?.notificationLevel ?? 'inherit',
+    );
+  }, [props.bot]);
 
   useEffect(() => {
     if (props.initialContext !== undefined) {
@@ -885,7 +891,7 @@ export function BotInspectorModal(props: {
           renderItem={({ item: entry }) => {
             if (entry.kind === 'proactive') {
               const enabled = Boolean(proactiveConfig?.enabled);
-              const cadence = proactiveConfig?.cadence ?? '30m';
+              const cadence = proactiveConfig?.cadence ?? '2h';
               return (
                 <View
                   style={[
@@ -939,6 +945,7 @@ export function BotInspectorModal(props: {
                       <View style={{ flexDirection: 'row', gap: 6, flexWrap: 'wrap' }}>
                         {(
                           [
+                            ['inherit', tMobile(props.language, 'mobile.bots.default')],
                             ['all', tMobile(props.language, 'mobile.inbox.all')],
                             ['needs_me', tMobile(props.language, 'mobile.settings.needsMe')],
                             ['muted', tMobile(props.language, 'common.state.off')],
@@ -951,7 +958,7 @@ export function BotInspectorModal(props: {
                               disabled={busy}
                               onPress={() =>
                                 void run(async () => {
-                                  await props.onSetBotNotificationLevel!(bot.id, lvl);
+                                  await props.onSetBotNotificationLevel!(bot.id, lvl === 'inherit' ? null : lvl);
                                   setBotNotifyLevel(lvl);
                                 })
                               }

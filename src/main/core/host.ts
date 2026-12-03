@@ -97,6 +97,17 @@ export type ChannelCapableDomains = Domains & {
   }): { runId: string; sessionId: string; messageId: string };
   startFlowWithOrigin?(input: Data, origin: Data): { runId: string };
   setGetGlobalQuietHours?(fn: () => import('@tidehand/remote-protocol').QuietHoursConfig): void;
+  setOnBriefingDelivered?(
+    fn: (params: {
+      botId: string;
+      botName: string;
+      sessionId: string;
+      count: number;
+      title: string;
+      summary: string;
+      botNotificationLevel?: 'all' | 'needs_me' | 'muted';
+    }) => void,
+  ): void;
   startWatchers?(): void;
   dispatchWebhook?(input: Data): Promise<Data> | Data;
   wakeWait?(input: Data): Data;
@@ -932,6 +943,29 @@ export function createCoreHost(
     ...platform.settingsHooks,
   });
   domains.setGetGlobalQuietHours?.(() => settings.getQuietHours());
+  domains.setOnBriefingDelivered?.((info) => {
+    if (info.botNotificationLevel === 'muted') return;
+    const key = `briefing:${info.botId}:${Date.now()}`;
+    settings.notifyBriefing({
+      key,
+      botId: info.botId,
+      sessionId: info.sessionId,
+      title: `${info.botName} · ${info.title}`,
+      body: info.summary,
+    });
+    void remotePush
+      .onRunSettled({
+        runId: key,
+        sessionId: info.sessionId,
+        entityName: info.botName,
+        status: 'succeeded',
+        summary: `${info.title}: ${info.summary}`.slice(0, 180),
+        isProactive: true,
+        botNotificationLevel: info.botNotificationLevel,
+        quietHours: settings.getQuietHours(),
+      })
+      .catch(() => {});
+  });
   domains.startWatchers?.();
 
   domains.setSettingsBridge?.({

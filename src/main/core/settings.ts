@@ -535,6 +535,9 @@ export function createCoreSettings(
   return {
     handlers,
     deliver,
+    notifyBriefing(params: { key: string; botId: string; sessionId: string; title: string; body: string }) {
+      show(params.key, 'completion', `bots/${params.botId}/${params.sessionId}`, params.body, params.title);
+    },
     get,
     getQuietHours: () => get().quietHours ?? DEFAULT_QUIET_HOURS,
     snapshot,
