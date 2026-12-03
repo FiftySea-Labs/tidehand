@@ -111,19 +111,39 @@ export function installRendererDiagnostics(): void {
   const errLog = createRendererLogger('error-boundary');
 
   window.addEventListener('error', (event) => {
+    const err = event.error instanceof Error ? event.error : undefined;
     errLog.error(
       event.message || 'Uncaught renderer error',
       event.error ?? { filename: event.filename, lineno: event.lineno, colno: event.colno },
       { errRef: 'renderer/WINDOW_ERROR' },
     );
     flushBatch();
+    void window.tidehand
+      ?.invoke?.('telemetry.reportRendererCrash', {
+        name: err?.name ?? 'WindowError',
+        message: event.message || err?.message || 'Uncaught renderer error',
+        stack: err?.stack,
+        mechanism: 'renderer.window_error',
+        errRef: 'renderer/WINDOW_ERROR',
+      })
+      .catch(() => {});
   });
 
   window.addEventListener('unhandledrejection', (event) => {
     const reason = event.reason;
-    const message = reason instanceof Error ? reason.message : String(reason ?? 'Unhandled rejection');
+    const err = reason instanceof Error ? reason : undefined;
+    const message = err ? err.message : String(reason ?? 'Unhandled rejection');
     errLog.error(`Unhandled promise rejection: ${message}`, reason, { errRef: 'renderer/UNHANDLED_REJECTION' });
     flushBatch();
+    void window.tidehand
+      ?.invoke?.('telemetry.reportRendererCrash', {
+        name: err?.name ?? 'UnhandledRejection',
+        message,
+        stack: err?.stack,
+        mechanism: 'renderer.unhandled_rejection',
+        errRef: 'renderer/UNHANDLED_REJECTION',
+      })
+      .catch(() => {});
   });
 
   window.addEventListener('pagehide', flushBatch);

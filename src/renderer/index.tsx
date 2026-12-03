@@ -1,6 +1,7 @@
 import { render } from '@solidjs/web';
 import '@fontsource-variable/geist';
 import { App } from './app/App';
+import { AppErrorBoundary } from './app/AppErrorBoundary';
 import { PreferencesProvider } from './i18n/preferences';
 import { installRendererDiagnostics } from './lib/logger';
 import { AppearanceProvider, primeInitialAppearance } from './theme/context';
@@ -14,7 +15,9 @@ render(
   () => (
     <AppearanceProvider>
       <PreferencesProvider>
-        <App />
+        <AppErrorBoundary>
+          <App />
+        </AppErrorBoundary>
       </PreferencesProvider>
     </AppearanceProvider>
   ),

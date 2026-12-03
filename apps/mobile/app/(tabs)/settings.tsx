@@ -1,11 +1,12 @@
 import React, { useState } from 'react';
-import { Alert, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Alert, Platform, Pressable, ScrollView, StyleSheet, Switch, Text, View } from 'react-native';
 import * as Clipboard from 'expo-clipboard';
 import Constants from 'expo-constants';
 import * as FileSystem from 'expo-file-system';
 import * as Haptics from 'expo-haptics';
 import { Image as ExpoImage } from 'expo-image';
 import * as Sharing from 'expo-sharing';
+import * as WebBrowser from 'expo-web-browser';
 import { useRouter } from 'expo-router';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import {
@@ -44,6 +45,13 @@ import {
   setScreenshotQuickAttachEnabled,
   useScreenshotQuickAttachEnabled,
 } from '../../src/features/media/screenshotQuickAttach';
+import { MOBILE_TELEMETRY_POLICY_URL } from '../../src/features/telemetry/mobileTelemetry';
+import {
+  resetMobileAnonymousId,
+  setMobileCrashReportsEnabled,
+  setMobileDiagnosticsEnabled,
+  useMobileTelemetryState,
+} from '../../src/features/telemetry/runtime';
 import {
   canInspectCapabilitiesOnHost,
   canManageCapabilitiesOnHost,
@@ -180,6 +188,8 @@ export default function SettingsTab() {
   } = useRemoteActions();
   const [showAuditPreview, setShowAuditPreview] = useState(false);
   const [diagNotice, setDiagNotice] = useState<string | null>(null);
+  const [telemetryNotice, setTelemetryNotice] = useState<string | null>(null);
+  const telemetryState = useMobileTelemetryState();
   const [showHostSwitcher, setShowHostSwitcher] = useState(false);
   const [showUsageModal, setShowUsageModal] = useState(false);
   const [showCapabilitiesModal, setShowCapabilitiesModal] = useState(false);
@@ -1403,6 +1413,93 @@ export default function SettingsTab() {
             </View>
           ) : null}
         </View>
+
+        {telemetryState.anyConfigured ? (
+          <View
+            style={[
+              styles.groupCard,
+              { backgroundColor: theme.colors.surface, borderColor: theme.colors.border, padding: 18, gap: 14 },
+            ]}
+          >
+            <Text style={{ color: theme.colors.text, fontSize: 15.5, fontWeight: '600' }}>
+              {tMobile(language, 'mobile.settings.privacyDiagnosticsSharing')}
+            </Text>
+
+            {telemetryState.configured ? (
+              <View style={styles.rowBetween}>
+                <View style={{ flex: 1, paddingRight: 12, gap: 3 }}>
+                  <Text style={{ color: theme.colors.text, fontSize: 14.5, fontWeight: '500' }}>
+                    {tMobile(language, 'mobile.settings.shareAnonymousDiagnostics')}
+                  </Text>
+                  <Text style={{ color: theme.colors.textSecondary, fontSize: 12.5, lineHeight: 17 }}>
+                    {tMobile(language, 'mobile.settings.shareAnonymousDiagnosticsDesc')}
+                  </Text>
+                </View>
+                <Switch
+                  value={telemetryState.diagnosticsEnabled}
+                  onValueChange={(next) => {
+                    tapHaptic();
+                    void setMobileDiagnosticsEnabled(next);
+                  }}
+                  trackColor={{ false: theme.colors.quiet, true: theme.colors.accent }}
+                />
+              </View>
+            ) : null}
+
+            {telemetryState.sentryConfigured ? (
+              <View style={styles.rowBetween}>
+                <View style={{ flex: 1, paddingRight: 12, gap: 3 }}>
+                  <Text style={{ color: theme.colors.text, fontSize: 14.5, fontWeight: '500' }}>
+                    {tMobile(language, 'mobile.settings.sendCrashReports')}
+                  </Text>
+                  <Text style={{ color: theme.colors.textSecondary, fontSize: 12.5, lineHeight: 17 }}>
+                    {tMobile(language, 'mobile.settings.sendCrashReportsDesc')}
+                  </Text>
+                </View>
+                <Switch
+                  value={telemetryState.crashReportsEnabled}
+                  onValueChange={(next) => {
+                    tapHaptic();
+                    void setMobileCrashReportsEnabled(next);
+                  }}
+                  trackColor={{ false: theme.colors.quiet, true: theme.colors.accent }}
+                />
+              </View>
+            ) : null}
+
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+              <Pressable
+                onPress={async () => {
+                  tapHaptic();
+                  await resetMobileAnonymousId();
+                  setTelemetryNotice(tMobile(language, 'mobile.settings.anonymousIdReset'));
+                  setTimeout(() => setTelemetryNotice(null), 2_000);
+                }}
+                style={[styles.diagBtn, { backgroundColor: theme.colors.quiet, borderColor: theme.colors.border }]}
+              >
+                <Text style={{ color: theme.colors.text, fontSize: 12, fontWeight: '600' }}>
+                  {tMobile(language, 'mobile.settings.resetAnonymousId')}
+                </Text>
+              </Pressable>
+              <Pressable
+                onPress={() => {
+                  tapHaptic();
+                  void WebBrowser.openBrowserAsync(MOBILE_TELEMETRY_POLICY_URL).catch(() => {});
+                }}
+                style={[styles.diagBtn, { backgroundColor: theme.colors.quiet, borderColor: theme.colors.border }]}
+              >
+                <Text style={{ color: theme.colors.text, fontSize: 12, fontWeight: '600' }}>
+                  {tMobile(language, 'mobile.settings.telemetryPolicy')}
+                </Text>
+              </Pressable>
+            </View>
+            {telemetryNotice ? (
+              <Text style={{ color: theme.colors.successFg, fontSize: 11.5, fontWeight: '600' }}>
+                {telemetryNotice}
+              </Text>
+            ) : null}
+          </View>
+        ) : null}
 
         {/* Software updates (P1 signed OTA & cold update status) */}
         <View

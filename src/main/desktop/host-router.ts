@@ -21,6 +21,7 @@ const LOCAL_ALWAYS_PREFIXES = [
   'appearance.',
   'updates.',
   'diagnostics.',
+  'telemetry.',
   'dictation.',
   'settings.',
   'loginItem.',

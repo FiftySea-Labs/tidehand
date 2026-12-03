@@ -38,6 +38,9 @@ importers:
       '@tidehand/remote-relay':
         specifier: workspace:*
         version: link:packages/remote-relay
+      '@tidehand/telemetry':
+        specifier: workspace:*
+        version: link:packages/telemetry
       diff:
         specifier: ^9.0.0
         version: 9.0.0
@@ -181,6 +184,8 @@ importers:
       '@types/ws':
         specifier: ^8.18.1
         version: 8.18.2
+
+  packages/telemetry: {}
 
 packages:
 

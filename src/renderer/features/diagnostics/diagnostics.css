@@ -375,6 +375,43 @@
   background: var(--hover);
 }
 
+.diag-telemetry-note {
+  margin: 0;
+  font-size: 13px;
+}
+
+.diag-telemetry-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding-top: 8px;
+  font-size: 13px;
+}
+
+.diag-telemetry-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.diag-reports-pre {
+  margin: 0;
+  max-height: 420px;
+  overflow: auto;
+  padding: 12px;
+  border-radius: var(--radius-row);
+  background: var(--quiet);
+  color: var(--text);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
 @media (max-width: 720px) {
   .diag-preview-grid {
     grid-template-columns: 1fr;

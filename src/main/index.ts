@@ -19,6 +19,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { DEFAULT_LOCALE } from '@tidehand/i18n';
 import { translateForMain } from '@tidehand/i18n/main';
+import { parseSentryDsn } from '@tidehand/telemetry';
 import { createAppearanceService, type AppearanceService } from './appearance';
 import { computeLinuxLanguageEnv, sessionBrowserUserAgent } from './browser/identity';
 import { createElectronAppIconController, type DesktopAppIconController } from './desktop/app-icon';
@@ -108,9 +109,27 @@ const appIdentity = resolveDesktopAppIdentity({
 app.setName(appIdentity.appName);
 if (appIdentity.userDataDir) app.setPath('userData', appIdentity.userDataDir);
 
-// Start local-only Crashpad minidump capture before app.whenReady() (never uploads automatically).
+declare const __TIDEHAND_SENTRY_DSN__: string | undefined;
+
+// Start Crashpad minidump capture ONCE before app.whenReady().
+// Electron's `crashReporter.start()` only takes effect on the first call, so
+// official builds bind Sentry's minidump URL up front while keeping
+// `uploadToServer: false` (0 outbound bytes) until explicit user opt-in.
 try {
-  crashReporter.start({ submitURL: '', uploadToServer: false, compress: true });
+  const allowLoopbackDev = !app.isPackaged && process.env.TIDEHAND_TELEMETRY_DEV === '1';
+  const rawDsn =
+    allowLoopbackDev && process.env.TIDEHAND_SENTRY_DSN_DESKTOP
+      ? process.env.TIDEHAND_SENTRY_DSN_DESKTOP
+      : typeof __TIDEHAND_SENTRY_DSN__ === 'string'
+        ? __TIDEHAND_SENTRY_DSN__
+        : '';
+  const initialDsn = parseSentryDsn(rawDsn, { allowLoopbackDev });
+  crashReporter.start({
+    submitURL: initialDsn?.minidumpUrl ?? '',
+    uploadToServer: false,
+    compress: true,
+    ignoreSystemCrashHandler: false,
+  });
 } catch {
   // Non-fatal in headless or unsupported test environments.
 }
@@ -119,6 +138,12 @@ armPosixExitWatchdog(join(app.getPath('userData'), 'logs'));
 
 process.on('uncaughtException', (error) => {
   processLog.fatal('Uncaught exception in main process', { error }, { errRef: 'process/UNCAUGHT_EXCEPTION' });
+  void host?.telemetry.captureException(error, {
+    mechanism: 'main.uncaught_exception',
+    handled: false,
+    level: 'fatal',
+    errRef: 'process/UNCAUGHT_EXCEPTION',
+  });
   startAttempts?.markFailed('exception', error instanceof HostError ? error.code : 'UNCAUGHT_EXCEPTION');
 });
 process.on('unhandledRejection', (reason) => {
@@ -127,6 +152,12 @@ process.on('unhandledRejection', (reason) => {
     { error: reason },
     { errRef: 'process/UNHANDLED_REJECTION' },
   );
+  void host?.telemetry.captureException(reason, {
+    mechanism: 'main.unhandled_rejection',
+    handled: false,
+    level: 'error',
+    errRef: 'process/UNHANDLED_REJECTION',
+  });
 });
 process.on('exit', (code) => {
   host?.diagnostics.markExited(code);
@@ -548,11 +579,18 @@ function createWindow(options: { initialRoute?: string } = {}) {
   });
   window.webContents.on('did-finish-load', () => notifyRenderer());
   window.webContents.on('render-process-gone', (_event, details) => {
+    const errRef = `renderer/${details.reason.toUpperCase().replace(/[^A-Z0-9_.-]+/g, '_')}`;
     processLog.fatal(
       'Renderer process gone',
       { reason: details.reason, exitCode: details.exitCode },
       { errRef: `renderer/${details.reason}` },
     );
+    if (details.reason !== 'clean-exit') {
+      void host?.telemetry.captureException(
+        new Error(`Renderer process gone: ${details.reason} (exitCode=${details.exitCode})`),
+        { mechanism: 'electron.render_process_gone', handled: false, level: 'fatal', errRef },
+      );
+    }
   });
   window.webContents.on('unresponsive', () => {
     processLog.warn('Window became unresponsive', undefined, { errRef: 'renderer/UNRESPONSIVE' });
@@ -826,6 +864,22 @@ async function startDesktopApp() {
             gitCommit,
             isPackaged: app.isPackaged,
           },
+          telemetry: {
+            fetchImpl: electronRuntimeFetch,
+            onSyncCrashReporter: (payload) => {
+              try {
+                if (payload.uploadToServer && payload.minidumpUrl) {
+                  if (payload.release) crashReporter.addExtraParameter('sentry[release]', payload.release);
+                  if (payload.environment) crashReporter.addExtraParameter('sentry[environment]', payload.environment);
+                  crashReporter.setUploadToServer(true);
+                } else {
+                  crashReporter.setUploadToServer(false);
+                }
+              } catch {
+                // Non-fatal in headless or unsupported test environments.
+              }
+            },
+          },
           remoteOptions: {
             resolveSystemProxy: (targetUrl) =>
               resolveSystemProxyForUrl(targetUrl, {
@@ -978,11 +1032,18 @@ async function startDesktopApp() {
   });
 
   app.on('child-process-gone', (_event, details) => {
+    const errRef = `child/${details.reason.toUpperCase().replace(/[^A-Z0-9_.-]+/g, '_')}`;
     processLog.error(
       'Electron child process gone',
       { type: details.type, reason: details.reason, exitCode: details.exitCode },
       { errRef: `child/${details.reason}` },
     );
+    if (details.reason !== 'clean-exit' && details.reason !== 'killed') {
+      void host?.telemetry.captureException(
+        new Error(`Child process gone (${details.type}): ${details.reason} (exitCode=${details.exitCode})`),
+        { mechanism: 'electron.child_process_gone', handled: false, level: 'error', errRef },
+      );
+    }
   });
 
   createWindow();

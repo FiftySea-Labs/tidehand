@@ -1,4 +1,4 @@
-import { readFileSync, rmSync } from 'node:fs';
+import { existsSync, readFileSync, rmSync } from 'node:fs';
 import { builtinModules } from 'node:module';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -8,6 +8,33 @@ import { createViteBuildDefines, resolveBuildInfo } from './build-info.mjs';
 
 const root = resolve(import.meta.dirname, '..');
 const pkg = JSON.parse(readFileSync(resolve(root, 'package.json'), 'utf8'));
+
+/**
+ * Loads an optional `KEY=VALUE` build environment file when `TIDEHAND_BUILD_ENV_FILE`
+ * is explicitly provided (never overrides variables already set in `process.env`).
+ */
+function loadOptionalBuildEnv() {
+  const envFile = process.env.TIDEHAND_BUILD_ENV_FILE?.trim();
+  if (!envFile) return;
+  const fullPath = resolve(root, envFile);
+  if (!existsSync(fullPath)) return;
+  for (const rawLine of readFileSync(fullPath, 'utf8').split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith('#')) continue;
+    const eq = line.indexOf('=');
+    if (eq <= 0) continue;
+    const key = line.slice(0, eq).trim();
+    let value = line.slice(eq + 1).trim();
+    if ((value.startsWith('"') && value.endsWith('"')) || (value.startsWith("'") && value.endsWith("'"))) {
+      value = value.slice(1, -1);
+    }
+    if (key && process.env[key] === undefined) {
+      process.env[key] = value;
+    }
+  }
+}
+
+loadOptionalBuildEnv();
 
 const nodeExternals = [
   'electron',
@@ -27,12 +54,18 @@ export async function buildMainAndPreload(mode = 'production') {
     process.env.TIDEHAND_TEST_BUILD === '1' ||
     mode === 'development' ||
     /-(?:alpha|beta|rc|test|dev|canary|staging|preview)(?:\.[0-9A-Za-z-]+)?$/i.test(pkg.version ?? '');
+  const hiddenSourcemaps = process.env.TIDEHAND_SOURCEMAPS_HIDDEN === '1';
   const define = {
     __TIDEHAND_TEST_BUILD__: JSON.stringify(isTestBuild),
+    __TIDEHAND_TELEMETRY_ENDPOINT__: JSON.stringify(process.env.TIDEHAND_TELEMETRY_ENDPOINT?.trim() || ''),
+    __TIDEHAND_SENTRY_DSN__: JSON.stringify(process.env.TIDEHAND_SENTRY_DSN_DESKTOP?.trim() || ''),
+    __TIDEHAND_TELEMETRY_ENV__: JSON.stringify(
+      process.env.TIDEHAND_TELEMETRY_ENV?.trim() || (mode === 'development' ? 'development' : 'production'),
+    ),
     ...createViteBuildDefines(buildInfo),
   };
   const commonBuild = {
-    sourcemap: mode === 'development',
+    sourcemap: mode === 'development' ? true : hiddenSourcemaps ? 'hidden' : false,
     minify: false,
     emptyOutDir: false,
     target: 'node24',
@@ -96,6 +129,7 @@ export async function buildMainAndPreload(mode = 'production') {
 
 export async function buildRenderer(mode = 'production') {
   const buildInfo = resolveBuildInfo({ rootDir: root });
+  const hiddenSourcemaps = process.env.TIDEHAND_SOURCEMAPS_HIDDEN === '1';
   await build({
     root,
     mode,
@@ -108,6 +142,7 @@ export async function buildRenderer(mode = 'production') {
     build: {
       outDir: 'out/renderer',
       emptyOutDir: true,
+      sourcemap: mode === 'development' ? true : hiddenSourcemaps ? 'hidden' : false,
     },
   });
 }

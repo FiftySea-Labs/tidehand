@@ -21,7 +21,9 @@
       "@tidehand/i18n/format": ["../../packages/i18n/src/format.ts"],
       "@tidehand/remote-protocol": ["../../packages/remote-protocol/src/index.ts"],
       "@tidehand/remote-protocol/noble": ["../../packages/remote-protocol/src/crypto/noble.ts"],
-      "@tidehand/remote-client": ["../../packages/remote-client/src/index.ts"]
+      "@tidehand/remote-client": ["../../packages/remote-client/src/index.ts"],
+      "@tidehand/telemetry": ["../../packages/telemetry/src/index.ts"],
+      "@tidehand/telemetry/redact": ["../../packages/telemetry/src/redact.ts"]
     }
   },
   "include": [

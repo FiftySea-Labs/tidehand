@@ -20,6 +20,7 @@ import {
   type Store,
 } from '../../shared/host';
 import { createDiagnosticsService, type DiagnosticsDesktopHooks } from '../diagnostics';
+import { createDesktopTelemetryService, type CrashReporterSyncPayload } from '../telemetry';
 import { resolveMainBuildCommit } from './build-info';
 import { createLogger } from '../diagnostics/logger';
 import { classifyAttachment } from '../domains/attachments';
@@ -206,6 +207,10 @@ export type CoreHostAdapters = {
     isPackaged: boolean;
     hooks?: Partial<DiagnosticsDesktopHooks>;
   };
+  telemetry?: {
+    fetchImpl?: typeof fetch;
+    onSyncCrashReporter?: (payload: CrashReporterSyncPayload) => void;
+  };
 };
 
 const unsupportedPermissions = (): MacPermissionsSnapshot => ({
@@ -343,6 +348,25 @@ export function createCoreHost(
       ...(adapters.diagnostics?.hooks ?? {}),
     },
   });
+
+  let getLanguageForTelemetry: () => string | undefined = () => 'en';
+  const telemetry = createDesktopTelemetryService({
+    root,
+    appVersion: adapters.diagnostics?.appVersion ?? process.env.npm_package_version ?? '0.1.0',
+    gitCommit: buildCommit,
+    isPackaged: adapters.diagnostics?.isPackaged ?? false,
+    fetchImpl: adapters.telemetry?.fetchImpl,
+    getLanguage: () => getLanguageForTelemetry(),
+    openExternalUrl: platform.openExternalUrl
+      ? async (url) => {
+          const parsed = new URL(url);
+          if (parsed.protocol !== 'https:') throw new HostError('LINK_NOT_ALLOWED');
+          await platform.openExternalUrl!(parsed.href);
+        }
+      : undefined,
+    onSyncCrashReporter: adapters.telemetry?.onSyncCrashReporter,
+  });
+  void telemetry.initialize();
 
   const runtime = createRuntime(store);
   const secrets = createCoreSecrets(store, platform.secretBackend);
@@ -964,6 +988,7 @@ export function createCoreHost(
     },
     ...platform.settingsHooks,
   });
+  getLanguageForTelemetry = () => settings.getLanguage();
   domains.setGetGlobalQuietHours?.(() => settings.getQuietHours());
   domains.setOnBriefingDelivered?.((info) => {
     if (info.botNotificationLevel === 'muted') return;
@@ -1086,6 +1111,7 @@ export function createCoreHost(
       ...models.handlers,
       ...usage.handlers,
       ...diagnostics.handlers,
+      ...telemetry.handlers,
       'models.previewProviderImport': providerImport.preview,
       'models.commitProviderImport': providerImport.save,
       'models.cancelProviderImport': providerImport.cancel,
@@ -1455,6 +1481,7 @@ export function createCoreHost(
     pause,
     resume,
     diagnostics,
+    telemetry,
     updates,
     remote: { identity: remoteIdentity, gateway: remoteGateway, service: remoteService, push: remotePush },
     getBehavior: () => settings.getBehavior(),
@@ -1507,6 +1534,7 @@ export function createCoreHost(
         eventLoop.disable();
         processes.close();
         secrets.clearCache();
+        await telemetry.close();
         await diagnostics.close();
         store.close();
       })());
