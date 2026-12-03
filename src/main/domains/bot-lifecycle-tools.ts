@@ -13,8 +13,18 @@
  *   and persistent `control_actions` Undo with optimistic version conflict checks.
  */
 
-import { existsSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
-import { resolve } from 'node:path';
+import {
+  AVATAR_TONE_IDS,
+  FLOW_SYMBOL_IDS,
+  normalizeEntityAvatarConfig,
+  PIXEL_SHAPE_IDS,
+  resolveBotAvatar,
+  TIDEKIN_SHAPE_IDS,
+  type AvatarToneId,
+  type EntityAvatarConfig,
+} from '@tidehand/avatar-kit';
+import { existsSync, lstatSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { isAbsolute, resolve } from 'node:path';
 import { z } from 'zod';
 import {
   HostError,
@@ -31,6 +41,7 @@ import {
 } from '../../shared/host';
 import { getBotGrantMode, isBotReadable, type PrincipalAclPolicy } from '../remote/acl';
 import { nextPoint, type Timing } from '../schedules/calendar';
+import { MAX_AVATAR_BYTES, sniffAvatarImage, type AvatarUploadResult, type createAvatars } from './avatars';
 import { BOT_GROUPS_TABLE, type BotGroup, type createBotGroups } from './bot-groups';
 import type { Bot, Bots } from './bots';
 import { terminal } from './common';
@@ -47,6 +58,17 @@ import { defineBuiltinTool, parseToolArguments, type BuiltinToolSpec } from './t
 
 const MAX_AGENTS_MD_BYTES = 64_000;
 const MAX_ROLE_CHARS = 40_000;
+const MAX_SOURCE_AVATAR_IMAGE_BYTES = 8 * 1024 * 1024;
+const AVATAR_RESIZE_DIMENSION = 256;
+
+const SHALLOW_SELF_PROFILE_FIELDS = new Set<string>([
+  'name',
+  'summary',
+  'avatar',
+  'avatarImagePath',
+  'avatarColor',
+  'starterPrompts',
+]);
 
 const POLICY_RANK: Record<ExecutorPermissionPolicy, number> = {
   ask: 0,
@@ -54,7 +76,58 @@ const POLICY_RANK: Record<ExecutorPermissionPolicy, number> = {
   trusted: 2,
 };
 
-const avatarColorSchema = z.enum(['coral', 'slate', 'sage', 'amber', 'ink']);
+const avatarColorSchema = z.enum([
+  'coral',
+  'cobalt',
+  'sage',
+  'amber',
+  'violet',
+  'teal',
+  'rose',
+  'ink',
+  'slate',
+  'forest',
+  'graphite',
+]);
+const avatarToneSchema = z.enum(AVATAR_TONE_IDS as unknown as [AvatarToneId, ...AvatarToneId[]]);
+const tidekinShapeSchema = z.enum(TIDEKIN_SHAPE_IDS as unknown as [string, ...string[]]);
+const pixelShapeSchema = z.enum(PIXEL_SHAPE_IDS as unknown as [string, ...string[]]);
+const flowSymbolSchema = z.enum(FLOW_SYMBOL_IDS as unknown as [string, ...string[]]);
+
+const botAvatarConfigSchema = z.discriminatedUnion('kind', [
+  z.strictObject({
+    kind: z.literal('tidekin'),
+    shape: tidekinShapeSchema,
+    tone: avatarToneSchema,
+    expression: z.enum(['calm', 'happy', 'curious']).optional(),
+  }),
+  z.strictObject({
+    kind: z.literal('pixel'),
+    shape: pixelShapeSchema,
+    tone: avatarToneSchema,
+  }),
+  z.strictObject({
+    kind: z.literal('symbol'),
+    symbol: flowSymbolSchema,
+    tone: avatarToneSchema,
+  }),
+  z.strictObject({
+    kind: z.literal('emoji'),
+    emoji: z.string().trim().min(1).max(16),
+    tone: avatarToneSchema,
+  }),
+  z.strictObject({
+    kind: z.literal('initials'),
+    tone: avatarToneSchema,
+  }),
+  z.strictObject({
+    kind: z.literal('image'),
+    assetId: z.string().regex(/^[0-9a-f]{64}$/),
+    mimeType: z.enum(['image/webp', 'image/png', 'image/jpeg']),
+    tone: avatarToneSchema,
+  }),
+]);
+
 const permissionPolicySchema = z.enum(['ask', 'workspace_auto', 'trusted']);
 
 const browserProfileSchema = z.strictObject({
@@ -86,7 +159,12 @@ export const createBotSchema = z.strictObject({
     .max(240)
     .optional()
     .describe('Concise one-line public responsibility summary shown in workspace rosters.'),
-  avatarColor: avatarColorSchema.optional().describe('Avatar color accent (coral, slate, sage, amber, ink).'),
+  avatarColor: avatarColorSchema
+    .optional()
+    .describe('Legacy avatar color tone (coral, cobalt, sage, amber, violet, teal, rose, ink).'),
+  avatar: botAvatarConfigSchema
+    .optional()
+    .describe('Structured BOT avatar config (tidekin, pixel, symbol, emoji, initials, or image).'),
   groupId: z.string().trim().min(1).max(200).optional().describe('Optional existing BOT group ID from list_bots.'),
   selection: modelSelectionSchema
     .nullable()
@@ -151,7 +229,23 @@ export const updateBotSchema = z.strictObject({
     .nullable()
     .optional()
     .describe('Updated one-line public summary, or null to clear.'),
-  avatarColor: avatarColorSchema.optional(),
+  avatarColor: avatarColorSchema
+    .optional()
+    .describe('Legacy avatar color tone shorthand (coral, cobalt, sage, amber, violet, teal, rose, ink).'),
+  avatar: botAvatarConfigSchema
+    .optional()
+    .describe(
+      'Structured BOT avatar config (tidekin shape/tone/expression, pixel, symbol, emoji, initials, or existing image assetId). Mutually exclusive with avatarImagePath.',
+    ),
+  avatarImagePath: z
+    .string()
+    .trim()
+    .min(1)
+    .max(1024)
+    .optional()
+    .describe(
+      'Relative path inside this BOT workspace to a PNG/JPEG/WebP image to set as custom avatar (auto center-cropped and compressed to <= 128 KB). Mutually exclusive with avatar.',
+    ),
   groupId: z
     .string()
     .trim()
@@ -220,9 +314,10 @@ export const GET_BOT_SPEC: BuiltinToolSpec = defineBuiltinTool({
   name: 'get_bot',
   domain: 'flow_bot',
   description:
-    'Inspect detailed configuration of a BOT (role/profile, summary, model, permissions, workspace AGENTS.md presence, bound Skills, opted-out MCP servers, and schedule count; read-only).',
-  guidance: 'Call get_bot before update_bot or archive_bot so you see the exact current persona, model, and bindings.',
-  searchAlias: 'get_bot read_bot inspect_bot bot profile config 查看bot 助手配置 详情',
+    'Inspect detailed configuration of a BOT (name, structured avatar, role/profile, summary, starter prompts, model, permissions, workspace AGENTS.md presence, bound Skills, opted-out MCP servers, and schedule count; read-only).',
+  guidance:
+    'Call get_bot (omit botId for self) before update_bot or archive_bot so you see the exact current avatar, persona, model, and bindings.',
+  searchAlias: 'get_bot read_bot inspect_bot bot profile config avatar 查看bot 助手配置 详情 头像',
   schema: getBotSchema,
   annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   approvalTier: 'L0_auto',
@@ -233,10 +328,11 @@ export const UPDATE_BOT_SPEC: BuiltinToolSpec = defineBuiltinTool({
   name: 'update_bot',
   domain: 'flow_bot',
   description:
-    'Update an existing BOT (self or another BOT): name, role/persona, summary, model selection, group, browser profile, starter prompts, permissions, or workspace AGENTS.md (owner 1:1 with confirmation + Undo).',
+    'Update an existing BOT (omit botId to update self): name, structured avatar (tidekin/pixel/symbol/emoji/initials or workspace avatarImagePath), summary, starter prompts, role/persona, model selection, group, browser profile, permissions, or workspace AGENTS.md (with one-click Undo).',
   guidance:
-    'Call get_bot first to inspect current values and only pass fields that should change. Widening permissions is highlighted as high-risk in user confirmation.',
-  searchAlias: 'update_bot edit_bot modify bot profile role AGENTS.md 修改bot 更新助手 人设 提示词',
+    'Call get_bot first to inspect current values and only pass fields that should change. Self avatar/name/summary/starterPrompts edits apply immediately with one-click Undo under workspace_auto/trusted; role edits, cross-bot edits, and permission widening require user confirmation.',
+  searchAlias:
+    'update_bot edit_bot modify bot profile avatar icon name summary role AGENTS.md 修改bot 更新助手 换头像 改名字 简介 人设 提示词',
   schema: updateBotSchema,
   annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
   approvalTier: 'L2_confirm',
@@ -387,6 +483,128 @@ function isBotBusy(store: Store, botId: string): boolean {
     );
 }
 
+function compressAvatarBytesIfNeeded(raw: Buffer): Buffer {
+  if (raw.byteLength <= MAX_AVATAR_BYTES) return raw;
+  try {
+    // Lazy Electron lookup keeps headless server/unit-test environments free of Electron runtime requirements.
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const electron = require('electron') as {
+      nativeImage?: {
+        createFromBuffer(buf: Buffer): {
+          isEmpty(): boolean;
+          getSize(): { width: number; height: number };
+          crop(rect: { x: number; y: number; width: number; height: number }): {
+            resize(opts: { width: number; height: number; quality?: 'good' | 'better' | 'best' }): {
+              toJPEG(quality: number): Buffer;
+              toPNG(): Buffer;
+            };
+          };
+        };
+      };
+    };
+    const img = electron?.nativeImage?.createFromBuffer(raw);
+    if (img && !img.isEmpty()) {
+      const { width, height } = img.getSize();
+      const side = Math.max(1, Math.min(width, height));
+      const x = Math.floor((width - side) / 2);
+      const y = Math.floor((height - side) / 2);
+      const square = img.crop({ x, y, width: side, height: side }).resize({
+        width: AVATAR_RESIZE_DIMENSION,
+        height: AVATAR_RESIZE_DIMENSION,
+        quality: 'best',
+      });
+      for (const quality of [86, 74, 60]) {
+        const jpeg = square.toJPEG(quality);
+        if (jpeg.byteLength > 0 && jpeg.byteLength <= MAX_AVATAR_BYTES) {
+          return jpeg;
+        }
+      }
+      const png = square.toPNG();
+      if (png.byteLength > 0 && png.byteLength <= MAX_AVATAR_BYTES) {
+        return png;
+      }
+    }
+  } catch {
+    // Headless runtime without Electron nativeImage; fall through to size guard.
+  }
+  throw new HostError('AVATAR_TOO_LARGE', {
+    maxBytes: MAX_AVATAR_BYTES,
+    actualBytes: raw.byteLength,
+    reason: 'Avatar image exceeds 128 KB and could not be resized in this runtime.',
+  });
+}
+
+function importAvatarImageFromWorkspace(
+  workspacePath: string | undefined,
+  imagePath: string,
+  tone: AvatarToneId,
+  avatars: ReturnType<typeof createAvatars> | undefined,
+): EntityAvatarConfig {
+  if (!avatars) {
+    throw new HostError('TOOL_NOT_AVAILABLE', { field: 'avatarImagePath', reason: 'Avatar storage is unavailable.' });
+  }
+  if (!workspacePath) {
+    throw new HostError('WORKSPACE_NOT_BOUND', { field: 'avatarImagePath' });
+  }
+  const rootReal = realpathSync(workspacePath);
+  const candidate = isAbsolute(imagePath) ? resolve(imagePath) : resolve(rootReal, imagePath);
+  if (!within(rootReal, candidate)) {
+    throw new HostError('PATH_OUTSIDE_WORKSPACE', { field: 'avatarImagePath', path: imagePath });
+  }
+  const baseName = candidate.split(/[/\\]/).pop()?.toLowerCase() ?? '';
+  if (baseName.startsWith('.env') || baseName.endsWith('.pem') || baseName.endsWith('.key')) {
+    throw new HostError('INVALID_FIELD', { field: 'avatarImagePath', reason: 'Blocked sensitive filename.' });
+  }
+  if (!existsSync(candidate)) {
+    throw new HostError('FILE_NOT_FOUND', { field: 'avatarImagePath', path: imagePath });
+  }
+  const stat = lstatSync(candidate);
+  if (stat.isSymbolicLink() || !stat.isFile() || stat.nlink > 1) {
+    throw new HostError('INVALID_FIELD', {
+      field: 'avatarImagePath',
+      reason: 'Avatar image must be a regular file inside the workspace (no symlinks or hard links).',
+    });
+  }
+  if (stat.size <= 0 || stat.size > MAX_SOURCE_AVATAR_IMAGE_BYTES) {
+    throw new HostError('AVATAR_TOO_LARGE', {
+      field: 'avatarImagePath',
+      maxBytes: MAX_SOURCE_AVATAR_IMAGE_BYTES,
+      actualBytes: stat.size,
+    });
+  }
+  const realTarget = realpathSync(candidate);
+  if (!within(rootReal, realTarget)) {
+    throw new HostError('PATH_OUTSIDE_WORKSPACE', { field: 'avatarImagePath', path: imagePath });
+  }
+  const raw = readFileSync(realTarget);
+  if (!sniffAvatarImage(raw)) {
+    throw new HostError('INVALID_AVATAR_FORMAT', {
+      field: 'avatarImagePath',
+      reason: 'Only static PNG, JPEG, and WebP images are supported for BOT avatars.',
+    });
+  }
+  const finalBytes = compressAvatarBytesIfNeeded(raw);
+  const uploaded = avatars.handlers['avatars.upload']({
+    dataBase64: finalBytes.toString('base64'),
+  }) as AvatarUploadResult;
+  return (
+    normalizeEntityAvatarConfig(
+      {
+        kind: 'image',
+        assetId: uploaded.assetId,
+        mimeType: uploaded.mimeType,
+        tone,
+      },
+      'bot',
+    ) ?? {
+      kind: 'image',
+      assetId: uploaded.assetId,
+      mimeType: uploaded.mimeType,
+      tone,
+    }
+  );
+}
+
 export interface ExecuteBotLifecycleDeps {
   store: Store;
   execution: Execution;
@@ -409,6 +627,7 @@ export interface ExecuteBotLifecycleDeps {
     },
   ) => Promise<void>;
   bots: () => Bots;
+  avatars?: ReturnType<typeof createAvatars>;
   botGroups?: ReturnType<typeof createBotGroups>;
   skills?: ReturnType<typeof createSkills>;
   mcp?: ReturnType<typeof createMcp>;
@@ -444,6 +663,7 @@ export async function executeBotLifecycleTool(deps: ExecuteBotLifecycleDeps): Pr
     trustedAutoApprove,
     approve,
     bots,
+    avatars,
     botGroups,
     skills,
     mcp,
@@ -514,6 +734,7 @@ export async function executeBotLifecycleTool(deps: ExecuteBotLifecycleDeps): Pr
         role: bot.role,
         summary: bot.summary ?? null,
         avatarColor: bot.avatarColor ?? null,
+        avatar: resolveBotAvatar(bot),
         groupId: group?.id ?? null,
         groupName: group?.name ?? null,
         workspacePath: bot.workspacePath ?? null,
@@ -606,6 +827,7 @@ export async function executeBotLifecycleTool(deps: ExecuteBotLifecycleDeps): Pr
       permissionPolicy,
       allowShell,
       ...(parsed.summary !== undefined ? { summary: parsed.summary } : {}),
+      ...(parsed.avatar !== undefined ? { avatar: normalizeEntityAvatarConfig(parsed.avatar, 'bot') } : {}),
       ...(parsed.avatarColor !== undefined ? { avatarColor: parsed.avatarColor } : {}),
       ...(parsed.groupId !== undefined ? { groupId: parsed.groupId } : {}),
       ...(validatedSelection !== undefined ? { selection: validatedSelection ?? undefined } : {}),
@@ -704,6 +926,8 @@ export async function executeBotLifecycleTool(deps: ExecuteBotLifecycleDeps): Pr
       'role',
       'summary',
       'avatarColor',
+      'avatar',
+      'avatarImagePath',
       'groupId',
       'selection',
       'permissionPolicy',
@@ -722,6 +946,16 @@ export async function executeBotLifecycleTool(deps: ExecuteBotLifecycleDeps): Pr
         reason: 'Provide at least one BOT field to update.',
       });
     }
+    if (parsed.avatar !== undefined && parsed.avatarImagePath !== undefined) {
+      throw new HostError('INVALID_FIELD', {
+        field: 'avatarImagePath',
+        reason: 'Pass either structured avatar or avatarImagePath, not both.',
+      });
+    }
+
+    const normalizedAvatar =
+      parsed.avatar !== undefined ? normalizeEntityAvatarConfig(parsed.avatar, 'bot') : undefined;
+    const resolvedFallbackTone: AvatarToneId = resolveBotAvatar(existing).tone;
 
     const validatedSelection = validateOptionalSelection(parsed.selection, bridge?.listModelsRedacted?.());
     if (typeof parsed.groupId === 'string') {
@@ -753,9 +987,16 @@ export async function executeBotLifecycleTool(deps: ExecuteBotLifecycleDeps): Pr
       });
     }
 
-    // Widening another BOT's permission policy or enabling shell access always
-    // requires explicit owner confirmation, even under `trusted` mode.
-    if (!trustedAutoApprove || permissionWidened) {
+    // D1 Tiered self-profile policy:
+    // - Updating own shallow profile fields (avatar, avatarImagePath, avatarColor, name, summary, starterPrompts)
+    //   applies directly with one-click Undo under `workspace_auto` and `trusted` (`ask` still confirms).
+    // - Updating `role`, another BOT, or widening permissions always requires confirmation (or trusted bypass for non-widening).
+    const isShallowSelfProfileUpdate =
+      existing.id === callerBotId && changedFields.every((field) => SHALLOW_SELF_PROFILE_FIELDS.has(field));
+    const canAutoApply =
+      !permissionWidened && ((isShallowSelfProfileUpdate && directApplyAllowed) || Boolean(trustedAutoApprove));
+
+    if (!canAutoApply) {
       await approve(
         name,
         {
@@ -763,6 +1004,9 @@ export async function executeBotLifecycleTool(deps: ExecuteBotLifecycleDeps): Pr
           botName: existing.name,
           fields: changedFields,
           ...(parsed.name !== undefined ? { nextName: parsed.name } : {}),
+          ...(parsed.summary !== undefined ? { nextSummary: parsed.summary } : {}),
+          ...(normalizedAvatar ? { nextAvatar: normalizedAvatar } : {}),
+          ...(parsed.avatarImagePath ? { avatarImagePath: parsed.avatarImagePath } : {}),
           ...(parsed.role !== undefined ? { rolePreview: parsed.role.slice(0, 360) } : {}),
           ...(parsed.permissionPolicy !== undefined ? { permissionPolicy: nextPolicy } : {}),
           ...(parsed.allowShell !== undefined ? { allowShell: nextAllowShell } : {}),
@@ -773,7 +1017,7 @@ export async function executeBotLifecycleTool(deps: ExecuteBotLifecycleDeps): Pr
           destinationOverride: `Update BOT · ${existing.name}`,
           sensitiveReason: permissionWidened ? 'BOT_PERMISSION_WIDEN_CONFIRMATION' : 'BOT_UPDATE_CONFIRMATION',
           destructive: permissionWidened,
-          riskLevel: permissionWidened ? 'high' : 'medium',
+          riskLevel: permissionWidened ? 'high' : isShallowSelfProfileUpdate ? 'low' : 'medium',
           approvalType: 'bot_lifecycle',
         },
       );
@@ -784,6 +1028,10 @@ export async function executeBotLifecycleTool(deps: ExecuteBotLifecycleDeps): Pr
       throw new HostError('TOOL_TARGET_CHANGED', { botId: latest.id });
     }
 
+    const finalAvatar: EntityAvatarConfig | undefined = parsed.avatarImagePath
+      ? importAvatarImageFromWorkspace(latest.workspacePath, parsed.avatarImagePath, resolvedFallbackTone, avatars)
+      : normalizedAvatar;
+
     const priorAgents =
       parsed.workspaceAgentsMd !== undefined ? readWorkspaceAgentsMd(latest.workspacePath) : undefined;
     const beforeSnapshot: Data = {
@@ -791,6 +1039,7 @@ export async function executeBotLifecycleTool(deps: ExecuteBotLifecycleDeps): Pr
       role: latest.role,
       summary: latest.summary ?? null,
       avatarColor: latest.avatarColor ?? null,
+      avatar: latest.avatar ?? null,
       groupId: latest.groupId ?? null,
       permissionPolicy: latest.permissionPolicy ?? 'workspace_auto',
       allowShell: isShellAllowed('bot', latest),
@@ -812,7 +1061,8 @@ export async function executeBotLifecycleTool(deps: ExecuteBotLifecycleDeps): Pr
       name: parsed.name ?? latest.name,
       role: parsed.role ?? latest.role,
       ...(Object.hasOwn(parsed, 'summary') ? { summary: parsed.summary ?? '' } : {}),
-      ...(Object.hasOwn(parsed, 'avatarColor') ? { avatarColor: parsed.avatarColor } : {}),
+      ...(finalAvatar !== undefined ? { avatar: finalAvatar, avatarColor: finalAvatar.tone } : {}),
+      ...(finalAvatar === undefined && Object.hasOwn(parsed, 'avatarColor') ? { avatarColor: parsed.avatarColor } : {}),
       ...(Object.hasOwn(parsed, 'groupId') ? { groupId: parsed.groupId ?? '' } : {}),
       ...(Object.hasOwn(parsed, 'selection') ? { selection: validatedSelection ?? undefined } : {}),
       ...(Object.hasOwn(parsed, 'permissionPolicy') ? { permissionPolicy: nextPolicy } : {}),
@@ -834,6 +1084,7 @@ export async function executeBotLifecycleTool(deps: ExecuteBotLifecycleDeps): Pr
             name: latest.name,
             role: latest.role,
             summary: latest.summary ?? '',
+            ...(latest.avatar !== undefined ? { avatar: latest.avatar } : {}),
             ...(latest.avatarColor !== undefined ? { avatarColor: latest.avatarColor } : {}),
             groupId: latest.groupId ?? '',
             selection: latest.selection ?? undefined,
@@ -859,6 +1110,11 @@ export async function executeBotLifecycleTool(deps: ExecuteBotLifecycleDeps): Pr
       summary: `Updated BOT "${saved.name}" (${changedFields.join(', ')})`,
       targetRoute: `bots/${saved.id}`,
       beforeSnapshot,
+      afterSnapshot: {
+        name: saved.name,
+        summary: saved.summary ?? null,
+        avatar: saved.avatar ?? resolveBotAvatar(saved),
+      },
       afterVersion: saved.version,
     });
 
@@ -867,9 +1123,11 @@ export async function executeBotLifecycleTool(deps: ExecuteBotLifecycleDeps): Pr
       botId: saved.id,
       version: saved.version,
       name: saved.name,
+      avatar: saved.avatar ?? resolveBotAvatar(saved),
       updatedFields: changedFields,
       updatedSelf: saved.id === callerBotId,
-      effective: 'next_turn',
+      directApplied: canAutoApply,
+      effective: isShallowSelfProfileUpdate ? 'immediate' : 'next_turn',
       route: `bots/${saved.id}`,
       ...(controlAction ? { controlActionId: controlAction.id } : {}),
     };
@@ -1219,6 +1477,9 @@ export function restoreBotLifecycleControlAction(deps: {
       name: typeof beforeSnapshot.name === 'string' ? beforeSnapshot.name : current.name,
       role: typeof beforeSnapshot.role === 'string' ? beforeSnapshot.role : current.role,
       summary: typeof beforeSnapshot.summary === 'string' ? beforeSnapshot.summary : '',
+      ...(beforeSnapshot.avatar !== undefined && beforeSnapshot.avatar !== null
+        ? { avatar: beforeSnapshot.avatar }
+        : {}),
       ...(typeof beforeSnapshot.avatarColor === 'string' ? { avatarColor: beforeSnapshot.avatarColor } : {}),
       groupId: typeof beforeSnapshot.groupId === 'string' ? beforeSnapshot.groupId : '',
       permissionPolicy: beforeSnapshot.permissionPolicy ?? 'workspace_auto',

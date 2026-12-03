@@ -97,6 +97,16 @@ export interface Flow {
   executionMode?: FlowExecutionMode;
   paused?: boolean;
   avatar?: EntityAvatarConfig;
+  groupId?: string;
   formatVersion?: number;
   archived: boolean;
+}
+
+export interface FlowGroup {
+  id: string;
+  version: number;
+  name: string;
+  order: number;
+  createdAt: number;
+  updatedAt: number;
 }

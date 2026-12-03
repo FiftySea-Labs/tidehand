@@ -20,6 +20,7 @@ import { createAttachments } from './attachments';
 import { createAvatars } from './avatars';
 import { createApprovalRules } from './approval-rules';
 import { createBotGroups } from './bot-groups';
+import { createFlowGroups } from './flow-groups';
 import { createControlActions } from './control-actions';
 import type { CompactionSummarizer } from './context';
 import { createBots, type Bots } from './bots';
@@ -226,6 +227,9 @@ export function createDomains(
     },
   );
   const botGroups = createBotGroups(store, {
+    onChanged: options.onBotGroupsChanged,
+  });
+  const flowGroups = createFlowGroups(store, {
     onChanged: options.onBotGroupsChanged,
   });
   const groupChats = createGroupChats(store, runs, memory.snapshot, attachments, {
@@ -504,6 +508,7 @@ export function createDomains(
   const tools = createTools(store, runs, mcp, calls, reviews, browser, computer, {
     memory,
     bots: () => bots,
+    avatars,
     botGroups,
     groupChats,
     flows: () => flows,
@@ -573,6 +578,7 @@ export function createDomains(
       ...watchers.handlers,
       ...botTasks.handlers,
       ...botGroups.handlers,
+      ...flowGroups.handlers,
       ...groupChats.handlers,
       ...attachments.handlers,
       ...avatars.handlers,

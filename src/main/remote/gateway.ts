@@ -119,6 +119,7 @@ export function createRemoteGateway(deps: RemoteGatewayDeps) {
         'no-redundant-ack-v1',
         'delta-sync-v1',
         'bot-groups-v1',
+        'flow-groups-v1',
         'group-chat-v1',
         'mobile-manage-v1',
         'attachment-download-v1',
@@ -141,6 +142,7 @@ export function createRemoteGateway(deps: RemoteGatewayDeps) {
         'no-redundant-ack-v1',
         'delta-sync-v1',
         'bot-groups-v1',
+        'flow-groups-v1',
         'group-chat-v1',
         'mobile-manage-v1',
         'attachment-download-v1',
@@ -408,9 +410,10 @@ export function createRemoteGateway(deps: RemoteGatewayDeps) {
       }
       const caps = device.capabilities ?? negotiatedCapabilities(device.deviceId);
       const includeBotGroups = caps.has('bot-groups-v1');
+      const includeFlowGroups = caps.has('flow-groups-v1');
       const includeGroupChats = caps.has('group-chat-v1');
-      const [botsRes, flowsRes, schedulesRes, attRes, botGroupsRes, sidebarPrefsRes, groupChatsRes] = await Promise.all(
-        [
+      const [botsRes, flowsRes, schedulesRes, attRes, botGroupsRes, sidebarPrefsRes, groupChatsRes, flowGroupsRes] =
+        await Promise.all([
           deps
             .invokeHostAction('bots.list', {})
             .catch(() => ({ ok: false as const, error: { code: 'APPLICATION_ERROR' } })),
@@ -438,8 +441,12 @@ export function createRemoteGateway(deps: RemoteGatewayDeps) {
                 .invokeHostAction('groupChats.list', {})
                 .catch(() => ({ ok: false as const, error: { code: 'APPLICATION_ERROR' } }))
             : Promise.resolve({ ok: false as const, error: { code: 'SKIPPED' } }),
-        ],
-      );
+          includeFlowGroups
+            ? deps
+                .invokeHostAction('flowGroups.list', {})
+                .catch(() => ({ ok: false as const, error: { code: 'APPLICATION_ERROR' } }))
+            : Promise.resolve({ ok: false as const, error: { code: 'SKIPPED' } }),
+        ]);
       const scopeAndProject = (act: string, res: HostResponse) => {
         if (!res.ok) return [];
         const scoped = aclEnforcer.filterRpcResult(policy, act, {}, res.value);
@@ -477,6 +484,11 @@ export function createRemoteGateway(deps: RemoteGatewayDeps) {
           ...(includeGroupChats
             ? {
                 groupChats: scopeAndProject('groupChats.list', groupChatsRes),
+              }
+            : {}),
+          ...(includeFlowGroups
+            ? {
+                flowGroups: scopeAndProject('flowGroups.list', flowGroupsRes),
               }
             : {}),
         },

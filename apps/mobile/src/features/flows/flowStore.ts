@@ -73,12 +73,22 @@ export interface MobileFlowRunRecord {
   steps?: Array<{ id?: string; title?: string; status?: string; summary?: string }>;
 }
 
+export interface MobileFlowGroup {
+  id: string;
+  version: number;
+  name: string;
+  order: number;
+  createdAt: number;
+  updatedAt: number;
+}
+
 export interface MobileFlowSummary {
   id: string;
   version: number;
   name: string;
   goal?: string;
   avatar?: EntityAvatarConfig;
+  groupId?: string;
   output?: string;
   completion?: string;
   outputMode?: MobileFlowOutputMode;
@@ -207,6 +217,7 @@ export function normalizeMobileFlow(raw: unknown): MobileFlowSummary | null {
     name: typeof obj.name === 'string' && obj.name.trim() ? obj.name.trim() : id,
     goal: typeof obj.goal === 'string' ? obj.goal : undefined,
     ...(obj.avatar && typeof obj.avatar === 'object' ? { avatar: obj.avatar as EntityAvatarConfig } : {}),
+    ...(typeof obj.groupId === 'string' && obj.groupId.trim() ? { groupId: obj.groupId.trim() } : {}),
     output: typeof obj.output === 'string' ? obj.output : undefined,
     completion: typeof obj.completion === 'string' ? obj.completion : undefined,
     outputMode,

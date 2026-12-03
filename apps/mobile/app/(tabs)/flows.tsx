@@ -30,6 +30,7 @@ import { useAdaptiveLayout } from '../../src/components/ResponsiveLayout';
 import { TabletEmptyDetailStage } from '../../src/components/TabletEmptyDetailStage';
 import { hasActiveModalKeyScope } from '../../src/features/keyboard/keyCommands';
 import { useKeyCommand } from '../../src/features/keyboard/useKeyCommand';
+import { FlowRowActionSheet } from '../../src/components/RosterManagementModals';
 import { SafeModal } from '../../src/components/SafeModal';
 import { ScheduleEditorModal } from '../../src/components/ScheduleEditorModal';
 import { useRemoteActions } from '../../src/context/RemoteAppContext';
@@ -43,6 +44,7 @@ import {
   canRunFlow,
   canTriggerScheduleTrial,
   formatRemoteErrorMessage,
+  isOwnerAcl,
 } from '../../src/features/security/aclPermissions';
 import { tMobile, translateMobile, type MobileLanguage } from '../../src/i18n';
 import { useFlowStore, useHostSessionStore, useRosterStore } from '../../src/stores/remoteStores';
@@ -63,6 +65,8 @@ function formatNextAt(ts: number | undefined, language: 'en' | 'zh-CN'): string 
 }
 
 type FlowsTabRow =
+  | { kind: 'sectionLabel'; key: string; label: string }
+  | { kind: 'groupHeader'; key: string; groupId: string; title: string; count: number; collapsed: boolean }
   | {
       kind: 'flow';
       key: string;
@@ -94,13 +98,16 @@ const FlowListRow = React.memo(function FlowListRow(props: {
   language: MobileLanguage;
   onOpen: (flowId: string) => void;
   onRun: (flow: MobileFlowSummary, needsInput: boolean) => void;
+  onLongPress?: (flow: MobileFlowSummary) => void;
 }) {
   const { theme } = useMobileTheme();
-  const { flow, needsInput, runnable, isRunning, metaSummary, isFirst, isLast, language, onOpen, onRun } = props;
+  const { flow, needsInput, runnable, isRunning, metaSummary, isFirst, isLast, language, onOpen, onRun, onLongPress } =
+    props;
 
   return (
     <Pressable
       onPress={() => onOpen(flow.id)}
+      onLongPress={onLongPress ? () => onLongPress(flow) : undefined}
       style={({ pressed }) => [
         styles.row,
         {
@@ -266,7 +273,9 @@ export default function FlowsTab() {
   const effectiveAcl = useHostSessionStore((s) => s.effectiveAcl);
   const hostCapabilities = useHostSessionStore((s) => s.hostCapabilities);
   const bots = useRosterStore((s) => s.bots);
+  const sidebarPrefs = useRosterStore((s) => s.sidebarPrefs);
   const flows = useFlowStore((s) => s.flows);
+  const flowGroups = useFlowStore((s) => s.flowGroups);
   const schedules = useFlowStore((s) => s.schedules);
   const {
     startFlow,
@@ -281,6 +290,9 @@ export default function FlowsTab() {
     searchGlobal,
     uploadAttachment,
     refreshWorkspace,
+    toggleSidebarPin,
+    assignFlowGroup,
+    createFlowGroup,
   } = useRemoteActions();
 
   const [segment, setSegment] = useState<'flows' | 'schedules'>('flows');
@@ -296,8 +308,11 @@ export default function FlowsTab() {
   const [showScheduleEditor, setShowScheduleEditor] = useState(false);
   const [editingSchedule, setEditingSchedule] = useState<MobileScheduleSummary | null>(null);
   const [showGlobalSearch, setShowGlobalSearch] = useState(false);
+  const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({});
+  const [actionFlow, setActionFlow] = useState<MobileFlowSummary | null>(null);
   const segIndex = useSharedValue(0);
 
+  const ownerAccess = isOwnerAcl(effectiveAcl);
   const allowCreateFlow = canManageFlowsOnHost(effectiveAcl, hostCapabilities);
   const allowEditSchedules = canEditSchedulesOnHost(effectiveAcl, hostCapabilities);
   const allowGlobalSearch = canGlobalSearchOnHost(hostCapabilities);
@@ -326,12 +341,17 @@ export default function FlowsTab() {
   }, [segmentParam]);
 
   useEffect(() => {
-    segIndex.value = withSpring(segment === 'flows' ? 0 : 1, {
+    const target = segment === 'flows' ? 0 : 1;
+    if (theme.reduceMotion) {
+      segIndex.value = target;
+      return;
+    }
+    segIndex.value = withSpring(target, {
       damping: 22,
       stiffness: 260,
       mass: 0.75,
     });
-  }, [segIndex, segment]);
+  }, [segIndex, segment, theme.reduceMotion]);
 
   const halfWidth = segWidth > 0 ? segWidth / 2 : 0;
   const thumbStyle = useAnimatedStyle(() => ({
@@ -368,9 +388,18 @@ export default function FlowsTab() {
     return map;
   }, [safeSchedules]);
 
+  const safeFlowGroups = useMemo(() => (Array.isArray(flowGroups) ? flowGroups : []), [flowGroups]);
+  const pinnedFlowIds = useMemo(() => {
+    const set = new Set<string>();
+    for (const pin of sidebarPrefs?.pins ?? []) {
+      if (pin.kind === 'flow') set.add(pin.id);
+    }
+    return set;
+  }, [sidebarPrefs]);
+
   const listRows = useMemo<FlowsTabRow[]>(() => {
     if (segment === 'flows') {
-      return visibleFlows.map((flow, idx) => {
+      const toFlowRow = (flow: MobileFlowSummary, keyPrefix: string, idx: number, total: number): FlowsTabRow => {
         const stepsCount = flow.steps?.length ?? 0;
         const schedCount = scheduleCountByFlow.get(flow.id) ?? 0;
         const parts = [
@@ -380,15 +409,80 @@ export default function FlowsTab() {
         ].filter(Boolean);
         return {
           kind: 'flow',
-          key: `flow:${flow.id}`,
+          key: `${keyPrefix}:flow:${flow.id}`,
           flow,
           needsInput: Boolean((flow.inputFields?.length ?? 0) > 0 || (flow.inputPresets?.length ?? 0) > 0),
           runnable: !flow.archived && canRunFlow(effectiveAcl, flow.id),
           metaSummary: parts.join(' · '),
           isFirst: idx === 0,
-          isLast: idx === visibleFlows.length - 1,
+          isLast: idx === total - 1,
         };
-      });
+      };
+
+      if (flowFilter === 'archived' || (safeFlowGroups.length === 0 && pinnedFlowIds.size === 0)) {
+        return visibleFlows.map((flow, idx) => toFlowRow(flow, 'flat', idx, visibleFlows.length));
+      }
+
+      const rows: FlowsTabRow[] = [];
+      const pinnedFlows = visibleFlows.filter((f) => pinnedFlowIds.has(f.id));
+      const regularFlows = visibleFlows.filter((f) => !pinnedFlowIds.has(f.id));
+
+      if (pinnedFlows.length > 0) {
+        rows.push({
+          kind: 'sectionLabel',
+          key: 'sec:pinned',
+          label: tMobile(language, 'mobile.bots.pinned'),
+        });
+        pinnedFlows.forEach((flow, idx) => rows.push(toFlowRow(flow, 'pinned', idx, pinnedFlows.length)));
+      }
+
+      if (safeFlowGroups.length === 0) {
+        regularFlows.forEach((flow, idx) => rows.push(toFlowRow(flow, 'regular', idx, regularFlows.length)));
+      } else {
+        const knownGroupIds = new Set(safeFlowGroups.map((g) => g.id));
+        const groupedMap = new Map<string, MobileFlowSummary[]>();
+        const ungrouped: MobileFlowSummary[] = [];
+        for (const flow of regularFlows) {
+          if (flow.groupId && knownGroupIds.has(flow.groupId)) {
+            const list = groupedMap.get(flow.groupId) ?? [];
+            list.push(flow);
+            groupedMap.set(flow.groupId, list);
+          } else {
+            ungrouped.push(flow);
+          }
+        }
+        for (const group of safeFlowGroups) {
+          const members = groupedMap.get(group.id) ?? [];
+          if (members.length === 0 && !ownerAccess) continue;
+          const collapsed = Boolean(collapsedGroups[group.id]);
+          rows.push({
+            kind: 'groupHeader',
+            key: `fgh:${group.id}`,
+            groupId: group.id,
+            title: group.name,
+            count: members.length,
+            collapsed,
+          });
+          if (!collapsed) {
+            members.forEach((flow, idx) => rows.push(toFlowRow(flow, `grp:${group.id}`, idx, members.length)));
+          }
+        }
+        if (ungrouped.length > 0) {
+          const collapsed = Boolean(collapsedGroups.__ungrouped__);
+          rows.push({
+            kind: 'groupHeader',
+            key: 'fgh:__ungrouped__',
+            groupId: '__ungrouped__',
+            title: tMobile(language, 'mobile.bots.ungrouped'),
+            count: ungrouped.length,
+            collapsed,
+          });
+          if (!collapsed) {
+            ungrouped.forEach((flow, idx) => rows.push(toFlowRow(flow, 'ungrouped', idx, ungrouped.length)));
+          }
+        }
+      }
+      return rows;
     }
     const nextRunPrefix = translateMobile(language, 'scheduleNextRun');
     return safeSchedules.map((rule, idx) => {
@@ -404,7 +498,19 @@ export default function FlowsTab() {
         isLast: idx === safeSchedules.length - 1,
       };
     });
-  }, [effectiveAcl, language, visibleFlows, safeSchedules, scheduleCountByFlow, segment]);
+  }, [
+    collapsedGroups,
+    effectiveAcl,
+    flowFilter,
+    language,
+    ownerAccess,
+    pinnedFlowIds,
+    safeFlowGroups,
+    safeSchedules,
+    scheduleCountByFlow,
+    segment,
+    visibleFlows,
+  ]);
 
   const handleOpenFlow = useCallback(
     (flowId: string) => {
@@ -474,6 +580,34 @@ export default function FlowsTab() {
 
   const renderRow = useCallback(
     ({ item }: ListRenderItemInfo<FlowsTabRow>) => {
+      if (item.kind === 'sectionLabel') {
+        return (
+          <View style={styles.sectionLabelRow}>
+            <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '600', letterSpacing: 0.2 }}>
+              {item.label}
+            </Text>
+          </View>
+        );
+      }
+      if (item.kind === 'groupHeader') {
+        return (
+          <Pressable
+            onPress={() => setCollapsedGroups((prev) => ({ ...prev, [item.groupId]: !prev[item.groupId] }))}
+            style={styles.groupHeaderRow}
+          >
+            <Reicon
+              name={item.collapsed ? 'chevronRight' : 'chevronDown'}
+              color={theme.colors.muted}
+              size={13}
+              boxSize={16}
+            />
+            <Text style={{ color: theme.colors.muted, fontSize: 12.5, fontWeight: '600', flex: 1 }} numberOfLines={1}>
+              {item.title}
+            </Text>
+            <Text style={{ color: theme.colors.muted, fontSize: 12 }}>{item.count}</Text>
+          </Pressable>
+        );
+      }
       if (item.kind === 'flow') {
         return (
           <FlowListRow
@@ -487,6 +621,7 @@ export default function FlowsTab() {
             language={language}
             onOpen={handleOpenFlow}
             onRun={(f, needs) => void handleRunFlow(f, needs)}
+            onLongPress={!item.flow.archived ? setActionFlow : undefined}
           />
         );
       }
@@ -503,7 +638,15 @@ export default function FlowsTab() {
         />
       );
     },
-    [allowToggleSchedules, handleOpenFlow, handleRunFlow, handleToggleSchedule, language, runningId],
+    [
+      allowToggleSchedules,
+      handleOpenFlow,
+      handleRunFlow,
+      handleToggleSchedule,
+      language,
+      runningId,
+      theme.colors.muted,
+    ],
   );
 
   const keyExtractor = useCallback((item: FlowsTabRow) => item.key, []);
@@ -883,6 +1026,20 @@ export default function FlowsTab() {
         }
       </SafeModal>
 
+      <FlowRowActionSheet
+        flow={actionFlow}
+        language={language}
+        pinned={Boolean(actionFlow && pinnedFlowIds.has(actionFlow.id))}
+        ownerAccess={ownerAccess}
+        flowGroups={safeFlowGroups}
+        onTogglePin={(flowId) => toggleSidebarPin('flow', flowId)}
+        onAssignGroup={assignFlowGroup}
+        onCreateGroupWithFlow={async (name, flowId) => {
+          await createFlowGroup(name, [flowId]);
+        }}
+        onClose={() => setActionFlow(null)}
+      />
+
       <FlowRunInputSheet
         visible={Boolean(runSheetFlow)}
         language={language}
@@ -982,6 +1139,15 @@ const styles = StyleSheet.create({
   segBtn: { flex: 1, height: '100%', alignItems: 'center', justifyContent: 'center' },
   toast: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   emptyWrap: { alignItems: 'center', paddingVertical: 56 },
+  sectionLabelRow: { paddingHorizontal: 6, paddingTop: 12, paddingBottom: 6 },
+  groupHeaderRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: 6,
+    paddingTop: 14,
+    paddingBottom: 6,
+  },
   row: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 14 },
   runCircleBtn: {
     width: 36,

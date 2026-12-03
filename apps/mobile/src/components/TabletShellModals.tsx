@@ -13,7 +13,12 @@ import { FlowRunInputSheet } from './FlowRunInputSheet';
 import { GlobalSearchModal } from './GlobalSearchModal';
 import { GroupCreateModal } from './GroupChatModals';
 import { HostSwitcherModal } from './HostSwitcherModal';
-import { ManageGroupsAndSortModal, RosterCreateActionSheet, RosterRowActionSheet } from './RosterManagementModals';
+import {
+  FlowRowActionSheet,
+  ManageGroupsAndSortModal,
+  RosterCreateActionSheet,
+  RosterRowActionSheet,
+} from './RosterManagementModals';
 import { ScheduleEditorModal } from './ScheduleEditorModal';
 
 export interface TabletShellModalState {
@@ -24,6 +29,7 @@ export interface TabletShellModalState {
   showCreateGroupChat: boolean;
   showManageGroups: boolean;
   actionEntry: MobileRosterEntry | null;
+  actionFlow: MobileFlowSummary | null;
   runSheetFlow: MobileFlowSummary | null;
   showCreateFlow: boolean;
   showScheduleEditor: boolean;
@@ -38,6 +44,7 @@ export const INITIAL_TABLET_SHELL_MODAL_STATE: TabletShellModalState = {
   showCreateGroupChat: false,
   showManageGroups: false,
   actionEntry: null,
+  actionFlow: null,
   runSheetFlow: null,
   showCreateFlow: false,
   showScheduleEditor: false,
@@ -80,7 +87,12 @@ export const TabletShellModals = React.memo(function TabletShellModals(props: {
       sidebarPrefs: s.sidebarPrefs,
     })),
   );
-  const flows = useFlowStore((s) => s.flows);
+  const { flows, flowGroups } = useFlowStore(
+    useShallow((s) => ({
+      flows: s.flows,
+      flowGroups: s.flowGroups,
+    })),
+  );
   const {
     switchHost,
     renameHost,
@@ -92,6 +104,8 @@ export const TabletShellModals = React.memo(function TabletShellModals(props: {
     reorderBotGroups,
     deleteBotGroup,
     assignBotGroup,
+    createFlowGroup,
+    assignFlowGroup,
     toggleSidebarPin,
     setSidebarSortMode,
     reorderSidebarItems,
@@ -167,6 +181,20 @@ export const TabletShellModals = React.memo(function TabletShellModals(props: {
           await createBotGroup(name, [member]);
         }}
         onClose={() => setState((prev) => ({ ...prev, actionEntry: null }))}
+      />
+
+      <FlowRowActionSheet
+        flow={state.actionFlow}
+        language={language}
+        pinned={Boolean(state.actionFlow && pinSet.has(`flow:${state.actionFlow.id}`))}
+        ownerAccess={ownerAccess}
+        flowGroups={flowGroups}
+        onTogglePin={(flowId) => toggleSidebarPin('flow', flowId)}
+        onAssignGroup={assignFlowGroup}
+        onCreateGroupWithFlow={async (name, flowId) => {
+          await createFlowGroup(name, [flowId]);
+        }}
+        onClose={() => setState((prev) => ({ ...prev, actionFlow: null }))}
       />
 
       <RosterCreateActionSheet

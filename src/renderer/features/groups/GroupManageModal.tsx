@@ -5,26 +5,33 @@ import { Action } from '../../ui/components';
 import { ErrorNotice } from '../../ui/live';
 import { Avatar } from '../bots/Avatar';
 import type { Bot } from '../bots/live-types';
+import { FlowAvatar } from '../flows/FlowAvatar';
+import type { Flow, FlowGroup } from '../flows/live-types';
 import { GroupAvatar } from './GroupAvatar';
 import type { BotGroup, GroupChat, SidebarItemRef } from './live-types';
 
 /**
- * Minimalist form for creating or renaming a flat BOT sidebar group (P0-A).
+ * Minimalist form for creating or renaming a flat sidebar group for BOTs/Group Chats or Flows.
  */
 export function GroupManageForm(props: {
-  existing?: BotGroup;
+  entityKind?: 'bot' | 'flow';
+  existing?: BotGroup | FlowGroup;
   bots?: readonly Bot[];
   groupChats?: readonly GroupChat[];
-  onDone: (group: BotGroup) => void;
+  flows?: readonly Flow[];
+  onDone: (group: BotGroup | FlowGroup) => void;
   onCancel?: () => void;
 }) {
   const { t } = usePreferences();
+  const isFlow = () => props.entityKind === 'flow';
   const [name, setName] = createSignal(props.existing?.name ?? '');
   const [selectedRefs, setSelectedRefs] = createSignal<SidebarItemRef[]>([]);
+  const [selectedFlowIds, setSelectedFlowIds] = createSignal<string[]>([]);
   const action = createHostAction();
 
   const activeBots = () => (props.bots ?? []).filter((b) => !b.archived);
   const activeGroupChats = () => (props.groupChats ?? []).filter((g) => !g.archived);
+  const activeFlows = () => (props.flows ?? []).filter((f) => !f.archived);
   const botsById = () => new Map(activeBots().map((b) => [b.id, b]));
 
   function isSelected(kind: 'bot' | 'group', id: string) {
@@ -39,10 +46,43 @@ export function GroupManageForm(props: {
     });
   }
 
+  function toggleFlowId(id: string) {
+    setSelectedFlowIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
+  }
+
   function submit(event: Event) {
     event.preventDefault();
     const trimmed = name().trim();
     if (!trimmed) return;
+    if (isFlow()) {
+      if (props.existing) {
+        void action.execute(
+          () =>
+            invoke<FlowGroup>('flowGroups.rename', {
+              groupId: props.existing!.id,
+              expectedVersion: props.existing!.version,
+              name: trimmed,
+            }),
+          (saved) => {
+            refreshHostViews();
+            props.onDone(saved);
+          },
+        );
+        return;
+      }
+      void action.execute(
+        () =>
+          invoke<FlowGroup>('flowGroups.create', {
+            name: trimmed,
+            initialFlowIds: selectedFlowIds(),
+          }),
+        (created) => {
+          refreshHostViews();
+          props.onDone(created);
+        },
+      );
+      return;
+    }
     if (props.existing) {
       void action.execute(
         () =>
@@ -86,7 +126,7 @@ export function GroupManageForm(props: {
         />
       </label>
 
-      <Show when={!props.existing && (activeBots().length > 0 || activeGroupChats().length > 0)}>
+      <Show when={!isFlow() && !props.existing && (activeBots().length > 0 || activeGroupChats().length > 0)}>
         <div class="group-picker-block">
           <div class="group-picker-label">{t('desktop.nav.includeBotsOrGroupChats')}</div>
           <div class="group-picker-list">
@@ -124,6 +164,30 @@ export function GroupManageForm(props: {
                   </label>
                 );
               }}
+            </For>
+          </div>
+        </div>
+      </Show>
+
+      <Show when={isFlow() && !props.existing && activeFlows().length > 0}>
+        <div class="group-picker-block">
+          <div class="group-picker-label">{t('desktop.base.flows')}</div>
+          <div class="group-picker-list">
+            <For each={activeFlows()}>
+              {(flow) => (
+                <label class={['group-picker-row', { 'is-selected': selectedFlowIds().includes(flow.id) }]}>
+                  <input
+                    type="checkbox"
+                    checked={selectedFlowIds().includes(flow.id)}
+                    onChange={() => toggleFlowId(flow.id)}
+                  />
+                  <FlowAvatar flow={flow} size="small" />
+                  <span class="group-picker-copy">
+                    <strong>{flow.name}</strong>
+                    <span>{flow.goal}</span>
+                  </span>
+                </label>
+              )}
             </For>
           </div>
         </div>

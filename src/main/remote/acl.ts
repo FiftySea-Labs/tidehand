@@ -1149,6 +1149,7 @@ export function createRemoteAclEnforcer(params: {
     switch (action) {
       case 'bots.list':
       case 'botGroups.list':
+      case 'flowGroups.list':
       case 'groupChats.list':
       case 'sidebarPrefs.get':
       case 'sidebarPrefs.togglePin':
@@ -1175,6 +1176,11 @@ export function createRemoteAclEnforcer(params: {
       case 'botGroups.reorder':
       case 'botGroups.assign':
       case 'botGroups.delete':
+      case 'flowGroups.create':
+      case 'flowGroups.rename':
+      case 'flowGroups.reorder':
+      case 'flowGroups.assign':
+      case 'flowGroups.delete':
       case 'groupChats.save':
       case 'groupChats.updateMembers':
       case 'groupChats.archive':
@@ -2300,6 +2306,20 @@ export function createRemoteAclEnforcer(params: {
         if (!item || typeof item !== 'object') return false;
         const id = (item as { id?: unknown }).id;
         return typeof id === 'string' && visibleGroupIds.has(id);
+      });
+    }
+
+    if (action === 'flowGroups.list' && Array.isArray(value)) {
+      const visibleFlowGroupIds = new Set<string>();
+      for (const flow of params.store.list<Item & { archived?: boolean; groupId?: string }>('flows')) {
+        if (!flow.archived && flow.groupId && getFlowGrantMode(policy, flow.id) !== 'none') {
+          visibleFlowGroupIds.add(flow.groupId);
+        }
+      }
+      return value.filter((item) => {
+        if (!item || typeof item !== 'object') return false;
+        const id = (item as { id?: unknown }).id;
+        return typeof id === 'string' && visibleFlowGroupIds.has(id);
       });
     }
 

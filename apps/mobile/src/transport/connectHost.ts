@@ -30,6 +30,7 @@ export const MOBILE_REMOTE_CAPABILITIES = [
   'no-redundant-ack-v1',
   'delta-sync-v1',
   'bot-groups-v1',
+  'flow-groups-v1',
   'group-chat-v1',
   'mobile-manage-v1',
   'attachment-download-v1',

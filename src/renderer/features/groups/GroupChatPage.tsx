@@ -7,6 +7,7 @@ import {
 import type { DesktopTranslate } from '@tidehand/i18n/desktop';
 import { createEffect, createMemo, createSignal, For, onCleanup, Show } from 'solid-js';
 import type { Run } from '../../../shared/host';
+import { EntityActionMenu } from '../../app/EntityActionMenu';
 import {
   activeRunStatuses,
   createHostAction,
@@ -92,6 +93,7 @@ export function GroupChatPage(props: {
   const runs = createHostQuery<Run[]>('runs.list', () => ({}), true);
   const action = createHostAction();
 
+  const [inspectorMenuAnchor, setInspectorMenuAnchor] = createSignal<{ x: number; y: number }>();
   const [replyTo, setReplyTo] = createSignal<GroupMessage>();
   const [copiedId, setCopiedId] = createSignal<string>();
   const [expandedUserIds, setExpandedUserIds] = createSignal<Record<string, boolean>>({});
@@ -281,6 +283,43 @@ export function GroupChatPage(props: {
       }
       scrollRef={bindScrollRef}
       panel={props.panel}
+      inspectorActions={
+        <div class="inspector-more-wrap">
+          <button
+            type="button"
+            class="icon-button inspector-chrome-btn"
+            aria-haspopup="menu"
+            aria-expanded={inspectorMenuAnchor() ? 'true' : 'false'}
+            aria-label={t('common.action.moreActions')}
+            title={t('common.action.moreActions')}
+            onClick={(e) => {
+              e.stopPropagation();
+              if (inspectorMenuAnchor()) {
+                setInspectorMenuAnchor(undefined);
+                return;
+              }
+              const rect = e.currentTarget.getBoundingClientRect();
+              setInspectorMenuAnchor({ x: rect.right - 216, y: rect.bottom + 6 });
+            }}
+          >
+            <Icon name="more" />
+          </button>
+          <Show when={inspectorMenuAnchor()}>
+            {(anchor) => (
+              <EntityActionMenu
+                target={{
+                  kind: 'group',
+                  id: props.groupChat.id,
+                  groupId: props.groupChat.groupId,
+                  archived: props.groupChat.archived,
+                }}
+                anchor={anchor()}
+                onClose={() => setInspectorMenuAnchor(undefined)}
+              />
+            )}
+          </Show>
+        </div>
+      }
       inspector={
         <Show when={props.panel.open}>
           <GroupInspector

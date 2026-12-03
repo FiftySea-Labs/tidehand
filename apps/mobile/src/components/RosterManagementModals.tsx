@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import type { MobileFlowGroup, MobileFlowSummary } from '../features/flows/flowStore';
 import type { MobileBotGroup, MobileSidebarItemRef, MobileSidebarPrefs } from '../features/groups/groupChatStore';
 import { moveRosterItemInOrder, type MobileRosterEntry } from '../features/groups/rosterLayout';
 import { formatRemoteErrorMessage } from '../features/security/aclPermissions';
@@ -188,6 +189,213 @@ export function RosterRowActionSheet(props: {
                           }),
                         )
                       }
+                      style={[
+                        styles.primaryPill,
+                        {
+                          backgroundColor: theme.colors.action,
+                          opacity: busy || !newGroupName.trim() ? 0.5 : 1,
+                        },
+                      ]}
+                    >
+                      <Text style={{ color: theme.colors.onAction, fontSize: 13, fontWeight: '600' }}>
+                        {tMobile(props.language, 'mobile.bots.create')}
+                      </Text>
+                    </Pressable>
+                  </View>
+                ) : (
+                  <Pressable
+                    onPress={() => setCreatingGroup(true)}
+                    style={[
+                      styles.row,
+                      { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: theme.colors.border },
+                    ]}
+                  >
+                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                      <Reicon name="plus" color={theme.colors.accent} size={15} boxSize={18} />
+                      <Text style={{ color: theme.colors.accent, fontSize: 14.5, fontWeight: '600' }}>
+                        {tMobile(props.language, 'mobile.bots.newGroupMoveHere')}
+                      </Text>
+                    </View>
+                  </Pressable>
+                )}
+              </>
+            ) : null}
+          </>
+        ) : null}
+      </ScrollView>
+    </KeyboardAwareBottomSheet>
+  );
+}
+
+/**
+ * Scrollable cross-platform Flow row action sheet mirroring `RosterRowActionSheet`.
+ * Supports Pin/Unpin, moving into any Flow group, moving to Ungrouped,
+ * and one-step "+ New group & move here".
+ */
+export function FlowRowActionSheet(props: {
+  flow: MobileFlowSummary | null;
+  language: MobileLanguage;
+  pinned: boolean;
+  ownerAccess: boolean;
+  flowGroups: readonly MobileFlowGroup[];
+  onTogglePin: (flowId: string) => Promise<void>;
+  onAssignGroup: (flowId: string, groupId: string | null) => Promise<void>;
+  onCreateGroupWithFlow: (name: string, flowId: string) => Promise<void>;
+  onClose: () => void;
+}) {
+  const { theme } = useMobileTheme();
+  const [creatingGroup, setCreatingGroup] = useState(false);
+  const [newGroupName, setNewGroupName] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [errorText, setErrorText] = useState<string | null>(null);
+
+  const [flow, clearRetainedFlow] = useRetainedModalValue(props.flow);
+
+  function closeAndReset() {
+    setCreatingGroup(false);
+    setNewGroupName('');
+    setErrorText(null);
+    props.onClose();
+  }
+
+  async function runAction(task: () => Promise<void>) {
+    if (busy) return;
+    setBusy(true);
+    setErrorText(null);
+    try {
+      await task();
+      closeAndReset();
+    } catch (err) {
+      setErrorText(formatRemoteErrorMessage(err, props.language));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <KeyboardAwareBottomSheet visible={Boolean(props.flow)} onClose={closeAndReset} onDismiss={clearRetainedFlow}>
+      <View style={[styles.sheetHead, { borderBottomColor: theme.colors.border }]}>
+        <Text style={{ color: theme.colors.text, fontSize: 16, fontWeight: '700', flex: 1 }} numberOfLines={1}>
+          {flow?.name ?? ''}
+        </Text>
+        <Pressable onPress={closeAndReset} hitSlop={8}>
+          <Reicon name="x" color={theme.colors.muted} size={17} />
+        </Pressable>
+      </View>
+
+      {errorText ? (
+        <View style={[styles.errorBar, { backgroundColor: theme.colors.dangerBg }]}>
+          <Text style={{ color: theme.colors.dangerFg, fontSize: 12.5 }}>{errorText}</Text>
+        </View>
+      ) : null}
+
+      <ScrollView style={{ maxHeight: 400 }}>
+        {flow ? (
+          <>
+            <Pressable
+              disabled={busy}
+              onPress={() => void runAction(() => props.onTogglePin(flow.id))}
+              style={styles.row}
+            >
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+                <Reicon
+                  name="pin"
+                  filled={props.pinned}
+                  color={props.pinned ? theme.colors.accent : theme.colors.muted}
+                  size={16}
+                  boxSize={20}
+                />
+                <Text style={{ color: theme.colors.text, fontSize: 15, fontWeight: '500' }}>
+                  {props.pinned
+                    ? tMobile(props.language, 'common.action.unpin')
+                    : tMobile(props.language, 'mobile.bots.pinToTop')}
+                </Text>
+              </View>
+              <Reicon name="chevronRight" color={theme.colors.muted} size={14} boxSize={16} />
+            </Pressable>
+
+            {props.ownerAccess ? (
+              <>
+                <View
+                  style={[
+                    styles.sectionLabelRow,
+                    { borderTopColor: theme.colors.border, backgroundColor: theme.colors.quiet },
+                  ]}
+                >
+                  <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '600' }}>
+                    {tMobile(props.language, 'mobile.bots.moveToGroup')}
+                  </Text>
+                </View>
+
+                {props.flowGroups.map((grp) => {
+                  const current = flow.groupId === grp.id;
+                  return (
+                    <Pressable
+                      key={grp.id}
+                      disabled={busy || current}
+                      onPress={() => void runAction(() => props.onAssignGroup(flow.id, grp.id))}
+                      style={[
+                        styles.row,
+                        { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: theme.colors.border },
+                      ]}
+                    >
+                      <Text
+                        style={{
+                          color: current ? theme.colors.accent : theme.colors.text,
+                          fontSize: 14.5,
+                          fontWeight: current ? '600' : '400',
+                          flex: 1,
+                        }}
+                        numberOfLines={1}
+                      >
+                        {grp.name}
+                      </Text>
+                      {current ? <Reicon name="check" color={theme.colors.accent} size={15} boxSize={18} /> : null}
+                    </Pressable>
+                  );
+                })}
+
+                {flow.groupId ? (
+                  <Pressable
+                    disabled={busy}
+                    onPress={() => void runAction(() => props.onAssignGroup(flow.id, null))}
+                    style={[
+                      styles.row,
+                      { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: theme.colors.border },
+                    ]}
+                  >
+                    <Text style={{ color: theme.colors.textSecondary, fontSize: 14.5 }}>
+                      {tMobile(props.language, 'mobile.bots.moveToUngrouped')}
+                    </Text>
+                  </Pressable>
+                ) : null}
+
+                {creatingGroup ? (
+                  <View
+                    style={[
+                      styles.inlineCreateRow,
+                      { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: theme.colors.border },
+                    ]}
+                  >
+                    <TextInput
+                      autoFocus
+                      maxLength={40}
+                      value={newGroupName}
+                      onChangeText={setNewGroupName}
+                      placeholder={tMobile(props.language, 'mobile.bots.newGroupName')}
+                      placeholderTextColor={theme.colors.muted}
+                      style={[
+                        styles.input,
+                        {
+                          backgroundColor: theme.colors.background,
+                          borderColor: theme.colors.accent,
+                          color: theme.colors.text,
+                        },
+                      ]}
+                    />
+                    <Pressable
+                      disabled={busy || !newGroupName.trim()}
+                      onPress={() => void runAction(() => props.onCreateGroupWithFlow(newGroupName.trim(), flow.id))}
                       style={[
                         styles.primaryPill,
                         {

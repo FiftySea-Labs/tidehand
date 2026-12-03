@@ -221,6 +221,7 @@ export function createHostRouter(options: HostRouterOptions) {
           })),
         };
       case 'botGroups.list':
+      case 'flowGroups.list':
       case 'groupChats.list':
         return { ok: true, value: [] };
       case 'sidebarPrefs.get':

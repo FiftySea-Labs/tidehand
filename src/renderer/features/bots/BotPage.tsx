@@ -2,6 +2,7 @@ import { resolveBotAvatar, resolveEntityAvatarState, type EntityAvatarConfig } f
 import type { StructuredContextRef } from '@tidehand/composer-kit';
 import { createEffect, createMemo, createSignal, createUniqueId, For, onCleanup, Show } from 'solid-js';
 import type { ControlActionRecord, Run } from '../../../shared/host';
+import { EntityActionMenu } from '../../app/EntityActionMenu';
 import {
   activeRunStatuses,
   createHostAction,
@@ -137,6 +138,7 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
   const [draggingOver, setDraggingOver] = createSignal(false);
   const [older, setOlder] = createSignal<ConversationMessage[]>([]);
   const [olderCursor, setOlderCursor] = createSignal<number | null>();
+  const [inspectorMenuAnchor, setInspectorMenuAnchor] = createSignal<{ x: number; y: number }>();
   const [editing, setEditing] = createSignal(false);
   const [inviteOpen, setInviteOpen] = createSignal(false);
   const [inspectorSubpage, setInspectorSubpage] = createSignal<BotInspectorSubpage>('none');
@@ -1509,60 +1511,37 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
                   <button
                     type="button"
                     class="icon-button inspector-chrome-btn"
-                    popovertarget={moreMenuId}
+                    aria-haspopup="menu"
+                    aria-expanded={inspectorMenuAnchor() ? 'true' : 'false'}
                     aria-label={t('common.action.moreActions')}
                     title={t('common.action.moreActions')}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      if (inspectorMenuAnchor()) {
+                        setInspectorMenuAnchor(undefined);
+                        return;
+                      }
+                      const rect = e.currentTarget.getBoundingClientRect();
+                      setInspectorMenuAnchor({ x: rect.right - 216, y: rect.bottom + 6 });
+                    }}
                   >
                     <Icon name="more" />
                   </button>
-                  <div ref={moreMenuRef} id={moreMenuId} popover="auto" class="action-popover inspector-more-menu">
-                    <button
-                      type="button"
-                      class="nav-link"
-                      onClick={() => {
-                        moreMenuRef?.hidePopover?.();
-                        setEditing(true);
-                      }}
-                    >
-                      <Icon name="edit" />
-                      <span>{t('desktop.base.edit')}</span>
-                    </button>
-                    <Show when={!props.bot.archived && (allBots.data() ?? []).length >= 2}>
-                      <button
-                        type="button"
-                        class="nav-link"
-                        onClick={() => {
-                          moreMenuRef?.hidePopover?.();
-                          setInviteOpen(true);
+                  <Show when={inspectorMenuAnchor()}>
+                    {(anchor) => (
+                      <EntityActionMenu
+                        target={{
+                          kind: 'bot',
+                          id: props.bot.id,
+                          groupId: props.bot.groupId,
+                          archived: props.bot.archived,
                         }}
-                      >
-                        <Icon name="chat" />
-                        <span>{t('desktop.bots.startGroupChatWithThis')}</span>
-                      </button>
-                    </Show>
-                    <button
-                      type="button"
-                      class="nav-link"
-                      onClick={() => {
-                        moreMenuRef?.hidePopover?.();
-                        setArchiveConfirm(true);
-                      }}
-                    >
-                      <Icon name="history" />
-                      <span>{props.bot.archived ? t('desktop.bots.restoreBot') : t('desktop.bots.archiveBot')}</span>
-                    </button>
-                    <button
-                      type="button"
-                      class="nav-link danger-link"
-                      onClick={() => {
-                        moreMenuRef?.hidePopover?.();
-                        setDeleteConfirm(true);
-                      }}
-                    >
-                      <Icon name="trash" />
-                      <span>{t('desktop.bots.deleteBotPermanently')}</span>
-                    </button>
-                  </div>
+                        anchor={anchor()}
+                        sourceSessionId={session()?.id}
+                        onClose={() => setInspectorMenuAnchor(undefined)}
+                      />
+                    )}
+                  </Show>
                 </div>
               </Show>
             </Show>

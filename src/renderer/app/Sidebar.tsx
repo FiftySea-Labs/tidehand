@@ -3,6 +3,7 @@ import { resolveClientConnectionIndicator } from '@tidehand/remote-protocol';
 import { createEffect, createMemo, createSignal, For, onCleanup, Show } from 'solid-js';
 import { Avatar } from '../features/bots/Avatar';
 import { FlowAvatar } from '../features/flows/FlowAvatar';
+import type { FlowGroup } from '../features/flows/live-types';
 import { GroupAvatar } from '../features/groups/GroupAvatar';
 import type { BotGroup, GroupChat, SidebarItemRef, SidebarSortMode } from '../features/groups/live-types';
 import type { RemoteHostPublicEntry } from '../features/remote/remote-clients-types';
@@ -10,6 +11,7 @@ import { usePreferences } from '../i18n/preferences';
 import { ChoiceGroup } from '../ui/components';
 import { ConnectionDot, connectionStatusLabel } from '../ui/ConnectionDot';
 import { Icon } from '../ui/icons';
+import { EntityActionMenu } from './EntityActionMenu';
 import { href, operationsItems, type EntityKind } from './navigation';
 import '../features/groups/groups.css';
 
@@ -25,6 +27,7 @@ type EntityRow = {
   edges?: readonly unknown[];
   groupId?: string;
   updatedAt?: number;
+  paused?: boolean;
 };
 
 type UnifiedRosterItem =
@@ -73,6 +76,7 @@ export function Sidebar(props: {
   bots: readonly EntityRow[];
   groupChats?: readonly GroupChat[];
   botGroups?: readonly BotGroup[];
+  flowGroups?: readonly FlowGroup[];
   flows: readonly EntityRow[];
   selectedBot?: string;
   selectedGroupChat?: string;
@@ -86,6 +90,7 @@ export function Sidebar(props: {
   desktop: boolean;
   attentionCount: number;
   archivedRosterCount?: number;
+  archivedFlowsCount?: number;
   examples: boolean;
   activeHostId?: string | 'local';
   remoteHosts?: readonly RemoteHostPublicEntry[];
@@ -100,6 +105,11 @@ export function Sidebar(props: {
   onCreateGroup?: () => void;
   onRenameGroup?: (group: BotGroup) => void;
   onDeleteGroup?: (group: BotGroup) => void;
+  onAssignFlowGroup?: (flowId: string, groupId: string | null) => void;
+  onReorderFlowGroups?: (groupIds: string[]) => void;
+  onCreateFlowGroup?: () => void;
+  onRenameFlowGroup?: (group: FlowGroup) => void;
+  onDeleteFlowGroup?: (group: FlowGroup) => void;
   onKindChange: (kind: EntityKind) => void;
   onSearch: () => void;
   onNew: () => void;
@@ -115,8 +125,10 @@ export function Sidebar(props: {
     activeHostId() === 'local' ? undefined : remoteHosts().find((h) => h.hostId === activeHostId());
   const totalRemotePending = () => remoteHosts().reduce((sum, h) => sum + (h.pendingAttentionCount || 0), 0);
   const canManageGroups = () => props.canCreate !== false && Boolean(props.onAssignGroup);
+  const canManageFlowGroups = () => props.canCreate !== false && Boolean(props.onAssignFlowGroup);
   const sortMode = () => props.sortMode ?? 'recent';
   const botGroups = () => props.botGroups ?? [];
+  const flowGroups = () => props.flowGroups ?? [];
   const groupChats = () => (props.groupChats ?? []).filter((g) => !g.archived);
 
   // Per-host client-local folder collapse state.
@@ -164,7 +176,9 @@ export function Sidebar(props: {
 
   // Drag-and-drop state (frozen while dragging to avoid visual jitter).
   const [draggingItem, setDraggingItem] = createSignal<{ kind: 'bot' | 'group'; id: string }>();
+  const [draggingFlowId, setDraggingFlowId] = createSignal<string>();
   const [draggingGroupId, setDraggingGroupId] = createSignal<string>();
+  const [draggingFlowGroupId, setDraggingFlowGroupId] = createSignal<string>();
   const [dropTargetGroupId, setDropTargetGroupId] = createSignal<string | '__ungrouped__'>();
   const [dropBeforeKey, setDropBeforeKey] = createSignal<string>();
   let hoverExpandTimer: ReturnType<typeof setTimeout> | undefined;
@@ -275,6 +289,17 @@ export function Sidebar(props: {
   const waitingFlows = () => props.flows.filter((item) => isWaiting('flow', item.id));
   const pinnedFlows = () => props.flows.filter((item) => isPinned('flow', item.id) && !isWaiting('flow', item.id));
   const regularFlows = () => props.flows.filter((item) => !isPinned('flow', item.id) && !isWaiting('flow', item.id));
+  const validFlowGroupIds = createMemo(() => new Set(flowGroups().map((g) => g.id)));
+  const hasFlowGroups = () => flowGroups().length > 0;
+  const groupedFlowSections = createMemo(() =>
+    flowGroups().map((group) => ({
+      group,
+      items: regularFlows().filter((item) => item.groupId === group.id),
+    })),
+  );
+  const ungroupedFlows = createMemo(() =>
+    regularFlows().filter((item) => !item.groupId || !validFlowGroupIds().has(item.groupId)),
+  );
 
   let menu!: HTMLDivElement;
   let hostMenu!: HTMLDivElement;
@@ -315,13 +340,96 @@ export function Sidebar(props: {
 
   function clearDrag() {
     setDraggingItem(undefined);
+    setDraggingFlowId(undefined);
     setDraggingGroupId(undefined);
+    setDraggingFlowGroupId(undefined);
     setDropTargetGroupId(undefined);
     setDropBeforeKey(undefined);
     if (hoverExpandTimer) {
       clearTimeout(hoverExpandTimer);
       hoverExpandTimer = undefined;
     }
+  }
+
+  function handleDropOntoFlowGroup(targetGroupId: string | null) {
+    const flowId = draggingFlowId();
+    const draggedGrp = draggingFlowGroupId();
+    clearDrag();
+    if (flowId && canManageFlowGroups()) {
+      props.onAssignFlowGroup?.(flowId, targetGroupId);
+      return;
+    }
+    if (draggedGrp && targetGroupId && draggedGrp !== targetGroupId && props.onReorderFlowGroups) {
+      const ids = flowGroups()
+        .map((g) => g.id)
+        .filter((id) => id !== draggedGrp);
+      const targetIdx = ids.indexOf(targetGroupId);
+      if (targetIdx >= 0) {
+        ids.splice(targetIdx, 0, draggedGrp);
+        props.onReorderFlowGroups(ids);
+      }
+    }
+  }
+
+  function renderFlowRow(flow: EntityRow, waiting = false) {
+    const isMenuOpen = () => contextMenu()?.item.kind === 'flow' && contextMenu()?.item.id === flow.id;
+    const canOpenMenu = () => Boolean(props.onTogglePin) || canManageFlowGroups();
+    return (
+      <div
+        class={[
+          'sidebar-row-wrap',
+          {
+            'is-dragging': draggingFlowId() === flow.id,
+            'is-menu-open': isMenuOpen(),
+          },
+        ]}
+        draggable={canManageFlowGroups() ? 'true' : 'false'}
+        onDragStart={(e) => {
+          setDraggingFlowId(flow.id);
+          e.dataTransfer?.setData('text/plain', `flow:${flow.id}`);
+        }}
+        onDragEnd={clearDrag}
+        onContextMenu={(e) => {
+          if (canOpenMenu()) openRowMenu(e, { kind: 'flow', id: flow.id, groupId: flow.groupId });
+        }}
+      >
+        <a
+          class="sidebar-row"
+          href={href(`flows/${flow.id}`)}
+          aria-current={props.selectedFlow === flow.id ? 'page' : undefined}
+          onClick={props.onNavigate}
+        >
+          <FlowAvatar flow={flow} size="small" state={entityState('flow', flow.id)} />
+          <span class="entry-copy">
+            <Show when={waiting} fallback={<strong>{flow.name}</strong>}>
+              <span class="sidebar-entry-title-row">
+                <strong>{flow.name}</strong>
+                <span
+                  class="sidebar-waiting-dot"
+                  title={t('desktop.nav.waitingForYou')}
+                  aria-label={t('desktop.nav.waitingForYou')}
+                />
+              </span>
+            </Show>
+            <span>{flow.title}</span>
+          </span>
+        </a>
+        <Show when={canOpenMenu()}>
+          <div class="sidebar-row-actions">
+            <button
+              type="button"
+              class="sidebar-row-menu-btn"
+              aria-label={t('common.action.moreActions')}
+              title={t('desktop.nav.organize')}
+              aria-expanded={isMenuOpen() ? 'true' : 'false'}
+              onClick={(e) => openRowMenu(e, { kind: 'flow', id: flow.id, groupId: flow.groupId })}
+            >
+              <Icon name="more" size="sm" />
+            </button>
+          </div>
+        </Show>
+      </div>
+    );
   }
 
   function handleDropOntoGroup(targetGroupId: string | null) {
@@ -546,123 +654,137 @@ export function Sidebar(props: {
         <Show
           when={props.kind === 'bots'}
           fallback={
-            <Show when={props.flows.length} fallback={<p class="sidebar-empty">{t('desktop.base.noFlows')}</p>}>
+            <Show
+              when={props.flows.length > 0 || hasFlowGroups()}
+              fallback={<p class="sidebar-empty">{t('desktop.base.noFlows')}</p>}
+            >
               <Show when={waitingFlows().length > 0}>
                 <div class="sidebar-group-label sidebar-group-label-waiting">
                   {t('desktop.nav.waitingForYou2', { count: waitingFlows().length })}
                 </div>
-                <For each={waitingFlows()}>
-                  {(flow) => (
-                    <div class="sidebar-row-wrap">
-                      <a
-                        class="sidebar-row"
-                        href={href(`flows/${flow.id}`)}
-                        aria-current={props.selectedFlow === flow.id ? 'page' : undefined}
-                        onClick={props.onNavigate}
-                      >
-                        <FlowAvatar flow={flow} size="small" state={entityState('flow', flow.id)} />
-                        <span class="entry-copy">
-                          <span class="sidebar-entry-title-row">
-                            <strong>{flow.name}</strong>
-                            <span
-                              class="sidebar-waiting-dot"
-                              title={t('desktop.nav.waitingForYou')}
-                              aria-label={t('desktop.nav.waitingForYou')}
-                            />
-                          </span>
-                          <span>{flow.title}</span>
-                        </span>
-                      </a>
-                    </div>
-                  )}
-                </For>
+                <For each={waitingFlows()}>{(flow) => renderFlowRow(flow, true)}</For>
+                <Show when={pinnedFlows().length === 0 && !hasFlowGroups() && regularFlows().length > 0}>
+                  <div class="sidebar-group-label">{t('desktop.nav.allFlows')}</div>
+                </Show>
               </Show>
               <Show when={pinnedFlows().length > 0}>
                 <div class="sidebar-group-label">{t('desktop.nav.pinned')}</div>
-                <For each={pinnedFlows()}>
-                  {(flow) => {
-                    const isMenuOpen = () => contextMenu()?.item.kind === 'flow' && contextMenu()?.item.id === flow.id;
+                <For each={pinnedFlows()}>{(flow) => renderFlowRow(flow)}</For>
+                <Show when={!hasFlowGroups() && regularFlows().length > 0}>
+                  <div class="sidebar-group-label">{t('desktop.nav.allFlows')}</div>
+                </Show>
+              </Show>
+              <Show when={hasFlowGroups()} fallback={<For each={regularFlows()}>{(flow) => renderFlowRow(flow)}</For>}>
+                <For each={groupedFlowSections()}>
+                  {(section) => {
+                    const collapseKey = () => `flow:${section.group.id}`;
+                    const isCollapsed = () => collapsedIds().has(collapseKey());
                     return (
-                      <div
-                        class={['sidebar-row-wrap', { 'is-menu-open': isMenuOpen() }]}
-                        onContextMenu={(e) => {
-                          if (props.onTogglePin) openRowMenu(e, { kind: 'flow', id: flow.id });
-                        }}
-                      >
-                        <a
-                          class="sidebar-row"
-                          href={href(`flows/${flow.id}`)}
-                          aria-current={props.selectedFlow === flow.id ? 'page' : undefined}
-                          onClick={props.onNavigate}
+                      <div class="sidebar-folder-section" data-flow-group-id={section.group.id}>
+                        <div
+                          class={['sidebar-folder-header', { 'is-drop-target': dropTargetGroupId() === collapseKey() }]}
+                          draggable={canManageFlowGroups() && props.onReorderFlowGroups ? 'true' : 'false'}
+                          onDragStart={(e) => {
+                            setDraggingFlowGroupId(section.group.id);
+                            e.dataTransfer?.setData('text/plain', `flow-folder:${section.group.id}`);
+                          }}
+                          onDragOver={(e) => {
+                            if (!draggingFlowId() && !draggingFlowGroupId()) return;
+                            e.preventDefault();
+                            setDropTargetGroupId(collapseKey());
+                            if (isCollapsed() && draggingFlowId() && !hoverExpandTimer) {
+                              hoverExpandTimer = setTimeout(() => {
+                                hoverExpandTimer = undefined;
+                                toggleCollapsed(collapseKey());
+                              }, 400);
+                            }
+                          }}
+                          onDragLeave={() => {
+                            if (dropTargetGroupId() === collapseKey()) setDropTargetGroupId(undefined);
+                            if (hoverExpandTimer) {
+                              clearTimeout(hoverExpandTimer);
+                              hoverExpandTimer = undefined;
+                            }
+                          }}
+                          onDrop={(e) => {
+                            e.preventDefault();
+                            handleDropOntoFlowGroup(section.group.id);
+                          }}
+                          onDragEnd={clearDrag}
                         >
-                          <FlowAvatar flow={flow} size="small" state={entityState('flow', flow.id)} />
-                          <span class="entry-copy">
-                            <strong>{flow.name}</strong>
-                            <span>{flow.title}</span>
-                          </span>
-                        </a>
-                        <Show when={props.onTogglePin}>
-                          <div class="sidebar-row-actions">
-                            <button
-                              type="button"
-                              class="sidebar-row-menu-btn"
-                              aria-label={t('common.action.moreActions')}
-                              title={t('desktop.nav.organize')}
-                              aria-expanded={isMenuOpen() ? 'true' : 'false'}
-                              onClick={(e) => openRowMenu(e, { kind: 'flow', id: flow.id })}
-                            >
-                              <Icon name="more" />
-                            </button>
-                          </div>
+                          <button
+                            type="button"
+                            class="sidebar-folder-toggle"
+                            aria-expanded={!isCollapsed() ? 'true' : 'false'}
+                            onClick={() => toggleCollapsed(collapseKey())}
+                          >
+                            <Icon name={isCollapsed() ? 'next' : 'down'} size="xs" />
+                            <span class="sidebar-folder-name">{section.group.name}</span>
+                            <span class="sidebar-folder-count">{section.items.length}</span>
+                          </button>
+                          <Show when={canManageFlowGroups()}>
+                            <div class="sidebar-folder-actions">
+                              <button
+                                type="button"
+                                class="sidebar-folder-action-btn"
+                                title={t('desktop.nav.renameFlowGroup')}
+                                onClick={() => props.onRenameFlowGroup?.(section.group)}
+                              >
+                                <Icon name="edit" size="xs" />
+                              </button>
+                              <button
+                                type="button"
+                                class="sidebar-folder-action-btn danger"
+                                title={t('desktop.nav.deleteGroup')}
+                                onClick={() => props.onDeleteFlowGroup?.(section.group)}
+                              >
+                                <Icon name="trash" size="xs" />
+                              </button>
+                            </div>
+                          </Show>
+                        </div>
+                        <Show when={!isCollapsed()}>
+                          <For each={section.items}>{(flow) => renderFlowRow(flow)}</For>
                         </Show>
                       </div>
                     );
                   }}
                 </For>
-                <Show when={regularFlows().length > 0}>
-                  <div class="sidebar-group-label">{t('desktop.nav.allFlows')}</div>
-                </Show>
-              </Show>
-              <For each={regularFlows()}>
-                {(flow) => {
-                  const isMenuOpen = () => contextMenu()?.item.kind === 'flow' && contextMenu()?.item.id === flow.id;
-                  return (
+
+                <Show when={ungroupedFlows().length > 0}>
+                  <div class="sidebar-folder-section" data-flow-group-id="__ungrouped_flows__">
                     <div
-                      class={['sidebar-row-wrap', { 'is-menu-open': isMenuOpen() }]}
-                      onContextMenu={(e) => {
-                        if (props.onTogglePin) openRowMenu(e, { kind: 'flow', id: flow.id });
+                      class={['sidebar-folder-header', { 'is-drop-target': dropTargetGroupId() === '__ungrouped__' }]}
+                      onDragOver={(e) => {
+                        if (!draggingFlowId()) return;
+                        e.preventDefault();
+                        setDropTargetGroupId('__ungrouped__');
+                      }}
+                      onDragLeave={() => {
+                        if (dropTargetGroupId() === '__ungrouped__') setDropTargetGroupId(undefined);
+                      }}
+                      onDrop={(e) => {
+                        e.preventDefault();
+                        handleDropOntoFlowGroup(null);
                       }}
                     >
-                      <a
-                        class="sidebar-row"
-                        href={href(`flows/${flow.id}`)}
-                        aria-current={props.selectedFlow === flow.id ? 'page' : undefined}
-                        onClick={props.onNavigate}
+                      <button
+                        type="button"
+                        class="sidebar-folder-toggle"
+                        aria-expanded={!collapsedIds().has('__ungrouped_flows__') ? 'true' : 'false'}
+                        onClick={() => toggleCollapsed('__ungrouped_flows__')}
                       >
-                        <FlowAvatar flow={flow} size="small" state={entityState('flow', flow.id)} />
-                        <span class="entry-copy">
-                          <strong>{flow.name}</strong>
-                          <span>{flow.title}</span>
-                        </span>
-                      </a>
-                      <Show when={props.onTogglePin}>
-                        <div class="sidebar-row-actions">
-                          <button
-                            type="button"
-                            class="sidebar-row-menu-btn"
-                            aria-label={t('common.action.moreActions')}
-                            title={t('desktop.nav.organize')}
-                            aria-expanded={isMenuOpen() ? 'true' : 'false'}
-                            onClick={(e) => openRowMenu(e, { kind: 'flow', id: flow.id })}
-                          >
-                            <Icon name="more" />
-                          </button>
-                        </div>
-                      </Show>
+                        <Icon name={collapsedIds().has('__ungrouped_flows__') ? 'next' : 'down'} size="xs" />
+                        <span class="sidebar-folder-name">{t('desktop.nav.ungrouped')}</span>
+                        <span class="sidebar-folder-count">{ungroupedFlows().length}</span>
+                      </button>
                     </div>
-                  );
-                }}
-              </For>
+                    <Show when={!collapsedIds().has('__ungrouped_flows__')}>
+                      <For each={ungroupedFlows()}>{(flow) => renderFlowRow(flow)}</For>
+                    </Show>
+                  </div>
+                </Show>
+              </Show>
             </Show>
           }
         >
@@ -823,89 +945,15 @@ export function Sidebar(props: {
         </Show>
       </nav>
 
-      {/* Row organize popover (Pin + Move to group) */}
+      {/* Unified entity action menu (identical to right inspector menu) */}
       <Show when={contextMenu()}>
-        {(ctx) => {
-          const itemPinned = () => isPinned(ctx().item.kind, ctx().item.id);
-          const isGroupable = () => ctx().item.kind !== 'flow';
-          return (
-            <div
-              class="sidebar-context-popover"
-              style={{ left: `${ctx().x}px`, top: `${ctx().y}px` }}
-              onClick={(e) => e.stopPropagation()}
-            >
-              <Show when={props.onTogglePin}>
-                <button
-                  type="button"
-                  class={['nav-link sidebar-context-pin-btn', { 'is-pinned': itemPinned() }]}
-                  aria-pressed={itemPinned() ? 'true' : 'false'}
-                  onClick={() => {
-                    props.onTogglePin?.(ctx().item.kind, ctx().item.id);
-                    setContextMenu(undefined);
-                  }}
-                >
-                  <Icon name="pin" filled={itemPinned()} />
-                  <span>{itemPinned() ? t('common.action.unpin') : t('desktop.nav.pinToTop')}</span>
-                </button>
-              </Show>
-              <Show when={isGroupable() && canManageGroups()}>
-                <div class="sidebar-context-divider" role="separator" />
-                <div class="sidebar-context-section">{t('desktop.nav.moveToGroup')}</div>
-                <For each={botGroups()}>
-                  {(grp) => (
-                    <button
-                      type="button"
-                      class="nav-link"
-                      aria-current={ctx().item.groupId === grp.id ? 'true' : undefined}
-                      onClick={() => {
-                        const target = ctx().item;
-                        if (target.kind !== 'flow') {
-                          props.onAssignGroup?.({ kind: target.kind, id: target.id }, grp.id);
-                        }
-                        setContextMenu(undefined);
-                      }}
-                    >
-                      <Icon name="folder" />
-                      <span>{grp.name}</span>
-                      <Show when={ctx().item.groupId === grp.id}>
-                        <Icon name="check" />
-                      </Show>
-                    </button>
-                  )}
-                </For>
-                <Show when={ctx().item.groupId}>
-                  <button
-                    type="button"
-                    class="nav-link"
-                    onClick={() => {
-                      const target = ctx().item;
-                      if (target.kind !== 'flow') {
-                        props.onAssignGroup?.({ kind: target.kind, id: target.id }, null);
-                      }
-                      setContextMenu(undefined);
-                    }}
-                  >
-                    <Icon name="close" />
-                    <span>{t('desktop.nav.moveToUngrouped')}</span>
-                  </button>
-                </Show>
-                <Show when={props.onCreateGroup}>
-                  <button
-                    type="button"
-                    class="nav-link"
-                    onClick={() => {
-                      setContextMenu(undefined);
-                      props.onCreateGroup?.();
-                    }}
-                  >
-                    <Icon name="plus" />
-                    <span>{t('desktop.nav.newGroup')}</span>
-                  </button>
-                </Show>
-              </Show>
-            </div>
-          );
-        }}
+        {(ctx) => (
+          <EntityActionMenu
+            target={ctx().item}
+            anchor={{ x: ctx().x, y: ctx().y }}
+            onClose={() => setContextMenu(undefined)}
+          />
+        )}
       </Show>
 
       {/* Host switcher capsule — shown ONLY when >= 1 remote host is paired (AC-M19-6) */}

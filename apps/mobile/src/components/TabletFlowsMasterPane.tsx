@@ -22,9 +22,10 @@ import {
   canManageFlowsOnHost,
   canManageSchedules,
   canRunFlow,
+  isOwnerAcl,
 } from '../features/security/aclPermissions';
 import { tMobile, translateMobile } from '../i18n';
-import { useFlowStore, useHostSessionStore } from '../stores/remoteStores';
+import { useFlowStore, useHostSessionStore, useRosterStore } from '../stores/remoteStores';
 import { useMobileTheme } from '../theme/ThemeProvider';
 import { MobileFlowAvatar } from './EntityAvatar';
 import { Reicon } from './Reicon';
@@ -32,6 +33,8 @@ import { Reicon } from './Reicon';
 export type FlowsMasterSegment = 'flows' | 'schedules';
 
 type FlowMasterRow =
+  | { kind: 'sectionLabel'; key: string; label: string }
+  | { kind: 'groupHeader'; key: string; groupId: string; title: string; count: number; collapsed: boolean }
   | { kind: 'flow'; key: string; flow: MobileFlowSummary; needsInput: boolean; runnable: boolean; isRunning: boolean }
   | { kind: 'schedule'; key: string; rule: MobileScheduleSummary; humanLabel: string };
 
@@ -52,6 +55,7 @@ export const TabletFlowsMasterPane = React.memo(function TabletFlowsMasterPane(p
   onOpenSearch: () => void;
   onOpenCreateFlow: () => void;
   onOpenScheduleEditor: (rule: MobileScheduleSummary | null) => void;
+  onOpenFlowActions?: (flow: MobileFlowSummary) => void;
   onCloseDrawer?: () => void;
 }) {
   const {
@@ -64,6 +68,7 @@ export const TabletFlowsMasterPane = React.memo(function TabletFlowsMasterPane(p
     onOpenSearch,
     onOpenCreateFlow,
     onOpenScheduleEditor,
+    onOpenFlowActions,
     onCloseDrawer,
   } = props;
   const insets = useSafeAreaInsets();
@@ -75,36 +80,113 @@ export const TabletFlowsMasterPane = React.memo(function TabletFlowsMasterPane(p
       hostCapabilities: s.hostCapabilities,
     })),
   );
-  const { flows, schedules } = useFlowStore(
+  const { flows, flowGroups, schedules } = useFlowStore(
     useShallow((s) => ({
       flows: s.flows,
+      flowGroups: s.flowGroups,
       schedules: s.schedules,
     })),
   );
+  const sidebarPrefs = useRosterStore((s) => s.sidebarPrefs);
   const { refreshWorkspace, startFlow, toggleSchedule } = useRemoteActions();
 
   const [refreshing, setRefreshing] = useState(false);
+  const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({});
 
+  const ownerAccess = isOwnerAcl(effectiveAcl);
   const allowCreateFlow = canManageFlowsOnHost(effectiveAcl, hostCapabilities);
   const allowEditSchedules = canEditSchedulesOnHost(effectiveAcl, hostCapabilities);
   const allowGlobalSearch = canGlobalSearchOnHost(hostCapabilities);
   const allowToggleSchedules = canManageSchedules(effectiveAcl);
 
   const activeFlows = useMemo(() => flows.filter((f) => !f.archived), [flows]);
+  const pinnedFlowIds = useMemo(() => {
+    const set = new Set<string>();
+    for (const pin of sidebarPrefs?.pins ?? []) {
+      if (pin.kind === 'flow') set.add(pin.id);
+    }
+    return set;
+  }, [sidebarPrefs]);
 
   const rows = useMemo<FlowMasterRow[]>(() => {
     if (segment === 'flows') {
-      return activeFlows.map((flow) => {
+      const toFlowRow = (flow: MobileFlowSummary, keyPrefix: string): FlowMasterRow => {
         const isRunning = flow.latestRunStatus === 'running' || flow.latestRunStatus === 'preparing';
         return {
           kind: 'flow',
-          key: `flow:${flow.id}`,
+          key: `${keyPrefix}:flow:${flow.id}`,
           flow,
           needsInput: Boolean((flow.inputFields?.length ?? 0) > 0 || (flow.inputPresets?.length ?? 0) > 0),
           runnable: canRunFlow(effectiveAcl, flow.id),
           isRunning,
         };
-      });
+      };
+
+      const safeGroups = Array.isArray(flowGroups) ? flowGroups : [];
+      if (safeGroups.length === 0 && pinnedFlowIds.size === 0) {
+        return activeFlows.map((flow) => toFlowRow(flow, 'flat'));
+      }
+
+      const list: FlowMasterRow[] = [];
+      const pinned = activeFlows.filter((f) => pinnedFlowIds.has(f.id));
+      const regular = activeFlows.filter((f) => !pinnedFlowIds.has(f.id));
+
+      if (pinned.length > 0) {
+        list.push({
+          kind: 'sectionLabel',
+          key: 'sec:pinned',
+          label: tMobile(language, 'mobile.bots.pinned'),
+        });
+        for (const flow of pinned) list.push(toFlowRow(flow, 'pinned'));
+      }
+
+      if (safeGroups.length === 0) {
+        for (const flow of regular) list.push(toFlowRow(flow, 'regular'));
+      } else {
+        const knownIds = new Set(safeGroups.map((g) => g.id));
+        const groupedMap = new Map<string, MobileFlowSummary[]>();
+        const ungrouped: MobileFlowSummary[] = [];
+        for (const flow of regular) {
+          if (flow.groupId && knownIds.has(flow.groupId)) {
+            const items = groupedMap.get(flow.groupId) ?? [];
+            items.push(flow);
+            groupedMap.set(flow.groupId, items);
+          } else {
+            ungrouped.push(flow);
+          }
+        }
+        for (const group of safeGroups) {
+          const members = groupedMap.get(group.id) ?? [];
+          if (members.length === 0 && !ownerAccess) continue;
+          const collapsed = Boolean(collapsedGroups[group.id]);
+          list.push({
+            kind: 'groupHeader',
+            key: `fgh:${group.id}`,
+            groupId: group.id,
+            title: group.name,
+            count: members.length,
+            collapsed,
+          });
+          if (!collapsed) {
+            for (const flow of members) list.push(toFlowRow(flow, `grp:${group.id}`));
+          }
+        }
+        if (ungrouped.length > 0) {
+          const collapsed = Boolean(collapsedGroups.__ungrouped__);
+          list.push({
+            kind: 'groupHeader',
+            key: 'fgh:__ungrouped__',
+            groupId: '__ungrouped__',
+            title: tMobile(language, 'mobile.bots.ungrouped'),
+            count: ungrouped.length,
+            collapsed,
+          });
+          if (!collapsed) {
+            for (const flow of ungrouped) list.push(toFlowRow(flow, 'ungrouped'));
+          }
+        }
+      }
+      return list;
     }
     return schedules.map((rule) => ({
       kind: 'schedule',
@@ -112,7 +194,17 @@ export const TabletFlowsMasterPane = React.memo(function TabletFlowsMasterPane(p
       rule,
       humanLabel: formatRemoteScheduleHuman(rule, language),
     }));
-  }, [activeFlows, effectiveAcl, language, schedules, segment]);
+  }, [
+    activeFlows,
+    collapsedGroups,
+    effectiveAcl,
+    flowGroups,
+    language,
+    ownerAccess,
+    pinnedFlowIds,
+    schedules,
+    segment,
+  ]);
 
   const handleRefresh = useCallback(async () => {
     setRefreshing(true);
@@ -143,6 +235,32 @@ export const TabletFlowsMasterPane = React.memo(function TabletFlowsMasterPane(p
 
   const renderRow = useCallback(
     ({ item }: ListRenderItemInfo<FlowMasterRow>) => {
+      if (item.kind === 'sectionLabel') {
+        return (
+          <Text style={[styles.sectionLabel, { color: theme.colors.muted }]} numberOfLines={1}>
+            {item.label}
+          </Text>
+        );
+      }
+      if (item.kind === 'groupHeader') {
+        return (
+          <Pressable
+            onPress={() => setCollapsedGroups((prev) => ({ ...prev, [item.groupId]: !prev[item.groupId] }))}
+            style={styles.groupHeader}
+          >
+            <Reicon
+              name={item.collapsed ? 'chevronRight' : 'chevronDown'}
+              color={theme.colors.muted}
+              size={13}
+              boxSize={16}
+            />
+            <Text style={[styles.groupHeaderTitle, { color: theme.colors.muted }]} numberOfLines={1}>
+              {item.title}
+            </Text>
+            <Text style={[styles.groupHeaderCount, { color: theme.colors.muted }]}>{item.count}</Text>
+          </Pressable>
+        );
+      }
       if (item.kind === 'schedule') {
         const rule = item.rule;
         return (
@@ -188,6 +306,7 @@ export const TabletFlowsMasterPane = React.memo(function TabletFlowsMasterPane(p
             }
             onSelectFlow(flow.id);
           }}
+          onLongPress={onOpenFlowActions ? () => onOpenFlowActions(flow) : undefined}
           style={({ pressed }) => [
             styles.row,
             {
@@ -231,6 +350,7 @@ export const TabletFlowsMasterPane = React.memo(function TabletFlowsMasterPane(p
       allowToggleSchedules,
       handleQuickRun,
       language,
+      onOpenFlowActions,
       onOpenScheduleEditor,
       onSelectFlow,
       theme.colors.accent,
@@ -419,6 +539,31 @@ const styles = StyleSheet.create({
     paddingHorizontal: 8,
     paddingTop: 8,
     gap: 2,
+  },
+  sectionLabel: {
+    fontSize: 11,
+    fontWeight: '600',
+    paddingHorizontal: 10,
+    paddingTop: 8,
+    paddingBottom: 4,
+    textTransform: 'uppercase',
+    letterSpacing: 0.4,
+  },
+  groupHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingHorizontal: 8,
+    paddingTop: 10,
+    paddingBottom: 4,
+  },
+  groupHeaderTitle: {
+    flex: 1,
+    fontSize: 12,
+    fontWeight: '600',
+  },
+  groupHeaderCount: {
+    fontSize: 11.5,
   },
   row: {
     flexDirection: 'row',

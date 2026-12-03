@@ -188,17 +188,6 @@ export function GroupInspector(props: {
             </Action>
           </Show>
         </div>
-
-        <Show when={props.canManage}>
-          <div class="group-inspector-section">
-            <div class="actions">
-              <Action onClick={toggleArchive}>
-                {props.groupChat.archived ? t('desktop.nav.restoreGroupChat') : t('desktop.nav.archiveGroupChat')}
-              </Action>
-              <Action onClick={() => setDeleteOpen(true)}>{t('desktop.nav.deleteGroupChat')}</Action>
-            </div>
-          </div>
-        </Show>
       </Show>
 
       <Show when={tab() === 'members'}>

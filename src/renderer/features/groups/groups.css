@@ -238,23 +238,53 @@
 .sidebar-context-popover {
   position: fixed;
   z-index: 60;
-  min-width: 192px;
+  min-width: 206px;
   display: flex;
   flex-direction: column;
   gap: 2px;
-  padding: 4px;
+  padding: 5px;
   background: var(--raised);
   border: 1px solid var(--line);
   border-radius: 12px;
   box-shadow: var(--shadow-float);
+  animation: popoverFloatIn var(--motion-fast) var(--ease-out) both;
 }
 .sidebar-context-popover .nav-link {
   width: 100%;
   box-sizing: border-box;
+  min-height: 32px;
+  padding: 6px 10px;
+  gap: 8px;
+  font-size: 13px;
+}
+.entity-action-submenu {
+  z-index: 65;
+  min-width: 196px;
+  max-height: 280px;
+  overflow-y: auto;
+}
+.entity-submenu-trigger.is-open {
+  background: var(--quiet);
+  color: var(--text);
+}
+.entity-menu-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-align: left;
+}
+.entity-submenu-row.is-selected {
+  font-weight: 600;
+  color: var(--text);
+}
+.entity-submenu-row.is-selected .icon:last-child {
+  color: var(--accent);
 }
 .sidebar-context-pin-btn .icon {
   color: var(--muted);
-  transition: color 120ms ease;
+  transition: color var(--motion-fast) var(--ease-out);
 }
 .sidebar-context-pin-btn.is-pinned .icon {
   color: var(--accent);

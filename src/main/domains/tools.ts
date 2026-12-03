@@ -150,6 +150,7 @@ import {
   LIST_FLOW_RUNS_SPEC,
   UPDATE_FLOW_SPEC,
 } from './flow-lifecycle-tools';
+import type { createAvatars } from './avatars';
 import type { ApprovalRules } from './approval-rules';
 import type { ControlActions } from './control-actions';
 import type { Memories } from './memory';
@@ -879,6 +880,7 @@ export function createTools(
   extras?: {
     memory?: Memories;
     bots?: () => Bots;
+    avatars?: ReturnType<typeof createAvatars>;
     botGroups?: ReturnType<typeof createBotGroups>;
     groupChats?: ReturnType<typeof createGroupChats>;
     flows?: () => Flows;
@@ -2522,6 +2524,7 @@ export function createTools(
           await approve(execution, toolName, previewPayload, undefined, options);
         },
         bots: extras.bots,
+        avatars: extras.avatars,
         botGroups: extras.botGroups,
         skills: extras.skills,
         mcp,

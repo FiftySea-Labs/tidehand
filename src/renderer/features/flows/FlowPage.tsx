@@ -10,6 +10,7 @@ import {
   type FlowViewport,
 } from '../../../shared/flow-graph';
 import type { Data, Run } from '../../../shared/host';
+import { EntityActionMenu } from '../../app/EntityActionMenu';
 import {
   activeRunStatuses,
   createHostAction,
@@ -109,6 +110,7 @@ export function FlowPage(props: { flow: Flow; panel: WorkspacePanel; runId?: str
   >();
   const [rerunTarget, setRerunTarget] = createSignal<Run>();
   const [handoffTarget, setHandoffTarget] = createSignal<Run>();
+  const [inspectorMenuAnchor, setInspectorMenuAnchor] = createSignal<{ x: number; y: number }>();
   const [editing, setEditing] = createSignal(false);
   const [importing, setImporting] = createSignal(false);
   const [importText, setImportText] = createSignal('');
@@ -687,73 +689,37 @@ export function FlowPage(props: { flow: Flow; panel: WorkspacePanel; runId?: str
                   <button
                     type="button"
                     class="icon-button inspector-chrome-btn"
-                    popovertarget={moreMenuId}
+                    aria-haspopup="menu"
+                    aria-expanded={inspectorMenuAnchor() ? 'true' : 'false'}
                     aria-label={t('common.action.moreActions')}
                     title={t('common.action.moreActions')}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      if (inspectorMenuAnchor()) {
+                        setInspectorMenuAnchor(undefined);
+                        return;
+                      }
+                      const rect = e.currentTarget.getBoundingClientRect();
+                      setInspectorMenuAnchor({ x: rect.right - 216, y: rect.bottom + 6 });
+                    }}
                   >
                     <Icon name="more" />
                   </button>
-                  <div ref={moreMenuRef} id={moreMenuId} popover="auto" class="action-popover inspector-more-menu">
-                    <Show when={!props.flow.archived}>
-                      <button
-                        type="button"
-                        class="nav-link"
-                        onClick={() => {
-                          moreMenuRef?.hidePopover?.();
-                          setEditing(true);
+                  <Show when={inspectorMenuAnchor()}>
+                    {(anchor) => (
+                      <EntityActionMenu
+                        target={{
+                          kind: 'flow',
+                          id: props.flow.id,
+                          groupId: props.flow.groupId,
+                          archived: props.flow.archived,
+                          paused: props.flow.paused,
                         }}
-                      >
-                        <Icon name="edit" />
-                        <span>{t('desktop.flows.editBasics')}</span>
-                      </button>
-                      <button
-                        type="button"
-                        class="nav-link"
-                        onClick={() => {
-                          moreMenuRef?.hidePopover?.();
-                          togglePaused();
-                        }}
-                      >
-                        <Icon name={props.flow.paused ? 'play' : 'pause'} size="sm" />
-                        <span>{props.flow.paused ? t('desktop.flows.resume') : t('desktop.flows.pause')}</span>
-                      </button>
-                    </Show>
-                    <button
-                      type="button"
-                      class="nav-link"
-                      onClick={() => {
-                        moreMenuRef?.hidePopover?.();
-                        exportFlowFile();
-                      }}
-                    >
-                      <Icon name="download" size="sm" />
-                      <span>{t('desktop.flows.exportFlowJson')}</span>
-                    </button>
-                    <button
-                      type="button"
-                      class="nav-link"
-                      onClick={() => {
-                        moreMenuRef?.hidePopover?.();
-                        setImporting(true);
-                      }}
-                    >
-                      <Icon name="upload" size="sm" />
-                      <span>{t('desktop.flows.importFlowJson')}</span>
-                    </button>
-                    <button
-                      type="button"
-                      class={['nav-link', { 'danger-link': !props.flow.archived }]}
-                      onClick={() => {
-                        moreMenuRef?.hidePopover?.();
-                        setArchiveConfirm(true);
-                      }}
-                    >
-                      <Icon name={props.flow.archived ? 'restore' : 'archive'} size="sm" />
-                      <span>
-                        {props.flow.archived ? t('desktop.flows.restoreFlow') : t('desktop.flows.archiveFlow')}
-                      </span>
-                    </button>
-                  </div>
+                        anchor={anchor()}
+                        onClose={() => setInspectorMenuAnchor(undefined)}
+                      />
+                    )}
+                  </Show>
                 </div>
               </Show>
             }
