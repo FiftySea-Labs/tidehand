@@ -1327,6 +1327,8 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
                   endedAt: snap?.endedAt ?? Date.now(),
                   ...(snap?.reasoningText ? { reasoningText: snap.reasoningText } : {}),
                   ...(snap?.steps?.length ? { steps: snap.steps } : {}),
+                  retryable: true,
+                  source: 'live',
                 });
               } else if (settledStatus === 'succeeded') {
                 useRunStreamStore.getState().setSessionFailedRun(target.sessionId, null);
@@ -1483,6 +1485,39 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
                 setActiveRuns((prev) =>
                   shouldApplyRunSnapshot(prev[runId], caught) ? { ...prev, [runId]: caught } : prev,
                 );
+                const target = runTargetRef.current.get(runId);
+                if (target?.kind === 'bot') {
+                  if (caught.status === 'failed' || caught.status === 'interrupted') {
+                    useRunStreamStore.getState().setSessionFailedRun(target.sessionId, {
+                      runId,
+                      status: caught.status,
+                      error: caught.error || 'EXECUTION_FAILED',
+                      ...(caught.errorDetail ? { errorDetail: caught.errorDetail } : {}),
+                      endedAt: caught.endedAt ?? Date.now(),
+                      ...(caught.reasoningText ? { reasoningText: caught.reasoningText } : {}),
+                      ...(caught.steps.length > 0 ? { steps: caught.steps } : {}),
+                      retryable: true,
+                      source: 'live',
+                    });
+                    clearRunTarget(runId);
+                  } else if (caught.status === 'succeeded') {
+                    useRunStreamStore.getState().setSessionFailedRun(target.sessionId, null);
+                    clearRunTarget(runId);
+                    const prevEtag = pageEtagBySessionRef.current.get(target.sessionId);
+                    void chatCtrl
+                      .loadPage(target.botId, target.sessionId, undefined, 30, prevEtag)
+                      .then((page) => {
+                        if (page.etag) pageEtagBySessionRef.current.set(target.sessionId, page.etag);
+                        if (page.unchanged) return;
+                        nextBeforeSeqRef.current[target.sessionId] = page.nextBeforeSeq;
+                        setHasMoreBySession((prev) => ({ ...prev, [target.sessionId]: page.hasMore }));
+                        setProjectedSessionMessages(target.sessionId, page.messages);
+                      })
+                      .catch(() => {});
+                  } else if (caught.status === 'cancelled' || caught.status === 'partial') {
+                    clearRunTarget(runId);
+                  }
+                }
               }
             } catch {
               // Run may already have settled on host; conversation refresh will display final output.
@@ -2741,8 +2776,17 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
     async (botId: string, sessionId: string, messageId?: string, runId?: string) => {
       const ctrl = chatCtrlRef.current;
       if (!ctrl) return;
+      const prevFailed = useRunStreamStore.getState().failedRunBySession[sessionId] ?? null;
       useRunStreamStore.getState().setSessionFailedRun(sessionId, null);
-      const res = await ctrl.retryMessage(botId, sessionId, messageId, runId);
+      let res: { runId?: string };
+      try {
+        res = await ctrl.retryMessage(botId, sessionId, messageId, runId);
+      } catch (err) {
+        if (prevFailed) {
+          useRunStreamStore.getState().setSessionFailedRun(sessionId, prevFailed);
+        }
+        throw err;
+      }
       if (res.runId) {
         registerRunTarget(res.runId, { kind: 'bot', botId, sessionId });
         setActiveRuns((prev) => ({

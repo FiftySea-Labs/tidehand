@@ -405,5 +405,38 @@ test('Failed run summary normalizes host payloads and respects session dismiss l
   useRunStreamStore.getState().setSessionFailedRun('sess-1', { ...normalized, runId: 'run-fail-2' });
   assert.equal(useRunStreamStore.getState().failedRunBySession['sess-1']?.runId, 'run-fail-2');
 
+  // Same runId hydration after sparse live settled event must enrich modelLabel/durationMs/userMessageId without losing live source.
+  useRunStreamStore.getState().setSessionFailedRun('sess-2', {
+    runId: 'run-enrich-1',
+    status: 'failed',
+    error: 'MODEL_ENDPOINT_FAILED',
+    source: 'live',
+  });
+  useRunStreamStore.getState().setSessionFailedRun('sess-2', {
+    runId: 'run-enrich-1',
+    status: 'failed',
+    error: 'MODEL_ENDPOINT_FAILED',
+    modelLabel: 'DeepSeek · deepseek-flash',
+    durationMs: 1572,
+    userMessageId: 'msg-99',
+    retryable: true,
+    source: 'hydrated',
+  });
+  const enriched = useRunStreamStore.getState().failedRunBySession['sess-2'];
+  assert.equal(enriched?.modelLabel, 'DeepSeek · deepseek-flash');
+  assert.equal(enriched?.durationMs, 1572);
+  assert.equal(enriched?.userMessageId, 'msg-99');
+  assert.equal(enriched?.source, 'live');
+
+  // Non-bot_message triggers (e.g. proactive schedule/event) mark retryable=false.
+  const proactiveFailed = normalizeMobileFailedRunSummary({
+    id: 'run-proactive-1',
+    status: 'failed',
+    error: 'MODEL_RATE_LIMITED',
+    request: { trigger: 'schedule' },
+  });
+  assert.equal(proactiveFailed?.retryable, false);
+  assert.equal(proactiveFailed?.source, 'hydrated');
+
   resetAllRemoteStores();
 });

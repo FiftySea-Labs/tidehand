@@ -3,6 +3,7 @@
   gap: 8px;
   width: min(var(--workspace-measure), 100%);
   margin-inline: auto;
+  scroll-margin-bottom: 36px;
   animation: chat-error-enter var(--motion-enter) var(--ease-out) both;
 }
 

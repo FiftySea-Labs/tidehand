@@ -27,6 +27,8 @@ export const enErrors = defineMessages('errors', {
   'errors.turn.modelLabel': 'Model',
   'errors.turn.codeLabel': 'Error code',
   'errors.turn.detailLabel': 'Details',
+  'errors.turn.fieldLabel': 'Field',
+  'errors.turn.stderrLabel': 'Stderr',
   'errors.candidate.prefixNamed': 'Selected model ({target}) ',
   'errors.candidate.prefixGeneric': 'The selected model ',
   'errors.candidate.MODEL_TOOLS_UNVERIFIED':

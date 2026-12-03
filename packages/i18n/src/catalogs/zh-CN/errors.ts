@@ -28,6 +28,8 @@ export const zhCNErrors = defineTranslation(enErrors, {
   'errors.turn.modelLabel': '模型',
   'errors.turn.codeLabel': '错误码',
   'errors.turn.detailLabel': '详情',
+  'errors.turn.fieldLabel': '字段',
+  'errors.turn.stderrLabel': '错误输出',
   'errors.candidate.prefixNamed': '当前模型（{target}）',
   'errors.candidate.prefixGeneric': '当前所选模型',
   'errors.candidate.MODEL_TOOLS_UNVERIFIED':

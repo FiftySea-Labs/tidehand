@@ -237,6 +237,20 @@ export interface PiProxyOptions {
 
 const SAFE_PI_TOOL_NAME = /^[a-zA-Z0-9_-]{1,64}$/u;
 const MAX_LOCAL_TOOL_RECOVERIES = 2;
+const LOCAL_TOOL_ERROR_RE = /\b(not found|unknown tool|does not exist|invalid tool|no such tool)\b/iu;
+
+function extractToolMessageText(message: Data): string {
+  if (typeof message.content === 'string') return message.content;
+  if (Array.isArray(message.content)) {
+    return message.content
+      .map((part) => {
+        const rec = record(part);
+        return typeof rec.text === 'string' ? rec.text : '';
+      })
+      .join(' ');
+  }
+  return '';
+}
 
 export interface PiToolBinding {
   exposedName: string;
@@ -350,12 +364,14 @@ export async function piProxy(input: RuntimeInput, options: PiProxyOptions = {})
       ? content.tools.map((tool) => str(record(record(tool).function).name))
       : [];
     if (declared.some((name) => !name || !tools.has(name))) throw new HostError('MODEL_TOOL_DENIED');
-    const assistantToolCallIds = new Set<string>();
+    const assistantCallNameById = new Map<string, string>();
     for (const message of upstreamMessages) {
       if (message.role === 'assistant' && Array.isArray(message.tool_calls)) {
         for (const call of message.tool_calls) {
-          const callId = str(record(call).id);
-          if (callId) assistantToolCallIds.add(callId);
+          const rec = record(call);
+          const callId = str(rec.id);
+          const fnName = str(record(rec.function).name);
+          if (callId && fnName) assistantCallNameById.set(callId, fnName);
         }
       }
     }
@@ -364,17 +380,29 @@ export async function piProxy(input: RuntimeInput, options: PiProxyOptions = {})
         message.role === 'tool' && typeof message.tool_call_id === 'string' && completedTools.has(message.tool_call_id),
     );
     const newTools = returnedTools.filter((message) => !includedTools.has(String(message.tool_call_id)));
+    const seenLocalErrorIds = new Set<string>();
     const localErrorTools = started
       ? upstreamMessages.filter((message) => {
           if (message.role !== 'tool' || typeof message.tool_call_id !== 'string') return false;
           const callId = message.tool_call_id;
-          if (completedTools.has(callId) || includedTools.has(callId)) return false;
-          return assistantToolCallIds.has(callId);
+          if (completedTools.has(callId) || includedTools.has(callId) || seenLocalErrorIds.has(callId)) return false;
+          const calledName = assistantCallNameById.get(callId);
+          // Strictly permit local harness recovery only for unregistered tool names returning an error message.
+          if (!calledName || tools.has(calledName)) return false;
+          if (!LOCAL_TOOL_ERROR_RE.test(extractToolMessageText(message))) return false;
+          seenLocalErrorIds.add(callId);
+          return true;
         })
       : [];
-    const canRecoverLocalToolError =
-      localErrorTools.length > 0 && recoveredToolCalls.size + localErrorTools.length <= MAX_LOCAL_TOOL_RECOVERIES;
-    if (providerError || inFlight || (started && newTools.length === 0 && !canRecoverLocalToolError)) {
+    const exceededRecoveryBudget =
+      localErrorTools.length > 0 && recoveredToolCalls.size + localErrorTools.length > MAX_LOCAL_TOOL_RECOVERIES;
+    const canRecoverLocalToolError = localErrorTools.length > 0 && !exceededRecoveryBudget;
+    if (
+      providerError ||
+      inFlight ||
+      exceededRecoveryBudget ||
+      (started && newTools.length === 0 && !canRecoverLocalToolError)
+    ) {
       throw new HostError('MODEL_DUPLICATE_DISPATCH');
     }
     input.sent();
@@ -389,6 +417,22 @@ export async function piProxy(input: RuntimeInput, options: PiProxyOptions = {})
       }
     }
     const allowedToolCallIds = new Set<string>([...completedTools, ...recoveredToolCalls]);
+    const retainedAssistantMessages = new Set<Data>();
+    const retainedCallIds = new Set<string>();
+    for (const message of upstreamMessages) {
+      if (
+        message.role === 'assistant' &&
+        Array.isArray(message.tool_calls) &&
+        message.tool_calls.length > 0 &&
+        message.tool_calls.every((call) => allowedToolCallIds.has(String(record(call).id)))
+      ) {
+        retainedAssistantMessages.add(message);
+        for (const call of message.tool_calls) {
+          const callId = str(record(call).id);
+          if (callId) retainedCallIds.add(callId);
+        }
+      }
+    }
     const allowedToolMessages = new Set<Data>([
       ...returnedTools,
       ...upstreamMessages.filter(
@@ -400,10 +444,10 @@ export async function piProxy(input: RuntimeInput, options: PiProxyOptions = {})
     ]);
     const continuation = upstreamMessages.filter(
       (message) =>
-        (message.role === 'assistant' &&
-          Array.isArray(message.tool_calls) &&
-          message.tool_calls.every((call) => allowedToolCallIds.has(String(record(call).id)))) ||
-        allowedToolMessages.has(message),
+        retainedAssistantMessages.has(message) ||
+        (allowedToolMessages.has(message) &&
+          typeof message.tool_call_id === 'string' &&
+          retainedCallIds.has(message.tool_call_id)),
     );
     const exposedTools = declared.flatMap((name) => {
       const tool = name ? tools.get(name) : undefined;

@@ -1609,12 +1609,25 @@ export default function BotChatScreen() {
     }
   }
 
+  const [retryingFailedRunId, setRetryingFailedRunId] = useState<string | null>(null);
+  const retryingFailedRunRef = useRef<string | null>(null);
+
   const handleRetryFailedRun = useCallback(
     (failed: MobileFailedRunSummary) => {
       if (!canChat || !resolvedSessionId) return;
-      void retryBotMessage(botId, resolvedSessionId, failed.userMessageId, failed.runId).catch((err) => {
-        flashNotice(formatRemoteErrorMessage(err, language));
-      });
+      if (retryingFailedRunRef.current === failed.runId) return;
+      retryingFailedRunRef.current = failed.runId;
+      setRetryingFailedRunId(failed.runId);
+      void retryBotMessage(botId, resolvedSessionId, failed.userMessageId, failed.runId)
+        .catch((err) => {
+          flashNotice(formatRemoteErrorMessage(err, language));
+        })
+        .finally(() => {
+          if (retryingFailedRunRef.current === failed.runId) {
+            retryingFailedRunRef.current = null;
+            setRetryingFailedRunId(null);
+          }
+        });
     },
     [botId, canChat, flashNotice, language, resolvedSessionId, retryBotMessage],
   );
@@ -1743,6 +1756,7 @@ export default function BotChatScreen() {
             onPromoteQueuedToSteer={promoteQueuedToSteer}
             onReorderQueuedMessages={reorderQueuedMessages}
             onCancelRun={cancelRun}
+            retryingFailedRunId={retryingFailedRunId}
             onRetryFailedRun={canChat ? handleRetryFailedRun : undefined}
             onEditLastMessage={canChat ? handleEditLastUserMessage : undefined}
             onInspectFailedRun={handleInspectFailedRun}

@@ -394,8 +394,42 @@ export const useRunStreamStore = create<RunStreamStoreState>((set) => ({
       }
       if (state.dismissedFailedRunIds.has(failed.runId)) return state;
       const prev = state.failedRunBySession[sessionId];
-      if (prev && prev.runId === failed.runId && prev.error === failed.error && prev.status === failed.status) {
-        return state;
+      if (prev && prev.runId === failed.runId) {
+        const merged: MobileFailedRunSummary = {
+          ...prev,
+          ...failed,
+          errorDetail: failed.errorDetail ?? prev.errorDetail,
+          endedAt: failed.endedAt ?? prev.endedAt,
+          durationMs: failed.durationMs ?? prev.durationMs,
+          modelLabel: failed.modelLabel ?? prev.modelLabel,
+          reasoningText:
+            failed.reasoningText && failed.reasoningText.length >= (prev.reasoningText?.length ?? 0)
+              ? failed.reasoningText
+              : (prev.reasoningText ?? failed.reasoningText),
+          steps: failed.steps && failed.steps.length > 0 ? failed.steps : prev.steps,
+          userMessageId: failed.userMessageId ?? prev.userMessageId,
+          retryable: failed.retryable ?? prev.retryable,
+          // Keep 'live' once marked live so a subsequent hydration does not re-trigger or lose semantics.
+          source: prev.source === 'live' ? 'live' : (failed.source ?? prev.source),
+        };
+        const unchanged =
+          prev.status === merged.status &&
+          prev.error === merged.error &&
+          prev.modelLabel === merged.modelLabel &&
+          prev.durationMs === merged.durationMs &&
+          prev.userMessageId === merged.userMessageId &&
+          prev.retryable === merged.retryable &&
+          prev.source === merged.source &&
+          prev.reasoningText === merged.reasoningText &&
+          (prev.steps?.length ?? 0) === (merged.steps?.length ?? 0) &&
+          JSON.stringify(prev.errorDetail ?? null) === JSON.stringify(merged.errorDetail ?? null);
+        if (unchanged) return state;
+        return {
+          failedRunBySession: {
+            ...state.failedRunBySession,
+            [sessionId]: merged,
+          },
+        };
       }
       return {
         failedRunBySession: {

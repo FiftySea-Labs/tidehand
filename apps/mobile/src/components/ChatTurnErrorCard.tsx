@@ -57,8 +57,11 @@ export const ChatTurnErrorCard = React.memo(function ChatTurnErrorCard(props: {
     const modelLine = [failedRun.modelLabel, dur].filter(Boolean).join(' · ');
     if (modelLine) lines.push(`${tMobile(language, 'errors.turn.modelLabel')}: ${modelLine}`);
     const errRef = typeof failedRun.errorDetail?.errRef === 'string' ? failedRun.errorDetail.errRef : undefined;
-    const codeParts = [failedRun.error, errRef ? `ref: ${errRef}` : undefined].filter(Boolean);
-    if (codeParts.length > 0) lines.push(`${tMobile(language, 'errors.turn.codeLabel')}: ${codeParts.join(' · ')}`);
+    const codeDisplay =
+      errRef && failedRun.error && errRef.includes(failedRun.error)
+        ? errRef
+        : [failedRun.error, errRef ? `ref: ${errRef}` : undefined].filter(Boolean).join(' · ');
+    if (codeDisplay) lines.push(`${tMobile(language, 'errors.turn.codeLabel')}: ${codeDisplay}`);
     const protocolMsg =
       typeof failedRun.errorDetail?.protocolMessage === 'string' ? failedRun.errorDetail.protocolMessage : undefined;
     const reason = typeof failedRun.errorDetail?.reason === 'string' ? failedRun.errorDetail.reason : undefined;
@@ -73,6 +76,7 @@ export const ChatTurnErrorCard = React.memo(function ChatTurnErrorCard(props: {
   const hasPriorActivity = Boolean(failedRun.reasoningText?.trim() || (failedRun.steps?.length ?? 0) > 0);
   const isRemoteRestricted =
     failedRun.error === 'REMOTE_HOST_ACTION_LOCAL_ONLY' || failedRun.error === 'REMOTE_PRIVILEGE_REQUIRED';
+  const canOfferRetry = Boolean(props.onRetry && !isRemoteRestricted && failedRun.retryable !== false);
 
   const handleCopySummary = async () => {
     const text = diagnosticLines.join('\n') || failedRun.error;
@@ -128,7 +132,7 @@ export const ChatTurnErrorCard = React.memo(function ChatTurnErrorCard(props: {
         </View>
 
         <View style={styles.actions}>
-          {props.onRetry && !isRemoteRestricted ? (
+          {canOfferRetry ? (
             <Pressable
               onPress={props.onRetry}
               disabled={props.retrying}
@@ -189,7 +193,14 @@ export const ChatTurnErrorCard = React.memo(function ChatTurnErrorCard(props: {
           >
             <View style={{ gap: 4 }}>
               {diagnosticLines.map((line, idx) => (
-                <Text key={idx} selectable style={[styles.techLine, { color: theme.colors.textSecondary }]}>
+                <Text
+                  key={idx}
+                  selectable
+                  style={[
+                    styles.techLine,
+                    { color: theme.colors.textSecondary, fontFamily: theme.typography.fontMono },
+                  ]}
+                >
                   {line}
                 </Text>
               ))}
@@ -307,7 +318,6 @@ const styles = StyleSheet.create({
   techLine: {
     fontSize: 11.5,
     lineHeight: 17,
-    fontFamily: 'Courier',
   },
   techFoot: {
     flexDirection: 'row',

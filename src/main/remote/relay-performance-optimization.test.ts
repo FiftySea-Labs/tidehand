@@ -31,6 +31,7 @@ import { inferWatchedScopes, shouldRefreshForScopes } from '../../renderer/app/q
 import { createRemoteDeviceStore } from './devices';
 import { createRemoteEventBus } from './event-bus';
 import { createRemoteGateway } from './gateway';
+import { projectRemoteResult } from './projector';
 import {
   createRelayProxyAgent,
   parsePacProxyDirective,
@@ -907,4 +908,33 @@ test('conversations.openBot exposes latestFailedRun when newest session run fail
   assert.equal(second.ok, true);
   const v2 = second.value as { latestFailedRun: unknown };
   assert.equal(v2.latestFailedRun, null);
+});
+
+test('runs.list omits reasoning and steps on historical failed runs to preserve 700 KiB relay frame budget', () => {
+  const manyFailed = Array.from({ length: 50 }, (_, idx) => ({
+    id: `failed-run-${idx}`,
+    status: 'failed',
+    createdAt: 1000 + idx,
+    endedAt: 1005 + idx,
+    error: 'MODEL_ENDPOINT_FAILED',
+    reasoning: 'Long reasoning trace '.repeat(250),
+    steps: Array.from({ length: 12 }, (__, sIdx) => ({
+      id: `s-${sIdx}`,
+      name: 'web_search',
+      status: 'confirmed',
+      summary: 'Large tool output '.repeat(120),
+    })),
+    request: { executor: { kind: 'bot', id: 'bot-1' }, target: { sessionId: 's1' } },
+  }));
+  const projected = projectRemoteResult('runs.list', manyFailed) as Array<Record<string, unknown>>;
+  assert.equal(projected.length, 50);
+  for (const row of projected) {
+    assert.equal(row.reasoning, undefined);
+    assert.equal(row.steps, undefined);
+  }
+  const bytes = Buffer.byteLength(JSON.stringify(projected), 'utf8');
+  assert.ok(
+    bytes < 200_000,
+    `Expected runs.list of 50 failed runs to stay well under relay budget, got ${bytes} bytes`,
+  );
 });

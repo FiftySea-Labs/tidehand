@@ -159,6 +159,10 @@ export interface MobileFailedRunSummary {
   reasoningText?: string;
   steps?: Array<{ id: string; title: string; status: string; summary?: string }>;
   userMessageId?: string;
+  /** False for proactive/scheduled/webhook triggers that cannot be retried via conversations.retry. */
+  retryable?: boolean;
+  /** Distinguishes real-time failures from hydrated history to prevent spurious haptics on reopen. */
+  source?: 'live' | 'hydrated';
 }
 
 export interface MobileActiveRunStream {
@@ -244,6 +248,9 @@ export function normalizeMobileFailedRunSummary(raw: unknown): MobileFailedRunSu
           summary: typeof s.summary === 'string' ? s.summary : undefined,
         }))
     : undefined;
+  const trigger = typeof req?.trigger === 'string' ? req.trigger : undefined;
+  const retryable = typeof obj.retryable === 'boolean' ? obj.retryable : trigger ? trigger === 'bot_message' : true;
+  const source = obj.source === 'live' ? 'live' : 'hydrated';
   return {
     runId,
     status,
@@ -255,6 +262,8 @@ export function normalizeMobileFailedRunSummary(raw: unknown): MobileFailedRunSu
     ...(reasoningText ? { reasoningText } : {}),
     ...(steps && steps.length > 0 ? { steps } : {}),
     ...(userMessageId ? { userMessageId } : {}),
+    retryable,
+    source,
   };
 }
 
@@ -836,10 +845,13 @@ export function createBotChatController(
           const sessions = Array.isArray(raw?.sessions) ? raw.sessions : [];
           const activeSessionId =
             typeof raw?.activeSessionId === 'string' && raw.activeSessionId ? raw.activeSessionId : undefined;
-          const latestFailedRun = normalizeMobileFailedRunSummary(raw?.latestFailedRun);
+          const hasLatestFailedField = Boolean(raw && typeof raw === 'object' && 'latestFailedRun' in raw);
+          const latestFailedRun = hasLatestFailedField
+            ? normalizeMobileFailedRunSummary(raw?.latestFailedRun)
+            : undefined;
           const rawPage = raw?.page;
           if (!activeSessionId || !rawPage) {
-            return { sessions, activeSessionId, latestFailedRun };
+            return { sessions, activeSessionId, ...(hasLatestFailedField ? { latestFailedRun } : {}) };
           }
           const messages = Array.isArray(rawPage.items)
             ? rawPage.items
@@ -850,7 +862,7 @@ export function createBotChatController(
           return {
             sessions,
             activeSessionId,
-            latestFailedRun,
+            ...(hasLatestFailedField ? { latestFailedRun } : {}),
             page: {
               messages,
               nextBeforeSeq,

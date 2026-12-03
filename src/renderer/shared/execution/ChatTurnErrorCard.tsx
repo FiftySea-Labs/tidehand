@@ -65,7 +65,8 @@ export function ChatTurnErrorCard(props: {
   const isModelConfigError = () => isModelConfigErrorCode(errorCode());
   const isRemoteRestricted = () =>
     errorCode() === 'REMOTE_HOST_ACTION_LOCAL_ONLY' || errorCode() === 'REMOTE_PRIVILEGE_REQUIRED';
-  const showRetryAction = () => Boolean(props.onRetry && !isRemoteRestricted());
+  const isRetryableTrigger = () => props.run.request.trigger === 'bot_message';
+  const showRetryAction = () => Boolean(props.onRetry && !isRemoteRestricted() && isRetryableTrigger());
 
   const titleText = () =>
     props.run.status === 'interrupted' ? t('errors.turn.interruptedTitle') : t('errors.turn.title');
@@ -90,18 +91,23 @@ export function ChatTurnErrorCard(props: {
     const lines: string[] = [];
     const model = modelSummary();
     if (model) lines.push(`${t('errors.turn.modelLabel')}: ${model}`);
-    const codeParts = [errorCode() || undefined, errRef() ? `ref: ${errRef()}` : undefined].filter(Boolean);
-    if (codeParts.length > 0) lines.push(`${t('errors.turn.codeLabel')}: ${codeParts.join(' · ')}`);
+    const ref = errRef();
+    const code = errorCode();
+    const codeDisplay =
+      ref && code && ref.includes(code)
+        ? ref
+        : [code || undefined, ref ? `ref: ${ref}` : undefined].filter(Boolean).join(' · ');
+    if (codeDisplay) lines.push(`${t('errors.turn.codeLabel')}: ${codeDisplay}`);
     if (d?.protocolMessage && d.protocolMessage !== formatted().message) {
       lines.push(`${t('errors.turn.detailLabel')}: ${d.protocolMessage}`);
-    } else if (d?.reason && d.reason !== errorCode() && d.reason !== formatted().message) {
+    } else if (d?.reason && d.reason !== code && d.reason !== formatted().message) {
       lines.push(`${t('errors.turn.detailLabel')}: ${d.reason}`);
     }
     if (d?.field) {
-      lines.push(`Field: ${d.field}`);
+      lines.push(`${t('errors.turn.fieldLabel')}: ${d.field}`);
     }
     if (d?.stderrTail?.length) {
-      lines.push(`Stderr: ${d.stderrTail.slice(-3).join(' | ')}`);
+      lines.push(`${t('errors.turn.stderrLabel')}: ${d.stderrTail.slice(-3).join(' | ')}`);
     }
     return lines;
   };
@@ -191,7 +197,7 @@ export function ChatTurnErrorCard(props: {
                   setTimeout(() => {
                     const reduce = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
                     cardRef?.scrollIntoView({ block: 'nearest', behavior: reduce ? 'auto' : 'smooth' });
-                  }, 180);
+                  }, 260);
                 }
               }}
             >

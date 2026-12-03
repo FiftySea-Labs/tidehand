@@ -459,6 +459,7 @@ const BotLiveStreamFooter = React.memo(function BotLiveStreamFooter(props: {
   onPromoteQueuedToSteer: (sessionId: string, runId: string) => Promise<void>;
   onReorderQueuedMessages: (sessionId: string, runIds: string[]) => Promise<void>;
   onCancelRun: (runId: string) => Promise<void>;
+  retryingFailedRunId?: string | null;
   onRetryFailedRun?: (failedRun: MobileFailedRunSummary) => void;
   onEditLastMessage?: () => void;
   onInspectFailedRun?: (runId: string) => void;
@@ -495,7 +496,7 @@ const BotLiveStreamFooter = React.memo(function BotLiveStreamFooter(props: {
   const activeAttention = attentionCount > 0 ? props.inlineAttentions[clampedIdx] : undefined;
 
   useEffect(() => {
-    if (failedRun && failedRun.runId !== lastNotifiedFailedRunRef.current) {
+    if (failedRun && failedRun.source === 'live' && failedRun.runId !== lastNotifiedFailedRunRef.current) {
       lastNotifiedFailedRunRef.current = failedRun.runId;
       void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error).catch(() => {});
     }
@@ -547,6 +548,7 @@ const BotLiveStreamFooter = React.memo(function BotLiveStreamFooter(props: {
         <ChatTurnErrorCard
           failedRun={failedRun}
           language={props.language}
+          retrying={props.retryingFailedRunId === failedRun.runId}
           onRetry={props.onRetryFailedRun ? () => props.onRetryFailedRun?.(failedRun) : undefined}
           onEditAndResend={props.onEditLastMessage}
           onInspectRun={props.onInspectFailedRun}
@@ -775,6 +777,7 @@ export interface BotChatMessageListProps {
   onPromoteQueuedToSteer: (sessionId: string, runId: string) => Promise<void>;
   onReorderQueuedMessages: (sessionId: string, runIds: string[]) => Promise<void>;
   onCancelRun: (runId: string) => Promise<void>;
+  retryingFailedRunId?: string | null;
   onRetryFailedRun?: (failedRun: MobileFailedRunSummary) => void;
   onEditLastMessage?: () => void;
   onInspectFailedRun?: (runId: string) => void;
@@ -940,6 +943,7 @@ export const BotChatMessageList = React.memo(function BotChatMessageList(props: 
           onPromoteQueuedToSteer={props.onPromoteQueuedToSteer}
           onReorderQueuedMessages={props.onReorderQueuedMessages}
           onCancelRun={props.onCancelRun}
+          retryingFailedRunId={props.retryingFailedRunId}
           onRetryFailedRun={props.onRetryFailedRun}
           onEditLastMessage={props.onEditLastMessage}
           onInspectFailedRun={props.onInspectFailedRun}
@@ -967,6 +971,7 @@ export const BotChatMessageList = React.memo(function BotChatMessageList(props: 
       props.onRetryFailedRun,
       props.onSubmitA2ui,
       props.onUpdateQueuedMessage,
+      props.retryingFailedRunId,
       props.sessionId,
     ],
   );

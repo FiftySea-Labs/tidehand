@@ -312,7 +312,7 @@ function projectRunResultForList(result: unknown, isActive: boolean): unknown {
  * rich enough for live desktop/mobile rendering. Full details remain available
  * via `runs.get`.
  */
-export function projectRunSummary(raw: unknown): unknown {
+export function projectRunSummary(raw: unknown, options: { includeFailedDetail?: boolean } = {}): unknown {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return raw;
   const run = raw as Record<string, unknown>;
   const status = typeof run.status === 'string' ? run.status : '';
@@ -345,7 +345,7 @@ export function projectRunSummary(raw: unknown): unknown {
     out.steeredInputs = sanitizeGenericValue(run.steeredInputs);
   }
 
-  const isFailedDetail = status === 'failed' || status === 'interrupted';
+  const isFailedDetail = options.includeFailedDetail === true && (status === 'failed' || status === 'interrupted');
   if (isActive || isFailedDetail) {
     if (typeof run.reasoning === 'string' && run.reasoning.length > 0) {
       out.reasoning = truncateSanitizedText(run.reasoning, isActive ? ACTIVE_RUN_REASONING_MAX_CHARS : 4_000);
@@ -382,7 +382,7 @@ export function projectRemoteResult(action: string, value: unknown): unknown {
   if (action === 'remote.transferPullChunk' || action === 'avatars.get' || action === 'avatars.upload') return value;
 
   if (action === 'runs.list' && Array.isArray(value)) {
-    return value.map(projectRunSummary);
+    return value.map((item) => projectRunSummary(item));
   }
 
   if (action === 'conversations.openBot' && value && typeof value === 'object' && !Array.isArray(value)) {
@@ -394,8 +394,10 @@ export function projectRemoteResult(action: string, value: unknown): unknown {
       }) as Record<string, unknown>),
       sessions: projectRemoteResult('conversations.list', obj.sessions ?? []),
       page: obj.page ? projectRemoteResult('conversations.page', obj.page) : null,
-      activeRuns: Array.isArray(obj.activeRuns) ? obj.activeRuns.map(projectRunSummary) : [],
-      latestFailedRun: obj.latestFailedRun ? projectRunSummary(obj.latestFailedRun) : null,
+      activeRuns: Array.isArray(obj.activeRuns) ? obj.activeRuns.map((item) => projectRunSummary(item)) : [],
+      latestFailedRun: obj.latestFailedRun
+        ? projectRunSummary(obj.latestFailedRun, { includeFailedDetail: true })
+        : null,
       turnChanges: projectRemoteResult('turnChanges.list', obj.turnChanges ?? []),
       controlActions: projectRemoteResult('controlActions.list', obj.controlActions ?? []),
     };
