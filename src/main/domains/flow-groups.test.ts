@@ -3,6 +3,8 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
+import { formatHostError } from '@tidehand/i18n';
+import { mapRemoteTopicEventToRendererDispatch } from '../desktop/remote-event-router';
 import { buildPresetPrincipalPolicy, createRemoteAclEnforcer, createRemoteAclStore } from '../remote/acl';
 import { createRuntime } from '../runtime/runs';
 import { openWorkspace } from '../storage/sqlite';
@@ -74,8 +76,16 @@ describe('flowGroups domain and M18 ACL', () => {
         [g2.id, g1.id],
       );
 
+      const g1AfterReorder = reordered.find((g) => g.id === g1.id)!;
+
+      // Stale expectedVersion must throw VERSION_CONFLICT on flowGroups.delete (P1-2)
+      assert.throws(
+        () => domains.handlers['flowGroups.delete']({ id: g1.id, expectedVersion: renamed.version }),
+        (err: unknown) => (err as { code?: string })?.code === 'VERSION_CONFLICT',
+      );
+
       // Delete group must keep Flows alive and clear their groupId
-      domains.handlers['flowGroups.delete']({ id: g1.id, expectedVersion: renamed.version });
+      domains.handlers['flowGroups.delete']({ id: g1.id, expectedVersion: g1AfterReorder.version });
       const remainingFlows = domains.handlers['flows.list']({}) as Flow[];
       assert.equal(remainingFlows.length, 2);
       assert.equal((domains.handlers['flows.get']({ id: flowA.id }) as Flow).groupId, undefined);
@@ -145,6 +155,24 @@ describe('flowGroups domain and M18 ACL', () => {
       );
     } finally {
       rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('invalidates flows and flow_groups on sidebar.changed and localizes FLOW_GROUP_* error codes', () => {
+    const inv = mapRemoteTopicEventToRendererDispatch('host-1', {
+      topic: 'host:status',
+      seq: 1,
+      type: 'sidebar.changed',
+      payload: {},
+    });
+    assert.ok(inv.scopes?.includes('flows'));
+    assert.ok(inv.scopes?.includes('flow_groups'));
+
+    const genericEn = formatHostError('TOTALLY_UNKNOWN_FLOW_GROUP_ERR', 'en').message;
+    const genericZh = formatHostError('TOTALLY_UNKNOWN_FLOW_GROUP_ERR', 'zh-CN').message;
+    for (const code of ['FLOW_GROUP_NAME_EXISTS', 'FLOW_GROUP_NOT_FOUND', 'FLOW_GROUP_LIMIT_REACHED']) {
+      assert.notEqual(formatHostError({ code }, 'en').message, genericEn);
+      assert.notEqual(formatHostError({ code }, 'zh-CN').message, genericZh);
     }
   });
 });

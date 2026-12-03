@@ -1,4 +1,4 @@
-import { createContext, createSignal, Show, useContext, type Accessor, type ParentProps } from 'solid-js';
+import { createContext, createSignal, onCleanup, Show, useContext, type Accessor, type ParentProps } from 'solid-js';
 import type { Data } from '../../shared/host';
 import { BotEditor, DeleteBotModal } from '../features/bots/BotEditor';
 import type { Bot } from '../features/bots/live-types';
@@ -20,6 +20,7 @@ export type EntityActionTarget =
 export interface EntityActionsContextValue {
   desktop: boolean;
   canManage: Accessor<boolean>;
+  canManageFlowGroups?: Accessor<boolean>;
   pinnedKeys: Accessor<ReadonlySet<string>>;
   botGroups: Accessor<readonly BotGroup[]>;
   flowGroups: Accessor<readonly FlowGroup[]>;
@@ -53,6 +54,7 @@ export function EntityActionsProvider(
   props: ParentProps<{
     desktop: boolean;
     canManage: Accessor<boolean>;
+    canManageFlowGroups?: Accessor<boolean>;
     pinnedKeys: Accessor<ReadonlySet<string>>;
     botGroups: Accessor<readonly BotGroup[]>;
     flowGroups: Accessor<readonly FlowGroup[]>;
@@ -67,6 +69,8 @@ export function EntityActionsProvider(
 ) {
   const { t } = usePreferences();
   const quickAction = createHostAction();
+  const importAction = createHostAction();
+  const deleteGroupAction = createHostAction();
 
   const [editingBotId, setEditingBotId] = createSignal<string>();
   const [inviteBot, setInviteBot] = createSignal<{ botId: string; sessionId?: string }>();
@@ -90,6 +94,9 @@ export function EntityActionsProvider(
   const [toast, setToast] = createSignal<string>();
 
   let toastTimer: ReturnType<typeof setTimeout> | undefined;
+  onCleanup(() => {
+    if (toastTimer) clearTimeout(toastTimer);
+  });
   function showToast(message: string) {
     setToast(message);
     if (toastTimer) clearTimeout(toastTimer);
@@ -144,7 +151,7 @@ export function EntityActionsProvider(
       showToast(t('desktop.flows.invalidJsonFormat'));
       return;
     }
-    void quickAction.execute(
+    void importAction.execute(
       () => invoke<{ flow: Flow }>('flows.importFile', { payload: parsed }),
       (res) => {
         setImportingFlow(false);
@@ -157,6 +164,7 @@ export function EntityActionsProvider(
   }
 
   function openDeleteGroupChat(groupChatId: string) {
+    deleteGroupAction.clearError();
     setDeletingGroupId(groupChatId);
     setGroupDeletePreview(undefined);
     void invoke<{ sessionCount: number; messageCount: number }>('groupChats.deletePreview', { id: groupChatId })
@@ -167,7 +175,7 @@ export function EntityActionsProvider(
   function confirmDeleteGroupChat() {
     const gc = findGroupChat(deletingGroupId());
     if (!gc) return;
-    void quickAction.execute(
+    void deleteGroupAction.execute(
       () => invoke('groupChats.delete', { id: gc.id, expectedVersion: gc.version }),
       () => {
         setDeletingGroupId(undefined);
@@ -180,6 +188,7 @@ export function EntityActionsProvider(
   const value: EntityActionsContextValue = {
     desktop: props.desktop,
     canManage: props.canManage,
+    canManageFlowGroups: props.canManageFlowGroups,
     pinnedKeys: props.pinnedKeys,
     botGroups: props.botGroups,
     flowGroups: props.flowGroups,
@@ -200,7 +209,10 @@ export function EntityActionsProvider(
     openEditFlow: (flowId) => setEditingFlowId(flowId),
     togglePauseFlow,
     exportFlowJson,
-    openImportFlow: () => setImportingFlow(true),
+    openImportFlow: () => {
+      importAction.clearError();
+      setImportingFlow(true);
+    },
     openArchiveFlow: (flowId) => setArchivingFlowId(flowId),
     openArchiveGroupChat: (groupChatId) => setArchivingGroupId(groupChatId),
     openDeleteGroupChat,
@@ -329,9 +341,15 @@ export function EntityActionsProvider(
 
       {/* Import Flow JSON modal */}
       <Show when={importingFlow()}>
-        <Modal title={t('desktop.flows.importFlowFlowJson')} onClose={() => setImportingFlow(false)}>
+        <Modal
+          title={t('desktop.flows.importFlowFlowJson')}
+          onClose={() => {
+            importAction.clearError();
+            setImportingFlow(false);
+          }}
+        >
           <div class="live-stack">
-            <ErrorNotice error={quickAction.error()} />
+            <ErrorNotice error={importAction.error()} />
             <Field
               label={t('desktop.flows.pasteExportedFlowJson')}
               multiline
@@ -339,8 +357,15 @@ export function EntityActionsProvider(
               onInput={setImportText}
             />
             <div class="dialog-footer-actions">
-              <Action onClick={() => setImportingFlow(false)}>{t('desktop.base.cancel')}</Action>
-              <Action primary disabled={!importText().trim() || quickAction.pending()} onClick={submitImportFlow}>
+              <Action
+                onClick={() => {
+                  importAction.clearError();
+                  setImportingFlow(false);
+                }}
+              >
+                {t('desktop.base.cancel')}
+              </Action>
+              <Action primary disabled={!importText().trim() || importAction.pending()} onClick={submitImportFlow}>
                 {t('desktop.flows.importPaused')}
               </Action>
             </div>
@@ -436,9 +461,15 @@ export function EntityActionsProvider(
       {/* Delete Group Chat modal */}
       <Show when={findGroupChat(deletingGroupId())}>
         {(gc) => (
-          <Modal title={t('desktop.nav.deleteGroupChat')} onClose={() => setDeletingGroupId(undefined)}>
+          <Modal
+            title={t('desktop.nav.deleteGroupChat')}
+            onClose={() => {
+              deleteGroupAction.clearError();
+              setDeletingGroupId(undefined);
+            }}
+          >
             <div class="live-stack">
-              <ErrorNotice error={quickAction.error()} />
+              <ErrorNotice error={deleteGroupAction.error()} />
               <p>{t('desktop.nav.permanentlyDeleteThisRemovesAll', { name: gc().name })}</p>
               <Show when={groupDeletePreview()}>
                 {(prev) => (
@@ -451,8 +482,15 @@ export function EntityActionsProvider(
                 )}
               </Show>
               <div class="dialog-footer-actions">
-                <Action onClick={() => setDeletingGroupId(undefined)}>{t('desktop.base.cancel')}</Action>
-                <Action primary disabled={quickAction.pending()} onClick={confirmDeleteGroupChat}>
+                <Action
+                  onClick={() => {
+                    deleteGroupAction.clearError();
+                    setDeletingGroupId(undefined);
+                  }}
+                >
+                  {t('desktop.base.cancel')}
+                </Action>
+                <Action primary disabled={deleteGroupAction.pending()} onClick={confirmDeleteGroupChat}>
                   {t('desktop.nav.deleteGroupChat')}
                 </Action>
               </div>

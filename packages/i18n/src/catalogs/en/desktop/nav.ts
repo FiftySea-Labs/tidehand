@@ -117,7 +117,6 @@ export const enDesktopNav = defineMessages('desktop.nav', {
   'desktop.nav.archivedFlows': 'Archived Flows ({count})',
   'desktop.nav.newFlowGroup': 'New flow group…',
   'desktop.nav.renameFlowGroup': 'Rename flow group',
-  'desktop.nav.deleteFlowGroupConfirm': 'Delete flow group "{name}"? Flows inside will become ungrouped.',
   'desktop.nav.ungrouped': 'Ungrouped',
   'desktop.nav.virtualLan': 'Virtual LAN',
   'desktop.nav.waitingForApproval': 'Waiting for approval…',

@@ -546,7 +546,12 @@ function importAvatarImageFromWorkspace(
   if (!workspacePath) {
     throw new HostError('WORKSPACE_NOT_BOUND', { field: 'avatarImagePath' });
   }
-  const rootReal = realpathSync(workspacePath);
+  let rootReal: string;
+  try {
+    rootReal = realpathSync(workspacePath);
+  } catch {
+    throw new HostError('WORKSPACE_NOT_BOUND', { field: 'avatarImagePath' });
+  }
   const candidate = isAbsolute(imagePath) ? resolve(imagePath) : resolve(rootReal, imagePath);
   if (!within(rootReal, candidate)) {
     throw new HostError('PATH_OUTSIDE_WORKSPACE', { field: 'avatarImagePath', path: imagePath });
@@ -572,11 +577,23 @@ function importAvatarImageFromWorkspace(
       actualBytes: stat.size,
     });
   }
-  const realTarget = realpathSync(candidate);
+  let realTarget: string;
+  try {
+    realTarget = realpathSync(candidate);
+  } catch {
+    throw new HostError('FILE_NOT_FOUND', { field: 'avatarImagePath', path: imagePath });
+  }
   if (!within(rootReal, realTarget)) {
     throw new HostError('PATH_OUTSIDE_WORKSPACE', { field: 'avatarImagePath', path: imagePath });
   }
   const raw = readFileSync(realTarget);
+  if (raw.byteLength <= 0 || raw.byteLength > MAX_SOURCE_AVATAR_IMAGE_BYTES) {
+    throw new HostError('AVATAR_TOO_LARGE', {
+      field: 'avatarImagePath',
+      maxBytes: MAX_SOURCE_AVATAR_IMAGE_BYTES,
+      actualBytes: raw.byteLength,
+    });
+  }
   if (!sniffAvatarImage(raw)) {
     throw new HostError('INVALID_AVATAR_FORMAT', {
       field: 'avatarImagePath',
@@ -990,11 +1007,10 @@ export async function executeBotLifecycleTool(deps: ExecuteBotLifecycleDeps): Pr
     // D1 Tiered self-profile policy:
     // - Updating own shallow profile fields (avatar, avatarImagePath, avatarColor, name, summary, starterPrompts)
     //   applies directly with one-click Undo under `workspace_auto` and `trusted` (`ask` still confirms).
-    // - Updating `role`, another BOT, or widening permissions always requires confirmation (or trusted bypass for non-widening).
+    // - Updating `role`, another BOT, workspace AGENTS.md, or widening permissions always requires confirmation.
     const isShallowSelfProfileUpdate =
       existing.id === callerBotId && changedFields.every((field) => SHALLOW_SELF_PROFILE_FIELDS.has(field));
-    const canAutoApply =
-      !permissionWidened && ((isShallowSelfProfileUpdate && directApplyAllowed) || Boolean(trustedAutoApprove));
+    const canAutoApply = !permissionWidened && isShallowSelfProfileUpdate && directApplyAllowed;
 
     if (!canAutoApply) {
       await approve(
@@ -1084,8 +1100,8 @@ export async function executeBotLifecycleTool(deps: ExecuteBotLifecycleDeps): Pr
             name: latest.name,
             role: latest.role,
             summary: latest.summary ?? '',
-            ...(latest.avatar !== undefined ? { avatar: latest.avatar } : {}),
-            ...(latest.avatarColor !== undefined ? { avatarColor: latest.avatarColor } : {}),
+            avatar: latest.avatar ?? null,
+            avatarColor: latest.avatarColor ?? null,
             groupId: latest.groupId ?? '',
             selection: latest.selection ?? undefined,
             permissionPolicy: latest.permissionPolicy,
@@ -1477,10 +1493,8 @@ export function restoreBotLifecycleControlAction(deps: {
       name: typeof beforeSnapshot.name === 'string' ? beforeSnapshot.name : current.name,
       role: typeof beforeSnapshot.role === 'string' ? beforeSnapshot.role : current.role,
       summary: typeof beforeSnapshot.summary === 'string' ? beforeSnapshot.summary : '',
-      ...(beforeSnapshot.avatar !== undefined && beforeSnapshot.avatar !== null
-        ? { avatar: beforeSnapshot.avatar }
-        : {}),
-      ...(typeof beforeSnapshot.avatarColor === 'string' ? { avatarColor: beforeSnapshot.avatarColor } : {}),
+      avatar: beforeSnapshot.avatar ?? null,
+      avatarColor: typeof beforeSnapshot.avatarColor === 'string' ? beforeSnapshot.avatarColor : null,
       groupId: typeof beforeSnapshot.groupId === 'string' ? beforeSnapshot.groupId : '',
       permissionPolicy: beforeSnapshot.permissionPolicy ?? 'workspace_auto',
       allowShell: isShellAllowed('bot', {

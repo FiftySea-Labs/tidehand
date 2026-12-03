@@ -53,6 +53,7 @@ export interface RemoteHostPublicEntry {
   subscriptionMode: 'full' | 'presence' | 'disconnected';
   pendingAttentionCount: number;
   effectiveAcl?: EffectiveAclView;
+  capabilities?: string[];
   hostVersion?: string;
   hostCommit?: string;
 }
@@ -1186,6 +1187,9 @@ export function createDesktopRemoteClientPool(options: DesktopRemoteClientPoolOp
           subscriptionMode: snap?.subscriptionMode ?? 'disconnected',
           pendingAttentionCount: snap?.pendingAttentionCount ?? 0,
           effectiveAcl: aclByHost.get(entry.hostId),
+          ...(sessions.get(entry.hostId)?.ready.capabilities
+            ? { capabilities: [...sessions.get(entry.hostId)!.ready.capabilities!] }
+            : {}),
           ...(buildInfoByHost.get(entry.hostId)?.hostVersion
             ? { hostVersion: buildInfoByHost.get(entry.hostId)!.hostVersion }
             : {}),

@@ -359,7 +359,7 @@ interface RemoteAppContextValue {
   createFlowGroup: (name: string, initialFlowIds?: string[]) => Promise<MobileFlowGroup | undefined>;
   renameFlowGroup: (groupId: string, name: string, expectedVersion: number) => Promise<void>;
   reorderFlowGroups: (groupIds: string[]) => Promise<void>;
-  deleteFlowGroup: (groupId: string) => Promise<void>;
+  deleteFlowGroup: (groupId: string, expectedVersion?: number) => Promise<void>;
   setSidebarSortMode: (mode: 'recent' | 'manual') => Promise<void>;
   reorderSidebarItems: (itemOrder: MobileSidebarItemRef[]) => Promise<void>;
   loadGroupConversation: (groupChatId: string, sessionId?: string) => Promise<string | undefined>;
@@ -4228,10 +4228,13 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
   );
 
   const deleteFlowGroup = useCallback(
-    async (groupId: string) => {
+    async (groupId: string, expectedVersion?: number) => {
       const rpc = getActiveRpc();
       if (!rpc) return;
-      await rpc.invoke('flowGroups.delete', { groupId });
+      await rpc.invoke('flowGroups.delete', {
+        groupId,
+        ...(typeof expectedVersion === 'number' ? { expectedVersion } : {}),
+      });
       const [groups, overview] = await Promise.all([
         rpc.invoke<MobileFlowGroup[]>('flowGroups.list', {}).catch(() => null),
         flowCtrlRef.current?.listOverview().catch(() => null) ?? Promise.resolve(null),

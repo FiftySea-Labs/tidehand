@@ -193,7 +193,10 @@ const BotChatMessageRow = React.memo(function BotChatMessageRow(props: {
   if (msg.role === 'user') {
     const plainUserText = renderMentionDisplayText(msg.text);
     const foldInfo = shouldAutoCollapseUserMessage(plainUserText, { platform: 'mobile' });
-    const actualLines = measuredUserLines ?? foldInfo.estimatedLines;
+    const actualLines =
+      measuredUserLines !== undefined && measuredUserLines > LONG_USER_LINES_MOBILE
+        ? Math.max(measuredUserLines, foldInfo.estimatedLines)
+        : (measuredUserLines ?? foldInfo.estimatedLines);
     const canFoldUser =
       measuredUserLines !== undefined ? measuredUserLines > LONG_USER_LINES_MOBILE : foldInfo.shouldCollapse;
     const isUserCollapsed = canFoldUser && !userExpanded;

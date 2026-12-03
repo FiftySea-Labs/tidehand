@@ -178,6 +178,11 @@ export function App() {
     if (!remote) return true;
     return Boolean(remote.effectiveAcl?.isOwner);
   };
+  const canManageFlowGroupsInActiveHost = () => {
+    const remote = activeRemoteHost();
+    if (!remote) return true;
+    return Boolean(remote.effectiveAcl?.isOwner) && Boolean(remote.capabilities?.includes('flow-groups-v1'));
+  };
   const [connectModal, setConnectModal] = createSignal<{
     open: boolean;
     initialUri?: string;
@@ -291,7 +296,7 @@ export function App() {
 
   function deleteFlowGroup(group: FlowGroup) {
     if (!desktop) return;
-    void invoke('flowGroups.delete', { groupId: group.id })
+    void invoke('flowGroups.delete', { groupId: group.id, expectedVersion: group.version })
       .then(() => {
         refreshHostViews();
       })
@@ -664,6 +669,7 @@ export function App() {
       <EntityActionsProvider
         desktop={Boolean(desktop)}
         canManage={canCreateInActiveHost}
+        canManageFlowGroups={canManageFlowGroupsInActiveHost}
         pinnedKeys={pinnedKeys}
         botGroups={activeBotGroups}
         flowGroups={activeFlowGroups}
@@ -744,11 +750,15 @@ export function App() {
             onCreateGroup={desktop && canCreateInActiveHost() ? () => setDialog('newGroup') : undefined}
             onRenameGroup={desktop && canCreateInActiveHost() ? (grp) => setRenamingGroup(grp) : undefined}
             onDeleteGroup={desktop && canCreateInActiveHost() ? deleteBotGroup : undefined}
-            onAssignFlowGroup={desktop && canCreateInActiveHost() ? assignFlowGroup : undefined}
-            onReorderFlowGroups={desktop && canCreateInActiveHost() ? reorderFlowGroups : undefined}
-            onCreateFlowGroup={desktop && canCreateInActiveHost() ? () => setCreatingFlowGroup(true) : undefined}
-            onRenameFlowGroup={desktop && canCreateInActiveHost() ? (grp) => setRenamingFlowGroup(grp) : undefined}
-            onDeleteFlowGroup={desktop && canCreateInActiveHost() ? deleteFlowGroup : undefined}
+            onAssignFlowGroup={desktop && canManageFlowGroupsInActiveHost() ? assignFlowGroup : undefined}
+            onReorderFlowGroups={desktop && canManageFlowGroupsInActiveHost() ? reorderFlowGroups : undefined}
+            onCreateFlowGroup={
+              desktop && canManageFlowGroupsInActiveHost() ? () => setCreatingFlowGroup(true) : undefined
+            }
+            onRenameFlowGroup={
+              desktop && canManageFlowGroupsInActiveHost() ? (grp) => setRenamingFlowGroup(grp) : undefined
+            }
+            onDeleteFlowGroup={desktop && canManageFlowGroupsInActiveHost() ? deleteFlowGroup : undefined}
             onNewWindow={
               desktop
                 ? () => void invoke('window.openNew', { route: location.hash.replace(/^#\/?/, '') || undefined })

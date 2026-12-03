@@ -79,7 +79,7 @@ export function mapRemoteTopicEventToRendererDispatch(
   }
 
   if (event.type === 'sidebar.changed') {
-    return { scopes: ['bots', 'bot_groups', 'sidebar_prefs', 'group_chats'] };
+    return { scopes: ['bots', 'bot_groups', 'flows', 'flow_groups', 'sidebar_prefs', 'group_chats'] };
   }
 
   if (event.type === 'flow.run.changed' || event.type === 'schedule.changed') {

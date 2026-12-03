@@ -278,7 +278,10 @@ const GroupChatMessageRow = React.memo(function GroupChatMessageRow(props: {
   if (msg.sender.kind === 'user') {
     const plainUserText = renderMobileMentionText(msg.text);
     const foldInfo = shouldAutoCollapseUserMessage(plainUserText, { platform: 'mobile' });
-    const actualLines = measuredUserLines ?? foldInfo.estimatedLines;
+    const actualLines =
+      measuredUserLines !== undefined && measuredUserLines > LONG_USER_LINES_MOBILE
+        ? Math.max(measuredUserLines, foldInfo.estimatedLines)
+        : (measuredUserLines ?? foldInfo.estimatedLines);
     const canFoldUser =
       measuredUserLines !== undefined ? measuredUserLines > LONG_USER_LINES_MOBILE : foldInfo.shouldCollapse;
     const isUserCollapsed = canFoldUser && !userExpanded;

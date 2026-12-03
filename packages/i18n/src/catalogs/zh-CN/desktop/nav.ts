@@ -118,7 +118,6 @@ export const zhCNDesktopNav = defineTranslation(enDesktopNav, {
   'desktop.nav.archivedFlows': '已归档流程（{count}）',
   'desktop.nav.newFlowGroup': '新建流程分组…',
   'desktop.nav.renameFlowGroup': '重命名流程分组',
-  'desktop.nav.deleteFlowGroupConfirm': '删除流程分组「{name}」？组内流程将移回未分组，不会被删除。',
   'desktop.nav.ungrouped': '未分组',
   'desktop.nav.virtualLan': '虚拟内网',
   'desktop.nav.waitingForApproval': '等待对方确认…',

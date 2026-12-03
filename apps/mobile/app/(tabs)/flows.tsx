@@ -433,11 +433,15 @@ export default function FlowsTab() {
           key: 'sec:pinned',
           label: tMobile(language, 'mobile.bots.pinned'),
         });
-        pinnedFlows.forEach((flow, idx) => rows.push(toFlowRow(flow, 'pinned', idx, pinnedFlows.length)));
+        for (let idx = 0; idx < pinnedFlows.length; idx++) {
+          rows.push(toFlowRow(pinnedFlows[idx]!, 'pinned', idx, pinnedFlows.length));
+        }
       }
 
       if (safeFlowGroups.length === 0) {
-        regularFlows.forEach((flow, idx) => rows.push(toFlowRow(flow, 'regular', idx, regularFlows.length)));
+        for (let idx = 0; idx < regularFlows.length; idx++) {
+          rows.push(toFlowRow(regularFlows[idx]!, 'regular', idx, regularFlows.length));
+        }
       } else {
         const knownGroupIds = new Set(safeFlowGroups.map((g) => g.id));
         const groupedMap = new Map<string, MobileFlowSummary[]>();
@@ -464,7 +468,9 @@ export default function FlowsTab() {
             collapsed,
           });
           if (!collapsed) {
-            members.forEach((flow, idx) => rows.push(toFlowRow(flow, `grp:${group.id}`, idx, members.length)));
+            for (let idx = 0; idx < members.length; idx++) {
+              rows.push(toFlowRow(members[idx]!, `grp:${group.id}`, idx, members.length));
+            }
           }
         }
         if (ungrouped.length > 0) {
@@ -478,7 +484,9 @@ export default function FlowsTab() {
             collapsed,
           });
           if (!collapsed) {
-            ungrouped.forEach((flow, idx) => rows.push(toFlowRow(flow, 'ungrouped', idx, ungrouped.length)));
+            for (let idx = 0; idx < ungrouped.length; idx++) {
+              rows.push(toFlowRow(ungrouped[idx]!, 'ungrouped', idx, ungrouped.length));
+            }
           }
         }
       }
@@ -1030,7 +1038,7 @@ export default function FlowsTab() {
         flow={actionFlow}
         language={language}
         pinned={Boolean(actionFlow && pinnedFlowIds.has(actionFlow.id))}
-        ownerAccess={ownerAccess}
+        ownerAccess={ownerAccess && hostCapabilities.has('flow-groups-v1')}
         flowGroups={safeFlowGroups}
         onTogglePin={(flowId) => toggleSidebarPin('flow', flowId)}
         onAssignGroup={assignFlowGroup}

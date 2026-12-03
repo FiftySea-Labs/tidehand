@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
@@ -224,6 +224,74 @@ describe('Bot self-profile editing (avatar, tiered direct-apply, undo, security)
             input: { botId: selfBot.id, avatarImagePath: '../outside.png' },
           }),
         (err: unknown) => err instanceof HostError,
+      );
+
+      // 8. P1-1: Even under trustedAutoApprove: true, editing own `role` and cross-bot profile MUST still require confirmation
+      const approvalsBeforeTrusted = approveCalls;
+      await executeBotLifecycleTool({
+        ...baseDeps,
+        trustedAutoApprove: true,
+        name: 'update_bot',
+        input: { botId: selfBot.id, role: 'Deep instruction edit under trusted' },
+      });
+      await executeBotLifecycleTool({
+        ...baseDeps,
+        trustedAutoApprove: true,
+        name: 'update_bot',
+        input: { botId: otherBot.id, summary: 'Cross-bot edit under trusted' },
+      });
+      assert.equal(approveCalls, approvalsBeforeTrusted + 2);
+
+      // 9. P0-1: Default-avatar BOT (no prior explicit avatar/avatarColor) reverts cleanly to undefined on Undo
+      const defaultAvatarBot = bots.handlers['bots.save']({
+        name: 'Default Avatar Bot',
+        role: 'Fresh helper',
+        permissionPolicy: 'workspace_auto',
+      }) as Bot;
+      assert.equal(defaultAvatarBot.avatar, undefined);
+      assert.equal(defaultAvatarBot.avatarColor, undefined);
+
+      await executeBotLifecycleTool({
+        ...baseDeps,
+        execution: makeExecution(defaultAvatarBot.id, dir),
+        name: 'update_bot',
+        input: {
+          botId: defaultAvatarBot.id,
+          avatar: { kind: 'emoji', emoji: '🦊', tone: 'coral' },
+        },
+      });
+      assert.deepEqual(bots.get(defaultAvatarBot.id).avatar, { kind: 'emoji', emoji: '🦊', tone: 'coral' });
+      const defaultAvatarUndo = recordedActions[recordedActions.length - 1]!;
+      restoreBotLifecycleControlAction({
+        store,
+        bots,
+        kind: defaultAvatarUndo.kind as 'bot_update',
+        targetId: defaultAvatarUndo.targetId,
+        beforeSnapshot: defaultAvatarUndo.beforeSnapshot,
+        afterVersion: defaultAvatarUndo.afterVersion,
+      });
+      assert.equal(bots.get(defaultAvatarBot.id).avatar, undefined);
+      assert.equal(bots.get(defaultAvatarBot.id).avatarColor, undefined);
+
+      // 10. P1-5: Missing workspace directory on disk throws semantic WORKSPACE_NOT_BOUND (not raw ENOENT)
+      const ghostWorkspace = join(dir, 'deleted-workspace-dir');
+      mkdirSync(ghostWorkspace, { recursive: true });
+      const ghostBot = bots.handlers['bots.save']({
+        name: 'Ghost WS Bot',
+        role: 'Helper',
+        workspacePath: ghostWorkspace,
+        permissionPolicy: 'workspace_auto',
+      }) as Bot;
+      rmSync(ghostWorkspace, { recursive: true, force: true });
+      await assert.rejects(
+        () =>
+          executeBotLifecycleTool({
+            ...baseDeps,
+            execution: makeExecution(ghostBot.id, ghostWorkspace),
+            name: 'update_bot',
+            input: { botId: ghostBot.id, avatarImagePath: 'avatar.png' },
+          }),
+        (err: unknown) => err instanceof HostError && err.code === 'WORKSPACE_NOT_BOUND',
       );
     } finally {
       rmSync(dir, { recursive: true, force: true });

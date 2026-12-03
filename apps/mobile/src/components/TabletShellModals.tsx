@@ -187,7 +187,7 @@ export const TabletShellModals = React.memo(function TabletShellModals(props: {
         flow={state.actionFlow}
         language={language}
         pinned={Boolean(state.actionFlow && pinSet.has(`flow:${state.actionFlow.id}`))}
-        ownerAccess={ownerAccess}
+        ownerAccess={ownerAccess && hostCapabilities.has('flow-groups-v1')}
         flowGroups={flowGroups}
         onTogglePin={(flowId) => toggleSidebarPin('flow', flowId)}
         onAssignGroup={assignFlowGroup}

@@ -162,10 +162,23 @@ export function EntityActionMenu(props: EntityActionMenuProps) {
   createEffect(
     () => props.target.id,
     () => {
+      clearTimers();
+      setSubmenuOpen(false);
       const onPointerDown = (e: PointerEvent) => {
         const target = e.target as Node | null;
         if (target && (menuRef?.contains(target) || submenuRef?.contains(target))) return;
         props.onClose();
+      };
+      const focusStep = (container: HTMLDivElement | undefined, delta: 1 | -1) => {
+        if (!container) return;
+        const items = Array.from(
+          container.querySelectorAll<HTMLButtonElement>('button[role="menuitem"]:not(:disabled)'),
+        );
+        if (items.length === 0) return;
+        const active = document.activeElement as HTMLButtonElement | null;
+        const idx = active ? items.indexOf(active) : -1;
+        const nextIdx = idx === -1 ? (delta > 0 ? 0 : items.length - 1) : (idx + delta + items.length) % items.length;
+        items[nextIdx]?.focus();
       };
       const onKeyDown = (e: KeyboardEvent) => {
         if (e.key === 'Escape') {
@@ -181,6 +194,10 @@ export function EntityActionMenu(props: EntityActionMenuProps) {
           e.preventDefault();
           setSubmenuOpen(false);
           triggerRef?.focus();
+        } else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+          e.preventDefault();
+          const inSubmenu = Boolean(submenuOpen() && submenuRef?.contains(document.activeElement));
+          focusStep(inSubmenu ? submenuRef : menuRef, e.key === 'ArrowDown' ? 1 : -1);
         }
       };
       const onScrollOrResize = () => props.onClose();
@@ -207,6 +224,10 @@ export function EntityActionMenu(props: EntityActionMenuProps) {
 
   const isPinned = () => actions.isPinned(props.target.kind, props.target.id);
   const canManage = () => actions.desktop && actions.canManage();
+  const canManageTargetGroup = () =>
+    props.target.kind === 'flow'
+      ? actions.desktop && (actions.canManageFlowGroups ? actions.canManageFlowGroups() : actions.canManage())
+      : canManage();
   const currentGroupId = () =>
     targetBot()?.groupId ?? targetFlow()?.groupId ?? targetGroupChat()?.groupId ?? props.target.groupId;
   const isArchived = () =>
@@ -245,7 +266,7 @@ export function EntityActionMenu(props: EntityActionMenuProps) {
         </Show>
 
         {/* 2. Move to group submenu (BOT, Group Chat, AND Flow) */}
-        <Show when={canManage() && !isArchived()}>
+        <Show when={canManageTargetGroup() && !isArchived()}>
           <button
             ref={triggerRef}
             type="button"
@@ -260,6 +281,9 @@ export function EntityActionMenu(props: EntityActionMenuProps) {
               if (e.key === 'ArrowRight' || e.key === 'Enter' || e.key === ' ') {
                 e.preventDefault();
                 openSubmenuNow();
+                queueMicrotask(() => {
+                  submenuRef?.querySelector<HTMLButtonElement>('button[role="menuitem"]:not(:disabled)')?.focus();
+                });
               }
             }}
           >

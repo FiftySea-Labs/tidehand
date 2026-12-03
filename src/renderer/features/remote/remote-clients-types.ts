@@ -18,6 +18,7 @@ export interface RemoteHostPublicEntry {
   subscriptionMode: 'full' | 'presence' | 'disconnected';
   pendingAttentionCount: number;
   effectiveAcl?: EffectiveAclView;
+  capabilities?: string[];
   hostVersion?: string;
   hostCommit?: string;
 }

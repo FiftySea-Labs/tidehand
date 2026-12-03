@@ -174,6 +174,9 @@ export function createFlowGroups(
       const removed = store.transaction(() => {
         const groupId = text(input.groupId ?? input.id, 'groupId', 200);
         const group = getGroup(groupId);
+        if (input.expectedVersion !== undefined) {
+          version(group, input.expectedVersion);
+        }
         const now = Date.now();
         let ungroupedCount = 0;
         for (const flow of store.list<Flow>('flows')) {
