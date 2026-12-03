@@ -8,6 +8,7 @@ export interface PluginCapabilitiesView {
   sameTurnSteer?: boolean;
   efforts?: boolean;
   models?: boolean;
+  streamingMode?: 'token' | 'step-committed';
 }
 
 export interface ModelConnection {

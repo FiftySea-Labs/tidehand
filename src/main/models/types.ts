@@ -15,6 +15,7 @@ export type PluginCapabilities = {
   sameTurnSteer?: boolean;
   efforts?: boolean;
   models?: boolean;
+  streamingMode?: 'token' | 'step-committed';
 };
 
 export type Connection = Item & {
@@ -177,6 +178,8 @@ export interface Runtime {
   hasLocalAccount?(): Promise<boolean>;
   inspectLocal?(): Promise<{ available: boolean; executable?: string; label?: string; detail?: string }>;
   forgetProfile?(connection: Connection): Promise<void>;
+  /** Evicts live pooled subprocesses for a connection without wiping persisted credentials. */
+  evictConnection?(connectionId: string): void;
   quota?(connection: Connection): Promise<RouteQuota>;
   cancelLogin?(connection: Connection): void;
   loginError?(connection: Connection): string | undefined;

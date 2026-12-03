@@ -316,4 +316,7 @@ export const enErrors = defineMessages('errors', {
   'errors.host.INVALID_MODEL_ENV_VAR':
     'Invalid environment variable. Use uppercase letters, digits, and underscores, provide a value for new variables, and avoid protected system keys.',
   'errors.host.MODEL_TEST_UNAVAILABLE': 'Connection testing is not available for this provider type.',
+  'errors.host.MODEL_NODE_VERSION_TOO_OLD':
+    'Installed Node.js is too old for DeepSeek Harness. Upgrade local Node.js to v24.9.0 or newer and try again.',
+  'errors.host.MODEL_TOOL_LOOP': 'Stopped the turn after repeated identical tool failures to prevent an infinite loop.',
 });

@@ -2,22 +2,12 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
 import { delimiter, dirname, join } from 'node:path';
 import { HostError, type Data } from '../../shared/host';
-import { normalizeGenericUsage } from '../usage/normalize';
-import { createControlledToolBridge, isControlledBridgeTool, wrapPromptEnvelope } from './acp-bridge';
+import { AcpSessionPool, executeAcpTurn } from './acp';
 import { antigravityProfiles, ANTIGRAVITY_APP_DATA, type AntigravityProfileOptions } from './antigravity-profile';
 import { ANTIGRAVITY_WSL_ENV_VALUE, createAntigravityQuotaReader, stripAnsi } from './antigravity-quota';
 import type { ResolveRuntime } from './runtimes/manager';
 import { buildModelProxyEnv } from './proxy-env';
-import {
-  completion,
-  DEFAULT_MAX_RUN_TIMEOUT_MS,
-  executablePath,
-  processEnv,
-  ProtocolClient,
-  ProtocolError,
-  workspace,
-  type ChildProcesses,
-} from './process';
+import { executablePath, processEnv, ProtocolClient, ProtocolError, workspace, type ChildProcesses } from './process';
 import {
   isRefusedSessionMessage,
   record,
@@ -27,7 +17,6 @@ import {
   type Credentials,
   type ListedModel,
   type Runtime,
-  type RuntimeOutput,
 } from './types';
 
 // Enforce a 12 KB Antigravity eager MCP declaration cap so upstream
@@ -188,16 +177,6 @@ function classifyAntigravityError(message: string, code?: number): string {
   return 'MODEL_PROVIDER_FAILED';
 }
 
-function isSessionMissingError(error: unknown, sessionId: string): boolean {
-  if (!(error instanceof ProtocolError)) return false;
-  if (error.protocolCode === -32602 || error.protocolCode === -32002) return true;
-  const text = error.protocolMessage ?? error.message;
-  if (error.protocolCode === -32603 && (text.includes(sessionId) || /session not found/iu.test(text))) {
-    return true;
-  }
-  return false;
-}
-
 function parseSessionModels(session: Data): { models: ListedModel[]; effortConfigId?: string } {
   const options = Array.isArray(session.configOptions) ? session.configOptions.map(record) : [];
   const effortOpt = options.find(
@@ -272,6 +251,7 @@ export function createAntigravity(
 ): Runtime {
   const profiles = antigravityProfiles(root, localHome, profileOptions);
   const activeLogins = new Map<string, AntigravityLoginSession>();
+  const pool = new AcpSessionPool();
 
   async function resolveBinary(connection: Connection, signal?: AbortSignal): Promise<string> {
     if (connection.executable) {
@@ -401,7 +381,10 @@ export function createAntigravity(
     steerMode: 'reported',
     inspectAccount,
     quota: (connection) => quotaReader.read(connection),
-    forgetProfile: profiles.forget,
+    async forgetProfile(connection) {
+      pool.evictConnection(connection.id);
+      await profiles.forget(connection);
+    },
     hasLocalAccount: profiles.hasLocalAccount,
     inspectLocal: () => profiles.inspectLocal(),
     cancelLogin(connection) {
@@ -767,281 +750,97 @@ export function createAntigravity(
         input.connection.authMode === 'api-key' || (!input.connection.authMode && !!input.credentials.apiKey);
       if (isApiKey && !input.credentials.apiKey) throw new HostError('MODEL_AUTH_REQUIRED');
 
-      return workspace(async (dir) => {
-        let activeComplete: ReturnType<typeof completion<RuntimeOutput>> | undefined;
-        const bridgedInput: typeof input = {
-          ...input,
-          async callTool(callId, name, args) {
-            const releaseIdle = activeComplete?.hold();
-            try {
-              return await input.callTool(callId, name, args);
-            } finally {
-              releaseIdle?.();
+      let preparedState: Awaited<ReturnType<typeof profiles.prepare>> | undefined;
+      const disabledTools =
+        input.allowWebSearch === false
+          ? [...ANTIGRAVITY_DISABLED_TOOLS, 'search_web']
+          : [...ANTIGRAVITY_DISABLED_TOOLS];
+
+      return executeAcpTurn(
+        processes,
+        input,
+        {
+          profileId: 'antigravity',
+          bridgeOptions: { maxEagerBytes: ANTIGRAVITY_EAGER_TOOL_BUDGET_BYTES },
+          poolable: true,
+          poolKeySuffix: `${input.connection.authMode ?? 'subscription'}:${input.allowWebSearch === false ? 'noweb' : 'web'}`,
+          ...(input.effort ? { promptExtraParams: { _meta: { effort: input.effort } } } : {}),
+          prepareSpawn: async (dir) => {
+            const binary = await resolveBinary(input.connection, input.signal);
+            input.signal.throwIfAborted();
+            preparedState = await profiles.prepare(input.connection);
+            const proxyEnv = await buildModelProxyEnv({ targetUrl: 'https://accounts.google.com/o/oauth2/v2/auth' });
+            const isIsolatedSubscription = input.connection.authMode === 'subscription';
+            const isLocalSystem = input.connection.authMode === 'local' && !localHome;
+            const env = processEnv(isLocalSystem ? homedir() : dir, binary, {
+              ...proxyEnv,
+              ...(input.credentials.envVars ?? {}),
+              AGY_CLI_DISABLE_AUTO_UPDATE: 'true',
+              GEMINI_HOME: preparedState.geminiDir,
+              ...(isIsolatedSubscription ? { WSL_DISTRO_NAME: ANTIGRAVITY_WSL_ENV_VALUE } : {}),
+              ...(isApiKey && input.credentials.apiKey ? { GEMINI_API_KEY: input.credentials.apiKey } : {}),
+            });
+            if (!isIsolatedSubscription) {
+              delete env.WSL_DISTRO_NAME;
             }
-          },
-        };
-        const bridge = input.tools.length
-          ? await createControlledToolBridge(dir, bridgedInput, { maxEagerBytes: ANTIGRAVITY_EAGER_TOOL_BUDGET_BYTES })
-          : undefined;
-        let rpc: ProtocolClient | undefined;
-        try {
-          const { client, hello, state, cwd } = await startClient(
-            input.connection,
-            dir,
-            input.credentials,
-            input.signal,
-          );
-          rpc = client;
-
-          const node = bridge ? await executablePath(undefined, 'node') : undefined;
-          const mcpServers =
-            bridge && node
-              ? [
-                  {
-                    name: 'tidehand',
-                    command: node,
-                    args: [bridge.scriptPath],
-                    env: [],
-                  },
-                ]
-              : [];
-
-          let sessionId: string | undefined;
-          let sessionResult: Data | undefined;
-          let prompting = false;
-
-          if (input.sessionMode === 'resume_owned' && input.handle) {
-            try {
-              sessionResult = await client.call('session/resume', { sessionId: input.handle, cwd, mcpServers }, 20_000);
-              sessionId = input.handle;
-            } catch (resumeError) {
-              if (!isSessionMissingError(resumeError, input.handle)) {
-                try {
-                  sessionResult = await client.call(
-                    'session/load',
-                    { sessionId: input.handle, cwd, mcpServers },
-                    20_000,
-                  );
-                  sessionId = input.handle;
-                } catch {
-                  sessionId = undefined;
-                }
-              }
-            }
-          }
-
-          if (!sessionId) {
-            const disabledTools =
-              input.allowWebSearch === false
-                ? [...ANTIGRAVITY_DISABLED_TOOLS, 'search_web']
-                : [...ANTIGRAVITY_DISABLED_TOOLS];
-            sessionResult = await client.call(
-              'session/new',
-              {
-                cwd,
-                mcpServers,
+            return {
+              command: binary,
+              args: buildAcpArgs(preparedState.geminiDir, preparedState.appDataDir),
+              cwd: join(dir, 'work'),
+              env,
+              newSessionParams: {
                 _meta: { antigravity: { disabledTools } },
               },
-              25_000,
-            );
-            sessionId = str(sessionResult.sessionId);
-          }
-          if (!sessionId) throw new HostError('MODEL_PROTOCOL_ERROR');
-
-          const { effortConfigId } = parseSessionModels(sessionResult ?? {});
-
-          // Apply requested model via ACP config option (with session/set_model fallback).
-          try {
-            const configured = await client.call(
-              'session/set_config_option',
-              {
-                sessionId,
-                configId: 'model',
-                value: input.modelId,
-              },
-              15_000,
-            );
-            const options = Array.isArray(configured.configOptions) ? configured.configOptions.map(record) : [];
-            const effective = options.find((item) => item.id === 'model');
-            if (effective && effective.currentValue && effective.currentValue !== input.modelId) {
-              throw new HostError('MODEL_NOT_FOUND');
-            }
-          } catch (error) {
-            if (error instanceof ProtocolError && error.protocolCode === -32601) {
-              await client.call('session/set_model', { sessionId, modelId: input.modelId }, 15_000).catch(() => {});
-            } else if (error instanceof ProtocolError) {
-              throw new HostError(classifyAntigravityError(error.protocolMessage ?? error.message, error.protocolCode));
-            } else {
-              throw error;
-            }
-          }
-
-          if (input.effort && effortConfigId) {
-            await client
-              .call(
-                'session/set_config_option',
-                {
-                  sessionId,
-                  configId: effortConfigId,
-                  value: input.effort,
-                },
-                10_000,
-              )
-              .catch(() => {});
-          }
-
-          const agentMeta = record(record(hello.agentCapabilities)._meta);
-          const supportsExplicitSteering = agentMeta.steering === true || agentMeta.sameTurnSteer === true;
-          const supportsPromptSteer = agentMeta.steerByPrompt === true;
-
-          let text = '';
-          let usage: Data | undefined;
-          const complete = completion<RuntimeOutput>(input.signal, () => {
-            client.tell('session/cancel', { sessionId });
-          });
-          activeComplete = complete;
-          client.disconnect = complete.reject;
-          client.notify = (frame) => {
-            if (!prompting) return;
-            const params = record(frame.params);
-            if (frame.method !== 'session/update' || params.sessionId !== sessionId) return;
-            complete.touch();
-            const update = record(params.update);
-            if (update.sessionUpdate === 'agent_message_chunk') {
-              const delta = str(record(update.content).text);
-              if (delta) {
-                input.accepted({ sessionId });
-                text += delta;
-                input.delta(delta);
-              }
-            } else if (update.sessionUpdate === 'agent_thought_chunk') {
-              const thought = str(record(update.content).text);
-              if (thought) {
-                input.accepted({ sessionId });
-                input.reasoningDelta?.(thought);
-              }
-            }
-          };
-          client.request = async (method, params) => {
-            if (method === 'session/request_permission') {
-              if (params.sessionId !== sessionId || input.signal.aborted || !bridge) {
-                return { outcome: { outcome: 'cancelled' } };
-              }
-              const requestedTool = extractToolName(params);
-              if (isControlledBridgeTool(requestedTool, bridge.exposedNames)) {
-                const allowOption = Array.isArray(params.options)
-                  ? params.options
-                      .map(record)
-                      .find((item) => item.kind === 'allow_once' || item.optionId === 'allow_once')
-                  : undefined;
-                return {
-                  outcome: {
-                    outcome: 'selected',
-                    optionId: str(allowOption?.optionId) ?? 'allow_once',
-                  },
-                };
-              }
-              return { outcome: { outcome: 'cancelled' } };
-            }
-            if (method === 'elicitation/create' && params.sessionId === sessionId && !input.signal.aborted) {
-              const releaseIdle = complete.hold();
+            };
+          },
+          afterInitialize: async (client, hello) => {
+            const authMethods = Array.isArray(hello.authMethods) ? hello.authMethods.map(record) : [];
+            if (isApiKey && input.credentials.apiKey && authMethods.some((item) => item.id === 'gemini-api-key')) {
               try {
-                const answer = await input.ask({ message: params.message, schema: params.requestedSchema });
-                return { action: 'accept', content: answer };
-              } finally {
-                releaseIdle();
+                await client.call('authenticate', { methodId: 'gemini-api-key' }, 15_000);
+              } catch (error) {
+                if (error instanceof ProtocolError) {
+                  throw new HostError(
+                    classifyAntigravityError(error.protocolMessage ?? error.message, error.protocolCode),
+                  );
+                }
+                throw error;
               }
             }
-            throw new HostError('MODEL_TOOL_DENIED');
-          };
-
-          const messages =
-            input.sessionMode === 'resume_owned' && input.handle === sessionId
-              ? input.messages.slice(-1)
-              : input.messages;
-
-          try {
-            if (input.signal.aborted) throw new RunError('EXECUTION_CANCELLED', 'cancelled');
-            input.sent();
-            prompting = true;
-
-            void client
-              .call(
-                'session/prompt',
-                {
-                  sessionId,
-                  prompt: [{ type: 'text', text: wrapPromptEnvelope(messages) }],
-                  ...(input.effort ? { _meta: { effort: input.effort } } : {}),
-                },
-                DEFAULT_MAX_RUN_TIMEOUT_MS,
-              )
-              .then(
-                (answer) => {
-                  const normalizedUsage = normalizeGenericUsage(answer.usage);
-                  if (normalizedUsage) usage = normalizedUsage;
-                  if (answer.stopReason === 'cancelled' && input.signal.aborted) {
-                    complete.reject(new RunError('EXECUTION_CANCELLED', 'cancelled'));
-                  } else if (answer.stopReason === 'end_turn') {
-                    input.accepted({ sessionId });
-                    const seed =
-                      state.email ??
-                      (isApiKey
-                        ? `apikey:${input.connection.id}`
-                        : `${input.connection.authMode ?? 'subscription'}:${state.geminiDir}`);
-                    complete.resolve({
-                      text,
-                      usage,
-                      handle: input.sessionMode === 'new_ephemeral' ? undefined : sessionId,
-                      accountFingerprint: input.connection.accountFingerprint ?? profiles.fingerprintFromState(seed),
-                    });
-                  } else {
-                    const errCode = answer.stopReason === 'refusal' ? 'MODEL_QUOTA_EXHAUSTED' : 'MODEL_PROVIDER_FAILED';
-                    complete.reject(new RunError(errCode, 'failed'));
-                  }
-                },
-                (error) => {
-                  if (error instanceof ProtocolError) {
-                    const code = classifyAntigravityError(error.protocolMessage ?? error.message, error.protocolCode);
-                    if (code === 'MODEL_SESSION_REFUSED') {
-                      complete.reject(new RunError(code, 'unexecuted', true));
-                    } else {
-                      const retryable = code === 'MODEL_RATE_LIMITED';
-                      complete.reject(new RunError(code, 'failed', retryable));
-                    }
-                  } else {
-                    complete.reject(error);
-                  }
-                },
-              );
-
-            if (supportsExplicitSteering || supportsPromptSteer) {
-              input.onSteerReady?.(async (steered) => {
-                if (input.signal.aborted || !sessionId) return false;
-                const payload = [{ type: 'text', text: wrapPromptEnvelope([steered]) }];
-                if (supportsExplicitSteering) {
-                  await client.call('_session/steering', { sessionId, prompt: payload }, 15_000);
-                  return true;
-                }
-                if (supportsPromptSteer) {
-                  void client.call('session/prompt', { sessionId, prompt: payload }, 120_000).catch(() => {});
-                  return true;
-                }
-                return false;
-              });
+          },
+          classifyError: (error) => {
+            if (error instanceof RunError) return error;
+            if (error instanceof ProtocolError) {
+              const code = classifyAntigravityError(error.protocolMessage ?? error.message, error.protocolCode);
+              if (code === 'MODEL_SESSION_REFUSED') {
+                return new RunError(code, 'unexecuted', true);
+              }
+              return new RunError(code, 'failed', code === 'MODEL_RATE_LIMITED');
             }
-
-            return await complete.promise;
-          } finally {
-            input.onSteerReady?.(undefined);
-            complete.clear();
-          }
-        } finally {
-          rpc?.close();
-          bridge?.close();
-        }
-      });
+            if (error instanceof HostError) {
+              return new RunError(error.code, 'failed', false);
+            }
+            return new RunError('MODEL_PROVIDER_FAILED', 'failed', false);
+          },
+          resolveAccountFingerprint: () => {
+            if (input.connection.accountFingerprint) return input.connection.accountFingerprint;
+            if (!preparedState) return undefined;
+            const seed =
+              preparedState.email ??
+              (isApiKey
+                ? `apikey:${input.connection.id}`
+                : `${input.connection.authMode ?? 'subscription'}:${preparedState.geminiDir}`);
+            return profiles.fingerprintFromState(seed);
+          },
+        },
+        pool,
+      );
+    },
+    evictConnection(connectionId: string) {
+      pool.evictConnection(connectionId);
     },
     close() {
+      pool.close();
       quotaReader.close();
       for (const login of activeLogins.values()) login.close();
       activeLogins.clear();

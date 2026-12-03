@@ -200,6 +200,22 @@
     "protocol": "openai-chat",
     "models": [
       {
+        "modelId": "deepseek-v4-pro",
+        "name": "DeepSeek V4 Pro",
+        "recommended": true,
+        "contextWindow": 256000,
+        "maxOutput": 65536,
+        "price": { "input": 0.55, "output": 2.19, "cacheRead": 0.14 }
+      },
+      {
+        "modelId": "deepseek-v4-flash",
+        "name": "DeepSeek V4 Flash",
+        "recommended": true,
+        "contextWindow": 256000,
+        "maxOutput": 16384,
+        "price": { "input": 0.14, "output": 0.55, "cacheRead": 0.04 }
+      },
+      {
         "modelId": "deepseek-chat",
         "name": "DeepSeek Chat",
         "recommended": true,

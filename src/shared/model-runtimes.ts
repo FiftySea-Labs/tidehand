@@ -1,6 +1,14 @@
 export type ManagedRuntime = 'codex' | 'pi' | 'antigravity' | 'opencode';
 
-export type ToolRuntimeId = ManagedRuntime | 'claude' | 'python' | 'uv' | 'node' | 'cua-driver' | 'sherpa-onnx';
+export type ToolRuntimeId =
+  | ManagedRuntime
+  | 'claude'
+  | 'deepseek-harness'
+  | 'python'
+  | 'uv'
+  | 'node'
+  | 'cua-driver'
+  | 'sherpa-onnx';
 
 export type ToolRuntimeGroup = 'harness' | 'toolchain';
 export type ToolRuntimeSource = 'managed' | 'local' | 'override' | 'missing';
@@ -69,6 +77,7 @@ export const ALL_TOOL_RUNTIME_IDS: readonly ToolRuntimeId[] = [
   'antigravity',
   'opencode',
   'pi',
+  'deepseek-harness',
   'python',
   'uv',
   'node',

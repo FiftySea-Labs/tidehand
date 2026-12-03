@@ -169,7 +169,7 @@ describe('Models Phase 2 — Unified Runtime Version & Update Center', () => {
         [...ALL_TOOL_RUNTIME_IDS],
       );
       assert.deepEqual(inv.preferences, DEFAULT_RUNTIME_UPDATE_PREFERENCES);
-      assert.equal(inv.tools.filter((t) => t.group === 'harness').length, 5);
+      assert.equal(inv.tools.filter((t) => t.group === 'harness').length, 6);
       assert.equal(inv.tools.filter((t) => t.group === 'toolchain').length, 5);
 
       const codex = inv.tools.find((t) => t.id === 'codex')!;

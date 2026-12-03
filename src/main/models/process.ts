@@ -1,5 +1,5 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
-import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
+import { basename, delimiter, dirname, isAbsolute, join, resolve } from 'node:path';
 import { access, mkdir, mkdtemp, rm, stat } from 'node:fs/promises';
 import { closeSync, constants, openSync, readSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -21,13 +21,15 @@ export const MAX_OUTBOUND_FRAME = 16 * 1024 * 1024;
 const DEFAULT_TIMEOUT = 20_000;
 export type Protocol = 'jsonrpc' | 'pi';
 export type Notify = (data: Data) => void;
-export type Request = (method: string, params: Data) => Promise<Data>;
+export type Request = (method: string, params: Data, id?: string | number) => Promise<Data>;
 export type ProtocolClientOptions = {
   maxInboundFrame?: number;
   maxOutboundFrame?: number;
+  /** Silently ignore non-JSON diagnostic lines emitted on stdout by ACP CLIs. */
+  ignoreNonJsonLines?: boolean;
 };
 
-function isNodeLauncher(path: string) {
+export function isNodeLauncher(path: string): boolean {
   let file: number | undefined;
   try {
     file = openSync(path, 'r');
@@ -61,7 +63,9 @@ export class ChildProcesses {
 
   start(executable: string, args: string[], cwd: string, env: NodeJS.ProcessEnv) {
     if (this.closed) throw new HostError('MODEL_HOST_CLOSED');
-    const bundledNode = !!process.versions.electron && isNodeLauncher(executable);
+    // Only reuse the Electron binary with ELECTRON_RUN_AS_NODE in development mode;
+    // packaged builds disable the runAsNode fuse for security.
+    const bundledNode = !!process.versions.electron && process.defaultApp === true && isNodeLauncher(executable);
     const program = bundledNode ? process.execPath : executable;
     const parameters = bundledNode ? [executable, ...args] : args;
     const environment = bundledNode ? { ...env, ELECTRON_RUN_AS_NODE: '1' } : env;
@@ -112,17 +116,34 @@ export function terminate(child: ChildProcessWithoutNullStreams): void {
   child.once('close', () => clearTimeout(timer));
 }
 
+export function mergePathEnv(preferredDirs: readonly string[], existingPath?: string): string {
+  const seen = new Set<string>();
+  const merged: string[] = [];
+  const push = (dir: string | undefined) => {
+    const trimmed = dir?.trim();
+    if (!trimmed || seen.has(trimmed)) return;
+    seen.add(trimmed);
+    merged.push(trimmed);
+  };
+  for (const dir of preferredDirs) push(dir);
+  if (existingPath) {
+    for (const dir of existingPath.split(delimiter)) push(dir);
+  }
+  return merged.join(delimiter);
+}
+
 export function processEnv(dir: string, executable: string, values: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv {
   const location = dirname(executable);
-  const paths = [location, dirname(process.execPath), '/opt/homebrew/bin', '/usr/local/bin', '/usr/bin', '/bin'];
-  if (basename(executable) === 'codex') paths.splice(1, 0, join(location, '..', 'codex-path'));
+  const defaultPaths = [location, dirname(process.execPath), '/opt/homebrew/bin', '/usr/local/bin', '/usr/bin', '/bin'];
+  if (basename(executable) === 'codex') defaultPaths.splice(1, 0, join(location, '..', 'codex-path'));
+  const callerPaths = values.PATH ? values.PATH.split(delimiter).filter(Boolean) : [];
   return {
     HOME: dir,
     TMPDIR: tmpdir(),
-    PATH: paths.join(':'),
     LANG: 'en_US.UTF-8',
     NO_COLOR: '1',
     ...values,
+    PATH: mergePathEnv([...callerPaths, ...defaultPaths]),
   };
 }
 
@@ -177,6 +198,8 @@ export class ProtocolClient {
   private readonly stderrStream: DiagnosticStream;
   private readonly maxInboundFrame: number;
   private readonly maxOutboundFrame: number;
+  private readonly ignoreNonJsonLines: boolean;
+  private ignoredNonJsonLineCount = 0;
   notify?: Notify;
   request?: Request;
   disconnect?: (error: HostError) => void;
@@ -188,6 +211,7 @@ export class ProtocolClient {
   ) {
     this.maxInboundFrame = options?.maxInboundFrame ?? MAX_INBOUND_FRAME;
     this.maxOutboundFrame = options?.maxOutboundFrame ?? MAX_OUTBOUND_FRAME;
+    this.ignoreNonJsonLines = options?.ignoreNonJsonLines === true;
     this.stderrStream = createDiagnosticStream({
       emit: (line) => {
         if (STDERR_WARN_RE.test(line)) modelStderrLog.warn(line, { protocol: this.protocol, pid: child.pid });
@@ -254,6 +278,14 @@ export class ProtocolClient {
     return this.stderrStream.recentLines(limit);
   }
 
+  ignoredStdoutLines(): number {
+    return this.ignoredNonJsonLineCount;
+  }
+
+  isAlive(): boolean {
+    return !this.failure && this.child.exitCode == null && this.child.signalCode == null;
+  }
+
   private fail(error: HostError): void {
     if (this.failure) return;
     this.failure = error;
@@ -274,7 +306,25 @@ export class ProtocolClient {
       }
       const raw = this.queue.subarray(0, end).toString('utf8').trim();
       this.queue = this.queue.subarray(end + 1);
-      if (raw) this.dispatch(record(JSON.parse(raw)));
+      if (!raw) continue;
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(raw);
+      } catch (err) {
+        if (this.ignoreNonJsonLines) {
+          this.ignoredNonJsonLineCount += 1;
+          continue;
+        }
+        throw err;
+      }
+      if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+        if (this.ignoreNonJsonLines) {
+          this.ignoredNonJsonLineCount += 1;
+          continue;
+        }
+        throw new HostError('MODEL_PROTOCOL_ERROR');
+      }
+      this.dispatch(record(parsed));
     }
     if (this.queue.length > this.maxInboundFrame) {
       throw new HostError('MODEL_FRAME_TOO_LARGE', { actualBytes: this.queue.length, maxBytes: this.maxInboundFrame });
@@ -286,7 +336,14 @@ export class ProtocolClient {
       const method = frame.method;
       const id = frame.id;
       void Promise.resolve()
-        .then(() => this.request?.(method, record(frame.params)) ?? {})
+        .then(
+          () =>
+            this.request?.(
+              method,
+              record(frame.params),
+              typeof id === 'string' || typeof id === 'number' ? id : undefined,
+            ) ?? {},
+        )
         .then(
           (result) => this.write({ jsonrpc: '2.0', id, result }),
           () => this.write({ jsonrpc: '2.0', id, error: { code: -32000, message: 'Request refused' } }),

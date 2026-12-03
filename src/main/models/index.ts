@@ -75,11 +75,13 @@ export function createModels(
     opencode: createOpenCode(processes, join(root, 'opencode'), managed.executable),
     claude: createClaude(processes, join(root, 'claude')),
     antigravity: createAntigravity(processes, join(root, 'antigravity'), undefined, managed.executable),
-    'acp-plugin': createAcpPluginRuntime(processes),
+    'acp-plugin': createAcpPluginRuntime(processes, root),
     ...options.runtimes,
   };
   const settingsHandlers = modelSettings(store, secrets, runtimes, managed.status, {
     oauth,
+    runtimeRoot: root,
+    dataRoot,
     localScanContext: options.localScanContext,
     onAuthUrl: options.onAuthUrl,
   });

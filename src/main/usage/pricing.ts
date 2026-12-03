@@ -81,6 +81,8 @@ const OFFICIAL_FALLBACK_PRICES: Readonly<
   'o4-mini': { input: 1.1, output: 4.4, cacheRead: 0.275 },
   'gemini-2.5-pro': { input: 1.25, output: 10, cacheRead: 0.3125 },
   'gemini-2.5-flash': { input: 0.3, output: 2.5, cacheRead: 0.075 },
+  'deepseek-v4-pro': { input: 0.55, output: 2.19, cacheRead: 0.14 },
+  'deepseek-v4-flash': { input: 0.14, output: 0.55, cacheRead: 0.04 },
   'deepseek-chat': { input: 0.27, output: 1.1, cacheRead: 0.07 },
   'deepseek-reasoner': { input: 0.55, output: 2.19, cacheRead: 0.14 },
   'grok-4': { input: 3, output: 15, cacheRead: 0.75 },

@@ -225,8 +225,6 @@ lines.on('line', async line => {
     if (text.startsWith('/')) throw new Error('unescaped-slash');
     const nativePerm = await askHost('session/request_permission', { sessionId: 'acp-sess-1', toolCall: { name: 'shell' } });
     if (nativePerm?.outcome?.outcome !== 'cancelled') throw new Error('native-perm-not-cancelled');
-    const bridgePerm = await askHost('session/request_permission', { sessionId: 'acp-sess-1', toolCall: { name: 'mcp__tidehand__tidehand_0' } });
-    if (bridgePerm?.outcome?.outcome !== 'selected') throw new Error('bridge-perm-denied');
     const child = spawn(mcpServer.command, mcpServer.args, { stdio: ['pipe', 'pipe', 'pipe'] });
     const mcpLines = createInterface({ input: child.stdout });
     const mcpPending = new Map();
@@ -236,7 +234,11 @@ lines.on('line', async line => {
       child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\\n');
     });
     await callMcp(1, 'initialize', {});
-    const called = await callMcp(2, 'tools/call', { name: 'tidehand_0', arguments: { q: 'ping' } });
+    const listed = await callMcp(15, 'tools/list', {});
+    const exposedName = listed.result.tools[0].name;
+    const bridgePerm = await askHost('session/request_permission', { sessionId: 'acp-sess-1', toolCall: { name: 'mcp__tidehand__' + exposedName } });
+    if (bridgePerm?.outcome?.outcome !== 'selected') throw new Error('bridge-perm-denied');
+    const called = await callMcp(2, 'tools/call', { name: exposedName, arguments: { q: 'ping' } });
     child.kill();
     send({
       jsonrpc: '2.0', method: 'session/update',

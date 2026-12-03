@@ -356,6 +356,10 @@ export function ModelConnections(_props: { page?: string }) {
       <Show when={adding()}>
         <ProviderWizard
           initialKind={addingKind()}
+          onConnected={(connectionId) => {
+            setActive(connectionId);
+            void catalog.refresh();
+          }}
           onClose={() => {
             setAdding(false);
             setAddingKind(undefined);

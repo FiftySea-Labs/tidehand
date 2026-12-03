@@ -11,6 +11,7 @@ import {
 import type { ModelPrice } from '../../shared/model-routing';
 import { isManagedRuntime, type ManagedRuntime, type RuntimeStatus } from '../../shared/model-runtimes';
 import { refreshAccountQuota } from './account-quota';
+import { stableExposedToolName } from './acp';
 import { readExternalConnectionQuota, supportsConnectionQuota } from './quota-providers';
 import { providerPreset, modelProtocol } from '../../shared/provider-presets';
 import {
@@ -201,7 +202,13 @@ export function modelSettings(
   secrets: Secrets,
   runtime: Record<Kind, Runtime>,
   runtimeStatus?: (kind: ManagedRuntime) => RuntimeStatus,
-  extras?: { oauth: OAuthService; localScanContext?: () => LocalScanContext; onAuthUrl?: (url: string) => void },
+  extras?: {
+    oauth: OAuthService;
+    runtimeRoot?: string;
+    dataRoot?: string;
+    localScanContext?: () => LocalScanContext;
+    onAuthUrl?: (url: string) => void;
+  },
 ): Handlers {
   function orderConnections(connections: Connection[]) {
     return connections.sort(
@@ -547,7 +554,11 @@ export function modelSettings(
         profileId:
           currentKind === 'codex' || currentKind === 'claude' || currentKind === 'antigravity'
             ? (!identityChanged && previous?.profileId) || randomUUID()
-            : undefined,
+            : currentKind === 'acp-plugin'
+              ? input.resetAccount === true
+                ? randomUUID()
+                : previous?.profileId
+              : undefined,
         accountFingerprint: !identityChanged ? previous?.accountFingerprint : undefined,
         enabled:
           typeof input.enabled === 'boolean'
@@ -626,6 +637,12 @@ export function modelSettings(
         throw error;
       }
       if (replacement && previous?.secretId) await secrets.remove(previous.secretId).catch(() => {});
+      if (previous && (identityChanged || envMutated || connection.enabled === false)) {
+        runtime[previous.kind]?.evictConnection?.(previous.id);
+        if (currentKind !== previous.kind) {
+          runtime[currentKind]?.evictConnection?.(connection.id);
+        }
+      }
       return publicConnection(connection);
     },
     'models.setEnabled': (input) => {
@@ -638,6 +655,9 @@ export function modelSettings(
         version: connection.version + 1,
         enabled: input.enabled,
       });
+      if (!next.enabled) {
+        runtime[next.kind]?.evictConnection?.(next.id);
+      }
       return { ...publicConnection(next), affected: impacts(next.id, 'connection') };
     },
     'models.moveConnection': (input) => {
@@ -735,9 +755,12 @@ export function modelSettings(
       });
       if (connection.secretId) await secrets.remove(connection.secretId).catch(() => {});
       if (removed) await removeConnectionEnvVars(secrets, connection.id);
+      runtime[connection.kind]?.evictConnection?.(connection.id);
       if (connection.kind === 'codex') await runtime.codex.forgetProfile?.(connection).catch(() => {});
       if (connection.kind === 'claude') await runtime.claude.forgetProfile?.(connection).catch(() => {});
       if (connection.kind === 'antigravity') await runtime.antigravity.forgetProfile?.(connection).catch(() => {});
+      if (connection.kind === 'opencode') await runtime.opencode.forgetProfile?.(connection).catch(() => {});
+      if (connection.kind === 'acp-plugin') await runtime['acp-plugin'].forgetProfile?.(connection).catch(() => {});
       return { affected, removed };
     },
     'models.editModel': (input) => {
@@ -1134,7 +1157,13 @@ export function modelSettings(
             {
               role: 'user',
               content: probeTools
-                ? `Call the ${connection.kind === 'codex' || connection.kind === 'pi' ? 'tidehand_probe' : 'tidehand_0'} tool once.`
+                ? `Call the ${
+                    connection.kind === 'codex' || connection.kind === 'pi'
+                      ? 'tidehand_probe'
+                      : connection.kind === 'claude'
+                        ? 'tidehand_0'
+                        : stableExposedToolName('tidehand_probe')
+                  } tool once.`
                 : 'Reply with OK.',
             },
           ],
@@ -1218,6 +1247,8 @@ export function modelSettings(
           secrets,
           runtime,
           oauth: extras.oauth,
+          runtimeRoot: extras.runtimeRoot,
+          dataRoot: extras.dataRoot,
           connectionOf,
           publicConnection: (connection) => publicConnection(connection),
           storeCatalog,

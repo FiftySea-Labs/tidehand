@@ -263,4 +263,7 @@ export const zhCNErrors = defineTranslation(enErrors, {
   'errors.host.INVALID_MODEL_ENV_VAR':
     '环境变量无效：请使用大写字母、数字或下划线命名，为新增变量填写值，且不要覆盖受保护的系统与隔离目录键。',
   'errors.host.MODEL_TEST_UNAVAILABLE': '当前供应商类型暂不支持连接级测试。',
+  'errors.host.MODEL_NODE_VERSION_TOO_OLD':
+    '本机 Node.js 版本过低，无法运行 DeepSeek Harness。请先升级本机 Node.js 至 v24.9.0 及以上版本后重试。',
+  'errors.host.MODEL_TOOL_LOOP': '检测到连续多次相同的工具调用失败，已自动终止本轮以防止死循环。',
 });
