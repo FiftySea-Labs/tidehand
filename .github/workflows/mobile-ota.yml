@@ -212,6 +212,12 @@ jobs:
           EAS_OWNER: ${{ secrets.EAS_OWNER || vars.EAS_OWNER }}
           EAS_SLUG: ${{ vars.EAS_SLUG }}
           RUNTIME_VERSION: ${{ steps.runtime.outputs.runtime_version }}
+          TIDEHAND_TELEMETRY_ENDPOINT: ${{ vars.TIDEHAND_TELEMETRY_ENDPOINT != '' && (inputs.channel == 'preview' && 'https://telemetry-staging.tidehand.app/v1/ingest' || vars.TIDEHAND_TELEMETRY_ENDPOINT) || '' }}
+          EXPO_PUBLIC_TIDEHAND_TELEMETRY_ENDPOINT: ${{ vars.TIDEHAND_TELEMETRY_ENDPOINT != '' && (inputs.channel == 'preview' && 'https://telemetry-staging.tidehand.app/v1/ingest' || vars.TIDEHAND_TELEMETRY_ENDPOINT) || '' }}
+          TIDEHAND_TELEMETRY_ENV: ${{ inputs.channel == 'preview' && 'staging' || 'production' }}
+          EXPO_PUBLIC_TIDEHAND_TELEMETRY_ENV: ${{ inputs.channel == 'preview' && 'staging' || 'production' }}
+          TIDEHAND_SENTRY_DSN_MOBILE: ${{ secrets.TIDEHAND_SENTRY_DSN_MOBILE }}
+          EXPO_PUBLIC_TIDEHAND_SENTRY_DSN: ${{ secrets.TIDEHAND_SENTRY_DSN_MOBILE }}
         run: |
           rm -rf apps/mobile/.ota-export apps/mobile/.ota-expo-client.json
           (

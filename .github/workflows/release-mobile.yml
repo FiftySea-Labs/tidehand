@@ -189,6 +189,12 @@ jobs:
           EAS_PROJECT_ID: ${{ secrets.EAS_PROJECT_ID || vars.EAS_PROJECT_ID }}
           EAS_OWNER: ${{ secrets.EAS_OWNER || vars.EAS_OWNER }}
           EAS_SLUG: ${{ vars.EAS_SLUG }}
+          TIDEHAND_TELEMETRY_ENDPOINT: ${{ vars.TIDEHAND_TELEMETRY_ENDPOINT != '' && (inputs.profile == 'preview' && 'https://telemetry-staging.tidehand.app/v1/ingest' || vars.TIDEHAND_TELEMETRY_ENDPOINT) || '' }}
+          EXPO_PUBLIC_TIDEHAND_TELEMETRY_ENDPOINT: ${{ vars.TIDEHAND_TELEMETRY_ENDPOINT != '' && (inputs.profile == 'preview' && 'https://telemetry-staging.tidehand.app/v1/ingest' || vars.TIDEHAND_TELEMETRY_ENDPOINT) || '' }}
+          TIDEHAND_TELEMETRY_ENV: ${{ inputs.profile == 'preview' && 'staging' || 'production' }}
+          EXPO_PUBLIC_TIDEHAND_TELEMETRY_ENV: ${{ inputs.profile == 'preview' && 'staging' || 'production' }}
+          TIDEHAND_SENTRY_DSN_MOBILE: ${{ secrets.TIDEHAND_SENTRY_DSN_MOBILE }}
+          EXPO_PUBLIC_TIDEHAND_SENTRY_DSN: ${{ secrets.TIDEHAND_SENTRY_DSN_MOBILE }}
         run: |
           EXT="aab"
           if [[ "${{ inputs.profile }}" == "preview" ]]; then
@@ -328,6 +334,12 @@ jobs:
           EAS_SLUG: ${{ vars.EAS_SLUG }}
           TIDEHAND_MOBILE_OTA_URL: ${{ inputs.profile == 'preview' && 'https://ota-staging.tidehand.app/manifest' || 'https://ota.tidehand.app/manifest' }}
           TIDEHAND_MOBILE_POLICY_BASE_URL: ${{ inputs.profile == 'preview' && 'https://ota-staging.tidehand.app' || 'https://ota.tidehand.app' }}
+          TIDEHAND_TELEMETRY_ENDPOINT: ${{ vars.TIDEHAND_TELEMETRY_ENDPOINT != '' && (inputs.profile == 'preview' && 'https://telemetry-staging.tidehand.app/v1/ingest' || vars.TIDEHAND_TELEMETRY_ENDPOINT) || '' }}
+          EXPO_PUBLIC_TIDEHAND_TELEMETRY_ENDPOINT: ${{ vars.TIDEHAND_TELEMETRY_ENDPOINT != '' && (inputs.profile == 'preview' && 'https://telemetry-staging.tidehand.app/v1/ingest' || vars.TIDEHAND_TELEMETRY_ENDPOINT) || '' }}
+          TIDEHAND_TELEMETRY_ENV: ${{ inputs.profile == 'preview' && 'staging' || 'production' }}
+          EXPO_PUBLIC_TIDEHAND_TELEMETRY_ENV: ${{ inputs.profile == 'preview' && 'staging' || 'production' }}
+          TIDEHAND_SENTRY_DSN_MOBILE: ${{ secrets.TIDEHAND_SENTRY_DSN_MOBILE }}
+          EXPO_PUBLIC_TIDEHAND_SENTRY_DSN: ${{ secrets.TIDEHAND_SENTRY_DSN_MOBILE }}
         run: |
           set -euo pipefail
           npx expo prebuild --platform ios --non-interactive --clean
@@ -388,6 +400,12 @@ jobs:
           EAS_PROJECT_ID: ${{ secrets.EAS_PROJECT_ID || vars.EAS_PROJECT_ID }}
           EAS_OWNER: ${{ secrets.EAS_OWNER || vars.EAS_OWNER }}
           EAS_SLUG: ${{ vars.EAS_SLUG }}
+          TIDEHAND_TELEMETRY_ENDPOINT: ${{ vars.TIDEHAND_TELEMETRY_ENDPOINT != '' && (inputs.profile == 'preview' && 'https://telemetry-staging.tidehand.app/v1/ingest' || vars.TIDEHAND_TELEMETRY_ENDPOINT) || '' }}
+          EXPO_PUBLIC_TIDEHAND_TELEMETRY_ENDPOINT: ${{ vars.TIDEHAND_TELEMETRY_ENDPOINT != '' && (inputs.profile == 'preview' && 'https://telemetry-staging.tidehand.app/v1/ingest' || vars.TIDEHAND_TELEMETRY_ENDPOINT) || '' }}
+          TIDEHAND_TELEMETRY_ENV: ${{ inputs.profile == 'preview' && 'staging' || 'production' }}
+          EXPO_PUBLIC_TIDEHAND_TELEMETRY_ENV: ${{ inputs.profile == 'preview' && 'staging' || 'production' }}
+          TIDEHAND_SENTRY_DSN_MOBILE: ${{ secrets.TIDEHAND_SENTRY_DSN_MOBILE }}
+          EXPO_PUBLIC_TIDEHAND_SENTRY_DSN: ${{ secrets.TIDEHAND_SENTRY_DSN_MOBILE }}
         run: |
           npx --yes eas-cli build \
             --platform ios \
