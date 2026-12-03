@@ -183,3 +183,35 @@ test('BOT chat, Group chat, and Flow detail use AnchoredHeaderMenu and keep Keyb
   assert.doesNotMatch(groupScreen, /const GroupComposerContainer\s*=\s*anyModalOpen/);
   assert.doesNotMatch(groupScreen, /\{showInspector\s*\?/);
 });
+
+test('Tablet shell keeps all SafeModal instances persistently mounted outside conditional panes and split empty stages', () => {
+  const botsTab = readFileSync(join(mobileRoot, 'app/(tabs)/bots.tsx'), 'utf8');
+  assert.doesNotMatch(
+    botsTab,
+    /if\s*\(\s*shell\.showSplitEmptyStage\s*\)\s*\{\s*return\s*\(/,
+    'bots.tsx must keep GlobalSearchModal and SafeModals mounted when rendering TabletEmptyDetailStage',
+  );
+
+  const flowsTab = readFileSync(join(mobileRoot, 'app/(tabs)/flows.tsx'), 'utf8');
+  assert.doesNotMatch(
+    flowsTab,
+    /if\s*\(\s*shell\.showSplitEmptyStage\s*\)\s*\{\s*return\s*\(/,
+    'flows.tsx must keep GlobalSearchModal and SafeModals mounted when rendering TabletEmptyDetailStage',
+  );
+
+  const forbiddenModalPattern =
+    /<(?:SafeModal|GlobalSearchModal|HostSwitcherModal|BotEditorModal|FlowEditorModal|FlowRunInputSheet|ScheduleEditorModal|GroupCreateModal|RosterCreateActionSheet|RosterRowActionSheet|ManageGroupsAndSortModal)\b/;
+  for (const rel of ['src/components/TabletBotsMasterPane.tsx', 'src/components/TabletFlowsMasterPane.tsx']) {
+    const paneSrc = readFileSync(join(mobileRoot, rel), 'utf8')
+      .replace(/\/\*[\s\S]*?\*\//g, '')
+      .replace(/\/\/.*$/gm, '');
+    assert.doesNotMatch(
+      paneSrc,
+      forbiddenModalPattern,
+      `${rel} must delegate all modals to persistent TabletShellModals so drawer/sidebar collapse never unmounts animating modals`,
+    );
+  }
+
+  const shellSrc = readFileSync(join(mobileRoot, 'src/components/AdaptiveTabletShell.tsx'), 'utf8');
+  assert.match(shellSrc, /<TabletShellModals\b/);
+});

@@ -634,116 +634,122 @@ export default function FlowsTab() {
   const hostOnline = useHostSessionStore((s) => s.connectionState.kind === 'online');
   const activeHostName = useHostSessionStore((s) => s.activeHost?.hostName);
 
-  if (shell.showSplitEmptyStage) {
-    return (
-      <TabletEmptyDetailStage
-        domain="flows"
-        language={language}
-        hostLabel={activeHostName}
-        isOnline={hostOnline}
-        showSidebarToggle={!shell.geometry.showDockedMaster}
-        onToggleSidebar={shell.toggleSidebar}
-      />
-    );
-  }
-
   return (
     <SafeAreaView
       style={[styles.screen, { backgroundColor: theme.colors.background }]}
       edges={['top']}
       testID="flows.screen"
     >
-      <View
-        style={[
-          styles.topRow,
-          {
-            paddingHorizontal: adaptive.horizontalPadding,
-            paddingTop: 12,
-            paddingBottom: 10,
-            width: '100%',
-            maxWidth: adaptive.isWide ? adaptive.maxContentWidth : undefined,
-            alignSelf: 'center',
-          },
-        ]}
-      >
-        <Text
-          style={{ color: theme.colors.text, fontSize: 32, fontWeight: '700', letterSpacing: -0.7, paddingVertical: 4 }}
-        >
-          {translateMobile(language, 'tabFlows')}
-        </Text>
-        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-          {allowGlobalSearch ? (
-            <Pressable
-              onPress={() => setShowGlobalSearch(true)}
-              hitSlop={6}
-              accessibilityLabel={tMobile(language, 'mobile.bots.globalSearch')}
-              testID="flows.headerSearchButton"
-              style={({ pressed }) => [
-                styles.iconActionBtn,
-                {
-                  backgroundColor: pressed ? theme.colors.selected : theme.colors.surface,
-                  borderColor: theme.colors.border,
-                },
-              ]}
-            >
-              <Reicon name="search" color={theme.colors.text} size={16} boxSize={20} />
-            </Pressable>
-          ) : null}
-          {(segment === 'flows' && allowCreateFlow) || (segment === 'schedules' && allowEditSchedules) ? (
-            <Pressable
-              onPress={() => {
-                if (Platform.OS === 'ios') {
-                  void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
-                }
-                if (segment === 'flows') {
-                  setShowCreateFlow(true);
-                } else {
-                  setEditingSchedule(null);
-                  setShowScheduleEditor(true);
-                }
+      {shell.showSplitEmptyStage ? (
+        <TabletEmptyDetailStage
+          domain="flows"
+          language={language}
+          hostLabel={activeHostName}
+          isOnline={hostOnline}
+          showSidebarToggle={!shell.geometry.showDockedMaster}
+          onToggleSidebar={shell.toggleSidebar}
+        />
+      ) : (
+        <>
+          <View
+            style={[
+              styles.topRow,
+              {
+                paddingHorizontal: adaptive.horizontalPadding,
+                paddingTop: 12,
+                paddingBottom: 10,
+                width: '100%',
+                maxWidth: adaptive.isWide ? adaptive.maxContentWidth : undefined,
+                alignSelf: 'center',
+              },
+            ]}
+          >
+            <Text
+              style={{
+                color: theme.colors.text,
+                fontSize: 32,
+                fontWeight: '700',
+                letterSpacing: -0.7,
+                paddingVertical: 4,
               }}
-              hitSlop={6}
-              accessibilityLabel={
-                segment === 'flows'
-                  ? tMobile(language, 'mobile.flows.newFlow')
-                  : tMobile(language, 'mobile.flows.newSchedule')
-              }
-              testID="flows.headerCreateButton"
-              style={({ pressed }) => [
-                styles.iconActionBtn,
-                {
-                  backgroundColor: pressed ? theme.colors.selected : theme.colors.surface,
-                  borderColor: theme.colors.border,
-                },
-              ]}
             >
-              <Reicon name="plus" color={theme.colors.text} size={17} boxSize={20} />
-            </Pressable>
-          ) : null}
-        </View>
-      </View>
+              {translateMobile(language, 'tabFlows')}
+            </Text>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+              {allowGlobalSearch ? (
+                <Pressable
+                  onPress={() => setShowGlobalSearch(true)}
+                  hitSlop={6}
+                  accessibilityLabel={tMobile(language, 'mobile.bots.globalSearch')}
+                  testID="flows.headerSearchButton"
+                  style={({ pressed }) => [
+                    styles.iconActionBtn,
+                    {
+                      backgroundColor: pressed ? theme.colors.selected : theme.colors.surface,
+                      borderColor: theme.colors.border,
+                    },
+                  ]}
+                >
+                  <Reicon name="search" color={theme.colors.text} size={16} boxSize={20} />
+                </Pressable>
+              ) : null}
+              {(segment === 'flows' && allowCreateFlow) || (segment === 'schedules' && allowEditSchedules) ? (
+                <Pressable
+                  onPress={() => {
+                    if (Platform.OS === 'ios') {
+                      void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+                    }
+                    if (segment === 'flows') {
+                      setShowCreateFlow(true);
+                    } else {
+                      setEditingSchedule(null);
+                      setShowScheduleEditor(true);
+                    }
+                  }}
+                  hitSlop={6}
+                  accessibilityLabel={
+                    segment === 'flows'
+                      ? tMobile(language, 'mobile.flows.newFlow')
+                      : tMobile(language, 'mobile.flows.newSchedule')
+                  }
+                  testID="flows.headerCreateButton"
+                  style={({ pressed }) => [
+                    styles.iconActionBtn,
+                    {
+                      backgroundColor: pressed ? theme.colors.selected : theme.colors.surface,
+                      borderColor: theme.colors.border,
+                    },
+                  ]}
+                >
+                  <Reicon name="plus" color={theme.colors.text} size={17} boxSize={20} />
+                </Pressable>
+              ) : null}
+            </View>
+          </View>
 
-      <FlatList
-        data={listRows}
-        keyExtractor={keyExtractor}
-        renderItem={renderRow}
-        ListHeaderComponent={listHeader}
-        ListEmptyComponent={listEmpty}
-        initialNumToRender={12}
-        maxToRenderPerBatch={10}
-        windowSize={7}
-        removeClippedSubviews={Platform.OS === 'android'}
-        contentInsetAdjustmentBehavior="automatic"
-        contentContainerStyle={{
-          paddingHorizontal: adaptive.horizontalPadding,
-          paddingTop: 4,
-          paddingBottom: shell.geometry.showRail ? 28 : FLOATING_TAB_BAR_CLEARANCE + 16,
-          width: '100%',
-          maxWidth: adaptive.isWide ? adaptive.maxContentWidth : undefined,
-          alignSelf: 'center',
-        }}
-        refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => void handleRefresh()} />}
-      />
+          <FlatList
+            data={listRows}
+            keyExtractor={keyExtractor}
+            renderItem={renderRow}
+            ListHeaderComponent={listHeader}
+            ListEmptyComponent={listEmpty}
+            initialNumToRender={12}
+            maxToRenderPerBatch={10}
+            windowSize={7}
+            removeClippedSubviews={Platform.OS === 'android'}
+            contentInsetAdjustmentBehavior="automatic"
+            contentContainerStyle={{
+              paddingHorizontal: adaptive.horizontalPadding,
+              paddingTop: 4,
+              paddingBottom: shell.geometry.showRail ? 28 : FLOATING_TAB_BAR_CLEARANCE + 16,
+              width: '100%',
+              maxWidth: adaptive.isWide ? adaptive.maxContentWidth : undefined,
+              alignSelf: 'center',
+            }}
+            refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => void handleRefresh()} />}
+          />
+        </>
+      )}
 
       {/* Schedule Action Sheet (keep-mounted SafeModal to prevent iOS Fabric snapshot flash) */}
       <SafeModal

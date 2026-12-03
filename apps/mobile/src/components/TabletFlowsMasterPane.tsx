@@ -12,7 +12,6 @@ import {
 } from 'react-native';
 import { formatRemoteScheduleHuman } from '@tidehand/remote-protocol';
 import * as Haptics from 'expo-haptics';
-import { type Href, useRouter } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useShallow } from 'zustand/react/shallow';
 import { useRemoteActions } from '../context/RemoteAppContext';
@@ -25,16 +24,12 @@ import {
   canRunFlow,
 } from '../features/security/aclPermissions';
 import { tMobile, translateMobile } from '../i18n';
-import { useFlowStore, useHostSessionStore, useRosterStore } from '../stores/remoteStores';
+import { useFlowStore, useHostSessionStore } from '../stores/remoteStores';
 import { useMobileTheme } from '../theme/ThemeProvider';
 import { MobileFlowAvatar } from './EntityAvatar';
-import { FlowEditorModal } from './FlowEditorModal';
-import { FlowRunInputSheet } from './FlowRunInputSheet';
-import { GlobalSearchModal } from './GlobalSearchModal';
 import { Reicon } from './Reicon';
-import { ScheduleEditorModal } from './ScheduleEditorModal';
 
-type MasterSegment = 'flows' | 'schedules';
+export type FlowsMasterSegment = 'flows' | 'schedules';
 
 type FlowMasterRow =
   | { kind: 'flow'; key: string; flow: MobileFlowSummary; needsInput: boolean; runnable: boolean; isRunning: boolean }
@@ -44,17 +39,33 @@ const rowKeyExtractor = (row: FlowMasterRow) => row.key;
 
 /**
  * Unfrozen live Flows & Schedules sidebar list for the tablet Master column and
- * `medium` slide-over drawer. Rendered inside `AdaptiveTabletShell` outside `<Stack />`
- * so active flow run indicators remain live even when the Flows tab screen is frozen.
+ * `medium` slide-over drawer. All modals live persistently in `TabletShellModals`
+ * so closing the drawer or collapsing the sidebar never unmounts an animating `<SafeModal>`.
  */
 export const TabletFlowsMasterPane = React.memo(function TabletFlowsMasterPane(props: {
+  segment: FlowsMasterSegment;
+  onChangeSegment: (segment: FlowsMasterSegment) => void;
   activeFlowId: string | null;
   onSelectFlow: (flowId: string) => void;
-  onSelectBot?: (botId: string, sessionId?: string) => void;
-  onSelectGroup?: (groupId: string) => void;
+  onOpenFlowRun: (flowId: string, runId: string) => void;
+  onOpenRunInputSheet: (flow: MobileFlowSummary) => void;
+  onOpenSearch: () => void;
+  onOpenCreateFlow: () => void;
+  onOpenScheduleEditor: (rule: MobileScheduleSummary | null) => void;
   onCloseDrawer?: () => void;
 }) {
-  const router = useRouter();
+  const {
+    segment,
+    onChangeSegment,
+    activeFlowId,
+    onSelectFlow,
+    onOpenFlowRun,
+    onOpenRunInputSheet,
+    onOpenSearch,
+    onOpenCreateFlow,
+    onOpenScheduleEditor,
+    onCloseDrawer,
+  } = props;
   const insets = useSafeAreaInsets();
   const { theme } = useMobileTheme();
   const { language, effectiveAcl, hostCapabilities } = useHostSessionStore(
@@ -64,33 +75,15 @@ export const TabletFlowsMasterPane = React.memo(function TabletFlowsMasterPane(p
       hostCapabilities: s.hostCapabilities,
     })),
   );
-  const bots = useRosterStore((s) => s.bots);
   const { flows, schedules } = useFlowStore(
     useShallow((s) => ({
       flows: s.flows,
       schedules: s.schedules,
     })),
   );
-  const {
-    refreshWorkspace,
-    startFlow,
-    uploadAttachment,
-    listFlowTemplates,
-    saveFlow,
-    previewSchedule,
-    saveSchedule,
-    deleteSchedule,
-    toggleSchedule,
-    searchGlobal,
-  } = useRemoteActions();
+  const { refreshWorkspace, startFlow, toggleSchedule } = useRemoteActions();
 
-  const [segment, setSegment] = useState<MasterSegment>('flows');
   const [refreshing, setRefreshing] = useState(false);
-  const [runSheetFlow, setRunSheetFlow] = useState<MobileFlowSummary | null>(null);
-  const [showCreateFlow, setShowCreateFlow] = useState(false);
-  const [showScheduleEditor, setShowScheduleEditor] = useState(false);
-  const [editingSchedule, setEditingSchedule] = useState<MobileScheduleSummary | null>(null);
-  const [showGlobalSearch, setShowGlobalSearch] = useState(false);
 
   const allowCreateFlow = canManageFlowsOnHost(effectiveAcl, hostCapabilities);
   const allowEditSchedules = canEditSchedulesOnHost(effectiveAcl, hostCapabilities);
@@ -133,21 +126,19 @@ export const TabletFlowsMasterPane = React.memo(function TabletFlowsMasterPane(p
   const handleQuickRun = useCallback(
     async (flow: MobileFlowSummary, needsInput: boolean) => {
       if (needsInput) {
-        setRunSheetFlow(flow);
+        onOpenRunInputSheet(flow);
         return;
       }
       try {
         const runId = await startFlow(flow.id, {});
         if (runId) {
-          props.onCloseDrawer?.();
-          router.push(`/flows/${encodeURIComponent(flow.id)}/runs/${encodeURIComponent(runId)}` as Href);
+          onOpenFlowRun(flow.id, runId);
         }
       } catch {
-        // Flow detail screen surfaces full error context when opened.
-        props.onSelectFlow(flow.id);
+        onSelectFlow(flow.id);
       }
     },
-    [props, router, startFlow],
+    [onOpenFlowRun, onOpenRunInputSheet, onSelectFlow, startFlow],
   );
 
   const renderRow = useCallback(
@@ -158,10 +149,9 @@ export const TabletFlowsMasterPane = React.memo(function TabletFlowsMasterPane(p
           <Pressable
             onPress={() => {
               if (allowEditSchedules) {
-                setEditingSchedule(rule);
-                setShowScheduleEditor(true);
+                onOpenScheduleEditor(rule);
               } else if (rule.mode === 'flow' && rule.targetId) {
-                props.onSelectFlow(rule.targetId);
+                onSelectFlow(rule.targetId);
               }
             }}
             style={({ pressed }) => [styles.row, { backgroundColor: pressed ? theme.colors.quiet : 'transparent' }]}
@@ -186,7 +176,7 @@ export const TabletFlowsMasterPane = React.memo(function TabletFlowsMasterPane(p
       }
 
       const { flow, needsInput, runnable, isRunning } = item;
-      const selected = props.activeFlowId === flow.id;
+      const selected = activeFlowId === flow.id;
       const stepCount = flow.steps?.length ?? 0;
 
       return (
@@ -196,7 +186,7 @@ export const TabletFlowsMasterPane = React.memo(function TabletFlowsMasterPane(p
             if (Platform.OS === 'ios') {
               void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
             }
-            props.onSelectFlow(flow.id);
+            onSelectFlow(flow.id);
           }}
           style={({ pressed }) => [
             styles.row,
@@ -235,7 +225,22 @@ export const TabletFlowsMasterPane = React.memo(function TabletFlowsMasterPane(p
         </Pressable>
       );
     },
-    [allowEditSchedules, allowToggleSchedules, handleQuickRun, language, props, theme.colors, toggleSchedule],
+    [
+      activeFlowId,
+      allowEditSchedules,
+      allowToggleSchedules,
+      handleQuickRun,
+      language,
+      onOpenScheduleEditor,
+      onSelectFlow,
+      theme.colors.accent,
+      theme.colors.border,
+      theme.colors.muted,
+      theme.colors.quiet,
+      theme.colors.selected,
+      theme.colors.text,
+      toggleSchedule,
+    ],
   );
 
   const canCreate = segment === 'flows' ? allowCreateFlow : allowEditSchedules;
@@ -254,7 +259,7 @@ export const TabletFlowsMasterPane = React.memo(function TabletFlowsMasterPane(p
       <View style={[styles.header, { borderBottomColor: theme.colors.border }]}>
         <View style={[styles.segmentBar, { backgroundColor: theme.colors.quiet }]}>
           <Pressable
-            onPress={() => setSegment('flows')}
+            onPress={() => onChangeSegment('flows')}
             style={[styles.segmentBtn, segment === 'flows' ? { backgroundColor: theme.colors.surface } : null]}
           >
             <Text
@@ -271,7 +276,7 @@ export const TabletFlowsMasterPane = React.memo(function TabletFlowsMasterPane(p
             </Text>
           </Pressable>
           <Pressable
-            onPress={() => setSegment('schedules')}
+            onPress={() => onChangeSegment('schedules')}
             style={[styles.segmentBtn, segment === 'schedules' ? { backgroundColor: theme.colors.surface } : null]}
           >
             <Text
@@ -292,7 +297,7 @@ export const TabletFlowsMasterPane = React.memo(function TabletFlowsMasterPane(p
         <View style={styles.headerActions}>
           {allowGlobalSearch ? (
             <Pressable
-              onPress={() => setShowGlobalSearch(true)}
+              onPress={onOpenSearch}
               hitSlop={6}
               accessibilityRole="button"
               accessibilityLabel={tMobile(language, 'mobile.bots.globalSearch')}
@@ -308,10 +313,9 @@ export const TabletFlowsMasterPane = React.memo(function TabletFlowsMasterPane(p
             <Pressable
               onPress={() => {
                 if (segment === 'flows') {
-                  setShowCreateFlow(true);
+                  onOpenCreateFlow();
                 } else {
-                  setEditingSchedule(null);
-                  setShowScheduleEditor(true);
+                  onOpenScheduleEditor(null);
                 }
               }}
               hitSlop={6}
@@ -329,9 +333,9 @@ export const TabletFlowsMasterPane = React.memo(function TabletFlowsMasterPane(p
               <Reicon name="plus" color={theme.colors.textSecondary} size={18} />
             </Pressable>
           ) : null}
-          {props.onCloseDrawer ? (
+          {onCloseDrawer ? (
             <Pressable
-              onPress={props.onCloseDrawer}
+              onPress={onCloseDrawer}
               hitSlop={6}
               accessibilityRole="button"
               accessibilityLabel={tMobile(language, 'common.action.close')}
@@ -362,74 +366,6 @@ export const TabletFlowsMasterPane = React.memo(function TabletFlowsMasterPane(p
             </Text>
           </View>
         }
-      />
-
-      <FlowRunInputSheet
-        visible={Boolean(runSheetFlow)}
-        language={language}
-        flow={runSheetFlow}
-        onUploadAttachment={uploadAttachment}
-        onStartFlow={startFlow}
-        onStarted={(runId, fid) => {
-          props.onCloseDrawer?.();
-          router.push(`/flows/${encodeURIComponent(fid)}/runs/${encodeURIComponent(runId)}` as Href);
-        }}
-        onClose={() => setRunSheetFlow(null)}
-      />
-
-      <FlowEditorModal
-        visible={showCreateFlow}
-        language={language}
-        mode="create"
-        onLoadTemplates={listFlowTemplates}
-        onSaveFlow={saveFlow}
-        onSaved={(created) => props.onSelectFlow(created.id)}
-        onClose={() => setShowCreateFlow(false)}
-      />
-
-      <ScheduleEditorModal
-        visible={showScheduleEditor}
-        language={language}
-        rule={editingSchedule}
-        bots={bots}
-        flows={activeFlows}
-        onPreview={previewSchedule}
-        onSave={saveSchedule}
-        onDelete={deleteSchedule}
-        onClose={() => {
-          setShowScheduleEditor(false);
-          setEditingSchedule(null);
-        }}
-      />
-
-      <GlobalSearchModal
-        visible={showGlobalSearch}
-        language={language}
-        onSearch={searchGlobal}
-        onSelectHit={(hit) => {
-          if (hit.kind === 'flow') {
-            props.onSelectFlow(hit.id);
-          } else if (hit.kind === 'schedule') {
-            setSegment('schedules');
-          } else if (hit.kind === 'group_chat' && (hit.groupChatId || hit.id)) {
-            if (props.onSelectGroup) {
-              props.onSelectGroup(hit.groupChatId ?? hit.id);
-            } else {
-              router.push(`/groups/${encodeURIComponent(hit.groupChatId ?? hit.id)}` as Href);
-            }
-          } else if (hit.botId) {
-            if (props.onSelectBot) {
-              props.onSelectBot(hit.botId, hit.sessionId);
-            } else {
-              router.push(
-                (hit.sessionId
-                  ? `/bots/${encodeURIComponent(hit.botId)}?sessionId=${encodeURIComponent(hit.sessionId)}`
-                  : `/bots/${encodeURIComponent(hit.botId)}`) as Href,
-              );
-            }
-          }
-        }}
-        onClose={() => setShowGlobalSearch(false)}
       />
     </View>
   );

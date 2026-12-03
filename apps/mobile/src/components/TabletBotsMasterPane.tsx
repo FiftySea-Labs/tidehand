@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useMemo, useState } from 'react';
 import {
   FlatList,
   Platform,
@@ -10,7 +10,6 @@ import {
   type ListRenderItemInfo,
 } from 'react-native';
 import * as Haptics from 'expo-haptics';
-import { type Href, useRouter } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useShallow } from 'zustand/react/shallow';
 import { useRemoteActions } from '../context/RemoteAppContext';
@@ -23,17 +22,11 @@ import {
   getGroupAclMode,
   isOwnerAcl,
 } from '../features/security/aclPermissions';
-import { createModalTransitionController } from '../features/ui/modalTransition';
 import { tMobile, translateMobile } from '../i18n';
 import { useAttentionStore, useHostSessionStore, useRosterStore, useRunStreamStore } from '../stores/remoteStores';
 import { useMobileTheme } from '../theme/ThemeProvider';
-import { BotEditorModal } from './BotEditorModal';
 import { MobileBotAvatar, MobileGroupAvatar } from './EntityAvatar';
-import { GlobalSearchModal } from './GlobalSearchModal';
-import { GroupCreateModal } from './GroupChatModals';
-import { HostSwitcherModal } from './HostSwitcherModal';
 import { Reicon } from './Reicon';
-import { ManageGroupsAndSortModal, RosterCreateActionSheet, RosterRowActionSheet } from './RosterManagementModals';
 
 function formatHostPillLabel(raw?: string): string {
   const trimmed = raw?.trim();
@@ -72,30 +65,42 @@ const masterRowKeyExtractor = (row: MasterRow) => row.key;
  * Unfrozen live BOT & Group Chat sidebar list for the tablet Master column and
  * `medium` slide-over drawer. Rendered inside `AdaptiveTabletShell` outside `<Stack />`
  * so `enableFreeze(true)` never pauses live running dots or pending attention badges.
+ * All modals live persistently in `TabletShellModals` so closing the drawer or collapsing
+ * the sidebar never unmounts an animating `<SafeModal>`.
  */
 export const TabletBotsMasterPane = React.memo(function TabletBotsMasterPane(props: {
   activeEntityKind: 'bot' | 'group' | 'flow' | null;
   activeEntityId: string | null;
   onSelectBot: (botId: string, sessionId?: string) => void;
   onSelectGroup: (groupId: string) => void;
-  onSelectFlow?: (flowId: string) => void;
-  onSelectSchedules?: () => void;
+  onOpenHostSwitcher: () => void;
+  onOpenSearch: () => void;
+  onOpenCreate: () => void;
+  onOpenEntryActions: (entry: MobileRosterEntry) => void;
   onCloseDrawer?: () => void;
 }) {
-  const router = useRouter();
+  const {
+    activeEntityKind,
+    activeEntityId,
+    onSelectBot,
+    onSelectGroup,
+    onOpenHostSwitcher,
+    onOpenSearch,
+    onOpenCreate,
+    onOpenEntryActions,
+    onCloseDrawer,
+  } = props;
   const insets = useSafeAreaInsets();
   const { theme } = useMobileTheme();
-  const { language, connectionState, activeHost, hostPoolEntries, effectiveAcl, hostCapabilities } =
-    useHostSessionStore(
-      useShallow((s) => ({
-        language: s.language,
-        connectionState: s.connectionState,
-        activeHost: s.activeHost,
-        hostPoolEntries: s.hostPoolEntries,
-        effectiveAcl: s.effectiveAcl,
-        hostCapabilities: s.hostCapabilities,
-      })),
-    );
+  const { language, connectionState, activeHost, effectiveAcl, hostCapabilities } = useHostSessionStore(
+    useShallow((s) => ({
+      language: s.language,
+      connectionState: s.connectionState,
+      activeHost: s.activeHost,
+      effectiveAcl: s.effectiveAcl,
+      hostCapabilities: s.hostCapabilities,
+    })),
+  );
   const { bots, botGroups, groupChats, sidebarPrefs } = useRosterStore(
     useShallow((s) => ({
       bots: s.bots,
@@ -106,39 +111,10 @@ export const TabletBotsMasterPane = React.memo(function TabletBotsMasterPane(pro
   );
   const activeBotSet = useRunStreamStore((s) => s.activeBotIds);
   const attentions = useAttentionStore((s) => s.attentions);
-  const {
-    refreshWorkspace,
-    switchHost,
-    renameHost,
-    removeHost,
-    createBot,
-    createGroupChat,
-    createBotGroup,
-    renameBotGroup,
-    reorderBotGroups,
-    deleteBotGroup,
-    assignBotGroup,
-    toggleSidebarPin,
-    setSidebarSortMode,
-    reorderSidebarItems,
-    searchGlobal,
-  } = useRemoteActions();
+  const { refreshWorkspace } = useRemoteActions();
 
   const [refreshing, setRefreshing] = useState(false);
   const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({});
-  const [showHostSwitcher, setShowHostSwitcher] = useState(false);
-  const [showGlobalSearch, setShowGlobalSearch] = useState(false);
-  const [showCreateSheet, setShowCreateSheet] = useState(false);
-  const [showCreateBot, setShowCreateBot] = useState(false);
-  const [showCreateGroupChat, setShowCreateGroupChat] = useState(false);
-  const [showManageGroups, setShowManageGroups] = useState(false);
-  const [actionEntry, setActionEntry] = useState<MobileRosterEntry | null>(null);
-  const createMenuTransitionRef = useRef(createModalTransitionController());
-
-  useEffect(() => {
-    const controller = createMenuTransitionRef.current;
-    return () => controller.cancel();
-  }, []);
 
   const isOnline = connectionState.kind === 'online';
   const ownerAccess = isOwnerAcl(effectiveAcl);
@@ -156,7 +132,6 @@ export const TabletBotsMasterPane = React.memo(function TabletBotsMasterPane(pro
     return ids;
   }, [attentions]);
   const botsById = useMemo(() => new Map(bots.map((b) => [b.id, b])), [bots]);
-  const pinSet = useMemo(() => new Set((sidebarPrefs?.pins ?? []).map((p) => `${p.kind}:${p.id}`)), [sidebarPrefs]);
 
   const roster = useMemo(
     () =>
@@ -288,7 +263,7 @@ export const TabletBotsMasterPane = React.memo(function TabletBotsMasterPane(pro
 
       if (item.kind === 'groupChat') {
         const gc = item.entry.groupChat;
-        const selected = props.activeEntityKind === 'group' && props.activeEntityId === gc.id;
+        const selected = activeEntityKind === 'group' && activeEntityId === gc.id;
         return (
           <Pressable
             testID={`tabletMaster.group.${gc.id}`}
@@ -296,9 +271,9 @@ export const TabletBotsMasterPane = React.memo(function TabletBotsMasterPane(pro
               if (Platform.OS === 'ios') {
                 void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
               }
-              props.onSelectGroup(gc.id);
+              onSelectGroup(gc.id);
             }}
-            onLongPress={() => setActionEntry(item.entry)}
+            onLongPress={() => onOpenEntryActions(item.entry)}
             style={({ pressed }) => [
               styles.row,
               {
@@ -324,7 +299,7 @@ export const TabletBotsMasterPane = React.memo(function TabletBotsMasterPane(pro
       }
 
       const bot = item.entry.bot;
-      const selected = props.activeEntityKind === 'bot' && props.activeEntityId === bot.id;
+      const selected = activeEntityKind === 'bot' && activeEntityId === bot.id;
       const avatarState = item.hasPendingAttention ? 'waiting' : item.isRunning ? 'working' : 'idle';
 
       return (
@@ -334,9 +309,9 @@ export const TabletBotsMasterPane = React.memo(function TabletBotsMasterPane(pro
             if (Platform.OS === 'ios') {
               void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
             }
-            props.onSelectBot(bot.id);
+            onSelectBot(bot.id);
           }}
-          onLongPress={() => setActionEntry(item.entry)}
+          onLongPress={() => onOpenEntryActions(item.entry)}
           style={({ pressed }) => [
             styles.row,
             {
@@ -367,7 +342,20 @@ export const TabletBotsMasterPane = React.memo(function TabletBotsMasterPane(pro
         </Pressable>
       );
     },
-    [language, props, theme.colors],
+    [
+      activeEntityId,
+      activeEntityKind,
+      language,
+      onOpenEntryActions,
+      onSelectBot,
+      onSelectGroup,
+      theme.colors.accent,
+      theme.colors.muted,
+      theme.colors.quiet,
+      theme.colors.selected,
+      theme.colors.text,
+      theme.colors.warningFg,
+    ],
   );
 
   return (
@@ -383,7 +371,7 @@ export const TabletBotsMasterPane = React.memo(function TabletBotsMasterPane(pro
     >
       <View style={[styles.header, { borderBottomColor: theme.colors.border }]}>
         <Pressable
-          onPress={() => setShowHostSwitcher(true)}
+          onPress={onOpenHostSwitcher}
           style={({ pressed }) => [
             styles.hostPill,
             {
@@ -402,7 +390,7 @@ export const TabletBotsMasterPane = React.memo(function TabletBotsMasterPane(pro
         <View style={styles.headerActions}>
           {allowGlobalSearch ? (
             <Pressable
-              onPress={() => setShowGlobalSearch(true)}
+              onPress={onOpenSearch}
               hitSlop={6}
               accessibilityRole="button"
               accessibilityLabel={tMobile(language, 'mobile.bots.globalSearch')}
@@ -416,7 +404,7 @@ export const TabletBotsMasterPane = React.memo(function TabletBotsMasterPane(pro
           ) : null}
           {showPlusAction ? (
             <Pressable
-              onPress={() => setShowCreateSheet(true)}
+              onPress={onOpenCreate}
               hitSlop={6}
               accessibilityRole="button"
               accessibilityLabel={tMobile(language, 'mobile.bots.newBot')}
@@ -428,9 +416,9 @@ export const TabletBotsMasterPane = React.memo(function TabletBotsMasterPane(pro
               <Reicon name="plus" color={theme.colors.textSecondary} size={18} />
             </Pressable>
           ) : null}
-          {props.onCloseDrawer ? (
+          {onCloseDrawer ? (
             <Pressable
-              onPress={props.onCloseDrawer}
+              onPress={onCloseDrawer}
               hitSlop={6}
               accessibilityRole="button"
               accessibilityLabel={tMobile(language, 'common.action.close')}
@@ -459,122 +447,6 @@ export const TabletBotsMasterPane = React.memo(function TabletBotsMasterPane(pro
             </Text>
           </View>
         }
-      />
-
-      <HostSwitcherModal
-        visible={showHostSwitcher}
-        language={language}
-        entries={hostPoolEntries}
-        activeHostId={activeHost?.hostId ?? null}
-        onSwitch={(hostId) => {
-          setShowHostSwitcher(false);
-          void switchHost(hostId);
-        }}
-        onRename={renameHost}
-        onRemove={async (hostId) => {
-          const empty = await removeHost(hostId);
-          setShowHostSwitcher(false);
-          if (empty) router.replace('/pair');
-        }}
-        onAddNew={() => {
-          setShowHostSwitcher(false);
-          props.onCloseDrawer?.();
-          router.push('/pair');
-        }}
-        onClose={() => setShowHostSwitcher(false)}
-      />
-
-      <RosterRowActionSheet
-        entry={actionEntry}
-        language={language}
-        pinned={Boolean(actionEntry && pinSet.has(`${actionEntry.kind}:${actionEntry.id}`))}
-        ownerAccess={ownerAccess}
-        botGroups={botGroups}
-        onTogglePin={toggleSidebarPin}
-        onAssignGroup={assignBotGroup}
-        onCreateGroupWithMember={async (name, member) => {
-          await createBotGroup(name, [member]);
-        }}
-        onClose={() => setActionEntry(null)}
-      />
-
-      <RosterCreateActionSheet
-        visible={showCreateSheet}
-        language={language}
-        canCreateBot={allowCreateBot}
-        canStartGroupChat={ownerAccess && bots.length > 0}
-        onCreateBot={() => createMenuTransitionRef.current.scheduleAfterDismiss(() => setShowCreateBot(true))}
-        onStartGroupChat={() =>
-          createMenuTransitionRef.current.scheduleAfterDismiss(() => setShowCreateGroupChat(true))
-        }
-        onManageGroups={() => createMenuTransitionRef.current.scheduleAfterDismiss(() => setShowManageGroups(true))}
-        onClose={() => setShowCreateSheet(false)}
-        onDismiss={() => createMenuTransitionRef.current.notifyDismissed()}
-      />
-
-      <BotEditorModal
-        visible={showCreateBot}
-        language={language}
-        mode="create"
-        ownerAccess={ownerAccess}
-        botGroups={botGroups}
-        onSaveCreate={createBot}
-        onSaved={(created) => props.onSelectBot(created.id)}
-        onClose={() => setShowCreateBot(false)}
-      />
-
-      <ManageGroupsAndSortModal
-        visible={showManageGroups}
-        language={language}
-        ownerAccess={ownerAccess}
-        botGroups={botGroups}
-        sidebarPrefs={sidebarPrefs}
-        regularEntries={roster.regularEntries}
-        onCreateGroup={async (name) => {
-          await createBotGroup(name);
-        }}
-        onRenameGroup={renameBotGroup}
-        onReorderGroups={reorderBotGroups}
-        onDeleteGroup={deleteBotGroup}
-        onSetSortMode={setSidebarSortMode}
-        onReorderItems={reorderSidebarItems}
-        onClose={() => setShowManageGroups(false)}
-      />
-
-      <GroupCreateModal
-        visible={showCreateGroupChat}
-        language={language}
-        bots={bots}
-        botGroups={botGroups}
-        onCreateStandalone={createGroupChat}
-        onCreated={(gc) => props.onSelectGroup(gc.id)}
-        onClose={() => setShowCreateGroupChat(false)}
-      />
-
-      <GlobalSearchModal
-        visible={showGlobalSearch}
-        language={language}
-        onSearch={searchGlobal}
-        onSelectHit={(hit) => {
-          if (hit.kind === 'group_chat' && (hit.groupChatId || hit.id)) {
-            props.onSelectGroup(hit.groupChatId ?? hit.id);
-          } else if (hit.kind === 'flow') {
-            if (props.onSelectFlow) {
-              props.onSelectFlow(hit.id);
-            } else {
-              router.push(`/flows/${encodeURIComponent(hit.id)}` as Href);
-            }
-          } else if (hit.kind === 'schedule') {
-            if (props.onSelectSchedules) {
-              props.onSelectSchedules();
-            } else {
-              router.push('/(tabs)/flows?segment=schedules' as Href);
-            }
-          } else if (hit.botId) {
-            props.onSelectBot(hit.botId, hit.sessionId);
-          }
-        }}
-        onClose={() => setShowGlobalSearch(false)}
       />
     </View>
   );

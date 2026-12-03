@@ -1,0 +1,292 @@
+import React, { useEffect, useMemo, useRef } from 'react';
+import { type Href, useRouter } from 'expo-router';
+import { useShallow } from 'zustand/react/shallow';
+import { useRemoteActions } from '../context/RemoteAppContext';
+import type { MobileFlowSummary, MobileScheduleSummary } from '../features/flows/flowStore';
+import { partitionMobileRoster, type MobileRosterEntry } from '../features/groups/rosterLayout';
+import { canCreateBotOnHost, isOwnerAcl } from '../features/security/aclPermissions';
+import { createModalTransitionController } from '../features/ui/modalTransition';
+import { useFlowStore, useHostSessionStore, useRosterStore } from '../stores/remoteStores';
+import { BotEditorModal } from './BotEditorModal';
+import { FlowEditorModal } from './FlowEditorModal';
+import { FlowRunInputSheet } from './FlowRunInputSheet';
+import { GlobalSearchModal } from './GlobalSearchModal';
+import { GroupCreateModal } from './GroupChatModals';
+import { HostSwitcherModal } from './HostSwitcherModal';
+import { ManageGroupsAndSortModal, RosterCreateActionSheet, RosterRowActionSheet } from './RosterManagementModals';
+import { ScheduleEditorModal } from './ScheduleEditorModal';
+
+export interface TabletShellModalState {
+  showHostSwitcher: boolean;
+  showGlobalSearch: boolean;
+  showCreateSheet: boolean;
+  showCreateBot: boolean;
+  showCreateGroupChat: boolean;
+  showManageGroups: boolean;
+  actionEntry: MobileRosterEntry | null;
+  runSheetFlow: MobileFlowSummary | null;
+  showCreateFlow: boolean;
+  showScheduleEditor: boolean;
+  editingSchedule: MobileScheduleSummary | null;
+}
+
+export const INITIAL_TABLET_SHELL_MODAL_STATE: TabletShellModalState = {
+  showHostSwitcher: false,
+  showGlobalSearch: false,
+  showCreateSheet: false,
+  showCreateBot: false,
+  showCreateGroupChat: false,
+  showManageGroups: false,
+  actionEntry: null,
+  runSheetFlow: null,
+  showCreateFlow: false,
+  showScheduleEditor: false,
+  editingSchedule: null,
+};
+
+/**
+ * Permanently mounted modal host owned by `AdaptiveTabletShell`.
+ * Keeps all sidebar-triggered `<SafeModal>` instances alive across sidebar collapses,
+ * drawer dismissals, and Split View resizes so iOS Fabric modal exit animations never
+ * get unmounted mid-flight, while deduplicating `GlobalSearchModal` across domains.
+ */
+export const TabletShellModals = React.memo(function TabletShellModals(props: {
+  state: TabletShellModalState;
+  setState: React.Dispatch<React.SetStateAction<TabletShellModalState>>;
+  onSelectBot: (botId: string, sessionId?: string) => void;
+  onSelectGroup: (groupId: string) => void;
+  onSelectFlow: (flowId: string) => void;
+  onSelectSchedules: () => void;
+  onOpenFlowRun: (flowId: string, runId: string) => void;
+  onCloseDrawer: () => void;
+}) {
+  const router = useRouter();
+  const { state, setState, onSelectBot, onSelectGroup, onSelectFlow, onSelectSchedules, onOpenFlowRun, onCloseDrawer } =
+    props;
+  const { language, activeHost, hostPoolEntries, effectiveAcl, hostCapabilities } = useHostSessionStore(
+    useShallow((s) => ({
+      language: s.language,
+      activeHost: s.activeHost,
+      hostPoolEntries: s.hostPoolEntries,
+      effectiveAcl: s.effectiveAcl,
+      hostCapabilities: s.hostCapabilities,
+    })),
+  );
+  const { bots, botGroups, groupChats, sidebarPrefs } = useRosterStore(
+    useShallow((s) => ({
+      bots: s.bots,
+      botGroups: s.botGroups,
+      groupChats: s.groupChats,
+      sidebarPrefs: s.sidebarPrefs,
+    })),
+  );
+  const flows = useFlowStore((s) => s.flows);
+  const {
+    switchHost,
+    renameHost,
+    removeHost,
+    createBot,
+    createGroupChat,
+    createBotGroup,
+    renameBotGroup,
+    reorderBotGroups,
+    deleteBotGroup,
+    assignBotGroup,
+    toggleSidebarPin,
+    setSidebarSortMode,
+    reorderSidebarItems,
+    searchGlobal,
+    uploadAttachment,
+    startFlow,
+    listFlowTemplates,
+    saveFlow,
+    previewSchedule,
+    saveSchedule,
+    deleteSchedule,
+  } = useRemoteActions();
+
+  const createMenuTransitionRef = useRef(createModalTransitionController());
+  useEffect(() => {
+    const controller = createMenuTransitionRef.current;
+    return () => controller.cancel();
+  }, []);
+
+  const ownerAccess = isOwnerAcl(effectiveAcl);
+  const allowCreateBot = canCreateBotOnHost(effectiveAcl, hostCapabilities);
+  const pinSet = useMemo(() => new Set((sidebarPrefs?.pins ?? []).map((p) => `${p.kind}:${p.id}`)), [sidebarPrefs]);
+  const roster = useMemo(
+    () =>
+      partitionMobileRoster({
+        bots,
+        groupChats,
+        botGroups,
+        sidebarPrefs,
+        ownerAccess,
+      }),
+    [botGroups, bots, groupChats, ownerAccess, sidebarPrefs],
+  );
+  const activeFlows = useMemo(() => flows.filter((f) => !f.archived), [flows]);
+
+  return (
+    <>
+      <HostSwitcherModal
+        visible={state.showHostSwitcher}
+        language={language}
+        entries={hostPoolEntries}
+        activeHostId={activeHost?.hostId ?? null}
+        onSwitch={(hostId) => {
+          setState((prev) => ({ ...prev, showHostSwitcher: false }));
+          void switchHost(hostId);
+        }}
+        onRename={renameHost}
+        onRemove={async (hostId) => {
+          const empty = await removeHost(hostId);
+          setState((prev) => ({ ...prev, showHostSwitcher: false }));
+          if (empty) {
+            onCloseDrawer();
+            router.replace('/pair');
+          }
+        }}
+        onAddNew={() => {
+          setState((prev) => ({ ...prev, showHostSwitcher: false }));
+          onCloseDrawer();
+          router.push('/pair');
+        }}
+        onClose={() => setState((prev) => ({ ...prev, showHostSwitcher: false }))}
+      />
+
+      <RosterRowActionSheet
+        entry={state.actionEntry}
+        language={language}
+        pinned={Boolean(state.actionEntry && pinSet.has(`${state.actionEntry.kind}:${state.actionEntry.id}`))}
+        ownerAccess={ownerAccess}
+        botGroups={botGroups}
+        onTogglePin={toggleSidebarPin}
+        onAssignGroup={assignBotGroup}
+        onCreateGroupWithMember={async (name, member) => {
+          await createBotGroup(name, [member]);
+        }}
+        onClose={() => setState((prev) => ({ ...prev, actionEntry: null }))}
+      />
+
+      <RosterCreateActionSheet
+        visible={state.showCreateSheet}
+        language={language}
+        canCreateBot={allowCreateBot}
+        canStartGroupChat={ownerAccess && bots.length > 0}
+        onCreateBot={() =>
+          createMenuTransitionRef.current.scheduleAfterDismiss(() =>
+            setState((prev) => ({ ...prev, showCreateBot: true })),
+          )
+        }
+        onStartGroupChat={() =>
+          createMenuTransitionRef.current.scheduleAfterDismiss(() =>
+            setState((prev) => ({ ...prev, showCreateGroupChat: true })),
+          )
+        }
+        onManageGroups={() =>
+          createMenuTransitionRef.current.scheduleAfterDismiss(() =>
+            setState((prev) => ({ ...prev, showManageGroups: true })),
+          )
+        }
+        onClose={() => setState((prev) => ({ ...prev, showCreateSheet: false }))}
+        onDismiss={() => createMenuTransitionRef.current.notifyDismissed()}
+      />
+
+      <BotEditorModal
+        visible={state.showCreateBot}
+        language={language}
+        mode="create"
+        ownerAccess={ownerAccess}
+        botGroups={botGroups}
+        onSaveCreate={createBot}
+        onSaved={(created) => onSelectBot(created.id)}
+        onClose={() => setState((prev) => ({ ...prev, showCreateBot: false }))}
+      />
+
+      <ManageGroupsAndSortModal
+        visible={state.showManageGroups}
+        language={language}
+        ownerAccess={ownerAccess}
+        botGroups={botGroups}
+        sidebarPrefs={sidebarPrefs}
+        regularEntries={roster.regularEntries}
+        onCreateGroup={async (name) => {
+          await createBotGroup(name);
+        }}
+        onRenameGroup={renameBotGroup}
+        onReorderGroups={reorderBotGroups}
+        onDeleteGroup={deleteBotGroup}
+        onSetSortMode={setSidebarSortMode}
+        onReorderItems={reorderSidebarItems}
+        onClose={() => setState((prev) => ({ ...prev, showManageGroups: false }))}
+      />
+
+      <GroupCreateModal
+        visible={state.showCreateGroupChat}
+        language={language}
+        bots={bots}
+        botGroups={botGroups}
+        onCreateStandalone={createGroupChat}
+        onCreated={(gc) => onSelectGroup(gc.id)}
+        onClose={() => setState((prev) => ({ ...prev, showCreateGroupChat: false }))}
+      />
+
+      <FlowRunInputSheet
+        visible={Boolean(state.runSheetFlow)}
+        language={language}
+        flow={state.runSheetFlow}
+        onUploadAttachment={uploadAttachment}
+        onStartFlow={startFlow}
+        onStarted={(runId, fid) => {
+          setState((prev) => ({ ...prev, runSheetFlow: null }));
+          onOpenFlowRun(fid, runId);
+        }}
+        onClose={() => setState((prev) => ({ ...prev, runSheetFlow: null }))}
+      />
+
+      <FlowEditorModal
+        visible={state.showCreateFlow}
+        language={language}
+        mode="create"
+        onLoadTemplates={listFlowTemplates}
+        onSaveFlow={saveFlow}
+        onSaved={(created) => onSelectFlow(created.id)}
+        onClose={() => setState((prev) => ({ ...prev, showCreateFlow: false }))}
+      />
+
+      <ScheduleEditorModal
+        visible={state.showScheduleEditor}
+        language={language}
+        rule={state.editingSchedule}
+        bots={bots}
+        flows={activeFlows}
+        onPreview={previewSchedule}
+        onSave={saveSchedule}
+        onDelete={deleteSchedule}
+        onClose={() => setState((prev) => ({ ...prev, showScheduleEditor: false, editingSchedule: null }))}
+      />
+
+      <GlobalSearchModal
+        visible={state.showGlobalSearch}
+        language={language}
+        onSearch={searchGlobal}
+        onSelectHit={(hit) => {
+          setState((prev) => ({ ...prev, showGlobalSearch: false }));
+          if (hit.kind === 'group_chat' && (hit.groupChatId || hit.id)) {
+            onSelectGroup(hit.groupChatId ?? hit.id);
+          } else if (hit.kind === 'flow') {
+            onSelectFlow(hit.id);
+          } else if (hit.kind === 'schedule') {
+            onSelectSchedules();
+          } else if (hit.botId) {
+            onSelectBot(hit.botId, hit.sessionId);
+          } else if (hit.id) {
+            router.push(`/bots/${encodeURIComponent(hit.id)}` as Href);
+          }
+        }}
+        onClose={() => setState((prev) => ({ ...prev, showGlobalSearch: false }))}
+      />
+    </>
+  );
+});

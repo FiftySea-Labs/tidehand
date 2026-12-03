@@ -5,9 +5,11 @@ import test from 'node:test';
 import {
   clampMasterWidth,
   computeTabletShellGeometry,
+  parseTabletShellPrefs,
   resolveMasterSelectNavigationMode,
   resolveTabletAndroidBackAction,
   resolveTabletRouteContext,
+  serializeTabletShellPrefs,
   TABLET_DETAIL_MIN_WIDTH,
   TABLET_MASTER_DEFAULT_WIDTH,
   TABLET_MASTER_MAX_WIDTH,
@@ -190,9 +192,23 @@ test('Pad Phase 2 (AC-P2-1b): computeTabletShellGeometry enforces 3-tier widths,
   assert.equal(clampedAt960, at960Remaining - TABLET_DETAIL_MIN_WIDTH);
   assert.ok(at960Remaining - clampedAt960 >= TABLET_DETAIL_MIN_WIDTH);
 
-  // Navigation mode: replace on peer detail switches, push from tab root.
+  // Navigation mode: dismissAndReplace from sub-detail, replace on peer detail switches, push from tab root.
+  assert.equal(resolveMasterSelectNavigationMode(runDetail), 'dismissAndReplace');
   assert.equal(resolveMasterSelectNavigationMode(botDetail), 'replace');
   assert.equal(resolveMasterSelectNavigationMode(resolveTabletRouteContext('/(tabs)/bots')), 'push');
+
+  // Persisted sidebar width & collapse prefs round-trip and clamp out-of-range widths.
+  const serialized = serializeTabletShellPrefs({ masterWidth: 344, userCollapsed: true });
+  assert.deepEqual(parseTabletShellPrefs(serialized), { masterWidth: 344, userCollapsed: true });
+  assert.deepEqual(parseTabletShellPrefs(JSON.stringify({ masterWidth: 999, userCollapsed: false })), {
+    masterWidth: TABLET_MASTER_MAX_WIDTH,
+    userCollapsed: false,
+  });
+  assert.deepEqual(parseTabletShellPrefs(JSON.stringify({ masterWidth: 100, userCollapsed: false })), {
+    masterWidth: TABLET_MASTER_MIN_WIDTH,
+    userCollapsed: false,
+  });
+  assert.equal(parseTabletShellPrefs('not-json'), null);
 });
 
 test('Pad Phase 2 (AC-P2-5): resolveTabletAndroidBackAction enforces deterministic back priority', () => {
@@ -303,6 +319,14 @@ test('Pad Phase 2 (AC-P2-2/3/4/6): shell tree stability, sidebar toggles, DAG au
   assert.ok(shellSrc.includes("useKeyCommand(\n    'toggleSidebar'") || shellSrc.includes("'toggleSidebar'"));
   assert.ok(shellSrc.includes('enterModalKeyScope()'));
   assert.ok(shellSrc.includes('BackHandler.addEventListener'));
+  assert.ok(shellSrc.includes('!routeContext.hideRail'));
+  assert.ok(shellSrc.includes('SafeAreaInsetsContext.Provider'));
+  assert.ok(shellSrc.includes('zIndex: 5'));
+  assert.ok(shellSrc.includes("setFlowsMasterSegment('schedules')"));
+
+  const markSrc = fs.readFileSync(path.join(mobileRoot, 'src/components/ClaspTideMark.tsx'), 'utf8');
+  assert.ok(markSrc.includes('#E35A42'));
+  assert.ok(markSrc.includes('theme.colors.text'));
 
   const tabBarSrc = fs.readFileSync(path.join(mobileRoot, 'src/components/FloatingGlassTabBar.tsx'), 'utf8');
   assert.ok(tabBarSrc.includes('shell.geometry.showRail'));

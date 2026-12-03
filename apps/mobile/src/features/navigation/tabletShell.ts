@@ -44,6 +44,12 @@ export interface TabletShellGeometry {
 }
 
 export type TabletAndroidBackAction = 'passthrough' | 'closeDrawer' | 'navigateBots' | 'navigateBotsRoot';
+export type MasterSelectNavigationMode = 'dismissAndReplace' | 'replace' | 'push';
+
+export interface PersistedTabletShellPrefs {
+  masterWidth: number;
+  userCollapsed: boolean;
+}
 
 export const TABLET_RAIL_WIDTH = 68;
 export const TABLET_MASTER_DEFAULT_WIDTH = 300;
@@ -235,12 +241,45 @@ export function computeTabletShellGeometry(input: TabletShellGeometryInput): Tab
 }
 
 /**
- * Chooses `replace` when switching between peer detail screens in Master-Detail mode so
- * browsing items never bloats the back stack, and `push` when opening from a tab root so
- * shrinking to compact width still leaves a valid back target.
+ * Chooses how Master-Detail selection navigates without stranding stale screens:
+ * - `dismissAndReplace` from a sub-detail (`/flows/:id/runs/:runId`) so the old parent Flow is dismissed first
+ * - `replace` between peer detail screens so browsing never bloats the back stack
+ * - `push` from a tab root so shrinking to compact still leaves a valid back target
  */
-export function resolveMasterSelectNavigationMode(routeContext: TabletRouteContext): 'replace' | 'push' {
+export function resolveMasterSelectNavigationMode(routeContext: TabletRouteContext): MasterSelectNavigationMode {
+  if (routeContext.isSubDetail) return 'dismissAndReplace';
   return routeContext.isDetail ? 'replace' : 'push';
+}
+
+/**
+ * Parses persisted tablet sidebar width and collapse preferences safely,
+ * clamping width into the canonical `260..380pt` range.
+ */
+export function parseTabletShellPrefs(raw: string | null | undefined): PersistedTabletShellPrefs | null {
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw) as Partial<PersistedTabletShellPrefs>;
+    const rawWidth =
+      typeof parsed.masterWidth === 'number' && Number.isFinite(parsed.masterWidth)
+        ? parsed.masterWidth
+        : TABLET_MASTER_DEFAULT_WIDTH;
+    const masterWidth = Math.max(TABLET_MASTER_MIN_WIDTH, Math.min(TABLET_MASTER_MAX_WIDTH, Math.round(rawWidth)));
+    const userCollapsed = Boolean(parsed.userCollapsed);
+    return { masterWidth, userCollapsed };
+  } catch {
+    return null;
+  }
+}
+
+export function serializeTabletShellPrefs(prefs: PersistedTabletShellPrefs): string {
+  const masterWidth = Math.max(
+    TABLET_MASTER_MIN_WIDTH,
+    Math.min(TABLET_MASTER_MAX_WIDTH, Math.round(prefs.masterWidth)),
+  );
+  return JSON.stringify({
+    masterWidth,
+    userCollapsed: Boolean(prefs.userCollapsed),
+  });
 }
 
 /**
