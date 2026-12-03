@@ -3,7 +3,11 @@ import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import type { MobileActiveRunStream, MobileChatMessage } from './features/bots/botChatStore';
+import {
+  normalizeMobileFailedRunSummary,
+  type MobileActiveRunStream,
+  type MobileChatMessage,
+} from './features/bots/botChatStore';
 import {
   getRichContentCacheStats,
   parseInlineSpansCached,
@@ -365,4 +369,74 @@ test('Perf-9: shouldApplyRunSnapshot enforces monotonic lastSeq and createStream
   batcher.delete('r-1');
   await new Promise((r) => setTimeout(r, 35));
   assert.deepEqual(flushed, [{ 'r-2': 2 }], 'deleted key must not flush');
+});
+
+test('Failed run summary normalizes host payloads and respects session dismiss lifecycle', () => {
+  resetAllRemoteStores();
+  const normalized = normalizeMobileFailedRunSummary({
+    id: 'run-fail-1',
+    status: 'failed',
+    error: 'MODEL_DUPLICATE_DISPATCH',
+    errorDetail: { errRef: 'runtime/MODEL_DUPLICATE_DISPATCH', protocolMessage: 'Tool tool_describe not found' },
+    endedAt: 1796257622467,
+    timing: { durationMs: 1572 },
+    actualModel: { connectionName: 'DeepSeek', modelId: 'deepseek-flash' },
+    reasoning: 'Thinking before calling tool',
+    request: { input: { messageId: 'msg-15' } },
+  });
+  assert.ok(normalized);
+  assert.equal(normalized.runId, 'run-fail-1');
+  assert.equal(normalized.error, 'MODEL_DUPLICATE_DISPATCH');
+  assert.equal(normalized.modelLabel, 'DeepSeek · deepseek-flash');
+  assert.equal(normalized.durationMs, 1572);
+  assert.equal(normalized.userMessageId, 'msg-15');
+  assert.equal(normalized.reasoningText, 'Thinking before calling tool');
+
+  useRunStreamStore.getState().setSessionFailedRun('sess-1', normalized);
+  assert.equal(useRunStreamStore.getState().failedRunBySession['sess-1']?.runId, 'run-fail-1');
+
+  useRunStreamStore.getState().dismissSessionFailedRun('sess-1', 'run-fail-1');
+  assert.equal(useRunStreamStore.getState().failedRunBySession['sess-1'], undefined);
+
+  // Re-hydrating the same dismissed runId must stay hidden, while a newer failure shows immediately.
+  useRunStreamStore.getState().setSessionFailedRun('sess-1', normalized);
+  assert.equal(useRunStreamStore.getState().failedRunBySession['sess-1'], undefined);
+
+  useRunStreamStore.getState().setSessionFailedRun('sess-1', { ...normalized, runId: 'run-fail-2' });
+  assert.equal(useRunStreamStore.getState().failedRunBySession['sess-1']?.runId, 'run-fail-2');
+
+  // Same runId hydration after sparse live settled event must enrich modelLabel/durationMs/userMessageId without losing live source.
+  useRunStreamStore.getState().setSessionFailedRun('sess-2', {
+    runId: 'run-enrich-1',
+    status: 'failed',
+    error: 'MODEL_ENDPOINT_FAILED',
+    source: 'live',
+  });
+  useRunStreamStore.getState().setSessionFailedRun('sess-2', {
+    runId: 'run-enrich-1',
+    status: 'failed',
+    error: 'MODEL_ENDPOINT_FAILED',
+    modelLabel: 'DeepSeek · deepseek-flash',
+    durationMs: 1572,
+    userMessageId: 'msg-99',
+    retryable: true,
+    source: 'hydrated',
+  });
+  const enriched = useRunStreamStore.getState().failedRunBySession['sess-2'];
+  assert.equal(enriched?.modelLabel, 'DeepSeek · deepseek-flash');
+  assert.equal(enriched?.durationMs, 1572);
+  assert.equal(enriched?.userMessageId, 'msg-99');
+  assert.equal(enriched?.source, 'live');
+
+  // Non-bot_message triggers (e.g. proactive schedule/event) mark retryable=false.
+  const proactiveFailed = normalizeMobileFailedRunSummary({
+    id: 'run-proactive-1',
+    status: 'failed',
+    error: 'MODEL_RATE_LIMITED',
+    request: { trigger: 'schedule' },
+  });
+  assert.equal(proactiveFailed?.retryable, false);
+  assert.equal(proactiveFailed?.source, 'hydrated');
+
+  resetAllRemoteStores();
 });

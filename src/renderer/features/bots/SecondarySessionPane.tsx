@@ -11,6 +11,7 @@ import { ErrorNotice, Loading, Status } from '../../ui/live';
 import { StreamingIndicator } from '../../ui/StreamingIndicator';
 import type { A2uiUserAction } from '../../shared/execution/a2ui';
 import { A2uiCard } from '../../shared/execution/A2uiCard';
+import { ChatTurnErrorCard } from '../../shared/execution/ChatTurnErrorCard';
 import { MobileActionsCard } from '../../shared/execution/MobileActionsCard';
 import { ProactiveFeedbackCard } from '../../shared/execution/ProactiveFeedbackCard';
 import { annotatedFileName, burnAnnotationsToPng } from '../../shared/execution/annotation-burn-in';
@@ -120,6 +121,8 @@ export function SecondarySessionPane(props: {
       .filter((r) => r.status === 'queued' && r.id !== current?.id)
       .sort((a, b) => (a.queueOrder ?? a.createdAt) - (b.queueOrder ?? b.createdAt) || a.createdAt - b.createdAt);
   };
+  const [dismissedFailedRunId, setDismissedFailedRunId] = createSignal<string | null>(null);
+  const latestRun = () => sessionRuns()[0];
   const inProgress = () => !!activeRun();
   const interim = () => {
     const current = activeRun();
@@ -141,6 +144,7 @@ export function SecondarySessionPane(props: {
         setStagedAttachments([]);
         setStagedAnnotations({});
         setReplyTo(undefined);
+        setDismissedFailedRunId(null);
       }
     },
   );
@@ -196,6 +200,20 @@ export function SecondarySessionPane(props: {
     } finally {
       setBurningAnnotations(false);
     }
+  }
+
+  function retryRun(runId: string) {
+    if (inProgress() || props.bot.archived || session()?.archived) return;
+    setDismissedFailedRunId(null);
+    void action.execute(
+      () =>
+        invoke('conversations.retry', {
+          botId: props.bot.id,
+          runId,
+          requestId: requestId(),
+        }),
+      refreshHostViews,
+    );
   }
 
   function send(messageText: string, attachmentIds: string[], contextRefs?: StructuredContextRef[]) {
@@ -466,6 +484,31 @@ export function SecondarySessionPane(props: {
                   </Show>
                 </div>
               </article>
+            </Show>
+          </Show>
+
+          <Show when={latestRun()?.error && !inProgress() && dismissedFailedRunId() !== latestRun()?.id}>
+            <Show when={latestRun()}>
+              {(failed) => (
+                <ChatTurnErrorCard
+                  run={failed()}
+                  retrying={action.pending()}
+                  onRetry={props.bot.archived || session()?.archived ? undefined : () => retryRun(failed().id)}
+                  onEditAndResend={
+                    props.bot.archived || session()?.archived
+                      ? undefined
+                      : () => {
+                          const previous = transcript().findLast((item) => item.role === 'user' && !!item.text)?.text;
+                          if (previous) {
+                            setDraft(previous);
+                            inputEl?.focus();
+                          }
+                        }
+                  }
+                  onDismiss={() => setDismissedFailedRunId(failed().id)}
+                  onSwitched={refreshHostViews}
+                />
+              )}
             </Show>
           </Show>
         </div>

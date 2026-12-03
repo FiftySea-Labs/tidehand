@@ -46,6 +46,10 @@ export function ErrorNotice(props: {
     ) {
       return false;
     }
+    const ref = rawErrRef();
+    if (ref && code && ref.includes(code)) {
+      return false;
+    }
     return props.error instanceof HostFailure || typeof props.error === 'string';
   };
   const rawErrRef = () => {

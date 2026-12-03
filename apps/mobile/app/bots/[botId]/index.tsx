@@ -76,6 +76,7 @@ import type {
   MobileChatAttachment,
   MobileChatMessage,
   MobileConversationItem,
+  MobileFailedRunSummary,
   MobileModelCatalog,
 } from '../../../src/features/bots/botChatStore';
 import type {
@@ -1608,6 +1609,56 @@ export default function BotChatScreen() {
     }
   }
 
+  const [retryingFailedRunId, setRetryingFailedRunId] = useState<string | null>(null);
+  const retryingFailedRunRef = useRef<string | null>(null);
+
+  const handleRetryFailedRun = useCallback(
+    (failed: MobileFailedRunSummary) => {
+      if (!canChat || !resolvedSessionId) return;
+      if (retryingFailedRunRef.current === failed.runId) return;
+      retryingFailedRunRef.current = failed.runId;
+      setRetryingFailedRunId(failed.runId);
+      void retryBotMessage(botId, resolvedSessionId, failed.userMessageId, failed.runId)
+        .catch((err) => {
+          flashNotice(formatRemoteErrorMessage(err, language));
+        })
+        .finally(() => {
+          if (retryingFailedRunRef.current === failed.runId) {
+            retryingFailedRunRef.current = null;
+            setRetryingFailedRunId(null);
+          }
+        });
+    },
+    [botId, canChat, flashNotice, language, resolvedSessionId, retryBotMessage],
+  );
+
+  const handleEditLastUserMessage = useCallback(() => {
+    for (let i = messages.length - 1; i >= 0; i--) {
+      const item = messages[i];
+      if (item && item.role === 'user' && item.text.trim()) {
+        setDraft(item.text);
+        setTimeout(() => inputRef.current?.focus(), 60);
+        return;
+      }
+    }
+  }, [messages]);
+
+  const handleInspectFailedRun = useCallback(
+    (runId: string) => {
+      void handleInspectRun(runId);
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [inspectRunDetail],
+  );
+
+  const handleDismissFailedRun = useCallback(
+    (runId: string) => {
+      if (!resolvedSessionId) return;
+      useRunStreamStore.getState().dismissSessionFailedRun(resolvedSessionId, runId);
+    },
+    [resolvedSessionId],
+  );
+
   const topChromeHeight = insets.top + 56;
   const showComposerStatusStrip = canChat && !anyModalOpen && (chatKeyboardHeight > 0 || composerFocused);
   const composerExtraHeight =
@@ -1705,6 +1756,11 @@ export default function BotChatScreen() {
             onPromoteQueuedToSteer={promoteQueuedToSteer}
             onReorderQueuedMessages={reorderQueuedMessages}
             onCancelRun={cancelRun}
+            retryingFailedRunId={retryingFailedRunId}
+            onRetryFailedRun={canChat ? handleRetryFailedRun : undefined}
+            onEditLastMessage={canChat ? handleEditLastUserMessage : undefined}
+            onInspectFailedRun={handleInspectFailedRun}
+            onDismissFailedRun={handleDismissFailedRun}
             onNotice={flashNotice}
           />
         </View>

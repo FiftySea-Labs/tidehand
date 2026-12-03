@@ -17,19 +17,21 @@ import {
   renderMentionDisplayText,
   shouldAutoCollapseUserMessage,
 } from '@tidehand/composer-kit';
+import * as Haptics from 'expo-haptics';
 import { LegendList, type LegendListRef } from '@legendapp/list';
 import type { A2uiSurfaceActionInput, MobileAttentionItem } from '../features/attention/attentionStore';
-import type { MobileChatAttachment, MobileChatMessage } from '../features/bots/botChatStore';
+import type { MobileChatAttachment, MobileChatMessage, MobileFailedRunSummary } from '../features/bots/botChatStore';
 import type { MobileControlActionRecord } from '../features/bots/controlAndInsightsStore';
 import type { MobileArtifactRecord, MobileTurnChangeSetSummary } from '../features/files/diffAndFilesStore';
 import { formatRemoteErrorMessage } from '../features/security/aclPermissions';
 import { tMobile, translateMobile, type MobileLanguage } from '../i18n';
-import { useSessionQueued, useSessionStream } from '../stores/remoteStores';
+import { useSessionFailedRun, useSessionQueued, useSessionStream } from '../stores/remoteStores';
 import { useMobileTheme } from '../theme/ThemeProvider';
 import { useAdaptiveLayout } from './ResponsiveLayout';
 import { AppliedActionList } from './AppliedActionList';
 import { AttentionCard, InteractiveUiBlockCard } from './AttentionCard';
 import { ChatAttachmentGallery } from './ChatAttachmentGallery';
+import { ChatTurnErrorCard } from './ChatTurnErrorCard';
 import { MobileMentionText } from './MobileMentionText';
 import { Reicon } from './Reicon';
 import { RichMessageContent } from './RichMessageContent';
@@ -457,11 +459,18 @@ const BotLiveStreamFooter = React.memo(function BotLiveStreamFooter(props: {
   onPromoteQueuedToSteer: (sessionId: string, runId: string) => Promise<void>;
   onReorderQueuedMessages: (sessionId: string, runIds: string[]) => Promise<void>;
   onCancelRun: (runId: string) => Promise<void>;
+  retryingFailedRunId?: string | null;
+  onRetryFailedRun?: (failedRun: MobileFailedRunSummary) => void;
+  onEditLastMessage?: () => void;
+  onInspectFailedRun?: (runId: string) => void;
+  onDismissFailedRun?: (runId: string) => void;
   onNotice: (text: string) => void;
 }) {
   const { theme } = useMobileTheme();
   const sessionStream = useSessionStream(props.sessionId);
+  const failedRun = useSessionFailedRun(props.sessionId);
   const queuedItems = useSessionQueued(props.sessionId);
+  const lastNotifiedFailedRunRef = useRef<string | null>(null);
   const [editingQueuedRunId, setEditingQueuedRunId] = useState<string | null>(null);
   const [editingQueuedDraft, setEditingQueuedDraft] = useState('');
   const [attentionsCollapsed, setAttentionsCollapsed] = useState(false);
@@ -486,6 +495,13 @@ const BotLiveStreamFooter = React.memo(function BotLiveStreamFooter(props: {
   const clampedIdx = attentionCount > 0 ? Math.min(activeAttentionIdx, attentionCount - 1) : 0;
   const activeAttention = attentionCount > 0 ? props.inlineAttentions[clampedIdx] : undefined;
 
+  useEffect(() => {
+    if (failedRun && failedRun.source === 'live' && failedRun.runId !== lastNotifiedFailedRunRef.current) {
+      lastNotifiedFailedRunRef.current = failedRun.runId;
+      void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error).catch(() => {});
+    }
+  }, [failedRun]);
+
   const isStreaming =
     sessionStream?.status === 'running' || sessionStream?.status === 'queued' || sessionStream?.status === 'preparing';
 
@@ -498,7 +514,9 @@ const BotLiveStreamFooter = React.memo(function BotLiveStreamFooter(props: {
         sessionStream.uiBlocks?.length),
   );
 
-  if (!hasLiveBody && props.inlineAttentions.length === 0 && queuedItems.length === 0) {
+  const showFailedCard = Boolean(failedRun && !isStreaming);
+
+  if (!hasLiveBody && !showFailedCard && props.inlineAttentions.length === 0 && queuedItems.length === 0) {
     return null;
   }
 
@@ -524,6 +542,19 @@ const BotLiveStreamFooter = React.memo(function BotLiveStreamFooter(props: {
             />
           ))}
         </View>
+      ) : null}
+
+      {showFailedCard && failedRun ? (
+        <ChatTurnErrorCard
+          failedRun={failedRun}
+          language={props.language}
+          retrying={props.retryingFailedRunId === failedRun.runId}
+          onRetry={props.onRetryFailedRun ? () => props.onRetryFailedRun?.(failedRun) : undefined}
+          onEditAndResend={props.onEditLastMessage}
+          onInspectRun={props.onInspectFailedRun}
+          onDismiss={props.onDismissFailedRun}
+          onNotice={props.onNotice}
+        />
       ) : null}
 
       {attentionCount > 0 ? (
@@ -746,6 +777,11 @@ export interface BotChatMessageListProps {
   onPromoteQueuedToSteer: (sessionId: string, runId: string) => Promise<void>;
   onReorderQueuedMessages: (sessionId: string, runIds: string[]) => Promise<void>;
   onCancelRun: (runId: string) => Promise<void>;
+  retryingFailedRunId?: string | null;
+  onRetryFailedRun?: (failedRun: MobileFailedRunSummary) => void;
+  onEditLastMessage?: () => void;
+  onInspectFailedRun?: (runId: string) => void;
+  onDismissFailedRun?: (runId: string) => void;
   onNotice: (text: string) => void;
 }
 
@@ -907,6 +943,11 @@ export const BotChatMessageList = React.memo(function BotChatMessageList(props: 
           onPromoteQueuedToSteer={props.onPromoteQueuedToSteer}
           onReorderQueuedMessages={props.onReorderQueuedMessages}
           onCancelRun={props.onCancelRun}
+          retryingFailedRunId={props.retryingFailedRunId}
+          onRetryFailedRun={props.onRetryFailedRun}
+          onEditLastMessage={props.onEditLastMessage}
+          onInspectFailedRun={props.onInspectFailedRun}
+          onDismissFailedRun={props.onDismissFailedRun}
           onNotice={props.onNotice}
         />
       </View>
@@ -917,15 +958,20 @@ export const BotChatMessageList = React.memo(function BotChatMessageList(props: 
       props.inlineAttentions,
       props.language,
       props.onCancelRun,
+      props.onDismissFailedRun,
       props.onDownloadAttachment,
+      props.onEditLastMessage,
+      props.onInspectFailedRun,
       props.onLoadAttentionFullPayload,
       props.onNotice,
       props.onPromoteQueuedToSteer,
       props.onReorderQueuedMessages,
       props.onRespondAttention,
       props.onRespondSwitchOffer,
+      props.onRetryFailedRun,
       props.onSubmitA2ui,
       props.onUpdateQueuedMessage,
+      props.retryingFailedRunId,
       props.sessionId,
     ],
   );

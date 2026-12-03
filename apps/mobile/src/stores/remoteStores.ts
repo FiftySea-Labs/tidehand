@@ -6,6 +6,7 @@ import type {
   MobileBotSummary,
   MobileChatMessage,
   MobileConversationItem,
+  MobileFailedRunSummary,
 } from '../features/bots/botChatStore';
 import { projectStreamMessages } from '../features/bots/streamProjection';
 import type { MobileFlowSummary, MobileScheduleSummary } from '../features/flows/flowStore';
@@ -356,7 +357,12 @@ export const useChatStore = create<ChatStoreState>((set) => ({
 export interface RunStreamStoreState extends DerivedRunIndexes {
   activeRuns: Record<string, MobileActiveRunStream>;
   runTargets: Record<string, RemoteRunTarget>;
+  failedRunBySession: Record<string, MobileFailedRunSummary>;
+  dismissedFailedRunIds: ReadonlySet<string>;
   syncRuns: (activeRuns: Record<string, MobileActiveRunStream>, runTargets: Record<string, RemoteRunTarget>) => void;
+  setSessionFailedRun: (sessionId: string, failed: MobileFailedRunSummary | null) => void;
+  dismissSessionFailedRun: (sessionId: string, runId: string) => void;
+  clearAllFailedRuns: () => void;
 }
 
 export const useRunStreamStore = create<RunStreamStoreState>((set) => ({
@@ -366,6 +372,8 @@ export const useRunStreamStore = create<RunStreamStoreState>((set) => ({
   activeRunsByGroupSession: {},
   activeRunByFlow: {},
   activeBotIds: new Set<string>(),
+  failedRunBySession: {},
+  dismissedFailedRunIds: new Set<string>(),
   syncRuns: (activeRuns, runTargets) =>
     set((state) => {
       if (state.activeRuns === activeRuns && state.runTargets === runTargets) return state;
@@ -375,6 +383,78 @@ export const useRunStreamStore = create<RunStreamStoreState>((set) => ({
         runTargets,
         ...derived,
       };
+    }),
+  setSessionFailedRun: (sessionId, failed) =>
+    set((state) => {
+      if (!failed) {
+        if (!(sessionId in state.failedRunBySession)) return state;
+        const next = { ...state.failedRunBySession };
+        delete next[sessionId];
+        return { failedRunBySession: next };
+      }
+      if (state.dismissedFailedRunIds.has(failed.runId)) return state;
+      const prev = state.failedRunBySession[sessionId];
+      if (prev && prev.runId === failed.runId) {
+        const merged: MobileFailedRunSummary = {
+          ...prev,
+          ...failed,
+          errorDetail: failed.errorDetail ?? prev.errorDetail,
+          endedAt: failed.endedAt ?? prev.endedAt,
+          durationMs: failed.durationMs ?? prev.durationMs,
+          modelLabel: failed.modelLabel ?? prev.modelLabel,
+          reasoningText:
+            failed.reasoningText && failed.reasoningText.length >= (prev.reasoningText?.length ?? 0)
+              ? failed.reasoningText
+              : (prev.reasoningText ?? failed.reasoningText),
+          steps: failed.steps && failed.steps.length > 0 ? failed.steps : prev.steps,
+          userMessageId: failed.userMessageId ?? prev.userMessageId,
+          retryable: failed.retryable ?? prev.retryable,
+          // Keep 'live' once marked live so a subsequent hydration does not re-trigger or lose semantics.
+          source: prev.source === 'live' ? 'live' : (failed.source ?? prev.source),
+        };
+        const unchanged =
+          prev.status === merged.status &&
+          prev.error === merged.error &&
+          prev.modelLabel === merged.modelLabel &&
+          prev.durationMs === merged.durationMs &&
+          prev.userMessageId === merged.userMessageId &&
+          prev.retryable === merged.retryable &&
+          prev.source === merged.source &&
+          prev.reasoningText === merged.reasoningText &&
+          (prev.steps?.length ?? 0) === (merged.steps?.length ?? 0) &&
+          JSON.stringify(prev.errorDetail ?? null) === JSON.stringify(merged.errorDetail ?? null);
+        if (unchanged) return state;
+        return {
+          failedRunBySession: {
+            ...state.failedRunBySession,
+            [sessionId]: merged,
+          },
+        };
+      }
+      return {
+        failedRunBySession: {
+          ...state.failedRunBySession,
+          [sessionId]: failed,
+        },
+      };
+    }),
+  dismissSessionFailedRun: (sessionId, runId) =>
+    set((state) => {
+      const nextDismissed = new Set(state.dismissedFailedRunIds);
+      nextDismissed.add(runId);
+      const nextFailed = { ...state.failedRunBySession };
+      if (nextFailed[sessionId]?.runId === runId) {
+        delete nextFailed[sessionId];
+      }
+      return {
+        dismissedFailedRunIds: nextDismissed,
+        failedRunBySession: nextFailed,
+      };
+    }),
+  clearAllFailedRuns: () =>
+    set({
+      failedRunBySession: {},
+      dismissedFailedRunIds: new Set<string>(),
     }),
 }));
 
@@ -431,6 +511,8 @@ export const useBotConversations = (botId: string | undefined): readonly MobileC
   useChatStore((s) => (botId ? (s.conversationsByBot[botId] ?? EMPTY_CONVERSATIONS) : EMPTY_CONVERSATIONS));
 export const useSessionStream = (sessionId: string | undefined): MobileActiveRunStream | undefined =>
   useRunStreamStore((s) => (sessionId ? s.activeRunsBySession[sessionId] : undefined));
+export const useSessionFailedRun = (sessionId: string | undefined): MobileFailedRunSummary | undefined =>
+  useRunStreamStore((s) => (sessionId ? s.failedRunBySession[sessionId] : undefined));
 export const useGroupSessions = (groupChatId: string): readonly MobileGroupSession[] =>
   useChatStore((s) => s.groupSessionsByChat[groupChatId] ?? EMPTY_GROUP_SESSIONS);
 export const useGroupMessages = (sessionId: string | undefined): readonly MobileGroupMessage[] =>
@@ -483,6 +565,8 @@ export function resetAllRemoteStores(): void {
     activeRunsByGroupSession: {},
     activeRunByFlow: {},
     activeBotIds: new Set<string>(),
+    failedRunBySession: {},
+    dismissedFailedRunIds: new Set<string>(),
   });
   useFlowStore.setState({
     flows: [],

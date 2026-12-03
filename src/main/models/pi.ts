@@ -8,18 +8,19 @@ import { assertEndpointStatus, endpoint, readLimited } from './network';
 import { probeOllamaCapabilities, resolveOllamaRoot } from './ollama-capabilities';
 import { completion, executablePath, processEnv, ProtocolClient, workspace, type ChildProcesses } from './process';
 import { buildModelProxyEnv } from './proxy-env';
-import { piProxy } from './pi-proxy';
+import { piProxy, resolvePiToolBindings } from './pi-proxy';
 import type { ResolveRuntime } from './runtimes/manager';
 import { piRpcArguments } from './runtimes/probe';
 import { record, RunError, str, type ListedModel, type Runtime, type RuntimeOutput } from './types';
 
 function bridgeSource(baseUrl: string, tools: { name: string; description?: string; inputSchema: Data }[]): string {
-  const definitions = tools.map((tool, index) => {
+  const definitions = resolvePiToolBindings(tools).map(({ exposedName, tool }) => {
     const rawDescription = tool.description || tool.name;
-    const description = rawDescription.startsWith(`[${tool.name}]`)
-      ? rawDescription
-      : `[${tool.name}] ${rawDescription}`;
-    return { ...tool, name: 'tidehand_' + index, description };
+    const description =
+      exposedName === tool.name || rawDescription.startsWith(`[${tool.name}]`)
+        ? rawDescription
+        : `[${tool.name}] ${rawDescription}`;
+    return { ...tool, name: exposedName, description };
   });
   return [
     'const url = ' + JSON.stringify(baseUrl + '/tool') + ';',

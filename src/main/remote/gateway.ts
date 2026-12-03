@@ -321,6 +321,26 @@ export function createRemoteGateway(deps: RemoteGatewayDeps) {
             return st === 'queued' || st === 'running' || st === 'waiting_approval' || st === 'waiting_input';
           })
         : [];
+      const latestFailedRun = (() => {
+        if (!activeSessionId || !Array.isArray(scopedRuns)) return null;
+        const sessionRuns = scopedRuns
+          .filter((r) => {
+            if (!r || typeof r !== 'object') return false;
+            const req = (r as { request?: { target?: { sessionId?: unknown } } }).request;
+            return req?.target?.sessionId === activeSessionId;
+          })
+          .sort((a, b) => {
+            const ta = Number((a as { createdAt?: unknown }).createdAt ?? 0);
+            const tb = Number((b as { createdAt?: unknown }).createdAt ?? 0);
+            return tb - ta;
+          });
+        const newest = sessionRuns[0] as { status?: unknown; error?: unknown } | undefined;
+        if (!newest) return null;
+        if ((newest.status === 'failed' || newest.status === 'interrupted') && typeof newest.error === 'string') {
+          return newest;
+        }
+        return null;
+      })();
       const scopedTurnChanges =
         activeSessionId && turnChangesRes.ok
           ? aclEnforcer.filterRpcResult(
@@ -360,6 +380,7 @@ export function createRemoteGateway(deps: RemoteGatewayDeps) {
           page: rawPage,
           ...(etag ? { etag } : {}),
           activeRuns,
+          latestFailedRun,
           turnChanges: Array.isArray(scopedTurnChanges) ? scopedTurnChanges : [],
           controlActions: Array.isArray(scopedControlActions) ? scopedControlActions : [],
         },

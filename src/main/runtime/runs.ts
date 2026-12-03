@@ -243,7 +243,11 @@ export function createRuntime(store: WorkspaceStore, now = Date.now, parallelism
           id,
           'settled',
           { status, endedAt: now(), ...finalizedPatch },
-          { status, error: finalizedPatch.error },
+          {
+            status,
+            ...(finalizedPatch.error ? { error: finalizedPatch.error } : {}),
+            ...(finalizedPatch.errorDetail ? { errorDetail: finalizedPatch.errorDetail } : {}),
+          },
         );
         if (next.status === status) domains.settle(next, prepared);
       });
@@ -258,7 +262,7 @@ export function createRuntime(store: WorkspaceStore, now = Date.now, parallelism
           needsVerification: thisRunInDoubt(id),
           ...('text' in patch ? { text: patch.text } : {}),
         },
-        { status: 'interrupted' },
+        { status: 'interrupted', error: 'RESULT_PERSIST_FAILED' },
       );
     }
     attention.invalidateRun(id);
