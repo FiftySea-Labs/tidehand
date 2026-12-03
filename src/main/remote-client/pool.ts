@@ -53,6 +53,7 @@ export interface RemoteHostPublicEntry {
   subscriptionMode: 'full' | 'presence' | 'disconnected';
   pendingAttentionCount: number;
   effectiveAcl?: EffectiveAclView;
+  capabilities?: string[];
   hostVersion?: string;
   hostCommit?: string;
 }
@@ -1022,6 +1023,7 @@ export function createDesktopRemoteClientPool(options: DesktopRemoteClientPoolOp
     const data = cached.data;
     if (action === 'attention.list' && Array.isArray(data.attentions)) return { hit: true, value: data.attentions };
     if (action === 'botGroups.list' && Array.isArray(data.botGroups)) return { hit: true, value: data.botGroups };
+    if (action === 'flowGroups.list' && Array.isArray(data.flowGroups)) return { hit: true, value: data.flowGroups };
     if (action === 'sidebarPrefs.get' && data.sidebarPrefs !== undefined)
       return { hit: true, value: data.sidebarPrefs };
     if (action === 'groupChats.list' && Array.isArray(data.groupChats)) return { hit: true, value: data.groupChats };
@@ -1185,6 +1187,9 @@ export function createDesktopRemoteClientPool(options: DesktopRemoteClientPoolOp
           subscriptionMode: snap?.subscriptionMode ?? 'disconnected',
           pendingAttentionCount: snap?.pendingAttentionCount ?? 0,
           effectiveAcl: aclByHost.get(entry.hostId),
+          ...(sessions.get(entry.hostId)?.ready.capabilities
+            ? { capabilities: [...sessions.get(entry.hostId)!.ready.capabilities!] }
+            : {}),
           ...(buildInfoByHost.get(entry.hostId)?.hostVersion
             ? { hostVersion: buildInfoByHost.get(entry.hostId)!.hostVersion }
             : {}),

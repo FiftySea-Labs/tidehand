@@ -10,6 +10,7 @@ import {
   type FlowViewport,
 } from '../../../shared/flow-graph';
 import type { Data, Run } from '../../../shared/host';
+import { EntityActionMenu } from '../../app/EntityActionMenu';
 import {
   activeRunStatuses,
   createHostAction,
@@ -109,10 +110,12 @@ export function FlowPage(props: { flow: Flow; panel: WorkspacePanel; runId?: str
   >();
   const [rerunTarget, setRerunTarget] = createSignal<Run>();
   const [handoffTarget, setHandoffTarget] = createSignal<Run>();
+  const [inspectorMenuAnchor, setInspectorMenuAnchor] = createSignal<{ x: number; y: number }>();
   const [editing, setEditing] = createSignal(false);
   const [importing, setImporting] = createSignal(false);
   const [importText, setImportText] = createSignal('');
   const [archiveConfirm, setArchiveConfirm] = createSignal(false);
+  const [archiveError, setArchiveError] = createSignal<unknown>();
   const [notice, setNotice] = createSignal<string>();
   const [graphSaveError, setGraphSaveError] = createSignal<unknown>();
   const quickAction = createHostAction();
@@ -687,73 +690,37 @@ export function FlowPage(props: { flow: Flow; panel: WorkspacePanel; runId?: str
                   <button
                     type="button"
                     class="icon-button inspector-chrome-btn"
-                    popovertarget={moreMenuId}
+                    aria-haspopup="menu"
+                    aria-expanded={inspectorMenuAnchor() ? 'true' : 'false'}
                     aria-label={t('common.action.moreActions')}
                     title={t('common.action.moreActions')}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      if (inspectorMenuAnchor()) {
+                        setInspectorMenuAnchor(undefined);
+                        return;
+                      }
+                      const rect = e.currentTarget.getBoundingClientRect();
+                      setInspectorMenuAnchor({ x: rect.right - 216, y: rect.bottom + 6 });
+                    }}
                   >
                     <Icon name="more" />
                   </button>
-                  <div ref={moreMenuRef} id={moreMenuId} popover="auto" class="action-popover inspector-more-menu">
-                    <Show when={!props.flow.archived}>
-                      <button
-                        type="button"
-                        class="nav-link"
-                        onClick={() => {
-                          moreMenuRef?.hidePopover?.();
-                          setEditing(true);
+                  <Show when={inspectorMenuAnchor()}>
+                    {(anchor) => (
+                      <EntityActionMenu
+                        target={{
+                          kind: 'flow',
+                          id: props.flow.id,
+                          groupId: props.flow.groupId,
+                          archived: props.flow.archived,
+                          paused: props.flow.paused,
                         }}
-                      >
-                        <Icon name="edit" />
-                        <span>{t('desktop.flows.editBasics')}</span>
-                      </button>
-                      <button
-                        type="button"
-                        class="nav-link"
-                        onClick={() => {
-                          moreMenuRef?.hidePopover?.();
-                          togglePaused();
-                        }}
-                      >
-                        <Icon name={props.flow.paused ? 'play' : 'clock'} />
-                        <span>{props.flow.paused ? t('desktop.flows.resume') : t('desktop.flows.pause')}</span>
-                      </button>
-                    </Show>
-                    <button
-                      type="button"
-                      class="nav-link"
-                      onClick={() => {
-                        moreMenuRef?.hidePopover?.();
-                        exportFlowFile();
-                      }}
-                    >
-                      <Icon name="copy" />
-                      <span>{t('desktop.flows.exportFlowJson')}</span>
-                    </button>
-                    <button
-                      type="button"
-                      class="nav-link"
-                      onClick={() => {
-                        moreMenuRef?.hidePopover?.();
-                        setImporting(true);
-                      }}
-                    >
-                      <Icon name="upload" />
-                      <span>{t('desktop.flows.importFlowJson')}</span>
-                    </button>
-                    <button
-                      type="button"
-                      class="nav-link danger-link"
-                      onClick={() => {
-                        moreMenuRef?.hidePopover?.();
-                        setArchiveConfirm(true);
-                      }}
-                    >
-                      <Icon name="trash" />
-                      <span>
-                        {props.flow.archived ? t('desktop.flows.restoreFlow') : t('desktop.flows.archiveFlow')}
-                      </span>
-                    </button>
-                  </div>
+                        anchor={anchor()}
+                        onClose={() => setInspectorMenuAnchor(undefined)}
+                      />
+                    )}
+                  </Show>
                 </div>
               </Show>
             }
@@ -963,10 +930,20 @@ export function FlowPage(props: { flow: Flow; panel: WorkspacePanel; runId?: str
                 ? t('desktop.flows.restoreThisFlowToActive')
                 : t('desktop.flows.archiveThisFlowAndStop')}
             </p>
+            <ErrorNotice error={archiveError()} />
             <div class="dialog-footer-actions">
-              <Action onClick={() => setArchiveConfirm(false)}>{t('desktop.base.cancel')}</Action>
+              <Action
+                onClick={() => {
+                  setArchiveError(undefined);
+                  setArchiveConfirm(false);
+                }}
+              >
+                {t('desktop.base.cancel')}
+              </Action>
               <CommandButton
                 primary
+                suppressInlineError
+                onError={setArchiveError}
                 action={props.flow.archived ? 'flows.restore' : 'flows.archive'}
                 label={props.flow.archived ? t('desktop.flows.restoreFlow') : t('desktop.flows.archiveFlow')}
                 input={() => ({ id: props.flow.id, expectedVersion: props.flow.version })}

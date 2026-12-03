@@ -1,3 +1,4 @@
+import { resolveClientConnectionIndicator } from '@tidehand/remote-protocol';
 import { createSignal, Show } from 'solid-js';
 import type { JSX } from '@solidjs/web';
 import {
@@ -17,6 +18,7 @@ import {
   type RemoteHostPublicEntry,
 } from '../remote/remote-clients-types';
 import { Action, ChoiceGroup, KeyValues, PageHead } from '../../ui/components';
+import { ConnectionDot, connectionStatusLabel } from '../../ui/ConnectionDot';
 import { CommandButton, ErrorNotice, Loading, SwitchField } from '../../ui/live';
 import { FeedbackBundleModal } from './FeedbackBundleModal';
 import { LiveLogViewer } from './LiveLogViewer';
@@ -83,12 +85,7 @@ export function DiagnosticsSettings(props: { desktop?: boolean }) {
   }
 
   function formatRemoteRoute(host: RemoteHostPublicEntry): string {
-    if (host.connectionState.kind === 'online') {
-      if (host.connectionState.route === 'lan') return t('desktop.usage.lanDirect');
-      if (host.connectionState.route === 'overlay') return t('desktop.usage.overlayDirect');
-      return t('desktop.usage.e2eeRelay');
-    }
-    return t('desktop.nav.offline');
+    return connectionStatusLabel(resolveClientConnectionIndicator(host.connectionState).status);
   }
 
   function formatRemoteHostVersionText(host: RemoteHostPublicEntry): string {
@@ -231,6 +228,7 @@ export function DiagnosticsSettings(props: { desktop?: boolean }) {
                     buildRows.push([
                       t('desktop.usage.remoteHost'),
                       <span class="diag-build-value">
+                        <ConnectionDot status={resolveClientConnectionIndicator(remote.connectionState).status} />
                         <span>{formatRemoteHostVersionText(remote)}</span>
                         <Show when={remoteCopyText}>
                           {(copyText) => (

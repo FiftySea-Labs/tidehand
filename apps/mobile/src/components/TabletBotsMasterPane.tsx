@@ -24,7 +24,9 @@ import {
 } from '../features/security/aclPermissions';
 import { tMobile, translateMobile } from '../i18n';
 import { useAttentionStore, useHostSessionStore, useRosterStore, useRunStreamStore } from '../stores/remoteStores';
+import { resolveClientConnectionIndicator } from '@tidehand/remote-protocol';
 import { useMobileTheme } from '../theme/ThemeProvider';
+import { ConnectionDot } from './ConnectionDot';
 import { MobileBotAvatar, MobileGroupAvatar } from './EntityAvatar';
 import { Reicon } from './Reicon';
 
@@ -380,7 +382,7 @@ export const TabletBotsMasterPane = React.memo(function TabletBotsMasterPane(pro
             },
           ]}
         >
-          <View style={[styles.hostDot, { backgroundColor: isOnline ? theme.colors.success : theme.colors.muted }]} />
+          <ConnectionDot status={resolveClientConnectionIndicator(connectionState).status} size={8} />
           <Text style={[styles.hostLabel, { color: theme.colors.text }]} numberOfLines={1}>
             {formatHostPillLabel(activeHost?.hostName)}
           </Text>

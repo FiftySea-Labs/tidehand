@@ -32,8 +32,19 @@ export function TurnChangesCard(props: {
     if (props.disabled || !props.changeSet.isReversible || action.pending()) return;
     const nextAction = isUndone() ? 'reapply' : 'undo';
     const payload = props.flowId
-      ? { flowId: props.flowId, changeSetId: props.changeSet.id, action: nextAction }
-      : { botId: props.botId, sessionId: props.sessionId, changeSetId: props.changeSet.id, action: nextAction };
+      ? {
+          flowId: props.flowId,
+          changeSetId: props.changeSet.id,
+          action: nextAction,
+          ...(nextAction === 'undo' ? { confirmedHighRisk: true } : {}),
+        }
+      : {
+          botId: props.botId,
+          sessionId: props.sessionId,
+          changeSetId: props.changeSet.id,
+          action: nextAction,
+          ...(nextAction === 'undo' ? { confirmedHighRisk: true } : {}),
+        };
     void action.execute(
       () => invoke<TurnChangeActionResult>('turnChanges.applyAction', payload),
       () => refreshHostViews(),

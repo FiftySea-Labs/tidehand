@@ -113,12 +113,91 @@ strong {
 .icon {
   width: 24px;
   height: 24px;
-  display: inline-grid;
-  place-items: center;
-  flex: 0 0 24px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  vertical-align: middle;
+  line-height: 1;
+}
+.icon--xs {
+  width: 14px;
+  height: 14px;
+}
+.icon--sm {
+  width: 16px;
+  height: 16px;
+}
+.icon--md {
+  width: 20px;
+  height: 20px;
+}
+.icon--lg {
+  width: 24px;
+  height: 24px;
 }
 .icon svg {
   display: block;
+  max-width: 100%;
+  max-height: 100%;
+}
+.nav-link.is-pinned .icon,
+.picker-star-btn.is-starred .icon {
+  color: var(--accent);
+}
+
+/* Unified 4-state remote connection dot (gray disconnected, yellow pulsing connecting, green LAN, blue relay) */
+.connection-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex: none;
+  display: inline-block;
+  background: var(--muted);
+}
+.connection-dot.is-sm {
+  width: 7px;
+  height: 7px;
+}
+.connection-dot.is-disconnected {
+  background: var(--muted);
+}
+.connection-dot.is-connecting {
+  background: var(--status-warning);
+  animation: connectionDotPulse 1.2s var(--ease-move) infinite;
+}
+.connection-dot.is-lan {
+  background: var(--status-success);
+}
+.connection-dot.is-relay {
+  background: var(--status-info);
+}
+@keyframes connectionDotPulse {
+  0%,
+  100% {
+    opacity: 1;
+    transform: scale(1);
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--status-warning) 35%, transparent);
+  }
+  50% {
+    opacity: 0.42;
+    transform: scale(0.86);
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--status-warning) 18%, transparent);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .connection-dot.is-connecting {
+    animation: none;
+    opacity: 1;
+    transform: none;
+    box-shadow: none;
+  }
+}
+:root[data-motion="reduce"] .connection-dot.is-connecting {
+  animation: none;
+  opacity: 1;
+  transform: none;
+  box-shadow: none;
 }
 .icon-button {
   display: inline-grid;
@@ -389,6 +468,15 @@ strong {
   gap: 4px;
   font-weight: 500;
   white-space: nowrap;
+  transition:
+    color var(--motion-fast) var(--ease-out),
+    background-color var(--motion-fast) var(--ease-out),
+    border-color var(--motion-fast) var(--ease-out),
+    box-shadow var(--motion-fast) var(--ease-out),
+    transform var(--motion-instant) var(--ease-out);
+}
+.choices button:active {
+  transform: scale(0.98);
 }
 .choices button:hover {
   color: var(--text);
@@ -431,10 +519,49 @@ strong {
   border-radius: 20px;
   overflow: hidden;
   box-shadow: 0 16px 40px var(--shadow);
+  opacity: 0;
+  transform: translateY(6px) scale(0.985);
+  transition:
+    opacity var(--motion-exit) var(--ease-in),
+    transform var(--motion-exit) var(--ease-in),
+    overlay var(--motion-exit) allow-discrete,
+    display var(--motion-exit) allow-discrete;
+}
+.dialog[open] {
+  opacity: 1;
+  transform: translateY(0) scale(1);
+  transition:
+    opacity var(--motion-enter) var(--ease-out),
+    transform var(--motion-enter) var(--ease-out),
+    overlay var(--motion-enter) allow-discrete,
+    display var(--motion-enter) allow-discrete;
+}
+@starting-style {
+  .dialog[open] {
+    opacity: 0;
+    transform: translateY(6px) scale(0.985);
+  }
 }
 .dialog::backdrop {
   background: var(--overlay);
   backdrop-filter: blur(2px);
+  opacity: 0;
+  transition:
+    opacity var(--motion-exit) var(--ease-in),
+    overlay var(--motion-exit) allow-discrete,
+    display var(--motion-exit) allow-discrete;
+}
+.dialog[open]::backdrop {
+  opacity: 1;
+  transition:
+    opacity var(--motion-enter) var(--ease-out),
+    overlay var(--motion-enter) allow-discrete,
+    display var(--motion-enter) allow-discrete;
+}
+@starting-style {
+  .dialog[open]::backdrop {
+    opacity: 0;
+  }
 }
 .dialog-body {
   display: grid;

@@ -1,7 +1,8 @@
 import { Pressable, StyleSheet, Text, View } from 'react-native';
-import type { ConnectionState } from '@tidehand/remote-protocol';
+import { resolveClientConnectionIndicator, type ConnectionState } from '@tidehand/remote-protocol';
 import { translateMobile, type MobileLanguage } from '../i18n';
 import { useMobileTheme } from '../theme/ThemeProvider';
+import { ConnectionDot } from './ConnectionDot';
 
 export function StatusPill(props: {
   state: ConnectionState;
@@ -67,6 +68,8 @@ export function StatusPill(props: {
       break;
   }
 
+  const indicator = resolveClientConnectionIndicator(state);
+
   return (
     <View
       style={[
@@ -79,6 +82,7 @@ export function StatusPill(props: {
         },
       ]}
     >
+      <ConnectionDot status={indicator.status} size={8} />
       <Text
         style={[
           styles.label,

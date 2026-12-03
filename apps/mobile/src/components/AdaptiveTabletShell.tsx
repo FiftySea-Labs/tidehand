@@ -482,6 +482,9 @@ export function AdaptiveTabletShell(props: { children: React.ReactNode }) {
   const handleOpenEntryActions = useCallback((entry: MobileRosterEntry) => {
     setModalState((prev) => ({ ...prev, actionEntry: entry }));
   }, []);
+  const handleOpenFlowActions = useCallback((flow: MobileFlowSummary) => {
+    setModalState((prev) => ({ ...prev, actionFlow: flow }));
+  }, []);
   const handleOpenRunInputSheet = useCallback((flow: MobileFlowSummary) => {
     setModalState((prev) => ({ ...prev, runSheetFlow: flow }));
   }, []);
@@ -586,6 +589,7 @@ export function AdaptiveTabletShell(props: { children: React.ReactNode }) {
                   onOpenSearch={handleOpenSearch}
                   onOpenCreateFlow={handleOpenCreateFlow}
                   onOpenScheduleEditor={handleOpenScheduleEditor}
+                  onOpenFlowActions={handleOpenFlowActions}
                 />
               ) : (
                 <TabletBotsMasterPane
@@ -642,6 +646,7 @@ export function AdaptiveTabletShell(props: { children: React.ReactNode }) {
                     onOpenSearch={handleOpenSearch}
                     onOpenCreateFlow={handleOpenCreateFlow}
                     onOpenScheduleEditor={handleOpenScheduleEditor}
+                    onOpenFlowActions={handleOpenFlowActions}
                     onCloseDrawer={closeOverlayDrawer}
                   />
                 ) : (

@@ -27,12 +27,14 @@ import { useIsFocused } from '@react-navigation/native';
 import { KeyboardStickyView } from 'react-native-keyboard-controller';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useShallow } from 'zustand/react/shallow';
+import { resolveClientConnectionIndicator } from '@tidehand/remote-protocol';
 import { renderMentionDisplayText, type MentionCandidate, type SlashCommandSpec } from '@tidehand/composer-kit';
 import { AdaptiveSheetModal } from '../../../src/components/AdaptiveSheetFrame';
 import { useSplitDetailRoot, useTabletShell } from '../../../src/components/AdaptiveTabletShell';
 import { AnchoredHeaderMenu } from '../../../src/components/AnchoredHeaderMenu';
 import { ArtifactPreviewModal, type MobileArtifactPreviewPayload } from '../../../src/components/ArtifactPreviewModal';
 import { BotChatMessageList } from '../../../src/components/BotChatStreamView';
+import { ConnectionDot } from '../../../src/components/ConnectionDot';
 import { createInitialBottomScrollTracker } from '../../../src/features/bots/initialScrollBottom';
 import { BotEditorModal } from '../../../src/components/BotEditorModal';
 import {
@@ -1835,18 +1837,23 @@ export default function BotChatScreen() {
                     else if (st === 'running') runningCount += 1;
                   }
                   if (isStreaming && runningCount === 0) runningCount = 1;
-                  const dotBg = !isOnline
-                    ? theme.colors.muted
-                    : hasAwaiting
-                      ? theme.colors.warning
-                      : hasErr
-                        ? theme.colors.danger
-                        : runningCount > 0
-                          ? theme.colors.accent
+                  const connIndicator = resolveClientConnectionIndicator(connectionState);
+                  const dotBg = hasAwaiting
+                    ? theme.colors.warning
+                    : hasErr
+                      ? theme.colors.danger
+                      : runningCount > 0
+                        ? theme.colors.accent
+                        : connIndicator.status === 'relay'
+                          ? theme.colors.info
                           : theme.colors.success;
                   return (
                     <>
-                      <View style={[styles.titleDot, { backgroundColor: dotBg }]} />
+                      {!isOnline ? (
+                        <ConnectionDot status={connIndicator.status} size={8} />
+                      ) : (
+                        <View style={[styles.titleDot, { backgroundColor: dotBg }]} />
+                      )}
                       <Text
                         style={{ color: theme.colors.text, fontSize: 14, fontWeight: '600', flexShrink: 1 }}
                         numberOfLines={1}
@@ -2275,10 +2282,10 @@ export default function BotChatScreen() {
                       ]}
                     >
                       <Reicon
-                        name="sliders"
+                        name="sparkles"
                         color={resolvedModelSelection.unavailable ? theme.colors.dangerFg : theme.colors.muted}
-                        size={12}
-                        boxSize={14}
+                        size={13}
+                        boxSize={15}
                       />
                       <Text
                         style={{

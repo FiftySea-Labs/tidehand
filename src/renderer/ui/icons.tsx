@@ -1,10 +1,13 @@
 import type { IconFunction } from 'reicon/createIcon';
 import AlertCircle from 'reicon/icons/AlertCircle';
+import AlignHSpacing from 'reicon/icons/AlignHSpacing';
+import ArchiveBox from 'reicon/icons/ArchiveBox';
 import ArrowLeft from 'reicon/icons/ArrowLeft';
 import ArrowSwapHorizontal from 'reicon/icons/ArrowSwapHorizontal';
 import ArrowUp from 'reicon/icons/ArrowUp';
 import ArrowUpRight from 'reicon/icons/ArrowUpRight';
 import Bell from 'reicon/icons/Bell';
+import BranchUp from 'reicon/icons/BranchUp';
 import Calendar from 'reicon/icons/Calendar';
 import ChartBar from 'reicon/icons/ChartBar';
 import ChatRound from 'reicon/icons/ChatRound';
@@ -49,13 +52,18 @@ import Menu from 'reicon/icons/Menu';
 import Microphone from 'reicon/icons/Microphone';
 import Monitor from 'reicon/icons/Monitor';
 import Moon from 'reicon/icons/Moon';
+import More from 'reicon/icons/More';
 import MoreH from 'reicon/icons/MoreH';
 import Palette from 'reicon/icons/Palette';
 import Paperclip from 'reicon/icons/Paperclip';
+import Pause from 'reicon/icons/Pause';
 import Play from 'reicon/icons/Play';
 import Plug from 'reicon/icons/Plug';
 import Plus from 'reicon/icons/Plus';
+import Redo from 'reicon/icons/Redo';
 import Refresh from 'reicon/icons/Refresh';
+import Reply from 'reicon/icons/Reply';
+import RotateLeft from 'reicon/icons/RotateLeft';
 import Search from 'reicon/icons/Search';
 import Settings from 'reicon/icons/Settings';
 import Shield from 'reicon/icons/Shield';
@@ -64,16 +72,20 @@ import SidebarRight from 'reicon/icons/SidebarRight';
 import Sliders from 'reicon/icons/Sliders';
 import Sparkles from 'reicon/icons/Sparkles';
 import Star from 'reicon/icons/Star';
+import Stop from 'reicon/icons/Stop';
 import Sun from 'reicon/icons/Sun';
 import TerminalSquare from 'reicon/icons/TerminalSquare';
 import Thumbtack from 'reicon/icons/Thumbtack';
 import Trash from 'reicon/icons/Trash';
+import Undo from 'reicon/icons/Undo';
 import Upload from 'reicon/icons/Upload';
 import User from 'reicon/icons/User';
+import VolumeUp from 'reicon/icons/VolumeUp';
 import X from 'reicon/icons/X';
 
 export const icons = {
   alertCircle: AlertCircle,
+  archive: ArchiveBox,
   back: ArrowLeft,
   send: ArrowUp,
   arrowUpRight: ArrowUpRight,
@@ -94,6 +106,7 @@ export const icons = {
   database: Database,
   devices: Devices,
   download: Download,
+  dragHandle: More,
   edit: Edit,
   expand: Expand,
   eye: Eye,
@@ -104,6 +117,7 @@ export const icons = {
   filePdf: FilePdf,
   film: Film,
   folder: FolderOpen,
+  fork: BranchUp,
   globe: Globe,
   grid: Grid4,
   help: HelpCircle,
@@ -125,11 +139,15 @@ export const icons = {
   more: MoreH,
   palette: Palette,
   attachment: Paperclip,
+  pause: Pause,
   pin: Thumbtack,
   play: Play,
   plug: Plug,
   plus: Plus,
+  redo: Redo,
   refresh: Refresh,
+  reply: Reply,
+  restore: RotateLeft,
   search: Search,
   settings: Settings,
   shield: Shield,
@@ -138,25 +156,43 @@ export const icons = {
   sliders: Sliders,
   sparkles: Sparkles,
   star: Star,
+  stop: Stop,
   sun: Sun,
   swap: ArrowSwapHorizontal,
   terminal: TerminalSquare,
+  tidy: AlignHSpacing,
   trash: Trash,
+  undo: Undo,
   upload: Upload,
   user: User,
+  volume: VolumeUp,
   close: X,
 } satisfies Record<string, IconFunction>;
 
 export type IconName = keyof typeof icons;
+export type IconSizePreset = 'xs' | 'sm' | 'md' | 'lg';
+export type IconSize = IconSizePreset | number;
+
+const ICON_PRESET_PX: Record<IconSizePreset, number> = {
+  xs: 12,
+  sm: 14,
+  md: 16,
+  lg: 18,
+};
 
 const iconSvgCache = new Map<string, string>();
 
-function getIconSvg(name: IconName, filled = false): string {
-  const key = filled ? `${name}:F` : `${name}:O`;
+function resolveIconPx(size: IconSize | undefined): number {
+  if (typeof size === 'number') return size;
+  return ICON_PRESET_PX[size ?? 'lg'];
+}
+
+function getIconSvg(name: IconName, filled = false, sizePx = 18): string {
+  const key = `${name}:${filled ? 'F' : 'O'}:${sizePx}`;
   let cached = iconSvgCache.get(key);
   if (cached === undefined) {
     cached = icons[name].toSvg({
-      size: 18,
+      size: sizePx,
       weight: filled ? 'Filled' : 'Outline',
       strokeWidth: 1.5,
       attrs: { focusable: 'false' },
@@ -166,8 +202,22 @@ function getIconSvg(name: IconName, filled = false): string {
   return cached;
 }
 
-export function Icon(props: { name: IconName; filled?: boolean }) {
-  return <span class="icon" aria-hidden="true" innerHTML={getIconSvg(props.name, props.filled)} />;
+export function Icon(props: { name: IconName; filled?: boolean; size?: IconSize; class?: string }) {
+  const sizeClass = () => {
+    const preset = typeof props.size === 'string' ? ` icon--${props.size}` : '';
+    const extra = props.class ? ` ${props.class}` : '';
+    return `icon${preset}${extra}`;
+  };
+  const customStyle = () =>
+    typeof props.size === 'number' ? { width: `${props.size + 2}px`, height: `${props.size + 2}px` } : undefined;
+  return (
+    <span
+      class={sizeClass()}
+      style={customStyle()}
+      aria-hidden="true"
+      innerHTML={getIconSvg(props.name, props.filled, resolveIconPx(props.size))}
+    />
+  );
 }
 
 export function TideMark() {

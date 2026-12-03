@@ -114,8 +114,8 @@ export function inferWatchedScopes(action: string): readonly string[] | null {
   if (action === 'flows.history') {
     return ['runs', 'flows'];
   }
-  if (action.startsWith('flows.')) {
-    return ['flows', 'flow_definition_versions'];
+  if (action.startsWith('flows.') || action.startsWith('flowGroups.')) {
+    return ['flows', 'flow_groups', 'flow_definition_versions'];
   }
   if (action.startsWith('schedules.')) {
     return ['schedules', 'schedule_occurrences', 'schedule_open_items', 'runs'];

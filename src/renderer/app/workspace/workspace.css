@@ -93,7 +93,8 @@
 }
 .entity-scroll {
   min-height: 0;
-  overflow: auto;
+  overflow-x: hidden;
+  overflow-y: auto;
   scrollbar-width: thin;
 }
 .entity-scroll.is-full-bleed {
@@ -636,7 +637,7 @@ button.inspector-group-row:hover,
   box-shadow: var(--shadow-dock);
   display: grid;
   gap: 2px;
-  animation: popoverReveal var(--motion-fast) var(--ease-out);
+  animation: popoverFloatIn var(--motion-fast) var(--ease-out);
 }
 .inspector-policy-option {
   display: flex;

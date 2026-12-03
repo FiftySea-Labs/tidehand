@@ -608,7 +608,12 @@ export function McpSettings(props: { initialTab?: AppsTab } = {}) {
                         <CommandButton
                           action="tools.setEnabled"
                           label={server.enabled ? t('desktop.bots.pause') : t('common.action.enable')}
-                          input={() => ({ id: server.id, expectedVersion: server.version, enabled: !server.enabled })}
+                          input={() => ({
+                            id: server.id,
+                            expectedVersion: server.version,
+                            enabled: !server.enabled,
+                            confirmedHighRisk: true,
+                          })}
                         />
                         <RemoteLockBox inline>
                           <CommandButton

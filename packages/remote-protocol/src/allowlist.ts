@@ -110,6 +110,13 @@ export const REMOTE_CAPABILITY_ACTIONS: Readonly<Record<string, { capability: st
   'sidebarPrefs.togglePin': { capability: 'bot-groups-v1', kind: 'write' },
   'sidebarPrefs.setSortMode': { capability: 'bot-groups-v1', kind: 'write' },
   'sidebarPrefs.reorder': { capability: 'bot-groups-v1', kind: 'write' },
+  // Flow Grouping (flow-groups-v1)
+  'flowGroups.list': { capability: 'flow-groups-v1', kind: 'read' },
+  'flowGroups.create': { capability: 'flow-groups-v1', kind: 'write' },
+  'flowGroups.rename': { capability: 'flow-groups-v1', kind: 'write' },
+  'flowGroups.reorder': { capability: 'flow-groups-v1', kind: 'write' },
+  'flowGroups.assign': { capability: 'flow-groups-v1', kind: 'write' },
+  'flowGroups.delete': { capability: 'flow-groups-v1', kind: 'write' },
   // Native Multi-BOT Group Chats (group-chat-v1)
   'groupChats.list': { capability: 'group-chat-v1', kind: 'read' },
   'groupChats.get': { capability: 'group-chat-v1', kind: 'read' },
@@ -311,6 +318,7 @@ export const REMOTE_ACTION_ALLOWLIST: ReadonlySet<string> = new Set([...REMOTE_R
 export const COALESCABLE_READ_ACTIONS: ReadonlySet<string> = new Set([
   'bots.list',
   'botGroups.list',
+  'flowGroups.list',
   'groupChats.list',
   'flows.list',
   'runs.list',
@@ -340,6 +348,7 @@ export const DEFAULT_REMOTE_RPC_TIMEOUT_MS = 20_000;
 export const REMOTE_ACTION_TIMEOUT_MS: Readonly<Record<string, number>> = {
   'bots.list': 12_000,
   'botGroups.list': 12_000,
+  'flowGroups.list': 12_000,
   'groupChats.list': 12_000,
   'groupChats.sessions.list': 12_000,
   'groupChats.messages.page': 12_000,

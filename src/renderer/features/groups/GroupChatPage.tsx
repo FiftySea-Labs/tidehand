@@ -7,6 +7,7 @@ import {
 import type { DesktopTranslate } from '@tidehand/i18n/desktop';
 import { createEffect, createMemo, createSignal, For, onCleanup, Show } from 'solid-js';
 import type { Run } from '../../../shared/host';
+import { EntityActionMenu } from '../../app/EntityActionMenu';
 import {
   activeRunStatuses,
   createHostAction,
@@ -92,6 +93,7 @@ export function GroupChatPage(props: {
   const runs = createHostQuery<Run[]>('runs.list', () => ({}), true);
   const action = createHostAction();
 
+  const [inspectorMenuAnchor, setInspectorMenuAnchor] = createSignal<{ x: number; y: number }>();
   const [replyTo, setReplyTo] = createSignal<GroupMessage>();
   const [copiedId, setCopiedId] = createSignal<string>();
   const [expandedUserIds, setExpandedUserIds] = createSignal<Record<string, boolean>>({});
@@ -161,7 +163,9 @@ export function GroupChatPage(props: {
       const items = transcript();
       const last = items.at(-1);
       const streaming = liveStreamingRuns();
-      const streamSig = streaming.map((r) => `${r.id}:${r.text.length}`).join('|');
+      const streamSig = streaming
+        .map((r) => `${r.id}:${r.text.length}:${r.reasoning?.length ?? 0}:${r.steps?.length ?? 0}`)
+        .join('|');
       return {
         sessionKey: sid ? `${props.groupChat.id}:${sid}` : undefined,
         count: items.length + streaming.length,
@@ -281,6 +285,43 @@ export function GroupChatPage(props: {
       }
       scrollRef={bindScrollRef}
       panel={props.panel}
+      inspectorActions={
+        <div class="inspector-more-wrap">
+          <button
+            type="button"
+            class="icon-button inspector-chrome-btn"
+            aria-haspopup="menu"
+            aria-expanded={inspectorMenuAnchor() ? 'true' : 'false'}
+            aria-label={t('common.action.moreActions')}
+            title={t('common.action.moreActions')}
+            onClick={(e) => {
+              e.stopPropagation();
+              if (inspectorMenuAnchor()) {
+                setInspectorMenuAnchor(undefined);
+                return;
+              }
+              const rect = e.currentTarget.getBoundingClientRect();
+              setInspectorMenuAnchor({ x: rect.right - 216, y: rect.bottom + 6 });
+            }}
+          >
+            <Icon name="more" />
+          </button>
+          <Show when={inspectorMenuAnchor()}>
+            {(anchor) => (
+              <EntityActionMenu
+                target={{
+                  kind: 'group',
+                  id: props.groupChat.id,
+                  groupId: props.groupChat.groupId,
+                  archived: props.groupChat.archived,
+                }}
+                anchor={anchor()}
+                onClose={() => setInspectorMenuAnchor(undefined)}
+              />
+            )}
+          </Show>
+        </div>
+      }
       inspector={
         <Show when={props.panel.open}>
           <GroupInspector
@@ -433,7 +474,7 @@ export function GroupChatPage(props: {
                                 class="assistant-fold-pill"
                                 onClick={() => setFoldedBotIds((prev) => ({ ...prev, [msg.id]: true }))}
                               >
-                                <Icon name="up" />
+                                <Icon name="up" size="xs" />
                                 <span>{t('common.longMsg.collapseReply')}</span>
                               </button>
                             </Show>
@@ -448,7 +489,18 @@ export function GroupChatPage(props: {
                       }
                     >
                       {(summary) => (
-                        <div class="assistant-folded-card">
+                        <div
+                          class="assistant-folded-card"
+                          role="button"
+                          tabindex={0}
+                          onClick={() => setFoldedBotIds((prev) => ({ ...prev, [msg.id]: false }))}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter' || e.key === ' ') {
+                              e.preventDefault();
+                              setFoldedBotIds((prev) => ({ ...prev, [msg.id]: false }));
+                            }
+                          }}
+                        >
                           <Avatar bot={senderBot} size="small" />
                           <div class="assistant-folded-copy">
                             <strong>{summary().headline}</strong>
@@ -464,10 +516,13 @@ export function GroupChatPage(props: {
                           <button
                             type="button"
                             class="assistant-expand-pill"
-                            onClick={() => setFoldedBotIds((prev) => ({ ...prev, [msg.id]: false }))}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setFoldedBotIds((prev) => ({ ...prev, [msg.id]: false }));
+                            }}
                           >
                             <span>{t('common.longMsg.expandReply')}</span>
-                            <Icon name="down" />
+                            <Icon name="down" size="xs" />
                           </button>
                         </div>
                       )}
@@ -537,7 +592,7 @@ export function GroupChatPage(props: {
                       <strong>{senderBot().name}</strong>
                       <span class="group-routing-badge">{t('desktop.nav.responding')}</span>
                     </div>
-                    <MessageSteps run={run()} active />
+                    <MessageSteps run={run()} active hasFinalText={Boolean(run().text.trim())} />
                     <Show
                       when={run().text.trim()}
                       fallback={

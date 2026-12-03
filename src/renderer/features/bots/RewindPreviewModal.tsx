@@ -42,6 +42,7 @@ export function RewindPreviewModal(props: {
           sessionId: props.sessionId,
           targetMessageId: props.message.id,
           restoreFiles: restoreFiles(),
+          confirmedHighRisk: true,
         }),
       (result) => {
         refreshHostViews();

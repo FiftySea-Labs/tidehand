@@ -221,6 +221,7 @@ export function createHostRouter(options: HostRouterOptions) {
           })),
         };
       case 'botGroups.list':
+      case 'flowGroups.list':
       case 'groupChats.list':
         return { ok: true, value: [] };
       case 'sidebarPrefs.get':
@@ -458,6 +459,17 @@ export function createHostRouter(options: HostRouterOptions) {
     }
 
     try {
+      // Fast-path fallback when connected to a legacy remote host predating `flow-groups-v1`.
+      if (action === 'flowGroups.list') {
+        const session = remoteClients.getSession(activeHostId);
+        if (
+          session &&
+          typeof session.rpc?.hasNegotiatedCapability === 'function' &&
+          !session.rpc.hasNegotiatedCapability('flow-groups-v1')
+        ) {
+          return { ok: true, value: [] };
+        }
+      }
       // Fast-path fallback when connected to a legacy remote host predating `composer-ux-v1`.
       if (action === 'composer.mentionCatalog') {
         const session = remoteClients.getSession(activeHostId);
@@ -472,6 +484,13 @@ export function createHostRouter(options: HostRouterOptions) {
       const value = await remoteClients.invokeHost(activeHostId, action, input);
       return { ok: true, value };
     } catch (error) {
+      if (
+        action === 'flowGroups.list' &&
+        (error instanceof RemoteProtocolError || error instanceof HostError) &&
+        (error.code === 'REMOTE_ACTION_NOT_ALLOWED' || error.code === 'ACTION_UNSUPPORTED')
+      ) {
+        return { ok: true, value: [] };
+      }
       if (
         action === 'composer.mentionCatalog' &&
         (error instanceof RemoteProtocolError || error instanceof HostError) &&

@@ -847,7 +847,7 @@ export function BotComposer(props: {
                               title={t('desktop.bots.dragToReorder')}
                               onPointerDown={(e) => startQueuePointerDrag(qRun.id, e)}
                             >
-                              <Icon name="menu" />
+                              <Icon name="dragHandle" size="sm" />
                             </button>
                           </Show>
                           <span class="queue-item-text">{qText()}</span>
@@ -898,7 +898,7 @@ export function BotComposer(props: {
             <Show when={props.replyTo}>
               {(reply) => (
                 <div class="reply-quote-bar">
-                  <Icon name="chat" />
+                  <Icon name="reply" size="sm" />
                   <span class="reply-quote-text">
                     <strong>{reply().role === 'user' ? t('desktop.base.user') : props.bot.name}:</strong>{' '}
                     {reply().text.slice(0, 140)}
@@ -977,7 +977,7 @@ export function BotComposer(props: {
                   return (
                     <div class={['staged-chip', { 'is-annotated': markCount() > 0 }]}>
                       <button type="button" class="staged-chip-main" onClick={() => props.onPreviewAttachment(att)}>
-                        <Icon name={att.kind === 'image' ? 'eye' : 'file'} />
+                        <Icon name={att.kind === 'image' ? 'image' : 'file'} size="sm" />
                         <span>{att.name}</span>
                         <Show when={markCount() > 0}>
                           <span class="staged-chip-annotated">{t('desktop.bots.marks', { p0: markCount() })}</span>
@@ -1140,12 +1140,12 @@ export function BotComposer(props: {
                   title={t('desktop.base.attachments')}
                   onClick={() => setPlusMenuOpen((v) => !v)}
                 >
-                  <Icon name="plus" />
+                  <Icon name="plus" size="md" />
                 </button>
                 <Show when={plusMenuOpen()}>
                   <div role="menu" class="action-popover composer-plus-menu">
                     <button type="button" class="nav-link" onClick={() => void pickFilesFromSystem()}>
-                      <Icon name="attachment" />
+                      <Icon name="attachment" size="sm" />
                       <span>{t('desktop.bots.attachFilesOrImages')}</span>
                     </button>
                     <button
@@ -1156,7 +1156,7 @@ export function BotComposer(props: {
                         props.onNewConversation();
                       }}
                     >
-                      <Icon name="plus" />
+                      <Icon name="plus" size="sm" />
                       <span>{t('desktop.base.newConversation')}</span>
                     </button>
                   </div>
@@ -1169,10 +1169,10 @@ export function BotComposer(props: {
                 aria-expanded={modelPopoverOpen() ? 'true' : 'false'}
                 onClick={() => setModelPopoverOpen((v) => !v)}
               >
-                <Icon name="sparkles" />
+                <Icon name="sparkles" size="sm" />
                 <span>{modelLabel(props.models, selection()) || t('desktop.base.workspaceDefault')}</span>
                 <Show when={selection()?.effort}>{(eff) => <small class="model-effort-pill">{eff()}</small>}</Show>
-                <Icon name="down" />
+                <Icon name="down" size="xs" />
               </button>
               <PermissionPolicyPill bot={props.bot} sessionId={props.session?.id} disabled={disabled()} />
             </div>

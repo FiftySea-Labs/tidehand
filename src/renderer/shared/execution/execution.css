@@ -403,11 +403,69 @@
   border-left: 1px solid var(--field-line);
   margin: 2px 0 2px 9px;
 }
+.reasoning-rail-wrap {
+  position: relative;
+  min-width: 0;
+}
 .reasoning-rail {
   font-size: 13px;
   color: var(--muted);
   font-style: italic;
   line-height: 1.55;
+  max-height: 360px;
+  overflow-y: auto;
+  overflow-x: hidden;
+  scrollbar-width: thin;
+  overscroll-behavior: contain;
+}
+.reasoning-rail.is-live-rolling {
+  max-height: 144px;
+  padding-block: 6px;
+}
+.reasoning-rail-wrap.is-live.has-overflow .reasoning-rail.is-live-rolling {
+  mask-image: linear-gradient(
+    to bottom,
+    transparent 0,
+    currentColor 16px,
+    currentColor calc(100% - 14px),
+    transparent 100%
+  );
+  -webkit-mask-image: linear-gradient(
+    to bottom,
+    transparent 0,
+    currentColor 16px,
+    currentColor calc(100% - 14px),
+    transparent 100%
+  );
+}
+.reasoning-latest-pill {
+  position: absolute;
+  right: 8px;
+  bottom: 8px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 9px 3px 7px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--field-line);
+  background: var(--raised);
+  color: var(--text);
+  font-size: 11.5px;
+  font-weight: 500;
+  font-style: normal;
+  box-shadow: var(--shadow-soft);
+  animation: popoverFloatIn var(--motion-fast) var(--ease-out);
+  transition:
+    background-color var(--motion-instant) var(--ease-out),
+    border-color var(--motion-instant) var(--ease-out),
+    transform var(--motion-instant) var(--ease-out);
+}
+.reasoning-latest-pill:hover {
+  background: var(--quiet);
+  border-color: var(--accent);
+}
+.reasoning-latest-pill:active {
+  transform: scale(0.97);
 }
 .step-list {
   list-style: none;
@@ -2547,13 +2605,13 @@
   }
 }
 
-:root[data-reduce-motion="true"] .img-gen-dot,
-:root[data-reduce-motion="true"] .img-gen-pulse-dot,
-:root[data-reduce-motion="true"] .img-gen-image {
+:root[data-motion="reduce"] .img-gen-dot,
+:root[data-motion="reduce"] .img-gen-pulse-dot,
+:root[data-motion="reduce"] .img-gen-image {
   animation: none;
 }
 
-:root[data-reduce-motion="true"] .img-gen-dot {
+:root[data-motion="reduce"] .img-gen-dot {
   opacity: 0.38;
 }
 

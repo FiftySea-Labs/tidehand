@@ -1,9 +1,11 @@
 import { useState } from 'react';
 import { Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import * as Haptics from 'expo-haptics';
+import { resolveClientConnectionIndicator } from '@tidehand/remote-protocol';
 import type { HostPoolEntryState } from '../features/hosts/hostPool';
 import { translateMobile, type MobileLanguage } from '../i18n';
 import { useMobileTheme } from '../theme/ThemeProvider';
+import { ConnectionDot, mobileConnectionStatusLabel } from './ConnectionDot';
 import { KeyboardAwareBottomSheet } from './KeyboardAwareBottomSheet';
 import { Reicon } from './Reicon';
 
@@ -28,32 +30,12 @@ export function HostSwitcherModal(props: {
   const [aliasDraft, setAliasDraft] = useState('');
   const [confirmRemoveId, setConfirmRemoveId] = useState<string | null>(null);
 
-  function statusDotColor(entry: HostPoolEntryState): string {
-    if (entry.connectionState.kind === 'online') {
-      return entry.connectionState.route === 'lan' || entry.connectionState.route === 'overlay'
-        ? theme.colors.success
-        : theme.colors.accent;
-    }
-    return theme.colors.muted;
-  }
-
   function statusLabel(entry: HostPoolEntryState): string {
-    if (entry.connectionState.kind === 'online') {
-      if (entry.connectionState.route === 'lan') {
-        return translateMobile(props.language, 'settingsRouteLan');
-      }
-      if (entry.connectionState.route === 'overlay') {
-        return translateMobile(props.language, 'settingsRouteOverlay');
-      }
-      return translateMobile(props.language, 'settingsRouteRelay');
-    }
+    const indicator = resolveClientConnectionIndicator(entry.connectionState);
     if (entry.connectionState.kind === 'host_offline' && entry.connectionState.reason === 'sleeping') {
       return translateMobile(props.language, 'statusHostSleeping');
     }
-    if (entry.connectionState.kind === 'connecting' || entry.connectionState.kind === 'reconnecting') {
-      return translateMobile(props.language, 'statusConnecting');
-    }
-    return translateMobile(props.language, 'statusHostOffline');
+    return mobileConnectionStatusLabel(props.language, indicator.status);
   }
 
   async function saveAlias(hostId: string) {
@@ -134,7 +116,7 @@ export function HostSwitcherModal(props: {
                   }}
                   style={styles.rowMain}
                 >
-                  <View style={[styles.dot, { backgroundColor: statusDotColor(entry) }]} />
+                  <ConnectionDot status={resolveClientConnectionIndicator(entry.connectionState).status} size={9} />
                   <View style={{ flex: 1, minWidth: 0 }}>
                     <Text
                       style={{ color: theme.colors.text, fontSize: 15, fontWeight: active ? '600' : '500' }}

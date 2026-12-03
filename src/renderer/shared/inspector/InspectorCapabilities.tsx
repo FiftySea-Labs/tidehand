@@ -364,6 +364,7 @@ export function InspectorCapabilitiesSubpage(props: InspectorCapabilitiesProps) 
       await invoke(checked ? 'tools.bindServer' : 'tools.unbindServer', {
         serverId: server.id,
         executor: props.executor,
+        confirmedHighRisk: true,
         ...(checked ? { access: 'write' } : {}),
       });
       refreshHostViews();
@@ -381,6 +382,7 @@ export function InspectorCapabilitiesSubpage(props: InspectorCapabilitiesProps) 
       await invoke(checked ? 'skills.bind' : 'skills.unbind', {
         skillId: skill.id,
         executor: props.executor,
+        confirmedHighRisk: true,
       });
       refreshHostViews();
     } catch (err) {

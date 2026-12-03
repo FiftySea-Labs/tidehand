@@ -9,7 +9,7 @@ import type {
   MobileFailedRunSummary,
 } from '../features/bots/botChatStore';
 import { projectStreamMessages } from '../features/bots/streamProjection';
-import type { MobileFlowSummary, MobileScheduleSummary } from '../features/flows/flowStore';
+import type { MobileFlowGroup, MobileFlowSummary, MobileScheduleSummary } from '../features/flows/flowStore';
 import type {
   MobileBotGroup,
   MobileGroupChat,
@@ -460,12 +460,14 @@ export const useRunStreamStore = create<RunStreamStoreState>((set) => ({
 
 export interface FlowStoreState {
   flows: MobileFlowSummary[];
+  flowGroups: MobileFlowGroup[];
   schedules: MobileScheduleSummary[];
   patch: (partial: Partial<Omit<FlowStoreState, 'patch'>>) => void;
 }
 
 export const useFlowStore = create<FlowStoreState>((set) => ({
   flows: [],
+  flowGroups: [],
   schedules: [],
   patch: (partial) => set(partial),
 }));

@@ -1,12 +1,40 @@
 import { formatStatusLabel, type HostErrorDetails, type SupportedLocale } from '@tidehand/i18n';
-import { createSignal, type ParentProps, Show } from 'solid-js';
+import { createEffect, createSignal, type ParentProps, Show } from 'solid-js';
 import type { Data, RunErrorDetail } from '../../shared/host';
 import { createHostAction, HostFailure, invoke } from '../app/host';
 import { href } from '../app/navigation';
 import { useI18n } from '../i18n/preferences';
 import { Action } from './components';
+import { Icon } from './icons';
 import { SelectMenu } from './SelectMenu';
 import './live.css';
+
+const HUMAN_READABLE_SILENT_CODE_SET = new Set([
+  'MODEL_NO_ELIGIBLE_CANDIDATE',
+  'REMOTE_HOST_ACTION_LOCAL_ONLY',
+  'REMOTE_PRIVILEGE_REQUIRED',
+  'HIGH_RISK_CONFIRMATION_REQUIRED',
+  'HIGH_RISK_LOCKSCREEN_FORBIDDEN',
+  'ACL_FORBIDDEN',
+  'QUOTA_EXCEEDED',
+  'HOST_OFFLINE',
+  'RPC_TIMEOUT',
+  'CONVERSATION_NOT_FOUND',
+  'GROUP_NOT_FOUND',
+  'ATTACHMENT_NOT_FOUND',
+  'BOT_NOT_FOUND',
+  'FLOW_NOT_FOUND',
+  'FLOW_GROUP_NAME_EXISTS',
+  'FLOW_GROUP_NOT_FOUND',
+  'FLOW_GROUP_LIMIT_REACHED',
+  'ACTION_UNAVAILABLE',
+  'ACTION_UNSUPPORTED',
+  'VERSION_CONFLICT',
+  'INVALID_AVATAR_FORMAT',
+  'UNSUPPORTED_AVATAR_FORMAT',
+  'AVATAR_TOO_LARGE',
+  'WORKSPACE_NOT_BOUND',
+]);
 
 export function ErrorNotice(props: {
   error?: unknown;
@@ -38,12 +66,8 @@ export function ErrorNotice(props: {
   const shouldShowRawCode = () => {
     if (props.showCode === false) return false;
     const code = errorCode();
-    // Avoid showing cryptic bare routing or remote-mode codes when human-readable copy is rendered.
-    if (
-      code === 'MODEL_NO_ELIGIBLE_CANDIDATE' ||
-      code === 'REMOTE_HOST_ACTION_LOCAL_ONLY' ||
-      code === 'REMOTE_PRIVILEGE_REQUIRED'
-    ) {
+    // Avoid showing cryptic bare routing, policy, or remote-mode codes when human-readable copy is rendered.
+    if (props.showCode !== true && HUMAN_READABLE_SILENT_CODE_SET.has(code)) {
       return false;
     }
     const ref = rawErrRef();
@@ -85,12 +109,17 @@ export function ErrorNotice(props: {
   return (
     <Show when={props.error}>
       <div class="inline-feedback" role="alert">
-        <span>
-          {formatted().message}{' '}
-          <Show when={shouldShowRawCode()}>
-            <small>{props.error instanceof HostFailure ? props.error.code : String(props.error)}</small>
-          </Show>
+        <span class="inline-feedback-icon" aria-hidden="true">
+          <Icon name="alertCircle" size="xs" />
         </span>
+        <div class="inline-feedback-body">
+          <span class="inline-feedback-message">{formatted().message}</span>
+          <Show when={shouldShowRawCode()}>
+            <code class="inline-feedback-code">
+              {props.error instanceof HostFailure ? props.error.code : String(props.error)}
+            </code>
+          </Show>
+        </div>
         <Show when={rawErrRef()}>
           {(ref) => (
             <button type="button" class="diag-ref-pill" onClick={copyRef} title={t('errors.ui.copyRef')}>
@@ -153,8 +182,8 @@ export function LiveForm(
       }}
     >
       {props.children}
+      <ErrorNotice error={action.error()} />
       <footer>
-        <ErrorNotice error={action.error()} />
         <button type="submit" class="action primary" disabled={props.disabled || action.pending()}>
           {action.pending() ? t('errors.ui.working') : (props.label ?? t('common.action.save'))}
         </button>
@@ -171,13 +200,22 @@ export function CommandButton(props: {
   primary?: boolean;
   confirm?: string;
   showCode?: boolean;
+  suppressInlineError?: boolean;
+  onError?: (error: unknown) => void;
   onSuccess?: (result: unknown) => void;
 }) {
   const command = createHostAction();
   const [confirming, setConfirming] = createSignal(false);
   const { t } = useI18n();
+  createEffect(
+    () => command.error(),
+    (err) => {
+      props.onError?.(err);
+    },
+  );
   const submit = () => {
     setConfirming(false);
+    props.onError?.(undefined);
     void command.execute(() => invoke(props.action, props.input()), props.onSuccess);
   };
   return (
@@ -202,7 +240,9 @@ export function CommandButton(props: {
           {command.pending() ? t('errors.ui.working') : props.label}
         </Action>
       </Show>
-      <ErrorNotice error={command.error()} showCode={props.showCode} />
+      <Show when={!props.suppressInlineError}>
+        <ErrorNotice error={command.error()} showCode={props.showCode} />
+      </Show>
     </div>
   );
 }

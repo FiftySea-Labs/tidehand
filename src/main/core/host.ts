@@ -265,6 +265,9 @@ export function createCoreHost(
       ) {
         domains?.invalidateLibraryWorkspaceCache?.();
       }
+      if (detail?.scopes?.some((scope) => scope === 'bots' || scope === 'flows')) {
+        onBotGroupsChangedHook?.();
+      }
       if (
         platform.setBadgeCount &&
         (!detail?.scopes ||

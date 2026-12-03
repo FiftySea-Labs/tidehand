@@ -131,7 +131,7 @@ export const FloatingGlassTabBar = React.memo(function FloatingGlassTabBar({
                 style={styles.tabItem}
               >
                 <View style={styles.iconWrap}>
-                  <Reicon name={iconName} color={tint} size={18} strokeWidth={focused ? 1.85 : 1.5} />
+                  <Reicon name={iconName} color={tint} size={18} strokeWidth={focused ? 1.75 : 1.5} />
                   {badge !== undefined && badge !== null && Number(badge) > 0 ? (
                     <View
                       style={[

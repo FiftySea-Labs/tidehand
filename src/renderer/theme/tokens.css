@@ -280,6 +280,9 @@
   --motion-base: 0ms;
   --motion-enter: 0ms;
   --motion-exit: 0ms;
+  --duration-fast: 0ms;
+  --duration-normal: 0ms;
+  --duration-panel: 0ms;
 }
 
 :root[data-motion="reduce"] *,
@@ -298,5 +301,8 @@
     --motion-base: 0ms;
     --motion-enter: 0ms;
     --motion-exit: 0ms;
+    --duration-fast: 0ms;
+    --duration-normal: 0ms;
+    --duration-panel: 0ms;
   }
 }

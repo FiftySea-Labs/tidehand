@@ -191,10 +191,14 @@ const BotChatMessageRow = React.memo(function BotChatMessageRow(props: {
   }
 
   if (msg.role === 'user') {
-    const foldInfo = shouldAutoCollapseUserMessage(renderMentionDisplayText(msg.text), { platform: 'mobile' });
-    const actualLines = measuredUserLines ?? foldInfo.estimatedLines;
+    const plainUserText = renderMentionDisplayText(msg.text);
+    const foldInfo = shouldAutoCollapseUserMessage(plainUserText, { platform: 'mobile' });
+    const actualLines =
+      measuredUserLines !== undefined && measuredUserLines > LONG_USER_LINES_MOBILE
+        ? Math.max(measuredUserLines, foldInfo.estimatedLines)
+        : (measuredUserLines ?? foldInfo.estimatedLines);
     const canFoldUser =
-      foldInfo.shouldCollapse || (measuredUserLines !== undefined && measuredUserLines > LONG_USER_LINES_MOBILE);
+      measuredUserLines !== undefined ? measuredUserLines > LONG_USER_LINES_MOBILE : foldInfo.shouldCollapse;
     const isUserCollapsed = canFoldUser && !userExpanded;
     return (
       <Pressable onLongPress={() => props.onLongPress(msg)} style={styles.messageRow}>
@@ -234,17 +238,36 @@ const BotChatMessageRow = React.memo(function BotChatMessageRow(props: {
             ) : null}
             {msg.text.trim().length > 0 ? (
               <>
-                <MobileMentionText
-                  text={msg.text}
-                  numberOfLines={isUserCollapsed ? COLLAPSED_USER_LINES_MOBILE : undefined}
-                  onTextLayout={(e) => {
-                    const count = e.nativeEvent.lines?.length ?? 0;
-                    if (count > 0 && measuredUserLines === undefined && !isUserCollapsed) {
-                      setMeasuredUserLines(count);
-                    }
-                  }}
-                  style={{ color: theme.colors.text, fontSize: theme.typography.base + 1, lineHeight: 22 }}
-                />
+                <View style={{ position: 'relative' }}>
+                  {measuredUserLines === undefined && (foldInfo.shouldCollapse || plainUserText.length > 140) ? (
+                    <Text
+                      pointerEvents="none"
+                      accessibilityElementsHidden
+                      importantForAccessibility="no-hide-descendants"
+                      numberOfLines={LONG_USER_LINES_MOBILE + 1}
+                      onTextLayout={(e) => {
+                        const count = e.nativeEvent.lines?.length ?? 0;
+                        if (count > 0) setMeasuredUserLines(count);
+                      }}
+                      style={{
+                        position: 'absolute',
+                        left: 0,
+                        right: 0,
+                        top: 0,
+                        opacity: 0,
+                        fontSize: theme.typography.base + 1,
+                        lineHeight: 22,
+                      }}
+                    >
+                      {plainUserText}
+                    </Text>
+                  ) : null}
+                  <MobileMentionText
+                    text={msg.text}
+                    numberOfLines={isUserCollapsed ? COLLAPSED_USER_LINES_MOBILE : undefined}
+                    style={{ color: theme.colors.text, fontSize: theme.typography.base + 1, lineHeight: 22 }}
+                  />
+                </View>
                 {canFoldUser ? (
                   <Pressable
                     onPress={() => setUserExpanded((v) => !v)}
@@ -252,6 +275,9 @@ const BotChatMessageRow = React.memo(function BotChatMessageRow(props: {
                     style={{
                       alignSelf: 'flex-end',
                       marginTop: 6,
+                      flexDirection: 'row',
+                      alignItems: 'center',
+                      gap: 4,
                       paddingHorizontal: 10,
                       paddingVertical: 4,
                       borderRadius: 999,
@@ -260,11 +286,20 @@ const BotChatMessageRow = React.memo(function BotChatMessageRow(props: {
                       backgroundColor: theme.colors.raised,
                     }}
                   >
-                    <Text style={{ color: theme.colors.textSecondary, fontSize: 11.5, fontWeight: '600' }}>
+                    <Text
+                      style={{ color: theme.colors.textSecondary, fontSize: 11.5, fontWeight: '600' }}
+                      numberOfLines={1}
+                    >
                       {userExpanded
                         ? tMobile(language, 'common.longMsg.collapse')
                         : tMobile(language, 'common.longMsg.expandAll', { lines: actualLines })}
                     </Text>
+                    <Reicon
+                      name={userExpanded ? 'chevronUp' : 'chevronDown'}
+                      color={theme.colors.textSecondary}
+                      size={12}
+                      boxSize={14}
+                    />
                   </Pressable>
                 ) : null}
               </>
@@ -284,18 +319,22 @@ const BotChatMessageRow = React.memo(function BotChatMessageRow(props: {
   return (
     <Pressable onLongPress={() => props.onLongPress(msg)} style={[styles.messageRow, styles.assistantFlow]}>
       {assistantSummary ? (
-        <View
-          style={{
+        <Pressable
+          onPress={() => setAssistantFolded(false)}
+          onLongPress={() => props.onLongPress(msg)}
+          accessibilityRole="button"
+          style={({ pressed }) => ({
             flexDirection: 'row',
             alignItems: 'center',
             gap: 10,
+            minHeight: 52,
             paddingHorizontal: 14,
-            paddingVertical: 11,
+            paddingVertical: 10,
             borderRadius: 14,
             borderWidth: StyleSheet.hairlineWidth,
             borderColor: theme.colors.border,
-            backgroundColor: theme.colors.quiet,
-          }}
+            backgroundColor: pressed ? theme.colors.selected : theme.colors.quiet,
+          })}
         >
           <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
             <Text style={{ color: theme.colors.text, fontSize: 13.5, fontWeight: '600' }} numberOfLines={1}>
@@ -312,23 +351,26 @@ const BotChatMessageRow = React.memo(function BotChatMessageRow(props: {
                   })}
             </Text>
           </View>
-          <Pressable
-            onPress={() => setAssistantFolded(false)}
-            hitSlop={6}
+          <View
             style={{
+              flexShrink: 0,
+              flexDirection: 'row',
+              alignItems: 'center',
+              gap: 3,
               paddingHorizontal: 10,
-              paddingVertical: 5,
+              paddingVertical: 6,
               borderRadius: 999,
               borderWidth: StyleSheet.hairlineWidth,
               borderColor: theme.colors.border,
               backgroundColor: theme.colors.raised,
             }}
           >
-            <Text style={{ color: theme.colors.text, fontSize: 12, fontWeight: '600' }}>
+            <Text style={{ color: theme.colors.text, fontSize: 12, fontWeight: '600' }} numberOfLines={1}>
               {tMobile(language, 'common.longMsg.expandReply')}
             </Text>
-          </Pressable>
-        </View>
+            <Reicon name="chevronDown" color={theme.colors.text} size={12} boxSize={14} />
+          </View>
+        </Pressable>
       ) : (
         <>
           {canFoldAssistant || props.isWide ? (
@@ -528,6 +570,9 @@ const BotLiveStreamFooter = React.memo(function BotLiveStreamFooter(props: {
             language={props.language}
             reasoningText={sessionStream.reasoningText}
             steps={sessionStream.steps}
+            active={isStreaming}
+            hasFinalText={Boolean(sessionStream.text?.trim())}
+            runId={sessionStream.runId}
           />
           {sessionStream.text ? <RichMessageContent text={sessionStream.text} language={props.language} /> : null}
           {(sessionStream.uiBlocks ?? []).map((block, idx) => (

@@ -15,26 +15,73 @@
   border-top: 1px solid var(--line);
 }
 .live-form > footer > .inline-feedback {
-  margin-right: auto;
+  flex: 1 0 100%;
+  order: -1;
 }
 .live-loading {
   margin-block: 16px;
 }
 .inline-feedback {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   flex-wrap: wrap;
   gap: 8px;
-  color: var(--status-danger);
+  width: 100%;
+  box-sizing: border-box;
+  padding: 10px 12px;
+  border-radius: var(--radius-row);
+  background: var(--quiet);
+  border: 1px solid var(--line);
+  color: var(--text);
+  font-size: 13px;
+  line-height: 1.45;
   overflow-wrap: anywhere;
+}
+.inline-feedback-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  margin-top: 2px;
+  color: var(--status-danger);
+}
+.inline-feedback-body {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  flex: 1 1 180px;
+}
+.inline-feedback-message {
+  color: var(--text);
+}
+.inline-feedback-code {
+  display: inline-block;
+  align-self: flex-start;
+  padding: 1px 6px;
+  border-radius: 6px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  color: var(--muted);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 1.4;
 }
 .inline-feedback small {
   display: block;
   color: var(--muted);
-  font-size: 14px;
+  font-size: 12px;
 }
 .command {
   min-width: 0;
+  display: inline-flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+}
+.live-form > footer > .command,
+.dialog-footer-actions > .command {
+  align-items: flex-end;
 }
 .live-actions {
   display: flex;
@@ -81,8 +128,8 @@
   background: var(--quiet);
   border: 1px solid var(--field-line);
   transition:
-    background-color var(--duration-normal) ease,
-    border-color var(--duration-normal) ease;
+    background-color var(--motion-base) var(--ease-out),
+    border-color var(--motion-base) var(--ease-out);
 }
 .switch-control::before {
   content: "";
@@ -94,8 +141,8 @@
   border-radius: 50%;
   background: var(--muted);
   transition:
-    transform var(--duration-normal) ease,
-    background-color var(--duration-normal) ease;
+    transform var(--motion-base) var(--ease-move),
+    background-color var(--motion-base) var(--ease-out);
 }
 .switch-control[aria-checked="true"] {
   background: var(--action);

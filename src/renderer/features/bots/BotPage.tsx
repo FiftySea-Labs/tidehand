@@ -2,6 +2,7 @@ import { resolveBotAvatar, resolveEntityAvatarState, type EntityAvatarConfig } f
 import type { StructuredContextRef } from '@tidehand/composer-kit';
 import { createEffect, createMemo, createSignal, createUniqueId, For, onCleanup, Show } from 'solid-js';
 import type { ControlActionRecord, Run } from '../../../shared/host';
+import { EntityActionMenu } from '../../app/EntityActionMenu';
 import {
   activeRunStatuses,
   createHostAction,
@@ -137,6 +138,7 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
   const [draggingOver, setDraggingOver] = createSignal(false);
   const [older, setOlder] = createSignal<ConversationMessage[]>([]);
   const [olderCursor, setOlderCursor] = createSignal<number | null>();
+  const [inspectorMenuAnchor, setInspectorMenuAnchor] = createSignal<{ x: number; y: number }>();
   const [editing, setEditing] = createSignal(false);
   const [inviteOpen, setInviteOpen] = createSignal(false);
   const [inspectorSubpage, setInspectorSubpage] = createSignal<BotInspectorSubpage>('none');
@@ -149,6 +151,7 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
   const allBots = createHostQuery<Bot[]>('bots.list', () => ({ includeArchived: false }));
   const botGroups = createHostQuery<BotGroup[]>('botGroups.list', () => ({}));
   const [archiveConfirm, setArchiveConfirm] = createSignal(false);
+  const [archiveError, setArchiveError] = createSignal<unknown>();
   const [deleteConfirm, setDeleteConfirm] = createSignal(false);
   const [findOpen, setFindOpen] = createSignal(false);
   const [findQuery, setFindQuery] = createSignal('');
@@ -594,10 +597,11 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
       const items = transcript();
       const last = items.at(-1);
       const interimLen = interim().length;
-      const streamingMarker = activeRun()?.id ?? '';
+      const run = activeRun();
+      const streamingMarker = run ? `${run.id}:${run.reasoning?.length ?? 0}:${run.steps?.length ?? 0}` : '';
       return {
         sessionKey: sid ? `${props.bot.id}:${sid}` : undefined,
-        count: items.length + (interimLen > 0 ? 1 : 0),
+        count: items.length + (interimLen > 0 || Boolean(run) ? 1 : 0),
         tailKey: last
           ? `${last.id}:${last.seq}:${interimLen}:${streamingMarker}`
           : `interim:${interimLen}:${streamingMarker}`,
@@ -832,6 +836,7 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
           botId: props.bot.id,
           sessionId: sid,
           messageId: message.id,
+          confirmedHighRisk: true,
         }),
       refreshHostViews,
     );
@@ -1242,7 +1247,7 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
                   <strong>{props.bot.name}</strong>
                   <Show when={activeRun()}>{(value) => <Status value={value().status} />}</Show>
                 </div>
-                <MessageSteps run={activeRun()} active />
+                <MessageSteps run={activeRun()} active hasFinalText={Boolean(interim().trim())} />
                 <Show
                   when={interim()}
                   fallback={
@@ -1509,60 +1514,37 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
                   <button
                     type="button"
                     class="icon-button inspector-chrome-btn"
-                    popovertarget={moreMenuId}
+                    aria-haspopup="menu"
+                    aria-expanded={inspectorMenuAnchor() ? 'true' : 'false'}
                     aria-label={t('common.action.moreActions')}
                     title={t('common.action.moreActions')}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      if (inspectorMenuAnchor()) {
+                        setInspectorMenuAnchor(undefined);
+                        return;
+                      }
+                      const rect = e.currentTarget.getBoundingClientRect();
+                      setInspectorMenuAnchor({ x: rect.right - 216, y: rect.bottom + 6 });
+                    }}
                   >
                     <Icon name="more" />
                   </button>
-                  <div ref={moreMenuRef} id={moreMenuId} popover="auto" class="action-popover inspector-more-menu">
-                    <button
-                      type="button"
-                      class="nav-link"
-                      onClick={() => {
-                        moreMenuRef?.hidePopover?.();
-                        setEditing(true);
-                      }}
-                    >
-                      <Icon name="edit" />
-                      <span>{t('desktop.base.edit')}</span>
-                    </button>
-                    <Show when={!props.bot.archived && (allBots.data() ?? []).length >= 2}>
-                      <button
-                        type="button"
-                        class="nav-link"
-                        onClick={() => {
-                          moreMenuRef?.hidePopover?.();
-                          setInviteOpen(true);
+                  <Show when={inspectorMenuAnchor()}>
+                    {(anchor) => (
+                      <EntityActionMenu
+                        target={{
+                          kind: 'bot',
+                          id: props.bot.id,
+                          groupId: props.bot.groupId,
+                          archived: props.bot.archived,
                         }}
-                      >
-                        <Icon name="chat" />
-                        <span>{t('desktop.bots.startGroupChatWithThis')}</span>
-                      </button>
-                    </Show>
-                    <button
-                      type="button"
-                      class="nav-link"
-                      onClick={() => {
-                        moreMenuRef?.hidePopover?.();
-                        setArchiveConfirm(true);
-                      }}
-                    >
-                      <Icon name="history" />
-                      <span>{props.bot.archived ? t('desktop.bots.restoreBot') : t('desktop.bots.archiveBot')}</span>
-                    </button>
-                    <button
-                      type="button"
-                      class="nav-link danger-link"
-                      onClick={() => {
-                        moreMenuRef?.hidePopover?.();
-                        setDeleteConfirm(true);
-                      }}
-                    >
-                      <Icon name="trash" />
-                      <span>{t('desktop.bots.deleteBotPermanently')}</span>
-                    </button>
-                  </div>
+                        anchor={anchor()}
+                        sourceSessionId={session()?.id}
+                        onClose={() => setInspectorMenuAnchor(undefined)}
+                      />
+                    )}
+                  </Show>
                 </div>
               </Show>
             </Show>
@@ -1785,10 +1767,20 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
             <p>
               {props.bot.archived ? t('desktop.bots.restoreThisBotToActive') : t('desktop.bots.archiveThisBotAndStop')}
             </p>
+            <ErrorNotice error={archiveError()} />
             <div class="dialog-footer-actions">
-              <Action onClick={() => setArchiveConfirm(false)}>{t('desktop.base.cancel')}</Action>
+              <Action
+                onClick={() => {
+                  setArchiveError(undefined);
+                  setArchiveConfirm(false);
+                }}
+              >
+                {t('desktop.base.cancel')}
+              </Action>
               <CommandButton
                 primary
+                suppressInlineError
+                onError={setArchiveError}
                 action={props.bot.archived ? 'bots.restore' : 'bots.archive'}
                 label={props.bot.archived ? t('desktop.bots.restoreBot') : t('desktop.bots.archiveBot')}
                 input={() => ({ id: props.bot.id, expectedVersion: props.bot.version })}

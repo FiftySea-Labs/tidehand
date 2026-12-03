@@ -14,11 +14,13 @@ import {
   type ViewStyle,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import Animated, { useAnimatedStyle, useSharedValue, withSpring, withTiming } from 'react-native-reanimated';
 import {
   computeModalKeyboardLift,
   computeModalPresentation,
   updateTrackedFullHeight,
 } from '../features/ui/keyboardGeometry';
+import { MOBILE_EASE_OUT, MOBILE_MOTION, MOBILE_SPRING_SHEET } from '../theme/motion';
 import { useMobileTheme } from '../theme/ThemeProvider';
 import { SafeModal } from './SafeModal';
 
@@ -135,6 +137,27 @@ function KeyboardAwareBottomSheetContent(props: {
     preferredMaxWidth: props.maxWidth,
   });
 
+  const enterOpacity = useSharedValue(theme.reduceMotion ? 1 : 0);
+  const enterTranslateY = useSharedValue(theme.reduceMotion ? 0 : presentation.centered ? 10 : 28);
+  const enterScale = useSharedValue(theme.reduceMotion ? 1 : presentation.centered ? 0.97 : 1);
+
+  useEffect(() => {
+    if (theme.reduceMotion) {
+      enterOpacity.value = 1;
+      enterTranslateY.value = 0;
+      enterScale.value = 1;
+      return;
+    }
+    enterOpacity.value = withTiming(1, { duration: MOBILE_MOTION.fast, easing: MOBILE_EASE_OUT });
+    enterTranslateY.value = withSpring(0, MOBILE_SPRING_SHEET);
+    enterScale.value = withSpring(1, MOBILE_SPRING_SHEET);
+  }, [enterOpacity, enterScale, enterTranslateY, theme.reduceMotion]);
+
+  const sheetMotionStyle = useAnimatedStyle(() => ({
+    opacity: enterOpacity.value,
+    transform: [{ translateY: enterTranslateY.value }, { scale: enterScale.value }],
+  }));
+
   return (
     /* Keep the scrim Pressable as a sibling behind a box-none sheet host so scrollable
        lists and interactive rows inside the sheet never sit inside nested Pressables. */
@@ -149,7 +172,7 @@ function KeyboardAwareBottomSheetContent(props: {
           props.onClose();
         }}
       />
-      <View
+      <Animated.View
         pointerEvents="box-none"
         style={[
           styles.sheetHost,
@@ -160,6 +183,7 @@ function KeyboardAwareBottomSheetContent(props: {
             paddingBottom: presentation.paddingBottom,
             paddingHorizontal: presentation.paddingHorizontal,
           },
+          sheetMotionStyle,
         ]}
       >
         <View
@@ -177,7 +201,7 @@ function KeyboardAwareBottomSheetContent(props: {
         >
           <View style={{ maxHeight: presentation.maxHeight, overflow: 'hidden' }}>{props.children}</View>
         </View>
-      </View>
+      </Animated.View>
     </View>
   );
 }

@@ -162,6 +162,7 @@ export type Flow = Item & {
   executionMode?: FlowExecutionMode;
   paused?: boolean;
   avatar?: EntityAvatarConfig;
+  groupId?: string;
   formatVersion?: number;
   archived: boolean;
   createdAt: number;
@@ -839,10 +840,14 @@ export function createFlows(
       if (previous) version(previous, input.expectedVersion);
       const now = Date.now();
       const validated = validateFlowDefinition(source, { previous, fallbackSource: input });
+      const explicitGroupId = Object.hasOwn(input, 'groupId')
+        ? optionalText(input.groupId, 'groupId', 200)
+        : previous?.groupId;
       const flow: Flow = {
         id: previous?.id ?? id(),
         version: (previous?.version ?? 0) + 1,
         ...validated,
+        ...(explicitGroupId ? { groupId: explicitGroupId } : {}),
         archived: previous?.archived ?? false,
         createdAt: previous?.createdAt ?? now,
         updatedAt: now,

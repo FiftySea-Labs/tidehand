@@ -1018,7 +1018,7 @@ export function FlowCanvas(props: {
             </Show>
           </div>
           <button type="button" class="flow-toolbar-btn" onClick={handleTidy} title={t('desktop.flows.autoLayout')}>
-            <Icon name="split" />
+            <Icon name="tidy" size="sm" />
             <span>{t('desktop.flows.tidy')}</span>
           </button>
           <span class="flow-toolbar-sep" />
@@ -1029,7 +1029,8 @@ export function FlowCanvas(props: {
             onClick={handleUndo}
             title={`${t('desktop.flows.undo')} (⌘Z)`}
           >
-            {t('desktop.flows.undo')}
+            <Icon name="undo" size="sm" />
+            <span>{t('desktop.flows.undo')}</span>
           </button>
           <button
             type="button"
@@ -1038,7 +1039,8 @@ export function FlowCanvas(props: {
             onClick={handleRedo}
             title={`${t('desktop.flows.redo')} (⇧⌘Z)`}
           >
-            {t('desktop.flows.redo')}
+            <Icon name="redo" size="sm" />
+            <span>{t('desktop.flows.redo')}</span>
           </button>
         </div>
       </Show>

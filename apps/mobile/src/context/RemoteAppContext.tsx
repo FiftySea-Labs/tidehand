@@ -158,6 +158,7 @@ import {
   createFlowController,
   normalizeMobileFlowList,
   normalizeScheduleList,
+  type MobileFlowGroup,
   type MobileScheduleOccurrence,
   type MobileScheduleSummary,
   type MobileFlowInputField,
@@ -269,6 +270,7 @@ interface RemoteAppContextValue {
   securityEvents: MobileConnectionSecurityEvent[];
   bots: MobileBotSummary[];
   botGroups: MobileBotGroup[];
+  flowGroups: MobileFlowGroup[];
   sidebarPrefs: MobileSidebarPrefs | null;
   groupChats: MobileGroupChat[];
   groupSessionsByChat: Record<string, MobileGroupSession[]>;
@@ -353,6 +355,11 @@ interface RemoteAppContextValue {
   renameBotGroup: (id: string, name: string, expectedVersion: number) => Promise<void>;
   reorderBotGroups: (orderedIds: string[]) => Promise<void>;
   deleteBotGroup: (id: string, expectedVersion: number) => Promise<void>;
+  assignFlowGroup: (flowId: string, groupId: string | null) => Promise<void>;
+  createFlowGroup: (name: string, initialFlowIds?: string[]) => Promise<MobileFlowGroup | undefined>;
+  renameFlowGroup: (groupId: string, name: string, expectedVersion: number) => Promise<void>;
+  reorderFlowGroups: (groupIds: string[]) => Promise<void>;
+  deleteFlowGroup: (groupId: string, expectedVersion?: number) => Promise<void>;
   setSidebarSortMode: (mode: 'recent' | 'manual') => Promise<void>;
   reorderSidebarItems: (itemOrder: MobileSidebarItemRef[]) => Promise<void>;
   loadGroupConversation: (groupChatId: string, sessionId?: string) => Promise<string | undefined>;
@@ -726,6 +733,7 @@ export type RemoteAppActionsValue = Omit<
   | 'securityEvents'
   | 'bots'
   | 'botGroups'
+  | 'flowGroups'
   | 'sidebarPrefs'
   | 'groupChats'
   | 'groupSessionsByChat'
@@ -851,6 +859,7 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
   const [securityEvents, setSecurityEvents] = useState<MobileConnectionSecurityEvent[]>([]);
   const [bots, setBots] = useState<MobileBotSummary[]>([]);
   const [botGroups, setBotGroups] = useState<MobileBotGroup[]>([]);
+  const [flowGroups, setFlowGroups] = useState<MobileFlowGroup[]>([]);
   const [sidebarPrefs, setSidebarPrefs] = useState<MobileSidebarPrefs | null>(null);
   const [groupChats, setGroupChats] = useState<MobileGroupChat[]>([]);
   const [groupSessionsByChat, setGroupSessionsByChat] = useState<Record<string, MobileGroupSession[]>>({});
@@ -1092,6 +1101,7 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
     setRunTargets({});
     setBots([]);
     setBotGroups([]);
+    setFlowGroups([]);
     setSidebarPrefs(null);
     setGroupChats([]);
     setGroupSessionsByChat({});
@@ -1238,12 +1248,21 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
             rpc.invoke<MobileSidebarPrefs>('sidebarPrefs.get', {}).catch(() => null),
             chatCtrl.listBots().catch(() => null),
             rpc.invoke<MobileGroupChat[]>('groupChats.list', {}).catch(() => null),
-          ]).then(([nextGroups, nextPrefs, nextBots, nextGroupChats]) => {
+            rpc.hasNegotiatedCapability('flow-groups-v1')
+              ? rpc.invoke<MobileFlowGroup[]>('flowGroups.list', {}).catch(() => null)
+              : Promise.resolve(null),
+            flowCtrl.listOverview().catch(() => null),
+          ]).then(([nextGroups, nextPrefs, nextBots, nextGroupChats, nextFlowGroups, nextOverview]) => {
             if (activeHostRef.current?.hostId !== hostId) return;
             if (Array.isArray(nextGroups)) setBotGroups(nextGroups);
             if (nextPrefs) setSidebarPrefs(nextPrefs);
             if (nextBots !== null) setBots(nextBots);
             if (Array.isArray(nextGroupChats)) setGroupChats(nextGroupChats);
+            if (Array.isArray(nextFlowGroups)) setFlowGroups(nextFlowGroups);
+            if (nextOverview) {
+              setFlows(nextOverview.flows);
+              setSchedules(nextOverview.schedules);
+            }
           });
           return;
         }
@@ -1411,6 +1430,7 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
       let attList: MobileAttentionItem[] | null = null;
       let botList: MobileBotSummary[] | null = null;
       let groupList: MobileBotGroup[] | null = null;
+      let flowGroupList: MobileFlowGroup[] | null = null;
       let prefsRes: MobileSidebarPrefs | null = null;
       let groupChatList: MobileGroupChat[] | null = null;
       let overview: { flows: MobileFlowSummary[]; schedules: MobileScheduleSummary[] } | null = null;
@@ -1425,6 +1445,7 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
               hostSummary?: HostSummarySnapshot;
               bots?: MobileBotSummary[];
               botGroups?: MobileBotGroup[];
+              flowGroups?: MobileFlowGroup[];
               sidebarPrefs?: MobileSidebarPrefs;
               groupChats?: MobileGroupChat[];
               flows?: MobileFlowSummary[];
@@ -1444,6 +1465,7 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
         summary = snapshot.hostSummary ?? null;
         botList = Array.isArray(snapshot.bots) ? snapshot.bots : null;
         groupList = Array.isArray(snapshot.botGroups) ? snapshot.botGroups : null;
+        flowGroupList = Array.isArray(snapshot.flowGroups) ? snapshot.flowGroups : null;
         prefsRes = snapshot.sidebarPrefs ?? null;
         groupChatList = Array.isArray(snapshot.groupChats) ? snapshot.groupChats : null;
         overview = {
@@ -1544,6 +1566,7 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
       }
       if (botList !== null) setBots(botList);
       if (Array.isArray(groupList)) setBotGroups(groupList);
+      if (Array.isArray(flowGroupList)) setFlowGroups(flowGroupList);
       if (prefsRes) setSidebarPrefs(prefsRes);
       if (Array.isArray(groupChatList)) setGroupChats(groupChatList);
       if (overview !== null) {
@@ -2412,6 +2435,7 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
           hostSummary?: HostSummarySnapshot;
           bots?: MobileBotSummary[];
           botGroups?: MobileBotGroup[];
+          flowGroups?: MobileFlowGroup[];
           sidebarPrefs?: MobileSidebarPrefs;
           groupChats?: MobileGroupChat[];
           flows?: MobileFlowSummary[];
@@ -2430,6 +2454,7 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
           if (delta.hostSummary) setHostSummary(delta.hostSummary);
           if (Array.isArray(delta.bots)) setBots(delta.bots);
           if (Array.isArray(delta.botGroups)) setBotGroups(delta.botGroups);
+          if (Array.isArray(delta.flowGroups)) setFlowGroups(delta.flowGroups);
           if (delta.sidebarPrefs) setSidebarPrefs(delta.sidebarPrefs);
           if (Array.isArray(delta.groupChats)) setGroupChats(delta.groupChats);
           if (Array.isArray(delta.flows)) setFlows(normalizeMobileFlowList(delta.flows));
@@ -4040,8 +4065,8 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
   }, [activeRuns, runTargets]);
 
   useEffect(() => {
-    useFlowStore.getState().patch({ flows, schedules });
-  }, [flows, schedules]);
+    useFlowStore.getState().patch({ flows, flowGroups, schedules });
+  }, [flows, flowGroups, schedules]);
 
   useEffect(() => {
     useAttentionStore.getState().syncAttentions(attentions, allPendingAttentions);
@@ -4145,6 +4170,80 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
       if (Array.isArray(groups)) setBotGroups(groups);
       if (botsList) setBots(botsList);
       if (Array.isArray(groupChatsList)) setGroupChats(groupChatsList);
+    },
+    [getActiveRpc],
+  );
+
+  const assignFlowGroup = useCallback(
+    async (flowId: string, groupId: string | null) => {
+      const rpc = getActiveRpc();
+      if (!rpc) return;
+      await rpc.invoke('flowGroups.assign', { flowId, groupId });
+      await refreshWorkspace();
+    },
+    [getActiveRpc, refreshWorkspace],
+  );
+
+  const createFlowGroup = useCallback(
+    async (name: string, initialFlowIds?: string[]): Promise<MobileFlowGroup | undefined> => {
+      const rpc = getActiveRpc();
+      if (!rpc) return undefined;
+      const created = await rpc.invoke<MobileFlowGroup>('flowGroups.create', {
+        name,
+        ...(initialFlowIds?.length ? { initialFlowIds } : {}),
+      });
+      const [groups, overview] = await Promise.all([
+        rpc.invoke<MobileFlowGroup[]>('flowGroups.list', {}).catch(() => null),
+        flowCtrlRef.current?.listOverview().catch(() => null) ?? Promise.resolve(null),
+      ]);
+      if (Array.isArray(groups)) setFlowGroups(groups);
+      if (overview) {
+        setFlows(overview.flows);
+        setSchedules(overview.schedules);
+      }
+      return created;
+    },
+    [getActiveRpc],
+  );
+
+  const renameFlowGroup = useCallback(
+    async (groupId: string, name: string, expectedVersion: number) => {
+      const rpc = getActiveRpc();
+      if (!rpc) return;
+      await rpc.invoke('flowGroups.rename', { groupId, name, expectedVersion });
+      const groups = await rpc.invoke<MobileFlowGroup[]>('flowGroups.list', {}).catch(() => null);
+      if (Array.isArray(groups)) setFlowGroups(groups);
+    },
+    [getActiveRpc],
+  );
+
+  const reorderFlowGroups = useCallback(
+    async (groupIds: string[]) => {
+      const rpc = getActiveRpc();
+      if (!rpc) return;
+      const updated = await rpc.invoke<MobileFlowGroup[]>('flowGroups.reorder', { groupIds });
+      if (Array.isArray(updated)) setFlowGroups(updated);
+    },
+    [getActiveRpc],
+  );
+
+  const deleteFlowGroup = useCallback(
+    async (groupId: string, expectedVersion?: number) => {
+      const rpc = getActiveRpc();
+      if (!rpc) return;
+      await rpc.invoke('flowGroups.delete', {
+        groupId,
+        ...(typeof expectedVersion === 'number' ? { expectedVersion } : {}),
+      });
+      const [groups, overview] = await Promise.all([
+        rpc.invoke<MobileFlowGroup[]>('flowGroups.list', {}).catch(() => null),
+        flowCtrlRef.current?.listOverview().catch(() => null) ?? Promise.resolve(null),
+      ]);
+      if (Array.isArray(groups)) setFlowGroups(groups);
+      if (overview) {
+        setFlows(overview.flows);
+        setSchedules(overview.schedules);
+      }
     },
     [getActiveRpc],
   );
@@ -5004,6 +5103,11 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
       renameBotGroup,
       reorderBotGroups,
       deleteBotGroup,
+      assignFlowGroup,
+      createFlowGroup,
+      renameFlowGroup,
+      reorderFlowGroups,
+      deleteFlowGroup,
       setSidebarSortMode,
       reorderSidebarItems,
       loadGroupConversation,
@@ -5167,6 +5271,11 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
       renameBotGroup,
       reorderBotGroups,
       deleteBotGroup,
+      assignFlowGroup,
+      createFlowGroup,
+      renameFlowGroup,
+      reorderFlowGroups,
+      deleteFlowGroup,
       setSidebarSortMode,
       reorderSidebarItems,
       loadGroupConversation,
@@ -5315,6 +5424,7 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
       securityEvents,
       bots,
       botGroups,
+      flowGroups,
       sidebarPrefs,
       groupChats,
       groupSessionsByChat,
@@ -5353,6 +5463,7 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
       securityEvents,
       bots,
       botGroups,
+      flowGroups,
       sidebarPrefs,
       groupChats,
       groupSessionsByChat,

@@ -1,5 +1,5 @@
 import type { DesktopTranslate } from '@tidehand/i18n/desktop';
-import { createSignal, For, Show } from 'solid-js';
+import { createEffect, createSignal, For, onCleanup, Show } from 'solid-js';
 import type { FlowStepKindShared } from '../../../shared/flow-graph';
 import type { Run, RunStep } from '../../../shared/host';
 import { href } from '../../app/navigation';
@@ -101,18 +101,86 @@ function formatStepError(error: string | undefined, errorDetail: string | undefi
 export function MessageSteps(props: {
   run?: Run;
   active?: boolean;
+  hasFinalText?: boolean;
   declaredSteps?: DeclaredFlowStep[];
   stepResults?: Record<string, StepOutcomeRecord>;
   defaultOpen?: boolean;
 }) {
   const { t } = usePreferences();
-  const [open, setOpen] = createSignal(props.defaultOpen ?? false);
+  const [userOverride, setUserOverride] = createSignal<'auto' | 'expanded' | 'collapsed'>(
+    props.defaultOpen ? 'expanded' : 'auto',
+  );
+  const [pinnedToBottom, setPinnedToBottom] = createSignal(true);
+  const [hasOverflow, setHasOverflow] = createSignal(false);
+  let reasoningScrollEl: HTMLDivElement | undefined;
+  let rafId: number | undefined;
 
   const reasoning = () => props.run?.reasoning?.trim() ?? '';
   const steps = () => props.run?.steps ?? [];
   const declared = () => props.declaredSteps ?? [];
   const hasContent = () => reasoning().length > 0 || steps().length > 0 || declared().length > 0;
   const duration = () => formatDuration(props.run?.startedAt ?? props.run?.createdAt, props.run?.endedAt);
+  const isLiveThinking = () => Boolean(props.active) && reasoning().length > 0 && !props.hasFinalText;
+
+  const open = () => {
+    const mode = userOverride();
+    if (mode === 'expanded') return true;
+    if (mode === 'collapsed') return false;
+    return isLiveThinking();
+  };
+
+  createEffect(
+    () => props.run?.id,
+    () => {
+      setUserOverride(props.defaultOpen ? 'expanded' : 'auto');
+      setPinnedToBottom(true);
+    },
+  );
+
+  createEffect(
+    () => ({ len: reasoning().length, isOpen: open(), live: isLiveThinking() }),
+    ({ isOpen, live }) => {
+      if (!isOpen) return;
+      if (rafId !== undefined) cancelAnimationFrame(rafId);
+      rafId = requestAnimationFrame(() => {
+        rafId = undefined;
+        const el = reasoningScrollEl;
+        if (!el) return;
+        const overflow = el.scrollHeight > el.clientHeight + 6;
+        setHasOverflow(overflow);
+        if (live && pinnedToBottom()) {
+          el.scrollTop = el.scrollHeight;
+        }
+      });
+    },
+  );
+
+  onCleanup(() => {
+    if (rafId !== undefined) cancelAnimationFrame(rafId);
+  });
+
+  function handleReasoningScroll(e: Event) {
+    const el = e.currentTarget as HTMLDivElement;
+    const distance = el.scrollHeight - el.scrollTop - el.clientHeight;
+    setHasOverflow(el.scrollHeight > el.clientHeight + 6);
+    if (distance > 24) {
+      setPinnedToBottom(false);
+    } else if (distance <= 12) {
+      setPinnedToBottom(true);
+    }
+  }
+
+  function jumpToLatestReasoning() {
+    setPinnedToBottom(true);
+    const el = reasoningScrollEl;
+    if (el) {
+      el.scrollTop = el.scrollHeight;
+    }
+  }
+
+  function toggleOpen() {
+    setUserOverride(open() ? 'collapsed' : 'expanded');
+  }
 
   const summaryLabel = () => {
     const parts: string[] = [];
@@ -148,10 +216,10 @@ export function MessageSteps(props: {
           type="button"
           class="message-steps-toggle"
           aria-expanded={open() ? 'true' : 'false'}
-          onClick={() => setOpen((v) => !v)}
+          onClick={toggleOpen}
         >
           <span class="message-steps-chevron" aria-hidden="true">
-            <Icon name="next" />
+            <Icon name="next" size="xs" />
           </span>
           <Show when={props.active} fallback={<span class="message-steps-summary">{summaryLabel()}</span>}>
             <StreamingIndicator compact label={summaryLabel()} class="message-steps-live" />
@@ -195,8 +263,25 @@ export function MessageSteps(props: {
               </ul>
             </Show>
             <Show when={reasoning()}>
-              <div class="reasoning-rail">
-                <p class="live-wrap">{reasoning()}</p>
+              <div class={['reasoning-rail-wrap', { 'is-live': isLiveThinking(), 'has-overflow': hasOverflow() }]}>
+                <div
+                  ref={reasoningScrollEl}
+                  class={['reasoning-rail', { 'is-live-rolling': isLiveThinking() }]}
+                  onScroll={handleReasoningScroll}
+                >
+                  <p class="live-wrap">{reasoning()}</p>
+                </div>
+                <Show when={isLiveThinking() && !pinnedToBottom() && hasOverflow()}>
+                  <button
+                    type="button"
+                    class="reasoning-latest-pill"
+                    onClick={jumpToLatestReasoning}
+                    aria-label={t('desktop.nav.latest')}
+                  >
+                    <Icon name="down" size="xs" />
+                    <span>{t('desktop.nav.latest')}</span>
+                  </button>
+                </Show>
               </div>
             </Show>
             <Show when={steps().length > 0}>

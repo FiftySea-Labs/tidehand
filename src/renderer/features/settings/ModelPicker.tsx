@@ -471,13 +471,13 @@ export function ModelPicker(props: {
                     >
                       <span class="picker-source-name">
                         <Show when={item.kind === 'favorites'}>
-                          <Icon name="star" />
+                          <Icon name="star" size="sm" filled={!searching() && source() === item.key} />
                         </Show>
                         <Show when={item.kind === 'recent'}>
-                          <Icon name="history" />
+                          <Icon name="history" size="sm" />
                         </Show>
                         <Show when={item.kind === 'routes'}>
-                          <Icon name="layers" />
+                          <Icon name="layers" size="sm" />
                         </Show>
                         <span>{item.name}</span>
                       </span>
@@ -571,7 +571,7 @@ export function ModelPicker(props: {
                         aria-pressed={starred() ? 'true' : 'false'}
                         onClick={(event) => toggleFavorite(event, choice)}
                       >
-                        <Icon name="star" />
+                        <Icon name="star" size="sm" filled={starred()} />
                       </button>
                     </li>
                   );

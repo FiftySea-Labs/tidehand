@@ -154,10 +154,11 @@ export function SecondarySessionPane(props: {
       const items = transcript();
       const last = items.at(-1);
       const interimLen = interim().length;
-      const streamingMarker = activeRun()?.id ?? '';
+      const run = activeRun();
+      const streamingMarker = run ? `${run.id}:${run.reasoning?.length ?? 0}:${run.steps?.length ?? 0}` : '';
       return {
         sessionKey: `${props.bot.id}:${props.sessionId}`,
-        count: items.length + (interimLen > 0 ? 1 : 0),
+        count: items.length + (interimLen > 0 || Boolean(run) ? 1 : 0),
         tailKey: last
           ? `${last.id}:${last.seq}:${interimLen}:${streamingMarker}`
           : `interim:${interimLen}:${streamingMarker}`,
@@ -399,6 +400,7 @@ export function SecondarySessionPane(props: {
                           botId: props.bot.id,
                           sessionId: props.sessionId,
                           messageId: msg.id,
+                          confirmedHighRisk: true,
                         }),
                       refreshHostViews,
                     );
@@ -425,7 +427,7 @@ export function SecondarySessionPane(props: {
                     <strong>{props.bot.name}</strong>
                     <Show when={activeRun()}>{(v) => <Status value={v().status} />}</Show>
                   </div>
-                  <MessageSteps run={activeRun()} active />
+                  <MessageSteps run={activeRun()} active hasFinalText={Boolean(interim().trim())} />
                   <Show
                     when={interim()}
                     fallback={
