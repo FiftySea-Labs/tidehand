@@ -40,7 +40,7 @@ export async function handleLocalHttpWebhookRequest(params: {
   webhookId: string;
   rawBody: string;
   waitId?: string;
-  dispatchWebhook: (input: Data) => Promise<Data>;
+  dispatchWebhook: (input: Data) => Data | Promise<Data>;
 }): Promise<void> {
   const { req, res, webhookId, rawBody, waitId, dispatchWebhook } = params;
   const flatHeaders = flattenHeaders(req.headers);

@@ -792,6 +792,12 @@ test('CR Regression: local-agent parity, live-timeout->buffered dedup, XSS sync-
 
   const fakeRuns = { list: () => [], get: () => undefined, start: () => undefined } as unknown as Runs;
   const localApi = createLocalAgentApi(store, fakeRuns, dir, {
+    submitBotMessage: () => {
+      throw new Error('unused');
+    },
+    startFlow: () => {
+      throw new Error('unused');
+    },
     dispatchWebhook: (input) =>
       webhooks.handlers['webhooks.dispatchInbound'](input) as Promise<Record<string, unknown>>,
   });
