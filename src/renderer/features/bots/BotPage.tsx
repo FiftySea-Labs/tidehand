@@ -597,10 +597,11 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
       const items = transcript();
       const last = items.at(-1);
       const interimLen = interim().length;
-      const streamingMarker = activeRun()?.id ?? '';
+      const run = activeRun();
+      const streamingMarker = run ? `${run.id}:${run.reasoning?.length ?? 0}:${run.steps?.length ?? 0}` : '';
       return {
         sessionKey: sid ? `${props.bot.id}:${sid}` : undefined,
-        count: items.length + (interimLen > 0 ? 1 : 0),
+        count: items.length + (interimLen > 0 || Boolean(run) ? 1 : 0),
         tailKey: last
           ? `${last.id}:${last.seq}:${interimLen}:${streamingMarker}`
           : `interim:${interimLen}:${streamingMarker}`,
@@ -1246,7 +1247,7 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
                   <strong>{props.bot.name}</strong>
                   <Show when={activeRun()}>{(value) => <Status value={value().status} />}</Show>
                 </div>
-                <MessageSteps run={activeRun()} active />
+                <MessageSteps run={activeRun()} active hasFinalText={Boolean(interim().trim())} />
                 <Show
                   when={interim()}
                   fallback={

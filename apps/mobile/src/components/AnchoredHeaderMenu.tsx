@@ -71,13 +71,13 @@ export function AnchoredHeaderMenu(props: {
 
     Keyboard.dismiss();
 
-    if (reduceMotion) {
+    if (theme.reduceMotion || reduceMotion) {
       progress.setValue(1);
     } else {
       progress.setValue(0);
       Animated.timing(progress, {
         toValue: 1,
-        duration: 130,
+        duration: 150,
         easing: Easing.out(Easing.cubic),
         useNativeDriver: true,
       }).start();
@@ -91,7 +91,7 @@ export function AnchoredHeaderMenu(props: {
     return () => {
       backSub.remove();
     };
-  }, [progress, props.onClose, props.visible, reduceMotion]);
+  }, [progress, props.onClose, props.visible, reduceMotion, theme.reduceMotion]);
 
   useEffect(() => {
     if (!props.visible) return;

@@ -154,6 +154,8 @@
   gap: 4px;
   content-visibility: auto;
   contain-intrinsic-size: auto 72px;
+}
+.message-user-row.is-fresh {
   animation: messageEnter var(--motion-enter) var(--ease-out) both;
 }
 .message-user {
@@ -208,6 +210,9 @@
   flex-direction: column;
   align-items: stretch;
   max-width: 100%;
+}
+.message-bot.is-fresh,
+.message-bot.is-streaming {
   animation: messageEnter var(--motion-enter) var(--ease-out) both;
 }
 .message-bot:not(.is-streaming) {

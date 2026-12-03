@@ -163,7 +163,9 @@ export function GroupChatPage(props: {
       const items = transcript();
       const last = items.at(-1);
       const streaming = liveStreamingRuns();
-      const streamSig = streaming.map((r) => `${r.id}:${r.text.length}`).join('|');
+      const streamSig = streaming
+        .map((r) => `${r.id}:${r.text.length}:${r.reasoning?.length ?? 0}:${r.steps?.length ?? 0}`)
+        .join('|');
       return {
         sessionKey: sid ? `${props.groupChat.id}:${sid}` : undefined,
         count: items.length + streaming.length,
@@ -590,7 +592,7 @@ export function GroupChatPage(props: {
                       <strong>{senderBot().name}</strong>
                       <span class="group-routing-badge">{t('desktop.nav.responding')}</span>
                     </div>
-                    <MessageSteps run={run()} active />
+                    <MessageSteps run={run()} active hasFinalText={Boolean(run().text.trim())} />
                     <Show
                       when={run().text.trim()}
                       fallback={

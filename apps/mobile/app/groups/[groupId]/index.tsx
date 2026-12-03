@@ -160,6 +160,9 @@ const GroupLiveStreamFooter = React.memo(function GroupLiveStreamFooter(props: {
               language={props.language}
               reasoningText={entry.stream.reasoningText}
               steps={entry.stream.steps}
+              active
+              hasFinalText={Boolean(entry.stream.text?.trim())}
+              runId={entry.stream.runId}
             />
             {entry.stream.text ? <RichMessageContent text={entry.stream.text} language={props.language} /> : null}
             {(entry.stream.uiBlocks ?? []).map((block, idx) => (

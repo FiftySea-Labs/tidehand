@@ -196,6 +196,7 @@ export function MessageItem(props: {
     const userFoldInfo = createMemo(() =>
       shouldAutoCollapseUserMessage(renderMentionDisplayText(props.message.text), { platform: 'desktop' }),
     );
+    const mountedFresh = Date.now() - (props.message.createdAt ?? 0) < 6_000;
     const isUserCollapsed = () => userFoldInfo().shouldCollapse && !userExpanded();
     return (
       <div
@@ -203,6 +204,7 @@ export function MessageItem(props: {
         class={[
           'message-user-row',
           {
+            'is-fresh': mountedFresh,
             'is-search-hit': props.searchHit,
             'is-search-active': props.searchActive,
             'is-menu-open': moreOpen(),
@@ -410,12 +412,15 @@ export function MessageItem(props: {
         props.message.runId,
     );
 
+  const mountedFresh = Date.now() - (props.message.createdAt ?? 0) < 6_000;
+
   return (
     <article
       data-message-id={props.message.id}
       class={[
         'message-bot',
         {
+          'is-fresh': mountedFresh,
           'is-search-hit': props.searchHit,
           'is-search-active': props.searchActive,
           'is-menu-open': moreOpen(),

@@ -468,6 +468,15 @@ strong {
   gap: 4px;
   font-weight: 500;
   white-space: nowrap;
+  transition:
+    color var(--motion-fast) var(--ease-out),
+    background-color var(--motion-fast) var(--ease-out),
+    border-color var(--motion-fast) var(--ease-out),
+    box-shadow var(--motion-fast) var(--ease-out),
+    transform var(--motion-instant) var(--ease-out);
+}
+.choices button:active {
+  transform: scale(0.98);
 }
 .choices button:hover {
   color: var(--text);
@@ -510,10 +519,49 @@ strong {
   border-radius: 20px;
   overflow: hidden;
   box-shadow: 0 16px 40px var(--shadow);
+  opacity: 0;
+  transform: translateY(6px) scale(0.985);
+  transition:
+    opacity var(--motion-exit) var(--ease-in),
+    transform var(--motion-exit) var(--ease-in),
+    overlay var(--motion-exit) allow-discrete,
+    display var(--motion-exit) allow-discrete;
+}
+.dialog[open] {
+  opacity: 1;
+  transform: translateY(0) scale(1);
+  transition:
+    opacity var(--motion-enter) var(--ease-out),
+    transform var(--motion-enter) var(--ease-out),
+    overlay var(--motion-enter) allow-discrete,
+    display var(--motion-enter) allow-discrete;
+}
+@starting-style {
+  .dialog[open] {
+    opacity: 0;
+    transform: translateY(6px) scale(0.985);
+  }
 }
 .dialog::backdrop {
   background: var(--overlay);
   backdrop-filter: blur(2px);
+  opacity: 0;
+  transition:
+    opacity var(--motion-exit) var(--ease-in),
+    overlay var(--motion-exit) allow-discrete,
+    display var(--motion-exit) allow-discrete;
+}
+.dialog[open]::backdrop {
+  opacity: 1;
+  transition:
+    opacity var(--motion-enter) var(--ease-out),
+    overlay var(--motion-enter) allow-discrete,
+    display var(--motion-enter) allow-discrete;
+}
+@starting-style {
+  .dialog[open]::backdrop {
+    opacity: 0;
+  }
 }
 .dialog-body {
   display: grid;

@@ -475,7 +475,14 @@ export default function FlowRunDetailScreen() {
         {/* Live streaming tool activity */}
         {isViewingLive && liveRun && (liveRun.reasoningText || liveRun.steps.length > 0) ? (
           <View style={[styles.card, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border }]}>
-            <RunActivityPanel language={language} reasoningText={liveRun.reasoningText} steps={liveRun.steps} />
+            <RunActivityPanel
+              language={language}
+              reasoningText={liveRun.reasoningText}
+              steps={liveRun.steps}
+              active
+              hasFinalText={Boolean(liveRun.text?.trim())}
+              runId={liveRun.runId}
+            />
           </View>
         ) : null}
 

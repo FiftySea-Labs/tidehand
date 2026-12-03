@@ -567,6 +567,9 @@ const BotLiveStreamFooter = React.memo(function BotLiveStreamFooter(props: {
             language={props.language}
             reasoningText={sessionStream.reasoningText}
             steps={sessionStream.steps}
+            active={isStreaming}
+            hasFinalText={Boolean(sessionStream.text?.trim())}
+            runId={sessionStream.runId}
           />
           {sessionStream.text ? <RichMessageContent text={sessionStream.text} language={props.language} /> : null}
           {(sessionStream.uiBlocks ?? []).map((block, idx) => (

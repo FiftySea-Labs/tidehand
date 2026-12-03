@@ -1,0 +1,42 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { describe, it } from 'node:test';
+
+const ROOT = resolve(import.meta.dirname, '..');
+
+describe('Cross-platform motion & reduced-motion contract', () => {
+  it('zeroes both semantic --motion-* and legacy --duration-* tokens under reduced motion', () => {
+    const tokens = readFileSync(resolve(ROOT, 'src/renderer/theme/tokens.css'), 'utf8');
+    assert.match(tokens, /:root\[data-motion="reduce"\][\s\S]*?--motion-base:\s*0ms/);
+    assert.match(tokens, /:root\[data-motion="reduce"\][\s\S]*?--duration-normal:\s*0ms/);
+    assert.match(tokens, /@media\s*\(prefers-reduced-motion:\s*reduce\)[\s\S]*?--duration-normal:\s*0ms/);
+  });
+
+  it('has no stale data-reduce-motion selectors or undefined popoverReveal keyframes in Desktop CSS', () => {
+    const executionCss = readFileSync(resolve(ROOT, 'src/renderer/shared/execution/execution.css'), 'utf8');
+    assert.doesNotMatch(executionCss, /data-reduce-motion/);
+    assert.match(executionCss, /:root\[data-motion="reduce"\]/);
+
+    const workspaceCss = readFileSync(resolve(ROOT, 'src/renderer/app/workspace/workspace.css'), 'utf8');
+    assert.doesNotMatch(workspaceCss, /popoverReveal/);
+    assert.match(workspaceCss, /popoverFloatIn/);
+  });
+
+  it('respects theme.reduceMotion across Mobile animated components', () => {
+    const mobileFiles = [
+      'apps/mobile/app/(tabs)/flows.tsx',
+      'apps/mobile/src/components/AnchoredHeaderMenu.tsx',
+      'apps/mobile/src/components/ConnectionDot.tsx',
+      'apps/mobile/src/components/ImageGenerationBlock.tsx',
+      'apps/mobile/src/components/KeyboardAwareBottomSheet.tsx',
+      'apps/mobile/src/components/RunActivityPanel.tsx',
+      'apps/mobile/src/components/StreamingIndicator.tsx',
+      'apps/mobile/src/components/TactilePressable.tsx',
+    ];
+    for (const rel of mobileFiles) {
+      const src = readFileSync(resolve(ROOT, rel), 'utf8');
+      assert.match(src, /reduceMotion/, `${rel} must honor theme.reduceMotion`);
+    }
+  });
+});
