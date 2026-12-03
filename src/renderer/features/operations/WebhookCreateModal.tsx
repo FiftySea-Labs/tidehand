@@ -1,10 +1,17 @@
-import type { WebhookAccessMode, WebhookOfflinePolicy, WebhookProviderPreset } from '@tidehand/remote-protocol';
-import { createSignal, Show } from 'solid-js';
+import type {
+  CustomWebhookFormatSpec,
+  WebhookAccessMode,
+  WebhookJsonFilter,
+  WebhookOfflinePolicy,
+  WebhookProviderPreset,
+} from '@tidehand/remote-protocol';
+import { createSignal, For, Show } from 'solid-js';
 import type { ObjectRef } from '../../../shared/host';
 import { createHostAction, createHostQuery, invoke } from '../../app/host';
 import { href } from '../../app/navigation';
 import { usePreferences } from '../../i18n/preferences';
 import { Action, Field, Modal } from '../../ui/components';
+import { Icon } from '../../ui/icons';
 import { ErrorNotice } from '../../ui/live';
 import { SelectMenu } from '../../ui/SelectMenu';
 import { CapabilityTarget, type createExecutorDirectory, parseRef } from '../settings/CapabilityTarget';
@@ -20,6 +27,8 @@ export interface InboundWebhookView {
   providerPreset: WebhookProviderPreset;
   offlinePolicy: WebhookOfflinePolicy;
   customHeaderName?: string;
+  customFormat?: CustomWebhookFormatSpec;
+  jsonFilters?: WebhookJsonFilter[];
   publicUrl?: string;
   localUrl?: string;
   triggerCount: number;
@@ -54,14 +63,60 @@ export function webhookPresetLabel(
   switch (preset) {
     case 'github':
       return t('desktop.operations.webhookPresetGithub');
+    case 'stripe':
+      return t('desktop.operations.webhookPresetStripe');
+    case 'linear':
+      return t('desktop.operations.webhookPresetLinear');
+    case 'slack':
+      return t('desktop.operations.webhookPresetSlack');
+    case 'feishu':
+      return t('desktop.operations.webhookPresetFeishu');
     case 'standard_webhooks':
       return t('desktop.operations.webhookPresetStandard');
     case 'header_token':
       return t('desktop.operations.webhookPresetHeaderToken');
-    case 'tidehand':
+    case 'custom_hmac':
+      return t('desktop.operations.webhookPresetCustomHmac');
     default:
       return t('desktop.operations.webhookPresetTidehand');
   }
+}
+
+const DEFAULT_CUSTOM_FORMAT_JSON = JSON.stringify(
+  {
+    header: 'x-signature',
+    algorithm: 'sha256',
+    encoding: 'hex',
+    prefix: 'sha256=',
+    payloadTemplate: '{body}',
+  },
+  null,
+  2,
+);
+
+const PRESETS_ACCEPTING_SENDER_SECRET = new Set<WebhookProviderPreset>([
+  'stripe',
+  'linear',
+  'slack',
+  'feishu',
+  'standard_webhooks',
+  'header_token',
+  'custom_hmac',
+]);
+
+function parseFilterValue(raw: string): string | number | boolean | null {
+  const trimmed = raw.trim();
+  if (trimmed === 'true') return true;
+  if (trimmed === 'false') return false;
+  if (trimmed === 'null') return null;
+  if (trimmed.length >= 2 && trimmed.startsWith('"') && trimmed.endsWith('"')) {
+    return trimmed.slice(1, -1);
+  }
+  if (/^-?\d+(?:\.\d+)?$/.test(trimmed)) {
+    const num = Number(trimmed);
+    if (Number.isFinite(num)) return num;
+  }
+  return trimmed;
 }
 
 export function WebhookCreateModal(props: {
@@ -81,6 +136,9 @@ export function WebhookCreateModal(props: {
   const [providerPreset, setProviderPreset] = createSignal<WebhookProviderPreset>('github');
   const [senderSecret, setSenderSecret] = createSignal('');
   const [customHeaderName, setCustomHeaderName] = createSignal('x-gitlab-token');
+  const [customFormatText, setCustomFormatText] = createSignal(DEFAULT_CUSTOM_FORMAT_JSON);
+  const [formatError, setFormatError] = createSignal<string>();
+  const [filterRows, setFilterRows] = createSignal<Array<{ pointer: string; value: string }>>([]);
   const [offlinePolicy, setOfflinePolicy] = createSignal<WebhookOfflinePolicy>('buffer_202');
 
   const resolvedTarget = () => props.owner ?? parseRef(target());
@@ -93,11 +151,45 @@ export function WebhookCreateModal(props: {
     return mode === 'disabled' || mode === 'lan_only';
   };
 
+  function addFilterRow() {
+    setFilterRows((rows) => [...rows, { pointer: '', value: '' }]);
+  }
+
+  function updateFilterRow(index: number, patch: Partial<{ pointer: string; value: string }>) {
+    setFilterRows((rows) => rows.map((row, i) => (i === index ? { ...row, ...patch } : row)));
+  }
+
+  function removeFilterRow(index: number) {
+    setFilterRows((rows) => rows.filter((_, i) => i !== index));
+  }
+
   function handleSubmit(event: Event) {
     event.preventDefault();
     const targetRef = resolvedTarget();
     const trimmedName = name().trim();
     if (!trimmedName || !targetRef || action.pending()) return;
+    setFormatError(undefined);
+
+    let parsedCustomFormat: CustomWebhookFormatSpec | undefined;
+    if (providerPreset() === 'custom_hmac') {
+      try {
+        const parsed = JSON.parse(customFormatText());
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+          setFormatError(t('desktop.operations.webhookCustomFormatInvalid'));
+          return;
+        }
+        parsedCustomFormat = parsed as CustomWebhookFormatSpec;
+      } catch {
+        setFormatError(t('desktop.operations.webhookCustomFormatInvalid'));
+        return;
+      }
+    }
+
+    const jsonFilters: WebhookJsonFilter[] = filterRows()
+      .map((r) => ({ pointer: r.pointer.trim(), rawValue: r.value.trim() }))
+      .filter((r) => r.pointer.length > 0 && r.rawValue.length > 0)
+      .map((r) => ({ pointer: r.pointer, value: parseFilterValue(r.rawValue) }));
+
     void action.execute(
       () =>
         invoke<CreatedWebhookResult>('webhooks.create', {
@@ -112,6 +204,8 @@ export function WebhookCreateModal(props: {
           ...(providerPreset() === 'header_token' && customHeaderName().trim()
             ? { customHeaderName: customHeaderName().trim().toLowerCase() }
             : {}),
+          ...(parsedCustomFormat ? { customFormat: parsedCustomFormat } : {}),
+          ...(jsonFilters.length > 0 ? { jsonFilters } : {}),
         }),
       (res) => {
         props.onCreated(res);
@@ -171,11 +265,19 @@ export function WebhookCreateModal(props: {
             ariaLabel={t('desktop.operations.webhookPreset')}
             options={[
               { value: 'github', label: t('desktop.operations.webhookPresetGithub') },
+              { value: 'stripe', label: t('desktop.operations.webhookPresetStripe') },
+              { value: 'linear', label: t('desktop.operations.webhookPresetLinear') },
+              { value: 'slack', label: t('desktop.operations.webhookPresetSlack') },
+              { value: 'feishu', label: t('desktop.operations.webhookPresetFeishu') },
               { value: 'standard_webhooks', label: t('desktop.operations.webhookPresetStandard') },
               { value: 'tidehand', label: t('desktop.operations.webhookPresetTidehand') },
               { value: 'header_token', label: t('desktop.operations.webhookPresetHeaderToken') },
+              { value: 'custom_hmac', label: t('desktop.operations.webhookPresetCustomHmac') },
             ]}
-            onChange={(value) => setProviderPreset(value as WebhookProviderPreset)}
+            onChange={(value) => {
+              setFormatError(undefined);
+              setProviderPreset(value as WebhookProviderPreset);
+            }}
           />
         </div>
 
@@ -188,7 +290,22 @@ export function WebhookCreateModal(props: {
           />
         </Show>
 
-        <Show when={providerPreset() === 'standard_webhooks' || providerPreset() === 'header_token'}>
+        <Show when={providerPreset() === 'custom_hmac'}>
+          <label class="field">
+            <span>{t('desktop.operations.webhookCustomFormat')}</span>
+            <textarea
+              class="webhook-format-textarea"
+              rows={6}
+              value={customFormatText()}
+              onInput={(e) => {
+                setFormatError(undefined);
+                setCustomFormatText(e.currentTarget.value);
+              }}
+            />
+          </label>
+        </Show>
+
+        <Show when={PRESETS_ACCEPTING_SENDER_SECRET.has(providerPreset())}>
           <Field
             label={t('desktop.operations.webhookSenderSecret')}
             type="password"
@@ -198,9 +315,9 @@ export function WebhookCreateModal(props: {
           />
         </Show>
 
-        <Show when={accessMode() === 'public_relay'}>
-          <details class="webhook-advanced">
-            <summary>{t('desktop.operations.webhookAdvanced')}</summary>
+        <details class="webhook-advanced">
+          <summary>{t('desktop.operations.webhookAdvanced')}</summary>
+          <Show when={accessMode() === 'public_relay'}>
             <div class="field">
               <span>{t('desktop.operations.webhookOfflinePolicy')}</span>
               <SelectMenu
@@ -214,10 +331,52 @@ export function WebhookCreateModal(props: {
                 onChange={(value) => setOfflinePolicy(value as WebhookOfflinePolicy)}
               />
             </div>
-          </details>
-        </Show>
+          </Show>
+
+          <div class="field">
+            <div class="webhook-filter-head">
+              <span>{t('desktop.operations.webhookJsonFilters')}</span>
+              <Action icon="plus" onClick={addFilterRow}>
+                {t('desktop.operations.webhookJsonFilterAdd')}
+              </Action>
+            </div>
+            <Show when={filterRows().length > 0}>
+              <div class="webhook-filter-rows">
+                <For each={filterRows()}>
+                  {(row, idx) => (
+                    <div class="webhook-filter-row">
+                      <input
+                        type="text"
+                        value={row.pointer}
+                        placeholder={t('desktop.operations.webhookJsonFilterPointerPlaceholder')}
+                        aria-label="JSON Pointer"
+                        onInput={(e) => updateFilterRow(idx(), { pointer: e.currentTarget.value })}
+                      />
+                      <input
+                        type="text"
+                        value={row.value}
+                        placeholder={t('desktop.operations.webhookJsonFilterValuePlaceholder')}
+                        aria-label="Expected value"
+                        onInput={(e) => updateFilterRow(idx(), { value: e.currentTarget.value })}
+                      />
+                      <button
+                        type="button"
+                        class="mini-icon-btn"
+                        aria-label={t('common.action.delete')}
+                        onClick={() => removeFilterRow(idx())}
+                      >
+                        <Icon name="close" />
+                      </button>
+                    </div>
+                  )}
+                </For>
+              </div>
+            </Show>
+          </div>
+        </details>
 
         <footer>
+          <Show when={formatError()}>{(msg) => <span class="webhook-inline-error">{msg()}</span>}</Show>
           <ErrorNotice error={action.error()} />
           <Action onClick={props.onClose}>{t('desktop.base.cancel')}</Action>
           <button type="submit" class="action primary" disabled={!canSubmit()}>

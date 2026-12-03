@@ -592,6 +592,15 @@ export function createRemoteService(options: RemoteServiceOptions) {
         relayDeliveryId: delivery.deliveryId,
         enqueue: true,
       });
+      if (result.challengeReply && typeof result.challengeReply === 'object') {
+        const challenge = result.challengeReply as { status?: number; contentType?: string; body?: string };
+        return {
+          deliveryId: delivery.deliveryId,
+          status: typeof challenge.status === 'number' ? challenge.status : 200,
+          contentType: challenge.contentType ?? 'application/json; charset=utf-8',
+          body: challenge.body ?? '{}',
+        };
+      }
       if (result.ping === true) {
         return {
           deliveryId: delivery.deliveryId,

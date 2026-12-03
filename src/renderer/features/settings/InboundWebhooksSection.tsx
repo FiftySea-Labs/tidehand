@@ -11,6 +11,7 @@ import {
   type InboundWebhookView,
   type WebhookRelayStatusView,
 } from '../operations/WebhookCreateModal';
+import { WebhookDeliveryHistoryModal } from '../operations/WebhookDeliveryHistoryModal';
 import { createExecutorDirectory } from './CapabilityTarget';
 
 export function InboundWebhooksSection() {
@@ -28,6 +29,7 @@ export function InboundWebhooksSection() {
     signingSecret?: string;
   }>();
   const [copiedId, setCopiedId] = createSignal<string>();
+  const [historyWebhook, setHistoryWebhook] = createSignal<InboundWebhookView>();
 
   async function copyUrl(hook: InboundWebhookView) {
     const url = hook.publicUrl ?? hook.localUrl ?? `/webhooks/${hook.id}`;
@@ -102,6 +104,9 @@ export function InboundWebhooksSection() {
                 <div class="live-actions row-secondary">
                   <Action icon={copiedId() === hook.id ? 'check' : 'copy'} onClick={() => void copyUrl(hook)}>
                     {copiedId() === hook.id ? t('common.action.copied') : t('desktop.operations.webhookCopyUrl')}
+                  </Action>
+                  <Action icon="history" onClick={() => setHistoryWebhook(hook)}>
+                    {t('desktop.operations.webhookDeliveryHistory')}
                   </Action>
                   <CommandButton
                     action="webhooks.testDelivery"
@@ -186,6 +191,10 @@ export function InboundWebhooksSection() {
             onClose={() => setRevealed(undefined)}
           />
         )}
+      </Show>
+
+      <Show when={historyWebhook()} keyed>
+        {(item) => <WebhookDeliveryHistoryModal webhook={item} onClose={() => setHistoryWebhook(undefined)} />}
       </Show>
     </>
   );

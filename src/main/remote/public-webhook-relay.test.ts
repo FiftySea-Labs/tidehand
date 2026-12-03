@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
-import { createHmac } from 'node:crypto';
+import { createCipheriv, createHash, createHmac, randomBytes } from 'node:crypto';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
+import { getRemoteActionKind, type WebhookDeliveryLogPublic } from '@tidehand/remote-protocol';
 import { startRelayServer } from '@tidehand/remote-relay';
 import type { Item, Store } from '../../shared/host';
 import {
@@ -12,7 +13,9 @@ import {
   signWebhookPayload,
   type InboundWebhookPublic,
 } from '../domains/webhooks';
+import { matchesWebhookJsonFilters, parseWebhookJsonFilters, resolveJsonPointer } from '../domains/webhook-filters';
 import { verifyInboundWebhookRequest } from '../domains/webhook-verifiers';
+import { buildPresetPrincipalPolicy, createRemoteAclEnforcer, createRemoteAclStore } from './acl';
 import { createRemoteGateway } from './gateway';
 import { createHostIdentityService } from './identity';
 import { createRemoteService } from './service';
@@ -358,6 +361,401 @@ test('End-to-end Public Webhook Relay: GitHub online ping/push, offline 6h sleep
     const listedInLan = webhooks.handlers['webhooks.list']({}) as InboundWebhookPublic[];
     for (const item of listedInLan) {
       assert.equal(item.publicUrl, undefined);
+    }
+  } finally {
+    webhooks.close();
+    await remoteService.close();
+    await relay.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+function encryptFeishuPayload(plaintextJson: string, encryptKey: string): string {
+  const key = createHash('sha256').update(encryptKey, 'utf8').digest();
+  const iv = randomBytes(16);
+  const cipher = createCipheriv('aes-256-cbc', key, iv);
+  const ciphertext = Buffer.concat([cipher.update(Buffer.from(plaintextJson, 'utf8')), cipher.final()]);
+  return Buffer.concat([iv, ciphertext]).toString('base64');
+}
+
+test('Phase B verifiers: Stripe, Linear, Slack challenge, Feishu AES-256-CBC + challenge, Custom HMAC, and RFC 6901 JSON Pointer filters', () => {
+  const nowMs = 1_750_000_000_000;
+  const nowSec = Math.floor(nowMs / 1000);
+
+  // 1. Stripe online + offline 6h buffered
+  const stripeSecret = 'whsec_stripe_test_secret_123';
+  const stripeBody = JSON.stringify({ id: 'evt_stripe_1', type: 'invoice.paid', data: { object: { paid: true } } });
+  const stripeSig = createHmac('sha256', stripeSecret).update(`${nowSec}.${stripeBody}`).digest('hex');
+  const stripeOk = verifyInboundWebhookRequest({
+    preset: 'stripe',
+    rawBody: stripeBody,
+    headers: { 'stripe-signature': `t=${nowSec},v1=${stripeSig}` },
+    secret: stripeSecret,
+    nowMs,
+  });
+  assert.equal(stripeOk.valid, true);
+  assert.equal(stripeOk.eventType, 'invoice.paid');
+  assert.equal(stripeOk.deliveryId, 'evt_stripe_1');
+
+  const sixHoursAgoMs = nowMs - 6 * 60 * 60 * 1000;
+  const sixHoursAgoSec = Math.floor(sixHoursAgoMs / 1000);
+  const stripeOldSig = createHmac('sha256', stripeSecret).update(`${sixHoursAgoSec}.${stripeBody}`).digest('hex');
+  const stripeBuffered = verifyInboundWebhookRequest({
+    preset: 'stripe',
+    rawBody: stripeBody,
+    headers: { 'stripe-signature': `t=${sixHoursAgoSec},v1=${stripeOldSig}` },
+    secret: stripeSecret,
+    nowMs,
+    deliverySource: 'relay_buffered',
+    relayReceivedAt: sixHoursAgoMs + 1_000,
+  });
+  assert.equal(stripeBuffered.valid, true);
+
+  // 2. Linear HMAC-SHA256 + webhookTimestamp
+  const linearSecret = 'lin_wh_secret_abc';
+  const linearBody = JSON.stringify({
+    action: 'create',
+    type: 'Issue',
+    webhookTimestamp: nowMs,
+    data: { identifier: 'ENG-42' },
+  });
+  const linearSig = createHmac('sha256', linearSecret).update(linearBody).digest('hex');
+  const linearOk = verifyInboundWebhookRequest({
+    preset: 'linear',
+    rawBody: linearBody,
+    headers: {
+      'linear-signature': linearSig,
+      'linear-event': 'Issue',
+      'linear-delivery': 'lin-deliv-1',
+    },
+    secret: linearSecret,
+    nowMs,
+  });
+  assert.equal(linearOk.valid, true);
+  assert.equal(linearOk.eventType, 'Issue');
+  assert.equal(linearOk.deliveryId, 'lin-deliv-1');
+
+  // 3. Slack url_verification challenge handshake
+  const slackSecret = 'slack_signing_secret_xyz';
+  const slackChallengeBody = JSON.stringify({
+    type: 'url_verification',
+    challenge: 'slack-challenge-token-987',
+    token: 'ignored',
+  });
+  const slackSig = `v0=${createHmac('sha256', slackSecret).update(`v0:${nowSec}:${slackChallengeBody}`).digest('hex')}`;
+  const slackChallenge = verifyInboundWebhookRequest({
+    preset: 'slack',
+    rawBody: slackChallengeBody,
+    headers: {
+      'x-slack-request-timestamp': String(nowSec),
+      'x-slack-signature': slackSig,
+    },
+    secret: slackSecret,
+    nowMs,
+  });
+  assert.equal(slackChallenge.valid, true);
+  assert.equal(slackChallenge.challengeReply?.status, 200);
+  assert.deepEqual(JSON.parse(slackChallenge.challengeReply!.body), { challenge: 'slack-challenge-token-987' });
+
+  // 4. Feishu AES-256-CBC encrypted event + X-Lark-Signature
+  const feishuKey = 'feishu_encrypt_key_super_secret';
+  const feishuInner = JSON.stringify({
+    schema: '2.0',
+    header: { event_id: 'fs_evt_1', event_type: 'im.message.receive_v1' },
+    event: { message: { text: 'hello' } },
+  });
+  const feishuOuter = JSON.stringify({ encrypt: encryptFeishuPayload(feishuInner, feishuKey) });
+  const feishuNonce = 'nonce12345';
+  const feishuSig = createHash('sha256').update(`${nowSec}${feishuNonce}${feishuKey}${feishuOuter}`).digest('hex');
+  const feishuOk = verifyInboundWebhookRequest({
+    preset: 'feishu',
+    rawBody: feishuOuter,
+    headers: {
+      'x-lark-request-timestamp': String(nowSec),
+      'x-lark-request-nonce': feishuNonce,
+      'x-lark-signature': feishuSig,
+    },
+    secret: feishuKey,
+    nowMs,
+  });
+  assert.equal(feishuOk.valid, true);
+  assert.equal(feishuOk.eventType, 'im.message.receive_v1');
+  assert.equal(feishuOk.deliveryId, 'fs_evt_1');
+  assert.equal(feishuOk.decryptedRawBody, feishuInner);
+
+  // 5. Custom HMAC (sha512 + base64 + prefix + eventJsonPointer)
+  const customSecret = 'custom-hmac-secret-512';
+  const customBody = JSON.stringify({ meta: { kind: 'build.succeeded' }, build: { id: 77 } });
+  const customDigest = createHmac('sha512', customSecret).update(customBody).digest('base64');
+  const customOk = verifyInboundWebhookRequest({
+    preset: 'custom_hmac',
+    rawBody: customBody,
+    headers: { 'x-my-hmac': `v2=${customDigest}` },
+    secret: customSecret,
+    customFormat: {
+      header: 'x-my-hmac',
+      algorithm: 'sha512',
+      encoding: 'base64',
+      prefix: 'v2=',
+      payloadTemplate: '{body}',
+      eventJsonPointer: '/meta/kind',
+    },
+    nowMs,
+  });
+  assert.equal(customOk.valid, true);
+  assert.equal(customOk.eventType, 'build.succeeded');
+
+  // 6. RFC 6901 JSON Pointer filters (escaped slash/tilde + exact primitive type)
+  const payload = {
+    action: 'opened',
+    'a/b': { 'm~n': 42 },
+    pull_request: { draft: false },
+  };
+  assert.deepEqual(resolveJsonPointer(payload, '/a~1b/m~0n'), { found: true, value: 42 });
+  assert.deepEqual(resolveJsonPointer(payload, '/__proto__/polluted'), { found: false });
+  const filters = parseWebhookJsonFilters([
+    { pointer: '/action', value: 'opened' },
+    { pointer: '/a~1b/m~0n', value: 42 },
+    { pointer: '/pull_request/draft', value: false },
+  ]);
+  assert.equal(matchesWebhookJsonFilters(payload, filters), true);
+  assert.equal(matchesWebhookJsonFilters({ ...payload, action: 'closed' }, filters), false);
+  assert.equal(matchesWebhookJsonFilters({ ...payload, 'a/b': { 'm~n': '42' } }, filters), false);
+});
+
+test('Phase B E2E: Slack & Feishu synchronous online challenges over Relay WSS, JSON Pointer filter before >32KB spill, Delivery Logs 20-cap, and M18 Owner-only ACL', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'tidehand-e2e-wh-b-'));
+  const relayDir = join(dir, 'relay');
+  let clockMs = Date.now();
+  const now = () => clockMs;
+
+  const relay = await startRelayServer({
+    host: '127.0.0.1',
+    port: 0,
+    dataDir: relayDir,
+    now,
+    webhookLimits: { syncTimeoutMs: 2_500 },
+  });
+
+  const store = makeMemoryStore();
+  const secrets = createMemorySecrets();
+  const identityService = createHostIdentityService(store, secrets);
+  const gateway = createRemoteGateway({
+    store,
+    hostVersion: '0.1.0-test',
+    getHostIdentity: async () => {
+      const id = await identityService.ensure();
+      return { hostId: id.hostId, hostName: id.hostName };
+    },
+    isEnabled: () => true,
+    invokeHostAction: async () => ({ ok: true, value: {} }),
+  });
+
+  const triggered: Array<{ webhookId: string; rawBody: string; eventType?: string; payloadFilePath?: string }> = [];
+  let remoteService!: ReturnType<typeof createRemoteService>;
+
+  const webhooks = createInboundWebhooks(store, secrets, {
+    dataRoot: dir,
+    debounceMs: 0,
+    now,
+    getHostId: async () => (await identityService.ensure()).hostId,
+    getPublicRelayStatus: () => remoteService.getPublicWebhookRelayStatus(),
+    onPublicEndpointsChanged: () => {
+      void remoteService.syncPublicWebhooks();
+    },
+    onPublicEndpointDeleted: (endpointId) => {
+      void remoteService.deletePublicWebhook(endpointId);
+    },
+    onWebhookTriggered: ({ webhook, rawBody, eventType, payloadFilePath }) => {
+      triggered.push({ webhookId: webhook.id, rawBody, eventType, payloadFilePath });
+      return { runId: `run-${triggered.length}` };
+    },
+  });
+
+  remoteService = createRemoteService({
+    store,
+    secrets,
+    getIdentity: () => identityService.ensure(),
+    gateway,
+    lanHost: '127.0.0.1',
+    lanPort: 0,
+    advertiseMdns: false,
+    defaultRelayUrl: relay.httpUrl,
+    listPublicWebhookEndpoints: () => webhooks.listPublicEndpointSyncEntries(),
+    dispatchWebhook: (input) =>
+      webhooks.handlers['webhooks.dispatchInbound'](input) as Promise<Record<string, unknown>>,
+    now,
+  });
+
+  try {
+    await remoteService.handlers['remote.setEnabled']({ enabled: true });
+    await waitUntil(() => remoteService.getPublicWebhookRelayStatus().relayConnected);
+    await waitUntil(() => remoteService.getPublicWebhookRelayStatus().relaySupportsWebhooks);
+
+    // 1. Slack online synchronous challenge echo over real Relay HTTP -> WSS -> Host -> HTTP!
+    const slackSecret = 'slack_live_secret_001';
+    const slackCreated = (await webhooks.handlers['webhooks.create']({
+      name: 'Slack Events',
+      target: { kind: 'bot', id: 'bot-1' },
+      accessMode: 'public_relay',
+      providerPreset: 'slack',
+      signingSecret: slackSecret,
+      cooldownSeconds: 0,
+    })) as { webhook: InboundWebhookPublic };
+    await remoteService.syncPublicWebhooks();
+
+    const tsSec = Math.floor(clockMs / 1000);
+    const challengeBody = JSON.stringify({ type: 'url_verification', challenge: 'live-slack-challenge-ok' });
+    const slackSig = `v0=${createHmac('sha256', slackSecret).update(`v0:${tsSec}:${challengeBody}`).digest('hex')}`;
+    const challengeRes = await fetch(slackCreated.webhook.publicUrl!, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        'x-slack-request-timestamp': String(tsSec),
+        'x-slack-signature': slackSig,
+      },
+      body: challengeBody,
+    });
+    assert.equal(challengeRes.status, 200);
+    assert.deepEqual(await challengeRes.json(), { challenge: 'live-slack-challenge-ok' });
+    assert.equal(triggered.length, 0);
+
+    // 2. Feishu AES-256-CBC encrypted challenge + encrypted event over real Relay WSS!
+    const feishuKey = 'feishu_live_encrypt_key_001';
+    const feishuCreated = (await webhooks.handlers['webhooks.create']({
+      name: 'Feishu Bot Hook',
+      target: { kind: 'bot', id: 'bot-1' },
+      accessMode: 'public_relay',
+      providerPreset: 'feishu',
+      signingSecret: feishuKey,
+      cooldownSeconds: 0,
+    })) as { webhook: InboundWebhookPublic };
+    await remoteService.syncPublicWebhooks();
+
+    const fsChallengeOuter = JSON.stringify({
+      encrypt: encryptFeishuPayload(
+        JSON.stringify({ type: 'url_verification', challenge: 'feishu-live-challenge-ok' }),
+        feishuKey,
+      ),
+    });
+    const fsChallengeRes = await fetch(feishuCreated.webhook.publicUrl!, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: fsChallengeOuter,
+    });
+    assert.equal(fsChallengeRes.status, 200);
+    assert.deepEqual(await fsChallengeRes.json(), { challenge: 'feishu-live-challenge-ok' });
+    assert.equal(triggered.length, 0);
+
+    const fsEventInner = JSON.stringify({
+      schema: '2.0',
+      header: { event_id: 'fs_live_evt_1', event_type: 'im.message.receive_v1' },
+      event: { message: { content: 'secret-feishu-msg' } },
+    });
+    const fsEventOuter = JSON.stringify({ encrypt: encryptFeishuPayload(fsEventInner, feishuKey) });
+    const fsEventRes = await fetch(feishuCreated.webhook.publicUrl!, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: fsEventOuter,
+    });
+    assert.equal(fsEventRes.status, 202);
+    assert.equal(triggered.length, 1);
+    assert.equal(triggered[0]!.eventType, 'im.message.receive_v1');
+    assert.ok(triggered[0]!.rawBody.includes('secret-feishu-msg'));
+
+    // 3. Custom HMAC with custom header forwarded via Relay `extraHeaders` + JSON Pointer filter evaluated BEFORE >32KB spill!
+    const customSecret = 'custom-e2e-secret';
+    const customCreated = (await webhooks.handlers['webhooks.create']({
+      name: 'Custom Large Hook',
+      target: { kind: 'bot', id: 'bot-1' },
+      accessMode: 'public_relay',
+      providerPreset: 'custom_hmac',
+      signingSecret: customSecret,
+      customFormat: {
+        header: 'x-custom-sig',
+        algorithm: 'sha256',
+        encoding: 'hex',
+        prefix: 'sig=',
+        payloadTemplate: '{body}',
+        eventJsonPointer: '/kind',
+      },
+      jsonFilters: [{ pointer: '/tailMarker/allow', value: true }],
+      cooldownSeconds: 0,
+    })) as { webhook: InboundWebhookPublic };
+    await remoteService.syncPublicWebhooks();
+
+    const padding = 'x'.repeat(40_000); // > 32 KiB spill threshold; /tailMarker appears AFTER 40KB!
+    const filteredBody = JSON.stringify({ kind: 'deploy', pad: padding, tailMarker: { allow: false } });
+    const filteredSig = `sig=${createHmac('sha256', customSecret).update(filteredBody).digest('hex')}`;
+    const filteredRes = await fetch(customCreated.webhook.publicUrl!, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-custom-sig': filteredSig },
+      body: filteredBody,
+    });
+    assert.equal(filteredRes.status, 200);
+    assert.equal(triggered.length, 1, 'Filtered >32KB payload must not trigger');
+
+    clockMs += 1000;
+    const matchedBody = JSON.stringify({ kind: 'deploy', pad: padding, tailMarker: { allow: true } });
+    const matchedSig = `sig=${createHmac('sha256', customSecret).update(matchedBody).digest('hex')}`;
+    const matchedRes = await fetch(customCreated.webhook.publicUrl!, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-custom-sig': matchedSig },
+      body: matchedBody,
+    });
+    assert.equal(matchedRes.status, 202);
+    assert.equal(triggered.length, 2, 'Matched >32KB payload must trigger with spilled file');
+    assert.equal(triggered[1]!.eventType, 'deploy');
+    assert.ok(triggered[1]!.payloadFilePath);
+
+    // 4. Recent Delivery History (`webhooks.listDeliveries`): verify recorded outcomes & 20-entry cap, zero secrets.
+    const logs = webhooks.handlers['webhooks.listDeliveries']({
+      id: customCreated.webhook.id,
+    }) as WebhookDeliveryLogPublic[];
+    assert.equal(logs.length, 2);
+    assert.equal(logs[0]!.outcome, 'accepted');
+    assert.equal(logs[1]!.outcome, 'filtered');
+    assert.equal(JSON.stringify(logs).includes(customSecret), false);
+
+    // Send 25 test deliveries on slackCreated and verify cap stays at 20.
+    for (let i = 0; i < 25; i++) {
+      clockMs += 1000;
+      await webhooks.handlers['webhooks.testDelivery']({ id: slackCreated.webhook.id });
+    }
+    const cappedLogs = webhooks.handlers['webhooks.listDeliveries']({
+      id: slackCreated.webhook.id,
+    }) as WebhookDeliveryLogPublic[];
+    assert.equal(cappedLogs.length, 20);
+    assert.equal(cappedLogs[0]!.source, 'test');
+
+    // 5. Remote Protocol Allowlist + M18 Owner-Only ACL verification
+    const caps = new Set(['proactive-v1', 'webhook-remote-v1']);
+    assert.equal(getRemoteActionKind('webhooks.list', caps), 'read');
+    assert.equal(getRemoteActionKind('webhooks.getRelayStatus', caps), 'read');
+    assert.equal(getRemoteActionKind('webhooks.listDeliveries', caps), 'read');
+    assert.equal(getRemoteActionKind('webhooks.setEnabled', caps), 'write');
+    assert.equal(getRemoteActionKind('webhooks.rotateUrl', caps), 'write');
+    // Desktop-only secret/creation mutations MUST remain denied remotely.
+    assert.equal(getRemoteActionKind('webhooks.create', caps), 'denied');
+    assert.equal(getRemoteActionKind('webhooks.rotateSecret', caps), 'denied');
+    assert.equal(getRemoteActionKind('webhooks.setSecret', caps), 'denied');
+    assert.equal(getRemoteActionKind('webhooks.delete', caps), 'denied');
+
+    const aclStore = createRemoteAclStore(store, now);
+    const enforcer = createRemoteAclEnforcer({ store, aclStore, now });
+    const ownerPolicy = buildPresetPrincipalPolicy('owner', 'owner', 'Owner', clockMs);
+    const familyPolicy = buildPresetPrincipalPolicy('family', 'principal-family-1', 'Family', clockMs);
+    for (const action of [
+      'webhooks.list',
+      'webhooks.getRelayStatus',
+      'webhooks.listDeliveries',
+      'webhooks.setEnabled',
+      'webhooks.rotateUrl',
+    ]) {
+      assert.equal(enforcer.authorizeRpc(ownerPolicy, action, { id: customCreated.webhook.id }).allowed, true);
+      const denied = enforcer.authorizeRpc(familyPolicy, action, { id: customCreated.webhook.id });
+      assert.equal(denied.allowed, false);
+      assert.equal(denied.code, 'ACL_FORBIDDEN');
     }
   } finally {
     webhooks.close();

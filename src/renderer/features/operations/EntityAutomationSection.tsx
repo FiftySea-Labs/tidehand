@@ -27,6 +27,7 @@ import {
   type CreatedWebhookResult,
   type InboundWebhookView,
 } from './WebhookCreateModal';
+import { WebhookDeliveryHistoryModal } from './WebhookDeliveryHistoryModal';
 
 /**
  * Unified calm Automation section for BOT and Flow inspectors.
@@ -85,6 +86,7 @@ export function EntityAutomationSection(props: {
   const [creatingWebhook, setCreatingWebhook] = createSignal(false);
   const [confirmDeleteWebhook, setConfirmDeleteWebhook] = createSignal<InboundWebhookView>();
   const [confirmRotateWebhook, setConfirmRotateWebhook] = createSignal<InboundWebhookView>();
+  const [historyWebhook, setHistoryWebhook] = createSignal<InboundWebhookView>();
   const [revealedWebhook, setRevealedWebhook] = createSignal<{
     title: string;
     webhook: InboundWebhookView;
@@ -540,6 +542,14 @@ export function EntityAutomationSection(props: {
                           <button
                             type="button"
                             class="mini-icon-btn"
+                            title={t('desktop.operations.webhookDeliveryHistory')}
+                            onClick={() => setHistoryWebhook(item)}
+                          >
+                            <Icon name="history" />
+                          </button>
+                          <button
+                            type="button"
+                            class="mini-icon-btn"
                             title={
                               testedWebhookId() === item.id
                                 ? t('desktop.operations.webhookTestSent')
@@ -800,6 +810,10 @@ export function EntityAutomationSection(props: {
             onClose={() => setRevealedWebhook(undefined)}
           />
         )}
+      </Show>
+
+      <Show when={historyWebhook()} keyed>
+        {(item) => <WebhookDeliveryHistoryModal webhook={item} onClose={() => setHistoryWebhook(undefined)} />}
       </Show>
     </>
   );

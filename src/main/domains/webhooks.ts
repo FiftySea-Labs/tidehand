@@ -4,10 +4,16 @@ import { join } from 'node:path';
 import {
   buildPublicWebhookUrl,
   CUSTOM_WEBHOOK_HEADER_PATTERN,
+  type CustomWebhookFormatSpec,
   encodeBase64Url,
   formatSelfRoutingWebhookToken,
+  MAX_WEBHOOK_EXTRA_HEADERS,
+  WEBHOOK_ALLOWED_HEADERS,
   type WebhookAccessMode,
+  type WebhookDeliveryLogOutcome,
+  type WebhookDeliveryLogPublic,
   type WebhookEndpointSyncEntry,
+  type WebhookJsonFilter,
   type WebhookOfflinePolicy,
   type WebhookProviderPreset,
 } from '@tidehand/remote-protocol';
@@ -25,7 +31,8 @@ import { bool, id, optionalText, text } from './common';
 import type { DomainSecrets } from './mcp';
 import { defineBuiltinTool, parseToolArguments, type BuiltinToolSpec } from './tool-registry';
 import { isInteractiveOwnerTurn, isNonOwnerRun } from './trusted-policy';
-import { verifyInboundWebhookRequest, type WebhookDeliverySource } from './webhook-verifiers';
+import { matchesWebhookJsonFilters, parseWebhookJsonFilters } from './webhook-filters';
+import { parseCustomWebhookFormat, verifyInboundWebhookRequest, type WebhookDeliverySource } from './webhook-verifiers';
 import type { PrincipalAclPolicy } from '../remote/acl';
 
 export interface InboundWebhookRecord extends Item {
@@ -39,6 +46,8 @@ export interface InboundWebhookRecord extends Item {
   providerPreset?: WebhookProviderPreset;
   offlinePolicy?: WebhookOfflinePolicy;
   customHeaderName?: string;
+  customFormat?: CustomWebhookFormatSpec;
+  jsonFilters?: WebhookJsonFilter[];
   /** Self-routing public ingress token (`th_wh1_<hexHost>_<rand>`), generated only when `accessMode === 'public_relay'`. */
   publicIngressToken?: string;
   publicTokenHash?: string;
@@ -66,6 +75,8 @@ export interface InboundWebhookPublic {
   providerPreset: WebhookProviderPreset;
   offlinePolicy: WebhookOfflinePolicy;
   customHeaderName?: string;
+  customFormat?: CustomWebhookFormatSpec;
+  jsonFilters?: WebhookJsonFilter[];
   publicUrl?: string;
   localUrl?: string;
   triggerCount: number;
@@ -116,11 +127,19 @@ interface WebhookDeliveryReceipt extends Item {
   expiresAt: number;
 }
 
+interface WebhookDeliveryLogRecord extends Item, WebhookDeliveryLogPublic {
+  expiresAt: number;
+}
+
 const WEBHOOKS_TABLE = 'inbound_webhooks';
 const WEBHOOK_QUEUE_TABLE = 'webhook_event_queue';
 const WEBHOOK_DELIVERIES_TABLE = 'webhook_deliveries';
+const WEBHOOK_DELIVERY_LOGS_TABLE = 'webhook_delivery_logs';
 const MAX_TIMESTAMP_SKEW_SECONDS = 300;
 const DELIVERY_DEDUP_TTL_MS = 7 * 24 * 60 * 60_000;
+const DELIVERY_LOG_TTL_MS = 7 * 24 * 60 * 60_000;
+const MAX_DELIVERY_LOGS_PER_WEBHOOK = 20;
+const DEFAULT_ALLOWED_HEADER_SET = new Set<string>(WEBHOOK_ALLOWED_HEADERS);
 const QUEUE_RETENTION_MS = 24 * 60 * 60_000;
 const DEFAULT_DEBOUNCE_MS = 15_000;
 const DEFAULT_COOLDOWN_SECONDS = 300;
@@ -276,6 +295,8 @@ function toPublicWebhook(row: InboundWebhookRecord, relayStatus?: WebhookPublicR
     providerPreset,
     offlinePolicy,
     ...(row.customHeaderName ? { customHeaderName: row.customHeaderName } : {}),
+    ...(row.customFormat ? { customFormat: row.customFormat } : {}),
+    ...(row.jsonFilters && row.jsonFilters.length > 0 ? { jsonFilters: row.jsonFilters } : {}),
     ...(publicUrl ? { publicUrl } : {}),
     ...(localUrl ? { localUrl } : {}),
     triggerCount: row.triggerCount,
@@ -411,11 +432,36 @@ export function createInboundWebhooks(
       if (row.accessMode !== 'public_relay' || !row.publicTokenHash) continue;
       const preset = normalizeProviderPreset(row.providerPreset, 'tidehand');
       const customHeader = row.customHeaderName?.toLowerCase();
-      const allowAuthorizationHeader = preset === 'header_token' && (!customHeader || customHeader === 'authorization');
-      const extraHeaders =
-        preset === 'header_token' && customHeader && CUSTOM_WEBHOOK_HEADER_PATTERN.test(customHeader)
-          ? [customHeader]
-          : [];
+      const extraHeaderSet = new Set<string>();
+      let allowAuthorizationHeader = false;
+      if (preset === 'header_token') {
+        if (!customHeader || customHeader === 'authorization') {
+          allowAuthorizationHeader = true;
+        } else if (CUSTOM_WEBHOOK_HEADER_PATTERN.test(customHeader) && !DEFAULT_ALLOWED_HEADER_SET.has(customHeader)) {
+          extraHeaderSet.add(customHeader);
+        }
+      } else if (preset === 'custom_hmac' && row.customFormat) {
+        const candidates = [
+          row.customFormat.header,
+          row.customFormat.timestampHeader,
+          row.customFormat.eventHeader,
+          row.customFormat.deliveryIdHeader,
+        ];
+        for (const candidate of candidates) {
+          const lower = candidate?.trim().toLowerCase();
+          if (!lower) continue;
+          if (lower === 'authorization') {
+            allowAuthorizationHeader = true;
+          } else if (
+            CUSTOM_WEBHOOK_HEADER_PATTERN.test(lower) &&
+            !DEFAULT_ALLOWED_HEADER_SET.has(lower) &&
+            extraHeaderSet.size < MAX_WEBHOOK_EXTRA_HEADERS
+          ) {
+            extraHeaderSet.add(lower);
+          }
+        }
+      }
+      const extraHeaders = [...extraHeaderSet];
       entries.push({
         endpointId: row.id,
         tokenHash: row.publicTokenHash,
@@ -458,11 +504,46 @@ export function createInboundWebhooks(
     for (const row of store.list<WebhookDeliveryReceipt>(WEBHOOK_DELIVERIES_TABLE)) {
       if (row.expiresAt <= nowMs) store.remove(WEBHOOK_DELIVERIES_TABLE, row.id);
     }
+    for (const row of store.list<WebhookDeliveryLogRecord>(WEBHOOK_DELIVERY_LOGS_TABLE)) {
+      if (row.expiresAt <= nowMs) store.remove(WEBHOOK_DELIVERY_LOGS_TABLE, row.id);
+    }
     const queueCutoff = nowMs - QUEUE_RETENTION_MS;
     for (const row of store.list<WebhookQueuedEventRecord>(WEBHOOK_QUEUE_TABLE)) {
       if (row.status !== 'pending' && (row.dispatchedAt ?? row.receivedAt) < queueCutoff) {
         store.remove(WEBHOOK_QUEUE_TABLE, row.id);
       }
+    }
+  }
+
+  function recordDeliveryLog(entry: {
+    webhookId: string;
+    deliveryId?: string;
+    eventType?: string;
+    source: WebhookDeliveryLogPublic['source'];
+    outcome: WebhookDeliveryLogOutcome;
+    httpStatus: number;
+    receivedAt: number;
+    summary?: string;
+  }): void {
+    const logId = `whlog_${id()}`;
+    store.put<WebhookDeliveryLogRecord>(WEBHOOK_DELIVERY_LOGS_TABLE, {
+      id: logId,
+      webhookId: entry.webhookId,
+      ...(entry.deliveryId ? { deliveryId: entry.deliveryId.slice(0, 160) } : {}),
+      ...(entry.eventType ? { eventType: entry.eventType.slice(0, 120) } : {}),
+      source: entry.source,
+      outcome: entry.outcome,
+      httpStatus: entry.httpStatus,
+      receivedAt: entry.receivedAt,
+      ...(entry.summary ? { summary: entry.summary.slice(0, 240) } : {}),
+      expiresAt: entry.receivedAt + DELIVERY_LOG_TTL_MS,
+    });
+    const perWebhook = store
+      .list<WebhookDeliveryLogRecord>(WEBHOOK_DELIVERY_LOGS_TABLE)
+      .filter((row) => row.webhookId === entry.webhookId)
+      .sort((a, b) => b.receivedAt - a.receivedAt);
+    for (const stale of perWebhook.slice(MAX_DELIVERY_LOGS_PER_WEBHOOK)) {
+      store.remove(WEBHOOK_DELIVERY_LOGS_TABLE, stale.id);
     }
   }
 
@@ -610,6 +691,16 @@ export function createInboundWebhooks(
     const providerPreset = normalizeProviderPreset(input.providerPreset, 'tidehand');
     const offlinePolicy = normalizeOfflinePolicy(input.offlinePolicy, 'buffer_202');
     const customHeaderName = normalizeCustomHeaderName(input.customHeaderName);
+    const customFormat =
+      providerPreset === 'custom_hmac'
+        ? parseCustomWebhookFormat(input.customFormat)
+        : input.customFormat !== undefined
+          ? parseCustomWebhookFormat(input.customFormat)
+          : undefined;
+    if (providerPreset === 'custom_hmac' && !customFormat) {
+      throw new HostError('INVALID_FIELD', { field: 'customFormat' });
+    }
+    const jsonFilters = parseWebhookJsonFilters(input.jsonFilters);
     let publicIngressToken: string | undefined;
     let publicTokenHash: string | undefined;
     if (accessMode === 'public_relay') {
@@ -643,6 +734,8 @@ export function createInboundWebhooks(
       providerPreset,
       offlinePolicy,
       ...(customHeaderName ? { customHeaderName } : {}),
+      ...(customFormat ? { customFormat } : {}),
+      ...(jsonFilters.length > 0 ? { jsonFilters } : {}),
       ...(publicIngressToken ? { publicIngressToken, publicTokenHash } : {}),
       triggerCount: 0,
       runCount: 0,
@@ -685,6 +778,32 @@ export function createInboundWebhooks(
       return { ...status, activePublicCount };
     },
 
+    'webhooks.listDeliveries': (input) => {
+      const existing = get(text(input.id, 'id', 200));
+      const limit =
+        typeof input.limit === 'number' && Number.isFinite(input.limit)
+          ? Math.max(1, Math.min(MAX_DELIVERY_LOGS_PER_WEBHOOK, Math.floor(input.limit)))
+          : MAX_DELIVERY_LOGS_PER_WEBHOOK;
+      const nowMs = nowFn();
+      pruneStaleReceiptsAndQueue(nowMs);
+      return store
+        .list<WebhookDeliveryLogRecord>(WEBHOOK_DELIVERY_LOGS_TABLE)
+        .filter((row) => row.webhookId === existing.id && row.expiresAt > nowMs)
+        .sort((a, b) => b.receivedAt - a.receivedAt)
+        .slice(0, limit)
+        .map<WebhookDeliveryLogPublic>((row) => ({
+          id: row.id,
+          webhookId: row.webhookId,
+          ...(row.deliveryId ? { deliveryId: row.deliveryId } : {}),
+          ...(row.eventType ? { eventType: row.eventType } : {}),
+          source: row.source,
+          outcome: row.outcome,
+          httpStatus: row.httpStatus,
+          receivedAt: row.receivedAt,
+          ...(row.summary ? { summary: row.summary } : {}),
+        }));
+    },
+
     'webhooks.create': async (input) => createWebhookRecord(input),
 
     'webhooks.update': async (input) => {
@@ -705,6 +824,17 @@ export function createInboundWebhooks(
         input.customHeaderName !== undefined
           ? normalizeCustomHeaderName(input.customHeaderName)
           : existing.customHeaderName;
+      const nextCustomFormat =
+        input.customFormat !== undefined
+          ? input.customFormat === null
+            ? undefined
+            : parseCustomWebhookFormat(input.customFormat)
+          : existing.customFormat;
+      if (nextPreset === 'custom_hmac' && !nextCustomFormat) {
+        throw new HostError('INVALID_FIELD', { field: 'customFormat' });
+      }
+      const nextJsonFilters =
+        input.jsonFilters !== undefined ? parseWebhookJsonFilters(input.jsonFilters) : existing.jsonFilters;
 
       let publicIngressToken = existing.publicIngressToken;
       let publicTokenHash = existing.publicTokenHash;
@@ -726,6 +856,8 @@ export function createInboundWebhooks(
         providerPreset: nextPreset,
         offlinePolicy: nextOfflinePolicy,
         customHeaderName: nextCustomHeader,
+        customFormat: nextCustomFormat,
+        jsonFilters: nextJsonFilters && nextJsonFilters.length > 0 ? nextJsonFilters : undefined,
         publicIngressToken,
         publicTokenHash,
         ...(input.eventTypeFilter !== undefined
@@ -823,19 +955,42 @@ export function createInboundWebhooks(
       const tsSec = Math.floor(nowMs / 1000);
       const deliveryId = `test_${id()}`;
       const eventType = existing.eventTypeFilter || 'tidehand.test';
-      const rawBody = JSON.stringify({
+      const preset = normalizeProviderPreset(existing.providerPreset, 'tidehand');
+      const bodyObj: Record<string, unknown> = {
         event: eventType,
         type: eventType,
         test: true,
         webhookName: existing.name,
         sentAt: new Date(nowMs).toISOString(),
-      });
-      const preset = normalizeProviderPreset(existing.providerPreset, 'tidehand');
+        ...(preset === 'linear' ? { webhookTimestamp: nowMs } : {}),
+        ...(preset === 'feishu'
+          ? { schema: '2.0', header: { event_id: deliveryId, event_type: eventType, token: secret }, token: secret }
+          : {}),
+      };
+      const rawBody = JSON.stringify(bodyObj);
       const headers: Record<string, string> = { 'content-type': 'application/json' };
       if (preset === 'github') {
         headers['x-hub-signature-256'] = signWebhookPayload(rawBody, secret);
         headers['x-github-event'] = eventType;
         headers['x-github-delivery'] = deliveryId;
+      } else if (preset === 'stripe') {
+        const sig = createHmac('sha256', secret).update(`${tsSec}.${rawBody}`, 'utf8').digest('hex');
+        headers['stripe-signature'] = `t=${tsSec},v1=${sig}`;
+      } else if (preset === 'linear') {
+        headers['linear-signature'] = createHmac('sha256', secret).update(rawBody, 'utf8').digest('hex');
+        headers['linear-event'] = eventType;
+        headers['linear-delivery'] = deliveryId;
+      } else if (preset === 'slack') {
+        headers['x-slack-request-timestamp'] = String(tsSec);
+        headers['x-slack-signature'] =
+          `v0=${createHmac('sha256', secret).update(`v0:${tsSec}:${rawBody}`, 'utf8').digest('hex')}`;
+      } else if (preset === 'feishu') {
+        const nonce = id().slice(0, 12);
+        headers['x-lark-request-timestamp'] = String(tsSec);
+        headers['x-lark-request-nonce'] = nonce;
+        headers['x-lark-signature'] = createHash('sha256')
+          .update(`${tsSec}${nonce}${secret}${rawBody}`, 'utf8')
+          .digest('hex');
       } else if (preset === 'standard_webhooks') {
         headers['webhook-id'] = deliveryId;
         headers['webhook-timestamp'] = String(tsSec);
@@ -845,6 +1000,25 @@ export function createInboundWebhooks(
         headers[hdr] = hdr === 'authorization' ? `Bearer ${secret}` : secret;
         headers['x-tidehand-event'] = eventType;
         headers['x-tidehand-delivery-id'] = deliveryId;
+      } else if (preset === 'custom_hmac' && existing.customFormat) {
+        const fmt = existing.customFormat;
+        const algo = fmt.algorithm ?? 'sha256';
+        const enc = fmt.encoding ?? 'hex';
+        const template = fmt.payloadTemplate ?? '{body}';
+        const signedInput = template.replace('{timestamp}', String(tsSec)).replace('{body}', rawBody);
+        const digest = createHmac(algo, secret).update(signedInput, 'utf8').digest(enc);
+        const rawSig = `${fmt.prefix ?? ''}${digest}`;
+        if (fmt.separator && fmt.key) {
+          const parts: string[] = [];
+          if (fmt.timestampParam) parts.push(`${fmt.timestampParam}=${tsSec}`);
+          parts.push(`${fmt.key}=${rawSig}`);
+          headers[fmt.header] = parts.join(fmt.separator);
+        } else {
+          headers[fmt.header] = rawSig;
+        }
+        if (fmt.timestampHeader) headers[fmt.timestampHeader] = String(tsSec);
+        if (fmt.eventHeader) headers[fmt.eventHeader] = eventType;
+        if (fmt.deliveryIdHeader) headers[fmt.deliveryIdHeader] = deliveryId;
       } else {
         headers['x-tidehand-timestamp'] = String(tsSec);
         headers['x-tidehand-signature'] = signWebhookPayload(rawBody, secret, tsSec);
@@ -858,6 +1032,7 @@ export function createInboundWebhooks(
         deliveryId,
         eventType,
         deliverySource: 'local',
+        isTest: true,
         enqueue: false,
       });
     },
@@ -870,6 +1045,9 @@ export function createInboundWebhooks(
         debounceTimers.delete(existing.id);
       }
       store.remove(WEBHOOKS_TABLE, existing.id);
+      for (const row of store.list<WebhookDeliveryLogRecord>(WEBHOOK_DELIVERY_LOGS_TABLE)) {
+        if (row.webhookId === existing.id) store.remove(WEBHOOK_DELIVERY_LOGS_TABLE, row.id);
+      }
       if (secrets) {
         await secrets.remove(existing.secretRef).catch(() => {});
       }
@@ -929,20 +1107,62 @@ export function createInboundWebhooks(
         typeof input.relayReceivedAt === 'number' && Number.isFinite(input.relayReceivedAt)
           ? input.relayReceivedAt
           : undefined;
+      const logSource: WebhookDeliveryLogPublic['source'] = input.isTest === true ? 'test' : deliverySource;
       const verified = verifyInboundWebhookRequest({
         preset: normalizeProviderPreset(existing.providerPreset, 'tidehand'),
         rawBody,
         headers: mergedHeaders,
         secret,
         customHeaderName: existing.customHeaderName,
+        customFormat: existing.customFormat,
         nowMs,
         deliverySource,
         relayReceivedAt,
       });
-      if (!verified.valid) throw new HostError('WEBHOOK_SIGNATURE_INVALID', { reason: verified.reason });
+      if (!verified.valid) {
+        recordDeliveryLog({
+          webhookId: existing.id,
+          source: logSource,
+          outcome: 'signature_invalid',
+          httpStatus: 401,
+          receivedAt: nowMs,
+          summary: verified.reason ?? 'signature_invalid',
+        });
+        throw new HostError('WEBHOOK_SIGNATURE_INVALID', { reason: verified.reason });
+      }
+
+      // Short-circuit synchronous online verification challenges (e.g. Slack/Feishu url_verification).
+      if (verified.challengeReply) {
+        recordDeliveryLog({
+          webhookId: existing.id,
+          eventType: verified.eventType ?? 'url_verification',
+          source: logSource,
+          outcome: 'challenge',
+          httpStatus: verified.challengeReply.status,
+          receivedAt: nowMs,
+          summary: 'Challenge verified',
+        });
+        return {
+          accepted: true,
+          challenge: true,
+          status: verified.challengeReply.status,
+          challengeReply: verified.challengeReply,
+          webhookId: existing.id,
+          triggerCount: existing.triggerCount,
+        };
+      }
 
       // Short-circuit ping events (e.g. GitHub webhook setup verification) without running BOT/Flow.
       if (verified.isPing) {
+        recordDeliveryLog({
+          webhookId: existing.id,
+          eventType: verified.eventType ?? 'ping',
+          source: logSource,
+          outcome: 'ping',
+          httpStatus: 200,
+          receivedAt: nowMs,
+          summary: 'Ping acknowledged',
+        });
         return {
           accepted: true,
           ping: true,
@@ -962,6 +1182,16 @@ export function createInboundWebhooks(
         pruneStaleReceiptsAndQueue(nowMs);
         const receiptKey = `${existing.id}:${deliveryId}`;
         if (store.get<WebhookDeliveryReceipt>(WEBHOOK_DELIVERIES_TABLE, receiptKey)) {
+          recordDeliveryLog({
+            webhookId: existing.id,
+            deliveryId,
+            eventType: verified.eventType,
+            source: logSource,
+            outcome: 'deduplicated',
+            httpStatus: 200,
+            receivedAt: nowMs,
+            summary: 'Duplicate delivery skipped',
+          });
           return { accepted: true, deduplicated: true, webhookId: existing.id, triggerCount: existing.triggerCount };
         }
         store.put<WebhookDeliveryReceipt>(WEBHOOK_DELIVERIES_TABLE, {
@@ -973,9 +1203,10 @@ export function createInboundWebhooks(
         });
       }
 
+      const effectiveRawBody = verified.decryptedRawBody ?? rawBody;
       let parsedJson: Data | undefined;
       try {
-        const maybe = JSON.parse(rawBody);
+        const maybe = JSON.parse(effectiveRawBody);
         if (maybe && typeof maybe === 'object' && !Array.isArray(maybe)) {
           parsedJson = maybe as Data;
         }
@@ -993,7 +1224,33 @@ export function createInboundWebhooks(
             : undefined);
 
       if (existing.eventTypeFilter && eventType && eventType !== existing.eventTypeFilter) {
+        recordDeliveryLog({
+          webhookId: existing.id,
+          deliveryId,
+          eventType,
+          source: logSource,
+          outcome: 'filtered',
+          httpStatus: 200,
+          receivedAt: nowMs,
+          summary: `Filtered by eventType (${existing.eventTypeFilter})`,
+        });
         return { accepted: true, filtered: true, webhookId: existing.id, triggerCount: existing.triggerCount };
+      }
+
+      if (existing.jsonFilters && existing.jsonFilters.length > 0) {
+        if (!matchesWebhookJsonFilters(parsedJson, existing.jsonFilters)) {
+          recordDeliveryLog({
+            webhookId: existing.id,
+            deliveryId,
+            eventType,
+            source: logSource,
+            outcome: 'filtered',
+            httpStatus: 200,
+            receivedAt: nowMs,
+            summary: 'Filtered by JSON Pointer rule',
+          });
+          return { accepted: true, filtered: true, webhookId: existing.id, triggerCount: existing.triggerCount };
+        }
       }
 
       // Direct wait wakeup support when payload/query supplies a waitId (BOT-scoped, subject to cooldown & maxRuns).
@@ -1015,6 +1272,16 @@ export function createInboundWebhooks(
         }
         const cooldownMs = (existing.cooldownSeconds ?? DEFAULT_COOLDOWN_SECONDS) * 1000;
         if (existing.lastTriggeredAt && nowMs - existing.lastTriggeredAt < cooldownMs) {
+          recordDeliveryLog({
+            webhookId: existing.id,
+            deliveryId,
+            eventType,
+            source: logSource,
+            outcome: 'throttled',
+            httpStatus: 200,
+            receivedAt: nowMs,
+            summary: 'Throttled by cooldown',
+          });
           return {
             accepted: true,
             throttled: true,
@@ -1025,7 +1292,7 @@ export function createInboundWebhooks(
         const wakeResult = hooks.onWakeWait({
           waitId,
           summary: eventType ? `Webhook ${existing.name} (${eventType})` : `Webhook ${existing.name}`,
-          payload: parsedJson ?? rawBody.slice(0, INLINE_PREVIEW_CHARS),
+          payload: parsedJson ?? effectiveRawBody.slice(0, INLINE_PREVIEW_CHARS),
           sourceLabel: existing.name,
           expectedBotId: existing.target.id,
           expectedSourceKind: 'webhook',
@@ -1042,6 +1309,16 @@ export function createInboundWebhooks(
             ...(hitMax ? { enabled: false, pausedReason: 'MAX_RUNS_REACHED' } : {}),
             updatedAt: nowMs,
           });
+          recordDeliveryLog({
+            webhookId: updated.id,
+            deliveryId,
+            eventType,
+            source: logSource,
+            outcome: 'accepted',
+            httpStatus: 200,
+            receivedAt: nowMs,
+            summary: `Woke wait ${waitId}`,
+          });
           return {
             accepted: true,
             wokenWaitId: waitId,
@@ -1053,7 +1330,7 @@ export function createInboundWebhooks(
       }
 
       const eventId = id();
-      const { inlinePreview, payloadFilePath } = spillLargePayloadIfNeeded(rawBody, eventId);
+      const { inlinePreview, payloadFilePath } = spillLargePayloadIfNeeded(effectiveRawBody, eventId);
 
       // Queued / debounced HTTP mode (15s batching + cooldown + maxRuns)
       if (input.enqueue === true) {
@@ -1073,6 +1350,16 @@ export function createInboundWebhooks(
           inlinePreview,
           receivedAt: nowMs,
           status: 'pending',
+        });
+        recordDeliveryLog({
+          webhookId: updated.id,
+          deliveryId,
+          eventType,
+          source: logSource,
+          outcome: 'accepted',
+          httpStatus: 200,
+          receivedAt: nowMs,
+          summary: eventType ? `Queued (${eventType})` : 'Queued',
         });
         if (debounceMs <= 0) {
           const flushed = await flushWebhookQueue(existing.id, false);
@@ -1130,6 +1417,16 @@ export function createInboundWebhooks(
         payloadFilePath,
         eventType,
         waitId,
+      });
+      recordDeliveryLog({
+        webhookId: updated.id,
+        deliveryId,
+        eventType,
+        source: logSource,
+        outcome: 'accepted',
+        httpStatus: 200,
+        receivedAt: nowMs,
+        summary: eventType ? `Triggered (${eventType})` : 'Triggered',
       });
       return {
         accepted: true,
@@ -1235,6 +1532,9 @@ export function createInboundWebhooks(
       }
       for (const d of store.list<WebhookDeliveryReceipt>(WEBHOOK_DELIVERIES_TABLE)) {
         if (ownedIds.has(d.webhookId)) store.remove(WEBHOOK_DELIVERIES_TABLE, d.id);
+      }
+      for (const l of store.list<WebhookDeliveryLogRecord>(WEBHOOK_DELIVERY_LOGS_TABLE)) {
+        if (ownedIds.has(l.webhookId)) store.remove(WEBHOOK_DELIVERY_LOGS_TABLE, l.id);
       }
     }
   }

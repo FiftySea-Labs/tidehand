@@ -206,6 +206,66 @@
   flex: none;
   white-space: nowrap;
 }
+.webhook-format-textarea {
+  font-family: var(--mono);
+  font-size: 12px;
+  line-height: 1.5;
+}
+.webhook-filter-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.webhook-filter-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.webhook-filter-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto;
+  gap: 8px;
+  align-items: center;
+}
+.webhook-inline-error {
+  margin-right: auto;
+  font-size: 13px;
+  color: var(--status-danger);
+}
+.webhook-delivery-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+}
+.webhook-delivery-row {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 12px 0;
+  border-bottom: 1px solid var(--line);
+}
+.webhook-delivery-row:last-child {
+  border-bottom: 0;
+}
+.webhook-delivery-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.webhook-delivery-event {
+  font-family: var(--mono);
+  font-size: 12px;
+  color: var(--ink);
+}
+.webhook-delivery-summary {
+  margin: 0;
+  font-size: 13px;
+}
 .live-tabs {
   margin-bottom: 16px;
 }

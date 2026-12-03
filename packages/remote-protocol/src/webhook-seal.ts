@@ -47,6 +47,104 @@ export const PHASE_A_WEBHOOK_PROVIDER_PRESETS: readonly WebhookProviderPreset[] 
   'header_token',
 ] as const;
 
+export const ALL_WEBHOOK_PROVIDER_PRESETS: readonly WebhookProviderPreset[] = [
+  'github',
+  'stripe',
+  'linear',
+  'slack',
+  'feishu',
+  'standard_webhooks',
+  'tidehand',
+  'header_token',
+  'custom_hmac',
+] as const;
+
+export interface WebhookJsonFilter {
+  /** RFC 6901 JSON Pointer into the parsed JSON body (e.g. `/action`, `/data/object/status`). */
+  pointer: string;
+  /** Exact primitive value to match (same JSON type). */
+  value: string | number | boolean | null;
+}
+
+export interface CustomWebhookFormatSpec {
+  header: string;
+  algorithm?: 'sha256' | 'sha512';
+  encoding?: 'hex' | 'base64';
+  prefix?: string;
+  separator?: string;
+  key?: string;
+  payloadTemplate?: '{body}' | '{timestamp}.{body}' | 'v0:{timestamp}:{body}';
+  timestampHeader?: string;
+  timestampParam?: string;
+  toleranceSeconds?: number;
+  eventHeader?: string;
+  eventJsonPointer?: string;
+  deliveryIdHeader?: string;
+}
+
+export type WebhookDeliveryLogOutcome =
+  | 'accepted'
+  | 'ping'
+  | 'challenge'
+  | 'deduplicated'
+  | 'filtered'
+  | 'throttled'
+  | 'signature_invalid'
+  | 'error';
+
+export interface WebhookDeliveryLogPublic {
+  id: string;
+  webhookId: string;
+  deliveryId?: string;
+  eventType?: string;
+  source: 'local' | 'relay_live' | 'relay_buffered' | 'test';
+  outcome: WebhookDeliveryLogOutcome;
+  httpStatus: number;
+  receivedAt: number;
+  summary?: string;
+}
+
+export interface InboundWebhookSummary {
+  id: string;
+  version: number;
+  name: string;
+  target: { kind: 'bot' | 'flow'; id: string };
+  enabled: boolean;
+  secretHint: string;
+  accessMode: WebhookAccessMode;
+  providerPreset: WebhookProviderPreset;
+  offlinePolicy: WebhookOfflinePolicy;
+  customHeaderName?: string;
+  customFormat?: CustomWebhookFormatSpec;
+  jsonFilters?: WebhookJsonFilter[];
+  publicUrl?: string;
+  localUrl?: string;
+  triggerCount: number;
+  lastTriggeredAt?: number;
+  eventTypeFilter?: string;
+  cooldownSeconds?: number;
+  maxRuns?: number;
+  runCount?: number;
+  pausedReason?: string;
+  sessionId?: string;
+  silentByDefault?: boolean;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface WebhookRelayStatusSummary {
+  relayConnected: boolean;
+  relayMode: 'default' | 'custom' | 'lan_only' | 'disabled';
+  relayOrigin?: string;
+  relaySupportsWebhooks: boolean;
+  localBaseUrl?: string;
+  activePublicCount: number;
+  dailyUsed?: number;
+  dailyLimit?: number;
+  dailyResetAt?: number;
+  droppedSinceLastDrain?: number;
+}
+
 export const WEBHOOK_ALLOWED_HEADERS: readonly string[] = [
   'content-type',
   'user-agent',

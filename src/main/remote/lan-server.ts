@@ -416,6 +416,17 @@ export async function startHostLanServer(options: LanServerOptions) {
             deliverySource: 'local',
             enqueue: true,
           });
+          if (result.challengeReply && typeof result.challengeReply === 'object') {
+            const ch = result.challengeReply as { status?: number; contentType?: string; body?: string };
+            const bodyText = ch.body ?? '{}';
+            res.writeHead(typeof ch.status === 'number' ? ch.status : 200, {
+              'content-type': ch.contentType ?? 'application/json; charset=utf-8',
+              'content-length': String(Buffer.byteLength(bodyText)),
+              'cache-control': 'no-store',
+            });
+            res.end(bodyText);
+            return;
+          }
           const status = result.ping === true || result.deduplicated === true || result.filtered === true ? 200 : 202;
           writeJson(res, status, result);
         } catch (err) {

@@ -2128,6 +2128,10 @@ export function createRemoteAclEnforcer(params: {
       case 'waits.list':
       case 'waits.close':
       case 'webhooks.list':
+      case 'webhooks.getRelayStatus':
+      case 'webhooks.listDeliveries':
+      case 'webhooks.setEnabled':
+      case 'webhooks.rotateUrl':
       case 'bots.setNotificationLevel':
       case 'settings.getQuietHours':
       case 'settings.setQuietHours': {
