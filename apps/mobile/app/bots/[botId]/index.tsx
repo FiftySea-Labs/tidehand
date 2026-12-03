@@ -1725,6 +1725,7 @@ export default function BotChatScreen() {
             loadingOlder={loadingOlder}
             starterPrompts={bot?.starterPrompts}
             language={language}
+            streamingMode={resolvedModelSelection.streamingMode}
             ownerAccess={ownerAccess}
             allowDownloadAttach={allowDownloadAttach}
             topPadding={topChromeHeight + 12}

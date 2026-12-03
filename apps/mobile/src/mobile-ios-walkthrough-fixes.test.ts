@@ -9,6 +9,7 @@ import {
 import {
   filterActiveModelCatalog,
   formatCompactTokens,
+  formatModelConnectionMeta,
   resolveEffectiveModelSelection,
 } from './features/bots/modelSelection';
 
@@ -164,4 +165,86 @@ test('formatCompactTokens formats K and M boundaries accurately', () => {
   assert.equal(formatCompactTokens(4120), '4.1K');
   assert.equal(formatCompactTokens(128000), '128K');
   assert.equal(formatCompactTokens(1048576), '1.05M');
+});
+
+test('Mobile model resolution surfaces ACP & step-committed metadata for DeepSeek Harness, ACP Registry, routes, and M18 scrubbed catalogs', () => {
+  const catalog: MobileModelCatalog = {
+    connections: [
+      {
+        id: 'c-dsh',
+        name: 'DeepSeek Harness (ACP)',
+        kind: 'acp-plugin',
+        presetId: 'deepseek-harness',
+        pluginCapabilities: { tools: true, streamingMode: 'step-committed' },
+        enabled: true,
+      },
+      {
+        id: 'c-gemini',
+        name: 'Gemini CLI',
+        kind: 'acp-plugin',
+        presetId: 'acp-registry:gemini',
+        pluginCapabilities: { tools: true, streamingMode: 'token' },
+        enabled: true,
+      },
+    ],
+    models: [
+      { id: 'deepseek-v4-pro', connectionId: 'c-dsh', label: 'DeepSeek V4 Pro', available: true },
+      { id: 'gemini-2.5-pro', connectionId: 'c-gemini', label: 'Gemini 2.5 Pro', available: true },
+    ],
+    routes: [
+      {
+        id: 'r-dsh',
+        name: 'DSH Auto',
+        candidates: [{ connectionId: 'c-dsh', enabled: true }],
+      },
+    ],
+  };
+
+  // Direct DeepSeek Harness selection resolves step-committed & ACP flags.
+  const dshResolved = resolveEffectiveModelSelection({
+    botSelection: { kind: 'direct', connectionId: 'c-dsh', modelId: 'deepseek-v4-pro', effort: 'high' },
+    catalog,
+    language: 'zh-CN',
+  });
+  assert.equal(dshResolved.streamingMode, 'step-committed');
+  assert.equal(dshResolved.isAcpPlugin, true);
+  assert.equal(dshResolved.isDeepSeekHarness, true);
+
+  // Route selection inherits step-committed from its first active candidate.
+  const routeResolved = resolveEffectiveModelSelection({
+    botSelection: { kind: 'modelRoute', routeId: 'r-dsh' },
+    catalog,
+    language: 'en',
+  });
+  assert.equal(routeResolved.streamingMode, 'step-committed');
+  assert.equal(routeResolved.isAcpPlugin, true);
+
+  // Formatting avoids duplicate "ACP" when already in connection name, adds it for Gemini CLI, and appends step-committed output.
+  assert.equal(
+    formatModelConnectionMeta(catalog.connections[0], catalog.models[0], 'en'),
+    'DeepSeek Harness (ACP) · Step-committed output',
+  );
+  assert.equal(
+    formatModelConnectionMeta(catalog.connections[0], catalog.models[0], 'zh-CN'),
+    'DeepSeek Harness (ACP) · 步骤级输出',
+  );
+  assert.equal(formatModelConnectionMeta(catalog.connections[1], catalog.models[1], 'en'), 'Gemini CLI · ACP');
+
+  // Non-owner M18 scrubbed catalog (empty connections[]) keeps models and preserves step-committed streamingMode.
+  const nonOwnerCatalog: MobileModelCatalog = {
+    connections: [],
+    models: [
+      { id: 'deepseek-v4-pro', modelId: 'deepseek-v4-pro', name: 'DeepSeek V4 Pro', streamingMode: 'step-committed' },
+    ],
+    routes: [],
+  };
+  const nonOwnerFiltered = filterActiveModelCatalog(nonOwnerCatalog)!;
+  assert.equal(nonOwnerFiltered.models.length, 1);
+  const nonOwnerResolved = resolveEffectiveModelSelection({
+    botSelection: { kind: 'direct', connectionId: 'c-hidden', modelId: 'deepseek-v4-pro' },
+    catalog: nonOwnerCatalog,
+    language: 'zh-CN',
+  });
+  assert.equal(nonOwnerResolved.unavailable, false);
+  assert.equal(nonOwnerResolved.streamingMode, 'step-committed');
 });

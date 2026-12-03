@@ -424,6 +424,20 @@ export function projectRemoteResult(action: string, value: unknown): unknown {
     const raw = value as Record<string, unknown>;
     const rawConnections = Array.isArray(raw.connections) ? raw.connections : [];
     const activeConnectionIds = new Set<string>();
+    const sanitizePluginCapabilities = (caps: unknown): Record<string, unknown> | undefined => {
+      if (!caps || typeof caps !== 'object' || Array.isArray(caps)) return undefined;
+      const obj = caps as Record<string, unknown>;
+      const out: Record<string, unknown> = {};
+      if (typeof obj.tools === 'boolean') out.tools = obj.tools;
+      if (typeof obj.permissionGate === 'boolean') out.permissionGate = obj.permissionGate;
+      if (typeof obj.sameTurnSteer === 'boolean') out.sameTurnSteer = obj.sameTurnSteer;
+      if (typeof obj.efforts === 'boolean') out.efforts = obj.efforts;
+      if (typeof obj.models === 'boolean') out.models = obj.models;
+      if (obj.streamingMode === 'token' || obj.streamingMode === 'step-committed') {
+        out.streamingMode = obj.streamingMode;
+      }
+      return Object.keys(out).length > 0 ? out : undefined;
+    };
     const connections = rawConnections.flatMap((conn) => {
       if (!conn || typeof conn !== 'object') return [];
       const item = conn as Record<string, unknown>;
@@ -433,6 +447,7 @@ export function projectRemoteResult(action: string, value: unknown): unknown {
       if (typeof item.id === 'string' && item.id) {
         activeConnectionIds.add(item.id);
       }
+      const pluginCapabilities = sanitizePluginCapabilities(item.pluginCapabilities);
       return [
         {
           id: item.id,
@@ -441,6 +456,7 @@ export function projectRemoteResult(action: string, value: unknown): unknown {
           presetId: item.presetId,
           protocol: item.protocol,
           providerKey: item.providerKey,
+          ...(pluginCapabilities ? { pluginCapabilities } : {}),
           enabled: item.enabled !== false,
           disconnected: item.disconnected === true,
           removed: item.removed === true,
@@ -491,6 +507,17 @@ export function projectRemoteResult(action: string, value: unknown): unknown {
               if (!t || typeof t !== 'object') return false;
               const connId = (t as Record<string, unknown>).connectionId;
               return typeof connId === 'string' && activeConnectionIds.has(connId);
+            });
+          }
+          if (Array.isArray(r.candidates) && r.candidates.length > 0) {
+            return r.candidates.some((c) => {
+              if (!c || typeof c !== 'object') return false;
+              const cand = c as Record<string, unknown>;
+              return (
+                cand.enabled !== false &&
+                typeof cand.connectionId === 'string' &&
+                activeConnectionIds.has(cand.connectionId)
+              );
             });
           }
           return true;

@@ -2552,11 +2552,21 @@ export function createRemoteAclEnforcer(params: {
       const raw = value as Record<string, unknown>;
       const rawConnections = Array.isArray(raw.connections) ? raw.connections : [];
       const activeConnectionIds = new Set<string>();
+      const stepCommittedConnectionIds = new Set<string>();
       for (const conn of rawConnections) {
         if (!conn || typeof conn !== 'object') continue;
         const item = conn as Record<string, unknown>;
         if (item.removed === true || item.disconnected === true || item.enabled === false) continue;
-        if (typeof item.id === 'string' && item.id) activeConnectionIds.add(item.id);
+        if (typeof item.id === 'string' && item.id) {
+          activeConnectionIds.add(item.id);
+          const caps =
+            item.pluginCapabilities && typeof item.pluginCapabilities === 'object'
+              ? (item.pluginCapabilities as Record<string, unknown>)
+              : undefined;
+          if (caps?.streamingMode === 'step-committed') {
+            stepCommittedConnectionIds.add(item.id);
+          }
+        }
       }
       const authorizedBots = params.store
         .list<Item & { archived?: boolean; selection?: { modelId?: string; connectionId?: string } }>('bots')
@@ -2576,10 +2586,20 @@ export function createRemoteAclEnforcer(params: {
         }
         return true;
       });
+      const stepModeFor = (item: Record<string, unknown>) =>
+        typeof item.connectionId === 'string' && stepCommittedConnectionIds.has(item.connectionId)
+          ? { streamingMode: 'step-committed' as const }
+          : {};
       const filteredModels = policy.capabilities.canSelectBotModel
         ? rawModels.map((m) => {
             const item = m as Record<string, unknown>;
-            return { id: item.id, name: item.name, modelId: item.modelId, connectionId: item.connectionId };
+            return {
+              id: item.id,
+              name: item.name,
+              modelId: item.modelId,
+              connectionId: item.connectionId,
+              ...stepModeFor(item),
+            };
           })
         : rawModels
             .filter((m) =>
@@ -2589,7 +2609,7 @@ export function createRemoteAclEnforcer(params: {
             )
             .map((m) => {
               const item = m as Record<string, unknown>;
-              return { id: item.id, name: item.name, modelId: item.modelId };
+              return { id: item.id, name: item.name, modelId: item.modelId, ...stepModeFor(item) };
             });
       return {
         connections: [],

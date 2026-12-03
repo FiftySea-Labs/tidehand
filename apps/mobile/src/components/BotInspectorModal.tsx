@@ -270,6 +270,12 @@ export function BotInspectorModal(props: {
     : null;
   const modelMetaParts: string[] = [];
   if (props.resolvedModel?.providerName) modelMetaParts.push(props.resolvedModel.providerName);
+  if (props.resolvedModel?.isAcpPlugin && !/\bacp\b/iu.test(props.resolvedModel.providerName ?? '')) {
+    modelMetaParts.push(tMobile(props.language, 'mobile.bots.acpAgentTag'));
+  }
+  if (props.resolvedModel?.streamingMode === 'step-committed') {
+    modelMetaParts.push(tMobile(props.language, 'mobile.bots.stepCommittedOutput'));
+  }
   if (modelEffortLabel) modelMetaParts.push(modelEffortLabel);
   if (props.resolvedModel?.fast) modelMetaParts.push(tMobile(props.language, 'mobile.bots.fast'));
   if (props.resolvedModel?.source === 'workspace') {

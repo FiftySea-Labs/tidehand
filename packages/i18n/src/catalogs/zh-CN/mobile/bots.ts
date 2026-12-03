@@ -297,4 +297,7 @@ export const zhCNMobileBots = defineTranslation(enMobileBots, {
   'mobile.bots.webhookQuotaNotice': '今日配额 {used} / {limit}',
   'mobile.bots.webhookDroppedNotice': '离线期间有 {count} 条暂存事件因队列满被丢弃',
   'mobile.bots.webhookEditOnMac': '新增 Webhook 或修改签名密钥请在 Mac 端操作。',
+  'mobile.bots.acpAgentTag': 'ACP',
+  'mobile.bots.stepCommittedOutput': '步骤级输出',
+  'mobile.bots.stepCommittedWaiting': '等待本步推理完成…',
 });
