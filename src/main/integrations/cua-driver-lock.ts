@@ -93,7 +93,7 @@ export function resolveInstalledCuaDriver(
   profileRoot: string,
   options?: { overridePath?: string; envPath?: string; homeDirectory?: string; version?: string },
 ): ResolvedCuaDriver | null {
-  const version = options?.version ?? CUA_DRIVER_LOCK['darwin-arm64'].version;
+  const version = options?.version ?? pinnedCuaDriverAsset()?.version ?? CUA_DRIVER_LOCK['darwin-arm64'].version;
   const override = (options?.overridePath ?? process.env.TIDEHAND_CUA_DRIVER_PATH)?.trim();
   if (override && isAbsolute(override) && isExecutableFile(override)) {
     return { binaryPath: override, source: 'override', version };

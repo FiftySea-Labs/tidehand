@@ -21,10 +21,10 @@ import {
   type ToolRuntimeSnapshot,
   type ToolRuntimeSource,
 } from '../../../shared/model-runtimes';
-import { CUA_DRIVER_LOCK, pinnedCuaDriverAsset, resolveInstalledCuaDriver } from '../../integrations/cua-driver-lock';
+import { pinnedCuaDriverAsset, resolveInstalledCuaDriver } from '../../integrations/cua-driver-lock';
 import { getModelNetworkFetch } from '../proxy-env';
 import { TABLE } from '../routes';
-import { resolveManagedRuntimeAssets, type RuntimeAsset } from './assets';
+import { resolveManagedRuntimeAssets, type RuntimeAsset, type RuntimePlatformKey } from './assets';
 import type { RuntimeManager } from './manager';
 import { localCandidates, loginPaths, MIN_SUPPORTED_RUNTIME_VERSIONS, parseRuntimeVersionOutput } from './probe';
 
@@ -48,8 +48,13 @@ type ToolMetadata = {
   upgradeCommand?: string;
   defaultReleaseUrl: string;
   upstream:
-    | { kind: 'github-latest'; repo: string; assetName?: string }
-    | { kind: 'github-releases-prefix'; repo: string; tagPrefix: string; assetName?: string }
+    | { kind: 'github-latest'; repo: string; assetNames?: Readonly<Partial<Record<RuntimePlatformKey, string>>> }
+    | {
+        kind: 'github-releases-prefix';
+        repo: string;
+        tagPrefix: string;
+        assetNames?: Readonly<Partial<Record<RuntimePlatformKey, string>>>;
+      }
     | { kind: 'npm'; pkg: string; releaseUrl: string }
     | { kind: 'python-eol' }
     | { kind: 'node-lts' };
@@ -67,7 +72,10 @@ const TOOL_METADATA: Readonly<Record<ToolRuntimeId, ToolMetadata>> = {
     upstream: {
       kind: 'github-latest',
       repo: 'openai/codex',
-      assetName: 'codex-package-aarch64-apple-darwin.tar.gz',
+      assetNames: {
+        'darwin-arm64': 'codex-package-aarch64-apple-darwin.tar.gz',
+        'darwin-x64': 'codex-package-x86_64-apple-darwin.tar.gz',
+      },
     },
   },
   claude: {
@@ -95,7 +103,10 @@ const TOOL_METADATA: Readonly<Record<ToolRuntimeId, ToolMetadata>> = {
     upstream: {
       kind: 'github-latest',
       repo: 'google-antigravity/antigravity-cli',
-      assetName: 'agy_cli_mac_arm64.tar.gz',
+      assetNames: {
+        'darwin-arm64': 'agy_cli_mac_arm64.tar.gz',
+        'darwin-x64': 'agy_cli_mac_x64.tar.gz',
+      },
     },
   },
   opencode: {
@@ -122,7 +133,10 @@ const TOOL_METADATA: Readonly<Record<ToolRuntimeId, ToolMetadata>> = {
     upstream: {
       kind: 'github-latest',
       repo: 'earendil-works/pi',
-      assetName: 'pi-darwin-arm64.tar.gz',
+      assetNames: {
+        'darwin-arm64': 'pi-darwin-arm64.tar.gz',
+        'darwin-x64': 'pi-darwin-x64.tar.gz',
+      },
     },
   },
   python: {
@@ -216,6 +230,8 @@ export type RuntimeUpdateServiceOptions = {
   ghTokenProvider?: () => Promise<string | undefined>;
   probeLocalTool?: (id: ToolRuntimeId) => Promise<LocalProbeResult>;
   pinnedAssetsOverride?: Readonly<Partial<Record<ManagedRuntime, RuntimeAsset>>>;
+  platform?: NodeJS.Platform;
+  arch?: string;
   now?: () => number;
 };
 
@@ -247,7 +263,10 @@ async function isExecutable(candidate: string): Promise<boolean> {
 
 export function createRuntimeUpdateService(options: RuntimeUpdateServiceOptions) {
   const now = options.now ?? (() => Date.now());
-  const pinnedAssets = options.pinnedAssetsOverride ?? resolveManagedRuntimeAssets();
+  const platform = options.platform ?? process.platform;
+  const arch = options.arch ?? process.arch;
+  const platformKey = `${platform}-${arch}` as RuntimePlatformKey;
+  const pinnedAssets = options.pinnedAssetsOverride ?? resolveManagedRuntimeAssets(platform, arch);
   const versionCache = new Map<string, VersionStatCacheEntry>();
   const upstreamCache = new Map<ToolRuntimeId, CachedUpstreamEntry>();
   const inflightChecks = new Map<ToolRuntimeId, Promise<void>>();
@@ -432,7 +451,7 @@ export function createRuntimeUpdateService(options: RuntimeUpdateServiceOptions)
     const home = homedir();
     if (isManagedRuntime(id)) {
       const paths = await getSearchPaths();
-      const candidates = await localCandidates(id, paths);
+      const candidates = await localCandidates(id, paths, arch);
       for (const candidate of candidates) {
         const version = await runVersionCommand(id, candidate);
         if (version) {
@@ -610,7 +629,7 @@ export function createRuntimeUpdateService(options: RuntimeUpdateServiceOptions)
       const latestVersion = parseSemverString(data.tag_name);
       if (!latestVersion) throw new Error('UNPARSEABLE_VERSION');
       let dynamicAsset: CachedUpstreamEntry['dynamicAsset'];
-      const targetAssetName = upstream.assetName;
+      const targetAssetName = upstream.assetNames?.[platformKey];
       if (targetAssetName && Array.isArray(data.assets)) {
         const matched = data.assets.find((item) => item.name === targetAssetName);
         const sha256 = parseSha256Digest(matched?.digest);
@@ -753,8 +772,7 @@ export function createRuntimeUpdateService(options: RuntimeUpdateServiceOptions)
     const managedKind = isManagedRuntime(id) ? id : undefined;
     const pinnedAsset = managedKind ? pinnedAssets?.[managedKind] : undefined;
     const pinnedVersion =
-      pinnedAsset?.version ??
-      (id === 'cua-driver' ? (pinnedCuaDriverAsset()?.version ?? CUA_DRIVER_LOCK['darwin-arm64'].version) : undefined);
+      pinnedAsset?.version ?? (id === 'cua-driver' ? pinnedCuaDriverAsset(platform, arch)?.version : undefined);
     const sourcePreference = managedKind ? getSourcePreference(managedKind) : undefined;
     const liveStatus: RuntimeStatus | undefined = managedKind ? options.managed.status(managedKind) : undefined;
 

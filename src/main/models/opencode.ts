@@ -23,7 +23,6 @@ import {
 } from './process';
 import { piProxy } from './pi-proxy';
 import { buildModelProxyEnv } from './proxy-env';
-import { darwinArm64Assets } from './runtimes/assets';
 import type { ResolveRuntime } from './runtimes/manager';
 import { probeRuntime } from './runtimes/probe';
 import {
@@ -162,16 +161,9 @@ export function createOpenCode(processes: ChildProcesses, root?: string, resolve
       if (!executable) {
         return { available: false, detail: 'CLI_MISSING' };
       }
-      if (process.platform === 'darwin' && process.arch === 'arm64') {
+      if (process.platform === 'darwin' && (process.arch === 'arm64' || process.arch === 'x64')) {
         try {
-          await probeRuntime(
-            'opencode',
-            executable,
-            darwinArm64Assets.opencode,
-            processes,
-            AbortSignal.timeout(10_000),
-            false,
-          );
+          await probeRuntime('opencode', executable, undefined, processes, AbortSignal.timeout(10_000), false);
         } catch {
           return {
             available: false,

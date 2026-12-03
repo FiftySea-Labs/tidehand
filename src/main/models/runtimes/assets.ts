@@ -10,6 +10,13 @@ export type RuntimeAsset = {
   entry: string;
   executables: Readonly<Record<string, string>>;
   team?: string;
+  /**
+   * When true (only permitted for unsigned/non-team binaries), `installRuntime`
+   * verifies the pinned upstream executable SHA-256 first and applies a local
+   * ad-hoc `codesign --force --sign -` if the archive's embedded signature is
+   * invalid (for example, Bun single-file x64 builds with appended payload segments).
+   */
+  adHocResign?: boolean;
 };
 
 export const darwinArm64Assets: Readonly<Record<ManagedRuntime, RuntimeAsset>> = {
@@ -63,9 +70,68 @@ export const darwinArm64Assets: Readonly<Record<ManagedRuntime, RuntimeAsset>> =
   },
 };
 
+export const darwinX64Assets: Readonly<Record<ManagedRuntime, RuntimeAsset>> = {
+  codex: {
+    version: '0.172.0',
+    url: 'https://github.com/openai/codex/releases/download/rust-v0.172.0/codex-package-x86_64-apple-darwin.tar.gz',
+    downloadBytes: 194_297_241,
+    expandedLimit: 580_000_000,
+    sha256: 'b5e94828f45171f13d81de2b96cae05c0b7e6a7f2f7d3c9d4e748be3d3906c02',
+    roots: ['bin', 'codex-package.json', 'codex-path', 'codex-resources'],
+    entry: 'bin/codex',
+    executables: {
+      'bin/codex': '1464635556e3092fc8a4a341013106491a6d38c024443a8c407129544f45686d',
+      'bin/codex-code-mode-host': 'cdd9fece9109a41c924b8552b670fed96f31d4358fb1ef735adcea3142ea26ff',
+      'bin/codex-exec-server': '992bcbb5a9b4ef363b4007474f8b71af2ee7cbe3bd6c34d1f89eb9e7374740ec',
+      'codex-path/rg': '82e2206a7d6c387933259deb30c369a0057ae260e12b5ee2a85a6d250eac710e',
+    },
+    team: '2DC432GLL2',
+  },
+  pi: {
+    version: '1.6.1',
+    url: 'https://github.com/earendil-works/pi/releases/download/v1.6.1/pi-darwin-x64.tar.gz',
+    downloadBytes: 50_662_371,
+    expandedLimit: 160_000_000,
+    sha256: '5c2df5744c7828cc8b78c5665a3a785cc073130005c711d35017c6a5c419169a',
+    roots: ['pi'],
+    entry: 'pi/pi',
+    executables: { 'pi/pi': '0813f054a7329d3eaf8d3b4d80102453df7b234e85f365f2aaae8c1a1e659d3b' },
+    adHocResign: true,
+  },
+  antigravity: {
+    version: '1.5.18',
+    url: 'https://github.com/google-antigravity/antigravity-cli/releases/download/1.5.18/agy_cli_mac_x64.tar.gz',
+    downloadBytes: 91_234_169,
+    expandedLimit: 280_000_000,
+    sha256: '113e058df8c3e488c90f64ebb1dbdf7763ca01af7027ecfd73ae189f3c530366',
+    roots: ['antigravity'],
+    entry: 'antigravity',
+    executables: { antigravity: 'a024cd023ffe1774b70cae3f2a12ee5c4fc433545c86e9fe2c5c432f46ff12c8' },
+    team: 'EQHXZ8M8AV',
+  },
+  opencode: {
+    version: '2.2.5',
+    url: 'https://registry.npmjs.org/@opencode/cli-darwin-x64/-/cli-darwin-x64-2.2.5.tgz',
+    downloadBytes: 111_044_366,
+    expandedLimit: 280_000_000,
+    sha256: '304f4666e7e37eac338de258f763b7f5b8987ab1bde2341dc1a613a8205c0010',
+    roots: ['package'],
+    entry: 'package/bin/opencode',
+    executables: { 'package/bin/opencode': '5e0cf9c94ee0fd4a4635807534e9ca4bf51ffe1c83260ada3510bf60e7333173' },
+    team: '5NZ4Q7NXJ4',
+  },
+};
+
 // Future app releases can retain a previously shipped asset here after testing
 // that it remains compatible with the new app's protocol and safety checks.
 export const darwinArm64Fallbacks: Readonly<Record<ManagedRuntime, readonly RuntimeAsset[]>> = {
+  codex: [],
+  pi: [],
+  antigravity: [],
+  opencode: [],
+};
+
+export const darwinX64Fallbacks: Readonly<Record<ManagedRuntime, readonly RuntimeAsset[]>> = {
   codex: [],
   pi: [],
   antigravity: [],
@@ -78,11 +144,18 @@ export const runtimeAssetsByPlatform: Readonly<
   Record<RuntimePlatformKey, Readonly<Partial<Record<ManagedRuntime, RuntimeAsset>>>>
 > = {
   'darwin-arm64': darwinArm64Assets,
-  // x64 / Windows / Linux managed manifests populate as signed release artifacts are pinned;
+  'darwin-x64': darwinX64Assets,
+  // Windows / Linux managed manifests populate as signed release artifacts are pinned;
   // local system binaries remain auto-discovered across all platforms via `probe.ts`.
-  'darwin-x64': {},
   'win32-x64': {},
   'linux-x64': {},
+};
+
+const runtimeFallbacksByPlatform: Readonly<
+  Partial<Record<RuntimePlatformKey, Readonly<Record<ManagedRuntime, readonly RuntimeAsset[]>>>>
+> = {
+  'darwin-arm64': darwinArm64Fallbacks,
+  'darwin-x64': darwinX64Fallbacks,
 };
 
 export function resolveManagedRuntimeAssets(
@@ -91,4 +164,12 @@ export function resolveManagedRuntimeAssets(
 ): Readonly<Partial<Record<ManagedRuntime, RuntimeAsset>>> | undefined {
   const key = `${platform}-${arch}` as RuntimePlatformKey;
   return runtimeAssetsByPlatform[key];
+}
+
+export function resolveManagedRuntimeFallbacks(
+  platform: NodeJS.Platform = process.platform,
+  arch: string = process.arch,
+): Readonly<Record<ManagedRuntime, readonly RuntimeAsset[]>> | undefined {
+  const key = `${platform}-${arch}` as RuntimePlatformKey;
+  return runtimeFallbacksByPlatform[key];
 }

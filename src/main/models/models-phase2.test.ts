@@ -16,7 +16,7 @@ import {
 import { searchSettingsPlaces } from '../../shared/settings-places';
 import { openWorkspace } from '../storage/sqlite';
 import { createModels } from './index';
-import { darwinArm64Assets, type RuntimeAsset } from './runtimes/assets';
+import { darwinArm64Assets, darwinX64Assets, type RuntimeAsset } from './runtimes/assets';
 import type { RuntimeManager } from './runtimes/manager';
 import { MIN_SUPPORTED_RUNTIME_VERSIONS, parseRuntimeVersionOutput } from './runtimes/probe';
 import { createRuntimeUpdateService } from './runtimes/update-service';
@@ -150,6 +150,8 @@ describe('Models Phase 2 — Unified Runtime Version & Update Center', () => {
         throw new Error('unexpected network call');
       }) as unknown as typeof fetch,
       startScheduler: false,
+      platform: 'darwin',
+      arch: 'arm64',
       probeLocalTool: async (id) => {
         if (id === 'python') return { path: '/opt/homebrew/bin/python3', version: '3.13.1', source: 'local' };
         if (id === 'sherpa-onnx') {
@@ -246,6 +248,8 @@ describe('Models Phase 2 — Unified Runtime Version & Update Center', () => {
       fetchImpl: fetchMock as unknown as typeof fetch,
       ghTokenProvider: async () => 'expired-token',
       startScheduler: false,
+      platform: 'darwin',
+      arch: 'arm64',
       probeLocalTool: async (id) => {
         if (id === 'opencode') return { path: '/opt/homebrew/bin/opencode', version: '2.3.0', source: 'local' };
         if (id === 'python') return { path: '/opt/homebrew/bin/python3', version: '3.13.1', source: 'local' };
@@ -317,6 +321,8 @@ describe('Models Phase 2 — Unified Runtime Version & Update Center', () => {
       fetchImpl: fetchMock as unknown as typeof fetch,
       isBusy: () => busy,
       startScheduler: false,
+      platform: 'darwin',
+      arch: 'arm64',
       pinnedAssetsOverride: darwinArm64Assets,
       probeLocalTool: async (id) =>
         id === 'codex' ? { path: '/opt/homebrew/bin/codex', version: '0.176.0', source: 'local' } : {},
@@ -395,5 +401,132 @@ describe('Models Phase 2 — Unified Runtime Version & Update Center', () => {
     assert.ok(searchSettingsPlaces('python').some((p) => p.id === 'runtimes'));
     assert.ok(searchSettingsPlaces('opencode').some((p) => p.id === 'runtimes'));
     assert.ok(searchSettingsPlaces('运行环境').some((p) => p.id === 'runtimes'));
+  });
+
+  it('matches darwin-x64 upstream GitHub assets and pinned metadata on Intel Macs', async () => {
+    const store = createMemoryStore();
+    const { manager, installedAssets, restored } = createFakeManaged({
+      codex: { path: '/managed/codex/bin/codex', version: '0.172.0' },
+      antigravity: { path: '/managed/antigravity/antigravity', version: '1.5.18' },
+      pi: { path: '/managed/pi/pi/pi', version: '1.6.1' },
+    });
+
+    const codexX64Sha = 'c'.repeat(64);
+    const agyX64Sha = 'd'.repeat(64);
+    const piX64Sha = 'e'.repeat(64);
+    const arm64Sha = 'f'.repeat(64);
+
+    const fetchMock = async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes('openai/codex/releases/latest')) {
+        return Response.json({
+          tag_name: 'rust-v0.185.0',
+          html_url: 'https://github.com/openai/codex/releases/tag/rust-v0.185.0',
+          assets: [
+            {
+              name: 'codex-package-aarch64-apple-darwin.tar.gz',
+              browser_download_url:
+                'https://github.com/openai/codex/releases/download/rust-v0.185.0/codex-package-aarch64-apple-darwin.tar.gz',
+              size: 180_000_000,
+              digest: `sha256:${arm64Sha}`,
+            },
+            {
+              name: 'codex-package-x86_64-apple-darwin.tar.gz',
+              browser_download_url:
+                'https://github.com/openai/codex/releases/download/rust-v0.185.0/codex-package-x86_64-apple-darwin.tar.gz',
+              size: 195_000_000,
+              digest: `sha256:${codexX64Sha}`,
+            },
+          ],
+        });
+      }
+      if (url.includes('google-antigravity/antigravity-cli/releases/latest')) {
+        return Response.json({
+          tag_name: '1.6.0',
+          html_url: 'https://github.com/google-antigravity/antigravity-cli/releases/tag/1.6.0',
+          assets: [
+            {
+              name: 'agy_cli_mac_arm64.tar.gz',
+              browser_download_url:
+                'https://github.com/google-antigravity/antigravity-cli/releases/download/1.6.0/agy_cli_mac_arm64.tar.gz',
+              size: 86_000_000,
+              digest: `sha256:${arm64Sha}`,
+            },
+            {
+              name: 'agy_cli_mac_x64.tar.gz',
+              browser_download_url:
+                'https://github.com/google-antigravity/antigravity-cli/releases/download/1.6.0/agy_cli_mac_x64.tar.gz',
+              size: 92_000_000,
+              digest: `sha256:${agyX64Sha}`,
+            },
+          ],
+        });
+      }
+      if (url.includes('earendil-works/pi/releases/latest')) {
+        return Response.json({
+          tag_name: 'v1.7.0',
+          html_url: 'https://github.com/earendil-works/pi/releases/tag/v1.7.0',
+          assets: [
+            {
+              name: 'pi-darwin-arm64.tar.gz',
+              browser_download_url:
+                'https://github.com/earendil-works/pi/releases/download/v1.7.0/pi-darwin-arm64.tar.gz',
+              size: 48_000_000,
+              digest: `sha256:${arm64Sha}`,
+            },
+            {
+              name: 'pi-darwin-x64.tar.gz',
+              browser_download_url:
+                'https://github.com/earendil-works/pi/releases/download/v1.7.0/pi-darwin-x64.tar.gz',
+              size: 51_000_000,
+              digest: `sha256:${piX64Sha}`,
+            },
+          ],
+        });
+      }
+      return Response.json({ version: '2.2.5' });
+    };
+
+    const service = createRuntimeUpdateService({
+      store,
+      dataRoot: '/tmp/tidehand-x64-test',
+      managed: manager,
+      fetchImpl: fetchMock as unknown as typeof fetch,
+      platform: 'darwin',
+      arch: 'x64',
+      startScheduler: false,
+      probeLocalTool: async () => ({}),
+    });
+
+    try {
+      const inv = await service.inventory({
+        checkUpdates: false,
+        ids: ['codex', 'pi', 'antigravity', 'opencode', 'cua-driver'],
+      });
+      for (const kind of ['codex', 'pi', 'antigravity', 'opencode'] as const) {
+        const snap = inv.tools.find((t) => t.id === kind)!;
+        assert.equal(snap.canManage, true);
+        assert.equal(snap.pinnedVersion, darwinX64Assets[kind].version);
+      }
+      assert.equal(inv.tools.find((t) => t.id === 'cua-driver')?.pinnedVersion, '0.52.9');
+
+      await service.updateRuntime('codex', 'latest');
+      await service.updateRuntime('antigravity', 'latest');
+      await service.updateRuntime('pi', 'latest');
+
+      assert.equal(installedAssets.length, 3);
+      assert.equal(installedAssets[0]!.asset.sha256, codexX64Sha);
+      assert.match(installedAssets[0]!.asset.url, /codex-package-x86_64-apple-darwin\.tar\.gz$/u);
+      assert.equal(installedAssets[1]!.asset.sha256, agyX64Sha);
+      assert.match(installedAssets[1]!.asset.url, /agy_cli_mac_x64\.tar\.gz$/u);
+      assert.equal(installedAssets[2]!.asset.sha256, piX64Sha);
+      assert.match(installedAssets[2]!.asset.url, /pi-darwin-x64\.tar\.gz$/u);
+      assert.equal(installedAssets[2]!.asset.adHocResign, true);
+
+      await service.updateRuntime('pi', 'pinned');
+      assert.deepEqual(restored, ['pi']);
+    } finally {
+      service.close();
+    }
   });
 });

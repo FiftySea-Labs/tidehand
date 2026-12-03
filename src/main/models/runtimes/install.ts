@@ -1,12 +1,59 @@
+import { execFile } from 'node:child_process';
 import { mkdir, mkdtemp, readdir, rename, rm, statfs } from 'node:fs/promises';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { setTimeout as delay } from 'node:timers/promises';
+import { promisify } from 'node:util';
 import { HostError } from '../../../shared/host';
 import type { RuntimeStatus } from '../../../shared/model-runtimes';
 import type { RuntimeAsset } from './assets';
 import { unpackRuntime } from './archive';
 import { downloadRuntime, type RuntimeFetch } from './download';
+import { fileDigest } from './probe';
+
+const execute = promisify(execFile);
+
+/**
+ * When a non-team managed archive (such as a compiled single-file x64 binary)
+ * arrives with an invalidated embedded signature, verify the pinned upstream
+ * executable SHA-256 first, then apply a local ad-hoc signature so macOS
+ * strict codesign verification and runtime execution succeed cleanly.
+ */
+async function ensureAdHocSignatureIfNeeded(
+  executable: string,
+  asset: RuntimeAsset,
+  signal: AbortSignal,
+): Promise<RuntimeAsset> {
+  if (!asset.adHocResign || asset.team || process.platform !== 'darwin') {
+    return asset;
+  }
+  const expectedHash = asset.executables[asset.entry];
+  if (expectedHash && (await fileDigest(executable)) !== expectedHash) {
+    throw new HostError('MODEL_RUNTIME_VERIFICATION_FAILED');
+  }
+  const options = { timeout: 15_000, signal, env: { PATH: '/usr/bin:/bin' } };
+  try {
+    await execute('/usr/bin/codesign', ['--verify', '--strict', executable], options);
+    return asset;
+  } catch {
+    signal.throwIfAborted();
+  }
+  try {
+    await execute('/usr/bin/codesign', ['--force', '--sign', '-', executable], options);
+    await execute('/usr/bin/codesign', ['--verify', '--strict', executable], options);
+  } catch {
+    signal.throwIfAborted();
+    throw new HostError('MODEL_RUNTIME_VERIFICATION_FAILED');
+  }
+  const resignedDigest = await fileDigest(executable);
+  return {
+    ...asset,
+    executables: {
+      ...asset.executables,
+      [asset.entry]: resignedDigest,
+    },
+  };
+}
 
 export function runtimeDirectory(root: string, asset: RuntimeAsset) {
   return join(root, asset.version + '-' + asset.sha256.slice(0, 12));
@@ -38,7 +85,7 @@ export async function installRuntime(
   fetchAsset: RuntimeFetch,
   signal: AbortSignal,
   progress: (update: Partial<RuntimeStatus>) => void,
-  verify: (executable: string) => Promise<void>,
+  verify: (executable: string, effectiveAsset: RuntimeAsset) => Promise<void>,
 ) {
   for (const entry of await readdir(root)) {
     if (/^\.staging-[a-zA-Z0-9]{6}$/u.test(entry)) {
@@ -59,7 +106,9 @@ export async function installRuntime(
     );
     progress({ phase: 'verifying' });
     await unpackRuntime(archive, unpacked, asset, signal);
-    await verify(join(unpacked, asset.entry));
+    const stagedEntry = join(unpacked, asset.entry);
+    const effectiveAsset = await ensureAdHocSignatureIfNeeded(stagedEntry, asset, signal);
+    await verify(stagedEntry, effectiveAsset);
     signal.throwIfAborted();
     progress({ phase: 'installing' });
     const target = runtimeDirectory(root, asset);

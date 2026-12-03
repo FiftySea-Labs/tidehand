@@ -121,7 +121,8 @@ export const enErrors = defineMessages('errors', {
   'errors.host.MODEL_RUNTIME_VERIFICATION_FAILED':
     'The runtime download failed verification. Try downloading it again.',
   'errors.host.MODEL_RUNTIME_DISK_FULL': 'Free up disk space and try again.',
-  'errors.host.MODEL_RUNTIME_PLATFORM_UNSUPPORTED': 'This runtime is unavailable for this Mac.',
+  'errors.host.MODEL_RUNTIME_PLATFORM_UNSUPPORTED':
+    'No app-managed runtime is available for this system yet. Install the CLI locally and try again.',
   'errors.host.MODEL_RUNTIME_OVERRIDE_MISSING':
     'This connection’s runtime could not be found. Choose the app-managed version in Models & Providers.',
   'errors.host.MODEL_RUNTIME_CANCELLED': 'Runtime setup was cancelled. You can try again.',

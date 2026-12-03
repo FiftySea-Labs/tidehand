@@ -241,6 +241,10 @@ describe('Desktop Batch 7 — Track 7A: Cross-Platform Capabilities, Fonts & Run
     assert.ok(fontDirectoriesForPlatform('linux', {}, '/home/demo').some((d) => d === '/usr/share/fonts'));
 
     assert.ok(resolveManagedRuntimeAssets('darwin', 'arm64')?.codex);
+    assert.ok(resolveManagedRuntimeAssets('darwin', 'x64')?.codex);
+    assert.ok(resolveManagedRuntimeAssets('darwin', 'x64')?.pi);
+    assert.ok(resolveManagedRuntimeAssets('darwin', 'x64')?.antigravity);
+    assert.ok(resolveManagedRuntimeAssets('darwin', 'x64')?.opencode);
     assert.ok(resolveManagedRuntimeAssets('win32', 'x64') !== undefined);
     assert.ok(resolveManagedRuntimeAssets('linux', 'x64') !== undefined);
 
