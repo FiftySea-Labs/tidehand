@@ -29,6 +29,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useShallow } from 'zustand/react/shallow';
 import { renderMentionDisplayText, type MentionCandidate, type SlashCommandSpec } from '@tidehand/composer-kit';
 import { AdaptiveSheetModal } from '../../../src/components/AdaptiveSheetFrame';
+import { useSplitDetailRoot, useTabletShell } from '../../../src/components/AdaptiveTabletShell';
 import { AnchoredHeaderMenu } from '../../../src/components/AnchoredHeaderMenu';
 import { ArtifactPreviewModal, type MobileArtifactPreviewPayload } from '../../../src/components/ArtifactPreviewModal';
 import { BotChatMessageList } from '../../../src/components/BotChatStreamView';
@@ -188,6 +189,8 @@ export default function BotChatScreen() {
   const isFocused = useIsFocused();
   const insets = useSafeAreaInsets();
   const adaptive = useAdaptiveLayout();
+  const shell = useTabletShell();
+  useSplitDetailRoot();
   const { theme, setMode } = useMobileTheme();
   const { language, connectionState, effectiveAcl, hostCapabilities, activeHostId } = useHostSessionStore(
     useShallow((s) => ({
@@ -1785,9 +1788,17 @@ export default function BotChatScreen() {
               if (Platform.OS === 'ios') {
                 void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
               }
-              router.back();
+              if (shell.geometry.showRail) {
+                shell.toggleSidebar();
+              } else {
+                router.back();
+              }
             }}
             hitSlop={8}
+            accessibilityRole="button"
+            accessibilityLabel={
+              shell.geometry.showRail ? tMobile(language, 'mobile.base.tabletToggleSidebar') : undefined
+            }
             style={styles.headerEdgeControl}
           >
             <LiquidGlassSurface
@@ -1796,7 +1807,7 @@ export default function BotChatScreen() {
               tintColor={theme.scheme === 'dark' ? 'rgba(28, 27, 26, 0.72)' : 'rgba(255, 255, 255, 0.74)'}
               contentStyle={styles.circleGlassBtn}
             >
-              <Reicon name="back" color={theme.colors.text} size={18} />
+              <Reicon name={shell.geometry.showRail ? 'sidebar' : 'back'} color={theme.colors.text} size={18} />
             </LiquidGlassSurface>
           </Pressable>
 

@@ -21,6 +21,7 @@ import {
 import * as Haptics from 'expo-haptics';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
+import { useSplitDetailRoot, useTabletAutoCollapse, useTabletShell } from '../../../src/components/AdaptiveTabletShell';
 import { AnchoredHeaderMenu } from '../../../src/components/AnchoredHeaderMenu';
 import { AttentionCard } from '../../../src/components/AttentionCard';
 import { FlowDagCanvas } from '../../../src/components/FlowDagCanvas';
@@ -140,6 +141,8 @@ export default function FlowDetailScreen() {
   const { flowId, runId: linkedRunId } = useLocalSearchParams<{ flowId: string; runId?: string }>();
   const router = useRouter();
   const adaptive = useAdaptiveLayout();
+  const shell = useTabletShell();
+  useSplitDetailRoot();
   const { theme } = useMobileTheme();
   const language = useHostSessionStore((s) => s.language);
   const effectiveAcl = useHostSessionStore((s) => s.effectiveAcl);
@@ -184,6 +187,7 @@ export default function FlowDetailScreen() {
   const [refreshing, setRefreshing] = useState(false);
   const [activeTab, setActiveTab] = useState<'flow' | 'runs'>('flow');
   const [diagramMode, setDiagramMode] = useState<'pipeline' | 'graph'>('pipeline');
+  useTabletAutoCollapse('flow-dag', activeTab === 'flow' && diagramMode === 'graph');
   const [runFilter, setRunFilter] = useState<RunFilter>('all');
   const [submitting, setSubmitting] = useState(false);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
@@ -525,8 +529,22 @@ export default function FlowDetailScreen() {
     <SafeAreaView style={[styles.screen, { backgroundColor: theme.colors.background }]} edges={['top']}>
       {/* Unified Header with Primary Run/Stop CTA */}
       <View style={[styles.header, { borderBottomColor: theme.colors.border }]}>
-        <Pressable onPress={() => router.back()} hitSlop={10} style={styles.iconBtn}>
-          <Reicon name="back" color={theme.colors.text} size={18} />
+        <Pressable
+          onPress={() => {
+            if (shell.geometry.showRail) {
+              shell.toggleSidebar();
+            } else {
+              router.back();
+            }
+          }}
+          hitSlop={10}
+          accessibilityRole="button"
+          accessibilityLabel={
+            shell.geometry.showRail ? tMobile(language, 'mobile.base.tabletToggleSidebar') : undefined
+          }
+          style={styles.iconBtn}
+        >
+          <Reicon name={shell.geometry.showRail ? 'sidebar' : 'back'} color={theme.colors.text} size={18} />
         </Pressable>
         <View style={{ flex: 1, gap: 1 }}>
           <Text style={{ color: theme.colors.text, fontSize: 16, fontWeight: '700' }} numberOfLines={1}>

@@ -13,6 +13,7 @@ import {
 import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { extractAttentionPresentation, resolveLocalizedText } from '@tidehand/remote-protocol';
+import { useTabletShell } from '../../src/components/AdaptiveTabletShell';
 import { AttentionCard } from '../../src/components/AttentionCard';
 import { FLOATING_TAB_BAR_CLEARANCE } from '../../src/components/FloatingGlassTabBar';
 import { useKeyboardHeight } from '../../src/components/KeyboardAwareBottomSheet';
@@ -264,6 +265,7 @@ const ResolvedInboxRow = React.memo(function ResolvedInboxRow(props: {
 export default function InboxTab() {
   const router = useRouter();
   const adaptive = useAdaptiveLayout();
+  const shell = useTabletShell();
   const { attentionId: focusedAttentionId } = useLocalSearchParams<{
     attentionId?: string;
     quickAction?: string;
@@ -831,7 +833,7 @@ export default function InboxTab() {
         contentContainerStyle={{
           paddingHorizontal: adaptive.horizontalPadding,
           paddingTop: 12,
-          paddingBottom: FLOATING_TAB_BAR_CLEARANCE + 16 + keyboardHeight,
+          paddingBottom: (shell.geometry.showRail ? 28 : FLOATING_TAB_BAR_CLEARANCE + 16) + keyboardHeight,
           width: '100%',
           maxWidth: adaptive.isWide ? adaptive.maxContentWidth : undefined,
           alignSelf: 'center',

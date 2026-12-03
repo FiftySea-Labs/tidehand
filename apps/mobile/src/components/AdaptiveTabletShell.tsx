@@ -1,0 +1,719 @@
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import { BackHandler, PanResponder, Platform, Pressable, StyleSheet, useWindowDimensions, View } from 'react-native';
+import { type Href, useGlobalSearchParams, useNavigation, usePathname, useRouter } from 'expo-router';
+import { SafeAreaInsetsContext, useSafeAreaInsets } from 'react-native-safe-area-context';
+import { useShallow } from 'zustand/react/shallow';
+import type { MobileFlowSummary, MobileScheduleSummary } from '../features/flows/flowStore';
+import type { MobileRosterEntry } from '../features/groups/rosterLayout';
+import { enterModalKeyScope, hasActiveModalKeyScope } from '../features/keyboard/keyCommands';
+import { useKeyCommand } from '../features/keyboard/useKeyCommand';
+import {
+  clampMasterWidth,
+  computeTabletShellGeometry,
+  parseTabletShellPrefs,
+  resolveMasterSelectNavigationMode,
+  resolveTabletAndroidBackAction,
+  resolveTabletRouteContext,
+  serializeTabletShellPrefs,
+  TABLET_MASTER_DEFAULT_WIDTH,
+  type TabletDomain,
+  type TabletRouteContext,
+  type TabletShellGeometry,
+} from '../features/navigation/tabletShell';
+import { canViewLibraryOnHost } from '../features/security/aclPermissions';
+import { useHostSessionStore, usePendingAttentionCount } from '../stores/remoteStores';
+import { useMobileTheme } from '../theme/ThemeProvider';
+import { createFileKeyValueStorage } from '../transport/persistentStorage';
+import { PaneWidthProvider } from './ResponsiveLayout';
+import { TabletBotsMasterPane } from './TabletBotsMasterPane';
+import { type FlowsMasterSegment, TabletFlowsMasterPane } from './TabletFlowsMasterPane';
+import { TabletNavigationRail } from './TabletNavigationRail';
+import { INITIAL_TABLET_SHELL_MODAL_STATE, type TabletShellModalState, TabletShellModals } from './TabletShellModals';
+
+const TABLET_SHELL_PREFS_KEY = 'tidehand.mobile.tabletShellPrefs.v1';
+const shellPrefsStorage = createFileKeyValueStorage();
+
+interface AutoCollapseState {
+  reasons: string[];
+  userOverrideExpanded: boolean;
+}
+
+export interface TabletShellContextValue {
+  geometry: TabletShellGeometry;
+  routeContext: TabletRouteContext;
+  overlayDrawerOpen: boolean;
+  /** True when the detail stage should hide duplicate inline master lists (e.g. expanded tabs root). */
+  showSplitEmptyStage: boolean;
+  toggleSidebar: () => void;
+  closeOverlayDrawer: () => void;
+  setAutoCollapseReason: (reason: string, active: boolean) => void;
+}
+
+const DEFAULT_ROUTE_CONTEXT = resolveTabletRouteContext('/');
+const DEFAULT_GEOMETRY = computeTabletShellGeometry({
+  windowWidth: 390,
+  leftInset: 0,
+  requestedMasterWidth: TABLET_MASTER_DEFAULT_WIDTH,
+  userCollapsed: false,
+  autoCollapseCount: 0,
+  userOverrideExpanded: false,
+  routeContext: DEFAULT_ROUTE_CONTEXT,
+});
+
+const TabletShellContext = createContext<TabletShellContextValue>({
+  geometry: DEFAULT_GEOMETRY,
+  routeContext: DEFAULT_ROUTE_CONTEXT,
+  overlayDrawerOpen: false,
+  showSplitEmptyStage: false,
+  toggleSidebar: () => {},
+  closeOverlayDrawer: () => {},
+  setAutoCollapseReason: () => {},
+});
+
+export function useTabletShell(): TabletShellContextValue {
+  return useContext(TabletShellContext);
+}
+
+/**
+ * Automatically collapses the docked Master column on `expanded` viewports while
+ * `active` is true (for example, when viewing the full-viewport Flow DAG topology graph),
+ * restoring it cleanly when `active` flips back to false or on unmount.
+ */
+export function useTabletAutoCollapse(reason: string, active: boolean): void {
+  const { setAutoCollapseReason } = useTabletShell();
+  useEffect(() => {
+    setAutoCollapseReason(reason, active);
+    return () => {
+      setAutoCollapseReason(reason, false);
+    };
+  }, [active, reason, setAutoCollapseReason]);
+}
+
+/**
+ * Disables horizontal swipe-back on split detail roots (`/bots/[botId]`, `/groups/[groupId]`,
+ * `/flows/[flowId]`) while the Tablet Shell is active so users cannot swipe away the detail pane,
+ * while preserving native swipe-back on compact phone viewports and nested sub-details.
+ */
+export function useSplitDetailRoot(): void {
+  const navigation = useNavigation();
+  const { geometry } = useTabletShell();
+
+  useEffect(() => {
+    navigation.setOptions({
+      gestureEnabled: !geometry.disableDetailRootSwipeBack,
+    });
+  }, [geometry.disableDetailRootSwipeBack, navigation]);
+}
+
+/**
+ * Three-tier adaptive tablet shell wrapping the root Expo Router `<Stack />`:
+ * - `< 700` (`compact`): zero extra chrome, 100% phone behavior
+ * - `700-959` (`medium`): 68pt Navigation Rail + single-pane Detail + 320pt slide-over Master drawer
+ * - `>= 960` (`expanded`): 68pt Navigation Rail + collapsible/resizable Master column + Detail stage
+ *
+ * Keeps `detail-stage` at a fixed child slot and key across all breakpoints so resizing never
+ * unmounts `<Stack />` or loses active drafts, streams, or scroll offsets. All sidebar-triggered
+ * modals live in permanently mounted `TabletShellModals` so closing the drawer or collapsing the
+ * sidebar never interrupts iOS `<SafeModal>` dismissal animations.
+ */
+export function AdaptiveTabletShell(props: { children: React.ReactNode }) {
+  const router = useRouter();
+  const pathname = usePathname();
+  const globalParams = useGlobalSearchParams<{ segment?: string }>();
+  const insets = useSafeAreaInsets();
+  const { width: windowWidth } = useWindowDimensions();
+  const { theme } = useMobileTheme();
+  const { language, hostCapabilities } = useHostSessionStore(
+    useShallow((s) => ({
+      language: s.language,
+      hostCapabilities: s.hostCapabilities,
+    })),
+  );
+  const pendingAttentionCount = usePendingAttentionCount();
+  const showLibrary = canViewLibraryOnHost(hostCapabilities);
+
+  const routeContext = useMemo(() => resolveTabletRouteContext(pathname), [pathname]);
+
+  const [requestedMasterWidth, setRequestedMasterWidth] = useState(TABLET_MASTER_DEFAULT_WIDTH);
+  const [userCollapsed, setUserCollapsed] = useState(false);
+  const [prefsHydrated, setPrefsHydrated] = useState(false);
+  const [autoCollapse, setAutoCollapse] = useState<AutoCollapseState>({
+    reasons: [],
+    userOverrideExpanded: false,
+  });
+  const [overlayDrawerOpen, setOverlayDrawerOpen] = useState(false);
+  const [flowsMasterSegment, setFlowsMasterSegment] = useState<FlowsMasterSegment>('flows');
+  const [modalState, setModalState] = useState<TabletShellModalState>(INITIAL_TABLET_SHELL_MODAL_STATE);
+
+  // Hydrate persisted sidebar width & collapse state once on startup.
+  useEffect(() => {
+    let active = true;
+    void Promise.resolve(shellPrefsStorage.getItem(TABLET_SHELL_PREFS_KEY))
+      .then((raw) => {
+        if (!active) return;
+        const parsed = parseTabletShellPrefs(raw);
+        if (parsed) {
+          setRequestedMasterWidth(parsed.masterWidth);
+          setUserCollapsed(parsed.userCollapsed);
+        }
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (active) setPrefsHydrated(true);
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  // Persist user width & collapse changes cleanly after initial hydration.
+  const persistTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => {
+    if (!prefsHydrated) return;
+    if (persistTimerRef.current) clearTimeout(persistTimerRef.current);
+    persistTimerRef.current = setTimeout(() => {
+      void Promise.resolve(
+        shellPrefsStorage.setItem(
+          TABLET_SHELL_PREFS_KEY,
+          serializeTabletShellPrefs({ masterWidth: requestedMasterWidth, userCollapsed }),
+        ),
+      ).catch(() => {});
+    }, 180);
+    return () => {
+      if (persistTimerRef.current) clearTimeout(persistTimerRef.current);
+    };
+  }, [prefsHydrated, requestedMasterWidth, userCollapsed]);
+
+  // Sync left Flows Master segment when navigated via URL query (`/(tabs)/flows?segment=schedules`).
+  useEffect(() => {
+    if (routeContext.domain !== 'flows') return;
+    if (globalParams.segment === 'schedules') {
+      setFlowsMasterSegment('schedules');
+    } else if (globalParams.segment === 'flows') {
+      setFlowsMasterSegment('flows');
+    }
+  }, [globalParams.segment, routeContext.domain]);
+
+  // Pure React 19 state updater: keeps reasons and override in one atomic state object.
+  const setAutoCollapseReason = useCallback((reason: string, active: boolean) => {
+    setAutoCollapse((prev) => {
+      const exists = prev.reasons.includes(reason);
+      if (active && !exists) {
+        return {
+          reasons: [...prev.reasons, reason],
+          userOverrideExpanded: false,
+        };
+      }
+      if (!active && exists) {
+        const nextReasons = prev.reasons.filter((item) => item !== reason);
+        return {
+          reasons: nextReasons,
+          userOverrideExpanded: nextReasons.length === 0 ? false : prev.userOverrideExpanded,
+        };
+      }
+      return prev;
+    });
+  }, []);
+
+  const geometry = useMemo(
+    () =>
+      computeTabletShellGeometry({
+        windowWidth,
+        leftInset: insets.left,
+        requestedMasterWidth,
+        userCollapsed,
+        autoCollapseCount: autoCollapse.reasons.length,
+        userOverrideExpanded: autoCollapse.userOverrideExpanded,
+        routeContext,
+      }),
+    [
+      autoCollapse.reasons.length,
+      autoCollapse.userOverrideExpanded,
+      insets.left,
+      requestedMasterWidth,
+      routeContext,
+      userCollapsed,
+      windowWidth,
+    ],
+  );
+
+  // Close the medium slide-over drawer automatically if viewport moves out of medium or domain changes.
+  useEffect(() => {
+    if (!geometry.canUseOverlayDrawer && overlayDrawerOpen) {
+      setOverlayDrawerOpen(false);
+    }
+  }, [geometry.canUseOverlayDrawer, overlayDrawerOpen]);
+
+  // Register modal key scope while the medium overlay drawer is open so Esc closes it cleanly.
+  useEffect(() => {
+    if (!overlayDrawerOpen) return;
+    return enterModalKeyScope();
+  }, [overlayDrawerOpen]);
+
+  useKeyCommand(
+    'escape',
+    () => {
+      if (!overlayDrawerOpen) return false;
+      setOverlayDrawerOpen(false);
+      return true;
+    },
+    overlayDrawerOpen,
+  );
+
+  const toggleSidebar = useCallback(() => {
+    if (geometry.canDockMaster) {
+      if (autoCollapse.reasons.length > 0) {
+        if (geometry.showDockedMaster) {
+          // Only drop temporary override while auto-collapsed; never pollute `userCollapsed`.
+          setAutoCollapse((prev) => ({ ...prev, userOverrideExpanded: false }));
+        } else {
+          setUserCollapsed(false);
+          setAutoCollapse((prev) => ({ ...prev, userOverrideExpanded: true }));
+        }
+      } else {
+        setUserCollapsed((prev) => !prev);
+      }
+      return;
+    }
+    if (geometry.canUseOverlayDrawer) {
+      setOverlayDrawerOpen((prev) => !prev);
+    }
+  }, [autoCollapse.reasons.length, geometry.canDockMaster, geometry.canUseOverlayDrawer, geometry.showDockedMaster]);
+
+  useKeyCommand(
+    'toggleSidebar',
+    () => {
+      if (hasActiveModalKeyScope() && !overlayDrawerOpen) return false;
+      if (!geometry.canDockMaster && !geometry.canUseOverlayDrawer) return false;
+      toggleSidebar();
+      return true;
+    },
+    geometry.canDockMaster || geometry.canUseOverlayDrawer,
+  );
+
+  const navigateDomain = useCallback(
+    (domain: Exclude<TabletDomain, 'modal'>) => {
+      if (domain === routeContext.domain) {
+        if (geometry.canDockMaster && !geometry.showDockedMaster) {
+          setUserCollapsed(false);
+          if (autoCollapse.reasons.length > 0) {
+            setAutoCollapse((prev) => ({ ...prev, userOverrideExpanded: true }));
+          }
+        } else if (geometry.canUseOverlayDrawer) {
+          setOverlayDrawerOpen((prev) => !prev);
+        }
+        return;
+      }
+      setOverlayDrawerOpen(false);
+      if (domain === 'bots') {
+        router.navigate('/(tabs)/bots');
+      } else if (domain === 'flows') {
+        router.navigate('/(tabs)/flows');
+      } else if (domain === 'inbox') {
+        router.navigate('/(tabs)/inbox');
+      } else if (domain === 'library') {
+        router.navigate('/library');
+      } else if (domain === 'settings') {
+        router.navigate('/(tabs)/settings');
+      }
+    },
+    [
+      autoCollapse.reasons.length,
+      geometry.canDockMaster,
+      geometry.canUseOverlayDrawer,
+      geometry.showDockedMaster,
+      routeContext.domain,
+      router,
+    ],
+  );
+
+  // Global Cmd+1..4 navigation works across screens, but stays disabled on fullscreen /pair & /incoming-share.
+  const tabShortcutsEnabled = !routeContext.hideRail;
+  useKeyCommand(
+    'tabBots',
+    () => {
+      if (hasActiveModalKeyScope() && !overlayDrawerOpen) return false;
+      setOverlayDrawerOpen(false);
+      router.navigate('/(tabs)/bots');
+      return true;
+    },
+    tabShortcutsEnabled,
+  );
+  useKeyCommand(
+    'tabFlows',
+    () => {
+      if (hasActiveModalKeyScope() && !overlayDrawerOpen) return false;
+      setOverlayDrawerOpen(false);
+      router.navigate('/(tabs)/flows');
+      return true;
+    },
+    tabShortcutsEnabled,
+  );
+  useKeyCommand(
+    'tabInbox',
+    () => {
+      if (hasActiveModalKeyScope() && !overlayDrawerOpen) return false;
+      setOverlayDrawerOpen(false);
+      router.navigate('/(tabs)/inbox');
+      return true;
+    },
+    tabShortcutsEnabled,
+  );
+  useKeyCommand(
+    'tabSettings',
+    () => {
+      if (hasActiveModalKeyScope() && !overlayDrawerOpen) return false;
+      setOverlayDrawerOpen(false);
+      router.navigate('/(tabs)/settings');
+      return true;
+    },
+    tabShortcutsEnabled,
+  );
+
+  // Android hardware / gesture back priority in Tablet Shell.
+  useEffect(() => {
+    if (Platform.OS !== 'android' || !geometry.showRail) return;
+    const sub = BackHandler.addEventListener('hardwareBackPress', () => {
+      const action = resolveTabletAndroidBackAction({
+        showRail: geometry.showRail,
+        hasModalScope: hasActiveModalKeyScope() && !overlayDrawerOpen,
+        overlayDrawerOpen,
+        routeContext,
+        showDockedMaster: geometry.showDockedMaster,
+      });
+      if (action === 'closeDrawer') {
+        setOverlayDrawerOpen(false);
+        return true;
+      }
+      if (action === 'navigateBots' || action === 'navigateBotsRoot') {
+        router.navigate('/(tabs)/bots');
+        return true;
+      }
+      return false;
+    });
+    return () => sub.remove();
+  }, [geometry.showDockedMaster, geometry.showRail, overlayDrawerOpen, routeContext, router]);
+
+  const navigateEntity = useCallback(
+    (href: Href) => {
+      setOverlayDrawerOpen(false);
+      const mode = resolveMasterSelectNavigationMode(routeContext);
+      if (mode === 'dismissAndReplace') {
+        if (router.canDismiss()) {
+          router.dismiss(1);
+        }
+        router.replace(href);
+      } else if (mode === 'replace') {
+        router.replace(href);
+      } else {
+        router.push(href);
+      }
+    },
+    [routeContext, router],
+  );
+
+  const handleSelectBot = useCallback(
+    (botId: string, sessionId?: string) => {
+      const encoded = encodeURIComponent(botId);
+      const href = (
+        sessionId ? `/bots/${encoded}?sessionId=${encodeURIComponent(sessionId)}` : `/bots/${encoded}`
+      ) as Href;
+      navigateEntity(href);
+    },
+    [navigateEntity],
+  );
+
+  const handleSelectGroup = useCallback(
+    (groupId: string) => {
+      navigateEntity(`/groups/${encodeURIComponent(groupId)}` as Href);
+    },
+    [navigateEntity],
+  );
+
+  const handleSelectFlow = useCallback(
+    (flowId: string) => {
+      navigateEntity(`/flows/${encodeURIComponent(flowId)}` as Href);
+    },
+    [navigateEntity],
+  );
+
+  // Keep the Flow detail parent aligned with the launched Flow so Back returns cleanly to it.
+  const handleOpenFlowRun = useCallback(
+    (flowId: string, runId: string) => {
+      setOverlayDrawerOpen(false);
+      const encodedFlow = encodeURIComponent(flowId);
+      const runHref = `/flows/${encodedFlow}/runs/${encodeURIComponent(runId)}` as Href;
+      const onTargetFlowRoot =
+        routeContext.domain === 'flows' && !routeContext.isSubDetail && routeContext.activeEntityId === flowId;
+      if (onTargetFlowRoot) {
+        router.push(runHref);
+        return;
+      }
+      if (routeContext.isSubDetail && router.canDismiss()) {
+        router.dismiss(1);
+      }
+      if (routeContext.isDetail) {
+        router.replace(`/flows/${encodedFlow}` as Href);
+      } else {
+        router.push(`/flows/${encodedFlow}` as Href);
+      }
+      router.push(runHref);
+    },
+    [routeContext.activeEntityId, routeContext.domain, routeContext.isDetail, routeContext.isSubDetail, router],
+  );
+
+  const handleSelectSchedules = useCallback(() => {
+    setOverlayDrawerOpen(false);
+    setFlowsMasterSegment('schedules');
+    setUserCollapsed(false);
+    router.navigate('/(tabs)/flows?segment=schedules' as Href);
+  }, [router]);
+
+  // Persistent shell modal trigger callbacks (passed down to Master panes).
+  const handleOpenHostSwitcher = useCallback(() => {
+    setModalState((prev) => ({ ...prev, showHostSwitcher: true }));
+  }, []);
+  const handleOpenSearch = useCallback(() => {
+    setModalState((prev) => ({ ...prev, showGlobalSearch: true }));
+  }, []);
+  const handleOpenCreateRoster = useCallback(() => {
+    setModalState((prev) => ({ ...prev, showCreateSheet: true }));
+  }, []);
+  const handleOpenEntryActions = useCallback((entry: MobileRosterEntry) => {
+    setModalState((prev) => ({ ...prev, actionEntry: entry }));
+  }, []);
+  const handleOpenRunInputSheet = useCallback((flow: MobileFlowSummary) => {
+    setModalState((prev) => ({ ...prev, runSheetFlow: flow }));
+  }, []);
+  const handleOpenCreateFlow = useCallback(() => {
+    setModalState((prev) => ({ ...prev, showCreateFlow: true }));
+  }, []);
+  const handleOpenScheduleEditor = useCallback((rule: MobileScheduleSummary | null) => {
+    setModalState((prev) => ({ ...prev, editingSchedule: rule, showScheduleEditor: true }));
+  }, []);
+
+  // Vertical edge drag handle for resizing Master column (260-380pt) + double-tap reset to 300pt.
+  const dragStartWidthRef = useRef(TABLET_MASTER_DEFAULT_WIDTH);
+  const currentMasterWidthRef = useRef(geometry.masterWidth || TABLET_MASTER_DEFAULT_WIDTH);
+  const remainingAfterRailRef = useRef(Math.max(320, windowWidth - geometry.railWidth));
+  const lastHandleTapRef = useRef(0);
+  currentMasterWidthRef.current = geometry.masterWidth || requestedMasterWidth;
+  remainingAfterRailRef.current = Math.max(320, windowWidth - geometry.railWidth);
+
+  const resizePanResponder = useMemo(
+    () =>
+      PanResponder.create({
+        onStartShouldSetPanResponder: () => true,
+        onMoveShouldSetPanResponder: (_, gs) => Math.abs(gs.dx) > 3,
+        onPanResponderGrant: () => {
+          dragStartWidthRef.current = currentMasterWidthRef.current;
+          const now = Date.now();
+          if (now - lastHandleTapRef.current < 280) {
+            setRequestedMasterWidth(TABLET_MASTER_DEFAULT_WIDTH);
+            lastHandleTapRef.current = 0;
+          } else {
+            lastHandleTapRef.current = now;
+          }
+        },
+        onPanResponderMove: (_, gs) => {
+          const next = clampMasterWidth(dragStartWidthRef.current + gs.dx, remainingAfterRailRef.current);
+          setRequestedMasterWidth(next);
+        },
+      }),
+    [],
+  );
+
+  const closeOverlayDrawer = useCallback(() => setOverlayDrawerOpen(false), []);
+
+  // Deduplicate left safe-area inset inside `detail-stage` once `TabletNavigationRail` already consumes it.
+  const detailSafeAreaInsets = useMemo(
+    () => ({
+      ...insets,
+      left: geometry.showRail ? 0 : insets.left,
+    }),
+    [geometry.showRail, insets],
+  );
+
+  const contextValue = useMemo<TabletShellContextValue>(
+    () => ({
+      geometry,
+      routeContext,
+      overlayDrawerOpen,
+      showSplitEmptyStage: geometry.showDockedMaster && !routeContext.isDetail,
+      toggleSidebar,
+      closeOverlayDrawer,
+      setAutoCollapseReason,
+    }),
+    [closeOverlayDrawer, geometry, overlayDrawerOpen, routeContext, setAutoCollapseReason, toggleSidebar],
+  );
+
+  const masterDomain: 'bots' | 'flows' = routeContext.domain === 'flows' ? 'flows' : 'bots';
+
+  return (
+    <TabletShellContext.Provider value={contextValue}>
+      <View style={[styles.shellRow, { backgroundColor: theme.colors.background }]}>
+        {geometry.showRail ? (
+          <TabletNavigationRail
+            activeDomain={routeContext.domain}
+            language={language}
+            pendingAttentionCount={pendingAttentionCount}
+            showLibrary={showLibrary}
+            onSelectDomain={navigateDomain}
+          />
+        ) : null}
+
+        {geometry.showDockedMaster ? (
+          <View
+            testID="tablet.masterColumn"
+            style={[
+              styles.masterPane,
+              {
+                width: geometry.masterWidth,
+                backgroundColor: theme.colors.surface,
+                borderRightColor: theme.colors.border,
+              },
+            ]}
+          >
+            <PaneWidthProvider width={geometry.masterWidth}>
+              {masterDomain === 'flows' ? (
+                <TabletFlowsMasterPane
+                  segment={flowsMasterSegment}
+                  onChangeSegment={setFlowsMasterSegment}
+                  activeFlowId={routeContext.activeEntityKind === 'flow' ? routeContext.activeEntityId : null}
+                  onSelectFlow={handleSelectFlow}
+                  onOpenFlowRun={handleOpenFlowRun}
+                  onOpenRunInputSheet={handleOpenRunInputSheet}
+                  onOpenSearch={handleOpenSearch}
+                  onOpenCreateFlow={handleOpenCreateFlow}
+                  onOpenScheduleEditor={handleOpenScheduleEditor}
+                />
+              ) : (
+                <TabletBotsMasterPane
+                  activeEntityKind={routeContext.activeEntityKind}
+                  activeEntityId={routeContext.activeEntityId}
+                  onSelectBot={handleSelectBot}
+                  onSelectGroup={handleSelectGroup}
+                  onOpenHostSwitcher={handleOpenHostSwitcher}
+                  onOpenSearch={handleOpenSearch}
+                  onOpenCreate={handleOpenCreateRoster}
+                  onOpenEntryActions={handleOpenEntryActions}
+                />
+              )}
+            </PaneWidthProvider>
+            <View
+              testID="tablet.masterResizeHandle"
+              accessibilityRole="adjustable"
+              accessibilityLabel="Resize sidebar"
+              style={styles.resizeHandle}
+              {...resizePanResponder.panHandlers}
+            />
+          </View>
+        ) : null}
+
+        <View key="detail-stage" style={styles.detailStage}>
+          <SafeAreaInsetsContext.Provider value={detailSafeAreaInsets}>
+            <PaneWidthProvider width={geometry.detailPaneWidth}>{props.children}</PaneWidthProvider>
+          </SafeAreaInsetsContext.Provider>
+        </View>
+
+        {geometry.canUseOverlayDrawer && overlayDrawerOpen ? (
+          <View testID="tablet.overlayDrawerBackdrop" style={[styles.drawerOverlayRoot, { left: geometry.railWidth }]}>
+            <Pressable style={styles.drawerScrim} onPress={closeOverlayDrawer} />
+            <View
+              testID="tablet.overlayDrawer"
+              style={[
+                styles.drawerPanel,
+                {
+                  width: geometry.drawerWidth,
+                  backgroundColor: theme.colors.surface,
+                  borderRightColor: theme.colors.border,
+                },
+              ]}
+            >
+              <PaneWidthProvider width={geometry.drawerWidth}>
+                {masterDomain === 'flows' ? (
+                  <TabletFlowsMasterPane
+                    segment={flowsMasterSegment}
+                    onChangeSegment={setFlowsMasterSegment}
+                    activeFlowId={routeContext.activeEntityKind === 'flow' ? routeContext.activeEntityId : null}
+                    onSelectFlow={handleSelectFlow}
+                    onOpenFlowRun={handleOpenFlowRun}
+                    onOpenRunInputSheet={handleOpenRunInputSheet}
+                    onOpenSearch={handleOpenSearch}
+                    onOpenCreateFlow={handleOpenCreateFlow}
+                    onOpenScheduleEditor={handleOpenScheduleEditor}
+                    onCloseDrawer={closeOverlayDrawer}
+                  />
+                ) : (
+                  <TabletBotsMasterPane
+                    activeEntityKind={routeContext.activeEntityKind}
+                    activeEntityId={routeContext.activeEntityId}
+                    onSelectBot={handleSelectBot}
+                    onSelectGroup={handleSelectGroup}
+                    onOpenHostSwitcher={handleOpenHostSwitcher}
+                    onOpenSearch={handleOpenSearch}
+                    onOpenCreate={handleOpenCreateRoster}
+                    onOpenEntryActions={handleOpenEntryActions}
+                    onCloseDrawer={closeOverlayDrawer}
+                  />
+                )}
+              </PaneWidthProvider>
+            </View>
+          </View>
+        ) : null}
+      </View>
+
+      <TabletShellModals
+        state={modalState}
+        setState={setModalState}
+        onSelectBot={handleSelectBot}
+        onSelectGroup={handleSelectGroup}
+        onSelectFlow={handleSelectFlow}
+        onSelectSchedules={handleSelectSchedules}
+        onOpenFlowRun={handleOpenFlowRun}
+        onCloseDrawer={closeOverlayDrawer}
+      />
+    </TabletShellContext.Provider>
+  );
+}
+
+const styles = StyleSheet.create({
+  shellRow: {
+    flex: 1,
+    flexDirection: 'row',
+  },
+  masterPane: {
+    borderRightWidth: StyleSheet.hairlineWidth,
+    position: 'relative',
+    zIndex: 5,
+  },
+  resizeHandle: {
+    position: 'absolute',
+    top: 0,
+    bottom: 0,
+    right: -6,
+    width: 12,
+    zIndex: 20,
+  },
+  detailStage: {
+    flex: 1,
+    minWidth: 0,
+  },
+  drawerOverlayRoot: {
+    position: 'absolute',
+    top: 0,
+    bottom: 0,
+    right: 0,
+    zIndex: 50,
+    flexDirection: 'row',
+  },
+  drawerScrim: {
+    ...StyleSheet.absoluteFillObject,
+    backgroundColor: 'rgba(0, 0, 0, 0.24)',
+  },
+  drawerPanel: {
+    height: '100%',
+    borderRightWidth: StyleSheet.hairlineWidth,
+    zIndex: 2,
+  },
+});

@@ -15,6 +15,7 @@ import { type Href, useRouter } from 'expo-router';
 import { useIsFocused } from '@react-navigation/native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useShallow } from 'zustand/react/shallow';
+import { useTabletShell } from '../../src/components/AdaptiveTabletShell';
 import { BotEditorModal } from '../../src/components/BotEditorModal';
 import { MobileBotAvatar, MobileGroupAvatar } from '../../src/components/EntityAvatar';
 import { FLOATING_TAB_BAR_CLEARANCE } from '../../src/components/FloatingGlassTabBar';
@@ -23,6 +24,7 @@ import { GroupCreateModal } from '../../src/components/GroupChatModals';
 import { HostSwitcherModal } from '../../src/components/HostSwitcherModal';
 import { Reicon } from '../../src/components/Reicon';
 import { useAdaptiveLayout } from '../../src/components/ResponsiveLayout';
+import { TabletEmptyDetailStage } from '../../src/components/TabletEmptyDetailStage';
 import { hasActiveModalKeyScope } from '../../src/features/keyboard/keyCommands';
 import { useKeyCommand } from '../../src/features/keyboard/useKeyCommand';
 import {
@@ -272,6 +274,7 @@ export default function BotsTab() {
   const router = useRouter();
   const isFocused = useIsFocused();
   const adaptive = useAdaptiveLayout();
+  const shell = useTabletShell();
   const { theme } = useMobileTheme();
   const { language, connectionState, activeHost, effectiveAcl, hostCapabilities, hostPoolEntries } =
     useHostSessionStore(
@@ -814,12 +817,12 @@ export default function BotsTab() {
     () => ({
       paddingHorizontal: adaptive.horizontalPadding,
       paddingTop: 8,
-      paddingBottom: FLOATING_TAB_BAR_CLEARANCE + 16,
+      paddingBottom: shell.geometry.showRail ? 28 : FLOATING_TAB_BAR_CLEARANCE + 16,
       width: '100%' as const,
       maxWidth: adaptive.isWide ? adaptive.maxContentWidth : undefined,
       alignSelf: 'center' as const,
     }),
-    [adaptive.horizontalPadding, adaptive.isWide, adaptive.maxContentWidth],
+    [adaptive.horizontalPadding, adaptive.isWide, adaptive.maxContentWidth, shell.geometry.showRail],
   );
 
   const listHeader = useMemo(
@@ -873,144 +876,157 @@ export default function BotsTab() {
       edges={['top']}
       testID="bots.screen"
     >
-      {/* Static header outside FlatList: uses crisp surface pills instead of scrolling UIVisualEffectViews. */}
-      <View
-        style={[
-          styles.topBarShell,
-          {
-            paddingHorizontal: adaptive.horizontalPadding,
-            maxWidth: adaptive.isWide ? adaptive.maxContentWidth : undefined,
-          },
-        ]}
-      >
-        <View style={styles.topRow}>
-          <Text style={{ color: theme.colors.text, fontSize: 32, fontWeight: '700', letterSpacing: -0.7 }}>
-            {translateMobile(language, 'tabBots')}
-          </Text>
-
-          <View style={styles.topRightActions}>
-            <Pressable
-              onPress={() => {
-                if (Platform.OS === 'ios') {
-                  void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
-                }
-                setShowHostSwitcher(true);
-              }}
-              style={[styles.hostPill, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border }]}
-            >
-              <View
-                style={[
-                  styles.dot,
-                  {
-                    backgroundColor: isOnline
-                      ? isLan
-                        ? theme.colors.success
-                        : theme.colors.accent
-                      : theme.colors.muted,
-                  },
-                ]}
-              />
-              <Text
-                style={{ color: theme.colors.text, fontSize: 12.5, fontWeight: '500', maxWidth: 112 }}
-                numberOfLines={1}
-              >
-                {displayHostName(activeHost?.hostName)}
+      {shell.showSplitEmptyStage ? (
+        <TabletEmptyDetailStage
+          domain="bots"
+          language={language}
+          hostLabel={displayHostName(activeHost?.hostName)}
+          isOnline={isOnline}
+          showSidebarToggle={!shell.geometry.showDockedMaster}
+          onToggleSidebar={shell.toggleSidebar}
+        />
+      ) : (
+        <>
+          {/* Static header outside FlatList: uses crisp surface pills instead of scrolling UIVisualEffectViews. */}
+          <View
+            style={[
+              styles.topBarShell,
+              {
+                paddingHorizontal: adaptive.horizontalPadding,
+                maxWidth: adaptive.isWide ? adaptive.maxContentWidth : undefined,
+              },
+            ]}
+          >
+            <View style={styles.topRow}>
+              <Text style={{ color: theme.colors.text, fontSize: 32, fontWeight: '700', letterSpacing: -0.7 }}>
+                {translateMobile(language, 'tabBots')}
               </Text>
-              {otherHostPending ? <View style={[styles.dot, { backgroundColor: theme.colors.action }]} /> : null}
-              <Reicon name="chevronDown" color={theme.colors.muted} size={13} boxSize={15} />
-            </Pressable>
 
-            {allowLibrary ? (
-              <Pressable
-                onPress={() => {
-                  if (Platform.OS === 'ios') {
-                    void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+              <View style={styles.topRightActions}>
+                <Pressable
+                  onPress={() => {
+                    if (Platform.OS === 'ios') {
+                      void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+                    }
+                    setShowHostSwitcher(true);
+                  }}
+                  style={[styles.hostPill, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border }]}
+                >
+                  <View
+                    style={[
+                      styles.dot,
+                      {
+                        backgroundColor: isOnline
+                          ? isLan
+                            ? theme.colors.success
+                            : theme.colors.accent
+                          : theme.colors.muted,
+                      },
+                    ]}
+                  />
+                  <Text
+                    style={{ color: theme.colors.text, fontSize: 12.5, fontWeight: '500', maxWidth: 112 }}
+                    numberOfLines={1}
+                  >
+                    {displayHostName(activeHost?.hostName)}
+                  </Text>
+                  {otherHostPending ? <View style={[styles.dot, { backgroundColor: theme.colors.action }]} /> : null}
+                  <Reicon name="chevronDown" color={theme.colors.muted} size={13} boxSize={15} />
+                </Pressable>
+
+                {allowLibrary ? (
+                  <Pressable
+                    onPress={() => {
+                      if (Platform.OS === 'ios') {
+                        void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+                      }
+                      router.push('/library' as Href);
+                    }}
+                    hitSlop={6}
+                    accessibilityRole="button"
+                    accessibilityLabel={tMobile(language, 'mobile.library.title')}
+                    testID="bots.headerLibraryButton"
+                    style={[
+                      styles.iconActionPill,
+                      { backgroundColor: theme.colors.surface, borderColor: theme.colors.border },
+                    ]}
+                  >
+                    <Reicon name="library" color={theme.colors.text} size={16} boxSize={20} />
+                  </Pressable>
+                ) : null}
+
+                {allowGlobalSearch ? (
+                  <Pressable
+                    onPress={() => {
+                      if (Platform.OS === 'ios') {
+                        void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+                      }
+                      setShowGlobalSearch(true);
+                    }}
+                    hitSlop={6}
+                    accessibilityRole="button"
+                    accessibilityLabel={tMobile(language, 'mobile.bots.globalSearch')}
+                    testID="bots.headerSearchButton"
+                    style={[
+                      styles.iconActionPill,
+                      { backgroundColor: theme.colors.surface, borderColor: theme.colors.border },
+                    ]}
+                  >
+                    <Reicon name="search" color={theme.colors.text} size={16} boxSize={20} />
+                  </Pressable>
+                ) : null}
+
+                <Pressable
+                  onPress={() => {
+                    if (Platform.OS === 'ios') {
+                      void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+                    }
+                    if (showPlusHeaderAction) {
+                      setShowCreateSheet(true);
+                    } else {
+                      setShowManageGroups(true);
+                    }
+                  }}
+                  hitSlop={6}
+                  accessibilityRole="button"
+                  accessibilityLabel={
+                    showPlusHeaderAction
+                      ? tMobile(language, 'mobile.bots.createBotGroupChatOr')
+                      : tMobile(language, 'mobile.bots.sortOptions')
                   }
-                  router.push('/library' as Href);
-                }}
-                hitSlop={6}
-                accessibilityRole="button"
-                accessibilityLabel={tMobile(language, 'mobile.library.title')}
-                testID="bots.headerLibraryButton"
-                style={[
-                  styles.iconActionPill,
-                  { backgroundColor: theme.colors.surface, borderColor: theme.colors.border },
-                ]}
-              >
-                <Reicon name="library" color={theme.colors.text} size={16} boxSize={20} />
-              </Pressable>
-            ) : null}
-
-            {allowGlobalSearch ? (
-              <Pressable
-                onPress={() => {
-                  if (Platform.OS === 'ios') {
-                    void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
-                  }
-                  setShowGlobalSearch(true);
-                }}
-                hitSlop={6}
-                accessibilityRole="button"
-                accessibilityLabel={tMobile(language, 'mobile.bots.globalSearch')}
-                testID="bots.headerSearchButton"
-                style={[
-                  styles.iconActionPill,
-                  { backgroundColor: theme.colors.surface, borderColor: theme.colors.border },
-                ]}
-              >
-                <Reicon name="search" color={theme.colors.text} size={16} boxSize={20} />
-              </Pressable>
-            ) : null}
-
-            <Pressable
-              onPress={() => {
-                if (Platform.OS === 'ios') {
-                  void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
-                }
-                if (showPlusHeaderAction) {
-                  setShowCreateSheet(true);
-                } else {
-                  setShowManageGroups(true);
-                }
-              }}
-              hitSlop={6}
-              accessibilityRole="button"
-              accessibilityLabel={
-                showPlusHeaderAction
-                  ? tMobile(language, 'mobile.bots.createBotGroupChatOr')
-                  : tMobile(language, 'mobile.bots.sortOptions')
-              }
-              testID="bots.headerActionButton"
-              style={[
-                styles.iconActionPill,
-                { backgroundColor: theme.colors.surface, borderColor: theme.colors.border },
-              ]}
-            >
-              <Reicon
-                name={showPlusHeaderAction ? 'plus' : 'sliders'}
-                color={theme.colors.text}
-                size={17}
-                boxSize={20}
-              />
-            </Pressable>
+                  testID="bots.headerActionButton"
+                  style={[
+                    styles.iconActionPill,
+                    { backgroundColor: theme.colors.surface, borderColor: theme.colors.border },
+                  ]}
+                >
+                  <Reicon
+                    name={showPlusHeaderAction ? 'plus' : 'sliders'}
+                    color={theme.colors.text}
+                    size={17}
+                    boxSize={20}
+                  />
+                </Pressable>
+              </View>
+            </View>
           </View>
-        </View>
-      </View>
 
-      <FlatList
-        data={flatRows}
-        keyExtractor={flatRowKeyExtractor}
-        renderItem={renderItem}
-        ListHeaderComponent={listHeader}
-        contentContainerStyle={listContentContainerStyle}
-        contentInsetAdjustmentBehavior="automatic"
-        scrollEventThrottle={32}
-        initialNumToRender={14}
-        maxToRenderPerBatch={10}
-        windowSize={5}
-        removeClippedSubviews={Platform.OS === 'android'}
-        refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => void handleRefresh()} />}
-      />
+          <FlatList
+            data={flatRows}
+            keyExtractor={flatRowKeyExtractor}
+            renderItem={renderItem}
+            ListHeaderComponent={listHeader}
+            contentContainerStyle={listContentContainerStyle}
+            contentInsetAdjustmentBehavior="automatic"
+            scrollEventThrottle={32}
+            initialNumToRender={14}
+            maxToRenderPerBatch={10}
+            windowSize={5}
+            removeClippedSubviews={Platform.OS === 'android'}
+            refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => void handleRefresh()} />}
+          />
+        </>
+      )}
 
       <HostSwitcherModal
         visible={showHostSwitcher}
