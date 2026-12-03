@@ -15,6 +15,7 @@ export type PluginCapabilities = {
   sameTurnSteer?: boolean;
   efforts?: boolean;
   models?: boolean;
+  streamingMode?: 'token' | 'step-committed';
 };
 
 export type Connection = Item & {

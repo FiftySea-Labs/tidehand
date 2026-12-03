@@ -201,7 +201,13 @@ export function modelSettings(
   secrets: Secrets,
   runtime: Record<Kind, Runtime>,
   runtimeStatus?: (kind: ManagedRuntime) => RuntimeStatus,
-  extras?: { oauth: OAuthService; localScanContext?: () => LocalScanContext; onAuthUrl?: (url: string) => void },
+  extras?: {
+    oauth: OAuthService;
+    runtimeRoot?: string;
+    dataRoot?: string;
+    localScanContext?: () => LocalScanContext;
+    onAuthUrl?: (url: string) => void;
+  },
 ): Handlers {
   function orderConnections(connections: Connection[]) {
     return connections.sort(
@@ -1218,6 +1224,8 @@ export function modelSettings(
           secrets,
           runtime,
           oauth: extras.oauth,
+          runtimeRoot: extras.runtimeRoot,
+          dataRoot: extras.dataRoot,
           connectionOf,
           publicConnection: (connection) => publicConnection(connection),
           storeCatalog,

@@ -1,0 +1,234 @@
+import type { Data } from '../../../shared/host';
+import { record, RunError, str } from '../types';
+import type { AcpToolBridge } from './http-mcp-bridge';
+import { normalizeAcpUsage } from './protocol';
+
+export const MAX_REPEATED_TOOL_FAILURES = 5;
+
+const OPEN_THINK_TAGS = ['<think>', '<thinking>'] as const;
+const CLOSE_THINK_TAGS = ['</think>', '</thinking>'] as const;
+
+/**
+ * Stateful splitter for models/ACP agents that emit inline `<think>...</think>`
+ * or `<thinking>...</thinking>` blocks inside `agent_message_chunk` text.
+ */
+export class LeadingThoughtSplitter {
+  private mode: 'start' | 'thinking' | 'answer' = 'start';
+  private buffer = '';
+  private closeTag = '</think>';
+
+  push(chunk: string): { thought: string; answer: string } {
+    if (!chunk) return { thought: '', answer: '' };
+    if (this.mode === 'answer') {
+      return { thought: '', answer: chunk };
+    }
+    this.buffer += chunk;
+
+    if (this.mode === 'start') {
+      const trimmedLeft = this.buffer.replace(/^\s+/u, '');
+      if (!trimmedLeft) return { thought: '', answer: '' };
+      for (let i = 0; i < OPEN_THINK_TAGS.length; i++) {
+        const tag = OPEN_THINK_TAGS[i];
+        if (trimmedLeft.startsWith(tag)) {
+          this.mode = 'thinking';
+          this.closeTag = CLOSE_THINK_TAGS[i];
+          this.buffer = trimmedLeft.slice(tag.length);
+          return this.drainThinking();
+        }
+        if (tag.startsWith(trimmedLeft)) {
+          // Wait for more characters to complete the opening tag.
+          return { thought: '', answer: '' };
+        }
+      }
+      // Does not begin with a think tag; emit everything as normal answer prose.
+      this.mode = 'answer';
+      const out = this.buffer;
+      this.buffer = '';
+      return { thought: '', answer: out };
+    }
+
+    return this.drainThinking();
+  }
+
+  flush(): { thought: string; answer: string } {
+    if (!this.buffer) return { thought: '', answer: '' };
+    const rest = this.buffer;
+    this.buffer = '';
+    if (this.mode === 'thinking') {
+      return { thought: rest, answer: '' };
+    }
+    return { thought: '', answer: rest };
+  }
+
+  private drainThinking(): { thought: string; answer: string } {
+    const closeIdx = this.buffer.indexOf(this.closeTag);
+    if (closeIdx !== -1) {
+      const thought = this.buffer.slice(0, closeIdx);
+      const answer = this.buffer.slice(closeIdx + this.closeTag.length).replace(/^\s+/u, '');
+      this.buffer = '';
+      this.mode = 'answer';
+      return { thought, answer };
+    }
+    // Keep a tail matching any prefix of closeTag in case the closing tag splits across chunks.
+    const keep = this.closeTag.length - 1;
+    if (this.buffer.length <= keep) {
+      return { thought: '', answer: '' };
+    }
+    const safeEnd = this.buffer.length - keep;
+    const thought = this.buffer.slice(0, safeEnd);
+    this.buffer = this.buffer.slice(safeEnd);
+    return { thought, answer: '' };
+  }
+}
+
+export type AcpUpdateTranslatorCallbacks = {
+  onAccepted(): void;
+  onDelta(text: string): void;
+  onReasoningDelta(text: string): void;
+  onUsage(usage: Data): void;
+  onLoopDetected(error: RunError): void;
+  onCustomUpdate?(update: Data): void;
+};
+
+type TrackedToolCall = {
+  toolCallId: string;
+  title: string;
+  inputKey: string;
+};
+
+/**
+ * Translates ACP `session/update` notifications into TideHand streaming callbacks,
+ * normalizes usage snapshots, backfills omitted MCP results, and detects repeated
+ * identical tool-failure loops.
+ */
+export class AcpUpdateTranslator {
+  private readonly splitter = new LeadingThoughtSplitter();
+  private readonly activeTools = new Map<string, TrackedToolCall>();
+  private lastFailureSignature?: string;
+  private consecutiveFailures = 0;
+  private text = '';
+  private usage?: Data;
+  private toolCallsCount = 0;
+
+  constructor(
+    private readonly callbacks: AcpUpdateTranslatorCallbacks,
+    private readonly options: {
+      extractLeadingThoughts?: boolean;
+      bridge?: AcpToolBridge;
+    } = {},
+  ) {}
+
+  get accumulatedText(): string {
+    return this.text;
+  }
+
+  get latestUsage(): Data | undefined {
+    return this.usage;
+  }
+
+  get observedToolCalls(): number {
+    return this.toolCallsCount;
+  }
+
+  handle(update: Data): void {
+    const kind = str(update.sessionUpdate);
+    if (!kind) return;
+
+    this.callbacks.onCustomUpdate?.(update);
+
+    if (kind === 'agent_thought_chunk') {
+      const thought = str(record(update.content).text);
+      if (thought) {
+        this.callbacks.onAccepted();
+        this.callbacks.onReasoningDelta(thought);
+      }
+      return;
+    }
+
+    if (kind === 'agent_message_chunk') {
+      const delta = str(record(update.content).text);
+      if (!delta) return;
+      this.callbacks.onAccepted();
+      if (this.options.extractLeadingThoughts) {
+        const split = this.splitter.push(delta);
+        if (split.thought) this.callbacks.onReasoningDelta(split.thought);
+        if (split.answer) {
+          this.text += split.answer;
+          this.callbacks.onDelta(split.answer);
+        }
+      } else {
+        this.text += delta;
+        this.callbacks.onDelta(delta);
+      }
+      return;
+    }
+
+    if (kind === 'usage_update') {
+      const normalized = normalizeAcpUsage(update);
+      if (normalized) {
+        this.usage = { ...(this.usage ?? {}), ...normalized };
+        this.callbacks.onUsage(this.usage);
+      }
+      return;
+    }
+
+    if (kind === 'tool_call') {
+      this.toolCallsCount += 1;
+      const toolCallId = str(update.toolCallId) ?? `call-${this.toolCallsCount}`;
+      const title = str(update.title) ?? str(update.name) ?? 'tool';
+      const inputKey = safeStableKey(update.rawInput);
+      this.activeTools.set(toolCallId, { toolCallId, title, inputKey });
+      return;
+    }
+
+    if (kind === 'tool_call_update') {
+      const toolCallId = str(update.toolCallId);
+      const status = str(update.status);
+      const tracked = toolCallId ? this.activeTools.get(toolCallId) : undefined;
+      if (tracked && (status === 'completed' || status === 'failed')) {
+        this.activeTools.delete(tracked.toolCallId);
+        // Consume matching MCP bridge backfill if the agent omitted content on settlement.
+        const hasContent = Array.isArray(update.content) && update.content.length > 0;
+        const backfilled = !hasContent ? this.options.bridge?.consumeBackfillResult(tracked.title) : undefined;
+        const failed = status === 'failed' || backfilled?.isError === true;
+        if (failed) {
+          const errorSummary = backfilled?.text ?? safeStableKey(update.content ?? update.rawOutput);
+          const signature = `${tracked.title}|${tracked.inputKey}|${errorSummary.slice(0, 240)}`;
+          if (signature === this.lastFailureSignature) {
+            this.consecutiveFailures += 1;
+          } else {
+            this.lastFailureSignature = signature;
+            this.consecutiveFailures = 1;
+          }
+          if (this.consecutiveFailures >= MAX_REPEATED_TOOL_FAILURES) {
+            this.callbacks.onLoopDetected(new RunError('MODEL_TOOL_LOOP', 'failed', false));
+          }
+        } else {
+          this.lastFailureSignature = undefined;
+          this.consecutiveFailures = 0;
+        }
+      }
+    }
+  }
+
+  finish(): void {
+    if (this.options.extractLeadingThoughts) {
+      const remaining = this.splitter.flush();
+      if (remaining.thought) this.callbacks.onReasoningDelta(remaining.thought);
+      if (remaining.answer) {
+        this.text += remaining.answer;
+        this.callbacks.onDelta(remaining.answer);
+      }
+    }
+  }
+}
+
+function safeStableKey(value: unknown): string {
+  if (value === undefined || value === null) return '';
+  if (typeof value === 'string') return value.slice(0, 240);
+  try {
+    return JSON.stringify(value).slice(0, 240);
+  } catch {
+    return '';
+  }
+}

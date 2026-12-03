@@ -139,6 +139,20 @@ const TOOL_METADATA: Readonly<Record<ToolRuntimeId, ToolMetadata>> = {
       },
     },
   },
+  'deepseek-harness': {
+    id: 'deepseek-harness',
+    group: 'harness',
+    displayName: 'DeepSeek Harness (dsh)',
+    canManage: false,
+    canSwitchSource: false,
+    upgradeCommand: 'npm i -g @deepseek-ai/dsh',
+    defaultReleaseUrl: 'https://www.npmjs.com/package/@deepseek-ai/dsh',
+    upstream: {
+      kind: 'npm',
+      pkg: '@deepseek-ai/dsh',
+      releaseUrl: 'https://www.npmjs.com/package/@deepseek-ai/dsh',
+    },
+  },
   python: {
     id: 'python',
     group: 'toolchain',
@@ -468,6 +482,16 @@ export function createRuntimeUpdateService(options: RuntimeUpdateServiceOptions)
       );
       if (!found) return {};
       const version = await runVersionCommand('claude', found);
+      return { path: found, version, source: 'local' };
+    }
+
+    if (id === 'deepseek-harness') {
+      const found = await findFirstExecutable(
+        ['dsh'],
+        [join(home, '.npm-global', 'bin'), join(home, '.local', 'bin'), join(home, '.volta', 'bin')],
+      );
+      if (!found) return {};
+      const version = await runVersionCommand('deepseek-harness', found);
       return { path: found, version, source: 'local' };
     }
 

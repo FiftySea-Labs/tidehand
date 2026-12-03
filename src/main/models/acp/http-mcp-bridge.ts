@@ -1,0 +1,717 @@
+import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
+import { writeFile } from 'node:fs/promises';
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
+import { join } from 'node:path';
+import { HostError, type Data, type ToolDefinition } from '../../../shared/host';
+import { formatToolErrorPayload } from '../../../shared/tool-errors';
+import { executablePath } from '../process';
+import { record, str, type RuntimeInput } from '../types';
+
+export type AcpMcpBridgeOptions = {
+  /**
+   * Optional eager MCP tool declaration byte budget (measured by serialized
+   * `{ name, description, parameters }` JSON). Overflow tools are projected
+   * behind `tidehand_describe_tool` and `tidehand_run_tool`.
+   */
+  maxEagerBytes?: number;
+  /**
+   * Optional eager MCP tool count cap (e.g., 96 for providers enforcing a 128-tool cap).
+   */
+  maxEagerTools?: number;
+};
+
+export type ActiveToolTurn = {
+  signal: AbortSignal;
+  tools: ToolDefinition[];
+  callTool(callId: string, name: string, input: Data): Promise<unknown>;
+};
+
+export type McpBackfillEntry = {
+  toolName: string;
+  text: string;
+  isError: boolean;
+  recordedAt: number;
+};
+
+export type AcpMcpServerSpec =
+  | {
+      type: 'http';
+      name: 'tidehand';
+      url: string;
+      headers: Array<{ name: string; value: string }>;
+    }
+  | {
+      name: 'tidehand';
+      command: string;
+      args: string[];
+      env: Array<{ name: string; value: string }>;
+    };
+
+export type AcpToolBridge = {
+  mcpUrl: string;
+  toolUrl: string;
+  token: string;
+  exposedNames: ReadonlySet<string>;
+  exposedNameFor(originalName: string): string | undefined;
+  eagerCount: number;
+  deferredCount: number;
+  hasBeenListed(): boolean;
+  listedAt(): number | undefined;
+  /** Rebinds the active turn callbacks and tool allowlist (used by warm ACP pools). */
+  bindTurn(turn: ActiveToolTurn): void;
+  /** Detaches turn callbacks while idle so stray calls fail closed with MODEL_TOOL_DENIED. */
+  unbindTurn(): void;
+  /** Consumes the oldest matching cached result for an MCP tool call whose ACP update omitted output. */
+  consumeBackfillResult(toolName: string): McpBackfillEntry | undefined;
+  /**
+   * Returns the ACP `mcpServers` entry: prefers in-process Streamable HTTP MCP
+   * when supported by the agent (zero system `node` dependency), falling back
+   * lazily to the stdio bridge script only when HTTP MCP is unavailable.
+   */
+  toAcpMcpServers(supportsHttp: boolean, dir: string): Promise<AcpMcpServerSpec[]>;
+  /** Lazily writes the stdio MCP proxy script (for runtimes requiring stdio MCP). */
+  ensureStdioScript(dir: string): Promise<string>;
+  close(): void;
+};
+
+const MAX_TOOL_BODY_BYTES = 1024 * 1024;
+const MAX_BACKFILL_ENTRIES = 64;
+const BACKFILL_TTL_MS = 5 * 60_000;
+const DESCRIBE_TOOL_NAME = 'tidehand_describe_tool';
+const RUN_TOOL_NAME = 'tidehand_run_tool';
+
+type ExposedToolSpec = { name: string; description: string; inputSchema: Data };
+type DeferredToolSpec = { name: string; originalName: string; description: string; inputSchema: Data };
+
+function toolDeclarationBytes(tool: ExposedToolSpec): number {
+  return Buffer.byteLength(
+    JSON.stringify({
+      name: tool.name,
+      description: tool.description,
+      parameters: tool.inputSchema,
+    }),
+    'utf8',
+  );
+}
+
+function projectToolsWithinBudget(
+  tools: Array<{ exposedName: string; original: ToolDefinition }>,
+  options: AcpMcpBridgeOptions = {},
+): { eager: ExposedToolSpec[]; deferred: DeferredToolSpec[] } {
+  const { maxEagerBytes, maxEagerTools } = options;
+  const specs = tools.map(({ exposedName, original }) => {
+    const rawDescription = original.description || original.name;
+    const description = rawDescription.startsWith(`[${original.name}]`)
+      ? rawDescription
+      : `[${original.name}] ${rawDescription}`;
+    return {
+      exposedName,
+      original,
+      spec: {
+        name: exposedName,
+        description,
+        inputSchema: original.inputSchema,
+      } satisfies ExposedToolSpec,
+    };
+  });
+  const totalBytes = specs.reduce((sum, item) => sum + toolDeclarationBytes(item.spec), 0);
+  const withinBytes = !maxEagerBytes || totalBytes <= maxEagerBytes;
+  const withinCount = !maxEagerTools || specs.length <= maxEagerTools;
+  if (withinBytes && withinCount) {
+    return { eager: specs.map((item) => item.spec), deferred: [] };
+  }
+
+  const describeTool: ExposedToolSpec = {
+    name: DESCRIBE_TOOL_NAME,
+    description: 'Inspect the full parameter schema of a deferred TideHand tool before calling it.',
+    inputSchema: {
+      type: 'object',
+      properties: { name: { type: 'string', description: 'Tool name from the deferred catalog.' } },
+      required: ['name'],
+    },
+  };
+  const runTool: ExposedToolSpec = {
+    name: RUN_TOOL_NAME,
+    description: 'Invoke a deferred TideHand tool by name with JSON arguments.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        name: { type: 'string', description: 'Tool name from the deferred catalog.' },
+        arguments: {
+          type: 'object',
+          description: 'JSON object matching the tool schema (pass {} if the tool takes no arguments).',
+          properties: {},
+          additionalProperties: true,
+        },
+      },
+      required: ['name'],
+      additionalProperties: false,
+    },
+  };
+
+  let remainingBytes = maxEagerBytes
+    ? maxEagerBytes - toolDeclarationBytes(describeTool) - toolDeclarationBytes(runTool)
+    : Number.POSITIVE_INFINITY;
+  const eagerSlotLimit = maxEagerTools ? Math.max(0, maxEagerTools - 2) : Number.POSITIVE_INFINITY;
+  const eager: ExposedToolSpec[] = [];
+  const deferred: DeferredToolSpec[] = [];
+  for (const item of specs) {
+    const size = toolDeclarationBytes(item.spec);
+    if (eager.length < eagerSlotLimit && size <= remainingBytes) {
+      eager.push(item.spec);
+      if (Number.isFinite(remainingBytes)) remainingBytes -= size;
+    } else {
+      deferred.push({
+        name: item.exposedName,
+        originalName: item.original.name,
+        description: item.spec.description,
+        inputSchema: item.spec.inputSchema,
+      });
+    }
+  }
+  if (deferred.length > 0) {
+    const indexSummary = deferred
+      .slice(0, 80)
+      .map((item) => `${item.name} (${item.originalName})`)
+      .join(', ');
+    const more = deferred.length > 80 ? ` (+${deferred.length - 80} more)` : '';
+    describeTool.description = `Inspect schema of deferred TideHand tools (${deferred.length} available: ${indexSummary}${more}).`;
+    eager.push(describeTool, runTool);
+  }
+  return { eager, deferred };
+}
+
+function buildStdioBridgeScript(
+  endpoint: string,
+  token: string,
+  eager: ExposedToolSpec[],
+  deferred: DeferredToolSpec[],
+): string {
+  return `import { createInterface } from 'node:readline';
+
+const ENDPOINT = ${JSON.stringify(endpoint)};
+const TOKEN = ${JSON.stringify(token)};
+const TOOLS = ${JSON.stringify(eager)};
+const DEFERRED = new Map(${JSON.stringify(deferred.map((item) => [item.name, item]))});
+const DEFERRED_BY_ORIGINAL = new Map(${JSON.stringify(deferred.map((item) => [item.originalName, item]))});
+
+function send(frame) {
+  process.stdout.write(JSON.stringify(frame) + '\\n');
+}
+
+function resolveDeferred(name) {
+  return DEFERRED.get(name) || DEFERRED_BY_ORIGINAL.get(name);
+}
+
+const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
+rl.on('line', async (line) => {
+  const trimmed = line.trim();
+  if (!trimmed) return;
+  let frame;
+  try {
+    frame = JSON.parse(trimmed);
+  } catch {
+    return;
+  }
+  const { id, method, params = {} } = frame;
+  if (method === 'initialize') {
+    send({
+      jsonrpc: '2.0',
+      id,
+      result: {
+        protocolVersion: '2024-11-05',
+        capabilities: { tools: {} },
+        serverInfo: { name: 'tidehand-bridge', version: '0.1.0' },
+      },
+    });
+    return;
+  }
+  if (method === 'notifications/initialized') return;
+  if (method === 'ping') {
+    send({ jsonrpc: '2.0', id, result: {} });
+    return;
+  }
+  if (method === 'tools/list') {
+    send({ jsonrpc: '2.0', id, result: { tools: TOOLS } });
+    return;
+  }
+  if (method === 'tools/call') {
+    let targetName = params.name;
+    let targetArgs = params.arguments ?? {};
+    if (targetName === ${JSON.stringify(DESCRIBE_TOOL_NAME)}) {
+      const requested = typeof targetArgs.name === 'string' ? targetArgs.name.trim() : '';
+      const entry = resolveDeferred(requested);
+      if (!entry) {
+        send({
+          jsonrpc: '2.0',
+          id,
+          result: {
+            isError: true,
+            content: [{ type: 'text', text: JSON.stringify({ error: 'DEFERRED_TOOL_NOT_FOUND', available: [...DEFERRED.keys()] }) }],
+          },
+        });
+        return;
+      }
+      send({
+        jsonrpc: '2.0',
+        id,
+        result: {
+          content: [{ type: 'text', text: JSON.stringify({ name: entry.name, originalName: entry.originalName, description: entry.description, inputSchema: entry.inputSchema }) }],
+        },
+      });
+      return;
+    }
+    if (targetName === ${JSON.stringify(RUN_TOOL_NAME)}) {
+      const requested = typeof targetArgs.name === 'string' ? targetArgs.name.trim() : '';
+      const entry = resolveDeferred(requested);
+      if (!entry) {
+        send({
+          jsonrpc: '2.0',
+          id,
+          result: { isError: true, content: [{ type: 'text', text: 'Deferred tool not found: ' + requested }] },
+        });
+        return;
+      }
+      targetName = entry.name;
+      targetArgs = targetArgs.arguments && typeof targetArgs.arguments === 'object' ? targetArgs.arguments : {};
+    }
+    try {
+      const response = await fetch(ENDPOINT, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', authorization: 'Bearer ' + TOKEN },
+        body: JSON.stringify({
+          callId: String(id ?? Date.now()),
+          name: targetName,
+          input: targetArgs,
+        }),
+      });
+      const body = await response.json().catch(() => ({}));
+      if (!response.ok) {
+        const hasDetails = body && typeof body === 'object' && (body.message || body.field || body.reason || body.stepId);
+        const errorText = hasDetails ? JSON.stringify(body) : String(body.error || 'Tool call denied by TideHand');
+        send({
+          jsonrpc: '2.0',
+          id,
+          result: { isError: true, content: [{ type: 'text', text: errorText }] },
+        });
+        return;
+      }
+      send({
+        jsonrpc: '2.0',
+        id,
+        result: { content: [{ type: 'text', text: JSON.stringify(body.result ?? null) }] },
+      });
+    } catch (error) {
+      send({
+        jsonrpc: '2.0',
+        id,
+        result: { isError: true, content: [{ type: 'text', text: error instanceof Error ? error.message : 'Tool bridge failed' }] },
+      });
+    }
+    return;
+  }
+  if (id !== undefined) {
+    send({ jsonrpc: '2.0', id, error: { code: -32601, message: 'Method not found' } });
+  }
+});
+`;
+}
+
+function bearerAuthorized(header: string | undefined, expectedToken: string): boolean {
+  if (!header || !header.startsWith('Bearer ')) return false;
+  const provided = Buffer.from(header.slice(7), 'utf8');
+  const expected = Buffer.from(expectedToken, 'utf8');
+  if (provided.length !== expected.length) return false;
+  return timingSafeEqual(provided, expected);
+}
+
+async function readJsonBody(request: IncomingMessage): Promise<Data> {
+  const chunks: Buffer[] = [];
+  let total = 0;
+  for await (const chunk of request) {
+    total += chunk.length;
+    if (total > MAX_TOOL_BODY_BYTES) {
+      throw new HostError('INVALID_TOOL_INPUT');
+    }
+    chunks.push(Buffer.from(chunk));
+  }
+  if (chunks.length === 0) return {};
+  return record(JSON.parse(Buffer.concat(chunks).toString('utf8')));
+}
+
+function writeJson(response: ServerResponse, status: number, payload: unknown): void {
+  response.writeHead(status, { 'content-type': 'application/json' }).end(JSON.stringify(payload));
+}
+
+/**
+ * Starts an authenticated in-process Streamable HTTP MCP server (`POST /mcp`)
+ * with legacy loopback `/tool` endpoint and lazy stdio proxy fallback.
+ *
+ * When the ACP agent advertises `mcpCapabilities.http`, TideHand attaches this
+ * server directly via URL + Bearer header with zero system `node` subprocesses.
+ */
+export async function createAcpToolBridge(
+  initialTurn: ActiveToolTurn | RuntimeInput,
+  options: AcpMcpBridgeOptions = {},
+): Promise<AcpToolBridge> {
+  const token = randomBytes(32).toString('hex');
+  let activeTurn: ActiveToolTurn | undefined;
+  let exposedToOriginal = new Map<string, ToolDefinition>();
+  let originalToExposed = new Map<string, string>();
+  let exposedNames = new Set<string>();
+  let eager: ExposedToolSpec[] = [];
+  let deferred: DeferredToolSpec[] = [];
+  let deferredByExposed = new Map<string, DeferredToolSpec>();
+  let deferredByOriginal = new Map<string, DeferredToolSpec>();
+  let lastListedAt: number | undefined;
+  let cachedScriptPath: string | undefined;
+  const backfillBucket: McpBackfillEntry[] = [];
+
+  function rebuildCatalog(tools: ToolDefinition[]): void {
+    exposedToOriginal = new Map();
+    originalToExposed = new Map();
+    const mappings = tools.map((tool, index) => {
+      const exposedName = `tidehand_${index}`;
+      exposedToOriginal.set(exposedName, tool);
+      originalToExposed.set(tool.name, exposedName);
+      return { exposedName, original: tool };
+    });
+    const projected = projectToolsWithinBudget(mappings, options);
+    eager = projected.eager;
+    deferred = projected.deferred;
+    deferredByExposed = new Map(deferred.map((item) => [item.name, item]));
+    deferredByOriginal = new Map(deferred.map((item) => [item.originalName, item]));
+    exposedNames = new Set(exposedToOriginal.keys());
+    if (deferred.length > 0) {
+      exposedNames.add(DESCRIBE_TOOL_NAME);
+      exposedNames.add(RUN_TOOL_NAME);
+    }
+  }
+
+  function recordBackfill(toolName: string, text: string, isError: boolean): void {
+    const now = Date.now();
+    while (backfillBucket.length >= MAX_BACKFILL_ENTRIES) {
+      backfillBucket.shift();
+    }
+    backfillBucket.push({ toolName, text, isError, recordedAt: now });
+  }
+
+  function resolveDeferred(name: string): DeferredToolSpec | undefined {
+    return deferredByExposed.get(name) ?? deferredByOriginal.get(name);
+  }
+
+  async function invokeBoundTool(
+    callId: string,
+    exposedName: string | undefined,
+    toolInput: Data,
+  ): Promise<{ ok: true; result: unknown } | { ok: false; status: number; payload: Data }> {
+    const turn = activeTurn;
+    if (!turn) {
+      return { ok: false, status: 403, payload: { error: 'MODEL_TOOL_DENIED' } };
+    }
+    if (turn.signal.aborted) {
+      return { ok: false, status: 409, payload: { error: 'EXECUTION_CANCELLED' } };
+    }
+    const original = exposedName ? exposedToOriginal.get(exposedName) : undefined;
+    if (!original) {
+      return { ok: false, status: 403, payload: { error: 'MODEL_TOOL_DENIED' } };
+    }
+    try {
+      const result = await turn.callTool(callId, original.name, toolInput);
+      const serialized = JSON.stringify(result ?? null);
+      recordBackfill(exposedName!, serialized, false);
+      return { ok: true, result };
+    } catch (error) {
+      const code = error instanceof HostError ? error.code : 'MODEL_TOOL_DENIED';
+      const payload = formatToolErrorPayload(error, code);
+      recordBackfill(exposedName!, JSON.stringify(payload), true);
+      return { ok: false, status: 403, payload };
+    }
+  }
+
+  async function handleMcpRpc(frame: Data): Promise<Data | null> {
+    const id = frame.id;
+    const method = str(frame.method);
+    const params = record(frame.params);
+
+    if (!method) {
+      return id !== undefined ? { jsonrpc: '2.0', id, error: { code: -32600, message: 'Invalid Request' } } : null;
+    }
+    if (method === 'notifications/initialized' || method === 'notifications/cancelled') {
+      return null;
+    }
+    if (method === 'initialize') {
+      return {
+        jsonrpc: '2.0',
+        id,
+        result: {
+          protocolVersion: str(params.protocolVersion) ?? '2025-03-26',
+          capabilities: { tools: {} },
+          serverInfo: { name: 'tidehand-bridge', version: '0.1.0' },
+        },
+      };
+    }
+    if (method === 'ping') {
+      return { jsonrpc: '2.0', id, result: {} };
+    }
+    if (method === 'tools/list') {
+      lastListedAt = Date.now();
+      return { jsonrpc: '2.0', id, result: { tools: eager } };
+    }
+    if (method === 'tools/call') {
+      let targetName = str(params.name);
+      let targetArgs = record(params.arguments);
+
+      if (targetName === DESCRIBE_TOOL_NAME) {
+        const requested = str(targetArgs.name)?.trim() ?? '';
+        const entry = resolveDeferred(requested);
+        if (!entry) {
+          return {
+            jsonrpc: '2.0',
+            id,
+            result: {
+              isError: true,
+              content: [
+                {
+                  type: 'text',
+                  text: JSON.stringify({ error: 'DEFERRED_TOOL_NOT_FOUND', available: [...deferredByExposed.keys()] }),
+                },
+              ],
+            },
+          };
+        }
+        return {
+          jsonrpc: '2.0',
+          id,
+          result: {
+            content: [
+              {
+                type: 'text',
+                text: JSON.stringify({
+                  name: entry.name,
+                  originalName: entry.originalName,
+                  description: entry.description,
+                  inputSchema: entry.inputSchema,
+                }),
+              },
+            ],
+          },
+        };
+      }
+
+      if (targetName === RUN_TOOL_NAME) {
+        const requested = str(targetArgs.name)?.trim() ?? '';
+        const entry = resolveDeferred(requested);
+        if (!entry) {
+          return {
+            jsonrpc: '2.0',
+            id,
+            result: {
+              isError: true,
+              content: [{ type: 'text', text: `Deferred tool not found: ${requested}` }],
+            },
+          };
+        }
+        targetName = entry.name;
+        targetArgs = record(targetArgs.arguments);
+      }
+
+      const callId = id !== undefined ? String(id) : randomUUID();
+      const outcome = await invokeBoundTool(callId, targetName, targetArgs);
+      if (!outcome.ok) {
+        const payload = outcome.payload;
+        const hasDetails = Boolean(payload.message || payload.field || payload.reason || payload.stepId);
+        const errorText = hasDetails
+          ? JSON.stringify(payload)
+          : String(payload.error ?? 'Tool call denied by TideHand');
+        return {
+          jsonrpc: '2.0',
+          id,
+          result: {
+            isError: true,
+            content: [{ type: 'text', text: errorText }],
+          },
+        };
+      }
+      return {
+        jsonrpc: '2.0',
+        id,
+        result: {
+          content: [{ type: 'text', text: JSON.stringify(outcome.result ?? null) }],
+        },
+      };
+    }
+
+    if (id !== undefined) {
+      return { jsonrpc: '2.0', id, error: { code: -32601, message: 'Method not found' } };
+    }
+    return null;
+  }
+
+  activeTurn = {
+    signal: initialTurn.signal,
+    tools: initialTurn.tools,
+    callTool: initialTurn.callTool.bind(initialTurn),
+  };
+  rebuildCatalog(initialTurn.tools);
+
+  const server: Server = createServer(async (request, response) => {
+    const pathname = request.url?.split('?', 1)[0];
+    if (pathname !== '/mcp' && pathname !== '/tool') {
+      response.writeHead(404).end();
+      return;
+    }
+    if (!bearerAuthorized(request.headers.authorization, token)) {
+      writeJson(response, 403, { error: 'MODEL_TOOL_DENIED' });
+      return;
+    }
+
+    if (pathname === '/mcp') {
+      if (request.method === 'DELETE') {
+        response.writeHead(200).end();
+        return;
+      }
+      if (request.method === 'GET') {
+        // Streamable HTTP optional SSE channel is not required for stateless tool calls.
+        response.writeHead(405, { allow: 'POST, DELETE' }).end();
+        return;
+      }
+      if (request.method !== 'POST') {
+        response.writeHead(405, { allow: 'POST, DELETE' }).end();
+        return;
+      }
+      try {
+        const body = await readJsonBody(request);
+        const reply = await handleMcpRpc(body);
+        if (reply === null) {
+          response.writeHead(202).end();
+          return;
+        }
+        writeJson(response, 200, reply);
+      } catch (error) {
+        const status = error instanceof HostError && error.code === 'INVALID_TOOL_INPUT' ? 413 : 400;
+        writeJson(response, status, {
+          jsonrpc: '2.0',
+          id: null,
+          error: { code: -32700, message: error instanceof Error ? error.message : 'Parse error' },
+        });
+      }
+      return;
+    }
+
+    // Legacy `/tool` endpoint used by stdio proxy scripts.
+    if (request.method !== 'POST') {
+      response.writeHead(405, { allow: 'POST' }).end();
+      return;
+    }
+    try {
+      const payload = await readJsonBody(request);
+      const callId = str(payload.callId) ?? randomUUID();
+      const outcome = await invokeBoundTool(callId, str(payload.name), record(payload.input));
+      if (!outcome.ok) {
+        writeJson(response, outcome.status, outcome.payload);
+        return;
+      }
+      writeJson(response, 200, { result: outcome.result });
+    } catch (error) {
+      const status = error instanceof HostError && error.code === 'INVALID_TOOL_INPUT' ? 413 : 403;
+      const code = error instanceof HostError ? error.code : 'MODEL_TOOL_DENIED';
+      writeJson(response, status, formatToolErrorPayload(error, code));
+    }
+  });
+
+  await new Promise<void>((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', () => {
+      server.off('error', reject);
+      resolve();
+    });
+  });
+
+  const address = server.address();
+  if (!address || typeof address === 'string') {
+    server.close();
+    throw new HostError('MODEL_RUNTIME_FAILED');
+  }
+
+  const mcpUrl = `http://127.0.0.1:${address.port}/mcp`;
+  const toolUrl = `http://127.0.0.1:${address.port}/tool`;
+
+  async function ensureStdioScript(dir: string): Promise<string> {
+    if (cachedScriptPath) return cachedScriptPath;
+    const scriptPath = join(dir, 'tidehand-mcp-bridge.mjs');
+    await writeFile(scriptPath, buildStdioBridgeScript(toolUrl, token, eager, deferred), { mode: 0o600 });
+    cachedScriptPath = scriptPath;
+    return scriptPath;
+  }
+
+  return {
+    mcpUrl,
+    toolUrl,
+    token,
+    get exposedNames() {
+      return exposedNames;
+    },
+    exposedNameFor: (originalName: string) => originalToExposed.get(originalName),
+    get eagerCount() {
+      return eager.length;
+    },
+    get deferredCount() {
+      return deferred.length;
+    },
+    hasBeenListed: () => lastListedAt !== undefined,
+    listedAt: () => lastListedAt,
+    bindTurn(turn: ActiveToolTurn) {
+      activeTurn = turn;
+      rebuildCatalog(turn.tools);
+    },
+    unbindTurn() {
+      activeTurn = undefined;
+    },
+    consumeBackfillResult(toolName: string) {
+      const now = Date.now();
+      for (let i = backfillBucket.length - 1; i >= 0; i--) {
+        if (now - backfillBucket[i].recordedAt > BACKFILL_TTL_MS) {
+          backfillBucket.splice(i, 1);
+        }
+      }
+      const matchIndex = backfillBucket.findIndex(
+        (entry) =>
+          entry.toolName === toolName ||
+          toolName.endsWith(`__${entry.toolName}`) ||
+          toolName === `mcp_tidehand_${entry.toolName}` ||
+          toolName === `tidehand:${entry.toolName}`,
+      );
+      if (matchIndex === -1) return undefined;
+      return backfillBucket.splice(matchIndex, 1)[0];
+    },
+    async toAcpMcpServers(supportsHttp: boolean, dir: string): Promise<AcpMcpServerSpec[]> {
+      if (exposedNames.size === 0) return [];
+      if (supportsHttp) {
+        return [
+          {
+            type: 'http',
+            name: 'tidehand',
+            url: mcpUrl,
+            headers: [{ name: 'Authorization', value: `Bearer ${token}` }],
+          },
+        ];
+      }
+      const [node, scriptPath] = await Promise.all([executablePath(undefined, 'node'), ensureStdioScript(dir)]);
+      return [
+        {
+          name: 'tidehand',
+          command: node,
+          args: [scriptPath],
+          env: [],
+        },
+      ];
+    },
+    ensureStdioScript,
+    close() {
+      activeTurn = undefined;
+      server.close();
+      server.closeAllConnections?.();
+    },
+  };
+}

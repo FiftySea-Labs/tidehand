@@ -146,6 +146,14 @@ export const CURATED_ACP_REGISTRY: readonly RegistryAcpEntry[] = [
     builtin: true,
   },
   {
+    id: 'deepseek-harness',
+    name: 'DeepSeek Harness (ACP)',
+    description: 'DeepSeek open-source plugin agent harness running over ACP v1 (`dsh --profile acp`).',
+    command: 'dsh',
+    args: ['--profile', 'acp'],
+    homepage: 'https://github.com/deepseek-ai/deepseek-harness',
+  },
+  {
     id: 'gemini-cli',
     name: 'Gemini CLI (ACP Plugin)',
     description: 'Google Gemini CLI running as a standalone ACP plugin engine.',

@@ -6,9 +6,11 @@ import { createHostQuery, invoke } from '../../app/host';
 import { useI18n, usePreferences } from '../../i18n/preferences';
 import { Action, Empty, Modal } from '../../ui/components';
 import { Icon, type IconName } from '../../ui/icons';
+import { AcpRegistryConnect } from './AcpRegistryConnect';
 import { AntigravityConnect } from './AntigravityConnect';
 import { ClaudeConnect } from './ClaudeConnect';
 import { CodexConnect } from './CodexConnect';
+import { DeepSeekHarnessConnect } from './DeepSeekHarnessConnect';
 import { AcpPluginConnect, OpenCodeConnect } from './HarnessConnect';
 import { OAuthConnect } from './OAuthConnect';
 import { presetLabel, ProviderEndpointForm } from './ProviderEndpointForm';
@@ -29,7 +31,14 @@ type CloudGuidanceInfo = {
   };
 };
 
-type ActiveChoice = ProviderPreset | 'custom' | 'antigravity' | 'opencode' | 'acp-plugin';
+type ActiveChoice =
+  | ProviderPreset
+  | 'custom'
+  | 'antigravity'
+  | 'opencode'
+  | 'deepseek-harness'
+  | 'acp-registry'
+  | 'acp-plugin';
 
 /**
  * Searchable provider and standalone harness directory modal with integrated
@@ -61,6 +70,8 @@ export function ProviderWizard(props: {
     `${translateForDesktop('en')('desktop.settingsModels.antigravitySearchKeywords')} ${translateForDesktop('zh-CN')('desktop.settingsModels.antigravitySearchKeywords')}`.toLocaleLowerCase();
   const opencodeSearchIndex =
     `${translateForDesktop('en')('desktop.settingsModels.opencodeSearchKeywords')} ${translateForDesktop('zh-CN')('desktop.settingsModels.opencodeSearchKeywords')}`.toLocaleLowerCase();
+  const deepseekHarnessSearchIndex =
+    `${translateForDesktop('en')('desktop.settingsModels.deepseekHarnessSearchKeywords')} ${translateForDesktop('zh-CN')('desktop.settingsModels.deepseekHarnessSearchKeywords')}`.toLocaleLowerCase();
   const shown = createMemo(() =>
     providerPresets.filter((item) =>
       [item.id, item.name, item.englishName, subscriptions[item.id]].join(' ').toLocaleLowerCase().includes(term()),
@@ -80,7 +91,27 @@ export function ProviderWizard(props: {
   });
 
   const harnessEntries = createMemo(() => {
-    const items: Array<{ id: 'acp-plugin'; name: string; subtitle: string; icon: IconName }> = [
+    const items: Array<{
+      id: 'deepseek-harness' | 'acp-registry' | 'acp-plugin';
+      name: string;
+      subtitle: string;
+      icon: IconName;
+      searchExtra?: string;
+    }> = [
+      {
+        id: 'deepseek-harness',
+        name: t('desktop.settingsModels.deepseekHarnessTitle'),
+        subtitle: t('desktop.settingsModels.deepseekHarnessSubtitle'),
+        icon: 'terminal',
+        searchExtra: deepseekHarnessSearchIndex,
+      },
+      {
+        id: 'acp-registry',
+        name: t('desktop.settingsModels.acpRegistryTitle'),
+        subtitle: t('desktop.settingsModels.acpRegistrySubtitle'),
+        icon: 'sparkles',
+        searchExtra: 'acp registry gemini kimi qwen cline goose cursor mistral copilot',
+      },
       {
         id: 'acp-plugin',
         name: t('desktop.settingsModels.acpPluginEngine'),
@@ -89,7 +120,7 @@ export function ProviderWizard(props: {
       },
     ];
     return items.filter((item) =>
-      (item.id + ' ' + item.name + ' ' + item.subtitle).toLocaleLowerCase().includes(term()),
+      [item.id, item.name, item.subtitle, item.searchExtra ?? ''].join(' ').toLocaleLowerCase().includes(term()),
     );
   });
 
@@ -98,6 +129,8 @@ export function ProviderWizard(props: {
     if (item === 'custom') return t('desktop.settingsModels.customProvider');
     if (item === 'antigravity') return 'Antigravity';
     if (item === 'opencode') return 'OpenCode';
+    if (item === 'deepseek-harness') return t('desktop.settingsModels.deepseekHarnessTitle');
+    if (item === 'acp-registry') return t('desktop.settingsModels.acpRegistryTitle');
     if (item === 'acp-plugin') return t('desktop.settingsModels.standaloneAcpPluginEngine');
     return item ? presetLabel(item, language()) : t('desktop.base.addConnection');
   };
@@ -292,6 +325,22 @@ export function ProviderWizard(props: {
             {t('desktop.base.back')}
           </button>
           <OpenCodeConnect onClose={props.onClose} />
+        </Match>
+
+        <Match when={active() === 'deepseek-harness'}>
+          <button type="button" class="breadcrumb" onClick={back}>
+            <Icon name="back" />
+            {t('desktop.base.back')}
+          </button>
+          <DeepSeekHarnessConnect onClose={props.onClose} />
+        </Match>
+
+        <Match when={active() === 'acp-registry'}>
+          <button type="button" class="breadcrumb" onClick={back}>
+            <Icon name="back" />
+            {t('desktop.base.back')}
+          </button>
+          <AcpRegistryConnect onClose={props.onClose} onSwitchCustom={() => setActive('acp-plugin')} />
         </Match>
 
         <Match when={active() === 'acp-plugin'}>

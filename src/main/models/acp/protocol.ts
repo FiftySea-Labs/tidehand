@@ -1,0 +1,254 @@
+import type { Data } from '../../../shared/host';
+import { normalizeGenericUsage } from '../../usage/normalize';
+import { record, str, type ListedModel } from '../types';
+
+export const ACP_PROTOCOL_VERSION = 1;
+
+export const ACP_CLIENT_INFO = {
+  name: 'tidehand',
+  version: '0.1.0',
+} as const;
+
+/**
+ * Standard ACP v1 client capabilities advertised during `initialize`.
+ * Filesystem and terminal callbacks are intentionally disabled so TideHand
+ * keeps execution boundaries explicit via controlled MCP tools and OS policy.
+ */
+export const ACP_CLIENT_CAPABILITIES = {
+  fs: { readTextFile: false, writeTextFile: false },
+  terminal: false,
+  elicitation: { form: {} },
+} as const;
+
+export type AcpAgentCapabilities = {
+  httpMcp: boolean;
+  sseMcp: boolean;
+  loadSession: boolean;
+  resumeSession: boolean;
+  closeSession: boolean;
+  listSessions: boolean;
+  imagePrompt: boolean;
+  explicitSteer: boolean;
+  promptSteer: boolean;
+  permissionGateSupported: boolean | undefined;
+};
+
+export function parseAcpAgentCapabilities(hello: Data): AcpAgentCapabilities {
+  const agentCaps = record(hello.agentCapabilities);
+  const mcpCaps = record(agentCaps.mcpCapabilities);
+  const sessionCaps = record(agentCaps.sessionCapabilities);
+  const promptCaps = record(agentCaps.promptCapabilities);
+  const meta = record(agentCaps._meta);
+  const steeringMeta = record(meta.steering);
+  const gateMeta = record(meta.permissionGate);
+
+  const explicitSteer = meta.steering === true || steeringMeta.supported === true || meta.sameTurnSteer === true;
+  const promptSteer = meta.steerByPrompt === true;
+  const permissionGateSupported =
+    typeof meta.permissionGate === 'boolean'
+      ? meta.permissionGate
+      : typeof gateMeta.supported === 'boolean'
+        ? gateMeta.supported
+        : undefined;
+
+  return {
+    httpMcp: mcpCaps.http === true,
+    sseMcp: mcpCaps.sse === true,
+    loadSession: agentCaps.loadSession === true,
+    resumeSession: Boolean(sessionCaps.resume),
+    closeSession: Boolean(sessionCaps.close),
+    listSessions: Boolean(sessionCaps.list),
+    imagePrompt: promptCaps.image === true,
+    explicitSteer,
+    promptSteer,
+    permissionGateSupported,
+  };
+}
+
+/**
+ * Normalizes ACP `configOptions` model entries across flat v1 lists and
+ * provider-grouped v2 trees.
+ */
+export function flattenAcpConfigValues(raw: unknown): Data[] {
+  if (!Array.isArray(raw)) return [];
+  const items: Data[] = [];
+  const visit = (entries: unknown) => {
+    if (!Array.isArray(entries)) return;
+    for (const entry of entries) {
+      const obj = record(entry);
+      if (str(obj.value) || str(obj.id)) {
+        items.push(obj);
+      } else if (Array.isArray(obj.options)) {
+        visit(obj.options);
+      }
+    }
+  };
+  visit(raw);
+  return items;
+}
+
+export type ParsedAcpSessionOptions = {
+  models: ListedModel[];
+  modelConfigId?: string;
+  currentModel?: string;
+  effortConfigId?: string;
+  efforts: string[];
+};
+
+const EFFORT_OPTION_IDS = new Set(['thought_level', 'reasoning_effort', 'thinking_level', 'effort']);
+
+/**
+ * Extracts advertised models and reasoning effort selectors from an ACP
+ * `session/new`, `session/resume`, `session/load`, or `session/set_config_option` payload.
+ */
+export function parseAcpSessionOptions(
+  payload: Data,
+  options: {
+    modelKeyPrefix?: string;
+    tools?: boolean;
+    formatName?: (modelId: string, rawName?: string) => string;
+  } = {},
+): ParsedAcpSessionOptions {
+  const configOptions = Array.isArray(payload.configOptions) ? payload.configOptions.map(record) : [];
+  const effortOption = configOptions.find(
+    (item) => item.category === 'thought_level' || (typeof item.id === 'string' && EFFORT_OPTION_IDS.has(item.id)),
+  );
+  const effortConfigId = str(effortOption?.id);
+  const sessionEfforts = flattenAcpConfigValues(effortOption?.options)
+    .map((item) => str(item.value) ?? str(item.id))
+    .filter((value): value is string => Boolean(value));
+
+  const modelOption = configOptions.find((item) => item.category === 'model' || item.id === 'model');
+  const modelConfigId = str(modelOption?.id);
+  const currentModel = str(modelOption?.currentValue);
+
+  const models: ListedModel[] = [];
+  const seen = new Set<string>();
+  const addEntry = (id: string | undefined, rawName: string | undefined, rawEfforts?: unknown) => {
+    if (!id || seen.has(id)) return;
+    seen.add(id);
+    const entryEfforts = Array.isArray(rawEfforts)
+      ? rawEfforts.filter((value): value is string => typeof value === 'string' && value.length > 0)
+      : [];
+    const efforts = entryEfforts.length > 0 ? entryEfforts : sessionEfforts;
+    const formattedName = options.formatName ? options.formatName(id, rawName) : (rawName ?? id);
+    models.push({
+      modelId: id,
+      name: formattedName,
+      ...(options.modelKeyPrefix ? { modelKey: `${options.modelKeyPrefix}/${id}` } : {}),
+      ...(efforts.length > 0 ? { efforts } : {}),
+      tools: options.tools ?? true,
+    });
+  };
+
+  for (const item of flattenAcpConfigValues(modelOption?.options)) {
+    addEntry(str(item.value) ?? str(item.id), str(item.name), item.efforts);
+  }
+
+  // Fallback for ACP servers exposing `models.availableModels`.
+  const modelsNode = record(payload.models);
+  const availableModels = Array.isArray(modelsNode.availableModels) ? modelsNode.availableModels : [];
+  for (const raw of availableModels) {
+    const item = record(raw);
+    addEntry(str(item.modelId) ?? str(item.id) ?? str(item.value), str(item.name), item.efforts);
+  }
+
+  if (models.length === 0 && currentModel) {
+    addEntry(currentModel, currentModel, sessionEfforts);
+  }
+
+  return {
+    models,
+    modelConfigId,
+    currentModel,
+    effortConfigId,
+    efforts: sessionEfforts,
+  };
+}
+
+/**
+ * Normalizes ACP token usage into TideHand's non-overlapping `RunUsage` buckets
+ * (`inputTokens` = uncached input, `cacheReadTokens` = cached input, `contextTokens` = total prompt)
+ * across both cache-exclusive (`input + output + cached = total`) and cache-inclusive
+ * (`input + output = total`) reporting formats, plus `usage_update` snapshots.
+ */
+export function normalizeAcpUsage(raw: unknown): Data | undefined {
+  const obj = record(raw);
+  if (Object.keys(obj).length === 0) return undefined;
+
+  // Handle ACP `usage_update` shape `{ used, size }`.
+  if (typeof obj.used === 'number' && Number.isFinite(obj.used) && obj.used >= 0) {
+    return {
+      contextTokens: Math.round(obj.used),
+      ...(typeof obj.size === 'number' && Number.isFinite(obj.size) && obj.size > 0
+        ? { contextWindow: Math.round(obj.size) }
+        : {}),
+    };
+  }
+
+  const normalized = normalizeGenericUsage(raw);
+  if (!normalized) return undefined;
+
+  const input = typeof obj.inputTokens === 'number' ? Math.round(obj.inputTokens) : undefined;
+  const output = typeof obj.outputTokens === 'number' ? Math.round(obj.outputTokens) : undefined;
+  const cached =
+    typeof obj.cachedReadTokens === 'number'
+      ? Math.round(obj.cachedReadTokens)
+      : typeof obj.cacheReadTokens === 'number'
+        ? Math.round(obj.cacheReadTokens)
+        : undefined;
+  const thought = typeof obj.thoughtTokens === 'number' ? Math.round(obj.thoughtTokens) : undefined;
+  const total = typeof obj.totalTokens === 'number' ? Math.round(obj.totalTokens) : undefined;
+
+  if (cached !== undefined && cached > 0) {
+    const isCacheExclusive =
+      input !== undefined &&
+      output !== undefined &&
+      total !== undefined &&
+      Math.abs(input + output + cached + (thought ?? 0) - total) <= 4;
+    if (isCacheExclusive && input !== undefined) {
+      normalized.inputTokens = input;
+      normalized.cacheReadTokens = cached;
+      normalized.cachedTokens = cached;
+      normalized.contextTokens = input + cached;
+      normalized.totalTokens = total;
+    } else if (input !== undefined) {
+      normalized.inputTokens = Math.max(0, input - cached);
+      normalized.cacheReadTokens = cached;
+      normalized.cachedTokens = cached;
+      normalized.contextTokens = input;
+    }
+  }
+  if (thought !== undefined && thought > 0 && !normalized.reasoningTokens) {
+    normalized.reasoningTokens = thought;
+    if (total !== undefined) normalized.totalTokens = total;
+  }
+
+  return normalized;
+}
+
+export function extractAcpToolName(params: Data): string | undefined {
+  const toolCall = record(params.toolCall);
+  const meta = record(toolCall._meta);
+  const dshMeta = record(meta.deepseekHarness);
+  return str(dshMeta.toolName) ?? str(toolCall.title) ?? str(toolCall.name) ?? str(params.toolName) ?? str(params.name);
+}
+
+/**
+ * Extracts file path targets referenced by an ACP `tool_call` or `session/request_permission` payload.
+ */
+export function extractAcpToolPaths(params: Data): string[] {
+  const toolCall = record(params.toolCall);
+  const paths = new Set<string>();
+  const locations = Array.isArray(toolCall.locations) ? toolCall.locations : [];
+  for (const loc of locations) {
+    const p = str(record(loc).path);
+    if (p) paths.add(p);
+  }
+  const rawInput = record(toolCall.rawInput);
+  for (const key of ['path', 'file_path', 'filePath', 'targetPath', 'target_path', 'directory', 'cwd']) {
+    const value = str(rawInput[key]);
+    if (value) paths.add(value);
+  }
+  return [...paths];
+}
