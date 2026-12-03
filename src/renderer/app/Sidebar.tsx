@@ -150,29 +150,12 @@ export function Sidebar(props: {
     });
   }
 
-  // Context menu state for BOT / Group Chat / Flow rows (Pin / Move to group).
+  // Context menu state for BOT / Group Chat / Flow rows (handled by unified EntityActionMenu).
   const [contextMenu, setContextMenu] = createSignal<{
     item: { kind: 'bot' | 'group' | 'flow'; id: string; groupId?: string };
     x: number;
     y: number;
   }>();
-
-  createEffect(
-    () => Boolean(contextMenu()),
-    (open) => {
-      if (!open) return;
-      const close = () => setContextMenu(undefined);
-      const onKey = (e: KeyboardEvent) => {
-        if (e.key === 'Escape') close();
-      };
-      window.addEventListener('click', close);
-      window.addEventListener('keydown', onKey);
-      onCleanup(() => {
-        window.removeEventListener('click', close);
-        window.removeEventListener('keydown', onKey);
-      });
-    },
-  );
 
   // Drag-and-drop state (frozen while dragging to avoid visual jitter).
   const [draggingItem, setDraggingItem] = createSignal<{ kind: 'bot' | 'group'; id: string }>();
