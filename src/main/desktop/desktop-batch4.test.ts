@@ -106,22 +106,35 @@ describe('Desktop Batch 4 — Track 1: Skill Ecosystem (GitHub install & fs.watc
         assert.ok(existsSync(installed.path));
         assert.match(readFileSync(installed.path, 'utf8'), /Automate release checks/);
 
-        // Modify SKILL.md on disk and verify debounced fs.watch updates contentDigest & version.
+        // Modify SKILL.md immediately after install (exercises macOS FSEvents startup-race
+        // reconciliation) and verify hot reload updates contentDigest & version.
         writeFileSync(installed.path, '# Release Helper\nUpdated instructions v2.\n', 'utf8');
-        const deadline = Date.now() + 2_500;
-        while (reloaded.length === 0 && Date.now() < deadline) {
-          await new Promise((r) => setTimeout(r, 50));
-        }
+        const waitForReloads = async (targetCount: number) => {
+          const deadline = Date.now() + 5_000;
+          while (reloaded.length < targetCount && Date.now() < deadline) {
+            await new Promise((r) => setTimeout(r, 50));
+          }
+        };
+        await waitForReloads(1);
 
-        const listed = skillsDomain.handlers['skills.list']({}) as Array<{
-          id: string;
-          version: number;
-          contentDigest: string;
-        }>;
-        const updated = listed.find((s) => s.id === installed.id);
+        const listSkills = () =>
+          skillsDomain.handlers['skills.list']({}) as Array<{
+            id: string;
+            version: number;
+            contentDigest: string;
+          }>;
+        const updated = listSkills().find((s) => s.id === installed.id);
         assert.ok(updated);
         assert.ok(updated.version > installed.version, 'expected version to increment after hot reload');
         assert.notEqual(updated.contentDigest, installed.contentDigest);
+
+        // Subsequent edit after the watcher is settled must also trigger live fs.watch hot reload.
+        writeFileSync(installed.path, '# Release Helper\nUpdated instructions v3.\n', 'utf8');
+        await waitForReloads(2);
+        const updatedTwice = listSkills().find((s) => s.id === installed.id);
+        assert.ok(updatedTwice);
+        assert.ok(updatedTwice.version > updated.version, 'expected version to increment on subsequent hot reload');
+        assert.notEqual(updatedTwice.contentDigest, updated.contentDigest);
       } finally {
         skillsDomain.close();
       }
