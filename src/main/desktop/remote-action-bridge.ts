@@ -1,5 +1,7 @@
 import { writeFile } from 'node:fs/promises';
 import { basename } from 'node:path';
+import type { MentionCandidate } from '@tidehand/composer-kit';
+import { RemoteProtocolError } from '@tidehand/remote-protocol';
 import type { Data, HostResponse, ObjectRef } from '../../shared/host';
 import { classifyAttachment } from '../domains/attachments';
 import {
@@ -25,6 +27,7 @@ export const DESKTOP_REMOTE_CAPABILITY_LIST = [
   'search-v1',
   'usage-v1',
   'capabilities-manage-v1',
+  'composer-ux-v1',
   'library-v1',
   'proactive-v1',
 ] as const;
@@ -377,4 +380,181 @@ export async function tryHandleDesktopRemoteBridgeAction(
   }
 
   return undefined;
+}
+
+export interface MentionCatalogFallbackBot {
+  id: string;
+  name: string;
+  summary?: string;
+  role?: string;
+  archived?: boolean;
+  updatedAt?: number;
+}
+
+export interface MentionCatalogFallbackFlow {
+  id: string;
+  name: string;
+  goal?: string;
+  archived?: boolean;
+  updatedAt?: number;
+}
+
+export interface MentionCatalogFallbackSession {
+  id: string;
+  botId?: string;
+  title?: string;
+  purpose?: string;
+  archived?: boolean;
+  updatedAt?: number;
+}
+
+export interface MentionCatalogFallbackGroup {
+  id: string;
+  memberBotIds?: readonly string[];
+  leadBotId?: string;
+  archived?: boolean;
+}
+
+/**
+ * Assembles a baseline `@` mention catalog from standard Tier-A entities when connected
+ * to a legacy remote host predating `composer-ux-v1` or while rendering from offline cache.
+ */
+export function buildMentionCatalogFallback(params: {
+  botId?: string;
+  groupChatId?: string;
+  bots?: readonly MentionCatalogFallbackBot[];
+  flows?: readonly MentionCatalogFallbackFlow[];
+  sessions?: readonly MentionCatalogFallbackSession[];
+  groupChat?: MentionCatalogFallbackGroup;
+}): { hasWorkspace: boolean; truncatedFiles: boolean; items: MentionCandidate[] } {
+  const botId = params.botId?.trim() || undefined;
+  const groupChatId = params.groupChatId?.trim() || undefined;
+  const items: MentionCandidate[] = [];
+
+  const memberIds =
+    groupChatId && params.groupChat && !params.groupChat.archived ? (params.groupChat.memberBotIds ?? []) : [];
+  const memberSet = new Set(memberIds);
+  const leadBotId = params.groupChat?.leadBotId;
+
+  if (groupChatId && memberIds.length > 0) {
+    items.push({
+      kind: 'all',
+      id: '__all__',
+      label: 'all',
+      subtitle: String(memberIds.length),
+      groupMember: true,
+    });
+  }
+
+  for (const bot of params.bots ?? []) {
+    if (!bot?.id || !bot.name || bot.archived) continue;
+    if (botId && bot.id === botId) continue;
+    const isMember = memberSet.has(bot.id);
+    if (groupChatId && !isMember) continue;
+    items.push({
+      kind: 'bot',
+      id: bot.id,
+      label: bot.name,
+      subtitle: bot.summary || bot.role || '',
+      ...(typeof bot.updatedAt === 'number' ? { updatedAt: bot.updatedAt } : {}),
+      ...(isMember ? { groupMember: true } : {}),
+      ...(leadBotId && bot.id === leadBotId ? { lead: true } : {}),
+    });
+  }
+
+  for (const flow of params.flows ?? []) {
+    if (!flow?.id || !flow.name || flow.archived) continue;
+    items.push({
+      kind: 'flow',
+      id: flow.id,
+      label: flow.name,
+      subtitle: flow.goal || '',
+      ...(typeof flow.updatedAt === 'number' ? { updatedAt: flow.updatedAt } : {}),
+    });
+  }
+
+  if (botId) {
+    const recentSessions = (params.sessions ?? [])
+      .filter((s) => {
+        if (!s?.id || s.archived) return false;
+        if (s.botId && s.botId !== botId) return false;
+        if (s.purpose && s.purpose !== 'chat') return false;
+        return true;
+      })
+      .sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0))
+      .slice(0, 20);
+    for (const sess of recentSessions) {
+      items.push({
+        kind: 'session',
+        id: sess.id,
+        label: sess.title || sess.id,
+        ...(typeof sess.updatedAt === 'number' ? { updatedAt: sess.updatedAt } : {}),
+      });
+    }
+  }
+
+  return {
+    hasWorkspace: false,
+    truncatedFiles: false,
+    items,
+  };
+}
+
+function isOfflineTransportError(reason: unknown): reason is RemoteProtocolError {
+  return (
+    reason instanceof RemoteProtocolError && (reason.code === 'HOST_OFFLINE' || reason.code === 'TRANSPORT_CLOSED')
+  );
+}
+
+/**
+ * Queries standard Tier-A remote lists to serve baseline `@` candidates when connected
+ * to a host that does not negotiate `composer-ux-v1`.
+ *
+ * If every initiated sub-request fails due to offline transport, rethrows the offline
+ * error so `HostRouter` falls through to `tryOfflineReadFallback` instead of caching
+ * an empty catalog.
+ */
+export async function tryLegacyMentionCatalogFallback(
+  activeHostId: string,
+  input: Data,
+  remoteClients: DesktopRemoteClientPool,
+): Promise<HostResponse> {
+  const botId = typeof input.botId === 'string' && input.botId.trim() ? input.botId.trim() : undefined;
+  const groupChatId =
+    typeof input.groupChatId === 'string' && input.groupChatId.trim() ? input.groupChatId.trim() : undefined;
+
+  const botsPromise = remoteClients.invokeHost<MentionCatalogFallbackBot[]>(activeHostId, 'bots.list', {});
+  const flowsPromise = remoteClients.invokeHost<MentionCatalogFallbackFlow[]>(activeHostId, 'flows.list', {});
+  const sessionsPromise = botId
+    ? remoteClients.invokeHost<MentionCatalogFallbackSession[]>(activeHostId, 'conversations.list', { botId })
+    : undefined;
+  const groupPromise = groupChatId
+    ? remoteClients.invokeHost<MentionCatalogFallbackGroup>(activeHostId, 'groupChats.get', { id: groupChatId })
+    : undefined;
+
+  const [botsRes, flowsRes, sessionsRes, groupRes] = await Promise.allSettled([
+    botsPromise,
+    flowsPromise,
+    sessionsPromise ?? Promise.resolve<MentionCatalogFallbackSession[]>([]),
+    groupPromise ?? Promise.resolve<MentionCatalogFallbackGroup | undefined>(undefined),
+  ]);
+
+  const initiatedResults: PromiseSettledResult<unknown>[] = [botsRes, flowsRes];
+  if (sessionsPromise) initiatedResults.push(sessionsRes);
+  if (groupPromise) initiatedResults.push(groupRes);
+  if (initiatedResults.every((res) => res.status === 'rejected' && isOfflineTransportError(res.reason))) {
+    throw (initiatedResults[0] as PromiseRejectedResult).reason;
+  }
+
+  return {
+    ok: true,
+    value: buildMentionCatalogFallback({
+      botId,
+      groupChatId,
+      bots: botsRes.status === 'fulfilled' && Array.isArray(botsRes.value) ? botsRes.value : [],
+      flows: flowsRes.status === 'fulfilled' && Array.isArray(flowsRes.value) ? flowsRes.value : [],
+      sessions: sessionsRes.status === 'fulfilled' && Array.isArray(sessionsRes.value) ? sessionsRes.value : [],
+      groupChat: groupRes.status === 'fulfilled' ? groupRes.value : undefined,
+    }),
+  };
 }
