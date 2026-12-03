@@ -34,7 +34,17 @@ async function ensureAdHocSignatureIfNeeded(
   const options = { timeout: 15_000, signal, env: { PATH: '/usr/bin:/bin' } };
   try {
     await execute('/usr/bin/codesign', ['--verify', '--strict', executable], options);
-    return asset;
+    if (expectedHash) return asset;
+    // Dynamic upgrades do not carry a pinned entry digest; record the verified
+    // binary's SHA-256 so subsequent launches still detect single-file corruption.
+    const verifiedDigest = await fileDigest(executable);
+    return {
+      ...asset,
+      executables: {
+        ...asset.executables,
+        [asset.entry]: verifiedDigest,
+      },
+    };
   } catch {
     signal.throwIfAborted();
   }

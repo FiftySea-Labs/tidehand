@@ -296,6 +296,7 @@ export async function localCandidates(
   paths: string[],
   arch: string = process.arch,
   homeDirectory: string = homedir(),
+  platform: NodeJS.Platform = process.platform,
 ) {
   const candidates = new Set<string>();
   const home = homeDirectory;
@@ -322,7 +323,12 @@ export async function localCandidates(
           continue;
         const parent = await stat(dirname(resolved));
         if ((parent.mode & 0o022) !== 0) continue;
-        if (kind === 'codex' && basename(resolved) === 'codex.js' && (arch === 'arm64' || arch === 'x64')) {
+        if (
+          kind === 'codex' &&
+          platform === 'darwin' &&
+          basename(resolved) === 'codex.js' &&
+          (arch === 'arm64' || arch === 'x64')
+        ) {
           const packageName = `codex-darwin-${arch}`;
           const targetTriple = arch === 'arm64' ? 'aarch64-apple-darwin' : 'x86_64-apple-darwin';
           candidates.add(

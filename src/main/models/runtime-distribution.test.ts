@@ -290,8 +290,9 @@ test('localCandidates resolves npm codex vendor binary matching the requested ma
   await symlink(codexJs, join(binDir, 'codex'));
 
   const resolvedHome = await realpath(fakeHome);
-  const x64Candidates = [...(await localCandidates('codex', [binDir], 'x64', resolvedHome))];
-  const arm64Candidates = [...(await localCandidates('codex', [binDir], 'arm64', resolvedHome))];
+  const x64Candidates = [...(await localCandidates('codex', [binDir], 'x64', resolvedHome, 'darwin'))];
+  const arm64Candidates = [...(await localCandidates('codex', [binDir], 'arm64', resolvedHome, 'darwin'))];
+  const linuxX64Candidates = [...(await localCandidates('codex', [binDir], 'x64', resolvedHome, 'linux'))];
 
   assert.ok(
     x64Candidates.some((item) => item.endsWith('/@openai/codex-darwin-x64/vendor/x86_64-apple-darwin/bin/codex')),
@@ -300,6 +301,14 @@ test('localCandidates resolves npm codex vendor binary matching the requested ma
   assert.ok(
     arm64Candidates.some((item) => item.endsWith('/@openai/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex')),
     `Expected arm64 vendor binary, got: ${arm64Candidates.join(', ')}`,
+  );
+  assert.ok(
+    linuxX64Candidates.some((item) => item.endsWith('/@openai/codex/bin/codex.js')),
+    `Expected Linux x64 codex.js to stay unmodified, got: ${linuxX64Candidates.join(', ')}`,
+  );
+  assert.ok(
+    linuxX64Candidates.every((item) => !item.includes('codex-darwin-')),
+    `Linux x64 must not rewrite to darwin vendor binary: ${linuxX64Candidates.join(', ')}`,
   );
 });
 
@@ -484,6 +493,185 @@ test('runtime manager persists ad-hoc re-signed executable digests in current.js
   assert.equal(reused.source, 'managed');
   assert.equal(reused.path, installed.path);
   assert.equal(fetchCalls, 1);
+});
+
+test('current.json rejects path traversal and malformed executableDigests cannot bypass pinned hash checks', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'tidehand-mgr-security-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+
+  const managedRoot = join(dir, 'managed');
+  const piRoot = join(managedRoot, 'pi');
+  await mkdir(piRoot, { recursive: true });
+
+  // Place a decoy binary outside the managed root.
+  const outsideDir = join(dir, 'outside');
+  await mkdir(join(outsideDir, 'pi'), { recursive: true });
+  await writeFile(join(outsideDir, 'pi', 'pi'), 'decoy', { mode: 0o755 });
+
+  const pinnedBytes = new Uint8Array([1, 2, 3, 4]);
+  const pinnedEntrySha = 'a'.repeat(64);
+  const piAsset: RuntimeAsset = {
+    ...assetFor(pinnedBytes),
+    executables: { 'pi/pi': pinnedEntrySha },
+    adHocResign: true,
+  };
+  const pinnedDir = runtimeDirectory(piRoot, piAsset);
+  await mkdir(join(pinnedDir, 'pi'), { recursive: true });
+  await writeFile(join(pinnedDir, 'pi', 'pi'), 'installed-binary', { mode: 0o755 });
+
+  const processes = new ChildProcesses();
+  t.after(() => processes.close());
+
+  const observedHashes: Array<string | undefined> = [];
+  const manager = createRuntimeManager({
+    root: managedRoot,
+    processes,
+    development: false,
+    platform: 'darwin',
+    arch: 'x64',
+    managedAssets: { pi: piAsset },
+    sourcePreference: () => 'managed',
+    fetchAsset: async () => new Response(null, { status: 404 }),
+    probeRuntime: async (_kind, _candidate, asset, _procs, _signal, managed) => {
+      assert.equal(managed, true);
+      observedHashes.push(asset?.executables[asset.entry]);
+      throw new Error('stop-after-inspect');
+    },
+  });
+  t.after(() => manager.close());
+
+  // 1. Path traversal via dirName or entry is rejected.
+  await writeFile(
+    join(piRoot, 'current.json'),
+    JSON.stringify({ version: piAsset.version, dirName: '../../outside', entry: 'pi/pi' }),
+  );
+  assert.equal(await manager.readActiveManaged('pi'), undefined);
+
+  await writeFile(
+    join(piRoot, 'current.json'),
+    JSON.stringify({
+      version: piAsset.version,
+      dirName: piAsset.version + '-' + piAsset.sha256.slice(0, 12),
+      entry: '../../../outside/pi/pi',
+    }),
+  );
+  assert.equal(await manager.readActiveManaged('pi'), undefined);
+
+  // 2. Empty, non-hex, or missing-entry executableDigests must never clear pinned base.executables['pi/pi'].
+  for (const badDigests of [{ 'pi/pi': '' }, { 'pi/pi': 'not-a-sha256' }, { other: 'b'.repeat(64) }]) {
+    observedHashes.length = 0;
+    await writeFile(
+      join(piRoot, 'current.json'),
+      JSON.stringify({
+        version: piAsset.version,
+        dirName: piAsset.version + '-' + piAsset.sha256.slice(0, 12),
+        entry: 'pi/pi',
+        executableDigests: badDigests,
+      }),
+    );
+    await assert.rejects(manager.ensure('pi'));
+    assert.ok(observedHashes.length > 0);
+    assert.ok(
+      observedHashes.every((hash) => hash === pinnedEntrySha),
+      `Expected pinned hash ${pinnedEntrySha} to remain enforced, got: ${JSON.stringify(observedHashes)}`,
+    );
+  }
+});
+
+test('concurrent managers preparing an adHocResign runtime share the install without redundant downloads', async (t) => {
+  if (process.platform !== 'darwin') return;
+  const dir = await mkdtemp(join(tmpdir(), 'tidehand-mgr-race-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+
+  await mkdir(join(dir, 'src', 'pi'), { recursive: true });
+  const binaryPath = join(dir, 'src', 'pi', 'pi');
+  await copyFile('/usr/bin/true', binaryPath);
+  await chmod(binaryPath, 0o755);
+  await execFileAsync('/usr/bin/codesign', ['--remove-signature', binaryPath]);
+  const upstreamBinarySha = await fileDigest(binaryPath);
+
+  const archive = join(dir, 'pi.tar.gz');
+  await create({ file: archive, cwd: join(dir, 'src'), gzip: true }, ['pi']);
+  const bytes = new Uint8Array(await readFile(archive));
+  const piAsset: RuntimeAsset = {
+    ...assetFor(bytes),
+    executables: { 'pi/pi': upstreamBinarySha },
+    adHocResign: true,
+  };
+
+  const processes = new ChildProcesses();
+  t.after(() => processes.close());
+  const managedRoot = join(dir, 'managed');
+  let fetchCalls = 0;
+
+  const makeManager = () =>
+    createRuntimeManager({
+      root: managedRoot,
+      processes,
+      development: false,
+      platform: 'darwin',
+      arch: 'x64',
+      managedAssets: { pi: piAsset },
+      sourcePreference: () => 'managed',
+      fetchAsset: async () => {
+        fetchCalls += 1;
+        await delay(40);
+        return new Response(bytes);
+      },
+      probeRuntime: async (_kind, candidate, asset, _procs, _signal, managed) => {
+        assert.equal(managed, true);
+        assert.ok(asset);
+        await execFileAsync('/usr/bin/codesign', ['--verify', '--strict', candidate]);
+        assert.equal(await fileDigest(candidate), asset.executables[asset.entry]);
+        return asset.version;
+      },
+    });
+
+  const m1 = makeManager();
+  const m2 = makeManager();
+  t.after(() => m1.close());
+  t.after(() => m2.close());
+
+  const [r1, r2] = await Promise.all([m1.ensure('pi'), m2.ensure('pi')]);
+  assert.equal(r1.path, r2.path);
+  assert.equal(fetchCalls, 1);
+});
+
+test('installRuntime records executable SHA-256 for dynamic adHocResign updates even when signature is already valid', async (t) => {
+  if (process.platform !== 'darwin') return;
+  const dir = await mkdtemp(join(tmpdir(), 'tidehand-dynamic-valid-sig-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+
+  await mkdir(join(dir, 'src', 'pi'), { recursive: true });
+  const binaryPath = join(dir, 'src', 'pi', 'pi');
+  await copyFile('/usr/bin/true', binaryPath);
+  await chmod(binaryPath, 0o755);
+  await execFileAsync('/usr/bin/codesign', ['--force', '--sign', '-', binaryPath]);
+  const expectedSha = await fileDigest(binaryPath);
+
+  const archive = join(dir, 'pi.tar.gz');
+  await create({ file: archive, cwd: join(dir, 'src'), gzip: true }, ['pi']);
+  const bytes = new Uint8Array(await readFile(archive));
+
+  const dynamicAsset: RuntimeAsset = {
+    ...assetFor(bytes),
+    executables: {},
+    adHocResign: true,
+  };
+  const root = join(dir, 'managed');
+  await mkdir(root, { recursive: true });
+  let verifiedDigest: string | undefined;
+  await installRuntime(
+    root,
+    dynamicAsset,
+    async () => new Response(bytes),
+    new AbortController().signal,
+    () => {},
+    async (_candidate, effectiveAsset) => {
+      verifiedDigest = effectiveAsset.executables['pi/pi'];
+    },
+  );
+  assert.equal(verifiedDigest, expectedSha);
 });
 
 test('MODEL_RUNTIME_PLATFORM_UNSUPPORTED copy is platform-neutral and guides local CLI installation', () => {

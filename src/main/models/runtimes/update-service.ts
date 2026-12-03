@@ -451,7 +451,7 @@ export function createRuntimeUpdateService(options: RuntimeUpdateServiceOptions)
     const home = homedir();
     if (isManagedRuntime(id)) {
       const paths = await getSearchPaths();
-      const candidates = await localCandidates(id, paths, arch);
+      const candidates = await localCandidates(id, paths, arch, undefined, platform);
       for (const candidate of candidates) {
         const version = await runVersionCommand(id, candidate);
         if (version) {
@@ -493,7 +493,9 @@ export function createRuntimeUpdateService(options: RuntimeUpdateServiceOptions)
     }
 
     if (id === 'cua-driver') {
-      const resolved = resolveInstalledCuaDriver(options.dataRoot);
+      const resolved = resolveInstalledCuaDriver(options.dataRoot, {
+        version: pinnedCuaDriverAsset(platform, arch)?.version,
+      });
       if (!resolved) return {};
       const probed = await runVersionCommand('cua-driver', resolved.binaryPath, ['--version']);
       return {

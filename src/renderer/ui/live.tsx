@@ -37,9 +37,11 @@ const HUMAN_READABLE_SILENT_CODE_SET = new Set([
   'MODEL_RUNTIME_PLATFORM_UNSUPPORTED',
 ]);
 
-function isOnModelSettingsRoute(): boolean {
-  if (typeof window === 'undefined' || typeof window.location?.hash !== 'string') return false;
-  const normalized = window.location.hash.replace(/^#\/?/u, '');
+export function isOnModelSettingsRoute(
+  hash: string | undefined = typeof window !== 'undefined' ? window.location?.hash : undefined,
+): boolean {
+  if (typeof hash !== 'string') return false;
+  const normalized = hash.replace(/^#\/?/u, '').split('?')[0] ?? '';
   return normalized === 'settings/models' || normalized.startsWith('settings/models/');
 }
 
