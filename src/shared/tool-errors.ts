@@ -169,6 +169,12 @@ function buildErrorMessage(payload: Omit<ToolErrorPayload, 'message'>): string {
       return `This tool${toolName ? ` "${toolName}"` : ''} is not available in the current run context.`;
     case 'TOOL_GRANT_CHANGED':
       return 'Tool authorization changed during execution; retry only if still permitted.';
+    case 'MCP_TOOL_ERROR':
+      return `MCP tool${toolName ? ` "${toolName}"` : ''} returned an error${reason ? `: ${reason}` : '.'}${suffix}`.trim();
+    case 'MCP_RATE_LIMITED':
+      return `MCP server rate-limited this request${toolName ? ` ("${toolName}")` : ''}${reason ? `: ${reason}` : '; retry after a brief pause.'}`;
+    case 'MCP_DIRECTORY_CHANGED':
+      return `MCP tool${toolName ? ` "${toolName}"` : ''} schema changed${reason ? ` (${reason})` : ''} and requires re-testing in Settings before use.`;
     case 'TOOL_TARGET_CHANGED':
       return 'Target object or parameters changed during approval.';
     case 'TOOL_REQUEST_CONFLICT':
@@ -237,7 +243,7 @@ export function formatToolErrorPayload(error: unknown, fallbackCode = 'MODEL_TOO
   const stepId = sanitizeText(details?.stepId, 120);
   const toolName = sanitizeText(details?.toolName, 120);
   const fieldId = sanitizeText(details?.fieldId, 120);
-  const reason = sanitizeText(details?.reason, 280);
+  const reason = sanitizeText(details?.reason ?? details?.message, 280);
   const hint = sanitizeText(details?.hint, 240);
   const expected = sanitizeText(details?.expected, 64);
   const received = sanitizeText(details?.received, 64);

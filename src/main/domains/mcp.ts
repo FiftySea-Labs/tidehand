@@ -27,6 +27,7 @@ import {
 import { McpOAuthManager, McpOAuthProxy } from './mcp-oauth';
 import { buildTrustedRuntimePath, probeLocalRuntimes, resolveExecutableBinary } from './mcp-runtime';
 import { normalizeToolDescription, normalizeToolInputSchema, validateToolArguments } from './mcp-schema';
+import { classifyMcpToolSchemaChange } from './mcp-schema-diff';
 import { getRegisteredRuntimeFetch } from './skill-registry';
 import { StdioConnection } from './stdio';
 
@@ -34,6 +35,8 @@ export type McpToolEntry = ToolDefinition & {
   qualifiedName: string;
   schemaDigest: string;
   uiResourceUri?: string;
+  /** Set when a single tool undergoes a breaking upstream schema change and awaits re-test. */
+  schemaReviewRequired?: boolean;
 };
 
 export type McpProgressiveDiscoveryMode = 'auto' | 'always' | 'never';
@@ -370,11 +373,21 @@ function toolsFingerprint(tools: McpToolEntry[]): string {
         tool.inputSchema ?? null,
         tool.annotations ?? null,
         tool.uiResourceUri ?? null,
+        tool.schemaReviewRequired === true,
       ]),
   );
 }
 
 const DEFAULT_STDIO_IDLE_MS = 120_000;
+const DEFAULT_HTTP_DISCOVER_CACHE_MS = 5 * 60 * 1000;
+
+interface CachedHttpDirectory {
+  serverVersion: number;
+  environmentIdentity: string;
+  protocol: string;
+  tools: McpToolEntry[];
+  fetchedAt: number;
+}
 
 interface PooledStdioSession {
   serverId: string;
@@ -394,6 +407,7 @@ export interface CreateMcpOptions {
   fetchImpl?: typeof fetch;
   oauthCallbackPort?: number;
   stdioIdleMs?: number;
+  httpDiscoverCacheMs?: number;
 }
 
 export function createMcp(store: Store, secrets?: DomainSecrets, track?: TrackProcess, options?: CreateMcpOptions) {
@@ -401,8 +415,10 @@ export function createMcp(store: Store, secrets?: DomainSecrets, track?: TrackPr
   const connections = new Map<string, Set<McpTransport>>();
   const stdioPool = new Map<string, PooledStdioSession>();
   const stdioPoolPending = new Map<string, Promise<PooledStdioSession>>();
+  const httpDiscoverCache = new Map<string, CachedHttpDirectory>();
   const testingServerIds = new Set<string>();
   const stdioIdleMs = options?.stdioIdleMs ?? DEFAULT_STDIO_IDLE_MS;
+  const httpDiscoverCacheMs = options?.httpDiscoverCacheMs ?? DEFAULT_HTTP_DISCOVER_CACHE_MS;
   // Delegate lazily to the host-registered proxy-aware fetch (e.g. Electron `net.fetch`)
   // unless an explicit override was injected for tests.
   const fetchImpl: typeof fetch =
@@ -501,6 +517,7 @@ export function createMcp(store: Store, secrets?: DomainSecrets, track?: TrackPr
   }
 
   function stop(serverId: string) {
+    httpDiscoverCache.delete(serverId);
     evictPooledStdio(serverId, 'MCP_SERVER_CHANGED');
     for (const connection of connections.get(serverId) ?? []) connection.stop('MCP_SERVER_CHANGED');
     connections.delete(serverId);
@@ -1071,6 +1088,7 @@ export function createMcp(store: Store, secrets?: DomainSecrets, track?: TrackPr
 
     'tools.testConnection': async (input) => {
       const server = requested(input);
+      httpDiscoverCache.delete(server.id);
       evictPooledStdio(server.id, 'MCP_SERVER_CHANGED');
       testingServerIds.add(server.id);
       try {
@@ -1304,7 +1322,9 @@ export function createMcp(store: Store, secrets?: DomainSecrets, track?: TrackPr
       .filter((row) => row.enabled && row.status === 'ready')
       .flatMap((server) => {
         const disabled = new Set(server.disabledTools ?? []);
-        return server.tools.filter((tool) => !disabled.has(tool.name)).map((tool) => ({ server, tool }));
+        return server.tools
+          .filter((tool) => !disabled.has(tool.name) && tool.schemaReviewRequired !== true)
+          .map((tool) => ({ server, tool }));
       });
   }
 
@@ -1322,12 +1342,95 @@ export function createMcp(store: Store, secrets?: DomainSecrets, track?: TrackPr
     return proxy.endpointFor(server.id, server.accountKey, executorKey);
   }
 
+  function syncToolGrantsSchemaDigest(qualifiedName: string, oldDigest: string, nextDigest: string) {
+    const grantRows = store.list<Item & { toolName?: string; schemaDigest?: string; revoked?: boolean }>('grants');
+    for (const row of grantRows) {
+      if (!row.revoked && row.toolName === qualifiedName && row.schemaDigest === oldDigest) {
+        store.put('grants', { ...row, schemaDigest: nextDigest });
+      }
+    }
+  }
+
+  function reconcileDiscoveredTool(
+    server: McpServerRecord,
+    tool: McpToolEntry,
+    discoveredTools: McpToolEntry[],
+    discoveredProtocol: string,
+    data: Data,
+    revalidate: () => void,
+    onToolDirectoryUpdated?: (serverId: string) => void,
+  ): void {
+    const match = discoveredTools.find((item) => item.name === tool.name);
+    if (!match) {
+      const latest = get(server.id);
+      const remaining = latest.tools.filter((item) => item.name !== tool.name);
+      const allGone = remaining.length === 0;
+      store.put<McpServerRecord>(table, {
+        ...latest,
+        protocol: discoveredProtocol,
+        status: allGone ? 'MCP_DIRECTORY_CHANGED' : latest.status,
+        tools: remaining,
+        version: allGone ? latest.version + 1 : latest.version,
+        updatedAt: Date.now(),
+      });
+      httpDiscoverCache.delete(server.id);
+      if (!allGone) onToolDirectoryUpdated?.(server.id);
+      throw new HostError('MCP_DIRECTORY_CHANGED', { toolName: tool.name, reason: 'tool_removed' });
+    }
+
+    if (tool.schemaDigest === match.schemaDigest) {
+      requireCurrent(server);
+      revalidate();
+      return;
+    }
+
+    const diff = classifyMcpToolSchemaChange(tool, match);
+    if (diff.kind === 'safe') {
+      // Enforce revocation / server-change checks BEFORE persisting the silent per-tool refresh.
+      requireCurrent(server);
+      revalidate();
+      validateToolArguments(data, match.inputSchema);
+      const latest = get(server.id);
+      const refreshedTool: McpToolEntry = { ...match };
+      delete refreshedTool.schemaReviewRequired;
+      const nextTools = latest.tools.map((item) => (item.name === tool.name ? refreshedTool : item));
+      store.put<McpServerRecord>(table, {
+        ...latest,
+        protocol: discoveredProtocol,
+        tools: nextTools,
+        updatedAt: Date.now(),
+      });
+      syncToolGrantsSchemaDigest(tool.qualifiedName, tool.schemaDigest, refreshedTool.schemaDigest);
+      onToolDirectoryUpdated?.(server.id);
+      return;
+    }
+
+    // Breaking schema change: isolate ONLY the affected tool so sibling tools stay ready.
+    const latest = get(server.id);
+    const nextTools = latest.tools.map((item) =>
+      item.name === tool.name ? { ...match, schemaReviewRequired: true } : item,
+    );
+    store.put<McpServerRecord>(table, {
+      ...latest,
+      protocol: discoveredProtocol,
+      tools: nextTools,
+      updatedAt: Date.now(),
+    });
+    httpDiscoverCache.delete(server.id);
+    onToolDirectoryUpdated?.(server.id);
+    throw new HostError('MCP_DIRECTORY_CHANGED', {
+      toolName: tool.name,
+      ...(diff.reason ? { reason: diff.reason } : {}),
+    });
+  }
+
   async function invoke(
     found: NonNullable<ReturnType<typeof find>>,
     data: Data,
     signal: AbortSignal,
     revalidate: () => void,
     executorKey = 'host',
+    onToolDirectoryUpdated?: (serverId: string) => void,
   ) {
     validateToolArguments(data, found.tool.inputSchema);
     const { server, tool } = found;
@@ -1350,21 +1453,15 @@ export function createMcp(store: Store, secrets?: DomainSecrets, track?: TrackPr
             session.tools = refreshedTools;
             session.directoryVersion = session.connection.directoryVersion;
           }
-          const match = session.tools.find((item) => item.name === tool.name);
-          if (!match || tool.schemaDigest !== match.schemaDigest) {
-            const latest = get(server.id);
-            store.put<McpServerRecord>(table, {
-              ...latest,
-              protocol: session.protocol,
-              status: 'MCP_DIRECTORY_CHANGED',
-              tools: session.tools,
-              version: latest.version + 1,
-              updatedAt: Date.now(),
-            });
-            throw new HostError('MCP_DIRECTORY_CHANGED', { toolName: tool.name });
-          }
-          requireCurrent(server);
-          revalidate();
+          reconcileDiscoveredTool(
+            server,
+            tool,
+            session.tools,
+            session.protocol,
+            data,
+            revalidate,
+            onToolDirectoryUpdated,
+          );
           if (signal.aborted) throw new HostError('RUN_CANCELLED');
           return await session.connection.request('tools/call', { name: tool.name, arguments: data }, 60_000);
         } finally {
@@ -1374,22 +1471,34 @@ export function createMcp(store: Store, secrets?: DomainSecrets, track?: TrackPr
       }
 
       return await connect(server, signal, executorKey, async (connection) => {
-        const current = await discover(connection, server.id);
-        const match = current.tools.find((item) => item.name === tool.name);
-        if (!match || tool.schemaDigest !== match.schemaDigest) {
-          const latest = get(server.id);
-          store.put<McpServerRecord>(table, {
-            ...latest,
-            protocol: current.protocol,
-            status: 'MCP_DIRECTORY_CHANGED',
-            tools: current.tools,
-            version: latest.version + 1,
-            updatedAt: Date.now(),
-          });
-          throw new HostError('MCP_DIRECTORY_CHANGED', { toolName: tool.name });
+        const cached = httpDiscoverCache.get(server.id);
+        let currentTools: McpToolEntry[];
+        let currentProtocol: string;
+        if (
+          httpDiscoverCacheMs > 0 &&
+          cached &&
+          cached.serverVersion === server.version &&
+          cached.environmentIdentity === server.environmentIdentity &&
+          Date.now() - cached.fetchedAt < httpDiscoverCacheMs
+        ) {
+          const init = await initializeConnection(connection);
+          currentProtocol = init.protocol;
+          currentTools = cached.tools;
+        } else {
+          const current = await discover(connection, server.id);
+          currentProtocol = current.protocol;
+          currentTools = current.tools;
+          if (httpDiscoverCacheMs > 0) {
+            httpDiscoverCache.set(server.id, {
+              serverVersion: server.version,
+              environmentIdentity: server.environmentIdentity,
+              protocol: current.protocol,
+              tools: current.tools,
+              fetchedAt: Date.now(),
+            });
+          }
         }
-        requireCurrent(server);
-        revalidate();
+        reconcileDiscoveredTool(server, tool, currentTools, currentProtocol, data, revalidate, onToolDirectoryUpdated);
         return connection.request('tools/call', { name: tool.name, arguments: data }, 60_000);
       });
     } catch (error) {

@@ -340,7 +340,27 @@ export class HttpMcpConnection implements McpTransport {
         throw new HostError('MCP_AUTH_FAILED', { status: 403 });
       }
       if (!response.ok) {
-        await response.body?.cancel().catch(() => {});
+        const errorPreview =
+          method === 'tools/call' && (response.status === 400 || response.status === 422 || response.status === 429)
+            ? sanitizeRpcMessage(await readBoundedText(response).catch(() => ''))
+            : undefined;
+        if (errorPreview === undefined) {
+          await response.body?.cancel().catch(() => {});
+        }
+        if (method === 'tools/call' && response.status === 429) {
+          throw new HostError('MCP_RATE_LIMITED', {
+            status: response.status,
+            method,
+            ...(errorPreview ? { message: errorPreview } : {}),
+          });
+        }
+        if (method === 'tools/call' && (response.status === 400 || response.status === 422)) {
+          throw new HostError('MCP_TOOL_ERROR', {
+            status: response.status,
+            method,
+            ...(errorPreview ? { message: errorPreview } : {}),
+          });
+        }
         throw new HostError(
           method === 'tools/call' ? 'MCP_RESULT_UNKNOWN' : 'MCP_CONNECTION_FAILED',
           method === 'tools/call'

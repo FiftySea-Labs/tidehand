@@ -78,9 +78,9 @@ function stepStatusLabel(
   }
 }
 
-function formatCompactDuration(startedAt?: number, endedAt?: number): string {
+function formatCompactDuration(startedAt?: number, endedAt?: number, now = Date.now()): string {
   if (!startedAt) return '';
-  const seconds = Math.max(1, Math.round(((endedAt ?? Date.now()) - startedAt) / 1000));
+  const seconds = Math.max(1, Math.round(((endedAt ?? now) - startedAt) / 1000));
   if (seconds < 60) return `${seconds}s`;
   return `${Math.floor(seconds / 60)}m ${seconds % 60}s`;
 }
@@ -635,17 +635,34 @@ export function FlowCanvas(props: {
     { kind: 'flow_call', label: t('desktop.flows.subFlow2') },
   ];
 
-  const runOptions = createMemo(() =>
-    (props.runs ?? []).slice(0, 12).map((run, idx) => {
-      const dur = formatCompactDuration(run.startedAt ?? run.createdAt, run.endedAt);
+  const [liveNow, setLiveNow] = createSignal(Date.now());
+  const hasLiveUnfinishedRun = createMemo(() => {
+    const selected = props.selectedRun;
+    if (selected && !selected.endedAt && activeRunStatuses.has(selected.status)) return true;
+    return (props.runs ?? []).some((run) => !run.endedAt && activeRunStatuses.has(run.status));
+  });
+  createEffect(
+    () => hasLiveUnfinishedRun(),
+    (active) => {
+      if (!active) return;
+      setLiveNow(Date.now());
+      const timer = setInterval(() => setLiveNow(Date.now()), 1000);
+      onCleanup(() => clearInterval(timer));
+    },
+  );
+
+  const runOptions = createMemo(() => {
+    const now = hasLiveUnfinishedRun() ? liveNow() : Date.now();
+    return (props.runs ?? []).slice(0, 12).map((run, idx) => {
+      const dur = formatCompactDuration(run.startedAt ?? run.createdAt, run.endedAt, now);
       const labelPrefix = idx === 0 ? t('desktop.flows.latestRun') : `#${(props.runs?.length ?? 0) - idx}`;
       const statusText = runStatusLabel(run.status, language());
       return {
         value: run.id,
         label: [labelPrefix, statusText, dur].filter(Boolean).join(' · '),
       };
-    }),
-  );
+    });
+  });
 
   const selectedRunTone = () => {
     const status = props.selectedRun?.status;
@@ -673,8 +690,8 @@ export function FlowCanvas(props: {
               fallback={
                 <span class="flow-run-hud-text">
                   {t('desktop.flows.latestRun')} · {runStatusLabel(run().status, language())}
-                  {formatCompactDuration(run().startedAt ?? run().createdAt, run().endedAt)
-                    ? ` ${formatCompactDuration(run().startedAt ?? run().createdAt, run().endedAt)}`
+                  {formatCompactDuration(run().startedAt ?? run().createdAt, run().endedAt, liveNow())
+                    ? ` ${formatCompactDuration(run().startedAt ?? run().createdAt, run().endedAt, liveNow())}`
                     : ''}
                 </span>
               }

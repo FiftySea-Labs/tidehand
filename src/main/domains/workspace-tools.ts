@@ -548,6 +548,7 @@ export function executeReadImage(
   rawInput: Data,
   principalPolicy?: PrincipalAclPolicy,
   dataRoot?: string,
+  allowBrowserScreenshots = false,
 ): Data {
   const input = parseToolArguments(READ_IMAGE_SPEC.name, readImageSchema, rawInput, READ_IMAGE_SPEC.inputSchema);
   const runOutputDir =
@@ -556,8 +557,14 @@ export function executeReadImage(
       : undefined;
   const ws = resolveExecutorWorkspace(store, execution.run, principalPolicy, dataRoot, runOutputDir);
   const runDirs = Array.isArray(execution.prepared.metadata?.runDirectoryPaths)
-    ? (execution.prepared.metadata.runDirectoryPaths as string[])
+    ? [...(execution.prepared.metadata.runDirectoryPaths as string[])]
     : [];
+  // Allow image inspection inside the run's isolated output directory and managed browser
+  // screenshot directory even when the Flow/BOT has no bound workspace folder.
+  if (runOutputDir) runDirs.push(runOutputDir);
+  if (allowBrowserScreenshots && dataRoot) {
+    runDirs.push(join(dataRoot, 'browser-screenshots'));
+  }
   const roots = resolveAuthorizedReadRoots(execution.run, ws, activeGrants, runDirs);
   const { realPath, matchedRoot } = resolveScopedTarget(input.path, ws, roots);
   const rel = relative(matchedRoot.root, realPath).replace(/\\/g, '/');
