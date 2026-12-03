@@ -4,7 +4,7 @@ import { nodeCryptoProvider } from '@tidehand/remote-protocol/node';
 import { ApnsClient, normalizeApnsCollapseId } from './apns';
 import { FcmClient } from './fcm';
 import { handlePushRequest } from './index';
-import type { Env } from './types';
+import type { Env, FetchLike } from './types';
 
 function arrayBufferToPem(buf: ArrayBuffer, label: string): string {
   const bytes = new Uint8Array(buf);
@@ -566,5 +566,185 @@ describe('services/push-cf', () => {
       );
       expect(internal.status).toBe(202);
     }
+  });
+
+  it('invokes fetch without binding ApnsClient/FcmClient as `this` (workerd Illegal invocation regression)', async () => {
+    const ecPair = (await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, [
+      'sign',
+      'verify',
+    ])) as CryptoKeyPair;
+    const p8Pem = arrayBufferToPem(
+      (await crypto.subtle.exportKey('pkcs8', ecPair.privateKey)) as ArrayBuffer,
+      'PRIVATE KEY',
+    );
+
+    const rsaPair = (await crypto.subtle.generateKey(
+      {
+        name: 'RSASSA-PKCS1-v1_5',
+        modulusLength: 2048,
+        publicExponent: new Uint8Array([1, 0, 1]),
+        hash: 'SHA-256',
+      },
+      true,
+      ['sign', 'verify'],
+    )) as CryptoKeyPair;
+    const rsaPem = arrayBufferToPem(
+      (await crypto.subtle.exportKey('pkcs8', rsaPair.privateKey)) as ArrayBuffer,
+      'PRIVATE KEY',
+    );
+    let apnsCalls = 0;
+    let fcmCalls = 0;
+
+    // Mimics Cloudflare workerd native `globalThis.fetch`, which throws TypeError: Illegal invocation
+    // whenever invoked with a class instance as `this`.
+    const strictApnsFetch: FetchLike = function (this: unknown, input) {
+      if (this !== undefined && this !== globalThis) {
+        throw new TypeError("Illegal invocation: function called with incorrect 'this' reference");
+      }
+      apnsCalls += 1;
+      expect(String(input)).toContain('https://api.push.apple.com/3/device/');
+      return Promise.resolve(new Response(null, { status: 200 }));
+    };
+
+    const strictFcmFetch: FetchLike = function (this: unknown, input) {
+      if (this !== undefined && this !== globalThis) {
+        throw new TypeError("Illegal invocation: function called with incorrect 'this' reference");
+      }
+      fcmCalls += 1;
+      if (String(input).includes('oauth2.googleapis.com')) {
+        return Promise.resolve(
+          new Response(JSON.stringify({ access_token: 'ya29.test', expires_in: 3600 }), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          }),
+        );
+      }
+      return Promise.resolve(new Response(JSON.stringify({ name: 'projects/demo/messages/1' }), { status: 200 }));
+    };
+
+    const env: Env = {
+      PUSH_ENV: 'production',
+      APNS_KEY_P8: p8Pem,
+      APNS_KEY_ID: 'KEY1234567',
+      APNS_TEAM_ID: 'TEAM123456',
+      APNS_TOPIC: 'com.fiftysea.tidehand.mobile',
+      FCM_SERVICE_ACCOUNT_JSON: JSON.stringify({
+        type: 'service_account',
+        project_id: 'demo-project',
+        client_email: 'push@demo-project.iam.gserviceaccount.com',
+        private_key_id: 'kid-1',
+        private_key: rsaPem,
+      }),
+    };
+
+    const iosRes = await handlePushRequest(
+      new Request('https://push-gateway.internal/v1/push/dispatch', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          deviceId: 'ios-1',
+          platform: 'ios',
+          pushToken: VALID_APNS_TOKEN,
+          collapseId: 'c-ios',
+          sealedPayload: SAMPLE_SEALED,
+        }),
+      }),
+      env,
+      strictApnsFetch,
+    );
+    expect(iosRes.status).toBe(202);
+    expect(await iosRes.json()).toEqual({ accepted: true, forwarded: true, outcome: 'sent' });
+    expect(apnsCalls).toBe(1);
+
+    const androidRes = await handlePushRequest(
+      new Request('https://push-gateway.internal/v1/push/dispatch', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          deviceId: 'and-1',
+          platform: 'android',
+          pushToken: 'fcm-token-abc',
+          collapseId: 'c-and',
+          sealedPayload: SAMPLE_SEALED,
+        }),
+      }),
+      env,
+      strictFcmFetch,
+    );
+    expect(androidRes.status).toBe(202);
+    expect(await androidRes.json()).toEqual({ accepted: true, forwarded: true, outcome: 'sent' });
+    expect(fcmCalls).toBe(2);
+
+    // Also verify default `fetchImpl === undefined` path (uses globalThis.fetch with `this === globalThis`
+    // and reuses the shared APNs/FCM singleton caches across back-to-back requests).
+    const originalFetch = globalThis.fetch;
+    let defaultApnsCalls = 0;
+    let defaultOauthCalls = 0;
+    let defaultFcmCalls = 0;
+    const strictGlobalFetch: FetchLike = function (this: unknown, input) {
+      if (this !== globalThis) {
+        throw new TypeError("Illegal invocation: function called with incorrect 'this' reference");
+      }
+      const url = String(input);
+      if (url.includes('api.push.apple.com')) {
+        defaultApnsCalls += 1;
+        return Promise.resolve(new Response(null, { status: 200 }));
+      }
+      if (url.includes('oauth2.googleapis.com')) {
+        defaultOauthCalls += 1;
+        return Promise.resolve(
+          new Response(JSON.stringify({ access_token: 'ya29.shared', expires_in: 3600 }), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          }),
+        );
+      }
+      defaultFcmCalls += 1;
+      return Promise.resolve(new Response(JSON.stringify({ name: 'projects/demo/messages/2' }), { status: 200 }));
+    };
+    globalThis.fetch = strictGlobalFetch as typeof fetch;
+    try {
+      for (let i = 0; i < 2; i++) {
+        const res = await handlePushRequest(
+          new Request('https://push-gateway.internal/v1/push/dispatch', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({
+              deviceId: `ios-default-${i}`,
+              platform: 'ios',
+              pushToken: VALID_APNS_TOKEN,
+              collapseId: `c-ios-default-${i}`,
+              sealedPayload: SAMPLE_SEALED,
+            }),
+          }),
+          env,
+        );
+        expect(res.status).toBe(202);
+        expect(await res.json()).toEqual({ accepted: true, forwarded: true, outcome: 'sent' });
+      }
+      for (let i = 0; i < 2; i++) {
+        const res = await handlePushRequest(
+          new Request('https://push-gateway.internal/v1/push/dispatch', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({
+              deviceId: `and-default-${i}`,
+              platform: 'android',
+              pushToken: 'fcm-token-shared',
+              collapseId: `c-and-default-${i}`,
+              sealedPayload: SAMPLE_SEALED,
+            }),
+          }),
+          env,
+        );
+        expect(res.status).toBe(202);
+        expect(await res.json()).toEqual({ accepted: true, forwarded: true, outcome: 'sent' });
+      }
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+    expect(defaultApnsCalls).toBe(2);
+    expect(defaultOauthCalls).toBe(1); // Shared FcmClient cached OAuth2 access token across calls.
+    expect(defaultFcmCalls).toBe(2);
   });
 });

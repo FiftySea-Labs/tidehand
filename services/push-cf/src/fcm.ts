@@ -62,9 +62,12 @@ export class FcmClient {
   private cachedKey: CryptoKey | null = null;
   private cachedToken: { accessToken: string; expiresAtSec: number } | null = null;
 
-  constructor(config: FcmConfig, fetchImpl: FetchLike = fetch, nowMs: () => number = Date.now) {
+  constructor(config: FcmConfig, fetchImpl?: FetchLike, nowMs: () => number = Date.now) {
     this.config = config;
-    this.fetchImpl = fetchImpl;
+    // Wrap native `fetch` so `workerd` never receives the `FcmClient` instance as `this` (avoids Illegal invocation).
+    this.fetchImpl = fetchImpl
+      ? (input, init) => fetchImpl(input, init)
+      : (input, init) => globalThis.fetch(input, init);
     this.nowMs = nowMs;
   }
 
@@ -85,7 +88,8 @@ export class FcmClient {
         exp: nowSec + ASSERTION_LIFETIME_SEC,
       },
     });
-    const res = await this.fetchImpl(GOOGLE_OAUTH_TOKEN_URL, {
+    const doFetch = this.fetchImpl;
+    const res = await doFetch(GOOGLE_OAUTH_TOKEN_URL, {
       method: 'POST',
       headers: { 'content-type': 'application/x-www-form-urlencoded' },
       body: new URLSearchParams({
@@ -113,13 +117,19 @@ export class FcmClient {
     let accessToken: string;
     try {
       accessToken = await this.getAccessToken();
-    } catch {
+    } catch (err) {
+      console.warn('[push-cf] FCM OAuth token exchange failed', {
+        platform: 'android',
+        reason: 'OAuthTokenError',
+        error: err instanceof Error ? err.name : 'UnknownError',
+      });
       return { outcome: 'unavailable', reason: 'OAuthTokenError' };
     }
 
     let response: Response;
     try {
-      response = await this.fetchImpl(
+      const doFetch = this.fetchImpl;
+      response = await doFetch(
         `https://fcm.googleapis.com/v1/projects/${encodeURIComponent(this.config.projectId)}/messages:send`,
         {
           method: 'POST',
@@ -131,16 +141,23 @@ export class FcmClient {
           signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
         },
       );
-    } catch {
+    } catch (err) {
+      console.warn('[push-cf] FCM request failed', {
+        platform: 'android',
+        reason: 'NetworkError',
+        error: err instanceof Error ? err.name : 'UnknownError',
+      });
       return { outcome: 'unavailable', reason: 'NetworkError' };
     }
 
     if (response.ok) return { outcome: 'sent', statusCode: response.status };
     if (response.status === 401) {
       this.cachedToken = null;
+      console.warn('[push-cf] FCM rejected OAuth token', { platform: 'android', statusCode: 401 });
       return { outcome: 'unavailable', statusCode: 401 };
     }
     if (response.status === 429 || response.status >= 500) {
+      console.warn('[push-cf] FCM upstream unavailable', { platform: 'android', statusCode: response.status });
       return { outcome: 'unavailable', statusCode: response.status };
     }
 
@@ -148,7 +165,7 @@ export class FcmClient {
     let reason: string | undefined;
     try {
       const json = (await response.json()) as {
-        error?: { details?: Array<{ errorCode?: string }> };
+        error?: { status?: string; details?: Array<{ errorCode?: string }> };
       };
       for (const detail of json.error?.details ?? []) {
         if (detail.errorCode && GONE_ERROR_CODES.has(detail.errorCode)) {
@@ -156,9 +173,22 @@ export class FcmClient {
           reason = detail.errorCode;
           break;
         }
+        if (!reason && typeof detail.errorCode === 'string' && detail.errorCode) {
+          reason = detail.errorCode;
+        }
+      }
+      if (!reason && typeof json.error?.status === 'string' && json.error.status) {
+        reason = json.error.status;
       }
     } catch {
       // Ignore parse failures.
+    }
+    if (!isGone) {
+      console.warn('[push-cf] FCM rejected notification', {
+        platform: 'android',
+        statusCode: response.status,
+        reason: reason || 'unknown',
+      });
     }
     return { outcome: isGone ? 'gone' : 'rejected', statusCode: response.status, reason };
   }
@@ -166,13 +196,14 @@ export class FcmClient {
 
 let sharedFcm: { fingerprint: string; client: FcmClient } | null = null;
 
-export function getSharedFcmClient(config: FcmConfig, fetchImpl: FetchLike = fetch): FcmClient {
+export function getSharedFcmClient(config: FcmConfig, fetchImpl?: FetchLike): FcmClient {
+  const useDefaultFetch = !fetchImpl || fetchImpl === globalThis.fetch;
   const fingerprint = `${config.projectId}:${config.clientEmail}:${config.privateKeyId ?? ''}`;
-  if (sharedFcm && sharedFcm.fingerprint === fingerprint && fetchImpl === fetch) {
+  if (sharedFcm && sharedFcm.fingerprint === fingerprint && useDefaultFetch) {
     return sharedFcm.client;
   }
-  const client = new FcmClient(config, fetchImpl);
-  if (fetchImpl === fetch) {
+  const client = new FcmClient(config, useDefaultFetch ? undefined : fetchImpl);
+  if (useDefaultFetch) {
     sharedFcm = { fingerprint, client };
   }
   return client;
