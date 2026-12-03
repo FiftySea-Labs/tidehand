@@ -1076,7 +1076,7 @@ export const BotChatMessageList = React.memo(function BotChatMessageList(props: 
 
 const styles = StyleSheet.create({
   stream: { flex: 1 },
-  streamingWaitRow: { paddingVertical: 6 },
+  streamingWaitRow: { paddingVertical: 8 },
   messageRow: { marginBottom: 18 },
   userBubble: {
     alignSelf: 'flex-end',

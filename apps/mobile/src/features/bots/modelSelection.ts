@@ -194,7 +194,8 @@ export function resolveEffectiveModelSelection(params: {
     const modelKey = typeof raw.modelKey === 'string' ? raw.modelKey : undefined;
     if (matchedRoute) {
       const primaryConnId =
-        matchedRoute.candidates?.find((c) => c.enabled !== false)?.connectionId ?? matchedRoute.connectionIds?.[0];
+        matchedRoute.candidates?.find((c) => c.enabled !== false && connById.has(c.connectionId))?.connectionId ??
+        matchedRoute.connectionIds?.find((id) => connById.has(id));
       const primaryConn = primaryConnId ? connById.get(primaryConnId) : undefined;
       const streamingMode = primaryConn?.pluginCapabilities?.streamingMode;
       return {

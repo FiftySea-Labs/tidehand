@@ -195,7 +195,10 @@ test('Mobile model resolution surfaces ACP & step-committed metadata for DeepSee
       {
         id: 'r-dsh',
         name: 'DSH Auto',
-        candidates: [{ connectionId: 'c-dsh', enabled: true }],
+        candidates: [
+          { connectionId: 'c-offline', enabled: true },
+          { connectionId: 'c-dsh', enabled: true },
+        ],
       },
     ],
   };
