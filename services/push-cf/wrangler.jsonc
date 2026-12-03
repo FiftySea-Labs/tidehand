@@ -47,6 +47,12 @@
     "APNS_DEFAULT_ENV": "production",
     "BLIND_PUSH_ENABLED": "true"
   },
+  "analytics_engine_datasets": [
+    {
+      "binding": "TIDEHAND_METRICS",
+      "dataset": "tidehand_metrics_prod"
+    }
+  ],
   "env": {
     "staging": {
       "name": "tidehand-push-cf-staging",
@@ -85,7 +91,13 @@
         "APNS_TOPIC": "com.fiftysea.tidehand.mobile",
         "APNS_DEFAULT_ENV": "development",
         "BLIND_PUSH_ENABLED": "true"
-      }
+      },
+      "analytics_engine_datasets": [
+        {
+          "binding": "TIDEHAND_METRICS",
+          "dataset": "tidehand_metrics_staging"
+        }
+      ]
     }
   }
 }

@@ -11,6 +11,8 @@ export interface RelayCliConfig {
   publicUrl?: string;
   tlsCertPath?: string;
   tlsKeyPath?: string;
+  metricsEnabled?: boolean;
+  metricsToken?: string;
 }
 
 export function parseRelayCliArgs(argv: readonly string[]): Partial<RelayCliConfig> {
@@ -79,6 +81,10 @@ export function loadOrInitRelayConfig(
     ...((overrides.tlsKeyPath ?? env.TIDEHAND_RELAY_TLS_KEY ?? stored.tlsKeyPath)
       ? { tlsKeyPath: overrides.tlsKeyPath ?? env.TIDEHAND_RELAY_TLS_KEY ?? stored.tlsKeyPath }
       : {}),
+    ...(overrides.metricsEnabled === true || env.RELAY_METRICS_ENABLED === '1' ? { metricsEnabled: true } : {}),
+    ...((overrides.metricsToken ?? env.RELAY_METRICS_TOKEN)
+      ? { metricsToken: overrides.metricsToken ?? env.RELAY_METRICS_TOKEN }
+      : {}),
   };
 
   if (dataDir) {
@@ -105,6 +111,8 @@ export async function runRelayFromConfig(config: RelayCliConfig): Promise<RelayS
     port: config.port,
     dataDir: config.dataDir,
     tls,
+    metricsEnabled: config.metricsEnabled,
+    metricsToken: config.metricsToken,
   });
 }
 

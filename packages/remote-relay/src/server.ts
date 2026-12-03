@@ -66,6 +66,10 @@ export interface RelayServerOptions {
   webhookLimits?: Partial<RelayWebhookLimits>;
   /** When false, disables public webhook ingress (`503`). Defaults to true. */
   webhookIngressEnabled?: boolean;
+  /** Opt-in Prometheus `GET /metrics` endpoint for self-hosted operators (default false). */
+  metricsEnabled?: boolean;
+  /** Optional static Bearer token guarding `GET /metrics` when `metricsEnabled` is true. */
+  metricsToken?: string;
 }
 
 export interface RelayServerHandle {
@@ -214,12 +218,80 @@ export async function startRelayServer(options: RelayServerOptions = {}): Promis
     return peer;
   }
 
+  const metricsEnabled = options.metricsEnabled === true;
+  const metricsToken = options.metricsToken?.trim() || undefined;
+  const startedAtMs = now();
+  const metricCounters = {
+    http2xx: 0,
+    http4xx: 0,
+    http5xx: 0,
+    wsUpgrades: 0,
+    wsAuthFailures: 0,
+  };
+
+  function recordStatus(status: number): void {
+    if (status >= 200 && status < 300) metricCounters.http2xx += 1;
+    else if (status >= 400 && status < 500) metricCounters.http4xx += 1;
+    else if (status >= 500) metricCounters.http5xx += 1;
+  }
+
+  function renderPrometheusMetrics(): string {
+    const uptimeSec = Math.max(0, Math.floor((now() - startedAtMs) / 1000));
+    const rssBytes = process.memoryUsage().rss;
+    return [
+      '# HELP tidehand_relay_online_peers Current connected peers on this self-hosted relay',
+      '# TYPE tidehand_relay_online_peers gauge',
+      `tidehand_relay_online_peers ${hub.onlineCount}`,
+      '# HELP tidehand_relay_http_requests_total Total HTTP requests handled by status class',
+      '# TYPE tidehand_relay_http_requests_total counter',
+      `tidehand_relay_http_requests_total{status="2xx"} ${metricCounters.http2xx}`,
+      `tidehand_relay_http_requests_total{status="4xx"} ${metricCounters.http4xx}`,
+      `tidehand_relay_http_requests_total{status="5xx"} ${metricCounters.http5xx}`,
+      '# HELP tidehand_relay_ws_upgrades_total Total WebSocket upgrades accepted',
+      '# TYPE tidehand_relay_ws_upgrades_total counter',
+      `tidehand_relay_ws_upgrades_total ${metricCounters.wsUpgrades}`,
+      '# HELP tidehand_relay_ws_auth_failures_total Total WebSocket upgrade auth rejections',
+      '# TYPE tidehand_relay_ws_auth_failures_total counter',
+      `tidehand_relay_ws_auth_failures_total ${metricCounters.wsAuthFailures}`,
+      '# HELP tidehand_relay_uptime_seconds Relay process uptime in seconds',
+      '# TYPE tidehand_relay_uptime_seconds gauge',
+      `tidehand_relay_uptime_seconds ${uptimeSec}`,
+      '# HELP tidehand_relay_process_resident_memory_bytes Resident set size in bytes',
+      '# TYPE tidehand_relay_process_resident_memory_bytes gauge',
+      `tidehand_relay_process_resident_memory_bytes ${rssBytes}`,
+      '',
+    ].join('\n');
+  }
+
   async function handleHttp(req: IncomingMessage, res: ServerResponse): Promise<void> {
     const url = new URL(req.url ?? '/', 'http://relay.invalid');
     const method = (req.method ?? 'GET').toUpperCase();
     const pathname = url.pathname;
+    res.once('finish', () => recordStatus(res.statusCode));
 
     try {
+      if (method === 'GET' && pathname === '/metrics') {
+        if (!metricsEnabled) {
+          writeJson(res, 404, { error: { code: 'NOT_FOUND' } });
+          return;
+        }
+        if (metricsToken) {
+          const provided = bearerToken(req);
+          if (!provided || !safeEqualHex(sha256Hex(provided), sha256Hex(metricsToken))) {
+            writeJson(res, 401, { error: { code: 'UNAUTHORIZED' } });
+            return;
+          }
+        }
+        const body = renderPrometheusMetrics();
+        res.writeHead(200, {
+          'content-type': 'text/plain; version=0.0.4; charset=utf-8',
+          'cache-control': 'no-store',
+          'content-length': String(Buffer.byteLength(body)),
+        });
+        res.end(body);
+        return;
+      }
+
       if (method === 'GET' && (pathname === '/v1/health' || pathname === '/v1/info')) {
         writeJson(res, 200, {
           ok: true,
@@ -745,6 +817,18 @@ export async function startRelayServer(options: RelayServerOptions = {}): Promis
         writeJson(res, error.status, { error: { code: error.code, message: error.message } });
         return;
       }
+      console.error(
+        JSON.stringify({
+          ts: new Date(now()).toISOString(),
+          level: 'error',
+          scope: 'remote-relay',
+          method,
+          pathname,
+          status: 500,
+          code: 'INTERNAL_ERROR',
+          error: error instanceof Error ? error.name : 'UnknownError',
+        }),
+      );
       writeJson(res, 500, { error: { code: 'INTERNAL_ERROR' } });
     }
   }
@@ -766,9 +850,11 @@ export async function startRelayServer(options: RelayServerOptions = {}): Promis
     const token = bearerToken(req) ?? url.searchParams.get('token');
     const peer = token ? store.findByToken(token) : undefined;
     if (!peer) {
+      metricCounters.wsAuthFailures += 1;
       socket.end('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\nContent-Length: 0\r\n\r\n');
       return;
     }
+    metricCounters.wsUpgrades += 1;
     wss.handleUpgrade(req, socket, head, (ws) => hub.attach(ws, peer));
   });
 

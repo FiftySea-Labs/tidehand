@@ -81,6 +81,41 @@ async function readBoundedJsonBody(request: Request): Promise<Record<string, unk
   }
 }
 
+function recordPushMetric(
+  env: Env,
+  route: 'dispatch' | 'blind',
+  status: number,
+  durationMs: number,
+  platform = '',
+  outcome = '',
+): void {
+  if (!env.TIDEHAND_METRICS) return;
+  const statusClass =
+    status >= 200 && status < 300 ? '2xx' : status === 429 ? '429' : status >= 400 && status < 500 ? '4xx' : '5xx';
+  try {
+    env.TIDEHAND_METRICS.writeDataPoint({
+      indexes: ['push_dispatch_outcome'],
+      blobs: [
+        'push_cf',
+        '1.0.0',
+        env.PUSH_ENV === 'staging' ? 'beta' : 'stable',
+        'linux',
+        'unknown',
+        'XX',
+        '',
+        outcome || statusClass,
+        route,
+        platform,
+        status >= 500 ? `push/HTTP_${status}` : '',
+        '',
+      ],
+      doubles: [Math.max(0, Math.round(durationMs)), 0, 0, 0, 1],
+    });
+  } catch {
+    // Never let metrics reporting affect push dispatch.
+  }
+}
+
 async function dispatchSealedNotification(
   dispatchReq: SealedPushDispatchRequest,
   env: Env,
@@ -229,42 +264,68 @@ export async function handlePushRequest(
   }
 
   if (method === 'POST' && pathname === '/v1/push/blind-dispatch') {
-    return handleBlindDispatch(request, env, fetchImpl, now());
+    const startedAt = now();
+    try {
+      const res = await handleBlindDispatch(request, env, fetchImpl, startedAt);
+      recordPushMetric(env, 'blind', res.status, now() - startedAt);
+      return res;
+    } catch {
+      recordPushMetric(env, 'blind', 500, now() - startedAt);
+      return jsonResponse(500, { error: { code: 'INTERNAL_ERROR' } });
+    }
   }
 
   if (method !== 'POST' || pathname !== '/v1/push/dispatch') {
     return jsonResponse(404, { error: { code: 'NOT_FOUND' } });
   }
 
-  const isInternalBinding = url.hostname === INTERNAL_SERVICE_BINDING_HOST;
-  const requiredToken = env.PUSH_GATEWAY_AUTH_TOKEN?.trim();
-  if (!isInternalBinding) {
-    const ipLimited = await checkRateLimit(env.RL_DISPATCH_IP, `dip:${clientIp(request)}`, 60);
-    if (ipLimited) return ipLimited;
-    if (!requiredToken) {
-      return jsonResponse(503, { error: { code: 'PUSH_GATEWAY_AUTH_NOT_CONFIGURED' } });
+  const startedAt = now();
+  try {
+    const isInternalBinding = url.hostname === INTERNAL_SERVICE_BINDING_HOST;
+    const requiredToken = env.PUSH_GATEWAY_AUTH_TOKEN?.trim();
+    if (!isInternalBinding) {
+      const ipLimited = await checkRateLimit(env.RL_DISPATCH_IP, `dip:${clientIp(request)}`, 60);
+      if (ipLimited) {
+        recordPushMetric(env, 'dispatch', ipLimited.status, now() - startedAt);
+        return ipLimited;
+      }
+      if (!requiredToken) {
+        recordPushMetric(env, 'dispatch', 503, now() - startedAt);
+        return jsonResponse(503, { error: { code: 'PUSH_GATEWAY_AUTH_NOT_CONFIGURED' } });
+      }
+      const provided = extractBearer(request);
+      if (!provided || !constantTimeEqual(provided, requiredToken)) {
+        recordPushMetric(env, 'dispatch', 401, now() - startedAt);
+        return jsonResponse(401, { error: { code: 'UNAUTHORIZED' } });
+      }
     }
-    const provided = extractBearer(request);
-    if (!provided || !constantTimeEqual(provided, requiredToken)) {
-      return jsonResponse(401, { error: { code: 'UNAUTHORIZED' } });
+
+    const body = await readBoundedJsonBody(request);
+    if (body instanceof Response) {
+      recordPushMetric(env, 'dispatch', body.status, now() - startedAt);
+      return body;
     }
+
+    const validated = validatePushDispatchBody(body);
+    if (!validated.ok) {
+      const status = validated.code === 'PAYLOAD_TOO_LARGE' ? 413 : 400;
+      recordPushMetric(env, 'dispatch', status, now() - startedAt);
+      return jsonResponse(status, { error: { code: validated.code } });
+    }
+
+    const hostIdRaw = typeof body.hostId === 'string' ? body.hostId.trim() : '';
+    const dispatchReq: SealedPushDispatchRequest = {
+      ...validated.value,
+      ...(hostIdRaw && isValidRelayHostId(hostIdRaw) ? { hostId: hostIdRaw } : {}),
+    };
+
+    const res = await dispatchSealedNotification(dispatchReq, env, fetchImpl);
+    recordPushMetric(env, 'dispatch', res.status, now() - startedAt, dispatchReq.platform);
+    return res;
+  } catch {
+    recordPushMetric(env, 'dispatch', 500, now() - startedAt);
+    return jsonResponse(500, { error: { code: 'INTERNAL_ERROR' } });
   }
-
-  const body = await readBoundedJsonBody(request);
-  if (body instanceof Response) return body;
-
-  const validated = validatePushDispatchBody(body);
-  if (!validated.ok) {
-    return jsonResponse(validated.code === 'PAYLOAD_TOO_LARGE' ? 413 : 400, { error: { code: validated.code } });
-  }
-
-  const hostIdRaw = typeof body.hostId === 'string' ? body.hostId.trim() : '';
-  const dispatchReq: SealedPushDispatchRequest = {
-    ...validated.value,
-    ...(hostIdRaw && isValidRelayHostId(hostIdRaw) ? { hostId: hostIdRaw } : {}),
-  };
-
-  return dispatchSealedNotification(dispatchReq, env, fetchImpl);
 }
 
 export default {

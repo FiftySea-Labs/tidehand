@@ -102,6 +102,13 @@ export interface DesktopRemoteClientPoolOptions {
     event: { topic: RemoteTopic; seq: number; type: string; payload: Record<string, unknown> },
   ) => void;
   onHostRevoked?: (hostId: string) => void;
+  onConnectOutcome?: (info: {
+    route: 'lan' | 'overlay' | 'relay' | 'none';
+    outcome: 'connected' | 'failed';
+    isReconnect: boolean;
+    totalMs: number;
+    error?: unknown;
+  }) => void;
   now?: () => number;
 }
 
@@ -269,6 +276,7 @@ export function createDesktopRemoteClientPool(options: DesktopRemoteClientPoolOp
   let activeHostId: string | 'local' = 'local';
   const indexByHost = new Map<string, StoredRemoteHostIndexEntry>();
   const sessions = new Map<string, ConnectedHostSession>();
+  const connectedHostsSeen = new Set<string>();
   const aclByHost = new Map<string, EffectiveAclView>();
   const buildInfoByHost = new Map<string, { hostVersion?: string; hostCommit?: string }>();
   const warmSnapshotByHost = new Map<string, { fetchedAt: number; data: Record<string, unknown> }>();
@@ -574,33 +582,56 @@ export function createDesktopRemoteClientPool(options: DesktopRemoteClientPoolOp
 
       let closedNaturally = false;
       let sessionRef: ConnectedHostSession | undefined;
-      const session = await connectPairedHost({
-        crypto,
-        compression,
-        cred,
-        dynamicLanHint: profile.dynamicLanHint,
-        dynamicOverlayHints: profile.overlayHints,
-        networkKind,
-        appVersion,
-        capabilities: DESKTOP_REMOTE_CAPABILITY_LIST,
-        lanTimeoutMs: options.lanTimeoutMs,
-        overallTimeoutMs: options.connectTimeoutMs ?? 15_000,
-        signal,
-        createSocket,
-        onHostOfflineStandby: (standby) => pool.attachHostStandby(profile.hostId, standby),
-        onRpcTimeout: () => {
-          if (sessionRef) {
-            verifyHostResponsivenessAfterTimeout(profile.hostId, sessionRef);
-          }
-        },
-        onClosed(code, reason) {
-          if (closedNaturally) return;
-          if (sessions.get(profile.hostId) === session) {
-            sessions.delete(profile.hostId);
-            pool.reportHostClosed(profile.hostId, code, reason);
-          }
-        },
-      });
+      const connectStartedAt = now();
+      const isReconnect = connectedHostsSeen.has(profile.hostId);
+      let session: ConnectedHostSession;
+      try {
+        session = await connectPairedHost({
+          crypto,
+          compression,
+          cred,
+          dynamicLanHint: profile.dynamicLanHint,
+          dynamicOverlayHints: profile.overlayHints,
+          networkKind,
+          appVersion,
+          capabilities: DESKTOP_REMOTE_CAPABILITY_LIST,
+          lanTimeoutMs: options.lanTimeoutMs,
+          overallTimeoutMs: options.connectTimeoutMs ?? 15_000,
+          signal,
+          createSocket,
+          onHostOfflineStandby: (standby) => pool.attachHostStandby(profile.hostId, standby),
+          onRpcTimeout: () => {
+            if (sessionRef) {
+              verifyHostResponsivenessAfterTimeout(profile.hostId, sessionRef);
+            }
+          },
+          onClosed(code, reason) {
+            if (closedNaturally) return;
+            if (sessions.get(profile.hostId) === session) {
+              sessions.delete(profile.hostId);
+              pool.reportHostClosed(profile.hostId, code, reason);
+            }
+          },
+        });
+        connectedHostsSeen.add(profile.hostId);
+        options.onConnectOutcome?.({
+          route: session.route,
+          outcome: 'connected',
+          isReconnect,
+          totalMs: now() - connectStartedAt,
+        });
+      } catch (connectErr) {
+        if (!signal?.aborted) {
+          options.onConnectOutcome?.({
+            route: 'none',
+            outcome: 'failed',
+            isReconnect,
+            totalMs: now() - connectStartedAt,
+            error: connectErr,
+          });
+        }
+        throw connectErr;
+      }
       sessionRef = session;
 
       if (signal?.aborted) {

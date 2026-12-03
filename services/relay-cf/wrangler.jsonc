@@ -101,6 +101,12 @@
       "service": "tidehand-push-cf"
     }
   ],
+  "analytics_engine_datasets": [
+    {
+      "binding": "TIDEHAND_METRICS",
+      "dataset": "tidehand_metrics_prod"
+    }
+  ],
   "env": {
     "staging": {
       "name": "tidehand-relay-cf-staging",
@@ -124,6 +130,12 @@
         {
           "binding": "PUSH_GATEWAY",
           "service": "tidehand-push-cf-staging"
+        }
+      ],
+      "analytics_engine_datasets": [
+        {
+          "binding": "TIDEHAND_METRICS",
+          "dataset": "tidehand_metrics_staging"
         }
       ],
       "ratelimits": [

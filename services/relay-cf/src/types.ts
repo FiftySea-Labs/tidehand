@@ -11,6 +11,8 @@ export interface Env {
   RL_WEBHOOK_TOKEN?: RateLimit;
   /** Optional Service Binding to the stateless M14 APNs/FCM sealed push Worker. */
   PUSH_GATEWAY?: Fetcher;
+  /** Optional Cloudflare Workers Analytics Engine dataset shared with `telemetry-cf`. */
+  TIDEHAND_METRICS?: AnalyticsEngineDataset;
   RELAY_ENV?: string;
   MAX_CONNECTIONS_PER_HOST?: string;
   REQUIRE_REGISTER_SIGNATURE?: string;
