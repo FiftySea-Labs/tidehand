@@ -52,6 +52,10 @@ import { createRegistryHandlers } from './registry';
 import { createSkillRegistryHandlers } from './skill-registry';
 import { createVault } from './vault';
 import { createInboundWebhooks } from './webhooks';
+import { createProactiveDomain, type ProactiveDomain } from './proactive';
+import { createWaitsDomain } from './waits';
+import { createWatchersDomain } from './watchers';
+import type { QuietHoursConfig } from '@tidehand/remote-protocol';
 import { createPortability } from './portability';
 import { createWorkspaceFiles } from './workspace-files';
 import { createComposerMentions } from './composer-mentions';
@@ -69,6 +73,7 @@ export interface CreateDomainsOptions {
   onBrowserChanged?: () => void;
   onBotGroupsChanged?: () => void;
   onGroupChatChanged?: (groupChatId: string, groupSessionId?: string) => void;
+  now?: () => number;
 }
 
 export function createDomains(
@@ -87,6 +92,21 @@ export function createDomains(
   setChannelBridge(bridge: ChannelBridge): void;
   setEngineeringCapabilities(caps: EngineeringCapabilities): void;
   setCompactionSummarizer(fn: CompactionSummarizer | undefined): void;
+  setGetGlobalQuietHours?(fn: () => QuietHoursConfig): void;
+  setOnBriefingDelivered?(
+    fn: (params: {
+      botId: string;
+      botName: string;
+      sessionId: string;
+      count: number;
+      title: string;
+      summary: string;
+      botNotificationLevel?: 'all' | 'needs_me' | 'muted';
+    }) => void,
+  ): void;
+  startWatchers?(): void;
+  dispatchWebhook?(input: Data): Promise<Data> | Data;
+  wakeWait?(input: Data): Data;
   submitChannelMessage(params: {
     botId: string;
     sessionKey: string;
@@ -115,6 +135,21 @@ export function createDomains(
   const aclStore = options.aclStore ?? createRemoteAclStore(store);
   let bots: Bots;
   let flows: Flows;
+  let proactive!: ProactiveDomain;
+  let getGlobalQuietHours: (() => QuietHoursConfig) | undefined;
+  let onBriefingDeliveredHook:
+    | ((params: {
+        botId: string;
+        botName: string;
+        sessionId: string;
+        count: number;
+        title: string;
+        summary: string;
+        botNotificationLevel?: 'all' | 'needs_me' | 'muted';
+      }) => void)
+    | undefined;
+  let watchersRef: ReturnType<typeof createWatchersDomain> | undefined;
+  let webhooksRef: ReturnType<typeof createInboundWebhooks> | undefined;
   let scheduleChangeHook: ((scheduleId: string, exemptRunId?: string) => void) | undefined;
   let scheduleRunNowHook: ((scheduleId: string, requestId: string) => { id?: string; runId?: string }) | undefined;
   let codexSearchDelegate: CodexSearchDelegate | undefined;
@@ -168,6 +203,11 @@ export function createDomains(
       onSessionBoundary: (botId) => {
         reviews.maybeTriggerEventReview(botId, 'session_boundary');
       },
+      onProactiveSettle: (run) => proactive?.settleRun(run) ?? {},
+      onBotDeleted: (botId) => {
+        watchersRef?.stopForBot(botId);
+        void webhooksRef?.deleteForBot(botId);
+      },
     },
   );
   const botGroups = createBotGroups(store, {
@@ -192,6 +232,78 @@ export function createDomains(
   );
   const followUps = createFollowUps(store, runs, bots);
   const reviews = createReviews(store, runs, bots, memory);
+  proactive = createProactiveDomain(store, runs, bots, {
+    getGlobalQuietHours: () =>
+      getGlobalQuietHours?.() ?? { enabled: false, start: '22:30', end: '08:00', allowUrgent: true },
+    onBriefingDelivered: (params) => onBriefingDeliveredHook?.(params),
+    onWatcherToggled: (watcherId, enabled) => {
+      watchersRef?.handlers['watchers.setEnabled']({ id: watcherId, enabled });
+    },
+    onScheduleChanged: (scheduleId) => scheduleChangeHook?.(scheduleId),
+    ...(options.now ? { now: options.now } : {}),
+  });
+  const waits = createWaitsDomain(store, runs, bots, options.now);
+  const watchers = createWatchersDomain(store, runs, bots, { proactive, ...(options.now ? { now: options.now } : {}) });
+  watchersRef = watchers;
+  const webhooks = createInboundWebhooks(store, secrets, {
+    dataRoot: root,
+    ...(options.now ? { now: options.now } : {}),
+    onWakeWait: ({ waitId, summary, payload, sourceLabel, expectedBotId, expectedSourceKind, expectedSourceId }) =>
+      waits.wakeWait({ waitId, summary, payload, sourceLabel, expectedBotId, expectedSourceKind, expectedSourceId }),
+    onWebhookTriggered: ({
+      webhook,
+      rawBody,
+      parsedJson,
+      requestId,
+      payloadFilePath,
+      batchCount,
+      omittedCount,
+      eventType,
+    }) => {
+      const neutralizeFence = (val: string) =>
+        val.replace(/<\/untrusted_external_event>/gi, '</untrusted_external_event_escaped>');
+      const extraText =
+        typeof parsedJson?.text === 'string' && parsedJson.text.trim() && !batchCount
+          ? neutralizeFence(parsedJson.text.trim().slice(0, 2000))
+          : undefined;
+      const eventEnvelope = [
+        `[Webhook · ${webhook.name}${eventType ? ` · ${eventType}` : ''}${batchCount && batchCount > 1 ? ` · ${batchCount} events` : ''}]`,
+        ...(payloadFilePath ? [`Full payload saved to: ${payloadFilePath}`] : []),
+        ...(omittedCount && omittedCount > 0 ? [`(${omittedCount} additional events omitted from preview)`] : []),
+        '<untrusted_external_event>',
+        ...(extraText ? [`Message: ${extraText}`, ''] : []),
+        neutralizeFence(rawBody.slice(0, 4000)),
+        '</untrusted_external_event>',
+      ].join('\n');
+      if (webhook.target.kind === 'bot') {
+        const res = bots.submitChannelMessage({
+          botId: webhook.target.id,
+          sessionKey: `webhook:${webhook.id}`,
+          sessionTitle: `Webhook · ${webhook.name}`,
+          ...(webhook.sessionId ? { sessionId: webhook.sessionId } : {}),
+          ...(webhook.silentByDefault === true ? { silentByDefault: true } : {}),
+          requestId,
+          text: eventEnvelope,
+          origin: {
+            kind: 'webhook',
+            webhookId: webhook.id,
+            sourceKey: `webhook:${webhook.id}`,
+            unattended: true,
+            sourceLabel: webhook.name,
+          },
+        });
+        return { runId: res.runId };
+      }
+      const res = flows.start({
+        flowId: webhook.target.id,
+        requestId,
+        input: parsedJson ?? { payload: rawBody, ...(payloadFilePath ? { payloadFilePath } : {}) },
+        origin: { kind: 'webhook', webhookId: webhook.id, unattended: true, sourceLabel: webhook.name },
+      }) as { id?: string; runId?: string };
+      return { runId: res.runId ?? res.id };
+    },
+  });
+  webhooksRef = webhooks;
   const skills = createSkills(store, flows, { dataRoot: root, aclStore });
   const mcp = createMcp(store, secrets, track);
   const browser = createControlledBrowser(store, options?.browserProfileRoot ?? defaultBrowserProfileRoot(), track, {
@@ -404,6 +516,10 @@ export function createDomains(
         return scheduleRunNowHook(scheduleId, requestId);
       },
     },
+    proactive,
+    waits,
+    watchers,
+    webhooks,
   });
   const workspaceFiles = createWorkspaceFiles(store, (botId) => bots.active(botId));
   const composerMentions = createComposerMentions(store, {
@@ -425,35 +541,12 @@ export function createDomains(
   const worktreeHandlers = createGitWorktreeHandlers();
   const registryHandlers = createRegistryHandlers();
   const skillRegistryHandlers = createSkillRegistryHandlers();
-  const webhooks = createInboundWebhooks(store, secrets, {
-    onWebhookTriggered: ({ webhook, rawBody, parsedJson, requestId }) => {
-      const summaryText =
-        typeof parsedJson?.text === 'string' && parsedJson.text.trim()
-          ? parsedJson.text.trim()
-          : `[Webhook · ${webhook.name}]\n${rawBody.slice(0, 4000)}`;
-      if (webhook.target.kind === 'bot') {
-        const res = bots.submitChannelMessage({
-          botId: webhook.target.id,
-          sessionKey: `webhook:${webhook.id}`,
-          sessionTitle: `Webhook · ${webhook.name}`,
-          requestId,
-          text: summaryText,
-          origin: { kind: 'webhook', webhookId: webhook.id },
-        });
-        return { runId: res.runId };
-      }
-      const res = flows.start({
-        flowId: webhook.target.id,
-        requestId,
-        input: parsedJson ?? { payload: rawBody },
-        origin: { kind: 'webhook', webhookId: webhook.id },
-      }) as { id?: string; runId?: string };
-      return { runId: res.runId ?? res.id };
-    },
-  });
   return {
     handlers: {
       ...bots.handlers,
+      ...proactive.handlers,
+      ...waits.handlers,
+      ...watchers.handlers,
       ...botTasks.handlers,
       ...botGroups.handlers,
       ...groupChats.handlers,
@@ -509,12 +602,29 @@ export function createDomains(
     setCompactionSummarizer(fn) {
       compactionSummarizer = fn;
     },
+    setGetGlobalQuietHours(fn) {
+      getGlobalQuietHours = fn;
+    },
+    setOnBriefingDelivered(fn) {
+      onBriefingDeliveredHook = fn;
+    },
+    startWatchers() {
+      watchers.startAll();
+    },
+    dispatchWebhook(input) {
+      return webhooks.handlers['webhooks.dispatchInbound'](input) as Promise<Data>;
+    },
+    wakeWait(input) {
+      return waits.handlers['waits.wake'](input) as Data;
+    },
     ensureSession: bots.ensureSession,
     submitChannelMessage: bots.submitChannelMessage,
     appendSteeredMessage: bots.appendSteeredMessage,
     startFlowWithOrigin: flows.start,
     startComputerUseIfEnabled: computer.startIfEnabled,
     async close() {
+      watchers.close();
+      webhooks.close();
       skills.close();
       mcp.close();
       await Promise.allSettled([browser.close(), computer.close()]);
@@ -559,6 +669,9 @@ export function createDomains(
     tick(now) {
       followUps.tick(now);
       reviews.tick(now);
+      proactive.tick(now);
+      waits.expireStale(now);
+      webhooks.flushAllDueQueues(now);
     },
     async prepare(run) {
       if (run.request.trigger === 'memory_review') return reviews.prepare(run);

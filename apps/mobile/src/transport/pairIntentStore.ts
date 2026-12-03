@@ -106,6 +106,14 @@ export function interceptIncomingDeepLink(path: string): string {
     if (botMatch) {
       return `/bots/${encodeURIComponent(botMatch[1]!)}${query}`;
     }
+    const groupSessionMatch = /^groups\/([^/]+)\/([^/]+)$/i.exec(subPath);
+    if (groupSessionMatch) {
+      return `/groups/${encodeURIComponent(groupSessionMatch[1]!)}?sessionId=${encodeURIComponent(groupSessionMatch[2]!)}`;
+    }
+    const groupMatch = /^groups\/([^/]+)$/i.exec(subPath);
+    if (groupMatch) {
+      return `/groups/${encodeURIComponent(groupMatch[1]!)}${query}`;
+    }
     const flowMatch = /^(?:flows?|tasks?)\/([^/]+)$/i.exec(subPath);
     if (flowMatch) {
       return `/flows/${encodeURIComponent(flowMatch[1]!)}${query}`;

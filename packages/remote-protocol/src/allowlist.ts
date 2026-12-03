@@ -196,6 +196,21 @@ export const REMOTE_CAPABILITY_ACTIONS: Readonly<Record<string, { capability: st
   'library.get': { capability: 'library-v1', kind: 'read' },
   'library.preview': { capability: 'library-v1', kind: 'read' },
   'library.stageToTarget': { capability: 'library-v1', kind: 'write' },
+  // Proactive BOT check-ins, Quiet Hours, watchers, waits & feedback actions (proactive-v1)
+  'proactive.getConfig': { capability: 'proactive-v1', kind: 'read' },
+  'proactive.saveConfig': { capability: 'proactive-v1', kind: 'write' },
+  'proactive.listAuditLogs': { capability: 'proactive-v1', kind: 'read' },
+  'proactive.listBriefings': { capability: 'proactive-v1', kind: 'read' },
+  'proactive.feedbackAction': { capability: 'proactive-v1', kind: 'write' },
+  'proactive.runCheckNow': { capability: 'proactive-v1', kind: 'write' },
+  'watchers.list': { capability: 'proactive-v1', kind: 'read' },
+  'watchers.setEnabled': { capability: 'proactive-v1', kind: 'write' },
+  'waits.list': { capability: 'proactive-v1', kind: 'read' },
+  'waits.close': { capability: 'proactive-v1', kind: 'write' },
+  'webhooks.list': { capability: 'proactive-v1', kind: 'read' },
+  'bots.setNotificationLevel': { capability: 'proactive-v1', kind: 'write' },
+  'settings.getQuietHours': { capability: 'proactive-v1', kind: 'read' },
+  'settings.setQuietHours': { capability: 'proactive-v1', kind: 'write' },
 };
 
 /**

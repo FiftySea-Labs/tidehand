@@ -22,7 +22,7 @@ import {
 } from '../remote/acl';
 import type { Flows } from './flows';
 import { defineBuiltinTool, parseToolArguments, type BuiltinToolSpec } from './tool-registry';
-import { isExternalGroupChannel, isNonOwnerChannelDm, isNonOwnerRun } from './trusted-policy';
+import { isExternalGroupChannel, isInteractiveBotMessage, isNonOwnerChannelDm, isNonOwnerRun } from './trusted-policy';
 
 const FREQUENCIES = ['once', 'hourly', 'daily', 'weekdays', 'weekly', 'monthly', 'interval', 'cron'] as const;
 const INSTRUCTION_LIST_PREVIEW_CHARS = 1_000;
@@ -42,6 +42,8 @@ export type ScheduleRuleRecord = Item &
     enabled: boolean;
     deleted?: boolean;
     catchUp?: boolean;
+    silentByDefault?: boolean;
+    urgent?: boolean;
     modelOverride?: ModelSelection;
     nextAt?: number;
     point?: TimePoint;
@@ -174,6 +176,11 @@ export const scheduleCreateSchema = z.strictObject({
   cronExpr: z.string().trim().min(1).max(120).optional(),
   timeZone: z.string().trim().min(1).max(100).optional(),
   catchUp: z.boolean().optional(),
+  silentByDefault: z
+    .boolean()
+    .optional()
+    .describe('When true, stay silent if nothing meaningful changed instead of posting noise.'),
+  urgent: z.boolean().optional().describe('When true, urgent findings can bypass Quiet Hours.'),
   enabled: z.boolean().optional(),
 });
 
@@ -351,7 +358,7 @@ export function scheduleSpecsForRun(run: Run, principalPolicy?: PrincipalAclPoli
     return specs;
   }
   if (run.request.executor.kind === 'bot') {
-    if (run.request.trigger === 'bot_message') {
+    if (isInteractiveBotMessage(run)) {
       return [...ALL_SCHEDULE_SPECS];
     }
     if (run.request.trigger === 'schedule' || run.request.trigger === 'schedule_trial') {
@@ -597,7 +604,7 @@ export async function executeScheduleTool(
   }
 
   if (name === SCHEDULE_CREATE_SPEC.name) {
-    if (run.request.executor.kind !== 'bot' || run.request.trigger !== 'bot_message') {
+    if (run.request.executor.kind !== 'bot' || !isInteractiveBotMessage(run)) {
       throw new HostError('TOOL_NOT_AVAILABLE', { toolName: name });
     }
     const input = parseToolArguments(name, scheduleCreateSchema, rawInput, SCHEDULE_CREATE_SPEC.inputSchema);
@@ -713,6 +720,8 @@ export async function executeScheduleTool(
       ...(mode === 'flow' ? { input: validatedInput ?? {} } : {}),
       enabled,
       catchUp: input.catchUp === true && timing.frequency === 'once',
+      ...(input.silentByDefault !== undefined ? { silentByDefault: input.silentByDefault } : {}),
+      ...(input.urgent !== undefined ? { urgent: input.urgent } : {}),
       historyScope: input.historyScope === 'none' ? 'none' : 'recent',
       ...timing,
       point,

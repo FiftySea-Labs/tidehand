@@ -1,3 +1,4 @@
+import type { QuietHoursConfig } from '@tidehand/remote-protocol';
 import { createSignal, For, Show } from 'solid-js';
 import { createHostAction, createHostQuery, invoke } from '../../app/host';
 import type { ShortcutOverrides } from '../../app/shortcuts';
@@ -10,6 +11,7 @@ export interface DesktopSettingsData {
   dataPath: string;
   botWorkspacesRoot?: string;
   notifications: { approval: boolean; completion: boolean; failure: boolean; sound?: boolean; summarize?: boolean };
+  quietHours?: QuietHoursConfig;
   behavior?: { keepRunningInBackground: boolean; preventSleepDuringRuns: boolean; remoteChatContentEnabled?: boolean };
   sidebarPins?: Array<{ kind: 'bot' | 'flow'; id: string }>;
   shortcuts?: ShortcutOverrides;
@@ -21,6 +23,11 @@ export interface DesktopSettingsData {
 export function DesktopNotifications() {
   const { t } = usePreferences();
   const settings = createHostQuery<DesktopSettingsData>('settings.get', () => ({}), true);
+  const quietHoursQuery = createHostQuery<{ quietHours: QuietHoursConfig; version: number }>(
+    'settings.getQuietHours',
+    () => ({}),
+    true,
+  );
   const update = createHostAction();
   const testAction = createHostAction();
   const [testNotice, setTestNotice] = createSignal('');
@@ -117,6 +124,67 @@ export function DesktopNotifications() {
                 );
               }}
             </For>
+
+            <Show when={quietHoursQuery.data()}>
+              {(qhState) => {
+                const saveQuietHours = (patch: Partial<QuietHoursConfig>) => {
+                  void update.execute(
+                    () =>
+                      invoke('settings.setQuietHours', {
+                        expectedVersion: qhState().version,
+                        quietHours: { ...qhState().quietHours, ...patch },
+                      }),
+                    () => {
+                      quietHoursQuery.refresh();
+                      settings.refresh();
+                    },
+                  );
+                };
+                return (
+                  <>
+                    <div class="setting-row">
+                      <SwitchField
+                        label={t('desktop.operations.quietHours')}
+                        description={t('desktop.operations.quietHoursEnable')}
+                        checked={qhState().quietHours.enabled}
+                        disabled={update.pending()}
+                        onChange={(enabled) => saveQuietHours({ enabled })}
+                      />
+                    </div>
+                    <Show when={qhState().quietHours.enabled}>
+                      <div class="setting-row quiet-hours-window-row">
+                        <label class="quiet-hours-time-field">
+                          <span>{t('desktop.operations.quietHoursStart')}</span>
+                          <input
+                            type="time"
+                            value={qhState().quietHours.start}
+                            disabled={update.pending()}
+                            onChange={(e) => saveQuietHours({ start: e.currentTarget.value })}
+                          />
+                        </label>
+                        <label class="quiet-hours-time-field">
+                          <span>{t('desktop.operations.quietHoursEnd')}</span>
+                          <input
+                            type="time"
+                            value={qhState().quietHours.end}
+                            disabled={update.pending()}
+                            onChange={(e) => saveQuietHours({ end: e.currentTarget.value })}
+                          />
+                        </label>
+                      </div>
+                      <div class="setting-row">
+                        <SwitchField
+                          label={t('desktop.operations.quietHoursAllowUrgent')}
+                          checked={qhState().quietHours.allowUrgent}
+                          disabled={update.pending()}
+                          onChange={(allowUrgent) => saveQuietHours({ allowUrgent })}
+                        />
+                      </div>
+                    </Show>
+                  </>
+                );
+              }}
+            </Show>
           </div>
         )}
       </Show>

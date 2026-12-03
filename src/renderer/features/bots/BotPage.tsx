@@ -25,6 +25,7 @@ import type { ModelDirectory } from '../settings/model-types';
 import type { A2uiUserAction } from '../../shared/execution/a2ui';
 import { A2uiCard } from '../../shared/execution/A2uiCard';
 import { MobileActionsCard } from '../../shared/execution/MobileActionsCard';
+import { ProactiveFeedbackCard } from '../../shared/execution/ProactiveFeedbackCard';
 import { AttachmentPreviewModal } from '../../shared/execution/AttachmentPreviewModal';
 import { annotatedFileName, burnAnnotationsToPng } from '../../shared/execution/annotation-burn-in';
 import { createChatScrollController } from '../../shared/execution/chat-scroll';
@@ -1291,6 +1292,8 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
                           />
                         ) : block.kind === 'mobile_actions' ? (
                           <MobileActionsCard block={block} onNotice={showNotice} />
+                        ) : block.kind === 'proactive_feedback' ? (
+                          <ProactiveFeedbackCard block={block} disabled onNotice={showNotice} />
                         ) : (
                           <A2uiCard block={block} disabled />
                         )
@@ -1393,7 +1396,9 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
                 <span>
                   {inspectorSubpage() === 'capabilities'
                     ? t('desktop.execution.appsSkills')
-                    : t('desktop.execution.workspaceFolders')}
+                    : inspectorSubpage() === 'proactive'
+                      ? t('desktop.operations.proactiveCheckin')
+                      : t('desktop.execution.workspaceFolders')}
                 </span>
               </button>
             ) : undefined

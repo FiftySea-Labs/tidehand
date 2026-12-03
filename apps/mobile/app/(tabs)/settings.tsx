@@ -8,7 +8,7 @@ import { Image as ExpoImage } from 'expo-image';
 import * as Sharing from 'expo-sharing';
 import { useRouter } from 'expo-router';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { OFFICIAL_RELAY_URLS, type RelayEnvironment } from '@tidehand/remote-protocol';
+import { OFFICIAL_RELAY_URLS, type QuietHoursConfig, type RelayEnvironment } from '@tidehand/remote-protocol';
 import { useAppLock } from '../../src/components/AppLockGate';
 import { CapabilitiesOverviewModal } from '../../src/components/CapabilitiesOverviewModal';
 import { FLOATING_TAB_BAR_CLEARANCE } from '../../src/components/FloatingGlassTabBar';
@@ -161,6 +161,8 @@ export default function SettingsTab() {
     setSkillEnabled,
     getPushPreferences,
     setPushNotificationLevel,
+    getQuietHours,
+    setQuietHours,
     sendTestPush,
     disconnectAndReset,
   } = useRemoteActions();
@@ -172,6 +174,7 @@ export default function SettingsTab() {
   const [probingEnv, setProbingEnv] = useState(false);
   const [envProbeText, setEnvProbeText] = useState<{ ok: boolean; text: string } | null>(null);
   const [pushLevel, setPushLevel] = useState<'needs_me' | 'all' | 'off'>('needs_me');
+  const [quietHours, setQuietHoursState] = useState<QuietHoursConfig | null>(null);
   const [pushTestBusy, setPushTestBusy] = useState(false);
   const [pushTestFeedback, setPushTestFeedback] = useState<{ ok: boolean; text: string } | null>(null);
   const locationPrefs = useLocationPreferences();
@@ -186,10 +189,34 @@ export default function SettingsTab() {
     void getPushPreferences().then((prefs) => {
       if (active && prefs) setPushLevel(prefs.pushNotificationLevel);
     });
+    if (hostCapabilities.has('proactive-v1')) {
+      void getQuietHours().then((qh) => {
+        if (active && qh) setQuietHoursState(qh);
+      });
+    }
     return () => {
       active = false;
     };
-  }, [isOnline, ownerAccess, activeHost?.hostId, getPushPreferences]);
+  }, [isOnline, ownerAccess, activeHost?.hostId, hostCapabilities, getPushPreferences, getQuietHours]);
+
+  async function handleToggleQuietHours(nextEnabled: boolean) {
+    tapHaptic();
+    const prev = quietHours;
+    const optimistic: QuietHoursConfig = {
+      enabled: nextEnabled,
+      start: quietHours?.start ?? '22:30',
+      end: quietHours?.end ?? '08:00',
+      timeZone: quietHours?.timeZone,
+      allowUrgent: quietHours?.allowUrgent ?? true,
+    };
+    setQuietHoursState(optimistic);
+    try {
+      const saved = await setQuietHours({ enabled: nextEnabled });
+      if (saved) setQuietHoursState(saved);
+    } catch {
+      setQuietHoursState(prev);
+    }
+  }
 
   async function handleSelectPushLevel(next: 'needs_me' | 'all' | 'off') {
     tapHaptic();
@@ -1134,6 +1161,57 @@ export default function SettingsTab() {
                   ? pushTestFeedback.text
                   : tMobile(language, 'mobile.settings.defaultAlertsOnlyOnApprovals')}
               </Text>
+              {hostCapabilities.has('proactive-v1') && quietHours ? (
+                <View
+                  style={{
+                    marginTop: 8,
+                    paddingTop: 10,
+                    borderTopWidth: StyleSheet.hairlineWidth,
+                    borderTopColor: theme.colors.border,
+                    flexDirection: 'row',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    gap: 10,
+                  }}
+                >
+                  <View style={{ flex: 1 }}>
+                    <Text style={{ color: theme.colors.text, fontSize: 14, fontWeight: '500' }}>
+                      {tMobile(language, 'mobile.bots.proactiveQuietHours')}
+                    </Text>
+                    <Text style={{ color: theme.colors.muted, fontSize: 12, marginTop: 2 }}>
+                      {quietHours.start}–{quietHours.end}
+                    </Text>
+                  </View>
+                  <View style={styles.pills}>
+                    {([true, false] as const).map((opt) => {
+                      const active = quietHours.enabled === opt;
+                      return (
+                        <Pressable
+                          key={opt ? 'qh-on' : 'qh-off'}
+                          onPress={() => void handleToggleQuietHours(opt)}
+                          style={[
+                            styles.sizePill,
+                            {
+                              backgroundColor: active ? theme.colors.selected : theme.colors.quiet,
+                              borderColor: active ? theme.colors.accent : 'transparent',
+                            },
+                          ]}
+                        >
+                          <Text
+                            style={{
+                              color: active ? theme.colors.accent : theme.colors.textSecondary,
+                              fontSize: 12.5,
+                              fontWeight: active ? '600' : '500',
+                            }}
+                          >
+                            {tMobile(language, opt ? 'common.state.on' : 'common.state.off')}
+                          </Text>
+                        </Pressable>
+                      );
+                    })}
+                  </View>
+                </View>
+              ) : null}
             </View>
           ) : null}
 

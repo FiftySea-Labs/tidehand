@@ -49,6 +49,7 @@ export interface LanServerOptions {
     expiresAt: number;
   }) => Promise<unknown>;
   onConnectionChange?: () => void;
+  dispatchWebhook?: (input: Record<string, unknown>) => Promise<Record<string, unknown>> | Record<string, unknown>;
   now?: () => number;
 }
 
@@ -178,6 +179,37 @@ function writeJson(res: ServerResponse, status: number, body: unknown): void {
     'cache-control': 'no-store',
   });
   res.end(text);
+}
+
+async function readRawBody(req: IncomingMessage, maxBytes = 524_288, timeoutMs = 10_000): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const chunks: Buffer[] = [];
+    let total = 0;
+    let settled = false;
+    const finish = (err?: Error, body?: string) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (err) reject(err);
+      else resolve(body ?? '');
+    };
+    const timer = setTimeout(() => {
+      req.destroy();
+      finish(new RelayHttpError(408, 'REQUEST_TIMEOUT'));
+    }, timeoutMs);
+    req.on('data', (chunk: Buffer | string) => {
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      total += buf.byteLength;
+      if (total > maxBytes) {
+        req.destroy();
+        finish(new RelayHttpError(413, 'PAYLOAD_TOO_LARGE'));
+        return;
+      }
+      chunks.push(buf);
+    });
+    req.on('end', () => finish(undefined, Buffer.concat(chunks).toString('utf8')));
+    req.on('error', (err) => finish(err instanceof Error ? err : new RelayHttpError(400, 'INVALID_INPUT')));
+  });
 }
 
 async function readJsonBody(req: IncomingMessage): Promise<Record<string, unknown>> {
@@ -350,6 +382,54 @@ export async function startHostLanServer(options: LanServerOptions) {
         const waitMs = Number(url.searchParams.get('waitMs') ?? '0');
         const result = await lanPairing.poll(pollMatch[1]!, pollToken, Number.isFinite(waitMs) ? waitMs : 0);
         writeJson(res, 200, result);
+        return;
+      }
+      const webhookMatch = /^\/webhooks\/([A-Za-z0-9_-]+)$/.exec(url.pathname);
+      if (method === 'POST' && webhookMatch && options.dispatchWebhook) {
+        const rawBody = await readRawBody(req, 524_288);
+        const signature =
+          (typeof req.headers['x-tidehand-signature'] === 'string' ? req.headers['x-tidehand-signature'] : undefined) ??
+          (typeof req.headers['webhook-signature'] === 'string' ? req.headers['webhook-signature'] : undefined) ??
+          (typeof req.headers['x-hub-signature-256'] === 'string' ? req.headers['x-hub-signature-256'] : undefined);
+        const timestamp =
+          (typeof req.headers['x-tidehand-timestamp'] === 'string' ? req.headers['x-tidehand-timestamp'] : undefined) ??
+          (typeof req.headers['webhook-timestamp'] === 'string' ? req.headers['webhook-timestamp'] : undefined);
+        const webhookIdHeader = typeof req.headers['webhook-id'] === 'string' ? req.headers['webhook-id'] : undefined;
+        const deliveryId =
+          (typeof req.headers['x-tidehand-delivery-id'] === 'string'
+            ? req.headers['x-tidehand-delivery-id']
+            : undefined) ??
+          webhookIdHeader ??
+          (typeof req.headers['x-github-delivery'] === 'string' ? req.headers['x-github-delivery'] : undefined);
+        const eventType =
+          (typeof req.headers['x-tidehand-event'] === 'string' ? req.headers['x-tidehand-event'] : undefined) ??
+          (typeof req.headers['x-github-event'] === 'string' ? req.headers['x-github-event'] : undefined);
+        try {
+          const result = await options.dispatchWebhook({
+            id: webhookMatch[1]!,
+            rawBody,
+            signature,
+            timestamp,
+            webhookIdHeader,
+            deliveryId,
+            eventType,
+            waitId: url.searchParams.get('waitId') ?? undefined,
+            enqueue: true,
+          });
+          writeJson(res, result.deduplicated === true || result.filtered === true ? 200 : 202, result);
+        } catch (err) {
+          const code =
+            err instanceof Error && 'code' in err ? String((err as { code: unknown }).code) : 'WEBHOOK_FAILED';
+          const status =
+            code === 'WEBHOOK_SIGNATURE_INVALID'
+              ? 401
+              : code === 'WEBHOOK_DISABLED'
+                ? 403
+                : code === 'WEBHOOK_NOT_FOUND'
+                  ? 404
+                  : 400;
+          writeJson(res, status, { error: { code } });
+        }
         return;
       }
       writeJson(res, 404, { error: { code: 'NOT_FOUND' } });

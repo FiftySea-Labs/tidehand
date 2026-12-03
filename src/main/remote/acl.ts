@@ -2117,6 +2117,26 @@ export function createRemoteAclEnforcer(params: {
         return { allowed: true };
       }
 
+      case 'proactive.getConfig':
+      case 'proactive.saveConfig':
+      case 'proactive.listAuditLogs':
+      case 'proactive.listBriefings':
+      case 'proactive.feedbackAction':
+      case 'proactive.runCheckNow':
+      case 'watchers.list':
+      case 'watchers.setEnabled':
+      case 'waits.list':
+      case 'waits.close':
+      case 'webhooks.list':
+      case 'bots.setNotificationLevel':
+      case 'settings.getQuietHours':
+      case 'settings.setQuietHours': {
+        if (!isOwnerPolicy(policy)) {
+          return { allowed: false, code: 'ACL_FORBIDDEN', details: { role: 'owner' } };
+        }
+        return { allowed: true };
+      }
+
       case 'search.global':
       case 'library.list':
       case 'library.get':

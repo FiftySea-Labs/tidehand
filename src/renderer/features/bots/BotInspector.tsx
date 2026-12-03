@@ -7,6 +7,7 @@ import { formatShortcutDisplay, resolveShortcutChord, useShortcutOverrides } fro
 import { usePreferences } from '../../i18n/preferences';
 import { ErrorNotice } from '../../ui/live';
 import { EntityAutomationSection } from '../operations/EntityAutomationSection';
+import { ProactiveCheckinSubpage } from '../operations/ProactiveCheckinSubpage';
 import {
   InspectorCapabilitiesSubpage,
   InspectorCapabilitiesSummary,
@@ -20,7 +21,7 @@ import { MemoryPanel } from './MemoryPanel';
 import { WorkspaceFilesPanel } from './WorkspaceFilesPanel';
 import type { Bot, Conversation, Memory } from './live-types';
 
-export type BotInspectorSubpage = 'none' | 'capabilities' | 'workspace';
+export type BotInspectorSubpage = 'none' | 'capabilities' | 'workspace' | 'proactive';
 
 /**
  * Quiet BOT Inspector:
@@ -131,6 +132,13 @@ export function BotInspector(props: {
               onUseDefaultWorkspace={ensureDefaultWorkspace}
             />
           </Show>
+          <Show when={subpage() === 'proactive'}>
+            <ProactiveCheckinSubpage
+              botId={props.bot.id}
+              archived={props.bot.archived}
+              notificationLevel={props.bot.notificationLevel}
+            />
+          </Show>
         </>
       }
     >
@@ -198,6 +206,7 @@ export function BotInspector(props: {
             props.session && (!props.session.purpose || props.session.purpose === 'chat') ? props.session.id : undefined
           }
           archived={props.bot.archived}
+          onOpenProactive={() => setSubpage('proactive')}
         />
 
         <div class="inspector-footer-hint">

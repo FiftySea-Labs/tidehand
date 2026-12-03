@@ -129,6 +129,7 @@ export function createRemoteGateway(deps: RemoteGatewayDeps) {
         MOBILE_DEVICE_HANDOFF_CAPABILITY,
         'composer-ux-v1',
         'library-v1',
+        'proactive-v1',
         MOBILE_ACTION_HANDOFF_CAPABILITY,
       ]
     : [
@@ -149,6 +150,7 @@ export function createRemoteGateway(deps: RemoteGatewayDeps) {
         MOBILE_DEVICE_HANDOFF_CAPABILITY,
         'composer-ux-v1',
         'library-v1',
+        'proactive-v1',
         MOBILE_ACTION_HANDOFF_CAPABILITY,
       ];
   const hostCapabilities = new Set(deps.supportedCapabilities ?? defaultCapabilities);

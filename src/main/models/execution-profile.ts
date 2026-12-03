@@ -214,7 +214,10 @@ export function resolveExecutionProfile(params: {
     run.request.origin?.isGroupChat === true ||
     Boolean(run.request.target.groupChatId) ||
     run.request.trigger === 'group_message';
-  const isInternalMetaRun = run.request.trigger === 'memory_review' || run.request.trigger === 'follow_up';
+  const isInternalMetaRun =
+    run.request.trigger === 'memory_review' ||
+    run.request.trigger === 'follow_up' ||
+    (run.request.trigger === 'proactive' && run.request.origin?.kind === 'heartbeat');
   const forcedStrict =
     run.request.origin?.toolExecutionMode === 'host_controlled_strict' ||
     meta.toolExecutionMode === 'host_controlled_strict';

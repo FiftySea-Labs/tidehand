@@ -48,6 +48,8 @@ export interface Bot {
   permissionPolicy?: BotPermissionPolicy;
   allowWebSearch?: boolean;
   allowShell?: boolean;
+  notificationLevel?: 'all' | 'needs_me' | 'muted';
+  unreadCount?: number;
   browserProfile?: BrowserProfileBinding;
   autoCompactThreshold?: number;
   starterPrompts?: string[];

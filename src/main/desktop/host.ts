@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { clipboard, dialog, powerMonitor, powerSaveBlocker, screen, shell, systemPreferences } from 'electron';
+import { app, clipboard, dialog, powerMonitor, powerSaveBlocker, screen, shell, systemPreferences } from 'electron';
 import type { HostChangeDetail } from '../../shared/host';
 import { createCoreHost, type CoreHostAdapters, type CoreHostPlatformHooks } from '../core/host';
 import type { MacPermissionsSnapshot } from '../integrations/computer-use';
@@ -92,6 +92,13 @@ function createElectronPlatformHooks(): CoreHostPlatformHooks {
     copyToClipboard: (text) => {
       clipboard.writeText(text);
       return true;
+    },
+    setBadgeCount: (count) => {
+      try {
+        app.setBadgeCount(Math.max(0, Math.floor(count)));
+      } catch {
+        // Ignore badge errors on platforms without badge support.
+      }
     },
     showOpenDialog: async ({ kind, multiSelections, filters }) => {
       const properties: Array<'openFile' | 'openDirectory' | 'multiSelections'> = [

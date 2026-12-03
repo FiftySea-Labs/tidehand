@@ -12,6 +12,7 @@ import {
   type Store,
 } from '../../shared/host';
 import { terminal, type Runtime } from '../runtime/runs';
+import { evaluatePreRunGuard, normalizePreRunGuard, type FlowPreRunGuard } from '../domains/flow-guard';
 import { nextPoint, readTiming, type TimePoint, type Timing } from './calendar';
 
 type Rule = Item &
@@ -25,6 +26,9 @@ type Rule = Item &
     sessionId?: string;
     instruction?: string;
     historyScope?: 'recent' | 'none';
+    preRunGuard?: FlowPreRunGuard;
+    silentByDefault?: boolean;
+    urgent?: boolean;
     input?: Data;
     enabled: boolean;
     deleted?: boolean;
@@ -118,6 +122,19 @@ export function createScheduler(store: Store, runtime: Runtime, domains: Domains
     if (selection && !['direct', 'modelRoute', 'providerRoute'].includes(String(selection.kind))) {
       throw new HostError('INVALID_MODEL_SELECTION');
     }
+    const preRunGuard =
+      input.mode === 'bot' && input.preRunGuard !== undefined
+        ? normalizePreRunGuard(input.preRunGuard)
+        : input.mode === 'bot'
+          ? previous?.preRunGuard
+          : undefined;
+    const silentByDefault =
+      input.mode === 'bot'
+        ? input.silentByDefault === undefined
+          ? previous?.silentByDefault
+          : input.silentByDefault === true
+        : undefined;
+    const urgent = input.urgent === undefined ? previous?.urgent : input.urgent === true;
     return {
       id,
       name,
@@ -134,11 +151,20 @@ export function createScheduler(store: Store, runtime: Runtime, domains: Domains
       enabled: input.enabled !== false,
       catchUp: input.catchUp === true && timing.frequency === 'once',
       historyScope: input.historyScope === 'none' ? 'none' : 'recent',
+      ...(preRunGuard && preRunGuard.mode !== 'none' ? { preRunGuard } : {}),
+      ...(silentByDefault ? { silentByDefault: true } : {}),
+      ...(urgent ? { urgent: true } : {}),
       modelOverride: selection as ModelSelection | undefined,
       ...timing,
     };
   }
-  function request(rule: Rule, requestId: string, occurrence?: Occurrence, readOnlyCatchUp = false): RunRequest {
+  function request(
+    rule: Rule,
+    requestId: string,
+    occurrence?: Occurrence,
+    readOnlyCatchUp = false,
+    preRunGuardFingerprint?: string,
+  ): RunRequest {
     const targetRef: ObjectRef = { kind: rule.mode, id: rule.targetId };
     requireObject(targetRef);
     const trigger = occurrence ? 'schedule' : 'schedule_trial';
@@ -152,6 +178,9 @@ export function createScheduler(store: Store, runtime: Runtime, domains: Domains
         occurrenceId: occurrence?.id,
         creator: rule.createdBy ?? targetRef,
         readOnlyCatchUp,
+        sourceLabel: rule.name,
+        ...(rule.urgent ? { urgent: true } : {}),
+        ...(preRunGuardFingerprint ? { preRunGuardFingerprint } : {}),
       },
       modelOverride: rule.modelOverride,
     } satisfies Omit<RunRequest, 'target'>;
@@ -169,7 +198,11 @@ export function createScheduler(store: Store, runtime: Runtime, domains: Domains
     return {
       ...base,
       target: { sessionId },
-      input: { instruction: rule.instruction, historyScope: rule.historyScope },
+      input: {
+        instruction: rule.instruction,
+        historyScope: rule.historyScope,
+        ...(rule.silentByDefault ? { silentByDefault: true } : {}),
+      },
     };
   }
   function claim(ruleId: string, timestamp: number, cold: boolean) {
@@ -211,9 +244,30 @@ export function createScheduler(store: Store, runtime: Runtime, domains: Domains
         store.put('schedule_occurrences', { ...occurrence, reason: 'PREVIOUS_RUN_ACTIVE' });
         return;
       }
+      // Zero-token pre-run guard for BOT schedules (reuses Flow guard engine).
+      let preRunGuardFingerprint: string | undefined;
+      if (rule.mode === 'bot' && rule.preRunGuard && rule.preRunGuard.mode !== 'none') {
+        const bot = store.get<Item & { workspacePath?: string }>('bots', rule.targetId);
+        const evaluation = evaluatePreRunGuard(
+          store,
+          `schedule:${rule.id}`,
+          bot?.workspacePath,
+          rule.preRunGuard,
+          'schedule',
+        );
+        if (evaluation.skip) {
+          store.put('schedule_occurrences', {
+            ...occurrence,
+            status: 'skipped',
+            reason: 'PRE_GUARD_NO_CHANGE',
+          });
+          return;
+        }
+        preRunGuardFingerprint = evaluation.fingerprint;
+      }
       try {
         store.transaction(() => {
-          const runRequest = request(rule, `schedule:${id}`, occurrence, catchUp);
+          const runRequest = request(rule, `schedule:${id}`, occurrence, catchUp, preRunGuardFingerprint);
           if (catchUp && !runtime.permitsReadOnlyCatchUp(runRequest)) throw new HostError('READ_ONLY_UNVERIFIED');
           if (runtime.isBusy(runRequest)) throw new HostError('RESOURCE_BUSY');
           const run = runtime.runs.start(runRequest);

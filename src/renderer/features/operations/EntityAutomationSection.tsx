@@ -1,3 +1,9 @@
+import type {
+  BotEventWaitPublic,
+  ProactiveConfigPublic,
+  WorkspaceWatcherKind,
+  WorkspaceWatcherPublic,
+} from '@tidehand/remote-protocol';
 import type { JSX } from '@solidjs/web';
 import { createSignal, createUniqueId, For, Show } from 'solid-js';
 import type { ObjectRef } from '../../../shared/host';
@@ -9,6 +15,7 @@ import { usePreferences } from '../../i18n/preferences';
 import { Action, Field, Modal } from '../../ui/components';
 import { Icon } from '../../ui/icons';
 import { ErrorNotice, Loading, Status, SwitchControl, timestamp } from '../../ui/live';
+import { SelectMenu } from '../../ui/SelectMenu';
 import type { Bot } from '../bots/live-types';
 import type { Flow } from '../flows/live-types';
 import type { Occurrence, Schedule, ScheduleListResult } from './live-types';
@@ -37,14 +44,38 @@ export function EntityAutomationSection(props: {
   defaultSessionId?: string;
   archived: boolean;
   footerRow?: JSX.Element;
+  onOpenProactive?: () => void;
 }) {
   const { t, language } = usePreferences();
   const remote = useRemoteContext();
   const addMenuId = createUniqueId();
   let addMenuRef: HTMLDivElement | undefined;
 
+  const isBot = () => props.owner.kind === 'bot';
+  const canQueryProactive = () => {
+    if (!isBot()) return false;
+    if (!remote.isRemote()) return true;
+    if (!remote.canManage()) return false;
+    const host = remote.activeHost() as { capabilities?: readonly string[] } | undefined;
+    return !Array.isArray(host?.capabilities) || host.capabilities.includes('proactive-v1');
+  };
   const schedules = createHostQuery<ScheduleListResult>('schedules.list', () => ({}), true);
   const webhooks = createHostQuery<WebhookItem[]>('webhooks.list', () => (remote.isRemote() ? undefined : {}), true);
+  const proactiveConfig = createHostQuery<ProactiveConfigPublic>(
+    'proactive.getConfig',
+    () => (canQueryProactive() ? { botId: props.owner.id } : undefined),
+    true,
+  );
+  const watchers = createHostQuery<WorkspaceWatcherPublic[]>(
+    'watchers.list',
+    () => (canQueryProactive() ? { botId: props.owner.id } : undefined),
+    true,
+  );
+  const waits = createHostQuery<BotEventWaitPublic[]>(
+    'waits.list',
+    () => (canQueryProactive() ? { botId: props.owner.id, includeClosed: false } : undefined),
+    true,
+  );
   const bots = createHostQuery<Bot[]>('bots.list', () => ({}));
   const flows = createHostQuery<Flow[]>('flows.list', () => ({}));
   const action = createHostAction();
@@ -58,6 +89,13 @@ export function EntityAutomationSection(props: {
   const [confirmDeleteWebhook, setConfirmDeleteWebhook] = createSignal<WebhookItem>();
   const [createdSecret, setCreatedSecret] = createSignal<{ id: string; name: string; secret: string }>();
   const [copied, setCopied] = createSignal(false);
+
+  const [creatingWatcher, setCreatingWatcher] = createSignal(false);
+  const [watcherName, setWatcherName] = createSignal('');
+  const [watcherKind, setWatcherKind] = createSignal<WorkspaceWatcherKind>('file_changed');
+  const [watcherPath, setWatcherPath] = createSignal('.');
+  const [watcherGlob, setWatcherGlob] = createSignal('');
+  const [watcherInstruction, setWatcherInstruction] = createSignal('');
 
   const relatedSchedules = () => {
     const rules = schedules.data()?.rules;
@@ -154,7 +192,90 @@ export function EntityAutomationSection(props: {
     }
   }
 
-  const hasAny = () => relatedSchedules().length > 0 || relatedWebhooks().length > 0;
+  function closeWatcherCreateModal() {
+    setCreatingWatcher(false);
+    setWatcherName('');
+    setWatcherKind('file_changed');
+    setWatcherPath('.');
+    setWatcherGlob('');
+    setWatcherInstruction('');
+  }
+
+  function createWatcher(event: Event) {
+    event.preventDefault();
+    if (!isBot() || !watcherName().trim() || !watcherInstruction().trim() || action.pending()) return;
+    void action.execute(
+      () =>
+        invoke('watchers.save', {
+          botId: props.owner.id,
+          name: watcherName().trim(),
+          kind: watcherKind(),
+          relativePath: watcherPath().trim() || '.',
+          ...(watcherGlob().trim() ? { glob: watcherGlob().trim() } : {}),
+          instruction: watcherInstruction().trim(),
+          sessionId: props.defaultSessionId,
+          enabled: true,
+          silentByDefault: true,
+        }),
+      () => {
+        closeWatcherCreateModal();
+        watchers.refresh();
+        refreshHostViews();
+      },
+    );
+  }
+
+  function toggleWatcher(item: WorkspaceWatcherPublic, enabled: boolean) {
+    void action.execute(
+      () => invoke('watchers.setEnabled', { id: item.id, expectedVersion: item.version, enabled }),
+      () => {
+        watchers.refresh();
+        refreshHostViews();
+      },
+    );
+  }
+
+  function removeWatcher(item: WorkspaceWatcherPublic) {
+    void action.execute(
+      () => invoke('watchers.delete', { id: item.id }),
+      () => {
+        watchers.refresh();
+        refreshHostViews();
+      },
+    );
+  }
+
+  function cancelWait(item: BotEventWaitPublic) {
+    void action.execute(
+      () => invoke('waits.close', { waitId: item.id, expectedVersion: item.version }),
+      () => {
+        waits.refresh();
+        refreshHostViews();
+      },
+    );
+  }
+
+  const relatedWatchers = () => (isBot() ? (watchers.data() ?? []) : []);
+  const relatedWaits = () => (isBot() ? (waits.data() ?? []) : []);
+  const proactiveSummaryLabel = () => {
+    const cfg = proactiveConfig.data();
+    if (!cfg || !cfg.enabled) return t('desktop.operations.proactiveOff');
+    const cadenceMap: Record<string, string> = {
+      '1h': t('desktop.operations.proactiveCadence1h'),
+      '2h': t('desktop.operations.proactiveCadence2h'),
+      '4h': t('desktop.operations.proactiveCadence4h'),
+      twice_daily: t('desktop.operations.proactiveCadenceTwiceDaily'),
+    };
+    const activeItems = cfg.checklistItems.filter((i) => i.enabled).length;
+    return `${cadenceMap[cfg.cadence] ?? cfg.cadence}${activeItems > 0 ? ` · ${activeItems}` : ''}`;
+  };
+
+  const hasAny = () =>
+    relatedSchedules().length > 0 ||
+    relatedWebhooks().length > 0 ||
+    relatedWatchers().length > 0 ||
+    relatedWaits().length > 0 ||
+    Boolean(isBot() && props.onOpenProactive);
   const loaded = () => Boolean(schedules.data()) && (remote.isRemote() || Boolean(webhooks.data()));
 
   return (
@@ -210,6 +331,32 @@ export function EntityAutomationSection(props: {
                     <Icon name="link" />
                     <span>{t('desktop.operations.newWebhook')}</span>
                   </button>
+                  <Show when={isBot()}>
+                    <button
+                      type="button"
+                      class="nav-link"
+                      onClick={() => {
+                        addMenuRef?.hidePopover?.();
+                        setCreatingWatcher(true);
+                      }}
+                    >
+                      <Icon name="folder" />
+                      <span>{t('desktop.operations.newWatcher')}</span>
+                    </button>
+                  </Show>
+                  <Show when={isBot() && props.onOpenProactive}>
+                    <button
+                      type="button"
+                      class="nav-link"
+                      onClick={() => {
+                        addMenuRef?.hidePopover?.();
+                        props.onOpenProactive?.();
+                      }}
+                    >
+                      <Icon name="sparkles" />
+                      <span>{t('desktop.operations.proactiveCheckin')}</span>
+                    </button>
+                  </Show>
                 </div>
               </div>
             </Show>
@@ -220,6 +367,20 @@ export function EntityAutomationSection(props: {
         <ErrorNotice error={schedules.error() ?? webhooks.error() ?? action.error()} onRetry={schedules.refresh} />
 
         <div class="inspector-calm-list">
+          <Show when={isBot() && props.onOpenProactive}>
+            <button type="button" class="inspector-summary-link-row" onClick={() => props.onOpenProactive?.()}>
+              <span class="inspector-group-label">
+                <Icon name="sparkles" />
+                <span>{t('desktop.operations.proactiveCheckin')}</span>
+              </span>
+              <span class="inspector-summary-trailing">
+                <span class={proactiveConfig.data()?.enabled ? 'proactive-summary-active' : 'muted'}>
+                  {proactiveSummaryLabel()}
+                </span>
+                <Icon name="next" />
+              </span>
+            </button>
+          </Show>
           <Show
             when={hasAny()}
             fallback={
@@ -359,6 +520,71 @@ export function EntityAutomationSection(props: {
                 </div>
               )}
             </For>
+
+            <For each={relatedWatchers()}>
+              {(item) => (
+                <div class="inspector-group-row inspector-hover-row">
+                  <span class="inspector-group-label">
+                    <Icon name="folder" />
+                    <span class="entry-copy">
+                      <strong class="live-wrap">{item.name}</strong>
+                      <span class="muted">
+                        {item.relativePath}
+                        {item.glob ? ` · ${item.glob}` : ''}
+                      </span>
+                    </span>
+                  </span>
+                  <div class="inspector-inline-actions">
+                    <Show when={!props.archived}>
+                      <div class="inspector-hover-actions">
+                        <button
+                          type="button"
+                          class="mini-icon-btn danger"
+                          title={t('common.action.delete')}
+                          disabled={action.pending()}
+                          onClick={() => removeWatcher(item)}
+                        >
+                          <Icon name="trash" />
+                        </button>
+                      </div>
+                    </Show>
+                    <SwitchControl
+                      label={item.name}
+                      checked={item.enabled}
+                      disabled={props.archived || action.pending()}
+                      onChange={(checked) => toggleWatcher(item, checked)}
+                    />
+                  </div>
+                </div>
+              )}
+            </For>
+
+            <For each={relatedWaits()}>
+              {(item) => (
+                <div class="inspector-group-row inspector-hover-row">
+                  <span class="inspector-group-label">
+                    <Icon name="clock" />
+                    <span class="entry-copy">
+                      <strong class="live-wrap">{item.label}</strong>
+                      <span class="muted">{t('desktop.operations.waits')}</span>
+                    </span>
+                  </span>
+                  <Show when={!props.archived}>
+                    <div class="inspector-inline-actions">
+                      <button
+                        type="button"
+                        class="mini-icon-btn"
+                        title={t('desktop.operations.closeWait')}
+                        disabled={action.pending()}
+                        onClick={() => cancelWait(item)}
+                      >
+                        <Icon name="close" />
+                      </button>
+                    </div>
+                  </Show>
+                </div>
+              )}
+            </For>
           </Show>
           {props.footerRow}
         </div>
@@ -395,6 +621,68 @@ export function EntityAutomationSection(props: {
             />
           </Modal>
         )}
+      </Show>
+
+      <Show when={creatingWatcher()}>
+        <Modal title={t('desktop.operations.newWatcher')} onClose={closeWatcherCreateModal}>
+          <form class="live-form" aria-busy={action.pending() ? 'true' : 'false'} onSubmit={createWatcher}>
+            <Field
+              label={t('desktop.base.name')}
+              value={watcherName()}
+              onInput={setWatcherName}
+              required
+              placeholder="Inbox PDF watcher"
+            />
+            <div class="field">
+              <span>{t('desktop.operations.watcherKind')}</span>
+              <SelectMenu
+                variant="field"
+                value={watcherKind()}
+                ariaLabel={t('desktop.operations.watcherKind')}
+                options={[
+                  { value: 'file_changed', label: t('desktop.operations.watcherKindChanged') },
+                  { value: 'file_added', label: t('desktop.operations.watcherKindAdded') },
+                  { value: 'git_change', label: t('desktop.operations.watcherKindGit') },
+                ]}
+                onChange={(value) => setWatcherKind(value as WorkspaceWatcherKind)}
+              />
+            </div>
+            <Field
+              label={t('desktop.operations.watcherPath')}
+              value={watcherPath()}
+              onInput={setWatcherPath}
+              placeholder="."
+            />
+            <Show when={watcherKind() !== 'git_change'}>
+              <Field
+                label={t('desktop.operations.watcherGlob')}
+                value={watcherGlob()}
+                onInput={setWatcherGlob}
+                placeholder="**/*.md"
+              />
+            </Show>
+            <label class="field">
+              <span>{t('desktop.operations.watcherInstruction')}</span>
+              <textarea
+                rows={3}
+                value={watcherInstruction()}
+                required
+                onInput={(e) => setWatcherInstruction(e.currentTarget.value)}
+              />
+            </label>
+            <footer>
+              <ErrorNotice error={action.error()} />
+              <Action onClick={closeWatcherCreateModal}>{t('desktop.base.cancel')}</Action>
+              <button
+                type="submit"
+                class="action primary"
+                disabled={!watcherName().trim() || !watcherInstruction().trim() || action.pending()}
+              >
+                {action.pending() ? t('errors.ui.working') : t('desktop.base.save')}
+              </button>
+            </footer>
+          </form>
+        </Modal>
       </Show>
 
       <Show when={creatingWebhook()}>

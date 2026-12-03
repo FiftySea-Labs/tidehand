@@ -15,6 +15,7 @@ import { Status, timestamp } from '../../ui/live';
 import { formatBytes } from '../../shared/execution/AttachmentPreviewModal';
 import { A2uiCard } from '../../shared/execution/A2uiCard';
 import { MobileActionsCard } from '../../shared/execution/MobileActionsCard';
+import { ProactiveFeedbackCard } from '../../shared/execution/ProactiveFeedbackCard';
 import { AppliedActionList } from '../../shared/execution/AppliedActionLine';
 import { HtmlArtifactFrame } from '../../shared/execution/HtmlArtifactFrame';
 import { ImageGenerationBlock } from '../../shared/execution/ImageGenerationBlock';
@@ -519,6 +520,15 @@ export function MessageItem(props: {
                   />
                 ) : block.kind === 'mobile_actions' ? (
                   <MobileActionsCard block={block} onNotice={props.onNotice} />
+                ) : block.kind === 'proactive_feedback' ? (
+                  <ProactiveFeedbackCard
+                    block={block}
+                    botId={props.bot.id}
+                    sessionId={props.sessionId}
+                    messageId={props.message.id}
+                    disabled={props.archived || props.busy}
+                    onNotice={props.onNotice}
+                  />
                 ) : (
                   <A2uiCard
                     block={block}

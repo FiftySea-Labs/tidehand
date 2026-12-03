@@ -1,5 +1,11 @@
 import { mkdirSync } from 'node:fs';
 import { translateForMain } from '@tidehand/i18n/main';
+import {
+  DEFAULT_QUIET_HOURS,
+  normalizeQuietHours,
+  type BotNotificationLevel,
+  type QuietHoursConfig,
+} from '@tidehand/remote-protocol';
 import { HostError, type Data, type Handlers, type Item, type Run, type Store } from '../../shared/host';
 import {
   ALLOWED_SHORTCUT_IDS,
@@ -30,6 +36,7 @@ type Settings = Item & {
   version: number;
   language?: DesktopLanguage;
   notifications: Preferences;
+  quietHours?: QuietHoursConfig;
   behavior?: DesktopBehavior;
   sidebarPins?: SidebarPin[];
   shortcuts?: ShortcutOverrides;
@@ -90,6 +97,7 @@ export function createCoreSettings(
         sound: stored?.notifications?.sound ?? DEFAULT_DESKTOP_NOTIFICATIONS.sound,
         summarize: stored?.notifications?.summarize ?? DEFAULT_DESKTOP_NOTIFICATIONS.summarize,
       },
+      quietHours: normalizeQuietHours(stored?.quietHours, DEFAULT_QUIET_HOURS),
       behavior: {
         keepRunningInBackground:
           stored?.behavior?.keepRunningInBackground ?? DEFAULT_DESKTOP_BEHAVIOR.keepRunningInBackground,
@@ -243,6 +251,24 @@ export function createCoreSettings(
         },
         current.version,
       );
+    },
+    'settings.getQuietHours': () => ({
+      quietHours: get().quietHours ?? DEFAULT_QUIET_HOURS,
+      version: get().version,
+    }),
+    'settings.setQuietHours': (input) => {
+      const current = get();
+      if (typeof input.expectedVersion === 'number' && input.expectedVersion !== current.version) {
+        throw new HostError('VERSION_CONFLICT');
+      }
+      const raw = (input.quietHours && typeof input.quietHours === 'object' ? input.quietHours : input) as Data;
+      const next = normalizeQuietHours(raw, current.quietHours ?? DEFAULT_QUIET_HOURS);
+      store.put<Settings>('settings', {
+        ...current,
+        version: current.version + 1,
+        quietHours: next,
+      });
+      return { quietHours: next, version: current.version + 1 };
     },
     'settings.toggleSidebarPin': (input) => {
       const current = get();
@@ -468,14 +494,17 @@ export function createCoreSettings(
         show(`attention:${record.id}`, 'approval', copy.path, copy.summaryBody, copy.title);
       }
     }
+    const quietHours = get().quietHours;
     for (const run of store.list<Run>('runs')) {
       const entityTable = run.request.executor.kind === 'flow' ? 'flows' : 'bots';
-      const entity = store.get<Item & { name?: string; notifyPolicy?: FlowNotifyPolicy }>(
-        entityTable,
-        run.request.executor.id,
-      );
-      const flowPolicy = run.request.executor.kind === 'flow' ? entity?.notifyPolicy : undefined;
-      const decision = evaluateRunNotification(run, flowPolicy);
+      const entity = store.get<
+        Item & { name?: string; notifyPolicy?: FlowNotifyPolicy; notificationLevel?: BotNotificationLevel }
+      >(entityTable, run.request.executor.id);
+      const decision = evaluateRunNotification(run, {
+        flowNotifyPolicy: run.request.executor.kind === 'flow' ? entity?.notifyPolicy : undefined,
+        botNotificationLevel: run.request.executor.kind === 'bot' ? entity?.notificationLevel : undefined,
+        quietHours,
+      });
       if (!decision.deliver || !decision.kind) continue;
       const entityName = resolveEntityName(run) ?? entity?.name;
       const snippet = run.text?.replace(/\s+/g, ' ').trim().slice(0, 120);
@@ -491,9 +520,13 @@ export function createCoreSettings(
             : snippet || t('main.notifications.inspectErrorDetails')
           : snippet || (entityName ? t('main.notifications.entityFinished', { entity: entityName }) : undefined);
       const targetPath =
-        run.request.executor.kind === 'bot' && run.request.target.sessionId
-          ? `bots/${run.request.executor.id}/${run.request.target.sessionId}`
-          : `runs/${run.id}`;
+        run.request.trigger === 'group_message' && run.request.target.groupChatId
+          ? run.request.target.groupSessionId
+            ? `groups/${run.request.target.groupChatId}/${run.request.target.groupSessionId}`
+            : `groups/${run.request.target.groupChatId}`
+          : run.request.executor.kind === 'bot' && run.request.target.sessionId
+            ? `bots/${run.request.executor.id}/${run.request.target.sessionId}`
+            : `runs/${run.id}`;
       show(`run:${run.id}`, decision.kind, targetPath, summaryBody, customTitle);
     }
     primed = true;
@@ -502,7 +535,11 @@ export function createCoreSettings(
   return {
     handlers,
     deliver,
+    notifyBriefing(params: { key: string; botId: string; sessionId: string; title: string; body: string }) {
+      show(params.key, 'completion', `bots/${params.botId}/${params.sessionId}`, params.body, params.title);
+    },
     get,
+    getQuietHours: () => get().quietHours ?? DEFAULT_QUIET_HOURS,
     snapshot,
     getBehavior,
     getLanguage,

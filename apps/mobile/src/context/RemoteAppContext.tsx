@@ -14,7 +14,10 @@ import {
   formatRemoteScheduleHuman,
   isIosAtsSafeDirectEndpoint,
   RemoteProtocolError,
+  unwrapQuietHoursResponse,
   WorkspaceFrameCache,
+  type BotEventWaitPublic,
+  type BotNotificationLevel,
   type ConnectionState,
   type EffectiveAclView,
   type FlowGraphOp,
@@ -22,6 +25,8 @@ import {
   type MobileLocationSnapshot,
   type MobileNetworkKind,
   type PairUriPayload,
+  type ProactiveConfigPublic,
+  type QuietHoursConfig,
   type RelayEnvironment,
   type RemoteRpcClient,
 } from '@tidehand/remote-protocol';
@@ -587,6 +592,30 @@ interface RemoteAppContextValue {
     pushDeliveryMode: string;
   } | null>;
   setPushNotificationLevel: (level: 'needs_me' | 'all' | 'off') => Promise<void>;
+  getQuietHours: () => Promise<QuietHoursConfig | null>;
+  setQuietHours: (patch: Partial<QuietHoursConfig>) => Promise<QuietHoursConfig | null>;
+  getProactiveConfig: (botId: string) => Promise<ProactiveConfigPublic | null>;
+  saveProactiveConfig: (input: {
+    botId: string;
+    enabled?: boolean;
+    cadence?: ProactiveConfigPublic['cadence'];
+    checklistItems?: ProactiveConfigPublic['checklistItems'];
+    dailyTokenBudget?: number;
+    dailyNotificationCap?: number;
+    activeHoursOverride?: ProactiveConfigPublic['activeHoursOverride'];
+  }) => Promise<ProactiveConfigPublic | null>;
+  sendProactiveFeedbackAction: (input: {
+    botId: string;
+    sessionId?: string;
+    messageId?: string;
+    blockId: string;
+    action: 'act' | 'dismiss' | 'throttle' | 'pause';
+    actionId?: string;
+    prompt?: string;
+  }) => Promise<void>;
+  listBotWaits: (botId: string) => Promise<BotEventWaitPublic[]>;
+  closeBotWait: (waitId: string) => Promise<void>;
+  setBotNotificationLevel: (botId: string, level: BotNotificationLevel | null) => Promise<void>;
   sendTestPush: () => Promise<{
     attempted: number;
     sent: number;
@@ -3440,6 +3469,115 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
     [getActiveRpc],
   );
 
+  const quietHoursVersionRef = useRef<number | undefined>(undefined);
+
+  const getQuietHours = useCallback(async (): Promise<QuietHoursConfig | null> => {
+    const rpc = getActiveRpc();
+    if (!rpc) return null;
+    try {
+      const res = await rpc.invoke<unknown>('settings.getQuietHours', {});
+      const unwrapped = unwrapQuietHoursResponse(res);
+      if (unwrapped?.version !== undefined) quietHoursVersionRef.current = unwrapped.version;
+      return unwrapped?.quietHours ?? null;
+    } catch {
+      return null;
+    }
+  }, [getActiveRpc]);
+
+  const setQuietHours = useCallback(
+    async (patch: Partial<QuietHoursConfig>): Promise<QuietHoursConfig | null> => {
+      const rpc = getActiveRpc();
+      if (!rpc) throw new RemoteProtocolError('HOST_OFFLINE');
+      const res = await rpc.invoke<unknown>('settings.setQuietHours', {
+        ...patch,
+        ...(quietHoursVersionRef.current !== undefined ? { expectedVersion: quietHoursVersionRef.current } : {}),
+      });
+      const unwrapped = unwrapQuietHoursResponse(res);
+      if (unwrapped?.version !== undefined) quietHoursVersionRef.current = unwrapped.version;
+      return unwrapped?.quietHours ?? null;
+    },
+    [getActiveRpc],
+  );
+
+  const getProactiveConfig = useCallback(
+    async (botId: string): Promise<ProactiveConfigPublic | null> => {
+      const rpc = getActiveRpc();
+      if (!rpc) return null;
+      try {
+        return await rpc.invoke<ProactiveConfigPublic>('proactive.getConfig', { botId });
+      } catch {
+        return null;
+      }
+    },
+    [getActiveRpc],
+  );
+
+  const saveProactiveConfig = useCallback(
+    async (input: {
+      botId: string;
+      enabled?: boolean;
+      cadence?: ProactiveConfigPublic['cadence'];
+      checklistItems?: ProactiveConfigPublic['checklistItems'];
+      dailyTokenBudget?: number;
+      dailyNotificationCap?: number;
+      activeHoursOverride?: ProactiveConfigPublic['activeHoursOverride'];
+    }): Promise<ProactiveConfigPublic | null> => {
+      const rpc = getActiveRpc();
+      if (!rpc) throw new RemoteProtocolError('HOST_OFFLINE');
+      return rpc.invoke<ProactiveConfigPublic>('proactive.saveConfig', input);
+    },
+    [getActiveRpc],
+  );
+
+  const sendProactiveFeedbackAction = useCallback(
+    async (input: {
+      botId: string;
+      sessionId?: string;
+      messageId?: string;
+      blockId: string;
+      action: 'act' | 'dismiss' | 'throttle' | 'pause';
+      actionId?: string;
+      prompt?: string;
+    }) => {
+      const rpc = getActiveRpc();
+      if (!rpc) throw new RemoteProtocolError('HOST_OFFLINE');
+      await rpc.invoke('proactive.feedbackAction', input);
+    },
+    [getActiveRpc],
+  );
+
+  const listBotWaits = useCallback(
+    async (botId: string): Promise<BotEventWaitPublic[]> => {
+      const rpc = getActiveRpc();
+      if (!rpc) return [];
+      try {
+        const rows = await rpc.invoke<BotEventWaitPublic[]>('waits.list', { botId, status: 'waiting' });
+        return Array.isArray(rows) ? rows : [];
+      } catch {
+        return [];
+      }
+    },
+    [getActiveRpc],
+  );
+
+  const closeBotWait = useCallback(
+    async (waitId: string) => {
+      const rpc = getActiveRpc();
+      if (!rpc) throw new RemoteProtocolError('HOST_OFFLINE');
+      await rpc.invoke('waits.close', { id: waitId });
+    },
+    [getActiveRpc],
+  );
+
+  const setBotNotificationLevel = useCallback(
+    async (botId: string, level: BotNotificationLevel | null) => {
+      const rpc = getActiveRpc();
+      if (!rpc) throw new RemoteProtocolError('HOST_OFFLINE');
+      await rpc.invoke('bots.setNotificationLevel', { id: botId, notificationLevel: level });
+    },
+    [getActiveRpc],
+  );
+
   const sendTestPush = useCallback(async () => {
     const rpc = getActiveRpc();
     if (!rpc) throw new RemoteProtocolError('HOST_OFFLINE');
@@ -4791,6 +4929,14 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
       deleteGroupChat,
       getPushPreferences,
       setPushNotificationLevel,
+      getQuietHours,
+      setQuietHours,
+      getProactiveConfig,
+      saveProactiveConfig,
+      sendProactiveFeedbackAction,
+      listBotWaits,
+      closeBotWait,
+      setBotNotificationLevel,
       sendTestPush,
       listFlowTemplates,
       saveFlow,
@@ -4941,6 +5087,14 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
       deleteGroupChat,
       getPushPreferences,
       setPushNotificationLevel,
+      getQuietHours,
+      setQuietHours,
+      getProactiveConfig,
+      saveProactiveConfig,
+      sendProactiveFeedbackAction,
+      listBotWaits,
+      closeBotWait,
+      setBotNotificationLevel,
       sendTestPush,
       listFlowTemplates,
       saveFlow,

@@ -27,6 +27,7 @@ export const PRESERVED_PARENT_ORIGIN_FIELDS = [
   'groupChatId',
   'groupChatName',
   'unattended',
+  'readOnlyOnly',
 ] as const;
 
 /**
@@ -62,9 +63,33 @@ export function isUnattendedFailClosedRun(run: Run): boolean {
   return (
     run.request.trigger === 'schedule' ||
     run.request.trigger === 'schedule_trial' ||
+    run.request.trigger === 'proactive' ||
     run.request.origin?.kind === 'webhook' ||
+    run.request.origin?.kind === 'watcher' ||
+    run.request.origin?.kind === 'wait_wake' ||
     run.request.origin?.unattended === true
   );
+}
+
+/**
+ * Returns true only for genuine interactive human-initiated `bot_message` turns
+ * (excluding webhook, wait_wake, watcher, schedule, proactive, or unattended runs).
+ */
+export function isInteractiveBotMessage(run: Run): boolean {
+  return run.request.trigger === 'bot_message' && !isUnattendedFailClosedRun(run);
+}
+
+/**
+ * Returns true only for interactive 1:1 host-owner BOT conversations that may
+ * manage schedules, proactive check-ins, watchers, webhooks, or event waits.
+ */
+export function isInteractiveOwnerTurn(run: Run, principalPolicy?: PrincipalAclPolicy): boolean {
+  if (run.request.executor.kind !== 'bot') return false;
+  if (!isInteractiveBotMessage(run)) return false;
+  if (isNonOwnerRun(run, principalPolicy)) return false;
+  if (isExternalGroupChannel(run)) return false;
+  if (run.request.origin?.isGroupChat === true || Boolean(run.request.target.groupChatId)) return false;
+  return true;
 }
 
 /**
