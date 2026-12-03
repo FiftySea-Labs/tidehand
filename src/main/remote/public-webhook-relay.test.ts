@@ -4,9 +4,13 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { getRemoteActionKind, type WebhookDeliveryLogPublic } from '@tidehand/remote-protocol';
+import {
+  getRemoteActionKind,
+  validateWebhookSyncReply,
+  type WebhookDeliveryLogPublic,
+} from '@tidehand/remote-protocol';
 import { startRelayServer } from '@tidehand/remote-relay';
-import type { Item, Store } from '../../shared/host';
+import type { Item, Runs, Store } from '../../shared/host';
 import {
   createInboundWebhooks,
   signStandardWebhookPayload,
@@ -15,6 +19,7 @@ import {
 } from '../domains/webhooks';
 import { matchesWebhookJsonFilters, parseWebhookJsonFilters, resolveJsonPointer } from '../domains/webhook-filters';
 import { verifyInboundWebhookRequest } from '../domains/webhook-verifiers';
+import { createLocalAgentApi } from '../local-agent';
 import { buildPresetPrincipalPolicy, createRemoteAclEnforcer, createRemoteAclStore } from './acl';
 import { createRemoteGateway } from './gateway';
 import { createHostIdentityService } from './identity';
@@ -617,6 +622,7 @@ test('Phase B E2E: Slack & Feishu synchronous online challenges over Relay WSS, 
       body: challengeBody,
     });
     assert.equal(challengeRes.status, 200);
+    assert.equal(challengeRes.headers.get('x-content-type-options'), 'nosniff');
     assert.deepEqual(await challengeRes.json(), { challenge: 'live-slack-challenge-ok' });
     assert.equal(triggered.length, 0);
 
@@ -761,6 +767,189 @@ test('Phase B E2E: Slack & Feishu synchronous online challenges over Relay WSS, 
     webhooks.close();
     await remoteService.close();
     await relay.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('CR Regression: local-agent parity, live-timeout->buffered dedup, XSS sync-reply block, custom_hmac separator+prefix, Feishu timestamp replay, and local rotateUrl guard', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'tidehand-wh-cr-'));
+  let clockMs = 1_750_000_000_000;
+  const now = () => clockMs;
+  const store = makeMemoryStore();
+  const secrets = createMemorySecrets();
+  const triggered: Array<{ webhookId: string; eventType?: string }> = [];
+
+  const webhooks = createInboundWebhooks(store, secrets, {
+    dataRoot: dir,
+    debounceMs: 0,
+    now,
+    getHostId: async () => 'host-cr-test',
+    onWebhookTriggered: ({ webhook, eventType }) => {
+      triggered.push({ webhookId: webhook.id, eventType });
+      return { runId: `run-${triggered.length}` };
+    },
+  });
+
+  const fakeRuns = { list: () => [], get: () => undefined, start: () => undefined } as unknown as Runs;
+  const localApi = createLocalAgentApi(store, fakeRuns, dir, {
+    dispatchWebhook: (input) =>
+      webhooks.handlers['webhooks.dispatchInbound'](input) as Promise<Record<string, unknown>>,
+  });
+
+  try {
+    await localApi.handlers['localApi.setEnabled']({ enabled: true });
+    const status = localApi.handlers['localApi.status']({}) as { port: number };
+    assert.ok(status.port > 0);
+    const localOrigin = `http://127.0.0.1:${status.port}`;
+
+    // PoC A: local-agent `/webhooks/:id` supports GitHub ping/push AND Slack synchronous challenge.
+    const gh = (await webhooks.handlers['webhooks.create']({
+      name: 'Local GitHub',
+      target: { kind: 'bot', id: 'bot-1' },
+      accessMode: 'local',
+      providerPreset: 'github',
+      cooldownSeconds: 0,
+    })) as { webhook: InboundWebhookPublic; signingSecret: string };
+
+    const ghPingBody = JSON.stringify({ zen: 'local ok' });
+    const ghPingRes = await fetch(`${localOrigin}/webhooks/${gh.webhook.id}`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        'x-github-event': 'ping',
+        'x-hub-signature-256': signWebhookPayload(ghPingBody, gh.signingSecret),
+      },
+      body: ghPingBody,
+    });
+    assert.equal(ghPingRes.status, 200);
+    assert.equal(ghPingRes.headers.get('x-content-type-options'), 'nosniff');
+    assert.equal(triggered.length, 0);
+
+    const slackSecret = 'local-slack-secret';
+    const slack = (await webhooks.handlers['webhooks.create']({
+      name: 'Local Slack',
+      target: { kind: 'bot', id: 'bot-1' },
+      accessMode: 'local',
+      providerPreset: 'slack',
+      signingSecret: slackSecret,
+      cooldownSeconds: 0,
+    })) as { webhook: InboundWebhookPublic };
+    const tsSec = Math.floor(clockMs / 1000);
+    const challengeBody = JSON.stringify({ type: 'url_verification', challenge: 'local-slack-challenge' });
+    const slackSig = `v0=${createHmac('sha256', slackSecret).update(`v0:${tsSec}:${challengeBody}`).digest('hex')}`;
+    const slackRes = await fetch(`${localOrigin}/webhooks/${slack.webhook.id}`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        'x-slack-request-timestamp': String(tsSec),
+        'x-slack-signature': slackSig,
+      },
+      body: challengeBody,
+    });
+    assert.equal(slackRes.status, 200);
+    assert.equal(slackRes.headers.get('x-content-type-options'), 'nosniff');
+    assert.deepEqual(await slackRes.json(), { challenge: 'local-slack-challenge' });
+
+    // Local webhook MUST reject `webhooks.rotateUrl`.
+    await assert.rejects(
+      () => Promise.resolve(webhooks.handlers['webhooks.rotateUrl']({ id: gh.webhook.id })),
+      (err: { code?: string }) => err?.code === 'INVALID_FIELD',
+    );
+
+    // PoC B: relay_live (timed out on relay) followed by relay_buffered with same relayDeliveryId MUST deduplicate!
+    const tokHook = (await webhooks.handlers['webhooks.create']({
+      name: 'Header Token Hook',
+      target: { kind: 'bot', id: 'bot-1' },
+      accessMode: 'public_relay',
+      providerPreset: 'header_token',
+      customHeaderName: 'x-gitlab-token',
+      signingSecret: 'gl-tok-123',
+      cooldownSeconds: 0,
+    })) as { webhook: InboundWebhookPublic };
+    const body = JSON.stringify({ event: 'pipeline.ok' });
+    const liveRes = (await webhooks.handlers['webhooks.dispatchInbound']({
+      id: tokHook.webhook.id,
+      rawBody: body,
+      headers: { 'x-gitlab-token': 'gl-tok-123' },
+      deliverySource: 'relay_live',
+      relayDeliveryId: 'whd_timeout_fallback_1',
+      relayReceivedAt: clockMs,
+      enqueue: false,
+    })) as { deduplicated?: boolean };
+    assert.notEqual(liveRes.deduplicated, true);
+    assert.equal(triggered.length, 1);
+
+    clockMs += 5000;
+    const bufferedRes = (await webhooks.handlers['webhooks.dispatchInbound']({
+      id: tokHook.webhook.id,
+      rawBody: body,
+      headers: { 'x-gitlab-token': 'gl-tok-123' },
+      deliverySource: 'relay_buffered',
+      relayDeliveryId: 'whd_timeout_fallback_1',
+      relayReceivedAt: clockMs - 5000,
+      enqueue: false,
+    })) as { deduplicated?: boolean };
+    assert.equal(bufferedRes.deduplicated, true);
+    assert.equal(triggered.length, 1);
+
+    // PoC C: XSS contentType blocked by validateWebhookSyncReply.
+    assert.equal(
+      validateWebhookSyncReply({
+        deliveryId: 'd-xss',
+        status: 200,
+        contentType: 'text/html; charset=utf-8',
+        body: '<script>alert(1)</script>',
+      }),
+      null,
+    );
+
+    // PoC D: custom_hmac with separator + key + prefix passes testDelivery seamlessly.
+    const comboCustom = (await webhooks.handlers['webhooks.create']({
+      name: 'Combo Custom HMAC',
+      target: { kind: 'bot', id: 'bot-1' },
+      accessMode: 'local',
+      providerPreset: 'custom_hmac',
+      signingSecret: 'combo-secret',
+      customFormat: {
+        header: 'x-combo-sig',
+        algorithm: 'sha256',
+        encoding: 'hex',
+        prefix: 'sha256=',
+        separator: ',',
+        key: 'v1',
+        timestampParam: 't',
+        payloadTemplate: '{timestamp}.{body}',
+      },
+      cooldownSeconds: 0,
+    })) as { webhook: InboundWebhookPublic };
+    const comboRes = (await webhooks.handlers['webhooks.testDelivery']({ id: comboCustom.webhook.id })) as {
+      accepted: boolean;
+    };
+    assert.equal(comboRes.accepted, true);
+    assert.equal(triggered.length, 2);
+
+    // PoC E: Feishu X-Lark-Signature with ancient timestamp rejected with TIMESTAMP_OUT_OF_WINDOW.
+    const oldTs = '1000000000';
+    const fsNonce = 'nonce-old';
+    const fsKey = 'feishu-replay-key';
+    const fsRaw = JSON.stringify({ schema: '2.0', header: { event_type: 'im.message.receive_v1' } });
+    const fsSig = createHash('sha256').update(`${oldTs}${fsNonce}${fsKey}${fsRaw}`).digest('hex');
+    const fsReplay = verifyInboundWebhookRequest({
+      preset: 'feishu',
+      rawBody: fsRaw,
+      headers: {
+        'x-lark-request-timestamp': oldTs,
+        'x-lark-request-nonce': fsNonce,
+        'x-lark-signature': fsSig,
+      },
+      secret: fsKey,
+      nowMs: clockMs,
+    });
+    assert.equal(fsReplay.valid, false);
+    assert.equal(fsReplay.reason, 'TIMESTAMP_OUT_OF_WINDOW');
+  } finally {
+    await localApi.close();
+    webhooks.close();
     rmSync(dir, { recursive: true, force: true });
   }
 });

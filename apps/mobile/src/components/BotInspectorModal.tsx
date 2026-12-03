@@ -236,7 +236,7 @@ export function BotInspectorModal(props: {
         setWebhookRelayStatus(null);
       }
     }
-  }, [props.visible, tab, botId, props.sessionId]);
+  }, [props.visible, tab, botId, props.sessionId, props.ownerAccess, props.webhooksSupported]);
 
   const botSchedules = useMemo(
     () => props.schedules.filter((s) => s.mode === 'bot' && s.targetId === botId),

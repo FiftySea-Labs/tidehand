@@ -27,6 +27,7 @@ export const DESKTOP_REMOTE_CAPABILITY_LIST = [
   'capabilities-manage-v1',
   'library-v1',
   'proactive-v1',
+  'webhook-remote-v1',
 ] as const;
 
 export const DESKTOP_REMOTE_CAPABILITIES: ReadonlySet<string> = new Set(DESKTOP_REMOTE_CAPABILITY_LIST);

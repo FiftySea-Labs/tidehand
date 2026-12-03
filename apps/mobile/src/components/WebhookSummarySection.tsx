@@ -6,6 +6,7 @@ import type {
   WebhookProviderPreset,
   WebhookRelayStatusSummary,
 } from '@tidehand/remote-protocol';
+import { formatRemoteErrorMessage } from '../features/security/aclPermissions';
 import { tMobile, type MobileLanguage } from '../i18n';
 import { useMobileTheme } from '../theme/ThemeProvider';
 import { Reicon } from './Reicon';
@@ -68,11 +69,22 @@ export function WebhookSummarySection(props: {
     }, 1600);
   }
 
+  function reportError(err: unknown) {
+    const message = formatRemoteErrorMessage(err, props.language);
+    if (props.onNotice) {
+      props.onNotice(message);
+    } else {
+      Alert.alert(tMobile(props.language, 'mobile.bots.webhooks'), message);
+    }
+  }
+
   async function handleToggle(hook: InboundWebhookSummary, nextEnabled: boolean) {
     if (!props.onToggleEnabled || pendingId) return;
     setPendingId(hook.id);
     try {
       await props.onToggleEnabled(hook.id, nextEnabled);
+    } catch (err) {
+      reportError(err);
     } finally {
       setPendingId(null);
     }
@@ -93,6 +105,9 @@ export function WebhookSummarySection(props: {
             void props.onRotateUrl!(hook.id)
               .then(() => {
                 props.onNotice?.(tMobile(props.language, 'mobile.bots.webhookUrlRotated'));
+              })
+              .catch((err) => {
+                reportError(err);
               })
               .finally(() => setPendingId(null));
           },

@@ -391,18 +391,32 @@ export function decryptFeishuEventBody(encryptBase64: string, encryptKey: string
 /**
  * Encrypts a Feishu / Lark payload with AES-256-CBC (used for testing & dry-run verification).
  */
-function verifyFeishuSignatureHeader(rawBytes: Buffer, headers: Record<string, string>, encryptKey: string): boolean {
+function verifyFeishuSignatureHeader(
+  rawBytes: Buffer,
+  headers: Record<string, string>,
+  encryptKey: string,
+  anchorSec: number,
+): { ok: true } | { ok: false; reason: string } {
   const sig = headers['x-lark-signature'];
   const ts = headers['x-lark-request-timestamp'];
   const nonce = headers['x-lark-request-nonce'];
-  if (!sig || !ts || !nonce) return false;
+  if (!sig || !ts || !nonce) return { ok: false, reason: 'SIGNATURE_MISMATCH' };
+  const tsNum = Number.parseInt(ts, 10);
+  if (!Number.isFinite(tsNum) || Math.abs(anchorSec - tsNum) > MAX_TIMESTAMP_SKEW_SECONDS) {
+    return { ok: false, reason: 'TIMESTAMP_OUT_OF_WINDOW' };
+  }
   const expected = createHash('sha256')
     .update(Buffer.concat([Buffer.from(`${ts}${nonce}${encryptKey}`, 'utf8'), rawBytes]))
     .digest('hex');
-  return safeEqualHex(sig.trim(), expected);
+  return safeEqualHex(sig.trim(), expected) ? { ok: true } : { ok: false, reason: 'SIGNATURE_MISMATCH' };
 }
 
-function verifyFeishu(rawBytes: Buffer, headers: Record<string, string>, secret: string): VerifyWebhookResult {
+function verifyFeishu(
+  rawBytes: Buffer,
+  headers: Record<string, string>,
+  secret: string,
+  anchorSec: number,
+): VerifyWebhookResult {
   const outer = tryParseJsonObject(rawBytes.toString('utf8'));
   if (!outer) return { valid: false, reason: 'INVALID_FEISHU_JSON' };
 
@@ -412,8 +426,9 @@ function verifyFeishu(rawBytes: Buffer, headers: Record<string, string>, secret:
   if (typeof outer.encrypt === 'string' && outer.encrypt.length > 0) {
     // Encrypted Feishu event subscription: if signature headers are present, verify them first.
     if (headers['x-lark-signature']) {
-      if (!verifyFeishuSignatureHeader(rawBytes, headers, secret)) {
-        return { valid: false, reason: 'SIGNATURE_MISMATCH' };
+      const sigCheck = verifyFeishuSignatureHeader(rawBytes, headers, secret, anchorSec);
+      if (!sigCheck.ok) {
+        return { valid: false, reason: sigCheck.reason };
       }
     }
     const decrypted = decryptFeishuEventBody(outer.encrypt, secret);
@@ -423,8 +438,9 @@ function verifyFeishu(rawBytes: Buffer, headers: Record<string, string>, secret:
     decryptedRawBody = decrypted;
     effectiveObj = parsedDecrypted;
   } else if (headers['x-lark-signature']) {
-    if (!verifyFeishuSignatureHeader(rawBytes, headers, secret)) {
-      return { valid: false, reason: 'SIGNATURE_MISMATCH' };
+    const sigCheck = verifyFeishuSignatureHeader(rawBytes, headers, secret, anchorSec);
+    if (!sigCheck.ok) {
+      return { valid: false, reason: sigCheck.reason };
     }
   } else {
     // Plaintext Feishu event subscription: verify Verification Token in `token` or `header.token`.
@@ -496,7 +512,16 @@ function verifyCustomHmac(
       if (eq <= 0) continue;
       const k = trimmed.slice(0, eq).trim();
       const v = trimmed.slice(eq + 1).trim();
-      if (k === spec.key && v) candidates.push(v);
+      if (k === spec.key && v) {
+        if (spec.prefix) {
+          if (v.startsWith(spec.prefix)) {
+            const stripped = v.slice(spec.prefix.length).trim();
+            if (stripped) candidates.push(stripped);
+          }
+        } else {
+          candidates.push(v);
+        }
+      }
       if (spec.timestampParam && k === spec.timestampParam && v) extractedTimestamp = v;
     }
   } else {
@@ -650,7 +675,7 @@ export function verifyInboundWebhookRequest(params: VerifyWebhookRequestParams):
     case 'slack':
       return verifySlack(rawBytes, headers, params.secret, anchorSec);
     case 'feishu':
-      return verifyFeishu(rawBytes, headers, params.secret);
+      return verifyFeishu(rawBytes, headers, params.secret, anchorSec);
     case 'standard_webhooks':
       return verifyStandardWebhooks(rawBytes, headers, params.secret, anchorSec);
     case 'header_token':

@@ -169,4 +169,32 @@ test('validateWebhookSyncReply enforces status allowlist and 4 KiB cap', () => {
     validateWebhookSyncReply({ deliveryId: 'd-1', status: 200, contentType: 'text/plain\r\nX-Inject: 1' }),
     null,
   );
+  // Prevent same-origin XSS on relay domain via arbitrary contentType.
+  assert.equal(
+    validateWebhookSyncReply({
+      deliveryId: 'd-1',
+      status: 200,
+      contentType: 'text/html; charset=utf-8',
+      body: '<script>alert(1)</script>',
+    }),
+    null,
+  );
+  assert.equal(
+    validateWebhookSyncReply({ deliveryId: 'd-1', status: 200, contentType: 'image/svg+xml', body: '<svg/>' }),
+    null,
+  );
+  assert.deepEqual(
+    validateWebhookSyncReply({
+      deliveryId: 'd-1',
+      status: 200,
+      contentType: 'text/plain; charset=utf-8',
+      body: 'ok',
+    }),
+    {
+      deliveryId: 'd-1',
+      status: 200,
+      contentType: 'text/plain; charset=utf-8',
+      body: 'ok',
+    },
+  );
 });

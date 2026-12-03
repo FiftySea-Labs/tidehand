@@ -81,10 +81,40 @@ function jsonResponse(status: number, body: unknown, extraHeaders?: Record<strin
     status,
     headers: {
       'content-type': 'application/json; charset=utf-8',
+      'x-content-type-options': 'nosniff',
       'cache-control': 'no-store',
       ...extraHeaders,
     },
   });
+}
+
+async function readBoundedRequestBody(request: Request, maxBytes: number): Promise<Uint8Array | null> {
+  if (!request.body) return new Uint8Array(0);
+  const reader = request.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value || value.byteLength === 0) continue;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => {});
+        return null;
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  const merged = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    merged.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return merged;
 }
 
 async function readJsonBody(request: Request): Promise<Record<string, unknown>> {
@@ -1048,12 +1078,16 @@ export class RelayHostHub extends DurableObject<Env> {
 
     const limits = this.webhookLimits();
     const maxBodyBytes = Math.min(limits.maxBodyBytes, endpoint.maxBodyBytes);
-    const rawBuf = new Uint8Array(await request.arrayBuffer());
+    const declaredLength = Number(request.headers.get('content-length') ?? '0');
+    if (Number.isFinite(declaredLength) && declaredLength > maxBodyBytes) {
+      return jsonResponse(413, { error: { code: 'PAYLOAD_TOO_LARGE', maxBytes: maxBodyBytes } });
+    }
+    const rawBuf = await readBoundedRequestBody(request, maxBodyBytes);
+    if (rawBuf === null) {
+      return jsonResponse(413, { error: { code: 'PAYLOAD_TOO_LARGE', maxBytes: maxBodyBytes } });
+    }
     if (rawBuf.byteLength === 0) {
       return jsonResponse(400, { error: { code: 'EMPTY_BODY' } });
-    }
-    if (rawBuf.byteLength > maxBodyBytes) {
-      return jsonResponse(413, { error: { code: 'PAYLOAD_TOO_LARGE', maxBytes: maxBodyBytes } });
     }
 
     const now = Date.now();
@@ -1137,6 +1171,7 @@ export class RelayHostHub extends DurableObject<Env> {
             status: reply.status,
             headers: {
               'content-type': reply.contentType ?? 'application/json; charset=utf-8',
+              'x-content-type-options': 'nosniff',
               'cache-control': 'no-store',
             },
           });

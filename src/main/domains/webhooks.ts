@@ -932,6 +932,9 @@ export function createInboundWebhooks(
 
     'webhooks.rotateUrl': async (input) => {
       const existing = get(text(input.id, 'id', 200));
+      if (normalizeAccessMode(existing.accessMode, 'local') !== 'public_relay') {
+        throw new HostError('INVALID_FIELD', { field: 'accessMode' });
+      }
       const minted = await mintPublicIngressToken();
       const saved = store.put<InboundWebhookRecord>(WEBHOOKS_TABLE, {
         ...existing,
@@ -1177,7 +1180,7 @@ export function createInboundWebhooks(
       const deliveryId =
         optionalText(input.deliveryId ?? input.webhookIdHeader, 'deliveryId', 160) ??
         verified.deliveryId ??
-        (deliverySource === 'relay_buffered' && relayDeliveryId ? `relay:${relayDeliveryId}` : undefined);
+        (relayDeliveryId ? `relay:${relayDeliveryId}` : undefined);
       if (deliveryId) {
         pruneStaleReceiptsAndQueue(nowMs);
         const receiptKey = `${existing.id}:${deliveryId}`;

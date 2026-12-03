@@ -11,6 +11,7 @@ import {
 } from '@tidehand/remote-protocol';
 import { RelayHttpError, RelayPairingExchange, RelayPeerStore } from '@tidehand/remote-relay';
 import WebSocket, { WebSocketServer } from 'ws';
+import { handleLocalHttpWebhookRequest } from '../domains/webhook-http';
 import type { RemoteDeviceStore } from './devices';
 import type { RemoteGateway } from './gateway';
 import type { HostIdentity } from './identity';
@@ -387,61 +388,14 @@ export async function startHostLanServer(options: LanServerOptions) {
       const webhookMatch = /^\/webhooks\/([A-Za-z0-9_-]+)$/.exec(url.pathname);
       if (method === 'POST' && webhookMatch && options.dispatchWebhook) {
         const rawBody = await readRawBody(req, 524_288);
-        const flatHeaders: Record<string, string> = {};
-        for (const [k, v] of Object.entries(req.headers)) {
-          if (typeof v === 'string') flatHeaders[k.toLowerCase()] = v;
-          else if (Array.isArray(v) && v.length > 0) flatHeaders[k.toLowerCase()] = v.join(', ');
-        }
-        const signature =
-          flatHeaders['x-tidehand-signature'] ??
-          flatHeaders['webhook-signature'] ??
-          flatHeaders['svix-signature'] ??
-          flatHeaders['x-hub-signature-256'];
-        const timestamp =
-          flatHeaders['x-tidehand-timestamp'] ?? flatHeaders['webhook-timestamp'] ?? flatHeaders['svix-timestamp'];
-        const webhookIdHeader = flatHeaders['webhook-id'] ?? flatHeaders['svix-id'];
-        const deliveryId = flatHeaders['x-tidehand-delivery-id'] ?? webhookIdHeader ?? flatHeaders['x-github-delivery'];
-        const eventType = flatHeaders['x-tidehand-event'] ?? flatHeaders['x-github-event'];
-        try {
-          const result = await options.dispatchWebhook({
-            id: webhookMatch[1]!,
-            rawBody,
-            headers: flatHeaders,
-            signature,
-            timestamp,
-            webhookIdHeader,
-            deliveryId,
-            eventType,
-            waitId: url.searchParams.get('waitId') ?? undefined,
-            deliverySource: 'local',
-            enqueue: true,
-          });
-          if (result.challengeReply && typeof result.challengeReply === 'object') {
-            const ch = result.challengeReply as { status?: number; contentType?: string; body?: string };
-            const bodyText = ch.body ?? '{}';
-            res.writeHead(typeof ch.status === 'number' ? ch.status : 200, {
-              'content-type': ch.contentType ?? 'application/json; charset=utf-8',
-              'content-length': String(Buffer.byteLength(bodyText)),
-              'cache-control': 'no-store',
-            });
-            res.end(bodyText);
-            return;
-          }
-          const status = result.ping === true || result.deduplicated === true || result.filtered === true ? 200 : 202;
-          writeJson(res, status, result);
-        } catch (err) {
-          const code =
-            err instanceof Error && 'code' in err ? String((err as { code: unknown }).code) : 'WEBHOOK_FAILED';
-          const status =
-            code === 'WEBHOOK_SIGNATURE_INVALID'
-              ? 401
-              : code === 'WEBHOOK_DISABLED'
-                ? 403
-                : code === 'WEBHOOK_NOT_FOUND'
-                  ? 404
-                  : 400;
-          writeJson(res, status, { error: { code } });
-        }
+        await handleLocalHttpWebhookRequest({
+          req,
+          res,
+          webhookId: webhookMatch[1]!,
+          rawBody,
+          waitId: url.searchParams.get('waitId') ?? undefined,
+          dispatchWebhook: options.dispatchWebhook,
+        });
         return;
       }
       writeJson(res, 404, { error: { code: 'NOT_FOUND' } });

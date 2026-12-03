@@ -86,6 +86,7 @@ function writeJson(res: ServerResponse, status: number, body: unknown, extraHead
   const text = JSON.stringify(body);
   res.writeHead(status, {
     'content-type': 'application/json; charset=utf-8',
+    'x-content-type-options': 'nosniff',
     'content-length': String(Buffer.byteLength(text)),
     'cache-control': 'no-store',
     ...extraHeaders,
@@ -93,20 +94,58 @@ function writeJson(res: ServerResponse, status: number, body: unknown, extraHead
   res.end(text);
 }
 
-async function readRawBuffer(req: IncomingMessage, maxBytes: number): Promise<Buffer> {
+const MAX_RAW_BODY_READ_TIMEOUT_MS = 10_000;
+
+async function readRawBuffer(
+  req: IncomingMessage,
+  maxBytes: number,
+  timeoutMs = MAX_RAW_BODY_READ_TIMEOUT_MS,
+): Promise<Buffer> {
   const contentLength = Number(req.headers['content-length'] ?? '0');
   if (Number.isFinite(contentLength) && contentLength > maxBytes) {
     throw new RelayHttpError(413, 'PAYLOAD_TOO_LARGE');
   }
-  const chunks: Buffer[] = [];
-  let total = 0;
-  for await (const chunk of req) {
-    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-    total += buf.byteLength;
-    if (total > maxBytes) throw new RelayHttpError(413, 'PAYLOAD_TOO_LARGE');
-    chunks.push(buf);
-  }
-  return Buffer.concat(chunks);
+  return new Promise<Buffer>((resolve, reject) => {
+    const chunks: Buffer[] = [];
+    let total = 0;
+    let settled = false;
+    const finish = (fn: () => void) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      req.off('data', onData);
+      req.off('end', onEnd);
+      req.off('error', onError);
+      req.off('aborted', onAborted);
+      fn();
+    };
+    const timer = setTimeout(() => {
+      finish(() => {
+        req.destroy();
+        reject(new RelayHttpError(408, 'REQUEST_TIMEOUT'));
+      });
+    }, timeoutMs);
+    timer.unref?.();
+    const onData = (chunk: Buffer | string) => {
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      total += buf.byteLength;
+      if (total > maxBytes) {
+        finish(() => {
+          req.destroy();
+          reject(new RelayHttpError(413, 'PAYLOAD_TOO_LARGE'));
+        });
+        return;
+      }
+      chunks.push(buf);
+    };
+    const onEnd = () => finish(() => resolve(Buffer.concat(chunks)));
+    const onError = (err: Error) => finish(() => reject(err));
+    const onAborted = () => finish(() => reject(new RelayHttpError(400, 'REQUEST_ABORTED')));
+    req.on('data', onData);
+    req.on('end', onEnd);
+    req.on('error', onError);
+    req.on('aborted', onAborted);
+  });
 }
 
 async function readJsonBody(req: IncomingMessage): Promise<Record<string, unknown>> {
@@ -153,10 +192,11 @@ export async function startRelayServer(options: RelayServerOptions = {}): Promis
   const webhookReplyWaiters = new Map<string, (reply: WebhookSyncReply) => void>();
   const hub = new RelayHub(store, now, { ...DEFAULT_RELAY_HUB_LIMITS, ...options.limits }, options.onForwardAudit, {
     getPendingWebhookCount: (hostId) => webhooks.getInboxStats(hostId, now()).count,
-    onHostWebhookReply: (_hostId, reply) => {
-      const waiter = webhookReplyWaiters.get(reply.deliveryId);
+    onHostWebhookReply: (hostId, reply) => {
+      const key = `${hostId}:${reply.deliveryId}`;
+      const waiter = webhookReplyWaiters.get(key);
       if (waiter) {
-        webhookReplyWaiters.delete(reply.deliveryId);
+        webhookReplyWaiters.delete(key);
         waiter(reply);
       }
     },
@@ -624,12 +664,13 @@ export async function startRelayServer(options: RelayServerOptions = {}): Promis
         );
 
         if (hub.isOnline(parsedToken.hostId) && endpoint.allowSyncReply) {
+          const waiterKey = `${parsedToken.hostId}:${deliveryId}`;
           const replyPromise = new Promise<WebhookSyncReply | null>((resolve) => {
             const timer = setTimeout(() => {
-              webhookReplyWaiters.delete(deliveryId);
+              webhookReplyWaiters.delete(waiterKey);
               resolve(null);
             }, webhookLimits.syncTimeoutMs);
-            webhookReplyWaiters.set(deliveryId, (reply) => {
+            webhookReplyWaiters.set(waiterKey, (reply) => {
               clearTimeout(timer);
               resolve(reply);
             });
@@ -653,6 +694,7 @@ export async function startRelayServer(options: RelayServerOptions = {}): Promis
               const outBody = reply.body ?? JSON.stringify({ accepted: reply.status < 400, deliveryId });
               res.writeHead(reply.status, {
                 'content-type': reply.contentType ?? 'application/json; charset=utf-8',
+                'x-content-type-options': 'nosniff',
                 'content-length': String(Buffer.byteLength(outBody)),
                 'cache-control': 'no-store',
               });
@@ -660,7 +702,7 @@ export async function startRelayServer(options: RelayServerOptions = {}): Promis
               return;
             }
           } else {
-            webhookReplyWaiters.delete(deliveryId);
+            webhookReplyWaiters.delete(waiterKey);
           }
         }
 

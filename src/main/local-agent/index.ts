@@ -10,6 +10,7 @@ import {
 import { join } from 'node:path';
 import { HostError, type Data, type Handlers, type Item, type Run, type Runs, type Store } from '../../shared/host';
 import { bool, id, optionalText, terminal, text, version } from '../domains/common';
+import { handleLocalHttpWebhookRequest } from '../domains/webhook-http';
 import {
   ALL_LOCAL_API_SCOPES,
   type LocalApiClientPublic,
@@ -334,37 +335,14 @@ export function createLocalAgentApi(store: Store, runs: Runs, profileRoot: strin
           return;
         }
         const rawBody = await readRawBody(req, 524_288);
-        const signature =
-          (typeof req.headers['x-tidehand-signature'] === 'string' ? req.headers['x-tidehand-signature'] : undefined) ??
-          (typeof req.headers['webhook-signature'] === 'string' ? req.headers['webhook-signature'] : undefined) ??
-          (typeof req.headers['x-hub-signature-256'] === 'string' ? req.headers['x-hub-signature-256'] : undefined);
-        const timestamp =
-          (typeof req.headers['x-tidehand-timestamp'] === 'string' ? req.headers['x-tidehand-timestamp'] : undefined) ??
-          (typeof req.headers['webhook-timestamp'] === 'string' ? req.headers['webhook-timestamp'] : undefined);
-        const webhookIdHeader = typeof req.headers['webhook-id'] === 'string' ? req.headers['webhook-id'] : undefined;
-        const deliveryId =
-          (typeof req.headers['x-tidehand-delivery-id'] === 'string'
-            ? req.headers['x-tidehand-delivery-id']
-            : undefined) ??
-          webhookIdHeader ??
-          (typeof req.headers['x-github-delivery'] === 'string' ? req.headers['x-github-delivery'] : undefined);
-        const eventType =
-          (typeof req.headers['x-tidehand-event'] === 'string' ? req.headers['x-tidehand-event'] : undefined) ??
-          (typeof req.headers['x-github-event'] === 'string' ? req.headers['x-github-event'] : undefined);
-        const waitId = url.searchParams.get('waitId') ?? undefined;
-        const result = await hooks.dispatchWebhook({
-          id: webhookMatch[1]!,
+        await handleLocalHttpWebhookRequest({
+          req,
+          res,
+          webhookId: webhookMatch[1]!,
           rawBody,
-          signature,
-          timestamp,
-          webhookIdHeader,
-          deliveryId,
-          eventType,
-          waitId,
-          enqueue: true,
+          waitId: url.searchParams.get('waitId') ?? undefined,
+          dispatchWebhook: hooks.dispatchWebhook,
         });
-        const status = result.deduplicated === true || result.filtered === true ? 200 : 202;
-        writeJson(res, status, result);
         return;
       }
 

@@ -200,7 +200,9 @@ export function WebhookCreateModal(props: {
           providerPreset: providerPreset(),
           offlinePolicy: offlinePolicy(),
           ...(props.defaultSessionId ? { sessionId: props.defaultSessionId } : {}),
-          ...(senderSecret().trim() ? { signingSecret: senderSecret().trim() } : {}),
+          ...(PRESETS_ACCEPTING_SENDER_SECRET.has(providerPreset()) && senderSecret().trim()
+            ? { signingSecret: senderSecret().trim() }
+            : {}),
           ...(providerPreset() === 'header_token' && customHeaderName().trim()
             ? { customHeaderName: customHeaderName().trim().toLowerCase() }
             : {}),

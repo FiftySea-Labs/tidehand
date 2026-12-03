@@ -381,6 +381,13 @@ export function isValidSealedWebhookEnvelope(raw: unknown): raw is SealedWebhook
   );
 }
 
+const ALLOWED_SYNC_REPLY_CONTENT_TYPES = new Set([
+  'application/json',
+  'application/json; charset=utf-8',
+  'text/plain',
+  'text/plain; charset=utf-8',
+]);
+
 /** Validates a bounded synchronous host reply frame sent over Relay WSS. */
 export function validateWebhookSyncReply(raw: unknown): WebhookSyncReply | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
@@ -394,7 +401,9 @@ export function validateWebhookSyncReply(raw: unknown): WebhookSyncReply | null 
   if (typeof r.contentType === 'string' && r.contentType.trim()) {
     const cleaned = r.contentType.trim();
     if (cleaned.length > 120 || /[\r\n]/.test(cleaned)) return null;
-    contentType = cleaned;
+    const normalized = cleaned.toLowerCase().replace(/\s*;\s*/g, '; ');
+    if (!ALLOWED_SYNC_REPLY_CONTENT_TYPES.has(normalized)) return null;
+    contentType = normalized;
   }
   let body: string | undefined;
   if (typeof r.body === 'string') {

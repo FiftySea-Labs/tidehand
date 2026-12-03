@@ -243,6 +243,7 @@ describe('Cloudflare Relay Public Webhook Ingress (webhook-ingress-v1)', () => {
 
     const httpRes = await postPromise;
     expect(httpRes.status).toBe(200);
+    expect(httpRes.headers.get('x-content-type-options')).toBe('nosniff');
     expect(await httpRes.json()).toEqual({ challenge: 'feishu-challenge-99' });
 
     // Online hot-path should have buffered 0 rows.
@@ -352,6 +353,37 @@ describe('Cloudflare Relay Public Webhook Ingress (webhook-ingress-v1)', () => {
       body: '{}',
     });
     expect(afterDel.status).toBe(404);
+
+    // Oversized streamed body without Content-Length must abort streaming and return 413.
+    const tokenStream = formatSelfRoutingWebhookToken(host.hostId, randomBase64Url(24));
+    await SELF.fetch('https://relay-staging.tidehand.app/v1/webhooks/endpoints/sync', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${host.hostToken}` },
+      body: JSON.stringify({
+        endpoints: [
+          {
+            endpointId: 'ep-stream',
+            tokenHash: await sha256Hex(tokenStream),
+            enabled: true,
+            offlinePolicy: 'buffer_202',
+            maxBodyBytes: 4096,
+          },
+        ],
+      }),
+    });
+    const bigStream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new Uint8Array(3000).fill(65));
+        controller.enqueue(new Uint8Array(3000).fill(66));
+        controller.close();
+      },
+    });
+    const streamRes = await SELF.fetch(`https://relay-staging.tidehand.app/v1/wh/${tokenStream}`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: bigStream,
+    });
+    expect(streamRes.status).toBe(413);
 
     ws.close(1000, 'done');
   });
