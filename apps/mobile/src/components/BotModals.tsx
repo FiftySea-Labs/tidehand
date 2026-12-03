@@ -21,6 +21,7 @@ import type { MobileConversationItem, MobileModelCatalog } from '../features/bot
 import {
   filterActiveModelCatalog,
   formatEffortLabel,
+  formatModelConnectionMeta,
   resolveEffectiveModelSelection,
   type MobileEffortLevel,
   type ResolvedMobileModelSelection,
@@ -669,8 +670,8 @@ export function ModelPickerModal(props: {
   }, [props.visible, resolved.effort, resolved.fast]);
 
   const effectiveSelectionKey = props.activeSelectionKey ?? resolved.selectionKey;
-  const connName = useMemo(
-    () => new Map((activeCatalog?.connections ?? []).map((c) => [c.id, c.name])),
+  const connById = useMemo(
+    () => new Map((activeCatalog?.connections ?? []).map((c) => [c.id, c])),
     [activeCatalog?.connections],
   );
 
@@ -683,6 +684,12 @@ export function ModelPickerModal(props: {
   const currentEffortText = formatEffortLabel(resolved.effort, props.language, false);
   const currentMetaParts: string[] = [];
   if (resolved.providerName) currentMetaParts.push(resolved.providerName);
+  if (resolved.isAcpPlugin && !/\bacp\b/iu.test(resolved.providerName ?? '')) {
+    currentMetaParts.push(tMobile(props.language, 'mobile.bots.acpAgentTag'));
+  }
+  if (resolved.streamingMode === 'step-committed') {
+    currentMetaParts.push(tMobile(props.language, 'mobile.bots.stepCommittedOutput'));
+  }
   if (currentEffortText) currentMetaParts.push(currentEffortText);
   if (resolved.fast) currentMetaParts.push(tMobile(props.language, 'mobile.bots.fast'));
   if (resolved.source === 'workspace') {
@@ -874,15 +881,17 @@ export function ModelPickerModal(props: {
           }
 
           const m = item.model;
-          const key = `direct:${m.connectionId}:${m.id}`;
+          const connId = m.connectionId ?? '';
+          const key = `direct:${connId}:${m.id}`;
           const isSelected = effectiveSelectionKey === key;
+          const metaLine = formatModelConnectionMeta(connId ? connById.get(connId) : undefined, m, props.language);
           return (
             <Pressable
               onPress={() =>
                 props.onSelect(
                   withEffort({
                     kind: 'direct',
-                    connectionId: m.connectionId,
+                    ...(connId ? { connectionId: connId } : {}),
                     modelId: m.id,
                   }),
                 )
@@ -903,9 +912,11 @@ export function ModelPickerModal(props: {
                 >
                   {m.label ?? m.name ?? m.id}
                 </Text>
-                <Text style={{ color: theme.colors.muted, fontSize: 12 }} numberOfLines={1}>
-                  {connName.get(m.connectionId) ?? m.connectionId}
-                </Text>
+                {metaLine ? (
+                  <Text style={{ color: theme.colors.muted, fontSize: 12 }} numberOfLines={1}>
+                    {metaLine}
+                  </Text>
+                ) : null}
               </View>
               {isSelected ? (
                 <Reicon name="check" color={theme.colors.accent} size={15} boxSize={18} />

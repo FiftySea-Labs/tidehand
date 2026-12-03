@@ -98,11 +98,23 @@ export interface MobileChatMessage {
   delegation?: MobileDelegationResultMeta;
 }
 
+export interface MobileModelPluginCapabilities {
+  tools?: boolean;
+  permissionGate?: boolean;
+  sameTurnSteer?: boolean;
+  efforts?: boolean;
+  models?: boolean;
+  streamingMode?: 'token' | 'step-committed';
+}
+
 export interface MobileModelCatalog {
   connections: Array<{
     id: string;
     name: string;
+    kind?: string;
+    presetId?: string;
     providerKey?: string;
+    pluginCapabilities?: MobileModelPluginCapabilities;
     enabled?: boolean;
     removed?: boolean;
     disconnected?: boolean;
@@ -110,10 +122,12 @@ export interface MobileModelCatalog {
   }>;
   models: Array<{
     id: string;
-    connectionId: string;
+    modelId?: string;
+    connectionId?: string;
     label?: string;
     name?: string;
     modelKey?: string;
+    streamingMode?: 'token' | 'step-committed';
     disabled?: boolean;
     hidden?: boolean;
     available?: boolean;
@@ -125,6 +139,7 @@ export interface MobileModelCatalog {
     enabled?: boolean;
     available?: boolean;
     connectionIds?: string[];
+    candidates?: Array<{ connectionId: string; enabled?: boolean }>;
   }>;
   selection?: Record<string, unknown>;
   botSelection?: Record<string, unknown>;

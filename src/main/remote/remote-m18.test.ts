@@ -37,7 +37,7 @@ function makeMemoryVault(): SecretVault {
   };
 }
 
-function createM18Harness() {
+function createM18Harness(options?: { modelsList?: () => unknown }) {
   const root = mkdtempSync(join(tmpdir(), 'tidehand-m18-'));
   const store = openWorkspace(root);
   const runtime = createRuntime(store);
@@ -49,14 +49,16 @@ function createM18Harness() {
   const allHandlers: Record<string, (input: Data) => unknown> = {
     ...runtime.handlers,
     ...domains.handlers,
-    'models.list': () => ({
-      connections: [{ id: 'conn-1', name: 'Secret Owner Key', kind: 'openai', apiKey: 'sk-secret-1234567890123456' }],
-      models: [
-        { id: 'm1', modelId: 'gpt-4o', name: 'GPT-4o', connectionId: 'conn-1' },
-        { id: 'm2', modelId: 'claude-3-7', name: 'Claude 3.7', connectionId: 'conn-1' },
-      ],
-      routes: [{ id: 'r1', name: 'Owner Route' }],
-    }),
+    'models.list':
+      options?.modelsList ??
+      (() => ({
+        connections: [{ id: 'conn-1', name: 'Secret Owner Key', kind: 'openai', apiKey: 'sk-secret-1234567890123456' }],
+        models: [
+          { id: 'm1', modelId: 'gpt-4o', name: 'GPT-4o', connectionId: 'conn-1' },
+          { id: 'm2', modelId: 'claude-3-7', name: 'Claude 3.7', connectionId: 'conn-1' },
+        ],
+        routes: [{ id: 'r1', name: 'Owner Route' }],
+      })),
   };
 
   async function invokeHostAction(action: string, input: Data = {}): Promise<HostResponse> {
@@ -715,6 +717,49 @@ test('AC-M18-6: usage_ledger attributes real device_id & principal_id and enforc
     );
     assert.equal(legacyList.ok, true);
     assert.equal((legacyList.value as unknown[]).length, 2);
+  } finally {
+    h.cleanup();
+  }
+});
+
+test('AC-M18-ACP: non-owner models.list scrubs owner connections while forwarding step-committed streamingMode hint', async () => {
+  const h = createM18Harness({
+    modelsList: () => ({
+      connections: [
+        {
+          id: 'conn-dsh',
+          name: 'DeepSeek Harness (ACP)',
+          kind: 'acp-plugin',
+          presetId: 'deepseek-harness',
+          pluginCapabilities: { tools: true, streamingMode: 'step-committed' },
+          enabled: true,
+        },
+      ],
+      models: [
+        { id: 'deepseek-v4-pro', modelId: 'deepseek-v4-pro', name: 'DeepSeek V4 Pro', connectionId: 'conn-dsh' },
+      ],
+      routes: [{ id: 'r1', name: 'Owner Route' }],
+    }),
+  });
+  try {
+    h.store.put('bots', {
+      ...h.botA,
+      selection: { kind: 'direct', connectionId: 'conn-dsh', modelId: 'deepseek-v4-pro' },
+    });
+    const res = await h.gateway.dispatchInvoke(h.momPhone, 'models.list', {});
+    assert.equal(res.ok, true);
+    const scrubbed = res.value as {
+      connections: unknown[];
+      routes: unknown[];
+      models: Array<Record<string, unknown>>;
+    };
+
+    assert.deepEqual(scrubbed.connections, []);
+    assert.deepEqual(scrubbed.routes, []);
+    assert.equal(scrubbed.models.length, 1);
+    assert.equal(scrubbed.models[0].modelId, 'deepseek-v4-pro');
+    assert.equal(scrubbed.models[0].streamingMode, 'step-committed');
+    assert.equal(scrubbed.models[0].connectionId, undefined);
   } finally {
     h.cleanup();
   }

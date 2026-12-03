@@ -86,3 +86,65 @@ test('projectRemoteResult(models.list) preserves ACL-scrubbed non-owner models w
     ['gpt-4o'],
   );
 });
+
+test('projectRemoteResult(models.list) projects allowlisted pluginCapabilities while stripping host paths and secrets', () => {
+  const projected = projectRemoteResult('models.list', {
+    connections: [
+      {
+        id: 'conn-dsh',
+        name: 'DeepSeek Harness (ACP)',
+        kind: 'acp-plugin',
+        presetId: 'deepseek-harness',
+        executable: '/opt/homebrew/bin/dsh',
+        executableArgs: ['--profile', 'acp'],
+        profileId: 'prof-secret-123',
+        secretId: 'model-secret-xyz',
+        pluginCapabilities: {
+          tools: true,
+          permissionGate: false,
+          sameTurnSteer: false,
+          efforts: true,
+          models: true,
+          streamingMode: 'step-committed',
+          leakedInternalPath: '/Users/dev/secret',
+        },
+        enabled: true,
+      },
+    ],
+    models: [{ id: 'deepseek-v4-pro', connectionId: 'conn-dsh', label: 'DeepSeek V4 Pro', available: true }],
+    routes: [
+      {
+        id: 'route-dsh',
+        name: 'DSH Route',
+        candidates: [{ connectionId: 'conn-dsh', enabled: true }],
+      },
+      {
+        id: 'route-dead',
+        name: 'Dead Candidate Route',
+        candidates: [{ connectionId: 'conn-missing', enabled: true }],
+      },
+    ],
+  }) as {
+    connections: Array<Record<string, unknown>>;
+    routes: Array<{ id: string }>;
+  };
+
+  equal(projected.connections.length, 1);
+  const conn = projected.connections[0];
+  deepEqual(conn.pluginCapabilities, {
+    tools: true,
+    permissionGate: false,
+    sameTurnSteer: false,
+    efforts: true,
+    models: true,
+    streamingMode: 'step-committed',
+  });
+  equal(conn.executable, undefined);
+  equal(conn.executableArgs, undefined);
+  equal(conn.profileId, undefined);
+  equal(conn.secretId, undefined);
+  deepEqual(
+    projected.routes.map((r) => r.id),
+    ['route-dsh'],
+  );
+});

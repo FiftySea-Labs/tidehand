@@ -302,4 +302,7 @@ export const enMobileBots = defineMessages('mobile.bots', {
   'mobile.bots.webhookQuotaNotice': 'Today {used} / {limit}',
   'mobile.bots.webhookDroppedNotice': '{count} buffered events dropped while offline',
   'mobile.bots.webhookEditOnMac': 'Create webhooks or edit secrets on Mac.',
+  'mobile.bots.acpAgentTag': 'ACP',
+  'mobile.bots.stepCommittedOutput': 'Step-committed output',
+  'mobile.bots.stepCommittedWaiting': 'Waiting for this step to finish…',
 });

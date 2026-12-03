@@ -2,6 +2,7 @@ import { tMobile, type MobileLanguage } from '../../i18n';
 import type { MobileModelCatalog } from './botChatStore';
 
 export type MobileEffortLevel = '' | 'low' | 'medium' | 'high';
+export type MobileStreamingMode = 'token' | 'step-committed';
 
 export interface ResolvedMobileModelSelection {
   /** Normalized selection key used to match list rows in ModelPickerModal. */
@@ -10,6 +11,12 @@ export interface ResolvedMobileModelSelection {
   label: string;
   /** Connection or route category label. */
   providerName?: string;
+  /** Output streaming cadence reported by the active connection or model. */
+  streamingMode?: MobileStreamingMode;
+  /** True when backed by a standalone ACP plugin engine (including DeepSeek Harness and ACP Registry). */
+  isAcpPlugin?: boolean;
+  /** True when backed by the zero-config DeepSeek Harness (ACP) preset. */
+  isDeepSeekHarness?: boolean;
   effort: MobileEffortLevel;
   fast: boolean;
   source: 'bot' | 'workspace' | 'unset';
@@ -45,22 +52,55 @@ function normalizeEffort(value: unknown): MobileEffortLevel {
 }
 
 /**
+ * Formats concise inline provider metadata for a model row in ModelPickerModal
+ * (e.g. `Gemini CLI · ACP` or `DeepSeek Harness (ACP) · Step-committed output`).
+ */
+export function formatModelConnectionMeta(
+  connection: MobileModelCatalog['connections'][number] | undefined,
+  model: MobileModelCatalog['models'][number],
+  language: MobileLanguage,
+): string {
+  const parts: string[] = [];
+  const name = connection?.name ?? model.connectionId;
+  if (name) parts.push(name);
+  const isAcp = connection?.kind === 'acp-plugin';
+  if (isAcp && !/\bacp\b/iu.test(name ?? '')) {
+    parts.push(tMobile(language, 'mobile.bots.acpAgentTag'));
+  }
+  const streamingMode = connection?.pluginCapabilities?.streamingMode ?? model.streamingMode;
+  if (streamingMode === 'step-committed') {
+    parts.push(tMobile(language, 'mobile.bots.stepCommittedOutput'));
+  }
+  return parts.join(' · ');
+}
+
+/**
  * Defensively filters a remote model catalog on the mobile client so removed,
  * disconnected, disabled, or hidden connections and models never appear in pickers.
+ * Preserves M18 non-owner ACL-scrubbed models when `catalog.connections` is empty.
  */
 export function filterActiveModelCatalog(catalog: MobileModelCatalog | null): MobileModelCatalog | null {
   if (!catalog) return null;
-  const activeConnections = (catalog.connections ?? []).filter(
+  const rawConnections = catalog.connections ?? [];
+  const activeConnections = rawConnections.filter(
     (c) => c.enabled !== false && c.removed !== true && c.disconnected !== true,
   );
   const activeConnIds = new Set(activeConnections.map((c) => c.id));
-  const activeModels = (catalog.models ?? []).filter(
-    (m) => activeConnIds.has(m.connectionId) && m.disabled !== true && m.hidden !== true && m.available !== false,
-  );
+  const filterByConnection = rawConnections.length > 0;
+  const activeModels = (catalog.models ?? []).filter((m) => {
+    if (m.disabled === true || m.hidden === true || m.available === false) return false;
+    if (filterByConnection) {
+      return typeof m.connectionId === 'string' && activeConnIds.has(m.connectionId);
+    }
+    return true;
+  });
   const activeRoutes = (catalog.routes ?? []).filter((r) => {
     if (r.enabled === false || r.available === false) return false;
     if (Array.isArray(r.connectionIds) && r.connectionIds.length > 0) {
       return r.connectionIds.some((id) => activeConnIds.has(id));
+    }
+    if (Array.isArray(r.candidates) && r.candidates.length > 0) {
+      return r.candidates.some((c) => c.enabled !== false && activeConnIds.has(c.connectionId));
     }
     return true;
   });
@@ -110,22 +150,36 @@ export function resolveEffectiveModelSelection(params: {
     const connectionId = typeof raw.connectionId === 'string' ? raw.connectionId : '';
     const modelId = typeof raw.modelId === 'string' ? raw.modelId : '';
     const selectionKey = connectionId && modelId ? `direct:${connectionId}:${modelId}` : undefined;
-    const matched = (filtered?.models ?? []).find((m) => m.connectionId === connectionId && m.id === modelId);
+    const matched = (filtered?.models ?? []).find(
+      (m) =>
+        (m.id === modelId || m.modelId === modelId) &&
+        (!m.connectionId || !connectionId || m.connectionId === connectionId),
+    );
     if (matched) {
+      const conn = matched.connectionId ? connById.get(matched.connectionId) : undefined;
+      const streamingMode = conn?.pluginCapabilities?.streamingMode ?? matched.streamingMode;
       return {
         selectionKey,
         label: matched.label || matched.name || matched.id,
-        providerName: connById.get(matched.connectionId)?.name,
+        providerName: conn?.name,
+        ...(streamingMode ? { streamingMode } : {}),
+        ...(conn?.kind === 'acp-plugin' ? { isAcpPlugin: true } : {}),
+        ...(conn?.presetId === 'deepseek-harness' ? { isDeepSeekHarness: true } : {}),
         effort,
         fast,
         source,
         unavailable: false,
       };
     }
+    const conn = connById.get(connectionId);
+    const streamingMode = conn?.pluginCapabilities?.streamingMode;
     return {
       selectionKey,
       label: modelId || tMobile(language, 'mobile.bots.unavailableModel'),
-      providerName: connById.get(connectionId)?.name,
+      providerName: conn?.name,
+      ...(streamingMode ? { streamingMode } : {}),
+      ...(conn?.kind === 'acp-plugin' ? { isAcpPlugin: true } : {}),
+      ...(conn?.presetId === 'deepseek-harness' ? { isDeepSeekHarness: true } : {}),
       effort,
       fast,
       source,
@@ -139,10 +193,18 @@ export function resolveEffectiveModelSelection(params: {
     const matchedRoute = (filtered?.routes ?? []).find((r) => r.id === routeId);
     const modelKey = typeof raw.modelKey === 'string' ? raw.modelKey : undefined;
     if (matchedRoute) {
+      const primaryConnId =
+        matchedRoute.candidates?.find((c) => c.enabled !== false && connById.has(c.connectionId))?.connectionId ??
+        matchedRoute.connectionIds?.find((id) => connById.has(id));
+      const primaryConn = primaryConnId ? connById.get(primaryConnId) : undefined;
+      const streamingMode = primaryConn?.pluginCapabilities?.streamingMode;
       return {
         selectionKey,
         label: modelKey ? `${matchedRoute.name} · ${modelKey.split('/').pop() ?? modelKey}` : matchedRoute.name,
         providerName: tMobile(language, 'mobile.bots.route'),
+        ...(streamingMode ? { streamingMode } : {}),
+        ...(primaryConn?.kind === 'acp-plugin' ? { isAcpPlugin: true } : {}),
+        ...(primaryConn?.presetId === 'deepseek-harness' ? { isDeepSeekHarness: true } : {}),
         effort,
         fast,
         source,

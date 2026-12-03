@@ -22,6 +22,7 @@ import { LegendList, type LegendListRef } from '@legendapp/list';
 import type { A2uiSurfaceActionInput, MobileAttentionItem } from '../features/attention/attentionStore';
 import type { MobileChatAttachment, MobileChatMessage, MobileFailedRunSummary } from '../features/bots/botChatStore';
 import type { MobileControlActionRecord } from '../features/bots/controlAndInsightsStore';
+import type { MobileStreamingMode } from '../features/bots/modelSelection';
 import type { MobileArtifactRecord, MobileTurnChangeSetSummary } from '../features/files/diffAndFilesStore';
 import { formatRemoteErrorMessage } from '../features/security/aclPermissions';
 import { tMobile, translateMobile, type MobileLanguage } from '../i18n';
@@ -36,6 +37,7 @@ import { MobileMentionText } from './MobileMentionText';
 import { Reicon } from './Reicon';
 import { RichMessageContent } from './RichMessageContent';
 import { RunActivityPanel } from './RunActivityPanel';
+import { StreamingIndicator } from './StreamingIndicator';
 import { TurnChangesCard } from './TurnChangesAndDiff';
 
 const messageKeyExtractor = (item: MobileChatMessage) => item.id;
@@ -477,6 +479,7 @@ const BotChatMessageRow = React.memo(function BotChatMessageRow(props: {
 const BotLiveStreamFooter = React.memo(function BotLiveStreamFooter(props: {
   sessionId: string | undefined;
   language: MobileLanguage;
+  streamingMode?: MobileStreamingMode;
   allowDownloadAttach: boolean;
   inlineAttentions: readonly MobileAttentionItem[];
   onDownloadAttachment: (
@@ -556,14 +559,32 @@ const BotLiveStreamFooter = React.memo(function BotLiveStreamFooter(props: {
         sessionStream.uiBlocks?.length),
   );
 
+  const showStreamingWait = Boolean(isStreaming && !hasLiveBody);
   const showFailedCard = Boolean(failedRun && !isStreaming);
 
-  if (!hasLiveBody && !showFailedCard && props.inlineAttentions.length === 0 && queuedItems.length === 0) {
+  if (
+    !hasLiveBody &&
+    !showStreamingWait &&
+    !showFailedCard &&
+    props.inlineAttentions.length === 0 &&
+    queuedItems.length === 0
+  ) {
     return null;
   }
 
   return (
     <View style={{ gap: 14, marginTop: 4 }}>
+      {showStreamingWait ? (
+        <View style={styles.streamingWaitRow} testID="chat.streamingWait">
+          <StreamingIndicator
+            label={
+              props.streamingMode === 'step-committed'
+                ? tMobile(props.language, 'mobile.bots.stepCommittedWaiting')
+                : undefined
+            }
+          />
+        </View>
+      ) : null}
       {hasLiveBody && sessionStream ? (
         <View style={styles.assistantFlow}>
           <RunActivityPanel
@@ -773,6 +794,7 @@ export interface BotChatMessageListProps {
   loadingOlder: boolean;
   starterPrompts: readonly string[] | undefined;
   language: MobileLanguage;
+  streamingMode?: MobileStreamingMode;
   ownerAccess: boolean;
   allowDownloadAttach: boolean;
   topPadding: number;
@@ -977,6 +999,7 @@ export const BotChatMessageList = React.memo(function BotChatMessageList(props: 
         <BotLiveStreamFooter
           sessionId={props.sessionId}
           language={props.language}
+          streamingMode={props.streamingMode}
           allowDownloadAttach={props.allowDownloadAttach}
           inlineAttentions={props.inlineAttentions}
           onDownloadAttachment={props.onDownloadAttachment}
@@ -1018,6 +1041,7 @@ export const BotChatMessageList = React.memo(function BotChatMessageList(props: 
       props.onUpdateQueuedMessage,
       props.retryingFailedRunId,
       props.sessionId,
+      props.streamingMode,
     ],
   );
 
@@ -1052,6 +1076,7 @@ export const BotChatMessageList = React.memo(function BotChatMessageList(props: 
 
 const styles = StyleSheet.create({
   stream: { flex: 1 },
+  streamingWaitRow: { paddingVertical: 8 },
   messageRow: { marginBottom: 18 },
   userBubble: {
     alignSelf: 'flex-end',
