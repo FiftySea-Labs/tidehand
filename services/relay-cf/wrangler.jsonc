@@ -67,13 +67,33 @@
       "name": "RL_HOST_CONTROL",
       "namespace_id": "2026112806",
       "simple": { "limit": 60, "period": 60 }
+    },
+    {
+      "name": "RL_WEBHOOK_IP",
+      "namespace_id": "2026120301",
+      "simple": { "limit": 120, "period": 60 }
+    },
+    {
+      "name": "RL_WEBHOOK_HOST",
+      "namespace_id": "2026120302",
+      "simple": { "limit": 60, "period": 60 }
+    },
+    {
+      "name": "RL_WEBHOOK_TOKEN",
+      "namespace_id": "2026120303",
+      "simple": { "limit": 30, "period": 60 }
     }
   ],
   "vars": {
     "RELAY_ENV": "production",
     "MAX_CONNECTIONS_PER_HOST": "10",
     "REQUIRE_REGISTER_SIGNATURE": "true",
-    "RELAY_MAINTENANCE_MODE": "false"
+    "RELAY_MAINTENANCE_MODE": "false",
+    "WEBHOOK_INGRESS_ENABLED": "true",
+    "WEBHOOK_DAILY_QUOTA": "1000",
+    "WEBHOOK_MAX_ENDPOINTS": "16",
+    "WEBHOOK_MAX_BODY_BYTES": "262144",
+    "WEBHOOK_SYNC_TIMEOUT_MS": "3500"
   },
   "services": [
     {
@@ -136,13 +156,33 @@
           "name": "RL_HOST_CONTROL",
           "namespace_id": "2026112816",
           "simple": { "limit": 180, "period": 60 }
+        },
+        {
+          "name": "RL_WEBHOOK_IP",
+          "namespace_id": "2026120311",
+          "simple": { "limit": 240, "period": 60 }
+        },
+        {
+          "name": "RL_WEBHOOK_HOST",
+          "namespace_id": "2026120312",
+          "simple": { "limit": 120, "period": 60 }
+        },
+        {
+          "name": "RL_WEBHOOK_TOKEN",
+          "namespace_id": "2026120313",
+          "simple": { "limit": 60, "period": 60 }
         }
       ],
       "vars": {
         "RELAY_ENV": "staging",
         "MAX_CONNECTIONS_PER_HOST": "10",
         "REQUIRE_REGISTER_SIGNATURE": "false",
-        "RELAY_MAINTENANCE_MODE": "false"
+        "RELAY_MAINTENANCE_MODE": "false",
+        "WEBHOOK_INGRESS_ENABLED": "true",
+        "WEBHOOK_DAILY_QUOTA": "1000",
+        "WEBHOOK_MAX_ENDPOINTS": "16",
+        "WEBHOOK_MAX_BODY_BYTES": "262144",
+        "WEBHOOK_SYNC_TIMEOUT_MS": "3500"
       }
     }
   }

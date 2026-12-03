@@ -254,6 +254,10 @@ export default function BotChatScreen() {
     listBotWaits,
     closeBotWait,
     setBotNotificationLevel,
+    listWebhooks,
+    getWebhookRelayStatus,
+    setWebhookEnabled,
+    rotateWebhookUrl,
     getConversationContext,
     compactConversation,
     forkConversation,
@@ -3025,11 +3029,17 @@ export default function BotChatScreen() {
         onIgnoreFollowUp={ignoreFollowUp}
         onCloseFollowUp={closeFollowUp}
         proactiveSupported={hostCapabilities.has('proactive-v1')}
+        ownerAccess={ownerAccess}
+        webhooksSupported={hostCapabilities.has('webhook-remote-v1')}
         onLoadProactiveConfig={getProactiveConfig}
         onSaveProactiveConfig={saveProactiveConfig}
         onLoadWaits={listBotWaits}
         onCloseWait={closeBotWait}
         onSetBotNotificationLevel={setBotNotificationLevel}
+        onLoadWebhooks={listWebhooks}
+        onLoadWebhookRelayStatus={getWebhookRelayStatus}
+        onToggleWebhookEnabled={setWebhookEnabled}
+        onRotateWebhookUrl={rotateWebhookUrl}
         onOpenModelPicker={() => queueModalAfterDismiss(() => void handleOpenModelPicker())}
         onOpenWorkspaceFiles={() => queueModalAfterDismiss(() => setShowWorkspaceFiles(true))}
         onOpenCapabilities={() => queueModalAfterDismiss(() => setShowCapabilities(true))}

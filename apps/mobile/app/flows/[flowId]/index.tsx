@@ -17,6 +17,8 @@ import {
   type FlowGraphOp,
   type FlowStepExecutionState,
   type FlowStepKindShared,
+  type InboundWebhookSummary,
+  type WebhookRelayStatusSummary,
 } from '@tidehand/remote-protocol';
 import * as Haptics from 'expo-haptics';
 import { useLocalSearchParams, useRouter } from 'expo-router';
@@ -35,6 +37,7 @@ import { useAdaptiveLayout } from '../../../src/components/ResponsiveLayout';
 import { SafeModal } from '../../../src/components/SafeModal';
 import { ScheduleEditorModal } from '../../../src/components/ScheduleEditorModal';
 import { UnifiedDiffModal } from '../../../src/components/TurnChangesAndDiff';
+import { WebhookSummarySection } from '../../../src/components/WebhookSummarySection';
 import { useRemoteActions } from '../../../src/context/RemoteAppContext';
 import type {
   MobileTurnChangeSetDetail,
@@ -52,6 +55,7 @@ import {
   canManageSchedules,
   canRunFlow,
   formatRemoteErrorMessage,
+  isOwnerAcl,
 } from '../../../src/features/security/aclPermissions';
 import { tMobile, translateMobile, type MobileLanguage } from '../../../src/i18n';
 import {
@@ -174,11 +178,19 @@ export default function FlowDetailScreen() {
     listTurnChanges,
     getTurnChangeDetail,
     applyTurnChangeAction,
+    listWebhooks,
+    getWebhookRelayStatus,
+    setWebhookEnabled,
+    rotateWebhookUrl,
   } = useRemoteActions();
 
   const cachedFlow = flows.find((t) => t.id === flowId);
   const [flow, setFlow] = useState<MobileFlowSummary | null>(cachedFlow ?? null);
   const isArchived = flow?.archived === true;
+  const ownerAccess = isOwnerAcl(effectiveAcl);
+  const webhooksSupported = ownerAccess && hostCapabilities.has('webhook-remote-v1');
+  const [flowWebhooks, setFlowWebhooks] = useState<InboundWebhookSummary[]>([]);
+  const [webhookRelayStatus, setWebhookRelayStatus] = useState<WebhookRelayStatusSummary | null>(null);
   const canExecuteFlow = canRunFlow(effectiveAcl, flowId) && !isArchived;
   const allowManageFlow = canManageFlowsOnHost(effectiveAcl, hostCapabilities) && !isArchived;
   const allowEditSchedule = canEditSchedulesOnHost(effectiveAcl, hostCapabilities) && !isArchived;
@@ -232,12 +244,23 @@ export default function FlowDetailScreen() {
       }
       const changes = await listTurnChanges({ flowId }).catch(() => []);
       setFlowTurnChanges(changes);
+      if (webhooksSupported) {
+        const [hooksList, relaySt] = await Promise.all([
+          listWebhooks().catch(() => []),
+          getWebhookRelayStatus().catch(() => null),
+        ]);
+        setFlowWebhooks(hooksList.filter((w) => w.target.kind === 'flow' && w.target.id === flowId));
+        setWebhookRelayStatus(relaySt);
+      } else {
+        setFlowWebhooks([]);
+        setWebhookRelayStatus(null);
+      }
     } catch {
       // Retain cached summary when offline.
     } finally {
       setRefreshing(false);
     }
-  }, [getFlowDetail, flowId, listTurnChanges]);
+  }, [getFlowDetail, flowId, listTurnChanges, webhooksSupported, listWebhooks, getWebhookRelayStatus]);
 
   useEffect(() => {
     void loadDetail();
@@ -778,6 +801,32 @@ export default function FlowDetailScreen() {
                 </View>
               ) : null}
             </View>
+
+            {flowWebhooks.length > 0 ? (
+              <View style={{ gap: 8 }}>
+                <Text style={{ color: theme.colors.muted, fontSize: 12.5, fontWeight: '600' }}>
+                  {tMobile(language, 'mobile.bots.webhooks')}
+                </Text>
+                <WebhookSummarySection
+                  language={language}
+                  webhooks={flowWebhooks}
+                  relayStatus={webhookRelayStatus}
+                  canManage={webhooksSupported && !isArchived}
+                  onToggleEnabled={async (id, enabled) => {
+                    const updated = await setWebhookEnabled(id, enabled);
+                    if (updated) {
+                      setFlowWebhooks((prev) => prev.map((w) => (w.id === id ? updated : w)));
+                    }
+                  }}
+                  onRotateUrl={async (id) => {
+                    const updated = await rotateWebhookUrl(id);
+                    if (updated) {
+                      setFlowWebhooks((prev) => prev.map((w) => (w.id === id ? updated : w)));
+                    }
+                  }}
+                />
+              </View>
+            ) : null}
 
             {/* Steps Header + List/Graph Toggle */}
             <View style={styles.rowBetween}>

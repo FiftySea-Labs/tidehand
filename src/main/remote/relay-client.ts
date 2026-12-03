@@ -1,4 +1,6 @@
 import {
+  evaluateRelayInfoCompatibility,
+  isValidSealedWebhookEnvelope,
   MAX_ADMIT_BATCH_PEERS,
   parseRetryAfterMs,
   RELAY_CLOSE_CONGESTED,
@@ -7,7 +9,13 @@ import {
   type DeviceCert,
   type RelayEnvelope,
   type RemoteLane,
+  type SealedWebhookEnvelope,
   type TransportLink,
+  type WebhookEndpointSyncEntry,
+  type WebhookPendingDelivery,
+  type WebhookRelayLimits,
+  type WebhookSealKeyProof,
+  type WebhookSyncReply,
 } from '@tidehand/remote-protocol';
 import WebSocket from 'ws';
 import { createLogger } from '../diagnostics/logger';
@@ -84,6 +92,18 @@ export interface HostRelayClientOptions {
   getProxyMode?: () => RelayProxyMode;
   /** Optional custom proxy URL resolver (e.g. Electron `session.defaultSession.resolveProxy`). */
   resolveSystemProxy?: (url: string) => Promise<string | undefined>;
+  /** Invoked when the relay pushes a live edge-sealed public webhook over WSS. */
+  onWebhookDeliver?: (delivery: {
+    deliveryId: string;
+    endpointId: string;
+    relayReceivedAt: number;
+    replyDeadlineMs: number;
+    sealed: SealedWebhookEnvelope;
+  }) => Promise<WebhookSyncReply | void> | WebhookSyncReply | void;
+  /** Invoked when the relay `registered` frame announces buffered offline webhook deliveries. */
+  onWebhookPendingDetected?: (pendingCount: number) => void;
+  /** Invoked when the relay notifies that the daily public webhook quota was reached. */
+  onWebhookQuotaExhausted?: (quota: { dailyUsed: number; dailyLimit: number; resetAt: number }) => void;
   now?: () => number;
 }
 
@@ -491,6 +511,60 @@ export function createHostRelayClient(options: HostRelayClientOptions) {
         return;
       }
 
+      if (env.kind === 'registered') {
+        const pendingCount = env.payload?.pendingWebhookCount;
+        if (typeof pendingCount === 'number' && pendingCount > 0) {
+          options.onWebhookPendingDetected?.(pendingCount);
+        }
+        return;
+      }
+
+      if (env.kind === 'webhook.deliver' && env.payload) {
+        const deliveryId = typeof env.payload.deliveryId === 'string' ? env.payload.deliveryId : '';
+        const endpointId = typeof env.payload.endpointId === 'string' ? env.payload.endpointId : '';
+        const relayReceivedAt =
+          typeof env.payload.relayReceivedAt === 'number' && Number.isFinite(env.payload.relayReceivedAt)
+            ? env.payload.relayReceivedAt
+            : now();
+        const replyDeadlineMs =
+          typeof env.payload.replyDeadlineMs === 'number' && Number.isFinite(env.payload.replyDeadlineMs)
+            ? env.payload.replyDeadlineMs
+            : 3_500;
+        const sealed = env.payload.sealed;
+        if (deliveryId && endpointId && isValidSealedWebhookEnvelope(sealed) && options.onWebhookDeliver) {
+          void Promise.resolve(
+            options.onWebhookDeliver({ deliveryId, endpointId, relayReceivedAt, replyDeadlineMs, sealed }),
+          )
+            .then((reply) => {
+              if (reply && ws === socket && socket.readyState === WebSocket.OPEN) {
+                socket.send(
+                  JSON.stringify({
+                    v: 1,
+                    kind: 'webhook.reply',
+                    payload: reply as unknown as Record<string, unknown>,
+                  } satisfies RelayEnvelope),
+                );
+              }
+            })
+            .catch((err) => {
+              relayLog.warn('Failed to process live relay webhook delivery', {
+                origin: relayOrigin,
+                deliveryId,
+                error: err instanceof Error ? err.message : String(err),
+              });
+            });
+        }
+        return;
+      }
+
+      if (env.kind === 'webhook.quota' && env.payload) {
+        const dailyUsed = typeof env.payload.dailyUsed === 'number' ? env.payload.dailyUsed : 0;
+        const dailyLimit = typeof env.payload.dailyLimit === 'number' ? env.payload.dailyLimit : 0;
+        const resetAt = typeof env.payload.resetAt === 'number' ? env.payload.resetAt : 0;
+        options.onWebhookQuotaExhausted?.({ dailyUsed, dailyLimit, resetAt });
+        return;
+      }
+
       if (env.kind === 'presence' && env.payload?.event === 'pair.submitted' && env.payload.request) {
         void options.onPairSubmitted?.(
           env.payload.request as Parameters<NonNullable<HostRelayClientOptions['onPairSubmitted']>>[0],
@@ -633,14 +707,18 @@ export function createHostRelayClient(options: HostRelayClientOptions) {
       });
   }
 
-  async function relayPost(pathname: string, body: Record<string, unknown>): Promise<void> {
+  async function relayRequest<T = Record<string, unknown>>(
+    method: 'GET' | 'POST' | 'PUT' | 'DELETE',
+    pathname: string,
+    body?: Record<string, unknown>,
+  ): Promise<T> {
     const res = await fetch(new URL(pathname, options.relayHttpUrl), {
-      method: 'POST',
+      method,
       headers: {
-        'content-type': 'application/json',
+        ...(body !== undefined ? { 'content-type': 'application/json' } : {}),
         authorization: `Bearer ${options.hostToken}`,
       },
-      body: JSON.stringify(body),
+      ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
     });
     if (res.status === 429) {
       const retryMs = parseRetryAfterMs(res.headers.get('retry-after'), now()) ?? 5_000;
@@ -654,6 +732,15 @@ export function createHostRelayClient(options: HostRelayClientOptions) {
     if (!res.ok) {
       throw new Error(`RELAY_HTTP_${res.status}`);
     }
+    try {
+      return (await res.json()) as T;
+    } catch {
+      return {} as T;
+    }
+  }
+
+  async function relayPost(pathname: string, body: Record<string, unknown>): Promise<void> {
+    await relayRequest('POST', pathname, body);
   }
 
   const getStatus = (): typeof status => status;
@@ -721,6 +808,67 @@ export function createHostRelayClient(options: HostRelayClientOptions) {
           error: err instanceof Error ? err.message : String(err),
         });
       });
+    },
+    async probeCapabilities(): Promise<string[]> {
+      try {
+        const res = await fetch(new URL('/v1/info', options.relayHttpUrl));
+        if (!res.ok) return [];
+        const compat = evaluateRelayInfoCompatibility(await res.json());
+        return compat.compatible ? compat.capabilities : [];
+      } catch {
+        return [];
+      }
+    },
+    async registerWebhookSealKey(proof: WebhookSealKeyProof): Promise<boolean> {
+      try {
+        await relayRequest('PUT', '/v1/webhooks/seal-key', proof as unknown as Record<string, unknown>);
+        return true;
+      } catch (err) {
+        if (err instanceof Error && err.message === 'RELAY_HTTP_404') return false;
+        throw err;
+      }
+    },
+    async syncWebhookEndpoints(
+      endpoints: readonly WebhookEndpointSyncEntry[],
+    ): Promise<{ synced: number; updated: number; limits?: WebhookRelayLimits } | null> {
+      try {
+        return await relayRequest<{ synced: number; updated: number; limits?: WebhookRelayLimits }>(
+          'POST',
+          '/v1/webhooks/endpoints/sync',
+          { endpoints },
+        );
+      } catch (err) {
+        if (err instanceof Error && err.message === 'RELAY_HTTP_404') return null;
+        throw err;
+      }
+    },
+    async deleteWebhookEndpoint(endpointId: string): Promise<void> {
+      try {
+        await relayRequest('DELETE', `/v1/webhooks/endpoints/${encodeURIComponent(endpointId)}`);
+      } catch (err) {
+        if (err instanceof Error && err.message === 'RELAY_HTTP_404') return;
+        throw err;
+      }
+    },
+    async fetchPendingWebhooks(limit = 20): Promise<{
+      items: WebhookPendingDelivery[];
+      remaining: number;
+      droppedSinceLastDrain: number;
+      dailyUsed: number;
+      dailyLimit: number;
+      dailyResetAt: number;
+    } | null> {
+      try {
+        return await relayRequest('GET', `/v1/webhooks/pending?limit=${Math.max(1, Math.min(50, limit))}`);
+      } catch (err) {
+        if (err instanceof Error && err.message === 'RELAY_HTTP_404') return null;
+        throw err;
+      }
+    },
+    async ackWebhooks(deliveryIds: readonly string[]): Promise<number> {
+      if (deliveryIds.length === 0) return 0;
+      const res = await relayRequest<{ acked?: number }>('POST', '/v1/webhooks/ack', { deliveryIds });
+      return typeof res.acked === 'number' ? res.acked : 0;
     },
     activeDeviceIds(): string[] {
       const ids: string[] = [];

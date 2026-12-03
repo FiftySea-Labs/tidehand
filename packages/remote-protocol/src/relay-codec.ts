@@ -19,11 +19,14 @@ export const RELAY_REQUEST_ID_PATTERN = /^[A-Za-z0-9_-]{8,320}$/;
 const HOST_TOKEN_PREFIX = 'th_h1';
 const DEVICE_TOKEN_PREFIX = 'th_d1';
 const REQUEST_ID_PREFIX = 'r1';
+const WEBHOOK_TOKEN_PREFIX = 'th_wh1';
 const KEY_32_PATTERN = /^[A-Za-z0-9_-]{43}$/;
 const SIG_64_PATTERN = /^[A-Za-z0-9_-]{86}$/;
+const SEAL_KEY_ID_PATTERN = /^[A-Za-z0-9_-]{6,32}$/;
 
 export const HOST_REGISTER_PROOF_DOMAIN = 'th-host-register/1';
 export const HOST_REGISTER_MAX_SKEW_MS = 5 * 60 * 1000;
+export const WEBHOOK_SEAL_KEY_PROOF_DOMAIN = 'th-webhook-seal-key/1';
 
 export const MAX_ADMIT_BATCH_PEERS = 32;
 export const MAX_SEALED_PUSH_JSON_BYTES = 3_600;
@@ -35,6 +38,7 @@ export const RELAY_PROTOCOL_CAPABILITIES = [
   'register-proof-v1',
   'push-sealed-v1',
   'desktop-peer-v1',
+  'webhook-ingress-v1',
 ] as const;
 
 /** Baseline capabilities expected on current self-hosted and official relays. */
@@ -291,6 +295,157 @@ export function parseSelfRoutingRequestId(requestId: string): string | null {
   if (!hostBytes) return null;
   const hostId = utf8Decode(hostBytes);
   return isValidRelayHostId(hostId) ? hostId : null;
+}
+
+/**
+ * Formats an opaque self-routing public webhook ingress token
+ * (`th_wh1_<utf8Hex(hostId)>_<randomSecret>`) using strictly `[A-Za-z0-9_-]`
+ * so edge Workers can O(1)-shard directly to `DO(hostId)` with zero DB lookups
+ * while remaining compatible with all external SaaS URL validators.
+ */
+export function formatSelfRoutingWebhookToken(hostId: string, randomSecret: string): string {
+  if (!isValidRelayHostId(hostId) || !/^[A-Za-z0-9_-]{24,64}$/.test(randomSecret)) {
+    throw new RemoteProtocolError('INVALID_INPUT');
+  }
+  const hostHex = bytesToHex(utf8Encode(hostId));
+  return `${WEBHOOK_TOKEN_PREFIX}_${hostHex}_${randomSecret}`;
+}
+
+/**
+ * Extracts routing `hostId` from a public webhook ingress token without
+ * authenticating it. The target DO MUST still verify `sha256(fullToken)` via
+ * constant-time comparison against registered active endpoints.
+ */
+export function parseSelfRoutingWebhookToken(token: string): { hostId: string; secret: string } | null {
+  const match = /^th_wh1_([0-9a-f]{8,256})_([A-Za-z0-9_-]{24,64})$/.exec(token);
+  if (!match) return null;
+  const hostBytes = hexToBytes(match[1]!);
+  if (!hostBytes) return null;
+  const hostId = utf8Decode(hostBytes);
+  if (!isValidRelayHostId(hostId)) return null;
+  return { hostId, secret: match[2]! };
+}
+
+/** Builds a canonical public webhook ingress URL for a given relay base origin and token. */
+export function buildPublicWebhookUrl(relayHttpUrl: string, ingressToken: string): string {
+  const base = validateRelayBaseUrl(relayHttpUrl, { allowLoopbackHttp: true });
+  if (!parseSelfRoutingWebhookToken(ingressToken)) {
+    throw new RemoteProtocolError('INVALID_INPUT');
+  }
+  return `${base}/v1/wh/${ingressToken}`;
+}
+
+export interface WebhookSealKeyProof {
+  sealPubKey: string;
+  keyId: string;
+  hostPubKey: string;
+  ts: number;
+  sig: string;
+}
+
+/** Canonical signing bytes binding a host's Ed25519 identity to its X25519 webhook sealing public key. */
+export function webhookSealKeySigningBytes(
+  hostId: string,
+  sealPubKey: string,
+  keyId: string,
+  hostPubKey: string,
+  ts: number,
+): Uint8Array {
+  return utf8Encode(JSON.stringify([WEBHOOK_SEAL_KEY_PROOF_DOMAIN, hostId, sealPubKey, keyId, hostPubKey, ts]));
+}
+
+/** Signs a webhook sealing public key registration using the Mac host's persistent Ed25519 seed. */
+export function signWebhookSealKeyRegistration(
+  crypto: RemoteCryptoProvider,
+  hostSeed: Uint8Array,
+  fields: { hostId: string; hostPubKey: string; sealPubKey: string; keyId: string; ts: number },
+): WebhookSealKeyProof {
+  const sig = encodeBase64Url(
+    crypto.ed25519Sign(
+      hostSeed,
+      webhookSealKeySigningBytes(fields.hostId, fields.sealPubKey, fields.keyId, fields.hostPubKey, fields.ts),
+    ),
+  );
+  return {
+    sealPubKey: fields.sealPubKey,
+    keyId: fields.keyId,
+    hostPubKey: fields.hostPubKey,
+    ts: fields.ts,
+    sig,
+  };
+}
+
+/** Structural and timestamp validation shared between Node and WebCrypto verifiers. */
+export function parseWebhookSealKeyRegistration(
+  raw: unknown,
+  nowMs: number = Date.now(),
+): {
+  sealPubKey: string;
+  sealPubKeyBytes: Uint8Array;
+  keyId: string;
+  hostPubKey: string;
+  hostPubKeyBytes: Uint8Array;
+  ts: number;
+  sigBytes: Uint8Array;
+} | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const record = raw as Partial<WebhookSealKeyProof>;
+  if (
+    typeof record.sealPubKey !== 'string' ||
+    !KEY_32_PATTERN.test(record.sealPubKey) ||
+    typeof record.keyId !== 'string' ||
+    !SEAL_KEY_ID_PATTERN.test(record.keyId) ||
+    typeof record.hostPubKey !== 'string' ||
+    !KEY_32_PATTERN.test(record.hostPubKey) ||
+    typeof record.ts !== 'number' ||
+    !Number.isSafeInteger(record.ts) ||
+    Math.abs(nowMs - record.ts) > HOST_REGISTER_MAX_SKEW_MS ||
+    typeof record.sig !== 'string' ||
+    !SIG_64_PATTERN.test(record.sig)
+  ) {
+    return null;
+  }
+  const sealPubKeyBytes = decodeBase64Url(record.sealPubKey);
+  const hostPubKeyBytes = decodeBase64Url(record.hostPubKey);
+  const sigBytes = decodeBase64Url(record.sig);
+  if (
+    !sealPubKeyBytes ||
+    sealPubKeyBytes.byteLength !== 32 ||
+    !hostPubKeyBytes ||
+    hostPubKeyBytes.byteLength !== 32 ||
+    !sigBytes ||
+    sigBytes.byteLength !== 64
+  ) {
+    return null;
+  }
+  return {
+    sealPubKey: record.sealPubKey,
+    sealPubKeyBytes,
+    keyId: record.keyId,
+    hostPubKey: record.hostPubKey,
+    hostPubKeyBytes,
+    ts: record.ts,
+    sigBytes,
+  };
+}
+
+/** Synchronous Ed25519 verifier for Node self-hosted relays and tests. */
+export function verifyWebhookSealKeyRegistration(
+  crypto: RemoteCryptoProvider,
+  hostId: string,
+  raw: unknown,
+  nowMs: number = Date.now(),
+): { sealPubKey: string; keyId: string; hostPubKey: string; ts: number } | null {
+  const parsed = parseWebhookSealKeyRegistration(raw, nowMs);
+  if (!parsed) return null;
+  const ok = crypto.ed25519Verify(
+    parsed.hostPubKeyBytes,
+    webhookSealKeySigningBytes(hostId, parsed.sealPubKey, parsed.keyId, parsed.hostPubKey, parsed.ts),
+    parsed.sigBytes,
+  );
+  return ok
+    ? { sealPubKey: parsed.sealPubKey, keyId: parsed.keyId, hostPubKey: parsed.hostPubKey, ts: parsed.ts }
+    : null;
 }
 
 /** Canonical signing payload proving Ed25519 ownership during host registration. */

@@ -41,6 +41,7 @@ export const MOBILE_REMOTE_CAPABILITIES = [
   'composer-ux-v1',
   'library-v1',
   'proactive-v1',
+  'webhook-remote-v1',
   MOBILE_ACTION_HANDOFF_CAPABILITY,
 ] as const;
 

@@ -121,7 +121,14 @@ Expected response:
   "ok": true,
   "product": "TideHand-Relay",
   "protocolVersion": 1,
-  "capabilities": ["static-ping-v1", "admit-batch-v1", "register-proof-v1", "push-sealed-v1", "desktop-peer-v1"],
+  "capabilities": [
+    "static-ping-v1",
+    "admit-batch-v1",
+    "register-proof-v1",
+    "push-sealed-v1",
+    "desktop-peer-v1",
+    "webhook-ingress-v1"
+  ],
   "onlinePeers": 0
 }
 ```
@@ -178,6 +185,17 @@ TideHand solves this cleanly in **Settings → Remote & Mobile** (under **Custom
 - **Turn the toggle OFF (Strict Zero Official Network Requests)**:
   - Your Mac Host and paired phones make **strictly zero requests** to any `*.tidehand.app` domain.
   - For offline alerts, you can configure your own Feishu or Telegram bot channel in **Settings → Channels**, or inspect updates whenever you open the app.
+
+---
+
+## Public Inbound Webhooks (`webhook-ingress-v1`)
+
+Self-hosted relays (`packages/remote-relay` and `services/relay-cf`) support the exact same public inbound webhook ingress protocol as the official relay:
+
+- Public URLs follow `https://<your-relay-domain>/v1/wh/th_wh1_<hexHostId>_<secret>` and never touch `*.tidehand.app`.
+- Signing secrets (`whsec_...`, GitHub/Stripe/Linear/Slack/Feishu/Custom HMAC secrets, Bearer/Header tokens) stay strictly in your Mac Host Vault; the relay seals inbound raw bytes and allowlisted headers in memory using your host's X25519 public key (`X25519 + HKDF-SHA256 + AES-256-GCM`) and never persists plaintext payloads to `/data`.
+- While your Mac is online, deliveries flow over your existing outbound WSS connection with a short synchronous reply window (`<= 3.5s`), including live online verification challenges (Slack & Feishu `url_verification`). While asleep or offline, sealed ciphertexts are buffered up to 72 hours (`202 Accepted`) and drained automatically on reconnect.
+- Host Owners on the mobile app can inspect webhook status, copy public URLs, pause/resume endpoints, or trigger emergency URL rotation (`webhook-remote-v1`); creating webhooks and editing signing secrets stay Desktop-only.
 
 ---
 

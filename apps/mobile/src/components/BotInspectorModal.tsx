@@ -31,7 +31,9 @@ import {
   formatRemoteScheduleHuman,
   type BotEventWaitPublic,
   type BotNotificationLevel,
+  type InboundWebhookSummary,
   type ProactiveConfigPublic,
+  type WebhookRelayStatusSummary,
 } from '@tidehand/remote-protocol';
 import { tMobile, type MobileLanguage } from '../i18n';
 import { useMobileTheme } from '../theme/ThemeProvider';
@@ -41,6 +43,7 @@ import { Reicon } from './Reicon';
 import { useAdaptiveLayout } from './ResponsiveLayout';
 import { RunActivityPanel } from './RunActivityPanel';
 import { SafeModal, useRetainedModalValue } from './SafeModal';
+import { WebhookSummarySection } from './WebhookSummarySection';
 
 /**
  * Mobile BOT Inspector Sheet surfacing already-allowlisted Host capabilities:
@@ -85,6 +88,8 @@ export function BotInspectorModal(props: {
   onIgnoreFollowUp: (botId: string, followUp: MobileFollowUpRecord) => Promise<void>;
   onCloseFollowUp: (botId: string, followUp: MobileFollowUpRecord) => Promise<void>;
   proactiveSupported?: boolean;
+  ownerAccess?: boolean;
+  webhooksSupported?: boolean;
   onLoadProactiveConfig?: (botId: string) => Promise<ProactiveConfigPublic | null>;
   onSaveProactiveConfig?: (input: {
     botId: string;
@@ -94,6 +99,10 @@ export function BotInspectorModal(props: {
   onLoadWaits?: (botId: string) => Promise<BotEventWaitPublic[]>;
   onCloseWait?: (waitId: string) => Promise<void>;
   onSetBotNotificationLevel?: (botId: string, level: BotNotificationLevel | null) => Promise<void>;
+  onLoadWebhooks?: () => Promise<InboundWebhookSummary[]>;
+  onLoadWebhookRelayStatus?: () => Promise<WebhookRelayStatusSummary | null>;
+  onToggleWebhookEnabled?: (id: string, enabled: boolean) => Promise<InboundWebhookSummary | null>;
+  onRotateWebhookUrl?: (id: string) => Promise<InboundWebhookSummary | null>;
   onOpenModelPicker: () => void;
   onOpenWorkspaceFiles: () => void;
   onOpenCapabilities?: () => void;
@@ -115,6 +124,8 @@ export function BotInspectorModal(props: {
   const [followUps, setFollowUps] = useState<MobileFollowUpRecord[]>([]);
   const [proactiveConfig, setProactiveConfig] = useState<ProactiveConfigPublic | null>(null);
   const [activeWaits, setActiveWaits] = useState<BotEventWaitPublic[]>([]);
+  const [allWebhooks, setAllWebhooks] = useState<InboundWebhookSummary[]>([]);
+  const [webhookRelayStatus, setWebhookRelayStatus] = useState<WebhookRelayStatusSummary | null>(null);
   const [botNotifyLevel, setBotNotifyLevel] = useState<BotNotificationLevel | 'inherit'>(
     (props.bot as { notificationLevel?: BotNotificationLevel } | undefined)?.notificationLevel ?? 'inherit',
   );
@@ -209,12 +220,31 @@ export function BotInspectorModal(props: {
           .then(setActiveWaits)
           .catch(() => setActiveWaits([]));
       }
+      if (props.ownerAccess && props.webhooksSupported && props.onLoadWebhooks) {
+        void props
+          .onLoadWebhooks()
+          .then(setAllWebhooks)
+          .catch(() => setAllWebhooks([]));
+        if (props.onLoadWebhookRelayStatus) {
+          void props
+            .onLoadWebhookRelayStatus()
+            .then(setWebhookRelayStatus)
+            .catch(() => setWebhookRelayStatus(null));
+        }
+      } else {
+        setAllWebhooks([]);
+        setWebhookRelayStatus(null);
+      }
     }
-  }, [props.visible, tab, botId, props.sessionId]);
+  }, [props.visible, tab, botId, props.sessionId, props.ownerAccess, props.webhooksSupported]);
 
   const botSchedules = useMemo(
     () => props.schedules.filter((s) => s.mode === 'bot' && s.targetId === botId),
     [botId, props.schedules],
+  );
+  const botWebhooks = useMemo(
+    () => allWebhooks.filter((w) => w.target.kind === 'bot' && w.target.id === botId),
+    [allWebhooks, botId],
   );
   const openFollowUps = useMemo(
     () => followUps.filter((f) => f.status === 'pending' || f.status === 'queued' || f.status === 'awaiting'),
@@ -806,6 +836,7 @@ export function BotInspectorModal(props: {
       {bot && tab === 'activity' ? (
         <SectionList<
           | { kind: 'proactive' }
+          | { kind: 'webhooks' }
           | { kind: 'wait'; item: BotEventWaitPublic }
           | { kind: 'followup'; item: MobileFollowUpRecord }
           | { kind: 'schedule'; item: MobileScheduleSummary }
@@ -826,6 +857,15 @@ export function BotInspectorModal(props: {
                     key: 'proactive',
                     title: tMobile(props.language, 'mobile.bots.proactiveCheckin'),
                     data: [{ kind: 'proactive' as const }],
+                  },
+                ]
+              : []),
+            ...(botWebhooks.length > 0
+              ? [
+                  {
+                    key: 'webhooks',
+                    title: tMobile(props.language, 'mobile.bots.webhooks'),
+                    data: [{ kind: 'webhooks' as const }],
                   },
                 ]
               : []),
@@ -857,6 +897,7 @@ export function BotInspectorModal(props: {
                 ]
               : []),
             ...(!props.proactiveSupported &&
+            botWebhooks.length === 0 &&
             activeWaits.length === 0 &&
             openFollowUps.length === 0 &&
             botSchedules.length === 0
@@ -874,7 +915,9 @@ export function BotInspectorModal(props: {
               ? 'empty-followups'
               : entry.kind === 'proactive'
                 ? 'proactive-config'
-                : `${entry.kind}-${entry.item.id}`
+                : entry.kind === 'webhooks'
+                  ? 'bot-webhooks'
+                  : `${entry.kind}-${entry.item.id}`
           }
           renderSectionHeader={({ section }) => (
             <Text
@@ -986,6 +1029,38 @@ export function BotInspectorModal(props: {
                     </View>
                   ) : null}
                 </View>
+              );
+            }
+            if (entry.kind === 'webhooks') {
+              return (
+                <WebhookSummarySection
+                  language={props.language}
+                  webhooks={botWebhooks}
+                  relayStatus={webhookRelayStatus}
+                  canManage={Boolean(props.ownerAccess && props.webhooksSupported)}
+                  busy={busy}
+                  onToggleEnabled={
+                    props.onToggleWebhookEnabled
+                      ? async (id, enabled) => {
+                          const updated = await props.onToggleWebhookEnabled!(id, enabled);
+                          if (updated) {
+                            setAllWebhooks((prev) => prev.map((w) => (w.id === id ? updated : w)));
+                          }
+                        }
+                      : undefined
+                  }
+                  onRotateUrl={
+                    props.onRotateWebhookUrl
+                      ? async (id) => {
+                          const updated = await props.onRotateWebhookUrl!(id);
+                          if (updated) {
+                            setAllWebhooks((prev) => prev.map((w) => (w.id === id ? updated : w)));
+                          }
+                        }
+                      : undefined
+                  }
+                  onNotice={(msg) => setNotice(msg)}
+                />
               );
             }
             if (entry.kind === 'wait') {

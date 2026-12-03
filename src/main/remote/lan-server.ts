@@ -11,6 +11,7 @@ import {
 } from '@tidehand/remote-protocol';
 import { RelayHttpError, RelayPairingExchange, RelayPeerStore } from '@tidehand/remote-relay';
 import WebSocket, { WebSocketServer } from 'ws';
+import { handleLocalHttpWebhookRequest } from '../domains/webhook-http';
 import type { RemoteDeviceStore } from './devices';
 import type { RemoteGateway } from './gateway';
 import type { HostIdentity } from './identity';
@@ -387,49 +388,14 @@ export async function startHostLanServer(options: LanServerOptions) {
       const webhookMatch = /^\/webhooks\/([A-Za-z0-9_-]+)$/.exec(url.pathname);
       if (method === 'POST' && webhookMatch && options.dispatchWebhook) {
         const rawBody = await readRawBody(req, 524_288);
-        const signature =
-          (typeof req.headers['x-tidehand-signature'] === 'string' ? req.headers['x-tidehand-signature'] : undefined) ??
-          (typeof req.headers['webhook-signature'] === 'string' ? req.headers['webhook-signature'] : undefined) ??
-          (typeof req.headers['x-hub-signature-256'] === 'string' ? req.headers['x-hub-signature-256'] : undefined);
-        const timestamp =
-          (typeof req.headers['x-tidehand-timestamp'] === 'string' ? req.headers['x-tidehand-timestamp'] : undefined) ??
-          (typeof req.headers['webhook-timestamp'] === 'string' ? req.headers['webhook-timestamp'] : undefined);
-        const webhookIdHeader = typeof req.headers['webhook-id'] === 'string' ? req.headers['webhook-id'] : undefined;
-        const deliveryId =
-          (typeof req.headers['x-tidehand-delivery-id'] === 'string'
-            ? req.headers['x-tidehand-delivery-id']
-            : undefined) ??
-          webhookIdHeader ??
-          (typeof req.headers['x-github-delivery'] === 'string' ? req.headers['x-github-delivery'] : undefined);
-        const eventType =
-          (typeof req.headers['x-tidehand-event'] === 'string' ? req.headers['x-tidehand-event'] : undefined) ??
-          (typeof req.headers['x-github-event'] === 'string' ? req.headers['x-github-event'] : undefined);
-        try {
-          const result = await options.dispatchWebhook({
-            id: webhookMatch[1]!,
-            rawBody,
-            signature,
-            timestamp,
-            webhookIdHeader,
-            deliveryId,
-            eventType,
-            waitId: url.searchParams.get('waitId') ?? undefined,
-            enqueue: true,
-          });
-          writeJson(res, result.deduplicated === true || result.filtered === true ? 200 : 202, result);
-        } catch (err) {
-          const code =
-            err instanceof Error && 'code' in err ? String((err as { code: unknown }).code) : 'WEBHOOK_FAILED';
-          const status =
-            code === 'WEBHOOK_SIGNATURE_INVALID'
-              ? 401
-              : code === 'WEBHOOK_DISABLED'
-                ? 403
-                : code === 'WEBHOOK_NOT_FOUND'
-                  ? 404
-                  : 400;
-          writeJson(res, status, { error: { code } });
-        }
+        await handleLocalHttpWebhookRequest({
+          req,
+          res,
+          webhookId: webhookMatch[1]!,
+          rawBody,
+          waitId: url.searchParams.get('waitId') ?? undefined,
+          dispatchWebhook: options.dispatchWebhook,
+        });
         return;
       }
       writeJson(res, 404, { error: { code: 'NOT_FOUND' } });

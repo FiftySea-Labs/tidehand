@@ -211,6 +211,11 @@ export const REMOTE_CAPABILITY_ACTIONS: Readonly<Record<string, { capability: st
   'bots.setNotificationLevel': { capability: 'proactive-v1', kind: 'write' },
   'settings.getQuietHours': { capability: 'proactive-v1', kind: 'read' },
   'settings.setQuietHours': { capability: 'proactive-v1', kind: 'write' },
+  // Lightweight Owner-only inbound webhook management for Mobile (webhook-remote-v1)
+  'webhooks.getRelayStatus': { capability: 'webhook-remote-v1', kind: 'read' },
+  'webhooks.listDeliveries': { capability: 'webhook-remote-v1', kind: 'read' },
+  'webhooks.setEnabled': { capability: 'webhook-remote-v1', kind: 'write' },
+  'webhooks.rotateUrl': { capability: 'webhook-remote-v1', kind: 'write' },
 };
 
 /**

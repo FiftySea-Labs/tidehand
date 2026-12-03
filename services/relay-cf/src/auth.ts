@@ -6,6 +6,9 @@ import {
   parseHostRegistrationProof,
   parseSelfRoutingRequestId,
   parseSelfRoutingToken,
+  parseSelfRoutingWebhookToken,
+  parseWebhookSealKeyRegistration,
+  webhookSealKeySigningBytes,
 } from '@tidehand/remote-protocol';
 
 const encoder = new TextEncoder();
@@ -75,6 +78,42 @@ export function resolveHostIdFromAuth(request: Request, url: URL): string | null
 
 export function resolveHostIdFromRequestId(requestId: string): string | null {
   return parseSelfRoutingRequestId(requestId);
+}
+
+export function resolveHostIdFromWebhookToken(token: string): string | null {
+  return parseSelfRoutingWebhookToken(token)?.hostId ?? null;
+}
+
+/**
+ * Verifies an Ed25519 signature binding a host's X25519 webhook sealing public
+ * key using Workers native WebCrypto.
+ */
+export async function verifyEd25519WebhookSealKeyRegistration(
+  hostId: string,
+  raw: unknown,
+  nowMs: number = Date.now(),
+): Promise<{ sealPubKey: string; keyId: string; hostPubKey: string; hostPubKeyHash: string; ts: number } | null> {
+  const parsed = parseWebhookSealKeyRegistration(raw, nowMs);
+  if (!parsed) return null;
+  try {
+    const key = await crypto.subtle.importKey('raw', parsed.hostPubKeyBytes, { name: 'Ed25519' }, false, ['verify']);
+    const valid = await crypto.subtle.verify(
+      'Ed25519',
+      key,
+      parsed.sigBytes,
+      webhookSealKeySigningBytes(hostId, parsed.sealPubKey, parsed.keyId, parsed.hostPubKey, parsed.ts),
+    );
+    if (!valid) return null;
+    return {
+      sealPubKey: parsed.sealPubKey,
+      keyId: parsed.keyId,
+      hostPubKey: parsed.hostPubKey,
+      hostPubKeyHash: await sha256Hex(parsed.hostPubKey),
+      ts: parsed.ts,
+    };
+  } catch {
+    return null;
+  }
 }
 
 /**

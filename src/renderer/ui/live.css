@@ -164,6 +164,108 @@
 .webhook-secret-code {
   user-select: all;
 }
+.webhook-relay-hint {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 12px;
+  border-radius: var(--radius-row);
+  background: var(--quiet);
+  border: 1px solid var(--line);
+  font-size: 13px;
+  color: var(--muted);
+}
+.webhook-relay-hint .text-link {
+  flex: none;
+  white-space: nowrap;
+}
+.webhook-advanced {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.webhook-advanced > summary {
+  cursor: pointer;
+  color: var(--muted);
+  font-size: 13px;
+  user-select: none;
+}
+.webhook-url-box {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.webhook-url-box .webhook-endpoint-code {
+  flex: 1 1 auto;
+  min-width: 0;
+  user-select: all;
+}
+.webhook-url-box .action {
+  flex: none;
+  white-space: nowrap;
+}
+.webhook-format-textarea {
+  font-family: var(--mono);
+  font-size: 12px;
+  line-height: 1.5;
+}
+.webhook-filter-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.webhook-filter-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.webhook-filter-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto;
+  gap: 8px;
+  align-items: center;
+}
+.webhook-inline-error {
+  margin-right: auto;
+  font-size: 13px;
+  color: var(--status-danger);
+}
+.webhook-delivery-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+}
+.webhook-delivery-row {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 12px 0;
+  border-bottom: 1px solid var(--line);
+}
+.webhook-delivery-row:last-child {
+  border-bottom: 0;
+}
+.webhook-delivery-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.webhook-delivery-event {
+  font-family: var(--mono);
+  font-size: 12px;
+  color: var(--ink);
+}
+.webhook-delivery-summary {
+  margin: 0;
+  font-size: 13px;
+}
 .live-tabs {
   margin-bottom: 16px;
 }

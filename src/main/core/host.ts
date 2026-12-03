@@ -70,6 +70,13 @@ import { createCoreSettings, type CoreSettingsHooks, type DesktopBehavior } from
 export type CoreSecrets = ReturnType<typeof createCoreSecrets>;
 
 export type ChannelCapableDomains = Domains & {
+  setWebhookRelayBridge?(bridge: {
+    getHostId: () => Promise<string | undefined>;
+    getPublicRelayStatus: () => import('../domains/webhooks').WebhookPublicRelayStatus;
+    onPublicEndpointsChanged: () => void;
+    onPublicEndpointDeleted: (endpointId: string) => void;
+  }): void;
+  listPublicWebhookEndpoints?(): import('@tidehand/remote-protocol').WebhookEndpointSyncEntry[];
   setScheduleChangeHook?(fn: (scheduleId: string, exemptRunId?: string) => void): void;
   setScheduleRunNowHook?(fn: (scheduleId: string, requestId: string) => { id?: string; runId?: string }): void;
   setCodexSearchDelegate?(
@@ -711,11 +718,23 @@ export function createCoreHost(
     ...(resolvedDefaultRelayUrl ? { defaultRelayUrl: resolvedDefaultRelayUrl } : {}),
     ...(envRelayConfig ? { relayConfig: envRelayConfig } : {}),
     hasActiveRuns: () => countActiveRuns() > 0,
+    listPublicWebhookEndpoints: () => domains.listPublicWebhookEndpoints?.() ?? [],
     dispatchWebhook: (input) => {
       if (!domains.dispatchWebhook) throw new HostError('ACTION_UNSUPPORTED');
       return domains.dispatchWebhook(input);
     },
     onChange,
+  });
+
+  domains.setWebhookRelayBridge?.({
+    getHostId: async () => (await remoteIdentity.ensure()).hostId,
+    getPublicRelayStatus: () => remoteService.getPublicWebhookRelayStatus(),
+    onPublicEndpointsChanged: () => {
+      void remoteService.syncPublicWebhooks().catch(() => undefined);
+    },
+    onPublicEndpointDeleted: (endpointId) => {
+      void remoteService.deletePublicWebhook(endpointId).catch(() => undefined);
+    },
   });
 
   const updatesLog = createLogger('updates');

@@ -21,6 +21,7 @@ import {
   type ConnectionState,
   type EffectiveAclView,
   type FlowGraphOp,
+  type InboundWebhookSummary,
   type MobileAppState,
   type MobileLocationSnapshot,
   type MobileNetworkKind,
@@ -29,6 +30,8 @@ import {
   type QuietHoursConfig,
   type RelayEnvironment,
   type RemoteRpcClient,
+  type WebhookDeliveryLogPublic,
+  type WebhookRelayStatusSummary,
 } from '@tidehand/remote-protocol';
 import { clearFormatCaches, setCurrentMobileLanguage, type MobileLanguage } from '../i18n';
 import {
@@ -616,6 +619,11 @@ interface RemoteAppContextValue {
   listBotWaits: (botId: string) => Promise<BotEventWaitPublic[]>;
   closeBotWait: (waitId: string) => Promise<void>;
   setBotNotificationLevel: (botId: string, level: BotNotificationLevel | null) => Promise<void>;
+  listWebhooks: () => Promise<InboundWebhookSummary[]>;
+  getWebhookRelayStatus: () => Promise<WebhookRelayStatusSummary | null>;
+  setWebhookEnabled: (id: string, enabled: boolean) => Promise<InboundWebhookSummary | null>;
+  rotateWebhookUrl: (id: string) => Promise<InboundWebhookSummary | null>;
+  listWebhookDeliveries: (id: string, limit?: number) => Promise<WebhookDeliveryLogPublic[]>;
   sendTestPush: () => Promise<{
     attempted: number;
     sent: number;
@@ -3667,6 +3675,60 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
     [getActiveRpc],
   );
 
+  const listWebhooks = useCallback(async (): Promise<InboundWebhookSummary[]> => {
+    const rpc = getActiveRpc();
+    if (!rpc) return [];
+    try {
+      const rows = await rpc.invoke<InboundWebhookSummary[]>('webhooks.list', {});
+      return Array.isArray(rows) ? rows : [];
+    } catch {
+      return [];
+    }
+  }, [getActiveRpc]);
+
+  const getWebhookRelayStatus = useCallback(async (): Promise<WebhookRelayStatusSummary | null> => {
+    const rpc = getActiveRpc();
+    if (!rpc) return null;
+    try {
+      return await rpc.invoke<WebhookRelayStatusSummary>('webhooks.getRelayStatus', {});
+    } catch {
+      return null;
+    }
+  }, [getActiveRpc]);
+
+  const setWebhookEnabled = useCallback(
+    async (id: string, enabled: boolean): Promise<InboundWebhookSummary | null> => {
+      const rpc = getActiveRpc();
+      if (!rpc) throw new RemoteProtocolError('HOST_OFFLINE');
+      return rpc.invoke<InboundWebhookSummary>('webhooks.setEnabled', { id, enabled });
+    },
+    [getActiveRpc],
+  );
+
+  const rotateWebhookUrl = useCallback(
+    async (id: string): Promise<InboundWebhookSummary | null> => {
+      const rpc = getActiveRpc();
+      if (!rpc) throw new RemoteProtocolError('HOST_OFFLINE');
+      const res = await rpc.invoke<{ webhook?: InboundWebhookSummary }>('webhooks.rotateUrl', { id });
+      return res?.webhook ?? null;
+    },
+    [getActiveRpc],
+  );
+
+  const listWebhookDeliveries = useCallback(
+    async (id: string, limit = 20): Promise<WebhookDeliveryLogPublic[]> => {
+      const rpc = getActiveRpc();
+      if (!rpc) return [];
+      try {
+        const rows = await rpc.invoke<WebhookDeliveryLogPublic[]>('webhooks.listDeliveries', { id, limit });
+        return Array.isArray(rows) ? rows : [];
+      } catch {
+        return [];
+      }
+    },
+    [getActiveRpc],
+  );
+
   const sendTestPush = useCallback(async () => {
     const rpc = getActiveRpc();
     if (!rpc) throw new RemoteProtocolError('HOST_OFFLINE');
@@ -5026,6 +5088,11 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
       listBotWaits,
       closeBotWait,
       setBotNotificationLevel,
+      listWebhooks,
+      getWebhookRelayStatus,
+      setWebhookEnabled,
+      rotateWebhookUrl,
+      listWebhookDeliveries,
       sendTestPush,
       listFlowTemplates,
       saveFlow,
@@ -5184,6 +5251,11 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
       listBotWaits,
       closeBotWait,
       setBotNotificationLevel,
+      listWebhooks,
+      getWebhookRelayStatus,
+      setWebhookEnabled,
+      rotateWebhookUrl,
+      listWebhookDeliveries,
       sendTestPush,
       listFlowTemplates,
       saveFlow,
