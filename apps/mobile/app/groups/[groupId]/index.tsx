@@ -29,6 +29,7 @@ import {
   type MentionCandidate,
   type SlashCommandSpec,
 } from '@tidehand/composer-kit';
+import { useSplitDetailRoot, useTabletShell } from '../../../src/components/AdaptiveTabletShell';
 import { AttentionCard, InteractiveUiBlockCard } from '../../../src/components/AttentionCard';
 import { GroupInspectorModal } from '../../../src/components/GroupChatModals';
 import { useKeyboardHeight } from '../../../src/components/KeyboardAwareBottomSheet';
@@ -482,6 +483,8 @@ export default function GroupChatScreen() {
   const isFocused = useIsFocused();
   const insets = useSafeAreaInsets();
   const adaptive = useAdaptiveLayout();
+  const shell = useTabletShell();
+  useSplitDetailRoot();
   const { theme } = useMobileTheme();
   const { height: windowHeight } = useWindowDimensions();
   const { language, connectionState, effectiveAcl, hostCapabilities, activeHostId } = useHostSessionStore(
@@ -965,14 +968,28 @@ export default function GroupChatScreen() {
 
         {/* Floating glass top chrome matching 1:1 BOT chat */}
         <View pointerEvents="box-none" style={[styles.floatingHeader, { top: insets.top + 8 }]}>
-          <Pressable onPress={() => router.back()} hitSlop={8} style={styles.headerEdgeControl}>
+          <Pressable
+            onPress={() => {
+              if (shell.geometry.showRail) {
+                shell.toggleSidebar();
+              } else {
+                router.back();
+              }
+            }}
+            hitSlop={8}
+            accessibilityRole="button"
+            accessibilityLabel={
+              shell.geometry.showRail ? tMobile(language, 'mobile.base.tabletToggleSidebar') : undefined
+            }
+            style={styles.headerEdgeControl}
+          >
             <LiquidGlassSurface
               cornerRadius={22}
               glassStyle="regular"
               tintColor={theme.scheme === 'dark' ? 'rgba(28, 27, 26, 0.72)' : 'rgba(255, 255, 255, 0.74)'}
               contentStyle={styles.circleGlassBtn}
             >
-              <Reicon name="back" color={theme.colors.text} size={18} />
+              <Reicon name={shell.geometry.showRail ? 'sidebar' : 'back'} color={theme.colors.text} size={18} />
             </LiquidGlassSurface>
           </Pressable>
 

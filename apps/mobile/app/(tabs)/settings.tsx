@@ -9,6 +9,7 @@ import * as Sharing from 'expo-sharing';
 import { useRouter } from 'expo-router';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { OFFICIAL_RELAY_URLS, type QuietHoursConfig, type RelayEnvironment } from '@tidehand/remote-protocol';
+import { useTabletShell } from '../../src/components/AdaptiveTabletShell';
 import { useAppLock } from '../../src/components/AppLockGate';
 import { CapabilitiesOverviewModal } from '../../src/components/CapabilitiesOverviewModal';
 import { FLOATING_TAB_BAR_CLEARANCE } from '../../src/components/FloatingGlassTabBar';
@@ -106,6 +107,7 @@ function tapHaptic() {
 export default function SettingsTab() {
   const router = useRouter();
   const adaptive = useAdaptiveLayout();
+  const shell = useTabletShell();
   const {
     theme,
     mode,
@@ -292,7 +294,7 @@ export default function SettingsTab() {
         contentContainerStyle={{
           paddingHorizontal: adaptive.horizontalPadding,
           paddingTop: 12,
-          paddingBottom: FLOATING_TAB_BAR_CLEARANCE + 20,
+          paddingBottom: shell.geometry.showRail ? 32 : FLOATING_TAB_BAR_CLEARANCE + 20,
           gap: theme.space.lg + 2,
           width: '100%',
           maxWidth: adaptive.isWide ? adaptive.maxContentWidth : undefined,

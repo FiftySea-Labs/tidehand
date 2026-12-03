@@ -18,6 +18,7 @@ import { useIsFocused } from '@react-navigation/native';
 import Animated, { useAnimatedStyle, useSharedValue, withSpring } from 'react-native-reanimated';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { formatRemoteScheduleHuman } from '@tidehand/remote-protocol';
+import { useTabletShell } from '../../src/components/AdaptiveTabletShell';
 import { MobileFlowAvatar } from '../../src/components/EntityAvatar';
 import { FLOATING_TAB_BAR_CLEARANCE } from '../../src/components/FloatingGlassTabBar';
 import { FlowEditorModal } from '../../src/components/FlowEditorModal';
@@ -26,6 +27,7 @@ import { ScheduleOccurrencesModal } from '../../src/components/FlowStructuredRes
 import { GlobalSearchModal } from '../../src/components/GlobalSearchModal';
 import { Reicon } from '../../src/components/Reicon';
 import { useAdaptiveLayout } from '../../src/components/ResponsiveLayout';
+import { TabletEmptyDetailStage } from '../../src/components/TabletEmptyDetailStage';
 import { hasActiveModalKeyScope } from '../../src/features/keyboard/keyCommands';
 import { useKeyCommand } from '../../src/features/keyboard/useKeyCommand';
 import { SafeModal } from '../../src/components/SafeModal';
@@ -254,6 +256,7 @@ export default function FlowsTab() {
   const router = useRouter();
   const isFocused = useIsFocused();
   const adaptive = useAdaptiveLayout();
+  const shell = useTabletShell();
   const { segment: segmentParam } = useLocalSearchParams<{
     runId?: string;
     segment?: string;
@@ -628,6 +631,22 @@ export default function FlowsTab() {
     [language, segment, theme.colors.muted, theme.typography.base],
   );
 
+  const hostOnline = useHostSessionStore((s) => s.connectionState.kind === 'online');
+  const activeHostName = useHostSessionStore((s) => s.activeHost?.hostName);
+
+  if (shell.showSplitEmptyStage) {
+    return (
+      <TabletEmptyDetailStage
+        domain="flows"
+        language={language}
+        hostLabel={activeHostName}
+        isOnline={hostOnline}
+        showSidebarToggle={!shell.geometry.showDockedMaster}
+        onToggleSidebar={shell.toggleSidebar}
+      />
+    );
+  }
+
   return (
     <SafeAreaView
       style={[styles.screen, { backgroundColor: theme.colors.background }]}
@@ -718,7 +737,7 @@ export default function FlowsTab() {
         contentContainerStyle={{
           paddingHorizontal: adaptive.horizontalPadding,
           paddingTop: 4,
-          paddingBottom: FLOATING_TAB_BAR_CLEARANCE + 16,
+          paddingBottom: shell.geometry.showRail ? 28 : FLOATING_TAB_BAR_CLEARANCE + 16,
           width: '100%',
           maxWidth: adaptive.isWide ? adaptive.maxContentWidth : undefined,
           alignSelf: 'center',

@@ -42,7 +42,8 @@ export type ReiconName =
   | 'folder'
   | 'download'
   | 'alertCircle'
-  | 'refresh';
+  | 'refresh'
+  | 'sidebar';
 
 interface ReiconProps {
   name: ReiconName;
@@ -499,6 +500,12 @@ export const Reicon = React.memo(function Reicon({
               strokeLinecap="round"
               strokeLinejoin="round"
             />
+          </>
+        )}
+        {name === 'sidebar' && (
+          <>
+            <Rect x={3.8} y={4.8} width={16.4} height={14.4} rx={2.5} stroke={color} strokeWidth={strokeWidth} />
+            <Line x1={9.2} y1={4.8} x2={9.2} y2={19.2} stroke={color} strokeWidth={strokeWidth} />
           </>
         )}
       </Svg>

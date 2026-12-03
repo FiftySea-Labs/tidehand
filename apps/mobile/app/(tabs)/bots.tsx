@@ -15,6 +15,7 @@ import { type Href, useRouter } from 'expo-router';
 import { useIsFocused } from '@react-navigation/native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useShallow } from 'zustand/react/shallow';
+import { useTabletShell } from '../../src/components/AdaptiveTabletShell';
 import { BotEditorModal } from '../../src/components/BotEditorModal';
 import { MobileBotAvatar, MobileGroupAvatar } from '../../src/components/EntityAvatar';
 import { FLOATING_TAB_BAR_CLEARANCE } from '../../src/components/FloatingGlassTabBar';
@@ -23,6 +24,7 @@ import { GroupCreateModal } from '../../src/components/GroupChatModals';
 import { HostSwitcherModal } from '../../src/components/HostSwitcherModal';
 import { Reicon } from '../../src/components/Reicon';
 import { useAdaptiveLayout } from '../../src/components/ResponsiveLayout';
+import { TabletEmptyDetailStage } from '../../src/components/TabletEmptyDetailStage';
 import { hasActiveModalKeyScope } from '../../src/features/keyboard/keyCommands';
 import { useKeyCommand } from '../../src/features/keyboard/useKeyCommand';
 import {
@@ -272,6 +274,7 @@ export default function BotsTab() {
   const router = useRouter();
   const isFocused = useIsFocused();
   const adaptive = useAdaptiveLayout();
+  const shell = useTabletShell();
   const { theme } = useMobileTheme();
   const { language, connectionState, activeHost, effectiveAcl, hostCapabilities, hostPoolEntries } =
     useHostSessionStore(
@@ -814,12 +817,12 @@ export default function BotsTab() {
     () => ({
       paddingHorizontal: adaptive.horizontalPadding,
       paddingTop: 8,
-      paddingBottom: FLOATING_TAB_BAR_CLEARANCE + 16,
+      paddingBottom: shell.geometry.showRail ? 28 : FLOATING_TAB_BAR_CLEARANCE + 16,
       width: '100%' as const,
       maxWidth: adaptive.isWide ? adaptive.maxContentWidth : undefined,
       alignSelf: 'center' as const,
     }),
-    [adaptive.horizontalPadding, adaptive.isWide, adaptive.maxContentWidth],
+    [adaptive.horizontalPadding, adaptive.isWide, adaptive.maxContentWidth, shell.geometry.showRail],
   );
 
   const listHeader = useMemo(
@@ -866,6 +869,19 @@ export default function BotsTab() {
       theme.typography.base,
     ],
   );
+
+  if (shell.showSplitEmptyStage) {
+    return (
+      <TabletEmptyDetailStage
+        domain="bots"
+        language={language}
+        hostLabel={displayHostName(activeHost?.hostName)}
+        isOnline={isOnline}
+        showSidebarToggle={!shell.geometry.showDockedMaster}
+        onToggleSidebar={shell.toggleSidebar}
+      />
+    );
+  }
 
   return (
     <SafeAreaView

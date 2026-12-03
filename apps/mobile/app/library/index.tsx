@@ -16,6 +16,7 @@ import * as Haptics from 'expo-haptics';
 import { type Href, useRouter } from 'expo-router';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useShallow } from 'zustand/react/shallow';
+import { useTabletShell } from '../../src/components/AdaptiveTabletShell';
 import { LibraryDetailModal } from '../../src/components/LibraryDetailModal';
 import { LibrarySendToBotModal } from '../../src/components/LibrarySendToBotModal';
 import { Reicon, type ReiconName } from '../../src/components/Reicon';
@@ -307,6 +308,7 @@ const rowKeyExtractor = (row: LibraryFlatRow) => row.key;
 export default function MobileLibraryScreen() {
   const router = useRouter();
   const adaptive = useAdaptiveLayout();
+  const shell = useTabletShell();
   const { theme } = useMobileTheme();
   const { language, connectionState, effectiveAcl, hostCapabilities } = useHostSessionStore(
     useShallow((s) => ({
@@ -576,18 +578,20 @@ export default function MobileLibraryScreen() {
         ]}
       >
         <View style={styles.headerRow}>
-          <Pressable
-            onPress={() => {
-              tapLight();
-              if (router.canGoBack()) router.back();
-              else router.replace('/(tabs)/bots');
-            }}
-            hitSlop={10}
-            style={styles.backBtn}
-            testID="library.backButton"
-          >
-            <Reicon name="back" color={theme.colors.text} size={20} boxSize={24} />
-          </Pressable>
+          {!shell.geometry.showRail ? (
+            <Pressable
+              onPress={() => {
+                tapLight();
+                if (router.canGoBack()) router.back();
+                else router.replace('/(tabs)/bots');
+              }}
+              hitSlop={10}
+              style={styles.backBtn}
+              testID="library.backButton"
+            >
+              <Reicon name="back" color={theme.colors.text} size={20} boxSize={24} />
+            </Pressable>
+          ) : null}
 
           <View style={styles.titleWrap}>
             <Text style={{ color: theme.colors.text, fontSize: 20, fontWeight: '700', letterSpacing: -0.3 }}>

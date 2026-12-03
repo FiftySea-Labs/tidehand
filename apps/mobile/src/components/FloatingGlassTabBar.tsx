@@ -5,6 +5,7 @@ import * as Haptics from 'expo-haptics';
 import Animated, { useAnimatedStyle, useSharedValue, withSpring } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useMobileTheme } from '../theme/ThemeProvider';
+import { useTabletShell } from './AdaptiveTabletShell';
 import { LiquidGlassSurface } from './LiquidGlassSurface';
 import { Reicon, type ReiconName } from './Reicon';
 
@@ -26,6 +27,7 @@ export const FloatingGlassTabBar = React.memo(function FloatingGlassTabBar({
 }: BottomTabBarProps) {
   const { theme } = useMobileTheme();
   const insets = useSafeAreaInsets();
+  const shell = useTabletShell();
   const [innerWidth, setInnerWidth] = useState(0);
   const count = Math.max(state.routes.length, 1);
   const activeIndex = useSharedValue(state.index);
@@ -56,6 +58,11 @@ export const FloatingGlassTabBar = React.memo(function FloatingGlassTabBar({
   const bottomOffset = Math.max(insets.bottom - 4, 12);
   const isDark = theme.scheme === 'dark';
   const activePillBg = isDark ? 'rgba(255, 255, 255, 0.13)' : 'rgba(24, 24, 24, 0.065)';
+
+  // Hide the bottom floating capsule whenever the left Navigation Rail is active (`width >= 700`).
+  if (shell.geometry.showRail) {
+    return null;
+  }
 
   return (
     <View pointerEvents="box-none" style={[styles.dockHost, { bottom: bottomOffset }]}>

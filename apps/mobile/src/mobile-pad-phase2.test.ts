@@ -1,0 +1,322 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import test from 'node:test';
+import {
+  clampMasterWidth,
+  computeTabletShellGeometry,
+  resolveMasterSelectNavigationMode,
+  resolveTabletAndroidBackAction,
+  resolveTabletRouteContext,
+  TABLET_DETAIL_MIN_WIDTH,
+  TABLET_MASTER_DEFAULT_WIDTH,
+  TABLET_MASTER_MAX_WIDTH,
+  TABLET_MASTER_MIN_WIDTH,
+  TABLET_RAIL_WIDTH,
+} from './features/navigation/tabletShell';
+
+const mobileRoot = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..');
+
+test('Pad Phase 2 (AC-P2-1): resolveTabletRouteContext classifies every mobile route and entity selection', () => {
+  const root = resolveTabletRouteContext('/');
+  assert.equal(root.domain, 'bots');
+  assert.equal(root.isDetail, false);
+  assert.equal(root.supportsSplitMaster, true);
+  assert.equal(root.hideRail, false);
+
+  const botDetail = resolveTabletRouteContext('/bots/bot%20alpha?sessionId=s1');
+  assert.equal(botDetail.domain, 'bots');
+  assert.equal(botDetail.isDetail, true);
+  assert.equal(botDetail.isSubDetail, false);
+  assert.equal(botDetail.activeEntityKind, 'bot');
+  assert.equal(botDetail.activeEntityId, 'bot alpha');
+
+  const groupDetail = resolveTabletRouteContext('/groups/grp-1');
+  assert.equal(groupDetail.domain, 'bots');
+  assert.equal(groupDetail.isDetail, true);
+  assert.equal(groupDetail.activeEntityKind, 'group');
+  assert.equal(groupDetail.activeEntityId, 'grp-1');
+
+  const flowDetail = resolveTabletRouteContext('/flows/flow-42');
+  assert.equal(flowDetail.domain, 'flows');
+  assert.equal(flowDetail.isDetail, true);
+  assert.equal(flowDetail.isSubDetail, false);
+  assert.equal(flowDetail.activeEntityKind, 'flow');
+  assert.equal(flowDetail.activeEntityId, 'flow-42');
+
+  const runSubDetail = resolveTabletRouteContext('/flows/flow-42/runs/run-99');
+  assert.equal(runSubDetail.domain, 'flows');
+  assert.equal(runSubDetail.isDetail, true);
+  assert.equal(runSubDetail.isSubDetail, true);
+  assert.equal(runSubDetail.activeEntityId, 'flow-42');
+
+  for (const singleCanvasPath of ['/(tabs)/inbox', '/library', '/(tabs)/settings']) {
+    const ctx = resolveTabletRouteContext(singleCanvasPath);
+    assert.equal(ctx.supportsSplitMaster, false);
+    assert.equal(ctx.hideRail, false);
+  }
+
+  for (const modalPath of ['/pair', '/incoming-share']) {
+    const ctx = resolveTabletRouteContext(modalPath);
+    assert.equal(ctx.domain, 'modal');
+    assert.equal(ctx.hideRail, true);
+    assert.equal(ctx.supportsSplitMaster, false);
+  }
+});
+
+test('Pad Phase 2 (AC-P2-1b): computeTabletShellGeometry enforces 3-tier widths, clamping, and auto-collapse', () => {
+  const botDetail = resolveTabletRouteContext('/bots/b-1');
+  const runDetail = resolveTabletRouteContext('/flows/f-1/runs/r-1');
+  const libraryCtx = resolveTabletRouteContext('/library');
+  const pairCtx = resolveTabletRouteContext('/pair');
+
+  // Compact phone: zero extra chrome, full swipe-back preserved.
+  const phone = computeTabletShellGeometry({
+    windowWidth: 390,
+    leftInset: 0,
+    requestedMasterWidth: TABLET_MASTER_DEFAULT_WIDTH,
+    userCollapsed: false,
+    autoCollapseCount: 0,
+    userOverrideExpanded: false,
+    routeContext: botDetail,
+  });
+  assert.equal(phone.sizeClass, 'compact');
+  assert.equal(phone.showRail, false);
+  assert.equal(phone.showDockedMaster, false);
+  assert.equal(phone.canUseOverlayDrawer, false);
+  assert.equal(phone.detailPaneWidth, 390);
+  assert.equal(phone.disableDetailRootSwipeBack, false);
+
+  // Medium tablet portrait (820pt): Rail + single-pane Detail + overlay drawer eligibility.
+  const medium = computeTabletShellGeometry({
+    windowWidth: 820,
+    leftInset: 0,
+    requestedMasterWidth: TABLET_MASTER_DEFAULT_WIDTH,
+    userCollapsed: false,
+    autoCollapseCount: 0,
+    userOverrideExpanded: false,
+    routeContext: botDetail,
+  });
+  assert.equal(medium.sizeClass, 'medium');
+  assert.equal(medium.showRail, true);
+  assert.equal(medium.railWidth, TABLET_RAIL_WIDTH);
+  assert.equal(medium.showDockedMaster, false);
+  assert.equal(medium.canUseOverlayDrawer, true);
+  assert.equal(medium.detailPaneWidth, 820 - TABLET_RAIL_WIDTH);
+  assert.equal(medium.disableDetailRootSwipeBack, true);
+
+  // Expanded landscape (1180pt): Rail + 300pt Master + Detail stage.
+  const expanded = computeTabletShellGeometry({
+    windowWidth: 1180,
+    leftInset: 0,
+    requestedMasterWidth: TABLET_MASTER_DEFAULT_WIDTH,
+    userCollapsed: false,
+    autoCollapseCount: 0,
+    userOverrideExpanded: false,
+    routeContext: botDetail,
+  });
+  assert.equal(expanded.sizeClass, 'expanded');
+  assert.equal(expanded.showRail, true);
+  assert.equal(expanded.showDockedMaster, true);
+  assert.equal(expanded.masterWidth, TABLET_MASTER_DEFAULT_WIDTH);
+  assert.equal(expanded.detailPaneWidth, 1180 - TABLET_RAIL_WIDTH - TABLET_MASTER_DEFAULT_WIDTH);
+  assert.equal(expanded.disableDetailRootSwipeBack, true);
+
+  // Sub-detail (/flows/:id/runs/:runId) keeps swipe-back enabled so users can return to Flow detail.
+  const subDetail = computeTabletShellGeometry({
+    windowWidth: 1180,
+    leftInset: 0,
+    requestedMasterWidth: TABLET_MASTER_DEFAULT_WIDTH,
+    userCollapsed: false,
+    autoCollapseCount: 0,
+    userOverrideExpanded: false,
+    routeContext: runDetail,
+  });
+  assert.equal(subDetail.showDockedMaster, true);
+  assert.equal(subDetail.disableDetailRootSwipeBack, false);
+
+  // Auto-collapse (e.g., Flow DAG canvas) folds docked Master and yields full width until overridden.
+  const autoCollapsed = computeTabletShellGeometry({
+    windowWidth: 1180,
+    leftInset: 0,
+    requestedMasterWidth: TABLET_MASTER_DEFAULT_WIDTH,
+    userCollapsed: false,
+    autoCollapseCount: 1,
+    userOverrideExpanded: false,
+    routeContext: botDetail,
+  });
+  assert.equal(autoCollapsed.showDockedMaster, false);
+  assert.equal(autoCollapsed.detailPaneWidth, 1180 - TABLET_RAIL_WIDTH);
+
+  const userOverridden = computeTabletShellGeometry({
+    windowWidth: 1180,
+    leftInset: 0,
+    requestedMasterWidth: TABLET_MASTER_DEFAULT_WIDTH,
+    userCollapsed: false,
+    autoCollapseCount: 1,
+    userOverrideExpanded: true,
+    routeContext: botDetail,
+  });
+  assert.equal(userOverridden.showDockedMaster, true);
+
+  // Single-canvas Library gets full width beside Rail; Pairing hides Rail completely.
+  const libraryGeom = computeTabletShellGeometry({
+    windowWidth: 1180,
+    requestedMasterWidth: TABLET_MASTER_DEFAULT_WIDTH,
+    userCollapsed: false,
+    autoCollapseCount: 0,
+    userOverrideExpanded: false,
+    routeContext: libraryCtx,
+  });
+  assert.equal(libraryGeom.showRail, true);
+  assert.equal(libraryGeom.showDockedMaster, false);
+
+  const pairGeom = computeTabletShellGeometry({
+    windowWidth: 1180,
+    requestedMasterWidth: TABLET_MASTER_DEFAULT_WIDTH,
+    userCollapsed: false,
+    autoCollapseCount: 0,
+    userOverrideExpanded: false,
+    routeContext: pairCtx,
+  });
+  assert.equal(pairGeom.showRail, false);
+  assert.equal(pairGeom.detailPaneWidth, 1180);
+
+  // Master width clamping honors 260..380pt AND detailPaneWidth >= 520pt floor at 960pt.
+  assert.equal(clampMasterWidth(120, 1000), TABLET_MASTER_MIN_WIDTH);
+  assert.equal(clampMasterWidth(500, 1200), TABLET_MASTER_MAX_WIDTH);
+  const at960Remaining = 960 - TABLET_RAIL_WIDTH; // 892
+  const clampedAt960 = clampMasterWidth(TABLET_MASTER_MAX_WIDTH, at960Remaining);
+  assert.equal(clampedAt960, at960Remaining - TABLET_DETAIL_MIN_WIDTH);
+  assert.ok(at960Remaining - clampedAt960 >= TABLET_DETAIL_MIN_WIDTH);
+
+  // Navigation mode: replace on peer detail switches, push from tab root.
+  assert.equal(resolveMasterSelectNavigationMode(botDetail), 'replace');
+  assert.equal(resolveMasterSelectNavigationMode(resolveTabletRouteContext('/(tabs)/bots')), 'push');
+});
+
+test('Pad Phase 2 (AC-P2-5): resolveTabletAndroidBackAction enforces deterministic back priority', () => {
+  const botsRoot = resolveTabletRouteContext('/(tabs)/bots');
+  const botDetail = resolveTabletRouteContext('/bots/b-1');
+  const flowDetail = resolveTabletRouteContext('/flows/f-1');
+  const runDetail = resolveTabletRouteContext('/flows/f-1/runs/r-1');
+  const libraryCtx = resolveTabletRouteContext('/library');
+
+  // Compact mode or open modal yields immediately.
+  assert.equal(
+    resolveTabletAndroidBackAction({
+      showRail: false,
+      hasModalScope: false,
+      overlayDrawerOpen: false,
+      routeContext: flowDetail,
+      showDockedMaster: false,
+    }),
+    'passthrough',
+  );
+  assert.equal(
+    resolveTabletAndroidBackAction({
+      showRail: true,
+      hasModalScope: true,
+      overlayDrawerOpen: true,
+      routeContext: flowDetail,
+      showDockedMaster: false,
+    }),
+    'passthrough',
+  );
+
+  // Overlay drawer closes before navigating away.
+  assert.equal(
+    resolveTabletAndroidBackAction({
+      showRail: true,
+      hasModalScope: false,
+      overlayDrawerOpen: true,
+      routeContext: botDetail,
+      showDockedMaster: false,
+    }),
+    'closeDrawer',
+  );
+
+  // Sub-detail pops back to parent Flow detail.
+  assert.equal(
+    resolveTabletAndroidBackAction({
+      showRail: true,
+      hasModalScope: false,
+      overlayDrawerOpen: false,
+      routeContext: runDetail,
+      showDockedMaster: true,
+    }),
+    'passthrough',
+  );
+
+  // Non-bots domains return to BOTs instead of exiting the app abruptly.
+  assert.equal(
+    resolveTabletAndroidBackAction({
+      showRail: true,
+      hasModalScope: false,
+      overlayDrawerOpen: false,
+      routeContext: libraryCtx,
+      showDockedMaster: false,
+    }),
+    'navigateBots',
+  );
+  assert.equal(
+    resolveTabletAndroidBackAction({
+      showRail: true,
+      hasModalScope: false,
+      overlayDrawerOpen: false,
+      routeContext: flowDetail,
+      showDockedMaster: true,
+    }),
+    'navigateBots',
+  );
+
+  // Medium BOT detail returns to BOTs root; BOTs root hands back to Android OS.
+  assert.equal(
+    resolveTabletAndroidBackAction({
+      showRail: true,
+      hasModalScope: false,
+      overlayDrawerOpen: false,
+      routeContext: botDetail,
+      showDockedMaster: false,
+    }),
+    'navigateBotsRoot',
+  );
+  assert.equal(
+    resolveTabletAndroidBackAction({
+      showRail: true,
+      hasModalScope: false,
+      overlayDrawerOpen: false,
+      routeContext: botsRoot,
+      showDockedMaster: true,
+    }),
+    'passthrough',
+  );
+});
+
+test('Pad Phase 2 (AC-P2-2/3/4/6): shell tree stability, sidebar toggles, DAG auto-collapse, and tab bar hiding are wired', () => {
+  const rootLayout = fs.readFileSync(path.join(mobileRoot, 'app/_layout.tsx'), 'utf8');
+  assert.ok(rootLayout.includes('<AdaptiveTabletShell>'));
+  assert.ok(rootLayout.includes("animation: (isWide ? 'fade' : 'default')"));
+
+  const shellSrc = fs.readFileSync(path.join(mobileRoot, 'src/components/AdaptiveTabletShell.tsx'), 'utf8');
+  assert.ok(shellSrc.includes('key="detail-stage"'));
+  assert.ok(shellSrc.includes("useKeyCommand(\n    'toggleSidebar'") || shellSrc.includes("'toggleSidebar'"));
+  assert.ok(shellSrc.includes('enterModalKeyScope()'));
+  assert.ok(shellSrc.includes('BackHandler.addEventListener'));
+
+  const tabBarSrc = fs.readFileSync(path.join(mobileRoot, 'src/components/FloatingGlassTabBar.tsx'), 'utf8');
+  assert.ok(tabBarSrc.includes('shell.geometry.showRail'));
+
+  const botScreen = fs.readFileSync(path.join(mobileRoot, 'app/bots/[botId]/index.tsx'), 'utf8');
+  assert.ok(botScreen.includes('useSplitDetailRoot()'));
+  assert.ok(botScreen.includes("shell.geometry.showRail ? 'sidebar' : 'back'"));
+
+  const groupScreen = fs.readFileSync(path.join(mobileRoot, 'app/groups/[groupId]/index.tsx'), 'utf8');
+  assert.ok(groupScreen.includes('useSplitDetailRoot()'));
+  assert.ok(groupScreen.includes("shell.geometry.showRail ? 'sidebar' : 'back'"));
+
+  const flowScreen = fs.readFileSync(path.join(mobileRoot, 'app/flows/[flowId]/index.tsx'), 'utf8');
+  assert.ok(flowScreen.includes('useSplitDetailRoot()'));
+  assert.ok(flowScreen.includes("useTabletAutoCollapse('flow-dag'"));
+  assert.ok(flowScreen.includes("shell.geometry.showRail ? 'sidebar' : 'back'"));
+});
