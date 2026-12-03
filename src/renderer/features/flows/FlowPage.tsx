@@ -714,7 +714,7 @@ export function FlowPage(props: { flow: Flow; panel: WorkspacePanel; runId?: str
                           togglePaused();
                         }}
                       >
-                        <Icon name={props.flow.paused ? 'play' : 'clock'} />
+                        <Icon name={props.flow.paused ? 'play' : 'pause'} size="sm" />
                         <span>{props.flow.paused ? t('desktop.flows.resume') : t('desktop.flows.pause')}</span>
                       </button>
                     </Show>
@@ -726,7 +726,7 @@ export function FlowPage(props: { flow: Flow; panel: WorkspacePanel; runId?: str
                         exportFlowFile();
                       }}
                     >
-                      <Icon name="copy" />
+                      <Icon name="download" size="sm" />
                       <span>{t('desktop.flows.exportFlowJson')}</span>
                     </button>
                     <button
@@ -737,18 +737,18 @@ export function FlowPage(props: { flow: Flow; panel: WorkspacePanel; runId?: str
                         setImporting(true);
                       }}
                     >
-                      <Icon name="upload" />
+                      <Icon name="upload" size="sm" />
                       <span>{t('desktop.flows.importFlowJson')}</span>
                     </button>
                     <button
                       type="button"
-                      class="nav-link danger-link"
+                      class={['nav-link', { 'danger-link': !props.flow.archived }]}
                       onClick={() => {
                         moreMenuRef?.hidePopover?.();
                         setArchiveConfirm(true);
                       }}
                     >
-                      <Icon name="trash" />
+                      <Icon name={props.flow.archived ? 'restore' : 'archive'} size="sm" />
                       <span>
                         {props.flow.archived ? t('desktop.flows.restoreFlow') : t('desktop.flows.archiveFlow')}
                       </span>

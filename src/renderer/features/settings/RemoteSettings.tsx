@@ -1,9 +1,17 @@
 import QRCode from 'qrcode';
 import { createEffect, createMemo, createSignal, For, Show } from 'solid-js';
-import type { BotGrantMode, PrincipalRolePreset } from '@tidehand/remote-protocol';
+import {
+  resolveClientConnectionIndicator,
+  resolveHostServiceIndicator,
+  resolveRouteConnectionIndicator,
+  type BotGrantMode,
+  type ConnectionIndicatorStatus,
+  type PrincipalRolePreset,
+} from '@tidehand/remote-protocol';
 import { createHostAction, createHostQuery, invoke, refreshHostViews } from '../../app/host';
 import { usePreferences } from '../../i18n/preferences';
 import { Action, ChoiceGroup, Empty, Modal } from '../../ui/components';
+import { ConnectionDot, connectionStatusLabel } from '../../ui/ConnectionDot';
 import { Icon } from '../../ui/icons';
 import { ErrorNotice, Loading, SwitchField, timestamp } from '../../ui/live';
 import { SelectMenu } from '../../ui/SelectMenu';
@@ -492,21 +500,42 @@ export function RemoteSettings(props: { desktop?: boolean }) {
     return map;
   });
 
+  function chipClassForConnection(status: ConnectionIndicatorStatus): string {
+    switch (status) {
+      case 'lan':
+        return 'passed';
+      case 'relay':
+        return 'info';
+      case 'connecting':
+        return 'warn';
+      default:
+        return '';
+    }
+  }
+
   const statusBadge = createMemo(() => {
     const current = state();
     if (!current || !current.settings.enabled) {
-      return { tone: 'paused', chip: '', label: t('common.state.paused') };
+      return {
+        status: 'disconnected' as ConnectionIndicatorStatus,
+        chip: '',
+        label: t('desktop.nav.connectionDisconnected'),
+      };
     }
-    if (current.relay.status === 'online') {
-      return { tone: 'active', chip: 'passed', label: t('desktop.settingsRemote.encryptedRelayOnline') };
-    }
-    if (current.lan.listening) {
-      return { tone: 'active', chip: 'passed', label: t('desktop.settingsRemote.lanReady') };
-    }
-    if (current.relay.status === 'error') {
-      return { tone: 'warn', chip: 'warn', label: t('desktop.settingsRemote.relayError') };
-    }
-    return { tone: '', chip: '', label: t('domain.status.connecting') };
+    const indicator = resolveHostServiceIndicator({
+      enabled: current.settings.enabled,
+      lanListening: current.lan.listening,
+      relayStatus: current.relay.status,
+    });
+    const label =
+      current.relay.status === 'error' && !current.lan.listening
+        ? t('desktop.settingsRemote.relayError')
+        : connectionStatusLabel(indicator.status);
+    return {
+      status: indicator.status,
+      chip: chipClassForConnection(indicator.status),
+      label,
+    };
   });
 
   async function toggleEnabled(enabled: boolean) {
@@ -1189,7 +1218,7 @@ export function RemoteSettings(props: { desktop?: boolean }) {
           <div class="remote-heading">
             <h2>{t('desktop.base.remote')}</h2>
             <span class={`status-chip ${statusBadge().chip}`}>
-              <span class={`status-dot ${statusBadge().tone}`} />
+              <ConnectionDot status={statusBadge().status} />
               {statusBadge().label}
             </span>
           </div>
@@ -1664,19 +1693,13 @@ export function RemoteSettings(props: { desktop?: boolean }) {
                       const isRenaming = () => renamingId() === device.id;
                       const isConfirmingRevoke = () => confirmRevokeId() === device.id;
 
+                      const deviceIndicator = () => resolveRouteConnectionIndicator(Boolean(route()), route());
+
                       return (
                         <li class="live-row remote-device-row">
                           <div class="remote-device-main">
                             <div class="remote-device-title">
-                              <span
-                                class={
-                                  route()
-                                    ? 'status-dot active'
-                                    : device.status === 'disabled'
-                                      ? 'status-dot warn'
-                                      : 'status-dot paused'
-                                }
-                              />
+                              <ConnectionDot status={deviceIndicator().status} />
                               <Show
                                 when={!isRenaming()}
                                 fallback={
@@ -1698,13 +1721,9 @@ export function RemoteSettings(props: { desktop?: boolean }) {
                                 <strong class="remote-device-name">{device.name}</strong>
                               </Show>
                               <Show when={route()}>
-                                {(r) => (
-                                  <span class="status-chip passed">
-                                    {r() === 'lan'
-                                      ? t('desktop.nav.lan')
-                                      : r() === 'overlay'
-                                        ? t('desktop.nav.virtualLan')
-                                        : t('desktop.settingsRemote.encryptedRelay')}
+                                {(_r) => (
+                                  <span class={`status-chip ${chipClassForConnection(deviceIndicator().status)}`}>
+                                    {connectionStatusLabel(deviceIndicator().status)}
                                   </span>
                                 )}
                               </Show>
@@ -1822,6 +1841,7 @@ export function RemoteSettings(props: { desktop?: boolean }) {
                       const isRenaming = () => renamingRemoteHostId() === remoteHost.hostId;
                       const isConfirmingRemove = () => confirmRemoveRemoteHostId() === remoteHost.hostId;
                       const isOnline = () => remoteHost.connectionState.kind === 'online';
+                      const hostIndicator = () => resolveClientConnectionIndicator(remoteHost.connectionState);
                       const roleLabel = () => {
                         const preset = remoteHost.effectiveAcl?.preset;
                         if (preset === 'family') return t('desktop.nav.family');
@@ -1833,7 +1853,7 @@ export function RemoteSettings(props: { desktop?: boolean }) {
                         <li class="live-row remote-device-row">
                           <div class="remote-device-main">
                             <div class="remote-device-title">
-                              <span class={isOnline() ? 'status-dot active' : 'status-dot warn'} />
+                              <ConnectionDot status={hostIndicator().status} />
                               <Show
                                 when={!isRenaming()}
                                 fallback={
@@ -1880,24 +1900,9 @@ export function RemoteSettings(props: { desktop?: boolean }) {
                               >
                                 <strong class="remote-device-name">{remoteHost.alias}</strong>
                               </Show>
-                              <Show
-                                when={isOnline()}
-                                fallback={
-                                  <span class="status-chip warn">
-                                    {remoteHost.connectionState.kind === 'connecting'
-                                      ? t('domain.status.connecting')
-                                      : t('desktop.nav.reconnecting')}
-                                  </span>
-                                }
-                              >
-                                <span class="status-chip passed">
-                                  {remoteHost.route === 'lan'
-                                    ? t('desktop.nav.lan')
-                                    : remoteHost.route === 'overlay'
-                                      ? t('desktop.nav.virtualLan')
-                                      : t('desktop.settingsRemote.encryptedRelay')}
-                                </span>
-                              </Show>
+                              <span class={`status-chip ${chipClassForConnection(hostIndicator().status)}`}>
+                                {connectionStatusLabel(hostIndicator().status)}
+                              </span>
                               <span class="status-chip">{roleLabel()}</span>
                               <Show when={isActive()}>
                                 <span class="status-chip">{t('desktop.settingsRemote.active')}</span>

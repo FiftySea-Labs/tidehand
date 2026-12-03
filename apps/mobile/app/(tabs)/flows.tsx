@@ -631,7 +631,8 @@ export default function FlowsTab() {
     [language, segment, theme.colors.muted, theme.typography.base],
   );
 
-  const hostOnline = useHostSessionStore((s) => s.connectionState.kind === 'online');
+  const hostConnectionState = useHostSessionStore((s) => s.connectionState);
+  const hostOnline = hostConnectionState.kind === 'online';
   const activeHostName = useHostSessionStore((s) => s.activeHost?.hostName);
 
   return (
@@ -646,6 +647,7 @@ export default function FlowsTab() {
           language={language}
           hostLabel={activeHostName}
           isOnline={hostOnline}
+          connectionState={hostConnectionState}
           showSidebarToggle={!shell.geometry.showDockedMaster}
           onToggleSidebar={shell.toggleSidebar}
         />

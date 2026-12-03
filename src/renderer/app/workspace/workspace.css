@@ -93,7 +93,8 @@
 }
 .entity-scroll {
   min-height: 0;
-  overflow: auto;
+  overflow-x: hidden;
+  overflow-y: auto;
   scrollbar-width: thin;
 }
 .entity-scroll.is-full-bleed {

@@ -296,8 +296,13 @@ export function GroupSessionPopover(props: {
                           onClick={(e) => e.stopPropagation()}
                         >
                           <Show when={!sess.archived}>
-                            <button type="button" role="menuitem" class="nav-link" onClick={() => togglePin(sess)}>
-                              <Icon name="pin" />
+                            <button
+                              type="button"
+                              role="menuitem"
+                              class={['nav-link', { 'is-pinned': sess.pinned }]}
+                              onClick={() => togglePin(sess)}
+                            >
+                              <Icon name="pin" size="sm" filled={sess.pinned} />
                               <span>
                                 {sess.pinned ? t('common.session.actionUnpin') : t('common.session.actionPin')}
                               </span>

@@ -95,7 +95,7 @@ export const TabletNavigationRail = React.memo(function TabletNavigationRail(pro
       >
         {active ? <View style={[styles.activeIndicator, { backgroundColor: theme.colors.accent }]} /> : null}
         <View style={styles.iconWrap}>
-          <Reicon name={item.icon} color={tint} size={19} strokeWidth={active ? 1.8 : 1.5} />
+          <Reicon name={item.icon} color={tint} size={18} strokeWidth={active ? 1.75 : 1.5} />
           {item.badge !== undefined && item.badge > 0 ? (
             <View
               style={[

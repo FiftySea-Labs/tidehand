@@ -168,6 +168,8 @@
   border-radius: 18px;
   overflow-wrap: anywhere;
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
   gap: 8px;
 }
 .message-quote-ref {
@@ -214,6 +216,7 @@
 }
 .message-copy {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   justify-items: start;
   gap: 8px;
   min-width: 0;
@@ -224,6 +227,8 @@
   flex-wrap: wrap;
   gap: 6px 8px;
   align-items: center;
+  width: 100%;
+  min-width: 0;
 }
 .message-author .avatar-small {
   width: 22px;
@@ -938,6 +943,7 @@
   border-radius: var(--radius-pill);
   color: var(--muted);
   font-size: 12.5px;
+  line-height: 1.2;
   font-weight: 500;
   transition:
     background-color var(--motion-fast) var(--ease-out),
@@ -954,9 +960,7 @@
   white-space: nowrap;
 }
 .model-link > .icon {
-  width: 15px;
-  height: 15px;
-  flex: 0 0 15px;
+  flex: none;
 }
 .composer-policy-wrap {
   position: relative;
@@ -1591,6 +1595,7 @@
 @media (hover: none) {
   .file-link > .icon,
   .message-actions,
+  .assistant-fold-pill,
   .session-row-actions {
     opacity: 1;
   }
@@ -2966,6 +2971,7 @@
 .mention-chip .icon {
   width: 12px;
   height: 12px;
+  flex: none;
   align-self: center;
 }
 
@@ -2974,6 +2980,7 @@
    ========================================================================== */
 .user-msg-fold {
   position: relative;
+  min-width: 0;
 }
 .user-msg-fold.is-collapsed {
   max-height: 9.6em;
@@ -3003,19 +3010,21 @@
   background: var(--raised);
   color: var(--text-secondary);
   font-size: 12px;
+  line-height: 1.25;
   font-weight: 500;
   cursor: pointer;
   transition:
-    background-color var(--duration-fast) ease,
-    color var(--duration-fast) ease;
+    background-color var(--motion-fast) var(--ease-out),
+    color var(--motion-fast) var(--ease-out);
 }
 .user-msg-fold-btn:hover {
   background: var(--hover);
   color: var(--text);
 }
 .user-msg-fold-btn .icon {
-  width: 13px;
-  height: 13px;
+  width: 14px;
+  height: 14px;
+  flex: none;
 }
 
 .assistant-fold-pill {
@@ -3029,13 +3038,16 @@
   background: var(--raised);
   color: var(--muted);
   font-size: 11.5px;
+  line-height: 1.25;
   font-weight: 500;
+  white-space: nowrap;
+  flex: none;
   cursor: pointer;
   opacity: 0;
   transition:
-    opacity var(--duration-fast) ease,
-    background-color var(--duration-fast) ease,
-    color var(--duration-fast) ease;
+    opacity var(--motion-fast) var(--ease-out),
+    background-color var(--motion-fast) var(--ease-out),
+    color var(--motion-fast) var(--ease-out);
 }
 .message-bot:hover .assistant-fold-pill,
 .message-bot:focus-within .assistant-fold-pill {
@@ -3046,27 +3058,43 @@
   color: var(--text);
 }
 .assistant-fold-pill .icon {
-  width: 13px;
-  height: 13px;
+  width: 14px;
+  height: 14px;
+  flex: none;
 }
 
 .assistant-folded-card {
   display: flex;
   align-items: center;
   gap: 10px;
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+  overflow: hidden;
   padding: 10px 14px;
   border-radius: 14px;
   border: 1px solid var(--line);
   background: var(--quiet);
+  cursor: pointer;
+  transition:
+    background-color var(--motion-fast) var(--ease-out),
+    border-color var(--motion-fast) var(--ease-out);
+}
+.assistant-folded-card:hover {
+  background: var(--hover);
+  border-color: var(--field-line);
 }
 .assistant-folded-copy {
   display: flex;
   flex-direction: column;
   gap: 2px;
   min-width: 0;
-  flex: 1;
+  flex: 1 1 0;
 }
 .assistant-folded-copy strong {
+  display: block;
+  min-width: 0;
   font-size: 13.5px;
   font-weight: 600;
   color: var(--text);
@@ -3075,8 +3103,13 @@
   white-space: nowrap;
 }
 .assistant-folded-copy span {
+  display: block;
+  min-width: 0;
   font-size: 12px;
   color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .assistant-expand-pill {
   flex: none;
@@ -3089,15 +3122,21 @@
   background: var(--raised);
   color: var(--text);
   font-size: 12px;
+  line-height: 1.25;
   font-weight: 600;
+  white-space: nowrap;
   cursor: pointer;
+  transition:
+    background-color var(--motion-fast) var(--ease-out),
+    border-color var(--motion-fast) var(--ease-out);
 }
 .assistant-expand-pill:hover {
   background: var(--hover);
 }
 .assistant-expand-pill .icon {
-  width: 13px;
-  height: 13px;
+  width: 14px;
+  height: 14px;
+  flex: none;
 }
 
 /* ==========================================================================

@@ -15,8 +15,10 @@ import { type Href, useRouter } from 'expo-router';
 import { useIsFocused } from '@react-navigation/native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useShallow } from 'zustand/react/shallow';
+import { resolveClientConnectionIndicator } from '@tidehand/remote-protocol';
 import { useTabletShell } from '../../src/components/AdaptiveTabletShell';
 import { BotEditorModal } from '../../src/components/BotEditorModal';
+import { ConnectionDot } from '../../src/components/ConnectionDot';
 import { MobileBotAvatar, MobileGroupAvatar } from '../../src/components/EntityAvatar';
 import { FLOATING_TAB_BAR_CLEARANCE } from '../../src/components/FloatingGlassTabBar';
 import { GlobalSearchModal } from '../../src/components/GlobalSearchModal';
@@ -398,7 +400,6 @@ export default function BotsTab() {
   );
 
   const isOnline = connectionState.kind === 'online';
-  const isLan = isOnline && (connectionState.route === 'lan' || connectionState.route === 'overlay');
   const ownerAccess = isOwnerAcl(effectiveAcl);
   const allowCreateBot = canCreateBotOnHost(effectiveAcl, hostCapabilities);
   const allowGlobalSearch = canGlobalSearchOnHost(hostCapabilities);
@@ -882,6 +883,7 @@ export default function BotsTab() {
           language={language}
           hostLabel={displayHostName(activeHost?.hostName)}
           isOnline={isOnline}
+          connectionState={connectionState}
           showSidebarToggle={!shell.geometry.showDockedMaster}
           onToggleSidebar={shell.toggleSidebar}
         />
@@ -912,18 +914,7 @@ export default function BotsTab() {
                   }}
                   style={[styles.hostPill, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border }]}
                 >
-                  <View
-                    style={[
-                      styles.dot,
-                      {
-                        backgroundColor: isOnline
-                          ? isLan
-                            ? theme.colors.success
-                            : theme.colors.accent
-                          : theme.colors.muted,
-                      },
-                    ]}
-                  />
+                  <ConnectionDot status={resolveClientConnectionIndicator(connectionState).status} size={8} />
                   <Text
                     style={{ color: theme.colors.text, fontSize: 12.5, fontWeight: '500', maxWidth: 112 }}
                     numberOfLines={1}

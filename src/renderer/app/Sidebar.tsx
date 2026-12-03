@@ -1,4 +1,5 @@
 import type { AvatarLiveState, EntityAvatarConfig } from '@tidehand/avatar-kit';
+import { resolveClientConnectionIndicator } from '@tidehand/remote-protocol';
 import { createEffect, createMemo, createSignal, For, onCleanup, Show } from 'solid-js';
 import { Avatar } from '../features/bots/Avatar';
 import { FlowAvatar } from '../features/flows/FlowAvatar';
@@ -7,6 +8,7 @@ import type { BotGroup, GroupChat, SidebarItemRef, SidebarSortMode } from '../fe
 import type { RemoteHostPublicEntry } from '../features/remote/remote-clients-types';
 import { usePreferences } from '../i18n/preferences';
 import { ChoiceGroup } from '../ui/components';
+import { ConnectionDot, connectionStatusLabel } from '../ui/ConnectionDot';
 import { Icon } from '../ui/icons';
 import { href, operationsItems, type EntityKind } from './navigation';
 import '../features/groups/groups.css';
@@ -45,14 +47,6 @@ type UnifiedRosterItem =
       groupChat: GroupChat;
       memberBots: EntityRow[];
     };
-
-function hostDotClass(entry?: RemoteHostPublicEntry): string {
-  if (!entry) return 'host-dot host-dot-local';
-  if (entry.connectionState.kind === 'online') {
-    return entry.route === 'lan' || entry.route === 'overlay' ? 'host-dot host-dot-lan' : 'host-dot host-dot-relay';
-  }
-  return 'host-dot host-dot-warn';
-}
 
 function readCollapsedSet(hostId: string): Set<string> {
   try {
@@ -304,20 +298,7 @@ export function Sidebar(props: {
   }
 
   function routeTag(entry: RemoteHostPublicEntry): string {
-    if (entry.connectionState.kind === 'online') {
-      return entry.route === 'lan'
-        ? t('desktop.nav.lan')
-        : entry.route === 'overlay'
-          ? t('desktop.nav.virtualLan')
-          : t('desktop.nav.relay');
-    }
-    if (entry.connectionState.kind === 'connecting') {
-      return t('domain.status.connecting');
-    }
-    if (entry.connectionState.kind === 'reconnecting') {
-      return t('desktop.nav.reconnecting');
-    }
-    return t('desktop.nav.offline');
+    return connectionStatusLabel(resolveClientConnectionIndicator(entry.connectionState).status);
   }
 
   function openRowMenu(event: MouseEvent, item: { kind: 'bot' | 'group' | 'flow'; id: string; groupId?: string }) {
@@ -939,7 +920,9 @@ export function Sidebar(props: {
             aria-keyshortcuts="Meta+Shift+H Control+Shift+H"
             title={t('desktop.nav.switchComputerH')}
           >
-            <span class={hostDotClass(activeRemoteHost())} aria-hidden="true" />
+            <Show when={activeRemoteHost()} fallback={<span class="host-dot host-dot-local" aria-hidden="true" />}>
+              {(entry) => <ConnectionDot status={resolveClientConnectionIndicator(entry().connectionState).status} />}
+            </Show>
             <span class="host-switcher-label">{activeRemoteHost()?.alias ?? t('desktop.nav.thisMac')}</span>
             <Show when={activeRemoteHost() && activeRemoteHost()!.connectionState.kind !== 'online'}>
               <span class="host-switcher-state">{routeTag(activeRemoteHost()!)}</span>
@@ -947,7 +930,7 @@ export function Sidebar(props: {
             <Show when={totalRemotePending() > 0 && activeHostId() === 'local'}>
               <span class="nav-count">{totalRemotePending()}</span>
             </Show>
-            <Icon name="down" />
+            <Icon name="down" size="xs" />
           </button>
           <div ref={hostMenu} class="action-popover host-switcher-menu" id="host-switcher-popover" popover="auto">
             <button
@@ -974,7 +957,7 @@ export function Sidebar(props: {
                   aria-current={activeHostId() === host.hostId ? 'true' : undefined}
                   onClick={() => pickHost(host.hostId)}
                 >
-                  <span class={hostDotClass(host)} aria-hidden="true" />
+                  <ConnectionDot status={resolveClientConnectionIndicator(host.connectionState).status} />
                   <span class="host-option-copy">
                     <strong>{host.alias}</strong>
                     <span>

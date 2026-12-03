@@ -701,8 +701,13 @@ function SessionRow(props: {
             </button>
           </Show>
           <Show when={!isSystem() && !props.session.archived}>
-            <button type="button" role="menuitem" class="nav-link" onClick={togglePin}>
-              <Icon name="pin" />
+            <button
+              type="button"
+              role="menuitem"
+              class={['nav-link', { 'is-pinned': props.session.pinned }]}
+              onClick={togglePin}
+            >
+              <Icon name="pin" size="sm" filled={props.session.pinned} />
               <span>{props.session.pinned ? t('common.session.actionUnpin') : t('common.session.actionPin')}</span>
             </button>
             <button type="button" role="menuitem" class="nav-link" onClick={props.onRename}>

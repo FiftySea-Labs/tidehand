@@ -1,9 +1,11 @@
 import React from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { resolveClientConnectionIndicator, type ConnectionState } from '@tidehand/remote-protocol';
 import { tMobile, type MobileLanguage } from '../i18n';
 import { useMobileTheme } from '../theme/ThemeProvider';
 import { ClaspTideMark } from './ClaspTideMark';
+import { ConnectionDot } from './ConnectionDot';
 import { Reicon } from './Reicon';
 
 /**
@@ -16,6 +18,7 @@ export const TabletEmptyDetailStage = React.memo(function TabletEmptyDetailStage
   language: MobileLanguage;
   hostLabel?: string;
   isOnline: boolean;
+  connectionState?: ConnectionState;
   showSidebarToggle: boolean;
   onToggleSidebar: () => void;
 }) {
@@ -68,11 +71,15 @@ export const TabletEmptyDetailStage = React.memo(function TabletEmptyDetailStage
               },
             ]}
           >
-            <View
-              style={[
-                styles.statusDot,
-                { backgroundColor: props.isOnline ? theme.colors.success : theme.colors.muted },
-              ]}
+            <ConnectionDot
+              status={
+                props.connectionState
+                  ? resolveClientConnectionIndicator(props.connectionState).status
+                  : props.isOnline
+                    ? 'lan'
+                    : 'disconnected'
+              }
+              size={8}
             />
             <Text style={[styles.hostText, { color: theme.colors.textSecondary }]} numberOfLines={1}>
               {props.hostLabel}

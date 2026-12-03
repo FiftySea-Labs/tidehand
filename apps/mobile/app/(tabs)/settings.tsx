@@ -8,10 +8,20 @@ import { Image as ExpoImage } from 'expo-image';
 import * as Sharing from 'expo-sharing';
 import { useRouter } from 'expo-router';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { OFFICIAL_RELAY_URLS, type QuietHoursConfig, type RelayEnvironment } from '@tidehand/remote-protocol';
+import {
+  OFFICIAL_RELAY_URLS,
+  resolveClientConnectionIndicator,
+  type QuietHoursConfig,
+  type RelayEnvironment,
+} from '@tidehand/remote-protocol';
 import { useTabletShell } from '../../src/components/AdaptiveTabletShell';
 import { useAppLock } from '../../src/components/AppLockGate';
 import { CapabilitiesOverviewModal } from '../../src/components/CapabilitiesOverviewModal';
+import {
+  ConnectionDot,
+  mobileConnectionBadgeColors,
+  mobileConnectionStatusLabel,
+} from '../../src/components/ConnectionDot';
 import { FLOATING_TAB_BAR_CLEARANCE } from '../../src/components/FloatingGlassTabBar';
 import { HostSwitcherModal } from '../../src/components/HostSwitcherModal';
 import { Reicon } from '../../src/components/Reicon';
@@ -328,31 +338,35 @@ export default function SettingsTab() {
             <Text style={{ color: theme.colors.text, fontSize: 16.5, fontWeight: '600', flex: 1 }} numberOfLines={1}>
               {activeHost?.hostName ?? tMobile(language, 'mobile.settings.notConnected')}
             </Text>
-            <View
-              style={[
-                styles.badge,
-                {
-                  backgroundColor: isOnline ? theme.colors.successBg : theme.colors.quiet,
-                  borderRadius: theme.radius.pill,
-                },
-              ]}
-            >
-              <Text
-                style={{
-                  color: isOnline ? theme.colors.successFg : theme.colors.muted,
-                  fontSize: 12,
-                  fontWeight: '600',
-                }}
-              >
-                {isOnline
-                  ? connectionState.route === 'lan'
-                    ? translateMobile(language, 'settingsRouteLan')
-                    : connectionState.route === 'overlay'
-                      ? translateMobile(language, 'settingsRouteOverlay')
-                      : translateMobile(language, 'settingsRouteRelay')
-                  : connectionState.kind}
-              </Text>
-            </View>
+            {(() => {
+              const indicator = resolveClientConnectionIndicator(connectionState);
+              const badgePalette = mobileConnectionBadgeColors(theme, indicator.status);
+              return (
+                <View
+                  style={[
+                    styles.badge,
+                    {
+                      flexDirection: 'row',
+                      alignItems: 'center',
+                      gap: 6,
+                      backgroundColor: badgePalette.bg,
+                      borderRadius: theme.radius.pill,
+                    },
+                  ]}
+                >
+                  <ConnectionDot status={indicator.status} size={7} />
+                  <Text
+                    style={{
+                      color: badgePalette.fg,
+                      fontSize: 12,
+                      fontWeight: '600',
+                    }}
+                  >
+                    {mobileConnectionStatusLabel(language, indicator.status)}
+                  </Text>
+                </View>
+              );
+            })()}
           </View>
           {activeHost
             ? (() => {
@@ -1299,13 +1313,10 @@ export default function SettingsTab() {
                     ? `${activeHost.hostName}${remoteHostBuildLabel ? ` · ${remoteHostBuildLabel}` : ''}`
                     : tMobile(language, 'mobile.settings.unpaired'),
                   role: getAclRoleLabel(effectiveAcl, language),
-                  route: isOnline
-                    ? connectionState.route === 'lan'
-                      ? tMobile(language, 'mobile.settings.routeLanDirect')
-                      : connectionState.route === 'overlay'
-                        ? tMobile(language, 'mobile.settings.routeOverlayDirect')
-                        : tMobile(language, 'mobile.settings.routeE2eeRelay')
-                    : connectionState.kind,
+                  route: mobileConnectionStatusLabel(
+                    language,
+                    resolveClientConnectionIndicator(connectionState).status,
+                  ),
                   hostKey: activeHost?.hostPubKey
                     ? `${activeHost.hostPubKey.slice(0, 14)}…`
                     : tMobile(language, 'mobile.settings.unpaired'),

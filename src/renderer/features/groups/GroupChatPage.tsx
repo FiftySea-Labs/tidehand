@@ -433,7 +433,7 @@ export function GroupChatPage(props: {
                                 class="assistant-fold-pill"
                                 onClick={() => setFoldedBotIds((prev) => ({ ...prev, [msg.id]: true }))}
                               >
-                                <Icon name="up" />
+                                <Icon name="up" size="xs" />
                                 <span>{t('common.longMsg.collapseReply')}</span>
                               </button>
                             </Show>
@@ -448,7 +448,18 @@ export function GroupChatPage(props: {
                       }
                     >
                       {(summary) => (
-                        <div class="assistant-folded-card">
+                        <div
+                          class="assistant-folded-card"
+                          role="button"
+                          tabindex={0}
+                          onClick={() => setFoldedBotIds((prev) => ({ ...prev, [msg.id]: false }))}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter' || e.key === ' ') {
+                              e.preventDefault();
+                              setFoldedBotIds((prev) => ({ ...prev, [msg.id]: false }));
+                            }
+                          }}
+                        >
                           <Avatar bot={senderBot} size="small" />
                           <div class="assistant-folded-copy">
                             <strong>{summary().headline}</strong>
@@ -464,10 +475,13 @@ export function GroupChatPage(props: {
                           <button
                             type="button"
                             class="assistant-expand-pill"
-                            onClick={() => setFoldedBotIds((prev) => ({ ...prev, [msg.id]: false }))}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setFoldedBotIds((prev) => ({ ...prev, [msg.id]: false }));
+                            }}
                           >
                             <span>{t('common.longMsg.expandReply')}</span>
-                            <Icon name="down" />
+                            <Icon name="down" size="xs" />
                           </button>
                         </div>
                       )}

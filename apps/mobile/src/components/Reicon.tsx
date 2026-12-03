@@ -2,6 +2,13 @@ import React from 'react';
 import { View } from 'react-native';
 import Svg, { Circle, Line, Path, Polyline, Rect } from 'react-native-svg';
 
+export const MOBILE_ICON_SIZE = {
+  xs: 12,
+  sm: 14,
+  md: 16,
+  lg: 18,
+} as const;
+
 export type ReiconName =
   | 'bots'
   | 'flows'
@@ -12,9 +19,11 @@ export type ReiconName =
   | 'arrowUp'
   | 'stop'
   | 'play'
+  | 'pause'
   | 'copy'
   | 'check'
   | 'chevronRight'
+  | 'chevronUp'
   | 'shieldAlert'
   | 'shieldCheck'
   | 'wifi'
@@ -23,6 +32,9 @@ export type ReiconName =
   | 'fileText'
   | 'mic'
   | 'sliders'
+  | 'sparkles'
+  | 'star'
+  | 'pin'
   | 'x'
   | 'chevronDown'
   | 'search'
@@ -43,6 +55,13 @@ export type ReiconName =
   | 'download'
   | 'alertCircle'
   | 'refresh'
+  | 'reply'
+  | 'fork'
+  | 'volume'
+  | 'archive'
+  | 'restore'
+  | 'undo'
+  | 'redo'
   | 'sidebar';
 
 interface ReiconProps {
@@ -51,6 +70,7 @@ interface ReiconProps {
   size?: number;
   strokeWidth?: number;
   boxSize?: number;
+  filled?: boolean;
 }
 
 const BOX_STYLE_CACHE = new Map<
@@ -76,6 +96,7 @@ export const Reicon = React.memo(function Reicon({
   size = 18,
   strokeWidth = 1.5,
   boxSize = 24,
+  filled = false,
 }: ReiconProps) {
   return (
     <View style={getBoxStyle(boxSize)}>
@@ -131,19 +152,19 @@ export const Reicon = React.memo(function Reicon({
           <Path
             d="M15 5.5 8.5 12 15 18.5"
             stroke={color}
-            strokeWidth={strokeWidth + 0.25}
+            strokeWidth={strokeWidth}
             strokeLinecap="round"
             strokeLinejoin="round"
           />
         )}
         {name === 'plus' && (
-          <Path d="M12 5.5v13M5.5 12h13" stroke={color} strokeWidth={strokeWidth + 0.15} strokeLinecap="round" />
+          <Path d="M12 5.5v13M5.5 12h13" stroke={color} strokeWidth={strokeWidth} strokeLinecap="round" />
         )}
         {name === 'arrowUp' && (
           <Path
             d="M12 18.5V6M6.5 11.2 12 5.7l5.5 5.5"
             stroke={color}
-            strokeWidth={strokeWidth + 0.35}
+            strokeWidth={strokeWidth}
             strokeLinecap="round"
             strokeLinejoin="round"
           />
@@ -151,6 +172,12 @@ export const Reicon = React.memo(function Reicon({
         {name === 'stop' && <Rect x={7} y={7} width={10} height={10} rx={2} fill={color} />}
         {name === 'play' && (
           <Path d="M8.5 6.4 17.6 12l-9.1 5.6V6.4Z" stroke={color} strokeWidth={strokeWidth} strokeLinejoin="round" />
+        )}
+        {name === 'pause' && (
+          <>
+            <Rect x={6.5} y={5.5} width={3.5} height={13} rx={1.2} stroke={color} strokeWidth={strokeWidth} />
+            <Rect x={14} y={5.5} width={3.5} height={13} rx={1.2} stroke={color} strokeWidth={strokeWidth} />
+          </>
         )}
         {name === 'copy' && (
           <>
@@ -167,7 +194,7 @@ export const Reicon = React.memo(function Reicon({
           <Polyline
             points="5.5 12.5 10 17 18.5 7.5"
             stroke={color}
-            strokeWidth={strokeWidth + 0.2}
+            strokeWidth={strokeWidth}
             strokeLinecap="round"
             strokeLinejoin="round"
           />
@@ -175,6 +202,15 @@ export const Reicon = React.memo(function Reicon({
         {name === 'chevronRight' && (
           <Path
             d="M9.5 6.5 15 12l-5.5 5.5"
+            stroke={color}
+            strokeWidth={strokeWidth}
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+        )}
+        {name === 'chevronUp' && (
+          <Path
+            d="M6.5 14.5 12 9l5.5 5.5"
             stroke={color}
             strokeWidth={strokeWidth}
             strokeLinecap="round"
@@ -507,6 +543,122 @@ export const Reicon = React.memo(function Reicon({
             <Rect x={3.8} y={4.8} width={16.4} height={14.4} rx={2.5} stroke={color} strokeWidth={strokeWidth} />
             <Line x1={9.2} y1={4.8} x2={9.2} y2={19.2} stroke={color} strokeWidth={strokeWidth} />
           </>
+        )}
+        {name === 'sparkles' && (
+          <>
+            <Path
+              d="M12 3.5 13.9 9.1 19.5 11 13.9 12.9 12 18.5 10.1 12.9 4.5 11 10.1 9.1 12 3.5Z"
+              stroke={color}
+              strokeWidth={strokeWidth}
+              strokeLinejoin="round"
+            />
+            <Path d="M18.5 4v3M17 5.5h3" stroke={color} strokeWidth={strokeWidth} strokeLinecap="round" />
+          </>
+        )}
+        {name === 'star' && (
+          <Path
+            d="M12 3.8 14.5 9l5.7.8-4.1 4 1 5.6L12 16.7 6.9 19.4l1-5.6-4.1-4L9.5 9 12 3.8Z"
+            fill={filled ? color : 'none'}
+            stroke={color}
+            strokeWidth={strokeWidth}
+            strokeLinejoin="round"
+          />
+        )}
+        {name === 'pin' && (
+          <Path
+            d="M14.5 4.5 19.5 9.5 17.3 11.7l-.5 2.8-2.3 2.3-4.3-4.3-4.7 4.7M9.7 13.8 7.5 11.6l2.3-2.3 2.8-.5 1.9-4.3Z"
+            fill={filled ? color : 'none'}
+            stroke={color}
+            strokeWidth={strokeWidth}
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+        )}
+        {name === 'reply' && (
+          <Path
+            d="M9.5 7.5 4.5 12l5 4.5M5 12h9.5a5 5 0 0 1 5 5v1.5"
+            stroke={color}
+            strokeWidth={strokeWidth}
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+        )}
+        {name === 'fork' && (
+          <>
+            <Circle cx={7} cy={6.5} r={2} stroke={color} strokeWidth={strokeWidth} />
+            <Circle cx={17} cy={6.5} r={2} stroke={color} strokeWidth={strokeWidth} />
+            <Circle cx={12} cy={17.5} r={2} stroke={color} strokeWidth={strokeWidth} />
+            <Path
+              d="M7 8.5v2a3 3 0 0 0 3 3h4a3 3 0 0 0 3-3v-2M12 13.5v2"
+              stroke={color}
+              strokeWidth={strokeWidth}
+              strokeLinecap="round"
+            />
+          </>
+        )}
+        {name === 'volume' && (
+          <>
+            <Path
+              d="M5 10h3.2l4.3-3.5v11L8.2 14H5a1 1 0 0 1-1-1v-2a1 1 0 0 1 1-1Z"
+              stroke={color}
+              strokeWidth={strokeWidth}
+              strokeLinejoin="round"
+            />
+            <Path
+              d="M16 9a4.5 4.5 0 0 1 0 6M18.5 6.8a7.8 7.8 0 0 1 0 10.4"
+              stroke={color}
+              strokeWidth={strokeWidth}
+              strokeLinecap="round"
+            />
+          </>
+        )}
+        {name === 'archive' && (
+          <>
+            <Rect x={4} y={4.5} width={16} height={4} rx={1.5} stroke={color} strokeWidth={strokeWidth} />
+            <Path
+              d="M5.5 8.5v9.2A1.8 1.8 0 0 0 7.3 19.5h9.4a1.8 1.8 0 0 0 1.8-1.8V8.5M10 12.5h4"
+              stroke={color}
+              strokeWidth={strokeWidth}
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            />
+          </>
+        )}
+        {name === 'restore' && (
+          <>
+            <Path
+              d="M4.5 12a7.5 7.5 0 1 0 2.2-5.3L4.5 9"
+              stroke={color}
+              strokeWidth={strokeWidth}
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            />
+            <Polyline
+              points="4.5 5 4.5 9 8.5 9"
+              stroke={color}
+              strokeWidth={strokeWidth}
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            />
+          </>
+        )}
+        {name === 'undo' && (
+          <Path
+            d="M8.5 8 4.5 12l4 4M5 12h9.5a4.5 4.5 0 1 1 0 9H12"
+            stroke={color}
+            strokeWidth={strokeWidth}
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+        )}
+        {name === 'redo' && (
+          <Path
+            d="M15.5 8 19.5 12l-4 4M19 12H9.5a4.5 4.5 0 1 0 0 9H12"
+            stroke={color}
+            strokeWidth={strokeWidth}
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
         )}
       </Svg>
     </View>

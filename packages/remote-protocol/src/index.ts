@@ -9,6 +9,7 @@ export * from './relay-codec';
 export * from './scheduler';
 export * from './route-selector';
 export * from './recovery';
+export * from './connection-indicator';
 export * from './workspace-cache';
 export * from './rpc-client';
 export * from './schedule-human';

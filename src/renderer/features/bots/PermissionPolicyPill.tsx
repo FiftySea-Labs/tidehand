@@ -119,7 +119,7 @@ export function PermissionPolicyPill(props: { bot: Bot; sessionId?: string; disa
           title={t('desktop.bots.permissionPolicy')}
           onClick={() => setOpen((v) => !v)}
         >
-          <Icon name="shield" />
+          <Icon name="shield" size="sm" />
           <span>{shortLabel()}</span>
           <Show when={scopeList().length > 0}>
             <small class="model-effort-pill">+{scopeList().length}</small>

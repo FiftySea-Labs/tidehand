@@ -80,12 +80,21 @@ export function RosterRowActionSheet(props: {
               onPress={() => void runAction(() => props.onTogglePin(entry.kind, entry.id))}
               style={styles.row}
             >
-              <Text style={{ color: theme.colors.text, fontSize: 15, fontWeight: '500' }}>
-                {props.pinned
-                  ? tMobile(props.language, 'common.action.unpin')
-                  : tMobile(props.language, 'mobile.bots.pinToTop')}
-              </Text>
-              <Reicon name="chevronRight" color={theme.colors.muted} size={15} boxSize={18} />
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+                <Reicon
+                  name="pin"
+                  filled={props.pinned}
+                  color={props.pinned ? theme.colors.accent : theme.colors.muted}
+                  size={16}
+                  boxSize={20}
+                />
+                <Text style={{ color: theme.colors.text, fontSize: 15, fontWeight: '500' }}>
+                  {props.pinned
+                    ? tMobile(props.language, 'common.action.unpin')
+                    : tMobile(props.language, 'mobile.bots.pinToTop')}
+                </Text>
+              </View>
+              <Reicon name="chevronRight" color={theme.colors.muted} size={14} boxSize={16} />
             </Pressable>
 
             {props.ownerAccess ? (

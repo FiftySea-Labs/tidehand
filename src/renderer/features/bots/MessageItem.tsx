@@ -242,7 +242,7 @@ export function MessageItem(props: {
                           ? t('common.longMsg.collapse')
                           : t('common.longMsg.expandAll', { lines: userFoldInfo().estimatedLines })}
                       </span>
-                      <Icon name={userExpanded() ? 'up' : 'down'} />
+                      <Icon name={userExpanded() ? 'up' : 'down'} size="xs" />
                     </button>
                   </div>
                 </Show>
@@ -251,7 +251,7 @@ export function MessageItem(props: {
                     <For each={props.message.attachments}>
                       {(att) => (
                         <button type="button" class="attachment-chip" onClick={() => props.onPreviewAttachment(att)}>
-                          <Icon name={att.kind === 'image' ? 'eye' : 'file'} />
+                          <Icon name={att.kind === 'image' ? 'image' : 'file'} size="sm" />
                           <span class="attachment-chip-name">{att.name}</span>
                           <small class="muted">{formatBytes(att.bytes)}</small>
                         </button>
@@ -267,7 +267,7 @@ export function MessageItem(props: {
                   title={t('common.action.copy')}
                   onClick={() => void copyMessage()}
                 >
-                  <Icon name={copied() ? 'check' : 'copy'} />
+                  <Icon name={copied() ? 'check' : 'copy'} size="md" />
                 </button>
                 <button
                   type="button"
@@ -275,7 +275,7 @@ export function MessageItem(props: {
                   title={t('desktop.bots.reply')}
                   onClick={() => props.onReply(props.message)}
                 >
-                  <Icon name="chat" />
+                  <Icon name="reply" size="md" />
                 </button>
                 <Show when={!props.busy && !props.archived}>
                   <button
@@ -286,7 +286,7 @@ export function MessageItem(props: {
                     }
                     onClick={startEdit}
                   >
-                    <Icon name="edit" />
+                    <Icon name="edit" size="md" />
                   </button>
                 </Show>
                 <Show when={hasUserOverflow()}>
@@ -299,7 +299,7 @@ export function MessageItem(props: {
                       title={t('common.action.moreActions')}
                       onClick={() => setMoreOpen((v) => !v)}
                     >
-                      <Icon name="more" />
+                      <Icon name="more" size="md" />
                     </button>
                     <Show when={moreOpen()}>
                       <div role="menu" class="action-popover msg-more-menu msg-more-menu-end">
@@ -329,7 +329,7 @@ export function MessageItem(props: {
                               props.onFork(props.message);
                             }}
                           >
-                            <Icon name="layers" />
+                            <Icon name="fork" size="sm" />
                             <span>{t('desktop.bots.forkFromHere')}</span>
                           </button>
                         </Show>
@@ -434,7 +434,7 @@ export function MessageItem(props: {
                 <time>{timestamp(props.message.createdAt, language())}</time>
                 <Show when={assistantCollapsible()}>
                   <button type="button" class="assistant-fold-pill" onClick={() => setAssistantFolded(true)}>
-                    <Icon name="up" />
+                    <Icon name="up" size="xs" />
                     <span>{t('common.longMsg.collapseReply')}</span>
                   </button>
                 </Show>
@@ -458,7 +458,18 @@ export function MessageItem(props: {
           }
         >
           {(summary) => (
-            <div class="assistant-folded-card">
+            <div
+              class="assistant-folded-card"
+              role="button"
+              tabindex={0}
+              onClick={() => setAssistantFolded(false)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' || e.key === ' ') {
+                  e.preventDefault();
+                  setAssistantFolded(false);
+                }
+              }}
+            >
               <Avatar bot={props.bot} size="small" />
               <div class="assistant-folded-copy">
                 <strong>{summary().headline}</strong>
@@ -471,9 +482,16 @@ export function MessageItem(props: {
                     : t('common.longMsg.foldedMeta', { chars: summary().charCount.toLocaleString() })}
                 </span>
               </div>
-              <button type="button" class="assistant-expand-pill" onClick={() => setAssistantFolded(false)}>
+              <button
+                type="button"
+                class="assistant-expand-pill"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setAssistantFolded(false);
+                }}
+              >
                 <span>{t('common.longMsg.expandReply')}</span>
-                <Icon name="down" />
+                <Icon name="down" size="xs" />
               </button>
             </div>
           )}
@@ -483,7 +501,7 @@ export function MessageItem(props: {
             <For each={props.message.attachments}>
               {(att) => (
                 <button type="button" class="attachment-chip" onClick={() => props.onPreviewAttachment(att)}>
-                  <Icon name={att.kind === 'image' ? 'eye' : 'file'} />
+                  <Icon name={att.kind === 'image' ? 'image' : 'file'} size="sm" />
                   <span class="attachment-chip-name">{att.name}</span>
                   <small class="muted">{formatBytes(att.bytes)}</small>
                 </button>
@@ -559,7 +577,7 @@ export function MessageItem(props: {
             title={t('common.action.copy')}
             onClick={() => void copyMessage()}
           >
-            <Icon name={copied() ? 'check' : 'copy'} />
+            <Icon name={copied() ? 'check' : 'copy'} size="md" />
           </button>
           <button
             type="button"
@@ -567,7 +585,7 @@ export function MessageItem(props: {
             title={t('desktop.bots.reply')}
             onClick={() => props.onReply(props.message)}
           >
-            <Icon name="chat" />
+            <Icon name="reply" size="md" />
           </button>
           <Show when={props.message.runId && !props.busy && !props.archived}>
             <button
@@ -576,7 +594,7 @@ export function MessageItem(props: {
               title={t('desktop.bots.retry')}
               onClick={() => props.onRetry(props.message.runId!)}
             >
-              <Icon name="refresh" />
+              <Icon name="refresh" size="md" />
             </button>
           </Show>
           <Show when={hasBotOverflow()}>
@@ -589,7 +607,7 @@ export function MessageItem(props: {
                 title={t('common.action.moreActions')}
                 onClick={() => setMoreOpen((v) => !v)}
               >
-                <Icon name="more" />
+                <Icon name="more" size="md" />
               </button>
               <Show when={moreOpen()}>
                 <div role="menu" class="action-popover msg-more-menu">
@@ -604,7 +622,7 @@ export function MessageItem(props: {
                         toggleSpeakMessage(props.message.id, props.message.text);
                       }}
                     >
-                      <Icon name={useSpeakingMessageId()() === props.message.id ? 'close' : 'play'} />
+                      <Icon name={useSpeakingMessageId()() === props.message.id ? 'stop' : 'volume'} size="sm" />
                       <span>
                         {useSpeakingMessageId()() === props.message.id
                           ? t('desktop.bots.stopReadingAloud')
@@ -638,7 +656,7 @@ export function MessageItem(props: {
                         props.onFork(props.message);
                       }}
                     >
-                      <Icon name="layers" />
+                      <Icon name="fork" size="sm" />
                       <span>{t('desktop.bots.forkFromHere')}</span>
                     </button>
                   </Show>
