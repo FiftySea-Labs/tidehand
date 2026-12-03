@@ -1,16 +1,30 @@
 import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { chmod, copyFile, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import test from 'node:test';
+import { promisify } from 'node:util';
 import { create } from 'tar';
-import { isManagedRuntime } from '../../shared/model-runtimes';
+import { formatHostError } from '../../../packages/i18n/src/index';
+import { isManagedRuntime, type ManagedRuntime } from '../../shared/model-runtimes';
+import { ChildProcesses } from './process';
 import { unpackRuntime } from './runtimes/archive';
-import { darwinArm64Assets, type RuntimeAsset } from './runtimes/assets';
+import {
+  darwinArm64Assets,
+  darwinX64Assets,
+  resolveManagedRuntimeAssets,
+  resolveManagedRuntimeFallbacks,
+  type RuntimeAsset,
+} from './runtimes/assets';
 import { downloadRuntime } from './runtimes/download';
 import { installRuntime, runtimeDirectory, withInstallLock } from './runtimes/install';
+import { createRuntimeManager } from './runtimes/manager';
+import { fileDigest, hasMachOArch, localCandidates } from './runtimes/probe';
+
+const execFileAsync = promisify(execFile);
 
 function assetFor(bytes: Uint8Array): RuntimeAsset {
   return {
@@ -172,4 +186,499 @@ test('runtime installation serializes callers and leaves the previous version us
   );
   await assert.rejects(readFile(join(runtimeDirectory(root, upgrade), asset.entry)), { code: 'ENOENT' });
   assert.equal(await readFile(join(runtimeDirectory(root, asset), asset.entry), 'utf8'), 'fixture');
+});
+
+test('darwin-x64 managed runtime manifest pins all four runtimes with valid hashes and team metadata', () => {
+  const resolved = resolveManagedRuntimeAssets('darwin', 'x64');
+  assert.equal(resolved, darwinX64Assets);
+  assert.ok(resolveManagedRuntimeFallbacks('darwin', 'x64'));
+
+  const runtimes: ManagedRuntime[] = ['codex', 'pi', 'antigravity', 'opencode'];
+  for (const kind of runtimes) {
+    const x64 = darwinX64Assets[kind];
+    const arm64 = darwinArm64Assets[kind];
+    assert.equal(x64.version, arm64.version);
+    assert.match(x64.sha256, /^[a-f0-9]{64}$/u);
+    assert.notEqual(x64.sha256, arm64.sha256);
+    assert.ok(x64.downloadBytes > 0);
+    assert.ok(x64.expandedLimit > x64.downloadBytes);
+    assert.equal(x64.entry, arm64.entry);
+    assert.deepEqual(x64.roots, arm64.roots);
+    assert.match(x64.executables[x64.entry] ?? '', /^[a-f0-9]{64}$/u);
+    assert.notEqual(x64.executables[x64.entry], arm64.executables[arm64.entry]);
+  }
+  assert.equal(darwinX64Assets.codex.team, '2DC432GLL2');
+  assert.equal(darwinX64Assets.antigravity.team, 'EQHXZ8M8AV');
+  assert.equal(darwinX64Assets.opencode.team, '5NZ4Q7NXJ4');
+  assert.equal(darwinX64Assets.pi.team, undefined);
+  assert.equal(darwinX64Assets.pi.adHocResign, true);
+  assert.match(darwinX64Assets.codex.url, /codex-package-x86_64-apple-darwin\.tar\.gz$/u);
+  assert.match(darwinX64Assets.pi.url, /pi-darwin-x64\.tar\.gz$/u);
+  assert.match(darwinX64Assets.antigravity.url, /agy_cli_mac_x64\.tar\.gz$/u);
+  assert.match(darwinX64Assets.opencode.url, /@opencode\/cli-darwin-x64\/-\/cli-darwin-x64-2\.2\.5\.tgz$/u);
+});
+
+test('hasMachOArch verifies thin arm64, thin x86_64, big-endian, and universal Mach-O binaries', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'tidehand-macho-test-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+
+  const writeHeader = async (name: string, bytes: Buffer) => {
+    const file = join(dir, name);
+    await writeFile(file, bytes);
+    return file;
+  };
+
+  // Thin 64-bit little-endian Mach-O: MH_CIGAM_64 (0xcffaedfe in BE)
+  const thinArm64 = Buffer.alloc(16);
+  thinArm64.writeUInt32BE(0xcffaedfe, 0);
+  thinArm64.writeUInt32LE(0x0100000c, 4);
+  const thinArm64Path = await writeHeader('thin-arm64', thinArm64);
+
+  const thinX64 = Buffer.alloc(16);
+  thinX64.writeUInt32BE(0xcffaedfe, 0);
+  thinX64.writeUInt32LE(0x01000007, 4);
+  const thinX64Path = await writeHeader('thin-x64', thinX64);
+
+  // Thin 64-bit big-endian Mach-O: MH_MAGIC_64 (0xfeedfacf)
+  const thinX64Be = Buffer.alloc(16);
+  thinX64Be.writeUInt32BE(0xfeedfacf, 0);
+  thinX64Be.writeUInt32BE(0x01000007, 4);
+  const thinX64BePath = await writeHeader('thin-x64-be', thinX64Be);
+
+  // Universal (fat) Mach-O: FAT_MAGIC (0xcafebabe), 2 slices (arm64 + x86_64), stride 20
+  const fatUniversal = Buffer.alloc(8 + 2 * 20);
+  fatUniversal.writeUInt32BE(0xcafebabe, 0);
+  fatUniversal.writeUInt32BE(2, 4);
+  fatUniversal.writeUInt32BE(0x0100000c, 8);
+  fatUniversal.writeUInt32BE(0x01000007, 28);
+  const fatUniversalPath = await writeHeader('fat-universal', fatUniversal);
+
+  // Fat 64-bit Mach-O: FAT_MAGIC_64 (0xcafebabf), 1 slice (x86_64), stride 32
+  const fat64X64 = Buffer.alloc(8 + 32);
+  fat64X64.writeUInt32BE(0xcafebabf, 0);
+  fat64X64.writeUInt32BE(1, 4);
+  fat64X64.writeUInt32BE(0x01000007, 8);
+  const fat64X64Path = await writeHeader('fat64-x64', fat64X64);
+
+  const nonMachOPath = await writeHeader('script.sh', Buffer.from('#!/bin/sh\necho hi\n'));
+
+  assert.equal(await hasMachOArch(thinArm64Path, 'arm64'), true);
+  assert.equal(await hasMachOArch(thinArm64Path, 'x64'), false);
+  assert.equal(await hasMachOArch(thinX64Path, 'x64'), true);
+  assert.equal(await hasMachOArch(thinX64Path, 'arm64'), false);
+  assert.equal(await hasMachOArch(thinX64BePath, 'x64'), true);
+  assert.equal(await hasMachOArch(thinX64BePath, 'arm64'), false);
+  assert.equal(await hasMachOArch(fatUniversalPath, 'arm64'), true);
+  assert.equal(await hasMachOArch(fatUniversalPath, 'x64'), true);
+  assert.equal(await hasMachOArch(fat64X64Path, 'x64'), true);
+  assert.equal(await hasMachOArch(fat64X64Path, 'arm64'), false);
+  assert.equal(await hasMachOArch(nonMachOPath, 'x64'), false);
+  assert.equal(await hasMachOArch(thinX64Path, 'ppc64'), false);
+});
+
+test('localCandidates resolves npm codex vendor binary matching the requested macOS architecture', async (t) => {
+  const fakeHome = await mkdtemp(join(tmpdir(), 'tidehand-local-cand-'));
+  t.after(() => rm(fakeHome, { recursive: true, force: true }));
+
+  const binDir = join(fakeHome, 'bin');
+  const pkgBinDir = join(fakeHome, 'lib', 'node_modules', '@openai', 'codex', 'bin');
+  await mkdir(binDir, { recursive: true, mode: 0o755 });
+  await mkdir(pkgBinDir, { recursive: true, mode: 0o755 });
+  await chmod(pkgBinDir, 0o755);
+  const codexJs = join(pkgBinDir, 'codex.js');
+  await writeFile(codexJs, '#!/usr/bin/env node\n', { mode: 0o755 });
+  await symlink(codexJs, join(binDir, 'codex'));
+
+  const resolvedHome = await realpath(fakeHome);
+  const x64Candidates = [...(await localCandidates('codex', [binDir], 'x64', resolvedHome, 'darwin'))];
+  const arm64Candidates = [...(await localCandidates('codex', [binDir], 'arm64', resolvedHome, 'darwin'))];
+  const linuxX64Candidates = [...(await localCandidates('codex', [binDir], 'x64', resolvedHome, 'linux'))];
+
+  assert.ok(
+    x64Candidates.some((item) => item.endsWith('/@openai/codex-darwin-x64/vendor/x86_64-apple-darwin/bin/codex')),
+    `Expected x64 vendor binary, got: ${x64Candidates.join(', ')}`,
+  );
+  assert.ok(
+    arm64Candidates.some((item) => item.endsWith('/@openai/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex')),
+    `Expected arm64 vendor binary, got: ${arm64Candidates.join(', ')}`,
+  );
+  assert.ok(
+    linuxX64Candidates.some((item) => item.endsWith('/@openai/codex/bin/codex.js')),
+    `Expected Linux x64 codex.js to stay unmodified, got: ${linuxX64Candidates.join(', ')}`,
+  );
+  assert.ok(
+    linuxX64Candidates.every((item) => !item.includes('codex-darwin-')),
+    `Linux x64 must not rewrite to darwin vendor binary: ${linuxX64Candidates.join(', ')}`,
+  );
+});
+
+test('runtime manager prefers usable local CLI before failing with MODEL_RUNTIME_PLATFORM_UNSUPPORTED', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'tidehand-fallback-mgr-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const localPi = join(dir, 'pi');
+  await writeFile(localPi, '#!/bin/sh\necho 1.6.1\n', { mode: 0o755 });
+
+  const processes = new ChildProcesses();
+  t.after(() => processes.close());
+
+  let preference: 'auto' | 'local' | 'managed' = 'auto';
+  let localCandidatesList = [localPi];
+  const probeCalls: Array<{ path: string; managed: boolean; hasAsset: boolean }> = [];
+
+  const manager = createRuntimeManager({
+    root: join(dir, 'managed'),
+    processes,
+    development: false,
+    platform: 'linux',
+    arch: 'x64',
+    managedAssets: {},
+    sourcePreference: () => preference,
+    loginPaths: async () => [dir],
+    localCandidates: async () => localCandidatesList,
+    probeRuntime: async (_kind, candidate, asset, _procs, _signal, managed) => {
+      probeCalls.push({ path: candidate, managed, hasAsset: Boolean(asset) });
+      return '1.6.1';
+    },
+  });
+  t.after(() => manager.close());
+
+  // In auto mode, local CLI is discovered and accepted even with no managed asset for the platform.
+  const autoResult = await manager.ensure('pi');
+  assert.equal(autoResult.source, 'local');
+  assert.equal(autoResult.path, localPi);
+  assert.equal(autoResult.version, '1.6.1');
+  assert.deepEqual(probeCalls[0], { path: localPi, managed: false, hasAsset: false });
+
+  // In local mode, local CLI is also accepted.
+  manager.invalidate('pi');
+  preference = 'local';
+  const localResult = await manager.ensure('pi');
+  assert.equal(localResult.source, 'local');
+
+  // In managed mode on a platform without managed assets, skips local and throws MODEL_RUNTIME_PLATFORM_UNSUPPORTED.
+  manager.invalidate('pi');
+  preference = 'managed';
+  await assert.rejects(manager.ensure('pi'), { code: 'MODEL_RUNTIME_PLATFORM_UNSUPPORTED' });
+
+  // In auto mode with no usable local CLI and no managed assets, throws MODEL_RUNTIME_PLATFORM_UNSUPPORTED.
+  manager.invalidate('pi');
+  preference = 'auto';
+  localCandidatesList = [];
+  await assert.rejects(manager.ensure('pi'), { code: 'MODEL_RUNTIME_PLATFORM_UNSUPPORTED' });
+});
+
+test('installRuntime verifies pinned upstream SHA-256 before ad-hoc re-signing non-team macOS binaries', async (t) => {
+  if (process.platform !== 'darwin') return;
+  const dir = await mkdtemp(join(tmpdir(), 'tidehand-adhoc-resign-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+
+  await mkdir(join(dir, 'pi'));
+  const binaryPath = join(dir, 'pi', 'pi');
+  await copyFile('/usr/bin/true', binaryPath);
+  await chmod(binaryPath, 0o755);
+  // Strip signature so `codesign --verify --strict` fails prior to installRuntime ad-hoc re-signing.
+  await execFileAsync('/usr/bin/codesign', ['--remove-signature', binaryPath]);
+  const upstreamBinarySha = await fileDigest(binaryPath);
+
+  const archive = join(dir, 'pi.tar.gz');
+  await create({ file: archive, cwd: dir, gzip: true }, ['pi']);
+  const bytes = new Uint8Array(await readFile(archive));
+
+  const badAsset: RuntimeAsset = {
+    ...assetFor(bytes),
+    executables: { 'pi/pi': '0'.repeat(64) },
+    adHocResign: true,
+  };
+  const root = join(dir, 'managed');
+  await mkdir(root, { recursive: true });
+  await assert.rejects(
+    installRuntime(
+      root,
+      badAsset,
+      async () => new Response(bytes),
+      new AbortController().signal,
+      () => {},
+      async () => {},
+    ),
+    { code: 'MODEL_RUNTIME_VERIFICATION_FAILED' },
+  );
+
+  const goodAsset: RuntimeAsset = {
+    ...assetFor(bytes),
+    executables: { 'pi/pi': upstreamBinarySha },
+    adHocResign: true,
+  };
+  let verifiedAsset: RuntimeAsset | undefined;
+  const installed = await installRuntime(
+    root,
+    goodAsset,
+    async () => new Response(bytes),
+    new AbortController().signal,
+    () => {},
+    async (candidate, effectiveAsset) => {
+      verifiedAsset = effectiveAsset;
+      assert.equal(await fileDigest(candidate), effectiveAsset.executables['pi/pi']);
+    },
+  );
+  assert.ok(verifiedAsset);
+  assert.notEqual(verifiedAsset.executables['pi/pi'], upstreamBinarySha);
+  assert.equal(await fileDigest(installed), verifiedAsset.executables['pi/pi']);
+  await execFileAsync('/usr/bin/codesign', ['--verify', '--strict', installed]);
+});
+
+test('runtime manager persists ad-hoc re-signed executable digests in current.json across restarts', async (t) => {
+  if (process.platform !== 'darwin') return;
+  const dir = await mkdtemp(join(tmpdir(), 'tidehand-mgr-resign-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+
+  await mkdir(join(dir, 'src', 'pi'), { recursive: true });
+  const binaryPath = join(dir, 'src', 'pi', 'pi');
+  await copyFile('/usr/bin/true', binaryPath);
+  await chmod(binaryPath, 0o755);
+  await execFileAsync('/usr/bin/codesign', ['--remove-signature', binaryPath]);
+  const upstreamBinarySha = await fileDigest(binaryPath);
+
+  const archive = join(dir, 'pi.tar.gz');
+  await create({ file: archive, cwd: join(dir, 'src'), gzip: true }, ['pi']);
+  const bytes = new Uint8Array(await readFile(archive));
+  const piAsset: RuntimeAsset = {
+    ...assetFor(bytes),
+    executables: { 'pi/pi': upstreamBinarySha },
+    adHocResign: true,
+  };
+
+  const processes = new ChildProcesses();
+  t.after(() => processes.close());
+  const managedRoot = join(dir, 'managed');
+  let fetchCalls = 0;
+
+  const makeManager = () =>
+    createRuntimeManager({
+      root: managedRoot,
+      processes,
+      development: false,
+      platform: 'darwin',
+      arch: 'x64',
+      managedAssets: { pi: piAsset },
+      sourcePreference: () => 'managed',
+      fetchAsset: async () => {
+        fetchCalls += 1;
+        return new Response(bytes);
+      },
+      probeRuntime: async (_kind, candidate, asset, _procs, _signal, managed) => {
+        assert.equal(managed, true);
+        assert.ok(asset);
+        await execFileAsync('/usr/bin/codesign', ['--verify', '--strict', candidate]);
+        assert.equal(await fileDigest(candidate), asset.executables[asset.entry]);
+        return asset.version;
+      },
+    });
+
+  const first = makeManager();
+  t.after(() => first.close());
+  const installed = await first.ensure('pi');
+  assert.equal(installed.source, 'managed');
+  assert.equal(fetchCalls, 1);
+
+  const currentJson = JSON.parse(await readFile(join(managedRoot, 'pi', 'current.json'), 'utf8')) as {
+    executableDigests?: Record<string, string>;
+  };
+  assert.ok(currentJson.executableDigests?.['pi/pi']);
+  assert.notEqual(currentJson.executableDigests['pi/pi'], upstreamBinarySha);
+
+  // Restarted manager reuses the already installed ad-hoc re-signed binary without re-downloading.
+  const second = makeManager();
+  t.after(() => second.close());
+  const reused = await second.ensure('pi');
+  assert.equal(reused.source, 'managed');
+  assert.equal(reused.path, installed.path);
+  assert.equal(fetchCalls, 1);
+});
+
+test('current.json rejects path traversal and malformed executableDigests cannot bypass pinned hash checks', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'tidehand-mgr-security-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+
+  const managedRoot = join(dir, 'managed');
+  const piRoot = join(managedRoot, 'pi');
+  await mkdir(piRoot, { recursive: true });
+
+  // Place a decoy binary outside the managed root.
+  const outsideDir = join(dir, 'outside');
+  await mkdir(join(outsideDir, 'pi'), { recursive: true });
+  await writeFile(join(outsideDir, 'pi', 'pi'), 'decoy', { mode: 0o755 });
+
+  const pinnedBytes = new Uint8Array([1, 2, 3, 4]);
+  const pinnedEntrySha = 'a'.repeat(64);
+  const piAsset: RuntimeAsset = {
+    ...assetFor(pinnedBytes),
+    executables: { 'pi/pi': pinnedEntrySha },
+    adHocResign: true,
+  };
+  const pinnedDir = runtimeDirectory(piRoot, piAsset);
+  await mkdir(join(pinnedDir, 'pi'), { recursive: true });
+  await writeFile(join(pinnedDir, 'pi', 'pi'), 'installed-binary', { mode: 0o755 });
+
+  const processes = new ChildProcesses();
+  t.after(() => processes.close());
+
+  const observedHashes: Array<string | undefined> = [];
+  const manager = createRuntimeManager({
+    root: managedRoot,
+    processes,
+    development: false,
+    platform: 'darwin',
+    arch: 'x64',
+    managedAssets: { pi: piAsset },
+    sourcePreference: () => 'managed',
+    fetchAsset: async () => new Response(null, { status: 404 }),
+    probeRuntime: async (_kind, _candidate, asset, _procs, _signal, managed) => {
+      assert.equal(managed, true);
+      observedHashes.push(asset?.executables[asset.entry]);
+      throw new Error('stop-after-inspect');
+    },
+  });
+  t.after(() => manager.close());
+
+  // 1. Path traversal via dirName or entry is rejected.
+  await writeFile(
+    join(piRoot, 'current.json'),
+    JSON.stringify({ version: piAsset.version, dirName: '../../outside', entry: 'pi/pi' }),
+  );
+  assert.equal(await manager.readActiveManaged('pi'), undefined);
+
+  await writeFile(
+    join(piRoot, 'current.json'),
+    JSON.stringify({
+      version: piAsset.version,
+      dirName: piAsset.version + '-' + piAsset.sha256.slice(0, 12),
+      entry: '../../../outside/pi/pi',
+    }),
+  );
+  assert.equal(await manager.readActiveManaged('pi'), undefined);
+
+  // 2. Empty, non-hex, or missing-entry executableDigests must never clear pinned base.executables['pi/pi'].
+  for (const badDigests of [{ 'pi/pi': '' }, { 'pi/pi': 'not-a-sha256' }, { other: 'b'.repeat(64) }]) {
+    observedHashes.length = 0;
+    await writeFile(
+      join(piRoot, 'current.json'),
+      JSON.stringify({
+        version: piAsset.version,
+        dirName: piAsset.version + '-' + piAsset.sha256.slice(0, 12),
+        entry: 'pi/pi',
+        executableDigests: badDigests,
+      }),
+    );
+    await assert.rejects(manager.ensure('pi'));
+    assert.ok(observedHashes.length > 0);
+    assert.ok(
+      observedHashes.every((hash) => hash === pinnedEntrySha),
+      `Expected pinned hash ${pinnedEntrySha} to remain enforced, got: ${JSON.stringify(observedHashes)}`,
+    );
+  }
+});
+
+test('concurrent managers preparing an adHocResign runtime share the install without redundant downloads', async (t) => {
+  if (process.platform !== 'darwin') return;
+  const dir = await mkdtemp(join(tmpdir(), 'tidehand-mgr-race-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+
+  await mkdir(join(dir, 'src', 'pi'), { recursive: true });
+  const binaryPath = join(dir, 'src', 'pi', 'pi');
+  await copyFile('/usr/bin/true', binaryPath);
+  await chmod(binaryPath, 0o755);
+  await execFileAsync('/usr/bin/codesign', ['--remove-signature', binaryPath]);
+  const upstreamBinarySha = await fileDigest(binaryPath);
+
+  const archive = join(dir, 'pi.tar.gz');
+  await create({ file: archive, cwd: join(dir, 'src'), gzip: true }, ['pi']);
+  const bytes = new Uint8Array(await readFile(archive));
+  const piAsset: RuntimeAsset = {
+    ...assetFor(bytes),
+    executables: { 'pi/pi': upstreamBinarySha },
+    adHocResign: true,
+  };
+
+  const processes = new ChildProcesses();
+  t.after(() => processes.close());
+  const managedRoot = join(dir, 'managed');
+  let fetchCalls = 0;
+
+  const makeManager = () =>
+    createRuntimeManager({
+      root: managedRoot,
+      processes,
+      development: false,
+      platform: 'darwin',
+      arch: 'x64',
+      managedAssets: { pi: piAsset },
+      sourcePreference: () => 'managed',
+      fetchAsset: async () => {
+        fetchCalls += 1;
+        await delay(40);
+        return new Response(bytes);
+      },
+      probeRuntime: async (_kind, candidate, asset, _procs, _signal, managed) => {
+        assert.equal(managed, true);
+        assert.ok(asset);
+        await execFileAsync('/usr/bin/codesign', ['--verify', '--strict', candidate]);
+        assert.equal(await fileDigest(candidate), asset.executables[asset.entry]);
+        return asset.version;
+      },
+    });
+
+  const m1 = makeManager();
+  const m2 = makeManager();
+  t.after(() => m1.close());
+  t.after(() => m2.close());
+
+  const [r1, r2] = await Promise.all([m1.ensure('pi'), m2.ensure('pi')]);
+  assert.equal(r1.path, r2.path);
+  assert.equal(fetchCalls, 1);
+});
+
+test('installRuntime records executable SHA-256 for dynamic adHocResign updates even when signature is already valid', async (t) => {
+  if (process.platform !== 'darwin') return;
+  const dir = await mkdtemp(join(tmpdir(), 'tidehand-dynamic-valid-sig-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+
+  await mkdir(join(dir, 'src', 'pi'), { recursive: true });
+  const binaryPath = join(dir, 'src', 'pi', 'pi');
+  await copyFile('/usr/bin/true', binaryPath);
+  await chmod(binaryPath, 0o755);
+  await execFileAsync('/usr/bin/codesign', ['--force', '--sign', '-', binaryPath]);
+  const expectedSha = await fileDigest(binaryPath);
+
+  const archive = join(dir, 'pi.tar.gz');
+  await create({ file: archive, cwd: join(dir, 'src'), gzip: true }, ['pi']);
+  const bytes = new Uint8Array(await readFile(archive));
+
+  const dynamicAsset: RuntimeAsset = {
+    ...assetFor(bytes),
+    executables: {},
+    adHocResign: true,
+  };
+  const root = join(dir, 'managed');
+  await mkdir(root, { recursive: true });
+  let verifiedDigest: string | undefined;
+  await installRuntime(
+    root,
+    dynamicAsset,
+    async () => new Response(bytes),
+    new AbortController().signal,
+    () => {},
+    async (_candidate, effectiveAsset) => {
+      verifiedDigest = effectiveAsset.executables['pi/pi'];
+    },
+  );
+  assert.equal(verifiedDigest, expectedSha);
+});
+
+test('MODEL_RUNTIME_PLATFORM_UNSUPPORTED copy is platform-neutral and guides local CLI installation', () => {
+  const en = formatHostError('MODEL_RUNTIME_PLATFORM_UNSUPPORTED', 'en').message;
+  const zh = formatHostError('MODEL_RUNTIME_PLATFORM_UNSUPPORTED', 'zh-CN').message;
+  assert.ok(!/Mac/u.test(en), `Expected platform-neutral English copy, got: ${en}`);
+  assert.ok(!/Mac/u.test(zh), `Expected platform-neutral Chinese copy, got: ${zh}`);
+  assert.match(en, /CLI/u);
+  assert.match(zh, /CLI/u);
 });

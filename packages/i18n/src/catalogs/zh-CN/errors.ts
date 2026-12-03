@@ -107,7 +107,7 @@ export const zhCNErrors = defineTranslation(enErrors, {
   'errors.host.MODEL_RUNTIME_DOWNLOAD_FAILED': '下载模型运行时失败。请检查网络后重试。',
   'errors.host.MODEL_RUNTIME_VERIFICATION_FAILED': '运行时下载未通过校验。请重新下载。',
   'errors.host.MODEL_RUNTIME_DISK_FULL': '请释放磁盘空间后重试。',
-  'errors.host.MODEL_RUNTIME_PLATFORM_UNSUPPORTED': '此运行时暂不支持这台 Mac。',
+  'errors.host.MODEL_RUNTIME_PLATFORM_UNSUPPORTED': '当前系统暂不提供应用托管运行时，请先在本机安装对应 CLI 后重试。',
   'errors.host.MODEL_RUNTIME_OVERRIDE_MISSING': '找不到此连接的运行时。请在「模型与供应商」中选择应用管理的版本。',
   'errors.host.MODEL_RUNTIME_CANCELLED': '运行时准备已取消，可以重试。',
   'errors.host.MCP_SECRET_CONFIRM_REQUIRED': '程序配置已改变。请重新填写敏感变量，或明确清除原值。',

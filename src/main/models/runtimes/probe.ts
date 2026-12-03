@@ -37,16 +37,26 @@ async function regularExecutable(file: string) {
   await access(file, constants.X_OK);
 }
 
-async function hasArm64(executable: string) {
+const MACHO_CPU_TYPES: Readonly<Record<string, number>> = {
+  arm64: 0x0100000c,
+  x64: 0x01000007,
+};
+
+/**
+ * Checks whether a Mach-O thin or universal (fat) binary contains a slice
+ * matching the requested Node.js architecture (`arm64` or `x64`).
+ */
+export async function hasMachOArch(executable: string, arch: string = process.arch): Promise<boolean> {
+  const expectedCpuType = MACHO_CPU_TYPES[arch];
+  if (expectedCpuType === undefined) return false;
   const file = await open(executable, 'r');
   try {
     const header = Buffer.alloc(4_096);
     const { bytesRead } = await file.read(header, 0, header.length, 0);
     if (bytesRead < 8) return false;
     const magic = header.readUInt32BE(0);
-    const arm64 = 0x0100000c;
-    if (magic === 0xcffaedfe) return header.readUInt32LE(4) === arm64;
-    if (magic === 0xfeedfacf) return header.readUInt32BE(4) === arm64;
+    if (magic === 0xcffaedfe) return header.readUInt32LE(4) === expectedCpuType;
+    if (magic === 0xfeedfacf) return header.readUInt32BE(4) === expectedCpuType;
     const swapped = magic === 0xbebafeca || magic === 0xbfbafeca;
     if (!swapped && magic !== 0xcafebabe && magic !== 0xcafebabf) return false;
     const stride = magic === 0xcafebabf || magic === 0xbfbafeca ? 32 : 20;
@@ -54,7 +64,7 @@ async function hasArm64(executable: string) {
     const count = uint(4);
     if (8 + count * stride > bytesRead) return false;
     for (let index = 0; index < count; index++) {
-      if (uint(8 + index * stride) === arm64) return true;
+      if (uint(8 + index * stride) === expectedCpuType) return true;
     }
     return false;
   } finally {
@@ -62,15 +72,17 @@ async function hasArm64(executable: string) {
   }
 }
 
-async function verifyNative(executable: string, signal: AbortSignal, team?: string) {
+async function verifyNative(executable: string, signal: AbortSignal, team?: string, arch: string = process.arch) {
   await regularExecutable(executable);
   const options = { timeout: 10_000, signal, env: { PATH: '/usr/bin:/bin' } };
-  if (!(await hasArm64(executable))) throw new HostError('MODEL_RUNTIME_INCOMPATIBLE');
-  await execute('/usr/bin/codesign', ['--verify', '--strict', executable], options);
-  if (team) {
-    const { stderr } = await execute('/usr/bin/codesign', ['-dv', '--verbose=2', executable], options);
-    if (!stderr.split('\n').includes('TeamIdentifier=' + team))
-      throw new HostError('MODEL_RUNTIME_VERIFICATION_FAILED');
+  if (process.platform === 'darwin') {
+    if (!(await hasMachOArch(executable, arch))) throw new HostError('MODEL_RUNTIME_INCOMPATIBLE');
+    await execute('/usr/bin/codesign', ['--verify', '--strict', executable], options);
+    if (team) {
+      const { stderr } = await execute('/usr/bin/codesign', ['-dv', '--verbose=2', executable], options);
+      if (!stderr.split('\n').includes('TeamIdentifier=' + team))
+        throw new HostError('MODEL_RUNTIME_VERIFICATION_FAILED');
+    }
   }
 }
 
@@ -110,13 +122,14 @@ export function parseRuntimeVersionOutput(kind: ManagedRuntime, raw: string): st
 export async function probeRuntime(
   kind: ManagedRuntime,
   executable: string,
-  asset: RuntimeAsset,
+  asset: RuntimeAsset | undefined,
   processes: ChildProcesses,
   signal: AbortSignal,
   managed: boolean,
 ): Promise<string> {
   signal.throwIfAborted();
   if (managed) {
+    if (!asset) throw new HostError('MODEL_RUNTIME_PLATFORM_UNSUPPORTED');
     await verifyNative(executable, signal, asset.team);
     if (kind === 'codex') {
       await verifyCodexLayout(executable, asset, true);
@@ -136,14 +149,14 @@ export async function probeRuntime(
   } else {
     // Local system binaries are validated by regular executable permissions, native architecture
     // compatibility, minimum supported semver, and live protocol handshake rather than pinned
-    // SHA-256 hashes so user-upgraded local CLIs remain accepted.
+    // SHA-256 hashes so user-upgraded local CLIs remain accepted across platforms.
     await regularExecutable(executable);
-    if (process.platform === 'darwin' && process.arch === 'arm64') {
-      if (!(await hasArm64(executable))) throw new HostError('MODEL_RUNTIME_INCOMPATIBLE');
+    if (process.platform === 'darwin' && (process.arch === 'arm64' || process.arch === 'x64')) {
+      if (!(await hasMachOArch(executable, process.arch))) throw new HostError('MODEL_RUNTIME_INCOMPATIBLE');
     }
   }
 
-  let detectedVersion = asset.version;
+  let detectedVersion = asset?.version ?? '';
   await workspace(async (dir) => {
     const profile = join(dir, kind);
     await mkdir(profile, { mode: 0o700 });
@@ -176,7 +189,7 @@ export async function probeRuntime(
     });
     const trimmedVersion = stdout.trim();
     const parsedVersion = parseRuntimeVersionOutput(kind, trimmedVersion);
-    if (managed) {
+    if (managed && asset) {
       const versionMatches =
         kind === 'codex'
           ? trimmedVersion === 'codex-cli ' + asset.version || parsedVersion === asset.version
@@ -278,9 +291,15 @@ function inside(parent: string, child: string) {
   return !isAbsolute(path) && path !== '..' && !path.startsWith('../');
 }
 
-export async function localCandidates(kind: ManagedRuntime, paths: string[]) {
+export async function localCandidates(
+  kind: ManagedRuntime,
+  paths: string[],
+  arch: string = process.arch,
+  homeDirectory: string = homedir(),
+  platform: NodeJS.Platform = process.platform,
+) {
   const candidates = new Set<string>();
-  const home = homedir();
+  const home = homeDirectory;
   const names = kind === 'antigravity' ? ['antigravity', 'agy'] : [kind];
   const searchDirs =
     kind === 'antigravity'
@@ -304,16 +323,23 @@ export async function localCandidates(kind: ManagedRuntime, paths: string[]) {
           continue;
         const parent = await stat(dirname(resolved));
         if ((parent.mode & 0o022) !== 0) continue;
-        if (kind === 'codex' && basename(resolved) === 'codex.js') {
+        if (
+          kind === 'codex' &&
+          platform === 'darwin' &&
+          basename(resolved) === 'codex.js' &&
+          (arch === 'arm64' || arch === 'x64')
+        ) {
+          const packageName = `codex-darwin-${arch}`;
+          const targetTriple = arch === 'arm64' ? 'aarch64-apple-darwin' : 'x86_64-apple-darwin';
           candidates.add(
             resolve(
               dirname(resolved),
               '..',
               'node_modules',
               '@openai',
-              'codex-darwin-arm64',
+              packageName,
               'vendor',
-              'aarch64-apple-darwin',
+              targetTriple,
               'bin',
               'codex',
             ),

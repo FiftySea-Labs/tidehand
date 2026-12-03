@@ -1,10 +1,10 @@
 import { access, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
-import { join } from 'node:path';
+import { isAbsolute, join, relative, resolve } from 'node:path';
 import { HostError } from '../../../shared/host';
 import type { ManagedRuntime, RuntimeSourcePreference, RuntimeStatus } from '../../../shared/model-runtimes';
 import { type ChildProcesses, executablePath } from '../process';
-import { darwinArm64Fallbacks, resolveManagedRuntimeAssets, type RuntimeAsset } from './assets';
+import { resolveManagedRuntimeAssets, resolveManagedRuntimeFallbacks, type RuntimeAsset } from './assets';
 import type { RuntimeFetch } from './download';
 import { installRuntime, runtimeDirectory, withInstallLock } from './install';
 import { localCandidates, loginPaths, probeRuntime } from './probe';
@@ -19,18 +19,56 @@ type Options = {
   onChange?: (status: RuntimeStatus) => void;
   development?: boolean;
   sourcePreference?: (kind: ManagedRuntime) => RuntimeSourcePreference;
+  platform?: NodeJS.Platform;
+  arch?: string;
+  managedAssets?: Readonly<Partial<Record<ManagedRuntime, RuntimeAsset>>>;
+  loginPaths?: () => Promise<string[]>;
+  localCandidates?: (kind: ManagedRuntime, paths: string[]) => Promise<Iterable<string>>;
+  probeRuntime?: typeof probeRuntime;
 };
 
-type ActiveRecord = { version: string; dirName?: string; entry?: string };
+type ActiveRecord = {
+  version: string;
+  dirName?: string;
+  entry?: string;
+  executableDigests?: Record<string, string>;
+};
+
+const SHA256_HEX_RE = /^[a-f0-9]{64}$/u;
+const SAFE_DIR_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u;
+
+function inside(parent: string, child: string): boolean {
+  const rel = relative(parent, child);
+  return Boolean(rel) && !isAbsolute(rel) && rel !== '..' && !rel.startsWith('../');
+}
+
+function isSafeRelativeEntry(entry: string): boolean {
+  if (!entry || isAbsolute(entry) || entry.includes('\0') || entry.includes('\\')) return false;
+  const parts = entry.split('/');
+  return parts.every((part) => part.length > 0 && part !== '.' && part !== '..');
+}
+
+function parseExecutableDigests(raw: unknown): Record<string, string> | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const entries = Object.entries(raw).flatMap(([key, value]) => {
+    if (typeof value !== 'string') return [];
+    const digest = value.trim().toLowerCase();
+    if (!isSafeRelativeEntry(key) || !SHA256_HEX_RE.test(digest)) return [];
+    return [[key, digest] as const];
+  });
+  return entries.length > 0 ? Object.fromEntries(entries) : undefined;
+}
 
 async function readActiveRecord(root: string): Promise<ActiveRecord | undefined> {
   try {
     const data = JSON.parse(await readFile(join(root, 'current.json'), 'utf8')) as Partial<ActiveRecord>;
     if (typeof data.version !== 'string') return undefined;
+    const executableDigests = parseExecutableDigests(data.executableDigests);
     return {
       version: data.version,
       ...(typeof data.dirName === 'string' ? { dirName: data.dirName } : {}),
       ...(typeof data.entry === 'string' ? { entry: data.entry } : {}),
+      ...(executableDigests ? { executableDigests } : {}),
     };
   } catch {
     return undefined;
@@ -40,11 +78,22 @@ async function readActiveRecord(root: string): Promise<ActiveRecord | undefined>
 async function setActive(root: string, asset: RuntimeAsset) {
   const staged = join(root, '.current-' + randomUUID());
   const dirName = asset.version + '-' + asset.sha256.slice(0, 12);
+  const executableDigests =
+    asset.adHocResign && !asset.team && Object.keys(asset.executables).length > 0 ? asset.executables : undefined;
   try {
-    await writeFile(staged, JSON.stringify({ version: asset.version, dirName, entry: asset.entry }), {
-      mode: 0o600,
-      flag: 'wx',
-    });
+    await writeFile(
+      staged,
+      JSON.stringify({
+        version: asset.version,
+        dirName,
+        entry: asset.entry,
+        ...(executableDigests ? { executableDigests } : {}),
+      }),
+      {
+        mode: 0o600,
+        flag: 'wx',
+      },
+    );
     await rename(staged, join(root, 'current.json'));
   } finally {
     await rm(staged, { force: true }).catch(() => {});
@@ -55,7 +104,14 @@ export function createRuntimeManager(options: Options) {
   const states = new Map<ManagedRuntime, RuntimeStatus>();
   const ready = new Map<ManagedRuntime, Prepared>();
   const tasks = new Map<ManagedRuntime, Preparation>();
-  const target = resolveManagedRuntimeAssets();
+  const platform = options.platform ?? process.platform;
+  const arch = options.arch ?? process.arch;
+  const target = options.managedAssets ?? resolveManagedRuntimeAssets(platform, arch);
+  const fallbacks = resolveManagedRuntimeFallbacks(platform, arch);
+  const loginPathsImpl = options.loginPaths ?? loginPaths;
+  const localCandidatesImpl =
+    options.localCandidates ?? ((kind, paths) => localCandidates(kind, paths, arch, undefined, platform));
+  const probeRuntimeImpl = options.probeRuntime ?? probeRuntime;
   const shutdown = new AbortController();
   let search: Promise<string[]> | undefined;
   function status(kind: ManagedRuntime): RuntimeStatus {
@@ -79,42 +135,84 @@ export function createRuntimeManager(options: Options) {
 
   async function resolveActiveManagedPath(
     kind: ManagedRuntime,
-  ): Promise<{ path: string; version: string } | undefined> {
-    const root = join(options.root, kind);
+  ): Promise<{ path: string; version: string; executableDigests?: Record<string, string> } | undefined> {
+    const root = resolve(options.root, kind);
     const active = await readActiveRecord(root);
     if (!active) return undefined;
     const pinned = target?.[kind];
-    const dirPath = active.dirName
-      ? join(root, active.dirName)
-      : pinned && active.version === pinned.version
-        ? runtimeDirectory(root, pinned)
-        : undefined;
+    let dirPath: string | undefined;
+    if (active.dirName !== undefined) {
+      if (!SAFE_DIR_NAME_RE.test(active.dirName) || active.dirName === '.' || active.dirName === '..') {
+        return undefined;
+      }
+      dirPath = resolve(root, active.dirName);
+    } else if (pinned && active.version === pinned.version) {
+      dirPath = resolve(runtimeDirectory(root, pinned));
+    }
     const entry = active.entry ?? pinned?.entry;
-    if (!dirPath || !entry) return undefined;
-    const fullPath = join(dirPath, entry);
+    if (!dirPath || !entry || !isSafeRelativeEntry(entry)) return undefined;
+    if (!inside(root, dirPath)) return undefined;
+    const fullPath = resolve(dirPath, entry);
+    if (!inside(dirPath, fullPath)) return undefined;
     const exists = await access(fullPath).then(
       () => true,
       () => false,
     );
-    return exists ? { path: fullPath, version: active.version } : undefined;
+    return exists
+      ? {
+          path: fullPath,
+          version: active.version,
+          ...(active.executableDigests ? { executableDigests: active.executableDigests } : {}),
+        }
+      : undefined;
+  }
+
+  function effectiveActiveAsset(
+    root: string,
+    base: RuntimeAsset,
+    active: { path: string; version: string; executableDigests?: Record<string, string> },
+  ): RuntimeAsset {
+    const recordedEntryDigest = active.executableDigests?.[base.entry];
+    const hasValidEntryDigest = Boolean(recordedEntryDigest && SHA256_HEX_RE.test(recordedEntryDigest));
+    const canApplyRecordedDigest = Boolean(base.adHocResign && !base.team && hasValidEntryDigest);
+    if (active.version === base.version) {
+      const pinnedPath = resolve(runtimeDirectory(root, base), base.entry);
+      if (canApplyRecordedDigest && resolve(active.path) === pinnedPath) {
+        return {
+          ...base,
+          executables: {
+            ...base.executables,
+            [base.entry]: recordedEntryDigest!,
+          },
+        };
+      }
+      return base;
+    }
+    return {
+      ...base,
+      version: active.version,
+      executables: canApplyRecordedDigest ? { [base.entry]: recordedEntryDigest! } : {},
+    };
   }
 
   async function prepare(kind: ManagedRuntime, signal: AbortSignal): Promise<Prepared> {
     const pref = options.sourcePreference?.(kind) ?? 'auto';
+    const asset = target?.[kind];
     if (options.development && pref !== 'managed') {
       try {
         return { path: await executablePath(undefined, kind), source: 'development' };
-      } catch (error) {
-        if (!target) throw error;
+      } catch {
+        // Fall through to local/managed discovery.
       }
     }
-    const asset = target?.[kind];
-    if (!asset) throw new HostError('MODEL_RUNTIME_PLATFORM_UNSUPPORTED');
-    const root = join(options.root, kind);
-    const installed = join(runtimeDirectory(root, asset), asset.entry);
-    const probe = (candidate: string, managed: boolean, release = asset) =>
-      probeRuntime(kind, candidate, release, options.processes, signal, managed);
-    async function usableVersion(path: string, managed: boolean, release = asset): Promise<string | undefined> {
+    const root = resolve(options.root, kind);
+    const probe = (candidate: string, managed: boolean, release: RuntimeAsset | undefined = asset) =>
+      probeRuntimeImpl(kind, candidate, release, options.processes, signal, managed);
+    async function usableVersion(
+      path: string,
+      managed: boolean,
+      release: RuntimeAsset | undefined = asset,
+    ): Promise<string | undefined> {
       try {
         return await probe(path, managed, release);
       } catch {
@@ -124,9 +222,9 @@ export function createRuntimeManager(options: Options) {
     }
 
     const tryLocal = async (): Promise<Prepared | undefined> => {
-      search ??= loginPaths();
-      for (const candidate of await localCandidates(kind, await search)) {
-        const detected = await usableVersion(candidate, false);
+      search ??= loginPathsImpl();
+      for (const candidate of await localCandidatesImpl(kind, await search)) {
+        const detected = await usableVersion(candidate, false, undefined);
         if (detected) return { path: candidate, source: 'local', version: detected };
       }
       return undefined;
@@ -139,9 +237,8 @@ export function createRuntimeManager(options: Options) {
 
     // Check active managed install (supports both pinned and dynamically upgraded releases).
     const activeManaged = await resolveActiveManagedPath(kind);
-    if (activeManaged) {
-      const activeAsset =
-        activeManaged.version === asset.version ? asset : { ...asset, version: activeManaged.version, executables: {} };
+    if (activeManaged && asset) {
+      const activeAsset = effectiveActiveAsset(root, asset, activeManaged);
       const detected = await usableVersion(activeManaged.path, true, activeAsset);
       if (detected) {
         return { path: activeManaged.path, source: 'managed', version: detected };
@@ -153,31 +250,44 @@ export function createRuntimeManager(options: Options) {
       if (localFound) return localFound;
     }
 
+    if (!asset) throw new HostError('MODEL_RUNTIME_PLATFORM_UNSUPPORTED');
+
+    const installed = resolve(runtimeDirectory(root, asset), asset.entry);
     const managed = { path: installed, source: 'managed', version: asset.version } as const;
     try {
       return await withInstallLock(root, signal, async () => {
-        if (!(await usableVersion(installed, true))) {
+        const latestActive = await resolveActiveManagedPath(kind);
+        const installedAsset =
+          latestActive?.path === installed ? effectiveActiveAsset(root, asset, latestActive) : asset;
+        let activeToPersist = installedAsset;
+        if (!(await usableVersion(installed, true, installedAsset))) {
           await installRuntime(
             root,
             asset,
             options.fetchAsset ?? fetch,
             signal,
             (update) => publish(kind, { phase: 'locating', ...update, version: asset.version }),
-            async (path) => {
-              await probe(path, true);
+            async (path, effectiveAsset) => {
+              activeToPersist = effectiveAsset;
+              await probe(path, true, effectiveAsset);
             },
           );
         }
-        await setActive(root, asset);
+        await setActive(root, activeToPersist);
         return managed;
       });
     } catch (error) {
       signal.throwIfAborted();
-      const saved = (await readActiveRecord(root))?.version;
-      const fallback = darwinArm64Fallbacks[kind].find((item) => item.version === saved);
-      if (fallback) {
-        const executable = join(runtimeDirectory(root, fallback), fallback.entry);
-        if (await usableVersion(executable, true, fallback)) {
+      const savedRecord = await readActiveRecord(root);
+      const fallback = fallbacks?.[kind]?.find((item) => item.version === savedRecord?.version);
+      if (fallback && savedRecord) {
+        const executable = resolve(runtimeDirectory(root, fallback), fallback.entry);
+        const fallbackAsset = effectiveActiveAsset(root, fallback, {
+          path: executable,
+          version: savedRecord.version,
+          executableDigests: savedRecord.executableDigests,
+        });
+        if (await usableVersion(executable, true, fallbackAsset)) {
           return { path: executable, source: 'managed', version: fallback.version };
         }
       }
@@ -194,14 +304,17 @@ export function createRuntimeManager(options: Options) {
     const combined = signal
       ? AbortSignal.any([signal, controller.signal, shutdown.signal, AbortSignal.timeout(19 * 60_000)])
       : AbortSignal.any([controller.signal, shutdown.signal, AbortSignal.timeout(19 * 60_000)]);
-    const root = join(options.root, kind);
+    const root = resolve(options.root, kind);
     publish(kind, { phase: 'locating', version: asset.version });
     try {
       const path = await withInstallLock(root, combined, async () => {
-        const targetPath = join(runtimeDirectory(root, asset), asset.entry);
+        const targetPath = resolve(runtimeDirectory(root, asset), asset.entry);
+        const existingActive = await resolveActiveManagedPath(kind);
+        let activeToPersist =
+          existingActive?.path === targetPath ? effectiveActiveAsset(root, asset, existingActive) : asset;
         let verified = false;
         try {
-          await probeRuntime(kind, targetPath, asset, options.processes, combined, true);
+          await probeRuntimeImpl(kind, targetPath, activeToPersist, options.processes, combined, true);
           verified = true;
         } catch {
           combined.throwIfAborted();
@@ -214,11 +327,12 @@ export function createRuntimeManager(options: Options) {
               options.fetchAsset ?? fetch,
               combined,
               (update) => publish(kind, { phase: 'locating', ...update, version: asset.version }),
-              async (candidate) => {
-                await probeRuntime(kind, candidate, asset, options.processes, combined, true);
+              async (candidate, effectiveAsset) => {
+                activeToPersist = effectiveAsset;
+                await probeRuntimeImpl(kind, candidate, effectiveAsset, options.processes, combined, true);
               },
             );
-        await setActive(root, asset);
+        await setActive(root, activeToPersist);
         return installedPath;
       });
       const prepared: Prepared = { path, source: 'managed', version: asset.version };

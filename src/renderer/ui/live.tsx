@@ -34,7 +34,16 @@ const HUMAN_READABLE_SILENT_CODE_SET = new Set([
   'UNSUPPORTED_AVATAR_FORMAT',
   'AVATAR_TOO_LARGE',
   'WORKSPACE_NOT_BOUND',
+  'MODEL_RUNTIME_PLATFORM_UNSUPPORTED',
 ]);
+
+export function isOnModelSettingsRoute(
+  hash: string | undefined = typeof window !== 'undefined' ? window.location?.hash : undefined,
+): boolean {
+  if (typeof hash !== 'string') return false;
+  const normalized = hash.replace(/^#\/?/u, '').split('?')[0] ?? '';
+  return normalized === 'settings/models' || normalized.startsWith('settings/models/');
+}
 
 export function ErrorNotice(props: {
   error?: unknown;
@@ -53,6 +62,7 @@ export function ErrorNotice(props: {
     return (
       props.showCode !== false &&
       !props.onRetry &&
+      !isOnModelSettingsRoute() &&
       ((code.startsWith('MODEL_RUNTIME_') && code !== 'MODEL_RUNTIME_CANCELLED') ||
         code === 'MODEL_NO_ELIGIBLE_CANDIDATE' ||
         code === 'MODEL_SELECTION_REQUIRED' ||
