@@ -75,9 +75,12 @@ export class ApnsClient {
   private cachedKey: CryptoKey | null = null;
   private cachedJwt: { token: string; issuedAtSec: number } | null = null;
 
-  constructor(config: ApnsConfig, fetchImpl: FetchLike = fetch, nowMs: () => number = Date.now) {
+  constructor(config: ApnsConfig, fetchImpl?: FetchLike, nowMs: () => number = Date.now) {
     this.config = config;
-    this.fetchImpl = fetchImpl;
+    // Wrap native `fetch` so `workerd` never receives the `ApnsClient` instance as `this` (avoids Illegal invocation).
+    this.fetchImpl = fetchImpl
+      ? (input, init) => fetchImpl(input, init)
+      : (input, init) => globalThis.fetch(input, init);
     this.nowMs = nowMs;
   }
 
@@ -112,7 +115,13 @@ export class ApnsClient {
     let jwt: string;
     try {
       jwt = await this.getProviderJwt();
-    } catch {
+    } catch (err) {
+      console.warn('[push-cf] APNs provider JWT signing failed', {
+        platform: 'ios',
+        env: targetEnv,
+        reason: 'ProviderJwtSignFailed',
+        error: err instanceof Error ? err.name : 'UnknownError',
+      });
       return { outcome: 'unavailable', reason: 'ProviderJwtSignFailed' };
     }
 
@@ -122,7 +131,8 @@ export class ApnsClient {
 
     let response: Response;
     try {
-      response = await this.fetchImpl(url, {
+      const doFetch = this.fetchImpl;
+      response = await doFetch(url, {
         method: 'POST',
         headers: {
           authorization: `bearer ${jwt}`,
@@ -136,7 +146,13 @@ export class ApnsClient {
         body,
         signal: AbortSignal.timeout(APNS_REQUEST_TIMEOUT_MS),
       });
-    } catch {
+    } catch (err) {
+      console.warn('[push-cf] APNs request failed', {
+        platform: 'ios',
+        env: targetEnv,
+        reason: 'NetworkError',
+        error: err instanceof Error ? err.name : 'UnknownError',
+      });
       return { outcome: 'unavailable', reason: 'NetworkError' };
     }
 
@@ -147,6 +163,11 @@ export class ApnsClient {
       return { outcome: 'gone', statusCode: 410, reason: 'Unregistered' };
     }
     if (response.status === 429 || response.status >= 500) {
+      console.warn('[push-cf] APNs upstream unavailable', {
+        platform: 'ios',
+        env: targetEnv,
+        statusCode: response.status,
+      });
       return { outcome: 'unavailable', statusCode: response.status };
     }
 
@@ -164,19 +185,26 @@ export class ApnsClient {
     if (GONE_REASONS.has(reason)) {
       return { outcome: 'gone', statusCode: response.status, reason };
     }
+    console.warn('[push-cf] APNs rejected notification', {
+      platform: 'ios',
+      env: targetEnv,
+      statusCode: response.status,
+      reason: reason || 'unknown',
+    });
     return { outcome: 'rejected', statusCode: response.status, reason: reason || undefined };
   }
 }
 
 let sharedApns: { fingerprint: string; client: ApnsClient } | null = null;
 
-export function getSharedApnsClient(config: ApnsConfig, fetchImpl: FetchLike = fetch): ApnsClient {
+export function getSharedApnsClient(config: ApnsConfig, fetchImpl?: FetchLike): ApnsClient {
+  const useDefaultFetch = !fetchImpl || fetchImpl === globalThis.fetch;
   const fingerprint = `${config.teamId}:${config.keyId}:${config.topic}:${config.defaultEnvironment}:${config.originOverride ?? ''}:${config.privateKeyPem.length}`;
-  if (sharedApns && sharedApns.fingerprint === fingerprint && fetchImpl === fetch) {
+  if (sharedApns && sharedApns.fingerprint === fingerprint && useDefaultFetch) {
     return sharedApns.client;
   }
-  const client = new ApnsClient(config, fetchImpl);
-  if (fetchImpl === fetch) {
+  const client = new ApnsClient(config, useDefaultFetch ? undefined : fetchImpl);
+  if (useDefaultFetch) {
     sharedApns = { fingerprint, client };
   }
   return client;

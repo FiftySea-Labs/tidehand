@@ -84,7 +84,7 @@ async function readBoundedJsonBody(request: Request): Promise<Record<string, unk
 async function dispatchSealedNotification(
   dispatchReq: SealedPushDispatchRequest,
   env: Env,
-  fetchImpl: FetchLike,
+  fetchImpl?: FetchLike,
 ): Promise<Response> {
   if (dispatchReq.platform === 'ios') {
     const apnsConfig = readApnsConfig(env);
@@ -122,7 +122,12 @@ async function dispatchSealedNotification(
  * user self-hosted relay so official iOS/Android apps retain lock-screen alerts
  * without embedding any static gateway token in open-source clients (M17 §2.2).
  */
-async function handleBlindDispatch(request: Request, env: Env, fetchImpl: FetchLike, nowMs: number): Promise<Response> {
+async function handleBlindDispatch(
+  request: Request,
+  env: Env,
+  fetchImpl: FetchLike | undefined,
+  nowMs: number,
+): Promise<Response> {
   if (env.BLIND_PUSH_ENABLED === 'false') {
     return jsonResponse(503, { error: { code: 'BLIND_PUSH_DISABLED' } }, { 'retry-after': '60' });
   }
@@ -205,7 +210,7 @@ async function handleBlindDispatch(request: Request, env: Env, fetchImpl: FetchL
 export async function handlePushRequest(
   request: Request,
   env: Env,
-  fetchImpl: FetchLike = fetch,
+  fetchImpl?: FetchLike,
   now: () => number = Date.now,
 ): Promise<Response> {
   const url = new URL(request.url);
