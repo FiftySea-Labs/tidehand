@@ -21,6 +21,7 @@
     "@tidehand/i18n": "file:../../packages/i18n",
     "@tidehand/remote-client": "file:../../packages/remote-client",
     "@tidehand/remote-protocol": "file:../../packages/remote-protocol",
+    "@tidehand/telemetry": "file:../../packages/telemetry",
     "expo": "~53.0.0",
     "expo-calendar": "~14.1.0",
     "expo-camera": "~16.1.0",

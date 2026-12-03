@@ -26,7 +26,9 @@
       "@tidehand/remote-protocol/node": ["./packages/remote-protocol/src/crypto/node.ts"],
       "@tidehand/remote-protocol/noble": ["./packages/remote-protocol/src/crypto/noble.ts"],
       "@tidehand/remote-client": ["./packages/remote-client/src/index.ts"],
-      "@tidehand/remote-relay": ["./packages/remote-relay/src/index.ts"]
+      "@tidehand/remote-relay": ["./packages/remote-relay/src/index.ts"],
+      "@tidehand/telemetry": ["./packages/telemetry/src/index.ts"],
+      "@tidehand/telemetry/redact": ["./packages/telemetry/src/redact.ts"]
     },
     "types": ["node", "vite/client"]
   },
@@ -38,6 +40,7 @@
     "packages/remote-protocol/src",
     "packages/remote-client/src",
     "packages/remote-relay/src",
+    "packages/telemetry/src",
     "vite.*.mts"
   ]
 }

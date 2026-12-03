@@ -78,12 +78,12 @@ jobs:
                 ;;
             esac
             case "$file" in
-              apps/mobile/*|packages/i18n/*|packages/remote-protocol/*|packages/remote-client/*|design/*|biome.json|package.json|pnpm-lock.yaml|.github/workflows/ci.yml)
+              apps/mobile/*|packages/i18n/*|packages/remote-protocol/*|packages/remote-client/*|packages/telemetry/*|design/*|biome.json|package.json|pnpm-lock.yaml|.github/workflows/ci.yml)
                 mobile=true
                 ;;
             esac
             case "$file" in
-              services/*|packages/remote-protocol/*|packages/mobile-updates-worker/*|biome.json|package.json|pnpm-lock.yaml|.github/workflows/ci.yml)
+              services/*|packages/remote-protocol/*|packages/mobile-updates-worker/*|packages/telemetry/*|biome.json|package.json|pnpm-lock.yaml|.github/workflows/ci.yml)
                 workers=true
                 ;;
             esac

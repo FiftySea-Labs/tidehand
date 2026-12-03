@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process';
-import { existsSync, readdirSync } from 'node:fs';
+import { closeSync, existsSync, openSync, readdirSync, readSync, statSync } from 'node:fs';
 import { extname, join, resolve } from 'node:path';
 import { promisify } from 'node:util';
 
@@ -91,6 +91,11 @@ export function evaluateMacSignatureReport(report, options = {}) {
       errors.push(`Notarization stapler validation failed: ${report.staplerError ?? 'missing ticket'}`);
     }
   }
+  if (report.isApp && Array.isArray(report.leakedSourceMaps) && report.leakedSourceMaps.length > 0) {
+    errors.push(
+      `Bundle contains ${report.leakedSourceMaps.length} leaked .map file(s): ${report.leakedSourceMaps.slice(0, 3).join(', ')}`,
+    );
+  }
   return { ok: errors.length === 0, errors };
 }
 
@@ -129,6 +134,51 @@ export async function inspectMacArtifact(artifactPath) {
 
   const staplerRes = await runTool('/usr/bin/xcrun', ['stapler', 'validate', fullPath]);
 
+  // Verify no hidden `.map` source maps leaked into `.app/Contents/Resources`.
+  const leakedSourceMaps = [];
+  if (isApp) {
+    const resourcesDir = join(fullPath, 'Contents', 'Resources');
+    if (existsSync(resourcesDir)) {
+      const scanMaps = (dir) => {
+        for (const entry of readdirSync(dir)) {
+          const entryPath = join(dir, entry);
+          const st = statSync(entryPath);
+          if (st.isDirectory()) {
+            if (!entry.endsWith('.lproj')) scanMaps(entryPath);
+          } else if (entry.endsWith('.map')) {
+            leakedSourceMaps.push(entryPath);
+          }
+        }
+      };
+      scanMaps(resourcesDir);
+      // Lightweight header-only scan of `app.asar` JSON index (avoids reading full archive into RAM).
+      const asarPath = join(resourcesDir, 'app.asar');
+      if (existsSync(asarPath)) {
+        let fd = -1;
+        try {
+          fd = openSync(asarPath, 'r');
+          const preamble = Buffer.alloc(16);
+          const readPreamble = readSync(fd, preamble, 0, 16, 0);
+          if (readPreamble === 16) {
+            const headerSize = preamble.readUInt32LE(12);
+            const boundedHeaderSize = Math.min(headerSize, 32 * 1024 * 1024);
+            const headerBuf = Buffer.alloc(boundedHeaderSize);
+            const readHeader = readSync(fd, headerBuf, 0, boundedHeaderSize, 16);
+            const headerText = headerBuf.subarray(0, readHeader).toString('utf8');
+            const mapMatch = headerText.match(/"[^"\\]+\.map"/g);
+            if (mapMatch) {
+              for (const m of mapMatch.slice(0, 5)) leakedSourceMaps.push(`app.asar:${m.slice(1, -1)}`);
+            }
+          }
+        } catch {
+          // Non-fatal if asar header cannot be parsed.
+        } finally {
+          if (fd >= 0) closeSync(fd);
+        }
+      }
+    }
+  }
+
   return {
     path: fullPath,
     isApp,
@@ -140,6 +190,7 @@ export async function inspectMacArtifact(artifactPath) {
     spctlError: spctlRes.ok ? undefined : spctlRes.output,
     staplerValid: staplerRes.ok,
     staplerError: staplerRes.ok ? undefined : staplerRes.output,
+    leakedSourceMaps,
   };
 }
 

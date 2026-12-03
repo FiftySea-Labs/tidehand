@@ -43,6 +43,7 @@
     "@tidehand/remote-client": "workspace:*",
     "@tidehand/remote-protocol": "workspace:*",
     "@tidehand/remote-relay": "workspace:*",
+    "@tidehand/telemetry": "workspace:*",
     "diff": "^9.0.0",
     "electron-updater": "6.8.11",
     "fflate": "^0.8.3",

@@ -12,12 +12,14 @@ import { AdaptiveTabletShell } from '../src/components/AdaptiveTabletShell';
 import { AppLockProvider } from '../src/components/AppLockGate';
 import { ForcedUpdateGate } from '../src/components/ForcedUpdateGate';
 import { KeyCommandHost } from '../src/components/KeyCommandHost';
+import { MobileErrorBoundary } from '../src/components/MobileErrorBoundary';
 import { NativeShareIntentBridge } from '../src/components/NativeShareIntentBridge';
 import { MobileUpdateProvider } from '../src/context/MobileUpdateContext';
 import { RemoteAppProvider } from '../src/context/RemoteAppContext';
 import { ensureLocalReminderNotificationSetup } from '../src/features/actions/mobileActionExecutor';
 import { hydrateLocationPreferences } from '../src/features/location/locationPreferences';
 import { hydrateScreenshotQuickAttachPreference } from '../src/features/media/screenshotQuickAttach';
+import { hydrateMobileTelemetry } from '../src/features/telemetry/runtime';
 import { useMobileLanguage } from '../src/stores/remoteStores';
 import { resolveWindowSizeClass } from '../src/theme/adaptiveLayout';
 import { MobileThemeProvider, useMobileTheme } from '../src/theme/ThemeProvider';
@@ -48,17 +50,19 @@ function RootNavigator() {
     [isWide, theme.colors.background],
   );
   return (
-    <ForcedUpdateGate language={language}>
-      <AppLockProvider language={language}>
-        <KeyCommandHost language={language}>
-          <NativeShareIntentBridge />
-          <StatusBar style={theme.scheme === 'dark' ? 'light' : 'dark'} />
-          <AdaptiveTabletShell>
-            <Stack screenOptions={stackScreenOptions} />
-          </AdaptiveTabletShell>
-        </KeyCommandHost>
-      </AppLockProvider>
-    </ForcedUpdateGate>
+    <MobileErrorBoundary language={language}>
+      <ForcedUpdateGate language={language}>
+        <AppLockProvider language={language}>
+          <KeyCommandHost language={language}>
+            <NativeShareIntentBridge />
+            <StatusBar style={theme.scheme === 'dark' ? 'light' : 'dark'} />
+            <AdaptiveTabletShell>
+              <Stack screenOptions={stackScreenOptions} />
+            </AdaptiveTabletShell>
+          </KeyCommandHost>
+        </AppLockProvider>
+      </ForcedUpdateGate>
+    </MobileErrorBoundary>
   );
 }
 
@@ -66,6 +70,7 @@ export default function RootLayout() {
   // Load bundled Geist font weights asynchronously without blocking cold launch.
   useFonts(GEIST_FONTS);
   useEffect(() => {
+    void hydrateMobileTelemetry();
     void hydrateLocationPreferences();
     void hydrateScreenshotQuickAttachPreference();
     void ensureLocalReminderNotificationSetup();

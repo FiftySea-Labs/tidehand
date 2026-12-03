@@ -68,4 +68,17 @@ export const enMobileSettings = defineMessages('mobile.settings', {
   'mobile.settings.youHaveReachedTheUsage':
     'You have reached the usage quota set by the host owner. Ask the host owner to adjust it.',
   'mobile.settings.yourSharedAccessRoleDoes': 'Your shared access role does not permit this action on the host.',
+  'mobile.settings.privacyDiagnosticsSharing': 'Privacy & diagnostics sharing',
+  'mobile.settings.shareAnonymousDiagnostics': 'Share anonymous diagnostics & usage',
+  'mobile.settings.shareAnonymousDiagnosticsDesc':
+    'Helps improve connection reliability and performance. Never includes chats, files, or keys.',
+  'mobile.settings.sendCrashReports': 'Send crash reports',
+  'mobile.settings.sendCrashReportsDesc':
+    'Sends scrubbed error stack traces when TideHand encounters an unexpected crash. Off by default.',
+  'mobile.settings.resetAnonymousId': 'Reset anonymous ID',
+  'mobile.settings.anonymousIdReset': 'Anonymous ID reset',
+  'mobile.settings.telemetryPolicy': 'Telemetry policy',
+  'mobile.settings.crashRecoveryTitle': 'Something went wrong',
+  'mobile.settings.crashRecoveryDesc': 'TideHand hit an unexpected screen error. Your conversations on Mac are safe.',
+  'mobile.settings.crashRecoveryReload': 'Reload screen',
 });

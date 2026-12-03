@@ -240,4 +240,20 @@ export const enDesktopUsage = defineMessages('desktop.usage', {
   'desktop.usage.weeklyTokens': 'Weekly tokens',
   'desktop.usage.whatHappenedAndWhatDid': 'What happened and what did you expect?',
   'desktop.usage.workspaceSourceFilesAttachmentsAnd': 'Workspace source files, attachments, and raw SQLite databases',
+  'desktop.usage.privacyDiagnosticsSharing': 'Privacy & diagnostics sharing',
+  'desktop.usage.shareAnonymousDiagnostics': 'Share anonymous diagnostics & usage',
+  'desktop.usage.shareAnonymousDiagnosticsDesc':
+    'Helps improve connection stability, performance, and reliability. Never includes chats, prompts, files, or keys.',
+  'desktop.usage.sendCrashReports': 'Send crash reports',
+  'desktop.usage.sendCrashReportsDesc':
+    'Sends scrubbed stack traces and crash dumps when TideHand crashes unexpectedly. Off by default.',
+  'desktop.usage.telemetryEnvDisabledNote':
+    'Remote sharing is disabled by the DO_NOT_TRACK or TIDEHAND_TELEMETRY_DISABLED environment variable.',
+  'desktop.usage.anonymousInstallId': 'Anonymous ID',
+  'desktop.usage.resetAnonymousId': 'Reset anonymous ID',
+  'desktop.usage.anonymousIdReset': 'Anonymous ID reset.',
+  'desktop.usage.viewRecentReports': 'View recent reports',
+  'desktop.usage.recentReportsTitle': 'Recent telemetry reports',
+  'desktop.usage.noRecentReportsYet': 'No reports have been sent in this session yet.',
+  'desktop.usage.telemetryPolicy': 'Telemetry policy',
 });

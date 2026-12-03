@@ -10,6 +10,7 @@ import {
   UNKNOWN_GIT_COMMIT,
 } from '../../../shared/build-info';
 import type { DiagnosticsState, LogLevel, RetentionDays } from '../../../shared/diagnostics';
+import type { TelemetryPublicState, TelemetryUpdatePatch } from '../../../shared/telemetry';
 import { createHostAction, createHostQuery, invoke } from '../../app/host';
 import { usePreferences } from '../../i18n/preferences';
 import {
@@ -17,7 +18,7 @@ import {
   type RemoteClientsPublicState,
   type RemoteHostPublicEntry,
 } from '../remote/remote-clients-types';
-import { Action, ChoiceGroup, KeyValues, PageHead } from '../../ui/components';
+import { Action, ChoiceGroup, KeyValues, Modal, PageHead } from '../../ui/components';
 import { ConnectionDot, connectionStatusLabel } from '../../ui/ConnectionDot';
 import { CommandButton, ErrorNotice, Loading, SwitchField } from '../../ui/live';
 import { FeedbackBundleModal } from './FeedbackBundleModal';
@@ -42,15 +43,38 @@ export function DiagnosticsSettings(props: { desktop?: boolean }) {
     () => (props.desktop ? {} : undefined),
     true,
   );
+  const telemetryQuery = createHostQuery<TelemetryPublicState>(
+    'telemetry.getState',
+    () => (props.desktop ? {} : undefined),
+    false,
+  );
   const update = createHostAction();
+  const telemetryUpdate = createHostAction();
   const [feedbackOpen, setFeedbackOpen] = createSignal(false);
+  const [recentReportsOpen, setRecentReportsOpen] = createSignal(false);
   const [toast, setToast] = createSignal('');
 
   const previewRemoteMode =
     typeof window !== 'undefined' ? new URLSearchParams(window.location.search).get('previewRemoteHosts') : null;
+  const previewTelemetryMode =
+    typeof window !== 'undefined' ? new URLSearchParams(window.location.search).get('previewTelemetry') : null;
   const previewRemoteState: RemoteClientsPublicState = createPreviewRemoteClientsState(
     previewRemoteMode === 'offline' ? 'offline' : previewRemoteMode === '1' ? 'multi' : 'empty',
   );
+  const previewTelemetryState: TelemetryPublicState = {
+    configured: previewTelemetryMode === '1',
+    sentryConfigured: previewTelemetryMode === '1',
+    anyConfigured: previewTelemetryMode === '1',
+    envDisabled: false,
+    regionRestricted: false,
+    diagnosticsEnabled: previewTelemetryMode === '1',
+    diagnosticsCustomized: false,
+    crashReportsEnabled: false,
+    crashReportsCustomized: false,
+    noticeAcknowledged: true,
+    installIdPreview: 'a4f2c910…',
+    recentDispatched: [],
+  };
 
   const previewState: DiagnosticsState = {
     config: { level: 'info', retentionDays: 14, maxTotalMb: 100, developerMode: false },
@@ -70,6 +94,7 @@ export function DiagnosticsSettings(props: { desktop?: boolean }) {
 
   const state = () => (props.desktop ? stateQuery.data() : previewState);
   const remoteClientsState = () => (props.desktop ? remoteClientsQuery.data() : previewRemoteState);
+  const telemetryState = () => (props.desktop ? telemetryQuery.data() : previewTelemetryState);
   const activeRemoteHost = (): RemoteHostPublicEntry | undefined => {
     const clients = remoteClientsState();
     if (!clients || clients.activeHostId === 'local') return undefined;
@@ -106,6 +131,35 @@ export function DiagnosticsSettings(props: { desktop?: boolean }) {
     { value: '14', label: t('desktop.usage.14Days') },
     { value: '30', label: t('desktop.usage.30Days') },
   ];
+
+  function patchTelemetry(patch: TelemetryUpdatePatch) {
+    if (!props.desktop) return;
+    void telemetryUpdate.execute(
+      () => invoke<TelemetryPublicState>('telemetry.updatePreferences', patch as Record<string, unknown>),
+      () => {
+        telemetryQuery.refresh();
+        setToast(t('desktop.usage.diagnosticsPreferencesSaved'));
+        setTimeout(() => setToast(''), 2_000);
+      },
+    );
+  }
+
+  function resetTelemetryInstallId() {
+    if (!props.desktop) return;
+    void telemetryUpdate.execute(
+      () => invoke<TelemetryPublicState>('telemetry.resetInstallId', {}),
+      () => {
+        telemetryQuery.refresh();
+        setToast(t('desktop.usage.anonymousIdReset'));
+        setTimeout(() => setToast(''), 2_000);
+      },
+    );
+  }
+
+  async function openTelemetryPolicy() {
+    if (!props.desktop) return;
+    await invoke('telemetry.openPolicy', {});
+  }
 
   function patchConfig(patch: Record<string, unknown>) {
     if (!props.desktop) return;
@@ -319,9 +373,75 @@ export function DiagnosticsSettings(props: { desktop?: boolean }) {
               </div>
             </div>
 
+            <Show when={telemetryState()?.anyConfigured}>
+              {(() => {
+                const currentTel = () => telemetryState()!;
+                return (
+                  <div class="diag-section">
+                    <div class="diag-section-head">
+                      <h3>{t('desktop.usage.privacyDiagnosticsSharing')}</h3>
+                    </div>
+                    <Show when={currentTel().envDisabled}>
+                      <p class="muted diag-telemetry-note">{t('desktop.usage.telemetryEnvDisabledNote')}</p>
+                    </Show>
+                    <div class="settings-rows">
+                      <Show when={currentTel().configured}>
+                        <SwitchField
+                          label={t('desktop.usage.shareAnonymousDiagnostics')}
+                          description={t('desktop.usage.shareAnonymousDiagnosticsDesc')}
+                          checked={currentTel().diagnosticsEnabled}
+                          disabled={!props.desktop || currentTel().envDisabled || telemetryUpdate.pending()}
+                          onChange={(diagnosticsEnabled) => patchTelemetry({ diagnosticsEnabled })}
+                        />
+                      </Show>
+                      <Show when={currentTel().sentryConfigured}>
+                        <SwitchField
+                          label={t('desktop.usage.sendCrashReports')}
+                          description={t('desktop.usage.sendCrashReportsDesc')}
+                          checked={currentTel().crashReportsEnabled}
+                          disabled={!props.desktop || currentTel().envDisabled || telemetryUpdate.pending()}
+                          onChange={(crashReportsEnabled) => patchTelemetry({ crashReportsEnabled })}
+                        />
+                      </Show>
+                    </div>
+                    <div class="diag-telemetry-meta">
+                      <span class="muted">
+                        {t('desktop.usage.anonymousInstallId')}: <code>{currentTel().installIdPreview}</code>
+                      </span>
+                      <div class="diag-telemetry-actions">
+                        <Action
+                          disabled={!props.desktop || telemetryUpdate.pending()}
+                          onClick={() => resetTelemetryInstallId()}
+                        >
+                          {t('desktop.usage.resetAnonymousId')}
+                        </Action>
+                        <Action onClick={() => setRecentReportsOpen(true)}>
+                          {t('desktop.usage.viewRecentReports')}
+                        </Action>
+                        <Action disabled={!props.desktop} onClick={() => void openTelemetryPolicy()}>
+                          {t('desktop.usage.telemetryPolicy')}
+                        </Action>
+                      </div>
+                    </div>
+                  </div>
+                );
+              })()}
+            </Show>
+
             <LiveLogViewer desktop={props.desktop} />
           </>
         )}
+      </Show>
+
+      <Show when={recentReportsOpen()}>
+        <Modal title={t('desktop.usage.recentReportsTitle')} onClose={() => setRecentReportsOpen(false)}>
+          <Show
+            when={(telemetryState()?.recentDispatched.length ?? 0) > 0}
+            fallback={<p class="muted">{t('desktop.usage.noRecentReportsYet')}</p>}
+          >
+            <pre class="diag-reports-pre">{JSON.stringify(telemetryState()?.recentDispatched ?? [], null, 2)}</pre>
+          </Show>
+        </Modal>
       </Show>
 
       <Show when={feedbackOpen()}>

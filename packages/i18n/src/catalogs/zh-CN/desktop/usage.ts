@@ -235,4 +235,19 @@ export const zhCNDesktopUsage = defineTranslation(enDesktopUsage, {
   'desktop.usage.weeklyTokens': '按周 Token 消耗',
   'desktop.usage.whatHappenedAndWhatDid': '简述现象或触发步骤，便于定位问题…',
   'desktop.usage.workspaceSourceFilesAttachmentsAnd': '工作区源码文件、附件与原始 SQLite 数据库',
+  'desktop.usage.privacyDiagnosticsSharing': '隐私与诊断数据共享',
+  'desktop.usage.shareAnonymousDiagnostics': '共享匿名诊断与使用统计',
+  'desktop.usage.shareAnonymousDiagnosticsDesc':
+    '帮助改进连接稳定性、启动性能与功能可靠性。绝不包含对话内容、提示词、本地文件路径或密钥。',
+  'desktop.usage.sendCrashReports': '发送崩溃报告',
+  'desktop.usage.sendCrashReportsDesc': '当搭把手意外崩溃时发送经脱敏处理的堆栈与崩溃摘要。默认关闭。',
+  'desktop.usage.telemetryEnvDisabledNote':
+    '当前环境变量已设置 DO_NOT_TRACK 或 TIDEHAND_TELEMETRY_DISABLED，所有远端上报已强制关闭。',
+  'desktop.usage.anonymousInstallId': '匿名安装标识',
+  'desktop.usage.resetAnonymousId': '重置匿名 ID',
+  'desktop.usage.anonymousIdReset': '匿名安装标识已重置。',
+  'desktop.usage.viewRecentReports': '查看最近上报',
+  'desktop.usage.recentReportsTitle': '最近已发送的上报记录',
+  'desktop.usage.noRecentReportsYet': '本次运行尚未发送任何上报记录。',
+  'desktop.usage.telemetryPolicy': '数据上报说明',
 });

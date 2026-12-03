@@ -40,10 +40,16 @@ function resolveMobileGitCommit() {
   return 'unknown';
 }
 
-// Inject commit into Metro's Babel inline env so both embedded native builds and
-// OTA JS exports carry the exact short commit without mutating `app.config.ts`
-// (which would otherwise invalidate Expo's native `fingerprint` runtimeVersion).
+// Inject commit and optional official-build telemetry targets into Metro's Babel
+// inline env without mutating `app.config.ts` (preserving Expo's native `fingerprint`
+// runtimeVersion). Community self-builds leave these empty (0 outbound telemetry bytes).
 process.env.EXPO_PUBLIC_GIT_COMMIT = resolveMobileGitCommit();
+process.env.EXPO_PUBLIC_TIDEHAND_TELEMETRY_ENDPOINT =
+  process.env.EXPO_PUBLIC_TIDEHAND_TELEMETRY_ENDPOINT || process.env.TIDEHAND_TELEMETRY_ENDPOINT || '';
+process.env.EXPO_PUBLIC_TIDEHAND_SENTRY_DSN =
+  process.env.EXPO_PUBLIC_TIDEHAND_SENTRY_DSN || process.env.TIDEHAND_SENTRY_DSN_MOBILE || '';
+process.env.EXPO_PUBLIC_TIDEHAND_TELEMETRY_ENV =
+  process.env.EXPO_PUBLIC_TIDEHAND_TELEMETRY_ENV || process.env.TIDEHAND_TELEMETRY_ENV || 'production';
 
 const config = getDefaultConfig(projectRoot);
 config.watchFolders = [workspaceRoot];
