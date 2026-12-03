@@ -58,6 +58,7 @@ import type { UpdateSystemIdleState } from './desktop/update-readiness';
 import { createWakeCoordinator, type WakeCoordinator } from './desktop/wake-coordinator';
 import { createWindowBoundsStore, resolveWindowBounds } from './desktop/window-bounds';
 import { createLogger } from './diagnostics/logger';
+import { buildRemoteConnectHealthEvent, buildStartupHealthEvent } from './telemetry/health-signals';
 import { createDomains } from './domains';
 import { registerRuntimeFetch } from './domains/skill-registry';
 import { createModels } from './models';
@@ -958,6 +959,9 @@ async function startDesktopApp() {
       }
     },
     onHostRevoked: () => notifyRenderer({ hostContextChanged: true }),
+    onConnectOutcome: (info) => {
+      host?.telemetry.recordEvent(buildRemoteConnectHealthEvent(info));
+    },
   });
   hostRouter = createHostRouter({
     localInvoke: (action, input) => host!.invoke(action, input),
@@ -1048,12 +1052,20 @@ async function startDesktopApp() {
 
   createWindow();
   startAttempts.markFinished();
+  const desktopReadyMs = Date.now() - startupStartedAt;
   host.diagnostics.trace.record({
     category: 'startup',
     name: 'desktop.ready',
-    durationMs: Date.now() - startupStartedAt,
+    durationMs: desktopReadyMs,
     ok: true,
   });
+  host.telemetry.recordEvent(
+    buildStartupHealthEvent({
+      startKind: 'cold',
+      readyMs: desktopReadyMs,
+      rosetta: host.diagnostics.getState().rosettaTranslated,
+    }),
+  );
   host.updates.startBackgroundPolling();
   idleUpdateTimer = setInterval(() => {
     void host?.updates.maybeInstallOnIdle().catch(() => {});

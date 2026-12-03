@@ -1,0 +1,73 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "tidehand-telemetry-cf",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-06-01",
+  "workers_dev": false,
+  "preview_urls": false,
+  "observability": {
+    "enabled": false,
+    "logs": {
+      "enabled": false,
+      "invocation_logs": false
+    }
+  },
+  "routes": [
+    {
+      "pattern": "telemetry.tidehand.app",
+      "custom_domain": true
+    }
+  ],
+  "analytics_engine_datasets": [
+    {
+      "binding": "TIDEHAND_METRICS",
+      "dataset": "tidehand_metrics_prod"
+    }
+  ],
+  "ratelimits": [
+    {
+      "name": "RL_TELEMETRY_IP",
+      "namespace_id": "2026120310",
+      "simple": { "limit": 60, "period": 60 }
+    }
+  ],
+  "vars": {
+    "TELEMETRY_ENV": "production"
+  },
+  "env": {
+    "staging": {
+      "name": "tidehand-telemetry-cf-staging",
+      "workers_dev": false,
+      "preview_urls": false,
+      "observability": {
+        "enabled": false,
+        "logs": {
+          "enabled": false,
+          "invocation_logs": false
+        }
+      },
+      "routes": [
+        {
+          "pattern": "telemetry-staging.tidehand.app",
+          "custom_domain": true
+        }
+      ],
+      "analytics_engine_datasets": [
+        {
+          "binding": "TIDEHAND_METRICS",
+          "dataset": "tidehand_metrics_staging"
+        }
+      ],
+      "ratelimits": [
+        {
+          "name": "RL_TELEMETRY_IP",
+          "namespace_id": "2026120311",
+          "simple": { "limit": 120, "period": 60 }
+        }
+      ],
+      "vars": {
+        "TELEMETRY_ENV": "staging"
+      }
+    }
+  }
+}

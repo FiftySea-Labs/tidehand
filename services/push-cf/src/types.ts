@@ -25,6 +25,8 @@ export interface Env {
   RL_BLIND_HOST?: RateLimit;
   RL_BLIND_TOKEN?: RateLimit;
   RL_DISPATCH_IP?: RateLimit;
+  /** Optional Cloudflare Workers Analytics Engine dataset shared with `telemetry-cf`. */
+  TIDEHAND_METRICS?: AnalyticsEngineDataset;
 }
 
 export interface SealedPushDispatchRequest {

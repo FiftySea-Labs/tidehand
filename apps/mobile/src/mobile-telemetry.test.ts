@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { sanitizeTelemetryEvent } from '@tidehand/telemetry';
+import { buildMobileRemoteConnectEvent, buildMobileStartupEvent } from './features/telemetry/healthSignals';
 import { createMobileTelemetryController } from './features/telemetry/mobileTelemetry';
 
 function createMemoryStorage(initialPrefs: string | null = null) {
@@ -153,4 +155,39 @@ test('mobile telemetry: official build enforces tiered defaults, opt-in crash sc
   );
   assert.equal(writeCount, 0);
   assert.equal(networkCount, 0);
+});
+
+test('mobile telemetry: Layer B startup and remote-connect health signals pass allowlist with zero PII', () => {
+  const startup = buildMobileStartupEvent(640, 1_760_000_000_000);
+  assert.ok(sanitizeTelemetryEvent(startup));
+
+  const connected = buildMobileRemoteConnectEvent(
+    {
+      route: 'lan',
+      outcome: 'connected',
+      isReconnect: false,
+      totalMs: 185,
+      networkKind: 'wifi',
+    },
+    1_760_000_000_000,
+  );
+  assert.ok(sanitizeTelemetryEvent(connected));
+  assert.equal(connected.name, 'health_remote_connect');
+
+  const failed = buildMobileRemoteConnectEvent(
+    {
+      route: 'none',
+      outcome: 'failed',
+      isReconnect: true,
+      totalMs: 15_000,
+      networkKind: 'cellular',
+      error: new Error('connect timeout talking to macbook.local (192.168.1.42)'),
+    },
+    1_760_000_000_000,
+  );
+  assert.ok(sanitizeTelemetryEvent(failed));
+  const wire = JSON.stringify(failed);
+  assert.equal(wire.includes('macbook.local'), false);
+  assert.equal(wire.includes('192.168.1.42'), false);
+  assert.equal(failed.name === 'health_remote_connect' ? failed.props.failStage : undefined, 'timeout');
 });

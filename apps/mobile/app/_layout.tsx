@@ -19,7 +19,12 @@ import { RemoteAppProvider } from '../src/context/RemoteAppContext';
 import { ensureLocalReminderNotificationSetup } from '../src/features/actions/mobileActionExecutor';
 import { hydrateLocationPreferences } from '../src/features/location/locationPreferences';
 import { hydrateScreenshotQuickAttachPreference } from '../src/features/media/screenshotQuickAttach';
-import { hydrateMobileTelemetry } from '../src/features/telemetry/runtime';
+import {
+  hydrateMobileTelemetry,
+  recordMobileRemoteConnect,
+  recordMobileStartup,
+} from '../src/features/telemetry/runtime';
+import { registerConnectTelemetryReporter } from '../src/transport/connectHost';
 import { useMobileLanguage } from '../src/stores/remoteStores';
 import { resolveWindowSizeClass } from '../src/theme/adaptiveLayout';
 import { MobileThemeProvider, useMobileTheme } from '../src/theme/ThemeProvider';
@@ -27,6 +32,9 @@ import { MobileThemeProvider, useMobileTheme } from '../src/theme/ThemeProvider'
 // Freeze blurred screens at the native screens layer so background tabs/stack screens
 // never waste JS/UI frames re-rendering while another screen is scrolling.
 enableFreeze(true);
+
+const APP_BOOT_STARTED_AT = Date.now();
+let startupHealthRecorded = false;
 
 const GEIST_FONTS = {
   'Geist-Regular': require('../assets/fonts/Geist-Regular.ttf'),
@@ -70,7 +78,15 @@ export default function RootLayout() {
   // Load bundled Geist font weights asynchronously without blocking cold launch.
   useFonts(GEIST_FONTS);
   useEffect(() => {
-    void hydrateMobileTelemetry();
+    registerConnectTelemetryReporter((outcome) => {
+      recordMobileRemoteConnect(outcome);
+    });
+    void hydrateMobileTelemetry().then(() => {
+      if (!startupHealthRecorded) {
+        startupHealthRecorded = true;
+        recordMobileStartup(Date.now() - APP_BOOT_STARTED_AT);
+      }
+    });
     void hydrateLocationPreferences();
     void hydrateScreenshotQuickAttachPreference();
     void ensureLocalReminderNotificationSetup();

@@ -241,6 +241,7 @@ jobs:
           pnpm install --frozen-lockfile
           pnpm --dir services/push-cf install --frozen-lockfile --ignore-workspace
           pnpm --dir services/relay-cf install --frozen-lockfile --ignore-workspace
+          pnpm --dir services/telemetry-cf install --frozen-lockfile --ignore-workspace
 
       - name: Typecheck & test mobile-updates-worker
         run: |
@@ -256,6 +257,11 @@ jobs:
         run: |
           pnpm --dir services/relay-cf typecheck
           pnpm --dir services/relay-cf test
+
+      - name: Typecheck & test telemetry-cf
+        run: |
+          pnpm --dir services/telemetry-cf typecheck
+          pnpm --dir services/telemetry-cf test
 
   ci-summary:
     name: ci-summary

@@ -1,0 +1,25 @@
+{
+  "name": "@tidehand/telemetry-cf",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Edge IP-stripping telemetry ingest Worker for TideHand backed by Cloudflare Workers Analytics Engine.",
+  "scripts": {
+    "dev": "wrangler dev",
+    "typecheck": "tsc --noEmit",
+    "test": "node --import tsx --test src/*.test.ts",
+    "deploy:staging": "wrangler deploy --env staging",
+    "deploy:prod": "wrangler deploy --env=''",
+    "versions:upload": "wrangler versions upload",
+    "rollback": "wrangler rollback"
+  },
+  "dependencies": {
+    "@tidehand/telemetry": "link:../../packages/telemetry"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^5.20261127.1",
+    "tsx": "^4.23.15",
+    "typescript": "^5.8.3",
+    "wrangler": "^4.169.0"
+  }
+}

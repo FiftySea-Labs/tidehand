@@ -10,6 +10,7 @@ import * as FileSystem from 'expo-file-system';
 import * as SecureStore from 'expo-secure-store';
 import type { CaptureCrashContext } from '@tidehand/telemetry';
 import { resolveMobileBuildInfo } from '../diagnostics/buildInfo';
+import { buildMobileRemoteConnectEvent, buildMobileStartupEvent } from './healthSignals';
 import {
   createMobileTelemetryController,
   MOBILE_TELEMETRY_STORAGE_KEY,
@@ -120,6 +121,21 @@ export function setMobileCrashReportsEnabled(enabled: boolean): Promise<MobileTe
 
 export function resetMobileAnonymousId(): Promise<MobileTelemetryPublicState> {
   return singleton.resetInstallId();
+}
+
+export function recordMobileStartup(readyMs: number): boolean {
+  return singleton.recordEvent(buildMobileStartupEvent(readyMs));
+}
+
+export function recordMobileRemoteConnect(input: {
+  route: 'lan' | 'overlay' | 'relay' | 'none';
+  outcome: 'connected' | 'failed';
+  isReconnect: boolean;
+  totalMs: number;
+  networkKind?: string;
+  error?: unknown;
+}): boolean {
+  return singleton.recordEvent(buildMobileRemoteConnectEvent(input));
 }
 
 export function useMobileTelemetryState(): MobileTelemetryPublicState {

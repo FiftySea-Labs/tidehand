@@ -69,32 +69,76 @@ export interface ConnectPairedHostOptions {
   onClosed?: (code: number, reason: string) => void;
 }
 
+export type ConnectTelemetryOutcome = {
+  route: 'lan' | 'overlay' | 'relay' | 'none';
+  outcome: 'connected' | 'failed';
+  isReconnect: boolean;
+  totalMs: number;
+  networkKind?: string;
+  error?: unknown;
+};
+
+let connectTelemetryReporter: ((outcome: ConnectTelemetryOutcome) => void) | undefined;
+
+/**
+ * Registers an optional runtime telemetry hook without introducing React Native
+ * or Expo native imports into this portable transport module.
+ */
+export function registerConnectTelemetryReporter(fn: ((outcome: ConnectTelemetryOutcome) => void) | undefined): void {
+  connectTelemetryReporter = fn;
+}
+
+const connectedHostsSeen = new Set<string>();
+
 /**
  * Mobile thin wrapper over `@tidehand/remote-client` Happy Eyeballs + M05 E2EE handshake (M02 / M05 / M19).
  */
 export async function connectPairedHost(options: ConnectPairedHostOptions): Promise<ConnectedHostSession> {
-  return connectSharedPairedHost({
-    crypto: mobileCryptoProvider,
-    compression: portableCompressionProvider,
-    cred: options.cred,
-    dynamicLanHint: options.dynamicLanHint,
-    dynamicLanHints: options.dynamicLanHints,
-    dynamicOverlayHints: options.dynamicOverlayHints,
-    filterOverlayHint: options.filterOverlayHint,
-    networkKind: options.networkKind,
-    appVersion: options.appVersion,
-    capabilities: options.capabilities ?? MOBILE_REMOTE_CAPABILITIES,
-    lanTimeoutMs: options.lanTimeoutMs,
-    lanHeadStartMs: options.lanHeadStartMs,
-    overlayTimeoutMs: options.overlayTimeoutMs,
-    overlayHeadStartMs: options.overlayHeadStartMs,
-    handshakeTimeoutMs: options.handshakeTimeoutMs,
-    forceLanOnly: options.forceLanOnly,
-    forceOverlayOnly: options.forceOverlayOnly,
-    createSocket: options.createSocket,
-    onRetryAfter: options.onRetryAfter,
-    onHostOfflineStandby: options.onHostOfflineStandby,
-    onRpcTimeout: options.onRpcTimeout,
-    onClosed: options.onClosed,
-  });
+  const startedAt = Date.now();
+  const isReconnect = connectedHostsSeen.has(options.cred.hostId);
+  try {
+    const session = await connectSharedPairedHost({
+      crypto: mobileCryptoProvider,
+      compression: portableCompressionProvider,
+      cred: options.cred,
+      dynamicLanHint: options.dynamicLanHint,
+      dynamicLanHints: options.dynamicLanHints,
+      dynamicOverlayHints: options.dynamicOverlayHints,
+      filterOverlayHint: options.filterOverlayHint,
+      networkKind: options.networkKind,
+      appVersion: options.appVersion,
+      capabilities: options.capabilities ?? MOBILE_REMOTE_CAPABILITIES,
+      lanTimeoutMs: options.lanTimeoutMs,
+      lanHeadStartMs: options.lanHeadStartMs,
+      overlayTimeoutMs: options.overlayTimeoutMs,
+      overlayHeadStartMs: options.overlayHeadStartMs,
+      handshakeTimeoutMs: options.handshakeTimeoutMs,
+      forceLanOnly: options.forceLanOnly,
+      forceOverlayOnly: options.forceOverlayOnly,
+      createSocket: options.createSocket,
+      onRetryAfter: options.onRetryAfter,
+      onHostOfflineStandby: options.onHostOfflineStandby,
+      onRpcTimeout: options.onRpcTimeout,
+      onClosed: options.onClosed,
+    });
+    connectedHostsSeen.add(options.cred.hostId);
+    connectTelemetryReporter?.({
+      route: session.route,
+      outcome: 'connected',
+      isReconnect,
+      totalMs: Date.now() - startedAt,
+      networkKind: options.networkKind,
+    });
+    return session;
+  } catch (error) {
+    connectTelemetryReporter?.({
+      route: 'none',
+      outcome: 'failed',
+      isReconnect,
+      totalMs: Date.now() - startedAt,
+      networkKind: options.networkKind,
+      error,
+    });
+    throw error;
+  }
 }

@@ -132,3 +132,37 @@ test('RelayHub enforces same-host isolation, overwrites from, handles 4409 repla
     await relay.close();
   }
 });
+
+test('self-hosted relay: opt-in GET /metrics stays 404 by default and supports bearer token auth', async () => {
+  const defaultRelay = await startRelayServer({ host: '127.0.0.1', port: 0 });
+  try {
+    const disabledRes = await fetch(new URL('/metrics', defaultRelay.httpUrl));
+    assert.equal(disabledRes.status, 404);
+  } finally {
+    await defaultRelay.close();
+  }
+
+  const metricsRelay = await startRelayServer({
+    host: '127.0.0.1',
+    port: 0,
+    metricsEnabled: true,
+    metricsToken: 'secret-metrics-token',
+  });
+  try {
+    const unauth = await fetch(new URL('/metrics', metricsRelay.httpUrl));
+    assert.equal(unauth.status, 401);
+
+    const health = await fetch(new URL('/v1/health', metricsRelay.httpUrl));
+    assert.equal(health.status, 200);
+
+    const ok = await fetch(new URL('/metrics', metricsRelay.httpUrl), {
+      headers: { authorization: 'Bearer secret-metrics-token' },
+    });
+    assert.equal(ok.status, 200);
+    const body = await ok.text();
+    assert.match(body, /tidehand_relay_online_peers \d+/);
+    assert.match(body, /tidehand_relay_http_requests_total\{status="2xx"\} [1-9]\d*/);
+  } finally {
+    await metricsRelay.close();
+  }
+});

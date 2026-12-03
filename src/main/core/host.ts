@@ -21,6 +21,7 @@ import {
 } from '../../shared/host';
 import { createDiagnosticsService, type DiagnosticsDesktopHooks } from '../diagnostics';
 import { createDesktopTelemetryService, type CrashReporterSyncPayload } from '../telemetry';
+import { buildDailyRuntimeHealthEvent, buildRunHealthEvents, buildUncleanExitEvent } from '../telemetry/health-signals';
 import { resolveMainBuildCommit } from './build-info';
 import { createLogger } from '../diagnostics/logger';
 import { classifyAttachment } from '../domains/attachments';
@@ -366,7 +367,11 @@ export function createCoreHost(
       : undefined,
     onSyncCrashReporter: adapters.telemetry?.onSyncCrashReporter,
   });
-  void telemetry.initialize();
+  void telemetry.initialize().then(() => {
+    const diagState = diagnostics.getState();
+    const unclean = buildUncleanExitEvent(diagState.lastExitReport, diagState.recentCrashDumps.length);
+    if (unclean) telemetry.recordEvent(unclean);
+  });
 
   const runtime = createRuntime(store);
   const secrets = createCoreSecrets(store, platform.secretBackend);
@@ -853,8 +858,13 @@ export function createCoreHost(
     }
   });
 
+  let settledRunsCountForTelemetry = 0;
   runtime.onSettled((run) => {
+    settledRunsCountForTelemetry += 1;
     usage.onRunSettled(run);
+    for (const ev of buildRunHealthEvents(run)) {
+      telemetry.recordEvent(ev);
+    }
     if (run.startedAt && run.endedAt && run.endedAt >= run.startedAt) {
       diagnostics.trace.record({
         category: 'run',
@@ -1531,6 +1541,17 @@ export function createCoreHost(
           Promise.resolve(dictation.close()),
         ]);
         await shutdown;
+        const traceSnap = diagnostics.trace.summarize();
+        if (settledRunsCountForTelemetry > 0 || traceSnap.totalSpans > 0) {
+          telemetry.recordEvent(
+            buildDailyRuntimeHealthEvent(
+              traceSnap,
+              Math.round(eventLoop.percentile(95) / 1e6),
+              Math.round(process.memoryUsage().rss / (1024 * 1024)),
+              settledRunsCountForTelemetry,
+            ),
+          );
+        }
         eventLoop.disable();
         processes.close();
         secrets.clearCache();
