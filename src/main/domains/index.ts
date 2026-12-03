@@ -51,7 +51,7 @@ import { createGitWorktreeHandlers } from './git-worktrees';
 import { createRegistryHandlers } from './registry';
 import { createSkillRegistryHandlers } from './skill-registry';
 import { createVault } from './vault';
-import { createInboundWebhooks } from './webhooks';
+import { createInboundWebhooks, type WebhookPublicRelayStatus } from './webhooks';
 import { createProactiveDomain, type ProactiveDomain } from './proactive';
 import { createWaitsDomain } from './waits';
 import { createWatchersDomain } from './watchers';
@@ -105,6 +105,13 @@ export function createDomains(
     }) => void,
   ): void;
   startWatchers?(): void;
+  setWebhookRelayBridge?(bridge: {
+    getHostId: () => Promise<string | undefined>;
+    getPublicRelayStatus: () => WebhookPublicRelayStatus;
+    onPublicEndpointsChanged: () => void;
+    onPublicEndpointDeleted: (endpointId: string) => void;
+  }): void;
+  listPublicWebhookEndpoints?(): import('@tidehand/remote-protocol').WebhookEndpointSyncEntry[];
   dispatchWebhook?(input: Data): Promise<Data> | Data;
   wakeWait?(input: Data): Data;
   submitChannelMessage(params: {
@@ -150,6 +157,14 @@ export function createDomains(
     | undefined;
   let watchersRef: ReturnType<typeof createWatchersDomain> | undefined;
   let webhooksRef: ReturnType<typeof createInboundWebhooks> | undefined;
+  let webhookRelayBridge:
+    | {
+        getHostId: () => Promise<string | undefined>;
+        getPublicRelayStatus: () => WebhookPublicRelayStatus;
+        onPublicEndpointsChanged: () => void;
+        onPublicEndpointDeleted: (endpointId: string) => void;
+      }
+    | undefined;
   let scheduleChangeHook: ((scheduleId: string, exemptRunId?: string) => void) | undefined;
   let scheduleRunNowHook: ((scheduleId: string, requestId: string) => { id?: string; runId?: string }) | undefined;
   let codexSearchDelegate: CodexSearchDelegate | undefined;
@@ -248,6 +263,15 @@ export function createDomains(
   const webhooks = createInboundWebhooks(store, secrets, {
     dataRoot: root,
     ...(options.now ? { now: options.now } : {}),
+    getHostId: () => webhookRelayBridge?.getHostId() ?? Promise.resolve(undefined),
+    getPublicRelayStatus: () =>
+      webhookRelayBridge?.getPublicRelayStatus() ?? {
+        relayConnected: false,
+        relayMode: 'disabled',
+        relaySupportsWebhooks: false,
+      },
+    onPublicEndpointsChanged: () => webhookRelayBridge?.onPublicEndpointsChanged(),
+    onPublicEndpointDeleted: (endpointId) => webhookRelayBridge?.onPublicEndpointDeleted(endpointId),
     onWakeWait: ({ waitId, summary, payload, sourceLabel, expectedBotId, expectedSourceKind, expectedSourceId }) =>
       waits.wakeWait({ waitId, summary, payload, sourceLabel, expectedBotId, expectedSourceKind, expectedSourceId }),
     onWebhookTriggered: ({
@@ -610,6 +634,12 @@ export function createDomains(
     },
     startWatchers() {
       watchers.startAll();
+    },
+    setWebhookRelayBridge(bridge) {
+      webhookRelayBridge = bridge;
+    },
+    listPublicWebhookEndpoints() {
+      return webhooks.listPublicEndpointSyncEntries();
     },
     dispatchWebhook(input) {
       return webhooks.handlers['webhooks.dispatchInbound'](input) as Promise<Data>;

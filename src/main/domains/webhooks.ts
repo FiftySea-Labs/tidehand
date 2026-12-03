@@ -1,6 +1,16 @@
-import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
+import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import {
+  buildPublicWebhookUrl,
+  CUSTOM_WEBHOOK_HEADER_PATTERN,
+  encodeBase64Url,
+  formatSelfRoutingWebhookToken,
+  type WebhookAccessMode,
+  type WebhookEndpointSyncEntry,
+  type WebhookOfflinePolicy,
+  type WebhookProviderPreset,
+} from '@tidehand/remote-protocol';
 import { z } from 'zod';
 import {
   HostError,
@@ -15,6 +25,7 @@ import { bool, id, optionalText, text } from './common';
 import type { DomainSecrets } from './mcp';
 import { defineBuiltinTool, parseToolArguments, type BuiltinToolSpec } from './tool-registry';
 import { isInteractiveOwnerTurn, isNonOwnerRun } from './trusted-policy';
+import { verifyInboundWebhookRequest, type WebhookDeliverySource } from './webhook-verifiers';
 import type { PrincipalAclPolicy } from '../remote/acl';
 
 export interface InboundWebhookRecord extends Item {
@@ -24,6 +35,13 @@ export interface InboundWebhookRecord extends Item {
   enabled: boolean;
   secretRef: string;
   secretHint: string;
+  accessMode?: WebhookAccessMode;
+  providerPreset?: WebhookProviderPreset;
+  offlinePolicy?: WebhookOfflinePolicy;
+  customHeaderName?: string;
+  /** Self-routing public ingress token (`th_wh1_<hexHost>_<rand>`), generated only when `accessMode === 'public_relay'`. */
+  publicIngressToken?: string;
+  publicTokenHash?: string;
   triggerCount: number;
   lastTriggeredAt?: number;
   eventTypeFilter?: string;
@@ -44,6 +62,12 @@ export interface InboundWebhookPublic {
   target: ObjectRef;
   enabled: boolean;
   secretHint: string;
+  accessMode: WebhookAccessMode;
+  providerPreset: WebhookProviderPreset;
+  offlinePolicy: WebhookOfflinePolicy;
+  customHeaderName?: string;
+  publicUrl?: string;
+  localUrl?: string;
   triggerCount: number;
   lastTriggeredAt?: number;
   eventTypeFilter?: string;
@@ -55,6 +79,18 @@ export interface InboundWebhookPublic {
   silentByDefault?: boolean;
   createdAt: number;
   updatedAt: number;
+}
+
+export interface WebhookPublicRelayStatus {
+  relayConnected: boolean;
+  relayMode: 'default' | 'custom' | 'lan_only' | 'disabled';
+  relayOrigin?: string;
+  relaySupportsWebhooks: boolean;
+  localBaseUrl?: string;
+  dailyUsed?: number;
+  dailyLimit?: number;
+  dailyResetAt?: number;
+  droppedSinceLastDrain?: number;
 }
 
 export interface WebhookQueuedEventRecord extends Item {
@@ -175,7 +211,60 @@ export function verifyWebhookSignature(params: {
   return timingSafeEqual(Buffer.from(providedHex, 'hex'), Buffer.from(expectedHex, 'hex'));
 }
 
-function toPublicWebhook(row: InboundWebhookRecord): InboundWebhookPublic {
+const VALID_PROVIDER_PRESETS = new Set<WebhookProviderPreset>([
+  'github',
+  'standard_webhooks',
+  'tidehand',
+  'header_token',
+  'stripe',
+  'linear',
+  'slack',
+  'feishu',
+  'custom_hmac',
+]);
+
+function normalizeAccessMode(value: unknown, fallback: WebhookAccessMode = 'local'): WebhookAccessMode {
+  return value === 'public_relay' ? 'public_relay' : value === 'local' ? 'local' : fallback;
+}
+
+function normalizeProviderPreset(value: unknown, fallback: WebhookProviderPreset = 'tidehand'): WebhookProviderPreset {
+  return typeof value === 'string' && VALID_PROVIDER_PRESETS.has(value as WebhookProviderPreset)
+    ? (value as WebhookProviderPreset)
+    : fallback;
+}
+
+function normalizeOfflinePolicy(value: unknown, fallback: WebhookOfflinePolicy = 'buffer_202'): WebhookOfflinePolicy {
+  return value === 'reject_503' ? 'reject_503' : value === 'buffer_202' ? 'buffer_202' : fallback;
+}
+
+function normalizeCustomHeaderName(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const lower = value.trim().toLowerCase();
+  if (!lower) return undefined;
+  if (lower === 'authorization' || CUSTOM_WEBHOOK_HEADER_PATTERN.test(lower)) return lower;
+  throw new HostError('INVALID_FIELD', { field: 'customHeaderName' });
+}
+
+function sha256Hex(value: string): string {
+  return createHash('sha256').update(value, 'utf8').digest('hex');
+}
+
+function toPublicWebhook(row: InboundWebhookRecord, relayStatus?: WebhookPublicRelayStatus): InboundWebhookPublic {
+  const accessMode = normalizeAccessMode(row.accessMode, 'local');
+  const providerPreset = normalizeProviderPreset(row.providerPreset, 'tidehand');
+  const offlinePolicy = normalizeOfflinePolicy(row.offlinePolicy, 'buffer_202');
+  let publicUrl: string | undefined;
+  if (accessMode === 'public_relay' && row.publicIngressToken && relayStatus?.relayOrigin) {
+    try {
+      publicUrl = buildPublicWebhookUrl(relayStatus.relayOrigin, row.publicIngressToken);
+    } catch {
+      publicUrl = undefined;
+    }
+  }
+  const localUrl = relayStatus?.localBaseUrl
+    ? `${relayStatus.localBaseUrl.replace(/\/+$/, '')}/webhooks/${row.id}`
+    : undefined;
+
   return {
     id: row.id,
     version: row.version,
@@ -183,6 +272,12 @@ function toPublicWebhook(row: InboundWebhookRecord): InboundWebhookPublic {
     target: row.target,
     enabled: row.enabled,
     secretHint: row.secretHint,
+    accessMode,
+    providerPreset,
+    offlinePolicy,
+    ...(row.customHeaderName ? { customHeaderName: row.customHeaderName } : {}),
+    ...(publicUrl ? { publicUrl } : {}),
+    ...(localUrl ? { localUrl } : {}),
     triggerCount: row.triggerCount,
     ...(row.lastTriggeredAt ? { lastTriggeredAt: row.lastTriggeredAt } : {}),
     ...(row.eventTypeFilter ? { eventTypeFilter: row.eventTypeFilter } : {}),
@@ -255,6 +350,10 @@ export interface WebhookDispatchHook {
   dataRoot?: string;
   debounceMs?: number;
   now?: () => number;
+  getHostId?: () => Promise<string | undefined>;
+  getPublicRelayStatus?: () => WebhookPublicRelayStatus;
+  onPublicEndpointsChanged?: () => void;
+  onPublicEndpointDeleted?: (endpointId: string) => void;
   onWebhookTriggered?: (params: {
     webhook: InboundWebhookPublic;
     rawBody: string;
@@ -288,6 +387,46 @@ export function createInboundWebhooks(
 
   function generateSecret(): string {
     return `whsec_${randomBytes(24).toString('base64')}`;
+  }
+
+  async function mintPublicIngressToken(): Promise<{ token: string; tokenHash: string }> {
+    const hostId = await hooks.getHostId?.();
+    if (!hostId) throw new HostError('REMOTE_IDENTITY_UNAVAILABLE');
+    const secret = encodeBase64Url(randomBytes(24));
+    const token = formatSelfRoutingWebhookToken(hostId, secret);
+    return { token, tokenHash: sha256Hex(token) };
+  }
+
+  function currentRelayStatus(): WebhookPublicRelayStatus | undefined {
+    return hooks.getPublicRelayStatus?.();
+  }
+
+  function projectPublic(row: InboundWebhookRecord): InboundWebhookPublic {
+    return toPublicWebhook(row, currentRelayStatus());
+  }
+
+  function listPublicEndpointSyncEntries(): WebhookEndpointSyncEntry[] {
+    const entries: WebhookEndpointSyncEntry[] = [];
+    for (const row of store.list<InboundWebhookRecord>(WEBHOOKS_TABLE)) {
+      if (row.accessMode !== 'public_relay' || !row.publicTokenHash) continue;
+      const preset = normalizeProviderPreset(row.providerPreset, 'tidehand');
+      const customHeader = row.customHeaderName?.toLowerCase();
+      const allowAuthorizationHeader = preset === 'header_token' && (!customHeader || customHeader === 'authorization');
+      const extraHeaders =
+        preset === 'header_token' && customHeader && CUSTOM_WEBHOOK_HEADER_PATTERN.test(customHeader)
+          ? [customHeader]
+          : [];
+      entries.push({
+        endpointId: row.id,
+        tokenHash: row.publicTokenHash,
+        enabled: row.enabled,
+        offlinePolicy: normalizeOfflinePolicy(row.offlinePolicy, 'buffer_202'),
+        allowSyncReply: true,
+        allowAuthorizationHeader,
+        ...(extraHeaders.length > 0 ? { extraHeaders } : {}),
+      });
+    }
+    return entries;
   }
 
   function get(webhookId: string): InboundWebhookRecord {
@@ -414,7 +553,7 @@ export function createInboundWebhooks(
     }
 
     const dispatched = await hooks.onWebhookTriggered?.({
-      webhook: toPublicWebhook(updated),
+      webhook: projectPublic(updated),
       rawBody: batchPayload,
       parsedJson,
       requestId: `whbatch:${webhookId}:${nowMs}:${id().slice(0, 8)}`,
@@ -448,7 +587,9 @@ export function createInboundWebhooks(
     debounceTimers.clear();
   }
 
-  async function createWebhookRecord(input: Data): Promise<{ webhook: InboundWebhookPublic; signingSecret: string }> {
+  async function createWebhookRecord(
+    input: Data,
+  ): Promise<{ webhook: InboundWebhookPublic; signingSecret?: string; secretSource: 'generated' | 'provided' }> {
     if (!secrets) throw new HostError('VAULT_SECRET_STORE_UNAVAILABLE');
     const name = text(input.name, 'name', 120).trim();
     const targetRaw = input.target as { kind?: unknown; id?: unknown } | undefined;
@@ -458,8 +599,24 @@ export function createInboundWebhooks(
     const targetId = text(targetRaw.id, 'target.id', 200);
     const webhookId = id();
     const secretRef = `webhook-secret:${webhookId}`;
-    const signingSecret = generateSecret();
+    const providedSecret =
+      typeof input.signingSecret === 'string' && input.signingSecret.trim().length > 0
+        ? input.signingSecret.trim().slice(0, 512)
+        : undefined;
+    const signingSecret = providedSecret ?? generateSecret();
     await secrets.set(secretRef, signingSecret);
+
+    const accessMode = normalizeAccessMode(input.accessMode, 'local');
+    const providerPreset = normalizeProviderPreset(input.providerPreset, 'tidehand');
+    const offlinePolicy = normalizeOfflinePolicy(input.offlinePolicy, 'buffer_202');
+    const customHeaderName = normalizeCustomHeaderName(input.customHeaderName);
+    let publicIngressToken: string | undefined;
+    let publicTokenHash: string | undefined;
+    if (accessMode === 'public_relay') {
+      const minted = await mintPublicIngressToken();
+      publicIngressToken = minted.token;
+      publicTokenHash = minted.tokenHash;
+    }
 
     const nowMs = nowFn();
     const eventTypeFilter = optionalText(input.eventTypeFilter, 'eventTypeFilter', 120);
@@ -482,6 +639,11 @@ export function createInboundWebhooks(
       enabled: input.enabled === undefined ? true : bool(input.enabled, 'enabled'),
       secretRef,
       secretHint: `••••${signingSecret.slice(-4)}`,
+      accessMode,
+      providerPreset,
+      offlinePolicy,
+      ...(customHeaderName ? { customHeaderName } : {}),
+      ...(publicIngressToken ? { publicIngressToken, publicTokenHash } : {}),
       triggerCount: 0,
       runCount: 0,
       ...(eventTypeFilter ? { eventTypeFilter } : {}),
@@ -492,17 +654,103 @@ export function createInboundWebhooks(
       createdAt: nowMs,
       updatedAt: nowMs,
     });
-    return { webhook: toPublicWebhook(saved), signingSecret };
+    if (accessMode === 'public_relay') {
+      hooks.onPublicEndpointsChanged?.();
+    }
+    return {
+      webhook: projectPublic(saved),
+      ...(providedSecret ? {} : { signingSecret }),
+      secretSource: providedSecret ? 'provided' : 'generated',
+    };
   }
 
   const handlers: Handlers = {
-    'webhooks.list': () =>
-      store
+    'webhooks.list': () => {
+      const status = currentRelayStatus();
+      return store
         .list<InboundWebhookRecord>(WEBHOOKS_TABLE)
         .sort((a, b) => b.createdAt - a.createdAt)
-        .map(toPublicWebhook),
+        .map((row) => toPublicWebhook(row, status));
+    },
+
+    'webhooks.getRelayStatus': () => {
+      const status = currentRelayStatus() ?? {
+        relayConnected: false,
+        relayMode: 'disabled' as const,
+        relaySupportsWebhooks: false,
+      };
+      const activePublicCount = store
+        .list<InboundWebhookRecord>(WEBHOOKS_TABLE)
+        .filter((w) => w.accessMode === 'public_relay' && w.enabled).length;
+      return { ...status, activePublicCount };
+    },
 
     'webhooks.create': async (input) => createWebhookRecord(input),
+
+    'webhooks.update': async (input) => {
+      const existing = get(text(input.id, 'id', 200));
+      const nextAccessMode =
+        input.accessMode !== undefined
+          ? normalizeAccessMode(input.accessMode, normalizeAccessMode(existing.accessMode, 'local'))
+          : normalizeAccessMode(existing.accessMode, 'local');
+      const nextPreset =
+        input.providerPreset !== undefined
+          ? normalizeProviderPreset(input.providerPreset, normalizeProviderPreset(existing.providerPreset, 'tidehand'))
+          : normalizeProviderPreset(existing.providerPreset, 'tidehand');
+      const nextOfflinePolicy =
+        input.offlinePolicy !== undefined
+          ? normalizeOfflinePolicy(input.offlinePolicy, normalizeOfflinePolicy(existing.offlinePolicy, 'buffer_202'))
+          : normalizeOfflinePolicy(existing.offlinePolicy, 'buffer_202');
+      const nextCustomHeader =
+        input.customHeaderName !== undefined
+          ? normalizeCustomHeaderName(input.customHeaderName)
+          : existing.customHeaderName;
+
+      let publicIngressToken = existing.publicIngressToken;
+      let publicTokenHash = existing.publicTokenHash;
+      let removedPublic = false;
+      if (nextAccessMode === 'public_relay' && !publicIngressToken) {
+        const minted = await mintPublicIngressToken();
+        publicIngressToken = minted.token;
+        publicTokenHash = minted.tokenHash;
+      } else if (nextAccessMode === 'local' && existing.accessMode === 'public_relay') {
+        publicIngressToken = undefined;
+        publicTokenHash = undefined;
+        removedPublic = true;
+      }
+
+      const saved = store.put<InboundWebhookRecord>(WEBHOOKS_TABLE, {
+        ...existing,
+        ...(input.name !== undefined ? { name: text(input.name, 'name', 120).trim() } : {}),
+        accessMode: nextAccessMode,
+        providerPreset: nextPreset,
+        offlinePolicy: nextOfflinePolicy,
+        customHeaderName: nextCustomHeader,
+        publicIngressToken,
+        publicTokenHash,
+        ...(input.eventTypeFilter !== undefined
+          ? { eventTypeFilter: optionalText(input.eventTypeFilter, 'eventTypeFilter', 120) }
+          : {}),
+        ...(typeof input.cooldownSeconds === 'number' && Number.isFinite(input.cooldownSeconds)
+          ? { cooldownSeconds: Math.max(0, Math.min(86_400, Math.floor(input.cooldownSeconds))) }
+          : {}),
+        ...(typeof input.maxRuns === 'number' && Number.isFinite(input.maxRuns)
+          ? { maxRuns: Math.max(1, Math.min(1000, Math.floor(input.maxRuns))) }
+          : {}),
+        ...(input.silentByDefault !== undefined
+          ? { silentByDefault: bool(input.silentByDefault, 'silentByDefault') }
+          : {}),
+        version: existing.version + 1,
+        updatedAt: nowFn(),
+      });
+      if (removedPublic) {
+        hooks.onPublicEndpointDeleted?.(existing.id);
+      }
+      if (nextAccessMode === 'public_relay' || removedPublic) {
+        hooks.onPublicEndpointsChanged?.();
+      }
+      return projectPublic(saved);
+    },
 
     'webhooks.setEnabled': (input) => {
       const existing = get(text(input.id, 'id', 200));
@@ -515,7 +763,10 @@ export function createInboundWebhooks(
         version: existing.version + 1,
         updatedAt: nowFn(),
       });
-      return toPublicWebhook(saved);
+      if (existing.accessMode === 'public_relay') {
+        hooks.onPublicEndpointsChanged?.();
+      }
+      return projectPublic(saved);
     },
 
     'webhooks.rotateSecret': async (input) => {
@@ -529,7 +780,86 @@ export function createInboundWebhooks(
         version: existing.version + 1,
         updatedAt: nowFn(),
       });
-      return { webhook: toPublicWebhook(saved), signingSecret };
+      return { webhook: projectPublic(saved), signingSecret };
+    },
+
+    'webhooks.setSecret': async (input) => {
+      if (!secrets) throw new HostError('VAULT_SECRET_STORE_UNAVAILABLE');
+      const existing = get(text(input.id, 'id', 200));
+      const nextSecret = text(input.signingSecret, 'signingSecret', 512).trim();
+      if (!nextSecret) throw new HostError('INVALID_FIELD', { field: 'signingSecret' });
+      await secrets.set(existing.secretRef, nextSecret);
+      const saved = store.put<InboundWebhookRecord>(WEBHOOKS_TABLE, {
+        ...existing,
+        secretHint: `••••${nextSecret.slice(-4)}`,
+        version: existing.version + 1,
+        updatedAt: nowFn(),
+      });
+      return { webhook: projectPublic(saved) };
+    },
+
+    'webhooks.rotateUrl': async (input) => {
+      const existing = get(text(input.id, 'id', 200));
+      const minted = await mintPublicIngressToken();
+      const saved = store.put<InboundWebhookRecord>(WEBHOOKS_TABLE, {
+        ...existing,
+        accessMode: 'public_relay',
+        publicIngressToken: minted.token,
+        publicTokenHash: minted.tokenHash,
+        version: existing.version + 1,
+        updatedAt: nowFn(),
+      });
+      hooks.onPublicEndpointsChanged?.();
+      return { webhook: projectPublic(saved) };
+    },
+
+    'webhooks.testDelivery': async (input) => {
+      if (!secrets) throw new HostError('VAULT_SECRET_STORE_UNAVAILABLE');
+      const existing = get(text(input.id, 'id', 200));
+      if (!existing.enabled) throw new HostError('WEBHOOK_DISABLED');
+      const secret = await secrets.get(existing.secretRef);
+      if (!secret) throw new HostError('WEBHOOK_SECRET_MISSING');
+      const nowMs = nowFn();
+      const tsSec = Math.floor(nowMs / 1000);
+      const deliveryId = `test_${id()}`;
+      const eventType = existing.eventTypeFilter || 'tidehand.test';
+      const rawBody = JSON.stringify({
+        event: eventType,
+        type: eventType,
+        test: true,
+        webhookName: existing.name,
+        sentAt: new Date(nowMs).toISOString(),
+      });
+      const preset = normalizeProviderPreset(existing.providerPreset, 'tidehand');
+      const headers: Record<string, string> = { 'content-type': 'application/json' };
+      if (preset === 'github') {
+        headers['x-hub-signature-256'] = signWebhookPayload(rawBody, secret);
+        headers['x-github-event'] = eventType;
+        headers['x-github-delivery'] = deliveryId;
+      } else if (preset === 'standard_webhooks') {
+        headers['webhook-id'] = deliveryId;
+        headers['webhook-timestamp'] = String(tsSec);
+        headers['webhook-signature'] = signStandardWebhookPayload(rawBody, secret, deliveryId, tsSec);
+      } else if (preset === 'header_token') {
+        const hdr = existing.customHeaderName?.trim().toLowerCase() || 'x-gitlab-token';
+        headers[hdr] = hdr === 'authorization' ? `Bearer ${secret}` : secret;
+        headers['x-tidehand-event'] = eventType;
+        headers['x-tidehand-delivery-id'] = deliveryId;
+      } else {
+        headers['x-tidehand-timestamp'] = String(tsSec);
+        headers['x-tidehand-signature'] = signWebhookPayload(rawBody, secret, tsSec);
+        headers['x-tidehand-event'] = eventType;
+        headers['x-tidehand-delivery-id'] = deliveryId;
+      }
+      return handlers['webhooks.dispatchInbound']({
+        id: existing.id,
+        rawBody,
+        headers,
+        deliveryId,
+        eventType,
+        deliverySource: 'local',
+        enqueue: false,
+      });
     },
 
     'webhooks.delete': async (input) => {
@@ -542,6 +872,10 @@ export function createInboundWebhooks(
       store.remove(WEBHOOKS_TABLE, existing.id);
       if (secrets) {
         await secrets.remove(existing.secretRef).catch(() => {});
+      }
+      if (existing.accessMode === 'public_relay') {
+        hooks.onPublicEndpointDeleted?.(existing.id);
+        hooks.onPublicEndpointsChanged?.();
       }
       return { id: existing.id, deleted: true };
     },
@@ -564,19 +898,66 @@ export function createInboundWebhooks(
       const signatureHeader = optionalText(input.signature, 'signature', 512);
       const timestampHeader = optionalText(input.timestamp, 'timestamp', 64);
       const webhookIdHeader = optionalText(input.webhookIdHeader, 'webhookIdHeader', 160);
-      const nowMs = nowFn();
-      const valid = verifyWebhookSignature({
-        rawBody,
-        signatureHeader,
-        timestampHeader,
-        webhookIdHeader,
-        secret,
-        nowMs,
-      });
-      if (!valid) throw new HostError('WEBHOOK_SIGNATURE_INVALID');
+      const inputHeaders =
+        input.headers && typeof input.headers === 'object' && !Array.isArray(input.headers)
+          ? (input.headers as Record<string, string | undefined>)
+          : {};
+      const mergedHeaders: Record<string, string | undefined> = { ...inputHeaders };
+      if (
+        signatureHeader &&
+        !mergedHeaders['x-tidehand-signature'] &&
+        !mergedHeaders['webhook-signature'] &&
+        !mergedHeaders['x-hub-signature-256']
+      ) {
+        if (signatureHeader.includes('v1,')) mergedHeaders['webhook-signature'] = signatureHeader;
+        else mergedHeaders['x-tidehand-signature'] = signatureHeader;
+      }
+      if (timestampHeader && !mergedHeaders['x-tidehand-timestamp'] && !mergedHeaders['webhook-timestamp']) {
+        mergedHeaders['x-tidehand-timestamp'] = timestampHeader;
+        mergedHeaders['webhook-timestamp'] = timestampHeader;
+      }
+      if (webhookIdHeader && !mergedHeaders['webhook-id']) {
+        mergedHeaders['webhook-id'] = webhookIdHeader;
+      }
 
-      // 7-day Delivery ID idempotency check
-      const deliveryId = optionalText(input.deliveryId ?? input.webhookIdHeader, 'deliveryId', 160);
+      const nowMs = nowFn();
+      const deliverySource =
+        input.deliverySource === 'relay_live' || input.deliverySource === 'relay_buffered'
+          ? (input.deliverySource as WebhookDeliverySource)
+          : 'local';
+      const relayReceivedAt =
+        typeof input.relayReceivedAt === 'number' && Number.isFinite(input.relayReceivedAt)
+          ? input.relayReceivedAt
+          : undefined;
+      const verified = verifyInboundWebhookRequest({
+        preset: normalizeProviderPreset(existing.providerPreset, 'tidehand'),
+        rawBody,
+        headers: mergedHeaders,
+        secret,
+        customHeaderName: existing.customHeaderName,
+        nowMs,
+        deliverySource,
+        relayReceivedAt,
+      });
+      if (!verified.valid) throw new HostError('WEBHOOK_SIGNATURE_INVALID', { reason: verified.reason });
+
+      // Short-circuit ping events (e.g. GitHub webhook setup verification) without running BOT/Flow.
+      if (verified.isPing) {
+        return {
+          accepted: true,
+          ping: true,
+          status: 200,
+          webhookId: existing.id,
+          triggerCount: existing.triggerCount,
+        };
+      }
+
+      // 7-day Delivery ID idempotency check (with deterministic fallback for offline buffered deliveries)
+      const relayDeliveryId = optionalText(input.relayDeliveryId, 'relayDeliveryId', 160);
+      const deliveryId =
+        optionalText(input.deliveryId ?? input.webhookIdHeader, 'deliveryId', 160) ??
+        verified.deliveryId ??
+        (deliverySource === 'relay_buffered' && relayDeliveryId ? `relay:${relayDeliveryId}` : undefined);
       if (deliveryId) {
         pruneStaleReceiptsAndQueue(nowMs);
         const receiptKey = `${existing.id}:${deliveryId}`;
@@ -604,6 +985,7 @@ export function createInboundWebhooks(
 
       const eventType =
         optionalText(input.eventType, 'eventType', 120) ??
+        verified.eventType ??
         (typeof parsedJson?.event === 'string'
           ? parsedJson.event.slice(0, 120)
           : typeof parsedJson?.type === 'string'
@@ -741,7 +1123,7 @@ export function createInboundWebhooks(
       });
       const requestId = optionalText(input.requestId, 'requestId', 120) ?? id();
       const dispatched = await hooks.onWebhookTriggered?.({
-        webhook: toPublicWebhook(updated),
+        webhook: projectPublic(updated),
         rawBody: inlinePreview,
         parsedJson,
         requestId,
@@ -779,7 +1161,7 @@ export function createInboundWebhooks(
       const items = store
         .list<InboundWebhookRecord>(WEBHOOKS_TABLE)
         .filter((w) => w.target.kind === 'bot' && w.target.id === botId)
-        .map(toPublicWebhook);
+        .map(projectPublic);
       return { count: items.length, webhooks: items };
     }
     if (!isInteractiveOwnerTurn(run, principalPolicy)) {
@@ -836,10 +1218,16 @@ export function createInboundWebhooks(
         clearTimeout(timer);
         debounceTimers.delete(w.id);
       }
+      if (w.accessMode === 'public_relay') {
+        hooks.onPublicEndpointDeleted?.(w.id);
+      }
       store.remove(WEBHOOKS_TABLE, w.id);
       if (secrets) {
         await secrets.remove(w.secretRef).catch(() => {});
       }
+    }
+    if (owned.some((w) => w.accessMode === 'public_relay')) {
+      hooks.onPublicEndpointsChanged?.();
     }
     if (ownedIds.size > 0) {
       for (const q of store.list<WebhookQueuedEventRecord>(WEBHOOK_QUEUE_TABLE)) {
@@ -851,5 +1239,13 @@ export function createInboundWebhooks(
     }
   }
 
-  return { handlers, flushWebhookQueue, flushAllDueQueues, deleteForBot, close, executeTool };
+  return {
+    handlers,
+    listPublicEndpointSyncEntries,
+    flushWebhookQueue,
+    flushAllDueQueues,
+    deleteForBot,
+    close,
+    executeTool,
+  };
 }

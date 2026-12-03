@@ -15,6 +15,7 @@ export * from './schedule-human';
 export * from './flow-inputs';
 export * from './flow-graph';
 export * from './push-seal';
+export * from './webhook-seal';
 export * from './mobile-context';
 export * from './mobile-actions';
 export * from './proactive';

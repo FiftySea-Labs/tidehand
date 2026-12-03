@@ -23,7 +23,17 @@ export function isDirectTransportMode(mode: TransportMode): boolean {
  */
 export interface RelayEnvelope {
   v: 1;
-  kind: 'register' | 'registered' | 'presence' | 'forward' | 'ping' | 'pong' | 'error';
+  kind:
+    | 'register'
+    | 'registered'
+    | 'presence'
+    | 'forward'
+    | 'ping'
+    | 'pong'
+    | 'error'
+    | 'webhook.deliver'
+    | 'webhook.reply'
+    | 'webhook.quota';
   /** Overwritten authoritatively by the relay from the authenticated socket. */
   from?: string;
   /** Target anonymous hostId or deviceId within the same pairing domain. */

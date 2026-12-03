@@ -164,6 +164,48 @@
 .webhook-secret-code {
   user-select: all;
 }
+.webhook-relay-hint {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 12px;
+  border-radius: var(--radius-row);
+  background: var(--quiet);
+  border: 1px solid var(--line);
+  font-size: 13px;
+  color: var(--muted);
+}
+.webhook-relay-hint .text-link {
+  flex: none;
+  white-space: nowrap;
+}
+.webhook-advanced {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.webhook-advanced > summary {
+  cursor: pointer;
+  color: var(--muted);
+  font-size: 13px;
+  user-select: none;
+}
+.webhook-url-box {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.webhook-url-box .webhook-endpoint-code {
+  flex: 1 1 auto;
+  min-width: 0;
+  user-select: all;
+}
+.webhook-url-box .action {
+  flex: none;
+  white-space: nowrap;
+}
 .live-tabs {
   margin-bottom: 16px;
 }

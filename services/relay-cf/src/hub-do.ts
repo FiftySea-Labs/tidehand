@@ -1,9 +1,21 @@
 import { DurableObject } from 'cloudflare:workers';
 import {
+  CUSTOM_WEBHOOK_HEADER_PATTERN,
+  decodeBase64Url,
+  encodeStandardBase64,
+  filterWebhookHeaders,
+  filterWebhookQuery,
   formatSelfRoutingRequestId,
   isValidRelayHostId,
   MAX_ADMIT_BATCH_PEERS,
   MAX_FRAME_BYTES,
+  MAX_WEBHOOK_EXTRA_HEADERS,
+  OFFICIAL_WEBHOOK_DAILY_QUOTA,
+  OFFICIAL_WEBHOOK_INBOX_MAX_BYTES,
+  OFFICIAL_WEBHOOK_INBOX_MAX_ITEMS,
+  OFFICIAL_WEBHOOK_INBOX_TTL_MS,
+  OFFICIAL_WEBHOOK_MAX_BODY_BYTES,
+  OFFICIAL_WEBHOOK_MAX_ENDPOINTS,
   RELAY_CLOSE_CONGESTED,
   RELAY_CLOSE_DEVICE_REMOVED,
   RELAY_CLOSE_REPLACED,
@@ -13,9 +25,14 @@ import {
   RELAY_PONG_FRAME,
   RELAY_TOKEN_HASH_PATTERN,
   REMOTE_PROTOCOL_VERSION,
+  sealWebhookEnvelopeWebCrypto,
   validatePushDispatchBody,
+  validateWebhookSyncReply,
+  WEBHOOK_SYNC_REPLY_TIMEOUT_MS,
   type DeviceCert,
   type RelayEnvelope,
+  type WebhookEndpointSyncEntry,
+  type WebhookSyncReply,
 } from '@tidehand/remote-protocol';
 import {
   extractBearerToken,
@@ -25,6 +42,7 @@ import {
   safeEqualHex,
   sha256Hex,
   verifyEd25519HostRegistration,
+  verifyEd25519WebhookSealKeyRegistration,
 } from './auth';
 import { RelayHostStorage, type PendingPairPublicView, type StoredPeer } from './storage';
 import {
@@ -103,6 +121,8 @@ export class RelayHostHub extends DurableObject<Env> {
   private readonly storage: RelayHostStorage;
   /** Ephemeral in-memory long-poll wakeups (pairing state itself lives in SQLite). */
   private readonly pollWaiters = new Map<string, Set<() => void>>();
+  /** Ephemeral in-memory waiters for short (<=3.5s) synchronous online webhook replies. */
+  private readonly webhookReplyWaiters = new Map<string, (reply: WebhookSyncReply) => void>();
   /** Ephemeral active-window frame rate buckets (cleared naturally on hibernation). */
   private readonly burstBuckets = new Map<string, { windowStart: number; count: number; bulkCount: number }>();
   /** Non-production diagnostic counters used to verify zero-wakeup auto-responses. */
@@ -121,6 +141,44 @@ export class RelayHostHub extends DurableObject<Env> {
   private maxConnections(): number {
     const raw = Number.parseInt(this.env.MAX_CONNECTIONS_PER_HOST ?? '', 10);
     return Number.isInteger(raw) && raw >= 2 && raw <= 64 ? raw : DEFAULT_MAX_CONNECTIONS_PER_HOST;
+  }
+
+  private webhookLimits() {
+    const maxEndpoints = Number.parseInt(this.env.WEBHOOK_MAX_ENDPOINTS ?? '', 10);
+    const dailyQuota = Number.parseInt(this.env.WEBHOOK_DAILY_QUOTA ?? '', 10);
+    const maxBodyBytes = Number.parseInt(this.env.WEBHOOK_MAX_BODY_BYTES ?? '', 10);
+    const syncTimeoutMs = Number.parseInt(this.env.WEBHOOK_SYNC_TIMEOUT_MS ?? '', 10);
+    return {
+      maxEndpoints:
+        Number.isInteger(maxEndpoints) && maxEndpoints >= 1 && maxEndpoints <= 256
+          ? maxEndpoints
+          : OFFICIAL_WEBHOOK_MAX_ENDPOINTS,
+      dailyQuota:
+        Number.isInteger(dailyQuota) && dailyQuota >= 1 && dailyQuota <= 1_000_000
+          ? dailyQuota
+          : OFFICIAL_WEBHOOK_DAILY_QUOTA,
+      maxBodyBytes:
+        Number.isInteger(maxBodyBytes) && maxBodyBytes >= 4096 && maxBodyBytes <= 1024 * 1024
+          ? maxBodyBytes
+          : OFFICIAL_WEBHOOK_MAX_BODY_BYTES,
+      syncTimeoutMs:
+        Number.isInteger(syncTimeoutMs) && syncTimeoutMs >= 100 && syncTimeoutMs <= 10_000
+          ? syncTimeoutMs
+          : WEBHOOK_SYNC_REPLY_TIMEOUT_MS,
+      inboxMaxItems: OFFICIAL_WEBHOOK_INBOX_MAX_ITEMS,
+      inboxMaxBytes: OFFICIAL_WEBHOOK_INBOX_MAX_BYTES,
+      inboxTtlMs: OFFICIAL_WEBHOOK_INBOX_TTL_MS,
+    };
+  }
+
+  private sendHostEnvelope(envelope: RelayEnvelope): boolean {
+    let sent = false;
+    for (const socket of this.ctx.getWebSockets(roleTag('host'))) {
+      const att = this.getAttachment(socket);
+      if (!att || att.replaced) continue;
+      if (this.sendEnvelope(socket, envelope)) sent = true;
+    }
+    return sent;
   }
 
   private getAttachment(ws: WebSocket): RelaySocketAttachment | null {
@@ -578,6 +636,129 @@ export class RelayHostHub extends DurableObject<Env> {
         });
       }
 
+      // --- Public Webhook Ingress Host Control APIs ---
+
+      if (method === 'PUT' && pathname === '/v1/webhooks/seal-key') {
+        const hostPeer = await this.requireHost(request, hostId);
+        const body = await readJsonBody(request);
+        const verified = await verifyEd25519WebhookSealKeyRegistration(hostId, body, Date.now());
+        if (!verified) {
+          throw new RelayHttpError(400, 'INVALID_SIGNATURE');
+        }
+        if (hostPeer.pubKeyHash && !safeEqualHex(hostPeer.pubKeyHash, verified.hostPubKeyHash)) {
+          throw new RelayHttpError(403, 'HOST_KEY_MISMATCH');
+        }
+        this.storage.setWebhookSealKey(verified.keyId, verified.sealPubKey, Date.now());
+        return jsonResponse(200, { ok: true, keyId: verified.keyId });
+      }
+
+      if (method === 'POST' && pathname === '/v1/webhooks/endpoints/sync') {
+        await this.requireHost(request, hostId);
+        const limits = this.webhookLimits();
+        const body = await readJsonBody(request);
+        if (!Array.isArray(body.endpoints) || body.endpoints.length > limits.maxEndpoints) {
+          throw new RelayHttpError(400, 'INVALID_INPUT');
+        }
+        const validated: WebhookEndpointSyncEntry[] = [];
+        const seenIds = new Set<string>();
+        for (const item of body.endpoints) {
+          if (!item || typeof item !== 'object' || Array.isArray(item)) {
+            throw new RelayHttpError(400, 'INVALID_INPUT');
+          }
+          const rec = item as Record<string, unknown>;
+          const endpointId = typeof rec.endpointId === 'string' ? rec.endpointId.trim() : '';
+          const tokenHash = typeof rec.tokenHash === 'string' ? rec.tokenHash.trim().toLowerCase() : '';
+          const offlinePolicy = rec.offlinePolicy === 'reject_503' ? 'reject_503' : 'buffer_202';
+          if (
+            !endpointId ||
+            !/^[A-Za-z0-9._:-]{1,128}$/.test(endpointId) ||
+            seenIds.has(endpointId) ||
+            !RELAY_TOKEN_HASH_PATTERN.test(tokenHash)
+          ) {
+            throw new RelayHttpError(400, 'INVALID_INPUT');
+          }
+          seenIds.add(endpointId);
+          const extraHeaders = Array.isArray(rec.extraHeaders)
+            ? rec.extraHeaders
+                .filter(
+                  (h): h is string =>
+                    typeof h === 'string' && CUSTOM_WEBHOOK_HEADER_PATTERN.test(h.trim().toLowerCase()),
+                )
+                .map((h) => h.trim().toLowerCase())
+                .slice(0, MAX_WEBHOOK_EXTRA_HEADERS)
+            : [];
+          validated.push({
+            endpointId,
+            tokenHash,
+            enabled: rec.enabled !== false,
+            offlinePolicy,
+            maxBodyBytes:
+              typeof rec.maxBodyBytes === 'number' && Number.isFinite(rec.maxBodyBytes)
+                ? Math.min(limits.maxBodyBytes, Math.max(1024, Math.floor(rec.maxBodyBytes)))
+                : limits.maxBodyBytes,
+            allowSyncReply: rec.allowSyncReply !== false,
+            allowAuthorizationHeader: rec.allowAuthorizationHeader === true,
+            extraHeaders,
+          });
+        }
+        const res = this.storage.syncWebhookEndpoints(validated, limits.maxBodyBytes, Date.now());
+        return jsonResponse(200, {
+          ...res,
+          limits: {
+            maxEndpoints: limits.maxEndpoints,
+            dailyQuota: limits.dailyQuota,
+            maxBodyBytes: limits.maxBodyBytes,
+            inboxMaxItems: limits.inboxMaxItems,
+            inboxMaxBytes: limits.inboxMaxBytes,
+            inboxTtlMs: limits.inboxTtlMs,
+          },
+        });
+      }
+
+      const deleteWebhookMatch = /^\/v1\/webhooks\/endpoints\/([A-Za-z0-9._:-]{1,128})$/.exec(pathname);
+      if (method === 'DELETE' && deleteWebhookMatch) {
+        await this.requireHost(request, hostId);
+        const res = this.storage.deleteWebhookEndpoint(deleteWebhookMatch[1]!);
+        return jsonResponse(200, res);
+      }
+
+      if (method === 'GET' && pathname === '/v1/webhooks/pending') {
+        await this.requireHost(request, hostId);
+        const now = Date.now();
+        const limits = this.webhookLimits();
+        const limitParam = Number.parseInt(url.searchParams.get('limit') ?? '20', 10);
+        const page = this.storage.listPendingWebhookDeliveries(Number.isFinite(limitParam) ? limitParam : 20, now);
+        const droppedSinceLastDrain = this.storage.consumeDroppedSinceDrain();
+        const quota = this.storage.getDailyWebhookQuotaStatus(now, limits.dailyQuota);
+        return jsonResponse(200, {
+          items: page.items,
+          remaining: page.remaining,
+          droppedSinceLastDrain,
+          dailyUsed: quota.used,
+          dailyLimit: quota.limit,
+          dailyResetAt: quota.resetAt,
+        });
+      }
+
+      if (method === 'POST' && pathname === '/v1/webhooks/ack') {
+        await this.requireHost(request, hostId);
+        const body = await readJsonBody(request);
+        if (!Array.isArray(body.deliveryIds) || body.deliveryIds.length > 100) {
+          throw new RelayHttpError(400, 'INVALID_INPUT');
+        }
+        const ids = body.deliveryIds.filter(
+          (x): x is string => typeof x === 'string' && x.length > 0 && x.length <= 160,
+        );
+        const acked = this.storage.ackWebhookDeliveries(ids);
+        return jsonResponse(200, { acked });
+      }
+
+      // --- Public Webhook External Ingress (`POST /v1/wh/:ingressToken`) ---
+      const whMatch = /^\/v1\/wh\/([A-Za-z0-9_-]+)$/.exec(pathname);
+      if (method === 'POST' && whMatch) {
+        return await this.handlePublicWebhookIngress(request, url, hostId, whMatch[1]!);
+      }
+
       return jsonResponse(404, { error: { code: 'NOT_FOUND' } });
     } catch (error) {
       if (error instanceof RelayHttpError) {
@@ -652,6 +833,7 @@ export class RelayHostHub extends DurableObject<Env> {
     server.serializeAttachment(attachment);
 
     const hostOnline = this.ctx.getWebSockets(roleTag('host')).some((s) => !this.getAttachment(s)?.replaced);
+    const pendingWebhookCount = peer.role === 'host' ? this.storage.getInboxStats(Date.now()).count : undefined;
 
     this.sendEnvelope(server, {
       v: 1,
@@ -662,6 +844,7 @@ export class RelayHostHub extends DurableObject<Env> {
         role: peer.role,
         protocolVersion: REMOTE_PROTOCOL_VERSION,
         hostOnline,
+        ...(pendingWebhookCount !== undefined ? { pendingWebhookCount } : {}),
       },
     });
 
@@ -710,6 +893,18 @@ export class RelayHostHub extends DurableObject<Env> {
         kind: 'pong',
         ...(env.msgId ? { msgId: env.msgId } : {}),
       });
+      return;
+    }
+
+    if (env.kind === 'webhook.reply' && sender.role === 'host') {
+      const reply = validateWebhookSyncReply(env.payload);
+      if (reply) {
+        const waiter = this.webhookReplyWaiters.get(reply.deliveryId);
+        if (waiter) {
+          this.webhookReplyWaiters.delete(reply.deliveryId);
+          waiter(reply);
+        }
+      }
       return;
     }
 
@@ -816,8 +1011,167 @@ export class RelayHostHub extends DurableObject<Env> {
     const next = this.storage.nextExpiryTimestamp();
     if (next !== null) {
       await this.ctx.storage.setAlarm(Math.max(next, now + 1_000));
-    } else if (this.ctx.getWebSockets().length === 0 && this.storage.peerCount() === 0) {
+    } else if (
+      this.ctx.getWebSockets().length === 0 &&
+      this.storage.peerCount() === 0 &&
+      this.storage.webhookEndpointCount() === 0 &&
+      this.storage.getInboxStats().count === 0
+    ) {
       await this.ctx.storage.deleteAll();
     }
+  }
+
+  private async handlePublicWebhookIngress(
+    request: Request,
+    url: URL,
+    hostId: string,
+    ingressToken: string,
+  ): Promise<Response> {
+    const tokenHash = await sha256Hex(ingressToken);
+    const endpoint = this.storage.findActiveWebhookEndpointByTokenHash(tokenHash);
+    if (!endpoint) {
+      return jsonResponse(404, { error: { code: 'NOT_FOUND' } });
+    }
+
+    const sealKey = this.storage.getWebhookSealKey();
+    if (!sealKey) {
+      return jsonResponse(
+        503,
+        { error: { code: 'HOST_SEAL_KEY_MISSING', message: 'host webhook sealing key not registered' } },
+        { 'retry-after': '60' },
+      );
+    }
+    const sealPubKeyBytes = decodeBase64Url(sealKey.sealPubKey);
+    if (!sealPubKeyBytes || sealPubKeyBytes.byteLength !== 32) {
+      return jsonResponse(503, { error: { code: 'HOST_SEAL_KEY_INVALID' } }, { 'retry-after': '60' });
+    }
+
+    const limits = this.webhookLimits();
+    const maxBodyBytes = Math.min(limits.maxBodyBytes, endpoint.maxBodyBytes);
+    const rawBuf = new Uint8Array(await request.arrayBuffer());
+    if (rawBuf.byteLength === 0) {
+      return jsonResponse(400, { error: { code: 'EMPTY_BODY' } });
+    }
+    if (rawBuf.byteLength > maxBodyBytes) {
+      return jsonResponse(413, { error: { code: 'PAYLOAD_TOO_LARGE', maxBytes: maxBodyBytes } });
+    }
+
+    const now = Date.now();
+    const quota = this.storage.consumeDailyWebhookQuota(now, limits.dailyQuota);
+    if (!quota.allowed) {
+      if (quota.firstTimeExhausted) {
+        this.sendHostEnvelope({
+          v: 1,
+          kind: 'webhook.quota',
+          payload: {
+            dailyUsed: quota.used,
+            dailyLimit: quota.limit,
+            resetAt: quota.resetAt,
+          },
+        });
+      }
+      const retryAfterSec = Math.max(60, Math.ceil((quota.resetAt - now) / 1000));
+      return jsonResponse(
+        429,
+        { error: { code: 'WEBHOOK_DAILY_QUOTA_EXCEEDED', resetAt: quota.resetAt } },
+        { 'retry-after': String(retryAfterSec) },
+      );
+    }
+
+    const deliveryId = `whd_${randomHex(12)}`;
+    const filteredHeaders = filterWebhookHeaders(request.headers.entries(), {
+      allowAuthorization: endpoint.allowAuthorizationHeader,
+      extraHeaders: endpoint.extraHeaders,
+    });
+    const filteredQuery = filterWebhookQuery(url.searchParams);
+    const contentType = filteredHeaders['content-type'];
+
+    // Edge-sealed immediately in RAM; plaintext bytes are never persisted or logged.
+    const sealed = await sealWebhookEnvelopeWebCrypto(
+      sealPubKeyBytes,
+      {
+        hostId,
+        endpointId: endpoint.endpointId,
+        deliveryId,
+        relayReceivedAt: now,
+        keyId: sealKey.keyId,
+      },
+      {
+        method: 'POST',
+        query: filteredQuery,
+        headers: filteredHeaders,
+        rawBodyB64: encodeStandardBase64(rawBuf),
+        ...(contentType ? { contentType } : {}),
+      },
+    );
+
+    const hostSockets = this.ctx.getWebSockets(roleTag('host')).filter((s) => !this.getAttachment(s)?.replaced);
+    if (hostSockets.length > 0 && endpoint.allowSyncReply) {
+      const replyPromise = new Promise<WebhookSyncReply | null>((resolve) => {
+        const timer = setTimeout(() => {
+          this.webhookReplyWaiters.delete(deliveryId);
+          resolve(null);
+        }, limits.syncTimeoutMs);
+        this.webhookReplyWaiters.set(deliveryId, (reply) => {
+          clearTimeout(timer);
+          resolve(reply);
+        });
+      });
+
+      const delivered = this.sendHostEnvelope({
+        v: 1,
+        kind: 'webhook.deliver',
+        payload: {
+          deliveryId,
+          endpointId: endpoint.endpointId,
+          relayReceivedAt: now,
+          replyDeadlineMs: limits.syncTimeoutMs,
+          sealed,
+        },
+      });
+
+      if (delivered) {
+        const reply = await replyPromise;
+        if (reply) {
+          return new Response(reply.body ?? JSON.stringify({ accepted: reply.status < 400, deliveryId }), {
+            status: reply.status,
+            headers: {
+              'content-type': reply.contentType ?? 'application/json; charset=utf-8',
+              'cache-control': 'no-store',
+            },
+          });
+        }
+      } else {
+        this.webhookReplyWaiters.delete(deliveryId);
+      }
+    }
+
+    // Host offline or synchronous window timed out: apply endpoint's offline policy.
+    if (endpoint.offlinePolicy === 'reject_503') {
+      return jsonResponse(
+        503,
+        { error: { code: 'HOST_OFFLINE', message: 'target host is currently offline' } },
+        { 'retry-after': '60' },
+      );
+    }
+
+    const queued = this.storage.enqueueWebhookDelivery({
+      deliveryId,
+      endpointId: endpoint.endpointId,
+      relayReceivedAt: now,
+      expiresAt: now + limits.inboxTtlMs,
+      sealed,
+      maxItems: limits.inboxMaxItems,
+      maxBytes: limits.inboxMaxBytes,
+    });
+    if (queued === 'overflow') {
+      return jsonResponse(
+        429,
+        { error: { code: 'WEBHOOK_INBOX_FULL', message: 'offline buffer full; retry later' } },
+        { 'retry-after': '300' },
+      );
+    }
+    await this.scheduleExpiryAlarm();
+    return jsonResponse(202, { accepted: true, queued: true, deliveryId });
   }
 }

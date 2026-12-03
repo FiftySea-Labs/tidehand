@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import QRCode from 'qrcode';
 import {
+  decodeStandardBase64,
   evaluateRelayInfoCompatibility,
   isOfficialRelayUrl,
   isPairingSafeDirectUrl,
@@ -8,6 +9,7 @@ import {
   normalizeDirectEndpointHint,
   OFFICIAL_PUSH_PROXY_URLS,
   OFFICIAL_RELAY_URLS,
+  openWebhookEnvelope,
   parseRetryAfterMs,
   RELAY_CLOSE_DEVICE_REMOVED,
   REMOTE_PROTOCOL_VERSION,
@@ -16,11 +18,15 @@ import {
   validateRelayBaseUrl,
   type DeviceCert,
   type RelayEnvironment,
+  type SealedWebhookEnvelope,
+  type WebhookEndpointSyncEntry,
+  type WebhookSyncReply,
 } from '@tidehand/remote-protocol';
 import { nodeCryptoProvider } from '@tidehand/remote-protocol/node';
 import { startRelayServer, type RelayServerHandle } from '@tidehand/remote-relay';
 import { HostError, type Data, type Handler, type Store } from '../../shared/host';
 import { createLogger } from '../diagnostics/logger';
+import type { WebhookPublicRelayStatus } from '../domains/webhooks';
 import {
   createRemoteAclStore,
   OWNER_PRINCIPAL_ID,
@@ -144,6 +150,8 @@ export interface RemoteServiceOptions {
   powerBlocker?: PowerBlocker;
   hasActiveRuns?: () => boolean;
   dispatchWebhook?: (input: Record<string, unknown>) => Promise<Record<string, unknown>> | Record<string, unknown>;
+  listPublicWebhookEndpoints?: () => WebhookEndpointSyncEntry[];
+  onWebhookQuotaNotice?: (quota: { dailyUsed: number; dailyLimit: number; resetAt: number }) => void;
   onChange?: () => void;
   lanHost?: string;
   lanPort?: number;
@@ -225,6 +233,17 @@ export function createRemoteService(options: RemoteServiceOptions) {
   let relayClient: HostRelayClient | undefined;
   let localRelay: RelayServerHandle | undefined;
   let relayErrorCode: string | undefined;
+  let relaySupportsWebhooks = false;
+  let activeRelayOrigin: string | undefined;
+  let webhookSyncPromise: Promise<void> | undefined;
+  let webhookSyncDirty = false;
+  let webhookDrainInFlight = false;
+  let webhookQuotaState: {
+    dailyUsed?: number;
+    dailyLimit?: number;
+    dailyResetAt?: number;
+    droppedSinceLastDrain?: number;
+  } = {};
   let powerBlockerId: number | undefined;
   let registerRetryTimer: ReturnType<typeof setTimeout> | undefined;
   let registerAttempt = 0;
@@ -482,6 +501,220 @@ export function createRemoteService(options: RemoteServiceOptions) {
     }
   }
 
+  function getPublicWebhookRelayStatus(): WebhookPublicRelayStatus {
+    const settings = devices.getSettings();
+    const localBaseUrl = lanServer?.httpUrl;
+    if (!settings.enabled) {
+      return {
+        relayConnected: false,
+        relayMode: 'disabled',
+        relaySupportsWebhooks: false,
+        ...(localBaseUrl ? { localBaseUrl } : {}),
+      };
+    }
+    if (settings.relayMode === 'lan_only') {
+      return {
+        relayConnected: false,
+        relayMode: 'lan_only',
+        relaySupportsWebhooks: false,
+        ...(localBaseUrl ? { localBaseUrl } : {}),
+      };
+    }
+    const relayOrigin =
+      activeRelayOrigin ??
+      (settings.relayMode === 'custom' ? settings.customRelayUrl || undefined : resolveRelayHttpUrl(settings));
+    return {
+      relayConnected: relayClient?.status === 'online',
+      relayMode: settings.relayMode,
+      ...(relayOrigin ? { relayOrigin } : {}),
+      relaySupportsWebhooks,
+      ...(localBaseUrl ? { localBaseUrl } : {}),
+      ...webhookQuotaState,
+    };
+  }
+
+  async function openAndDispatchSealedWebhook(
+    delivery: {
+      deliveryId: string;
+      endpointId: string;
+      relayReceivedAt: number;
+      sealed: SealedWebhookEnvelope;
+    },
+    deliverySource: 'relay_live' | 'relay_buffered',
+  ): Promise<WebhookSyncReply> {
+    if (!options.dispatchWebhook) {
+      return { deliveryId: delivery.deliveryId, status: 404, body: JSON.stringify({ error: { code: 'NOT_FOUND' } }) };
+    }
+    const identity = await options.getIdentity();
+    if (!identity.getWebhookSealPrivKey || !identity.webhookSealKeyId) {
+      return {
+        deliveryId: delivery.deliveryId,
+        status: 503,
+        contentType: 'application/json; charset=utf-8',
+        body: JSON.stringify({ error: { code: 'HOST_SEAL_KEY_MISSING' } }),
+      };
+    }
+    const sealPriv = await identity.getWebhookSealPrivKey();
+    let opened;
+    try {
+      opened = openWebhookEnvelope(
+        nodeCryptoProvider,
+        sealPriv,
+        {
+          hostId: identity.hostId,
+          endpointId: delivery.endpointId,
+          deliveryId: delivery.deliveryId,
+          relayReceivedAt: delivery.relayReceivedAt,
+          keyId: identity.webhookSealKeyId,
+        },
+        delivery.sealed,
+      );
+    } catch {
+      return {
+        deliveryId: delivery.deliveryId,
+        status: 400,
+        contentType: 'application/json; charset=utf-8',
+        body: JSON.stringify({ error: { code: 'E2EE_DECRYPT_FAILED' } }),
+      };
+    } finally {
+      sealPriv.fill(0);
+    }
+
+    const rawBody = Buffer.from(decodeStandardBase64(opened.rawBodyB64)).toString('utf8');
+    try {
+      const result = await options.dispatchWebhook({
+        id: delivery.endpointId,
+        rawBody,
+        headers: opened.headers,
+        waitId: opened.query.waitId,
+        deliverySource,
+        relayReceivedAt: delivery.relayReceivedAt,
+        relayDeliveryId: delivery.deliveryId,
+        enqueue: true,
+      });
+      if (result.ping === true) {
+        return {
+          deliveryId: delivery.deliveryId,
+          status: 200,
+          contentType: 'application/json; charset=utf-8',
+          body: JSON.stringify({ ok: true, pong: true }),
+        };
+      }
+      const status = result.deduplicated === true || result.filtered === true ? 200 : 202;
+      return {
+        deliveryId: delivery.deliveryId,
+        status,
+        contentType: 'application/json; charset=utf-8',
+        body: JSON.stringify({ accepted: true, deliveryId: delivery.deliveryId }),
+      };
+    } catch (err) {
+      const code = err instanceof Error && 'code' in err ? String((err as { code: unknown }).code) : 'WEBHOOK_FAILED';
+      const status =
+        code === 'WEBHOOK_SIGNATURE_INVALID'
+          ? 401
+          : code === 'WEBHOOK_DISABLED'
+            ? 403
+            : code === 'WEBHOOK_NOT_FOUND'
+              ? 404
+              : code === 'PAYLOAD_TOO_LARGE'
+                ? 413
+                : 400;
+      return {
+        deliveryId: delivery.deliveryId,
+        status,
+        contentType: 'application/json; charset=utf-8',
+        body: JSON.stringify({ error: { code } }),
+      };
+    }
+  }
+
+  function syncPublicWebhooksToRelay(): Promise<void> {
+    if (webhookSyncPromise) {
+      webhookSyncDirty = true;
+      return webhookSyncPromise;
+    }
+    const run = (async () => {
+      do {
+        webhookSyncDirty = false;
+        const client = relayClient;
+        if (!client || client.status !== 'online') break;
+        try {
+          const caps = await client.probeCapabilities();
+          relaySupportsWebhooks = caps.includes('webhook-ingress-v1');
+          if (!relaySupportsWebhooks) {
+            notifyChange();
+            break;
+          }
+          const identity = await options.getIdentity();
+          if (!identity.signWebhookSealKey) {
+            relaySupportsWebhooks = false;
+            notifyChange();
+            break;
+          }
+          const proof = await identity.signWebhookSealKey(now());
+          const registered = await client.registerWebhookSealKey(proof);
+          if (!registered) {
+            relaySupportsWebhooks = false;
+            notifyChange();
+            break;
+          }
+          const endpoints = options.listPublicWebhookEndpoints?.() ?? [];
+          const syncRes = await client.syncWebhookEndpoints(endpoints);
+          if (syncRes?.limits) {
+            webhookQuotaState = {
+              ...webhookQuotaState,
+              dailyLimit: syncRes.limits.dailyQuota,
+            };
+          }
+          notifyChange();
+        } catch (err) {
+          remoteServiceLog.warn('Failed to sync public webhook endpoints to relay', {
+            error: err instanceof Error ? err.message : String(err),
+          });
+          break;
+        }
+      } while (webhookSyncDirty);
+    })().finally(() => {
+      webhookSyncPromise = undefined;
+    });
+    webhookSyncPromise = run;
+    return run;
+  }
+
+  async function drainPendingWebhooksFromRelay(): Promise<void> {
+    const client = relayClient;
+    if (!client || client.status !== 'online' || !relaySupportsWebhooks || webhookDrainInFlight) return;
+    webhookDrainInFlight = true;
+    try {
+      for (let pageIdx = 0; pageIdx < 10; pageIdx++) {
+        if (relayClient !== client || client.status !== 'online') break;
+        const page = await client.fetchPendingWebhooks(20);
+        if (!page) break;
+        webhookQuotaState = {
+          dailyUsed: page.dailyUsed,
+          dailyLimit: page.dailyLimit,
+          dailyResetAt: page.dailyResetAt,
+          droppedSinceLastDrain: (webhookQuotaState.droppedSinceLastDrain ?? 0) + (page.droppedSinceLastDrain ?? 0),
+        };
+        if (page.items.length === 0) break;
+        const ackIds: string[] = [];
+        for (const item of page.items) {
+          await openAndDispatchSealedWebhook(item, 'relay_buffered').catch(() => undefined);
+          ackIds.push(item.deliveryId);
+        }
+        await client.ackWebhooks(ackIds);
+        if (page.remaining <= 0) break;
+      }
+      notifyChange();
+    } catch (err) {
+      remoteServiceLog.warn('Failed to drain pending public webhooks from relay', {
+        error: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      webhookDrainInFlight = false;
+    }
+  }
+
   async function startListeners(): Promise<void> {
     if (closed || paused) return;
     const settings = devices.getSettings();
@@ -546,6 +779,7 @@ export function createRemoteService(options: RemoteServiceOptions) {
         clearRegisterRetry();
         registerAttempt = 0;
         relayErrorCode = undefined;
+        activeRelayOrigin = targetHttpUrl;
         relayClient = createHostRelayClient({
           relayHttpUrl: targetHttpUrl,
           relayWsUrl: targetWsUrl,
@@ -556,9 +790,30 @@ export function createRemoteService(options: RemoteServiceOptions) {
           onPairSubmitted: (sub) => pairing.ingestSubmission(sub, 'relay'),
           onStatusChange: (next) => {
             relayErrorCode = next === 'error' ? 'RELAY_UNREACHABLE' : undefined;
+            if (next === 'online') {
+              void syncPublicWebhooksToRelay()
+                .then(() => drainPendingWebhooksFromRelay())
+                .catch(() => undefined);
+            }
             notifyChange();
           },
           onConnectionChange: () => notifyChange(),
+          onWebhookDeliver: (delivery) => openAndDispatchSealedWebhook(delivery, 'relay_live'),
+          onWebhookPendingDetected: () => {
+            void syncPublicWebhooksToRelay()
+              .then(() => drainPendingWebhooksFromRelay())
+              .catch(() => undefined);
+          },
+          onWebhookQuotaExhausted: (quota) => {
+            webhookQuotaState = {
+              ...webhookQuotaState,
+              dailyUsed: quota.dailyUsed,
+              dailyLimit: quota.dailyLimit,
+              dailyResetAt: quota.resetAt,
+            };
+            options.onWebhookQuotaNotice?.(quota);
+            notifyChange();
+          },
           onUnexpectedDisconnect: (info) => {
             relayDiagnostics.recordUnexpectedDisconnect(info);
             notifyChange();
@@ -601,6 +856,8 @@ export function createRemoteService(options: RemoteServiceOptions) {
       relayClient.close();
       relayClient = undefined;
     }
+    activeRelayOrigin = undefined;
+    relaySupportsWebhooks = false;
     if (lanServer) {
       lanServer.disconnectAll(closeCode, closeReason);
       const server = lanServer;
@@ -1184,6 +1441,19 @@ export function createRemoteService(options: RemoteServiceOptions) {
     },
     get relayClient() {
       return relayClient;
+    },
+    getPublicWebhookRelayStatus,
+    syncPublicWebhooks(): Promise<void> {
+      return syncPublicWebhooksToRelay();
+    },
+    deletePublicWebhook(endpointId: string): Promise<void> {
+      if (!relayClient || relayClient.status !== 'online' || !relaySupportsWebhooks) {
+        return Promise.resolve();
+      }
+      return relayClient.deleteWebhookEndpoint(endpointId).catch(() => undefined);
+    },
+    drainPendingWebhooks(): Promise<void> {
+      return drainPendingWebhooksFromRelay();
     },
     async startIfEnabled(): Promise<void> {
       paused = false;

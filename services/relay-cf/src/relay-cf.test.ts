@@ -96,6 +96,7 @@ describe('TideHand Cloudflare Workers + DO Hibernation Relay', () => {
       'register-proof-v1',
       'push-sealed-v1',
       'desktop-peer-v1',
+      'webhook-ingress-v1',
     ]);
   });
 

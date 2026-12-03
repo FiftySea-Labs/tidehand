@@ -20,19 +20,13 @@ import type { Bot } from '../bots/live-types';
 import type { Flow } from '../flows/live-types';
 import type { Occurrence, Schedule, ScheduleListResult } from './live-types';
 import { ScheduleEditor } from './ScheduleEditor';
-
-interface WebhookItem {
-  id: string;
-  version: number;
-  name: string;
-  target: ObjectRef;
-  enabled: boolean;
-  secretHint: string;
-  triggerCount: number;
-  lastTriggeredAt?: number;
-  createdAt: number;
-  updatedAt: number;
-}
+import {
+  WebhookCreateModal,
+  WebhookCredentialsModal,
+  webhookPresetLabel,
+  type CreatedWebhookResult,
+  type InboundWebhookView,
+} from './WebhookCreateModal';
 
 /**
  * Unified calm Automation section for BOT and Flow inspectors.
@@ -60,7 +54,11 @@ export function EntityAutomationSection(props: {
     return !Array.isArray(host?.capabilities) || host.capabilities.includes('proactive-v1');
   };
   const schedules = createHostQuery<ScheduleListResult>('schedules.list', () => ({}), true);
-  const webhooks = createHostQuery<WebhookItem[]>('webhooks.list', () => (remote.isRemote() ? undefined : {}), true);
+  const webhooks = createHostQuery<InboundWebhookView[]>(
+    'webhooks.list',
+    () => (remote.isRemote() ? undefined : {}),
+    true,
+  );
   const proactiveConfig = createHostQuery<ProactiveConfigPublic>(
     'proactive.getConfig',
     () => (canQueryProactive() ? { botId: props.owner.id } : undefined),
@@ -85,10 +83,15 @@ export function EntityAutomationSection(props: {
   const [expandedScheduleId, setExpandedScheduleId] = createSignal<string>();
 
   const [creatingWebhook, setCreatingWebhook] = createSignal(false);
-  const [webhookName, setWebhookName] = createSignal('');
-  const [confirmDeleteWebhook, setConfirmDeleteWebhook] = createSignal<WebhookItem>();
-  const [createdSecret, setCreatedSecret] = createSignal<{ id: string; name: string; secret: string }>();
-  const [copied, setCopied] = createSignal(false);
+  const [confirmDeleteWebhook, setConfirmDeleteWebhook] = createSignal<InboundWebhookView>();
+  const [confirmRotateWebhook, setConfirmRotateWebhook] = createSignal<InboundWebhookView>();
+  const [revealedWebhook, setRevealedWebhook] = createSignal<{
+    title: string;
+    webhook: InboundWebhookView;
+    signingSecret?: string;
+  }>();
+  const [copiedWebhookId, setCopiedWebhookId] = createSignal<string>();
+  const [testedWebhookId, setTestedWebhookId] = createSignal<string>();
 
   const [creatingWatcher, setCreatingWatcher] = createSignal(false);
   const [watcherName, setWatcherName] = createSignal('');
@@ -143,36 +146,21 @@ export function EntityAutomationSection(props: {
     );
   }
 
-  function closeWebhookCreateModal() {
+  function handleWebhookCreated(res: CreatedWebhookResult) {
     setCreatingWebhook(false);
-    setWebhookName('');
+    setRevealedWebhook({
+      title: t('desktop.operations.webhookCreated'),
+      webhook: res.webhook,
+      signingSecret: res.signingSecret,
+    });
+    refreshHostViews();
   }
 
-  function createWebhook(event: Event) {
-    event.preventDefault();
-    const trimmed = webhookName().trim();
-    if (!trimmed || action.pending()) return;
-    void action.execute(
-      () =>
-        invoke<{ webhook: WebhookItem; signingSecret: string }>('webhooks.create', {
-          name: trimmed,
-          target: props.owner,
-          enabled: true,
-        }),
-      (res) => {
-        setWebhookName('');
-        setCreatingWebhook(false);
-        setCreatedSecret({ id: res.webhook.id, name: res.webhook.name, secret: res.signingSecret });
-        refreshHostViews();
-      },
-    );
-  }
-
-  function toggleWebhook(item: WebhookItem, enabled: boolean) {
+  function toggleWebhook(item: InboundWebhookView, enabled: boolean) {
     void action.execute(() => invoke('webhooks.setEnabled', { id: item.id, enabled }), refreshHostViews);
   }
 
-  function removeWebhook(item: WebhookItem) {
+  function removeWebhook(item: InboundWebhookView) {
     void action.execute(
       () => invoke('webhooks.delete', { id: item.id }),
       () => {
@@ -182,11 +170,41 @@ export function EntityAutomationSection(props: {
     );
   }
 
-  async function copyText(value: string) {
+  function rotateWebhookUrl(item: InboundWebhookView) {
+    void action.execute(
+      () => invoke<{ webhook: InboundWebhookView }>('webhooks.rotateUrl', { id: item.id }),
+      (res) => {
+        setConfirmRotateWebhook(undefined);
+        setRevealedWebhook({
+          title: t('desktop.operations.webhookRotateUrl'),
+          webhook: res.webhook,
+        });
+        refreshHostViews();
+      },
+    );
+  }
+
+  function testWebhookDelivery(item: InboundWebhookView) {
+    void action.execute(
+      () => invoke('webhooks.testDelivery', { id: item.id }),
+      () => {
+        setTestedWebhookId(item.id);
+        setTimeout(() => {
+          if (testedWebhookId() === item.id) setTestedWebhookId(undefined);
+        }, 1800);
+        refreshHostViews();
+      },
+    );
+  }
+
+  async function copyWebhookUrl(item: InboundWebhookView) {
+    const targetUrl = item.publicUrl ?? item.localUrl ?? `/webhooks/${item.id}`;
     try {
-      await navigator.clipboard.writeText(value);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 1500);
+      await navigator.clipboard.writeText(targetUrl);
+      setCopiedWebhookId(item.id);
+      setTimeout(() => {
+        if (copiedWebhookId() === item.id) setCopiedWebhookId(undefined);
+      }, 1500);
     } catch {
       // Clipboard may be unavailable.
     }
@@ -485,40 +503,85 @@ export function EntityAutomationSection(props: {
             </For>
 
             <For each={relatedWebhooks()}>
-              {(item) => (
-                <div class="inspector-group-row inspector-hover-row">
-                  <span class="inspector-group-label">
-                    <Icon name="link" />
-                    <span class="entry-copy">
-                      <strong class="live-wrap">{item.name}</strong>
-                      <span class="muted">
-                        {item.secretHint} · {t('desktop.operations.triggers', { triggerCount: item.triggerCount })}
+              {(item) => {
+                const modeLabel = () =>
+                  item.accessMode === 'public_relay'
+                    ? item.publicUrl
+                      ? t('desktop.operations.webhookBadgePublic')
+                      : t('desktop.operations.webhookRelayOffline')
+                    : t('desktop.operations.webhookBadgeLocal');
+                return (
+                  <div class="inspector-group-row inspector-hover-row">
+                    <span class="inspector-group-label">
+                      <Icon name="link" />
+                      <span class="entry-copy">
+                        <strong class="live-wrap">{item.name}</strong>
+                        <span class="muted">
+                          {modeLabel()} · {webhookPresetLabel(item.providerPreset, t)} ·{' '}
+                          {t('desktop.operations.triggers', { triggerCount: item.triggerCount })}
+                        </span>
                       </span>
                     </span>
-                  </span>
-                  <div class="inspector-inline-actions">
-                    <Show when={!props.archived}>
-                      <div class="inspector-hover-actions">
-                        <button
-                          type="button"
-                          class="mini-icon-btn danger"
-                          title={t('common.action.delete')}
-                          disabled={action.pending()}
-                          onClick={() => setConfirmDeleteWebhook(item)}
-                        >
-                          <Icon name="trash" />
-                        </button>
-                      </div>
-                    </Show>
-                    <SwitchControl
-                      label={item.name}
-                      checked={item.enabled}
-                      disabled={props.archived || action.pending()}
-                      onChange={(checked) => toggleWebhook(item, checked)}
-                    />
+                    <div class="inspector-inline-actions">
+                      <Show when={!props.archived}>
+                        <div class="inspector-hover-actions">
+                          <button
+                            type="button"
+                            class="mini-icon-btn"
+                            title={
+                              copiedWebhookId() === item.id
+                                ? t('common.action.copied')
+                                : t('desktop.operations.webhookCopyUrl')
+                            }
+                            onClick={() => void copyWebhookUrl(item)}
+                          >
+                            <Icon name={copiedWebhookId() === item.id ? 'check' : 'copy'} />
+                          </button>
+                          <button
+                            type="button"
+                            class="mini-icon-btn"
+                            title={
+                              testedWebhookId() === item.id
+                                ? t('desktop.operations.webhookTestSent')
+                                : t('desktop.operations.webhookTestDelivery')
+                            }
+                            disabled={!item.enabled || action.pending()}
+                            onClick={() => testWebhookDelivery(item)}
+                          >
+                            <Icon name={testedWebhookId() === item.id ? 'check' : 'play'} />
+                          </button>
+                          <Show when={item.accessMode === 'public_relay'}>
+                            <button
+                              type="button"
+                              class="mini-icon-btn"
+                              title={t('desktop.operations.webhookRotateUrl')}
+                              disabled={action.pending()}
+                              onClick={() => setConfirmRotateWebhook(item)}
+                            >
+                              <Icon name="refresh" />
+                            </button>
+                          </Show>
+                          <button
+                            type="button"
+                            class="mini-icon-btn danger"
+                            title={t('common.action.delete')}
+                            disabled={action.pending()}
+                            onClick={() => setConfirmDeleteWebhook(item)}
+                          >
+                            <Icon name="trash" />
+                          </button>
+                        </div>
+                      </Show>
+                      <SwitchControl
+                        label={item.name}
+                        checked={item.enabled}
+                        disabled={props.archived || action.pending()}
+                        onChange={(checked) => toggleWebhook(item, checked)}
+                      />
+                    </div>
                   </div>
-                </div>
-              )}
+                );
+              }}
             </For>
 
             <For each={relatedWatchers()}>
@@ -686,24 +749,29 @@ export function EntityAutomationSection(props: {
       </Show>
 
       <Show when={creatingWebhook()}>
-        <Modal title={t('desktop.operations.newWebhook')} onClose={closeWebhookCreateModal}>
-          <form class="live-form" aria-busy={action.pending() ? 'true' : 'false'} onSubmit={createWebhook}>
-            <Field
-              label={t('desktop.base.name')}
-              value={webhookName()}
-              onInput={setWebhookName}
-              required
-              placeholder="GitHub Push"
-            />
-            <footer>
-              <ErrorNotice error={action.error()} />
-              <Action onClick={closeWebhookCreateModal}>{t('desktop.base.cancel')}</Action>
-              <button type="submit" class="action primary" disabled={!webhookName().trim() || action.pending()}>
-                {action.pending() ? t('errors.ui.working') : t('desktop.base.save')}
-              </button>
-            </footer>
-          </form>
-        </Modal>
+        <WebhookCreateModal
+          owner={props.owner}
+          defaultSessionId={props.defaultSessionId}
+          onCreated={handleWebhookCreated}
+          onClose={() => setCreatingWebhook(false)}
+        />
+      </Show>
+
+      <Show when={confirmRotateWebhook()} keyed>
+        {(item) => (
+          <Modal title={t('desktop.operations.webhookRotateUrl')} onClose={() => setConfirmRotateWebhook(undefined)}>
+            <div class="live-form">
+              <p class="muted">{t('desktop.operations.webhookRotateUrlConfirm', { name: item.name })}</p>
+              <footer>
+                <ErrorNotice error={action.error()} />
+                <Action onClick={() => setConfirmRotateWebhook(undefined)}>{t('desktop.base.cancel')}</Action>
+                <Action primary disabled={action.pending()} onClick={() => rotateWebhookUrl(item)}>
+                  {t('desktop.operations.webhookRotateUrl')}
+                </Action>
+              </footer>
+            </div>
+          </Modal>
+        )}
       </Show>
 
       <Show when={confirmDeleteWebhook()} keyed>
@@ -723,28 +791,14 @@ export function EntityAutomationSection(props: {
         )}
       </Show>
 
-      <Show when={createdSecret()}>
-        {(secret) => (
-          <Modal title={t('desktop.operations.webhookCreated')} onClose={() => setCreatedSecret(undefined)}>
-            <div class="live-form">
-              <p class="muted">{t('desktop.operations.copyThisSigningSecretNow')}</p>
-              <div class="webhook-endpoint-row">
-                <span class="muted">{t('desktop.operations.endpointPath')}</span>
-                <code class="webhook-endpoint-code">/webhooks/{secret().id}</code>
-              </div>
-              <pre class="live-code webhook-secret-code">
-                <code>{secret().secret}</code>
-              </pre>
-              <footer>
-                <Action icon={copied() ? 'check' : 'copy'} onClick={() => void copyText(secret().secret)}>
-                  {copied() ? t('common.action.copied') : t('desktop.operations.copySecret')}
-                </Action>
-                <Action primary onClick={() => setCreatedSecret(undefined)}>
-                  {t('desktop.base.close')}
-                </Action>
-              </footer>
-            </div>
-          </Modal>
+      <Show when={revealedWebhook()} keyed>
+        {(item) => (
+          <WebhookCredentialsModal
+            title={item.title}
+            webhook={item.webhook}
+            signingSecret={item.signingSecret}
+            onClose={() => setRevealedWebhook(undefined)}
+          />
         )}
       </Show>
     </>

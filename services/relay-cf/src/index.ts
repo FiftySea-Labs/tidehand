@@ -1,5 +1,10 @@
-import { isValidRelayHostId, RELAY_PROTOCOL_CAPABILITIES, REMOTE_PROTOCOL_VERSION } from '@tidehand/remote-protocol';
-import { resolveHostIdFromAuth, resolveHostIdFromRequestId } from './auth';
+import {
+  isValidRelayHostId,
+  OFFICIAL_WEBHOOK_MAX_BODY_BYTES,
+  RELAY_PROTOCOL_CAPABILITIES,
+  REMOTE_PROTOCOL_VERSION,
+} from '@tidehand/remote-protocol';
+import { resolveHostIdFromAuth, resolveHostIdFromRequestId, resolveHostIdFromWebhookToken, sha256Hex } from './auth';
 import { RelayHostHub } from './hub-do';
 import { INTERNAL_HOST_ID_HEADER, MAX_HTTP_BODY_BYTES, type Env } from './types';
 
@@ -190,7 +195,40 @@ export default {
       return forwardToHostDo(env, hostId, request);
     }
 
-    // 5. Authenticated host control endpoints (edge rate-limited per IP and per hostId before DO lookup).
+    // 5. Public webhook ingress (edge-validated & 3-layer rate-limited before waking target DO).
+    const webhookIngressMatch = /^\/v1\/wh\/([A-Za-z0-9_-]+)$/.exec(pathname);
+    if (webhookIngressMatch) {
+      if (method !== 'POST') {
+        return jsonResponse(405, { error: { code: 'METHOD_NOT_ALLOWED' } }, { allow: 'POST' });
+      }
+      if (env.WEBHOOK_INGRESS_ENABLED === 'false') {
+        return jsonResponse(
+          503,
+          { error: { code: 'WEBHOOK_INGRESS_DISABLED', message: 'public webhook ingress temporarily disabled' } },
+          { 'retry-after': '60' },
+        );
+      }
+      const token = webhookIngressMatch[1]!;
+      const hostId = resolveHostIdFromWebhookToken(token);
+      if (!hostId) {
+        return jsonResponse(404, { error: { code: 'NOT_FOUND' } });
+      }
+      const maxBodyBytes = Number.parseInt(env.WEBHOOK_MAX_BODY_BYTES ?? '', 10) || OFFICIAL_WEBHOOK_MAX_BODY_BYTES;
+      const contentLength = Number(request.headers.get('content-length') ?? '0');
+      if (Number.isFinite(contentLength) && contentLength > maxBodyBytes) {
+        return jsonResponse(413, { error: { code: 'PAYLOAD_TOO_LARGE', maxBytes: maxBodyBytes } });
+      }
+      const ipLimited = await checkRateLimit(env.RL_WEBHOOK_IP, `whip:${clientIp(request)}`, 30);
+      if (ipLimited) return ipLimited;
+      const hostLimited = await checkRateLimit(env.RL_WEBHOOK_HOST, `whh:${hostId}`, 30);
+      if (hostLimited) return hostLimited;
+      const tokenKey = (await sha256Hex(token)).slice(0, 16);
+      const tokenLimited = await checkRateLimit(env.RL_WEBHOOK_TOKEN, `wht:${tokenKey}`, 30);
+      if (tokenLimited) return tokenLimited;
+      return forwardToHostDo(env, hostId, request);
+    }
+
+    // 6. Authenticated host control endpoints (edge rate-limited per IP and per hostId before DO lookup).
     const hostRoutes = new Set([
       '/v1/pair/create',
       '/v1/pair/pending',
@@ -199,8 +237,14 @@ export default {
       '/v1/peers/admit-batch',
       '/v1/peers/revoke',
       '/v1/push/dispatch',
+      '/v1/webhooks/seal-key',
+      '/v1/webhooks/endpoints/sync',
+      '/v1/webhooks/pending',
+      '/v1/webhooks/ack',
     ]);
-    if (hostRoutes.has(pathname)) {
+    const isWebhookEndpointDelete =
+      method === 'DELETE' && /^\/v1\/webhooks\/endpoints\/[A-Za-z0-9._:-]{1,128}$/.test(pathname);
+    if (hostRoutes.has(pathname) || isWebhookEndpointDelete) {
       const ip = clientIp(request);
       if (pathname === '/v1/push/dispatch') {
         const ipLimited = await checkRateLimit(env.RL_PUSH_DISPATCH, `puship:${ip}`, 30);

@@ -6,12 +6,20 @@ export interface Env {
   RL_WS_CONNECT?: RateLimit;
   RL_HOST_CONTROL?: RateLimit;
   RL_PUSH_DISPATCH?: RateLimit;
+  RL_WEBHOOK_IP?: RateLimit;
+  RL_WEBHOOK_HOST?: RateLimit;
+  RL_WEBHOOK_TOKEN?: RateLimit;
   /** Optional Service Binding to the stateless M14 APNs/FCM sealed push Worker. */
   PUSH_GATEWAY?: Fetcher;
   RELAY_ENV?: string;
   MAX_CONNECTIONS_PER_HOST?: string;
   REQUIRE_REGISTER_SIGNATURE?: string;
   RELAY_MAINTENANCE_MODE?: string;
+  WEBHOOK_INGRESS_ENABLED?: string;
+  WEBHOOK_DAILY_QUOTA?: string;
+  WEBHOOK_MAX_ENDPOINTS?: string;
+  WEBHOOK_MAX_BODY_BYTES?: string;
+  WEBHOOK_SYNC_TIMEOUT_MS?: string;
 }
 
 /**

@@ -6,7 +6,9 @@ import {
   RELAY_CLOSE_TOO_MANY_CONNECTIONS,
   RELAY_CLOSE_VERSION_MISMATCH,
   REMOTE_PROTOCOL_VERSION,
+  validateWebhookSyncReply,
   type RelayEnvelope,
+  type WebhookSyncReply,
 } from '@tidehand/remote-protocol';
 import WebSocket from 'ws';
 import type { RelayPeerRecord, RelayPeerStore } from './store';
@@ -45,6 +47,10 @@ export class RelayHub {
     private readonly now: () => number = Date.now,
     private readonly limits: RelayHubLimits = DEFAULT_RELAY_HUB_LIMITS,
     private readonly onForwardAudit?: (envelope: RelayEnvelope) => void,
+    private readonly hooks?: {
+      getPendingWebhookCount?: (hostId: string) => number;
+      onHostWebhookReply?: (hostId: string, reply: WebhookSyncReply) => void;
+    },
   ) {
     this.idleTimer = setInterval(() => this.sweepIdle(), Math.min(25_000, limits.idleTimeoutMs));
     this.idleTimer.unref?.();
@@ -74,6 +80,8 @@ export class RelayHub {
     this.activeByPeer.set(peer.peerId, entry);
     this.store.touch(peer.peerId, entry.lastInboundAt);
 
+    const pendingWebhookCount = peer.role === 'host' ? this.hooks?.getPendingWebhookCount?.(peer.hostId) : undefined;
+
     this.sendEnvelope(entry, {
       v: 1,
       kind: 'registered',
@@ -83,6 +91,7 @@ export class RelayHub {
         role: peer.role,
         protocolVersion: REMOTE_PROTOCOL_VERSION,
         hostOnline: this.activeByPeer.has(peer.hostId),
+        ...(pendingWebhookCount !== undefined ? { pendingWebhookCount } : {}),
       },
     });
 
@@ -122,6 +131,14 @@ export class RelayHub {
         return;
       }
 
+      if (env.kind === 'webhook.reply' && peer.role === 'host') {
+        const reply = validateWebhookSyncReply(env.payload);
+        if (reply) {
+          this.hooks?.onHostWebhookReply?.(peer.hostId, reply);
+        }
+        return;
+      }
+
       if (env.kind === 'forward') {
         this.forward(entry, env);
       }
@@ -144,6 +161,12 @@ export class RelayHub {
     const hostConn = this.activeByPeer.get(hostId);
     if (!hostConn) return;
     this.sendEnvelope(hostConn, { v: 1, kind: 'presence', payload });
+  }
+
+  sendHostEnvelope(hostId: string, envelope: RelayEnvelope): boolean {
+    const hostConn = this.activeByPeer.get(hostId);
+    if (!hostConn) return false;
+    return this.sendEnvelope(hostConn, envelope);
   }
 
   disconnectPeer(peerId: string, code = RELAY_CLOSE_DEVICE_REMOVED, reason = 'device removed'): void {
