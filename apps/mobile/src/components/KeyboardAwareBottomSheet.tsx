@@ -14,7 +14,11 @@ import {
   type ViewStyle,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { computeModalKeyboardLift, computeModalPresentation } from '../features/ui/keyboardGeometry';
+import {
+  computeModalKeyboardLift,
+  computeModalPresentation,
+  updateTrackedFullHeight,
+} from '../features/ui/keyboardGeometry';
 import { useMobileTheme } from '../theme/ThemeProvider';
 import { SafeModal } from './SafeModal';
 
@@ -27,13 +31,20 @@ export function useKeyboardHeight(enabled = true): number {
   const [keyboardHeight, setKeyboardHeight] = useState(0);
   const { width: windowWidth, height: windowHeight } = useWindowDimensions();
   const insets = useSafeAreaInsets();
-  const fullHeightRef = useRef(windowHeight);
+  const trackedRef = useRef({ fullHeight: windowHeight, width: windowWidth });
+  const metricsRef = useRef({ windowWidth, windowHeight, systemBarBottom: insets.bottom });
 
-  if (keyboardHeight === 0 && windowHeight > 0) {
-    fullHeightRef.current = windowHeight;
-  } else if (windowHeight > fullHeightRef.current) {
-    fullHeightRef.current = windowHeight;
-  }
+  trackedRef.current = updateTrackedFullHeight(
+    trackedRef.current.fullHeight,
+    trackedRef.current.width,
+    windowWidth,
+    windowHeight,
+  );
+  metricsRef.current = {
+    windowWidth,
+    windowHeight,
+    systemBarBottom: insets.bottom,
+  };
 
   useEffect(() => {
     if (!enabled) {
@@ -59,6 +70,7 @@ export function useKeyboardHeight(enabled = true): number {
     const handleShow = (event: KeyboardEvent) => {
       animateWithEvent(event);
       const coords = event.endCoordinates;
+      const live = metricsRef.current;
       const computed = computeModalKeyboardLift({
         platform: platformKind,
         frame: coords
@@ -69,10 +81,10 @@ export function useKeyboardHeight(enabled = true): number {
               height: coords.height,
             }
           : null,
-        viewportWidth: windowWidth,
-        viewportHeight: windowHeight,
-        fullViewportHeight: fullHeightRef.current,
-        systemBarBottom: insets.bottom,
+        viewportWidth: live.windowWidth,
+        viewportHeight: live.windowHeight,
+        fullViewportHeight: trackedRef.current.fullHeight,
+        systemBarBottom: live.systemBarBottom,
         isPad,
       });
       setKeyboardHeight(computed);
@@ -95,7 +107,7 @@ export function useKeyboardHeight(enabled = true): number {
     return () => {
       for (const sub of subs) sub.remove();
     };
-  }, [enabled, insets.bottom, windowHeight, windowWidth]);
+  }, [enabled]);
 
   return keyboardHeight;
 }

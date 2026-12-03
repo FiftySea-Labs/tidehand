@@ -23,6 +23,7 @@ import { GroupCreateModal } from '../../src/components/GroupChatModals';
 import { HostSwitcherModal } from '../../src/components/HostSwitcherModal';
 import { Reicon } from '../../src/components/Reicon';
 import { useAdaptiveLayout } from '../../src/components/ResponsiveLayout';
+import { hasActiveModalKeyScope } from '../../src/features/keyboard/keyCommands';
 import { useKeyCommand } from '../../src/features/keyboard/useKeyCommand';
 import {
   ManageGroupsAndSortModal,
@@ -403,6 +404,7 @@ export default function BotsTab() {
   useKeyCommand(
     'search',
     () => {
+      if (hasActiveModalKeyScope()) return false;
       setShowGlobalSearch(true);
       return true;
     },

@@ -13,6 +13,7 @@ interface NativeKeyCommandEvent {
 
 interface NativeKeyCommandHostProps extends ViewProps {
   language?: string;
+  scope?: 'root' | 'modal';
   onKeyCommand?: (event: NativeKeyCommandEvent) => void;
 }
 
@@ -29,12 +30,16 @@ if (Platform.OS === 'ios' || Platform.OS === 'android') {
 }
 
 /**
- * Root hardware keyboard command host wrapping the app tree.
- * On native binaries containing `tidehand-key-commands`, captures iPadOS `UIKeyCommand`
- * shortcuts (with system Command HUD discovery) and Android `Ctrl/Meta` hardware shortcuts.
+ * Hardware keyboard command host wrapping either the app root (`scope="root"`) or
+ * an active `<Modal>` presentation (`scope="modal"` so Escape stays inside the modal's
+ * native responder chain / Dialog window).
  * Degrades cleanly to a plain `<View>` on older binaries or test runtimes.
  */
-export function KeyCommandHost(props: { language: MobileLanguage; children: React.ReactNode }) {
+export function KeyCommandHost(props: {
+  language: MobileLanguage;
+  scope?: 'root' | 'modal';
+  children: React.ReactNode;
+}) {
   const handleKeyCommand = useCallback((event: NativeKeyCommandEvent) => {
     const cmd = event.nativeEvent?.command;
     if (isTideHandKeyCommandId(cmd)) {
@@ -47,7 +52,12 @@ export function KeyCommandHost(props: { language: MobileLanguage; children: Reac
   }
 
   return (
-    <NativeKeyCommandHostView language={props.language} onKeyCommand={handleKeyCommand} style={styles.root}>
+    <NativeKeyCommandHostView
+      language={props.language}
+      scope={props.scope ?? 'root'}
+      onKeyCommand={handleKeyCommand}
+      style={styles.root}
+    >
       {props.children}
     </NativeKeyCommandHostView>
   );

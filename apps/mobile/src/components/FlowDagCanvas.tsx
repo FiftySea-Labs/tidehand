@@ -231,7 +231,22 @@ export const FlowDagCanvas = React.memo(function FlowDagCanvas(props: {
     setCamera({ x, y, scale });
   }
 
+  const lastFittedRef = useRef<{ flowId: string; stepCount: number; width: number; height: number } | null>(null);
+
   useEffect(() => {
+    const prev = lastFittedRef.current;
+    const flowChanged = !prev || prev.flowId !== props.flow.id || prev.stepCount !== graph.steps.length;
+    const viewportChangedSignificantly =
+      !prev || Math.abs(viewportSize.width - prev.width) > 40 || Math.abs(viewportSize.height - prev.height) > 40;
+    if (!flowChanged && !viewportChangedSignificantly) {
+      return;
+    }
+    lastFittedRef.current = {
+      flowId: props.flow.id,
+      stepCount: graph.steps.length,
+      width: viewportSize.width,
+      height: viewportSize.height,
+    };
     fitToView();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [props.flow.id, graph.steps.length, viewportSize.width, viewportSize.height]);

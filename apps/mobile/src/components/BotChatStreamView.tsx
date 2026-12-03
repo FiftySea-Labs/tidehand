@@ -189,57 +189,78 @@ const BotChatMessageRow = React.memo(function BotChatMessageRow(props: {
     const isUserCollapsed = canFoldUser && !userExpanded;
     return (
       <Pressable onLongPress={() => props.onLongPress(msg)} style={styles.messageRow}>
-        <View
-          style={[
-            styles.userBubble,
-            { backgroundColor: theme.colors.selected, borderRadius: 20, maxWidth: props.userBubbleMaxWidth },
-          ]}
-        >
-          {msg.attachments?.length ? (
-            <ChatAttachmentGallery
-              attachments={msg.attachments}
-              canDownload={props.allowDownloadAttach}
-              onResolveImageUri={props.onResolveImageUri}
-              onOpenAttachment={props.onOpenAttachment}
-            />
+        <View style={{ flexDirection: 'row', justifyContent: 'flex-end', alignItems: 'flex-start', gap: 6 }}>
+          {props.isWide ? (
+            <Pressable
+              onPress={() => props.onLongPress(msg)}
+              hitSlop={8}
+              accessibilityRole="button"
+              accessibilityLabel={tMobile(language, 'common.action.moreActions')}
+              style={{
+                width: 26,
+                height: 24,
+                marginTop: 8,
+                borderRadius: 999,
+                alignItems: 'center',
+                justifyContent: 'center',
+                backgroundColor: theme.colors.quiet,
+              }}
+            >
+              <Reicon name="moreHorizontal" color={theme.colors.muted} size={14} boxSize={16} />
+            </Pressable>
           ) : null}
-          {msg.text.trim().length > 0 ? (
-            <>
-              <MobileMentionText
-                text={msg.text}
-                numberOfLines={isUserCollapsed ? COLLAPSED_USER_LINES_MOBILE : undefined}
-                onTextLayout={(e) => {
-                  const count = e.nativeEvent.lines?.length ?? 0;
-                  if (count > 0 && measuredUserLines === undefined && !isUserCollapsed) {
-                    setMeasuredUserLines(count);
-                  }
-                }}
-                style={{ color: theme.colors.text, fontSize: theme.typography.base + 1, lineHeight: 22 }}
+          <View
+            style={[
+              styles.userBubble,
+              { backgroundColor: theme.colors.selected, borderRadius: 20, maxWidth: props.userBubbleMaxWidth },
+            ]}
+          >
+            {msg.attachments?.length ? (
+              <ChatAttachmentGallery
+                attachments={msg.attachments}
+                canDownload={props.allowDownloadAttach}
+                onResolveImageUri={props.onResolveImageUri}
+                onOpenAttachment={props.onOpenAttachment}
               />
-              {canFoldUser ? (
-                <Pressable
-                  onPress={() => setUserExpanded((v) => !v)}
-                  hitSlop={6}
-                  style={{
-                    alignSelf: 'flex-end',
-                    marginTop: 6,
-                    paddingHorizontal: 10,
-                    paddingVertical: 4,
-                    borderRadius: 999,
-                    borderWidth: StyleSheet.hairlineWidth,
-                    borderColor: theme.colors.border,
-                    backgroundColor: theme.colors.raised,
+            ) : null}
+            {msg.text.trim().length > 0 ? (
+              <>
+                <MobileMentionText
+                  text={msg.text}
+                  numberOfLines={isUserCollapsed ? COLLAPSED_USER_LINES_MOBILE : undefined}
+                  onTextLayout={(e) => {
+                    const count = e.nativeEvent.lines?.length ?? 0;
+                    if (count > 0 && measuredUserLines === undefined && !isUserCollapsed) {
+                      setMeasuredUserLines(count);
+                    }
                   }}
-                >
-                  <Text style={{ color: theme.colors.textSecondary, fontSize: 11.5, fontWeight: '600' }}>
-                    {userExpanded
-                      ? tMobile(language, 'common.longMsg.collapse')
-                      : tMobile(language, 'common.longMsg.expandAll', { lines: actualLines })}
-                  </Text>
-                </Pressable>
-              ) : null}
-            </>
-          ) : null}
+                  style={{ color: theme.colors.text, fontSize: theme.typography.base + 1, lineHeight: 22 }}
+                />
+                {canFoldUser ? (
+                  <Pressable
+                    onPress={() => setUserExpanded((v) => !v)}
+                    hitSlop={6}
+                    style={{
+                      alignSelf: 'flex-end',
+                      marginTop: 6,
+                      paddingHorizontal: 10,
+                      paddingVertical: 4,
+                      borderRadius: 999,
+                      borderWidth: StyleSheet.hairlineWidth,
+                      borderColor: theme.colors.border,
+                      backgroundColor: theme.colors.raised,
+                    }}
+                  >
+                    <Text style={{ color: theme.colors.textSecondary, fontSize: 11.5, fontWeight: '600' }}>
+                      {userExpanded
+                        ? tMobile(language, 'common.longMsg.collapse')
+                        : tMobile(language, 'common.longMsg.expandAll', { lines: actualLines })}
+                    </Text>
+                  </Pressable>
+                ) : null}
+              </>
+            ) : null}
+          </View>
         </View>
       </Pressable>
     );
@@ -729,11 +750,20 @@ export const BotChatMessageList = React.memo(function BotChatMessageList(props: 
       paddingTop: props.topPadding,
       paddingBottom: props.bottomPadding,
       paddingHorizontal: adaptive.horizontalPadding,
-      width: '100%' as const,
-      maxWidth: adaptive.isWide ? adaptive.readingMaxWidth : undefined,
-      alignSelf: 'center' as const,
     }),
-    [adaptive.horizontalPadding, adaptive.isWide, adaptive.readingMaxWidth, props.bottomPadding, props.topPadding],
+    [adaptive.horizontalPadding, props.bottomPadding, props.topPadding],
+  );
+
+  const centeredColumnStyle = useMemo(
+    () =>
+      adaptive.isWide
+        ? {
+            width: '100%' as const,
+            maxWidth: adaptive.readingMaxWidth,
+            alignSelf: 'center' as const,
+          }
+        : undefined,
+    [adaptive.isWide, adaptive.readingMaxWidth],
   );
 
   const renderMessage = useCallback(
@@ -744,33 +774,36 @@ export const BotChatMessageList = React.memo(function BotChatMessageList(props: 
           ? props.artifactDownloadProgress
           : null;
       return (
-        <BotChatMessageRow
-          msg={msg}
-          language={props.language}
-          ownerAccess={props.ownerAccess}
-          allowDownloadAttach={props.allowDownloadAttach}
-          artifacts={msgArtifacts}
-          changes={props.changesByMessageId.get(msg.id)}
-          actions={msg.runId ? props.actionsByRunId.get(msg.runId) : undefined}
-          downloadingArtifactId={downloadingForRow?.artifactId}
-          downloadingArtifactPercent={downloadingForRow?.percent}
-          isWide={adaptive.isWide}
-          userBubbleMaxWidth={adaptive.userBubbleMaxWidth}
-          onLongPress={props.onLongPressMessage}
-          onResolveImageUri={props.onResolveImageUri}
-          onOpenAttachment={props.onOpenAttachment}
-          onDownloadAttachment={props.onDownloadAttachment}
-          onSubmitA2ui={props.onSubmitA2ui}
-          onPreviewArtifact={props.onPreviewArtifact}
-          onOpenDiff={props.onOpenDiff}
-          onUndoControlAction={props.onUndoControlAction}
-          onNotice={props.onNotice}
-        />
+        <View style={centeredColumnStyle}>
+          <BotChatMessageRow
+            msg={msg}
+            language={props.language}
+            ownerAccess={props.ownerAccess}
+            allowDownloadAttach={props.allowDownloadAttach}
+            artifacts={msgArtifacts}
+            changes={props.changesByMessageId.get(msg.id)}
+            actions={msg.runId ? props.actionsByRunId.get(msg.runId) : undefined}
+            downloadingArtifactId={downloadingForRow?.artifactId}
+            downloadingArtifactPercent={downloadingForRow?.percent}
+            isWide={adaptive.isWide}
+            userBubbleMaxWidth={adaptive.userBubbleMaxWidth}
+            onLongPress={props.onLongPressMessage}
+            onResolveImageUri={props.onResolveImageUri}
+            onOpenAttachment={props.onOpenAttachment}
+            onDownloadAttachment={props.onDownloadAttachment}
+            onSubmitA2ui={props.onSubmitA2ui}
+            onPreviewArtifact={props.onPreviewArtifact}
+            onOpenDiff={props.onOpenDiff}
+            onUndoControlAction={props.onUndoControlAction}
+            onNotice={props.onNotice}
+          />
+        </View>
       );
     },
     [
       adaptive.isWide,
       adaptive.userBubbleMaxWidth,
+      centeredColumnStyle,
       props.actionsByRunId,
       props.allowDownloadAttach,
       props.artifactDownloadProgress,
@@ -793,17 +826,20 @@ export const BotChatMessageList = React.memo(function BotChatMessageList(props: 
   const listHeader = useMemo(() => {
     if (!props.hasMore) return null;
     return (
-      <Pressable
-        onPress={props.onLoadOlder}
-        disabled={props.loadingOlder}
-        style={[styles.loadMoreBtn, { backgroundColor: theme.colors.quiet, borderColor: theme.colors.border }]}
-      >
-        <Text style={{ color: theme.colors.textSecondary, fontSize: 12.5, fontWeight: '600' }}>
-          {props.loadingOlder ? '…' : translateMobile(props.language, 'chatLoadEarlier')}
-        </Text>
-      </Pressable>
+      <View style={centeredColumnStyle}>
+        <Pressable
+          onPress={props.onLoadOlder}
+          disabled={props.loadingOlder}
+          style={[styles.loadMoreBtn, { backgroundColor: theme.colors.quiet, borderColor: theme.colors.border }]}
+        >
+          <Text style={{ color: theme.colors.textSecondary, fontSize: 12.5, fontWeight: '600' }}>
+            {props.loadingOlder ? '…' : translateMobile(props.language, 'chatLoadEarlier')}
+          </Text>
+        </Pressable>
+      </View>
     );
   }, [
+    centeredColumnStyle,
     props.hasMore,
     props.language,
     props.loadingOlder,
@@ -816,7 +852,7 @@ export const BotChatMessageList = React.memo(function BotChatMessageList(props: 
   const listEmpty = useMemo(() => {
     if (!props.starterPrompts?.length) return null;
     return (
-      <View style={styles.starterWrap}>
+      <View style={[styles.starterWrap, centeredColumnStyle]}>
         {props.starterPrompts.map((prompt) => (
           <Pressable
             key={prompt}
@@ -828,28 +864,38 @@ export const BotChatMessageList = React.memo(function BotChatMessageList(props: 
         ))}
       </View>
     );
-  }, [props.onPickStarterPrompt, props.starterPrompts, theme.colors.border, theme.colors.surface, theme.colors.text]);
+  }, [
+    centeredColumnStyle,
+    props.onPickStarterPrompt,
+    props.starterPrompts,
+    theme.colors.border,
+    theme.colors.surface,
+    theme.colors.text,
+  ]);
 
   const listFooter = useMemo(
     () => (
-      <BotLiveStreamFooter
-        sessionId={props.sessionId}
-        language={props.language}
-        allowDownloadAttach={props.allowDownloadAttach}
-        inlineAttentions={props.inlineAttentions}
-        onDownloadAttachment={props.onDownloadAttachment}
-        onSubmitA2ui={props.onSubmitA2ui}
-        onRespondAttention={props.onRespondAttention}
-        onLoadAttentionFullPayload={props.onLoadAttentionFullPayload}
-        onRespondSwitchOffer={props.onRespondSwitchOffer}
-        onUpdateQueuedMessage={props.onUpdateQueuedMessage}
-        onPromoteQueuedToSteer={props.onPromoteQueuedToSteer}
-        onReorderQueuedMessages={props.onReorderQueuedMessages}
-        onCancelRun={props.onCancelRun}
-        onNotice={props.onNotice}
-      />
+      <View style={centeredColumnStyle}>
+        <BotLiveStreamFooter
+          sessionId={props.sessionId}
+          language={props.language}
+          allowDownloadAttach={props.allowDownloadAttach}
+          inlineAttentions={props.inlineAttentions}
+          onDownloadAttachment={props.onDownloadAttachment}
+          onSubmitA2ui={props.onSubmitA2ui}
+          onRespondAttention={props.onRespondAttention}
+          onLoadAttentionFullPayload={props.onLoadAttentionFullPayload}
+          onRespondSwitchOffer={props.onRespondSwitchOffer}
+          onUpdateQueuedMessage={props.onUpdateQueuedMessage}
+          onPromoteQueuedToSteer={props.onPromoteQueuedToSteer}
+          onReorderQueuedMessages={props.onReorderQueuedMessages}
+          onCancelRun={props.onCancelRun}
+          onNotice={props.onNotice}
+        />
+      </View>
     ),
     [
+      centeredColumnStyle,
       props.allowDownloadAttach,
       props.inlineAttentions,
       props.language,

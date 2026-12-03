@@ -26,9 +26,9 @@ export interface AppLockState {
  *
  * Security invariants:
  * - When App Lock is enabled (`timeout !== 'off'`), raises `privacyShieldVisible`
- *   immediately on `background` so OS app-switcher snapshots never expose sensitive
- *   chats or approvals, without blanking out visible iPad Split View / Stage Manager
- *   windows during transient `inactive` focus changes;
+ *   on `background`, and also on `inactive` whenever `shieldOnInactive` is enabled
+ *   (default `true` for phones so iOS App Switcher snapshots are shielded immediately;
+ *   disabled on iPad so Split View / Stage Manager focus transitions never blank live windows);
  * - When App Lock is disabled (`timeout === 'off'`), never displays a false lock veil;
  * - Uses monotonic clock (`monotonicNow`) for `0s` / `1m` / `5m` relock elapsed
  *   checks so rolling back the system wall clock cannot bypass the lock;
@@ -37,10 +37,13 @@ export interface AppLockState {
 export function createAppLockController(options: {
   authenticator: BiometricAuthenticator;
   initialTimeout?: AppLockTimeoutPreset;
+  /** Whether transient `inactive` transitions raise the privacy shield when App Lock is enabled (default `true`). */
+  shieldOnInactive?: boolean;
   monotonicNow?: () => number;
   onChange?: (state: AppLockState) => void;
 }) {
   const mono = options.monotonicNow ?? (() => performance.now());
+  const shieldOnInactive = options.shieldOnInactive ?? true;
   let timeout: AppLockTimeoutPreset = options.initialTimeout ?? 'off';
   let locked = false;
   let privacyShieldVisible = false;
@@ -73,8 +76,10 @@ export function createAppLockController(options: {
 
   function onAppStateChange(next: MobileAppState): void {
     if (next === 'inactive') {
-      // Do not obscure live Split View / Stage Manager windows during transient focus
-      // transitions (or when App Lock is turned off).
+      if (timeout !== 'off' && shieldOnInactive) {
+        privacyShieldVisible = true;
+        emit();
+      }
       return;
     }
 

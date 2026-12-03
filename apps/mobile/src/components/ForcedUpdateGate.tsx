@@ -1,7 +1,8 @@
-import React from 'react';
+import React, { useEffect } from 'react';
 import { Linking, Pressable, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useMobileUpdates } from '../context/MobileUpdateContext';
+import { setKeyCommandBlocker } from '../features/keyboard/keyCommands';
 import { useForcedUpdateTarget } from '../features/updates/forcedUpdateStore';
 import { translateMobile, type MobileLanguage } from '../i18n';
 import { useMobileTheme } from '../theme/ThemeProvider';
@@ -16,6 +17,13 @@ export function ForcedUpdateGate(props: { language: MobileLanguage; children: Re
   const target = useForcedUpdateTarget();
   const { checkNow, snapshot } = useMobileUpdates();
   const { theme } = useMobileTheme();
+
+  useEffect(() => {
+    setKeyCommandBlocker('forcedUpdate', Boolean(target));
+    return () => {
+      setKeyCommandBlocker('forcedUpdate', false);
+    };
+  }, [target]);
 
   if (!target) return <>{props.children}</>;
 

@@ -42,15 +42,15 @@ function RootNavigator() {
     [theme.colors.background],
   );
   return (
-    <KeyCommandHost language={language}>
-      <ForcedUpdateGate language={language}>
-        <AppLockProvider language={language}>
+    <ForcedUpdateGate language={language}>
+      <AppLockProvider language={language}>
+        <KeyCommandHost language={language}>
           <NativeShareIntentBridge />
           <StatusBar style={theme.scheme === 'dark' ? 'light' : 'dark'} />
           <Stack screenOptions={stackScreenOptions} />
-        </AppLockProvider>
-      </ForcedUpdateGate>
-    </KeyCommandHost>
+        </KeyCommandHost>
+      </AppLockProvider>
+    </ForcedUpdateGate>
   );
 }
 

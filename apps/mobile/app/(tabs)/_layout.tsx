@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo } from 'react';
 import type { BottomTabBarProps } from '@react-navigation/bottom-tabs';
 import { Tabs, useGlobalSearchParams, useRouter } from 'expo-router';
 import { FloatingGlassTabBar } from '../../src/components/FloatingGlassTabBar';
+import { hasActiveModalKeyScope } from '../../src/features/keyboard/keyCommands';
 import { useKeyCommand } from '../../src/features/keyboard/useKeyCommand';
 import { translateMobile } from '../../src/i18n';
 import { useMobileLanguage, usePendingAttentionCount } from '../../src/stores/remoteStores';
@@ -24,18 +25,22 @@ export default function TabsLayout() {
   const renderTabBar = useCallback((props: BottomTabBarProps) => <FloatingGlassTabBar {...props} />, []);
 
   useKeyCommand('tabBots', () => {
+    if (hasActiveModalKeyScope()) return false;
     router.navigate('/(tabs)/bots');
     return true;
   });
   useKeyCommand('tabFlows', () => {
+    if (hasActiveModalKeyScope()) return false;
     router.navigate('/(tabs)/flows');
     return true;
   });
   useKeyCommand('tabInbox', () => {
+    if (hasActiveModalKeyScope()) return false;
     router.navigate('/(tabs)/inbox');
     return true;
   });
   useKeyCommand('tabSettings', () => {
+    if (hasActiveModalKeyScope()) return false;
     router.navigate('/(tabs)/settings');
     return true;
   });

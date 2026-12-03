@@ -1,7 +1,8 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
-import { AppState, Pressable, StyleSheet, Text, View, type AppStateStatus } from 'react-native';
+import { AppState, Platform, Pressable, StyleSheet, Text, View, type AppStateStatus } from 'react-native';
 import * as LocalAuthentication from 'expo-local-authentication';
 import type { MobileAppState } from '@tidehand/remote-protocol';
+import { setKeyCommandBlocker } from '../features/keyboard/keyCommands';
 import {
   createAppLockController,
   type AppLockController,
@@ -37,8 +38,10 @@ const AppLockContext = createContext<AppLockContextValue | null>(null);
 
 /**
  * Root biometric app lock & background privacy veil provider (M16 §3.1).
- * Persists user-selected timeout preset and shields the screen whenever the
- * app enters `inactive` / `background` or requires Face ID / Touch ID unlock.
+ * Persists user-selected timeout preset, shields phones on `inactive`/`background`
+ * while keeping iPad Split View / Stage Manager `inactive` windows unobstructed
+ * (shielding iPad on `background` and lock), and blocks hardware keyboard shortcuts
+ * whenever the lock veil is visible.
  */
 export function AppLockProvider(props: { children: React.ReactNode; language?: 'en' | 'zh-CN' }) {
   const { theme } = useMobileTheme();
@@ -51,8 +54,10 @@ export function AppLockProvider(props: { children: React.ReactNode; language?: '
 
   const controllerRef = useRef<AppLockController | null>(null);
   if (!controllerRef.current) {
+    const isIpad = Platform.OS === 'ios' && Boolean((Platform as { isPad?: boolean }).isPad);
     controllerRef.current = createAppLockController({
       initialTimeout: 'off',
+      shieldOnInactive: !isIpad,
       authenticator: {
         async isAvailable() {
           const hasHardware = await LocalAuthentication.hasHardwareAsync().catch(() => false);
@@ -118,6 +123,13 @@ export function AppLockProvider(props: { children: React.ReactNode; language?: '
   );
 
   const showVeil = lockState.privacyShieldVisible || lockState.locked;
+
+  useEffect(() => {
+    setKeyCommandBlocker('appLock', showVeil);
+    return () => {
+      setKeyCommandBlocker('appLock', false);
+    };
+  }, [showVeil]);
 
   return (
     <AppLockContext.Provider value={value}>

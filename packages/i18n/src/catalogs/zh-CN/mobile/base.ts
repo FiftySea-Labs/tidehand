@@ -87,6 +87,7 @@ export const zhCNMobileBase = defineTranslation(enMobileBase, {
   'mobile.base.pairRejected': 'Mac 端已拒绝此次配对申请。',
   'mobile.base.pairScanAction': '扫描配对二维码',
   'mobile.base.pairScanGuide': '对准 Mac「设置 → 远程与手机」中的配对二维码',
+  'mobile.base.pairMultitaskingHint': '如分屏多任务下无法启用相机，请切回全屏扫码或点击下方粘贴配对链接。',
   'mobile.base.pairTitle': '连接你的 Mac',
   'mobile.base.pairUnreachable': '无法连接 Mac 或中继服务，请检查网络后重试。',
   'mobile.base.pairVerifyTitle': '请在 Mac 上核对确认码',

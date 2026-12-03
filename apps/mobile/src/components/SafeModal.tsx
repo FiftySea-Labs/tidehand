@@ -2,7 +2,10 @@ import type React from 'react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Modal, Platform, type ModalProps } from 'react-native';
 import { DEFAULT_MODAL_DISMISS_FALLBACK_MS, shouldKeepModalChildrenMounted } from '../features/ui/modalTransition';
+import { enterModalKeyScope } from '../features/keyboard/keyCommands';
 import { useKeyCommand } from '../features/keyboard/useKeyCommand';
+import { currentMobileLanguage } from '../i18n';
+import { KeyCommandHost } from './KeyCommandHost';
 
 export interface SafeModalProps extends Omit<ModalProps, 'visible' | 'children'> {
   visible: boolean;
@@ -95,6 +98,11 @@ export function SafeModal({ visible, onDismiss, children, ...modalProps }: SafeM
     };
   }, [clearTimers]);
 
+  useEffect(() => {
+    if (!visible) return;
+    return enterModalKeyScope();
+  }, [visible]);
+
   useKeyCommand(
     'escape',
     () => {
@@ -109,7 +117,11 @@ export function SafeModal({ visible, onDismiss, children, ...modalProps }: SafeM
 
   return (
     <Modal {...modalProps} visible={visible} onDismiss={finalizeDismiss}>
-      {shouldRenderChildren ? (typeof children === 'function' ? children() : children) : null}
+      {shouldRenderChildren ? (
+        <KeyCommandHost language={currentMobileLanguage()} scope="modal">
+          {typeof children === 'function' ? children() : children}
+        </KeyCommandHost>
+      ) : null}
     </Modal>
   );
 }

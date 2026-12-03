@@ -13,6 +13,7 @@ import {
   type NativeSyntheticEvent,
 } from 'react-native';
 import { LegendList, type LegendListRef } from '@legendapp/list';
+import { useIsFocused } from '@react-navigation/native';
 import * as Clipboard from 'expo-clipboard';
 import * as Haptics from 'expo-haptics';
 import { useLocalSearchParams, useRouter } from 'expo-router';
@@ -276,47 +277,71 @@ const GroupChatMessageRow = React.memo(function GroupChatMessageRow(props: {
     const isUserCollapsed = canFoldUser && !userExpanded;
     return (
       <Pressable onLongPress={() => props.onLongPress(msg)} style={styles.userRow}>
-        <View
-          style={[styles.userBubble, { backgroundColor: theme.colors.selected, maxWidth: adaptive.userBubbleMaxWidth }]}
-        >
-          {msg.replyPreview ? (
-            <Text style={{ color: theme.colors.muted, fontSize: 12 }} numberOfLines={1}>
-              {msg.replyPreview}
-            </Text>
-          ) : null}
-          <MobileMentionText
-            text={msg.text}
-            numberOfLines={isUserCollapsed ? COLLAPSED_USER_LINES_MOBILE : undefined}
-            onTextLayout={(e) => {
-              const count = e.nativeEvent.lines?.length ?? 0;
-              if (count > 0 && measuredUserLines === undefined && !isUserCollapsed) {
-                setMeasuredUserLines(count);
-              }
-            }}
-            style={{ color: theme.colors.text, fontSize: theme.typography.base + 1, lineHeight: 22 }}
-          />
-          {canFoldUser ? (
+        <View style={{ flexDirection: 'row', justifyContent: 'flex-end', alignItems: 'flex-start', gap: 6 }}>
+          {adaptive.isWide ? (
             <Pressable
-              onPress={() => setUserExpanded((v) => !v)}
-              hitSlop={6}
+              onPress={() => props.onLongPress(msg)}
+              hitSlop={8}
+              accessibilityRole="button"
+              accessibilityLabel={tMobile(language, 'common.action.moreActions')}
               style={{
-                alignSelf: 'flex-end',
-                marginTop: 6,
-                paddingHorizontal: 10,
-                paddingVertical: 4,
+                width: 26,
+                height: 24,
+                marginTop: 8,
                 borderRadius: 999,
-                borderWidth: StyleSheet.hairlineWidth,
-                borderColor: theme.colors.border,
-                backgroundColor: theme.colors.raised,
+                alignItems: 'center',
+                justifyContent: 'center',
+                backgroundColor: theme.colors.quiet,
               }}
             >
-              <Text style={{ color: theme.colors.textSecondary, fontSize: 11.5, fontWeight: '600' }}>
-                {userExpanded
-                  ? tMobile(language, 'common.longMsg.collapse')
-                  : tMobile(language, 'common.longMsg.expandAll', { lines: actualLines })}
-              </Text>
+              <Reicon name="moreHorizontal" color={theme.colors.muted} size={14} boxSize={16} />
             </Pressable>
           ) : null}
+          <View
+            style={[
+              styles.userBubble,
+              { backgroundColor: theme.colors.selected, maxWidth: adaptive.userBubbleMaxWidth },
+            ]}
+          >
+            {msg.replyPreview ? (
+              <Text style={{ color: theme.colors.muted, fontSize: 12 }} numberOfLines={1}>
+                {msg.replyPreview}
+              </Text>
+            ) : null}
+            <MobileMentionText
+              text={msg.text}
+              numberOfLines={isUserCollapsed ? COLLAPSED_USER_LINES_MOBILE : undefined}
+              onTextLayout={(e) => {
+                const count = e.nativeEvent.lines?.length ?? 0;
+                if (count > 0 && measuredUserLines === undefined && !isUserCollapsed) {
+                  setMeasuredUserLines(count);
+                }
+              }}
+              style={{ color: theme.colors.text, fontSize: theme.typography.base + 1, lineHeight: 22 }}
+            />
+            {canFoldUser ? (
+              <Pressable
+                onPress={() => setUserExpanded((v) => !v)}
+                hitSlop={6}
+                style={{
+                  alignSelf: 'flex-end',
+                  marginTop: 6,
+                  paddingHorizontal: 10,
+                  paddingVertical: 4,
+                  borderRadius: 999,
+                  borderWidth: StyleSheet.hairlineWidth,
+                  borderColor: theme.colors.border,
+                  backgroundColor: theme.colors.raised,
+                }}
+              >
+                <Text style={{ color: theme.colors.textSecondary, fontSize: 11.5, fontWeight: '600' }}>
+                  {userExpanded
+                    ? tMobile(language, 'common.longMsg.collapse')
+                    : tMobile(language, 'common.longMsg.expandAll', { lines: actualLines })}
+                </Text>
+              </Pressable>
+            ) : null}
+          </View>
         </View>
       </Pressable>
     );
@@ -385,25 +410,44 @@ const GroupChatMessageRow = React.memo(function GroupChatMessageRow(props: {
             ) : msg.routingMeta?.reason === 'mention' ? (
               <Text style={{ color: theme.colors.accent, fontSize: 11.5 }}>@</Text>
             ) : null}
-            {canFoldBot ? (
-              <Pressable
-                onPress={() => setBotFolded(true)}
-                hitSlop={6}
-                style={{
-                  marginLeft: 'auto',
-                  paddingHorizontal: 9,
-                  paddingVertical: 3,
-                  borderRadius: 999,
-                  borderWidth: StyleSheet.hairlineWidth,
-                  borderColor: theme.colors.border,
-                  backgroundColor: theme.colors.surface,
-                }}
-              >
-                <Text style={{ color: theme.colors.muted, fontSize: 11, fontWeight: '600' }}>
-                  {tMobile(language, 'common.longMsg.collapseReply')}
-                </Text>
-              </Pressable>
-            ) : null}
+            <View style={{ marginLeft: 'auto', flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+              {canFoldBot ? (
+                <Pressable
+                  onPress={() => setBotFolded(true)}
+                  hitSlop={6}
+                  style={{
+                    paddingHorizontal: 9,
+                    paddingVertical: 3,
+                    borderRadius: 999,
+                    borderWidth: StyleSheet.hairlineWidth,
+                    borderColor: theme.colors.border,
+                    backgroundColor: theme.colors.surface,
+                  }}
+                >
+                  <Text style={{ color: theme.colors.muted, fontSize: 11, fontWeight: '600' }}>
+                    {tMobile(language, 'common.longMsg.collapseReply')}
+                  </Text>
+                </Pressable>
+              ) : null}
+              {adaptive.isWide ? (
+                <Pressable
+                  onPress={() => props.onLongPress(msg)}
+                  hitSlop={8}
+                  accessibilityRole="button"
+                  accessibilityLabel={tMobile(language, 'common.action.moreActions')}
+                  style={{
+                    width: 26,
+                    height: 24,
+                    borderRadius: 999,
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    backgroundColor: theme.colors.quiet,
+                  }}
+                >
+                  <Reicon name="moreHorizontal" color={theme.colors.muted} size={14} boxSize={16} />
+                </Pressable>
+              ) : null}
+            </View>
           </View>
           <RichMessageContent text={msg.text} language={language} />
         </>
@@ -435,6 +479,7 @@ const GroupChatMessageRow = React.memo(function GroupChatMessageRow(props: {
 export default function GroupChatScreen() {
   const { groupId, sessionId: initialSessionParam } = useLocalSearchParams<{ groupId: string; sessionId?: string }>();
   const router = useRouter();
+  const isFocused = useIsFocused();
   const insets = useSafeAreaInsets();
   const adaptive = useAdaptiveLayout();
   const { theme } = useMobileTheme();
@@ -761,54 +806,67 @@ export default function GroupChatScreen() {
     setActionMsg(msg);
   }, []);
 
-  const renderMessage = useCallback(
-    ({ item: msg }: { item: MobileGroupMessage }) => (
-      <GroupChatMessageRow
-        msg={msg}
-        language={language}
-        allowDownloadAttach={allowDownloadAttach}
-        onLongPress={handleLongPressMsg}
-        onDownloadAttachment={downloadAttachment}
-        onSubmitA2ui={submitA2uiAction}
-      />
-    ),
-    [allowDownloadAttach, downloadAttachment, handleLongPressMsg, language, submitA2uiAction],
+  const centeredColumnStyle = useMemo(
+    () => ({
+      width: '100%' as const,
+      maxWidth: adaptive.isWide ? adaptive.readingMaxWidth : undefined,
+      alignSelf: 'center' as const,
+    }),
+    [adaptive.isWide, adaptive.readingMaxWidth],
   );
 
+  const renderMessage = useCallback(
+    ({ item: msg }: { item: MobileGroupMessage }) => (
+      <View style={centeredColumnStyle}>
+        <GroupChatMessageRow
+          msg={msg}
+          language={language}
+          allowDownloadAttach={allowDownloadAttach}
+          onLongPress={handleLongPressMsg}
+          onDownloadAttachment={downloadAttachment}
+          onSubmitA2ui={submitA2uiAction}
+        />
+      </View>
+    ),
+    [allowDownloadAttach, centeredColumnStyle, downloadAttachment, handleLongPressMsg, language, submitA2uiAction],
+  );
+
+  // Keep LegendList contentContainer full-width so touch/trackpad scrolling anywhere
+  // across the wide side gutters stays responsive on iPad and Android Tablet.
   const listContentContainerStyle = useMemo(
     () => ({
       paddingTop: topChromeHeight + 12,
       paddingBottom: bottomComposerClearance,
       paddingHorizontal: adaptive.horizontalPadding,
-      width: '100%' as const,
-      maxWidth: adaptive.isWide ? adaptive.readingMaxWidth : undefined,
-      alignSelf: 'center' as const,
     }),
-    [adaptive.horizontalPadding, adaptive.isWide, adaptive.readingMaxWidth, bottomComposerClearance, topChromeHeight],
+    [adaptive.horizontalPadding, bottomComposerClearance, topChromeHeight],
   );
 
   const listFooter = useMemo(
     () => (
-      <GroupLiveStreamFooter
-        groupChatId={decodedId}
-        sessionId={activeSessionId}
-        messages={messages}
-        botsById={botsById}
-        language={language}
-        allowDownloadAttach={allowDownloadAttach}
-        onCancelMemberRun={cancelGroupMemberRun}
-        onDownloadAttachment={downloadAttachment}
-        onSubmitA2ui={submitA2uiAction}
-        onRespondAttention={respondAttention}
-        onLoadAttentionFullPayload={getAttentionFullPayload}
-        onRespondSwitchOffer={respondSwitchOffer}
-      />
+      <View style={centeredColumnStyle}>
+        <GroupLiveStreamFooter
+          groupChatId={decodedId}
+          sessionId={activeSessionId}
+          messages={messages}
+          botsById={botsById}
+          language={language}
+          allowDownloadAttach={allowDownloadAttach}
+          onCancelMemberRun={cancelGroupMemberRun}
+          onDownloadAttachment={downloadAttachment}
+          onSubmitA2ui={submitA2uiAction}
+          onRespondAttention={respondAttention}
+          onLoadAttentionFullPayload={getAttentionFullPayload}
+          onRespondSwitchOffer={respondSwitchOffer}
+        />
+      </View>
     ),
     [
       activeSessionId,
       allowDownloadAttach,
       botsById,
       cancelGroupMemberRun,
+      centeredColumnStyle,
       decodedId,
       downloadAttachment,
       getAttentionFullPayload,
@@ -825,11 +883,34 @@ export default function GroupChatScreen() {
   useKeyCommand(
     'send',
     () => {
-      if (anyModalOpen || !writable || sending) return false;
+      const hasContent = draft.trim().length > 0 || composerKit.trayContextRefs.length > 0;
+      if (!isFocused || anyModalOpen || !writable || sending || !hasContent) return false;
       void handleSend();
       return true;
     },
-    !anyModalOpen && writable,
+    isFocused && !anyModalOpen && writable,
+  );
+
+  useKeyCommand(
+    'newSession',
+    () => {
+      if (!isFocused || anyModalOpen || !writable || !decodedId) return false;
+      const guard = sessionGuardRef.current!;
+      const seq = guard.beginManualSwitch();
+      void createGroupSession(decodedId)
+        .then((created) => {
+          if (!guard.isCurrent(seq)) return;
+          if (created) {
+            setSessionId(created.id);
+          }
+        })
+        .catch((err) => {
+          if (!guard.isCurrent(seq)) return;
+          flashNotice(formatRemoteErrorMessage(err, language));
+        });
+      return true;
+    },
+    isFocused && !anyModalOpen && writable,
   );
 
   return (

@@ -23,6 +23,7 @@ import { Image as ExpoImage } from 'expo-image';
 import { requireNativeViewManager } from 'expo-modules-core';
 import * as Haptics from 'expo-haptics';
 import { useLocalSearchParams, useRouter } from 'expo-router';
+import { useIsFocused } from '@react-navigation/native';
 import { KeyboardStickyView } from 'react-native-keyboard-controller';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useShallow } from 'zustand/react/shallow';
@@ -183,6 +184,7 @@ export default function BotChatScreen() {
     openFiles?: string;
   }>();
   const router = useRouter();
+  const isFocused = useIsFocused();
   const insets = useSafeAreaInsets();
   const adaptive = useAdaptiveLayout();
   const { theme, setMode } = useMobileTheme();
@@ -1615,33 +1617,33 @@ export default function BotChatScreen() {
   useKeyCommand(
     'send',
     () => {
-      if (anyModalOpen || !canChat || !canSend) return false;
+      if (!isFocused || anyModalOpen || !canChat || !canSend) return false;
       void handleSend();
       return true;
     },
-    !anyModalOpen && canChat && canSend,
+    isFocused && !anyModalOpen && canChat && canSend,
   );
 
   useKeyCommand(
     'search',
     () => {
-      if (anyModalOpen) return false;
+      if (!isFocused || anyModalOpen) return false;
       setSearchQuery('');
       setSearchResults([]);
       setShowSearchModal(true);
       return true;
     },
-    !anyModalOpen,
+    isFocused && !anyModalOpen,
   );
 
   useKeyCommand(
     'newSession',
     () => {
-      if (anyModalOpen || !canCreateSession) return false;
+      if (!isFocused || anyModalOpen || !canCreateSession) return false;
       void handleCreateSession();
       return true;
     },
-    !anyModalOpen && canCreateSession,
+    isFocused && !anyModalOpen && canCreateSession,
   );
 
   return (

@@ -10,6 +10,10 @@ public final class TideHandKeyCommandsModule: Module {
         view.setLanguage(language ?? "en")
       }
 
+      Prop("scope") { (view: TideHandKeyCommandHostView, scope: String?) in
+        view.setScope(scope ?? "root")
+      }
+
       Events("onKeyCommand")
     }
   }
@@ -18,15 +22,29 @@ public final class TideHandKeyCommandsModule: Module {
 public final class TideHandKeyCommandHostView: ExpoView {
   let onKeyCommand = EventDispatcher()
   private var language: String = "en"
+  private var scope: String = "root"
   private var cachedCommands: [UIKeyCommand] = []
 
   public required init(appContext: AppContext? = nil) {
     super.init(appContext: appContext)
     rebuildCommands()
-    NotificationCenter.default.addObserver(
+    let center = NotificationCenter.default
+    center.addObserver(
       self,
-      selector: #selector(handleKeyboardDidHide),
+      selector: #selector(handleEditingEnded),
       name: UIResponder.keyboardDidHideNotification,
+      object: nil
+    )
+    center.addObserver(
+      self,
+      selector: #selector(handleEditingEnded),
+      name: UITextView.textDidEndEditingNotification,
+      object: nil
+    )
+    center.addObserver(
+      self,
+      selector: #selector(handleEditingEnded),
+      name: UITextField.textDidEndEditingNotification,
       object: nil
     )
   }
@@ -58,15 +76,26 @@ public final class TideHandKeyCommandHostView: ExpoView {
     rebuildCommands()
   }
 
-  @objc private func handleKeyboardDidHide() {
+  func setScope(_ nextScope: String) {
+    let normalized = nextScope == "modal" ? "modal" : "root"
+    guard scope != normalized else { return }
+    scope = normalized
+    rebuildCommands()
+  }
+
+  @objc private func handleEditingEnded() {
     DispatchQueue.main.async { [weak self] in
       self?.claimFirstResponderIfIdle()
     }
   }
 
   private func claimFirstResponderIfIdle() {
-    guard let hostWindow = window, hostWindow.isKeyWindow else { return }
-    if Self.hasActiveTextInput(in: hostWindow) {
+    guard let hostWindow = window else { return }
+    // For root scope require key window; modal views live in their own presented hierarchy.
+    if scope == "root" && !hostWindow.isKeyWindow {
+      return
+    }
+    if Self.findActiveTextInput(in: hostWindow) != nil {
       return
     }
     if !isFirstResponder {
@@ -74,31 +103,45 @@ public final class TideHandKeyCommandHostView: ExpoView {
     }
   }
 
-  private static func hasActiveTextInput(in view: UIView) -> Bool {
+  private static func findActiveTextInput(in view: UIView) -> UIView? {
     if view.isFirstResponder && (view is UITextInput || view is UITextField || view is UITextView) {
-      return true
+      return view
     }
     for subview in view.subviews {
-      if hasActiveTextInput(in: subview) {
-        return true
+      if let found = findActiveTextInput(in: subview) {
+        return found
       }
     }
-    return false
+    return nil
+  }
+
+  private func hasActiveMarkedText() -> Bool {
+    guard let hostWindow = window,
+          let activeView = Self.findActiveTextInput(in: hostWindow),
+          let textInput = activeView as? UITextInput else {
+      return false
+    }
+    return textInput.markedTextRange != nil
   }
 
   private func rebuildCommands() {
     let zh = language.lowercased().hasPrefix("zh")
-    let specs: [(id: String, input: String, modifiers: UIKeyModifierFlags, title: String)] = [
-      ("send", "\r", [.command], zh ? "发送消息" : "Send Message"),
-      ("search", "k", [.command], zh ? "搜索" : "Search"),
-      ("toggleSidebar", "\\", [.command], zh ? "切换侧边栏" : "Toggle Sidebar"),
-      ("newSession", "n", [.command], zh ? "新建会话" : "New Session"),
-      ("tabBots", "1", [.command], zh ? "助手" : "BOTs"),
-      ("tabFlows", "2", [.command], zh ? "流程" : "Flows"),
-      ("tabInbox", "3", [.command], zh ? "待处理" : "Inbox"),
-      ("tabSettings", "4", [.command], zh ? "设置" : "Settings"),
-      ("escape", UIKeyCommand.inputEscape, [], zh ? "关闭浮层" : "Dismiss"),
-    ]
+    let specs: [(id: String, input: String, modifiers: UIKeyModifierFlags, title: String)] =
+      scope == "modal"
+        ? [
+            ("escape", UIKeyCommand.inputEscape, [], zh ? "关闭浮层" : "Dismiss"),
+          ]
+        : [
+            ("send", "\r", [.command], zh ? "发送消息" : "Send Message"),
+            ("search", "k", [.command], zh ? "搜索" : "Search"),
+            ("toggleSidebar", "\\", [.command], zh ? "切换侧边栏" : "Toggle Sidebar"),
+            ("newSession", "n", [.command], zh ? "新建会话" : "New Session"),
+            ("tabBots", "1", [.command], zh ? "助手" : "BOTs"),
+            ("tabFlows", "2", [.command], zh ? "流程" : "Flows"),
+            ("tabInbox", "3", [.command], zh ? "待处理" : "Inbox"),
+            ("tabSettings", "4", [.command], zh ? "设置" : "Settings"),
+            ("escape", UIKeyCommand.inputEscape, [], zh ? "关闭浮层" : "Dismiss"),
+          ]
 
     cachedCommands = specs.map { spec in
       let cmd = UIKeyCommand(
@@ -108,7 +151,9 @@ public final class TideHandKeyCommandHostView: ExpoView {
         modifierFlags: spec.modifiers,
         propertyList: spec.id
       )
-      if #available(iOS 15.0, *) {
+      // Only request priority over system behavior for explicit Command-modified shortcuts;
+      // never steal unmodified Escape from CJK / kana IME candidate composition.
+      if #available(iOS 15.0, *), !spec.modifiers.isEmpty {
         cmd.wantsPriorityOverSystemBehavior = true
       }
       return cmd
@@ -117,6 +162,9 @@ public final class TideHandKeyCommandHostView: ExpoView {
 
   @objc private func handleKeyCommand(_ sender: UIKeyCommand) {
     guard let commandId = sender.propertyList as? String else { return }
+    if commandId == "escape" && hasActiveMarkedText() {
+      return
+    }
     onKeyCommand(["command": commandId])
   }
 }

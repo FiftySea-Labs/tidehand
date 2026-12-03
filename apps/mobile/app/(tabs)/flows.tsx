@@ -26,6 +26,7 @@ import { ScheduleOccurrencesModal } from '../../src/components/FlowStructuredRes
 import { GlobalSearchModal } from '../../src/components/GlobalSearchModal';
 import { Reicon } from '../../src/components/Reicon';
 import { useAdaptiveLayout } from '../../src/components/ResponsiveLayout';
+import { hasActiveModalKeyScope } from '../../src/features/keyboard/keyCommands';
 import { useKeyCommand } from '../../src/features/keyboard/useKeyCommand';
 import { SafeModal } from '../../src/components/SafeModal';
 import { ScheduleEditorModal } from '../../src/components/ScheduleEditorModal';
@@ -303,6 +304,7 @@ export default function FlowsTab() {
   useKeyCommand(
     'search',
     () => {
+      if (hasActiveModalKeyScope()) return false;
       setShowGlobalSearch(true);
       return true;
     },

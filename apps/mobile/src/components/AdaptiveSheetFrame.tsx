@@ -1,9 +1,11 @@
 import type React from 'react';
+import { useRef } from 'react';
 import { Platform, Pressable, StyleSheet, useWindowDimensions, View } from 'react-native';
 import { initialWindowMetrics, SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import { currentMobileLanguage, tMobile } from '../i18n';
 import { CENTERED_MODAL_MIN_WIDTH } from '../theme/adaptiveLayout';
 import { useMobileTheme } from '../theme/ThemeProvider';
+import { useKeyboardHeight } from './KeyboardAwareBottomSheet';
 import { SafeModal } from './SafeModal';
 
 /**
@@ -11,7 +13,11 @@ import { SafeModal } from './SafeModal';
  * - On iOS (iPhone & iPad): uses native `pageSheet` presentation (automatically centered card on iPad).
  * - On Android phones (`width < 600`): uses `fullScreen` presentation with safe-area insets.
  * - On Android tablets (`width >= 600`): renders a dimmed backdrop with a centered floating card
- *   (`maxWidth: 820`) so wide tablet screens never stretch search/preview/diff modals edge-to-edge.
+ *   (`maxWidth: 820`) that adjusts height cleanly above the soft keyboard.
+ *
+ * Latches the Android `transparent` presentation mode while the modal is open so resizing a
+ * split-screen window across 600dp mid-presentation never toggles native `ReactModalHostView`
+ * transparency attributes on the fly.
  */
 export function AdaptiveSheetModal(props: {
   visible: boolean;
@@ -25,10 +31,22 @@ export function AdaptiveSheetModal(props: {
   const { theme } = useMobileTheme();
   const { width, height } = useWindowDimensions();
   const isIos = Platform.OS === 'ios';
-  const useAndroidTabletCard = !isIos && width >= CENTERED_MODAL_MIN_WIDTH;
+  const liveAndroidTabletCard = !isIos && width >= CENTERED_MODAL_MIN_WIDTH;
 
-  const cardWidth = Math.min(props.maxWidth ?? 820, Math.max(480, width - 48));
-  const cardHeight = Math.min(Math.round(height * 0.88), 860);
+  const latchedCardModeRef = useRef<boolean | null>(null);
+  if (!props.visible) {
+    latchedCardModeRef.current = null;
+  } else if (latchedCardModeRef.current === null) {
+    latchedCardModeRef.current = liveAndroidTabletCard;
+  }
+  const useAndroidTabletCard = latchedCardModeRef.current ?? liveAndroidTabletCard;
+  const keyboardHeight = useKeyboardHeight(props.visible && useAndroidTabletCard);
+
+  const cardWidth = Math.min(props.maxWidth ?? 820, Math.max(320, width - 48));
+  const verticalPadTop = 24;
+  const verticalPadBottom = keyboardHeight > 0 ? keyboardHeight + 16 : 24;
+  const availableCardHeight = Math.max(240, height - verticalPadTop - verticalPadBottom);
+  const cardHeight = Math.min(Math.round(height * 0.88), availableCardHeight, 860);
 
   return (
     <SafeModal
@@ -49,7 +67,10 @@ export function AdaptiveSheetModal(props: {
                 style={styles.tabletBackdrop}
                 onPress={props.onClose}
               />
-              <View pointerEvents="box-none" style={styles.tabletCardHost}>
+              <View
+                pointerEvents="box-none"
+                style={[styles.tabletCardHost, { paddingTop: verticalPadTop, paddingBottom: verticalPadBottom }]}
+              >
                 <View
                   testID={props.testID}
                   style={[
@@ -112,7 +133,7 @@ const styles = StyleSheet.create({
     flex: 1,
     alignItems: 'center',
     justifyContent: 'center',
-    padding: 24,
+    paddingHorizontal: 24,
   },
   tabletCard: {
     borderRadius: 24,

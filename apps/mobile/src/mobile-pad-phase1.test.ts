@@ -6,11 +6,20 @@ import test from 'node:test';
 import {
   __resetKeyCommandsForTest,
   dispatchKeyCommand,
+  enterModalKeyScope,
+  hasActiveModalKeyScope,
+  isKeyCommandsBlocked,
   isTideHandKeyCommandId,
+  setKeyCommandBlocker,
   subscribeKeyCommand,
 } from './features/keyboard/keyCommands';
 import { createAppLockController } from './features/security/appLock';
-import { computeModalKeyboardLift, computeModalPresentation, isDockedKeyboard } from './features/ui/keyboardGeometry';
+import {
+  computeModalKeyboardLift,
+  computeModalPresentation,
+  isDockedKeyboard,
+  updateTrackedFullHeight,
+} from './features/ui/keyboardGeometry';
 import { computeAdaptiveLayout, resolveWindowSizeClass } from './theme/adaptiveLayout';
 import { resolveFallbackDeviceName } from './transport/deviceIdentity';
 
@@ -114,6 +123,27 @@ test('Pad Phase 1 (AC-1b): keyboardGeometry ignores iPad floating/hardware keybo
     0,
   );
 
+  // Android adjustResize shrink sequence: width stays 390, height shrinks 844 -> 520.
+  // Tracked full height must stay 844 so computeModalKeyboardLift suppresses double padding.
+  let tracked = { width: 390, fullHeight: 844 };
+  tracked = updateTrackedFullHeight(tracked.fullHeight, tracked.width, 390, 520);
+  assert.equal(tracked.fullHeight, 844);
+  assert.equal(
+    computeModalKeyboardLift({
+      platform: 'android',
+      frame: { screenY: 520, width: 390, height: 324 },
+      viewportWidth: 390,
+      viewportHeight: 520,
+      fullViewportHeight: tracked.fullHeight,
+      systemBarBottom: 24,
+    }),
+    0,
+  );
+  // Width change (rotation or Split View resize) resets fullHeight cleanly.
+  tracked = updateTrackedFullHeight(tracked.fullHeight, tracked.width, 844, 390);
+  assert.equal(tracked.width, 844);
+  assert.equal(tracked.fullHeight, 390);
+
   // Android edge-to-edge unshrunk viewport -> compute net docked lift.
   assert.equal(
     computeModalKeyboardLift({
@@ -167,21 +197,33 @@ test('Pad Phase 1 (AC-3): AppLock keeps iPad Split View inactive windows visible
   offCtrl.onAppStateChange('background');
   assert.equal(offCtrl.state.privacyShieldVisible, false);
 
-  // When App Lock is enabled (1m), transient inactive (Split View focus loss) does not blank the window,
-  // while background immediately raises the privacy shield and locks after elapsed timeout.
-  const lockedCtrl = createAppLockController({
+  // Default iPhone policy (shieldOnInactive: true) shields on inactive for App Switcher privacy.
+  const iphoneCtrl = createAppLockController({
     authenticator: auth,
     initialTimeout: '1m',
     monotonicNow: () => now,
   });
-  lockedCtrl.onAppStateChange('inactive');
-  assert.equal(lockedCtrl.state.privacyShieldVisible, false);
-  lockedCtrl.onAppStateChange('background');
-  assert.equal(lockedCtrl.state.privacyShieldVisible, true);
+  iphoneCtrl.onAppStateChange('inactive');
+  assert.equal(iphoneCtrl.state.privacyShieldVisible, true);
+  iphoneCtrl.onAppStateChange('active');
+  assert.equal(iphoneCtrl.state.privacyShieldVisible, false);
+
+  // iPad Split View policy (shieldOnInactive: false) keeps transient inactive windows visible,
+  // while background immediately raises the privacy shield and locks after elapsed timeout.
+  const ipadCtrl = createAppLockController({
+    authenticator: auth,
+    initialTimeout: '1m',
+    shieldOnInactive: false,
+    monotonicNow: () => now,
+  });
+  ipadCtrl.onAppStateChange('inactive');
+  assert.equal(ipadCtrl.state.privacyShieldVisible, false);
+  ipadCtrl.onAppStateChange('background');
+  assert.equal(ipadCtrl.state.privacyShieldVisible, true);
   now += 65_000;
-  lockedCtrl.onAppStateChange('active');
-  assert.equal(lockedCtrl.state.locked, true);
-  assert.equal(lockedCtrl.state.privacyShieldVisible, true);
+  ipadCtrl.onAppStateChange('active');
+  assert.equal(ipadCtrl.state.locked, true);
+  assert.equal(ipadCtrl.state.privacyShieldVisible, true);
 });
 
 test('Pad Phase 1 (AC-3b): resolveFallbackDeviceName distinguishes iPad and Android Tablet form factors', () => {
@@ -218,7 +260,6 @@ test('Pad Phase 1 (AC-4): Android large-screen rotation and optional-features pl
   assert.equal(manifest.manifest.application[0].activity[0].$['android:screenOrientation'], undefined);
 
   const sampleMainActivity = `package com.fiftysea.tidehand.mobile
-import android.os.Build
 import android.os.Bundle
 import com.facebook.react.ReactActivity
 
@@ -233,6 +274,7 @@ class MainActivity : ReactActivity() {
   assert.equal(twice, once);
   assert.ok(once.includes('resolveOrientationForDisplay()'));
   assert.ok(once.includes('displaySmallestWidthDp() >= 600'));
+  assert.ok(once.includes('android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.R'));
 
   optionalPlugin.applyOptionalAndroidFeatures(manifest);
   optionalPlugin.applyOptionalAndroidFeatures(manifest);
@@ -281,6 +323,37 @@ test('Pad Phase 1 (AC-5): keyCommands LIFO priority stack, native module files, 
   unsubBase();
   assert.equal(dispatchKeyCommand('escape'), false);
 
+  // Security blockers (AppLock / ForcedUpdate) suppress all dispatched commands until released.
+  let blockedCalls = 0;
+  const unsubTab = subscribeKeyCommand('tabBots', () => {
+    blockedCalls += 1;
+    return true;
+  });
+  setKeyCommandBlocker('appLock', true);
+  assert.equal(isKeyCommandsBlocked(), true);
+  assert.equal(dispatchKeyCommand('tabBots'), false);
+  assert.equal(blockedCalls, 0);
+  setKeyCommandBlocker('forcedUpdate', true);
+  setKeyCommandBlocker('appLock', false);
+  assert.equal(isKeyCommandsBlocked(), true);
+  assert.equal(dispatchKeyCommand('tabBots'), false);
+  setKeyCommandBlocker('forcedUpdate', false);
+  assert.equal(isKeyCommandsBlocked(), false);
+  assert.equal(dispatchKeyCommand('tabBots'), true);
+  assert.equal(blockedCalls, 1);
+  unsubTab();
+
+  // Modal scope reference counting with idempotent release.
+  assert.equal(hasActiveModalKeyScope(), false);
+  const releaseA = enterModalKeyScope();
+  const releaseB = enterModalKeyScope();
+  assert.equal(hasActiveModalKeyScope(), true);
+  releaseA();
+  releaseA(); // Idempotent double-release must not decrement twice.
+  assert.equal(hasActiveModalKeyScope(), true);
+  releaseB();
+  assert.equal(hasActiveModalKeyScope(), false);
+
   // Native module sources and fingerprint entries must stay strictly tracked.
   const fp = require(path.join(mobileRoot, 'fingerprint.config.cjs'));
   const trackedPaths = new Set((fp.extraSources ?? []).map((s: { filePath: string }) => s.filePath));
@@ -288,15 +361,24 @@ test('Pad Phase 1 (AC-5): keyCommands LIFO priority stack, native module files, 
   assert.ok(trackedPaths.has('modules/tidehand-key-commands/android'));
   assert.ok(trackedPaths.has('modules/tidehand-key-commands/expo-module.config.json'));
 
-  assert.ok(fs.existsSync(path.join(mobileRoot, 'modules/tidehand-key-commands/ios/TideHandKeyCommandsModule.swift')));
-  assert.ok(
-    fs.existsSync(
-      path.join(
-        mobileRoot,
-        'modules/tidehand-key-commands/android/src/main/java/com/fiftysea/tidehand/mobile/keycommands/TideHandKeyCommandsModule.kt',
-      ),
-    ),
+  const swiftSource = fs.readFileSync(
+    path.join(mobileRoot, 'modules/tidehand-key-commands/ios/TideHandKeyCommandsModule.swift'),
+    'utf8',
   );
+  assert.ok(swiftSource.includes('hasActiveMarkedText'));
+  assert.ok(swiftSource.includes('textDidEndEditingNotification'));
+  assert.ok(swiftSource.includes('!spec.modifiers.isEmpty'));
+
+  const kotlinSource = fs.readFileSync(
+    path.join(
+      mobileRoot,
+      'modules/tidehand-key-commands/android/src/main/java/com/fiftysea/tidehand/mobile/keycommands/TideHandKeyCommandsModule.kt',
+    ),
+    'utf8',
+  );
+  assert.ok(kotlinSource.includes('KeyCommandWindowCallback'));
+  assert.ok(kotlinSource.includes('event.repeatCount != 0'));
+  assert.ok(kotlinSource.includes('event.isShiftPressed || event.isAltPressed'));
 
   const appConfigSource = fs.readFileSync(path.join(mobileRoot, 'app.config.ts'), 'utf8');
   assert.ok(appConfigSource.includes('./plugins/with-android-large-screen-rotation'));

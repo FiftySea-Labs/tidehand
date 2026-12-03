@@ -21,7 +21,7 @@ const ORIENTATION_MEMBERS = `  override fun onConfigurationChanged(newConfig: Co
     else ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
 
   private fun displaySmallestWidthDp(): Float {
-    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+    if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.R) {
       return resources.configuration.smallestScreenWidthDp.toFloat()
     }
     val bounds = windowManager.maximumWindowMetrics.bounds

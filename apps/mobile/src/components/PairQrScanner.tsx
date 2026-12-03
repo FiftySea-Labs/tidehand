@@ -194,6 +194,11 @@ export function PairQrScanner({ language, onScanned, onClose, onSwitchToPaste }:
 
         <View style={styles.bottomGuide}>
           <Text style={styles.guideText}>{invalidHint ?? translateMobile(language, 'pairScanGuide')}</Text>
+          {adaptive.isWide ? (
+            <Text style={[styles.guideText, { fontSize: 12.5, opacity: 0.9 }]}>
+              {translateMobile(language, 'pairMultitaskingHint')}
+            </Text>
+          ) : null}
           <Pressable onPress={onSwitchToPaste} style={styles.pasteFallbackBtn}>
             <Text style={styles.pasteFallbackText}>{translateMobile(language, 'pairPasteAction')}</Text>
           </Pressable>

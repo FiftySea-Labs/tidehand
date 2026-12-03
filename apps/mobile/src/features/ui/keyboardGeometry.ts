@@ -54,6 +54,29 @@ export interface ModalPresentationMetrics {
 }
 
 /**
+ * Tracks the unshrunk full viewport height within a given window width so Android
+ * `adjustResize` shrinking the window before `keyboardDidShow` fires never overwrites
+ * the baseline downward. Only resets downward when width changes (rotation / Split View).
+ */
+export function updateTrackedFullHeight(
+  prevFullHeight: number,
+  prevWidth: number,
+  nextWidth: number,
+  nextHeight: number,
+): { fullHeight: number; width: number } {
+  if (!Number.isFinite(nextHeight) || nextHeight <= 0) {
+    return { fullHeight: prevFullHeight, width: prevWidth };
+  }
+  if (!Number.isFinite(prevFullHeight) || prevFullHeight <= 0 || Math.abs(nextWidth - prevWidth) > 1) {
+    return { fullHeight: nextHeight, width: nextWidth };
+  }
+  return {
+    fullHeight: Math.max(prevFullHeight, nextHeight),
+    width: prevWidth,
+  };
+}
+
+/**
  * A keyboard spanning at least 95% of the viewport width is considered docked.
  * Narrower keyboards on iPad / Android tablets are floating or split keyboards.
  */
