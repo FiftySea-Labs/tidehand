@@ -21,6 +21,10 @@ name: Desktop Release
 #   - macOS: `MAC_CSC_LINK`, `MAC_CSC_KEY_PASSWORD`, `APPLE_TEAM_ID`,
 #     `APPLE_API_KEY`, `APPLE_API_KEY_ID`, `APPLE_API_ISSUER`.
 #   - Windows: `WIN_CSC_LINK`, `WIN_CSC_KEY_PASSWORD`.
+#   - Telemetry / Crash Reporting (optional; omitted in open-source community builds):
+#     vars `TIDEHAND_TELEMETRY_ENDPOINT`, `TIDEHAND_SENTRY_ORG`,
+#     `TIDEHAND_SENTRY_PROJECT_DESKTOP`; secrets `TIDEHAND_SENTRY_DSN_DESKTOP`,
+#     `SENTRY_AUTH_TOKEN`.
 
 on:
   push:
@@ -107,8 +111,18 @@ jobs:
           APPLE_API_KEY_ID: ${{ env.APPLE_API_KEY_PATH != '' && secrets.APPLE_API_KEY_ID || '' }}
           APPLE_API_ISSUER: ${{ env.APPLE_API_KEY_PATH != '' && secrets.APPLE_API_ISSUER || '' }}
           TIDEHAND_REQUIRE_SIGNED: ${{ secrets.MAC_CSC_LINK != '' && '1' || '0' }}
+          TIDEHAND_TELEMETRY_ENDPOINT: ${{ vars.TIDEHAND_TELEMETRY_ENDPOINT }}
+          TIDEHAND_TELEMETRY_ENV: ${{ needs.validate-release.outputs.is_prerelease == 'true' && 'staging' || 'production' }}
+          TIDEHAND_SENTRY_DSN_DESKTOP: ${{ secrets.TIDEHAND_SENTRY_DSN_DESKTOP }}
+          TIDEHAND_SENTRY_ORG: ${{ vars.TIDEHAND_SENTRY_ORG }}
+          TIDEHAND_SENTRY_PROJECT_DESKTOP: ${{ vars.TIDEHAND_SENTRY_PROJECT_DESKTOP }}
+          SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
+          TIDEHAND_SOURCEMAPS_HIDDEN: ${{ matrix.arch == 'arm64' && secrets.SENTRY_AUTH_TOKEN != '' && (github.event_name != 'workflow_dispatch' || inputs.dry_run != true) && '1' || '0' }}
         run: |
           pnpm run build:desktop
+          if [ "$TIDEHAND_SOURCEMAPS_HIDDEN" = "1" ]; then
+            node scripts/upload-sourcemaps.mjs --platform desktop --dir out --clean
+          fi
           npx electron-builder --config electron-builder.config.cjs --mac --${{ matrix.arch }} --publish never
       - name: Notarize & staple macOS DMG (${{ matrix.arch }})
         env:
@@ -166,6 +180,9 @@ jobs:
         env:
           CSC_LINK: ${{ secrets.WIN_CSC_LINK }}
           CSC_KEY_PASSWORD: ${{ secrets.WIN_CSC_KEY_PASSWORD }}
+          TIDEHAND_TELEMETRY_ENDPOINT: ${{ vars.TIDEHAND_TELEMETRY_ENDPOINT }}
+          TIDEHAND_TELEMETRY_ENV: ${{ needs.validate-release.outputs.is_prerelease == 'true' && 'staging' || 'production' }}
+          TIDEHAND_SENTRY_DSN_DESKTOP: ${{ secrets.TIDEHAND_SENTRY_DSN_DESKTOP }}
         run: |
           pnpm run build:desktop
           npx electron-builder --config electron-builder.config.cjs --win --x64 --publish never
@@ -213,6 +230,10 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm run typecheck && pnpm run check:theme && pnpm run check:assets
       - name: Build Linux AppImage (${{ matrix.arch }})
+        env:
+          TIDEHAND_TELEMETRY_ENDPOINT: ${{ vars.TIDEHAND_TELEMETRY_ENDPOINT }}
+          TIDEHAND_TELEMETRY_ENV: ${{ needs.validate-release.outputs.is_prerelease == 'true' && 'staging' || 'production' }}
+          TIDEHAND_SENTRY_DSN_DESKTOP: ${{ secrets.TIDEHAND_SENTRY_DSN_DESKTOP }}
         run: |
           pnpm run build:desktop
           npx electron-builder --config electron-builder.config.cjs --linux --${{ matrix.arch }} --publish never

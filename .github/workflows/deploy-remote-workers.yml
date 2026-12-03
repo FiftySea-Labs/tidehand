@@ -2,14 +2,14 @@ name: Deploy Cloudflare Workers
 
 # Purpose:
 #   Unified human-triggered deployment workflow for all TideHand Cloudflare
-#   Workers (`relay-cf`, `push-cf`, and `mobile-updates-worker`).
+#   Workers (`relay-cf`, `push-cf`, `telemetry-cf`, and `mobile-updates-worker`).
 #
 # Triggers:
 #   - Manual `workflow_dispatch` only. Pushes to `main` are verified in `ci.yml`
 #     and never auto-deploy to staging or production.
 #
 # Inputs:
-#   - `service`: `all`, `relay-cf`, `push-cf`, or `mobile-updates-worker`.
+#   - `service`: `all`, `relay-cf`, `push-cf`, `telemetry-cf`, or `mobile-updates-worker`.
 #   - `environment`: `staging` or `production`.
 #   - `dry_run`: runs tests and `wrangler deploy --dry-run` without deploying.
 #
@@ -29,6 +29,7 @@ on:
           - all
           - relay-cf
           - push-cf
+          - telemetry-cf
           - mobile-updates-worker
       environment:
         description: Cloudflare target environment
@@ -76,6 +77,13 @@ jobs:
           pnpm --dir services/relay-cf install --frozen-lockfile --ignore-workspace
           pnpm --dir services/relay-cf test
 
+      - name: Typecheck & test telemetry-cf
+        if: inputs.service == 'all' || inputs.service == 'telemetry-cf'
+        run: |
+          pnpm --dir services/telemetry-cf install --frozen-lockfile --ignore-workspace
+          pnpm --dir services/telemetry-cf typecheck
+          pnpm --dir services/telemetry-cf test
+
       - name: Typecheck & test mobile-updates-worker
         if: inputs.service == 'all' || inputs.service == 'mobile-updates-worker'
         run: |
@@ -115,6 +123,29 @@ jobs:
           extra_args=()
           if [ "${{ inputs.environment }}" != "production" ]; then
             extra_args+=(--env "${{ inputs.environment }}")
+          fi
+          if [ "$DRY_RUN" = "true" ]; then
+            npx wrangler deploy "${extra_args[@]}" --dry-run
+            exit 0
+          fi
+          if [ -z "$CLOUDFLARE_API_TOKEN" ]; then
+            echo "Missing CLOUDFLARE_API_TOKEN secret" >&2
+            exit 1
+          fi
+          npx wrangler deploy "${extra_args[@]}"
+
+      - name: Deploy telemetry-cf
+        if: inputs.service == 'all' || inputs.service == 'telemetry-cf'
+        working-directory: services/telemetry-cf
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID || vars.CLOUDFLARE_ACCOUNT_ID }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          if [ "${{ inputs.environment }}" = "production" ]; then
+            extra_args=(--env="")
+          else
+            extra_args=(--env "${{ inputs.environment }}")
           fi
           if [ "$DRY_RUN" = "true" ]; then
             npx wrangler deploy "${extra_args[@]}" --dry-run
