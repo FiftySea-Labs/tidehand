@@ -146,6 +146,7 @@ export function GroupSessionPopover(props: {
           groupChatId: props.groupChat.id,
           groupSessionId: sess.id,
           confirmed: true,
+          confirmedHighRisk: true,
         }),
       () => {
         setDeleting(undefined);

@@ -151,6 +151,7 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
   const allBots = createHostQuery<Bot[]>('bots.list', () => ({ includeArchived: false }));
   const botGroups = createHostQuery<BotGroup[]>('botGroups.list', () => ({}));
   const [archiveConfirm, setArchiveConfirm] = createSignal(false);
+  const [archiveError, setArchiveError] = createSignal<unknown>();
   const [deleteConfirm, setDeleteConfirm] = createSignal(false);
   const [findOpen, setFindOpen] = createSignal(false);
   const [findQuery, setFindQuery] = createSignal('');
@@ -834,6 +835,7 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
           botId: props.bot.id,
           sessionId: sid,
           messageId: message.id,
+          confirmedHighRisk: true,
         }),
       refreshHostViews,
     );
@@ -1764,10 +1766,20 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
             <p>
               {props.bot.archived ? t('desktop.bots.restoreThisBotToActive') : t('desktop.bots.archiveThisBotAndStop')}
             </p>
+            <ErrorNotice error={archiveError()} />
             <div class="dialog-footer-actions">
-              <Action onClick={() => setArchiveConfirm(false)}>{t('desktop.base.cancel')}</Action>
+              <Action
+                onClick={() => {
+                  setArchiveError(undefined);
+                  setArchiveConfirm(false);
+                }}
+              >
+                {t('desktop.base.cancel')}
+              </Action>
               <CommandButton
                 primary
+                suppressInlineError
+                onError={setArchiveError}
                 action={props.bot.archived ? 'bots.restore' : 'bots.archive'}
                 label={props.bot.archived ? t('desktop.bots.restoreBot') : t('desktop.bots.archiveBot')}
                 input={() => ({ id: props.bot.id, expectedVersion: props.bot.version })}

@@ -71,14 +71,17 @@ export function EntityActionsProvider(
   const [editingBotId, setEditingBotId] = createSignal<string>();
   const [inviteBot, setInviteBot] = createSignal<{ botId: string; sessionId?: string }>();
   const [archivingBotId, setArchivingBotId] = createSignal<string>();
+  const [archivingBotError, setArchivingBotError] = createSignal<unknown>();
   const [deletingBotId, setDeletingBotId] = createSignal<string>();
 
   const [editingFlowId, setEditingFlowId] = createSignal<string>();
   const [archivingFlowId, setArchivingFlowId] = createSignal<string>();
+  const [archivingFlowError, setArchivingFlowError] = createSignal<unknown>();
   const [importingFlow, setImportingFlow] = createSignal(false);
   const [importText, setImportText] = createSignal('');
 
   const [archivingGroupId, setArchivingGroupId] = createSignal<string>();
+  const [archivingGroupError, setArchivingGroupError] = createSignal<unknown>();
   const [deletingGroupId, setDeletingGroupId] = createSignal<string>();
   const [groupDeletePreview, setGroupDeletePreview] = createSignal<{
     sessionCount: number;
@@ -254,21 +257,35 @@ export function EntityActionsProvider(
         {(bot) => (
           <Modal
             title={bot().archived ? t('desktop.bots.restoreBot') : t('desktop.bots.archiveBot')}
-            onClose={() => setArchivingBotId(undefined)}
+            onClose={() => {
+              setArchivingBotError(undefined);
+              setArchivingBotId(undefined);
+            }}
           >
             <div class="live-stack">
               <p>
                 {bot().archived ? t('desktop.bots.restoreThisBotToActive') : t('desktop.bots.archiveThisBotAndStop')}
               </p>
+              <ErrorNotice error={archivingBotError()} />
               <div class="dialog-footer-actions">
-                <Action onClick={() => setArchivingBotId(undefined)}>{t('desktop.base.cancel')}</Action>
+                <Action
+                  onClick={() => {
+                    setArchivingBotError(undefined);
+                    setArchivingBotId(undefined);
+                  }}
+                >
+                  {t('desktop.base.cancel')}
+                </Action>
                 <CommandButton
                   primary
+                  suppressInlineError
+                  onError={setArchivingBotError}
                   action={bot().archived ? 'bots.restore' : 'bots.archive'}
                   label={bot().archived ? t('desktop.bots.restoreBot') : t('desktop.bots.archiveBot')}
                   input={() => ({ id: bot().id, expectedVersion: bot().version })}
                   onSuccess={() => {
                     const wasArchived = bot().archived;
+                    setArchivingBotError(undefined);
                     setArchivingBotId(undefined);
                     refreshHostViews();
                     if (wasArchived) go('bots/archived');
@@ -336,7 +353,10 @@ export function EntityActionsProvider(
         {(flow) => (
           <Modal
             title={flow().archived ? t('desktop.flows.restoreFlow') : t('desktop.flows.archiveFlow')}
-            onClose={() => setArchivingFlowId(undefined)}
+            onClose={() => {
+              setArchivingFlowError(undefined);
+              setArchivingFlowId(undefined);
+            }}
           >
             <div class="live-stack">
               <p>
@@ -344,14 +364,25 @@ export function EntityActionsProvider(
                   ? t('desktop.flows.restoreThisFlowToActive')
                   : t('desktop.flows.archiveThisFlowAndStop')}
               </p>
+              <ErrorNotice error={archivingFlowError()} />
               <div class="dialog-footer-actions">
-                <Action onClick={() => setArchivingFlowId(undefined)}>{t('desktop.base.cancel')}</Action>
+                <Action
+                  onClick={() => {
+                    setArchivingFlowError(undefined);
+                    setArchivingFlowId(undefined);
+                  }}
+                >
+                  {t('desktop.base.cancel')}
+                </Action>
                 <CommandButton
                   primary
+                  suppressInlineError
+                  onError={setArchivingFlowError}
                   action={flow().archived ? 'flows.restore' : 'flows.archive'}
                   label={flow().archived ? t('desktop.flows.restoreFlow') : t('desktop.flows.archiveFlow')}
                   input={() => ({ id: flow().id, expectedVersion: flow().version })}
                   onSuccess={() => {
+                    setArchivingFlowError(undefined);
                     setArchivingFlowId(undefined);
                     refreshHostViews();
                   }}
@@ -367,17 +398,31 @@ export function EntityActionsProvider(
         {(gc) => (
           <Modal
             title={gc().archived ? t('desktop.nav.restoreGroupChat') : t('desktop.nav.archiveGroupChat')}
-            onClose={() => setArchivingGroupId(undefined)}
+            onClose={() => {
+              setArchivingGroupError(undefined);
+              setArchivingGroupId(undefined);
+            }}
           >
             <div class="live-stack">
+              <ErrorNotice error={archivingGroupError()} />
               <div class="dialog-footer-actions">
-                <Action onClick={() => setArchivingGroupId(undefined)}>{t('desktop.base.cancel')}</Action>
+                <Action
+                  onClick={() => {
+                    setArchivingGroupError(undefined);
+                    setArchivingGroupId(undefined);
+                  }}
+                >
+                  {t('desktop.base.cancel')}
+                </Action>
                 <CommandButton
                   primary
+                  suppressInlineError
+                  onError={setArchivingGroupError}
                   action={gc().archived ? 'groupChats.restore' : 'groupChats.archive'}
                   label={gc().archived ? t('desktop.nav.restoreGroupChat') : t('desktop.nav.archiveGroupChat')}
                   input={() => ({ id: gc().id, expectedVersion: gc().version })}
                   onSuccess={() => {
+                    setArchivingGroupError(undefined);
                     setArchivingGroupId(undefined);
                     refreshHostViews();
                   }}

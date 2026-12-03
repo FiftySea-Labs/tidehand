@@ -286,10 +286,27 @@ export const enErrors = defineMessages('errors', {
   'errors.host.REMOTE_HOST_ACTION_LOCAL_ONLY': 'Not editable over relay/remote mode. Change this on the host computer.',
   'errors.host.REMOTE_PRIVILEGE_REQUIRED':
     'Elevating host privileges or workspace paths requires direct access on the host computer.',
+  'errors.host.HIGH_RISK_CONFIRMATION_REQUIRED':
+    'This sensitive action requires explicit confirmation before running on the remote host.',
+  'errors.host.HIGH_RISK_LOCKSCREEN_FORBIDDEN':
+    'Unlock your device and open TideHand to confirm this high-risk action.',
+  'errors.host.ACL_FORBIDDEN': 'Your account does not have permission for this action on the remote host.',
+  'errors.host.QUOTA_EXCEEDED': 'Usage quota reached on the remote host. Contact the host owner or try again later.',
+  'errors.host.CONVERSATION_NOT_FOUND': 'This conversation is no longer available.',
+  'errors.host.GROUP_NOT_FOUND': 'This group chat is no longer available.',
+  'errors.host.ATTACHMENT_NOT_FOUND': 'This attachment is no longer available.',
+  'errors.host.TRANSFER_NOT_FOUND': 'This file transfer expired or could not be found. Try again.',
+  'errors.host.TRANSFER_INCOMPLETE': 'The file transfer did not finish completely. Try again.',
+  'errors.host.CHECKSUM_MISMATCH': 'File integrity verification failed during transfer. Try again.',
+  'errors.host.E2EE_DECRYPT_FAILED': 'Could not decrypt the remote payload. Reconnect to refresh the session key.',
+  'errors.host.HOST_SEAL_KEY_MISSING': 'The remote host encryption key is unavailable. Re-pair or reconnect.',
+  'errors.host.ACTION_UNAVAILABLE': 'This operation is temporarily unavailable.',
   'errors.host.ACTION_UNSUPPORTED': 'This operation is unavailable.',
   'errors.host.AVATAR_TOO_LARGE': 'Avatar image exceeds the 128 KB limit. Choose a smaller photo.',
+  'errors.host.INVALID_AVATAR_FORMAT': 'Unsupported avatar image format. Use WebP, PNG, or JPEG.',
   'errors.host.UNSUPPORTED_AVATAR_FORMAT': 'Unsupported avatar image format. Use WebP, PNG, or JPEG.',
   'errors.host.AVATAR_NOT_FOUND': 'This custom avatar image is no longer available.',
+  'errors.host.WORKSPACE_NOT_BOUND': 'Bind a workspace folder first before reading files from it.',
   'errors.host.LIBRARY_ITEM_NOT_FOUND': 'This library file is no longer available.',
   'errors.host.DANGEROUS_FILE_BLOCKED': 'Direct execution of executable files is blocked for safety.',
   'errors.host.INVALID_MODEL_ENV_VAR':

@@ -399,6 +399,7 @@ export function SecondarySessionPane(props: {
                           botId: props.bot.id,
                           sessionId: props.sessionId,
                           messageId: msg.id,
+                          confirmedHighRisk: true,
                         }),
                       refreshHostViews,
                     );

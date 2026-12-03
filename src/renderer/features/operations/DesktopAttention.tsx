@@ -35,6 +35,7 @@ export function DesktopAttention() {
           expectedVersion: item.version,
           requestId: requestId(),
           decision,
+          ...(decision === 'allow' && isApproval ? { confirmedHighRisk: true } : {}),
           ...(options?.rememberForSession && isApproval && decision === 'allow' ? { rememberForSession: true } : {}),
           ...(options?.rememberRule && isApproval && decision === 'allow' ? { rememberRule: true } : {}),
           answer: decision === 'allow' && !isApproval ? options?.answer : undefined,

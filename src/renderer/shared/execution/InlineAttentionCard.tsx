@@ -41,6 +41,7 @@ export function InlineAttentionCard(props: {
           expectedVersion: item.version,
           requestId: requestId(),
           decision,
+          ...(decision === 'allow' && isApproval ? { confirmedHighRisk: true } : {}),
           ...(rememberForSession && isApproval && decision === 'allow' ? { rememberForSession: true } : {}),
           ...(rememberRule && isApproval && decision === 'allow' ? { rememberRule: true } : {}),
           answer: decision === 'allow' && !isApproval ? options?.answer : undefined,
@@ -68,6 +69,7 @@ export function InlineAttentionCard(props: {
           expectedVersion: item.version,
           requestId: requestId(),
           decision: 'allow',
+          confirmedHighRisk: true,
           rememberForSession: true,
         });
       },

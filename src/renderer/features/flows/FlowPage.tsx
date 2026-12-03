@@ -115,6 +115,7 @@ export function FlowPage(props: { flow: Flow; panel: WorkspacePanel; runId?: str
   const [importing, setImporting] = createSignal(false);
   const [importText, setImportText] = createSignal('');
   const [archiveConfirm, setArchiveConfirm] = createSignal(false);
+  const [archiveError, setArchiveError] = createSignal<unknown>();
   const [notice, setNotice] = createSignal<string>();
   const [graphSaveError, setGraphSaveError] = createSignal<unknown>();
   const quickAction = createHostAction();
@@ -929,10 +930,20 @@ export function FlowPage(props: { flow: Flow; panel: WorkspacePanel; runId?: str
                 ? t('desktop.flows.restoreThisFlowToActive')
                 : t('desktop.flows.archiveThisFlowAndStop')}
             </p>
+            <ErrorNotice error={archiveError()} />
             <div class="dialog-footer-actions">
-              <Action onClick={() => setArchiveConfirm(false)}>{t('desktop.base.cancel')}</Action>
+              <Action
+                onClick={() => {
+                  setArchiveError(undefined);
+                  setArchiveConfirm(false);
+                }}
+              >
+                {t('desktop.base.cancel')}
+              </Action>
               <CommandButton
                 primary
+                suppressInlineError
+                onError={setArchiveError}
                 action={props.flow.archived ? 'flows.restore' : 'flows.archive'}
                 label={props.flow.archived ? t('desktop.flows.restoreFlow') : t('desktop.flows.archiveFlow')}
                 input={() => ({ id: props.flow.id, expectedVersion: props.flow.version })}

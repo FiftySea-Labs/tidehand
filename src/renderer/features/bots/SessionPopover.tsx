@@ -806,6 +806,7 @@ function DeleteSessionModal(props: {
   onDelete: () => void;
 }) {
   const { t } = usePreferences();
+  const [deleteError, setDeleteError] = createSignal<unknown>();
   const impact = createHostQuery<{ version: number; messages: number; memoryIds: string[]; scheduleIds: string[] }>(
     'conversations.deletePreview',
     () => ({ botId: props.botId, sessionId: props.session.id }),
@@ -822,10 +823,13 @@ function DeleteSessionModal(props: {
               {preview().messages} {t('desktop.bots.messages2')} · {preview().memoryIds.length}{' '}
               {t('desktop.base.memory')} · {preview().scheduleIds.length} {t('desktop.base.schedules')}
             </p>
+            <ErrorNotice error={deleteError()} />
             <footer>
               <Action onClick={props.onCancel}>{t('desktop.base.cancel')}</Action>
               <CommandButton
                 primary
+                suppressInlineError
+                onError={setDeleteError}
                 action="conversations.delete"
                 label={t('desktop.bots.deleteConversation')}
                 input={() => ({
@@ -833,6 +837,7 @@ function DeleteSessionModal(props: {
                   sessionId: props.session.id,
                   expectedVersion: preview().version,
                   confirmed: true,
+                  confirmedHighRisk: true,
                 })}
                 onSuccess={props.onDelete}
               />

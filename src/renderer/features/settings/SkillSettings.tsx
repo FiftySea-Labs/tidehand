@@ -105,7 +105,12 @@ export function SkillSettings() {
                   <CommandButton
                     action="skills.setEnabled"
                     label={skill.enabled ? t('desktop.bots.pause') : t('common.action.enable')}
-                    input={() => ({ id: skill.id, expectedVersion: skill.version, enabled: !skill.enabled })}
+                    input={() => ({
+                      id: skill.id,
+                      expectedVersion: skill.version,
+                      enabled: !skill.enabled,
+                      confirmedHighRisk: true,
+                    })}
                   />
                   <RemoteLockBox inline>
                     <CommandButton
@@ -126,7 +131,7 @@ export function SkillSettings() {
                             <CommandButton
                               action="skills.bind"
                               label={t('desktop.settingsCapabilities.reEnableForObject')}
-                              input={() => ({ skillId: skill.id, executor: target })}
+                              input={() => ({ skillId: skill.id, executor: target, confirmedHighRisk: true })}
                             />
                           </div>
                         </li>
