@@ -3,6 +3,26 @@ export { decodeInboundWeixinMessage } from './codec';
 export { WeixinChannelDriver, type WeixinDriverOptions } from './driver';
 export { chunkWechatText, filterWechatMarkdown, WEIXIN_DEFAULT_CHUNK_LIMIT } from './markdown';
 export {
+  aes128EcbPaddedSize,
+  decryptWeixinAes128Ecb,
+  downloadWeixinMedia,
+  encryptWeixinAes128Ecb,
+  IlinkUploadMediaType,
+  parseWeixinAesKey,
+  type PreparedWeixinUpload,
+  prepareWeixinUpload,
+  sanitizeWeixinFileName,
+  type SniffedMediaInfo,
+  sniffWeixinMediaType,
+  uploadWeixinCiphertext,
+  WEIXIN_CDN_FALLBACK_ORIGIN,
+  WEIXIN_MEDIA_CACHE_TTL_MS,
+  WEIXIN_MEDIA_CIPHERTEXT_MAX_BYTES,
+  WEIXIN_MEDIA_MAX_BYTES,
+  WEIXIN_MEDIA_TRANSFER_TIMEOUT_MS,
+  WeixinMediaCache,
+} from './media';
+export {
   asWeixinIlinkError,
   ILINK_APP_ID,
   ILINK_BOT_TYPE,
@@ -22,6 +42,7 @@ export {
   type WeixinDecodedMessage,
   type WeixinErrorCode,
   WeixinIlinkError,
+  type WeixinMediaRef,
   type WeixinQuoteInfo,
 } from './protocol';
 export {

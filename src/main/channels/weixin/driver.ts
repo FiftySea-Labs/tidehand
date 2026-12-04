@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { HostError } from '../../../shared/host';
+import { isSensitiveWorkspacePath } from '../../domains/turn-changes';
 import { ConnectionRetry } from '../retry';
 import type {
   ApprovalCardSpec,
@@ -7,10 +8,23 @@ import type {
   ChannelDriver,
   ChannelDriverCallbacks,
   ChannelDriverConfig,
+  DownloadedInboundMediaResult,
+  InboundChannelMediaRef,
+  OutboundChannelMedia,
 } from '../types';
 import { IlinkApiClient, type IlinkFetchLike, isValidUpdatesPayload } from './client';
 import { decodeInboundWeixinMessage } from './codec';
 import { chunkWechatText, filterWechatMarkdown } from './markdown';
+import {
+  downloadWeixinMedia,
+  IlinkUploadMediaType,
+  prepareWeixinUpload,
+  sanitizeWeixinFileName,
+  sniffWeixinMediaType,
+  uploadWeixinCiphertext,
+  WEIXIN_MEDIA_TRANSFER_TIMEOUT_MS,
+  type WeixinMediaCache,
+} from './media';
 import {
   asWeixinIlinkError,
   ILINK_DEFAULT_BASE_URL,
@@ -22,7 +36,9 @@ import type { WeixinRuntimeStore } from './runtime-store';
 export interface WeixinDriverOptions {
   fetchImpl?: IlinkFetchLike;
   runtimeStore: WeixinRuntimeStore;
+  mediaCache?: WeixinMediaCache;
   pollTimeoutMs?: number;
+  mediaTransferTimeoutMs?: number;
   chunkPaceMs?: number;
   idlePollDelayMs?: number;
   onLog?: (level: 'warn' | 'info', message: string) => void;
@@ -48,6 +64,8 @@ export class WeixinChannelDriver implements ChannelDriver {
   private readonly retry = new ConnectionRetry(1_000, 30_000);
   private readonly typingTickets = new Map<string, { ticket: string; fetchedAt: number }>();
   private readonly sendChains = new Map<string, Promise<unknown>>();
+  private readonly lastMediaSentAt = new Map<string, number>();
+  private readonly activeMediaAborts = new Set<AbortController>();
   private client?: IlinkApiClient;
   private bot?: ChannelBotIdentity;
   private bindingEpoch = 'default';
@@ -59,6 +77,7 @@ export class WeixinChannelDriver implements ChannelDriver {
   private backoffWake?: () => void;
   private callbacks?: ChannelDriverCallbacks;
   private pollTimeoutMs: number;
+  private readonly mediaTransferTimeoutMs: number;
   private readonly chunkPaceMs: number;
   private readonly idlePollDelayMs: number;
 
@@ -67,6 +86,7 @@ export class WeixinChannelDriver implements ChannelDriver {
     private readonly options: WeixinDriverOptions,
   ) {
     this.pollTimeoutMs = options.pollTimeoutMs ?? DEFAULT_POLL_TIMEOUT_MS;
+    this.mediaTransferTimeoutMs = options.mediaTransferTimeoutMs ?? WEIXIN_MEDIA_TRANSFER_TIMEOUT_MS;
     this.chunkPaceMs = options.chunkPaceMs ?? DEFAULT_CHUNK_PACE_MS;
     this.idlePollDelayMs = options.idlePollDelayMs ?? DEFAULT_IDLE_POLL_DELAY_MS;
   }
@@ -113,14 +133,41 @@ export class WeixinChannelDriver implements ChannelDriver {
     return { botIdentity: this.bot };
   }
 
+  private abortActiveMediaTransfers(): void {
+    for (const controller of this.activeMediaAborts) {
+      controller.abort();
+    }
+    this.activeMediaAborts.clear();
+  }
+
+  private createTransferAbort(): { controller: AbortController; cleanup: () => void } {
+    const controller = new AbortController();
+    const onStop = () => controller.abort();
+    if (this.stopAbort?.signal.aborted) {
+      controller.abort();
+    } else {
+      this.stopAbort?.signal.addEventListener('abort', onStop, { once: true });
+    }
+    this.activeMediaAborts.add(controller);
+    return {
+      controller,
+      cleanup: () => {
+        this.activeMediaAborts.delete(controller);
+        this.stopAbort?.signal.removeEventListener('abort', onStop);
+      },
+    };
+  }
+
   /**
-   * Aborts any hung long-poll socket or active retry backoff immediately (e.g.,
-   * after OS sleep/wake) so the loop reconnects without waiting out a stale timer.
+   * Aborts any hung long-poll socket, active retry backoff, or stalled CDN
+   * media transfer immediately (e.g., after OS sleep/wake) so the loop
+   * reconnects cleanly without waiting on a stale half-open socket.
    */
   triggerReconnect(): void {
     if (!this.running) return;
     this.retry.reset();
     this.pollAbort?.abort();
+    this.abortActiveMediaTransfers();
     const wake = this.backoffWake;
     this.backoffWake = undefined;
     wake?.();
@@ -143,6 +190,7 @@ export class WeixinChannelDriver implements ChannelDriver {
     this.retry.cancel();
     this.pollAbort?.abort();
     this.pollAbort = undefined;
+    this.abortActiveMediaTransfers();
     const wake = this.backoffWake;
     this.backoffWake = undefined;
     wake?.();
@@ -151,6 +199,7 @@ export class WeixinChannelDriver implements ChannelDriver {
     this.stopAbort = undefined;
     this.client = undefined;
     this.typingTickets.clear();
+    this.lastMediaSentAt.clear();
     if (client) {
       await client.notifyStop(AbortSignal.timeout(2_000)).catch(() => {});
     }
@@ -247,7 +296,7 @@ export class WeixinChannelDriver implements ChannelDriver {
           if (!this.running || this.generation !== gen) break;
           const decoded = decodeInboundWeixinMessage(messages[idx]!, cursor, idx);
           if (!decoded) continue;
-          if (!decoded.text && decoded.unsupportedMediaKinds.length === 0) continue;
+          if (!decoded.text && decoded.media.length === 0 && decoded.unsupportedMediaKinds.length === 0) continue;
 
           let resolvedQuote = decoded.quote;
           if (resolvedQuote && !resolvedQuote.text && resolvedQuote.referencedMessageId && this.quoteCacheEnabled) {
@@ -272,6 +321,7 @@ export class WeixinChannelDriver implements ChannelDriver {
             text: decoded.text,
             mentionedBot: true,
             ...(decoded.contextToken ? { weixinContextToken: decoded.contextToken } : {}),
+            ...(decoded.media.length > 0 ? { mediaRefs: decoded.media } : {}),
             ...(decoded.unsupportedMediaKinds.length > 0
               ? { unsupportedMediaKinds: decoded.unsupportedMediaKinds }
               : {}),
@@ -416,6 +466,161 @@ export class WeixinChannelDriver implements ChannelDriver {
         }
       }
       return { messageId: lastClientId };
+    });
+  }
+
+  /**
+   * Downloads and decrypts authorized inbound WeChat images/files from Tencent's
+   * official CDN. Called strictly AFTER owner/allowlist authorization succeeds.
+   */
+  async downloadInboundMedia(refs: InboundChannelMediaRef[]): Promise<DownloadedInboundMediaResult[]> {
+    const client = this.client;
+    if (!client || !this.running) {
+      return refs.map((ref) => ({ ok: false, errorCode: 'CHANNEL_NOT_CONNECTED', fileName: ref.fileName }));
+    }
+    const fetchImpl = client.getFetchImpl();
+    const results: DownloadedInboundMediaResult[] = [];
+    for (const ref of refs.slice(0, 4)) {
+      const transfer = this.createTransferAbort();
+      try {
+        const downloaded = await downloadWeixinMedia(
+          ref,
+          fetchImpl,
+          transfer.controller.signal,
+          this.mediaTransferTimeoutMs,
+        );
+        const cachePath = this.options.mediaCache?.writeTempFile(this.channelId, downloaded.fileName, downloaded.bytes);
+        results.push({
+          ok: true,
+          bytes: downloaded.bytes,
+          fileName: downloaded.fileName,
+          mimeType: downloaded.mimeType,
+          isImage: downloaded.isImage,
+          ...(cachePath ? { cachePath } : {}),
+        });
+      } catch (error) {
+        const safe = asWeixinIlinkError(error);
+        results.push({
+          ok: false,
+          errorCode: safe.code,
+          ...(ref.fileName ? { fileName: ref.fileName } : {}),
+        });
+      } finally {
+        transfer.cleanup();
+      }
+    }
+    return results;
+  }
+
+  /**
+   * Encrypts, uploads to Tencent's official CDN via `getuploadurl`, and delivers
+   * an outbound image or file message to an authorized WeChat DM peer.
+   */
+  async sendMedia(chatId: string, media: OutboundChannelMedia): Promise<{ messageId?: string }> {
+    return this.enqueueSend(chatId, async () => {
+      const client = this.client;
+      if (!client || !this.running) throw new HostError('CHANNEL_NOT_CONNECTED');
+
+      const contextToken = this.options.runtimeStore.getContextToken(this.channelId, this.bindingEpoch, chatId);
+      if (!contextToken) {
+        this.options.onDeliveryError?.('WEIXIN_REPLY_WINDOW_EXPIRED');
+        throw new HostError('WEIXIN_REPLY_WINDOW_EXPIRED');
+      }
+
+      const sniffed = sniffWeixinMediaType(media.bytes, media.fileName);
+      const isImage =
+        media.kind === 'image' ||
+        (media.kind !== 'file' && (sniffed.isImage || (media.mimeType?.toLowerCase().startsWith('image/') ?? false)));
+      const resolvedKind: 'image' | 'file' = isImage ? 'image' : 'file';
+      const safeName = sanitizeWeixinFileName(
+        media.fileName,
+        sniffed.extension,
+        resolvedKind === 'image' ? 'image' : 'file',
+      );
+      if (isSensitiveWorkspacePath(media.fileName) || isSensitiveWorkspacePath(safeName)) {
+        throw new HostError('SENSITIVE_PATH_BLOCKED', { fileName: media.fileName });
+      }
+
+      if (this.chunkPaceMs > 0) {
+        const lastAt = this.lastMediaSentAt.get(chatId);
+        if (lastAt !== undefined) {
+          const remaining = this.chunkPaceMs - (Date.now() - lastAt);
+          if (remaining > 0) {
+            await sleepAbortable(remaining, this.stopAbort?.signal);
+          }
+        }
+      }
+
+      const clientId = randomUUID();
+      const transfer = this.createTransferAbort();
+      try {
+        const prepared = prepareWeixinUpload(media.bytes);
+        const uploadMeta = await client.getUploadUrl(
+          {
+            peerId: chatId,
+            fileKey: prepared.fileKey,
+            mediaType: resolvedKind === 'image' ? IlinkUploadMediaType.IMAGE : IlinkUploadMediaType.FILE,
+            rawSize: prepared.rawSize,
+            rawMd5: prepared.md5Hex,
+            encryptedSize: prepared.encryptedSize,
+            aesKeyHex: prepared.aesKeyHex,
+          },
+          transfer.controller.signal,
+        );
+        const encryptedQuery = await uploadWeixinCiphertext(
+          {
+            uploadFullUrl: uploadMeta.uploadFullUrl,
+            uploadParam: uploadMeta.uploadParam,
+            fileKey: prepared.fileKey,
+            ciphertext: prepared.ciphertext,
+          },
+          client.getFetchImpl(),
+          transfer.controller.signal,
+          this.mediaTransferTimeoutMs,
+        );
+        await client.sendMedia(
+          {
+            peerId: chatId,
+            contextToken,
+            clientId,
+            kind: resolvedKind,
+            encryptedQuery,
+            aesKeyBase64: prepared.aesKeyBase64,
+            fileName: safeName,
+            rawSize: prepared.rawSize,
+            encryptedSize: prepared.encryptedSize,
+          },
+          transfer.controller.signal,
+        );
+        this.lastMediaSentAt.set(chatId, Date.now());
+        if (this.quoteCacheEnabled) {
+          const summary = resolvedKind === 'image' ? `[Image: ${safeName}]` : `[File: ${safeName}]`;
+          this.options.runtimeStore.recordSentMessage(this.channelId, this.bindingEpoch, chatId, clientId, summary);
+        }
+        this.options.onDeliveryError?.(undefined);
+        return { messageId: clientId };
+      } catch (error) {
+        const safe = asWeixinIlinkError(error);
+        if (safe.code === 'WEIXIN_SESSION_EXPIRED') {
+          this.running = false;
+          this.retry.cancel();
+          this.pollAbort?.abort();
+          this.stopAbort?.abort();
+          this.abortActiveMediaTransfers();
+          const wake = this.backoffWake;
+          this.backoffWake = undefined;
+          wake?.();
+          this.callbacks?.onStatus('error', 'WEIXIN_SESSION_EXPIRED');
+          throw new HostError('WEIXIN_SESSION_EXPIRED');
+        }
+        if (safe.code === 'WEIXIN_SEND_REJECTED') {
+          this.options.onDeliveryError?.('WEIXIN_SEND_REJECTED');
+          throw new HostError('WEIXIN_SEND_REJECTED', { ret: safe.ret });
+        }
+        throw new HostError(safe.code);
+      } finally {
+        transfer.cleanup();
+      }
     });
   }
 

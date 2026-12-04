@@ -188,6 +188,7 @@ export const enErrors = defineMessages('errors', {
   'errors.host.WEIXIN_NETWORK_OFFLINE': 'Unable to reach WeChat right now. Reconnecting automatically…',
   'errors.host.WEIXIN_PROTOCOL_ERROR': 'WeChat returned an unexpected protocol response. Check network and retry.',
   'errors.host.WEIXIN_BAD_RESPONSE': 'WeChat returned an unreadable response. Try refreshing the QR code.',
+  'errors.host.WEIXIN_MEDIA_TOO_LARGE': 'WeChat images and files must be 5 MB or smaller.',
   'errors.host.BROWSER_NOT_FOUND': 'No supported Chromium browser was found on this device.',
   'errors.host.BROWSER_START_FAILED': 'Could not launch the built-in browser. Retry or check local logs.',
   'errors.host.BROWSER_URL_INVALID': 'Enter a valid http:// or https:// URL.',

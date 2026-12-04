@@ -44,6 +44,40 @@ export interface InboundChannelQuote {
   referencedMessageId?: string;
 }
 
+export interface InboundChannelMediaRef {
+  kind: 'image' | 'file';
+  downloadUrl?: string;
+  encryptedQuery?: string;
+  aesKeyBase64?: string;
+  aesKeyHex?: string;
+  fileName?: string;
+  byteLength?: number;
+  encryptedByteLength?: number;
+  md5Hex?: string;
+}
+
+export type DownloadedInboundMediaResult =
+  | {
+      ok: true;
+      bytes: Buffer;
+      fileName: string;
+      mimeType: string;
+      isImage: boolean;
+      cachePath?: string;
+    }
+  | {
+      ok: false;
+      errorCode: string;
+      fileName?: string;
+    };
+
+export interface OutboundChannelMedia {
+  bytes: Buffer;
+  fileName: string;
+  mimeType?: string;
+  kind?: 'image' | 'file';
+}
+
 export interface InboundChannelMessage {
   channelId: string;
   platform: ChannelPlatform;
@@ -58,6 +92,7 @@ export interface InboundChannelMessage {
   replyToBot?: boolean;
   quote?: InboundChannelQuote;
   weixinContextToken?: string;
+  mediaRefs?: InboundChannelMediaRef[];
   unsupportedMediaKinds?: Array<'image' | 'file' | 'video' | 'voice'>;
 }
 
@@ -106,6 +141,8 @@ export interface ChannelDriver {
   ): Promise<{ botIdentity?: ChannelBotIdentity }>;
   stop(): Promise<void>;
   sendText(chatId: string, text: string, replyToMessageId?: string): Promise<{ messageId?: string }>;
+  sendMedia?(chatId: string, media: OutboundChannelMedia): Promise<{ messageId?: string }>;
+  downloadInboundMedia?(refs: InboundChannelMediaRef[]): Promise<DownloadedInboundMediaResult[]>;
   sendApprovalCard(chatId: string, spec: ApprovalCardSpec): Promise<{ messageId?: string }>;
   updateApprovalResult?(chatId: string, messageId: string, resolved: 'approved' | 'denied' | 'expired'): Promise<void>;
   sendTyping?(chatId: string, active: boolean): Promise<void>;

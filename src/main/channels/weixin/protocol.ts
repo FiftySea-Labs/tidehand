@@ -46,6 +46,7 @@ export type WeixinErrorCode =
   | 'WEIXIN_NETWORK_OFFLINE'
   | 'WEIXIN_PROTOCOL_ERROR'
   | 'WEIXIN_BAD_RESPONSE'
+  | 'WEIXIN_MEDIA_TOO_LARGE'
   | 'WEIXIN_TIMEOUT'
   | 'WEIXIN_ABORTED';
 
@@ -169,6 +170,18 @@ export interface WeixinQuoteInfo {
   referencedMessageId?: string;
 }
 
+export interface WeixinMediaRef {
+  kind: 'image' | 'file';
+  downloadUrl?: string;
+  encryptedQuery?: string;
+  aesKeyBase64?: string;
+  aesKeyHex?: string;
+  fileName?: string;
+  byteLength?: number;
+  encryptedByteLength?: number;
+  md5Hex?: string;
+}
+
 export interface WeixinDecodedMessage {
   messageId: string;
   senderId: string;
@@ -176,6 +189,7 @@ export interface WeixinDecodedMessage {
   contextToken: string;
   text: string;
   quote?: WeixinQuoteInfo;
+  media: WeixinMediaRef[];
   unsupportedMediaKinds: Array<'image' | 'file' | 'video' | 'voice'>;
   createdAt?: number;
 }

@@ -2228,6 +2228,7 @@ export function createRemoteAclEnforcer(params: {
       case 'skills.listOptOuts':
       case 'skills.clearOptOuts':
       case 'computer.listOptOuts':
+      case 'channels.list':
       case 'tools.bindServer':
       case 'tools.unbindServer':
       case 'tools.setEnabled':
