@@ -1033,5 +1033,100 @@ test('flows.handoffToBot and groupChats.send implicitly subscribe run:<id> and t
   assert.equal(grpSend.ok, true);
   assert.equal(eventBus.subscriberCount('run:run-grp-3'), 1);
 
+  // 4. Coalesced delta carries fromSeq, flushDeviceRunDeltas flushes before composite bot loader,
+  //    preparing status runs are returned, and run.settled automatically reclaims run:<id> topic.
+  eventBus.emitRunEvent('run-handoff-9', 2, 'delta', { text: 'Hello ' });
+  eventBus.emitRunEvent('run-handoff-9', 3, 'delta', { text: 'world' });
+  assert.equal(
+    emittedEvents.some(
+      (ev) => ev.kind === 'topic.event' && ev.topic === 'run:run-handoff-9' && ev.type === 'run.delta',
+    ),
+    false,
+    'deltas should still be buffered within coalesce window before flush',
+  );
+  eventBus.flushDeviceRunDeltas(device.deviceId);
+  const flushedDelta = emittedEvents.find(
+    (ev): ev is Extract<RemoteMessage, { kind: 'topic.event' }> =>
+      ev.kind === 'topic.event' && ev.topic === 'run:run-handoff-9' && ev.type === 'run.delta',
+  );
+  assert.ok(flushedDelta, 'flushDeviceRunDeltas must emit buffered coalesced delta');
+  assert.equal(flushedDelta.seq, 3);
+  assert.equal(flushedDelta.payload.fromSeq, 2);
+  assert.equal(flushedDelta.payload.text, 'Hello world');
+
+  // Settled event reclaims terminal run:<id> topic slot
+  eventBus.emitRunEvent('run-handoff-9', 4, 'settled', { status: 'succeeded' });
+  assert.equal(eventBus.subscriberCount('run:run-handoff-9'), 0);
+
+  gateway.close();
+});
+
+test('CR hardening: composite bot loader flushes buffered deltas and includes preparing status runs', async () => {
+  const store = createMemoryStore();
+  const eventBus = createRemoteEventBus({ store });
+  const emitted: RemoteMessage[] = [];
+  const gateway = createRemoteGateway({
+    store,
+    eventBus,
+    hostVersion: '0.2.0',
+    getHostIdentity: async () => ({ hostId: 'host-prep-1', hostName: 'Test Mac' }),
+    isEnabled: () => true,
+    invokeHostAction: async (action) => {
+      if (action === 'conversations.list') {
+        return { ok: true, value: [{ id: 'sess-prep-1', botId: 'bot-prep', title: 'Prep', updatedAt: 1 }] };
+      }
+      if (action === 'conversations.page') {
+        return { ok: true, value: { items: [], hasMore: false } };
+      }
+      if (action === 'runs.list') {
+        return {
+          ok: true,
+          value: [
+            {
+              id: 'run-prep-1',
+              status: 'preparing',
+              lastSeq: 2,
+              text: 'Starting',
+              request: { executor: { kind: 'bot', id: 'bot-prep' }, target: { sessionId: 'sess-prep-1' } },
+            },
+          ],
+        };
+      }
+      return { ok: true, value: [] };
+    },
+  });
+  const device = {
+    deviceId: 'dev-prep-1',
+    deviceName: 'iPhone',
+    platform: 'ios',
+    clientKind: 'mobile' as const,
+    principalId: 'owner',
+    transportMode: 'relay' as const,
+    capabilities: new Set(['delta-sync-v1', 'sync-v1']),
+  };
+  eventBus.registerSink(device.deviceId, (ev) => emitted.push(ev), 'relay');
+  eventBus.subscribeIfRoom(device.deviceId, ['run:run-prep-1']);
+  eventBus.emitRunEvent('run-prep-1', 2, 'delta', { text: 'Starting' });
+
+  const res = await gateway.dispatchInvoke(device, 'conversations.openBot', {
+    botId: 'bot-prep',
+    sessionId: 'sess-prep-1',
+  });
+  assert.equal(res.ok, true);
+  const val = res.value as { activeRuns?: Array<{ id: string; status: string }> };
+  assert.equal(val.activeRuns?.length, 1);
+  assert.equal(val.activeRuns?.[0]?.id, 'run-prep-1');
+  assert.equal(val.activeRuns?.[0]?.status, 'preparing');
+  assert.equal(
+    emitted.some(
+      (ev) =>
+        ev.kind === 'topic.event' &&
+        ev.topic === 'run:run-prep-1' &&
+        ev.type === 'run.delta' &&
+        ev.payload.fromSeq === 2,
+    ),
+    true,
+    'composite bot loader must flush buffered deltas prior to returning activeRuns',
+  );
   gateway.close();
 });

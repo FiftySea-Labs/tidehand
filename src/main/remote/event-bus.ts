@@ -41,6 +41,7 @@ export interface RemoteEventBusOptions {
 
 interface PendingDelta {
   type: 'run.delta' | 'run.reasoning';
+  fromSeq: number;
   seq: number;
   text: string;
   timer?: ReturnType<typeof setTimeout>;
@@ -122,8 +123,29 @@ export function createRemoteEventBus(options?: RemoteEventBusOptions) {
       topic: key,
       seq: pending.seq,
       type: pending.type,
-      payload: { runId, text: pending.text },
+      payload: { runId, text: pending.text, fromSeq: pending.fromSeq },
     });
+  }
+
+  /**
+   * Flushes any buffered run deltas for `deviceId` (optionally scoped to specific `runIds`)
+   * before snapshotting active run state (e.g. `conversations.openBot`) so buffered chunks
+   * do not overlap with the snapshot cursor.
+   */
+  function flushDeviceRunDeltas(deviceId: string, runIds?: readonly string[]): void {
+    const state = devices.get(deviceId);
+    if (!state || state.deltaBuffers.size === 0) return;
+    if (runIds && runIds.length > 0) {
+      for (const runId of runIds) {
+        flushDelta(state, runId);
+      }
+      return;
+    }
+    for (const topic of [...state.deltaBuffers.keys()]) {
+      if (topic.startsWith('run:')) {
+        flushDelta(state, topic.slice(4));
+      }
+    }
   }
 
   function registerSink(deviceId: string, sink: RemoteEventSink, transportMode?: 'lan' | 'overlay' | 'relay'): void {
@@ -262,7 +284,7 @@ export function createRemoteEventBus(options?: RemoteEventBusOptions) {
             flushDelta(state, runId);
           }
         } else {
-          const entry: PendingDelta = { type: deltaType, seq, text: sanitizedPayload.text };
+          const entry: PendingDelta = { type: deltaType, fromSeq: seq, seq, text: sanitizedPayload.text };
           state.deltaBuffers.set(topic, entry);
           if (entry.text.length >= DELTA_FLUSH_CHARS) {
             flushDelta(state, runId);
@@ -284,6 +306,11 @@ export function createRemoteEventBus(options?: RemoteEventBusOptions) {
         type: mappedType,
         payload: { runId, rawType, ...sanitizedPayload },
       });
+      // Reclaim terminal `run:<id>` topic slot immediately after delivering `run.settled`
+      // so long-lived mobile sessions never exhaust `MAX_TOPICS_PER_DEVICE`.
+      if (mappedType === 'run.settled') {
+        state.topics.delete(topic);
+      }
     }
   }
 
@@ -507,6 +534,7 @@ export function createRemoteEventBus(options?: RemoteEventBusOptions) {
     emitAclUpdated,
     connectedDeviceIds,
     disconnectDevice,
+    flushDeviceRunDeltas,
     emitRunEvent,
     emitAttention,
     emitBotSessionsChanged,

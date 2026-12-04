@@ -305,6 +305,10 @@ export function createRemoteGateway(deps: RemoteGatewayDeps) {
             ? (sessions[0] as { id: string }).id
             : null;
 
+      // Flush any buffered run deltas for this device before snapshotting `runs.list`
+      // so coalesced stream frames never overlap with the returned `activeRuns` cursor.
+      eventBus.flushDeviceRunDeltas(device.deviceId);
+
       const [pageRes, runsRes, turnChangesRes, controlActionsRes] = await Promise.all([
         activeSessionId
           ? deps.invokeHostAction('conversations.page', { botId, sessionId: activeSessionId, limit }).catch(() => ({
@@ -335,7 +339,13 @@ export function createRemoteGateway(deps: RemoteGatewayDeps) {
         ? scopedRuns.filter((r) => {
             if (!r || typeof r !== 'object') return false;
             const st = (r as { status?: unknown }).status;
-            return st === 'queued' || st === 'running' || st === 'waiting_approval' || st === 'waiting_input';
+            return (
+              st === 'queued' ||
+              st === 'preparing' ||
+              st === 'running' ||
+              st === 'waiting_approval' ||
+              st === 'waiting_input'
+            );
           })
         : [];
       const latestFailedRun = (() => {

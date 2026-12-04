@@ -81,8 +81,14 @@ export const EMPTY_GROUP_SESSIONS: readonly MobileGroupSession[] = Object.freeze
 export const EMPTY_GROUP_MESSAGES: readonly MobileGroupMessage[] = Object.freeze([]);
 export const EMPTY_GROUP_RUNS: readonly RemoteActiveGroupRunEntry[] = Object.freeze([]);
 
-function isRunStatusActive(status: string | undefined): boolean {
-  return status === 'running' || status === 'queued' || status === 'preparing';
+export function isRunStatusActive(status: string | undefined): boolean {
+  return (
+    status === 'running' ||
+    status === 'queued' ||
+    status === 'preparing' ||
+    status === 'waiting_approval' ||
+    status === 'waiting_input'
+  );
 }
 
 function areSetsEqual(a: ReadonlySet<string>, b: ReadonlySet<string>): boolean {

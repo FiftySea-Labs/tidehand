@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import type { RemoteMessage, RemoteRpcClient, RemoteTopic } from '@tidehand/remote-protocol';
 import { createBotChatController, normalizeActiveBotRuns } from './features/bots/botChatStore';
+import { isRunStatusActive } from './stores/remoteStores';
 
 type TopicEventMessage = Extract<RemoteMessage, { kind: 'topic.event' }>;
 
@@ -146,11 +147,113 @@ test('AC-2: normalizeActiveBotRuns and composite bot loader hydrate active BOT h
   ctrl.dispose();
 });
 
-test('AC-3 & AC-4: RemoteAppContext tracks handoff runs, hydrates active BOT runs, and handles bot:*:sessions events', () => {
+test('CR-Blocker-1: fast-settled handoff run is never resurrected by late running seed and does not pin active status', () => {
+  const mock = createMockRpc(() => ({}));
+  const ctrl = createBotChatController(mock.client);
+
+  // Host auto-subscribed run:run-fast-1 before RPC returned, so settled arrives first
+  mock.emitEvent({
+    topic: 'run:run-fast-1',
+    seq: 2,
+    type: 'run.settled',
+    payload: { status: 'succeeded', text: 'Quick reply' },
+  });
+
+  const merged = ctrl.seedActiveRun({
+    runId: 'run-fast-1',
+    status: 'running',
+    text: '',
+    reasoningText: '',
+    steps: [],
+    lastSeq: 0,
+  });
+
+  assert.equal(merged.status, 'succeeded');
+  assert.ok(merged.endedAt !== undefined);
+  assert.equal(isRunStatusActive(merged.status), false);
+  // Active statuses (including preparing & waiting_approval) remain active
+  assert.equal(isRunStatusActive('preparing'), true);
+  assert.equal(isRunStatusActive('waiting_approval'), true);
+  assert.equal(isRunStatusActive('failed'), false);
+  ctrl.dispose();
+});
+
+test('CR-Blocker-2: overlapping coalesced delta triggers clean catchUpRun without duplicating text or mutating prior snapshots', async () => {
+  const replayCalls: Array<{ runId: string; afterSeq: number }> = [];
+  const mock = createMockRpc((action, input) => {
+    if (action === 'runs.events') {
+      replayCalls.push({ runId: String(input.runId), afterSeq: Number(input.afterSeq) });
+      return [{ seq: 4, type: 'delta', payload: { text: '!' } }];
+    }
+    return {};
+  });
+
+  const ctrl = createBotChatController(mock.client);
+  const caughtUpIds: string[] = [];
+  ctrl.subscribe((caughtUpRunId) => {
+    if (caughtUpRunId) caughtUpIds.push(caughtUpRunId);
+  });
+
+  // Seed hydrated snapshot at lastSeq=3 ("Hello world")
+  const seededRef = ctrl.seedActiveRun({
+    runId: 'run-coalesce-1',
+    status: 'running',
+    text: 'Hello world',
+    reasoningText: '',
+    steps: [{ id: 's1', title: 'Read', status: 'done' }],
+    lastSeq: 3,
+  });
+
+  // Coalesced frame from host covers seq 2..4 ("Hello world!"), overlapping seeded lastSeq=3
+  mock.emitEvent({
+    topic: 'run:run-coalesce-1',
+    seq: 4,
+    type: 'run.delta',
+    payload: { text: 'Hello world!', fromSeq: 2 },
+  });
+
+  // Wait for async catchUpRun microtask
+  await new Promise((resolve) => setTimeout(resolve, 20));
+
+  assert.equal(replayCalls.length, 1);
+  assert.deepEqual(replayCalls[0], { runId: 'run-coalesce-1', afterSeq: 3 });
+  assert.deepEqual(caughtUpIds, ['run-coalesce-1']);
+
+  const updated = ctrl.getActiveRun('run-coalesce-1');
+  assert.equal(updated?.text, 'Hello world!');
+  assert.equal(updated?.lastSeq, 4);
+  // Prior snapshot reference must NEVER be mutated in place
+  assert.equal(seededRef.text, 'Hello world');
+  assert.equal(seededRef.lastSeq, 3);
+  assert.notEqual(updated, seededRef);
+
+  // Subsequent non-overlapping delta also preserves immutability
+  mock.emitEvent({
+    topic: 'run:run-coalesce-1',
+    seq: 5,
+    type: 'run.delta',
+    payload: { text: ' Done.', fromSeq: 5 },
+  });
+  const afterNext = ctrl.getActiveRun('run-coalesce-1');
+  assert.equal(afterNext?.text, 'Hello world! Done.');
+  assert.equal(updated?.text, 'Hello world!');
+  ctrl.dispose();
+});
+
+test('AC-3, AC-4 & CR hardening: RemoteAppContext enforces fast-settled guard, group stream reuse, topic unsubscribe, and cache parity', () => {
   const ctxPath = join(import.meta.dirname, 'context/RemoteAppContext.tsx');
   const src = readFileSync(ctxPath, 'utf8');
   assert.match(src, /ev\.topic\.startsWith\('bot:'\)\s*&&\s*ev\.type\s*===\s*'sessions\.changed'/);
   assert.match(src, /hydrateBotActiveRuns\(botId,\s*opened\.activeRuns,\s*targetId\)/);
   assert.match(src, /hydrateBotActiveRuns\(\s*targetBotId,/);
   assert.match(src, /activeBotSessionRef\.current\.set\(targetBotId,\s*targetSessionId\)/);
+  // Fast-settled guard & active status check
+  assert.match(src, /if\s*\(looksRunning\s*&&\s*!isRunStatusActive\(activeBySession\[sid\]\?\.status\)\)/);
+  assert.doesNotMatch(src, /shouldApplyRunSnapshot\(existing,\s*snap\)\s*\|\|\s*snap\.text\.length/);
+  // Group handoff reuses registerGroupRunStreams
+  assert.match(src, /await\s+registerGroupRunStreams\(rpc,\s*groupChatId,\s*groupSessionId,\s*runIds,\s*roundId\)/);
+  // Unsubscribe terminal run topics
+  assert.match(src, /rpc\.unsubscribe\(\[`run:\$\{runId\}` as RemoteTopic\]\)/);
+  // sessions.changed composite loader syncs latestFailedRun
+  assert.match(src, /if\s*\(opened\.latestFailedRun\s*!==\s*undefined\)/);
 });

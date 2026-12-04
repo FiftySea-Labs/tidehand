@@ -425,6 +425,7 @@ export function createFlowController(
         roundId?: string;
         runId?: string;
         runIds?: string[];
+        round?: { id?: string; activeRunIds?: string[]; targetBotIds?: string[] };
       }>('flows.handoffToBot', {
         runId,
         targetKind,

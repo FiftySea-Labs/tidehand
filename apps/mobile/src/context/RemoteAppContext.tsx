@@ -68,6 +68,7 @@ import { projectGroupMessages, projectStreamMessages } from '../features/bots/st
 import {
   createStreamBatcher,
   deriveRunIndexes,
+  isRunStatusActive,
   resetAllRemoteStores,
   shouldApplyRunSnapshot,
   useAttentionStore,
@@ -1206,11 +1207,11 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
       const ctrl = chatCtrlRef.current;
       const rpc = rpcOverride ?? getActiveRpc();
       const topicsToSubscribe: RemoteTopic[] = [];
+      const topicsToUnsubscribe: RemoteTopic[] = [];
       const seeded: MobileActiveRunStream[] = [];
       for (const item of runs) {
         const sid = item.sessionId ?? fallbackSessionId;
         if (!item.runId || !sid) continue;
-        registerRunTarget(item.runId, { kind: 'bot', botId, sessionId: sid });
         const snapshot: MobileActiveRunStream = {
           runId: item.runId,
           status: item.status,
@@ -1224,6 +1225,12 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
           lastSeq: item.lastSeq,
         };
         const merged = ctrl ? ctrl.seedActiveRun(snapshot) : snapshot;
+        if (merged.endedAt !== undefined || !isRunStatusActive(merged.status)) {
+          clearRunTarget(item.runId);
+          topicsToUnsubscribe.push(`run:${item.runId}` as RemoteTopic);
+          continue;
+        }
+        registerRunTarget(item.runId, { kind: 'bot', botId, sessionId: sid });
         seeded.push(merged);
         topicsToSubscribe.push(`run:${item.runId}` as RemoteTopic);
       }
@@ -1233,7 +1240,7 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
           const next = { ...prev };
           for (const snap of seeded) {
             const existing = next[snap.runId];
-            if (!existing || shouldApplyRunSnapshot(existing, snap) || snap.text.length > existing.text.length) {
+            if (!existing || shouldApplyRunSnapshot(existing, snap)) {
               next[snap.runId] = snap;
               changed = true;
             }
@@ -1241,11 +1248,14 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
           return changed ? next : prev;
         });
       }
+      if (rpc && topicsToUnsubscribe.length > 0) {
+        void rpc.unsubscribe(topicsToUnsubscribe).catch(() => {});
+      }
       if (rpc && topicsToSubscribe.length > 0) {
         void rpc.subscribe(topicsToSubscribe).catch(() => {});
       }
     },
-    [getActiveRpc, registerRunTarget],
+    [clearRunTarget, getActiveRpc, registerRunTarget],
   );
 
   /**
@@ -1259,6 +1269,14 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
       chatCtrlRef.current?.dispose();
       chatCtrlRef.current = chatCtrl;
       flowCtrlRef.current = flowCtrl;
+
+      chatCtrl.subscribe((caughtUpRunId) => {
+        if (!caughtUpRunId || activeHostRef.current?.hostId !== hostId) return;
+        const snap = chatCtrl.getActiveRun(caughtUpRunId);
+        if (!snap) return;
+        const isSettled = snap.endedAt !== undefined || !isRunStatusActive(snap.status);
+        streamBatcherRef.current?.enqueue(caughtUpRunId, snap, isSettled);
+      });
 
       const attCtrl = attentionCtrlsByHostRef.current.get(hostId);
       if (attCtrl) {
@@ -1353,7 +1371,7 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
                 const sessionMeta = list.find((s) => s.id === sid);
                 const runtimeState = sessionMeta?.runtimeSummary?.state;
                 const looksRunning = runtimeState === 'running' || runtimeState === 'awaiting';
-                if (looksRunning && !activeBySession[sid]) {
+                if (looksRunning && !isRunStatusActive(activeBySession[sid]?.status)) {
                   void chatCtrl
                     .openBot(payloadBotId, sid)
                     .then((opened) => {
@@ -1361,11 +1379,24 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
                       if (opened.activeRuns?.length) {
                         hydrateBotActiveRuns(payloadBotId, opened.activeRuns, sid, rpc);
                       }
+                      if (opened.latestFailedRun !== undefined) {
+                        useRunStreamStore.getState().setSessionFailedRun(sid, opened.latestFailedRun);
+                      }
                       if (opened.page) {
                         if (opened.page.etag) pageEtagBySessionRef.current.set(sid, opened.page.etag);
                         nextBeforeSeqRef.current[sid] = opened.page.nextBeforeSeq;
                         setHasMoreBySession((prev) => ({ ...prev, [sid]: opened.page!.hasMore }));
                         setProjectedSessionMessages(sid, opened.page.messages);
+                        void workspaceCache
+                          .saveSessionSnapshot(hostId, {
+                            botId: payloadBotId,
+                            sessionId: sid,
+                            title: sessionMeta?.title,
+                            lastSeq: opened.page.messages.at(-1)?.seq ?? 0,
+                            updatedAt: Date.now(),
+                            messages: toCacheableMessages(opened.page.messages),
+                          })
+                          .catch(() => {});
                       }
                     })
                     .catch(() => {});
@@ -1462,6 +1493,7 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
         }
         if (isSettledEvent) {
           removeQueuedRun(runId);
+          void rpc.unsubscribe([`run:${runId}` as RemoteTopic]).catch(() => {});
           const target = runTargetRef.current.get(runId);
           if (target) {
             if (target.kind === 'bot') {
@@ -3385,6 +3417,70 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
     return res;
   }, []);
 
+  const registerGroupRunStreams = useCallback(
+    async (rpc: RemoteRpcClient, groupChatId: string, groupSessionId: string, runIds: string[], roundId?: string) => {
+      activeGroupSessionRef.current.set(groupChatId, groupSessionId);
+      const ctrl = chatCtrlRef.current;
+      const botIdByRunId = new Map<string, string>();
+      if (roundId && runIds.length > 0) {
+        const round = await rpc.invoke<MobileGroupRound>('groupChats.rounds.get', { roundId }).catch(() => null);
+        if (round && Array.isArray(round.targetBotIds) && Array.isArray(round.activeRunIds)) {
+          round.activeRunIds.forEach((rid, idx) => {
+            const bid = round.targetBotIds[idx];
+            if (bid) botIdByRunId.set(rid, bid);
+          });
+        }
+      }
+      const activeTopics: RemoteTopic[] = [`group:${groupChatId}:sessions` as RemoteTopic];
+      const terminalTopics: RemoteTopic[] = [];
+      const seeded: MobileActiveRunStream[] = [];
+      for (const rid of runIds) {
+        const snapshot: MobileActiveRunStream = {
+          runId: rid,
+          status: 'running',
+          text: '',
+          reasoningText: '',
+          steps: [],
+          lastSeq: 0,
+        };
+        const merged = ctrl ? ctrl.seedActiveRun(snapshot) : snapshot;
+        if (merged.endedAt !== undefined || !isRunStatusActive(merged.status)) {
+          clearRunTarget(rid);
+          terminalTopics.push(`run:${rid}` as RemoteTopic);
+          continue;
+        }
+        registerRunTarget(rid, {
+          kind: 'group',
+          groupChatId,
+          groupSessionId,
+          roundId,
+          botId: botIdByRunId.get(rid),
+        });
+        seeded.push(merged);
+        activeTopics.push(`run:${rid}` as RemoteTopic);
+      }
+      if (seeded.length > 0) {
+        setActiveRuns((prev) => {
+          let changed = false;
+          const next = { ...prev };
+          for (const snap of seeded) {
+            const existing = next[snap.runId];
+            if (!existing || shouldApplyRunSnapshot(existing, snap)) {
+              next[snap.runId] = snap;
+              changed = true;
+            }
+          }
+          return changed ? next : prev;
+        });
+      }
+      if (terminalTopics.length > 0) {
+        void rpc.unsubscribe(terminalTopics).catch(() => {});
+      }
+      void rpc.subscribe(activeTopics).catch(() => {});
+    },
+    [clearRunTarget, registerRunTarget],
+  );
+
   const handoffFlowToBot = useCallback(
     async (
       runId: string,
@@ -3405,6 +3501,7 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
           roundId?: string;
           runId?: string;
           runIds?: string[];
+          round?: { id?: string; activeRunIds?: string[]; targetBotIds?: string[] };
         }
       | undefined
     > => {
@@ -3415,37 +3512,15 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
       if (res.targetKind === 'group' || options?.targetKind === 'group') {
         const groupChatId = res.groupChatId ?? options?.groupChatId ?? botId;
         const groupSessionId = res.sessionId ?? res.groupSessionId;
-        const runIds = Array.isArray(res.runIds)
-          ? res.runIds.filter((rid): rid is string => typeof rid === 'string' && rid.length > 0)
-          : [];
-        if (groupChatId && groupSessionId) {
-          activeGroupSessionRef.current.set(groupChatId, groupSessionId);
-          for (const rid of runIds) {
-            registerRunTarget(rid, {
-              kind: 'group',
-              groupChatId,
-              groupSessionId,
-              roundId: res.roundId,
-            });
-            setActiveRuns((prev) => ({
-              ...prev,
-              [rid]: prev[rid] ?? {
-                runId: rid,
-                status: 'running',
-                text: '',
-                reasoningText: '',
-                steps: [],
-                lastSeq: 0,
-              },
-            }));
-          }
-          if (rpc) {
-            const topics: RemoteTopic[] = [
-              `group:${groupChatId}:sessions` as RemoteTopic,
-              ...runIds.map((rid) => `run:${rid}` as RemoteTopic),
-            ];
-            void rpc.subscribe(topics).catch(() => {});
-          }
+        const rawRunIds = Array.isArray(res.runIds)
+          ? res.runIds
+          : Array.isArray(res.round?.activeRunIds)
+            ? res.round.activeRunIds
+            : [];
+        const runIds = rawRunIds.filter((rid): rid is string => typeof rid === 'string' && rid.length > 0);
+        const roundId = res.roundId ?? res.round?.id;
+        if (rpc && groupChatId && groupSessionId) {
+          await registerGroupRunStreams(rpc, groupChatId, groupSessionId, runIds, roundId);
         }
         return res;
       }
@@ -3478,7 +3553,7 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
       }
       return res;
     },
-    [getActiveRpc, hydrateBotActiveRuns, registerRunTarget],
+    [getActiveRpc, hydrateBotActiveRuns, registerGroupRunStreams],
   );
 
   const toggleSchedule = useCallback(async (rule: MobileScheduleSummary) => {
@@ -4491,45 +4566,6 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
       return target.id;
     },
     [getActiveRpc, setProjectedGroupMessages, setProjectedGroupSessions],
-  );
-
-  const registerGroupRunStreams = useCallback(
-    async (rpc: RemoteRpcClient, groupChatId: string, groupSessionId: string, runIds: string[], roundId?: string) => {
-      if (runIds.length === 0) return;
-      activeGroupSessionRef.current.set(groupChatId, groupSessionId);
-      const botIdByRunId = new Map<string, string>();
-      if (roundId) {
-        const round = await rpc.invoke<MobileGroupRound>('groupChats.rounds.get', { roundId }).catch(() => null);
-        if (round && Array.isArray(round.targetBotIds) && Array.isArray(round.activeRunIds)) {
-          round.activeRunIds.forEach((rid, idx) => {
-            const bid = round.targetBotIds[idx];
-            if (bid) botIdByRunId.set(rid, bid);
-          });
-        }
-      }
-      for (const rid of runIds) {
-        registerRunTarget(rid, {
-          kind: 'group',
-          groupChatId,
-          groupSessionId,
-          roundId,
-          botId: botIdByRunId.get(rid),
-        });
-        setActiveRuns((prev) => ({
-          ...prev,
-          [rid]: prev[rid] ?? {
-            runId: rid,
-            status: 'running',
-            text: '',
-            reasoningText: '',
-            steps: [],
-            lastSeq: 0,
-          },
-        }));
-      }
-      void rpc.subscribe(runIds.map((rid) => `run:${rid}` as const)).catch(() => {});
-    },
-    [registerRunTarget],
   );
 
   const sendGroupMessage = useCallback(
