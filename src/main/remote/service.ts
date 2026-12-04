@@ -1464,6 +1464,9 @@ export function createRemoteService(options: RemoteServiceOptions) {
     drainPendingWebhooks(): Promise<void> {
       return drainPendingWebhooksFromRelay();
     },
+    listPendingPairings() {
+      return pairing.listPending();
+    },
     async startIfEnabled(): Promise<void> {
       paused = false;
       if (devices.getSettings().enabled) {

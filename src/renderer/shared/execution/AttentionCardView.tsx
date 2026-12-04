@@ -82,6 +82,7 @@ export function resolveDesktopPresentation(item: AttentionItem): AttentionPresen
 export function AttentionCardView(props: {
   item: AttentionItem;
   surface: 'inline' | 'inbox';
+  flat?: boolean;
   shortcutsActive?: boolean;
   executorKind?: 'bot' | 'flow';
   bot?: Bot;
@@ -270,15 +271,15 @@ export function AttentionCardView(props: {
       class={[
         'inline-attention-card',
         'sem-attention-card',
-        { 'is-danger': isHighRisk(), 'is-inbox': props.surface === 'inbox' },
+        { 'is-danger': isHighRisk(), 'is-inbox': props.surface === 'inbox', 'is-flat': props.flat === true },
       ]}
-      tabindex={props.pending ? 0 : undefined}
+      tabindex={props.pending && !props.flat ? 0 : undefined}
       onKeyDown={(event) => {
         if (!props.pending || event.isComposing || props.actionPending) return;
         const targetEl = event.target as HTMLElement | null;
         const insideEditable = Boolean(targetEl?.closest('input, textarea, select'));
         const insideInteractive = Boolean(targetEl?.closest('button, a, input, textarea, select'));
-        // Safety invariant (D1): Enter never instant-approves high-risk or truncated cards.
+        // Safety invariant: Enter never instant-approves high-risk or truncated cards.
         if (
           isApproval() &&
           !isHighRisk() &&
@@ -289,7 +290,7 @@ export function AttentionCardView(props: {
         ) {
           event.preventDefault();
           handlePrimaryAllow();
-        } else if (event.key === 'Escape' && !insideEditable) {
+        } else if (!props.flat && event.key === 'Escape' && !insideEditable) {
           event.preventDefault();
           handleDeny();
         }
@@ -661,7 +662,7 @@ export function AttentionCardView(props: {
         </div>
       </Show>
 
-      <Show when={props.surface === 'inbox'}>
+      <Show when={props.surface === 'inbox' && !props.flat}>
         <div class="sem-inbox-meta">
           <span class="muted">
             {t('desktop.operations.requested')} {timestamp(props.item.createdAt, language())}

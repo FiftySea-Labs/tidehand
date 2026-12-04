@@ -54,6 +54,7 @@ export const enDesktopCore = defineMessages('desktop', {
   'desktop.bots.tone.rose': 'Rose',
   'desktop.bots.tone.ink': 'Ink',
   'desktop.nav.shortcut.search': 'Global search',
+  'desktop.nav.shortcut.openInbox': 'Open Inbox',
   'desktop.nav.shortcut.toggleSidebar': 'Toggle sidebar',
   'desktop.nav.shortcut.toggleInspector': 'Toggle inspector',
   'desktop.nav.shortcut.newItem': 'New BOT or Flow',

@@ -1,5 +1,11 @@
 import { writeFile } from 'node:fs/promises';
-import { getRemoteActionKind, RemoteProtocolError } from '@tidehand/remote-protocol';
+import {
+  buildLegacyInboxSnapshot,
+  getRemoteActionKind,
+  RemoteProtocolError,
+  type LegacyAttentionInput,
+  type UnifiedInboxSnapshot,
+} from '@tidehand/remote-protocol';
 import { HostError, type Data, type HostResponse, type ObjectRef } from '../../shared/host';
 import { classifyAttachment } from '../domains/attachments';
 import {
@@ -269,6 +275,11 @@ export function createHostRouter(options: HostRouterOptions) {
       case 'attention.list':
       case 'runs.list':
         return { ok: true, value: [] };
+      case 'inbox.snapshot':
+        return {
+          ok: true,
+          value: buildLegacyInboxSnapshot({ attentions: [] }),
+        };
       case 'schedules.list':
         return { ok: true, value: { rules: [], occurrences: [] } };
       case 'composer.mentionCatalog': {
@@ -480,6 +491,21 @@ export function createHostRouter(options: HostRouterOptions) {
           !session.rpc.hasNegotiatedCapability('composer-ux-v1')
         ) {
           return await tryLegacyMentionCatalogFallback(activeHostId, input, remoteClients);
+        }
+      }
+      // Fast-path fallback when connected to a legacy remote host predating `unified-inbox-v1`.
+      if (action === 'inbox.snapshot') {
+        const session = remoteClients.getSession(activeHostId);
+        if (
+          session &&
+          typeof session.rpc?.hasNegotiatedCapability === 'function' &&
+          !session.rpc.hasNegotiatedCapability('unified-inbox-v1')
+        ) {
+          const attentions = await remoteClients
+            .invokeHost<LegacyAttentionInput[]>(activeHostId, 'attention.list', {})
+            .catch(() => [] as LegacyAttentionInput[]);
+          const value: UnifiedInboxSnapshot = buildLegacyInboxSnapshot({ attentions });
+          return { ok: true, value };
         }
       }
       const value = await remoteClients.invokeHost(activeHostId, action, input);

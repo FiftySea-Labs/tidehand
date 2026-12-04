@@ -11,6 +11,7 @@ import type { EntityAvatarConfig } from '@tidehand/avatar-kit';
 import type { MentionCandidate, StructuredContextRef } from '@tidehand/composer-kit';
 import { reconcileReconnectedHost } from '@tidehand/remote-client';
 import {
+  buildLegacyInboxSnapshot,
   formatRemoteScheduleHuman,
   isIosAtsSafeDirectEndpoint,
   RemoteProtocolError,
@@ -22,6 +23,13 @@ import {
   type EffectiveAclView,
   type FlowGraphOp,
   type InboundWebhookSummary,
+  type InboxBatchActionResponse,
+  type InboxBatchActionType,
+  type InboxBatchTarget,
+  type InboxDismissResponse,
+  type InboxMarkAllReadResponse,
+  type InboxUndoResponse,
+  type LegacyAttentionInput,
   type MobileAppState,
   type MobileLocationSnapshot,
   type MobileNetworkKind,
@@ -31,6 +39,7 @@ import {
   type RelayEnvironment,
   type RemoteRpcClient,
   type RemoteTopic,
+  type UnifiedInboxSnapshot,
   type WebhookDeliveryLogPublic,
   type WebhookRelayStatusSummary,
 } from '@tidehand/remote-protocol';
@@ -474,6 +483,16 @@ interface RemoteAppContextValue {
   } | null>;
   submitA2uiAction: (input: A2uiSurfaceActionInput) => Promise<void>;
   respondSwitchOffer: (params: { runId: string; accept: boolean; candidateIndex?: number }) => Promise<void>;
+  fetchUnifiedInbox: (hostId?: string) => Promise<UnifiedInboxSnapshot | null>;
+  dismissInboxItems: (itemIds: string[], hostId?: string) => Promise<InboxDismissResponse>;
+  undismissInboxItems: (itemIds: string[], hostId?: string) => Promise<{ restoredCount: number }>;
+  runInboxBatchAction: (
+    action: InboxBatchActionType,
+    targets: InboxBatchTarget[],
+    hostId?: string,
+  ) => Promise<InboxBatchActionResponse>;
+  markAllInboxRead: (scope?: 'all' | 'bots' | 'groups', hostId?: string) => Promise<InboxMarkAllReadResponse>;
+  undoInboxAction: (undoToken: string, hostId?: string) => Promise<InboxUndoResponse>;
   getFlowDetail: (flowId: string) => Promise<{ flow: MobileFlowSummary; history: MobileFlowRunRecord[] } | null>;
   getFlowVersion: (flowId: string, version: number) => Promise<MobileFlowSummary | null>;
   attachFlowRun: (
@@ -1319,6 +1338,19 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
       }
 
       rpc.onTopicEvent((ev) => {
+        if (ev.topic === 'attention:inbox' && ev.type === 'inbox.changed') {
+          if (rpc.hasNegotiatedCapability('unified-inbox-v1')) {
+            void rpc
+              .invoke<UnifiedInboxSnapshot>('inbox.snapshot', { includeResolved: true })
+              .then((snap) => {
+                if (snap) {
+                  useAttentionStore.getState().syncUnifiedInbox(hostId, snap, activeHostRef.current?.hostId);
+                }
+              })
+              .catch(() => {});
+          }
+          return;
+        }
         if (activeHostRef.current?.hostId !== hostId) return;
         if (ev.topic === 'host:status' && ev.type === 'acl.updated') {
           const nextAcl = (ev.payload as { effectiveAcl?: EffectiveAclView }).effectiveAcl;
@@ -1650,6 +1682,7 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
               flows?: MobileFlowSummary[];
               schedules?: MobileScheduleSummary[];
               attentions?: MobileAttentionItem[];
+              inboxSnapshot?: UnifiedInboxSnapshot;
             }>('remote.syncSnapshot', { sinceRevision: 0, sinceAclVersion: -1 })
             .catch(() => null)
         : Promise.resolve(null);
@@ -1673,6 +1706,11 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
         };
         if (Array.isArray(snapshot.attentions)) {
           attList = attCtrl ? attCtrl.hydrate(snapshot.attentions) : snapshot.attentions;
+        }
+        if (snapshot.inboxSnapshot && typeof snapshot.inboxSnapshot === 'object') {
+          useAttentionStore.getState().syncUnifiedInbox(hostId, snapshot.inboxSnapshot, activeHostRef.current?.hostId);
+        } else {
+          useAttentionStore.getState().syncUnifiedInbox(hostId, null, activeHostRef.current?.hostId);
         }
       } else {
         // Legacy host fallback without `sync-v1`: run lists in parallel in a single round.
@@ -2408,6 +2446,7 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
       await hostManager.switchActiveHost(hostId).catch(() => {});
       setActiveHost(cred);
       activeHostRef.current = cred;
+      useAttentionStore.getState().setActiveHostUnifiedInbox(cred.hostId);
       clearActiveWorkspaceView();
       void hydrateOfflineSkeleton(hostId);
       await poolRef.current?.switchActiveHost(hostId).catch(() => {});
@@ -3996,6 +4035,105 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
     [getActiveRpc],
   );
 
+  const resolveHostRpc = useCallback(
+    (targetHostId?: string): { rpc: RemoteRpcClient; resolvedHostId: string } | null => {
+      const resolvedHostId = targetHostId || activeHostRef.current?.hostId;
+      if (!resolvedHostId) return null;
+      const conn = connectionsByHostRef.current.get(resolvedHostId);
+      if (conn?.rpc) return { rpc: conn.rpc, resolvedHostId };
+      const activeRpc = getActiveRpc();
+      if (activeRpc && resolvedHostId === activeHostRef.current?.hostId) {
+        return { rpc: activeRpc, resolvedHostId };
+      }
+      return null;
+    },
+    [getActiveRpc],
+  );
+
+  const fetchUnifiedInbox = useCallback(
+    async (targetHostId?: string): Promise<UnifiedInboxSnapshot | null> => {
+      const resolved = resolveHostRpc(targetHostId);
+      if (!resolved) return null;
+      const { rpc, resolvedHostId } = resolved;
+      if (rpc.hasNegotiatedCapability('unified-inbox-v1')) {
+        try {
+          const snap = await rpc.invoke<UnifiedInboxSnapshot>('inbox.snapshot', { includeResolved: true });
+          useAttentionStore.getState().syncUnifiedInbox(resolvedHostId, snap, activeHostRef.current?.hostId);
+          return snap;
+        } catch {
+          return null;
+        }
+      }
+      // Graceful legacy host fallback without `unified-inbox-v1`.
+      const rawAttentions = useAttentionStore.getState().attentions as unknown as LegacyAttentionInput[];
+      const roster = useRosterStore.getState();
+      const flowState = useFlowStore.getState();
+      const botNames = new Map(roster.bots.map((b) => [b.id, b.name]));
+      const flowNames = new Map(flowState.flows.map((f) => [f.id, f.name]));
+      return buildLegacyInboxSnapshot({ attentions: rawAttentions, botNames, flowNames });
+    },
+    [resolveHostRpc],
+  );
+
+  const dismissInboxItems = useCallback(
+    async (itemIds: string[], targetHostId?: string): Promise<InboxDismissResponse> => {
+      const resolved = resolveHostRpc(targetHostId);
+      if (!resolved) throw new RemoteProtocolError('HOST_OFFLINE');
+      const res = await resolved.rpc.invoke<InboxDismissResponse>('inbox.dismiss', { itemIds });
+      void fetchUnifiedInbox(resolved.resolvedHostId);
+      return res;
+    },
+    [fetchUnifiedInbox, resolveHostRpc],
+  );
+
+  const undismissInboxItems = useCallback(
+    async (itemIds: string[], targetHostId?: string): Promise<{ restoredCount: number }> => {
+      const resolved = resolveHostRpc(targetHostId);
+      if (!resolved) throw new RemoteProtocolError('HOST_OFFLINE');
+      const res = await resolved.rpc.invoke<{ restoredCount: number }>('inbox.undismiss', { itemIds });
+      void fetchUnifiedInbox(resolved.resolvedHostId);
+      return res;
+    },
+    [fetchUnifiedInbox, resolveHostRpc],
+  );
+
+  const runInboxBatchAction = useCallback(
+    async (
+      action: InboxBatchActionType,
+      targets: InboxBatchTarget[],
+      targetHostId?: string,
+    ): Promise<InboxBatchActionResponse> => {
+      const resolved = resolveHostRpc(targetHostId);
+      if (!resolved) throw new RemoteProtocolError('HOST_OFFLINE');
+      const res = await resolved.rpc.invoke<InboxBatchActionResponse>('inbox.batchAction', { action, targets });
+      void fetchUnifiedInbox(resolved.resolvedHostId);
+      return res;
+    },
+    [fetchUnifiedInbox, resolveHostRpc],
+  );
+
+  const markAllInboxRead = useCallback(
+    async (scope: 'all' | 'bots' | 'groups' = 'all', targetHostId?: string): Promise<InboxMarkAllReadResponse> => {
+      const resolved = resolveHostRpc(targetHostId);
+      if (!resolved) throw new RemoteProtocolError('HOST_OFFLINE');
+      const res = await resolved.rpc.invoke<InboxMarkAllReadResponse>('inbox.markAllRead', { scope });
+      void fetchUnifiedInbox(resolved.resolvedHostId);
+      return res;
+    },
+    [fetchUnifiedInbox, resolveHostRpc],
+  );
+
+  const undoInboxAction = useCallback(
+    async (undoToken: string, targetHostId?: string): Promise<InboxUndoResponse> => {
+      const resolved = resolveHostRpc(targetHostId);
+      if (!resolved) throw new RemoteProtocolError('HOST_OFFLINE');
+      const res = await resolved.rpc.invoke<InboxUndoResponse>('inbox.undo', { undoToken });
+      void fetchUnifiedInbox(resolved.resolvedHostId);
+      return res;
+    },
+    [fetchUnifiedInbox, resolveHostRpc],
+  );
+
   const listBotWaits = useCallback(
     async (botId: string): Promise<BotEventWaitPublic[]> => {
       const rpc = getActiveRpc();
@@ -5509,6 +5647,12 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
       getAttentionFullPayload,
       submitA2uiAction,
       respondSwitchOffer,
+      fetchUnifiedInbox,
+      dismissInboxItems,
+      undismissInboxItems,
+      runInboxBatchAction,
+      markAllInboxRead,
+      undoInboxAction,
       getFlowDetail,
       getFlowVersion,
       attachFlowRun,
@@ -5684,6 +5828,12 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
       getAttentionFullPayload,
       submitA2uiAction,
       respondSwitchOffer,
+      fetchUnifiedInbox,
+      dismissInboxItems,
+      undismissInboxItems,
+      runInboxBatchAction,
+      markAllInboxRead,
+      undoInboxAction,
       getFlowDetail,
       getFlowVersion,
       attachFlowRun,

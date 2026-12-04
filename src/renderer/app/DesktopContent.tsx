@@ -34,6 +34,7 @@ export function DesktopContent(props: {
   panel: WorkspacePanel;
   onNew: (kind: 'newBot' | 'newGroupChat' | 'newGroup' | 'newFlow' | 'newSchedule') => void;
   onConnectRemoteHost?: () => void;
+  onCloseInbox?: () => void;
   remoteActive?: boolean;
   canManage?: boolean;
   setting: SettingsPage;
@@ -95,7 +96,7 @@ export function DesktopContent(props: {
               />
             </Match>
             <Match when={props.page === 'inbox'}>
-              <DesktopAttention />
+              <DesktopAttention remoteActive={props.remoteActive} onClose={props.onCloseInbox} />
             </Match>
             <Match when={props.page === 'settings'}>
               <Settings

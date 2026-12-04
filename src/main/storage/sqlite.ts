@@ -342,6 +342,16 @@ const migrations: Array<string | ((db: DatabaseSync) => void)> = [
   CREATE INDEX IF NOT EXISTS idx_records_memory_snapshots_bot
     ON records(json_extract(body, '$.botId'), json_extract(body, '$.sessionId'))
     WHERE scope = 'memory_session_snapshots';`,
+  // Migration 12: Partial expression indexes for O(log N) Unified Inbox aggregation and triage ledger reads.
+  `CREATE INDEX IF NOT EXISTS idx_records_memory_candidates_status
+    ON records(json_extract(body, '$.status'), json_extract(body, '$.createdAt'))
+    WHERE scope = 'memory_candidates';
+  CREATE INDEX IF NOT EXISTS idx_records_follow_ups_status
+    ON records(json_extract(body, '$.status'), json_extract(body, '$.updatedAt'))
+    WHERE scope = 'follow_ups';
+  CREATE INDEX IF NOT EXISTS idx_records_inbox_triage_principal
+    ON records(json_extract(body, '$.principalId'), json_extract(body, '$.updatedAt'))
+    WHERE scope = 'inbox_triage';`,
 ];
 
 export function openWorkspace(

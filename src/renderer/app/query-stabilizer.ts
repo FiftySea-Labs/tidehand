@@ -95,6 +95,31 @@ export function inferWatchedScopes(action: string): readonly string[] | null {
   if (action.startsWith('attention.')) {
     return ['attention_requests', 'attention_responses', 'runs'];
   }
+  if (action.startsWith('inbox.')) {
+    // Watch every domain table contributing to Unified Inbox while strictly excluding high-frequency `runs:delta`.
+    return [
+      'inbox_triage',
+      'attention_requests',
+      'attention_responses',
+      'runs',
+      'memory_candidates',
+      'follow_ups',
+      'pending_briefings',
+      'bot_sessions',
+      'group_sessions',
+      'bots',
+      'flows',
+      'group_chats',
+      'model_connections',
+      'channels',
+      'schedule_occurrences',
+      'workspace_watchers',
+      'proactive_configs',
+      'remote_devices',
+      'browser_profiles',
+      'computer_use_settings',
+    ];
+  }
   if (action === 'conversations.page' || action === 'conversations.search') {
     // Streaming text deltas live in `runs.list`; messages only change on send/settle/rewind.
     return ['messages', 'bot_sessions'];

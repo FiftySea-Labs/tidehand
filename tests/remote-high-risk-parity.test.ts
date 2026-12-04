@@ -50,7 +50,7 @@ describe('Remote L1 high-risk confirmation parity and human-readable error copy'
       'src/renderer/features/bots/RewindPreviewModal.tsx',
       'src/renderer/shared/execution/TurnChangesCard.tsx',
       'src/renderer/shared/execution/InlineAttentionCard.tsx',
-      'src/renderer/features/operations/DesktopAttention.tsx',
+      'src/renderer/features/operations/inbox/InboxPage.tsx',
       'src/renderer/shared/inspector/InspectorCapabilities.tsx',
       'src/renderer/features/settings/McpSettings.tsx',
       'src/renderer/features/settings/SkillSettings.tsx',

@@ -33,6 +33,7 @@ export const DESKTOP_REMOTE_CAPABILITY_LIST = [
   'proactive-v1',
   'webhook-remote-v1',
   'memory-lifecycle-v1',
+  'unified-inbox-v1',
 ] as const;
 
 export const DESKTOP_REMOTE_CAPABILITIES: ReadonlySet<string> = new Set(DESKTOP_REMOTE_CAPABILITY_LIST);

@@ -414,3 +414,77 @@ export function queryRunsForGroupChat(store: Store, groupChatId: string): Run[] 
     .filter((run) => run.request.trigger === 'group_message' && run.request.target.groupChatId === groupChatId)
     .sort((a, b) => (b.createdAt ?? 0) - (a.createdAt ?? 0));
 }
+
+/** Queries pending memory candidates across all BOTs using `idx_records_memory_candidates_status`. */
+export function queryPendingMemoryCandidates<T extends Item & { status: string; createdAt: number }>(
+  store: Store,
+  limit = 200,
+): T[] {
+  const db = getDb(store);
+  if (db) {
+    const rows = db
+      .prepare(
+        `SELECT body FROM records
+         WHERE scope = 'memory_candidates'
+           AND json_extract(body, '$.status') = 'pending'
+         ORDER BY json_extract(body, '$.createdAt') DESC
+         LIMIT ?`,
+      )
+      .all(limit) as Array<{ body: string }>;
+    return rows.map((row) => JSON.parse(row.body) as T);
+  }
+  return store
+    .list<T>('memory_candidates')
+    .filter((row) => row.status === 'pending')
+    .sort((a, b) => b.createdAt - a.createdAt)
+    .slice(0, limit);
+}
+
+/** Queries open follow-ups across all BOTs using `idx_records_follow_ups_status`. */
+export function queryOpenFollowUps<T extends Item & { status: string; updatedAt: number }>(
+  store: Store,
+  limit = 200,
+): T[] {
+  const db = getDb(store);
+  if (db) {
+    const rows = db
+      .prepare(
+        `SELECT body FROM records
+         WHERE scope = 'follow_ups'
+           AND json_extract(body, '$.status') IN ('pending', 'queued', 'awaiting', 'failed')
+         ORDER BY json_extract(body, '$.updatedAt') DESC
+         LIMIT ?`,
+      )
+      .all(limit) as Array<{ body: string }>;
+    return rows.map((row) => JSON.parse(row.body) as T);
+  }
+  const open = new Set(['pending', 'queued', 'awaiting', 'failed']);
+  return store
+    .list<T>('follow_ups')
+    .filter((row) => open.has(row.status))
+    .sort((a, b) => b.updatedAt - a.updatedAt)
+    .slice(0, limit);
+}
+
+/** Queries persisted Unified Inbox triage receipts for one principal using `idx_records_inbox_triage_principal`. */
+export function queryInboxTriageRecords<T extends Item & { principalId: string; updatedAt: number }>(
+  store: Store,
+  principalId: string,
+): T[] {
+  const db = getDb(store);
+  if (db) {
+    const rows = db
+      .prepare(
+        `SELECT body FROM records
+         WHERE scope = 'inbox_triage'
+           AND json_extract(body, '$.principalId') = ?
+         ORDER BY json_extract(body, '$.updatedAt') DESC`,
+      )
+      .all(principalId) as Array<{ body: string }>;
+    return rows.map((row) => JSON.parse(row.body) as T);
+  }
+  return store
+    .list<T>('inbox_triage')
+    .filter((row) => row.principalId === principalId)
+    .sort((a, b) => b.updatedAt - a.updatedAt);
+}

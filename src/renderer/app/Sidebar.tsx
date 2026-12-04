@@ -613,6 +613,23 @@ export function Sidebar(props: {
           >
             <Icon name="search" />
           </button>
+          <a
+            id="workspace-inbox"
+            class="icon-button outlined sidebar-inbox-btn"
+            href={href('inbox')}
+            aria-label={attention() > 0 ? t('inbox.badge.aria', { count: attention() }) : t('inbox.badge.emptyAria')}
+            aria-keyshortcuts="Meta+Shift+I Control+Shift+I"
+            aria-current={props.page === 'inbox' ? 'page' : undefined}
+            title={attention() > 0 ? t('inbox.badge.aria', { count: attention() }) : t('desktop.base.inbox')}
+            onClick={props.onNavigate}
+          >
+            <Icon name="inbox" />
+            <Show when={attention() > 0}>
+              <span class="sidebar-inbox-badge" aria-hidden="true">
+                {attention() > 99 ? '99+' : attention()}
+              </span>
+            </Show>
+          </a>
           <Show when={props.canCreate !== false}>
             <button
               class="icon-button outlined sidebar-new"

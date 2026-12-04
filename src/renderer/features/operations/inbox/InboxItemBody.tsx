@@ -1,0 +1,462 @@
+import type { UnifiedInboxItem } from '@tidehand/remote-protocol';
+import { createSignal, Match, Show, Switch } from 'solid-js';
+import { go } from '../../../app/navigation';
+import { usePreferences } from '../../../i18n/preferences';
+import { AttentionCardView } from '../../../shared/execution/AttentionCardView';
+import { Action } from '../../../ui/components';
+import { Icon } from '../../../ui/icons';
+import type { AttentionItem } from '../live-types';
+
+export interface InboxItemHandlers {
+  onRespondAttention: (
+    item: AttentionItem,
+    decision: 'allow' | 'deny',
+    options?: { answer?: string; rememberForSession?: boolean; rememberRule?: boolean },
+  ) => void;
+  onDismiss: (item: UnifiedInboxItem) => void;
+  onRetryRun: (item: UnifiedInboxItem) => void;
+  onSwitchOfferRespond: (runId: string, accept: boolean) => void;
+  onDecidePairing: (requestId: string, approve: boolean) => void;
+  onReleaseBrowserLock: (profileKey: string) => void;
+  onOpenBrowserProfile: (profileKey: string) => void;
+  onOpenMacPrivacy: (area: string) => void;
+  onApplyMemory: (item: UnifiedInboxItem, editedText?: string, tier?: 'essential' | 'searchable') => void;
+  onRejectMemory: (item: UnifiedInboxItem) => void;
+  onFollowUpReply: (item: UnifiedInboxItem, text: string) => void;
+  onFollowUpClose: (item: UnifiedInboxItem, mode: 'close' | 'ignore') => void;
+  onProactiveAction: (item: UnifiedInboxItem, action: 'dismiss' | 'throttle' | 'pause') => void;
+  onResumeAutomation: (item: UnifiedInboxItem) => void;
+}
+
+/**
+ * Renders the type-specific body and inline actions inside a flat single-surface triage card.
+ * Uses `<Switch>`/`<Match>` with reactive accessors so in-place payload updates always stay live.
+ */
+export function InboxItemBody(props: {
+  item: UnifiedInboxItem;
+  busy: boolean;
+  remoteActive?: boolean;
+  error?: unknown;
+  handlers: InboxItemHandlers;
+}) {
+  const { t } = usePreferences();
+  const translate = (key: string, params?: Record<string, string | number>) =>
+    (t as (k: string, p?: Record<string, string | number>) => string)(key, params);
+
+  const [techOpen, setTechOpen] = createSignal(false);
+  const [editingMemory, setEditingMemory] = createSignal(false);
+  const [memoryDraft, setMemoryDraft] = createSignal('');
+  const [replyingFollowUp, setReplyingFollowUp] = createSignal(false);
+  const [replyDraft, setReplyDraft] = createSignal('');
+
+  const item = () => props.item;
+  const payload = () => item().payload ?? {};
+  const isReadOnlyRemote = () => Boolean(props.remoteActive && item().availability === 'read_only_remote');
+  const embeddedAttention = () => payload().attention as AttentionItem | undefined;
+
+  const isFlowFailure = () => item().kind === 'failed_flow_run';
+  const browserAuth = () => payload().browserAuthRequired as { profileKey?: string; profileName?: string } | undefined;
+  const techText = () => {
+    const errorDetail = payload().errorDetail as
+      | { errRef?: string; protocolMessage?: string; reason?: string }
+      | undefined;
+    const rawError = typeof payload().error === 'string' ? payload().error : undefined;
+    return [
+      rawError,
+      errorDetail?.reason,
+      errorDetail?.protocolMessage,
+      errorDetail?.errRef ? `ref: ${errorDetail.errRef}` : '',
+    ]
+      .filter(Boolean)
+      .join('\n');
+  };
+
+  const pairingInfo = () =>
+    payload().pairing as
+      | {
+          requestId?: string;
+          platform?: string;
+          source?: string;
+          verifyCode?: string;
+        }
+      | undefined;
+
+  const missingAreas = () => (payload().missingAreas as string[] | undefined) ?? [];
+  const targetSettingsRoute = () =>
+    item().kind === 'model_auth_issue'
+      ? 'settings/models'
+      : item().kind === 'channel_error'
+        ? 'settings/channels'
+        : 'settings/capabilities';
+
+  const memoryFullText = () => String(payload().text ?? item().summary);
+  const memoryPreviousText = () => (typeof payload().previousText === 'string' ? payload().previousText : undefined);
+  const isFeedbackBlock = () => payload().subkind === 'feedback_block';
+
+  return (
+    <Switch
+      fallback={
+        <div class="uinbox-inline-row">
+          <div class="uinbox-inline-copy">
+            <p class="uinbox-inline-title">{item().title}</p>
+            <Show when={item().summary && item().summary !== item().title}>
+              <p class="uinbox-inline-sub">{item().summary}</p>
+            </Show>
+          </div>
+          <div class="uinbox-inline-actions">
+            <Show when={isFeedbackBlock()}>
+              <Action disabled={props.busy} onClick={() => props.handlers.onProactiveAction(item(), 'throttle')}>
+                {translate('inbox.action.throttle')}
+              </Action>
+              <Action disabled={props.busy} onClick={() => props.handlers.onProactiveAction(item(), 'pause')}>
+                {translate('inbox.action.pause')}
+              </Action>
+            </Show>
+            <Action
+              primary
+              disabled={props.busy}
+              onClick={() =>
+                isFeedbackBlock()
+                  ? props.handlers.onProactiveAction(item(), 'dismiss')
+                  : props.handlers.onDismiss(item())
+              }
+            >
+              {translate('inbox.action.dismiss')}
+            </Action>
+          </div>
+        </div>
+      }
+    >
+      {/* 1. Attention-backed items (tool approvals, structured inputs, interactive browser handoffs) */}
+      <Match
+        when={
+          (item().kind === 'attention_approval' ||
+            item().kind === 'attention_input' ||
+            item().kind === 'browser_handoff') &&
+          embeddedAttention()
+        }
+      >
+        {(att) => (
+          <AttentionCardView
+            item={att()}
+            surface="inbox"
+            flat
+            pending
+            actionPending={props.busy}
+            error={props.error}
+            onRespond={props.handlers.onRespondAttention}
+          />
+        )}
+      </Match>
+
+      {/* 2. Standalone manual browser human-takeover lock */}
+      <Match when={item().kind === 'browser_handoff' && payload().manualTakeover === true}>
+        <div class="uinbox-inline-row">
+          <div class="uinbox-inline-copy">
+            <p class="uinbox-inline-title">{item().title}</p>
+            <p class="uinbox-inline-sub">{item().summary}</p>
+          </div>
+          <div class="uinbox-inline-actions">
+            <Action
+              disabled={props.busy}
+              onClick={() => props.handlers.onOpenBrowserProfile(String(payload().profileKey ?? 'default'))}
+            >
+              {translate('inbox.action.openBrowser')}
+            </Action>
+            <Action
+              primary
+              disabled={props.busy}
+              onClick={() => props.handlers.onReleaseBrowserLock(String(payload().profileKey ?? 'default'))}
+            >
+              {translate('inbox.action.releaseBrowserLock')}
+            </Action>
+          </div>
+        </div>
+      </Match>
+
+      {/* 3. Model switch offer */}
+      <Match when={item().kind === 'switch_offer'}>
+        <div class="uinbox-inline-row">
+          <div class="uinbox-inline-copy">
+            <p class="uinbox-inline-title">{item().title}</p>
+            <p class="uinbox-inline-sub">{item().summary}</p>
+          </div>
+          <div class="uinbox-inline-actions">
+            <Action
+              disabled={props.busy}
+              onClick={() => props.handlers.onSwitchOfferRespond(String(payload().runId ?? item().ref), false)}
+            >
+              {translate('inbox.action.dismiss')}
+            </Action>
+            <Action
+              primary
+              disabled={props.busy}
+              onClick={() => props.handlers.onSwitchOfferRespond(String(payload().runId ?? item().ref), true)}
+            >
+              {translate('inbox.action.switchAndRetry')}
+            </Action>
+          </div>
+        </div>
+      </Match>
+
+      {/* 4. Host-local remote device pairing request */}
+      <Match when={item().kind === 'remote_pairing'}>
+        <div class="uinbox-inline-row">
+          <div class="uinbox-inline-copy">
+            <p class="uinbox-inline-title">{item().title}</p>
+            <p class="uinbox-inline-sub">
+              {translate('inbox.status.pairingMeta', {
+                platform: pairingInfo()?.platform ?? 'device',
+                source: pairingInfo()?.source ?? 'relay',
+              })}{' '}
+              <span class="uinbox-code-badge">{pairingInfo()?.verifyCode ?? ''}</span>
+            </p>
+          </div>
+          <div class="uinbox-inline-actions">
+            <Action
+              disabled={props.busy}
+              onClick={() => props.handlers.onDecidePairing(pairingInfo()?.requestId ?? item().ref, false)}
+            >
+              {translate('inbox.action.rejectPairing')}
+            </Action>
+            <Action
+              primary
+              disabled={props.busy}
+              onClick={() => props.handlers.onDecidePairing(pairingInfo()?.requestId ?? item().ref, true)}
+            >
+              {translate('inbox.action.approvePairing')}
+            </Action>
+          </div>
+        </div>
+      </Match>
+
+      {/* 5. Failed BOT turn or Flow run */}
+      <Match when={item().kind === 'failed_bot_turn' || item().kind === 'failed_flow_run'}>
+        <div class="uinbox-inline-row">
+          <div class="uinbox-inline-copy">
+            <p class="uinbox-inline-title">{item().title}</p>
+            <Show when={techText()}>
+              <button
+                type="button"
+                class="uinbox-tech-toggle"
+                aria-expanded={techOpen() ? 'true' : 'false'}
+                onClick={() => setTechOpen((v) => !v)}
+              >
+                <Icon name={techOpen() ? 'down' : 'next'} size="xs" />
+                <span>{t('desktop.operations.diagnosticDetails')}</span>
+              </button>
+            </Show>
+          </div>
+          <div class="uinbox-inline-actions">
+            <Action disabled={props.busy} onClick={() => props.handlers.onDismiss(item())}>
+              {translate('inbox.action.dismiss')}
+            </Action>
+            <Show when={isFlowFailure() && browserAuth()?.profileKey && !props.remoteActive}>
+              <Action
+                disabled={props.busy}
+                onClick={() => props.handlers.onOpenBrowserProfile(browserAuth()!.profileKey!)}
+              >
+                {translate('inbox.action.openBrowser')}
+              </Action>
+            </Show>
+            <Show when={item().batchActions.includes('retry_run')}>
+              <Action primary disabled={props.busy} onClick={() => props.handlers.onRetryRun(item())}>
+                {translate(isFlowFailure() ? 'inbox.action.rerun' : 'inbox.action.retry')}
+              </Action>
+            </Show>
+          </div>
+        </div>
+        <Show when={techOpen() && techText()}>
+          <pre class="uinbox-tech-pre">{techText()}</pre>
+        </Show>
+      </Match>
+
+      {/* 6. Persistent health alerts */}
+      <Match
+        when={
+          item().kind === 'model_auth_issue' ||
+          item().kind === 'channel_error' ||
+          item().kind === 'cua_permission_missing'
+        }
+      >
+        <div class="uinbox-inline-row">
+          <div class="uinbox-inline-copy">
+            <p class="uinbox-inline-title">{item().title}</p>
+            <p class="uinbox-inline-sub">{item().summary}</p>
+          </div>
+          <div class="uinbox-inline-actions">
+            <Action disabled={props.busy} onClick={() => props.handlers.onDismiss(item())}>
+              {translate('inbox.action.dismiss')}
+            </Action>
+            <Show
+              when={!isReadOnlyRemote()}
+              fallback={
+                <span class="uinbox-readonly-note">
+                  <Icon name="monitor" size="xs" />
+                  <span>{translate('inbox.status.readOnlyRemote')}</span>
+                </span>
+              }
+            >
+              <Show
+                when={item().kind === 'cua_permission_missing'}
+                fallback={
+                  <Action primary onClick={() => go(targetSettingsRoute())}>
+                    {translate('inbox.action.openSettings')}
+                  </Action>
+                }
+              >
+                <Action
+                  primary
+                  disabled={props.busy}
+                  onClick={() => props.handlers.onOpenMacPrivacy(missingAreas()[0] ?? 'screen')}
+                >
+                  {translate('inbox.action.openPrivacy')}
+                </Action>
+              </Show>
+            </Show>
+          </div>
+        </div>
+      </Match>
+
+      {/* 7. Schedule / watcher / proactive budget pause */}
+      <Match when={item().kind === 'schedule_or_watcher_paused'}>
+        <div class="uinbox-inline-row">
+          <div class="uinbox-inline-copy">
+            <p class="uinbox-inline-title">{item().title}</p>
+            <p class="uinbox-inline-sub">{item().summary}</p>
+          </div>
+          <div class="uinbox-inline-actions">
+            <Action disabled={props.busy} onClick={() => props.handlers.onDismiss(item())}>
+              {translate('inbox.action.dismiss')}
+            </Action>
+            <Show when={payload().kind === 'watcher'}>
+              <Action primary disabled={props.busy} onClick={() => props.handlers.onResumeAutomation(item())}>
+                {translate('inbox.action.resumeAutomation')}
+              </Action>
+            </Show>
+          </div>
+        </div>
+      </Match>
+
+      {/* 8. Pending memory candidate */}
+      <Match when={item().kind === 'memory_candidate'}>
+        <Show
+          when={editingMemory()}
+          fallback={
+            <div class="uinbox-inline-row">
+              <div class="uinbox-inline-copy">
+                <Show when={memoryPreviousText()}>{(prev) => <span class="uinbox-diff-prev">{prev()}</span>}</Show>
+                <p class="uinbox-inline-title">{memoryFullText()}</p>
+                <p class="uinbox-inline-sub">
+                  {translate(memoryPreviousText() ? 'inbox.status.memoryUpdate' : 'inbox.status.memoryNew')}
+                </p>
+              </div>
+              <div class="uinbox-inline-actions">
+                <Action
+                  disabled={props.busy}
+                  onClick={() => {
+                    setMemoryDraft(memoryFullText());
+                    setEditingMemory(true);
+                  }}
+                >
+                  {translate('inbox.action.edit')}
+                </Action>
+                <Action disabled={props.busy} onClick={() => props.handlers.onRejectMemory(item())}>
+                  {translate('inbox.action.reject')}
+                </Action>
+                <Action primary disabled={props.busy} onClick={() => props.handlers.onApplyMemory(item())}>
+                  {translate('inbox.action.apply')}
+                </Action>
+              </div>
+            </div>
+          }
+        >
+          <textarea
+            class="uinbox-quick-textarea"
+            value={memoryDraft()}
+            placeholder={translate('inbox.editMemoryPlaceholder')}
+            onInput={(e) => setMemoryDraft(e.currentTarget.value)}
+          />
+          <div class="uinbox-inline-actions">
+            <Action disabled={props.busy} onClick={() => setEditingMemory(false)}>
+              {translate('inbox.action.cancel')}
+            </Action>
+            <Action
+              primary
+              disabled={props.busy || !memoryDraft().trim()}
+              onClick={() => {
+                props.handlers.onApplyMemory(item(), memoryDraft().trim());
+                setEditingMemory(false);
+              }}
+            >
+              {translate('inbox.action.saveApply')}
+            </Action>
+          </div>
+        </Show>
+      </Match>
+
+      {/* 9. Follow-up item */}
+      <Match when={item().kind === 'follow_up'}>
+        <div class="uinbox-inline-row">
+          <div class="uinbox-inline-copy">
+            <p class="uinbox-inline-title">{item().title}</p>
+            <Show when={item().summary && item().summary !== item().title}>
+              <p class="uinbox-inline-sub">{item().summary}</p>
+            </Show>
+          </div>
+          <Show when={!replyingFollowUp()}>
+            <div class="uinbox-inline-actions">
+              <Action disabled={props.busy} onClick={() => props.handlers.onFollowUpClose(item(), 'close')}>
+                {translate('inbox.action.close')}
+              </Action>
+              <Action
+                primary
+                disabled={props.busy}
+                onClick={() => {
+                  setReplyDraft('');
+                  setReplyingFollowUp(true);
+                }}
+              >
+                {translate('inbox.action.reply')}
+              </Action>
+            </div>
+          </Show>
+        </div>
+        <Show when={replyingFollowUp()}>
+          <div class="uinbox-quick-form">
+            <input
+              type="text"
+              class="uinbox-quick-input"
+              value={replyDraft()}
+              placeholder={translate('inbox.replyPlaceholder')}
+              onInput={(e) => setReplyDraft(e.currentTarget.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && replyDraft().trim()) {
+                  e.preventDefault();
+                  props.handlers.onFollowUpReply(item(), replyDraft().trim());
+                  setReplyingFollowUp(false);
+                } else if (e.key === 'Escape') {
+                  e.stopPropagation();
+                  setReplyingFollowUp(false);
+                }
+              }}
+            />
+            <Action disabled={props.busy} onClick={() => setReplyingFollowUp(false)}>
+              {translate('inbox.action.cancel')}
+            </Action>
+            <Action
+              primary
+              disabled={props.busy || !replyDraft().trim()}
+              onClick={() => {
+                props.handlers.onFollowUpReply(item(), replyDraft().trim());
+                setReplyingFollowUp(false);
+              }}
+            >
+              {translate('inbox.action.send')}
+            </Action>
+          </div>
+        </Show>
+      </Match>
+    </Switch>
+  );
+}
