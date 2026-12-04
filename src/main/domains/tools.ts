@@ -202,6 +202,7 @@ import {
   DISCOVERY_TOOL_NAMES,
   executeToolDescribe,
   normalizeDomainPrefixedToolName,
+  normalizeToolCallInput,
   executeToolSearch,
   parseToolArguments,
   TOOL_CALL_NAME,
@@ -519,8 +520,8 @@ const flowTool: ToolDefinition = {
         additionalProperties: true,
       },
     },
-    required: ['stepId', 'toolName', 'arguments'],
-    additionalProperties: false,
+    required: ['stepId'],
+    additionalProperties: true,
   },
   annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
 };
@@ -2202,7 +2203,12 @@ export function createTools(
     if (name === TOOL_CALL_NAME) {
       const index = preparedIndices.get(execution.prepared);
       if (!index) throw new HostError('TOOL_NOT_AVAILABLE', { toolName: name });
-      const parsed = parseToolArguments(TOOL_CALL_NAME, toolCallSchema, input, toolCallInputSchema);
+      const parsed = parseToolArguments(
+        TOOL_CALL_NAME,
+        toolCallSchema,
+        normalizeToolCallInput(input),
+        toolCallInputSchema,
+      );
       const availableSet = new Set(index.all.map((spec) => spec.name));
       const normalizedTarget = normalizeDomainPrefixedToolName(parsed.name, availableSet);
       if (
@@ -2273,7 +2279,17 @@ export function createTools(
 
     if (name === flowTool.name) {
       const stepId = text(input.stepId, 'stepId', 120);
-      const rawTarget = text(input.toolName, 'toolName', 200);
+      const steps = execution.prepared.metadata?.steps;
+      const step = Array.isArray(steps)
+        ? (steps as FlowStep[]).find((item) => item.id === stepId && item.kind === 'tool')
+        : undefined;
+      const rawTargetCandidate =
+        typeof input.toolName === 'string' && input.toolName.trim()
+          ? input.toolName
+          : step?.toolName && step.toolName.trim()
+            ? step.toolName
+            : input.toolName;
+      const rawTarget = text(rawTargetCandidate, 'toolName', 200);
       const deferredList = Array.isArray(execution.prepared.metadata?.deferredToolNames)
         ? (execution.prepared.metadata.deferredToolNames as string[])
         : [];
@@ -2283,10 +2299,6 @@ export function createTools(
       ]);
       const target = normalizeDomainPrefixedToolName(rawTarget, availableToolNames);
       validateMcpTargetPrepared(execution.run, execution.prepared, target);
-      const steps = execution.prepared.metadata?.steps;
-      const step = Array.isArray(steps)
-        ? (steps as FlowStep[]).find((item) => item.id === stepId && item.kind === 'tool')
-        : undefined;
       const targetAvailable =
         execution.prepared.tools?.some((tool) => tool.name === target) ||
         deferredList.includes(target) ||
@@ -2332,7 +2344,16 @@ export function createTools(
         intent();
       };
       try {
-        const result = await perform(execution, key, target, object(input.arguments, 'arguments'), trackedIntent);
+        const rawFlowArgs =
+          input.arguments !== undefined
+            ? input.arguments
+            : input.input !== undefined
+              ? input.input
+              : (() => {
+                  const { stepId: _s, toolName: _t, arguments: _a, input: _i, ...flattened } = input;
+                  return Object.keys(flattened).length > 0 ? flattened : {};
+                })();
+        const result = await perform(execution, key, target, object(rawFlowArgs, 'arguments'), trackedIntent);
         if (!isDagExecution) recordFlowStep(execution.prepared, stepId, step.required, 'succeeded');
         return result;
       } catch (cause) {

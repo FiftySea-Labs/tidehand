@@ -21,7 +21,7 @@ import {
   type WebhookRelayStatusSummary,
 } from '@tidehand/remote-protocol';
 import * as Haptics from 'expo-haptics';
-import { useLocalSearchParams, useRouter } from 'expo-router';
+import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useSplitDetailRoot, useTabletAutoCollapse, useTabletShell } from '../../../src/components/AdaptiveTabletShell';
 import { AnchoredHeaderMenu } from '../../../src/components/AnchoredHeaderMenu';
@@ -32,9 +32,9 @@ import { FlowNodeSheetModal } from '../../../src/components/FlowNodeSheetModal';
 import { FlowRunInputSheet } from '../../../src/components/FlowRunInputSheet';
 import { FlowDefinitionModal } from '../../../src/components/FlowStructuredResult';
 import { FlowVerticalPipeline } from '../../../src/components/FlowVerticalPipeline';
+import { KeyboardAwareBottomSheet } from '../../../src/components/KeyboardAwareBottomSheet';
 import { Reicon } from '../../../src/components/Reicon';
 import { useAdaptiveLayout } from '../../../src/components/ResponsiveLayout';
-import { SafeModal } from '../../../src/components/SafeModal';
 import { ScheduleEditorModal } from '../../../src/components/ScheduleEditorModal';
 import { UnifiedDiffModal } from '../../../src/components/TurnChangesAndDiff';
 import { WebhookSummarySection } from '../../../src/components/WebhookSummarySection';
@@ -59,6 +59,7 @@ import {
 } from '../../../src/features/security/aclPermissions';
 import { tMobile, translateMobile, type MobileLanguage } from '../../../src/i18n';
 import {
+  isRunStatusActive,
   useAttentionStore,
   useFlowLiveRun,
   useFlowStore,
@@ -171,6 +172,7 @@ export default function FlowDetailScreen() {
     applyFlowOps,
     exportFlowFile,
     cancelRun,
+    reconcileTerminalRun,
     respondAttention,
     getAttentionFullPayload,
     respondSwitchOffer,
@@ -196,7 +198,9 @@ export default function FlowDetailScreen() {
   const allowEditSchedule = canEditSchedulesOnHost(effectiveAcl, hostCapabilities) && !isArchived;
   const allowToggleSchedule = canManageSchedules(effectiveAcl) && !isArchived;
   const [history, setHistory] = useState<MobileFlowRunRecord[]>([]);
+  const [historyError, setHistoryError] = useState<string | null>(null);
   const [refreshing, setRefreshing] = useState(false);
+  const lastFocusRefreshRef = useRef(0);
   const [activeTab, setActiveTab] = useState<'flow' | 'runs'>('flow');
   const [diagramMode, setDiagramMode] = useState<'pipeline' | 'graph'>('pipeline');
   useTabletAutoCollapse('flow-dag', activeTab === 'flow' && diagramMode === 'graph');
@@ -240,7 +244,16 @@ export default function FlowDetailScreen() {
       const detail = await getFlowDetail(flowId);
       if (detail) {
         setFlow(detail.flow);
-        setHistory(detail.history);
+        if (detail.historyError) {
+          setHistoryError(formatRemoteErrorMessage(detail.historyError, language));
+        } else {
+          setHistory(detail.history);
+          setHistoryError(null);
+          const matchingRun = liveRun?.runId ? detail.history.find((r) => r.id === liveRun.runId) : undefined;
+          if (matchingRun && !isRunStatusActive(matchingRun.status)) {
+            reconcileTerminalRun(matchingRun.id, matchingRun);
+          }
+        }
       }
       const changes = await listTurnChanges({ flowId }).catch(() => []);
       setFlowTurnChanges(changes);
@@ -255,16 +268,35 @@ export default function FlowDetailScreen() {
         setFlowWebhooks([]);
         setWebhookRelayStatus(null);
       }
-    } catch {
-      // Retain cached summary when offline.
+    } catch (err) {
+      setHistoryError(formatRemoteErrorMessage(err, language));
     } finally {
       setRefreshing(false);
     }
-  }, [getFlowDetail, flowId, listTurnChanges, webhooksSupported, listWebhooks, getWebhookRelayStatus]);
+  }, [
+    getFlowDetail,
+    flowId,
+    language,
+    liveRun?.runId,
+    reconcileTerminalRun,
+    listTurnChanges,
+    webhooksSupported,
+    listWebhooks,
+    getWebhookRelayStatus,
+  ]);
 
   useEffect(() => {
     void loadDetail();
   }, [loadDetail]);
+
+  useFocusEffect(
+    useCallback(() => {
+      const now = Date.now();
+      if (now - lastFocusRefreshRef.current < 1500) return;
+      lastFocusRefreshRef.current = now;
+      void loadDetail();
+    }, [loadDetail]),
+  );
 
   // Deep link to a specific run navigates cleanly once to dedicated Run Detail screen
   const consumedLinkedRunRef = useRef<string | null>(null);
@@ -636,7 +668,12 @@ export default function FlowDetailScreen() {
             return (
               <Pressable
                 key={tab}
-                onPress={() => setActiveTab(tab)}
+                onPress={() => {
+                  setActiveTab(tab);
+                  if (tab === 'runs' && (historyError || history.length === 0)) {
+                    void loadDetail();
+                  }
+                }}
                 style={[styles.segmentedBtn, active ? { backgroundColor: theme.colors.surface } : null]}
               >
                 <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
@@ -906,11 +943,24 @@ export default function FlowDetailScreen() {
           }
           ListEmptyComponent={
             <View
-              style={[styles.emptyCard, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border }]}
+              style={[
+                styles.emptyCard,
+                { backgroundColor: theme.colors.surface, borderColor: theme.colors.border, gap: 10 },
+              ]}
             >
-              <Text style={{ color: theme.colors.muted, fontSize: 13.5 }}>
-                {translateMobile(language, 'flowNoHistory')}
+              <Text style={{ color: historyError ? theme.colors.dangerFg : theme.colors.muted, fontSize: 13.5 }}>
+                {historyError ?? translateMobile(language, 'flowNoHistory')}
               </Text>
+              {historyError ? (
+                <Pressable
+                  onPress={() => void loadDetail()}
+                  style={[styles.modeChip, { backgroundColor: theme.colors.quiet, borderColor: theme.colors.border }]}
+                >
+                  <Text style={{ color: theme.colors.text, fontSize: 12.5, fontWeight: '600' }}>
+                    {tMobile(language, 'common.action.retry')}
+                  </Text>
+                </Pressable>
+              ) : null}
             </View>
           }
           contentContainerStyle={[
@@ -929,163 +979,128 @@ export default function FlowDetailScreen() {
       )}
 
       {/* 6-Kind Step Type Picker Sheet */}
-      <SafeModal
+      <KeyboardAwareBottomSheet
         visible={showAddStepKind}
-        transparent
-        animationType="fade"
-        onRequestClose={() => setShowAddStepKind(false)}
+        onClose={() => setShowAddStepKind(false)}
         onDismiss={() => addStepTransitionRef.current.notifyDismissed()}
+        maxHeightRatio={0.75}
       >
-        {() => (
-          <Pressable
-            style={[
-              styles.backdrop,
-              adaptive.useCenteredModal ? { justifyContent: 'center', alignItems: 'center' } : null,
-            ]}
-            onPress={() => setShowAddStepKind(false)}
-          >
+        <View style={[styles.sheetHead, { borderBottomColor: theme.colors.border }]}>
+          <Text style={{ color: theme.colors.text, fontSize: 15.5, fontWeight: '700' }}>
+            {tMobile(language, 'mobile.flows.chooseStepKind')}
+          </Text>
+          <Pressable onPress={() => setShowAddStepKind(false)} hitSlop={8}>
+            <Reicon name="x" color={theme.colors.muted} size={17} />
+          </Pressable>
+        </View>
+        <ScrollView
+          style={{ flexShrink: 1 }}
+          contentContainerStyle={{ paddingBottom: Math.max(insets.bottom, 12) }}
+          nestedScrollEnabled
+        >
+          {STEP_KIND_CHOICES.map((kind, idx) => (
             <Pressable
-              onPress={() => {}}
+              key={kind}
+              onPress={() => void handleCreateStepOfKind(kind)}
               style={[
-                styles.sheet,
+                styles.sheetRow,
                 {
-                  backgroundColor: theme.colors.surface,
-                  borderColor: theme.colors.border,
-                  width: adaptive.useCenteredModal ? adaptive.modalCardWidth : '100%',
+                  borderTopWidth: idx === 0 ? 0 : StyleSheet.hairlineWidth,
+                  borderTopColor: theme.colors.border,
                 },
               ]}
             >
-              <View style={[styles.sheetHead, { borderBottomColor: theme.colors.border }]}>
-                <Text style={{ color: theme.colors.text, fontSize: 15.5, fontWeight: '700' }}>
-                  {tMobile(language, 'mobile.flows.chooseStepKind')}
-                </Text>
-                <Pressable onPress={() => setShowAddStepKind(false)} hitSlop={8}>
-                  <Reicon name="x" color={theme.colors.muted} size={17} />
-                </Pressable>
-              </View>
-              {STEP_KIND_CHOICES.map((kind, idx) => (
-                <Pressable
-                  key={kind}
-                  onPress={() => void handleCreateStepOfKind(kind)}
-                  style={[
-                    styles.sheetRow,
-                    {
-                      borderTopWidth: idx === 0 ? 0 : StyleSheet.hairlineWidth,
-                      borderTopColor: theme.colors.border,
-                    },
-                  ]}
-                >
-                  <Text style={{ color: theme.colors.text, fontSize: 15, fontWeight: '500' }}>
-                    {stepKindLabel(kind, language)}
-                  </Text>
-                  <Reicon name="chevronRight" color={theme.colors.muted} size={15} boxSize={18} />
-                </Pressable>
-              ))}
+              <Text style={{ color: theme.colors.text, fontSize: 15, fontWeight: '500' }}>
+                {stepKindLabel(kind, language)}
+              </Text>
+              <Reicon name="chevronRight" color={theme.colors.muted} size={15} boxSize={18} />
             </Pressable>
-          </Pressable>
-        )}
-      </SafeModal>
+          ))}
+        </ScrollView>
+      </KeyboardAwareBottomSheet>
 
-      {/* Flow-Scoped Schedules Sheet (keep-mounted SafeModal) */}
-      <SafeModal
+      {/* Flow-Scoped Schedules Sheet */}
+      <KeyboardAwareBottomSheet
         visible={showFlowSchedules}
-        transparent
-        animationType="fade"
-        onRequestClose={() => setShowFlowSchedules(false)}
+        onClose={() => setShowFlowSchedules(false)}
         onDismiss={() => flowSchedulesTransitionRef.current.notifyDismissed()}
+        maxHeightRatio={0.75}
       >
-        {() => (
-          <Pressable
-            style={[
-              styles.backdrop,
-              adaptive.useCenteredModal ? { justifyContent: 'center', alignItems: 'center' } : null,
-            ]}
-            onPress={() => setShowFlowSchedules(false)}
+        <View style={[styles.sheetHead, { borderBottomColor: theme.colors.border }]}>
+          <Text style={{ color: theme.colors.text, fontSize: 15.5, fontWeight: '700' }}>
+            {tMobile(language, 'mobile.flows.flowSchedules')}
+          </Text>
+          <Pressable onPress={() => setShowFlowSchedules(false)} hitSlop={8}>
+            <Reicon name="x" color={theme.colors.muted} size={17} />
+          </Pressable>
+        </View>
+        <ScrollView style={{ flexShrink: 1 }} nestedScrollEnabled>
+          {flowSchedules.length === 0 ? (
+            <View style={{ padding: 18 }}>
+              <Text style={{ color: theme.colors.muted, fontSize: 13.5 }}>
+                {translateMobile(language, 'emptySchedules')}
+              </Text>
+            </View>
+          ) : (
+            flowSchedules.map((rule, idx) => (
+              <View
+                key={rule.id}
+                style={[
+                  styles.sheetRow,
+                  {
+                    borderTopWidth: idx === 0 ? 0 : StyleSheet.hairlineWidth,
+                    borderTopColor: theme.colors.border,
+                  },
+                ]}
+              >
+                <Pressable
+                  style={{ flex: 1, gap: 3 }}
+                  onPress={() => {
+                    if (!allowEditSchedule) return;
+                    setShowFlowSchedules(false);
+                    setEditingSchedule(rule);
+                    flowSchedulesTransitionRef.current.scheduleAfterDismiss(() => setShowScheduleEditor(true));
+                  }}
+                >
+                  <Text style={{ color: theme.colors.text, fontSize: 14.5, fontWeight: '600' }}>{rule.name}</Text>
+                  <Text style={{ color: theme.colors.muted, fontSize: 12.5 }}>
+                    {formatRemoteScheduleHuman(rule, language)}
+                  </Text>
+                </Pressable>
+                <Switch
+                  value={rule.enabled}
+                  disabled={!allowToggleSchedule}
+                  onValueChange={() => void toggleSchedule(rule).catch(() => {})}
+                  trackColor={{ false: theme.colors.quiet, true: theme.colors.action }}
+                />
+              </View>
+            ))
+          )}
+        </ScrollView>
+        {allowEditSchedule ? (
+          <View
+            style={{
+              padding: 14,
+              paddingBottom: Math.max(insets.bottom, 14),
+              borderTopWidth: StyleSheet.hairlineWidth,
+              borderTopColor: theme.colors.border,
+            }}
           >
             <Pressable
-              onPress={() => {}}
-              style={[
-                styles.sheet,
-                {
-                  backgroundColor: theme.colors.surface,
-                  borderColor: theme.colors.border,
-                  width: adaptive.useCenteredModal ? adaptive.modalCardWidth : '100%',
-                },
-              ]}
+              onPress={() => {
+                setShowFlowSchedules(false);
+                setEditingSchedule(null);
+                flowSchedulesTransitionRef.current.scheduleAfterDismiss(() => setShowScheduleEditor(true));
+              }}
+              style={[styles.primarySheetBtn, { backgroundColor: theme.colors.action }]}
             >
-              <View style={[styles.sheetHead, { borderBottomColor: theme.colors.border }]}>
-                <Text style={{ color: theme.colors.text, fontSize: 15.5, fontWeight: '700' }}>
-                  {tMobile(language, 'mobile.flows.flowSchedules')}
-                </Text>
-                <Pressable onPress={() => setShowFlowSchedules(false)} hitSlop={8}>
-                  <Reicon name="x" color={theme.colors.muted} size={17} />
-                </Pressable>
-              </View>
-              <ScrollView style={{ maxHeight: 340 }}>
-                {flowSchedules.length === 0 ? (
-                  <View style={{ padding: 18 }}>
-                    <Text style={{ color: theme.colors.muted, fontSize: 13.5 }}>
-                      {translateMobile(language, 'emptySchedules')}
-                    </Text>
-                  </View>
-                ) : (
-                  flowSchedules.map((rule, idx) => (
-                    <View
-                      key={rule.id}
-                      style={[
-                        styles.sheetRow,
-                        {
-                          borderTopWidth: idx === 0 ? 0 : StyleSheet.hairlineWidth,
-                          borderTopColor: theme.colors.border,
-                        },
-                      ]}
-                    >
-                      <Pressable
-                        style={{ flex: 1, gap: 3 }}
-                        onPress={() => {
-                          if (!allowEditSchedule) return;
-                          setShowFlowSchedules(false);
-                          setEditingSchedule(rule);
-                          flowSchedulesTransitionRef.current.scheduleAfterDismiss(() => setShowScheduleEditor(true));
-                        }}
-                      >
-                        <Text style={{ color: theme.colors.text, fontSize: 14.5, fontWeight: '600' }}>{rule.name}</Text>
-                        <Text style={{ color: theme.colors.muted, fontSize: 12.5 }}>
-                          {formatRemoteScheduleHuman(rule, language)}
-                        </Text>
-                      </Pressable>
-                      <Switch
-                        value={rule.enabled}
-                        disabled={!allowToggleSchedule}
-                        onValueChange={() => void toggleSchedule(rule).catch(() => {})}
-                        trackColor={{ false: theme.colors.quiet, true: theme.colors.action }}
-                      />
-                    </View>
-                  ))
-                )}
-              </ScrollView>
-              {allowEditSchedule ? (
-                <View
-                  style={{ padding: 14, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: theme.colors.border }}
-                >
-                  <Pressable
-                    onPress={() => {
-                      setShowFlowSchedules(false);
-                      setEditingSchedule(null);
-                      flowSchedulesTransitionRef.current.scheduleAfterDismiss(() => setShowScheduleEditor(true));
-                    }}
-                    style={[styles.primarySheetBtn, { backgroundColor: theme.colors.action }]}
-                  >
-                    <Text style={{ color: theme.colors.onAction, fontSize: 14, fontWeight: '600' }}>
-                      + {tMobile(language, 'mobile.flows.addScheduleForThisFlow')}
-                    </Text>
-                  </Pressable>
-                </View>
-              ) : null}
+              <Text style={{ color: theme.colors.onAction, fontSize: 14, fontWeight: '600' }}>
+                + {tMobile(language, 'mobile.flows.addScheduleForThisFlow')}
+              </Text>
             </Pressable>
-          </Pressable>
-        )}
-      </SafeModal>
+          </View>
+        ) : null}
+      </KeyboardAwareBottomSheet>
 
       {/* On-Demand Parameterized Run Sheet */}
       <FlowRunInputSheet

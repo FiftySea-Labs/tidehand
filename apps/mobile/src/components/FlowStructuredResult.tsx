@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { formatRemoteScheduleHuman, parseStructuredFlowOutput } from '@tidehand/remote-protocol';
 import type {
   MobileFlowOutputMode,
@@ -10,10 +11,10 @@ import type {
 import type { MobileTurnChangeSetSummary } from '../features/files/diffAndFilesStore';
 import { tMobile, type MobileLanguage } from '../i18n';
 import { useMobileTheme } from '../theme/ThemeProvider';
+import { KeyboardAwareBottomSheet } from './KeyboardAwareBottomSheet';
 import { Reicon } from './Reicon';
-import { useAdaptiveLayout } from './ResponsiveLayout';
 import { HighlightedCodeText, RichMessageContent } from './RichMessageContent';
-import { SafeModal, useRetainedModalValue } from './SafeModal';
+import { useRetainedModalValue } from './SafeModal';
 import { TurnChangesCard } from './TurnChangesAndDiff';
 
 function formatCellValue(value: unknown): string {
@@ -145,7 +146,7 @@ export function FlowDefinitionModal(props: {
   onClose: () => void;
 }) {
   const { theme } = useMobileTheme();
-  const adaptive = useAdaptiveLayout();
+  const insets = useSafeAreaInsets();
   const [selectedVersion, setSelectedVersion] = useState<number | null>(null);
   const [versionSnapshot, setVersionSnapshot] = useState<MobileFlowSummary | null>(null);
   const [loadingVersion, setLoadingVersion] = useState(false);
@@ -181,142 +182,145 @@ export function FlowDefinitionModal(props: {
   }
 
   return (
-    <SafeModal visible={props.visible} transparent animationType="fade" onRequestClose={props.onClose}>
-      <Pressable
-        style={[styles.backdrop, adaptive.useCenteredModal ? { justifyContent: 'center', alignItems: 'center' } : null]}
-        onPress={props.onClose}
-      >
-        <Pressable
-          onPress={() => {}}
-          style={[
-            styles.sheet,
-            {
-              backgroundColor: theme.colors.surface,
-              borderColor: theme.colors.border,
-              width: adaptive.useCenteredModal ? adaptive.modalCardWidth : '100%',
-            },
-          ]}
-        >
-          <View style={[styles.sheetHead, { borderBottomColor: theme.colors.border }]}>
-            <Text style={{ color: theme.colors.text, fontSize: 16, fontWeight: '700', flex: 1 }} numberOfLines={1}>
-              {tMobile(props.language, 'mobile.flows.flowDefinitionVersions')}
-            </Text>
-            <Pressable onPress={props.onClose} hitSlop={8}>
-              <Reicon name="x" color={theme.colors.muted} size={17} />
-            </Pressable>
-          </View>
+    <KeyboardAwareBottomSheet
+      visible={props.visible}
+      onClose={props.onClose}
+      maxHeightRatio={0.86}
+      testID="flow.definitionSheet"
+    >
+      <View style={[styles.sheetHead, { borderBottomColor: theme.colors.border }]}>
+        <Text style={{ color: theme.colors.text, fontSize: 16, fontWeight: '700', flex: 1 }} numberOfLines={1}>
+          {tMobile(props.language, 'mobile.flows.flowDefinitionVersions')}
+        </Text>
+        <Pressable onPress={props.onClose} hitSlop={8}>
+          <Reicon name="x" color={theme.colors.muted} size={17} />
+        </Pressable>
+      </View>
 
-          <ScrollView contentContainerStyle={{ padding: 18, gap: 16 }} style={{ maxHeight: 520 }}>
-            {versionChoices.length > 1 ? (
-              <View style={{ gap: 8 }}>
+      <ScrollView
+        style={styles.sheetScroll}
+        contentContainerStyle={[styles.sheetScrollContent, { paddingBottom: Math.max(insets.bottom, 22) }]}
+        nestedScrollEnabled
+        showsVerticalScrollIndicator
+        keyboardShouldPersistTaps="handled"
+      >
+        {versionChoices.length > 1 ? (
+          <View style={{ gap: 8 }}>
+            <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '600' }}>
+              {tMobile(props.language, 'mobile.flows.versionSnapshots')}
+            </Text>
+            <View style={styles.chipRow}>
+              {versionChoices.map((ver) => {
+                const active = (selectedVersion ?? maxVersion) === ver;
+                return (
+                  <Pressable
+                    key={ver}
+                    onPress={() => void pickVersion(ver)}
+                    style={[
+                      styles.chip,
+                      {
+                        backgroundColor: active ? theme.colors.selected : theme.colors.quiet,
+                        borderColor: active ? theme.colors.accent : 'transparent',
+                      },
+                    ]}
+                  >
+                    <Text
+                      style={{
+                        color: active ? theme.colors.accent : theme.colors.textSecondary,
+                        fontSize: 12,
+                        fontWeight: active ? '600' : '500',
+                      }}
+                    >
+                      v{ver}
+                      {ver === maxVersion ? tMobile(props.language, 'mobile.flows.latest') : ''}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </View>
+          </View>
+        ) : null}
+
+        {loadingVersion ? (
+          <Text style={{ color: theme.colors.muted, fontSize: 13 }}>
+            {tMobile(props.language, 'mobile.flows.loadingVersionSnapshot')}
+          </Text>
+        ) : activeView ? (
+          <>
+            {activeView.goal ? (
+              <View style={{ gap: 4 }}>
                 <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '600' }}>
-                  {tMobile(props.language, 'mobile.flows.versionSnapshots')}
+                  {tMobile(props.language, 'mobile.flows.goal2')}
                 </Text>
-                <View style={styles.chipRow}>
-                  {versionChoices.map((ver) => {
-                    const active = (selectedVersion ?? maxVersion) === ver;
-                    return (
-                      <Pressable
-                        key={ver}
-                        onPress={() => void pickVersion(ver)}
-                        style={[
-                          styles.chip,
-                          {
-                            backgroundColor: active ? theme.colors.selected : theme.colors.quiet,
-                            borderColor: active ? theme.colors.accent : 'transparent',
-                          },
-                        ]}
-                      >
-                        <Text
-                          style={{
-                            color: active ? theme.colors.accent : theme.colors.textSecondary,
-                            fontSize: 12,
-                            fontWeight: active ? '600' : '500',
-                          }}
-                        >
-                          v{ver}
-                          {ver === maxVersion ? tMobile(props.language, 'mobile.flows.latest') : ''}
-                        </Text>
-                      </Pressable>
-                    );
-                  })}
-                </View>
+                <Text style={{ color: theme.colors.text, fontSize: 14, lineHeight: 20 }} selectable>
+                  {activeView.goal}
+                </Text>
               </View>
             ) : null}
 
-            {loadingVersion ? (
-              <Text style={{ color: theme.colors.muted, fontSize: 13 }}>
-                {tMobile(props.language, 'mobile.flows.loadingVersionSnapshot')}
+            <View style={{ gap: 6 }}>
+              <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '600' }}>
+                {tMobile(props.language, 'mobile.flows.outputFormat')}
               </Text>
-            ) : activeView ? (
-              <>
-                {activeView.goal ? (
-                  <View style={{ gap: 4 }}>
-                    <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '600' }}>
-                      {tMobile(props.language, 'mobile.flows.goal2')}
-                    </Text>
-                    <Text style={{ color: theme.colors.text, fontSize: 14, lineHeight: 20 }}>{activeView.goal}</Text>
-                  </View>
-                ) : null}
+              <Text style={{ color: theme.colors.textSecondary, fontSize: 13.5, lineHeight: 20 }} selectable>
+                {(activeView.outputMode ?? 'markdown').toUpperCase()}
+                {activeView.output ? ` · ${activeView.output}` : ''}
+              </Text>
+            </View>
 
-                <View style={{ gap: 6 }}>
-                  <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '600' }}>
-                    {tMobile(props.language, 'mobile.flows.outputFormat')}
-                  </Text>
-                  <Text style={{ color: theme.colors.textSecondary, fontSize: 13.5 }}>
-                    {(activeView.outputMode ?? 'markdown').toUpperCase()}
-                    {activeView.output ? ` · ${activeView.output}` : ''}
-                  </Text>
-                </View>
-
-                {activeView.steps && activeView.steps.length > 0 ? (
-                  <View style={{ gap: 8 }}>
-                    <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '600' }}>
-                      {tMobile(props.language, 'mobile.flows.steps2', { count: activeView.steps.length })}
+            {activeView.steps && activeView.steps.length > 0 ? (
+              <View style={{ gap: 8 }}>
+                <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '600' }}>
+                  {tMobile(props.language, 'mobile.flows.steps2', { count: activeView.steps.length })}
+                </Text>
+                {activeView.steps.map((step, idx) => (
+                  <View
+                    key={step.id}
+                    style={[
+                      styles.stepRow,
+                      { backgroundColor: theme.colors.background, borderColor: theme.colors.border },
+                    ]}
+                  >
+                    <Text style={{ color: theme.colors.accent, fontSize: 12, fontWeight: '700', width: 20 }}>
+                      {idx + 1}.
                     </Text>
-                    {activeView.steps.map((step, idx) => (
-                      <View
-                        key={step.id}
-                        style={[
-                          styles.stepRow,
-                          { backgroundColor: theme.colors.background, borderColor: theme.colors.border },
-                        ]}
-                      >
-                        <Text style={{ color: theme.colors.accent, fontSize: 12, fontWeight: '700', width: 20 }}>
-                          {idx + 1}.
+                    <View style={{ flex: 1, gap: 4 }}>
+                      {step.title ? (
+                        <Text style={{ color: theme.colors.text, fontSize: 13.5, fontWeight: '600' }}>
+                          {step.title}
                         </Text>
-                        <Text style={{ color: theme.colors.text, fontSize: 13.5, lineHeight: 20, flex: 1 }}>
-                          {step.instruction}
-                        </Text>
-                      </View>
-                    ))}
+                      ) : null}
+                      <Text style={{ color: theme.colors.text, fontSize: 13.5, lineHeight: 20 }} selectable>
+                        {step.instruction}
+                      </Text>
+                    </View>
                   </View>
-                ) : null}
-
-                {props.turnChanges.length > 0 ? (
-                  <View style={{ gap: 8 }}>
-                    <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '600' }}>
-                      {tMobile(props.language, 'mobile.flows.workspaceChanges')}
-                    </Text>
-                    {props.turnChanges.slice(0, 5).map((cs) => (
-                      <TurnChangesCard
-                        key={cs.id}
-                        summary={cs}
-                        language={props.language}
-                        onOpenDiff={(id) => {
-                          props.onClose();
-                          props.onOpenDiff(id);
-                        }}
-                      />
-                    ))}
-                  </View>
-                ) : null}
-              </>
+                ))}
+              </View>
             ) : null}
-          </ScrollView>
-        </Pressable>
-      </Pressable>
-    </SafeModal>
+
+            {props.turnChanges.length > 0 ? (
+              <View style={{ gap: 8 }}>
+                <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '600' }}>
+                  {tMobile(props.language, 'mobile.flows.workspaceChanges')}
+                </Text>
+                {props.turnChanges.slice(0, 5).map((cs) => (
+                  <TurnChangesCard
+                    key={cs.id}
+                    summary={cs}
+                    language={props.language}
+                    onOpenDiff={(id) => {
+                      props.onClose();
+                      props.onOpenDiff(id);
+                    }}
+                  />
+                ))}
+              </View>
+            ) : null}
+          </>
+        ) : null}
+      </ScrollView>
+    </KeyboardAwareBottomSheet>
   );
 }
 
@@ -330,7 +334,7 @@ export function ScheduleOccurrencesModal(props: {
   onClose: () => void;
 }) {
   const { theme } = useMobileTheme();
-  const adaptive = useAdaptiveLayout();
+  const insets = useSafeAreaInsets();
   const [items, setItems] = useState<MobileScheduleOccurrence[]>([]);
   const [loading, setLoading] = useState(false);
   const [retainedRule, clearRetainedRule] = useRetainedModalValue(props.rule);
@@ -362,83 +366,65 @@ export function ScheduleOccurrencesModal(props: {
   };
 
   return (
-    <SafeModal
+    <KeyboardAwareBottomSheet
       visible={Boolean(props.rule)}
-      transparent
-      animationType="fade"
-      onRequestClose={props.onClose}
+      onClose={props.onClose}
       onDismiss={clearRetainedRule}
+      maxHeightRatio={0.78}
     >
-      <Pressable
-        style={[styles.backdrop, adaptive.useCenteredModal ? { justifyContent: 'center', alignItems: 'center' } : null]}
-        onPress={props.onClose}
-      >
-        <Pressable
-          onPress={() => {}}
-          style={[
-            styles.sheet,
-            {
-              backgroundColor: theme.colors.surface,
-              borderColor: theme.colors.border,
-              width: adaptive.useCenteredModal ? adaptive.modalCardWidth : '100%',
-            },
-          ]}
-        >
-          <View style={[styles.sheetHead, { borderBottomColor: theme.colors.border }]}>
-            <View style={{ flex: 1, gap: 2 }}>
-              <Text style={{ color: theme.colors.text, fontSize: 16, fontWeight: '700' }} numberOfLines={1}>
-                {retainedRule?.name ?? ''}
-              </Text>
-              {retainedRule ? (
-                <Text style={{ color: theme.colors.muted, fontSize: 12 }} numberOfLines={1}>
-                  {formatRemoteScheduleHuman(retainedRule, props.language)}
-                </Text>
-              ) : null}
-            </View>
-            <Pressable onPress={props.onClose} hitSlop={8}>
-              <Reicon name="x" color={theme.colors.muted} size={17} />
-            </Pressable>
-          </View>
-
-          <ScrollView contentContainerStyle={{ padding: 16, gap: 10 }} style={{ maxHeight: 420 }}>
-            <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '600' }}>
-              {tMobile(props.language, 'mobile.flows.recentTriggerHistory')}
+      <View style={[styles.sheetHead, { borderBottomColor: theme.colors.border }]}>
+        <View style={{ flex: 1, gap: 2 }}>
+          <Text style={{ color: theme.colors.text, fontSize: 16, fontWeight: '700' }} numberOfLines={1}>
+            {retainedRule?.name ?? ''}
+          </Text>
+          {retainedRule ? (
+            <Text style={{ color: theme.colors.muted, fontSize: 12 }} numberOfLines={1}>
+              {formatRemoteScheduleHuman(retainedRule, props.language)}
             </Text>
-            {loading ? (
-              <Text style={{ color: theme.colors.muted, fontSize: 13.5, paddingVertical: 16 }}>
-                {tMobile(props.language, 'mobile.flows.loadingOccurrences')}
-              </Text>
-            ) : items.length === 0 ? (
-              <Text style={{ color: theme.colors.muted, fontSize: 13.5, paddingVertical: 16 }}>
-                {tMobile(props.language, 'mobile.flows.noTriggerRecordsYet')}
-              </Text>
-            ) : (
-              items.map((occ) => (
-                <View
-                  key={occ.id}
-                  style={[
-                    styles.occRow,
-                    { backgroundColor: theme.colors.background, borderColor: theme.colors.border },
-                  ]}
-                >
-                  <View style={{ flex: 1, gap: 3 }}>
-                    <Text style={{ color: theme.colors.text, fontSize: 13.5, fontWeight: '600' }}>
-                      {occ.nominalLocal}
-                    </Text>
-                    {occ.reason || occ.runStatus ? (
-                      <Text style={{ color: theme.colors.muted, fontSize: 12 }}>
-                        {[occ.runStatus, occ.reason].filter(Boolean).join(' · ')}
-                      </Text>
-                    ) : null}
-                  </View>
-                  <Text style={{ color: statusTone(occ.status), fontSize: 12, fontWeight: '600' }}>{occ.status}</Text>
-                </View>
-              ))
-            )}
-          </ScrollView>
+          ) : null}
+        </View>
+        <Pressable onPress={props.onClose} hitSlop={8}>
+          <Reicon name="x" color={theme.colors.muted} size={17} />
         </Pressable>
-      </Pressable>
-    </SafeModal>
+      </View>
+
+      <ScrollView
+        style={styles.sheetScroll}
+        contentContainerStyle={{ padding: 16, gap: 10, paddingBottom: Math.max(insets.bottom, 18) }}
+        nestedScrollEnabled
+        showsVerticalScrollIndicator
+      >
+        <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '600' }}>
+          {tMobile(props.language, 'mobile.flows.recentTriggerHistory')}
+        </Text>
+        {loading ? (
+          <Text style={{ color: theme.colors.muted, fontSize: 13.5, paddingVertical: 16 }}>
+            {tMobile(props.language, 'mobile.flows.loadingOccurrences')}
+          </Text>
+        ) : items.length === 0 ? (
+          <Text style={{ color: theme.colors.muted, fontSize: 13.5, paddingVertical: 16 }}>
+            {tMobile(props.language, 'mobile.flows.noTriggerRecordsYet')}
+          </Text>
+        ) : (
+          items.map((occ) => (
+            <View
+              key={occ.id}
+              style={[styles.occRow, { backgroundColor: theme.colors.background, borderColor: theme.colors.border }]}
+            >
+              <View style={{ flex: 1, gap: 3 }}>
+                <Text style={{ color: theme.colors.text, fontSize: 13.5, fontWeight: '600' }}>{occ.nominalLocal}</Text>
+                {occ.reason || occ.runStatus ? (
+                  <Text style={{ color: theme.colors.muted, fontSize: 12 }}>
+                    {[occ.runStatus, occ.reason].filter(Boolean).join(' · ')}
+                  </Text>
+                ) : null}
+              </View>
+              <Text style={{ color: statusTone(occ.status), fontSize: 12, fontWeight: '600' }}>{occ.status}</Text>
+            </View>
+          ))
+        )}
+      </ScrollView>
+    </KeyboardAwareBottomSheet>
   );
 }
 
@@ -470,17 +456,12 @@ const styles = StyleSheet.create({
     borderRadius: 14,
     overflow: 'hidden',
   },
-  backdrop: {
-    flex: 1,
-    backgroundColor: 'rgba(0, 0, 0, 0.36)',
-    justifyContent: 'flex-end',
-    padding: 16,
+  sheetScroll: {
+    flexShrink: 1,
   },
-  sheet: {
-    borderRadius: 22,
-    borderCurve: 'continuous',
-    borderWidth: StyleSheet.hairlineWidth,
-    overflow: 'hidden',
+  sheetScrollContent: {
+    padding: 18,
+    gap: 16,
   },
   sheetHead: {
     flexDirection: 'row',

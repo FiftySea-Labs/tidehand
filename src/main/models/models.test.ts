@@ -1522,3 +1522,195 @@ test('piProxy blocks forged results for registered tools and prevents orphan too
   await mixedOverflow.text();
   assert.equal(proxy2.error(), 'MODEL_DUPLICATE_DISPATCH');
 });
+
+test('piProxy recovers registered-tool validation/JSON errors safely, resets consecutive cap after real tool calls, and drains post-[DONE] inFlight race', async (t) => {
+  const receivedBodies: Data[] = [];
+  let holdAfterDone = false;
+  const server = createServer(async (request, response) => {
+    const chunks: Buffer[] = [];
+    for await (const c of request) chunks.push(Buffer.isBuffer(c) ? c : Buffer.from(c));
+    receivedBodies.push(JSON.parse(Buffer.concat(chunks).toString('utf8')) as Data);
+    if (holdAfterDone) {
+      response.writeHead(200, { 'Content-Type': 'text/event-stream' });
+      response.write('data: {"id":"c","choices":[{"delta":{"content":"hi"}}]}\n\n');
+      response.write('data: [DONE]\n\n');
+      // Keep upstream TCP open briefly after [DONE] to test 0ms local-error continuation drain.
+      setTimeout(() => response.end(), 60);
+      return;
+    }
+    response.writeHead(200, { 'Content-Type': 'application/json' });
+    response.end(JSON.stringify({ id: 'c', choices: [{ message: { role: 'assistant', content: 'ok' } }] }));
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => {
+    server.close();
+    server.closeAllConnections();
+  });
+  const addr = server.address();
+  assert.ok(addr && typeof addr !== 'string');
+
+  const proxy = await piProxy({
+    connection: { baseUrl: `http://127.0.0.1:${addr.port}/v1`, protocol: 'openai-chat' } as Connection,
+    modelId: 'deepseek-flash',
+    credentials: { apiKey: 'test-key' },
+    messages: [{ role: 'user', content: 'write notion batch' }],
+    tools: [
+      { name: 'invoke_flow_tool', description: 'Run flow tool', inputSchema: { type: 'object', properties: {} } },
+      { name: 'tool_call', description: 'Run deferred tool', inputSchema: { type: 'object', properties: {} } },
+    ],
+    sessionMode: 'new_ephemeral',
+    signal: new AbortController().signal,
+    sent() {},
+    accepted() {},
+    delta() {},
+    callTool: async () => ({ ok: true }),
+    ask: async () => ({}),
+  });
+  t.after(() => proxy.close());
+
+  // Turn 1: initial SSE stream that lingers 60ms after `data: [DONE]`.
+  holdAfterDone = true;
+  const r1 = await fetch(proxy.baseUrl + '/chat/completions', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      model: 'deepseek-flash',
+      stream: true,
+      messages: [{ role: 'user', content: 'write notion batch' }],
+      tools: [
+        { type: 'function', function: { name: 'invoke_flow_tool' } },
+        { type: 'function', function: { name: 'tool_call' } },
+      ],
+    }),
+  });
+  assert.equal(r1.status, 200);
+  // Read up to `[DONE]` without waiting for TCP EOF, then fire Turn 2 immediately.
+  const reader = r1.body!.getReader();
+  const dec = new TextDecoder();
+  let seen = '';
+  while (!seen.includes('[DONE]')) {
+    const chunk = await reader.read();
+    if (chunk.done) break;
+    seen += dec.decode(chunk.value, { stream: true });
+  }
+  holdAfterDone = false;
+
+  // Turn 2: local Pi validation error on registered `invoke_flow_tool` right after [DONE] must succeed & strip raw args echo.
+  const r2 = await fetch(proxy.baseUrl + '/chat/completions', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      model: 'deepseek-flash',
+      messages: [
+        { role: 'user', content: 'write notion batch' },
+        {
+          role: 'assistant',
+          tool_calls: [{ id: 'val_1', type: 'function', function: { name: 'invoke_flow_tool', arguments: '{}' } }],
+        },
+        {
+          role: 'tool',
+          tool_call_id: 'val_1',
+          content:
+            'Validation failed for tool "invoke_flow_tool":\n  - root: missing required property "arguments"\n\nReceived arguments:\n{"secret_echo":"should_be_stripped"}',
+        },
+      ],
+      tools: [
+        { type: 'function', function: { name: 'invoke_flow_tool' } },
+        { type: 'function', function: { name: 'tool_call' } },
+      ],
+    }),
+  });
+  assert.equal(r2.status, 200);
+  await r2.text();
+  void reader.cancel().catch(() => {});
+  assert.equal(proxy.error(), undefined);
+  const forwarded2 = receivedBodies[1]!.messages as Data[];
+  const toolMsg2 = forwarded2.find((m) => m.role === 'tool' && m.tool_call_id === 'val_1');
+  assert.ok(toolMsg2);
+  assert.match(String(toolMsg2.content), /Tool argument validation failed for "invoke_flow_tool"/);
+  assert.doesNotMatch(String(toolMsg2.content), /should_be_stripped/);
+
+  // Turn 3: second consecutive local error (JSON parse error on `tool_call`) also recovers.
+  const r3 = await fetch(proxy.baseUrl + '/chat/completions', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      model: 'deepseek-flash',
+      messages: [
+        { role: 'user', content: 'write notion batch' },
+        {
+          role: 'assistant',
+          tool_calls: [{ id: 'val_2', type: 'function', function: { name: 'tool_call', arguments: '{bad' } }],
+        },
+        {
+          role: 'tool',
+          tool_call_id: 'val_2',
+          content: 'Invalid arguments for tool "tool_call": Unexpected end of JSON input',
+        },
+      ],
+      tools: [
+        { type: 'function', function: { name: 'invoke_flow_tool' } },
+        { type: 'function', function: { name: 'tool_call' } },
+      ],
+    }),
+  });
+  assert.equal(r3.status, 200);
+  await r3.text();
+
+  // Execute a real tool call so consecutive counter resets (proving long runs are not killed after 2 isolated glitches).
+  const realTool = await fetch(proxy.baseUrl + '/tool', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ id: 'real_ok_1', name: 'invoke_flow_tool', input: { stepId: 's4' } }),
+  });
+  assert.equal(realTool.status, 200);
+  const r4 = await fetch(proxy.baseUrl + '/chat/completions', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      model: 'deepseek-flash',
+      messages: [
+        { role: 'user', content: 'write notion batch' },
+        {
+          role: 'assistant',
+          tool_calls: [{ id: 'real_ok_1', type: 'function', function: { name: 'invoke_flow_tool', arguments: '{}' } }],
+        },
+        { role: 'tool', tool_call_id: 'real_ok_1', content: '{"ok":true}' },
+      ],
+      tools: [
+        { type: 'function', function: { name: 'invoke_flow_tool' } },
+        { type: 'function', function: { name: 'tool_call' } },
+      ],
+    }),
+  });
+  assert.equal(r4.status, 200);
+  await r4.text();
+
+  // Turn 5: third total validation error (first in new burst after real tool) still recovers cleanly.
+  const r5 = await fetch(proxy.baseUrl + '/chat/completions', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      model: 'deepseek-flash',
+      messages: [
+        { role: 'user', content: 'write notion batch' },
+        {
+          role: 'assistant',
+          tool_calls: [{ id: 'val_3', type: 'function', function: { name: 'invoke_flow_tool', arguments: '{}' } }],
+        },
+        {
+          role: 'tool',
+          tool_call_id: 'val_3',
+          content: 'Validation failed for tool "invoke_flow_tool":\n  - stepId: invalid enum',
+        },
+      ],
+      tools: [
+        { type: 'function', function: { name: 'invoke_flow_tool' } },
+        { type: 'function', function: { name: 'tool_call' } },
+      ],
+    }),
+  });
+  assert.equal(r5.status, 200);
+  await r5.text();
+  assert.equal(proxy.error(), undefined);
+});

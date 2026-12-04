@@ -60,7 +60,7 @@ import { MobileMentionPalette } from '../../../src/components/MobileMentionPalet
 import { Reicon } from '../../../src/components/Reicon';
 import { useAdaptiveLayout } from '../../../src/components/ResponsiveLayout';
 import { RichMessageContent } from '../../../src/components/RichMessageContent';
-import { SafeModal, useRetainedModalValue } from '../../../src/components/SafeModal';
+import { useRetainedModalValue } from '../../../src/components/SafeModal';
 import { ScheduleEditorModal } from '../../../src/components/ScheduleEditorModal';
 import { UnifiedDiffModal, WorkspaceFilesModal } from '../../../src/components/TurnChangesAndDiff';
 import { useRemoteActions } from '../../../src/context/RemoteAppContext';
@@ -2744,236 +2744,218 @@ export default function BotChatScreen() {
       <ArtifactPreviewModal payload={artifactPreview} language={language} onClose={() => setArtifactPreview(null)} />
 
       {/* Message long-press action menu (M09 / P1-3) */}
-      <SafeModal
+      <KeyboardAwareBottomSheet
         visible={Boolean(actionMenuMsg)}
-        transparent
-        animationType="fade"
-        onRequestClose={() => setActionMenuMsg(null)}
+        onClose={() => setActionMenuMsg(null)}
         onDismiss={() => {
           clearRetainedActionMenuMsg();
           handleModalDismissed();
         }}
+        maxWidth={460}
+        maxHeightRatio={0.78}
       >
-        {() => {
+        {(() => {
           const menuMsg = retainedActionMenuMsg;
           return (
-            <Pressable
-              style={[
-                styles.sheetBackdrop,
-                adaptive.useCenteredModal ? { justifyContent: 'center', alignItems: 'center' } : null,
-              ]}
-              onPress={() => setActionMenuMsg(null)}
-            >
+            <ScrollView style={{ flexShrink: 1 }} nestedScrollEnabled>
               <Pressable
-                onPress={() => {}}
-                style={[
-                  styles.attachSheet,
-                  {
-                    backgroundColor: theme.colors.surface,
-                    borderColor: theme.colors.border,
-                    width: adaptive.useCenteredModal ? Math.min(460, adaptive.modalCardWidth) : '100%',
-                  },
-                ]}
+                onPress={async () => {
+                  if (menuMsg?.text) {
+                    await Clipboard.setStringAsync(menuMsg.text).catch(() => {});
+                    flashNotice(tMobile(language, 'mobile.bots.messageCopied'));
+                  }
+                  setActionMenuMsg(null);
+                }}
+                style={styles.sheetRow}
               >
+                <Text style={{ color: theme.colors.text, fontSize: 15, fontWeight: '500' }}>
+                  {tMobile(language, 'mobile.bots.copyText')}
+                </Text>
+              </Pressable>
+              {canChat && (menuMsg?.text || menuMsg?.attachments?.length) ? (
                 <Pressable
-                  onPress={async () => {
-                    if (menuMsg?.text) {
-                      await Clipboard.setStringAsync(menuMsg.text).catch(() => {});
-                      flashNotice(tMobile(language, 'mobile.bots.messageCopied'));
-                    }
+                  onPress={() => {
+                    const firstImg = menuMsg.attachments?.find((a) => isImageAttachment(a));
+                    const cachedImgUri = firstImg
+                      ? (firstImg.localUri ?? getCachedAttachmentThumbnailUri(firstImg.id))
+                      : undefined;
+                    setQuotedMessage({
+                      id: menuMsg.id,
+                      text: menuMsg.text,
+                      ...(cachedImgUri ? { imageUri: cachedImgUri } : {}),
+                      ...(firstImg ? { imageName: firstImg.name } : {}),
+                    });
                     setActionMenuMsg(null);
+                    queueModalAfterDismiss(() => inputRef.current?.focus());
                   }}
-                  style={styles.sheetRow}
+                  style={[
+                    styles.sheetRow,
+                    { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: theme.colors.border },
+                  ]}
                 >
                   <Text style={{ color: theme.colors.text, fontSize: 15, fontWeight: '500' }}>
-                    {tMobile(language, 'mobile.bots.copyText')}
+                    {tMobile(language, 'mobile.bots.quoteReply')}
                   </Text>
                 </Pressable>
-                {canChat && (menuMsg?.text || menuMsg?.attachments?.length) ? (
-                  <Pressable
-                    onPress={() => {
-                      const firstImg = menuMsg.attachments?.find((a) => isImageAttachment(a));
-                      const cachedImgUri = firstImg
-                        ? (firstImg.localUri ?? getCachedAttachmentThumbnailUri(firstImg.id))
-                        : undefined;
-                      setQuotedMessage({
-                        id: menuMsg.id,
-                        text: menuMsg.text,
-                        ...(cachedImgUri ? { imageUri: cachedImgUri } : {}),
-                        ...(firstImg ? { imageName: firstImg.name } : {}),
+              ) : null}
+              {canChat && menuMsg?.role === 'user' && resolvedSessionId ? (
+                <Pressable
+                  onPress={() => {
+                    setEditingMessageId(menuMsg.id);
+                    setDraft(menuMsg.text);
+                    setActionMenuMsg(null);
+                    queueModalAfterDismiss(() => inputRef.current?.focus());
+                  }}
+                  style={[
+                    styles.sheetRow,
+                    { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: theme.colors.border },
+                  ]}
+                >
+                  <Text style={{ color: theme.colors.text, fontSize: 15, fontWeight: '500' }}>
+                    {tMobile(language, 'mobile.bots.editResend')}
+                  </Text>
+                </Pressable>
+              ) : null}
+              {canChat && menuMsg?.role === 'assistant' && botId && resolvedSessionId ? (
+                <Pressable
+                  onPress={() => {
+                    const mid = menuMsg.id;
+                    setActionMenuMsg(null);
+                    void retryBotMessage(botId, resolvedSessionId, mid).catch((err) =>
+                      flashNotice(formatRemoteErrorMessage(err, language)),
+                    );
+                  }}
+                  style={[
+                    styles.sheetRow,
+                    { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: theme.colors.border },
+                  ]}
+                >
+                  <Text style={{ color: theme.colors.text, fontSize: 15, fontWeight: '500' }}>
+                    {tMobile(language, 'mobile.bots.regenerate')}
+                  </Text>
+                </Pressable>
+              ) : null}
+              {menuMsg?.role === 'assistant' && menuMsg.runId ? (
+                <Pressable
+                  onPress={() => {
+                    const rid = menuMsg.runId!;
+                    setActionMenuMsg(null);
+                    queueModalAfterDismiss(() => void handleInspectRun(rid));
+                  }}
+                  style={[
+                    styles.sheetRow,
+                    { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: theme.colors.border },
+                  ]}
+                >
+                  <Text style={{ color: theme.colors.text, fontSize: 15, fontWeight: '500' }}>
+                    {tMobile(language, 'mobile.bots.inspectReasoningToolSteps')}
+                  </Text>
+                </Pressable>
+              ) : null}
+              {canCreateSession && menuMsg && botId && resolvedSessionId ? (
+                <Pressable
+                  onPress={() => {
+                    const mid = menuMsg.id;
+                    setActionMenuMsg(null);
+                    const guard = sessionGuardRef.current!;
+                    const seq = guard.beginManualSwitch();
+                    void forkConversation(botId, resolvedSessionId, mid)
+                      .then((created) => {
+                        if (!guard.isCurrent(seq)) return;
+                        if (created) {
+                          setSessionId(created.id);
+                          nearBottomRef.current = true;
+                          void loadBotConversation(botId, created.id)
+                            .then((resolved) => {
+                              if (!guard.isCurrent(seq)) return;
+                              if (resolved && resolved !== created.id) {
+                                setSessionId(resolved);
+                              }
+                            })
+                            .catch(() => {});
+                          flashNotice(tMobile(language, 'mobile.bots.forkedIntoNewConversation'));
+                        }
+                      })
+                      .catch((err) => {
+                        if (!guard.isCurrent(seq)) return;
+                        flashNotice(formatRemoteErrorMessage(err, language));
                       });
-                      setActionMenuMsg(null);
-                      queueModalAfterDismiss(() => inputRef.current?.focus());
-                    }}
-                    style={[
-                      styles.sheetRow,
-                      { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: theme.colors.border },
-                    ]}
-                  >
-                    <Text style={{ color: theme.colors.text, fontSize: 15, fontWeight: '500' }}>
-                      {tMobile(language, 'mobile.bots.quoteReply')}
-                    </Text>
-                  </Pressable>
-                ) : null}
-                {canChat && menuMsg?.role === 'user' && resolvedSessionId ? (
-                  <Pressable
-                    onPress={() => {
-                      setEditingMessageId(menuMsg.id);
-                      setDraft(menuMsg.text);
-                      setActionMenuMsg(null);
-                      queueModalAfterDismiss(() => inputRef.current?.focus());
-                    }}
-                    style={[
-                      styles.sheetRow,
-                      { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: theme.colors.border },
-                    ]}
-                  >
-                    <Text style={{ color: theme.colors.text, fontSize: 15, fontWeight: '500' }}>
-                      {tMobile(language, 'mobile.bots.editResend')}
-                    </Text>
-                  </Pressable>
-                ) : null}
-                {canChat && menuMsg?.role === 'assistant' && botId && resolvedSessionId ? (
-                  <Pressable
-                    onPress={() => {
-                      const mid = menuMsg.id;
-                      setActionMenuMsg(null);
-                      void retryBotMessage(botId, resolvedSessionId, mid).catch((err) =>
-                        flashNotice(formatRemoteErrorMessage(err, language)),
-                      );
-                    }}
-                    style={[
-                      styles.sheetRow,
-                      { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: theme.colors.border },
-                    ]}
-                  >
-                    <Text style={{ color: theme.colors.text, fontSize: 15, fontWeight: '500' }}>
-                      {tMobile(language, 'mobile.bots.regenerate')}
-                    </Text>
-                  </Pressable>
-                ) : null}
-                {menuMsg?.role === 'assistant' && menuMsg.runId ? (
-                  <Pressable
-                    onPress={() => {
-                      const rid = menuMsg.runId!;
-                      setActionMenuMsg(null);
-                      queueModalAfterDismiss(() => void handleInspectRun(rid));
-                    }}
-                    style={[
-                      styles.sheetRow,
-                      { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: theme.colors.border },
-                    ]}
-                  >
-                    <Text style={{ color: theme.colors.text, fontSize: 15, fontWeight: '500' }}>
-                      {tMobile(language, 'mobile.bots.inspectReasoningToolSteps')}
-                    </Text>
-                  </Pressable>
-                ) : null}
-                {canCreateSession && menuMsg && botId && resolvedSessionId ? (
-                  <Pressable
-                    onPress={() => {
-                      const mid = menuMsg.id;
-                      setActionMenuMsg(null);
-                      const guard = sessionGuardRef.current!;
-                      const seq = guard.beginManualSwitch();
-                      void forkConversation(botId, resolvedSessionId, mid)
-                        .then((created) => {
-                          if (!guard.isCurrent(seq)) return;
-                          if (created) {
-                            setSessionId(created.id);
-                            nearBottomRef.current = true;
-                            void loadBotConversation(botId, created.id)
-                              .then((resolved) => {
-                                if (!guard.isCurrent(seq)) return;
-                                if (resolved && resolved !== created.id) {
-                                  setSessionId(resolved);
-                                }
-                              })
-                              .catch(() => {});
-                            flashNotice(tMobile(language, 'mobile.bots.forkedIntoNewConversation'));
-                          }
+                  }}
+                  style={[
+                    styles.sheetRow,
+                    { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: theme.colors.border },
+                  ]}
+                >
+                  <Text style={{ color: theme.colors.text, fontSize: 15, fontWeight: '500' }}>
+                    {tMobile(language, 'mobile.bots.forkConversationHere')}
+                  </Text>
+                </Pressable>
+              ) : null}
+              {canChat && allowManageV1 && menuMsg && botId && resolvedSessionId ? (
+                <Pressable
+                  onPress={() => {
+                    const anchor = menuMsg;
+                    setSideQuestionInput('');
+                    setSideQuestionAnswer(null);
+                    setActionMenuMsg(null);
+                    queueModalAfterDismiss(() => setSideQuestionAnchor(anchor));
+                  }}
+                  style={[
+                    styles.sheetRow,
+                    { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: theme.colors.border },
+                  ]}
+                >
+                  <Text style={{ color: theme.colors.text, fontSize: 15, fontWeight: '500' }}>
+                    {tMobile(language, 'mobile.bots.askSideQuestion')}
+                  </Text>
+                </Pressable>
+              ) : null}
+              {canChat && !isStreaming && menuMsg?.role === 'user' && botId && resolvedSessionId ? (
+                <Pressable
+                  onPress={() => {
+                    const mid = menuMsg.id;
+                    setActionMenuMsg(null);
+                    queueModalAfterDismiss(() => {
+                      void previewRewind(botId, resolvedSessionId, mid)
+                        .then((preview) => {
+                          if (preview) setRewindPreview(preview);
                         })
-                        .catch((err) => {
-                          if (!guard.isCurrent(seq)) return;
-                          flashNotice(formatRemoteErrorMessage(err, language));
-                        });
-                    }}
-                    style={[
-                      styles.sheetRow,
-                      { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: theme.colors.border },
-                    ]}
-                  >
-                    <Text style={{ color: theme.colors.text, fontSize: 15, fontWeight: '500' }}>
-                      {tMobile(language, 'mobile.bots.forkConversationHere')}
-                    </Text>
-                  </Pressable>
-                ) : null}
-                {canChat && allowManageV1 && menuMsg && botId && resolvedSessionId ? (
-                  <Pressable
-                    onPress={() => {
-                      const anchor = menuMsg;
-                      setSideQuestionInput('');
-                      setSideQuestionAnswer(null);
-                      setActionMenuMsg(null);
-                      queueModalAfterDismiss(() => setSideQuestionAnchor(anchor));
-                    }}
-                    style={[
-                      styles.sheetRow,
-                      { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: theme.colors.border },
-                    ]}
-                  >
-                    <Text style={{ color: theme.colors.text, fontSize: 15, fontWeight: '500' }}>
-                      {tMobile(language, 'mobile.bots.askSideQuestion')}
-                    </Text>
-                  </Pressable>
-                ) : null}
-                {canChat && !isStreaming && menuMsg?.role === 'user' && botId && resolvedSessionId ? (
-                  <Pressable
-                    onPress={() => {
-                      const mid = menuMsg.id;
-                      setActionMenuMsg(null);
-                      queueModalAfterDismiss(() => {
-                        void previewRewind(botId, resolvedSessionId, mid)
-                          .then((preview) => {
-                            if (preview) setRewindPreview(preview);
-                          })
-                          .catch((err) => flashNotice(formatRemoteErrorMessage(err, language)));
-                      });
-                    }}
-                    style={[
-                      styles.sheetRow,
-                      { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: theme.colors.border },
-                    ]}
-                  >
-                    <Text style={{ color: theme.colors.dangerFg, fontSize: 15, fontWeight: '500' }}>
-                      {tMobile(language, 'mobile.bots.rewindToThisMessage')}
-                    </Text>
-                  </Pressable>
-                ) : null}
-                {canChat && allowManageV1 && !isStreaming && menuMsg && botId && resolvedSessionId ? (
-                  <Pressable
-                    onPress={() => {
-                      const mid = menuMsg.id;
-                      setActionMenuMsg(null);
-                      void deleteConversationMessage(botId, resolvedSessionId, mid)
-                        .then(() => flashNotice(tMobile(language, 'mobile.bots.messageDeleted')))
                         .catch((err) => flashNotice(formatRemoteErrorMessage(err, language)));
-                    }}
-                    style={[
-                      styles.sheetRow,
-                      { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: theme.colors.border },
-                    ]}
-                  >
-                    <Text style={{ color: theme.colors.dangerFg, fontSize: 15, fontWeight: '500' }}>
-                      {tMobile(language, 'mobile.bots.deleteMessage')}
-                    </Text>
-                  </Pressable>
-                ) : null}
-              </Pressable>
-            </Pressable>
+                    });
+                  }}
+                  style={[
+                    styles.sheetRow,
+                    { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: theme.colors.border },
+                  ]}
+                >
+                  <Text style={{ color: theme.colors.dangerFg, fontSize: 15, fontWeight: '500' }}>
+                    {tMobile(language, 'mobile.bots.rewindToThisMessage')}
+                  </Text>
+                </Pressable>
+              ) : null}
+              {canChat && allowManageV1 && !isStreaming && menuMsg && botId && resolvedSessionId ? (
+                <Pressable
+                  onPress={() => {
+                    const mid = menuMsg.id;
+                    setActionMenuMsg(null);
+                    void deleteConversationMessage(botId, resolvedSessionId, mid)
+                      .then(() => flashNotice(tMobile(language, 'mobile.bots.messageDeleted')))
+                      .catch((err) => flashNotice(formatRemoteErrorMessage(err, language)));
+                  }}
+                  style={[
+                    styles.sheetRow,
+                    { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: theme.colors.border },
+                  ]}
+                >
+                  <Text style={{ color: theme.colors.dangerFg, fontSize: 15, fontWeight: '500' }}>
+                    {tMobile(language, 'mobile.bots.deleteMessage')}
+                  </Text>
+                </Pressable>
+              ) : null}
+            </ScrollView>
           );
-        }}
-      </SafeModal>
+        })()}
+      </KeyboardAwareBottomSheet>
 
       {/* Top-anchored conversation search modal (pageSheet on iOS, centered card on Android tablet) */}
       <AdaptiveSheetModal
@@ -3306,98 +3288,78 @@ export default function BotChatScreen() {
         onClose={() => setShowRunDetail(false)}
       />
 
-      <SafeModal
+      <KeyboardAwareBottomSheet
         visible={showAttachSheet}
-        transparent
-        animationType="fade"
-        onRequestClose={() => setShowAttachSheet(false)}
+        onClose={() => setShowAttachSheet(false)}
+        maxWidth={460}
+        maxHeightRatio={0.7}
       >
-        {() => (
-          <Pressable
-            style={[
-              styles.sheetBackdrop,
-              adaptive.useCenteredModal ? { justifyContent: 'center', alignItems: 'center' } : null,
-            ]}
-            onPress={() => setShowAttachSheet(false)}
-          >
+        <ScrollView style={{ flexShrink: 1 }} nestedScrollEnabled>
+          {(
+            [
+              ['camera', translateMobile(language, 'chatAttachCamera')],
+              ['library', translateMobile(language, 'chatAttachLibrary')],
+              ['clipboard', tMobile(language, 'mobile.bots.pasteImageFromClipboard')],
+              ['file', translateMobile(language, 'chatAttachFile')],
+            ] as const
+          ).map(([kind, label], idx) => (
             <Pressable
-              onPress={() => {}}
+              key={kind}
+              onPress={() => void handlePickAndUpload(kind)}
               style={[
-                styles.attachSheet,
+                styles.sheetRow,
                 {
-                  backgroundColor: theme.colors.surface,
-                  borderColor: theme.colors.border,
-                  width: adaptive.useCenteredModal ? Math.min(460, adaptive.modalCardWidth) : '100%',
+                  borderTopWidth: idx === 0 ? 0 : StyleSheet.hairlineWidth,
+                  borderTopColor: theme.colors.border,
                 },
               ]}
             >
-              {(
-                [
-                  ['camera', translateMobile(language, 'chatAttachCamera')],
-                  ['library', translateMobile(language, 'chatAttachLibrary')],
-                  ['clipboard', tMobile(language, 'mobile.bots.pasteImageFromClipboard')],
-                  ['file', translateMobile(language, 'chatAttachFile')],
-                ] as const
-              ).map(([kind, label], idx) => (
-                <Pressable
-                  key={kind}
-                  onPress={() => void handlePickAndUpload(kind)}
-                  style={[
-                    styles.sheetRow,
-                    {
-                      borderTopWidth: idx === 0 ? 0 : StyleSheet.hairlineWidth,
-                      borderTopColor: theme.colors.border,
-                    },
-                  ]}
-                >
-                  <Text style={{ color: theme.colors.text, fontSize: 15, fontWeight: '500' }}>{label}</Text>
-                  <Reicon name="chevronRight" color={theme.colors.muted} size={15} boxSize={18} />
-                </Pressable>
-              ))}
-              {locationPrefs.enabled ? (
-                <>
-                  <Pressable
-                    onPress={() => void handleAttachLocation('city')}
-                    style={[
-                      styles.sheetRow,
-                      {
-                        borderTopWidth: StyleSheet.hairlineWidth,
-                        borderTopColor: theme.colors.border,
-                      },
-                    ]}
-                  >
-                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-                      <Reicon name="mapPin" color={theme.colors.accent} size={16} boxSize={18} />
-                      <Text style={{ color: theme.colors.text, fontSize: 15, fontWeight: '500' }}>
-                        {tMobile(language, 'mobile.bots.locationShareCity')}
-                      </Text>
-                    </View>
-                    <Reicon name="chevronRight" color={theme.colors.muted} size={15} boxSize={18} />
-                  </Pressable>
-                  <Pressable
-                    onPress={() => void handleAttachLocation('precise')}
-                    style={[
-                      styles.sheetRow,
-                      {
-                        borderTopWidth: StyleSheet.hairlineWidth,
-                        borderTopColor: theme.colors.border,
-                      },
-                    ]}
-                  >
-                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-                      <Reicon name="mapPin" color={theme.colors.textSecondary} size={16} boxSize={18} />
-                      <Text style={{ color: theme.colors.text, fontSize: 15, fontWeight: '500' }}>
-                        {tMobile(language, 'mobile.bots.locationSharePrecise')}
-                      </Text>
-                    </View>
-                    <Reicon name="chevronRight" color={theme.colors.muted} size={15} boxSize={18} />
-                  </Pressable>
-                </>
-              ) : null}
+              <Text style={{ color: theme.colors.text, fontSize: 15, fontWeight: '500' }}>{label}</Text>
+              <Reicon name="chevronRight" color={theme.colors.muted} size={15} boxSize={18} />
             </Pressable>
-          </Pressable>
-        )}
-      </SafeModal>
+          ))}
+          {locationPrefs.enabled ? (
+            <>
+              <Pressable
+                onPress={() => void handleAttachLocation('city')}
+                style={[
+                  styles.sheetRow,
+                  {
+                    borderTopWidth: StyleSheet.hairlineWidth,
+                    borderTopColor: theme.colors.border,
+                  },
+                ]}
+              >
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                  <Reicon name="mapPin" color={theme.colors.accent} size={16} boxSize={18} />
+                  <Text style={{ color: theme.colors.text, fontSize: 15, fontWeight: '500' }}>
+                    {tMobile(language, 'mobile.bots.locationShareCity')}
+                  </Text>
+                </View>
+                <Reicon name="chevronRight" color={theme.colors.muted} size={15} boxSize={18} />
+              </Pressable>
+              <Pressable
+                onPress={() => void handleAttachLocation('precise')}
+                style={[
+                  styles.sheetRow,
+                  {
+                    borderTopWidth: StyleSheet.hairlineWidth,
+                    borderTopColor: theme.colors.border,
+                  },
+                ]}
+              >
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                  <Reicon name="mapPin" color={theme.colors.textSecondary} size={16} boxSize={18} />
+                  <Text style={{ color: theme.colors.text, fontSize: 15, fontWeight: '500' }}>
+                    {tMobile(language, 'mobile.bots.locationSharePrecise')}
+                  </Text>
+                </View>
+                <Reicon name="chevronRight" color={theme.colors.muted} size={15} boxSize={18} />
+              </Pressable>
+            </>
+          ) : null}
+        </ScrollView>
+      </KeyboardAwareBottomSheet>
 
       <ChatNavigationSheet
         controller={chatNav}

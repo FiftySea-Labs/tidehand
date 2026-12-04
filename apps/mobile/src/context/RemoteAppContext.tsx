@@ -504,13 +504,30 @@ interface RemoteAppContextValue {
   ) => Promise<InboxBatchActionResponse>;
   markAllInboxRead: (scope?: 'all' | 'bots' | 'groups', hostId?: string) => Promise<InboxMarkAllReadResponse>;
   undoInboxAction: (undoToken: string, hostId?: string) => Promise<InboxUndoResponse>;
-  getFlowDetail: (flowId: string) => Promise<{ flow: MobileFlowSummary; history: MobileFlowRunRecord[] } | null>;
+  getFlow: (flowId: string) => Promise<MobileFlowSummary | null>;
+  getFlowDetail: (
+    flowId: string,
+  ) => Promise<{ flow: MobileFlowSummary; history: MobileFlowRunRecord[]; historyError?: unknown } | null>;
   getFlowVersion: (flowId: string, version: number) => Promise<MobileFlowSummary | null>;
   attachFlowRun: (
     runId: string,
     flowId: string,
     snapshot?: { status?: string; text?: string; stepResults?: Record<string, unknown> },
   ) => Promise<void>;
+  reconcileTerminalRun: (
+    runId: string,
+    snapshot: {
+      status: string;
+      text?: string;
+      reasoning?: string;
+      error?: string;
+      errorDetail?: string | Record<string, unknown>;
+      endedAt?: number;
+      lastSeq?: number;
+      result?: Record<string, unknown>;
+      steps?: unknown[];
+    },
+  ) => void;
   startFlow: (
     flowId: string,
     input?: Record<string, unknown>,
@@ -997,6 +1014,7 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
   conversationsByBotRef.current = conversationsByBot;
   const activeRunsRef = useRef<Record<string, MobileActiveRunStream>>(activeRuns);
   activeRunsRef.current = activeRuns;
+  const foregroundCatchUpRef = useRef<(() => void) | null>(null);
   const activeHostRef = useRef<PairedHostCredential | null>(activeHost);
   activeHostRef.current = activeHost;
 
@@ -1796,9 +1814,11 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
                       source: 'live',
                     });
                     clearRunTarget(runId);
+                    void rpc.unsubscribe([`run:${runId}` as RemoteTopic]).catch(() => {});
                   } else if (caught.status === 'succeeded') {
                     useRunStreamStore.getState().setSessionFailedRun(target.sessionId, null);
                     clearRunTarget(runId);
+                    void rpc.unsubscribe([`run:${runId}` as RemoteTopic]).catch(() => {});
                     const prevEtag = pageEtagBySessionRef.current.get(target.sessionId);
                     void chatCtrl
                       .loadPage(target.botId, target.sessionId, undefined, 30, prevEtag)
@@ -1810,9 +1830,37 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
                         setProjectedSessionMessages(target.sessionId, page.messages);
                       })
                       .catch(() => {});
-                  } else if (caught.status === 'cancelled' || caught.status === 'partial') {
+                  } else if (!isRunStatusActive(caught.status)) {
                     clearRunTarget(runId);
+                    void rpc.unsubscribe([`run:${runId}` as RemoteTopic]).catch(() => {});
                   }
+                } else if (target?.kind === 'flow' && !isRunStatusActive(caught.status)) {
+                  clearRunTarget(runId);
+                  void rpc.unsubscribe([`run:${runId}` as RemoteTopic]).catch(() => {});
+                  void flowCtrl
+                    .listOverview()
+                    .then((nextOverview) => {
+                      if (activeHostRef.current?.hostId !== hostId) return;
+                      setFlows(nextOverview.flows);
+                      setSchedules(nextOverview.schedules);
+                    })
+                    .catch(() => {});
+                } else if (target?.kind === 'group' && !isRunStatusActive(caught.status)) {
+                  clearRunTarget(runId);
+                  void rpc.unsubscribe([`run:${runId}` as RemoteTopic]).catch(() => {});
+                  void rpc
+                    .invoke<{ items: MobileGroupMessage[] }>('groupChats.messages.page', {
+                      groupChatId: target.groupChatId,
+                      groupSessionId: target.groupSessionId,
+                      limit: 80,
+                    })
+                    .then((page) => {
+                      if (activeHostRef.current?.hostId !== hostId) return;
+                      if (page?.items) {
+                        setProjectedGroupMessages(target.groupSessionId, page.items);
+                      }
+                    })
+                    .catch(() => {});
                 }
               }
             } catch {
@@ -2452,6 +2500,7 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
       const mapped = mapAppState(next);
       if (mapped === 'active') {
         clearFormatCaches();
+        foregroundCatchUpRef.current?.();
       }
       void poolRef.current?.onAppStateChange(mapped);
       if (mapped === 'active' && networkKindRef.current === 'wifi' && activeHostRef.current) {
@@ -3379,6 +3428,11 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
     [],
   );
 
+  const getFlow = useCallback(async (flowId: string) => {
+    if (!flowCtrlRef.current) return null;
+    return flowCtrlRef.current.getFlow(flowId);
+  }, []);
+
   const getFlowDetail = useCallback(async (flowId: string) => {
     if (!flowCtrlRef.current) return null;
     return flowCtrlRef.current.getFlowDetail(flowId);
@@ -3388,6 +3442,124 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
     if (!flowCtrlRef.current) return null;
     return flowCtrlRef.current.getFlowVersion(flowId, version);
   }, []);
+
+  const reconcileTerminalRun = useCallback(
+    (
+      runId: string,
+      snapshot: {
+        status: string;
+        text?: string;
+        reasoning?: string;
+        error?: string;
+        errorDetail?: string | Record<string, unknown>;
+        endedAt?: number;
+        lastSeq?: number;
+        result?: Record<string, unknown>;
+        steps?: unknown[];
+      },
+    ) => {
+      if (!runId || isRunStatusActive(snapshot.status)) return;
+      const merged = chatCtrlRef.current?.reconcileRunSnapshot(runId, snapshot as Record<string, unknown>);
+      streamBatcherRef.current?.delete(runId);
+      setActiveRuns((prev) => {
+        const existing = prev[runId];
+        const nextSnap: MobileActiveRunStream = merged ?? {
+          ...(existing ?? {
+            runId,
+            status: snapshot.status,
+            text: '',
+            reasoningText: '',
+            steps: [],
+            lastSeq: 0,
+          }),
+          status: snapshot.status,
+          ...(typeof snapshot.text === 'string' && snapshot.text.length >= (existing?.text.length ?? 0)
+            ? { text: snapshot.text }
+            : {}),
+          ...(typeof snapshot.reasoning === 'string' &&
+          snapshot.reasoning.length >= (existing?.reasoningText.length ?? 0)
+            ? { reasoningText: snapshot.reasoning }
+            : {}),
+          ...(typeof snapshot.error === 'string' ? { error: snapshot.error } : {}),
+          endedAt: snapshot.endedAt ?? existing?.endedAt ?? Date.now(),
+          lastSeq: Math.max(existing?.lastSeq ?? 0, snapshot.lastSeq ?? 0),
+        };
+        return shouldApplyRunSnapshot(existing, nextSnap) ? { ...prev, [runId]: nextSnap } : prev;
+      });
+      clearRunTarget(runId);
+      const rpc = getActiveRpc();
+      if (rpc) {
+        void rpc.unsubscribe([`run:${runId}` as RemoteTopic]).catch(() => {});
+      }
+    },
+    [clearRunTarget, getActiveRpc],
+  );
+
+  useEffect(() => {
+    foregroundCatchUpRef.current = () => {
+      const hostId = activeHostRef.current?.hostId;
+      const rpc = getActiveRpc();
+      const chatCtrl = chatCtrlRef.current;
+      const flowCtrl = flowCtrlRef.current;
+      if (!hostId || !rpc || !chatCtrl) return;
+      const trackedIds = Object.entries(activeRunsRef.current)
+        .filter(([runId, stream]) => isRunStatusActive(stream.status) || runTargetRef.current.has(runId))
+        .map(([runId]) => runId);
+      if (trackedIds.length === 0) return;
+      for (const runId of trackedIds) {
+        void chatCtrl
+          .catchUpRun(runId)
+          .then((caught) => {
+            if (!caught || activeHostRef.current?.hostId !== hostId) return;
+            streamBatcherRef.current?.delete(runId);
+            setActiveRuns((prev) =>
+              shouldApplyRunSnapshot(prev[runId], caught) ? { ...prev, [runId]: caught } : prev,
+            );
+            if (isRunStatusActive(caught.status)) return;
+            const target = runTargetRef.current.get(runId);
+            if (target?.kind === 'bot') {
+              if (caught.status === 'failed' || caught.status === 'interrupted') {
+                useRunStreamStore.getState().setSessionFailedRun(target.sessionId, {
+                  runId,
+                  status: caught.status,
+                  error: caught.error || 'EXECUTION_FAILED',
+                  ...(caught.errorDetail ? { errorDetail: caught.errorDetail } : {}),
+                  endedAt: caught.endedAt ?? Date.now(),
+                  ...(caught.reasoningText ? { reasoningText: caught.reasoningText } : {}),
+                  ...(caught.steps.length > 0 ? { steps: caught.steps } : {}),
+                  retryable: true,
+                  source: 'live',
+                });
+              } else if (caught.status === 'succeeded') {
+                useRunStreamStore.getState().setSessionFailedRun(target.sessionId, null);
+              }
+              clearRunTarget(runId);
+              void rpc.unsubscribe([`run:${runId}` as RemoteTopic]).catch(() => {});
+            } else if (target?.kind === 'flow') {
+              clearRunTarget(runId);
+              void rpc.unsubscribe([`run:${runId}` as RemoteTopic]).catch(() => {});
+              if (flowCtrl) {
+                void flowCtrl
+                  .listOverview()
+                  .then((nextOverview) => {
+                    if (activeHostRef.current?.hostId !== hostId) return;
+                    setFlows(nextOverview.flows);
+                    setSchedules(nextOverview.schedules);
+                  })
+                  .catch(() => {});
+              }
+            } else if (target?.kind === 'group') {
+              clearRunTarget(runId);
+              void rpc.unsubscribe([`run:${runId}` as RemoteTopic]).catch(() => {});
+            }
+          })
+          .catch(() => {});
+      }
+    };
+    return () => {
+      foregroundCatchUpRef.current = null;
+    };
+  }, [clearRunTarget, getActiveRpc]);
 
   const attachFlowRun = useCallback(
     async (
@@ -5813,9 +5985,11 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
       runInboxBatchAction,
       markAllInboxRead,
       undoInboxAction,
+      getFlow,
       getFlowDetail,
       getFlowVersion,
       attachFlowRun,
+      reconcileTerminalRun,
       startFlow,
       rerunFlow,
       setFlowPaused,
@@ -6006,9 +6180,11 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
       runInboxBatchAction,
       markAllInboxRead,
       undoInboxAction,
+      getFlow,
       getFlowDetail,
       getFlowVersion,
       attachFlowRun,
+      reconcileTerminalRun,
       startFlow,
       rerunFlow,
       setFlowPaused,

@@ -7,6 +7,7 @@ import { CHATGPT_SIWC_MAX_BODY_BYTES, CHATGPT_SIWC_PRESET_ID } from '../../share
 import { modelProtocol } from '../../shared/provider-presets';
 import { HostError, type Data, type PromptMessage, type RunUsage } from '../../shared/host';
 import { formatToolErrorPayload } from '../../shared/tool-errors';
+import { createLogger } from '../diagnostics/logger';
 import { normalizeAnthropicUsage, normalizeOpenAiUsage } from '../usage/normalize';
 import {
   classifyChatGptUpstreamError,
@@ -242,8 +243,26 @@ export interface PiProxyOptions {
 }
 
 const SAFE_PI_TOOL_NAME = /^[a-zA-Z0-9_-]{1,64}$/u;
-const MAX_LOCAL_TOOL_RECOVERIES = 2;
+const MAX_CONSECUTIVE_LOCAL_TOOL_RECOVERIES = 2;
+const MAX_TOTAL_LOCAL_TOOL_RECOVERIES = 6;
+const MAX_SANITIZED_VALIDATION_ERROR_CHARS = 1_200;
+const IN_FLIGHT_TERMINATED_DRAIN_MS = 500;
 const LOCAL_TOOL_ERROR_RE = /\b(not found|unknown tool|does not exist|invalid tool|no such tool)\b/iu;
+const LOCAL_VALIDATION_ERROR_RE =
+  /^(?:Validation failed for tool|Invalid arguments for tool)\s+"([^"]+)"\s*:\s*([\s\S]*)$/u;
+const piProxyLogger = createLogger('models:pi-proxy', { stream: 'runtime' });
+
+function sanitizeLocalValidationError(calledName: string, rawText: string): string | undefined {
+  const trimmed = rawText.trim();
+  const match = LOCAL_VALIDATION_ERROR_RE.exec(trimmed);
+  if (!match || match[1] !== calledName) return undefined;
+  // Strip any echoed raw argument dump so large or untrusted payloads are never bounced back verbatim.
+  const withoutArgsEcho = (match[2] ?? '').split(/\r?\n\r?\nReceived arguments:/u, 1)[0]?.trim() ?? '';
+  const detail = withoutArgsEcho.slice(0, MAX_SANITIZED_VALIDATION_ERROR_CHARS);
+  return detail
+    ? `Tool argument validation failed for "${calledName}" (tool did NOT execute; fix the arguments and retry):\n${detail}`
+    : `Tool argument validation failed for "${calledName}" (tool did NOT execute; fix the arguments and retry).`;
+}
 
 function extractToolMessageText(message: Data): string {
   if (typeof message.content === 'string') return message.content;
@@ -315,10 +334,15 @@ export async function piProxy(input: RuntimeInput, options: PiProxyOptions = {})
   }
   let started = false;
   let inFlight = false;
+  let inFlightTerminated = false;
+  let inFlightDone: Promise<void> | undefined;
+  let resolveInFlightDone: (() => void) | undefined;
   let accepted = false;
   let rejectionProven = false;
   const completedTools = new Set<string>();
   const recoveredToolCalls = new Set<string>();
+  const sanitizedLocalErrorContent = new Map<string, string>();
+  let consecutiveLocalRecoveries = 0;
   const includedTools = new Set<string>();
   let providerError: string | undefined;
   let capturedUsage: RunUsage | undefined;
@@ -412,355 +436,457 @@ export async function piProxy(input: RuntimeInput, options: PiProxyOptions = {})
       .filter((callId) => !includedTools.has(callId));
     const newToolIds = [...newChatToolIds, ...newResponsesToolIds];
     const seenLocalErrorIds = new Set<string>();
+    const pendingSanitizedContent = new Map<string, string>();
+    const classifyLocalError = (callId: string, rawText: string): boolean => {
+      if (completedTools.has(callId) || includedTools.has(callId) || seenLocalErrorIds.has(callId)) return false;
+      const calledName = assistantCallNameById.get(callId);
+      if (!calledName) return false;
+      if (!tools.has(calledName)) {
+        if (!LOCAL_TOOL_ERROR_RE.test(rawText)) return false;
+        seenLocalErrorIds.add(callId);
+        return true;
+      }
+      // For registered tools, strictly permit only harness-generated argument validation / JSON parse errors
+      // (blocking forged tool success payloads) and rewrite them into a bounded, explicit error notice.
+      const sanitized = sanitizeLocalValidationError(calledName, rawText);
+      if (!sanitized) return false;
+      seenLocalErrorIds.add(callId);
+      pendingSanitizedContent.set(callId, sanitized);
+      return true;
+    };
     const localErrorTools = started
       ? upstreamMessages.filter((message) => {
           if (message.role !== 'tool' || typeof message.tool_call_id !== 'string') return false;
-          const callId = message.tool_call_id;
-          if (completedTools.has(callId) || includedTools.has(callId) || seenLocalErrorIds.has(callId)) return false;
-          const calledName = assistantCallNameById.get(callId);
-          // Strictly permit local harness recovery only for unregistered tool names returning an error message.
-          if (!calledName || tools.has(calledName)) return false;
-          if (!LOCAL_TOOL_ERROR_RE.test(extractToolMessageText(message))) return false;
-          seenLocalErrorIds.add(callId);
-          return true;
+          return classifyLocalError(message.tool_call_id, extractToolMessageText(message));
         })
       : [];
     const localErrorResponsesTools = started
       ? upstreamResponsesItems.filter((item) => {
           if (item.type !== 'function_call_output' || typeof item.call_id !== 'string') return false;
-          const callId = item.call_id;
-          if (completedTools.has(callId) || includedTools.has(callId) || seenLocalErrorIds.has(callId)) return false;
-          const calledName = assistantCallNameById.get(callId);
-          if (!calledName || tools.has(calledName)) return false;
           const outputText = typeof item.output === 'string' ? item.output : extractToolMessageText(item);
-          if (!LOCAL_TOOL_ERROR_RE.test(outputText)) return false;
-          seenLocalErrorIds.add(callId);
-          return true;
+          return classifyLocalError(item.call_id, outputText);
         })
       : [];
     const totalLocalErrorCount = localErrorTools.length + localErrorResponsesTools.length;
+    const nextConsecutiveLocalRecoveries =
+      totalLocalErrorCount > 0
+        ? newToolIds.length > 0
+          ? totalLocalErrorCount
+          : consecutiveLocalRecoveries + totalLocalErrorCount
+        : 0;
     const exceededRecoveryBudget =
-      totalLocalErrorCount > 0 && recoveredToolCalls.size + totalLocalErrorCount > MAX_LOCAL_TOOL_RECOVERIES;
+      totalLocalErrorCount > 0 &&
+      (nextConsecutiveLocalRecoveries > MAX_CONSECUTIVE_LOCAL_TOOL_RECOVERIES ||
+        recoveredToolCalls.size + totalLocalErrorCount > MAX_TOTAL_LOCAL_TOOL_RECOVERIES);
     const canRecoverLocalToolError = totalLocalErrorCount > 0 && !exceededRecoveryBudget;
+    // If the previous stream already received its terminal sentinel (e.g. `data: [DONE]`) and the
+    // child process synchronously fired a local-error continuation before the HTTP socket finished
+    // draining, wait briefly for cleanup instead of falsely flagging `inFlight`.
+    if (inFlight && inFlightTerminated && inFlightDone) {
+      await Promise.race([
+        inFlightDone,
+        new Promise<void>((resolve) => setTimeout(resolve, IN_FLIGHT_TERMINATED_DRAIN_MS)),
+      ]);
+    }
     if (
       providerError ||
       inFlight ||
       exceededRecoveryBudget ||
       (started && newToolIds.length === 0 && !canRecoverLocalToolError)
     ) {
-      throw new HostError('MODEL_DUPLICATE_DISPATCH');
+      const reason = providerError
+        ? 'provider_error'
+        : inFlight
+          ? 'in_flight'
+          : exceededRecoveryBudget
+            ? 'recovery_budget_exceeded'
+            : 'no_new_tool_result';
+      const unmatchedTools: Array<{ name: string; preview: string }> = [];
+      for (const message of upstreamMessages) {
+        if (unmatchedTools.length >= 4) break;
+        if (message.role !== 'tool' || typeof message.tool_call_id !== 'string') continue;
+        if (completedTools.has(message.tool_call_id) || includedTools.has(message.tool_call_id)) continue;
+        unmatchedTools.push({
+          name: assistantCallNameById.get(message.tool_call_id) ?? 'unknown',
+          preview: extractToolMessageText(message).trim().slice(0, 160),
+        });
+      }
+      for (const item of upstreamResponsesItems) {
+        if (unmatchedTools.length >= 4) break;
+        if (item.type !== 'function_call_output' || typeof item.call_id !== 'string') continue;
+        if (completedTools.has(item.call_id) || includedTools.has(item.call_id)) continue;
+        const outputText = typeof item.output === 'string' ? item.output : extractToolMessageText(item);
+        unmatchedTools.push({
+          name: assistantCallNameById.get(item.call_id) ?? 'unknown',
+          preview: outputText.trim().slice(0, 160),
+        });
+      }
+      const details: Data = {
+        reason,
+        inFlight,
+        newToolIdsCount: newToolIds.length,
+        localErrorCount: totalLocalErrorCount,
+        recoveredCount: recoveredToolCalls.size,
+        consecutiveLocalRecoveries,
+        ...(unmatchedTools.length > 0 ? { unmatchedTools } : {}),
+      };
+      piProxyLogger.warn('Rejected continuation dispatch: MODEL_DUPLICATE_DISPATCH', details);
+      throw new HostError('MODEL_DUPLICATE_DISPATCH', details);
     }
     input.sent();
     started = true;
     inFlight = true;
-    for (const callId of newToolIds) includedTools.add(callId);
-    if (canRecoverLocalToolError) {
-      for (const message of localErrorTools) {
-        const callId = String(message.tool_call_id);
-        recoveredToolCalls.add(callId);
-        includedTools.add(callId);
-      }
-      for (const item of localErrorResponsesTools) {
-        const callId = String(item.call_id);
-        recoveredToolCalls.add(callId);
-        includedTools.add(callId);
-      }
-    }
-    const allowedToolCallIds = new Set<string>([...completedTools, ...recoveredToolCalls]);
-    const retainedAssistantMessages = new Set<Data>();
-    const retainedCallIds = new Set<string>();
-    for (const message of upstreamMessages) {
-      if (
-        message.role === 'assistant' &&
-        Array.isArray(message.tool_calls) &&
-        message.tool_calls.length > 0 &&
-        message.tool_calls.every((call) => allowedToolCallIds.has(String(record(call).id)))
-      ) {
-        retainedAssistantMessages.add(message);
-        for (const call of message.tool_calls) {
-          const callId = str(record(call).id);
-          if (callId) retainedCallIds.add(callId);
-        }
-      }
-    }
-    const allowedToolMessages = new Set<Data>([
-      ...returnedTools,
-      ...upstreamMessages.filter(
-        (message) =>
-          message.role === 'tool' &&
-          typeof message.tool_call_id === 'string' &&
-          recoveredToolCalls.has(message.tool_call_id),
-      ),
-    ]);
-    const continuation = upstreamMessages.filter(
-      (message) =>
-        retainedAssistantMessages.has(message) ||
-        (allowedToolMessages.has(message) &&
-          typeof message.tool_call_id === 'string' &&
-          retainedCallIds.has(message.tool_call_id)),
-    );
-    const retainedResponsesCallIds = new Set<string>();
-    for (const item of upstreamResponsesItems) {
-      if (item.type === 'function_call') {
-        const callId = str(item.call_id) ?? str(item.id);
-        if (callId && allowedToolCallIds.has(callId)) {
-          retainedResponsesCallIds.add(callId);
-        }
-      }
-    }
-    // Strictly keep verified Responses continuation items (never pass through pi's JSON-stringified placeholder user item).
-    const responsesContinuation = upstreamResponsesItems.filter((item) => {
-      if (item.type === 'function_call') {
-        const callId = str(item.call_id) ?? str(item.id);
-        return Boolean(callId && retainedResponsesCallIds.has(callId));
-      }
-      if (item.type === 'function_call_output') {
-        const callId = str(item.call_id);
-        return Boolean(callId && allowedToolCallIds.has(callId) && retainedResponsesCallIds.has(callId));
-      }
-      if (item.type === 'reasoning') return true;
-      if (item.type === 'message' && item.role === 'assistant') return true;
-      return false;
+    inFlightTerminated = false;
+    inFlightDone = new Promise<void>((resolve) => {
+      resolveInFlightDone = resolve;
     });
-    const exposedTools = declared.flatMap((name) => {
-      const tool = name ? tools.get(name) : undefined;
-      if (!tool) return [];
-      const rawDescription = tool.description || tool.name;
-      const description =
-        name === tool.name || rawDescription.startsWith(`[${tool.name}]`)
-          ? rawDescription
-          : `[${tool.name}] ${rawDescription}`;
-      return [{ type: 'function', function: { name, description, parameters: tool.inputSchema } }];
-    });
-    const injectedStreamOptions =
-      protocol === 'openai-chat' && content.stream === true && content.stream_options === undefined;
-    const promptCacheKey =
-      !input.probe && typeof input.promptCacheKey === 'string' && input.promptCacheKey.trim()
-        ? input.promptCacheKey.trim().slice(0, 64)
-        : undefined;
-    const injectedOpenAiCacheKey =
-      protocol === 'openai-chat' && Boolean(promptCacheKey) && content.prompt_cache_key === undefined;
-    const payload: Data = {
-      model: content.model,
-      messages: [...input.messages.map(encodeOpenAiMessage), ...continuation],
-      stream: content.stream === true,
-      tools: exposedTools.length ? exposedTools : undefined,
-      tool_choice: content.tool_choice,
-      max_tokens: content.max_tokens,
-      max_completion_tokens: content.max_completion_tokens,
-      reasoning_effort: content.reasoning_effort,
-      stream_options: injectedStreamOptions ? { include_usage: true } : content.stream_options,
-      ...(injectedOpenAiCacheKey ? { prompt_cache_key: promptCacheKey } : {}),
-    };
-    const systemText = input.messages
-      .filter((item) => item.role === 'system')
-      .map((item) => item.content)
-      .join('\n\n');
-    const turns = input.messages.filter((item) => item.role === 'user' || item.role === 'assistant');
-    const nativeSearchTool =
-      input.allowWebSearch === true && exposedTools.length === 0
-        ? resolveNativeApiWebSearchTool(input.connection, protocol)
-        : undefined;
-    const injectedAnthropicCacheControl = protocol === 'anthropic-messages' && Boolean(systemText) && !input.probe;
-    const injectedResponsesCacheKey = protocol === 'openai-responses' && Boolean(promptCacheKey);
-    const nativePayloadFallbackBase: Data =
-      protocol === 'anthropic-messages'
-        ? {
-            model: content.model,
-            messages: turns.map(encodeAnthropicMessage),
-            system: systemText || undefined,
-            stream: content.stream === true,
-            max_tokens: content.max_tokens,
-            thinking: content.thinking,
-            output_config: content.output_config,
-          }
-        : {
-            model: content.model,
-            input: [...turns.map((item) => ({ role: item.role, content: item.content })), ...responsesContinuation],
-            instructions: systemText || undefined,
-            stream: content.stream === true,
-            store: false,
-            reasoning: content.reasoning,
-            max_output_tokens: content.max_output_tokens,
-            ...(exposedTools.length > 0
-              ? {
-                  tools: exposedTools.map((tool) => ({
-                    type: 'function',
-                    name: tool.function.name,
-                    description: tool.function.description,
-                    parameters: tool.function.parameters,
-                  })),
-                }
-              : {}),
-          };
-    const nativePayloadBase: Data =
-      protocol === 'anthropic-messages'
-        ? {
-            ...nativePayloadFallbackBase,
-            system: injectedAnthropicCacheControl
-              ? [{ type: 'text', text: systemText, cache_control: { type: 'ephemeral' } }]
-              : systemText || undefined,
-          }
-        : {
-            ...nativePayloadFallbackBase,
-            ...(injectedResponsesCacheKey ? { prompt_cache_key: promptCacheKey } : {}),
-          };
-    const nativePayload: Data = nativeSearchTool
-      ? {
-          ...nativePayloadBase,
-          tools: [...(Array.isArray(nativePayloadBase.tools) ? nativePayloadBase.tools : []), nativeSearchTool],
-        }
-      : nativePayloadBase;
-    const path = protocol === 'anthropic-messages' && destination.endsWith('/v1') ? 'messages' : actionPath;
-
-    let outboundBody: string;
-    let extraHeaders: Record<string, string> | undefined;
-    if (isChatGptSiwc) {
-      const siwcInput: Data[] = [
-        ...input.messages.map((msg) => ({
-          role: msg.role === 'system' ? 'developer' : msg.role,
-          content: msg.content,
-        })),
-        ...responsesContinuation,
-      ];
-      const siwcBasePayload: Data = {
-        ...content,
-        model: content.model,
-        input: siwcInput,
-        instructions: undefined,
-        ...(exposedTools.length > 0
-          ? { tools: [...exposedTools, ...(nativeSearchTool ? [nativeSearchTool] : [])] }
-          : nativeSearchTool
-            ? { tools: [nativeSearchTool] }
-            : {}),
-      };
-      const normalized = normalizeChatGptResponsesRequest({
-        payload: siwcBasePayload,
-        messages: input.messages,
-        incomingHeaders: request.headers as Record<string, string | string[] | undefined>,
-      });
-      outboundBody = normalized.bodyText;
-      extraHeaders = normalized.extraHeaders;
-    } else {
-      outboundBody = JSON.stringify(protocol === 'openai-chat' ? payload : nativePayload);
-    }
-
-    let upstream = await endpoint(destination, path, activeCredentials, {
-      body: outboundBody,
-      signal: input.signal,
-      protocol,
-      extraHeaders,
-    });
-    // Single-flight 401 refresh retry before any SSE bytes are forwarded (SIWC & OAuth).
-    if (upstream.status === 401 && !accepted && input.refreshCredentials) {
-      void upstream.body?.cancel();
-      try {
-        const refreshed = await input.refreshCredentials();
-        if (refreshed?.apiKey) {
-          activeCredentials = { ...activeCredentials, ...refreshed };
-          upstream = await endpoint(destination, path, activeCredentials, {
-            body: outboundBody,
-            signal: input.signal,
-            protocol,
-            extraHeaders,
-          });
-        }
-      } catch (refreshError) {
-        if (refreshError instanceof HostError) {
-          providerError = refreshError.code;
-        }
-      }
-    }
-    // Fallback cleanly if an OpenAI-compatible local/legacy server rejects stream_options/prompt_cache_key,
-    // or if an upstream Responses/Messages endpoint rejects native web_search or prompt-caching hints.
-    if (protocol === 'openai-chat' && (injectedStreamOptions || injectedOpenAiCacheKey) && upstream.status === 400) {
-      void upstream.body?.cancel();
-      const { stream_options: _ignoredStream, prompt_cache_key: _ignoredKey, ...fallbackPayload } = payload;
-      upstream = await endpoint(destination, path, activeCredentials, {
-        body: JSON.stringify(fallbackPayload),
-        signal: input.signal,
-        protocol,
-      });
-    } else if (
-      protocol !== 'openai-chat' &&
-      !isChatGptSiwc &&
-      (nativeSearchTool || injectedAnthropicCacheControl || injectedResponsesCacheKey) &&
-      upstream.status === 400
-    ) {
-      void upstream.body?.cancel();
-      upstream = await endpoint(destination, path, activeCredentials, {
-        body: JSON.stringify(nativePayloadFallbackBase),
-        signal: input.signal,
-        protocol,
-      });
-    }
-    if (!upstream.ok || !upstream.body) {
-      let siwcErrorCode: string | undefined;
-      if (isChatGptSiwc) {
-        const errBody = await upstream.text().catch(() => '');
-        siwcErrorCode = classifyChatGptUpstreamError(upstream.status, errBody);
-      } else {
-        void upstream.body?.cancel();
-      }
-      providerError =
-        siwcErrorCode ??
-        (upstream.status >= 300 && upstream.status < 400
-          ? 'MODEL_REDIRECT_BLOCKED'
-          : upstream.status === 401 || upstream.status === 403
-            ? 'MODEL_AUTH_FAILED'
-            : upstream.status === 402
-              ? 'MODEL_PAYMENT_REQUIRED'
-              : upstream.status === 404
-                ? 'MODEL_NOT_FOUND'
-                : upstream.status === 429
-                  ? upstream.headers.get('retry-after') === '0'
-                    ? 'MODEL_UPSTREAM_TEMPORARY'
-                    : 'MODEL_RATE_LIMITED'
-                  : 'MODEL_ENDPOINT_FAILED');
-      rejectionProven = !accepted && [401, 402, 403, 404, 429].includes(upstream.status);
-      response.writeHead(upstream.ok ? 502 : upstream.status >= 300 && upstream.status < 400 ? 502 : upstream.status, {
-        'Content-Type': 'application/json',
-      });
-      response.end('{"error":{"message":"Model endpoint rejected the request"}}');
-      return;
-    }
-    accepted = true;
-    input.accepted();
-    const contentType = upstream.headers.get('Content-Type') || 'application/json';
-    response.writeHead(200, { 'Content-Type': contentType });
-    let upstreamTerminated = false;
-    const tap = createUsageTap(
-      protocol,
-      contentType,
-      (usage) => {
-        capturedUsage = mergeRunUsage(capturedUsage, usage);
-      },
-      () => {
-        upstreamTerminated = true;
-      },
-      options.onActivity,
-    );
     try {
-      const sourceStream = Readable.fromWeb(upstream.body as Parameters<typeof Readable.fromWeb>[0]);
-      if (isChatGptSiwc && contentType.toLowerCase().includes('text/event-stream')) {
-        await pipeline(sourceStream, createChatGptSseUnwrapper(), tap.stream, response);
+      for (const callId of newToolIds) includedTools.add(callId);
+      if (canRecoverLocalToolError) {
+        consecutiveLocalRecoveries = nextConsecutiveLocalRecoveries;
+        for (const message of localErrorTools) {
+          const callId = String(message.tool_call_id);
+          recoveredToolCalls.add(callId);
+          includedTools.add(callId);
+          const sanitized = pendingSanitizedContent.get(callId);
+          if (sanitized !== undefined) sanitizedLocalErrorContent.set(callId, sanitized);
+        }
+        for (const item of localErrorResponsesTools) {
+          const callId = String(item.call_id);
+          recoveredToolCalls.add(callId);
+          includedTools.add(callId);
+          const sanitized = pendingSanitizedContent.get(callId);
+          if (sanitized !== undefined) sanitizedLocalErrorContent.set(callId, sanitized);
+        }
+      } else if (newToolIds.length > 0) {
+        consecutiveLocalRecoveries = 0;
+      }
+      const allowedToolCallIds = new Set<string>([...completedTools, ...recoveredToolCalls]);
+      const retainedAssistantMessages = new Set<Data>();
+      const retainedCallIds = new Set<string>();
+      for (const message of upstreamMessages) {
+        if (
+          message.role === 'assistant' &&
+          Array.isArray(message.tool_calls) &&
+          message.tool_calls.length > 0 &&
+          message.tool_calls.every((call) => allowedToolCallIds.has(String(record(call).id)))
+        ) {
+          retainedAssistantMessages.add(message);
+          for (const call of message.tool_calls) {
+            const callId = str(record(call).id);
+            if (callId) retainedCallIds.add(callId);
+          }
+        }
+      }
+      const allowedToolMessages = new Set<Data>([
+        ...returnedTools,
+        ...upstreamMessages.filter(
+          (message) =>
+            message.role === 'tool' &&
+            typeof message.tool_call_id === 'string' &&
+            recoveredToolCalls.has(message.tool_call_id),
+        ),
+      ]);
+      const continuation = upstreamMessages
+        .filter(
+          (message) =>
+            retainedAssistantMessages.has(message) ||
+            (allowedToolMessages.has(message) &&
+              typeof message.tool_call_id === 'string' &&
+              retainedCallIds.has(message.tool_call_id)),
+        )
+        .map((message) => {
+          if (message.role === 'tool' && typeof message.tool_call_id === 'string') {
+            const sanitized = sanitizedLocalErrorContent.get(message.tool_call_id);
+            if (sanitized !== undefined) return { ...message, content: sanitized };
+          }
+          return message;
+        });
+      const retainedResponsesCallIds = new Set<string>();
+      for (const item of upstreamResponsesItems) {
+        if (item.type === 'function_call') {
+          const callId = str(item.call_id) ?? str(item.id);
+          if (callId && allowedToolCallIds.has(callId)) {
+            retainedResponsesCallIds.add(callId);
+          }
+        }
+      }
+      // Strictly keep verified Responses continuation items (never pass through pi's JSON-stringified placeholder user item).
+      const responsesContinuation = upstreamResponsesItems
+        .filter((item) => {
+          if (item.type === 'function_call') {
+            const callId = str(item.call_id) ?? str(item.id);
+            return Boolean(callId && retainedResponsesCallIds.has(callId));
+          }
+          if (item.type === 'function_call_output') {
+            const callId = str(item.call_id);
+            return Boolean(callId && allowedToolCallIds.has(callId) && retainedResponsesCallIds.has(callId));
+          }
+          if (item.type === 'reasoning') return true;
+          if (item.type === 'message' && item.role === 'assistant') return true;
+          return false;
+        })
+        .map((item) => {
+          if (item.type === 'function_call_output' && typeof item.call_id === 'string') {
+            const sanitized = sanitizedLocalErrorContent.get(item.call_id);
+            if (sanitized !== undefined) return { ...item, output: sanitized };
+          }
+          return item;
+        });
+      const exposedTools = declared.flatMap((name) => {
+        const tool = name ? tools.get(name) : undefined;
+        if (!tool) return [];
+        const rawDescription = tool.description || tool.name;
+        const description =
+          name === tool.name || rawDescription.startsWith(`[${tool.name}]`)
+            ? rawDescription
+            : `[${tool.name}] ${rawDescription}`;
+        return [{ type: 'function', function: { name, description, parameters: tool.inputSchema } }];
+      });
+      const injectedStreamOptions =
+        protocol === 'openai-chat' && content.stream === true && content.stream_options === undefined;
+      const promptCacheKey =
+        !input.probe && typeof input.promptCacheKey === 'string' && input.promptCacheKey.trim()
+          ? input.promptCacheKey.trim().slice(0, 64)
+          : undefined;
+      const injectedOpenAiCacheKey =
+        protocol === 'openai-chat' && Boolean(promptCacheKey) && content.prompt_cache_key === undefined;
+      const payload: Data = {
+        model: content.model,
+        messages: [...input.messages.map(encodeOpenAiMessage), ...continuation],
+        stream: content.stream === true,
+        tools: exposedTools.length ? exposedTools : undefined,
+        tool_choice: content.tool_choice,
+        max_tokens: content.max_tokens,
+        max_completion_tokens: content.max_completion_tokens,
+        reasoning_effort: content.reasoning_effort,
+        stream_options: injectedStreamOptions ? { include_usage: true } : content.stream_options,
+        ...(injectedOpenAiCacheKey ? { prompt_cache_key: promptCacheKey } : {}),
+      };
+      const systemText = input.messages
+        .filter((item) => item.role === 'system')
+        .map((item) => item.content)
+        .join('\n\n');
+      const turns = input.messages.filter((item) => item.role === 'user' || item.role === 'assistant');
+      const nativeSearchTool =
+        input.allowWebSearch === true && exposedTools.length === 0
+          ? resolveNativeApiWebSearchTool(input.connection, protocol)
+          : undefined;
+      const injectedAnthropicCacheControl = protocol === 'anthropic-messages' && Boolean(systemText) && !input.probe;
+      const injectedResponsesCacheKey = protocol === 'openai-responses' && Boolean(promptCacheKey);
+      const nativePayloadFallbackBase: Data =
+        protocol === 'anthropic-messages'
+          ? {
+              model: content.model,
+              messages: turns.map(encodeAnthropicMessage),
+              system: systemText || undefined,
+              stream: content.stream === true,
+              max_tokens: content.max_tokens,
+              thinking: content.thinking,
+              output_config: content.output_config,
+            }
+          : {
+              model: content.model,
+              input: [...turns.map((item) => ({ role: item.role, content: item.content })), ...responsesContinuation],
+              instructions: systemText || undefined,
+              stream: content.stream === true,
+              store: false,
+              reasoning: content.reasoning,
+              max_output_tokens: content.max_output_tokens,
+              ...(exposedTools.length > 0
+                ? {
+                    tools: exposedTools.map((tool) => ({
+                      type: 'function',
+                      name: tool.function.name,
+                      description: tool.function.description,
+                      parameters: tool.function.parameters,
+                    })),
+                  }
+                : {}),
+            };
+      const nativePayloadBase: Data =
+        protocol === 'anthropic-messages'
+          ? {
+              ...nativePayloadFallbackBase,
+              system: injectedAnthropicCacheControl
+                ? [{ type: 'text', text: systemText, cache_control: { type: 'ephemeral' } }]
+                : systemText || undefined,
+            }
+          : {
+              ...nativePayloadFallbackBase,
+              ...(injectedResponsesCacheKey ? { prompt_cache_key: promptCacheKey } : {}),
+            };
+      const nativePayload: Data = nativeSearchTool
+        ? {
+            ...nativePayloadBase,
+            tools: [...(Array.isArray(nativePayloadBase.tools) ? nativePayloadBase.tools : []), nativeSearchTool],
+          }
+        : nativePayloadBase;
+      const path = protocol === 'anthropic-messages' && destination.endsWith('/v1') ? 'messages' : actionPath;
+
+      let outboundBody: string;
+      let extraHeaders: Record<string, string> | undefined;
+      if (isChatGptSiwc) {
+        const siwcInput: Data[] = [
+          ...input.messages.map((msg) => ({
+            role: msg.role === 'system' ? 'developer' : msg.role,
+            content: msg.content,
+          })),
+          ...responsesContinuation,
+        ];
+        const siwcBasePayload: Data = {
+          ...content,
+          model: content.model,
+          input: siwcInput,
+          instructions: undefined,
+          ...(exposedTools.length > 0
+            ? { tools: [...exposedTools, ...(nativeSearchTool ? [nativeSearchTool] : [])] }
+            : nativeSearchTool
+              ? { tools: [nativeSearchTool] }
+              : {}),
+        };
+        const normalized = normalizeChatGptResponsesRequest({
+          payload: siwcBasePayload,
+          messages: input.messages,
+          incomingHeaders: request.headers as Record<string, string | string[] | undefined>,
+        });
+        outboundBody = normalized.bodyText;
+        extraHeaders = normalized.extraHeaders;
       } else {
-        await pipeline(sourceStream, tap.stream, response);
+        outboundBody = JSON.stringify(protocol === 'openai-chat' ? payload : nativePayload);
+      }
+
+      let upstream = await endpoint(destination, path, activeCredentials, {
+        body: outboundBody,
+        signal: input.signal,
+        protocol,
+        extraHeaders,
+      });
+      // Single-flight 401 refresh retry before any SSE bytes are forwarded (SIWC & OAuth).
+      if (upstream.status === 401 && !accepted && input.refreshCredentials) {
+        void upstream.body?.cancel();
+        try {
+          const refreshed = await input.refreshCredentials();
+          if (refreshed?.apiKey) {
+            activeCredentials = { ...activeCredentials, ...refreshed };
+            upstream = await endpoint(destination, path, activeCredentials, {
+              body: outboundBody,
+              signal: input.signal,
+              protocol,
+              extraHeaders,
+            });
+          }
+        } catch (refreshError) {
+          if (refreshError instanceof HostError) {
+            providerError = refreshError.code;
+          }
+        }
+      }
+      // Fallback cleanly if an OpenAI-compatible local/legacy server rejects stream_options/prompt_cache_key,
+      // or if an upstream Responses/Messages endpoint rejects native web_search or prompt-caching hints.
+      if (protocol === 'openai-chat' && (injectedStreamOptions || injectedOpenAiCacheKey) && upstream.status === 400) {
+        void upstream.body?.cancel();
+        const { stream_options: _ignoredStream, prompt_cache_key: _ignoredKey, ...fallbackPayload } = payload;
+        upstream = await endpoint(destination, path, activeCredentials, {
+          body: JSON.stringify(fallbackPayload),
+          signal: input.signal,
+          protocol,
+        });
+      } else if (
+        protocol !== 'openai-chat' &&
+        !isChatGptSiwc &&
+        (nativeSearchTool || injectedAnthropicCacheControl || injectedResponsesCacheKey) &&
+        upstream.status === 400
+      ) {
+        void upstream.body?.cancel();
+        upstream = await endpoint(destination, path, activeCredentials, {
+          body: JSON.stringify(nativePayloadFallbackBase),
+          signal: input.signal,
+          protocol,
+        });
+      }
+      if (!upstream.ok || !upstream.body) {
+        let siwcErrorCode: string | undefined;
+        if (isChatGptSiwc) {
+          const errBody = await upstream.text().catch(() => '');
+          siwcErrorCode = classifyChatGptUpstreamError(upstream.status, errBody);
+        } else {
+          void upstream.body?.cancel();
+        }
+        providerError =
+          siwcErrorCode ??
+          (upstream.status >= 300 && upstream.status < 400
+            ? 'MODEL_REDIRECT_BLOCKED'
+            : upstream.status === 401 || upstream.status === 403
+              ? 'MODEL_AUTH_FAILED'
+              : upstream.status === 402
+                ? 'MODEL_PAYMENT_REQUIRED'
+                : upstream.status === 404
+                  ? 'MODEL_NOT_FOUND'
+                  : upstream.status === 429
+                    ? upstream.headers.get('retry-after') === '0'
+                      ? 'MODEL_UPSTREAM_TEMPORARY'
+                      : 'MODEL_RATE_LIMITED'
+                    : 'MODEL_ENDPOINT_FAILED');
+        rejectionProven = !accepted && [401, 402, 403, 404, 429].includes(upstream.status);
+        response.writeHead(
+          upstream.ok ? 502 : upstream.status >= 300 && upstream.status < 400 ? 502 : upstream.status,
+          {
+            'Content-Type': 'application/json',
+          },
+        );
+        response.end('{"error":{"message":"Model endpoint rejected the request"}}');
+        return;
+      }
+      accepted = true;
+      input.accepted();
+      const contentType = upstream.headers.get('Content-Type') || 'application/json';
+      response.writeHead(200, { 'Content-Type': contentType });
+      let upstreamTerminated = false;
+      const tap = createUsageTap(
+        protocol,
+        contentType,
+        (usage) => {
+          capturedUsage = mergeRunUsage(capturedUsage, usage);
+        },
+        () => {
+          upstreamTerminated = true;
+          inFlightTerminated = true;
+        },
+        options.onActivity,
+      );
+      try {
+        const sourceStream = Readable.fromWeb(upstream.body as Parameters<typeof Readable.fromWeb>[0]);
+        if (isChatGptSiwc && contentType.toLowerCase().includes('text/event-stream')) {
+          await pipeline(sourceStream, createChatGptSseUnwrapper(), tap.stream, response);
+        } else {
+          await pipeline(sourceStream, tap.stream, response);
+        }
+      } catch (error) {
+        const errCode = error && typeof error === 'object' ? (error as { code?: unknown }).code : undefined;
+        const clientClosedAfterTerminal =
+          upstreamTerminated &&
+          (errCode === 'ERR_STREAM_PREMATURE_CLOSE' || response.destroyed || response.writableEnded);
+        if (!clientClosedAfterTerminal) throw error;
+        // OpenAI SDK inside Pi calls reader.cancel() immediately on receiving `data: [DONE]`
+        // (or equivalent terminal SSE event), which can close the loopback HTTP response before
+        // the remote upstream TCP FIN arrives. Flush captured usage and cancel the trailing body
+        // cleanly instead of misclassifying a completed turn as EXECUTION_UNKNOWN.
+        tap.flushCapturedUsage();
+        void upstream.body?.cancel().catch(() => {});
       }
     } catch (error) {
-      const errCode = error && typeof error === 'object' ? (error as { code?: unknown }).code : undefined;
-      const clientClosedAfterTerminal =
-        upstreamTerminated &&
-        (errCode === 'ERR_STREAM_PREMATURE_CLOSE' || response.destroyed || response.writableEnded);
-      if (!clientClosedAfterTerminal) throw error;
-      // OpenAI SDK inside Pi calls reader.cancel() immediately on receiving `data: [DONE]`
-      // (or equivalent terminal SSE event), which can close the loopback HTTP response before
-      // the remote upstream TCP FIN arrives. Flush captured usage and cancel the trailing body
-      // cleanly instead of misclassifying a completed turn as EXECUTION_UNKNOWN.
-      tap.flushCapturedUsage();
-      void upstream.body?.cancel().catch(() => {});
+      if (!input.signal.aborted && !(error instanceof HostError)) {
+        providerError ??= 'EXECUTION_UNKNOWN';
+      }
+      throw error;
+    } finally {
+      inFlight = false;
+      inFlightTerminated = false;
+      resolveInFlightDone?.();
+      resolveInFlightDone = undefined;
+      inFlightDone = undefined;
     }
-    inFlight = false;
   }
   await new Promise<void>((resolve, reject) => {
     server.once('error', reject);

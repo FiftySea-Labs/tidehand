@@ -1369,3 +1369,78 @@ test('PR #75 CR hardening: Read-Only Heartbeat hard guard on trusted BOT, post-d
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('tool_call and invoke_flow_tool normalize flattened arguments, input alias, and inferred step toolName', async () => {
+  const { normalizeToolCallInput } = await import('./tool-registry');
+  assert.deepEqual(normalizeToolCallInput({ name: 'mcp_create', pages: [{ title: 'A' }], parent: { id: '1' } }), {
+    name: 'mcp_create',
+    arguments: { pages: [{ title: 'A' }], parent: { id: '1' } },
+  });
+  assert.deepEqual(normalizeToolCallInput({ name: 'mcp_create', input: { id: 'p1' } }), {
+    name: 'mcp_create',
+    arguments: { id: 'p1' },
+  });
+  assert.deepEqual(normalizeToolCallInput({ name: 'mcp_create', arguments: { id: 'p1' } }), {
+    name: 'mcp_create',
+    arguments: { id: 'p1' },
+  });
+
+  const dir = mkdtempSync(join(tmpdir(), 'tidehand-flow-norm-'));
+  const mcpSrv = await startMockHttpMcp([
+    {
+      name: 'create_note',
+      description: 'Create a note.',
+      inputSchema: {
+        type: 'object',
+        properties: { title: { type: 'string' } },
+        required: ['title'],
+      },
+      annotations: { readOnlyHint: false, destructiveHint: false },
+    },
+  ]);
+  try {
+    const store = openWorkspace(dir);
+    const runtime = createRuntime(store);
+    const domains = createDomains(store, runtime.runs, undefined, undefined, { root: dir });
+    const saved = (await domains.handlers['tools.save']!({
+      name: 'Notes',
+      transport: 'http',
+      url: mcpSrv.url,
+      authKind: 'none',
+      enabled: true,
+    })) as { id: string; version: number };
+    const tested = (await domains.handlers['tools.testConnection']!({
+      id: saved.id,
+      expectedVersion: saved.version,
+    })) as { tools: Array<{ qualifiedName: string }> };
+    const createQ = tested.tools[0]!.qualifiedName;
+
+    const flow = domains.handlers['flows.save']!({
+      name: 'Normalize Flow',
+      goal: 'Create note.',
+      permissionPolicy: 'trusted',
+      steps: [{ id: 's4', kind: 'tool', instruction: 'Create.', toolName: createQ, required: true }],
+      output: 'Done.',
+      completion: 'Done.',
+    }) as { id: string };
+    const { runId } = domains.handlers['flows.start']!({
+      flowId: flow.id,
+      requestId: 'req-norm-1',
+      input: {},
+    }) as { runId: string };
+    const run = runtime.runs.get(runId)!;
+    const prep = await domains.prepare(run);
+    const exec = makeFakeExecution(run, prep);
+
+    // Omitting `toolName` (inferred from step `s4`) and passing `input` alias instead of `arguments` succeeds cleanly.
+    const res = await domains.callTool(exec, 'att-1', 'c-norm-1', 'invoke_flow_tool', {
+      stepId: 's4',
+      input: { title: 'Batch 1' },
+    });
+    assert.ok(res);
+    store.close();
+  } finally {
+    await mcpSrv.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

@@ -261,8 +261,24 @@ function projectRunResultForList(result: unknown, isActive: boolean): unknown {
     return sanitizeGenericValue(raw);
   }
   const compact: Record<string, unknown> = {};
+  if (typeof raw.definitionVersion === 'number') compact.definitionVersion = raw.definitionVersion;
   if (raw.noUpdate !== undefined) compact.noUpdate = raw.noUpdate;
   if (raw.outputMode !== undefined) compact.outputMode = raw.outputMode;
+  if (Array.isArray(raw.handoffs) && raw.handoffs.length > 0) {
+    compact.handoffs = raw.handoffs.slice(0, 10).flatMap((entry) => {
+      if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return [];
+      const link = entry as Record<string, unknown>;
+      return [
+        {
+          ...(link.targetKind === 'bot' || link.targetKind === 'group' ? { targetKind: link.targetKind } : {}),
+          ...(typeof link.targetId === 'string' ? { targetId: link.targetId } : {}),
+          ...(typeof link.targetName === 'string' ? { targetName: truncateSanitizedText(link.targetName, 80) } : {}),
+          ...(typeof link.sessionId === 'string' ? { sessionId: link.sessionId } : {}),
+          ...(typeof link.createdAt === 'number' ? { createdAt: link.createdAt } : {}),
+        },
+      ];
+    });
+  }
   if (
     raw.browserAuthRequired &&
     typeof raw.browserAuthRequired === 'object' &&
@@ -298,6 +314,7 @@ function projectRunResultForList(result: unknown, isActive: boolean): unknown {
         ...(item.status !== undefined ? { status: item.status } : {}),
         ...(item.startedAt !== undefined ? { startedAt: item.startedAt } : {}),
         ...(item.endedAt !== undefined ? { endedAt: item.endedAt } : {}),
+        ...(typeof item.durationMs === 'number' ? { durationMs: item.durationMs } : {}),
         ...(typeof item.error === 'string' ? { error: truncateSanitizedText(item.error, 240) } : {}),
       };
     }
@@ -375,14 +392,92 @@ export function projectRunSummary(raw: unknown, options: { includeFailedDetail?:
   return out;
 }
 
+const RUN_DETAIL_SOFT_MAX_BYTES = 550 * 1024;
+const RUN_DETAIL_REASONING_TAIL_CHARS = 24 * 1024;
+const RUN_DETAIL_TEXT_FALLBACK_CHARS = 256 * 1024;
+const RUN_DETAIL_STEP_OUTPUT_FALLBACK_CHARS = 4 * 1024;
+
+function projectRunStepMetadataOnly(step: unknown): unknown {
+  if (!step || typeof step !== 'object' || Array.isArray(step)) return step;
+  const raw = step as Record<string, unknown>;
+  return {
+    ...(raw.id !== undefined ? { id: raw.id } : {}),
+    ...(raw.kind !== undefined ? { kind: raw.kind } : {}),
+    ...(raw.name !== undefined ? { name: raw.name } : {}),
+    ...(typeof raw.label === 'string' ? { label: truncateSanitizedText(raw.label, 160) } : {}),
+    ...(raw.status !== undefined ? { status: raw.status } : {}),
+    ...(typeof raw.error === 'string' ? { error: truncateSanitizedText(raw.error, 240) } : {}),
+    ...(typeof raw.summary === 'string' ? { summary: truncateSanitizedText(raw.summary, 240) } : {}),
+    ...(raw.startedAt !== undefined ? { startedAt: raw.startedAt } : {}),
+    ...(raw.endedAt !== undefined ? { endedAt: raw.endedAt } : {}),
+  };
+}
+
+/**
+ * Projects a single Run record for remote `runs.get`. Preserves the full sanitized
+ * payload whenever it fits comfortably within the 700 KiB relay frame budget, and
+ * progressively trims bulky diagnostic fields (`steps` previews, `reasoning` head)
+ * when a single run would otherwise trigger `PAYLOAD_TOO_LARGE`.
+ */
+export function projectRunDetail(raw: unknown): unknown {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return sanitizeGenericValue(raw);
+  const projected = sanitizeGenericValue(raw) as Record<string, unknown>;
+  const measure = () => Buffer.byteLength(JSON.stringify(projected), 'utf8');
+  if (measure() <= RUN_DETAIL_SOFT_MAX_BYTES) return projected;
+
+  if (Array.isArray(projected.steps)) {
+    projected.steps = projected.steps.map(projectRunStepCompact);
+  }
+  if (measure() <= RUN_DETAIL_SOFT_MAX_BYTES) return projected;
+
+  if (typeof projected.reasoning === 'string' && projected.reasoning.length > RUN_DETAIL_REASONING_TAIL_CHARS) {
+    projected.reasoning = `…${projected.reasoning.slice(-RUN_DETAIL_REASONING_TAIL_CHARS)}`;
+    projected.reasoningTruncated = true;
+  }
+  if (measure() <= RUN_DETAIL_SOFT_MAX_BYTES) return projected;
+
+  if (Array.isArray(projected.steps)) {
+    projected.steps = projected.steps.map(projectRunStepMetadataOnly);
+    projected.stepsTruncated = true;
+  }
+  if (measure() <= RUN_DETAIL_SOFT_MAX_BYTES) return projected;
+
+  if (typeof projected.text === 'string' && projected.text.length > RUN_DETAIL_TEXT_FALLBACK_CHARS) {
+    projected.text = `${projected.text.slice(0, RUN_DETAIL_TEXT_FALLBACK_CHARS)}…`;
+  }
+  if (projected.result && typeof projected.result === 'object' && !Array.isArray(projected.result)) {
+    const res = projected.result as Record<string, unknown>;
+    if (res.stepResults && typeof res.stepResults === 'object' && !Array.isArray(res.stepResults)) {
+      const nextStepResults: Record<string, unknown> = {};
+      for (const [stepId, entry] of Object.entries(res.stepResults as Record<string, unknown>)) {
+        if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
+          nextStepResults[stepId] = entry;
+          continue;
+        }
+        const item = { ...(entry as Record<string, unknown>) };
+        if (typeof item.output === 'string' && item.output.length > RUN_DETAIL_STEP_OUTPUT_FALLBACK_CHARS) {
+          item.output = `${item.output.slice(0, RUN_DETAIL_STEP_OUTPUT_FALLBACK_CHARS)}…`;
+        }
+        nextStepResults[stepId] = item;
+      }
+      projected.result = { ...res, stepResults: nextStepResults };
+    }
+  }
+  return projected;
+}
+
 export function projectRemoteResult(action: string, value: unknown): unknown {
   if (value === null || value === undefined) return value;
 
   // Binary chunk transfer and content-addressed avatar image payloads must not be modified by text redaction.
   if (action === 'remote.transferPullChunk' || action === 'avatars.get' || action === 'avatars.upload') return value;
 
-  if (action === 'runs.list' && Array.isArray(value)) {
+  if ((action === 'runs.list' || action === 'flows.history') && Array.isArray(value)) {
     return value.map((item) => projectRunSummary(item));
+  }
+
+  if (action === 'runs.get' && value && typeof value === 'object' && !Array.isArray(value)) {
+    return projectRunDetail(value);
   }
 
   if (action === 'conversations.openBot' && value && typeof value === 'object' && !Array.isArray(value)) {

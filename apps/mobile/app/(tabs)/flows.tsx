@@ -5,6 +5,7 @@ import {
   Platform,
   Pressable,
   RefreshControl,
+  ScrollView,
   StyleSheet,
   Switch,
   Text,
@@ -31,7 +32,8 @@ import { TabletEmptyDetailStage } from '../../src/components/TabletEmptyDetailSt
 import { hasActiveModalKeyScope } from '../../src/features/keyboard/keyCommands';
 import { useKeyCommand } from '../../src/features/keyboard/useKeyCommand';
 import { FlowRowActionSheet } from '../../src/components/RosterManagementModals';
-import { SafeModal } from '../../src/components/SafeModal';
+import { KeyboardAwareBottomSheet } from '../../src/components/KeyboardAwareBottomSheet';
+import { useRetainedModalValue } from '../../src/components/SafeModal';
 import { ScheduleEditorModal } from '../../src/components/ScheduleEditorModal';
 import { useRemoteActions } from '../../src/context/RemoteAppContext';
 import type { MobileFlowSummary, MobileScheduleSummary } from '../../src/features/flows/flowStore';
@@ -309,6 +311,7 @@ export default function FlowsTab() {
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
   const [runSheetFlow, setRunSheetFlow] = useState<MobileFlowSummary | null>(null);
   const [actionSchedule, setActionSchedule] = useState<MobileScheduleSummary | null>(null);
+  const [retainedActionSchedule, clearRetainedActionSchedule] = useRetainedModalValue(actionSchedule);
   const [occurrencesSchedule, setOccurrencesSchedule] = useState<MobileScheduleSummary | null>(null);
   const [showCreateFlow, setShowCreateFlow] = useState(false);
   const [showGuidedCreate, setShowGuidedCreate] = useState(false);
@@ -1007,135 +1010,117 @@ export default function FlowsTab() {
         </>
       )}
 
-      {/* Schedule Action Sheet (keep-mounted SafeModal to prevent iOS Fabric snapshot flash) */}
-      <SafeModal
+      {/* Schedule Action Sheet */}
+      <KeyboardAwareBottomSheet
         visible={Boolean(actionSchedule)}
-        transparent
-        animationType="fade"
-        onRequestClose={() => setActionSchedule(null)}
-        onDismiss={() => actionSheetTransitionRef.current.notifyDismissed()}
+        onClose={() => setActionSchedule(null)}
+        onDismiss={() => {
+          clearRetainedActionSchedule();
+          actionSheetTransitionRef.current.notifyDismissed();
+        }}
+        maxHeightRatio={0.7}
       >
-        {() =>
-          actionSchedule ? (
-            <Pressable
-              style={[
-                styles.backdrop,
-                adaptive.useCenteredModal ? { justifyContent: 'center', alignItems: 'center' } : null,
-              ]}
-              onPress={() => setActionSchedule(null)}
-            >
+        {retainedActionSchedule ? (
+          <ScrollView style={{ flexShrink: 1 }} nestedScrollEnabled>
+            <View style={[styles.sheetHead, { borderBottomColor: theme.colors.border }]}>
+              <View style={{ flex: 1, gap: 2 }}>
+                <Text style={{ color: theme.colors.text, fontSize: 15.5, fontWeight: '700' }} numberOfLines={1}>
+                  {retainedActionSchedule.name}
+                </Text>
+                <Text style={{ color: theme.colors.muted, fontSize: 12 }} numberOfLines={1}>
+                  {`${tMobile(language, 'mobile.flows.scheduleActions')} · ${formatRemoteScheduleHuman(retainedActionSchedule, language)}`}
+                </Text>
+              </View>
+              <Pressable onPress={() => setActionSchedule(null)} hitSlop={8}>
+                <Reicon name="x" color={theme.colors.muted} size={17} />
+              </Pressable>
+            </View>
+
+            {allowTrialSchedules ? (
               <Pressable
-                onPress={() => {}}
+                onPress={() => {
+                  const rule = retainedActionSchedule;
+                  setActionSchedule(null);
+                  void handleTrialSchedule(rule);
+                }}
+                style={styles.sheetRow}
+              >
+                <Text style={{ color: theme.colors.accent, fontSize: 15, fontWeight: '600' }}>
+                  {translateMobile(language, 'scheduleTrialNow')}
+                </Text>
+                <Reicon name="play" color={theme.colors.accent} size={15} boxSize={18} />
+              </Pressable>
+            ) : null}
+
+            {allowEditSchedules ? (
+              <Pressable
+                onPress={() => {
+                  const rule = retainedActionSchedule;
+                  setActionSchedule(null);
+                  setEditingSchedule(rule);
+                  actionSheetTransitionRef.current.scheduleAfterDismiss(() => setShowScheduleEditor(true));
+                }}
                 style={[
-                  styles.sheet,
-                  {
-                    backgroundColor: theme.colors.surface,
-                    borderColor: theme.colors.border,
-                    width: adaptive.useCenteredModal ? adaptive.modalCardWidth : '100%',
-                  },
+                  styles.sheetRow,
+                  { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: theme.colors.border },
                 ]}
               >
-                <View style={[styles.sheetHead, { borderBottomColor: theme.colors.border }]}>
-                  <View style={{ flex: 1, gap: 2 }}>
-                    <Text style={{ color: theme.colors.text, fontSize: 15.5, fontWeight: '700' }} numberOfLines={1}>
-                      {actionSchedule.name}
-                    </Text>
-                    <Text style={{ color: theme.colors.muted, fontSize: 12 }} numberOfLines={1}>
-                      {`${tMobile(language, 'mobile.flows.scheduleActions')} · ${formatRemoteScheduleHuman(actionSchedule, language)}`}
-                    </Text>
-                  </View>
-                  <Pressable onPress={() => setActionSchedule(null)} hitSlop={8}>
-                    <Reicon name="x" color={theme.colors.muted} size={17} />
-                  </Pressable>
-                </View>
-
-                {allowTrialSchedules ? (
-                  <Pressable
-                    onPress={() => {
-                      const rule = actionSchedule;
-                      setActionSchedule(null);
-                      void handleTrialSchedule(rule);
-                    }}
-                    style={styles.sheetRow}
-                  >
-                    <Text style={{ color: theme.colors.accent, fontSize: 15, fontWeight: '600' }}>
-                      {translateMobile(language, 'scheduleTrialNow')}
-                    </Text>
-                    <Reicon name="play" color={theme.colors.accent} size={15} boxSize={18} />
-                  </Pressable>
-                ) : null}
-
-                {allowEditSchedules ? (
-                  <Pressable
-                    onPress={() => {
-                      const rule = actionSchedule;
-                      setActionSchedule(null);
-                      setEditingSchedule(rule);
-                      actionSheetTransitionRef.current.scheduleAfterDismiss(() => setShowScheduleEditor(true));
-                    }}
-                    style={[
-                      styles.sheetRow,
-                      { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: theme.colors.border },
-                    ]}
-                  >
-                    <Text style={{ color: theme.colors.text, fontSize: 15, fontWeight: '500' }}>
-                      {tMobile(language, 'mobile.flows.editSchedule')}
-                    </Text>
-                    <Reicon name="chevronRight" color={theme.colors.muted} size={15} boxSize={18} />
-                  </Pressable>
-                ) : null}
-
-                <Pressable
-                  onPress={() => {
-                    const rule = actionSchedule;
-                    setActionSchedule(null);
-                    actionSheetTransitionRef.current.scheduleAfterDismiss(() => setOccurrencesSchedule(rule));
-                  }}
-                  style={[
-                    styles.sheetRow,
-                    { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: theme.colors.border },
-                  ]}
-                >
-                  <Text style={{ color: theme.colors.text, fontSize: 15, fontWeight: '500' }}>
-                    {tMobile(language, 'mobile.flows.recentTriggerHistory')}
-                  </Text>
-                  <Reicon name="chevronRight" color={theme.colors.muted} size={15} boxSize={18} />
-                </Pressable>
-
-                {allowEditSchedules ? (
-                  <Pressable
-                    onPress={() => {
-                      const rule = actionSchedule;
-                      setActionSchedule(null);
-                      Alert.alert(tMobile(language, 'common.action.delete'), rule.name, [
-                        { text: tMobile(language, 'common.action.cancel'), style: 'cancel' },
-                        {
-                          text: tMobile(language, 'common.action.delete'),
-                          style: 'destructive',
-                          onPress: () => {
-                            void deleteSchedule(rule.id, rule.version).catch((err) =>
-                              setErrorBanner(formatRemoteErrorMessage(err, language)),
-                            );
-                          },
-                        },
-                      ]);
-                    }}
-                    style={[
-                      styles.sheetRow,
-                      { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: theme.colors.border },
-                    ]}
-                  >
-                    <Text style={{ color: theme.colors.dangerFg, fontSize: 15, fontWeight: '500' }}>
-                      {tMobile(language, 'common.action.delete')}
-                    </Text>
-                    <Reicon name="x" color={theme.colors.dangerFg} size={15} boxSize={18} />
-                  </Pressable>
-                ) : null}
+                <Text style={{ color: theme.colors.text, fontSize: 15, fontWeight: '500' }}>
+                  {tMobile(language, 'mobile.flows.editSchedule')}
+                </Text>
+                <Reicon name="chevronRight" color={theme.colors.muted} size={15} boxSize={18} />
               </Pressable>
+            ) : null}
+
+            <Pressable
+              onPress={() => {
+                const rule = retainedActionSchedule;
+                setActionSchedule(null);
+                actionSheetTransitionRef.current.scheduleAfterDismiss(() => setOccurrencesSchedule(rule));
+              }}
+              style={[
+                styles.sheetRow,
+                { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: theme.colors.border },
+              ]}
+            >
+              <Text style={{ color: theme.colors.text, fontSize: 15, fontWeight: '500' }}>
+                {tMobile(language, 'mobile.flows.recentTriggerHistory')}
+              </Text>
+              <Reicon name="chevronRight" color={theme.colors.muted} size={15} boxSize={18} />
             </Pressable>
-          ) : null
-        }
-      </SafeModal>
+
+            {allowEditSchedules ? (
+              <Pressable
+                onPress={() => {
+                  const rule = retainedActionSchedule;
+                  setActionSchedule(null);
+                  Alert.alert(tMobile(language, 'common.action.delete'), rule.name, [
+                    { text: tMobile(language, 'common.action.cancel'), style: 'cancel' },
+                    {
+                      text: tMobile(language, 'common.action.delete'),
+                      style: 'destructive',
+                      onPress: () => {
+                        void deleteSchedule(rule.id, rule.version).catch((err) =>
+                          setErrorBanner(formatRemoteErrorMessage(err, language)),
+                        );
+                      },
+                    },
+                  ]);
+                }}
+                style={[
+                  styles.sheetRow,
+                  { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: theme.colors.border },
+                ]}
+              >
+                <Text style={{ color: theme.colors.dangerFg, fontSize: 15, fontWeight: '500' }}>
+                  {tMobile(language, 'common.action.delete')}
+                </Text>
+                <Reicon name="x" color={theme.colors.dangerFg} size={15} boxSize={18} />
+              </Pressable>
+            ) : null}
+          </ScrollView>
+        ) : null}
+      </KeyboardAwareBottomSheet>
 
       <FlowRowActionSheet
         flow={actionFlow}
