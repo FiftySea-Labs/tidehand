@@ -580,6 +580,28 @@ export function projectRemoteResult(action: string, value: unknown): unknown {
     return projected;
   }
 
+  if (
+    (action === 'models.startRemoteDeviceOAuth' || action === 'models.oauthStatus') &&
+    value &&
+    typeof value === 'object' &&
+    !Array.isArray(value)
+  ) {
+    const raw = value as Record<string, unknown>;
+    return {
+      sessionId: typeof raw.sessionId === 'string' ? raw.sessionId : '',
+      presetId: typeof raw.presetId === 'string' ? raw.presetId : '',
+      flow: typeof raw.flow === 'string' ? raw.flow : 'device-code',
+      phase: typeof raw.phase === 'string' ? raw.phase : 'pending',
+      ...(typeof raw.verificationUrl === 'string' ? { verificationUrl: raw.verificationUrl } : {}),
+      ...(typeof raw.userCode === 'string' ? { userCode: raw.userCode } : {}),
+      ...(typeof raw.expiresAt === 'number' ? { expiresAt: raw.expiresAt } : {}),
+      ...(typeof raw.accountLabel === 'string' ? { accountLabel: sanitizeFreeText(raw.accountLabel) } : {}),
+      ...(typeof raw.hasExistingPoolPeers === 'boolean' ? { hasExistingPoolPeers: raw.hasExistingPoolPeers } : {}),
+      ...(typeof raw.existingPoolName === 'string' ? { existingPoolName: sanitizeFreeText(raw.existingPoolName) } : {}),
+      ...(typeof raw.error === 'string' ? { error: raw.error } : {}),
+    };
+  }
+
   return sanitizeGenericValue(value);
 }
 

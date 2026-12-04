@@ -33,6 +33,7 @@ type ActiveOAuthSession = {
   expectedState?: string;
   resolveCallbackCode?: (code: string) => void;
   rejectCallbackCode?: (error: Error) => void;
+  suppressAuthUrlCallback?: boolean;
   createdAt: number;
 };
 
@@ -380,7 +381,9 @@ export function createOAuthService(secrets: Secrets, options: OAuthServiceOption
       authUrl: verificationUrl,
       expiresAt,
     };
-    options.onAuthUrl?.(verificationUrl);
+    if (!session.suppressAuthUrlCallback) {
+      options.onAuthUrl?.(verificationUrl);
+    }
 
     while (!abort.signal.aborted && now() < expiresAt) {
       await sleep(Math.min(intervalMs, Math.max(50, expiresAt - now())), abort.signal);
@@ -437,7 +440,12 @@ export function createOAuthService(secrets: Secrets, options: OAuthServiceOption
 
   async function start(
     presetId: string,
-    context: { connectionId?: string; hasExistingPoolPeers?: boolean; existingPoolName?: string } = {},
+    context: {
+      connectionId?: string;
+      hasExistingPoolPeers?: boolean;
+      existingPoolName?: string;
+      suppressAuthUrlCallback?: boolean;
+    } = {},
   ): Promise<OAuthSessionStatus> {
     const descriptor = providerOAuthDescriptor(presetId);
     if (!descriptor) throw new HostError('MODEL_AUTH_FLOW_UNAVAILABLE');
@@ -458,6 +466,7 @@ export function createOAuthService(secrets: Secrets, options: OAuthServiceOption
       descriptor,
       connectionId: context.connectionId,
       abort,
+      suppressAuthUrlCallback: context.suppressAuthUrlCallback,
       createdAt: now(),
       status: {
         sessionId,

@@ -352,6 +352,7 @@ export default function BotsTab() {
   }, [listArchivedBots, listArchivedGroupChats]);
 
   useEffect(() => {
+    setModelReadiness(null);
     if (!isFocused || connectionState.kind !== 'online') return;
     let active = true;
     void fetchModelReadiness().then((res) => {
@@ -360,7 +361,7 @@ export default function BotsTab() {
     return () => {
       active = false;
     };
-  }, [isFocused, connectionState.kind, bots.length, fetchModelReadiness]);
+  }, [isFocused, connectionState.kind, activeHost?.hostId, bots.length, fetchModelReadiness]);
 
   const toggleArchivedSection = useCallback(async () => {
     const next = !archivedOpen;
@@ -868,6 +869,9 @@ export default function BotsTab() {
             setModelReadiness(next);
           }}
           onOpenMacSettings={() => openDesktopSettings('settings/models')}
+          onModelConnected={() => {
+            void fetchModelReadiness().then((next) => setModelReadiness(next));
+          }}
           onNotice={(msg) => Alert.alert(msg)}
         />
 

@@ -24,7 +24,7 @@ import {
 } from './env-vars';
 import type { ChatGptSiwcService } from './chatgpt-siwc';
 import type { LocalScanContext } from './local-import';
-import { discoverLocalModelServers } from './local-servers';
+import { discoverLocalModelServers, type LocalModelServerProbe } from './local-servers';
 import type { OAuthService } from './oauth';
 import { readPickerPrefs, recordRecentSelection, toggleFavoriteSelection } from './picker-prefs';
 import {
@@ -220,6 +220,8 @@ export function modelSettings(
     dataRoot?: string;
     localScanContext?: () => LocalScanContext;
     onAuthUrl?: (url: string) => void;
+    onConnectionsChanged?: () => void;
+    getLocalServers?: (refresh?: boolean) => Promise<LocalModelServerProbe[]>;
   },
 ): Handlers {
   function orderConnections(connections: Connection[]) {
@@ -1268,6 +1270,8 @@ export function modelSettings(
           publicConnection: (connection) => publicConnection(connection),
           storeCatalog,
           onAuthUrl: extras.onAuthUrl,
+          onConnectionsChanged: extras.onConnectionsChanged,
+          getLocalServers: extras.getLocalServers,
         })
       : {}),
     ...routeSettings(store, {

@@ -110,4 +110,12 @@ export const enDesktopOnboarding = defineMessages('desktop.onboarding', {
     'TideHand will read {envVar} ({tail}) directly in the local host and encrypt it into secure storage for {provider}. Raw key values are never shown in the UI.',
   'desktop.onboarding.envImportConfirmBtn': 'Encrypt & connect',
   'desktop.onboarding.envImporting': 'Importing…',
+
+  // Phase 3: Claude setup-token unattended long-lived guidance
+  'desktop.onboarding.claudeSetupTokenToggle': 'Running scheduled tasks? Use a long-lived setup token',
+  'desktop.onboarding.claudeSetupTokenHint':
+    'For unattended schedules and Flows, run the official CLI command below in Terminal to generate a long-lived subscription token, then paste it here. TideHand encrypts it in OS secure storage and passes it only to the official Claude runtime.',
+  'desktop.onboarding.claudeSetupTokenCopyCmd': 'Copy command',
+  'desktop.onboarding.claudeSetupTokenPlaceholder': 'Paste token from `claude setup-token`',
+  'desktop.onboarding.claudeSetupTokenConnectBtn': 'Connect with setup token',
 });

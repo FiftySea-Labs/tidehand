@@ -3,6 +3,7 @@ import { Alert, Pressable, StyleSheet, Text, View } from 'react-native';
 import { tMobile, type MobileLanguage } from '../../i18n';
 import { useMobileTheme } from '../../theme/ThemeProvider';
 import { Reicon } from '../../components/Reicon';
+import { MobileDeviceOAuthSheet } from './MobileDeviceOAuthSheet';
 import type { MobileModelReadinessSummary } from './onboardingTypes';
 
 /**
@@ -16,14 +17,15 @@ export function HostModelReadinessStrip(props: {
   hostName?: string;
   onStartFree: () => Promise<void>;
   onOpenMacSettings: () => Promise<void>;
+  onModelConnected?: () => void;
   onNotice?: (message: string) => void;
 }) {
   const { theme } = useMobileTheme();
   const [busy, setBusy] = useState<'free' | 'mac' | null>(null);
+  const [deviceOAuthOpen, setDeviceOAuthOpen] = useState(false);
 
-  if (!props.readiness || props.readiness.readyCount > 0) return null;
-
-  const hostLabel = props.hostName || props.readiness.hostName || 'Mac';
+  const showStrip = Boolean(props.readiness && props.readiness.readyCount === 0);
+  const hostLabel = props.hostName || props.readiness?.hostName || 'Mac';
 
   function confirmStartFree() {
     if (busy || !props.ownerAccess) return;
@@ -58,60 +60,97 @@ export function HostModelReadinessStrip(props: {
   }
 
   return (
-    <View
-      style={[
-        styles.container,
-        {
-          backgroundColor: theme.colors.quiet,
-          borderColor: theme.colors.border,
-        },
-      ]}
-      testID="onboarding.noModelStrip"
-    >
-      <View style={styles.headerRow}>
-        <Reicon name="sparkles" color={theme.colors.accent} size={15} boxSize={18} />
-        <Text style={[styles.title, { color: theme.colors.text }]} numberOfLines={1}>
-          {tMobile(props.language, 'mobile.onboarding.noModelTitle', { host: hostLabel })}
-        </Text>
-      </View>
-      <Text style={[styles.subtitle, { color: theme.colors.textSecondary }]}>
-        {tMobile(props.language, 'mobile.onboarding.noModelSubtitle')}
-      </Text>
-      {props.ownerAccess ? (
-        <View style={styles.actionsRow}>
-          <Pressable
-            disabled={busy !== null}
-            onPress={confirmStartFree}
-            style={[
-              styles.btn,
-              {
-                backgroundColor: theme.colors.accent,
-                opacity: busy ? 0.6 : 1,
-              },
-            ]}
-          >
-            <Text style={styles.primaryBtnText}>{tMobile(props.language, 'mobile.onboarding.startFreeBtn')}</Text>
-          </Pressable>
-          <Pressable
-            disabled={busy !== null}
-            onPress={handleOpenMac}
-            style={[
-              styles.btn,
-              {
-                backgroundColor: theme.colors.surface,
-                borderColor: theme.colors.border,
-                borderWidth: StyleSheet.hairlineWidth,
-                opacity: busy ? 0.6 : 1,
-              },
-            ]}
-          >
-            <Text style={[styles.secondaryBtnText, { color: theme.colors.text }]}>
-              {tMobile(props.language, 'mobile.onboarding.openMacSettingsBtn')}
+    <>
+      {showStrip ? (
+        <View
+          style={[
+            styles.container,
+            {
+              backgroundColor: theme.colors.quiet,
+              borderColor: theme.colors.border,
+            },
+          ]}
+          testID="onboarding.noModelStrip"
+        >
+          <View style={styles.headerRow}>
+            <Reicon name="sparkles" color={theme.colors.accent} size={15} boxSize={18} />
+            <Text style={[styles.title, { color: theme.colors.text }]} numberOfLines={1}>
+              {tMobile(props.language, 'mobile.onboarding.noModelTitle', { host: hostLabel })}
             </Text>
-          </Pressable>
+          </View>
+          <Text style={[styles.subtitle, { color: theme.colors.textSecondary }]}>
+            {tMobile(props.language, 'mobile.onboarding.noModelSubtitle')}
+          </Text>
+          {props.ownerAccess ? (
+            <View style={styles.actionsRow}>
+              <Pressable
+                disabled={busy !== null}
+                onPress={confirmStartFree}
+                style={[
+                  styles.btn,
+                  {
+                    backgroundColor: theme.colors.accent,
+                    opacity: busy ? 0.6 : 1,
+                  },
+                ]}
+              >
+                <Text style={styles.primaryBtnText}>{tMobile(props.language, 'mobile.onboarding.startFreeBtn')}</Text>
+              </Pressable>
+              <Pressable
+                disabled={busy !== null}
+                onPress={() => setDeviceOAuthOpen(true)}
+                style={[
+                  styles.btn,
+                  {
+                    backgroundColor: theme.colors.surface,
+                    borderColor: theme.colors.border,
+                    borderWidth: StyleSheet.hairlineWidth,
+                    opacity: busy ? 0.6 : 1,
+                  },
+                ]}
+              >
+                <Text style={[styles.secondaryBtnText, { color: theme.colors.text }]}>
+                  {tMobile(props.language, 'mobile.onboarding.connectPlanBtn')}
+                </Text>
+              </Pressable>
+              <Pressable
+                disabled={busy !== null}
+                onPress={handleOpenMac}
+                style={[
+                  styles.btn,
+                  {
+                    backgroundColor: theme.colors.surface,
+                    borderColor: theme.colors.border,
+                    borderWidth: StyleSheet.hairlineWidth,
+                    opacity: busy ? 0.6 : 1,
+                  },
+                ]}
+              >
+                <Text style={[styles.secondaryBtnText, { color: theme.colors.text }]}>
+                  {tMobile(props.language, 'mobile.onboarding.openMacSettingsBtn')}
+                </Text>
+              </Pressable>
+            </View>
+          ) : null}
         </View>
       ) : null}
-    </View>
+      {/* Always keep MobileDeviceOAuthSheet mounted outside the readiness gate so iOS Modal exit animations finish cleanly. */}
+      <MobileDeviceOAuthSheet
+        visible={deviceOAuthOpen}
+        language={props.language}
+        hostLabel={hostLabel}
+        onClose={() => setDeviceOAuthOpen(false)}
+        onConnected={(providerName) => {
+          props.onModelConnected?.();
+          props.onNotice?.(
+            tMobile(props.language, 'mobile.onboarding.deviceOAuthConnected', {
+              host: hostLabel,
+              provider: providerName,
+            }),
+          );
+        }}
+      />
+    </>
   );
 }
 

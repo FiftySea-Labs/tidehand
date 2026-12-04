@@ -1520,6 +1520,23 @@ export function createCoreHost(
         telemetry.recordOnboardingStep('model_configured');
         return saved;
       },
+      'models.disconnect': async (input) => {
+        const result = await models.handlers['models.disconnect']!(input);
+        models.invalidateColdStartProbe?.();
+        return result;
+      },
+      'models.commitOAuthConnection': async (input) => {
+        const saved = await models.handlers['models.commitOAuthConnection']!(input);
+        models.invalidateColdStartProbe?.();
+        telemetry.recordOnboardingStep('model_configured');
+        return saved;
+      },
+      'models.connectClaudeSetupToken': async (input) => {
+        const saved = await models.handlers['models.connectClaudeSetupToken']!(input);
+        models.invalidateColdStartProbe?.();
+        telemetry.recordOnboardingStep('model_configured');
+        return saved;
+      },
       'remote.openDesktopSettings': (input) => {
         const route =
           typeof input.route === 'string' && input.route.startsWith('settings/') ? input.route : 'settings/models';
@@ -1538,7 +1555,12 @@ export function createCoreHost(
       ...diagnostics.handlers,
       ...telemetry.handlers,
       'models.previewProviderImport': providerImport.preview,
-      'models.commitProviderImport': providerImport.save,
+      'models.commitProviderImport': async (input) => {
+        const saved = await providerImport.save(input);
+        models.invalidateColdStartProbe?.();
+        telemetry.recordOnboardingStep('model_configured');
+        return saved;
+      },
       'models.cancelProviderImport': providerImport.cancel,
       ...scheduler.handlers,
       ...settings.handlers,

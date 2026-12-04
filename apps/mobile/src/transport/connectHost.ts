@@ -48,6 +48,7 @@ export const MOBILE_REMOTE_CAPABILITIES = [
   'unified-inbox-v1',
   SETTINGS_OVERVIEW_CAPABILITY,
   'onboarding-v1',
+  'device-oauth-v1',
   MOBILE_ACTION_HANDOFF_CAPABILITY,
 ] as const;
 

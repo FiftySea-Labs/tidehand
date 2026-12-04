@@ -35,6 +35,7 @@ export const DESKTOP_REMOTE_CAPABILITY_LIST = [
   'memory-lifecycle-v1',
   'unified-inbox-v1',
   'onboarding-v1',
+  'device-oauth-v1',
 ] as const;
 
 export const DESKTOP_REMOTE_CAPABILITIES: ReadonlySet<string> = new Set(DESKTOP_REMOTE_CAPABILITY_LIST);

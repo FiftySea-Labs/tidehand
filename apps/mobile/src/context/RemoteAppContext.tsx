@@ -11,6 +11,7 @@ import type { EntityAvatarConfig } from '@tidehand/avatar-kit';
 import {
   fallbackMobileBotTemplates,
   type MobileBotTemplate,
+  type MobileDeviceOAuthStatus,
   type MobileModelReadinessSummary,
   type MobileOnboardingBlueprint,
   type MobileOnboardingCommitResult,
@@ -795,6 +796,10 @@ interface RemoteAppContextValue {
     blueprint: MobileOnboardingBlueprint;
     runInitialTask?: boolean;
   }) => Promise<MobileOnboardingCommitResult | null>;
+  startRemoteDeviceOAuth: (presetId: string) => Promise<MobileDeviceOAuthStatus | null>;
+  getRemoteOAuthStatus: (sessionId: string) => Promise<MobileDeviceOAuthStatus | null>;
+  cancelRemoteOAuth: (sessionId: string) => Promise<void>;
+  commitRemoteOAuth: (sessionId: string, poolMode?: 'pooled' | 'standalone') => Promise<void>;
   disconnectAndReset: () => Promise<void>;
 }
 
@@ -5679,6 +5684,43 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
     [getActiveRpc, refreshWorkspace],
   );
 
+  const startRemoteDeviceOAuth = useCallback(
+    async (presetId: string): Promise<MobileDeviceOAuthStatus | null> => {
+      const rpc = getActiveRpc();
+      if (!rpc) return null;
+      return rpc.invoke<MobileDeviceOAuthStatus>('models.startRemoteDeviceOAuth', { presetId });
+    },
+    [getActiveRpc],
+  );
+
+  const getRemoteOAuthStatus = useCallback(
+    async (sessionId: string): Promise<MobileDeviceOAuthStatus | null> => {
+      const rpc = getActiveRpc();
+      if (!rpc) return null;
+      return rpc.invoke<MobileDeviceOAuthStatus>('models.oauthStatus', { sessionId });
+    },
+    [getActiveRpc],
+  );
+
+  const cancelRemoteOAuth = useCallback(
+    async (sessionId: string): Promise<void> => {
+      const rpc = getActiveRpc();
+      if (!rpc) return;
+      await rpc.invoke('models.cancelOAuth', { sessionId }).catch(() => {});
+    },
+    [getActiveRpc],
+  );
+
+  const commitRemoteOAuth = useCallback(
+    async (sessionId: string, poolMode: 'pooled' | 'standalone' = 'pooled'): Promise<void> => {
+      const rpc = getActiveRpc();
+      if (!rpc) return;
+      await rpc.invoke('models.commitOAuthConnection', { sessionId, poolMode });
+      await refreshWorkspace();
+    },
+    [getActiveRpc, refreshWorkspace],
+  );
+
   const actionsValue = useMemo<RemoteAppActionsValue>(
     () => ({
       setLanguage,
@@ -5867,6 +5909,10 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
       openDesktopSettings,
       planOnboardingBlueprint,
       commitOnboardingBlueprint,
+      startRemoteDeviceOAuth,
+      getRemoteOAuthStatus,
+      cancelRemoteOAuth,
+      commitRemoteOAuth,
       disconnectAndReset,
     }),
     [
@@ -6056,6 +6102,10 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
       openDesktopSettings,
       planOnboardingBlueprint,
       commitOnboardingBlueprint,
+      startRemoteDeviceOAuth,
+      getRemoteOAuthStatus,
+      cancelRemoteOAuth,
+      commitRemoteOAuth,
       disconnectAndReset,
     ],
   );

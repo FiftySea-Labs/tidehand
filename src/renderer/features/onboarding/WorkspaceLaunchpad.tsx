@@ -108,6 +108,15 @@ export function WorkspaceLaunchpad(props: {
   }
 
   createEffect(
+    () => ({ ready: hasModel(), expanded: expandedConnect() }),
+    ({ ready, expanded }) => {
+      if (ready && expanded) {
+        setExpandedConnect(false);
+      }
+    },
+  );
+
+  createEffect(
     () => ({
       consumed: autoResumeConsumed(),
       parked: getParkedOnboardingDraft(),
