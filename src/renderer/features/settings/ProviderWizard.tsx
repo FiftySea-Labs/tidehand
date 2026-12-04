@@ -6,6 +6,7 @@ import { createHostQuery, invoke } from '../../app/host';
 import { useI18n, usePreferences } from '../../i18n/preferences';
 import { Action, Empty, Modal } from '../../ui/components';
 import { Icon, type IconName } from '../../ui/icons';
+import { ChatGptConnect } from '../onboarding/ChatGptConnect';
 import { AcpRegistryConnect } from './AcpRegistryConnect';
 import { AntigravityConnect } from './AntigravityConnect';
 import { ClaudeConnect } from './ClaudeConnect';
@@ -77,6 +78,7 @@ export function ProviderWizard(props: {
     initialChoiceForWizard(props.initialKind, props.initialPresetId),
   );
   const [useApiKey, setUseApiKey] = createSignal(false);
+  const [useCodexCli, setUseCodexCli] = createSignal(props.initialKind === 'codex');
   const guidance = createHostQuery<CloudGuidanceInfo>('models.cloudGuidance');
   const term = () => query().trim().toLocaleLowerCase();
   const official = (item: ProviderPreset) => Object.hasOwn(subscriptions, item.id);
@@ -169,6 +171,7 @@ export function ProviderWizard(props: {
 
   function back() {
     setUseApiKey(false);
+    setUseCodexCli(false);
     setActive(undefined);
   }
 
@@ -409,7 +412,18 @@ export function ProviderWizard(props: {
               </div>
             </Match>
 
-            <Match when={activePreset()?.id === 'openai-api' && !useApiKey()}>
+            <Match when={activePreset()?.id === 'openai-api' && !useApiKey() && !useCodexCli()}>
+              <ChatGptConnect
+                onClose={props.onClose}
+                onConnected={(connectionId) => {
+                  if (connectionId) props.onConnected?.(connectionId);
+                }}
+                onUseCodex={() => setUseCodexCli(true)}
+                onUseApi={() => setUseApiKey(true)}
+              />
+            </Match>
+
+            <Match when={activePreset()?.id === 'openai-api' && !useApiKey() && useCodexCli()}>
               <CodexConnect onClose={props.onClose} onApi={() => setUseApiKey(true)} />
             </Match>
 

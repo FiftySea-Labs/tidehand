@@ -2,8 +2,10 @@ import { access } from 'node:fs/promises';
 import { homedir, hostname } from 'node:os';
 import { join } from 'node:path';
 import { isCnRegionLocale, normalizeLocale, translateForShared, type SupportedLocale } from '@tidehand/i18n';
+import { CHATGPT_SIWC_PRESET_ID } from '../../shared/chatgpt-siwc';
 import type { Store } from '../../shared/host';
 import type { ColdStartModelCandidate, ModelReadinessSummary } from '../../shared/onboarding';
+import { probeEnvApiKeys } from './env-api-keys';
 import { discoverLocalModelServers, type LocalModelServerProbe } from './local-servers';
 import { TABLE } from './routes';
 import { defaultSelection } from './settings';
@@ -314,6 +316,24 @@ export function createColdStartProbe(ports: ColdStartProbePorts) {
     const detectedLocalReadyCount = candidates.filter((item) => item.tier === 'ready_local').length;
 
     // Tier B: Region-aware direct sign-in & quick API providers.
+    const hasChatGptSiwc = existingConnections.some(
+      (c) => c.presetId === CHATGPT_SIWC_PRESET_ID && !c.pendingLogin && !c.disconnected && c.enabled,
+    );
+    const chatGptSiwcCandidate: ColdStartModelCandidate[] = hasChatGptSiwc
+      ? []
+      : [
+          {
+            id: 'direct:chatgpt-siwc',
+            tier: 'direct_signin',
+            kind: 'chatgpt_siwc',
+            label: t('onboarding.probe.chatgptSiwcLabel'),
+            subtitle: t('onboarding.probe.chatgptSiwcSubtitle'),
+            badge: t('onboarding.probe.badgeRecommended'),
+            presetId: CHATGPT_SIWC_PRESET_ID,
+            actionType: 'start_chatgpt_siwc',
+          },
+        ];
+
     const tierB: ColdStartModelCandidate[] = cnRegion
       ? [
           {
@@ -345,16 +365,7 @@ export function createColdStartProbe(ports: ColdStartProbePorts) {
             presetId: 'minimax-cn',
             actionType: 'start_oauth',
           },
-          {
-            id: 'direct:openai-codex',
-            tier: 'direct_signin',
-            kind: 'oauth_provider',
-            label: t('onboarding.probe.openaiLabel'),
-            subtitle: t('onboarding.probe.openaiSubtitle'),
-            presetId: 'openai-api',
-            runtimeKind: 'codex',
-            actionType: 'open_wizard',
-          },
+          ...chatGptSiwcCandidate,
           {
             id: 'direct:openrouter',
             tier: 'direct_signin',
@@ -367,16 +378,7 @@ export function createColdStartProbe(ports: ColdStartProbePorts) {
           },
         ]
       : [
-          {
-            id: 'direct:openai-codex',
-            tier: 'direct_signin',
-            kind: 'oauth_provider',
-            label: t('onboarding.probe.openaiLabel'),
-            subtitle: t('onboarding.probe.openaiSubtitle'),
-            presetId: 'openai-api',
-            runtimeKind: 'codex',
-            actionType: 'open_wizard',
-          },
+          ...chatGptSiwcCandidate,
           {
             id: 'direct:anthropic',
             tier: 'direct_signin',
@@ -432,6 +434,26 @@ export function createColdStartProbe(ports: ColdStartProbePorts) {
       runtimeKind: 'opencode',
       actionType: 'one_click_connect',
     });
+
+    // Tier C: Masked shell environment API keys (strictly read-only existence hint; explicit confirmation required).
+    const detectedEnvKeys = probeEnvApiKeys(env, existingConnections);
+    for (const item of detectedEnvKeys) {
+      candidates.push({
+        id: `env:${item.envVar}`,
+        tier: 'import_available',
+        kind: 'env_api_key',
+        label: t('onboarding.probe.envKeyLabel', { envVar: item.envVar, tail: item.maskedTail }),
+        subtitle: t('onboarding.probe.envKeySubtitle', { provider: item.providerName }),
+        badge: t('onboarding.probe.badgeEnv'),
+        presetId: item.presetId,
+        actionType: 'import_env_key',
+        detail: {
+          envVar: item.envVar,
+          providerName: item.providerName,
+          maskedTail: item.maskedTail,
+        },
+      });
+    }
 
     if (importInfo.count > 0) {
       candidates.push({

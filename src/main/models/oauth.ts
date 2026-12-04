@@ -1,4 +1,4 @@
-import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { HostError, type Data } from '../../shared/host';
 import {
@@ -30,6 +30,9 @@ type ActiveOAuthSession = {
   abort: AbortController;
   tokenBlob?: OAuthTokenBlob;
   callbackServer?: Server;
+  expectedState?: string;
+  resolveCallbackCode?: (code: string) => void;
+  rejectCallbackCode?: (error: Error) => void;
   createdAt: number;
 };
 
@@ -38,12 +41,22 @@ export type OAuthServiceOptions = {
   now?: () => number;
   sleep?: (ms: number, signal: AbortSignal) => Promise<void>;
   callbackPortOverride?: number;
+  copilotTokenUrl?: string;
   onAuthUrl?: (url: string) => void;
 };
 
 const LOGIN_TIMEOUT_MS = 5 * 60_000;
 const REFRESH_MARGIN_MS = 120_000;
+const COPILOT_REFRESH_MARGIN_MS = 5 * 60_000;
+const DEFAULT_COPILOT_TOKEN_URL = 'https://api.github.com/copilot_internal/v2/token';
 const FETCH_TIMEOUT_MS = 15_000;
+
+function safeEqualString(a: string, b: string): boolean {
+  const bufA = Buffer.from(a, 'utf8');
+  const bufB = Buffer.from(b, 'utf8');
+  if (bufA.length !== bufB.length) return false;
+  return timingSafeEqual(bufA, bufB);
+}
 
 function base64Url(bytes: Buffer): string {
   return bytes.toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
@@ -125,6 +138,8 @@ export function createOAuthService(secrets: Secrets, options: OAuthServiceOption
   const sleep = options.sleep ?? defaultSleep;
   const sessions = new Map<string, ActiveOAuthSession>();
   const inflightRefresh = new Map<string, Promise<Credentials>>();
+  const copilotSessionCache = new Map<string, { token: string; expiresAt: number }>();
+  const copilotTokenUrl = options.copilotTokenUrl ?? DEFAULT_COPILOT_TOKEN_URL;
 
   async function resolveXaiEndpoints(descriptor: ProviderOAuthDescriptor, signal: AbortSignal) {
     let authorizeUrl = descriptor.authorizeUrl!;
@@ -153,7 +168,13 @@ export function createOAuthService(secrets: Secrets, options: OAuthServiceOption
     expectedState: string,
     xaiCors: boolean,
     signal: AbortSignal,
-  ): Promise<{ server: Server; redirectUri: string; waitForCode: Promise<string> }> {
+  ): Promise<{
+    server: Server;
+    redirectUri: string;
+    waitForCode: Promise<string>;
+    resolveCode: (code: string) => void;
+    rejectCode: (error: Error) => void;
+  }> {
     let resolveCode!: (code: string) => void;
     let rejectCode!: (error: Error) => void;
     const waitForCode = new Promise<string>((resolve, reject) => {
@@ -224,6 +245,8 @@ export function createOAuthService(secrets: Secrets, options: OAuthServiceOption
       server,
       redirectUri: `http://127.0.0.1:${addr.port}/callback`,
       waitForCode,
+      resolveCode,
+      rejectCode,
     };
   }
 
@@ -237,8 +260,27 @@ export function createOAuthService(secrets: Secrets, options: OAuthServiceOption
       ? await resolveXaiEndpoints(descriptor, abort.signal)
       : { authorizeUrl: descriptor.authorizeUrl!, tokenUrl: descriptor.tokenUrl };
 
-    const callback = await startLoopbackCallback(descriptor.callbackPort, isGrok ? state : '', isGrok, abort.signal);
+    const expectedState = isGrok ? state : '';
+    let callback: Awaited<ReturnType<typeof startLoopbackCallback>>;
+    try {
+      callback = await startLoopbackCallback(descriptor.callbackPort, expectedState, isGrok, abort.signal);
+    } catch (error) {
+      // Graceful fallback: if fixed port (e.g. xAI 56121) is occupied and device-code is supported, switch automatically.
+      if (
+        error instanceof HostError &&
+        error.code === 'MODEL_OAUTH_PORT_OCCUPIED' &&
+        descriptor.deviceAuthorizationUrl
+      ) {
+        session.status = { ...session.status, flow: 'device-code', error: undefined };
+        await runDeviceCode(session);
+        return;
+      }
+      throw error;
+    }
     session.callbackServer = callback.server;
+    session.expectedState = expectedState;
+    session.resolveCallbackCode = callback.resolveCode;
+    session.rejectCallbackCode = callback.rejectCode;
 
     const authUrl = new URL(endpoints.authorizeUrl);
     if (descriptor.presetId === 'openrouter') {
@@ -467,6 +509,40 @@ export function createOAuthService(secrets: Secrets, options: OAuthServiceOption
     return { ok: true };
   }
 
+  /**
+   * Manual callback URL paste fallback for browser PKCE / OIDC flows when a local
+   * firewall or VPN blocks loopback redirects back into the desktop app.
+   */
+  async function submitCallbackUrl(sessionId: string, rawUrl: string): Promise<OAuthSessionStatus> {
+    const session = sessions.get(sessionId);
+    if (!session || session.status.phase !== 'pending' || !session.resolveCallbackCode) {
+      throw new HostError('MODEL_AUTH_FLOW_UNAVAILABLE');
+    }
+    let parsed: URL;
+    try {
+      parsed = new URL(rawUrl.trim());
+    } catch {
+      throw new HostError('INVALID_FIELD', { field: 'callbackUrl' });
+    }
+    const errParam = parsed.searchParams.get('error');
+    if (errParam) {
+      session.rejectCallbackCode?.(new HostError('MODEL_AUTH_FAILED'));
+      await new Promise((r) => setTimeout(r, 20));
+      return { ...session.status };
+    }
+    const code = parsed.searchParams.get('code');
+    const returnedState = parsed.searchParams.get('state') ?? '';
+    if (!code || (session.expectedState && !safeEqualString(returnedState, session.expectedState))) {
+      throw new HostError('MODEL_AUTH_FAILED');
+    }
+    session.resolveCallbackCode(code);
+    const deadline = now() + 5_000;
+    while (session.status.phase === 'pending' && now() < deadline) {
+      await new Promise((r) => setTimeout(r, 25));
+    }
+    return { ...session.status };
+  }
+
   function consumeAuthorized(sessionId: string): {
     presetId: string;
     descriptor: ProviderOAuthDescriptor;
@@ -487,11 +563,88 @@ export function createOAuthService(secrets: Secrets, options: OAuthServiceOption
     return result;
   }
 
+  async function resolveCopilotSessionToken(
+    secretId: string,
+    ghoToken: string,
+    forceRefresh: boolean,
+  ): Promise<Credentials> {
+    const cached = copilotSessionCache.get(secretId);
+    if (!forceRefresh && cached && cached.expiresAt - now() > COPILOT_REFRESH_MARGIN_MS) {
+      return {
+        apiKey: cached.token,
+        headers: {
+          'copilot-integration-id': 'vscode-chat',
+          'editor-version': 'vscode/1.99.0',
+        },
+      };
+    }
+
+    const flightKey = `copilot:${secretId}`;
+    let flight = inflightRefresh.get(flightKey);
+    if (!flight) {
+      flight = (async () => {
+        const res = await fetchImpl(copilotTokenUrl, {
+          method: 'GET',
+          redirect: 'manual',
+          headers: {
+            Authorization: `token ${ghoToken}`,
+            Accept: 'application/json',
+            'Editor-Version': 'vscode/1.99.0',
+            'Editor-Plugin-Version': 'copilot-chat/0.26.0',
+            'User-Agent': 'TideHand/0.1',
+          },
+          signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
+        });
+        if (res.status === 401 || res.status === 403) {
+          copilotSessionCache.delete(secretId);
+          throw new HostError('MODEL_AUTH_REQUIRED');
+        }
+        if (!res.ok) {
+          if (cached && cached.expiresAt > now()) {
+            return {
+              apiKey: cached.token,
+              headers: {
+                'copilot-integration-id': 'vscode-chat',
+                'editor-version': 'vscode/1.99.0',
+              },
+            };
+          }
+          throw new HostError('MODEL_ENDPOINT_FAILED');
+        }
+        const body = record(await res.json());
+        const sessionToken = str(body.token);
+        if (!sessionToken) throw new HostError('MODEL_PROTOCOL_ERROR');
+        const rawExp =
+          typeof body.expires_at === 'number' && Number.isFinite(body.expires_at) ? body.expires_at : undefined;
+        // GitHub returns Unix seconds; normalize to epoch ms (default 30 min if omitted).
+        const expiresAt = rawExp ? (rawExp > 1e12 ? rawExp : rawExp * 1000) : now() + 30 * 60_000;
+        copilotSessionCache.set(secretId, { token: sessionToken, expiresAt });
+        return {
+          apiKey: sessionToken,
+          headers: {
+            'copilot-integration-id': 'vscode-chat',
+            'editor-version': 'vscode/1.99.0',
+          },
+        };
+      })().finally(() => {
+        inflightRefresh.delete(flightKey);
+      });
+      inflightRefresh.set(flightKey, flight);
+    }
+    return flight;
+  }
+
   /**
    * Resolves stored OAuth credentials and proactively refreshes expiring access
    * tokens using a single-flight lock per secret ID.
+   * For GitHub Copilot, exchanges the encrypted long-lived `gho_*` token for a
+   * short-lived session token via `/copilot_internal/v2/token` (cached in memory,
+   * refreshed 5 minutes before expiry).
    */
-  async function resolveCredentials(secretId: string): Promise<Credentials | undefined> {
+  async function resolveCredentials(
+    secretId: string,
+    opts: { forceRefresh?: boolean } = {},
+  ): Promise<Credentials | undefined> {
     const raw = await secrets.get(secretId);
     if (!raw) return undefined;
     let parsed: Data;
@@ -503,11 +656,17 @@ export function createOAuthService(secrets: Secrets, options: OAuthServiceOption
     const oauth = record(parsed.oauth);
     const accessToken = str(oauth.access_token);
     if (!accessToken) return undefined;
+    const presetId = str(oauth.presetId);
+    if (presetId === 'github-copilot') {
+      return resolveCopilotSessionToken(secretId, accessToken, opts.forceRefresh === true);
+    }
     const expiresAt = typeof oauth.expires_at === 'number' ? oauth.expires_at : undefined;
     const refreshToken = str(oauth.refresh_token);
     const tokenUrl = str(oauth.tokenUrl);
     const clientId = str(oauth.clientId);
-    if (!expiresAt || expiresAt - now() > REFRESH_MARGIN_MS || !refreshToken || !tokenUrl || !clientId) {
+    const needsRefresh =
+      opts.forceRefresh === true || (expiresAt !== undefined && expiresAt - now() <= REFRESH_MARGIN_MS);
+    if (!needsRefresh || !refreshToken || !tokenUrl || !clientId) {
       return { apiKey: accessToken };
     }
     let flight = inflightRefresh.get(secretId);
@@ -567,6 +726,7 @@ export function createOAuthService(secrets: Secrets, options: OAuthServiceOption
     start,
     status,
     cancel,
+    submitCallbackUrl,
     consumeAuthorized,
     resolveCredentials,
     close,

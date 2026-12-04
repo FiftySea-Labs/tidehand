@@ -11,6 +11,7 @@ const officialEndpoints: Record<string, { key: string; name: string }> = {
 };
 
 const oauthFamilies: Record<string, { key: string; name: string }> = {
+  'openai-chatgpt': { key: 'openai', name: 'OpenAI' },
   'xai-api': { key: 'xai', name: 'xAI' },
   openrouter: { key: 'openrouter', name: 'OpenRouter' },
   'github-copilot': { key: 'github-copilot', name: 'GitHub Copilot' },

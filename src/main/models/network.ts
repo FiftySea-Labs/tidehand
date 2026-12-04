@@ -83,9 +83,14 @@ export async function endpoint(
     | 'v1/models'
     | 'messages',
   credentials: Credentials,
-  input: { signal?: AbortSignal; body?: string; protocol?: ModelProtocol } = {},
+  input: { signal?: AbortSignal; body?: string; protocol?: ModelProtocol; extraHeaders?: Record<string, string> } = {},
 ): Promise<Response> {
   const headers = new Headers(credentials.headers);
+  if (input.extraHeaders) {
+    for (const [k, v] of Object.entries(input.extraHeaders)) {
+      if (v) headers.set(k, v);
+    }
+  }
   if (input.protocol === 'anthropic-messages') {
     if (credentials.apiKey) headers.set('x-api-key', credentials.apiKey);
     if (!headers.has('anthropic-version')) headers.set('anthropic-version', '2023-06-01');

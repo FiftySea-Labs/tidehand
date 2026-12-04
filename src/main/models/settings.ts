@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { isAbsolute } from 'node:path';
+import { CHATGPT_SIWC_PRESET_ID } from '../../shared/chatgpt-siwc';
 import {
   HostError,
   type CrossProviderHandoffPolicy,
@@ -21,6 +22,7 @@ import {
   readConnectionEnvVars,
   removeConnectionEnvVars,
 } from './env-vars';
+import type { ChatGptSiwcService } from './chatgpt-siwc';
 import type { LocalScanContext } from './local-import';
 import { discoverLocalModelServers } from './local-servers';
 import type { OAuthService } from './oauth';
@@ -157,12 +159,21 @@ export async function credentialsFor(
   secrets: Secrets,
   connection: Connection,
   oauth?: OAuthService,
+  options?: { chatGptSiwc?: ChatGptSiwcService; forceRefresh?: boolean },
 ): Promise<Credentials> {
   const envVars = await readConnectionEnvVars(secrets, connection.id);
   const withEnv = (creds: Credentials): Credentials => (envVars ? { ...creds, envVars } : creds);
   if (!connection.secretId) return withEnv({});
+  if (connection.presetId === CHATGPT_SIWC_PRESET_ID && options?.chatGptSiwc) {
+    const resolved = await options.chatGptSiwc.resolveCredentials(connection.secretId, {
+      forceRefresh: options.forceRefresh,
+    });
+    if (resolved) return withEnv(resolved);
+  }
   if (connection.authMode === 'oauth' && oauth) {
-    const resolved = await oauth.resolveCredentials(connection.secretId);
+    const resolved = await oauth.resolveCredentials(connection.secretId, {
+      forceRefresh: options?.forceRefresh,
+    });
     if (resolved) return withEnv(resolved);
   }
   let raw: string | undefined;
@@ -204,6 +215,7 @@ export function modelSettings(
   runtimeStatus?: (kind: ManagedRuntime) => RuntimeStatus,
   extras?: {
     oauth: OAuthService;
+    chatGptSiwc?: ChatGptSiwcService;
     runtimeRoot?: string;
     dataRoot?: string;
     localScanContext?: () => LocalScanContext;
@@ -866,7 +878,7 @@ export function modelSettings(
           tools: false,
           run: nativeRuntime.run.bind(nativeRuntime),
           async quota(conn) {
-            const creds = await credentialsFor(secrets, conn, extras?.oauth);
+            const creds = await credentialsFor(secrets, conn, extras?.oauth, { chatGptSiwc: extras?.chatGptSiwc });
             const resolved = await readExternalConnectionQuota(conn, creds);
             if (!resolved) throw new HostError('MODEL_QUOTA_UNAVAILABLE');
             return resolved;
@@ -886,7 +898,7 @@ export function modelSettings(
       let models: ListedModel[];
       let fingerprint: string | undefined;
       try {
-        const creds = await credentialsFor(secrets, connection, extras?.oauth);
+        const creds = await credentialsFor(secrets, connection, extras?.oauth, { chatGptSiwc: extras?.chatGptSiwc });
         const inspect = runtime[connection.kind].inspectAccount;
         if (inspect) ({ models, fingerprint } = await inspect(connection, creds));
         else models = await detect(connection, creds);
@@ -1081,7 +1093,7 @@ export function modelSettings(
       };
       try {
         let modelCount: number | undefined;
-        const creds = await credentialsFor(secrets, connection, extras?.oauth);
+        const creds = await credentialsFor(secrets, connection, extras?.oauth, { chatGptSiwc: extras?.chatGptSiwc });
         if (rt.catalog) {
           const models = await rt.catalog(connection, creds);
           modelCount = models.length;
@@ -1128,7 +1140,10 @@ export function modelSettings(
       if (input.modelId == null) {
         const detect = runtime[connection.kind].catalog;
         if (!detect) throw new HostError('MODEL_EXACT_ID_REQUIRED');
-        await detect(connection, await credentialsFor(secrets, connection, extras?.oauth));
+        await detect(
+          connection,
+          await credentialsFor(secrets, connection, extras?.oauth, { chatGptSiwc: extras?.chatGptSiwc }),
+        );
         writeProbe(connection, { authStatus: 'passed', error: undefined });
         return { ok: true };
       }
@@ -1152,7 +1167,7 @@ export function modelSettings(
           maxOutput: model.maxOutput,
           probe: true,
           onQuota: (quota) => writeQuota(store, connection, quota),
-          credentials: await credentialsFor(secrets, connection, extras?.oauth),
+          credentials: await credentialsFor(secrets, connection, extras?.oauth, { chatGptSiwc: extras?.chatGptSiwc }),
           messages: [
             {
               role: 'user',

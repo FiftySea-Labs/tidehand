@@ -830,3 +830,56 @@
     animation: none;
   }
 }
+
+/* Phase 2: OAuth / ChatGPT SIWC manual callback URL firewall fallback */
+.oauth-callback-fallback {
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.oauth-callback-form {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.oauth-callback-form p {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+
+.oauth-callback-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.oauth-callback-row .onboarding-refine-input {
+  flex: 1;
+  min-width: 0;
+}
+
+.onboarding-free-confirm {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.onboarding-free-confirm-body {
+  margin: 0;
+  font-size: 14px;
+  line-height: 1.6;
+  color: var(--text-secondary);
+}
+
+.onboarding-free-confirm-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 10px;
+}
