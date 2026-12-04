@@ -7,6 +7,7 @@
   "scripts": {
     "dev": "astro dev --host 127.0.0.1 --port 4321",
     "build": "node scripts/sync-brand.mjs && astro build",
+    "deploy": "pnpm run build && wrangler deploy",
     "preview": "astro preview --host 127.0.0.1 --port 4321",
     "sync:brand": "node scripts/sync-brand.mjs",
     "typecheck": "astro check && tsc --noEmit"

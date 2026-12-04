@@ -1,0 +1,23 @@
+---
+import BaseLayout from '../layouts/BaseLayout.astro';
+---
+
+<BaseLayout lang="en" title="Page Not Found — TideHand" description="The requested TideHand page could not be found.">
+  <main class="section" style="min-height: 75vh; display: flex; align-items: center;">
+    <div class="container" style="text-align: center; max-width: 560px;">
+      <a href="/" class="brand-link" style="margin-bottom: 24px;">
+        <img src="/brand/mark-light.svg" alt="" class="brand-mark brand-mark--light" width="28" height="28" />
+        <img src="/brand/mark-dark.svg" alt="" class="brand-mark brand-mark--dark" width="28" height="28" />
+        <span>TideHand</span>
+      </a>
+      <h1 class="h2" style="margin-bottom: 12px;">Page not found</h1>
+      <p class="lead" style="margin-bottom: 28px;">
+        The page you’re looking for doesn’t exist. Return to the TideHand home page.
+      </p>
+      <div class="hero-cta-row">
+        <a href="/" class="btn btn--primary">Back to TideHand</a>
+        <a href="/zh/" class="btn btn--secondary">前往搭把手中文页</a>
+      </div>
+    </div>
+  </main>
+</BaseLayout>

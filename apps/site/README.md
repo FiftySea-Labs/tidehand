@@ -17,9 +17,11 @@ pnpm --dir apps/site typecheck
 pnpm --dir apps/site build
 ```
 
-## Cloudflare Pages Deployment
+## Cloudflare Workers Static Assets Deployment
 
-- **Root directory**: `apps/site`
-- **Build command**: `pnpm install --frozen-lockfile --ignore-workspace && pnpm build`
-- **Output directory**: `dist`
-- **Node.js version**: `24`
+`wrangler.jsonc` deploys the static `dist/` directory as a Cloudflare Worker (`tidehand-site`) bound to `tidehand.app` and `www.tidehand.app`:
+
+```sh
+pnpm --dir apps/site run build
+wrangler deploy --config apps/site/wrangler.jsonc
+```
