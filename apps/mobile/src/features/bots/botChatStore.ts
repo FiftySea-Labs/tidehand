@@ -833,8 +833,6 @@ export function createBotChatController(
 
       const PAGE_LIMIT = 500;
       const MAX_PAGES = 4;
-      let totalFetched = 0;
-      let hitPageCap = false;
 
       for (let page = 0; page < MAX_PAGES; page++) {
         const events = await client.invoke<Array<{ seq?: number; type?: string; payload?: Record<string, unknown> }>>(
@@ -842,7 +840,6 @@ export function createBotChatController(
           { runId, afterSeq: cursor, limit: PAGE_LIMIT },
         );
         if (!Array.isArray(events) || events.length === 0) break;
-        totalFetched += events.length;
         let maxSeqInPage = cursor;
         for (const item of events) {
           const seq = typeof item.seq === 'number' ? item.seq : 0;
@@ -853,13 +850,12 @@ export function createBotChatController(
         if (isTerminalStatus(current.status)) break;
         if (events.length < PAGE_LIMIT || maxSeqInPage <= cursor) break;
         cursor = maxSeqInPage;
-        if (page === MAX_PAGES - 1) hitPageCap = true;
       }
 
-      // If still non-terminal after exhausting paginated events (or when no new events arrived
-      // after a reconnect/foreground wake), reconcile against the authoritative `runs.get` snapshot
-      // so terminal runs with 1000+ streaming events never remain stuck in `running`.
-      if (!isTerminalStatus(current.status) && (hitPageCap || totalFetched === 0)) {
+      // Whenever the event catch-up finishes without seeing a terminal event (e.g., 1000+ events
+      // exceeding MAX_PAGES, legacy hosts capping at 200 events, or host crash recovery marking
+      // `interrupted` without emitting a `settled` event), reconcile against authoritative `runs.get`.
+      if (!isTerminalStatus(current.status)) {
         const snapshot = await client.invoke<Record<string, unknown> | null>('runs.get', { runId }).catch(() => null);
         if (snapshot && typeof snapshot === 'object' && !Array.isArray(snapshot)) {
           current = applyAuthoritativeRunSnapshot(current, snapshot);

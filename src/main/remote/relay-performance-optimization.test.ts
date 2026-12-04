@@ -1152,6 +1152,7 @@ test('flows.history projects compact summaries under 700 KiB budget while preser
     request: { trigger: 'flow_manual', executor: { kind: 'flow', id: 'flow-x' }, input: { list: 'A' } },
     result: {
       definitionVersion: 7,
+      preRunSkipped: idx === 1 ? { reason: 'no_changes' } : undefined,
       handoffs: [
         {
           targetKind: 'bot',
@@ -1180,6 +1181,8 @@ test('flows.history projects compact summaries under 700 KiB budget while preser
   assert.equal(res0?.definitionVersion, 7);
   assert.equal((res0?.handoffs as Array<Record<string, unknown>>)?.length, 1);
   assert.equal(((res0?.stepResults as Record<string, Record<string, unknown>>)?.s4?.durationMs as number) ?? 0, 3200);
+  const res1 = projected[1]?.result as Record<string, unknown>;
+  assert.deepEqual(res1?.preRunSkipped, { reason: 'no_changes' });
 });
 
 test('runs.get preserves normal runs intact and progressively trims oversized single runs below 700 KiB', () => {
@@ -1215,4 +1218,31 @@ test('runs.get preserves normal runs intact and progressively trims oversized si
   assert.equal(projected.error, 'MODEL_DUPLICATE_DISPATCH');
   assert.equal((projected.result as Record<string, unknown>)?.definitionVersion, 7);
   assert.ok(typeof projected.reasoning === 'string' && projected.reasoning.length > 0);
+});
+
+test('runs.get trims oversized html uiBlocks below 700 KiB relay ceiling', () => {
+  const giantUiRun = {
+    id: 'giant-ui-run-1',
+    status: 'succeeded',
+    createdAt: 1000,
+    startedAt: 1001,
+    endedAt: 1500,
+    text: 'Completed visual report.',
+    request: { trigger: 'flow_manual', executor: { kind: 'flow', id: 'flow-x' }, input: {} },
+    result: { definitionVersion: 7 },
+    uiBlocks: Array.from({ length: 12 }, (_, idx) => ({
+      id: `ui-${idx}`,
+      kind: 'html',
+      title: `Card ${idx}`,
+      html: `<div>${'x'.repeat(60_000)}</div>`,
+    })),
+  };
+  const rawBytes = Buffer.byteLength(JSON.stringify(giantUiRun), 'utf8');
+  assert.ok(rawBytes > 700 * 1024);
+
+  const projected = projectRemoteResult('runs.get', giantUiRun) as Record<string, unknown>;
+  const projectedBytes = Buffer.byteLength(JSON.stringify(projected), 'utf8');
+  assert.ok(projectedBytes <= 550 * 1024, `Expected uiBlocks run trimmed <= 550 KiB, got ${projectedBytes}`);
+  assert.equal(projected.uiBlocksTruncated, true);
+  assert.equal(projected.text, 'Completed visual report.');
 });

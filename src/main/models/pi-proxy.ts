@@ -243,6 +243,7 @@ export interface PiProxyOptions {
 }
 
 const SAFE_PI_TOOL_NAME = /^[a-zA-Z0-9_-]{1,64}$/u;
+const MAX_UNKNOWN_TOOL_RECOVERIES = 2;
 const MAX_CONSECUTIVE_LOCAL_TOOL_RECOVERIES = 2;
 const MAX_TOTAL_LOCAL_TOOL_RECOVERIES = 6;
 const MAX_SANITIZED_VALIDATION_ERROR_CHARS = 1_200;
@@ -341,6 +342,7 @@ export async function piProxy(input: RuntimeInput, options: PiProxyOptions = {})
   let rejectionProven = false;
   const completedTools = new Set<string>();
   const recoveredToolCalls = new Set<string>();
+  const recoveredUnknownToolCalls = new Set<string>();
   const sanitizedLocalErrorContent = new Map<string, string>();
   let consecutiveLocalRecoveries = 0;
   const includedTools = new Set<string>();
@@ -436,6 +438,7 @@ export async function piProxy(input: RuntimeInput, options: PiProxyOptions = {})
       .filter((callId) => !includedTools.has(callId));
     const newToolIds = [...newChatToolIds, ...newResponsesToolIds];
     const seenLocalErrorIds = new Set<string>();
+    const seenUnknownErrorIds = new Set<string>();
     const pendingSanitizedContent = new Map<string, string>();
     const classifyLocalError = (callId: string, rawText: string): boolean => {
       if (completedTools.has(callId) || includedTools.has(callId) || seenLocalErrorIds.has(callId)) return false;
@@ -444,6 +447,7 @@ export async function piProxy(input: RuntimeInput, options: PiProxyOptions = {})
       if (!tools.has(calledName)) {
         if (!LOCAL_TOOL_ERROR_RE.test(rawText)) return false;
         seenLocalErrorIds.add(callId);
+        seenUnknownErrorIds.add(callId);
         return true;
       }
       // For registered tools, strictly permit only harness-generated argument validation / JSON parse errors
@@ -469,24 +473,28 @@ export async function piProxy(input: RuntimeInput, options: PiProxyOptions = {})
       : [];
     const totalLocalErrorCount = localErrorTools.length + localErrorResponsesTools.length;
     const nextConsecutiveLocalRecoveries =
-      totalLocalErrorCount > 0
-        ? newToolIds.length > 0
-          ? totalLocalErrorCount
-          : consecutiveLocalRecoveries + totalLocalErrorCount
-        : 0;
+      newToolIds.length > 0 ? 0 : totalLocalErrorCount > 0 ? consecutiveLocalRecoveries + 1 : 0;
     const exceededRecoveryBudget =
       totalLocalErrorCount > 0 &&
       (nextConsecutiveLocalRecoveries > MAX_CONSECUTIVE_LOCAL_TOOL_RECOVERIES ||
+        recoveredUnknownToolCalls.size + seenUnknownErrorIds.size > MAX_UNKNOWN_TOOL_RECOVERIES ||
         recoveredToolCalls.size + totalLocalErrorCount > MAX_TOTAL_LOCAL_TOOL_RECOVERIES);
     const canRecoverLocalToolError = totalLocalErrorCount > 0 && !exceededRecoveryBudget;
     // If the previous stream already received its terminal sentinel (e.g. `data: [DONE]`) and the
     // child process synchronously fired a local-error continuation before the HTTP socket finished
     // draining, wait briefly for cleanup instead of falsely flagging `inFlight`.
     if (inFlight && inFlightTerminated && inFlightDone) {
-      await Promise.race([
-        inFlightDone,
-        new Promise<void>((resolve) => setTimeout(resolve, IN_FLIGHT_TERMINATED_DRAIN_MS)),
-      ]);
+      let drainTimer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        await Promise.race([
+          inFlightDone,
+          new Promise<void>((resolve) => {
+            drainTimer = setTimeout(resolve, IN_FLIGHT_TERMINATED_DRAIN_MS);
+          }),
+        ]);
+      } finally {
+        if (drainTimer !== undefined) clearTimeout(drainTimer);
+      }
     }
     if (
       providerError ||
@@ -544,6 +552,9 @@ export async function piProxy(input: RuntimeInput, options: PiProxyOptions = {})
       for (const callId of newToolIds) includedTools.add(callId);
       if (canRecoverLocalToolError) {
         consecutiveLocalRecoveries = nextConsecutiveLocalRecoveries;
+        for (const callId of seenUnknownErrorIds) {
+          recoveredUnknownToolCalls.add(callId);
+        }
         for (const message of localErrorTools) {
           const callId = String(message.tool_call_id);
           recoveredToolCalls.add(callId);

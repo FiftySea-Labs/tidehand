@@ -1714,3 +1714,122 @@ test('piProxy recovers registered-tool validation/JSON errors safely, resets con
   await r5.text();
   assert.equal(proxy.error(), undefined);
 });
+
+test('piProxy counts consecutive local validation recoveries by turn so 3 parallel validation failures recover cleanly', async (t) => {
+  let upstreamCount = 0;
+  const upstream = createServer((req, res) => {
+    const chunks: Buffer[] = [];
+    req.on('data', (c) => chunks.push(c));
+    req.on('end', () => {
+      upstreamCount += 1;
+      res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+      res.write(
+        `data: ${JSON.stringify({ choices: [{ index: 0, delta: { content: `turn-${upstreamCount}` }, finish_reason: 'stop' }] })}\n\n`,
+      );
+      res.end('data: [DONE]\n\n');
+    });
+  });
+  await new Promise<void>((resolve) => upstream.listen(0, '127.0.0.1', resolve));
+  t.after(() => upstream.close());
+  const addr = upstream.address();
+  assert.ok(addr && typeof addr !== 'string');
+  const proxy = await piProxy({
+    connection: { baseUrl: `http://127.0.0.1:${addr.port}/v1`, protocol: 'openai-chat' } as Connection,
+    modelId: 'deepseek-flash',
+    credentials: { apiKey: 'test-key' },
+    messages: [{ role: 'user', content: 'run 3 parallel' }],
+    tools: [
+      { name: 'invoke_flow_tool', description: 'Run flow tool', inputSchema: { type: 'object', properties: {} } },
+    ],
+    sessionMode: 'new_ephemeral',
+    signal: new AbortController().signal,
+    sent() {},
+    accepted() {},
+    delta() {},
+    callTool: async () => ({ ok: true }),
+    ask: async () => ({}),
+  });
+  t.after(() => proxy.close());
+
+  const tools = [{ type: 'function', function: { name: 'invoke_flow_tool' } }];
+  const r1 = await fetch(proxy.baseUrl + '/chat/completions', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ model: 'deepseek-flash', messages: [{ role: 'user', content: 'run 3 parallel' }], tools }),
+  });
+  assert.equal(r1.status, 200);
+  await r1.text();
+
+  // Turn 2: 3 parallel validation failures in a single turn count as 1 consecutive recovery turn (not 3).
+  const r2 = await fetch(proxy.baseUrl + '/chat/completions', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      model: 'deepseek-flash',
+      messages: [
+        { role: 'user', content: 'run 3 parallel' },
+        {
+          role: 'assistant',
+          tool_calls: [
+            { id: 'par_1', type: 'function', function: { name: 'invoke_flow_tool', arguments: '{}' } },
+            { id: 'par_2', type: 'function', function: { name: 'invoke_flow_tool', arguments: '{}' } },
+            { id: 'par_3', type: 'function', function: { name: 'invoke_flow_tool', arguments: '{}' } },
+          ],
+        },
+        {
+          role: 'tool',
+          tool_call_id: 'par_1',
+          content: 'Validation failed for tool "invoke_flow_tool":\n  - stepId: required',
+        },
+        {
+          role: 'tool',
+          tool_call_id: 'par_2',
+          content: 'Validation failed for tool "invoke_flow_tool":\n  - stepId: required',
+        },
+        {
+          role: 'tool',
+          tool_call_id: 'par_3',
+          content: 'Validation failed for tool "invoke_flow_tool":\n  - stepId: required',
+        },
+      ],
+      tools,
+    }),
+  });
+  assert.equal(r2.status, 200);
+  await r2.text();
+
+  // Turn 3: Mixed turn (1 real tool completion + 1 validation error) resets consecutive counter to 0.
+  const realTool = await fetch(proxy.baseUrl + '/tool', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ id: 'real_mix_1', name: 'invoke_flow_tool', input: { stepId: 's4' } }),
+  });
+  assert.equal(realTool.status, 200);
+  const r3 = await fetch(proxy.baseUrl + '/chat/completions', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      model: 'deepseek-flash',
+      messages: [
+        { role: 'user', content: 'run 3 parallel' },
+        {
+          role: 'assistant',
+          tool_calls: [
+            { id: 'real_mix_1', type: 'function', function: { name: 'invoke_flow_tool', arguments: '{}' } },
+            { id: 'mix_err_1', type: 'function', function: { name: 'invoke_flow_tool', arguments: '{}' } },
+          ],
+        },
+        { role: 'tool', tool_call_id: 'real_mix_1', content: '{"ok":true}' },
+        {
+          role: 'tool',
+          tool_call_id: 'mix_err_1',
+          content: 'Validation failed for tool "invoke_flow_tool":\n  - stepId: required',
+        },
+      ],
+      tools,
+    }),
+  });
+  assert.equal(r3.status, 200);
+  await r3.text();
+  assert.equal(proxy.error(), undefined);
+});

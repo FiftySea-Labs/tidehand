@@ -263,6 +263,7 @@ function projectRunResultForList(result: unknown, isActive: boolean): unknown {
   const compact: Record<string, unknown> = {};
   if (typeof raw.definitionVersion === 'number') compact.definitionVersion = raw.definitionVersion;
   if (raw.noUpdate !== undefined) compact.noUpdate = raw.noUpdate;
+  if (raw.preRunSkipped !== undefined) compact.preRunSkipped = raw.preRunSkipped;
   if (raw.outputMode !== undefined) compact.outputMode = raw.outputMode;
   if (Array.isArray(raw.handoffs) && raw.handoffs.length > 0) {
     compact.handoffs = raw.handoffs.slice(0, 10).flatMap((entry) => {
@@ -394,8 +395,8 @@ export function projectRunSummary(raw: unknown, options: { includeFailedDetail?:
 
 const RUN_DETAIL_SOFT_MAX_BYTES = 550 * 1024;
 const RUN_DETAIL_REASONING_TAIL_CHARS = 24 * 1024;
-const RUN_DETAIL_TEXT_FALLBACK_CHARS = 256 * 1024;
 const RUN_DETAIL_STEP_OUTPUT_FALLBACK_CHARS = 4 * 1024;
+const RUN_DETAIL_TEXT_HARD_FALLBACK_CHARS = 32 * 1024;
 
 function projectRunStepMetadataOnly(step: unknown): unknown {
   if (!step || typeof step !== 'object' || Array.isArray(step)) return step;
@@ -442,9 +443,6 @@ export function projectRunDetail(raw: unknown): unknown {
   }
   if (measure() <= RUN_DETAIL_SOFT_MAX_BYTES) return projected;
 
-  if (typeof projected.text === 'string' && projected.text.length > RUN_DETAIL_TEXT_FALLBACK_CHARS) {
-    projected.text = `${projected.text.slice(0, RUN_DETAIL_TEXT_FALLBACK_CHARS)}…`;
-  }
   if (projected.result && typeof projected.result === 'object' && !Array.isArray(projected.result)) {
     const res = projected.result as Record<string, unknown>;
     if (res.stepResults && typeof res.stepResults === 'object' && !Array.isArray(res.stepResults)) {
@@ -462,6 +460,38 @@ export function projectRunDetail(raw: unknown): unknown {
       }
       projected.result = { ...res, stepResults: nextStepResults };
     }
+  }
+  if (measure() <= RUN_DETAIL_SOFT_MAX_BYTES) return projected;
+
+  if (Array.isArray(projected.uiBlocks)) {
+    projected.uiBlocks = projected.uiBlocks.map((block) => {
+      if (!block || typeof block !== 'object' || Array.isArray(block)) return block;
+      const item = { ...(block as Record<string, unknown>) };
+      if (typeof item.html === 'string' && item.html.length > RUN_UI_BLOCK_HTML_MAX_CHARS) {
+        item.html = `${item.html.slice(0, RUN_UI_BLOCK_HTML_MAX_CHARS)}…`;
+      }
+      return item;
+    });
+    projected.uiBlocksTruncated = true;
+  }
+  if (measure() <= RUN_DETAIL_SOFT_MAX_BYTES) return projected;
+
+  if (Array.isArray(projected.uiBlocks)) {
+    projected.uiBlocks = projected.uiBlocks.map((block) => {
+      if (!block || typeof block !== 'object' || Array.isArray(block)) return block;
+      const { html: _html, ...rest } = block as Record<string, unknown>;
+      return rest;
+    });
+    projected.uiBlocksTruncated = true;
+  }
+  if (measure() <= RUN_DETAIL_SOFT_MAX_BYTES) return projected;
+
+  const compactResult = projectRunResultForList(projected.result, false);
+  if (compactResult !== undefined) {
+    projected.result = compactResult;
+  }
+  if (typeof projected.text === 'string' && projected.text.length > RUN_DETAIL_TEXT_HARD_FALLBACK_CHARS) {
+    projected.text = `${projected.text.slice(0, RUN_DETAIL_TEXT_HARD_FALLBACK_CHARS)}…`;
   }
   return projected;
 }

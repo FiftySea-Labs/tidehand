@@ -470,7 +470,7 @@ interface RemoteAppContextValue {
   restoreConversation: (botId: string, sessionId: string, expectedVersion?: number) => Promise<void>;
   previewRewind: (botId: string, sessionId: string, targetMessageId: string) => Promise<MobileRewindPreview | null>;
   commitRewind: (botId: string, sessionId: string, targetMessageId: string) => Promise<void>;
-  inspectRunDetail: (runId: string) => Promise<MobileRunInspectDetail | null>;
+  inspectRunDetail: (runId: string, options?: { throwOnError?: boolean }) => Promise<MobileRunInspectDetail | null>;
   respondAttention: (
     attentionId: string,
     decision: 'allow' | 'deny',
@@ -1184,6 +1184,85 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
     });
   }, []);
 
+  const reconcileCaughtTerminalRun = useCallback(
+    (
+      hostId: string,
+      rpc: RemoteRpcClient,
+      chatCtrl: ReturnType<typeof createBotChatController>,
+      flowCtrl: ReturnType<typeof createFlowController> | null,
+      runId: string,
+      caught: MobileActiveRunStream,
+    ) => {
+      const target = runTargetRef.current.get(runId);
+      if (target?.kind === 'bot') {
+        if (caught.status === 'failed' || caught.status === 'interrupted') {
+          useRunStreamStore.getState().setSessionFailedRun(target.sessionId, {
+            runId,
+            status: caught.status,
+            error: caught.error || 'EXECUTION_FAILED',
+            ...(caught.errorDetail ? { errorDetail: caught.errorDetail } : {}),
+            endedAt: caught.endedAt ?? Date.now(),
+            ...(caught.reasoningText ? { reasoningText: caught.reasoningText } : {}),
+            ...(caught.steps.length > 0 ? { steps: caught.steps } : {}),
+            retryable: true,
+            source: 'live',
+          });
+          clearRunTarget(runId);
+          void rpc.unsubscribe([`run:${runId}` as RemoteTopic]).catch(() => {});
+        } else if (caught.status === 'succeeded') {
+          useRunStreamStore.getState().setSessionFailedRun(target.sessionId, null);
+          clearRunTarget(runId);
+          void rpc.unsubscribe([`run:${runId}` as RemoteTopic]).catch(() => {});
+          const prevEtag = pageEtagBySessionRef.current.get(target.sessionId);
+          void chatCtrl
+            .loadPage(target.botId, target.sessionId, undefined, 30, prevEtag)
+            .then((page) => {
+              if (activeHostRef.current?.hostId !== hostId) return;
+              if (page.etag) pageEtagBySessionRef.current.set(target.sessionId, page.etag);
+              if (page.unchanged) return;
+              nextBeforeSeqRef.current[target.sessionId] = page.nextBeforeSeq;
+              setHasMoreBySession((prev) => ({ ...prev, [target.sessionId]: page.hasMore }));
+              setProjectedSessionMessages(target.sessionId, page.messages);
+            })
+            .catch(() => {});
+        } else if (!isRunStatusActive(caught.status)) {
+          clearRunTarget(runId);
+          void rpc.unsubscribe([`run:${runId}` as RemoteTopic]).catch(() => {});
+        }
+      } else if (target?.kind === 'flow' && !isRunStatusActive(caught.status)) {
+        clearRunTarget(runId);
+        void rpc.unsubscribe([`run:${runId}` as RemoteTopic]).catch(() => {});
+        if (flowCtrl) {
+          void flowCtrl
+            .listOverview()
+            .then((nextOverview) => {
+              if (activeHostRef.current?.hostId !== hostId) return;
+              setFlows(nextOverview.flows);
+              setSchedules(nextOverview.schedules);
+            })
+            .catch(() => {});
+        }
+      } else if (target?.kind === 'group' && !isRunStatusActive(caught.status)) {
+        clearRunTarget(runId);
+        void rpc.unsubscribe([`run:${runId}` as RemoteTopic]).catch(() => {});
+        void rpc
+          .invoke<{ items: MobileGroupMessage[] }>('groupChats.messages.page', {
+            groupChatId: target.groupChatId,
+            groupSessionId: target.groupSessionId,
+            limit: 80,
+          })
+          .then((page) => {
+            if (activeHostRef.current?.hostId !== hostId) return;
+            if (page?.items) {
+              setProjectedGroupMessages(target.groupSessionId, page.items);
+            }
+          })
+          .catch(() => {});
+      }
+    },
+    [clearRunTarget, setProjectedGroupMessages, setProjectedSessionMessages],
+  );
+
   const removeQueuedRun = useCallback((runId: string) => {
     setQueuedBySession((prev) => {
       let changed = false;
@@ -1799,69 +1878,7 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
                 setActiveRuns((prev) =>
                   shouldApplyRunSnapshot(prev[runId], caught) ? { ...prev, [runId]: caught } : prev,
                 );
-                const target = runTargetRef.current.get(runId);
-                if (target?.kind === 'bot') {
-                  if (caught.status === 'failed' || caught.status === 'interrupted') {
-                    useRunStreamStore.getState().setSessionFailedRun(target.sessionId, {
-                      runId,
-                      status: caught.status,
-                      error: caught.error || 'EXECUTION_FAILED',
-                      ...(caught.errorDetail ? { errorDetail: caught.errorDetail } : {}),
-                      endedAt: caught.endedAt ?? Date.now(),
-                      ...(caught.reasoningText ? { reasoningText: caught.reasoningText } : {}),
-                      ...(caught.steps.length > 0 ? { steps: caught.steps } : {}),
-                      retryable: true,
-                      source: 'live',
-                    });
-                    clearRunTarget(runId);
-                    void rpc.unsubscribe([`run:${runId}` as RemoteTopic]).catch(() => {});
-                  } else if (caught.status === 'succeeded') {
-                    useRunStreamStore.getState().setSessionFailedRun(target.sessionId, null);
-                    clearRunTarget(runId);
-                    void rpc.unsubscribe([`run:${runId}` as RemoteTopic]).catch(() => {});
-                    const prevEtag = pageEtagBySessionRef.current.get(target.sessionId);
-                    void chatCtrl
-                      .loadPage(target.botId, target.sessionId, undefined, 30, prevEtag)
-                      .then((page) => {
-                        if (page.etag) pageEtagBySessionRef.current.set(target.sessionId, page.etag);
-                        if (page.unchanged) return;
-                        nextBeforeSeqRef.current[target.sessionId] = page.nextBeforeSeq;
-                        setHasMoreBySession((prev) => ({ ...prev, [target.sessionId]: page.hasMore }));
-                        setProjectedSessionMessages(target.sessionId, page.messages);
-                      })
-                      .catch(() => {});
-                  } else if (!isRunStatusActive(caught.status)) {
-                    clearRunTarget(runId);
-                    void rpc.unsubscribe([`run:${runId}` as RemoteTopic]).catch(() => {});
-                  }
-                } else if (target?.kind === 'flow' && !isRunStatusActive(caught.status)) {
-                  clearRunTarget(runId);
-                  void rpc.unsubscribe([`run:${runId}` as RemoteTopic]).catch(() => {});
-                  void flowCtrl
-                    .listOverview()
-                    .then((nextOverview) => {
-                      if (activeHostRef.current?.hostId !== hostId) return;
-                      setFlows(nextOverview.flows);
-                      setSchedules(nextOverview.schedules);
-                    })
-                    .catch(() => {});
-                } else if (target?.kind === 'group' && !isRunStatusActive(caught.status)) {
-                  clearRunTarget(runId);
-                  void rpc.unsubscribe([`run:${runId}` as RemoteTopic]).catch(() => {});
-                  void rpc
-                    .invoke<{ items: MobileGroupMessage[] }>('groupChats.messages.page', {
-                      groupChatId: target.groupChatId,
-                      groupSessionId: target.groupSessionId,
-                      limit: 80,
-                    })
-                    .then((page) => {
-                      if (activeHostRef.current?.hostId !== hostId) return;
-                      if (page?.items) {
-                        setProjectedGroupMessages(target.groupSessionId, page.items);
-                      }
-                    })
-                    .catch(() => {});
-                }
+                reconcileCaughtTerminalRun(hostId, rpc, chatCtrl, flowCtrl, runId, caught);
               }
             } catch {
               // Run may already have settled on host; conversation refresh will display final output.
@@ -1987,7 +2004,7 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
         }
       }
     },
-    [clearRunTarget, hydrateBotActiveRuns, removeQueuedRun],
+    [clearRunTarget, hydrateBotActiveRuns, reconcileCaughtTerminalRun, removeQueuedRun],
   );
 
   const rebuildMultiHostPool = useCallback(
@@ -3516,42 +3533,7 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
               shouldApplyRunSnapshot(prev[runId], caught) ? { ...prev, [runId]: caught } : prev,
             );
             if (isRunStatusActive(caught.status)) return;
-            const target = runTargetRef.current.get(runId);
-            if (target?.kind === 'bot') {
-              if (caught.status === 'failed' || caught.status === 'interrupted') {
-                useRunStreamStore.getState().setSessionFailedRun(target.sessionId, {
-                  runId,
-                  status: caught.status,
-                  error: caught.error || 'EXECUTION_FAILED',
-                  ...(caught.errorDetail ? { errorDetail: caught.errorDetail } : {}),
-                  endedAt: caught.endedAt ?? Date.now(),
-                  ...(caught.reasoningText ? { reasoningText: caught.reasoningText } : {}),
-                  ...(caught.steps.length > 0 ? { steps: caught.steps } : {}),
-                  retryable: true,
-                  source: 'live',
-                });
-              } else if (caught.status === 'succeeded') {
-                useRunStreamStore.getState().setSessionFailedRun(target.sessionId, null);
-              }
-              clearRunTarget(runId);
-              void rpc.unsubscribe([`run:${runId}` as RemoteTopic]).catch(() => {});
-            } else if (target?.kind === 'flow') {
-              clearRunTarget(runId);
-              void rpc.unsubscribe([`run:${runId}` as RemoteTopic]).catch(() => {});
-              if (flowCtrl) {
-                void flowCtrl
-                  .listOverview()
-                  .then((nextOverview) => {
-                    if (activeHostRef.current?.hostId !== hostId) return;
-                    setFlows(nextOverview.flows);
-                    setSchedules(nextOverview.schedules);
-                  })
-                  .catch(() => {});
-              }
-            } else if (target?.kind === 'group') {
-              clearRunTarget(runId);
-              void rpc.unsubscribe([`run:${runId}` as RemoteTopic]).catch(() => {});
-            }
+            reconcileCaughtTerminalRun(hostId, rpc, chatCtrl, flowCtrl, runId, caught);
           })
           .catch(() => {});
       }
@@ -3559,7 +3541,7 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
     return () => {
       foregroundCatchUpRef.current = null;
     };
-  }, [clearRunTarget, getActiveRpc]);
+  }, [getActiveRpc, reconcileCaughtTerminalRun]);
 
   const attachFlowRun = useCallback(
     async (
@@ -5556,9 +5538,17 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
   );
 
   const inspectRunDetail = useCallback(
-    async (runId: string): Promise<MobileRunInspectDetail | null> => {
+    async (runId: string, options?: { throwOnError?: boolean }): Promise<MobileRunInspectDetail | null> => {
       const rpc = getActiveRpc();
-      if (!rpc) return null;
+      if (!rpc) {
+        if (options?.throwOnError) {
+          throw new Error('NOT_CONNECTED');
+        }
+        return null;
+      }
+      if (options?.throwOnError) {
+        return rpc.invoke<MobileRunInspectDetail>('runs.get', { runId });
+      }
       return rpc.invoke<MobileRunInspectDetail>('runs.get', { runId }).catch(() => null);
     },
     [getActiveRpc],

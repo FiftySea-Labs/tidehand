@@ -237,6 +237,9 @@ export default function FlowDetailScreen() {
     liveRun?.status === 'running' || liveRun?.status === 'queued' || liveRun?.status === 'preparing';
   const isLiveActive = isLiveRunning || liveRun?.status === 'waiting_approval' || liveRun?.status === 'waiting_input';
 
+  const liveRunIdRef = useRef<string | undefined>(liveRun?.runId);
+  liveRunIdRef.current = liveRun?.runId;
+
   const loadDetail = useCallback(async () => {
     if (!flowId) return;
     setRefreshing(true);
@@ -249,7 +252,8 @@ export default function FlowDetailScreen() {
         } else {
           setHistory(detail.history);
           setHistoryError(null);
-          const matchingRun = liveRun?.runId ? detail.history.find((r) => r.id === liveRun.runId) : undefined;
+          const currentLiveRunId = liveRunIdRef.current;
+          const matchingRun = currentLiveRunId ? detail.history.find((r) => r.id === currentLiveRunId) : undefined;
           if (matchingRun && !isRunStatusActive(matchingRun.status)) {
             reconcileTerminalRun(matchingRun.id, matchingRun);
           }
@@ -277,7 +281,6 @@ export default function FlowDetailScreen() {
     getFlowDetail,
     flowId,
     language,
-    liveRun?.runId,
     reconcileTerminalRun,
     listTurnChanges,
     webhooksSupported,

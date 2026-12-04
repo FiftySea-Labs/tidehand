@@ -158,6 +158,8 @@ export default function FlowRunDetailScreen() {
     ? liveRun!.status
     : (historyRun?.status ?? (liveMatchesRun ? liveRun!.status : 'pending'));
   const isActive = isRunStatusActive(currentStatus);
+  const liveMatchesRunRef = useRef(liveMatchesRun);
+  liveMatchesRunRef.current = liveMatchesRun;
 
   const loadRun = useCallback(async () => {
     if (!flowId || !runId) return;
@@ -166,7 +168,10 @@ export default function FlowRunDetailScreen() {
     try {
       // Load the target run directly via `runs.get` and the flow metadata via `flows.get`
       // so a large or failing `flows.history` list can never block single-run inspection.
-      const [inspected, fetchedFlow] = await Promise.all([inspectRunDetail(runId), getFlow(flowId).catch(() => null)]);
+      const [inspected, fetchedFlow] = await Promise.all([
+        inspectRunDetail(runId, { throwOnError: true }),
+        getFlow(flowId).catch(() => null),
+      ]);
       if (seq !== loadSeqRef.current) return;
 
       const fallbackFlow = useFlowStore.getState().flows.find((f) => f.id === flowId) ?? null;
@@ -198,6 +203,8 @@ export default function FlowRunDetailScreen() {
       if (found) {
         setHistoryRun(found);
         setErrorBanner(null);
+      } else if (!liveMatchesRunRef.current) {
+        setErrorBanner(formatRemoteErrorMessage(new Error('NOT_FOUND'), language));
       }
 
       // Attach live streaming if active, or reconcile stale live stream state when already terminal.
@@ -521,19 +528,35 @@ export default function FlowRunDetailScreen() {
                 <Text style={{ color: theme.colors.text, fontSize: 13.5, fontWeight: '600', lineHeight: 19 }}>
                   {errorBanner ?? friendlyErrorMessage ?? errorText}
                 </Text>
-                {errorText ? (
-                  <Pressable
-                    onPress={() => setShowTechDetails((prev) => !prev)}
-                    hitSlop={6}
-                    style={{ alignSelf: 'flex-start' }}
-                  >
-                    <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '500' }}>
-                      {showTechDetails
-                        ? `${tMobile(language, 'errors.turn.technicalDetails')} ▴`
-                        : `${tMobile(language, 'errors.turn.technicalDetails')} ▾`}
-                    </Text>
-                  </Pressable>
-                ) : null}
+                <View style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 12, marginTop: 2 }}>
+                  {errorBanner ? (
+                    <Pressable
+                      onPress={() => void loadRun()}
+                      hitSlop={6}
+                      style={[
+                        styles.retryChip,
+                        { backgroundColor: theme.colors.surface, borderColor: theme.colors.border },
+                      ]}
+                    >
+                      <Text style={{ color: theme.colors.text, fontSize: 12, fontWeight: '600' }}>
+                        {tMobile(language, 'common.action.retry')}
+                      </Text>
+                    </Pressable>
+                  ) : null}
+                  {errorText ? (
+                    <Pressable
+                      onPress={() => setShowTechDetails((prev) => !prev)}
+                      hitSlop={6}
+                      style={{ alignSelf: 'flex-start' }}
+                    >
+                      <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '500' }}>
+                        {showTechDetails
+                          ? `${tMobile(language, 'errors.turn.technicalDetails')} ▴`
+                          : `${tMobile(language, 'errors.turn.technicalDetails')} ▾`}
+                      </Text>
+                    </Pressable>
+                  ) : null}
+                </View>
               </View>
             </View>
             {showTechDetails && errorText ? (
@@ -1135,5 +1158,11 @@ const styles = StyleSheet.create({
     paddingHorizontal: 12,
     paddingVertical: 9,
     fontSize: 13.5,
+  },
+  retryChip: {
+    borderWidth: StyleSheet.hairlineWidth,
+    borderRadius: 999,
+    paddingHorizontal: 12,
+    paddingVertical: 5,
   },
 });

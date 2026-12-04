@@ -1874,8 +1874,21 @@ export function createTools(
     if (normalizedOuter === TOOL_CALL_NAME && typeof input?.name === 'string' && input.name.trim()) {
       return normalizeDomainPrefixedToolName(input.name.trim(), availableNames);
     }
-    if (normalizedOuter === flowTool.name && typeof input?.toolName === 'string' && input.toolName.trim()) {
-      return normalizeDomainPrefixedToolName(input.toolName.trim(), availableNames);
+    if (normalizedOuter === flowTool.name) {
+      const explicitToolName =
+        typeof input?.toolName === 'string' && input.toolName.trim() ? input.toolName.trim() : '';
+      if (explicitToolName) {
+        return normalizeDomainPrefixedToolName(explicitToolName, availableNames);
+      }
+      const stepId = typeof input?.stepId === 'string' ? input.stepId.trim() : '';
+      if (stepId && Array.isArray(prepared.metadata?.steps)) {
+        const matchedStep = (prepared.metadata.steps as Array<{ id?: unknown; toolName?: unknown }>).find(
+          (step) => step?.id === stepId && typeof step.toolName === 'string' && step.toolName.trim(),
+        );
+        if (matchedStep && typeof matchedStep.toolName === 'string') {
+          return normalizeDomainPrefixedToolName(matchedStep.toolName.trim(), availableNames);
+        }
+      }
     }
     return normalizedOuter;
   }
@@ -2344,15 +2357,22 @@ export function createTools(
         intent();
       };
       try {
+        const { stepId: _s, toolName: _t, arguments: explicitArgs, input: aliasInput, ...flattened } = input;
+        const hasPlainAliasInput =
+          Boolean(aliasInput) &&
+          typeof aliasInput === 'object' &&
+          !Array.isArray(aliasInput) &&
+          Object.keys(flattened).length === 0;
         const rawFlowArgs =
-          input.arguments !== undefined
-            ? input.arguments
-            : input.input !== undefined
-              ? input.input
-              : (() => {
-                  const { stepId: _s, toolName: _t, arguments: _a, input: _i, ...flattened } = input;
-                  return Object.keys(flattened).length > 0 ? flattened : {};
-                })();
+          explicitArgs !== undefined
+            ? explicitArgs
+            : hasPlainAliasInput
+              ? aliasInput
+              : aliasInput !== undefined
+                ? { input: aliasInput, ...flattened }
+                : Object.keys(flattened).length > 0
+                  ? flattened
+                  : {};
         const result = await perform(execution, key, target, object(rawFlowArgs, 'arguments'), trackedIntent);
         if (!isDagExecution) recordFlowStep(execution.prepared, stepId, step.required, 'succeeded');
         return result;

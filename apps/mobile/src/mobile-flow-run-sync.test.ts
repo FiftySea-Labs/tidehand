@@ -132,11 +132,55 @@ test('botChatStore.catchUpRun reconciles against runs.get when event stream retu
   assert.equal(caught?.endedAt, 1796372984722);
 });
 
-test('FlowRunDetailScreen, FlowDetailScreen, and RemoteAppContext enforce decoupled run inspection and terminal flow reconciliation', () => {
+test('botChatStore.catchUpRun reconciles against runs.get even when legacy host returns 200 events without settled', async () => {
+  let runsGetCalls = 0;
+  const rpc = createMockRpc(async (action, input) => {
+    if (action === 'runs.events') {
+      const afterSeq = Number(input.afterSeq ?? 0);
+      return Array.from({ length: 200 }, (_, idx) => ({
+        seq: afterSeq + idx + 1,
+        type: 'reasoning_delta',
+        payload: { text: '.' },
+      }));
+    }
+    if (action === 'runs.get') {
+      runsGetCalls += 1;
+      return {
+        id: 'run-legacy-1',
+        status: 'interrupted',
+        lastSeq: 450,
+        text: 'Recovered output.',
+        error: 'HOST_RESTARTED',
+        endedAt: 1796372999000,
+      };
+    }
+    return null;
+  });
+
+  const chatCtrl = createBotChatController(rpc);
+  chatCtrl.seedActiveRun({
+    runId: 'run-legacy-1',
+    status: 'running',
+    text: '',
+    reasoningText: '',
+    steps: [],
+    lastSeq: 100,
+  });
+
+  const caught = await chatCtrl.catchUpRun('run-legacy-1');
+  assert.equal(runsGetCalls, 1);
+  assert.equal(caught?.status, 'interrupted');
+  assert.equal(caught?.text, 'Recovered output.');
+  assert.equal(caught?.error, 'HOST_RESTARTED');
+  assert.equal(caught?.lastSeq, 450);
+});
+
+test('FlowRunDetailScreen, FlowDetailScreen, FlowPage, and RemoteAppContext enforce decoupled run inspection and terminal reconciliation', () => {
   const runDetailSrc = readFileSync(join(mobileRoot, 'app/flows/[flowId]/runs/[runId].tsx'), 'utf8');
-  assert.match(runDetailSrc, /inspectRunDetail\(runId\)/);
+  assert.match(runDetailSrc, /inspectRunDetail\(runId,\s*\{\s*throwOnError:\s*true\s*\}\)/);
   assert.match(runDetailSrc, /reconcileTerminalRun\(runId,\s*found\)/);
   assert.match(runDetailSrc, /active=\{isActive\}/);
+  assert.match(runDetailSrc, /common\.action\.retry/);
   assert.doesNotMatch(runDetailSrc, /<RunActivityPanel[\s\S]*?\bactive\s*\n/);
   assert.doesNotMatch(runDetailSrc, /getFlowDetail\(flowId\)/);
 
@@ -144,8 +188,25 @@ test('FlowRunDetailScreen, FlowDetailScreen, and RemoteAppContext enforce decoup
   assert.match(flowDetailSrc, /useFocusEffect/);
   assert.match(flowDetailSrc, /reconcileTerminalRun/);
   assert.match(flowDetailSrc, /historyError/);
+  assert.match(flowDetailSrc, /liveRunIdRef/);
 
   const remoteCtxSrc = readFileSync(join(mobileRoot, 'src/context/RemoteAppContext.tsx'), 'utf8');
+  assert.match(remoteCtxSrc, /const reconcileCaughtTerminalRun = useCallback/);
   assert.match(remoteCtxSrc, /target\?\.kind === 'flow' && !isRunStatusActive\(caught\.status\)/);
   assert.match(remoteCtxSrc, /foregroundCatchUpRef\.current\?\.\(\)/);
+  const helperCallMatches = remoteCtxSrc.match(
+    /reconcileCaughtTerminalRun\(hostId,\s*rpc,\s*chatCtrl,\s*flowCtrl,\s*runId,\s*caught\)/g,
+  );
+  assert.equal(
+    helperCallMatches?.length,
+    2,
+    'both reconnect and foreground catch-up must share reconcileCaughtTerminalRun',
+  );
+
+  const desktopFlowPageSrc = readFileSync(join(mobileRoot, '../../src/renderer/features/flows/FlowPage.tsx'), 'utf8');
+  assert.match(
+    desktopFlowPageSrc,
+    /const targetRunId = \(\) => activeRunId\(\) \?\? history\.data\(\)\?\.\[0\]\?\.id;/,
+  );
+  assert.match(desktopFlowPageSrc, /targetRunId\(\) \? \{ runId: targetRunId\(\) \} : undefined/);
 });

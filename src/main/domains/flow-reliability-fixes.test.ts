@@ -1397,6 +1397,16 @@ test('tool_call and invoke_flow_tool normalize flattened arguments, input alias,
       },
       annotations: { readOnlyHint: false, destructiveHint: false },
     },
+    {
+      name: 'transform_text',
+      description: 'Transform scalar input with format.',
+      inputSchema: {
+        type: 'object',
+        properties: { input: { type: 'string' }, format: { type: 'string' } },
+        required: ['input', 'format'],
+      },
+      annotations: { readOnlyHint: true, destructiveHint: false },
+    },
   ]);
   try {
     const store = openWorkspace(dir);
@@ -1412,14 +1422,18 @@ test('tool_call and invoke_flow_tool normalize flattened arguments, input alias,
     const tested = (await domains.handlers['tools.testConnection']!({
       id: saved.id,
       expectedVersion: saved.version,
-    })) as { tools: Array<{ qualifiedName: string }> };
-    const createQ = tested.tools[0]!.qualifiedName;
+    })) as { tools: Array<{ name: string; qualifiedName: string }> };
+    const createQ = tested.tools.find((t) => t.name === 'create_note')!.qualifiedName;
+    const transformQ = tested.tools.find((t) => t.name === 'transform_text')!.qualifiedName;
 
     const flow = domains.handlers['flows.save']!({
       name: 'Normalize Flow',
       goal: 'Create note.',
       permissionPolicy: 'trusted',
-      steps: [{ id: 's4', kind: 'tool', instruction: 'Create.', toolName: createQ, required: true }],
+      steps: [
+        { id: 's4', kind: 'tool', instruction: 'Create.', toolName: createQ, required: true },
+        { id: 's5', kind: 'tool', instruction: 'Transform.', toolName: transformQ, required: false },
+      ],
       output: 'Done.',
       completion: 'Done.',
     }) as { id: string };
@@ -1432,12 +1446,23 @@ test('tool_call and invoke_flow_tool normalize flattened arguments, input alias,
     const prep = await domains.prepare(run);
     const exec = makeFakeExecution(run, prep);
 
+    // Pre-execution validatePrepared infers step.toolName even when toolName is omitted.
+    domains.validatePrepared(run, prep, { toolName: 'invoke_flow_tool', input: { stepId: 's4' } });
+
     // Omitting `toolName` (inferred from step `s4`) and passing `input` alias instead of `arguments` succeeds cleanly.
     const res = await domains.callTool(exec, 'att-1', 'c-norm-1', 'invoke_flow_tool', {
       stepId: 's4',
       input: { title: 'Batch 1' },
     });
     assert.ok(res);
+
+    // Scalar `input` alongside sibling flattened params is preserved as `{ input, format }` rather than treated as alias.
+    const scalarRes = await domains.callTool(exec, 'att-1', 'c-norm-2', 'invoke_flow_tool', {
+      stepId: 's5',
+      input: 'hello',
+      format: 'json',
+    });
+    assert.ok(scalarRes);
     store.close();
   } finally {
     await mcpSrv.close();
