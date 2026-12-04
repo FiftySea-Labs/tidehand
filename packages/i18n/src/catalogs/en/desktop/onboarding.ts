@@ -69,4 +69,45 @@ export const enDesktopOnboarding = defineMessages('desktop.onboarding', {
   'desktop.onboarding.parkDismiss': 'Dismiss',
   'desktop.onboarding.templatePickerLabel': 'Start from template (optional)',
   'desktop.onboarding.instructionsOptionalHint': 'Optional — leave blank to start with a clean default assistant role.',
+
+  // Phase 2: OpenAI SIWC (Sign in with ChatGPT), OAuth callback fallback, and Env API key import
+  'desktop.onboarding.chatgptTitle': 'Sign in with ChatGPT',
+  'desktop.onboarding.chatgptSubtitle': 'Use your ChatGPT Plus, Pro, or Team subscription directly in TideHand.',
+  'desktop.onboarding.chatgptUnsupported':
+    'ChatGPT sign-in requires OS-level secure storage (Keychain / DPAPI / Secret Service), which is unavailable on this machine.',
+  'desktop.onboarding.chatgptSignInBtn': 'Sign in with ChatGPT',
+  'desktop.onboarding.chatgptWaiting': 'Waiting for ChatGPT authorization in your browser…',
+  'desktop.onboarding.chatgptReopenBrowser': 'Reopen sign-in page',
+  'desktop.onboarding.chatgptCopyLink': 'Copy sign-in link',
+  'desktop.onboarding.chatgptConnectedTitle': 'Connected to ChatGPT',
+  'desktop.onboarding.chatgptModelsReady': '{count} models ready in your OpenAI pool',
+  'desktop.onboarding.chatgptPlanOffTitle': 'ChatGPT plan usage is off',
+  'desktop.onboarding.chatgptPlanOffBody':
+    'Your account signed in, but direct ChatGPT plan usage was not enabled. Re-authorize to use your subscription directly.',
+  'desktop.onboarding.chatgptEnablePlanBtn': 'Enable ChatGPT plan usage',
+  'desktop.onboarding.chatgptNeedsSignInTitle': 'ChatGPT session expired',
+  'desktop.onboarding.chatgptNeedsSignInBody': 'Sign in again to resume using your ChatGPT subscription.',
+  'desktop.onboarding.chatgptTempUnavailableTitle': 'Temporarily unavailable',
+  'desktop.onboarding.chatgptTempUnavailableBody':
+    'Could not refresh your ChatGPT session right now. Your saved sign-in is intact — retry in a moment.',
+  'desktop.onboarding.chatgptSignOutBtn': 'Sign out',
+  'desktop.onboarding.chatgptSwitchAccountBtn': 'Forget & switch account',
+  'desktop.onboarding.chatgptAlsoConnectPool': 'Also connect another OpenAI source to the same pool',
+  'desktop.onboarding.chatgptSignedOutRevoked': 'Signed out and revoked remote session.',
+  'desktop.onboarding.chatgptSignedOutLocal': 'Signed out locally. Remote revocation could not be confirmed.',
+  'desktop.onboarding.chatgptUseCodexOption': 'Use local Codex CLI',
+  'desktop.onboarding.chatgptUseCodexSubtitle': 'Reuse an existing ~/.codex sign-in or run via Codex CLI',
+  'desktop.onboarding.chatgptUseApiOption': 'Use OpenAI API Key',
+  'desktop.onboarding.chatgptUseApiSubtitle': 'Connect directly with a pay-as-you-go API key',
+  'desktop.onboarding.callbackFallbackToggle': 'Browser couldn’t return to TideHand?',
+  'desktop.onboarding.callbackFallbackHint':
+    'If a firewall or VPN blocked the local redirect, copy the full URL from your browser address bar and paste it below.',
+  'desktop.onboarding.callbackUrlPlaceholder': 'http://127.0.0.1:.../callback?code=...&state=...',
+  'desktop.onboarding.callbackSubmitBtn': 'Complete sign-in',
+  'desktop.onboarding.envKeysSection': 'Detected environment API keys',
+  'desktop.onboarding.envImportConfirmTitle': 'Import {envVar}?',
+  'desktop.onboarding.envImportConfirmBody':
+    'TideHand will read {envVar} ({tail}) directly in the local host and encrypt it into secure storage for {provider}. Raw key values are never shown in the UI.',
+  'desktop.onboarding.envImportConfirmBtn': 'Encrypt & connect',
+  'desktop.onboarding.envImporting': 'Importing…',
 });

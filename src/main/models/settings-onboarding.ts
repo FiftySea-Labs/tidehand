@@ -759,6 +759,9 @@ export function onboardingSettings(ports: OnboardingPorts): Handlers {
     'models.cancelOAuth': (input) => {
       return oauth.cancel(asText(input.sessionId, 128));
     },
+    'models.submitOAuthCallbackUrl': (input) => {
+      return oauth.submitCallbackUrl(asText(input.sessionId, 128), asText(input.callbackUrl, 4_096));
+    },
     'models.commitOAuthConnection': async (input) => {
       const sessionId = asText(input.sessionId, 128);
       const poolMode = parsePoolMode(input.poolMode);

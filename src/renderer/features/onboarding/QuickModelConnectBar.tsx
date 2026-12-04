@@ -3,11 +3,12 @@ import type { ColdStartModelCandidate } from '../../../shared/onboarding';
 import { invoke, refreshHostViews } from '../../app/host';
 import { go } from '../../app/navigation';
 import { usePreferences } from '../../i18n/preferences';
-import { Action } from '../../ui/components';
+import { Action, Modal } from '../../ui/components';
 import { Icon } from '../../ui/icons';
 import { ErrorNotice } from '../../ui/live';
 import { ProviderImport } from '../settings/ProviderImport';
 import { ProviderWizard } from '../settings/ProviderWizard';
+import { ChatGptConnect } from './ChatGptConnect';
 
 export function QuickModelConnectBar(props: {
   candidates: readonly ColdStartModelCandidate[];
@@ -27,13 +28,35 @@ export function QuickModelConnectBar(props: {
   const [wizardPresetId, setWizardPresetId] = createSignal<string | undefined>(undefined);
   const [wizardOpen, setWizardOpen] = createSignal(false);
   const [importOpen, setImportOpen] = createSignal(false);
+  const [chatgptOpen, setChatgptOpen] = createSignal(false);
+  const [confirmEnvKey, setConfirmEnvKey] = createSignal<{
+    envVar: string;
+    providerName: string;
+    maskedTail: string;
+  } | null>(null);
+  const [importingEnv, setImportingEnv] = createSignal(false);
 
   const readyLocal = () => props.candidates.filter((c) => c.tier === 'ready_local');
   const directProviders = () => props.candidates.filter((c) => c.tier === 'direct_signin');
+  const envKeys = () => props.candidates.filter((c) => c.kind === 'env_api_key');
 
   async function handleCandidateClick(candidate: ColdStartModelCandidate) {
     if (busyId()) return;
     setError(null);
+
+    if (candidate.actionType === 'start_chatgpt_siwc') {
+      setChatgptOpen(true);
+      return;
+    }
+
+    if (candidate.actionType === 'import_env_key' && candidate.detail) {
+      setConfirmEnvKey({
+        envVar: String(candidate.detail.envVar ?? ''),
+        providerName: String(candidate.detail.providerName ?? candidate.label),
+        maskedTail: String(candidate.detail.maskedTail ?? '…****'),
+      });
+      return;
+    }
 
     if (candidate.actionType === 'open_wizard') {
       const kind =
@@ -97,6 +120,23 @@ export function QuickModelConnectBar(props: {
       setError(err);
     } finally {
       setBusyId(null);
+    }
+  }
+
+  async function handleConfirmEnvImport() {
+    const target = confirmEnvKey();
+    if (!target || importingEnv()) return;
+    setImportingEnv(true);
+    setError(null);
+    try {
+      await invoke('models.importEnvApiKey', { envVar: target.envVar, confirm: true });
+      setConfirmEnvKey(null);
+      refreshHostViews();
+      props.onConnected();
+    } catch (err) {
+      setError(err);
+    } finally {
+      setImportingEnv(false);
     }
   }
 
@@ -184,6 +224,36 @@ export function QuickModelConnectBar(props: {
         </div>
       </div>
 
+      <Show when={envKeys().length > 0}>
+        <div class="onboarding-connect-group">
+          <div class="onboarding-section-label">{t('desktop.onboarding.envKeysSection')}</div>
+          <div class="onboarding-connect-list">
+            <For each={envKeys()}>
+              {(item) => (
+                <button
+                  type="button"
+                  class="onboarding-connect-row"
+                  disabled={busyId() !== null}
+                  onClick={() => void handleCandidateClick(item)}
+                >
+                  <Icon name="key" size="sm" />
+                  <span class="onboarding-connect-row-copy">
+                    <span class="onboarding-connect-row-title">{item.label}</span>
+                    <Show when={item.subtitle}>
+                      <span class="onboarding-connect-row-sub">{item.subtitle}</span>
+                    </Show>
+                  </span>
+                  <Show when={item.badge}>
+                    <span class="onboarding-badge">{item.badge}</span>
+                  </Show>
+                  <Icon name="next" size="sm" />
+                </button>
+              )}
+            </For>
+          </div>
+        </div>
+      </Show>
+
       <div class="onboarding-connect-footer">
         <Show when={props.localImportCount > 0}>
           <button type="button" class="onboarding-text-link" onClick={() => setImportOpen(true)}>
@@ -196,6 +266,46 @@ export function QuickModelConnectBar(props: {
         </Show>
         <Action onClick={openAllSettingsModels}>{t('desktop.onboarding.moreProviders')}</Action>
       </div>
+
+      <Show when={chatgptOpen()}>
+        <Modal title={t('desktop.onboarding.chatgptTitle')} onClose={() => setChatgptOpen(false)}>
+          <ChatGptConnect
+            onClose={() => setChatgptOpen(false)}
+            onConnected={() => {
+              setChatgptOpen(false);
+              refreshHostViews();
+              props.onConnected();
+            }}
+          />
+        </Modal>
+      </Show>
+
+      <Show when={confirmEnvKey()}>
+        {(target) => (
+          <Modal
+            title={t('desktop.onboarding.envImportConfirmTitle', { envVar: target().envVar })}
+            onClose={() => setConfirmEnvKey(null)}
+          >
+            <div class="onboarding-free-confirm">
+              <p class="onboarding-free-confirm-body">
+                {t('desktop.onboarding.envImportConfirmBody', {
+                  envVar: target().envVar,
+                  tail: target().maskedTail,
+                  provider: target().providerName,
+                })}
+              </p>
+              <div class="onboarding-free-confirm-actions">
+                <Action onClick={() => setConfirmEnvKey(null)} disabled={importingEnv()}>
+                  {t('common.action.cancel')}
+                </Action>
+                <Action primary onClick={() => void handleConfirmEnvImport()} disabled={importingEnv()}>
+                  {importingEnv() ? t('desktop.onboarding.envImporting') : t('desktop.onboarding.envImportConfirmBtn')}
+                </Action>
+              </div>
+            </div>
+          </Modal>
+        )}
+      </Show>
 
       <Show when={wizardOpen()}>
         <ProviderWizard

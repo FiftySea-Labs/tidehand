@@ -99,6 +99,7 @@ export type Route = Item & {
 };
 export type Credentials = { apiKey?: string; headers?: Record<string, string>; envVars?: Record<string, string> };
 export type Secrets = {
+  isAvailable?(): Promise<boolean>;
   get(id: string): Promise<string | undefined>;
   set(id: string, value: string): Promise<void>;
   remove(id: string): Promise<void>;
@@ -149,6 +150,7 @@ export type RuntimeInput = {
   dataRoot?: string;
   onQuota?(quota: RouteQuota): void;
   credentials: Credentials;
+  refreshCredentials?(): Promise<Credentials | undefined>;
   probe?: boolean;
   strictPermissionGate?: boolean;
   messages: PromptMessage[];

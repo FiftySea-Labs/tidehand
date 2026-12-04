@@ -141,7 +141,7 @@ describe('Cold-Start Onboarding Phase 1 — Three-Tier Read-Only Probe', () => {
 
       const enResult = await probe.run({ language: 'en', refresh: true });
       const firstEnDirect = enResult.candidates.find((c) => c.tier === 'direct_signin');
-      assert.equal(firstEnDirect?.presetId, 'openai-api');
+      assert.equal(firstEnDirect?.presetId, 'openai-chatgpt');
 
       const readiness = buildModelReadinessSummary(store, enResult.detectedLocalReadyCount, 'TestMac');
       assert.equal(readiness.readyCount, 0);

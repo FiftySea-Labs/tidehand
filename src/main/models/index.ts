@@ -1,6 +1,8 @@
+import { createHash, randomUUID } from 'node:crypto';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { normalizeLocale } from '@tidehand/i18n';
+import { CHATGPT_SIWC_BASE_URL, CHATGPT_SIWC_PRESET_ID } from '../../shared/chatgpt-siwc';
 import { HostError, type Models, type PromptMessage, type SteerMode, type Store } from '../../shared/host';
 import {
   isManagedRuntime,
@@ -12,11 +14,13 @@ import {
 import type { TrackProcess } from '../runtime/process-registry';
 import { createAcpPluginRuntime } from './acp-plugins';
 import { createAntigravity } from './antigravity';
+import { createChatGptSiwcService, type ChatGptSiwcOptions } from './chatgpt-siwc';
 import { createClaude } from './claude';
 import { createCodex } from './codex';
 import { buildModelReadinessSummary, createColdStartProbe } from './cold-start-probe';
 import { inspectLocalDeepSeekHarness } from './acp';
 import { dispatch } from './dispatch';
+import { resolveEnvApiKeyForImport } from './env-api-keys';
 import { createLocalProviderImport, type LocalScanContext } from './local-import';
 import { createOAuthService, type OAuthServiceOptions } from './oauth';
 import { createOpenCode } from './opencode';
@@ -40,6 +44,7 @@ export function createModels(
     onRuntimeChange?: (status: RuntimeStatus) => void;
     fetchAsset?: RuntimeFetch;
     oauthOptions?: OAuthServiceOptions;
+    chatGptSiwcOptions?: Partial<Omit<ChatGptSiwcOptions, 'store' | 'secrets'>>;
     localScanContext?: () => LocalScanContext;
     onAuthUrl?: (url: string) => void;
     startRuntimeUpdateScheduler?: boolean;
@@ -83,8 +88,130 @@ export function createModels(
     'acp-plugin': createAcpPluginRuntime(processes, root),
     ...options.runtimes,
   };
+  let coldStartProbeRef: ReturnType<typeof createColdStartProbe> | undefined;
+  const chatGptSiwc = createChatGptSiwcService({
+    store,
+    secrets,
+    ...options.chatGptSiwcOptions,
+    onAuthUrl: (url) => {
+      options.onAuthUrl?.(url);
+      options.chatGptSiwcOptions?.onAuthUrl?.(url);
+    },
+    onConnected: async (ctx) => {
+      const fingerprint = createHash('sha256').update(`siwc:openai:${ctx.verifiedSub}`).digest('hex');
+      const existing = store
+        .list<Connection>(TABLE.connection)
+        .find((c) => !c.removed && c.presetId === CHATGPT_SIWC_PRESET_ID);
+      const connectionId = existing?.id ?? randomUUID();
+      const identityEpoch = existing ? existing.identityEpoch + Number(existing.accountFingerprint !== fingerprint) : 1;
+      const connection: Connection = existing
+        ? {
+            ...existing,
+            baseUrl: options.chatGptSiwcOptions?.apiBaseUrl ?? CHATGPT_SIWC_BASE_URL,
+            protocol: 'openai-responses',
+            secretId: ctx.secretId,
+            authMode: 'oauth',
+            poolMode: existing.poolMode ?? 'pooled',
+            acceptTasks: existing.acceptTasks ?? true,
+            accountLabel: ctx.maskedEmail ?? existing.accountLabel,
+            accountFingerprint: fingerprint,
+            disconnected: false,
+            pendingLogin: false,
+            enabled: true,
+            authStatus: 'passed',
+            configStatus: 'passed',
+            catalogStatus: 'passed',
+            error: undefined,
+            identityEpoch,
+            version: existing.version + 1,
+          }
+        : {
+            id: connectionId,
+            version: 1,
+            name: 'ChatGPT (Plan)',
+            kind: 'pi',
+            presetId: CHATGPT_SIWC_PRESET_ID,
+            baseUrl: options.chatGptSiwcOptions?.apiBaseUrl ?? CHATGPT_SIWC_BASE_URL,
+            protocol: 'openai-responses',
+            secretId: ctx.secretId,
+            authMode: 'oauth',
+            poolMode: 'pooled',
+            acceptTasks: true,
+            accountLabel: ctx.maskedEmail,
+            accountFingerprint: fingerprint,
+            enabled: true,
+            identityEpoch: 1,
+            createdAt: Date.now(),
+            configuredModels: true,
+            configStatus: 'passed',
+            catalogStatus: 'passed',
+            authStatus: 'passed',
+          };
+
+      const modelsToStore =
+        ctx.models.length > 0
+          ? ctx.models
+          : [
+              { modelId: 'gpt-5.5', name: 'GPT-5.5' },
+              { modelId: 'gpt-5.4-mini', name: 'GPT-5.4 mini' },
+            ];
+
+      store.transaction(() => {
+        store.put(TABLE.connection, connection);
+        for (const item of modelsToStore) {
+          const modelRecordId = `${connection.id}:${item.modelId}`;
+          store.put<Model>(TABLE.model, {
+            id: modelRecordId,
+            connectionId: connection.id,
+            identityEpoch: connection.identityEpoch,
+            modelId: item.modelId,
+            modelKey: item.modelKey ?? item.modelId,
+            name: item.name,
+            source: 'catalog',
+            available: true,
+            verified: true,
+            configured: true,
+            tools: true,
+            images: true,
+            efforts: item.efforts ?? ['low', 'medium', 'high'],
+            protocol: 'openai-responses',
+            ...(item.contextWindow ? { contextWindow: item.contextWindow } : {}),
+            ...(item.maxOutput ? { maxOutput: item.maxOutput } : {}),
+          });
+        }
+      });
+      coldStartProbeRef?.invalidate();
+      return { connectionId: connection.id, modelCount: modelsToStore.length };
+    },
+    onSignedOut: (connectionId) => {
+      if (!connectionId) return;
+      const existing = store.get<Connection>(TABLE.connection, connectionId);
+      if (!existing || existing.removed) return;
+      store.put<Connection>(TABLE.connection, {
+        ...existing,
+        disconnected: true,
+        authStatus: 'unverified',
+        version: existing.version + 1,
+      });
+      coldStartProbeRef?.invalidate();
+    },
+    onAuthLost: (connectionId) => {
+      if (!connectionId) return;
+      const existing = store.get<Connection>(TABLE.connection, connectionId);
+      if (!existing || existing.removed) return;
+      store.put<Connection>(TABLE.connection, {
+        ...existing,
+        disconnected: true,
+        authStatus: 'failed',
+        error: 'MODEL_AUTH_REQUIRED',
+        version: existing.version + 1,
+      });
+      coldStartProbeRef?.invalidate();
+    },
+  });
   const settingsHandlers = modelSettings(store, secrets, runtimes, managed.status, {
     oauth,
+    chatGptSiwc,
     runtimeRoot: root,
     dataRoot,
     localScanContext: options.localScanContext,
@@ -124,6 +251,7 @@ export function createModels(
       return { available: info.available, hasAuth };
     },
   });
+  coldStartProbeRef = coldStartProbe;
   const requests = new Map<string, AbortController>();
   const activeSteers = new Map<string, (message: PromptMessage) => Promise<boolean>>();
   return {
@@ -135,6 +263,51 @@ export function createModels(
           refresh: input?.refresh === true,
         });
         return buildModelReadinessSummary(store, probe.detectedLocalReadyCount);
+      },
+      'models.chatGptSignInStatus': () => chatGptSiwc.status(),
+      'models.startChatGptSignIn': (input) => chatGptSiwc.startSignIn({ consent: input?.consent === true }),
+      'models.submitChatGptCallbackUrl': (input) => {
+        if (typeof input?.callbackUrl !== 'string' || !input.callbackUrl.trim()) {
+          throw new HostError('INVALID_FIELD', { field: 'callbackUrl' });
+        }
+        return chatGptSiwc.submitCallbackUrl(input.callbackUrl);
+      },
+      'models.cancelChatGptSignIn': () => chatGptSiwc.cancelSignIn(),
+      'models.signOutChatGpt': (input) => chatGptSiwc.signOut({ forgetAccount: input?.forgetAccount === true }),
+      'models.importEnvApiKey': async (input) => {
+        if (input?.confirm !== true || typeof input?.envVar !== 'string' || !input.envVar.trim()) {
+          throw new HostError('INVALID_FIELD', { field: 'envVar' });
+        }
+        const resolved = resolveEnvApiKeyForImport(input.envVar.trim());
+        const presetModels = (resolved.preset.models ?? [])
+          .filter((item) => item.available)
+          .map((item) => ({
+            modelId: item.modelId,
+            name: item.name,
+            contextWindow: item.contextWindow,
+            maxOutput: item.maxOutput,
+            efforts: item.efforts,
+            price: item.price,
+            protocol: resolved.preset.protocol,
+          }));
+        const saved = await settingsHandlers['models.saveConnection']({
+          name: typeof input.name === 'string' && input.name.trim() ? input.name.trim() : resolved.preset.name,
+          kind: 'pi',
+          presetId: resolved.preset.id,
+          baseUrl: resolved.preset.baseUrl,
+          protocol: resolved.preset.protocol,
+          apiKey: resolved.apiKey,
+          enabled: true,
+          configuredModels: presetModels.length > 0,
+          models: presetModels,
+        });
+        coldStartProbe.invalidate();
+        return {
+          connection: saved,
+          envVar: resolved.rule.envVar,
+          providerName: resolved.rule.providerName,
+          maskedTail: resolved.maskedTail,
+        };
       },
       'models.previewLocalImport': localImport.preview,
       'models.commitLocalImport': localImport.commit,
@@ -228,10 +401,18 @@ export function createModels(
     async execute(execution) {
       activeExecutions += 1;
       try {
-        return await dispatch(store, secrets, runtimes, execution, oauth, (handler) => {
-          if (handler) activeSteers.set(execution.run.id, handler);
-          else activeSteers.delete(execution.run.id);
-        });
+        return await dispatch(
+          store,
+          secrets,
+          runtimes,
+          execution,
+          oauth,
+          (handler) => {
+            if (handler) activeSteers.set(execution.run.id, handler);
+            else activeSteers.delete(execution.run.id);
+          },
+          chatGptSiwc,
+        );
       } finally {
         activeExecutions = Math.max(0, activeExecutions - 1);
         activeSteers.delete(execution.run.id);
@@ -358,6 +539,7 @@ export function createModels(
       runtimeUpdates?.close();
       for (const request of requests.values()) request.abort();
       oauth.close();
+      chatGptSiwc.close();
       await managed.close();
       for (const runtime of Object.values(runtimes)) runtime.close?.();
       await processes.close();

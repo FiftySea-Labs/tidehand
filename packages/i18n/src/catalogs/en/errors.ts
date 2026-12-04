@@ -100,6 +100,10 @@ export const enErrors = defineMessages('errors', {
   'errors.host.MODEL_ACCOUNT_PAUSED': 'This subscription account is paused for new tasks.',
   'errors.host.MODEL_OAUTH_PORT_OCCUPIED':
     'The local OAuth callback port (56121) is in use. Close conflicting apps and retry.',
+  'errors.host.MODEL_PLAN_USAGE_DISABLED':
+    'ChatGPT plan usage is disabled for this account. Re-authorize with plan usage enabled.',
+  'errors.host.MODEL_ACCOUNT_MISMATCH':
+    'Signed in with a different ChatGPT account than the existing registration. Sign out first to switch accounts.',
   'errors.host.MODEL_OAUTH_EXPIRED': 'The sign-in code expired. Start sign-in again to get a new code.',
   'errors.host.MODEL_LOGIN_CANCELLED': 'Sign-in was cancelled.',
   'errors.host.MODEL_PERMISSION_GATE_UNSUPPORTED':

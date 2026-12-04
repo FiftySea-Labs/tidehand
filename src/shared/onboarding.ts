@@ -84,9 +84,11 @@ export type ColdStartModelTier = 'ready_local' | 'direct_signin' | 'free_trial' 
 export type ColdStartModelCandidateKind =
   | 'local_cli_reuse'
   | 'local_server'
+  | 'chatgpt_siwc'
   | 'oauth_provider'
   | 'opencode_free'
-  | 'local_config_import';
+  | 'local_config_import'
+  | 'env_api_key';
 
 export interface ColdStartModelCandidate {
   id: string;
@@ -98,7 +100,13 @@ export interface ColdStartModelCandidate {
   presetId?: string;
   runtimeKind?: 'codex' | 'claude' | 'antigravity' | 'opencode' | 'deepseek-harness';
   serverId?: 'ollama' | 'lmstudio' | 'vllm' | 'llamacpp';
-  actionType: 'one_click_connect' | 'start_oauth' | 'open_import_preview' | 'open_wizard';
+  actionType:
+    | 'one_click_connect'
+    | 'start_oauth'
+    | 'start_chatgpt_siwc'
+    | 'import_env_key'
+    | 'open_import_preview'
+    | 'open_wizard';
   detail?: Record<string, unknown>;
 }
 

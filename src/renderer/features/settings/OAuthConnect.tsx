@@ -23,9 +23,13 @@ export function OAuthConnect(props: {
   const { language, t } = usePreferences();
   const action = createHostAction();
   const commitAction = createHostAction();
+  const callbackAction = createHostAction();
   const [session, setSession] = createSignal<OAuthSessionStatus>();
   const [poolMode, setPoolMode] = createSignal<SubscriptionPoolMode>('pooled');
   const [copied, setCopied] = createSignal(false);
+  const [copiedLink, setCopiedLink] = createSignal(false);
+  const [showFallback, setShowFallback] = createSignal(false);
+  const [callbackUrl, setCallbackUrl] = createSignal('');
   let pollTimer: ReturnType<typeof setTimeout> | undefined;
   let active = true;
 
@@ -34,9 +38,41 @@ export function OAuthConnect(props: {
     pollTimer = undefined;
   }
 
+  function checkOnce(sessionId: string) {
+    if (!active) return;
+    void invoke<OAuthSessionStatus>('models.oauthStatus', { sessionId })
+      .then((next) => {
+        if (!active) return;
+        setSession(next);
+        if (next.phase === 'pending' || next.phase === 'device-code') {
+          poll(sessionId);
+        } else if (next.phase === 'authorized' && !next.hasExistingPoolPeers && !props.connectionId) {
+          finishConnection(next.sessionId);
+        }
+      })
+      .catch(() => {
+        if (active) stopPolling();
+      });
+  }
+
+  const handleWindowFocus = () => {
+    const current = session();
+    if (!active || !current) return;
+    if (current.phase === 'pending' || current.phase === 'device-code') {
+      stopPolling();
+      checkOnce(current.sessionId);
+    }
+  };
+  if (typeof window !== 'undefined') {
+    window.addEventListener('focus', handleWindowFocus);
+  }
+
   onCleanup(() => {
     active = false;
     stopPolling();
+    if (typeof window !== 'undefined') {
+      window.removeEventListener('focus', handleWindowFocus);
+    }
     const current = session();
     if (current && current.phase !== 'authorized' && current.phase !== 'cancelled') {
       void invoke('models.cancelOAuth', { sessionId: current.sessionId }).catch(() => {});
@@ -46,22 +82,29 @@ export function OAuthConnect(props: {
   function poll(sessionId: string) {
     stopPolling();
     pollTimer = setTimeout(() => {
-      if (!active) return;
-      void invoke<OAuthSessionStatus>('models.oauthStatus', { sessionId })
-        .then((next) => {
-          if (!active) return;
-          setSession(next);
-          if (next.phase === 'pending' || next.phase === 'device-code') {
-            poll(sessionId);
-          } else if (next.phase === 'authorized' && !next.hasExistingPoolPeers && !props.connectionId) {
-            // Single account for this vendor: commit immediately without an extra save click.
-            finishConnection(next.sessionId);
-          }
-        })
-        .catch(() => {
-          if (active) stopPolling();
-        });
+      checkOnce(sessionId);
     }, 1_000);
+  }
+
+  async function submitManualCallback(event: Event) {
+    event.preventDefault();
+    const current = session();
+    const url = callbackUrl().trim();
+    if (!current || !url || callbackAction.pending()) return;
+    await callbackAction.execute(async () => {
+      const next = await invoke<OAuthSessionStatus>('models.submitOAuthCallbackUrl', {
+        sessionId: current.sessionId,
+        callbackUrl: url,
+      });
+      if (!active) return;
+      setSession(next);
+      setCallbackUrl('');
+      if (next.phase === 'authorized' && !next.hasExistingPoolPeers && !props.connectionId) {
+        finishConnection(next.sessionId);
+      } else if (next.phase === 'pending' || next.phase === 'device-code') {
+        poll(next.sessionId);
+      }
+    });
   }
 
   function startFlow() {
@@ -194,12 +237,53 @@ export function OAuthConnect(props: {
           <div class="actions">
             <Show when={session()?.authUrl}>
               {(url) => (
-                <Action primary onClick={() => void action.execute(() => invoke('links.open', { url: url() }))}>
-                  {t('desktop.settingsModels.openSignInPage')}
-                </Action>
+                <>
+                  <Action primary onClick={() => void action.execute(() => invoke('links.open', { url: url() }))}>
+                    {t('desktop.settingsModels.openSignInPage')}
+                  </Action>
+                  <Action
+                    icon="copy"
+                    onClick={() => {
+                      void navigator.clipboard.writeText(url()).then(
+                        () => setCopiedLink(true),
+                        () => {},
+                      );
+                    }}
+                  >
+                    {copiedLink() ? t('common.action.copied') : t('desktop.onboarding.chatgptCopyLink')}
+                  </Action>
+                </>
               )}
             </Show>
             <Action onClick={cancelFlow}>{t('common.action.cancel')}</Action>
+          </div>
+
+          <div class="oauth-callback-fallback">
+            <button type="button" class="onboarding-advanced-toggle" onClick={() => setShowFallback(!showFallback())}>
+              <Icon name={showFallback() ? 'down' : 'next'} size="xs" />
+              <span>{t('desktop.onboarding.callbackFallbackToggle')}</span>
+            </button>
+            <Show when={showFallback()}>
+              <form class="oauth-callback-form" onSubmit={(e) => void submitManualCallback(e)}>
+                <p class="muted">{t('desktop.onboarding.callbackFallbackHint')}</p>
+                <div class="oauth-callback-row">
+                  <input
+                    type="text"
+                    class="onboarding-refine-input"
+                    value={callbackUrl()}
+                    placeholder={t('desktop.onboarding.callbackUrlPlaceholder')}
+                    onInput={(e) => setCallbackUrl(e.currentTarget.value)}
+                  />
+                  <Action
+                    primary
+                    disabled={!callbackUrl().trim() || callbackAction.pending()}
+                    onClick={(e) => void submitManualCallback(e)}
+                  >
+                    {t('desktop.onboarding.callbackSubmitBtn')}
+                  </Action>
+                </div>
+              </form>
+            </Show>
           </div>
         </div>
       </Show>
@@ -238,7 +322,12 @@ export function OAuthConnect(props: {
       </Show>
 
       <ErrorNotice
-        error={action.error() ?? commitAction.error() ?? (session()?.phase === 'failed' ? session()?.error : undefined)}
+        error={
+          action.error() ??
+          commitAction.error() ??
+          callbackAction.error() ??
+          (session()?.phase === 'failed' ? session()?.error : undefined)
+        }
         showCode={false}
       />
     </div>

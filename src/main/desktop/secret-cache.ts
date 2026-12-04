@@ -31,6 +31,10 @@ export function createCachedSecrets(store: Store, backend: SecretBackend, hooks?
   }
 
   return {
+    isAvailable(): Promise<boolean> {
+      return backend.isAvailable();
+    },
+
     async get(id: string): Promise<string | undefined> {
       const record = store.get('secret_material', id);
       if (!record || typeof record.value !== 'string') {

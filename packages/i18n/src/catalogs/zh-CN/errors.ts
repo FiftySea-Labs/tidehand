@@ -90,6 +90,8 @@ export const zhCNErrors = defineTranslation(enErrors, {
   'errors.host.MODEL_CONCURRENCY_LIMIT': '该来源已达到并发上限。',
   'errors.host.MODEL_ACCOUNT_PAUSED': '该订阅账号已暂停接收新任务。',
   'errors.host.MODEL_OAUTH_PORT_OCCUPIED': '本机 OAuth 回调端口（56121）被占用，请关闭占用进程后重试。',
+  'errors.host.MODEL_PLAN_USAGE_DISABLED': '当前账号未开启 ChatGPT 套餐额度授权，请重新授权并勾选开启套餐额度。',
+  'errors.host.MODEL_ACCOUNT_MISMATCH': '本次登录的 ChatGPT 账号与已注册账号不一致，如需切换账号请先退出登录。',
   'errors.host.MODEL_OAUTH_EXPIRED': '登录验证码已过期，请重新发起登录获取新验证码。',
   'errors.host.MODEL_LOGIN_CANCELLED': '已取消登录。',
   'errors.host.MODEL_PERMISSION_GATE_UNSUPPORTED': '该 ACP 插件引擎未声明每轮权限闸能力，已拒绝执行。',

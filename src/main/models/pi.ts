@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { CHATGPT_SIWC_PRESET_ID } from '../../shared/chatgpt-siwc';
 import { modelProtocol } from '../../shared/provider-presets';
 import { HostError, type Data, type RunUsage } from '../../shared/host';
 import { normalizeGenericUsage } from '../usage/normalize';
@@ -91,7 +92,10 @@ export function createPi(
     },
     async run(input) {
       const protocol = modelProtocol(input.protocol ?? input.connection.protocol);
-      if (protocol !== 'openai-chat' && input.tools.length) throw new HostError('MODEL_TOOLS_UNVERIFIED');
+      const isChatGptSiwc = input.connection.presetId === CHATGPT_SIWC_PRESET_ID && protocol === 'openai-responses';
+      if (protocol !== 'openai-chat' && !isChatGptSiwc && input.tools.length) {
+        throw new HostError('MODEL_TOOLS_UNVERIFIED');
+      }
       return workspace(async (dir) => {
         const executable = await resolveExecutable(input.connection.executable, 'pi', input.signal);
         input.signal.throwIfAborted();

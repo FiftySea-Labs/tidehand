@@ -13,6 +13,7 @@ import {
 import { routeStrategy } from '../../shared/model-routing';
 import { isUnattendedFailClosedRun } from '../domains/trusted-policy';
 import { refreshRoutingQuota } from './account-quota';
+import type { ChatGptSiwcService } from './chatgpt-siwc';
 import type { OAuthService } from './oauth';
 import { clearCandidateFailure, recordCandidateFailure, reserveRoutePick, reserve } from './strategy';
 import { roleRoute } from './role-routing';
@@ -106,6 +107,7 @@ export async function dispatch(
   execution: Execution,
   oauth?: OAuthService,
   onSteerReady?: (handler: ((message: PromptMessage) => Promise<boolean>) | undefined) => void,
+  chatGptSiwc?: ChatGptSiwcService,
 ): Promise<ExecutionResult> {
   const { run, prepared } = execution;
   const configured =
@@ -525,7 +527,11 @@ export async function dispatch(
         endpoint: model.endpoint,
         protocol: model.protocol,
         onQuota: (quota) => writeQuota(store, connection, quota),
-        credentials: await credentialsFor(secrets, connection, oauth),
+        credentials: await credentialsFor(secrets, connection, oauth, { chatGptSiwc }),
+        refreshCredentials:
+          connection.authMode === 'oauth' && (oauth || chatGptSiwc)
+            ? () => credentialsFor(secrets, connection, oauth, { chatGptSiwc, forceRefresh: true })
+            : undefined,
         messages,
         tools,
         handle: wantOwned ? preferred.handle : undefined,

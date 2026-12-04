@@ -3,10 +3,16 @@ import { readFileSync } from 'node:fs';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { Readable, Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
+import { CHATGPT_SIWC_MAX_BODY_BYTES, CHATGPT_SIWC_PRESET_ID } from '../../shared/chatgpt-siwc';
 import { modelProtocol } from '../../shared/provider-presets';
 import { HostError, type Data, type PromptMessage, type RunUsage } from '../../shared/host';
 import { formatToolErrorPayload } from '../../shared/tool-errors';
 import { normalizeAnthropicUsage, normalizeOpenAiUsage } from '../usage/normalize';
+import {
+  classifyChatGptUpstreamError,
+  createChatGptSseUnwrapper,
+  normalizeChatGptResponsesRequest,
+} from './chatgpt-siwc-adapter';
 import { endpoint } from './network';
 import { resolveNativeApiWebSearchTool } from './web-search-native';
 import { failureCode, record, str, type RuntimeInput } from './types';
@@ -218,13 +224,13 @@ function encodeAnthropicMessage(message: PromptMessage): Data {
 }
 
 const LIMIT = 2 * 1024 * 1024;
-async function body(request: IncomingMessage): Promise<Data> {
+async function body(request: IncomingMessage, limit = LIMIT): Promise<Data> {
   const parts: Buffer[] = [];
   let size = 0;
   for await (const chunk of request) {
     const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
     size += bytes.length;
-    if (size > LIMIT) throw new HostError('MODEL_FRAME_TOO_LARGE');
+    if (size > limit) throw new HostError('MODEL_FRAME_TOO_LARGE');
     parts.push(bytes);
   }
   return record(JSON.parse(Buffer.concat(parts).toString('utf8')));
@@ -295,6 +301,9 @@ export async function piProxy(input: RuntimeInput, options: PiProxyOptions = {})
       : protocol === 'openai-responses'
         ? 'responses'
         : 'chat/completions';
+  const isChatGptSiwc = input.connection.presetId === CHATGPT_SIWC_PRESET_ID && protocol === 'openai-responses';
+  const maxBodyBytes = isChatGptSiwc ? CHATGPT_SIWC_MAX_BODY_BYTES : LIMIT;
+  let activeCredentials = input.credentials;
   const pathname = (request: IncomingMessage) => request.url?.split('?', 1)[0];
   const bindings = resolvePiToolBindings(input.tools);
   const tools = new Map<string, RuntimeInput['tools'][number]>();
@@ -333,7 +342,7 @@ export async function piProxy(input: RuntimeInput, options: PiProxyOptions = {})
       return;
     }
     const action = pathName.slice(token.length + 2);
-    const content = await body(request);
+    const content = await body(request, maxBodyBytes);
     if (action === 'tool') {
       const tool = tools.get(String(content.name));
       const id = str(content.id);
@@ -360,8 +369,13 @@ export async function piProxy(input: RuntimeInput, options: PiProxyOptions = {})
       throw new HostError('INVALID_MODEL_DESTINATION');
     }
     const upstreamMessages = Array.isArray(content.messages) ? content.messages.map(record) : [];
+    const upstreamResponsesItems =
+      protocol === 'openai-responses' && Array.isArray(content.input) ? content.input.map(record) : [];
     const declared = Array.isArray(content.tools)
-      ? content.tools.map((tool) => str(record(record(tool).function).name))
+      ? content.tools.map((tool) => {
+          const rec = record(tool);
+          return str(rec.name) ?? str(record(rec.function).name);
+        })
       : [];
     if (declared.some((name) => !name || !tools.has(name))) throw new HostError('MODEL_TOOL_DENIED');
     const assistantCallNameById = new Map<string, string>();
@@ -375,11 +389,28 @@ export async function piProxy(input: RuntimeInput, options: PiProxyOptions = {})
         }
       }
     }
+    for (const item of upstreamResponsesItems) {
+      if (item.type === 'function_call') {
+        const callId = str(item.call_id) ?? str(item.id);
+        const fnName = str(item.name);
+        if (callId && fnName) assistantCallNameById.set(callId, fnName);
+      }
+    }
     const returnedTools = upstreamMessages.filter(
       (message) =>
         message.role === 'tool' && typeof message.tool_call_id === 'string' && completedTools.has(message.tool_call_id),
     );
-    const newTools = returnedTools.filter((message) => !includedTools.has(String(message.tool_call_id)));
+    const returnedResponsesTools = upstreamResponsesItems.filter(
+      (item) =>
+        item.type === 'function_call_output' && typeof item.call_id === 'string' && completedTools.has(item.call_id),
+    );
+    const newChatToolIds = returnedTools
+      .map((message) => String(message.tool_call_id))
+      .filter((callId) => !includedTools.has(callId));
+    const newResponsesToolIds = returnedResponsesTools
+      .map((item) => String(item.call_id))
+      .filter((callId) => !includedTools.has(callId));
+    const newToolIds = [...newChatToolIds, ...newResponsesToolIds];
     const seenLocalErrorIds = new Set<string>();
     const localErrorTools = started
       ? upstreamMessages.filter((message) => {
@@ -394,24 +425,43 @@ export async function piProxy(input: RuntimeInput, options: PiProxyOptions = {})
           return true;
         })
       : [];
+    const localErrorResponsesTools = started
+      ? upstreamResponsesItems.filter((item) => {
+          if (item.type !== 'function_call_output' || typeof item.call_id !== 'string') return false;
+          const callId = item.call_id;
+          if (completedTools.has(callId) || includedTools.has(callId) || seenLocalErrorIds.has(callId)) return false;
+          const calledName = assistantCallNameById.get(callId);
+          if (!calledName || tools.has(calledName)) return false;
+          const outputText = typeof item.output === 'string' ? item.output : extractToolMessageText(item);
+          if (!LOCAL_TOOL_ERROR_RE.test(outputText)) return false;
+          seenLocalErrorIds.add(callId);
+          return true;
+        })
+      : [];
+    const totalLocalErrorCount = localErrorTools.length + localErrorResponsesTools.length;
     const exceededRecoveryBudget =
-      localErrorTools.length > 0 && recoveredToolCalls.size + localErrorTools.length > MAX_LOCAL_TOOL_RECOVERIES;
-    const canRecoverLocalToolError = localErrorTools.length > 0 && !exceededRecoveryBudget;
+      totalLocalErrorCount > 0 && recoveredToolCalls.size + totalLocalErrorCount > MAX_LOCAL_TOOL_RECOVERIES;
+    const canRecoverLocalToolError = totalLocalErrorCount > 0 && !exceededRecoveryBudget;
     if (
       providerError ||
       inFlight ||
       exceededRecoveryBudget ||
-      (started && newTools.length === 0 && !canRecoverLocalToolError)
+      (started && newToolIds.length === 0 && !canRecoverLocalToolError)
     ) {
       throw new HostError('MODEL_DUPLICATE_DISPATCH');
     }
     input.sent();
     started = true;
     inFlight = true;
-    for (const message of newTools) includedTools.add(String(message.tool_call_id));
+    for (const callId of newToolIds) includedTools.add(callId);
     if (canRecoverLocalToolError) {
       for (const message of localErrorTools) {
         const callId = String(message.tool_call_id);
+        recoveredToolCalls.add(callId);
+        includedTools.add(callId);
+      }
+      for (const item of localErrorResponsesTools) {
+        const callId = String(item.call_id);
         recoveredToolCalls.add(callId);
         includedTools.add(callId);
       }
@@ -449,6 +499,29 @@ export async function piProxy(input: RuntimeInput, options: PiProxyOptions = {})
           typeof message.tool_call_id === 'string' &&
           retainedCallIds.has(message.tool_call_id)),
     );
+    const retainedResponsesCallIds = new Set<string>();
+    for (const item of upstreamResponsesItems) {
+      if (item.type === 'function_call') {
+        const callId = str(item.call_id) ?? str(item.id);
+        if (callId && allowedToolCallIds.has(callId)) {
+          retainedResponsesCallIds.add(callId);
+        }
+      }
+    }
+    // Strictly keep verified Responses continuation items (never pass through pi's JSON-stringified placeholder user item).
+    const responsesContinuation = upstreamResponsesItems.filter((item) => {
+      if (item.type === 'function_call') {
+        const callId = str(item.call_id) ?? str(item.id);
+        return Boolean(callId && retainedResponsesCallIds.has(callId));
+      }
+      if (item.type === 'function_call_output') {
+        const callId = str(item.call_id);
+        return Boolean(callId && allowedToolCallIds.has(callId) && retainedResponsesCallIds.has(callId));
+      }
+      if (item.type === 'reasoning') return true;
+      if (item.type === 'message' && item.role === 'assistant') return true;
+      return false;
+    });
     const exposedTools = declared.flatMap((name) => {
       const tool = name ? tools.get(name) : undefined;
       if (!tool) return [];
@@ -503,12 +576,22 @@ export async function piProxy(input: RuntimeInput, options: PiProxyOptions = {})
           }
         : {
             model: content.model,
-            input: turns.map((item) => ({ role: item.role, content: item.content })),
+            input: [...turns.map((item) => ({ role: item.role, content: item.content })), ...responsesContinuation],
             instructions: systemText || undefined,
             stream: content.stream === true,
             store: false,
             reasoning: content.reasoning,
             max_output_tokens: content.max_output_tokens,
+            ...(exposedTools.length > 0
+              ? {
+                  tools: exposedTools.map((tool) => ({
+                    type: 'function',
+                    name: tool.function.name,
+                    description: tool.function.description,
+                    parameters: tool.function.parameters,
+                  })),
+                }
+              : {}),
           };
     const nativePayloadBase: Data =
       protocol === 'anthropic-messages'
@@ -523,39 +606,105 @@ export async function piProxy(input: RuntimeInput, options: PiProxyOptions = {})
             ...(injectedResponsesCacheKey ? { prompt_cache_key: promptCacheKey } : {}),
           };
     const nativePayload: Data = nativeSearchTool
-      ? { ...nativePayloadBase, tools: [nativeSearchTool] }
+      ? {
+          ...nativePayloadBase,
+          tools: [...(Array.isArray(nativePayloadBase.tools) ? nativePayloadBase.tools : []), nativeSearchTool],
+        }
       : nativePayloadBase;
     const path = protocol === 'anthropic-messages' && destination.endsWith('/v1') ? 'messages' : actionPath;
-    let upstream = await endpoint(destination, path, input.credentials, {
-      body: JSON.stringify(protocol === 'openai-chat' ? payload : nativePayload),
+
+    let outboundBody: string;
+    let extraHeaders: Record<string, string> | undefined;
+    if (isChatGptSiwc) {
+      const siwcInput: Data[] = [
+        ...input.messages.map((msg) => ({
+          role: msg.role === 'system' ? 'developer' : msg.role,
+          content: msg.content,
+        })),
+        ...responsesContinuation,
+      ];
+      const siwcBasePayload: Data = {
+        ...content,
+        model: content.model,
+        input: siwcInput,
+        instructions: undefined,
+        ...(exposedTools.length > 0
+          ? { tools: [...exposedTools, ...(nativeSearchTool ? [nativeSearchTool] : [])] }
+          : nativeSearchTool
+            ? { tools: [nativeSearchTool] }
+            : {}),
+      };
+      const normalized = normalizeChatGptResponsesRequest({
+        payload: siwcBasePayload,
+        messages: input.messages,
+        incomingHeaders: request.headers as Record<string, string | string[] | undefined>,
+      });
+      outboundBody = normalized.bodyText;
+      extraHeaders = normalized.extraHeaders;
+    } else {
+      outboundBody = JSON.stringify(protocol === 'openai-chat' ? payload : nativePayload);
+    }
+
+    let upstream = await endpoint(destination, path, activeCredentials, {
+      body: outboundBody,
       signal: input.signal,
       protocol,
+      extraHeaders,
     });
+    // Single-flight 401 refresh retry before any SSE bytes are forwarded (SIWC & OAuth).
+    if (upstream.status === 401 && !accepted && input.refreshCredentials) {
+      void upstream.body?.cancel();
+      try {
+        const refreshed = await input.refreshCredentials();
+        if (refreshed?.apiKey) {
+          activeCredentials = { ...activeCredentials, ...refreshed };
+          upstream = await endpoint(destination, path, activeCredentials, {
+            body: outboundBody,
+            signal: input.signal,
+            protocol,
+            extraHeaders,
+          });
+        }
+      } catch (refreshError) {
+        if (refreshError instanceof HostError) {
+          providerError = refreshError.code;
+        }
+      }
+    }
     // Fallback cleanly if an OpenAI-compatible local/legacy server rejects stream_options/prompt_cache_key,
     // or if an upstream Responses/Messages endpoint rejects native web_search or prompt-caching hints.
     if (protocol === 'openai-chat' && (injectedStreamOptions || injectedOpenAiCacheKey) && upstream.status === 400) {
       void upstream.body?.cancel();
       const { stream_options: _ignoredStream, prompt_cache_key: _ignoredKey, ...fallbackPayload } = payload;
-      upstream = await endpoint(destination, path, input.credentials, {
+      upstream = await endpoint(destination, path, activeCredentials, {
         body: JSON.stringify(fallbackPayload),
         signal: input.signal,
         protocol,
       });
     } else if (
       protocol !== 'openai-chat' &&
+      !isChatGptSiwc &&
       (nativeSearchTool || injectedAnthropicCacheControl || injectedResponsesCacheKey) &&
       upstream.status === 400
     ) {
       void upstream.body?.cancel();
-      upstream = await endpoint(destination, path, input.credentials, {
+      upstream = await endpoint(destination, path, activeCredentials, {
         body: JSON.stringify(nativePayloadFallbackBase),
         signal: input.signal,
         protocol,
       });
     }
     if (!upstream.ok || !upstream.body) {
+      let siwcErrorCode: string | undefined;
+      if (isChatGptSiwc) {
+        const errBody = await upstream.text().catch(() => '');
+        siwcErrorCode = classifyChatGptUpstreamError(upstream.status, errBody);
+      } else {
+        void upstream.body?.cancel();
+      }
       providerError =
-        upstream.status >= 300 && upstream.status < 400
+        siwcErrorCode ??
+        (upstream.status >= 300 && upstream.status < 400
           ? 'MODEL_REDIRECT_BLOCKED'
           : upstream.status === 401 || upstream.status === 403
             ? 'MODEL_AUTH_FAILED'
@@ -567,9 +716,8 @@ export async function piProxy(input: RuntimeInput, options: PiProxyOptions = {})
                   ? upstream.headers.get('retry-after') === '0'
                     ? 'MODEL_UPSTREAM_TEMPORARY'
                     : 'MODEL_RATE_LIMITED'
-                  : 'MODEL_ENDPOINT_FAILED';
+                  : 'MODEL_ENDPOINT_FAILED');
       rejectionProven = !accepted && [401, 402, 403, 404, 429].includes(upstream.status);
-      void upstream.body?.cancel();
       response.writeHead(upstream.ok ? 502 : upstream.status >= 300 && upstream.status < 400 ? 502 : upstream.status, {
         'Content-Type': 'application/json',
       });
@@ -593,7 +741,12 @@ export async function piProxy(input: RuntimeInput, options: PiProxyOptions = {})
       options.onActivity,
     );
     try {
-      await pipeline(Readable.fromWeb(upstream.body as Parameters<typeof Readable.fromWeb>[0]), tap.stream, response);
+      const sourceStream = Readable.fromWeb(upstream.body as Parameters<typeof Readable.fromWeb>[0]);
+      if (isChatGptSiwc && contentType.toLowerCase().includes('text/event-stream')) {
+        await pipeline(sourceStream, createChatGptSseUnwrapper(), tap.stream, response);
+      } else {
+        await pipeline(sourceStream, tap.stream, response);
+      }
     } catch (error) {
       const errCode = error && typeof error === 'object' ? (error as { code?: unknown }).code : undefined;
       const clientClosedAfterTerminal =
