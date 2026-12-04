@@ -202,8 +202,9 @@ export class RunError extends HostError {
     code: string,
     readonly outcome: 'unexecuted' | 'cancelled' | 'failed',
     readonly retryable = false,
+    details?: Data,
   ) {
-    super(code);
+    super(code, details);
   }
 }
 

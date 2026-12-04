@@ -71,14 +71,18 @@ function isMacSecureInputActive(): boolean {
   }
 }
 
-function createElectronPlatformHooks(): CoreHostPlatformHooks {
+function createElectronPlatformHooks(
+  options: { getNotificationIconPath?: () => string | undefined } = {},
+): CoreHostPlatformHooks {
   ensureScreenLockMonitor();
 
   return {
     secretBackend: electronSecretBackend,
     fetchRuntimeAsset,
     powerBlocker: powerSaveBlocker,
-    settingsHooks: createElectronSettingsPlatformHooks(),
+    settingsHooks: createElectronSettingsPlatformHooks({
+      getNotificationIconPath: options.getNotificationIconPath,
+    }),
     openExternalUrl: async (url) => {
       await shell.openExternal(url);
     },
@@ -166,6 +170,7 @@ function createElectronPlatformHooks(): CoreHostPlatformHooks {
 
 export type DesktopHostAdapters = Omit<CoreHostAdapters, 'platform'> & {
   platform?: Partial<CoreHostPlatformHooks>;
+  getNotificationIconPath?: () => string | undefined;
 };
 
 export function createDesktopHost(
@@ -174,11 +179,12 @@ export function createDesktopHost(
   onChange: (detail?: HostChangeDetail) => void,
   navigate: (path: string) => void,
 ) {
-  const electronPlatform = createElectronPlatformHooks();
+  const { getNotificationIconPath, ...coreAdapters } = adapters;
+  const electronPlatform = createElectronPlatformHooks({ getNotificationIconPath });
   return createCoreHost(
     root,
     {
-      ...adapters,
+      ...coreAdapters,
       platform: {
         ...electronPlatform,
         ...(adapters.platform ?? {}),

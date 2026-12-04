@@ -1,4 +1,5 @@
 import { execFile } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { mkdir, mkdtemp, readdir, rename, rm, statfs } from 'node:fs/promises';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -65,8 +66,18 @@ async function ensureAdHocSignatureIfNeeded(
   };
 }
 
+export function runtimeAssetKey(asset: RuntimeAsset): string {
+  if (asset.sha256 && asset.sha256.length >= 12) {
+    return asset.sha256.slice(0, 12);
+  }
+  return createHash('sha256')
+    .update(asset.integrity ?? asset.url)
+    .digest('hex')
+    .slice(0, 12);
+}
+
 export function runtimeDirectory(root: string, asset: RuntimeAsset) {
-  return join(root, asset.version + '-' + asset.sha256.slice(0, 12));
+  return join(root, asset.version + '-' + runtimeAssetKey(asset));
 }
 
 export async function withInstallLock<T>(root: string, signal: AbortSignal, work: () => Promise<T>) {
@@ -103,7 +114,8 @@ export async function installRuntime(
     }
   }
   const disk = await statfs(root);
-  if (disk.bavail * disk.bsize < asset.downloadBytes + asset.expandedLimit) {
+  const downloadAllowance = asset.maxDownloadBytes ?? asset.downloadBytes;
+  if (disk.bavail * disk.bsize < downloadAllowance + asset.expandedLimit) {
     throw new HostError('MODEL_RUNTIME_DISK_FULL');
   }
   const staging = await mkdtemp(join(root, '.staging-'));
@@ -111,8 +123,8 @@ export async function installRuntime(
     const archive = join(staging, 'runtime.tar.gz');
     const unpacked = join(staging, 'runtime');
     await mkdir(unpacked, { mode: 0o700 });
-    await downloadRuntime(asset, archive, fetchAsset, signal, (received) =>
-      progress({ phase: 'downloading', received, total: asset.downloadBytes }),
+    await downloadRuntime(asset, archive, fetchAsset, signal, (received, total) =>
+      progress({ phase: 'downloading', received, total: total ?? asset.downloadBytes }),
     );
     progress({ phase: 'verifying' });
     await unpackRuntime(archive, unpacked, asset, signal);

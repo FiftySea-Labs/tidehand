@@ -529,4 +529,153 @@ describe('Models Phase 2 — Unified Runtime Version & Update Center', () => {
       service.close();
     }
   });
+
+  it('opencode npm runtime resolves platform package SHA-512 SRI for one-click updates and latest-first initial install', async () => {
+    const store = createMemoryStore();
+    const installedAssets: Array<{ kind: ManagedRuntime; asset: RuntimeAsset }> = [];
+    const manager = {
+      status: () => ({ kind: 'opencode', phase: 'ready' as const, source: 'managed' as const, version: '2.4.4' }),
+      ensure: async () => ({ path: '/managed/opencode', source: 'managed' as const, version: '2.4.4' }),
+      executable: async () => '/managed/opencode',
+      activeDownloadCount: () => 0,
+      invalidate: () => {},
+      readActiveManaged: async () => ({ path: '/managed/opencode', version: '2.4.4' }),
+      installSpecificAsset: async (kind: ManagedRuntime, asset: RuntimeAsset) => {
+        installedAssets.push({ kind, asset });
+        return { path: `/managed/${kind}-${asset.version}`, source: 'managed' as const, version: asset.version };
+      },
+      restorePinned: async () => ({ path: '/managed/opencode', source: 'managed' as const, version: '2.4.4' }),
+      close: async () => {},
+    } as unknown as RuntimeManager;
+
+    const sri = 'sha512-' + 'A'.repeat(86) + '==';
+    const fetchMock = async (url: string) => {
+      if (url === 'https://registry.npmjs.org/@opencode%2Fcli/latest') {
+        return Response.json({ version: '2.5.0' });
+      }
+      if (url === 'https://registry.npmjs.org/@opencode%2Fcli-darwin-arm64/2.5.0') {
+        return Response.json({
+          version: '2.5.0',
+          dist: {
+            tarball: 'https://registry.npmjs.org/@opencode/cli-darwin-arm64/-/cli-darwin-arm64-2.5.0.tgz',
+            integrity: sri,
+            unpackedSize: 240_000_000,
+          },
+        });
+      }
+      return new Response('not found', { status: 404 });
+    };
+
+    const service = createRuntimeUpdateService({
+      store,
+      dataRoot: '/tmp/tidehand-opencode-sri-test',
+      managed: manager,
+      fetchImpl: fetchMock as unknown as typeof fetch,
+      platform: 'darwin',
+      arch: 'arm64',
+      startScheduler: false,
+      probeLocalTool: async () => ({}),
+    });
+
+    try {
+      const latestAsset = await service.resolveLatestManagedAsset('opencode');
+      assert.ok(latestAsset, 'Expected npm platform package dynamic asset');
+      assert.equal(latestAsset.version, '2.5.0');
+      assert.equal(latestAsset.integrity, sri);
+      assert.equal(
+        latestAsset.url,
+        'https://registry.npmjs.org/@opencode/cli-darwin-arm64/-/cli-darwin-arm64-2.5.0.tgz',
+      );
+      assert.ok((latestAsset.maxDownloadBytes ?? 0) >= 240_000_000);
+
+      await service.updateRuntime('opencode', 'latest');
+      assert.equal(installedAssets.length, 1);
+      assert.equal(installedAssets[0]!.kind, 'opencode');
+      assert.equal(installedAssets[0]!.asset.version, '2.5.0');
+      assert.equal(installedAssets[0]!.asset.integrity, sri);
+    } finally {
+      service.close();
+    }
+  });
+
+  it('npm dynamic asset resolution clamps extreme unpackedSize and rejects untrusted tarball paths or credentials', async () => {
+    const store = createMemoryStore();
+    const manager = {
+      status: () => ({ kind: 'opencode', phase: 'ready' as const, source: 'managed' as const, version: '2.4.4' }),
+      ensure: async () => ({ path: '/managed/opencode', source: 'managed' as const, version: '2.4.4' }),
+      executable: async () => '/managed/opencode',
+      activeDownloadCount: () => 0,
+      invalidate: () => {},
+      readActiveManaged: async () => ({ path: '/managed/opencode', version: '2.4.4' }),
+      installSpecificAsset: async () => ({ path: '/managed/opencode', source: 'managed' as const, version: '2.5.0' }),
+      restorePinned: async () => ({ path: '/managed/opencode', source: 'managed' as const, version: '2.4.4' }),
+      close: async () => {},
+    } as unknown as RuntimeManager;
+
+    const sri = 'sha512-' + 'B'.repeat(86) + '==';
+
+    // Extreme unpackedSize is clamped to hard safety bounds (512 MiB download / 1 GiB expanded).
+    const clampedService = createRuntimeUpdateService({
+      store,
+      dataRoot: '/tmp/tidehand-opencode-clamp-test',
+      managed: manager,
+      fetchImpl: (async (url: string) => {
+        if (url === 'https://registry.npmjs.org/@opencode%2Fcli/latest') return Response.json({ version: '2.5.0' });
+        if (url === 'https://registry.npmjs.org/@opencode%2Fcli-darwin-arm64/2.5.0') {
+          return Response.json({
+            version: '2.5.0',
+            dist: {
+              tarball: 'https://registry.npmjs.org/@opencode/cli-darwin-arm64/-/cli-darwin-arm64-2.5.0.tgz',
+              integrity: sri,
+              unpackedSize: 20 * 1024 * 1024 * 1024,
+            },
+          });
+        }
+        return new Response('not found', { status: 404 });
+      }) as unknown as typeof fetch,
+      platform: 'darwin',
+      arch: 'arm64',
+      startScheduler: false,
+      probeLocalTool: async () => ({}),
+    });
+    try {
+      const clamped = await clampedService.resolveLatestManagedAsset('opencode');
+      assert.ok(clamped);
+      assert.equal(clamped.maxDownloadBytes, 512 * 1024 * 1024);
+      assert.equal(clamped.expandedLimit, 1024 * 1024 * 1024);
+    } finally {
+      clampedService.close();
+    }
+
+    // Untrusted package pathname or embedded URL credentials are rejected.
+    for (const badTarball of [
+      'https://registry.npmjs.org/evil-pkg/-/evil-pkg-2.5.0.tgz',
+      'https://user:pass@registry.npmjs.org/@opencode/cli-darwin-arm64/-/cli-darwin-arm64-2.5.0.tgz',
+    ]) {
+      const untrustedService = createRuntimeUpdateService({
+        store,
+        dataRoot: '/tmp/tidehand-opencode-untrusted-test',
+        managed: manager,
+        fetchImpl: (async (url: string) => {
+          if (url === 'https://registry.npmjs.org/@opencode%2Fcli/latest') return Response.json({ version: '2.5.0' });
+          if (url === 'https://registry.npmjs.org/@opencode%2Fcli-darwin-arm64/2.5.0') {
+            return Response.json({
+              version: '2.5.0',
+              dist: { tarball: badTarball, integrity: sri, unpackedSize: 100_000_000 },
+            });
+          }
+          return new Response('not found', { status: 404 });
+        }) as unknown as typeof fetch,
+        platform: 'darwin',
+        arch: 'arm64',
+        startScheduler: false,
+        probeLocalTool: async () => ({}),
+      });
+      try {
+        assert.equal(await untrustedService.resolveLatestManagedAsset('opencode'), undefined);
+      } finally {
+        untrustedService.close();
+      }
+    }
+  });
 });

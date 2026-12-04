@@ -803,6 +803,7 @@ async function startDesktopApp() {
         root,
         {
           appearance,
+          getNotificationIconPath: () => appIconController?.getCurrentIconPath(),
           loginItem,
           updateBackend,
           updateHooks: {
@@ -830,10 +831,21 @@ async function startDesktopApp() {
               remoteClients?.stop();
               if (host) {
                 await runBoundedShutdown(
-                  () => host!.shutdown(),
+                  async () => {
+                    await Promise.allSettled([host!.shutdown(), appIconController?.flushPendingPersistence()]);
+                  },
                   SHUTDOWN_TIMEOUT_MS,
                   () =>
                     mainLog.fatal('Host shutdown exceeded timeout before update install', {
+                      timeoutMs: SHUTDOWN_TIMEOUT_MS,
+                    }),
+                );
+              } else if (appIconController) {
+                await runBoundedShutdown(
+                  () => appIconController!.flushPendingPersistence(),
+                  SHUTDOWN_TIMEOUT_MS,
+                  () =>
+                    mainLog.warn('App icon persistence exceeded timeout before update install', {
                       timeoutMs: SHUTDOWN_TIMEOUT_MS,
                     }),
                 );
@@ -1135,7 +1147,10 @@ app.on('before-quit', (event) => {
   quitting = true;
   host.diagnostics.markShutdownBegin('before-quit');
   void runBoundedShutdown(
-    () => host!.shutdown(),
+    async () => {
+      const results = await Promise.allSettled([host!.shutdown(), appIconController?.flushPendingPersistence()]);
+      if (results[0].status === 'rejected') throw results[0].reason;
+    },
     SHUTDOWN_TIMEOUT_MS,
     () => {
       mainLog.fatal('Host shutdown exceeded timeout; forcing process exit', { timeoutMs: SHUTDOWN_TIMEOUT_MS });

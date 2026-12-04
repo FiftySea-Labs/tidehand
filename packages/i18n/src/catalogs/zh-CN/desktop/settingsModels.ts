@@ -446,7 +446,7 @@ export const zhCNDesktopSettingsModels = defineTranslation(enDesktopSettingsMode
   'desktop.settingsModels.runtimesOpenCenter': '查看运行环境',
   'desktop.settingsModels.runtimesMoreActions': '更多运行时操作',
   'desktop.settingsModels.runtimesUpdateUnverified':
-    '上游最新版本暂未提供可校验的 SHA-256 摘要，请通过本机命令升级或等待下次应用更新。',
+    '上游最新版本暂未提供可校验的完整性摘要，请通过本机命令升级或等待下次应用更新。',
   'desktop.settingsModels.testConnection': '测试连接',
   'desktop.settingsModels.testingConnection': '测试中…',
   'desktop.settingsModels.connectionOkLatency': '连接正常 · {ms} ms',

@@ -4,8 +4,16 @@ export type RuntimeAsset = {
   version: string;
   url: string;
   downloadBytes: number;
+  /**
+   * Optional download byte ceiling used for dynamic npm tarballs whose exact
+   * compressed size is unknown ahead of time (enforced alongside SRI digest).
+   */
+  maxDownloadBytes?: number;
   expandedLimit: number;
+  /** Hex SHA-256 of the archive (required for pinned assets; optional when `integrity` SRI is supplied). */
   sha256: string;
+  /** Optional Subresource Integrity digest (e.g. `sha512-<base64>` from npm `dist.integrity`). */
+  integrity?: string;
   roots: readonly string[];
   entry: string;
   executables: Readonly<Record<string, string>>;
@@ -58,14 +66,14 @@ export const darwinArm64Assets: Readonly<Record<ManagedRuntime, RuntimeAsset>> =
     team: 'EQHXZ8M8AV',
   },
   opencode: {
-    version: '2.2.5',
-    url: 'https://registry.npmjs.org/@opencode/cli-darwin-arm64/-/cli-darwin-arm64-2.2.5.tgz',
-    downloadBytes: 105_814_595,
-    expandedLimit: 260_000_000,
-    sha256: 'dfd827de3281b4c3ca2b0bfc8f4beb103fa660c419d148a1a515c4344f9e9c02',
+    version: '2.4.4',
+    url: 'https://registry.npmjs.org/@opencode/cli-darwin-arm64/-/cli-darwin-arm64-2.4.4.tgz',
+    downloadBytes: 115_524_048,
+    expandedLimit: 280_000_000,
+    sha256: 'a54e3fd88862c08712e880e474c83f0c0a3ff0c36209c51e8c438cf8a6062f79',
     roots: ['package'],
     entry: 'package/bin/opencode',
-    executables: { 'package/bin/opencode': 'abe4d88594bffb12b364375b8a6732d2d1f7a977195ed1a35c5c76f8e89c9e0e' },
+    executables: { 'package/bin/opencode': '851e507346b7c90b3ec50b3b7034bef03f70980f3f52dc38db3a9561856013c5' },
     team: '5NZ4Q7NXJ4',
   },
 };
@@ -110,14 +118,14 @@ export const darwinX64Assets: Readonly<Record<ManagedRuntime, RuntimeAsset>> = {
     team: 'EQHXZ8M8AV',
   },
   opencode: {
-    version: '2.2.5',
-    url: 'https://registry.npmjs.org/@opencode/cli-darwin-x64/-/cli-darwin-x64-2.2.5.tgz',
-    downloadBytes: 111_044_366,
+    version: '2.4.4',
+    url: 'https://registry.npmjs.org/@opencode/cli-darwin-x64/-/cli-darwin-x64-2.4.4.tgz',
+    downloadBytes: 115_637_613,
     expandedLimit: 280_000_000,
-    sha256: '304f4666e7e37eac338de258f763b7f5b8987ab1bde2341dc1a613a8205c0010',
+    sha256: '7ae410ecb61743ef15e56ef2f5788d5a681eca784ad60975eabb1fd3461759e8',
     roots: ['package'],
     entry: 'package/bin/opencode',
-    executables: { 'package/bin/opencode': '5e0cf9c94ee0fd4a4635807534e9ca4bf51ffe1c83260ada3510bf60e7333173' },
+    executables: { 'package/bin/opencode': '783a1c1cb6460db518dd6c3bd2202616478b6516de13a3fa16d3dad2e11fdab2' },
     team: '5NZ4Q7NXJ4',
   },
 };

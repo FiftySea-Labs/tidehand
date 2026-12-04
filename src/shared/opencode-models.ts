@@ -8,10 +8,11 @@ import type { ModelPrice } from './model-routing';
 export const OPENCODE_FREE_MODEL_IDS = new Set(['opencode/big-pickle']);
 
 export const OPENCODE_RECOMMENDED_FREE_MODELS: readonly string[] = [
-  'opencode/beam-free',
-  'opencode/big-pickle',
-  'opencode/glm-5.3-flash-free',
   'opencode/deepseek-v4.1-flash-free',
+  'opencode/big-pickle',
+  'opencode/flint-40b-free',
+  'opencode/mimo-v2.6-flash-free',
+  'opencode/nemotron-3.5-lightning-free',
 ];
 
 /**
@@ -35,8 +36,8 @@ export type OpenCodeFallbackModel = {
  */
 export const OPENCODE_FREE_FALLBACK_MODELS: readonly OpenCodeFallbackModel[] = [
   {
-    modelId: 'opencode/beam-free',
-    name: 'Zen · Beam Free',
+    modelId: 'opencode/deepseek-v4.1-flash-free',
+    name: 'Zen · DeepSeek V4.1 Flash Free',
     price: { input: 0, output: 0 },
     tools: true,
   },
@@ -47,20 +48,26 @@ export const OPENCODE_FREE_FALLBACK_MODELS: readonly OpenCodeFallbackModel[] = [
     tools: true,
   },
   {
-    modelId: 'opencode/glm-5.3-flash-free',
-    name: 'Zen · GLM-5.3-Flash Free',
+    modelId: 'opencode/flint-40b-free',
+    name: 'Zen · Flint 40B Free',
     price: { input: 0, output: 0 },
     tools: true,
   },
   {
-    modelId: 'opencode/deepseek-v4.1-flash-free',
-    name: 'Zen · DeepSeek V4.1 Flash Free',
+    modelId: 'opencode/mimo-v2.6-flash-free',
+    name: 'Zen · MiMo-V2.6-Flash Free',
     price: { input: 0, output: 0 },
     tools: true,
   },
   {
     modelId: 'opencode/nemotron-3.5-lightning-free',
     name: 'Zen · Nemotron 3.5 Lightning Free',
+    price: { input: 0, output: 0 },
+    tools: true,
+  },
+  {
+    modelId: 'opencode/nemotron-3.5-super-vl-free',
+    name: 'Zen · Nemotron 3.5 Super VL Free',
     price: { input: 0, output: 0 },
     tools: true,
   },

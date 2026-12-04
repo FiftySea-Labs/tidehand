@@ -4,6 +4,7 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import { join } from 'node:path';
 import { HostError, type Data, type ToolDefinition } from '../../../shared/host';
 import { formatToolErrorPayload } from '../../../shared/tool-errors';
+import { withoutLogContext } from '../../diagnostics/logger';
 import { executablePath } from '../process';
 import { record, str, type RuntimeInput } from '../types';
 
@@ -615,78 +616,85 @@ export async function createAcpToolBridge(
   };
   rebuildCatalog(initialTurn.tools);
 
-  const server: Server = createServer(async (request, response) => {
-    const pathname = request.url?.split('?', 1)[0];
-    if (pathname !== '/mcp' && pathname !== '/tool') {
-      response.writeHead(404).end();
-      return;
-    }
-    if (!bearerAuthorized(request.headers.authorization, token)) {
-      writeJson(response, 403, { error: 'MODEL_TOOL_DENIED' });
-      return;
-    }
+  // Create and bind the HTTP server outside any ambient turn AsyncLocalStorage so
+  // pooled warm sessions never attribute subsequent turns' MCP traffic to Turn 1.
+  const server: Server = withoutLogContext(() =>
+    createServer(async (request, response) => {
+      const pathname = request.url?.split('?', 1)[0];
+      if (pathname !== '/mcp' && pathname !== '/tool') {
+        response.writeHead(404).end();
+        return;
+      }
+      if (!bearerAuthorized(request.headers.authorization, token)) {
+        writeJson(response, 403, { error: 'MODEL_TOOL_DENIED' });
+        return;
+      }
 
-    if (pathname === '/mcp') {
-      if (request.method === 'DELETE') {
-        response.writeHead(200).end();
+      if (pathname === '/mcp') {
+        if (request.method === 'DELETE') {
+          response.writeHead(200).end();
+          return;
+        }
+        if (request.method === 'GET') {
+          // Streamable HTTP optional SSE channel is not required for stateless tool calls.
+          response.writeHead(405, { allow: 'POST, DELETE' }).end();
+          return;
+        }
+        if (request.method !== 'POST') {
+          response.writeHead(405, { allow: 'POST, DELETE' }).end();
+          return;
+        }
+        try {
+          const body = await readJsonBody(request);
+          const reply = await handleMcpRpc(body);
+          if (reply === null) {
+            response.writeHead(202).end();
+            return;
+          }
+          writeJson(response, 200, reply);
+        } catch (error) {
+          const status = error instanceof HostError && error.code === 'INVALID_TOOL_INPUT' ? 413 : 400;
+          writeJson(response, status, {
+            jsonrpc: '2.0',
+            id: null,
+            error: { code: -32700, message: error instanceof Error ? error.message : 'Parse error' },
+          });
+        }
         return;
       }
-      if (request.method === 'GET') {
-        // Streamable HTTP optional SSE channel is not required for stateless tool calls.
-        response.writeHead(405, { allow: 'POST, DELETE' }).end();
-        return;
-      }
+
+      // Legacy `/tool` endpoint used by stdio proxy scripts.
       if (request.method !== 'POST') {
-        response.writeHead(405, { allow: 'POST, DELETE' }).end();
+        response.writeHead(405, { allow: 'POST' }).end();
         return;
       }
       try {
-        const body = await readJsonBody(request);
-        const reply = await handleMcpRpc(body);
-        if (reply === null) {
-          response.writeHead(202).end();
+        const payload = await readJsonBody(request);
+        const callId = str(payload.callId) ?? randomUUID();
+        const outcome = await invokeBoundTool(callId, str(payload.name), record(payload.input));
+        if (!outcome.ok) {
+          writeJson(response, outcome.status, outcome.payload);
           return;
         }
-        writeJson(response, 200, reply);
+        writeJson(response, 200, { result: outcome.result });
       } catch (error) {
-        const status = error instanceof HostError && error.code === 'INVALID_TOOL_INPUT' ? 413 : 400;
-        writeJson(response, status, {
-          jsonrpc: '2.0',
-          id: null,
-          error: { code: -32700, message: error instanceof Error ? error.message : 'Parse error' },
+        const status = error instanceof HostError && error.code === 'INVALID_TOOL_INPUT' ? 413 : 403;
+        const code = error instanceof HostError ? error.code : 'MODEL_TOOL_DENIED';
+        writeJson(response, status, formatToolErrorPayload(error, code));
+      }
+    }),
+  );
+
+  await withoutLogContext(
+    () =>
+      new Promise<void>((resolve, reject) => {
+        server.once('error', reject);
+        server.listen(0, '127.0.0.1', () => {
+          server.off('error', reject);
+          resolve();
         });
-      }
-      return;
-    }
-
-    // Legacy `/tool` endpoint used by stdio proxy scripts.
-    if (request.method !== 'POST') {
-      response.writeHead(405, { allow: 'POST' }).end();
-      return;
-    }
-    try {
-      const payload = await readJsonBody(request);
-      const callId = str(payload.callId) ?? randomUUID();
-      const outcome = await invokeBoundTool(callId, str(payload.name), record(payload.input));
-      if (!outcome.ok) {
-        writeJson(response, outcome.status, outcome.payload);
-        return;
-      }
-      writeJson(response, 200, { result: outcome.result });
-    } catch (error) {
-      const status = error instanceof HostError && error.code === 'INVALID_TOOL_INPUT' ? 413 : 403;
-      const code = error instanceof HostError ? error.code : 'MODEL_TOOL_DENIED';
-      writeJson(response, status, formatToolErrorPayload(error, code));
-    }
-  });
-
-  await new Promise<void>((resolve, reject) => {
-    server.once('error', reject);
-    server.listen(0, '127.0.0.1', () => {
-      server.off('error', reject);
-      resolve();
-    });
-  });
+      }),
+  );
 
   const address = server.address();
   if (!address || typeof address === 'string') {

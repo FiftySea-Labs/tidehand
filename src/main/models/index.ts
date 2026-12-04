@@ -54,6 +54,8 @@ export function createModels(
     onChange: options.onRuntimeChange,
     fetchAsset: options.fetchAsset,
     sourcePreference: (kind) => runtimeUpdates?.getSourcePreference(kind) ?? 'auto',
+    resolveLatestAsset: (kind, signal) =>
+      runtimeUpdates?.resolveLatestManagedAsset(kind, signal) ?? Promise.resolve(undefined),
   });
   runtimeUpdates = createRuntimeUpdateService({
     store,

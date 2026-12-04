@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import {
   HostError,
+  type Data,
   type Execution,
   type ExecutionResult,
   type Item,
@@ -254,6 +255,23 @@ export async function dispatch(
   const retried = new Set<string>();
   let rotatedStaleSession = false;
   let forceFreshSession = false;
+  let lastErrorDetails: Data | undefined;
+
+  const pickDiagnosticDetails = (err: unknown): Data | undefined => {
+    if (!(err instanceof HostError) || !err.details) return undefined;
+    const out: Data = {};
+    if (typeof err.details.protocolCode === 'number') out.protocolCode = err.details.protocolCode;
+    if (typeof err.details.protocolMessage === 'string' && err.details.protocolMessage) {
+      out.protocolMessage = err.details.protocolMessage;
+    }
+    if (typeof err.details.errorName === 'string' && err.details.errorName) {
+      out.errorName = err.details.errorName;
+    }
+    if (typeof err.details.retryAfterMs === 'number' && Number.isFinite(err.details.retryAfterMs)) {
+      out.retryAfterMs = err.details.retryAfterMs;
+    }
+    return Object.keys(out).length > 0 ? out : undefined;
+  };
 
   function latest(candidate: NonNullable<typeof initial>, allocation: typeof snapshot) {
     if (hostedRole && store.get(TABLE.settings, 'role-defaults')?.version !== hostedRole.version) {
@@ -613,6 +631,7 @@ export async function dispatch(
         retry = next;
         continue;
       }
+      const diagDetails = pickDiagnosticDetails(error);
       if (!sent || (outcome === 'unexecuted' && !accepted && !output && !effect)) {
         execution.phase(attemptId, 'rejected_unexecuted', { code, sent });
         lastFailedCandidate = candidate;
@@ -632,9 +651,11 @@ export async function dispatch(
               hasImages: prepared.metadata?.hasImages === true,
             });
           }
-          throw new HostError(code, switchOffer ? { switchOffer } : undefined);
+          const combinedDetails = { ...(diagDetails ?? {}), ...(switchOffer ? { switchOffer } : {}) };
+          throw new HostError(code, Object.keys(combinedDetails).length > 0 ? combinedDetails : undefined);
         }
         terminalCode = code;
+        lastErrorDetails = diagDetails;
         if (code === 'MODEL_UPSTREAM_TEMPORARY' && outcome === 'unexecuted' && !retried.has(candidate.key)) {
           retried.add(candidate.key);
           retry = next;
@@ -658,7 +679,7 @@ export async function dispatch(
       }
       if (outcome === 'failed') {
         execution.phase(attemptId, 'terminal', { code, accepted, output, effect });
-        throw new HostError(code);
+        throw new HostError(code, diagDetails);
       }
       const extraDetails =
         error instanceof HostError && error.details
@@ -705,6 +726,7 @@ export async function dispatch(
           ?.reason
       : undefined;
   throw new HostError(finalCode, {
+    ...(lastErrorDetails ?? {}),
     ...(primaryReason ? { reason: primaryReason } : {}),
     candidates: snapshot.candidates.map(candidateSummary),
     retryAt: Number.isFinite(retryAt) ? retryAt : undefined,
