@@ -62,6 +62,7 @@ export interface McpServer {
     name: string;
     qualifiedName: string;
     description?: string;
+    schemaReviewRequired?: boolean;
     annotations?: {
       readOnlyHint?: boolean;
       destructiveHint?: boolean;

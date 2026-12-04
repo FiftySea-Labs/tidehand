@@ -52,6 +52,7 @@ import {
 } from './navigation';
 import { DesktopContent } from './DesktopContent';
 import { createHostQuery, desktopBridge, invoke, refreshHostViews } from './host';
+import { stabilizeQueryData } from './query-stabilizer';
 import { EntityActionsProvider } from './EntityActionsContext';
 import { RemoteContextProvider } from './remote-context';
 import { SearchDialog } from './SearchDialog';
@@ -158,7 +159,12 @@ export function App() {
   );
   const liveFlows = createHostQuery<Flow[]>('flows.list', () => (desktop ? { includeArchived: true } : undefined));
   const liveAttention = createHostQuery<AttentionItem[]>('attention.list', () => (desktop ? {} : undefined), true);
-  const liveRuns = createHostQuery<Run[]>('runs.list', () => (desktop ? { limit: 60 } : undefined), true);
+  const liveRuns = createHostQuery<Run[]>('runs.list', () => (desktop ? { limit: 60 } : undefined), true, {
+    // App-level sidebar summaries, waiting badges, and avatar live states only depend on run
+    // status and step transitions; excluding high-frequency streaming text deltas (`runs:delta`)
+    // avoids 10Hz full `runs.list` IPC refetches while any run is streaming.
+    scopes: ['runs', 'run_events', 'run_attempts'],
+  });
   const liveRemoteClients = createHostQuery<RemoteClientsPublicState>(
     'remoteClients.getState',
     () => (desktop ? {} : undefined),
@@ -378,8 +384,8 @@ export function App() {
       : parts()[1] === 'runtimes' || (parts()[1] === 'models' && parts()[2] === 'runtimes')
         ? 'runtimes'
         : (settingsItems.find((item) => item.key === parts()[1])?.key ?? 'general');
-  const navigationBots = createMemo(() =>
-    desktop
+  function buildNavigationBots() {
+    return desktop
       ? (liveBots.data() ?? [])
           .filter((item) => !item.archived)
           .map((item) => ({
@@ -401,7 +407,10 @@ export function App() {
                 ? 'grp-preview-work'
                 : undefined
               : undefined,
-        })),
+        }));
+  }
+  const navigationBots = createMemo((prev?: ReturnType<typeof buildNavigationBots>) =>
+    stabilizeQueryData(prev, buildNavigationBots()),
   );
   const previewBotGroups = createMemo<BotGroup[]>(() =>
     !desktop && previewParams.get('previewGroups') === '1'
@@ -445,7 +454,7 @@ export function App() {
       ? (liveFlows.data() ?? []).filter((item) => !item.archived)
       : flows().map((item) => ({ id: item.id, name: t(item.name), goal: t(item.goal), lastRun: item.lastRun })),
   );
-  const flowSummaries = createMemo(() => {
+  function buildFlowSummaries() {
     const latestRuns = new Map<string, Run>();
     for (const item of liveRuns.data() ?? []) {
       const { kind: executor, id } = item.request.executor;
@@ -473,7 +482,10 @@ export function App() {
         ...('edges' in item && item.edges ? { edges: item.edges } : {}),
       };
     });
-  });
+  }
+  const flowSummaries = createMemo((prev?: ReturnType<typeof buildFlowSummaries>) =>
+    stabilizeQueryData(prev, buildFlowSummaries()),
+  );
   const selectedBot = () => (page() === 'home' ? navigationBots()[0]?.id : page() === 'bots' ? parts()[1] : undefined);
   const selectedGroupChat = () => (page() === 'groups' ? parts()[1] : undefined);
   const selectedFlow = () => (page() === 'flows' ? parts()[1] : undefined);

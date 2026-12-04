@@ -33,7 +33,7 @@ import { createMemory } from './memory';
 import { createFollowUps } from './follow-ups';
 import { createReviews } from './memory-reviews';
 import { createSkills } from './skills';
-import { createMcp, type DomainSecrets } from './mcp';
+import { createMcp, type CreateMcpOptions, type DomainSecrets } from './mcp';
 import { createMcpApps } from './mcp-apps';
 import { createCalls } from './object-calls';
 import { createTools } from './tools';
@@ -64,8 +64,10 @@ import { createRemoteAclStore, type RemoteAclStore } from '../remote/acl';
 
 export interface CreateDomainsOptions {
   root?: string;
+  browser?: ReturnType<typeof createControlledBrowser>;
   browserProfileRoot?: string;
   computerOptions?: CreateComputerUseOptions;
+  mcpOptions?: CreateMcpOptions;
   aclStore?: RemoteAclStore;
   artifacts?: LibraryArtifactReader;
   channelBridge?: ChannelBridge;
@@ -333,10 +335,12 @@ export function createDomains(
   });
   webhooksRef = webhooks;
   const skills = createSkills(store, flows, { dataRoot: root, aclStore });
-  const mcp = createMcp(store, secrets, track);
-  const browser = createControlledBrowser(store, options?.browserProfileRoot ?? defaultBrowserProfileRoot(), track, {
-    onChange: options?.onBrowserChanged,
-  });
+  const mcp = createMcp(store, secrets, track, options?.mcpOptions);
+  const browser =
+    options?.browser ??
+    createControlledBrowser(store, options?.browserProfileRoot ?? defaultBrowserProfileRoot(), track, {
+      onChange: options?.onBrowserChanged,
+    });
   const computer = createComputerUse(store, options?.browserProfileRoot ?? defaultComputerProfileRoot(), {
     track,
     ...options?.computerOptions,

@@ -64,6 +64,7 @@ export const FLOW_DEFINITION_SCHEMA: Data = {
           targetBotId: { type: 'string' },
           targetFlowId: { type: 'string' },
           toolName: { type: 'string' },
+          repeatable: { type: 'boolean' },
           conditionExpr: { type: 'string' },
           onTrueStepId: { type: 'string' },
           onFalseStepId: { type: 'string' },
@@ -171,7 +172,7 @@ export const FLOW_DEFINITION_SCHEMA: Data = {
 export const botCallTools: ToolDefinition[] = [
   {
     name: 'create_flow',
-    description: 'Propose a reusable Flow template (for schedules use schedule_create).',
+    description: 'Create a Flow template (use schedule_create for timers).',
     inputSchema: {
       type: 'object',
       properties: {
@@ -179,7 +180,7 @@ export const botCallTools: ToolDefinition[] = [
         skillIds: {
           type: 'array',
           items: { type: 'string' },
-          description: 'Enabled Skill IDs to bind.',
+          description: 'Skill IDs.',
         },
       },
       required: ['definition'],
@@ -189,7 +190,7 @@ export const botCallTools: ToolDefinition[] = [
   },
   {
     name: 'invoke_flow',
-    description: 'Run an active Flow by flowId (discover via list_flows).',
+    description: 'Run a Flow by flowId (from list_flows).',
     inputSchema: {
       type: 'object',
       properties: {

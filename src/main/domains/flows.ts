@@ -134,6 +134,7 @@ export type FlowStep = {
   approvalPrompt?: string;
   answerSpec?: string;
   maxIterations?: number;
+  repeatable?: boolean;
   position?: FlowPoint;
 };
 export type FlowSkill = { skillId: string; required: boolean };
@@ -478,6 +479,7 @@ function readSteps(source: unknown, options?: { allowConditionCycles?: boolean }
       ...(approvalPrompt ? { approvalPrompt } : {}),
       ...(answerSpec ? { answerSpec } : {}),
       ...(maxIterations !== undefined ? { maxIterations } : {}),
+      ...(value.repeatable === true ? { repeatable: true } : {}),
       ...(position ? { position } : {}),
     };
   });
@@ -785,12 +787,21 @@ export function recordFlowStep(
   const conditionalGroups = Array.isArray(metadata.conditionalEffectGroups)
     ? (metadata.conditionalEffectGroups as string[][])
     : [];
-  const failure = Object.values(results).find((result) => result.required && result.status !== 'succeeded');
-  const partial = Object.values(results).find((result) => !result.required && result.status !== 'succeeded');
-  const missingUnconditional = always.some((id) => !Object.hasOwn(results, id));
-  const missingConditionalGroup = conditionalGroups.some(
-    (group) => group.length > 0 && !group.some((id) => results[id]?.status === 'succeeded'),
+  const earlyExitRecorded = metadata.earlyExitRecorded === true;
+  const failure = Object.values(results).find(
+    (result) => result.required && result.status !== 'succeeded' && result.status !== 'skipped',
   );
+  const partial = Object.values(results).find(
+    (result) => !result.required && result.status !== 'succeeded' && result.status !== 'skipped',
+  );
+  const missingUnconditional = !earlyExitRecorded && always.some((id) => !Object.hasOwn(results, id));
+  const missingConditionalGroup =
+    !earlyExitRecorded &&
+    conditionalGroups.some(
+      (group) =>
+        group.length > 0 &&
+        !group.some((id) => results[id]?.status === 'succeeded' || results[id]?.status === 'skipped'),
+    );
   const stepOutcome = failure
     ? { status: 'failed', error: failure.error ?? 'FLOW_STEP_FAILED' }
     : missingUnconditional || missingConditionalGroup
@@ -799,6 +810,61 @@ export function recordFlowStep(
         ? { status: 'partial', error: partial.error ?? 'FLOW_STEP_FAILED' }
         : undefined;
   prepared.metadata = { ...metadata, stepResults: results, stepOutcome };
+}
+
+/**
+ * Records a legitimate business early-exit (e.g. zero new items to process or upstream auth
+ * wall reported via `flow_report_no_update`), clearing `FLOW_REQUIRED_STEP_NOT_RUN` for
+ * unexecuted downstream steps while preserving any real required-step execution failure.
+ */
+export function markFlowEarlyExit(prepared: PreparedRun, reason?: string) {
+  const metadata = prepared.metadata ?? {};
+  const existing =
+    (metadata.stepResults as Record<string, { status: string; required: boolean; error?: string }> | undefined) ?? {};
+  const hasRealRequiredFailure = Object.values(existing).some(
+    (result) => result.required && result.status !== 'succeeded' && result.status !== 'skipped',
+  );
+  if (hasRealRequiredFailure) {
+    return;
+  }
+  const results = { ...existing };
+  const always = Array.isArray(metadata.requiredEffectSteps) ? (metadata.requiredEffectSteps as string[]) : [];
+  for (const stepId of always) {
+    if (!Object.hasOwn(results, stepId)) {
+      results[stepId] = { status: 'skipped', required: true, ...(reason ? { error: reason } : {}) };
+    }
+  }
+  const conditionalGroups = Array.isArray(metadata.conditionalEffectGroups)
+    ? (metadata.conditionalEffectGroups as string[][])
+    : [];
+  for (const group of conditionalGroups) {
+    if (group.length > 0 && !group.some((stepId) => results[stepId]?.status === 'succeeded')) {
+      for (const stepId of group) {
+        if (!Object.hasOwn(results, stepId)) {
+          results[stepId] = { status: 'skipped', required: true, ...(reason ? { error: reason } : {}) };
+        }
+      }
+    }
+  }
+  const currentOutcome = metadata.stepOutcome as { status?: string; error?: string } | undefined;
+  const nextOutcome = currentOutcome?.error === 'FLOW_REQUIRED_STEP_NOT_RUN' ? undefined : currentOutcome;
+  prepared.metadata = {
+    ...metadata,
+    stepResults: results,
+    stepOutcome: nextOutcome,
+    earlyExitRecorded: true,
+  };
+}
+
+function formatHostClockPromptLine(now = new Date()): string {
+  const pad = (n: number) => String(n).padStart(2, '0');
+  const offsetMin = -now.getTimezoneOffset();
+  const sign = offsetMin >= 0 ? '+' : '-';
+  const absMin = Math.abs(offsetMin);
+  const offsetStr = `${sign}${pad(Math.floor(absMin / 60))}:${pad(absMin % 60)}`;
+  const localIso = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}T${pad(now.getHours())}:${pad(now.getMinutes())}:${pad(now.getSeconds())}${offsetStr}`;
+  const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
+  return `Host clock at run start: ${localIso} (UTC: ${now.toISOString()}, timezone: ${tz}). Use this host clock directly instead of fetching external time APIs.`;
 }
 
 type BotSubmitter = (input: Data) => { sessionId: string; messageId: string; runId: string };
@@ -1794,6 +1860,7 @@ export function createFlows(
             'Complete the current Flow using only its definition, explicit inputs and the work produced for this run.',
             'Flow: ' + flow.name,
             'Goal: ' + flow.goal,
+            formatHostClockPromptLine(),
             ...(flow.workspacePath ? ['Bound workspace directory: ' + flow.workspacePath] : []),
             ...(runOutputDir
               ? [

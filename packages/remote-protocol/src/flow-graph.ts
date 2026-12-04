@@ -48,6 +48,7 @@ export interface FlowGraphStep {
   targetBotId?: string;
   targetFlowId?: string;
   toolName?: string;
+  repeatable?: boolean;
   conditionExpr?: string;
   onTrueStepId?: string;
   onFalseStepId?: string;
@@ -797,6 +798,7 @@ export type FlowGraphOp =
       targetBotId?: string;
       targetFlowId?: string;
       toolName?: string;
+      repeatable?: boolean;
       conditionExpr?: string;
       approvalPrompt?: string;
       answerSpec?: string;
@@ -868,6 +870,7 @@ export function applyFlowGraphOps<T extends FlowGraphStep>(
         ...(op.targetBotId ? { targetBotId: op.targetBotId } : {}),
         ...(op.targetFlowId ? { targetFlowId: op.targetFlowId } : {}),
         ...(op.toolName ? { toolName: op.toolName } : {}),
+        ...(op.repeatable === true ? { repeatable: true } : {}),
         ...(op.conditionExpr ? { conditionExpr: op.conditionExpr } : {}),
         ...(op.approvalPrompt ? { approvalPrompt: op.approvalPrompt } : {}),
         ...(op.answerSpec ? { answerSpec: op.answerSpec } : {}),
@@ -887,6 +890,7 @@ export function applyFlowGraphOps<T extends FlowGraphStep>(
         'targetBotId',
         'targetFlowId',
         'toolName',
+        'repeatable',
         'conditionExpr',
         'onTrueStepId',
         'onFalseStepId',

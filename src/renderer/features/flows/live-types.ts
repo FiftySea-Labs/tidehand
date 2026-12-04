@@ -45,6 +45,7 @@ export type FlowStep = {
   targetBotId?: string;
   targetFlowId?: string;
   toolName?: string;
+  repeatable?: boolean;
   conditionExpr?: string;
   onTrueStepId?: string;
   onFalseStepId?: string;

@@ -340,7 +340,27 @@ export class HttpMcpConnection implements McpTransport {
         throw new HostError('MCP_AUTH_FAILED', { status: 403 });
       }
       if (!response.ok) {
-        await response.body?.cancel().catch(() => {});
+        const errorPreview =
+          method === 'tools/call' && (response.status === 400 || response.status === 422 || response.status === 429)
+            ? sanitizeRpcMessage(await readBoundedText(response).catch(() => ''))
+            : undefined;
+        if (errorPreview === undefined) {
+          await response.body?.cancel().catch(() => {});
+        }
+        if (method === 'tools/call' && response.status === 429) {
+          throw new HostError('MCP_RATE_LIMITED', {
+            status: response.status,
+            method,
+            ...(errorPreview ? { message: errorPreview } : {}),
+          });
+        }
+        if (method === 'tools/call' && (response.status === 400 || response.status === 422)) {
+          throw new HostError('MCP_TOOL_ERROR', {
+            status: response.status,
+            method,
+            ...(errorPreview ? { message: errorPreview } : {}),
+          });
+        }
         throw new HostError(
           method === 'tools/call' ? 'MCP_RESULT_UNKNOWN' : 'MCP_CONNECTION_FAILED',
           method === 'tools/call'
@@ -396,6 +416,15 @@ export class HttpMcpConnection implements McpTransport {
         const rpcMessage = sanitizeRpcMessage(errObj?.message);
         if (rpcCode === -32001) {
           throw new HostError(rpcMessage === 'MCP_AUTH_EXPIRED' ? 'MCP_AUTH_EXPIRED' : 'MCP_AUTH_REQUIRED');
+        }
+        // Deterministic JSON-RPC client/parameter errors (-32600 Invalid Request, -32601 Method
+        // not found, -32602 Invalid params) prove the call was rejected before side effects.
+        if (method === 'tools/call' && (rpcCode === -32600 || rpcCode === -32601 || rpcCode === -32602)) {
+          throw new HostError('MCP_TOOL_ERROR', {
+            method,
+            rpcCode,
+            ...(rpcMessage ? { message: rpcMessage } : {}),
+          });
         }
         throw new HostError(
           method === 'tools/call' ? 'MCP_RESULT_UNKNOWN' : 'MCP_PROTOCOL_ERROR',

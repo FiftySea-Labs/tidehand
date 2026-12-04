@@ -37,6 +37,7 @@ export interface MobileFlowStepSummary {
   targetBotId?: string;
   targetFlowId?: string;
   toolName?: string;
+  repeatable?: boolean;
   conditionExpr?: string;
   onTrueStepId?: string;
   onFalseStepId?: string;
@@ -181,6 +182,7 @@ export function normalizeMobileFlow(raw: unknown): MobileFlowSummary | null {
             ...(typeof s.targetBotId === 'string' ? { targetBotId: s.targetBotId } : {}),
             ...(typeof s.targetFlowId === 'string' ? { targetFlowId: s.targetFlowId } : {}),
             ...(typeof s.toolName === 'string' ? { toolName: s.toolName } : {}),
+            ...(s.repeatable === true ? { repeatable: true } : {}),
             ...(typeof s.conditionExpr === 'string' ? { conditionExpr: s.conditionExpr } : {}),
             ...(typeof s.onTrueStepId === 'string' ? { onTrueStepId: s.onTrueStepId } : {}),
             ...(typeof s.onFalseStepId === 'string' ? { onFalseStepId: s.onFalseStepId } : {}),

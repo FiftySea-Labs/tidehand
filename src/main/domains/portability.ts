@@ -58,6 +58,7 @@ function sanitizeFlowForExport(flow: Flow): { data: Data; strippedExtra: string[
       required: step.required,
       kind: step.kind,
       ...(step.toolName ? { toolName: step.toolName } : {}),
+      ...(step.repeatable === true ? { repeatable: true } : {}),
       ...(step.conditionExpr ? { conditionExpr: sanitizeText(step.conditionExpr) } : {}),
       ...(step.onTrueStepId ? { onTrueStepId: step.onTrueStepId } : {}),
       ...(step.onFalseStepId ? { onFalseStepId: step.onFalseStepId } : {}),

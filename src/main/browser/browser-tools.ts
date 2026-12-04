@@ -48,7 +48,11 @@ export const browserScreenshotSchema = z.strictObject({
 });
 
 export const browserTabsSchema = z.strictObject({
-  action: z.enum(['list', 'select', 'new', 'close', 'back', 'forward', 'reload']).describe('Tab management operation.'),
+  action: z
+    .enum(['list', 'select', 'new', 'close', 'back', 'forward', 'reload'])
+    .optional()
+    .default('list')
+    .describe('Tab management operation (default "list").'),
   tabId: z.string().trim().min(1).max(120).optional().describe('Target tab ID for select/close/navigation.'),
   url: z.string().trim().min(1).max(4096).optional().describe('Optional URL for action="new".'),
 });

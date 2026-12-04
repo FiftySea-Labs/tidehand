@@ -157,8 +157,9 @@ import type { Memories } from './memory';
 import { clearSessionHandoffApprovals } from '../models/dispatch';
 import type { createMcp, McpServerRecord } from './mcp';
 import { extractToolUiBlocks } from './mcp-apps';
+import { classifyMcpToolSchemaChange } from './mcp-schema-diff';
 import type { createReviews } from './memory-reviews';
-import { recordFlowStep, type Flows, type FlowStep } from './flows';
+import { markFlowEarlyExit, recordFlowStep, type Flows, type FlowStep } from './flows';
 import type { TurnChanges } from './turn-changes';
 import { compileInteractiveCard, RENDER_INTERACTIVE_CARD_TOOL } from './interactive-card';
 import {
@@ -201,6 +202,7 @@ import {
   defineBuiltinTool,
   DISCOVERY_TOOL_NAMES,
   executeToolDescribe,
+  normalizeDomainPrefixedToolName,
   executeToolSearch,
   parseToolArguments,
   TOOL_CALL_NAME,
@@ -323,6 +325,12 @@ const MAX_HTML_PREVIEW_BYTES = 512_000;
 const MAX_WRITE_INPUT_CHARS = 2_100_000;
 export const MCP_PROGRESSIVE_DISCOVERY_THRESHOLD = 12;
 const MAX_SESSION_APPROVAL_BUCKETS = 200;
+const RETRYABLE_PRE_INTENT_VALIDATION_ERRORS = new Set([
+  'INVALID_TOOL_ARGUMENTS',
+  'MCP_INVALID_TOOL_INPUT',
+  'INVALID_TOOL_INPUT',
+  'INVALID_FIELD',
+]);
 
 // ---------------------------------------------------------------------------
 // Built-in Zod Tool Specifications (Memory, Presentation, Flow/Schedule Hooks)
@@ -494,7 +502,7 @@ const FLOW_NO_UPDATE_SPEC = defineBuiltinTool({
   name: 'flow_report_no_update',
   domain: 'flow_bot',
   description:
-    'Mark this Flow run as having no substantive update so desktop completion alerts stay quiet while keeping full audit history.',
+    'Mark this Flow run as cleanly concluded without downstream writes (e.g. zero new updates or an upstream blocker such as login required), clearing unexecuted required write steps instead of failing the run.',
   schema: flowNoUpdateSchema,
   annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   approvalTier: 'L0_auto',
@@ -503,7 +511,7 @@ const FLOW_NO_UPDATE_SPEC = defineBuiltinTool({
 
 const flowTool: ToolDefinition = {
   name: 'invoke_flow_tool',
-  description: 'Execute an authorized tool for a declared Flow step.',
+  description: 'Execute an authorized tool for a declared Flow step with kind="tool".',
   inputSchema: {
     type: 'object',
     properties: {
@@ -522,6 +530,48 @@ const flowTool: ToolDefinition = {
   },
   annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
 };
+
+function buildFlowToolDefinition(explicitToolSteps: readonly FlowStep[]): ToolDefinition {
+  const stepIds = explicitToolSteps.map((step) => step.id);
+  const mapping = explicitToolSteps
+    .map((step) => `${step.id}${step.toolName ? ` -> ${step.toolName}` : ''}`)
+    .join('; ');
+  return {
+    ...flowTool,
+    description:
+      `Execute an authorized tool for a declared Flow tool step. Valid stepId values: ${mapping}. ` +
+      'Never pass instruction step IDs to invoke_flow_tool.',
+    inputSchema: {
+      ...flowTool.inputSchema,
+      properties: {
+        ...(flowTool.inputSchema.properties as Data),
+        stepId: {
+          type: 'string',
+          ...(stepIds.length > 0 ? { enum: stepIds } : {}),
+          description: `Declared Flow step id with kind="tool" (${stepIds.join(', ')}).`,
+        },
+      },
+    },
+  };
+}
+
+function extractMcpErrorText(result: Data): string {
+  const parts: string[] = [];
+  if (Array.isArray(result.content)) {
+    for (const block of result.content) {
+      if (block && typeof block === 'object' && typeof (block as Data).text === 'string') {
+        const cleaned = ((block as Data).text as string).replace(/[\u0000-\u001f\u007f]+/g, ' ').trim();
+        if (cleaned) parts.push(cleaned);
+      }
+      if (parts.join(' ').length >= 600) break;
+    }
+  }
+  if (parts.length === 0 && typeof result.message === 'string') {
+    parts.push(result.message.replace(/[\u0000-\u001f\u007f]+/g, ' ').trim());
+  }
+  const combined = parts.join(' ').trim();
+  return combined ? redactOutboundText(combined).slice(0, 600) : 'Tool returned isError=true';
+}
 
 function wrapStaticSpec(
   def: ToolDefinition,
@@ -1475,11 +1525,18 @@ export function createTools(
       const runDirs = Array.isArray(prepared.metadata?.runDirectoryPaths)
         ? (prepared.metadata.runDirectoryPaths as string[])
         : [];
-      if (hasWorkspaceReadAccess(run, ws, !nonOwner && used.has(READ_FILE_SPEC.name), runDirs)) {
+      const hasWsRead = hasWorkspaceReadAccess(run, ws, !nonOwner && used.has(READ_FILE_SPEC.name), runDirs);
+      const hasRunBrowserAccess =
+        allowHostMcpAndCua && Boolean(browser?.isEnabled() && resolveRunBrowserProfile(store, run, nonOwner));
+      if (hasWsRead) {
         for (const spec of WORKSPACE_READ_SPECS) registerSpec(spec);
         registerSpec(DOCS_INSPECT_PDF_SPEC);
         registerSpec(DOCS_READ_SHEET_SPEC);
         for (const spec of CODE_NAV_SPECS) registerSpec(spec);
+      } else if (runOutputDir || hasRunBrowserAccess) {
+        // Expose bounded read_image for inspecting run output images and this run's managed
+        // browser screenshots even when the executor has no bound workspace folder.
+        registerSpec(READ_IMAGE_SPEC);
       }
       if (ws.allowWorkspaceWrite && !isReadOnlyHeartbeat) {
         for (const spec of WORKSPACE_WRITE_SPECS) registerSpec(spec);
@@ -1503,7 +1560,7 @@ export function createTools(
           registerSpec(RUN_SHELL_SPEC);
         }
       }
-      if (run.request.executor.kind === 'flow' && prepared.metadata?.silentWhenNoUpdate === true) {
+      if (run.request.executor.kind === 'flow') {
         registerSpec(FLOW_NO_UPDATE_SPEC);
       }
       // SEC-03: Block host global Browser, Computer Use, and MCP tools for non-owners unless explicitly allowed.
@@ -1624,7 +1681,15 @@ export function createTools(
           ),
       );
       if (missing) throw new HostError('FLOW_REQUIRED_TOOL_UNAVAILABLE', { stepId: missing.id });
-      if (explicit.length && supported.length) tools.push(flowTool);
+      const supportedExplicit = explicit.filter((step) =>
+        supported.some(
+          (toolName) =>
+            !step.toolName ||
+            toolName === step.toolName ||
+            (LEGACY_BROWSER_TOOL_NAMES.has(step.toolName) && toolName === BROWSER_OPEN_SPEC.name),
+        ),
+      );
+      if (supportedExplicit.length && supported.length) tools.push(buildFlowToolDefinition(supportedExplicit));
     }
 
     if (deferredSpecs.length > 0) {
@@ -1707,55 +1772,53 @@ export function createTools(
     const raw = store.get<McpServerRecord>('mcp_servers', serverId);
     const active = Boolean(raw && raw.status !== 'removed' && raw.enabled && raw.status === 'ready');
     const disabledTools = active ? [...(raw!.disabledTools ?? [])].sort() : [];
-    const disabledSet = new Set(disabledTools);
-    const enabledTools = active
-      ? raw!.tools
-          .filter((tool) => !disabledSet.has(tool.name))
-          .map((tool) => [tool.qualifiedName, tool.schemaDigest])
-          .sort()
-      : [];
     const trackedSet = new Set(trackedToolNames);
     const serverGrants = grants(run)
       .filter((row) => trackedSet.has(row.toolName))
-      .map((row) => [row.id, row.version, row.toolName, row.schemaDigest ?? null, row.serverIdentity ?? null])
+      .map((row) => [row.id, row.version, row.toolName, row.serverIdentity ?? null])
       .sort();
     return digest([
       serverId,
       isMcpServerOptedOut(run.request.executor, serverId),
       active,
+      active ? raw!.version : null,
       active ? raw!.environmentIdentity : null,
       active ? raw!.trustReadOnlyHint === true : false,
       disabledTools,
-      enabledTools,
       serverGrants,
     ]);
   }
 
   function mcpToolSecurityStamp(run: Run, item: NonNullable<ReturnType<typeof mcp.find>>) {
     const matchingGrants = toolGrants(run, item)
-      .map((grant) => [grant.id, grant.version, grant.schemaDigest ?? null, grant.serverIdentity ?? null])
+      .map((grant) => [grant.id, grant.version, grant.serverIdentity ?? null])
       .sort();
     return [
       item.server.id,
+      item.server.version,
       item.server.enabled,
       item.server.status,
       item.server.environmentIdentity,
       item.server.trustReadOnlyHint === true,
       item.tool.qualifiedName,
-      item.tool.schemaDigest,
       matchingGrants,
     ];
   }
 
-  function resolveTargetToolName(toolName?: string, input?: Data): string | undefined {
+  function resolveTargetToolName(prepared: PreparedRun, toolName?: string, input?: Data): string | undefined {
     if (!toolName) return undefined;
-    if (toolName === TOOL_CALL_NAME && typeof input?.name === 'string' && input.name.trim()) {
-      return input.name.trim();
+    const availableNames = new Set([
+      ...(prepared.tools ?? []).map((tool) => tool.name),
+      ...(Array.isArray(prepared.metadata?.deferredToolNames) ? (prepared.metadata.deferredToolNames as string[]) : []),
+    ]);
+    const normalizedOuter = normalizeDomainPrefixedToolName(toolName, availableNames);
+    if (normalizedOuter === TOOL_CALL_NAME && typeof input?.name === 'string' && input.name.trim()) {
+      return normalizeDomainPrefixedToolName(input.name.trim(), availableNames);
     }
-    if (toolName === flowTool.name && typeof input?.toolName === 'string' && input.toolName.trim()) {
-      return input.toolName.trim();
+    if (normalizedOuter === flowTool.name && typeof input?.toolName === 'string' && input.toolName.trim()) {
+      return normalizeDomainPrefixedToolName(input.toolName.trim(), availableNames);
     }
-    return toolName;
+    return normalizedOuter;
   }
 
   function validateMcpTargetPrepared(run: Run, prepared: PreparedRun, targetName: string) {
@@ -1788,7 +1851,7 @@ export function createTools(
 
   function validatePrepared(run: Run, prepared: PreparedRun, context?: ValidatePreparedContext) {
     if (prepared.metadata?.authorizationStamp !== coreGrantStamp(run)) throw new HostError('TOOL_GRANT_CHANGED');
-    const targetName = resolveTargetToolName(context?.toolName, context?.input);
+    const targetName = resolveTargetToolName(prepared, context?.toolName, context?.input);
     if (targetName) {
       validateMcpTargetPrepared(run, prepared, targetName);
     }
@@ -2082,21 +2145,23 @@ export function createTools(
       const index = preparedIndices.get(execution.prepared);
       if (!index) throw new HostError('TOOL_NOT_AVAILABLE', { toolName: name });
       const parsed = parseToolArguments(TOOL_CALL_NAME, toolCallSchema, input, toolCallInputSchema);
+      const availableSet = new Set(index.all.map((spec) => spec.name));
+      const normalizedTarget = normalizeDomainPrefixedToolName(parsed.name, availableSet);
       if (
-        DISCOVERY_TOOL_NAMES.has(parsed.name) ||
-        parsed.name === flowTool.name ||
-        parsed.name === 'review_propose_memory'
+        DISCOVERY_TOOL_NAMES.has(normalizedTarget) ||
+        normalizedTarget === flowTool.name ||
+        normalizedTarget === 'review_propose_memory'
       ) {
         throw new HostError('TOOL_NOT_AVAILABLE', { toolName: parsed.name });
       }
-      if (!index.all.some((spec) => spec.name === parsed.name)) {
+      if (!availableSet.has(normalizedTarget)) {
         throw new HostError('TOOL_NOT_AVAILABLE', {
           toolName: parsed.name,
           hint: `Available deferred tools: ${index.deferred.map((spec) => spec.name).join(', ')}`,
         });
       }
       const targetArgs = (parsed.arguments ?? {}) as Data;
-      return perform(execution, key, parsed.name, targetArgs, intent);
+      return perform(execution, key, normalizedTarget, targetArgs, intent);
     }
 
     // Session-level Plan Mode hard read-only guard: blocks all mutating tools until exited.
@@ -2150,15 +2215,20 @@ export function createTools(
 
     if (name === flowTool.name) {
       const stepId = text(input.stepId, 'stepId', 120);
-      const target = text(input.toolName, 'toolName', 200);
+      const rawTarget = text(input.toolName, 'toolName', 200);
+      const deferredList = Array.isArray(execution.prepared.metadata?.deferredToolNames)
+        ? (execution.prepared.metadata.deferredToolNames as string[])
+        : [];
+      const availableToolNames = new Set([
+        ...(execution.prepared.tools ?? []).map((tool) => tool.name),
+        ...deferredList,
+      ]);
+      const target = normalizeDomainPrefixedToolName(rawTarget, availableToolNames);
       validateMcpTargetPrepared(execution.run, execution.prepared, target);
       const steps = execution.prepared.metadata?.steps;
       const step = Array.isArray(steps)
         ? (steps as FlowStep[]).find((item) => item.id === stepId && item.kind === 'tool')
         : undefined;
-      const deferredList = Array.isArray(execution.prepared.metadata?.deferredToolNames)
-        ? (execution.prepared.metadata.deferredToolNames as string[])
-        : [];
       const targetAvailable =
         execution.prepared.tools?.some((tool) => tool.name === target) ||
         deferredList.includes(target) ||
@@ -2179,16 +2249,44 @@ export function createTools(
       )
         throw new HostError('FLOW_STEP_NOT_ALLOWED', { stepId });
       const isDagExecution = execution.prepared.metadata?.executionMode === 'dag';
-      const stepKey = isDagExecution ? digest([execution.run.id, stepId, key]) : digest([execution.run.id, stepId]);
+      const targetMcp = mcp.find(target);
+      const targetMcpDestructive =
+        targetMcp !== undefined &&
+        (targetMcp.tool.annotations?.destructiveHint === true ||
+          destructiveToolPattern.test(targetMcp.tool.name) ||
+          destructiveToolPattern.test(target));
+      const isReadOnlyTarget =
+        workspaceReadTools.has(target) ||
+        target === WEB_FETCH_SPEC.name ||
+        target === WEB_SEARCH_SPEC.name ||
+        (targetMcp?.tool.annotations?.readOnlyHint === true && !targetMcpDestructive) ||
+        target === BROWSER_OPEN_SPEC.name ||
+        target === BROWSER_SNAPSHOT_SPEC.name ||
+        target === BROWSER_READ_SPEC.name ||
+        target === BROWSER_SCREENSHOT_SPEC.name;
+      const allowRepeat = isDagExecution || step.repeatable === true || isReadOnlyTarget;
+      const stepKey = allowRepeat ? digest([execution.run.id, stepId, key]) : digest([execution.run.id, stepId]);
       if (store.get('flow_tool_steps', stepKey)) throw new HostError('FLOW_STEP_ALREADY_STARTED', { stepId });
       store.put('flow_tool_steps', { id: stepKey, runId: execution.run.id, stepId, toolReceiptId: key });
+      let intentRecorded = false;
+      const trackedIntent = () => {
+        intentRecorded = true;
+        intent();
+      };
       try {
-        const result = await perform(execution, key, target, object(input.arguments, 'arguments'), intent);
+        const result = await perform(execution, key, target, object(input.arguments, 'arguments'), trackedIntent);
         if (!isDagExecution) recordFlowStep(execution.prepared, stepId, step.required, 'succeeded');
         return result;
       } catch (cause) {
         const error = cause instanceof HostError ? cause.code : 'TOOL_EXECUTION_FAILED';
-        if (!isDagExecution) recordFlowStep(execution.prepared, stepId, step.required, 'failed', error);
+        // Only release the single-use step lock when local argument validation fails BEFORE any
+        // side-effect intent was recorded. Authorization/approval/policy failures retain the lock
+        // and record the failure so flow_report_no_update cannot whitewash denied required steps.
+        if (!intentRecorded && RETRYABLE_PRE_INTENT_VALIDATION_ERRORS.has(error)) {
+          store.remove('flow_tool_steps', stepKey);
+        } else if (!isDagExecution) {
+          recordFlowStep(execution.prepared, stepId, step.required, 'failed', error);
+        }
         throw cause;
       }
     }
@@ -2242,7 +2340,22 @@ export function createTools(
     }
     if (name === READ_IMAGE_SPEC.name) {
       intent();
-      return executeReadImage(store, execution, effectiveReadGrants, input, runPolicy, extras?.dataRoot);
+      const runHasBrowserAccess =
+        allowHostMcpAndCua &&
+        Boolean(browser?.isEnabled() && resolveRunBrowserProfile(store, execution.run, nonOwnerRun));
+      const allowedScreenshotPaths =
+        runHasBrowserAccess && Array.isArray(execution.prepared.metadata?.browserScreenshotPaths)
+          ? (execution.prepared.metadata.browserScreenshotPaths as string[])
+          : [];
+      return executeReadImage(
+        store,
+        execution,
+        effectiveReadGrants,
+        input,
+        runPolicy,
+        extras?.dataRoot,
+        allowedScreenshotPaths,
+      );
     }
     if (name === LIST_FILES_SPEC.name) {
       intent();
@@ -3151,6 +3264,9 @@ export function createTools(
       const reason = parsed.reason?.trim().slice(0, 400);
       intent();
       store.put('flow_no_update_stage', { id: execution.run.id, ...(reason ? { reason } : {}) });
+      if (name === FLOW_NO_UPDATE_SPEC.name) {
+        markFlowEarlyExit(execution.prepared, reason);
+      }
       return { recorded: true, quiet: true };
     }
 
@@ -3380,6 +3496,24 @@ export function createTools(
       intent();
       const browserResult = await browser.executeTool(name, validatedInput, ctx);
       if (
+        name === BROWSER_SCREENSHOT_SPEC.name &&
+        browserResult &&
+        typeof browserResult === 'object' &&
+        !Array.isArray(browserResult) &&
+        typeof (browserResult as Data).path === 'string'
+      ) {
+        const shotPath = (browserResult as Data).path as string;
+        const existingShots = Array.isArray(execution.prepared.metadata?.browserScreenshotPaths)
+          ? (execution.prepared.metadata.browserScreenshotPaths as string[])
+          : [];
+        if (!existingShots.includes(shotPath)) {
+          execution.prepared.metadata = {
+            ...execution.prepared.metadata,
+            browserScreenshotPaths: [...existingShots, shotPath],
+          };
+        }
+      }
+      if (
         canStagePersistentBrowserAuth &&
         browserResult &&
         typeof browserResult === 'object' &&
@@ -3601,13 +3735,26 @@ export function createTools(
           throw new HostError('TOOL_GRANT_CHANGED');
         }
         const latestFound = mcp.find(name);
-        const currentMcpStamp = latestFound ? mcpToolSecurityStamp(execution.run, latestFound) : null;
+        if (!latestFound) throw new HostError('TOOL_GRANT_CHANGED');
+        const currentMcpStamp = mcpToolSecurityStamp(execution.run, latestFound);
         if (digest(approvedMcpStamp) !== digest(currentMcpStamp)) throw new HostError('TOOL_GRANT_CHANGED');
+        if (
+          latestFound.tool.schemaDigest !== found.tool.schemaDigest &&
+          classifyMcpToolSchemaChange(found.tool, latestFound.tool).kind !== 'safe'
+        ) {
+          throw new HostError('TOOL_GRANT_CHANGED');
+        }
         intent();
       },
       executorKey,
     );
-    if (result.isError === true) throw new HostError('MCP_RESULT_UNKNOWN', { needsVerification: true });
+    if (result.isError === true) {
+      throw new HostError('MCP_TOOL_ERROR', {
+        toolName: found.tool.name,
+        serverName: found.server.name,
+        message: extractMcpErrorText(result),
+      });
+    }
     if (execution.recordUiBlock) {
       const uiBlocks = await extractToolUiBlocks(found, input, result, mcp, execution.signal, executorKey);
       for (const block of uiBlocks) execution.recordUiBlock(block);
@@ -3615,19 +3762,23 @@ export function createTools(
     return result;
   }
 
-  async function callTool(execution: Execution, attemptId: string, callId: string, name: string, input: Data) {
-    const isDirect = execution.prepared.tools?.some((tool) => tool.name === name) === true;
+  async function callTool(execution: Execution, attemptId: string, callId: string, rawName: string, input: Data) {
+    const directNames = new Set((execution.prepared.tools ?? []).map((tool) => tool.name));
     const deferredList = Array.isArray(execution.prepared.metadata?.deferredToolNames)
       ? (execution.prepared.metadata.deferredToolNames as string[])
       : [];
+    const availableNames = new Set([...directNames, ...deferredList]);
+    const name = normalizeDomainPrefixedToolName(rawName, availableNames);
+    const isDirect = directNames.has(name);
     const isDeferred = deferredList.includes(name);
     const isLegacyBrowserAlias =
       LEGACY_BROWSER_TOOL_NAMES.has(name) &&
       execution.prepared.tools?.some((tool) => tool.name === BROWSER_OPEN_SPEC.name) === true;
     if (!isDirect && !isDeferred && !isLegacyBrowserAlias)
-      throw new HostError('TOOL_NOT_AVAILABLE', { toolName: name });
+      throw new HostError('TOOL_NOT_AVAILABLE', { toolName: rawName });
 
-    const effectiveName = name === TOOL_CALL_NAME && typeof input.name === 'string' ? input.name : name;
+    const rawEffectiveName = name === TOOL_CALL_NAME && typeof input.name === 'string' ? input.name : name;
+    const effectiveName = normalizeDomainPrefixedToolName(rawEffectiveName, availableNames);
     const maxInputChars =
       effectiveName === RENDER_HTML_PREVIEW_SPEC.name
         ? MAX_HTML_PREVIEW_BYTES + 4096

@@ -584,6 +584,40 @@ export function executeToolSearch(deferred: readonly BuiltinToolSpec[], rawArgs:
   };
 }
 
+const KNOWN_TOOL_DOMAIN_PREFIXES = new Set([
+  'meta',
+  'web',
+  'browser',
+  'workspace',
+  'docs',
+  'code',
+  'memory',
+  'session',
+  'schedule',
+  'flow_bot',
+  'channel',
+  'settings',
+  'computer',
+  'mcp',
+]);
+
+/**
+ * Normalizes model-hallucinated domain-prefixed tool names (such as `meta.read_tool_result`
+ * or `web.web_fetch`) back to their canonical registered tool name when the unprefixed tool
+ * exists in the current authorized set.
+ */
+export function normalizeDomainPrefixedToolName(name: string, availableNames: ReadonlySet<string>): string {
+  if (availableNames.has(name)) return name;
+  const dot = name.indexOf('.');
+  if (dot <= 0 || dot !== name.lastIndexOf('.')) return name;
+  const prefix = name.slice(0, dot).trim().toLowerCase();
+  const base = name.slice(dot + 1).trim();
+  if (KNOWN_TOOL_DOMAIN_PREFIXES.has(prefix) && base && availableNames.has(base)) {
+    return base;
+  }
+  return name;
+}
+
 export function executeToolDescribe(available: readonly BuiltinToolSpec[], rawArgs: unknown): Data {
   const input = parseToolArguments(
     TOOL_DESCRIBE_NAME,
@@ -593,11 +627,13 @@ export function executeToolDescribe(available: readonly BuiltinToolSpec[], rawAr
   );
   const requested = [...new Set([...(input.names ?? []), ...(input.name ? [input.name] : [])])];
   const byName = new Map(available.map((spec) => [spec.name, spec]));
+  const availableNames = new Set(byName.keys());
   const tools: Data[] = [];
   const notFound: string[] = [];
 
   for (const name of requested) {
-    const spec = byName.get(name);
+    const resolved = normalizeDomainPrefixedToolName(name, availableNames);
+    const spec = byName.get(resolved);
     if (!spec) {
       notFound.push(name);
       continue;

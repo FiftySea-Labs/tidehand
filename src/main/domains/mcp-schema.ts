@@ -448,9 +448,26 @@ export function validateToolArguments(value: unknown, shape: unknown): void {
   const root = shape as Data;
   const tracker: ValidationFailure = { path: '', reason: '' };
   if (!validateNode(input, root, root, 0, new Set(), '', tracker)) {
-    throw new HostError(
-      'MCP_INVALID_TOOL_INPUT',
-      tracker.reason ? { field: tracker.path || 'arguments', reason: tracker.reason } : undefined,
-    );
+    const requiredKeys = Array.isArray(root.required)
+      ? root.required.filter((k): k is string => typeof k === 'string')
+      : [];
+    const allowedKeys =
+      root.properties && typeof root.properties === 'object' && !Array.isArray(root.properties)
+        ? Object.keys(root.properties as Data).slice(0, 20)
+        : [];
+    const receivedKeys = Object.keys(input).slice(0, 20);
+    const missingRequired = requiredKeys.filter((k) => !Object.hasOwn(input, k));
+    const hintParts: string[] = [];
+    if (missingRequired.length > 0) hintParts.push(`Missing required field(s): ${missingRequired.join(', ')}.`);
+    if (allowedKeys.length > 0) hintParts.push(`Expected top-level keys: ${allowedKeys.join(', ')}.`);
+    if (receivedKeys.length > 0) hintParts.push(`Received keys: ${receivedKeys.join(', ')}.`);
+    throw new HostError('MCP_INVALID_TOOL_INPUT', {
+      field: tracker.path || 'arguments',
+      ...(tracker.reason ? { reason: tracker.reason } : {}),
+      ...(requiredKeys.length > 0 ? { requiredKeys } : {}),
+      ...(allowedKeys.length > 0 ? { allowedKeys } : {}),
+      receivedKeys,
+      ...(hintParts.length > 0 ? { hint: hintParts.join(' ') } : {}),
+    });
   }
 }

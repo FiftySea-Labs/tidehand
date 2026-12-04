@@ -250,9 +250,9 @@ export function SelectMenu(props: {
             onPointerDown={(event) => event.stopPropagation()}
             onPointerLeave={() => setHighlightIndex(-1)}
           >
-            <For each={props.options}>
+            <For each={props.options} keyed={(item) => item.value}>
               {(item, index) => {
-                const isSelected = () => item.value === props.value;
+                const isSelected = () => item().value === props.value;
                 const isHighlighted = () => index() === highlightIndex();
                 const optionClass = () =>
                   ['select-menu-option', isSelected() ? 'is-selected' : '', isHighlighted() ? 'is-highlighted' : '']
@@ -263,16 +263,16 @@ export function SelectMenu(props: {
                     type="button"
                     role="option"
                     data-option-index={index()}
-                    data-value={item.value}
+                    data-value={item().value}
                     aria-selected={isSelected() ? 'true' : 'false'}
-                    disabled={item.disabled}
+                    disabled={item().disabled}
                     class={optionClass()}
                     onPointerEnter={() => {
-                      if (!item.disabled) setHighlightIndex(index());
+                      if (!item().disabled) setHighlightIndex(index());
                     }}
                     onClick={(event) => {
                       event.stopPropagation();
-                      chooseOption(item);
+                      chooseOption(item());
                     }}
                   >
                     <span class="select-menu-option-main">
@@ -280,8 +280,8 @@ export function SelectMenu(props: {
                         <span class="select-menu-dot" aria-hidden="true" />
                       </Show>
                       <span class="select-menu-option-copy">
-                        <span class="select-menu-option-label">{item.label}</span>
-                        <Show when={item.description}>
+                        <span class="select-menu-option-label">{item().label}</span>
+                        <Show when={item().description}>
                           {(desc) => <small class="select-menu-option-desc">{desc()}</small>}
                         </Show>
                       </span>

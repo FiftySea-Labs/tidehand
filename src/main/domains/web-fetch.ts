@@ -20,10 +20,10 @@ export const webFetchSchema = z.strictObject({
   maxChars: z
     .number()
     .int()
-    .min(500)
+    .min(100)
     .max(HARD_MAX_CHARS)
     .optional()
-    .describe('Max characters to return in this page (default 16000, max 40000).'),
+    .describe('Max characters to return in this page (default 16000, min 100, max 40000).'),
 });
 
 export const WEB_FETCH_SPEC = defineBuiltinTool({

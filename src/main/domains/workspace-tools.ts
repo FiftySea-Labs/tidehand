@@ -548,6 +548,7 @@ export function executeReadImage(
   rawInput: Data,
   principalPolicy?: PrincipalAclPolicy,
   dataRoot?: string,
+  allowedScreenshotPaths: readonly string[] = [],
 ): Data {
   const input = parseToolArguments(READ_IMAGE_SPEC.name, readImageSchema, rawInput, READ_IMAGE_SPEC.inputSchema);
   const runOutputDir =
@@ -556,13 +557,49 @@ export function executeReadImage(
       : undefined;
   const ws = resolveExecutorWorkspace(store, execution.run, principalPolicy, dataRoot, runOutputDir);
   const runDirs = Array.isArray(execution.prepared.metadata?.runDirectoryPaths)
-    ? (execution.prepared.metadata.runDirectoryPaths as string[])
+    ? [...(execution.prepared.metadata.runDirectoryPaths as string[])]
     : [];
-  const roots = resolveAuthorizedReadRoots(execution.run, ws, activeGrants, runDirs);
-  const { realPath, matchedRoot } = resolveScopedTarget(input.path, ws, roots);
-  const rel = relative(matchedRoot.root, realPath).replace(/\\/g, '/');
-  if (!rel || rel.startsWith('..') || isSensitiveWorkspacePath(rel)) {
-    throw new HostError('SENSITIVE_PATH_BLOCKED');
+  // Allow image inspection inside the run's isolated output directory even when the Flow/BOT
+  // has no bound workspace folder.
+  if (runOutputDir) runDirs.push(runOutputDir);
+
+  // Also allow inspecting exact managed browser screenshots captured during THIS run only,
+  // preventing cross-session access to screenshots from unrelated runs or profiles.
+  let matchedScreenshotRealPath: string | undefined;
+  if (allowedScreenshotPaths.length > 0 && isAbsolute(input.path)) {
+    try {
+      const candidateReal = realpathSync(resolve(input.path));
+      for (const allowedPath of allowedScreenshotPaths) {
+        try {
+          if (realpathSync(resolve(allowedPath)) === candidateReal) {
+            matchedScreenshotRealPath = candidateReal;
+            break;
+          }
+        } catch {
+          // Ignore stale/deleted screenshot paths.
+        }
+      }
+    } catch {
+      // Fall through to standard scoped root resolution / RESOURCE_OUT_OF_SCOPE.
+    }
+  }
+
+  let realPath: string;
+  let rel: string;
+  if (matchedScreenshotRealPath) {
+    realPath = matchedScreenshotRealPath;
+    rel = basename(realPath);
+    if (!rel || isSensitiveWorkspacePath(rel)) {
+      throw new HostError('SENSITIVE_PATH_BLOCKED');
+    }
+  } else {
+    const roots = resolveAuthorizedReadRoots(execution.run, ws, activeGrants, runDirs);
+    const scoped = resolveScopedTarget(input.path, ws, roots);
+    realPath = scoped.realPath;
+    rel = relative(scoped.matchedRoot.root, realPath).replace(/\\/g, '/');
+    if (!rel || rel.startsWith('..') || isSensitiveWorkspacePath(rel)) {
+      throw new HostError('SENSITIVE_PATH_BLOCKED');
+    }
   }
 
   let info;
