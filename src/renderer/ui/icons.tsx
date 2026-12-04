@@ -86,6 +86,7 @@ import X from 'reicon/icons/X';
 export const icons = {
   alertCircle: AlertCircle,
   archive: ArchiveBox,
+  arrowUp: ArrowUp,
   back: ArrowLeft,
   send: ArrowUp,
   arrowUpRight: ArrowUpRight,

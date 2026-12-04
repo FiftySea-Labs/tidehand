@@ -1,5 +1,6 @@
 import {
   buildAssistantFoldSummary,
+  deriveTurnNavEntries,
   isAssistantMessageCollapsible,
   shouldAutoCollapseUserMessage,
   type StructuredContextRef,
@@ -24,6 +25,8 @@ import { Icon } from '../../ui/icons';
 import { ErrorNotice, Loading, timestamp } from '../../ui/live';
 import { StreamingIndicator } from '../../ui/StreamingIndicator';
 import { createChatScrollController } from '../../shared/execution/chat-scroll';
+import { createConversationNavGuide } from '../../shared/execution/createConversationNavGuide';
+import { ConversationNavOverlay } from '../../shared/execution/TurnNavRail';
 import { consumeJumpMessage } from '../library/library-helpers';
 import { ImageGenerationBlock } from '../../shared/execution/ImageGenerationBlock';
 import { InlineAttentionCard } from '../../shared/execution/InlineAttentionCard';
@@ -106,6 +109,22 @@ export function GroupChatPage(props: {
     props.groupChat.memberBotIds.map((id) => botsById().get(id)).filter((b): b is Bot => Boolean(b)),
   );
   const transcript = createMemo(() => messages.data()?.items ?? []);
+  const navTurns = createMemo(() =>
+    deriveTurnNavEntries(
+      transcript().map((msg) => ({
+        id: msg.id,
+        role: msg.sender.kind === 'user' ? 'user' : msg.sender.kind === 'system' ? 'system' : 'assistant',
+        text: msg.text,
+        createdAt: msg.createdAt,
+        senderLabel: msg.sender.kind === 'user' ? msg.sender.displayName || undefined : undefined,
+      })),
+    ),
+  );
+  const navGuide = createConversationNavGuide({
+    sessionKey: () => (selectedSessionId() ? `${props.groupChat.id}:${selectedSessionId()}` : undefined),
+    turns: navTurns,
+    scrollController,
+  });
 
   const sessionRuns = createMemo(() => {
     const sid = selectedSessionId();
@@ -137,6 +156,7 @@ export function GroupChatPage(props: {
   function bindScrollRef(el: HTMLDivElement) {
     groupScrollEl = el;
     scrollController.attach(el);
+    navGuide.bindScroller(el);
   }
 
   createEffect(
@@ -283,7 +303,9 @@ export function GroupChatPage(props: {
           onCreate={createSession}
         />
       }
+      scrollStageRef={(el) => navGuide.bindStage(el)}
       scrollRef={bindScrollRef}
+      scrollOverlay={<ConversationNavOverlay guide={navGuide} />}
       panel={props.panel}
       inspectorActions={
         <div class="inspector-more-wrap">

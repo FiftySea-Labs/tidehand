@@ -42,6 +42,8 @@ export function WorkspaceLayout(
     actions?: JSX.Element;
     inspectorActions?: JSX.Element;
     scrollRef?: (element: HTMLDivElement) => void;
+    scrollStageRef?: (element: HTMLDivElement) => void;
+    scrollOverlay?: JSX.Element;
     inspector: JSX.Element;
     footer?: JSX.Element;
   }>,
@@ -152,8 +154,11 @@ export function WorkspaceLayout(
         <Show
           when={props.splitBody}
           fallback={
-            <div class={['entity-scroll', { 'is-full-bleed': Boolean(props.fullBleed) }]} ref={props.scrollRef}>
-              {props.children}
+            <div class="entity-scroll-stage" ref={props.scrollStageRef}>
+              <div class={['entity-scroll', { 'is-full-bleed': Boolean(props.fullBleed) }]} ref={props.scrollRef}>
+                {props.children}
+              </div>
+              {props.scrollOverlay}
             </div>
           }
         >
