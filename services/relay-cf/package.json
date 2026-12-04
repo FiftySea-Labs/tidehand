@@ -2,6 +2,7 @@
   "name": "@tidehand/relay-cf",
   "version": "0.1.0",
   "private": true,
+  "license": "Apache-2.0",
   "type": "module",
   "description": "Official zero-knowledge TideHand WebSocket relay on Cloudflare Workers + Durable Objects (WebSocket Hibernation + SQLite).",
   "scripts": {

@@ -46,6 +46,8 @@ WORKDIR /app
 COPY --from=builder --chown=root:root /runtime-deps/package.json /app/package.json
 COPY --from=builder --chown=root:root /runtime-deps/node_modules /app/node_modules
 COPY --from=builder --chown=root:root /build/dist/relay.mjs /app/dist/relay.mjs
+COPY --chown=root:root LICENSE /app/LICENSE
+COPY --chown=root:root NOTICE /app/NOTICE
 RUN mkdir -p /data && \
     chown 1000:1000 /data && \
     chmod 700 /data

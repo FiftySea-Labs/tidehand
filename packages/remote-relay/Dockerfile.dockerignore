@@ -1,6 +1,8 @@
 # BuildKit Dockerfile-scoped ignore rules for `@tidehand/remote-relay`.
 # Allowlists only the i18n, protocol, and relay packages needed to bundle `dist/relay.mjs`.
 *
+!LICENSE
+!NOTICE
 !packages/i18n/package.json
 !packages/i18n/src/
 !packages/i18n/src/**

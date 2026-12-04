@@ -2,6 +2,7 @@
   "name": "@tidehand/telemetry",
   "version": "0.1.0",
   "private": true,
+  "license": "Apache-2.0",
   "type": "module",
   "description": "Zero-dependency shared redaction engine, privacy consent gate, strict allowlist schema, persistent offline queue, and Sentry Envelope v4 crash reporter for TideHand desktop, mobile, and edge services.",
   "main": "./src/index.ts",

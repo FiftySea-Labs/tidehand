@@ -82,6 +82,6 @@ Release notes are generated automatically from categorized PR labels via `.githu
 
 ## Licensing of Contributions
 
-TideHand is licensed under the [Apache License 2.0](../LICENSE). Under Section 5 of the Apache License 2.0, any contribution you intentionally submit for inclusion in TideHand is accepted under the Apache-2.0 license terms — no separate CLA is required.
+TideHand is licensed under the [Apache License 2.0](../LICENSE) (with attribution notices in [NOTICE](../NOTICE)). Under Section 5 of the Apache License 2.0, any contribution you intentionally submit for inclusion in TideHand is accepted under the Apache-2.0 license terms — no separate CLA is required.
 
 Please follow the [Code of Conduct](CODE_OF_CONDUCT.md) in all community interactions.

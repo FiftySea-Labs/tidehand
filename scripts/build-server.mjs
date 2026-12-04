@@ -1,5 +1,5 @@
 import { builtinModules } from 'node:module';
-import { chmodSync, readFileSync, rmSync } from 'node:fs';
+import { chmodSync, copyFileSync, readFileSync, rmSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { build } from 'vite';
 import { createViteBuildDefines, resolveBuildInfo } from './build-info.mjs';
@@ -62,6 +62,8 @@ export async function buildHeadlessServer(mode = 'production') {
   } catch {
     // Non-POSIX filesystems ignore chmod.
   }
+  copyFileSync(resolve(root, 'LICENSE'), resolve(root, 'out/server/LICENSE'));
+  copyFileSync(resolve(root, 'NOTICE'), resolve(root, 'out/server/NOTICE'));
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) {

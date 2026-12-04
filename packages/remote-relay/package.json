@@ -2,6 +2,7 @@
   "name": "@tidehand/remote-relay",
   "version": "0.1.0",
   "private": true,
+  "license": "Apache-2.0",
   "type": "module",
   "description": "Zero-knowledge dumb WebSocket relay and pairing exchange kernel for TideHand (zero Electron or DB dependencies).",
   "main": "./src/index.ts",

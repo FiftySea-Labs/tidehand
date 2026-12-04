@@ -33,7 +33,7 @@ node tests/provider-desktop-smoke.mjs
 
 ## 开源与自建中继边界
 
-TideHand 全部代码（桌面宿主、移动端应用、端到端加密远程协议与中继服务）基于 [Apache-2.0 协议](../LICENSE) 完整开源：
+TideHand 全部代码（桌面宿主、移动端应用、端到端加密远程协议与中继服务）基于 [Apache-2.0 协议](../LICENSE) 完整开源（依据第 4(d) 条的署名声明详见 [NOTICE](../NOTICE)）：
 
 - **自建零知识中继**：可通过 Docker（`packages/remote-relay`）或 Cloudflare Workers（`services/relay-cf`）自行部署中继，并直接接入官方桌面端与移动端。详见[自建中继指南](self-hosted-relay.md)。
 - **官方构建完整性**：官方桌面与移动安装包强制系统代码签名与离线 RSA-SHA256 热更新验签；自建中继仅转发端到端加密密文，无法下发未签名更新。

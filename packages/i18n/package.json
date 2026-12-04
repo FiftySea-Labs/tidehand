@@ -2,6 +2,7 @@
   "name": "@tidehand/i18n",
   "version": "0.1.0",
   "private": true,
+  "license": "Apache-2.0",
   "type": "module",
   "description": "Shared zero-dependency typed internationalization engine, catalogs, formatters, and error mappers for TideHand desktop, main process, and mobile.",
   "main": "./src/index.ts",

@@ -60,7 +60,7 @@ TideHand 全部发布与线上部署均采用**人工点击触发**机制（在 
 - **触发方式**：在 **Actions → Publish Relay Docker Image → Run workflow** 手动启动，或推送 `relay-vX.Y.Z` / `vX.Y.Z` Tag（PR 仅跑单测与容器冒烟，不发布）。
 - 通过单测与非 root 容器 `/healthz` 冒烟校验后：
   - `push: true` 时向 Docker Hub 推送 `linux/amd64` + `linux/arm64` 多架构镜像；
-  - `publish_github_release: true` 时打包独立部署归档 `tidehand-relay-<version>-bundle.tar.gz`（含 `dist/relay.mjs`、`docker-compose.yml`、`.env.example`、`Caddyfile`、`README.md` 与 `self-hosted-relay.md`）+ `.sha256` 上传至 GitHub Release `relay-v<version>`。
+  - `publish_github_release: true` 时打包独立部署归档 `tidehand-relay-<version>-bundle.tar.gz`（含 `dist/relay.mjs`、`LICENSE`、`NOTICE`、`docker-compose.yml`、`.env.example`、`Caddyfile`、`README.md` 与 `self-hosted-relay.md`）+ `.sha256` 上传至 GitHub Release `relay-v<version>`。
 
 ### Cloudflare Workers（`Deploy Cloudflare Workers` — `.github/workflows/deploy-remote-workers.yml`）
 

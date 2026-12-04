@@ -82,6 +82,6 @@ GitHub Release Notes 由 `.github/release.yml` 按 PR 标签自动分类生成�
 
 ## 贡献授权说明
 
-TideHand 采用 [Apache License 2.0](../LICENSE) 开源协议。依据 Apache-2.0 第 5 条，你主动提交至本仓库的任何贡献均默认按 Apache-2.0 协议授权，**无需额外签署 CLA**。
+TideHand 采用 [Apache License 2.0](../LICENSE) 开源协议（署名声明见 [NOTICE](../NOTICE)）。依据 Apache-2.0 第 5 条，你主动提交至本仓库的任何贡献均默认按 Apache-2.0 协议授权，**无需额外签署 CLA**。
 
 参与社区讨论与协作时请遵守 [社区行为准则](CODE_OF_CONDUCT.zh.md)。

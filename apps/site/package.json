@@ -2,6 +2,7 @@
   "name": "@tidehand/site",
   "version": "0.1.0",
   "private": true,
+  "license": "Apache-2.0",
   "type": "module",
   "description": "Official TideHand landing page built with Astro and SolidJS islands.",
   "scripts": {

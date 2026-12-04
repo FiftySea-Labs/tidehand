@@ -60,7 +60,7 @@ All manual release runs default to **`draft: true`** so maintainers can inspect 
 - **Trigger**: **Actions → Publish Relay Docker Image → Run workflow**, or push tag `relay-vX.Y.Z` (or `vX.Y.Z`).
 - Runs protocol/relay unit tests and a non-root container `/healthz` smoke test, then:
   - Pushes multi-arch (`linux/amd64`, `linux/arm64`) Docker images to Docker Hub when `push: true`.
-  - Uploads standalone deployment bundle `tidehand-relay-<version>-bundle.tar.gz` (containing `dist/relay.mjs`, `docker-compose.yml`, `.env.example`, `Caddyfile`, `README.md`, and `self-hosted-relay.md`) + `.sha256` to GitHub Release `relay-v<version>`.
+  - Uploads standalone deployment bundle `tidehand-relay-<version>-bundle.tar.gz` (containing `dist/relay.mjs`, `LICENSE`, `NOTICE`, `docker-compose.yml`, `.env.example`, `Caddyfile`, `README.md`, and `self-hosted-relay.md`) + `.sha256` to GitHub Release `relay-v<version>`.
 
 ### Cloudflare Workers (`Deploy Cloudflare Workers` — `.github/workflows/deploy-remote-workers.yml`)
 

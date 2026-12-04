@@ -116,6 +116,8 @@ jobs:
             exit 1
           fi
           echo "Verified non-root UID: $uid"
+          docker run --rm --entrypoint sh tidehand-relay:ci-test -c 'test -f /app/LICENSE && test -f /app/NOTICE'
+          echo "Verified /app/LICENSE and /app/NOTICE in container image"
 
           docker run -d --name relay-smoke -p 127.0.0.1:18787:8787 \
             -e TIDEHAND_RELAY_HOST=0.0.0.0 \
@@ -260,6 +262,8 @@ jobs:
             echo "labels<<EOF_LABELS"
             echo "org.opencontainers.image.title=TideHand Relay"
             echo "org.opencontainers.image.description=Zero-knowledge encrypted WebSocket relay and pairing exchange for TideHand"
+            echo "org.opencontainers.image.vendor=FiftySea Labs"
+            echo "org.opencontainers.image.licenses=Apache-2.0"
             echo "org.opencontainers.image.source=${repo_url}"
             echo "org.opencontainers.image.url=${repo_url}"
             echo "org.opencontainers.image.documentation=${repo_url}/blob/main/docs/self-hosted-relay.md"
@@ -387,6 +391,8 @@ jobs:
 
           cp packages/remote-relay/dist/relay.mjs "$stage_dir/dist/relay.mjs"
           cp packages/remote-relay/package.json "$stage_dir/package.json"
+          cp LICENSE "$stage_dir/LICENSE"
+          cp NOTICE "$stage_dir/NOTICE"
           cp packages/remote-relay/docker-compose.yml "$stage_dir/docker-compose.yml"
           cp packages/remote-relay/.env.example "$stage_dir/.env.example"
           cp packages/remote-relay/Caddyfile "$stage_dir/Caddyfile"

@@ -28,7 +28,7 @@ node tests/provider-desktop-smoke.mjs
 
 ## Open-Source & Self-Hosted Relay Boundary
 
-TideHand's full codebase (desktop host, mobile app, E2EE remote protocol, and relay server) is open source under the [Apache-2.0 License](LICENSE) for transparency and auditability:
+TideHand's full codebase (desktop host, mobile app, E2EE remote protocol, and relay server) is open source under the [Apache-2.0 License](LICENSE) (see [NOTICE](NOTICE) for attribution notices under Section 4(d)) for transparency and auditability:
 
 - **Self-hosted relay**: You can self-host the zero-knowledge relay using Docker (`packages/remote-relay`) or Cloudflare Workers (`services/relay-cf`) and connect it directly to the official TideHand Desktop and Mobile apps. See [the self-hosted relay guide](docs/self-hosted-relay.md).
 - **Official binary integrity**: Official Desktop and Mobile builds always enforce OS code signing and offline RSA-SHA256 OTA signature verification; self-hosted relays only forward E2EE traffic and cannot push unsigned updates.

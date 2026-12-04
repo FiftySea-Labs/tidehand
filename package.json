@@ -3,6 +3,7 @@
   "productName": "TideHand",
   "version": "0.1.0",
   "private": true,
+  "license": "Apache-2.0",
   "description": "A desktop workspace for BOTs and Flows.",
   "main": "out/main/index.cjs",
   "packageManager": "pnpm@10.34.9",
