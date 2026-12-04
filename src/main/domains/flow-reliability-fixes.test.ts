@@ -1469,3 +1469,221 @@ test('tool_call and invoke_flow_tool normalize flattened arguments, input alias,
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('invoke_flow_tool unlocks deterministic remote MCP validation errors and direct bound-tool calls reconcile unique single-turn steps without bypassing policy denials', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'tidehand-flow-step-reconcile-'));
+  const mcpSrv = await startMockHttpMcp([
+    {
+      name: 'create_pages',
+      description: 'Create pages in a database.',
+      inputSchema: {
+        type: 'object',
+        properties: { title: { type: 'string' } },
+        required: ['title'],
+      },
+      annotations: { readOnlyHint: false, destructiveHint: false },
+    },
+    {
+      name: 'update_cursor',
+      description: 'Update cursor page.',
+      inputSchema: {
+        type: 'object',
+        properties: { value: { type: 'string' } },
+        required: ['value'],
+      },
+      annotations: { readOnlyHint: false, destructiveHint: false },
+    },
+  ]);
+
+  try {
+    const store = openWorkspace(dir);
+    const runtime = createRuntime(store);
+    const domains = createDomains(store, runtime.runs, undefined, undefined, { root: dir });
+    const saved = (await domains.handlers['tools.save']!({
+      name: 'Docs',
+      transport: 'http',
+      url: mcpSrv.url,
+      authKind: 'none',
+      enabled: true,
+    })) as { id: string; version: number };
+    const tested = (await domains.handlers['tools.testConnection']!({
+      id: saved.id,
+      expectedVersion: saved.version,
+    })) as { tools: Array<{ name: string; qualifiedName: string }> };
+    const createQ = tested.tools.find((t) => t.name === 'create_pages')!.qualifiedName;
+    const updateQ = tested.tools.find((t) => t.name === 'update_cursor')!.qualifiedName;
+
+    // Flow 1: Unique tool binding per step, non-repeatable required steps s4 and s6.
+    const flow1 = domains.handlers['flows.save']!({
+      name: 'Batch Publish Flow',
+      goal: 'Create records and update cursor.',
+      permissionPolicy: 'trusted',
+      steps: [
+        { id: 's4', kind: 'tool', instruction: 'Create records.', toolName: createQ, required: true },
+        { id: 's6', kind: 'tool', instruction: 'Update cursor.', toolName: updateQ, required: true },
+      ],
+      output: 'Done.',
+      completion: 'Done.',
+    }) as { id: string };
+
+    // Case 1a: Remote MCP validation_error releases single-use lock so retry via invoke_flow_tool succeeds & clears stepOutcome.
+    const { runId: runId1 } = domains.handlers['flows.start']!({
+      flowId: flow1.id,
+      requestId: 'req-val-retry',
+      input: {},
+    }) as { runId: string };
+    const run1 = runtime.runs.get(runId1)!;
+    const prep1 = await domains.prepare(run1);
+    const exec1 = makeFakeExecution(run1, prep1);
+
+    mcpSrv.setNextCallIsError('validation_error: "extra_prop" is not a property that exists.');
+    await assert.rejects(
+      () =>
+        domains.callTool(exec1, 'att-1', 'c-val-1', 'invoke_flow_tool', {
+          stepId: 's4',
+          arguments: { title: 'Row 1' },
+        }),
+      (err: unknown) => err instanceof HostError && err.code === 'MCP_TOOL_ERROR',
+    );
+    // While unretried, stepOutcome accurately preserves MCP_TOOL_ERROR.
+    assert.deepEqual(prep1.metadata?.stepOutcome, { status: 'failed', error: 'MCP_TOOL_ERROR' });
+
+    // Retry via invoke_flow_tool(s4) MUST NOT hit FLOW_STEP_ALREADY_STARTED and succeeds cleanly!
+    const retryOk = await domains.callTool(exec1, 'att-1', 'c-val-2', 'invoke_flow_tool', {
+      stepId: 's4',
+      arguments: { title: 'Row 1 fixed' },
+    });
+    assert.ok(retryOk);
+    assert.equal((prep1.metadata?.stepResults as Record<string, { status: string }>)?.s4?.status, 'succeeded');
+    // Once succeeded on a non-repeatable step, a second call is properly blocked by FLOW_STEP_ALREADY_STARTED.
+    await assert.rejects(
+      () =>
+        domains.callTool(exec1, 'att-1', 'c-val-3', 'invoke_flow_tool', {
+          stepId: 's4',
+          arguments: { title: 'Duplicate' },
+        }),
+      (err: unknown) => err instanceof HostError && err.code === 'FLOW_STEP_ALREADY_STARTED',
+    );
+    // JSON-RPC -32602 on s6 also unlocks retry and completes the flow with undefined stepOutcome.
+    mcpSrv.setNextCallRpcError(-32602, 'Invalid params: value format');
+    await assert.rejects(
+      () =>
+        domains.callTool(exec1, 'att-1', 'c-s6-1', 'invoke_flow_tool', {
+          stepId: 's6',
+          arguments: { value: 'bad' },
+        }),
+      (err: unknown) => err instanceof HostError && err.code === 'MCP_TOOL_ERROR',
+    );
+    const s6Ok = await domains.callTool(exec1, 'att-1', 'c-s6-2', 'invoke_flow_tool', {
+      stepId: 's6',
+      arguments: { value: '2026-12-04T10:16:08Z' },
+    });
+    assert.ok(s6Ok);
+    assert.equal(prep1.metadata?.stepOutcome, undefined);
+
+    // Case 1b: Non-validation remote MCP_TOOL_ERROR (e.g. server 500) retains lock,
+    // AND direct bound-tool execution succeeding afterwards reconciles s4 to succeeded!
+    const { runId: runId2 } = domains.handlers['flows.start']!({
+      flowId: flow1.id,
+      requestId: 'req-direct-reconcile',
+      input: {},
+    }) as { runId: string };
+    const run2 = runtime.runs.get(runId2)!;
+    const prep2 = await domains.prepare(run2);
+    const exec2 = makeFakeExecution(run2, prep2);
+
+    mcpSrv.setNextCallIsError('Internal server error: upstream timeout 500');
+    await assert.rejects(
+      () =>
+        domains.callTool(exec2, 'att-1', 'c-500-1', 'invoke_flow_tool', {
+          stepId: 's4',
+          arguments: { title: 'Row A' },
+        }),
+      (err: unknown) => err instanceof HostError && err.code === 'MCP_TOOL_ERROR',
+    );
+    // Non-validation 500 error MUST retain single-use lock on invoke_flow_tool.
+    await assert.rejects(
+      () =>
+        domains.callTool(exec2, 'att-1', 'c-500-2', 'invoke_flow_tool', {
+          stepId: 's4',
+          arguments: { title: 'Row A retry' },
+        }),
+      (err: unknown) => err instanceof HostError && err.code === 'FLOW_STEP_ALREADY_STARTED',
+    );
+    // Direct call via tool_call / MCP tool succeeds -> reconciles unique step s4 to succeeded!
+    const directRes = await domains.callTool(exec2, 'att-1', 'c-direct-1', createQ, { title: 'Row A direct' });
+    assert.ok(directRes);
+    assert.equal((prep2.metadata?.stepResults as Record<string, { status: string }>)?.s4?.status, 'succeeded');
+    const s6Res = await domains.callTool(exec2, 'att-1', 'c-direct-s6', 'invoke_flow_tool', {
+      stepId: 's6',
+      arguments: { value: 'cursor-2' },
+    });
+    assert.ok(s6Res);
+    assert.equal(prep2.metadata?.stepOutcome, undefined);
+
+    // Case 1c: Approval denial on s4 MUST NOT be unlocked or reconciled by a later direct call.
+    const askFlow = domains.handlers['flows.save']!({
+      name: 'Ask Approval Flow',
+      goal: 'Require approval before create.',
+      permissionPolicy: 'ask',
+      steps: [{ id: 's4', kind: 'tool', instruction: 'Create.', toolName: createQ, required: true }],
+      output: 'Done.',
+      completion: 'Done.',
+    }) as { id: string };
+    const { runId: runId3 } = domains.handlers['flows.start']!({
+      flowId: askFlow.id,
+      requestId: 'req-deny-reconcile',
+      input: {},
+    }) as { runId: string };
+    const run3 = runtime.runs.get(runId3)!;
+    const prep3 = await domains.prepare(run3);
+    let allowNext = false;
+    const toggleExec: Execution = {
+      ...makeFakeExecution(run3, prep3),
+      async ask() {
+        return allowNext ? { decision: 'allow' } : { decision: 'deny' };
+      },
+    };
+    await assert.rejects(
+      () =>
+        domains.callTool(toggleExec, 'att-1', 'c-deny-a', 'invoke_flow_tool', {
+          stepId: 's4',
+          arguments: { title: 'Denied' },
+        }),
+      (err: unknown) => err instanceof HostError && err.code === 'TOOL_APPROVAL_DENIED',
+    );
+    // Even if a later direct call succeeds, TOOL_APPROVAL_DENIED on s4 is preserved (non-reconcilable).
+    allowNext = true;
+    await domains.callTool(toggleExec, 'att-1', 'c-deny-direct', createQ, { title: 'Allowed separately' });
+    assert.deepEqual(prep3.metadata?.stepOutcome, { status: 'failed', error: 'TOOL_APPROVAL_DENIED' });
+
+    // Case 1d: Ambiguous duplicate toolName across two steps does NOT auto-reconcile either step.
+    const dupFlow = domains.handlers['flows.save']!({
+      name: 'Dual Same-Tool Flow',
+      goal: 'Two steps sharing create_pages.',
+      permissionPolicy: 'trusted',
+      steps: [
+        { id: 's_a', kind: 'tool', instruction: 'Create A.', toolName: createQ, required: true },
+        { id: 's_b', kind: 'tool', instruction: 'Create B.', toolName: createQ, required: true },
+      ],
+      output: 'Done.',
+      completion: 'Done.',
+    }) as { id: string };
+    const { runId: runId4 } = domains.handlers['flows.start']!({
+      flowId: dupFlow.id,
+      requestId: 'req-dup-tool',
+      input: {},
+    }) as { runId: string };
+    const run4 = runtime.runs.get(runId4)!;
+    const prep4 = await domains.prepare(run4);
+    const exec4 = makeFakeExecution(run4, prep4);
+    await domains.callTool(exec4, 'att-1', 'c-dup-direct', createQ, { title: 'Ambiguous' });
+    assert.equal((prep4.metadata?.stepResults as Record<string, unknown> | undefined)?.s_a, undefined);
+    assert.equal((prep4.metadata?.stepResults as Record<string, unknown> | undefined)?.s_b, undefined);
+
+    store.close();
+  } finally {
+    await mcpSrv.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

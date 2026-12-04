@@ -330,6 +330,53 @@ const RETRYABLE_PRE_INTENT_VALIDATION_ERRORS = new Set([
   'INVALID_TOOL_INPUT',
   'INVALID_FIELD',
 ]);
+const REMOTE_VALIDATION_ERROR_RE =
+  /\b(validation_error|validation failed|invalid[_\s]+(params|parameters|arguments|input|property|properties|field|schema|request)|body failed validation|is not a property that exists|unexpected property|unknown property|missing required (property|field|parameter)|schema validation)\b/iu;
+const NON_RECONCILABLE_STEP_ERRORS = new Set([
+  'TOOL_APPROVAL_DENIED',
+  'TOOL_PERMISSION_REQUIRED',
+  'RESOURCE_OUT_OF_SCOPE',
+  'UNATTENDED_ACTION_BLOCKED',
+  'PROACTIVE_READ_ONLY_BLOCKED',
+  'PLAN_MODE_WRITE_BLOCKED',
+]);
+
+function isRetryableRemoteValidationError(cause: unknown): boolean {
+  if (!(cause instanceof HostError)) return false;
+  if (cause.details?.needsVerification === true) return false;
+  if (cause.code !== 'MCP_TOOL_ERROR') return false;
+  if (cause.details?.rpcCode === -32602) return true;
+  const message = typeof cause.details?.message === 'string' ? cause.details.message : '';
+  return Boolean(message) && REMOTE_VALIDATION_ERROR_RE.test(message);
+}
+
+function reconcileDirectFlowToolSuccess(execution: Execution, effectiveName: string, availableNames: Set<string>) {
+  if (execution.run.request.executor.kind !== 'flow') return;
+  const metadata = execution.prepared.metadata;
+  if (!metadata || metadata.dagExecution === true) return;
+  const declaredSteps = Array.isArray(metadata.steps)
+    ? (metadata.steps as Array<{ id?: unknown; kind?: unknown; toolName?: unknown; required?: unknown }>)
+    : [];
+  const matchingSteps = declaredSteps.filter(
+    (step) =>
+      step?.kind === 'tool' &&
+      typeof step.id === 'string' &&
+      typeof step.toolName === 'string' &&
+      step.toolName.trim().length > 0 &&
+      normalizeDomainPrefixedToolName(step.toolName.trim(), availableNames) === effectiveName,
+  );
+  // Only auto-reconcile when a single declared tool step uniquely binds this toolName.
+  if (matchingSteps.length !== 1) return;
+  const step = matchingSteps[0]!;
+  const stepId = step.id as string;
+  const stepResults = metadata.stepResults as
+    | Record<string, { status?: string; required?: boolean; error?: string }>
+    | undefined;
+  const existing = stepResults?.[stepId];
+  if (existing?.status === 'succeeded') return;
+  if (existing?.status === 'failed' && NON_RECONCILABLE_STEP_ERRORS.has(existing.error ?? '')) return;
+  recordFlowStep(execution.prepared, stepId, step.required === true, 'succeeded');
+}
 
 // ---------------------------------------------------------------------------
 // Built-in Zod Tool Specifications (Memory, Presentation, Flow/Schedule Hooks)
@@ -2378,11 +2425,18 @@ export function createTools(
         return result;
       } catch (cause) {
         const error = cause instanceof HostError ? cause.code : 'TOOL_EXECUTION_FAILED';
-        // Only release the single-use step lock when local argument validation fails BEFORE any
-        // side-effect intent was recorded. Authorization/approval/policy failures retain the lock
-        // and record the failure so flow_report_no_update cannot whitewash denied required steps.
+        // Release the single-use step lock when local argument validation fails BEFORE any
+        // side-effect intent was recorded, OR when the remote MCP server returns an unambiguous
+        // deterministic argument/schema validation rejection (`needsVerification !== true`).
+        // Authorization/approval/policy failures and ambiguous server/transport failures retain
+        // the lock so denied steps cannot be bypassed or whitewashed.
         if (!intentRecorded && RETRYABLE_PRE_INTENT_VALIDATION_ERRORS.has(error)) {
           store.remove('flow_tool_steps', stepKey);
+        } else if (isRetryableRemoteValidationError(cause)) {
+          store.remove('flow_tool_steps', stepKey);
+          if (!isDagExecution) {
+            recordFlowStep(execution.prepared, stepId, step.required, 'failed', error);
+          }
         } else if (!isDagExecution) {
           recordFlowStep(execution.prepared, stepId, step.required, 'failed', error);
         }
@@ -3965,6 +4019,9 @@ export function createTools(
     const work = (async (): Promise<Outcome> => {
       try {
         const rawResult = await perform(execution, key, name, input, () => write('intent'));
+        if (name !== flowTool.name) {
+          reconcileDirectFlowToolSuccess(execution, effectiveName, availableNames);
+        }
         const result = toolResultCache.spillIfNeeded(execution.run.id, effectiveName, rawResult);
         const outputMeta = buildRedactedOutputPreview(rawResult, result !== rawResult);
         write('confirmed');
