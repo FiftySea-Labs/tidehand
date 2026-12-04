@@ -911,16 +911,8 @@ test('CR Regression #3, #4, Suggested #1 & #3: 8 KB merge convergence, restore p
         pinned: true,
       });
     }
-    const mA = h.domains.handlers['memory.save']({
-      botId: h.bot.id,
-      text: `MergeA-${'a'.repeat(500)}`,
-      tier: 'essential',
-    }) as Memory;
-    const mB = h.domains.handlers['memory.save']({
-      botId: h.bot.id,
-      text: `MergeB-${'b'.repeat(500)}`,
-      tier: 'essential',
-    }) as Memory;
+    // Seed mC/mD strictly earlier than mA/mB so post-merge overflow deterministically
+    // demotes MergedCD instead of tie-breaking on random UUIDs at identical timestamps.
     const mC = h.domains.handlers['memory.save']({
       botId: h.bot.id,
       text: `MergeC-${'c'.repeat(500)}`,
@@ -929,6 +921,17 @@ test('CR Regression #3, #4, Suggested #1 & #3: 8 KB merge convergence, restore p
     const mD = h.domains.handlers['memory.save']({
       botId: h.bot.id,
       text: `MergeD-${'d'.repeat(500)}`,
+      tier: 'essential',
+    }) as Memory;
+    h.setNow(h.getNow() + 1_000);
+    const mA = h.domains.handlers['memory.save']({
+      botId: h.bot.id,
+      text: `MergeA-${'a'.repeat(500)}`,
+      tier: 'essential',
+    }) as Memory;
+    const mB = h.domains.handlers['memory.save']({
+      botId: h.bot.id,
+      text: `MergeB-${'b'.repeat(500)}`,
       tier: 'essential',
     }) as Memory;
     for (let i = 0; i < 52; i++) {
@@ -982,6 +985,7 @@ test('CR Regression #3, #4, Suggested #1 & #3: 8 KB merge convergence, restore p
     });
 
     // CR #3b: Add a newer post-batch unpinned essential item; undo MUST evict newer unpinned BEFORE kicking out restored items!
+    h.setNow(h.getNow() + 1_000);
     const postBatchNewer = h.domains.handlers['memory.save']({
       botId: h.bot.id,
       text: `PostBatchNewer-${'n'.repeat(1_500)}`,
