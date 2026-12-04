@@ -787,12 +787,21 @@ export function recordFlowStep(
   const conditionalGroups = Array.isArray(metadata.conditionalEffectGroups)
     ? (metadata.conditionalEffectGroups as string[][])
     : [];
-  const failure = Object.values(results).find((result) => result.required && result.status !== 'succeeded');
-  const partial = Object.values(results).find((result) => !result.required && result.status !== 'succeeded');
-  const missingUnconditional = always.some((id) => !Object.hasOwn(results, id));
-  const missingConditionalGroup = conditionalGroups.some(
-    (group) => group.length > 0 && !group.some((id) => results[id]?.status === 'succeeded'),
+  const earlyExitRecorded = metadata.earlyExitRecorded === true;
+  const failure = Object.values(results).find(
+    (result) => result.required && result.status !== 'succeeded' && result.status !== 'skipped',
   );
+  const partial = Object.values(results).find(
+    (result) => !result.required && result.status !== 'succeeded' && result.status !== 'skipped',
+  );
+  const missingUnconditional = !earlyExitRecorded && always.some((id) => !Object.hasOwn(results, id));
+  const missingConditionalGroup =
+    !earlyExitRecorded &&
+    conditionalGroups.some(
+      (group) =>
+        group.length > 0 &&
+        !group.some((id) => results[id]?.status === 'succeeded' || results[id]?.status === 'skipped'),
+    );
   const stepOutcome = failure
     ? { status: 'failed', error: failure.error ?? 'FLOW_STEP_FAILED' }
     : missingUnconditional || missingConditionalGroup

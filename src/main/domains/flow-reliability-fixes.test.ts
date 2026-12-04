@@ -6,8 +6,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { HostError, type Data, type Execution, type Run } from '../../shared/host';
+import { applyFlowGraphOps, type FlowGraphStep } from '../../shared/flow-graph';
 import { formatToolErrorPayload } from '../../shared/tool-errors';
 import { browserTabsSchema } from '../browser/browser-tools';
+import type { createControlledBrowser } from '../integrations/browser';
 import { createRuntime } from '../runtime/runs';
 import { openWorkspace } from '../storage/sqlite';
 import { createDomains } from './index';
@@ -27,6 +29,7 @@ async function startMockHttpMcp(initialTools: MockToolDef[]) {
   let tools: MockToolDef[] = structuredClone(initialTools);
   let nextCallHttpStatus: number | null = null;
   let nextCallIsErrorText: string | null = null;
+  let nextCallRpcError: { code: number; message: string } | null = null;
   let listCount = 0;
   const calls: Array<{ name: string; arguments: Data }> = [];
 
@@ -49,6 +52,13 @@ async function startMockHttpMcp(initialTools: MockToolDef[]) {
         nextCallHttpStatus = null;
         res.writeHead(status, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify({ message: `HTTP ${status} rejected` }));
+        return;
+      }
+      if (body.method === 'tools/call' && nextCallRpcError !== null) {
+        const rpcError = nextCallRpcError;
+        nextCallRpcError = null;
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ jsonrpc: '2.0', id: body.id ?? 1, error: rpcError }));
         return;
       }
       let result: Data = {};
@@ -88,6 +98,9 @@ async function startMockHttpMcp(initialTools: MockToolDef[]) {
     },
     setNextCallIsError: (msg: string) => {
       nextCallIsErrorText = msg;
+    },
+    setNextCallRpcError: (code: number, message: string) => {
+      nextCallRpcError = { code, message };
     },
     close: () => new Promise<void>((resolve) => server.close(() => resolve())),
   };
@@ -589,4 +602,499 @@ test('AC-7b: browser_tabs default action, web_fetch maxChars>=100, enriched MCP_
     }).kind,
     'breaking',
   );
+});
+
+test('CR PoC-1 & Suggestion #3: parallel same-tool safe refresh, concurrent cross-run isolation, pre-intent refreshed-schema validation, and JSON-RPC -32602', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'tidehand-cr-mcp-'));
+  const mcpSrv = await startMockHttpMcp([
+    {
+      name: 'read_item',
+      description: 'Read item v1.',
+      inputSchema: { type: 'object', properties: { id: { type: 'string' } }, required: ['id'] },
+      annotations: { readOnlyHint: true, destructiveHint: false },
+    },
+    {
+      name: 'write_item',
+      description: 'Write item v1.',
+      inputSchema: { type: 'object', properties: { id: { type: 'string' } }, required: ['id'] },
+      annotations: { readOnlyHint: false, destructiveHint: false },
+    },
+  ]);
+
+  try {
+    const store = openWorkspace(dir);
+    const runtime = createRuntime(store);
+    const domains = createDomains(store, runtime.runs, undefined, undefined, {
+      root: dir,
+      mcpOptions: { httpDiscoverCacheMs: 0 },
+    });
+
+    const saved = (await domains.handlers['tools.save']!({
+      transport: 'http',
+      name: 'ConcurrentSrv',
+      url: mcpSrv.url,
+      authKind: 'none',
+      enabled: true,
+    })) as { id: string; version: number };
+    const tested = (await domains.handlers['tools.testConnection']!({
+      id: saved.id,
+      expectedVersion: saved.version,
+    })) as { tools: Array<{ name: string; qualifiedName: string }> };
+    const readQ = tested.tools.find((t) => t.name === 'read_item')!.qualifiedName;
+    const writeQ = tested.tools.find((t) => t.name === 'write_item')!.qualifiedName;
+
+    const flow = domains.handlers['flows.save']!({
+      name: 'Concurrent Flow',
+      goal: 'Exercise parallel MCP calls.',
+      permissionPolicy: 'trusted',
+      steps: [
+        { id: 's1', kind: 'tool', instruction: 'Read item.', toolName: readQ, required: false },
+        { id: 's2', kind: 'tool', instruction: 'Write item.', toolName: writeQ, required: true },
+      ],
+      output: 'Done.',
+      completion: 'Done.',
+    }) as { id: string };
+
+    // Prepare Run A and Run B concurrently BEFORE any upstream schema drift.
+    const { runId: runIdA } = domains.handlers['flows.start']!({ flowId: flow.id, requestId: 'req-a', input: {} }) as {
+      runId: string;
+    };
+    const { runId: runIdB } = domains.handlers['flows.start']!({ flowId: flow.id, requestId: 'req-b', input: {} }) as {
+      runId: string;
+    };
+    const runA = runtime.runs.get(runIdA)!;
+    const runB = runtime.runs.get(runIdB)!;
+    const prepA = await domains.prepare(runA);
+    const prepB = await domains.prepare(runB);
+    const execA = makeFakeExecution(runA, prepA);
+    const execB = makeFakeExecution(runB, prepB);
+
+    // Upstream emits a safe update on read_item (description + optional tag: string).
+    mcpSrv.setTools([
+      {
+        name: 'read_item',
+        description: 'Read item v2 with optional tag.',
+        inputSchema: {
+          type: 'object',
+          properties: { id: { type: 'string' }, tag: { type: 'string' } },
+          required: ['id'],
+        },
+        annotations: { readOnlyHint: true, destructiveHint: false },
+      },
+      {
+        name: 'write_item',
+        description: 'Write item v1.',
+        inputSchema: { type: 'object', properties: { id: { type: 'string' } }, required: ['id'] },
+        annotations: { readOnlyHint: false, destructiveHint: false },
+      },
+    ]);
+
+    // PoC-1a: Two parallel calls to read_item in the same turn must BOTH succeed!
+    const [r1, r2] = await Promise.all([
+      domains.callTool(execA, 'att-1', 'c-par-1', readQ, { id: 'a1' }),
+      domains.callTool(execA, 'att-1', 'c-par-2', readQ, { id: 'a2' }),
+    ]);
+    assert.ok(r1 && r2);
+
+    // PoC-1b: Concurrent Run B calling sibling write_item (and read_item) must NOT hit TOOL_GRANT_CHANGED!
+    domains.validatePrepared(runB, prepB, { toolName: writeQ, input: { id: 'b1' } });
+    const bWrite = await domains.callTool(execB, 'att-1', 'c-b-write', writeQ, { id: 'b1' });
+    assert.ok(bWrite);
+
+    // PoC-1c: Safe update on write_item adds optional numeric `limit`. Passing invalid `limit: 'bad'`
+    // passes old schema (additionalProperties allowed) but fails refreshed schema BEFORE intent(),
+    // so step s2 in Run A stays unlocked and can be retried cleanly!
+    mcpSrv.setTools([
+      {
+        name: 'read_item',
+        description: 'Read item v2 with optional tag.',
+        inputSchema: {
+          type: 'object',
+          properties: { id: { type: 'string' }, tag: { type: 'string' } },
+          required: ['id'],
+        },
+        annotations: { readOnlyHint: true, destructiveHint: false },
+      },
+      {
+        name: 'write_item',
+        description: 'Write item v2 with optional limit.',
+        inputSchema: {
+          type: 'object',
+          properties: { id: { type: 'string' }, limit: { type: 'number' } },
+          required: ['id'],
+        },
+        annotations: { readOnlyHint: false, destructiveHint: false },
+      },
+    ]);
+
+    await assert.rejects(
+      () =>
+        domains.callTool(execA, 'att-1', 'c-a-bad-limit', 'invoke_flow_tool', {
+          stepId: 's2',
+          toolName: writeQ,
+          arguments: { id: 'x', limit: 'not-a-number' },
+        }),
+      (err: unknown) => err instanceof HostError && err.code === 'MCP_INVALID_TOOL_INPUT',
+    );
+    // Retry s2 with valid arguments succeeds (proves intent() was NOT recorded and lock was released!).
+    const retryWrite = await domains.callTool(execA, 'att-1', 'c-a-good-limit', 'invoke_flow_tool', {
+      stepId: 's2',
+      toolName: writeQ,
+      arguments: { id: 'x', limit: 5 },
+    });
+    assert.ok(retryWrite);
+
+    // Suggestion #3: JSON-RPC -32602 on tools/call maps to MCP_TOOL_ERROR with toolName/serverName.
+    mcpSrv.setNextCallRpcError(-32602, 'Invalid params: unknown filter');
+    await assert.rejects(
+      () => domains.callTool(execA, 'att-1', 'c-rpc-32602', readQ, { id: 'z' }),
+      (err: unknown) => {
+        assert.ok(err instanceof HostError);
+        assert.equal(err.code, 'MCP_TOOL_ERROR');
+        assert.notEqual(err.details?.needsVerification, true);
+        assert.equal(err.details?.rpcCode, -32602);
+        assert.equal(err.details?.toolName, 'read_item');
+        assert.equal(err.details?.serverName, 'ConcurrentSrv');
+        return true;
+      },
+    );
+
+    // Breaking change on write_item isolates write_item without breaking Run B's sibling read_item.
+    mcpSrv.setTools([
+      {
+        name: 'read_item',
+        description: 'Read item v2 with optional tag.',
+        inputSchema: {
+          type: 'object',
+          properties: { id: { type: 'string' }, tag: { type: 'string' } },
+          required: ['id'],
+        },
+        annotations: { readOnlyHint: true, destructiveHint: false },
+      },
+      {
+        name: 'write_item',
+        description: 'Write item v3 breaking.',
+        inputSchema: {
+          type: 'object',
+          properties: { id: { type: 'string' }, tenantId: { type: 'string' } },
+          required: ['id', 'tenantId'],
+        },
+        annotations: { readOnlyHint: false, destructiveHint: true },
+      },
+    ]);
+    await assert.rejects(
+      () => domains.callTool(execA, 'att-1', 'c-a-break', writeQ, { id: 'y' }),
+      (err: unknown) => err instanceof HostError && err.code === 'MCP_DIRECTORY_CHANGED',
+    );
+    const bReadAfterBreak = await domains.callTool(execB, 'att-1', 'c-b-read-after-break', readQ, { id: 'b2' });
+    assert.ok(bReadAfterBreak);
+
+    store.close();
+  } finally {
+    await mcpSrv.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('CR PoC-2 & PoC-3: approval denial cannot be whitewashed by flow_report_no_update, and optional step after early-exit stays succeeded', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'tidehand-cr-flow-'));
+  const mcpSrv = await startMockHttpMcp([
+    {
+      name: 'publish_post',
+      description: 'Publish post.',
+      inputSchema: { type: 'object', properties: { text: { type: 'string' } }, required: ['text'] },
+      annotations: { readOnlyHint: false, destructiveHint: false },
+    },
+    {
+      name: 'log_note',
+      description: 'Read-only log.',
+      inputSchema: { type: 'object', properties: { note: { type: 'string' } }, required: ['note'] },
+      annotations: { readOnlyHint: true, destructiveHint: false },
+    },
+  ]);
+
+  try {
+    const store = openWorkspace(dir);
+    const runtime = createRuntime(store);
+    const domains = createDomains(store, runtime.runs, undefined, undefined, { root: dir });
+
+    const saved = (await domains.handlers['tools.save']!({
+      transport: 'http',
+      name: 'Publisher',
+      url: mcpSrv.url,
+      authKind: 'none',
+      enabled: true,
+    })) as { id: string; version: number };
+    const tested = (await domains.handlers['tools.testConnection']!({
+      id: saved.id,
+      expectedVersion: saved.version,
+    })) as { tools: Array<{ name: string; qualifiedName: string }> };
+    const publishQ = tested.tools.find((t) => t.name === 'publish_post')!.qualifiedName;
+    const logQ = tested.tools.find((t) => t.name === 'log_note')!.qualifiedName;
+
+    const flow = domains.handlers['flows.save']!({
+      name: 'Guarded Publisher',
+      goal: 'Publish if approved.',
+      permissionPolicy: 'ask',
+      steps: [
+        { id: 's_req', kind: 'tool', instruction: 'Publish.', toolName: publishQ, required: true },
+        { id: 's_opt', kind: 'tool', instruction: 'Optional log.', toolName: logQ, required: false },
+      ],
+      output: 'Done.',
+      completion: 'Done.',
+    }) as { id: string };
+
+    // PoC-2: Denied approval on required step s_req must keep lock, record failure, and resist flow_report_no_update.
+    const { runId: runId1 } = domains.handlers['flows.start']!({
+      flowId: flow.id,
+      requestId: 'req-deny',
+      input: {},
+    }) as {
+      runId: string;
+    };
+    const run1 = runtime.runs.get(runId1)!;
+    const prep1 = await domains.prepare(run1);
+    const denyExec: Execution = {
+      ...makeFakeExecution(run1, prep1),
+      async ask() {
+        return { decision: 'deny' };
+      },
+    };
+
+    await assert.rejects(
+      () =>
+        domains.callTool(denyExec, 'att-1', 'c-deny-1', 'invoke_flow_tool', {
+          stepId: 's_req',
+          toolName: publishQ,
+          arguments: { text: 'hello' },
+        }),
+      (err: unknown) => err instanceof HostError && err.code === 'TOOL_APPROVAL_DENIED',
+    );
+    // Lock must remain held (cannot bypass via second call).
+    await assert.rejects(
+      () =>
+        domains.callTool(denyExec, 'att-1', 'c-deny-2', 'invoke_flow_tool', {
+          stepId: 's_req',
+          toolName: publishQ,
+          arguments: { text: 'hello' },
+        }),
+      (err: unknown) => err instanceof HostError && err.code === 'FLOW_STEP_ALREADY_STARTED',
+    );
+    // Calling flow_report_no_update must NOT whitewash the denied required step!
+    await domains.callTool(denyExec, 'att-1', 'c-no-upd', 'flow_report_no_update', { reason: 'Trying to skip' });
+    assert.deepEqual(prep1.metadata?.stepOutcome, { status: 'failed', error: 'TOOL_APPROVAL_DENIED' });
+
+    // PoC-3: Calling flow_report_no_update BEFORE an optional step s_opt succeeds must keep stepOutcome undefined.
+    const { runId: runId2 } = domains.handlers['flows.start']!({
+      flowId: flow.id,
+      requestId: 'req-opt',
+      input: {},
+    }) as {
+      runId: string;
+    };
+    const run2 = runtime.runs.get(runId2)!;
+    const prep2 = await domains.prepare(run2);
+    const allowExec = makeFakeExecution(run2, prep2);
+    await domains.callTool(allowExec, 'att-1', 'c-early', 'flow_report_no_update', { reason: 'Zero new items' });
+    assert.equal(prep2.metadata?.stepOutcome, undefined);
+    await domains.callTool(allowExec, 'att-1', 'c-opt', 'invoke_flow_tool', {
+      stepId: 's_opt',
+      toolName: logQ,
+      arguments: { note: 'recorded zero items' },
+    });
+    assert.equal(prep2.metadata?.stepOutcome, undefined);
+
+    store.close();
+  } finally {
+    await mcpSrv.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('CR PoC-4: read_image respects Flow browserProfile disabled mode and isolates per-run browser screenshots', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'tidehand-cr-img-'));
+  const profileShotDir = join(dir, 'browser-profiles', 'default', 'browser-screenshots');
+  mkdirSync(profileShotDir, { recursive: true });
+  const ownShot = join(profileShotDir, 'own-shot.png');
+  const otherSessionShot = join(profileShotDir, 'other-session-secret.png');
+  writeFileSync(ownShot, TINY_PNG);
+  writeFileSync(otherSessionShot, TINY_PNG);
+
+  const fakeBrowser = {
+    isEnabled: () => true,
+    inspectSensitivity: async () => ({ sensitive: false }),
+    executeTool: async (toolName: string) => {
+      if (toolName === 'browser_screenshot') {
+        return { tabId: 't1', url: 'https://example.com', title: 'Example', bytes: TINY_PNG.length, path: ownShot };
+      }
+      return { ok: true };
+    },
+    handlers: {},
+    close: async () => {},
+  } as unknown as ReturnType<typeof createControlledBrowser>;
+
+  try {
+    const store = openWorkspace(dir);
+    const runtime = createRuntime(store);
+    const domains = createDomains(store, runtime.runs, undefined, undefined, {
+      root: dir,
+      browser: fakeBrowser,
+    });
+
+    // Flow A: browserProfile disabled -> must NOT expose browser tools and cannot read otherSessionShot.
+    const disabledFlow = domains.handlers['flows.save']!({
+      name: 'No Browser Flow',
+      goal: 'Run without browser.',
+      browserProfile: { mode: 'disabled' },
+      steps: [{ id: 's1', kind: 'instruction', instruction: 'Summarize.', required: true }],
+      output: 'Done.',
+      completion: 'Done.',
+    }) as { id: string };
+    const { runId: disRunId } = domains.handlers['flows.start']!({
+      flowId: disabledFlow.id,
+      requestId: 'req-dis',
+      input: {},
+    }) as { runId: string };
+    const disRun = runtime.runs.get(disRunId)!;
+    const disPrep = await domains.prepare(disRun);
+    const disExec = makeFakeExecution(disRun, disPrep);
+    assert.equal(
+      disPrep.tools?.some((t) => t.name === 'browser_screenshot'),
+      false,
+    );
+    // Ensure even if runOutputDir exists on disk, another session's browser screenshot is strictly out of scope.
+    if (typeof disPrep.metadata?.runOutputDir === 'string') {
+      mkdirSync(disPrep.metadata.runOutputDir, { recursive: true });
+    }
+    await assert.rejects(
+      () => domains.callTool(disExec, 'att-1', 'c-steal', 'read_image', { path: otherSessionShot }),
+      (err: unknown) =>
+        err instanceof HostError && (err.code === 'RESOURCE_OUT_OF_SCOPE' || err.code === 'TOOL_PERMISSION_REQUIRED'),
+    );
+
+    // Flow B: browserProfile enabled -> captures ownShot via browser_screenshot and can inspect ONLY ownShot.
+    const browserFlow = domains.handlers['flows.save']!({
+      name: 'Browser Flow',
+      goal: 'Take screenshot and inspect it.',
+      permissionPolicy: 'trusted',
+      browserProfile: { mode: 'default' },
+      steps: [{ id: 's1', kind: 'instruction', instruction: 'Capture and inspect.', required: true }],
+      output: 'Done.',
+      completion: 'Done.',
+    }) as { id: string };
+    const { runId: bRunId } = domains.handlers['flows.start']!({
+      flowId: browserFlow.id,
+      requestId: 'req-br',
+      input: {},
+    }) as { runId: string };
+    const bRun = runtime.runs.get(bRunId)!;
+    const bPrep = await domains.prepare(bRun);
+    const bExec = makeFakeExecution(bRun, bPrep);
+
+    const shotRes = (await domains.callTool(bExec, 'att-1', 'c-shot', 'browser_screenshot', {})) as { path: string };
+    assert.equal(shotRes.path, ownShot);
+    const ownImg = (await domains.callTool(bExec, 'att-1', 'c-read-own', 'read_image', { path: ownShot })) as {
+      mimeType: string;
+    };
+    assert.equal(ownImg.mimeType, 'image/png');
+    // Unrelated screenshot in the exact same directory MUST remain blocked!
+    if (typeof bPrep.metadata?.runOutputDir === 'string') {
+      mkdirSync(bPrep.metadata.runOutputDir, { recursive: true });
+    }
+    await assert.rejects(
+      () => domains.callTool(bExec, 'att-1', 'c-read-other', 'read_image', { path: otherSessionShot }),
+      (err: unknown) =>
+        err instanceof HostError && (err.code === 'RESOURCE_OUT_OF_SCOPE' || err.code === 'TOOL_PERMISSION_REQUIRED'),
+    );
+
+    store.close();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('CR PoC-5 & Suggestion #5: recursive conservative MCP schema diffing and FlowStep.repeatable propagation', () => {
+  const mk = (digest: string, inputSchema: Data) => ({
+    name: 'query',
+    qualifiedName: 'mcp_query',
+    schemaDigest: digest,
+    description: 'Query.',
+    inputSchema,
+    annotations: { readOnlyHint: true, destructiveHint: false },
+  });
+
+  // anyOf/oneOf/allOf/$ref/not structural change -> breaking
+  assert.equal(
+    classifyMcpToolSchemaChange(
+      mk('d1', { anyOf: [{ type: 'string' }, { type: 'number' }] }),
+      mk('d2', { anyOf: [{ type: 'string' }] }),
+    ).kind,
+    'breaking',
+  );
+  // Nested object new required key -> breaking
+  assert.equal(
+    classifyMcpToolSchemaChange(
+      mk('d1', {
+        type: 'object',
+        properties: { filter: { type: 'object', properties: { q: { type: 'string' } } } },
+      }),
+      mk('d2', {
+        type: 'object',
+        properties: { filter: { type: 'object', properties: { q: { type: 'string' } }, required: ['q'] } },
+      }),
+    ).kind,
+    'breaking',
+  );
+  // Array items type narrowing -> breaking
+  assert.equal(
+    classifyMcpToolSchemaChange(
+      mk('d1', { type: 'object', properties: { ids: { type: 'array', items: { type: ['string', 'number'] } } } }),
+      mk('d2', { type: 'object', properties: { ids: { type: 'array', items: { type: 'string' } } } }),
+    ).kind,
+    'breaking',
+  );
+  // Enum narrowed -> breaking; enum widened -> safe
+  assert.equal(
+    classifyMcpToolSchemaChange(
+      mk('d1', { type: 'object', properties: { mode: { type: 'string', enum: ['a', 'b'] } } }),
+      mk('d2', { type: 'object', properties: { mode: { type: 'string', enum: ['a'] } } }),
+    ).kind,
+    'breaking',
+  );
+  assert.equal(
+    classifyMcpToolSchemaChange(
+      mk('d1', { type: 'object', properties: { mode: { type: 'string', enum: ['a', 'b'] } } }),
+      mk('d2', { type: 'object', properties: { mode: { type: 'string', enum: ['a', 'b', 'c'] } } }),
+    ).kind,
+    'safe',
+  );
+  // additionalProperties tightened to false -> breaking
+  assert.equal(
+    classifyMcpToolSchemaChange(
+      mk('d1', { type: 'object', properties: { id: { type: 'string' } } }),
+      mk('d2', { type: 'object', properties: { id: { type: 'string' } }, additionalProperties: false }),
+    ).kind,
+    'breaking',
+  );
+  // Empty schema gaining required key -> breaking
+  assert.equal(classifyMcpToolSchemaChange(mk('d1', {}), mk('d2', { required: ['id'] })).kind, 'breaking');
+
+  // FlowStep.repeatable survives applyFlowGraphOps add & update
+  const opsRes = applyFlowGraphOps<FlowGraphStep>([], undefined, [
+    {
+      op: 'add',
+      id: 's_tool',
+      kind: 'tool',
+      toolName: 'mcp_write',
+      instruction: 'Write batch',
+      required: true,
+      repeatable: true,
+    },
+    {
+      op: 'update',
+      stepId: 's_tool',
+      patch: { title: 'Batch write', repeatable: true },
+    },
+  ]);
+  assert.equal(opsRes.steps[0]?.repeatable, true);
 });

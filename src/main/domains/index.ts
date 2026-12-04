@@ -64,6 +64,7 @@ import { createRemoteAclStore, type RemoteAclStore } from '../remote/acl';
 
 export interface CreateDomainsOptions {
   root?: string;
+  browser?: ReturnType<typeof createControlledBrowser>;
   browserProfileRoot?: string;
   computerOptions?: CreateComputerUseOptions;
   mcpOptions?: CreateMcpOptions;
@@ -335,9 +336,11 @@ export function createDomains(
   webhooksRef = webhooks;
   const skills = createSkills(store, flows, { dataRoot: root, aclStore });
   const mcp = createMcp(store, secrets, track, options?.mcpOptions);
-  const browser = createControlledBrowser(store, options?.browserProfileRoot ?? defaultBrowserProfileRoot(), track, {
-    onChange: options?.onBrowserChanged,
-  });
+  const browser =
+    options?.browser ??
+    createControlledBrowser(store, options?.browserProfileRoot ?? defaultBrowserProfileRoot(), track, {
+      onChange: options?.onBrowserChanged,
+    });
   const computer = createComputerUse(store, options?.browserProfileRoot ?? defaultComputerProfileRoot(), {
     track,
     ...options?.computerOptions,

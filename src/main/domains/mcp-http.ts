@@ -417,6 +417,15 @@ export class HttpMcpConnection implements McpTransport {
         if (rpcCode === -32001) {
           throw new HostError(rpcMessage === 'MCP_AUTH_EXPIRED' ? 'MCP_AUTH_EXPIRED' : 'MCP_AUTH_REQUIRED');
         }
+        // Deterministic JSON-RPC client/parameter errors (-32600 Invalid Request, -32601 Method
+        // not found, -32602 Invalid params) prove the call was rejected before side effects.
+        if (method === 'tools/call' && (rpcCode === -32600 || rpcCode === -32601 || rpcCode === -32602)) {
+          throw new HostError('MCP_TOOL_ERROR', {
+            method,
+            rpcCode,
+            ...(rpcMessage ? { message: rpcMessage } : {}),
+          });
+        }
         throw new HostError(
           method === 'tools/call' ? 'MCP_RESULT_UNKNOWN' : 'MCP_PROTOCOL_ERROR',
           method === 'tools/call'

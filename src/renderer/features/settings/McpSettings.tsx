@@ -492,7 +492,11 @@ export function McpSettings(props: { initialTab?: AppsTab } = {}) {
               <For each={servers.data()}>
                 {(server) => {
                   const disabledSet = () => new Set(server.disabledTools ?? []);
-                  const enabledToolCount = () => server.tools.filter((tool) => !disabledSet().has(tool.name)).length;
+                  const reviewRequiredCount = () =>
+                    server.tools.filter((tool) => tool.schemaReviewRequired === true).length;
+                  const enabledToolCount = () =>
+                    server.tools.filter((tool) => !disabledSet().has(tool.name) && tool.schemaReviewRequired !== true)
+                      .length;
                   const discoveryMode = () => server.progressiveDiscovery ?? 'auto';
                   const isProgressiveActive = () =>
                     discoveryMode() === 'always' || (discoveryMode() === 'auto' && enabledToolCount() > 12);
@@ -505,6 +509,13 @@ export function McpSettings(props: { initialTab?: AppsTab } = {}) {
                           <span class="status-chip">{transportChip(server, t)}</span>
                           <Show when={server.protocol}>
                             <span class="status-chip">MCP {server.protocol}</span>
+                          </Show>
+                          <Show when={reviewRequiredCount() > 0}>
+                            <span class="status-chip warn">
+                              {t('desktop.settingsCapabilities.toolsNeedRetestCount', {
+                                count: reviewRequiredCount(),
+                              })}
+                            </span>
                           </Show>
                           <Show when={(server.optedOutCount ?? 0) > 0}>
                             <span class="status-chip warn">
@@ -671,7 +682,9 @@ export function McpSettings(props: { initialTab?: AppsTab } = {}) {
                           <ul class="live-rows">
                             <For each={server.tools}>
                               {(tool) => {
-                                const enabled = () => !disabledSet().has(tool.name);
+                                const enabled = () =>
+                                  !disabledSet().has(tool.name) && tool.schemaReviewRequired !== true;
+                                const needsReview = () => tool.schemaReviewRequired === true;
                                 const annotations = () => tool.annotations;
                                 const isDestructive = () => annotations()?.destructiveHint === true;
                                 const isReadOnly = () => annotations()?.readOnlyHint === true && !isDestructive();
@@ -681,6 +694,11 @@ export function McpSettings(props: { initialTab?: AppsTab } = {}) {
                                     <div class="app-tool-item-main">
                                       <div class="app-tool-item-head">
                                         <span class="app-tool-name">{tool.name}</span>
+                                        <Show when={needsReview()}>
+                                          <span class="status-chip warn">
+                                            {t('desktop.settingsCapabilities.needsRetest')}
+                                          </span>
+                                        </Show>
                                         <Show when={isDestructive()}>
                                           <span class="status-chip danger">
                                             {t('desktop.settingsCapabilities.destructive')}
@@ -702,7 +720,7 @@ export function McpSettings(props: { initialTab?: AppsTab } = {}) {
                                     <SwitchControl
                                       label={tool.name}
                                       checked={enabled()}
-                                      disabled={toolBusyKey() === `${server.id}:${tool.name}`}
+                                      disabled={needsReview() || toolBusyKey() === `${server.id}:${tool.name}`}
                                       onChange={(checked) => void toggleServerTool(server, tool.name, checked)}
                                     />
                                   </li>
