@@ -529,7 +529,7 @@ strong {
 }
 .dialog[open] {
   opacity: 1;
-  transform: translateY(0) scale(1);
+  transform: none;
   transition:
     opacity var(--motion-enter) var(--ease-out),
     transform var(--motion-enter) var(--ease-out),

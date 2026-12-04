@@ -200,9 +200,9 @@ export function UnifiedSearchModal(props: UnifiedSearchModalProps) {
             if (seq === ftsSeq) setSearchingFts(false);
           });
       }, 110);
-      onCleanup(() => {
+      return () => {
         clearTimeout(timer);
-      });
+      };
     },
   );
 

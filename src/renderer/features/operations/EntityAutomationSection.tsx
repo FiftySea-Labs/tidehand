@@ -691,6 +691,10 @@ export function EntityAutomationSection(props: {
                 setEditingSchedule(undefined);
                 refreshHostViews();
               }}
+              onDelete={() => {
+                setEditingSchedule(undefined);
+                refreshHostViews();
+              }}
             />
           </Modal>
         )}

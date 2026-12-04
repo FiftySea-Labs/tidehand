@@ -8,6 +8,7 @@ import {
   type Data,
   type Execution,
   type ExecutionResult,
+  type Item,
   type Models,
   type PromptMessage,
   type Run,
@@ -32,6 +33,7 @@ import {
 import {
   applyNoUiToolsFallback,
   BOT_RICH_OUTPUT_PROMPT,
+  BOT_SCHEDULE_RICH_OUTPUT_PROMPT,
   HARNESS_NO_UI_TOOLS_FALLBACK_NOTE,
 } from './rich-output-prompt';
 import { createSideQuestion } from './side-question';
@@ -333,14 +335,39 @@ test('render_interactive_card persists A2UI block on run & assistant message and
 });
 
 test('Prompt guidance token budget and scenario boundaries (schedule, follow_up, /side, Task)', async () => {
-  // Prompt stays concise (< 180 tokens).
+  // Prompts stay concise within token budgets.
   const promptTokens = estimateTokens(BOT_RICH_OUTPUT_PROMPT);
   assert.ok(promptTokens <= 180, `Expected BOT_RICH_OUTPUT_PROMPT <= 180 tokens, got ${promptTokens}`);
+  const schedulePromptTokens = estimateTokens(BOT_SCHEDULE_RICH_OUTPUT_PROMPT);
+  assert.ok(
+    schedulePromptTokens <= 110,
+    `Expected BOT_SCHEDULE_RICH_OUTPUT_PROMPT <= 110 tokens, got ${schedulePromptTokens}`,
+  );
 
   const dir = mkdtempSync(join(tmpdir(), 'tidehand-boundaries-'));
   let sideCapturedMessages: PromptMessage[] = [];
   let sideCapturedTools: ToolDefinition[] = [];
-  const harness = makeHarness(dir, async () => ({ text: 'ok' }));
+  const harness = makeHarness(dir, async (execution) => {
+    if (execution.run.request.trigger === 'schedule_trial') {
+      await execution.callTool('attempt-sched', 'call-sched-card', 'render_interactive_card', {
+        title: 'Daily Audit Decisions',
+        fields: [
+          {
+            id: 'missing_tags',
+            type: 'single_select',
+            label: '87 posts missing topic tag',
+            options: [
+              { value: 'keep_blank', label: 'Keep blank' },
+              { value: 'backfill', label: 'Backfill tags' },
+            ],
+          },
+        ],
+        actions: [{ id: 'confirm', label: 'Apply choices', style: 'primary' }],
+      });
+      return { text: 'Daily audit complete. Pick your choices below.' };
+    }
+    return { text: 'ok' };
+  });
 
   try {
     const bot = harness.domains.handlers['bots.save']({
@@ -352,7 +379,8 @@ test('Prompt guidance token budget and scenario boundaries (schedule, follow_up,
       title: 'Check boundaries',
     }) as { id: string };
 
-    // 1. Scheduled BOT run must NOT get render_interactive_card or interactive card prompt.
+    // 1. Scheduled BOT runs (`schedule` and `schedule_trial`) expose non-blocking
+    // `render_interactive_card` + compact schedule guidance while still forbidding blocking `ask_user`.
     const schedRun = harness.runtime.runs.start({
       requestId: 'sched-boundary-1',
       trigger: 'schedule',
@@ -362,9 +390,43 @@ test('Prompt guidance token budget and scenario boundaries (schedule, follow_up,
       origin: { scheduleId: 'sched-1' },
     });
     const schedPrepared = await harness.domains.prepare(schedRun);
-    assert.ok(!(schedPrepared.tools ?? []).some((t) => t.name === 'render_interactive_card'));
+    assert.ok((schedPrepared.tools ?? []).some((t) => t.name === 'render_interactive_card'));
     assert.ok((schedPrepared.tools ?? []).some((t) => t.name === 'render_html_preview'));
-    assert.ok(!schedPrepared.messages[0]!.content.includes('render_interactive_card'));
+    assert.ok(!(schedPrepared.tools ?? []).some((t) => t.name === 'ask_user'));
+    assert.ok(schedPrepared.messages[0]!.content.includes('render_interactive_card'));
+    assert.ok(schedPrepared.messages[0]!.content.includes('Output capabilities (scheduled report):'));
+
+    // 1b. Scheduled trial run can call render_interactive_card end-to-end and persist A2UI block non-blockingly.
+    harness.store.put('schedules', {
+      id: 'sched-trial-1',
+      version: 1,
+      mode: 'bot',
+      targetId: bot.id,
+      sessionId: session.id,
+      name: 'Daily Notion Audit',
+      instruction: 'Check Notion items and present decision options.',
+      frequency: 'daily',
+      time: '09:30',
+      enabled: true,
+    });
+    const trialRun = harness.runtime.runs.start({
+      requestId: 'sched-trial-card-1',
+      trigger: 'schedule_trial',
+      executor: { kind: 'bot', id: bot.id },
+      target: { sessionId: session.id },
+      input: { instruction: 'Daily audit trial' },
+      origin: { scheduleId: 'sched-trial-1', scheduleVersion: 1 },
+    });
+    const trialSettled = await waitRunTerminal(harness.runtime, trialRun.id);
+    assert.equal(trialSettled.status, 'succeeded');
+    assert.equal(trialSettled.uiBlocks?.length, 1);
+    assert.equal(trialSettled.uiBlocks?.[0]?.kind, 'a2ui');
+    const persistedMsg = harness.store.get<Item & { uiBlocks?: Array<{ kind: string }> }>(
+      'messages',
+      `run:${trialRun.id}`,
+    );
+    assert.equal(persistedMsg?.uiBlocks?.length, 1);
+    assert.equal(persistedMsg?.uiBlocks?.[0]?.kind, 'a2ui');
 
     // 2. Follow-up BOT run must NOT get UI tools or rich output prompt.
     const followRun = harness.runtime.runs.start({

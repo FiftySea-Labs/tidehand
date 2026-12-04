@@ -53,6 +53,7 @@ const BRIDGED_REMOTE_ACTIONS: ReadonlySet<string> = new Set([
   'flows.save',
   'flows.archive',
   'flows.restore',
+  'flows.delete',
   'schedules.save',
   'schedules.delete',
   'workspace.readFile',
@@ -323,9 +324,14 @@ export async function tryHandleDesktopRemoteBridgeAction(
     }
   }
 
-  if (action === 'flows.archive' || action === 'flows.restore') {
+  if (action === 'flows.archive' || action === 'flows.restore' || action === 'flows.delete') {
     try {
-      const targetAction = action === 'flows.archive' ? 'remote.flowArchive' : 'remote.flowRestore';
+      const targetAction =
+        action === 'flows.archive'
+          ? 'remote.flowArchive'
+          : action === 'flows.restore'
+            ? 'remote.flowRestore'
+            : 'remote.flowDelete';
       const value = await remoteClients.invokeHost(activeHostId, targetAction, input);
       return { ok: true, value };
     } catch (error) {

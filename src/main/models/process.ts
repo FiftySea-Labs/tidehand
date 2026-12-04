@@ -1,8 +1,9 @@
-import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
+import { execFile, spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { basename, delimiter, dirname, isAbsolute, join, resolve } from 'node:path';
-import { access, mkdir, mkdtemp, rm, stat } from 'node:fs/promises';
+import { access, mkdir, mkdtemp, readdir, realpath, rm, stat } from 'node:fs/promises';
 import { closeSync, constants, openSync, readSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
+import { promisify } from 'node:util';
 import type { LogCorrelationContext } from '../../shared/diagnostics';
 import { HostError, type Data } from '../../shared/host';
 import { buildErrorRef } from '../diagnostics/error-ref';
@@ -208,7 +209,156 @@ function developmentExecutable(command: string): string | undefined {
   return undefined;
 }
 
+const execFileAsync = promisify(execFile);
+const LOGIN_SHELL_FALLBACK_PATHS = ['/opt/homebrew/bin', '/usr/local/bin', '/usr/bin', '/bin'];
+let cachedLoginShellPaths: Promise<string[]> | undefined;
+
+function compareSemverDirDesc(a: string, b: string): number {
+  const parse = (name: string) =>
+    name
+      .replace(/^v/iu, '')
+      .split('-')[0]!
+      .split('.')
+      .map((part) => Number.parseInt(part, 10) || 0);
+  const pa = parse(a);
+  const pb = parse(b);
+  for (let i = 0; i < 3; i++) {
+    if ((pb[i] ?? 0) !== (pa[i] ?? 0)) return (pb[i] ?? 0) - (pa[i] ?? 0);
+  }
+  return b.localeCompare(a);
+}
+
+async function nvmNodeBinDirs(home: string): Promise<string[]> {
+  const nvmRoot = join(home, '.nvm', 'versions', 'node');
+  try {
+    const entries = await readdir(nvmRoot);
+    return entries
+      .filter((entry) => /^v?\d+\.\d+\.\d+/u.test(entry))
+      .sort(compareSemverDirDesc)
+      .map((entry) => join(nvmRoot, entry, 'bin'));
+  } catch {
+    return [];
+  }
+}
+
+async function readLoginShellPaths(): Promise<string[]> {
+  if (cachedLoginShellPaths) return cachedLoginShellPaths;
+  cachedLoginShellPaths = (async () => {
+    if (process.platform !== 'darwin') return [];
+    try {
+      const { stdout } = await execFileAsync('/bin/zsh', ['-lc', 'printf "\\nTIDEHAND_PATH=%s\\n" "$PATH"'], {
+        timeout: 1_500,
+        maxBuffer: 64 * 1024,
+        cwd: homedir(),
+        env: {
+          HOME: homedir(),
+          USER: process.env.USER,
+          PATH: [...LOGIN_SHELL_FALLBACK_PATHS, process.env.PATH ?? ''].filter(Boolean).join(':'),
+        },
+      });
+      const raw =
+        stdout
+          .split('\n')
+          .findLast((line) => line.startsWith('TIDEHAND_PATH='))
+          ?.slice(14) ?? '';
+      return raw.split(delimiter).filter((dir) => isAbsolute(dir) && !dir.includes('\0'));
+    } catch {
+      return [];
+    }
+  })();
+  return cachedLoginShellPaths;
+}
+
+async function verifyExecutableFile(candidate: string): Promise<string | undefined> {
+  if (!isAbsolute(candidate)) return undefined;
+  try {
+    const resolved = await realpath(candidate);
+    if (!(await stat(resolved)).isFile()) return undefined;
+    await access(resolved, constants.X_OK);
+    return resolved;
+  } catch {
+    return undefined;
+  }
+}
+
+export type ResolveNodeOptions = {
+  homeDir?: string;
+  envPath?: string;
+  execPath?: string;
+  includeSystemDirs?: boolean;
+  loadLoginPaths?: () => Promise<string[]>;
+};
+
+/**
+ * Resolves a local `node` executable across standard system paths, Homebrew
+ * keg-only formulas, common Node version managers (`nvm`, `volta`, `fnm`,
+ * `asdf`, `mise`, `nodenv`), `process.env.PATH`, and macOS login-shell `PATH`.
+ * Essential in packaged Electron builds where `runAsNode` is disabled and GUI
+ * `PATH` omits shell-managed toolchains.
+ */
+export async function resolveNodeExecutable(options?: ResolveNodeOptions): Promise<string | undefined> {
+  const home = options?.homeDir ?? homedir();
+  const envPath = options?.envPath ?? process.env.PATH ?? '';
+  const execPath = options?.execPath ?? process.execPath;
+  const includeSystem = options?.includeSystemDirs !== false;
+  const nvmBins = home ? await nvmNodeBinDirs(home) : [];
+
+  const staticDirs: string[] = [
+    ...(includeSystem ? ['/opt/homebrew/bin', '/usr/local/bin', dirname(execPath)] : []),
+    ...(includeSystem
+      ? [
+          '/opt/homebrew/opt/node@24/bin',
+          '/opt/homebrew/opt/node@22/bin',
+          '/opt/homebrew/opt/node@20/bin',
+          '/usr/local/opt/node@24/bin',
+          '/usr/local/opt/node@22/bin',
+          '/usr/local/opt/node@20/bin',
+        ]
+      : []),
+    ...(home
+      ? [
+          join(home, '.nvm', 'current', 'bin'),
+          ...nvmBins,
+          join(home, '.volta', 'bin'),
+          join(home, '.fnm', 'current', 'bin'),
+          join(home, '.fnm', 'aliases', 'default', 'bin'),
+          join(home, '.local', 'share', 'fnm', 'aliases', 'default', 'bin'),
+          join(home, '.asdf', 'shims'),
+          join(home, '.mise', 'shims'),
+          join(home, '.local', 'share', 'mise', 'shims'),
+          join(home, '.nodenv', 'shims'),
+          join(home, '.local', 'bin'),
+        ]
+      : []),
+    ...envPath.split(delimiter).filter(Boolean),
+  ];
+
+  const seen = new Set<string>();
+  const probeDirs = async (dirs: readonly string[]): Promise<string | undefined> => {
+    for (const dir of dirs) {
+      const trimmed = dir.trim();
+      if (!trimmed || !isAbsolute(trimmed) || seen.has(trimmed)) continue;
+      seen.add(trimmed);
+      const found = await verifyExecutableFile(join(trimmed, 'node'));
+      if (found) return found;
+    }
+    return undefined;
+  };
+
+  const direct = await probeDirs(staticDirs);
+  if (direct) return direct;
+
+  const loginLoader = options?.loadLoginPaths ?? readLoginShellPaths;
+  const loginDirs = await loginLoader().catch(() => []);
+  return probeDirs(loginDirs);
+}
+
 export async function executablePath(explicit: string | undefined, command: string): Promise<string> {
+  if (!explicit && command === 'node') {
+    const resolvedNode = await resolveNodeExecutable();
+    if (resolvedNode) return resolvedNode;
+    throw new HostError('MODEL_RUNTIME_MISSING', { missingTool: 'node', command });
+  }
   const development = developmentExecutable(command);
   const locations = ['/opt/homebrew/bin', '/usr/local/bin', dirname(process.execPath)];
   const candidates = explicit

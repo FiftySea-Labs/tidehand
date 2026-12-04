@@ -5,6 +5,7 @@ import * as Haptics from 'expo-haptics';
 import * as WebBrowser from 'expo-web-browser';
 import { COLLAPSED_CODE_LINES, LONG_CODE_LINES } from '@tidehand/composer-kit';
 import { formatMathExpression, tableToCsv, type CodeTokenKind } from '../features/bots/codeHighlight';
+import { computeMarkdownTableLayout } from '../features/bots/tableLayout';
 import {
   getRichContentCacheStats,
   parseInlineSpansCached,
@@ -236,8 +237,16 @@ const CollapsibleCodeBlock = React.memo(function CollapsibleCodeBlock(props: {
           </Text>
         </Pressable>
       </View>
-      <ScrollView horizontal showsHorizontalScrollIndicator={false}>
-        <HighlightedCodeText code={visibleCode} language={props.language} />
+      <ScrollView
+        horizontal
+        nestedScrollEnabled
+        directionalLockEnabled
+        showsHorizontalScrollIndicator={false}
+        contentContainerStyle={{ flexGrow: 1, minWidth: '100%' }}
+      >
+        <View onStartShouldSetResponder={() => true} style={{ minWidth: '100%' }}>
+          <HighlightedCodeText code={visibleCode} language={props.language} />
+        </View>
       </ScrollView>
       {isLong ? (
         <Pressable
@@ -261,6 +270,128 @@ const CollapsibleCodeBlock = React.memo(function CollapsibleCodeBlock(props: {
           </Text>
         </Pressable>
       ) : null}
+    </View>
+  );
+});
+
+const MarkdownTableBlock = React.memo(function MarkdownTableBlock(props: {
+  blockKey: string;
+  headers: readonly string[];
+  rows: readonly (readonly string[])[];
+  language: MobileLanguage;
+  isCopied: boolean;
+  onCopy: (key: string, text: string) => void;
+}) {
+  const { theme } = useMobileTheme();
+  const [containerWidth, setContainerWidth] = useState(0);
+  const layout = useMemo(
+    () => computeMarkdownTableLayout(props.headers, props.rows, containerWidth),
+    [props.headers, props.rows, containerWidth],
+  );
+
+  return (
+    <View
+      onLayout={(e) => {
+        const w = Math.floor(e.nativeEvent.layout.width);
+        if (w > 0 && w !== containerWidth) setContainerWidth(w);
+      }}
+      style={[styles.tableWrap, { borderColor: theme.colors.border, backgroundColor: theme.colors.surface }]}
+    >
+      <View style={[styles.codeHeader, { borderBottomColor: theme.colors.border }]}>
+        <Text style={{ color: theme.colors.muted, fontSize: 11.5, fontWeight: '600' }}>
+          {tMobile(props.language, 'mobile.bots.tableRows', { count: props.rows.length })}
+        </Text>
+        <Pressable
+          onPress={() =>
+            props.onCopy(
+              props.blockKey,
+              tableToCsv(
+                [...props.headers],
+                props.rows.map((r) => [...r]),
+              ),
+            )
+          }
+          style={styles.copyBtn}
+          hitSlop={8}
+        >
+          <Reicon
+            name={props.isCopied ? 'check' : 'copy'}
+            color={props.isCopied ? theme.colors.successFg : theme.colors.muted}
+            size={13}
+            boxSize={16}
+          />
+          <Text
+            style={{
+              color: props.isCopied ? theme.colors.successFg : theme.colors.muted,
+              fontSize: 11.5,
+              fontWeight: '500',
+            }}
+          >
+            {props.isCopied
+              ? tMobile(props.language, 'mobile.bots.csvCopied')
+              : tMobile(props.language, 'mobile.bots.copyCsv')}
+          </Text>
+        </Pressable>
+      </View>
+      <ScrollView
+        horizontal
+        nestedScrollEnabled
+        directionalLockEnabled
+        scrollEnabled={layout.overflows}
+        bounces={layout.overflows}
+        showsHorizontalScrollIndicator={layout.overflows}
+        contentContainerStyle={styles.tableScrollContent}
+      >
+        <View
+          onStartShouldSetResponder={() => layout.overflows}
+          style={[styles.tableInner, layout.totalWidth > 0 ? { width: layout.totalWidth } : undefined]}
+        >
+          <View
+            style={[styles.tableRow, { backgroundColor: theme.colors.quiet, borderBottomColor: theme.colors.border }]}
+          >
+            {props.headers.map((header, hIdx) => (
+              <View
+                key={hIdx}
+                style={[
+                  styles.tableCell,
+                  layout.columnWidths[hIdx] ? { width: layout.columnWidths[hIdx] } : { flex: 1 },
+                ]}
+              >
+                <Text style={{ color: theme.colors.text, fontSize: 12.5, fontWeight: '600' }}>{header}</Text>
+              </View>
+            ))}
+          </View>
+          {props.rows.map((row, rIdx) => (
+            <View
+              key={rIdx}
+              style={[
+                styles.tableRow,
+                {
+                  borderBottomColor: theme.colors.border,
+                  borderBottomWidth: rIdx === props.rows.length - 1 ? 0 : StyleSheet.hairlineWidth,
+                },
+              ]}
+            >
+              {props.headers.map((_, cIdx) => (
+                <View
+                  key={cIdx}
+                  style={[
+                    styles.tableCell,
+                    layout.columnWidths[cIdx] ? { width: layout.columnWidths[cIdx] } : { flex: 1 },
+                  ]}
+                >
+                  <InlineMarkdownText
+                    text={row[cIdx] ?? ''}
+                    fontSize={12.5}
+                    lineHeight={18}
+                    color={theme.colors.textSecondary}
+                  />
+                </View>
+              ))}
+            </View>
+          ))}
+        </View>
+      </ScrollView>
     </View>
   );
 });
@@ -384,78 +515,15 @@ export const RichMessageContent = React.memo(function RichMessageContent(props: 
           const key = `table-${bIdx}`;
           const isCopied = copiedKey === key;
           return (
-            <View
+            <MarkdownTableBlock
               key={bIdx}
-              style={[styles.tableWrap, { borderColor: theme.colors.border, backgroundColor: theme.colors.surface }]}
-            >
-              <View style={[styles.codeHeader, { borderBottomColor: theme.colors.border }]}>
-                <Text style={{ color: theme.colors.muted, fontSize: 11.5, fontWeight: '600' }}>
-                  {tMobile(props.language, 'mobile.bots.tableRows', { count: block.rows.length })}
-                </Text>
-                <Pressable
-                  onPress={() => void handleCopyText(key, tableToCsv(block.headers, block.rows))}
-                  style={styles.copyBtn}
-                  hitSlop={8}
-                >
-                  <Reicon
-                    name={isCopied ? 'check' : 'copy'}
-                    color={isCopied ? theme.colors.successFg : theme.colors.muted}
-                    size={13}
-                    boxSize={16}
-                  />
-                  <Text
-                    style={{
-                      color: isCopied ? theme.colors.successFg : theme.colors.muted,
-                      fontSize: 11.5,
-                      fontWeight: '500',
-                    }}
-                  >
-                    {isCopied
-                      ? tMobile(props.language, 'mobile.bots.csvCopied')
-                      : tMobile(props.language, 'mobile.bots.copyCsv')}
-                  </Text>
-                </Pressable>
-              </View>
-              <ScrollView horizontal showsHorizontalScrollIndicator={false}>
-                <View>
-                  <View
-                    style={[
-                      styles.tableRow,
-                      { backgroundColor: theme.colors.quiet, borderBottomColor: theme.colors.border },
-                    ]}
-                  >
-                    {block.headers.map((header, hIdx) => (
-                      <View key={hIdx} style={styles.tableCell}>
-                        <Text style={{ color: theme.colors.text, fontSize: 12.5, fontWeight: '600' }}>{header}</Text>
-                      </View>
-                    ))}
-                  </View>
-                  {block.rows.map((row, rIdx) => (
-                    <View
-                      key={rIdx}
-                      style={[
-                        styles.tableRow,
-                        {
-                          borderBottomColor: theme.colors.border,
-                          borderBottomWidth: rIdx === block.rows.length - 1 ? 0 : StyleSheet.hairlineWidth,
-                        },
-                      ]}
-                    >
-                      {block.headers.map((_, cIdx) => (
-                        <View key={cIdx} style={styles.tableCell}>
-                          <InlineMarkdownText
-                            text={row[cIdx] ?? ''}
-                            fontSize={12.5}
-                            lineHeight={18}
-                            color={theme.colors.textSecondary}
-                          />
-                        </View>
-                      ))}
-                    </View>
-                  ))}
-                </View>
-              </ScrollView>
-            </View>
+              blockKey={key}
+              headers={block.headers}
+              rows={block.rows}
+              language={props.language}
+              isCopied={isCopied}
+              onCopy={(copyKey, csvText) => void handleCopyText(copyKey, csvText)}
+            />
           );
         }
 
@@ -537,8 +605,10 @@ const styles = StyleSheet.create({
     borderWidth: StyleSheet.hairlineWidth,
     overflow: 'hidden',
   },
-  tableRow: { flexDirection: 'row', borderBottomWidth: StyleSheet.hairlineWidth },
-  tableCell: { minWidth: 108, maxWidth: 220, paddingHorizontal: 12, paddingVertical: 9 },
+  tableScrollContent: { flexGrow: 1, minWidth: '100%' },
+  tableInner: { minWidth: '100%' },
+  tableRow: { flexDirection: 'row', width: '100%', borderBottomWidth: StyleSheet.hairlineWidth },
+  tableCell: { paddingHorizontal: 12, paddingVertical: 9, flexShrink: 0 },
   quote: {
     borderLeftWidth: 3,
     borderRadius: 8,

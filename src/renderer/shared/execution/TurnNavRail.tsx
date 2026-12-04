@@ -230,7 +230,7 @@ export function TurnNavRail(props: { guide: ConversationNavGuide }) {
         }
       };
       scroller.addEventListener('mousemove', onMouseMove, { passive: true });
-      onCleanup(() => scroller.removeEventListener('mousemove', onMouseMove));
+      return () => scroller.removeEventListener('mousemove', onMouseMove);
     },
   );
 
@@ -264,10 +264,10 @@ export function TurnNavRail(props: { guide: ConversationNavGuide }) {
       currentBtn?.focus();
       currentBtn?.scrollIntoView({ block: 'center' });
     });
-    onCleanup(() => {
+    return () => {
       window.removeEventListener('pointerdown', onPointerDown, true);
       window.removeEventListener('keydown', onKeyDown, true);
-    });
+    };
   });
 
   onCleanup(() => {

@@ -68,7 +68,7 @@ export type CompiledInteractiveCard = {
  */
 export const RENDER_INTERACTIVE_CARD_TOOL: ToolDefinition = {
   name: 'render_interactive_card',
-  description: 'Render native interactive card (never secrets).',
+  description: 'Render interactive choice/form/confirm card (no secrets).',
   inputSchema: {
     type: 'object',
     properties: {

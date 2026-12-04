@@ -1,10 +1,11 @@
-import { createEffect, For, onCleanup, Show } from 'solid-js';
+import { createEffect, createMemo, createSignal, Show } from 'solid-js';
 import type { Run } from '../../../shared/host';
 import { createHostAction, createHostQuery, invoke, refreshHostViews, requestId } from '../../app/host';
 import type { Bot } from '../../features/bots/live-types';
 import { isPending } from '../../features/operations/DesktopAttention';
 import type { AttentionItem } from '../../features/operations/live-types';
 import { usePreferences } from '../../i18n/preferences';
+import { Icon } from '../../ui/icons';
 import { AttentionCardView, resolveDesktopPresentation } from './AttentionCardView';
 
 /**
@@ -24,7 +25,25 @@ export function InlineAttentionCard(props: {
 
   const scopedRuns = () => props.runs ?? props.sessionRuns ?? [];
   const scopedRunIds = () => new Set(scopedRuns().map((run) => run.id));
-  const pendingItems = () => (items.data() ?? []).filter((item) => isPending(item) && scopedRunIds().has(item.runId));
+  const pendingItems = createMemo(() =>
+    (items.data() ?? []).filter((item) => isPending(item) && scopedRunIds().has(item.runId)),
+  );
+  const [selectedIndex, setSelectedIndex] = createSignal(0);
+  const activeIndex = createMemo(() => {
+    const total = pendingItems().length;
+    if (total === 0) return 0;
+    return Math.min(Math.max(0, selectedIndex()), total - 1);
+  });
+  const activeItem = createMemo(() => pendingItems()[activeIndex()]);
+  let stackRef: HTMLDivElement | undefined;
+
+  createEffect(
+    () => pendingItems().length,
+    (len) => {
+      if (len === 0) setSelectedIndex(0);
+      else if (selectedIndex() >= len) setSelectedIndex(len - 1);
+    },
+  );
 
   function respond(
     item: AttentionItem,
@@ -34,22 +53,26 @@ export function InlineAttentionCard(props: {
     const isApproval = item.kind === 'approval';
     const rememberForSession = options?.rememberForSession === true;
     const rememberRule = options?.rememberRule === true;
-    void action.execute(
-      () =>
-        invoke('attention.respond', {
-          attentionId: item.id,
-          expectedVersion: item.version,
-          requestId: requestId(),
-          decision,
-          ...(decision === 'allow' && isApproval ? { confirmedHighRisk: true } : {}),
-          ...(rememberForSession && isApproval && decision === 'allow' ? { rememberForSession: true } : {}),
-          ...(rememberRule && isApproval && decision === 'allow' ? { rememberRule: true } : {}),
-          answer: decision === 'allow' && !isApproval ? options?.answer : undefined,
-        }),
-      () => {
-        refreshHostViews();
-      },
-    );
+    void action
+      .execute(
+        () =>
+          invoke('attention.respond', {
+            attentionId: item.id,
+            expectedVersion: item.version,
+            requestId: requestId(),
+            decision,
+            ...(decision === 'allow' && isApproval ? { confirmedHighRisk: true } : {}),
+            ...(rememberForSession && isApproval && decision === 'allow' ? { rememberForSession: true } : {}),
+            ...(rememberRule && isApproval && decision === 'allow' ? { rememberRule: true } : {}),
+            answer: decision === 'allow' && !isApproval ? options?.answer : undefined,
+          }),
+        () => {
+          refreshHostViews();
+        },
+      )
+      .then((ok) => {
+        if (ok === undefined) refreshHostViews();
+      });
   }
 
   function upgradeToWorkspaceAutoAndAllow(item: AttentionItem) {
@@ -77,55 +100,116 @@ export function InlineAttentionCard(props: {
     );
   }
 
-  // Global keyboard shortcuts for the topmost pending approval card:
+  // Global keyboard shortcuts for the currently focused pending approval/input card:
   // Cmd/Ctrl+Enter approves safe non-high-risk, non-truncated approvals only;
-  // Esc denies when not editing text.
-  createEffect(
-    () => pendingItems()[0],
-    (first) => {
-      if (!first) return;
-      const pres = resolveDesktopPresentation(first);
-      const allowShortcutSafe =
-        first.kind === 'approval' && !pres.capabilities.requireStrongConfirm && !pres.technical.truncated;
-      const onKeyDown = (event: KeyboardEvent) => {
-        if (event.isComposing || action.pending()) return;
-        if (allowShortcutSafe && event.key === 'Enter' && (event.metaKey || event.ctrlKey)) {
-          event.preventDefault();
-          respond(first, 'allow');
-          return;
+  // Esc denies once any higher-priority popover/palette/find-bar has not consumed it.
+  // Solid 2.0 `createEffect` requires returning the cleanup callback directly.
+  createEffect(activeItem, (current) => {
+    if (!current) return;
+    const pres = resolveDesktopPresentation(current);
+    const allowShortcutSafe =
+      current.kind === 'approval' && !pres.capabilities.requireStrongConfirm && !pres.technical.truncated;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.isComposing || event.defaultPrevented || action.pending()) return;
+      if (document.body.dataset.shortcutRecording === 'true') return;
+      if (document.querySelector('dialog[open], :popover-open, [role="menu"]')) return;
+      if (!stackRef || !stackRef.isConnected || stackRef.offsetParent === null) return;
+
+      // In split-pane mode, yield to another visible attention card if focus lives inside its pane.
+      const allActiveStacks = Array.from(
+        document.querySelectorAll<HTMLElement>('[data-inline-attention-active="true"]'),
+      );
+      if (allActiveStacks.length > 1) {
+        const activeEl = document.activeElement;
+        const myPane = stackRef.closest('.split-pane, .workspace-shell, .entity-workspace');
+        const otherOwnsFocus = allActiveStacks.some((other) => {
+          if (other === stackRef) return false;
+          const otherPane = other.closest('.split-pane, .workspace-shell, .entity-workspace');
+          return Boolean(otherPane && otherPane !== myPane && activeEl instanceof Node && otherPane.contains(activeEl));
+        });
+        if (otherOwnsFocus) return;
+      }
+
+      if (allowShortcutSafe && event.key === 'Enter' && (event.metaKey || event.ctrlKey)) {
+        event.preventDefault();
+        respond(current, 'allow');
+        return;
+      }
+      if (event.key === 'Escape') {
+        const targetEl = event.target as HTMLElement | null;
+        const insideCardEditable = Boolean(
+          targetEl && stackRef.contains(targetEl) && targetEl.closest('input, textarea, [contenteditable="true"]'),
+        );
+        if (insideCardEditable) {
+          const val =
+            targetEl instanceof HTMLInputElement || targetEl instanceof HTMLTextAreaElement
+              ? targetEl.value.trim()
+              : '';
+          if (val.length > 0) {
+            targetEl?.blur();
+            event.preventDefault();
+            return;
+          }
         }
-        if (event.key === 'Escape') {
-          const tag = (event.target as HTMLElement | null)?.tagName;
-          if (tag === 'INPUT' || tag === 'TEXTAREA') return;
-          event.preventDefault();
-          respond(first, 'deny');
-        }
-      };
-      window.addEventListener('keydown', onKeyDown);
-      onCleanup(() => window.removeEventListener('keydown', onKeyDown));
-    },
-  );
+        event.preventDefault();
+        respond(current, 'deny');
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  });
 
   return (
-    <Show when={pendingItems().length > 0}>
-      <div class="inline-attention-stack" role="region" aria-label={t('desktop.base.request')}>
-        <For each={pendingItems()}>
-          {(item, index) => (
-            <AttentionCardView
-              item={item}
-              surface="inline"
-              shortcutsActive={index() === 0}
-              executorKind={props.executorKind}
-              bot={props.bot}
-              pending={true}
-              actionPending={action.pending()}
-              error={action.error()}
-              onRespond={respond}
-              onUpgradeWorkspaceAuto={upgradeToWorkspaceAutoAndAllow}
-            />
-          )}
-        </For>
-      </div>
+    <Show when={activeItem()}>
+      {(current) => (
+        <div
+          ref={stackRef}
+          class="inline-attention-stack"
+          role="region"
+          data-inline-attention-active="true"
+          aria-label={t('desktop.base.request')}
+        >
+          <Show when={pendingItems().length > 1}>
+            <div class="inline-attention-queue-bar">
+              <span class="inline-attention-queue-count">
+                {t('desktop.base.request')} · {activeIndex() + 1} / {pendingItems().length}
+              </span>
+              <div class="inline-attention-queue-nav">
+                <button
+                  type="button"
+                  class="mini-icon-btn"
+                  disabled={activeIndex() <= 0}
+                  aria-label={t('desktop.base.back')}
+                  onClick={() => setSelectedIndex((idx) => Math.max(0, idx - 1))}
+                >
+                  <Icon name="back" size="xs" />
+                </button>
+                <button
+                  type="button"
+                  class="mini-icon-btn"
+                  disabled={activeIndex() >= pendingItems().length - 1}
+                  aria-label={t('desktop.bots.next')}
+                  onClick={() => setSelectedIndex((idx) => Math.min(pendingItems().length - 1, idx + 1))}
+                >
+                  <Icon name="next" size="xs" />
+                </button>
+              </div>
+            </div>
+          </Show>
+          <AttentionCardView
+            item={current()}
+            surface="inline"
+            shortcutsActive={true}
+            executorKind={props.executorKind}
+            bot={props.bot}
+            pending={true}
+            actionPending={action.pending()}
+            error={action.error()}
+            onRespond={respond}
+            onUpgradeWorkspaceAuto={upgradeToWorkspaceAutoAndAllow}
+          />
+        </div>
+      )}
     </Show>
   );
 }

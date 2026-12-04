@@ -8,6 +8,7 @@ import { createEffect, createMemo, createSignal, For, onCleanup, Show } from 'so
 import { createHostAction, createHostQuery, invoke, refreshHostViews } from '../../app/host';
 import { usePreferences } from '../../i18n/preferences';
 import { Action, Empty, Field, Modal } from '../../ui/components';
+import { AnchoredMenuPortal, type AnchorPoint } from '../../ui/AnchoredMenuPortal';
 import { Icon } from '../../ui/icons';
 import { CommandButton, ErrorNotice, LiveForm, Loading } from '../../ui/live';
 import type { Bot, Conversation, ConversationMessage } from './live-types';
@@ -45,7 +46,9 @@ export function SessionPopover(props: {
 
   const onPointerDown = (event: PointerEvent) => {
     if (!open()) return;
-    if (wrapRef && !wrapRef.contains(event.target as Node)) {
+    const target = event.target as Element | null;
+    if (target?.closest('[data-anchored-menu-portal="true"]')) return;
+    if (wrapRef && !wrapRef.contains(target as Node)) {
       setOpen(false);
       setMenuSessionId(undefined);
     }
@@ -533,6 +536,8 @@ function SessionRow(props: {
 }) {
   const { t } = usePreferences();
   const rowAction = createHostAction();
+  let moreBtnRef: HTMLButtonElement | undefined;
+  const [contextPoint, setContextPoint] = createSignal<AnchorPoint | undefined>(undefined);
   const isSystem = () =>
     props.systemRecord === true || Boolean(props.session.purpose && props.session.purpose !== 'chat');
   const sourceBadge = () => {
@@ -578,7 +583,8 @@ function SessionRow(props: {
       class={['session-row', { 'is-current': props.current, 'is-menu-open': props.menuOpen }]}
       onContextMenu={(e) => {
         e.preventDefault();
-        props.onToggleMenu();
+        setContextPoint({ x: e.clientX, y: e.clientY });
+        if (!props.menuOpen) props.onToggleMenu();
       }}
     >
       <button
@@ -668,6 +674,7 @@ function SessionRow(props: {
           </button>
         </Show>
         <button
+          ref={moreBtnRef}
           type="button"
           class="mini-icon-btn"
           aria-expanded={props.menuOpen ? 'true' : 'false'}
@@ -676,6 +683,7 @@ function SessionRow(props: {
           aria-label={t('common.action.moreActions')}
           onClick={(e) => {
             e.stopPropagation();
+            setContextPoint(undefined);
             props.onToggleMenu();
           }}
         >
@@ -683,118 +691,119 @@ function SessionRow(props: {
         </button>
       </div>
 
-      {/* Unified per-conversation quick-action menu (… / right-click) */}
-      <Show when={props.menuOpen}>
-        <div role="menu" class="action-popover session-row-more-menu" onClick={(e) => e.stopPropagation()}>
-          <Show when={props.runtimeState === 'running' && props.onStop}>
-            <button
-              type="button"
-              role="menuitem"
-              class="nav-link danger-link"
-              onClick={() => {
-                props.onCloseMenu();
-                props.onStop?.();
-              }}
-            >
-              <Icon name="close" />
-              <span>{t('common.session.actionStop')}</span>
-            </button>
-          </Show>
-          <Show when={!isSystem() && !props.session.archived}>
-            <button
-              type="button"
-              role="menuitem"
-              class={['nav-link', { 'is-pinned': props.session.pinned }]}
-              onClick={togglePin}
-            >
-              <Icon name="pin" size="sm" filled={props.session.pinned} />
-              <span>{props.session.pinned ? t('common.session.actionUnpin') : t('common.session.actionPin')}</span>
-            </button>
-            <button type="button" role="menuitem" class="nav-link" onClick={props.onRename}>
-              <Icon name="edit" />
-              <span>{t('common.session.actionRename')}</span>
-            </button>
-          </Show>
-          <Show when={!isSystem() && props.canSplit && props.onOpenSplit}>
-            <button
-              type="button"
-              role="menuitem"
-              class="nav-link"
-              onClick={() => {
-                props.onCloseMenu();
-                props.onOpenSplit?.();
-              }}
-            >
-              <Icon name="split" />
-              <span>{t('common.session.actionSplit')}</span>
-            </button>
-          </Show>
-          <Show when={!isSystem() && !props.session.archived && props.onCompact}>
-            <button
-              type="button"
-              role="menuitem"
-              class="nav-link"
-              onClick={() => {
-                props.onCloseMenu();
-                props.onCompact?.();
-              }}
-            >
-              <Icon name="layers" />
-              <span>
-                {t('common.session.actionCompact')}
-                {typeof contextPercent() === 'number' ? ` (${contextPercent()}%)` : ''}
-              </span>
-            </button>
-          </Show>
-          <Show when={props.onExport}>
-            <button
-              type="button"
-              role="menuitem"
-              class="nav-link"
-              onClick={() => {
-                props.onCloseMenu();
-                props.onExport?.();
-              }}
-            >
-              <Icon name="upload" />
-              <span>{t('common.session.actionExport')}</span>
-            </button>
-          </Show>
-          <Show when={!isSystem() && !props.session.archived && props.onPromoteToFlow}>
-            <button
-              type="button"
-              role="menuitem"
-              class="nav-link"
-              onClick={() => {
-                props.onCloseMenu();
-                props.onPromoteToFlow?.();
-              }}
-            >
-              <Icon name="checklist" />
-              <span>{t('common.session.actionSaveFlow')}</span>
-            </button>
-          </Show>
-          <div class="msg-more-divider" />
-          <Show when={!isSystem() || props.session.archived}>
-            <button
-              type="button"
-              role="menuitem"
-              class="nav-link"
-              disabled={rowAction.pending()}
-              onClick={toggleArchive}
-            >
-              <Icon name="history" />
-              <span>
-                {props.session.archived ? t('common.session.actionRestore') : t('common.session.actionArchive')}
-              </span>
-            </button>
-          </Show>
-          <button type="button" role="menuitem" class="nav-link danger-link" onClick={props.onDelete}>
-            <Icon name="trash" />
-            <span>{t('common.session.actionDelete')}</span>
+      {/* Unified per-conversation quick-action menu (… / right-click), rendered in a top-level Portal */}
+      <AnchoredMenuPortal
+        open={props.menuOpen}
+        anchorEl={moreBtnRef}
+        anchorPoint={contextPoint()}
+        class="session-row-more-menu"
+        onClose={() => {
+          setContextPoint(undefined);
+          props.onCloseMenu();
+        }}
+      >
+        <Show when={props.runtimeState === 'running' && props.onStop}>
+          <button
+            type="button"
+            role="menuitem"
+            class="nav-link danger-link"
+            onClick={() => {
+              props.onCloseMenu();
+              props.onStop?.();
+            }}
+          >
+            <Icon name="close" />
+            <span>{t('common.session.actionStop')}</span>
           </button>
-        </div>
-      </Show>
+        </Show>
+        <Show when={!isSystem() && !props.session.archived}>
+          <button
+            type="button"
+            role="menuitem"
+            class={['nav-link', { 'is-pinned': props.session.pinned }]}
+            onClick={togglePin}
+          >
+            <Icon name="pin" size="sm" filled={props.session.pinned} />
+            <span>{props.session.pinned ? t('common.session.actionUnpin') : t('common.session.actionPin')}</span>
+          </button>
+          <button type="button" role="menuitem" class="nav-link" onClick={props.onRename}>
+            <Icon name="edit" />
+            <span>{t('common.session.actionRename')}</span>
+          </button>
+        </Show>
+        <Show when={!isSystem() && props.canSplit && props.onOpenSplit}>
+          <button
+            type="button"
+            role="menuitem"
+            class="nav-link"
+            onClick={() => {
+              props.onCloseMenu();
+              props.onOpenSplit?.();
+            }}
+          >
+            <Icon name="split" />
+            <span>{t('common.session.actionSplit')}</span>
+          </button>
+        </Show>
+        <Show when={!isSystem() && !props.session.archived && props.onCompact}>
+          <button
+            type="button"
+            role="menuitem"
+            class="nav-link"
+            onClick={() => {
+              props.onCloseMenu();
+              props.onCompact?.();
+            }}
+          >
+            <Icon name="layers" />
+            <span>
+              {t('common.session.actionCompact')}
+              {typeof contextPercent() === 'number' ? ` (${contextPercent()}%)` : ''}
+            </span>
+          </button>
+        </Show>
+        <Show when={props.onExport}>
+          <button
+            type="button"
+            role="menuitem"
+            class="nav-link"
+            onClick={() => {
+              props.onCloseMenu();
+              props.onExport?.();
+            }}
+          >
+            <Icon name="upload" />
+            <span>{t('common.session.actionExport')}</span>
+          </button>
+        </Show>
+        <Show when={!isSystem() && !props.session.archived && props.onPromoteToFlow}>
+          <button
+            type="button"
+            role="menuitem"
+            class="nav-link"
+            onClick={() => {
+              props.onCloseMenu();
+              props.onPromoteToFlow?.();
+            }}
+          >
+            <Icon name="checklist" />
+            <span>{t('common.session.actionSaveFlow')}</span>
+          </button>
+        </Show>
+        <div class="msg-more-divider" />
+        <Show when={!isSystem() || props.session.archived}>
+          <button type="button" role="menuitem" class="nav-link" disabled={rowAction.pending()} onClick={toggleArchive}>
+            <Icon name="history" />
+            <span>
+              {props.session.archived ? t('common.session.actionRestore') : t('common.session.actionArchive')}
+            </span>
+          </button>
+        </Show>
+        <button type="button" role="menuitem" class="nav-link danger-link" onClick={props.onDelete}>
+          <Icon name="trash" />
+          <span>{t('common.session.actionDelete')}</span>
+        </button>
+      </AnchoredMenuPortal>
     </div>
   );
 }

@@ -17,6 +17,9 @@ export const enDesktopFlows = defineMessages('desktop.flows', {
   'desktop.flows.approveContinuingThisFlow': 'Approve continuing this Flow?',
   'desktop.flows.archiveFlow': 'Archive flow',
   'desktop.flows.archiveThisFlowAndStop': 'Archive this flow and stop its future triggers?',
+  'desktop.flows.deleteFlow': 'Delete flow',
+  'desktop.flows.permanentlyDeleteFlowDesc':
+    'Permanently delete "{name}" along with its version history and attached schedules? This cannot be undone.',
   'desktop.flows.attention': 'Attention',
   'desktop.flows.autoLayout': 'Auto layout',
   'desktop.flows.botCall': 'BOT call',
@@ -149,6 +152,8 @@ export const enDesktopFlows = defineMessages('desktop.flows', {
   'desktop.flows.runSolo': 'Run solo',
   'desktop.flows.runTheLinkedSubFlow': 'Run the linked sub-Flow with current inputs.',
   'desktop.flows.runTheRequiredToolAnd': 'Run the required tool and capture its output.',
+  'desktop.flows.runOptions': 'Run options',
+  'desktop.flows.runWithAnotherModel': 'Run with another model…',
   'desktop.flows.runningStepSolo': 'Running step "{stepId}" solo',
   'desktop.flows.runningWithIsolatedContext': 'Running with isolated context…',
   'desktop.flows.saveResultFile': '+ Save result file',

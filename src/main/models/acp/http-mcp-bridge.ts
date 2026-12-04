@@ -1,11 +1,11 @@
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { writeFile } from 'node:fs/promises';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { HostError, type Data, type ToolDefinition } from '../../../shared/host';
 import { formatToolErrorPayload } from '../../../shared/tool-errors';
 import { withoutLogContext } from '../../diagnostics/logger';
-import { executablePath } from '../process';
+import { executablePath, mergePathEnv } from '../process';
 import { record, str, type RuntimeInput } from '../types';
 
 export type AcpMcpBridgeOptions = {
@@ -766,12 +766,13 @@ export async function createAcpToolBridge(
         ];
       }
       const [node, scriptPath] = await Promise.all([executablePath(undefined, 'node'), ensureStdioScript(dir)]);
+      const bridgePath = mergePathEnv([dirname(node), '/opt/homebrew/bin', '/usr/local/bin', '/usr/bin', '/bin']);
       return [
         {
           name: 'tidehand',
           command: node,
           args: [scriptPath],
-          env: [],
+          env: [{ name: 'PATH', value: bridgePath }],
         },
       ];
     },

@@ -659,6 +659,15 @@ const INVOKE_BOT_SPEC = wrapStaticSpec(flowCallTool, 'flow_bot', 'L2_confirm', '
   idempotentHint: false,
   openWorldHint: false,
 });
+function supportsInteractiveCard(run: Run): boolean {
+  return (
+    run.request.executor.kind === 'bot' &&
+    (run.request.trigger === 'bot_message' ||
+      run.request.trigger === 'schedule' ||
+      run.request.trigger === 'schedule_trial')
+  );
+}
+
 const RENDER_INTERACTIVE_CARD_SPEC = wrapStaticSpec(
   {
     ...RENDER_INTERACTIVE_CARD_TOOL,
@@ -1421,17 +1430,20 @@ export function createTools(
           (run.request.trigger === 'bot_message' ||
             run.request.trigger === 'group_message' ||
             run.request.trigger === 'schedule' ||
-            run.request.trigger === 'schedule_trial')
+            run.request.trigger === 'schedule_trial' ||
+            run.request.trigger === 'object_call')
         ) {
           for (const spec of OBJECT_DISCOVERY_SPECS) registerSpec(spec);
           registerSpec(LIST_FLOW_RUNS_SPEC);
           registerSpec(GET_FLOW_RUN_SPEC);
         }
+        if (supportsInteractiveCard(run)) {
+          registerSpec(RENDER_INTERACTIVE_CARD_SPEC);
+        }
         if (interactiveBotMessage) {
           const isExternalChannel = run.request.origin?.kind === 'channel';
           const isGroupChannel = isExternalChannel && run.request.origin?.chatType === 'group';
           const isNativeGroupChat = run.request.origin?.isGroupChat === true;
-          registerSpec(RENDER_INTERACTIVE_CARD_SPEC);
           if (!isExternalChannel) {
             registerSpec(OFFER_MOBILE_ACTIONS_SPEC);
           }
@@ -1499,11 +1511,23 @@ export function createTools(
             }
           }
         }
-        // BOT-to-BOT delegation (with unattended provenance propagation) remains available to bot_message
-        // runs including webhook/wait_wake coordinators, while still blocked for Read-Only Heartbeats.
-        if (extras?.bots && !isReadOnlyHeartbeat && run.request.trigger === 'bot_message') {
+        // Synchronous BOT-to-BOT delegation (with cycle, depth <= 3, ACL, and unattended
+        // provenance propagation) is available to direct chats, delegated object_call runs,
+        // and scheduled coordinator runs, while remaining blocked for Read-Only Heartbeats.
+        if (
+          extras?.bots &&
+          !isReadOnlyHeartbeat &&
+          (run.request.trigger === 'bot_message' ||
+            run.request.trigger === 'object_call' ||
+            run.request.trigger === 'schedule' ||
+            run.request.trigger === 'schedule_trial')
+        ) {
           registerSpec(GET_BOT_SPEC);
           registerSpec(DELEGATE_TO_BOT_SPEC);
+        }
+        // Async background BOT task tools wake back into a user-facing conversation session,
+        // so keep them scoped to bot_message runs (including webhook/wait_wake coordinators).
+        if (extras?.bots && !isReadOnlyHeartbeat && run.request.trigger === 'bot_message') {
           registerSpec(START_BOT_TASK_SPEC);
           registerSpec(GET_BOT_TASK_SPEC);
           registerSpec(CANCEL_BOT_TASK_SPEC);
@@ -1567,7 +1591,17 @@ export function createTools(
       const runDirs = Array.isArray(prepared.metadata?.runDirectoryPaths)
         ? (prepared.metadata.runDirectoryPaths as string[])
         : [];
-      const hasWsRead = hasWorkspaceReadAccess(run, ws, !nonOwner && used.has(READ_FILE_SPEC.name), runDirs);
+      const runReadFilePaths = Array.isArray(prepared.metadata?.runReadFilePaths)
+        ? (prepared.metadata.runReadFilePaths as string[]).filter((p): p is string => typeof p === 'string')
+        : [];
+      const hasWsRead = hasWorkspaceReadAccess(
+        run,
+        ws,
+        !nonOwner && used.has(READ_FILE_SPEC.name),
+        runDirs,
+        runReadFilePaths,
+        policy,
+      );
       const hasRunBrowserAccess =
         allowHostMcpAndCua && Boolean(browser?.isEnabled() && resolveRunBrowserProfile(store, run, nonOwner));
       if (hasWsRead) {
@@ -2617,11 +2651,16 @@ export function createTools(
               ...(input.replaceAll === true ? { replaceAll: true } : {}),
             };
           }
+          const isExternalWrite = writePreview?.external === true;
           await approve(execution, name, { path: relPath }, undefined, {
-            destinationOverride: `Workspace (${relPath})`,
-            riskLevel: 'low',
-            sessionScopeKey: 'workspace:edit',
-            sessionScopeLabel: 'Edit workspace files',
+            destinationOverride: isExternalWrite ? `External file (${relPath})` : `Workspace (${relPath})`,
+            riskLevel: isExternalWrite ? 'medium' : 'low',
+            ...(isExternalWrite
+              ? { sensitiveReason: 'EXTERNAL_FILE_WRITE_REVIEW' }
+              : {
+                  sessionScopeKey: 'workspace:edit',
+                  sessionScopeLabel: 'Edit workspace files',
+                }),
             presenterRawInput,
             ...(writePreview
               ? {
@@ -2629,6 +2668,7 @@ export function createTools(
                     fileOperation: writePreview.operation,
                     fileExists: writePreview.fileExists,
                     fileBytes: writePreview.fileBytes,
+                    ...(isExternalWrite ? { externalFile: true } : {}),
                     ...(writePreview.diffPreview ? { diffPreview: writePreview.diffPreview } : {}),
                   },
                 }
@@ -3458,7 +3498,7 @@ export function createTools(
     }
 
     if (name === RENDER_INTERACTIVE_CARD_TOOL.name) {
-      if (execution.run.request.executor.kind !== 'bot' || execution.run.request.trigger !== 'bot_message') {
+      if (!supportsInteractiveCard(execution.run)) {
         throw new HostError('TOOL_NOT_AVAILABLE', { toolName: name });
       }
       const compiled = compileInteractiveCard(input);

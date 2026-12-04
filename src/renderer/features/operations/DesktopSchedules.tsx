@@ -248,6 +248,18 @@ function ScheduleDetail(props: { rule: Schedule; items: ScheduleListResult; bots
               }}
             />
             <Action onClick={() => setEditing(true)}>{t('desktop.base.edit')}</Action>
+            <CommandButton
+              action="schedules.setEnabled"
+              label={props.rule.enabled ? t('common.action.pause') : t('desktop.operations.resume')}
+              input={() => ({ ...input(), enabled: !props.rule.enabled })}
+            />
+            <CommandButton
+              action="schedules.delete"
+              label={t('common.action.delete')}
+              confirm={t('desktop.operations.deleteThisSchedule')}
+              input={input}
+              onSuccess={() => go('schedules')}
+            />
           </>
         }
       />
@@ -333,20 +345,6 @@ function ScheduleDetail(props: { rule: Schedule; items: ScheduleListResult; bots
           </Show>
           <ErrorNotice error={runs.error()} onRetry={runs.refresh} />
         </section>
-        <div class="live-actions">
-          <CommandButton
-            action="schedules.setEnabled"
-            label={props.rule.enabled ? t('common.action.pause') : t('desktop.operations.resume')}
-            input={() => ({ ...input(), enabled: !props.rule.enabled })}
-          />
-          <CommandButton
-            action="schedules.delete"
-            label={t('common.action.delete')}
-            confirm={t('desktop.operations.deleteThisSchedule')}
-            input={input}
-            onSuccess={() => go('schedules')}
-          />
-        </div>
       </div>
       <Show when={editing()}>
         <Modal title={t('desktop.base.edit')} onClose={() => setEditing(false)}>
@@ -355,6 +353,10 @@ function ScheduleDetail(props: { rule: Schedule; items: ScheduleListResult; bots
             bots={props.bots}
             flows={props.flows}
             onSave={() => setEditing(false)}
+            onDelete={() => {
+              setEditing(false);
+              go('schedules');
+            }}
           />
         </Modal>
       </Show>

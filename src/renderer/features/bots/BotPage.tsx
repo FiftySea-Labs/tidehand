@@ -52,6 +52,7 @@ import { InlineAttentionCard } from '../../shared/execution/InlineAttentionCard'
 import { MarkdownContent } from '../../shared/execution/MarkdownContent';
 import { McpAppFrame } from '../../shared/execution/McpAppFrame';
 import { MessageItem } from './MessageItem';
+import { formatInlinePreviewText, isUserQueuedMessageRun } from './queued-run-utils';
 import { MessageSteps } from '../../shared/execution/MessageSteps';
 import { RewindPreviewModal } from './RewindPreviewModal';
 import { SecondarySessionPane } from './SecondarySessionPane';
@@ -125,6 +126,7 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
   );
   const models = createHostQuery<ModelDirectory>('models.list');
   const action = createHostAction();
+  const stopAction = createHostAction();
   const loadOlder = createHostAction();
   const [delegationsOpen, setDelegationsOpen] = createSignal(false);
 
@@ -400,7 +402,7 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
   const queuedRuns = () => {
     const current = activeRun();
     return sessionRuns()
-      .filter((r) => r.status === 'queued' && r.id !== current?.id)
+      .filter((r) => isUserQueuedMessageRun(r) && r.id !== current?.id)
       .sort((a, b) => (a.queueOrder ?? a.createdAt) - (b.queueOrder ?? b.createdAt) || a.createdAt - b.createdAt);
   };
   const latestRun = () => sessionRuns()[0];
@@ -656,7 +658,7 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
       const streamingMarker = run ? `${run.id}:${run.reasoning?.length ?? 0}:${run.steps?.length ?? 0}` : '';
       return {
         sessionKey: sid ? `${props.bot.id}:${sid}` : undefined,
-        count: items.length + (interimLen > 0 || Boolean(run) ? 1 : 0),
+        count: items.length + (interimLen > 0 || run ? 1 : 0),
         tailKey: last
           ? `${last.id}:${last.seq}:${interimLen}:${streamingMarker}`
           : `interim:${interimLen}:${streamingMarker}`,
@@ -738,10 +740,16 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
 
   // Automatically mark unread completed conversations as read when opened/viewed.
   createEffect(
-    () => ({
-      sid: selected(),
-      unread: session()?.runtimeSummary?.unreadDone ?? false,
-    }),
+    () => {
+      const cur = session();
+      const hasUnreadMessage = Boolean(
+        cur?.lastAssistantMessageAt && (!cur.lastReadAt || cur.lastAssistantMessageAt > cur.lastReadAt),
+      );
+      return {
+        sid: selected(),
+        unread: Boolean(cur?.runtimeSummary?.unreadDone) || hasUnreadMessage,
+      };
+    },
     ({ sid, unread }) => {
       if (!sid || !unread) return;
       void invoke('conversations.markRead', { botId: props.bot.id, sessionId: sid })
@@ -1062,7 +1070,7 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
                 {(task) => (
                   <li class="queue-item">
                     <span class="queue-item-text">
-                      <strong>{task.targetBotName}</strong> · {task.requestSummary}
+                      <strong>{task.targetBotName}</strong> · {formatInlinePreviewText(task.requestSummary)}
                     </span>
                     <div class="queue-item-actions">
                       <a
@@ -1119,7 +1127,9 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
         onSideQuestion={(q) => openSideQuestion(q ? { question: q } : undefined)}
         onStop={() => {
           const current = activeRun();
-          if (current) void action.execute(() => invoke('runs.cancel', { runId: current.id }), refreshHostViews);
+          if (current && current.status !== 'cancelling') {
+            void stopAction.execute(() => invoke('runs.cancel', { runId: current.id }), refreshHostViews);
+          }
         }}
         onNewConversation={() => selectSession('new')}
         onCompact={compactSession}

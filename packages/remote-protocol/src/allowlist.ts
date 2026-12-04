@@ -154,6 +154,7 @@ export const REMOTE_CAPABILITY_ACTIONS: Readonly<Record<string, { capability: st
   'remote.flowSave': { capability: 'mobile-manage-v1', kind: 'write' },
   'remote.flowArchive': { capability: 'mobile-manage-v1', kind: 'write' },
   'remote.flowRestore': { capability: 'mobile-manage-v1', kind: 'write' },
+  'remote.flowDelete': { capability: 'mobile-manage-v1', kind: 'write' },
   'schedules.preview': { capability: 'mobile-manage-v1', kind: 'read' },
   'remote.scheduleSave': { capability: 'mobile-manage-v1', kind: 'write' },
   'remote.scheduleDelete': { capability: 'mobile-manage-v1', kind: 'write' },

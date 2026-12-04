@@ -705,6 +705,7 @@ interface RemoteAppContextValue {
   saveFlow: (input: Record<string, unknown>) => Promise<MobileFlowSummary | undefined>;
   archiveFlow: (flowId: string, expectedVersion: number) => Promise<void>;
   restoreFlow: (flowId: string, expectedVersion: number) => Promise<void>;
+  deleteFlow: (flowId: string, expectedVersion: number) => Promise<void>;
   previewSchedule: (timing: Record<string, unknown>) => Promise<{ nextAt?: number; next: number[] }>;
   saveSchedule: (input: Record<string, unknown>) => Promise<MobileScheduleSummary | undefined>;
   deleteSchedule: (id: string, expectedVersion: number) => Promise<void>;
@@ -4479,6 +4480,17 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
     [getActiveRpc],
   );
 
+  const deleteFlow = useCallback(
+    async (flowId: string, expectedVersion: number) => {
+      const rpc = getActiveRpc();
+      if (!rpc) throw new RemoteProtocolError('HOST_OFFLINE');
+      await rpc.invoke('remote.flowDelete', { flowId, expectedVersion });
+      const overview = await flowCtrlRef.current?.listOverview().catch(() => null);
+      if (overview) setFlows(overview.flows);
+    },
+    [getActiveRpc],
+  );
+
   const previewSchedule = useCallback(
     async (timing: Record<string, unknown>): Promise<{ nextAt?: number; next: number[] }> => {
       const rpc = getActiveRpc();
@@ -6029,6 +6041,7 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
       saveFlow,
       archiveFlow,
       restoreFlow,
+      deleteFlow,
       previewSchedule,
       saveSchedule,
       deleteSchedule,
@@ -6224,6 +6237,7 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
       saveFlow,
       archiveFlow,
       restoreFlow,
+      deleteFlow,
       previewSchedule,
       saveSchedule,
       deleteSchedule,

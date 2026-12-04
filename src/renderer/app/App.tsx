@@ -545,6 +545,74 @@ export function App() {
     }
     return keys;
   });
+  const AVATAR_SEEN_STORAGE_KEY = 'tidehand.avatarSeenAt.v1';
+  const readPersistedSeenAt = (): ReadonlyMap<string, number> => {
+    try {
+      const raw = window.localStorage?.getItem(AVATAR_SEEN_STORAGE_KEY);
+      if (!raw) return new Map();
+      const parsed = JSON.parse(raw) as Record<string, unknown>;
+      const cutoff = Date.now() - 60 * 60 * 1000;
+      const map = new Map<string, number>();
+      for (const [k, v] of Object.entries(parsed)) {
+        if (typeof v === 'number' && Number.isFinite(v) && v >= cutoff) map.set(k, v);
+      }
+      return map;
+    } catch {
+      return new Map();
+    }
+  };
+  const persistSeenAt = (map: ReadonlyMap<string, number>) => {
+    try {
+      const cutoff = Date.now() - 60 * 60 * 1000;
+      const obj: Record<string, number> = {};
+      for (const [k, v] of map.entries()) {
+        if (v >= cutoff) obj[k] = v;
+      }
+      window.localStorage?.setItem(AVATAR_SEEN_STORAGE_KEY, JSON.stringify(obj));
+    } catch {
+      // ignore storage unavailability
+    }
+  };
+  const [seenAtByKey, setSeenAtByKey] = createSignal<ReadonlyMap<string, number>>(readPersistedSeenAt());
+  const selectedEntityKey = createMemo(() =>
+    selectedBot()
+      ? `bot:${selectedBot()}`
+      : selectedGroupChat()
+        ? `group:${selectedGroupChat()}`
+        : selectedFlow()
+          ? `flow:${selectedFlow()}`
+          : undefined,
+  );
+  // Advance the viewed watermark for the currently open BOT / Flow / Group Chat whenever the user
+  // selects it or a run finishes while it is open, so the green "done" dot never reappears after
+  // switching away or reloading until a genuinely new run finishes.
+  createEffect(
+    () => ({
+      key: selectedEntityKey(),
+      runs: liveRuns.data() ?? [],
+    }),
+    ({ key, runs }) => {
+      if (!key) return;
+      let latestEnded = 0;
+      for (const run of runs) {
+        const runKey =
+          run.request.trigger === 'group_message' && typeof run.request.target.groupChatId === 'string'
+            ? `group:${run.request.target.groupChatId}`
+            : `${run.request.executor.kind}:${run.request.executor.id}`;
+        if (runKey !== key) continue;
+        const ts = run.endedAt ?? run.createdAt ?? 0;
+        if (ts > latestEnded) latestEnded = ts;
+      }
+      const watermark = Math.max(Date.now(), latestEnded);
+      setSeenAtByKey((prev) => {
+        if ((prev.get(key) ?? 0) >= watermark) return prev;
+        const next = new Map(prev);
+        next.set(key, watermark);
+        persistSeenAt(next);
+        return next;
+      });
+    },
+  );
   const entityStates = createMemo<ReadonlyMap<string, AvatarLiveState>>(() => {
     if (!desktop) {
       const previewMap = new Map<string, AvatarLiveState>();
@@ -562,13 +630,7 @@ export function App() {
       }
       return previewMap;
     }
-    const selectedKey = selectedBot()
-      ? `bot:${selectedBot()}`
-      : selectedGroupChat()
-        ? `group:${selectedGroupChat()}`
-        : selectedFlow()
-          ? `flow:${selectedFlow()}`
-          : undefined;
+    const selectedKey = selectedEntityKey();
     const remoteEntry =
       activeHostId() === 'local' ? undefined : remoteHosts().find((entry) => entry.hostId === activeHostId());
     return computeEntityAvatarStates({
@@ -578,6 +640,7 @@ export function App() {
       flows: liveFlows.data() ?? [],
       groupChats: activeGroupChats(),
       selectedKey,
+      seenAtByKey: seenAtByKey(),
       hostOnline: remoteEntry ? remoteEntry.connectionState.kind === 'online' : true,
     });
   });

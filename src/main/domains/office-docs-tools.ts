@@ -18,7 +18,14 @@ import { extractPdfText } from './pdf-extract';
 import { within } from './skills';
 import { defineBuiltinTool, parseToolArguments, type BuiltinToolSpec } from './tool-registry';
 import { isSensitiveWorkspacePath, type TurnChanges } from './turn-changes';
-import { resolveAuthorizedReadRoots, resolveExecutorWorkspace, type ReadGrantRow } from './workspace-tools';
+import {
+  getRunReadFilePaths,
+  resolveAuthorizedReadRoots,
+  resolveExecutorWorkspace,
+  resolveRunReadFileTarget,
+  resolveTrustedExternalReadTarget,
+  type ReadGrantRow,
+} from './workspace-tools';
 
 const MAX_READ_DOC_BYTES = 16 * 1024 * 1024;
 const MAX_SHEET_ROWS_RETURNED = 200;
@@ -781,6 +788,7 @@ function resolveReadableDocPath(
   const runDirs = Array.isArray(execution.prepared.metadata?.runDirectoryPaths)
     ? (execution.prepared.metadata.runDirectoryPaths as string[])
     : [];
+  const runReadFilePaths = getRunReadFilePaths(execution);
   const roots = resolveAuthorizedReadRoots(execution.run, ws, activeGrants, runDirs);
 
   let candidate: string;
@@ -800,12 +808,32 @@ function resolveReadableDocPath(
   } catch {
     throw new HostError('RESOURCE_UNREADABLE');
   }
-  const matchedRoot = roots.find((r) => within(r.root, realPath));
+  let matchedRoot = roots.find((r) => within(r.root, realPath));
+  let isAttachmentRead = false;
+  if (!matchedRoot && isAbsolute(rawPath)) {
+    const attachmentTarget = resolveRunReadFileTarget(rawPath, runReadFilePaths);
+    if (attachmentTarget) {
+      matchedRoot = attachmentTarget.matchedRoot;
+      isAttachmentRead = true;
+    } else {
+      const trustedTarget = resolveTrustedExternalReadTarget(
+        rawPath,
+        ws,
+        execution.run,
+        principalPolicy,
+        dataRoot,
+        runReadFilePaths,
+      );
+      if (trustedTarget) {
+        matchedRoot = trustedTarget.matchedRoot;
+      }
+    }
+  }
   if (!matchedRoot) {
     throw new HostError(isAbsolute(rawPath) ? 'TOOL_PERMISSION_REQUIRED' : 'RESOURCE_OUT_OF_SCOPE');
   }
   const relPath = relative(matchedRoot.root, realPath).replace(/\\/g, '/');
-  if (!relPath || relPath.startsWith('..') || isSensitiveWorkspacePath(relPath)) {
+  if (!relPath || relPath.startsWith('..') || (!isAttachmentRead && isSensitiveWorkspacePath(relPath))) {
     throw new HostError('SENSITIVE_PATH_BLOCKED');
   }
   const info = statSync(realPath);

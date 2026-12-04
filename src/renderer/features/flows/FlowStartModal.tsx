@@ -18,6 +18,7 @@ export function FlowStartModal(props: {
   previousInput?: Data;
   fromStepId?: string;
   onlyStepId?: string;
+  initialShowOverride?: boolean;
   onClose: () => void;
   onStart: (runId: string) => void;
 }) {
@@ -26,7 +27,7 @@ export function FlowStartModal(props: {
     Object.fromEntries(Object.entries(props.previousInput ?? {}).map(([key, value]) => [key, encodeInput(value)])),
   );
   const [activePreset, setActivePreset] = createSignal<string>();
-  const [showOverride, setShowOverride] = createSignal(false);
+  const [showOverride, setShowOverride] = createSignal(Boolean(props.initialShowOverride));
   const [modelOverride, setModelOverride] = createSignal<ModelSelection | undefined>();
 
   function applyPreset(preset: FlowInputPreset) {

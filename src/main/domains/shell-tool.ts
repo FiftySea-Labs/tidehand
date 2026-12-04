@@ -147,8 +147,13 @@ export async function executeRunShell(
   const shellBin = process.platform === 'win32' ? 'cmd.exe' : '/bin/sh';
   const shellArgs = process.platform === 'win32' ? ['/d', '/s', '/c', parsed.command] : ['-c', parsed.command];
 
+  const runReadFilePaths = Array.isArray(execution.prepared.metadata?.runReadFilePaths)
+    ? (execution.prepared.metadata.runReadFilePaths as string[]).filter((p): p is string => typeof p === 'string')
+    : undefined;
+
   const plan = wrapWithProcessSandbox(shellBin, shellArgs, {
     workspacePath: realWorkspace,
+    ...(runReadFilePaths?.length ? { extraReadFilePaths: runReadFilePaths } : {}),
     allowNetwork,
     dataRoot,
   });

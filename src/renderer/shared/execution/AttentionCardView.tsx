@@ -9,7 +9,7 @@ import {
   type BrowserSensitiveKind,
   type LocalizedText,
 } from '@tidehand/remote-protocol';
-import { createEffect, createMemo, createSignal, For, onCleanup, Show } from 'solid-js';
+import { createEffect, createMemo, createSignal, For, Show } from 'solid-js';
 import { invoke } from '../../app/host';
 import { href } from '../../app/navigation';
 import type { Bot } from '../../features/bots/live-types';
@@ -141,10 +141,10 @@ export function AttentionCardView(props: {
       const onBlur = () => setArmedHighRisk(false);
       window.addEventListener('pointerdown', onPointerDown, true);
       window.addEventListener('blur', onBlur);
-      onCleanup(() => {
+      return () => {
         window.removeEventListener('pointerdown', onPointerDown, true);
         window.removeEventListener('blur', onBlur);
-      });
+      };
     },
   );
 
@@ -289,9 +289,11 @@ export function AttentionCardView(props: {
           !insideInteractive
         ) {
           event.preventDefault();
+          event.stopPropagation();
           handlePrimaryAllow();
         } else if (!props.flat && event.key === 'Escape' && !insideEditable) {
           event.preventDefault();
+          event.stopPropagation();
           handleDeny();
         }
       }}
@@ -322,123 +324,275 @@ export function AttentionCardView(props: {
         </div>
       </div>
 
-      {/* Layer 1b: Explicit Blocking / Risk Reasons */}
-      <Show when={presentation().risk.reasons.length > 0}>
-        <div class={['sem-reason-strip', { 'is-high': isHighRisk() }]}>
-          <span class="sem-reason-dot" aria-hidden="true" />
-          <span class="sem-reason-text">
-            {presentation()
-              .risk.reasons.map((r) => trLoc(r))
-              .join(' · ')}
-          </span>
-        </div>
-      </Show>
+      <div class="sem-attention-body">
+        {/* Layer 1b: Explicit Blocking / Risk Reasons */}
+        <Show when={presentation().risk.reasons.length > 0}>
+          <div class={['sem-reason-strip', { 'is-high': isHighRisk() }]}>
+            <span class="sem-reason-dot" aria-hidden="true" />
+            <span class="sem-reason-text">
+              {presentation()
+                .risk.reasons.map((r) => trLoc(r))
+                .join(' · ')}
+            </span>
+          </div>
+        </Show>
 
-      {/* Layer 2: Scenario-Specific Key Preview */}
-      <div class="sem-preview">
-        {(() => {
-          const pv = presentation().preview;
-          if (pv.kind === 'shell') {
-            return (
-              <div class="sem-preview-shell">
-                <pre class="sem-cmd-strip">
-                  <span class="sem-cmd-prompt">$ </span>
-                  {pv.command}
-                </pre>
-                <div class="sem-meta-tags">
-                  <Show when={pv.directory}>
-                    {(dir) => (
-                      <span class="sem-meta-item">
-                        {translateAny('attention.ui.directory')} <code class="sem-meta-mono">{dir()}</code>
+        {/* Layer 2: Scenario-Specific Key Preview */}
+        <div class="sem-preview">
+          {(() => {
+            const pv = presentation().preview;
+            if (pv.kind === 'shell') {
+              return (
+                <div class="sem-preview-shell">
+                  <pre class="sem-cmd-strip">
+                    <span class="sem-cmd-prompt">$ </span>
+                    {pv.command}
+                  </pre>
+                  <div class="sem-meta-tags">
+                    <Show when={pv.directory}>
+                      {(dir) => (
+                        <span class="sem-meta-item">
+                          {translateAny('attention.ui.directory')} <code class="sem-meta-mono">{dir()}</code>
+                        </span>
+                      )}
+                    </Show>
+                    <Show when={typeof pv.sandboxed === 'boolean'}>
+                      <span class={['sem-pill', pv.sandboxed ? 'is-ok' : 'is-danger']}>
+                        {pv.sandboxed
+                          ? translateAny('attention.ui.sandboxed')
+                          : translateAny('attention.ui.unsandboxed')}
                       </span>
-                    )}
-                  </Show>
-                  <Show when={typeof pv.sandboxed === 'boolean'}>
-                    <span class={['sem-pill', pv.sandboxed ? 'is-ok' : 'is-danger']}>
-                      {pv.sandboxed ? translateAny('attention.ui.sandboxed') : translateAny('attention.ui.unsandboxed')}
+                    </Show>
+                    <span class={['sem-pill', pv.allowNetwork ? 'is-warn' : '']}>
+                      {pv.allowNetwork
+                        ? translateAny('attention.ui.networkAllowed')
+                        : translateAny('attention.ui.networkOffline')}
                     </span>
-                  </Show>
-                  <span class={['sem-pill', pv.allowNetwork ? 'is-warn' : '']}>
-                    {pv.allowNetwork
-                      ? translateAny('attention.ui.networkAllowed')
-                      : translateAny('attention.ui.networkOffline')}
-                  </span>
+                  </div>
                 </div>
-              </div>
-            );
-          }
+              );
+            }
 
-          if (pv.kind === 'file') {
-            const opKey =
-              pv.operation === 'create'
-                ? 'attention.ui.fileCreate'
-                : pv.operation === 'delete'
-                  ? 'attention.ui.fileDelete'
-                  : pv.operation === 'export'
-                    ? 'attention.ui.fileExport'
-                    : 'attention.ui.fileEdit';
-            return (
-              <div class="sem-preview-file">
-                <div class="sem-target-line">
-                  <span class="sem-pill is-info">{translateAny(opKey)}</span>
-                  <code class="sem-path-mono">{pv.path}</code>
-                  <Show when={pv.diffPreview}>
-                    {(diff) => (
-                      <>
-                        <span class="sem-pill is-ok">+{diff().addedLines}</span>
-                        <Show when={diff().removedLines > 0}>
-                          <span class="sem-pill is-danger">-{diff().removedLines}</span>
-                        </Show>
-                      </>
+            if (pv.kind === 'file') {
+              const opKey =
+                pv.operation === 'create'
+                  ? 'attention.ui.fileCreate'
+                  : pv.operation === 'delete'
+                    ? 'attention.ui.fileDelete'
+                    : pv.operation === 'export'
+                      ? 'attention.ui.fileExport'
+                      : 'attention.ui.fileEdit';
+              return (
+                <div class="sem-preview-file">
+                  <div class="sem-target-line">
+                    <span class="sem-pill is-info">{translateAny(opKey)}</span>
+                    <code class="sem-path-mono">{pv.path}</code>
+                    <Show when={pv.diffPreview}>
+                      {(diff) => (
+                        <>
+                          <span class="sem-pill is-ok">+{diff().addedLines}</span>
+                          <Show when={diff().removedLines > 0}>
+                            <span class="sem-pill is-danger">-{diff().removedLines}</span>
+                          </Show>
+                        </>
+                      )}
+                    </Show>
+                  </div>
+                  <Show when={pv.diffPreview?.hunks}>
+                    {(hunks) => (
+                      <div class="sem-diff-box">
+                        <For each={hunks().split('\n')}>
+                          {(line) => (
+                            <div
+                              class={[
+                                'sem-diff-line',
+                                {
+                                  'is-add': line.startsWith('+'),
+                                  'is-del': line.startsWith('-'),
+                                },
+                              ]}
+                            >
+                              {line}
+                            </div>
+                          )}
+                        </For>
+                      </div>
                     )}
                   </Show>
                 </div>
-                <Show when={pv.diffPreview?.hunks}>
-                  {(hunks) => (
-                    <div class="sem-diff-box">
-                      <For each={hunks().split('\n')}>
-                        {(line) => (
-                          <div
-                            class={[
-                              'sem-diff-line',
-                              {
-                                'is-add': line.startsWith('+'),
-                                'is-del': line.startsWith('-'),
-                              },
-                            ]}
-                          >
-                            {line}
-                          </div>
+              );
+            }
+
+            if (pv.kind === 'mcp') {
+              return (
+                <div class="sem-preview-mcp">
+                  <div class="sem-target-line">
+                    <span>
+                      {translateAny('attention.ui.server')} <strong>{pv.serverName}</strong>
+                    </span>
+                    <span class="muted">·</span>
+                    <span>
+                      {translateAny('attention.ui.action')} <code class="sem-meta-mono">{pv.actionName}</code>
+                    </span>
+                    <span class={['sem-pill', pv.readOnly ? 'is-ok' : 'is-warn']}>
+                      {pv.readOnly
+                        ? translateAny('attention.ui.readOnly')
+                        : translateAny('attention.ui.writesExternal')}
+                    </span>
+                  </div>
+                  <Show when={pv.highlights.length > 0}>
+                    <dl class="sem-biz-kv">
+                      <For each={pv.highlights}>
+                        {(row) => (
+                          <>
+                            <dt>{row.label}</dt>
+                            <dd class={row.mono ? 'sem-meta-mono' : undefined}>{row.value}</dd>
+                          </>
                         )}
                       </For>
-                    </div>
-                  )}
-                </Show>
-              </div>
-            );
-          }
-
-          if (pv.kind === 'mcp') {
-            return (
-              <div class="sem-preview-mcp">
-                <div class="sem-target-line">
-                  <span>
-                    {translateAny('attention.ui.server')} <strong>{pv.serverName}</strong>
-                  </span>
-                  <span class="muted">·</span>
-                  <span>
-                    {translateAny('attention.ui.action')} <code class="sem-meta-mono">{pv.actionName}</code>
-                  </span>
-                  <span class={['sem-pill', pv.readOnly ? 'is-ok' : 'is-warn']}>
-                    {pv.readOnly ? translateAny('attention.ui.readOnly') : translateAny('attention.ui.writesExternal')}
-                  </span>
+                    </dl>
+                  </Show>
                 </div>
-                <Show when={pv.highlights.length > 0}>
+              );
+            }
+
+            if (pv.kind === 'browser') {
+              return (
+                <div class="sem-preview-browser">
+                  <Show when={pv.note}>{(note) => <p class="inline-attention-copy">{note()}</p>}</Show>
+                  <div class="sem-target-line">
+                    <Show when={pv.domain}>
+                      {(domain) => (
+                        <span>
+                          {translateAny('attention.ui.targetDomain')} <strong>{domain()}</strong>
+                        </span>
+                      )}
+                    </Show>
+                    <Show when={pv.pathHint}>{(p) => <code class="sem-meta-mono">{p()}</code>}</Show>
+                    <Show when={pv.sensitiveField}>
+                      {(sf) => <span class="sem-pill is-danger">{translateAny(sensitiveBadgeKey(sf()))}</span>}
+                    </Show>
+                    <Show when={pv.vaultName}>{(vn) => <span class="sem-pill">{vn()}</span>}</Show>
+                  </div>
+                  <Show when={pv.elementHint}>
+                    {(hint) => (
+                      <div class="sem-meta-tags">
+                        <code class="sem-meta-mono">{hint()}</code>
+                      </div>
+                    )}
+                  </Show>
+                </div>
+              );
+            }
+
+            if (pv.kind === 'outbound_message') {
+              return (
+                <div class="sem-preview-im">
+                  <div class="sem-target-line">
+                    <span class="sem-pill is-info">
+                      {pv.platform} ·{' '}
+                      {pv.chatType === 'group'
+                        ? translateAny('attention.ui.groupChat')
+                        : translateAny('attention.ui.directMessage')}
+                    </span>
+                    <strong>{pv.recipient}</strong>
+                  </div>
+                  <Show when={pv.messagePreview}>
+                    {(msg) => <blockquote class="sem-quote-preview">{msg()}</blockquote>}
+                  </Show>
+                </div>
+              );
+            }
+
+            if (pv.kind === 'remote_exec') {
+              return (
+                <div class="sem-preview-shell">
+                  <div class="sem-target-line">
+                    <span class="sem-pill is-danger">
+                      {pv.protocol === 'ssh'
+                        ? translateAny('attention.ui.sshHost')
+                        : translateAny('attention.ui.androidDevice')}
+                    </span>
+                    <strong>{pv.hostLabel}</strong>
+                    <Show when={pv.targetDetail}>{(d) => <code class="sem-meta-mono">{d()}</code>}</Show>
+                  </div>
+                  <Show when={pv.commandOrAction}>
+                    {(cmd) => (
+                      <pre class="sem-cmd-strip">
+                        <Show when={pv.protocol === 'ssh'}>
+                          <span class="sem-cmd-prompt">$ </span>
+                        </Show>
+                        {cmd()}
+                      </pre>
+                    )}
+                  </Show>
+                  <Show when={pv.extraFields && pv.extraFields.length > 0}>
+                    <dl class="sem-biz-kv">
+                      <For each={pv.extraFields ?? []}>
+                        {(row) => (
+                          <>
+                            <dt>{row.label}</dt>
+                            <dd class="sem-meta-mono">{row.value}</dd>
+                          </>
+                        )}
+                      </For>
+                    </dl>
+                  </Show>
+                </div>
+              );
+            }
+
+            if (pv.kind === 'model_handoff') {
+              return (
+                <div class="sem-preview-handoff">
+                  <div class="sem-handoff-flow">
+                    <Show when={pv.fromLabel}>
+                      {(from) => (
+                        <>
+                          <span>{from()}</span>
+                          <span class="muted">→</span>
+                        </>
+                      )}
+                    </Show>
+                    <strong class="sem-handoff-target">
+                      {pv.toLabel}
+                      <Show when={pv.modelId}>{(m) => ` · ${m()}`}</Show>
+                    </strong>
+                  </div>
+                  <Show when={pv.dataCategories.length > 0 || typeof pv.messageCount === 'number'}>
+                    <div class="sem-meta-tags">
+                      <span class="muted">{translateAny('attention.ui.dataToSend')}:</span>
+                      <For each={pv.dataCategories}>{(cat) => <span class="sem-pill">{trLoc(cat)}</span>}</For>
+                      <Show when={typeof pv.messageCount === 'number'}>
+                        <span class="sem-pill">
+                          {translateAny('attention.ui.messagesCount', { count: pv.messageCount! })}
+                        </span>
+                      </Show>
+                    </div>
+                  </Show>
+                </div>
+              );
+            }
+
+            // Generic key_value preview (skip duplicate rows for pending secret_handoff/mcp_setup
+            // since AttentionStructuredInput renders vaultName/scope and mcpName/url inline).
+            const hideStructuredRows =
+              props.pending &&
+              (presentation().category === 'secret_handoff' || presentation().category === 'mcp_setup');
+            return (
+              <div class="sem-preview-kv">
+                <Show when={pv.note && presentation().category !== 'ask_user'}>
+                  {(note) => <p class="inline-attention-copy">{note()}</p>}
+                </Show>
+                <Show when={pv.messagePreview}>
+                  {(msg) => <blockquote class="sem-quote-preview">{msg()}</blockquote>}
+                </Show>
+                <Show when={!hideStructuredRows && pv.rows.length > 0}>
                   <dl class="sem-biz-kv">
-                    <For each={pv.highlights}>
+                    <For each={pv.rows}>
                       {(row) => (
                         <>
-                          <dt>{row.label}</dt>
+                          <dt>{trLoc(row.label)}</dt>
                           <dd class={row.mono ? 'sem-meta-mono' : undefined}>{row.value}</dd>
                         </>
                       )}
@@ -447,233 +601,90 @@ export function AttentionCardView(props: {
                 </Show>
               </div>
             );
-          }
-
-          if (pv.kind === 'browser') {
-            return (
-              <div class="sem-preview-browser">
-                <Show when={pv.note}>{(note) => <p class="inline-attention-copy">{note()}</p>}</Show>
-                <div class="sem-target-line">
-                  <Show when={pv.domain}>
-                    {(domain) => (
-                      <span>
-                        {translateAny('attention.ui.targetDomain')} <strong>{domain()}</strong>
-                      </span>
-                    )}
-                  </Show>
-                  <Show when={pv.pathHint}>{(p) => <code class="sem-meta-mono">{p()}</code>}</Show>
-                  <Show when={pv.sensitiveField}>
-                    {(sf) => <span class="sem-pill is-danger">{translateAny(sensitiveBadgeKey(sf()))}</span>}
-                  </Show>
-                  <Show when={pv.vaultName}>{(vn) => <span class="sem-pill">{vn()}</span>}</Show>
-                </div>
-                <Show when={pv.elementHint}>
-                  {(hint) => (
-                    <div class="sem-meta-tags">
-                      <code class="sem-meta-mono">{hint()}</code>
-                    </div>
-                  )}
-                </Show>
-              </div>
-            );
-          }
-
-          if (pv.kind === 'outbound_message') {
-            return (
-              <div class="sem-preview-im">
-                <div class="sem-target-line">
-                  <span class="sem-pill is-info">
-                    {pv.platform} ·{' '}
-                    {pv.chatType === 'group'
-                      ? translateAny('attention.ui.groupChat')
-                      : translateAny('attention.ui.directMessage')}
-                  </span>
-                  <strong>{pv.recipient}</strong>
-                </div>
-                <Show when={pv.messagePreview}>
-                  {(msg) => <blockquote class="sem-quote-preview">{msg()}</blockquote>}
-                </Show>
-              </div>
-            );
-          }
-
-          if (pv.kind === 'remote_exec') {
-            return (
-              <div class="sem-preview-shell">
-                <div class="sem-target-line">
-                  <span class="sem-pill is-danger">
-                    {pv.protocol === 'ssh'
-                      ? translateAny('attention.ui.sshHost')
-                      : translateAny('attention.ui.androidDevice')}
-                  </span>
-                  <strong>{pv.hostLabel}</strong>
-                  <Show when={pv.targetDetail}>{(d) => <code class="sem-meta-mono">{d()}</code>}</Show>
-                </div>
-                <Show when={pv.commandOrAction}>
-                  {(cmd) => (
-                    <pre class="sem-cmd-strip">
-                      <Show when={pv.protocol === 'ssh'}>
-                        <span class="sem-cmd-prompt">$ </span>
-                      </Show>
-                      {cmd()}
-                    </pre>
-                  )}
-                </Show>
-                <Show when={pv.extraFields && pv.extraFields.length > 0}>
-                  <dl class="sem-biz-kv">
-                    <For each={pv.extraFields ?? []}>
-                      {(row) => (
-                        <>
-                          <dt>{row.label}</dt>
-                          <dd class="sem-meta-mono">{row.value}</dd>
-                        </>
-                      )}
-                    </For>
-                  </dl>
-                </Show>
-              </div>
-            );
-          }
-
-          if (pv.kind === 'model_handoff') {
-            return (
-              <div class="sem-preview-handoff">
-                <div class="sem-handoff-flow">
-                  <Show when={pv.fromLabel}>
-                    {(from) => (
-                      <>
-                        <span>{from()}</span>
-                        <span class="muted">→</span>
-                      </>
-                    )}
-                  </Show>
-                  <strong class="sem-handoff-target">
-                    {pv.toLabel}
-                    <Show when={pv.modelId}>{(m) => ` · ${m()}`}</Show>
-                  </strong>
-                </div>
-                <Show when={pv.dataCategories.length > 0 || typeof pv.messageCount === 'number'}>
-                  <div class="sem-meta-tags">
-                    <span class="muted">{translateAny('attention.ui.dataToSend')}:</span>
-                    <For each={pv.dataCategories}>{(cat) => <span class="sem-pill">{trLoc(cat)}</span>}</For>
-                    <Show when={typeof pv.messageCount === 'number'}>
-                      <span class="sem-pill">
-                        {translateAny('attention.ui.messagesCount', { count: pv.messageCount! })}
-                      </span>
-                    </Show>
-                  </div>
-                </Show>
-              </div>
-            );
-          }
-
-          // Generic key_value preview (skip duplicate rows for pending secret_handoff/mcp_setup
-          // since AttentionStructuredInput renders vaultName/scope and mcpName/url inline).
-          const hideStructuredRows =
-            props.pending && (presentation().category === 'secret_handoff' || presentation().category === 'mcp_setup');
-          return (
-            <div class="sem-preview-kv">
-              <Show when={pv.note && presentation().category !== 'ask_user'}>
-                {(note) => <p class="inline-attention-copy">{note()}</p>}
-              </Show>
-              <Show when={pv.messagePreview}>
-                {(msg) => <blockquote class="sem-quote-preview">{msg()}</blockquote>}
-              </Show>
-              <Show when={!hideStructuredRows && pv.rows.length > 0}>
-                <dl class="sem-biz-kv">
-                  <For each={pv.rows}>
-                    {(row) => (
-                      <>
-                        <dt>{trLoc(row.label)}</dt>
-                        <dd class={row.mono ? 'sem-meta-mono' : undefined}>{row.value}</dd>
-                      </>
-                    )}
-                  </For>
-                </dl>
-              </Show>
-            </div>
-          );
-        })()}
-      </div>
-
-      {/* Structured Input Body (ask_user, secret_handoff, mcp_setup, free-text input) */}
-      <Show when={props.pending && !isApproval()}>
-        <Show
-          when={isStructuredInputAttention(props.item)}
-          fallback={<Field label={t('desktop.execution.yourAnswer')} multiline value={answer()} onInput={setAnswer} />}
-        >
-          <AttentionStructuredInput item={props.item} onChange={setStructuredState} />
-        </Show>
-      </Show>
-
-      {/* Truncation Guard Banner (locks Allow until full payload is loaded) */}
-      <Show when={props.pending && isTruncatedLocked()}>
-        <div class="sem-truncate-guard">
-          <span>
-            {translateAny('attention.ui.truncatedWarning', {
-              size: formatBytesCompact(presentation().technical.fullByteLength ?? 0),
-            })}
-          </span>
-          <button
-            type="button"
-            class="sem-truncate-btn"
-            disabled={loadingFull()}
-            onClick={() => void handleLoadFullPayload()}
-          >
-            {loadingFull()
-              ? translateAny('attention.ui.loadingFullPayload')
-              : translateAny('attention.ui.loadFullPayload')}
-          </button>
+          })()}
         </div>
-      </Show>
 
-      {/* Layer 3: Collapsed Technical Details (Expand on Demand) */}
-      <Show
-        when={rawJsonText() && presentation().category !== 'ask_user' && presentation().category !== 'secret_handoff'}
-      >
-        <div class="sem-tech-section">
-          <div class="sem-tech-bar">
+        {/* Structured Input Body (ask_user, secret_handoff, mcp_setup, free-text input) */}
+        <Show when={props.pending && !isApproval()}>
+          <Show
+            when={isStructuredInputAttention(props.item)}
+            fallback={
+              <Field label={t('desktop.execution.yourAnswer')} multiline value={answer()} onInput={setAnswer} />
+            }
+          >
+            <AttentionStructuredInput item={props.item} onChange={setStructuredState} />
+          </Show>
+        </Show>
+
+        {/* Truncation Guard Banner (locks Allow until full payload is loaded) */}
+        <Show when={props.pending && isTruncatedLocked()}>
+          <div class="sem-truncate-guard">
+            <span>
+              {translateAny('attention.ui.truncatedWarning', {
+                size: formatBytesCompact(presentation().technical.fullByteLength ?? 0),
+              })}
+            </span>
             <button
               type="button"
-              class="sem-tech-toggle"
-              aria-expanded={rawExpanded() ? 'true' : 'false'}
-              onClick={() => setRawExpanded((prev) => !prev)}
+              class="sem-truncate-btn"
+              disabled={loadingFull()}
+              onClick={() => void handleLoadFullPayload()}
             >
-              <Icon name={rawExpanded() ? 'down' : 'next'} />
-              <span>
-                {rawExpanded()
-                  ? translateAny('attention.ui.hideRawParams')
-                  : translateAny('attention.ui.inspectRawParams')}
-              </span>
-              <code class="sem-tech-tool">{presentation().technical.toolName}</code>
+              {loadingFull()
+                ? translateAny('attention.ui.loadingFullPayload')
+                : translateAny('attention.ui.loadFullPayload')}
             </button>
-            <Show when={rawExpanded()}>
-              <button type="button" class="sem-copy-btn" onClick={() => void handleCopyJson()}>
-                <Icon name={copiedJson() ? 'check' : 'copy'} />
+          </div>
+        </Show>
+
+        {/* Layer 3: Collapsed Technical Details (Expand on Demand) */}
+        <Show
+          when={rawJsonText() && presentation().category !== 'ask_user' && presentation().category !== 'secret_handoff'}
+        >
+          <div class="sem-tech-section">
+            <div class="sem-tech-bar">
+              <button
+                type="button"
+                class="sem-tech-toggle"
+                aria-expanded={rawExpanded() ? 'true' : 'false'}
+                onClick={() => setRawExpanded((prev) => !prev)}
+              >
+                <Icon name={rawExpanded() ? 'down' : 'next'} />
                 <span>
-                  {copiedJson() ? translateAny('attention.ui.copied') : translateAny('attention.ui.copyJson')}
+                  {rawExpanded()
+                    ? translateAny('attention.ui.hideRawParams')
+                    : translateAny('attention.ui.inspectRawParams')}
                 </span>
+                <code class="sem-tech-tool">{presentation().technical.toolName}</code>
               </button>
+              <Show when={rawExpanded()}>
+                <button type="button" class="sem-copy-btn" onClick={() => void handleCopyJson()}>
+                  <Icon name={copiedJson() ? 'check' : 'copy'} />
+                  <span>
+                    {copiedJson() ? translateAny('attention.ui.copied') : translateAny('attention.ui.copyJson')}
+                  </span>
+                </button>
+              </Show>
+            </div>
+            <Show when={rawExpanded()}>
+              <pre class="sem-tech-json">{rawJsonText()}</pre>
             </Show>
           </div>
-          <Show when={rawExpanded()}>
-            <pre class="sem-tech-json">{rawJsonText()}</pre>
-          </Show>
-        </div>
-      </Show>
+        </Show>
 
-      <Show when={props.surface === 'inbox' && !props.flat}>
-        <div class="sem-inbox-meta">
-          <span class="muted">
-            {t('desktop.operations.requested')} {timestamp(props.item.createdAt, language())}
-          </span>
-          <a class="text-link" href={href(`runs/${props.item.runId}`)}>
-            {t('desktop.base.runDetails')}
-          </a>
-        </div>
-      </Show>
+        <Show when={props.surface === 'inbox' && !props.flat}>
+          <div class="sem-inbox-meta">
+            <span class="muted">
+              {t('desktop.operations.requested')} {timestamp(props.item.createdAt, language())}
+            </span>
+            <a class="text-link" href={href(`runs/${props.item.runId}`)}>
+              {t('desktop.base.runDetails')}
+            </a>
+          </div>
+        </Show>
 
-      <ErrorNotice error={props.error} />
+        <ErrorNotice error={props.error} />
+      </div>
 
       {/* Layer 4: Honest Decision Action Footer */}
       <Show when={props.pending}>

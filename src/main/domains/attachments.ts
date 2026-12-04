@@ -397,7 +397,7 @@ export function createAttachments(store: Store, root?: string, assertOwner?: (ow
         lines.push(
           inlineExcerpt
             ? `- [File: ${meta.name}]\n\`\`\`\n${inlineExcerpt}\n\`\`\``
-            : `- [File] ${meta.name} (${meta.mimeType}, ${meta.bytes} bytes, path: ${localPath})`,
+            : `- [File] ${meta.name} (${meta.mimeType}, ${meta.bytes} bytes, read-only path: ${localPath})`,
         );
       }
     }
@@ -425,6 +425,29 @@ export function createAttachments(store: Store, root?: string, assertOwner?: (ow
   ): { meta: AttachmentMeta; path?: string } {
     const meta = getScoped(normalizeOwner(ownerOrBotId), attachmentId);
     return { meta, path: blobPath(meta.id) };
+  }
+
+  function resolveFilePaths(ownerOrBotId: ObjectRef | string, attachmentIds: readonly string[]): string[] {
+    if (!attachmentIds.length) return [];
+    const owner = normalizeOwner(ownerOrBotId);
+    const seen = new Set<string>();
+    const paths: string[] = [];
+    for (const attachmentId of attachmentIds) {
+      if (typeof attachmentId !== 'string' || !attachmentId.trim()) continue;
+      const meta = store.get<AttachmentMeta>('attachments', attachmentId);
+      if (!meta || !matchesOwner(meta, owner)) continue;
+      const diskPath = blobPath(meta.id);
+      if (!diskPath) continue;
+      try {
+        const real = realpathSync(diskPath);
+        if (!statSync(real).isFile() || seen.has(real)) continue;
+        seen.add(real);
+        paths.push(real);
+      } catch {
+        // Ignore missing/evicted blobs.
+      }
+    }
+    return paths;
   }
 
   const handlers: Handlers = {
@@ -499,6 +522,7 @@ export function createAttachments(store: Store, root?: string, assertOwner?: (ow
     blobExists,
     bindToSession,
     resolveForPrompt,
+    resolveFilePaths,
     removeSessionAttachments,
     readAttachmentFilePath,
     readBlob,

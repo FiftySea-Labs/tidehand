@@ -1,4 +1,4 @@
-import { createEffect, createSignal, For, onCleanup, Show } from 'solid-js';
+import { createEffect, createSignal, For, Show } from 'solid-js';
 import type { ExecutorPermissionPolicy } from '../../../shared/host';
 import { createHostAction, createHostQuery, invoke, refreshHostViews } from '../../app/host';
 import { useRemoteContext } from '../../app/remote-context';
@@ -39,10 +39,10 @@ export function PermissionPolicyPill(props: { bot: Bot; sessionId?: string; disa
     };
     document.addEventListener('mousedown', onPointerDown);
     document.addEventListener('keydown', onKeyDown);
-    onCleanup(() => {
+    return () => {
       document.removeEventListener('mousedown', onPointerDown);
       document.removeEventListener('keydown', onKeyDown);
-    });
+    };
   });
 
   const shortLabel = () => {

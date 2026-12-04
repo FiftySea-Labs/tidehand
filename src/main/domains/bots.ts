@@ -82,6 +82,8 @@ import {
   type StructuredContextRef,
 } from '@tidehand/composer-kit';
 import { BOT_CAPABILITY_PROMPT } from './capability-prompt';
+import { BOT_SCHEDULE_RICH_OUTPUT_PROMPT } from './rich-output-prompt';
+import { isExternalGroupChannel } from './trusted-policy';
 import { formatWorkspaceRosterPrompt } from './object-calls';
 import type { ProactiveFeedbackUiBlock } from '@tidehand/remote-protocol';
 import { consumeRunDeliverableAttachments } from './attach-file-tool';
@@ -2172,13 +2174,16 @@ export function createBots(
     if (bot.workspacePath) {
       const policy = nonOwnerRun ? 'ask' : (bot.permissionPolicy ?? 'ask');
       const workspaceTools = 'list_files, search_files, read_file, write_file, and edit_file';
+      const isTrustedOwner = policy === 'trusted' && !nonOwnerRun && !isExternalGroupChannel(run);
       const policyGuidance =
         policy === 'ask'
           ? 'Read/list/search calls inside this workspace execute directly; write and edit calls prompt the user for confirmation before executing.'
-          : 'Read, list, search, write, and edit calls inside this workspace execute directly without additional prompts.';
+          : isTrustedOwner
+            ? 'In high-trust mode, read/list/search calls work inside this workspace and across local files on this machine; writes and edits inside this workspace execute directly, while edits to files outside this workspace prompt the user for confirmation.'
+            : 'Read, list, search, write, and edit calls inside this workspace execute directly without additional prompts; edits to explicit files outside this workspace prompt the user for confirmation.';
       system.push(
         `Bound workspace directory: ${bot.workspacePath}`,
-        `Workspace file access: You can work with files strictly inside this bound workspace using TideHand host tools (${workspaceTools}) with relative paths or absolute paths inside the workspace. ${policyGuidance} Never assume this bound workspace is read-only; call write_file or edit_file directly when asked to create or update workspace files.`,
+        `Workspace file access: Use TideHand host tools (${workspaceTools}) with relative paths inside the bound workspace or explicit absolute paths. ${policyGuidance} Never assume this bound workspace is read-only; call write_file or edit_file directly when asked to create or update workspace files.`,
       );
     }
     const readGrants = nonOwnerRun
@@ -2212,6 +2217,15 @@ export function createBots(
     }
     if (run.request.trigger === 'bot_message') {
       system.push(BOT_CAPABILITY_PROMPT);
+    } else if (isSchedule) {
+      system.push(BOT_SCHEDULE_RICH_OUTPUT_PROMPT);
+      system.push(
+        'Cross-BOT delegation: call list_bots, get_bot, and delegate_to_bot (via tool_search/tool_call) to delegate specialist subtasks to peer BOTs in this workspace.',
+      );
+    } else if (run.request.trigger === 'object_call') {
+      system.push(
+        'Cross-BOT delegation: call list_bots, get_bot, and delegate_to_bot (via tool_search/tool_call) to delegate specialist subtasks to peer BOTs in this workspace (cycle and depth <= 3 protected).',
+      );
     }
     if (memoryAllowed && (searchableCount > 0 || run.request.trigger === 'bot_message')) {
       system.push(
@@ -2335,9 +2349,23 @@ export function createBots(
     }
 
     const attachmentIds = run.request.inputRefs ?? ownMessage?.attachments?.map((a) => a.id) ?? [];
+    const sessionAttachmentIds: string[] = [...attachmentIds];
+    const seenSessionAttIds = new Set(sessionAttachmentIds);
+    for (let i = messages.length - 1; i >= 0 && sessionAttachmentIds.length < 24; i--) {
+      const msgAtts = messages[i]?.attachments;
+      if (!msgAtts?.length) continue;
+      for (const att of msgAtts) {
+        if (att?.id && !seenSessionAttIds.has(att.id)) {
+          seenSessionAttIds.add(att.id);
+          sessionAttachmentIds.push(att.id);
+          if (sessionAttachmentIds.length >= 24) break;
+        }
+      }
+    }
     const resolvedAttachments = attachments
       ? attachments.resolveForPrompt(bot.id, attachmentIds)
       : { parts: [] as PromptPart[], hasImages: false, textSummary: '' };
+    const runReadFilePaths = attachments ? attachments.resolveFilePaths(bot.id, sessionAttachmentIds) : [];
     if (resolvedAttachments.textSummary) {
       current = `${current}\n\n${resolvedAttachments.textSummary}`;
     }
@@ -2412,6 +2440,7 @@ export function createBots(
           ? { explicitModelSwitch: true }
           : {}),
         ...(resolvedAttachments.hasImages ? { hasImages: true } : {}),
+        ...(runReadFilePaths.length ? { runReadFilePaths } : {}),
         ...(compaction ? { compactionId: compaction.id } : {}),
       },
     };

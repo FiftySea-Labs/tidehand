@@ -163,6 +163,7 @@ export default function FlowDetailScreen() {
     listFlowTemplates,
     saveFlow,
     archiveFlow,
+    deleteFlow,
     previewSchedule,
     saveSchedule,
     deleteSchedule,
@@ -1206,8 +1207,10 @@ export default function FlowDetailScreen() {
         onLoadTemplates={listFlowTemplates}
         onSaveFlow={saveFlow}
         onArchiveFlow={archiveFlow}
+        onDeleteFlow={deleteFlow}
         onSaved={(updated) => setFlow(updated)}
         onArchived={() => router.back()}
+        onDeleted={() => router.back()}
         onClose={() => setShowEditFlow(false)}
       />
 

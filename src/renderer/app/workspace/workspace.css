@@ -122,6 +122,14 @@
   overflow: hidden;
   grid-row: 2 / span 2;
 }
+.entity-footer {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  flex: none;
+  z-index: 2;
+}
 
 /* Right Quiet Inspector — resizable, borderless hairline hierarchy & fluid motion */
 .workspace-inspector {
@@ -362,6 +370,7 @@
   position: sticky;
   top: 0;
   z-index: 4;
+  flex: none;
   display: flex;
   align-items: center;
   gap: 14px;
@@ -370,6 +379,7 @@
   background: var(--inspector);
   border-bottom: 1px solid var(--line);
   overflow-x: auto;
+  overflow-y: hidden;
   scrollbar-width: none;
 }
 .inspector-tabs::-webkit-scrollbar {
@@ -400,7 +410,7 @@
   position: absolute;
   left: 0;
   right: 0;
-  bottom: -1px;
+  bottom: 0;
   height: 2px;
   border-radius: 2px;
   background: var(--action);

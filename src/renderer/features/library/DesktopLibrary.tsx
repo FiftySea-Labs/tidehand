@@ -25,15 +25,10 @@ import {
   originBadgeLabel,
   prepareProvenanceJump,
 } from './library-helpers';
+import { LibraryGridCard } from './LibraryGridCard';
 import { LibraryPreviewInspector } from './LibraryPreviewInspector';
 import { LibrarySendToBotModal } from './LibrarySendToBotModal';
 import './library.css';
-
-function extLabel(name: string): string {
-  const dot = name.lastIndexOf('.');
-  if (dot <= 0 || dot === name.length - 1) return 'FILE';
-  return name.slice(dot + 1, dot + 6).toUpperCase();
-}
 
 function safeDecodeItemId(raw: string | undefined): string | undefined {
   if (!raw) return undefined;
@@ -454,23 +449,11 @@ export function DesktopLibrary(props: { itemId?: string; bots: readonly Bot[] })
                 <div class="library-grid">
                   <For each={allItems()}>
                     {(item) => (
-                      <button
-                        type="button"
-                        class={['library-grid-card', { 'is-selected': selectedId() === item.id }]}
-                        onClick={() => selectItem(item)}
-                      >
-                        <div class="library-grid-cover">
-                          <span class="library-grid-ext">{extLabel(item.name)}</span>
-                          <Icon name={categoryIcon(item.category)} />
-                        </div>
-                        <div class="library-grid-body">
-                          <span class="library-grid-name">{item.name}</span>
-                          <div class="library-grid-sub">
-                            <span>{item.provenance.sourceName}</span>
-                            <span>{formatLibraryBytes(item.bytes)}</span>
-                          </div>
-                        </div>
-                      </button>
+                      <LibraryGridCard
+                        item={item}
+                        selected={selectedId() === item.id}
+                        onSelect={() => selectItem(item)}
+                      />
                     )}
                   </For>
                 </div>

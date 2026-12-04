@@ -1,5 +1,5 @@
 import { Portal } from '@solidjs/web';
-import { createEffect, createMemo, createSignal, createUniqueId, For, onCleanup, Show } from 'solid-js';
+import { createEffect, createMemo, createSignal, createUniqueId, For, Show } from 'solid-js';
 import { Icon } from './icons';
 import {
   computeSelectMenuPosition,
@@ -61,14 +61,25 @@ export function SelectMenu(props: {
     if (!triggerRef) return;
     const rect = triggerRef.getBoundingClientRect();
     const estHeight = Math.min(SELECT_MENU_DEFAULT_MAX_HEIGHT, Math.max(44, props.options.length * 36 + 12));
-    setCoords(
-      computeSelectMenuPosition(
-        { left: rect.left, right: rect.right, top: rect.top, bottom: rect.bottom, width: rect.width },
-        { width: window.innerWidth, height: window.innerHeight },
-        props.align ?? 'start',
-        estHeight,
-      ),
+    const computed = computeSelectMenuPosition(
+      { left: rect.left, right: rect.right, top: rect.top, bottom: rect.bottom, width: rect.width },
+      { width: window.innerWidth, height: window.innerHeight },
+      props.align ?? 'start',
+      estHeight,
     );
+    // Defensive containing-block compensation: if an ancestor <dialog> still has an active transform
+    // (e.g., opened within its entrance transition), convert viewport coords to the dialog's local box.
+    const dialog = triggerRef.closest('dialog');
+    if (dialog && getComputedStyle(dialog).transform !== 'none') {
+      const dr = dialog.getBoundingClientRect();
+      setCoords({
+        ...computed,
+        top: Math.round(computed.top - dr.top),
+        left: Math.round(computed.left - dr.left),
+      });
+      return;
+    }
+    setCoords(computed);
   }
 
   function openMenu(fromKeyboard = false) {
@@ -176,12 +187,12 @@ export function SelectMenu(props: {
       window.addEventListener('scroll', onScroll, true);
       window.addEventListener('resize', onResize);
       document.addEventListener('keydown', onKeyDown, true);
-      onCleanup(() => {
+      return () => {
         document.removeEventListener('pointerdown', onPointerDown, true);
         window.removeEventListener('scroll', onScroll, true);
         window.removeEventListener('resize', onResize);
         document.removeEventListener('keydown', onKeyDown, true);
-      });
+      };
     },
   );
 

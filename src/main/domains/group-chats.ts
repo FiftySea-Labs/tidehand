@@ -688,6 +688,8 @@ export function createGroupChats(
       attachments && attachmentIds.length > 0
         ? attachments.resolveForPrompt(bot.id, attachmentIds)
         : { parts: [] as PromptPart[], hasImages: false, textSummary: '' };
+    const runReadFilePaths =
+      attachments && attachmentIds.length > 0 ? attachments.resolveFilePaths(bot.id, attachmentIds) : [];
     if (resolvedAttachments.textSummary) {
       current = `${current}\n\n${resolvedAttachments.textSummary}`;
     }
@@ -727,6 +729,7 @@ export function createGroupChats(
         routingReason: run.request.input?.routingReason,
         allowWebSearch: true,
         ...(resolvedAttachments.hasImages ? { hasImages: true } : {}),
+        ...(runReadFilePaths.length ? { runReadFilePaths } : {}),
       },
     };
   }

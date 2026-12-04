@@ -46,8 +46,10 @@ export function FlowEditorModal(props: {
   onLoadTemplates: () => Promise<MobileFlowTemplate[]>;
   onSaveFlow: (input: Record<string, unknown>) => Promise<MobileFlowSummary | undefined>;
   onArchiveFlow?: (flowId: string, expectedVersion: number) => Promise<void>;
+  onDeleteFlow?: (flowId: string, expectedVersion: number) => Promise<void>;
   onSaved?: (flow: MobileFlowSummary) => void;
   onArchived?: () => void;
+  onDeleted?: () => void;
   onClose: () => void;
 }) {
   const { theme } = useMobileTheme();
@@ -66,6 +68,7 @@ export function FlowEditorModal(props: {
   const [seededSteps, setSeededSteps] = useState<MobileFlowStepSummary[] | null>(null);
   const [fields, setFields] = useState<EditableFlowField[]>([]);
   const [confirmArchive, setConfirmArchive] = useState(false);
+  const [confirmDelete, setConfirmDelete] = useState(false);
   const [busy, setBusy] = useState(false);
   const [errorText, setErrorText] = useState<string | null>(null);
 
@@ -73,6 +76,7 @@ export function FlowEditorModal(props: {
     if (!props.visible) return;
     setErrorText(null);
     setConfirmArchive(false);
+    setConfirmDelete(false);
     setAvatarPickerOpen(false);
     if (isEdit && props.flow) {
       setName(props.flow.name);
@@ -178,6 +182,7 @@ export function FlowEditorModal(props: {
     if (!props.flow || !props.onArchiveFlow || busy) return;
     if (!confirmArchive) {
       setConfirmArchive(true);
+      setConfirmDelete(false);
       return;
     }
     setBusy(true);
@@ -186,6 +191,26 @@ export function FlowEditorModal(props: {
       await props.onArchiveFlow(props.flow.id, props.flow.version);
       props.onClose();
       props.onArchived?.();
+    } catch (err) {
+      setErrorText(formatRemoteErrorMessage(err, props.language));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleDelete() {
+    if (!props.flow || !props.onDeleteFlow || busy) return;
+    if (!confirmDelete) {
+      setConfirmDelete(true);
+      setConfirmArchive(false);
+      return;
+    }
+    setBusy(true);
+    setErrorText(null);
+    try {
+      await props.onDeleteFlow(props.flow.id, props.flow.version);
+      props.onClose();
+      props.onDeleted?.();
     } catch (err) {
       setErrorText(formatRemoteErrorMessage(err, props.language));
     } finally {
@@ -515,12 +540,26 @@ export function FlowEditorModal(props: {
           <Pressable
             disabled={busy}
             onPress={() => void handleArchive()}
-            style={[styles.dangerBtn, { backgroundColor: theme.colors.dangerBg }]}
+            style={[styles.dangerBtn, { backgroundColor: theme.colors.quiet }]}
           >
-            <Text style={{ color: theme.colors.dangerFg, fontSize: 14, fontWeight: '600' }}>
+            <Text style={{ color: theme.colors.text, fontSize: 14, fontWeight: '600' }}>
               {confirmArchive
                 ? tMobile(props.language, 'mobile.flows.tapAgainToConfirmArchive')
                 : tMobile(props.language, 'mobile.flows.archiveFlow')}
+            </Text>
+          </Pressable>
+        ) : null}
+
+        {isEdit && props.onDeleteFlow ? (
+          <Pressable
+            disabled={busy}
+            onPress={() => void handleDelete()}
+            style={[styles.dangerBtn, { backgroundColor: theme.colors.dangerBg }]}
+          >
+            <Text style={{ color: theme.colors.dangerFg, fontSize: 14, fontWeight: '600' }}>
+              {confirmDelete
+                ? tMobile(props.language, 'mobile.flows.tapAgainToConfirmDeleteFlow')
+                : tMobile(props.language, 'mobile.flows.deleteFlow')}
             </Text>
           </Pressable>
         ) : null}

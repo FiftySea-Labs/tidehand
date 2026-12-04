@@ -164,7 +164,9 @@ export function WorkspaceLayout(
         >
           <div class="entity-split-body">{props.children}</div>
         </Show>
-        {props.footer}
+        <Show when={props.footer}>
+          <div class="entity-footer">{props.footer}</div>
+        </Show>
       </main>
 
       <Show when={overlayOpen()}>

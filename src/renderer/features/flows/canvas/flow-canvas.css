@@ -56,6 +56,66 @@
   flex-shrink: 0;
 }
 
+.flow-run-split {
+  display: inline-flex;
+  align-items: stretch;
+  min-height: 36px;
+  border-radius: var(--radius-pill);
+  background: var(--action);
+  color: var(--on-action);
+  overflow: hidden;
+  flex-shrink: 0;
+  -webkit-app-region: no-drag;
+}
+
+.flow-run-split-main,
+.flow-run-split-toggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: transparent;
+  color: inherit;
+  border: 0;
+  margin: 0;
+  cursor: pointer;
+  transition: background-color var(--motion-fast) var(--ease-out);
+}
+
+.flow-run-split-main {
+  gap: 6px;
+  padding: 4px 12px 4px 14px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.flow-run-split-toggle {
+  padding: 4px 11px 4px 8px;
+}
+
+.flow-run-split-main:hover:not(:disabled),
+.flow-run-split-toggle:hover:not(:disabled),
+.flow-run-split-toggle.is-open {
+  background: var(--action-hover);
+}
+
+.flow-run-split-main:disabled,
+.flow-run-split-toggle:disabled {
+  opacity: 0.52;
+  cursor: default;
+}
+
+.flow-run-split-divider {
+  width: 1px;
+  align-self: stretch;
+  margin: 8px 0;
+  background: color-mix(in srgb, var(--on-action) 28%, transparent);
+  flex: none;
+}
+
+.flow-run-menu {
+  padding: 4px;
+}
+
 .flow-header-live-dot {
   width: 6px;
   height: 6px;
