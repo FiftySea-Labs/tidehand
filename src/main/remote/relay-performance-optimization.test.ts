@@ -938,3 +938,100 @@ test('runs.list omits reasoning and steps on historical failed runs to preserve 
     `Expected runs.list of 50 failed runs to stay well under relay budget, got ${bytes} bytes`,
   );
 });
+
+test('flows.handoffToBot and groupChats.send implicitly subscribe run:<id> and target sessions topic under delta-sync-v1', async () => {
+  const store = createMemoryStore();
+  const emittedEvents: RemoteMessage[] = [];
+  const eventBus = createRemoteEventBus({ store });
+
+  const gateway = createRemoteGateway({
+    store,
+    eventBus,
+    hostVersion: '0.2.0',
+    getHostIdentity: async () => ({ hostId: 'host-handoff', hostName: 'Host Handoff' }),
+    isEnabled: () => true,
+    invokeHostAction: async (action, input = {}) => {
+      if (action === 'flows.handoffToBot') {
+        if (input.targetKind === 'group') {
+          return {
+            ok: true,
+            value: {
+              targetKind: 'group',
+              groupChatId: 'grp-1',
+              sessionId: 'gs-1',
+              groupSessionId: 'gs-1',
+              roundId: 'rnd-1',
+              runIds: ['run-grp-1', 'run-grp-2'],
+            },
+          };
+        }
+        return {
+          ok: true,
+          value: {
+            targetKind: 'bot',
+            botId: 'bot-9',
+            sessionId: 'sess-handoff-9',
+            runId: 'run-handoff-9',
+          },
+        };
+      }
+      if (action === 'groupChats.send') {
+        return {
+          ok: true,
+          value: {
+            groupSessionId: 'gs-2',
+            roundId: 'rnd-2',
+            runIds: ['run-grp-3'],
+          },
+        };
+      }
+      return { ok: true, value: {} };
+    },
+  });
+
+  const device = {
+    deviceId: 'dev-mobile-handoff',
+    deviceName: 'iPhone',
+    platform: 'ios',
+    clientKind: 'mobile' as const,
+    principalId: 'owner',
+    transportMode: 'relay' as const,
+    capabilities: new Set(['delta-sync-v1', 'sync-v1', 'group-chat-v1']),
+  };
+  eventBus.registerSink(device.deviceId, (ev) => emittedEvents.push(ev), 'relay');
+
+  // 1. Flow handoff to BOT auto-subscribes run:run-handoff-9 AND bot:bot-9:sessions
+  const botHandoff = await gateway.dispatchInvoke(device, 'flows.handoffToBot', {
+    runId: 'flow-run-1',
+    targetKind: 'bot',
+    botId: 'bot-9',
+    requestId: 'req-h1',
+  });
+  assert.equal(botHandoff.ok, true);
+  assert.equal(eventBus.subscriberCount('run:run-handoff-9'), 1);
+  assert.equal(eventBus.subscriberCount('bot:bot-9:sessions'), 1);
+
+  // 2. Flow handoff to Group auto-subscribes runIds AND group:grp-1:sessions
+  const grpHandoff = await gateway.dispatchInvoke(device, 'flows.handoffToBot', {
+    runId: 'flow-run-1',
+    targetKind: 'group',
+    groupChatId: 'grp-1',
+    requestId: 'req-h2',
+  });
+  assert.equal(grpHandoff.ok, true);
+  assert.equal(eventBus.subscriberCount('run:run-grp-1'), 1);
+  assert.equal(eventBus.subscriberCount('run:run-grp-2'), 1);
+  assert.equal(eventBus.subscriberCount('group:grp-1:sessions'), 1);
+
+  // 3. groupChats.send auto-subscribes runIds as well
+  const grpSend = await gateway.dispatchInvoke(device, 'groupChats.send', {
+    groupChatId: 'grp-1',
+    groupSessionId: 'gs-2',
+    text: 'hello group',
+    requestId: 'req-g1',
+  });
+  assert.equal(grpSend.ok, true);
+  assert.equal(eventBus.subscriberCount('run:run-grp-3'), 1);
+
+  gateway.close();
+});

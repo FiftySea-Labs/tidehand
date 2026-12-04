@@ -230,6 +230,19 @@ export function createRemoteGateway(deps: RemoteGatewayDeps) {
     if ((action === 'flows.start' || action === 'flows.rerun') && typeof obj.id === 'string' && obj.id.trim()) {
       ids.add(obj.id.trim());
     }
+    if (Array.isArray(obj.runIds)) {
+      for (const entry of obj.runIds) {
+        if (typeof entry === 'string' && entry.trim()) ids.add(entry.trim());
+      }
+    }
+    if (obj.round && typeof obj.round === 'object' && !Array.isArray(obj.round)) {
+      const activeIds = (obj.round as { activeRunIds?: unknown }).activeRunIds;
+      if (Array.isArray(activeIds)) {
+        for (const entry of activeIds) {
+          if (typeof entry === 'string' && entry.trim()) ids.add(entry.trim());
+        }
+      }
+    }
     if (Array.isArray(obj.runs)) {
       for (const entry of obj.runs) {
         if (entry && typeof entry === 'object' && typeof (entry as { id?: unknown }).id === 'string') {
@@ -1333,11 +1346,20 @@ export function createRemoteGateway(deps: RemoteGatewayDeps) {
             action === 'conversations.editAndResend' ||
             action === 'flows.start' ||
             action === 'flows.rerun' ||
+            action === 'flows.handoffToBot' ||
             action === 'groupChats.send')
         ) {
-          const runTopics = extractRunTopicsFromResult(action, response.value);
-          if (runTopics.length > 0) {
-            eventBus.subscribeIfRoom(device.deviceId, runTopics);
+          const autoTopics: RemoteTopic[] = [...extractRunTopicsFromResult(action, response.value)];
+          if (action === 'flows.handoffToBot' && response.value && typeof response.value === 'object') {
+            const val = response.value as { targetKind?: unknown; botId?: unknown; groupChatId?: unknown };
+            if (val.targetKind === 'group' && typeof val.groupChatId === 'string' && val.groupChatId.trim()) {
+              autoTopics.push(`group:${val.groupChatId.trim()}:sessions`);
+            } else if (typeof val.botId === 'string' && val.botId.trim()) {
+              autoTopics.push(`bot:${val.botId.trim()}:sessions`);
+            }
+          }
+          if (autoTopics.length > 0) {
+            eventBus.subscribeIfRoom(device.deviceId, autoTopics);
           }
         }
       }

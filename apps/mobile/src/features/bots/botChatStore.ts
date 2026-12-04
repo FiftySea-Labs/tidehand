@@ -194,6 +194,90 @@ export interface MobileActiveRunStream {
   lastSeq: number;
 }
 
+export interface MobileHydratedActiveRun extends MobileActiveRunStream {
+  sessionId?: string;
+}
+
+const ACTIVE_BOT_RUN_STATUSES = new Set(['queued', 'running', 'preparing', 'waiting_approval', 'waiting_input']);
+
+/**
+ * Normalizes active runs returned by `conversations.openBot` into mobile live stream
+ * snapshots so opening a BOT conversation immediately binds to in-flight runs started
+ * via Flow handoff, Desktop, or schedules.
+ */
+export function normalizeActiveBotRuns(rawActiveRuns: unknown): MobileHydratedActiveRun[] {
+  if (!Array.isArray(rawActiveRuns)) return [];
+  const out: MobileHydratedActiveRun[] = [];
+  for (const item of rawActiveRuns) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+    const obj = item as Record<string, unknown>;
+    const runId = typeof obj.id === 'string' ? obj.id.trim() : typeof obj.runId === 'string' ? obj.runId.trim() : '';
+    const status = typeof obj.status === 'string' ? obj.status : '';
+    if (!runId || !ACTIVE_BOT_RUN_STATUSES.has(status)) continue;
+    const req =
+      obj.request && typeof obj.request === 'object' && !Array.isArray(obj.request)
+        ? (obj.request as Record<string, unknown>)
+        : undefined;
+    const target =
+      req?.target && typeof req.target === 'object' && !Array.isArray(req.target)
+        ? (req.target as Record<string, unknown>)
+        : undefined;
+    const sessionId =
+      typeof target?.sessionId === 'string' && target.sessionId.trim()
+        ? target.sessionId.trim()
+        : typeof obj.sessionId === 'string' && obj.sessionId.trim()
+          ? obj.sessionId.trim()
+          : undefined;
+    const rawSteps = Array.isArray(obj.steps) ? obj.steps : [];
+    const steps: Array<{ id: string; title: string; status: string; summary?: string }> = [];
+    for (let i = 0; i < rawSteps.length; i += 1) {
+      const s = rawSteps[i];
+      if (!s || typeof s !== 'object' || Array.isArray(s)) continue;
+      const row = s as Record<string, unknown>;
+      const id = typeof row.id === 'string' && row.id.trim() ? row.id.trim() : `step-${i}`;
+      const title =
+        typeof row.label === 'string' && row.label.trim()
+          ? row.label.trim()
+          : typeof row.title === 'string' && row.title.trim()
+            ? row.title.trim()
+            : typeof row.name === 'string' && row.name.trim()
+              ? row.name.trim()
+              : 'Step';
+      const stepStatus = typeof row.status === 'string' && row.status.trim() ? row.status.trim() : 'running';
+      const summary = typeof row.summary === 'string' && row.summary.trim() ? row.summary : undefined;
+      steps.push({ id, title, status: stepStatus, ...(summary ? { summary } : {}) });
+    }
+    const uiBlocks = Array.isArray(obj.uiBlocks)
+      ? obj.uiBlocks.filter((b): b is Record<string, unknown> =>
+          Boolean(b && typeof b === 'object' && !Array.isArray(b)),
+        )
+      : undefined;
+    const text = typeof obj.text === 'string' ? obj.text : '';
+    const reasoningText =
+      typeof obj.reasoning === 'string'
+        ? obj.reasoning
+        : typeof obj.reasoningText === 'string'
+          ? obj.reasoningText
+          : '';
+    const lastSeq = typeof obj.lastSeq === 'number' && Number.isFinite(obj.lastSeq) ? obj.lastSeq : 0;
+    const detail = asErrorDetail(obj.errorDetail);
+    out.push({
+      runId,
+      ...(sessionId ? { sessionId } : {}),
+      status,
+      text,
+      reasoningText,
+      steps,
+      ...(uiBlocks && uiBlocks.length > 0 ? { uiBlocks } : {}),
+      ...(typeof obj.error === 'string' && obj.error.trim() ? { error: obj.error.trim() } : {}),
+      ...(detail ? { errorDetail: detail } : {}),
+      ...(typeof obj.endedAt === 'number' ? { endedAt: obj.endedAt } : {}),
+      lastSeq,
+    });
+  }
+  return out;
+}
+
 function asErrorDetail(raw: unknown): MobileRunErrorDetail | undefined {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
   return raw as MobileRunErrorDetail;
@@ -672,6 +756,36 @@ export function createBotChatController(
       return activeRuns.get(runId);
     },
 
+    /**
+     * Seeds or merges a host-hydrated active run snapshot without rewinding a newer local
+     * stream cursor (`lastSeq`) or overwriting already-streamed tokens.
+     */
+    seedActiveRun(snapshot: MobileActiveRunStream): MobileActiveRunStream {
+      const existing = activeRuns.get(snapshot.runId);
+      if (existing && existing.lastSeq > snapshot.lastSeq) {
+        return existing;
+      }
+      const merged: MobileActiveRunStream = existing
+        ? {
+            ...existing,
+            status: existing.endedAt ? existing.status : snapshot.status,
+            text: snapshot.text.length > existing.text.length ? snapshot.text : existing.text,
+            reasoningText:
+              snapshot.reasoningText.length > existing.reasoningText.length
+                ? snapshot.reasoningText
+                : existing.reasoningText,
+            steps: snapshot.steps.length >= existing.steps.length ? snapshot.steps : existing.steps,
+            ...(snapshot.uiBlocks && snapshot.uiBlocks.length >= (existing.uiBlocks?.length ?? 0)
+              ? { uiBlocks: snapshot.uiBlocks }
+              : {}),
+            lastSeq: Math.max(existing.lastSeq, snapshot.lastSeq),
+          }
+        : { ...snapshot };
+      activeRuns.set(snapshot.runId, merged);
+      emit();
+      return merged;
+    },
+
     listActiveRunIds(): string[] {
       return [...activeRuns.values()]
         .filter((run) => run.status === 'running' || run.status === 'queued' || run.status === 'preparing')
@@ -831,6 +945,7 @@ export function createBotChatController(
     ): Promise<{
       sessions: MobileConversationItem[];
       activeSessionId?: string;
+      activeRuns?: MobileHydratedActiveRun[];
       latestFailedRun?: MobileFailedRunSummary | null;
       page?: {
         messages: MobileChatMessage[];
@@ -844,6 +959,7 @@ export function createBotChatController(
           const raw = await client.invoke<{
             sessions?: MobileConversationItem[];
             activeSessionId?: string | null;
+            activeRuns?: unknown;
             etag?: string;
             latestFailedRun?: unknown;
             page?: {
@@ -860,13 +976,19 @@ export function createBotChatController(
           const sessions = Array.isArray(raw?.sessions) ? raw.sessions : [];
           const activeSessionId =
             typeof raw?.activeSessionId === 'string' && raw.activeSessionId ? raw.activeSessionId : undefined;
+          const activeRuns = normalizeActiveBotRuns(raw?.activeRuns);
           const hasLatestFailedField = Boolean(raw && typeof raw === 'object' && 'latestFailedRun' in raw);
           const latestFailedRun = hasLatestFailedField
             ? normalizeMobileFailedRunSummary(raw?.latestFailedRun)
             : undefined;
           const rawPage = raw?.page;
           if (!activeSessionId || !rawPage) {
-            return { sessions, activeSessionId, ...(hasLatestFailedField ? { latestFailedRun } : {}) };
+            return {
+              sessions,
+              activeSessionId,
+              ...(activeRuns.length > 0 ? { activeRuns } : {}),
+              ...(hasLatestFailedField ? { latestFailedRun } : {}),
+            };
           }
           const messages = Array.isArray(rawPage.items)
             ? rawPage.items
@@ -877,6 +999,7 @@ export function createBotChatController(
           return {
             sessions,
             activeSessionId,
+            ...(activeRuns.length > 0 ? { activeRuns } : {}),
             ...(hasLatestFailedField ? { latestFailedRun } : {}),
             page: {
               messages,

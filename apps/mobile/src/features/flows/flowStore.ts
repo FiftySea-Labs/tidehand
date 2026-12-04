@@ -421,7 +421,10 @@ export function createFlowController(
         botId?: string;
         groupChatId?: string;
         sessionId?: string;
+        groupSessionId?: string;
+        roundId?: string;
         runId?: string;
+        runIds?: string[];
       }>('flows.handoffToBot', {
         runId,
         targetKind,
