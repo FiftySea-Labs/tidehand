@@ -2,8 +2,10 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
-import type { RemoteRpcClient, RemoteTopic, TopicEventMessage } from '@tidehand/remote-protocol';
+import type { RemoteMessage, RemoteRpcClient, RemoteTopic } from '@tidehand/remote-protocol';
 import { createBotChatController, normalizeActiveBotRuns } from './features/bots/botChatStore';
+
+type TopicEventMessage = Extract<RemoteMessage, { kind: 'topic.event' }>;
 
 function createMockRpc(handler: (action: string, input: Record<string, unknown>) => Promise<unknown> | unknown): {
   client: RemoteRpcClient;
