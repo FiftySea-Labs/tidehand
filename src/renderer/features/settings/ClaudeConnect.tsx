@@ -33,6 +33,9 @@ export function ClaudeConnect(props: { onClose: () => void; onApi: () => void })
   const [poolMode, setPoolMode] = createSignal<SubscriptionPoolMode>('pooled');
   const [pendingAction, setPendingAction] = createSignal<PendingSubscriptionAction>();
   const [status, setStatus] = createSignal('');
+  const [showSetupToken, setShowSetupToken] = createSignal(false);
+  const [setupToken, setSetupToken] = createSignal('');
+  const [copiedCmd, setCopiedCmd] = createSignal(false);
   let generation = 0;
   let retry: ReturnType<typeof setTimeout> | undefined;
 
@@ -123,6 +126,19 @@ export function ClaudeConnect(props: { onClose: () => void; onApi: () => void })
     const kind = pendingAction();
     if (kind === 'local') useLocal();
     else if (kind === 'browser') signIn();
+  }
+
+  function connectWithSetupToken(event: Event) {
+    event.preventDefault();
+    const raw = setupToken().trim();
+    if (!raw || action.pending()) return;
+    setStatus('');
+    void action.execute(async () => {
+      await invoke('models.connectClaudeSetupToken', { token: raw, poolMode: poolMode() });
+      setSetupToken('');
+      refreshHostViews();
+      props.onClose();
+    });
   }
 
   const localReady = () => local.data()?.available === true;
@@ -240,6 +256,53 @@ export function ClaudeConnect(props: { onClose: () => void; onApi: () => void })
               </span>
               <Icon name="next" />
             </button>
+          </div>
+
+          <div class="oauth-callback-fallback">
+            <button
+              type="button"
+              class="onboarding-advanced-toggle"
+              onClick={() => setShowSetupToken(!showSetupToken())}
+            >
+              <Icon name={showSetupToken() ? 'down' : 'next'} size="xs" />
+              <span>{t('desktop.onboarding.claudeSetupTokenToggle')}</span>
+            </button>
+            <Show when={showSetupToken()}>
+              <form class="oauth-callback-form" onSubmit={(e) => connectWithSetupToken(e)}>
+                <p class="muted">{t('desktop.onboarding.claudeSetupTokenHint')}</p>
+                <div class="oauth-callback-row">
+                  <code class="onboarding-code-pill">claude setup-token</code>
+                  <Action
+                    icon="copy"
+                    onClick={() => {
+                      void navigator.clipboard.writeText('claude setup-token').then(
+                        () => setCopiedCmd(true),
+                        () => {},
+                      );
+                    }}
+                  >
+                    {copiedCmd() ? t('common.action.copied') : t('desktop.onboarding.claudeSetupTokenCopyCmd')}
+                  </Action>
+                </div>
+                <div class="oauth-callback-row">
+                  <input
+                    type="password"
+                    class="onboarding-refine-input"
+                    autocomplete="off"
+                    value={setupToken()}
+                    placeholder={t('desktop.onboarding.claudeSetupTokenPlaceholder')}
+                    onInput={(e) => setSetupToken(e.currentTarget.value)}
+                  />
+                  <Action
+                    primary
+                    disabled={setupToken().trim().length < 16 || action.pending()}
+                    onClick={(e) => connectWithSetupToken(e)}
+                  >
+                    {t('desktop.onboarding.claudeSetupTokenConnectBtn')}
+                  </Action>
+                </div>
+              </form>
+            </Show>
           </div>
         </Match>
       </Switch>

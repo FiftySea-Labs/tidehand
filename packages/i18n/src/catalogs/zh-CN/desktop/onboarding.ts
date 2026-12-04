@@ -108,4 +108,12 @@ export const zhCNDesktopOnboarding = defineTranslation(enDesktopOnboarding, {
     '搭把手将在本地主进程直接读取 {envVar}（{tail}）并加密存入系统安全库，用于连接 {provider}，全程不会向界面透传明文密钥。',
   'desktop.onboarding.envImportConfirmBtn': '确认加密导入',
   'desktop.onboarding.envImporting': '导入中…',
+
+  // Phase 3: Claude setup-token unattended long-lived guidance
+  'desktop.onboarding.claudeSetupTokenToggle': '需要跑无人值守定时任务？使用 claude setup-token 长效凭据',
+  'desktop.onboarding.claudeSetupTokenHint':
+    '若用于长期定时流程或自动巡检，可在终端运行下方官方 CLI 命令生成长效订阅凭据并粘贴到此处。搭把手会将其加密存入系统安全库，并仅传递给官方 Claude 运行时。',
+  'desktop.onboarding.claudeSetupTokenCopyCmd': '复制命令',
+  'desktop.onboarding.claudeSetupTokenPlaceholder': '粘贴 claude setup-token 生成的凭据',
+  'desktop.onboarding.claudeSetupTokenConnectBtn': '使用长效凭据连接',
 });

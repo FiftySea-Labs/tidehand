@@ -1,5 +1,5 @@
 import type { EntityAvatarConfig } from '@tidehand/avatar-kit';
-import { translateForShared, type SupportedLocale } from '@tidehand/i18n';
+import { isCnRegionLocale, translateForShared, type SupportedLocale } from '@tidehand/i18n';
 
 export type MobileOnboardingEntityKind = 'bot' | 'flow';
 
@@ -73,6 +73,62 @@ export interface MobileOnboardingCommitResult {
   scheduleId?: string;
   controlActionId?: string;
   initialPrompt?: string;
+}
+
+export interface MobileDeviceOAuthStatus {
+  sessionId: string;
+  presetId: string;
+  flow: string;
+  phase: 'pending' | 'device-code' | 'authorized' | 'cancelled' | 'failed';
+  verificationUrl?: string;
+  userCode?: string;
+  expiresAt?: number;
+  accountLabel?: string;
+  hasExistingPoolPeers?: boolean;
+  existingPoolName?: string;
+  error?: string;
+}
+
+export interface MobileDeviceOAuthProvider {
+  presetId: 'moonshot-kimi-code' | 'minimax-cn' | 'github-copilot' | 'minimax-global' | 'nous';
+  name: string;
+  subtitleKey:
+    | 'mobile.onboarding.providerKimiSub'
+    | 'mobile.onboarding.providerMinimaxCnSub'
+    | 'mobile.onboarding.providerCopilotSub'
+    | 'mobile.onboarding.providerMinimaxGlobalSub'
+    | 'mobile.onboarding.providerNousSub';
+}
+
+export function deviceOAuthProvidersForLocale(locale: SupportedLocale): MobileDeviceOAuthProvider[] {
+  const kimi: MobileDeviceOAuthProvider = {
+    presetId: 'moonshot-kimi-code',
+    name: 'Kimi Code',
+    subtitleKey: 'mobile.onboarding.providerKimiSub',
+  };
+  const minimaxCn: MobileDeviceOAuthProvider = {
+    presetId: 'minimax-cn',
+    name: 'MiniMax (CN)',
+    subtitleKey: 'mobile.onboarding.providerMinimaxCnSub',
+  };
+  const copilot: MobileDeviceOAuthProvider = {
+    presetId: 'github-copilot',
+    name: 'GitHub Copilot',
+    subtitleKey: 'mobile.onboarding.providerCopilotSub',
+  };
+  const minimaxGlobal: MobileDeviceOAuthProvider = {
+    presetId: 'minimax-global',
+    name: 'MiniMax Global',
+    subtitleKey: 'mobile.onboarding.providerMinimaxGlobalSub',
+  };
+  const nous: MobileDeviceOAuthProvider = {
+    presetId: 'nous',
+    name: 'Nous Research',
+    subtitleKey: 'mobile.onboarding.providerNousSub',
+  };
+  return isCnRegionLocale(locale)
+    ? [kimi, minimaxCn, copilot, minimaxGlobal, nous]
+    : [copilot, kimi, minimaxGlobal, nous, minimaxCn];
 }
 
 export function defaultMobileBotFallbackRole(language: SupportedLocale): string {

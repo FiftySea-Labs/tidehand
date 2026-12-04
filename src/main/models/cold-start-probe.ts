@@ -174,6 +174,38 @@ export function buildModelReadinessSummary(
 export function createColdStartProbe(ports: ColdStartProbePorts) {
   const now = ports.now ?? Date.now;
   let cached: { language: SupportedLocale; result: ColdStartProbeResult } | undefined;
+  let cachedServers: { servers: LocalModelServerProbe[]; probedAt: number } | undefined;
+  let inflightServers: Promise<LocalModelServerProbe[]> | undefined;
+
+  async function getLocalServers(refresh = false): Promise<LocalModelServerProbe[]> {
+    const currentNow = now();
+    if (!refresh && cachedServers && currentNow - cachedServers.probedAt < PROBE_CACHE_TTL_MS) {
+      return cachedServers.servers;
+    }
+    if (!refresh && inflightServers) {
+      return inflightServers;
+    }
+    const existingConnections = ports.store.list<Connection>(TABLE.connection).filter((c) => !c.removed);
+    const flight = withTimeout<LocalModelServerProbe[]>(
+      discoverLocalModelServers({
+        fetchImpl: ports.fetchImpl,
+        timeoutMs: LOCAL_SERVER_TIMEOUT_MS,
+        existingConnections,
+        includeExtended: true,
+      }),
+      LOCAL_SERVER_TIMEOUT_MS + 200,
+      [],
+    )
+      .then((servers) => {
+        cachedServers = { servers, probedAt: now() };
+        return servers;
+      })
+      .finally(() => {
+        if (inflightServers === flight) inflightServers = undefined;
+      });
+    inflightServers = flight;
+    return flight;
+  }
 
   async function run(options: { language?: SupportedLocale; refresh?: boolean } = {}): Promise<ColdStartProbeResult> {
     const language = normalizeLocale(options.language);
@@ -226,16 +258,7 @@ export function createColdStartProbe(ports: ColdStartProbePorts) {
       ports.inspectDeepSeekHarness
         ? withTimeout(ports.inspectDeepSeekHarness(), CLI_PROBE_TIMEOUT_MS, { available: false })
         : Promise.resolve({ available: false }),
-      withTimeout<LocalModelServerProbe[]>(
-        discoverLocalModelServers({
-          fetchImpl: ports.fetchImpl,
-          timeoutMs: LOCAL_SERVER_TIMEOUT_MS,
-          existingConnections,
-          includeExtended: true,
-        }),
-        LOCAL_SERVER_TIMEOUT_MS + 200,
-        [],
-      ),
+      getLocalServers(options.refresh === true),
       withTimeout(probeLocalImportSources(home, env), 400, { count: 0, sources: [] }),
     ]);
 
@@ -479,7 +502,8 @@ export function createColdStartProbe(ports: ColdStartProbePorts) {
 
   function invalidate() {
     cached = undefined;
+    cachedServers = undefined;
   }
 
-  return { run, invalidate };
+  return { run, getLocalServers, invalidate };
 }

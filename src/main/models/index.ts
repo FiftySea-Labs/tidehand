@@ -216,6 +216,8 @@ export function createModels(
     dataRoot,
     localScanContext: options.localScanContext,
     onAuthUrl: options.onAuthUrl,
+    onConnectionsChanged: () => coldStartProbeRef?.invalidate(),
+    getLocalServers: (refresh) => coldStartProbeRef?.getLocalServers(refresh) ?? Promise.resolve([]),
   });
   const localImport = createLocalProviderImport(
     store,

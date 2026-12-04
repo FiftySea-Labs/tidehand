@@ -28,4 +28,28 @@ export const zhCNMobileOnboarding = defineTranslation(enMobileOnboarding, {
   'mobile.onboarding.viewFlow': '打开流程',
   'mobile.onboarding.kindBot': 'BOT',
   'mobile.onboarding.kindFlow': 'Flow',
+
+  // Phase 3: Mobile Owner remote RFC 8628 Device Code sign-in
+  'mobile.onboarding.connectPlanBtn': '手机直登套餐',
+  'mobile.onboarding.deviceOAuthTitle': '为 {host} 连接 AI 套餐',
+  'mobile.onboarding.deviceOAuthSubtitle':
+    '在手机浏览器输入一次性验证码完成授权；凭据直接加密存入 Mac 钥匙串，全程不落盘手机端。',
+  'mobile.onboarding.deviceOAuthCodeLabel': '请在浏览器中输入以下验证码',
+  'mobile.onboarding.deviceOAuthCopyCode': '复制验证码',
+  'mobile.onboarding.deviceOAuthCopied': '已复制',
+  'mobile.onboarding.deviceOAuthOpenBrowser': '打开授权页面',
+  'mobile.onboarding.deviceOAuthWaiting': '正在等待浏览器确认授权…',
+  'mobile.onboarding.deviceOAuthAuthorized': '授权成功，正在加密写入 Mac…',
+  'mobile.onboarding.deviceOAuthConnected': '已为 {host} 接好 {provider}。',
+  'mobile.onboarding.deviceOAuthPoolHint': 'Mac 上已有同厂商账号，请选择加入方式：',
+  'mobile.onboarding.deviceOAuthPoolShared': '加入共享账号池（推荐）',
+  'mobile.onboarding.deviceOAuthPoolStandalone': '保持独立连接',
+  'mobile.onboarding.deviceOAuthSaveBtn': '保存到 Mac',
+  'mobile.onboarding.deviceOAuthCancelBtn': '取消',
+  'mobile.onboarding.deviceOAuthBackBtn': '更换供应商',
+  'mobile.onboarding.providerKimiSub': 'Kimi Code 套餐 · 设备码直登',
+  'mobile.onboarding.providerMinimaxCnSub': 'MiniMax（国内）套餐 · 设备码直登',
+  'mobile.onboarding.providerMinimaxGlobalSub': 'MiniMax 国际版套餐 · 设备码直登',
+  'mobile.onboarding.providerCopilotSub': 'GitHub Copilot 订阅 · 设备码直登',
+  'mobile.onboarding.providerNousSub': 'Nous Research 订阅 · 设备码直登',
 });

@@ -2180,7 +2180,11 @@ export function createRemoteAclEnforcer(params: {
       case 'onboarding.planBlueprint':
       case 'onboarding.commitBlueprint':
       case 'models.connectFreeOpenCode':
-      case 'remote.openDesktopSettings': {
+      case 'remote.openDesktopSettings':
+      case 'models.startRemoteDeviceOAuth':
+      case 'models.oauthStatus':
+      case 'models.cancelOAuth':
+      case 'models.commitOAuthConnection': {
         if (!isOwnerPolicy(policy)) {
           return { allowed: false, code: 'ACL_FORBIDDEN', details: { role: 'owner' } };
         }

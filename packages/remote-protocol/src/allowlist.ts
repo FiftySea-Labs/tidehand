@@ -252,6 +252,11 @@ export const REMOTE_CAPABILITY_ACTIONS: Readonly<Record<string, { capability: st
   'onboarding.commitBlueprint': { capability: 'onboarding-v1', kind: 'write' },
   'models.connectFreeOpenCode': { capability: 'onboarding-v1', kind: 'write' },
   'remote.openDesktopSettings': { capability: 'onboarding-v1', kind: 'write' },
+  // Owner-only remote RFC 8628 Device Code model sign-in (device-oauth-v1, tokens stay on Host)
+  'models.startRemoteDeviceOAuth': { capability: 'device-oauth-v1', kind: 'write' },
+  'models.oauthStatus': { capability: 'device-oauth-v1', kind: 'read' },
+  'models.cancelOAuth': { capability: 'device-oauth-v1', kind: 'write' },
+  'models.commitOAuthConnection': { capability: 'device-oauth-v1', kind: 'write' },
 };
 
 /**

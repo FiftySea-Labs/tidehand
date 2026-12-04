@@ -27,4 +27,28 @@ export const enMobileOnboarding = defineMessages('mobile.onboarding', {
   'mobile.onboarding.viewFlow': 'Open Flow',
   'mobile.onboarding.kindBot': 'BOT',
   'mobile.onboarding.kindFlow': 'Flow',
+
+  // Phase 3: Mobile Owner remote RFC 8628 Device Code sign-in
+  'mobile.onboarding.connectPlanBtn': 'Connect plan',
+  'mobile.onboarding.deviceOAuthTitle': 'Connect AI plan on {host}',
+  'mobile.onboarding.deviceOAuthSubtitle':
+    'Authorize in your phone browser with a one-time code. Credentials are saved encrypted directly on your Mac and never stored on this device.',
+  'mobile.onboarding.deviceOAuthCodeLabel': 'Enter this code in your browser',
+  'mobile.onboarding.deviceOAuthCopyCode': 'Copy code',
+  'mobile.onboarding.deviceOAuthCopied': 'Copied',
+  'mobile.onboarding.deviceOAuthOpenBrowser': 'Open authorization page',
+  'mobile.onboarding.deviceOAuthWaiting': 'Waiting for browser approval…',
+  'mobile.onboarding.deviceOAuthAuthorized': 'Authorized — saving encrypted credentials on Mac…',
+  'mobile.onboarding.deviceOAuthConnected': '{provider} is now connected on {host}.',
+  'mobile.onboarding.deviceOAuthPoolHint': 'Another account for this provider already exists on Mac:',
+  'mobile.onboarding.deviceOAuthPoolShared': 'Share account pool (recommended)',
+  'mobile.onboarding.deviceOAuthPoolStandalone': 'Keep as standalone connection',
+  'mobile.onboarding.deviceOAuthSaveBtn': 'Save on Mac',
+  'mobile.onboarding.deviceOAuthCancelBtn': 'Cancel',
+  'mobile.onboarding.deviceOAuthBackBtn': 'Choose another provider',
+  'mobile.onboarding.providerKimiSub': 'Kimi Code subscription · device code',
+  'mobile.onboarding.providerMinimaxCnSub': 'MiniMax (CN) subscription · device code',
+  'mobile.onboarding.providerMinimaxGlobalSub': 'MiniMax Global subscription · device code',
+  'mobile.onboarding.providerCopilotSub': 'GitHub Copilot subscription · device code',
+  'mobile.onboarding.providerNousSub': 'Nous Research portal · device code',
 });

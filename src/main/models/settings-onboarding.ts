@@ -17,6 +17,8 @@ import {
 } from './acp';
 import { parseAcpPluginManifest, pluginEngineId } from './acp-plugins';
 import { inspectCloudAndLocalGuidance } from './cloud-guidance';
+import { applyConnectionEnvVarPatch, removeConnectionEnvVars } from './env-vars';
+import type { LocalModelServerProbe } from './local-servers';
 import type { OAuthService } from './oauth';
 import { isSubscriptionConnection, providerFamily } from './provider-pools';
 import { TABLE } from './routes';
@@ -45,6 +47,8 @@ export type OnboardingPorts = {
   publicConnection(connection: Connection): Data;
   storeCatalog(connection: Connection, models: ListedModel[], fingerprint?: string): Data[];
   onAuthUrl?: (url: string) => void;
+  onConnectionsChanged?: () => void;
+  getLocalServers?: (refresh?: boolean) => Promise<LocalModelServerProbe[]>;
 };
 
 /**
@@ -186,6 +190,67 @@ export function onboardingSettings(ports: OnboardingPorts): Handlers {
           authStatus: 'unverified',
         }),
       );
+    },
+    'models.connectClaudeSetupToken': async (input) => {
+      const token = asText(input.token, 512).trim();
+      if (token.length < 16 || /\s/u.test(token)) {
+        throw new HostError('INVALID_FIELD', { field: 'token' });
+      }
+      const poolMode = parsePoolMode(input.poolMode);
+      const peers = findPoolPeers('anthropic');
+      const suffix = peers.length ? ` #${peers.length + 1}` : '';
+      const name = asText(input.name ?? `Anthropic · Claude Setup Token${suffix}`, 128);
+      const connectionId = randomUUID();
+      const customEnvKeys = await applyConnectionEnvVarPatch(secrets, connectionId, [
+        { key: 'CLAUDE_CODE_OAUTH_TOKEN', value: token },
+      ]);
+
+      const preset = providerPreset('anthropic-api');
+      const defaultModels: ListedModel[] = (preset?.models ?? [])
+        .filter((item) => item.available)
+        .map((item) => ({
+          modelId: item.modelId,
+          name: item.name,
+          contextWindow: item.contextWindow,
+          maxOutput: item.maxOutput,
+          efforts: item.efforts ?? ['low', 'medium', 'high'],
+          tools: true,
+        }));
+
+      // Leave accountFingerprint unset until the first real claude runtime inspection binds the official fingerprint.
+      const connection: Connection = {
+        id: connectionId,
+        kind: 'claude',
+        presetId: 'anthropic-api',
+        profileId: randomUUID(),
+        authMode: 'subscription',
+        poolMode,
+        acceptTasks: true,
+        accountLabel: `setup-token (…${token.slice(-4)})`,
+        customEnvKeys,
+        name,
+        enabled: true,
+        identityEpoch: 1,
+        version: 1,
+        createdAt: Date.now(),
+        configuredModels: true,
+        configStatus: 'passed',
+        catalogStatus: 'passed',
+        authStatus: 'passed',
+      };
+      try {
+        store.transaction(() => {
+          store.put(TABLE.connection, connection);
+          if (defaultModels.length > 0) {
+            storeCatalog(connection, defaultModels);
+          }
+        });
+      } catch (error) {
+        await removeConnectionEnvVars(secrets, connectionId).catch(() => {});
+        throw error;
+      }
+      ports.onConnectionsChanged?.();
+      return publicConnection(connectionOf(connection.id));
     },
     'models.cancelClaudeLogin': (input) => {
       const connection = connectionOf(input.connectionId);
@@ -733,6 +798,23 @@ export function onboardingSettings(ports: OnboardingPorts): Handlers {
     },
 
     // ── Subscription OAuth & Device Code flows ───────────────────────────────
+    'models.startRemoteDeviceOAuth': async (input) => {
+      const presetId = asText(input.presetId, 128);
+      const descriptor = providerOAuthDescriptor(presetId);
+      if (!descriptor || descriptor.flow !== 'device-code') {
+        throw new HostError('MODEL_AUTH_FLOW_UNAVAILABLE');
+      }
+      const connectionId = str(input.connectionId);
+      if (connectionId) connectionOf(connectionId);
+      const peers = findPoolPeers(descriptor.familyKey, connectionId);
+      // Do NOT open browser on desktop host when initiated remotely from Mobile.
+      return oauth.start(presetId, {
+        connectionId,
+        hasExistingPoolPeers: peers.length > 0,
+        existingPoolName: peers.length > 0 ? (providerPreset(presetId)?.name ?? descriptor.familyKey) : undefined,
+        suppressAuthUrlCallback: true,
+      });
+    },
     'models.startOAuth': async (input) => {
       const presetId = asText(input.presetId, 128);
       const descriptor = providerOAuthDescriptor(presetId);
@@ -856,11 +938,12 @@ export function onboardingSettings(ports: OnboardingPorts): Handlers {
       if (existing?.secretId && existing.secretId !== secretId) {
         await secrets.remove(existing.secretId).catch(() => {});
       }
+      ports.onConnectionsChanged?.();
       return publicConnection(connectionOf(connection.id));
     },
 
-    // ── Cloud & local service read-only guidance ─────────────────────────────
-    'models.cloudGuidance': () => inspectCloudAndLocalGuidance(),
+    // ── Cloud & local service read-only guidance (shares cold-start 30s local server cache) ──
+    'models.cloudGuidance': () => inspectCloudAndLocalGuidance(undefined, undefined, true, ports.getLocalServers),
 
     // ── Multi-account pool membership (merge / split) ────────────────────────
     'models.setPoolMembership': (input) => {

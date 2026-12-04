@@ -781,9 +781,11 @@ export default function FlowsTab() {
 
   const hostConnectionState = useHostSessionStore((s) => s.connectionState);
   const hostOnline = hostConnectionState.kind === 'online';
+  const activeHostId = useHostSessionStore((s) => s.activeHost?.hostId);
   const activeHostName = useHostSessionStore((s) => s.activeHost?.hostName);
 
   useEffect(() => {
+    setModelReadiness(null);
     if (!isFocused || !hostOnline) return;
     let active = true;
     void fetchModelReadiness().then((res) => {
@@ -792,7 +794,7 @@ export default function FlowsTab() {
     return () => {
       active = false;
     };
-  }, [isFocused, hostOnline, activeFlows.length, fetchModelReadiness]);
+  }, [isFocused, hostOnline, activeHostId, activeFlows.length, fetchModelReadiness]);
 
   const listEmpty = useMemo(
     () => (
@@ -808,6 +810,9 @@ export default function FlowsTab() {
             setModelReadiness(next);
           }}
           onOpenMacSettings={() => openDesktopSettings('settings/models')}
+          onModelConnected={() => {
+            void fetchModelReadiness().then((next) => setModelReadiness(next));
+          }}
           onNotice={(msg) => Alert.alert(msg)}
         />
         {segment === 'flows' ? (

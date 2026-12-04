@@ -136,6 +136,7 @@ export function createRemoteGateway(deps: RemoteGatewayDeps) {
         'unified-inbox-v1',
         'settings-overview-v1',
         'onboarding-v1',
+        'device-oauth-v1',
         MOBILE_ACTION_HANDOFF_CAPABILITY,
       ]
     : [
@@ -163,6 +164,7 @@ export function createRemoteGateway(deps: RemoteGatewayDeps) {
         'unified-inbox-v1',
         'settings-overview-v1',
         'onboarding-v1',
+        'device-oauth-v1',
         MOBILE_ACTION_HANDOFF_CAPABILITY,
       ];
   const hostCapabilities = new Set(deps.supportedCapabilities ?? defaultCapabilities);
