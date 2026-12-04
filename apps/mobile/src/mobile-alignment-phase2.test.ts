@@ -1,7 +1,11 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { EffectiveAclView } from '@tidehand/remote-protocol';
-import { normalizeUsageBreakdownRows } from './features/bots/controlAndInsightsStore';
+import {
+  normalizeUsageBreakdownRows,
+  resolveMobileWeixinStatus,
+  type MobileChannelSummary,
+} from './features/bots/controlAndInsightsStore';
 import {
   canBrowseWorkspaceTreeOnHost,
   canGlobalSearchOnHost,
@@ -116,4 +120,42 @@ test('normalizeUsageBreakdownRows maps host totalTokens/share/secondary fields s
   assert.equal(rows[1]!.tokens, 500);
   assert.equal(rows[2]!.tokens, 0);
   assert.equal(rows[2]!.runs, 0);
+});
+
+test('resolveMobileWeixinStatus maps connected, expired, reply-window, connecting, and offline states accurately', () => {
+  const base: MobileChannelSummary = {
+    id: 'ch_wx',
+    name: 'Personal WeChat',
+    platform: 'weixin',
+    enabled: true,
+    status: 'connected',
+    ownerBound: true,
+    updatedAt: 1700000000000,
+  };
+
+  assert.deepEqual(resolveMobileWeixinStatus(base), {
+    tone: 'success',
+    labelKey: 'mobile.settings.weixinStatusConnected',
+    hintKey: 'mobile.settings.weixinDesktopManageHint',
+  });
+  assert.deepEqual(resolveMobileWeixinStatus({ ...base, status: 'error', errorCode: 'WEIXIN_SESSION_EXPIRED' }), {
+    tone: 'danger',
+    labelKey: 'mobile.settings.weixinStatusExpired',
+    hintKey: 'mobile.settings.weixinExpiredHint',
+  });
+  assert.deepEqual(resolveMobileWeixinStatus({ ...base, lastDeliveryError: 'WEIXIN_REPLY_WINDOW_EXPIRED' }), {
+    tone: 'warning',
+    labelKey: 'mobile.settings.weixinStatusConnected',
+    hintKey: 'mobile.settings.weixinReplyWindowHint',
+  });
+  assert.deepEqual(resolveMobileWeixinStatus({ ...base, status: 'connecting' }), {
+    tone: 'warning',
+    labelKey: 'mobile.settings.weixinStatusConnecting',
+    hintKey: 'mobile.settings.weixinDesktopManageHint',
+  });
+  assert.deepEqual(resolveMobileWeixinStatus({ ...base, enabled: false, status: 'offline' }), {
+    tone: 'muted',
+    labelKey: 'mobile.settings.weixinStatusOffline',
+    hintKey: 'mobile.settings.weixinDesktopManageHint',
+  });
 });

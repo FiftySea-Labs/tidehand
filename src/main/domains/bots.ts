@@ -752,9 +752,15 @@ export function createBots(
     silentByDefault?: boolean;
     requestId: string;
     text: string;
+    attachmentIds?: string[];
     origin: Data;
   }) {
-    const messageText = text(params.text, 'text');
+    const rawAttachments = Array.isArray(params.attachmentIds)
+      ? params.attachmentIds.filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
+      : [];
+    const rawText = optionalText(params.text, 'text');
+    if (!rawText && !rawAttachments.length) throw new HostError('INVALID_FIELD', { field: 'text' });
+    const messageText = rawText ?? 'Please inspect the attached files.';
     return store.transaction(() => {
       active(params.botId);
       const explicitSession = params.sessionId ? store.get<Session>('bot_sessions', params.sessionId) : undefined;
@@ -773,13 +779,23 @@ export function createBots(
       const session =
         existing ?? createSession(params.botId, params.sessionTitle.slice(0, 120), 'channel', params.sessionKey);
       const key = `${params.botId}:${params.requestId}`;
-      const fingerprint = digest({ sessionId: session.id, messageText });
+      const fingerprint = digest({ sessionId: session.id, messageText, rawAttachments });
       const previous = store.get<ConversationRequest>('conversation_requests', key);
       if (previous) {
         if (previous.fingerprint !== fingerprint) throw new HostError('REQUEST_CONFLICT');
         return { sessionId: previous.sessionId, messageId: previous.messageId, runId: previous.runId };
       }
+      const boundAttachments =
+        rawAttachments.length && attachments ? attachments.bindToSession(params.botId, session.id, rawAttachments) : [];
       const messageId = id();
+      if (boundAttachments.length && attachments) {
+        for (const att of boundAttachments) {
+          attachments.updateMetadata(att.id, {
+            messageId,
+            origin: att.origin ?? 'upload',
+          });
+        }
+      }
       const run = runs.start({
         requestId: 'channel:' + params.botId + ':' + params.requestId,
         trigger: 'bot_message',
@@ -790,9 +806,14 @@ export function createBots(
           messageId,
           ...(params.silentByDefault === true ? { silentByDefault: true } : {}),
         },
+        ...(boundAttachments.length ? { inputRefs: boundAttachments.map((item) => item.id) } : {}),
         origin: params.origin,
       });
-      writeMessage(session, 'user', messageText, { id: messageId, runId: run.id });
+      writeMessage(session, 'user', messageText, {
+        id: messageId,
+        runId: run.id,
+        ...(boundAttachments.length ? { attachments: boundAttachments } : {}),
+      });
       const result = { sessionId: session.id, messageId, runId: run.id };
       store.put<ConversationRequest>('conversation_requests', { id: key, fingerprint, ...result });
       return result;

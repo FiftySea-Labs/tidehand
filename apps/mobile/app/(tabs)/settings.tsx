@@ -39,6 +39,7 @@ import { useMobileAppIcon } from '../../src/features/appearance/appIcon';
 import { MOBILE_APP_ICON_PREVIEWS } from '../../src/features/appearance/appIconPreviews';
 import { formatMobileClientBuild, formatRemoteHostBuild } from '../../src/features/diagnostics/buildInfo';
 import { buildRedactedMobileDiagnostics } from '../../src/features/diagnostics/connectionDiagnostics';
+import { resolveMobileWeixinStatus, type MobileChannelSummary } from '../../src/features/bots/controlAndInsightsStore';
 import { formatHostHealthSummary } from '../../src/features/hosts/hostHealth';
 import {
   clearAllSessionLocationGrants,
@@ -179,6 +180,7 @@ export default function SettingsTab() {
     getUsageBreakdown,
     getUsageQuotas,
     listMcpServers,
+    listChannels,
     listMcpOptOuts,
     setMcpServerEnabled,
     listSkills,
@@ -199,6 +201,7 @@ export default function SettingsTab() {
   const [showHostSwitcher, setShowHostSwitcher] = useState(false);
   const [showUsageModal, setShowUsageModal] = useState(false);
   const [showCapabilitiesModal, setShowCapabilitiesModal] = useState(false);
+  const [weixinChannels, setWeixinChannels] = useState<MobileChannelSummary[]>([]);
   const [probingEnv, setProbingEnv] = useState(false);
   const [envProbeText, setEnvProbeText] = useState<{ ok: boolean; text: string } | null>(null);
   const [pushLevel, setPushLevel] = useState<'needs_me' | 'all' | 'off'>('needs_me');
@@ -217,11 +220,16 @@ export default function SettingsTab() {
   React.useEffect(() => {
     const reqSeq = ++hostOverviewReqSeqRef.current;
     setHostOverview(null);
+    if (!isOnline || !ownerAccess || !hostCapabilities.has('capabilities-manage-v1')) {
+      setWeixinChannels([]);
+    }
     if (!isOnline || !ownerAccess) {
       setHostOverviewLoading(false);
       return;
     }
     let active = true;
+    // Clear prior host's WeChat channel rows immediately on host switch to avoid stale cross-host display.
+    setWeixinChannels([]);
     void getPushPreferences().then((prefs) => {
       if (active && prefs) setPushLevel(prefs.pushNotificationLevel);
     });
@@ -229,6 +237,15 @@ export default function SettingsTab() {
       void getQuietHours().then((qh) => {
         if (active && qh) setQuietHoursState(qh);
       });
+    }
+    if (hostCapabilities.has('capabilities-manage-v1')) {
+      void listChannels()
+        .then((rows) => {
+          if (active) setWeixinChannels(rows.filter((ch) => ch.platform === 'weixin'));
+        })
+        .catch(() => {
+          if (active) setWeixinChannels([]);
+        });
     }
     if (hostCapabilities.has(SETTINGS_OVERVIEW_CAPABILITY)) {
       setHostOverviewLoading(true);
@@ -253,6 +270,7 @@ export default function SettingsTab() {
     getPushPreferences,
     getQuietHours,
     getSettingsOverview,
+    listChannels,
   ]);
 
   async function handleToggleQuietHours(nextEnabled: boolean) {
@@ -588,6 +606,86 @@ export default function SettingsTab() {
                 <Reicon name="chevronRight" color={theme.colors.muted} size={15} boxSize={18} />
               </Pressable>
             ) : null}
+
+            {ownerAccess && weixinChannels.length > 0
+              ? weixinChannels.map((wx) => {
+                  const statusInfo = resolveMobileWeixinStatus(wx);
+                  const badgeColor =
+                    statusInfo.tone === 'success'
+                      ? theme.colors.success
+                      : statusInfo.tone === 'danger'
+                        ? theme.colors.danger
+                        : statusInfo.tone === 'warning'
+                          ? theme.colors.warning
+                          : theme.colors.muted;
+                  const showAlertIcon = statusInfo.tone === 'danger' || statusInfo.tone === 'warning';
+                  return (
+                    <View
+                      key={wx.id}
+                      style={[
+                        styles.settingRow,
+                        {
+                          borderBottomColor: theme.colors.border,
+                          borderBottomWidth: StyleSheet.hairlineWidth,
+                          alignItems: 'flex-start',
+                        },
+                      ]}
+                      testID={`settings.weixinChannel.${wx.id}`}
+                    >
+                      <View style={[styles.settingRowLeft, { alignItems: 'flex-start' }]}>
+                        <Reicon
+                          name={showAlertIcon ? 'alertCircle' : 'send'}
+                          color={showAlertIcon ? badgeColor : theme.colors.textSecondary}
+                          size={17}
+                        />
+                        <View style={{ flex: 1, gap: 4 }}>
+                          <View style={styles.rowBetween}>
+                            <Text
+                              style={{ color: theme.colors.text, fontSize: 15, fontWeight: '500', flex: 1 }}
+                              numberOfLines={1}
+                            >
+                              {wx.name || tMobile(language, 'mobile.settings.weixinChannelTitle')}
+                            </Text>
+                            <View
+                              style={[
+                                styles.badge,
+                                {
+                                  backgroundColor: theme.colors.quiet,
+                                  borderRadius: theme.radius.pill,
+                                  flexDirection: 'row',
+                                  alignItems: 'center',
+                                  gap: 5,
+                                },
+                              ]}
+                            >
+                              <View
+                                style={{
+                                  width: 6,
+                                  height: 6,
+                                  borderRadius: 3,
+                                  backgroundColor: badgeColor,
+                                }}
+                              />
+                              <Text style={{ color: theme.colors.textSecondary, fontSize: 11.5, fontWeight: '600' }}>
+                                {tMobile(language, statusInfo.labelKey)}
+                              </Text>
+                            </View>
+                          </View>
+                          <Text
+                            style={{
+                              color: statusInfo.tone === 'danger' ? theme.colors.danger : theme.colors.muted,
+                              fontSize: 12,
+                              lineHeight: 16,
+                            }}
+                          >
+                            {tMobile(language, statusInfo.hintKey)}
+                          </Text>
+                        </View>
+                      </View>
+                    </View>
+                  );
+                })
+              : null}
 
             <View style={{ paddingHorizontal: 18, paddingVertical: 14, gap: 8 }}>
               <View style={styles.rowBetween}>

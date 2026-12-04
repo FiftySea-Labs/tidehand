@@ -187,6 +187,7 @@ export const REMOTE_CAPABILITY_ACTIONS: Readonly<Record<string, { capability: st
   'skills.unbind': { capability: 'capabilities-manage-v1', kind: 'write' },
   'skills.setEnabled': { capability: 'capabilities-manage-v1', kind: 'write' },
   'computer.listOptOuts': { capability: 'capabilities-manage-v1', kind: 'read' },
+  'channels.list': { capability: 'capabilities-manage-v1', kind: 'read' },
   'workspace.tree': { capability: 'capabilities-manage-v1', kind: 'read' },
   // Unified composer @ mentions & per-conversation status/actions (composer-ux-v1)
   'composer.mentionCatalog': { capability: 'composer-ux-v1', kind: 'read' },
@@ -359,6 +360,7 @@ export const COALESCABLE_READ_ACTIONS: ReadonlySet<string> = new Set([
   'skills.list',
   'skills.listOptOuts',
   'computer.listOptOuts',
+  'channels.list',
   'workspace.tree',
   'composer.mentionCatalog',
 ]);
@@ -379,6 +381,7 @@ export const REMOTE_ACTION_TIMEOUT_MS: Readonly<Record<string, number>> = {
   'inbox.snapshot': 12_000,
   'inbox.batchAction': 30_000,
   'schedules.list': 12_000,
+  'channels.list': 12_000,
   'remote.hostSummary': 12_000,
   'conversations.list': 12_000,
   'conversations.page': 12_000,

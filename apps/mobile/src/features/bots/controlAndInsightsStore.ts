@@ -395,6 +395,80 @@ export interface MobileRunInspectDetail {
   };
 }
 
+export interface MobileChannelSummary {
+  id: string;
+  name: string;
+  platform: 'feishu' | 'telegram' | 'slack' | 'discord' | 'dingtalk' | 'wecom' | 'weixin' | string;
+  enabled: boolean;
+  status: 'idle' | 'connecting' | 'connected' | 'offline' | 'conflict' | 'error' | string;
+  errorCode?: string;
+  lastDeliveryError?: string;
+  ownerBound: boolean;
+  defaultBotId?: string;
+  updatedAt: number;
+}
+
+export interface MobileWeixinStatusPresentation {
+  tone: 'success' | 'warning' | 'danger' | 'muted';
+  labelKey:
+    | 'mobile.settings.weixinStatusConnected'
+    | 'mobile.settings.weixinStatusConnecting'
+    | 'mobile.settings.weixinStatusOffline'
+    | 'mobile.settings.weixinStatusExpired'
+    | 'mobile.settings.weixinStatusError';
+  hintKey:
+    | 'mobile.settings.weixinExpiredHint'
+    | 'mobile.settings.weixinReplyWindowHint'
+    | 'mobile.settings.weixinDesktopManageHint';
+}
+
+/**
+ * Resolves a calm semantic status badge and guidance hint for a host's
+ * Personal WeChat channel shown read-only inside Mobile Host Settings.
+ */
+export function resolveMobileWeixinStatus(channel: MobileChannelSummary): MobileWeixinStatusPresentation {
+  if (!channel.enabled || channel.status === 'offline' || channel.status === 'idle') {
+    return {
+      tone: 'muted',
+      labelKey: 'mobile.settings.weixinStatusOffline',
+      hintKey: 'mobile.settings.weixinDesktopManageHint',
+    };
+  }
+  if (channel.errorCode === 'WEIXIN_SESSION_EXPIRED') {
+    return {
+      tone: 'danger',
+      labelKey: 'mobile.settings.weixinStatusExpired',
+      hintKey: 'mobile.settings.weixinExpiredHint',
+    };
+  }
+  if (channel.status === 'error' || channel.status === 'conflict') {
+    return {
+      tone: 'danger',
+      labelKey: 'mobile.settings.weixinStatusError',
+      hintKey: 'mobile.settings.weixinDesktopManageHint',
+    };
+  }
+  if (channel.status === 'connecting') {
+    return {
+      tone: 'warning',
+      labelKey: 'mobile.settings.weixinStatusConnecting',
+      hintKey: 'mobile.settings.weixinDesktopManageHint',
+    };
+  }
+  if (channel.lastDeliveryError === 'WEIXIN_REPLY_WINDOW_EXPIRED') {
+    return {
+      tone: 'warning',
+      labelKey: 'mobile.settings.weixinStatusConnected',
+      hintKey: 'mobile.settings.weixinReplyWindowHint',
+    };
+  }
+  return {
+    tone: 'success',
+    labelKey: 'mobile.settings.weixinStatusConnected',
+    hintKey: 'mobile.settings.weixinDesktopManageHint',
+  };
+}
+
 /**
  * Resolves a desktop `settingsPath` (e.g. `settings/appearance`, `settings/models`)
  * emitted by `open_settings_link` into either a mobile route or a clear desktop-only hint.

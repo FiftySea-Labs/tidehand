@@ -161,6 +161,7 @@ export const zhCNErrors = defineTranslation(enErrors, {
   'errors.host.WEIXIN_NETWORK_OFFLINE': '无法连接微信服务，正在自动重连…',
   'errors.host.WEIXIN_PROTOCOL_ERROR': '微信接口返回了异常协议响应，请检查网络后重试。',
   'errors.host.WEIXIN_BAD_RESPONSE': '微信接口返回内容异常，请刷新二维码后重试。',
+  'errors.host.WEIXIN_MEDIA_TOO_LARGE': '微信图片和文件大小不能超过 5 MB。',
   'errors.host.BROWSER_NOT_FOUND': '未在本机找到可用的 Chromium 浏览器引擎。',
   'errors.host.BROWSER_START_FAILED': '内置浏览器启动失败，请重试或查看诊断日志。',
   'errors.host.BROWSER_URL_INVALID': '请输入有效的 http:// 或 https:// 网址。',

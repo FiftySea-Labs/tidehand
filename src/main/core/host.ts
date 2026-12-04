@@ -128,6 +128,7 @@ export type ChannelCapableDomains = Domains & {
     sessionTitle: string;
     requestId: string;
     text: string;
+    attachmentIds?: string[];
     origin: Data;
   }): { runId: string; sessionId: string; messageId: string };
   startFlowWithOrigin?(input: Data, origin: Data): { runId: string };
@@ -481,14 +482,56 @@ export function createCoreHost(
   });
   usage.backfill();
 
-  const channels = createChannels(store, runtime.runs, secrets, {
-    submitBotMessage: (params) => {
-      if (!domains.submitChannelMessage) throw new HostError('ACTION_UNSUPPORTED');
-      return domains.submitChannelMessage(params);
+  const channels = createChannels(
+    store,
+    runtime.runs,
+    secrets,
+    {
+      submitBotMessage: (params) => {
+        if (!domains.submitChannelMessage) throw new HostError('ACTION_UNSUPPORTED');
+        return domains.submitChannelMessage(params);
+      },
+      respondAttention: (input) => runtime.handlers['attention.respond']?.(input),
+      getAttention: (attentionId) => runtime.getAttention(attentionId),
+      stageAttachmentBuffer: domains.stageAttachmentBuffer
+        ? ({ botId, name, bytes, mimeType }) =>
+            domains.stageAttachmentBuffer!({
+              owner: { kind: 'bot', id: botId },
+              name,
+              bytes,
+              mimeType,
+            })
+        : undefined,
+      listRunAttachments: (runId) => {
+        const seen = new Set<string>();
+        const out: Array<{ id: string; name: string; mimeType: string; kind: 'image' | 'file'; bytes: number }> = [];
+        const addMeta = (att: AttachmentMeta | undefined) => {
+          if (!att || seen.has(att.id)) return;
+          seen.add(att.id);
+          out.push({
+            id: att.id,
+            name: att.name,
+            mimeType: att.mimeType,
+            kind: att.kind === 'image' ? 'image' : 'file',
+            bytes: att.bytes,
+          });
+        };
+        const msg = store.get<{ id: string; attachments?: AttachmentMeta[] }>('messages', `run:${runId}`);
+        for (const att of msg?.attachments ?? []) addMeta(att);
+        for (const att of store.list<AttachmentMeta>('attachments')) {
+          if (att.runId === runId && att.origin !== 'upload') addMeta(att);
+        }
+        return out;
+      },
+      readAttachmentBytes: domains.readAttachmentBytes
+        ? (attachmentId, botId) => domains.readAttachmentBytes!(attachmentId, { kind: 'bot', id: botId })
+        : undefined,
     },
-    respondAttention: (input) => runtime.handlers['attention.respond']?.(input),
-    getAttention: (attentionId) => runtime.getAttention(attentionId),
-  });
+    undefined,
+    {
+      mediaCacheRoot: join(root, 'channel-media'),
+    },
+  );
   domains.setChannelBridge?.(channels.outboundBridge);
 
   const localApi = createLocalAgentApi(store, runtime.runs, root, {

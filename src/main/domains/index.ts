@@ -124,6 +124,7 @@ export function createDomains(
     sessionTitle: string;
     requestId: string;
     text: string;
+    attachmentIds?: string[];
     origin: Data;
   }): { runId: string; sessionId: string; messageId: string };
   startFlowWithOrigin(input: Data, origin: Data): { runId: string };

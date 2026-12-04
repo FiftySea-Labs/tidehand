@@ -35,12 +35,22 @@ import {
   asWeixinIlinkError,
   type IlinkFetchLike,
   validateTencentIlinkBaseUrl,
+  WEIXIN_MEDIA_MAX_BYTES,
   WeixinChannelDriver,
+  WeixinMediaCache,
   WeixinQrRegistrationManager,
   WeixinRuntimeStore,
 } from './weixin';
 
 export type ChannelDriverFactory = (channel: ChannelRecord) => ChannelDriver;
+
+export interface ChannelAttachmentRef {
+  id: string;
+  name: string;
+  mimeType: string;
+  kind: string;
+  bytes: number;
+}
 
 export interface ChannelRuntimeHooks {
   submitBotMessage(params: {
@@ -49,6 +59,7 @@ export interface ChannelRuntimeHooks {
     sessionTitle: string;
     requestId: string;
     text: string;
+    attachmentIds?: string[];
     origin: Data;
   }): { runId: string; sessionId: string; messageId: string };
   respondAttention(input: Data): unknown;
@@ -57,6 +68,14 @@ export interface ChannelRuntimeHooks {
   ):
     | (Item & { version: number; runId: string; kind: string; status: string; details: Data; expiresAt?: number })
     | undefined;
+  stageAttachmentBuffer?(params: {
+    botId: string;
+    name: string;
+    bytes: Buffer;
+    mimeType?: string;
+  }): ChannelAttachmentRef;
+  listRunAttachments?(runId: string): ChannelAttachmentRef[];
+  readAttachmentBytes?(attachmentId: string, botId: string): { name: string; mimeType: string; bytes: Buffer };
 }
 
 interface ApprovalCardBinding extends Item {
@@ -104,6 +123,7 @@ const SUPPORTED_PLATFORMS = new Set<ChannelPlatform>([
 ]);
 
 export interface CreateChannelsOptions {
+  mediaCacheRoot?: string;
   weixinFetchImpl?: IlinkFetchLike;
   weixinQrPollTimeoutMs?: number;
   weixinPollTimeoutMs?: number;
@@ -116,6 +136,8 @@ const EXPLICIT_STOP_COMMAND = '/stop';
 const ACTIVE_STOP_COMMANDS = new Set(['/stop', 'stop', '\u505c\u6b62']);
 const MAX_QUOTE_PROMPT_CHARS = 500;
 const TYPING_KEEPALIVE_MS = 25_000;
+const MEDIA_CACHE_SWEEP_INTERVAL_MS = 60 * 60_000;
+const MAX_OUTBOUND_ATTACHMENTS_PER_TURN = 6;
 
 function formatQuotedPrompt(message: InboundChannelMessage): string {
   if (!message.quote) return message.text;
@@ -129,6 +151,7 @@ function formatQuotedPrompt(message: InboundChannelMessage): string {
 function buildDefaultDriver(
   channel: ChannelRecord,
   weixinRuntimeStore: WeixinRuntimeStore,
+  weixinMediaCache: WeixinMediaCache,
   options: CreateChannelsOptions | undefined,
   onWeixinDeliveryError: (channelId: string, errorCode?: string) => void,
 ): ChannelDriver {
@@ -148,6 +171,7 @@ function buildDefaultDriver(
     case 'weixin':
       return new WeixinChannelDriver(channel.id, {
         runtimeStore: weixinRuntimeStore,
+        mediaCache: weixinMediaCache,
         fetchImpl: options?.weixinFetchImpl,
         pollTimeoutMs: options?.weixinPollTimeoutMs,
         chunkPaceMs: options?.weixinChunkPaceMs,
@@ -183,6 +207,8 @@ export function createChannels(
   const numericInteractions = new NumericInteractionRouter();
   const sameOriginGuard = new SameOriginOutboundGuard();
   const weixinRuntimeStore = new WeixinRuntimeStore(store);
+  const weixinMediaCache = new WeixinMediaCache(options?.mediaCacheRoot);
+  let mediaSweepTimer: ReturnType<typeof setInterval> | undefined;
 
   const updateWeixinDeliveryError = (channelId: string, errorCode?: string) => {
     const current = store.get<ChannelRecord>(table, channelId);
@@ -195,7 +221,9 @@ export function createChannels(
   };
 
   const resolveDriver: ChannelDriverFactory =
-    driverFactory ?? ((channel) => buildDefaultDriver(channel, weixinRuntimeStore, options, updateWeixinDeliveryError));
+    driverFactory ??
+    ((channel) =>
+      buildDefaultDriver(channel, weixinRuntimeStore, weixinMediaCache, options, updateWeixinDeliveryError));
 
   function get(channelId: string): ChannelRecord {
     const row = store.get<ChannelRecord>(table, channelId);
@@ -348,12 +376,13 @@ export function createChannels(
     // senders can never persist context tokens, clear delivery errors, or trigger replies.
     driver.onAuthorizedInbound?.(message.chatId, message.weixinContextToken);
 
-    if (!message.text.trim()) {
+    const hasInboundMedia = Boolean(message.mediaRefs?.length);
+    if (!message.text.trim() && !hasInboundMedia) {
       if (message.unsupportedMediaKinds?.length) {
         await driver
           .sendText(
             message.chatId,
-            'This message type is not supported yet. Please send text or voice messages.',
+            'This message type is not supported yet. Please send text, voice, image, or file messages.',
             message.chatType === 'group' ? message.messageId : undefined,
           )
           .catch(() => {});
@@ -366,8 +395,8 @@ export function createChannels(
     const normalizedText = message.text.trim().toLowerCase();
     const runningIds = [...(activeRunsByChat.get(chatKey) ?? [])];
     if (
-      normalizedText === EXPLICIT_STOP_COMMAND ||
-      (runningIds.length > 0 && ACTIVE_STOP_COMMANDS.has(normalizedText))
+      !hasInboundMedia &&
+      (normalizedText === EXPLICIT_STOP_COMMAND || (runningIds.length > 0 && ACTIVE_STOP_COMMANDS.has(normalizedText)))
     ) {
       if (runningIds.length > 0) {
         for (const runId of runningIds) {
@@ -394,7 +423,9 @@ export function createChannels(
     }
 
     // 4. Buttonless numeric interaction reply routing (immune to quote context).
-    const parsedInteraction = numericInteractions.tryParseReply(channel.id, message.chatId, message.text);
+    const parsedInteraction = hasInboundMedia
+      ? ({ matched: false } as const)
+      : numericInteractions.tryParseReply(channel.id, message.chatId, message.text);
     if (parsedInteraction.matched) {
       const liveAttention = hooks.getAttention(parsedInteraction.attentionId);
       if (!liveAttention || liveAttention.status !== 'pending') {
@@ -445,6 +476,51 @@ export function createChannels(
       return;
     }
 
+    // 5. Authorized inbound media download, decrypt, and attachment staging.
+    const stagedAttachmentIds: string[] = [];
+    const failedMediaCodes: string[] = [];
+    if (hasInboundMedia && message.mediaRefs?.length && driver.downloadInboundMedia && hooks.stageAttachmentBuffer) {
+      const downloaded = await driver.downloadInboundMedia(message.mediaRefs);
+      for (const item of downloaded) {
+        if (!item.ok) {
+          failedMediaCodes.push(item.errorCode);
+          continue;
+        }
+        try {
+          const staged = hooks.stageAttachmentBuffer({
+            botId,
+            name: item.fileName,
+            bytes: item.bytes,
+            mimeType: item.mimeType,
+          });
+          stagedAttachmentIds.push(staged.id);
+        } catch {
+          failedMediaCodes.push('ATTACHMENT_STAGE_FAILED');
+        }
+      }
+    }
+
+    if (!message.text.trim() && stagedAttachmentIds.length === 0) {
+      const failureNotice = failedMediaCodes.includes('WEIXIN_MEDIA_TOO_LARGE')
+        ? 'That image or file exceeds the 5 MB limit and could not be received.'
+        : failedMediaCodes.length > 0
+          ? 'Could not receive that image or file safely (verification failed). Please try sending it again.'
+          : 'This message type is not supported yet. Please send text, voice, image, or file messages.';
+      await driver
+        .sendText(message.chatId, failureNotice, message.chatType === 'group' ? message.messageId : undefined)
+        .catch(() => {});
+      return;
+    }
+
+    if (failedMediaCodes.length > 0) {
+      const partialNotice = failedMediaCodes.includes('WEIXIN_MEDIA_TOO_LARGE')
+        ? 'Note: one or more attached files exceeded the 5 MB limit and were skipped.'
+        : 'Note: one or more attached files failed verification and were skipped.';
+      await driver
+        .sendText(message.chatId, partialNotice, message.chatType === 'group' ? message.messageId : undefined)
+        .catch(() => {});
+    }
+
     const isOwner = message.senderId === latest.ownerUserId;
     const sessionKey = `channel:${channel.id}:${message.chatType}:${message.chatId}${message.threadId ? `:${message.threadId}` : ''}`;
     const sessionTitle = `${latest.name} · ${message.chatType === 'group' ? 'Group' : 'Direct'}`;
@@ -461,7 +537,7 @@ export function createChannels(
       externalChat: true,
     };
 
-    const promptText = formatQuotedPrompt(message);
+    const promptText = message.text.trim() ? formatQuotedPrompt(message) : 'Please inspect the attached files.';
     let submitted: { runId: string; sessionId: string; messageId: string };
     try {
       submitted = hooks.submitBotMessage({
@@ -470,6 +546,7 @@ export function createChannels(
         sessionTitle,
         requestId: `im:${digest([channel.id, message.messageId])}`,
         text: promptText,
+        ...(stagedAttachmentIds.length > 0 ? { attachmentIds: stagedAttachmentIds } : {}),
         origin,
       });
     } catch {
@@ -525,19 +602,57 @@ export function createChannels(
         // Avoid duplicate confirmation when /stop already acknowledged cancellation.
         if (settledRun.status === 'cancelled' && handledByStop) return;
 
-        const replyText =
-          settledRun.status === 'succeeded' || settledRun.status === 'partial'
-            ? settledRun.text.trim() || 'Done.'
-            : settledRun.status === 'cancelled'
-              ? 'Stopped.'
-              : `Could not finish this request (${settledRun.error ?? settledRun.status}).`;
-        await activeDriver
-          .sendText(
-            message.chatId,
-            redactForChannel(channel.id, replyText),
-            message.chatType === 'group' ? message.messageId : undefined,
-          )
-          .catch(() => {});
+        const isSuccess = settledRun.status === 'succeeded' || settledRun.status === 'partial';
+        const deliverables =
+          isSuccess && activeDriver.sendMedia && hooks.listRunAttachments && hooks.readAttachmentBytes
+            ? hooks.listRunAttachments(settledRun.id).slice(0, MAX_OUTBOUND_ATTACHMENTS_PER_TURN)
+            : [];
+        const rawReplyText = isSuccess
+          ? settledRun.text.trim()
+          : settledRun.status === 'cancelled'
+            ? 'Stopped.'
+            : `Could not finish this request (${settledRun.error ?? settledRun.status}).`;
+
+        const textToSend = rawReplyText || (deliverables.length === 0 ? 'Done.' : '');
+        if (textToSend) {
+          await activeDriver
+            .sendText(
+              message.chatId,
+              redactForChannel(channel.id, textToSend),
+              message.chatType === 'group' ? message.messageId : undefined,
+            )
+            .catch(() => {});
+        }
+
+        if (deliverables.length > 0 && activeDriver.sendMedia && hooks.readAttachmentBytes) {
+          const oversizedNames: string[] = [];
+          for (const att of deliverables) {
+            try {
+              const payload = hooks.readAttachmentBytes(att.id, settledRun.request.executor.id);
+              if (channel.platform === 'weixin' && payload.bytes.byteLength > WEIXIN_MEDIA_MAX_BYTES) {
+                oversizedNames.push(att.name);
+                continue;
+              }
+              await activeDriver.sendMedia(message.chatId, {
+                bytes: payload.bytes,
+                fileName: payload.name || att.name,
+                mimeType: payload.mimeType || att.mimeType,
+                kind: att.kind === 'image' ? 'image' : 'file',
+              });
+            } catch {
+              // Best-effort per-attachment delivery; continue sending remaining deliverables.
+            }
+          }
+          if (oversizedNames.length > 0) {
+            const label = oversizedNames.map((n) => `"${n}"`).join(', ');
+            await activeDriver
+              .sendText(
+                message.chatId,
+                `${label} exceeded WeChat's 5 MB file limit. Open TideHand Desktop or Mobile to view it.`,
+              )
+              .catch(() => {});
+          }
+        }
       })
       .catch(() => {
         if (typingTimer) clearInterval(typingTimer);
@@ -1026,6 +1141,9 @@ export function createChannels(
         if (bindingEpoch && bindingEpoch !== previous?.bindingEpoch) {
           const ownerChanged = Boolean(previous?.ownerUserId && ownerUserId && previous.ownerUserId !== ownerUserId);
           weixinRuntimeStore.ensureEpoch(saved.id, bindingEpoch, ownerChanged);
+          if (ownerChanged) {
+            weixinMediaCache.purgeChannel(saved.id);
+          }
         }
       }
 
@@ -1076,6 +1194,7 @@ export function createChannels(
       const channel = requested(input);
       if (channel.platform === 'weixin') {
         weixinRuntimeStore.deleteChannelState(channel.id);
+        weixinMediaCache.purgeChannel(channel.id);
       }
       return publicView(
         store.put<ChannelRecord>(table, {
@@ -1094,6 +1213,7 @@ export function createChannels(
       numericInteractions.clearChannel(channel.id);
       if (channel.platform === 'weixin') {
         weixinRuntimeStore.deleteChannelState(channel.id);
+        weixinMediaCache.purgeChannel(channel.id);
       }
       store.remove(table, channel.id);
       secretCache.delete(channel.id);
@@ -1280,14 +1400,29 @@ export function createChannels(
   });
 
   async function startAll(): Promise<void> {
+    weixinMediaCache.sweepExpired();
+    if (!mediaSweepTimer && options?.mediaCacheRoot) {
+      mediaSweepTimer = setInterval(() => {
+        weixinMediaCache.sweepExpired();
+      }, MEDIA_CACHE_SWEEP_INTERVAL_MS);
+      mediaSweepTimer.unref?.();
+    }
     const enabledChannels = store.list<ChannelRecord>(table).filter((row) => row.enabled);
     await Promise.allSettled(enabledChannels.map((row) => startDriver(row.id)));
   }
 
   async function close(): Promise<void> {
+    if (mediaSweepTimer) {
+      clearInterval(mediaSweepTimer);
+      mediaSweepTimer = undefined;
+    }
     feishuQr.close();
     weixinQr.close();
     await Promise.allSettled([...liveDrivers.keys()].map((idKey) => stopDriver(idKey)));
+  }
+
+  function sweepMediaCache(now?: number, ttlMs?: number): number {
+    return weixinMediaCache.sweepExpired(now, ttlMs);
   }
 
   function onSystemResume(): void {
@@ -1374,5 +1509,6 @@ export function createChannels(
     onRunSettled,
     onSystemResume,
     notifyNonImSessionActivity,
+    sweepMediaCache,
   };
 }

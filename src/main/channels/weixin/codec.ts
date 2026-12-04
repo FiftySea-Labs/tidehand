@@ -5,8 +5,16 @@ import {
   MessageItemType,
   MessageType,
   type WeixinDecodedMessage,
+  type WeixinMediaRef,
   type WeixinQuoteInfo,
 } from './protocol';
+
+function optionalByteLength(value: unknown): number | undefined {
+  if (typeof value === 'number' && Number.isSafeInteger(value) && value >= 0) return value;
+  if (typeof value !== 'string' || value.trim() === '') return undefined;
+  const parsed = Number(value.trim());
+  return Number.isSafeInteger(parsed) && parsed >= 0 ? parsed : undefined;
+}
 
 function decodeQuoteFromRef(
   ref: IlinkMessageItem['ref_msg'] | IlinkMessage['ref_msg'],
@@ -22,6 +30,8 @@ function decodeQuoteFromRef(
     quotedText = quotedItem.voice_item.text.trim() || undefined;
   } else if (quotedItem?.type === MessageItemType.FILE && typeof quotedItem.file_item?.file_name === 'string') {
     quotedText = `[File: ${quotedItem.file_item.file_name}]`;
+  } else if (quotedItem?.type === MessageItemType.IMAGE) {
+    quotedText = '[Image]';
   }
   const refId =
     [ref?.referenced_msg_id, ref?.msg_id, quotedItem?.msg_id, fallbackRefId]
@@ -71,8 +81,8 @@ function mergeQuote(base: WeixinQuoteInfo | undefined, next: WeixinQuoteInfo | u
 }
 
 /**
- * Decodes an inbound iLink message into normalized text, quote context, and
- * unsupported media indicators (Phase 1 handles text and built-in voice transcripts).
+ * Decodes an inbound iLink message into normalized text, quote context,
+ * downloadable image/file media references, and unsupported media indicators.
  */
 export function decodeInboundWeixinMessage(
   message: IlinkMessage,
@@ -88,6 +98,7 @@ export function decodeInboundWeixinMessage(
   if (!senderId || !contextToken) return null;
 
   const textParts: string[] = [];
+  const media: WeixinMediaRef[] = [];
   const unsupportedMediaKinds: Array<'image' | 'file' | 'video' | 'voice'> = [];
   let quote: WeixinQuoteInfo | undefined = decodeQuoteFromRef(message.ref_msg, message.referenced_msg_id);
 
@@ -110,12 +121,36 @@ export function decodeInboundWeixinMessage(
         }
         break;
       }
-      case MessageItemType.IMAGE:
-        unsupportedMediaKinds.push('image');
+      case MessageItemType.IMAGE: {
+        const cdn = item.image_item?.media;
+        media.push({
+          kind: 'image',
+          ...(cdn?.full_url ? { downloadUrl: cdn.full_url } : {}),
+          ...(cdn?.encrypt_query_param ? { encryptedQuery: cdn.encrypt_query_param } : {}),
+          ...(cdn?.aes_key ? { aesKeyBase64: cdn.aes_key } : {}),
+          ...(item.image_item?.aeskey ? { aesKeyHex: item.image_item.aeskey } : {}),
+          ...(typeof item.image_item?.mid_size === 'number' ? { encryptedByteLength: item.image_item.mid_size } : {}),
+        });
         break;
-      case MessageItemType.FILE:
-        unsupportedMediaKinds.push('file');
+      }
+      case MessageItemType.FILE: {
+        const cdn = item.file_item?.media;
+        const byteLength = optionalByteLength(item.file_item?.len);
+        media.push({
+          kind: 'file',
+          ...(cdn?.full_url ? { downloadUrl: cdn.full_url } : {}),
+          ...(cdn?.encrypt_query_param ? { encryptedQuery: cdn.encrypt_query_param } : {}),
+          ...(cdn?.aes_key ? { aesKeyBase64: cdn.aes_key } : {}),
+          ...(typeof item.file_item?.file_name === 'string' && item.file_item.file_name.trim()
+            ? { fileName: item.file_item.file_name.trim() }
+            : {}),
+          ...(byteLength !== undefined ? { byteLength } : {}),
+          ...(typeof item.file_item?.md5 === 'string' && item.file_item.md5.trim()
+            ? { md5Hex: item.file_item.md5.trim() }
+            : {}),
+        });
         break;
+      }
       case MessageItemType.VIDEO:
         unsupportedMediaKinds.push('video');
         break;
@@ -131,6 +166,7 @@ export function decodeInboundWeixinMessage(
     contextToken,
     text: textParts.join('\n').trim(),
     ...(quote ? { quote } : {}),
+    media,
     unsupportedMediaKinds,
     ...(typeof message.create_time_ms === 'number' ? { createdAt: message.create_time_ms } : {}),
   };

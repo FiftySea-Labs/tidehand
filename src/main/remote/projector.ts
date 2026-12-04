@@ -545,6 +545,9 @@ export function projectRemoteResult(action: string, value: unknown): unknown {
   if (action === 'skills.setEnabled' && value && typeof value === 'object' && !Array.isArray(value)) {
     return projectSkill(value);
   }
+  if (action === 'channels.list' && Array.isArray(value)) {
+    return value.map(projectChannelSummary);
+  }
   if (action === 'workspace.tree') {
     return projectWorkspaceTree(value);
   }
@@ -563,4 +566,23 @@ export function projectRemoteResult(action: string, value: unknown): unknown {
   }
 
   return sanitizeGenericValue(value);
+}
+
+function projectChannelSummary(entry: unknown): Record<string, unknown> {
+  if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return {};
+  const row = entry as Record<string, unknown>;
+  return {
+    id: typeof row.id === 'string' ? row.id : '',
+    name: typeof row.name === 'string' ? row.name : '',
+    platform: typeof row.platform === 'string' ? row.platform : '',
+    enabled: row.enabled === true,
+    status: typeof row.status === 'string' ? row.status : 'offline',
+    ...(typeof row.errorCode === 'string' && row.errorCode ? { errorCode: row.errorCode } : {}),
+    ...(typeof row.lastDeliveryError === 'string' && row.lastDeliveryError
+      ? { lastDeliveryError: row.lastDeliveryError }
+      : {}),
+    ownerBound: Boolean(typeof row.ownerUserId === 'string' && row.ownerUserId.trim()),
+    ...(typeof row.defaultBotId === 'string' && row.defaultBotId ? { defaultBotId: row.defaultBotId } : {}),
+    updatedAt: typeof row.updatedAt === 'number' ? row.updatedAt : 0,
+  };
 }

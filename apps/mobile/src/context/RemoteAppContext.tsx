@@ -96,6 +96,7 @@ import {
   type MobileFollowUpRecord,
   type MobileGlobalSearchHit,
   type MobileMcpOptOut,
+  type MobileChannelSummary,
   type MobileMcpServerSummary,
   type MobileMemoryBudget,
   type MobileMemoryCandidate,
@@ -754,6 +755,7 @@ interface RemoteAppContextValue {
   ) => Promise<{ model: MobileUsageBreakdownRow[]; executor: MobileUsageBreakdownRow[] }>;
   getUsageQuotas: (forceRefresh?: boolean) => Promise<MobileUsageQuotasResult | null>;
   listMcpServers: () => Promise<MobileMcpServerSummary[]>;
+  listChannels: () => Promise<MobileChannelSummary[]>;
   listMcpOptOuts: (botId?: string) => Promise<MobileMcpOptOut[]>;
   setMcpServerEnabled: (
     serverId: string,
@@ -5457,6 +5459,13 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
     return Array.isArray(res) ? (res as MobileMcpServerSummary[]) : [];
   }, [getActiveRpc]);
 
+  const listChannels = useCallback(async (): Promise<MobileChannelSummary[]> => {
+    const rpc = getActiveRpc();
+    if (!rpc) throw new RemoteProtocolError('HOST_OFFLINE');
+    const res = await rpc.invoke<unknown>('channels.list', {});
+    return Array.isArray(res) ? (res as MobileChannelSummary[]) : [];
+  }, [getActiveRpc]);
+
   const listMcpOptOuts = useCallback(
     async (botId?: string): Promise<MobileMcpOptOut[]> => {
       const rpc = getActiveRpc();
@@ -5750,6 +5759,7 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
       getUsageBreakdown,
       getUsageQuotas,
       listMcpServers,
+      listChannels,
       listMcpOptOuts,
       setMcpServerEnabled,
       bindMcpServerToBot,
@@ -5932,6 +5942,7 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
       getUsageBreakdown,
       getUsageQuotas,
       listMcpServers,
+      listChannels,
       listMcpOptOuts,
       setMcpServerEnabled,
       bindMcpServerToBot,

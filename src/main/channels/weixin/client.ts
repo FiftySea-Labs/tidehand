@@ -6,6 +6,7 @@ import {
   ILINK_CLIENT_VERSION_TEXT,
   ILINK_DEFAULT_BASE_URL,
   type IlinkMessage,
+  type IlinkMessageItem,
   type IlinkQrStatusResponse,
   MessageItemType,
   MessageState,
@@ -135,6 +136,28 @@ export class IlinkApiClient {
     this.maxPollMessages = options.maxPollMessages ?? DEFAULT_MAX_POLL_MESSAGES;
     this.maxItemsPerMessage = options.maxItemsPerMessage ?? DEFAULT_MAX_ITEMS_PER_MESSAGE;
     this.token = options.token?.trim() || undefined;
+  }
+
+  getFetchImpl(): IlinkFetchLike {
+    return this.fetchImpl;
+  }
+
+  private assertSendResponse(response: Record<string, unknown>, label: string): void {
+    const ret = typeof response.ret === 'number' ? response.ret : undefined;
+    const errcode = typeof response.errcode === 'number' ? response.errcode : undefined;
+    const isExpired = (code: number | undefined) => code === -14 || code === 401 || code === 403;
+    if (isExpired(errcode) || isExpired(ret)) {
+      const code = isExpired(errcode) ? errcode : ret;
+      throw new WeixinIlinkError('WEIXIN_SESSION_EXPIRED', `WeChat session expired (${code}).`, false, {
+        ret: code,
+      });
+    }
+    const nonZero = errcode !== undefined && errcode !== 0 ? errcode : ret !== undefined && ret !== 0 ? ret : 0;
+    if (nonZero !== 0) {
+      throw new WeixinIlinkError('WEIXIN_SEND_REJECTED', `WeChat rejected ${label} (${nonZero}).`, false, {
+        ret: nonZero,
+      });
+    }
   }
 
   private baseInfo() {
@@ -321,19 +344,129 @@ export class IlinkApiClient {
       signal,
       this.apiTimeoutMs,
     );
+    this.assertSendResponse(response, 'outbound message');
+  }
+
+  async getUploadUrl(
+    params: {
+      peerId: string;
+      fileKey: string;
+      mediaType: number;
+      rawSize: number;
+      rawMd5: string;
+      encryptedSize: number;
+      aesKeyHex: string;
+    },
+    signal?: AbortSignal,
+  ): Promise<{ uploadParam?: string; uploadFullUrl?: string }> {
+    const response = await this.request(
+      'ilink/bot/getuploadurl',
+      {
+        method: 'POST',
+        authenticated: true,
+        body: {
+          filekey: params.fileKey,
+          media_type: params.mediaType,
+          to_user_id: params.peerId,
+          rawsize: params.rawSize,
+          rawfilemd5: params.rawMd5,
+          filesize: params.encryptedSize,
+          no_need_thumb: true,
+          aeskey: params.aesKeyHex,
+          base_info: this.baseInfo(),
+        },
+      },
+      signal,
+      this.apiTimeoutMs,
+    );
     const ret = typeof response.ret === 'number' ? response.ret : undefined;
     const errcode = typeof response.errcode === 'number' ? response.errcode : undefined;
-    const effective = ret !== undefined && ret !== 0 ? ret : errcode !== undefined && errcode !== 0 ? errcode : 0;
-    if (effective !== 0) {
-      if (effective === -14 || effective === 401 || effective === 403) {
-        throw new WeixinIlinkError('WEIXIN_SESSION_EXPIRED', `WeChat session expired (${effective}).`, false, {
-          ret: effective,
-        });
-      }
-      throw new WeixinIlinkError('WEIXIN_SEND_REJECTED', `WeChat rejected outbound message (${effective}).`, false, {
-        ret: effective,
+    const isExpired = (code: number | undefined) => code === -14 || code === 401 || code === 403;
+    if (isExpired(errcode) || isExpired(ret)) {
+      const code = isExpired(errcode) ? errcode : ret;
+      throw new WeixinIlinkError('WEIXIN_SESSION_EXPIRED', `WeChat session expired (${code}).`, false, { ret: code });
+    }
+    const nonZero = errcode !== undefined && errcode !== 0 ? errcode : ret !== undefined && ret !== 0 ? ret : 0;
+    if (nonZero !== 0) {
+      throw new WeixinIlinkError('WEIXIN_PROTOCOL_ERROR', `iLink getuploadurl failed (${nonZero}).`, true, {
+        ret: nonZero,
       });
     }
+    return {
+      uploadParam: typeof response.upload_param === 'string' ? response.upload_param : undefined,
+      uploadFullUrl: typeof response.upload_full_url === 'string' ? response.upload_full_url : undefined,
+    };
+  }
+
+  async sendMedia(
+    params: {
+      peerId: string;
+      contextToken: string;
+      clientId: string;
+      kind: 'image' | 'file';
+      encryptedQuery: string;
+      aesKeyBase64: string;
+      fileName: string;
+      rawSize: number;
+      encryptedSize: number;
+      runId?: string;
+    },
+    signal?: AbortSignal,
+  ): Promise<void> {
+    if (
+      !params.peerId.trim() ||
+      !params.contextToken.trim() ||
+      !params.clientId.trim() ||
+      !params.encryptedQuery.trim() ||
+      !params.aesKeyBase64.trim()
+    ) {
+      throw new WeixinIlinkError('WEIXIN_PROTOCOL_ERROR', 'WeChat media message payload is incomplete.', false);
+    }
+    const media = {
+      encrypt_query_param: params.encryptedQuery,
+      aes_key: params.aesKeyBase64,
+      encrypt_type: 1,
+    };
+    const item: IlinkMessageItem =
+      params.kind === 'image'
+        ? {
+            type: MessageItemType.IMAGE,
+            image_item: {
+              media,
+              mid_size: params.encryptedSize,
+            },
+          }
+        : {
+            type: MessageItemType.FILE,
+            file_item: {
+              media,
+              file_name: params.fileName,
+              len: String(params.rawSize),
+            },
+          };
+    const response = await this.request(
+      'ilink/bot/sendmessage',
+      {
+        method: 'POST',
+        authenticated: true,
+        body: {
+          msg: {
+            from_user_id: '',
+            to_user_id: params.peerId,
+            client_id: params.clientId,
+            message_type: MessageType.BOT,
+            message_state: MessageState.FINISH,
+            item_list: [item],
+            context_token: params.contextToken,
+            ...(params.runId ? { run_id: params.runId } : {}),
+          },
+          base_info: this.baseInfo(),
+        },
+      },
+      signal,
+      this.apiTimeoutMs,
+    );
+    this.assertSendResponse(response, 'outbound media message');
   }
 
   async getTypingTicket(peerId: string, contextToken: string, signal?: AbortSignal): Promise<string> {
