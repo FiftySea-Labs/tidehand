@@ -236,7 +236,21 @@
   color: var(--status-danger-fg);
 }
 
+.runs-stage-shell {
+  position: relative;
+  container-type: inline-size;
+  isolation: isolate;
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  background: var(--surface);
+}
+
 .runs-stage {
+  flex: 1 1 auto;
   min-width: 0;
   min-height: 0;
   overflow-y: auto;

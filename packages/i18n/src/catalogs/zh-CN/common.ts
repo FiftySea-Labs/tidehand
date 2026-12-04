@@ -135,6 +135,8 @@ export const zhCNCommon = defineTranslation(enCommon, {
   // Dual-layer conversation navigation (Desktop & Mobile)
   'common.reading.startOfReply': '回到回复开头',
   'common.reading.backToStart': '回到本条回复开头',
+  'common.reading.startOfReport': '回到结果开头',
+  'common.reading.backToReportStart': '回到本条结果开头',
   'common.reading.outline': '目录',
   'common.reading.sectionsAria': '本条回复目录',
   'common.reading.currentSectionAria': '本条回复目录：{section}',

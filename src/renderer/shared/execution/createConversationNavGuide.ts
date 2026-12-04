@@ -28,6 +28,7 @@ import {
 } from '@tidehand/composer-kit';
 import { createEffect, createSignal, onCleanup, untrack } from 'solid-js';
 import type { ChatScrollController } from './chat-scroll';
+import { type ConversationNavAdapter, createDomConversationNavAdapter } from './conversation-nav-adapter';
 import {
   extractRenderedHeadings,
   prefersReducedMotion,
@@ -61,6 +62,7 @@ export interface ConversationNavGuideOptions {
   readonly onLoadOlder?: () => void;
   readonly scrollController?: Pick<ChatScrollController, 'unpinForNavigation'>;
   readonly findBarOpen?: () => boolean;
+  readonly adapter?: ConversationNavAdapter;
   readonly refreshKey?: () => unknown;
 }
 
@@ -123,6 +125,7 @@ function isEditableTarget(target: EventTarget | null): boolean {
 }
 
 export function createConversationNavGuide(options: ConversationNavGuideOptions): ConversationNavGuide {
+  const adapter = options.adapter ?? createDomConversationNavAdapter();
   const [stageEl, setStageEl] = createSignal<HTMLElement | undefined>(undefined);
   const [scrollerEl, setScrollerEl] = createSignal<HTMLElement | undefined>(undefined);
 
@@ -143,6 +146,7 @@ export function createConversationNavGuide(options: ConversationNavGuideOptions)
 
   let cachedStageLeft = 0;
   let activeArticleEl: HTMLElement | null = null;
+  let lastKeptMessageId: string | null = null;
   let headingsCache = new WeakMap<HTMLElement, RenderedHeadingsResult>();
   let rafId = 0;
   let sectionLockTimer: ReturnType<typeof setTimeout> | undefined;
@@ -231,27 +235,25 @@ export function createConversationNavGuide(options: ConversationNavGuideOptions)
           })()
         : null;
 
-      const articles = scroller.querySelectorAll<HTMLElement>(
-        'article.message-bot[data-message-id]:not(.is-streaming):not(.is-folded)',
-      );
-      for (let i = 0; i < articles.length; i += 1) {
-        const article = articles[i]!;
+      const candidates = adapter.getMountedReadingCandidates(scroller);
+      for (let i = 0; i < candidates.length; i += 1) {
+        const candidate = candidates[i]!;
+        const article = candidate.element;
         const rect = article.getBoundingClientRect();
         if (!fillsReadingBand(rect.height, band)) continue;
 
-        const bubble = article.querySelector<HTMLElement>('.message-bubble') ?? article;
-        const bubbleRect = bubble.getBoundingClientRect();
+        const alignRect = candidate.alignElement.getBoundingClientRect();
         const relativeRect = {
           top: rect.top - stageRect.top,
           bottom: rect.bottom - stageRect.top,
-          left: bubbleRect.left - stageRect.left,
-          right: bubbleRect.right - stageRect.left,
+          left: alignRect.left - stageRect.left,
+          right: alignRect.right - stageRect.left,
           height: rect.height,
         };
         const placement = computeCapsulePlacement(relativeRect, band, findBarRect);
         if (!placement) continue;
 
-        const messageId = article.dataset.messageId ?? '';
+        const messageId = candidate.id;
         if (!messageId) continue;
         const { elements, outline } = getCachedHeadings(article);
         const readingLineClientY = stageRect.top + placement.top + READING_PILL_HEIGHT_PX + READING_LINE_SLACK_PX;
@@ -269,6 +271,11 @@ export function createConversationNavGuide(options: ConversationNavGuideOptions)
     }
 
     activeArticleEl = nextArticle;
+    const nextKeptId = nextCapsule?.messageId ?? null;
+    if (nextKeptId !== lastKeptMessageId) {
+      lastKeptMessageId = nextKeptId;
+      adapter.keepMessageMounted?.(nextKeptId);
+    }
     setActiveCapsule(nextCapsule);
     setGeometricSectionIndex(nextSection);
 
@@ -282,8 +289,7 @@ export function createConversationNavGuide(options: ConversationNavGuideOptions)
 
     // --- Layer 2: Conversation turn navigator ---
     const turnList = untrack(options.turns);
-    const transcriptEl = scroller.querySelector<HTMLElement>('.transcript');
-    const contentWidth = transcriptEl ? transcriptEl.getBoundingClientRect().width : Math.min(scrollerRect.width, 700);
+    const contentWidth = adapter.getContentWidth?.(scroller) ?? Math.min(scrollerRect.width, 700);
     const roomOk = hasTurnRailRoom(scrollerRect.width, contentWidth);
     const availHeight = Math.max(0, scrollerRect.height - RAIL_TOP_INSET_PX - RAIL_BOTTOM_INSET_PX);
     setRailHasRoom(roomOk);
@@ -302,8 +308,7 @@ export function createConversationNavGuide(options: ConversationNavGuideOptions)
       if (cached !== undefined) return cached;
       const entry = turnList[idx];
       if (!entry) return null;
-      const node = scroller.querySelector<HTMLElement>(`[data-message-id="${CSS.escape(entry.id)}"]`);
-      const top = node ? node.getBoundingClientRect().top : null;
+      const top = adapter.getAnchorTop(scroller, entry.id, entry.messageIndex);
       topCache.set(idx, top);
       return top;
     };
@@ -344,6 +349,10 @@ export function createConversationNavGuide(options: ConversationNavGuideOptions)
     () => options.sessionKey(),
     () => {
       activeArticleEl = null;
+      if (lastKeptMessageId !== null) {
+        lastKeptMessageId = null;
+        adapter.keepMessageMounted?.(null);
+      }
       headingsCache = new WeakMap();
       clearSectionLock();
       clearTurnLock();
@@ -415,7 +424,7 @@ export function createConversationNavGuide(options: ConversationNavGuideOptions)
       };
       window.addEventListener('resize', onWindowResize);
 
-      const transcript = scroller.querySelector<HTMLElement>('.transcript');
+      const observedContent = adapter.getObservedContentElement?.(scroller) ?? null;
       const ro =
         typeof ResizeObserver !== 'undefined'
           ? new ResizeObserver(() => {
@@ -424,8 +433,8 @@ export function createConversationNavGuide(options: ConversationNavGuideOptions)
             })
           : undefined;
       ro?.observe(scroller);
-      if (transcript) ro?.observe(transcript);
-      if (stage && stage !== scroller) ro?.observe(stage);
+      if (observedContent && observedContent !== scroller) ro?.observe(observedContent);
+      if (stage && stage !== scroller && stage !== observedContent) ro?.observe(stage);
 
       syncScrollAttachment();
       scheduleMeasure(true);
@@ -446,6 +455,10 @@ export function createConversationNavGuide(options: ConversationNavGuideOptions)
     if (rafId) {
       cancelAnimationFrame(rafId);
       rafId = 0;
+    }
+    if (lastKeptMessageId !== null) {
+      lastKeptMessageId = null;
+      adapter.keepMessageMounted?.(null);
     }
     clearSectionLock();
     clearTurnLock();
@@ -531,8 +544,8 @@ export function createConversationNavGuide(options: ConversationNavGuideOptions)
   function jumpToTurn(turnId: string) {
     const scroller = untrack(scrollerEl);
     if (!scroller) return;
-    const node = scroller.querySelector<HTMLElement>(`[data-message-id="${CSS.escape(turnId)}"]`);
-    if (!node) return;
+    const turnEntry = untrack(options.turns).find((entry) => entry.id === turnId);
+    const messageIndex = turnEntry?.messageIndex ?? -1;
 
     options.scrollController?.unpinForNavigation();
     clearSectionLock();
@@ -545,13 +558,19 @@ export function createConversationNavGuide(options: ConversationNavGuideOptions)
 
     const epoch = userScrollEpoch;
     const desiredTop = scroller.getBoundingClientRect().top + TURN_NAV_JUMP_TOP_OFFSET_PX;
-    scrollContainerByDelta(scroller, node.getBoundingClientRect().top - desiredTop);
-    verifyJumpAlignment(
-      scroller,
-      () => (node.isConnected ? node.getBoundingClientRect().top : null),
-      desiredTop,
-      epoch,
-    );
+    const handledByAdapter =
+      adapter.scrollToMessageId?.(scroller, turnId, messageIndex, TURN_NAV_JUMP_TOP_OFFSET_PX) ?? false;
+
+    if (!handledByAdapter) {
+      const node = scroller.querySelector<HTMLElement>(`[data-message-id="${CSS.escape(turnId)}"]`);
+      if (!node) {
+        clearTurnLock();
+        return;
+      }
+      scrollContainerByDelta(scroller, node.getBoundingClientRect().top - desiredTop);
+    }
+
+    verifyJumpAlignment(scroller, () => adapter.getAnchorTop(scroller, turnId, messageIndex), desiredTop, epoch);
   }
 
   function loadOlder() {

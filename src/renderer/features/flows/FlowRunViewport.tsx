@@ -16,6 +16,8 @@ export function FlowRunViewport(props: {
   onRunFromStep?: (stepId: string) => void;
   onRunSoloStep?: (stepId: string) => void;
   onNotice: (text: string) => void;
+  scrollStage?: HTMLElement;
+  scrollContainer?: HTMLElement;
 }) {
   return (
     <RunDetailCanvas
@@ -29,6 +31,8 @@ export function FlowRunViewport(props: {
       onRunFromStep={props.onRunFromStep}
       onRunSoloStep={props.onRunSoloStep}
       onNotice={props.onNotice}
+      scrollStage={props.scrollStage}
+      scrollContainer={props.scrollContainer}
     />
   );
 }
