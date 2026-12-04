@@ -30,6 +30,8 @@ import { exampleRuns, exampleSchedules } from '../features/operations/examples';
 import { RunDetail, RunList } from '../features/operations/Runs';
 import { ScheduleDetail, ScheduleForm, ScheduleList } from '../features/operations/Schedules';
 import { Settings } from '../features/settings/Settings';
+import { OnboardingParkCollar } from '../features/onboarding/OnboardingParkCollar';
+import { WorkspaceLaunchpad } from '../features/onboarding/WorkspaceLaunchpad';
 import { TelemetryNoticePill } from '../features/diagnostics/TelemetryNoticePill';
 import { ConnectRemoteHostModal } from '../features/remote/ConnectRemoteHostModal';
 import {
@@ -62,7 +64,7 @@ import { Sidebar } from './Sidebar';
 import { useWorkspacePanels } from './workspace/useWorkspacePanels';
 import './app.css';
 
-type NewItem = 'newBot' | 'newGroupChat' | 'newGroup' | 'newFlow' | 'newSchedule';
+type NewItem = 'newGuided' | 'newBot' | 'newGroupChat' | 'newGroup' | 'newFlow' | 'newSchedule';
 
 const SIDEBAR_WIDTH_STORAGE_KEY = 'tidehand.sidebarWidth';
 const SIDEBAR_MIN_WIDTH = 210;
@@ -1054,6 +1056,7 @@ export function App() {
               currentPage={page()}
               canManage={canCreateInActiveHost()}
               onNew={(kind) => setDialog(kind)}
+              onOpenGuidedCreate={() => setDialog('newGuided')}
               onClose={closeDialog}
             />
           </Show>
@@ -1105,6 +1108,7 @@ export function App() {
                       <For
                         each={
                           [
+                            { key: 'newGuided', icon: 'sparkles' },
                             { key: 'newBot', icon: 'chat' },
                             { key: 'newGroupChat', icon: 'user' },
                             { key: 'newGroup', icon: 'folder' },
@@ -1122,6 +1126,16 @@ export function App() {
                         )}
                       </For>
                     </div>
+                  </Match>
+                  <Match when={dialog() === 'newGuided'}>
+                    <WorkspaceLaunchpad
+                      desktop={Boolean(desktop)}
+                      remoteActive={Boolean(activeRemoteHost())}
+                      modalMode
+                      onNewManualBot={() => setDialog('newBot')}
+                      onNewManualFlow={() => setDialog('newFlow')}
+                      onDone={closeDialog}
+                    />
                   </Match>
                   <Match when={dialog() === 'newBot'}>
                     <Show when={desktop} fallback={<BotForm />}>
@@ -1165,6 +1179,7 @@ export function App() {
               </Modal>
             )}
           </Show>
+          <OnboardingParkCollar visible={page() === 'settings'} onReturnToModal={() => setDialog('newGuided')} />
           <TelemetryNoticePill desktop={Boolean(desktop)} onOpenSettings={() => go('settings/diagnostics')} />
         </div>
       </EntityActionsProvider>

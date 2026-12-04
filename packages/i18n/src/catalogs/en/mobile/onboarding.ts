@@ -1,0 +1,30 @@
+import { defineMessages } from '../../../message';
+
+export const enMobileOnboarding = defineMessages('mobile.onboarding', {
+  'mobile.onboarding.noModelTitle': 'No AI model connected on {host}',
+  'mobile.onboarding.noModelSubtitle': 'Start free with OpenCode or connect your own subscription on Mac.',
+  'mobile.onboarding.startFreeBtn': 'Start free on Mac',
+  'mobile.onboarding.openMacSettingsBtn': 'Connect on Mac',
+  'mobile.onboarding.openedMacNotice': 'Opened Models settings on your Mac.',
+  'mobile.onboarding.freeEnabledNotice': 'OpenCode free models are ready on your Mac.',
+  'mobile.onboarding.freeConfirmTitle': 'Enable OpenCode free models on Mac?',
+  'mobile.onboarding.freeConfirmBody':
+    'Free models run without an account or API key. Prompts may be used by the provider per their free-tier terms; connecting your own model later takes priority automatically.',
+  'mobile.onboarding.describeCreateBtn': 'Describe to create',
+  'mobile.onboarding.fromTemplateOrBlankBtn': 'Templates or blank',
+  'mobile.onboarding.emptyBotsTitle': 'Build your first BOT',
+  'mobile.onboarding.emptyFlowsTitle': 'Build your first Flow',
+  'mobile.onboarding.sheetTitle': 'Describe what you need',
+  'mobile.onboarding.sheetPlaceholder': 'e.g. A coding partner for PR reviews, or a Friday weekly digest Flow…',
+  'mobile.onboarding.generateBtn': 'Draft plan',
+  'mobile.onboarding.planning': 'Drafting…',
+  'mobile.onboarding.createAndOpen': 'Create & open',
+  'mobile.onboarding.creating': 'Creating…',
+  'mobile.onboarding.quickTemplates': 'Quick templates',
+  'mobile.onboarding.templatePickerLabel': 'Templates (optional)',
+  'mobile.onboarding.instructionsOptional': 'Optional — leave blank for a clean default assistant role.',
+  'mobile.onboarding.viewBot': 'Open BOT',
+  'mobile.onboarding.viewFlow': 'Open Flow',
+  'mobile.onboarding.kindBot': 'BOT',
+  'mobile.onboarding.kindFlow': 'Flow',
+});

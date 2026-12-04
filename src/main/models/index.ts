@@ -1,5 +1,6 @@
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { normalizeLocale } from '@tidehand/i18n';
 import { HostError, type Models, type PromptMessage, type SteerMode, type Store } from '../../shared/host';
 import {
   isManagedRuntime,
@@ -13,6 +14,8 @@ import { createAcpPluginRuntime } from './acp-plugins';
 import { createAntigravity } from './antigravity';
 import { createClaude } from './claude';
 import { createCodex } from './codex';
+import { buildModelReadinessSummary, createColdStartProbe } from './cold-start-probe';
+import { inspectLocalDeepSeekHarness } from './acp';
 import { dispatch } from './dispatch';
 import { createLocalProviderImport, type LocalScanContext } from './local-import';
 import { createOAuthService, type OAuthServiceOptions } from './oauth';
@@ -92,11 +95,47 @@ export function createModels(
     settingsHandlers['models.saveConnection'],
     options.localScanContext,
   );
+  const coldStartProbe = createColdStartProbe({
+    store,
+    runtimes,
+    inspectDeepSeekHarness: async () => {
+      const info = await inspectLocalDeepSeekHarness();
+      if (!info.available) return { available: false, hasAuth: false };
+      const { access } = await import('node:fs/promises');
+      const { homedir } = await import('node:os');
+      const home = homedir();
+      const authPaths = [
+        join(home, '.dsh', 'auth.json'),
+        join(home, '.dsh', 'config.json'),
+        join(home, '.config', 'dsh', 'auth.json'),
+        join(home, '.config', 'dsh', 'config.json'),
+      ];
+      const hasFile = (
+        await Promise.all(
+          authPaths.map((p) =>
+            access(p).then(
+              () => true,
+              () => false,
+            ),
+          ),
+        )
+      ).some(Boolean);
+      const hasAuth = hasFile || Boolean(process.env.DEEPSEEK_API_KEY?.trim());
+      return { available: info.available, hasAuth };
+    },
+  });
   const requests = new Map<string, AbortController>();
   const activeSteers = new Map<string, (message: PromptMessage) => Promise<boolean>>();
   return {
     handlers: {
       ...settingsHandlers,
+      'models.readinessSummary': async (input) => {
+        const probe = await coldStartProbe.run({
+          language: normalizeLocale(input?.language),
+          refresh: input?.refresh === true,
+        });
+        return buildModelReadinessSummary(store, probe.detectedLocalReadyCount);
+      },
       'models.previewLocalImport': localImport.preview,
       'models.commitLocalImport': localImport.commit,
       'models.cancelLocalImport': localImport.cancel,
@@ -313,6 +352,8 @@ export function createModels(
         results: [...urls.entries()].slice(0, 8).map(([url, title]) => ({ title, url, snippet: '' })),
       };
     },
+    probeColdStart: (opts) => coldStartProbe.run(opts),
+    invalidateColdStartProbe: () => coldStartProbe.invalidate(),
     async close() {
       runtimeUpdates?.close();
       for (const request of requests.values()) request.abort();

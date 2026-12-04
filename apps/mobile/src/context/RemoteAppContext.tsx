@@ -8,6 +8,13 @@ import * as Localization from 'expo-localization';
 import * as Network from 'expo-network';
 import { router } from 'expo-router';
 import type { EntityAvatarConfig } from '@tidehand/avatar-kit';
+import {
+  fallbackMobileBotTemplates,
+  type MobileBotTemplate,
+  type MobileModelReadinessSummary,
+  type MobileOnboardingBlueprint,
+  type MobileOnboardingCommitResult,
+} from '../features/onboarding/onboardingTypes';
 import type { MentionCandidate, StructuredContextRef } from '@tidehand/composer-kit';
 import { reconcileReconnectedHost } from '@tidehand/remote-client';
 import {
@@ -776,6 +783,18 @@ interface RemoteAppContextValue {
     botId: string,
     query?: string,
   ) => Promise<{ roots: string[]; items: MobileWorkspaceTreeEntry[]; truncated: boolean }>;
+  fetchModelReadiness: () => Promise<MobileModelReadinessSummary | null>;
+  fetchOnboardingTemplates: () => Promise<MobileBotTemplate[]>;
+  connectHostFreeOpenCode: () => Promise<void>;
+  openDesktopSettings: (route?: string) => Promise<void>;
+  planOnboardingBlueprint: (input: {
+    prompt: string;
+    preferredKind?: 'auto' | 'bot' | 'flow';
+  }) => Promise<{ blueprint: MobileOnboardingBlueprint; fallbackReason?: string } | null>;
+  commitOnboardingBlueprint: (input: {
+    blueprint: MobileOnboardingBlueprint;
+    runInitialTask?: boolean;
+  }) => Promise<MobileOnboardingCommitResult | null>;
   disconnectAndReset: () => Promise<void>;
 }
 
@@ -5587,6 +5606,79 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
     [getActiveRpc],
   );
 
+  const fetchModelReadiness = useCallback(async (): Promise<MobileModelReadinessSummary | null> => {
+    const rpc = getActiveRpc();
+    if (!rpc) return null;
+    try {
+      return await rpc.invoke<MobileModelReadinessSummary>('models.readinessSummary', {
+        language: languageRef.current,
+      });
+    } catch {
+      return null;
+    }
+  }, [getActiveRpc]);
+
+  const fetchOnboardingTemplates = useCallback(async (): Promise<MobileBotTemplate[]> => {
+    const rpc = getActiveRpc();
+    const lang = languageRef.current;
+    if (!rpc) return fallbackMobileBotTemplates(lang);
+    try {
+      const res = await rpc.invoke<{ bots?: MobileBotTemplate[] }>('onboarding.templates', { language: lang });
+      return Array.isArray(res?.bots) && res.bots.length > 0 ? res.bots : fallbackMobileBotTemplates(lang);
+    } catch {
+      return fallbackMobileBotTemplates(lang);
+    }
+  }, [getActiveRpc]);
+
+  const connectHostFreeOpenCode = useCallback(async (): Promise<void> => {
+    const rpc = getActiveRpc();
+    if (!rpc) return;
+    await rpc.invoke('models.connectFreeOpenCode', {});
+    await refreshWorkspace();
+  }, [getActiveRpc, refreshWorkspace]);
+
+  const openDesktopSettings = useCallback(
+    async (route = 'settings/models'): Promise<void> => {
+      const rpc = getActiveRpc();
+      if (!rpc) return;
+      await rpc.invoke('remote.openDesktopSettings', { route });
+    },
+    [getActiveRpc],
+  );
+
+  const planOnboardingBlueprint = useCallback(
+    async (input: {
+      prompt: string;
+      preferredKind?: 'auto' | 'bot' | 'flow';
+    }): Promise<{ blueprint: MobileOnboardingBlueprint; fallbackReason?: string } | null> => {
+      const rpc = getActiveRpc();
+      if (!rpc) return null;
+      return rpc.invoke<{ blueprint: MobileOnboardingBlueprint; fallbackReason?: string }>('onboarding.planBlueprint', {
+        prompt: input.prompt,
+        preferredKind: input.preferredKind ?? 'auto',
+        language: languageRef.current,
+      });
+    },
+    [getActiveRpc],
+  );
+
+  const commitOnboardingBlueprint = useCallback(
+    async (input: {
+      blueprint: MobileOnboardingBlueprint;
+      runInitialTask?: boolean;
+    }): Promise<MobileOnboardingCommitResult | null> => {
+      const rpc = getActiveRpc();
+      if (!rpc) return null;
+      const result = await rpc.invoke<MobileOnboardingCommitResult>('onboarding.commitBlueprint', {
+        blueprint: input.blueprint,
+        runInitialTask: input.runInitialTask === true,
+      });
+      await refreshWorkspace();
+      return result;
+    },
+    [getActiveRpc, refreshWorkspace],
+  );
+
   const actionsValue = useMemo<RemoteAppActionsValue>(
     () => ({
       setLanguage,
@@ -5769,6 +5861,12 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
       bindSkillToBot,
       unbindSkillFromBot,
       listWorkspaceTree,
+      fetchModelReadiness,
+      fetchOnboardingTemplates,
+      connectHostFreeOpenCode,
+      openDesktopSettings,
+      planOnboardingBlueprint,
+      commitOnboardingBlueprint,
       disconnectAndReset,
     }),
     [
@@ -5952,6 +6050,12 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
       bindSkillToBot,
       unbindSkillFromBot,
       listWorkspaceTree,
+      fetchModelReadiness,
+      fetchOnboardingTemplates,
+      connectHostFreeOpenCode,
+      openDesktopSettings,
+      planOnboardingBlueprint,
+      commitOnboardingBlueprint,
       disconnectAndReset,
     ],
   );

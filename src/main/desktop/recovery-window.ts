@@ -2,9 +2,10 @@ import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { translateForMain } from '@tidehand/i18n/main';
-import { BrowserWindow, dialog, nativeTheme, session, shell } from 'electron';
+import { BrowserWindow, clipboard, dialog, nativeTheme, net, session, shell } from 'electron';
 import { strToU8, zipSync } from 'fflate';
 import { formatVersionWithCommit, normalizeGitCommit, UNKNOWN_GIT_COMMIT } from '../../shared/build-info';
+import { compareSemver } from '../../shared/update-policy';
 import { redactText } from '../diagnostics/redact';
 import { listMigrationBackups, type MigrationBackupInfo, restoreFromBackup } from '../storage/backup';
 
@@ -33,6 +34,85 @@ function escapeHtml(value: string): string {
     .replaceAll("'", '&#39;');
 }
 
+export interface RecoveryReleaseCheckResult {
+  status: 'available' | 'up_to_date' | 'failed';
+  latestVersion?: string;
+  releaseUrl?: string;
+}
+
+const RECOVERY_RELEASE_API = 'https://api.github.com/repos/FiftySea-Labs/tidehand/releases/latest';
+
+/**
+ * Checks GitHub latest release in read-only mode (6s bounded timeout) so a user
+ * trapped in a startup crash loop can discover and download a hotfix release.
+ */
+export async function checkRecoveryLatestRelease(
+  currentVersion: string,
+  fetchImpl: typeof fetch = (input, init) => (net?.fetch ? net.fetch(input as string, init) : fetch(input, init)),
+): Promise<RecoveryReleaseCheckResult> {
+  try {
+    const res = await fetchImpl(RECOVERY_RELEASE_API, {
+      headers: { Accept: 'application/vnd.github+json', 'User-Agent': 'TideHand-Recovery' },
+      signal: AbortSignal.timeout(6_000),
+    });
+    if (!res.ok) return { status: 'failed' };
+    const payload = (await res.json()) as { tag_name?: unknown; html_url?: unknown };
+    const rawTag = typeof payload.tag_name === 'string' ? payload.tag_name.trim().replace(/^v/u, '') : '';
+    const htmlUrl = typeof payload.html_url === 'string' ? payload.html_url.trim() : '';
+    if (!rawTag) return { status: 'failed' };
+    const safeUrl = htmlUrl.startsWith('https://github.com/FiftySea-Labs/tidehand/releases/')
+      ? htmlUrl
+      : 'https://github.com/FiftySea-Labs/tidehand/releases/latest';
+    if (compareSemver(rawTag, currentVersion) > 0) {
+      return { status: 'available', latestVersion: rawTag, releaseUrl: safeUrl };
+    }
+    return { status: 'up_to_date', latestVersion: rawTag, releaseUrl: safeUrl };
+  } catch {
+    return { status: 'failed' };
+  }
+}
+
+/**
+ * Builds a concise, redacted plain-text startup summary (metadata + up to 100
+ * recent log lines) suitable for one-click clipboard copy during startup recovery.
+ */
+export function buildRedactedStartupSummary(options: StartupRecoveryOptions): string {
+  const lines: string[] = [
+    `TideHand Startup Recovery Summary`,
+    `Version: ${formatVersionWithCommit({ appVersion: options.appVersion, gitCommit: options.gitCommit })}`,
+    `Platform: ${process.platform} (${process.arch})`,
+    `Error: ${options.errorCode}`,
+    `Failures: ${options.consecutiveFailures}`,
+    `Message: ${redactText(options.errorMessage).slice(0, 600)}`,
+  ];
+
+  if (existsSync(options.logsDir)) {
+    const latestLog = readdirSync(options.logsDir)
+      .filter((name) => name.endsWith('.ndjson') || name.endsWith('.log'))
+      .map((name) => ({ name, path: join(options.logsDir, name) }))
+      .filter((item) => {
+        try {
+          return statSync(item.path).isFile();
+        } catch {
+          return false;
+        }
+      })
+      .sort((a, b) => statSync(b.path).mtimeMs - statSync(a.path).mtimeMs)[0];
+
+    if (latestLog) {
+      try {
+        const raw = readFileSync(latestLog.path, 'utf8');
+        const tailLines = raw.split(/\r?\n/u).slice(-100).join('\n');
+        lines.push('', `--- Recent log (${latestLog.name}) ---`, redactText(tailLines));
+      } catch {
+        // Ignore unreadable log file.
+      }
+    }
+  }
+
+  return lines.join('\n');
+}
+
 /** Builds a self-contained, zero-network Stone-themed recovery HTML page. */
 export function buildRecoveryHtml(params: {
   language: 'en' | 'zh-CN';
@@ -43,6 +123,7 @@ export function buildRecoveryHtml(params: {
   errorMessage: string;
   consecutiveFailures: number;
   latestBackup?: MigrationBackupInfo;
+  availableRelease?: { version: string; url: string };
   notice?: string;
 }): string {
   const t = translateForMain(params.language);
@@ -62,6 +143,12 @@ export function buildRecoveryHtml(params: {
         t('main.recovery.restoreBackupButton', { version: params.latestBackup.version }),
       )}</a>`
     : '';
+
+  const releaseButton = params.availableRelease
+    ? `<a class="btn primary" href="${ACTION_ORIGIN}/open-release">${escapeHtml(
+        t('main.recovery.openRelease', { version: params.availableRelease.version }),
+      )}</a>`
+    : `<a class="btn" href="${ACTION_ORIGIN}/check-update">${escapeHtml(t('main.recovery.checkUpdate'))}</a>`;
 
   const noticeBlock = params.notice ? `<p class="notice">${escapeHtml(params.notice)}</p>` : '';
 
@@ -114,7 +201,9 @@ export function buildRecoveryHtml(params: {
     ${noticeBlock}
     <div class="actions">
       <a class="btn primary" href="${ACTION_ORIGIN}/retry">${escapeHtml(t('main.recovery.retryLaunch'))}</a>
+      ${releaseButton}
       ${backupButton}
+      <a class="btn" href="${ACTION_ORIGIN}/copy-summary">${escapeHtml(t('main.recovery.copySummary'))}</a>
       <a class="btn" href="${ACTION_ORIGIN}/export-diagnostics">${escapeHtml(t('main.recovery.exportDiagnostics'))}</a>
       <a class="btn" href="${ACTION_ORIGIN}/open-data">${escapeHtml(t('main.recovery.openDataFolder'))}</a>
       <a class="btn" href="${ACTION_ORIGIN}/quit">${escapeHtml(t('main.recovery.quit'))}</a>
@@ -207,6 +296,7 @@ export function openStartupRecoveryWindow(options: StartupRecoveryOptions): Prom
     });
 
     let settled = false;
+    let availableRelease: { version: string; url: string } | undefined;
     const settle = (choice: RecoveryChoice) => {
       if (settled) return;
       settled = true;
@@ -225,6 +315,7 @@ export function openStartupRecoveryWindow(options: StartupRecoveryOptions): Prom
         errorMessage: options.errorMessage,
         consecutiveFailures: options.consecutiveFailures,
         latestBackup: backups[0],
+        availableRelease,
         notice,
       });
       void win.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(html)}`).catch(() => {});
@@ -256,6 +347,37 @@ export function openStartupRecoveryWindow(options: StartupRecoveryOptions): Prom
       }
       if (action === 'open-data') {
         void shell.openPath(options.root);
+        return;
+      }
+      if (action === 'copy-summary') {
+        try {
+          clipboard.writeText(buildRedactedStartupSummary(options));
+          render(t('main.recovery.noticeCopied'));
+        } catch {
+          render(t('main.recovery.noticeCopyFailed'));
+        }
+        return;
+      }
+      if (action === 'check-update') {
+        render(t('main.recovery.noticeUpdateChecking'));
+        void checkRecoveryLatestRelease(options.appVersion)
+          .then((res) => {
+            if (res.status === 'available' && res.latestVersion && res.releaseUrl) {
+              availableRelease = { version: res.latestVersion, url: res.releaseUrl };
+              render(t('main.recovery.noticeUpdateAvailable', { version: res.latestVersion }));
+            } else if (res.status === 'up_to_date') {
+              render(t('main.recovery.noticeUpdateUpToDate', { version: res.latestVersion ?? options.appVersion }));
+            } else {
+              render(t('main.recovery.noticeUpdateFailed'));
+            }
+          })
+          .catch(() => {
+            render(t('main.recovery.noticeUpdateFailed'));
+          });
+        return;
+      }
+      if (action === 'open-release' && availableRelease) {
+        void shell.openExternal(availableRelease.url);
         return;
       }
       if (action === 'export-diagnostics') {

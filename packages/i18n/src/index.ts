@@ -1,8 +1,10 @@
 export {
   DEFAULT_LOCALE,
   FALLBACK_CHAIN,
+  isCnRegionLocale,
   isSupportedLocale,
   type LanguagePreference,
+  localePromptLabel,
   normalizeLocale,
   resolveCatalogDisplayName,
   resolveLocale,

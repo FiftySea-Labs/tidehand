@@ -278,6 +278,9 @@ export function createCodex(
     inspectAccount,
     forgetProfile: profiles.forget,
     hasLocalAccount: profiles.hasLocalAccount,
+    async inspectLocal() {
+      return { available: await profiles.hasLocalAccount() };
+    },
     loginError(connection) {
       return loginFailures.get(connection.id);
     },

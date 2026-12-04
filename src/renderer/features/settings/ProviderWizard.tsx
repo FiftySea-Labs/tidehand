@@ -45,7 +45,17 @@ type ActiveChoice =
  * Custom Provider, OpenCode ACP, ACP Plugin Engine, OAuth/Device-Code, and
  * cloud/local guidance flows.
  */
-function initialChoiceForKind(kind?: 'codex' | 'claude' | 'antigravity' | 'opencode'): ActiveChoice | undefined {
+function initialChoiceForWizard(
+  kind?: 'codex' | 'claude' | 'antigravity' | 'opencode',
+  presetId?: string,
+): ActiveChoice | undefined {
+  if (presetId) {
+    if (presetId === 'deepseek-harness') return 'deepseek-harness';
+    if (presetId === 'antigravity') return 'antigravity';
+    if (presetId === 'opencode') return 'opencode';
+    const matched = providerPresets.find((item) => item.id === presetId);
+    if (matched) return matched;
+  }
   if (!kind) return undefined;
   if (kind === 'antigravity') return 'antigravity';
   if (kind === 'opencode') return 'opencode';
@@ -56,13 +66,16 @@ function initialChoiceForKind(kind?: 'codex' | 'claude' | 'antigravity' | 'openc
 
 export function ProviderWizard(props: {
   initialKind?: 'codex' | 'claude' | 'antigravity' | 'opencode';
+  initialPresetId?: string;
   onClose: () => void;
   onConnected?: (connectionId: string) => void;
 }) {
   const { t, language } = usePreferences();
   const { t: ti } = useI18n();
   const [query, setQuery] = createSignal('');
-  const [active, setActive] = createSignal<ActiveChoice | undefined>(initialChoiceForKind(props.initialKind));
+  const [active, setActive] = createSignal<ActiveChoice | undefined>(
+    initialChoiceForWizard(props.initialKind, props.initialPresetId),
+  );
   const [useApiKey, setUseApiKey] = createSignal(false);
   const guidance = createHostQuery<CloudGuidanceInfo>('models.cloudGuidance');
   const term = () => query().trim().toLocaleLowerCase();

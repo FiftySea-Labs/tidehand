@@ -4,6 +4,7 @@ import { enDomain } from './catalogs/en/domain';
 import { enErrors } from './catalogs/en/errors';
 import { enFormat } from './catalogs/en/format';
 import { enInbox } from './catalogs/en/inbox';
+import { enOnboarding } from './catalogs/en/onboarding';
 import { enPresets } from './catalogs/en/presets';
 import { enSchedule } from './catalogs/en/schedule';
 import { zhCNAttention } from './catalogs/zh-CN/attention';
@@ -12,6 +13,7 @@ import { zhCNDomain } from './catalogs/zh-CN/domain';
 import { zhCNErrors } from './catalogs/zh-CN/errors';
 import { zhCNFormat } from './catalogs/zh-CN/format';
 import { zhCNInbox } from './catalogs/zh-CN/inbox';
+import { zhCNOnboarding } from './catalogs/zh-CN/onboarding';
 import { zhCNPresets } from './catalogs/zh-CN/presets';
 import { zhCNSchedule } from './catalogs/zh-CN/schedule';
 import type { SupportedLocale } from './locale';
@@ -26,6 +28,7 @@ export const enSharedCatalog = {
   ...enSchedule,
   ...enFormat,
   ...enInbox,
+  ...enOnboarding,
 } as const;
 
 export const zhCNSharedCatalog = {
@@ -37,6 +40,7 @@ export const zhCNSharedCatalog = {
   ...zhCNSchedule,
   ...zhCNFormat,
   ...zhCNInbox,
+  ...zhCNOnboarding,
 } as const;
 
 export type SharedMessages = typeof enSharedCatalog;

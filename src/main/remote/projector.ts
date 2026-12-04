@@ -420,6 +420,21 @@ export function projectRemoteResult(action: string, value: unknown): unknown {
     return projectBot(value as Record<string, unknown>);
   }
 
+  if (action === 'onboarding.probe' && value && typeof value === 'object' && !Array.isArray(value)) {
+    const raw = value as Record<string, unknown>;
+    return sanitizeGenericValue({
+      workspaceEmpty: raw.workspaceEmpty === true,
+      activeBotCount: typeof raw.activeBotCount === 'number' ? raw.activeBotCount : 0,
+      activeFlowCount: typeof raw.activeFlowCount === 'number' ? raw.activeFlowCount : 0,
+      activeGroupChatCount: typeof raw.activeGroupChatCount === 'number' ? raw.activeGroupChatCount : 0,
+      modelReadiness: raw.modelReadiness,
+      localImportCount: typeof raw.localImportCount === 'number' ? raw.localImportCount : 0,
+      probedAt: typeof raw.probedAt === 'number' ? raw.probedAt : Date.now(),
+      candidates: [],
+      localImportSources: [],
+    });
+  }
+
   if (action === 'models.list' && value && typeof value === 'object' && !Array.isArray(value)) {
     const raw = value as Record<string, unknown>;
     const rawConnections = Array.isArray(raw.connections) ? raw.connections : [];

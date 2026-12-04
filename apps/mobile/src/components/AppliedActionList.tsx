@@ -42,6 +42,16 @@ export function AppliedActionList(props: {
     }
   }
 
+  function resolveEntityTarget(targetRoute?: string): { kind: 'bot' | 'flow'; path: string } | null {
+    if (!targetRoute || typeof targetRoute !== 'string') return null;
+    const trimmed = targetRoute.trim();
+    const botMatch = /^bots\/([A-Za-z0-9_-]{1,200})$/u.exec(trimmed);
+    if (botMatch) return { kind: 'bot', path: `/bots/${encodeURIComponent(botMatch[1]!)}` };
+    const flowMatch = /^flows\/([A-Za-z0-9_-]{1,200})$/u.exec(trimmed);
+    if (flowMatch) return { kind: 'flow', path: `/flows/${encodeURIComponent(flowMatch[1]!)}` };
+    return null;
+  }
+
   function handleOpenSettings(action: MobileControlActionRecord) {
     const target = resolveMobileSettingsTarget(action.settingsPath);
     if (!target) return;
@@ -56,7 +66,8 @@ export function AppliedActionList(props: {
     <View style={[styles.wrap, { borderTopColor: theme.colors.border }]}>
       {props.actions.map((action) => {
         const isLinkOnly = action.kind === 'settings_link';
-        const hasSettingsTarget = Boolean(resolveMobileSettingsTarget(action.settingsPath));
+        const entityTarget = !action.undone ? resolveEntityTarget(action.targetRoute) : null;
+        const hasSettingsTarget = !entityTarget && Boolean(resolveMobileSettingsTarget(action.settingsPath));
         const busy = pendingId === action.id;
         return (
           <View key={action.id} style={styles.row} testID={`controlAction.${action.id}`}>
@@ -77,6 +88,20 @@ export function AppliedActionList(props: {
             >
               {action.summary || action.targetName}
             </Text>
+
+            {entityTarget ? (
+              <Pressable
+                onPress={() => router.push(entityTarget.path as never)}
+                style={[styles.pill, { backgroundColor: theme.colors.quiet, borderColor: theme.colors.border }]}
+                hitSlop={6}
+              >
+                <Text style={{ color: theme.colors.text, fontSize: 11.5, fontWeight: '600' }}>
+                  {entityTarget.kind === 'bot'
+                    ? tMobile(props.language, 'mobile.onboarding.viewBot')
+                    : tMobile(props.language, 'mobile.onboarding.viewFlow')}
+                </Text>
+              </Pressable>
+            ) : null}
 
             {hasSettingsTarget ? (
               <Pressable

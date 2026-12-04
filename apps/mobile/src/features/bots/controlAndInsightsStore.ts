@@ -19,6 +19,7 @@ export interface MobileControlActionRecord {
   targetName: string;
   summary: string;
   settingsPath?: string;
+  targetRoute?: string;
   afterVersion: number;
   undone: boolean;
   undoneAt?: number;

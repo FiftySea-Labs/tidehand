@@ -36,6 +36,9 @@ import {
 } from '../../src/components/RosterManagementModals';
 import { StatusPill } from '../../src/components/StatusPill';
 import { UpdateReadyBanner } from '../../src/components/UpdateReadyBanner';
+import { HostModelReadinessStrip } from '../../src/features/onboarding/HostModelReadinessStrip';
+import { MobileGuidedCreateSheet } from '../../src/features/onboarding/MobileGuidedCreateSheet';
+import type { MobileModelReadinessSummary } from '../../src/features/onboarding/onboardingTypes';
 import { useRemoteActions } from '../../src/context/RemoteAppContext';
 import type { MobileBotSummary } from '../../src/features/bots/botChatStore';
 import type { MobileGroupChat } from '../../src/features/groups/groupChatStore';
@@ -321,6 +324,9 @@ export default function BotsTab() {
     restoreGroupChat,
     deleteGroupChat,
     searchGlobal,
+    fetchModelReadiness,
+    connectHostFreeOpenCode,
+    openDesktopSettings,
   } = useRemoteActions();
 
   const [refreshing, setRefreshing] = useState(false);
@@ -328,6 +334,8 @@ export default function BotsTab() {
   const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({});
   const [actionEntry, setActionEntry] = useState<RosterEntry | null>(null);
   const [showCreateSheet, setShowCreateSheet] = useState(false);
+  const [showGuidedCreate, setShowGuidedCreate] = useState(false);
+  const [modelReadiness, setModelReadiness] = useState<MobileModelReadinessSummary | null>(null);
   const [showManageGroups, setShowManageGroups] = useState(false);
   const [showCreateGroupChat, setShowCreateGroupChat] = useState(false);
   const [showCreateBot, setShowCreateBot] = useState(false);
@@ -342,6 +350,17 @@ export default function BotsTab() {
     setArchivedBots(bRows);
     setArchivedGroups(gRows);
   }, [listArchivedBots, listArchivedGroupChats]);
+
+  useEffect(() => {
+    if (!isFocused || connectionState.kind !== 'online') return;
+    let active = true;
+    void fetchModelReadiness().then((res) => {
+      if (active) setModelReadiness(res);
+    });
+    return () => {
+      active = false;
+    };
+  }, [isFocused, connectionState.kind, bots.length, fetchModelReadiness]);
 
   const toggleArchivedSection = useCallback(async () => {
     const next = !archivedOpen;
@@ -838,6 +857,20 @@ export default function BotsTab() {
 
         <UpdateReadyBanner language={language} />
 
+        <HostModelReadinessStrip
+          readiness={modelReadiness}
+          language={language}
+          ownerAccess={ownerAccess}
+          hostName={displayHostName(activeHost?.hostName)}
+          onStartFree={async () => {
+            await connectHostFreeOpenCode();
+            const next = await fetchModelReadiness();
+            setModelReadiness(next);
+          }}
+          onOpenMacSettings={() => openDesktopSettings('settings/models')}
+          onNotice={(msg) => Alert.alert(msg)}
+        />
+
         {!ownerAccess ? (
           <View style={[styles.aclBanner, { backgroundColor: theme.colors.quiet }]}>
             <Reicon name="shieldCheck" color={theme.colors.textSecondary} size={15} boxSize={18} />
@@ -849,23 +882,71 @@ export default function BotsTab() {
 
         {roster.allEntries.length === 0 ? (
           <View style={styles.emptyWrap}>
-            <Text style={{ color: theme.colors.muted, fontSize: theme.typography.base }}>
+            <Text style={{ color: theme.colors.text, fontSize: 16, fontWeight: '600', textAlign: 'center' }}>
+              {tMobile(language, 'mobile.onboarding.emptyBotsTitle')}
+            </Text>
+            <Text style={{ color: theme.colors.muted, fontSize: theme.typography.base, textAlign: 'center' }}>
               {translateMobile(language, 'emptyBots')}
             </Text>
+            {ownerAccess ? (
+              <View style={{ flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'center', gap: 10, marginTop: 8 }}>
+                <Pressable
+                  onPress={() => setShowGuidedCreate(true)}
+                  style={{
+                    flexDirection: 'row',
+                    alignItems: 'center',
+                    gap: 6,
+                    paddingHorizontal: 16,
+                    paddingVertical: 10,
+                    borderRadius: 999,
+                    backgroundColor: theme.colors.accent,
+                  }}
+                >
+                  <Reicon name="sparkles" color="#FFFFFF" size={14} boxSize={16} />
+                  <Text style={{ color: '#FFFFFF', fontSize: 13.5, fontWeight: '600' }}>
+                    {tMobile(language, 'mobile.onboarding.describeCreateBtn')}
+                  </Text>
+                </Pressable>
+                <Pressable
+                  onPress={() => setShowCreateBot(true)}
+                  style={{
+                    paddingHorizontal: 16,
+                    paddingVertical: 10,
+                    borderRadius: 999,
+                    borderWidth: StyleSheet.hairlineWidth,
+                    borderColor: theme.colors.border,
+                    backgroundColor: theme.colors.surface,
+                  }}
+                >
+                  <Text style={{ color: theme.colors.text, fontSize: 13.5, fontWeight: '500' }}>
+                    {tMobile(language, 'mobile.onboarding.fromTemplateOrBlankBtn')}
+                  </Text>
+                </Pressable>
+              </View>
+            ) : null}
           </View>
         ) : null}
       </View>
     ),
     [
+      activeHost?.hostName,
+      connectHostFreeOpenCode,
       connectionState,
       effectiveAcl,
+      fetchModelReadiness,
       language,
+      modelReadiness,
+      openDesktopSettings,
       ownerAccess,
       refreshWorkspace,
       roster.allEntries.length,
       router,
+      theme.colors.accent,
+      theme.colors.border,
       theme.colors.muted,
       theme.colors.quiet,
+      theme.colors.surface,
+      theme.colors.text,
       theme.colors.textSecondary,
       theme.typography.base,
     ],
@@ -886,6 +967,9 @@ export default function BotsTab() {
           connectionState={connectionState}
           showSidebarToggle={!shell.geometry.showDockedMaster}
           onToggleSidebar={shell.toggleSidebar}
+          canCreate={ownerAccess && roster.allEntries.length === 0}
+          onDescribeCreate={() => setShowGuidedCreate(true)}
+          onManualCreate={() => setShowCreateBot(true)}
         />
       ) : (
         <>
@@ -1103,6 +1187,13 @@ export default function BotsTab() {
         onCreateStandalone={createGroupChat}
         onCreated={(gc) => router.push(`/groups/${encodeURIComponent(gc.id)}` as Href)}
         onClose={() => setShowCreateGroupChat(false)}
+      />
+
+      <MobileGuidedCreateSheet
+        visible={showGuidedCreate}
+        language={language}
+        preferredKind="auto"
+        onClose={() => setShowGuidedCreate(false)}
       />
 
       <GlobalSearchModal

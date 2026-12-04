@@ -3740,27 +3740,26 @@ export function createTools(
       const createdFlow = store.get<Item & { name?: string; version?: number }>('flows', created.flowId);
       const flowName = typeof createdFlow?.name === 'string' ? createdFlow.name : created.flowId;
       const finalVersion = typeof createdFlow?.version === 'number' ? createdFlow.version : created.version;
-      const controlAction = directApplyCreateFlow
-        ? extras?.controlActions?.record({
-            runId: execution.run.id,
-            botId: execution.run.request.executor.id,
-            sessionId:
-              typeof execution.run.request.target.sessionId === 'string'
-                ? execution.run.request.target.sessionId
-                : undefined,
-            kind: 'create_flow',
-            targetId: created.flowId,
-            targetName: flowName,
-            summary: `Created Flow "${flowName}"`,
-            targetRoute: `flows/${created.flowId}`,
-            afterVersion: finalVersion,
-          })
-        : undefined;
+      const controlAction = extras?.controlActions?.record({
+        runId: execution.run.id,
+        botId: execution.run.request.executor.id,
+        sessionId:
+          typeof execution.run.request.target.sessionId === 'string'
+            ? execution.run.request.target.sessionId
+            : undefined,
+        kind: 'create_flow',
+        targetId: created.flowId,
+        targetName: flowName,
+        summary: `Created Flow "${flowName}"`,
+        targetRoute: `flows/${created.flowId}`,
+        afterVersion: finalVersion,
+      });
       return {
         ...created,
         version: finalVersion,
         ...(boundSkillIds.length > 0 ? { skillIds: boundSkillIds } : {}),
-        ...(controlAction ? { controlActionId: controlAction.id, directApplied: true } : {}),
+        ...(controlAction ? { controlActionId: controlAction.id } : {}),
+        ...(directApplyCreateFlow ? { directApplied: true } : {}),
       };
     }
 

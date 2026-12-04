@@ -120,6 +120,7 @@ export const enDesktopBase = defineMessages('desktop.base', {
   'desktop.base.name': 'Name',
   'desktop.base.navigation': 'Workspace navigation',
   'desktop.base.new': 'New',
+  'desktop.base.newGuided': 'Describe to create…',
   'desktop.base.newBot': 'New BOT',
   'desktop.base.newConversation': 'New conversation',
   'desktop.base.newFlow': 'New flow',

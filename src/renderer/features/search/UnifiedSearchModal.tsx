@@ -100,6 +100,7 @@ export interface UnifiedSearchModalProps {
   currentPage?: string;
   canManage?: boolean;
   onNew?: (kind: 'newBot' | 'newFlow') => void;
+  onOpenGuidedCreate?: () => void;
   onClose: () => void;
 }
 
@@ -306,6 +307,20 @@ export function UnifiedSearchModal(props: UnifiedSearchModalProps) {
         accentIcon: true,
         execute: () => {
           setBatchModalTarget(null);
+        },
+      });
+    }
+
+    if (canManage() && props.onOpenGuidedCreate) {
+      list.push({
+        id: 'cmd:guided-create',
+        title: t('desktop.onboarding.describeCreateMenu'),
+        keywords: 'guided onboarding create bot flow assistant',
+        icon: 'sparkles',
+        accentIcon: true,
+        execute: () => {
+          props.onClose();
+          props.onOpenGuidedCreate?.();
         },
       });
     }
