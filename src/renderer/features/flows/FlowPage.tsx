@@ -143,15 +143,19 @@ export function FlowPage(props: { flow: Flow; panel: WorkspacePanel; runId?: str
   const history = createHostQuery<Run[]>('flows.history', () => ({ flowId: props.flow.id }), true);
   const activeRunId = () => viewedRunId() ?? props.runId;
   const fromHistory = () => history.data()?.find((item) => item.id === activeRunId());
+  const targetRunId = () => activeRunId() ?? history.data()?.[0]?.id;
   const requested = createHostQuery<Run>(
     'runs.get',
-    () => (activeRunId() && !fromHistory() ? { runId: activeRunId() } : undefined),
+    () => (targetRunId() ? { runId: targetRunId() } : undefined),
     true,
   );
   const prior = createHostQuery<Run>('runs.get', () => (props.reuseRunId ? { runId: props.reuseRunId } : undefined));
   const owns = (item?: Run) => item?.request.executor.kind === 'flow' && item.request.executor.id === props.flow.id;
-  const selected = () =>
-    activeRunId() ? (fromHistory() ?? (owns(requested.data()) ? requested.data() : undefined)) : history.data()?.[0];
+  const selected = () => {
+    const id = targetRunId();
+    const full = owns(requested.data()) && requested.data()?.id === id ? requested.data() : undefined;
+    return full ?? (activeRunId() ? fromHistory() : history.data()?.[0]);
+  };
   const activeRun = () =>
     (history.data() ?? []).find((run) => activeRunStatuses.has(run.status) && run.status !== 'queued');
   const hasAttentionOrLive = () =>

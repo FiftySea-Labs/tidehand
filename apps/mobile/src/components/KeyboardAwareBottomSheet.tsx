@@ -199,7 +199,7 @@ function KeyboardAwareBottomSheetContent(props: {
             props.sheetStyle,
           ]}
         >
-          <View style={{ maxHeight: presentation.maxHeight, overflow: 'hidden' }}>{props.children}</View>
+          <View style={{ maxHeight: presentation.maxHeight, flexShrink: 1, overflow: 'hidden' }}>{props.children}</View>
         </View>
       </Animated.View>
     </View>

@@ -1130,3 +1130,119 @@ test('CR hardening: composite bot loader flushes buffered deltas and includes pr
   );
   gateway.close();
 });
+
+test('flows.history projects compact summaries under 700 KiB budget while preserving definitionVersion and handoffs', () => {
+  const heavyRuns = Array.from({ length: 20 }, (_, idx) => ({
+    id: `flow-run-${idx}`,
+    status: idx === 0 ? 'failed' : 'succeeded',
+    createdAt: 2000 + idx,
+    startedAt: 2001 + idx,
+    endedAt: 2140 + idx,
+    text: `Final summary ${idx} `.repeat(80),
+    error: idx === 0 ? 'MODEL_DUPLICATE_DISPATCH' : undefined,
+    reasoning: 'Extensive chain-of-thought reasoning '.repeat(1400),
+    steps: Array.from({ length: 44 }, (__, sIdx) => ({
+      id: `step-${sIdx}`,
+      kind: 'tool',
+      name: 'browser_evaluate',
+      status: 'confirmed',
+      inputPreview: 'x'.repeat(800),
+      outputPreview: 'y'.repeat(2000),
+    })),
+    request: { trigger: 'flow_manual', executor: { kind: 'flow', id: 'flow-x' }, input: { list: 'A' } },
+    result: {
+      definitionVersion: 7,
+      preRunSkipped: idx === 1 ? { reason: 'no_changes' } : undefined,
+      handoffs: [
+        {
+          targetKind: 'bot',
+          targetId: 'bot-1',
+          targetName: 'Analyst',
+          sessionId: 'sess-1',
+          createdAt: 2200,
+        },
+      ],
+      stepResults: {
+        s4: { status: 'failed', durationMs: 3200, output: 'z'.repeat(8000), error: 'timeout' },
+      },
+    },
+  }));
+
+  const rawBytes = Buffer.byteLength(JSON.stringify(heavyRuns), 'utf8');
+  assert.ok(rawBytes > 700 * 1024, `Fixture must exceed 700 KiB raw, got ${rawBytes}`);
+
+  const projected = projectRemoteResult('flows.history', heavyRuns) as Array<Record<string, unknown>>;
+  assert.equal(projected.length, 20);
+  const projectedBytes = Buffer.byteLength(JSON.stringify(projected), 'utf8');
+  assert.ok(projectedBytes < 60 * 1024, `Expected flows.history projection < 60 KiB, got ${projectedBytes} bytes`);
+  assert.equal(projected[0]?.reasoning, undefined);
+  assert.equal(projected[0]?.steps, undefined);
+  const res0 = projected[0]?.result as Record<string, unknown>;
+  assert.equal(res0?.definitionVersion, 7);
+  assert.equal((res0?.handoffs as Array<Record<string, unknown>>)?.length, 1);
+  assert.equal(((res0?.stepResults as Record<string, Record<string, unknown>>)?.s4?.durationMs as number) ?? 0, 3200);
+  const res1 = projected[1]?.result as Record<string, unknown>;
+  assert.deepEqual(res1?.preRunSkipped, { reason: 'no_changes' });
+});
+
+test('runs.get preserves normal runs intact and progressively trims oversized single runs below 700 KiB', () => {
+  const giantRun = {
+    id: 'giant-run-1',
+    status: 'failed',
+    createdAt: 1000,
+    startedAt: 1001,
+    endedAt: 1500,
+    text: 'Partial output before failure.',
+    error: 'MODEL_DUPLICATE_DISPATCH',
+    errorDetail: { errRef: 'runtime/MODEL_DUPLICATE_DISPATCH', reason: 'no_new_tool_result' },
+    reasoning: 'Detailed thought trace '.repeat(12_000),
+    steps: Array.from({ length: 60 }, (_, idx) => ({
+      id: `st-${idx}`,
+      kind: 'tool',
+      name: 'browser_evaluate',
+      label: 'Evaluate script',
+      status: 'confirmed',
+      inputPreview: 'a'.repeat(4000),
+      outputPreview: 'b'.repeat(8000),
+    })),
+    request: { trigger: 'flow_manual', executor: { kind: 'flow', id: 'flow-x' }, input: {} },
+    result: { definitionVersion: 7 },
+  };
+  const rawBytes = Buffer.byteLength(JSON.stringify(giantRun), 'utf8');
+  assert.ok(rawBytes > 700 * 1024);
+
+  const projected = projectRemoteResult('runs.get', giantRun) as Record<string, unknown>;
+  const projectedBytes = Buffer.byteLength(JSON.stringify(projected), 'utf8');
+  assert.ok(projectedBytes <= 600 * 1024, `Expected runs.get trimmed <= 600 KiB, got ${projectedBytes}`);
+  assert.equal(projected.text, 'Partial output before failure.');
+  assert.equal(projected.error, 'MODEL_DUPLICATE_DISPATCH');
+  assert.equal((projected.result as Record<string, unknown>)?.definitionVersion, 7);
+  assert.ok(typeof projected.reasoning === 'string' && projected.reasoning.length > 0);
+});
+
+test('runs.get trims oversized html uiBlocks below 700 KiB relay ceiling', () => {
+  const giantUiRun = {
+    id: 'giant-ui-run-1',
+    status: 'succeeded',
+    createdAt: 1000,
+    startedAt: 1001,
+    endedAt: 1500,
+    text: 'Completed visual report.',
+    request: { trigger: 'flow_manual', executor: { kind: 'flow', id: 'flow-x' }, input: {} },
+    result: { definitionVersion: 7 },
+    uiBlocks: Array.from({ length: 12 }, (_, idx) => ({
+      id: `ui-${idx}`,
+      kind: 'html',
+      title: `Card ${idx}`,
+      html: `<div>${'x'.repeat(60_000)}</div>`,
+    })),
+  };
+  const rawBytes = Buffer.byteLength(JSON.stringify(giantUiRun), 'utf8');
+  assert.ok(rawBytes > 700 * 1024);
+
+  const projected = projectRemoteResult('runs.get', giantUiRun) as Record<string, unknown>;
+  const projectedBytes = Buffer.byteLength(JSON.stringify(projected), 'utf8');
+  assert.ok(projectedBytes <= 550 * 1024, `Expected uiBlocks run trimmed <= 550 KiB, got ${projectedBytes}`);
+  assert.equal(projected.uiBlocksTruncated, true);
+  assert.equal(projected.text, 'Completed visual report.');
+});

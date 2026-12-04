@@ -1085,7 +1085,10 @@ export function createRuntime(store: WorkspaceStore, now = Date.now, parallelism
     'runs.events': (input) => {
       const after = input.afterSeq ?? 0;
       if (typeof after !== 'number' || !Number.isSafeInteger(after) || after < 0) throw new HostError('INVALID_INPUT');
-      return runs.events(runId(input), after);
+      const rawLimit = input.limit;
+      const limit =
+        typeof rawLimit === 'number' && Number.isSafeInteger(rawLimit) && rawLimit > 0 ? Math.min(rawLimit, 500) : 200;
+      return runs.events(runId(input), after, limit);
     },
     'runs.cancel': (input) => runs.cancel(runId(input)),
     'runs.updateQueued': (input) => {

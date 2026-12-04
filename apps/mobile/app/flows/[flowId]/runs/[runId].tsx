@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Platform, Pressable, RefreshControl, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import type { FlowStepExecutionState } from '@tidehand/remote-protocol';
 import * as FileSystem from 'expo-file-system';
@@ -11,10 +11,10 @@ import {
 } from '../../../../src/components/ArtifactPreviewModal';
 import { AttentionCard } from '../../../../src/components/AttentionCard';
 import { FlowStructuredResultView } from '../../../../src/components/FlowStructuredResult';
+import { KeyboardAwareBottomSheet } from '../../../../src/components/KeyboardAwareBottomSheet';
 import { Reicon } from '../../../../src/components/Reicon';
 import { useAdaptiveLayout } from '../../../../src/components/ResponsiveLayout';
-import { RunActivityPanel } from '../../../../src/components/RunActivityPanel';
-import { SafeModal } from '../../../../src/components/SafeModal';
+import { RunActivityPanel, type RunActivityStep } from '../../../../src/components/RunActivityPanel';
 import { TurnChangesCard, UnifiedDiffModal } from '../../../../src/components/TurnChangesAndDiff';
 import { useRemoteActions } from '../../../../src/context/RemoteAppContext';
 import type {
@@ -31,6 +31,7 @@ import { classifyArtifactPreviewKind, uint8ArrayToBase64 } from '../../../../src
 import { canRunFlow, formatRemoteErrorMessage } from '../../../../src/features/security/aclPermissions';
 import { tMobile, translateMobile, type MobileLanguage } from '../../../../src/i18n';
 import {
+  isRunStatusActive,
   useAttentionStore,
   useFlowLiveRun,
   useFlowStore,
@@ -73,6 +74,23 @@ function redactInput(input: Record<string, unknown> | undefined): string {
   );
 }
 
+function pickNonEmpty(...values: Array<string | undefined>): string | undefined {
+  for (const val of values) {
+    if (typeof val === 'string' && val.trim().length > 0) return val;
+  }
+  return undefined;
+}
+
+function normalizeHistorySteps(steps: MobileFlowRunRecord['steps']): RunActivityStep[] {
+  if (!Array.isArray(steps)) return [];
+  return steps.map((s, idx) => ({
+    id: s.id ?? `step-${idx}`,
+    title: s.title?.trim() || s.label?.trim() || s.name?.trim() || `Step ${idx + 1}`,
+    status: s.status ?? 'confirmed',
+    summary: s.summary,
+  }));
+}
+
 /**
  * Dedicated full-screen Flow Run Detail route (`/flows/[flowId]/runs/[runId]`).
  * Supports both live streaming execution and historical runs with per-step outputs,
@@ -92,10 +110,11 @@ export default function FlowRunDetailScreen() {
   const liveRun = useFlowLiveRun(flowId);
   const attentions = useAttentionStore((s) => s.attentions);
   const {
-    getFlowDetail,
+    getFlow,
     getFlowVersion,
     inspectRunDetail,
     attachFlowRun,
+    reconcileTerminalRun,
     rerunFlow,
     cancelRun,
     handoffFlowToBot,
@@ -129,56 +148,68 @@ export default function FlowRunDetailScreen() {
   const [handoffNote, setHandoffNote] = useState('');
   const [actionBusy, setActionBusy] = useState(false);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
+  const [showTechDetails, setShowTechDetails] = useState(false);
+  const loadSeqRef = useRef(0);
 
-  const isViewingLive = Boolean(liveRun && liveRun.runId === runId);
-  const currentStatus = isViewingLive ? liveRun!.status : (historyRun?.status ?? 'pending');
-  const isActive =
-    currentStatus === 'running' ||
-    currentStatus === 'queued' ||
-    currentStatus === 'preparing' ||
-    currentStatus === 'waiting_approval' ||
-    currentStatus === 'waiting_input';
+  const liveMatchesRun = Boolean(liveRun && liveRun.runId === runId);
+  const historyIsTerminal = Boolean(historyRun && !isRunStatusActive(historyRun.status));
+  const isViewingLive = Boolean(liveMatchesRun && !historyIsTerminal && isRunStatusActive(liveRun?.status));
+  const currentStatus = isViewingLive
+    ? liveRun!.status
+    : (historyRun?.status ?? (liveMatchesRun ? liveRun!.status : 'pending'));
+  const isActive = isRunStatusActive(currentStatus);
+  const liveMatchesRunRef = useRef(liveMatchesRun);
+  liveMatchesRunRef.current = liveMatchesRun;
 
   const loadRun = useCallback(async () => {
     if (!flowId || !runId) return;
+    const seq = ++loadSeqRef.current;
     setRefreshing(true);
     try {
-      const detail = await getFlowDetail(flowId);
-      const fallbackFlow = useFlowStore.getState().flows.find((f) => f.id === flowId) ?? null;
-      const resolvedFlow = detail?.flow ?? fallbackFlow;
-      if (detail) {
-        setFlow(detail.flow);
-      }
-      let found: MobileFlowRunRecord | null = detail?.history.find((r) => r.id === runId) ?? null;
-      // Fallback to runs.get when the run is older than the 20-item history window
-      if (!found) {
-        const inspected = await inspectRunDetail(runId).catch(() => null);
-        const exec = inspected?.request?.executor;
-        if (inspected && (!exec || (exec.kind === 'flow' && exec.id === flowId))) {
-          found = {
-            id: inspected.id,
-            status: inspected.status,
-            createdAt: inspected.createdAt ?? inspected.startedAt ?? Date.now(),
-            startedAt: inspected.startedAt,
-            endedAt: inspected.endedAt,
-            text: inspected.text,
-            error: inspected.error,
-            result: inspected.result,
-            request: inspected.request,
-            actualModel: inspected.actualModel,
-          };
-        }
-      }
-      setHistoryRun(found);
+      // Load the target run directly via `runs.get` and the flow metadata via `flows.get`
+      // so a large or failing `flows.history` list can never block single-run inspection.
+      const [inspected, fetchedFlow] = await Promise.all([
+        inspectRunDetail(runId, { throwOnError: true }),
+        getFlow(flowId).catch(() => null),
+      ]);
+      if (seq !== loadSeqRef.current) return;
 
-      // Attach live streaming if the fetched run is active (e.g. started on Desktop or via Schedule)
+      const fallbackFlow = useFlowStore.getState().flows.find((f) => f.id === flowId) ?? null;
+      const resolvedFlow = fetchedFlow ?? fallbackFlow;
+      if (fetchedFlow) {
+        setFlow(fetchedFlow);
+      }
+
+      let found: MobileFlowRunRecord | null = null;
+      const exec = inspected?.request?.executor;
+      if (inspected && (!exec || (exec.kind === 'flow' && exec.id === flowId))) {
+        found = {
+          id: inspected.id,
+          status: inspected.status,
+          lastSeq: inspected.lastSeq,
+          createdAt: inspected.createdAt ?? inspected.startedAt ?? Date.now(),
+          startedAt: inspected.startedAt,
+          endedAt: inspected.endedAt,
+          text: inspected.text,
+          reasoning: inspected.reasoning,
+          error: inspected.error,
+          errorDetail: inspected.errorDetail,
+          result: inspected.result,
+          request: inspected.request,
+          actualModel: inspected.actualModel,
+          steps: inspected.steps,
+        };
+      }
+      if (found) {
+        setHistoryRun(found);
+        setErrorBanner(null);
+      } else if (!liveMatchesRunRef.current) {
+        setErrorBanner(formatRemoteErrorMessage(new Error('NOT_FOUND'), language));
+      }
+
+      // Attach live streaming if active, or reconcile stale live stream state when already terminal.
       const fetchedStatus = found?.status ?? '';
-      const fetchedIsActive =
-        fetchedStatus === 'running' ||
-        fetchedStatus === 'queued' ||
-        fetchedStatus === 'preparing' ||
-        fetchedStatus === 'waiting_approval' ||
-        fetchedStatus === 'waiting_input';
+      const fetchedIsActive = isRunStatusActive(fetchedStatus);
       if (fetchedIsActive) {
         await attachFlowRun(runId, flowId, {
           status: fetchedStatus,
@@ -188,6 +219,8 @@ export default function FlowRunDetailScreen() {
               ? (found.result.stepResults as Record<string, unknown>)
               : undefined,
         });
+      } else if (found) {
+        reconcileTerminalRun(runId, found);
       }
 
       // Load historical Flow definition snapshot if this run executed on an older version
@@ -195,7 +228,7 @@ export default function FlowRunDetailScreen() {
         typeof found?.result?.definitionVersion === 'number' ? found.result.definitionVersion : undefined;
       if (runDefVersion && resolvedFlow && runDefVersion !== resolvedFlow.version) {
         const oldDef = await getFlowVersion(flowId, runDefVersion).catch(() => null);
-        setHistoricalFlowDef(oldDef);
+        if (seq === loadSeqRef.current) setHistoricalFlowDef(oldDef);
       } else {
         setHistoricalFlowDef(null);
       }
@@ -204,20 +237,29 @@ export default function FlowRunDetailScreen() {
         listRunArtifacts(runId).catch(() => []),
         listTurnChanges({ flowId }).catch(() => []),
       ]);
+      if (seq !== loadSeqRef.current) return;
       setArtifacts(arts);
       setTurnChanges(changes.filter((c) => !c.runId || c.runId === runId));
+    } catch (err) {
+      if (seq === loadSeqRef.current) {
+        setErrorBanner(formatRemoteErrorMessage(err, language));
+      }
     } finally {
-      setRefreshing(false);
+      if (seq === loadSeqRef.current) {
+        setRefreshing(false);
+      }
     }
   }, [
     flowId,
     runId,
-    getFlowDetail,
     inspectRunDetail,
+    getFlow,
     attachFlowRun,
+    reconcileTerminalRun,
     getFlowVersion,
     listRunArtifacts,
     listTurnChanges,
+    language,
   ]);
 
   useEffect(() => {
@@ -226,10 +268,10 @@ export default function FlowRunDetailScreen() {
 
   // Refresh once a live run settles into history
   useEffect(() => {
-    if (isViewingLive && !isActive) {
+    if (liveMatchesRun && !isRunStatusActive(liveRun?.status)) {
       void loadRun();
     }
-  }, [isViewingLive, isActive, loadRun]);
+  }, [liveMatchesRun, liveRun?.status, loadRun]);
 
   const stepResults = useMemo<Record<string, FlowStepExecutionState>>(() => {
     if (isViewingLive && liveRun?.stepResults && typeof liveRun.stepResults === 'object') {
@@ -262,11 +304,31 @@ export default function FlowRunDetailScreen() {
     return count;
   }, [stepResults]);
 
-  const outputText =
-    (isViewingLive ? liveRun?.text : undefined) ??
-    historyRun?.text ??
-    (typeof historyRun?.result?.text === 'string' ? historyRun.result.text : undefined);
-  const errorText = historyRun?.error;
+  const outputText = pickNonEmpty(
+    isViewingLive ? liveRun?.text : undefined,
+    historyRun?.text,
+    typeof historyRun?.result?.text === 'string' ? historyRun.result.text : undefined,
+    liveMatchesRun ? liveRun?.text : undefined,
+  );
+  const activityReasoning = pickNonEmpty(
+    isViewingLive ? liveRun?.reasoningText : undefined,
+    historyRun?.reasoning,
+    liveMatchesRun ? liveRun?.reasoningText : undefined,
+  );
+  const activitySteps = useMemo<RunActivityStep[]>(() => {
+    if (isViewingLive && liveRun?.steps.length) return liveRun.steps;
+    const fromHistory = normalizeHistorySteps(historyRun?.steps);
+    if (fromHistory.length > 0) return fromHistory;
+    return liveMatchesRun && liveRun?.steps.length ? liveRun.steps : [];
+  }, [historyRun?.steps, isViewingLive, liveMatchesRun, liveRun?.steps]);
+  const errorText = historyRun?.error ?? (liveMatchesRun ? liveRun?.error : undefined);
+  const errorDetailObj =
+    historyRun?.errorDetail && typeof historyRun.errorDetail === 'object'
+      ? historyRun.errorDetail
+      : liveMatchesRun && liveRun?.errorDetail && typeof liveRun.errorDetail === 'object'
+        ? liveRun.errorDetail
+        : undefined;
+  const friendlyErrorMessage = errorText ? formatRemoteErrorMessage({ code: errorText }, language) : null;
   const inputJson = redactInput(historyRun?.request?.input);
   const defVersion =
     typeof historyRun?.result?.definitionVersion === 'number'
@@ -455,8 +517,74 @@ export default function FlowRunDetailScreen() {
         </View>
 
         {errorBanner || errorText ? (
-          <View style={[styles.card, { backgroundColor: theme.colors.dangerBg, borderColor: theme.colors.danger }]}>
-            <Text style={{ color: theme.colors.dangerFg, fontSize: 13 }}>{errorBanner ?? errorText}</Text>
+          <View
+            style={[styles.card, { backgroundColor: theme.colors.quiet, borderColor: theme.colors.border, gap: 10 }]}
+          >
+            <View style={{ flexDirection: 'row', alignItems: 'flex-start', gap: 10 }}>
+              <View style={{ paddingTop: 2 }}>
+                <Reicon name="alertCircle" color={theme.colors.dangerFg} size={17} boxSize={20} />
+              </View>
+              <View style={{ flex: 1, gap: 4 }}>
+                <Text style={{ color: theme.colors.text, fontSize: 13.5, fontWeight: '600', lineHeight: 19 }}>
+                  {errorBanner ?? friendlyErrorMessage ?? errorText}
+                </Text>
+                <View style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 12, marginTop: 2 }}>
+                  {errorBanner ? (
+                    <Pressable
+                      onPress={() => void loadRun()}
+                      hitSlop={6}
+                      style={[
+                        styles.retryChip,
+                        { backgroundColor: theme.colors.surface, borderColor: theme.colors.border },
+                      ]}
+                    >
+                      <Text style={{ color: theme.colors.text, fontSize: 12, fontWeight: '600' }}>
+                        {tMobile(language, 'common.action.retry')}
+                      </Text>
+                    </Pressable>
+                  ) : null}
+                  {errorText ? (
+                    <Pressable
+                      onPress={() => setShowTechDetails((prev) => !prev)}
+                      hitSlop={6}
+                      style={{ alignSelf: 'flex-start' }}
+                    >
+                      <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '500' }}>
+                        {showTechDetails
+                          ? `${tMobile(language, 'errors.turn.technicalDetails')} ▴`
+                          : `${tMobile(language, 'errors.turn.technicalDetails')} ▾`}
+                      </Text>
+                    </Pressable>
+                  ) : null}
+                </View>
+              </View>
+            </View>
+            {showTechDetails && errorText ? (
+              <View style={[styles.codeBox, { backgroundColor: theme.colors.codeBg }]}>
+                <Text
+                  style={{
+                    color: theme.colors.codeText,
+                    fontFamily: theme.typography.fontMono,
+                    fontSize: 11.5,
+                    lineHeight: 17,
+                  }}
+                  selectable
+                >
+                  {[
+                    `code: ${errorText}`,
+                    typeof errorDetailObj?.errRef === 'string' ? `ref: ${errorDetailObj.errRef}` : null,
+                    typeof errorDetailObj?.reason === 'string' && errorDetailObj.reason !== errorText
+                      ? `reason: ${errorDetailObj.reason}`
+                      : null,
+                    typeof historyRun?.actualModel?.modelId === 'string'
+                      ? `model: ${historyRun.actualModel.modelId}`
+                      : null,
+                  ]
+                    .filter(Boolean)
+                    .join('\n')}
+                </Text>
+              </View>
+            ) : null}
           </View>
         ) : null}
 
@@ -472,16 +600,16 @@ export default function FlowRunDetailScreen() {
           />
         ))}
 
-        {/* Live streaming tool activity */}
-        {isViewingLive && liveRun && (liveRun.reasoningText || liveRun.steps.length > 0) ? (
+        {/* Live or historical reasoning & tool activity */}
+        {activityReasoning || activitySteps.length > 0 ? (
           <View style={[styles.card, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border }]}>
             <RunActivityPanel
               language={language}
-              reasoningText={liveRun.reasoningText}
-              steps={liveRun.steps}
-              active
-              hasFinalText={Boolean(liveRun.text?.trim())}
-              runId={liveRun.runId}
+              reasoningText={activityReasoning}
+              steps={activitySteps}
+              active={isActive}
+              hasFinalText={Boolean(outputText?.trim())}
+              runId={runId}
             />
           </View>
         ) : null}
@@ -725,204 +853,161 @@ export default function FlowRunDetailScreen() {
         </View>
       ) : null}
 
-      {/* Redacted Inputs Modal */}
-      <SafeModal
+      {/* Redacted Inputs Sheet */}
+      <KeyboardAwareBottomSheet
         visible={showInputsModal}
-        transparent
-        animationType="fade"
-        onRequestClose={() => setShowInputsModal(false)}
+        onClose={() => setShowInputsModal(false)}
+        maxHeightRatio={0.7}
       >
-        {() => (
-          <Pressable
-            style={[
-              styles.backdrop,
-              adaptive.useCenteredModal ? { justifyContent: 'center', alignItems: 'center' } : null,
-            ]}
-            onPress={() => setShowInputsModal(false)}
-          >
-            <Pressable
-              onPress={() => {}}
-              style={[
-                styles.sheet,
-                {
-                  backgroundColor: theme.colors.surface,
-                  borderColor: theme.colors.border,
-                  width: adaptive.useCenteredModal ? adaptive.modalCardWidth : '100%',
-                },
-              ]}
+        <View style={[styles.sheetHead, { borderBottomColor: theme.colors.border }]}>
+          <Text style={{ color: theme.colors.text, fontSize: 15.5, fontWeight: '700' }}>
+            {tMobile(language, 'mobile.flows.runInputs')}
+          </Text>
+          <Pressable onPress={() => setShowInputsModal(false)} hitSlop={8}>
+            <Reicon name="x" color={theme.colors.muted} size={17} />
+          </Pressable>
+        </View>
+        <ScrollView
+          style={{ flexShrink: 1 }}
+          contentContainerStyle={{ padding: 16, paddingBottom: Math.max(insets.bottom, 16) }}
+          nestedScrollEnabled
+          showsVerticalScrollIndicator
+        >
+          <View style={[styles.codeBox, { backgroundColor: theme.colors.codeBg }]}>
+            <Text
+              style={{
+                color: theme.colors.codeText,
+                fontFamily: theme.typography.fontMono,
+                fontSize: 12,
+                lineHeight: 18,
+              }}
+              selectable
             >
-              <View style={[styles.sheetHead, { borderBottomColor: theme.colors.border }]}>
-                <Text style={{ color: theme.colors.text, fontSize: 15.5, fontWeight: '700' }}>
-                  {tMobile(language, 'mobile.flows.runInputs')}
-                </Text>
-                <Pressable onPress={() => setShowInputsModal(false)} hitSlop={8}>
-                  <Reicon name="x" color={theme.colors.muted} size={17} />
-                </Pressable>
-              </View>
-              <ScrollView style={{ maxHeight: 360 }} contentContainerStyle={{ padding: 16 }}>
-                <View style={[styles.codeBox, { backgroundColor: theme.colors.codeBg }]}>
+              {inputJson}
+            </Text>
+          </View>
+        </ScrollView>
+      </KeyboardAwareBottomSheet>
+
+      {/* Assistant / Group Chat Handoff Sheet */}
+      <KeyboardAwareBottomSheet
+        visible={showHandoffModal}
+        onClose={() => setShowHandoffModal(false)}
+        maxHeightRatio={0.8}
+      >
+        <View style={[styles.sheetHead, { borderBottomColor: theme.colors.border }]}>
+          <View style={{ flex: 1, gap: 2 }}>
+            <Text style={{ color: theme.colors.text, fontSize: 15.5, fontWeight: '700' }}>
+              {translateMobile(language, 'flowHandoffBot')}
+            </Text>
+            <Text style={{ color: theme.colors.muted, fontSize: 12 }}>
+              {tMobile(language, 'mobile.flows.handoffDestination')}
+            </Text>
+          </View>
+          <Pressable onPress={() => setShowHandoffModal(false)} hitSlop={8}>
+            <Reicon name="x" color={theme.colors.muted} size={17} />
+          </Pressable>
+        </View>
+
+        {activeBots.length > 0 && activeGroups.length > 0 ? (
+          <View style={[styles.segTrack, { backgroundColor: theme.colors.quiet, marginHorizontal: 14, marginTop: 10 }]}>
+            {(
+              [
+                ['bot', tMobile(language, 'domain.nav.bot')],
+                ['group', tMobile(language, 'mobile.flows.handoffGroupChat')],
+              ] as const
+            ).map(([kind, label]) => {
+              const active = effectiveHandoffKind === kind;
+              return (
+                <Pressable
+                  key={kind}
+                  onPress={() => setHandoffTargetKind(kind)}
+                  style={[styles.segItem, active ? { backgroundColor: theme.colors.surface } : null]}
+                >
                   <Text
                     style={{
-                      color: theme.colors.codeText,
-                      fontFamily: theme.typography.fontMono,
-                      fontSize: 12,
-                      lineHeight: 18,
+                      color: active ? theme.colors.text : theme.colors.muted,
+                      fontSize: 12.5,
+                      fontWeight: active ? '600' : '500',
                     }}
-                    selectable
                   >
-                    {inputJson}
+                    {label}
                   </Text>
-                </View>
-              </ScrollView>
-            </Pressable>
-          </Pressable>
-        )}
-      </SafeModal>
+                </Pressable>
+              );
+            })}
+          </View>
+        ) : null}
 
-      {/* Assistant / Group Chat Handoff Modal */}
-      <SafeModal
-        visible={showHandoffModal}
-        transparent
-        animationType="fade"
-        onRequestClose={() => setShowHandoffModal(false)}
-      >
-        {() => (
-          <Pressable
+        <View style={[styles.segTrack, { backgroundColor: theme.colors.quiet, marginHorizontal: 14, marginTop: 8 }]}>
+          {(
+            [
+              ['new', tMobile(language, 'mobile.flows.newConversation')],
+              ['latest', tMobile(language, 'mobile.flows.latestConversation')],
+            ] as const
+          ).map(([sm, label]) => {
+            const active = handoffSessionMode === sm;
+            return (
+              <Pressable
+                key={sm}
+                onPress={() => setHandoffSessionMode(sm)}
+                style={[styles.segItem, active ? { backgroundColor: theme.colors.surface } : null]}
+              >
+                <Text
+                  style={{
+                    color: active ? theme.colors.text : theme.colors.muted,
+                    fontSize: 12.5,
+                    fontWeight: active ? '600' : '500',
+                  }}
+                >
+                  {label}
+                </Text>
+              </Pressable>
+            );
+          })}
+        </View>
+
+        <View style={{ paddingHorizontal: 14, paddingTop: 10 }}>
+          <TextInput
+            value={handoffNote}
+            onChangeText={setHandoffNote}
+            placeholder={tMobile(language, 'mobile.flows.handoffNotePlaceholder')}
+            placeholderTextColor={theme.colors.muted}
             style={[
-              styles.backdrop,
-              adaptive.useCenteredModal ? { justifyContent: 'center', alignItems: 'center' } : null,
+              styles.noteInput,
+              {
+                backgroundColor: theme.colors.background,
+                borderColor: theme.colors.border,
+                color: theme.colors.text,
+              },
             ]}
-            onPress={() => setShowHandoffModal(false)}
-          >
+          />
+        </View>
+
+        <ScrollView
+          style={{ flexShrink: 1, marginTop: 6 }}
+          contentContainerStyle={{ paddingBottom: Math.max(insets.bottom, 12) }}
+          nestedScrollEnabled
+          keyboardShouldPersistTaps="handled"
+        >
+          {(effectiveHandoffKind === 'group' ? activeGroups : activeBots).map((target, idx) => (
             <Pressable
-              onPress={() => {}}
+              key={target.id}
+              onPress={() => void handleHandoffTarget(target.id)}
               style={[
-                styles.sheet,
+                styles.sheetRow,
                 {
-                  backgroundColor: theme.colors.surface,
-                  borderColor: theme.colors.border,
-                  width: adaptive.useCenteredModal ? adaptive.modalCardWidth : '100%',
+                  borderTopWidth: idx === 0 ? 0 : StyleSheet.hairlineWidth,
+                  borderTopColor: theme.colors.border,
                 },
               ]}
             >
-              <View style={[styles.sheetHead, { borderBottomColor: theme.colors.border }]}>
-                <View style={{ flex: 1, gap: 2 }}>
-                  <Text style={{ color: theme.colors.text, fontSize: 15.5, fontWeight: '700' }}>
-                    {translateMobile(language, 'flowHandoffBot')}
-                  </Text>
-                  <Text style={{ color: theme.colors.muted, fontSize: 12 }}>
-                    {tMobile(language, 'mobile.flows.handoffDestination')}
-                  </Text>
-                </View>
-                <Pressable onPress={() => setShowHandoffModal(false)} hitSlop={8}>
-                  <Reicon name="x" color={theme.colors.muted} size={17} />
-                </Pressable>
-              </View>
-
-              {activeBots.length > 0 && activeGroups.length > 0 ? (
-                <View
-                  style={[
-                    styles.segTrack,
-                    { backgroundColor: theme.colors.quiet, marginHorizontal: 14, marginTop: 10 },
-                  ]}
-                >
-                  {(
-                    [
-                      ['bot', tMobile(language, 'domain.nav.bot')],
-                      ['group', tMobile(language, 'mobile.flows.handoffGroupChat')],
-                    ] as const
-                  ).map(([kind, label]) => {
-                    const active = effectiveHandoffKind === kind;
-                    return (
-                      <Pressable
-                        key={kind}
-                        onPress={() => setHandoffTargetKind(kind)}
-                        style={[styles.segItem, active ? { backgroundColor: theme.colors.surface } : null]}
-                      >
-                        <Text
-                          style={{
-                            color: active ? theme.colors.text : theme.colors.muted,
-                            fontSize: 12.5,
-                            fontWeight: active ? '600' : '500',
-                          }}
-                        >
-                          {label}
-                        </Text>
-                      </Pressable>
-                    );
-                  })}
-                </View>
-              ) : null}
-
-              <View
-                style={[styles.segTrack, { backgroundColor: theme.colors.quiet, marginHorizontal: 14, marginTop: 8 }]}
-              >
-                {(
-                  [
-                    ['new', tMobile(language, 'mobile.flows.newConversation')],
-                    ['latest', tMobile(language, 'mobile.flows.latestConversation')],
-                  ] as const
-                ).map(([sm, label]) => {
-                  const active = handoffSessionMode === sm;
-                  return (
-                    <Pressable
-                      key={sm}
-                      onPress={() => setHandoffSessionMode(sm)}
-                      style={[styles.segItem, active ? { backgroundColor: theme.colors.surface } : null]}
-                    >
-                      <Text
-                        style={{
-                          color: active ? theme.colors.text : theme.colors.muted,
-                          fontSize: 12.5,
-                          fontWeight: active ? '600' : '500',
-                        }}
-                      >
-                        {label}
-                      </Text>
-                    </Pressable>
-                  );
-                })}
-              </View>
-
-              <View style={{ paddingHorizontal: 14, paddingTop: 10 }}>
-                <TextInput
-                  value={handoffNote}
-                  onChangeText={setHandoffNote}
-                  placeholder={tMobile(language, 'mobile.flows.handoffNotePlaceholder')}
-                  placeholderTextColor={theme.colors.muted}
-                  style={[
-                    styles.noteInput,
-                    {
-                      backgroundColor: theme.colors.background,
-                      borderColor: theme.colors.border,
-                      color: theme.colors.text,
-                    },
-                  ]}
-                />
-              </View>
-
-              <ScrollView style={{ maxHeight: 280, marginTop: 6 }}>
-                {(effectiveHandoffKind === 'group' ? activeGroups : activeBots).map((target, idx) => (
-                  <Pressable
-                    key={target.id}
-                    onPress={() => void handleHandoffTarget(target.id)}
-                    style={[
-                      styles.sheetRow,
-                      {
-                        borderTopWidth: idx === 0 ? 0 : StyleSheet.hairlineWidth,
-                        borderTopColor: theme.colors.border,
-                      },
-                    ]}
-                  >
-                    <Text style={{ color: theme.colors.text, fontSize: 15, fontWeight: '500' }}>{target.name}</Text>
-                    <Reicon name="chevronRight" color={theme.colors.muted} size={15} boxSize={18} />
-                  </Pressable>
-                ))}
-              </ScrollView>
+              <Text style={{ color: theme.colors.text, fontSize: 15, fontWeight: '500' }}>{target.name}</Text>
+              <Reicon name="chevronRight" color={theme.colors.muted} size={15} boxSize={18} />
             </Pressable>
-          </Pressable>
-        )}
-      </SafeModal>
+          ))}
+        </ScrollView>
+      </KeyboardAwareBottomSheet>
 
       <UnifiedDiffModal
         visible={showDiffModal}
@@ -1073,5 +1158,11 @@ const styles = StyleSheet.create({
     paddingHorizontal: 12,
     paddingVertical: 9,
     fontSize: 13.5,
+  },
+  retryChip: {
+    borderWidth: StyleSheet.hairlineWidth,
+    borderRadius: 999,
+    paddingHorizontal: 12,
+    paddingVertical: 5,
   },
 });

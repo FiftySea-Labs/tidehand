@@ -35,7 +35,7 @@ import { AttentionCard, InteractiveUiBlockCard } from '../../../src/components/A
 import { ChatNavigationSheet } from '../../../src/components/ChatNavigationSheet';
 import { ConnectionDot } from '../../../src/components/ConnectionDot';
 import { GroupInspectorModal } from '../../../src/components/GroupChatModals';
-import { useKeyboardHeight } from '../../../src/components/KeyboardAwareBottomSheet';
+import { KeyboardAwareBottomSheet, useKeyboardHeight } from '../../../src/components/KeyboardAwareBottomSheet';
 import { LiquidGlassSurface } from '../../../src/components/LiquidGlassSurface';
 import { MobileChatNavPill } from '../../../src/components/MobileChatNavPill';
 import { MobileMentionPalette } from '../../../src/components/MobileMentionPalette';
@@ -44,7 +44,7 @@ import { Reicon } from '../../../src/components/Reicon';
 import { useAdaptiveLayout } from '../../../src/components/ResponsiveLayout';
 import { RichMessageContent } from '../../../src/components/RichMessageContent';
 import { RunActivityPanel } from '../../../src/components/RunActivityPanel';
-import { SafeModal, useRetainedModalValue } from '../../../src/components/SafeModal';
+import { useRetainedModalValue } from '../../../src/components/SafeModal';
 import { useRemoteActions } from '../../../src/context/RemoteAppContext';
 import { createModalTransitionController } from '../../../src/features/ui/modalTransition';
 import type { MobileBotSummary } from '../../../src/features/bots/botChatStore';
@@ -1454,92 +1454,72 @@ export default function GroupChatScreen() {
       </View>
 
       {/* Group message action menu (Copy / Quote / Retry) */}
-      <SafeModal
+      <KeyboardAwareBottomSheet
         visible={Boolean(actionMsg)}
-        transparent
-        animationType="fade"
-        onRequestClose={() => setActionMsg(null)}
+        onClose={() => setActionMsg(null)}
         onDismiss={() => {
           clearRetainedActionMsg();
           modalTransitionRef.current.notifyDismissed();
         }}
+        maxWidth={460}
+        maxHeightRatio={0.65}
       >
-        {() => {
+        {(() => {
           const menuMsg = retainedActionMsg;
           return (
-            <Pressable
-              style={[
-                styles.sheetBackdrop,
-                adaptive.useCenteredModal ? { justifyContent: 'center', alignItems: 'center' } : null,
-              ]}
-              onPress={() => setActionMsg(null)}
-            >
+            <ScrollView style={{ flexShrink: 1 }} nestedScrollEnabled>
               <Pressable
-                onPress={() => {}}
-                style={[
-                  styles.sheet,
-                  {
-                    backgroundColor: theme.colors.surface,
-                    borderColor: theme.colors.border,
-                    width: adaptive.useCenteredModal ? Math.min(460, adaptive.modalCardWidth) : '100%',
-                  },
-                ]}
+                onPress={async () => {
+                  if (menuMsg?.text) {
+                    await Clipboard.setStringAsync(renderMobileMentionText(menuMsg.text)).catch(() => {});
+                    flashNotice(tMobile(language, 'mobile.bots.messageCopied'));
+                  }
+                  setActionMsg(null);
+                }}
+                style={styles.sheetRow}
               >
+                <Text style={{ color: theme.colors.text, fontSize: 15, fontWeight: '500' }}>
+                  {tMobile(language, 'mobile.bots.copyText')}
+                </Text>
+              </Pressable>
+              {writable && menuMsg ? (
                 <Pressable
-                  onPress={async () => {
-                    if (menuMsg?.text) {
-                      await Clipboard.setStringAsync(renderMobileMentionText(menuMsg.text)).catch(() => {});
-                      flashNotice(tMobile(language, 'mobile.bots.messageCopied'));
-                    }
+                  onPress={() => {
+                    setReplyTo(menuMsg);
                     setActionMsg(null);
+                    modalTransitionRef.current.scheduleAfterDismiss(() => inputRef.current?.focus());
                   }}
-                  style={styles.sheetRow}
+                  style={[
+                    styles.sheetRow,
+                    { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: theme.colors.border },
+                  ]}
                 >
                   <Text style={{ color: theme.colors.text, fontSize: 15, fontWeight: '500' }}>
-                    {tMobile(language, 'mobile.bots.copyText')}
+                    {tMobile(language, 'mobile.bots.quoteReply')}
                   </Text>
                 </Pressable>
-                {writable && menuMsg ? (
-                  <Pressable
-                    onPress={() => {
-                      setReplyTo(menuMsg);
-                      setActionMsg(null);
-                      modalTransitionRef.current.scheduleAfterDismiss(() => inputRef.current?.focus());
-                    }}
-                    style={[
-                      styles.sheetRow,
-                      { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: theme.colors.border },
-                    ]}
-                  >
-                    <Text style={{ color: theme.colors.text, fontSize: 15, fontWeight: '500' }}>
-                      {tMobile(language, 'mobile.bots.quoteReply')}
-                    </Text>
-                  </Pressable>
-                ) : null}
-                {writable && menuMsg?.sender.kind === 'bot' && menuMsg.runId ? (
-                  <Pressable
-                    onPress={() => {
-                      const rid = menuMsg.runId!;
-                      setActionMsg(null);
-                      void retryGroupMemberRun(rid).catch((err) =>
-                        flashNotice(formatRemoteErrorMessage(err, language)),
-                      );
-                    }}
-                    style={[
-                      styles.sheetRow,
-                      { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: theme.colors.border },
-                    ]}
-                  >
-                    <Text style={{ color: theme.colors.text, fontSize: 15, fontWeight: '500' }}>
-                      {tMobile(language, 'mobile.bots.retryThisBotReply')}
-                    </Text>
-                  </Pressable>
-                ) : null}
-              </Pressable>
-            </Pressable>
+              ) : null}
+              {writable && menuMsg?.sender.kind === 'bot' && menuMsg.runId ? (
+                <Pressable
+                  onPress={() => {
+                    const rid = menuMsg.runId!;
+                    setActionMsg(null);
+                    void retryGroupMemberRun(rid).catch((err) => flashNotice(formatRemoteErrorMessage(err, language)));
+                  }}
+                  style={[
+                    styles.sheetRow,
+                    { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: theme.colors.border },
+                  ]}
+                >
+                  <Text style={{ color: theme.colors.text, fontSize: 15, fontWeight: '500' }}>
+                    {tMobile(language, 'mobile.bots.retryThisBotReply')}
+                  </Text>
+                </Pressable>
+              ) : null}
+            </ScrollView>
           );
-        }}
-      </SafeModal>
+        })()}
+      </KeyboardAwareBottomSheet>
 
       <GroupInspectorModal
         visible={showInspector}

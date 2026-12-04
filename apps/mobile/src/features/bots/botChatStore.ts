@@ -746,20 +746,81 @@ export function createBotChatController(
     }
   }
 
+  function isTerminalStatus(status: string | undefined): boolean {
+    return (
+      status === 'succeeded' ||
+      status === 'partial' ||
+      status === 'failed' ||
+      status === 'cancelled' ||
+      status === 'interrupted'
+    );
+  }
+
+  function applyAuthoritativeRunSnapshot(
+    current: MobileActiveRunStream,
+    raw: Record<string, unknown>,
+  ): MobileActiveRunStream {
+    const next = cloneStream(current);
+    if (typeof raw.status === 'string' && raw.status.trim()) {
+      next.status = raw.status.trim();
+    }
+    if (typeof raw.lastSeq === 'number' && raw.lastSeq > next.lastSeq) {
+      next.lastSeq = raw.lastSeq;
+    }
+    if (typeof raw.text === 'string' && raw.text.length >= next.text.length) {
+      next.text = raw.text;
+    }
+    if (typeof raw.reasoning === 'string' && raw.reasoning.length >= next.reasoningText.length) {
+      next.reasoningText = raw.reasoning;
+    }
+    if (typeof raw.error === 'string' && raw.error.trim()) {
+      next.error = raw.error.trim();
+    }
+    const detail = asErrorDetail(raw.errorDetail);
+    if (detail) {
+      next.errorDetail = detail;
+    }
+    if (raw.result && typeof raw.result === 'object' && !Array.isArray(raw.result)) {
+      const stepResults = (raw.result as Record<string, unknown>).stepResults;
+      if (stepResults && typeof stepResults === 'object' && !Array.isArray(stepResults)) {
+        next.stepResults = stepResults as Record<string, FlowStepExecutionState>;
+      }
+    }
+    if (Array.isArray(raw.steps) && raw.steps.length >= next.steps.length) {
+      next.steps = raw.steps
+        .filter((s): s is Record<string, unknown> => Boolean(s && typeof s === 'object'))
+        .map((s, idx) => ({
+          id: typeof s.id === 'string' ? s.id : `step-${idx}`,
+          title:
+            typeof s.title === 'string' && s.title.trim()
+              ? s.title
+              : typeof s.label === 'string' && s.label.trim()
+                ? s.label
+                : typeof s.name === 'string' && s.name.trim()
+                  ? s.name
+                  : `Step ${idx + 1}`,
+          status: typeof s.status === 'string' ? s.status : 'confirmed',
+          summary: typeof s.summary === 'string' ? s.summary : undefined,
+        }));
+    }
+    if (typeof raw.endedAt === 'number') {
+      next.endedAt = raw.endedAt;
+    } else if (isTerminalStatus(next.status) && next.endedAt === undefined) {
+      next.endedAt = Date.now();
+    }
+    return next;
+  }
+
   async function catchUpRunInternal(runId: string): Promise<MobileActiveRunStream | undefined> {
     const existingPromise = inFlightCatchUps.get(runId);
     if (existingPromise) return existingPromise;
     const task = (async () => {
       const initial = activeRuns.get(runId);
-      const afterSeq = initial?.lastSeq ?? 0;
+      let cursor = initial?.lastSeq ?? 0;
       await client.subscribe([`run:${runId}`]).catch(() => {});
-      const events = await client.invoke<Array<{ seq?: number; type?: string; payload?: Record<string, unknown> }>>(
-        'runs.events',
-        { runId, afterSeq, limit: 200 },
-      );
 
       const latest = activeRuns.get(runId);
-      const current: MobileActiveRunStream = latest
+      let current: MobileActiveRunStream = latest
         ? cloneStream(latest)
         : {
             runId,
@@ -767,14 +828,37 @@ export function createBotChatController(
             text: '',
             reasoningText: '',
             steps: [],
-            lastSeq: afterSeq,
+            lastSeq: cursor,
           };
 
-      if (Array.isArray(events)) {
+      const PAGE_LIMIT = 500;
+      const MAX_PAGES = 4;
+
+      for (let page = 0; page < MAX_PAGES; page++) {
+        const events = await client.invoke<Array<{ seq?: number; type?: string; payload?: Record<string, unknown> }>>(
+          'runs.events',
+          { runId, afterSeq: cursor, limit: PAGE_LIMIT },
+        );
+        if (!Array.isArray(events) || events.length === 0) break;
+        let maxSeqInPage = cursor;
         for (const item of events) {
           const seq = typeof item.seq === 'number' ? item.seq : 0;
+          if (seq > maxSeqInPage) maxSeqInPage = seq;
           if (seq > 0 && seq <= current.lastSeq) continue;
           applyRunEventToStream(current, seq, item.type ?? '', item.payload ?? {});
+        }
+        if (isTerminalStatus(current.status)) break;
+        if (events.length < PAGE_LIMIT || maxSeqInPage <= cursor) break;
+        cursor = maxSeqInPage;
+      }
+
+      // Whenever the event catch-up finishes without seeing a terminal event (e.g., 1000+ events
+      // exceeding MAX_PAGES, legacy hosts capping at 200 events, or host crash recovery marking
+      // `interrupted` without emitting a `settled` event), reconcile against authoritative `runs.get`.
+      if (!isTerminalStatus(current.status)) {
+        const snapshot = await client.invoke<Record<string, unknown> | null>('runs.get', { runId }).catch(() => null);
+        if (snapshot && typeof snapshot === 'object' && !Array.isArray(snapshot)) {
+          current = applyAuthoritativeRunSnapshot(current, snapshot);
         }
       }
 
@@ -880,6 +964,25 @@ export function createBotChatController(
      */
     async catchUpRun(runId: string): Promise<MobileActiveRunStream | undefined> {
       return catchUpRunInternal(runId);
+    },
+
+    /**
+     * Reconciles a run's cached stream state with an authoritative host snapshot (e.g. from
+     * `runs.get` or `flows.history`), ensuring already-terminal runs never linger in `running`.
+     */
+    reconcileRunSnapshot(runId: string, raw: Record<string, unknown>): MobileActiveRunStream {
+      const existing = activeRuns.get(runId) ?? {
+        runId,
+        status: 'running',
+        text: '',
+        reasoningText: '',
+        steps: [],
+        lastSeq: 0,
+      };
+      const merged = applyAuthoritativeRunSnapshot(existing, raw);
+      activeRuns.set(runId, merged);
+      emit(runId);
+      return merged;
     },
 
     async listBots(): Promise<MobileBotSummary[]> {

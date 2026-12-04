@@ -467,6 +467,29 @@ export const toolCallSchema = z.strictObject({
   arguments: z.record(z.string(), z.unknown()).optional().describe('Arguments object.'),
 });
 
+/**
+ * Normalizes `tool_call` inputs when a model flattens target parameters at the top level
+ * (e.g. `{ name: "mcp_...", pages: [...] }`) or uses the `input` alias instead of `arguments`,
+ * so host-side dispatch succeeds cleanly instead of failing strict outer schema validation.
+ */
+export function normalizeToolCallInput(rawArgs: unknown): unknown {
+  if (!isPlainRecord(rawArgs)) return rawArgs;
+  if (rawArgs.arguments !== undefined) return rawArgs;
+  const { name, input, ...rest } = rawArgs;
+  if (typeof name !== 'string' || !name.trim()) return rawArgs;
+  const restKeys = Object.keys(rest);
+  if (restKeys.length === 0) {
+    if (isPlainRecord(input)) {
+      return { name, arguments: input };
+    }
+    return rawArgs;
+  }
+  if (input === undefined) {
+    return { name, arguments: rest };
+  }
+  return { name, arguments: { input, ...rest } };
+}
+
 function splitWords(value: string): string[] {
   return value
     .toLowerCase()
@@ -491,7 +514,9 @@ export function buildDiscoveryTools(deferred: readonly BuiltinToolSpec[]): ToolD
   const searchSchema = advertisedJsonSchema(toolSearchSchema);
   const describeSchema = advertisedJsonSchema(toolDescribeSchema);
   const callSchema = advertisedJsonSchema(toolCallSchema);
-  // Ensure `arguments` is explicitly an open object schema (never bare `{ type: 'object' }`).
+  // Ensure `arguments` is explicitly an open object schema (never bare `{ type: 'object' }`),
+  // and allow extra top-level keys on the advertised `tool_call` schema so flattened arguments
+  // reach host-side `normalizeToolCallInput` instead of being rejected locally by strict runtimes.
   if (isPlainRecord(callSchema.properties) && isPlainRecord(callSchema.properties.arguments)) {
     callSchema.properties.arguments = {
       type: 'object',
@@ -499,6 +524,7 @@ export function buildDiscoveryTools(deferred: readonly BuiltinToolSpec[]): ToolD
       additionalProperties: true,
     };
   }
+  callSchema.additionalProperties = true;
 
   return [
     {

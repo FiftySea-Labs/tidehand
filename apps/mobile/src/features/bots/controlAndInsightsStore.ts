@@ -356,12 +356,14 @@ export interface MobileRewindPreview {
 export interface MobileRunInspectDetail {
   id: string;
   status: string;
+  lastSeq?: number;
   createdAt?: number;
   startedAt?: number;
   endedAt?: number;
   text?: string;
   reasoning?: string;
   error?: string;
+  errorDetail?: Record<string, unknown>;
   result?: Record<string, unknown>;
   request?: {
     trigger?: string;

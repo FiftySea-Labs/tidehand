@@ -58,20 +58,30 @@ export interface MobileFlowHandoffLink {
 export interface MobileFlowRunRecord {
   id: string;
   status: string;
+  lastSeq?: number;
   createdAt: number;
   startedAt?: number;
   endedAt?: number;
   updatedAt?: number;
   text?: string;
+  reasoning?: string;
   error?: string;
-  errorDetail?: string;
+  errorDetail?: string | Record<string, unknown>;
   request?: {
     trigger?: string;
     input?: Record<string, unknown>;
   };
   actualModel?: Record<string, unknown>;
   result?: Record<string, unknown>;
-  steps?: Array<{ id?: string; title?: string; status?: string; summary?: string }>;
+  steps?: Array<{
+    id?: string;
+    name?: string;
+    label?: string;
+    title?: string;
+    status?: string;
+    summary?: string;
+    error?: string;
+  }>;
 }
 
 export interface MobileFlowGroup {
@@ -293,13 +303,31 @@ export function createFlowController(
       return formatRemoteScheduleHuman(rule, lang);
     },
 
-    async getFlowDetail(flowId: string): Promise<{ flow: MobileFlowSummary; history: MobileFlowRunRecord[] }> {
-      const [rawFlow, history] = await Promise.all([
+    async getFlow(flowId: string): Promise<MobileFlowSummary> {
+      const rawFlow = await client.invoke<unknown>('flows.get', { flowId });
+      return normalizeMobileFlow(rawFlow) ?? { id: flowId, version: 1, name: flowId };
+    },
+
+    async listFlowHistory(flowId: string, limit = 20): Promise<MobileFlowRunRecord[]> {
+      const history = await client.invoke<MobileFlowRunRecord[]>('flows.history', { flowId, limit });
+      return Array.isArray(history) ? history : [];
+    },
+
+    async getFlowDetail(
+      flowId: string,
+    ): Promise<{ flow: MobileFlowSummary; history: MobileFlowRunRecord[]; historyError?: unknown }> {
+      const [flowRes, historyRes] = await Promise.allSettled([
         client.invoke<unknown>('flows.get', { flowId }),
         client.invoke<MobileFlowRunRecord[]>('flows.history', { flowId, limit: 20 }),
       ]);
-      const flow = normalizeMobileFlow(rawFlow) ?? { id: flowId, version: 1, name: flowId };
-      return { flow, history: Array.isArray(history) ? history : [] };
+      if (flowRes.status === 'rejected') {
+        throw flowRes.reason;
+      }
+      const flow = normalizeMobileFlow(flowRes.value) ?? { id: flowId, version: 1, name: flowId };
+      if (historyRes.status === 'rejected') {
+        return { flow, history: [], historyError: historyRes.reason };
+      }
+      return { flow, history: Array.isArray(historyRes.value) ? historyRes.value : [] };
     },
 
     async getFlowVersion(flowId: string, version: number): Promise<MobileFlowSummary | null> {

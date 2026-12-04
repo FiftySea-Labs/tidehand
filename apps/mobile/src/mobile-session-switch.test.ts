@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -162,6 +162,36 @@ test('KeyboardAwareBottomSheet uses sibling backdrop Pressable + plain View shee
 
   // Backdrop Pressable must be self-closing (sibling, never enclosing children)
   assert.match(sheetSrc, /<Pressable[\s\S]*?style=\{styles\.backdrop\}[\s\S]*?\/>/);
+});
+
+test('Zero nested no-op <Pressable onPress={() => {}}> sheets exist anywhere in apps/mobile/{app,src} and FlowDefinitionModal is scrollable', () => {
+  const collectTsx = (dir: string): string[] => {
+    const out: string[] = [];
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const full = join(dir, entry.name);
+      if (entry.isDirectory()) out.push(...collectTsx(full));
+      else if (entry.isFile() && entry.name.endsWith('.tsx')) out.push(full);
+    }
+    return out;
+  };
+  const files = [...collectTsx(join(mobileRoot, 'app')), ...collectTsx(join(mobileRoot, 'src'))];
+  const offenders: string[] = [];
+  for (const file of files) {
+    const src = readFileSync(file, 'utf8');
+    if (/<Pressable[^>]*onPress=\{\(\)\s*=>\s*\{\}\}/m.test(src)) {
+      offenders.push(file.slice(mobileRoot.length + 1));
+    }
+  }
+  assert.deepEqual(
+    offenders,
+    [],
+    `Nested no-op <Pressable onPress={() => {}}> wrappers break iOS ScrollView gestures: ${offenders.join(', ')}`,
+  );
+
+  const flowDefSrc = readFileSync(join(mobileRoot, 'src/components/FlowStructuredResult.tsx'), 'utf8');
+  assert.match(flowDefSrc, /<KeyboardAwareBottomSheet[\s\S]*testID="flow\.definitionSheet"/);
+  assert.match(flowDefSrc, /nestedScrollEnabled/);
+  assert.doesNotMatch(flowDefSrc, /maxHeight:\s*520/);
 });
 
 test('SessionSwitcherModal renders full-row selectable Pressable with sibling Rename/Archive controls', () => {
