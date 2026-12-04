@@ -1310,7 +1310,7 @@ test('PR #75 CR hardening: Read-Only Heartbeat hard guard on trusted BOT, post-d
     assert.equal(mcpSrv.calls.length, callsBefore, 'Read-Only Heartbeat must never execute escalated MCP tool');
 
     // AC-H3: In-flight discover() cannot overwrite store when config version changes before reconcile
-    const staleMcp = createMcp(store, undefined, { httpDiscoverCacheMs: 0 });
+    const staleMcp = createMcp(store, undefined, undefined, { httpDiscoverCacheMs: 0 });
     const staleFound = staleMcp.find(inspectQ)!;
     // Mutate server version & clear tools RIGHT DURING tools/list (after connect() passed!)
     mcpSrv.setOnNextToolsList(() => {
