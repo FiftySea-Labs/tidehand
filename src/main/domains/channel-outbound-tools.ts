@@ -40,7 +40,7 @@ export interface ChannelBridge {
 
 export const channelListTargetsSchema = z.strictObject({
   platform: z
-    .enum(['feishu', 'telegram', 'slack', 'discord', 'dingtalk', 'wecom'])
+    .enum(['feishu', 'telegram', 'slack', 'discord', 'dingtalk', 'wecom', 'weixin'])
     .optional()
     .describe('Optional platform filter.'),
 });
@@ -60,11 +60,11 @@ export const CHANNEL_LIST_TARGETS_SPEC: BuiltinToolSpec = defineBuiltinTool({
   name: 'channel_list_targets',
   domain: 'channel',
   description:
-    'List connected external IM channels (Feishu, Telegram, Slack, Discord, DingTalk, WeCom) and their authorized destination chatIds (owner DM and bound groups; read-only).',
+    'List connected external IM channels (Feishu, Telegram, Slack, Discord, DingTalk, WeCom, Personal WeChat) and their authorized destination chatIds (owner DM and bound groups; read-only).',
   guidance:
     'Always call channel_list_targets before channel_send_message to discover valid channelId and authorized chatId pairs.',
   searchAlias:
-    'channel_list_targets list im channels feishu telegram slack discord dingtalk wecom 外部通道 飞书 微信群 列表',
+    'channel_list_targets list im channels feishu telegram slack discord dingtalk wecom weixin wechat 外部通道 飞书 微信 列表',
   schema: channelListTargetsSchema,
   annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   approvalTier: 'L0_auto',
@@ -75,11 +75,11 @@ export const CHANNEL_SEND_MESSAGE_SPEC: BuiltinToolSpec = defineBuiltinTool({
   name: 'channel_send_message',
   domain: 'channel',
   description:
-    'Send a proactive text message to an authorized external IM channel target (Feishu, Telegram, Slack, Discord, DingTalk, WeCom) with automatic secret redaction and F10 confirmation.',
+    'Send a proactive text message to an authorized external IM channel target (Feishu, Telegram, Slack, Discord, DingTalk, WeCom, Personal WeChat) with automatic secret redaction and F10 confirmation.',
   guidance:
     'Only send to channelId + chatId pairs returned by channel_list_targets. Never include secrets or tokens in outbound messages.',
   searchAlias:
-    'channel_send_message post_message send im feishu telegram slack discord 推送消息 发飞书 发群消息 外部IM',
+    'channel_send_message post_message send im feishu telegram slack discord weixin wechat 推送消息 发飞书 发微信 外部IM',
   schema: channelSendMessageSchema,
   annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
   approvalTier: 'L2_confirm',

@@ -1,5 +1,5 @@
 import type { DesktopTranslate } from '@tidehand/i18n/desktop';
-import { createSignal, For, onCleanup, Show } from 'solid-js';
+import { createEffect, createSignal, For, onCleanup, Show } from 'solid-js';
 import { createHostQuery, invoke, refreshHostViews } from '../../app/host';
 import { RemoteLockBox, useRemoteContext } from '../../app/remote-context';
 import { usePreferences } from '../../i18n/preferences';
@@ -9,10 +9,14 @@ import type { Bot } from '../bots/live-types';
 import type { ChannelItem } from './capability-types';
 import { InboundWebhooksSection } from './InboundWebhooksSection';
 
-type PlatformKind = 'feishu' | 'telegram' | 'slack' | 'discord' | 'dingtalk' | 'wecom';
+type PlatformKind = 'weixin' | 'feishu' | 'telegram' | 'slack' | 'discord' | 'dingtalk' | 'wecom';
+
+type EditorTarget = PlatformKind | { channel: ChannelItem; autoQr?: boolean };
 
 function platformBadge(item: ChannelItem, t: DesktopTranslate): string {
   switch (item.platform) {
+    case 'weixin':
+      return t('desktop.settingsRemote.weixin');
     case 'feishu':
       return item.feishuDomain === 'lark' ? 'Lark WS' : t('desktop.settingsRemote.feishuWs');
     case 'telegram':
@@ -30,6 +34,8 @@ function platformBadge(item: ChannelItem, t: DesktopTranslate): string {
 
 function defaultChannelName(platform: PlatformKind, t: DesktopTranslate): string {
   switch (platform) {
+    case 'weixin':
+      return t('desktop.settingsRemote.weixinPersonal');
     case 'feishu':
       return t('desktop.settingsRemote.feishuBot');
     case 'telegram':
@@ -57,7 +63,7 @@ export function ChannelSettings() {
   const remote = useRemoteContext();
   const channels = createHostQuery<ChannelItem[]>('channels.list', () => (remote.isRemote() ? undefined : {}), true);
   const bots = createHostQuery<Bot[]>('bots.list', () => ({}), true);
-  const [editor, setEditor] = createSignal<ChannelItem | PlatformKind>();
+  const [editor, setEditor] = createSignal<EditorTarget>();
 
   const botName = (botId?: string) => bots.data()?.find((bot) => bot.id === botId)?.name;
 
@@ -67,7 +73,7 @@ export function ChannelSettings() {
         <div class="model-settings-top">
           <h2>{t('desktop.base.channels')}</h2>
           <RemoteLockBox inline class="live-actions model-settings-actions">
-            <Action primary icon="plus" onClick={() => setEditor('feishu')}>
+            <Action primary icon="plus" onClick={() => setEditor('weixin')}>
               {t('desktop.base.addChannel')}
             </Action>
           </RemoteLockBox>
@@ -83,6 +89,18 @@ export function ChannelSettings() {
           fallback={
             <Show when={!channels.loading()}>
               <ul class="apps-catalog-grid">
+                <li class="apps-catalog-row">
+                  <div class="apps-catalog-main">
+                    <div class="apps-catalog-title">
+                      <strong>{t('desktop.settingsRemote.weixinPersonal')}</strong>
+                      <span class="status-chip">{t('desktop.settingsRemote.weixinQrBadge')}</span>
+                    </div>
+                    <p class="muted">{t('desktop.settingsRemote.weixinCatalogDesc')}</p>
+                  </div>
+                  <div class="apps-catalog-actions">
+                    <Action onClick={() => setEditor('weixin')}>{t('common.action.connect')}</Action>
+                  </div>
+                </li>
                 <li class="apps-catalog-row">
                   <div class="apps-catalog-main">
                     <div class="apps-catalog-title">
@@ -182,15 +200,28 @@ export function ChannelSettings() {
                       ? t('desktop.settingsRemote.defaultBot', { defaultBotId: botName(item.defaultBotId) ?? '' })
                       : t('desktop.settingsRemote.noDefaultBotSelected')}
                     {' · '}
-                    {item.groupPolicy === 'mention_only'
-                      ? t('desktop.settingsRemote.groupMentionOwnerDmApproval')
-                      : t('desktop.settingsRemote.groupsDisabled')}
+                    {item.platform === 'weixin'
+                      ? t('desktop.settingsRemote.weixinDmOnlySummary')
+                      : item.groupPolicy === 'mention_only'
+                        ? t('desktop.settingsRemote.groupMentionOwnerDmApproval')
+                        : t('desktop.settingsRemote.groupsDisabled')}
                   </p>
-                  <Show when={item.errorCode}>
-                    <ErrorNotice error={item.errorCode} />
+                  <Show when={item.errorCode ?? item.lastDeliveryError}>
+                    {(code) => (
+                      <div class="weixin-error-recovery">
+                        <ErrorNotice error={code()} />
+                        <Show when={item.platform === 'weixin' && item.errorCode === 'WEIXIN_SESSION_EXPIRED'}>
+                          <div class="live-actions">
+                            <Action primary onClick={() => setEditor({ channel: item, autoQr: true })}>
+                              {t('desktop.settingsRemote.weixinRescanQr')}
+                            </Action>
+                          </div>
+                        </Show>
+                      </div>
+                    )}
                   </Show>
                   <div class="live-actions row-secondary">
-                    <Action onClick={() => setEditor(item)}>{t('desktop.base.edit')}</Action>
+                    <Action onClick={() => setEditor({ channel: item })}>{t('desktop.base.edit')}</Action>
                     <CommandButton
                       action="channels.reconnect"
                       label={t('desktop.settingsRemote.reconnect')}
@@ -228,8 +259,9 @@ export function ChannelSettings() {
       <Show when={editor()} keyed>
         {(current) => (
           <ChannelEditorModal
-            initialPlatform={typeof current === 'string' ? current : current.platform}
-            channel={typeof current === 'string' ? undefined : current}
+            initialPlatform={typeof current === 'string' ? current : current.channel.platform}
+            channel={typeof current === 'string' ? undefined : current.channel}
+            autoQr={typeof current !== 'string' && current.autoQr === true}
             bots={bots.data() ?? []}
             onClose={() => {
               setEditor(undefined);
@@ -246,6 +278,7 @@ export function ChannelSettings() {
 function ChannelEditorModal(props: {
   initialPlatform: PlatformKind;
   channel?: ChannelItem;
+  autoQr?: boolean;
   bots: Bot[];
   onClose: () => void;
 }) {
@@ -268,6 +301,23 @@ function ChannelEditorModal(props: {
   const [qrError, setQrError] = createSignal<string>();
   let qrPollTimer: ReturnType<typeof setInterval> | undefined;
 
+  const [wxQrState, setWxQrState] = createSignal<{
+    runId: number;
+    status: 'pending' | 'scanned' | 'verify_required' | 'connecting' | 'connected' | 'expired' | 'cancelled' | 'error';
+    qrDataUrl?: string;
+    expiresAt?: number;
+    channelId?: string;
+    errorCode?: string;
+    verifyRetry?: boolean;
+  }>();
+  const [wxQrLoading, setWxQrLoading] = createSignal(false);
+  const [wxQrError, setWxQrError] = createSignal<string>();
+  const [wxVerifyCode, setWxVerifyCode] = createSignal('');
+  const [wxVerifySubmitting, setWxVerifySubmitting] = createSignal(false);
+  let wxQrPollTimer: ReturnType<typeof setInterval> | undefined;
+  let disposed = false;
+  let wxAttemptSeq = 0;
+
   function stopQrPolling() {
     if (qrPollTimer) {
       clearInterval(qrPollTimer);
@@ -284,9 +334,108 @@ function ChannelEditorModal(props: {
     setQrState(undefined);
   }
 
+  function stopWxQrPolling() {
+    if (wxQrPollTimer) {
+      clearInterval(wxQrPollTimer);
+      wxQrPollTimer = undefined;
+    }
+  }
+
+  function cancelWxQrSession() {
+    wxAttemptSeq += 1;
+    stopWxQrPolling();
+    const current = wxQrState();
+    const inFlight = wxQrLoading();
+    if (
+      inFlight ||
+      (current &&
+        (current.status === 'pending' ||
+          current.status === 'scanned' ||
+          current.status === 'verify_required' ||
+          current.status === 'connecting'))
+    ) {
+      void invoke('channels.weixin.qrCancel', current ? { runId: current.runId } : {}).catch(() => {});
+    }
+    setWxQrState(undefined);
+    setWxVerifyCode('');
+  }
+
   onCleanup(() => {
+    disposed = true;
     cancelQrSession();
+    cancelWxQrSession();
   });
+
+  async function startWeixinQr() {
+    cancelWxQrSession();
+    const attempt = ++wxAttemptSeq;
+    setWxQrLoading(true);
+    setWxQrError(undefined);
+    try {
+      const started = await invoke<NonNullable<ReturnType<typeof wxQrState>>>('channels.weixin.qrBegin', {
+        channelId: props.channel?.id,
+        name: name().trim() || defaultChannelName('weixin', t),
+        defaultBotId: defaultBotId() || undefined,
+        pushSchedules: pushSchedules(),
+        pushScheduleApprovals: pushScheduleApprovals(),
+        pushFollowUps: pushFollowUps(),
+        weixinQuoteCacheEnabled: weixinQuoteCacheEnabled(),
+      });
+      if (disposed || attempt !== wxAttemptSeq) {
+        if (started.status !== 'cancelled') {
+          void invoke('channels.weixin.qrCancel', { runId: started.runId }).catch(() => {});
+        }
+        return;
+      }
+      if (started.status === 'cancelled') return;
+      setWxQrState(started);
+      wxQrPollTimer = setInterval(() => {
+        if (disposed || attempt !== wxAttemptSeq) {
+          stopWxQrPolling();
+          return;
+        }
+        void invoke<ReturnType<typeof wxQrState> | null>('channels.weixin.qrStatus', { runId: started.runId })
+          .then((next) => {
+            if (disposed || attempt !== wxAttemptSeq || !next) return;
+            setWxQrState(next);
+            if (next.status === 'connected') {
+              stopWxQrPolling();
+              props.onClose();
+            } else if (next.status === 'expired' || next.status === 'cancelled' || next.status === 'error') {
+              stopWxQrPolling();
+            }
+          })
+          .catch(() => {});
+      }, 1500);
+    } catch (err) {
+      if (disposed || attempt !== wxAttemptSeq) return;
+      setWxQrError(err instanceof Error ? err.message : 'WEIXIN_NETWORK_OFFLINE');
+    } finally {
+      if (!disposed && attempt === wxAttemptSeq) {
+        setWxQrLoading(false);
+      }
+    }
+  }
+
+  async function submitWeixinVerifyCode() {
+    const current = wxQrState();
+    const code = wxVerifyCode().trim();
+    if (!current || !code) return;
+    setWxVerifySubmitting(true);
+    setWxQrError(undefined);
+    try {
+      const next = await invoke<NonNullable<ReturnType<typeof wxQrState>>>('channels.weixin.qrSubmitCode', {
+        runId: current.runId,
+        code,
+      });
+      setWxQrState(next);
+      setWxVerifyCode('');
+    } catch (err) {
+      setWxQrError(err instanceof Error ? err.message : 'WEIXIN_PROTOCOL_ERROR');
+    } finally {
+      setWxVerifySubmitting(false);
+    }
+  }
 
   async function startFeishuQr() {
     cancelQrSession();
@@ -341,15 +490,57 @@ function ChannelEditorModal(props: {
   const [pushSchedules, setPushSchedules] = createSignal(props.channel?.pushSchedules ?? true);
   const [pushScheduleApprovals, setPushScheduleApprovals] = createSignal(props.channel?.pushScheduleApprovals ?? false);
   const [pushFollowUps, setPushFollowUps] = createSignal(props.channel?.pushFollowUps ?? true);
+  const [weixinQuoteCacheEnabled, setWeixinQuoteCacheEnabled] = createSignal(
+    props.channel?.weixinQuoteCacheEnabled ?? true,
+  );
   const [ownerUserId, setOwnerUserId] = createSignal(props.channel?.ownerUserId ?? '');
+
+  let autoQrTriggered = false;
+  createEffect(
+    () => Boolean(props.autoQr && platform() === 'weixin'),
+    (shouldStart) => {
+      if (shouldStart && !autoQrTriggered) {
+        autoQrTriggered = true;
+        void startWeixinQr();
+      }
+    },
+  );
+
+  // Keep an active QR registration's commit metadata synchronized with form edits.
+  createEffect(
+    () => {
+      const current = wxQrState();
+      if (
+        !current ||
+        (current.status !== 'pending' && current.status !== 'scanned' && current.status !== 'verify_required')
+      ) {
+        return undefined;
+      }
+      return {
+        runId: current.runId,
+        name: name().trim() || defaultChannelName('weixin', t),
+        defaultBotId: defaultBotId(),
+        pushSchedules: pushSchedules(),
+        pushScheduleApprovals: pushScheduleApprovals(),
+        pushFollowUps: pushFollowUps(),
+        weixinQuoteCacheEnabled: weixinQuoteCacheEnabled(),
+      };
+    },
+    (patch) => {
+      if (!patch || disposed) return;
+      void invoke('channels.weixin.qrUpdateOptions', patch).catch(() => {});
+    },
+  );
 
   const isWebhookPlatform = () => platform() === 'dingtalk' || platform() === 'wecom';
   const hasCredentialsInput = () =>
-    platform() === 'feishu'
-      ? Boolean(appId().trim() && appSecret().trim())
-      : isWebhookPlatform()
-        ? Boolean(webhookUrl().trim())
-        : Boolean(botToken().trim());
+    platform() === 'weixin'
+      ? false
+      : platform() === 'feishu'
+        ? Boolean(appId().trim() && appSecret().trim())
+        : isWebhookPlatform()
+          ? Boolean(webhookUrl().trim())
+          : Boolean(botToken().trim());
   const canSubmit = () => Boolean(name().trim()) && (Boolean(props.channel) || hasCredentialsInput());
 
   return (
@@ -359,6 +550,7 @@ function ChannelEditorModal(props: {
     >
       <LiveForm
         disabled={!canSubmit()}
+        hideSubmit={!props.channel && platform() === 'weixin'}
         onSubmit={() => {
           const creds = hasCredentialsInput()
             ? platform() === 'feishu'
@@ -378,11 +570,12 @@ function ChannelEditorModal(props: {
             platform: platform(),
             name: name().trim(),
             defaultBotId: defaultBotId(),
-            groupPolicy: groupPolicy(),
+            groupPolicy: platform() === 'weixin' ? 'disabled' : groupPolicy(),
             pushSchedules: pushSchedules(),
             pushScheduleApprovals: pushScheduleApprovals(),
             pushFollowUps: pushFollowUps(),
             ...(platform() === 'feishu' ? { feishuDomain: feishuDomain() } : {}),
+            ...(platform() === 'weixin' ? { weixinQuoteCacheEnabled: weixinQuoteCacheEnabled() } : {}),
             ...(creds ? { credentials: creds } : {}),
             ...(ownerUserId().trim() !== (props.channel?.ownerUserId ?? '')
               ? { ownerUserId: ownerUserId().trim() }
@@ -397,10 +590,13 @@ function ChannelEditorModal(props: {
             value={platform()}
             onChange={(value) => {
               const next = value as PlatformKind;
+              cancelQrSession();
+              cancelWxQrSession();
               setPlatform(next);
               setName(defaultChannelName(next, t));
             }}
             items={[
+              { value: 'weixin', label: t('desktop.settingsRemote.weixinPersonal') },
               { value: 'feishu', label: t('desktop.settingsRemote.feishuLark') },
               { value: 'telegram', label: 'Telegram' },
               { value: 'slack', label: 'Slack' },
@@ -414,143 +610,215 @@ function ChannelEditorModal(props: {
         <Field label={t('desktop.base.name')} required value={name()} onInput={setName} />
 
         <Show
-          when={platform() === 'feishu'}
+          when={platform() === 'weixin'}
           fallback={
             <Show
-              when={isWebhookPlatform()}
+              when={platform() === 'feishu'}
               fallback={
-                <Field
-                  label={
-                    platform() === 'slack'
-                      ? 'Bot User OAuth Token (xoxb-…)'
-                      : platform() === 'discord'
-                        ? 'Discord Bot Token'
-                        : t('desktop.settingsRemote.botTokenBotfather')
+                <Show
+                  when={isWebhookPlatform()}
+                  fallback={
+                    <Field
+                      label={
+                        platform() === 'slack'
+                          ? 'Bot User OAuth Token (xoxb-…)'
+                          : platform() === 'discord'
+                            ? 'Discord Bot Token'
+                            : t('desktop.settingsRemote.botTokenBotfather')
+                      }
+                      type="password"
+                      required={!props.channel}
+                      value={botToken()}
+                      onInput={setBotToken}
+                      placeholder={props.channel ? t('desktop.settingsRemote.leaveEmptyToKeepSaved') : ''}
+                    />
                   }
-                  type="password"
-                  required={!props.channel}
-                  value={botToken()}
-                  onInput={setBotToken}
-                  placeholder={props.channel ? t('desktop.settingsRemote.leaveEmptyToKeepSaved') : ''}
-                />
+                >
+                  <Field
+                    label={t('desktop.settingsRemote.webhookUrlHttps')}
+                    type="url"
+                    required={!props.channel}
+                    value={webhookUrl()}
+                    onInput={setWebhookUrl}
+                    placeholder={
+                      platform() === 'dingtalk'
+                        ? 'https://oapi.dingtalk.com/robot/send?access_token=...'
+                        : 'https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=...'
+                    }
+                  />
+                  <Show when={platform() === 'dingtalk'}>
+                    <Field
+                      label={t('desktop.settingsRemote.signingSecretOptional')}
+                      type="password"
+                      value={webhookSecret()}
+                      onInput={setWebhookSecret}
+                      placeholder="SEC..."
+                    />
+                  </Show>
+                </Show>
               }
             >
-              <Field
-                label={t('desktop.settingsRemote.webhookUrlHttps')}
-                type="url"
-                required={!props.channel}
-                value={webhookUrl()}
-                onInput={setWebhookUrl}
-                placeholder={
-                  platform() === 'dingtalk'
-                    ? 'https://oapi.dingtalk.com/robot/send?access_token=...'
-                    : 'https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=...'
+              <div class="field">
+                <span>{t('desktop.settingsRemote.region')}</span>
+                <ChoiceGroup
+                  label={t('desktop.settingsRemote.region')}
+                  value={feishuDomain()}
+                  onChange={setFeishuDomain}
+                  items={[
+                    { value: 'feishu', label: t('desktop.settingsRemote.feishuChina') },
+                    { value: 'lark', label: 'Lark (Global)' },
+                  ]}
+                />
+              </div>
+              <div class="field">
+                <span>{t('desktop.settingsRemote.connectionMethod')}</span>
+                <ChoiceGroup
+                  label={t('desktop.settingsRemote.connectionMethod')}
+                  value={feishuAuthMode()}
+                  onChange={(mode) => {
+                    setFeishuAuthMode(mode);
+                    if (mode === 'manual') cancelQrSession();
+                  }}
+                  items={[
+                    { value: 'qr', label: t('desktop.settingsRemote.scanQrRecommended') },
+                    { value: 'manual', label: t('desktop.settingsRemote.manualAppIdSecret') },
+                  ]}
+                />
+              </div>
+              <Show
+                when={feishuAuthMode() === 'manual'}
+                fallback={
+                  <div class="feishu-qr-box">
+                    <Show
+                      when={qrState()?.qrDataUrl}
+                      fallback={
+                        <div class="feishu-qr-empty">
+                          <p class="muted">{t('desktop.settingsRemote.scanWithFeishuOrLark')}</p>
+                          <Action primary disabled={qrLoading()} onClick={() => void startFeishuQr()}>
+                            {qrLoading()
+                              ? t('desktop.settingsRemote.generatingQr')
+                              : t('desktop.settingsRemote.generateQrCode')}
+                          </Action>
+                        </div>
+                      }
+                    >
+                      {(qrUrl) => (
+                        <div class="feishu-qr-active">
+                          <img class="feishu-qr-img" src={qrUrl()} alt={t('desktop.settingsRemote.feishuQrCode')} />
+                          <div class="feishu-qr-info">
+                            <strong>
+                              {qrState()?.status === 'connecting'
+                                ? t('desktop.settingsRemote.authorizedConnecting')
+                                : qrState()?.status === 'expired'
+                                  ? t('desktop.settingsRemote.qrCodeExpired')
+                                  : qrState()?.status === 'denied'
+                                    ? t('desktop.settingsRemote.authorizationDeclined')
+                                    : qrState()?.status === 'error'
+                                      ? t('desktop.settingsRemote.bindingFailed')
+                                      : t('desktop.settingsRemote.scanWithFeishuLark')}
+                            </strong>
+                            <Show when={qrState()?.userCode}>
+                              <span class="muted">
+                                {t('desktop.settingsRemote.code')} <code>{qrState()!.userCode}</code>
+                              </span>
+                            </Show>
+                            <div class="live-actions">
+                              <Action onClick={() => void startFeishuQr()}>
+                                {t('desktop.settingsRemote.refreshQr')}
+                              </Action>
+                              <Action onClick={cancelQrSession}>{t('common.action.cancel')}</Action>
+                            </div>
+                          </div>
+                        </div>
+                      )}
+                    </Show>
+                    <Show when={qrError() ?? qrState()?.errorCode}>{(err) => <ErrorNotice error={err()} />}</Show>
+                  </div>
                 }
-              />
-              <Show when={platform() === 'dingtalk'}>
+              >
                 <Field
-                  label={t('desktop.settingsRemote.signingSecretOptional')}
+                  label="App ID"
+                  required={!props.channel}
+                  value={appId()}
+                  onInput={setAppId}
+                  placeholder={props.channel ? t('desktop.settingsRemote.leaveEmptyToKeepSaved2') : 'cli_...'}
+                />
+                <Field
+                  label="App Secret"
                   type="password"
-                  value={webhookSecret()}
-                  onInput={setWebhookSecret}
-                  placeholder="SEC..."
+                  required={!props.channel}
+                  value={appSecret()}
+                  onInput={setAppSecret}
+                  placeholder={props.channel ? t('desktop.settingsRemote.leaveEmptyToKeepSaved3') : ''}
                 />
               </Show>
             </Show>
           }
         >
-          <div class="field">
-            <span>{t('desktop.settingsRemote.region')}</span>
-            <ChoiceGroup
-              label={t('desktop.settingsRemote.region')}
-              value={feishuDomain()}
-              onChange={setFeishuDomain}
-              items={[
-                { value: 'feishu', label: t('desktop.settingsRemote.feishuChina') },
-                { value: 'lark', label: 'Lark (Global)' },
-              ]}
-            />
-          </div>
-          <div class="field">
-            <span>{t('desktop.settingsRemote.connectionMethod')}</span>
-            <ChoiceGroup
-              label={t('desktop.settingsRemote.connectionMethod')}
-              value={feishuAuthMode()}
-              onChange={(mode) => {
-                setFeishuAuthMode(mode);
-                if (mode === 'manual') cancelQrSession();
-              }}
-              items={[
-                { value: 'qr', label: t('desktop.settingsRemote.scanQrRecommended') },
-                { value: 'manual', label: t('desktop.settingsRemote.manualAppIdSecret') },
-              ]}
-            />
-          </div>
-          <Show
-            when={feishuAuthMode() === 'manual'}
-            fallback={
-              <div class="feishu-qr-box">
-                <Show
-                  when={qrState()?.qrDataUrl}
-                  fallback={
-                    <div class="feishu-qr-empty">
-                      <p class="muted">{t('desktop.settingsRemote.scanWithFeishuOrLark')}</p>
-                      <Action primary disabled={qrLoading()} onClick={() => void startFeishuQr()}>
-                        {qrLoading()
-                          ? t('desktop.settingsRemote.generatingQr')
-                          : t('desktop.settingsRemote.generateQrCode')}
-                      </Action>
-                    </div>
-                  }
-                >
-                  {(qrUrl) => (
-                    <div class="feishu-qr-active">
-                      <img class="feishu-qr-img" src={qrUrl()} alt={t('desktop.settingsRemote.feishuQrCode')} />
-                      <div class="feishu-qr-info">
-                        <strong>
-                          {qrState()?.status === 'connecting'
-                            ? t('desktop.settingsRemote.authorizedConnecting')
-                            : qrState()?.status === 'expired'
+          <div class="feishu-qr-box">
+            <Show
+              when={wxQrState()?.qrDataUrl}
+              fallback={
+                <div class="feishu-qr-empty">
+                  <p class="muted">{t('desktop.settingsRemote.weixinScanHint')}</p>
+                  <Action primary disabled={wxQrLoading()} onClick={() => void startWeixinQr()}>
+                    {wxQrLoading()
+                      ? t('desktop.settingsRemote.generatingQr')
+                      : props.channel
+                        ? t('desktop.settingsRemote.weixinRescanQr')
+                        : t('desktop.settingsRemote.generateQrCode')}
+                  </Action>
+                </div>
+              }
+            >
+              {(qrUrl) => (
+                <div class="feishu-qr-active">
+                  <img class="feishu-qr-img" src={qrUrl()} alt={t('desktop.settingsRemote.weixinQrCode')} />
+                  <div class="feishu-qr-info">
+                    <strong>
+                      {wxQrState()?.status === 'connecting'
+                        ? t('desktop.settingsRemote.authorizedConnecting')
+                        : wxQrState()?.status === 'scanned'
+                          ? t('desktop.settingsRemote.weixinScannedConfirm')
+                          : wxQrState()?.status === 'verify_required'
+                            ? wxQrState()?.verifyRetry
+                              ? t('desktop.settingsRemote.weixinVerifyRetry')
+                              : t('desktop.settingsRemote.weixinVerifyRequired')
+                            : wxQrState()?.status === 'expired'
                               ? t('desktop.settingsRemote.qrCodeExpired')
-                              : qrState()?.status === 'denied'
-                                ? t('desktop.settingsRemote.authorizationDeclined')
-                                : qrState()?.status === 'error'
-                                  ? t('desktop.settingsRemote.bindingFailed')
-                                  : t('desktop.settingsRemote.scanWithFeishuLark')}
-                        </strong>
-                        <Show when={qrState()?.userCode}>
-                          <span class="muted">
-                            {t('desktop.settingsRemote.code')} <code>{qrState()!.userCode}</code>
-                          </span>
-                        </Show>
-                        <div class="live-actions">
-                          <Action onClick={() => void startFeishuQr()}>{t('desktop.settingsRemote.refreshQr')}</Action>
-                          <Action onClick={cancelQrSession}>{t('common.action.cancel')}</Action>
-                        </div>
+                              : wxQrState()?.status === 'error'
+                                ? t('desktop.settingsRemote.bindingFailed')
+                                : t('desktop.settingsRemote.weixinScanHint')}
+                    </strong>
+                    <Show when={wxQrState()?.status === 'verify_required'}>
+                      <div class="weixin-verify-row">
+                        <input
+                          class="weixin-verify-input"
+                          type="text"
+                          inputmode="numeric"
+                          value={wxVerifyCode()}
+                          onInput={(e) => setWxVerifyCode(e.currentTarget.value)}
+                          placeholder={t('desktop.settingsRemote.weixinVerifyPlaceholder')}
+                        />
+                        <Action
+                          primary
+                          disabled={wxVerifySubmitting() || !wxVerifyCode().trim()}
+                          onClick={() => void submitWeixinVerifyCode()}
+                        >
+                          {t('desktop.settingsRemote.weixinVerifySubmit')}
+                        </Action>
                       </div>
+                    </Show>
+                    <div class="live-actions">
+                      <Action onClick={() => void startWeixinQr()}>{t('desktop.settingsRemote.refreshQr')}</Action>
+                      <Action onClick={cancelWxQrSession}>{t('common.action.cancel')}</Action>
                     </div>
-                  )}
-                </Show>
-                <Show when={qrError() ?? qrState()?.errorCode}>{(err) => <ErrorNotice error={err()} />}</Show>
-              </div>
-            }
-          >
-            <Field
-              label="App ID"
-              required={!props.channel}
-              value={appId()}
-              onInput={setAppId}
-              placeholder={props.channel ? t('desktop.settingsRemote.leaveEmptyToKeepSaved2') : 'cli_...'}
-            />
-            <Field
-              label="App Secret"
-              type="password"
-              required={!props.channel}
-              value={appSecret()}
-              onInput={setAppSecret}
-              placeholder={props.channel ? t('desktop.settingsRemote.leaveEmptyToKeepSaved3') : ''}
-            />
-          </Show>
+                  </div>
+                </div>
+              )}
+            </Show>
+            <Show when={wxQrError() ?? wxQrState()?.errorCode}>{(err) => <ErrorNotice error={err()} />}</Show>
+          </div>
         </Show>
 
         <SelectField
@@ -563,22 +831,33 @@ function ChannelEditorModal(props: {
           ]}
         />
 
-        <div class="field">
-          <span>{t('desktop.settingsRemote.groupChats')}</span>
-          <ChoiceGroup
-            label={t('desktop.settingsRemote.groupChats')}
-            value={groupPolicy()}
-            onChange={setGroupPolicy}
-            items={[
-              { value: 'mention_only', label: t('desktop.settingsRemote.mentionOnly') },
-              { value: 'disabled', label: t('desktop.settingsRemote.disabled') },
-            ]}
-          />
-        </div>
+        <Show
+          when={platform() === 'weixin'}
+          fallback={
+            <div class="field">
+              <span>{t('desktop.settingsRemote.groupChats')}</span>
+              <ChoiceGroup
+                label={t('desktop.settingsRemote.groupChats')}
+                value={groupPolicy()}
+                onChange={setGroupPolicy}
+                items={[
+                  { value: 'mention_only', label: t('desktop.settingsRemote.mentionOnly') },
+                  { value: 'disabled', label: t('desktop.settingsRemote.disabled') },
+                ]}
+              />
+            </div>
+          }
+        >
+          <p class="muted weixin-channel-note">{t('desktop.settingsRemote.weixinDmOnlyNote')}</p>
+        </Show>
 
         <SwitchField
           label={t('desktop.settingsRemote.pushScheduledRunSummaries')}
-          description={t('desktop.settingsRemote.sendRedactedResultsToOwner')}
+          description={
+            platform() === 'weixin'
+              ? t('desktop.settingsRemote.weixinScheduleWindowHint')
+              : t('desktop.settingsRemote.sendRedactedResultsToOwner')
+          }
           checked={pushSchedules()}
           onChange={setPushSchedules}
         />
@@ -596,13 +875,28 @@ function ChannelEditorModal(props: {
 
         <details class="live-disclosure">
           <summary>{t('desktop.settingsRemote.ownerAccessSecurity')}</summary>
-          <p class="muted">{t('desktop.settingsRemote.firstDirectMessageAutomaticallyClaims')}</p>
-          <Field
-            label={t('desktop.settingsRemote.ownerUserIdOptional')}
-            value={ownerUserId()}
-            onInput={setOwnerUserId}
-            placeholder={platform() === 'feishu' ? 'ou_...' : '123456789'}
-          />
+          <Show
+            when={platform() === 'weixin'}
+            fallback={
+              <>
+                <p class="muted">{t('desktop.settingsRemote.firstDirectMessageAutomaticallyClaims')}</p>
+                <Field
+                  label={t('desktop.settingsRemote.ownerUserIdOptional')}
+                  value={ownerUserId()}
+                  onInput={setOwnerUserId}
+                  placeholder={platform() === 'feishu' ? 'ou_...' : '123456789'}
+                />
+              </>
+            }
+          >
+            <p class="muted">{t('desktop.settingsRemote.weixinOwnerAutoNote')}</p>
+            <SwitchField
+              label={t('desktop.settingsRemote.weixinQuoteCacheLabel')}
+              description={t('desktop.settingsRemote.weixinQuoteCacheDesc')}
+              checked={weixinQuoteCacheEnabled()}
+              onChange={setWeixinQuoteCacheEnabled}
+            />
+          </Show>
         </details>
       </LiveForm>
     </Modal>

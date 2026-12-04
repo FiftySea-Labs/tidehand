@@ -954,11 +954,19 @@ export function createRuntime(store: WorkspaceStore, now = Date.now, parallelism
       }
       if (request.parentRunId && !get(request.parentRunId)) throw new HostError('NOT_FOUND');
       const run: Run = { id: randomUUID(), request, status: 'queued', lastSeq: 1, createdAt: now(), text: '' };
+      const queuedEvent = { runId: run.id, seq: 1, type: 'queued', payload: { trigger: request.trigger } };
       store.transaction(() => {
         store.put('runs', run);
         store.put('run_requests', { id: request.requestId, fingerprint, runId: run.id });
-        store.append({ runId: run.id, seq: 1, type: 'queued', payload: { trigger: request.trigger } });
+        store.append(queuedEvent);
       });
+      for (const listener of eventListeners) {
+        try {
+          listener(queuedEvent, run);
+        } catch {
+          /* ignore listener errors */
+        }
+      }
       pump();
       return run;
     },

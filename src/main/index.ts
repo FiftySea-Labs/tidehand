@@ -1040,6 +1040,7 @@ async function startDesktopApp() {
     onResume: () => {
       host?.diagnostics.markResumed();
       host?.resume();
+      host?.onChannelsSystemResume();
       host?.updates.onSystemResume();
       void remoteClients?.onSystemResume();
       syncTrayState();

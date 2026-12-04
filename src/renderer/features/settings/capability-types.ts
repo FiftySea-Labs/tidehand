@@ -196,11 +196,12 @@ export interface ComputerUseSettingsState {
 export interface ChannelItem {
   id: string;
   version: number;
-  platform: 'feishu' | 'telegram' | 'slack' | 'discord' | 'dingtalk' | 'wecom';
+  platform: 'feishu' | 'telegram' | 'slack' | 'discord' | 'dingtalk' | 'wecom' | 'weixin';
   name: string;
   enabled: boolean;
   status: 'idle' | 'connecting' | 'connected' | 'offline' | 'conflict' | 'error';
   errorCode?: string;
+  lastDeliveryError?: string;
   defaultBotId?: string;
   ownerUserId?: string;
   ownerDmChatId?: string;
@@ -210,5 +211,8 @@ export interface ChannelItem {
   pushScheduleApprovals?: boolean;
   pushFollowUps: boolean;
   feishuDomain?: 'feishu' | 'lark';
+  weixinBaseUrl?: string;
+  weixinQuoteCacheEnabled?: boolean;
+  bindingEpoch?: string;
   botIdentity?: { id: string; name?: string; username?: string };
 }

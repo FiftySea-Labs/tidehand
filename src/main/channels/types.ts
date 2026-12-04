@@ -1,6 +1,6 @@
 import type { Item } from '../../shared/host';
 
-export type ChannelPlatform = 'feishu' | 'telegram' | 'slack' | 'discord' | 'dingtalk' | 'wecom';
+export type ChannelPlatform = 'feishu' | 'telegram' | 'slack' | 'discord' | 'dingtalk' | 'wecom' | 'weixin';
 export type ChannelStatus = 'idle' | 'connecting' | 'connected' | 'offline' | 'conflict' | 'error';
 export type ChannelGroupPolicy = 'mention_only' | 'disabled';
 export type FeishuDomainKind = 'feishu' | 'lark';
@@ -18,6 +18,7 @@ export interface ChannelRecord extends Item {
   enabled: boolean;
   status: ChannelStatus;
   errorCode?: string;
+  lastDeliveryError?: string;
   defaultBotId?: string;
   groupBotOverrides?: Record<string, string>;
   ownerUserId?: string;
@@ -28,10 +29,19 @@ export interface ChannelRecord extends Item {
   pushScheduleApprovals?: boolean;
   pushFollowUps: boolean;
   feishuDomain?: FeishuDomainKind;
+  weixinBaseUrl?: string;
+  weixinQuoteCacheEnabled?: boolean;
+  bindingEpoch?: string;
   botIdentity?: ChannelBotIdentity;
   secretRef?: string;
   secretNames: string[];
   updatedAt: number;
+}
+
+export interface InboundChannelQuote {
+  title?: string;
+  text?: string;
+  referencedMessageId?: string;
 }
 
 export interface InboundChannelMessage {
@@ -46,6 +56,9 @@ export interface InboundChannelMessage {
   text: string;
   mentionedBot: boolean;
   replyToBot?: boolean;
+  quote?: InboundChannelQuote;
+  weixinContextToken?: string;
+  unsupportedMediaKinds?: Array<'image' | 'file' | 'video' | 'voice'>;
 }
 
 export interface InboundChannelAction {
@@ -70,6 +83,14 @@ export interface ApprovalCardSpec {
   expiresAt?: number;
 }
 
+export interface ChannelDriverConfig {
+  feishuDomain?: FeishuDomainKind;
+  weixinBaseUrl?: string;
+  weixinQuoteCacheEnabled?: boolean;
+  bindingEpoch?: string;
+  botIdentityId?: string;
+}
+
 export interface ChannelDriverCallbacks {
   onStatus(status: ChannelStatus, errorCode?: string): void;
   onMessage(message: InboundChannelMessage): void | Promise<void>;
@@ -77,13 +98,17 @@ export interface ChannelDriverCallbacks {
 }
 
 export interface ChannelDriver {
+  readonly supportsInteractiveCards?: boolean;
   start(
     credentials: Record<string, string>,
-    config: { feishuDomain?: FeishuDomainKind },
+    config: ChannelDriverConfig,
     callbacks: ChannelDriverCallbacks,
   ): Promise<{ botIdentity?: ChannelBotIdentity }>;
   stop(): Promise<void>;
   sendText(chatId: string, text: string, replyToMessageId?: string): Promise<{ messageId?: string }>;
   sendApprovalCard(chatId: string, spec: ApprovalCardSpec): Promise<{ messageId?: string }>;
   updateApprovalResult?(chatId: string, messageId: string, resolved: 'approved' | 'denied' | 'expired'): Promise<void>;
+  sendTyping?(chatId: string, active: boolean): Promise<void>;
+  triggerReconnect?(): void;
+  onAuthorizedInbound?(chatId: string, contextToken?: string): void;
 }

@@ -3182,6 +3182,30 @@
   flex: 1;
   min-width: 180px;
 }
+.weixin-verify-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.weixin-verify-input {
+  flex: 1;
+  min-width: 0;
+  height: 32px;
+  padding: 0 10px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--ink);
+  font-size: 13px;
+}
+.weixin-channel-note {
+  margin: 0;
+  font-size: 13px;
+}
+.weixin-error-recovery {
+  display: grid;
+  gap: 8px;
+}
 .remote-qr-confirm {
   display: grid;
   gap: 16px;
