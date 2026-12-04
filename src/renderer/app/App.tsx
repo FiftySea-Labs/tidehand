@@ -545,7 +545,35 @@ export function App() {
     }
     return keys;
   });
-  const [seenAtByKey, setSeenAtByKey] = createSignal<ReadonlyMap<string, number>>(new Map());
+  const AVATAR_SEEN_STORAGE_KEY = 'tidehand.avatarSeenAt.v1';
+  const readPersistedSeenAt = (): ReadonlyMap<string, number> => {
+    try {
+      const raw = window.localStorage?.getItem(AVATAR_SEEN_STORAGE_KEY);
+      if (!raw) return new Map();
+      const parsed = JSON.parse(raw) as Record<string, unknown>;
+      const cutoff = Date.now() - 60 * 60 * 1000;
+      const map = new Map<string, number>();
+      for (const [k, v] of Object.entries(parsed)) {
+        if (typeof v === 'number' && Number.isFinite(v) && v >= cutoff) map.set(k, v);
+      }
+      return map;
+    } catch {
+      return new Map();
+    }
+  };
+  const persistSeenAt = (map: ReadonlyMap<string, number>) => {
+    try {
+      const cutoff = Date.now() - 60 * 60 * 1000;
+      const obj: Record<string, number> = {};
+      for (const [k, v] of map.entries()) {
+        if (v >= cutoff) obj[k] = v;
+      }
+      window.localStorage?.setItem(AVATAR_SEEN_STORAGE_KEY, JSON.stringify(obj));
+    } catch {
+      // ignore storage unavailability
+    }
+  };
+  const [seenAtByKey, setSeenAtByKey] = createSignal<ReadonlyMap<string, number>>(readPersistedSeenAt());
   const selectedEntityKey = createMemo(() =>
     selectedBot()
       ? `bot:${selectedBot()}`
@@ -557,7 +585,7 @@ export function App() {
   );
   // Advance the viewed watermark for the currently open BOT / Flow / Group Chat whenever the user
   // selects it or a run finishes while it is open, so the green "done" dot never reappears after
-  // switching away until a genuinely new run finishes.
+  // switching away or reloading until a genuinely new run finishes.
   createEffect(
     () => ({
       key: selectedEntityKey(),
@@ -580,6 +608,7 @@ export function App() {
         if ((prev.get(key) ?? 0) >= watermark) return prev;
         const next = new Map(prev);
         next.set(key, watermark);
+        persistSeenAt(next);
         return next;
       });
     },

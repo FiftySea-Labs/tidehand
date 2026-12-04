@@ -745,3 +745,20 @@ test('Issue #17: runs.cancel aborts active parent run and cascade-cancels non-de
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+// ---------------------------------------------------------------------------
+// Issue #18: Sticky inspector tabs must not flex-shrink to 0px under tall tab content (MemoryPanel)
+// ---------------------------------------------------------------------------
+test('Issue #18: horizontal-scroll tab bars inside flex columns declare flex: none to prevent 0px collapse', () => {
+  const workspaceCss = readFileSync(join(process.cwd(), 'src/renderer/app/workspace/workspace.css'), 'utf8');
+  const inspectorTabsBlock = workspaceCss.match(/\.inspector-tabs\s*\{[^}]+\}/)?.[0] ?? '';
+  assert.ok(inspectorTabsBlock.includes('flex: none'), '.inspector-tabs must declare flex: none');
+  assert.ok(inspectorTabsBlock.includes('overflow-y: hidden'), '.inspector-tabs should set overflow-y: hidden');
+
+  const botsCss = readFileSync(join(process.cwd(), 'src/renderer/features/bots/bots.css'), 'utf8');
+  for (const selector of ['.session-filter-tabs', '.palette-tabs']) {
+    const escaped = selector.replace('.', '\\.');
+    const block = botsCss.match(new RegExp(`${escaped}\\s*\\{[^}]+\\}`))?.[0] ?? '';
+    assert.ok(block.includes('flex: none'), `${selector} must declare flex: none`);
+  }
+});

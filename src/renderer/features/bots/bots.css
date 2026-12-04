@@ -2798,6 +2798,7 @@
 }
 
 .palette-tabs {
+  flex: none;
   display: flex;
   align-items: center;
   gap: 4px;
@@ -3364,6 +3365,7 @@
 }
 
 .session-filter-tabs {
+  flex: none;
   display: flex;
   align-items: center;
   gap: 4px;
