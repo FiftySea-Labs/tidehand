@@ -11,6 +11,19 @@ export interface ActiveSettingsTarget {
 const [activeTarget, setActiveTarget] = createSignal<ActiveSettingsTarget | null>(null);
 let nextNonce = 1;
 
+const SAFE_ANCHOR_ID_RE = /^[A-Za-z0-9._-]{1,96}$/;
+const SAFE_FOCUS_ID_RE = /^[A-Za-z0-9._:-]{1,96}$/;
+
+function sanitizeAnchorId(value: string | null | undefined): string | undefined {
+  if (!value) return undefined;
+  return SAFE_ANCHOR_ID_RE.test(value) ? value : undefined;
+}
+
+function sanitizeFocusId(value: string | null | undefined): string | undefined {
+  if (!value) return undefined;
+  return SAFE_FOCUS_ID_RE.test(value) ? value : undefined;
+}
+
 function prefersReducedMotion(): boolean {
   if (typeof window === 'undefined') return true;
   if (document.documentElement.dataset.motion === 'reduced') return true;
@@ -64,9 +77,9 @@ export function syncSettingsTargetFromHash(): void {
         : segments[1];
   if (!isSettingsPlaceId(candidatePlace)) return;
 
-  const anchorId = query.get('target') ?? undefined;
-  const expandSectionId = query.get('expand') ?? undefined;
-  const focusEntityId = query.get('focus') ?? undefined;
+  const anchorId = sanitizeAnchorId(query.get('target'));
+  const expandSectionId = sanitizeAnchorId(query.get('expand'));
+  const focusEntityId = sanitizeFocusId(query.get('focus'));
   const rawAction = query.get('action');
   const action = rawAction === 'add' || rawAction === 'focus_credential' ? rawAction : undefined;
   if (!anchorId && !expandSectionId && !focusEntityId && !action) return;
@@ -122,16 +135,44 @@ export function createSettingsTargetAnchor(getContainer: () => HTMLElement | und
         if (expiryTimer !== undefined) clearTimeout(expiryTimer);
       };
 
+      const expandCollapsedAncestors = (el: HTMLElement | null) => {
+        if (!el) return;
+        let cur: HTMLElement | null = el;
+        while (cur && container.contains(cur)) {
+          if (cur instanceof HTMLDetailsElement && !cur.open) {
+            cur.open = true;
+          }
+          cur = cur.parentElement;
+        }
+      };
+
+      const expandRequestedSection = () => {
+        const sectionId = req.target.expandSectionId;
+        if (!sectionId) return;
+        const sectionEl = container.querySelector<HTMLElement>(
+          `[data-setting-section="${escapeAttrValue(sectionId)}"]`,
+        );
+        if (!sectionEl) return;
+        if (sectionEl instanceof HTMLDetailsElement && !sectionEl.open) {
+          sectionEl.open = true;
+          return;
+        }
+        const toggle = sectionEl.querySelector<HTMLElement>('[aria-expanded="false"]');
+        if (toggle) toggle.click();
+      };
+
       const findVisibleElement = (id: string | undefined): HTMLElement | null => {
         if (!id) return null;
         const selector = `[data-setting-target="${escapeAttrValue(id)}"]`;
         const el = container.querySelector<HTMLElement>(selector) ?? document.getElementById(id);
         if (!el || !container.contains(el)) return null;
+        expandCollapsedAncestors(el);
         return el.getClientRects().length > 0 ? el : null;
       };
 
       const reveal = () => {
         if (stopped) return;
+        expandRequestedSection();
         const next = findVisibleElement(anchorId) ?? findVisibleElement(fallbackId);
         if (!next) return;
 

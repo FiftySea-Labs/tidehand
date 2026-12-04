@@ -1244,7 +1244,7 @@ export function RemoteSettings(props: { desktop?: boolean }) {
         {(current) => (
           <>
             <div class="settings-rows">
-              <div class="setting-row">
+              <div class="setting-row" data-setting-target="remote.access">
                 <SwitchField
                   label={t('desktop.settingsRemote.allowPhoneRemoteAccess')}
                   checked={current().settings.enabled}
@@ -1541,7 +1541,7 @@ export function RemoteSettings(props: { desktop?: boolean }) {
 
             {/* Section 3: Pending Pairing Approvals */}
             <Show when={current().pendingPairings.length > 0}>
-              <section class="remote-section">
+              <section class="remote-section" data-setting-target="remote.pairing">
                 <div class="remote-section-head">
                   <h3>{t('desktop.settingsRemote.pendingPairingConfirmation')}</h3>
                 </div>
@@ -1670,7 +1670,7 @@ export function RemoteSettings(props: { desktop?: boolean }) {
             </Show>
 
             {/* Section 4: Paired Devices List */}
-            <section class="remote-section">
+            <section class="remote-section" data-setting-target="remote.pairing">
               <div class="remote-section-head">
                 <h3>{t('desktop.settingsRemote.pairedDevices')}</h3>
                 <Show when={current().activeConnections.length > 0}>
@@ -2004,7 +2004,7 @@ export function RemoteSettings(props: { desktop?: boolean }) {
             </section>
 
             {/* Section 6: Read-Only Remote Audit Log (M16 P2) */}
-            <section class="remote-section">
+            <section class="remote-section" data-setting-target="remote.audit">
               <div class="remote-section-head">
                 <h3>{t('desktop.settingsRemote.remoteActivityLog')}</h3>
                 <Action onClick={() => setShowAuditLog((v) => !v)}>

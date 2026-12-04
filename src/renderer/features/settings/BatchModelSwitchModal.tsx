@@ -8,6 +8,7 @@ import { Loading } from '../../ui/live';
 import type { Bot } from '../bots/live-types';
 import {
   type BatchSwitchExecutionResult,
+  type BatchSwitchSummary,
   planBatchModelSwitch,
   runBatchModelSwitch,
   summarizeBatchModelSwitch,
@@ -25,23 +26,24 @@ export function BatchModelSwitchModal(props: { initialTarget?: ModelSelection; o
   const [selectedIds, setSelectedIds] = createSignal<Set<string>>(new Set());
   const [running, setRunning] = createSignal(false);
   const [results, setResults] = createSignal<BatchSwitchExecutionResult[] | null>(null);
-  const [undone, setUndone] = createSignal(false);
+  const [undoSummary, setUndoSummary] = createSignal<BatchSwitchSummary | null>(null);
 
   const activeBots = createMemo(() => (bots.data() ?? []).filter((bot) => !bot.archived));
   const plan = createMemo(() => planBatchModelSwitch(activeBots(), target(), directory.data()));
   const eligiblePlan = createMemo(() => plan().filter((item) => item.status === 'will_change'));
 
+  // Only auto-select eligible BOTs before execution; never clear an active receipt
+  // when `bots.refresh()` resolves after `applySwitch()`.
   createEffect(
     () => ({
-      target: target(),
+      hasResults: results() !== null,
       eligible: eligiblePlan()
         .map((item) => item.bot.id)
         .join(','),
     }),
-    () => {
+    ({ hasResults }) => {
+      if (hasResults) return;
       setSelectedIds(new Set(eligiblePlan().map((item) => item.bot.id)));
-      setResults(null);
-      setUndone(false);
     },
   );
 
@@ -96,12 +98,12 @@ export function BatchModelSwitchModal(props: { initialTarget?: ModelSelection; o
     setRunning(true);
     try {
       const botsById = new Map(activeBots().map((bot) => [bot.id, bot]));
-      await undoBatchModelSwitch({
+      const undoOutcome = await undoBatchModelSwitch({
         results: prevResults,
         botsById,
         saveBot: saveBotSelection,
       });
-      setUndone(true);
+      setUndoSummary(summarizeBatchModelSwitch(undoOutcome));
       refreshHostViews();
       bots.refresh();
     } finally {
@@ -125,7 +127,11 @@ export function BatchModelSwitchModal(props: { initialTarget?: ModelSelection; o
             label={t('desktop.batchSwitch.targetLabel')}
             emptyLabel={t('desktop.batchSwitch.selectTarget')}
             selection={target()}
-            onChange={(next) => setTarget(next)}
+            onChange={(next) => {
+              setTarget(next);
+              setResults(null);
+              setUndoSummary(null);
+            }}
           />
         </div>
 
@@ -201,10 +207,15 @@ export function BatchModelSwitchModal(props: { initialTarget?: ModelSelection; o
           {(stats) => (
             <div class="batch-switch-receipt" role="status">
               <div class="batch-switch-receipt-copy">
-                <Icon name="check" size="sm" />
+                <Icon name={undoSummary()?.failed ? 'alertCircle' : 'check'} size="sm" />
                 <span>
-                  {undone()
-                    ? t('desktop.batchSwitch.undone')
+                  {undoSummary()
+                    ? undoSummary()!.failed > 0
+                      ? t('desktop.batchSwitch.undoPartial', {
+                          restored: undoSummary()!.updated,
+                          failed: undoSummary()!.failed,
+                        })
+                      : t('desktop.batchSwitch.undone')
                     : t('desktop.batchSwitch.summary', {
                         updated: stats().updated,
                         unchanged: stats().unchanged,
@@ -212,7 +223,7 @@ export function BatchModelSwitchModal(props: { initialTarget?: ModelSelection; o
                       })}
                 </span>
               </div>
-              <Show when={!undone() && stats().updated > 0}>
+              <Show when={!undoSummary() && stats().updated > 0}>
                 <Action onClick={() => void handleUndo()} disabled={running()}>
                   {t('desktop.batchSwitch.undo')}
                 </Action>

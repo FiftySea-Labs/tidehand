@@ -118,6 +118,7 @@ export function UnifiedSearchModal(props: UnifiedSearchModalProps) {
   let inputEl: HTMLInputElement | undefined;
   let listEl: HTMLDivElement | undefined;
   const openerEl = typeof document !== 'undefined' ? (document.activeElement as HTMLElement | null) : null;
+  let skipFocusRestore = false;
 
   const isDesktop = () => Boolean(desktopBridge());
   const inSettings = () => props.currentPage === 'settings';
@@ -138,7 +139,7 @@ export function UnifiedSearchModal(props: UnifiedSearchModalProps) {
   );
 
   onCleanup(() => {
-    if (openerEl && typeof openerEl.focus === 'function' && openerEl.isConnected) {
+    if (!skipFocusRestore && openerEl && typeof openerEl.focus === 'function' && openerEl.isConnected) {
       queueMicrotask(() => openerEl.focus({ preventScroll: true }));
     }
   });
@@ -169,6 +170,7 @@ export function UnifiedSearchModal(props: UnifiedSearchModalProps) {
   }
 
   function runHit(hit: SearchHitItem) {
+    skipFocusRestore = true;
     recordRecentSearchId(hit.id);
     void hit.execute();
   }

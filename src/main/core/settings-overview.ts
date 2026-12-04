@@ -1,5 +1,6 @@
 import type { Data, Handler, Handlers } from '../../shared/host';
 import type { RuntimesInventoryResponse } from '../../shared/model-runtimes';
+import { providerPreset } from '../../shared/provider-presets';
 import type {
   OverviewAttentionItem,
   OverviewAttentionSeverity,
@@ -80,6 +81,30 @@ function resolveDefaultModelLabel(directory: Data | undefined): string | undefin
     return route ? String(route.name ?? routeId ?? '') : routeId;
   }
   return undefined;
+}
+
+function isLoopbackBaseUrl(raw: unknown): boolean {
+  if (typeof raw !== 'string' || !raw.trim()) return false;
+  try {
+    const hostname = new URL(raw).hostname.toLowerCase();
+    return hostname === 'localhost' || hostname === '127.0.0.1' || hostname === '::1' || hostname === '[::1]';
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Standard API providers (`kind === 'pi'`) omit `authMode` when persisted via
+ * `models.saveConnection`, so any non-local `pi` connection without stored
+ * credentials requires an API key alongside explicit `authMode === 'api-key'` rows.
+ */
+function connectionRequiresApiKey(conn: Data): boolean {
+  if (conn.authMode === 'api-key') return true;
+  if (conn.kind !== 'pi') return false;
+  if (conn.authMode === 'local' || conn.authMode === 'free') return false;
+  if (typeof conn.presetId === 'string' && providerPreset(conn.presetId)?.local) return false;
+  if (isLoopbackBaseUrl(conn.baseUrl)) return false;
+  return true;
 }
 
 function resolveAffectedBotNames(connectionId: string, bots: Data[], defaultSelection: Data | undefined): string[] {
@@ -164,7 +189,7 @@ export function createSettingsOverviewService(deps: SettingsOverviewDeps): { han
         item.hidden !== true,
     );
     const routes = asArray(modelsDir?.routes).filter((item) => item.removed !== true && item.enabled !== false);
-    const defaultSelection = modelsDir?.selection as Data | undefined;
+    const defaultBotSelection = (modelsDir?.botSelection ?? modelsDir?.selection) as Data | undefined;
     const missingCredentialConnectionIds: string[] = [];
 
     if (enabledConnections.length === 0) {
@@ -180,9 +205,9 @@ export function createSettingsOverviewService(deps: SettingsOverviewDeps): { han
       for (const conn of enabledConnections) {
         const connId = String(conn.id ?? '');
         const connName = String(conn.name ?? conn.presetId ?? conn.kind ?? connId);
-        const affectedBots = resolveAffectedBotNames(connId, activeBots, defaultSelection);
-        const isMissingApiKey = conn.authMode === 'api-key' && conn.hasCredential === false;
-        const isAuthBroken = conn.disconnected === true || conn.authStatus === 'expired' || conn.authStatus === 'error';
+        const affectedBots = resolveAffectedBotNames(connId, activeBots, defaultBotSelection);
+        const isMissingApiKey = connectionRequiresApiKey(conn) && conn.hasCredential === false;
+        const isAuthBroken = conn.disconnected === true || conn.authStatus === 'failed';
 
         if (isMissingApiKey) {
           missingCredentialConnectionIds.push(connId);
@@ -219,9 +244,13 @@ export function createSettingsOverviewService(deps: SettingsOverviewDeps): { han
     const runtimeTools = runtimesInv?.tools ?? [];
     const readyTools = runtimeTools.filter((tool) => tool.group === 'harness' && tool.source !== 'missing');
     const updatableTools = runtimeTools.filter((tool) => tool.updateAvailable === true);
-    const enabledKinds = new Set(enabledConnections.map((conn) => String(conn.kind ?? '')));
+    const enabledRuntimeIds = new Set<string>();
+    for (const conn of enabledConnections) {
+      if (typeof conn.kind === 'string' && conn.kind) enabledRuntimeIds.add(conn.kind);
+      if (typeof conn.pluginEngineId === 'string' && conn.pluginEngineId) enabledRuntimeIds.add(conn.pluginEngineId);
+    }
     const missingRequiredTools = runtimeTools.filter(
-      (tool) => tool.group === 'harness' && tool.source === 'missing' && enabledKinds.has(tool.id),
+      (tool) => tool.group === 'harness' && tool.source === 'missing' && enabledRuntimeIds.has(tool.id),
     );
 
     for (const tool of missingRequiredTools) {
@@ -264,6 +293,7 @@ export function createSettingsOverviewService(deps: SettingsOverviewDeps): { han
 
     for (const ch of erroredChannels) {
       const chId = String(ch.id ?? '');
+      const chVersion = typeof ch.version === 'number' && Number.isFinite(ch.version) ? ch.version : 1;
       attention.push({
         id: `channel_disconnected:${chId}`,
         code: 'channel_disconnected',
@@ -275,7 +305,7 @@ export function createSettingsOverviewService(deps: SettingsOverviewDeps): { han
           status: String(ch.status ?? 'offline'),
           ...(typeof ch.errorCode === 'string' && ch.errorCode ? { errorCode: ch.errorCode } : {}),
         },
-        quickAction: { kind: 'reconnect_channel', channelId: chId },
+        quickAction: { kind: 'reconnect_channel', channelId: chId, channelVersion: chVersion },
       });
     }
 
@@ -285,9 +315,11 @@ export function createSettingsOverviewService(deps: SettingsOverviewDeps): { han
     const relayObj = (remoteState?.relay ?? {}) as Data;
     const lanObj = (remoteState?.lan ?? {}) as Data;
     const relayModeRaw = String(relayObj.mode ?? remoteSettingsObj.relayMode ?? 'off');
-    const relayConnected = relayObj.status === 'connected' || relayObj.status === 'ready';
+    const relayConnected = relayObj.status === 'online';
     const lanListening = lanObj.listening === true;
     const activeRemoteConns = asArray(remoteState?.activeConnections);
+    const lanDevicesCount = activeRemoteConns.filter((item) => item.route === 'lan' || item.route === 'overlay').length;
+    const relayDevicesCount = activeRemoteConns.filter((item) => item.route === 'relay').length;
     const pendingPairings = asArray(remoteState?.pendingPairings);
 
     const remoteMode: SettingsOverviewSnapshot['remote']['mode'] = !remoteEnabled
@@ -311,8 +343,11 @@ export function createSettingsOverviewService(deps: SettingsOverviewDeps): { han
 
     // 5. Capabilities & permissions
     const mcpServers = asArray(mcpServersRaw);
-    const connectedMcpCount = mcpServers.filter((item) => item.enabled === true && item.status === 'connected').length;
-    const errorMcpCount = mcpServers.filter((item) => item.enabled === true && item.status === 'error').length;
+    const connectedMcpCount = mcpServers.filter((item) => item.enabled === true && item.status === 'ready').length;
+    const errorMcpCount = mcpServers.filter((item) => {
+      if (item.enabled !== true || typeof item.status !== 'string' || !item.status) return false;
+      return item.status !== 'ready' && item.status !== 'configured' && item.status !== 'removed';
+    }).length;
     const enabledSkillsCount = asArray(skillsRaw).filter((item) => item.enabled === true).length;
     const approvalRulesCount = asArray(approvalRulesRaw).length;
     const browserEnabled = browserSettings?.enabled === true;
@@ -321,10 +356,12 @@ export function createSettingsOverviewService(deps: SettingsOverviewDeps): { han
     // 6. Updates & macOS login item approval
     const versionInfo = deps.getAppVersion?.() ?? { version: '0.1.0' };
     const updateStatus = String(updatesState?.status ?? 'idle');
+    const downloadedRelease = updatesState?.downloadedRelease as Data | undefined;
+    const availableRelease = updatesState?.availableRelease as Data | undefined;
     const availableVersion =
-      typeof updatesState?.availableVersion === 'string' && updatesState.availableVersion
-        ? updatesState.availableVersion
-        : undefined;
+      (typeof downloadedRelease?.version === 'string' && downloadedRelease.version) ||
+      (typeof availableRelease?.version === 'string' && availableRelease.version) ||
+      undefined;
 
     if (updateStatus === 'downloaded' || updateStatus === 'available') {
       attention.push({
@@ -434,7 +471,10 @@ export function createSettingsOverviewService(deps: SettingsOverviewDeps): { han
         enabled: remoteEnabled,
         mode: remoteMode,
         connectedDevicesCount: activeRemoteConns.length,
+        lanDevicesCount,
+        relayDevicesCount,
         pendingPairingsCount: pendingPairings.length,
+        lanListening,
         relayConnected,
       },
       capabilities: {

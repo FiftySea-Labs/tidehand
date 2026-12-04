@@ -68,7 +68,7 @@ export function ModelDefaults(props: { directory?: ModelDirectory; botId?: strin
   return (
     <>
       <RemoteLockBox>
-        <section class="model-defaults">
+        <section class="model-defaults" data-setting-target="routes.defaultModels">
           <h3>{t('desktop.settingsModels.defaultModels')}</h3>
           <div class="settings-rows compact-rows">
             <For each={['flow', 'bot'] as const}>
@@ -96,7 +96,7 @@ export function ModelDefaults(props: { directory?: ModelDirectory; botId?: strin
                 );
               }}
             </For>
-            <div class="setting-row">
+            <div class="setting-row" data-setting-target="routes.handoff">
               <div class="setting-label">
                 <span>{t('desktop.settingsModels.crossProviderHandoff')}</span>
               </div>
@@ -170,7 +170,7 @@ export function ModelDefaults(props: { directory?: ModelDirectory; botId?: strin
         </section>
       </Show>
 
-      <section class="model-defaults">
+      <section class="model-defaults" data-setting-target="routes.subagentAuxiliary">
         <h3>{t('desktop.settingsModels.subagentAndAuxiliaryModels')}</h3>
         <div class="settings-rows compact-rows">
           <div class="setting-row">

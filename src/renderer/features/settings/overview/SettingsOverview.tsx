@@ -76,7 +76,10 @@ const PREVIEW_OVERVIEW: SettingsOverviewSnapshot = {
     enabled: true,
     mode: 'both',
     connectedDevicesCount: 1,
+    lanDevicesCount: 1,
+    relayDevicesCount: 0,
     pendingPairingsCount: 0,
+    lanListening: true,
     relayConnected: true,
   },
   capabilities: {
@@ -157,10 +160,13 @@ export function SettingsOverview(props: { desktop?: boolean }) {
   const remoteIndicator = createMemo(() => {
     const snap = snapshot();
     if (!snap || !snap.remote.enabled) return 'disconnected' as const;
-    if (snap.remote.mode === 'lan' || (snap.remote.mode === 'both' && snap.remote.connectedDevicesCount > 0)) {
-      return 'lan' as const;
+    if (snap.remote.lanDevicesCount > 0) return 'lan' as const;
+    if (snap.remote.relayDevicesCount > 0) return 'relay' as const;
+    if (snap.remote.mode === 'lan') {
+      return snap.remote.lanListening ? ('lan' as const) : ('connecting' as const);
     }
     if (snap.remote.relayConnected) return 'relay' as const;
+    if (snap.remote.lanListening) return 'lan' as const;
     return 'connecting' as const;
   });
 
@@ -185,9 +191,15 @@ export function SettingsOverview(props: { desktop?: boolean }) {
     setBatchSwitchOpen(true);
   }
 
+  function isLocalWriteBlocked(item: OverviewAttentionItem): boolean {
+    if (!remote.isRemote()) return false;
+    const kind = item.quickAction?.kind;
+    return kind === 'reconnect_channel' || kind === 'update_all_runtimes' || kind === 'open_login_items';
+  }
+
   async function runAttentionAction(item: OverviewAttentionItem) {
     const act = item.quickAction;
-    if (!act || act.kind === 'open_settings' || act.kind === 'install_app_update') {
+    if (!act || act.kind === 'open_settings' || act.kind === 'install_app_update' || isLocalWriteBlocked(item)) {
       navigateToSetting(item.target);
       return;
     }
@@ -198,7 +210,9 @@ export function SettingsOverview(props: { desktop?: boolean }) {
     setBusyItemId(item.id);
     try {
       if (act.kind === 'reconnect_channel') {
-        await quickAction.execute(() => invoke('channels.reconnect', { id: act.channelId }));
+        await quickAction.execute(() =>
+          invoke('channels.reconnect', { id: act.channelId, expectedVersion: act.channelVersion }),
+        );
       } else if (act.kind === 'update_all_runtimes') {
         await quickAction.execute(() => invoke('models.updateAllRuntimes', {}));
       } else if (act.kind === 'open_login_items') {
@@ -309,7 +323,7 @@ export function SettingsOverview(props: { desktop?: boolean }) {
   }
 
   return (
-    <div class="settings-overview">
+    <div class="settings-overview" data-setting-target="overview.root">
       <header class="settings-section-head">
         <h2>{t('desktop.settingsOverview.title')}</h2>
         <div class="overview-head-actions">
@@ -376,18 +390,27 @@ export function SettingsOverview(props: { desktop?: boolean }) {
                             </Show>
                           </div>
                           <div class="overview-row-actions">
-                            <Show when={copy().secondaryCta}>
-                              <Action onClick={() => navigateToSetting(item.target)} disabled={busy()}>
-                                {copy().secondaryCta}
+                            <Show
+                              when={!isLocalWriteBlocked(item)}
+                              fallback={
+                                <Action onClick={() => navigateToSetting(item.target)} disabled={busy()}>
+                                  {copy().secondaryCta ?? t('desktop.settingsOverview.gap.channelDisconnected.open')}
+                                </Action>
+                              }
+                            >
+                              <Show when={copy().secondaryCta}>
+                                <Action onClick={() => navigateToSetting(item.target)} disabled={busy()}>
+                                  {copy().secondaryCta}
+                                </Action>
+                              </Show>
+                              <Action
+                                primary={item.severity === 'error'}
+                                onClick={() => void runAttentionAction(item)}
+                                disabled={busy()}
+                              >
+                                {copy().cta}
                               </Action>
                             </Show>
-                            <Action
-                              primary={item.severity === 'error'}
-                              onClick={() => void runAttentionAction(item)}
-                              disabled={busy()}
-                            >
-                              {copy().cta}
-                            </Action>
                           </div>
                         </div>
                       );
@@ -531,7 +554,7 @@ export function SettingsOverview(props: { desktop?: boolean }) {
                       >
                         {t('desktop.settingsOverview.row.usageSummary', {
                           tokens: formatCompactTokens(snap().usage7d!.totalTokens),
-                          cost: formatUsd(snap().usage7d!.apiCostUsd),
+                          cost: formatUsd(snap().usage7d!.apiCostUsd, false, snap().usage7d!.currency),
                         })}
                         {' · '}
                         {t('desktop.settingsOverview.row.usageToday', {
@@ -680,7 +703,9 @@ export function SettingsOverview(props: { desktop?: boolean }) {
                       }}
                     >
                       {snap().updates.status === 'available' || snap().updates.status === 'downloaded'
-                        ? t('desktop.settingsOverview.row.versionAvailable', { version: snap().updates.currentVersion })
+                        ? t('desktop.settingsOverview.row.versionAvailable', {
+                            version: snap().updates.availableVersion ?? snap().updates.currentVersion,
+                          })
                         : t('desktop.settingsOverview.row.versionLatest', { version: snap().updates.currentVersion })}
                     </button>
                     <Icon name="next" size="sm" />

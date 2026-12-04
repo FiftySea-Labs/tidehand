@@ -57,7 +57,7 @@ export function PermissionSettings() {
 
   return (
     <>
-      <header class="settings-section-head">
+      <header class="settings-section-head" data-setting-target="permissions.authorizedFolders">
         <h2>{t('desktop.base.permissions')}</h2>
         <RemoteLockBox inline>
           <Action icon="plus" onClick={() => setEditor('new')}>

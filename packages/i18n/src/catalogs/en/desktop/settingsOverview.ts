@@ -119,6 +119,7 @@ export const enDesktopSettingsOverview = defineMessages('desktop', {
   'desktop.batchSwitch.summary': 'Updated {updated} · Unchanged {unchanged} · Failed {failed}',
   'desktop.batchSwitch.undo': 'Undo batch switch',
   'desktop.batchSwitch.undone': 'Restored previous BOT models.',
+  'desktop.batchSwitch.undoPartial': 'Restored {restored} · Failed {failed}',
   'desktop.batchSwitch.statusUpdated': 'Updated',
   'desktop.batchSwitch.statusUnchanged': 'Unchanged',
   'desktop.batchSwitch.statusSkipped': 'Skipped',

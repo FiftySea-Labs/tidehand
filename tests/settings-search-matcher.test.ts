@@ -114,3 +114,19 @@ test('scoped prefix parser and sync provider engine respect context ordering', (
   assert.equal(hits[0]?.id, 's1');
   assert.equal(hits[1]?.id, 'e1');
 });
+
+test('recent LRU boost works with both bare setting IDs and unified modal setting: prefixed IDs', () => {
+  const docs = buildSettingSearchDocuments('en', DESKTOP_CTX);
+  const baseHits = searchSettingDocuments(docs, 'theme');
+  const bareHits = searchSettingDocuments(docs, 'theme', { recentIds: new Set(['appearance.colorTheme']) });
+  const prefixedHits = searchSettingDocuments(docs, 'theme', {
+    recentIds: new Set(['setting:appearance.colorTheme']),
+  });
+
+  const baseScore = baseHits.find((h) => h.doc.entry.id === 'appearance.colorTheme')!.score;
+  const bareScore = bareHits.find((h) => h.doc.entry.id === 'appearance.colorTheme')!.score;
+  const prefixedScore = prefixedHits.find((h) => h.doc.entry.id === 'appearance.colorTheme')!.score;
+
+  assert.equal(bareScore, baseScore + 60);
+  assert.equal(prefixedScore, baseScore + 60);
+});

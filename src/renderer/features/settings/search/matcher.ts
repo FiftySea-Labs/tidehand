@@ -327,7 +327,7 @@ export function searchSettingDocuments(
       score += usedSynonymOnly ? 160 : 220;
     }
 
-    if (recentIds?.has(doc.entry.id)) {
+    if (recentIds?.has(doc.entry.id) || recentIds?.has(`setting:${doc.entry.id}`)) {
       score += 60;
     }
     score += contextBoost;

@@ -1,5 +1,5 @@
 import type { JSX } from '@solidjs/web';
-import { Errored, Show } from 'solid-js';
+import { createEffect, Errored, Show } from 'solid-js';
 import { desktopBridge, invoke } from '../app/host';
 import { go } from '../app/navigation';
 import { usePreferences } from '../i18n/preferences';
@@ -23,6 +23,16 @@ function reportSectionError(scope: string, err: unknown): void {
   }
 }
 
+const reportedErrorObjects = new WeakSet<object>();
+
+function reportSectionErrorOnce(scope: string, err: unknown): void {
+  if (err && typeof err === 'object') {
+    if (reportedErrorObjects.has(err)) return;
+    reportedErrorObjects.add(err);
+  }
+  reportSectionError(scope, err);
+}
+
 /**
  * Scoped SolidJS 2.0 `<Errored>` boundary that isolates failures in Settings
  * subpages or modal overlays so active workspace conversations stay intact.
@@ -38,7 +48,20 @@ export function SectionErrorBoundary(props: {
   return (
     <Errored
       fallback={(err, reset) => {
-        reportSectionError(props.scope, err());
+        let lastReportedMessage: string | undefined;
+        createEffect(
+          () => err(),
+          (current) => {
+            if (current && typeof current === 'object') {
+              reportSectionErrorOnce(props.scope, current);
+              return;
+            }
+            const key = String(current ?? '');
+            if (key === lastReportedMessage) return;
+            lastReportedMessage = key;
+            reportSectionError(props.scope, current);
+          },
+        );
         return (
           <div class="section-error-card" role="alert">
             <div class="section-error-head">

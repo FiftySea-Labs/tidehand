@@ -30,7 +30,7 @@ export interface SettingsNavigationTarget {
 
 export type OverviewQuickAction =
   | { kind: 'open_settings' }
-  | { kind: 'reconnect_channel'; channelId: string }
+  | { kind: 'reconnect_channel'; channelId: string; channelVersion: number }
   | { kind: 'update_all_runtimes' }
   | { kind: 'open_login_items' }
   | { kind: 'install_app_update' };
@@ -75,7 +75,10 @@ export interface SettingsOverviewSnapshot {
     enabled: boolean;
     mode: 'off' | 'lan' | 'relay' | 'both';
     connectedDevicesCount: number;
+    lanDevicesCount: number;
+    relayDevicesCount: number;
     pendingPairingsCount: number;
+    lanListening: boolean;
     relayConnected: boolean;
   };
   capabilities: {

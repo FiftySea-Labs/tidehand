@@ -323,7 +323,7 @@ export function McpSettings(props: { initialTab?: AppsTab } = {}) {
 
   return (
     <>
-      <div class="model-settings-header">
+      <div class="model-settings-header" data-setting-target="mcp.root">
         <div class="model-settings-top">
           <h2>{t('desktop.base.mcp')}</h2>
           <RemoteLockBox inline class="live-actions model-settings-actions">

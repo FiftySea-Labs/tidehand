@@ -17,7 +17,7 @@ import { ProviderImport } from './ProviderImport';
 import { ProviderWizard } from './ProviderWizard';
 import { RuntimeProgress, createRuntimePreparation } from './RuntimePreparation';
 import type { ModelConnection, ModelDirectory } from './model-types';
-import { useActiveSettingsTarget } from './search/anchor';
+import { clearActiveSettingsTarget, useActiveSettingsTarget } from './search/anchor';
 
 /**
  * Master-detail view for managing model provider connections, accounts, and catalogues.
@@ -48,17 +48,21 @@ export function ModelConnections(_props: { page?: string }) {
   const [draggingId, setDraggingId] = createSignal<string>();
   const [dropTargetId, setDropTargetId] = createSignal<string>();
   const activeSettingsTarget = useActiveSettingsTarget();
+  let lastHandledTargetNonce = 0;
 
   createEffect(
     () => ({ req: activeSettingsTarget(), conns: catalog.data()?.connections }),
     ({ req, conns }) => {
-      if (!req || req.target.placeId !== 'models') return;
+      if (!req || req.target.placeId !== 'models' || req.nonce === lastHandledTargetNonce) return;
       if (req.target.action === 'add' && !remote.isRemote()) {
+        lastHandledTargetNonce = req.nonce;
         setAddingKind(undefined);
         setAdding(true);
+        clearActiveSettingsTarget();
         return;
       }
       if (req.target.focusEntityId && conns) {
+        lastHandledTargetNonce = req.nonce;
         const match = conns.find((item) => item.id === req.target.focusEntityId && !item.removed);
         if (match) {
           setActive(match.id);
@@ -66,6 +70,7 @@ export function ModelConnections(_props: { page?: string }) {
             setEditor(match);
           }
         }
+        clearActiveSettingsTarget();
       }
     },
   );
@@ -210,7 +215,7 @@ export function ModelConnections(_props: { page?: string }) {
   };
 
   return (
-    <>
+    <div data-setting-target="models.providers">
       <ModelSettingsHeader
         active="models"
         actions={
@@ -417,7 +422,7 @@ export function ModelConnections(_props: { page?: string }) {
           </div>
         </Modal>
       </Show>
-    </>
+    </div>
   );
 }
 

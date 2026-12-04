@@ -119,6 +119,7 @@ export const zhCNDesktopSettingsOverview = defineTranslation(enDesktopSettingsOv
   'desktop.batchSwitch.summary': '已更新 {updated} · 无变化 {unchanged} · 失败 {failed}',
   'desktop.batchSwitch.undo': '撤销本次批量切换',
   'desktop.batchSwitch.undone': '已还原所有受影响助手的原模型。',
+  'desktop.batchSwitch.undoPartial': '已还原 {restored} · 失败 {failed}',
   'desktop.batchSwitch.statusUpdated': '已更新',
   'desktop.batchSwitch.statusUnchanged': '无变化',
   'desktop.batchSwitch.statusSkipped': '已跳过',

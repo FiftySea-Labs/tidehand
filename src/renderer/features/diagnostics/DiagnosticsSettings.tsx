@@ -242,9 +242,11 @@ export function DiagnosticsSettings(props: { desktop?: boolean }) {
             <Action icon="folder" disabled={!props.desktop} onClick={() => void openLogsFolder()}>
               {t('desktop.usage.openLogsFolder')}
             </Action>
-            <Action icon="upload" primary onClick={() => setFeedbackOpen(true)}>
-              {t('desktop.usage.reportIssueExportBundle')}
-            </Action>
+            <span data-setting-target="diagnostics.export">
+              <Action icon="upload" primary onClick={() => setFeedbackOpen(true)}>
+                {t('desktop.usage.reportIssueExportBundle')}
+              </Action>
+            </span>
           </>
         }
       />
@@ -269,7 +271,7 @@ export function DiagnosticsSettings(props: { desktop?: boolean }) {
               </div>
             </Show>
 
-            <div class="diag-section">
+            <div class="diag-section" data-setting-target="diagnostics.health">
               <div class="diag-section-head">
                 <h3>{t('desktop.usage.healthLocalStorage')}</h3>
                 <Show when={toast()}>

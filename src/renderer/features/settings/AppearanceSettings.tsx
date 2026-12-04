@@ -606,7 +606,7 @@ export function AppearanceSettings() {
 
         <h3>{t('desktop.settingsGeneral.customThemes')}</h3>
 
-        <div class="setting-row appearance-custom-row">
+        <div class="setting-row appearance-custom-row" data-setting-target="appearance.customThemes">
           <span>{t('desktop.settingsGeneral.themeJsonVscodeTheme')}</span>
           <div class="actions">
             <Action icon="upload" disabled={busyImport()} onClick={() => void handleImport()}>

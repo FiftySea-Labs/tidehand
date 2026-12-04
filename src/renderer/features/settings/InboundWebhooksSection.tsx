@@ -51,7 +51,7 @@ export function InboundWebhooksSection() {
 
   return (
     <>
-      <header class="settings-section-head settings-subsection-head">
+      <header class="settings-section-head settings-subsection-head" data-setting-target="channels.webhooks">
         <div class="apps-catalog-title">
           <h3>{t('desktop.settingsGeneral.inboundWebhooks')}</h3>
           <Show when={showQuotaChip() && relayStatus.data()}>
