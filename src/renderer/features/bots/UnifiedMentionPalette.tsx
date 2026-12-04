@@ -81,6 +81,8 @@ export function UnifiedMentionPalette(props: {
   mentionItems: readonly RankedMentionCandidate[];
   slashItems: readonly SlashCommandSpec[];
   botsById?: ReadonlyMap<string, Bot>;
+  planMode?: boolean;
+  compacting?: boolean;
   activeIndex: number;
   loading?: boolean;
   onHover: (index: number) => void;
@@ -224,6 +226,12 @@ export function UnifiedMentionPalette(props: {
                         <strong>{cmd.command}</strong>
                         <small class="muted">{t(slashDescriptionKey(cmd.id))}</small>
                       </span>
+                      <Show when={cmd.id === 'plan' && props.planMode}>
+                        <span class="composer-palette-meta is-accent">{t('desktop.bots.slashActive')}</span>
+                      </Show>
+                      <Show when={cmd.id === 'compact' && props.compacting}>
+                        <span class="composer-palette-meta">{t('desktop.bots.slashCompacting')}</span>
+                      </Show>
                     </button>
                   )}
                 </For>

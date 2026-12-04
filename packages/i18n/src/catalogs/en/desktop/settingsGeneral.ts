@@ -269,4 +269,16 @@ export const enDesktopSettingsGeneral = defineMessages('desktop.settingsGeneral'
     'A release was found, but its auto-update manifest is missing. Use View release to download manually.',
   'desktop.settingsGeneral.write': 'Write',
   'desktop.settingsGeneral.writeWithApproval': 'Write with approval',
+  'desktop.settingsGeneral.enableVoiceInput': 'Enable voice input',
+  'desktop.settingsGeneral.enableVoiceInputDesc':
+    'When off, hides the voice input button in chat composers and disables voice shortcuts.',
+  'desktop.settingsGeneral.grantedPermissions': 'Granted permissions',
+  'desktop.settingsGeneral.permissionsCount': '{count} permissions',
+  'desktop.settingsGeneral.searchPermissions': 'Search permissions…',
+  'desktop.settingsGeneral.localFolderCategory': 'Local folder',
+  'desktop.settingsGeneral.removedMcpTool': 'Removed MCP tool',
+  'desktop.settingsGeneral.permissionPermanent': 'No expiry',
+  'desktop.settingsGeneral.permissionExpiresAt': 'Expires {time}',
+  'desktop.settingsGeneral.expandAll': 'Expand all',
+  'desktop.settingsGeneral.collapseAll': 'Collapse all',
 });

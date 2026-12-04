@@ -291,4 +291,9 @@ export const zhCNDesktopOperations = defineTranslation(enDesktopOperations, {
   'desktop.operations.webhookBadgeLocal': '局域网',
   'desktop.operations.webhookRelayOffline': '中继未连接',
   'desktop.operations.webhookQuotaSummary': '今日 {used} / {limit}',
+  'desktop.operations.scheduleLastFailed': '最近失败',
+  'desktop.operations.scheduleLastMissed': '最近漏触发',
+  'desktop.operations.scheduleLastBlocked': '最近受阻',
+  'desktop.operations.scheduleLastSkipped': '最近已跳过',
+  'desktop.operations.noMatchingSchedules': '没有符合条件的定时任务。',
 });

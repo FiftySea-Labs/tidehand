@@ -257,4 +257,8 @@ export const zhCNDesktopUsage = defineTranslation(enDesktopUsage, {
   'desktop.usage.telemetryNoticeEea': '诊断统计与崩溃报告默认关闭，你可随时在设置中开启或调整。',
   'desktop.usage.telemetryNoticeSettings': '设置',
   'desktop.usage.telemetryNoticeGotIt': '知道了',
+  'desktop.usage.backupRetentionHint':
+    '自动创建的升级前快照最多保留 10 份并自动清理较旧备份，手动创建的备份不会自动删除。',
+  'desktop.usage.deleteThisBackupConfirm': '确定删除这条本地快照备份？删除后无法恢复。',
+  'desktop.usage.showAllBackups': '展开全部 {count} 份快照',
 });

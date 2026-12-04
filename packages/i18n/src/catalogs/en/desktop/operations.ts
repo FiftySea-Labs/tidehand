@@ -294,4 +294,9 @@ export const enDesktopOperations = defineMessages('desktop.operations', {
   'desktop.operations.webhookBadgeLocal': 'Local',
   'desktop.operations.webhookRelayOffline': 'Relay offline',
   'desktop.operations.webhookQuotaSummary': 'Today {used} / {limit}',
+  'desktop.operations.scheduleLastFailed': 'Last run failed',
+  'desktop.operations.scheduleLastMissed': 'Last run missed',
+  'desktop.operations.scheduleLastBlocked': 'Last run blocked',
+  'desktop.operations.scheduleLastSkipped': 'Last run skipped',
+  'desktop.operations.noMatchingSchedules': 'No matching schedules.',
 });

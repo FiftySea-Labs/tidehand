@@ -270,4 +270,7 @@ export const zhCNDesktopSettingsCapabilities = defineTranslation(enDesktopSettin
   'desktop.settingsCapabilities.driverUpdateAvailable': '可更新至 {version}',
   'desktop.settingsCapabilities.checkDriverUpdate': '检查更新',
   'desktop.settingsCapabilities.openRuntimeCenter': '运行时中心',
+  'desktop.settingsCapabilities.skillNeedsAttention': '需检查',
+  'desktop.settingsCapabilities.skillCopyPath': '复制路径',
+  'desktop.settingsCapabilities.skillPathCopied': '已复制路径',
 });

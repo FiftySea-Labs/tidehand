@@ -32,6 +32,7 @@ export function DataBackupSettings(props: { desktop?: boolean }) {
   const [exportTarget, setExportTarget] = createSignal('');
   const [copiedPath, setCopiedPath] = createSignal('');
   const [restoreNotice, setRestoreNotice] = createSignal('');
+  const [showAllBackups, setShowAllBackups] = createSignal(false);
 
   async function copyPath(value: string) {
     try {
@@ -220,6 +221,7 @@ export function DataBackupSettings(props: { desktop?: boolean }) {
                   {t('desktop.usage.createBackupNow')}
                 </Action>
               </header>
+              <p class="muted backup-retention-hint">{t('desktop.usage.backupRetentionHint')}</p>
               <ErrorNotice error={backupAction.error()} />
               <Show when={restoreNotice()}>
                 <p class="muted" role="status">
@@ -230,7 +232,7 @@ export function DataBackupSettings(props: { desktop?: boolean }) {
                 when={(backupsQuery.data() ?? []).length > 0}
                 fallback={<p class="muted">{t('desktop.usage.noLocalSnapshotsYetSnapshots')}</p>}
               >
-                <For each={(backupsQuery.data() ?? []).slice(0, 8)}>
+                <For each={showAllBackups() ? (backupsQuery.data() ?? []) : (backupsQuery.data() ?? []).slice(0, 8)}>
                   {(item) => (
                     <div class="setting-row">
                       <span>
@@ -238,19 +240,35 @@ export function DataBackupSettings(props: { desktop?: boolean }) {
                         {item.kind === 'manual' ? t('desktop.usage.manual') : t('desktop.usage.migration')} ·{' '}
                         {formatBytes(item.sqliteBytes)}
                       </span>
-                      <CommandButton
-                        action="diagnostics.restoreBackup"
-                        label={t('desktop.usage.restore')}
-                        confirm={t('desktop.usage.restoreThisSnapshotYourCurrent')}
-                        onSuccess={() => {
-                          backupsQuery.refresh();
-                          setRestoreNotice(t('desktop.usage.backupRestoredPleaseQuitAnd'));
-                        }}
-                        input={() => ({ backupId: item.id })}
-                      />
+                      <div class="live-actions">
+                        <CommandButton
+                          action="diagnostics.restoreBackup"
+                          label={t('desktop.usage.restore')}
+                          confirm={t('desktop.usage.restoreThisSnapshotYourCurrent')}
+                          onSuccess={() => {
+                            backupsQuery.refresh();
+                            setRestoreNotice(t('desktop.usage.backupRestoredPleaseQuitAnd'));
+                          }}
+                          input={() => ({ backupId: item.id })}
+                        />
+                        <Show when={item.kind === 'manual'}>
+                          <CommandButton
+                            action="diagnostics.deleteBackup"
+                            label={t('common.action.delete')}
+                            confirm={t('desktop.usage.deleteThisBackupConfirm')}
+                            onSuccess={() => backupsQuery.refresh()}
+                            input={() => ({ backupId: item.id })}
+                          />
+                        </Show>
+                      </div>
                     </div>
                   )}
                 </For>
+                <Show when={!showAllBackups() && (backupsQuery.data()?.length ?? 0) > 8}>
+                  <button type="button" class="text-link backup-show-all-btn" onClick={() => setShowAllBackups(true)}>
+                    {t('desktop.usage.showAllBackups', { count: backupsQuery.data()?.length ?? 0 })}
+                  </button>
+                </Show>
               </Show>
             </div>
           )}

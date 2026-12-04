@@ -5,6 +5,7 @@ import { RemoteLockBox, useRemoteContext } from '../../app/remote-context';
 import type { DesktopTranslate } from '@tidehand/i18n/desktop';
 import { translateForShared } from '@tidehand/i18n/shared';
 import { useI18n, usePreferences } from '../../i18n/preferences';
+import { AnchoredMenuPortal } from '../../ui/AnchoredMenuPortal';
 import { Action, Empty, Modal } from '../../ui/components';
 import { Icon } from '../../ui/icons';
 import { CommandButton, ErrorNotice, Loading, Status, SwitchControl } from '../../ui/live';
@@ -169,7 +170,44 @@ export function McpSettings(props: { initialTab?: AppsTab } = {}) {
   }
 
   const [testingServerId, setTestingServerId] = createSignal('');
+  const [togglingServerIds, setTogglingServerIds] = createSignal<ReadonlySet<string>>(new Set());
+  const [serverMenu, setServerMenu] = createSignal<{ server: McpServer; anchorEl: HTMLElement }>();
+  const [deleteServerTarget, setDeleteServerTarget] = createSignal<McpServer>();
   const [testErrors, setTestErrors] = createSignal<Record<string, unknown>>({});
+
+  async function toggleServerEnabled(server: McpServer, enabled: boolean) {
+    if (togglingServerIds().has(server.id)) return;
+    setTogglingServerIds((prev) => new Set(prev).add(server.id));
+    clearServerToolError(server.id);
+    try {
+      await invoke('tools.setEnabled', {
+        id: server.id,
+        expectedVersion: server.version,
+        enabled,
+        confirmedHighRisk: true,
+      });
+      servers.refresh();
+    } catch (err) {
+      setToolErrors((prev) => ({ ...prev, [server.id]: err }));
+    } finally {
+      setTogglingServerIds((prev) => {
+        const next = new Set(prev);
+        next.delete(server.id);
+        return next;
+      });
+    }
+  }
+
+  async function signOutServerOAuth(server: McpServer) {
+    clearServerOAuthError(server.id);
+    try {
+      await invoke('tools.oauthSignOut', { serverId: server.id, expectedVersion: server.version });
+      servers.refresh();
+      catalog.refresh();
+    } catch (err) {
+      setOauthErrors((prev) => ({ ...prev, [server.id]: err }));
+    }
+  }
   let oauthPoll: ReturnType<typeof setInterval> | undefined;
   let oauthTimeout: ReturnType<typeof setTimeout> | undefined;
   let oauthFocusHandler: (() => void) | undefined;
@@ -488,103 +526,63 @@ export function McpSettings(props: { initialTab?: AppsTab } = {}) {
               </Show>
             }
           >
-            <ul class="live-rows">
+            <ul class="live-rows cap-compact-list">
               <For each={servers.data()}>
                 {(server) => {
                   const disabledSet = () => new Set(server.disabledTools ?? []);
                   const enabledToolCount = () => server.tools.filter((tool) => !disabledSet().has(tool.name)).length;
                   const discoveryMode = () => server.progressiveDiscovery ?? 'auto';
-                  const isProgressiveActive = () =>
-                    discoveryMode() === 'always' || (discoveryMode() === 'auto' && enabledToolCount() > 12);
+                  const needsOAuthSignIn = () =>
+                    server.transport === 'http' && server.authKind === 'oauth' && server.oauthStatus !== 'signed_in';
+                  const menuOpen = () => serverMenu()?.server.id === server.id;
                   return (
-                    <li class="live-row app-server-row">
-                      <div class="live-step-head">
-                        <div class="apps-catalog-title">
-                          <span class={statusDotClass(server)} />
-                          <strong>{server.name}</strong>
-                          <span class="status-chip">{transportChip(server, t)}</span>
-                          <Show when={server.protocol}>
-                            <span class="status-chip">MCP {server.protocol}</span>
-                          </Show>
-                          <Show when={(server.optedOutCount ?? 0) > 0}>
-                            <span class="status-chip warn">
-                              {t('desktop.settingsCapabilities.optedOutCount', { count: server.optedOutCount! })}
-                            </span>
-                          </Show>
-                          <Show when={isProgressiveActive()}>
-                            <span class="status-chip info">{t('desktop.settingsCapabilities.progressive')}</span>
-                          </Show>
-                          <Show when={server.authKind === 'oauth'}>
-                            <span
-                              class={`status-chip ${server.oauthStatus === 'signed_in' ? 'passed' : server.oauthStatus === 'expired' ? 'warn' : ''}`}
-                            >
-                              {server.oauthStatus === 'signed_in'
-                                ? t('desktop.settingsCapabilities.signedIn')
-                                : server.oauthStatus === 'pending' || oauthServerId() === server.id
-                                  ? t('desktop.settingsCapabilities.waitingSignIn')
-                                  : server.oauthStatus === 'expired'
-                                    ? t('desktop.settingsCapabilities.expired')
-                                    : t('desktop.settingsCapabilities.signInNeeded')}
-                            </span>
-                          </Show>
-                        </div>
-                        <Status value={server.enabled ? server.status : t('desktop.base.paused')} />
-                      </div>
-                      <p class="muted app-server-target">
-                        {server.transport === 'http' ? server.url : server.command}
-                        <Show when={server.tools.length > 0}>
-                          {' · '}
-                          {enabledToolCount() < server.tools.length
-                            ? t('desktop.settingsCapabilities.tools', {
-                                p0: enabledToolCount(),
-                                count: server.tools.length,
-                              })
-                            : t('desktop.settingsCapabilities.tools2', { count: server.tools.length })}
-                        </Show>
-                      </p>
-                      <div class="live-actions row-secondary">
-                        <RemoteLockBox inline>
-                          <Show when={server.transport === 'http' && server.authKind === 'oauth'}>
-                            <Show
-                              when={server.oauthStatus === 'signed_in'}
-                              fallback={
-                                <Show
-                                  when={oauthServerId() === server.id}
-                                  fallback={
-                                    <Action primary onClick={() => void startServerOAuth(server)}>
-                                      {t('desktop.settingsCapabilities.signIn')}
-                                    </Action>
-                                  }
-                                >
-                                  <Show when={oauthAuthorizeUrl()}>
-                                    <Action
-                                      onClick={() => {
-                                        void navigator.clipboard?.writeText(oauthAuthorizeUrl()).catch(() => {});
-                                        setOauthCopiedId(server.id);
-                                        setTimeout(() => {
-                                          if (oauthCopiedId() === server.id) setOauthCopiedId('');
-                                        }, 1500);
-                                      }}
-                                    >
-                                      {oauthCopiedId() === server.id
-                                        ? t('common.action.copied')
-                                        : t('desktop.settingsCapabilities.copySignInLink')}
-                                    </Action>
-                                  </Show>
-                                  <Action onClick={() => void cancelServerOAuth(server.id)}>
-                                    {t('common.action.cancel')}
-                                  </Action>
-                                </Show>
-                              }
-                            >
-                              <CommandButton
-                                action="tools.oauthSignOut"
-                                label={t('desktop.settingsCapabilities.signOut')}
-                                input={() => ({ serverId: server.id, expectedVersion: server.version })}
-                              />
+                    <li class={['live-row', 'app-server-row', 'cap-compact-row', { 'is-paused': !server.enabled }]}>
+                      <div class="cap-row-header">
+                        <div class="cap-row-main">
+                          <div class="cap-row-title-line">
+                            <span class={statusDotClass(server)} />
+                            <strong>{server.name}</strong>
+                            <span class="status-chip">{transportChip(server, t)}</span>
+                            <Show when={server.authKind === 'oauth'}>
+                              <span
+                                class={`status-chip ${server.oauthStatus === 'signed_in' ? 'passed' : server.oauthStatus === 'expired' ? 'warn' : ''}`}
+                              >
+                                {server.oauthStatus === 'signed_in'
+                                  ? t('desktop.settingsCapabilities.signedIn')
+                                  : server.oauthStatus === 'pending' || oauthServerId() === server.id
+                                    ? t('desktop.settingsCapabilities.waitingSignIn')
+                                    : server.oauthStatus === 'expired'
+                                      ? t('desktop.settingsCapabilities.expired')
+                                      : t('desktop.settingsCapabilities.signInNeeded')}
+                              </span>
                             </Show>
-                          </Show>
-                          <Show when={server.transport === 'stdio' && server.status === 'MCP_COMMAND_CHANGED'}>
+                            <Show when={(server.optedOutCount ?? 0) > 0}>
+                              <span class="status-chip warn">
+                                {t('desktop.settingsCapabilities.optedOutCount', { count: server.optedOutCount! })}
+                              </span>
+                            </Show>
+                          </div>
+                          <p class="muted app-server-target cap-row-desc">
+                            {server.transport === 'http' ? server.url : server.command}
+                            <Show when={server.tools.length > 0}>
+                              {' · '}
+                              {enabledToolCount() < server.tools.length
+                                ? t('desktop.settingsCapabilities.tools', {
+                                    p0: enabledToolCount(),
+                                    count: server.tools.length,
+                                  })
+                                : t('desktop.settingsCapabilities.tools2', { count: server.tools.length })}
+                            </Show>
+                          </p>
+                        </div>
+                        <div class="cap-row-controls">
+                          <Show
+                            when={
+                              !remote.isRemote() &&
+                              server.transport === 'stdio' &&
+                              server.status === 'MCP_COMMAND_CHANGED'
+                            }
+                          >
                             <Action
                               primary
                               disabled={retrustingServerId() === server.id}
@@ -595,34 +593,71 @@ export function McpSettings(props: { initialTab?: AppsTab } = {}) {
                                 : t('desktop.settingsCapabilities.retrustBinary')}
                             </Action>
                           </Show>
-                          <Action onClick={() => setEditor(server)}>{t('desktop.base.edit')}</Action>
-                          <Action
-                            disabled={testingServerId() === server.id}
-                            onClick={() => void runTestConnection(server)}
-                          >
-                            {testingServerId() === server.id
-                              ? t('desktop.settingsCapabilities.working')
-                              : t('desktop.settingsCapabilities.testConnection')}
-                          </Action>
-                        </RemoteLockBox>
-                        <CommandButton
-                          action="tools.setEnabled"
-                          label={server.enabled ? t('desktop.bots.pause') : t('common.action.enable')}
-                          input={() => ({
-                            id: server.id,
-                            expectedVersion: server.version,
-                            enabled: !server.enabled,
-                            confirmedHighRisk: true,
-                          })}
-                        />
-                        <RemoteLockBox inline>
-                          <CommandButton
-                            action="tools.delete"
-                            label={t('common.action.remove')}
-                            confirm={t('desktop.settingsCapabilities.removeThisAppConnection')}
-                            input={() => ({ id: server.id, expectedVersion: server.version })}
+                          <Show when={!remote.isRemote() && needsOAuthSignIn()}>
+                            <Show
+                              when={oauthServerId() === server.id}
+                              fallback={
+                                <Action primary onClick={() => void startServerOAuth(server)}>
+                                  {t('desktop.settingsCapabilities.signIn')}
+                                </Action>
+                              }
+                            >
+                              <Show when={oauthAuthorizeUrl()}>
+                                <Action
+                                  onClick={() => {
+                                    void navigator.clipboard?.writeText(oauthAuthorizeUrl()).catch(() => {});
+                                    setOauthCopiedId(server.id);
+                                    setTimeout(() => {
+                                      if (oauthCopiedId() === server.id) setOauthCopiedId('');
+                                    }, 1500);
+                                  }}
+                                >
+                                  {oauthCopiedId() === server.id
+                                    ? t('common.action.copied')
+                                    : t('desktop.settingsCapabilities.copySignInLink')}
+                                </Action>
+                              </Show>
+                              <Action onClick={() => void cancelServerOAuth(server.id)}>
+                                {t('common.action.cancel')}
+                              </Action>
+                            </Show>
+                          </Show>
+                          <Status value={server.enabled ? server.status : t('desktop.base.paused')} />
+                          <SwitchControl
+                            label={server.name}
+                            checked={server.enabled}
+                            disabled={togglingServerIds().has(server.id)}
+                            onChange={(checked) => void toggleServerEnabled(server, checked)}
                           />
-                        </RemoteLockBox>
+                          <Show when={!remote.isRemote()}>
+                            <button
+                              type="button"
+                              class="mini-icon-btn"
+                              title={t('desktop.settingsCapabilities.testConnection')}
+                              aria-label={t('desktop.settingsCapabilities.testConnection')}
+                              disabled={testingServerId() === server.id}
+                              onClick={() => void runTestConnection(server)}
+                            >
+                              <Icon name="refresh" size="sm" />
+                            </button>
+                            <button
+                              type="button"
+                              class="mini-icon-btn cap-more-btn"
+                              aria-haspopup="menu"
+                              aria-expanded={menuOpen() ? 'true' : 'false'}
+                              aria-label={t('common.action.moreActions')}
+                              title={t('common.action.moreActions')}
+                              onClick={(event) => {
+                                const target = event.currentTarget;
+                                setServerMenu((prev) =>
+                                  prev?.server.id === server.id ? undefined : { server, anchorEl: target },
+                                );
+                              }}
+                            >
+                              <Icon name="more" size="sm" />
+                            </button>
+                          </Show>
+                        </div>
                       </div>
                       <ErrorNotice
                         error={testErrors()[server.id] ?? oauthErrors()[server.id] ?? toolErrors()[server.id]}
@@ -723,6 +758,106 @@ export function McpSettings(props: { initialTab?: AppsTab } = {}) {
 
       <Show when={tab() === 'local'}>
         <LocalCapabilitiesSettings />
+      </Show>
+
+      <AnchoredMenuPortal
+        open={Boolean(serverMenu())}
+        anchorEl={serverMenu()?.anchorEl}
+        align="end"
+        minWidth={172}
+        onClose={() => setServerMenu(undefined)}
+      >
+        <Show when={serverMenu()?.server}>
+          {(server) => (
+            <>
+              <button
+                type="button"
+                class="nav-link"
+                disabled={remote.isRemote() || testingServerId() === server().id}
+                onClick={() => {
+                  const target = server();
+                  setServerMenu(undefined);
+                  void runTestConnection(target);
+                }}
+              >
+                <Icon name="refresh" size="sm" />
+                <span>{t('desktop.settingsCapabilities.testConnection')}</span>
+              </button>
+              <button
+                type="button"
+                class="nav-link"
+                disabled={remote.isRemote()}
+                onClick={() => {
+                  const target = server();
+                  setServerMenu(undefined);
+                  setEditor(target);
+                }}
+              >
+                <Icon name="edit" size="sm" />
+                <span>{t('desktop.base.edit')}</span>
+              </button>
+              <Show
+                when={
+                  !remote.isRemote() &&
+                  server().transport === 'http' &&
+                  server().authKind === 'oauth' &&
+                  server().oauthStatus === 'signed_in'
+                }
+              >
+                <button
+                  type="button"
+                  class="nav-link"
+                  onClick={() => {
+                    const target = server();
+                    setServerMenu(undefined);
+                    void signOutServerOAuth(target);
+                  }}
+                >
+                  <Icon name="close" size="sm" />
+                  <span>{t('desktop.settingsCapabilities.signOut')}</span>
+                </button>
+              </Show>
+              <div class="popover-divider" role="separator" />
+              <button
+                type="button"
+                class="nav-link danger"
+                disabled={remote.isRemote()}
+                onClick={() => {
+                  const target = server();
+                  setServerMenu(undefined);
+                  setDeleteServerTarget(target);
+                }}
+              >
+                <Icon name="trash" size="sm" />
+                <span>{t('common.action.remove')}</span>
+              </button>
+            </>
+          )}
+        </Show>
+      </AnchoredMenuPortal>
+
+      <Show when={deleteServerTarget()} keyed>
+        {(server) => (
+          <Modal title={t('common.action.remove')} onClose={() => setDeleteServerTarget(undefined)}>
+            <div class="live-stack">
+              <p>{t('desktop.settingsCapabilities.removeThisAppConnection')}</p>
+              <div class="dialog-footer-actions">
+                <Action onClick={() => setDeleteServerTarget(undefined)}>{t('desktop.base.cancel')}</Action>
+                <CommandButton
+                  primary
+                  action="tools.delete"
+                  label={t('common.action.remove')}
+                  input={() => ({ id: server.id, expectedVersion: server.version })}
+                  onSuccess={() => {
+                    setDeleteServerTarget(undefined);
+                    servers.refresh();
+                    catalog.refresh();
+                  }}
+                />
+              </div>
+            </div>
+          </Modal>
+        )}
       </Show>
 
       <Show when={editor()} keyed>

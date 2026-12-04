@@ -1,10 +1,12 @@
 import { createEffect, createMemo, createSignal, For, onCleanup, Show } from 'solid-js';
 import { createHostQuery, invoke, refreshHostViews } from '../../app/host';
-import { RemoteLockBox, useRemoteContext } from '../../app/remote-context';
+import { useRemoteContext } from '../../app/remote-context';
 import { usePreferences } from '../../i18n/preferences';
+import { AnchoredMenuPortal } from '../../ui/AnchoredMenuPortal';
 import { Action, ChoiceGroup, Empty, Field, Modal } from '../../ui/components';
 import { Icon } from '../../ui/icons';
 import { CheckField, CommandButton, ErrorNotice, LiveForm, Loading, Status, timestamp } from '../../ui/live';
+import { StreamingIndicator } from '../../ui/StreamingIndicator';
 import type {
   Bot,
   Conversation,
@@ -29,6 +31,17 @@ type ReviewSettings = {
   sessionIds?: string[];
 };
 
+const OPAQUE_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+export function filterVisibleMemorySourceRefs(refs?: readonly string[]): string[] {
+  if (!refs?.length) return [];
+  return refs.map((ref) => ref.trim()).filter((ref) => ref.length > 0 && !OPAQUE_UUID_RE.test(ref));
+}
+
+export function isCollapsibleMemoryText(text: string): boolean {
+  return text.length > 130 || text.split('\n').length > 3;
+}
+
 function formatKb(bytes: number): string {
   return `${(bytes / 1024).toFixed(1)} KB`;
 }
@@ -49,11 +62,16 @@ export function MemoryPanel(props: { bot: Bot }) {
   const [editor, setEditor] = createSignal<Memory | 'new'>();
   const [history, setHistory] = createSignal<Memory>();
   const [candidate, setCandidate] = createSignal<MemorySuggestion>();
+  const [deleteTarget, setDeleteTarget] = createSignal<Memory>();
   const [review, setReview] = createSignal(false);
   const [curationHistory, setCurationHistory] = createSignal(false);
   const [actionError, setActionError] = createSignal<unknown>();
   const [curating, setCurating] = createSignal(false);
   const [curateNotice, setCurateNotice] = createSignal<string>();
+  const [toolbarMenuOpen, setToolbarMenuOpen] = createSignal(false);
+  const [rowMenu, setRowMenu] = createSignal<{ memory: Memory; anchorEl: HTMLElement }>();
+  const [expandedIds, setExpandedIds] = createSignal<ReadonlySet<string>>(new Set());
+  let toolbarMoreRef: HTMLButtonElement | undefined;
   let noticeTimer: ReturnType<typeof setTimeout> | undefined;
 
   onCleanup(() => {
@@ -73,9 +91,28 @@ export function MemoryPanel(props: { bot: Bot }) {
     () => query(),
     (raw) => {
       const timer = setTimeout(() => setDebouncedQuery(raw), 220);
-      onCleanup(() => clearTimeout(timer));
+      return () => clearTimeout(timer);
     },
   );
+
+  function toggleExpanded(id: string) {
+    setExpandedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  }
+
+  async function runRowAction(fn: () => Promise<unknown>) {
+    setActionError(undefined);
+    try {
+      await fn();
+      refreshHostViews();
+    } catch (err) {
+      setActionError(err);
+    }
+  }
 
   const list = createHostQuery<Memory[]>(
     'memory.list',
@@ -165,8 +202,7 @@ export function MemoryPanel(props: { bot: Bot }) {
 
   return (
     <>
-      <section class="detail-section">
-        <h3>{t('desktop.base.memory')}</h3>
+      <section class="detail-section memory-panel-section">
         <Show when={budget.data()}>
           {(info) => (
             <div class="memory-budget-bar" aria-label={t('desktop.bots.essentialMemoryBudget')}>
@@ -203,6 +239,86 @@ export function MemoryPanel(props: { bot: Bot }) {
           )}
         </Show>
 
+        <div class="memory-toolbar">
+          <label class="search-field compact-search memory-search">
+            <Icon name="search" size="sm" />
+            <input
+              type="search"
+              aria-label={t('desktop.base.search')}
+              placeholder={t('desktop.bots.memorySearchPlaceholder')}
+              value={query()}
+              onInput={(event) => setQuery(event.currentTarget.value)}
+            />
+          </label>
+          <button
+            type="button"
+            class="memory-add-btn"
+            title={t('desktop.base.addMemory')}
+            onClick={() => setEditor('new')}
+          >
+            <Icon name="plus" size="sm" />
+            <span>{t('desktop.bots.memoryAddShort')}</span>
+          </button>
+          <button
+            ref={toolbarMoreRef}
+            type="button"
+            class="icon-button memory-more-btn"
+            aria-haspopup="menu"
+            aria-expanded={toolbarMenuOpen() ? 'true' : 'false'}
+            aria-label={t('desktop.bots.memoryMoreActions')}
+            title={t('desktop.bots.memoryMoreActions')}
+            onClick={() => setToolbarMenuOpen((v) => !v)}
+          >
+            <Icon name="more" size="sm" />
+          </button>
+        </div>
+
+        <AnchoredMenuPortal
+          open={toolbarMenuOpen()}
+          anchorEl={toolbarMoreRef}
+          align="end"
+          minWidth={172}
+          onClose={() => setToolbarMenuOpen(false)}
+        >
+          <Show when={lifecycleSupported()}>
+            <button
+              type="button"
+              class="nav-link"
+              disabled={curating()}
+              onClick={() => {
+                setToolbarMenuOpen(false);
+                void runCurateNow();
+              }}
+            >
+              <Icon name="sparkles" size="sm" />
+              <span>{t('desktop.bots.memoryCurateNow')}</span>
+            </button>
+            <button
+              type="button"
+              class="nav-link"
+              onClick={() => {
+                setToolbarMenuOpen(false);
+                setCurationHistory(true);
+              }}
+            >
+              <Icon name="history" size="sm" />
+              <span>{t('desktop.bots.memoryCurationHistory')}</span>
+            </button>
+          </Show>
+          <button
+            type="button"
+            class="nav-link"
+            disabled={remote.isRemote()}
+            onClick={() => {
+              setToolbarMenuOpen(false);
+              setReview(true);
+            }}
+          >
+            <Icon name="sliders" size="sm" />
+            <span>{t('desktop.bots.reviewSettings')}</span>
+          </button>
+        </AnchoredMenuPortal>
+
         <div class="memory-filter-strip" role="tablist" aria-label={t('desktop.base.memory')}>
           {(
             [
@@ -228,24 +344,15 @@ export function MemoryPanel(props: { bot: Bot }) {
           {(batch) => <MemoryCurationBanner botId={props.bot.id} batch={batch} />}
         </Show>
 
-        <Field label={t('desktop.base.search')} type="search" value={query()} onInput={setQuery} />
-        <div class="live-actions memory-toolbar-actions">
-          <Action icon="plus" onClick={() => setEditor('new')}>
-            {t('desktop.base.addMemory')}
-          </Action>
-          <Show when={lifecycleSupported()}>
-            <Action disabled={curating()} onClick={() => void runCurateNow()}>
-              {t('desktop.bots.memoryCurateNow')}
-            </Action>
-            <Action onClick={() => setCurationHistory(true)}>{t('desktop.bots.memoryCurationHistory')}</Action>
-          </Show>
-          <RemoteLockBox inline>
-            <Action onClick={() => setReview(true)}>{t('desktop.bots.reviewSettings')}</Action>
-          </RemoteLockBox>
-        </div>
+        <Show when={curating()}>
+          <div class="composer-status-bar memory-curating-bar" role="status" aria-live="polite">
+            <StreamingIndicator compact label={t('desktop.bots.memoryCurating')} />
+          </div>
+        </Show>
+
         <Show when={curateNotice()}>
           {(msg) => (
-            <p class="muted" role="status" aria-live="polite">
+            <p class="muted memory-notice-line" role="status" aria-live="polite">
               {msg()}
             </p>
           )}
@@ -260,28 +367,61 @@ export function MemoryPanel(props: { bot: Bot }) {
             </Show>
           }
         >
-          <ul class="live-rows">
+          <ul class="live-rows memory-list">
             <For each={filteredItems()}>
               {(memory) => {
                 const tier = (): MemoryTier => (memory.tier === 'searchable' ? 'searchable' : 'essential');
-                const nextTier = (): MemoryTier => (tier() === 'essential' ? 'searchable' : 'essential');
                 const isRetired = () => memory.status === 'retired';
                 const isExpired = () => Boolean(memory.until && today > memory.until);
+                const collapsible = () => isCollapsibleMemoryText(memory.text);
+                const expanded = () => expandedIds().has(memory.id);
+                const visibleRefs = () => filterVisibleMemorySourceRefs(memory.sourceRefs);
+                const menuOpenForRow = () => rowMenu()?.memory.id === memory.id;
                 return (
-                  <li class="live-row">
+                  <li class={['live-row', 'memory-item', { 'is-menu-open': menuOpenForRow() }]}>
                     <div class="memory-row-head">
-                      <p>{memory.text}</p>
-                      <Show when={!isRetired() && lifecycleSupported()}>
+                      <div class="memory-row-body">
+                        <p class={['memory-row-text', { 'is-clamped': collapsible() && !expanded() }]}>{memory.text}</p>
+                        <Show when={collapsible()}>
+                          <button
+                            type="button"
+                            class="memory-expand-btn"
+                            aria-expanded={expanded() ? 'true' : 'false'}
+                            onClick={() => toggleExpanded(memory.id)}
+                          >
+                            {expanded() ? t('desktop.bots.memoryCollapse') : t('desktop.bots.memoryExpand')}
+                          </button>
+                        </Show>
+                      </div>
+                      <div class="memory-row-controls">
+                        <Show when={!isRetired() && lifecycleSupported()}>
+                          <button
+                            type="button"
+                            class={`memory-pin-toggle${memory.pinned ? ' is-pinned' : ''}`}
+                            title={memory.pinned ? t('desktop.bots.memoryUnpin') : t('desktop.bots.memoryPin')}
+                            aria-label={memory.pinned ? t('desktop.bots.memoryUnpin') : t('desktop.bots.memoryPin')}
+                            onClick={() => void togglePin(memory)}
+                          >
+                            <Icon name="pin" filled={Boolean(memory.pinned)} size="sm" />
+                          </button>
+                        </Show>
                         <button
                           type="button"
-                          class={`memory-pin-toggle${memory.pinned ? ' is-pinned' : ''}`}
-                          title={memory.pinned ? t('desktop.bots.memoryUnpin') : t('desktop.bots.memoryPin')}
-                          aria-label={memory.pinned ? t('desktop.bots.memoryUnpin') : t('desktop.bots.memoryPin')}
-                          onClick={() => void togglePin(memory)}
+                          class="memory-row-more-btn"
+                          aria-haspopup="menu"
+                          aria-expanded={menuOpenForRow() ? 'true' : 'false'}
+                          aria-label={t('common.action.moreActions')}
+                          title={t('common.action.moreActions')}
+                          onClick={(event) => {
+                            const target = event.currentTarget;
+                            setRowMenu((prev) =>
+                              prev?.memory.id === memory.id ? undefined : { memory, anchorEl: target },
+                            );
+                          }}
                         >
-                          <Icon name="pin" filled={Boolean(memory.pinned)} size="sm" />
+                          <Icon name="more" size="sm" />
                         </button>
-                      </Show>
+                      </div>
                     </div>
                     <div class="memory-row-meta">
                       <Show
@@ -305,76 +445,156 @@ export function MemoryPanel(props: { bot: Bot }) {
                             : t('desktop.bots.memoryUntilTag', { date: memory.until ?? '' })}
                         </span>
                       </Show>
-                      <span class="muted">
-                        <Show when={!isRetired()}>
-                          {t(memory.enabled ? 'desktop.base.active' : 'desktop.base.paused')} ·{' '}
-                        </Show>
+                      <span class="muted memory-meta-time">
+                        <Show when={!isRetired() && !memory.enabled}>{t('desktop.base.paused')} · </Show>
                         {timestamp(memory.retiredAt ?? memory.updatedAt, language())}
                       </span>
                     </div>
                     <Show when={memory.retiredNote}>
                       <small class="muted">{memory.retiredNote}</small>
                     </Show>
-                    <Show when={memory.sourceRefs?.length}>
-                      <small class="muted live-wrap">{memory.sourceRefs?.join(', ')}</small>
+                    <Show when={visibleRefs().length > 0}>
+                      <small class="muted live-wrap">{visibleRefs().join(', ')}</small>
                     </Show>
-                    <div class="live-actions row-secondary">
-                      <Show
-                        when={!isRetired()}
-                        fallback={
-                          <>
-                            <CommandButton
-                              action="memory.restoreRetired"
-                              label={t('desktop.bots.memoryRestore')}
-                              input={() => ({ botId: props.bot.id, id: memory.id, expectedVersion: memory.version })}
-                            />
-                            <CommandButton
-                              action="memory.delete"
-                              label={t('common.action.delete')}
-                              confirm={t('desktop.bots.deleteThisMemory')}
-                              input={() => ({ botId: props.bot.id, id: memory.id, expectedVersion: memory.version })}
-                            />
-                          </>
-                        }
-                      >
-                        <Action onClick={() => setEditor(memory)}>{t('desktop.base.edit')}</Action>
-                        <CommandButton
-                          action="memory.setTier"
-                          label={
-                            tier() === 'essential' ? t('desktop.bots.moveToOnDemand') : t('desktop.bots.pinAlwaysOn')
-                          }
-                          input={() => ({
-                            botId: props.bot.id,
-                            id: memory.id,
-                            expectedVersion: memory.version,
-                            tier: nextTier(),
-                          })}
-                        />
-                        <Action onClick={() => setHistory(memory)}>{t('desktop.bots.versions')}</Action>
-                        <CommandButton
-                          action="memory.setEnabled"
-                          label={memory.enabled ? t('desktop.bots.pause') : t('common.action.enable')}
-                          input={() => ({
-                            botId: props.bot.id,
-                            id: memory.id,
-                            expectedVersion: memory.version,
-                            enabled: !memory.enabled,
-                          })}
-                        />
-                        <CommandButton
-                          action="memory.delete"
-                          label={t('common.action.delete')}
-                          confirm={t('desktop.bots.deleteThisMemory')}
-                          input={() => ({ botId: props.bot.id, id: memory.id, expectedVersion: memory.version })}
-                        />
-                      </Show>
-                    </div>
                   </li>
                 );
               }}
             </For>
           </ul>
         </Show>
+
+        <AnchoredMenuPortal
+          open={Boolean(rowMenu())}
+          anchorEl={rowMenu()?.anchorEl}
+          align="end"
+          minWidth={168}
+          onClose={() => setRowMenu(undefined)}
+        >
+          <Show when={rowMenu()?.memory}>
+            {(mem) => {
+              const tier = (): MemoryTier => (mem().tier === 'searchable' ? 'searchable' : 'essential');
+              const nextTier = (): MemoryTier => (tier() === 'essential' ? 'searchable' : 'essential');
+              const isRetired = () => mem().status === 'retired';
+              return (
+                <Show
+                  when={!isRetired()}
+                  fallback={
+                    <>
+                      <button
+                        type="button"
+                        class="nav-link"
+                        onClick={() => {
+                          const target = mem();
+                          setRowMenu(undefined);
+                          void runRowAction(() =>
+                            invoke('memory.restoreRetired', {
+                              botId: props.bot.id,
+                              id: target.id,
+                              expectedVersion: target.version,
+                            }),
+                          );
+                        }}
+                      >
+                        <Icon name="history" size="sm" />
+                        <span>{t('desktop.bots.memoryRestore')}</span>
+                      </button>
+                      <button
+                        type="button"
+                        class="nav-link danger"
+                        onClick={() => {
+                          const target = mem();
+                          setRowMenu(undefined);
+                          setDeleteTarget(target);
+                        }}
+                      >
+                        <Icon name="trash" size="sm" />
+                        <span>{t('common.action.delete')}</span>
+                      </button>
+                    </>
+                  }
+                >
+                  <button
+                    type="button"
+                    class="nav-link"
+                    onClick={() => {
+                      const target = mem();
+                      setRowMenu(undefined);
+                      setEditor(target);
+                    }}
+                  >
+                    <Icon name="edit" size="sm" />
+                    <span>{t('desktop.base.edit')}</span>
+                  </button>
+                  <button
+                    type="button"
+                    class="nav-link"
+                    onClick={() => {
+                      const target = mem();
+                      setRowMenu(undefined);
+                      void runRowAction(() =>
+                        invoke('memory.setTier', {
+                          botId: props.bot.id,
+                          id: target.id,
+                          expectedVersion: target.version,
+                          tier: nextTier(),
+                        }),
+                      );
+                    }}
+                  >
+                    <Icon name="layers" size="sm" />
+                    <span>
+                      {tier() === 'essential' ? t('desktop.bots.moveToOnDemand') : t('desktop.bots.pinAlwaysOn')}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    class="nav-link"
+                    onClick={() => {
+                      const target = mem();
+                      setRowMenu(undefined);
+                      setHistory(target);
+                    }}
+                  >
+                    <Icon name="history" size="sm" />
+                    <span>{t('desktop.bots.versions')}</span>
+                  </button>
+                  <button
+                    type="button"
+                    class="nav-link"
+                    onClick={() => {
+                      const target = mem();
+                      setRowMenu(undefined);
+                      void runRowAction(() =>
+                        invoke('memory.setEnabled', {
+                          botId: props.bot.id,
+                          id: target.id,
+                          expectedVersion: target.version,
+                          enabled: !target.enabled,
+                        }),
+                      );
+                    }}
+                  >
+                    <Icon name="clock" size="sm" />
+                    <span>{mem().enabled ? t('desktop.bots.pause') : t('common.action.enable')}</span>
+                  </button>
+                  <div class="popover-divider" role="separator" />
+                  <button
+                    type="button"
+                    class="nav-link danger"
+                    onClick={() => {
+                      const target = mem();
+                      setRowMenu(undefined);
+                      setDeleteTarget(target);
+                    }}
+                  >
+                    <Icon name="trash" size="sm" />
+                    <span>{t('common.action.delete')}</span>
+                  </button>
+                </Show>
+              );
+            }}
+          </Show>
+        </AnchoredMenuPortal>
       </section>
       <section class="detail-section">
         <h3>{t('desktop.base.memoryCandidates')}</h3>
@@ -383,29 +603,51 @@ export function MemoryPanel(props: { bot: Bot }) {
         <Show when={suggestions.data()?.length} fallback={<p class="muted">{t('desktop.base.noSuggestions')}</p>}>
           <ul class="live-rows">
             <For each={suggestions.data()}>
-              {(item) => (
-                <li class="live-row">
-                  <p>{item.text}</p>
-                  <Status value={item.status} />
-                  <Show when={item.sourceRefs?.length}>
-                    <small class="muted live-wrap">{item.sourceRefs?.join(', ')}</small>
-                  </Show>
-                  <Show when={item.status === 'pending'}>
-                    <div class="live-actions row-secondary">
-                      <Action onClick={() => setCandidate(item)}>{t('desktop.bots.reviewSuggestion')}</Action>
-                      <CommandButton
-                        action="memory.rejectCandidate"
-                        label={t('desktop.base.deny')}
-                        input={() => ({ botId: props.bot.id, candidateId: item.id, expectedVersion: item.version })}
-                      />
-                    </div>
-                  </Show>
-                </li>
-              )}
+              {(item) => {
+                const visibleRefs = () => filterVisibleMemorySourceRefs(item.sourceRefs);
+                return (
+                  <li class="live-row">
+                    <p>{item.text}</p>
+                    <Status value={item.status} />
+                    <Show when={visibleRefs().length > 0}>
+                      <small class="muted live-wrap">{visibleRefs().join(', ')}</small>
+                    </Show>
+                    <Show when={item.status === 'pending'}>
+                      <div class="live-actions row-secondary">
+                        <Action onClick={() => setCandidate(item)}>{t('desktop.bots.reviewSuggestion')}</Action>
+                        <CommandButton
+                          action="memory.rejectCandidate"
+                          label={t('desktop.base.deny')}
+                          input={() => ({ botId: props.bot.id, candidateId: item.id, expectedVersion: item.version })}
+                        />
+                      </div>
+                    </Show>
+                  </li>
+                );
+              }}
             </For>
           </ul>
         </Show>
       </section>
+      <Show when={deleteTarget()} keyed>
+        {(target) => (
+          <Modal title={t('common.action.delete')} onClose={() => setDeleteTarget(undefined)}>
+            <div class="live-stack">
+              <p>{t('desktop.bots.deleteThisMemory')}</p>
+              <div class="dialog-footer-actions">
+                <Action onClick={() => setDeleteTarget(undefined)}>{t('desktop.base.cancel')}</Action>
+                <CommandButton
+                  primary
+                  action="memory.delete"
+                  label={t('common.action.delete')}
+                  input={() => ({ botId: props.bot.id, id: target.id, expectedVersion: target.version })}
+                  onSuccess={() => setDeleteTarget(undefined)}
+                />
+              </div>
+            </div>
+          </Modal>
+        )}
+      </Show>
       <Show when={editor()} keyed>
         {(item) => (
           <MemoryEditorModal

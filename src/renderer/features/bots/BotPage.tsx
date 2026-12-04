@@ -39,6 +39,7 @@ import { AvatarPickerPopover } from '../../shared/avatar/AvatarPicker';
 import { runToAvatarSnapshot } from '../../shared/avatar/live-state';
 import { Avatar } from './Avatar';
 import { BotComposer } from './BotComposer';
+import { formatCompactTokens } from './ContextGauge';
 import {
   consumeComposerHandoff,
   consumeJumpMessage,
@@ -127,6 +128,8 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
   const models = createHostQuery<ModelDirectory>('models.list');
   const action = createHostAction();
   const stopAction = createHostAction();
+  const compactAction = createHostAction();
+  const [compactingSessionId, setCompactingSessionId] = createSignal<string>();
   const loadOlder = createHostAction();
   const [delegationsOpen, setDelegationsOpen] = createSignal(false);
 
@@ -193,6 +196,13 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
         secondarySessionId() !== selected() &&
         (sessions.data() ?? []).some((s) => s.id === secondarySessionId() && !s.archived),
     );
+
+  createEffect(
+    () => [props.bot.id, selected()] as const,
+    () => {
+      compactAction.clearError();
+    },
+  );
 
   // Measure available workspace width so split view strictly enforces the >= 1040px gate.
   function bindMainHost(el: HTMLElement) {
@@ -926,21 +936,36 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
     );
   }
 
-  function compactSession(focus?: string) {
-    const sid = selected();
-    if (!sid || inProgress() || props.bot.archived || session()?.archived) return;
-    void action.execute(
-      () =>
-        invoke<{ beforeTokens: number; afterTokens: number }>('conversations.compact', {
-          botId: props.bot.id,
-          sessionId: sid,
-          ...(focus ? { instructions: focus } : {}),
-        }),
-      () => {
-        refreshHostViews();
-        showNotice(t('desktop.bots.contextCompacted'));
-      },
-    );
+  function compactSession(focus?: string, targetSessionId?: string) {
+    const sid = targetSessionId ?? selected();
+    if (!sid || compactAction.pending() || props.bot.archived) return;
+    if (sid === selected() && (inProgress() || session()?.archived)) return;
+    setCompactingSessionId(sid);
+    void compactAction
+      .execute(
+        () =>
+          invoke<{ beforeTokens?: number; afterTokens?: number }>('conversations.compact', {
+            botId: props.bot.id,
+            sessionId: sid,
+            ...(focus ? { instructions: focus } : {}),
+          }),
+        (result) => {
+          refreshHostViews();
+          if (typeof result?.beforeTokens === 'number' && typeof result?.afterTokens === 'number') {
+            showNotice(
+              t('desktop.bots.contextCompactedDelta', {
+                before: formatCompactTokens(result.beforeTokens),
+                after: formatCompactTokens(result.afterTokens),
+              }),
+            );
+          } else {
+            showNotice(t('desktop.bots.contextCompacted'));
+          }
+        },
+      )
+      .finally(() => {
+        if (compactingSessionId() === sid) setCompactingSessionId(undefined);
+      });
   }
 
   function exportSession(targetSessionId?: string) {
@@ -1132,15 +1157,17 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
           }
         }}
         onNewConversation={() => selectSession('new')}
-        onCompact={compactSession}
+        onCompact={(focus) => compactSession(focus)}
         onTogglePlanMode={togglePlanMode}
+        compacting={compactAction.pending() && compactingSessionId() === selected()}
+        planMode={Boolean(session()?.planMode)}
         onExport={() => exportSession()}
         onPreviewAttachment={(att) => setPreviewTarget({ attachment: att })}
         inputRef={(el) => {
           input = el;
         }}
         pending={action.pending() || burningAnnotations()}
-        error={action.error()}
+        error={action.error() ?? compactAction.error()}
       />
     </>
   );
@@ -1545,14 +1572,7 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
                   }
                 }}
                 onCompactSession={(sid) => {
-                  if (props.bot.archived) return;
-                  void action.execute(
-                    () => invoke('conversations.compact', { botId: props.bot.id, sessionId: sid }),
-                    () => {
-                      refreshHostViews();
-                      showNotice(t('desktop.bots.contextCompacted'));
-                    },
-                  );
+                  compactSession(undefined, sid);
                 }}
                 onExport={(sid) => exportSession(sid)}
                 onPromoteToFlow={() => {

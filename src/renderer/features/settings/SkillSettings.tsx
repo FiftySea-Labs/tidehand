@@ -1,11 +1,12 @@
 import { createSignal, For, Show } from 'solid-js';
 import { createHostQuery, invoke, refreshHostViews, requestId } from '../../app/host';
-import { RemoteLockBox } from '../../app/remote-context';
+import { RemoteLockBox, useRemoteContext } from '../../app/remote-context';
 import { usePreferences } from '../../i18n/preferences';
+import { AnchoredMenuPortal } from '../../ui/AnchoredMenuPortal';
 import { LocalPathField } from '../../ui/LocalPathField';
 import { Action, ChoiceGroup, Empty, Field, Modal } from '../../ui/components';
 import { Icon } from '../../ui/icons';
-import { CommandButton, ErrorNotice, LiveForm, Loading } from '../../ui/live';
+import { CommandButton, ErrorNotice, LiveForm, Loading, SwitchControl } from '../../ui/live';
 import { createExecutorDirectory } from './CapabilityTarget';
 import type { DiscoveredSkill, Skill } from './capability-types';
 
@@ -38,12 +39,76 @@ interface RemoteSkillPreviewData {
 
 export function SkillSettings() {
   const { t } = usePreferences();
+  const remote = useRemoteContext();
   const skills = createHostQuery<Skill[]>('skills.list');
   const executors = createExecutorDirectory();
   const [adding, setAdding] = createSignal(false);
   const [discovering, setDiscovering] = createSignal(false);
   const [installingGh, setInstallingGh] = createSignal(false);
   const [registryOpen, setRegistryOpen] = createSignal(false);
+  const [busyIds, setBusyIds] = createSignal<ReadonlySet<string>>(new Set());
+  const [actionError, setActionError] = createSignal<unknown>();
+  const [copiedId, setCopiedId] = createSignal('');
+  const [menuState, setMenuState] = createSignal<{ skill: Skill; anchorEl: HTMLElement }>();
+  const [removeTarget, setRemoveTarget] = createSignal<Skill>();
+
+  async function toggleSkillEnabled(skill: Skill, enabled: boolean) {
+    if (busyIds().has(skill.id)) return;
+    setBusyIds((prev) => new Set(prev).add(skill.id));
+    setActionError(undefined);
+    try {
+      await invoke('skills.setEnabled', {
+        id: skill.id,
+        expectedVersion: skill.version,
+        enabled,
+        confirmedHighRisk: true,
+      });
+      skills.refresh();
+      refreshHostViews();
+    } catch (err) {
+      setActionError(err);
+    } finally {
+      setBusyIds((prev) => {
+        const next = new Set(prev);
+        next.delete(skill.id);
+        return next;
+      });
+    }
+  }
+
+  async function refreshSkill(skill: Skill) {
+    if (busyIds().has(skill.id)) return;
+    setBusyIds((prev) => new Set(prev).add(skill.id));
+    setActionError(undefined);
+    try {
+      await invoke('skills.refresh', { id: skill.id, expectedVersion: skill.version });
+      skills.refresh();
+      refreshHostViews();
+    } catch (err) {
+      setActionError(err);
+    } finally {
+      setBusyIds((prev) => {
+        const next = new Set(prev);
+        next.delete(skill.id);
+        return next;
+      });
+    }
+  }
+
+  function copySkillPath(skill: Skill) {
+    void navigator.clipboard?.writeText(skill.path).catch(() => {});
+    setCopiedId(skill.id);
+    setTimeout(() => {
+      if (copiedId() === skill.id) setCopiedId('');
+    }, 1800);
+  }
+
+  function skillDotClass(skill: Skill): string {
+    if (!skill.enabled) return 'status-dot paused';
+    if (skill.status === 'ready') return 'status-dot active';
+    return 'status-dot warn';
+  }
+
   return (
     <>
       <header class="settings-section-head" data-setting-target="skills.root">
@@ -64,7 +129,7 @@ export function SkillSettings() {
         </RemoteLockBox>
       </header>
       <Loading active={skills.loading()} />
-      <ErrorNotice error={skills.error()} onRetry={skills.refresh} />
+      <ErrorNotice error={skills.error() ?? actionError()} onRetry={skills.refresh} />
       <Show
         when={skills.data()?.length}
         fallback={
@@ -73,76 +138,162 @@ export function SkillSettings() {
           </Show>
         }
       >
-        <ul class="live-rows">
+        <ul class="live-rows cap-compact-list">
           <For each={skills.data()}>
-            {(skill) => (
-              <li class="live-row">
-                <div class="live-step-head">
-                  <strong>{skill.name}</strong>
-                  <span class="muted">{t(skill.enabled ? 'desktop.base.enabled' : 'desktop.base.paused')}</span>
-                </div>
-                <Show when={skill.description}>
-                  <p class="muted">{skill.description}</p>
-                </Show>
-                <p class="muted">{skill.path}</p>
-                <p class="muted">
-                  {skill.status}
-                  <Show when={skill.enabled}>
-                    {' · '}
-                    {(skill.optOuts?.length ?? 0) > 0
-                      ? t('desktop.settingsCapabilities.optedOutCount', { count: skill.optOuts?.length ?? 0 })
-                      : t('desktop.settingsCapabilities.activeByDefaultForAll')}
+            {(skill) => {
+              const menuOpen = () => menuState()?.skill.id === skill.id;
+              const isHealthy = () => skill.status === 'ready';
+              return (
+                <li class={['live-row', 'cap-compact-row', { 'is-paused': !skill.enabled }]}>
+                  <div class="cap-row-header">
+                    <div class="cap-row-main">
+                      <div class="cap-row-title-line">
+                        <span class={skillDotClass(skill)} />
+                        <strong>{skill.name}</strong>
+                        <Show when={skill.enabled && !isHealthy()}>
+                          <span class="status-chip warn">{t('desktop.settingsCapabilities.skillNeedsAttention')}</span>
+                        </Show>
+                        <Show when={skill.enabled && (skill.optOuts?.length ?? 0) > 0}>
+                          <span class="status-chip">
+                            {t('desktop.settingsCapabilities.optedOutCount', { count: skill.optOuts?.length ?? 0 })}
+                          </span>
+                        </Show>
+                        <Show when={copiedId() === skill.id}>
+                          <span class="status-chip passed">{t('desktop.settingsCapabilities.skillPathCopied')}</span>
+                        </Show>
+                      </div>
+                      <Show when={skill.description}>
+                        <p class="muted cap-row-desc" title={`${skill.description}\n${skill.path}`}>
+                          {skill.description}
+                        </p>
+                      </Show>
+                    </div>
+                    <div class="cap-row-controls">
+                      <span class={['cap-status-label', skill.enabled ? 'is-active' : 'is-paused']}>
+                        {t(skill.enabled ? 'desktop.base.enabled' : 'desktop.base.paused')}
+                      </span>
+                      <SwitchControl
+                        label={skill.name}
+                        checked={skill.enabled}
+                        disabled={busyIds().has(skill.id)}
+                        onChange={(checked) => void toggleSkillEnabled(skill, checked)}
+                      />
+                      <button
+                        type="button"
+                        class="mini-icon-btn cap-more-btn"
+                        aria-haspopup="menu"
+                        aria-expanded={menuOpen() ? 'true' : 'false'}
+                        aria-label={t('common.action.moreActions')}
+                        title={t('common.action.moreActions')}
+                        onClick={(event) => {
+                          const target = event.currentTarget;
+                          setMenuState((prev) =>
+                            prev?.skill.id === skill.id ? undefined : { skill, anchorEl: target },
+                          );
+                        }}
+                      >
+                        <Icon name="more" size="sm" />
+                      </button>
+                    </div>
+                  </div>
+                  <Show when={(skill.optOuts?.length ?? 0) > 0}>
+                    <ul class="live-rows cap-optout-list">
+                      <For each={skill.optOuts ?? []}>
+                        {(target) => (
+                          <li class="live-row">
+                            <div class="live-step-head">
+                              <span>{executors.label(target)}</span>
+                              <CommandButton
+                                action="skills.bind"
+                                label={t('desktop.settingsCapabilities.reEnableForObject')}
+                                input={() => ({ skillId: skill.id, executor: target, confirmedHighRisk: true })}
+                              />
+                            </div>
+                          </li>
+                        )}
+                      </For>
+                    </ul>
                   </Show>
-                </p>
-                <div class="live-actions row-secondary">
-                  <RemoteLockBox inline>
-                    <CommandButton
-                      action="skills.refresh"
-                      label={t('common.action.refresh')}
-                      input={() => ({ id: skill.id, expectedVersion: skill.version })}
-                    />
-                  </RemoteLockBox>
-                  <CommandButton
-                    action="skills.setEnabled"
-                    label={skill.enabled ? t('desktop.bots.pause') : t('common.action.enable')}
-                    input={() => ({
-                      id: skill.id,
-                      expectedVersion: skill.version,
-                      enabled: !skill.enabled,
-                      confirmedHighRisk: true,
-                    })}
-                  />
-                  <RemoteLockBox inline>
-                    <CommandButton
-                      action="skills.remove"
-                      label={t('common.action.remove')}
-                      confirm={t('desktop.settingsCapabilities.removeThisSkillFromThe')}
-                      input={() => ({ id: skill.id, expectedVersion: skill.version })}
-                    />
-                  </RemoteLockBox>
-                </div>
-                <Show when={(skill.optOuts?.length ?? 0) > 0}>
-                  <ul class="live-rows">
-                    <For each={skill.optOuts ?? []}>
-                      {(target) => (
-                        <li class="live-row">
-                          <div class="live-step-head">
-                            <span>{executors.label(target)}</span>
-                            <CommandButton
-                              action="skills.bind"
-                              label={t('desktop.settingsCapabilities.reEnableForObject')}
-                              input={() => ({ skillId: skill.id, executor: target, confirmedHighRisk: true })}
-                            />
-                          </div>
-                        </li>
-                      )}
-                    </For>
-                  </ul>
-                </Show>
-              </li>
-            )}
+                </li>
+              );
+            }}
           </For>
         </ul>
+      </Show>
+      <AnchoredMenuPortal
+        open={Boolean(menuState())}
+        anchorEl={menuState()?.anchorEl}
+        align="end"
+        minWidth={164}
+        onClose={() => setMenuState(undefined)}
+      >
+        <Show when={menuState()?.skill}>
+          {(skill) => (
+            <>
+              <button
+                type="button"
+                class="nav-link"
+                disabled={remote.isRemote() || busyIds().has(skill().id)}
+                onClick={() => {
+                  const target = skill();
+                  setMenuState(undefined);
+                  void refreshSkill(target);
+                }}
+              >
+                <Icon name="refresh" size="sm" />
+                <span>{t('common.action.refresh')}</span>
+              </button>
+              <button
+                type="button"
+                class="nav-link"
+                onClick={() => {
+                  const target = skill();
+                  setMenuState(undefined);
+                  copySkillPath(target);
+                }}
+              >
+                <Icon name="copy" size="sm" />
+                <span>{t('desktop.settingsCapabilities.skillCopyPath')}</span>
+              </button>
+              <div class="popover-divider" role="separator" />
+              <button
+                type="button"
+                class="nav-link danger"
+                disabled={remote.isRemote()}
+                onClick={() => {
+                  const target = skill();
+                  setMenuState(undefined);
+                  setRemoveTarget(target);
+                }}
+              >
+                <Icon name="trash" size="sm" />
+                <span>{t('common.action.remove')}</span>
+              </button>
+            </>
+          )}
+        </Show>
+      </AnchoredMenuPortal>
+      <Show when={removeTarget()} keyed>
+        {(skill) => (
+          <Modal title={t('common.action.remove')} onClose={() => setRemoveTarget(undefined)}>
+            <div class="live-stack">
+              <p>{t('desktop.settingsCapabilities.removeThisSkillFromThe')}</p>
+              <div class="dialog-footer-actions">
+                <Action onClick={() => setRemoveTarget(undefined)}>{t('desktop.base.cancel')}</Action>
+                <CommandButton
+                  primary
+                  action="skills.remove"
+                  label={t('common.action.remove')}
+                  input={() => ({ id: skill.id, expectedVersion: skill.version })}
+                  onSuccess={() => {
+                    setRemoveTarget(undefined);
+                    skills.refresh();
+                  }}
+                />
+              </div>
+            </div>
+          </Modal>
+        )}
       </Show>
       <Show when={adding()}>
         <AddSkill

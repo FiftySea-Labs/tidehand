@@ -13,6 +13,7 @@ export const DICTATION_SAMPLE_RATE = 16_000;
 export const MAX_DICTATION_PCM_BYTES = DICTATION_SAMPLE_RATE * 2 * MAX_DICTATION_SECONDS; // ~9.6 MB
 
 export type DictationConfig = {
+  enabled: boolean;
   mode: DictationMode;
   cloudSource: DictationCloudSource;
   cloudConnectionId?: string;
@@ -111,6 +112,7 @@ export const DICTATION_LOCAL_MODELS: readonly DictationLocalModelDescriptor[] = 
 ] as const;
 
 export const DEFAULT_DICTATION_CONFIG: DictationConfig = {
+  enabled: true,
   mode: 'cloud',
   cloudSource: 'reuse_provider',
   cloudModel: 'gpt-4o-mini-transcribe',
