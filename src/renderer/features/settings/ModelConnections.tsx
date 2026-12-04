@@ -1,7 +1,7 @@
 import type { ModelSelection } from '../../../shared/host';
 import type { RuntimesInventoryResponse, ToolRuntimeSnapshot } from '../../../shared/model-runtimes';
 import { modelProtocols, type ModelProtocol } from '../../../shared/provider-presets';
-import { createEffect, createSignal, For, Show } from 'solid-js';
+import { createEffect, createSignal, For, onCleanup, Show } from 'solid-js';
 import { createHostAction, createHostQuery, HostFailure, invoke, refreshHostViews } from '../../app/host';
 import { href } from '../../app/navigation';
 import { RemoteLockBox, useRemoteContext } from '../../app/remote-context';
@@ -449,10 +449,13 @@ function ConnectionEditor(props: { connection: ModelConnection; focusCredential?
     () => props.focusCredential,
     (shouldFocus) => {
       if (!shouldFocus) return;
-      queueMicrotask(() => {
+      // Wait for Modal's onSettled -> dialog.showModal() to complete before moving focus
+      // onto the password input so native dialog open focus never overrides it.
+      const rafId = requestAnimationFrame(() => {
         const input = credentialFieldContainer?.querySelector<HTMLInputElement>('input');
         input?.focus();
       });
+      onCleanup(() => cancelAnimationFrame(rafId));
     },
   );
   const [name, setName] = createSignal(props.connection?.name ?? '');

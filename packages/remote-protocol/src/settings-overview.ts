@@ -86,6 +86,19 @@ export interface RemoteSettingsOverviewSnapshot {
   };
 }
 
+const KNOWN_ATTENTION_CODES = new Set<RemoteOverviewAttentionCode>([
+  'model_no_provider',
+  'model_missing_credential',
+  'model_auth_expired',
+  'channel_disconnected',
+  'runtime_updates_available',
+  'runtime_missing_required',
+  'app_update_ready',
+  'login_item_approval',
+  'usage_budget_alert',
+  'remote_pending_pairing',
+]);
+
 const CNY_PER_USD = 7.2;
 
 function asRecord(value: unknown): Record<string, unknown> | null {
@@ -119,6 +132,7 @@ export function parseRemoteSettingsOverview(raw: unknown): RemoteSettingsOvervie
   for (const entry of attentionRaw) {
     const rec = asRecord(entry);
     if (!rec || typeof rec.id !== 'string' || typeof rec.code !== 'string') continue;
+    if (!KNOWN_ATTENTION_CODES.has(rec.code as RemoteOverviewAttentionCode)) continue;
     const severity =
       rec.severity === 'error' || rec.severity === 'warning' || rec.severity === 'info' ? rec.severity : 'info';
     const params = asRecord(rec.params) ?? {};

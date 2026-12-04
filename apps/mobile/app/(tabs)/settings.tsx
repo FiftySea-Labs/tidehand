@@ -205,6 +205,7 @@ export default function SettingsTab() {
   const [quietHours, setQuietHoursState] = useState<QuietHoursConfig | null>(null);
   const [hostOverview, setHostOverview] = useState<RemoteSettingsOverviewSnapshot | null>(null);
   const [hostOverviewLoading, setHostOverviewLoading] = useState(false);
+  const hostOverviewReqSeqRef = React.useRef(0);
   const [pushTestBusy, setPushTestBusy] = useState(false);
   const [pushTestFeedback, setPushTestFeedback] = useState<{ ok: boolean; text: string } | null>(null);
   const locationPrefs = useLocationPreferences();
@@ -214,8 +215,10 @@ export default function SettingsTab() {
   const ownerAccess = isOwnerAcl(effectiveAcl);
 
   React.useEffect(() => {
+    const reqSeq = ++hostOverviewReqSeqRef.current;
+    setHostOverview(null);
     if (!isOnline || !ownerAccess) {
-      setHostOverview(null);
+      setHostOverviewLoading(false);
       return;
     }
     let active = true;
@@ -231,13 +234,13 @@ export default function SettingsTab() {
       setHostOverviewLoading(true);
       void getSettingsOverview(true)
         .then((snap) => {
-          if (active) setHostOverview(snap);
+          if (active && hostOverviewReqSeqRef.current === reqSeq) setHostOverview(snap);
         })
         .finally(() => {
-          if (active) setHostOverviewLoading(false);
+          if (active && hostOverviewReqSeqRef.current === reqSeq) setHostOverviewLoading(false);
         });
     } else {
-      setHostOverview(null);
+      setHostOverviewLoading(false);
     }
     return () => {
       active = false;
@@ -466,12 +469,15 @@ export default function SettingsTab() {
             refreshing={hostOverviewLoading}
             onRefresh={() => {
               tapHaptic();
+              const reqSeq = ++hostOverviewReqSeqRef.current;
               setHostOverviewLoading(true);
               void getSettingsOverview(true)
                 .then((snap) => {
-                  if (snap) setHostOverview(snap);
+                  if (hostOverviewReqSeqRef.current === reqSeq && snap) setHostOverview(snap);
                 })
-                .finally(() => setHostOverviewLoading(false));
+                .finally(() => {
+                  if (hostOverviewReqSeqRef.current === reqSeq) setHostOverviewLoading(false);
+                });
             }}
             onOpenUsage={
               allowViewUsage

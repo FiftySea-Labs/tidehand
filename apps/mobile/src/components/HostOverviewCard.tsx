@@ -58,6 +58,8 @@ function formatAttentionTitle(language: MobileLanguage, item: RemoteOverviewAtte
       return tMobile(language, 'mobile.settings.hostOverviewGapPendingPairing', {
         count: Number(p.count ?? 1),
       });
+    default:
+      return tMobile(language, 'mobile.settings.hostOverviewDesktopHint');
   }
 }
 
@@ -107,7 +109,9 @@ export function HostOverviewCard({
                   ? theme.colors.success
                   : snapshot.attention[0]?.severity === 'error'
                     ? theme.colors.danger
-                    : theme.colors.warning,
+                    : snapshot.attention[0]?.severity === 'warning'
+                      ? theme.colors.warning
+                      : theme.colors.info,
               },
             ]}
           />

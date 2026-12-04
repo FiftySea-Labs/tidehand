@@ -431,6 +431,40 @@ test('remote protocol and ACL restrict settings.getOverview strictly to owner wi
 
   assert.equal(parseRemoteSettingsOverview(null), null);
   assert.equal(parseRemoteSettingsOverview({}), null);
+  const parsedWithFutureCode = parseRemoteSettingsOverview({
+    generatedAt: 1,
+    attention: [
+      { id: 'known-1', code: 'model_no_provider', severity: 'error', params: {} },
+      { id: 'future-1', code: 'future_unknown_code', severity: 'warning', params: {} },
+    ],
+    models: { activeConnectionsCount: 0, usableModelsCount: 0, routesCount: 0, missingCredentialConnectionIds: [] },
+    runtimes: { readyCount: 0, missingRequiredCount: 0, updatesAvailableCount: 0 },
+    channels: { totalEnabled: 0, connectedCount: 0, errorCount: 0, enabledWebhooksCount: 0 },
+    remote: {
+      enabled: false,
+      mode: 'off',
+      connectedDevicesCount: 0,
+      lanDevicesCount: 0,
+      relayDevicesCount: 0,
+      pendingPairingsCount: 0,
+      lanListening: false,
+      relayConnected: false,
+    },
+    capabilities: {
+      connectedMcpCount: 0,
+      errorMcpCount: 0,
+      enabledSkillsCount: 0,
+      approvalRulesCount: 0,
+      browserEnabled: false,
+      computerUseEnabled: false,
+    },
+    updates: { currentVersion: '0.1.0', status: 'idle' },
+    workspace: { activeBotsCount: 0, groupChatsCount: 0, activeFlowsCount: 0, activeSchedulesCount: 0 },
+  });
+  assert.deepEqual(
+    parsedWithFutureCode?.attention.map((item) => item.code),
+    ['model_no_provider'],
+  );
   assert.equal(formatOverviewTokens(1_280_000), '1.28M');
   assert.equal(formatOverviewCost(1.5, 'USD'), '$1.50');
   assert.equal(formatOverviewCost(1.5, 'CNY'), '¥10.80');
