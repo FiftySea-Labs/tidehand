@@ -197,6 +197,13 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
         (sessions.data() ?? []).some((s) => s.id === secondarySessionId() && !s.archived),
     );
 
+  createEffect(
+    () => [props.bot.id, selected()] as const,
+    () => {
+      compactAction.clearError();
+    },
+  );
+
   // Measure available workspace width so split view strictly enforces the >= 1040px gate.
   function bindMainHost(el: HTMLElement) {
     _mainHostEl = el;

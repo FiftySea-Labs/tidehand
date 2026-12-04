@@ -76,7 +76,7 @@ export function DesktopSchedules(props: {
   const current = () => rules().find((item) => item.id === props.id);
   const [viewMode, setViewMode] = createSignal<'list' | 'calendar'>('list');
   const [modeFilter, setModeFilter] = createSignal<ScheduleModeFilter>('all');
-  const [busyId, setBusyId] = createSignal<string>();
+  const [busyIds, setBusyIds] = createSignal<ReadonlySet<string>>(new Set());
   const [rowError, setRowError] = createSignal<unknown>();
   const now = new Date();
   const [cursor, setCursor] = createSignal({ year: now.getFullYear(), month: now.getMonth() });
@@ -98,8 +98,8 @@ export function DesktopSchedules(props: {
   const calendarCells = () => buildMonthCalendarGrid(cursor().year, cursor().month, rules());
 
   async function toggleScheduleEnabled(item: Schedule, enabled: boolean) {
-    if (busyId()) return;
-    setBusyId(item.id);
+    if (busyIds().has(item.id)) return;
+    setBusyIds((prev) => new Set(prev).add(item.id));
     setRowError(undefined);
     try {
       await invoke('schedules.setEnabled', { id: item.id, expectedVersion: item.version, enabled });
@@ -107,13 +107,17 @@ export function DesktopSchedules(props: {
     } catch (err) {
       setRowError(err);
     } finally {
-      setBusyId(undefined);
+      setBusyIds((prev) => {
+        const next = new Set(prev);
+        next.delete(item.id);
+        return next;
+      });
     }
   }
 
   async function runScheduleNow(item: Schedule) {
-    if (busyId()) return;
-    setBusyId(item.id);
+    if (busyIds().has(item.id)) return;
+    setBusyIds((prev) => new Set(prev).add(item.id));
     setRowError(undefined);
     try {
       const result = await invoke<{ runId?: string; id?: string }>('schedules.runNow', {
@@ -127,7 +131,11 @@ export function DesktopSchedules(props: {
     } catch (err) {
       setRowError(err);
     } finally {
-      setBusyId(undefined);
+      setBusyIds((prev) => {
+        const next = new Set(prev);
+        next.delete(item.id);
+        return next;
+      });
     }
   }
 
@@ -362,7 +370,7 @@ export function DesktopSchedules(props: {
                                   class="mini-icon-btn"
                                   title={t('desktop.operations.runNow')}
                                   aria-label={t('desktop.operations.runNow')}
-                                  disabled={busyId() === item.id}
+                                  disabled={busyIds().has(item.id)}
                                   onClick={(event) => {
                                     event.stopPropagation();
                                     void runScheduleNow(item);
@@ -373,7 +381,7 @@ export function DesktopSchedules(props: {
                                 <SwitchControl
                                   label={item.name}
                                   checked={item.enabled}
-                                  disabled={busyId() === item.id}
+                                  disabled={busyIds().has(item.id)}
                                   onChange={(checked) => void toggleScheduleEnabled(item, checked)}
                                 />
                               </div>

@@ -749,8 +749,13 @@ export function createRuntimeUpdateService(options: RuntimeUpdateServiceOptions)
         if (rel.draft || typeof rel.tag_name !== 'string' || !rel.tag_name.startsWith(prefix)) return false;
         return stableSuffixRe.test(rel.tag_name.slice(prefix.length));
       };
-      let preferredStable: GhRelease | undefined;
-      let fallbackPrerelease: GhRelease | undefined;
+      const isBetterCandidate = (next: GhRelease, best: GhRelease | undefined): boolean => {
+        if (!best) return true;
+        const cmp = compareSemver(next.tag_name, best.tag_name);
+        if (cmp !== undefined && cmp !== 0) return cmp > 0;
+        return !next.prerelease && Boolean(best.prerelease);
+      };
+      let best: GhRelease | undefined;
       for (let page = 1; page <= 2; page += 1) {
         const list = (await fetchGitHubJson(
           `https://api.github.com/repos/${upstream.repo}/releases?per_page=100&page=${page}`,
@@ -759,22 +764,17 @@ export function createRuntimeUpdateService(options: RuntimeUpdateServiceOptions)
         if (!Array.isArray(list) || list.length === 0) break;
         for (const rel of list) {
           if (!isMatchingStableTag(rel)) continue;
-          if (!rel.prerelease) {
-            preferredStable = rel;
-            break;
-          }
-          if (!fallbackPrerelease) {
-            fallbackPrerelease = rel;
+          if (isBetterCandidate(rel, best)) {
+            best = rel;
           }
         }
-        if (preferredStable || fallbackPrerelease || list.length < 100) break;
+        if (best || list.length < 100) break;
       }
-      const matched = preferredStable ?? fallbackPrerelease;
-      const latestVersion = parseSemverString(matched?.tag_name);
+      const latestVersion = parseSemverString(best?.tag_name);
       if (!latestVersion) throw new Error('UNPARSEABLE_VERSION');
       return {
         latestVersion,
-        releaseUrl: typeof matched?.html_url === 'string' ? matched.html_url : meta.defaultReleaseUrl,
+        releaseUrl: typeof best?.html_url === 'string' ? best.html_url : meta.defaultReleaseUrl,
       };
     }
 

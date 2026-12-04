@@ -46,15 +46,15 @@ export function SkillSettings() {
   const [discovering, setDiscovering] = createSignal(false);
   const [installingGh, setInstallingGh] = createSignal(false);
   const [registryOpen, setRegistryOpen] = createSignal(false);
-  const [busyId, setBusyId] = createSignal('');
+  const [busyIds, setBusyIds] = createSignal<ReadonlySet<string>>(new Set());
   const [actionError, setActionError] = createSignal<unknown>();
   const [copiedId, setCopiedId] = createSignal('');
   const [menuState, setMenuState] = createSignal<{ skill: Skill; anchorEl: HTMLElement }>();
   const [removeTarget, setRemoveTarget] = createSignal<Skill>();
 
   async function toggleSkillEnabled(skill: Skill, enabled: boolean) {
-    if (busyId()) return;
-    setBusyId(skill.id);
+    if (busyIds().has(skill.id)) return;
+    setBusyIds((prev) => new Set(prev).add(skill.id));
     setActionError(undefined);
     try {
       await invoke('skills.setEnabled', {
@@ -68,13 +68,17 @@ export function SkillSettings() {
     } catch (err) {
       setActionError(err);
     } finally {
-      setBusyId('');
+      setBusyIds((prev) => {
+        const next = new Set(prev);
+        next.delete(skill.id);
+        return next;
+      });
     }
   }
 
   async function refreshSkill(skill: Skill) {
-    if (busyId()) return;
-    setBusyId(skill.id);
+    if (busyIds().has(skill.id)) return;
+    setBusyIds((prev) => new Set(prev).add(skill.id));
     setActionError(undefined);
     try {
       await invoke('skills.refresh', { id: skill.id, expectedVersion: skill.version });
@@ -83,7 +87,11 @@ export function SkillSettings() {
     } catch (err) {
       setActionError(err);
     } finally {
-      setBusyId('');
+      setBusyIds((prev) => {
+        const next = new Set(prev);
+        next.delete(skill.id);
+        return next;
+      });
     }
   }
 
@@ -167,7 +175,7 @@ export function SkillSettings() {
                       <SwitchControl
                         label={skill.name}
                         checked={skill.enabled}
-                        disabled={busyId() === skill.id}
+                        disabled={busyIds().has(skill.id)}
                         onChange={(checked) => void toggleSkillEnabled(skill, checked)}
                       />
                       <button
@@ -225,7 +233,7 @@ export function SkillSettings() {
               <button
                 type="button"
                 class="nav-link"
-                disabled={remote.isRemote() || busyId() === skill().id}
+                disabled={remote.isRemote() || busyIds().has(skill().id)}
                 onClick={() => {
                   const target = skill();
                   setMenuState(undefined);

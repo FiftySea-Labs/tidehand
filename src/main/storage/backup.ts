@@ -93,7 +93,7 @@ export function snapshotBeforeMigration(db: DatabaseSync, root: string, version:
   return writeSnapshot(db, root, version, 'schema');
 }
 
-/** Creates an on-demand local workspace backup (`VACUUM INTO` + artifacts) and prunes old snapshots. */
+/** Creates an on-demand local workspace backup (`VACUUM INTO` + artifacts) without pruning existing backups. */
 export function createManualBackup(db: DatabaseSync, root: string, version: number): MigrationBackupInfo {
   return writeSnapshot(db, root, version, 'manual');
 }
@@ -152,12 +152,24 @@ export function pruneOldBackups(
 
 /** Deletes a specific backup snapshot by ID on explicit user request. */
 export function deleteBackup(root: string, backupId: string): { deletedId: string } {
-  if (!backupId || !SAFE_BACKUP_ID_RE.test(backupId) || backupId.includes('..') || backupId.startsWith('.')) {
+  if (
+    !backupId ||
+    !SAFE_BACKUP_ID_RE.test(backupId) ||
+    backupId.includes('..') ||
+    backupId.startsWith('.') ||
+    backupId.startsWith('pre-restore-')
+  ) {
     throw new Error('INVALID_BACKUP_ID');
   }
   const history = join(root, 'backups');
   const targetDir = join(history, backupId);
-  if (!existsSync(targetDir) || !lstatSync(targetDir).isDirectory()) {
+  const targetSqlite = join(targetDir, 'workspace.sqlite');
+  if (
+    !existsSync(targetDir) ||
+    !lstatSync(targetDir).isDirectory() ||
+    !existsSync(targetSqlite) ||
+    !lstatSync(targetSqlite).isFile()
+  ) {
     throw new Error('BACKUP_NOT_FOUND');
   }
   rmSync(targetDir, { recursive: true, force: true });

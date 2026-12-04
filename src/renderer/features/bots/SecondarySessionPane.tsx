@@ -75,6 +75,7 @@ export function SecondarySessionPane(props: {
   const action = createHostAction();
   const stopAction = createHostAction();
   const compactAction = createHostAction();
+  const [compactingSessionId, setCompactingSessionId] = createSignal<string>();
   const scrollController = createChatScrollController();
   onCleanup(() => scrollController.dispose());
   let inputEl: HTMLTextAreaElement | undefined;
@@ -175,6 +176,7 @@ export function SecondarySessionPane(props: {
         setStagedAnnotations({});
         setReplyTo(undefined);
         setDismissedFailedRunId(null);
+        compactAction.clearError();
       }
     },
   );
@@ -235,27 +237,33 @@ export function SecondarySessionPane(props: {
 
   function compactSession(focus?: string) {
     if (inProgress() || compactAction.pending() || props.bot.archived || session()?.archived) return;
-    void compactAction.execute(
-      () =>
-        invoke<{ beforeTokens?: number; afterTokens?: number }>('conversations.compact', {
-          botId: props.bot.id,
-          sessionId: props.sessionId,
-          ...(focus ? { instructions: focus } : {}),
-        }),
-      (result) => {
-        refreshHostViews();
-        if (typeof result?.beforeTokens === 'number' && typeof result?.afterTokens === 'number') {
-          props.onNotice(
-            t('desktop.bots.contextCompactedDelta', {
-              before: formatCompactTokens(result.beforeTokens),
-              after: formatCompactTokens(result.afterTokens),
-            }),
-          );
-        } else {
-          props.onNotice(t('desktop.bots.contextCompacted'));
-        }
-      },
-    );
+    const sid = props.sessionId;
+    setCompactingSessionId(sid);
+    void compactAction
+      .execute(
+        () =>
+          invoke<{ beforeTokens?: number; afterTokens?: number }>('conversations.compact', {
+            botId: props.bot.id,
+            sessionId: sid,
+            ...(focus ? { instructions: focus } : {}),
+          }),
+        (result) => {
+          refreshHostViews();
+          if (typeof result?.beforeTokens === 'number' && typeof result?.afterTokens === 'number') {
+            props.onNotice(
+              t('desktop.bots.contextCompactedDelta', {
+                before: formatCompactTokens(result.beforeTokens),
+                after: formatCompactTokens(result.afterTokens),
+              }),
+            );
+          } else {
+            props.onNotice(t('desktop.bots.contextCompacted'));
+          }
+        },
+      )
+      .finally(() => {
+        if (compactingSessionId() === sid) setCompactingSessionId(undefined);
+      });
   }
 
   function togglePlanMode() {
@@ -642,7 +650,7 @@ export function SecondarySessionPane(props: {
         }}
         onCompact={compactSession}
         onTogglePlanMode={togglePlanMode}
-        compacting={compactAction.pending()}
+        compacting={compactAction.pending() && compactingSessionId() === props.sessionId}
         planMode={Boolean(session()?.planMode)}
         onPreviewAttachment={(att) => props.onPreviewAttachment(att, false)}
         inputRef={(el) => {

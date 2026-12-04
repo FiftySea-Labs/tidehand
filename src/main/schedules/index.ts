@@ -330,10 +330,14 @@ export function createScheduler(store: Store, runtime: Runtime, domains: Domains
         .list<Occurrence>('schedule_occurrences')
         .sort((a, b) => b.nominalLocal.localeCompare(a.nominalLocal))
         .slice(0, 300)
-        .map((item) => ({
-          ...item,
-          actualStartedAt: item.runId ? runtime.runs.get(item.runId)?.startedAt : undefined,
-        })),
+        .map((item) => {
+          const run = item.runId ? runtime.runs.get(item.runId) : undefined;
+          return {
+            ...item,
+            actualStartedAt: run?.startedAt,
+            runStatus: run?.status,
+          };
+        }),
     }),
     'schedules.occurrences': (input) => {
       const scheduleId = identifier(input.scheduleId ?? input.id);

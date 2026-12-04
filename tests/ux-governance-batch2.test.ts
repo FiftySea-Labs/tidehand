@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
@@ -15,6 +15,8 @@ import {
 import { createRuntimeUpdateService } from '../src/main/models/runtimes/update-service';
 import type { RuntimeManager } from '../src/main/models/runtimes/manager';
 import { createDictation } from '../src/main/domains/dictation';
+import { createScheduler } from '../src/main/schedules';
+import { createRuntime } from '../src/main/runtime/runs';
 import { DEFAULT_DICTATION_CONFIG } from '../src/shared/dictation';
 import type { Models } from '../src/shared/host';
 import type { Secrets } from '../src/main/models/types';
@@ -64,7 +66,14 @@ describe('UX governance batch 2 — backend & domain guarantees', () => {
           return Response.json(unrelated);
         }
         if (url.includes('&page=2')) {
+          // Put an older patch release first (simulating backport released later) to verify highest-semver selection.
           return Response.json([
+            {
+              tag_name: 'cua-driver-rs-v0.71.2',
+              html_url: 'https://github.com/trycua/cua/releases/tag/cua-driver-rs-v0.71.2',
+              draft: false,
+              prerelease: false,
+            },
             {
               tag_name: 'cua-driver-rs-v0.73.0',
               html_url: 'https://github.com/trycua/cua/releases/tag/cua-driver-rs-v0.73.0',
@@ -179,10 +188,60 @@ describe('UX governance batch 2 — backend & domain guarantees', () => {
       assert.equal(afterPrune.filter((item) => item.kind === 'migration').length, 3);
       assert.equal(afterPrune.filter((item) => item.kind === 'manual').length, 4);
 
-      // Explicit user delete works for manual backups.
+      // Explicit user delete works for manual backups, and rejects pre-restore-* & non-snapshot directories.
       deleteBackup(dir, manualIds[0]!);
       assert.equal(listMigrationBackups(dir).filter((item) => item.kind === 'manual').length, 3);
+      mkdirSync(join(dir, 'backups', 'pre-restore-12345'), { recursive: true });
+      mkdirSync(join(dir, 'backups', 'not-a-snapshot'), { recursive: true });
+      assert.throws(() => deleteBackup(dir, 'pre-restore-12345'), /INVALID_BACKUP_ID/);
+      assert.throws(() => deleteBackup(dir, 'not-a-snapshot'), /BACKUP_NOT_FOUND/);
     } finally {
+      store.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('#26 schedules.list populates runStatus on occurrences so failed schedule runs surface in list view', () => {
+    const dir = makeTempDir('tidehand-sched-status-');
+    const store = openWorkspace(dir);
+    const runtime = createRuntime(store);
+    const scheduler = createScheduler(store, runtime, () => {});
+    try {
+      store.put('runs', {
+        id: 'run-failed-1',
+        version: 1,
+        request: {
+          requestId: 'req-1',
+          trigger: 'schedule',
+          executor: { kind: 'bot', id: 'bot-1' },
+          target: {},
+          input: {},
+        },
+        status: 'failed',
+        lastSeq: 1,
+        text: '',
+        startedAt: 1_700_000_100_000,
+        createdAt: 1_700_000_000_000,
+        updatedAt: 1_700_000_200_000,
+      });
+      store.put('schedule_occurrences', {
+        id: 'occ-1',
+        version: 1,
+        scheduleId: 'sched-1',
+        nominalLocal: '2026-12-04T09:30',
+        scheduledForUtc: 1_700_000_000_000,
+        status: 'claimed',
+        runId: 'run-failed-1',
+      });
+      const listed = scheduler.handlers['schedules.list']!({}) as {
+        occurrences: Array<{ id: string; runStatus?: string; actualStartedAt?: number }>;
+      };
+      const occ = listed.occurrences.find((item) => item.id === 'occ-1');
+      assert.ok(occ);
+      assert.equal(occ.runStatus, 'failed');
+      assert.equal(occ.actualStartedAt, 1_700_000_100_000);
+    } finally {
+      scheduler.pause();
       store.close();
       rmSync(dir, { recursive: true, force: true });
     }

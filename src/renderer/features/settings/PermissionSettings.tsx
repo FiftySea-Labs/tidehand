@@ -151,24 +151,29 @@ export function PermissionSettings() {
   });
 
   const totalGrantCount = () => (grants.data() ?? []).length;
+  const isSearchingGrants = () => grantSearch().trim().length > 0;
 
   function isGroupExpanded(key: string): boolean {
-    if (grantSearch().trim().length > 0) return true;
+    if (isSearchingGrants()) return true;
     if (!manualToggleUsed() && totalGrantCount() <= 4) return true;
     return expandedGroups().has(key);
   }
 
   function toggleGroup(key: string) {
+    if (isSearchingGrants()) return;
+    const currentlyExpanded = isGroupExpanded(key);
+    const seed =
+      !manualToggleUsed() && totalGrantCount() <= 4
+        ? new Set<string>(groupedGrants().map((g) => g.key))
+        : new Set<string>(expandedGroups());
+    if (currentlyExpanded) seed.delete(key);
+    else seed.add(key);
     setManualToggleUsed(true);
-    setExpandedGroups((prev) => {
-      const next = new Set(prev);
-      if (isGroupExpanded(key)) next.delete(key);
-      else next.add(key);
-      return next;
-    });
+    setExpandedGroups(seed);
   }
 
   function toggleAllGroups(expand: boolean) {
+    if (isSearchingGrants()) return;
     setManualToggleUsed(true);
     setExpandedGroups(expand ? new Set<string>(groupedGrants().map((g) => g.key)) : new Set<string>());
   }
@@ -252,18 +257,20 @@ export function PermissionSettings() {
                   onInput={(e) => setGrantSearch(e.currentTarget.value)}
                 />
               </label>
-              <button
-                type="button"
-                class="text-link perm-toggle-all"
-                onClick={() => {
-                  const allOpen = groupedGrants().every((g) => isGroupExpanded(g.key));
-                  toggleAllGroups(!allOpen);
-                }}
-              >
-                {groupedGrants().every((g) => isGroupExpanded(g.key))
-                  ? t('desktop.settingsGeneral.collapseAll')
-                  : t('desktop.settingsGeneral.expandAll')}
-              </button>
+              <Show when={!isSearchingGrants()}>
+                <button
+                  type="button"
+                  class="text-link perm-toggle-all"
+                  onClick={() => {
+                    const allOpen = groupedGrants().every((g) => isGroupExpanded(g.key));
+                    toggleAllGroups(!allOpen);
+                  }}
+                >
+                  {groupedGrants().every((g) => isGroupExpanded(g.key))
+                    ? t('desktop.settingsGeneral.collapseAll')
+                    : t('desktop.settingsGeneral.expandAll')}
+                </button>
+              </Show>
             </div>
           </Show>
         </header>

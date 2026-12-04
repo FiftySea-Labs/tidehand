@@ -170,14 +170,14 @@ export function McpSettings(props: { initialTab?: AppsTab } = {}) {
   }
 
   const [testingServerId, setTestingServerId] = createSignal('');
-  const [togglingServerId, setTogglingServerId] = createSignal('');
+  const [togglingServerIds, setTogglingServerIds] = createSignal<ReadonlySet<string>>(new Set());
   const [serverMenu, setServerMenu] = createSignal<{ server: McpServer; anchorEl: HTMLElement }>();
   const [deleteServerTarget, setDeleteServerTarget] = createSignal<McpServer>();
   const [testErrors, setTestErrors] = createSignal<Record<string, unknown>>({});
 
   async function toggleServerEnabled(server: McpServer, enabled: boolean) {
-    if (togglingServerId()) return;
-    setTogglingServerId(server.id);
+    if (togglingServerIds().has(server.id)) return;
+    setTogglingServerIds((prev) => new Set(prev).add(server.id));
     clearServerToolError(server.id);
     try {
       await invoke('tools.setEnabled', {
@@ -190,7 +190,11 @@ export function McpSettings(props: { initialTab?: AppsTab } = {}) {
     } catch (err) {
       setToolErrors((prev) => ({ ...prev, [server.id]: err }));
     } finally {
-      setTogglingServerId('');
+      setTogglingServerIds((prev) => {
+        const next = new Set(prev);
+        next.delete(server.id);
+        return next;
+      });
     }
   }
 
@@ -622,7 +626,7 @@ export function McpSettings(props: { initialTab?: AppsTab } = {}) {
                           <SwitchControl
                             label={server.name}
                             checked={server.enabled}
-                            disabled={togglingServerId() === server.id}
+                            disabled={togglingServerIds().has(server.id)}
                             onChange={(checked) => void toggleServerEnabled(server, checked)}
                           />
                           <Show when={!remote.isRemote()}>
@@ -636,23 +640,23 @@ export function McpSettings(props: { initialTab?: AppsTab } = {}) {
                             >
                               <Icon name="refresh" size="sm" />
                             </button>
+                            <button
+                              type="button"
+                              class="mini-icon-btn cap-more-btn"
+                              aria-haspopup="menu"
+                              aria-expanded={menuOpen() ? 'true' : 'false'}
+                              aria-label={t('common.action.moreActions')}
+                              title={t('common.action.moreActions')}
+                              onClick={(event) => {
+                                const target = event.currentTarget;
+                                setServerMenu((prev) =>
+                                  prev?.server.id === server.id ? undefined : { server, anchorEl: target },
+                                );
+                              }}
+                            >
+                              <Icon name="more" size="sm" />
+                            </button>
                           </Show>
-                          <button
-                            type="button"
-                            class="mini-icon-btn cap-more-btn"
-                            aria-haspopup="menu"
-                            aria-expanded={menuOpen() ? 'true' : 'false'}
-                            aria-label={t('common.action.moreActions')}
-                            title={t('common.action.moreActions')}
-                            onClick={(event) => {
-                              const target = event.currentTarget;
-                              setServerMenu((prev) =>
-                                prev?.server.id === server.id ? undefined : { server, anchorEl: target },
-                              );
-                            }}
-                          >
-                            <Icon name="more" size="sm" />
-                          </button>
                         </div>
                       </div>
                       <ErrorNotice
