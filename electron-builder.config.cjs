@@ -46,9 +46,10 @@ module.exports = {
     enableEmbeddedAsarIntegrityValidation: true,
     onlyLoadAppFromAsar: true,
   },
-  files: ['out/**/*', 'package.json', 'LICENSE', '!**/*.map'],
+  files: ['out/**/*', 'package.json', 'LICENSE', 'NOTICE', '!**/*.map'],
   extraResources: [
     { from: 'LICENSE', to: 'LICENSE' },
+    { from: 'NOTICE', to: 'NOTICE' },
     { from: 'node_modules/tar/LICENSE.md', to: 'LICENSE.md' },
     { from: 'build/icons/tray', to: 'tray' },
     { from: 'build/icons/app-icons', to: 'app-icons' },

@@ -2,6 +2,7 @@
   "name": "@tidehand/telemetry-cf",
   "version": "0.1.0",
   "private": true,
+  "license": "Apache-2.0",
   "type": "module",
   "description": "Edge IP-stripping telemetry ingest Worker for TideHand backed by Cloudflare Workers Analytics Engine.",
   "scripts": {

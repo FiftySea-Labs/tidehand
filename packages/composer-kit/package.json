@@ -2,6 +2,7 @@
   "name": "@tidehand/composer-kit",
   "version": "0.1.0",
   "private": true,
+  "license": "Apache-2.0",
   "type": "module",
   "description": "Shared zero-dependency composer mention protocol, trigger engine, CJK pinyin fuzzy ranker, two-step atomic backspace state machine, slash command catalog, long-message heuristics, and 6-state conversation status arbiter for TideHand desktop, host, and mobile.",
   "main": "./src/index.ts",

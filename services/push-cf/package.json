@@ -2,6 +2,7 @@
   "name": "@tidehand/push-cf",
   "version": "0.1.0",
   "private": true,
+  "license": "Apache-2.0",
   "type": "module",
   "description": "Stateless zero-knowledge M14 sealed push gateway on Cloudflare Workers (APNs HTTP/2 ES256 + FCM HTTP v1).",
   "scripts": {

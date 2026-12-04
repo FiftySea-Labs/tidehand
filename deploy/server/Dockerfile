@@ -6,7 +6,7 @@ ENV PATH=$PNPM_HOME:$PATH
 RUN corepack enable
 
 WORKDIR /app
-COPY package.json pnpm-lock.yaml pnpm-workspace.yaml tsconfig.json ./
+COPY package.json pnpm-lock.yaml pnpm-workspace.yaml tsconfig.json LICENSE NOTICE ./
 COPY packages ./packages
 COPY scripts/build-server.mjs ./scripts/build-server.mjs
 COPY src ./src
@@ -32,6 +32,8 @@ RUN groupadd --gid 1000 tidehand \
 
 WORKDIR /app
 COPY --from=builder --chown=1000:1000 /app/package.json ./package.json
+COPY --from=builder --chown=1000:1000 /app/LICENSE ./LICENSE
+COPY --from=builder --chown=1000:1000 /app/NOTICE ./NOTICE
 COPY --from=builder --chown=1000:1000 /app/node_modules ./node_modules
 COPY --from=builder --chown=1000:1000 /app/out/server ./out/server
 
