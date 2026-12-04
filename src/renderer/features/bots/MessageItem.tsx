@@ -316,7 +316,7 @@ export function MessageItem(props: {
                               props.onSideQuestion?.(props.message.text.slice(0, 1200));
                             }}
                           >
-                            <Icon name="help" />
+                            <Icon name="help" size="sm" />
                             <span>{t('desktop.bots.sideQuestionAboutThis')}</span>
                           </button>
                         </Show>
@@ -346,7 +346,7 @@ export function MessageItem(props: {
                               props.onRewind?.(props.message);
                             }}
                           >
-                            <Icon name="history" />
+                            <Icon name="history" size="sm" />
                             <span>{t('desktop.bots.rewindToHere')}</span>
                           </button>
                         </Show>
@@ -362,7 +362,7 @@ export function MessageItem(props: {
                               props.onDelete(props.message);
                             }}
                           >
-                            <Icon name="trash" />
+                            <Icon name="trash" size="sm" />
                             <span>{t('desktop.bots.deleteMessage')}</span>
                           </button>
                         </Show>
@@ -646,7 +646,7 @@ export function MessageItem(props: {
                         props.onSideQuestion?.(props.message.text.slice(0, 1200));
                       }}
                     >
-                      <Icon name="help" />
+                      <Icon name="help" size="sm" />
                       <span>{t('desktop.bots.sideQuestionAboutThis')}</span>
                     </button>
                   </Show>
@@ -672,7 +672,7 @@ export function MessageItem(props: {
                       href={href(`runs/${props.message.runId}`)}
                       onClick={() => setMoreOpen(false)}
                     >
-                      <Icon name="terminal" />
+                      <Icon name="terminal" size="sm" />
                       <span>{t('desktop.base.runDetails')}</span>
                     </a>
                   </Show>
@@ -688,7 +688,7 @@ export function MessageItem(props: {
                         props.onDelete(props.message);
                       }}
                     >
-                      <Icon name="trash" />
+                      <Icon name="trash" size="sm" />
                       <span>{t('desktop.bots.deleteMessage')}</span>
                     </button>
                   </Show>

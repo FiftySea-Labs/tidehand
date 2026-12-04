@@ -885,3 +885,19 @@ test('Issue #22: .dialog[open] settles to transform: none and SelectMenu compens
     'SelectMenu should defensively compensate mid-transition dialog transforms',
   );
 });
+
+// ---------------------------------------------------------------------------
+// Issue #23: MessageItem overflow menu icons use uniform size="sm" for alignment
+// ---------------------------------------------------------------------------
+test('Issue #23: MessageItem overflow menus render all icons at uniform size="sm"', () => {
+  const src = readFileSync(join(process.cwd(), 'src/renderer/features/bots/MessageItem.tsx'), 'utf8');
+  const menus = src.match(/<div role="menu" class="action-popover msg-more-menu[\s\S]*?<\/div>\s*<\/Show>/g) ?? [];
+  assert.equal(menus.length, 2, 'Expected both user and assistant overflow menus in MessageItem.tsx');
+  for (const menu of menus) {
+    const iconTags = menu.match(/<Icon\b[^>]*>/g) ?? [];
+    assert.ok(iconTags.length >= 3, 'Expected multiple icons in each overflow menu');
+    for (const tag of iconTags) {
+      assert.ok(tag.includes('size="sm"'), `Every MessageItem overflow menu icon must use size="sm", got: ${tag}`);
+    }
+  }
+});
