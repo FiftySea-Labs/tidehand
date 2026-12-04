@@ -150,7 +150,7 @@ const isZh = lang === 'zh';
           </div>
           <div class="capture-frame" data-tab-panel="flow">
             <img
-              src="/captures/flow-canvas-light.png"
+              src={`/captures/flow-canvas-${lang}.png`}
               alt={isZh ? '搭把手可视化 Flow 画布' : 'TideHand Visual Flow Canvas'}
               width="1280"
               height="800"
@@ -158,14 +158,14 @@ const isZh = lang === 'zh';
           </div>
           <div class="capture-frame" data-tab-panel="overview" hidden>
             <img
-              src={isZh ? '/captures/overview-dark-zh.png' : '/captures/overview-light-en.png'}
+              src={`/captures/overview-${lang}.png`}
               alt={isZh ? '搭把手设置概览总控台' : 'TideHand Settings Overview Console'}
               loading="lazy"
             />
           </div>
           <div class="capture-frame" data-tab-panel="library" hidden>
             <img
-              src="/captures/library-light-zh.png"
+              src={`/captures/library-${lang}.png`}
               alt={isZh ? '搭把手工作区资料库' : 'TideHand Workspace Library'}
               loading="lazy"
             />
@@ -192,18 +192,18 @@ const isZh = lang === 'zh';
           <div class="card" style="padding: 20px; display: flex; flex-direction: column; gap: 14px;">
             <div class="capture-frame">
               <img
-                src="/captures/launchpad-dark-zh.png"
+                src={`/captures/launchpad-${lang}.png`}
                 alt={isZh ? '搭把手冷启动引导台' : 'TideHand Cold-Start Launchpad'}
                 loading="lazy"
               />
             </div>
             <div class="provider-strip">
               <span class="provider-badge">Codex & Pi</span>
-              <span class="provider-badge">ChatGPT SIWC</span>
+              <span class="provider-badge">{isZh ? 'ChatGPT 套餐直登' : 'ChatGPT SIWC'}</span>
               <span class="provider-badge">Claude Code</span>
               <span class="provider-badge">DeepSeek / ACP</span>
-              <span class="provider-badge">Ollama / Local</span>
-              <span class="provider-badge">Smart Routing</span>
+              <span class="provider-badge">{isZh ? 'Ollama / 本地模型' : 'Ollama / Local'}</span>
+              <span class="provider-badge">{isZh ? '智能路由' : 'Smart Routing'}</span>
             </div>
             {
               c.s2.routingPillars.map((p) => (
@@ -249,7 +249,7 @@ const isZh = lang === 'zh';
           <div class="mobile-only">
             <div class="capture-frame">
               <img
-                src="/captures/memory-panel-light.png"
+                src={`/captures/memory-${lang}.png`}
                 alt={isZh ? '搭把手编辑式工作区与记忆面板' : 'TideHand Editorial BOT Workspace'}
                 loading="lazy"
               />
@@ -265,7 +265,7 @@ const isZh = lang === 'zh';
           <div class="mobile-only">
             <div class="capture-frame">
               <img
-                src="/captures/flow-runs-light.png"
+                src={`/captures/flow-runs-${lang}.png`}
                 alt={isZh ? '搭把手 Flow 运行记录审计视图' : 'TideHand Flow Runs Audit View'}
                 loading="lazy"
               />
@@ -313,7 +313,7 @@ const isZh = lang === 'zh';
             <p class="bento-cell__desc" style="margin-bottom: 12px;">{c.s4.settingsDesc}</p>
             <div class="capture-frame">
               <img
-                src={isZh ? '/captures/overview-dark-zh.png' : '/captures/overview-light-en.png'}
+                src={`/captures/overview-${lang}.png`}
                 alt={c.s4.settingsTitle}
                 loading="lazy"
               />
@@ -348,8 +348,8 @@ const isZh = lang === 'zh';
         <div class="mobile-stack">
           <div class="card" style="padding: 20px;">
             <div style="display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 10px;">
-              <span class="tag-pill"><span class="conn-dot conn-dot--lan"></span> LAN Direct</span>
-              <span class="tag-pill"><span class="conn-dot conn-dot--relay"></span> E2EE Relay</span>
+              <span class="tag-pill"><span class="conn-dot conn-dot--lan"></span> {isZh ? '局域网直连' : 'LAN Direct'}</span>
+              <span class="tag-pill"><span class="conn-dot conn-dot--relay"></span> {isZh ? 'E2EE 加密中继' : 'E2EE Relay'}</span>
             </div>
             <h3 style="margin: 0 0 8px; font-size: 18px;">{c.s5.networkTitle}</h3>
             <p class="bento-cell__desc">{c.s5.networkDesc}</p>
@@ -376,7 +376,7 @@ const isZh = lang === 'zh';
             <h3 style="margin: 0 0 8px; font-size: 19px;">{c.s5.imTitle}</h3>
             <p class="bento-cell__desc" style="margin-bottom: 12px;">{c.s5.imDesc}</p>
             <div class="capture-frame" style="margin-bottom: 12px;">
-              <img src="/captures/weixin-qr-light.png" alt={c.s5.imTitle} loading="lazy" />
+              <img src={`/captures/weixin-qr-${lang}.png`} alt={c.s5.imTitle} loading="lazy" />
             </div>
             <p style="margin: 0; font-size: 12.5px; color: var(--muted);">{c.s5.imSafetyNote}</p>
           </div>
@@ -423,10 +423,10 @@ const isZh = lang === 'zh';
         <div class="mobile-only" data-lite-tabs>
           <div class="mobile-lite-tabs" role="tablist">
             <button type="button" class="mobile-lite-tab is-active" data-tab-target="cloud">
-              vs {c.s6.cols[2]}
+              {isZh ? '对比' : 'vs'} {c.s6.cols[2]}
             </button>
             <button type="button" class="mobile-lite-tab" data-tab-target="vendor">
-              vs {c.s6.cols[3]}
+              {isZh ? '对比' : 'vs'} {c.s6.cols[3]}
             </button>
           </div>
 
@@ -510,13 +510,13 @@ const isZh = lang === 'zh';
         <!-- Mobile Lite Static Icon Row -->
         <div class="mobile-only card" style="padding: 20px;">
           <div class="icon-gallery">
-            <div class="app-icon-tile"><img src="/brand/icon-classic.svg" alt="Classic" width="56" height="56" /><span>Charcoal</span></div>
-            <div class="app-icon-tile"><img src="/brand/icon-porcelain.svg" alt="Porcelain" width="56" height="56" /><span>Porcelain</span></div>
-            <div class="app-icon-tile"><img src="/brand/icon-abyssal.svg" alt="Abyssal" width="56" height="56" /><span>Abyssal</span></div>
-            <div class="app-icon-tile"><img src="/brand/icon-coral.svg" alt="Coral" width="56" height="56" /><span>Coral</span></div>
-            <div class="app-icon-tile"><img src="/brand/icon-copper.svg" alt="Copper" width="56" height="56" /><span>Copper</span></div>
-            <div class="app-icon-tile"><img src="/brand/icon-glass.svg" alt="Glass" width="56" height="56" /><span>Glass</span></div>
-            <div class="app-icon-tile"><img src="/brand/icon-blueprint.svg" alt="Minimal" width="56" height="56" /><span>Minimal</span></div>
+            <div class="app-icon-tile"><img src="/brand/icon-classic.svg" alt={isZh ? '经典炭黑' : 'Charcoal'} width="56" height="56" /><span>{isZh ? '经典炭黑' : 'Charcoal'}</span></div>
+            <div class="app-icon-tile"><img src="/brand/icon-porcelain.svg" alt={isZh ? '陶瓷浅白' : 'Porcelain'} width="56" height="56" /><span>{isZh ? '陶瓷浅白' : 'Porcelain'}</span></div>
+            <div class="app-icon-tile"><img src="/brand/icon-abyssal.svg" alt={isZh ? '深海曜石' : 'Abyssal'} width="56" height="56" /><span>{isZh ? '深海曜石' : 'Abyssal'}</span></div>
+            <div class="app-icon-tile"><img src="/brand/icon-coral.svg" alt={isZh ? '珊瑚信号' : 'Coral'} width="56" height="56" /><span>{isZh ? '珊瑚信号' : 'Coral'}</span></div>
+            <div class="app-icon-tile"><img src="/brand/icon-copper.svg" alt={isZh ? '拉丝暖铜' : 'Copper'} width="56" height="56" /><span>{isZh ? '拉丝暖铜' : 'Copper'}</span></div>
+            <div class="app-icon-tile"><img src="/brand/icon-glass.svg" alt={isZh ? '霜面玻璃' : 'Glass'} width="56" height="56" /><span>{isZh ? '霜面玻璃' : 'Glass'}</span></div>
+            <div class="app-icon-tile"><img src="/brand/icon-blueprint.svg" alt={isZh ? '极简线条' : 'Minimal'} width="56" height="56" /><span>{isZh ? '极简线条' : 'Minimal'}</span></div>
           </div>
         </div>
       </div>

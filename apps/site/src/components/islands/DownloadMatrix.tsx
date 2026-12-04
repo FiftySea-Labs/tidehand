@@ -54,7 +54,7 @@ export default function DownloadMatrix(props: Props) {
       <div
         class={`card spotlight-card dl-card ${platformHint() === 'mac' || platformHint() === 'other' ? 'dl-card--primary' : ''}`}
       >
-        <div style={{ display: 'flex', 'justify-content': 'space-between', 'align-items': 'center' }}>
+        <div class="dl-card__head">
           <h3>macOS</h3>
           <span class="tag-pill tag-pill--accent">{version()}</span>
         </div>
@@ -79,7 +79,7 @@ export default function DownloadMatrix(props: Props) {
 
       {/* iOS & iPadOS */}
       <div class={`card spotlight-card dl-card ${platformHint() === 'ios' ? 'dl-card--primary' : ''}`}>
-        <div style={{ display: 'flex', 'justify-content': 'space-between', 'align-items': 'center' }}>
+        <div class="dl-card__head">
           <h3>iOS & iPadOS</h3>
           <span class="tag-pill">{isZh() ? '原生双栏' : 'Split-View'}</span>
         </div>
@@ -99,7 +99,7 @@ export default function DownloadMatrix(props: Props) {
 
       {/* Android */}
       <div class={`card spotlight-card dl-card ${platformHint() === 'android' ? 'dl-card--primary' : ''}`}>
-        <div style={{ display: 'flex', 'justify-content': 'space-between', 'align-items': 'center' }}>
+        <div class="dl-card__head">
           <h3>Android</h3>
           <span class="tag-pill">APK</span>
         </div>
@@ -119,8 +119,8 @@ export default function DownloadMatrix(props: Props) {
 
       {/* Self-Host & Source */}
       <div class="card spotlight-card dl-card">
-        <div style={{ display: 'flex', 'justify-content': 'space-between', 'align-items': 'center' }}>
-          <h3>{isZh() ? '自托管与源码' : 'Self-Host & Source'}</h3>
+        <div class="dl-card__head">
+          <h3>{isZh() ? '自托管与源码' : 'Self-Host'}</h3>
           <span class="tag-pill tag-pill--success">Apache-2.0</span>
         </div>
         <p>

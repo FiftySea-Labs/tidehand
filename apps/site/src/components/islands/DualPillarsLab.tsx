@@ -170,9 +170,9 @@ export function FlowLibraryShowcase(props: ReaderProps) {
   const [view, setView] = createSignal<'canvas' | 'runs' | 'library'>('canvas');
 
   const imageSrc = () => {
-    if (view() === 'canvas') return '/captures/flow-canvas-light.png';
-    if (view() === 'runs') return '/captures/flow-runs-light.png';
-    return '/captures/library-light-zh.png';
+    if (view() === 'canvas') return `/captures/flow-canvas-${props.lang}.png`;
+    if (view() === 'runs') return `/captures/flow-runs-${props.lang}.png`;
+    return `/captures/library-${props.lang}.png`;
   };
 
   const caption = () => {
