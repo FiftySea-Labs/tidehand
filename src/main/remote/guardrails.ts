@@ -103,6 +103,65 @@ export function evaluateRemoteGuardrail(
     };
   }
 
+  // L0: Remote guided onboarding may never smuggle nested privilege escalations (allowShell, trusted policy, workspacePath).
+  if (action === 'onboarding.commitBlueprint') {
+    const bp = input.blueprint;
+    if (bp && typeof bp === 'object' && !Array.isArray(bp)) {
+      const bpRec = bp as Record<string, unknown>;
+      const botRec =
+        bpRec.bot && typeof bpRec.bot === 'object' && !Array.isArray(bpRec.bot)
+          ? (bpRec.bot as Record<string, unknown>)
+          : undefined;
+      const flowRec =
+        bpRec.flow && typeof bpRec.flow === 'object' && !Array.isArray(bpRec.flow)
+          ? (bpRec.flow as Record<string, unknown>)
+          : undefined;
+      for (const container of [bpRec, botRec, flowRec]) {
+        if (!container) continue;
+        for (const key of FORBIDDEN_PRIVILEGE_KEYS) {
+          if (Object.hasOwn(container, key)) {
+            return {
+              allowed: false,
+              code: 'REMOTE_PRIVILEGE_REQUIRED',
+              details: { field: key, action },
+            };
+          }
+        }
+      }
+      if (botRec && Object.hasOwn(botRec, 'allowShell') && botRec.allowShell === true) {
+        return {
+          allowed: false,
+          code: 'REMOTE_PRIVILEGE_REQUIRED',
+          details: { field: 'blueprint.bot.allowShell', action },
+        };
+      }
+      if (botRec && Object.hasOwn(botRec, 'permissionPolicy')) {
+        const val = botRec.permissionPolicy;
+        if (val !== undefined && val !== 'ask' && val !== 'workspace_auto') {
+          return {
+            allowed: false,
+            code: 'REMOTE_PRIVILEGE_REQUIRED',
+            details: { field: 'blueprint.bot.permissionPolicy', action },
+          };
+        }
+      }
+      if (flowRec && Object.hasOwn(flowRec, 'allowShell') && flowRec.allowShell === true) {
+        return {
+          allowed: false,
+          code: 'REMOTE_PRIVILEGE_REQUIRED',
+          details: { field: 'blueprint.flow.allowShell', action },
+        };
+      }
+      if (flowRec && Object.hasOwn(flowRec, 'allowWorkspaceWrite') && flowRec.allowWorkspaceWrite === true) {
+        return {
+          allowed: false,
+          code: 'REMOTE_PRIVILEGE_REQUIRED',
+          details: { field: 'blueprint.flow.allowWorkspaceWrite', action },
+        };
+      }
+    }
+  }
+
   // L1: High-risk F10 tool approval requires explicit second confirmation and is always single-use.
   if (action === 'attention.respond') {
     const decision = input.decision === 'approve' ? 'allow' : input.decision;

@@ -6,6 +6,7 @@ import { zhCNDesktopExecution } from './execution';
 import { zhCNDesktopFlows } from './flows';
 import { zhCNDesktopLibrary } from './library';
 import { zhCNDesktopNav } from './nav';
+import { zhCNDesktopOnboarding } from './onboarding';
 import { zhCNDesktopOperations } from './operations';
 import { zhCNDesktopSettingsCapabilities } from './settingsCapabilities';
 import { zhCNDesktopSettingsGeneral } from './settingsGeneral';
@@ -89,6 +90,7 @@ export const zhCNDesktop = {
   ...zhCNDesktopCore,
   ...zhCNDesktopBase,
   ...zhCNDesktopNav,
+  ...zhCNDesktopOnboarding,
   ...zhCNDesktopBots,
   ...zhCNDesktopFlows,
   ...zhCNDesktopLibrary,

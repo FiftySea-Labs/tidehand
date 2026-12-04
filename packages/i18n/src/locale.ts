@@ -57,3 +57,17 @@ export function resolveCatalogDisplayName(
 ): string {
   return locale === 'en' ? (englishAlternate ?? primaryName) : primaryName;
 }
+
+/**
+ * Returns true when the locale targets Mainland China region defaults (e.g. provider ordering).
+ */
+export function isCnRegionLocale(locale: SupportedLocale): boolean {
+  return locale === 'zh-CN';
+}
+
+/**
+ * Human-readable language directive for LLM system prompts.
+ */
+export function localePromptLabel(locale: SupportedLocale): string {
+  return locale === 'zh-CN' ? 'Simplified Chinese (简体中文)' : 'English';
+}

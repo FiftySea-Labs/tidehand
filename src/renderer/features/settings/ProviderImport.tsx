@@ -45,7 +45,11 @@ const SOURCE_LABELS: Record<string, string> = {
  * scanning (Claude Code / Codex / OpenCode / Alma / CC Switch) and JSON file import.
  * Keeps zero writes and fully redacted secrets until the user confirms selected rows.
  */
-export function ProviderImport(props: { onClose: () => void; initialMode?: 'local' | 'file' }) {
+export function ProviderImport(props: {
+  onClose: () => void;
+  onImported?: () => void;
+  initialMode?: 'local' | 'file';
+}) {
   const { t } = usePreferences();
   const [mode, setMode] = createSignal<'local' | 'file'>(props.initialMode ?? 'local');
   const draftAction = createHostAction();
@@ -221,6 +225,7 @@ export function ProviderImport(props: { onClose: () => void; initialMode?: 'loca
                               ...items,
                             ]);
                             setSelected((ids) => ids.filter((id) => !items.some((item) => item.id === id && item.ok)));
+                            if (items.some((item) => item.ok)) props.onImported?.();
                           },
                         )
                       }
@@ -300,6 +305,7 @@ export function ProviderImport(props: { onClose: () => void; initialMode?: 'loca
                             ...items,
                           ]);
                           setSelected((ids) => ids.filter((id) => !items.some((item) => item.id === id && item.ok)));
+                          if (items.some((item) => item.ok)) props.onImported?.();
                         },
                       )
                     }

@@ -47,6 +47,7 @@ export const MOBILE_REMOTE_CAPABILITIES = [
   'memory-lifecycle-v1',
   'unified-inbox-v1',
   SETTINGS_OVERVIEW_CAPABILITY,
+  'onboarding-v1',
   MOBILE_ACTION_HANDOFF_CAPABILITY,
 ] as const;
 

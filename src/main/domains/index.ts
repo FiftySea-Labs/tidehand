@@ -140,6 +140,7 @@ export function createDomains(
     owner?: ObjectRef,
   ): { name: string; mimeType: string; bytes: Buffer; owner: ObjectRef };
   startComputerUseIfEnabled(): Promise<void>;
+  controlActions: ReturnType<typeof createControlActions>;
 } {
   const options: CreateDomainsOptions =
     typeof optionsOrRoot === 'string' ? { root: optionsOrRoot } : (optionsOrRoot ?? {});
@@ -852,6 +853,7 @@ export function createDomains(
       botTasks.settleRun(run);
     },
     callTool: tools.callTool,
+    controlActions,
     executeDagFlow: (execution, executeModelStep) => executeDagFlow({ store, runs, execution, executeModelStep }),
   };
 }

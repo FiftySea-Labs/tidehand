@@ -1,5 +1,7 @@
 import { resolveBotAvatar, type EntityAvatarConfig } from '@tidehand/avatar-kit';
-import { createSignal, For, Show } from 'solid-js';
+import { normalizeLocale } from '@tidehand/i18n';
+import { createMemo, createSignal, For, Show } from 'solid-js';
+import { defaultBotFallbackRole, localizeBotTemplates, type LocalizedBotTemplate } from '../../../shared/bot-templates';
 import { createHostAction, createHostQuery, invoke, refreshHostViews } from '../../app/host';
 import { href } from '../../app/navigation';
 import { useRemoteContext } from '../../app/remote-context';
@@ -15,8 +17,10 @@ import { Avatar } from './Avatar';
 import type { Bot, BotPermissionPolicy } from './live-types';
 
 export function BotEditor(props: { bot?: Bot; onSave: (bot: Bot) => void }) {
-  const { t } = usePreferences();
+  const { t, language } = usePreferences();
   const remote = useRemoteContext();
+  const [selectedTemplateId, setSelectedTemplateId] = createSignal<string | null>(null);
+  const templates = createMemo(() => localizeBotTemplates(normalizeLocale(language())));
   const [name, setName] = createSignal(props.bot?.name ?? '');
   const [summary, setSummary] = createSignal(props.bot?.summary ?? '');
   const [role, setRole] = createSignal(props.bot?.role ?? '');
@@ -59,16 +63,27 @@ export function BotEditor(props: { bot?: Bot; onSave: (bot: Bot) => void }) {
     setStarterPrompts((items) => items.filter((_, i) => i !== index));
   }
 
+  function applyTemplate(tpl: LocalizedBotTemplate) {
+    setSelectedTemplateId(tpl.id);
+    setName(tpl.name);
+    setSummary(tpl.summary);
+    setRole(tpl.role);
+    setAvatar(tpl.avatar);
+    setStarterPrompts([...tpl.starterPrompts]);
+  }
+
   return (
     <LiveForm
-      disabled={!name().trim() || !role().trim()}
-      onSubmit={() =>
-        invoke<Bot>('bots.save', {
+      disabled={!name().trim()}
+      onSubmit={() => {
+        const lang = normalizeLocale(language());
+        const effectiveRole = role().trim() || defaultBotFallbackRole(lang);
+        return invoke<Bot>('bots.save', {
           id: props.bot?.id,
           expectedVersion: props.bot?.version,
           name: name().trim(),
           summary: summary().trim(),
-          role: role().trim(),
+          role: effectiveRole,
           avatarColor: avatar().tone,
           avatar: avatar(),
           workspacePath: workspacePath().trim(),
@@ -77,10 +92,28 @@ export function BotEditor(props: { bot?: Bot; onSave: (bot: Bot) => void }) {
             .map((s) => s.trim())
             .filter(Boolean)
             .slice(0, 4),
-        })
-      }
+        });
+      }}
       onSuccess={(result) => props.onSave(result as Bot)}
     >
+      <Show when={!props.bot}>
+        <div class="bot-template-row">
+          <span class="bot-template-label">{t('desktop.onboarding.templatePickerLabel')}</span>
+          <div class="bot-template-pills">
+            <For each={templates()}>
+              {(tpl) => (
+                <button
+                  type="button"
+                  class={['bot-template-pill', { 'is-selected': selectedTemplateId() === tpl.id }]}
+                  onClick={() => applyTemplate(tpl)}
+                >
+                  {tpl.name}
+                </button>
+              )}
+            </For>
+          </div>
+        </div>
+      </Show>
       <div class="field">
         <span>{t('desktop.bots.appearance')}</span>
         <AvatarPicker
@@ -98,7 +131,14 @@ export function BotEditor(props: { bot?: Bot; onSave: (bot: Bot) => void }) {
         onInput={setSummary}
         placeholder={t('desktop.bots.optionalShortDescriptionShownIn')}
       />
-      <Field label={t('desktop.bots.instructions')} required multiline rows={4} value={role()} onInput={setRole} />
+      <Field
+        label={t('desktop.bots.instructions')}
+        multiline
+        rows={4}
+        value={role()}
+        placeholder={t('desktop.onboarding.instructionsOptionalHint')}
+        onInput={setRole}
+      />
       <LocalPathField
         label={t('desktop.bots.workspaceFolder')}
         choices={['directory']}

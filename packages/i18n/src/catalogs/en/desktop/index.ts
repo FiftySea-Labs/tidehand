@@ -5,6 +5,7 @@ import { enDesktopExecution } from './execution';
 import { enDesktopFlows } from './flows';
 import { enDesktopLibrary } from './library';
 import { enDesktopNav } from './nav';
+import { enDesktopOnboarding } from './onboarding';
 import { enDesktopOperations } from './operations';
 import { enDesktopSettingsCapabilities } from './settingsCapabilities';
 import { enDesktopSettingsGeneral } from './settingsGeneral';
@@ -93,6 +94,7 @@ export const enDesktop = {
   ...enDesktopCore,
   ...enDesktopBase,
   ...enDesktopNav,
+  ...enDesktopOnboarding,
   ...enDesktopBots,
   ...enDesktopFlows,
   ...enDesktopLibrary,

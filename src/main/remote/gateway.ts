@@ -135,6 +135,7 @@ export function createRemoteGateway(deps: RemoteGatewayDeps) {
         'memory-lifecycle-v1',
         'unified-inbox-v1',
         'settings-overview-v1',
+        'onboarding-v1',
         MOBILE_ACTION_HANDOFF_CAPABILITY,
       ]
     : [
@@ -161,6 +162,7 @@ export function createRemoteGateway(deps: RemoteGatewayDeps) {
         'memory-lifecycle-v1',
         'unified-inbox-v1',
         'settings-overview-v1',
+        'onboarding-v1',
         MOBILE_ACTION_HANDOFF_CAPABILITY,
       ];
   const hostCapabilities = new Set(deps.supportedCapabilities ?? defaultCapabilities);

@@ -45,6 +45,9 @@ export const REMOTE_READ_ACTIONS = [
   'controlActions.list',
   'remote.transferPullChunk',
   'remote.hostSummary',
+  'models.readinessSummary',
+  'onboarding.probe',
+  'onboarding.templates',
 ] as const;
 
 /** Tier B: P0 controlled write actions (all tagged with remote_mobile origin and guardrails). */
@@ -244,6 +247,11 @@ export const REMOTE_CAPABILITY_ACTIONS: Readonly<Record<string, { capability: st
   'inbox.undo': { capability: 'unified-inbox-v1', kind: 'write' },
   // Owner-only read-only host health & workspace settings overview (settings-overview-v1)
   'settings.getOverview': { capability: 'settings-overview-v1', kind: 'read' },
+  // Owner-only guided onboarding & zero-config free model activation (onboarding-v1)
+  'onboarding.planBlueprint': { capability: 'onboarding-v1', kind: 'write' },
+  'onboarding.commitBlueprint': { capability: 'onboarding-v1', kind: 'write' },
+  'models.connectFreeOpenCode': { capability: 'onboarding-v1', kind: 'write' },
+  'remote.openDesktopSettings': { capability: 'onboarding-v1', kind: 'write' },
 };
 
 /**

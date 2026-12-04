@@ -4,6 +4,11 @@ import { Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, View } from
 import { useRemoteApp } from '../context/RemoteAppContext';
 import type { MobileBotSummary } from '../features/bots/botChatStore';
 import type { MobileBotGroup } from '../features/groups/groupChatStore';
+import {
+  defaultMobileBotFallbackRole,
+  fallbackMobileBotTemplates,
+  type MobileBotTemplate,
+} from '../features/onboarding/onboardingTypes';
 import { formatRemoteErrorMessage } from '../features/security/aclPermissions';
 import { tMobile, type MobileLanguage } from '../i18n';
 import { useMobileTheme } from '../theme/ThemeProvider';
@@ -87,6 +92,8 @@ export function BotEditorModal(props: {
   const [confirmArchive, setConfirmArchive] = useState(false);
   const [busy, setBusy] = useState(false);
   const [errorText, setErrorText] = useState<string | null>(null);
+  const [selectedTemplateId, setSelectedTemplateId] = useState<string | null>(null);
+  const botTemplates = fallbackMobileBotTemplates(props.language);
 
   useEffect(() => {
     if (!props.visible) return;
@@ -94,6 +101,7 @@ export function BotEditorModal(props: {
     setConfirmArchive(false);
     setShowAdvanced(false);
     setAvatarPickerOpen(false);
+    setSelectedTemplateId(null);
     if (isEdit && props.bot) {
       setName(props.bot.name);
       setRole(props.bot.role ?? '');
@@ -117,12 +125,23 @@ export function BotEditorModal(props: {
     }
   }, [props.visible, isEdit, props.bot, props.ownerAccess]);
 
-  const canSubmit = name.trim().length > 0 && role.trim().length > 0 && !busy;
+  const canSubmit = name.trim().length > 0 && !busy;
+
+  function applyTemplate(tpl: MobileBotTemplate) {
+    setSelectedTemplateId(tpl.id);
+    setName(tpl.name);
+    setRole(tpl.role);
+    setSummary(tpl.summary);
+    setAvatar(tpl.avatar);
+    setStartersText(tpl.starterPrompts.join('\n'));
+    setAllowWebSearch(Boolean(tpl.allowWebSearch));
+  }
 
   async function handleSave() {
     if (!canSubmit) return;
     setBusy(true);
     setErrorText(null);
+    const effectiveRole = role.trim() || defaultMobileBotFallbackRole(props.language);
     const starterPrompts = startersText
       .split('\n')
       .map((line) => line.trim())
@@ -133,7 +152,7 @@ export function BotEditorModal(props: {
       if (isEdit && props.bot && props.onSaveUpdate) {
         const patch: Parameters<NonNullable<typeof props.onSaveUpdate>>[2] = {
           name: name.trim(),
-          role: role.trim(),
+          role: effectiveRole,
           summary: summary.trim() || undefined,
           avatarColor,
           avatar,
@@ -153,7 +172,7 @@ export function BotEditorModal(props: {
       } else {
         result = await props.onSaveCreate({
           name: name.trim(),
-          role: role.trim(),
+          role: effectiveRole,
           summary: summary.trim() || undefined,
           avatarColor,
           avatar,
@@ -209,6 +228,43 @@ export function BotEditorModal(props: {
       ) : null}
 
       <ScrollView contentContainerStyle={{ padding: 16, gap: 16 }} style={{ maxHeight: 540 }}>
+        {!isEdit ? (
+          <View style={{ gap: 8 }}>
+            <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '600' }}>
+              {tMobile(props.language, 'mobile.onboarding.templatePickerLabel')}
+            </Text>
+            <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 8 }}>
+              {botTemplates.map((tpl) => {
+                const selected = selectedTemplateId === tpl.id;
+                return (
+                  <Pressable
+                    key={tpl.id}
+                    onPress={() => applyTemplate(tpl)}
+                    style={{
+                      paddingHorizontal: 12,
+                      paddingVertical: 7,
+                      borderRadius: 999,
+                      borderWidth: 1,
+                      borderColor: selected ? theme.colors.accent : theme.colors.border,
+                      backgroundColor: selected ? theme.colors.surface : theme.colors.background,
+                    }}
+                  >
+                    <Text
+                      style={{
+                        color: selected ? theme.colors.accent : theme.colors.text,
+                        fontSize: 12.5,
+                        fontWeight: selected ? '600' : '500',
+                      }}
+                    >
+                      {tpl.name}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </ScrollView>
+          </View>
+        ) : null}
+
         <View style={{ gap: 8 }}>
           <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '600' }}>
             {tMobile(props.language, 'mobile.bots.name')}

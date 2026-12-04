@@ -584,6 +584,18 @@ export interface Models {
     answer?: string;
     results: Array<{ title: string; url: string; snippet: string }>;
   } | null>;
+  probeColdStart?(options?: { language?: 'en' | 'zh-CN'; refresh?: boolean }): Promise<
+    import('./onboarding').OnboardingReadinessSnapshot['candidates'] extends infer _
+      ? {
+          candidates: import('./onboarding').ColdStartModelCandidate[];
+          detectedLocalReadyCount: number;
+          localImportCount: number;
+          localImportSources: string[];
+          probedAt: number;
+        }
+      : never
+  >;
+  invalidateColdStartProbe?(): void;
   close?(): void | Promise<void>;
 }
 

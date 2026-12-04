@@ -48,6 +48,9 @@ import {
 } from '../../src/features/security/aclPermissions';
 import { tMobile, translateMobile, type MobileLanguage } from '../../src/i18n';
 import { useFlowStore, useHostSessionStore, useRosterStore } from '../../src/stores/remoteStores';
+import { HostModelReadinessStrip } from '../../src/features/onboarding/HostModelReadinessStrip';
+import { MobileGuidedCreateSheet } from '../../src/features/onboarding/MobileGuidedCreateSheet';
+import type { MobileModelReadinessSummary } from '../../src/features/onboarding/onboardingTypes';
 import { useMobileTheme } from '../../src/theme/ThemeProvider';
 
 function formatNextAt(ts: number | undefined, language: 'en' | 'zh-CN'): string | null {
@@ -293,6 +296,9 @@ export default function FlowsTab() {
     toggleSidebarPin,
     assignFlowGroup,
     createFlowGroup,
+    fetchModelReadiness,
+    connectHostFreeOpenCode,
+    openDesktopSettings,
   } = useRemoteActions();
 
   const [segment, setSegment] = useState<'flows' | 'schedules'>('flows');
@@ -305,6 +311,8 @@ export default function FlowsTab() {
   const [actionSchedule, setActionSchedule] = useState<MobileScheduleSummary | null>(null);
   const [occurrencesSchedule, setOccurrencesSchedule] = useState<MobileScheduleSummary | null>(null);
   const [showCreateFlow, setShowCreateFlow] = useState(false);
+  const [showGuidedCreate, setShowGuidedCreate] = useState(false);
+  const [modelReadiness, setModelReadiness] = useState<MobileModelReadinessSummary | null>(null);
   const [showScheduleEditor, setShowScheduleEditor] = useState(false);
   const [editingSchedule, setEditingSchedule] = useState<MobileScheduleSummary | null>(null);
   const [showGlobalSearch, setShowGlobalSearch] = useState(false);
@@ -771,20 +779,107 @@ export default function FlowsTab() {
     ],
   );
 
-  const listEmpty = useMemo(
-    () => (
-      <View style={styles.emptyWrap}>
-        <Text style={{ color: theme.colors.muted, fontSize: theme.typography.base }}>
-          {translateMobile(language, segment === 'flows' ? 'emptyFlows' : 'emptySchedules')}
-        </Text>
-      </View>
-    ),
-    [language, segment, theme.colors.muted, theme.typography.base],
-  );
-
   const hostConnectionState = useHostSessionStore((s) => s.connectionState);
   const hostOnline = hostConnectionState.kind === 'online';
   const activeHostName = useHostSessionStore((s) => s.activeHost?.hostName);
+
+  useEffect(() => {
+    if (!isFocused || !hostOnline) return;
+    let active = true;
+    void fetchModelReadiness().then((res) => {
+      if (active) setModelReadiness(res);
+    });
+    return () => {
+      active = false;
+    };
+  }, [isFocused, hostOnline, activeFlows.length, fetchModelReadiness]);
+
+  const listEmpty = useMemo(
+    () => (
+      <View style={styles.emptyWrap}>
+        <HostModelReadinessStrip
+          readiness={modelReadiness}
+          language={language}
+          ownerAccess={ownerAccess}
+          hostName={activeHostName}
+          onStartFree={async () => {
+            await connectHostFreeOpenCode();
+            const next = await fetchModelReadiness();
+            setModelReadiness(next);
+          }}
+          onOpenMacSettings={() => openDesktopSettings('settings/models')}
+          onNotice={(msg) => Alert.alert(msg)}
+        />
+        {segment === 'flows' ? (
+          <>
+            <Text style={{ color: theme.colors.text, fontSize: 16, fontWeight: '600', textAlign: 'center' }}>
+              {tMobile(language, 'mobile.onboarding.emptyFlowsTitle')}
+            </Text>
+            <Text style={{ color: theme.colors.muted, fontSize: theme.typography.base, textAlign: 'center' }}>
+              {translateMobile(language, 'emptyFlows')}
+            </Text>
+            {allowCreateFlow ? (
+              <View style={{ flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'center', gap: 10, marginTop: 8 }}>
+                <Pressable
+                  onPress={() => setShowGuidedCreate(true)}
+                  style={{
+                    flexDirection: 'row',
+                    alignItems: 'center',
+                    gap: 6,
+                    paddingHorizontal: 16,
+                    paddingVertical: 10,
+                    borderRadius: 999,
+                    backgroundColor: theme.colors.accent,
+                  }}
+                >
+                  <Reicon name="sparkles" color="#FFFFFF" size={14} boxSize={16} />
+                  <Text style={{ color: '#FFFFFF', fontSize: 13.5, fontWeight: '600' }}>
+                    {tMobile(language, 'mobile.onboarding.describeCreateBtn')}
+                  </Text>
+                </Pressable>
+                <Pressable
+                  onPress={() => setShowCreateFlow(true)}
+                  style={{
+                    paddingHorizontal: 16,
+                    paddingVertical: 10,
+                    borderRadius: 999,
+                    borderWidth: StyleSheet.hairlineWidth,
+                    borderColor: theme.colors.border,
+                    backgroundColor: theme.colors.surface,
+                  }}
+                >
+                  <Text style={{ color: theme.colors.text, fontSize: 13.5, fontWeight: '500' }}>
+                    {tMobile(language, 'mobile.onboarding.fromTemplateOrBlankBtn')}
+                  </Text>
+                </Pressable>
+              </View>
+            ) : null}
+          </>
+        ) : (
+          <Text style={{ color: theme.colors.muted, fontSize: theme.typography.base }}>
+            {translateMobile(language, 'emptySchedules')}
+          </Text>
+        )}
+      </View>
+    ),
+    [
+      activeHostName,
+      allowCreateFlow,
+      connectHostFreeOpenCode,
+      fetchModelReadiness,
+      language,
+      modelReadiness,
+      openDesktopSettings,
+      ownerAccess,
+      segment,
+      theme.colors.accent,
+      theme.colors.border,
+      theme.colors.muted,
+      theme.colors.surface,
+      theme.colors.text,
+      theme.typography.base,
+    ],
+  );
 
   return (
     <SafeAreaView
@@ -801,6 +896,9 @@ export default function FlowsTab() {
           connectionState={hostConnectionState}
           showSidebarToggle={!shell.geometry.showDockedMaster}
           onToggleSidebar={shell.toggleSidebar}
+          canCreate={allowCreateFlow && activeFlows.length === 0}
+          onDescribeCreate={() => setShowGuidedCreate(true)}
+          onManualCreate={() => setShowCreateFlow(true)}
         />
       ) : (
         <>
@@ -1090,6 +1188,13 @@ export default function FlowsTab() {
           setShowScheduleEditor(false);
           setEditingSchedule(null);
         }}
+      />
+
+      <MobileGuidedCreateSheet
+        visible={showGuidedCreate}
+        language={language}
+        preferredKind="flow"
+        onClose={() => setShowGuidedCreate(false)}
       />
 
       <GlobalSearchModal

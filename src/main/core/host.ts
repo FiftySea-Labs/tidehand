@@ -1,3 +1,4 @@
+import { normalizeLocale } from '@tidehand/i18n';
 import { isLoopbackHostname, MIN_SUPPORTED_MOBILE_VERSION, signBlindPushDispatch } from '@tidehand/remote-protocol';
 import { nodeCryptoProvider } from '@tidehand/remote-protocol/node';
 import { findAppCatalogEntry } from '../../shared/app-catalog';
@@ -39,6 +40,7 @@ import type {
   UnifiedInboxDomain,
 } from '../domains/inbox-types';
 import { buildCompactionPrompt, type CompactionSummarizer } from '../domains/context';
+import { createOnboardingDomain } from '../domains/onboarding';
 import { createSideQuestion } from '../domains/side-question';
 import { openWorkspace } from '../storage/sqlite';
 import { countRunsByStatuses } from '../storage/indexed-queries';
@@ -154,6 +156,7 @@ export type ChannelCapableDomains = Domains & {
     owner?: ObjectRef,
   ): { name: string; mimeType: string; bytes: Buffer; owner: ObjectRef };
   startComputerUseIfEnabled?(): Promise<void>;
+  controlActions?: ReturnType<typeof import('../domains/control-actions').createControlActions>;
 };
 
 export interface CoreHostPlatformHooks {
@@ -455,6 +458,33 @@ export function createCoreHost(
   runtime.configure(domains, models);
 
   const sideQuestion = createSideQuestion(store, models);
+  const onboarding = createOnboardingDomain({
+    store,
+    models,
+    probeColdStart: (opts) =>
+      models.probeColdStart
+        ? models.probeColdStart(opts)
+        : Promise.resolve({
+            candidates: [],
+            detectedLocalReadyCount: 0,
+            localImportCount: 0,
+            localImportSources: [],
+            probedAt: Date.now(),
+          }),
+    saveBot: (botInput) => domains.handlers['bots.save']!(botInput) as Data,
+    saveFlow: (flowInput) => domains.handlers['flows.save']!(flowInput) as Data,
+    archiveBot: (botInput) => domains.handlers['bots.archive']?.(botInput),
+    archiveFlow: (flowInput) => domains.handlers['flows.archive']?.(flowInput),
+    saveSchedule: (scheduleInput) => scheduler.handlers['schedules.save']!(scheduleInput) as Data,
+    controlActions: domains.controlActions,
+    getLanguage: () => {
+      const current = settings.handlers['settings.get']({}) as Data | undefined;
+      return normalizeLocale(current?.language);
+    },
+    onOnboardingCommitted: (kind) => {
+      telemetry.recordFeatureUsed(kind === 'flow' ? 'flow' : 'bot');
+    },
+  });
   const dictation = createDictation(store, secrets, models, {
     root,
     fetchRuntime,
@@ -1452,6 +1482,7 @@ export function createCoreHost(
       ...domains.handlers,
       ...unifiedInbox.handlers,
       'remote.switchOfferRespond': (input) => unifiedInbox!.handlers['runs.respondSwitchOffer']!(input),
+      ...onboarding.handlers,
       ...sideQuestion.handlers,
       ...dictation.handlers,
       ...channels.handlers,
@@ -1461,8 +1492,39 @@ export function createCoreHost(
       ...models.handlers,
       'models.saveConnection': async (input) => {
         const saved = await models.handlers['models.saveConnection']!(input);
+        models.invalidateColdStartProbe?.();
         telemetry.recordOnboardingStep('model_configured');
         return saved;
+      },
+      'models.connectFreeOpenCode': async (input) => {
+        const saved = await models.handlers['models.connectFreeOpenCode']!(input);
+        models.invalidateColdStartProbe?.();
+        telemetry.recordOnboardingStep('model_configured');
+        return saved;
+      },
+      'models.connectLocalCodex': async (input) => {
+        const saved = await models.handlers['models.connectLocalCodex']!(input);
+        models.invalidateColdStartProbe?.();
+        telemetry.recordOnboardingStep('model_configured');
+        return saved;
+      },
+      'models.connectLocalClaude': async (input) => {
+        const saved = await models.handlers['models.connectLocalClaude']!(input);
+        models.invalidateColdStartProbe?.();
+        telemetry.recordOnboardingStep('model_configured');
+        return saved;
+      },
+      'models.connectLocalAntigravity': async (input) => {
+        const saved = await models.handlers['models.connectLocalAntigravity']!(input);
+        models.invalidateColdStartProbe?.();
+        telemetry.recordOnboardingStep('model_configured');
+        return saved;
+      },
+      'remote.openDesktopSettings': (input) => {
+        const route =
+          typeof input.route === 'string' && input.route.startsWith('settings/') ? input.route : 'settings/models';
+        navigate(route);
+        return { opened: true, route };
       },
       'remote.decidePairing': async (input) => {
         const res = await remoteService.handlers['remote.decidePairing']!(input);

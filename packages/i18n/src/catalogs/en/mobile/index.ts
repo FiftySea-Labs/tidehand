@@ -4,6 +4,7 @@ import { enMobileBots } from './bots';
 import { enMobileFlows } from './flows';
 import { enMobileInbox } from './inbox';
 import { enMobileLibrary } from './library';
+import { enMobileOnboarding } from './onboarding';
 import { enMobilePair } from './pair';
 import { enMobileSettings } from './settings';
 import { enMobileWorkspace } from './workspace';
@@ -89,4 +90,5 @@ export const enMobile = {
   ...enMobileWorkspace,
   ...enMobileBots,
   ...enMobileLibrary,
+  ...enMobileOnboarding,
 } as const;

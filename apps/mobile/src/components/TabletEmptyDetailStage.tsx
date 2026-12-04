@@ -21,6 +21,9 @@ export const TabletEmptyDetailStage = React.memo(function TabletEmptyDetailStage
   connectionState?: ConnectionState;
   showSidebarToggle: boolean;
   onToggleSidebar: () => void;
+  canCreate?: boolean;
+  onDescribeCreate?: () => void;
+  onManualCreate?: () => void;
 }) {
   const { theme } = useMobileTheme();
   const insets = useSafeAreaInsets();
@@ -86,6 +89,35 @@ export const TabletEmptyDetailStage = React.memo(function TabletEmptyDetailStage
             </Text>
           </View>
         ) : null}
+        {props.canCreate && (props.onDescribeCreate || props.onManualCreate) ? (
+          <View style={styles.ctaRow}>
+            {props.onDescribeCreate ? (
+              <Pressable
+                onPress={props.onDescribeCreate}
+                accessibilityRole="button"
+                style={[styles.primaryCta, { backgroundColor: theme.colors.action }]}
+              >
+                <Text style={[styles.primaryCtaText, { color: theme.colors.onAction }]}>
+                  {tMobile(props.language, 'mobile.onboarding.describeCreateBtn')}
+                </Text>
+              </Pressable>
+            ) : null}
+            {props.onManualCreate ? (
+              <Pressable
+                onPress={props.onManualCreate}
+                accessibilityRole="button"
+                style={[
+                  styles.secondaryCta,
+                  { backgroundColor: theme.colors.surface, borderColor: theme.colors.border },
+                ]}
+              >
+                <Text style={[styles.secondaryCtaText, { color: theme.colors.text }]}>
+                  {tMobile(props.language, 'mobile.onboarding.fromTemplateOrBlankBtn')}
+                </Text>
+              </Pressable>
+            ) : null}
+          </View>
+        ) : null}
         <Text style={[styles.hints, { color: theme.colors.muted }]}>
           {tMobile(props.language, 'mobile.base.tabletShortcutHints')}
         </Text>
@@ -145,5 +177,31 @@ const styles = StyleSheet.create({
     fontSize: 12,
     marginTop: 4,
     textAlign: 'center',
+  },
+  ctaRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    justifyContent: 'center',
+    gap: 10,
+    marginTop: 4,
+  },
+  primaryCta: {
+    paddingHorizontal: 16,
+    paddingVertical: 10,
+    borderRadius: 999,
+  },
+  primaryCtaText: {
+    fontSize: 13.5,
+    fontWeight: '600',
+  },
+  secondaryCta: {
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+    borderRadius: 999,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  secondaryCtaText: {
+    fontSize: 13.5,
+    fontWeight: '500',
   },
 });

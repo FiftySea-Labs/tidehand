@@ -121,6 +121,7 @@ export const zhCNDesktopBase = defineTranslation(enDesktopBase, {
   'desktop.base.name': '名称',
   'desktop.base.navigation': '工作区导航',
   'desktop.base.new': '新建',
+  'desktop.base.newGuided': '用一句话创建…',
   'desktop.base.newBot': '新建助手',
   'desktop.base.newConversation': '新建对话',
   'desktop.base.newFlow': '新建流程',

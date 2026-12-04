@@ -2,7 +2,7 @@ import { MAX_OLLAMA_CAPABILITY_PROBE_MODELS, probeOllamaCapabilities } from './o
 import type { Connection } from './types';
 
 export interface LocalModelServerProbe {
-  id: 'ollama' | 'lmstudio';
+  id: 'ollama' | 'lmstudio' | 'vllm' | 'llamacpp';
   name: string;
   baseUrl: string;
   protocol: 'openai-chat';
@@ -25,6 +25,9 @@ export interface DiscoverLocalServersOptions {
   existingConnections?: readonly Connection[];
   ollamaHost?: string;
   lmStudioHost?: string;
+  vllmHost?: string;
+  llamaCppHost?: string;
+  includeExtended?: boolean;
 }
 
 function normalizeUrlBase(url: string | undefined): string {
@@ -62,9 +65,13 @@ export async function discoverLocalModelServers(
   const existing = (options.existingConnections ?? []).filter((c) => !c.removed);
   const ollamaRoot = (options.ollamaHost ?? 'http://127.0.0.1:11434').replace(/\/+$/, '');
   const lmStudioRoot = (options.lmStudioHost ?? 'http://127.0.0.1:1234').replace(/\/+$/, '');
+  const vllmRoot = (options.vllmHost ?? 'http://127.0.0.1:8000').replace(/\/+$/, '');
+  const llamaCppRoot = (options.llamaCppHost ?? 'http://127.0.0.1:8080').replace(/\/+$/, '');
 
   const ollamaBaseUrl = `${ollamaRoot}/v1`;
   const lmStudioBaseUrl = `${lmStudioRoot}/v1`;
+  const vllmBaseUrl = `${vllmRoot}/v1`;
+  const llamaCppBaseUrl = `${llamaCppRoot}/v1`;
 
   const matchExisting = (baseUrl: string) => {
     const norm = normalizeUrlBase(baseUrl);
@@ -74,9 +81,15 @@ export async function discoverLocalModelServers(
     });
   };
 
-  const [ollamaRaw, lmRaw] = await Promise.all([
+  const [ollamaRaw, lmRaw, vllmRaw, llamaCppRaw] = await Promise.all([
     fetchJsonWithTimeout(fetchImpl, `${ollamaRoot}/api/tags`, timeoutMs),
     fetchJsonWithTimeout(fetchImpl, `${lmStudioRoot}/v1/models`, timeoutMs),
+    options.includeExtended
+      ? fetchJsonWithTimeout(fetchImpl, `${vllmRoot}/v1/models`, timeoutMs)
+      : Promise.resolve(null),
+    options.includeExtended
+      ? fetchJsonWithTimeout(fetchImpl, `${llamaCppRoot}/v1/models`, timeoutMs)
+      : Promise.resolve(null),
   ]);
 
   const ollamaModels: LocalModelServerProbe['models'] = [];
@@ -109,18 +122,27 @@ export async function discoverLocalModelServers(
     }
   }
 
-  const lmModels: Array<{ modelId: string; name: string }> = [];
-  if (lmRaw && typeof lmRaw === 'object' && Array.isArray((lmRaw as { data?: unknown[] }).data)) {
-    for (const entry of (lmRaw as { data: Array<{ id?: unknown }> }).data) {
-      const id = typeof entry?.id === 'string' && entry.id.trim() ? entry.id.trim() : '';
-      if (id) lmModels.push({ modelId: id, name: id });
+  const extractOpenAiModels = (raw: unknown): Array<{ modelId: string; name: string }> => {
+    const list: Array<{ modelId: string; name: string }> = [];
+    if (raw && typeof raw === 'object' && Array.isArray((raw as { data?: unknown[] }).data)) {
+      for (const entry of (raw as { data: Array<{ id?: unknown }> }).data) {
+        const id = typeof entry?.id === 'string' && entry.id.trim() ? entry.id.trim() : '';
+        if (id) list.push({ modelId: id, name: id });
+      }
     }
-  }
+    return list;
+  };
+
+  const lmModels = extractOpenAiModels(lmRaw);
+  const vllmModels = extractOpenAiModels(vllmRaw);
+  const llamaCppModels = extractOpenAiModels(llamaCppRaw);
 
   const ollamaConn = matchExisting(ollamaBaseUrl);
   const lmConn = matchExisting(lmStudioBaseUrl);
+  const vllmConn = matchExisting(vllmBaseUrl);
+  const llamaCppConn = matchExisting(llamaCppBaseUrl);
 
-  return [
+  const baseResults: LocalModelServerProbe[] = [
     {
       id: 'ollama',
       name: 'Ollama (Local)',
@@ -142,4 +164,31 @@ export async function discoverLocalModelServers(
       ...(lmConn ? { connectionId: lmConn.id } : {}),
     },
   ];
+
+  if (options.includeExtended) {
+    baseResults.push(
+      {
+        id: 'vllm',
+        name: 'vLLM (Local)',
+        baseUrl: vllmBaseUrl,
+        protocol: 'openai-chat',
+        reachable: vllmRaw !== null,
+        models: vllmModels.slice(0, 60),
+        alreadyConnected: Boolean(vllmConn),
+        ...(vllmConn ? { connectionId: vllmConn.id } : {}),
+      },
+      {
+        id: 'llamacpp',
+        name: 'llama.cpp (Local)',
+        baseUrl: llamaCppBaseUrl,
+        protocol: 'openai-chat',
+        reachable: llamaCppRaw !== null,
+        models: llamaCppModels.slice(0, 60),
+        alreadyConnected: Boolean(llamaCppConn),
+        ...(llamaCppConn ? { connectionId: llamaCppConn.id } : {}),
+      },
+    );
+  }
+
+  return baseResults;
 }

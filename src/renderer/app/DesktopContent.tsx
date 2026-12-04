@@ -9,13 +9,12 @@ import { DesktopAttention } from '../features/operations/DesktopAttention';
 import { DesktopRuns } from '../features/operations/DesktopRuns';
 import { DesktopSchedules } from '../features/operations/DesktopSchedules';
 import { DesktopLibrary } from '../features/library/DesktopLibrary';
+import { WorkspaceLaunchpad } from '../features/onboarding/WorkspaceLaunchpad';
 import { Settings } from '../features/settings/Settings';
 import { DesktopFlowCatalog, FlowPage } from '../features/flows/FlowPage';
 import type { Flow } from '../features/flows/live-types';
-import { usePreferences } from '../i18n/preferences';
-import { Action, Empty } from '../ui/components';
 import { ErrorNotice, Loading } from '../ui/live';
-import { href, type SettingsPage } from './navigation';
+import type { SettingsPage } from './navigation';
 import type { WorkspacePanel } from './workspace/WorkspaceLayout';
 
 export function DesktopContent(props: {
@@ -32,14 +31,13 @@ export function DesktopContent(props: {
   refreshBots: () => void;
   refreshFlows: () => void;
   panel: WorkspacePanel;
-  onNew: (kind: 'newBot' | 'newGroupChat' | 'newGroup' | 'newFlow' | 'newSchedule') => void;
+  onNew: (kind: 'newGuided' | 'newBot' | 'newGroupChat' | 'newGroup' | 'newFlow' | 'newSchedule') => void;
   onConnectRemoteHost?: () => void;
   onCloseInbox?: () => void;
   remoteActive?: boolean;
   canManage?: boolean;
   setting: SettingsPage;
 }) {
-  const { t } = usePreferences();
   const bot = () =>
     props.page === 'home'
       ? props.bots.find((value) => !value.archived)
@@ -112,24 +110,13 @@ export function DesktopContent(props: {
                 <Loading active={props.loadingBots} />
                 <ErrorNotice error={props.botsError} onRetry={props.refreshBots} />
                 <Show when={!props.loadingBots}>
-                  <Empty icon="chat" label={t('desktop.base.noBots')}>
-                    <div class="actions">
-                      <Show when={!props.remoteActive}>
-                        <Action icon="plus" primary onClick={() => props.onNew('newBot')}>
-                          {t('desktop.base.newBot')}
-                        </Action>
-                        <Action onClick={() => props.onNew('newFlow')}>{t('desktop.base.newFlow')}</Action>
-                        <a class="action" href={href('settings/models')}>
-                          {t('desktop.base.models')}
-                        </a>
-                        <Show when={props.onConnectRemoteHost}>
-                          <Action icon="monitor" onClick={() => props.onConnectRemoteHost?.()}>
-                            {t('desktop.nav.connectToAnExistingTidehand')}
-                          </Action>
-                        </Show>
-                      </Show>
-                    </div>
-                  </Empty>
+                  <WorkspaceLaunchpad
+                    desktop
+                    remoteActive={props.remoteActive}
+                    onNewManualBot={() => props.onNew('newBot')}
+                    onNewManualFlow={() => props.onNew('newFlow')}
+                    onConnectRemoteHost={props.onConnectRemoteHost}
+                  />
                 </Show>
               </section>
             </Match>

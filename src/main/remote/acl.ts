@@ -2176,10 +2176,20 @@ export function createRemoteAclEnforcer(params: {
       case 'bots.setNotificationLevel':
       case 'settings.getQuietHours':
       case 'settings.setQuietHours':
-      case 'settings.getOverview': {
+      case 'settings.getOverview':
+      case 'onboarding.planBlueprint':
+      case 'onboarding.commitBlueprint':
+      case 'models.connectFreeOpenCode':
+      case 'remote.openDesktopSettings': {
         if (!isOwnerPolicy(policy)) {
           return { allowed: false, code: 'ACL_FORBIDDEN', details: { role: 'owner' } };
         }
+        return { allowed: true };
+      }
+
+      case 'models.readinessSummary':
+      case 'onboarding.probe':
+      case 'onboarding.templates': {
         return { allowed: true };
       }
 
