@@ -1,0 +1,597 @@
+/**
+ * Scroller-centric SolidJS 2.0 controller for Desktop dual-layer conversation navigation:
+ * - Layer 1: Intra-reply floating outline capsule (for completed, unfolded cross-screen assistant replies)
+ * - Layer 2: Conversation turn rail (wide left outer gutter) & compact top-right turn index pill (narrow/split)
+ *
+ * Uses a single ResizeObserver, conditional passive scroll listener (0 scroll overhead when inactive),
+ * WeakMap heading cache, O(log N) binary search, and optimistic jump locks to prevent mid-scroll flicker.
+ */
+
+import {
+  type CapsulePlacement,
+  computeCapsulePlacement,
+  fillsReadingBand,
+  findActiveSectionIndex,
+  hasTurnRailRoom,
+  type OutlineEntry,
+  pickActiveTurnIndex,
+  pickVisibleTurnRange,
+  READING_LINE_SLACK_PX,
+  READING_PILL_GAP_PX,
+  READING_PILL_HEIGHT_PX,
+  type ReadingBand,
+  TURN_NAV_ACTIVE_FUDGE_PX,
+  TURN_NAV_JUMP_TOP_OFFSET_PX,
+  TURN_NAV_MIN_ENTRIES,
+  TURN_NAV_RANGE_BOTTOM_EDGE_PX,
+  type TurnNavEntry,
+} from '@tidehand/composer-kit';
+import { createEffect, createSignal, onCleanup, untrack } from 'solid-js';
+import type { ChatScrollController } from './chat-scroll';
+import {
+  extractRenderedHeadings,
+  prefersReducedMotion,
+  type RenderedHeadingsResult,
+  scrollContainerByDelta,
+} from './reading-outline-dom';
+
+const SECTION_JUMP_LOCK_MS = 900;
+const TURN_JUMP_LOCK_MS = 2_500;
+const RAIL_TOP_INSET_PX = 48;
+const RAIL_BOTTOM_INSET_PX = 16;
+const JUMP_HEADING_OFFSET_PX = 16;
+const JUMP_REPLY_TOP_OFFSET_PX = 12;
+const SCROLL_KEYS = new Set(['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' ']);
+
+export interface ActiveCapsuleState {
+  readonly messageId: string;
+  readonly placement: CapsulePlacement;
+  readonly outline: readonly OutlineEntry[];
+}
+
+export interface TurnVisibleIdRange {
+  readonly startId: string;
+  readonly endId: string;
+}
+
+export interface ConversationNavGuideOptions {
+  readonly sessionKey: () => string | undefined;
+  readonly turns: () => readonly TurnNavEntry[];
+  readonly hasOlder?: () => boolean;
+  readonly onLoadOlder?: () => void;
+  readonly scrollController?: Pick<ChatScrollController, 'unpinForNavigation'>;
+  readonly findBarOpen?: () => boolean;
+  readonly refreshKey?: () => unknown;
+}
+
+export interface ConversationNavGuide {
+  bindStage: (el: HTMLElement | undefined) => void;
+  bindScroller: (el: HTMLElement | undefined) => void;
+  activeCapsule: () => ActiveCapsuleState | null;
+  activeSectionIndex: () => number;
+  jumpToReplyStart: () => void;
+  jumpToSection: (index: number) => void;
+  turns: () => readonly TurnNavEntry[];
+  railHasRoom: () => boolean;
+  railAvailHeight: () => number;
+  activeTurnId: () => string | null;
+  visibleTurnRange: () => TurnVisibleIdRange | null;
+  hasOlder: () => boolean;
+  findBarOpen: () => boolean;
+  jumpToTurn: (turnId: string) => void;
+  loadOlder: () => void;
+  scrollerEl: () => HTMLElement | undefined;
+  stageLeft: () => number;
+  scrollActivityTick: () => number;
+}
+
+function sameOutline(a: readonly OutlineEntry[], b: readonly OutlineEntry[]): boolean {
+  if (a === b) return true;
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    const left = a[i]!;
+    const right = b[i]!;
+    if (left.level !== right.level || left.depth !== right.depth || left.text !== right.text) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function sameCapsule(a: ActiveCapsuleState | null, b: ActiveCapsuleState | null): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return (
+    a.messageId === b.messageId &&
+    a.placement.top === b.placement.top &&
+    a.placement.left === b.placement.left &&
+    a.placement.maxWidth === b.placement.maxWidth &&
+    sameOutline(a.outline, b.outline)
+  );
+}
+
+function sameTurnRange(a: TurnVisibleIdRange | null, b: TurnVisibleIdRange | null): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return a.startId === b.startId && a.endId === b.endId;
+}
+
+function isEditableTarget(target: EventTarget | null): boolean {
+  return (
+    target instanceof HTMLElement && (target.isContentEditable || target.closest('input, textarea, select') !== null)
+  );
+}
+
+export function createConversationNavGuide(options: ConversationNavGuideOptions): ConversationNavGuide {
+  const [stageEl, setStageEl] = createSignal<HTMLElement | undefined>(undefined);
+  const [scrollerEl, setScrollerEl] = createSignal<HTMLElement | undefined>(undefined);
+
+  // Layer 1 reactive state (coarse placement/outline + fine active section index)
+  const [activeCapsule, setActiveCapsule] = createSignal<ActiveCapsuleState | null>(null, { equals: sameCapsule });
+  const [geometricSectionIndex, setGeometricSectionIndex] = createSignal(-1);
+  const [pendingSection, setPendingSection] = createSignal<{ messageId: string; index: number } | null>(null);
+
+  // Layer 2 reactive state
+  const [railHasRoom, setRailHasRoom] = createSignal(false);
+  const [railAvailHeight, setRailAvailHeight] = createSignal(0);
+  const [geometricTurnId, setGeometricTurnId] = createSignal<string | null>(null);
+  const [pendingTurnId, setPendingTurnId] = createSignal<string | null>(null);
+  const [visibleTurnRange, setVisibleTurnRange] = createSignal<TurnVisibleIdRange | null>(null, {
+    equals: sameTurnRange,
+  });
+  const [scrollActivityTick, setScrollActivityTick] = createSignal(0);
+
+  let cachedStageLeft = 0;
+  let activeArticleEl: HTMLElement | null = null;
+  let headingsCache = new WeakMap<HTMLElement, RenderedHeadingsResult>();
+  let rafId = 0;
+  let sectionLockTimer: ReturnType<typeof setTimeout> | undefined;
+  let turnLockTimer: ReturnType<typeof setTimeout> | undefined;
+  let settleTimer: ReturnType<typeof setTimeout> | undefined;
+  let settleCleanup: (() => void) | undefined;
+  let userScrollEpoch = 0;
+
+  function clearSectionLock() {
+    if (sectionLockTimer !== undefined) {
+      clearTimeout(sectionLockTimer);
+      sectionLockTimer = undefined;
+    }
+    setPendingSection(null);
+  }
+
+  function clearTurnLock() {
+    if (turnLockTimer !== undefined) {
+      clearTimeout(turnLockTimer);
+      turnLockTimer = undefined;
+    }
+    setPendingTurnId(null);
+  }
+
+  function clearSettleTimer() {
+    if (settleTimer !== undefined) {
+      clearTimeout(settleTimer);
+      settleTimer = undefined;
+    }
+    settleCleanup?.();
+    settleCleanup = undefined;
+  }
+
+  function handleUserScrollIntent() {
+    userScrollEpoch += 1;
+    clearSectionLock();
+    clearTurnLock();
+    clearSettleTimer();
+  }
+
+  function getCachedHeadings(article: HTMLElement): RenderedHeadingsResult {
+    const cached = headingsCache.get(article);
+    if (cached?.elements.every((el) => el.isConnected)) {
+      return cached;
+    }
+    const fresh = extractRenderedHeadings(article);
+    headingsCache.set(article, fresh);
+    return fresh;
+  }
+
+  function measureFrame() {
+    rafId = 0;
+    const scroller = untrack(scrollerEl);
+    if (!scroller) return;
+    const stage = untrack(stageEl) ?? scroller;
+    const stageRect = stage.getBoundingClientRect();
+    const scrollerRect = scroller.getBoundingClientRect();
+    cachedStageLeft = stageRect.left;
+
+    const band: ReadingBand = {
+      top: scrollerRect.top - stageRect.top,
+      bottom: scrollerRect.bottom - stageRect.top,
+      left: scrollerRect.left - stageRect.left,
+      right: scrollerRect.right - stageRect.left,
+    };
+    const bandHeight = band.bottom - band.top;
+
+    // --- Layer 1: Intra-reply floating outline capsule ---
+    let nextCapsule: ActiveCapsuleState | null = null;
+    let nextSection = -1;
+    let nextArticle: HTMLElement | null = null;
+
+    if (bandHeight > 0 && scroller.scrollHeight > scroller.clientHeight + READING_PILL_GAP_PX) {
+      const findBarEl = scroller.querySelector<HTMLElement>('.chat-find-bar');
+      const findBarRect = findBarEl
+        ? (() => {
+            const r = findBarEl.getBoundingClientRect();
+            return r.height > 0
+              ? {
+                  top: r.top - stageRect.top,
+                  bottom: r.bottom - stageRect.top,
+                  left: r.left - stageRect.left,
+                  right: r.right - stageRect.left,
+                }
+              : null;
+          })()
+        : null;
+
+      const articles = scroller.querySelectorAll<HTMLElement>(
+        'article.message-bot[data-message-id]:not(.is-streaming):not(.is-folded)',
+      );
+      for (let i = 0; i < articles.length; i += 1) {
+        const article = articles[i]!;
+        const rect = article.getBoundingClientRect();
+        if (!fillsReadingBand(rect.height, band)) continue;
+
+        const bubble = article.querySelector<HTMLElement>('.message-bubble') ?? article;
+        const bubbleRect = bubble.getBoundingClientRect();
+        const relativeRect = {
+          top: rect.top - stageRect.top,
+          bottom: rect.bottom - stageRect.top,
+          left: bubbleRect.left - stageRect.left,
+          right: bubbleRect.right - stageRect.left,
+          height: rect.height,
+        };
+        const placement = computeCapsulePlacement(relativeRect, band, findBarRect);
+        if (!placement) continue;
+
+        const messageId = article.dataset.messageId ?? '';
+        if (!messageId) continue;
+        const { elements, outline } = getCachedHeadings(article);
+        const readingLineClientY = stageRect.top + placement.top + READING_PILL_HEIGHT_PX + READING_LINE_SLACK_PX;
+        nextSection =
+          outline.length > 0
+            ? findActiveSectionIndex(elements.length, readingLineClientY, (idx) => {
+                const heading = elements[idx];
+                return heading ? heading.getBoundingClientRect().top : null;
+              })
+            : -1;
+        nextCapsule = { messageId, placement, outline };
+        nextArticle = article;
+        break;
+      }
+    }
+
+    activeArticleEl = nextArticle;
+    setActiveCapsule(nextCapsule);
+    setGeometricSectionIndex(nextSection);
+
+    const lockedSec = untrack(pendingSection);
+    if (
+      lockedSec &&
+      (!nextCapsule || lockedSec.messageId !== nextCapsule.messageId || nextSection === lockedSec.index)
+    ) {
+      clearSectionLock();
+    }
+
+    // --- Layer 2: Conversation turn navigator ---
+    const turnList = untrack(options.turns);
+    const transcriptEl = scroller.querySelector<HTMLElement>('.transcript');
+    const contentWidth = transcriptEl ? transcriptEl.getBoundingClientRect().width : Math.min(scrollerRect.width, 700);
+    const roomOk = hasTurnRailRoom(scrollerRect.width, contentWidth);
+    const availHeight = Math.max(0, scrollerRect.height - RAIL_TOP_INSET_PX - RAIL_BOTTOM_INSET_PX);
+    setRailHasRoom(roomOk);
+    setRailAvailHeight(availHeight);
+
+    if (turnList.length < TURN_NAV_MIN_ENTRIES) {
+      setGeometricTurnId(null);
+      setVisibleTurnRange(null);
+      clearTurnLock();
+      return;
+    }
+
+    const topCache = new Map<number, number | null>();
+    const getTurnTopAt = (idx: number): number | null => {
+      const cached = topCache.get(idx);
+      if (cached !== undefined) return cached;
+      const entry = turnList[idx];
+      if (!entry) return null;
+      const node = scroller.querySelector<HTMLElement>(`[data-message-id="${CSS.escape(entry.id)}"]`);
+      const top = node ? node.getBoundingClientRect().top : null;
+      topCache.set(idx, top);
+      return top;
+    };
+
+    const thresholdTop = scrollerRect.top + TURN_NAV_ACTIVE_FUDGE_PX;
+    const activeIdx = pickActiveTurnIndex(turnList.length, thresholdTop, getTurnTopAt);
+    const nextTurnId = activeIdx >= 0 ? (turnList[activeIdx]?.id ?? null) : null;
+    setGeometricTurnId(nextTurnId);
+
+    const range = pickVisibleTurnRange(
+      turnList.length,
+      thresholdTop,
+      scrollerRect.bottom - TURN_NAV_RANGE_BOTTOM_EDGE_PX,
+      getTurnTopAt,
+    );
+    const nextRange =
+      range && turnList[range.startIndex] && turnList[range.endIndex]
+        ? { startId: turnList[range.startIndex]!.id, endId: turnList[range.endIndex]!.id }
+        : null;
+    setVisibleTurnRange(nextRange);
+
+    const lockedTurn = untrack(pendingTurnId);
+    if (lockedTurn && lockedTurn === nextTurnId) {
+      clearTurnLock();
+    }
+  }
+
+  function scheduleMeasure(invalidateHeadings = false) {
+    if (invalidateHeadings) {
+      headingsCache = new WeakMap();
+    }
+    if (rafId) return;
+    rafId = requestAnimationFrame(measureFrame);
+  }
+
+  // Reset all ephemeral navigation state on session switch.
+  createEffect(
+    () => options.sessionKey(),
+    () => {
+      activeArticleEl = null;
+      headingsCache = new WeakMap();
+      clearSectionLock();
+      clearTurnLock();
+      clearSettleTimer();
+      setActiveCapsule(null);
+      setGeometricSectionIndex(-1);
+      setGeometricTurnId(null);
+      setVisibleTurnRange(null);
+      setScrollActivityTick((n) => n + 1);
+      scheduleMeasure(true);
+    },
+  );
+
+  // Re-evaluate whenever turn list, find-bar state, stage element, or caller refresh key changes.
+  createEffect(
+    () => ({
+      turnCount: options.turns().length,
+      lastTurnId: options.turns().at(-1)?.id,
+      findOpen: Boolean(options.findBarOpen?.()),
+      stage: stageEl(),
+      refresh: options.refreshKey?.(),
+    }),
+    () => {
+      scheduleMeasure(true);
+    },
+  );
+
+  // Attach single ResizeObserver + conditional scroll listener to active scroller.
+  createEffect(
+    () => ({
+      scroller: scrollerEl(),
+      stage: stageEl(),
+      turnCount: options.turns().length,
+    }),
+    ({ scroller, stage, turnCount }) => {
+      if (!scroller) return;
+
+      let scrollAttached = false;
+      const onScroll = () => {
+        setScrollActivityTick((n) => n + 1);
+        scheduleMeasure(false);
+      };
+      const onKeyDown = (event: KeyboardEvent) => {
+        if (SCROLL_KEYS.has(event.key) && !isEditableTarget(event.target)) {
+          handleUserScrollIntent();
+        }
+      };
+
+      const syncScrollAttachment = () => {
+        const needsScroll =
+          turnCount >= TURN_NAV_MIN_ENTRIES || scroller.scrollHeight > scroller.clientHeight + READING_PILL_GAP_PX;
+        if (needsScroll && !scrollAttached) {
+          scroller.addEventListener('scroll', onScroll, { passive: true });
+          scrollAttached = true;
+        } else if (!needsScroll && scrollAttached) {
+          scroller.removeEventListener('scroll', onScroll);
+          scrollAttached = false;
+        }
+      };
+
+      scroller.addEventListener('wheel', handleUserScrollIntent, { passive: true });
+      scroller.addEventListener('pointerdown', handleUserScrollIntent, { passive: true });
+      scroller.addEventListener('touchstart', handleUserScrollIntent, { passive: true });
+      scroller.addEventListener('keydown', onKeyDown);
+
+      const onWindowResize = () => {
+        syncScrollAttachment();
+        scheduleMeasure(true);
+      };
+      window.addEventListener('resize', onWindowResize);
+
+      const transcript = scroller.querySelector<HTMLElement>('.transcript');
+      const ro =
+        typeof ResizeObserver !== 'undefined'
+          ? new ResizeObserver(() => {
+              syncScrollAttachment();
+              scheduleMeasure(true);
+            })
+          : undefined;
+      ro?.observe(scroller);
+      if (transcript) ro?.observe(transcript);
+      if (stage && stage !== scroller) ro?.observe(stage);
+
+      syncScrollAttachment();
+      scheduleMeasure(true);
+
+      onCleanup(() => {
+        if (scrollAttached) scroller.removeEventListener('scroll', onScroll);
+        scroller.removeEventListener('wheel', handleUserScrollIntent);
+        scroller.removeEventListener('pointerdown', handleUserScrollIntent);
+        scroller.removeEventListener('touchstart', handleUserScrollIntent);
+        scroller.removeEventListener('keydown', onKeyDown);
+        window.removeEventListener('resize', onWindowResize);
+        ro?.disconnect();
+      });
+    },
+  );
+
+  onCleanup(() => {
+    if (rafId) {
+      cancelAnimationFrame(rafId);
+      rafId = 0;
+    }
+    clearSectionLock();
+    clearTurnLock();
+    clearSettleTimer();
+  });
+
+  function verifyJumpAlignment(
+    scroller: HTMLElement,
+    resolveTargetTop: () => number | null,
+    desiredTop: number,
+    epoch: number,
+  ) {
+    clearSettleTimer();
+    const adjustOnce = () => {
+      clearSettleTimer();
+      if (epoch !== userScrollEpoch) return;
+      const actualTop = resolveTargetTop();
+      if (actualTop === null) return;
+      const drift = actualTop - desiredTop;
+      if (Math.abs(drift) > 8) {
+        scrollContainerByDelta(scroller, drift, true);
+      }
+    };
+    if (prefersReducedMotion()) {
+      settleTimer = setTimeout(adjustOnce, 60);
+      return;
+    }
+    const onScrollEnd = () => adjustOnce();
+    scroller.addEventListener('scrollend', onScrollEnd, { once: true });
+    settleCleanup = () => scroller.removeEventListener('scrollend', onScrollEnd);
+    settleTimer = setTimeout(adjustOnce, 750);
+  }
+
+  function jumpToReplyStart() {
+    const scroller = untrack(scrollerEl);
+    const article = activeArticleEl;
+    if (!scroller || !article?.isConnected) return;
+    options.scrollController?.unpinForNavigation();
+    clearSectionLock();
+    const epoch = userScrollEpoch;
+    const scrollerTop = scroller.getBoundingClientRect().top;
+    const desiredTop = scrollerTop + JUMP_REPLY_TOP_OFFSET_PX;
+    scrollContainerByDelta(scroller, article.getBoundingClientRect().top - desiredTop);
+    verifyJumpAlignment(
+      scroller,
+      () => (article.isConnected ? article.getBoundingClientRect().top : null),
+      desiredTop,
+      epoch,
+    );
+  }
+
+  function jumpToSection(index: number) {
+    const scroller = untrack(scrollerEl);
+    const stage = untrack(stageEl) ?? scroller;
+    const article = activeArticleEl;
+    const capsule = untrack(activeCapsule);
+    if (!scroller || !stage || !article?.isConnected || !capsule) return;
+
+    const { elements } = getCachedHeadings(article);
+    const heading = elements[index];
+    if (!heading?.isConnected) return;
+
+    options.scrollController?.unpinForNavigation();
+    clearSectionLock();
+    setPendingSection({ messageId: capsule.messageId, index });
+    sectionLockTimer = setTimeout(() => {
+      sectionLockTimer = undefined;
+      setPendingSection(null);
+    }, SECTION_JUMP_LOCK_MS);
+
+    const epoch = userScrollEpoch;
+    const desiredTop =
+      stage.getBoundingClientRect().top + capsule.placement.top + READING_PILL_HEIGHT_PX + JUMP_HEADING_OFFSET_PX;
+    scrollContainerByDelta(scroller, heading.getBoundingClientRect().top - desiredTop);
+    verifyJumpAlignment(
+      scroller,
+      () => (heading.isConnected ? heading.getBoundingClientRect().top : null),
+      desiredTop,
+      epoch,
+    );
+  }
+
+  function jumpToTurn(turnId: string) {
+    const scroller = untrack(scrollerEl);
+    if (!scroller) return;
+    const node = scroller.querySelector<HTMLElement>(`[data-message-id="${CSS.escape(turnId)}"]`);
+    if (!node) return;
+
+    options.scrollController?.unpinForNavigation();
+    clearSectionLock();
+    clearTurnLock();
+    setPendingTurnId(turnId);
+    turnLockTimer = setTimeout(() => {
+      turnLockTimer = undefined;
+      setPendingTurnId(null);
+    }, TURN_JUMP_LOCK_MS);
+
+    const epoch = userScrollEpoch;
+    const desiredTop = scroller.getBoundingClientRect().top + TURN_NAV_JUMP_TOP_OFFSET_PX;
+    scrollContainerByDelta(scroller, node.getBoundingClientRect().top - desiredTop);
+    verifyJumpAlignment(
+      scroller,
+      () => (node.isConnected ? node.getBoundingClientRect().top : null),
+      desiredTop,
+      epoch,
+    );
+  }
+
+  function loadOlder() {
+    const scroller = untrack(scrollerEl);
+    options.scrollController?.unpinForNavigation();
+    if (scroller) {
+      scroller.scrollTo({ top: 0, behavior: prefersReducedMotion() ? 'auto' : 'smooth' });
+    }
+    options.onLoadOlder?.();
+  }
+
+  const activeSectionIndex = () => {
+    const locked = pendingSection();
+    const capsule = activeCapsule();
+    if (locked && capsule && locked.messageId === capsule.messageId) {
+      return locked.index;
+    }
+    return geometricSectionIndex();
+  };
+
+  const activeTurnId = () => pendingTurnId() ?? geometricTurnId();
+
+  return {
+    bindStage: (el) => setStageEl(el),
+    bindScroller: (el) => setScrollerEl(el),
+    activeCapsule,
+    activeSectionIndex,
+    jumpToReplyStart,
+    jumpToSection,
+    turns: options.turns,
+    railHasRoom,
+    railAvailHeight,
+    activeTurnId,
+    visibleTurnRange,
+    hasOlder: () => Boolean(options.hasOlder?.()),
+    findBarOpen: () => Boolean(options.findBarOpen?.()),
+    jumpToTurn,
+    loadOlder,
+    scrollerEl,
+    stageLeft: () => cachedStageLeft,
+    scrollActivityTick,
+  };
+}

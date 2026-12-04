@@ -98,6 +98,8 @@ export interface ChatScrollController {
   attach(element: HTMLElement | undefined): void;
   update(snapshot: ChatScrollSnapshot): void;
   pinToBottom(scrollNow?: boolean): void;
+  /** Disengages bottom-pinning and cancels pending initial settlement before programmatic reading/turn jumps. */
+  unpinForNavigation(): void;
   dispose(): void;
 }
 
@@ -259,6 +261,14 @@ export function createChatScrollController(options?: { thresholdPx?: number }): 
       if (scrollNow) {
         runDecision('follow-tail');
       }
+    },
+
+    unpinForNavigation() {
+      settleToken += 1;
+      clearScheduled();
+      programmaticUntil = 0;
+      state.onUserInterrupt();
+      state.onUserScrollPosition(Number.POSITIVE_INFINITY, thresholdPx);
     },
 
     dispose() {

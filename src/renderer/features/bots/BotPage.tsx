@@ -1,5 +1,5 @@
 import { resolveBotAvatar, resolveEntityAvatarState, type EntityAvatarConfig } from '@tidehand/avatar-kit';
-import type { StructuredContextRef } from '@tidehand/composer-kit';
+import { deriveTurnNavEntries, type StructuredContextRef } from '@tidehand/composer-kit';
 import { createEffect, createMemo, createSignal, createUniqueId, For, onCleanup, Show } from 'solid-js';
 import type { ControlActionRecord, Run } from '../../../shared/host';
 import { EntityActionMenu } from '../../app/EntityActionMenu';
@@ -30,6 +30,8 @@ import { ProactiveFeedbackCard } from '../../shared/execution/ProactiveFeedbackC
 import { AttachmentPreviewModal } from '../../shared/execution/AttachmentPreviewModal';
 import { annotatedFileName, burnAnnotationsToPng } from '../../shared/execution/annotation-burn-in';
 import { createChatScrollController } from '../../shared/execution/chat-scroll';
+import { createConversationNavGuide } from '../../shared/execution/createConversationNavGuide';
+import { ConversationNavOverlay } from '../../shared/execution/TurnNavRail';
 import { HtmlArtifactFrame } from '../../shared/execution/HtmlArtifactFrame';
 import { ImageGenerationBlock } from '../../shared/execution/ImageGenerationBlock';
 import { summarizeAnnotationRegions, type ImageAnnotationItem } from '../../../shared/image-annotation';
@@ -171,6 +173,8 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
   let scroll!: HTMLDivElement;
   let outerScroll: HTMLDivElement | undefined;
   let innerScroll: HTMLDivElement | undefined;
+  let outerStage: HTMLDivElement | undefined;
+  let innerStage: HTMLDivElement | undefined;
   const scrollController = createChatScrollController();
   onCleanup(() => scrollController.dispose());
   let input: HTMLTextAreaElement | undefined;
@@ -238,6 +242,34 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
   const transcript = createMemo(() => {
     const all = [...older(), ...(messages.data()?.items ?? [])];
     return [...new Map(all.map((message) => [message.id, message])).values()].sort((a, b) => a.seq - b.seq);
+  });
+
+  const navTurns = createMemo(() =>
+    deriveTurnNavEntries(
+      transcript().map((message) => ({
+        id: message.id,
+        role: message.role,
+        text: message.text,
+        kind: message.kind,
+        createdAt: message.createdAt,
+        steered: message.steered,
+        attachmentNames: message.attachments?.map((att) => att.name),
+        attachmentCount: message.attachments?.length ?? 0,
+      })),
+    ),
+  );
+  const navGuide = createConversationNavGuide({
+    sessionKey: () => (selected() ? `${props.bot.id}:${selected()}` : undefined),
+    turns: navTurns,
+    hasOlder: () => cursor() !== undefined,
+    onLoadOlder: () => showOlder(),
+    scrollController,
+    findBarOpen: findOpen,
+    refreshKey: () => {
+      const items = transcript();
+      const tail = items.at(-1);
+      return `${items.length}:${inProgress() ? '1' : '0'}:${tail?.id ?? ''}:${tail?.text.length ?? 0}`;
+    },
   });
 
   const [remoteLiveByRun, setRemoteLiveByRun] = createSignal<
@@ -602,9 +634,14 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
     () => splitActive(),
     (isSplit) => {
       const target = isSplit ? innerScroll : outerScroll;
+      const targetStage = isSplit ? innerStage : outerStage;
       if (target) {
         scroll = target;
         scrollController.attach(target);
+        navGuide.bindScroller(target);
+      }
+      if (targetStage) {
+        navGuide.bindStage(targetStage);
       }
     },
   );
@@ -1610,13 +1647,25 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
               </Show>
             </Show>
           }
+          scrollStageRef={(element) => {
+            outerStage = element;
+            if (!splitActive()) {
+              navGuide.bindStage(element);
+            }
+          }}
           scrollRef={(element) => {
             outerScroll = element;
             if (!splitActive()) {
               scroll = element;
               scrollController.attach(element);
+              navGuide.bindScroller(element);
             }
           }}
+          scrollOverlay={
+            <Show when={!splitActive()}>
+              <ConversationNavOverlay guide={navGuide} />
+            </Show>
+          }
           footer={<Show when={!splitActive()}>{renderPrimaryFooter()}</Show>}
         >
           <Show when={splitActive()} fallback={renderPrimaryTranscript()}>
@@ -1635,16 +1684,28 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
                   </div>
                 </div>
                 <div
-                  class="entity-scroll split-pane-scroll"
+                  class="entity-scroll-stage"
                   ref={(element) => {
-                    innerScroll = element;
+                    innerStage = element;
                     if (splitActive()) {
-                      scroll = element;
-                      scrollController.attach(element);
+                      navGuide.bindStage(element);
                     }
                   }}
                 >
-                  {renderPrimaryTranscript()}
+                  <div
+                    class="entity-scroll split-pane-scroll"
+                    ref={(element) => {
+                      innerScroll = element;
+                      if (splitActive()) {
+                        scroll = element;
+                        scrollController.attach(element);
+                        navGuide.bindScroller(element);
+                      }
+                    }}
+                  >
+                    {renderPrimaryTranscript()}
+                  </div>
+                  <ConversationNavOverlay guide={navGuide} />
                 </div>
                 {renderPrimaryFooter()}
               </section>
