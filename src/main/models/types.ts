@@ -154,6 +154,7 @@ export type RuntimeInput = {
   messages: PromptMessage[];
   tools: ToolDefinition[];
   sessionMode: Execution['prepared']['sessionMode'];
+  promptCacheKey?: string;
   handle?: string;
   signal: AbortSignal;
   sent(): void;

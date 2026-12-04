@@ -50,7 +50,11 @@ export function evaluateRunNotification(
     typeof policyOrOptions === 'string' ? { flowNotifyPolicy: policyOrOptions } : (policyOrOptions ?? {});
   if (!terminal(run.status)) return { deliver: false, reason: 'not_terminal' };
   if (run.status === 'cancelled') return { deliver: false, reason: 'cancelled' };
-  if (run.request.trigger === 'memory_review' || run.request.trigger === 'follow_up') {
+  if (
+    run.request.trigger === 'memory_review' ||
+    run.request.trigger === 'memory_curation' ||
+    run.request.trigger === 'follow_up'
+  ) {
     return { deliver: false, reason: 'internal_trigger' };
   }
   const hasUnattendedAlert = Boolean(run.result?.unattendedBlocked || run.result?.browserAuthRequired);

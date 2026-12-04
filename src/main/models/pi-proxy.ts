@@ -461,6 +461,12 @@ export async function piProxy(input: RuntimeInput, options: PiProxyOptions = {})
     });
     const injectedStreamOptions =
       protocol === 'openai-chat' && content.stream === true && content.stream_options === undefined;
+    const promptCacheKey =
+      !input.probe && typeof input.promptCacheKey === 'string' && input.promptCacheKey.trim()
+        ? input.promptCacheKey.trim().slice(0, 64)
+        : undefined;
+    const injectedOpenAiCacheKey =
+      protocol === 'openai-chat' && Boolean(promptCacheKey) && content.prompt_cache_key === undefined;
     const payload: Data = {
       model: content.model,
       messages: [...input.messages.map(encodeOpenAiMessage), ...continuation],
@@ -471,6 +477,7 @@ export async function piProxy(input: RuntimeInput, options: PiProxyOptions = {})
       max_completion_tokens: content.max_completion_tokens,
       reasoning_effort: content.reasoning_effort,
       stream_options: injectedStreamOptions ? { include_usage: true } : content.stream_options,
+      ...(injectedOpenAiCacheKey ? { prompt_cache_key: promptCacheKey } : {}),
     };
     const systemText = input.messages
       .filter((item) => item.role === 'system')
@@ -481,7 +488,9 @@ export async function piProxy(input: RuntimeInput, options: PiProxyOptions = {})
       input.allowWebSearch === true && exposedTools.length === 0
         ? resolveNativeApiWebSearchTool(input.connection, protocol)
         : undefined;
-    const nativePayloadBase: Data =
+    const injectedAnthropicCacheControl = protocol === 'anthropic-messages' && Boolean(systemText) && !input.probe;
+    const injectedResponsesCacheKey = protocol === 'openai-responses' && Boolean(promptCacheKey);
+    const nativePayloadFallbackBase: Data =
       protocol === 'anthropic-messages'
         ? {
             model: content.model,
@@ -501,6 +510,18 @@ export async function piProxy(input: RuntimeInput, options: PiProxyOptions = {})
             reasoning: content.reasoning,
             max_output_tokens: content.max_output_tokens,
           };
+    const nativePayloadBase: Data =
+      protocol === 'anthropic-messages'
+        ? {
+            ...nativePayloadFallbackBase,
+            system: injectedAnthropicCacheControl
+              ? [{ type: 'text', text: systemText, cache_control: { type: 'ephemeral' } }]
+              : systemText || undefined,
+          }
+        : {
+            ...nativePayloadFallbackBase,
+            ...(injectedResponsesCacheKey ? { prompt_cache_key: promptCacheKey } : {}),
+          };
     const nativePayload: Data = nativeSearchTool
       ? { ...nativePayloadBase, tools: [nativeSearchTool] }
       : nativePayloadBase;
@@ -510,20 +531,24 @@ export async function piProxy(input: RuntimeInput, options: PiProxyOptions = {})
       signal: input.signal,
       protocol,
     });
-    // Fallback cleanly if an OpenAI-compatible local/legacy server rejects stream_options,
-    // or if an upstream Responses/Messages endpoint rejects server-side native web_search.
-    if (protocol === 'openai-chat' && injectedStreamOptions && upstream.status === 400) {
+    // Fallback cleanly if an OpenAI-compatible local/legacy server rejects stream_options/prompt_cache_key,
+    // or if an upstream Responses/Messages endpoint rejects native web_search or prompt-caching hints.
+    if (protocol === 'openai-chat' && (injectedStreamOptions || injectedOpenAiCacheKey) && upstream.status === 400) {
       void upstream.body?.cancel();
-      const { stream_options: _ignored, ...fallbackPayload } = payload;
+      const { stream_options: _ignoredStream, prompt_cache_key: _ignoredKey, ...fallbackPayload } = payload;
       upstream = await endpoint(destination, path, input.credentials, {
         body: JSON.stringify(fallbackPayload),
         signal: input.signal,
         protocol,
       });
-    } else if (protocol !== 'openai-chat' && nativeSearchTool && upstream.status === 400) {
+    } else if (
+      protocol !== 'openai-chat' &&
+      (nativeSearchTool || injectedAnthropicCacheControl || injectedResponsesCacheKey) &&
+      upstream.status === 400
+    ) {
       void upstream.body?.cancel();
       upstream = await endpoint(destination, path, input.credentials, {
-        body: JSON.stringify(nativePayloadBase),
+        body: JSON.stringify(nativePayloadFallbackBase),
         signal: input.signal,
         protocol,
       });

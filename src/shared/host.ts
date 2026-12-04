@@ -274,7 +274,8 @@ export interface RunRequest {
     | 'schedule_trial'
     | 'proactive'
     | 'follow_up'
-    | 'memory_review';
+    | 'memory_review'
+    | 'memory_curation';
   executor: ObjectRef;
   target: {
     sessionId?: string;

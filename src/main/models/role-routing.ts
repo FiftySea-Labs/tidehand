@@ -12,7 +12,7 @@ export function roleRoute(store: Store, _configured: ModelSelection, execution: 
   const { run, prepared } = execution;
   const settings = store.get(TABLE.settings, 'role-defaults');
   if (!settings || run.request.modelOverride) return;
-  const isAuxiliary = run.request.trigger === 'memory_review';
+  const isAuxiliary = run.request.trigger === 'memory_review' || run.request.trigger === 'memory_curation';
   const isChild = run.request.trigger === 'object_call';
   if (!isAuxiliary && !isChild) return;
   const slots: unknown[] = isAuxiliary

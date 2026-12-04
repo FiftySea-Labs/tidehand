@@ -216,6 +216,7 @@ export function resolveExecutionProfile(params: {
     run.request.trigger === 'group_message';
   const isInternalMetaRun =
     run.request.trigger === 'memory_review' ||
+    run.request.trigger === 'memory_curation' ||
     run.request.trigger === 'follow_up' ||
     (run.request.trigger === 'proactive' && run.request.origin?.kind === 'heartbeat');
   const forcedStrict =

@@ -275,4 +275,11 @@ export const zhCNErrors = defineTranslation(enErrors, {
   'errors.host.MODEL_NODE_VERSION_TOO_OLD':
     '本机 Node.js 版本过低，无法运行 DeepSeek Harness。请先升级本机 Node.js 至 v24.9.0 及以上版本后重试。',
   'errors.host.MODEL_TOOL_LOOP': '检测到连续多次相同的工具调用失败，已自动终止本轮以防止死循环。',
+  'errors.host.PINNED_BUDGET_EXCEEDED': '已固定常驻记忆已达 6 KB 上限，请先取消固定其他条目后再试。',
+  'errors.host.CURATION_UNDO_CONFLICT':
+    '本次整理后部分记忆已被改动或原始来源已删除，请确认冲突后再撤销其余未变动条目。',
+  'errors.host.CURATION_BATCH_NOT_FOUND': '未找到该条记忆整理批次记录。',
+  'errors.host.CURATION_BATCH_NOT_UNDOABLE': '该记忆整理批次当前不可撤销。',
+  'errors.host.MEMORY_SINGLE_ENTRY_TOO_LARGE': '该条记忆体积超出剩余常驻预算空间，请保留在按需检索层或精简内容。',
+  'errors.host.MEMORY_RETIRED_USE_RESTORE': '已归档记忆请前往「已归档」列表点击恢复，不可直接切换启用状态。',
 });

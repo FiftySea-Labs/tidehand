@@ -33,7 +33,14 @@ import { consumeRunDeliverableAttachments } from './attach-file-tool';
 import type { Bot, Message as BotMessage, Session as BotSession } from './bots';
 import { BOT_CAPABILITY_PROMPT } from './capability-prompt';
 import { digest, heading, integer, optionalText, requestId, terminal, text, version } from './common';
-import { estimateTokens, readWorkspaceInstructions, selectMemoriesForBudget } from './context';
+import { estimateTokens, readWorkspaceInstructions, resolveContextWindow } from './context';
+import { localDateString, type Memory } from './memory-model';
+import {
+  computeMemoryTurnDelta,
+  getOrFreezeSessionMemorySnapshot,
+  removeSessionMemorySnapshots,
+  touchMemorySnapshotDelta,
+} from './memory-prompt';
 import {
   resolveConversationRuntimeState,
   type ConversationRuntimeSummary,
@@ -83,6 +90,8 @@ export interface GroupBotCursor {
   lastDeliveredSeq: number;
   summaryVersion: number;
   harnessEpoch: number;
+  memoryEpoch?: number;
+  memoryDate?: string;
 }
 
 export interface GroupSession extends Item {
@@ -161,12 +170,43 @@ type GroupRequestReceipt = Item & {
   runIds: string[];
 };
 
+type MemorySnapshotItem = {
+  id: string;
+  version?: number;
+  botId?: string;
+  text: string;
+  tier?: 'essential' | 'searchable';
+  enabled?: boolean;
+  status?: 'active' | 'paused' | 'retired';
+  pinned?: boolean;
+  until?: string;
+  createdAt?: number;
+  updatedAt?: number;
+};
+
 type MemorySnapshot = {
   epoch: number;
-  items: Array<{ id: string; version?: number; text: string; tier?: 'essential' | 'searchable' }>;
-  essentialItems?: Array<{ id: string; version?: number; text: string }>;
+  items: MemorySnapshotItem[];
+  essentialItems?: MemorySnapshotItem[];
   searchableCount?: number;
 };
+
+function toGroupPromptMemories(botId: string, items: readonly MemorySnapshotItem[], fallbackNow: number): Memory[] {
+  return items.map((item) => ({
+    id: item.id,
+    version: item.version ?? 1,
+    botId: item.botId ?? botId,
+    text: item.text,
+    tier: item.tier === 'searchable' ? 'searchable' : 'essential',
+    enabled: item.enabled ?? true,
+    status: item.status ?? 'active',
+    ...(item.pinned ? { pinned: true } : {}),
+    ...(item.until ? { until: item.until } : {}),
+    sourceRefs: [],
+    createdAt: item.createdAt ?? item.updatedAt ?? fallbackNow,
+    updatedAt: item.updatedAt ?? fallbackNow,
+  }));
+}
 
 function isNoReplyText(raw: string): boolean {
   const normalized = raw.trim();
@@ -507,14 +547,41 @@ export function createGroupChats(
     }
 
     // Memory isolation: only owner runs may read this BOT's own essential memory.
+    const nowMs = run.createdAt || Date.now();
+    const localToday = localDateString(nowMs);
+    const activeSelection = run.request.modelOverride ?? bot.selection;
+    const windowTokens = resolveContextWindow(store, activeSelection);
     const remembered = memory(bot.id);
     const memoryAllowed = !nonOwnerRun && (!callerPolicy || canAccessBotMemory(callerPolicy, bot.id));
     const essentialPool = memoryAllowed
-      ? (remembered.essentialItems ?? remembered.items.filter((item) => item.tier !== 'searchable'))
+      ? toGroupPromptMemories(
+          bot.id,
+          remembered.essentialItems ?? remembered.items.filter((item) => item.tier !== 'searchable'),
+          nowMs,
+        )
       : [];
-    const selectedMemories = memoryAllowed ? selectMemoriesForBudget(essentialPool) : [];
-    if (selectedMemories.length > 0) {
-      system.push('User-confirmed preferences:', ...selectedMemories.map((item) => item.text));
+    const searchableCount = remembered.searchableCount ?? 0;
+
+    // Prefix-cache-friendly group memory injection: freeze per (groupSession, bot, harnessEpoch)
+    // and stream mid-session memory deltas in user turn context without resetting the harness handle.
+    const frozenGroupMemory = memoryAllowed
+      ? getOrFreezeSessionMemorySnapshot({
+          store,
+          scopeKind: 'group_chat',
+          botId: bot.id,
+          sessionId: groupSessionId,
+          compactionKey: String(cursor.harnessEpoch),
+          memoryEpoch: remembered.epoch,
+          activeEssentials: essentialPool,
+          searchableCount,
+          windowTokens,
+          memoryAllowed: true,
+          profileAllowed: false,
+          nowMs,
+        })
+      : undefined;
+    if (frozenGroupMemory?.snapshot.renderedBlock) {
+      system.push(frozenGroupMemory.snapshot.renderedBlock);
     }
 
     system.push(BOT_CAPABILITY_PROMPT);
@@ -574,6 +641,25 @@ export function createGroupChats(
 
     const transcriptLines = windowed.map((m) => formatGroupTranscriptJsonlRow(m));
     const userSections: string[] = [];
+    if (frozenGroupMemory && cursor.lastDeliveredSeq > 0) {
+      const memDelta = computeMemoryTurnDelta({
+        store,
+        botId: bot.id,
+        snapshot: frozenGroupMemory.snapshot,
+        watermarkEpoch: cursor.memoryEpoch,
+        watermarkDate: cursor.memoryDate ?? frozenGroupMemory.snapshot.frozenDate,
+        currentEpoch: remembered.epoch,
+        localToday,
+        liveActiveEssentials: essentialPool,
+        liveSearchableCount: searchableCount,
+        memoryAllowed,
+        profileAllowed: false,
+      });
+      if (memDelta.lines.length > 0) {
+        userSections.push(`<turn-context>\n${memDelta.lines.join('\n')}\n</turn-context>`);
+      }
+      touchMemorySnapshotDelta(store, frozenGroupMemory.snapshot, memDelta.deltaCount, nowMs);
+    }
     if (transcriptLines.length > 0) {
       const label =
         cursor.lastDeliveredSeq > 0
@@ -609,7 +695,6 @@ export function createGroupChats(
       ? [{ type: 'text', text: current }, ...resolvedAttachments.parts]
       : undefined;
 
-    const activeSelection = run.request.modelOverride ?? bot.selection;
     const sessionRef = `group:${groupSessionId}:${cursor.harnessEpoch}`;
 
     return {
@@ -627,7 +712,6 @@ export function createGroupChats(
         groupChatId,
         groupVersion: groupChat.version,
         harnessEpoch: cursor.harnessEpoch,
-        memoryEpoch: memoryAllowed ? remembered.epoch : 0,
       }),
       metadata: {
         botId: bot.id,
@@ -638,6 +722,7 @@ export function createGroupChats(
         groupRoundId,
         triggerMessageId,
         nextCursorSeq,
+        ...(memoryAllowed ? { memoryEpoch: remembered.epoch, memoryDate: localToday } : {}),
         estimatedTokens: estimateTokens(system.join('\n') + current),
         routingReason: run.request.input?.routingReason,
         allowWebSearch: true,
@@ -724,6 +809,10 @@ export function createGroupChats(
           [bot.id]: {
             ...prevCursor,
             lastDeliveredSeq: deliveredFloor,
+            ...(typeof prepared?.metadata?.memoryEpoch === 'number'
+              ? { memoryEpoch: prepared.metadata.memoryEpoch }
+              : {}),
+            ...(typeof prepared?.metadata?.memoryDate === 'string' ? { memoryDate: prepared.metadata.memoryDate } : {}),
           },
         },
       });
@@ -1099,7 +1188,10 @@ export function createGroupChats(
           if (msg.groupChatId === groupChatId) store.remove(GROUP_MESSAGES_TABLE, msg.id);
         }
         for (const sess of store.list<GroupSession>(GROUP_SESSIONS_TABLE)) {
-          if (sess.groupChatId === groupChatId) store.remove(GROUP_SESSIONS_TABLE, sess.id);
+          if (sess.groupChatId === groupChatId) {
+            removeSessionMemorySnapshots(store, sess.id);
+            store.remove(GROUP_SESSIONS_TABLE, sess.id);
+          }
         }
         for (const round of store.list<GroupRound>(GROUP_ROUNDS_TABLE)) {
           if (round.groupChatId === groupChatId) store.remove(GROUP_ROUNDS_TABLE, round.id);
@@ -1312,6 +1404,7 @@ export function createGroupChats(
         for (const round of store.list<GroupRound>(GROUP_ROUNDS_TABLE)) {
           if (round.groupSessionId === session.id) store.remove(GROUP_ROUNDS_TABLE, round.id);
         }
+        removeSessionMemorySnapshots(store, session.id);
         store.remove(GROUP_SESSIONS_TABLE, session.id);
       });
       extras?.onGroupChanged?.(groupChatId, groupSessionId);

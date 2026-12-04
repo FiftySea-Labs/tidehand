@@ -73,7 +73,6 @@ import {
   resolveContextWindow,
   selectEligibleCompactionMessages,
   selectHistoryWithinBudget,
-  selectMemoriesForBudget,
   type CompactionSummarizer,
 } from './context';
 import {
@@ -87,6 +86,15 @@ import { formatWorkspaceRosterPrompt } from './object-calls';
 import type { ProactiveFeedbackUiBlock } from '@tidehand/remote-protocol';
 import { consumeRunDeliverableAttachments } from './attach-file-tool';
 import { recordGuardBaseline } from './flow-guard';
+import { localDateString, type Memory } from './memory-model';
+import {
+  computeMemoryTurnDelta,
+  fitMemoriesToWindow,
+  getOrFreezeSessionMemorySnapshot,
+  removeSessionMemorySnapshots,
+  renderFrozenMemoryBlock,
+  touchMemorySnapshotDelta,
+} from './memory-prompt';
 
 const PERMISSION_POLICIES = new Set<BotPermissionPolicy>(['ask', 'workspace_auto', 'trusted']);
 
@@ -117,6 +125,8 @@ export type Bot = Item & {
 
 export type SessionSyncWatermark = {
   memoryEpoch?: number;
+  memoryDate?: string;
+  compactionId?: string;
   rosterFingerprint?: string;
   profileVersion?: number;
   lastDelegationSeq?: number;
@@ -204,12 +214,43 @@ export type Message = Item & {
 };
 
 type ConversationRequest = Item & { fingerprint: string; sessionId: string; messageId: string; runId: string };
+type MemorySnapshotItem = {
+  id: string;
+  version?: number;
+  botId?: string;
+  text: string;
+  tier?: 'essential' | 'searchable';
+  enabled?: boolean;
+  status?: 'active' | 'paused' | 'retired';
+  pinned?: boolean;
+  until?: string;
+  createdAt?: number;
+  updatedAt?: number;
+};
+
 type MemorySnapshot = {
   epoch: number;
-  items: Array<{ id: string; version?: number; text: string; tier?: 'essential' | 'searchable' }>;
-  essentialItems?: Array<{ id: string; version?: number; text: string }>;
+  items: MemorySnapshotItem[];
+  essentialItems?: MemorySnapshotItem[];
   searchableCount?: number;
 };
+
+function toPromptMemories(botId: string, items: readonly MemorySnapshotItem[], fallbackNow: number): Memory[] {
+  return items.map((item) => ({
+    id: item.id,
+    version: item.version ?? 1,
+    botId: item.botId ?? botId,
+    text: item.text,
+    tier: item.tier === 'searchable' ? 'searchable' : 'essential',
+    enabled: item.enabled ?? true,
+    status: item.status ?? 'active',
+    ...(item.pinned ? { pinned: true } : {}),
+    ...(item.until ? { until: item.until } : {}),
+    sourceRefs: [],
+    createdAt: item.createdAt ?? item.updatedAt ?? fallbackNow,
+    updatedAt: item.updatedAt ?? fallbackNow,
+  }));
+}
 
 function normalizeWorkspacePath(value: unknown): string | undefined {
   if (value === undefined || value === null || value === '') return undefined;
@@ -300,21 +341,23 @@ function redactSecretTokens(raw: string): string {
  * Formats cache-friendly runtime environment metadata (local date, weekday, IANA timezone, OS)
  * plus optional external IM channel framing for interactive BOT turns.
  */
-function formatRuntimeEnvironmentContext(run: Run, nowMs = Date.now()): string[] {
+function formatRuntimeEnvironmentContext(run: Run, nowMs = Date.now(), frozenDateOverride?: string): string[] {
   const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
-  const dateObj = new Date(nowMs);
-  let dateLabel = dateObj.toISOString().slice(0, 10);
+  const dateObj = frozenDateOverride ? new Date(`${frozenDateOverride}T12:00:00Z`) : new Date(nowMs);
+  let dateLabel = frozenDateOverride ?? dateObj.toISOString().slice(0, 10);
   let weekday = '';
   try {
-    const parts = new Intl.DateTimeFormat('en-CA', {
-      timeZone: tz,
-      year: 'numeric',
-      month: '2-digit',
-      day: '2-digit',
-    }).formatToParts(dateObj);
-    const part = (kind: string) => parts.find((p) => p.type === kind)?.value ?? '';
-    const built = `${part('year')}-${part('month')}-${part('day')}`;
-    if (/^\d{4}-\d{2}-\d{2}$/.test(built)) dateLabel = built;
+    if (!frozenDateOverride) {
+      const parts = new Intl.DateTimeFormat('en-CA', {
+        timeZone: tz,
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit',
+      }).formatToParts(dateObj);
+      const part = (kind: string) => parts.find((p) => p.type === kind)?.value ?? '';
+      const built = `${part('year')}-${part('month')}-${part('day')}`;
+      if (/^\d{4}-\d{2}-\d{2}$/.test(built)) dateLabel = built;
+    }
     weekday = new Intl.DateTimeFormat('en-US', { timeZone: tz, weekday: 'long' }).format(dateObj);
   } catch {
     // Fall back to UTC ISO date when Intl timezone formatting is unavailable.
@@ -1074,6 +1117,10 @@ export function createBots(
           'memory_candidates',
           'memory_revisions',
           'memory_reviews',
+          'memory_change_log',
+          'memory_session_snapshots',
+          'memory_curation_batches',
+          'memory_readd_guards',
           'follow_ups',
           'session_compactions',
           'turn_change_sets',
@@ -1092,6 +1139,7 @@ export function createBots(
           'memory_epochs',
           'memory_review_settings',
           'memory_review_cursors',
+          'memory_curation_state',
           'follow_up_settings',
           'proactive_configs',
         ] as const) {
@@ -1466,6 +1514,7 @@ export function createBots(
           if (item.sessionId === row.id || item.id.startsWith(row.id + ':'))
             store.remove('schedule_open_items', item.id);
         }
+        removeSessionMemorySnapshots(store, row.id);
         const bot = get(botId);
         store.put<Bot>('bots', { ...bot, historyEpoch: bot.historyEpoch + 1 });
         store.remove('bot_sessions', row.id);
@@ -2032,15 +2081,68 @@ export function createBots(
     const isOwnerInteractive1on1 = !nonOwnerRun && !isGroupChannel && !isNativeGroupChat;
     const profileAllowed = isOwnerInteractive1on1 && run.request.trigger !== 'follow_up';
     const userProfile = profileAllowed ? extras?.getUserProfile?.() : undefined;
+    const activeSelection = run.request.modelOverride ?? bot.selection;
+    const windowTokens = resolveContextWindow(store, activeSelection);
+    const compaction = historyScope === 'none' ? undefined : latestCompaction(store, bot.id, session.id);
+    const sessionMode =
+      isSchedule || run.request.trigger === 'follow_up' || run.request.trigger === 'proactive'
+        ? 'new_ephemeral'
+        : 'resume_owned';
+    const localToday = localDateString(attemptTime);
     const essentialPool = memoryAllowed
-      ? (remembered.essentialItems ?? remembered.items.filter((item) => item.tier !== 'searchable'))
+      ? toPromptMemories(
+          bot.id,
+          remembered.essentialItems ?? remembered.items.filter((item) => item.tier !== 'searchable'),
+          attemptTime,
+        )
       : [];
-    const selectedMemories = memoryAllowed ? selectMemoriesForBudget(essentialPool) : [];
+    const searchableCount = remembered.searchableCount ?? 0;
+
+    const compactionKey = compaction?.id ?? 'root';
+    // Prefix-cache-friendly memory injection: freeze the segment's initial essential memories,
+    // global user profile, and local date in `memory_session_snapshots` for `resume_owned` sessions
+    // (strictly scoped by permission bits so non-owner shared-session turns never poison owner snapshots).
+    const frozenResult =
+      sessionMode === 'resume_owned' && (memoryAllowed || profileAllowed)
+        ? getOrFreezeSessionMemorySnapshot({
+            store,
+            scopeKind: 'bot_chat',
+            botId: bot.id,
+            sessionId: session.id,
+            compactionKey,
+            memoryEpoch: remembered.epoch,
+            activeEssentials: essentialPool,
+            searchableCount,
+            windowTokens,
+            memoryAllowed,
+            profileAllowed,
+            userProfile,
+            nowMs: attemptTime,
+          })
+        : undefined;
+
+    const ephemeralFit =
+      sessionMode === 'new_ephemeral' && memoryAllowed
+        ? fitMemoriesToWindow(essentialPool, windowTokens, localToday)
+        : undefined;
+    const frozenMemoryBlock =
+      sessionMode === 'resume_owned'
+        ? (frozenResult?.snapshot.renderedBlock ?? '')
+        : ephemeralFit
+          ? renderFrozenMemoryBlock(ephemeralFit.selected, searchableCount, ephemeralFit.omittedCount)
+          : '';
+    const frozenProfileText = profileAllowed
+      ? sessionMode === 'resume_owned'
+        ? frozenResult?.snapshot.renderedProfile
+        : userProfile?.text
+      : undefined;
+    const selectedMemoryIds =
+      sessionMode === 'resume_owned'
+        ? (frozenResult?.snapshot.frozenItems.map((item) => item.id) ?? [])
+        : (ephemeralFit?.selected.map((item) => item.id) ?? []);
+
     const system = ['You are ' + bot.name + '.', bot.role];
     const handoffSystem = system.join('\n');
-    if (run.request.trigger !== 'follow_up') {
-      system.push(...formatRuntimeEnvironmentContext(run, attemptTime));
-    }
     if (session.planMode === true) {
       system.push(
         '[Plan Mode Active: Read-only planning and analysis only. Do not modify workspace files, run mutating commands, change settings, or save memories until the user exits Plan Mode.]',
@@ -2087,23 +2189,26 @@ export function createBots(
     if (workspaceDoc) {
       system.push(`Workspace instructions (${workspaceDoc.fileName}):\n${workspaceDoc.content}`);
     }
-    if (userProfile?.text) {
-      system.push(`Global user profile:\n${userProfile.text}`);
+    if (run.request.trigger === 'bot_message') {
+      system.push(BOT_CAPABILITY_PROMPT);
     }
-    if (selectedMemories.length) {
-      system.push('User-confirmed preferences:', ...selectedMemories.map((item) => item.text));
-    }
-    if (memoryAllowed && ((remembered.searchableCount ?? 0) > 0 || run.request.trigger === 'bot_message')) {
+    if (memoryAllowed && (searchableCount > 0 || run.request.trigger === 'bot_message')) {
       system.push(
-        'Memory tools: call memory_search, memory_list, and session_history_search to retrieve confirmed memories or past conversations on demand; proactively call propose_memory when the user states a lasting preference, recurring rule, personal/project fact, or correction of how you work.',
+        'Memory tools: call memory_search, memory_list, and session_history_search to retrieve confirmed memories or past conversations on demand; proactively call propose_memory when the user states a lasting preference, recurring rule, personal/project fact, or correction of how you work (set optional `until` YYYY-MM-DD for temporary facts).',
       );
     } else if (!memoryAllowed && run.request.trigger === 'bot_message') {
       system.push(
         'You can call read-only tool session_history_search to retrieve snippets from your own past conversations on demand.',
       );
     }
-    if (run.request.trigger === 'bot_message') {
-      system.push(BOT_CAPABILITY_PROMPT);
+    if (run.request.trigger !== 'follow_up') {
+      system.push(...formatRuntimeEnvironmentContext(run, attemptTime, frozenResult?.snapshot.frozenDate));
+    }
+    if (frozenProfileText) {
+      system.push(`Global user profile:\n${frozenProfileText}`);
+    }
+    if (memoryAllowed && frozenMemoryBlock) {
+      system.push(frozenMemoryBlock);
     }
     const workspaceRoster =
       run.request.trigger !== 'follow_up'
@@ -2114,9 +2219,6 @@ export function createBots(
     }
     if (openItem) system.push('Open item from the prior scheduled run:', openItem.text);
 
-    const activeSelection = run.request.modelOverride ?? bot.selection;
-    const windowTokens = resolveContextWindow(store, activeSelection);
-    const compaction = historyScope === 'none' ? undefined : latestCompaction(store, bot.id, session.id);
     const handoffNotes = messages.filter((message) => message.kind === 'handoff' && message.text.trim()).slice(-2);
     if (handoffNotes.length > 0) {
       system.push(
@@ -2124,10 +2226,6 @@ export function createBots(
         ...handoffNotes.map((message) => message.text.slice(0, 2000)),
       );
     }
-    const sessionMode =
-      isSchedule || run.request.trigger === 'follow_up' || run.request.trigger === 'proactive'
-        ? 'new_ephemeral'
-        : 'resume_owned';
     const watermark = session.syncWatermark;
     const recentDelegations =
       historyScope === 'none'
@@ -2157,26 +2255,29 @@ export function createBots(
 
     const turnDeltaLines: string[] = [];
     if (sessionMode === 'resume_owned' && watermark) {
-      if (memoryAllowed && remembered.epoch !== watermark.memoryEpoch) {
-        if (selectedMemories.length > 0) {
-          turnDeltaLines.push(
-            'Updated confirmed memories:',
-            ...selectedMemories.slice(0, 12).map((item) => `- ${item.text.slice(0, 180)}`),
-          );
-        } else {
-          turnDeltaLines.push(
-            'Updated confirmed memories: none currently active (disregard previously injected memories).',
-          );
+      const sameCompactionSegment = (watermark.compactionId ?? 'root') === compactionKey;
+      if (frozenResult && sameCompactionSegment) {
+        const memDelta = computeMemoryTurnDelta({
+          store,
+          botId: bot.id,
+          snapshot: frozenResult.snapshot,
+          watermarkEpoch: watermark.memoryEpoch,
+          watermarkDate: watermark.memoryDate ?? frozenResult.snapshot.frozenDate,
+          currentEpoch: remembered.epoch,
+          localToday,
+          liveActiveEssentials: essentialPool,
+          liveSearchableCount: searchableCount,
+          memoryAllowed,
+          profileAllowed,
+          watermarkProfileVersion: watermark.profileVersion,
+          userProfile,
+        });
+        if (memDelta.lines.length > 0) {
+          turnDeltaLines.push(...memDelta.lines);
         }
-      }
-      if (profileAllowed && userProfile && userProfile.version !== watermark.profileVersion) {
-        if (userProfile.text) {
-          turnDeltaLines.push(`Updated global user profile:\n${userProfile.text.slice(0, 1000)}`);
-        } else {
-          turnDeltaLines.push(
-            'Updated global user profile: cleared (disregard previously injected global user profile).',
-          );
-        }
+        // Always refresh `lastUsedAt` on every resumed turn (even with 0 deltas) so active sessions
+        // never falsely trigger idle TTL refreeze while KV cache is still warm.
+        touchMemorySnapshotDelta(store, frozenResult.snapshot, memDelta.deltaCount, attemptTime);
       }
       if (workspaceRoster.fingerprint !== watermark.rosterFingerprint && workspaceRoster.text) {
         turnDeltaLines.push(workspaceRoster.text.slice(0, 1000));
@@ -2241,9 +2342,11 @@ export function createBots(
     }
 
     const syncSnapshot: SessionSyncWatermark = {
-      memoryEpoch: remembered.epoch,
+      memoryEpoch: memoryAllowed ? remembered.epoch : watermark?.memoryEpoch,
+      memoryDate: memoryAllowed ? localToday : watermark?.memoryDate,
+      compactionId: compactionKey,
       rosterFingerprint: workspaceRoster.fingerprint,
-      profileVersion: userProfile?.version ?? 0,
+      profileVersion: profileAllowed ? (userProfile?.version ?? 0) : watermark?.profileVersion,
       lastDelegationSeq: recentDelegations.at(-1)?.seq ?? watermark?.lastDelegationSeq ?? 0,
     };
 
@@ -2271,7 +2374,7 @@ export function createBots(
         handoffSystem,
         userMessageId: ownMessage?.id,
         historyIds: selectedHistory.history.map((message) => message.id),
-        memoryIds: selectedMemories.map((item) => item.id),
+        memoryIds: selectedMemoryIds,
         memoryEpoch: remembered.epoch,
         syncSnapshot,
         ...(unreadDigests.length > 0 ? { consumedDigestIds: unreadDigests.map((row) => row.id) } : {}),

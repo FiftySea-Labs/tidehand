@@ -243,6 +243,13 @@ export default function BotChatScreen() {
     listBotMemory,
     saveBotMemory,
     deleteBotMemory,
+    setBotMemoryTier,
+    setBotMemoryPinned,
+    setBotMemoryExpiry,
+    restoreRetiredBotMemory,
+    curateBotMemoryNow,
+    previewUndoMemoryCuration,
+    undoMemoryCurationBatch,
     listMemoryCandidates,
     applyMemoryCandidate,
     rejectMemoryCandidate,
@@ -3029,6 +3036,14 @@ export default function BotChatScreen() {
         onLoadMemory={listBotMemory}
         onSaveMemory={saveBotMemory}
         onDeleteMemory={deleteBotMemory}
+        memoryLifecycleSupported={hostCapabilities.has('memory-lifecycle-v1')}
+        onSetMemoryTier={setBotMemoryTier}
+        onSetMemoryPinned={setBotMemoryPinned}
+        onSetMemoryExpiry={setBotMemoryExpiry}
+        onRestoreRetiredMemory={restoreRetiredBotMemory}
+        onCurateMemoryNow={curateBotMemoryNow}
+        onPreviewUndoCuration={previewUndoMemoryCuration}
+        onUndoCurationBatch={undoMemoryCurationBatch}
         onLoadCandidates={listMemoryCandidates}
         onApproveCandidate={applyMemoryCandidate}
         onRejectCandidate={rejectMemoryCandidate}

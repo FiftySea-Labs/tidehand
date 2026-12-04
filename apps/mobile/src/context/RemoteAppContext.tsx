@@ -89,6 +89,8 @@ import {
   type MobileMemoryBudget,
   type MobileMemoryCandidate,
   type MobileMemoryItem,
+  type MobileMemoryUndoPreview,
+  type MobileMemoryUndoResult,
   type MobileRewindPreview,
   type MobileRunInspectDetail,
   type MobileSessionContextSnapshot,
@@ -430,6 +432,7 @@ interface RemoteAppContextValue {
   listBotMemory: (
     botId: string,
     query?: string,
+    statusFilter?: 'active' | 'paused' | 'retired' | 'all',
   ) => Promise<{ items: MobileMemoryItem[]; budget: MobileMemoryBudget | null }>;
   listBotFollowUps: (botId: string) => Promise<MobileFollowUpRecord[]>;
   respondFollowUp: (botId: string, followUp: MobileFollowUpRecord, text: string) => Promise<void>;
@@ -663,8 +666,40 @@ interface RemoteAppContextValue {
     expectedVersion?: number;
     text: string;
     tier?: 'essential' | 'searchable';
+    pinned?: boolean;
+    until?: string | null;
   }) => Promise<MobileMemoryItem | undefined>;
   deleteBotMemory: (botId: string, id: string, expectedVersion: number) => Promise<void>;
+  setBotMemoryTier: (
+    botId: string,
+    id: string,
+    expectedVersion: number,
+    tier: 'essential' | 'searchable',
+  ) => Promise<MobileMemoryItem | undefined>;
+  setBotMemoryPinned: (
+    botId: string,
+    id: string,
+    expectedVersion: number,
+    pinned: boolean,
+  ) => Promise<MobileMemoryItem | undefined>;
+  setBotMemoryExpiry: (
+    botId: string,
+    id: string,
+    expectedVersion: number,
+    until: string | null,
+  ) => Promise<MobileMemoryItem | undefined>;
+  restoreRetiredBotMemory: (
+    botId: string,
+    id: string,
+    expectedVersion: number,
+  ) => Promise<MobileMemoryItem | undefined>;
+  curateBotMemoryNow: (botId: string) => Promise<{ queued?: boolean; expiryOnly?: boolean }>;
+  previewUndoMemoryCuration: (botId: string, batchId: string) => Promise<MobileMemoryUndoPreview>;
+  undoMemoryCurationBatch: (
+    botId: string,
+    batchId: string,
+    mode?: 'strict' | 'skip_conflicts',
+  ) => Promise<MobileMemoryUndoResult>;
   listMemoryCandidates: (botId: string) => Promise<MobileMemoryCandidate[]>;
   applyMemoryCandidate: (
     botId: string,
@@ -4152,6 +4187,8 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
       expectedVersion?: number;
       text: string;
       tier?: 'essential' | 'searchable';
+      pinned?: boolean;
+      until?: string | null;
     }): Promise<MobileMemoryItem | undefined> => {
       const rpc = getActiveRpc();
       if (!rpc) throw new RemoteProtocolError('HOST_OFFLINE');
@@ -4165,6 +4202,69 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
       const rpc = getActiveRpc();
       if (!rpc) throw new RemoteProtocolError('HOST_OFFLINE');
       await rpc.invoke('memory.delete', { botId, id, expectedVersion });
+    },
+    [getActiveRpc],
+  );
+
+  const setBotMemoryTier = useCallback(
+    async (botId: string, id: string, expectedVersion: number, tier: 'essential' | 'searchable') => {
+      const rpc = getActiveRpc();
+      if (!rpc) throw new RemoteProtocolError('HOST_OFFLINE');
+      return rpc.invoke<MobileMemoryItem>('memory.setTier', { botId, id, expectedVersion, tier });
+    },
+    [getActiveRpc],
+  );
+
+  const setBotMemoryPinned = useCallback(
+    async (botId: string, id: string, expectedVersion: number, pinned: boolean) => {
+      const rpc = getActiveRpc();
+      if (!rpc) throw new RemoteProtocolError('HOST_OFFLINE');
+      return rpc.invoke<MobileMemoryItem>('memory.setPinned', { botId, id, expectedVersion, pinned });
+    },
+    [getActiveRpc],
+  );
+
+  const setBotMemoryExpiry = useCallback(
+    async (botId: string, id: string, expectedVersion: number, until: string | null) => {
+      const rpc = getActiveRpc();
+      if (!rpc) throw new RemoteProtocolError('HOST_OFFLINE');
+      return rpc.invoke<MobileMemoryItem>('memory.setExpiry', { botId, id, expectedVersion, until });
+    },
+    [getActiveRpc],
+  );
+
+  const restoreRetiredBotMemory = useCallback(
+    async (botId: string, id: string, expectedVersion: number) => {
+      const rpc = getActiveRpc();
+      if (!rpc) throw new RemoteProtocolError('HOST_OFFLINE');
+      return rpc.invoke<MobileMemoryItem>('memory.restoreRetired', { botId, id, expectedVersion });
+    },
+    [getActiveRpc],
+  );
+
+  const curateBotMemoryNow = useCallback(
+    async (botId: string) => {
+      const rpc = getActiveRpc();
+      if (!rpc) throw new RemoteProtocolError('HOST_OFFLINE');
+      return rpc.invoke<{ queued?: boolean; expiryOnly?: boolean }>('memory.curateNow', { botId });
+    },
+    [getActiveRpc],
+  );
+
+  const previewUndoMemoryCuration = useCallback(
+    async (botId: string, batchId: string) => {
+      const rpc = getActiveRpc();
+      if (!rpc) throw new RemoteProtocolError('HOST_OFFLINE');
+      return rpc.invoke<MobileMemoryUndoPreview>('memory.previewUndoCurationBatch', { botId, batchId });
+    },
+    [getActiveRpc],
+  );
+
+  const undoMemoryCurationBatch = useCallback(
+    async (botId: string, batchId: string, mode: 'strict' | 'skip_conflicts' = 'strict') => {
+      const rpc = getActiveRpc();
+      if (!rpc) throw new RemoteProtocolError('HOST_OFFLINE');
+      return rpc.invoke<MobileMemoryUndoResult>('memory.undoCurationBatch', { botId, batchId, mode });
     },
     [getActiveRpc],
   );
@@ -4892,13 +4992,17 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
     async (
       botId: string,
       query?: string,
+      statusFilter?: 'active' | 'paused' | 'retired' | 'all',
     ): Promise<{ items: MobileMemoryItem[]; budget: MobileMemoryBudget | null }> => {
       const rpc = getActiveRpc();
       if (!rpc) return { items: [], budget: null };
+      const listInput = statusFilter
+        ? { botId, ...(query ? { query } : {}), statusFilter }
+        : { botId, ...(query ? { query } : {}) };
       const [items, budget] = await Promise.all([
         query
-          ? rpc.invoke<MobileMemoryItem[]>('memory.search', { botId, query })
-          : rpc.invoke<MobileMemoryItem[]>('memory.list', { botId }),
+          ? rpc.invoke<MobileMemoryItem[]>('memory.search', listInput)
+          : rpc.invoke<MobileMemoryItem[]>('memory.list', listInput),
         rpc.invoke<MobileMemoryBudget>('memory.budget', { botId }).catch(() => null),
       ]);
       return {
@@ -5461,6 +5565,13 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
       deleteSchedule,
       saveBotMemory,
       deleteBotMemory,
+      setBotMemoryTier,
+      setBotMemoryPinned,
+      setBotMemoryExpiry,
+      restoreRetiredBotMemory,
+      curateBotMemoryNow,
+      previewUndoMemoryCuration,
+      undoMemoryCurationBatch,
       listMemoryCandidates,
       applyMemoryCandidate,
       rejectMemoryCandidate,
@@ -5629,6 +5740,13 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
       deleteSchedule,
       saveBotMemory,
       deleteBotMemory,
+      setBotMemoryTier,
+      setBotMemoryPinned,
+      setBotMemoryExpiry,
+      restoreRetiredBotMemory,
+      curateBotMemoryNow,
+      previewUndoMemoryCuration,
+      undoMemoryCurationBatch,
       listMemoryCandidates,
       applyMemoryCandidate,
       rejectMemoryCandidate,

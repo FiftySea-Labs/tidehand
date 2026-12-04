@@ -132,6 +132,7 @@ export function createRemoteGateway(deps: RemoteGatewayDeps) {
         'library-v1',
         'proactive-v1',
         'webhook-remote-v1',
+        'memory-lifecycle-v1',
         MOBILE_ACTION_HANDOFF_CAPABILITY,
       ]
     : [
@@ -155,6 +156,7 @@ export function createRemoteGateway(deps: RemoteGatewayDeps) {
         'library-v1',
         'proactive-v1',
         'webhook-remote-v1',
+        'memory-lifecycle-v1',
         MOBILE_ACTION_HANDOFF_CAPABILITY,
       ];
   const hostCapabilities = new Set(deps.supportedCapabilities ?? defaultCapabilities);

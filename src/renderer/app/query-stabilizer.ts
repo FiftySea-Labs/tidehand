@@ -142,6 +142,10 @@ export function inferWatchedScopes(action: string): readonly string[] | null {
       'memory_reviews',
       'memory_review_cursors',
       'memory_epochs',
+      'memory_change_log',
+      'memory_curation_batches',
+      'memory_curation_state',
+      'memory_readd_guards',
     ];
   }
   if (action.startsWith('followUps.')) {

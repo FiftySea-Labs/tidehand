@@ -346,7 +346,13 @@ export const SCHEDULE_TOOL_NAMES = new Set(ALL_SCHEDULE_SPECS.map((spec) => spec
  * schedules; they can inspect schedules and pause/delete only their own rule.
  */
 export function scheduleSpecsForRun(run: Run, principalPolicy?: PrincipalAclPolicy): BuiltinToolSpec[] {
-  if (run.request.trigger === 'follow_up' || run.request.trigger === 'memory_review') return [];
+  if (
+    run.request.trigger === 'follow_up' ||
+    run.request.trigger === 'memory_review' ||
+    run.request.trigger === 'memory_curation'
+  ) {
+    return [];
+  }
   // SEC-03: External IM non-owner DMs have no remote ACL grants and must not read or mutate schedules.
   if (isNonOwnerChannelDm(run)) return [];
   if (principalPolicy && !isOwnerPolicy(principalPolicy)) {

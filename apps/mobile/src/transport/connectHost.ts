@@ -43,6 +43,7 @@ export const MOBILE_REMOTE_CAPABILITIES = [
   'library-v1',
   'proactive-v1',
   'webhook-remote-v1',
+  'memory-lifecycle-v1',
   MOBILE_ACTION_HANDOFF_CAPABILITY,
 ] as const;
 

@@ -1,21 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import {
-  FlatList,
-  Pressable,
-  ScrollView,
-  SectionList,
-  StyleSheet,
-  Text,
-  TextInput,
-  View,
-  type ListRenderItemInfo,
-} from 'react-native';
+import { Pressable, ScrollView, SectionList, StyleSheet, Text, TextInput, View } from 'react-native';
 import type { MobileBotSummary, MobileConversationItem } from '../features/bots/botChatStore';
 import type {
   MobileFollowUpRecord,
   MobileMemoryBudget,
   MobileMemoryCandidate,
   MobileMemoryItem,
+  MobileMemoryUndoPreview,
+  MobileMemoryUndoResult,
   MobileRewindPreview,
   MobileRunInspectDetail,
   MobileSessionContextSnapshot,
@@ -44,6 +36,7 @@ import { useAdaptiveLayout } from './ResponsiveLayout';
 import { RunActivityPanel } from './RunActivityPanel';
 import { SafeModal, useRetainedModalValue } from './SafeModal';
 import { WebhookSummarySection } from './WebhookSummarySection';
+import { MobileMemoryTab, type MobileMemoryFilter } from '../features/bots/memory/MobileMemoryTab';
 
 /**
  * Mobile BOT Inspector Sheet surfacing already-allowlisted Host capabilities:
@@ -77,9 +70,31 @@ export function BotInspectorModal(props: {
   onLoadMemory: (
     botId: string,
     query?: string,
+    statusFilter?: 'active' | 'paused' | 'retired' | 'all',
   ) => Promise<{ items: MobileMemoryItem[]; budget: MobileMemoryBudget | null }>;
-  onSaveMemory?: (input: { botId: string; text: string; tier?: 'essential' | 'searchable' }) => Promise<unknown>;
+  onSaveMemory?: (input: {
+    botId: string;
+    text: string;
+    tier?: 'essential' | 'searchable';
+  }) => Promise<MobileMemoryItem | undefined>;
   onDeleteMemory?: (botId: string, id: string, expectedVersion: number) => Promise<void>;
+  memoryLifecycleSupported?: boolean;
+  onSetMemoryTier?: (
+    botId: string,
+    id: string,
+    expectedVersion: number,
+    tier: 'essential' | 'searchable',
+  ) => Promise<unknown>;
+  onSetMemoryPinned?: (botId: string, id: string, expectedVersion: number, pinned: boolean) => Promise<unknown>;
+  onSetMemoryExpiry?: (botId: string, id: string, expectedVersion: number, until: string | null) => Promise<unknown>;
+  onRestoreRetiredMemory?: (botId: string, id: string, expectedVersion: number) => Promise<unknown>;
+  onCurateMemoryNow?: (botId: string) => Promise<unknown>;
+  onPreviewUndoCuration?: (botId: string, batchId: string) => Promise<MobileMemoryUndoPreview>;
+  onUndoCurationBatch?: (
+    botId: string,
+    batchId: string,
+    mode?: 'strict' | 'skip_conflicts',
+  ) => Promise<MobileMemoryUndoResult>;
   onLoadCandidates?: (botId: string) => Promise<MobileMemoryCandidate[]>;
   onApproveCandidate?: (botId: string, candidateId: string, expectedVersion: number) => Promise<void>;
   onRejectCandidate?: (botId: string, candidateId: string, expectedVersion: number) => Promise<void>;
@@ -118,7 +133,7 @@ export function BotInspectorModal(props: {
   const [memoryItems, setMemoryItems] = useState<MobileMemoryItem[]>([]);
   const [memoryBudget, setMemoryBudget] = useState<MobileMemoryBudget | null>(null);
   const [memoryCandidates, setMemoryCandidates] = useState<MobileMemoryCandidate[]>([]);
-  const [newMemoryDraft, setNewMemoryDraft] = useState('');
+  const [memoryFilter, setMemoryFilter] = useState<MobileMemoryFilter>('active');
   const [memoryQuery, setMemoryQuery] = useState('');
   const [memoryError, setMemoryError] = useState<string | null>(null);
   const [followUps, setFollowUps] = useState<MobileFollowUpRecord[]>([]);
@@ -161,10 +176,11 @@ export function BotInspectorModal(props: {
   }, [props.initialContext]);
 
   const fetchMemories = useCallback(
-    (targetBotId: string, rawQuery: string) => {
+    (targetBotId: string, rawQuery: string, targetFilter: MobileMemoryFilter = memoryFilter) => {
       const seq = ++memoryReqSeqRef.current;
+      const statusFilter = targetFilter === 'retired' ? 'retired' : undefined;
       void props
-        .onLoadMemory(targetBotId, rawQuery.trim() || undefined)
+        .onLoadMemory(targetBotId, rawQuery.trim() || undefined, statusFilter)
         .then((res) => {
           if (memoryReqSeqRef.current !== seq) return;
           setMemoryItems(res.items);
@@ -178,7 +194,7 @@ export function BotInspectorModal(props: {
           setMemoryError(formatRemoteErrorMessage(err, props.language));
         });
     },
-    [props.language, props.onLoadMemory],
+    [memoryFilter, props.language, props.onLoadMemory],
   );
 
   useEffect(() => {
@@ -251,13 +267,14 @@ export function BotInspectorModal(props: {
     [followUps],
   );
 
-  async function run(task: () => Promise<void>, successText?: string) {
+  async function run(task: () => Promise<string | undefined> | Promise<void>, successText?: string) {
     if (busy) return;
     setBusy(true);
     setNotice(null);
     try {
-      await task();
-      if (successText) setNotice(successText);
+      const returned = await task();
+      const message = typeof returned === 'string' && returned ? returned : successText;
+      if (message) setNotice(message);
     } catch (err) {
       setNotice(formatRemoteErrorMessage(err, props.language));
     } finally {
@@ -618,224 +635,48 @@ export function BotInspectorModal(props: {
       ) : null}
 
       {bot && tab === 'memory' ? (
-        <FlatList
-          data={memoryError ? [] : memoryItems}
-          keyExtractor={(item) => item.id}
-          style={{ maxHeight: 470 }}
-          contentContainerStyle={{ padding: 16, gap: 10 }}
-          keyboardShouldPersistTaps="handled"
-          initialNumToRender={12}
-          maxToRenderPerBatch={10}
-          windowSize={5}
-          ListHeaderComponent={
-            <View style={{ gap: 12, marginBottom: 4 }}>
-              {memoryBudget ? (
-                <View
-                  style={[
-                    styles.metricBox,
-                    { borderColor: theme.colors.border, backgroundColor: theme.colors.background },
-                  ]}
-                >
-                  <View style={styles.rowBetween}>
-                    <Text style={{ color: theme.colors.text, fontSize: 13, fontWeight: '600' }}>
-                      {tMobile(props.language, 'mobile.bots.essentialMemoryBudget')}
-                    </Text>
-                    <Text style={{ color: theme.colors.muted, fontSize: 12 }}>
-                      {memoryBudget.essentialCount} {tMobile(props.language, 'mobile.bots.essential')} ·{' '}
-                      {memoryBudget.searchableCount} {tMobile(props.language, 'mobile.bots.searchable')}
-                    </Text>
-                  </View>
-                  <View style={[styles.barTrack, { backgroundColor: theme.colors.quiet }]}>
-                    <View
-                      style={[
-                        styles.barFill,
-                        {
-                          width: `${Math.min(
-                            100,
-                            Math.round((memoryBudget.essentialBytes / Math.max(1, memoryBudget.essentialLimit)) * 100),
-                          )}%`,
-                          backgroundColor: theme.colors.accent,
-                        },
-                      ]}
-                    />
-                  </View>
-                </View>
-              ) : null}
-
-              <TextInput
-                value={memoryQuery}
-                onChangeText={handleMemoryQueryChange}
-                placeholder={tMobile(props.language, 'mobile.bots.searchBotMemories')}
-                placeholderTextColor={theme.colors.muted}
-                style={[
-                  styles.input,
-                  {
-                    backgroundColor: theme.colors.background,
-                    borderColor: theme.colors.border,
-                    color: theme.colors.text,
-                  },
-                ]}
-              />
-
-              {props.canWriteMemory && props.onSaveMemory ? (
-                <View style={{ flexDirection: 'row', gap: 8 }}>
-                  <TextInput
-                    value={newMemoryDraft}
-                    onChangeText={setNewMemoryDraft}
-                    placeholder={tMobile(props.language, 'mobile.bots.addANewMemory')}
-                    placeholderTextColor={theme.colors.muted}
-                    style={[
-                      styles.input,
-                      {
-                        flex: 1,
-                        backgroundColor: theme.colors.background,
-                        borderColor: theme.colors.border,
-                        color: theme.colors.text,
-                      },
-                    ]}
-                  />
-                  <Pressable
-                    disabled={busy || !newMemoryDraft.trim()}
-                    onPress={() =>
-                      void run(
-                        async () => {
-                          await props.onSaveMemory!({ botId: bot.id, text: newMemoryDraft.trim(), tier: 'essential' });
-                          setNewMemoryDraft('');
-                          const refreshed = await props.onLoadMemory(bot.id, memoryQuery.trim() || undefined);
-                          setMemoryItems(refreshed.items);
-                          setMemoryBudget(refreshed.budget);
-                        },
-                        tMobile(props.language, 'mobile.bots.memorySaved'),
-                      )
-                    }
-                    style={[
-                      styles.pillBtn,
-                      {
-                        backgroundColor: theme.colors.action,
-                        borderColor: theme.colors.action,
-                        opacity: busy || !newMemoryDraft.trim() ? 0.45 : 1,
-                      },
-                    ]}
-                  >
-                    <Text style={{ color: theme.colors.onAction, fontSize: 12.5, fontWeight: '600' }}>
-                      {tMobile(props.language, 'common.action.add')}
-                    </Text>
-                  </Pressable>
-                </View>
-              ) : null}
-
-              {memoryCandidates.length > 0 && props.canReviewMemoryCandidates ? (
-                <View style={{ gap: 8 }}>
-                  <Text style={{ color: theme.colors.accent, fontSize: 12, fontWeight: '600' }}>
-                    {tMobile(props.language, 'mobile.bots.pendingMemoryCandidates', { count: memoryCandidates.length })}
-                  </Text>
-                  {memoryCandidates.map((cand) => (
-                    <View
-                      key={cand.id}
-                      style={[
-                        styles.memoryRow,
-                        { borderColor: theme.colors.border, backgroundColor: theme.colors.background },
-                      ]}
-                    >
-                      <Text style={{ color: theme.colors.text, fontSize: 13.5, lineHeight: 20 }}>{cand.text}</Text>
-                      <View style={{ flexDirection: 'row', gap: 8, marginTop: 4 }}>
-                        {props.onApproveCandidate ? (
-                          <Pressable
-                            disabled={busy}
-                            onPress={() =>
-                              void run(
-                                async () => {
-                                  await props.onApproveCandidate!(bot.id, cand.id, cand.version);
-                                  const [refreshed, cands] = await Promise.all([
-                                    props.onLoadMemory(bot.id, memoryQuery.trim() || undefined),
-                                    props.onLoadCandidates ? props.onLoadCandidates(bot.id) : Promise.resolve([]),
-                                  ]);
-                                  setMemoryItems(refreshed.items);
-                                  setMemoryBudget(refreshed.budget);
-                                  setMemoryCandidates(cands);
-                                },
-                                tMobile(props.language, 'mobile.bots.candidateApproved'),
-                              )
-                            }
-                            style={[
-                              styles.pillBtn,
-                              { backgroundColor: theme.colors.selected, borderColor: theme.colors.accent },
-                            ]}
-                          >
-                            <Text style={{ color: theme.colors.accent, fontSize: 12, fontWeight: '600' }}>
-                              {tMobile(props.language, 'mobile.bots.approve')}
-                            </Text>
-                          </Pressable>
-                        ) : null}
-                        {props.onRejectCandidate ? (
-                          <Pressable
-                            disabled={busy}
-                            onPress={() =>
-                              void run(
-                                async () => {
-                                  await props.onRejectCandidate!(bot.id, cand.id, cand.version);
-                                  setMemoryCandidates((prev) => prev.filter((x) => x.id !== cand.id));
-                                },
-                                tMobile(props.language, 'mobile.bots.candidateRejected'),
-                              )
-                            }
-                            style={[
-                              styles.pillBtn,
-                              { backgroundColor: theme.colors.quiet, borderColor: theme.colors.border },
-                            ]}
-                          >
-                            <Text style={{ color: theme.colors.textSecondary, fontSize: 12 }}>
-                              {tMobile(props.language, 'mobile.bots.reject')}
-                            </Text>
-                          </Pressable>
-                        ) : null}
-                      </View>
-                    </View>
-                  ))}
-                </View>
-              ) : null}
-            </View>
-          }
-          ListEmptyComponent={
-            <Text style={{ color: theme.colors.muted, fontSize: 13 }}>
-              {memoryError ?? tMobile(props.language, 'mobile.bots.noMemoriesFound')}
-            </Text>
-          }
-          renderItem={({ item }: ListRenderItemInfo<MobileMemoryItem>) => (
-            <View
-              style={[styles.memoryRow, { borderColor: theme.colors.border, backgroundColor: theme.colors.background }]}
-            >
-              <Text style={{ color: theme.colors.text, fontSize: 13.5, lineHeight: 20 }}>{item.text}</Text>
-              <View style={styles.rowBetween}>
-                <Text style={{ color: theme.colors.muted, fontSize: 11.5 }}>
-                  {item.tier === 'essential'
-                    ? tMobile(props.language, 'mobile.bots.essential2')
-                    : tMobile(props.language, 'mobile.bots.searchable2')}
-                </Text>
-                {props.canWriteMemory && props.onDeleteMemory ? (
-                  <Pressable
-                    disabled={busy}
-                    onPress={() =>
-                      void run(
-                        async () => {
-                          await props.onDeleteMemory!(bot.id, item.id, item.version);
-                          const refreshed = await props.onLoadMemory(bot.id, memoryQuery.trim() || undefined);
-                          setMemoryItems(refreshed.items);
-                          setMemoryBudget(refreshed.budget);
-                        },
-                        tMobile(props.language, 'mobile.bots.memoryDeleted'),
-                      )
-                    }
-                    hitSlop={6}
-                  >
-                    <Text style={{ color: theme.colors.dangerFg, fontSize: 11.5, fontWeight: '600' }}>
-                      {tMobile(props.language, 'common.action.delete')}
-                    </Text>
-                  </Pressable>
-                ) : null}
-              </View>
-            </View>
-          )}
+        <MobileMemoryTab
+          language={props.language}
+          botId={bot.id}
+          items={memoryItems}
+          budget={memoryBudget}
+          candidates={memoryCandidates}
+          query={memoryQuery}
+          filter={memoryFilter}
+          error={memoryError}
+          busy={busy}
+          canWriteMemory={props.canWriteMemory}
+          canReviewMemoryCandidates={props.canReviewMemoryCandidates}
+          memoryLifecycleSupported={props.memoryLifecycleSupported}
+          onQueryChange={handleMemoryQueryChange}
+          onFilterChange={(next) => {
+            setMemoryFilter(next);
+            fetchMemories(bot.id, memoryQuery, next);
+          }}
+          onRefresh={async () => {
+            const statusFilter = memoryFilter === 'retired' ? 'retired' : undefined;
+            const [refreshed, cands] = await Promise.all([
+              props.onLoadMemory(bot.id, memoryQuery.trim() || undefined, statusFilter),
+              props.canReviewMemoryCandidates && props.onLoadCandidates
+                ? props.onLoadCandidates(bot.id).catch(() => [])
+                : Promise.resolve([]),
+            ]);
+            setMemoryItems(refreshed.items);
+            setMemoryBudget(refreshed.budget);
+            setMemoryCandidates(cands);
+          }}
+          onRun={(task, successText) => void run(task, successText)}
+          onSaveMemory={props.onSaveMemory}
+          onDeleteMemory={props.onDeleteMemory}
+          onApproveCandidate={props.onApproveCandidate}
+          onRejectCandidate={props.onRejectCandidate}
+          onSetMemoryTier={props.onSetMemoryTier}
+          onSetMemoryPinned={props.onSetMemoryPinned}
+          onSetMemoryExpiry={props.onSetMemoryExpiry}
+          onRestoreRetiredMemory={props.onRestoreRetiredMemory}
+          onCurateMemoryNow={props.onCurateMemoryNow}
+          onPreviewUndoCuration={props.onPreviewUndoCuration}
+          onUndoCurationBatch={props.onUndoCurationBatch}
         />
       ) : null}
 
