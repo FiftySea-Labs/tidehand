@@ -795,7 +795,9 @@ export function BotComposer(props: {
     return 'send' as const;
   };
   const primaryDisabled = () =>
-    primaryMode() === 'stop' ? props.pending : !hasPayload() || props.pending || uploading() || disabled();
+    primaryMode() === 'stop'
+      ? props.activeRun?.status === 'cancelling'
+      : !hasPayload() || props.pending || uploading() || disabled();
   const hasDockedCollar = () => props.queuedRuns.length > 0 || Boolean(props.replyTo);
 
   return (
@@ -1245,7 +1247,12 @@ export function BotComposer(props: {
                       : t('desktop.base.send')
                 }
                 disabled={primaryDisabled()}
-                onClick={primaryMode() === 'stop' ? props.onStop : undefined}
+                onClick={(event) => {
+                  if (primaryMode() === 'stop') {
+                    event.preventDefault();
+                    props.onStop();
+                  }
+                }}
               >
                 <span class="primary-icon-slot" data-slot="send" aria-hidden="true">
                   <Icon name="send" />

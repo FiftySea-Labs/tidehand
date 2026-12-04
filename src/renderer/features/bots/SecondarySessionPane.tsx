@@ -72,6 +72,7 @@ export function SecondarySessionPane(props: {
   const [burningAnnotations, setBurningAnnotations] = createSignal(false);
   const [replyTo, setReplyTo] = createSignal<ConversationMessage>();
   const action = createHostAction();
+  const stopAction = createHostAction();
   const scrollController = createChatScrollController();
   onCleanup(() => scrollController.dispose());
   let inputEl: HTMLTextAreaElement | undefined;
@@ -582,7 +583,9 @@ export function SecondarySessionPane(props: {
         onSideQuestion={(q) => props.onSideQuestion(q)}
         onStop={() => {
           const current = activeRun();
-          if (current) void action.execute(() => invoke('runs.cancel', { runId: current.id }), refreshHostViews);
+          if (current && current.status !== 'cancelling') {
+            void stopAction.execute(() => invoke('runs.cancel', { runId: current.id }), refreshHostViews);
+          }
         }}
         onNewConversation={() => {
           void action.execute(

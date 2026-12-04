@@ -621,3 +621,127 @@ test('Issue #16: computeMarkdownTableLayout expands narrow tables to 100% contai
     wide.totalWidth,
   );
 });
+
+// ---------------------------------------------------------------------------
+// Issue #17: Composer Stop button Solid 2.0 click binding + isolated stopAction + runtime cancel
+// ---------------------------------------------------------------------------
+test('Issue #17: BotComposer binds stop click unconditionally and BotPage/SecondarySessionPane isolate stopAction', () => {
+  const composerSrc = readFileSync(join(process.cwd(), 'src/renderer/features/bots/BotComposer.tsx'), 'utf8');
+  assert.ok(
+    !composerSrc.includes('onClick={primaryMode()'),
+    'Native DOM <button onClick={...}> must not use a conditional expression evaluated only at mount in Solid 2.0',
+  );
+  assert.ok(
+    composerSrc.includes("if (primaryMode() === 'stop')") && composerSrc.includes('props.onStop()'),
+    'BotComposer primary button must unconditionally dispatch props.onStop() when in stop mode',
+  );
+  assert.ok(
+    composerSrc.includes("props.activeRun?.status === 'cancelling'"),
+    'BotComposer stop mode disabled state should reflect cancelling status rather than send pending state',
+  );
+
+  for (const rel of ['src/renderer/features/bots/BotPage.tsx', 'src/renderer/features/bots/SecondarySessionPane.tsx']) {
+    const src = readFileSync(join(process.cwd(), rel), 'utf8');
+    assert.ok(src.includes('const stopAction = createHostAction()'), `${rel} should isolate stopAction`);
+    assert.ok(
+      src.includes("stopAction.execute(() => invoke('runs.cancel'"),
+      `${rel} should invoke runs.cancel via stopAction`,
+    );
+  }
+});
+
+test('Issue #17: runs.cancel aborts active parent run and cascade-cancels non-detached child runs', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'th-issue17-'));
+  const store = openWorkspace(join(dir, 'state.sqlite'));
+  const runtime = createRuntime(store);
+
+  const started = new Map<string, { aborted: boolean; resolveStarted: () => void }>();
+  const startedPromises = new Map<string, Promise<void>>();
+  const ensureTracker = (runId: string) => {
+    let entry = started.get(runId);
+    if (!entry) {
+      let resolveStarted!: () => void;
+      const p = new Promise<void>((r) => {
+        resolveStarted = r;
+      });
+      entry = { aborted: false, resolveStarted };
+      started.set(runId, entry);
+      startedPromises.set(runId, p);
+    }
+    return entry;
+  };
+
+  try {
+    runtime.configure(
+      {
+        handlers: {},
+        prepare: async () => ({
+          kind: 'model',
+          model: 'mock',
+          system: '',
+          prompt: '',
+          tools: [],
+          leases: [],
+        }),
+        settle: () => {},
+        scheduleContext: () => ({}),
+      } as never,
+      {
+        execute: async (execution: Execution) => {
+          const tracker = ensureTracker(execution.run.id);
+          tracker.resolveStarted();
+          await new Promise<void>((resolve) => {
+            if (execution.signal.aborted) {
+              tracker.aborted = true;
+              resolve();
+              return;
+            }
+            execution.signal.addEventListener(
+              'abort',
+              () => {
+                tracker.aborted = true;
+                resolve();
+              },
+              { once: true },
+            );
+          });
+          throw new HostError('EXECUTION_CANCELLED');
+        },
+      } as never,
+    );
+    runtime.resume();
+
+    const parent = runtime.runs.start({
+      requestId: 'req-issue17-parent',
+      trigger: 'bot_message',
+      executor: { kind: 'bot', id: 'bot-parent' },
+      target: { sessionId: 'sess-parent' },
+      input: { text: 'run long task' },
+    });
+    const child = runtime.runs.start({
+      requestId: 'req-issue17-child',
+      trigger: 'object_call',
+      executor: { kind: 'bot', id: 'bot-child' },
+      target: { sessionId: 'sess-child' },
+      input: { text: 'child task' },
+      parentRunId: parent.id,
+    });
+
+    ensureTracker(parent.id);
+    ensureTracker(child.id);
+    await Promise.all([startedPromises.get(parent.id)!, startedPromises.get(child.id)!]);
+
+    const cancelling = runtime.handlers['runs.cancel']!({ runId: parent.id }) as Run;
+    assert.ok(cancelling.status === 'cancelling' || cancelling.status === 'cancelled');
+
+    const [finalParent, finalChild] = await Promise.all([runtime.runs.wait(parent.id), runtime.runs.wait(child.id)]);
+    assert.equal(finalParent.status, 'cancelled');
+    assert.equal(finalChild.status, 'cancelled');
+    assert.equal(started.get(parent.id)?.aborted, true);
+    assert.equal(started.get(child.id)?.aborted, true);
+  } finally {
+    await runtime.shutdown();
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

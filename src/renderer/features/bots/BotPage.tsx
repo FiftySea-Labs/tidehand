@@ -126,6 +126,7 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
   );
   const models = createHostQuery<ModelDirectory>('models.list');
   const action = createHostAction();
+  const stopAction = createHostAction();
   const loadOlder = createHostAction();
   const [delegationsOpen, setDelegationsOpen] = createSignal(false);
 
@@ -1126,7 +1127,9 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
         onSideQuestion={(q) => openSideQuestion(q ? { question: q } : undefined)}
         onStop={() => {
           const current = activeRun();
-          if (current) void action.execute(() => invoke('runs.cancel', { runId: current.id }), refreshHostViews);
+          if (current && current.status !== 'cancelling') {
+            void stopAction.execute(() => invoke('runs.cancel', { runId: current.id }), refreshHostViews);
+          }
         }}
         onNewConversation={() => selectSession('new')}
         onCompact={compactSession}
