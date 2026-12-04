@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { createRequire } from 'node:module';
+import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { pathToFileURL } from 'node:url';
 import type * as SolidJs from 'solid-js';
@@ -79,9 +80,9 @@ test('AC-1c & AC-2: Sidebar uses keyed <For> across all dynamic entity/folder li
 
 test('AC-1d: SolidJS 2.0 mapArray with keyed selector reuses row instances across fresh object allocations while unkeyed remounts every tick', async () => {
   // Load SolidJS 2.0 client reactive runtime explicitly (default Node export condition resolves to SSR stub).
-  const solid = (await import(
-    pathToFileURL(join(REPO_ROOT, 'node_modules/solid-js/dist/solid.js')).href
-  )) as typeof SolidJs;
+  const req = createRequire(import.meta.url);
+  const solidRoot = dirname(req.resolve('solid-js/package.json'));
+  const solid = (await import(pathToFileURL(join(solidRoot, 'dist/solid.js')).href)) as typeof SolidJs;
   const { createRoot, createSignal, flush, mapArray } = solid;
 
   type Row = { id: string; title: string };

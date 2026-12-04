@@ -203,8 +203,6 @@ export const zhCNDesktopSettingsCapabilities = defineTranslation(enDesktopSettin
   'desktop.settingsCapabilities.workXResearchPersonal': '工作账号 / X 调研 / 个人',
   'desktop.settingsCapabilities.activeByDefaultForAll': '默认对所有助手生效',
   'desktop.settingsCapabilities.optedOutCount': '已在 {count} 个对象中关闭',
-  'desktop.settingsCapabilities.toolsNeedRetestCount': '{count} 个工具待重新测试',
-  'desktop.settingsCapabilities.needsRetest': '待重新测试',
   'desktop.settingsCapabilities.reEnableForObject': '恢复生效',
   'desktop.settingsCapabilities.working': '正在处理…',
   'desktop.settingsCapabilities.workingDirectory': '工作目录',

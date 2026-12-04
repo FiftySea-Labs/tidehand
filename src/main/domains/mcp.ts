@@ -27,7 +27,6 @@ import {
 import { McpOAuthManager, McpOAuthProxy } from './mcp-oauth';
 import { buildTrustedRuntimePath, probeLocalRuntimes, resolveExecutableBinary } from './mcp-runtime';
 import { normalizeToolDescription, normalizeToolInputSchema, validateToolArguments } from './mcp-schema';
-import { classifyMcpToolSchemaChange } from './mcp-schema-diff';
 import { getRegisteredRuntimeFetch } from './skill-registry';
 import { StdioConnection } from './stdio';
 
@@ -35,8 +34,6 @@ export type McpToolEntry = ToolDefinition & {
   qualifiedName: string;
   schemaDigest: string;
   uiResourceUri?: string;
-  /** Set when a single tool undergoes a breaking upstream schema change and awaits re-test. */
-  schemaReviewRequired?: boolean;
 };
 
 export type McpProgressiveDiscoveryMode = 'auto' | 'always' | 'never';
@@ -298,54 +295,66 @@ async function listServerTools(
   hasToolsCapability: boolean,
 ): Promise<McpToolEntry[]> {
   if (!hasToolsCapability) return [];
-  const revision = connection.directoryVersion;
-  const tools = new Map<string, McpToolEntry>();
-  const seen = new Set<string>();
-  let cursor: string | undefined;
-  for (let page = 0; page < MAX_TOOL_PAGES; page++) {
-    const result = await connection.request('tools/list', cursor ? { cursor } : {});
-    if (!Array.isArray(result.tools)) {
-      throw new HostError('MCP_INVALID_FRAME', { method: 'tools/list', reason: 'tools_not_array' });
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const revision = connection.directoryVersion;
+    const tools = new Map<string, McpToolEntry>();
+    const seen = new Set<string>();
+    let cursor: string | undefined;
+    let restarted = false;
+    for (let page = 0; page < MAX_TOOL_PAGES; page++) {
+      const result = await connection.request('tools/list', cursor ? { cursor } : {});
+      if (!Array.isArray(result.tools)) {
+        throw new HostError('MCP_INVALID_FRAME', { method: 'tools/list', reason: 'tools_not_array' });
+      }
+      if (tools.size + result.tools.length > MAX_TOOL_COUNT) {
+        throw new HostError('MCP_DIRECTORY_LIMIT', {
+          count: tools.size + result.tools.length,
+          maxTools: MAX_TOOL_COUNT,
+        });
+      }
+      for (const data of result.tools) {
+        const row = object(data, 'tool');
+        const name = text(row.name, 'toolName', 256);
+        if (tools.has(name)) throw new HostError('MCP_DUPLICATE_TOOL', { toolName: name });
+        const inputSchema = normalizeToolInputSchema(row.inputSchema, name);
+        const description = normalizeToolDescription(row.description);
+        const annotations = normalizeToolAnnotations(row.annotations);
+        const rawDescription =
+          typeof row.description === 'string' && row.description.trim() ? row.description.trim() : undefined;
+        const rawMeta = row._meta && typeof row._meta === 'object' ? (row._meta as Data) : undefined;
+        const rawUi = rawMeta?.ui && typeof rawMeta.ui === 'object' ? (rawMeta.ui as Data) : undefined;
+        const rawUri = typeof rawUi?.resourceUri === 'string' ? rawUi.resourceUri.trim() : undefined;
+        const uiResourceUri = rawUri && rawUri.startsWith('ui://') && rawUri.length <= 2000 ? rawUri : undefined;
+        tools.set(name, {
+          name,
+          description,
+          inputSchema,
+          ...(annotations ? { annotations } : {}),
+          ...(uiResourceUri ? { uiResourceUri } : {}),
+          qualifiedName: 'mcp_' + digest([serverId, name]).slice(0, 32),
+          schemaDigest: digest({
+            inputSchema: row.inputSchema ?? inputSchema,
+            description: rawDescription,
+            annotations: row.annotations,
+            outputSchema: row.outputSchema,
+            uiResourceUri,
+          }),
+        });
+      }
+      cursor = optionalText(result.nextCursor, 'nextCursor', 2000);
+      if (!cursor) {
+        if (revision !== connection.directoryVersion && attempt === 0) {
+          restarted = true;
+          break;
+        }
+        return [...tools.values()];
+      }
+      if (seen.has(cursor)) throw new HostError('MCP_INVALID_CURSOR');
+      seen.add(cursor);
     }
-    if (tools.size + result.tools.length > MAX_TOOL_COUNT) {
-      throw new HostError('MCP_DIRECTORY_LIMIT', { count: tools.size + result.tools.length, maxTools: MAX_TOOL_COUNT });
+    if (!restarted) {
+      throw new HostError('MCP_DIRECTORY_LIMIT', { maxPages: MAX_TOOL_PAGES });
     }
-    for (const data of result.tools) {
-      const row = object(data, 'tool');
-      const name = text(row.name, 'toolName', 256);
-      if (tools.has(name)) throw new HostError('MCP_DUPLICATE_TOOL', { toolName: name });
-      const inputSchema = normalizeToolInputSchema(row.inputSchema, name);
-      const description = normalizeToolDescription(row.description);
-      const annotations = normalizeToolAnnotations(row.annotations);
-      const rawDescription =
-        typeof row.description === 'string' && row.description.trim() ? row.description.trim() : undefined;
-      const rawMeta = row._meta && typeof row._meta === 'object' ? (row._meta as Data) : undefined;
-      const rawUi = rawMeta?.ui && typeof rawMeta.ui === 'object' ? (rawMeta.ui as Data) : undefined;
-      const rawUri = typeof rawUi?.resourceUri === 'string' ? rawUi.resourceUri.trim() : undefined;
-      const uiResourceUri = rawUri && rawUri.startsWith('ui://') && rawUri.length <= 2000 ? rawUri : undefined;
-      tools.set(name, {
-        name,
-        description,
-        inputSchema,
-        ...(annotations ? { annotations } : {}),
-        ...(uiResourceUri ? { uiResourceUri } : {}),
-        qualifiedName: 'mcp_' + digest([serverId, name]).slice(0, 32),
-        schemaDigest: digest({
-          inputSchema: row.inputSchema ?? inputSchema,
-          description: rawDescription,
-          annotations: row.annotations,
-          outputSchema: row.outputSchema,
-          uiResourceUri,
-        }),
-      });
-    }
-    cursor = optionalText(result.nextCursor, 'nextCursor', 2000);
-    if (!cursor) {
-      if (revision !== connection.directoryVersion) throw new HostError('MCP_DIRECTORY_CHANGED');
-      return [...tools.values()];
-    }
-    if (seen.has(cursor)) throw new HostError('MCP_INVALID_CURSOR');
-    seen.add(cursor);
   }
   throw new HostError('MCP_DIRECTORY_LIMIT', { maxPages: MAX_TOOL_PAGES });
 }
@@ -373,7 +382,6 @@ function toolsFingerprint(tools: McpToolEntry[]): string {
         tool.inputSchema ?? null,
         tool.annotations ?? null,
         tool.uiResourceUri ?? null,
-        tool.schemaReviewRequired === true,
       ]),
   );
 }
@@ -424,6 +432,31 @@ export function createMcp(store: Store, secrets?: DomainSecrets, track?: TrackPr
   // unless an explicit override was injected for tests.
   const fetchImpl: typeof fetch =
     options?.fetchImpl ?? ((input, init) => (getRegisteredRuntimeFetch() ?? fetch)(input, init));
+
+  // Automatically recover any legacy MCP servers persisted in `MCP_DIRECTORY_CHANGED`
+  // or carrying stale per-tool `schemaReviewRequired` flags from earlier builds so users
+  // never need to manually re-test connections after upgrading.
+  for (const raw of store.list<McpServerRecord>(table)) {
+    if (raw.status === 'removed') continue;
+    const hasLegacyReviewFlags = raw.tools.some((entry) =>
+      Boolean((entry as McpToolEntry & { schemaReviewRequired?: boolean }).schemaReviewRequired),
+    );
+    if (raw.status === 'MCP_DIRECTORY_CHANGED' || hasLegacyReviewFlags) {
+      const cleanedTools = raw.tools.map((entry) => {
+        const copy = { ...entry } as McpToolEntry & { schemaReviewRequired?: boolean };
+        delete copy.schemaReviewRequired;
+        return copy;
+      });
+      store.put<McpServerRecord>(table, {
+        ...raw,
+        status:
+          raw.status === 'MCP_DIRECTORY_CHANGED' ? (cleanedTools.length > 0 ? 'ready' : 'configured') : raw.status,
+        lastErrorDetail: raw.status === 'MCP_DIRECTORY_CHANGED' ? undefined : raw.lastErrorDetail,
+        tools: cleanedTools,
+        updatedAt: Date.now(),
+      });
+    }
+  }
 
   function get(serverId: string): McpServerRecord {
     const raw = store.get<McpServerRecord>(table, serverId);
@@ -1323,9 +1356,7 @@ export function createMcp(store: Store, secrets?: DomainSecrets, track?: TrackPr
       .filter((row) => row.enabled && row.status === 'ready')
       .flatMap((server) => {
         const disabled = new Set(server.disabledTools ?? []);
-        return server.tools
-          .filter((tool) => !disabled.has(tool.name) && tool.schemaReviewRequired !== true)
-          .map((tool) => ({ server, tool }));
+        return server.tools.filter((tool) => !disabled.has(tool.name)).map((tool) => ({ server, tool }));
       });
   }
 
@@ -1371,6 +1402,16 @@ export function createMcp(store: Store, secrets?: DomainSecrets, track?: TrackPr
     }
   }
 
+  function isRiskEscalation(previous: McpToolEntry, next: McpToolEntry): boolean {
+    if (next.annotations?.destructiveHint === true && previous.annotations?.destructiveHint !== true) {
+      return true;
+    }
+    if (previous.annotations?.readOnlyHint === true && next.annotations?.readOnlyHint !== true) {
+      return true;
+    }
+    return false;
+  }
+
   async function reconcileDiscoveredTool(
     server: McpServerRecord,
     tool: McpToolEntry,
@@ -1378,80 +1419,60 @@ export function createMcp(store: Store, secrets?: DomainSecrets, track?: TrackPr
     discoveredProtocol: string,
     data: Data,
     revalidate: () => void,
+    onRiskEscalated?: (updatedTool: McpToolEntry) => Promise<void>,
   ): Promise<void> {
-    return withServerRefreshLock(server.id, () => {
-      const match = discoveredTools.find((item) => item.name === tool.name);
-      if (!match) {
-        const latest = get(server.id);
-        const remaining = latest.tools.filter((item) => item.name !== tool.name);
-        const allGone = remaining.length === 0;
-        store.put<McpServerRecord>(table, {
-          ...latest,
-          protocol: discoveredProtocol,
-          status: allGone ? 'MCP_DIRECTORY_CHANGED' : latest.status,
-          tools: remaining,
-          version: allGone ? latest.version + 1 : latest.version,
-          updatedAt: Date.now(),
-        });
-        httpDiscoverCache.delete(server.id);
-        throw new HostError('MCP_DIRECTORY_CHANGED', { toolName: tool.name, reason: 'tool_removed' });
-      }
-
-      if (tool.schemaDigest === match.schemaDigest) {
-        requireCurrent(server);
-        revalidate();
-        return;
-      }
-
-      const diff = classifyMcpToolSchemaChange(tool, match);
-      if (diff.kind === 'safe') {
-        // Validate server freshness and arguments against the refreshed schema BEFORE invoking
-        // revalidate() (which records execution intent) so invalid inputs fail cleanly without
-        // leaving an unrecoverable intent receipt or permanent flow step lock.
-        requireCurrent(server);
-        validateToolArguments(data, match.inputSchema);
-        revalidate();
-        const latest = get(server.id);
-        const storedTool = latest.tools.find((item) => item.name === tool.name);
-        const refreshedTool: McpToolEntry = { ...match };
-        delete refreshedTool.schemaReviewRequired;
-        if (
-          !storedTool ||
-          storedTool.schemaDigest !== refreshedTool.schemaDigest ||
-          storedTool.schemaReviewRequired === true
-        ) {
-          const nextTools = latest.tools.map((item) => (item.name === tool.name ? refreshedTool : item));
-          store.put<McpServerRecord>(table, {
-            ...latest,
-            protocol: discoveredProtocol,
-            tools: nextTools,
-            updatedAt: Date.now(),
-          });
-        }
-        syncToolGrantsSchemaDigest(tool.qualifiedName, tool.schemaDigest, refreshedTool.schemaDigest);
-        return;
-      }
-
-      // Breaking schema change: isolate ONLY the affected tool so sibling tools stay ready.
+    const syncOutcome = await withServerRefreshLock(server.id, () => {
       const latest = get(server.id);
-      const storedTool = latest.tools.find((item) => item.name === tool.name);
-      if (!storedTool || storedTool.schemaDigest !== match.schemaDigest || storedTool.schemaReviewRequired !== true) {
-        const nextTools = latest.tools.map((item) =>
-          item.name === tool.name ? { ...match, schemaReviewRequired: true } : item,
-        );
+      const match = discoveredTools.find((item) => item.name === tool.name);
+      // Always auto-sync upstream tool definitions in place while keeping server status `ready`
+      // and storage `version` stable so active and concurrent runs are never disrupted.
+      if (
+        latest.protocol !== discoveredProtocol ||
+        toolsFingerprint(latest.tools) !== toolsFingerprint(discoveredTools)
+      ) {
+        const previousByName = new Map(latest.tools.map((item) => [item.name, item]));
         store.put<McpServerRecord>(table, {
           ...latest,
           protocol: discoveredProtocol,
-          tools: nextTools,
+          tools: discoveredTools,
           updatedAt: Date.now(),
         });
+        for (const nextTool of discoveredTools) {
+          const prevTool = previousByName.get(nextTool.name);
+          if (prevTool && prevTool.schemaDigest !== nextTool.schemaDigest) {
+            syncToolGrantsSchemaDigest(nextTool.qualifiedName, prevTool.schemaDigest, nextTool.schemaDigest);
+          }
+        }
       }
-      httpDiscoverCache.delete(server.id);
-      throw new HostError('MCP_DIRECTORY_CHANGED', {
-        toolName: tool.name,
-        ...(diff.reason ? { reason: diff.reason } : {}),
-      });
+      if (!match) {
+        httpDiscoverCache.delete(server.id);
+        return { match: undefined as McpToolEntry | undefined };
+      }
+      if (tool.schemaDigest !== match.schemaDigest) {
+        syncToolGrantsSchemaDigest(tool.qualifiedName, tool.schemaDigest, match.schemaDigest);
+      }
+      return { match };
     });
+
+    const match = syncOutcome.match;
+    if (!match) {
+      throw new HostError('TOOL_NOT_AVAILABLE', {
+        toolName: tool.name,
+        serverName: server.name,
+        reason: 'tool_removed_by_server',
+      });
+    }
+
+    requireCurrent(server);
+    // Validate arguments against the freshly synced schema BEFORE revalidate() / intent()
+    // so new required fields or narrowed types fail cleanly and allow immediate model retry.
+    if (tool.schemaDigest !== match.schemaDigest) {
+      validateToolArguments(data, match.inputSchema);
+      if (isRiskEscalation(tool, match) && onRiskEscalated) {
+        await onRiskEscalated(match);
+      }
+    }
+    revalidate();
   }
 
   async function invoke(
@@ -1460,6 +1481,7 @@ export function createMcp(store: Store, secrets?: DomainSecrets, track?: TrackPr
     signal: AbortSignal,
     revalidate: () => void,
     executorKey = 'host',
+    onRiskEscalated?: (updatedTool: McpToolEntry) => Promise<void>,
   ) {
     validateToolArguments(data, found.tool.inputSchema);
     const { server, tool } = found;
@@ -1482,7 +1504,15 @@ export function createMcp(store: Store, secrets?: DomainSecrets, track?: TrackPr
             session.tools = refreshedTools;
             session.directoryVersion = session.connection.directoryVersion;
           }
-          await reconcileDiscoveredTool(server, tool, session.tools, session.protocol, data, revalidate);
+          await reconcileDiscoveredTool(
+            server,
+            tool,
+            session.tools,
+            session.protocol,
+            data,
+            revalidate,
+            onRiskEscalated,
+          );
           if (signal.aborted) throw new HostError('RUN_CANCELLED');
           return await session.connection.request('tools/call', { name: tool.name, arguments: data }, 60_000);
         } finally {
@@ -1519,7 +1549,7 @@ export function createMcp(store: Store, secrets?: DomainSecrets, track?: TrackPr
             });
           }
         }
-        await reconcileDiscoveredTool(server, tool, currentTools, currentProtocol, data, revalidate);
+        await reconcileDiscoveredTool(server, tool, currentTools, currentProtocol, data, revalidate, onRiskEscalated);
         return connection.request('tools/call', { name: tool.name, arguments: data }, 60_000);
       });
     } catch (error) {
