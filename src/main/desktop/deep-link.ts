@@ -12,6 +12,7 @@ export type TideHandDeepLink =
 const SAFE_SEGMENT_RE = /^[A-Za-z0-9._:-]{1,128}$/;
 
 const ALLOWED_SETTINGS_SECTIONS = new Set([
+  'overview',
   'general',
   'appearance',
   'notifications',
@@ -90,8 +91,8 @@ export function parseTideHandDeepLink(rawUrl: string): TideHandDeepLink | null {
   }
 
   if (host === 'settings') {
-    const section = (segments[0] ?? 'general').toLowerCase();
-    if (!ALLOWED_SETTINGS_SECTIONS.has(section)) return { kind: 'navigate', path: 'settings/general' };
+    const section = (segments[0] ?? 'overview').toLowerCase();
+    if (!ALLOWED_SETTINGS_SECTIONS.has(section)) return { kind: 'navigate', path: 'settings/overview' };
     return { kind: 'navigate', path: `settings/${section}` };
   }
 

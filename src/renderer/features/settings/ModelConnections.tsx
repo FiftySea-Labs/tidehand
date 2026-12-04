@@ -1,7 +1,7 @@
 import type { ModelSelection } from '../../../shared/host';
 import type { RuntimesInventoryResponse, ToolRuntimeSnapshot } from '../../../shared/model-runtimes';
 import { modelProtocols, type ModelProtocol } from '../../../shared/provider-presets';
-import { createSignal, For, Show } from 'solid-js';
+import { createEffect, createSignal, For, Show } from 'solid-js';
 import { createHostAction, createHostQuery, HostFailure, invoke, refreshHostViews } from '../../app/host';
 import { href } from '../../app/navigation';
 import { RemoteLockBox, useRemoteContext } from '../../app/remote-context';
@@ -15,8 +15,9 @@ import { ModelSettingsHeader } from './ModelSectionTabs';
 import { ProviderDetail } from './ProviderDetail';
 import { ProviderImport } from './ProviderImport';
 import { ProviderWizard } from './ProviderWizard';
-import { createRuntimePreparation, RuntimeProgress } from './RuntimePreparation';
+import { RuntimeProgress, createRuntimePreparation } from './RuntimePreparation';
 import type { ModelConnection, ModelDirectory } from './model-types';
+import { useActiveSettingsTarget } from './search/anchor';
 
 /**
  * Master-detail view for managing model provider connections, accounts, and catalogues.
@@ -46,6 +47,28 @@ export function ModelConnections(_props: { page?: string }) {
   const [showPaused, setShowPaused] = createSignal(true);
   const [draggingId, setDraggingId] = createSignal<string>();
   const [dropTargetId, setDropTargetId] = createSignal<string>();
+  const activeSettingsTarget = useActiveSettingsTarget();
+
+  createEffect(
+    () => ({ req: activeSettingsTarget(), conns: catalog.data()?.connections }),
+    ({ req, conns }) => {
+      if (!req || req.target.placeId !== 'models') return;
+      if (req.target.action === 'add' && !remote.isRemote()) {
+        setAddingKind(undefined);
+        setAdding(true);
+        return;
+      }
+      if (req.target.focusEntityId && conns) {
+        const match = conns.find((item) => item.id === req.target.focusEntityId && !item.removed);
+        if (match) {
+          setActive(match.id);
+          if (req.target.action === 'focus_credential' && !remote.isRemote()) {
+            setEditor(match);
+          }
+        }
+      }
+    },
+  );
 
   const visible = () =>
     (catalog.data()?.connections ?? []).filter(
@@ -214,7 +237,7 @@ export function ModelConnections(_props: { page?: string }) {
       <Loading active={catalog.loading()} />
       <ErrorNotice error={catalog.error()} onRetry={catalog.refresh} />
       <Show when={catalog.data()}>
-        <div class="default-model-bar">
+        <div class="default-model-bar" data-setting-target="models.defaultModel">
           <div class="default-model-bar-label">
             <span>{t('desktop.base.defaultModel')}</span>
             <a class="text-link" href={href('settings/models/routes')}>

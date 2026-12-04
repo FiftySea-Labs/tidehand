@@ -115,7 +115,7 @@ export function DataBackupSettings(props: { desktop?: boolean }) {
           {(settings) => (
             <div class="settings-rows">
               <h3>{t('desktop.base.localData')}</h3>
-              <div class="setting-row">
+              <div class="setting-row" data-setting-target="data.location">
                 <div class="setting-label">
                   <span>{t('desktop.base.dataLocation')}</span>
                   <small class="muted settings-path-value">{settings().dataPath}</small>
@@ -133,7 +133,7 @@ export function DataBackupSettings(props: { desktop?: boolean }) {
               </div>
               <Show when={settings().botWorkspacesRoot}>
                 {(workspacesRoot) => (
-                  <div class="setting-row">
+                  <div class="setting-row" data-setting-target="data.botWorkspaces">
                     <div class="setting-label">
                       <span>{t('desktop.settingsGeneral.defaultBotWorkspaces')}</span>
                       <small class="muted settings-path-value">{workspacesRoot()}</small>
@@ -162,7 +162,7 @@ export function DataBackupSettings(props: { desktop?: boolean }) {
                 </span>
               </div>
 
-              <h3>{t('desktop.settingsGeneral.portablePackagesZip')}</h3>
+              <h3 data-setting-target="data.portableZip">{t('desktop.settingsGeneral.portablePackagesZip')}</h3>
               <RemoteLockBox>
                 <div class="setting-row">
                   <div class="setting-label">
@@ -211,7 +211,10 @@ export function DataBackupSettings(props: { desktop?: boolean }) {
               </RemoteLockBox>
               <Show when={portabilityNotice()}>{(msg) => <p class="muted">{msg()}</p>}</Show>
 
-              <header class="settings-section-head settings-subsection-head">
+              <header
+                class="settings-section-head settings-subsection-head"
+                data-setting-target="data.workspaceBackups"
+              >
                 <h3>{t('desktop.usage.localWorkspaceBackups')}</h3>
                 <Action disabled={backupAction.pending()} onClick={createBackupNow}>
                   {t('desktop.usage.createBackupNow')}

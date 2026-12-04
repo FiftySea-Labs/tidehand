@@ -48,7 +48,7 @@ export function GeneralSettings(props: { desktop?: boolean }) {
     <>
       <h2>{t('desktop.base.general')}</h2>
       <div class="settings-rows">
-        <div class="setting-row">
+        <div class="setting-row" data-setting-target="general.language">
           <span>{t('desktop.base.language')}</span>
           <ChoiceGroup
             label={t('desktop.base.language')}
@@ -64,9 +64,9 @@ export function GeneralSettings(props: { desktop?: boolean }) {
         <ErrorNotice error={data.error() ?? action.error()} onRetry={data.refresh} />
         <Show when={data.data()}>
           {(settings) => (
-            <div class="settings-rows">
+            <div class="settings-rows" data-setting-target="general.lifecycle">
               <h3>{t('desktop.settingsGeneral.desktopLifecycle')}</h3>
-              <div class="setting-row">
+              <div class="setting-row" data-setting-target="general.keepRunningInBackground">
                 <SwitchField
                   label={t('desktop.settingsGeneral.keepRunningInBackground')}
                   description={t('desktop.settingsGeneral.keepsSchedulesImChannelsAnd')}
@@ -75,7 +75,7 @@ export function GeneralSettings(props: { desktop?: boolean }) {
                   onChange={(checked) => updateBehavior({ keepRunningInBackground: checked })}
                 />
               </div>
-              <div class="setting-row">
+              <div class="setting-row" data-setting-target="general.preventSleepDuringRuns">
                 <SwitchField
                   label={t('desktop.settingsGeneral.preventSystemSleepDuringActive')}
                   description={t('desktop.settingsGeneral.allowsTheDisplayToDim')}
@@ -84,7 +84,7 @@ export function GeneralSettings(props: { desktop?: boolean }) {
                   onChange={(checked) => updateBehavior({ preventSleepDuringRuns: checked })}
                 />
               </div>
-              <div class="setting-row">
+              <div class="setting-row" data-setting-target="general.launchAtLogin">
                 <SwitchField
                   label={t('desktop.settingsGeneral.launchAtLogin')}
                   description={

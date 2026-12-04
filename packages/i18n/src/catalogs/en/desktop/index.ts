@@ -9,6 +9,7 @@ import { enDesktopOperations } from './operations';
 import { enDesktopSettingsCapabilities } from './settingsCapabilities';
 import { enDesktopSettingsGeneral } from './settingsGeneral';
 import { enDesktopSettingsModels } from './settingsModels';
+import { enDesktopSettingsOverview } from './settingsOverview';
 import { enDesktopSettingsRemote } from './settingsRemote';
 import { enDesktopUsage } from './usage';
 
@@ -99,6 +100,7 @@ export const enDesktop = {
   ...enDesktopUsage,
   ...enDesktopSettingsGeneral,
   ...enDesktopSettingsModels,
+  ...enDesktopSettingsOverview,
   ...enDesktopSettingsRemote,
   ...enDesktopSettingsCapabilities,
 } as const;

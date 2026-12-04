@@ -10,6 +10,7 @@ import { zhCNDesktopOperations } from './operations';
 import { zhCNDesktopSettingsCapabilities } from './settingsCapabilities';
 import { zhCNDesktopSettingsGeneral } from './settingsGeneral';
 import { zhCNDesktopSettingsModels } from './settingsModels';
+import { zhCNDesktopSettingsOverview } from './settingsOverview';
 import { zhCNDesktopSettingsRemote } from './settingsRemote';
 import { zhCNDesktopUsage } from './usage';
 
@@ -95,6 +96,7 @@ export const zhCNDesktop = {
   ...zhCNDesktopUsage,
   ...zhCNDesktopSettingsGeneral,
   ...zhCNDesktopSettingsModels,
+  ...zhCNDesktopSettingsOverview,
   ...zhCNDesktopSettingsRemote,
   ...zhCNDesktopSettingsCapabilities,
 } as const;

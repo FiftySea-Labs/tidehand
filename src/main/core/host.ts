@@ -73,6 +73,7 @@ import { evaluateRunNotification, isProactiveRun, type FlowNotifyPolicy } from '
 import { createUpdateService, type UpdateBackend } from '../desktop/updater';
 import { createCoreSecrets, type SecretBackend } from './secrets';
 import { createCoreSettings, type CoreSettingsHooks, type DesktopBehavior } from './settings';
+import { createSettingsOverviewService } from './settings-overview';
 
 export type CoreSecrets = ReturnType<typeof createCoreSecrets>;
 
@@ -1138,6 +1139,47 @@ export function createCoreHost(
     return result;
   }
 
+  const overviewLogger = createLogger('settings-overview');
+  const settingsOverview = createSettingsOverviewService({
+    getModelsDirectory: () => models.handlers['models.list']?.({}) as Data | undefined,
+    getRuntimesInventory: async () =>
+      (await models.handlers['models.runtimesInventory']?.({ checkUpdates: false })) as
+        | import('../../shared/model-runtimes').RuntimesInventoryResponse
+        | undefined,
+    getChannels: () => channels.handlers['channels.list']?.({}) as Data[] | undefined,
+    getWebhooks: () => domains.handlers['webhooks.list']?.({}) as Data[] | undefined,
+    getRemoteState: async () => (await remoteService.handlers['remote.getState']?.({})) as Data | undefined,
+    getMcpServers: () => domains.handlers['tools.list']?.({}) as Data[] | undefined,
+    getSkills: () => domains.handlers['skills.list']?.({}) as Data[] | undefined,
+    getApprovalRules: () => domains.handlers['approvalRules.list']?.({}) as Data[] | undefined,
+    getBrowserSettings: () => domains.handlers['browser.settings']?.({}) as Data | undefined,
+    getComputerUseSettings: () => domains.handlers['computer.settings']?.({}) as Data | undefined,
+    getUpdatesState: () => updates.handlers['updates.getState']?.({}) as Data | undefined,
+    getDesktopSettings: () => settings.handlers['settings.get']?.({}) as Data | undefined,
+    getBots: () => domains.handlers['bots.list']?.({}) as Data[] | undefined,
+    getGroupChats: () => domains.handlers['groupChats.list']?.({}) as Data[] | undefined,
+    getFlows: () => domains.handlers['flows.list']?.({}) as Data[] | undefined,
+    getSchedules: () => scheduler.handlers['schedules.list']?.({}) as Data | undefined,
+    getUsage7d: async () =>
+      (await usage.handlers['usage.dashboard']?.({
+        range: '7d',
+        metric: 'tokens',
+        groupBy: 'model',
+        limit: 0,
+        offset: 0,
+      })) as import('../../shared/usage').UsageDashboardDto | undefined,
+    getAppVersion: () => ({
+      version: adapters.diagnostics?.appVersion ?? process.env.npm_package_version ?? '0.1.0',
+      gitCommit: buildCommit,
+    }),
+    onWarn: (domain, error) => {
+      overviewLogger.warn(`Settings overview domain failed: ${domain}`, {
+        domain,
+        message: error instanceof Error ? error.message : String(error),
+      });
+    },
+  });
+
   invoke = createActions(
     {
       ...runtime.handlers,
@@ -1170,6 +1212,7 @@ export function createCoreHost(
       'models.cancelProviderImport': providerImport.cancel,
       ...scheduler.handlers,
       ...settings.handlers,
+      ...settingsOverview.handlers,
       ...(adapters.appearance?.handlers ?? {}),
       'settings.get': (input) => ({ ...(settings.handlers['settings.get'](input) as Data), recoveryPending }),
       'models.login': login,

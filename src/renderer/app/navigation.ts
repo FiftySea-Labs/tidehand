@@ -41,7 +41,7 @@ export const settingsGroups = [
   { key: 'system', labelKey: 'desktop.base.settingsGroupSystem' },
 ] as const;
 
-export type SettingsPage = (typeof settingsItems)[number]['key'] | 'routes' | 'runtimes';
+export type SettingsPage = 'overview' | (typeof settingsItems)[number]['key'] | 'routes' | 'runtimes';
 
 const STATIC_NAV_TARGETS = new Set(['home', 'inbox', 'runs', 'library', 'schedules', 'bots', 'flows']);
 const ENTITY_NAV_TARGET_RE = /^(?:bots|flows|groups|runs)\/[A-Za-z0-9._:-]{1,128}$/;
@@ -78,7 +78,7 @@ export function go(path: string) {
 }
 
 export function createRoute() {
-  const readRoute = () => location.hash.slice(1).split('/').filter(Boolean);
+  const readRoute = () => (location.hash.slice(1).split('?')[0] ?? '').split('/').filter(Boolean);
   const [parts, setParts] = createSignal(readRoute());
   const update = () => setParts(readRoute());
   window.addEventListener('hashchange', update);

@@ -1,0 +1,142 @@
+import { defineSettingsSearch, type SettingSearchModule } from '../types';
+
+const entries = defineSettingsSearch([
+  // Data & Backups
+  {
+    id: 'data.location',
+    placeId: 'data',
+    anchorId: 'data.location',
+    titleKey: 'desktop.base.dataLocation',
+    sectionKey: 'desktop.base.data',
+    synonymKeys: ['desktop.search.synonyms.data'],
+  },
+  {
+    id: 'data.botWorkspaces',
+    placeId: 'data',
+    anchorId: 'data.botWorkspaces',
+    fallbackAnchorId: 'data.location',
+    titleKey: 'desktop.settingsGeneral.defaultBotWorkspaces',
+    sectionKey: 'desktop.base.data',
+    synonymKeys: ['desktop.search.synonyms.data'],
+  },
+  {
+    id: 'data.portableZip',
+    placeId: 'data',
+    anchorId: 'data.portableZip',
+    fallbackAnchorId: 'data.location',
+    titleKey: 'desktop.settingsGeneral.portablePackagesZip',
+    sectionKey: 'desktop.base.data',
+    synonymKeys: ['desktop.search.synonyms.data'],
+  },
+  {
+    id: 'data.workspaceBackups',
+    placeId: 'data',
+    anchorId: 'data.workspaceBackups',
+    fallbackAnchorId: 'data.location',
+    titleKey: 'desktop.usage.localWorkspaceBackups',
+    sectionKey: 'desktop.base.data',
+    synonymKeys: ['desktop.search.synonyms.data'],
+  },
+  // Updates & About
+  {
+    id: 'updates.status',
+    placeId: 'updates',
+    anchorId: 'updates.status',
+    titleKey: 'desktop.settingsGeneral.softwareUpdates',
+    sectionKey: 'desktop.base.updates',
+    synonymKeys: ['desktop.search.synonyms.updates'],
+  },
+  {
+    id: 'updates.channel',
+    placeId: 'updates',
+    anchorId: 'updates.channel',
+    fallbackAnchorId: 'updates.status',
+    titleKey: 'desktop.settingsGeneral.updateChannel',
+    sectionKey: 'desktop.base.updates',
+    synonymKeys: ['desktop.search.synonyms.updates'],
+    options: [
+      { value: 'stable', labelKey: 'desktop.settingsGeneral.stable' },
+      { value: 'beta', labelKey: 'desktop.settingsGeneral.beta' },
+    ],
+  },
+  {
+    id: 'updates.autoCheck',
+    placeId: 'updates',
+    anchorId: 'updates.autoCheck',
+    fallbackAnchorId: 'updates.status',
+    titleKey: 'desktop.settingsGeneral.checkForUpdatesAutomatically',
+    sectionKey: 'desktop.base.updates',
+    synonymKeys: ['desktop.search.synonyms.updates'],
+  },
+  {
+    id: 'updates.autoDownload',
+    placeId: 'updates',
+    anchorId: 'updates.autoDownload',
+    fallbackAnchorId: 'updates.status',
+    titleKey: 'desktop.settingsGeneral.downloadUpdatesInBackground',
+    sectionKey: 'desktop.base.updates',
+    synonymKeys: ['desktop.search.synonyms.updates'],
+  },
+  {
+    id: 'updates.autoInstall',
+    placeId: 'updates',
+    anchorId: 'updates.autoInstall',
+    fallbackAnchorId: 'updates.status',
+    titleKey: 'desktop.settingsGeneral.installAutomaticallyWhenIdle',
+    sectionKey: 'desktop.base.updates',
+    synonymKeys: ['desktop.search.synonyms.updates'],
+  },
+  // Diagnostics & Logs
+  {
+    id: 'diagnostics.health',
+    placeId: 'diagnostics',
+    anchorId: 'diagnostics.health',
+    titleKey: 'desktop.usage.diagnosticsLogs',
+    sectionKey: 'desktop.base.settingsGroupSystem',
+    synonymKeys: ['desktop.search.synonyms.diagnostics'],
+  },
+  {
+    id: 'diagnostics.logLevel',
+    placeId: 'diagnostics',
+    anchorId: 'diagnostics.logLevel',
+    fallbackAnchorId: 'diagnostics.health',
+    titleKey: 'desktop.usage.logLevel',
+    sectionKey: 'desktop.usage.loggingPreferences',
+    synonymKeys: ['desktop.search.synonyms.diagnostics'],
+  },
+  {
+    id: 'diagnostics.developerMode',
+    placeId: 'diagnostics',
+    anchorId: 'diagnostics.developerMode',
+    fallbackAnchorId: 'diagnostics.health',
+    titleKey: 'desktop.usage.developerDiagnosticsMode',
+    sectionKey: 'desktop.usage.loggingPreferences',
+    synonymKeys: ['desktop.search.synonyms.diagnostics'],
+  },
+  {
+    id: 'diagnostics.export',
+    placeId: 'diagnostics',
+    anchorId: 'diagnostics.export',
+    fallbackAnchorId: 'diagnostics.health',
+    titleKey: 'desktop.usage.exportDiagnostics',
+    sectionKey: 'desktop.usage.diagnosticsLogs',
+    synonymKeys: ['desktop.search.synonyms.diagnostics'],
+  },
+  {
+    id: 'diagnostics.telemetry',
+    placeId: 'diagnostics',
+    anchorId: 'diagnostics.telemetry',
+    fallbackAnchorId: 'diagnostics.health',
+    titleKey: 'desktop.usage.privacyDiagnosticsSharing',
+    sectionKey: 'desktop.usage.diagnosticsLogs',
+    synonymKeys: ['desktop.search.synonyms.diagnostics'],
+  },
+]);
+
+const systemSearchModule: SettingSearchModule = {
+  id: 'system',
+  order: 40,
+  entries,
+};
+
+export default systemSearchModule;

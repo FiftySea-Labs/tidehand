@@ -8,6 +8,10 @@ export const enPresets = defineMessages('presets', {
   'presets.appIcon.copper': 'Copper',
   'presets.appIcon.glass': 'Glass',
   'presets.appIcon.blueprint': 'Line',
+  'presets.settingsPlace.overview.title': 'Overview',
+  'presets.settingsPlace.overview.summary':
+    'System health gaps, models, runtimes, channels, remote access, usage summary, and quick actions.',
+  'presets.settingsPlace.overview.keywords': 'overview,home,status,health,summary,dashboard,console,check',
   'presets.settingsPlace.general.title': 'General',
   'presets.settingsPlace.general.summary':
     'Interface language, desktop background/sleep behavior, and launch at login.',
