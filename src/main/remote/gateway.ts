@@ -230,6 +230,19 @@ export function createRemoteGateway(deps: RemoteGatewayDeps) {
     if ((action === 'flows.start' || action === 'flows.rerun') && typeof obj.id === 'string' && obj.id.trim()) {
       ids.add(obj.id.trim());
     }
+    if (Array.isArray(obj.runIds)) {
+      for (const entry of obj.runIds) {
+        if (typeof entry === 'string' && entry.trim()) ids.add(entry.trim());
+      }
+    }
+    if (obj.round && typeof obj.round === 'object' && !Array.isArray(obj.round)) {
+      const activeIds = (obj.round as { activeRunIds?: unknown }).activeRunIds;
+      if (Array.isArray(activeIds)) {
+        for (const entry of activeIds) {
+          if (typeof entry === 'string' && entry.trim()) ids.add(entry.trim());
+        }
+      }
+    }
     if (Array.isArray(obj.runs)) {
       for (const entry of obj.runs) {
         if (entry && typeof entry === 'object' && typeof (entry as { id?: unknown }).id === 'string') {
@@ -292,6 +305,10 @@ export function createRemoteGateway(deps: RemoteGatewayDeps) {
             ? (sessions[0] as { id: string }).id
             : null;
 
+      // Flush any buffered run deltas for this device before snapshotting `runs.list`
+      // so coalesced stream frames never overlap with the returned `activeRuns` cursor.
+      eventBus.flushDeviceRunDeltas(device.deviceId);
+
       const [pageRes, runsRes, turnChangesRes, controlActionsRes] = await Promise.all([
         activeSessionId
           ? deps.invokeHostAction('conversations.page', { botId, sessionId: activeSessionId, limit }).catch(() => ({
@@ -322,7 +339,13 @@ export function createRemoteGateway(deps: RemoteGatewayDeps) {
         ? scopedRuns.filter((r) => {
             if (!r || typeof r !== 'object') return false;
             const st = (r as { status?: unknown }).status;
-            return st === 'queued' || st === 'running' || st === 'waiting_approval' || st === 'waiting_input';
+            return (
+              st === 'queued' ||
+              st === 'preparing' ||
+              st === 'running' ||
+              st === 'waiting_approval' ||
+              st === 'waiting_input'
+            );
           })
         : [];
       const latestFailedRun = (() => {
@@ -1333,11 +1356,20 @@ export function createRemoteGateway(deps: RemoteGatewayDeps) {
             action === 'conversations.editAndResend' ||
             action === 'flows.start' ||
             action === 'flows.rerun' ||
+            action === 'flows.handoffToBot' ||
             action === 'groupChats.send')
         ) {
-          const runTopics = extractRunTopicsFromResult(action, response.value);
-          if (runTopics.length > 0) {
-            eventBus.subscribeIfRoom(device.deviceId, runTopics);
+          const autoTopics: RemoteTopic[] = [...extractRunTopicsFromResult(action, response.value)];
+          if (action === 'flows.handoffToBot' && response.value && typeof response.value === 'object') {
+            const val = response.value as { targetKind?: unknown; botId?: unknown; groupChatId?: unknown };
+            if (val.targetKind === 'group' && typeof val.groupChatId === 'string' && val.groupChatId.trim()) {
+              autoTopics.push(`group:${val.groupChatId.trim()}:sessions`);
+            } else if (typeof val.botId === 'string' && val.botId.trim()) {
+              autoTopics.push(`bot:${val.botId.trim()}:sessions`);
+            }
+          }
+          if (autoTopics.length > 0) {
+            eventBus.subscribeIfRoom(device.deviceId, autoTopics);
           }
         }
       }

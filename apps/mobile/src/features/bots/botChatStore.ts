@@ -194,6 +194,90 @@ export interface MobileActiveRunStream {
   lastSeq: number;
 }
 
+export interface MobileHydratedActiveRun extends MobileActiveRunStream {
+  sessionId?: string;
+}
+
+const ACTIVE_BOT_RUN_STATUSES = new Set(['queued', 'running', 'preparing', 'waiting_approval', 'waiting_input']);
+
+/**
+ * Normalizes active runs returned by `conversations.openBot` into mobile live stream
+ * snapshots so opening a BOT conversation immediately binds to in-flight runs started
+ * via Flow handoff, Desktop, or schedules.
+ */
+export function normalizeActiveBotRuns(rawActiveRuns: unknown): MobileHydratedActiveRun[] {
+  if (!Array.isArray(rawActiveRuns)) return [];
+  const out: MobileHydratedActiveRun[] = [];
+  for (const item of rawActiveRuns) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+    const obj = item as Record<string, unknown>;
+    const runId = typeof obj.id === 'string' ? obj.id.trim() : typeof obj.runId === 'string' ? obj.runId.trim() : '';
+    const status = typeof obj.status === 'string' ? obj.status : '';
+    if (!runId || !ACTIVE_BOT_RUN_STATUSES.has(status)) continue;
+    const req =
+      obj.request && typeof obj.request === 'object' && !Array.isArray(obj.request)
+        ? (obj.request as Record<string, unknown>)
+        : undefined;
+    const target =
+      req?.target && typeof req.target === 'object' && !Array.isArray(req.target)
+        ? (req.target as Record<string, unknown>)
+        : undefined;
+    const sessionId =
+      typeof target?.sessionId === 'string' && target.sessionId.trim()
+        ? target.sessionId.trim()
+        : typeof obj.sessionId === 'string' && obj.sessionId.trim()
+          ? obj.sessionId.trim()
+          : undefined;
+    const rawSteps = Array.isArray(obj.steps) ? obj.steps : [];
+    const steps: Array<{ id: string; title: string; status: string; summary?: string }> = [];
+    for (let i = 0; i < rawSteps.length; i += 1) {
+      const s = rawSteps[i];
+      if (!s || typeof s !== 'object' || Array.isArray(s)) continue;
+      const row = s as Record<string, unknown>;
+      const id = typeof row.id === 'string' && row.id.trim() ? row.id.trim() : `step-${i}`;
+      const title =
+        typeof row.label === 'string' && row.label.trim()
+          ? row.label.trim()
+          : typeof row.title === 'string' && row.title.trim()
+            ? row.title.trim()
+            : typeof row.name === 'string' && row.name.trim()
+              ? row.name.trim()
+              : 'Step';
+      const stepStatus = typeof row.status === 'string' && row.status.trim() ? row.status.trim() : 'running';
+      const summary = typeof row.summary === 'string' && row.summary.trim() ? row.summary : undefined;
+      steps.push({ id, title, status: stepStatus, ...(summary ? { summary } : {}) });
+    }
+    const uiBlocks = Array.isArray(obj.uiBlocks)
+      ? obj.uiBlocks.filter((b): b is Record<string, unknown> =>
+          Boolean(b && typeof b === 'object' && !Array.isArray(b)),
+        )
+      : undefined;
+    const text = typeof obj.text === 'string' ? obj.text : '';
+    const reasoningText =
+      typeof obj.reasoning === 'string'
+        ? obj.reasoning
+        : typeof obj.reasoningText === 'string'
+          ? obj.reasoningText
+          : '';
+    const lastSeq = typeof obj.lastSeq === 'number' && Number.isFinite(obj.lastSeq) ? obj.lastSeq : 0;
+    const detail = asErrorDetail(obj.errorDetail);
+    out.push({
+      runId,
+      ...(sessionId ? { sessionId } : {}),
+      status,
+      text,
+      reasoningText,
+      steps,
+      ...(uiBlocks && uiBlocks.length > 0 ? { uiBlocks } : {}),
+      ...(typeof obj.error === 'string' && obj.error.trim() ? { error: obj.error.trim() } : {}),
+      ...(detail ? { errorDetail: detail } : {}),
+      ...(typeof obj.endedAt === 'number' ? { endedAt: obj.endedAt } : {}),
+      lastSeq,
+    });
+  }
+  return out;
+}
+
 function asErrorDetail(raw: unknown): MobileRunErrorDetail | undefined {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
   return raw as MobileRunErrorDetail;
@@ -584,86 +668,167 @@ export function createBotChatController(
     }
   >();
   const activeRuns = new Map<string, MobileActiveRunStream>();
-  const listeners = new Set<() => void>();
+  const inFlightCatchUps = new Map<string, Promise<MobileActiveRunStream | undefined>>();
+  const listeners = new Set<(caughtUpRunId?: string) => void>();
 
-  const emit = () => {
-    for (const fn of listeners) fn();
+  const emit = (caughtUpRunId?: string) => {
+    for (const fn of listeners) fn(caughtUpRunId);
   };
 
-  const unsubscribeEvents = client.onTopicEvent((ev) => {
-    if (!ev.topic.startsWith('run:')) return;
-    const runId = ev.topic.slice(4);
-    const current: MobileActiveRunStream = activeRuns.get(runId) ?? {
-      runId,
-      status: 'running',
-      text: '',
-      reasoningText: '',
-      steps: [],
-      lastSeq: 0,
+  function cloneStream(stream: MobileActiveRunStream): MobileActiveRunStream {
+    return {
+      ...stream,
+      steps: [...stream.steps],
+      ...(stream.uiBlocks ? { uiBlocks: [...stream.uiBlocks] } : {}),
     };
-    if (ev.seq > 0 && ev.seq <= current.lastSeq) return;
-    current.lastSeq = Math.max(current.lastSeq, ev.seq);
+  }
 
-    if (ev.type === 'delta' || ev.type === 'run.delta') {
+  function applyRunEventToStream(
+    current: MobileActiveRunStream,
+    seq: number,
+    type: string,
+    payload: Record<string, unknown>,
+  ): void {
+    current.lastSeq = Math.max(current.lastSeq, seq);
+
+    if (type === 'delta' || type === 'run.delta') {
       const chunk =
-        typeof ev.payload.text === 'string'
-          ? ev.payload.text
-          : typeof ev.payload.delta === 'string'
-            ? ev.payload.delta
-            : '';
+        typeof payload.text === 'string' ? payload.text : typeof payload.delta === 'string' ? payload.delta : '';
       if (chunk) current.text += chunk;
-      const reasoning = typeof ev.payload.reasoning === 'string' ? ev.payload.reasoning : '';
+      const reasoning = typeof payload.reasoning === 'string' ? payload.reasoning : '';
       if (reasoning) current.reasoningText += reasoning;
-    } else if (ev.type === 'reasoning_delta' || ev.type === 'run.reasoning') {
-      const reasoning = typeof ev.payload.text === 'string' ? ev.payload.text : '';
+    } else if (type === 'reasoning_delta' || type === 'run.reasoning') {
+      const reasoning = typeof payload.text === 'string' ? payload.text : '';
       if (reasoning) current.reasoningText += reasoning;
-    } else if (ev.type === 'step' || ev.type === 'run.step') {
-      const stepId = typeof ev.payload.id === 'string' ? ev.payload.id : `step-${ev.seq}`;
-      const title = typeof ev.payload.title === 'string' ? ev.payload.title : 'Step';
-      const status = typeof ev.payload.status === 'string' ? ev.payload.status : 'running';
-      const summary = typeof ev.payload.summary === 'string' ? ev.payload.summary : undefined;
+    } else if (type === 'step' || type === 'run.step') {
+      const stepId = typeof payload.id === 'string' ? payload.id : `step-${seq}`;
+      const title = typeof payload.title === 'string' ? payload.title : 'Step';
+      const status = typeof payload.status === 'string' ? payload.status : 'running';
+      const summary = typeof payload.summary === 'string' ? payload.summary : undefined;
       const idx = current.steps.findIndex((s) => s.id === stepId);
       if (idx >= 0) current.steps[idx] = { id: stepId, title, status, summary };
       else current.steps.push({ id: stepId, title, status, summary });
-    } else if (ev.type === 'dag_steps' || ev.type === 'run.dagSteps') {
-      const nextStepResults = ev.payload.stepResults;
+    } else if (type === 'dag_steps' || type === 'run.dagSteps') {
+      const nextStepResults = payload.stepResults;
       if (nextStepResults && typeof nextStepResults === 'object' && !Array.isArray(nextStepResults)) {
         current.stepResults = nextStepResults as Record<string, FlowStepExecutionState>;
       }
-    } else if (ev.type === 'ui_block' || ev.type === 'run.uiBlock') {
-      const candidate = ev.payload.block ?? ev.payload;
+    } else if (type === 'ui_block' || type === 'run.uiBlock') {
+      const candidate = payload.block ?? payload;
       if (candidate && typeof candidate === 'object' && !Array.isArray(candidate)) {
         const block = candidate as Record<string, unknown>;
         const blockId = typeof block.id === 'string' && block.id.length > 0 ? block.id : undefined;
         if (blockId) {
-          const existing = current.uiBlocks ?? [];
-          const idx = existing.findIndex((item) => item && typeof item === 'object' && item.id === blockId);
-          current.uiBlocks = idx >= 0 ? existing.map((item, i) => (i === idx ? block : item)) : [...existing, block];
+          const existingBlocks = current.uiBlocks ?? [];
+          const idx = existingBlocks.findIndex((item) => item && typeof item === 'object' && item.id === blockId);
+          current.uiBlocks =
+            idx >= 0 ? existingBlocks.map((item, i) => (i === idx ? block : item)) : [...existingBlocks, block];
         }
       }
-    } else if (ev.type === 'settled' || ev.type === 'run.settled') {
-      current.status = typeof ev.payload.status === 'string' ? ev.payload.status : 'succeeded';
-      if (typeof ev.payload.text === 'string' && ev.payload.text.length > current.text.length) {
-        current.text = ev.payload.text;
+    } else if (type === 'settled' || type === 'run.settled') {
+      current.status = typeof payload.status === 'string' ? payload.status : 'succeeded';
+      if (typeof payload.text === 'string' && payload.text.length > current.text.length) {
+        current.text = payload.text;
       }
-      if (typeof ev.payload.error === 'string' && ev.payload.error.trim()) {
-        current.error = ev.payload.error.trim();
+      if (typeof payload.error === 'string' && payload.error.trim()) {
+        current.error = payload.error.trim();
       }
-      const detail = asErrorDetail(ev.payload.errorDetail);
+      const detail = asErrorDetail(payload.errorDetail);
       if (detail) {
         current.errorDetail = detail;
       }
       current.endedAt = Date.now();
-    } else if (ev.type === 'started') {
+    } else if (type === 'started') {
       current.status = 'running';
     }
+  }
 
-    activeRuns.set(runId, { ...current });
+  async function catchUpRunInternal(runId: string): Promise<MobileActiveRunStream | undefined> {
+    const existingPromise = inFlightCatchUps.get(runId);
+    if (existingPromise) return existingPromise;
+    const task = (async () => {
+      const initial = activeRuns.get(runId);
+      const afterSeq = initial?.lastSeq ?? 0;
+      await client.subscribe([`run:${runId}`]).catch(() => {});
+      const events = await client.invoke<Array<{ seq?: number; type?: string; payload?: Record<string, unknown> }>>(
+        'runs.events',
+        { runId, afterSeq, limit: 200 },
+      );
+
+      const latest = activeRuns.get(runId);
+      const current: MobileActiveRunStream = latest
+        ? cloneStream(latest)
+        : {
+            runId,
+            status: 'running',
+            text: '',
+            reasoningText: '',
+            steps: [],
+            lastSeq: afterSeq,
+          };
+
+      if (Array.isArray(events)) {
+        for (const item of events) {
+          const seq = typeof item.seq === 'number' ? item.seq : 0;
+          if (seq > 0 && seq <= current.lastSeq) continue;
+          applyRunEventToStream(current, seq, item.type ?? '', item.payload ?? {});
+        }
+      }
+
+      activeRuns.set(runId, current);
+      emit(runId);
+      return current;
+    })();
+    inFlightCatchUps.set(runId, task);
+    try {
+      return await task;
+    } finally {
+      if (inFlightCatchUps.get(runId) === task) {
+        inFlightCatchUps.delete(runId);
+      }
+    }
+  }
+
+  const unsubscribeEvents = client.onTopicEvent((ev) => {
+    if (!ev.topic.startsWith('run:')) return;
+    const runId = ev.topic.slice(4);
+    const existing = activeRuns.get(runId);
+    if (existing && ev.seq > 0 && ev.seq <= existing.lastSeq) return;
+
+    // If a coalesced delta frame overlaps with a hydrated snapshot cursor (`fromSeq <= lastSeq < seq`),
+    // avoid blind string concatenation and replay exact un-coalesced events after `lastSeq`.
+    const isCoalescedDelta =
+      ev.type === 'delta' || ev.type === 'run.delta' || ev.type === 'reasoning_delta' || ev.type === 'run.reasoning';
+    const fromSeq = typeof ev.payload.fromSeq === 'number' ? ev.payload.fromSeq : undefined;
+    if (
+      isCoalescedDelta &&
+      existing &&
+      existing.lastSeq > 0 &&
+      fromSeq !== undefined &&
+      fromSeq <= existing.lastSeq &&
+      ev.seq > existing.lastSeq
+    ) {
+      void catchUpRunInternal(runId).catch(() => {});
+      return;
+    }
+
+    const current: MobileActiveRunStream = existing
+      ? cloneStream(existing)
+      : {
+          runId,
+          status: 'running',
+          text: '',
+          reasoningText: '',
+          steps: [],
+          lastSeq: 0,
+        };
+    applyRunEventToStream(current, ev.seq, ev.type, ev.payload);
+    activeRuns.set(runId, current);
     emit();
   });
 
   return {
-    subscribe(listener: () => void) {
+    subscribe(listener: (caughtUpRunId?: string) => void) {
       listeners.add(listener);
       return () => listeners.delete(listener);
     },
@@ -672,79 +837,46 @@ export function createBotChatController(
       return activeRuns.get(runId);
     },
 
+    /**
+     * Seeds or merges a host-hydrated active run snapshot without rewinding a newer local
+     * stream cursor (`lastSeq`), mutating prior snapshots, or resurrecting settled runs.
+     */
+    seedActiveRun(snapshot: MobileActiveRunStream): MobileActiveRunStream {
+      const existing = activeRuns.get(snapshot.runId);
+      if (existing && (existing.endedAt !== undefined || existing.lastSeq > snapshot.lastSeq)) {
+        return existing;
+      }
+      const merged: MobileActiveRunStream = existing
+        ? {
+            ...cloneStream(existing),
+            status: snapshot.status,
+            text: snapshot.text.length > existing.text.length ? snapshot.text : existing.text,
+            reasoningText:
+              snapshot.reasoningText.length > existing.reasoningText.length
+                ? snapshot.reasoningText
+                : existing.reasoningText,
+            steps: snapshot.steps.length >= existing.steps.length ? [...snapshot.steps] : [...existing.steps],
+            ...(snapshot.uiBlocks && snapshot.uiBlocks.length >= (existing.uiBlocks?.length ?? 0)
+              ? { uiBlocks: [...snapshot.uiBlocks] }
+              : {}),
+            lastSeq: Math.max(existing.lastSeq, snapshot.lastSeq),
+          }
+        : cloneStream(snapshot);
+      activeRuns.set(snapshot.runId, merged);
+      emit();
+      return merged;
+    },
+
     listActiveRunIds(): string[] {
-      return [...activeRuns.values()]
-        .filter((run) => run.status === 'running' || run.status === 'queued' || run.status === 'preparing')
-        .map((run) => run.runId);
+      return [...activeRuns.values()].filter((run) => ACTIVE_BOT_RUN_STATUSES.has(run.status)).map((run) => run.runId);
     },
 
     /**
-     * Replays missed run events after a reconnect using the persisted `lastSeq`
-     * cursor (`AC-M15-1`), keeping order strict and avoiding duplicate chunks.
+     * Replays missed run events after a reconnect or coalesced overlap using the
+     * persisted `lastSeq` cursor (`AC-M15-1`), keeping order strict and avoiding duplicates.
      */
     async catchUpRun(runId: string): Promise<MobileActiveRunStream | undefined> {
-      const current: MobileActiveRunStream = activeRuns.get(runId) ?? {
-        runId,
-        status: 'running',
-        text: '',
-        reasoningText: '',
-        steps: [],
-        lastSeq: 0,
-      };
-      await client.subscribe([`run:${runId}`]).catch(() => {});
-      const events = await client.invoke<Array<{ seq?: number; type?: string; payload?: Record<string, unknown> }>>(
-        'runs.events',
-        { runId, afterSeq: current.lastSeq, limit: 200 },
-      );
-
-      if (Array.isArray(events)) {
-        for (const item of events) {
-          const seq = typeof item.seq === 'number' ? item.seq : 0;
-          if (seq > 0 && seq <= current.lastSeq) continue;
-          current.lastSeq = Math.max(current.lastSeq, seq);
-          const payload = item.payload ?? {};
-          const type = item.type ?? '';
-          if (type === 'delta' || type === 'run.delta') {
-            const chunk =
-              typeof payload.text === 'string' ? payload.text : typeof payload.delta === 'string' ? payload.delta : '';
-            if (chunk) current.text += chunk;
-          } else if (type === 'reasoning_delta' || type === 'run.reasoning') {
-            const reasoning = typeof payload.text === 'string' ? payload.text : '';
-            if (reasoning) current.reasoningText += reasoning;
-          } else if (type === 'step' || type === 'run.step') {
-            const stepId = typeof payload.id === 'string' ? payload.id : `step-${seq}`;
-            const title = typeof payload.title === 'string' ? payload.title : 'Step';
-            const status = typeof payload.status === 'string' ? payload.status : 'running';
-            const summary = typeof payload.summary === 'string' ? payload.summary : undefined;
-            const idx = current.steps.findIndex((s) => s.id === stepId);
-            if (idx >= 0) current.steps[idx] = { id: stepId, title, status, summary };
-            else current.steps.push({ id: stepId, title, status, summary });
-          } else if (type === 'dag_steps' || type === 'run.dagSteps') {
-            const nextStepResults = payload.stepResults;
-            if (nextStepResults && typeof nextStepResults === 'object' && !Array.isArray(nextStepResults)) {
-              current.stepResults = nextStepResults as Record<string, FlowStepExecutionState>;
-            }
-          } else if (type === 'settled' || type === 'run.settled') {
-            current.status = typeof payload.status === 'string' ? payload.status : 'succeeded';
-            if (typeof payload.text === 'string' && payload.text.length > current.text.length) {
-              current.text = payload.text;
-            }
-            if (typeof payload.error === 'string' && payload.error.trim()) {
-              current.error = payload.error.trim();
-            }
-            const detail = asErrorDetail(payload.errorDetail);
-            if (detail) {
-              current.errorDetail = detail;
-            }
-            current.endedAt = Date.now();
-          }
-        }
-      }
-
-      const updated = { ...current };
-      activeRuns.set(runId, updated);
-      emit();
-      return updated;
+      return catchUpRunInternal(runId);
     },
 
     async listBots(): Promise<MobileBotSummary[]> {
@@ -831,6 +963,7 @@ export function createBotChatController(
     ): Promise<{
       sessions: MobileConversationItem[];
       activeSessionId?: string;
+      activeRuns?: MobileHydratedActiveRun[];
       latestFailedRun?: MobileFailedRunSummary | null;
       page?: {
         messages: MobileChatMessage[];
@@ -844,6 +977,7 @@ export function createBotChatController(
           const raw = await client.invoke<{
             sessions?: MobileConversationItem[];
             activeSessionId?: string | null;
+            activeRuns?: unknown;
             etag?: string;
             latestFailedRun?: unknown;
             page?: {
@@ -860,13 +994,19 @@ export function createBotChatController(
           const sessions = Array.isArray(raw?.sessions) ? raw.sessions : [];
           const activeSessionId =
             typeof raw?.activeSessionId === 'string' && raw.activeSessionId ? raw.activeSessionId : undefined;
+          const activeRuns = normalizeActiveBotRuns(raw?.activeRuns);
           const hasLatestFailedField = Boolean(raw && typeof raw === 'object' && 'latestFailedRun' in raw);
           const latestFailedRun = hasLatestFailedField
             ? normalizeMobileFailedRunSummary(raw?.latestFailedRun)
             : undefined;
           const rawPage = raw?.page;
           if (!activeSessionId || !rawPage) {
-            return { sessions, activeSessionId, ...(hasLatestFailedField ? { latestFailedRun } : {}) };
+            return {
+              sessions,
+              activeSessionId,
+              ...(activeRuns.length > 0 ? { activeRuns } : {}),
+              ...(hasLatestFailedField ? { latestFailedRun } : {}),
+            };
           }
           const messages = Array.isArray(rawPage.items)
             ? rawPage.items
@@ -877,6 +1017,7 @@ export function createBotChatController(
           return {
             sessions,
             activeSessionId,
+            ...(activeRuns.length > 0 ? { activeRuns } : {}),
             ...(hasLatestFailedField ? { latestFailedRun } : {}),
             page: {
               messages,
