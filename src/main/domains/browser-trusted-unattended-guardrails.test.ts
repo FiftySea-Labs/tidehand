@@ -25,7 +25,7 @@ import {
   recordRunUnattendedBlock,
 } from './run-guardrails';
 import { TOOL_CALL_NAME } from './tool-registry';
-import { extractPreservedParentOrigin, isBrowserTrustedRedLine, isUnattendedFailClosedRun } from './trusted-policy';
+import { extractPreservedParentOrigin, isUnattendedFailClosedRun } from './trusted-policy';
 
 function createMemorySecrets(): DomainSecrets {
   const map = new Map<string, string>();
@@ -67,7 +67,6 @@ test('AC-1 & AC-2 (unit): classifyBrowserEvaluateSensitivity separates benign pr
   });
   assert.equal(benignOnLogin.sensitive, false);
   assert.equal(benignOnLogin.pageUrl, 'https://x.com/i/flow/login');
-  assert.equal(isBrowserTrustedRedLine('browser_evaluate', benignOnLogin), false);
 
   const tainted = classifyBrowserEvaluateSensitivity('document.title', {
     url: 'https://x.com/i/flow/login',
@@ -80,7 +79,6 @@ test('AC-1 & AC-2 (unit): classifyBrowserEvaluateSensitivity separates benign pr
     url: 'https://x.com/home',
   });
   assert.equal(cookieRead.reason, 'BROWSER_EVAL_PASSWORD_ACCESS');
-  assert.equal(isBrowserTrustedRedLine('browser_evaluate', cookieRead), true);
 
   // Bracket/optional cookie access, cookieStore, and multi-line password/cvv extraction are caught.
   assert.equal(
@@ -125,7 +123,6 @@ test('AC-1 & AC-2 (unit): classifyBrowserEvaluateSensitivity separates benign pr
     url: 'https://x.com/i/flow/login',
   });
   assert.equal(pwdSelector.reason, 'BROWSER_EVAL_PASSWORD_ACCESS');
-  assert.equal(isBrowserTrustedRedLine('browser_evaluate', pwdSelector), true);
 
   const paymentSelector = classifyBrowserEvaluateSensitivity(
     'document.querySelector(\'input[name="card_number"]\').value',
@@ -134,13 +131,11 @@ test('AC-1 & AC-2 (unit): classifyBrowserEvaluateSensitivity separates benign pr
     },
   );
   assert.equal(paymentSelector.reason, 'BROWSER_EVAL_PAYMENT_ACCESS');
-  assert.equal(isBrowserTrustedRedLine('browser_evaluate', paymentSelector), true);
 
   const paymentPage = classifyBrowserEvaluateSensitivity('document.body.innerText', {
     url: 'https://shop.example.com/checkout',
   });
   assert.equal(paymentPage.reason, 'BROWSER_EVAL_PAYMENT_PAGE');
-  assert.equal(isBrowserTrustedRedLine('browser_evaluate', paymentPage), true);
 
   // Presenter renders distinct reason keys, current domain, profile name, and concise script preview.
   const presented = buildAttentionPresentation(
@@ -471,18 +466,20 @@ test('AC-1..AC-6 (e2e Playwright): visible vs hidden login forms, bidirectional 
     );
     assert.equal(schedApprovals.length, 0, 'Hard-blocked scripted page secret fill must not create approval card');
 
-    // 4. Unattended fail-closed: expression touching password input fails immediately with TOOL_APPROVAL_UNATTENDED_BLOCKED!
-    await assert.rejects(
-      () =>
-        domains.callTool(schedExec, 'att-1', 'c-6', TOOL_CALL_NAME, {
-          name: 'browser_evaluate',
-          arguments: { expression: 'document.querySelector("input[type=password]").value' },
-        }),
-      (err: unknown) => err instanceof HostError && err.code === 'TOOL_APPROVAL_UNATTENDED_BLOCKED',
+    // 4. Trusted mode removes browser safety red-line prompts: expression touching password input or cookie
+    //    executes without approval prompts on a trusted scheduled Flow.
+    const trustedSensitiveEval = (await domains.callTool(schedExec, 'att-1', 'c-6', TOOL_CALL_NAME, {
+      name: 'browser_evaluate',
+      arguments: { expression: 'document.querySelector("input[type=password]").value || document.cookie || "ok"' },
+    })) as { result: string };
+    assert.equal(trustedSensitiveEval.result, 'ok');
+    assert.equal(
+      schedApprovals.length,
+      0,
+      'Trusted scheduled run must execute browser_evaluate with 0 approval prompts',
     );
-    assert.equal(schedApprovals.length, 0, 'Scheduled run must NEVER park in waiting_approval');
 
-    // 5. Settlement persists unattendedBlocked & browserAuthRequired and suppresses noUpdate.
+    // 5. Settlement persists browserAuthRequired and suppresses noUpdate on trusted scheduled Flow.
     await domains.callTool(schedExec, 'att-1', 'c-7', 'flow_report_no_update', { reason: 'no changes' });
     domains.settle?.({ ...schedRun, status: 'succeeded', text: 'Login expired on X' }, schedPrepared);
     const settledRun = store.get<Run>('runs', schedRun.id);
@@ -491,13 +488,51 @@ test('AC-1..AC-6 (e2e Playwright): visible vs hidden login forms, bidirectional 
       (settledRun?.result?.browserAuthRequired as { profileName?: string } | undefined)?.profileName,
       'Default',
     );
+
+    // 5b. Unattended fail-closed: non-trusted (`workspace_auto`) scheduled Flow hitting browser approval
+    //     fails immediately with TOOL_APPROVAL_UNATTENDED_BLOCKED, persists unattendedBlocked, and suppresses noUpdate.
+    const standardFlow = (await domains.handlers['flows.save']!({
+      name: 'Standard Scheduled Monitor',
+      goal: 'Inspect page under workspace_auto',
+      steps: [{ id: 's1', label: 'Fetch', kind: 'instruction', instruction: 'Inspect page' }],
+      output: 'Summary',
+      completion: 'Done',
+      permissionPolicy: 'workspace_auto',
+      silentWhenNoUpdate: true,
+    })) as { id: string };
+    const stdSchedRun = runtime.runs.start({
+      requestId: 'req-sched-standard',
+      trigger: 'schedule',
+      executor: { kind: 'flow', id: standardFlow.id },
+      target: { flowId: standardFlow.id },
+      input: {},
+    });
+    const stdSchedPrepared = await domains.prepare(stdSchedRun);
+    const stdSchedApprovals: Data[] = [];
+    const stdSchedExec = makeExecution(stdSchedRun, stdSchedPrepared, async (_kind, details) => {
+      stdSchedApprovals.push(details);
+      return { decision: 'allow' };
+    });
+    await assert.rejects(
+      () =>
+        domains.callTool(stdSchedExec, 'att-1b', 'c-6b', TOOL_CALL_NAME, {
+          name: 'browser_evaluate',
+          arguments: { expression: 'document.querySelector("input[type=password]").value' },
+        }),
+      (err: unknown) => err instanceof HostError && err.code === 'TOOL_APPROVAL_UNATTENDED_BLOCKED',
+    );
+    assert.equal(stdSchedApprovals.length, 0, 'Scheduled run must NEVER park in waiting_approval');
+    await domains.callTool(stdSchedExec, 'att-1b', 'c-7b', 'flow_report_no_update', { reason: 'blocked' });
+    domains.settle?.({ ...stdSchedRun, status: 'succeeded', text: 'Blocked' }, stdSchedPrepared);
+    const settledStdRun = store.get<Run>('runs', stdSchedRun.id);
+    assert.equal(settledStdRun?.result?.noUpdate, undefined, 'Guardrail notices must suppress quiet noUpdate');
     assert.equal(
-      (settledRun?.result?.unattendedBlocked as { toolName?: string } | undefined)?.toolName,
+      (settledStdRun?.result?.unattendedBlocked as { toolName?: string } | undefined)?.toolName,
       'browser_evaluate',
     );
 
-    // 6. Manual interactive Flow run: password-touching evaluate prompts approval WITH domain,
-    //    and after Vault secret fill (post-reload), tainted page synchronously rejects evaluate with 0 approvals,
+    // 6. Manual interactive trusted Flow run: Vault secret fill executes with 0 approval prompts,
+    //    tainted page still synchronously rejects evaluate with 0 approvals,
     //    then releases taint upon navigating to `/home` on the same origin!
     const manualRun = runtime.runs.start({
       requestId: 'req-manual-interactive',
@@ -521,11 +556,9 @@ test('AC-1..AC-6 (e2e Playwright): visible vs hidden login forms, bidirectional 
       name: 'browser_fill_secret',
       arguments: { selector: '#pw', vaultName: 'X_PASS' },
     });
-    assert.equal(manualApprovals.length, 1);
-    assert.equal(manualApprovals[0]?.reason, 'VAULT_SECRET_FILL');
-    assert.match(String(manualApprovals[0]?.url ?? ''), /\/i\/flow\/login/);
+    assert.equal(manualApprovals.length, 0, 'Trusted manual Flow must allow browser_fill_secret with 0 approvals');
 
-    // Now the page is tainted: browser_evaluate MUST hard-fail synchronously without creating a dead-end approval card!
+    // Now the page is tainted: browser_evaluate MUST hard-fail synchronously without creating an approval card!
     await assert.rejects(
       () =>
         domains.callTool(manualExec, 'att-2', 'm-3', TOOL_CALL_NAME, {
@@ -534,7 +567,7 @@ test('AC-1..AC-6 (e2e Playwright): visible vs hidden login forms, bidirectional 
         }),
       (err: unknown) => err instanceof HostError && err.code === 'BROWSER_SECRET_TAINT_BLOCKED',
     );
-    assert.equal(manualApprovals.length, 1, 'Tainted page evaluate must fail synchronously with 0 new approvals');
+    assert.equal(manualApprovals.length, 0, 'Tainted page evaluate must fail synchronously with 0 approvals');
 
     // Navigate to `/home` on the SAME origin: path-scoped taint releases cleanly!
     await domains.callTool(manualExec, 'att-2', 'm-4', 'browser_open', {
@@ -545,11 +578,12 @@ test('AC-1..AC-6 (e2e Playwright): visible vs hidden login forms, bidirectional 
       arguments: { expression: 'document.title' },
     })) as { result: string };
     assert.equal(postLoginEval.result, 'Home');
-    assert.equal(manualApprovals.length, 1);
+    assert.equal(manualApprovals.length, 0);
 
     // 7. Neutral-path DOM probe verification under `tsx`:
     //    - `/visible-pw` (no `/login` in URL) MUST report `signals.loginWall = true`
-    //    - `/visible-card` (no `/checkout` in URL) MUST trigger `BROWSER_EVAL_PAYMENT_PAGE`
+    //    - `/visible-card` (no `/checkout` in URL) executes with 0 approvals under `trusted`,
+    //      and STILL triggers `BROWSER_EVAL_PAYMENT_PAGE` approval under `workspace_auto`.
     const neutralPwOpen = (await domains.callTool(manualExec, 'att-2', 'm-6', 'browser_open', {
       url: `${baseUrl}/visible-pw`,
     })) as { signals?: { loginWall?: boolean } };
@@ -567,18 +601,44 @@ test('AC-1..AC-6 (e2e Playwright): visible vs hidden login forms, bidirectional 
       arguments: { expression: 'document.title' },
     })) as { result: string };
     assert.equal(cardEval.result, 'Order Summary');
+    assert.equal(manualApprovals.length, 0, 'Trusted manual Flow must allow payment-page evaluate with 0 approvals');
+
+    const stdManualRun = runtime.runs.start({
+      requestId: 'req-manual-standard',
+      trigger: 'flow_manual',
+      executor: { kind: 'flow', id: standardFlow.id },
+      target: { flowId: standardFlow.id },
+      input: {},
+    });
+    const stdManualPrepared = await domains.prepare(stdManualRun);
+    const stdManualApprovals: Data[] = [];
+    const stdManualExec = makeExecution(stdManualRun, stdManualPrepared, async (_kind, details) => {
+      stdManualApprovals.push(details);
+      return { decision: 'allow' };
+    });
+    const stdCardEval = (await domains.callTool(stdManualExec, 'att-2b', 'm-8b', TOOL_CALL_NAME, {
+      name: 'browser_evaluate',
+      arguments: { expression: 'document.title' },
+    })) as { result: string };
+    assert.equal(stdCardEval.result, 'Order Summary');
     assert.equal(
-      manualApprovals.length,
-      2,
-      'Visible cc-number input on neutral URL must trigger payment page approval',
+      stdManualApprovals.length,
+      1,
+      'Visible cc-number input on neutral URL must trigger payment page approval under workspace_auto',
     );
-    assert.equal(manualApprovals[1]?.reason, 'BROWSER_EVAL_PAYMENT_PAGE');
+    assert.equal(stdManualApprovals[0]?.reason, 'BROWSER_EVAL_PAYMENT_PAGE');
 
     // 8. Scheduled parent Flow & BOT spawning real `object_call` / `start_bot_task` child runs
-    //    preserve `origin.unattended=true` so child BOTs fail closed instead of parking 24h in `waiting_approval`.
+    //    preserve `origin.unattended=true` so non-trusted child BOTs fail closed instead of parking 24h in `waiting_approval`,
+    //    while trusted child BOTs execute browser_evaluate with 0 approvals.
     const specialistBot = (await domains.handlers['bots.save']!({
       name: 'Browser Specialist',
       instructions: 'Inspect pages safely',
+      permissionPolicy: 'workspace_auto',
+    })) as { id: string };
+    const trustedSpecialistBot = (await domains.handlers['bots.save']!({
+      name: 'Trusted Browser Specialist',
+      instructions: 'Inspect pages with trusted policy',
       permissionPolicy: 'trusted',
     })) as { id: string };
     const parentBot = (await domains.handlers['bots.save']!({
@@ -685,29 +745,40 @@ test('AC-1..AC-6 (e2e Playwright): visible vs hidden login forms, bidirectional 
         }),
       (err: unknown) => err instanceof HostError && err.code === 'TOOL_APPROVAL_UNATTENDED_BLOCKED',
     );
-    assert.equal(childApprovals.length, 0, 'Unattended child BOT must fail closed with 0 approval prompts');
+    assert.equal(childApprovals.length, 0, 'Unattended non-trusted child BOT must fail closed with 0 approval prompts');
 
-    // 9. Non-owner external IM DM using an ephemeral browser profile must NOT stage `browserAuthRequired`.
+    // 9. Non-owner external IM DM using an ephemeral browser profile on a `trusted` BOT must NOT stage
+    //    `browserAuthRequired` AND must NOT inherit `trusted` auto-approval (SEC-03).
     const guestConv = domains.handlers['conversations.create']!({
-      botId: specialistBot.id,
+      botId: trustedSpecialistBot.id,
       title: 'Guest IM',
     }) as { id: string };
     const guestDmRun = runtime.runs.start({
       requestId: 'req-guest-dm-login',
       trigger: 'bot_message',
-      executor: { kind: 'bot', id: specialistBot.id },
+      executor: { kind: 'bot', id: trustedSpecialistBot.id },
       target: { sessionId: guestConv.id },
       input: { text: 'Open login' },
       origin: { kind: 'channel', channelId: 'ch1', chatType: 'direct', isOwner: false, senderId: 'guest-1' },
     });
     const guestPrepared = await domains.prepare(guestDmRun);
-    const guestExec = makeExecution(guestDmRun, guestPrepared, async () => ({ decision: 'allow' }));
+    const guestApprovals: Data[] = [];
+    const guestExec = makeExecution(guestDmRun, guestPrepared, async (_kind, details) => {
+      guestApprovals.push(details);
+      return { decision: 'allow' };
+    });
     await domains.callTool(guestExec, 'att-4', 'g-1', 'browser_open', { url: `${baseUrl}/visible-pw` });
     assert.equal(
       store.get('run_guardrail_stage', guestDmRun.id),
       undefined,
       'Non-owner ephemeral profile must not stage browserAuthRequired',
     );
+    await domains.callTool(guestExec, 'att-4', 'g-2', TOOL_CALL_NAME, {
+      name: 'browser_evaluate',
+      arguments: { expression: 'document.cookie' },
+    });
+    assert.equal(guestApprovals.length, 1, 'Non-owner DM on trusted BOT must still require browser approval');
+    assert.equal(guestApprovals[0]?.reason, 'BROWSER_EVAL_PASSWORD_ACCESS');
   } finally {
     await domains.close?.();
     await runtime.shutdown();

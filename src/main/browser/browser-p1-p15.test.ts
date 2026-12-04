@@ -573,7 +573,7 @@ test('Real Playwright P1 & P1.5 e2e through full Tools & F10 stack: upload, Vaul
           scriptDeleteBlocked = err instanceof HostError ? err.code : String(err);
         }
 
-        // 4. browser_fill_secret (triggers L3 VAULT_SECRET_FILL approval, zero plaintext, activates SecretTaintTracker!)
+        // 4. browser_fill_secret (auto-allowed under trusted owner policy, zero plaintext, activates SecretTaintTracker!)
         await execution.callTool(attemptId, 'open-sec', 'browser_open', { url: `${baseUrl}/secret` });
         fillRes = (await execution.callTool(attemptId, 'do-fill', 'tool_call', {
           name: 'browser_fill_secret',
@@ -661,14 +661,18 @@ test('Real Playwright P1 & P1.5 e2e through full Tools & F10 stack: upload, Vaul
     equal(handoffRes.resumed, true);
     equal((domains.handlers['browser.settings']!({}) as Data).humanTakeover, false);
 
-    // Under owner `trusted` mode, routine browser_upload runs without confirmation while
-    // Vault secret fills and explicit browser_handoff still enforce F10 prompts.
+    // Under owner `trusted` mode, browser_upload and browser_fill_secret run without confirmation
+    // while explicit browser_handoff still enforces its F10 human-takeover prompt.
     equal(
       approvalReasons.includes('BROWSER_FILE_UPLOAD'),
       false,
       'browser_upload should auto-allow under trusted owner policy',
     );
-    ok(approvalReasons.includes('VAULT_SECRET_FILL'), 'browser_fill_secret must trigger F10 approval');
+    equal(
+      approvalReasons.includes('VAULT_SECRET_FILL'),
+      false,
+      'browser_fill_secret should auto-allow under trusted owner policy',
+    );
     ok(approvalReasons.includes('BROWSER_HANDOFF_REQUEST'), 'browser_handoff must trigger F10 handoff card');
   } finally {
     await runtime.shutdown();

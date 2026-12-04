@@ -232,7 +232,6 @@ import {
 } from './workspace-tools';
 import { executeRunShell, isShellAllowed, RUN_SHELL_SPEC } from './shell-tool';
 import {
-  isBrowserTrustedRedLine,
   isExternalGroupChannel,
   isInteractiveBotMessage,
   isInteractiveOwnerTurn,
@@ -3467,13 +3466,13 @@ export function createTools(
         name === BROWSER_EXPORT_PDF_SPEC.name && (policy === 'ask' || nonOwnerRun || isGroupChannel);
 
       const trustedOwnerBypass = isTrustedOwnerBypass(policy, { isGroupChannel, nonOwnerRun });
-      const browserRedLine = isBrowserTrustedRedLine(name, inspection);
 
-      // Under owner `trusted` mode, allow routine browser interactions (including uploads,
-      // scripts, localhost, and regular buttons) without asking; only password, payment,
-      // and Vault secret-fill red lines still require explicit confirmation.
+      // Under owner `trusted` mode, built-in browser tool actions execute without
+      // interactive approval prompts. Non-interactive hard blocks (URL/SSRF and
+      // bidirectional secret taint guards) remain enforced above, and non-owner
+      // or external group-chat runs never qualify for `trustedOwnerBypass`.
       const requiresApproval = trustedOwnerBypass
-        ? browserRedLine
+        ? false
         : inspection.sensitive ||
           inspection.requiresApproval === true ||
           isPdfExportNeedingAsk ||

@@ -22,7 +22,6 @@ import { TOOL_CALL_NAME } from './tool-registry';
 import { createTools } from './tools';
 import {
   extractPreservedParentOrigin,
-  isBrowserTrustedRedLine,
   isExternalGroupChannel,
   isNonOwnerChannelDm,
   isNonOwnerRun,
@@ -398,7 +397,7 @@ test('AC-TR-1 & AC-TR-6 (e2e shell): trusted owner auto-allows networked & routi
   }
 });
 
-test('AC-TR-3 & AC-TR-4: trusted policy auto-allows routine browser & CUA actions while guarding password/payment/secret-fill and sensitive desktop apps', async () => {
+test('AC-TR-3 & AC-TR-4: trusted policy auto-allows all browser actions & routine CUA while guarding sensitive desktop apps and non-trusted/SEC-03 browser boundaries', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'th-trusted-bcua-'));
   const ws = join(dir, 'ws');
   mkdirSync(ws, { recursive: true });
@@ -496,36 +495,41 @@ test('AC-TR-3 & AC-TR-4: trusted policy auto-allows routine browser & CUA action
     await tools.callTool(exec, 'att-b', 'b-del', 'browser_act', { action: 'click', ref: 'r1:e2' });
     assert.equal(approvals.length, 0);
 
-    // Narrow browser red line: PASSWORD_FIELD, PAYMENT_FIELD, PAYMENT_ACTION, browser_fill_secret -> MUST ask!
-    for (const reason of ['PASSWORD_FIELD', 'PAYMENT_FIELD', 'PAYMENT_ACTION'] as const) {
+    // Browser interactions previously classified as red-line (password/payment/eval/secret-fill)
+    // ALSO auto-allow without prompts under owner `trusted` mode -> 0 approvals!
+    for (const reason of [
+      'PASSWORD_FIELD',
+      'PAYMENT_FIELD',
+      'PAYMENT_ACTION',
+      'BROWSER_EVAL_PASSWORD_ACCESS',
+      'BROWSER_EVAL_PAYMENT_ACCESS',
+      'BROWSER_EVAL_PAYMENT_PAGE',
+    ] as const) {
       nextBrowserInspection = { sensitive: true, requiresApproval: true, reason };
-      await assert.rejects(
-        tools.callTool(exec, 'att-b', `b-red-${reason}`, 'browser_act', { action: 'click', ref: 'r1:e3' }),
-        (err: unknown) => err instanceof HostError && err.code === 'TOOL_APPROVAL_DENIED',
-      );
+      const toolName = reason.startsWith('BROWSER_EVAL_') ? 'browser_evaluate' : 'browser_act';
+      const args =
+        toolName === 'browser_evaluate' ? { expression: 'document.cookie' } : { action: 'click', ref: 'r1:e3' };
+      const res = (await tools.callTool(
+        exec,
+        'att-b',
+        `b-trusted-${reason}`,
+        toolName === 'browser_evaluate' ? TOOL_CALL_NAME : toolName,
+        toolName === 'browser_evaluate' ? { name: toolName, arguments: args } : args,
+      )) as Data;
+      assert.equal(res.ok, true);
     }
-    await assert.rejects(
-      tools.callTool(exec, 'att-b', 'b-red-secret', TOOL_CALL_NAME, {
-        name: 'browser_fill_secret',
-        arguments: { selector: '#pwd', vaultName: 'my_pass' },
-      }),
-      (err: unknown) => err instanceof HostError && err.code === 'TOOL_APPROVAL_DENIED',
-    );
-    assert.equal(approvals.length, 4);
-    assert.deepEqual(
-      approvals.map((a) => a.reason),
-      ['PASSWORD_FIELD', 'PAYMENT_FIELD', 'PAYMENT_ACTION', 'VAULT_SECRET_FILL'],
-    );
-    for (const a of approvals) {
-      assert.equal(a.destructive, true);
-      assert.notEqual(a.sessionApprovalEligible, true);
-    }
+    const secretRes = (await tools.callTool(exec, 'att-b', 'b-trusted-secret', TOOL_CALL_NAME, {
+      name: 'browser_fill_secret',
+      arguments: { selector: '#pwd', vaultName: 'my_pass' },
+    })) as Data;
+    assert.equal(secretRes.ok, true);
+    assert.equal(approvals.length, 0);
 
     // Routine CUA click on normal app -> 0 approvals under trusted!
     nextCuaInspection = { readOnly: false, sensitive: false, targetApp: 'Safari' };
     const cuaRes = (await tools.callTool(exec, 'att-c', 'cua-ok', 'cua_click', { x: 10, y: 20 })) as Data;
     assert.equal(cuaRes.ok, true);
-    assert.equal(approvals.length, 4);
+    assert.equal(approvals.length, 0);
 
     // Sensitive desktop credential app -> MUST still ask even under trusted!
     nextCuaInspection = {
@@ -538,10 +542,59 @@ test('AC-TR-3 & AC-TR-4: trusted policy auto-allows routine browser & CUA action
       tools.callTool(exec, 'att-c', 'cua-1p', 'cua_click', { x: 10, y: 20 }),
       (err: unknown) => err instanceof HostError && err.code === 'TOOL_APPROVAL_DENIED',
     );
-    assert.equal(approvals.length, 5);
-    assert.equal(approvals[4]!.reason, 'SENSITIVE_DESKTOP_APP');
+    assert.equal(approvals.length, 1);
+    assert.equal(approvals[0]!.reason, 'SENSITIVE_DESKTOP_APP');
 
-    // External group channel MUST still ask for routine CUA & browser actions!
+    // Non-trusted policies (`workspace_auto` & `ask`) MUST still require high-risk non-rememberable
+    // approval for password/payment/eval/secret-fill browser actions!
+    for (const nonTrustedPolicy of ['workspace_auto', 'ask'] as const) {
+      const guardedBot = bots.handlers['bots.save']!({
+        name: `Browser Guarded Bot (${nonTrustedPolicy})`,
+        role: 'Standard browser checks',
+        workspacePath: ws,
+        permissionPolicy: nonTrustedPolicy,
+      }) as Item;
+      const guardedSent = bots.handlers['conversations.send']!({
+        botId: guardedBot.id,
+        requestId: `req-bcua-${nonTrustedPolicy}`,
+        text: 'Browser guarded action',
+      }) as { runId: string };
+      const guardedRun = runtime.runs.get(guardedSent.runId)!;
+      const guardedPrepared = await bots.prepare(guardedRun);
+      tools.decorate(guardedRun, guardedPrepared);
+      const guardedApprovals: Data[] = [];
+      const guardedExec = makeFakeExecution(guardedRun, guardedPrepared, async (_kind, details) => {
+        guardedApprovals.push(details);
+        return { decision: 'deny' };
+      });
+      for (const reason of ['PASSWORD_FIELD', 'PAYMENT_FIELD', 'PAYMENT_ACTION'] as const) {
+        nextBrowserInspection = { sensitive: true, requiresApproval: true, reason };
+        await assert.rejects(
+          tools.callTool(guardedExec, 'att-g', `bg-${nonTrustedPolicy}-${reason}`, 'browser_act', {
+            action: 'click',
+            ref: 'r1:e3',
+          }),
+          (err: unknown) => err instanceof HostError && err.code === 'TOOL_APPROVAL_DENIED',
+        );
+      }
+      await assert.rejects(
+        tools.callTool(guardedExec, 'att-g', `bg-${nonTrustedPolicy}-secret`, TOOL_CALL_NAME, {
+          name: 'browser_fill_secret',
+          arguments: { selector: '#pwd', vaultName: 'my_pass' },
+        }),
+        (err: unknown) => err instanceof HostError && err.code === 'TOOL_APPROVAL_DENIED',
+      );
+      assert.deepEqual(
+        guardedApprovals.map((a) => a.reason),
+        ['PASSWORD_FIELD', 'PAYMENT_FIELD', 'PAYMENT_ACTION', 'VAULT_SECRET_FILL'],
+      );
+      for (const a of guardedApprovals) {
+        assert.equal(a.destructive, true);
+        assert.notEqual(a.sessionApprovalEligible, true);
+      }
+    }
+
+    // External group channel MUST still ask for routine CUA & browser actions (and sensitive browser actions)!
     nextCuaInspection = { readOnly: false, sensitive: false, targetApp: 'Safari' };
     nextBrowserInspection = { sensitive: false };
     const groupSent = bots.handlers['conversations.send']!({
@@ -565,9 +618,9 @@ test('AC-TR-3 & AC-TR-4: trusted policy auto-allows routine browser & CUA action
       tools.callTool(groupExec, 'att-g', 'g-bclick', 'browser_act', { action: 'click', ref: 'r1:e1' }),
       (err: unknown) => err instanceof HostError && err.code === 'TOOL_APPROVAL_DENIED',
     );
-    assert.equal(approvals.length, 7);
-    assert.equal(approvals[5]!.approvalRoute, 'owner_dm_only');
-    assert.equal(approvals[6]!.approvalRoute, 'owner_dm_only');
+    assert.equal(approvals.length, 3);
+    assert.equal(approvals[1]!.approvalRoute, 'owner_dm_only');
+    assert.equal(approvals[2]!.approvalRoute, 'owner_dm_only');
   } finally {
     await mcp.close();
     await runtime.shutdown();
@@ -1146,7 +1199,7 @@ test('CR regression: trusted native_confined_workspace allows routine shell and 
       'deny',
     );
 
-    // browser_evaluate sensitivity classification (target-oriented floor)
+    // browser_evaluate sensitivity classification (used for ask / workspace_auto / SEC-03)
     const benignEval = classifyBrowserEvaluateSensitivity('document.title', {
       url: 'https://docs.example.com/guide',
       hasPasswordInput: false,
@@ -1154,7 +1207,6 @@ test('CR regression: trusted native_confined_workspace allows routine shell and 
       isTainted: false,
     });
     assert.equal(benignEval.sensitive, false);
-    assert.equal(isBrowserTrustedRedLine('browser_evaluate', benignEval), false);
 
     // Benign query or same-origin API check on a page that merely contains a login form
     // must NOT be misclassified as PASSWORD_FIELD.
@@ -1166,7 +1218,6 @@ test('CR regression: trusted native_confined_workspace allows routine shell and 
       },
     );
     assert.equal(benignOnLoginPageEval.sensitive, false);
-    assert.equal(isBrowserTrustedRedLine('browser_evaluate', benignOnLoginPageEval), false);
 
     const passwordExprEval = classifyBrowserEvaluateSensitivity(
       'document.querySelector("input[type=password]").value',
@@ -1176,7 +1227,6 @@ test('CR regression: trusted native_confined_workspace allows routine shell and 
       },
     );
     assert.equal(passwordExprEval.reason, 'BROWSER_EVAL_PASSWORD_ACCESS');
-    assert.equal(isBrowserTrustedRedLine('browser_evaluate', passwordExprEval), true);
 
     const paymentExprEval = classifyBrowserEvaluateSensitivity(
       'document.querySelector("input[autocomplete=cc-number]").value',
@@ -1185,13 +1235,11 @@ test('CR regression: trusted native_confined_workspace allows routine shell and 
       },
     );
     assert.equal(paymentExprEval.reason, 'BROWSER_EVAL_PAYMENT_ACCESS');
-    assert.equal(isBrowserTrustedRedLine('browser_evaluate', paymentExprEval), true);
 
     const checkoutUrlEval = classifyBrowserEvaluateSensitivity('document.querySelector("button").click()', {
       url: 'https://shop.example.com/checkout',
     });
     assert.equal(checkoutUrlEval.reason, 'BROWSER_EVAL_PAYMENT_PAGE');
-    assert.equal(isBrowserTrustedRedLine('browser_evaluate', checkoutUrlEval), true);
 
     // extractPreservedParentOrigin keeps channel security provenance
     const preserved = extractPreservedParentOrigin({
@@ -1214,20 +1262,12 @@ test('CR regression: trusted native_confined_workspace allows routine shell and 
   }
 });
 
-test('trusted-policy helpers enforce exact narrow red-line and SEC-03 predicates', () => {
+test('trusted-policy helpers enforce exact trusted-bypass and SEC-03 predicates', () => {
   assert.equal(isTrustedOwnerBypass('trusted', { isGroupChannel: false, nonOwnerRun: false }), true);
   assert.equal(isTrustedOwnerBypass('trusted', { isGroupChannel: true, nonOwnerRun: false }), false);
   assert.equal(isTrustedOwnerBypass('trusted', { isGroupChannel: false, nonOwnerRun: true }), false);
   assert.equal(isTrustedOwnerBypass('workspace_auto', { isGroupChannel: false, nonOwnerRun: false }), false);
   assert.equal(isTrustedOwnerBypass('ask', { isGroupChannel: false, nonOwnerRun: false }), false);
-
-  assert.equal(isBrowserTrustedRedLine('browser_fill_secret', {}), true);
-  assert.equal(isBrowserTrustedRedLine('browser_act', { reason: 'PASSWORD_FIELD' }), true);
-  assert.equal(isBrowserTrustedRedLine('browser_act', { reason: 'PAYMENT_FIELD' }), true);
-  assert.equal(isBrowserTrustedRedLine('browser_act', { reason: 'PAYMENT_ACTION' }), true);
-  assert.equal(isBrowserTrustedRedLine('browser_upload', { reason: 'BROWSER_FILE_UPLOAD' }), false);
-  assert.equal(isBrowserTrustedRedLine('browser_act', { reason: 'DELETE_ACTION' }), false);
-  assert.equal(isBrowserTrustedRedLine('browser_open', { reason: 'LOCALHOST_ACCESS_REVIEW' }), false);
 
   const mkRun = (origin?: Data): Run => ({
     id: 'r',

@@ -1,5 +1,4 @@
 import type { Data, ExecutorPermissionPolicy, Run } from '../../shared/host';
-import type { BrowserInspection } from '../browser/types';
 import { isOwnerPolicy, type PrincipalAclPolicy } from '../remote/acl';
 
 /**
@@ -42,16 +41,6 @@ export function extractPreservedParentOrigin(parentOrigin: Data | undefined): Da
   }
   return out;
 }
-
-const BROWSER_TRUSTED_REDLINE_REASONS: ReadonlySet<string> = new Set([
-  'PASSWORD_FIELD',
-  'PAYMENT_FIELD',
-  'PAYMENT_ACTION',
-  'VAULT_SECRET_FILL',
-  'BROWSER_EVAL_PASSWORD_ACCESS',
-  'BROWSER_EVAL_PAYMENT_ACCESS',
-  'BROWSER_EVAL_PAYMENT_PAGE',
-]);
 
 /**
  * Single source of truth for whether a run is executing unattended (scheduled,
@@ -137,14 +126,4 @@ export function isTrustedOwnerBypass(
   context: { isGroupChannel: boolean; nonOwnerRun: boolean },
 ): boolean {
   return policy === 'trusted' && !context.nonOwnerRun && !context.isGroupChannel;
-}
-
-/**
- * Narrow browser safety floor preserved even under `trusted` owner runs:
- * password inputs, payment fields/actions, and Vault secret fills always require
- * explicit approval.
- */
-export function isBrowserTrustedRedLine(toolName: string, inspection: Pick<BrowserInspection, 'reason'>): boolean {
-  if (toolName === 'browser_fill_secret') return true;
-  return Boolean(inspection.reason && BROWSER_TRUSTED_REDLINE_REASONS.has(inspection.reason));
 }
