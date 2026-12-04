@@ -386,6 +386,8 @@ export async function executeAcpTurn(
         if (profile.allowLegacySetModel !== false && error instanceof ProtocolError && error.protocolCode === -32601) {
           await client.call('session/set_model', { sessionId, modelId: effectiveModel }, 15_000).catch(() => {});
           currentModel = effectiveModel;
+        } else if (error instanceof ProtocolError && profile.classifyError) {
+          throw profile.classifyError(error);
         } else if (error instanceof HostError) {
           throw error;
         } else if (profile.classifyError) {

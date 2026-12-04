@@ -12,9 +12,15 @@ import {
   isOpenCodeZenModel,
   sortOpenCodeModels,
 } from '../../shared/opencode-models';
+import {
+  DiagnosticsLogger,
+  getGlobalDiagnosticsLogger,
+  setGlobalDiagnosticsLogger,
+  withLogContext,
+} from '../diagnostics/logger';
 import { createModels } from './index';
 import { classifyOpenCodePromptError, createOpenCode } from './opencode';
-import { ChildProcesses } from './process';
+import { ChildProcesses, ProtocolError } from './process';
 import { readExternalConnectionQuota, supportsConnectionQuota } from './quota-providers';
 import type { Connection, Runtime, RuntimeInput } from './types';
 
@@ -48,7 +54,7 @@ import { createInterface } from 'node:readline';
 
 const lines = createInterface({ input: process.stdin });
 let mcpServer;
-let activeModel = 'opencode/beam-free';
+let activeModel = 'opencode/deepseek-v4.1-flash-free';
 const send = msg => process.stdout.write(JSON.stringify(msg) + '\\n');
 
 lines.on('line', async line => {
@@ -76,7 +82,7 @@ lines.on('line', async line => {
                 { value: 'opencode/trial-x', name: 'Trial X Free' },
                 { value: 'opencode/minimax-m2.5-free', name: 'MiniMax M2.5 Free' },
                 { value: 'opencode/big-pickle', name: 'Big Pickle' },
-                { value: 'opencode/beam-free', name: 'Beam Free' },
+                { value: 'opencode/deepseek-v4.1-flash-free', name: 'DeepSeek V4.1 Flash Free' },
               ],
             },
             {
@@ -102,8 +108,25 @@ lines.on('line', async line => {
     });
   }
   if (frame.method === 'session/prompt') {
+    const promptText = frame.params.prompt?.[0]?.text ?? '';
+    if (promptText.includes('TRIGGER_FREE_LIMIT')) {
+      return send({
+        jsonrpc: '2.0',
+        id: frame.id,
+        error: {
+          code: -32603,
+          message: 'Internal error: Free usage limit reached. Connect a provider or subscribe to OpenCode Go to keep going, or switch models.',
+          data: {
+            service: 'session',
+            errorName: 'provider.free-limit',
+            status: 429,
+            retryAfterMs: 81015000,
+          },
+        },
+      });
+    }
     let mcpInfo = '';
-    if (mcpServer && frame.params.prompt?.[0]?.text?.includes('CHECK_TOOLS')) {
+    if (mcpServer && promptText.includes('CHECK_TOOLS')) {
       const child = spawn(mcpServer.command, mcpServer.args, { stdio: ['pipe', 'pipe', 'pipe'] });
       const mcpLines = createInterface({ input: child.stdout });
       const pending = new Map();
@@ -173,15 +196,53 @@ test('opencode model helpers classify free Zen vs paid Zen/Go models and sort re
     { modelId: 'opencode/claude-opus-4-6', name: 'Claude Opus 4.6' },
     { modelId: 'opencode/minimax-m2.5-free', name: 'MiniMax M2.5 Free' },
     { modelId: 'opencode/big-pickle', name: 'Big Pickle' },
-    { modelId: 'opencode/beam-free', name: 'Beam Free' },
+    { modelId: 'opencode/deepseek-v4.1-flash-free', name: 'DeepSeek V4.1 Flash Free' },
   ]);
   assert.deepEqual(
     sorted.map((item) => item.modelId),
-    ['opencode/beam-free', 'opencode/big-pickle', 'opencode/minimax-m2.5-free', 'opencode/claude-opus-4-6'],
+    [
+      'opencode/deepseek-v4.1-flash-free',
+      'opencode/big-pickle',
+      'opencode/minimax-m2.5-free',
+      'opencode/claude-opus-4-6',
+    ],
   );
 });
 
-test('classifyOpenCodePromptError maps free-limit, region, go-quota, auth, and 429 failures', () => {
+test('classifyOpenCodePromptError maps ProtocolError payloads and strings for free-limit, deprecated, unavailable, region, go-quota, auth, and 429 failures', () => {
+  const freeLimitProto = new ProtocolError(
+    'session/prompt',
+    -32603,
+    'Internal error: Free usage limit reached. Connect a provider or subscribe to OpenCode Go to keep going, or switch models.',
+    { service: 'session', errorName: 'provider.free-limit', status: 429, retryAfterMs: 81015000 },
+  );
+  const freeLimitErr = classifyOpenCodePromptError(freeLimitProto);
+  assert.equal(freeLimitErr.code, 'MODEL_OPENCODE_FREE_LIMIT');
+  assert.equal(freeLimitErr.details?.protocolCode, -32603);
+  assert.equal(freeLimitErr.details?.retryAfterMs, 81015000);
+  assert.match(String(freeLimitErr.details?.protocolMessage ?? ''), /Free usage limit reached/u);
+
+  const deprecatedProto = new ProtocolError(
+    'session/prompt',
+    -32603,
+    'Internal error: Model beam-free has been deprecated.',
+    { service: 'session', errorName: 'provider.invalid-request' },
+  );
+  assert.equal(classifyOpenCodePromptError(deprecatedProto).code, 'MODEL_NOT_FOUND');
+
+  const noRouteProto = new ProtocolError(
+    'session/prompt',
+    -32603,
+    'Internal error: Model unavailable: opencode/glm-5.3-flash-free',
+    { service: 'session', errorName: 'provider.no-route' },
+  );
+  const noRouteErr = classifyOpenCodePromptError(noRouteProto);
+  assert.equal(noRouteErr.code, 'MODEL_UPSTREAM_TEMPORARY');
+  assert.equal(noRouteErr.retryable, true);
+
+  const authProto = new ProtocolError('session/prompt', -32000, 'Authentication required');
+  assert.equal(classifyOpenCodePromptError(authProto).code, 'MODEL_AUTH_FAILED');
+
   assert.equal(
     classifyOpenCodePromptError('FreeUsageLimitError: provider.free-limit exceeded')?.code,
     'MODEL_OPENCODE_FREE_LIMIT',
@@ -232,7 +293,7 @@ test('OpenCode runtime supports anonymous free catalog/run, blocks paid models w
   const freeCatalog = await opencode.catalog!(freeConnection, {});
   assert.deepEqual(
     freeCatalog.map((item) => item.modelId),
-    ['opencode/beam-free', 'opencode/big-pickle', 'opencode/minimax-m2.5-free'],
+    ['opencode/deepseek-v4.1-flash-free', 'opencode/big-pickle', 'opencode/minimax-m2.5-free'],
   );
 
   // 2. Catalog with an API key includes paid Zen and Go models too.
@@ -344,7 +405,7 @@ test('OpenCode runtime supports anonymous free catalog/run, blocks paid models w
   const calledTools: Array<{ name: string; input: Record<string, unknown> }> = [];
   const toolRun = await opencode.run({
     connection: freeConnection,
-    modelId: 'opencode/beam-free',
+    modelId: 'opencode/deepseek-v4.1-flash-free',
     credentials: {},
     messages: [{ role: 'user', content: 'CHECK_TOOLS' }],
     tools: manyTools,
@@ -371,6 +432,40 @@ test('OpenCode runtime supports anonymous free catalog/run, blocks paid models w
   assert.equal(mcpInfo.hasRun, true);
   assert.deepEqual(calledTools, [{ name: 'tool_105', input: { probe: 'ok' } }]);
   assert.match(mcpInfo.overflowResult, /tool_105/);
+
+  // 7. End-to-end JSON-RPC free-limit error classifies as MODEL_OPENCODE_FREE_LIMIT (never swallowed
+  //    as MODEL_PROTOCOL_ERROR) and correlates the protocol warning to the active runId.
+  const previousLogger = getGlobalDiagnosticsLogger();
+  const testLogger = new DiagnosticsLogger({ level: 'debug' });
+  setGlobalDiagnosticsLogger(testLogger);
+  try {
+    await assert.rejects(
+      withLogContext({ runId: 'run-oc-free-limit-1' }, () =>
+        opencode.run({
+          connection: freeConnection,
+          modelId: 'opencode/deepseek-v4.1-flash-free',
+          credentials: {},
+          messages: [{ role: 'user', content: 'TRIGGER_FREE_LIMIT' }],
+          tools: [],
+          sessionMode: 'new_ephemeral',
+          signal: new AbortController().signal,
+          sent: () => {},
+          accepted: () => {},
+          delta: () => {},
+          callTool: async () => ({}),
+          ask: async () => ({}),
+        }),
+      ),
+      (err: unknown) =>
+        err instanceof HostError && err.code === 'MODEL_OPENCODE_FREE_LIMIT' && err.details?.retryAfterMs === 81015000,
+    );
+    const runLogs = testLogger.queryRunLogs('run-oc-free-limit-1');
+    const protoLog = runLogs.records.find((entry) => entry.scope === 'models:process');
+    assert.ok(protoLog, 'Expected models:process protocol error warning to correlate with active runId');
+    assert.match(String(protoLog.data?.protocolMessage ?? ''), /Free usage limit reached/u);
+  } finally {
+    setGlobalDiagnosticsLogger(previousLogger);
+  }
 });
 
 test('models.connectFreeOpenCode is idempotent, falls back on transient catalog error, ranks lowest in automatic default, and upgrades cleanly to API key', async () => {
@@ -390,7 +485,7 @@ test('models.connectFreeOpenCode is idempotent, falls back on transient catalog 
       if (catalogBehavior === 'transient-error') throw new Error('temporary network hiccup');
       await new Promise((resolve) => setTimeout(resolve, 25));
       return [
-        { modelId: 'opencode/beam-free', name: 'Beam Free' },
+        { modelId: 'opencode/deepseek-v4.1-flash-free', name: 'DeepSeek V4.1 Flash Free' },
         { modelId: 'opencode/big-pickle', name: 'Big Pickle' },
       ];
     },

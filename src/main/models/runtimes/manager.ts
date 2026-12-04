@@ -2,11 +2,16 @@ import { access, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { isAbsolute, join, relative, resolve } from 'node:path';
 import { HostError } from '../../../shared/host';
-import type { ManagedRuntime, RuntimeSourcePreference, RuntimeStatus } from '../../../shared/model-runtimes';
+import {
+  compareSemver,
+  type ManagedRuntime,
+  type RuntimeSourcePreference,
+  type RuntimeStatus,
+} from '../../../shared/model-runtimes';
 import { type ChildProcesses, executablePath } from '../process';
 import { resolveManagedRuntimeAssets, resolveManagedRuntimeFallbacks, type RuntimeAsset } from './assets';
 import type { RuntimeFetch } from './download';
-import { installRuntime, runtimeDirectory, withInstallLock } from './install';
+import { installRuntime, runtimeAssetKey, runtimeDirectory, withInstallLock } from './install';
 import { localCandidates, loginPaths, probeRuntime } from './probe';
 
 type Prepared = { path: string; source: NonNullable<RuntimeStatus['source']>; version?: string };
@@ -22,6 +27,8 @@ type Options = {
   platform?: NodeJS.Platform;
   arch?: string;
   managedAssets?: Readonly<Partial<Record<ManagedRuntime, RuntimeAsset>>>;
+  /** Optional hook resolving a newer verified upstream asset for latest-first initial install. */
+  resolveLatestAsset?: (kind: ManagedRuntime, signal: AbortSignal) => Promise<RuntimeAsset | undefined>;
   loginPaths?: () => Promise<string[]>;
   localCandidates?: (kind: ManagedRuntime, paths: string[]) => Promise<Iterable<string>>;
   probeRuntime?: typeof probeRuntime;
@@ -77,7 +84,7 @@ async function readActiveRecord(root: string): Promise<ActiveRecord | undefined>
 
 async function setActive(root: string, asset: RuntimeAsset) {
   const staged = join(root, '.current-' + randomUUID());
-  const dirName = asset.version + '-' + asset.sha256.slice(0, 12);
+  const dirName = asset.version + '-' + runtimeAssetKey(asset);
   const executableDigests =
     asset.adHocResign && !asset.team && Object.keys(asset.executables).length > 0 ? asset.executables : undefined;
   try {
@@ -252,29 +259,53 @@ export function createRuntimeManager(options: Options) {
 
     if (!asset) throw new HostError('MODEL_RUNTIME_PLATFORM_UNSUPPORTED');
 
-    const installed = resolve(runtimeDirectory(root, asset), asset.entry);
-    const managed = { path: installed, source: 'managed', version: asset.version } as const;
+    const installSingleCandidate = async (candidateAsset: RuntimeAsset): Promise<Prepared> => {
+      const targetPath = resolve(runtimeDirectory(root, candidateAsset), candidateAsset.entry);
+      const latestActive = await resolveActiveManagedPath(kind);
+      const installedAsset =
+        latestActive?.path === targetPath ? effectiveActiveAsset(root, candidateAsset, latestActive) : candidateAsset;
+      let activeToPersist = installedAsset;
+      if (!(await usableVersion(targetPath, true, installedAsset))) {
+        await installRuntime(
+          root,
+          candidateAsset,
+          options.fetchAsset ?? fetch,
+          signal,
+          (update) => publish(kind, { phase: 'locating', ...update, version: candidateAsset.version }),
+          async (path, effectiveAsset) => {
+            activeToPersist = effectiveAsset;
+            await probe(path, true, effectiveAsset);
+          },
+        );
+      }
+      await setActive(root, activeToPersist);
+      return { path: targetPath, source: 'managed', version: candidateAsset.version };
+    };
+
+    // Prefer installing the latest verified upstream release on first install, falling back
+    // automatically to the pinned known-good baseline if upstream lookup or verification fails.
+    let latestAsset: RuntimeAsset | undefined;
+    if (options.resolveLatestAsset) {
+      try {
+        const candidate = await options.resolveLatestAsset(kind, signal);
+        if (candidate && compareSemver(asset.version, candidate.version) === -1) {
+          latestAsset = candidate;
+        }
+      } catch {
+        signal.throwIfAborted();
+      }
+    }
+
     try {
       return await withInstallLock(root, signal, async () => {
-        const latestActive = await resolveActiveManagedPath(kind);
-        const installedAsset =
-          latestActive?.path === installed ? effectiveActiveAsset(root, asset, latestActive) : asset;
-        let activeToPersist = installedAsset;
-        if (!(await usableVersion(installed, true, installedAsset))) {
-          await installRuntime(
-            root,
-            asset,
-            options.fetchAsset ?? fetch,
-            signal,
-            (update) => publish(kind, { phase: 'locating', ...update, version: asset.version }),
-            async (path, effectiveAsset) => {
-              activeToPersist = effectiveAsset;
-              await probe(path, true, effectiveAsset);
-            },
-          );
+        if (latestAsset) {
+          try {
+            return await installSingleCandidate(latestAsset);
+          } catch {
+            signal.throwIfAborted();
+          }
         }
-        await setActive(root, activeToPersist);
-        return managed;
+        return installSingleCandidate(asset);
       });
     } catch (error) {
       signal.throwIfAborted();

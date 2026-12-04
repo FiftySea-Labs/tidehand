@@ -9,6 +9,7 @@ import { app, BrowserWindow, nativeImage, type NativeImage } from 'electron';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { DEFAULT_APP_ICON_ID, normalizeAppIconId, type AppIconId } from '../../shared/app-icons';
+import { hasMacCustomBundleIcon, persistMacBundleIcon, resolveMacAppBundlePath } from './mac-bundle-icon';
 
 export interface ResolveDesktopAppIconPathOptions {
   iconId: AppIconId;
@@ -41,26 +42,50 @@ export interface DesktopAppIconDeps {
   setDockIcon: (iconPath: string) => void;
   loadNativeImage: (iconPath: string) => NativeImage | null;
   listWindows: () => readonly { isDestroyed(): boolean; setIcon(icon: NativeImage): void }[];
+  /** Optional macOS `.app` bundle persistence hook (`null` clears custom icon back to default). */
+  persistBundleIcon?: (iconPath: string | null) => Promise<boolean>;
+  /** Optional probe reporting whether the `.app` bundle currently has a persisted custom icon. */
+  hasPersistedBundleIcon?: () => boolean;
   onError?: (error: unknown, iconId: AppIconId) => void;
 }
 
 export function createDesktopAppIconController(deps: DesktopAppIconDeps) {
   let appliedIconId: AppIconId | null = null;
   let currentWindowImage: NativeImage | null = null;
+  let currentIconPath: string | undefined;
+  let persistedBundleIconId: AppIconId | null = null;
+  let queuedPersistence: { iconId: AppIconId; iconPath: string | null } | null = null;
+  let persistenceChain: Promise<void> = Promise.resolve();
+  let flushingPersistence = false;
+
+  function scheduleBundlePersistence(iconId: AppIconId, iconPath: string | null): void {
+    if (deps.platform !== 'darwin' || !deps.isPackaged || !deps.persistBundleIcon) return;
+    queuedPersistence = { iconId, iconPath };
+    if (flushingPersistence) return;
+    flushingPersistence = true;
+    persistenceChain = persistenceChain.then(async () => {
+      try {
+        while (queuedPersistence) {
+          const next = queuedPersistence;
+          queuedPersistence = null;
+          if (persistedBundleIconId === next.iconId) continue;
+          try {
+            const ok = await deps.persistBundleIcon!(next.iconPath);
+            if (ok) {
+              persistedBundleIconId = next.iconId;
+            }
+          } catch (error) {
+            deps.onError?.(error, next.iconId);
+          }
+        }
+      } finally {
+        flushingPersistence = false;
+      }
+    });
+  }
 
   function apply(rawIconId: unknown): boolean {
     const iconId = normalizeAppIconId(rawIconId);
-
-    // Packaged macOS builds already display the signed bundle `.icns` for the default icon;
-    // avoid a redundant `dock.setIcon` redraw on startup unless another icon was applied earlier.
-    if (deps.platform === 'darwin' && deps.isPackaged && iconId === DEFAULT_APP_ICON_ID && appliedIconId === null) {
-      return false;
-    }
-
-    if (appliedIconId === iconId) {
-      return false;
-    }
-
     const iconPath = resolveDesktopAppIconPath({
       iconId,
       platform: deps.platform,
@@ -68,6 +93,26 @@ export function createDesktopAppIconController(deps: DesktopAppIconDeps) {
       resourcesPath: deps.resourcesPath,
       sourceRoot: deps.sourceRoot,
     });
+
+    if (deps.fileExists(iconPath)) {
+      currentIconPath = iconPath;
+    }
+
+    // Packaged macOS builds already display the signed bundle `.icns` for the default icon;
+    // avoid a redundant `dock.setIcon` redraw on startup unless another icon was applied earlier
+    // or a stale custom bundle icon still needs to be cleared.
+    if (deps.platform === 'darwin' && deps.isPackaged && iconId === DEFAULT_APP_ICON_ID && appliedIconId === null) {
+      if (deps.hasPersistedBundleIcon?.()) {
+        scheduleBundlePersistence(DEFAULT_APP_ICON_ID, null);
+        appliedIconId = DEFAULT_APP_ICON_ID;
+        return true;
+      }
+      return false;
+    }
+
+    if (appliedIconId === iconId) {
+      return false;
+    }
 
     if (!deps.fileExists(iconPath)) {
       return false;
@@ -77,6 +122,7 @@ export function createDesktopAppIconController(deps: DesktopAppIconDeps) {
       if (deps.platform === 'darwin') {
         deps.setDockIcon(iconPath);
         appliedIconId = iconId;
+        scheduleBundlePersistence(iconId, iconId === DEFAULT_APP_ICON_ID ? null : iconPath);
         return true;
       }
 
@@ -111,6 +157,8 @@ export function createDesktopAppIconController(deps: DesktopAppIconDeps) {
     apply,
     applyToWindow,
     getAppliedIconId: (): AppIconId | null => appliedIconId,
+    getCurrentIconPath: (): string | undefined => currentIconPath,
+    flushPendingPersistence: (): Promise<void> => persistenceChain,
   };
 }
 
@@ -119,6 +167,8 @@ export type DesktopAppIconController = ReturnType<typeof createDesktopAppIconCon
 export function createElectronAppIconController(
   onError?: (error: unknown, iconId: AppIconId) => void,
 ): DesktopAppIconController {
+  const macBundlePath =
+    process.platform === 'darwin' && app.isPackaged ? resolveMacAppBundlePath(process.execPath) : undefined;
   return createDesktopAppIconController({
     platform: process.platform,
     isPackaged: app.isPackaged,
@@ -132,6 +182,10 @@ export function createElectronAppIconController(
       return nativeImage.createFromPath(iconPath);
     },
     listWindows: () => BrowserWindow.getAllWindows(),
+    persistBundleIcon: macBundlePath
+      ? (iconPath) => persistMacBundleIcon({ bundlePath: macBundlePath, iconPath })
+      : undefined,
+    hasPersistedBundleIcon: macBundlePath ? () => hasMacCustomBundleIcon(macBundlePath) : undefined,
     onError,
   });
 }

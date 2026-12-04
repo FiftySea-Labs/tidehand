@@ -803,6 +803,7 @@ async function startDesktopApp() {
         root,
         {
           appearance,
+          getNotificationIconPath: () => appIconController?.getCurrentIconPath(),
           loginItem,
           updateBackend,
           updateHooks: {

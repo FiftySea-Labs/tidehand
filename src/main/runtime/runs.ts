@@ -22,7 +22,7 @@ import {
 import type { WorkspaceStore } from '../storage/sqlite';
 import { queryQueuedRuns } from '../storage/indexed-queries';
 import { buildErrorRef, extractErrorDiagnostic } from '../diagnostics/error-ref';
-import { createLogger } from '../diagnostics/logger';
+import { createLogger, withLogContext } from '../diagnostics/logger';
 import { createAttention } from './attention';
 import { PlanContinuationTracker } from './plan-continuation';
 
@@ -427,7 +427,14 @@ export function createRuntime(store: WorkspaceStore, now = Date.now, parallelism
         }
         const item: Active = { controller: new AbortController(), parked: false, key, priority, leases: [] };
         active.set(run.id, item);
-        item.done = execute(run, item).finally(() => {
+        item.done = withLogContext(
+          {
+            runId: run.id,
+            executorId: run.request.executor.id,
+            sessionId: run.request.target.sessionId,
+          },
+          () => execute(run, item),
+        ).finally(() => {
           active.delete(run.id);
           publish();
         });

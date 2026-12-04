@@ -3,9 +3,10 @@ import { basename, delimiter, dirname, isAbsolute, join, resolve } from 'node:pa
 import { access, mkdir, mkdtemp, rm, stat } from 'node:fs/promises';
 import { closeSync, constants, openSync, readSync } from 'node:fs';
 import { tmpdir } from 'node:os';
+import type { LogCorrelationContext } from '../../shared/diagnostics';
 import { HostError, type Data } from '../../shared/host';
 import { buildErrorRef } from '../diagnostics/error-ref';
-import { createLogger, logProtocolTrace } from '../diagnostics/logger';
+import { createLogger, getLogContext, logProtocolTrace } from '../diagnostics/logger';
 import { redactText } from '../diagnostics/redact';
 import { createDiagnosticStream, type DiagnosticStream } from '../diagnostics/stderr-stream';
 import { record } from './types';
@@ -43,16 +44,48 @@ export function isNodeLauncher(path: string): boolean {
     if (file !== undefined) closeSync(file);
   }
 }
+const PROTOCOL_ERROR_DATA_KEYS = new Set([
+  'errorName',
+  'service',
+  'status',
+  'statusCode',
+  'retryAfterMs',
+  'retry_after_ms',
+  'code',
+  'type',
+  'reason',
+  'provider',
+  'model',
+]);
+
+function sanitizeProtocolErrorData(raw: unknown): Data | undefined {
+  const obj = record(raw);
+  const out: Data = {};
+  for (const [key, value] of Object.entries(obj)) {
+    if (!PROTOCOL_ERROR_DATA_KEYS.has(key)) continue;
+    if (typeof value === 'string' && value.trim()) {
+      out[key] = redactText(value.trim(), { maxLength: 256 });
+    } else if (typeof value === 'number' && Number.isFinite(value)) {
+      out[key] = value;
+    } else if (typeof value === 'boolean') {
+      out[key] = value;
+    }
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
 export class ProtocolError extends HostError {
   constructor(
     readonly method: string,
     readonly protocolCode?: number,
     readonly protocolMessage?: string,
+    readonly protocolData?: Data,
   ) {
     super('MODEL_PROTOCOL_ERROR', {
       method,
       ...(protocolCode !== undefined ? { protocolCode } : {}),
       ...(protocolMessage ? { protocolMessage: redactText(protocolMessage, { maxLength: 512 }) } : {}),
+      ...(protocolData && Object.keys(protocolData).length > 0 ? { data: protocolData } : {}),
     });
   }
 }
@@ -192,7 +225,13 @@ export class ProtocolClient {
   private queue = Buffer.alloc(0);
   private pending = new Map<
     string,
-    { method: string; resolve(data: Data): void; reject(error: unknown): void; timer: NodeJS.Timeout }
+    {
+      method: string;
+      resolve(data: Data): void;
+      reject(error: unknown): void;
+      timer: NodeJS.Timeout;
+      logCtx?: LogCorrelationContext;
+    }
   >();
   private failure?: HostError;
   private readonly stderrStream: DiagnosticStream;
@@ -366,7 +405,13 @@ export class ProtocolClient {
       const errObj = record(frame.error);
       const code = errObj.code;
       const msg = typeof errObj.message === 'string' ? errObj.message.slice(0, 512) : undefined;
-      const protocolError = new ProtocolError(entry.method, typeof code === 'number' ? code : undefined, msg);
+      const protocolData = sanitizeProtocolErrorData(errObj.data);
+      const protocolError = new ProtocolError(
+        entry.method,
+        typeof code === 'number' ? code : undefined,
+        msg,
+        protocolData,
+      );
       modelProcLog.warn(
         'Model protocol error response',
         {
@@ -374,9 +419,10 @@ export class ProtocolClient {
           method: entry.method,
           protocolCode: typeof code === 'number' ? code : undefined,
           protocolMessage: msg,
+          ...(protocolData ? { protocolData } : {}),
           stderrTail: this.stderrStream.recentLines(5),
         },
-        { errRef: buildErrorRef(protocolError, this.protocol) },
+        { ...entry.logCtx, errRef: buildErrorRef(protocolError, this.protocol) },
       );
       entry.reject(protocolError);
     } else {
@@ -401,33 +447,44 @@ export class ProtocolClient {
   call(method: string, params: Data = {}, timeout = DEFAULT_TIMEOUT): Promise<Data> {
     const id = ++this.counter;
     const startedAt = Date.now();
-    logProtocolTrace('models:protocol', `RPC -> ${method}`, { protocol: this.protocol, method, id });
+    const logCtx = getLogContext();
+    logProtocolTrace('models:protocol', `RPC -> ${method}`, { protocol: this.protocol, method, id }, logCtx);
     return new Promise((resolve, reject) => {
       const finishResolve = (value: Data) => {
-        logProtocolTrace('models:protocol', `RPC <- ${method} ok`, {
-          protocol: this.protocol,
-          method,
-          id,
-          durationMs: Date.now() - startedAt,
-        });
+        logProtocolTrace(
+          'models:protocol',
+          `RPC <- ${method} ok`,
+          {
+            protocol: this.protocol,
+            method,
+            id,
+            durationMs: Date.now() - startedAt,
+          },
+          logCtx,
+        );
         resolve(value);
       };
       const finishReject = (error: unknown) => {
         const code = error instanceof HostError ? error.code : 'RPC_ERROR';
-        logProtocolTrace('models:protocol', `RPC <- ${method} err`, {
-          protocol: this.protocol,
-          method,
-          id,
-          durationMs: Date.now() - startedAt,
-          code,
-        });
+        logProtocolTrace(
+          'models:protocol',
+          `RPC <- ${method} err`,
+          {
+            protocol: this.protocol,
+            method,
+            id,
+            durationMs: Date.now() - startedAt,
+            code,
+          },
+          logCtx,
+        );
         reject(error);
       };
       const timer = setTimeout(() => {
         this.pending.delete(String(id));
         finishReject(new HostError('MODEL_PROTOCOL_TIMEOUT', { method }));
       }, timeout);
-      this.pending.set(String(id), { method, resolve: finishResolve, reject: finishReject, timer });
+      this.pending.set(String(id), { method, resolve: finishResolve, reject: finishReject, timer, logCtx });
       try {
         this.write(
           this.protocol === 'pi' ? { type: method, id: String(id), ...params } : { jsonrpc: '2.0', method, id, params },

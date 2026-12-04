@@ -57,7 +57,12 @@ type ToolMetadata = {
         tagPrefix: string;
         assetNames?: Readonly<Partial<Record<RuntimePlatformKey, string>>>;
       }
-    | { kind: 'npm'; pkg: string; releaseUrl: string }
+    | {
+        kind: 'npm';
+        pkg: string;
+        releaseUrl: string;
+        platformPackages?: Readonly<Partial<Record<RuntimePlatformKey, string>>>;
+      }
     | { kind: 'python-eol' }
     | { kind: 'node-lts' };
 };
@@ -123,6 +128,10 @@ const TOOL_METADATA: Readonly<Record<ToolRuntimeId, ToolMetadata>> = {
       kind: 'npm',
       pkg: '@opencode/cli',
       releaseUrl: 'https://www.npmjs.com/package/@opencode/cli',
+      platformPackages: {
+        'darwin-arm64': '@opencode/cli-darwin-arm64',
+        'darwin-x64': '@opencode/cli-darwin-x64',
+      },
     },
   },
   pi: {
@@ -218,8 +227,11 @@ type CachedUpstreamEntry = {
   dynamicAsset?: {
     version: string;
     url: string;
-    sha256: string;
+    sha256?: string;
+    integrity?: string;
     downloadBytes: number;
+    maxDownloadBytes?: number;
+    expandedLimit?: number;
   };
 };
 
@@ -266,6 +278,22 @@ function parseSha256Digest(raw: unknown): string | undefined {
   if (typeof raw !== 'string') return undefined;
   const match = raw.trim().match(/^sha256:([a-f0-9]{64})$/iu);
   return match?.[1]?.toLowerCase();
+}
+
+function parseNpmIntegrity(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const trimmed = raw.trim();
+  return /^(?:sha512|sha256)-[A-Za-z0-9+/=]{43,128}$/u.test(trimmed) ? trimmed : undefined;
+}
+
+function isTrustedNpmTarballUrl(raw: unknown): raw is string {
+  if (typeof raw !== 'string') return false;
+  try {
+    const parsed = new URL(raw);
+    return parsed.protocol === 'https:' && parsed.hostname === 'registry.npmjs.org' && !parsed.port;
+  } catch {
+    return false;
+  }
 }
 
 async function isExecutable(candidate: string): Promise<boolean> {
@@ -728,7 +756,58 @@ export function createRuntimeUpdateService(options: RuntimeUpdateServiceOptions)
       const data = (await res.json()) as { version?: string };
       const latestVersion = parseSemverString(data.version);
       if (!latestVersion) throw new Error('UNPARSEABLE_VERSION');
-      return { latestVersion, releaseUrl: upstream.releaseUrl };
+
+      let dynamicAsset: CachedUpstreamEntry['dynamicAsset'];
+      const platformPkg = upstream.platformPackages?.[platformKey];
+      if (platformPkg) {
+        try {
+          const encodedPlatform = encodeURIComponent(platformPkg).replace(/^%40/u, '@');
+          const pkgRes = await fetchFn(
+            `https://registry.npmjs.org/${encodedPlatform}/${encodeURIComponent(latestVersion)}`,
+            {
+              headers: { Accept: 'application/json', 'User-Agent': 'TideHand-Desktop' },
+              signal,
+            },
+          );
+          if (pkgRes.ok) {
+            const pkgData = (await pkgRes.json()) as {
+              dist?: { tarball?: string; integrity?: string; unpackedSize?: number };
+            };
+            const tarball = pkgData.dist?.tarball;
+            const integrity = parseNpmIntegrity(pkgData.dist?.integrity);
+            const unpackedSize =
+              typeof pkgData.dist?.unpackedSize === 'number' && pkgData.dist.unpackedSize > 0
+                ? pkgData.dist.unpackedSize
+                : undefined;
+            if (isTrustedNpmTarballUrl(tarball) && integrity) {
+              const pinnedForId = isManagedRuntime(id) ? pinnedAssets?.[id] : undefined;
+              const baseDownload = pinnedForId?.downloadBytes ?? 140_000_000;
+              const maxDownloadBytes = Math.max(
+                220_000_000,
+                baseDownload * 2,
+                unpackedSize ? Math.ceil(unpackedSize * 1.1) : 0,
+              );
+              const expandedLimit = unpackedSize
+                ? Math.max(pinnedForId?.expandedLimit ?? 280_000_000, Math.ceil(unpackedSize * 1.35))
+                : undefined;
+              dynamicAsset = {
+                version: latestVersion,
+                url: tarball,
+                integrity,
+                downloadBytes: baseDownload,
+                maxDownloadBytes,
+                ...(expandedLimit ? { expandedLimit } : {}),
+              };
+            }
+          } else {
+            await pkgRes.body?.cancel().catch(() => {});
+          }
+        } catch {
+          // Keep version check healthy even if the platform tarball lookup transiently fails.
+        }
+      }
+
+      return { latestVersion, releaseUrl: upstream.releaseUrl, ...(dynamicAsset ? { dynamicAsset } : {}) };
     }
 
     if (upstream.kind === 'python-eol') {
@@ -941,6 +1020,74 @@ export function createRuntimeUpdateService(options: RuntimeUpdateServiceOptions)
     };
   }
 
+  function buildDynamicRuntimeAsset(
+    pinned: RuntimeAsset,
+    dynamic: NonNullable<CachedUpstreamEntry['dynamicAsset']>,
+  ): RuntimeAsset | undefined {
+    if (!dynamic.sha256 && !dynamic.integrity) return undefined;
+    return {
+      ...pinned,
+      version: dynamic.version,
+      url: dynamic.url,
+      sha256: dynamic.sha256 ?? '',
+      ...(dynamic.integrity ? { integrity: dynamic.integrity } : {}),
+      downloadBytes: dynamic.downloadBytes,
+      ...(dynamic.maxDownloadBytes ? { maxDownloadBytes: dynamic.maxDownloadBytes } : {}),
+      ...(dynamic.expandedLimit ? { expandedLimit: dynamic.expandedLimit } : {}),
+      // Dynamic upstream releases are verified by archive digest (SHA-256 or SHA-512 SRI)
+      // + codesign/TeamID + live protocol handshake.
+      executables: {},
+    };
+  }
+
+  /**
+   * Resolves a verified upstream runtime asset strictly newer than the pinned baseline
+   * within a short bounded timeout for latest-first initial installs. Never throws so
+   * callers cleanly fall back to the pinned baseline when offline or rate-limited.
+   */
+  async function resolveLatestManagedAsset(
+    id: ManagedRuntime,
+    signal?: AbortSignal,
+    timeoutMs = 4_000,
+  ): Promise<RuntimeAsset | undefined> {
+    if (signal?.aborted) return undefined;
+    const pinned = pinnedAssets?.[id];
+    if (!pinned) return undefined;
+
+    const existing = upstreamCache.get(id);
+    if (!existing?.dynamicAsset) {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        const timeoutPromise = new Promise<'timeout'>((resolve) => {
+          timer = setTimeout(() => resolve('timeout'), timeoutMs);
+          timer.unref?.();
+        });
+        const abortPromise = signal
+          ? new Promise<'aborted'>((resolve) => {
+              if (signal.aborted) resolve('aborted');
+              else signal.addEventListener('abort', () => resolve('aborted'), { once: true });
+            })
+          : undefined;
+        await Promise.race([
+          checkSingleUpstream(id).then(() => 'done' as const),
+          timeoutPromise,
+          ...(abortPromise ? [abortPromise] : []),
+        ]);
+      } catch {
+        // Ignore upstream probe failures; caller falls back to pinned baseline.
+      } finally {
+        if (timer) clearTimeout(timer);
+      }
+    }
+
+    if (signal?.aborted) return undefined;
+    const dynamic = upstreamCache.get(id)?.dynamicAsset;
+    if (!dynamic || compareSemver(pinned.version, dynamic.version) !== -1) {
+      return undefined;
+    }
+    return buildDynamicRuntimeAsset(pinned, dynamic);
+  }
+
   async function updateRuntime(id: ManagedRuntime, mode: 'latest' | 'pinned' = 'latest'): Promise<ToolRuntimeSnapshot> {
     if (!isManagedRuntime(id)) throw new HostError('INVALID_MODEL_RUNTIME');
     const pinned = pinnedAssets?.[id];
@@ -960,22 +1107,14 @@ export function createRuntimeUpdateService(options: RuntimeUpdateServiceOptions)
       return buildSnapshot(id);
     }
 
-    // Ensure we have fresh upstream metadata before attempting a 'latest' install.
-    if (!upstreamCache.get(id)?.checkedAt) {
+    // Ensure we have fresh upstream metadata (including dynamicAsset) before attempting a 'latest' install.
+    if (!upstreamCache.get(id)?.checkedAt || !upstreamCache.get(id)?.dynamicAsset) {
       await checkSingleUpstream(id);
     }
     const upstream = upstreamCache.get(id);
     const dynamic = upstream?.dynamicAsset;
-    if (dynamic && compareSemver(pinned.version, dynamic.version) === -1) {
-      const dynamicRuntimeAsset: RuntimeAsset = {
-        ...pinned,
-        version: dynamic.version,
-        url: dynamic.url,
-        sha256: dynamic.sha256,
-        downloadBytes: dynamic.downloadBytes,
-        // Dynamic upstream releases are verified by archive SHA-256 + codesign/TeamID + live protocol handshake.
-        executables: {},
-      };
+    const dynamicRuntimeAsset = dynamic ? buildDynamicRuntimeAsset(pinned, dynamic) : undefined;
+    if (dynamicRuntimeAsset && compareSemver(pinned.version, dynamicRuntimeAsset.version) === -1) {
       await options.managed.installSpecificAsset(id, dynamicRuntimeAsset);
       await inspectSingleLocal(id, true);
       options.onChanged?.();
@@ -991,7 +1130,7 @@ export function createRuntimeUpdateService(options: RuntimeUpdateServiceOptions)
       return buildSnapshot(id);
     }
 
-    // Already on pinned version and upstream has no verified downloadable SHA-256 digest.
+    // Already on pinned version and upstream has no verified downloadable digest.
     if (upstream?.latestVersion && compareSemver(activeManaged.version, upstream.latestVersion) === -1) {
       throw new HostError('MODEL_RUNTIME_UPDATE_UNVERIFIED');
     }
@@ -1084,6 +1223,7 @@ export function createRuntimeUpdateService(options: RuntimeUpdateServiceOptions)
     setSourcePreference,
     updateRuntime,
     updateAllRuntimes,
+    resolveLatestManagedAsset,
     close() {
       closed = true;
       clearTimers();

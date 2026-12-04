@@ -27,17 +27,25 @@ export {
 
 export type DesktopSettingsHooks = Omit<CoreSettingsHooks, 'revealData' | 'openLoginItemsSettings' | 'notify'>;
 
-export function createElectronSettingsPlatformHooks(): Pick<
-  CoreSettingsHooks,
-  'revealData' | 'openLoginItemsSettings' | 'notify'
-> {
+export interface ElectronSettingsPlatformHooksOptions {
+  /** Resolves the active desktop App Icon PNG path for non-macOS notifications. */
+  getNotificationIconPath?: () => string | undefined;
+}
+
+export function createElectronSettingsPlatformHooks(
+  hookOptions: ElectronSettingsPlatformHooksOptions = {},
+): Pick<CoreSettingsHooks, 'revealData' | 'openLoginItemsSettings' | 'notify'> {
   const notify: NotificationPlatformAdapter = {
     isSupported: () => Notification.isSupported(),
     show: (options) => {
+      // On macOS, `NotificationOptions.icon` renders as a right-side content thumbnail rather
+      // than the left-side app badge, so only pass custom icon paths on Windows/Linux.
+      const iconPath = process.platform !== 'darwin' ? hookOptions.getNotificationIconPath?.() : undefined;
       const notification = new Notification({
         title: options.title,
         body: options.body,
         silent: options.silent,
+        ...(iconPath ? { icon: iconPath } : {}),
       });
       notification.once('show', options.onShow);
       notification.once('failed', options.onFailed);

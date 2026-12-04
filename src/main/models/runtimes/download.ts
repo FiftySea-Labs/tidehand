@@ -30,13 +30,33 @@ async function responseFor(url: string, fetchAsset: RuntimeFetch, signal: AbortS
   throw new HostError('MODEL_RUNTIME_DOWNLOAD_SOURCE');
 }
 
+const SHA256_HEX_RE = /^[a-f0-9]{64}$/iu;
+const SRI_DIGEST_RE = /^(sha512|sha256)-([A-Za-z0-9+/=]{43,128})$/u;
+
+export function parseSriIntegrity(
+  raw: string | undefined,
+): { algorithm: 'sha512' | 'sha256'; digest: string } | undefined {
+  if (!raw) return undefined;
+  const match = raw.trim().match(SRI_DIGEST_RE);
+  if (!match) return undefined;
+  return { algorithm: match[1] as 'sha512' | 'sha256', digest: match[2] };
+}
+
 export async function downloadRuntime(
   asset: RuntimeAsset,
   file: string,
   fetchAsset: RuntimeFetch,
   signal: AbortSignal,
-  progress: (received: number) => void,
+  progress: (received: number, total?: number) => void,
 ) {
+  const expectedSha256 = asset.sha256 && SHA256_HEX_RE.test(asset.sha256) ? asset.sha256.toLowerCase() : undefined;
+  const expectedSri = parseSriIntegrity(asset.integrity);
+  if (!expectedSha256 && !expectedSri) {
+    throw new HostError('MODEL_RUNTIME_VERIFICATION_FAILED');
+  }
+  const boundedMode = typeof asset.maxDownloadBytes === 'number' && asset.maxDownloadBytes > 0;
+  const sizeLimit = boundedMode ? asset.maxDownloadBytes! : asset.downloadBytes;
+
   for (let attempt = 0; attempt < 3; attempt++) {
     const transfer = AbortSignal.any([signal, AbortSignal.timeout(6 * 60_000)]);
     try {
@@ -49,26 +69,39 @@ export async function downloadRuntime(
             : 'MODEL_RUNTIME_ASSET_UNAVAILABLE',
         );
       }
-      const declared = response.headers.get('content-length');
-      if (declared !== null && Number(declared) !== asset.downloadBytes) {
+      const declaredRaw = response.headers.get('content-length');
+      const declared = declaredRaw !== null && /^\d+$/u.test(declaredRaw.trim()) ? Number(declaredRaw.trim()) : null;
+      if (declaredRaw !== null && declared === null) {
         await response.body.cancel();
         throw new HostError('MODEL_RUNTIME_VERIFICATION_FAILED');
       }
+      if (boundedMode) {
+        if (declared !== null && (declared <= 0 || declared > sizeLimit)) {
+          await response.body.cancel();
+          throw new HostError('MODEL_RUNTIME_VERIFICATION_FAILED');
+        }
+      } else if (declared !== null && declared !== asset.downloadBytes) {
+        await response.body.cancel();
+        throw new HostError('MODEL_RUNTIME_VERIFICATION_FAILED');
+      }
+      const progressTotal = declared ?? asset.downloadBytes;
       const reader = response.body.getReader();
-      const hash = createHash('sha256');
+      const sha256Hash = expectedSha256 ? createHash('sha256') : undefined;
+      const sriHash = expectedSri ? createHash(expectedSri.algorithm) : undefined;
       let size = 0;
       try {
         const output = await open(file, 'wx', 0o600);
         try {
-          progress(0);
+          progress(0, progressTotal);
           for (;;) {
             const { done, value } = await reader.read();
             if (done) break;
             size += value.byteLength;
-            if (size > asset.downloadBytes) throw new HostError('MODEL_RUNTIME_VERIFICATION_FAILED');
-            hash.update(value);
+            if (size > sizeLimit) throw new HostError('MODEL_RUNTIME_VERIFICATION_FAILED');
+            sha256Hash?.update(value);
+            sriHash?.update(value);
             await output.writeFile(value);
-            progress(size);
+            progress(size, progressTotal);
           }
         } finally {
           await output.close();
@@ -76,7 +109,17 @@ export async function downloadRuntime(
       } finally {
         await reader.cancel().catch(() => {});
       }
-      if (size !== asset.downloadBytes || hash.digest('hex') !== asset.sha256) {
+      if (boundedMode) {
+        if (size <= 0 || (declared !== null && size !== declared)) {
+          throw new HostError('MODEL_RUNTIME_VERIFICATION_FAILED');
+        }
+      } else if (size !== asset.downloadBytes) {
+        throw new HostError('MODEL_RUNTIME_VERIFICATION_FAILED');
+      }
+      if (expectedSha256 && sha256Hash!.digest('hex') !== expectedSha256) {
+        throw new HostError('MODEL_RUNTIME_VERIFICATION_FAILED');
+      }
+      if (expectedSri && sriHash!.digest('base64') !== expectedSri.digest) {
         throw new HostError('MODEL_RUNTIME_VERIFICATION_FAILED');
       }
       return;

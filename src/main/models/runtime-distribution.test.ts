@@ -9,6 +9,7 @@ import test from 'node:test';
 import { promisify } from 'node:util';
 import { create } from 'tar';
 import { formatHostError } from '../../../packages/i18n/src/index';
+import { HostError } from '../../shared/host';
 import { isManagedRuntime, type ManagedRuntime } from '../../shared/model-runtimes';
 import { ChildProcesses } from './process';
 import { unpackRuntime } from './runtimes/archive';
@@ -215,7 +216,7 @@ test('darwin-x64 managed runtime manifest pins all four runtimes with valid hash
   assert.match(darwinX64Assets.codex.url, /codex-package-x86_64-apple-darwin\.tar\.gz$/u);
   assert.match(darwinX64Assets.pi.url, /pi-darwin-x64\.tar\.gz$/u);
   assert.match(darwinX64Assets.antigravity.url, /agy_cli_mac_x64\.tar\.gz$/u);
-  assert.match(darwinX64Assets.opencode.url, /@opencode\/cli-darwin-x64\/-\/cli-darwin-x64-2\.2\.5\.tgz$/u);
+  assert.match(darwinX64Assets.opencode.url, /@opencode\/cli-darwin-x64\/-\/cli-darwin-x64-2\.4\.4\.tgz$/u);
 });
 
 test('hasMachOArch verifies thin arm64, thin x86_64, big-endian, and universal Mach-O binaries', async (t) => {
@@ -681,4 +682,138 @@ test('MODEL_RUNTIME_PLATFORM_UNSUPPORTED copy is platform-neutral and guides loc
   assert.ok(!/Mac/u.test(zh), `Expected platform-neutral Chinese copy, got: ${zh}`);
   assert.match(en, /CLI/u);
   assert.match(zh, /CLI/u);
+});
+
+test('downloadRuntime supports npm SHA-512 SRI integrity with bounded maxDownloadBytes and rejects mismatches', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'tidehand-sri-download-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+
+  const bytes = new Uint8Array([10, 20, 30, 40, 50, 60]);
+  const sri = `sha512-${createHash('sha512').update(bytes).digest('base64')}`;
+  const sriAsset: RuntimeAsset = {
+    version: '2.5.0',
+    url: 'https://registry.npmjs.org/@opencode/cli-darwin-arm64/-/cli-darwin-arm64-2.5.0.tgz',
+    downloadBytes: 100,
+    maxDownloadBytes: 1024,
+    expandedLimit: 4096,
+    sha256: '',
+    integrity: sri,
+    roots: ['package'],
+    entry: 'package/bin/opencode',
+    executables: {},
+  };
+
+  const okFile = join(dir, 'ok.tgz');
+  await downloadRuntime(
+    sriAsset,
+    okFile,
+    async () => new Response(bytes, { headers: { 'content-length': String(bytes.byteLength) } }),
+    new AbortController().signal,
+    () => {},
+  );
+  assert.deepEqual(await readFile(okFile), Buffer.from(bytes));
+
+  // Corrupt payload fails closed with MODEL_RUNTIME_VERIFICATION_FAILED.
+  const badFile = join(dir, 'bad.tgz');
+  await assert.rejects(
+    downloadRuntime(
+      sriAsset,
+      badFile,
+      async () => new Response(new Uint8Array([10, 20, 30, 40, 50, 99])),
+      new AbortController().signal,
+      () => {},
+    ),
+    { code: 'MODEL_RUNTIME_VERIFICATION_FAILED' },
+  );
+
+  // Oversize payload beyond maxDownloadBytes fails closed.
+  const bigFile = join(dir, 'big.tgz');
+  await assert.rejects(
+    downloadRuntime(
+      { ...sriAsset, maxDownloadBytes: 4 },
+      bigFile,
+      async () => new Response(bytes),
+      new AbortController().signal,
+      () => {},
+    ),
+    { code: 'MODEL_RUNTIME_VERIFICATION_FAILED' },
+  );
+});
+
+test('createRuntimeManager prefers latest verified upstream asset on first install and falls back to pinned baseline on failure', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'tidehand-latest-first-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+
+  const makeArchive = async (label: string) => {
+    const src = join(dir, `src-${label}`);
+    await mkdir(join(src, 'pi'), { recursive: true });
+    await writeFile(join(src, 'pi', 'pi'), `#!/bin/sh\necho ${label}\n`, { mode: 0o755 });
+    const tgz = join(dir, `${label}.tar.gz`);
+    await create({ file: tgz, cwd: src, gzip: true }, ['pi']);
+    return new Uint8Array(await readFile(tgz));
+  };
+
+  const pinnedBytes = await makeArchive('1.6.1');
+  const latestBytes = await makeArchive('1.9.0');
+  const pinnedAsset: RuntimeAsset = {
+    ...assetFor(pinnedBytes),
+    version: '1.6.1',
+    url: 'https://github.com/org/pi-1.6.1.tgz',
+  };
+  const latestAsset: RuntimeAsset = {
+    ...assetFor(latestBytes),
+    version: '1.9.0',
+    url: 'https://github.com/org/pi-1.9.0.tgz',
+    sha256: '',
+    integrity: `sha512-${createHash('sha512').update(latestBytes).digest('base64')}`,
+    maxDownloadBytes: 1024 * 1024,
+    executables: {},
+  };
+
+  // Case 1: Latest upstream asset succeeds verification -> installed directly on first run.
+  const processes = new ChildProcesses();
+  t.after(() => processes.close());
+  const root1 = join(dir, 'mgr-latest');
+  const mgr1 = createRuntimeManager({
+    root: root1,
+    processes,
+    development: false,
+    platform: 'darwin',
+    arch: 'arm64',
+    managedAssets: { pi: pinnedAsset },
+    sourcePreference: () => 'managed',
+    loginPaths: async () => [],
+    localCandidates: async () => [],
+    resolveLatestAsset: async () => latestAsset,
+    fetchAsset: async (url) => new Response(url.includes('1.9.0') ? latestBytes : pinnedBytes),
+    probeRuntime: async (_kind, _exe, asset) => asset?.version ?? '1.9.0',
+  });
+  t.after(() => mgr1.close());
+  const res1 = await mgr1.ensure('pi');
+  assert.equal(res1.source, 'managed');
+  assert.equal(res1.version, '1.9.0');
+
+  // Case 2: Latest upstream asset fails probe verification -> automatically falls back to pinned 1.6.1.
+  const root2 = join(dir, 'mgr-fallback');
+  const mgr2 = createRuntimeManager({
+    root: root2,
+    processes,
+    development: false,
+    platform: 'darwin',
+    arch: 'arm64',
+    managedAssets: { pi: pinnedAsset },
+    sourcePreference: () => 'managed',
+    loginPaths: async () => [],
+    localCandidates: async () => [],
+    resolveLatestAsset: async () => latestAsset,
+    fetchAsset: async (url) => new Response(url.includes('1.9.0') ? latestBytes : pinnedBytes),
+    probeRuntime: async (_kind, _exe, asset) => {
+      if (asset?.version === '1.9.0') throw new HostError('MODEL_RUNTIME_INCOMPATIBLE');
+      return asset?.version ?? '1.6.1';
+    },
+  });
+  t.after(() => mgr2.close());
+  const res2 = await mgr2.ensure('pi');
+  assert.equal(res2.source, 'managed');
+  assert.equal(res2.version, '1.6.1');
 });

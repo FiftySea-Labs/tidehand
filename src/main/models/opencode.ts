@@ -13,7 +13,7 @@ import { AcpSessionPool, discoverAcpCatalog, executeAcpTurn } from './acp';
 import { discoverLocalCli } from './acp-bridge';
 import { assertEndpointStatus, endpoint, readLimited } from './network';
 import { piProxy } from './pi-proxy';
-import { executablePath, processEnv, workspace, type ChildProcesses } from './process';
+import { executablePath, processEnv, ProtocolError, workspace, type ChildProcesses } from './process';
 import { buildModelProxyEnv } from './proxy-env';
 import type { ResolveRuntime } from './runtimes/manager';
 import { probeRuntime } from './runtimes/probe';
@@ -48,20 +48,43 @@ function formatOpenCodeModelName(modelId: string, rawName?: string): string {
  */
 export function classifyOpenCodePromptError(error: unknown): RunError {
   if (error instanceof RunError) return error;
-  const raw = error instanceof Error ? error.message : String(error ?? '');
   const details = error instanceof HostError ? record(error.details) : {};
-  const data = record((error as { data?: unknown } | null)?.data ?? details.data);
+  const protocolError = error instanceof ProtocolError ? error : undefined;
+  const raw =
+    protocolError?.protocolMessage ??
+    str(details.protocolMessage) ??
+    (error instanceof Error ? error.message : String(error ?? ''));
+  const data = record(protocolError?.protocolData ?? (error as { data?: unknown } | null)?.data ?? details.data);
   const errorName = str(data.errorName) ?? '';
-  const code = (error as { code?: unknown } | null)?.code;
+  const code =
+    protocolError?.protocolCode ??
+    (typeof details.protocolCode === 'number' ? details.protocolCode : undefined) ??
+    (typeof (error as { code?: unknown } | null)?.code === 'number'
+      ? ((error as { code?: number }).code as number)
+      : undefined);
+  const retryAfterMs =
+    typeof data.retryAfterMs === 'number' && Number.isFinite(data.retryAfterMs) && data.retryAfterMs > 0
+      ? data.retryAfterMs
+      : undefined;
+  const preservedDetails =
+    protocolError || Object.keys(details).length > 0 || retryAfterMs !== undefined
+      ? {
+          ...details,
+          ...(code !== undefined ? { protocolCode: code } : {}),
+          ...(raw && raw !== 'MODEL_PROTOCOL_ERROR' ? { protocolMessage: raw } : {}),
+          ...(errorName ? { errorName } : {}),
+          ...(retryAfterMs !== undefined ? { retryAfterMs } : {}),
+        }
+      : undefined;
   const combined = `${errorName} ${raw}`;
 
   if (errorName === 'provider.free-limit' || /\bFreeUsageLimitError\b|\bfree\s+usage\s+limit\b/iu.test(combined)) {
-    return new RunError('MODEL_OPENCODE_FREE_LIMIT', 'unexecuted', false);
+    return new RunError('MODEL_OPENCODE_FREE_LIMIT', 'unexecuted', false, preservedDetails);
   }
   if (
     /\bnot available in your country\b|\bregion\b.{0,40}\b(?:restricted|unavailable|not supported)\b/iu.test(combined)
   ) {
-    return new RunError('MODEL_OPENCODE_REGION_UNAVAILABLE', 'unexecuted', false);
+    return new RunError('MODEL_OPENCODE_REGION_UNAVAILABLE', 'unexecuted', false, preservedDetails);
   }
   if (
     errorName === 'provider.go-limit' ||
@@ -71,7 +94,7 @@ export function classifyOpenCodePromptError(error: unknown): RunError {
       combined,
     )
   ) {
-    return new RunError('MODEL_QUOTA_EXHAUSTED', 'unexecuted', false);
+    return new RunError('MODEL_QUOTA_EXHAUSTED', 'unexecuted', false, preservedDetails);
   }
   if (
     code === -32000 ||
@@ -80,18 +103,32 @@ export function classifyOpenCodePromptError(error: unknown): RunError {
       combined,
     )
   ) {
-    return new RunError('MODEL_AUTH_FAILED', 'unexecuted', false);
+    return new RunError('MODEL_AUTH_FAILED', 'unexecuted', false, preservedDetails);
   }
   if (isRefusedSessionMessage(combined)) {
-    return new RunError('MODEL_SESSION_REFUSED', 'unexecuted', true);
+    return new RunError('MODEL_SESSION_REFUSED', 'unexecuted', true, preservedDetails);
   }
   if (errorName === 'provider.rate-limit' || /\brate[ _-]?limit|\btoo many requests\b|\b429\b/iu.test(combined)) {
-    return new RunError('MODEL_RATE_LIMITED', 'unexecuted', true);
+    return new RunError('MODEL_RATE_LIMITED', 'unexecuted', true, preservedDetails);
+  }
+  if (
+    (errorName === 'provider.invalid-request' &&
+      /\b(?:deprecated|not found|unknown model|unsupported model|does not exist)\b/iu.test(combined)) ||
+    /\bmodel\b.{0,48}\b(?:has been deprecated|deprecated|not found|does not exist)\b/iu.test(combined)
+  ) {
+    return new RunError('MODEL_NOT_FOUND', 'unexecuted', false, preservedDetails);
+  }
+  if (
+    errorName === 'provider.no-route' ||
+    errorName === 'provider.unavailable' ||
+    /\bmodel unavailable\b|\bservice unavailable\b|\b503\b/iu.test(combined)
+  ) {
+    return new RunError('MODEL_UPSTREAM_TEMPORARY', 'unexecuted', true, preservedDetails);
   }
   if (error instanceof HostError) {
-    return new RunError(error.code, 'failed', false);
+    return new RunError(error.code, 'failed', false, preservedDetails);
   }
-  return new RunError('MODEL_PROVIDER_FAILED', 'failed', false);
+  return new RunError('MODEL_PROVIDER_FAILED', 'failed', false, preservedDetails);
 }
 
 export function createOpenCode(processes: ChildProcesses, root?: string, resolveManaged?: ResolveRuntime): Runtime {

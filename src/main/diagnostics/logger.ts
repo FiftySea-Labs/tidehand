@@ -10,6 +10,7 @@
  * - Disk NDJSON fallback lookup for historical run diagnostics.
  */
 
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { readFileSync } from 'node:fs';
 import {
   LOG_LEVEL_RANK,
@@ -128,6 +129,25 @@ function sanitizeContext(ctx?: LogCorrelationContext): LogCorrelationContext | u
   return Object.keys(clean).length ? clean : undefined;
 }
 
+const logContextStorage = new AsyncLocalStorage<LogCorrelationContext>();
+
+/**
+ * Runs `fn` within an async log correlation scope (for example, binding `runId`,
+ * `executorId`, and `sessionId` for all nested model, MCP, and tool logs).
+ */
+export function withLogContext<T>(ctx: LogCorrelationContext, fn: () => T): T {
+  const outer = logContextStorage.getStore();
+  const merged = sanitizeContext(outer ? { ...outer, ...ctx } : ctx);
+  if (!merged) return fn();
+  return logContextStorage.run(merged, fn);
+}
+
+/** Returns the active async log correlation context, if any. */
+export function getLogContext(): LogCorrelationContext | undefined {
+  const store = logContextStorage.getStore();
+  return store ? { ...store } : undefined;
+}
+
 export class DiagnosticsLogger {
   private readonly writer?: BoundedLogWriter;
   private readonly ringCapacity: number;
@@ -225,7 +245,8 @@ export class DiagnosticsLogger {
     const ts = this.now();
     const stream = routeStream(input.scope, input.stream);
     const proc: LogProc = input.proc ?? 'main';
-    const ctx = sanitizeContext(input.ctx);
+    const ambientCtx = logContextStorage.getStore();
+    const ctx = sanitizeContext(ambientCtx || input.ctx ? { ...ambientCtx, ...input.ctx } : undefined);
     const data = sanitizeDataPayload(input.data);
     const record: LogRecord = {
       seq: ++this.seq,
