@@ -841,6 +841,13 @@ export function createCoreHost(
   });
 
   runtime.onEvent((event, run) => {
+    if (
+      run.request.executor.kind === 'bot' &&
+      typeof run.request.target.sessionId === 'string' &&
+      ((event.type === 'started' && run.request.origin?.kind !== 'channel') || event.type === 'steer_injected')
+    ) {
+      channels.notifyNonImSessionActivity(run.request.target.sessionId);
+    }
     remoteEventBus.emitRunEvent(event.runId, event.seq, event.type, event.payload);
     if (run.request.trigger === 'group_message' && run.request.target.groupChatId && event.type === 'settled') {
       remoteEventBus.emitGroupSessionsChanged(run.request.target.groupChatId, run.request.target.groupSessionId);
@@ -1533,6 +1540,7 @@ export function createCoreHost(
     setLanguage: settings.setLanguage,
     pause,
     resume,
+    onChannelsSystemResume: () => channels.onSystemResume(),
     diagnostics,
     telemetry,
     updates,

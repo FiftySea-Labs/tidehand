@@ -229,6 +229,28 @@ export const zhCNDesktopSettingsRemote = defineTranslation(enDesktopSettingsRemo
   'desktop.settingsRemote.wecom': '企业微信',
   'desktop.settingsRemote.wecom2': '企业微信助手',
   'desktop.settingsRemote.wecomRobot': '企业微信助手',
+  'desktop.settingsRemote.weixin': '个人微信',
+  'desktop.settingsRemote.weixinPersonal': '个人微信',
+  'desktop.settingsRemote.weixinQrBadge': '扫码长轮询',
+  'desktop.settingsRemote.weixinCatalogDesc': '使用个人微信扫码即连，无需配置开放平台应用即可与助手 1v1 私聊。',
+  'desktop.settingsRemote.weixinQrCode': '个人微信授权二维码',
+  'desktop.settingsRemote.weixinScanHint': '使用手机微信扫一扫即可绑定个人账号，零公网配置、本机直连。',
+  'desktop.settingsRemote.weixinScannedConfirm': '已扫码，请在手机微信上确认登录',
+  'desktop.settingsRemote.weixinVerifyRequired': '请输入微信中提示的数字验证码',
+  'desktop.settingsRemote.weixinVerifyRetry': '验证码未通过，请重新输入最新验证码。',
+  'desktop.settingsRemote.weixinVerifyPlaceholder': '输入数字验证码',
+  'desktop.settingsRemote.weixinVerifySubmit': '提交验证码',
+  'desktop.settingsRemote.weixinRescanQr': '重新扫码',
+  'desktop.settingsRemote.weixinDmOnlySummary': '仅支持 1v1 私聊',
+  'desktop.settingsRemote.weixinDmOnlyNote':
+    '个人微信接口仅支持 1v1 私聊；如需群聊助手，请接入企业微信、飞书、Telegram、Slack 或 Discord。',
+  'desktop.settingsRemote.weixinScheduleWindowHint':
+    '受个人微信回复时效限制，若长时间未对话定时推送可能无法送达，在微信发一句消息即可恢复。',
+  'desktop.settingsRemote.weixinQuoteCacheLabel': '引用回复上下文',
+  'desktop.settingsRemote.weixinQuoteCacheDesc':
+    '仅在本地保留最近 20 条已发回复（每条前 1000 字）用于还原微信引用上下文；关闭或解绑即刻清空。',
+  'desktop.settingsRemote.weixinOwnerAutoNote':
+    '在本机扫码后自动认主，无需二次确认；在微信中给助手发一条消息即可激活回复上下文。',
   'desktop.settingsRemote.zeroNetworkRequestsToTidehand':
     '当前对 *.tidehand.app 严格零网络请求；离线提醒可改用飞书 / Telegram 渠道或手机前台查看。',
   'desktop.settingsRemote.zeroRequestsAreSentTo': '启用自建中继后，桌面端与手机端对官方中继零请求。',

@@ -178,6 +178,7 @@ export function LiveForm(
     onSuccess?: (result: unknown) => void;
     label?: string;
     disabled?: boolean;
+    hideSubmit?: boolean;
   }>,
 ) {
   const { t } = useI18n();
@@ -188,16 +189,19 @@ export function LiveForm(
       aria-busy={action.pending() ? 'true' : 'false'}
       onSubmit={(event) => {
         event.preventDefault();
+        if (props.hideSubmit) return;
         void action.execute(props.onSubmit, props.onSuccess);
       }}
     >
       {props.children}
       <ErrorNotice error={action.error()} />
-      <footer>
-        <button type="submit" class="action primary" disabled={props.disabled || action.pending()}>
-          {action.pending() ? t('errors.ui.working') : (props.label ?? t('common.action.save'))}
-        </button>
-      </footer>
+      <Show when={!props.hideSubmit}>
+        <footer>
+          <button type="submit" class="action primary" disabled={props.disabled || action.pending()}>
+            {action.pending() ? t('errors.ui.working') : (props.label ?? t('common.action.save'))}
+          </button>
+        </footer>
+      </Show>
     </form>
   );
 }

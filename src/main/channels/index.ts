@@ -10,7 +10,15 @@ import {
 } from './extended-drivers';
 import { FeishuChannelDriver } from './feishu';
 import { FeishuQrRegistrationManager } from './feishu-registration';
+import {
+  extractInputOptions,
+  formatNumericInputPrompt,
+  formatSensitiveAttentionNotice,
+  isSensitiveAttentionForIm,
+  NumericInteractionRouter,
+} from './numeric-interactions';
 import { redactOutboundText } from './redact';
+import { SameOriginOutboundGuard } from './same-origin-guard';
 import { TelegramChannelDriver } from './telegram';
 import type {
   ChannelDriver,
@@ -22,6 +30,13 @@ import type {
   InboundChannelAction,
   InboundChannelMessage,
 } from './types';
+import {
+  type IlinkFetchLike,
+  validateTencentIlinkBaseUrl,
+  WeixinChannelDriver,
+  WeixinQrRegistrationManager,
+  WeixinRuntimeStore,
+} from './weixin';
 
 export type ChannelDriverFactory = (channel: ChannelRecord) => ChannelDriver;
 
@@ -76,9 +91,44 @@ function parseGroupOverrides(value: unknown): Record<string, string> {
   return out;
 }
 
-const SUPPORTED_PLATFORMS = new Set<ChannelPlatform>(['feishu', 'telegram', 'slack', 'discord', 'dingtalk', 'wecom']);
+const SUPPORTED_PLATFORMS = new Set<ChannelPlatform>([
+  'feishu',
+  'telegram',
+  'slack',
+  'discord',
+  'dingtalk',
+  'wecom',
+  'weixin',
+]);
 
-function defaultDriverFactory(channel: ChannelRecord): ChannelDriver {
+export interface CreateChannelsOptions {
+  weixinFetchImpl?: IlinkFetchLike;
+  weixinQrPollTimeoutMs?: number;
+  weixinPollTimeoutMs?: number;
+  weixinChunkPaceMs?: number;
+  weixinIdlePollDelayMs?: number;
+  weixinRenderQrDataUrl?: (url: string) => Promise<string>;
+}
+
+const STOP_COMMANDS = new Set(['/stop', 'stop', '\u505c\u6b62']);
+const MAX_QUOTE_PROMPT_CHARS = 500;
+const TYPING_KEEPALIVE_MS = 25_000;
+
+function formatQuotedPrompt(message: InboundChannelMessage): string {
+  if (!message.quote) return message.text;
+  const quotedBody = message.quote.text?.trim();
+  const clipped = quotedBody ? Array.from(quotedBody).slice(0, MAX_QUOTE_PROMPT_CHARS).join('') : '';
+  const header = message.quote.title ? `[Quoted message · ${message.quote.title}]` : '[Quoted message]';
+  const body = clipped || '(Earlier message content unavailable)';
+  return `${header}\n${body}\n[/Quoted message]\n\n${message.text}`;
+}
+
+function buildDefaultDriver(
+  channel: ChannelRecord,
+  weixinRuntimeStore: WeixinRuntimeStore,
+  options: CreateChannelsOptions | undefined,
+  onWeixinDeliveryError: (channelId: string, errorCode?: string) => void,
+): ChannelDriver {
   switch (channel.platform) {
     case 'feishu':
       return new FeishuChannelDriver(channel.id);
@@ -92,21 +142,32 @@ function defaultDriverFactory(channel: ChannelRecord): ChannelDriver {
       return new DingTalkChannelDriver(channel.id);
     case 'wecom':
       return new WeComChannelDriver(channel.id);
+    case 'weixin':
+      return new WeixinChannelDriver(channel.id, {
+        runtimeStore: weixinRuntimeStore,
+        fetchImpl: options?.weixinFetchImpl,
+        pollTimeoutMs: options?.weixinPollTimeoutMs,
+        chunkPaceMs: options?.weixinChunkPaceMs,
+        idlePollDelayMs: options?.weixinIdlePollDelayMs,
+        onDeliveryError: (errorCode) => onWeixinDeliveryError(channel.id, errorCode),
+      });
   }
 }
 
 /**
- * Pure-local IM channel orchestrator (Feishu WS + Telegram Long Polling).
- * Enforces DM TOFU owner claiming, strict group @-mention & anti-injection
- * routing (approvals routed only to owner DM + desktop), atomic F10 approval
- * sync, and redacted F15/F19 outbound pushes.
+ * Pure-local IM channel orchestrator (Feishu WS, Telegram Long Polling,
+ * Personal WeChat iLink Long Polling, Slack/Discord/DingTalk/WeCom).
+ * Enforces DM owner binding, strict group @-mention & anti-injection routing,
+ * numeric reply interactions for buttonless platforms, same-origin outbound
+ * isolation, atomic F10 approval sync, and redacted outbound pushes.
  */
 export function createChannels(
   store: Store,
   runs: Runs,
   secrets: DomainSecrets | undefined,
   hooks: ChannelRuntimeHooks,
-  driverFactory: ChannelDriverFactory = defaultDriverFactory,
+  driverFactory?: ChannelDriverFactory,
+  options?: CreateChannelsOptions,
 ) {
   const table = 'channels';
   const cardsTable = 'channel_approval_cards';
@@ -114,6 +175,23 @@ export function createChannels(
   const liveDrivers = new Map<string, ChannelDriver>();
   const seenInbound = new Set<string>();
   const secretCache = new Map<string, string[]>();
+  const activeRunsByChat = new Map<string, Set<string>>();
+  const numericInteractions = new NumericInteractionRouter();
+  const sameOriginGuard = new SameOriginOutboundGuard();
+  const weixinRuntimeStore = new WeixinRuntimeStore(store);
+
+  const updateWeixinDeliveryError = (channelId: string, errorCode?: string) => {
+    const current = store.get<ChannelRecord>(table, channelId);
+    if (!current || current.lastDeliveryError === errorCode) return;
+    store.put<ChannelRecord>(table, {
+      ...current,
+      lastDeliveryError: errorCode,
+      updatedAt: Date.now(),
+    });
+  };
+
+  const resolveDriver: ChannelDriverFactory =
+    driverFactory ?? ((channel) => buildDefaultDriver(channel, weixinRuntimeStore, options, updateWeixinDeliveryError));
 
   function get(channelId: string): ChannelRecord {
     const row = store.get<ChannelRecord>(table, channelId);
@@ -186,12 +264,18 @@ export function createChannels(
       Object.values(credentials).filter((v) => typeof v === 'string' && v.length >= 8),
     );
 
-    const driver = driverFactory(channel);
+    const driver = resolveDriver(channel);
     liveDrivers.set(channel.id, driver);
     try {
       const started = await driver.start(
         credentials,
-        { feishuDomain: channel.feishuDomain },
+        {
+          feishuDomain: channel.feishuDomain,
+          weixinBaseUrl: channel.weixinBaseUrl,
+          weixinQuoteCacheEnabled: channel.weixinQuoteCacheEnabled,
+          bindingEpoch: channel.bindingEpoch,
+          botIdentityId: channel.botIdentity?.id,
+        },
         {
           onStatus: (status, errorCode) => {
             if (liveDrivers.get(channel.id) !== driver) return;
@@ -254,6 +338,70 @@ export function createChannels(
     }
 
     const latest = store.get<ChannelRecord>(table, channel.id)!;
+    const chatKey = `${channel.id}\0${message.chatId}`;
+
+    // 3. Built-in /stop command (immune to quote context).
+    if (STOP_COMMANDS.has(message.text.trim().toLowerCase())) {
+      const runningIds = [...(activeRunsByChat.get(chatKey) ?? [])];
+      if (runningIds.length > 0) {
+        for (const runId of runningIds) {
+          runs.cancel(runId);
+        }
+        await driver
+          .sendText(
+            message.chatId,
+            'Stopped active task.',
+            message.chatType === 'group' ? message.messageId : undefined,
+          )
+          .catch(() => {});
+      } else {
+        await driver
+          .sendText(
+            message.chatId,
+            'No active task to stop.',
+            message.chatType === 'group' ? message.messageId : undefined,
+          )
+          .catch(() => {});
+      }
+      return;
+    }
+
+    // 4. Buttonless numeric interaction reply routing (immune to quote context).
+    const parsedInteraction = numericInteractions.tryParseReply(channel.id, message.chatId, message.text);
+    if (parsedInteraction.matched) {
+      if (parsedInteraction.kind === 'approval') {
+        await handleInboundAction({
+          channelId: channel.id,
+          platform: channel.platform,
+          attentionId: parsedInteraction.attentionId,
+          decision: parsedInteraction.decision,
+          ...(parsedInteraction.rememberForSession ? { rememberForSession: true } : {}),
+          operatorUserId: message.senderId,
+          chatId: message.chatId,
+          messageId: message.messageId,
+        });
+        return;
+      }
+      const record = hooks.getAttention(parsedInteraction.attentionId);
+      if (record && record.status === 'pending' && !isSensitiveAttentionForIm(record.details ?? {})) {
+        const isOwnerOperator = Boolean(latest.ownerUserId) && message.senderId === latest.ownerUserId;
+        if (isOwnerOperator || latest.allowedUsers.includes(message.senderId)) {
+          try {
+            hooks.respondAttention({
+              attentionId: record.id,
+              expectedVersion: record.version,
+              requestId: `channel-input:${channel.id}:${record.id}:${message.senderId}:${message.messageId}`,
+              decision: parsedInteraction.decision,
+              ...(parsedInteraction.answer !== undefined ? { answer: parsedInteraction.answer } : {}),
+            });
+          } catch {
+            // Already settled on desktop/mobile; slot cleanup runs via onAttentionSettled.
+          }
+          return;
+        }
+      }
+    }
+
     const botId =
       (message.chatType === 'group' ? latest.groupBotOverrides?.[message.chatId] : undefined) ?? latest.defaultBotId;
     if (!botId) {
@@ -279,9 +427,11 @@ export function createChannels(
       senderId: message.senderId,
       isOwner,
       replyToMessageId: message.messageId,
+      ...(latest.bindingEpoch ? { bindingEpoch: latest.bindingEpoch } : {}),
       externalChat: true,
     };
 
+    const promptText = formatQuotedPrompt(message);
     let submitted: { runId: string; sessionId: string; messageId: string };
     try {
       submitted = hooks.submitBotMessage({
@@ -289,7 +439,7 @@ export function createChannels(
         sessionKey,
         sessionTitle,
         requestId: `im:${digest([channel.id, message.messageId])}`,
-        text: message.text,
+        text: promptText,
         origin,
       });
     } catch {
@@ -303,12 +453,45 @@ export function createChannels(
       return;
     }
 
+    sameOriginGuard.trackRun(submitted.sessionId, submitted.runId);
+    let chatRuns = activeRunsByChat.get(chatKey);
+    if (!chatRuns) {
+      chatRuns = new Set();
+      activeRunsByChat.set(chatKey, chatRuns);
+    }
+    chatRuns.add(submitted.runId);
+
+    let typingTimer: ReturnType<typeof setInterval> | undefined;
+    if (driver.sendTyping) {
+      void driver.sendTyping(message.chatId, true).catch(() => {});
+      typingTimer = setInterval(() => {
+        const active = liveDrivers.get(channel.id);
+        if (active === driver) {
+          void driver.sendTyping?.(message.chatId, true).catch(() => {});
+        }
+      }, TYPING_KEEPALIVE_MS);
+      typingTimer.unref?.();
+    }
+
     // Await run completion asynchronously without blocking inbound polling.
     void runs
       .wait(submitted.runId)
       .then(async (settledRun) => {
+        if (typingTimer) clearInterval(typingTimer);
+        const canDeliver = sameOriginGuard.canDeliver(submitted.runId);
+        sameOriginGuard.releaseRun(submitted.runId);
+        const runsSet = activeRunsByChat.get(chatKey);
+        runsSet?.delete(submitted.runId);
+        if (runsSet && runsSet.size === 0) activeRunsByChat.delete(chatKey);
+
         const activeDriver = liveDrivers.get(channel.id);
         if (!activeDriver) return;
+        if (activeDriver.sendTyping) {
+          void activeDriver.sendTyping(message.chatId, false).catch(() => {});
+        }
+        // Same-Origin Outbound Isolation invariant: never leak replies back to external IM if non-IM input intervened.
+        if (!canDeliver) return;
+
         const replyText =
           settledRun.status === 'succeeded' || settledRun.status === 'partial'
             ? settledRun.text.trim() || 'Done.'
@@ -323,7 +506,13 @@ export function createChannels(
           )
           .catch(() => {});
       })
-      .catch(() => {});
+      .catch(() => {
+        if (typingTimer) clearInterval(typingTimer);
+        sameOriginGuard.releaseRun(submitted.runId);
+        const runsSet = activeRunsByChat.get(chatKey);
+        runsSet?.delete(submitted.runId);
+        if (runsSet && runsSet.size === 0) activeRunsByChat.delete(chatKey);
+      });
   }
 
   async function handleInboundAction(action: InboundChannelAction): Promise<void> {
@@ -363,9 +552,68 @@ export function createChannels(
    * `pushScheduleApprovals === true` so the owner can approve away from desktop.
    */
   function onAttentionCreated(record: { id: string; runId: string; kind: string; details: Data; expiresAt?: number }) {
-    if (record.kind !== 'approval') return;
+    if (record.kind !== 'approval' && record.kind !== 'input') return;
     const run = runs.get(record.runId);
     if (!run) return;
+
+    if (record.kind === 'input') {
+      if (run.request.origin?.kind !== 'channel') return;
+      const channelId = typeof run.request.origin.channelId === 'string' ? run.request.origin.channelId : '';
+      const channel = channelId ? store.get<ChannelRecord>(table, channelId) : undefined;
+      const driver = channelId ? liveDrivers.get(channelId) : undefined;
+      if (!channel || !driver) return;
+
+      const isGroup = run.request.origin.chatType === 'group';
+      const targetChatId = isGroup
+        ? channel.ownerDmChatId
+        : typeof run.request.origin.chatId === 'string'
+          ? run.request.origin.chatId
+          : channel.ownerDmChatId;
+      if (!targetChatId) return;
+
+      const bot = store.get('bots', run.request.executor.id);
+      const executorName = typeof bot?.name === 'string' ? bot.name : run.request.executor.id;
+
+      // Hard security boundary: never collect secrets or ephemeral privacy values over IM.
+      if (isSensitiveAttentionForIm(record.details ?? {})) {
+        void driver.sendText(targetChatId, formatSensitiveAttentionNotice(executorName)).catch(() => {});
+        return;
+      }
+
+      if (driver.supportsInteractiveCards !== false) return;
+      const question =
+        typeof record.details.question === 'string'
+          ? record.details.question
+          : typeof record.details.prompt === 'string'
+            ? record.details.prompt
+            : typeof record.details.summary === 'string'
+              ? record.details.summary
+              : 'Please reply to continue.';
+      const options = extractInputOptions(record.details ?? {});
+      const allowFreeform = record.details.allowFreeform !== false;
+      const promptText = formatNumericInputPrompt({
+        executorName,
+        question: redactForChannel(channel.id, question),
+        options,
+        allowFreeform,
+      });
+      void driver
+        .sendText(targetChatId, promptText)
+        .then(() => {
+          numericInteractions.register({
+            kind: 'input',
+            attentionId: record.id,
+            channelId: channel.id,
+            chatId: targetChatId,
+            title: question.slice(0, 60),
+            options,
+            allowFreeform,
+            expiresAt: record.expiresAt,
+          });
+        })
+        .catch(() => {});
+      return;
+    }
 
     const toolLabel =
       typeof record.details.toolLabel === 'string'
@@ -405,6 +653,18 @@ export function createChannels(
               runId: run.id,
               groupOrigin: true, // Restrict approval strictly to channel owner.
             });
+            if (driver.supportsInteractiveCards === false) {
+              numericInteractions.register({
+                kind: 'approval',
+                attentionId: record.id,
+                channelId: channel.id,
+                chatId: channel.ownerDmChatId!,
+                title: toolLabel,
+                sessionApprovalEligible: false,
+                groupOrigin: true,
+                expiresAt: record.expiresAt,
+              });
+            }
           })
           .catch(() => {});
       }
@@ -458,23 +718,48 @@ export function createChannels(
           runId: run.id,
           groupOrigin: isGroup,
         });
+        if (driver.supportsInteractiveCards === false) {
+          numericInteractions.register({
+            kind: 'approval',
+            attentionId: record.id,
+            channelId: channel.id,
+            chatId: targetChatId,
+            title: toolLabel,
+            sessionApprovalEligible: canRememberForSession,
+            groupOrigin: isGroup,
+            expiresAt: record.expiresAt,
+          });
+        }
       })
       .catch(() => {});
   }
 
   /**
-   * Called when F10 settles an approval from either desktop or IM so the IM card
-   * immediately updates to its final state.
+   * Called when F10 settles an approval or input from either desktop or IM so
+   * the IM card and numeric reply slots immediately update to their final state.
    */
   function onAttentionSettled(record: { id: string; status: string }) {
-    const binding = store.get<ApprovalCardBinding>(cardsTable, record.id);
-    if (!binding || !binding.messageId) return;
-    const driver = liveDrivers.get(binding.channelId);
+    const removedNumeric = numericInteractions.removeByAttention(record.id);
+    const bindings = store.list<ApprovalCardBinding>(cardsTable).filter((row) => row.attentionId === record.id);
     const resolved = record.status === 'approved' ? 'approved' : record.status === 'denied' ? 'denied' : 'expired';
-    if (driver?.updateApprovalResult) {
-      void driver.updateApprovalResult(binding.chatId, binding.messageId, resolved).catch(() => {});
+    if (bindings.length > 0) {
+      for (const binding of bindings) {
+        const driver = liveDrivers.get(binding.channelId);
+        if (binding.messageId && driver?.updateApprovalResult) {
+          void driver.updateApprovalResult(binding.chatId, binding.messageId, resolved).catch(() => {});
+        }
+        store.remove(cardsTable, binding.id);
+      }
+      return;
     }
-    store.remove(cardsTable, binding.id);
+    if (removedNumeric?.kind === 'input') {
+      const driver = liveDrivers.get(removedNumeric.channelId);
+      const label =
+        resolved === 'approved' ? '[Input Submitted]' : resolved === 'denied' ? '[Input Skipped]' : '[Input Expired]';
+      if (driver) {
+        void driver.sendText(removedNumeric.chatId, label).catch(() => {});
+      }
+    }
   }
 
   /**
@@ -555,7 +840,10 @@ export function createChannels(
         const bot = store.get('bots', defaultBotId);
         if (!bot || bot.archived === true) throw new HostError('BOT_NOT_FOUND');
       }
-      const groupPolicy = (input.groupPolicy ?? previous?.groupPolicy ?? 'mention_only') as ChannelGroupPolicy;
+      const groupPolicy: ChannelGroupPolicy =
+        platform === 'weixin'
+          ? 'disabled'
+          : ((input.groupPolicy ?? previous?.groupPolicy ?? 'mention_only') as ChannelGroupPolicy);
       if (groupPolicy !== 'mention_only' && groupPolicy !== 'disabled') {
         throw new HostError('INVALID_FIELD', { field: 'groupPolicy' });
       }
@@ -566,6 +854,19 @@ export function createChannels(
       if (feishuDomain && feishuDomain !== 'feishu' && feishuDomain !== 'lark') {
         throw new HostError('INVALID_FIELD', { field: 'feishuDomain' });
       }
+      const rawWeixinBaseUrl =
+        platform === 'weixin'
+          ? (optionalText(input.weixinBaseUrl, 'weixinBaseUrl', 400) ?? previous?.weixinBaseUrl)
+          : undefined;
+      const weixinBaseUrl =
+        platform === 'weixin' && rawWeixinBaseUrl ? validateTencentIlinkBaseUrl(rawWeixinBaseUrl).origin : undefined;
+      const weixinQuoteCacheEnabled =
+        platform === 'weixin'
+          ? input.weixinQuoteCacheEnabled === undefined
+            ? (previous?.weixinQuoteCacheEnabled ?? true)
+            : bool(input.weixinQuoteCacheEnabled, 'weixinQuoteCacheEnabled')
+          : undefined;
+      const bindingEpoch = optionalText(input.bindingEpoch, 'bindingEpoch', 120) ?? previous?.bindingEpoch;
       const ownerUserId =
         input.ownerUserId === ''
           ? undefined
@@ -610,6 +911,10 @@ export function createChannels(
           if (secretVal) cleaned.secret = secretVal.trim();
         } else if (platform === 'wecom') {
           cleaned.webhookUrl = text(creds.webhookUrl, 'webhookUrl', 1000).trim();
+        } else if (platform === 'weixin') {
+          cleaned.botToken = text(creds.botToken, 'botToken', 600).trim();
+          const ilinkBotId = optionalText(creds.ilinkBotId, 'ilinkBotId', 200);
+          if (ilinkBotId) cleaned.ilinkBotId = ilinkBotId.trim();
         } else {
           cleaned.botToken = text(creds.botToken, 'botToken', 400).trim();
           const signingSecret = optionalText(creds.signingSecret, 'signingSecret', 400);
@@ -643,12 +948,28 @@ export function createChannels(
           pushScheduleApprovals,
           pushFollowUps,
           feishuDomain,
+          ...(weixinBaseUrl ? { weixinBaseUrl } : {}),
+          ...(weixinQuoteCacheEnabled !== undefined ? { weixinQuoteCacheEnabled } : {}),
+          ...(bindingEpoch ? { bindingEpoch } : {}),
+          ...(previous?.lastDeliveryError && !replacingCredentials
+            ? { lastDeliveryError: previous.lastDeliveryError }
+            : {}),
           botIdentity: previous?.botIdentity,
           secretRef,
           secretNames,
           updatedAt: Date.now(),
         });
       });
+
+      if (platform === 'weixin') {
+        if (weixinQuoteCacheEnabled === false) {
+          weixinRuntimeStore.clearSentCache(saved.id);
+        }
+        if (bindingEpoch && bindingEpoch !== previous?.bindingEpoch) {
+          const ownerChanged = Boolean(previous?.ownerUserId && ownerUserId && previous.ownerUserId !== ownerUserId);
+          weixinRuntimeStore.ensureEpoch(saved.id, bindingEpoch, ownerChanged);
+        }
+      }
 
       if (previous?.secretRef && previous.secretRef !== secretRef) {
         await secrets?.remove(previous.secretRef).catch(() => {});
@@ -709,6 +1030,10 @@ export function createChannels(
     'channels.delete': async (input) => {
       const channel = requested(input);
       await stopDriver(channel.id);
+      numericInteractions.clearChannel(channel.id);
+      if (channel.platform === 'weixin') {
+        weixinRuntimeStore.deleteChannelState(channel.id);
+      }
       store.remove(table, channel.id);
       secretCache.delete(channel.id);
       if (channel.secretRef) await secrets?.remove(channel.secretRef).catch(() => {});
@@ -754,7 +1079,97 @@ export function createChannels(
       const runId = typeof input.runId === 'number' && Number.isFinite(input.runId) ? input.runId : undefined;
       return feishuQr.cancel(runId);
     },
+
+    'channels.weixin.qrBegin': async (input) => {
+      const name = optionalText(input.name, 'name', 120) ?? 'WeChat';
+      const channelId = optionalText(input.channelId, 'channelId', 200);
+      const defaultBotId = optionalText(input.defaultBotId, 'defaultBotId', 200);
+      return weixinQr.begin({
+        channelId,
+        name,
+        defaultBotId,
+        pushSchedules: input.pushSchedules === undefined ? true : bool(input.pushSchedules, 'pushSchedules'),
+        pushScheduleApprovals:
+          input.pushScheduleApprovals === undefined
+            ? false
+            : bool(input.pushScheduleApprovals, 'pushScheduleApprovals'),
+        pushFollowUps: input.pushFollowUps === undefined ? true : bool(input.pushFollowUps, 'pushFollowUps'),
+        weixinQuoteCacheEnabled:
+          input.weixinQuoteCacheEnabled === undefined
+            ? true
+            : bool(input.weixinQuoteCacheEnabled, 'weixinQuoteCacheEnabled'),
+      });
+    },
+
+    'channels.weixin.qrStatus': (input) => {
+      const runId = typeof input.runId === 'number' && Number.isFinite(input.runId) ? input.runId : undefined;
+      return weixinQr.getStatus(runId);
+    },
+
+    'channels.weixin.qrSubmitCode': (input) => {
+      const runId = typeof input.runId === 'number' && Number.isFinite(input.runId) ? input.runId : undefined;
+      const code = text(input.code, 'code', 32);
+      return weixinQr.submitCode(runId, code);
+    },
+
+    'channels.weixin.qrCancel': (input) => {
+      const runId = typeof input.runId === 'number' && Number.isFinite(input.runId) ? input.runId : undefined;
+      return weixinQr.cancel(runId);
+    },
   };
+
+  const weixinQr = new WeixinQrRegistrationManager({
+    fetchImpl: options?.weixinFetchImpl,
+    qrPollTimeoutMs: options?.weixinQrPollTimeoutMs,
+    renderQrDataUrl: options?.weixinRenderQrDataUrl,
+    getLocalTokens: async () => {
+      if (!secrets) return [];
+      const tokens: string[] = [];
+      for (const ch of store.list<ChannelRecord>(table)) {
+        if (ch.platform !== 'weixin' || !ch.secretRef) continue;
+        const raw = await secrets.get(ch.secretRef).catch(() => undefined);
+        if (!raw) continue;
+        try {
+          const parsed = JSON.parse(raw) as { botToken?: string };
+          if (typeof parsed.botToken === 'string' && parsed.botToken.trim()) {
+            tokens.push(parsed.botToken.trim());
+          }
+        } catch {
+          // Ignore malformed legacy entries.
+        }
+      }
+      return tokens.slice(-10);
+    },
+    commitCredentials: async (commit) => {
+      const existing = commit.channelId ? store.get<ChannelRecord>(table, commit.channelId) : undefined;
+      const saved = (await handlers['channels.save']({
+        ...(existing ? { id: existing.id, expectedVersion: existing.version } : {}),
+        platform: 'weixin',
+        name: commit.name,
+        enabled: true,
+        defaultBotId: commit.defaultBotId ?? existing?.defaultBotId ?? '',
+        groupPolicy: 'disabled',
+        pushSchedules: commit.pushSchedules,
+        pushScheduleApprovals: commit.pushScheduleApprovals,
+        pushFollowUps: commit.pushFollowUps,
+        weixinBaseUrl: commit.baseUrl,
+        weixinQuoteCacheEnabled: commit.weixinQuoteCacheEnabled,
+        bindingEpoch: commit.bindingEpoch,
+        ownerUserId: commit.ilinkUserId,
+        ownerDmChatId: commit.ilinkUserId,
+        credentials: {
+          botToken: commit.botToken,
+          ilinkBotId: commit.ilinkBotId,
+        },
+      })) as { id: string };
+      return { id: saved.id };
+    },
+    rollbackChannel: async (channelId) => {
+      const row = store.get<ChannelRecord>(table, channelId);
+      if (!row) return;
+      await handlers['channels.delete']({ id: row.id, expectedVersion: row.version });
+    },
+  });
 
   const feishuQr = new FeishuQrRegistrationManager({
     commitCredentials: async (commit) => {
@@ -792,7 +1207,18 @@ export function createChannels(
 
   async function close(): Promise<void> {
     feishuQr.close();
+    weixinQr.close();
     await Promise.allSettled([...liveDrivers.keys()].map((idKey) => stopDriver(idKey)));
+  }
+
+  function onSystemResume(): void {
+    for (const driver of liveDrivers.values()) {
+      driver.triggerReconnect?.();
+    }
+  }
+
+  function notifyNonImSessionActivity(sessionId: string): string[] {
+    return sameOriginGuard.revokeSession(sessionId);
   }
 
   const outboundBridge: ChannelBridge = {
@@ -867,5 +1293,7 @@ export function createChannels(
     onAttentionCreated,
     onAttentionSettled,
     onRunSettled,
+    onSystemResume,
+    notifyNonImSessionActivity,
   };
 }

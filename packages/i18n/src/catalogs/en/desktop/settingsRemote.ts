@@ -238,6 +238,29 @@ export const enDesktopSettingsRemote = defineMessages('desktop.settingsRemote', 
   'desktop.settingsRemote.wecom': 'WeCom',
   'desktop.settingsRemote.wecom2': 'WeCom',
   'desktop.settingsRemote.wecomRobot': 'WeCom Robot',
+  'desktop.settingsRemote.weixin': 'WeChat',
+  'desktop.settingsRemote.weixinPersonal': 'Personal WeChat',
+  'desktop.settingsRemote.weixinQrBadge': 'QR Scan · Local',
+  'desktop.settingsRemote.weixinCatalogDesc':
+    'Scan with personal WeChat to chat 1:1 with a BOT directly, no developer app needed.',
+  'desktop.settingsRemote.weixinQrCode': 'Personal WeChat QR code',
+  'desktop.settingsRemote.weixinScanHint': 'Scan with WeChat on your phone to connect your personal account directly.',
+  'desktop.settingsRemote.weixinScannedConfirm': 'Scanned — confirm login on your phone',
+  'desktop.settingsRemote.weixinVerifyRequired': 'Enter the numeric verification code shown in WeChat',
+  'desktop.settingsRemote.weixinVerifyRetry': 'Verification code rejected. Enter the latest code from WeChat.',
+  'desktop.settingsRemote.weixinVerifyPlaceholder': 'Verification code',
+  'desktop.settingsRemote.weixinVerifySubmit': 'Submit code',
+  'desktop.settingsRemote.weixinRescanQr': 'Re-scan QR',
+  'desktop.settingsRemote.weixinDmOnlySummary': '1:1 direct chat only',
+  'desktop.settingsRemote.weixinDmOnlyNote':
+    'Personal WeChat supports 1:1 direct chat only. Use WeCom, Feishu, Telegram, Slack, or Discord for group chats.',
+  'desktop.settingsRemote.weixinScheduleWindowHint':
+    'Subject to WeChat reply window limits; send any message in WeChat to reactivate if inactive.',
+  'desktop.settingsRemote.weixinQuoteCacheLabel': 'Quoted reply context',
+  'desktop.settingsRemote.weixinQuoteCacheDesc':
+    'Keep the last 20 sent replies locally (up to 1,000 chars each) so quoting BOT replies restores context. Cleared on unbind.',
+  'desktop.settingsRemote.weixinOwnerAutoNote':
+    'Scanning on this computer automatically binds your WeChat account as owner. Send any message in WeChat to activate reply context.',
   'desktop.settingsRemote.zeroNetworkRequestsToTidehand':
     'Zero network requests to *.tidehand.app. Use Feishu/Telegram channels or foreground refresh for alerts.',
   'desktop.settingsRemote.zeroRequestsAreSentTo': 'Zero requests are sent to the default relay in custom mode.',

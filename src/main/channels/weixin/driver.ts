@@ -1,0 +1,438 @@
+import { randomUUID } from 'node:crypto';
+import { HostError } from '../../../shared/host';
+import { ConnectionRetry } from '../retry';
+import type {
+  ApprovalCardSpec,
+  ChannelBotIdentity,
+  ChannelDriver,
+  ChannelDriverCallbacks,
+  ChannelDriverConfig,
+} from '../types';
+import { IlinkApiClient, type IlinkFetchLike, isValidUpdatesPayload } from './client';
+import { decodeInboundWeixinMessage } from './codec';
+import { chunkWechatText, filterWechatMarkdown } from './markdown';
+import {
+  asWeixinIlinkError,
+  ILINK_DEFAULT_BASE_URL,
+  ILINK_SESSION_EXPIRED_ERRCODE,
+  WeixinIlinkError,
+} from './protocol';
+import type { WeixinRuntimeStore } from './runtime-store';
+
+export interface WeixinDriverOptions {
+  fetchImpl?: IlinkFetchLike;
+  runtimeStore: WeixinRuntimeStore;
+  pollTimeoutMs?: number;
+  chunkPaceMs?: number;
+  idlePollDelayMs?: number;
+  onLog?: (level: 'warn' | 'info', message: string) => void;
+  onDeliveryError?: (errorCode?: string) => void;
+}
+
+const DEFAULT_POLL_TIMEOUT_MS = 35_000;
+const DEFAULT_CHUNK_PACE_MS = 400;
+const DEFAULT_IDLE_POLL_DELAY_MS = 100;
+const TYPING_TICKET_TTL_MS = 10 * 60_000;
+const ERROR_SUMMARY_INTERVAL_MS = 5 * 60_000;
+const ERROR_SUMMARY_EVERY = 60;
+
+/**
+ * Pure-outbound personal WeChat channel driver built on Tencent's iLink Bot API.
+ * Supports persistent sync cursors, per-peer context_token tracking, typing
+ * indicators, Markdown sanitization, paced chunked delivery, transient error
+ * coalescing, and system wake recovery.
+ */
+export class WeixinChannelDriver implements ChannelDriver {
+  readonly supportsInteractiveCards = false;
+
+  private readonly retry = new ConnectionRetry(1_000, 30_000);
+  private readonly typingTickets = new Map<string, { ticket: string; fetchedAt: number }>();
+  private readonly sendChains = new Map<string, Promise<unknown>>();
+  private client?: IlinkApiClient;
+  private bot?: ChannelBotIdentity;
+  private bindingEpoch = 'default';
+  private quoteCacheEnabled = true;
+  private running = false;
+  private generation = 0;
+  private pollAbort?: AbortController;
+  private stopAbort?: AbortController;
+  private callbacks?: ChannelDriverCallbacks;
+  private pollTimeoutMs: number;
+  private readonly chunkPaceMs: number;
+  private readonly idlePollDelayMs: number;
+
+  constructor(
+    private readonly channelId: string,
+    private readonly options: WeixinDriverOptions,
+  ) {
+    this.pollTimeoutMs = options.pollTimeoutMs ?? DEFAULT_POLL_TIMEOUT_MS;
+    this.chunkPaceMs = options.chunkPaceMs ?? DEFAULT_CHUNK_PACE_MS;
+    this.idlePollDelayMs = options.idlePollDelayMs ?? DEFAULT_IDLE_POLL_DELAY_MS;
+  }
+
+  async start(
+    credentials: Record<string, string>,
+    config: ChannelDriverConfig,
+    callbacks: ChannelDriverCallbacks,
+  ): Promise<{ botIdentity?: ChannelBotIdentity }> {
+    const botToken = credentials.botToken?.trim();
+    if (!botToken) throw new HostError('CHANNEL_CREDENTIAL_REQUIRED');
+    await this.stop();
+
+    const baseUrl = config.weixinBaseUrl?.trim() || ILINK_DEFAULT_BASE_URL;
+    this.bindingEpoch = config.bindingEpoch?.trim() || 'default';
+    this.quoteCacheEnabled = config.weixinQuoteCacheEnabled !== false;
+    this.options.runtimeStore.ensureEpoch(this.channelId, this.bindingEpoch);
+
+    this.client = new IlinkApiClient({
+      baseUrl,
+      token: botToken,
+      fetchImpl: this.options.fetchImpl,
+      longPollTimeoutMs: this.pollTimeoutMs,
+    });
+    this.bot = {
+      id: config.botIdentityId || credentials.ilinkBotId?.trim() || 'weixin-bot',
+      name: 'WeChat',
+    };
+    this.callbacks = callbacks;
+    this.stopAbort = new AbortController();
+    this.retry.arm();
+    this.running = true;
+    const gen = ++this.generation;
+    callbacks.onStatus('connecting');
+
+    // Best-effort lifecycle notification; never blocks startup if unsupported or transient.
+    await this.client.notifyStart(this.stopAbort.signal).catch(() => {});
+    if (!this.running || this.generation !== gen) {
+      throw new HostError('CHANNEL_STOPPED');
+    }
+
+    callbacks.onStatus('connected');
+    void this.pollLoop(gen);
+    return { botIdentity: this.bot };
+  }
+
+  /**
+   * Aborts any hung long-poll socket immediately (e.g., after OS sleep/wake)
+   * so the loop reconnects without waiting out a stale 35s socket timeout.
+   */
+  triggerReconnect(): void {
+    if (!this.running) return;
+    this.retry.reset();
+    this.pollAbort?.abort();
+  }
+
+  async stop(): Promise<void> {
+    this.running = false;
+    this.generation += 1;
+    this.retry.cancel();
+    this.pollAbort?.abort();
+    this.pollAbort = undefined;
+    const client = this.client;
+    this.stopAbort?.abort();
+    this.stopAbort = undefined;
+    this.client = undefined;
+    this.typingTickets.clear();
+    if (client) {
+      await client.notifyStop(AbortSignal.timeout(2_000)).catch(() => {});
+    }
+  }
+
+  private async pollLoop(gen: number): Promise<void> {
+    let consecutiveFailures = 0;
+    let lastErrKey = '';
+    let errCount = 0;
+    let lastLogAt = 0;
+
+    const logTransient = (key: string, msg: string) => {
+      const now = Date.now();
+      if (key !== lastErrKey) {
+        if (errCount > 1) {
+          this.options.onLog?.('warn', `WeChat poll previous error repeated ${errCount} times (${lastErrKey})`);
+        }
+        lastErrKey = key;
+        errCount = 1;
+        lastLogAt = now;
+        this.options.onLog?.('warn', msg);
+        return;
+      }
+      errCount += 1;
+      if (errCount % ERROR_SUMMARY_EVERY === 0 || now - lastLogAt >= ERROR_SUMMARY_INTERVAL_MS) {
+        lastLogAt = now;
+        this.options.onLog?.('warn', `${msg} (repeated ${errCount} times)`);
+      }
+    };
+
+    const clearTransient = () => {
+      if (errCount > 1) {
+        this.options.onLog?.('info', `WeChat poll recovered after ${errCount} failures (${lastErrKey})`);
+      }
+      lastErrKey = '';
+      errCount = 0;
+      lastLogAt = 0;
+    };
+
+    while (this.running && this.generation === gen && this.client) {
+      const cursor = this.options.runtimeStore.getCursor(this.channelId, this.bindingEpoch);
+      const pollAbort = new AbortController();
+      this.pollAbort = pollAbort;
+      const onStop = () => pollAbort.abort();
+      this.stopAbort?.signal.addEventListener('abort', onStop, { once: true });
+      const startedAt = Date.now();
+
+      try {
+        const response = await this.client.getUpdates(cursor, pollAbort.signal, this.pollTimeoutMs + 15_000);
+        if (!this.running || this.generation !== gen) break;
+
+        if (!isValidUpdatesPayload(response)) {
+          throw new WeixinIlinkError('WEIXIN_BAD_RESPONSE', 'iLink returned an unreadable getupdates payload.', true);
+        }
+
+        const errcode = typeof response.errcode === 'number' ? response.errcode : undefined;
+        const ret = typeof response.ret === 'number' ? response.ret : undefined;
+        if (
+          errcode === ILINK_SESSION_EXPIRED_ERRCODE ||
+          ret === ILINK_SESSION_EXPIRED_ERRCODE ||
+          ret === 401 ||
+          ret === 403
+        ) {
+          this.running = false;
+          this.callbacks?.onStatus('error', 'WEIXIN_SESSION_EXPIRED');
+          break;
+        }
+        if (ret !== undefined && ret !== 0) {
+          throw new WeixinIlinkError('WEIXIN_PROTOCOL_ERROR', `iLink getupdates returned ret=${ret}`, true, { ret });
+        }
+
+        if (
+          typeof response.longpolling_timeout_ms === 'number' &&
+          Number.isFinite(response.longpolling_timeout_ms) &&
+          response.longpolling_timeout_ms >= 5_000 &&
+          response.longpolling_timeout_ms <= 90_000
+        ) {
+          this.pollTimeoutMs = Math.floor(response.longpolling_timeout_ms);
+        }
+
+        consecutiveFailures = 0;
+        this.retry.reset();
+        clearTransient();
+        this.callbacks?.onStatus('connected');
+
+        const messages = this.client.extractMessages(response);
+        if (typeof response.get_updates_buf === 'string' && response.get_updates_buf !== cursor) {
+          this.options.runtimeStore.setCursor(this.channelId, this.bindingEpoch, response.get_updates_buf);
+        }
+
+        for (let idx = 0; idx < messages.length; idx += 1) {
+          if (!this.running || this.generation !== gen) break;
+          const decoded = decodeInboundWeixinMessage(messages[idx]!, cursor, idx);
+          if (!decoded) continue;
+
+          this.options.runtimeStore.rememberContextToken(
+            this.channelId,
+            this.bindingEpoch,
+            decoded.senderId,
+            decoded.contextToken,
+          );
+          // Inbound user message reactivates the reply window; clear any stale delivery warning.
+          this.options.onDeliveryError?.(undefined);
+
+          if (!decoded.text && decoded.unsupportedMediaKinds.length > 0) {
+            void this.sendText(
+              decoded.senderId,
+              'This message type is not supported yet. Please send text or voice messages.',
+            ).catch(() => {});
+            continue;
+          }
+          if (!decoded.text) continue;
+
+          let resolvedQuote = decoded.quote;
+          if (resolvedQuote && !resolvedQuote.text && resolvedQuote.referencedMessageId && this.quoteCacheEnabled) {
+            const cached = this.options.runtimeStore.lookupSentMessage(
+              this.channelId,
+              this.bindingEpoch,
+              decoded.senderId,
+              resolvedQuote.referencedMessageId,
+            );
+            if (cached) {
+              resolvedQuote = { ...resolvedQuote, text: cached };
+            }
+          }
+
+          await this.callbacks?.onMessage({
+            channelId: this.channelId,
+            platform: 'weixin',
+            messageId: decoded.messageId,
+            chatId: decoded.senderId,
+            chatType: 'dm',
+            senderId: decoded.senderId,
+            text: decoded.text,
+            mentionedBot: true,
+            ...(resolvedQuote ? { quote: resolvedQuote } : {}),
+          });
+        }
+
+        if (this.idlePollDelayMs > 0) {
+          await sleepAbortable(this.idlePollDelayMs, this.stopAbort?.signal);
+        }
+      } catch (error) {
+        if (!this.running || this.generation !== gen) break;
+        const safe = asWeixinIlinkError(error);
+        const elapsed = Date.now() - startedAt;
+
+        // Normal idle long-poll expiration or deliberate wake reconnect resets backoff immediately.
+        if (safe.code === 'WEIXIN_TIMEOUT' && elapsed >= this.pollTimeoutMs / 2) {
+          consecutiveFailures = 0;
+          this.retry.reset();
+          if (this.idlePollDelayMs > 0) {
+            await sleepAbortable(this.idlePollDelayMs, this.stopAbort?.signal);
+          }
+          continue;
+        }
+        if (safe.code === 'WEIXIN_ABORTED' && !this.stopAbort?.signal.aborted) {
+          // Triggered by triggerReconnect() (e.g., OS sleep resume).
+          continue;
+        }
+        if (safe.code === 'WEIXIN_SESSION_EXPIRED') {
+          this.running = false;
+          this.callbacks?.onStatus('error', 'WEIXIN_SESSION_EXPIRED');
+          break;
+        }
+
+        consecutiveFailures += 1;
+        logTransient(`${safe.code}:${safe.message}`, `WeChat poll error (${safe.code}): ${safe.message}`);
+        this.callbacks?.onStatus(consecutiveFailures >= 3 ? 'error' : 'connecting', 'WEIXIN_NETWORK_OFFLINE');
+        await new Promise<void>((resolve) => {
+          if (this.retry.schedule(() => resolve()) === null) resolve();
+        });
+      } finally {
+        this.stopAbort?.signal.removeEventListener('abort', onStop);
+        if (this.pollAbort === pollAbort) this.pollAbort = undefined;
+      }
+    }
+  }
+
+  private enqueueSend<T>(chatId: string, work: () => Promise<T>): Promise<T> {
+    const prev = this.sendChains.get(chatId) ?? Promise.resolve();
+    const next = prev.then(work, work);
+    const cleanup = () => {
+      if (this.sendChains.get(chatId) === next) this.sendChains.delete(chatId);
+    };
+    next.then(cleanup, cleanup);
+    this.sendChains.set(chatId, next);
+    return next;
+  }
+
+  async sendTyping(chatId: string, active: boolean): Promise<void> {
+    const client = this.client;
+    if (!client || !this.running) return;
+    const contextToken = this.options.runtimeStore.getContextToken(this.channelId, this.bindingEpoch, chatId);
+    if (!contextToken) return;
+    try {
+      let cached = this.typingTickets.get(chatId);
+      if (!cached || Date.now() - cached.fetchedAt > TYPING_TICKET_TTL_MS) {
+        const ticket = await client.getTypingTicket(chatId, contextToken, this.stopAbort?.signal);
+        cached = { ticket, fetchedAt: Date.now() };
+        this.typingTickets.set(chatId, cached);
+      }
+      await client.sendTyping(chatId, cached.ticket, active, this.stopAbort?.signal);
+    } catch {
+      this.typingTickets.delete(chatId);
+    }
+  }
+
+  async sendText(chatId: string, rawText: string, _replyToMessageId?: string): Promise<{ messageId?: string }> {
+    return this.enqueueSend(chatId, async () => {
+      const client = this.client;
+      if (!client || !this.running) throw new HostError('CHANNEL_NOT_CONNECTED');
+
+      const contextToken = this.options.runtimeStore.getContextToken(this.channelId, this.bindingEpoch, chatId);
+      if (!contextToken) {
+        this.options.onDeliveryError?.('WEIXIN_REPLY_WINDOW_EXPIRED');
+        throw new HostError('WEIXIN_REPLY_WINDOW_EXPIRED');
+      }
+
+      const cleaned = filterWechatMarkdown(rawText);
+      const chunks = chunkWechatText(cleaned || rawText);
+      if (chunks.length === 0) return {};
+
+      let lastClientId: string | undefined;
+      for (let i = 0; i < chunks.length; i += 1) {
+        const chunk = chunks[i]!;
+        const clientId = randomUUID();
+        try {
+          await client.sendText(
+            {
+              peerId: chatId,
+              text: chunk,
+              contextToken,
+              clientId,
+            },
+            this.stopAbort?.signal,
+          );
+          lastClientId = clientId;
+          if (this.quoteCacheEnabled) {
+            this.options.runtimeStore.recordSentMessage(this.channelId, this.bindingEpoch, chatId, clientId, chunk);
+          }
+          this.options.onDeliveryError?.(undefined);
+        } catch (error) {
+          const safe = asWeixinIlinkError(error);
+          if (safe.code === 'WEIXIN_SESSION_EXPIRED') {
+            this.running = false;
+            this.callbacks?.onStatus('error', 'WEIXIN_SESSION_EXPIRED');
+            throw new HostError('WEIXIN_SESSION_EXPIRED');
+          }
+          if (safe.code === 'WEIXIN_SEND_REJECTED') {
+            this.options.onDeliveryError?.('WEIXIN_REPLY_WINDOW_EXPIRED');
+            throw new HostError('WEIXIN_SEND_REJECTED', { ret: safe.ret });
+          }
+          throw new HostError(safe.code);
+        }
+        if (i + 1 < chunks.length && this.chunkPaceMs > 0) {
+          await sleepAbortable(this.chunkPaceMs, this.stopAbort?.signal);
+        }
+      }
+      return { messageId: lastClientId };
+    });
+  }
+
+  async sendApprovalCard(chatId: string, spec: ApprovalCardSpec): Promise<{ messageId?: string }> {
+    const lines = [
+      `[Approval Required] ${spec.title}`,
+      `BOT: ${spec.executorName}`,
+      ...(spec.sourceLabel ? [`Source: ${spec.sourceLabel}`] : []),
+      spec.summary,
+      '',
+      'Reply with a number:',
+      '1 - Allow once',
+      '2 - Decline',
+      ...(spec.sessionApprovalEligible ? ['3 - Allow for session'] : []),
+    ];
+    return this.sendText(chatId, lines.join('\n'));
+  }
+
+  async updateApprovalResult(
+    chatId: string,
+    _messageId: string,
+    resolved: 'approved' | 'denied' | 'expired',
+  ): Promise<void> {
+    const label = resolved === 'approved' ? 'Approved' : resolved === 'denied' ? 'Declined' : 'Expired';
+    await this.sendText(chatId, `[Approval ${label}]`).catch(() => {});
+  }
+}
+
+function sleepAbortable(ms: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted || ms <= 0) return Promise.resolve();
+  return new Promise<void>((resolve) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      resolve();
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    timer.unref?.();
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
+}
