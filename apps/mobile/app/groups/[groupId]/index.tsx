@@ -32,10 +32,12 @@ import {
 import { resolveClientConnectionIndicator } from '@tidehand/remote-protocol';
 import { useSplitDetailRoot, useTabletShell } from '../../../src/components/AdaptiveTabletShell';
 import { AttentionCard, InteractiveUiBlockCard } from '../../../src/components/AttentionCard';
+import { ChatNavigationSheet } from '../../../src/components/ChatNavigationSheet';
 import { ConnectionDot } from '../../../src/components/ConnectionDot';
 import { GroupInspectorModal } from '../../../src/components/GroupChatModals';
 import { useKeyboardHeight } from '../../../src/components/KeyboardAwareBottomSheet';
 import { LiquidGlassSurface } from '../../../src/components/LiquidGlassSurface';
+import { MobileChatNavPill } from '../../../src/components/MobileChatNavPill';
 import { MobileMentionPalette } from '../../../src/components/MobileMentionPalette';
 import { MobileMentionText } from '../../../src/components/MobileMentionText';
 import { Reicon } from '../../../src/components/Reicon';
@@ -58,6 +60,7 @@ import {
 } from '../../../src/features/security/aclPermissions';
 import { createInitialBottomScrollTracker } from '../../../src/features/bots/initialScrollBottom';
 import { createSessionSwitchGuard, type SessionSwitchGuard } from '../../../src/features/bots/sessionSwitchGuard';
+import { useMobileChatNavigation } from '../../../src/features/bots/useMobileChatNavigation';
 import { tMobile, translateMobile, type MobileLanguage } from '../../../src/i18n';
 import {
   useAttentionStore,
@@ -258,13 +261,39 @@ const GroupChatMessageRow = React.memo(function GroupChatMessageRow(props: {
     runId?: string;
     messageId?: string;
   }) => Promise<void>;
+  trackOutline?: boolean;
+  onContentTopLayout?: (messageId: string, y: number) => void;
+  onHeadingLayout?: (messageId: string, blockIndex: number, y: number) => void;
+  onFoldChange?: (messageId: string, folded: boolean) => void;
 }) {
   const { theme } = useMobileTheme();
   const adaptive = useAdaptiveLayout();
-  const { msg, language } = props;
+  const { msg, language, onContentTopLayout, onHeadingLayout, onFoldChange } = props;
   const [userExpanded, setUserExpanded] = useState(false);
   const [measuredUserLines, setMeasuredUserLines] = useState<number | undefined>(undefined);
   const [botFolded, setBotFolded] = useState(false);
+
+  const handleToggleBotFolded = useCallback(
+    (next: boolean) => {
+      setBotFolded(next);
+      onFoldChange?.(msg.id, next);
+    },
+    [msg.id, onFoldChange],
+  );
+
+  const handleContentRootLayout = useCallback(
+    (y: number) => {
+      onContentTopLayout?.(msg.id, y);
+    },
+    [msg.id, onContentTopLayout],
+  );
+
+  const handleHeadingLayout = useCallback(
+    (blockIndex: number, y: number) => {
+      onHeadingLayout?.(msg.id, blockIndex, y);
+    },
+    [msg.id, onHeadingLayout],
+  );
 
   if (msg.sender.kind === 'system') {
     return (
@@ -396,7 +425,7 @@ const GroupChatMessageRow = React.memo(function GroupChatMessageRow(props: {
     <Pressable onLongPress={() => props.onLongPress(msg)} style={styles.botFlow}>
       {botSummary ? (
         <Pressable
-          onPress={() => setBotFolded(false)}
+          onPress={() => handleToggleBotFolded(false)}
           onLongPress={() => props.onLongPress(msg)}
           accessibilityRole="button"
           style={({ pressed }) => ({
@@ -461,7 +490,7 @@ const GroupChatMessageRow = React.memo(function GroupChatMessageRow(props: {
             <View style={{ marginLeft: 'auto', flexDirection: 'row', alignItems: 'center', gap: 6 }}>
               {canFoldBot ? (
                 <Pressable
-                  onPress={() => setBotFolded(true)}
+                  onPress={() => handleToggleBotFolded(true)}
                   hitSlop={6}
                   style={{
                     paddingHorizontal: 9,
@@ -497,7 +526,12 @@ const GroupChatMessageRow = React.memo(function GroupChatMessageRow(props: {
               ) : null}
             </View>
           </View>
-          <RichMessageContent text={msg.text} language={language} />
+          <RichMessageContent
+            text={msg.text}
+            language={language}
+            onRootLayout={props.trackOutline ? handleContentRootLayout : undefined}
+            onHeadingLayout={props.trackOutline ? handleHeadingLayout : undefined}
+          />
         </>
       )}
       {uiBlocks.map((block, idx) => (
@@ -588,6 +622,7 @@ export default function GroupChatScreen() {
   const [refreshing, setRefreshing] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [voiceListening, setVoiceListening] = useState(false);
+  const [composerFocused, setComposerFocused] = useState(false);
 
   const listRef = useRef<LegendListRef | null>(null);
   const inputRef = useRef<TextInput | null>(null);
@@ -803,28 +838,14 @@ export default function GroupChatScreen() {
     };
   }, [groupScrollKey, messages.length]);
 
-  const handleListScroll = useCallback((e: NativeSyntheticEvent<NativeScrollEvent>) => {
-    if (initialScrollRef.current.isSettling()) {
-      nearBottomRef.current = true;
-      return;
-    }
-    const { contentOffset, contentSize, layoutMeasurement } = e.nativeEvent;
-    const distanceFromBottom = contentSize.height - (contentOffset.y + layoutMeasurement.height);
-    nearBottomRef.current = distanceFromBottom < 120;
-  }, []);
-
-  const handleListScrollBeginDrag = useCallback(() => {
-    initialScrollRef.current.onUserDrag();
-  }, []);
-
-  const handleListContentSizeChange = useCallback(() => {
-    if (!initialScrollRef.current.onContentSizeChange(messages.length)) return;
-    nearBottomRef.current = true;
-    listRef.current?.scrollToEnd({ animated: false });
-  }, [messages.length]);
-
   const anyModalOpen = showInspector || Boolean(actionMsg);
   const chatKeyboardHeight = useKeyboardHeight(!anyModalOpen);
+
+  useEffect(() => {
+    if (anyModalOpen && composerFocused) {
+      setComposerFocused(false);
+    }
+  }, [anyModalOpen, composerFocused]);
   const modalTransitionRef = useRef(createModalTransitionController());
   const [retainedActionMsg, clearRetainedActionMsg] = useRetainedModalValue(actionMsg);
   useEffect(() => {
@@ -851,6 +872,66 @@ export default function GroupChatScreen() {
   const topChromeHeight = insets.top + 56;
   const bottomComposerClearance = (chatKeyboardHeight > 0 ? 86 : Math.max(insets.bottom, 12) + 96) + (replyTo ? 40 : 0);
 
+  const navSourceMessages = useMemo(
+    () =>
+      messages.map((m) => ({
+        id: m.id,
+        role:
+          m.sender.kind === 'user'
+            ? ('user' as const)
+            : m.sender.kind === 'system'
+              ? ('system' as const)
+              : ('assistant' as const),
+        text: m.text,
+        createdAt: m.createdAt,
+        senderLabel: m.sender.kind === 'user' ? m.sender.displayName || undefined : undefined,
+      })),
+    [messages],
+  );
+
+  const handleBeforeGroupNavigate = useCallback(() => {
+    initialScrollRef.current.onUserDrag();
+    nearBottomRef.current = false;
+  }, []);
+
+  const chatNav = useMobileChatNavigation({
+    sessionKey: groupScrollKey,
+    messages: navSourceMessages,
+    listRef,
+    topChromeHeight,
+    topPadding: topChromeHeight + 12,
+    bottomClearance: bottomComposerClearance,
+    keyboardVisible: chatKeyboardHeight > 0 || anyModalOpen,
+    reduceMotion: theme.reduceMotion,
+    onBeforeNavigate: handleBeforeGroupNavigate,
+  });
+
+  const handleListScroll = useCallback(
+    (e: NativeSyntheticEvent<NativeScrollEvent>) => {
+      if (initialScrollRef.current.isSettling()) {
+        nearBottomRef.current = true;
+        chatNav.onScroll(e, { wake: false });
+        return;
+      }
+      const { contentOffset, contentSize, layoutMeasurement } = e.nativeEvent;
+      const distanceFromBottom = contentSize.height - (contentOffset.y + layoutMeasurement.height);
+      nearBottomRef.current = distanceFromBottom < 120;
+      chatNav.onScroll(e);
+    },
+    [chatNav],
+  );
+
+  const handleListScrollBeginDrag = useCallback(() => {
+    initialScrollRef.current.onUserDrag();
+    chatNav.onScrollBeginDrag();
+  }, [chatNav]);
+
+  const handleListContentSizeChange = useCallback(() => {
+    if (!initialScrollRef.current.onContentSizeChange(messages.length)) return;
+    nearBottomRef.current = true;
+    listRef.current?.scrollToEnd({ animated: false });
+  }, [messages.length]);
+
   const handleLongPressMsg = useCallback((msg: MobileGroupMessage) => {
     setActionMsg(msg);
   }, []);
@@ -865,19 +946,34 @@ export default function GroupChatScreen() {
   );
 
   const renderMessage = useCallback(
-    ({ item: msg }: { item: MobileGroupMessage }) => (
-      <View style={centeredColumnStyle}>
-        <GroupChatMessageRow
-          msg={msg}
-          language={language}
-          allowDownloadAttach={allowDownloadAttach}
-          onLongPress={handleLongPressMsg}
-          onDownloadAttachment={downloadAttachment}
-          onSubmitA2ui={submitA2uiAction}
-        />
-      </View>
-    ),
-    [allowDownloadAttach, centeredColumnStyle, downloadAttachment, handleLongPressMsg, language, submitA2uiAction],
+    ({ item: msg }: { item: MobileGroupMessage }) => {
+      const trackOutline = msg.sender.kind === 'bot' && chatNav.getOutlineForMessage(msg.id).length >= 2;
+      return (
+        <View style={centeredColumnStyle} onLayout={(e) => chatNav.onRowLayout(msg.id, e.nativeEvent.layout.height)}>
+          <GroupChatMessageRow
+            msg={msg}
+            language={language}
+            allowDownloadAttach={allowDownloadAttach}
+            onLongPress={handleLongPressMsg}
+            onDownloadAttachment={downloadAttachment}
+            onSubmitA2ui={submitA2uiAction}
+            trackOutline={trackOutline}
+            onContentTopLayout={chatNav.onContentTopLayout}
+            onHeadingLayout={chatNav.onHeadingLayout}
+            onFoldChange={chatNav.onMessageFoldChange}
+          />
+        </View>
+      );
+    },
+    [
+      allowDownloadAttach,
+      centeredColumnStyle,
+      chatNav,
+      downloadAttachment,
+      handleLongPressMsg,
+      language,
+      submitA2uiAction,
+    ],
   );
 
   // Keep LegendList contentContainer full-width so touch/trackpad scrolling anywhere
@@ -960,6 +1056,34 @@ export default function GroupChatScreen() {
       return true;
     },
     isFocused && !anyModalOpen && writable,
+  );
+
+  useKeyCommand(
+    'prevTurn',
+    () => {
+      if (!isFocused || anyModalOpen || composerFocused || chatNav.getSheetState().open) return false;
+      return chatNav.stepTurn(-1);
+    },
+    isFocused && !anyModalOpen && !composerFocused,
+  );
+
+  useKeyCommand(
+    'nextTurn',
+    () => {
+      if (!isFocused || anyModalOpen || composerFocused || chatNav.getSheetState().open) return false;
+      return chatNav.stepTurn(1);
+    },
+    isFocused && !anyModalOpen && !composerFocused,
+  );
+
+  useKeyCommand(
+    'toggleOutline',
+    () => {
+      if (!isFocused || anyModalOpen) return false;
+      chatNav.toggleSheet();
+      return true;
+    },
+    isFocused && !anyModalOpen,
   );
 
   return (
@@ -1079,6 +1203,8 @@ export default function GroupChatScreen() {
             </Pressable>
           </View>
         </View>
+
+        <MobileChatNavPill controller={chatNav} topOffset={topChromeHeight} language={language} />
 
         {/* Floating composer dock — toggle KeyboardStickyView `enabled` instead of swapping container types */}
         <KeyboardStickyView
@@ -1225,6 +1351,8 @@ export default function GroupChatScreen() {
                   ref={inputRef}
                   value={composerKit.trackedMentions.length === 0 ? draft : undefined}
                   style={[styles.input, { color: theme.colors.text, fontSize: theme.typography.base + 1 }]}
+                  onFocus={() => setComposerFocused(true)}
+                  onBlur={() => setComposerFocused(false)}
                   onChangeText={composerKit.onChangeText}
                   onSelectionChange={(e) => {
                     const { start, end } = e.nativeEvent.selection;
@@ -1492,6 +1620,8 @@ export default function GroupChatScreen() {
         }}
         onClose={() => setShowInspector(false)}
       />
+
+      <ChatNavigationSheet controller={chatNav} language={language} />
     </View>
   );
 }

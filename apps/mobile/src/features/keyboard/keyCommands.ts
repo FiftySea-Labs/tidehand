@@ -16,6 +16,9 @@ export type TideHandKeyCommandId =
   | 'search'
   | 'toggleSidebar'
   | 'newSession'
+  | 'prevTurn'
+  | 'nextTurn'
+  | 'toggleOutline'
   | 'tabBots'
   | 'tabFlows'
   | 'tabInbox'
@@ -27,6 +30,9 @@ export const ALL_TIDEHAND_KEY_COMMANDS: readonly TideHandKeyCommandId[] = [
   'search',
   'toggleSidebar',
   'newSession',
+  'prevTurn',
+  'nextTurn',
+  'toggleOutline',
   'tabBots',
   'tabFlows',
   'tabInbox',

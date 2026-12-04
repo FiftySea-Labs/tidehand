@@ -23,6 +23,7 @@ import type { A2uiSurfaceActionInput, MobileAttentionItem } from '../features/at
 import type { MobileChatAttachment, MobileChatMessage, MobileFailedRunSummary } from '../features/bots/botChatStore';
 import type { MobileControlActionRecord } from '../features/bots/controlAndInsightsStore';
 import type { MobileStreamingMode } from '../features/bots/modelSelection';
+import type { MobileChatNavController } from '../features/bots/useMobileChatNavigation';
 import type { MobileArtifactRecord, MobileTurnChangeSetSummary } from '../features/files/diffAndFilesStore';
 import { formatRemoteErrorMessage } from '../features/security/aclPermissions';
 import { tMobile, translateMobile, type MobileLanguage } from '../i18n';
@@ -82,13 +83,39 @@ const BotChatMessageRow = React.memo(function BotChatMessageRow(props: {
   onOpenDiff: (changeSetId: string) => void;
   onUndoControlAction: (actionId: string) => Promise<void>;
   onNotice: (text: string) => void;
+  trackOutline?: boolean;
+  onContentTopLayout?: (messageId: string, y: number) => void;
+  onHeadingLayout?: (messageId: string, blockIndex: number, y: number) => void;
+  onFoldChange?: (messageId: string, folded: boolean) => void;
 }) {
   const { theme } = useMobileTheme();
-  const { msg, language } = props;
+  const { msg, language, onContentTopLayout, onHeadingLayout, onFoldChange } = props;
   const [delegationExpanded, setDelegationExpanded] = useState(false);
   const [userExpanded, setUserExpanded] = useState(false);
   const [measuredUserLines, setMeasuredUserLines] = useState<number | undefined>(undefined);
   const [assistantFolded, setAssistantFolded] = useState(false);
+
+  const handleToggleAssistantFolded = useCallback(
+    (next: boolean) => {
+      setAssistantFolded(next);
+      onFoldChange?.(msg.id, next);
+    },
+    [msg.id, onFoldChange],
+  );
+
+  const handleContentRootLayout = useCallback(
+    (y: number) => {
+      onContentTopLayout?.(msg.id, y);
+    },
+    [msg.id, onContentTopLayout],
+  );
+
+  const handleHeadingLayout = useCallback(
+    (blockIndex: number, y: number) => {
+      onHeadingLayout?.(msg.id, blockIndex, y);
+    },
+    [msg.id, onHeadingLayout],
+  );
 
   if (msg.kind === 'delegation_result' && msg.delegation) {
     const d = msg.delegation;
@@ -322,7 +349,7 @@ const BotChatMessageRow = React.memo(function BotChatMessageRow(props: {
     <Pressable onLongPress={() => props.onLongPress(msg)} style={[styles.messageRow, styles.assistantFlow]}>
       {assistantSummary ? (
         <Pressable
-          onPress={() => setAssistantFolded(false)}
+          onPress={() => handleToggleAssistantFolded(false)}
           onLongPress={() => props.onLongPress(msg)}
           accessibilityRole="button"
           style={({ pressed }) => ({
@@ -387,7 +414,7 @@ const BotChatMessageRow = React.memo(function BotChatMessageRow(props: {
             >
               {canFoldAssistant ? (
                 <Pressable
-                  onPress={() => setAssistantFolded(true)}
+                  onPress={() => handleToggleAssistantFolded(true)}
                   hitSlop={6}
                   style={{
                     paddingHorizontal: 9,
@@ -423,7 +450,12 @@ const BotChatMessageRow = React.memo(function BotChatMessageRow(props: {
               ) : null}
             </View>
           ) : null}
-          <RichMessageContent text={msg.text} language={language} />
+          <RichMessageContent
+            text={msg.text}
+            language={language}
+            onRootLayout={props.trackOutline ? handleContentRootLayout : undefined}
+            onHeadingLayout={props.trackOutline ? handleHeadingLayout : undefined}
+          />
         </>
       )}
       {(msg.uiBlocks ?? []).map((block, idx) => (
@@ -510,6 +542,7 @@ const BotLiveStreamFooter = React.memo(function BotLiveStreamFooter(props: {
   onInspectFailedRun?: (runId: string) => void;
   onDismissFailedRun?: (runId: string) => void;
   onNotice: (text: string) => void;
+  navController?: MobileChatNavController;
 }) {
   const { theme } = useMobileTheme();
   const sessionStream = useSessionStream(props.sessionId);
@@ -850,6 +883,7 @@ export interface BotChatMessageListProps {
   onInspectFailedRun?: (runId: string) => void;
   onDismissFailedRun?: (runId: string) => void;
   onNotice: (text: string) => void;
+  navController?: MobileChatNavController;
 }
 
 /**
@@ -884,6 +918,14 @@ export const BotChatMessageList = React.memo(function BotChatMessageList(props: 
     [adaptive.isWide, adaptive.readingMaxWidth],
   );
 
+  const navController = props.navController;
+
+  useEffect(() => {
+    if (!props.hasMore) {
+      navController?.onListHeaderLayout(0);
+    }
+  }, [navController, props.hasMore]);
+
   const renderMessage = useCallback(
     ({ item: msg }: { item: MobileChatMessage }) => {
       const msgArtifacts = msg.runId ? props.artifactsByRun[msg.runId] : undefined;
@@ -891,8 +933,14 @@ export const BotChatMessageList = React.memo(function BotChatMessageList(props: 
         props.artifactDownloadProgress && msgArtifacts?.some((a) => a.id === props.artifactDownloadProgress?.artifactId)
           ? props.artifactDownloadProgress
           : null;
+      const trackOutline = Boolean(
+        navController && msg.role === 'assistant' && navController.getOutlineForMessage(msg.id).length >= 2,
+      );
       return (
-        <View style={centeredColumnStyle}>
+        <View
+          style={centeredColumnStyle}
+          onLayout={navController ? (e) => navController.onRowLayout(msg.id, e.nativeEvent.layout.height) : undefined}
+        >
           <BotChatMessageRow
             msg={msg}
             language={props.language}
@@ -915,6 +963,10 @@ export const BotChatMessageList = React.memo(function BotChatMessageList(props: 
             onOpenDiff={props.onOpenDiff}
             onUndoControlAction={props.onUndoControlAction}
             onNotice={props.onNotice}
+            trackOutline={trackOutline}
+            onContentTopLayout={navController?.onContentTopLayout}
+            onHeadingLayout={navController?.onHeadingLayout}
+            onFoldChange={navController?.onMessageFoldChange}
           />
         </View>
       );
@@ -923,6 +975,7 @@ export const BotChatMessageList = React.memo(function BotChatMessageList(props: 
       adaptive.isWide,
       adaptive.userBubbleMaxWidth,
       centeredColumnStyle,
+      navController,
       props.actionsByRunId,
       props.allowDownloadAttach,
       props.artifactDownloadProgress,
@@ -946,7 +999,10 @@ export const BotChatMessageList = React.memo(function BotChatMessageList(props: 
   const listHeader = useMemo(() => {
     if (!props.hasMore) return null;
     return (
-      <View style={centeredColumnStyle}>
+      <View
+        style={centeredColumnStyle}
+        onLayout={navController ? (e) => navController.onListHeaderLayout(e.nativeEvent.layout.height) : undefined}
+      >
         <Pressable
           onPress={props.onLoadOlder}
           disabled={props.loadingOlder}
@@ -960,6 +1016,7 @@ export const BotChatMessageList = React.memo(function BotChatMessageList(props: 
     );
   }, [
     centeredColumnStyle,
+    navController,
     props.hasMore,
     props.language,
     props.loadingOlder,

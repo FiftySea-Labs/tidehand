@@ -136,6 +136,9 @@ public final class TideHandKeyCommandHostView: ExpoView {
             ("search", "k", [.command], zh ? "搜索" : "Search"),
             ("toggleSidebar", "\\", [.command], zh ? "切换侧边栏" : "Toggle Sidebar"),
             ("newSession", "n", [.command], zh ? "新建会话" : "New Session"),
+            ("prevTurn", UIKeyCommand.inputUpArrow, [.alternate], zh ? "上一轮对话" : "Previous Turn"),
+            ("nextTurn", UIKeyCommand.inputDownArrow, [.alternate], zh ? "下一轮对话" : "Next Turn"),
+            ("toggleOutline", "o", [.command, .shift], zh ? "目录与轮次导航" : "Outline & Turns"),
             ("tabBots", "1", [.command], zh ? "助手" : "BOTs"),
             ("tabFlows", "2", [.command], zh ? "流程" : "Flows"),
             ("tabInbox", "3", [.command], zh ? "待处理" : "Inbox"),
@@ -152,8 +155,8 @@ public final class TideHandKeyCommandHostView: ExpoView {
         propertyList: spec.id
       )
       // Only request priority over system behavior for explicit Command-modified shortcuts;
-      // never steal unmodified Escape from CJK / kana IME candidate composition.
-      if #available(iOS 15.0, *), !spec.modifiers.isEmpty {
+      // never steal unmodified Escape from IME composition or Option+Up/Down from text editors.
+      if #available(iOS 15.0, *), !spec.modifiers.isEmpty && spec.modifiers.contains(.command) {
         cmd.wantsPriorityOverSystemBehavior = true
       }
       return cmd
@@ -163,6 +166,11 @@ public final class TideHandKeyCommandHostView: ExpoView {
   @objc private func handleKeyCommand(_ sender: UIKeyCommand) {
     guard let commandId = sender.propertyList as? String else { return }
     if commandId == "escape" && hasActiveMarkedText() {
+      return
+    }
+    if (commandId == "prevTurn" || commandId == "nextTurn"),
+       let hostWindow = window,
+       Self.findActiveTextInput(in: hostWindow) != nil {
       return
     }
     onKeyCommand(["command": commandId])

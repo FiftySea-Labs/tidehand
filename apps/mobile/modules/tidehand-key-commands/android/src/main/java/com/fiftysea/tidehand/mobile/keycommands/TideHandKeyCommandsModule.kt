@@ -13,6 +13,7 @@ import android.view.View
 import android.view.Window
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
+import android.widget.EditText
 import expo.modules.kotlin.AppContext
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
@@ -41,10 +42,22 @@ internal fun resolveHardwareKeyCommand(event: KeyEvent, modalOnly: Boolean): Str
   if (event.action != KeyEvent.ACTION_DOWN || event.repeatCount != 0) {
     return null
   }
+  val hasPrimaryModifier = event.isCtrlPressed || event.isMetaPressed
+  if (!modalOnly) {
+    if (event.isAltPressed && !hasPrimaryModifier && !event.isShiftPressed) {
+      return when (event.keyCode) {
+        KeyEvent.KEYCODE_DPAD_UP -> "prevTurn"
+        KeyEvent.KEYCODE_DPAD_DOWN -> "nextTurn"
+        else -> null
+      }
+    }
+    if (hasPrimaryModifier && event.isShiftPressed && !event.isAltPressed && event.keyCode == KeyEvent.KEYCODE_O) {
+      return "toggleOutline"
+    }
+  }
   if (event.isShiftPressed || event.isAltPressed) {
     return null
   }
-  val hasPrimaryModifier = event.isCtrlPressed || event.isMetaPressed
   if (!hasPrimaryModifier && event.keyCode == KeyEvent.KEYCODE_ESCAPE) {
     return "escape"
   }
@@ -171,6 +184,9 @@ class TideHandKeyCommandHostView(
 
   private fun handleWindowKeyEvent(event: KeyEvent): Boolean {
     val command = resolveHardwareKeyCommand(event, modalOnly = false) ?: return false
+    if ((command == "prevTurn" || command == "nextTurn") && attachedWindow?.currentFocus is EditText) {
+      return false
+    }
     onKeyCommand(mapOf("command" to command))
     return command != "escape"
   }
