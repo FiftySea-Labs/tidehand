@@ -881,3 +881,85 @@ test('P1-4 Skills settings: discovery, owner-UI-only install block, asymmetric c
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('app_settings_discover exposes targets and open_settings_link validates precision anchors and focus actions', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'tidehand-settings-link-targets-'));
+  const outputs: Record<string, Data> = {};
+
+  const harness = makeHarness(dir, async (execution: Execution) => {
+    const attemptId = execution.attempt({ source: 'test' });
+    outputs.discover = (await execution.callTool(attemptId, 'd1', TOOL_CALL_NAME, {
+      name: 'app_settings_discover',
+      arguments: { query: 'appearance' },
+    })) as Data;
+    outputs.validTarget = (await execution.callTool(attemptId, 'l1', TOOL_CALL_NAME, {
+      name: 'open_settings_link',
+      arguments: {
+        page: 'appearance',
+        target: 'appearance.reduceMotion',
+        reason: 'Adjust Reduce Motion setting',
+      },
+    })) as Data;
+    outputs.crossPageTarget = (await execution.callTool(attemptId, 'l2', TOOL_CALL_NAME, {
+      name: 'open_settings_link',
+      arguments: {
+        page: 'general',
+        target: 'appearance.reduceMotion',
+        reason: 'Cross-page target should degrade cleanly',
+      },
+    })) as Data;
+    outputs.focusCred = (await execution.callTool(attemptId, 'l3', TOOL_CALL_NAME, {
+      name: 'open_settings_link',
+      arguments: {
+        page: 'models',
+        focus: 'conn-ds',
+        action: 'focus_credential',
+        reason: 'Enter DeepSeek API key',
+      },
+    })) as Data;
+    return { text: 'Links rendered' };
+  });
+
+  try {
+    const bot = harness.domains.handlers['bots.save']({ name: 'GuideBot', role: 'Assistant' }) as { id: string };
+    const sent = harness.domains.handlers['conversations.send']({
+      botId: bot.id,
+      requestId: 'req-link-targets',
+      text: 'Where do I configure reduce motion and my DeepSeek API key?',
+    }) as { runId: string; sessionId: string };
+    const settled = await waitForRunSettled(harness.runtime, sent.runId);
+    assert.equal(settled.status, 'succeeded', `Run failed: ${settled.error}`);
+
+    const matchedPlaces = (outputs.discover?.matchedPlaces as Array<{ id: string; targets?: string[] }>) ?? [];
+    const appearancePlace = matchedPlaces.find((p) => p.id === 'appearance');
+    assert.ok(appearancePlace?.targets?.includes('appearance.reduceMotion'));
+
+    assert.equal(outputs.validTarget?.settingsPath, 'settings/appearance?target=appearance.reduceMotion');
+    assert.equal(outputs.validTarget?.target, 'appearance.reduceMotion');
+    assert.equal(outputs.validTarget?.targetAccepted, true);
+
+    assert.equal(outputs.crossPageTarget?.settingsPath, 'settings/general');
+    assert.equal(outputs.crossPageTarget?.target, undefined);
+    assert.equal(outputs.crossPageTarget?.targetAccepted, false);
+
+    assert.equal(outputs.focusCred?.settingsPath, 'settings/models?focus=conn-ds&action=focus_credential');
+
+    const actions = harness.domains.handlers['controlActions.list']({
+      botId: bot.id,
+      sessionId: sent.sessionId,
+    }) as ControlActionRecord[];
+    assert.ok(
+      actions.some(
+        (a) => a.kind === 'settings_link' && a.settingsPath === 'settings/appearance?target=appearance.reduceMotion',
+      ),
+    );
+    assert.ok(
+      actions.some(
+        (a) => a.kind === 'settings_link' && a.settingsPath === 'settings/models?focus=conn-ds&action=focus_credential',
+      ),
+    );
+  } finally {
+    await harness.cleanup();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

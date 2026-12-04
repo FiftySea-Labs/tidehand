@@ -261,7 +261,134 @@ export function findSettingsPlace(id: SettingsPlaceId): SettingsPlace {
 }
 
 const SAFE_SETTINGS_QUERY_PARAM_RE = /^[A-Za-z0-9._:-]{1,96}$/;
+const SAFE_SETTINGS_ANCHOR_RE = /^[A-Za-z0-9._-]{1,96}$/;
 const ALLOWED_SETTINGS_QUERY_KEYS = new Set(['target', 'expand', 'focus', 'action']);
+
+/**
+ * Authoritative per-page DOM anchor IDs (`data-setting-target`) shared between
+ * the main-process AI settings tools (`app_settings_discover` / `open_settings_link`)
+ * and the desktop Settings search registry.
+ */
+export const SETTINGS_PLACE_ANCHORS: Readonly<Record<SettingsPlaceId, readonly string[]>> = {
+  overview: ['overview.root'],
+  general: [
+    'general.language',
+    'general.keepRunningInBackground',
+    'general.preventSleepDuringRuns',
+    'general.launchAtLogin',
+  ],
+  appearance: [
+    'appearance.mode',
+    'appearance.colorTheme',
+    'appearance.accentColor',
+    'appearance.appIcon',
+    'appearance.fontSize',
+    'appearance.density',
+    'appearance.interfaceFont',
+    'appearance.codeFont',
+    'appearance.highContrast',
+    'appearance.reduceMotion',
+    'appearance.customThemes',
+  ],
+  notifications: [
+    'notifications.approval',
+    'notifications.completion',
+    'notifications.failure',
+    'notifications.sound',
+    'notifications.summarize',
+    'notifications.quietHours',
+  ],
+  shortcuts: [
+    'shortcuts.list',
+    'shortcuts.item.search',
+    'shortcuts.item.toggleSidebar',
+    'shortcuts.item.toggleInspector',
+    'shortcuts.item.newItem',
+    'shortcuts.item.findInChat',
+    'shortcuts.item.switchHost',
+  ],
+  models: ['models.providers', 'models.defaultModel'],
+  routes: ['routes.defaultModels', 'routes.subagentAuxiliary', 'routes.handoff'],
+  runtimes: ['runtimes.list', 'runtimes.autoCheck', 'runtimes.autoUpdate'],
+  voice: ['voice.root', 'voice.hotwords', 'voice.microphone'],
+  usage: ['usage.summary', 'usage.budget'],
+  skills: ['skills.root'],
+  mcp: ['mcp.root'],
+  browser: ['local.browser', 'local.webSearch'],
+  channels: ['channels.list', 'channels.webhooks'],
+  remote: ['remote.access', 'remote.pairing', 'remote.audit'],
+  permissions: [
+    'permissions.remoteChatContent',
+    'permissions.authorizedFolders',
+    'permissions.savedApprovalRules',
+    'permissions.encryptedVault',
+  ],
+  data: ['data.location', 'data.botWorkspaces', 'data.portableZip', 'data.workspaceBackups'],
+  updates: ['updates.status', 'updates.channel', 'updates.autoCheck', 'updates.autoDownload', 'updates.autoInstall'],
+  diagnostics: [
+    'diagnostics.health',
+    'diagnostics.logLevel',
+    'diagnostics.developerMode',
+    'diagnostics.export',
+    'diagnostics.telemetry',
+  ],
+};
+
+export function getAnchorsForSettingsPlace(placeId: SettingsPlaceId): readonly string[] {
+  return SETTINGS_PLACE_ANCHORS[placeId] ?? [];
+}
+
+export function isKnownSettingsAnchorForPlace(placeId: SettingsPlaceId, anchorId: string): boolean {
+  return getAnchorsForSettingsPlace(placeId).includes(anchorId);
+}
+
+/**
+ * Builds a validated desktop Settings route path with optional query parameters
+ * for precision anchor scrolling, entity focusing, and modal actions.
+ * Unknown or cross-page targets are dropped safely so navigation still opens the page.
+ */
+export function buildSettingsRoutePath(
+  placeId: SettingsPlaceId,
+  options?: {
+    target?: string;
+    expand?: string;
+    focus?: string;
+    action?: 'add' | 'focus_credential';
+  },
+): { path: string; targetAccepted: boolean } {
+  const place = findSettingsPlace(placeId);
+  const query = new URLSearchParams();
+  let targetAccepted = false;
+
+  if (options?.target) {
+    const candidate = options.target.trim();
+    if (SAFE_SETTINGS_ANCHOR_RE.test(candidate) && isKnownSettingsAnchorForPlace(placeId, candidate)) {
+      query.set('target', candidate);
+      targetAccepted = true;
+    }
+  }
+  if (options?.expand) {
+    const candidate = options.expand.trim();
+    if (SAFE_SETTINGS_ANCHOR_RE.test(candidate)) {
+      query.set('expand', candidate);
+    }
+  }
+  if (options?.focus) {
+    const candidate = options.focus.trim();
+    if (SAFE_SETTINGS_QUERY_PARAM_RE.test(candidate)) {
+      query.set('focus', candidate);
+    }
+  }
+  if (options?.action === 'add' || options?.action === 'focus_credential') {
+    query.set('action', options.action);
+  }
+
+  const qs = query.toString();
+  return {
+    path: qs ? `${place.path}?${qs}` : place.path,
+    targetAccepted,
+  };
+}
 
 export function splitSettingsRoutePath(rawPath: string): { basePath: string; query: URLSearchParams | null } {
   const qIndex = rawPath.indexOf('?');

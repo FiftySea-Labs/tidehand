@@ -7,7 +7,12 @@ import {
   SETTINGS_SEARCH_ENTRIES,
   validateSettingsSearchRegistry,
 } from '../src/renderer/features/settings/search/registry';
-import { isValidSettingsRoutePath, SETTINGS_PLACE_IDS } from '../src/shared/settings-places';
+import {
+  buildSettingsRoutePath,
+  isValidSettingsRoutePath,
+  SETTINGS_PLACE_ANCHORS,
+  SETTINGS_PLACE_IDS,
+} from '../src/shared/settings-places';
 
 test('settings search registry passes completeness, uniqueness, and i18n key validation', () => {
   const errors = validateSettingsSearchRegistry();
@@ -80,4 +85,35 @@ test('every registered settings search anchorId has a matching data-setting-targ
     if (!covered) missing.push(`${entry.id} -> ${entry.anchorId}`);
   }
   assert.deepEqual(missing, []);
+});
+
+test('shared SETTINGS_PLACE_ANCHORS stays bidirectionally synced with SETTINGS_SEARCH_ENTRIES', () => {
+  const byPlace = new Map<string, Set<string>>();
+  for (const entry of SETTINGS_SEARCH_ENTRIES) {
+    if (!entry.anchorId) continue;
+    let set = byPlace.get(entry.placeId);
+    if (!set) {
+      set = new Set();
+      byPlace.set(entry.placeId, set);
+    }
+    set.add(entry.anchorId);
+  }
+
+  for (const placeId of SETTINGS_PLACE_IDS) {
+    const sharedAnchors = new Set(SETTINGS_PLACE_ANCHORS[placeId] ?? []);
+    const searchAnchors = byPlace.get(placeId) ?? new Set<string>();
+    assert.deepEqual(
+      [...sharedAnchors].sort(),
+      [...searchAnchors].sort(),
+      `Anchor mismatch between shared SETTINGS_PLACE_ANCHORS and renderer search catalog for place "${placeId}"`,
+    );
+  }
+
+  const valid = buildSettingsRoutePath('appearance', { target: 'appearance.reduceMotion' });
+  assert.equal(valid.targetAccepted, true);
+  assert.equal(valid.path, 'settings/appearance?target=appearance.reduceMotion');
+
+  const crossPage = buildSettingsRoutePath('general', { target: 'appearance.reduceMotion' });
+  assert.equal(crossPage.targetAccepted, false);
+  assert.equal(crossPage.path, 'settings/general');
 });

@@ -2175,7 +2175,8 @@ export function createRemoteAclEnforcer(params: {
       case 'webhooks.rotateUrl':
       case 'bots.setNotificationLevel':
       case 'settings.getQuietHours':
-      case 'settings.setQuietHours': {
+      case 'settings.setQuietHours':
+      case 'settings.getOverview': {
         if (!isOwnerPolicy(policy)) {
           return { allowed: false, code: 'ACL_FORBIDDEN', details: { role: 'owner' } };
         }

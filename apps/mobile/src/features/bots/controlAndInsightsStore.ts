@@ -404,9 +404,10 @@ export function resolveMobileSettingsTarget(
 ): { kind: 'mobile_settings'; route: '/(tabs)/settings' } | { kind: 'desktop_only'; page: string } | null {
   if (!settingsPath || typeof settingsPath !== 'string') return null;
   const cleaned = settingsPath.trim().replace(/^#?\/?/, '');
-  if (!cleaned.startsWith('settings')) return null;
-  const page = cleaned.split('/')[1] ?? 'general';
-  if (page === 'appearance' || page === 'general' || page === 'remote' || page === 'updates') {
+  const basePath = (cleaned.split('?')[0] ?? '').replace(/\/+$/, '');
+  if (!basePath.startsWith('settings')) return null;
+  const page = basePath.split('/')[1] ?? 'overview';
+  if (page === 'overview' || page === 'appearance' || page === 'general' || page === 'remote' || page === 'updates') {
     return { kind: 'mobile_settings', route: '/(tabs)/settings' };
   }
   return { kind: 'desktop_only', page };

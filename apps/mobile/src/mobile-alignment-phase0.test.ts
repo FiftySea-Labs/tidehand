@@ -197,15 +197,19 @@ test('flowStore normalizes Desktop flow inputs, coerces payload on startFlow, an
 });
 
 test('resolveMobileSettingsTarget maps mobile-supported settings and marks host-only security pages (BUG-6)', () => {
-  assert.deepEqual(resolveMobileSettingsTarget('settings/appearance'), {
+  assert.deepEqual(resolveMobileSettingsTarget('settings/overview'), {
     kind: 'mobile_settings',
     route: '/(tabs)/settings',
   });
-  assert.deepEqual(resolveMobileSettingsTarget('/settings/general'), {
+  assert.deepEqual(resolveMobileSettingsTarget('settings/appearance?target=appearance.reduceMotion'), {
     kind: 'mobile_settings',
     route: '/(tabs)/settings',
   });
-  assert.deepEqual(resolveMobileSettingsTarget('settings/models'), {
+  assert.deepEqual(resolveMobileSettingsTarget('/settings/general?target=general.language'), {
+    kind: 'mobile_settings',
+    route: '/(tabs)/settings',
+  });
+  assert.deepEqual(resolveMobileSettingsTarget('settings/models?focus=conn-1&action=focus_credential'), {
     kind: 'desktop_only',
     page: 'models',
   });

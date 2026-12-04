@@ -3,9 +3,17 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
+import {
+  formatOverviewCost,
+  formatOverviewTokens,
+  isRemoteActionAllowed,
+  parseRemoteSettingsOverview,
+  SETTINGS_OVERVIEW_CAPABILITY,
+} from '@tidehand/remote-protocol';
 import { createChannels } from '../src/main/channels';
 import { createSettingsOverviewService } from '../src/main/core/settings-overview';
 import { createMcp } from '../src/main/domains/mcp';
+import { createRemoteAclEnforcer, createRemoteAclStore } from '../src/main/remote/acl';
 import { createRuntime } from '../src/main/runtime/runs';
 import { openWorkspace } from '../src/main/storage/sqlite';
 import type { SettingsOverviewSnapshot } from '../src/shared/settings-overview';
@@ -380,4 +388,84 @@ test('settings.getOverview integrates with real createMcp and createChannels sto
     store.close();
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('remote protocol and ACL restrict settings.getOverview strictly to owner with settings-overview-v1 capability', () => {
+  assert.equal(isRemoteActionAllowed('settings.getOverview', new Set()), false);
+  assert.equal(isRemoteActionAllowed('settings.getOverview', new Set([SETTINGS_OVERVIEW_CAPABILITY])), true);
+
+  const dir = mkdtempSync(join(tmpdir(), 'tidehand-overview-acl-'));
+  const store = openWorkspace(dir);
+  try {
+    const aclStore = createRemoteAclStore(store);
+    const enforcer = createRemoteAclEnforcer({ store, aclStore });
+
+    const ownerPolicy = aclStore.ensureOwnerPrincipal();
+    assert.deepEqual(enforcer.authorizeRpc(ownerPolicy, 'settings.getOverview', {}), { allowed: true });
+
+    const familyPolicy = aclStore.savePrincipal({
+      displayName: 'Family Member',
+      preset: 'family',
+      bots: { grants: {} },
+    });
+    const familyDecision = enforcer.authorizeRpc(familyPolicy, 'settings.getOverview', {});
+    assert.equal(familyDecision.allowed, false);
+    if (!familyDecision.allowed) {
+      assert.equal(familyDecision.code, 'ACL_FORBIDDEN');
+    }
+
+    const viewerPolicy = aclStore.savePrincipal({
+      displayName: 'Read-only Viewer',
+      preset: 'viewer',
+      bots: { grants: {} },
+    });
+    const viewerDecision = enforcer.authorizeRpc(viewerPolicy, 'settings.getOverview', {});
+    assert.equal(viewerDecision.allowed, false);
+    if (!viewerDecision.allowed) {
+      assert.equal(viewerDecision.code, 'ACL_FORBIDDEN');
+    }
+  } finally {
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+
+  assert.equal(parseRemoteSettingsOverview(null), null);
+  assert.equal(parseRemoteSettingsOverview({}), null);
+  const parsedWithFutureCode = parseRemoteSettingsOverview({
+    generatedAt: 1,
+    attention: [
+      { id: 'known-1', code: 'model_no_provider', severity: 'error', params: {} },
+      { id: 'future-1', code: 'future_unknown_code', severity: 'warning', params: {} },
+    ],
+    models: { activeConnectionsCount: 0, usableModelsCount: 0, routesCount: 0, missingCredentialConnectionIds: [] },
+    runtimes: { readyCount: 0, missingRequiredCount: 0, updatesAvailableCount: 0 },
+    channels: { totalEnabled: 0, connectedCount: 0, errorCount: 0, enabledWebhooksCount: 0 },
+    remote: {
+      enabled: false,
+      mode: 'off',
+      connectedDevicesCount: 0,
+      lanDevicesCount: 0,
+      relayDevicesCount: 0,
+      pendingPairingsCount: 0,
+      lanListening: false,
+      relayConnected: false,
+    },
+    capabilities: {
+      connectedMcpCount: 0,
+      errorMcpCount: 0,
+      enabledSkillsCount: 0,
+      approvalRulesCount: 0,
+      browserEnabled: false,
+      computerUseEnabled: false,
+    },
+    updates: { currentVersion: '0.1.0', status: 'idle' },
+    workspace: { activeBotsCount: 0, groupChatsCount: 0, activeFlowsCount: 0, activeSchedulesCount: 0 },
+  });
+  assert.deepEqual(
+    parsedWithFutureCode?.attention.map((item) => item.code),
+    ['model_no_provider'],
+  );
+  assert.equal(formatOverviewTokens(1_280_000), '1.28M');
+  assert.equal(formatOverviewCost(1.5, 'USD'), '$1.50');
+  assert.equal(formatOverviewCost(1.5, 'CNY'), '¥10.80');
 });

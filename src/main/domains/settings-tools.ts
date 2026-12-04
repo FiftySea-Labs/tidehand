@@ -40,10 +40,13 @@ import {
 } from '../../shared/host';
 import {
   ALLOWED_SHORTCUT_IDS,
+  buildSettingsRoutePath,
   DEFAULT_DESKTOP_BEHAVIOR,
   DEFAULT_DESKTOP_NOTIFICATIONS,
   findSettingsPlace,
+  getAnchorsForSettingsPlace,
   isSettingsPlaceId,
+  isValidSettingsRoutePath,
   resolveSettingsPlaceText,
   searchSettingsPlaces,
   SETTINGS_PLACE_IDS,
@@ -252,6 +255,24 @@ const openSettingsLinkSchema = z.strictObject({
   page: z
     .enum(SETTINGS_PLACE_IDS as [SettingsPlaceId, ...SettingsPlaceId[]])
     .describe('Exact TideHand Settings page ID from app_settings_discover.'),
+  target: z
+    .string()
+    .trim()
+    .min(1)
+    .max(96)
+    .optional()
+    .describe('Optional exact setting row anchor ID from app_settings_discover targets for this page.'),
+  focus: z
+    .string()
+    .trim()
+    .min(1)
+    .max(96)
+    .optional()
+    .describe('Optional entity ID to focus on the target page (e.g., a model provider connection ID).'),
+  action: z
+    .enum(['add', 'focus_credential'])
+    .optional()
+    .describe('Optional safe UI modal action (e.g., open Add Provider or focus credential editor).'),
   reason: z
     .string()
     .trim()
@@ -928,16 +949,18 @@ export async function executeSettingsTool(deps: ExecuteSettingsToolDeps): Promis
       ],
       matchedPlaces: matchedPlaces.map((place) => {
         const en = resolveSettingsPlaceText(place, 'en');
+        const targets = getAnchorsForSettingsPlace(place.id);
         return {
           id: place.id,
           path: place.path,
           title: en.title,
           policy: place.policy,
           summary: en.summary,
+          ...(targets.length > 0 ? { targets } : {}),
           ...(place.aiSections ? { aiSections: place.aiSections } : {}),
         };
       }),
-      hint: 'Pass section="<name>" to app_settings_discover to inspect exact current values and allowed fields, or call open_settings_link(page="<id>") for owner-UI-only settings.',
+      hint: 'Pass section="<name>" to app_settings_discover to inspect exact current values and allowed fields, or call open_settings_link(page="<id>", target="<anchorId>") to highlight a specific setting row.',
     };
   }
 
@@ -948,6 +971,12 @@ export async function executeSettingsTool(deps: ExecuteSettingsToolDeps): Promis
     }
     const place = findSettingsPlace(parsed.page);
     const placeEn = resolveSettingsPlaceText(place, 'en');
+    const built = buildSettingsRoutePath(place.id, {
+      target: parsed.target,
+      focus: parsed.focus,
+      action: parsed.action,
+    });
+    const settingsPath = isValidSettingsRoutePath(built.path) ? built.path : place.path;
     intent();
     const summary = parsed.reason ? `${placeEn.title} — ${parsed.reason}` : `Open Settings · ${placeEn.title}`;
     const action =
@@ -960,16 +989,19 @@ export async function executeSettingsTool(deps: ExecuteSettingsToolDeps): Promis
             targetId: place.id,
             targetName: placeEn.title,
             summary,
-            settingsPath: place.path,
+            settingsPath,
             afterVersion: 1,
           })
         : undefined;
     return {
       ok: true,
       page: place.id,
-      settingsPath: place.path,
+      settingsPath,
       title: placeEn.title,
       policy: place.policy,
+      ...(parsed.target
+        ? { target: built.targetAccepted ? parsed.target : undefined, targetAccepted: built.targetAccepted }
+        : {}),
       ...(action ? { controlActionId: action.id } : {}),
     };
   }
