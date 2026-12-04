@@ -90,7 +90,10 @@ export default function EverywhereFamilyLab(props: Props) {
     };
   };
 
-  const imChannels = ['Personal WeChat', 'Feishu / Lark', 'WeCom', 'DingTalk', 'Telegram', 'Slack', 'Discord'];
+  const imChannels = () =>
+    isZh()
+      ? ['个人微信', '飞书', '企业微信', '钉钉', 'Telegram', 'Slack', 'Discord']
+      : ['Personal WeChat', 'Feishu / Lark', 'WeCom', 'DingTalk', 'Telegram', 'Slack', 'Discord'];
 
   return (
     <div class="s5-stack">
@@ -382,7 +385,7 @@ export default function EverywhereFamilyLab(props: Props) {
           <p style={{ margin: 0, 'font-size': '14.5px', color: 'var(--text-secondary)' }}>{c().imDesc}</p>
 
           <div class="im-channels-strip">
-            <For each={imChannels}>
+            <For each={imChannels()}>
               {(ch, idx) => <span class={`tag-pill ${idx() === 0 ? 'tag-pill--success' : ''}`}>{ch}</span>}
             </For>
           </div>
@@ -422,7 +425,7 @@ export default function EverywhereFamilyLab(props: Props) {
           fallback={
             <div class="capture-frame">
               <img
-                src="/captures/weixin-qr-light.png"
+                src={`/captures/weixin-qr-${props.lang}.png`}
                 alt={isZh() ? '搭把手个人微信内嵌二维码绑定弹窗' : 'TideHand Personal WeChat inline QR setup modal'}
                 loading="lazy"
               />
@@ -452,7 +455,7 @@ export default function EverywhereFamilyLab(props: Props) {
             <Show when={wechatState() === 'approved'}>
               <div class="wechat-bubble wechat-bubble--user">1</div>
               <div class="wechat-bubble wechat-bubble--bot">
-                <span class="tag-pill tag-pill--success">
+                <span class="tag-pill tag-pill--success tag-pill--wrap">
                   <CheckIcon size={12} />
                   {isZh() ? '已同步至桌面收件箱并放行执行' : 'Synced with Desktop Inbox & executed'}
                 </span>
@@ -461,7 +464,7 @@ export default function EverywhereFamilyLab(props: Props) {
 
             <Show when={wechatState() === 'isolated'}>
               <div class="wechat-bubble wechat-bubble--bot">
-                <span class="tag-pill tag-pill--warning">
+                <span class="tag-pill tag-pill--warning tag-pill--wrap">
                   <LockIcon size={12} />
                   {isZh()
                     ? '检测到桌面端插话 · 已自动撤回本轮微信外发资格防泄密'

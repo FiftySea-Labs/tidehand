@@ -261,6 +261,8 @@ a {
   font-size: 13.5px;
   font-weight: 500;
   color: var(--text-secondary);
+  white-space: nowrap;
+  flex: none;
   transition:
     background-color 150ms var(--ease-out),
     color 150ms var(--ease-out);
@@ -403,6 +405,7 @@ a {
   display: inline-flex;
   align-items: center;
   gap: 8px;
+  max-width: 100%;
   padding: 5px 14px;
   border-radius: var(--radius-pill);
   border: 1px solid var(--line-strong);
@@ -912,6 +915,11 @@ a {
 
   .hero-copy {
     margin-bottom: 32px;
+  }
+  .hero-pill {
+    font-size: 11.5px;
+    padding: 5px 12px;
+    gap: 6px;
   }
   .hero-h1 {
     font-size: clamp(25px, 6.8vw, 32px);

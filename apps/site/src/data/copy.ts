@@ -151,7 +151,7 @@ export const COPY: Record<Lang, SiteCopy> = {
       switchLangHref: '/zh/',
     },
     hero: {
-      badge: 'Apache-2.0 Open Source · macOS, iOS, iPadOS & Android',
+      badge: 'Apache-2.0 · macOS, iOS, iPadOS & Android',
       h1Parts: ['Chat with BOTs.', 'Automate with Flows.', 'Keep everything yours.'],
       subtitle:
         'A calm, local-first AI workspace on your Mac. Connect the models you already pay for, share dedicated BOTs with family across mobile apps, and pick up seamlessly from iPhone, iPad, Android, or WeChat.',

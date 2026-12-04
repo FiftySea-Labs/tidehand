@@ -28,18 +28,32 @@ export default function LaunchpadRouter(props: Props) {
     setTimeout(() => setCreated(false), 3200);
   }
 
-  const providers = [
-    'Codex (Bundled)',
-    'Pi (Bundled)',
-    'ChatGPT SIWC',
-    'Claude Code',
-    'DeepSeek / ACP',
-    'GitHub Copilot',
-    'OpenRouter',
-    'OpenCode Free',
-    'Ollama / LM Studio',
-    'vLLM / llama.cpp',
-  ];
+  const providers = () =>
+    isZh()
+      ? [
+          'Codex（内置）',
+          'Pi（内置）',
+          'ChatGPT 套餐直登',
+          'Claude Code',
+          'DeepSeek / ACP',
+          'GitHub Copilot',
+          'OpenRouter',
+          'OpenCode 免费层',
+          'Ollama / 本地模型',
+          'vLLM / llama.cpp',
+        ]
+      : [
+          'Codex (Bundled)',
+          'Pi (Bundled)',
+          'ChatGPT SIWC',
+          'Claude Code',
+          'DeepSeek / ACP',
+          'GitHub Copilot',
+          'OpenRouter',
+          'OpenCode Free',
+          'Ollama / LM Studio',
+          'vLLM / llama.cpp',
+        ];
 
   return (
     <div class="s2-grid">
@@ -162,7 +176,7 @@ export default function LaunchpadRouter(props: Props) {
         </div>
 
         <div class="provider-strip">
-          <For each={providers}>{(p) => <span class="provider-badge">{p}</span>}</For>
+          <For each={providers()}>{(p) => <span class="provider-badge">{p}</span>}</For>
         </div>
 
         <div style={{ display: 'flex', 'flex-direction': 'column', gap: '10px' }}>
