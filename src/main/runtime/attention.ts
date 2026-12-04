@@ -172,6 +172,17 @@ export function createAttention(store: Store, getRun: (id: string) => Run | unde
         ...(rememberRule ? { rememberRule: true } : {}),
         ...(record.kind === 'input' && decision === 'allow' ? { answer } : {}),
       };
+      const sessionScopeKey =
+        record.kind === 'approval' &&
+        decision === 'allow' &&
+        (rememberForSession || rememberRule) &&
+        record.details.sessionApprovalEligible === true &&
+        record.details.destructive !== true &&
+        typeof record.details.sessionScopeKey === 'string' &&
+        record.details.sessionScopeKey.trim().length > 0
+          ? record.details.sessionScopeKey.trim()
+          : undefined;
+      const autoApprovedSiblings: AttentionRecord[] = [];
       const settled = store.transaction(() => {
         const { updated } = close(record, decision === 'allow' ? 'approved' : 'denied');
         const result = { id: record.id, version: updated.version };
@@ -185,9 +196,37 @@ export function createAttention(store: Store, getRun: (id: string) => Run | unde
           ...(record.kind === 'input' ? (shouldRedactAnswer ? { redacted: true } : { answer: input.answer }) : {}),
           responseVersion: result.version,
         });
+        // When the user grants a session or persistent rule scope on a non-destructive approval,
+        // automatically settle matching concurrent sibling approvals on the same run so parallel
+        // tool calls don't force repetitive confirmations.
+        if (sessionScopeKey) {
+          for (const sibling of queryPendingAttentionRecords<AttentionRecord>(store)) {
+            if (
+              sibling.id === record.id ||
+              sibling.runId !== record.runId ||
+              sibling.kind !== 'approval' ||
+              sibling.status !== 'pending' ||
+              !answers.has(sibling.id)
+            ) {
+              continue;
+            }
+            if (
+              sibling.details.sessionApprovalEligible === true &&
+              sibling.details.destructive !== true &&
+              typeof sibling.details.sessionScopeKey === 'string' &&
+              sibling.details.sessionScopeKey.trim() === sessionScopeKey
+            ) {
+              close(sibling, 'approved');
+              autoApprovedSiblings.push(sibling);
+            }
+          }
+        }
         return result;
       });
       answers.get(record.id)?.(value);
+      for (const sibling of autoApprovedSiblings) {
+        answers.get(sibling.id)?.({ decision: 'allow', rememberForSession: true });
+      }
       return settled;
     },
   };

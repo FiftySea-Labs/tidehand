@@ -510,15 +510,63 @@ export function createRuntime(store: WorkspaceStore, now = Date.now, parallelism
       change.emit('changed');
     }
 
+    // Reference-count concurrent `ask()` calls (e.g. parallel tool approvals in one turn)
+    // so settling one card never prematurely unparks the run or clobbers `run.status`
+    // while sibling attention cards are still pending.
+    let activeAskCount = 0;
+    let activeApprovalCount = 0;
+    let activeInputCount = 0;
+    let preAskStage: 'preparing' | 'running' = 'running';
+
     async function ask(kind: 'input' | 'approval', details: Data): Promise<Data> {
-      const stage = get(run.id)?.status === 'running' ? 'running' : 'preparing';
-      update(run.id, 'waiting', { status: kind === 'approval' ? 'waiting_approval' : 'waiting_input' }, { kind });
+      if (activeAskCount === 0) {
+        preAskStage = get(run.id)?.status === 'running' ? 'running' : 'preparing';
+      }
+      activeAskCount += 1;
+      if (kind === 'approval') activeApprovalCount += 1;
+      else activeInputCount += 1;
+
+      const waitingStatus = activeApprovalCount > 0 ? 'waiting_approval' : 'waiting_input';
+      if (get(run.id)?.status !== waitingStatus) {
+        update(run.id, 'waiting', { status: waitingStatus }, { kind });
+      }
       item.parked = true;
       publish();
-      const reply = await attention.ask(run, kind, details, signal);
-      await unpark(item);
-      update(run.id, 'resumed', { status: stage });
-      return reply;
+
+      try {
+        return await attention.ask(run, kind, details, signal);
+      } finally {
+        activeAskCount = Math.max(0, activeAskCount - 1);
+        if (kind === 'approval') activeApprovalCount = Math.max(0, activeApprovalCount - 1);
+        else activeInputCount = Math.max(0, activeInputCount - 1);
+
+        const latest = get(run.id);
+        if (signal.aborted || !latest || terminal(latest.status)) {
+          // Run was cancelled or settled; skip unpark/resume transitions.
+        } else if (activeAskCount > 0) {
+          const remainingStatus = activeApprovalCount > 0 ? 'waiting_approval' : 'waiting_input';
+          if (latest.status !== remainingStatus) {
+            update(
+              run.id,
+              'waiting',
+              { status: remainingStatus },
+              { kind: activeApprovalCount > 0 ? 'approval' : 'input' },
+            );
+          }
+          item.parked = true;
+          publish();
+        } else {
+          await unpark(item);
+          const afterUnpark = get(run.id);
+          if (
+            !signal.aborted &&
+            afterUnpark &&
+            (afterUnpark.status === 'waiting_approval' || afterUnpark.status === 'waiting_input')
+          ) {
+            update(run.id, 'resumed', { status: preAskStage });
+          }
+        }
+      }
     }
 
     try {

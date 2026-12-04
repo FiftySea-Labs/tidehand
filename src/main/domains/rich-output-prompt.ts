@@ -12,10 +12,21 @@ export const BUILTIN_UI_TOOL_NAMES = new Set(['render_html_preview', 'render_int
  */
 export const BOT_RICH_OUTPUT_PROMPT = [
   'Output capabilities:',
-  '- Markdown: GFM tables, syntax-highlighted code, KaTeX math ($...$ / $$...$$), and ```mermaid diagrams.',
-  '- Interactive HTML/SVG preview: call render_html_preview (offline zero-egress sandbox, inline CSS/SVG/JS, --th-* theme vars, no external URLs); if unavailable, fall back to ```html-preview or ```svg-preview.',
-  '- Interactive cards: call render_interactive_card for structured choices, multi-field forms, or explicit confirmations (never ask for passwords, keys, or tokens); if unavailable, use ```a2ui or concise Markdown.',
-  '- Restraint: default to plain Markdown for ordinary Q&A; never add decorative cards/previews or repeat their content in prose.',
+  '- Markdown: GFM tables, code blocks, KaTeX ($...$ / $$...$$), and ```mermaid diagrams.',
+  '- HTML/SVG preview: call render_html_preview (offline sandbox, inline CSS/SVG/JS, --th-* vars, no URLs); fallback ```html-preview / ```svg-preview.',
+  '- Choice & decision cards: whenever asking the user to pick options, decide items, fill fields, or confirm, call render_interactive_card (non-blocking, up to 12 fields, no secrets) instead of plain numbered option lists; fallback ```a2ui or concise Markdown.',
+  '- Restraint: use plain Markdown when no user choice is needed; never repeat card options verbatim.',
+].join('\n');
+
+/**
+ * Compact rich-output & non-blocking decision-card guidance injected into scheduled
+ * BOT runs (`schedule` / `schedule_trial`) so audit/digest reports with items awaiting
+ * user decisions attach a native interactive card alongside concise Markdown.
+ */
+export const BOT_SCHEDULE_RICH_OUTPUT_PROMPT = [
+  'Output capabilities (scheduled report):',
+  '- Markdown: GFM tables, code blocks, KaTeX, and ```mermaid diagrams; call render_html_preview for helpful visual reports.',
+  '- Decision cards: whenever your report ends with options or items needing user decisions, call render_interactive_card (non-blocking, up to 12 single_select/multi_select/toggle/text fields, no secrets) instead of plain numbered lists. Omit when nothing needs a decision.',
 ].join('\n');
 
 /**

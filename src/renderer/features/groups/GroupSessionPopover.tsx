@@ -3,6 +3,7 @@ import { createEffect, createMemo, createSignal, For, onCleanup, Show } from 'so
 import { createHostAction, invoke, refreshHostViews } from '../../app/host';
 import { usePreferences } from '../../i18n/preferences';
 import { Action, Empty, Field, Modal } from '../../ui/components';
+import { AnchoredMenuPortal, type AnchorPoint } from '../../ui/AnchoredMenuPortal';
 import { Icon } from '../../ui/icons';
 import { ErrorNotice, LiveForm } from '../../ui/live';
 import { formatCompactSessionTime } from '../bots/session-grouping';
@@ -27,6 +28,8 @@ export function GroupSessionPopover(props: {
   const [query, setQuery] = createSignal('');
   const [filterTab, setFilterTab] = createSignal<SessionFilterTab>('all');
   const [menuSessionId, setMenuSessionId] = createSignal<string>();
+  const [menuAnchorEl, setMenuAnchorEl] = createSignal<HTMLElement | undefined>(undefined);
+  const [menuPoint, setMenuPoint] = createSignal<AnchorPoint | undefined>(undefined);
   const [renaming, setRenaming] = createSignal<GroupSession>();
   const [titleDraft, setTitleDraft] = createSignal('');
   const [deleting, setDeleting] = createSignal<GroupSession>();
@@ -34,7 +37,9 @@ export function GroupSessionPopover(props: {
 
   const onPointerDown = (event: PointerEvent) => {
     if (!open()) return;
-    if (wrapRef && !wrapRef.contains(event.target as Node)) {
+    const target = event.target as Element | null;
+    if (target?.closest('[data-anchored-menu-portal="true"]')) return;
+    if (wrapRef && !wrapRef.contains(target as Node)) {
       setOpen(false);
       setMenuSessionId(undefined);
     }
@@ -243,7 +248,9 @@ export function GroupSessionPopover(props: {
                       onContextMenu={(e) => {
                         if (props.readOnly) return;
                         e.preventDefault();
-                        setMenuSessionId((cur) => (cur === sess.id ? undefined : sess.id));
+                        setMenuAnchorEl(undefined);
+                        setMenuPoint({ x: e.clientX, y: e.clientY });
+                        setMenuSessionId(sess.id);
                       }}
                     >
                       <button
@@ -282,6 +289,8 @@ export function GroupSessionPopover(props: {
                             title={t('common.action.moreActions')}
                             onClick={(e) => {
                               e.stopPropagation();
+                              setMenuPoint(undefined);
+                              setMenuAnchorEl(e.currentTarget);
                               setMenuSessionId((cur) => (cur === sess.id ? undefined : sess.id));
                             }}
                           >
@@ -290,61 +299,62 @@ export function GroupSessionPopover(props: {
                         </div>
                       </Show>
 
-                      <Show when={menuOpen()}>
-                        <div
-                          role="menu"
-                          class="action-popover session-row-more-menu"
-                          onClick={(e) => e.stopPropagation()}
-                        >
-                          <Show when={!sess.archived}>
-                            <button
-                              type="button"
-                              role="menuitem"
-                              class={['nav-link', { 'is-pinned': sess.pinned }]}
-                              onClick={() => togglePin(sess)}
-                            >
-                              <Icon name="pin" size="sm" filled={sess.pinned} />
-                              <span>
-                                {sess.pinned ? t('common.session.actionUnpin') : t('common.session.actionPin')}
-                              </span>
-                            </button>
-                            <button
-                              type="button"
-                              role="menuitem"
-                              class="nav-link"
-                              onClick={() => {
-                                setOpen(false);
-                                setMenuSessionId(undefined);
-                                setRenaming(sess);
-                                setTitleDraft(sess.title);
-                              }}
-                            >
-                              <Icon name="edit" />
-                              <span>{t('common.session.actionRename')}</span>
-                            </button>
-                          </Show>
-                          <button type="button" role="menuitem" class="nav-link" onClick={() => toggleArchive(sess)}>
-                            <Icon name="history" />
-                            <span>
-                              {sess.archived ? t('common.session.actionRestore') : t('common.session.actionArchive')}
-                            </span>
-                          </button>
-                          <div class="msg-more-divider" />
+                      <AnchoredMenuPortal
+                        open={menuOpen()}
+                        anchorEl={menuAnchorEl()}
+                        anchorPoint={menuPoint()}
+                        class="session-row-more-menu"
+                        onClose={() => {
+                          setMenuPoint(undefined);
+                          setMenuSessionId(undefined);
+                        }}
+                      >
+                        <Show when={!sess.archived}>
                           <button
                             type="button"
                             role="menuitem"
-                            class="nav-link danger-link"
+                            class={['nav-link', { 'is-pinned': sess.pinned }]}
+                            onClick={() => togglePin(sess)}
+                          >
+                            <Icon name="pin" size="sm" filled={sess.pinned} />
+                            <span>{sess.pinned ? t('common.session.actionUnpin') : t('common.session.actionPin')}</span>
+                          </button>
+                          <button
+                            type="button"
+                            role="menuitem"
+                            class="nav-link"
                             onClick={() => {
                               setOpen(false);
                               setMenuSessionId(undefined);
-                              setDeleting(sess);
+                              setRenaming(sess);
+                              setTitleDraft(sess.title);
                             }}
                           >
-                            <Icon name="trash" />
-                            <span>{t('common.session.actionDelete')}</span>
+                            <Icon name="edit" />
+                            <span>{t('common.session.actionRename')}</span>
                           </button>
-                        </div>
-                      </Show>
+                        </Show>
+                        <button type="button" role="menuitem" class="nav-link" onClick={() => toggleArchive(sess)}>
+                          <Icon name="history" />
+                          <span>
+                            {sess.archived ? t('common.session.actionRestore') : t('common.session.actionArchive')}
+                          </span>
+                        </button>
+                        <div class="msg-more-divider" />
+                        <button
+                          type="button"
+                          role="menuitem"
+                          class="nav-link danger-link"
+                          onClick={() => {
+                            setOpen(false);
+                            setMenuSessionId(undefined);
+                            setDeleting(sess);
+                          }}
+                        >
+                          <Icon name="trash" />
+                          <span>{t('common.session.actionDelete')}</span>
+                        </button>
+                      </AnchoredMenuPortal>
                     </div>
                   );
                 }}

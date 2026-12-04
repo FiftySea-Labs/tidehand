@@ -484,10 +484,14 @@
 
 /* Compact active background delegations pill above composer */
 .delegations-strip {
-  width: min(var(--workspace-measure), 100%);
+  position: relative;
+  z-index: 2;
+  width: min(var(--workspace-measure), calc(100% - 2 * var(--workspace-inset)));
   margin: 0 auto 8px;
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 6px;
+  min-width: 0;
 }
 .delegations-strip-pill {
   justify-self: start;
@@ -521,6 +525,10 @@
   border-radius: 14px;
   border: 1px solid var(--line);
   background: var(--quiet);
+  max-height: 112px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
 }
 
 /* Elevated Command Dock Composer — Editorial Canvas aesthetic */
@@ -617,6 +625,12 @@
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   gap: 0;
+}
+.composer-collar-stack .queue-list {
+  max-height: 120px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
 }
 .queue-item {
   display: flex;
@@ -3458,21 +3472,24 @@
 .session-row.is-menu-open .session-row-actions {
   opacity: 1;
 }
+.anchored-menu-portal,
 .session-row-more-menu {
-  position: absolute;
-  top: calc(100% + 2px);
-  right: 8px;
-  z-index: 50;
+  position: fixed;
+  z-index: 220;
   min-width: 196px;
   padding: 6px;
   display: flex;
   flex-direction: column;
   gap: 2px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
   animation: popoverFloatIn var(--motion-fast) var(--ease-out) both;
 }
 .session-row-more-menu .nav-link {
   width: 100%;
   box-sizing: border-box;
+  flex: none;
 }
 
 /* Proactive BOT triggers: inspector summary link & check-in subpage */

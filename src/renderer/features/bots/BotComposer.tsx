@@ -38,6 +38,7 @@ import {
 } from './mention-catalog-cache';
 import { loadMentionRecency, recordMentionUsage } from './mention-recency';
 import { PermissionPolicyPill } from './PermissionPolicyPill';
+import { formatQueuedRunPreview } from './queued-run-utils';
 import { UnifiedMentionPalette } from './UnifiedMentionPalette';
 import { createDictationController } from './useDictation';
 import type {
@@ -814,6 +815,7 @@ export function BotComposer(props: {
                   <For each={props.queuedRuns}>
                     {(qRun) => {
                       const qText = () => String(qRun.request.input?.text ?? '');
+                      const qPreview = () => formatQueuedRunPreview(qRun);
                       const isLocked = () => editingQueued()?.runId === qRun.id;
                       return (
                         <li
@@ -850,7 +852,9 @@ export function BotComposer(props: {
                               <Icon name="dragHandle" size="sm" />
                             </button>
                           </Show>
-                          <span class="queue-item-text">{qText()}</span>
+                          <span class="queue-item-text" title={qPreview()}>
+                            {qPreview()}
+                          </span>
                           <div class="queue-item-actions">
                             <Show when={inProgress()}>
                               <button

@@ -122,6 +122,14 @@
   overflow: hidden;
   grid-row: 2 / span 2;
 }
+.entity-footer {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  flex: none;
+  z-index: 2;
+}
 
 /* Right Quiet Inspector — resizable, borderless hairline hierarchy & fluid motion */
 .workspace-inspector {

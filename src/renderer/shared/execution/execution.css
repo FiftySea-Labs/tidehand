@@ -336,8 +336,11 @@
 /* Collapsible Reasoning & Tool Steps (Editorial quiet inline rail) */
 .message-steps {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 4px;
   width: 100%;
+  max-width: 100%;
+  min-width: 0;
 }
 .message-steps-toggle {
   display: inline-flex;
@@ -398,7 +401,9 @@
 }
 .message-steps-body {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 8px;
+  min-width: 0;
   padding: 4px 0 4px 14px;
   border-left: 1px solid var(--field-line);
   margin: 2px 0 2px 9px;
@@ -533,17 +538,84 @@
 .inline-attention-stack {
   width: min(var(--workspace-measure), calc(100% - 2 * var(--workspace-inset)));
   margin: 0 auto 8px;
-  display: grid;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+.inline-attention-queue-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
   gap: 8px;
+  padding: 0 4px;
+  flex: none;
+}
+.inline-attention-queue-count {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.inline-attention-queue-nav {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
 }
 .inline-attention-card {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 10px;
   padding: 14px 16px;
   border-radius: 18px;
   background: var(--raised);
   border: 1px solid var(--field-line);
   box-shadow: var(--shadow-float);
+  min-width: 0;
+}
+.sem-attention-body {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
+  min-width: 0;
+}
+/* Constrain docked chat attention cards so tall multi-question forms scroll internally
+   with sticky header/footer and never push the bottom composer out of the viewport. */
+.entity-footer .inline-attention-stack,
+.bot-split-pane > .inline-attention-stack {
+  position: relative;
+  z-index: 2;
+  max-height: clamp(220px, 48vh, 480px);
+  overflow: hidden;
+}
+.entity-footer .inline-attention-card,
+.bot-split-pane > .inline-attention-stack .inline-attention-card {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: hidden;
+}
+.entity-footer .inline-attention-card .inline-attention-head,
+.bot-split-pane > .inline-attention-stack .inline-attention-card .inline-attention-head,
+.entity-footer .inline-attention-card .inline-attention-footer,
+.bot-split-pane > .inline-attention-stack .inline-attention-card .inline-attention-footer {
+  flex: none;
+}
+.entity-footer .inline-attention-card .sem-attention-body,
+.bot-split-pane > .inline-attention-stack .inline-attention-card .sem-attention-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  padding-right: 4px;
+}
+@media (max-height: 680px) {
+  .entity-footer .inline-attention-stack,
+  .bot-split-pane > .inline-attention-stack {
+    max-height: clamp(200px, 44vh, 380px);
+  }
 }
 .inline-attention-card.is-danger {
   border-color: var(--status-danger);
@@ -1112,13 +1184,21 @@
 /* One-line Control-Plane Undo Receipt (DEC-03 Option A) */
 .applied-action-list {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 4px;
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
   margin-top: 8px;
 }
 .applied-action-line {
   display: flex;
   align-items: center;
   gap: 8px;
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
   min-height: 32px;
   padding: 4px 2px;
   border-bottom: 1px solid var(--line);
@@ -1164,6 +1244,7 @@
 .applied-action-link-btn,
 .applied-action-undo-btn {
   flex: none;
+  white-space: nowrap;
   padding: 2px 10px;
   border-radius: var(--radius-pill);
   border: 1px solid var(--line);
@@ -1434,13 +1515,19 @@
 /* Rich interactive UI blocks (Google A2UI + Official MCP Apps) */
 .message-ui-blocks {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 12px;
   width: 100%;
+  max-width: 100%;
+  min-width: 0;
 }
 
 .a2ui-card {
   width: 100%;
+  max-width: 100%;
+  min-width: 0;
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 12px;
   padding: 14px 16px;
   border-radius: 16px;
@@ -1995,6 +2082,9 @@
 
 /* P2 Shared: Workspace File Changes & Unified Diff Modal (BOT & Flow) */
 .turn-changes-card {
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
   margin-top: 12px;
   border-radius: var(--radius-row);
   border: 1px solid var(--line);
@@ -2073,6 +2163,8 @@
   align-items: center;
   gap: 8px;
   width: 100%;
+  max-width: 100%;
+  min-width: 0;
   padding: 6px 8px;
   border: 0;
   border-radius: 8px;
@@ -2628,6 +2720,9 @@
 
 /* Proactive BOT triggers: calm editorial feedback bar */
 .proactive-feedback-bar {
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
   margin-top: 12px;
   padding-top: 10px;
   border-top: 1px solid var(--line);

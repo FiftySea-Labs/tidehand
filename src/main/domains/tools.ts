@@ -659,6 +659,15 @@ const INVOKE_BOT_SPEC = wrapStaticSpec(flowCallTool, 'flow_bot', 'L2_confirm', '
   idempotentHint: false,
   openWorldHint: false,
 });
+function supportsInteractiveCard(run: Run): boolean {
+  return (
+    run.request.executor.kind === 'bot' &&
+    (run.request.trigger === 'bot_message' ||
+      run.request.trigger === 'schedule' ||
+      run.request.trigger === 'schedule_trial')
+  );
+}
+
 const RENDER_INTERACTIVE_CARD_SPEC = wrapStaticSpec(
   {
     ...RENDER_INTERACTIVE_CARD_TOOL,
@@ -1427,11 +1436,13 @@ export function createTools(
           registerSpec(LIST_FLOW_RUNS_SPEC);
           registerSpec(GET_FLOW_RUN_SPEC);
         }
+        if (supportsInteractiveCard(run)) {
+          registerSpec(RENDER_INTERACTIVE_CARD_SPEC);
+        }
         if (interactiveBotMessage) {
           const isExternalChannel = run.request.origin?.kind === 'channel';
           const isGroupChannel = isExternalChannel && run.request.origin?.chatType === 'group';
           const isNativeGroupChat = run.request.origin?.isGroupChat === true;
-          registerSpec(RENDER_INTERACTIVE_CARD_SPEC);
           if (!isExternalChannel) {
             registerSpec(OFFER_MOBILE_ACTIONS_SPEC);
           }
@@ -3458,7 +3469,7 @@ export function createTools(
     }
 
     if (name === RENDER_INTERACTIVE_CARD_TOOL.name) {
-      if (execution.run.request.executor.kind !== 'bot' || execution.run.request.trigger !== 'bot_message') {
+      if (!supportsInteractiveCard(execution.run)) {
         throw new HostError('TOOL_NOT_AVAILABLE', { toolName: name });
       }
       const compiled = compileInteractiveCard(input);

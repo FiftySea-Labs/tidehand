@@ -28,6 +28,7 @@ import type { ModelDirectory } from '../settings/model-types';
 import { Avatar } from './Avatar';
 import { BotComposer } from './BotComposer';
 import { MessageItem } from './MessageItem';
+import { isUserQueuedMessageRun } from './queued-run-utils';
 import type {
   AttachmentMeta,
   Bot,
@@ -144,7 +145,7 @@ export function SecondarySessionPane(props: {
   const queuedRuns = () => {
     const current = activeRun();
     return sessionRuns()
-      .filter((r) => r.status === 'queued' && r.id !== current?.id)
+      .filter((r) => isUserQueuedMessageRun(r) && r.id !== current?.id)
       .sort((a, b) => (a.queueOrder ?? a.createdAt) - (b.queueOrder ?? b.createdAt) || a.createdAt - b.createdAt);
   };
   const [dismissedFailedRunId, setDismissedFailedRunId] = createSignal<string | null>(null);
@@ -184,7 +185,7 @@ export function SecondarySessionPane(props: {
       const streamingMarker = run ? `${run.id}:${run.reasoning?.length ?? 0}:${run.steps?.length ?? 0}` : '';
       return {
         sessionKey: `${props.bot.id}:${props.sessionId}`,
-        count: items.length + (interimLen > 0 || Boolean(run) ? 1 : 0),
+        count: items.length + (interimLen > 0 || run ? 1 : 0),
         tailKey: last
           ? `${last.id}:${last.seq}:${interimLen}:${streamingMarker}`
           : `interim:${interimLen}:${streamingMarker}`,

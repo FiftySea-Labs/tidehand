@@ -82,6 +82,7 @@ import {
   type StructuredContextRef,
 } from '@tidehand/composer-kit';
 import { BOT_CAPABILITY_PROMPT } from './capability-prompt';
+import { BOT_SCHEDULE_RICH_OUTPUT_PROMPT } from './rich-output-prompt';
 import { formatWorkspaceRosterPrompt } from './object-calls';
 import type { ProactiveFeedbackUiBlock } from '@tidehand/remote-protocol';
 import { consumeRunDeliverableAttachments } from './attach-file-tool';
@@ -2212,6 +2213,8 @@ export function createBots(
     }
     if (run.request.trigger === 'bot_message') {
       system.push(BOT_CAPABILITY_PROMPT);
+    } else if (isSchedule) {
+      system.push(BOT_SCHEDULE_RICH_OUTPUT_PROMPT);
     }
     if (memoryAllowed && (searchableCount > 0 || run.request.trigger === 'bot_message')) {
       system.push(

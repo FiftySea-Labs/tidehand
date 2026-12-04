@@ -82,9 +82,11 @@ export function AppliedActionList(props: {
                 color: action.undone ? theme.colors.muted : theme.colors.textSecondary,
                 fontSize: 12.5,
                 flex: 1,
+                minWidth: 0,
                 textDecorationLine: action.undone ? 'line-through' : 'none',
               }}
               numberOfLines={1}
+              ellipsizeMode="tail"
             >
               {action.summary || action.targetName}
             </Text>
@@ -151,6 +153,8 @@ export function AppliedActionList(props: {
 
 const styles = StyleSheet.create({
   wrap: {
+    width: '100%',
+    minWidth: 0,
     borderTopWidth: StyleSheet.hairlineWidth,
     paddingTop: 8,
     gap: 6,
@@ -158,10 +162,12 @@ const styles = StyleSheet.create({
   row: {
     flexDirection: 'row',
     alignItems: 'center',
+    minWidth: 0,
     gap: 8,
     minHeight: 30,
   },
   pill: {
+    flexShrink: 0,
     paddingHorizontal: 10,
     paddingVertical: 4,
     borderRadius: 999,

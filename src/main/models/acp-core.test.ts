@@ -1,5 +1,5 @@
 import assert, { deepEqual, equal, ok, rejects } from 'node:assert/strict';
-import { chmod, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -8,7 +8,7 @@ import { providerPreset } from '../../shared/provider-presets';
 import { openWorkspace } from '../storage/sqlite';
 import { resolveModelTariff } from '../usage/pricing';
 import { createModels } from './index';
-import { ChildProcesses, processEnv } from './process';
+import { ChildProcesses, processEnv, resolveNodeExecutable } from './process';
 import { TABLE } from './routes';
 import type { Connection, Secrets } from './types';
 import {
@@ -910,6 +910,60 @@ test('saveConnection preserves acp-plugin profileId, processEnv prepends Node PA
     }
   } finally {
     store.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('resolveNodeExecutable discovers nvm/version-manager and login-shell node when system paths lack node', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'tidehand-node-resolve-'));
+  try {
+    // 1. Discovers highest semver nvm binary even with empty PATH and no system dirs (packaged Electron scenario).
+    const fakeHome = join(dir, 'home-nvm');
+    const v22Bin = join(fakeHome, '.nvm', 'versions', 'node', 'v22.12.0', 'bin');
+    const v26Bin = join(fakeHome, '.nvm', 'versions', 'node', 'v26.13.1', 'bin');
+    await mkdir(v22Bin, { recursive: true });
+    await mkdir(v26Bin, { recursive: true });
+    const v22Node = join(v22Bin, 'node');
+    const v26Node = join(v26Bin, 'node');
+    await writeFile(v22Node, '#!/bin/sh\necho v22.12.0\n');
+    await writeFile(v26Node, '#!/bin/sh\necho v26.13.1\n');
+    await chmod(v22Node, 0o755);
+    await chmod(v26Node, 0o755);
+
+    const nvmResolved = await resolveNodeExecutable({
+      homeDir: fakeHome,
+      envPath: '',
+      includeSystemDirs: false,
+      loadLoginPaths: async () => [],
+    });
+    equal(nvmResolved, await realpath(v26Node));
+
+    // 2. Falls back to login-shell PATH when no static or version-manager directory has node.
+    const emptyHome = join(dir, 'home-empty');
+    const customBin = join(dir, 'custom-bin');
+    await mkdir(emptyHome, { recursive: true });
+    await mkdir(customBin, { recursive: true });
+    const customNode = join(customBin, 'node');
+    await writeFile(customNode, '#!/bin/sh\necho v24.0.0\n');
+    await chmod(customNode, 0o755);
+
+    const loginResolved = await resolveNodeExecutable({
+      homeDir: emptyHome,
+      envPath: '',
+      includeSystemDirs: false,
+      loadLoginPaths: async () => [customBin],
+    });
+    equal(loginResolved, await realpath(customNode));
+
+    // 3. Returns undefined cleanly when no node binary exists anywhere.
+    const missing = await resolveNodeExecutable({
+      homeDir: emptyHome,
+      envPath: '',
+      includeSystemDirs: false,
+      loadLoginPaths: async () => [],
+    });
+    equal(missing, undefined);
+  } finally {
     await rm(dir, { recursive: true, force: true });
   }
 });
