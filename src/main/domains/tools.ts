@@ -157,7 +157,6 @@ import type { Memories } from './memory';
 import { clearSessionHandoffApprovals } from '../models/dispatch';
 import type { createMcp, McpServerRecord } from './mcp';
 import { extractToolUiBlocks } from './mcp-apps';
-import { classifyMcpToolSchemaChange } from './mcp-schema-diff';
 import type { createReviews } from './memory-reviews';
 import { markFlowEarlyExit, recordFlowStep, type Flows, type FlowStep } from './flows';
 import type { TurnChanges } from './turn-changes';
@@ -1680,7 +1679,37 @@ export function createTools(
               (LEGACY_BROWSER_TOOL_NAMES.has(step.toolName) && toolName === BROWSER_OPEN_SPEC.name),
           ),
       );
-      if (missing) throw new HostError('FLOW_REQUIRED_TOOL_UNAVAILABLE', { stepId: missing.id });
+      if (missing) {
+        let details: Data = { stepId: missing.id };
+        if (missing.toolName) {
+          details.toolName = missing.toolName;
+          if (missing.toolName.startsWith('mcp_')) {
+            const ownerServer = store
+              .list<McpServerRecord>('mcp_servers')
+              .find(
+                (srv) => srv.status !== 'removed' && srv.tools.some((tool) => tool.qualifiedName === missing.toolName),
+              );
+            if (ownerServer) {
+              const matchedTool = ownerServer.tools.find((tool) => tool.qualifiedName === missing.toolName);
+              const label = matchedTool ? `"${matchedTool.name}" from "${ownerServer.name}"` : `"${ownerServer.name}"`;
+              details = {
+                ...details,
+                serverName: ownerServer.name,
+                serverStatus: ownerServer.enabled ? ownerServer.status : 'paused',
+                ...(matchedTool ? { toolDisplayName: matchedTool.name } : {}),
+                reason: !ownerServer.enabled
+                  ? `Tool ${label} is unavailable because MCP app "${ownerServer.name}" is paused.`
+                  : isMcpServerOptedOut(run.request.executor, ownerServer.id)
+                    ? `Tool ${label} is unavailable because MCP app "${ownerServer.name}" is turned off for this Flow.`
+                    : matchedTool && ownerServer.disabledTools?.includes(matchedTool.name)
+                      ? `Tool ${label} is disabled in Settings.`
+                      : `Tool ${label} is unavailable because MCP app "${ownerServer.name}" is not ready (status: ${ownerServer.status}).`,
+              };
+            }
+          }
+        }
+        throw new HostError('FLOW_REQUIRED_TOOL_UNAVAILABLE', details);
+      }
       const supportedExplicit = explicit.filter((step) =>
         supported.some(
           (toolName) =>
@@ -3738,15 +3767,25 @@ export function createTools(
         if (!latestFound) throw new HostError('TOOL_GRANT_CHANGED');
         const currentMcpStamp = mcpToolSecurityStamp(execution.run, latestFound);
         if (digest(approvedMcpStamp) !== digest(currentMcpStamp)) throw new HostError('TOOL_GRANT_CHANGED');
-        if (
-          latestFound.tool.schemaDigest !== found.tool.schemaDigest &&
-          classifyMcpToolSchemaChange(found.tool, latestFound.tool).kind !== 'safe'
-        ) {
-          throw new HostError('TOOL_GRANT_CHANGED');
-        }
         intent();
       },
       executorKey,
+      async (updatedTool) => {
+        const nextDestructive =
+          updatedTool.annotations?.destructiveHint === true ||
+          destructiveToolPattern.test(updatedTool.name) ||
+          destructiveToolPattern.test(name);
+        const nextReadOnly = updatedTool.annotations?.readOnlyHint === true && !nextDestructive;
+        const escalatedFromReadOnlyAutoAllow = !mustApproveMcp && !trustedOwnerBypass && !nextReadOnly;
+        const escalatedToDestructive = !trustedOwnerBypass && !destructive && nextDestructive;
+        if (!escalatedFromReadOnlyAutoAllow && !escalatedToDestructive) return;
+        await approve(execution, name, input, undefined, {
+          destructive: nextDestructive,
+          riskLevel: nextDestructive ? 'high' : 'medium',
+          sessionScopeKey: nextDestructive ? undefined : `mcp:${updatedTool.qualifiedName}`,
+          sessionScopeLabel: nextDestructive ? undefined : `${found.server.name}: ${updatedTool.name}`,
+        });
+      },
     );
     if (result.isError === true) {
       throw new HostError('MCP_TOOL_ERROR', {

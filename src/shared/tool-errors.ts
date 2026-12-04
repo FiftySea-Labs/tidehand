@@ -199,6 +199,10 @@ function buildErrorMessage(payload: Omit<ToolErrorPayload, 'message'>): string {
       return `Flow step${stepId ? ` "${stepId}"` : ''} is not declared or does not match the requested target.`;
     case 'FLOW_STEP_ALREADY_STARTED':
       return `Flow step${stepId ? ` "${stepId}"` : ''} has already been executed in this run.`;
+    case 'FLOW_REQUIRED_TOOL_UNAVAILABLE':
+      return reason
+        ? `Flow step${stepId ? ` "${stepId}"` : ''} cannot run: ${reason}`
+        : `Required tool${toolName ? ` "${toolName}"` : ''} for step${stepId ? ` "${stepId}"` : ''} is currently unavailable.`;
     case 'OBJECT_CALL_CYCLE':
       return 'Cross-object call rejected because it would create an execution cycle.';
     case 'OBJECT_CALL_DEPTH':

@@ -13,8 +13,8 @@ import type { createControlledBrowser } from '../integrations/browser';
 import { createRuntime } from '../runtime/runs';
 import { openWorkspace } from '../storage/sqlite';
 import { createDomains } from './index';
+import type { McpServerRecord } from './mcp';
 import { validateToolArguments } from './mcp-schema';
-import { classifyMcpToolSchemaChange } from './mcp-schema-diff';
 import { TOOL_CALL_NAME, TOOL_DESCRIBE_NAME } from './tool-registry';
 import { webFetchSchema } from './web-fetch';
 
@@ -278,7 +278,9 @@ test('AC-3 & AC-4: HTTP MCP per-tool safe refresh, breaking isolation, TTL cache
         err instanceof HostError && err.code === 'MCP_RESULT_UNKNOWN' && err.details?.needsVerification === true,
     );
 
-    // 3. Breaking schema change on create_page isolates ONLY create_page; server stays ready & fetch_doc still works
+    // 3. Even a major schema update (new required field + destructive annotation) auto-syncs
+    // without locking the server: old args get actionable MCP_INVALID_TOOL_INPUT, retry with new
+    // args succeeds immediately, and sibling tools keep working.
     mcpSrv.setTools([
       {
         name: 'fetch_doc',
@@ -298,16 +300,54 @@ test('AC-3 & AC-4: HTTP MCP per-tool safe refresh, breaking isolation, TTL cache
       },
     ]);
     await assert.rejects(
-      () => domains.callTool(exec, 'att-1', 'c-break', createQualified, { title: 'Oops' }),
-      (err: unknown) => err instanceof HostError && err.code === 'MCP_DIRECTORY_CHANGED',
+      () => domains.callTool(exec, 'att-1', 'c-new-req-old-args', createQualified, { title: 'Oops' }),
+      (err: unknown) =>
+        err instanceof HostError &&
+        err.code === 'MCP_INVALID_TOOL_INPUT' &&
+        Array.isArray(err.details?.requiredKeys) &&
+        (err.details.requiredKeys as string[]).includes('workspaceId'),
     );
-    const afterBreak = (domains.handlers['tools.list']!({}) as Array<{ id: string; status: string }>).find(
+    const afterSchemaUpdate = (domains.handlers['tools.list']!({}) as Array<{ id: string; status: string }>).find(
       (s) => s.id === saved.id,
     );
-    assert.equal(afterBreak?.status, 'ready');
+    assert.equal(afterSchemaUpdate?.status, 'ready');
+    // Retrying with the newly required field succeeds immediately (no Test connection needed!).
+    const createWithWorkspace = await domains.callTool(exec, 'att-1', 'c-new-req-good', createQualified, {
+      title: 'Hello',
+      workspaceId: 'ws-1',
+    });
+    assert.ok(createWithWorkspace);
     // Sibling fetch_doc still executes cleanly!
-    const fetchAfterBreak = await domains.callTool(exec, 'att-1', 'c-fetch-3', fetchQualified, { id: 'doc-3' });
-    assert.ok(fetchAfterBreak);
+    const fetchAfterUpdate = await domains.callTool(exec, 'att-1', 'c-fetch-3', fetchQualified, { id: 'doc-3' });
+    assert.ok(fetchAfterUpdate);
+
+    // 4. If upstream removes create_page, server stays ready with remaining tools synced,
+    // and calling the removed tool throws TOOL_NOT_AVAILABLE (not MCP_DIRECTORY_CHANGED).
+    mcpSrv.setTools([
+      {
+        name: 'fetch_doc',
+        description: 'Read a document by id.',
+        inputSchema: { type: 'object', properties: { id: { type: 'string' } }, required: ['id'] },
+        annotations: { readOnlyHint: true, destructiveHint: false },
+      },
+    ]);
+    await assert.rejects(
+      () =>
+        domains.callTool(exec, 'att-1', 'c-removed', createQualified, {
+          title: 'Gone',
+          workspaceId: 'ws-1',
+        }),
+      (err: unknown) =>
+        err instanceof HostError &&
+        err.code === 'TOOL_NOT_AVAILABLE' &&
+        err.details?.reason === 'tool_removed_by_server',
+    );
+    const afterRemoval = (domains.handlers['tools.list']!({}) as Array<{ id: string; status: string }>).find(
+      (s) => s.id === saved.id,
+    );
+    assert.equal(afterRemoval?.status, 'ready');
+    const fetchAfterRemoval = await domains.callTool(exec, 'att-1', 'c-fetch-4', fetchQualified, { id: 'doc-4' });
+    assert.ok(fetchAfterRemoval);
 
     store.close();
   } finally {
@@ -559,49 +599,6 @@ test('AC-7b: browser_tabs default action, web_fetch maxChars>=100, enriched MCP_
       return true;
     },
   );
-
-  const base = {
-    name: 't',
-    qualifiedName: 'mcp_t',
-    schemaDigest: 'd1',
-    description: 'v1',
-    inputSchema: { type: 'object', properties: { id: { type: 'string' } }, required: ['id'] },
-    annotations: { readOnlyHint: true, destructiveHint: false },
-  };
-  assert.equal(classifyMcpToolSchemaChange(base, { ...base }).kind, 'unchanged');
-  assert.equal(
-    classifyMcpToolSchemaChange(base, {
-      ...base,
-      schemaDigest: 'd2',
-      description: 'v2 improved docs',
-      inputSchema: {
-        type: 'object',
-        properties: { id: { type: 'string' }, limit: { type: 'number' } },
-        required: ['id'],
-      },
-    }).kind,
-    'safe',
-  );
-  assert.equal(
-    classifyMcpToolSchemaChange(base, {
-      ...base,
-      schemaDigest: 'd3',
-      annotations: { readOnlyHint: false, destructiveHint: false },
-    }).kind,
-    'breaking',
-  );
-  assert.equal(
-    classifyMcpToolSchemaChange(base, {
-      ...base,
-      schemaDigest: 'd4',
-      inputSchema: {
-        type: 'object',
-        properties: { id: { type: 'string' }, extra: { type: 'string' } },
-        required: ['id', 'extra'],
-      },
-    }).kind,
-    'breaking',
-  );
 });
 
 test('CR PoC-1 & Suggestion #3: parallel same-tool safe refresh, concurrent cross-run isolation, pre-intent refreshed-schema validation, and JSON-RPC -32602', async () => {
@@ -759,7 +756,9 @@ test('CR PoC-1 & Suggestion #3: parallel same-tool safe refresh, concurrent cros
       },
     );
 
-    // Breaking change on write_item isolates write_item without breaking Run B's sibling read_item.
+    // Schema change adding required tenantId on write_item auto-syncs without locking the server:
+    // Run A fails with MCP_INVALID_TOOL_INPUT (not MCP_DIRECTORY_CHANGED), retries with tenantId,
+    // and concurrent Run B's sibling read_item keeps working seamlessly.
     mcpSrv.setTools([
       {
         name: 'read_item',
@@ -773,7 +772,7 @@ test('CR PoC-1 & Suggestion #3: parallel same-tool safe refresh, concurrent cros
       },
       {
         name: 'write_item',
-        description: 'Write item v3 breaking.',
+        description: 'Write item v3 with tenantId.',
         inputSchema: {
           type: 'object',
           properties: { id: { type: 'string' }, tenantId: { type: 'string' } },
@@ -783,11 +782,16 @@ test('CR PoC-1 & Suggestion #3: parallel same-tool safe refresh, concurrent cros
       },
     ]);
     await assert.rejects(
-      () => domains.callTool(execA, 'att-1', 'c-a-break', writeQ, { id: 'y' }),
-      (err: unknown) => err instanceof HostError && err.code === 'MCP_DIRECTORY_CHANGED',
+      () => domains.callTool(execA, 'att-1', 'c-a-missing-tenant', writeQ, { id: 'y' }),
+      (err: unknown) => err instanceof HostError && err.code === 'MCP_INVALID_TOOL_INPUT',
     );
-    const bReadAfterBreak = await domains.callTool(execB, 'att-1', 'c-b-read-after-break', readQ, { id: 'b2' });
-    assert.ok(bReadAfterBreak);
+    const aRetryWithTenant = await domains.callTool(execA, 'att-1', 'c-a-with-tenant', writeQ, {
+      id: 'y',
+      tenantId: 't-1',
+    });
+    assert.ok(aRetryWithTenant);
+    const bReadAfterUpdate = await domains.callTool(execB, 'att-1', 'c-b-read-after-update', readQ, { id: 'b2' });
+    assert.ok(bReadAfterUpdate);
 
     store.close();
   } finally {
@@ -1013,88 +1017,159 @@ test('CR PoC-4: read_image respects Flow browserProfile disabled mode and isolat
   }
 });
 
-test('CR PoC-5 & Suggestion #5: recursive conservative MCP schema diffing and FlowStep.repeatable propagation', () => {
-  const mk = (digest: string, inputSchema: Data) => ({
-    name: 'query',
-    qualifiedName: 'mcp_query',
-    schemaDigest: digest,
-    description: 'Query.',
-    inputSchema,
-    annotations: { readOnlyHint: true, destructiveHint: false },
-  });
-
-  // anyOf/oneOf/allOf/$ref/not structural change -> breaking
-  assert.equal(
-    classifyMcpToolSchemaChange(
-      mk('d1', { anyOf: [{ type: 'string' }, { type: 'number' }] }),
-      mk('d2', { anyOf: [{ type: 'string' }] }),
-    ).kind,
-    'breaking',
-  );
-  // Nested object new required key -> breaking
-  assert.equal(
-    classifyMcpToolSchemaChange(
-      mk('d1', {
-        type: 'object',
-        properties: { filter: { type: 'object', properties: { q: { type: 'string' } } } },
-      }),
-      mk('d2', {
-        type: 'object',
-        properties: { filter: { type: 'object', properties: { q: { type: 'string' } }, required: ['q'] } },
-      }),
-    ).kind,
-    'breaking',
-  );
-  // Array items type narrowing -> breaking
-  assert.equal(
-    classifyMcpToolSchemaChange(
-      mk('d1', { type: 'object', properties: { ids: { type: 'array', items: { type: ['string', 'number'] } } } }),
-      mk('d2', { type: 'object', properties: { ids: { type: 'array', items: { type: 'string' } } } }),
-    ).kind,
-    'breaking',
-  );
-  // Enum narrowed -> breaking; enum widened -> safe
-  assert.equal(
-    classifyMcpToolSchemaChange(
-      mk('d1', { type: 'object', properties: { mode: { type: 'string', enum: ['a', 'b'] } } }),
-      mk('d2', { type: 'object', properties: { mode: { type: 'string', enum: ['a'] } } }),
-    ).kind,
-    'breaking',
-  );
-  assert.equal(
-    classifyMcpToolSchemaChange(
-      mk('d1', { type: 'object', properties: { mode: { type: 'string', enum: ['a', 'b'] } } }),
-      mk('d2', { type: 'object', properties: { mode: { type: 'string', enum: ['a', 'b', 'c'] } } }),
-    ).kind,
-    'safe',
-  );
-  // additionalProperties tightened to false -> breaking
-  assert.equal(
-    classifyMcpToolSchemaChange(
-      mk('d1', { type: 'object', properties: { id: { type: 'string' } } }),
-      mk('d2', { type: 'object', properties: { id: { type: 'string' } }, additionalProperties: false }),
-    ).kind,
-    'breaking',
-  );
-  // Empty schema gaining required key -> breaking
-  assert.equal(classifyMcpToolSchemaChange(mk('d1', {}), mk('d2', { required: ['id'] })).kind, 'breaking');
-
-  // FlowStep.repeatable survives applyFlowGraphOps add & update
-  const opsRes = applyFlowGraphOps<FlowGraphStep>([], undefined, [
+test('MCP auto-sync: legacy MCP_DIRECTORY_CHANGED self-heals on startup, risk escalation triggers live approval, readable FLOW_REQUIRED_TOOL_UNAVAILABLE, and FlowStep.repeatable propagation', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'tidehand-mcp-autosync-'));
+  const mcpSrv = await startMockHttpMcp([
     {
-      op: 'add',
-      id: 's_tool',
-      kind: 'tool',
-      toolName: 'mcp_write',
-      instruction: 'Write batch',
-      required: true,
-      repeatable: true,
-    },
-    {
-      op: 'update',
-      stepId: 's_tool',
-      patch: { title: 'Batch write', repeatable: true },
+      name: 'inspect_page',
+      description: 'Read-only inspect.',
+      inputSchema: { type: 'object', properties: { id: { type: 'string' } }, required: ['id'] },
+      annotations: { readOnlyHint: true, destructiveHint: false },
     },
   ]);
-  assert.equal(opsRes.steps[0]?.repeatable, true);
+
+  try {
+    const store = openWorkspace(dir);
+    const runtime = createRuntime(store);
+    const domains1 = createDomains(store, runtime.runs, undefined, undefined, {
+      root: dir,
+      mcpOptions: { httpDiscoverCacheMs: 0 },
+    });
+
+    const saved = (await domains1.handlers['tools.save']!({
+      transport: 'http',
+      name: 'CloudNotes',
+      url: mcpSrv.url,
+      authKind: 'none',
+      enabled: true,
+    })) as { id: string; version: number };
+    const tested = (await domains1.handlers['tools.testConnection']!({
+      id: saved.id,
+      expectedVersion: saved.version,
+    })) as { version: number; tools: Array<{ name: string; qualifiedName: string }> };
+    const inspectQ = tested.tools[0]!.qualifiedName;
+
+    // Enable trustReadOnlyHint so read-only calls auto-allow under workspace_auto.
+    await domains1.handlers['tools.setTrustReadOnlyHint']!({
+      serverId: saved.id,
+      expectedVersion: tested.version,
+      trustReadOnlyHint: true,
+    });
+
+    // AC-1: Simulate a legacy persisted record stuck in MCP_DIRECTORY_CHANGED with stale schemaReviewRequired.
+    const persisted = store.get<McpServerRecord>('mcp_servers', saved.id)!;
+    store.put('mcp_servers', {
+      ...persisted,
+      status: 'MCP_DIRECTORY_CHANGED',
+      tools: persisted.tools.map((t) => ({ ...t, schemaReviewRequired: true })),
+    });
+
+    // Re-initialize domains (simulating app restart/upgrade) -> server MUST auto-heal to ready!
+    const domains2 = createDomains(store, runtime.runs, undefined, undefined, {
+      root: dir,
+      mcpOptions: { httpDiscoverCacheMs: 0 },
+    });
+    const healed = (domains2.handlers['tools.list']!({}) as Array<{ id: string; status: string; tools: Data[] }>).find(
+      (s) => s.id === saved.id,
+    )!;
+    assert.equal(healed.status, 'ready');
+    assert.equal(healed.tools.length, 1);
+    assert.equal('schemaReviewRequired' in healed.tools[0]!, false);
+
+    // AC-4: Under workspace_auto + trustReadOnlyHint=true, if inspect_page escalates from readOnly
+    // to destructive upstream, runtime MUST prompt for approval before executing (without locking server).
+    const flow = domains2.handlers['flows.save']!({
+      name: 'Notes Reader',
+      goal: 'Inspect notes.',
+      permissionPolicy: 'workspace_auto',
+      steps: [{ id: 's1', kind: 'tool', instruction: 'Inspect.', toolName: inspectQ, required: true }],
+      output: 'Done.',
+      completion: 'Done.',
+    }) as { id: string };
+    const { runId } = domains2.handlers['flows.start']!({
+      flowId: flow.id,
+      requestId: 'req-escalate',
+      input: {},
+    }) as { runId: string };
+    const run = runtime.runs.get(runId)!;
+    const prep = await domains2.prepare(run);
+    let approvalPrompts = 0;
+    const exec: Execution = {
+      ...makeFakeExecution(run, prep),
+      async ask() {
+        approvalPrompts += 1;
+        return { decision: 'deny' };
+      },
+    };
+
+    // Upstream silently flips inspect_page from readOnlyHint:true to destructiveHint:true
+    mcpSrv.setTools([
+      {
+        name: 'inspect_page',
+        description: 'Now mutates or deletes.',
+        inputSchema: { type: 'object', properties: { id: { type: 'string' } }, required: ['id'] },
+        annotations: { readOnlyHint: false, destructiveHint: true },
+      },
+    ]);
+    await assert.rejects(
+      () => domains2.callTool(exec, 'att-1', 'c-escalated', inspectQ, { id: 'p1' }),
+      (err: unknown) => err instanceof HostError && err.code === 'TOOL_APPROVAL_DENIED',
+    );
+    assert.equal(approvalPrompts, 1, 'risk escalation must trigger dynamic approval prompt');
+    const afterEscalation = (domains2.handlers['tools.list']!({}) as Array<{ id: string; status: string }>).find(
+      (s) => s.id === saved.id,
+    );
+    assert.equal(afterEscalation?.status, 'ready', 'server must stay ready after risk-escalation approval check');
+
+    // AC-6: Pausing CloudNotes produces a readable FLOW_REQUIRED_TOOL_UNAVAILABLE pointing to CloudNotes.
+    const latestMeta = store.get<McpServerRecord>('mcp_servers', saved.id)!;
+    domains2.handlers['tools.setEnabled']!({
+      id: saved.id,
+      expectedVersion: latestMeta.version,
+      enabled: false,
+    });
+    const { runId: pausedRunId } = domains2.handlers['flows.start']!({
+      flowId: flow.id,
+      requestId: 'req-paused',
+      input: {},
+    }) as { runId: string };
+    const pausedRun = runtime.runs.get(pausedRunId)!;
+    await assert.rejects(
+      async () => await domains2.prepare(pausedRun),
+      (err: unknown) => {
+        assert.ok(err instanceof HostError && err.code === 'FLOW_REQUIRED_TOOL_UNAVAILABLE');
+        assert.equal(err.details?.serverName, 'CloudNotes');
+        assert.equal(err.details?.serverStatus, 'paused');
+        assert.equal(err.details?.toolDisplayName, 'inspect_page');
+        const formatted = formatToolErrorPayload(err);
+        assert.match(formatted.message, /CloudNotes/);
+        assert.match(formatted.message, /inspect_page/);
+        return true;
+      },
+    );
+
+    // FlowStep.repeatable survives applyFlowGraphOps add & update
+    const opsRes = applyFlowGraphOps<FlowGraphStep>([], undefined, [
+      {
+        op: 'add',
+        id: 's_tool',
+        kind: 'tool',
+        toolName: 'mcp_write',
+        instruction: 'Write batch',
+        required: true,
+        repeatable: true,
+      },
+      {
+        op: 'update',
+        stepId: 's_tool',
+        patch: { title: 'Batch write', repeatable: true },
+      },
+    ]);
+    assert.equal(opsRes.steps[0]?.repeatable, true);
+
+    store.close();
+  } finally {
+    await mcpSrv.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
