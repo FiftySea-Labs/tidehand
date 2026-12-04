@@ -44,11 +44,16 @@ function stepMenuFocus(menu: HTMLElement | undefined, event: KeyboardEvent, trig
   }
 }
 
-export function ReplyReadingCapsule(props: { guide: ConversationNavGuide }) {
+export function ReplyReadingCapsule(props: { guide: ConversationNavGuide; variant?: 'reply' | 'report' }) {
   const { t } = usePreferences();
   const [rendered, setRendered] = createSignal<ActiveCapsuleState | null>(null);
   const [leaving, setLeaving] = createSignal(false);
   const [menuOpen, setMenuOpen] = createSignal(false);
+
+  const startLabel = () =>
+    props.variant === 'report' ? t('common.reading.startOfReport') : t('common.reading.startOfReply');
+  const backToStartLabel = () =>
+    props.variant === 'report' ? t('common.reading.backToReportStart') : t('common.reading.backToStart');
 
   let triggerRef: HTMLButtonElement | undefined;
   let menuRef: HTMLDivElement | undefined;
@@ -154,22 +159,22 @@ export function ReplyReadingCapsule(props: { guide: ConversationNavGuide }) {
                   <button
                     type="button"
                     class="reading-capsule-btn reading-capsule-start"
-                    title={t('common.reading.backToStart')}
+                    title={backToStartLabel()}
                     onClick={() => {
                       setMenuOpen(false);
                       props.guide.jumpToReplyStart();
                     }}
                   >
                     <Icon name="arrowUp" size="sm" />
-                    <span class="reading-capsule-label">{t('common.reading.startOfReply')}</span>
+                    <span class="reading-capsule-label">{startLabel()}</span>
                   </button>
                 }
               >
                 <button
                   type="button"
                   class="reading-capsule-btn reading-capsule-up"
-                  aria-label={t('common.reading.backToStart')}
-                  title={t('common.reading.backToStart')}
+                  aria-label={backToStartLabel()}
+                  title={backToStartLabel()}
                   onClick={() => {
                     setMenuOpen(false);
                     props.guide.jumpToReplyStart();

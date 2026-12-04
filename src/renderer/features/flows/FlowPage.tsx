@@ -198,6 +198,9 @@ export function FlowPage(props: { flow: Flow; panel: WorkspacePanel; runId?: str
     }
   }
 
+  const [runsStageShellEl, setRunsStageShellEl] = createSignal<HTMLDivElement>();
+  const [runsStageScrollEl, setRunsStageScrollEl] = createSignal<HTMLDivElement>();
+
   function openRunInRunsPane(runId: string) {
     setViewedRunId(runId);
     setSurface('runs');
@@ -816,37 +819,41 @@ export function FlowPage(props: { flow: Flow; panel: WorkspacePanel; runId?: str
                   )}
                 </Show>
               </aside>
-              <div class="flow-runs-stage">
-                <div class="flow-runs-stage-inner">
-                  <Loading active={requested.loading()} />
-                  <ErrorNotice error={requested.error()} onRetry={requested.refresh} />
+              <div ref={setRunsStageShellEl} class="flow-runs-stage-shell">
+                <div ref={setRunsStageScrollEl} class="flow-runs-stage">
+                  <div class="flow-runs-stage-inner">
+                    <Loading active={requested.loading()} />
+                    <ErrorNotice error={requested.error()} onRetry={requested.refresh} />
 
-                  <Show
-                    when={selected()}
-                    fallback={
-                      <Show when={!history.loading()}>
-                        <Empty icon="clock" label={t('desktop.base.noRuns')} />
-                      </Show>
-                    }
-                  >
-                    {(run) => (
-                      <FlowRunViewport
-                        flow={props.flow}
-                        run={run()}
-                        onSelectRun={openRunInRunsPane}
-                        onRerun={(target) => setRerunTarget(target)}
-                        onHandoff={(target) => setHandoffTarget(target)}
-                        onRunFromStep={runFromStep}
-                        onRunSoloStep={runSoloStep}
-                        onNotice={showNotice}
-                      />
-                    )}
-                  </Show>
+                    <Show
+                      when={selected()}
+                      fallback={
+                        <Show when={!history.loading()}>
+                          <Empty icon="clock" label={t('desktop.base.noRuns')} />
+                        </Show>
+                      }
+                    >
+                      {(run) => (
+                        <FlowRunViewport
+                          flow={props.flow}
+                          run={run()}
+                          onSelectRun={openRunInRunsPane}
+                          onRerun={(target) => setRerunTarget(target)}
+                          onHandoff={(target) => setHandoffTarget(target)}
+                          onRunFromStep={runFromStep}
+                          onRunSoloStep={runSoloStep}
+                          onNotice={showNotice}
+                          scrollStage={runsStageShellEl()}
+                          scrollContainer={runsStageScrollEl()}
+                        />
+                      )}
+                    </Show>
 
-                  <Show when={props.reuseRunId && !props.flow.archived}>
-                    <Loading active={prior.loading()} />
-                    <ErrorNotice error={prior.error()} onRetry={prior.refresh} />
-                  </Show>
+                    <Show when={props.reuseRunId && !props.flow.archived}>
+                      <Loading active={prior.loading()} />
+                      <ErrorNotice error={prior.error()} onRetry={prior.refresh} />
+                    </Show>
+                  </div>
                 </div>
               </div>
             </div>

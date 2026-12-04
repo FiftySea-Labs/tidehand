@@ -49,6 +49,8 @@ export function DesktopRuns(props: { runId?: string; bots: Bot[]; flows: Flow[] 
   const [query, setQuery] = createSignal('');
   const [containerWidth, setContainerWidth] = createSignal(1120);
   const [selectedId, setSelectedId] = createSignal<string | undefined>(props.runId);
+  const [stageShellEl, setStageShellEl] = createSignal<HTMLDivElement>();
+  const [stageScrollEl, setStageScrollEl] = createSignal<HTMLDivElement>();
   let rootRef: HTMLElement | undefined;
 
   const history = createHostQuery<Run[]>('runs.list', () => ({}), true);
@@ -304,41 +306,45 @@ export function DesktopRuns(props: { runId?: string; bots: Bot[]; flows: Flow[] 
       </Show>
 
       <Show when={showStage()}>
-        <div class="runs-stage">
-          <div class="runs-stage-inner">
-            <Show when={isNarrow() && props.runId}>
-              <a class="breadcrumb" href={href('runs')}>
-                <Icon name="back" />
-                {t('desktop.base.runs')}
-              </a>
-            </Show>
+        <div ref={setStageShellEl} class="runs-stage-shell">
+          <div ref={setStageScrollEl} class="runs-stage">
+            <div class="runs-stage-inner">
+              <Show when={isNarrow() && props.runId}>
+                <a class="breadcrumb" href={href('runs')}>
+                  <Icon name="back" />
+                  {t('desktop.base.runs')}
+                </a>
+              </Show>
 
-            <Loading active={Boolean(activeRunId()) && fullRun.loading() && !resolvedRun()} />
-            <ErrorNotice error={fullRun.error()} onRetry={fullRun.refresh} />
+              <Loading active={Boolean(activeRunId()) && fullRun.loading() && !resolvedRun()} />
+              <ErrorNotice error={fullRun.error()} onRetry={fullRun.refresh} />
 
-            <Show
-              when={resolvedRun()}
-              fallback={
-                <Show when={!history.loading() && !fullRun.loading()}>
-                  <Empty icon="clock" label={t('desktop.operations.selectRunToInspect')} />
-                </Show>
-              }
-            >
-              {(run) => {
-                const isFlow = () => run().request.executor.kind === 'flow';
-                return (
-                  <RunDetailCanvas
-                    run={run()}
-                    mode="standalone"
-                    executorName={executorName(run())}
-                    bot={!isFlow() ? botsById().get(run().request.executor.id) : undefined}
-                    flow={isFlow() ? flowsById().get(run().request.executor.id) : undefined}
-                    targetNamesById={targetNamesById()}
-                    onSelectRun={(id) => selectRun(id)}
-                  />
-                );
-              }}
-            </Show>
+              <Show
+                when={resolvedRun()}
+                fallback={
+                  <Show when={!history.loading() && !fullRun.loading()}>
+                    <Empty icon="clock" label={t('desktop.operations.selectRunToInspect')} />
+                  </Show>
+                }
+              >
+                {(run) => {
+                  const isFlow = () => run().request.executor.kind === 'flow';
+                  return (
+                    <RunDetailCanvas
+                      run={run()}
+                      mode="standalone"
+                      executorName={executorName(run())}
+                      bot={!isFlow() ? botsById().get(run().request.executor.id) : undefined}
+                      flow={isFlow() ? flowsById().get(run().request.executor.id) : undefined}
+                      targetNamesById={targetNamesById()}
+                      onSelectRun={(id) => selectRun(id)}
+                      scrollStage={stageShellEl()}
+                      scrollContainer={stageScrollEl()}
+                    />
+                  );
+                }}
+              </Show>
+            </div>
           </div>
         </div>
       </Show>

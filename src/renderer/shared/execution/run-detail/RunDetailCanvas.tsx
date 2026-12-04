@@ -1,5 +1,6 @@
 import { resolveBotAvatar, resolveFlowAvatar } from '@tidehand/avatar-kit';
 import type { HostErrorDetails } from '@tidehand/i18n';
+import { Portal } from '@solidjs/web';
 import { createEffect, createMemo, createSignal, For, onCleanup, Show } from 'solid-js';
 import type { RunLogsResponse } from '../../../../shared/diagnostics';
 import type { FlowStepExecutionState } from '../../../../shared/flow-graph';
@@ -36,6 +37,9 @@ import { InlineAttentionCard } from '../InlineAttentionCard';
 import { MarkdownContent } from '../MarkdownContent';
 import { McpAppFrame } from '../McpAppFrame';
 import { StructuredResultView } from '../StructuredResultView';
+import { createSingleDocumentNavAdapter } from '../conversation-nav-adapter';
+import { createConversationNavGuide } from '../createConversationNavGuide';
+import { ReplyReadingCapsule } from '../ReplyReadingCapsule';
 import { TurnChangesCard } from '../TurnChangesCard';
 import { TurnDiffModal } from '../TurnDiffModal';
 import { RunAuditDrawer } from './RunAuditDrawer';
@@ -83,6 +87,8 @@ export function RunDetailCanvas(props: {
   onRunFromStep?: (stepId: string) => void;
   onRunSoloStep?: (stepId: string) => void;
   onNotice?: (text: string) => void;
+  scrollStage?: HTMLElement;
+  scrollContainer?: HTMLElement;
 }) {
   const { t, language, formatError } = useI18n();
   const remote = useRemoteContext();
@@ -101,6 +107,7 @@ export function RunDetailCanvas(props: {
   const [previewArtifact, setPreviewArtifact] = createSignal<ArtifactPreviewTarget>();
   const [previewAttachment, setPreviewAttachment] = createSignal<AttachmentMeta>();
   const [inspectDiff, setInspectDiff] = createSignal<{ changeSet: TurnChangeSetSummary; initialFile?: string }>();
+  const [resultEl, setResultEl] = createSignal<HTMLDivElement>();
 
   let moreMenuRef: HTMLDivElement | undefined;
   let auditAnchorRef: HTMLDivElement | undefined;
@@ -152,6 +159,24 @@ export function RunDetailCanvas(props: {
   const isFailed = () => isFailedRunStatus(props.run.status);
   const isFlowRun = () => props.run.request.executor.kind === 'flow';
   const executorId = () => props.run.request.executor.id;
+
+  const readingGuide = createConversationNavGuide({
+    sessionKey: () => props.run.id,
+    turns: () => [],
+    refreshKey: () => `${isActive() ? '1' : '0'}:${props.run.text?.length ?? 0}:${Boolean(resultEl()) ? '1' : '0'}`,
+    adapter: createSingleDocumentNavAdapter({
+      getElement: () => (isActive() ? null : resultEl()),
+      getDocumentId: () => props.run.id,
+    }),
+  });
+
+  createEffect(
+    () => ({ stage: props.scrollStage, scroller: props.scrollContainer }),
+    ({ stage, scroller }) => {
+      readingGuide.bindStage(stage);
+      readingGuide.bindScroller(scroller);
+    },
+  );
 
   const defVersion = () =>
     typeof props.run.result?.definitionVersion === 'number' ? props.run.result.definitionVersion : props.flow?.version;
@@ -479,7 +504,7 @@ export function RunDetailCanvas(props: {
   const resultSection = () => (
     <Show when={props.run.result?.preRunSkipped !== true || Boolean(props.run.text?.trim())}>
       <Show when={!isFailed() || hasResultOutput()}>
-        <div class="run-editorial-result">
+        <div ref={setResultEl} class="run-editorial-result">
           <Show when={isFailed() && hasResultOutput()}>
             <div class="run-partial-label muted">{t('desktop.operations.partialOutputBeforeFailure')}</div>
           </Show>
@@ -1050,6 +1075,14 @@ export function RunDetailCanvas(props: {
           />
         </div>
       </section>
+
+      <Show when={props.scrollStage}>
+        {(stage) => (
+          <Portal mount={stage()}>
+            <ReplyReadingCapsule guide={readingGuide} variant="report" />
+          </Portal>
+        )}
+      </Show>
 
       <Show when={previewArtifact()} keyed>
         {(item) => <AttachmentPreviewModal artifact={item} onClose={() => setPreviewArtifact(undefined)} />}

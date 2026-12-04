@@ -4,6 +4,11 @@ import { join } from 'node:path';
 import { describe, it } from 'node:test';
 import { createChatScrollController } from '../src/renderer/shared/execution/chat-scroll';
 import {
+  createDomConversationNavAdapter,
+  createSingleDocumentNavAdapter,
+  createVirtualConversationNavAdapter,
+} from '../src/renderer/shared/execution/conversation-nav-adapter';
+import {
   clampPreviewCardTop,
   extractHeadingLabel,
   extractRenderedHeadings,
@@ -265,5 +270,124 @@ describe('conversation-nav DOM helpers & scroll controller integration', () => {
     const groupSrc = readFileSync(join(process.cwd(), 'src/renderer/features/groups/GroupChatPage.tsx'), 'utf8');
     assert.match(groupSrc, /attachmentNames:/);
     assert.match(groupSrc, /attachmentCount:/);
+  });
+
+  it('virtual conversation adapter projects off-screen turn tops, delegates scrollToIndex, and pins active replies', () => {
+    const scrolledTo: Array<{ index: number; align: string; behavior: string }> = [];
+    const keptHistory: Array<string | null> = [];
+    const mountedScrollToCalls: Array<{ top?: number }> = [];
+
+    const mountedEl = {
+      dataset: { messageId: 'm-mounted' },
+      getBoundingClientRect: () => ({ top: 240, bottom: 320, left: 40, right: 640, height: 80, width: 600 }),
+    };
+
+    const fakeScroller = {
+      scrollTop: 500,
+      getBoundingClientRect: () => ({ top: 60, bottom: 760, left: 0, right: 900, height: 700, width: 900 }),
+      querySelector(selector: string) {
+        if (selector.includes('m-mounted')) return mountedEl;
+        if (selector === '.transcript') return { getBoundingClientRect: () => ({ width: 700 }) };
+        return null;
+      },
+      querySelectorAll() {
+        return [];
+      },
+      scrollTo(opts: ScrollToOptions) {
+        mountedScrollToCalls.push({ top: opts.top });
+      },
+    } as unknown as HTMLElement;
+
+    const adapter = createVirtualConversationNavAdapter({
+      getItemStart: (index) => (index === 0 ? 120 : index === 15 ? 3200 : null),
+      scrollToIndex: (index, opts) => scrolledTo.push({ index, align: opts.align, behavior: opts.behavior }),
+      onKeepMessageChange: (id) => keptHistory.push(id),
+    });
+
+    // Mounted turn uses exact DOM rect; unmounted turn projects scrollerTop + itemStart - scrollTop.
+    assert.equal(adapter.getAnchorTop(fakeScroller, 'm-mounted', 4), 240);
+    assert.equal(adapter.getAnchorTop(fakeScroller, 'm-offscreen-top', 0), 60 + 120 - 500);
+    assert.equal(adapter.getAnchorTop(fakeScroller, 'm-offscreen-bottom', 15), 60 + 3200 - 500);
+    assert.equal(adapter.getAnchorTop(fakeScroller, 'm-unknown', 99), null);
+    assert.equal(adapter.getContentWidth?.(fakeScroller), 700);
+
+    // Off-screen turn jump delegates to virtualizer.scrollToIndex with instant ('auto') behavior;
+    // mounted turn scrolls container directly.
+    assert.equal(adapter.scrollToMessageId?.(fakeScroller, 'm-offscreen-bottom', 15, 12), true);
+    assert.equal(scrolledTo.length, 1);
+    assert.equal(scrolledTo[0]?.index, 15);
+    assert.equal(scrolledTo[0]?.align, 'start');
+    assert.equal(scrolledTo[0]?.behavior, 'auto');
+
+    assert.equal(adapter.scrollToMessageId?.(fakeScroller, 'm-mounted', 4, 12), true);
+    assert.equal(mountedScrollToCalls.length, 1);
+    assert.equal(mountedScrollToCalls[0]?.top, 500 + (240 - (60 + 12)));
+
+    // Keeping active Layer 1 reply alive in virtualizer keptIndexes.
+    adapter.keepMessageMounted?.('m-long-reply');
+    adapter.keepMessageMounted?.(null);
+    assert.deepEqual(keptHistory, ['m-long-reply', null]);
+  });
+
+  it('single-document adapter tracks settled report root with .md-prose alignment and yields while streaming', () => {
+    const proseEl = { tagName: 'DIV' } as unknown as HTMLElement;
+    let connected = true;
+    const docEl = {
+      get isConnected() {
+        return connected;
+      },
+      querySelector(selector: string) {
+        return selector === '.md-prose' ? proseEl : null;
+      },
+    } as unknown as HTMLElement;
+    const innerStage = { tagName: 'DIV' } as unknown as HTMLElement;
+    const scroller = { firstElementChild: innerStage } as unknown as HTMLElement;
+
+    let active = false;
+    const adapter = createSingleDocumentNavAdapter({
+      getElement: () => (active ? null : docEl),
+      getDocumentId: () => 'run-42',
+    });
+
+    const settled = adapter.getMountedReadingCandidates(scroller);
+    assert.equal(settled.length, 1);
+    assert.equal(settled[0]?.id, 'run-42');
+    assert.strictEqual(settled[0]?.element, docEl);
+    assert.strictEqual(settled[0]?.alignElement, proseEl);
+    assert.strictEqual(adapter.getObservedContentElement?.(scroller), innerStage);
+
+    // Active/streaming run suppresses outline capsule cleanly (D2-A).
+    active = true;
+    assert.deepEqual(adapter.getMountedReadingCandidates(scroller), []);
+
+    // Disconnected DOM element also returns empty safely.
+    active = false;
+    connected = false;
+    assert.deepEqual(adapter.getMountedReadingCandidates(scroller), []);
+  });
+
+  it('DOM adapter and RunDetailCanvas / FlowRunViewport / DesktopRuns / FlowPage report outline wiring are intact', () => {
+    const domAdapter = createDomConversationNavAdapter();
+    assert.equal(typeof domAdapter.getMountedReadingCandidates, 'function');
+    assert.equal(typeof domAdapter.getAnchorTop, 'function');
+
+    const root = process.cwd();
+    const runDetail = readFileSync(join(root, 'src/renderer/shared/execution/run-detail/RunDetailCanvas.tsx'), 'utf8');
+    assert.match(runDetail, /createSingleDocumentNavAdapter/);
+    assert.match(runDetail, /<ReplyReadingCapsule\s+guide=\{readingGuide\}\s+variant="report"/);
+
+    const desktopRuns = readFileSync(join(root, 'src/renderer/features/operations/DesktopRuns.tsx'), 'utf8');
+    assert.match(desktopRuns, /class="runs-stage-shell"/);
+    assert.match(desktopRuns, /scrollStage=\{stageShellEl\(\)\}/);
+
+    const flowPage = readFileSync(join(root, 'src/renderer/features/flows/FlowPage.tsx'), 'utf8');
+    assert.match(flowPage, /class="flow-runs-stage-shell"/);
+    assert.match(flowPage, /scrollStage=\{runsStageShellEl\(\)\}/);
+
+    const runDetailCss = readFileSync(join(root, 'src/renderer/shared/execution/run-detail/run-detail.css'), 'utf8');
+    assert.match(runDetailCss, /\.runs-stage-shell[\s\S]*?container-type:\s*inline-size/);
+
+    const flowsCss = readFileSync(join(root, 'src/renderer/features/flows/flows.css'), 'utf8');
+    assert.match(flowsCss, /\.flow-runs-stage-shell[\s\S]*?container-type:\s*inline-size/);
   });
 });

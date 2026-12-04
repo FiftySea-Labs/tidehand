@@ -134,6 +134,8 @@ export const enCommon = defineMessages('common', {
   // Dual-layer conversation navigation (Desktop & Mobile)
   'common.reading.startOfReply': 'Start of reply',
   'common.reading.backToStart': 'Back to the start of this reply',
+  'common.reading.startOfReport': 'Top of output',
+  'common.reading.backToReportStart': 'Back to the top of this output',
   'common.reading.outline': 'Outline',
   'common.reading.sectionsAria': 'Sections in this reply',
   'common.reading.currentSectionAria': 'Sections in this reply: {section}',
