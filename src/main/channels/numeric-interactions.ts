@@ -11,16 +11,39 @@ export interface PendingNumericApproval {
   expiresAt?: number;
 }
 
+export interface NumericInputOption {
+  label: string;
+  value: string;
+  description?: string;
+}
+
 export interface PendingNumericInput {
   kind: 'input';
   attentionId: string;
   channelId: string;
   chatId: string;
   title: string;
-  options: Array<{ label: string; value: string }>;
+  questionId?: string;
+  options: NumericInputOption[];
+  multiSelect?: boolean;
   allowFreeform: boolean;
   expiresAt?: number;
 }
+
+export type NumericInputSpec =
+  | {
+      supportedInIm: false;
+      reason: 'multi_question';
+      questionCount: number;
+    }
+  | {
+      supportedInIm: true;
+      questionId?: string;
+      question: string;
+      options: NumericInputOption[];
+      multiSelect: boolean;
+      allowFreeform: boolean;
+    };
 
 export type PendingNumericInteraction = PendingNumericApproval | PendingNumericInput;
 
@@ -87,33 +110,118 @@ export function formatSensitiveAttentionNotice(executorName: string): string {
   return `[Security Notice] ${executorName} requires sensitive credentials or private authorization. Please open TideHand Desktop or Mobile to complete this step.`;
 }
 
-export function extractInputOptions(details: Data): Array<{ label: string; value: string }> {
-  const raw = Array.isArray(details.options) ? details.options : Array.isArray(details.choices) ? details.choices : [];
-  const out: Array<{ label: string; value: string }> = [];
+export function formatMultiQuestionNotice(executorName: string, questionCount: number): string {
+  return `[Input Required] ${executorName} has ${questionCount} questions to answer. Please open TideHand Desktop or Mobile to complete this form.`;
+}
+
+function parseOptionList(raw: unknown): NumericInputOption[] {
+  if (!Array.isArray(raw)) return [];
+  const out: NumericInputOption[] = [];
   for (const item of raw) {
     if (typeof item === 'string' && item.trim()) {
       out.push({ label: item.trim(), value: item.trim() });
     } else if (item && typeof item === 'object' && !Array.isArray(item)) {
       const obj = item as Record<string, unknown>;
       const label = typeof obj.label === 'string' ? obj.label.trim() : '';
-      const value = typeof obj.value === 'string' ? obj.value.trim() : label;
-      if (label || value) out.push({ label: label || value, value: value || label });
+      const value = typeof obj.value === 'string' && obj.value.trim() ? obj.value.trim() : label;
+      const description =
+        typeof obj.description === 'string' && obj.description.trim() ? obj.description.trim() : undefined;
+      if (label || value) {
+        out.push({
+          label: label || value,
+          value: value || label,
+          ...(description ? { description } : {}),
+        });
+      }
     }
   }
   return out.slice(0, 12);
 }
 
+export function extractInputOptions(details: Data): NumericInputOption[] {
+  if (details.type === 'ask_user' && Array.isArray(details.questions) && details.questions.length === 1) {
+    const first = details.questions[0];
+    if (first && typeof first === 'object' && !Array.isArray(first)) {
+      return parseOptionList((first as Record<string, unknown>).options);
+    }
+  }
+  const raw = Array.isArray(details.options) ? details.options : Array.isArray(details.choices) ? details.choices : [];
+  return parseOptionList(raw);
+}
+
+/**
+ * Extracts structured input prompt metadata from both standard `ask_user`
+ * attentions (`details.questions[]`) and legacy flat-option input records.
+ * Multi-question `ask_user` forms cannot be safely answered in a single IM
+ * turn and are redirected to TideHand Desktop / Mobile.
+ */
+export function extractInputPromptSpec(details: Data): NumericInputSpec {
+  if (details.type === 'ask_user' && Array.isArray(details.questions)) {
+    const valid = details.questions.filter(
+      (item): item is Record<string, unknown> => Boolean(item) && typeof item === 'object' && !Array.isArray(item),
+    );
+    if (valid.length > 1) {
+      return {
+        supportedInIm: false,
+        reason: 'multi_question',
+        questionCount: valid.length,
+      };
+    }
+    if (valid.length === 1) {
+      const q = valid[0]!;
+      const questionId = typeof q.id === 'string' && q.id.trim() ? q.id.trim() : undefined;
+      const header = typeof q.header === 'string' ? q.header.trim() : '';
+      const body = typeof q.question === 'string' ? q.question.trim() : '';
+      const question = header && body ? `${header}: ${body}` : body || header || 'Please reply to continue.';
+      const options = parseOptionList(q.options);
+      const qType = typeof q.type === 'string' ? q.type : options.length > 0 ? 'single_select' : 'text';
+      const multiSelect = qType === 'multi_select';
+      const allowFreeform = qType === 'text' || q.allowOther === true;
+      return {
+        supportedInIm: true,
+        questionId,
+        question,
+        options,
+        multiSelect,
+        allowFreeform,
+      };
+    }
+  }
+
+  const question =
+    typeof details.question === 'string'
+      ? details.question
+      : typeof details.prompt === 'string'
+        ? details.prompt
+        : typeof details.summary === 'string'
+          ? details.summary
+          : 'Please reply to continue.';
+  const options = extractInputOptions(details);
+  const allowFreeform = details.allowFreeform !== false;
+  return {
+    supportedInIm: true,
+    question,
+    options,
+    multiSelect: false,
+    allowFreeform,
+  };
+}
+
 export function formatNumericInputPrompt(params: {
   executorName: string;
   question: string;
-  options: Array<{ label: string; value: string }>;
+  options: NumericInputOption[];
+  multiSelect?: boolean;
   allowFreeform: boolean;
 }): string {
   const lines = [`[Input Required] ${params.executorName}`, params.question];
   if (params.options.length > 0) {
-    lines.push('', 'Reply with a number:');
+    lines.push(
+      '',
+      params.multiSelect ? 'Reply with numbers separated by spaces or commas (e.g. 1 2):' : 'Reply with a number:',
+    );
     params.options.forEach((opt, index) => {
-      lines.push(`${index + 1} - ${opt.label}`);
+      lines.push(`${index + 1} - ${opt.label}${opt.description ? ` (${opt.description})` : ''}`);
     });
     if (params.allowFreeform) {
       lines.push('(Or reply with text directly, or "cancel" to skip.)');
@@ -233,32 +341,91 @@ export class NumericInteractionRouter {
     }
 
     if (entry.options.length > 0) {
-      if (/^\d+$/.test(trimmed)) {
-        const idx = Number.parseInt(trimmed, 10) - 1;
-        if (idx >= 0 && idx < entry.options.length) {
+      if (entry.multiSelect) {
+        const keyId = entry.questionId ?? 'q1';
+        if (/^\d+(?:[\s,\uff0c\u3001]+\d+)*$/.test(trimmed)) {
+          const parts = trimmed.split(/[\s,\uff0c\u3001]+/).filter(Boolean);
+          const selected: string[] = [];
+          for (const part of parts) {
+            const idx = Number.parseInt(part, 10) - 1;
+            if (idx < 0 || idx >= entry.options.length) return { matched: false };
+            const val = entry.options[idx]!.value;
+            if (!selected.includes(val)) selected.push(val);
+          }
           return {
             matched: true,
             kind: 'input',
             attentionId: entry.attentionId,
             decision: 'allow',
-            answer: entry.options[idx]!.value,
+            answer: JSON.stringify({ [keyId]: selected }),
+          };
+        }
+        const exactTokens = trimmed
+          .split(/[,\uff0c\u3001]+/)
+          .map((token) => token.trim())
+          .filter(Boolean);
+        const exactValues: string[] = [];
+        let allExact = exactTokens.length > 0;
+        for (const token of exactTokens) {
+          const lower = token.toLowerCase();
+          const matchOpt = entry.options.find(
+            (opt) => opt.label.toLowerCase() === lower || opt.value.toLowerCase() === lower,
+          );
+          if (!matchOpt) {
+            allExact = false;
+            break;
+          }
+          if (!exactValues.includes(matchOpt.value)) exactValues.push(matchOpt.value);
+        }
+        if (allExact) {
+          return {
+            matched: true,
+            kind: 'input',
+            attentionId: entry.attentionId,
+            decision: 'allow',
+            answer: JSON.stringify({ [keyId]: exactValues }),
+          };
+        }
+        if (!entry.allowFreeform) return { matched: false };
+        return {
+          matched: true,
+          kind: 'input',
+          attentionId: entry.attentionId,
+          decision: 'allow',
+          answer: JSON.stringify({ [keyId]: [trimmed] }),
+        };
+      }
+
+      if (/^\d+$/.test(trimmed)) {
+        const idx = Number.parseInt(trimmed, 10) - 1;
+        if (idx >= 0 && idx < entry.options.length) {
+          const val = entry.options[idx]!.value;
+          return {
+            matched: true,
+            kind: 'input',
+            attentionId: entry.attentionId,
+            decision: 'allow',
+            answer: entry.questionId && val.startsWith('{') ? JSON.stringify({ [entry.questionId]: val }) : val,
           };
         }
         return { matched: false };
       }
+      const exact = entry.options.find(
+        (opt) => opt.label.toLowerCase() === normalized || opt.value.toLowerCase() === normalized,
+      );
+      if (exact) {
+        return {
+          matched: true,
+          kind: 'input',
+          attentionId: entry.attentionId,
+          decision: 'allow',
+          answer:
+            entry.questionId && exact.value.startsWith('{')
+              ? JSON.stringify({ [entry.questionId]: exact.value })
+              : exact.value,
+        };
+      }
       if (!entry.allowFreeform) {
-        const exact = entry.options.find(
-          (opt) => opt.label.toLowerCase() === normalized || opt.value.toLowerCase() === normalized,
-        );
-        if (exact) {
-          return {
-            matched: true,
-            kind: 'input',
-            attentionId: entry.attentionId,
-            decision: 'allow',
-            answer: exact.value,
-          };
-        }
         return { matched: false };
       }
     }
@@ -268,7 +435,7 @@ export class NumericInteractionRouter {
       kind: 'input',
       attentionId: entry.attentionId,
       decision: 'allow',
-      answer: trimmed,
+      answer: entry.questionId && trimmed.startsWith('{') ? JSON.stringify({ [entry.questionId]: trimmed }) : trimmed,
     };
   }
 }

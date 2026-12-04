@@ -74,6 +74,7 @@ interface ActiveQrSession {
 export class WeixinQrRegistrationManager {
   private runSeq = 0;
   private active?: ActiveQrSession;
+  private pendingAbort?: { runId: number; abort: AbortController };
   private lifecycleChain: Promise<void> = Promise.resolve();
 
   constructor(
@@ -135,51 +136,107 @@ export class WeixinQrRegistrationManager {
     this.cancelActive();
     const runId = ++this.runSeq;
     const abort = new AbortController();
+    this.pendingAbort = { runId, abort };
     const now = this.deps.now ?? Date.now;
     const client = this.createClient();
-    const localTokens = (await this.deps.getLocalTokens?.().catch(() => [])) ?? [];
-    const payload = await client.beginQr(localTokens, abort.signal);
+    try {
+      const localTokens = (await this.deps.getLocalTokens?.().catch(() => [])) ?? [];
+      if (runId !== this.runSeq || abort.signal.aborted) {
+        return { runId, status: 'cancelled' };
+      }
+      const payload = await client.beginQr(localTokens, abort.signal);
 
-    if (runId !== this.runSeq) {
-      return { runId, status: 'cancelled' };
+      if (runId !== this.runSeq || abort.signal.aborted) {
+        return { runId, status: 'cancelled' };
+      }
+
+      const qrCode = typeof payload.qrcode === 'string' ? payload.qrcode.trim() : '';
+      const rawQrUrl = typeof payload.qrcode_img_content === 'string' ? payload.qrcode_img_content.trim() : '';
+      if (!qrCode || !rawQrUrl) {
+        throw new HostError('WEIXIN_BAD_RESPONSE', { reason: 'missing_qrcode' });
+      }
+      const qrUrl = validateTencentQrUrl(rawQrUrl);
+      const qrDataUrl = await this.renderQr(qrUrl);
+
+      if (runId !== this.runSeq || abort.signal.aborted) {
+        return { runId, status: 'cancelled' };
+      }
+
+      const createdAt = now();
+      const session: ActiveQrSession = {
+        runId,
+        status: 'pending',
+        qrCode,
+        qrDataUrl,
+        pollBaseUrl: ILINK_DEFAULT_BASE_URL,
+        createdAt,
+        expiresAt: createdAt + QR_TTL_MS,
+        refreshCount: 0,
+        abort,
+        commitOptions: {
+          channelId: input.channelId,
+          name: input.name,
+          defaultBotId: input.defaultBotId,
+          pushSchedules: input.pushSchedules ?? true,
+          pushScheduleApprovals: input.pushScheduleApprovals ?? false,
+          pushFollowUps: input.pushFollowUps ?? true,
+          weixinQuoteCacheEnabled: input.weixinQuoteCacheEnabled ?? true,
+        },
+      };
+      this.active = session;
+      void this.runPollLoop(session);
+      return this.snapshot(session);
+    } catch (error) {
+      if (error instanceof HostError) throw error;
+      const safe = asWeixinIlinkError(error);
+      if (safe.code === 'WEIXIN_ABORTED' && (runId !== this.runSeq || abort.signal.aborted)) {
+        return { runId, status: 'cancelled' };
+      }
+      throw new HostError(safe.code);
+    } finally {
+      if (this.pendingAbort?.runId === runId) {
+        this.pendingAbort = undefined;
+      }
     }
+  }
 
-    const qrCode = typeof payload.qrcode === 'string' ? payload.qrcode.trim() : '';
-    const rawQrUrl = typeof payload.qrcode_img_content === 'string' ? payload.qrcode_img_content.trim() : '';
-    if (!qrCode || !rawQrUrl) {
-      throw new HostError('WEIXIN_BAD_RESPONSE', { reason: 'missing_qrcode' });
+  updateOptions(
+    runId: number | undefined,
+    patch: {
+      name?: string;
+      defaultBotId?: string;
+      pushSchedules?: boolean;
+      pushScheduleApprovals?: boolean;
+      pushFollowUps?: boolean;
+      weixinQuoteCacheEnabled?: boolean;
+    },
+  ): { updated: boolean } {
+    const current = this.active;
+    if (!current || (runId !== undefined && current.runId !== runId)) {
+      return { updated: false };
     }
-    const qrUrl = validateTencentQrUrl(rawQrUrl);
-    const qrDataUrl = await this.renderQr(qrUrl);
-
-    if (runId !== this.runSeq) {
-      return { runId, status: 'cancelled' };
+    if (current.status !== 'pending' && current.status !== 'scanned' && current.status !== 'verify_required') {
+      return { updated: false };
     }
-
-    const createdAt = now();
-    const session: ActiveQrSession = {
-      runId,
-      status: 'pending',
-      qrCode,
-      qrDataUrl,
-      pollBaseUrl: ILINK_DEFAULT_BASE_URL,
-      createdAt,
-      expiresAt: createdAt + QR_TTL_MS,
-      refreshCount: 0,
-      abort,
-      commitOptions: {
-        channelId: input.channelId,
-        name: input.name,
-        defaultBotId: input.defaultBotId,
-        pushSchedules: input.pushSchedules ?? true,
-        pushScheduleApprovals: input.pushScheduleApprovals ?? false,
-        pushFollowUps: input.pushFollowUps ?? true,
-        weixinQuoteCacheEnabled: input.weixinQuoteCacheEnabled ?? true,
-      },
-    };
-    this.active = session;
-    void this.runPollLoop(session);
-    return this.snapshot(session);
+    if (patch.name !== undefined && patch.name.trim()) {
+      current.commitOptions.name = patch.name.trim();
+    }
+    if (patch.defaultBotId !== undefined) {
+      current.commitOptions.defaultBotId = patch.defaultBotId.trim() || undefined;
+    }
+    if (patch.pushSchedules !== undefined) {
+      current.commitOptions.pushSchedules = patch.pushSchedules;
+    }
+    if (patch.pushScheduleApprovals !== undefined) {
+      current.commitOptions.pushScheduleApprovals = patch.pushScheduleApprovals;
+    }
+    if (patch.pushFollowUps !== undefined) {
+      current.commitOptions.pushFollowUps = patch.pushFollowUps;
+    }
+    if (patch.weixinQuoteCacheEnabled !== undefined) {
+      current.commitOptions.weixinQuoteCacheEnabled = patch.weixinQuoteCacheEnabled;
+    }
+    return { updated: true };
   }
 
   submitCode(runId: number | undefined, code: string): WeixinQrSessionPublicView {
@@ -203,13 +260,21 @@ export class WeixinQrRegistrationManager {
   }
 
   cancel(runId?: number): { cancelled: boolean } {
-    if (!this.active) return { cancelled: false };
-    if (runId !== undefined && this.active.runId !== runId) return { cancelled: false };
+    const matchesPending =
+      this.pendingAbort !== undefined && (runId === undefined || this.pendingAbort.runId === runId);
+    const matchesActive = this.active !== undefined && (runId === undefined || this.active.runId === runId);
+    if (!matchesPending && !matchesActive) return { cancelled: false };
     this.cancelActive();
     return { cancelled: true };
   }
 
   private cancelActive(): void {
+    if (this.pendingAbort) {
+      this.runSeq += 1;
+      const pending = this.pendingAbort;
+      this.pendingAbort = undefined;
+      pending.abort.abort();
+    }
     if (!this.active) return;
     const current = this.active;
     if (current.verifyWaiter) {

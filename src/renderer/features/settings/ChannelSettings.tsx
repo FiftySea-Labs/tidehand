@@ -261,7 +261,7 @@ export function ChannelSettings() {
           <ChannelEditorModal
             initialPlatform={typeof current === 'string' ? current : current.channel.platform}
             channel={typeof current === 'string' ? undefined : current.channel}
-            autoQr={typeof current === 'string' ? current === 'weixin' : current.autoQr === true}
+            autoQr={typeof current !== 'string' && current.autoQr === true}
             bots={bots.data() ?? []}
             onClose={() => {
               setEditor(undefined);
@@ -315,6 +315,8 @@ function ChannelEditorModal(props: {
   const [wxVerifyCode, setWxVerifyCode] = createSignal('');
   const [wxVerifySubmitting, setWxVerifySubmitting] = createSignal(false);
   let wxQrPollTimer: ReturnType<typeof setInterval> | undefined;
+  let disposed = false;
+  let wxAttemptSeq = 0;
 
   function stopQrPolling() {
     if (qrPollTimer) {
@@ -340,28 +342,33 @@ function ChannelEditorModal(props: {
   }
 
   function cancelWxQrSession() {
+    wxAttemptSeq += 1;
     stopWxQrPolling();
     const current = wxQrState();
+    const inFlight = wxQrLoading();
     if (
-      current &&
-      (current.status === 'pending' ||
-        current.status === 'scanned' ||
-        current.status === 'verify_required' ||
-        current.status === 'connecting')
+      inFlight ||
+      (current &&
+        (current.status === 'pending' ||
+          current.status === 'scanned' ||
+          current.status === 'verify_required' ||
+          current.status === 'connecting'))
     ) {
-      void invoke('channels.weixin.qrCancel', { runId: current.runId }).catch(() => {});
+      void invoke('channels.weixin.qrCancel', current ? { runId: current.runId } : {}).catch(() => {});
     }
     setWxQrState(undefined);
     setWxVerifyCode('');
   }
 
   onCleanup(() => {
+    disposed = true;
     cancelQrSession();
     cancelWxQrSession();
   });
 
   async function startWeixinQr() {
     cancelWxQrSession();
+    const attempt = ++wxAttemptSeq;
     setWxQrLoading(true);
     setWxQrError(undefined);
     try {
@@ -374,11 +381,22 @@ function ChannelEditorModal(props: {
         pushFollowUps: pushFollowUps(),
         weixinQuoteCacheEnabled: weixinQuoteCacheEnabled(),
       });
+      if (disposed || attempt !== wxAttemptSeq) {
+        if (started.status !== 'cancelled') {
+          void invoke('channels.weixin.qrCancel', { runId: started.runId }).catch(() => {});
+        }
+        return;
+      }
+      if (started.status === 'cancelled') return;
       setWxQrState(started);
       wxQrPollTimer = setInterval(() => {
+        if (disposed || attempt !== wxAttemptSeq) {
+          stopWxQrPolling();
+          return;
+        }
         void invoke<ReturnType<typeof wxQrState> | null>('channels.weixin.qrStatus', { runId: started.runId })
           .then((next) => {
-            if (!next) return;
+            if (disposed || attempt !== wxAttemptSeq || !next) return;
             setWxQrState(next);
             if (next.status === 'connected') {
               stopWxQrPolling();
@@ -390,9 +408,12 @@ function ChannelEditorModal(props: {
           .catch(() => {});
       }, 1500);
     } catch (err) {
+      if (disposed || attempt !== wxAttemptSeq) return;
       setWxQrError(err instanceof Error ? err.message : 'WEIXIN_NETWORK_OFFLINE');
     } finally {
-      setWxQrLoading(false);
+      if (!disposed && attempt === wxAttemptSeq) {
+        setWxQrLoading(false);
+      }
     }
   }
 
@@ -485,6 +506,32 @@ function ChannelEditorModal(props: {
     },
   );
 
+  // Keep an active QR registration's commit metadata synchronized with form edits.
+  createEffect(
+    () => {
+      const current = wxQrState();
+      if (
+        !current ||
+        (current.status !== 'pending' && current.status !== 'scanned' && current.status !== 'verify_required')
+      ) {
+        return undefined;
+      }
+      return {
+        runId: current.runId,
+        name: name().trim() || defaultChannelName('weixin', t),
+        defaultBotId: defaultBotId(),
+        pushSchedules: pushSchedules(),
+        pushScheduleApprovals: pushScheduleApprovals(),
+        pushFollowUps: pushFollowUps(),
+        weixinQuoteCacheEnabled: weixinQuoteCacheEnabled(),
+      };
+    },
+    (patch) => {
+      if (!patch || disposed) return;
+      void invoke('channels.weixin.qrUpdateOptions', patch).catch(() => {});
+    },
+  );
+
   const isWebhookPlatform = () => platform() === 'dingtalk' || platform() === 'wecom';
   const hasCredentialsInput = () =>
     platform() === 'weixin'
@@ -547,9 +594,6 @@ function ChannelEditorModal(props: {
               cancelWxQrSession();
               setPlatform(next);
               setName(defaultChannelName(next, t));
-              if (next === 'weixin' && !props.channel) {
-                void startWeixinQr();
-              }
             }}
             items={[
               { value: 'weixin', label: t('desktop.settingsRemote.weixinPersonal') },

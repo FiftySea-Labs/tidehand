@@ -11,7 +11,8 @@ import {
 import { FeishuChannelDriver } from './feishu';
 import { FeishuQrRegistrationManager } from './feishu-registration';
 import {
-  extractInputOptions,
+  extractInputPromptSpec,
+  formatMultiQuestionNotice,
   formatNumericInputPrompt,
   formatSensitiveAttentionNotice,
   isSensitiveAttentionForIm,
@@ -31,6 +32,7 @@ import type {
   InboundChannelMessage,
 } from './types';
 import {
+  asWeixinIlinkError,
   type IlinkFetchLike,
   validateTencentIlinkBaseUrl,
   WeixinChannelDriver,
@@ -110,7 +112,8 @@ export interface CreateChannelsOptions {
   weixinRenderQrDataUrl?: (url: string) => Promise<string>;
 }
 
-const STOP_COMMANDS = new Set(['/stop', 'stop', '\u505c\u6b62']);
+const EXPLICIT_STOP_COMMAND = '/stop';
+const ACTIVE_STOP_COMMANDS = new Set(['/stop', 'stop', '\u505c\u6b62']);
 const MAX_QUOTE_PROMPT_CHARS = 500;
 const TYPING_KEEPALIVE_MS = 25_000;
 
@@ -176,6 +179,7 @@ export function createChannels(
   const seenInbound = new Set<string>();
   const secretCache = new Map<string, string[]>();
   const activeRunsByChat = new Map<string, Set<string>>();
+  const stopHandledRuns = new Set<string>();
   const numericInteractions = new NumericInteractionRouter();
   const sameOriginGuard = new SameOriginOutboundGuard();
   const weixinRuntimeStore = new WeixinRuntimeStore(store);
@@ -340,11 +344,34 @@ export function createChannels(
     const latest = store.get<ChannelRecord>(table, channel.id)!;
     const chatKey = `${channel.id}\0${message.chatId}`;
 
+    // Notify driver ONLY after owner/allowlist authorization succeeds so unauthorized
+    // senders can never persist context tokens, clear delivery errors, or trigger replies.
+    driver.onAuthorizedInbound?.(message.chatId, message.weixinContextToken);
+
+    if (!message.text.trim()) {
+      if (message.unsupportedMediaKinds?.length) {
+        await driver
+          .sendText(
+            message.chatId,
+            'This message type is not supported yet. Please send text or voice messages.',
+            message.chatType === 'group' ? message.messageId : undefined,
+          )
+          .catch(() => {});
+      }
+      return;
+    }
+
     // 3. Built-in /stop command (immune to quote context).
-    if (STOP_COMMANDS.has(message.text.trim().toLowerCase())) {
-      const runningIds = [...(activeRunsByChat.get(chatKey) ?? [])];
+    // When idle, only intercept explicit `/stop` so natural chat like "stop" passes through.
+    const normalizedText = message.text.trim().toLowerCase();
+    const runningIds = [...(activeRunsByChat.get(chatKey) ?? [])];
+    if (
+      normalizedText === EXPLICIT_STOP_COMMAND ||
+      (runningIds.length > 0 && ACTIVE_STOP_COMMANDS.has(normalizedText))
+    ) {
       if (runningIds.length > 0) {
         for (const runId of runningIds) {
+          stopHandledRuns.add(runId);
           runs.cancel(runId);
         }
         await driver
@@ -369,7 +396,11 @@ export function createChannels(
     // 4. Buttonless numeric interaction reply routing (immune to quote context).
     const parsedInteraction = numericInteractions.tryParseReply(channel.id, message.chatId, message.text);
     if (parsedInteraction.matched) {
-      if (parsedInteraction.kind === 'approval') {
+      const liveAttention = hooks.getAttention(parsedInteraction.attentionId);
+      if (!liveAttention || liveAttention.status !== 'pending') {
+        // Attention was already settled on Desktop/Mobile; clear stale slot and continue as normal chat.
+        numericInteractions.removeByAttention(parsedInteraction.attentionId);
+      } else if (parsedInteraction.kind === 'approval') {
         await handleInboundAction({
           channelId: channel.id,
           platform: channel.platform,
@@ -381,21 +412,20 @@ export function createChannels(
           messageId: message.messageId,
         });
         return;
-      }
-      const record = hooks.getAttention(parsedInteraction.attentionId);
-      if (record && record.status === 'pending' && !isSensitiveAttentionForIm(record.details ?? {})) {
+      } else if (!isSensitiveAttentionForIm(liveAttention.details ?? {})) {
         const isOwnerOperator = Boolean(latest.ownerUserId) && message.senderId === latest.ownerUserId;
         if (isOwnerOperator || latest.allowedUsers.includes(message.senderId)) {
           try {
             hooks.respondAttention({
-              attentionId: record.id,
-              expectedVersion: record.version,
-              requestId: `channel-input:${channel.id}:${record.id}:${message.senderId}:${message.messageId}`,
+              attentionId: liveAttention.id,
+              expectedVersion: liveAttention.version,
+              requestId: `channel-input:${channel.id}:${liveAttention.id}:${message.senderId}:${message.messageId}`,
               decision: parsedInteraction.decision,
               ...(parsedInteraction.answer !== undefined ? { answer: parsedInteraction.answer } : {}),
             });
           } catch {
-            // Already settled on desktop/mobile; slot cleanup runs via onAttentionSettled.
+            // Already settled on desktop/mobile; remove stale slot.
+            numericInteractions.removeByAttention(parsedInteraction.attentionId);
           }
           return;
         }
@@ -480,6 +510,7 @@ export function createChannels(
         if (typingTimer) clearInterval(typingTimer);
         const canDeliver = sameOriginGuard.canDeliver(submitted.runId);
         sameOriginGuard.releaseRun(submitted.runId);
+        const handledByStop = stopHandledRuns.delete(submitted.runId);
         const runsSet = activeRunsByChat.get(chatKey);
         runsSet?.delete(submitted.runId);
         if (runsSet && runsSet.size === 0) activeRunsByChat.delete(chatKey);
@@ -491,6 +522,8 @@ export function createChannels(
         }
         // Same-Origin Outbound Isolation invariant: never leak replies back to external IM if non-IM input intervened.
         if (!canDeliver) return;
+        // Avoid duplicate confirmation when /stop already acknowledged cancellation.
+        if (settledRun.status === 'cancelled' && handledByStop) return;
 
         const replyText =
           settledRun.status === 'succeeded' || settledRun.status === 'partial'
@@ -509,6 +542,7 @@ export function createChannels(
       .catch(() => {
         if (typingTimer) clearInterval(typingTimer);
         sameOriginGuard.releaseRun(submitted.runId);
+        stopHandledRuns.delete(submitted.runId);
         const runsSet = activeRunsByChat.get(chatKey);
         runsSet?.delete(submitted.runId);
         if (runsSet && runsSet.size === 0) activeRunsByChat.delete(chatKey);
@@ -581,33 +615,33 @@ export function createChannels(
       }
 
       if (driver.supportsInteractiveCards !== false) return;
-      const question =
-        typeof record.details.question === 'string'
-          ? record.details.question
-          : typeof record.details.prompt === 'string'
-            ? record.details.prompt
-            : typeof record.details.summary === 'string'
-              ? record.details.summary
-              : 'Please reply to continue.';
-      const options = extractInputOptions(record.details ?? {});
-      const allowFreeform = record.details.allowFreeform !== false;
+      const spec = extractInputPromptSpec(record.details ?? {});
+      if (!spec.supportedInIm) {
+        void driver.sendText(targetChatId, formatMultiQuestionNotice(executorName, spec.questionCount)).catch(() => {});
+        return;
+      }
       const promptText = formatNumericInputPrompt({
         executorName,
-        question: redactForChannel(channel.id, question),
-        options,
-        allowFreeform,
+        question: redactForChannel(channel.id, spec.question),
+        options: spec.options,
+        multiSelect: spec.multiSelect,
+        allowFreeform: spec.allowFreeform,
       });
       void driver
         .sendText(targetChatId, promptText)
         .then(() => {
+          const live = hooks.getAttention(record.id);
+          if (!live || live.status !== 'pending') return;
           numericInteractions.register({
             kind: 'input',
             attentionId: record.id,
             channelId: channel.id,
             chatId: targetChatId,
-            title: question.slice(0, 60),
-            options,
-            allowFreeform,
+            title: spec.question.slice(0, 60),
+            ...(spec.questionId ? { questionId: spec.questionId } : {}),
+            options: spec.options,
+            multiSelect: spec.multiSelect,
+            allowFreeform: spec.allowFreeform,
             expiresAt: record.expiresAt,
           });
         })
@@ -644,6 +678,15 @@ export function createChannels(
             expiresAt: record.expiresAt,
           })
           .then((sent) => {
+            const live = hooks.getAttention(record.id);
+            if (!live || live.status !== 'pending') {
+              if (sent.messageId && driver.updateApprovalResult) {
+                const resolved =
+                  live?.status === 'approved' ? 'approved' : live?.status === 'denied' ? 'denied' : 'expired';
+                void driver.updateApprovalResult(channel.ownerDmChatId!, sent.messageId, resolved).catch(() => {});
+              }
+              return;
+            }
             store.put<ApprovalCardBinding>(cardsTable, {
               id: `${record.id}:${channel.id}`,
               attentionId: record.id,
@@ -709,6 +752,15 @@ export function createChannels(
         expiresAt: record.expiresAt,
       })
       .then((sent) => {
+        const live = hooks.getAttention(record.id);
+        if (!live || live.status !== 'pending') {
+          if (sent.messageId && driver.updateApprovalResult) {
+            const resolved =
+              live?.status === 'approved' ? 'approved' : live?.status === 'denied' ? 'denied' : 'expired';
+            void driver.updateApprovalResult(targetChatId, sent.messageId, resolved).catch(() => {});
+          }
+          return;
+        }
         store.put<ApprovalCardBinding>(cardsTable, {
           id: record.id,
           attentionId: record.id,
@@ -858,8 +910,14 @@ export function createChannels(
         platform === 'weixin'
           ? (optionalText(input.weixinBaseUrl, 'weixinBaseUrl', 400) ?? previous?.weixinBaseUrl)
           : undefined;
-      const weixinBaseUrl =
-        platform === 'weixin' && rawWeixinBaseUrl ? validateTencentIlinkBaseUrl(rawWeixinBaseUrl).origin : undefined;
+      let weixinBaseUrl: string | undefined;
+      if (platform === 'weixin' && rawWeixinBaseUrl) {
+        try {
+          weixinBaseUrl = validateTencentIlinkBaseUrl(rawWeixinBaseUrl).origin;
+        } catch (error) {
+          throw new HostError(asWeixinIlinkError(error).code);
+        }
+      }
       const weixinQuoteCacheEnabled =
         platform === 'weixin'
           ? input.weixinQuoteCacheEnabled === undefined
@@ -1016,6 +1074,9 @@ export function createChannels(
 
     'channels.clearOwner': (input) => {
       const channel = requested(input);
+      if (channel.platform === 'weixin') {
+        weixinRuntimeStore.deleteChannelState(channel.id);
+      }
       return publicView(
         store.put<ChannelRecord>(table, {
           ...channel,
@@ -1110,6 +1171,24 @@ export function createChannels(
       const runId = typeof input.runId === 'number' && Number.isFinite(input.runId) ? input.runId : undefined;
       const code = text(input.code, 'code', 32);
       return weixinQr.submitCode(runId, code);
+    },
+
+    'channels.weixin.qrUpdateOptions': (input) => {
+      const runId = typeof input.runId === 'number' && Number.isFinite(input.runId) ? input.runId : undefined;
+      const name = optionalText(input.name, 'name', 120);
+      const defaultBotId = input.defaultBotId === '' ? '' : optionalText(input.defaultBotId, 'defaultBotId', 200);
+      return weixinQr.updateOptions(runId, {
+        ...(name !== undefined ? { name } : {}),
+        ...(defaultBotId !== undefined ? { defaultBotId } : {}),
+        ...(input.pushSchedules !== undefined ? { pushSchedules: bool(input.pushSchedules, 'pushSchedules') } : {}),
+        ...(input.pushScheduleApprovals !== undefined
+          ? { pushScheduleApprovals: bool(input.pushScheduleApprovals, 'pushScheduleApprovals') }
+          : {}),
+        ...(input.pushFollowUps !== undefined ? { pushFollowUps: bool(input.pushFollowUps, 'pushFollowUps') } : {}),
+        ...(input.weixinQuoteCacheEnabled !== undefined
+          ? { weixinQuoteCacheEnabled: bool(input.weixinQuoteCacheEnabled, 'weixinQuoteCacheEnabled') }
+          : {}),
+      });
     },
 
     'channels.weixin.qrCancel': (input) => {

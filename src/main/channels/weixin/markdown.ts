@@ -1,4 +1,5 @@
 const CJK_RE = /[\u2e80-\u9fff\uac00-\ud7af\uf900-\ufaff]/;
+const SAFE_FENCE_HEADER_RE = /^\s*(```[A-Za-z0-9_+-]{0,32})\s*$/;
 
 export const WEIXIN_DEFAULT_CHUNK_LIMIT = 1800;
 
@@ -117,9 +118,13 @@ export function chunkWechatText(rawText: string, maxCodePoints = WEIXIN_DEFAULT_
 
     let fenceState: string | null = openFenceHeader;
     for (const line of head.split('\n')) {
-      const m = /^\s*(```[^\n]*)$/.exec(line);
-      if (m) {
-        fenceState = fenceState ? null : m[1]!.trim();
+      if (/^\s*```/.test(line)) {
+        if (fenceState) {
+          fenceState = null;
+        } else {
+          const safeHeader = SAFE_FENCE_HEADER_RE.exec(line);
+          fenceState = safeHeader ? safeHeader[1]! : '```';
+        }
       }
     }
 

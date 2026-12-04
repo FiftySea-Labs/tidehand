@@ -57,6 +57,8 @@ export interface InboundChannelMessage {
   mentionedBot: boolean;
   replyToBot?: boolean;
   quote?: InboundChannelQuote;
+  weixinContextToken?: string;
+  unsupportedMediaKinds?: Array<'image' | 'file' | 'video' | 'voice'>;
 }
 
 export interface InboundChannelAction {
@@ -108,4 +110,5 @@ export interface ChannelDriver {
   updateApprovalResult?(chatId: string, messageId: string, resolved: 'approved' | 'denied' | 'expired'): Promise<void>;
   sendTyping?(chatId: string, active: boolean): Promise<void>;
   triggerReconnect?(): void;
+  onAuthorizedInbound?(chatId: string, contextToken?: string): void;
 }

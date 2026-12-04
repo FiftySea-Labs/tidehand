@@ -56,6 +56,7 @@ export class WeixinChannelDriver implements ChannelDriver {
   private generation = 0;
   private pollAbort?: AbortController;
   private stopAbort?: AbortController;
+  private backoffWake?: () => void;
   private callbacks?: ChannelDriverCallbacks;
   private pollTimeoutMs: number;
   private readonly chunkPaceMs: number;
@@ -113,13 +114,27 @@ export class WeixinChannelDriver implements ChannelDriver {
   }
 
   /**
-   * Aborts any hung long-poll socket immediately (e.g., after OS sleep/wake)
-   * so the loop reconnects without waiting out a stale 35s socket timeout.
+   * Aborts any hung long-poll socket or active retry backoff immediately (e.g.,
+   * after OS sleep/wake) so the loop reconnects without waiting out a stale timer.
    */
   triggerReconnect(): void {
     if (!this.running) return;
     this.retry.reset();
     this.pollAbort?.abort();
+    const wake = this.backoffWake;
+    this.backoffWake = undefined;
+    wake?.();
+  }
+
+  /**
+   * Persists the peer's latest `context_token` and clears stale delivery errors
+   * ONLY after the orchestrator confirms the sender passed owner/allowlist checks.
+   */
+  onAuthorizedInbound(chatId: string, contextToken?: string): void {
+    if (contextToken) {
+      this.options.runtimeStore.rememberContextToken(this.channelId, this.bindingEpoch, chatId, contextToken);
+    }
+    this.options.onDeliveryError?.(undefined);
   }
 
   async stop(): Promise<void> {
@@ -128,6 +143,9 @@ export class WeixinChannelDriver implements ChannelDriver {
     this.retry.cancel();
     this.pollAbort?.abort();
     this.pollAbort = undefined;
+    const wake = this.backoffWake;
+    this.backoffWake = undefined;
+    wake?.();
     const client = this.client;
     this.stopAbort?.abort();
     this.stopAbort = undefined;
@@ -190,18 +208,20 @@ export class WeixinChannelDriver implements ChannelDriver {
 
         const errcode = typeof response.errcode === 'number' ? response.errcode : undefined;
         const ret = typeof response.ret === 'number' ? response.ret : undefined;
-        if (
-          errcode === ILINK_SESSION_EXPIRED_ERRCODE ||
-          ret === ILINK_SESSION_EXPIRED_ERRCODE ||
-          ret === 401 ||
-          ret === 403
-        ) {
+        const isExpiredCode = (code: number | undefined) =>
+          code === ILINK_SESSION_EXPIRED_ERRCODE || code === 401 || code === 403;
+        if (isExpiredCode(errcode) || isExpiredCode(ret)) {
           this.running = false;
+          this.retry.cancel();
+          this.stopAbort?.abort();
           this.callbacks?.onStatus('error', 'WEIXIN_SESSION_EXPIRED');
           break;
         }
-        if (ret !== undefined && ret !== 0) {
-          throw new WeixinIlinkError('WEIXIN_PROTOCOL_ERROR', `iLink getupdates returned ret=${ret}`, true, { ret });
+        const nonZeroCode = errcode !== undefined && errcode !== 0 ? errcode : ret !== undefined && ret !== 0 ? ret : 0;
+        if (nonZeroCode !== 0) {
+          throw new WeixinIlinkError('WEIXIN_PROTOCOL_ERROR', `iLink getupdates returned code=${nonZeroCode}`, true, {
+            ret: nonZeroCode,
+          });
         }
 
         if (
@@ -227,24 +247,7 @@ export class WeixinChannelDriver implements ChannelDriver {
           if (!this.running || this.generation !== gen) break;
           const decoded = decodeInboundWeixinMessage(messages[idx]!, cursor, idx);
           if (!decoded) continue;
-
-          this.options.runtimeStore.rememberContextToken(
-            this.channelId,
-            this.bindingEpoch,
-            decoded.senderId,
-            decoded.contextToken,
-          );
-          // Inbound user message reactivates the reply window; clear any stale delivery warning.
-          this.options.onDeliveryError?.(undefined);
-
-          if (!decoded.text && decoded.unsupportedMediaKinds.length > 0) {
-            void this.sendText(
-              decoded.senderId,
-              'This message type is not supported yet. Please send text or voice messages.',
-            ).catch(() => {});
-            continue;
-          }
-          if (!decoded.text) continue;
+          if (!decoded.text && decoded.unsupportedMediaKinds.length === 0) continue;
 
           let resolvedQuote = decoded.quote;
           if (resolvedQuote && !resolvedQuote.text && resolvedQuote.referencedMessageId && this.quoteCacheEnabled) {
@@ -268,6 +271,10 @@ export class WeixinChannelDriver implements ChannelDriver {
             senderId: decoded.senderId,
             text: decoded.text,
             mentionedBot: true,
+            ...(decoded.contextToken ? { weixinContextToken: decoded.contextToken } : {}),
+            ...(decoded.unsupportedMediaKinds.length > 0
+              ? { unsupportedMediaKinds: decoded.unsupportedMediaKinds }
+              : {}),
             ...(resolvedQuote ? { quote: resolvedQuote } : {}),
           });
         }
@@ -295,6 +302,8 @@ export class WeixinChannelDriver implements ChannelDriver {
         }
         if (safe.code === 'WEIXIN_SESSION_EXPIRED') {
           this.running = false;
+          this.retry.cancel();
+          this.stopAbort?.abort();
           this.callbacks?.onStatus('error', 'WEIXIN_SESSION_EXPIRED');
           break;
         }
@@ -303,7 +312,15 @@ export class WeixinChannelDriver implements ChannelDriver {
         logTransient(`${safe.code}:${safe.message}`, `WeChat poll error (${safe.code}): ${safe.message}`);
         this.callbacks?.onStatus(consecutiveFailures >= 3 ? 'error' : 'connecting', 'WEIXIN_NETWORK_OFFLINE');
         await new Promise<void>((resolve) => {
-          if (this.retry.schedule(() => resolve()) === null) resolve();
+          let settled = false;
+          const finish = () => {
+            if (settled) return;
+            settled = true;
+            if (this.backoffWake === finish) this.backoffWake = undefined;
+            resolve();
+          };
+          this.backoffWake = finish;
+          if (this.retry.schedule(finish) === null) finish();
         });
       } finally {
         this.stopAbort?.signal.removeEventListener('abort', onStop);
@@ -379,11 +396,17 @@ export class WeixinChannelDriver implements ChannelDriver {
           const safe = asWeixinIlinkError(error);
           if (safe.code === 'WEIXIN_SESSION_EXPIRED') {
             this.running = false;
+            this.retry.cancel();
+            this.pollAbort?.abort();
+            this.stopAbort?.abort();
+            const wake = this.backoffWake;
+            this.backoffWake = undefined;
+            wake?.();
             this.callbacks?.onStatus('error', 'WEIXIN_SESSION_EXPIRED');
             throw new HostError('WEIXIN_SESSION_EXPIRED');
           }
           if (safe.code === 'WEIXIN_SEND_REJECTED') {
-            this.options.onDeliveryError?.('WEIXIN_REPLY_WINDOW_EXPIRED');
+            this.options.onDeliveryError?.('WEIXIN_SEND_REJECTED');
             throw new HostError('WEIXIN_SEND_REJECTED', { ret: safe.ret });
           }
           throw new HostError(safe.code);

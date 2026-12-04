@@ -844,7 +844,8 @@ export function createCoreHost(
     if (
       run.request.executor.kind === 'bot' &&
       typeof run.request.target.sessionId === 'string' &&
-      ((event.type === 'started' && run.request.origin?.kind !== 'channel') || event.type === 'steer_injected')
+      (((event.type === 'queued' || event.type === 'started') && run.request.origin?.kind !== 'channel') ||
+        event.type === 'steer_injected')
     ) {
       channels.notifyNonImSessionActivity(run.request.target.sessionId);
     }
