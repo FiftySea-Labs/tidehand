@@ -2,6 +2,7 @@ import { HostError, type Data, type Handlers, type Item, type Run, type Runs, ty
 import { bool, digest, id, object, optionalText, text, version } from '../domains/common';
 import type { DomainSecrets } from '../domains/mcp';
 import type { ChannelBridge, ChannelOutboundTarget } from '../domains/channel-outbound-tools';
+import { isSensitiveWorkspacePath } from '../domains/turn-changes';
 import {
   DingTalkChannelDriver,
   DiscordChannelDriver,
@@ -127,6 +128,7 @@ export interface CreateChannelsOptions {
   weixinFetchImpl?: IlinkFetchLike;
   weixinQrPollTimeoutMs?: number;
   weixinPollTimeoutMs?: number;
+  weixinMediaTimeoutMs?: number;
   weixinChunkPaceMs?: number;
   weixinIdlePollDelayMs?: number;
   weixinRenderQrDataUrl?: (url: string) => Promise<string>;
@@ -174,6 +176,7 @@ function buildDefaultDriver(
         mediaCache: weixinMediaCache,
         fetchImpl: options?.weixinFetchImpl,
         pollTimeoutMs: options?.weixinPollTimeoutMs,
+        mediaTransferTimeoutMs: options?.weixinMediaTimeoutMs,
         chunkPaceMs: options?.weixinChunkPaceMs,
         idlePollDelayMs: options?.weixinIdlePollDelayMs,
         onDeliveryError: (errorCode) => onWeixinDeliveryError(channel.id, errorCode),
@@ -494,6 +497,8 @@ export function createChannels(
             mimeType: item.mimeType,
           });
           stagedAttachmentIds.push(staged.id);
+          // Remove redundant plaintext temp file immediately once safely staged into attachments/.
+          weixinMediaCache.deleteFile(item.cachePath);
         } catch {
           failedMediaCodes.push('ATTACHMENT_STAGE_FAILED');
         }
@@ -626,22 +631,45 @@ export function createChannels(
 
         if (deliverables.length > 0 && activeDriver.sendMedia && hooks.readAttachmentBytes) {
           const oversizedNames: string[] = [];
+          const blockedSensitiveNames: string[] = [];
           for (const att of deliverables) {
+            if (isSensitiveWorkspacePath(att.name)) {
+              blockedSensitiveNames.push(att.name);
+              continue;
+            }
+            if (channel.platform === 'weixin' && att.bytes > WEIXIN_MEDIA_MAX_BYTES) {
+              oversizedNames.push(att.name);
+              continue;
+            }
             try {
               const payload = hooks.readAttachmentBytes(att.id, settledRun.request.executor.id);
+              const outboundName = payload.name || att.name;
+              if (isSensitiveWorkspacePath(outboundName)) {
+                blockedSensitiveNames.push(outboundName);
+                continue;
+              }
               if (channel.platform === 'weixin' && payload.bytes.byteLength > WEIXIN_MEDIA_MAX_BYTES) {
-                oversizedNames.push(att.name);
+                oversizedNames.push(outboundName);
                 continue;
               }
               await activeDriver.sendMedia(message.chatId, {
                 bytes: payload.bytes,
-                fileName: payload.name || att.name,
+                fileName: outboundName,
                 mimeType: payload.mimeType || att.mimeType,
                 kind: att.kind === 'image' ? 'image' : 'file',
               });
             } catch {
               // Best-effort per-attachment delivery; continue sending remaining deliverables.
             }
+          }
+          if (blockedSensitiveNames.length > 0) {
+            const label = blockedSensitiveNames.map((n) => `"${n}"`).join(', ');
+            await activeDriver
+              .sendText(
+                message.chatId,
+                `[Security Notice] Blocked outbound file ${label} because it matches a sensitive credential or key filename. Open TideHand Desktop to view it locally.`,
+              )
+              .catch(() => {});
           }
           if (oversizedNames.length > 0) {
             const label = oversizedNames.map((n) => `"${n}"`).join(', ');

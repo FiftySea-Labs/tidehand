@@ -13,6 +13,7 @@ import { HostError, type Data, type Item, type Run, type Runs, type Store } from
 import { createAttachments } from '../domains/attachments';
 import { createBots } from '../domains/bots';
 import type { DomainSecrets } from '../domains/mcp';
+import { createRemoteAclEnforcer, createRemoteAclStore } from '../remote/acl';
 import { projectRemoteResult } from '../remote/projector';
 import { createRuntime } from '../runtime/runs';
 import type { WorkspaceStore } from '../storage/sqlite';
@@ -1690,6 +1691,7 @@ test('Phase 2: Bidirectional WeChat image/file transfer with real BOT attachment
     deepEqual(attachments.readBlob(stagedMetas[1]!), inboundPdf);
 
     // Verify media cache directory exists under <mediaCacheRoot>/<channelId> and sweep respects 24h TTL.
+    // Redundant inbound temp files were deleted immediately after staging into attachments/.
     const cacheDir = join(mediaCacheRoot, saved.id);
     ok(existsSync(cacheDir));
     const cacheHelper = new WeixinMediaCache(mediaCacheRoot);
@@ -1799,4 +1801,354 @@ test('Phase 2: Remote channels.list is read-only under capabilities-manage-v1 an
   equal('secretRef' in projected[0]!, false);
   equal('weixinBaseUrl' in projected[0]!, false);
   equal('bindingEpoch' in projected[0]!, false);
+
+  // Real M18 ACL enforcer: Owner allowed, Member denied with ACL_FORBIDDEN.
+  const { store } = createMemoryStoreAndSecrets();
+  const aclStore = createRemoteAclStore(store);
+  const enforcer = createRemoteAclEnforcer({ store, aclStore });
+  const ownerPolicy = aclStore.ensureOwnerPrincipal();
+  const memberPolicy = aclStore.savePrincipal({
+    displayName: 'Family Member',
+    preset: 'family',
+  });
+  deepEqual(enforcer.authorizeRpc(ownerPolicy, 'channels.list', {}), { allowed: true });
+  deepEqual(enforcer.authorizeRpc(memberPolicy, 'channels.list', {}), { allowed: false, code: 'ACL_FORBIDDEN' });
+});
+
+test('Phase 2 CR hardening: hung CDN download/upload time out cleanly without deadlocking pollLoop or sendChains', async () => {
+  const { store, secrets } = createMemoryStoreAndSecrets();
+  store.put('bots', { id: 'bot_1', name: 'Helper' });
+  const keyHex = randomBytes(16).toString('hex');
+
+  // 1. Metadata > 5 MiB fails fast with zero network requests; empty plaintext throws WEIXIN_BAD_RESPONSE.
+  let fetchCalls = 0;
+  await rejects(
+    () =>
+      downloadWeixinMedia(
+        { kind: 'file', encryptedQuery: 'huge', aesKeyHex: keyHex, byteLength: WEIXIN_MEDIA_MAX_BYTES + 1 },
+        async () => {
+          fetchCalls += 1;
+          return new Response('');
+        },
+      ),
+    (err: unknown) =>
+      err instanceof Error && 'code' in err && (err as { code: string }).code === 'WEIXIN_MEDIA_TOO_LARGE',
+  );
+  equal(fetchCalls, 0, 'oversized metadata must reject before issuing CDN fetch');
+
+  const emptyEnc = encryptWeixinAes128Ecb(Buffer.alloc(0), Buffer.from(keyHex, 'hex'));
+  await rejects(
+    () =>
+      downloadWeixinMedia(
+        { kind: 'file', encryptedQuery: 'empty', aesKeyHex: keyHex },
+        async () => new Response(new Uint8Array(emptyEnc), { status: 200 }),
+      ),
+    (err: unknown) => err instanceof Error && 'code' in err && (err as { code: string }).code === 'WEIXIN_BAD_RESPONSE',
+  );
+
+  // 2. PoC A1: Hung CDN download times out cleanly so subsequent text messages still flow through pollLoop!
+  const pendingInbound: Array<Record<string, unknown>> = [];
+  const submittedTexts: string[] = [];
+  const sentTexts: string[] = [];
+  let downloadAborted = false;
+
+  const fetchHangDownload: IlinkFetchLike = async (input, init) => {
+    const parsed = new URL(typeof input === 'string' ? input : input.toString());
+    if (parsed.pathname === '/c2c/download') {
+      return new Promise<Response>((_resolve, reject) => {
+        init?.signal?.addEventListener('abort', () => {
+          downloadAborted = true;
+          const err = new Error('aborted');
+          err.name = 'AbortError';
+          reject(err);
+        });
+      });
+    }
+    const body = typeof init?.body === 'string' ? (JSON.parse(init.body) as Record<string, unknown>) : {};
+    if (parsed.pathname.endsWith('/ilink/bot/getupdates')) {
+      const batch = pendingInbound.splice(0, pendingInbound.length);
+      return jsonResponse({ ret: 0, msgs: batch, get_updates_buf: `cur_${batch.length}` });
+    }
+    if (parsed.pathname.endsWith('/ilink/bot/sendmessage')) {
+      const msg = (body.msg ?? {}) as { item_list?: Array<{ text_item?: { text?: string } }> };
+      sentTexts.push(msg.item_list?.[0]?.text_item?.text ?? '');
+      return jsonResponse({ ret: 0 });
+    }
+    return jsonResponse({ ret: 0 });
+  };
+
+  const runsStub: Runs = {
+    get: () => undefined,
+    events: () => [],
+    start: () => {
+      throw new Error('unused');
+    },
+    wait: async () => ({
+      id: 'r_after_hang',
+      request: {
+        requestId: 'req',
+        executor: { kind: 'bot', id: 'bot_1' },
+        trigger: 'bot_message',
+        target: { sessionId: 's1' },
+        input: {},
+      },
+      status: 'succeeded',
+      lastSeq: 2,
+      createdAt: Date.now(),
+      text: 'Still alive!',
+    }),
+    cancel: () => {
+      throw new Error('unused');
+    },
+  };
+
+  const channels = createChannels(
+    store,
+    runsStub,
+    secrets,
+    {
+      submitBotMessage: ({ text }) => {
+        submittedTexts.push(text);
+        return { runId: 'r_after_hang', sessionId: 's1', messageId: 'm_1' };
+      },
+      respondAttention: () => ({}),
+      getAttention: () => undefined,
+      stageAttachmentBuffer: ({ name }) => ({ id: 'att_unused', name, mimeType: 'image/png', kind: 'image', bytes: 1 }),
+    },
+    undefined,
+    {
+      weixinFetchImpl: fetchHangDownload,
+      weixinPollTimeoutMs: 5_000,
+      weixinMediaTimeoutMs: 80,
+      weixinIdlePollDelayMs: 20,
+      weixinChunkPaceMs: 0,
+    },
+  );
+
+  try {
+    await channels.handlers['channels.save']({
+      platform: 'weixin',
+      name: 'Timeout Guard',
+      enabled: true,
+      defaultBotId: 'bot_1',
+      ownerUserId: 'owner@im.wechat',
+      ownerDmChatId: 'owner@im.wechat',
+      bindingEpoch: 'ep_timeout',
+      credentials: { botToken: 'tok_timeout', ilinkBotId: 'bot_timeout' },
+    });
+
+    pendingInbound.push({
+      message_id: 'hang_img',
+      from_user_id: 'owner@im.wechat',
+      message_type: MessageType.USER,
+      context_token: 'ctx_1',
+      item_list: [
+        { type: MessageItemType.IMAGE, image_item: { media: { encrypt_query_param: 'stuck' }, aeskey: keyHex } },
+      ],
+    });
+    await waitFor(() => downloadAborted && sentTexts.some((t) => t.includes('Could not receive')));
+
+    // pollLoop MUST still be alive and process the next text message!
+    pendingInbound.push({
+      message_id: 'text_after_hang',
+      from_user_id: 'owner@im.wechat',
+      message_type: MessageType.USER,
+      context_token: 'ctx_2',
+      item_list: [{ type: MessageItemType.TEXT, text_item: { text: 'ping after timeout' } }],
+    });
+    await waitFor(() => submittedTexts.includes('ping after timeout'));
+    await waitFor(() => sentTexts.includes('Still alive!'));
+  } finally {
+    await channels.close();
+  }
+
+  // 3. PoC A2: Hung CDN upload times out cleanly and does NOT deadlock subsequent sendText in sendChains!
+  const runtimeStore = new WeixinRuntimeStore(store);
+  runtimeStore.ensureEpoch('ch_up_hang', 'ep_up');
+  runtimeStore.rememberContextToken('ch_up_hang', 'ep_up', 'u_1', 'ctx_up');
+  let textDeliveredAfterHungUpload = false;
+  const driverUp = new WeixinChannelDriver('ch_up_hang', {
+    runtimeStore,
+    mediaTransferTimeoutMs: 80,
+    chunkPaceMs: 0,
+    idlePollDelayMs: 20,
+    fetchImpl: async (input, init) => {
+      const parsed = new URL(typeof input === 'string' ? input : input.toString());
+      if (parsed.pathname === '/c2c/upload') {
+        return new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener('abort', () => {
+            const err = new Error('aborted');
+            err.name = 'AbortError';
+            reject(err);
+          });
+        });
+      }
+      if (parsed.pathname.endsWith('/ilink/bot/getuploadurl')) {
+        return jsonResponse({ ret: 0, upload_param: 'up_hang' });
+      }
+      if (parsed.pathname.endsWith('/ilink/bot/sendmessage')) {
+        textDeliveredAfterHungUpload = true;
+        return jsonResponse({ ret: 0 });
+      }
+      return jsonResponse({ ret: 0, msgs: [] });
+    },
+  });
+  try {
+    await driverUp.start(
+      { botToken: 'tok_up' },
+      { bindingEpoch: 'ep_up' },
+      { onStatus: () => {}, onMessage: () => {}, onAction: () => {} },
+    );
+    await rejects(
+      () => driverUp.sendMedia('u_1', { bytes: Buffer.from('hello'), fileName: 'note.txt', kind: 'file' }),
+      (err: unknown) => err instanceof HostError && err.code === 'WEIXIN_TIMEOUT',
+    );
+    // Subsequent text on the same chatId must succeed immediately without deadlock!
+    await driverUp.sendText('u_1', 'follow-up text');
+    equal(textDeliveredAfterHungUpload, true);
+  } finally {
+    await driverUp.stop();
+  }
+});
+
+test('Phase 2 CR hardening: sensitive outbound filenames (.env, server.key) and >5MB attachments are blocked before disk read or upload', async () => {
+  const { store, secrets } = createMemoryStoreAndSecrets();
+  store.put('bots', { id: 'bot_1', name: 'Helper' });
+  const sentTexts: string[] = [];
+  const sentMediaNames: string[] = [];
+  let readCalls = 0;
+  let driverCallbacks!: Parameters<ChannelDriver['start']>[2];
+
+  const fakeDriver: ChannelDriver = {
+    supportsInteractiveCards: false,
+    async start(_creds, _cfg, callbacks) {
+      driverCallbacks = callbacks;
+      return { botIdentity: { id: 'wx_sec', name: 'WeChat' } };
+    },
+    async stop() {},
+    async sendText(_chatId, text) {
+      sentTexts.push(text);
+      return { messageId: `txt_${sentTexts.length}` };
+    },
+    async sendMedia(_chatId, media) {
+      sentMediaNames.push(media.fileName);
+      return { messageId: `med_${sentMediaNames.length}` };
+    },
+    async sendApprovalCard() {
+      return {};
+    },
+  };
+
+  let runResolver!: (run: Run) => void;
+  const runObj: Run = {
+    id: 'run_sec_1',
+    request: {
+      requestId: 'req_sec',
+      executor: { kind: 'bot', id: 'bot_1' },
+      trigger: 'bot_message',
+      target: { sessionId: 's_sec' },
+      input: { text: 'export' },
+    },
+    status: 'running',
+    lastSeq: 1,
+    createdAt: Date.now(),
+    text: '',
+  };
+  const runsStub: Runs = {
+    get: () => runObj,
+    events: () => [],
+    start: () => runObj,
+    wait: () =>
+      new Promise<Run>((resolve) => {
+        runResolver = resolve;
+      }),
+    cancel: () => runObj,
+  };
+
+  const channels = createChannels(
+    store,
+    runsStub,
+    secrets,
+    {
+      submitBotMessage: () => ({ runId: runObj.id, sessionId: 's_sec', messageId: 'm_sec' }),
+      respondAttention: () => ({}),
+      getAttention: () => undefined,
+      listRunAttachments: () => [
+        { id: 'att_env', name: '.env', mimeType: 'text/plain', kind: 'file', bytes: 32 },
+        { id: 'att_key', name: 'server.key', mimeType: 'text/plain', kind: 'file', bytes: 64 },
+        {
+          id: 'att_big',
+          name: 'archive.zip',
+          mimeType: 'application/zip',
+          kind: 'file',
+          bytes: WEIXIN_MEDIA_MAX_BYTES + 10,
+        },
+        { id: 'att_ok', name: 'summary.txt', mimeType: 'text/plain', kind: 'file', bytes: 12 },
+      ],
+      readAttachmentBytes: (attId) => {
+        readCalls += 1;
+        return { name: `${attId}.txt`, mimeType: 'text/plain', bytes: Buffer.from('safe summary') };
+      },
+    },
+    () => fakeDriver,
+  );
+
+  try {
+    const saved = (await channels.handlers['channels.save']({
+      platform: 'weixin',
+      name: 'WeChat Sec',
+      enabled: true,
+      defaultBotId: 'bot_1',
+      ownerUserId: 'owner_1',
+      ownerDmChatId: 'owner_1',
+      credentials: { botToken: 'tok_sec', ilinkBotId: 'wx_sec' },
+    })) as ChannelRecord;
+
+    await driverCallbacks.onMessage({
+      channelId: saved.id,
+      platform: 'weixin',
+      messageId: 'msg_sec_1',
+      chatId: 'owner_1',
+      chatType: 'dm',
+      senderId: 'owner_1',
+      text: 'send files',
+      mentionedBot: true,
+    });
+
+    runResolver({ ...runObj, status: 'succeeded', text: 'Done generating.' });
+    await waitFor(
+      () => sentTexts.some((t) => t.includes('[Security Notice]')) && sentTexts.some((t) => t.includes('5 MB')),
+    );
+
+    // Only the single safe <=5MB file should ever be read from disk or uploaded!
+    equal(readCalls, 1, 'sensitive and oversized attachments must be blocked BEFORE readAttachmentBytes');
+    deepEqual(sentMediaNames, ['att_ok.txt']);
+    ok(sentTexts.some((t) => t.includes('".env"') && t.includes('"server.key"')));
+    ok(sentTexts.some((t) => t.includes('"archive.zip"')));
+
+    // Second layer of defense: calling WeixinChannelDriver.sendMedia directly with `.env` also throws SENSITIVE_PATH_BLOCKED.
+    const runtimeStore = new WeixinRuntimeStore(store);
+    runtimeStore.ensureEpoch('ch_drv_sec', 'ep_sec');
+    runtimeStore.rememberContextToken('ch_drv_sec', 'ep_sec', 'u_1', 'ctx_sec');
+    const directDriver = new WeixinChannelDriver('ch_drv_sec', {
+      runtimeStore,
+      fetchImpl: async () => jsonResponse({ ret: 0, msgs: [] }),
+      idlePollDelayMs: 50,
+    });
+    try {
+      await directDriver.start(
+        { botToken: 'tok_drv_sec' },
+        { bindingEpoch: 'ep_sec' },
+        { onStatus: () => {}, onMessage: () => {}, onAction: () => {} },
+      );
+      await rejects(
+        () => directDriver.sendMedia('u_1', { bytes: Buffer.from('SECRET=1'), fileName: '.env', kind: 'file' }),
+        (err: unknown) => err instanceof HostError && err.code === 'SENSITIVE_PATH_BLOCKED',
+      );
+    } finally {
+      await directDriver.stop();
+    }
+  } finally {
+    await channels.close();
+  }
 });

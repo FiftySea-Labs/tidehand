@@ -8,7 +8,38 @@ import { validateTencentMediaUrl } from './security';
 export const WEIXIN_MEDIA_MAX_BYTES = 5 * 1024 * 1024;
 export const WEIXIN_MEDIA_CIPHERTEXT_MAX_BYTES = WEIXIN_MEDIA_MAX_BYTES + 16;
 export const WEIXIN_MEDIA_CACHE_TTL_MS = 24 * 60 * 60_000;
+export const WEIXIN_MEDIA_TRANSFER_TIMEOUT_MS = 30_000;
 export const WEIXIN_CDN_FALLBACK_ORIGIN = 'https://novac2c.cdn.weixin.qq.com';
+
+function combineTransferAbortSignal(
+  outer: AbortSignal | undefined,
+  timeoutMs: number,
+): { signal: AbortSignal; timedOut: () => boolean; cleanup: () => void } {
+  const controller = new AbortController();
+  let timedOut = false;
+  const onOuterAbort = () => controller.abort(outer?.reason);
+  if (outer?.aborted) {
+    controller.abort(outer.reason);
+  } else {
+    outer?.addEventListener('abort', onOuterAbort, { once: true });
+  }
+  const timer = setTimeout(
+    () => {
+      timedOut = true;
+      controller.abort();
+    },
+    Math.max(50, timeoutMs),
+  );
+  timer.unref?.();
+  return {
+    signal: controller.signal,
+    timedOut: () => timedOut,
+    cleanup: () => {
+      clearTimeout(timer);
+      outer?.removeEventListener('abort', onOuterAbort);
+    },
+  };
+}
 
 export const IlinkUploadMediaType = {
   IMAGE: 1,
@@ -186,7 +217,7 @@ function buildDownloadUrl(ref: WeixinMediaRef): URL {
   return validateTencentMediaUrl(url.toString());
 }
 
-async function readBoundedBytes(response: Response, maxBytes: number): Promise<Buffer> {
+async function readBoundedBytes(response: Response, maxBytes: number, signal?: AbortSignal): Promise<Buffer> {
   const declared = Number(response.headers.get('content-length'));
   if (Number.isFinite(declared) && declared > maxBytes) {
     throw new WeixinIlinkError('WEIXIN_MEDIA_TOO_LARGE', 'WeChat media exceeded the 5 MB size limit.', false);
@@ -199,6 +230,14 @@ async function readBoundedBytes(response: Response, maxBytes: number): Promise<B
     return raw;
   }
   const reader = response.body.getReader();
+  const onAbort = () => {
+    void reader.cancel().catch(() => {});
+  };
+  if (signal?.aborted) {
+    void reader.cancel().catch(() => {});
+    throw new WeixinIlinkError('WEIXIN_ABORTED', 'WeChat media read cancelled.', false);
+  }
+  signal?.addEventListener('abort', onAbort, { once: true });
   const chunks: Uint8Array[] = [];
   let total = 0;
   try {
@@ -213,6 +252,7 @@ async function readBoundedBytes(response: Response, maxBytes: number): Promise<B
       chunks.push(value);
     }
   } finally {
+    signal?.removeEventListener('abort', onAbort);
     reader.releaseLock();
   }
   return Buffer.concat(chunks.map((chunk) => Buffer.from(chunk)));
@@ -221,45 +261,75 @@ async function readBoundedBytes(response: Response, maxBytes: number): Promise<B
 /**
  * Downloads, decrypts, and verifies an inbound WeChat CDN media payload.
  * Enforces official Tencent HTTPS origin, manual redirect blocking (SSRF guard),
- * 5 MiB ceiling, AES-128-ECB decryption, exact file length check, and MD5 check.
+ * per-transfer timeout, 5 MiB ceiling, AES-128-ECB decryption, exact file length
+ * check, and MD5 check.
  */
 export async function downloadWeixinMedia(
   ref: WeixinMediaRef,
   fetchImpl: IlinkFetchLike,
   signal?: AbortSignal,
+  timeoutMs = WEIXIN_MEDIA_TRANSFER_TIMEOUT_MS,
 ): Promise<{ bytes: Buffer; mimeType: string; fileName: string; isImage: boolean }> {
+  if (
+    (ref.byteLength !== undefined && ref.byteLength > WEIXIN_MEDIA_MAX_BYTES) ||
+    (ref.encryptedByteLength !== undefined && ref.encryptedByteLength > WEIXIN_MEDIA_CIPHERTEXT_MAX_BYTES)
+  ) {
+    throw new WeixinIlinkError('WEIXIN_MEDIA_TOO_LARGE', 'WeChat media metadata exceeded the 5 MB size limit.', false);
+  }
+
   const targetUrl = buildDownloadUrl(ref);
-  let response: Response;
+  const combined = combineTransferAbortSignal(signal, timeoutMs);
+  let encrypted: Buffer;
   try {
-    response = await fetchImpl(targetUrl, {
-      method: 'GET',
-      redirect: 'manual',
-      signal,
-    });
-  } catch (error) {
-    if (error instanceof WeixinIlinkError) throw error;
-    if (signal?.aborted) {
-      throw new WeixinIlinkError('WEIXIN_ABORTED', 'WeChat media download cancelled.', false, { cause: error });
+    let response: Response;
+    try {
+      response = await fetchImpl(targetUrl, {
+        method: 'GET',
+        redirect: 'manual',
+        signal: combined.signal,
+      });
+    } catch (error) {
+      if (error instanceof WeixinIlinkError) throw error;
+      if (signal?.aborted) {
+        throw new WeixinIlinkError('WEIXIN_ABORTED', 'WeChat media download cancelled.', false, { cause: error });
+      }
+      if (combined.timedOut()) {
+        throw new WeixinIlinkError('WEIXIN_TIMEOUT', 'WeChat media download timed out.', true, { cause: error });
+      }
+      throw asWeixinIlinkError(error);
     }
-    throw asWeixinIlinkError(error);
+    if (response.status >= 300 && response.status < 400) {
+      throw new WeixinIlinkError(
+        'WEIXIN_PROTOCOL_ERROR',
+        `Unexpected HTTP redirect (${response.status}) during WeChat media download.`,
+        false,
+        { status: response.status },
+      );
+    }
+    if (!response.ok) {
+      throw new WeixinIlinkError(
+        'WEIXIN_NETWORK_OFFLINE',
+        `WeChat media download failed with HTTP ${response.status}.`,
+        response.status >= 500,
+        { status: response.status },
+      );
+    }
+    try {
+      encrypted = await readBoundedBytes(response, WEIXIN_MEDIA_CIPHERTEXT_MAX_BYTES, combined.signal);
+    } catch (error) {
+      if (signal?.aborted) {
+        throw new WeixinIlinkError('WEIXIN_ABORTED', 'WeChat media download cancelled.', false, { cause: error });
+      }
+      if (combined.timedOut()) {
+        throw new WeixinIlinkError('WEIXIN_TIMEOUT', 'WeChat media download timed out.', true, { cause: error });
+      }
+      if (error instanceof WeixinIlinkError) throw error;
+      throw asWeixinIlinkError(error);
+    }
+  } finally {
+    combined.cleanup();
   }
-  if (response.status >= 300 && response.status < 400) {
-    throw new WeixinIlinkError(
-      'WEIXIN_PROTOCOL_ERROR',
-      `Unexpected HTTP redirect (${response.status}) during WeChat media download.`,
-      false,
-      { status: response.status },
-    );
-  }
-  if (!response.ok) {
-    throw new WeixinIlinkError(
-      'WEIXIN_NETWORK_OFFLINE',
-      `WeChat media download failed with HTTP ${response.status}.`,
-      response.status >= 500,
-      { status: response.status },
-    );
-  }
-  const encrypted = await readBoundedBytes(response, WEIXIN_MEDIA_CIPHERTEXT_MAX_BYTES);
+
   if (encrypted.byteLength === 0) {
     throw new WeixinIlinkError('WEIXIN_BAD_RESPONSE', 'WeChat media download returned empty body.', false);
   }
@@ -272,7 +342,10 @@ export async function downloadWeixinMedia(
     throw new WeixinIlinkError('WEIXIN_PROTOCOL_ERROR', 'WeChat media decryption failed.', false, { cause: error });
   }
 
-  if (plaintext.byteLength === 0 || plaintext.byteLength > WEIXIN_MEDIA_MAX_BYTES) {
+  if (plaintext.byteLength === 0) {
+    throw new WeixinIlinkError('WEIXIN_BAD_RESPONSE', 'WeChat media decrypted to an empty payload.', false);
+  }
+  if (plaintext.byteLength > WEIXIN_MEDIA_MAX_BYTES) {
     throw new WeixinIlinkError('WEIXIN_MEDIA_TOO_LARGE', 'WeChat media plaintext exceeded the 5 MB limit.', false);
   }
   if (ref.kind === 'file' && ref.byteLength !== undefined && plaintext.byteLength !== ref.byteLength) {
@@ -339,6 +412,7 @@ export async function uploadWeixinCiphertext(
   },
   fetchImpl: IlinkFetchLike,
   signal?: AbortSignal,
+  timeoutMs = WEIXIN_MEDIA_TRANSFER_TIMEOUT_MS,
 ): Promise<string> {
   let targetUrl: URL;
   if (params.uploadFullUrl?.trim()) {
@@ -352,6 +426,7 @@ export async function uploadWeixinCiphertext(
     throw new WeixinIlinkError('WEIXIN_BAD_RESPONSE', 'iLink omitted its media upload URL.', true);
   }
 
+  const combined = combineTransferAbortSignal(signal, timeoutMs);
   let response: Response;
   try {
     response = await fetchImpl(targetUrl, {
@@ -359,14 +434,19 @@ export async function uploadWeixinCiphertext(
       headers: { 'Content-Type': 'application/octet-stream' },
       body: Buffer.from(params.ciphertext),
       redirect: 'manual',
-      signal,
+      signal: combined.signal,
     });
   } catch (error) {
     if (error instanceof WeixinIlinkError) throw error;
     if (signal?.aborted) {
       throw new WeixinIlinkError('WEIXIN_ABORTED', 'WeChat media upload cancelled.', false, { cause: error });
     }
+    if (combined.timedOut()) {
+      throw new WeixinIlinkError('WEIXIN_TIMEOUT', 'WeChat media upload timed out.', true, { cause: error });
+    }
     throw asWeixinIlinkError(error);
+  } finally {
+    combined.cleanup();
   }
 
   if (response.status >= 300 && response.status < 400) {
@@ -423,6 +503,16 @@ export class WeixinMediaCache {
     const filePath = join(dir, `${Date.now()}-${randomUUID().slice(0, 8)}-${safeName}`);
     writeFileSync(filePath, bytes, { mode: 0o600 });
     return filePath;
+  }
+
+  deleteFile(filePath: string | undefined): void {
+    if (!filePath || !this.rootDir) return;
+    if (!filePath.startsWith(this.rootDir)) return;
+    try {
+      unlinkSync(filePath);
+    } catch {
+      // Ignore already-deleted or concurrent sweep races.
+    }
   }
 
   sweepExpired(now = Date.now(), ttlMs = WEIXIN_MEDIA_CACHE_TTL_MS): number {

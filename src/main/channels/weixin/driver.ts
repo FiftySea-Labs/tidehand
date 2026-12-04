@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { HostError } from '../../../shared/host';
+import { isSensitiveWorkspacePath } from '../../domains/turn-changes';
 import { ConnectionRetry } from '../retry';
 import type {
   ApprovalCardSpec,
@@ -21,6 +22,7 @@ import {
   sanitizeWeixinFileName,
   sniffWeixinMediaType,
   uploadWeixinCiphertext,
+  WEIXIN_MEDIA_TRANSFER_TIMEOUT_MS,
   type WeixinMediaCache,
 } from './media';
 import {
@@ -36,6 +38,7 @@ export interface WeixinDriverOptions {
   runtimeStore: WeixinRuntimeStore;
   mediaCache?: WeixinMediaCache;
   pollTimeoutMs?: number;
+  mediaTransferTimeoutMs?: number;
   chunkPaceMs?: number;
   idlePollDelayMs?: number;
   onLog?: (level: 'warn' | 'info', message: string) => void;
@@ -61,6 +64,8 @@ export class WeixinChannelDriver implements ChannelDriver {
   private readonly retry = new ConnectionRetry(1_000, 30_000);
   private readonly typingTickets = new Map<string, { ticket: string; fetchedAt: number }>();
   private readonly sendChains = new Map<string, Promise<unknown>>();
+  private readonly lastMediaSentAt = new Map<string, number>();
+  private readonly activeMediaAborts = new Set<AbortController>();
   private client?: IlinkApiClient;
   private bot?: ChannelBotIdentity;
   private bindingEpoch = 'default';
@@ -72,6 +77,7 @@ export class WeixinChannelDriver implements ChannelDriver {
   private backoffWake?: () => void;
   private callbacks?: ChannelDriverCallbacks;
   private pollTimeoutMs: number;
+  private readonly mediaTransferTimeoutMs: number;
   private readonly chunkPaceMs: number;
   private readonly idlePollDelayMs: number;
 
@@ -80,6 +86,7 @@ export class WeixinChannelDriver implements ChannelDriver {
     private readonly options: WeixinDriverOptions,
   ) {
     this.pollTimeoutMs = options.pollTimeoutMs ?? DEFAULT_POLL_TIMEOUT_MS;
+    this.mediaTransferTimeoutMs = options.mediaTransferTimeoutMs ?? WEIXIN_MEDIA_TRANSFER_TIMEOUT_MS;
     this.chunkPaceMs = options.chunkPaceMs ?? DEFAULT_CHUNK_PACE_MS;
     this.idlePollDelayMs = options.idlePollDelayMs ?? DEFAULT_IDLE_POLL_DELAY_MS;
   }
@@ -126,14 +133,41 @@ export class WeixinChannelDriver implements ChannelDriver {
     return { botIdentity: this.bot };
   }
 
+  private abortActiveMediaTransfers(): void {
+    for (const controller of this.activeMediaAborts) {
+      controller.abort();
+    }
+    this.activeMediaAborts.clear();
+  }
+
+  private createTransferAbort(): { controller: AbortController; cleanup: () => void } {
+    const controller = new AbortController();
+    const onStop = () => controller.abort();
+    if (this.stopAbort?.signal.aborted) {
+      controller.abort();
+    } else {
+      this.stopAbort?.signal.addEventListener('abort', onStop, { once: true });
+    }
+    this.activeMediaAborts.add(controller);
+    return {
+      controller,
+      cleanup: () => {
+        this.activeMediaAborts.delete(controller);
+        this.stopAbort?.signal.removeEventListener('abort', onStop);
+      },
+    };
+  }
+
   /**
-   * Aborts any hung long-poll socket or active retry backoff immediately (e.g.,
-   * after OS sleep/wake) so the loop reconnects without waiting out a stale timer.
+   * Aborts any hung long-poll socket, active retry backoff, or stalled CDN
+   * media transfer immediately (e.g., after OS sleep/wake) so the loop
+   * reconnects cleanly without waiting on a stale half-open socket.
    */
   triggerReconnect(): void {
     if (!this.running) return;
     this.retry.reset();
     this.pollAbort?.abort();
+    this.abortActiveMediaTransfers();
     const wake = this.backoffWake;
     this.backoffWake = undefined;
     wake?.();
@@ -156,6 +190,7 @@ export class WeixinChannelDriver implements ChannelDriver {
     this.retry.cancel();
     this.pollAbort?.abort();
     this.pollAbort = undefined;
+    this.abortActiveMediaTransfers();
     const wake = this.backoffWake;
     this.backoffWake = undefined;
     wake?.();
@@ -164,6 +199,7 @@ export class WeixinChannelDriver implements ChannelDriver {
     this.stopAbort = undefined;
     this.client = undefined;
     this.typingTickets.clear();
+    this.lastMediaSentAt.clear();
     if (client) {
       await client.notifyStop(AbortSignal.timeout(2_000)).catch(() => {});
     }
@@ -445,8 +481,14 @@ export class WeixinChannelDriver implements ChannelDriver {
     const fetchImpl = client.getFetchImpl();
     const results: DownloadedInboundMediaResult[] = [];
     for (const ref of refs.slice(0, 4)) {
+      const transfer = this.createTransferAbort();
       try {
-        const downloaded = await downloadWeixinMedia(ref, fetchImpl, this.stopAbort?.signal);
+        const downloaded = await downloadWeixinMedia(
+          ref,
+          fetchImpl,
+          transfer.controller.signal,
+          this.mediaTransferTimeoutMs,
+        );
         const cachePath = this.options.mediaCache?.writeTempFile(this.channelId, downloaded.fileName, downloaded.bytes);
         results.push({
           ok: true,
@@ -463,6 +505,8 @@ export class WeixinChannelDriver implements ChannelDriver {
           errorCode: safe.code,
           ...(ref.fileName ? { fileName: ref.fileName } : {}),
         });
+      } finally {
+        transfer.cleanup();
       }
     }
     return results;
@@ -493,8 +537,22 @@ export class WeixinChannelDriver implements ChannelDriver {
         sniffed.extension,
         resolvedKind === 'image' ? 'image' : 'file',
       );
-      const clientId = randomUUID();
+      if (isSensitiveWorkspacePath(media.fileName) || isSensitiveWorkspacePath(safeName)) {
+        throw new HostError('SENSITIVE_PATH_BLOCKED', { fileName: media.fileName });
+      }
 
+      if (this.chunkPaceMs > 0) {
+        const lastAt = this.lastMediaSentAt.get(chatId);
+        if (lastAt !== undefined) {
+          const remaining = this.chunkPaceMs - (Date.now() - lastAt);
+          if (remaining > 0) {
+            await sleepAbortable(remaining, this.stopAbort?.signal);
+          }
+        }
+      }
+
+      const clientId = randomUUID();
+      const transfer = this.createTransferAbort();
       try {
         const prepared = prepareWeixinUpload(media.bytes);
         const uploadMeta = await client.getUploadUrl(
@@ -507,7 +565,7 @@ export class WeixinChannelDriver implements ChannelDriver {
             encryptedSize: prepared.encryptedSize,
             aesKeyHex: prepared.aesKeyHex,
           },
-          this.stopAbort?.signal,
+          transfer.controller.signal,
         );
         const encryptedQuery = await uploadWeixinCiphertext(
           {
@@ -517,7 +575,8 @@ export class WeixinChannelDriver implements ChannelDriver {
             ciphertext: prepared.ciphertext,
           },
           client.getFetchImpl(),
-          this.stopAbort?.signal,
+          transfer.controller.signal,
+          this.mediaTransferTimeoutMs,
         );
         await client.sendMedia(
           {
@@ -531,8 +590,9 @@ export class WeixinChannelDriver implements ChannelDriver {
             rawSize: prepared.rawSize,
             encryptedSize: prepared.encryptedSize,
           },
-          this.stopAbort?.signal,
+          transfer.controller.signal,
         );
+        this.lastMediaSentAt.set(chatId, Date.now());
         if (this.quoteCacheEnabled) {
           const summary = resolvedKind === 'image' ? `[Image: ${safeName}]` : `[File: ${safeName}]`;
           this.options.runtimeStore.recordSentMessage(this.channelId, this.bindingEpoch, chatId, clientId, summary);
@@ -546,6 +606,7 @@ export class WeixinChannelDriver implements ChannelDriver {
           this.retry.cancel();
           this.pollAbort?.abort();
           this.stopAbort?.abort();
+          this.abortActiveMediaTransfers();
           const wake = this.backoffWake;
           this.backoffWake = undefined;
           wake?.();
@@ -557,6 +618,8 @@ export class WeixinChannelDriver implements ChannelDriver {
           throw new HostError('WEIXIN_SEND_REJECTED', { ret: safe.ret });
         }
         throw new HostError(safe.code);
+      } finally {
+        transfer.cleanup();
       }
     });
   }
