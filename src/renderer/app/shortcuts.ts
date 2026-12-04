@@ -1,7 +1,14 @@
 import type { DesktopStaticKey, DesktopTranslate } from '@tidehand/i18n/desktop';
 import { createSignal } from 'solid-js';
 
-export type AppShortcutId = 'search' | 'toggleSidebar' | 'toggleInspector' | 'newItem' | 'findInChat' | 'switchHost';
+export type AppShortcutId =
+  | 'search'
+  | 'openInbox'
+  | 'toggleSidebar'
+  | 'toggleInspector'
+  | 'newItem'
+  | 'findInChat'
+  | 'switchHost';
 export type ShortcutOverrides = Record<string, string | null>;
 
 export interface AppShortcutDefinition {
@@ -12,6 +19,7 @@ export interface AppShortcutDefinition {
 
 export const APP_SHORTCUT_DEFINITIONS: readonly AppShortcutDefinition[] = [
   { id: 'search', labelKey: 'desktop.nav.shortcut.search', defaultChord: 'Mod+K' },
+  { id: 'openInbox', labelKey: 'desktop.nav.shortcut.openInbox', defaultChord: 'Mod+Shift+I' },
   { id: 'toggleSidebar', labelKey: 'desktop.nav.shortcut.toggleSidebar', defaultChord: 'Mod+\\' },
   { id: 'toggleInspector', labelKey: 'desktop.nav.shortcut.toggleInspector', defaultChord: 'Mod+I' },
   { id: 'newItem', labelKey: 'desktop.nav.shortcut.newItem', defaultChord: 'Mod+N' },

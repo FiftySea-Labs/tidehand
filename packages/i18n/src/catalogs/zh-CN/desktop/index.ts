@@ -50,6 +50,7 @@ export const zhCNDesktopCore = defineTranslation(enDesktopCore, {
   'desktop.bots.tone.rose': '玫红',
   'desktop.bots.tone.ink': '墨石',
   'desktop.nav.shortcut.search': '全局全文搜索',
+  'desktop.nav.shortcut.openInbox': '打开待处理',
   'desktop.nav.shortcut.toggleSidebar': '收起/展开侧边栏',
   'desktop.nav.shortcut.toggleInspector': '收起/展开右侧检查器',
   'desktop.nav.shortcut.newItem': '新建助手或流程',

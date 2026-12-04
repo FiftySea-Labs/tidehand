@@ -66,8 +66,23 @@ export function mapRemoteTopicEventToRendererDispatch(
     };
   }
 
+  if (event.type === 'inbox.changed') {
+    return {
+      scopes: [
+        'inbox_triage',
+        'attention_requests',
+        'attention_responses',
+        'runs',
+        'memory_candidates',
+        'follow_ups',
+        'bot_sessions',
+        'group_sessions',
+      ],
+    };
+  }
+
   if (event.topic === 'attention:inbox' || event.type.startsWith('attention.')) {
-    return { scopes: ['attention_requests', 'attention_responses'] };
+    return { scopes: ['attention_requests', 'attention_responses', 'inbox_triage'] };
   }
 
   if (event.type === 'sessions.changed') {

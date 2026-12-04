@@ -1,4 +1,5 @@
 import type { AvatarLiveState } from '@tidehand/avatar-kit';
+import type { UnifiedInboxSnapshot } from '@tidehand/remote-protocol';
 import { createEffect, createMemo, createSignal, For, Match, onCleanup, Show, Switch } from 'solid-js';
 import type { DiagnosticsState } from '../../shared/diagnostics';
 import type { Run } from '../../shared/host';
@@ -159,6 +160,11 @@ export function App() {
   );
   const liveFlows = createHostQuery<Flow[]>('flows.list', () => (desktop ? { includeArchived: true } : undefined));
   const liveAttention = createHostQuery<AttentionItem[]>('attention.list', () => (desktop ? {} : undefined), true);
+  const liveInbox = createHostQuery<UnifiedInboxSnapshot>(
+    'inbox.snapshot',
+    () => (desktop ? { includeResolved: false } : undefined),
+    true,
+  );
   const liveRuns = createHostQuery<Run[]>('runs.list', () => (desktop ? { limit: 60 } : undefined), true, {
     // App-level sidebar summaries, waiting badges, and avatar live states only depend on run
     // status and step transitions; excluding high-frequency streaming text deltas (`runs:delta`)
@@ -491,13 +497,25 @@ export function App() {
   const selectedBot = () => (page() === 'home' ? navigationBots()[0]?.id : page() === 'bots' ? parts()[1] : undefined);
   const selectedGroupChat = () => (page() === 'groups' ? parts()[1] : undefined);
   const selectedFlow = () => (page() === 'flows' ? parts()[1] : undefined);
-  const attentionCount = () =>
-    desktop
-      ? (liveAttention.data()?.filter(isPending).length ?? 0)
-      : runs().filter((item) => item.status === 'waiting').length;
+  const attentionCount = () => {
+    if (!desktop) return runs().filter((item) => item.status === 'waiting').length;
+    const inboxData = liveInbox.data();
+    if (inboxData) return inboxData.counts.actionable;
+    return liveAttention.data()?.filter(isPending).length ?? 0;
+  };
   const waitingKeys = createMemo<ReadonlySet<string>>(() => {
     const keys = new Set<string>();
     if (!desktop) return keys;
+    const inboxData = liveInbox.data();
+    if (inboxData) {
+      for (const item of inboxData.items) {
+        if (!item.blocking && item.group !== 'fix') continue;
+        if (item.entity.kind === 'bot' || item.entity.kind === 'flow' || item.entity.kind === 'group') {
+          keys.add(`${item.entity.kind}:${item.entity.id}`);
+        }
+      }
+      return keys;
+    }
     const runsById = new Map((liveRuns.data() ?? []).map((run) => [run.id, run]));
     for (const item of liveAttention.data() ?? []) {
       if (!isPending(item)) continue;
@@ -572,6 +590,7 @@ export function App() {
   };
   let navigationButton!: HTMLButtonElement;
   let lastBot: string | undefined;
+  let lastNonInboxRoute = '';
   let lastFlow: string | undefined;
 
   function closeMobileNav() {
@@ -638,6 +657,15 @@ export function App() {
       openSearch();
       return;
     }
+    if (!modalOpen && matchesAppShortcut(event, 'openInbox')) {
+      event.preventDefault();
+      if (page() === 'inbox') {
+        go(lastNonInboxRoute);
+      } else {
+        go('inbox');
+      }
+      return;
+    }
     if (!modalOpen && matchesAppShortcut(event, 'toggleSidebar')) {
       event.preventDefault();
       toggleSidebar();
@@ -689,6 +717,9 @@ export function App() {
       if (page() === 'bots' || page() === 'groups' || page() === 'home') setKind('bots');
       const botId = selectedBot();
       const flowId = selectedFlow();
+      if (page() !== 'inbox') {
+        lastNonInboxRoute = parts().join('/');
+      }
       if (navigationBots().some((item) => item.id === botId)) lastBot = botId;
       if (navigationFlows().some((item) => item.id === flowId)) lastFlow = flowId;
       if (previous) {
@@ -874,6 +905,7 @@ export function App() {
                   panel={panel}
                   onNew={setDialog}
                   onConnectRemoteHost={() => setConnectModal({ open: true, defaultStartup: true })}
+                  onCloseInbox={() => go(lastNonInboxRoute)}
                   remoteActive={Boolean(activeRemoteHost())}
                   canManage={canCreateInActiveHost()}
                   setting={setting()}

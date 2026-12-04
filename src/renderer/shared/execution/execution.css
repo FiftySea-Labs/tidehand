@@ -943,6 +943,17 @@
   display: grid;
   gap: 12px;
 }
+.sem-attention-card.is-flat {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+}
+.sem-attention-card.is-flat .sem-attention-footer {
+  margin-top: 8px;
+}
 .sem-inbox-meta {
   display: flex;
   align-items: center;

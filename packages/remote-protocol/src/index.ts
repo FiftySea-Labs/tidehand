@@ -1,5 +1,6 @@
 export * from './types';
 export * from './attention-presentation';
+export * from './inbox';
 export * from './version';
 export * from './messages';
 export * from './allowlist';

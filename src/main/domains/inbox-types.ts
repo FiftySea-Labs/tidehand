@@ -1,0 +1,122 @@
+import type {
+  InboxBatchActionType,
+  InboxChangedEventPayload,
+  InboxEntityRef,
+  UnifiedInboxCounts,
+  UnifiedInboxItem,
+  UnifiedInboxItemKind,
+  UnifiedInboxSnapshot,
+} from '@tidehand/remote-protocol';
+import type { Data, Handlers, Item, Store } from '../../shared/host';
+
+export const INBOX_TRIAGE_TABLE = 'inbox_triage';
+export const INBOX_TRIAGE_RETENTION_MS = 30 * 24 * 60 * 60_000;
+export const CHANNEL_ERROR_HYSTERESIS_MS = 30_000;
+export const INBOX_UNDO_TTL_MS = 5 * 60_000;
+export const INBOX_MAX_UNDO_ENTRIES = 64;
+
+/**
+ * Persisted per-principal dismissal receipt for host-derived inbox items whose
+ * authoritative domain tables do not track dismissal natively.
+ */
+export interface InboxTriageRecord extends Item {
+  /** Deterministic key: `${principalId}:${itemId}` */
+  id: string;
+  version: number;
+  principalId: string;
+  itemId: string;
+  kind: UnifiedInboxItemKind;
+  disposition: 'dismissed';
+  /** Live source fingerprint at dismissal time so recurring faults auto-resurface. */
+  fingerprint: string;
+  title: string;
+  summary: string;
+  entity: InboxEntityRef;
+  updatedAt: number;
+  expiresAt: number;
+}
+
+export interface BrowserTakeoverSnapshot {
+  profileKey: string;
+  profileName: string;
+  by?: 'user' | 'bot';
+  reason?: string;
+  note?: string;
+  url?: string;
+  updatedAt?: number;
+}
+
+export interface CuaPermissionSnapshot {
+  enabled: boolean;
+  screenRecording?: string;
+  accessibility?: string;
+}
+
+export interface PendingPairingSnapshot {
+  requestId: string;
+  source: 'relay' | 'lan';
+  deviceId: string;
+  deviceName: string;
+  platform: string;
+  verifyCode: string;
+  replacesExisting?: boolean;
+  createdAt?: number;
+  expiresAt: number;
+}
+
+export interface InboxPrincipalAuthorizer {
+  canReadItem(principalId: string, item: UnifiedInboxItem): boolean;
+  canActOnItem(principalId: string, action: InboxBatchActionType, item: UnifiedInboxItem): boolean;
+  canAccessUnreadSession(
+    principalId: string,
+    entityKind: 'bot' | 'group',
+    entityId: string,
+    sessionId: string,
+  ): boolean;
+}
+
+export interface InboxRuntimeAdapters {
+  getBrowserTakeovers?: () => BrowserTakeoverSnapshot[];
+  getCuaPermissions?: () => CuaPermissionSnapshot | undefined;
+  getPendingPairings?: () => PendingPairingSnapshot[];
+  invokeAction?: (action: string, input: Data) => Promise<unknown> | unknown;
+  authorize?: InboxPrincipalAuthorizer;
+  warn?: (message: string, details?: Record<string, unknown>) => void;
+}
+
+export interface InboxSourceContext {
+  store: Store;
+  principalId: string;
+  nowMs: number;
+  adapters: InboxRuntimeAdapters;
+  botNames: ReadonlyMap<string, string>;
+  flowNames: ReadonlyMap<string, string>;
+  groupNames: ReadonlyMap<string, string>;
+  activeBotIds: ReadonlySet<string>;
+  activeFlowIds: ReadonlySet<string>;
+  activeGroupIds: ReadonlySet<string>;
+  /** Profile keys already represented by a pending `browser_handoff` attention card. */
+  browserHandoffProfiles: Set<string>;
+}
+
+export interface InboxSourceProvider {
+  readonly name: string;
+  /** Item kinds owned by this provider; used to prevent pruning `inbox_triage` receipts if this source transiently degrades. */
+  readonly kinds?: readonly UnifiedInboxItemKind[];
+  collect(ctx: InboxSourceContext): UnifiedInboxItem[];
+}
+
+export interface UnifiedInboxListener {
+  onItemAdded?(item: UnifiedInboxItem): void;
+  onItemSettled?(itemId: string): void;
+  onChanged?(event: InboxChangedEventPayload): void;
+}
+
+export interface UnifiedInboxDomain {
+  handlers: Handlers;
+  registerSource(provider: InboxSourceProvider): () => void;
+  subscribe(listener: UnifiedInboxListener): () => void;
+  collectSnapshot(options?: { principalId?: string; includeResolved?: boolean; limit?: number }): UnifiedInboxSnapshot;
+  getCounts(principalId?: string): UnifiedInboxCounts;
+  notifyChanged(): UnifiedInboxCounts;
+}

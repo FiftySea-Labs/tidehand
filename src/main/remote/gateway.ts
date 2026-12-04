@@ -133,6 +133,7 @@ export function createRemoteGateway(deps: RemoteGatewayDeps) {
         'proactive-v1',
         'webhook-remote-v1',
         'memory-lifecycle-v1',
+        'unified-inbox-v1',
         MOBILE_ACTION_HANDOFF_CAPABILITY,
       ]
     : [
@@ -157,6 +158,7 @@ export function createRemoteGateway(deps: RemoteGatewayDeps) {
         'proactive-v1',
         'webhook-remote-v1',
         'memory-lifecycle-v1',
+        'unified-inbox-v1',
         MOBILE_ACTION_HANDOFF_CAPABILITY,
       ];
   const hostCapabilities = new Set(deps.supportedCapabilities ?? defaultCapabilities);
@@ -437,41 +439,60 @@ export function createRemoteGateway(deps: RemoteGatewayDeps) {
       const includeBotGroups = caps.has('bot-groups-v1');
       const includeFlowGroups = caps.has('flow-groups-v1');
       const includeGroupChats = caps.has('group-chat-v1');
-      const [botsRes, flowsRes, schedulesRes, attRes, botGroupsRes, sidebarPrefsRes, groupChatsRes, flowGroupsRes] =
-        await Promise.all([
-          deps
-            .invokeHostAction('bots.list', {})
-            .catch(() => ({ ok: false as const, error: { code: 'APPLICATION_ERROR' } })),
-          deps
-            .invokeHostAction('flows.list', {})
-            .catch(() => ({ ok: false as const, error: { code: 'APPLICATION_ERROR' } })),
-          deps
-            .invokeHostAction('schedules.list', {})
-            .catch(() => ({ ok: false as const, error: { code: 'APPLICATION_ERROR' } })),
-          deps
-            .invokeHostAction('attention.list', {})
-            .catch(() => ({ ok: false as const, error: { code: 'APPLICATION_ERROR' } })),
-          includeBotGroups
-            ? deps
-                .invokeHostAction('botGroups.list', {})
-                .catch(() => ({ ok: false as const, error: { code: 'APPLICATION_ERROR' } }))
-            : Promise.resolve({ ok: false as const, error: { code: 'SKIPPED' } }),
-          includeBotGroups
-            ? deps
-                .invokeHostAction('sidebarPrefs.get', { origin: buildAuthoritativeOrigin(device, policy) })
-                .catch(() => ({ ok: false as const, error: { code: 'APPLICATION_ERROR' } }))
-            : Promise.resolve({ ok: false as const, error: { code: 'SKIPPED' } }),
-          includeGroupChats
-            ? deps
-                .invokeHostAction('groupChats.list', {})
-                .catch(() => ({ ok: false as const, error: { code: 'APPLICATION_ERROR' } }))
-            : Promise.resolve({ ok: false as const, error: { code: 'SKIPPED' } }),
-          includeFlowGroups
-            ? deps
-                .invokeHostAction('flowGroups.list', {})
-                .catch(() => ({ ok: false as const, error: { code: 'APPLICATION_ERROR' } }))
-            : Promise.resolve({ ok: false as const, error: { code: 'SKIPPED' } }),
-        ]);
+      const includeUnifiedInbox = caps.has('unified-inbox-v1');
+      const [
+        botsRes,
+        flowsRes,
+        schedulesRes,
+        attRes,
+        botGroupsRes,
+        sidebarPrefsRes,
+        groupChatsRes,
+        flowGroupsRes,
+        inboxRes,
+      ] = await Promise.all([
+        deps
+          .invokeHostAction('bots.list', {})
+          .catch(() => ({ ok: false as const, error: { code: 'APPLICATION_ERROR' } })),
+        deps
+          .invokeHostAction('flows.list', {})
+          .catch(() => ({ ok: false as const, error: { code: 'APPLICATION_ERROR' } })),
+        deps
+          .invokeHostAction('schedules.list', {})
+          .catch(() => ({ ok: false as const, error: { code: 'APPLICATION_ERROR' } })),
+        deps
+          .invokeHostAction('attention.list', {})
+          .catch(() => ({ ok: false as const, error: { code: 'APPLICATION_ERROR' } })),
+        includeBotGroups
+          ? deps
+              .invokeHostAction('botGroups.list', {})
+              .catch(() => ({ ok: false as const, error: { code: 'APPLICATION_ERROR' } }))
+          : Promise.resolve({ ok: false as const, error: { code: 'SKIPPED' } }),
+        includeBotGroups
+          ? deps
+              .invokeHostAction('sidebarPrefs.get', { origin: buildAuthoritativeOrigin(device, policy) })
+              .catch(() => ({ ok: false as const, error: { code: 'APPLICATION_ERROR' } }))
+          : Promise.resolve({ ok: false as const, error: { code: 'SKIPPED' } }),
+        includeGroupChats
+          ? deps
+              .invokeHostAction('groupChats.list', {})
+              .catch(() => ({ ok: false as const, error: { code: 'APPLICATION_ERROR' } }))
+          : Promise.resolve({ ok: false as const, error: { code: 'SKIPPED' } }),
+        includeFlowGroups
+          ? deps
+              .invokeHostAction('flowGroups.list', {})
+              .catch(() => ({ ok: false as const, error: { code: 'APPLICATION_ERROR' } }))
+          : Promise.resolve({ ok: false as const, error: { code: 'SKIPPED' } }),
+        includeUnifiedInbox
+          ? deps
+              .invokeHostAction('inbox.snapshot', {
+                includeResolved: false,
+                limit: 80,
+                origin: buildAuthoritativeOrigin(device, policy),
+              })
+              .catch(() => ({ ok: false as const, error: { code: 'APPLICATION_ERROR' } }))
+          : Promise.resolve({ ok: false as const, error: { code: 'SKIPPED' } }),
+      ]);
       const scopeAndProject = (act: string, res: HostResponse) => {
         if (!res.ok) return [];
         const scoped = aclEnforcer.filterRpcResult(policy, act, {}, res.value);
@@ -514,6 +535,14 @@ export function createRemoteGateway(deps: RemoteGatewayDeps) {
           ...(includeFlowGroups
             ? {
                 flowGroups: scopeAndProject('flowGroups.list', flowGroupsRes),
+              }
+            : {}),
+          ...(includeUnifiedInbox && inboxRes.ok
+            ? {
+                inboxSnapshot: projectRemoteResult(
+                  'inbox.snapshot',
+                  aclEnforcer.filterRpcResult(policy, 'inbox.snapshot', {}, inboxRes.value),
+                ),
               }
             : {}),
         },
@@ -985,6 +1014,21 @@ export function createRemoteGateway(deps: RemoteGatewayDeps) {
       return deps.invokeHostAction('composer.mentionCatalog', {
         ...rest,
         principalId: policy.id,
+        origin: buildAuthoritativeOrigin(device, policy),
+      });
+    }
+
+    if (
+      action === 'inbox.snapshot' ||
+      action === 'inbox.dismiss' ||
+      action === 'inbox.undismiss' ||
+      action === 'inbox.batchAction' ||
+      action === 'inbox.markAllRead' ||
+      action === 'inbox.undo'
+    ) {
+      const { origin: _ignoredOrigin, ...rest } = input;
+      return deps.invokeHostAction(action, {
+        ...rest,
         origin: buildAuthoritativeOrigin(device, policy),
       });
     }
@@ -1462,7 +1506,7 @@ export function createRemoteGateway(deps: RemoteGatewayDeps) {
         if (hostCapabilities.has(cap)) agreed.add(cap);
       }
       deviceCapabilities.set(device.deviceId, agreed);
-      eventBus.registerSink(device.deviceId, (ev) => send(ev), device.transportMode);
+      eventBus.registerSink(device.deviceId, (ev) => send(ev), device.transportMode, agreed);
       const hostHash = computeAllowlistHash(agreed);
       const identity = await deps.getHostIdentity();
       const policy = resolvePolicyForDevice(device);

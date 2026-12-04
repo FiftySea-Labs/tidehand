@@ -31,6 +31,13 @@ import { resolveMainBuildCommit } from './build-info';
 import { createLogger } from '../diagnostics/logger';
 import { classifyAttachment } from '../domains/attachments';
 import { createDictation } from '../domains/dictation';
+import { createUnifiedInbox } from '../domains/inbox';
+import type {
+  BrowserTakeoverSnapshot,
+  CuaPermissionSnapshot,
+  PendingPairingSnapshot,
+  UnifiedInboxDomain,
+} from '../domains/inbox-types';
 import { buildCompactionPrompt, type CompactionSummarizer } from '../domains/context';
 import { createSideQuestion } from '../domains/side-question';
 import { openWorkspace } from '../storage/sqlite';
@@ -72,6 +79,19 @@ import { registerMcpAppView } from '../desktop/mcp-sandbox';
 import { evaluateRunNotification, isProactiveRun, type FlowNotifyPolicy } from '../desktop/notification-policy';
 import { createUpdateService, type UpdateBackend } from '../desktop/updater';
 import { createCoreSecrets, type SecretBackend } from './secrets';
+import {
+  canAccessGroupSession,
+  canAccessSession,
+  canWriteSession,
+  filterAuthorizedGroupMembers,
+  getBotGrantMode,
+  getFlowGrantMode,
+  getGroupGrantMode,
+  isBotReadable,
+  isBotWritable,
+  isGroupReadable,
+  OWNER_PRINCIPAL_ID,
+} from '../remote/acl';
 import { createCoreSettings, type CoreSettingsHooks, type DesktopBehavior } from './settings';
 import { createSettingsOverviewService } from './settings-overview';
 
@@ -245,6 +265,30 @@ export function createCoreHost(
   let retentionInitTimer: ReturnType<typeof setTimeout> | undefined;
   let retentionIntervalTimer: ReturnType<typeof setInterval> | undefined;
   let recoveryPending = false;
+  let unifiedInbox: UnifiedInboxDomain | undefined;
+  const INBOX_WATCHED_SCOPES = new Set([
+    'attention_requests',
+    'attention_responses',
+    'runs',
+    'memory_candidates',
+    'follow_ups',
+    'pending_briefings',
+    'bot_sessions',
+    'group_sessions',
+    'bots',
+    'flows',
+    'group_chats',
+    'model_connections',
+    'channels',
+    'schedule_occurrences',
+    'workspace_watchers',
+    'proactive_configs',
+    'inbox_triage',
+    'remote_devices',
+    'browser_profiles',
+    'computer_use_settings',
+  ]);
+
   let pendingNotification = false;
   let pendingScopes = new Set<string>();
   let pendingUnscoped = false;
@@ -280,30 +324,26 @@ export function createCoreHost(
       if (detail?.scopes?.some((scope) => scope === 'bots' || scope === 'flows')) {
         onBotGroupsChangedHook?.();
       }
-      if (
-        platform.setBadgeCount &&
-        (!detail?.scopes ||
-          detail.scopes.some((s) => s === 'attention_requests' || s === 'bot_sessions' || s === 'bots'))
-      ) {
-        const pendingAtt = store
-          .list<Item & { status?: string }>('attention_requests')
-          .filter((r) => r.status === 'pending').length;
-        const unreadBots = new Set<string>();
-        for (const sess of store.list<
-          Item & {
-            botId?: string;
-            purpose?: string;
-            archived?: boolean;
-            lastAssistantMessageAt?: number;
-            lastReadAt?: number;
-          }
-        >('bot_sessions')) {
-          if (sess.archived || sess.purpose !== 'chat' || !sess.botId) continue;
-          if (sess.lastAssistantMessageAt && (!sess.lastReadAt || sess.lastAssistantMessageAt > sess.lastReadAt)) {
-            unreadBots.add(sess.botId);
-          }
+      let inboxCounts: import('@tidehand/remote-protocol').UnifiedInboxCounts | undefined;
+      if (unifiedInbox && (!detail?.scopes || detail.scopes.some((s) => INBOX_WATCHED_SCOPES.has(s)))) {
+        try {
+          inboxCounts = unifiedInbox.notifyChanged();
+        } catch {
+          /* isolate inbox diff errors */
         }
-        platform.setBadgeCount(pendingAtt + unreadBots.size);
+      }
+      if (platform.setBadgeCount && (!detail?.scopes || detail.scopes.some((s) => INBOX_WATCHED_SCOPES.has(s)))) {
+        if (inboxCounts) {
+          platform.setBadgeCount(inboxCounts.actionable + inboxCounts.unread);
+        } else if (unifiedInbox) {
+          const counts = unifiedInbox.getCounts();
+          platform.setBadgeCount(counts.actionable + counts.unread);
+        } else {
+          const pendingAtt = store
+            .list<Item & { status?: string }>('attention_requests')
+            .filter((r) => r.status === 'pending').length;
+          platform.setBadgeCount(pendingAtt);
+        }
       }
       onChange(detail);
     }, 50);
@@ -1147,6 +1187,181 @@ export function createCoreHost(
     return result;
   }
 
+  unifiedInbox = createUnifiedInbox({
+    store,
+    adapters: {
+      getBrowserTakeovers: (): BrowserTakeoverSnapshot[] => {
+        try {
+          const list = domains.handlers['browser.profiles.list']?.({});
+          if (!Array.isArray(list)) return [];
+          const out: BrowserTakeoverSnapshot[] = [];
+          for (const entry of list as Array<Record<string, unknown>>) {
+            if (entry?.humanTakeover !== true) continue;
+            const profileKey =
+              typeof entry.key === 'string' && entry.key
+                ? entry.key
+                : entry.isDefault === true
+                  ? 'default'
+                  : typeof entry.id === 'string' && entry.id
+                    ? `named:${entry.id}`
+                    : '';
+            if (!profileKey) continue;
+            out.push({
+              profileKey,
+              profileName: typeof entry.name === 'string' && entry.name ? entry.name : profileKey,
+              by: 'user',
+              updatedAt: typeof entry.updatedAt === 'number' ? entry.updatedAt : undefined,
+            });
+          }
+          return out;
+        } catch {
+          return [];
+        }
+      },
+      getCuaPermissions: (): CuaPermissionSnapshot | undefined => {
+        try {
+          const view = domains.handlers['computer.settings']?.({}) as
+            | { enabled?: boolean; permissions?: { screenRecording?: string; accessibility?: string } }
+            | undefined;
+          if (!view || view.enabled !== true) return undefined;
+          return {
+            enabled: true,
+            screenRecording: view.permissions?.screenRecording,
+            accessibility: view.permissions?.accessibility,
+          };
+        } catch {
+          return undefined;
+        }
+      },
+      getPendingPairings: (): PendingPairingSnapshot[] => {
+        try {
+          const pending = remoteService.listPendingPairings?.();
+          return Array.isArray(pending) ? (pending as PendingPairingSnapshot[]) : [];
+        } catch {
+          return [];
+        }
+      },
+      authorize: {
+        canReadItem(principalId, item) {
+          if (principalId === OWNER_PRINCIPAL_ID) return true;
+          const policy = remoteAcl.resolvePolicy(principalId);
+          if (isOwnerPolicy(policy)) return true;
+          if (item.availability === 'host_local_only') return false;
+          if (item.kind === 'memory_candidate') return false;
+          if (item.entity.kind === 'system') return false;
+          if (item.entity.kind === 'bot') {
+            const mode = getBotGrantMode(policy, item.entity.id);
+            if (!isBotReadable(mode)) return false;
+            if (item.entity.sessionId) {
+              const sess = store.get<Item & { ownerPrincipalId?: string; visibility?: 'private' | 'shared' }>(
+                'bot_sessions',
+                item.entity.sessionId,
+              );
+              return Boolean(sess && canAccessSession(policy, mode, sess));
+            }
+            return true;
+          }
+          if (item.entity.kind === 'flow') {
+            return getFlowGrantMode(policy, item.entity.id) !== 'none';
+          }
+          if (item.entity.kind === 'group') {
+            const mode = getGroupGrantMode(policy, item.entity.id);
+            if (!isGroupReadable(mode)) return false;
+            const gc = store.get<Item & { memberBotIds?: string[] }>('group_chats', item.entity.id);
+            if (gc && filterAuthorizedGroupMembers(policy, gc.memberBotIds ?? [], false).length === 0) return false;
+            if (item.entity.sessionId) {
+              const sess = store.get<Item & { ownerPrincipalId?: string; visibility?: 'private' | 'shared' }>(
+                'group_sessions',
+                item.entity.sessionId,
+              );
+              return Boolean(sess && canAccessGroupSession(policy, mode, sess));
+            }
+            return true;
+          }
+          return false;
+        },
+        canActOnItem(principalId, action, item) {
+          if (principalId === OWNER_PRINCIPAL_ID) return true;
+          const policy = remoteAcl.resolvePolicy(principalId);
+          if (isOwnerPolicy(policy)) return true;
+          if (!this.canReadItem(principalId, item)) return false;
+          if (action === 'apply_memory' || action === 'reject_memory') return false;
+          if (action === 'dismiss') return true;
+          if (action === 'retry_run') {
+            if (item.kind === 'failed_flow_run') {
+              return getFlowGrantMode(policy, item.entity.id) === 'run';
+            }
+            if (item.kind === 'failed_bot_turn') {
+              const mode = getBotGrantMode(policy, item.entity.id);
+              if (!isBotWritable(mode)) return false;
+              const sess = item.entity.sessionId
+                ? store.get<Item & { ownerPrincipalId?: string; visibility?: 'private' | 'shared' }>(
+                    'bot_sessions',
+                    item.entity.sessionId,
+                  )
+                : undefined;
+              return Boolean(sess && canWriteSession(policy, mode, sess));
+            }
+            return false;
+          }
+          if (action === 'close_follow_up' || action === 'dismiss_proactive') {
+            const mode = getBotGrantMode(policy, item.entity.id);
+            if (!isBotWritable(mode)) return false;
+            if (item.entity.sessionId) {
+              const sess = store.get<Item & { ownerPrincipalId?: string; visibility?: 'private' | 'shared' }>(
+                'bot_sessions',
+                item.entity.sessionId,
+              );
+              return Boolean(sess && canWriteSession(policy, mode, sess));
+            }
+            return true;
+          }
+          return false;
+        },
+        canAccessUnreadSession(principalId, entityKind, entityId, sessionId) {
+          if (principalId === OWNER_PRINCIPAL_ID) return true;
+          const policy = remoteAcl.resolvePolicy(principalId);
+          if (isOwnerPolicy(policy)) return true;
+          if (entityKind === 'bot') {
+            const mode = getBotGrantMode(policy, entityId);
+            if (!isBotReadable(mode)) return false;
+            const sess = store.get<
+              Item & { botId?: string; ownerPrincipalId?: string; visibility?: 'private' | 'shared' }
+            >('bot_sessions', sessionId);
+            return Boolean(sess && sess.botId === entityId && canAccessSession(policy, mode, sess));
+          }
+          const mode = getGroupGrantMode(policy, entityId);
+          if (!isGroupReadable(mode)) return false;
+          const gc = store.get<Item & { memberBotIds?: string[] }>('group_chats', entityId);
+          if (gc && filterAuthorizedGroupMembers(policy, gc.memberBotIds ?? [], false).length === 0) return false;
+          const sess = store.get<
+            Item & { groupChatId?: string; ownerPrincipalId?: string; visibility?: 'private' | 'shared' }
+          >('group_sessions', sessionId);
+          return Boolean(sess && sess.groupChatId === entityId && canAccessGroupSession(policy, mode, sess));
+        },
+      },
+      invokeAction: async (action, input) => {
+        const res = await invoke(action, input);
+        if (!res.ok) throw new HostError(res.error.code, res.error.details);
+        return res.value;
+      },
+      warn: (message, details) => hostLog.warn(message, details),
+    },
+  });
+
+  unifiedInbox.subscribe({
+    onChanged: (event) => {
+      remoteEventBus.emitInboxChanged({
+        revision: event.revision,
+        counts: event.counts as unknown as Record<string, unknown>,
+        changedIds: event.changedIds,
+        removedIds: event.removedIds,
+      });
+    },
+  });
+  // Prime restart-safe baseline immediately so pre-existing items do not re-fire notifications.
+  unifiedInbox.notifyChanged();
+
   const overviewLogger = createLogger('settings-overview');
   const settingsOverview = createSettingsOverviewService({
     getModelsDirectory: () => models.handlers['models.list']?.({}) as Data | undefined,
@@ -1192,6 +1407,8 @@ export function createCoreHost(
     {
       ...runtime.handlers,
       ...domains.handlers,
+      ...unifiedInbox.handlers,
+      'remote.switchOfferRespond': (input) => unifiedInbox!.handlers['runs.respondSwitchOffer']!(input),
       ...sideQuestion.handlers,
       ...dictation.handlers,
       ...channels.handlers,

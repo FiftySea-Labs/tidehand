@@ -1,0 +1,1096 @@
+import {
+  extractAttentionPresentation,
+  makeInboxItemId,
+  type InboxEntityRef,
+  type PendingBriefingPublic,
+  type ProactiveFeedbackUiBlock,
+  type ResolvedInboxItem,
+  type UnifiedInboxItem,
+  type UnifiedInboxItemKind,
+  type UnreadConversationItem,
+} from '@tidehand/remote-protocol';
+import type { Data, Item, Run } from '../../shared/host';
+import { OWNER_PRINCIPAL_ID } from '../remote/acl';
+import {
+  queryAttentionRecords,
+  queryOpenFollowUps,
+  queryPendingAttentionRecords,
+  queryPendingMemoryCandidates,
+} from '../storage/indexed-queries';
+import { digest } from './common';
+import {
+  CHANNEL_ERROR_HYSTERESIS_MS,
+  type InboxSourceContext,
+  type InboxSourceProvider,
+  type InboxTriageRecord,
+} from './inbox-types';
+
+type AttentionRow = Item & {
+  version: number;
+  runId: string;
+  kind: 'approval' | 'input';
+  status: string;
+  details: Data;
+  createdAt: number;
+  expiresAt?: number;
+};
+
+type BotSessionRow = Item & {
+  botId: string;
+  title?: string;
+  purpose?: string;
+  archived?: boolean;
+  lastReadAt?: number;
+  readByPrincipal?: Record<string, number>;
+  lastAssistantMessageAt?: number;
+  updatedAt: number;
+};
+
+type GroupSessionRow = Item & {
+  groupChatId: string;
+  title?: string;
+  archived?: boolean;
+  lastReadAt?: number;
+  readByPrincipal?: Record<string, number>;
+  lastBotMessageAt?: number;
+  updatedAt: number;
+};
+
+type MemoryCandidateRow = Item & {
+  version: number;
+  botId: string;
+  text: string;
+  status: string;
+  sourceRefs?: string[];
+  targetMemoryId?: string;
+  targetVersion?: number;
+  createdAt: number;
+};
+
+type FollowUpRow = Item & {
+  version: number;
+  botId: string;
+  sessionId: string;
+  title: string;
+  reason?: string;
+  condition?: string;
+  dueAt?: number;
+  status: string;
+  updatedAt: number;
+};
+
+type ModelConnectionRow = Item & {
+  name?: string;
+  provider?: string;
+  enabled?: boolean;
+  disconnected?: boolean;
+  removed?: boolean;
+  pendingLogin?: boolean;
+  configStatus?: string | { status?: string; code?: string; detail?: string };
+  authStatus?: string | { status?: string; code?: string; detail?: string };
+  error?: string;
+  updatedAt?: number;
+};
+
+type ChannelRow = Item & {
+  name?: string;
+  platform?: string;
+  enabled?: boolean;
+  status?: string;
+  errorCode?: string;
+  updatedAt?: number;
+};
+
+type ScheduleOccurrenceRow = Item & {
+  scheduleId: string;
+  status: string;
+  reason?: string;
+  nominalLocal?: string;
+  scheduledForUtc?: number;
+  runId?: string;
+};
+
+type ScheduleRow = Item & {
+  name?: string;
+  mode?: 'bot' | 'flow';
+  targetId?: string;
+  enabled?: boolean;
+};
+
+type WatcherRow = Item & {
+  botId: string;
+  name?: string;
+  relativePath?: string;
+  enabled?: boolean;
+  pausedReason?: string;
+  updatedAt?: number;
+};
+
+type ProactiveConfigRow = Item & {
+  botId: string;
+  enabled?: boolean;
+  budgetPausedDate?: string;
+  updatedAt?: number;
+};
+
+type MessageRow = Item & {
+  botId: string;
+  sessionId: string;
+  role?: string;
+  text?: string;
+  createdAt?: number;
+  uiBlocks?: unknown[];
+};
+
+const TRANSIENT_MODEL_ERROR_RE =
+  /\b(?:429|502|503|504|rate[_ -]?limit(?:ed)?|too many requests|overloaded|temporarily unavailable|timeout|timed out|execution_cancelled|aborted)\b/i;
+
+function clip(value: unknown, max = 260): string {
+  if (typeof value !== 'string') return '';
+  const trimmed = value.replace(/\s+/g, ' ').trim();
+  return trimmed.length > max ? `${trimmed.slice(0, max - 1)}…` : trimmed;
+}
+
+function resolveRunEntity(run: Run | undefined, details: Data | undefined, ctx: InboxSourceContext): InboxEntityRef {
+  if (run?.request.trigger === 'group_message' && typeof run.request.target.groupChatId === 'string') {
+    const gid = run.request.target.groupChatId;
+    return {
+      kind: 'group',
+      id: gid,
+      name: ctx.groupNames.get(gid) ?? gid,
+      sessionId:
+        typeof run.request.target.groupSessionId === 'string'
+          ? run.request.target.groupSessionId
+          : typeof run.request.target.sessionId === 'string'
+            ? run.request.target.sessionId
+            : undefined,
+      runId: run.id,
+    };
+  }
+  if (run?.request.executor.kind === 'flow') {
+    const fid = run.request.executor.id;
+    return {
+      kind: 'flow',
+      id: fid,
+      name: ctx.flowNames.get(fid) ?? fid,
+      runId: run.id,
+    };
+  }
+  if (run?.request.executor.kind === 'bot') {
+    const bid = run.request.executor.id;
+    return {
+      kind: 'bot',
+      id: bid,
+      name: ctx.botNames.get(bid) ?? bid,
+      sessionId: typeof run.request.target.sessionId === 'string' ? run.request.target.sessionId : undefined,
+      runId: run.id,
+    };
+  }
+  if (typeof details?.groupChatId === 'string' && details.groupChatId) {
+    const gid = details.groupChatId;
+    return {
+      kind: 'group',
+      id: gid,
+      name: ctx.groupNames.get(gid) ?? gid,
+      sessionId: typeof details.sessionId === 'string' ? details.sessionId : undefined,
+      runId: run?.id,
+    };
+  }
+  if (typeof details?.flowId === 'string' && details.flowId) {
+    const fid = details.flowId;
+    return {
+      kind: 'flow',
+      id: fid,
+      name: ctx.flowNames.get(fid) ?? fid,
+      runId: run?.id,
+    };
+  }
+  if (typeof details?.botId === 'string' && details.botId) {
+    const bid = details.botId;
+    return {
+      kind: 'bot',
+      id: bid,
+      name: ctx.botNames.get(bid) ?? bid,
+      sessionId: typeof details.sessionId === 'string' ? details.sessionId : undefined,
+      runId: run?.id,
+    };
+  }
+  return { kind: 'system', id: 'host', name: 'TideHand', runId: run?.id };
+}
+
+function summarizeAttention(att: AttentionRow): { title: string; summary: string } {
+  const pres = extractAttentionPresentation(att.details);
+  if (pres) {
+    const intent = pres.intentTitle.fallback;
+    const target = pres.targetLabel ? ` · ${pres.targetLabel}` : '';
+    return {
+      title: clip(`${intent}${target}`, 160),
+      summary: clip(pres.notification?.body || `${intent}${target}`, 240),
+    };
+  }
+  const fallback =
+    clip(att.details.summary, 180) ||
+    clip(att.details.title, 180) ||
+    clip(att.details.toolName, 120) ||
+    (att.kind === 'approval' ? 'Tool approval requested' : 'Input requested');
+  return { title: fallback, summary: fallback };
+}
+
+/** 1. Pending attention requests (tool approvals, structured inputs, secret handoffs, browser handoffs). */
+export const attentionSourceProvider: InboxSourceProvider = {
+  name: 'attention',
+  kinds: ['attention_approval', 'attention_input', 'browser_handoff'],
+  collect(ctx) {
+    const rows = queryPendingAttentionRecords<AttentionRow>(ctx.store);
+    const items: UnifiedInboxItem[] = [];
+    for (const att of rows) {
+      if (att.expiresAt !== undefined && ctx.nowMs >= att.expiresAt) continue;
+      const run = ctx.store.get<Run>('runs', att.runId);
+      const entity = resolveRunEntity(run, att.details, ctx);
+      const isBrowserHandoff = att.details?.type === 'browser_handoff';
+      if (isBrowserHandoff && typeof att.details.profileKey === 'string' && att.details.profileKey) {
+        ctx.browserHandoffProfiles.add(att.details.profileKey);
+      }
+      const kind: UnifiedInboxItemKind = isBrowserHandoff
+        ? 'browser_handoff'
+        : att.kind === 'approval'
+          ? 'attention_approval'
+          : 'attention_input';
+      const { title, summary } = summarizeAttention(att);
+      items.push({
+        id: makeInboxItemId(kind, att.id),
+        kind,
+        group: 'decide',
+        ref: att.id,
+        version: att.version,
+        createdAt: att.createdAt,
+        updatedAt: att.createdAt,
+        expiresAt: att.expiresAt,
+        fingerprint: `${att.id}:${att.version}`,
+        availability: 'all',
+        blocking: true,
+        // Per confirmed safety rule D2-A: approvals and interactive inputs NEVER expose batch actions.
+        batchActions: [],
+        entity,
+        title,
+        summary,
+        payload: { attention: att },
+      });
+    }
+    return items;
+  },
+};
+
+/** 2. Standalone manual browser human-takeover locks (deduplicated against attention handoffs) & CUA permissions. */
+export const browserAndCuaSourceProvider: InboxSourceProvider = {
+  name: 'browser_cua',
+  kinds: ['browser_handoff', 'cua_permission_missing'],
+  collect(ctx) {
+    const items: UnifiedInboxItem[] = [];
+    const takeovers = ctx.adapters.getBrowserTakeovers?.() ?? [];
+    for (const lock of takeovers) {
+      if (!lock.profileKey || ctx.browserHandoffProfiles.has(lock.profileKey)) continue;
+      const at = lock.updatedAt ?? ctx.nowMs;
+      const title = lock.profileName || lock.profileKey;
+      const summary = clip(lock.note || lock.reason || lock.url || `Browser profile "${title}" is in human takeover`);
+      items.push({
+        id: makeInboxItemId('browser_handoff', `lock:${lock.profileKey}`),
+        kind: 'browser_handoff',
+        group: 'decide',
+        ref: `lock:${lock.profileKey}`,
+        createdAt: at,
+        updatedAt: at,
+        fingerprint: `lock:${lock.profileKey}:${lock.reason ?? ''}`,
+        availability: 'host_local_only',
+        blocking: true,
+        batchActions: [],
+        entity: { kind: 'system', id: 'browser', name: title },
+        title,
+        summary,
+        payload: {
+          manualTakeover: true,
+          profileKey: lock.profileKey,
+          profileName: title,
+          url: lock.url,
+          reason: lock.reason,
+        },
+      });
+    }
+
+    const cua = ctx.adapters.getCuaPermissions?.();
+    if (cua?.enabled) {
+      const missing: string[] = [];
+      if (cua.screenRecording && cua.screenRecording !== 'granted') missing.push('screen');
+      if (cua.accessibility && cua.accessibility !== 'granted') missing.push('accessibility');
+      if (missing.length > 0) {
+        const fp = `cua:${missing.sort().join(',')}`;
+        items.push({
+          id: makeInboxItemId('cua_permission_missing', 'macos_tcc'),
+          kind: 'cua_permission_missing',
+          group: 'fix',
+          ref: 'macos_tcc',
+          createdAt: ctx.nowMs,
+          updatedAt: ctx.nowMs,
+          fingerprint: fp,
+          availability: 'host_local_only',
+          blocking: false,
+          batchActions: ['dismiss'],
+          entity: { kind: 'system', id: 'computer_use', name: 'Computer Use' },
+          title: 'macOS permissions required for Computer Use',
+          summary: `Missing ${missing.join(' & ')} permission(s) in System Settings.`,
+          payload: { missingAreas: missing },
+        });
+      }
+    }
+    return items;
+  },
+};
+
+/** 3. Host-local incoming device QR pairing confirmations (strictly Tier D host_local_only). */
+export const remotePairingSourceProvider: InboxSourceProvider = {
+  name: 'remote_pairing',
+  kinds: ['remote_pairing'],
+  collect(ctx) {
+    const items: UnifiedInboxItem[] = [];
+    for (const req of ctx.adapters.getPendingPairings?.() ?? []) {
+      if (req.expiresAt <= ctx.nowMs) continue;
+      const createdAt = req.createdAt ?? Math.max(0, req.expiresAt - 5 * 60_000);
+      items.push({
+        id: makeInboxItemId('remote_pairing', req.requestId),
+        kind: 'remote_pairing',
+        group: 'decide',
+        ref: req.requestId,
+        createdAt,
+        updatedAt: createdAt,
+        expiresAt: req.expiresAt,
+        fingerprint: `pairing:${req.requestId}`,
+        availability: 'host_local_only',
+        blocking: true,
+        batchActions: [],
+        entity: { kind: 'system', id: 'remote_pairing', name: req.deviceName || 'New device' },
+        title: req.deviceName || 'New device pairing request',
+        summary: `${req.platform} · ${req.source} · ${req.verifyCode}`,
+        payload: { pairing: req },
+      });
+    }
+    return items;
+  },
+};
+
+/**
+ * 4. Failed / interrupted BOT turns (latest run per active chat session),
+ * failed / guardrail-blocked Flow runs, and active model switch offers.
+ */
+export const runsAndFailuresSourceProvider: InboxSourceProvider = {
+  name: 'runs_failures',
+  kinds: ['switch_offer', 'failed_bot_turn', 'failed_flow_run'],
+  collect(ctx) {
+    const items: UnifiedInboxItem[] = [];
+    const sessions = ctx.store.list<BotSessionRow>('bot_sessions');
+    const activeSessionsById = new Map<string, BotSessionRow>();
+    for (const sess of sessions) {
+      if (sess.archived || sess.purpose !== 'chat' || !ctx.activeBotIds.has(sess.botId)) continue;
+      activeSessionsById.set(sess.id, sess);
+    }
+
+    const runs = ctx.store.list<Run>('runs');
+    const latestBotRunBySession = new Map<string, Run>();
+    const latestFlowRunByFlow = new Map<string, Run>();
+
+    for (const run of runs) {
+      if (run.request.trigger === 'memory_review' || run.request.trigger === 'follow_up') continue;
+      if (run.request.executor.kind === 'bot') {
+        const sessionId = typeof run.request.target.sessionId === 'string' ? run.request.target.sessionId : '';
+        if (!sessionId || !activeSessionsById.has(sessionId)) continue;
+        const prev = latestBotRunBySession.get(sessionId);
+        if (!prev || run.createdAt > prev.createdAt || (run.createdAt === prev.createdAt && run.id > prev.id)) {
+          latestBotRunBySession.set(sessionId, run);
+        }
+      } else if (run.request.executor.kind === 'flow') {
+        const flowId = run.request.executor.id;
+        if (!ctx.activeFlowIds.has(flowId)) continue;
+        const prev = latestFlowRunByFlow.get(flowId);
+        if (!prev || run.createdAt > prev.createdAt || (run.createdAt === prev.createdAt && run.id > prev.id)) {
+          latestFlowRunByFlow.set(flowId, run);
+        }
+      }
+    }
+
+    // Active BOT session failures & switch offers
+    for (const [sessionId, run] of latestBotRunBySession) {
+      const sess = activeSessionsById.get(sessionId)!;
+      const botId = run.request.executor.id;
+      const botName = ctx.botNames.get(botId) ?? botId;
+      const at: number = typeof run.endedAt === 'number' ? run.endedAt : run.createdAt;
+      const switchOffer = run.switchOffer;
+      const hasActiveSwitchOffer =
+        Boolean(switchOffer) && !run.needsVerification && ['failed', 'interrupted', 'partial'].includes(run.status);
+
+      if (hasActiveSwitchOffer && switchOffer) {
+        const candidateLabel =
+          switchOffer.candidate?.modelName ||
+          switchOffer.candidate?.modelId ||
+          switchOffer.routeName ||
+          'Fallback model';
+        items.push({
+          id: makeInboxItemId('switch_offer', run.id),
+          kind: 'switch_offer',
+          group: 'decide',
+          ref: run.id,
+          createdAt: at,
+          updatedAt: at,
+          fingerprint: `switch:${run.id}`,
+          availability: 'all',
+          blocking: true,
+          batchActions: [],
+          entity: {
+            kind: 'bot',
+            id: botId,
+            name: botName,
+            sessionId,
+            sessionTitle: sess.title,
+            runId: run.id,
+          },
+          title: `Switch to ${candidateLabel}`,
+          summary: clip(
+            run.errorDetail?.protocolMessage ||
+              run.errorDetail?.reason ||
+              run.error ||
+              switchOffer.reason ||
+              `Fallback available for ${botName}`,
+          ),
+          payload: {
+            runId: run.id,
+            botId,
+            sessionId,
+            switchOffer,
+            error: run.error,
+            errorDetail: run.errorDetail,
+          },
+        });
+        continue;
+      }
+
+      if (run.status === 'failed' || run.status === 'interrupted' || run.status === 'partial') {
+        const summary = clip(
+          run.errorDetail?.protocolMessage || run.errorDetail?.reason || run.error || `Run ${run.status}`,
+        );
+        const canRetryTurn = run.request.trigger === 'bot_message';
+        items.push({
+          id: makeInboxItemId('failed_bot_turn', sessionId),
+          kind: 'failed_bot_turn',
+          group: 'fix',
+          ref: sessionId,
+          createdAt: run.createdAt,
+          updatedAt: at,
+          fingerprint: `run:${run.id}:${run.status}`,
+          availability: 'all',
+          blocking: false,
+          batchActions: canRetryTurn ? ['dismiss', 'retry_run'] : ['dismiss'],
+          entity: {
+            kind: 'bot',
+            id: botId,
+            name: botName,
+            sessionId,
+            sessionTitle: sess.title,
+            runId: run.id,
+          },
+          title: summary,
+          summary,
+          payload: {
+            runId: run.id,
+            botId,
+            sessionId,
+            status: run.status,
+            error: run.error,
+            errorDetail: run.errorDetail,
+          },
+        });
+      }
+    }
+
+    // Active Flow failures, unattended blocks & browser auth walls
+    for (const [flowId, run] of latestFlowRunByFlow) {
+      const hasUnattendedBlock = Boolean(run.result?.unattendedBlocked);
+      const hasBrowserAuth = Boolean(run.result?.browserAuthRequired);
+      const isFailure = run.status === 'failed' || run.status === 'interrupted' || run.status === 'partial';
+      if (!isFailure && !hasUnattendedBlock && !hasBrowserAuth) continue;
+
+      const flowName = ctx.flowNames.get(flowId) ?? flowId;
+      const at: number = typeof run.endedAt === 'number' ? run.endedAt : run.createdAt;
+      const browserAuth = run.result?.browserAuthRequired as
+        | { profileKey?: string; profileName?: string; domain?: string; url?: string }
+        | undefined;
+      const unattended = run.result?.unattendedBlocked as
+        | { toolName?: string; domain?: string; reason?: string }
+        | undefined;
+
+      const summary = hasBrowserAuth
+        ? clip(
+            browserAuth?.domain
+              ? `${browserAuth.domain} requires sign-in (${browserAuth.profileName ?? browserAuth.profileKey ?? 'Browser'})`
+              : `Browser sign-in required (${browserAuth?.profileName ?? browserAuth?.profileKey ?? 'Browser'})`,
+          )
+        : hasUnattendedBlock
+          ? clip(`Blocked unattended action (${unattended?.toolName ?? 'approval'})`)
+          : clip(run.errorDetail?.protocolMessage || run.errorDetail?.reason || run.error || `Flow ${run.status}`);
+
+      items.push({
+        id: makeInboxItemId('failed_flow_run', flowId),
+        kind: 'failed_flow_run',
+        group: 'fix',
+        ref: flowId,
+        createdAt: run.createdAt,
+        updatedAt: at,
+        fingerprint: `flowrun:${run.id}:${run.status}:${hasBrowserAuth ? 'auth' : hasUnattendedBlock ? 'block' : 'err'}`,
+        availability: 'all',
+        blocking: false,
+        batchActions: ['dismiss', 'retry_run'],
+        entity: {
+          kind: 'flow',
+          id: flowId,
+          name: flowName,
+          runId: run.id,
+        },
+        title: summary,
+        summary,
+        payload: {
+          runId: run.id,
+          flowId,
+          status: run.status,
+          error: run.error,
+          errorDetail: run.errorDetail,
+          browserAuthRequired: browserAuth,
+          unattendedBlocked: unattended,
+        },
+      });
+    }
+
+    return items;
+  },
+};
+
+/**
+ * 5. Persistent environment health alerts: broken model auth/keys (suppressing transient 429/503),
+ * disconnected IM channels (30s hysteresis), and paused automations / missed schedules.
+ */
+export const healthAlertsSourceProvider: InboxSourceProvider = {
+  name: 'health_alerts',
+  kinds: ['model_auth_issue', 'channel_error', 'schedule_or_watcher_paused'],
+  collect(ctx) {
+    const items: UnifiedInboxItem[] = [];
+
+    // Model connections with persistent auth/config errors
+    const connections = ctx.store.list<ModelConnectionRow>('model_connections');
+    for (const conn of connections) {
+      if (conn.removed || conn.enabled === false) continue;
+      const authStatusStr = typeof conn.authStatus === 'string' ? conn.authStatus : conn.authStatus?.status;
+      const configStatusStr = typeof conn.configStatus === 'string' ? conn.configStatus : conn.configStatus?.status;
+      const authCode = typeof conn.authStatus === 'object' ? conn.authStatus?.code : undefined;
+      const configCode = typeof conn.configStatus === 'object' ? conn.configStatus?.code : undefined;
+      const authDetail = typeof conn.authStatus === 'object' ? conn.authStatus?.detail : undefined;
+      const configDetail = typeof conn.configStatus === 'object' ? conn.configStatus?.detail : undefined;
+      const authFailed = authStatusStr === 'failed';
+      const configFailed = configStatusStr === 'failed';
+      const rawErr = conn.error || authCode || configCode || '';
+      const rawDetail = authDetail || configDetail || rawErr;
+      const isBroken = conn.disconnected === true || authFailed || configFailed || Boolean(conn.error);
+      if (!isBroken) continue;
+      if (TRANSIENT_MODEL_ERROR_RE.test(rawErr) || TRANSIENT_MODEL_ERROR_RE.test(rawDetail)) continue;
+
+      const label = conn.name || conn.provider || conn.id;
+      const at = conn.updatedAt ?? ctx.nowMs;
+      const fp = digest([
+        conn.id,
+        conn.disconnected ? 'disc' : 'conn',
+        authStatusStr,
+        authCode,
+        configStatusStr,
+        conn.error,
+      ]);
+      const summary = clip(
+        rawDetail || (conn.disconnected ? 'Model provider disconnected' : 'Model authentication required'),
+      );
+      items.push({
+        id: makeInboxItemId('model_auth_issue', conn.id),
+        kind: 'model_auth_issue',
+        group: 'fix',
+        ref: conn.id,
+        createdAt: at,
+        updatedAt: at,
+        fingerprint: fp,
+        availability: 'read_only_remote',
+        blocking: false,
+        batchActions: ['dismiss'],
+        entity: { kind: 'system', id: `model:${conn.id}`, name: label },
+        title: `${label} requires attention`,
+        summary,
+        payload: {
+          connectionId: conn.id,
+          provider: conn.provider,
+          name: label,
+          disconnected: conn.disconnected === true,
+          error: rawErr,
+        },
+      });
+    }
+
+    // Enabled IM channels with sustained error / conflict / offline (> 30s hysteresis)
+    const channels = ctx.store.list<ChannelRow>('channels');
+    for (const ch of channels) {
+      if (!ch.enabled) continue;
+      if (!ch.status || !['error', 'conflict', 'offline'].includes(ch.status)) continue;
+      const updatedAt = ch.updatedAt ?? 0;
+      if (updatedAt > 0 && ctx.nowMs - updatedAt < CHANNEL_ERROR_HYSTERESIS_MS) continue;
+
+      const label = ch.name || ch.platform || ch.id;
+      const fp = digest([ch.id, ch.status, ch.errorCode]);
+      const summary = clip(ch.errorCode ? `${ch.status} (${ch.errorCode})` : `Channel is ${ch.status}`);
+      items.push({
+        id: makeInboxItemId('channel_error', ch.id),
+        kind: 'channel_error',
+        group: 'fix',
+        ref: ch.id,
+        createdAt: updatedAt || ctx.nowMs,
+        updatedAt: updatedAt || ctx.nowMs,
+        fingerprint: fp,
+        availability: 'read_only_remote',
+        blocking: false,
+        batchActions: ['dismiss'],
+        entity: { kind: 'system', id: `channel:${ch.id}`, name: label },
+        title: `${label} disconnected`,
+        summary,
+        payload: {
+          channelId: ch.id,
+          platform: ch.platform,
+          name: label,
+          status: ch.status,
+          errorCode: ch.errorCode,
+        },
+      });
+    }
+
+    // Auto-paused folder watchers
+    for (const watcher of ctx.store.list<WatcherRow>('workspace_watchers')) {
+      if (!watcher.pausedReason || !ctx.activeBotIds.has(watcher.botId)) continue;
+      const botName = ctx.botNames.get(watcher.botId) ?? watcher.botId;
+      const at = watcher.updatedAt ?? ctx.nowMs;
+      items.push({
+        id: makeInboxItemId('schedule_or_watcher_paused', `watcher:${watcher.id}`),
+        kind: 'schedule_or_watcher_paused',
+        group: 'fix',
+        ref: `watcher:${watcher.id}`,
+        createdAt: at,
+        updatedAt: at,
+        fingerprint: `watcher:${watcher.id}:${watcher.pausedReason}`,
+        availability: 'all',
+        blocking: false,
+        batchActions: ['dismiss'],
+        entity: { kind: 'bot', id: watcher.botId, name: botName },
+        title: clip(watcher.name || watcher.relativePath || 'Folder watcher paused'),
+        summary: clip(watcher.pausedReason),
+        payload: {
+          kind: 'watcher',
+          watcherId: watcher.id,
+          botId: watcher.botId,
+          pausedReason: watcher.pausedReason,
+        },
+      });
+    }
+
+    // Proactive budget-paused BOTs (today only)
+    const todayIso = new Date(ctx.nowMs).toISOString().slice(0, 10);
+    for (const cfg of ctx.store.list<ProactiveConfigRow>('proactive_configs')) {
+      if (!cfg.enabled || cfg.budgetPausedDate !== todayIso || !ctx.activeBotIds.has(cfg.botId)) continue;
+      const botName = ctx.botNames.get(cfg.botId) ?? cfg.botId;
+      const at = cfg.updatedAt ?? ctx.nowMs;
+      items.push({
+        id: makeInboxItemId('schedule_or_watcher_paused', `proactive_budget:${cfg.botId}`),
+        kind: 'schedule_or_watcher_paused',
+        group: 'fix',
+        ref: `proactive_budget:${cfg.botId}`,
+        createdAt: at,
+        updatedAt: at,
+        fingerprint: `proactive_budget:${cfg.botId}:${todayIso}`,
+        availability: 'all',
+        blocking: false,
+        batchActions: ['dismiss'],
+        entity: { kind: 'bot', id: cfg.botId, name: botName },
+        title: `${botName} proactive check-ins paused for today`,
+        summary: 'Daily proactive token or notification budget reached.',
+        payload: { kind: 'proactive_budget', botId: cfg.botId, date: todayIso },
+      });
+    }
+
+    // Recent missed/blocked schedule occurrences (last 24h, deduplicated per schedule)
+    const scheduleMap = new Map(ctx.store.list<ScheduleRow>('schedules').map((s) => [s.id, s]));
+    const latestBadOcc = new Map<string, ScheduleOccurrenceRow>();
+    const cutoff = ctx.nowMs - 24 * 60 * 60_000;
+    for (const occ of ctx.store.list<ScheduleOccurrenceRow>('schedule_occurrences')) {
+      if (occ.status !== 'missed' && occ.status !== 'blocked') continue;
+      const ts = occ.scheduledForUtc ?? 0;
+      if (ts < cutoff) continue;
+      const prev = latestBadOcc.get(occ.scheduleId);
+      if (!prev || ts > (prev.scheduledForUtc ?? 0)) latestBadOcc.set(occ.scheduleId, occ);
+    }
+    for (const [scheduleId, occ] of latestBadOcc) {
+      const sched = scheduleMap.get(scheduleId);
+      if (!sched || !sched.enabled) continue;
+      const targetId = sched.targetId ?? scheduleId;
+      const entity: InboxEntityRef =
+        sched.mode === 'flow'
+          ? { kind: 'flow', id: targetId, name: ctx.flowNames.get(targetId) ?? sched.name ?? targetId }
+          : { kind: 'bot', id: targetId, name: ctx.botNames.get(targetId) ?? sched.name ?? targetId };
+      const at = occ.scheduledForUtc ?? ctx.nowMs;
+      items.push({
+        id: makeInboxItemId('schedule_or_watcher_paused', `schedule:${scheduleId}`),
+        kind: 'schedule_or_watcher_paused',
+        group: 'fix',
+        ref: `schedule:${scheduleId}`,
+        createdAt: at,
+        updatedAt: at,
+        fingerprint: `sched:${occ.id}:${occ.status}`,
+        availability: 'all',
+        blocking: false,
+        batchActions: ['dismiss'],
+        entity,
+        title: clip(sched.name || `Scheduled run ${occ.status}`),
+        summary: clip(`${occ.status}${occ.reason ? ` · ${occ.reason}` : ''}`),
+        payload: {
+          kind: 'schedule',
+          scheduleId,
+          occurrenceId: occ.id,
+          status: occ.status,
+          reason: occ.reason,
+        },
+      });
+    }
+
+    return items;
+  },
+};
+
+/** 6. Cross-BOT pending memory candidates via indexed `memory_candidates` query. */
+export const memoryCandidatesSourceProvider: InboxSourceProvider = {
+  name: 'memory_candidates',
+  kinds: ['memory_candidate'],
+  collect(ctx) {
+    const rows = queryPendingMemoryCandidates<MemoryCandidateRow>(ctx.store, 200);
+    const items: UnifiedInboxItem[] = [];
+    for (const cand of rows) {
+      if (!ctx.activeBotIds.has(cand.botId)) continue;
+      const botName = ctx.botNames.get(cand.botId) ?? cand.botId;
+      const targetMemory = cand.targetMemoryId
+        ? ctx.store.get<Item & { text?: string; tier?: string }>('memories', cand.targetMemoryId)
+        : undefined;
+      const summary = clip(cand.text, 280);
+      items.push({
+        id: makeInboxItemId('memory_candidate', cand.id),
+        kind: 'memory_candidate',
+        group: 'suggest',
+        ref: cand.id,
+        version: cand.version,
+        createdAt: cand.createdAt,
+        updatedAt: cand.createdAt,
+        fingerprint: `mem:${cand.id}:${cand.version}`,
+        availability: 'all',
+        blocking: false,
+        batchActions: ['apply_memory', 'reject_memory'],
+        entity: { kind: 'bot', id: cand.botId, name: botName },
+        title: summary,
+        summary,
+        payload: {
+          candidateId: cand.id,
+          botId: cand.botId,
+          version: cand.version,
+          text: cand.text,
+          targetMemoryId: cand.targetMemoryId,
+          targetVersion: cand.targetVersion,
+          previousText: typeof targetMemory?.text === 'string' ? targetMemory.text : undefined,
+          targetTier: typeof targetMemory?.tier === 'string' ? targetMemory.tier : undefined,
+          sourceRefs: cand.sourceRefs ?? [],
+        },
+      });
+    }
+    return items;
+  },
+};
+
+/** 7. Proactive feedback proposals, undelivered deferred briefings, and open follow-ups. */
+export const proactiveAndFollowUpsSourceProvider: InboxSourceProvider = {
+  name: 'proactive_followups',
+  kinds: ['follow_up', 'proactive_feedback'],
+  collect(ctx) {
+    const items: UnifiedInboxItem[] = [];
+
+    // Open legacy follow-ups (indexed, eliminates 12-way RPC fan-out)
+    for (const fu of queryOpenFollowUps<FollowUpRow>(ctx.store, 100)) {
+      if (!ctx.activeBotIds.has(fu.botId)) continue;
+      const botName = ctx.botNames.get(fu.botId) ?? fu.botId;
+      items.push({
+        id: makeInboxItemId('follow_up', fu.id),
+        kind: 'follow_up',
+        group: 'suggest',
+        ref: fu.id,
+        version: fu.version,
+        createdAt: fu.dueAt ?? fu.updatedAt,
+        updatedAt: fu.updatedAt,
+        fingerprint: `fu:${fu.id}:${fu.version}:${fu.status}`,
+        availability: 'all',
+        blocking: false,
+        batchActions: ['close_follow_up'],
+        entity: { kind: 'bot', id: fu.botId, name: botName, sessionId: fu.sessionId },
+        title: clip(fu.title, 180),
+        summary: clip(fu.reason || fu.title, 260),
+        payload: { followUp: fu },
+      });
+    }
+
+    // Undelivered quiet-hours deferred briefings
+    for (const briefing of ctx.store.list<Item & PendingBriefingPublic>('pending_briefings')) {
+      if (briefing.deliveredAt || !ctx.activeBotIds.has(briefing.botId)) continue;
+      const botName = ctx.botNames.get(briefing.botId) ?? briefing.botId;
+      items.push({
+        id: makeInboxItemId('proactive_feedback', `briefing:${briefing.id}`),
+        kind: 'proactive_feedback',
+        group: 'suggest',
+        ref: `briefing:${briefing.id}`,
+        createdAt: briefing.createdAt,
+        updatedAt: briefing.createdAt,
+        fingerprint: `briefing:${briefing.id}`,
+        availability: 'all',
+        blocking: false,
+        batchActions: ['dismiss'],
+        entity: { kind: 'bot', id: briefing.botId, name: botName, sessionId: briefing.sessionId },
+        title: clip(briefing.title, 180),
+        summary: clip(briefing.summary, 260),
+        payload: {
+          subkind: 'briefing',
+          briefing,
+        },
+      });
+    }
+
+    // Active proactive_feedback UI blocks from recent messages (last 7 days)
+    const cutoff = ctx.nowMs - 7 * 24 * 60 * 60_000;
+    const recentMsgs = ctx.store
+      .list<MessageRow>('messages')
+      .filter((m) => Array.isArray(m.uiBlocks) && m.uiBlocks.length > 0 && (m.createdAt ?? 0) >= cutoff)
+      .sort((a, b) => (b.createdAt ?? 0) - (a.createdAt ?? 0))
+      .slice(0, 120);
+
+    for (const msg of recentMsgs) {
+      if (!ctx.activeBotIds.has(msg.botId)) continue;
+      for (const rawBlock of msg.uiBlocks ?? []) {
+        const block = rawBlock as Partial<ProactiveFeedbackUiBlock> | undefined;
+        if (!block || block.kind !== 'proactive_feedback' || block.feedbackState !== 'active' || !block.id) continue;
+        const botName = ctx.botNames.get(msg.botId) ?? msg.botId;
+        const at = msg.createdAt ?? ctx.nowMs;
+        items.push({
+          id: makeInboxItemId('proactive_feedback', `${msg.id}:${block.id}`),
+          kind: 'proactive_feedback',
+          group: 'suggest',
+          ref: `${msg.id}:${block.id}`,
+          createdAt: at,
+          updatedAt: at,
+          fingerprint: `pf:${msg.id}:${block.id}:${block.feedbackState}`,
+          availability: 'all',
+          blocking: false,
+          batchActions: ['dismiss_proactive'],
+          entity: { kind: 'bot', id: msg.botId, name: botName, sessionId: msg.sessionId },
+          title: clip(block.sourceLabel || 'Proactive check-in', 180),
+          summary: clip(block.reason || msg.text || block.sourceLabel || '', 260),
+          payload: {
+            subkind: 'feedback_block',
+            botId: msg.botId,
+            sessionId: msg.sessionId,
+            messageId: msg.id,
+            blockId: block.id,
+            block,
+          },
+        });
+      }
+    }
+
+    return items;
+  },
+};
+
+export const BUILTIN_INBOX_SOURCES: readonly InboxSourceProvider[] = [
+  attentionSourceProvider,
+  browserAndCuaSourceProvider,
+  remotePairingSourceProvider,
+  runsAndFailuresSourceProvider,
+  healthAlertsSourceProvider,
+  memoryCandidatesSourceProvider,
+  proactiveAndFollowUpsSourceProvider,
+];
+
+/** Collects unread BOT chat sessions and Group Chat sessions for the requesting principal. */
+export function collectUnreadConversations(ctx: InboxSourceContext): UnreadConversationItem[] {
+  const unread: UnreadConversationItem[] = [];
+  const isOwner = ctx.principalId === OWNER_PRINCIPAL_ID;
+
+  // Build quick latest assistant message preview lookup for unread sessions
+  const unreadBotSessions: BotSessionRow[] = [];
+  for (const sess of ctx.store.list<BotSessionRow>('bot_sessions')) {
+    if (sess.archived || sess.purpose !== 'chat' || !ctx.activeBotIds.has(sess.botId)) continue;
+    if (typeof sess.lastAssistantMessageAt !== 'number') continue;
+    const readCursor = isOwner
+      ? Math.max(sess.lastReadAt ?? 0, sess.readByPrincipal?.[OWNER_PRINCIPAL_ID] ?? 0)
+      : (sess.readByPrincipal?.[ctx.principalId] ?? 0);
+    if (sess.lastAssistantMessageAt > readCursor) {
+      unreadBotSessions.push(sess);
+    }
+  }
+
+  const unreadGroupSessions: GroupSessionRow[] = [];
+  for (const sess of ctx.store.list<GroupSessionRow>('group_sessions')) {
+    if (sess.archived || !ctx.activeGroupIds.has(sess.groupChatId)) continue;
+    if (typeof sess.lastBotMessageAt !== 'number') continue;
+    const readCursor = isOwner
+      ? Math.max(sess.lastReadAt ?? 0, sess.readByPrincipal?.[OWNER_PRINCIPAL_ID] ?? 0)
+      : (sess.readByPrincipal?.[ctx.principalId] ?? 0);
+    if (sess.lastBotMessageAt > readCursor) {
+      unreadGroupSessions.push(sess);
+    }
+  }
+
+  const botSessionSet = new Set(unreadBotSessions.map((s) => s.id));
+  const botPreview = new Map<string, { text: string; createdAt: number }>();
+  if (botSessionSet.size > 0) {
+    for (const msg of ctx.store.list<MessageRow>('messages')) {
+      if (msg.role !== 'assistant' || !botSessionSet.has(msg.sessionId)) continue;
+      const at = msg.createdAt ?? 0;
+      const prev = botPreview.get(msg.sessionId);
+      if (!prev || at >= prev.createdAt) {
+        botPreview.set(msg.sessionId, { text: clip(msg.text, 180), createdAt: at });
+      }
+    }
+  }
+
+  for (const sess of unreadBotSessions) {
+    unread.push({
+      id: `unread:bot:${sess.botId}:${sess.id}`,
+      entityKind: 'bot',
+      entityId: sess.botId,
+      entityName: ctx.botNames.get(sess.botId) ?? sess.botId,
+      sessionId: sess.id,
+      sessionTitle: clip(sess.title || ctx.botNames.get(sess.botId) || 'Chat', 120),
+      lastMessageAt: sess.lastAssistantMessageAt ?? sess.updatedAt,
+      preview: botPreview.get(sess.id)?.text ?? '',
+      unreadCount: 1,
+    });
+  }
+
+  const groupSessionSet = new Set(unreadGroupSessions.map((s) => s.id));
+  const groupPreview = new Map<string, { text: string; createdAt: number }>();
+  if (groupSessionSet.size > 0) {
+    for (const msg of ctx.store.list<
+      Item & {
+        groupSessionId?: string;
+        sender?: { kind?: string };
+        hiddenNoReply?: boolean;
+        text?: string;
+        createdAt?: number;
+      }
+    >('group_messages')) {
+      if (
+        msg.sender?.kind !== 'bot' ||
+        msg.hiddenNoReply === true ||
+        !msg.groupSessionId ||
+        !groupSessionSet.has(msg.groupSessionId)
+      ) {
+        continue;
+      }
+      const at = msg.createdAt ?? 0;
+      const prev = groupPreview.get(msg.groupSessionId);
+      if (!prev || at >= prev.createdAt) {
+        groupPreview.set(msg.groupSessionId, { text: clip(msg.text, 180), createdAt: at });
+      }
+    }
+  }
+
+  for (const sess of unreadGroupSessions) {
+    unread.push({
+      id: `unread:group:${sess.groupChatId}:${sess.id}`,
+      entityKind: 'group',
+      entityId: sess.groupChatId,
+      entityName: ctx.groupNames.get(sess.groupChatId) ?? sess.groupChatId,
+      sessionId: sess.id,
+      sessionTitle: clip(sess.title || ctx.groupNames.get(sess.groupChatId) || 'Group chat', 120),
+      lastMessageAt: sess.lastBotMessageAt ?? sess.updatedAt,
+      preview: groupPreview.get(sess.id)?.text ?? '',
+      unreadCount: 1,
+    });
+  }
+
+  return unread.sort((a, b) => b.lastMessageAt - a.lastMessageAt || a.id.localeCompare(b.id));
+}
+
+/** Collects recently handled items (settled attentions, dismissed triage entries, decided memories). */
+export function collectResolvedHistory(
+  ctx: InboxSourceContext,
+  activeDismissals: readonly InboxTriageRecord[],
+  limit = 100,
+): ResolvedInboxItem[] {
+  const resolved: ResolvedInboxItem[] = [];
+  const cutoff = ctx.nowMs - 7 * 24 * 60 * 60_000;
+
+  for (const att of queryAttentionRecords<AttentionRow>(ctx.store, 120)) {
+    if (att.status === 'pending' || att.status === 'waiting') continue;
+    const run = ctx.store.get<Run>('runs', att.runId);
+    const entity = resolveRunEntity(run, att.details, ctx);
+    const kind: UnifiedInboxItemKind =
+      att.details?.type === 'browser_handoff'
+        ? 'browser_handoff'
+        : att.kind === 'approval'
+          ? 'attention_approval'
+          : 'attention_input';
+    const { title, summary } = summarizeAttention(att);
+    resolved.push({
+      id: makeInboxItemId(kind, att.id),
+      kind,
+      ref: att.id,
+      status: att.status,
+      title,
+      summary,
+      entity,
+      resolvedAt: att.createdAt,
+      restorable: false,
+    });
+  }
+
+  for (const cand of ctx.store.list<MemoryCandidateRow>('memory_candidates')) {
+    if ((cand.status !== 'accepted' && cand.status !== 'rejected') || cand.createdAt < cutoff) continue;
+    if (!ctx.activeBotIds.has(cand.botId)) continue;
+    const botName = ctx.botNames.get(cand.botId) ?? cand.botId;
+    resolved.push({
+      id: makeInboxItemId('memory_candidate', cand.id),
+      kind: 'memory_candidate',
+      ref: cand.id,
+      status: cand.status,
+      title: clip(cand.text, 180),
+      entity: { kind: 'bot', id: cand.botId, name: botName },
+      resolvedAt: cand.createdAt,
+      restorable: false,
+    });
+  }
+
+  for (const rec of activeDismissals) {
+    if (rec.updatedAt < cutoff) continue;
+    resolved.push({
+      id: rec.itemId,
+      kind: rec.kind,
+      ref: rec.itemId.slice(rec.kind.length + 1),
+      status: 'dismissed',
+      title: rec.title,
+      summary: rec.summary,
+      entity: rec.entity,
+      resolvedAt: rec.updatedAt,
+      restorable: true,
+    });
+  }
+
+  return resolved.sort((a, b) => b.resolvedAt - a.resolvedAt || a.id.localeCompare(b.id)).slice(0, limit);
+}

@@ -30,6 +30,7 @@ const DELTA_FLUSH_MS_RELAY = 100;
 const DELTA_FLUSH_CHARS = 2048;
 const SESSIONS_COALESCE_MS = 150;
 const FLOWS_COALESCE_MS = 250;
+const INBOX_COALESCE_MS = 150;
 
 export type RemoteEventSink = (message: Extract<RemoteMessage, { kind: 'topic.event' }>) => void;
 
@@ -56,9 +57,17 @@ interface DeviceSubscriptionState {
   sink: RemoteEventSink;
   transportMode?: 'lan' | 'overlay' | 'relay';
   topics: Set<RemoteTopic>;
+  capabilities?: ReadonlySet<string>;
   deltaBuffers: Map<string, PendingDelta>;
   sessionCoalesce: Map<string, PendingCoalesce>;
   flowsCoalesce?: { timer?: ReturnType<typeof setTimeout>; payload: Record<string, unknown> };
+  inboxCoalesce?: {
+    timer?: ReturnType<typeof setTimeout>;
+    revision: number;
+    counts: Record<string, unknown>;
+    changedIds: Set<string>;
+    removedIds: Set<string>;
+  };
   topicSeq: Map<string, number>;
 }
 
@@ -148,8 +157,19 @@ export function createRemoteEventBus(options?: RemoteEventBusOptions) {
     }
   }
 
-  function registerSink(deviceId: string, sink: RemoteEventSink, transportMode?: 'lan' | 'overlay' | 'relay'): void {
-    getOrCreate(deviceId, sink, transportMode);
+  function registerSink(
+    deviceId: string,
+    sink: RemoteEventSink,
+    transportMode?: 'lan' | 'overlay' | 'relay',
+    capabilities?: ReadonlySet<string>,
+  ): void {
+    const state = getOrCreate(deviceId, sink, transportMode);
+    if (capabilities) state.capabilities = capabilities;
+  }
+
+  function setDeviceCapabilities(deviceId: string, capabilities: ReadonlySet<string>): void {
+    const state = devices.get(deviceId);
+    if (state) state.capabilities = capabilities;
   }
 
   function subscribe(deviceId: string, sink: RemoteEventSink, topics: readonly RemoteTopic[]): RemoteTopic[] {
@@ -238,6 +258,7 @@ export function createRemoteEventBus(options?: RemoteEventBusOptions) {
       if (pending.timer) clearTimeout(pending.timer);
     }
     if (state.flowsCoalesce?.timer) clearTimeout(state.flowsCoalesce.timer);
+    if (state.inboxCoalesce?.timer) clearTimeout(state.inboxCoalesce.timer);
     devices.delete(deviceId);
   }
 
@@ -334,6 +355,49 @@ export function createRemoteEventBus(options?: RemoteEventBusOptions) {
         type,
         payload: sanitized,
       });
+    }
+  }
+
+  function emitInboxChanged(event: {
+    revision: number;
+    counts?: Record<string, unknown>;
+    changedIds?: readonly string[];
+    removedIds?: readonly string[];
+  }): void {
+    // Emit only a privacy-safe invalidation signal (`revision`, `ts`) so owner counts,
+    // `host_local_only` IDs, and private session IDs NEVER leak to remote or non-owner devices.
+    // Clients re-fetch `inbox.snapshot` through full per-principal ACL filtering.
+    for (const [, state] of devices.entries()) {
+      if (!state.topics.has('attention:inbox')) continue;
+      if (!state.capabilities?.has('unified-inbox-v1')) continue;
+      if (!state.inboxCoalesce) {
+        state.inboxCoalesce = {
+          revision: event.revision,
+          counts: {},
+          changedIds: new Set(),
+          removedIds: new Set(),
+        };
+      } else {
+        state.inboxCoalesce.revision = event.revision;
+      }
+      if (!state.inboxCoalesce.timer) {
+        state.inboxCoalesce.timer = setTimeout(() => {
+          const current = state.inboxCoalesce;
+          state.inboxCoalesce = undefined;
+          if (!current || !state.topics.has('attention:inbox')) return;
+          state.sink({
+            kind: 'topic.event',
+            topic: 'attention:inbox',
+            seq: nextSyntheticSeq(state, 'attention:inbox'),
+            type: 'inbox.changed',
+            payload: {
+              revision: current.revision,
+              ts: Date.now(),
+            },
+          });
+        }, INBOX_COALESCE_MS);
+        state.inboxCoalesce.timer.unref?.();
+      }
     }
   }
 
@@ -527,6 +591,7 @@ export function createRemoteEventBus(options?: RemoteEventBusOptions) {
 
   return {
     registerSink,
+    setDeviceCapabilities,
     subscribe,
     subscribeIfRoom,
     unsubscribe,
@@ -537,6 +602,7 @@ export function createRemoteEventBus(options?: RemoteEventBusOptions) {
     flushDeviceRunDeltas,
     emitRunEvent,
     emitAttention,
+    emitInboxChanged,
     emitBotSessionsChanged,
     emitGroupSessionsChanged,
     emitSidebarChanged,

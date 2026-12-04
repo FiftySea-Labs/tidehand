@@ -1,13 +1,17 @@
 import { randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
-import type {
-  ApprovalAuthority,
-  BotGrantMode,
-  EffectiveAclView,
-  GroupGrantMode,
-  PrincipalRolePreset,
-  RemoteTopic,
-  FlowGrantMode,
+import {
+  computeUnifiedInboxCounts,
+  type ApprovalAuthority,
+  type BotGrantMode,
+  type EffectiveAclView,
+  type FlowGrantMode,
+  type GroupGrantMode,
+  type PrincipalRolePreset,
+  type RemoteTopic,
+  type UnifiedInboxItem,
+  type UnifiedInboxSnapshot,
+  type UnreadConversationItem,
 } from '@tidehand/remote-protocol';
 import { HostError, type Data, type Item, type Run, type Store } from '../../shared/host';
 import { isHighRiskAttentionDetails } from './guardrails';
@@ -1160,6 +1164,11 @@ export function createRemoteAclEnforcer(params: {
       case 'runs.list':
       case 'attention.list':
       case 'followUps.list':
+      case 'inbox.snapshot':
+      case 'inbox.dismiss':
+      case 'inbox.undismiss':
+      case 'inbox.markAllRead':
+      case 'inbox.undo':
       case 'models.list':
       case 'appearance.get':
       case 'avatars.get':
@@ -1170,6 +1179,18 @@ export function createRemoteAclEnforcer(params: {
       case 'remote.transferCommit':
       case 'remote.transferCancel':
         return { allowed: true };
+
+      case 'inbox.batchAction': {
+        const batchAction = typeof input.action === 'string' ? input.action : '';
+        if (batchAction === 'apply_memory' || batchAction === 'reject_memory') {
+          return {
+            allowed: false,
+            code: 'ACL_FORBIDDEN',
+            details: { reason: 'Memory candidate triage requires owner privileges' },
+          };
+        }
+        return { allowed: true };
+      }
 
       case 'botGroups.create':
       case 'botGroups.rename':
@@ -2271,6 +2292,88 @@ export function createRemoteAclEnforcer(params: {
         if (decorated) out.push(decorated);
       }
       return out;
+    }
+
+    if (action === 'inbox.snapshot' && value && typeof value === 'object' && !Array.isArray(value)) {
+      const snapshot = value as UnifiedInboxSnapshot;
+      const owner = isOwnerPolicy(policy);
+      const isEntityVisible = (entity: { kind: string; id: string; sessionId?: string }): boolean => {
+        if (entity.kind === 'system') return owner;
+        if (entity.kind === 'bot') {
+          if (owner) return true;
+          const mode = getBotGrantMode(policy, entity.id);
+          if (!isBotReadable(mode)) return false;
+          if (entity.sessionId) {
+            const sess = params.store.get<Item & { ownerPrincipalId?: string; visibility?: 'private' | 'shared' }>(
+              'bot_sessions',
+              entity.sessionId,
+            );
+            return Boolean(sess && canAccessSession(policy, mode, sess));
+          }
+          return true;
+        }
+        if (entity.kind === 'flow') return owner || getFlowGrantMode(policy, entity.id) !== 'none';
+        if (entity.kind === 'group') {
+          if (owner) return true;
+          const mode = getGroupGrantMode(policy, entity.id);
+          if (!isGroupReadable(mode)) return false;
+          const gc = params.store.get<Item & { memberBotIds?: string[] }>('group_chats', entity.id);
+          if (gc && filterAuthorizedGroupMembers(policy, gc.memberBotIds ?? [], false).length === 0) return false;
+          if (entity.sessionId) {
+            const sess = params.store.get<Item & { ownerPrincipalId?: string; visibility?: 'private' | 'shared' }>(
+              'group_sessions',
+              entity.sessionId,
+            );
+            return Boolean(sess && canAccessGroupSession(policy, mode, sess));
+          }
+          return true;
+        }
+        return false;
+      };
+
+      const filteredItems: UnifiedInboxItem[] = [];
+      for (const item of Array.isArray(snapshot.items) ? snapshot.items : []) {
+        // Tier D invariant: host-local-only items (pairing, local browser locks, macOS TCC) never leave the host.
+        if (item.availability === 'host_local_only') continue;
+        if (!isEntityVisible(item.entity)) continue;
+        if (!owner && item.kind === 'memory_candidate') continue;
+        if (
+          (item.kind === 'attention_approval' || item.kind === 'attention_input' || item.kind === 'browser_handoff') &&
+          item.payload?.attention &&
+          typeof item.payload.attention === 'object'
+        ) {
+          const decorated = decorateAttentionForPolicy(policy, item.payload.attention as Record<string, unknown>);
+          if (!decorated) continue;
+          filteredItems.push({
+            ...item,
+            payload: { ...item.payload, attention: decorated },
+          });
+          continue;
+        }
+        filteredItems.push(item);
+      }
+
+      const filteredUnread: UnreadConversationItem[] = (
+        Array.isArray(snapshot.unreadConversations) ? snapshot.unreadConversations : []
+      ).filter((entry) =>
+        isEntityVisible({
+          kind: entry.entityKind,
+          id: entry.entityId,
+          sessionId: entry.sessionId,
+        }),
+      );
+
+      const filteredResolved = (Array.isArray(snapshot.resolved) ? snapshot.resolved : []).filter((entry) =>
+        isEntityVisible(entry.entity),
+      );
+
+      return {
+        ...snapshot,
+        items: filteredItems,
+        unreadConversations: filteredUnread,
+        resolved: filteredResolved,
+        counts: computeUnifiedInboxCounts(filteredItems, filteredUnread),
+      };
     }
 
     if (isOwnerPolicy(policy)) return value;

@@ -234,6 +234,13 @@ export const REMOTE_CAPABILITY_ACTIONS: Readonly<Record<string, { capability: st
   'memory.undoCurationBatch': { capability: 'memory-lifecycle-v1', kind: 'write' },
   'memory.curationSettings': { capability: 'memory-lifecycle-v1', kind: 'read' },
   'memory.saveCurationSettings': { capability: 'memory-lifecycle-v1', kind: 'write' },
+  // Unified Inbox expansion & flat batch processing (unified-inbox-v1)
+  'inbox.snapshot': { capability: 'unified-inbox-v1', kind: 'read' },
+  'inbox.dismiss': { capability: 'unified-inbox-v1', kind: 'write' },
+  'inbox.undismiss': { capability: 'unified-inbox-v1', kind: 'write' },
+  'inbox.batchAction': { capability: 'unified-inbox-v1', kind: 'write' },
+  'inbox.markAllRead': { capability: 'unified-inbox-v1', kind: 'write' },
+  'inbox.undo': { capability: 'unified-inbox-v1', kind: 'write' },
 };
 
 /**
@@ -334,6 +341,7 @@ export const COALESCABLE_READ_ACTIONS: ReadonlySet<string> = new Set([
   'flows.list',
   'runs.list',
   'attention.list',
+  'inbox.snapshot',
   'schedules.list',
   'models.list',
   'avatars.get',
@@ -366,6 +374,8 @@ export const REMOTE_ACTION_TIMEOUT_MS: Readonly<Record<string, number>> = {
   'flows.list': 12_000,
   'runs.list': 12_000,
   'attention.list': 12_000,
+  'inbox.snapshot': 12_000,
+  'inbox.batchAction': 30_000,
   'schedules.list': 12_000,
   'remote.hostSummary': 12_000,
   'conversations.list': 12_000,

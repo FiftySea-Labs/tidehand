@@ -1,5 +1,10 @@
 import { create } from 'zustand';
-import type { ConnectionState, EffectiveAclView, RelayEnvironment } from '@tidehand/remote-protocol';
+import type {
+  ConnectionState,
+  EffectiveAclView,
+  RelayEnvironment,
+  UnifiedInboxSnapshot,
+} from '@tidehand/remote-protocol';
 import type { MobileAttentionItem } from '../features/attention/attentionStore';
 import type {
   MobileActiveRunStream,
@@ -482,19 +487,45 @@ export interface AttentionStoreState {
   attentions: MobileAttentionItem[];
   allPendingAttentions: RemoteCrossHostAttentionItem[];
   pendingAttentionCount: number;
+  unifiedInbox: UnifiedInboxSnapshot | null;
+  unifiedInboxByHost: Record<string, UnifiedInboxSnapshot>;
   syncAttentions: (attentions: MobileAttentionItem[], allPendingAttentions: RemoteCrossHostAttentionItem[]) => void;
+  syncUnifiedInbox: (hostId: string, snapshot: UnifiedInboxSnapshot | null, activeHostId?: string) => void;
+  setActiveHostUnifiedInbox: (activeHostId: string | null) => void;
+}
+
+function computeMobileBadgeCount(
+  attentions: readonly MobileAttentionItem[],
+  allPendingAttentions: readonly RemoteCrossHostAttentionItem[],
+  unifiedInboxByHost: Record<string, UnifiedInboxSnapshot>,
+): number {
+  const hostEntries = Object.entries(unifiedInboxByHost);
+  if (hostEntries.length > 0) {
+    let total = 0;
+    const coveredHosts = new Set<string>();
+    for (const [hid, snap] of hostEntries) {
+      coveredHosts.add(hid);
+      total += snap.counts.actionable;
+    }
+    for (const item of allPendingAttentions) {
+      if (!coveredHosts.has(item.hostId)) total += 1;
+    }
+    return total;
+  }
+  return allPendingAttentions.length > 0
+    ? allPendingAttentions.length
+    : attentions.filter((a) => a.status === 'pending').length;
 }
 
 export const useAttentionStore = create<AttentionStoreState>((set) => ({
   attentions: [],
   allPendingAttentions: [],
   pendingAttentionCount: 0,
+  unifiedInbox: null,
+  unifiedInboxByHost: {},
   syncAttentions: (attentions, allPendingAttentions) =>
     set((state) => {
-      const pendingAttentionCount =
-        allPendingAttentions.length > 0
-          ? allPendingAttentions.length
-          : attentions.filter((a) => a.status === 'pending').length;
+      const pendingAttentionCount = computeMobileBadgeCount(attentions, allPendingAttentions, state.unifiedInboxByHost);
       if (
         state.attentions === attentions &&
         state.allPendingAttentions === allPendingAttentions &&
@@ -504,6 +535,28 @@ export const useAttentionStore = create<AttentionStoreState>((set) => ({
       }
       return { attentions, allPendingAttentions, pendingAttentionCount };
     }),
+  syncUnifiedInbox: (hostId, snapshot, activeHostId) =>
+    set((state) => {
+      const nextByHost = { ...state.unifiedInboxByHost };
+      if (snapshot) nextByHost[hostId] = snapshot;
+      else delete nextByHost[hostId];
+      const nextActive =
+        activeHostId && hostId === activeHostId
+          ? snapshot
+          : activeHostId
+            ? (nextByHost[activeHostId] ?? null)
+            : snapshot;
+      const pendingAttentionCount = computeMobileBadgeCount(state.attentions, state.allPendingAttentions, nextByHost);
+      return {
+        unifiedInbox: nextActive,
+        unifiedInboxByHost: nextByHost,
+        pendingAttentionCount,
+      };
+    }),
+  setActiveHostUnifiedInbox: (activeHostId) =>
+    set((state) => ({
+      unifiedInbox: activeHostId ? (state.unifiedInboxByHost[activeHostId] ?? null) : null,
+    })),
 }));
 
 /** Fine-grained selector hooks for screens and leaf components. */
@@ -584,5 +637,7 @@ export function resetAllRemoteStores(): void {
     attentions: [],
     allPendingAttentions: [],
     pendingAttentionCount: 0,
+    unifiedInbox: null,
+    unifiedInboxByHost: {},
   });
 }
