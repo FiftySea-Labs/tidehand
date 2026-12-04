@@ -4,9 +4,11 @@ import { join } from 'node:path';
 import { describe, it } from 'node:test';
 import { createChatScrollController } from '../src/renderer/shared/execution/chat-scroll';
 import {
+  clampPreviewCardTop,
   extractHeadingLabel,
   extractRenderedHeadings,
   forwardOverlayWheel,
+  shouldSuppressScrubClick,
 } from '../src/renderer/shared/execution/reading-outline-dom';
 
 type FakeNode = {
@@ -224,5 +226,44 @@ describe('conversation-nav DOM helpers & scroll controller integration', () => {
     assert.doesNotMatch(stripped, /\brgba?\s*\(/i);
     assert.match(css, /data-motion="reduce"/);
     assert.match(css, /prefers-reduced-motion:\s*reduce/);
+    assert.match(css, /min\(340px,\s*calc\(100cqi\s*-\s*16px\)\)/);
+    assert.match(css, /min\(320px,\s*calc\(100cqi\s*-\s*16px\)\)/);
+    assert.match(css, /\.turn-narrow-menu[\s\S]*?-webkit-app-region:\s*no-drag/);
+
+    const workspaceCss = readFileSync(join(process.cwd(), 'src/renderer/app/workspace/workspace.css'), 'utf8');
+    assert.match(workspaceCss, /\.entity-scroll-stage[\s\S]*?container-type:\s*inline-size/);
+  });
+
+  it('suppresses follow-up click only after a completed drag scrub, never after cancel or tap', () => {
+    assert.equal(shouldSuppressScrubClick(true, false), true);
+    assert.equal(shouldSuppressScrubClick(false, false), false);
+    assert.equal(shouldSuppressScrubClick(true, true), false);
+    assert.equal(shouldSuppressScrubClick(false, true), false);
+
+    const railSource = readFileSync(join(process.cwd(), 'src/renderer/shared/execution/TurnNavRail.tsx'), 'utf8');
+    assert.match(railSource, /onUp\s*=\s*\([^)]*\)\s*=>\s*\{[\s\S]*?endScrub\(false\)/);
+    assert.match(railSource, /onCancel\s*=\s*\([^)]*\)\s*=>\s*\{[\s\S]*?endScrub\(true\)/);
+    assert.match(railSource, /shouldSuppressScrubClick\(scrubState\.moved,\s*cancelled\)/);
+  });
+
+  it('clamps turn preview card vertical placement within rail bounds', () => {
+    assert.equal(clampPreviewCardTop(12, 420, 56), 56);
+    assert.equal(clampPreviewCardTop(410, 420, 56), 364);
+    assert.equal(clampPreviewCardTop(200, 420, 56), 200);
+    assert.equal(clampPreviewCardTop(10, 90, 56), 45);
+  });
+
+  it('wires refreshKey in all desktop chat pages and forwards group message attachments', () => {
+    for (const rel of [
+      'src/renderer/features/bots/BotPage.tsx',
+      'src/renderer/features/bots/SecondarySessionPane.tsx',
+      'src/renderer/features/groups/GroupChatPage.tsx',
+    ]) {
+      const src = readFileSync(join(process.cwd(), rel), 'utf8');
+      assert.match(src, /refreshKey:/, `${rel} should bind refreshKey into createConversationNavGuide`);
+    }
+    const groupSrc = readFileSync(join(process.cwd(), 'src/renderer/features/groups/GroupChatPage.tsx'), 'utf8');
+    assert.match(groupSrc, /attachmentNames:/);
+    assert.match(groupSrc, /attachmentCount:/);
   });
 });

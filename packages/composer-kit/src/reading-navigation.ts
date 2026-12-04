@@ -72,7 +72,11 @@ function collapseWhitespace(raw: string): string {
   return raw.replace(/\s+/g, ' ').trim();
 }
 
-function stripInlineMarkdown(raw: string): string {
+/**
+ * Strips common inline Markdown & math delimiters into a clean single-line heading label
+ * shared across Desktop and Mobile outline extractors.
+ */
+export function stripInlineMarkdownForOutline(raw: string): string {
   return collapseWhitespace(
     raw
       .replace(/<!--[\s\S]*?-->/g, '')
@@ -83,6 +87,7 @@ function stripInlineMarkdown(raw: string): string {
       .replace(/__([^_]+)__/g, '$1')
       .replace(/(^|[\s(])\*([^*]+)\*(?=[\s).,!?:;]|$)/g, '$1$2')
       .replace(/~~([^~]+)~~/g, '$1')
+      .replace(/\$([^$\n]+)\$/g, '$1')
       .replace(/\s+#+\s*$/, ''),
   );
 }
@@ -155,7 +160,7 @@ export function extractMarkdownOutline(markdown: string): OutlineEntry[] {
     const headingMatch = /^\s{0,3}(#{1,4})\s+(.+)$/.exec(line);
     if (!headingMatch) continue;
     const level = headingMatch[1]!.length;
-    const text = stripInlineMarkdown(headingMatch[2]!);
+    const text = stripInlineMarkdownForOutline(headingMatch[2]!);
     if (!text) continue;
     rawHeadings.push({ level, text, blockIndex: i });
   }
@@ -386,7 +391,7 @@ export function pickActiveTurnIndex(
 ): number {
   if (count <= 0) return -1;
   const idx = lastIndexAtOrBelow(count, thresholdTop, getTopAt, true);
-  return idx >= 0 ? idx : 0;
+  return Math.max(0, idx);
 }
 
 export interface TurnVisibleRange {

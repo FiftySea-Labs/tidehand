@@ -117,6 +117,8 @@ export function GroupChatPage(props: {
         text: msg.text,
         createdAt: msg.createdAt,
         senderLabel: msg.sender.kind === 'user' ? msg.sender.displayName || undefined : undefined,
+        attachmentNames: msg.attachments?.map((att) => att.name),
+        attachmentCount: msg.attachments?.length ?? 0,
       })),
     ),
   );
@@ -124,6 +126,11 @@ export function GroupChatPage(props: {
     sessionKey: () => (selectedSessionId() ? `${props.groupChat.id}:${selectedSessionId()}` : undefined),
     turns: navTurns,
     scrollController,
+    refreshKey: () => {
+      const items = transcript();
+      const tail = items.at(-1);
+      return `${items.length}:${activeRuns().length}:${tail?.id ?? ''}:${tail?.text.length ?? 0}`;
+    },
   });
 
   const sessionRuns = createMemo(() => {

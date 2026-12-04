@@ -28,10 +28,8 @@ export function extractHeadingLabel(element: Element): string {
     }
     if (node.nodeType !== 1) return;
     const el = node as Element;
-    if (el.classList?.contains('katex-mathml') || el.getAttribute('aria-hidden') === 'true') {
-      // Skip invisible MathML annotations; keep visible KaTeX HTML if aria-hidden is on katex-html.
-      if (el.classList?.contains('katex-mathml')) return;
-    }
+    // Skip invisible KaTeX MathML annotations while keeping visible KaTeX HTML text.
+    if (el.classList?.contains('katex-mathml')) return;
     for (let child = el.firstChild; child; child = child.nextSibling) {
       walk(child);
     }
@@ -100,4 +98,27 @@ export function forwardOverlayWheel(scroller: HTMLElement | undefined, event: Wh
     scroller.dispatchEvent(new WheelEvent('wheel', { deltaX: event.deltaX, deltaY: event.deltaY }));
   }
   scroller.scrollBy({ left: event.deltaX, top: event.deltaY });
+}
+
+/**
+ * Decides whether a follow-up click event on the pointer-captured tick button should be
+ * suppressed after ending a rail scrub gesture.
+ * - Normal pointerup after dragging (`moved && !cancelled`): suppress the synthetic click so
+ *   the drag-start tick does not jump back to the original turn.
+ * - Pointercancel (`cancelled === true`): browsers do not emit a follow-up click, so do not arm
+ *   click suppression (which would otherwise swallow the user's next real click).
+ */
+export function shouldSuppressScrubClick(moved: boolean, cancelled: boolean): boolean {
+  return moved && !cancelled;
+}
+
+/**
+ * Clamps the vertical center of the turn-rail preview card inside the rail bounds so hovering
+ * or scrubbing near the top/bottom edge never clips the card under the header or composer.
+ */
+export function clampPreviewCardTop(rawTopPx: number, railHeightPx: number, halfCardPx = 56): number {
+  if (!Number.isFinite(railHeightPx) || railHeightPx <= 0) return Math.round(rawTopPx);
+  if (railHeightPx <= halfCardPx * 2) return Math.round(railHeightPx / 2);
+  const clamped = Math.max(halfCardPx, Math.min(railHeightPx - halfCardPx, rawTopPx));
+  return Math.round(clamped);
 }

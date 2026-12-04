@@ -61,6 +61,7 @@ export interface ConversationNavGuideOptions {
   readonly onLoadOlder?: () => void;
   readonly scrollController?: Pick<ChatScrollController, 'unpinForNavigation'>;
   readonly findBarOpen?: () => boolean;
+  readonly refreshKey?: () => unknown;
 }
 
 export interface ConversationNavGuide {
@@ -184,7 +185,7 @@ export function createConversationNavGuide(options: ConversationNavGuideOptions)
 
   function getCachedHeadings(article: HTMLElement): RenderedHeadingsResult {
     const cached = headingsCache.get(article);
-    if (cached && cached.elements.every((el) => el.isConnected)) {
+    if (cached?.elements.every((el) => el.isConnected)) {
       return cached;
     }
     const fresh = extractRenderedHeadings(article);
@@ -356,13 +357,14 @@ export function createConversationNavGuide(options: ConversationNavGuideOptions)
     },
   );
 
-  // Re-evaluate whenever turn list, find-bar state, or stage element changes.
+  // Re-evaluate whenever turn list, find-bar state, stage element, or caller refresh key changes.
   createEffect(
     () => ({
       turnCount: options.turns().length,
       lastTurnId: options.turns().at(-1)?.id,
       findOpen: Boolean(options.findBarOpen?.()),
       stage: stageEl(),
+      refresh: options.refreshKey?.(),
     }),
     () => {
       scheduleMeasure(true);
@@ -480,7 +482,7 @@ export function createConversationNavGuide(options: ConversationNavGuideOptions)
   function jumpToReplyStart() {
     const scroller = untrack(scrollerEl);
     const article = activeArticleEl;
-    if (!scroller || !article || !article.isConnected) return;
+    if (!scroller || !article?.isConnected) return;
     options.scrollController?.unpinForNavigation();
     clearSectionLock();
     const epoch = userScrollEpoch;
@@ -500,11 +502,11 @@ export function createConversationNavGuide(options: ConversationNavGuideOptions)
     const stage = untrack(stageEl) ?? scroller;
     const article = activeArticleEl;
     const capsule = untrack(activeCapsule);
-    if (!scroller || !stage || !article || !article.isConnected || !capsule) return;
+    if (!scroller || !stage || !article?.isConnected || !capsule) return;
 
     const { elements } = getCachedHeadings(article);
     const heading = elements[index];
-    if (!heading || !heading.isConnected) return;
+    if (!heading?.isConnected) return;
 
     options.scrollController?.unpinForNavigation();
     clearSectionLock();

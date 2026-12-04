@@ -20,6 +20,7 @@
 
 .reading-capsule {
   pointer-events: auto;
+  -webkit-app-region: no-drag;
   display: inline-flex;
   align-items: center;
   max-width: 100%;
@@ -105,10 +106,11 @@
 
 .reading-outline-menu {
   pointer-events: auto;
+  -webkit-app-region: no-drag;
   position: absolute;
   top: calc(100% + 4px);
   left: 0;
-  width: min(340px, calc(100vw - 32px));
+  width: min(340px, calc(100cqi - 16px));
   max-height: min(360px, 56vh);
   overflow-y: auto;
   scrollbar-width: thin;
@@ -212,6 +214,7 @@
 
 .turn-nav-earlier-btn {
   pointer-events: auto;
+  -webkit-app-region: no-drag;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -232,6 +235,7 @@
 
 .turn-nav-tick-btn {
   pointer-events: auto;
+  -webkit-app-region: no-drag;
   display: inline-flex;
   align-items: center;
   justify-content: flex-start;
@@ -351,6 +355,7 @@
 
 .turn-narrow-pill {
   pointer-events: auto;
+  -webkit-app-region: no-drag;
   display: inline-flex;
   align-items: center;
   gap: 5px;
@@ -386,10 +391,11 @@
 
 .turn-narrow-menu {
   pointer-events: auto;
+  -webkit-app-region: no-drag;
   position: absolute;
   top: calc(100% + 4px);
   right: 0;
-  width: min(320px, calc(100vw - 32px));
+  width: min(320px, calc(100cqi - 16px));
   max-height: min(380px, 56vh);
   overflow-y: auto;
   scrollbar-width: thin;

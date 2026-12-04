@@ -19,7 +19,7 @@ import { createEffect, createMemo, createSignal, For, onCleanup, Show } from 'so
 import { usePreferences } from '../../i18n/preferences';
 import { Icon } from '../../ui/icons';
 import type { ConversationNavGuide } from './createConversationNavGuide';
-import { forwardOverlayWheel } from './reading-outline-dom';
+import { clampPreviewCardTop, forwardOverlayWheel, shouldSuppressScrubClick } from './reading-outline-dom';
 import { ReplyReadingCapsule } from './ReplyReadingCapsule';
 import './conversation-nav.css';
 
@@ -28,6 +28,7 @@ const WAKE_GUTTER_PX = 48;
 const SCRUB_ADVANCE_INTERVAL_MS = 30;
 const HOVER_OPEN_DELAY_MS = 150;
 const HOVER_SKIP_WINDOW_MS = 700;
+const PREVIEW_CARD_HALF_HEIGHT_PX = 56;
 
 function formatShortTime(ts: number | undefined, language: string): string {
   if (!ts || !Number.isFinite(ts)) return '';
@@ -66,6 +67,7 @@ export function TurnNavRail(props: { guide: ConversationNavGuide }) {
   let anchorStart: number | null = null;
   let scrubBandRefValue: number | null = null;
   let suppressClick = false;
+  let suppressClickResetTimer: ReturnType<typeof setTimeout> | undefined;
   let detachScrubListeners: (() => void) | undefined;
   let scrubState: {
     pointerId: number;
@@ -74,7 +76,7 @@ export function TurnNavRail(props: { guide: ConversationNavGuide }) {
     lastJumpedIndex: number | null;
     button: HTMLButtonElement;
   } | null = null;
-  let scrubAdvance = { dir: 0 as -1 | 0 | 1, raf: 0, lastStepAt: 0 };
+  const scrubAdvance = { dir: 0 as -1 | 0 | 1, raf: 0, lastStepAt: 0 };
 
   const entries = () => props.guide.turns();
   const hasEnoughTurns = () => entries().length >= TURN_NAV_MIN_ENTRIES;
@@ -140,6 +142,13 @@ export function TurnNavRail(props: { guide: ConversationNavGuide }) {
     }
   }
 
+  function clearSuppressClickReset() {
+    if (suppressClickResetTimer !== undefined) {
+      clearTimeout(suppressClickResetTimer);
+      suppressClickResetTimer = undefined;
+    }
+  }
+
   function wake() {
     setAwake(true);
     clearIdleTimer();
@@ -174,9 +183,13 @@ export function TurnNavRail(props: { guide: ConversationNavGuide }) {
     const railRect = railRef?.getBoundingClientRect();
     const btnRect = button?.getBoundingClientRect();
     if (!railRect || !btnRect) return;
-    const relativeTop = btnRect.top - railRect.top + btnRect.height / 2;
+    const relativeTop = clampPreviewCardTop(
+      btnRect.top - railRect.top + btnRect.height / 2,
+      railRect.height,
+      PREVIEW_CARD_HALF_HEIGHT_PX,
+    );
     const showNow = () => {
-      setPreview({ entry, top: Math.round(relativeTop) });
+      setPreview({ entry, top: relativeTop });
     };
     const withinSkipWindow = preview() !== null || Date.now() - lastPreviewClosedAt <= HOVER_SKIP_WINDOW_MS;
     if (immediate || withinSkipWindow) {
@@ -260,6 +273,7 @@ export function TurnNavRail(props: { guide: ConversationNavGuide }) {
   onCleanup(() => {
     clearIdleTimer();
     clearHoverDelay();
+    clearSuppressClickReset();
     detachScrubListeners?.();
     stopScrubAdvance();
   });
@@ -320,21 +334,31 @@ export function TurnNavRail(props: { guide: ConversationNavGuide }) {
           return;
         }
         setScrubBand(stepped.start);
-        jumpToScrubIndex(stepped.targetIndex);
+        const edgeButton = railRef?.querySelector<HTMLButtonElement>(`[data-turn-nav-index="${stepped.targetIndex}"]`);
+        jumpToScrubIndex(stepped.targetIndex, edgeButton);
       }
       scrubAdvance.raf = requestAnimationFrame(tick);
     };
     scrubAdvance.raf = requestAnimationFrame(tick);
   }
 
-  function endScrub(suppressFollowUpClick: boolean) {
+  function endScrub(cancelled: boolean) {
     if (!scrubState) return;
     detachScrubListeners?.();
     detachScrubListeners = undefined;
     if (scrubState.button.hasPointerCapture?.(scrubState.pointerId)) {
       scrubState.button.releasePointerCapture?.(scrubState.pointerId);
     }
-    suppressClick = suppressFollowUpClick && scrubState.moved;
+    const shouldSuppress = shouldSuppressScrubClick(scrubState.moved, cancelled);
+    clearSuppressClickReset();
+    suppressClick = shouldSuppress;
+    if (shouldSuppress) {
+      // Clear on the next macrotask in case the platform does not emit a follow-up click.
+      suppressClickResetTimer = setTimeout(() => {
+        suppressClickResetTimer = undefined;
+        suppressClick = false;
+      }, 0);
+    }
     scrubState = null;
     setScrubId(null);
     stopScrubAdvance();
@@ -345,6 +369,7 @@ export function TurnNavRail(props: { guide: ConversationNavGuide }) {
   function handleTickPointerDown(fullIndex: number, event: PointerEvent) {
     if (event.button !== 0) return;
     event.preventDefault();
+    clearSuppressClickReset();
     suppressClick = false;
     const button = event.currentTarget as HTMLButtonElement;
     scrubState = {
@@ -536,6 +561,7 @@ export function TurnNavRail(props: { guide: ConversationNavGuide }) {
                   onPointerDown={(e) => handleTickPointerDown(fullIdx(), e)}
                   onClick={() => {
                     if (suppressClick) {
+                      clearSuppressClickReset();
                       suppressClick = false;
                       return;
                     }

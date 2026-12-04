@@ -111,6 +111,11 @@ export function SecondarySessionPane(props: {
     sessionKey: () => `${props.bot.id}:${props.sessionId}`,
     turns: navTurns,
     scrollController,
+    refreshKey: () => {
+      const items = transcript();
+      const tail = items.at(-1);
+      return `${items.length}:${inProgress() ? '1' : '0'}:${tail?.id ?? ''}:${tail?.text.length ?? 0}`;
+    },
   });
   const sessionRuns = createMemo(() =>
     props.runs
