@@ -17,6 +17,9 @@ import type { DatabaseSync } from 'node:sqlite';
 const SAFE_BACKUP_ID_RE = /^[A-Za-z0-9._-]+$/;
 const SAFE_ARTIFACT_ID_RE = /^[0-9a-f-]{36}$/;
 
+export const DEFAULT_MAX_AUTO_BACKUPS = 10;
+export const DEFAULT_MAX_PRE_RESTORE_BACKUPS = 5;
+
 export interface MigrationBackupInfo {
   id: string;
   version: number;
@@ -76,7 +79,9 @@ function writeSnapshot(
     );
     renameSync(temporary, destination);
     const sqliteBytes = statSync(join(destination, 'workspace.sqlite')).size;
-    pruneOldBackups(root);
+    if (kind === 'migration') {
+      pruneOldBackups(root);
+    }
     return { id, version, createdAt: now, artifactCount: copies.length, sqliteBytes, kind };
   } catch (error) {
     rmSync(temporary, { recursive: true, force: true });
@@ -94,21 +99,23 @@ export function createManualBackup(db: DatabaseSync, root: string, version: numb
 }
 
 /**
- * Rotates historical snapshots under `<root>/backups` so disk usage stays bounded.
- * Keeps the newest `maxBackups` normal snapshots and newest `maxPreRestore` pre-restore archives.
+ * Rotates automatic historical snapshots under `<root>/backups` so disk usage stays bounded.
+ * Keeps the newest `maxAutoBackups` automatic (`migration`) snapshots and newest `maxPreRestore`
+ * pre-restore archives. User-created `manual` backups are never automatically deleted.
  */
 export function pruneOldBackups(
   root: string,
-  options: { maxBackups?: number; maxPreRestore?: number } = {},
+  options: { maxAutoBackups?: number; maxBackups?: number; maxPreRestore?: number } = {},
 ): PruneBackupsResult {
   const history = join(root, 'backups');
   if (!existsSync(history)) return { removedBackups: 0, removedPreRestores: 0 };
-  const maxBackups = Math.max(1, options.maxBackups ?? 15);
-  const maxPreRestore = Math.max(1, options.maxPreRestore ?? 5);
+  const maxAutoBackups = Math.max(1, options.maxAutoBackups ?? options.maxBackups ?? DEFAULT_MAX_AUTO_BACKUPS);
+  const maxPreRestore = Math.max(1, options.maxPreRestore ?? DEFAULT_MAX_PRE_RESTORE_BACKUPS);
 
-  const normal = listMigrationBackups(root);
+  // Only prune automatic (`migration`) snapshots; preserve every user-created `manual` backup.
+  const automatic = listMigrationBackups(root).filter((item) => item.kind !== 'manual');
   let removedBackups = 0;
-  for (const stale of normal.slice(maxBackups)) {
+  for (const stale of automatic.slice(maxAutoBackups)) {
     try {
       rmSync(join(history, stale.id), { recursive: true, force: true });
       removedBackups += 1;
@@ -141,6 +148,20 @@ export function pruneOldBackups(
   }
 
   return { removedBackups, removedPreRestores };
+}
+
+/** Deletes a specific backup snapshot by ID on explicit user request. */
+export function deleteBackup(root: string, backupId: string): { deletedId: string } {
+  if (!backupId || !SAFE_BACKUP_ID_RE.test(backupId) || backupId.includes('..') || backupId.startsWith('.')) {
+    throw new Error('INVALID_BACKUP_ID');
+  }
+  const history = join(root, 'backups');
+  const targetDir = join(history, backupId);
+  if (!existsSync(targetDir) || !lstatSync(targetDir).isDirectory()) {
+    throw new Error('BACKUP_NOT_FOUND');
+  }
+  rmSync(targetDir, { recursive: true, force: true });
+  return { deletedId: backupId };
 }
 
 /** Lists valid schema migration snapshots under `<root>/backups`, newest first. */

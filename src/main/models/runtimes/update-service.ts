@@ -743,16 +743,33 @@ export function createRuntimeUpdateService(options: RuntimeUpdateServiceOptions)
 
     if (upstream.kind === 'github-releases-prefix') {
       const prefix = upstream.tagPrefix;
-      const list = (await fetchGitHubJson(
-        `https://api.github.com/repos/${upstream.repo}/releases?per_page=20`,
-        signal,
-      )) as Array<{ tag_name?: string; html_url?: string; draft?: boolean; prerelease?: boolean }>;
-      const matched = Array.isArray(list)
-        ? list.find(
-            (rel) =>
-              !rel.draft && !rel.prerelease && typeof rel.tag_name === 'string' && rel.tag_name.startsWith(prefix),
-          )
-        : undefined;
+      const stableSuffixRe = /^\d+\.\d+\.\d+$/u;
+      type GhRelease = { tag_name?: string; html_url?: string; draft?: boolean; prerelease?: boolean };
+      const isMatchingStableTag = (rel: GhRelease): boolean => {
+        if (rel.draft || typeof rel.tag_name !== 'string' || !rel.tag_name.startsWith(prefix)) return false;
+        return stableSuffixRe.test(rel.tag_name.slice(prefix.length));
+      };
+      let preferredStable: GhRelease | undefined;
+      let fallbackPrerelease: GhRelease | undefined;
+      for (let page = 1; page <= 2; page += 1) {
+        const list = (await fetchGitHubJson(
+          `https://api.github.com/repos/${upstream.repo}/releases?per_page=100&page=${page}`,
+          signal,
+        )) as GhRelease[];
+        if (!Array.isArray(list) || list.length === 0) break;
+        for (const rel of list) {
+          if (!isMatchingStableTag(rel)) continue;
+          if (!rel.prerelease) {
+            preferredStable = rel;
+            break;
+          }
+          if (!fallbackPrerelease) {
+            fallbackPrerelease = rel;
+          }
+        }
+        if (preferredStable || fallbackPrerelease || list.length < 100) break;
+      }
+      const matched = preferredStable ?? fallbackPrerelease;
       const latestVersion = parseSemverString(matched?.tag_name);
       if (!latestVersion) throw new Error('UNPARSEABLE_VERSION');
       return {

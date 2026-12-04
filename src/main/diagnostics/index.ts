@@ -32,7 +32,13 @@ import { DiagnosticsLogger, parseLogLevel, setGlobalDiagnosticsLogger } from './
 import { detectRosettaTranslation, RunMarkerStore, scanAndPruneCrashDumps } from './run-marker';
 import { createTraceRecorder } from './trace';
 import { BoundedLogWriter } from './writer';
-import { createManualBackup, listMigrationBackups, pruneOldBackups, restoreFromBackup } from '../storage/backup';
+import {
+  createManualBackup,
+  deleteBackup,
+  listMigrationBackups,
+  pruneOldBackups,
+  restoreFromBackup,
+} from '../storage/backup';
 import type { WorkspaceStore } from '../storage/sqlite';
 import { resolveMainBuildCommit } from '../core/build-info';
 
@@ -341,6 +347,19 @@ export function createDiagnosticsService(options: CreateDiagnosticsServiceOption
       } catch (error) {
         const code = error instanceof Error ? error.message : 'RESTORE_FAILED';
         throw new HostError(code === 'BACKUP_NOT_FOUND' || code === 'INVALID_BACKUP_ID' ? code : 'RESTORE_FAILED');
+      }
+    },
+
+    'diagnostics.deleteBackup': (input) => {
+      const backupId = typeof input.backupId === 'string' ? input.backupId.trim() : '';
+      if (!backupId) throw new HostError('INVALID_INPUT', { field: 'backupId' });
+      try {
+        const result = deleteBackup(options.root, backupId);
+        diagLog.info('Deleted workspace backup', { backupId });
+        return { ...result, backups: listMigrationBackups(options.root) };
+      } catch (error) {
+        const code = error instanceof Error ? error.message : 'DELETE_FAILED';
+        throw new HostError(code === 'BACKUP_NOT_FOUND' || code === 'INVALID_BACKUP_ID' ? code : 'DELETE_FAILED');
       }
     },
 

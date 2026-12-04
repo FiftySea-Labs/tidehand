@@ -142,6 +142,7 @@ export function createDictation(
       return defaults;
     }
     return {
+      enabled: typeof row.enabled === 'boolean' ? row.enabled : DEFAULT_DICTATION_CONFIG.enabled,
       mode: isValidMode(row.mode) ? row.mode : 'cloud',
       cloudSource: row.cloudSource === 'custom' ? 'custom' : 'reuse_provider',
       ...(typeof row.cloudConnectionId === 'string' && row.cloudConnectionId
@@ -204,6 +205,7 @@ export function createDictation(
     const current = readStoredConfig();
     const next: StoredDictationConfig = {
       id: CONFIG_ID,
+      enabled: Object.hasOwn(input, 'enabled') ? Boolean(input.enabled) : current.enabled,
       mode: Object.hasOwn(input, 'mode') && isValidMode(input.mode) ? input.mode : current.mode,
       cloudSource: Object.hasOwn(input, 'cloudSource')
         ? input.cloudSource === 'custom'

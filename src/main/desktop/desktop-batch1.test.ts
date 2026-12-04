@@ -4,7 +4,13 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
 import { openWorkspace } from '../storage/sqlite';
-import { createManualBackup, listMigrationBackups, pruneOldBackups, restoreFromBackup } from '../storage/backup';
+import {
+  createManualBackup,
+  listMigrationBackups,
+  pruneOldBackups,
+  restoreFromBackup,
+  snapshotBeforeMigration,
+} from '../storage/backup';
 import { createRuntime } from '../runtime/runs';
 import { createDomains } from '../domains';
 import { isSensitiveWorkspacePath } from '../domains/turn-changes';
@@ -660,11 +666,19 @@ describe('Batch 1 — Track D: Diagnostics P1 (timed protocol trace, TraceFile, 
       assert.equal(b1.kind, 'manual');
       const b2 = createManualBackup(store.db!, dir, 3);
       const b3 = createManualBackup(store.db!, dir, 3);
-      assert.equal(listMigrationBackups(dir).length, 3);
+      const auto1 = snapshotBeforeMigration(store.db!, dir, 3);
+      const auto2 = snapshotBeforeMigration(store.db!, dir, 3);
+      const auto3 = snapshotBeforeMigration(store.db!, dir, 3);
+      assert.equal(auto1.kind, 'migration');
+      assert.equal(listMigrationBackups(dir).length, 6);
 
-      const pruned = pruneOldBackups(dir, { maxBackups: 2 });
+      // Rotation prunes only automatic (`migration`) snapshots and preserves every manual backup.
+      const pruned = pruneOldBackups(dir, { maxAutoBackups: 2 });
       assert.equal(pruned.removedBackups, 1);
-      assert.equal(listMigrationBackups(dir).length, 2);
+      const remaining = listMigrationBackups(dir);
+      assert.equal(remaining.filter((item) => item.kind === 'manual').length, 3);
+      assert.equal(remaining.filter((item) => item.kind === 'migration').length, 2);
+      assert.ok(auto2.id && auto3.id);
 
       // Restore b3 (or b2) cleanly archives current SQLite under pre-restore-*.
       const targetId = listMigrationBackups(dir)[0]!.id;

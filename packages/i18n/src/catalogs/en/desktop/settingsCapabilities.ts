@@ -274,4 +274,7 @@ export const enDesktopSettingsCapabilities = defineMessages('desktop.settingsCap
   'desktop.settingsCapabilities.driverUpdateAvailable': 'Update {version}',
   'desktop.settingsCapabilities.checkDriverUpdate': 'Check update',
   'desktop.settingsCapabilities.openRuntimeCenter': 'Runtime center',
+  'desktop.settingsCapabilities.skillNeedsAttention': 'Needs check',
+  'desktop.settingsCapabilities.skillCopyPath': 'Copy path',
+  'desktop.settingsCapabilities.skillPathCopied': 'Path copied',
 });

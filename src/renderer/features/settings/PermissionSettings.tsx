@@ -1,10 +1,11 @@
-import { createSignal, For, Show } from 'solid-js';
+import { createMemo, createSignal, For, Show } from 'solid-js';
 import type { ApprovalRuleRecord, RunRequest } from '../../../shared/host';
 import { createHostAction, createHostQuery, invoke } from '../../app/host';
 import { RemoteLockBox, useRemoteContext } from '../../app/remote-context';
 import { usePreferences } from '../../i18n/preferences';
 import { LocalPathField } from '../../ui/LocalPathField';
 import { Action, Empty, Field, Modal } from '../../ui/components';
+import { Icon } from '../../ui/icons';
 import { CommandButton, ErrorNotice, LiveForm, Loading, SelectField, SwitchField, timestamp } from '../../ui/live';
 import type { ScheduleListResult } from '../operations/live-types';
 import { CapabilityTarget, createExecutorDirectory, parseRef, refValue } from './CapabilityTarget';
@@ -22,6 +23,72 @@ interface VaultPublicEntry {
   updatedAt: number;
 }
 
+export interface ResolvedGrantDisplay {
+  title: string;
+  category: string;
+  subtitle?: string;
+  rawId?: string;
+}
+
+const MCP_HASH_TOOL_RE = /^mcp_([0-9a-f]{16,})$/i;
+
+export function buildMcpToolLookup(
+  servers: readonly McpServer[],
+): Map<string, { serverName: string; toolName: string }> {
+  const map = new Map<string, { serverName: string; toolName: string }>();
+  for (const server of servers) {
+    for (const tool of server.tools ?? []) {
+      if (tool.qualifiedName) {
+        map.set(tool.qualifiedName, { serverName: server.name, toolName: tool.name });
+      }
+    }
+  }
+  return map;
+}
+
+export function resolveGrantDisplay(
+  grant: Pick<Grant, 'toolName' | 'resourcePath'>,
+  mcpLookup: ReadonlyMap<string, { serverName: string; toolName: string }>,
+  labels: { localFolder: string; readFolder: string; removedMcpTool: string },
+): ResolvedGrantDisplay {
+  if (grant.resourcePath) {
+    const trimmed = grant.resourcePath.replace(/\/+$/, '');
+    const segments = trimmed.split('/').filter(Boolean);
+    const leaf = segments.at(-1) || grant.resourcePath;
+    return {
+      title: leaf,
+      category: labels.localFolder,
+      subtitle: grant.resourcePath,
+    };
+  }
+  const mcpInfo = mcpLookup.get(grant.toolName);
+  if (mcpInfo) {
+    return {
+      title: `${mcpInfo.serverName} · ${mcpInfo.toolName}`,
+      category: mcpInfo.serverName,
+    };
+  }
+  if (grant.toolName === 'read_file') {
+    return {
+      title: labels.readFolder,
+      category: labels.localFolder,
+    };
+  }
+  const hashMatch = grant.toolName.match(MCP_HASH_TOOL_RE);
+  if (hashMatch) {
+    const suffix = hashMatch[1]!.slice(-6);
+    return {
+      title: `${labels.removedMcpTool} (…${suffix})`,
+      category: labels.removedMcpTool,
+      rawId: grant.toolName,
+    };
+  }
+  return {
+    title: grant.toolName,
+    category: grant.toolName,
+  };
+}
+
 export function PermissionSettings() {
   const { t, language, setRemoteChatContentEnabled } = usePreferences();
   const remote = useRemoteContext();
@@ -29,11 +96,90 @@ export function PermissionSettings() {
   const desktopSettings = createHostQuery<DesktopSettingsData>('settings.get', () => ({}), true);
   const privacyAction = createHostAction();
   const grants = createHostQuery<Grant[]>('grants.list', localOnly);
+  const servers = createHostQuery<McpServer[]>('tools.list', localOnly, true);
   const approvalRules = createHostQuery<ApprovalRuleRecord[]>('approvalRules.list', localOnly, true);
   const vault = createHostQuery<VaultPublicEntry[]>('vault.list', localOnly, true);
   const targets = createExecutorDirectory();
   const [editor, setEditor] = createSignal<Grant | 'new'>();
   const [vaultModalOpen, setVaultModalOpen] = createSignal(false);
+  const [grantSearch, setGrantSearch] = createSignal('');
+  const [expandedGroups, setExpandedGroups] = createSignal<ReadonlySet<string>>(new Set());
+  const [manualToggleUsed, setManualToggleUsed] = createSignal(false);
+
+  const mcpLookup = createMemo(() => buildMcpToolLookup(servers.data() ?? []));
+
+  const grantDisplayLabels = () => ({
+    localFolder: t('desktop.settingsGeneral.localFolderCategory'),
+    readFolder: t('desktop.settingsGeneral.readALocalFolder'),
+    removedMcpTool: t('desktop.settingsGeneral.removedMcpTool'),
+  });
+
+  const groupedGrants = createMemo(() => {
+    const all = grants.data() ?? [];
+    const term = grantSearch().trim().toLowerCase();
+    const lookup = mcpLookup();
+    const labels = grantDisplayLabels();
+    const groups = new Map<
+      string,
+      {
+        key: string;
+        executorLabel: string;
+        items: Array<{ grant: Grant; display: ResolvedGrantDisplay }>;
+        categoryCounts: Map<string, number>;
+      }
+    >();
+    for (const grant of all) {
+      const display = resolveGrantDisplay(grant, lookup, labels);
+      const executorLabel = targets.label(grant.executor);
+      if (term) {
+        const hay =
+          `${display.title} ${display.subtitle ?? ''} ${display.category} ${executorLabel} ${grant.toolName}`.toLowerCase();
+        if (!hay.includes(term)) continue;
+      }
+      const key = `${grant.executor.kind}:${grant.executor.id}`;
+      let group = groups.get(key);
+      if (!group) {
+        group = { key, executorLabel, items: [], categoryCounts: new Map() };
+        groups.set(key, group);
+      }
+      group.items.push({ grant, display });
+      group.categoryCounts.set(display.category, (group.categoryCounts.get(display.category) ?? 0) + 1);
+    }
+    return [...groups.values()].sort(
+      (a, b) => b.items.length - a.items.length || a.executorLabel.localeCompare(b.executorLabel),
+    );
+  });
+
+  const totalGrantCount = () => (grants.data() ?? []).length;
+
+  function isGroupExpanded(key: string): boolean {
+    if (grantSearch().trim().length > 0) return true;
+    if (!manualToggleUsed() && totalGrantCount() <= 4) return true;
+    return expandedGroups().has(key);
+  }
+
+  function toggleGroup(key: string) {
+    setManualToggleUsed(true);
+    setExpandedGroups((prev) => {
+      const next = new Set(prev);
+      if (isGroupExpanded(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+  }
+
+  function toggleAllGroups(expand: boolean) {
+    setManualToggleUsed(true);
+    setExpandedGroups(expand ? new Set<string>(groupedGrants().map((g) => g.key)) : new Set<string>());
+  }
+
+  function formatCategorySummary(counts: Map<string, number>): string {
+    return [...counts.entries()]
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, 3)
+      .map(([cat, count]) => `${cat} ${count}`)
+      .join(' · ');
+  }
 
   function toggleRemoteChatContent(enabled: boolean) {
     const current = desktopSettings.data();
@@ -85,41 +231,120 @@ export function PermissionSettings() {
       </Show>
 
       <RemoteLockBox>
+        <header class="settings-section-head settings-subsection-head">
+          <div class="perm-section-title">
+            <h3>{t('desktop.settingsGeneral.grantedPermissions')}</h3>
+            <Show when={totalGrantCount() > 0}>
+              <span class="status-chip">
+                {t('desktop.settingsGeneral.permissionsCount', { count: totalGrantCount() })}
+              </span>
+            </Show>
+          </div>
+          <Show when={totalGrantCount() > 4}>
+            <div class="perm-section-tools">
+              <label class="search-field compact-search perm-search">
+                <Icon name="search" size="sm" />
+                <input
+                  type="search"
+                  aria-label={t('desktop.settingsGeneral.searchPermissions')}
+                  placeholder={t('desktop.settingsGeneral.searchPermissions')}
+                  value={grantSearch()}
+                  onInput={(e) => setGrantSearch(e.currentTarget.value)}
+                />
+              </label>
+              <button
+                type="button"
+                class="text-link perm-toggle-all"
+                onClick={() => {
+                  const allOpen = groupedGrants().every((g) => isGroupExpanded(g.key));
+                  toggleAllGroups(!allOpen);
+                }}
+              >
+                {groupedGrants().every((g) => isGroupExpanded(g.key))
+                  ? t('desktop.settingsGeneral.collapseAll')
+                  : t('desktop.settingsGeneral.expandAll')}
+              </button>
+            </div>
+          </Show>
+        </header>
         <Loading active={grants.loading()} />
         <ErrorNotice error={grants.error()} onRetry={grants.refresh} />
         <Show
-          when={grants.data()?.length}
+          when={totalGrantCount() > 0}
           fallback={
             <Show when={!grants.loading()}>
               <Empty icon="shield" compact label={t('desktop.settingsGeneral.noPermissionsGranted')} />
             </Show>
           }
         >
-          <ul class="live-rows">
-            <For each={grants.data()}>
-              {(grant) => (
-                <li class="live-row">
-                  <div class="live-step-head">
-                    <strong>{grant.resourcePath || grant.toolName}</strong>
-                    <span class="muted">{targets.label(grant.executor)}</span>
-                  </div>
-                  <p class="muted">
-                    {grant.access === 'read' ? t('desktop.settingsGeneral.read') : t('desktop.settingsGeneral.write')} ·{' '}
-                    {timestamp(grant.expiresAt, language())}
-                  </p>
-                  <div class="live-actions row-secondary">
-                    <Action onClick={() => setEditor(grant)}>{t('desktop.base.edit')}</Action>
-                    <CommandButton
-                      action="grants.revoke"
-                      label={t('desktop.settingsCapabilities.revoke')}
-                      confirm={t('desktop.settingsGeneral.revokeThisPermissionFromThe')}
-                      input={() => ({ id: grant.id, expectedVersion: grant.version })}
-                    />
-                  </div>
-                </li>
-              )}
-            </For>
-          </ul>
+          <Show
+            when={groupedGrants().length > 0}
+            fallback={<Empty icon="search" compact label={t('desktop.settingsGeneral.noPermissionsGranted')} />}
+          >
+            <div class="perm-groups">
+              <For each={groupedGrants()}>
+                {(group) => {
+                  const open = () => isGroupExpanded(group.key);
+                  return (
+                    <div class={['perm-group', { 'is-open': open() }]}>
+                      <button
+                        type="button"
+                        class="perm-group-head"
+                        aria-expanded={open() ? 'true' : 'false'}
+                        onClick={() => toggleGroup(group.key)}
+                      >
+                        <Icon name={open() ? 'down' : 'next'} size="sm" />
+                        <span class="perm-group-copy">
+                          <strong>{group.executorLabel}</strong>
+                          <span class="muted">{formatCategorySummary(group.categoryCounts)}</span>
+                        </span>
+                        <span class="status-chip">{group.items.length}</span>
+                      </button>
+                      <Show when={open()}>
+                        <ul class="live-rows perm-group-list">
+                          <For each={group.items}>
+                            {({ grant, display }) => (
+                              <li class="live-row perm-grant-row">
+                                <div class="perm-grant-main">
+                                  <strong title={display.rawId ?? display.subtitle ?? display.title}>
+                                    {display.title}
+                                  </strong>
+                                  <span class="muted perm-grant-meta">
+                                    {grant.access === 'read'
+                                      ? t('desktop.settingsGeneral.read')
+                                      : t('desktop.settingsGeneral.write')}
+                                    {' · '}
+                                    {grant.expiresAt
+                                      ? t('desktop.settingsGeneral.permissionExpiresAt', {
+                                          time: timestamp(grant.expiresAt, language()),
+                                        })
+                                      : t('desktop.settingsGeneral.permissionPermanent')}
+                                    <Show when={display.subtitle}>
+                                      {' · '}
+                                      {display.subtitle}
+                                    </Show>
+                                  </span>
+                                </div>
+                                <div class="perm-grant-actions">
+                                  <Action onClick={() => setEditor(grant)}>{t('desktop.base.edit')}</Action>
+                                  <CommandButton
+                                    action="grants.revoke"
+                                    label={t('desktop.settingsCapabilities.revoke')}
+                                    confirm={t('desktop.settingsGeneral.revokeThisPermissionFromThe')}
+                                    input={() => ({ id: grant.id, expectedVersion: grant.version })}
+                                  />
+                                </div>
+                              </li>
+                            )}
+                          </For>
+                        </ul>
+                      </Show>
+                    </div>
+                  );
+                }}
+              </For>
+            </div>
+          </Show>
         </Show>
 
         {/* Saved Approval Rules section (DEC-04 Option A) */}

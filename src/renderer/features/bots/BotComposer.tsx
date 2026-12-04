@@ -17,6 +17,7 @@ import {
   type TrayContextRef,
 } from '@tidehand/composer-kit';
 import { createEffect, createMemo, createSignal, For, onCleanup, Show } from 'solid-js';
+import type { DictationStateSnapshot } from '../../../shared/dictation';
 import type { ModelSelection, Run } from '../../../shared/host';
 import type { ImageAnnotationItem } from '../../../shared/image-annotation';
 import { createHostAction, createHostQuery, invoke, refreshHostViews } from '../../app/host';
@@ -99,6 +100,8 @@ export function BotComposer(props: {
   onNewConversation: () => void;
   onCompact?: (focus?: string) => void;
   onTogglePlanMode?: () => void;
+  compacting?: boolean;
+  planMode?: boolean;
   onExport?: () => void;
   onSideQuestion?: (question?: string) => void;
   onPreviewAttachment: (attachment: AttachmentMeta) => void;
@@ -334,15 +337,34 @@ export function BotComposer(props: {
     });
   }
 
+  const dictationState = createHostQuery<DictationStateSnapshot>('dictation.getState', () => ({}), true);
+  const voiceInputEnabled = () => dictationState.data()?.config.enabled !== false;
+
   const dictation = createDictationController({
-    disabled,
+    disabled: () => disabled() || !voiceInputEnabled(),
     onTranscript: insertTextAtCursor,
     onNotice: props.onNotice,
   });
 
+  createEffect(
+    () => voiceInputEnabled(),
+    (enabled) => {
+      if (!enabled && dictation.recording()) {
+        dictation.cancel();
+      }
+    },
+  );
+
   // Option+Space quick dictation toggle when composer window is focused.
   const onOptionSpace = (event: KeyboardEvent) => {
-    if (event.altKey && !event.metaKey && !event.ctrlKey && event.code === 'Space' && !disabled()) {
+    if (
+      event.altKey &&
+      !event.metaKey &&
+      !event.ctrlKey &&
+      event.code === 'Space' &&
+      !disabled() &&
+      voiceInputEnabled()
+    ) {
       event.preventDefault();
       dictation.toggle();
     }
@@ -939,6 +961,8 @@ export function BotComposer(props: {
               mentionItems={mentionItems()}
               slashItems={slashItems()}
               botsById={botsById()}
+              planMode={props.planMode}
+              compacting={props.compacting}
               activeIndex={paletteIndex()}
               loading={active().mode === 'mention' && catalogLoading()}
               onHover={setPaletteIndex}
@@ -1089,6 +1113,12 @@ export function BotComposer(props: {
 
           <ErrorNotice error={props.error ?? attachError() ?? queueAction.error() ?? modelAction.error()} />
 
+          <Show when={props.compacting}>
+            <div class="composer-status-bar" role="status" aria-live="polite">
+              <StreamingIndicator compact label={t('desktop.bots.compactingConversation')} />
+            </div>
+          </Show>
+
           <Show when={dictation.recording() || dictation.transcribing() || dictation.errorCode()}>
             <div class="dictation-bar" role="status" aria-live="polite">
               <Show when={dictation.recording()}>
@@ -1184,6 +1214,21 @@ export function BotComposer(props: {
                 <Icon name="down" size="xs" />
               </button>
               <PermissionPolicyPill bot={props.bot} sessionId={props.session?.id} disabled={disabled()} />
+              <Show when={props.planMode}>
+                <button
+                  type="button"
+                  class="composer-plan-pill"
+                  disabled={disabled() || !props.onTogglePlanMode}
+                  aria-pressed="true"
+                  title={t('desktop.bots.planModeActiveHint')}
+                  aria-label={t('desktop.bots.planModeActiveHint')}
+                  onClick={() => props.onTogglePlanMode?.()}
+                >
+                  <Icon name="compass" size="sm" />
+                  <span>{t('desktop.bots.planModeBadge')}</span>
+                  <Icon name="close" size="xs" />
+                </button>
+              </Show>
             </div>
 
             <div class="composer-end live-composer-end">
@@ -1197,21 +1242,23 @@ export function BotComposer(props: {
                 busy={inProgress()}
                 onNewConversation={props.onNewConversation}
               />
-              <button
-                type="button"
-                class={['icon-button composer-tool-btn dictation-mic-btn', { 'is-recording': dictation.recording() }]}
-                aria-pressed={dictation.recording() ? 'true' : 'false'}
-                aria-label={
-                  dictation.recording() ? t('desktop.bots.stopDictation') : t('desktop.bots.voiceDictationSpace')
-                }
-                title={
-                  dictation.recording() ? t('desktop.bots.stopDictationSpace') : t('desktop.bots.voiceDictationSpace')
-                }
-                disabled={disabled() || dictation.transcribing()}
-                onClick={dictation.toggle}
-              >
-                <Icon name="mic" />
-              </button>
+              <Show when={voiceInputEnabled()}>
+                <button
+                  type="button"
+                  class={['icon-button composer-tool-btn dictation-mic-btn', { 'is-recording': dictation.recording() }]}
+                  aria-pressed={dictation.recording() ? 'true' : 'false'}
+                  aria-label={
+                    dictation.recording() ? t('desktop.bots.stopDictation') : t('desktop.bots.voiceDictationSpace')
+                  }
+                  title={
+                    dictation.recording() ? t('desktop.bots.stopDictationSpace') : t('desktop.bots.voiceDictationSpace')
+                  }
+                  disabled={disabled() || dictation.transcribing()}
+                  onClick={dictation.toggle}
+                >
+                  <Icon name="mic" />
+                </button>
+              </Show>
               <Show when={inProgress() && hasPayload() && !disabled()}>
                 <button
                   type="button"
@@ -1292,6 +1339,12 @@ export function BotComposer(props: {
             </div>
             <div>
               <dt>
+                <code>/plan</code>
+              </dt>
+              <dd>{t('desktop.bots.togglePlanModeHelp')}</dd>
+            </div>
+            <div>
+              <dt>
                 <code>/export</code>
               </dt>
               <dd>{t('desktop.bots.exportConversationToMarkdown')}</dd>
@@ -1314,12 +1367,14 @@ export function BotComposer(props: {
               </dt>
               <dd>{t('desktop.bots.attachAFileFromBound')}</dd>
             </div>
-            <div>
-              <dt>
-                <kbd>⌥Space</kbd>
-              </dt>
-              <dd>{t('desktop.bots.toggleVoiceDictation')}</dd>
-            </div>
+            <Show when={voiceInputEnabled()}>
+              <div>
+                <dt>
+                  <kbd>⌥Space</kbd>
+                </dt>
+                <dd>{t('desktop.bots.toggleVoiceDictation')}</dd>
+              </div>
+            </Show>
             <div>
               <dt>
                 <kbd>⌘F</kbd>

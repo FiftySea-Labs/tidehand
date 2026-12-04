@@ -265,4 +265,8 @@ export const enDesktopUsage = defineMessages('desktop.usage', {
     'Diagnostics and crash reporting are off by default. You can enable them anytime in Settings.',
   'desktop.usage.telemetryNoticeSettings': 'Settings',
   'desktop.usage.telemetryNoticeGotIt': 'Got it',
+  'desktop.usage.backupRetentionHint':
+    'Up to 10 automatic pre-upgrade snapshots are kept and older ones are pruned automatically. Manual snapshots are never deleted automatically.',
+  'desktop.usage.deleteThisBackupConfirm': 'Delete this local snapshot backup? This cannot be undone.',
+  'desktop.usage.showAllBackups': 'Show all {count} snapshots',
 });
