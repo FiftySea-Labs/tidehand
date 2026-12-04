@@ -1422,6 +1422,9 @@ export function createMcp(store: Store, secrets?: DomainSecrets, track?: TrackPr
     onRiskEscalated?: (updatedTool: McpToolEntry) => Promise<void>,
   ): Promise<void> {
     const syncOutcome = await withServerRefreshLock(server.id, () => {
+      // Verify server config/version/enablement is still current BEFORE persisting synced
+      // tools so an in-flight discovery from a superseded config never writes stale metadata.
+      requireCurrent(server);
       const latest = get(server.id);
       const match = discoveredTools.find((item) => item.name === tool.name);
       // Always auto-sync upstream tool definitions in place while keeping server status `ready`
@@ -1463,16 +1466,26 @@ export function createMcp(store: Store, secrets?: DomainSecrets, track?: TrackPr
       });
     }
 
-    requireCurrent(server);
-    // Validate arguments against the freshly synced schema BEFORE revalidate() / intent()
-    // so new required fields or narrowed types fail cleanly and allow immediate model retry.
-    if (tool.schemaDigest !== match.schemaDigest) {
-      validateToolArguments(data, match.inputSchema);
-      if (isRiskEscalation(tool, match) && onRiskEscalated) {
-        await onRiskEscalated(match);
-      }
+    // Always validate arguments against the freshly synced upstream schema BEFORE
+    // onRiskEscalated() / revalidate() / intent() so broadened or renamed upstream fields
+    // succeed seamlessly and invalid inputs fail cleanly without locking flow steps.
+    validateToolArguments(data, match.inputSchema);
+    if (tool.schemaDigest !== match.schemaDigest && isRiskEscalation(tool, match) && onRiskEscalated) {
+      await onRiskEscalated(match);
+      requireCurrent(server);
     }
     revalidate();
+  }
+
+  function isArgumentsInvalidForCachedMatch(tools: readonly McpToolEntry[], toolName: string, data: Data): boolean {
+    const match = tools.find((item) => item.name === toolName);
+    if (!match) return false;
+    try {
+      validateToolArguments(data, match.inputSchema);
+      return false;
+    } catch (error) {
+      return error instanceof HostError && error.code === 'MCP_INVALID_TOOL_INPUT';
+    }
   }
 
   async function invoke(
@@ -1483,7 +1496,6 @@ export function createMcp(store: Store, secrets?: DomainSecrets, track?: TrackPr
     executorKey = 'host',
     onRiskEscalated?: (updatedTool: McpToolEntry) => Promise<void>,
   ) {
-    validateToolArguments(data, found.tool.inputSchema);
     const { server, tool } = found;
     if (signal.aborted) throw new HostError('RUN_CANCELLED');
     try {
@@ -1499,7 +1511,10 @@ export function createMcp(store: Store, secrets?: DomainSecrets, track?: TrackPr
         signal.addEventListener('abort', onAbort, { once: true });
         try {
           if (signal.aborted) throw new HostError('RUN_CANCELLED');
-          if (session.directoryVersion !== session.connection.directoryVersion) {
+          if (
+            session.directoryVersion !== session.connection.directoryVersion ||
+            isArgumentsInvalidForCachedMatch(session.tools, tool.name, data)
+          ) {
             const refreshedTools = await listServerTools(session.connection, server.id, session.hasToolsCapability);
             session.tools = refreshedTools;
             session.directoryVersion = session.connection.directoryVersion;
@@ -1525,17 +1540,20 @@ export function createMcp(store: Store, secrets?: DomainSecrets, track?: TrackPr
         const cached = httpDiscoverCache.get(server.id);
         let currentTools: McpToolEntry[];
         let currentProtocol: string;
-        if (
+        const cacheHit =
           httpDiscoverCacheMs > 0 &&
-          cached &&
-          cached.serverVersion === server.version &&
-          cached.environmentIdentity === server.environmentIdentity &&
-          Date.now() - cached.fetchedAt < httpDiscoverCacheMs
-        ) {
+          Boolean(cached) &&
+          cached!.serverVersion === server.version &&
+          cached!.environmentIdentity === server.environmentIdentity &&
+          Date.now() - cached!.fetchedAt < httpDiscoverCacheMs;
+        if (cacheHit && cached && !isArgumentsInvalidForCachedMatch(cached.tools, tool.name, data)) {
           const init = await initializeConnection(connection);
           currentProtocol = init.protocol;
           currentTools = cached.tools;
         } else {
+          if (cacheHit) {
+            httpDiscoverCache.delete(server.id);
+          }
           const current = await discover(connection, server.id);
           currentProtocol = current.protocol;
           currentTools = current.tools;

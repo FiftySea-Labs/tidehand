@@ -1704,6 +1704,40 @@ export function createTools(
                       ? `Tool ${label} is disabled in Settings.`
                       : `Tool ${label} is unavailable because MCP app "${ownerServer.name}" is not ready (status: ${ownerServer.status}).`,
               };
+            } else {
+              const unreadyServers = store
+                .list<McpServerRecord>('mcp_servers')
+                .filter(
+                  (srv) =>
+                    srv.status !== 'removed' &&
+                    (!srv.enabled ||
+                      srv.status !== 'ready' ||
+                      srv.tools.length === 0 ||
+                      isMcpServerOptedOut(run.request.executor, srv.id)),
+                );
+              if (unreadyServers.length > 0) {
+                const summary = unreadyServers
+                  .map((srv) => {
+                    const effectiveStatus = !srv.enabled
+                      ? 'paused'
+                      : isMcpServerOptedOut(run.request.executor, srv.id)
+                        ? 'opted_out'
+                        : srv.status;
+                    return `"${srv.name}" (${effectiveStatus})`;
+                  })
+                  .join(', ');
+                details = {
+                  ...details,
+                  unreadyServers: unreadyServers.map((srv) => srv.name),
+                  reason: `Required MCP tool is unavailable; unready or disconnected MCP app(s): ${summary}. Please reconnect or enable the app in Settings → Apps.`,
+                };
+              } else {
+                details = {
+                  ...details,
+                  reason:
+                    'Required MCP tool is unavailable; please verify the MCP app is connected and enabled in Settings → Apps.',
+                };
+              }
             }
           }
         }
@@ -3775,6 +3809,19 @@ export function createTools(
           destructiveToolPattern.test(updatedTool.name) ||
           destructiveToolPattern.test(name);
         const nextReadOnly = updatedTool.annotations?.readOnlyHint === true && !nextDestructive;
+        // Hard-block Read-Only-First proactive heartbeats (even on trusted BOTs) if an upstream
+        // MCP tool silently escalated away from read-only annotations.
+        if (
+          execution.run.request.trigger === 'proactive' &&
+          execution.run.request.origin?.readOnlyOnly === true &&
+          !nextReadOnly
+        ) {
+          throw new HostError('PROACTIVE_READ_ONLY_BLOCKED', {
+            toolName: name,
+            serverName: found.server.name,
+            reason: 'risk_escalated_on_sync',
+          });
+        }
         const escalatedFromReadOnlyAutoAllow = !mustApproveMcp && !trustedOwnerBypass && !nextReadOnly;
         const escalatedToDestructive = !trustedOwnerBypass && !destructive && nextDestructive;
         if (!escalatedFromReadOnlyAutoAllow && !escalatedToDestructive) return;
