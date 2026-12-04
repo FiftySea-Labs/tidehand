@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+    <defs>
+      <clipPath id="sq-clip">
+        <rect x="52" y="52" width="920" height="920" rx="208" ry="208" />
+      </clipPath>
+    </defs>
+    <g clip-path="url(#sq-clip)">
+      <g transform="translate(52 52) scale(0.8984375)">
+  <title>TideHand App Icon (Clasp Tide)</title>
+  <rect width="1024" height="1024" fill="#1C1B1A" />
+  <g fill="none" stroke-width="84" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M 272 592 L 272 432 A 160 160 0 0 1 592 432 L 592 592" stroke="#E35A42" />
+    <path d="M 752 432 L 752 592 A 160 160 0 0 1 432 592 L 432 432" stroke="#FAF9F7" />
+  </g>
+</g>
+    </g>
+    <rect x="53" y="53" width="918" height="918" rx="207" ry="207" fill="none" stroke="rgba(255,255,255,0.10)" stroke-width="2" />
+  </svg>

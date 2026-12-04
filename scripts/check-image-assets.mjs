@@ -18,6 +18,8 @@ const ALLOWED_DIRECTORIES = [
   'src/renderer/assets/',
   'apps/mobile/assets/',
   'apps/mobile/ios/TideHand/Images.xcassets/',
+  'apps/site/public/',
+  'apps/site/src/assets/',
 ];
 
 const IMAGE_FILE = /\.(avif|bmp|gif|heic|icns|ico|jpe?g|mov|mp4|png|svg|tiff?|webm|webp)$/i;

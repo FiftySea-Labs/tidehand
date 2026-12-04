@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <title>TideHand App Icon — Minimal Line (Clasp Tide)</title>
+  <rect data-bg="true" width="1024" height="1024" fill="#151618" />
+  <g data-bg="true" stroke="#FFFFFF" stroke-opacity="0.06" stroke-width="2" fill="none">
+    <line x1="512" y1="88" x2="512" y2="936" />
+    <line x1="88" y1="512" x2="936" y2="512" />
+    <circle cx="432" cy="432" r="202" />
+    <circle cx="592" cy="592" r="202" />
+  </g>
+  <g fill="none" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M 272 592 L 272 432 A 160 160 0 0 1 592 432 L 592 592" stroke="#EE6950" stroke-width="100" />
+    <path d="M 272 592 L 272 432 A 160 160 0 0 1 592 432 L 592 592" stroke="#151618" stroke-width="50" />
+    <path d="M 752 432 L 752 592 A 160 160 0 0 1 432 592 L 432 432" stroke="#F6F4F0" stroke-width="100" />
+    <path d="M 752 432 L 752 592 A 160 160 0 0 1 432 592 L 432 432" stroke="#151618" stroke-width="50" />
+  </g>
+  <circle cx="432" cy="432" r="14" fill="#EE6950" />
+  <circle cx="592" cy="592" r="14" fill="#F6F4F0" />
+</svg>

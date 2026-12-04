@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <title>TideHand App Icon — Abyssal Tide (Clasp Tide)</title>
+  <defs>
+    <linearGradient id="abyssal-bg" x1="0.15" y1="0" x2="0.85" y2="1">
+      <stop offset="0%" stop-color="#172A44" />
+      <stop offset="100%" stop-color="#0B1524" />
+    </linearGradient>
+  </defs>
+  <rect data-bg="true" width="1024" height="1024" fill="url(#abyssal-bg)" />
+  <g fill="none" stroke-width="84" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M 272 592 L 272 432 A 160 160 0 0 1 592 432 L 592 592" stroke="#4DA8FF" />
+    <path d="M 752 432 L 752 592 A 160 160 0 0 1 432 592 L 432 432" stroke="#F0F6FC" />
+  </g>
+</svg>
