@@ -1,4 +1,5 @@
 import { formatStatusLabel, type HostErrorDetails, type SupportedLocale } from '@tidehand/i18n';
+import type { JSX } from '@solidjs/web';
 import { createEffect, createSignal, type ParentProps, Show } from 'solid-js';
 import type { Data, RunErrorDetail } from '../../shared/host';
 import { createHostAction, HostFailure, invoke } from '../app/host';
@@ -179,6 +180,7 @@ export function LiveForm(
     label?: string;
     disabled?: boolean;
     hideSubmit?: boolean;
+    footerStart?: JSX.Element;
   }>,
 ) {
   const { t } = useI18n();
@@ -196,7 +198,14 @@ export function LiveForm(
       {props.children}
       <ErrorNotice error={action.error()} />
       <Show when={!props.hideSubmit}>
-        <footer>
+        <footer
+          style={
+            props.footerStart
+              ? { 'justify-content': 'space-between', 'align-items': 'center', gap: '8px', 'flex-wrap': 'wrap' }
+              : undefined
+          }
+        >
+          <Show when={props.footerStart}>{(slot) => <div class="live-form-footer-start">{slot()}</div>}</Show>
           <button type="submit" class="action primary" disabled={props.disabled || action.pending()}>
             {action.pending() ? t('errors.ui.working') : (props.label ?? t('common.action.save'))}
           </button>

@@ -1,7 +1,7 @@
 import { resolveBotAvatar, resolveFlowAvatar } from '@tidehand/avatar-kit';
 import type { HostErrorDetails } from '@tidehand/i18n';
 import { Portal } from '@solidjs/web';
-import { createEffect, createMemo, createSignal, For, onCleanup, Show } from 'solid-js';
+import { createEffect, createMemo, createSignal, For, Show } from 'solid-js';
 import type { RunLogsResponse } from '../../../../shared/diagnostics';
 import type { FlowStepExecutionState } from '../../../../shared/flow-graph';
 import type { AttachmentMeta, ChildRunSummary, Run, TurnChangeSetSummary } from '../../../../shared/host';
@@ -148,10 +148,10 @@ export function RunDetailCanvas(props: {
       };
       window.addEventListener('pointerdown', onPointerDown);
       window.addEventListener('keydown', onKeyDown);
-      onCleanup(() => {
+      return () => {
         window.removeEventListener('pointerdown', onPointerDown);
         window.removeEventListener('keydown', onKeyDown);
-      });
+      };
     },
   );
 
@@ -163,7 +163,7 @@ export function RunDetailCanvas(props: {
   const readingGuide = createConversationNavGuide({
     sessionKey: () => props.run.id,
     turns: () => [],
-    refreshKey: () => `${isActive() ? '1' : '0'}:${props.run.text?.length ?? 0}:${Boolean(resultEl()) ? '1' : '0'}`,
+    refreshKey: () => `${isActive() ? '1' : '0'}:${props.run.text?.length ?? 0}:${resultEl() ? '1' : '0'}`,
     adapter: createSingleDocumentNavAdapter({
       getElement: () => (isActive() ? null : resultEl()),
       getDocumentId: () => props.run.id,

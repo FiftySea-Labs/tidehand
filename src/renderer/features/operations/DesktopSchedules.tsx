@@ -355,6 +355,10 @@ function ScheduleDetail(props: { rule: Schedule; items: ScheduleListResult; bots
             bots={props.bots}
             flows={props.flows}
             onSave={() => setEditing(false)}
+            onDelete={() => {
+              setEditing(false);
+              go('schedules');
+            }}
           />
         </Modal>
       </Show>

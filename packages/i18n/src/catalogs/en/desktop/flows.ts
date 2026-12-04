@@ -17,6 +17,9 @@ export const enDesktopFlows = defineMessages('desktop.flows', {
   'desktop.flows.approveContinuingThisFlow': 'Approve continuing this Flow?',
   'desktop.flows.archiveFlow': 'Archive flow',
   'desktop.flows.archiveThisFlowAndStop': 'Archive this flow and stop its future triggers?',
+  'desktop.flows.deleteFlow': 'Delete flow',
+  'desktop.flows.permanentlyDeleteFlowDesc':
+    'Permanently delete "{name}" along with its version history and attached schedules? This cannot be undone.',
   'desktop.flows.attention': 'Attention',
   'desktop.flows.autoLayout': 'Auto layout',
   'desktop.flows.botCall': 'BOT call',

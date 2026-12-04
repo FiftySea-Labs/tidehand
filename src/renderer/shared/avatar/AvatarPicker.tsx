@@ -625,10 +625,10 @@ export function AvatarPickerPopover(props: {
       };
       document.addEventListener('mousedown', onPointerDown);
       document.addEventListener('keydown', onKeyDown);
-      onCleanup(() => {
+      return () => {
         document.removeEventListener('mousedown', onPointerDown);
         document.removeEventListener('keydown', onKeyDown);
-      });
+      };
     },
   );
 

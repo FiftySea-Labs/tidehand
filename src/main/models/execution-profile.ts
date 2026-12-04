@@ -19,6 +19,7 @@ export interface ToolExecutionProfile {
   denySensitivePaths: boolean;
   requireHostApprovalForExternalWrite: boolean;
   failClosedOnApproval: boolean;
+  allowedReadFiles?: readonly string[];
 }
 
 export interface NativeToolDecision {
@@ -111,8 +112,18 @@ export function isWithinWorkspace(targetPath: string, workspacePath: string): bo
  * Git hooks, or TideHand's own application data internals (while permitting
  * normal project files inside the BOT's own managed workspace directory).
  */
-export function isSensitivePath(targetPath: string, dataRoot?: string, workspacePath?: string): boolean {
+export function isSensitivePath(
+  targetPath: string,
+  dataRoot?: string,
+  workspacePath?: string,
+  allowedReadFiles?: readonly string[],
+): boolean {
   const resolved = resolveRealOrParent(targetPath);
+  if (allowedReadFiles?.length) {
+    for (const allowed of allowedReadFiles) {
+      if (resolveRealOrParent(allowed) === resolved) return false;
+    }
+  }
   const inOwnWorkspace = workspacePath ? isWithinWorkspace(resolved, workspacePath) : false;
   if (dataRoot && isWithinWorkspace(resolved, dataRoot) && !inOwnWorkspace) return true;
 
@@ -250,6 +261,10 @@ export function resolveExecutionProfile(params: {
     run.request.origin?.sideThread === true ||
     run.request.origin?.asyncTask === true;
 
+  const allowedReadFiles = Array.isArray(prepared.metadata?.runReadFilePaths)
+    ? (prepared.metadata.runReadFilePaths as string[]).filter((p): p is string => typeof p === 'string')
+    : undefined;
+
   if (isHeadlessOrBackground) {
     return {
       mode: 'native_confined_workspace',
@@ -263,6 +278,7 @@ export function resolveExecutionProfile(params: {
       denySensitivePaths: true,
       requireHostApprovalForExternalWrite: true,
       failClosedOnApproval: true,
+      ...(allowedReadFiles?.length ? { allowedReadFiles } : {}),
     };
   }
 
@@ -279,6 +295,7 @@ export function resolveExecutionProfile(params: {
       denySensitivePaths: true,
       requireHostApprovalForExternalWrite: true,
       failClosedOnApproval: false,
+      ...(allowedReadFiles?.length ? { allowedReadFiles } : {}),
     };
   }
 
@@ -292,8 +309,9 @@ export function resolveExecutionProfile(params: {
     permissionPolicy,
     planMode,
     denySensitivePaths: true,
-    requireHostApprovalForExternalWrite: permissionPolicy !== 'trusted',
+    requireHostApprovalForExternalWrite: true,
     failClosedOnApproval: false,
+    ...(allowedReadFiles?.length ? { allowedReadFiles } : {}),
   };
 }
 
@@ -323,8 +341,9 @@ export function evaluateNativeToolDecision(params: {
   const cwd = profile.workspacePath;
   const paths = extractPathsFromToolInput(input, cwd);
   if (profile.denySensitivePaths) {
+    const readAllowlist = !isWrite ? profile.allowedReadFiles : undefined;
     for (const target of paths) {
-      if (isSensitivePath(target, dataRoot, cwd)) {
+      if (isSensitivePath(target, dataRoot, cwd, readAllowlist)) {
         return { action: 'deny', reason: `SENSITIVE_PATH_BLOCKED: access to sensitive path is denied (${target}).` };
       }
     }
@@ -416,6 +435,16 @@ export function evaluateNativeToolDecision(params: {
 
   if (!isWrite) {
     if (!outsidePath) return { action: 'allow' };
+    if (
+      profile.allowedReadFiles?.length &&
+      paths.every(
+        (p) =>
+          isWithinWorkspace(p, cwd) ||
+          profile.allowedReadFiles!.some((allowed) => resolveRealOrParent(allowed) === resolveRealOrParent(p)),
+      )
+    ) {
+      return { action: 'allow' };
+    }
     if (profile.mode === 'native_confined_workspace') {
       if (profile.failClosedOnApproval) {
         return { action: 'deny', reason: `Read outside bound workspace is denied in confined mode: ${outsidePath}` };

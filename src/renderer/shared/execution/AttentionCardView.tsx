@@ -9,7 +9,7 @@ import {
   type BrowserSensitiveKind,
   type LocalizedText,
 } from '@tidehand/remote-protocol';
-import { createEffect, createMemo, createSignal, For, onCleanup, Show } from 'solid-js';
+import { createEffect, createMemo, createSignal, For, Show } from 'solid-js';
 import { invoke } from '../../app/host';
 import { href } from '../../app/navigation';
 import type { Bot } from '../../features/bots/live-types';
@@ -141,10 +141,10 @@ export function AttentionCardView(props: {
       const onBlur = () => setArmedHighRisk(false);
       window.addEventListener('pointerdown', onPointerDown, true);
       window.addEventListener('blur', onBlur);
-      onCleanup(() => {
+      return () => {
         window.removeEventListener('pointerdown', onPointerDown, true);
         window.removeEventListener('blur', onBlur);
-      });
+      };
     },
   );
 
@@ -289,9 +289,11 @@ export function AttentionCardView(props: {
           !insideInteractive
         ) {
           event.preventDefault();
+          event.stopPropagation();
           handlePrimaryAllow();
         } else if (!props.flat && event.key === 'Escape' && !insideEditable) {
           event.preventDefault();
+          event.stopPropagation();
           handleDeny();
         }
       }}

@@ -434,6 +434,9 @@ export function GroupComposer(props: {
     }
 
     if (event.key === 'Enter' && !event.shiftKey) {
+      if ((event.metaKey || event.ctrlKey) && document.querySelector('[data-inline-attention-active="true"]')) {
+        return;
+      }
       event.preventDefault();
       submit();
     }

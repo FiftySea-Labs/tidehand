@@ -1,4 +1,4 @@
-import { createEffect, createSignal, For, onCleanup, Show } from 'solid-js';
+import { createEffect, createSignal, For, Show } from 'solid-js';
 import { Portal } from '@solidjs/web';
 import { usePreferences } from '../i18n/preferences';
 import { Icon } from '../ui/icons';
@@ -204,12 +204,12 @@ export function EntityActionMenu(props: EntityActionMenuProps) {
       document.addEventListener('pointerdown', onPointerDown, true);
       document.addEventListener('keydown', onKeyDown, true);
       window.addEventListener('resize', onScrollOrResize);
-      onCleanup(() => {
+      return () => {
         clearTimers();
         document.removeEventListener('pointerdown', onPointerDown, true);
         document.removeEventListener('keydown', onKeyDown, true);
         window.removeEventListener('resize', onScrollOrResize);
-      });
+      };
     },
   );
 
@@ -416,7 +416,7 @@ export function EntityActionMenu(props: EntityActionMenuProps) {
             <button
               type="button"
               role="menuitem"
-              class={['nav-link', { 'danger-link': !isArchived() }]}
+              class="nav-link"
               onPointerEnter={handleSiblingPointerEnter}
               onClick={() => {
                 props.onClose();
@@ -425,6 +425,19 @@ export function EntityActionMenu(props: EntityActionMenuProps) {
             >
               <Icon name={isArchived() ? 'restore' : 'archive'} size="sm" />
               <span>{isArchived() ? t('desktop.flows.restoreFlow') : t('desktop.flows.archiveFlow')}</span>
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              class="nav-link danger-link"
+              onPointerEnter={handleSiblingPointerEnter}
+              onClick={() => {
+                props.onClose();
+                actions.openDeleteFlow(props.target.id);
+              }}
+            >
+              <Icon name="trash" size="sm" />
+              <span>{t('desktop.flows.deleteFlow')}</span>
             </button>
           </Show>
 

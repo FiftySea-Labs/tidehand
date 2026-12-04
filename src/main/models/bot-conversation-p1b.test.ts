@@ -76,7 +76,8 @@ test('P1-5A: resolveExecutionProfile classifies all trust/channel/trigger scenar
   assert.equal(ownerTrustedShell.mode, 'native_owner');
   assert.equal(ownerTrustedShell.permissionPolicy, 'trusted');
   assert.equal(ownerTrustedShell.allowNativeShell, true);
-  assert.equal(ownerTrustedShell.requireHostApprovalForExternalWrite, false);
+  // External file edits outside the bound workspace always prompt for owner confirmation.
+  assert.equal(ownerTrustedShell.requireHostApprovalForExternalWrite, true);
 
   // 3. Owner external IM DM -> native_confined_workspace (interactive approval via DM cards)
   const ownerImDm = resolveExecutionProfile({

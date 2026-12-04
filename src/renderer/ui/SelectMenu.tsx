@@ -1,5 +1,5 @@
 import { Portal } from '@solidjs/web';
-import { createEffect, createMemo, createSignal, createUniqueId, For, onCleanup, Show } from 'solid-js';
+import { createEffect, createMemo, createSignal, createUniqueId, For, Show } from 'solid-js';
 import { Icon } from './icons';
 import {
   computeSelectMenuPosition,
@@ -176,12 +176,12 @@ export function SelectMenu(props: {
       window.addEventListener('scroll', onScroll, true);
       window.addEventListener('resize', onResize);
       document.addEventListener('keydown', onKeyDown, true);
-      onCleanup(() => {
+      return () => {
         document.removeEventListener('pointerdown', onPointerDown, true);
         window.removeEventListener('scroll', onScroll, true);
         window.removeEventListener('resize', onResize);
         document.removeEventListener('keydown', onKeyDown, true);
-      });
+      };
     },
   );
 

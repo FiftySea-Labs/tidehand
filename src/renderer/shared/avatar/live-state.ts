@@ -7,13 +7,22 @@ import {
 import type { Run } from '../../../shared/host';
 
 const RECENT_TERMINAL_WINDOW_MS = 10 * 60 * 1000;
+const INTERNAL_NON_UNREAD_TRIGGERS = new Set(['object_call', 'follow_up', 'memory_review']);
 
-export function runToAvatarSnapshot(run: Run, options: { selected?: boolean; now?: number } = {}): AvatarRunSnapshot {
+export function runToAvatarSnapshot(
+  run: Run,
+  options: { selected?: boolean; now?: number; seenAt?: number } = {},
+): AvatarRunSnapshot {
   const now = options.now ?? Date.now();
   const hasActiveToolStep = (run.steps ?? []).some((step) => step.status === 'running');
   const endedAt = run.endedAt ?? run.createdAt;
   const isRecent = now - endedAt <= RECENT_TERMINAL_WINDOW_MS;
-  const unviewed = !options.selected && isRecent;
+  const seenAt = options.seenAt ?? 0;
+  // Internal background runs (cross-BOT delegation calls, follow-up evaluations, memory reviews)
+  // never appear in the user's primary chat transcript, so they should not emit a persistent
+  // "unread done" green dot once finished (active running/waiting states are still preserved).
+  const isUserFacingCompletion = !INTERNAL_NON_UNREAD_TRIGGERS.has(run.request.trigger);
+  const unviewed = !options.selected && isRecent && endedAt > seenAt && isUserFacingCompletion;
   return {
     status: run.status,
     hasActiveToolStep,
@@ -33,6 +42,7 @@ export function computeEntityAvatarStates(input: {
   flows: readonly { id: string; archived?: boolean; paused?: boolean }[];
   groupChats?: readonly { id: string; archived?: boolean; memberBotIds: readonly string[] }[];
   selectedKey?: string;
+  seenAtByKey?: ReadonlyMap<string, number>;
   hostOnline?: boolean;
 }): ReadonlyMap<string, AvatarLiveState> {
   const now = Date.now();
@@ -40,7 +50,13 @@ export function computeEntityAvatarStates(input: {
 
   const pushRun = (key: string, run: Run) => {
     const list = runsByKey.get(key) ?? [];
-    list.push(runToAvatarSnapshot(run, { selected: input.selectedKey === key, now }));
+    list.push(
+      runToAvatarSnapshot(run, {
+        selected: input.selectedKey === key,
+        seenAt: input.seenAtByKey?.get(key),
+        now,
+      }),
+    );
     runsByKey.set(key, list);
   };
 

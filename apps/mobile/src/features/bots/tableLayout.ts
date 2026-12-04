@@ -1,0 +1,121 @@
+/**
+ * Deterministic column-width calculator for mobile Markdown tables.
+ *
+ * Goals:
+ * - Narrow tables (natural width <= containerWidth) expand proportionally to
+ *   fill 100% of the card width so there is no awkward empty right margin or
+ *   truncated horizontal row divider.
+ * - Wide tables (natural width > containerWidth) keep consistent per-column
+ *   widths shared across the header and every data row so columns align
+ *   cleanly while enabling smooth horizontal scrolling.
+ * - Compact index columns (e.g. `#`, `1`, `2`) stay narrow instead of wasting
+ *   horizontal space, while CJK full-width characters are weighted realistically.
+ */
+
+export interface MarkdownTableLayout {
+  columnWidths: number[];
+  totalWidth: number;
+  overflows: boolean;
+}
+
+const CELL_HORIZONTAL_PADDING = 24; // 12px left + 12px right
+const MIN_NARROW_COL_WIDTH = 44;
+const MIN_TEXT_COL_WIDTH = 76;
+const MAX_COL_WIDTH = 260;
+
+function stripInlineMarkdown(text: string): string {
+  return text
+    .replace(/`([^`]+)`/g, '$1')
+    .replace(/\*\*([^*]+)\*\*/g, '$1')
+    .replace(/__([^_]+)__/g, '$1')
+    .replace(/~~([^~]+)~~/g, '$1')
+    .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
+    .trim();
+}
+
+/** Estimates rendered visual width in pixels at ~12.5px font size. */
+function estimateTextVisualWidth(raw: string): number {
+  const clean = stripInlineMarkdown(raw);
+  if (!clean) return 0;
+  let units = 0;
+  for (const ch of clean) {
+    const code = ch.codePointAt(0) ?? 0;
+    // CJK Unified Ideographs, Hiragana, Katakana, Hangul, Fullwidth forms
+    if (
+      (code >= 0x3000 && code <= 0x9fff) ||
+      (code >= 0xac00 && code <= 0xd7af) ||
+      (code >= 0xff00 && code <= 0xffef)
+    ) {
+      units += 13;
+    } else if (code >= 0x41 && code <= 0x5a) {
+      units += 8.2;
+    } else {
+      units += 7.2;
+    }
+  }
+  return Math.ceil(units);
+}
+
+export function computeMarkdownTableLayout(
+  headers: readonly string[],
+  rows: readonly (readonly string[])[],
+  containerWidth: number,
+): MarkdownTableLayout {
+  const colCount = headers.length;
+  if (colCount === 0) {
+    return { columnWidths: [], totalWidth: 0, overflows: false };
+  }
+
+  const naturalWidths: number[] = [];
+  const isCompactIndexCol: boolean[] = [];
+
+  for (let c = 0; c < colCount; c++) {
+    let maxTextPx = estimateTextVisualWidth(headers[c] ?? '');
+    let maxCleanLen = stripInlineMarkdown(headers[c] ?? '').length;
+    for (let r = 0; r < rows.length; r++) {
+      const cell = rows[r]?.[c] ?? '';
+      const px = estimateTextVisualWidth(cell);
+      const len = stripInlineMarkdown(cell).length;
+      if (px > maxTextPx) maxTextPx = px;
+      if (len > maxCleanLen) maxCleanLen = len;
+    }
+    const compact = maxCleanLen <= 3 && maxTextPx <= 32;
+    isCompactIndexCol.push(compact);
+    const minW = compact ? MIN_NARROW_COL_WIDTH : MIN_TEXT_COL_WIDTH;
+    naturalWidths.push(Math.max(minW, Math.min(MAX_COL_WIDTH, maxTextPx + CELL_HORIZONTAL_PADDING)));
+  }
+
+  const naturalTotal = naturalWidths.reduce((sum, w) => sum + w, 0);
+  const safeContainer = Math.max(0, Math.floor(containerWidth));
+
+  if (safeContainer <= 0 || naturalTotal >= safeContainer) {
+    return {
+      columnWidths: naturalWidths,
+      totalWidth: naturalTotal,
+      overflows: safeContainer > 0 && naturalTotal > safeContainer,
+    };
+  }
+
+  // Narrow table: distribute surplus width across non-compact columns (or all columns if all compact)
+  // so the table cleanly fills 100% of the card width.
+  const surplus = safeContainer - naturalTotal;
+  const flexIndices = naturalWidths.map((_, idx) => idx).filter((idx) => !isCompactIndexCol[idx]);
+  const targetIndices = flexIndices.length > 0 ? flexIndices : naturalWidths.map((_, idx) => idx);
+  const weightSum = targetIndices.reduce((sum, idx) => sum + naturalWidths[idx]!, 0) || targetIndices.length;
+
+  const expanded = [...naturalWidths];
+  let distributed = 0;
+  for (let i = 0; i < targetIndices.length; i++) {
+    const idx = targetIndices[i]!;
+    const share =
+      i === targetIndices.length - 1 ? surplus - distributed : Math.floor((surplus * naturalWidths[idx]!) / weightSum);
+    expanded[idx] = naturalWidths[idx]! + share;
+    distributed += share;
+  }
+
+  return {
+    columnWidths: expanded,
+    totalWidth: safeContainer,
+    overflows: false,
+  };
+}

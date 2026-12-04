@@ -100,7 +100,7 @@ export interface ParsedFlowAnswerSpec {
 }
 
 const FIELD_NAME_RE = /^(?!__)[A-Za-z_][A-Za-z0-9_]{0,39}$/;
-const TEMPLATE_VAR_RE = /\{\{\s*([A-Za-z_][A-Za-z0-9_]{0,39})\s*\}\}/g;
+const TEMPLATE_VAR_RE = /\{\{\s*((?:input\.)?[A-Za-z_][A-Za-z0-9_]{0,39})\s*\}\}/g;
 const STRICT_DECIMAL_RE = /^-?(?:0|[1-9]\d*)(?:\.\d+)?$/;
 const STRICT_INT_RE = /^-?(?:0|[1-9]\d*)$/;
 
@@ -340,8 +340,29 @@ export function formatAnswerValueForTemplate(value: unknown): string {
   return JSON.stringify(value);
 }
 
+function resolveTemplateOrCheckValue(
+  values: Readonly<Record<string, unknown>>,
+  rawName: string,
+): { found: boolean; value: unknown } {
+  if (Object.hasOwn(values, rawName) && values[rawName] !== undefined && values[rawName] !== null) {
+    return { found: true, value: values[rawName] };
+  }
+  const stripped = rawName.startsWith('input.') ? rawName.slice('input.'.length) : rawName;
+  if (Object.hasOwn(values, stripped) && values[stripped] !== undefined && values[stripped] !== null) {
+    return { found: true, value: values[stripped] };
+  }
+  const nestedInput = values.input;
+  if (nestedInput && typeof nestedInput === 'object' && !Array.isArray(nestedInput)) {
+    const nestedObj = nestedInput as Record<string, unknown>;
+    if (Object.hasOwn(nestedObj, stripped) && nestedObj[stripped] !== undefined && nestedObj[stripped] !== null) {
+      return { found: true, value: nestedObj[stripped] };
+    }
+  }
+  return { found: false, value: undefined };
+}
+
 /**
- * Renders `{{field}}` placeholders using upstream typed answers and Flow inputs.
+ * Renders `{{field}}` (and `{{input.field}}`) placeholders using upstream typed answers and Flow inputs.
  * When `strict: true`, reports missing variables so callers can fail closed.
  */
 export function renderFlowTemplate(
@@ -352,8 +373,9 @@ export function renderFlowTemplate(
   if (!template.includes('{{')) return { text: template, missing: [] };
   const missing: string[] = [];
   const text = template.replace(TEMPLATE_VAR_RE, (whole, name: string) => {
-    if (Object.hasOwn(values, name) && values[name] !== undefined && values[name] !== null) {
-      return formatAnswerValueForTemplate(values[name]);
+    const resolved = resolveTemplateOrCheckValue(values, name);
+    if (resolved.found) {
+      return formatAnswerValueForTemplate(resolved.value);
     }
     if (!missing.includes(name)) missing.push(name);
     return options?.strict ? whole : '';
@@ -377,31 +399,74 @@ export interface FlowCheckClause {
 /** Disjunctive normal form: outer = OR groups, inner = AND clauses. */
 export type FlowCheckExpression = FlowCheckClause[][];
 
-const COMPARISON_RE = /^([A-Za-z_][A-Za-z0-9_]{0,39})\s*(!=|>=|<=|==|=|>|<)\s*([^\s=<>!].*)$/;
-const WORDED_RE = /^([A-Za-z_][A-Za-z0-9_]{0,39})\s+(contains|is not|is)\s+(.+)$/i;
-const BARE_RE = /^(not\s+)?([A-Za-z_][A-Za-z0-9_]{0,39})$/i;
+const COMPARISON_RE = /^(?:input\.)?([A-Za-z_][A-Za-z0-9_]{0,39})\s*(!==|!=|===|==|>=|<=|=|>|<)\s*([^\s=<>!].*)$/;
+const WORDED_RE = /^(?:input\.)?([A-Za-z_][A-Za-z0-9_]{0,39})\s+(contains|is not|is)\s+(.+)$/i;
+const BARE_RE = /^(not\s+|!\s*)?(?:input\.)?([A-Za-z_][A-Za-z0-9_]{0,39})$/i;
 
 function unquote(raw: string): string {
   const trimmed = raw.trim();
   return /^(["']).*\1$/.test(trimmed) ? trimmed.slice(1, -1) : trimmed;
 }
 
+function stripOuterParens(raw: string): string {
+  let s = raw.trim();
+  while (s.startsWith('(') && s.endsWith(')')) {
+    let depth = 0;
+    let quote: string | null = null;
+    let wrapsWhole = true;
+    for (let i = 0; i < s.length; i++) {
+      const ch = s[i] ?? '';
+      if (quote) {
+        if (ch === quote) quote = null;
+        continue;
+      }
+      if (ch === '"' || ch === "'") {
+        quote = ch;
+        continue;
+      }
+      if (ch === '(') depth++;
+      else if (ch === ')') {
+        depth--;
+        if (depth === 0 && i < s.length - 1) {
+          wrapsWhole = false;
+          break;
+        }
+      }
+    }
+    if (!wrapsWhole || depth !== 0) break;
+    s = s.slice(1, -1).trim();
+  }
+  return s;
+}
+
 function splitLogical(text: string, keyword: 'and' | 'or'): string[] {
   const parts: string[] = [];
   let quote: string | null = null;
+  let parenDepth = 0;
   let start = 0;
   const wordRe = new RegExp(`^\\s+${keyword}\\s+`, 'i');
+  const symbolRe = keyword === 'and' ? /^\s*&&\s*/ : /^\s*\|\|\s*/;
   for (let i = 0; i < text.length; i++) {
     const ch = text[i] ?? '';
     if (quote) {
       if (ch === quote) quote = null;
       continue;
     }
-    if ((ch === '"' || ch === "'") && (i === 0 || /[\s=<>!]/.test(text[i - 1] ?? ''))) {
+    if ((ch === '"' || ch === "'") && (i === 0 || /[\s=<>!(]/.test(text[i - 1] ?? ''))) {
       quote = ch;
       continue;
     }
-    const match = wordRe.exec(text.slice(i));
+    if (ch === '(') {
+      parenDepth++;
+      continue;
+    }
+    if (ch === ')') {
+      parenDepth = Math.max(0, parenDepth - 1);
+      continue;
+    }
+    if (parenDepth > 0) continue;
+    const slice = text.slice(i);
+    const match = wordRe.exec(slice) ?? symbolRe.exec(slice);
     if (match) {
       parts.push(text.slice(start, i).trim());
       i += match[0].length - 1;
@@ -412,14 +477,16 @@ function splitLogical(text: string, keyword: 'and' | 'or'): string[] {
   return parts.every(Boolean) ? parts : [];
 }
 
-function parseSingleClause(raw: string): FlowCheckClause | null {
+function parseSingleClause(rawInput: string): FlowCheckClause | null {
+  const raw = stripOuterParens(rawInput);
   const bare = BARE_RE.exec(raw);
   if (bare?.[2]) {
     return { name: bare[2], operator: bare[1] ? 'unset' : 'set', value: '' };
   }
   const cmp = COMPARISON_RE.exec(raw);
   if (cmp?.[1] && cmp[2] && cmp[3]) {
-    const op = cmp[2] === '==' ? '=' : (FLOW_CHECK_OPERATORS.find((k) => k === cmp[2]) ?? null);
+    const normalizedOp = cmp[2] === '===' || cmp[2] === '==' ? '=' : cmp[2] === '!==' ? '!=' : cmp[2];
+    const op = FLOW_CHECK_OPERATORS.find((k) => k === normalizedOp) ?? null;
     if (!op) return null;
     return { name: cmp[1], operator: op, value: unquote(cmp[3]) };
   }
@@ -435,16 +502,18 @@ function parseSingleClause(raw: string): FlowCheckClause | null {
 /**
  * Parses a deterministic condition expression such as:
  *   `score >= 80 and severity is not low`
+ *   `input.target === "news" || input.target === "analyst"`
  *   `approved = true or priority = high`
  * Returns `null` when the expression is natural language (which falls back to LLM evaluation).
  */
 export function parseFlowCheck(expr: string | undefined): FlowCheckExpression | null {
   if (!expr || !expr.trim()) return null;
-  const orGroups = splitLogical(expr.trim(), 'or');
+  const trimmed = stripOuterParens(expr.trim());
+  const orGroups = splitLogical(trimmed, 'or');
   if (orGroups.length === 0) return null;
   const parsed: FlowCheckExpression = [];
   for (const groupText of orGroups) {
-    const andParts = splitLogical(groupText, 'and');
+    const andParts = splitLogical(stripOuterParens(groupText), 'and');
     if (andParts.length === 0) return null;
     const clauses: FlowCheckClause[] = [];
     for (const part of andParts) {
@@ -477,7 +546,8 @@ function compareNumbers(op: FlowCheckOperator, left: number, right: number): boo
 }
 
 function evaluateClause(clause: FlowCheckClause, values: Readonly<Record<string, unknown>>): boolean {
-  const raw = Object.hasOwn(values, clause.name) ? values[clause.name] : undefined;
+  const resolved = resolveTemplateOrCheckValue(values, clause.name);
+  const raw = resolved.found ? resolved.value : undefined;
   if (clause.operator === 'set') return isValueSet(raw);
   if (clause.operator === 'unset') return !isValueSet(raw);
   // Fail-closed: missing value makes every comparison false (including !=).

@@ -881,11 +881,16 @@ export function createRemoteGateway(deps: RemoteGatewayDeps) {
       return res;
     }
 
-    if (action === 'remote.flowArchive' || action === 'remote.flowRestore') {
+    if (action === 'remote.flowArchive' || action === 'remote.flowRestore' || action === 'remote.flowDelete') {
       const flowId =
         typeof input.flowId === 'string' ? input.flowId.trim() : typeof input.id === 'string' ? input.id.trim() : '';
       if (!flowId) return { ok: false, error: { code: 'INVALID_INPUT', details: { field: 'flowId' } } };
-      const hostAct = action === 'remote.flowArchive' ? 'flows.archive' : 'flows.restore';
+      const hostAct =
+        action === 'remote.flowArchive'
+          ? 'flows.archive'
+          : action === 'remote.flowRestore'
+            ? 'flows.restore'
+            : 'flows.delete';
       const res = await deps.invokeHostAction(hostAct, {
         flowId,
         expectedVersion: input.expectedVersion,

@@ -40,6 +40,7 @@ export interface EntityActionsContextValue {
   exportFlowJson: (flowId: string) => void;
   openImportFlow: () => void;
   openArchiveFlow: (flowId: string) => void;
+  openDeleteFlow: (flowId: string) => void;
   openArchiveGroupChat: (groupChatId: string) => void;
   openDeleteGroupChat: (groupChatId: string) => void;
 }
@@ -81,6 +82,8 @@ export function EntityActionsProvider(
   const [editingFlowId, setEditingFlowId] = createSignal<string>();
   const [archivingFlowId, setArchivingFlowId] = createSignal<string>();
   const [archivingFlowError, setArchivingFlowError] = createSignal<unknown>();
+  const [deletingFlowId, setDeletingFlowId] = createSignal<string>();
+  const deleteFlowAction = createHostAction();
   const [importingFlow, setImportingFlow] = createSignal(false);
   const [importText, setImportText] = createSignal('');
 
@@ -163,6 +166,24 @@ export function EntityActionsProvider(
     );
   }
 
+  function openDeleteFlow(flowId: string) {
+    deleteFlowAction.clearError();
+    setDeletingFlowId(flowId);
+  }
+
+  function confirmDeleteFlow() {
+    const flow = findFlow(deletingFlowId());
+    if (!flow) return;
+    void deleteFlowAction.execute(
+      () => invoke('flows.delete', { id: flow.id, expectedVersion: flow.version }),
+      () => {
+        setDeletingFlowId(undefined);
+        refreshHostViews();
+        go('');
+      },
+    );
+  }
+
   function openDeleteGroupChat(groupChatId: string) {
     deleteGroupAction.clearError();
     setDeletingGroupId(groupChatId);
@@ -214,6 +235,7 @@ export function EntityActionsProvider(
       setImportingFlow(true);
     },
     openArchiveFlow: (flowId) => setArchivingFlowId(flowId),
+    openDeleteFlow,
     openArchiveGroupChat: (groupChatId) => setArchivingGroupId(groupChatId),
     openDeleteGroupChat,
   };
@@ -412,6 +434,37 @@ export function EntityActionsProvider(
                     refreshHostViews();
                   }}
                 />
+              </div>
+            </div>
+          </Modal>
+        )}
+      </Show>
+
+      {/* Delete Flow modal */}
+      <Show when={findFlow(deletingFlowId())}>
+        {(flow) => (
+          <Modal
+            title={t('desktop.flows.deleteFlow')}
+            onClose={() => {
+              deleteFlowAction.clearError();
+              setDeletingFlowId(undefined);
+            }}
+          >
+            <div class="live-stack">
+              <ErrorNotice error={deleteFlowAction.error()} />
+              <p>{t('desktop.flows.permanentlyDeleteFlowDesc', { name: flow().name })}</p>
+              <div class="dialog-footer-actions">
+                <Action
+                  onClick={() => {
+                    deleteFlowAction.clearError();
+                    setDeletingFlowId(undefined);
+                  }}
+                >
+                  {t('desktop.base.cancel')}
+                </Action>
+                <Action primary disabled={deleteFlowAction.pending()} onClick={confirmDeleteFlow}>
+                  {t('desktop.flows.deleteFlow')}
+                </Action>
               </div>
             </div>
           </Modal>

@@ -18,6 +18,8 @@ export const zhCNDesktopFlows = defineTranslation(enDesktopFlows, {
   'desktop.flows.approveContinuingThisFlow': '确认继续执行此流程？',
   'desktop.flows.archiveFlow': '归档流程',
   'desktop.flows.archiveThisFlowAndStop': '归档此流程并停止它后续的触发？',
+  'desktop.flows.deleteFlow': '删除流程',
+  'desktop.flows.permanentlyDeleteFlowDesc': '永久删除流程“{name}”及其版本历史与关联的定时任务？此操作无法撤销。',
   'desktop.flows.attention': '需关注',
   'desktop.flows.autoLayout': '一键自动排版',
   'desktop.flows.botCall': '助手调用',

@@ -739,10 +739,16 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
 
   // Automatically mark unread completed conversations as read when opened/viewed.
   createEffect(
-    () => ({
-      sid: selected(),
-      unread: session()?.runtimeSummary?.unreadDone ?? false,
-    }),
+    () => {
+      const cur = session();
+      const hasUnreadMessage = Boolean(
+        cur?.lastAssistantMessageAt && (!cur.lastReadAt || cur.lastAssistantMessageAt > cur.lastReadAt),
+      );
+      return {
+        sid: selected(),
+        unread: Boolean(cur?.runtimeSummary?.unreadDone) || hasUnreadMessage,
+      };
+    },
     ({ sid, unread }) => {
       if (!sid || !unread) return;
       void invoke('conversations.markRead', { botId: props.bot.id, sessionId: sid })

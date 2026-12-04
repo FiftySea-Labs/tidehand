@@ -17,6 +17,7 @@ export function resolveSandboxTempDir(): string {
 export interface ProcessSandboxOptions {
   workspacePath: string;
   extraWritableRoots?: readonly string[];
+  extraReadFilePaths?: readonly string[];
   allowNetwork?: boolean;
   dataRoot?: string;
   homeDir?: string;
@@ -118,6 +119,7 @@ export function buildMacosSeatbeltProfile(options: ProcessSandboxOptions): strin
   ].join(' ');
 
   const carvedReadRoots: string[] = [];
+  const carvedReadFiles: string[] = [];
   const carvedTraversalAncestors: string[] = [];
   if (options.dataRoot && dataRootReal) {
     const allowedInsideDataRoot = [options.workspacePath, ...(options.extraWritableRoots ?? [])];
@@ -131,9 +133,25 @@ export function buildMacosSeatbeltProfile(options: ProcessSandboxOptions): strin
         );
       }
     }
+    // Single-file read-only carve-outs (e.g. user-uploaded attachments for this run/session):
+    // grant `file-read*` strictly on the exact file literals and `file-read-metadata` only on
+    // ancestor directories so `cp`/`unzip` can traverse without permitting `ls` or sibling reads.
+    for (const fileCandidate of options.extraReadFilePaths ?? []) {
+      const candidateReal = resolveExisting(resolve(fileCandidate));
+      if (candidateReal !== dataRootReal && isPathInside(dataRootReal, candidateReal)) {
+        carvedReadFiles.push(...expandPathVariants(fileCandidate));
+        carvedTraversalAncestors.push(
+          ...ancestorDirsBetween(dataRootReal, candidateReal).flatMap(expandPathVariants),
+          ...ancestorDirsBetween(resolve(options.dataRoot), resolve(fileCandidate)).flatMap(expandPathVariants),
+        );
+      }
+    }
   }
   const carvedReadSubpaths = unique(carvedReadRoots)
     .map((p) => `(subpath ${sbplString(p)}) (literal ${sbplString(p)})`)
+    .join(' ');
+  const carvedReadFileLiterals = unique(carvedReadFiles)
+    .map((p) => `(literal ${sbplString(p)})`)
     .join(' ');
   const carvedMetadataExprs = unique(carvedTraversalAncestors)
     .map((p) => `(literal ${sbplString(p)})`)
@@ -149,6 +167,7 @@ export function buildMacosSeatbeltProfile(options: ProcessSandboxOptions): strin
     ...(deniedReadExprs ? [`(deny file-read* ${deniedReadExprs})`] : []),
     ...(carvedMetadataExprs ? [`(allow file-read-metadata ${carvedMetadataExprs})`] : []),
     ...(carvedReadSubpaths ? [`(allow file-read* ${carvedReadSubpaths})`] : []),
+    ...(carvedReadFileLiterals ? [`(allow file-read* ${carvedReadFileLiterals})`] : []),
     ...(options.allowNetwork === true ? [] : ['(deny network*)']),
     '',
   ];

@@ -12,7 +12,7 @@ import { extractPdfText } from './pdf-extract';
 import { isSensitiveWorkspacePath, type TurnChanges } from './turn-changes';
 import { readBoundedFile, within } from './skills';
 import { defineBuiltinTool, parseToolArguments, type BuiltinToolSpec } from './tool-registry';
-import { isExternalGroupChannel, isNonOwnerRun } from './trusted-policy';
+import { isExternalGroupChannel, isNonOwnerRun, isTrustedOwnerBypass } from './trusted-policy';
 
 const MAX_READ_BYTES = 64_000;
 const MAX_CONTROLLED_WRITE_BYTES = 2 * 1024 * 1024;
@@ -126,13 +126,121 @@ export function resolveExecutorWorkspace(
  * `allowWorkspaceWrite` and `permissionPolicy`), plus explicit folder grants and
  * run-scoped directory inputs.
  */
+export function getRunReadFilePaths(execution: Execution): string[] {
+  return Array.isArray(execution.prepared.metadata?.runReadFilePaths)
+    ? (execution.prepared.metadata.runReadFilePaths as string[]).filter((p): p is string => typeof p === 'string')
+    : [];
+}
+
+/**
+ * Blocks hard-protected OS credential stores and TideHand's internal dataRoot
+ * (SQLite DB, Vault, sibling BOT workspaces, other BOTs' attachments) while
+ * permitting the executor's own workspace and explicitly authorized run attachments.
+ */
+export function isProtectedExternalPath(
+  realPath: string,
+  dataRoot?: string,
+  ownWorkspacePath?: string,
+  allowedReadFilePaths: readonly string[] = [],
+): boolean {
+  for (const allowed of allowedReadFilePaths) {
+    try {
+      if (realpathSync(resolve(allowed)) === realPath) return false;
+    } catch {
+      // Ignore stale attachment path.
+    }
+  }
+  if (dataRoot) {
+    try {
+      const realDataRoot = realpathSync(dataRoot);
+      if (within(realDataRoot, realPath)) {
+        if (ownWorkspacePath) {
+          try {
+            if (within(realpathSync(ownWorkspacePath), realPath)) return false;
+          } catch {
+            // Fall through to block.
+          }
+        }
+        return true;
+      }
+    } catch {
+      // Ignore unavailable dataRoot.
+    }
+  }
+  const normalized = realPath.replace(/\\/g, '/');
+  const lowerSegments = normalized.toLowerCase().split('/').filter(Boolean);
+  for (let i = 0; i < lowerSegments.length - 1; i++) {
+    if (lowerSegments[i] === 'library' && lowerSegments[i + 1] === 'keychains') return true;
+  }
+  return isSensitiveWorkspacePath(normalized);
+}
+
+export function resolveRunReadFileTarget(
+  requested: string,
+  runReadFilePaths: readonly string[],
+): { realPath: string; matchedRoot: { root: string; label: string } } | undefined {
+  if (!runReadFilePaths.length || !isAbsolute(requested)) return undefined;
+  let candidateReal: string;
+  try {
+    candidateReal = realpathSync(resolve(requested));
+  } catch {
+    return undefined;
+  }
+  for (const allowed of runReadFilePaths) {
+    try {
+      if (realpathSync(resolve(allowed)) === candidateReal) {
+        return { realPath: candidateReal, matchedRoot: { root: dirname(candidateReal), label: 'attachments' } };
+      }
+    } catch {
+      // Ignore missing/stale blob path.
+    }
+  }
+  return undefined;
+}
+
+export function resolveTrustedExternalReadTarget(
+  requested: string,
+  ws: WorkspacePolicyInfo,
+  run: Run,
+  principalPolicy: PrincipalAclPolicy | undefined,
+  dataRoot: string | undefined,
+  runReadFilePaths: readonly string[] = [],
+): { realPath: string; matchedRoot: { root: string; label: string } } | undefined {
+  if (!isAbsolute(requested)) return undefined;
+  const nonOwner = isNonOwnerRun(run, principalPolicy);
+  const isGroupChannel = isExternalGroupChannel(run);
+  if (!isTrustedOwnerBypass(ws.policy, { isGroupChannel, nonOwnerRun: nonOwner })) return undefined;
+  let realPath: string;
+  try {
+    realPath = realpathSync(resolve(requested));
+  } catch {
+    throw new HostError('RESOURCE_UNREADABLE');
+  }
+  if (isProtectedExternalPath(realPath, dataRoot, ws.workspacePath, runReadFilePaths)) {
+    throw new HostError('SENSITIVE_PATH_BLOCKED');
+  }
+  const info = statSync(realPath);
+  const root = info.isDirectory() ? realPath : dirname(realPath);
+  return { realPath, matchedRoot: { root, label: basename(root) || root } };
+}
+
 export function hasWorkspaceReadAccess(
   run: Run,
   ws: WorkspacePolicyInfo,
   hasReadGrant: boolean,
   runDirs: readonly string[],
+  runReadFilePaths: readonly string[] = [],
+  principalPolicy?: PrincipalAclPolicy,
 ): boolean {
-  if (hasReadGrant || runDirs.length > 0) return true;
+  if (hasReadGrant || runDirs.length > 0 || runReadFilePaths.length > 0) return true;
+  if (
+    isTrustedOwnerBypass(ws.policy, {
+      isGroupChannel: isExternalGroupChannel(run),
+      nonOwnerRun: isNonOwnerRun(run, principalPolicy),
+    })
+  ) {
+    return true;
+  }
   if (ws.isEphemeralOutput) return Boolean(ws.readWorkspacePath);
   if (!ws.workspacePath) return false;
   return run.request.executor.kind === 'bot' || ws.policy !== 'ask';
@@ -430,21 +538,42 @@ export function executeReadFile(
   const runDirs = Array.isArray(execution.prepared.metadata?.runDirectoryPaths)
     ? (execution.prepared.metadata.runDirectoryPaths as string[])
     : [];
+  const runReadFilePaths = getRunReadFilePaths(execution);
   const roots = resolveAuthorizedReadRoots(execution.run, ws, activeGrants, runDirs);
   let target: { realPath: string; matchedRoot: { root: string; label: string } };
+  let isAttachmentRead = false;
   try {
     target = resolveScopedTarget(input.path, ws, roots);
   } catch (error) {
-    const codexSkillTarget =
-      error instanceof HostError && error.code === 'TOOL_PERMISSION_REQUIRED'
-        ? resolveCodexSystemSkillTarget(input.path, dataRoot)
-        : undefined;
-    if (!codexSkillTarget) throw error;
-    target = codexSkillTarget;
+    if (error instanceof HostError && error.code === 'TOOL_PERMISSION_REQUIRED') {
+      const attachmentTarget = resolveRunReadFileTarget(input.path, runReadFilePaths);
+      if (attachmentTarget) {
+        target = attachmentTarget;
+        isAttachmentRead = true;
+      } else {
+        const trustedTarget = resolveTrustedExternalReadTarget(
+          input.path,
+          ws,
+          execution.run,
+          principalPolicy,
+          dataRoot,
+          runReadFilePaths,
+        );
+        if (trustedTarget) {
+          target = trustedTarget;
+        } else {
+          const codexSkillTarget = resolveCodexSystemSkillTarget(input.path, dataRoot);
+          if (!codexSkillTarget) throw error;
+          target = codexSkillTarget;
+        }
+      }
+    } else {
+      throw error;
+    }
   }
   const { realPath, matchedRoot } = target;
   const rel = relative(matchedRoot.root, realPath).replace(/\\/g, '/');
-  if (!rel || rel.startsWith('..') || isSensitiveWorkspacePath(rel)) {
+  if (!rel || rel.startsWith('..') || (!isAttachmentRead && isSensitiveWorkspacePath(rel))) {
     throw new HostError('SENSITIVE_PATH_BLOCKED');
   }
 
@@ -563,20 +692,23 @@ export function executeReadImage(
   // has no bound workspace folder.
   if (runOutputDir) runDirs.push(runOutputDir);
 
-  // Also allow inspecting exact managed browser screenshots captured during THIS run only,
-  // preventing cross-session access to screenshots from unrelated runs or profiles.
-  let matchedScreenshotRealPath: string | undefined;
-  if (allowedScreenshotPaths.length > 0 && isAbsolute(input.path)) {
+  const runReadFilePaths = getRunReadFilePaths(execution);
+  const directAllowedFiles = [...allowedScreenshotPaths, ...runReadFilePaths];
+
+  // Also allow inspecting exact managed browser screenshots captured during THIS run
+  // and user-uploaded attachments bound to THIS run/session only.
+  let matchedDirectFileRealPath: string | undefined;
+  if (directAllowedFiles.length > 0 && isAbsolute(input.path)) {
     try {
       const candidateReal = realpathSync(resolve(input.path));
-      for (const allowedPath of allowedScreenshotPaths) {
+      for (const allowedPath of directAllowedFiles) {
         try {
           if (realpathSync(resolve(allowedPath)) === candidateReal) {
-            matchedScreenshotRealPath = candidateReal;
+            matchedDirectFileRealPath = candidateReal;
             break;
           }
         } catch {
-          // Ignore stale/deleted screenshot paths.
+          // Ignore stale/deleted paths.
         }
       }
     } catch {
@@ -586,15 +718,25 @@ export function executeReadImage(
 
   let realPath: string;
   let rel: string;
-  if (matchedScreenshotRealPath) {
-    realPath = matchedScreenshotRealPath;
+  if (matchedDirectFileRealPath) {
+    realPath = matchedDirectFileRealPath;
     rel = basename(realPath);
     if (!rel || isSensitiveWorkspacePath(rel)) {
       throw new HostError('SENSITIVE_PATH_BLOCKED');
     }
   } else {
     const roots = resolveAuthorizedReadRoots(execution.run, ws, activeGrants, runDirs);
-    const scoped = resolveScopedTarget(input.path, ws, roots);
+    let scoped: { realPath: string; matchedRoot: { root: string; label: string } };
+    try {
+      scoped = resolveScopedTarget(input.path, ws, roots);
+    } catch (error) {
+      const trustedTarget =
+        error instanceof HostError && error.code === 'TOOL_PERMISSION_REQUIRED'
+          ? resolveTrustedExternalReadTarget(input.path, ws, execution.run, principalPolicy, dataRoot, runReadFilePaths)
+          : undefined;
+      if (!trustedTarget) throw error;
+      scoped = trustedTarget;
+    }
     realPath = scoped.realPath;
     rel = relative(scoped.matchedRoot.root, realPath).replace(/\\/g, '/');
     if (!rel || rel.startsWith('..') || isSensitiveWorkspacePath(rel)) {
@@ -654,13 +796,32 @@ export function executeListFiles(
     ? (execution.prepared.metadata.runDirectoryPaths as string[])
     : [];
   const allRoots = resolveAuthorizedReadRoots(execution.run, ws, activeGrants, runDirs);
-  if (allRoots.length === 0) {
+  const runReadFilePaths = getRunReadFilePaths(execution);
+  if (allRoots.length === 0 && !input.directory) {
     return { roots: [], entries: [], truncated: false };
   }
 
   let scanRoots = allRoots;
   if (input.directory) {
-    const { realPath, matchedRoot } = resolveScopedTarget(input.directory, ws, allRoots);
+    let resolvedDir: { realPath: string; matchedRoot: { root: string; label: string } };
+    try {
+      resolvedDir = resolveScopedTarget(input.directory, ws, allRoots);
+    } catch (error) {
+      const trustedTarget =
+        error instanceof HostError && error.code === 'TOOL_PERMISSION_REQUIRED'
+          ? resolveTrustedExternalReadTarget(
+              input.directory,
+              ws,
+              execution.run,
+              principalPolicy,
+              dataRoot,
+              runReadFilePaths,
+            )
+          : undefined;
+      if (!trustedTarget) throw error;
+      resolvedDir = trustedTarget;
+    }
+    const { realPath, matchedRoot } = resolvedDir;
     if (!statSync(realPath).isDirectory()) {
       throw new HostError('INVALID_DIRECTORY', { field: 'directory' });
     }
@@ -869,13 +1030,25 @@ export function executeSearchFiles(
     ? (execution.prepared.metadata.runDirectoryPaths as string[])
     : [];
   const allRoots = resolveAuthorizedReadRoots(execution.run, ws, activeGrants, runDirs);
-  if (allRoots.length === 0) {
+  const runReadFilePaths = getRunReadFilePaths(execution);
+  if (allRoots.length === 0 && !input.path) {
     return { matches: [], truncated: false, engine: 'node' };
   }
 
   const targets: Array<{ root: string; label: string; startPath: string }> = [];
   if (input.path) {
-    const { realPath, matchedRoot } = resolveScopedTarget(input.path, ws, allRoots);
+    let resolvedTarget: { realPath: string; matchedRoot: { root: string; label: string } };
+    try {
+      resolvedTarget = resolveScopedTarget(input.path, ws, allRoots);
+    } catch (error) {
+      const trustedTarget =
+        error instanceof HostError && error.code === 'TOOL_PERMISSION_REQUIRED'
+          ? resolveTrustedExternalReadTarget(input.path, ws, execution.run, principalPolicy, dataRoot, runReadFilePaths)
+          : undefined;
+      if (!trustedTarget) throw error;
+      resolvedTarget = trustedTarget;
+    }
+    const { realPath, matchedRoot } = resolvedTarget;
     targets.push({ root: matchedRoot.root, label: matchedRoot.label, startPath: realPath });
   } else {
     for (const root of allRoots) {
@@ -1090,6 +1263,7 @@ export interface WorkspaceWriteApprovalPreview {
   fileExists: boolean;
   fileBytes: number;
   diffPreview?: FileDiffPreview;
+  external?: boolean;
 }
 
 const MAX_DIFF_PREVIEW_LINES = 8;
@@ -1147,7 +1321,7 @@ export async function executeWorkspaceWrite(
   }
 
   const candidate = isAbsolute(parsed.path) ? resolve(parsed.path) : resolve(realWorkspace, parsed.path);
-  if (!within(realWorkspace, candidate)) throw new HostError('RESOURCE_OUT_OF_SCOPE');
+  const nonOwner = isNonOwnerRun(execution.run, principalPolicy);
 
   // Verify nearest existing ancestor realpath (blocks symlink escape for new files too).
   let probe = existsSync(candidate) ? candidate : dirname(candidate);
@@ -1162,11 +1336,28 @@ export async function executeWorkspaceWrite(
   } catch {
     throw new HostError('RESOURCE_OUT_OF_SCOPE');
   }
-  if (!within(realWorkspace, realProbe)) throw new HostError('RESOURCE_OUT_OF_SCOPE');
-  const relPath = relative(realWorkspace, candidate).replace(/\\/g, '/');
-  if (!relPath || isSensitiveWorkspacePath(relPath)) throw new HostError('SENSITIVE_PATH_BLOCKED');
+  const resolvedTail = relative(probe, candidate);
+  const resolvedCandidate = resolvedTail ? resolve(realProbe, resolvedTail) : realProbe;
+  const isInsideWorkspace = within(realWorkspace, candidate) && within(realWorkspace, realProbe);
+
+  if (!isInsideWorkspace) {
+    // Only the local owner specifying an explicit absolute path may request approval to edit a file
+    // outside the bound workspace. Relative traversal, non-owner runs, and ephemeral Flow outputs stay hard-blocked.
+    if (!isAbsolute(parsed.path) || nonOwner || ws.isEphemeralOutput) {
+      throw new HostError('RESOURCE_OUT_OF_SCOPE');
+    }
+    if (isProtectedExternalPath(resolvedCandidate, dataRoot, realWorkspace)) {
+      throw new HostError('SENSITIVE_PATH_BLOCKED');
+    }
+  }
+
+  const displayPath = isInsideWorkspace ? relative(realWorkspace, candidate).replace(/\\/g, '/') : resolvedCandidate;
+  if (!displayPath || (isInsideWorkspace && isSensitiveWorkspacePath(displayPath))) {
+    throw new HostError('SENSITIVE_PATH_BLOCKED');
+  }
 
   const isGroupChannel = isExternalGroupChannel(execution.run);
+  const requiresApproval = !isInsideWorkspace || ws.policy === 'ask' || isGroupChannel;
 
   if (name === 'write_file') {
     const writeInput = parsed as z.infer<typeof writeFileSchema>;
@@ -1189,24 +1380,25 @@ export async function executeWorkspaceWrite(
         beforeLoaded = false;
       }
     }
-    if (ws.policy === 'ask' || isGroupChannel) {
+    if (requiresApproval) {
       // Never compute a misleading pure-add diff when overwriting an existing file larger than MAX_READ_BYTES.
       const diffPreview =
         beforeLoaded && bytes <= MAX_READ_BYTES
-          ? buildWorkspaceDiffPreview(relPath, before, writeInput.content)
+          ? buildWorkspaceDiffPreview(displayPath, before, writeInput.content)
           : undefined;
-      await approveWrite(relPath, {
+      await approveWrite(displayPath, {
         operation: fileExists ? 'edit' : 'create',
         fileExists,
         fileBytes: bytes,
         diffPreview,
+        ...(!isInsideWorkspace ? { external: true } : {}),
       });
     }
     intent();
-    if (!ws.isEphemeralOutput) turnChanges?.capturePreimage(execution.run.id, candidate);
+    if (isInsideWorkspace && !ws.isEphemeralOutput) turnChanges?.capturePreimage(execution.run.id, candidate);
     mkdirSync(dirname(candidate), { recursive: true });
     writeFileSync(candidate, writeInput.content, 'utf8');
-    return { ok: true, path: relPath, bytes };
+    return { ok: true, path: displayPath, bytes, ...(!isInsideWorkspace ? { external: true } : {}) };
   }
 
   const editInput = parsed as z.infer<typeof editFileSchema>;
@@ -1221,21 +1413,22 @@ export async function executeWorkspaceWrite(
   if (bytes > MAX_CONTROLLED_WRITE_BYTES) {
     throw new HostError('FILE_TOO_LARGE', { maxBytes: MAX_CONTROLLED_WRITE_BYTES });
   }
-  if (ws.policy === 'ask' || isGroupChannel) {
+  if (requiresApproval) {
     const currentBytes = Buffer.byteLength(current, 'utf8');
     const diffPreview =
       currentBytes <= MAX_READ_BYTES && bytes <= MAX_READ_BYTES
-        ? buildWorkspaceDiffPreview(relPath, current, next)
+        ? buildWorkspaceDiffPreview(displayPath, current, next)
         : undefined;
-    await approveWrite(relPath, {
+    await approveWrite(displayPath, {
       operation: 'edit',
       fileExists: true,
       fileBytes: bytes,
       diffPreview,
+      ...(!isInsideWorkspace ? { external: true } : {}),
     });
   }
   intent();
-  if (!ws.isEphemeralOutput) turnChanges?.capturePreimage(execution.run.id, candidate);
+  if (isInsideWorkspace && !ws.isEphemeralOutput) turnChanges?.capturePreimage(execution.run.id, candidate);
   writeFileSync(candidate, next, 'utf8');
-  return { ok: true, path: relPath, bytes };
+  return { ok: true, path: displayPath, bytes, ...(!isInsideWorkspace ? { external: true } : {}) };
 }

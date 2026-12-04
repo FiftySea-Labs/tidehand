@@ -1,5 +1,5 @@
 import { Portal } from '@solidjs/web';
-import { createEffect, createSignal, onCleanup, Show, type ParentProps } from 'solid-js';
+import { createEffect, createSignal, Show, type ParentProps } from 'solid-js';
 import { computeAnchoredMenuPosition, type MenuPosition } from './anchored-menu-position';
 
 const VIEWPORT_MARGIN = 8;
@@ -91,12 +91,12 @@ export function AnchoredMenuPortal(
       document.addEventListener('pointerdown', onPointerDown, true);
       window.addEventListener('scroll', onScroll, true);
       window.addEventListener('resize', onResize);
-      onCleanup(() => {
+      return () => {
         cancelAnimationFrame(raf);
         document.removeEventListener('pointerdown', onPointerDown, true);
         window.removeEventListener('scroll', onScroll, true);
         window.removeEventListener('resize', onResize);
-      });
+      };
     },
   );
 

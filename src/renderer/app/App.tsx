@@ -545,6 +545,45 @@ export function App() {
     }
     return keys;
   });
+  const [seenAtByKey, setSeenAtByKey] = createSignal<ReadonlyMap<string, number>>(new Map());
+  const selectedEntityKey = createMemo(() =>
+    selectedBot()
+      ? `bot:${selectedBot()}`
+      : selectedGroupChat()
+        ? `group:${selectedGroupChat()}`
+        : selectedFlow()
+          ? `flow:${selectedFlow()}`
+          : undefined,
+  );
+  // Advance the viewed watermark for the currently open BOT / Flow / Group Chat whenever the user
+  // selects it or a run finishes while it is open, so the green "done" dot never reappears after
+  // switching away until a genuinely new run finishes.
+  createEffect(
+    () => ({
+      key: selectedEntityKey(),
+      runs: liveRuns.data() ?? [],
+    }),
+    ({ key, runs }) => {
+      if (!key) return;
+      let latestEnded = 0;
+      for (const run of runs) {
+        const runKey =
+          run.request.trigger === 'group_message' && typeof run.request.target.groupChatId === 'string'
+            ? `group:${run.request.target.groupChatId}`
+            : `${run.request.executor.kind}:${run.request.executor.id}`;
+        if (runKey !== key) continue;
+        const ts = run.endedAt ?? run.createdAt ?? 0;
+        if (ts > latestEnded) latestEnded = ts;
+      }
+      const watermark = Math.max(Date.now(), latestEnded);
+      setSeenAtByKey((prev) => {
+        if ((prev.get(key) ?? 0) >= watermark) return prev;
+        const next = new Map(prev);
+        next.set(key, watermark);
+        return next;
+      });
+    },
+  );
   const entityStates = createMemo<ReadonlyMap<string, AvatarLiveState>>(() => {
     if (!desktop) {
       const previewMap = new Map<string, AvatarLiveState>();
@@ -562,13 +601,7 @@ export function App() {
       }
       return previewMap;
     }
-    const selectedKey = selectedBot()
-      ? `bot:${selectedBot()}`
-      : selectedGroupChat()
-        ? `group:${selectedGroupChat()}`
-        : selectedFlow()
-          ? `flow:${selectedFlow()}`
-          : undefined;
+    const selectedKey = selectedEntityKey();
     const remoteEntry =
       activeHostId() === 'local' ? undefined : remoteHosts().find((entry) => entry.hostId === activeHostId());
     return computeEntityAvatarStates({
@@ -578,6 +611,7 @@ export function App() {
       flows: liveFlows.data() ?? [],
       groupChats: activeGroupChats(),
       selectedKey,
+      seenAtByKey: seenAtByKey(),
       hostOnline: remoteEntry ? remoteEntry.connectionState.kind === 'online' : true,
     });
   });

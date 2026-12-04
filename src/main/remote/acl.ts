@@ -1223,6 +1223,7 @@ export function createRemoteAclEnforcer(params: {
       case 'remote.flowSave':
       case 'remote.flowArchive':
       case 'remote.flowRestore':
+      case 'remote.flowDelete':
       case 'remote.scheduleSave':
       case 'remote.scheduleDelete':
       case 'memory.candidates':

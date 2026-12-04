@@ -30,6 +30,7 @@ export function ScheduleEditor(props: {
   defaultSessionId?: string;
   lockOwner?: boolean;
   onSave: (rule: Schedule) => void;
+  onDelete?: (rule: Schedule) => void;
 }) {
   const { t, language } = usePreferences();
   // Enforce strict owner === target: normalize legacy cross-owned schedules to their actual target.
@@ -175,9 +176,63 @@ export function ScheduleEditor(props: {
     setValues({});
   }
 
+  const [confirmingDelete, setConfirmingDelete] = createSignal(false);
+  const deleteAction = createHostAction();
+
+  function confirmDeleteSchedule() {
+    const existing = props.existing;
+    if (!existing || deleteAction.pending()) return;
+    void deleteAction.execute(
+      () => invoke('schedules.delete', { id: existing.id, expectedVersion: existing.version }),
+      () => {
+        setConfirmingDelete(false);
+        props.onDelete?.(existing);
+      },
+    );
+  }
+
   return (
     <LiveForm
-      disabled={!ready()}
+      disabled={!ready() || deleteAction.pending()}
+      footerStart={
+        props.existing && props.onDelete ? (
+          <Show
+            when={confirmingDelete()}
+            fallback={
+              <button
+                type="button"
+                class="action danger-link"
+                disabled={deleteAction.pending()}
+                onClick={() => {
+                  deleteAction.clearError();
+                  setConfirmingDelete(true);
+                }}
+              >
+                {t('attention.intent.deleteSchedule')}
+              </button>
+            }
+          >
+            <div class="actions">
+              <button
+                type="button"
+                class="action"
+                disabled={deleteAction.pending()}
+                onClick={() => setConfirmingDelete(false)}
+              >
+                {t('common.action.cancel')}
+              </button>
+              <button
+                type="button"
+                class="action primary"
+                disabled={deleteAction.pending()}
+                onClick={confirmDeleteSchedule}
+              >
+                {deleteAction.pending() ? t('errors.ui.working') : t('common.action.confirm')}
+              </button>
+            </div>
+          </Show>
+        ) : undefined
+      }
       onSubmit={() =>
         invoke<Schedule>('schedules.save', {
           id: props.existing?.id,
@@ -430,6 +485,7 @@ export function ScheduleEditor(props: {
         selection={modelOverride()}
         onChange={setModelOverride}
       />
+      <ErrorNotice error={deleteAction.error()} />
     </LiveForm>
   );
 }

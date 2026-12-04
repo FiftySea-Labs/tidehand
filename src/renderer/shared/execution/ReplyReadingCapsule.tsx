@@ -112,10 +112,10 @@ export function ReplyReadingCapsule(props: { guide: ConversationNavGuide; varian
     };
     window.addEventListener('pointerdown', onPointerDown, true);
     window.addEventListener('keydown', onKeyDown, true);
-    onCleanup(() => {
+    return () => {
       window.removeEventListener('pointerdown', onPointerDown, true);
       window.removeEventListener('keydown', onKeyDown, true);
-    });
+    };
   });
 
   // Focus the active section item when opening the menu.
