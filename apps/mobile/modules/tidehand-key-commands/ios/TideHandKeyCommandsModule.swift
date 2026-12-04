@@ -155,8 +155,8 @@ public final class TideHandKeyCommandHostView: ExpoView {
         propertyList: spec.id
       )
       // Only request priority over system behavior for explicit Command-modified shortcuts;
-      // never steal unmodified Escape from CJK / kana IME candidate composition.
-      if #available(iOS 15.0, *), !spec.modifiers.isEmpty {
+      // never steal unmodified Escape from IME composition or Option+Up/Down from text editors.
+      if #available(iOS 15.0, *), !spec.modifiers.isEmpty && spec.modifiers.contains(.command) {
         cmd.wantsPriorityOverSystemBehavior = true
       }
       return cmd
@@ -166,6 +166,11 @@ public final class TideHandKeyCommandHostView: ExpoView {
   @objc private func handleKeyCommand(_ sender: UIKeyCommand) {
     guard let commandId = sender.propertyList as? String else { return }
     if commandId == "escape" && hasActiveMarkedText() {
+      return
+    }
+    if (commandId == "prevTurn" || commandId == "nextTurn"),
+       let hostWindow = window,
+       Self.findActiveTextInput(in: hostWindow) != nil {
       return
     }
     onKeyCommand(["command": commandId])

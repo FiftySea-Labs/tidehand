@@ -1023,6 +1023,7 @@ export default function BotChatScreen() {
     (ev: NativeSyntheticEvent<NativeScrollEvent>) => {
       if (initialScrollRef.current.isSettling()) {
         nearBottomRef.current = true;
+        chatNav.onScroll(ev, { wake: false });
         return;
       }
       const { contentOffset, contentSize, layoutMeasurement } = ev.nativeEvent;
@@ -1761,19 +1762,19 @@ export default function BotChatScreen() {
   useKeyCommand(
     'prevTurn',
     () => {
-      if (!isFocused || anyModalOpen || chatNav.getSheetState().open) return false;
+      if (!isFocused || anyModalOpen || composerFocused || chatNav.getSheetState().open) return false;
       return chatNav.stepTurn(-1);
     },
-    isFocused && !anyModalOpen,
+    isFocused && !anyModalOpen && !composerFocused,
   );
 
   useKeyCommand(
     'nextTurn',
     () => {
-      if (!isFocused || anyModalOpen || chatNav.getSheetState().open) return false;
+      if (!isFocused || anyModalOpen || composerFocused || chatNav.getSheetState().open) return false;
       return chatNav.stepTurn(1);
     },
-    isFocused && !anyModalOpen,
+    isFocused && !anyModalOpen && !composerFocused,
   );
 
   useKeyCommand(

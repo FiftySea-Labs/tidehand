@@ -14,6 +14,7 @@ import {
   READING_LINE_SLACK_PX,
   READING_PILL_GAP_PX,
   READING_TAIL_EXIT_PX,
+  stripInlineMarkdownForOutline,
   TURN_NAV_ACTIVE_FUDGE_PX,
   TURN_NAV_JUMP_TOP_OFFSET_PX,
   TURN_NAV_MIN_ENTRIES,
@@ -91,20 +92,6 @@ export interface ComputeMobileChatNavInput {
   readonly nowMs?: number;
 }
 
-function stripInlineHeadingSyntax(raw: string): string {
-  return raw
-    .replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1')
-    .replace(/\[([^\]]*)\]\([^)]*\)/g, '$1')
-    .replace(/`([^`]+)`/g, '$1')
-    .replace(/\*\*([^*]+)\*\*/g, '$1')
-    .replace(/__([^_]+)__/g, '$1')
-    .replace(/(^|[\s(])\*([^*]+)\*(?=[\s).,!?:;]|$)/g, '$1$2')
-    .replace(/~~([^~]+)~~/g, '$1')
-    .replace(/\$([^$\n]+)\$/g, '$1')
-    .replace(/\s+/g, ' ')
-    .trim();
-}
-
 /**
  * Extracts a normalized H1-H4 outline directly from parsed mobile rich blocks so every
  * `OutlineEntry.blockIndex` maps 1:1 to the rendered block index in `RichMessageContent`.
@@ -114,7 +101,7 @@ export function extractRichBlockOutline(blocks: readonly RichContentBlock[]): Ou
   for (let i = 0; i < blocks.length; i += 1) {
     const block = blocks[i];
     if (block?.kind !== 'heading') continue;
-    const text = stripInlineHeadingSyntax(block.text);
+    const text = stripInlineMarkdownForOutline(block.text);
     if (!text) continue;
     raw.push({
       level: block.level,
@@ -246,21 +233,9 @@ export function computeMobileChatNavState(input: ComputeMobileChatNavInput): Mob
     }
   }
 
-  // Soft keyboard active -> hide contextual pill completely while keeping turn index accurate.
-  if (keyboardVisible) {
-    return {
-      pillMode: 'hidden',
-      activeMessageId: null,
-      activeMessageIndex: -1,
-      activeOutline: [],
-      activeSectionIndex: -1,
-      activeTurnIndex,
-      totalTurns,
-      canShowTurns,
-    };
-  }
-
   // Layer 1: Check whether an unfolded completed assistant message spans past the reading band.
+  // Always compute activeOutline/activeSectionIndex even when the keyboard is visible so
+  // Shift+Cmd+O can still open the Outline tab; only the floating contextual pill is hidden.
   const pillBottomInContent = bandTop + MOBILE_NAV_PILL_GAP + MOBILE_NAV_PILL_HEIGHT;
   const readingLineY = pillBottomInContent + READING_LINE_SLACK_PX;
 
@@ -312,7 +287,7 @@ export function computeMobileChatNavState(input: ComputeMobileChatNavInput): Mob
     }
 
     return {
-      pillMode: hasOutline ? 'reply-outline' : 'reply-top',
+      pillMode: keyboardVisible ? 'hidden' : hasOutline ? 'reply-outline' : 'reply-top',
       activeMessageId: activeReply.id,
       activeMessageIndex: activeReply.index,
       activeOutline: activeReply.outline,
@@ -328,7 +303,7 @@ export function computeMobileChatNavState(input: ComputeMobileChatNavInput): Mob
   const distanceFromBottom = effectiveContentHeight - (scrollY + viewportHeight);
   const awayFromBottom = distanceFromBottom > MOBILE_NAV_BOTTOM_THRESHOLD;
 
-  if (canShowTurns && activeTurnIndex >= 0 && awayFromBottom && turnPillAwake) {
+  if (!keyboardVisible && canShowTurns && activeTurnIndex >= 0 && awayFromBottom && turnPillAwake) {
     return {
       pillMode: 'turn-index',
       activeMessageId: null,

@@ -503,7 +503,7 @@ export function parseRichBlocks(markdown: string): RichContentBlock[] {
       continue;
     }
 
-    const heading = /^(#{1,4})\s+(.+)$/.exec(line);
+    const heading = /^\s{0,3}(#{1,4})\s+(.+)$/.exec(line);
     if (heading) {
       const cleaned = heading[2]!.trim().replace(/\s+#+\s*$/, '');
       if (cleaned.length > 0) {
@@ -560,7 +560,7 @@ export function parseRichBlocks(markdown: string): RichContentBlock[] {
       !/^```/.test(lines[i]!) &&
       !/^\s*\$\$/.test(lines[i]!) &&
       !/^\s*(?:-{3,}|\*{3,}|_{3,})\s*$/.test(lines[i]!) &&
-      !/^#{1,4}\s+/.test(lines[i]!) &&
+      !/^\s{0,3}#{1,4}\s+/.test(lines[i]!) &&
       !/^\s*>\s?/.test(lines[i]!) &&
       !/^\s*[-*+]\s+/.test(lines[i]!) &&
       !/^\s*\d+[.)]\s+/.test(lines[i]!) &&

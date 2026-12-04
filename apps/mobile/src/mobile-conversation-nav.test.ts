@@ -147,7 +147,8 @@ test('Mobile Nav (Layer 1): contextual outline pill visibility, section tracking
   });
   assert.equal(folded.pillMode, 'hidden');
 
-  // Soft keyboard open suppresses the capsule completely while preserving activeTurnIndex.
+  // Soft keyboard open hides the floating capsule while preserving activeTurnIndex and activeOutline
+  // so Shift+Cmd+O can still open the Outline tab on iPad with a hardware keyboard attached.
   const keyboardOpen = computeMobileChatNavState({
     ...baseInput,
     scrollY: 600,
@@ -155,6 +156,9 @@ test('Mobile Nav (Layer 1): contextual outline pill visibility, section tracking
   });
   assert.equal(keyboardOpen.pillMode, 'hidden');
   assert.equal(keyboardOpen.activeTurnIndex, 0);
+  assert.equal(keyboardOpen.activeMessageId, 'a1');
+  assert.equal(keyboardOpen.activeOutline.length, 3);
+  assert.equal(keyboardOpen.activeSectionIndex, 1);
 
   // Optimistic jump lock overrides active section cleanly until expiry.
   const locked = computeMobileChatNavState({
@@ -250,6 +254,18 @@ test('Mobile Nav (Jump Math & InitialScrollGuard): viewOffset math and cancellin
   assert.equal(fallback.measured, false);
   assert.equal(fallback.offset, 630);
 
+  // CommonMark 0-3 leading spaces on ATX headings are parsed consistently with composer-kit.
+  const indentedOutline = extractRichBlockOutline(
+    parseRichBlocks('  ## Indented First\nBody\n   ### Indented `Second` $O(n)$\nMore'),
+  );
+  assert.deepEqual(
+    indentedOutline.map(({ level, depth, text }) => ({ level, depth, text })),
+    [
+      { level: 2, depth: 0, text: 'Indented First' },
+      { level: 3, depth: 1, text: 'Indented Second O(n)' },
+    ],
+  );
+
   // Navigation cancels initial bottom settlement so LegendList does not yank back down.
   const tracker = createInitialBottomScrollTracker();
   assert.equal(tracker.onMessagesChange('bot1:s1', 12, 1_000), true);
@@ -293,6 +309,8 @@ test('Mobile Nav (Integration & Hardware Keys): keyboard commands, screens, and 
   assert.ok(swiftSrc.includes('"prevTurn"'));
   assert.ok(swiftSrc.includes('"nextTurn"'));
   assert.ok(swiftSrc.includes('"toggleOutline"'));
+  assert.ok(swiftSrc.includes('spec.modifiers.contains(.command)'));
+  assert.ok(swiftSrc.includes('Self.findActiveTextInput(in: hostWindow) != nil'));
 
   const kotlinSrc = fs.readFileSync(
     path.join(
@@ -304,18 +322,26 @@ test('Mobile Nav (Integration & Hardware Keys): keyboard commands, screens, and 
   assert.ok(kotlinSrc.includes('"prevTurn"'));
   assert.ok(kotlinSrc.includes('"nextTurn"'));
   assert.ok(kotlinSrc.includes('"toggleOutline"'));
+  assert.ok(kotlinSrc.includes('attachedWindow?.currentFocus is EditText'));
 
   const botScreen = fs.readFileSync(path.join(mobileRoot, 'app/bots/[botId]/index.tsx'), 'utf8');
   assert.ok(botScreen.includes('useMobileChatNavigation'));
   assert.ok(botScreen.includes('<MobileChatNavPill'));
   assert.ok(botScreen.includes('<ChatNavigationSheet'));
   assert.ok(botScreen.includes("'toggleOutline'"));
+  assert.ok(botScreen.includes('chatNav.onScroll(ev, { wake: false })'));
+  assert.ok(botScreen.includes('isFocused && !anyModalOpen && !composerFocused'));
 
   const groupScreen = fs.readFileSync(path.join(mobileRoot, 'app/groups/[groupId]/index.tsx'), 'utf8');
   assert.ok(groupScreen.includes('useMobileChatNavigation'));
   assert.ok(groupScreen.includes('<MobileChatNavPill'));
   assert.ok(groupScreen.includes('<ChatNavigationSheet'));
   assert.ok(groupScreen.includes("'toggleOutline'"));
+  assert.ok(groupScreen.includes('chatNav.onScroll(e, { wake: false })'));
+  assert.ok(groupScreen.includes('isFocused && !anyModalOpen && !composerFocused'));
+
+  const navModelSrc = fs.readFileSync(path.join(mobileRoot, 'src/features/bots/mobileChatNavigationModel.ts'), 'utf8');
+  assert.ok(navModelSrc.includes('stripInlineMarkdownForOutline'));
 
   // Theme token discipline: zero raw hex color literals in new navigation components.
   for (const rel of ['src/components/MobileChatNavPill.tsx', 'src/components/ChatNavigationSheet.tsx']) {

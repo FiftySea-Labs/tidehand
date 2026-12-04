@@ -58,7 +58,7 @@ export interface MobileChatNavController {
   onHeadingLayout: (messageId: string, blockIndex: number, y: number) => void;
   onMessageFoldChange: (messageId: string, folded: boolean) => void;
   onListHeaderLayout: (height: number) => void;
-  onScroll: (ev: NativeSyntheticEvent<NativeScrollEvent>) => void;
+  onScroll: (ev: NativeSyntheticEvent<NativeScrollEvent>, options?: { wake?: boolean }) => void;
   onScrollBeginDrag: () => void;
   /** Navigation & sheet actions. */
   openSheet: (preferredTab?: MobileNavSheetTab) => void;
@@ -389,14 +389,16 @@ export function useMobileChatNavigation(options: UseMobileChatNavigationOptions)
   );
 
   const onScroll = useCallback(
-    (ev: NativeSyntheticEvent<NativeScrollEvent>) => {
+    (ev: NativeSyntheticEvent<NativeScrollEvent>, options?: { wake?: boolean }) => {
       const { contentOffset, contentSize, layoutMeasurement } = ev.nativeEvent;
       scrollMetricsRef.current = {
         scrollY: Math.max(0, contentOffset.y),
         viewportHeight: layoutMeasurement.height,
         contentHeight: contentSize.height,
       };
-      wakeTurnPill();
+      if (options?.wake !== false) {
+        wakeTurnPill();
+      }
       scheduleRecompute();
     },
     [scheduleRecompute, wakeTurnPill],

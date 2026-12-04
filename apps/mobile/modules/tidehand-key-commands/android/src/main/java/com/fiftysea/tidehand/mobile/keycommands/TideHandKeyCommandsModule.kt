@@ -13,6 +13,7 @@ import android.view.View
 import android.view.Window
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
+import android.widget.EditText
 import expo.modules.kotlin.AppContext
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
@@ -183,6 +184,9 @@ class TideHandKeyCommandHostView(
 
   private fun handleWindowKeyEvent(event: KeyEvent): Boolean {
     val command = resolveHardwareKeyCommand(event, modalOnly = false) ?: return false
+    if ((command == "prevTurn" || command == "nextTurn") && attachedWindow?.currentFocus is EditText) {
+      return false
+    }
     onKeyCommand(mapOf("command" to command))
     return command != "escape"
   }

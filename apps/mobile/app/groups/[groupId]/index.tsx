@@ -622,6 +622,7 @@ export default function GroupChatScreen() {
   const [refreshing, setRefreshing] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [voiceListening, setVoiceListening] = useState(false);
+  const [composerFocused, setComposerFocused] = useState(false);
 
   const listRef = useRef<LegendListRef | null>(null);
   const inputRef = useRef<TextInput | null>(null);
@@ -839,6 +840,12 @@ export default function GroupChatScreen() {
 
   const anyModalOpen = showInspector || Boolean(actionMsg);
   const chatKeyboardHeight = useKeyboardHeight(!anyModalOpen);
+
+  useEffect(() => {
+    if (anyModalOpen && composerFocused) {
+      setComposerFocused(false);
+    }
+  }, [anyModalOpen, composerFocused]);
   const modalTransitionRef = useRef(createModalTransitionController());
   const [retainedActionMsg, clearRetainedActionMsg] = useRetainedModalValue(actionMsg);
   useEffect(() => {
@@ -903,6 +910,7 @@ export default function GroupChatScreen() {
     (e: NativeSyntheticEvent<NativeScrollEvent>) => {
       if (initialScrollRef.current.isSettling()) {
         nearBottomRef.current = true;
+        chatNav.onScroll(e, { wake: false });
         return;
       }
       const { contentOffset, contentSize, layoutMeasurement } = e.nativeEvent;
@@ -1053,19 +1061,19 @@ export default function GroupChatScreen() {
   useKeyCommand(
     'prevTurn',
     () => {
-      if (!isFocused || anyModalOpen || chatNav.getSheetState().open) return false;
+      if (!isFocused || anyModalOpen || composerFocused || chatNav.getSheetState().open) return false;
       return chatNav.stepTurn(-1);
     },
-    isFocused && !anyModalOpen,
+    isFocused && !anyModalOpen && !composerFocused,
   );
 
   useKeyCommand(
     'nextTurn',
     () => {
-      if (!isFocused || anyModalOpen || chatNav.getSheetState().open) return false;
+      if (!isFocused || anyModalOpen || composerFocused || chatNav.getSheetState().open) return false;
       return chatNav.stepTurn(1);
     },
-    isFocused && !anyModalOpen,
+    isFocused && !anyModalOpen && !composerFocused,
   );
 
   useKeyCommand(
@@ -1343,6 +1351,8 @@ export default function GroupChatScreen() {
                   ref={inputRef}
                   value={composerKit.trackedMentions.length === 0 ? draft : undefined}
                   style={[styles.input, { color: theme.colors.text, fontSize: theme.typography.base + 1 }]}
+                  onFocus={() => setComposerFocused(true)}
+                  onBlur={() => setComposerFocused(false)}
                   onChangeText={composerKit.onChangeText}
                   onSelectionChange={(e) => {
                     const { start, end } = e.nativeEvent.selection;
