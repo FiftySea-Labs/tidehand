@@ -286,11 +286,29 @@ function parseNpmIntegrity(raw: unknown): string | undefined {
   return /^(?:sha512|sha256)-[A-Za-z0-9+/=]{43,128}$/u.test(trimmed) ? trimmed : undefined;
 }
 
-function isTrustedNpmTarballUrl(raw: unknown): raw is string {
+const MAX_DYNAMIC_DOWNLOAD_BYTES = 512 * 1024 * 1024;
+const MAX_DYNAMIC_EXPANDED_BYTES = 1024 * 1024 * 1024;
+
+function isTrustedNpmTarballUrl(raw: unknown, expectedPackage?: string): raw is string {
   if (typeof raw !== 'string') return false;
   try {
     const parsed = new URL(raw);
-    return parsed.protocol === 'https:' && parsed.hostname === 'registry.npmjs.org' && !parsed.port;
+    if (
+      parsed.protocol !== 'https:' ||
+      parsed.hostname !== 'registry.npmjs.org' ||
+      parsed.port ||
+      parsed.username ||
+      parsed.password
+    ) {
+      return false;
+    }
+    if (expectedPackage) {
+      const expectedPrefix = `/${expectedPackage}/-/`;
+      if (!parsed.pathname.startsWith(expectedPrefix) || !parsed.pathname.endsWith('.tgz')) {
+        return false;
+      }
+    }
+    return true;
   } catch {
     return false;
   }
@@ -776,19 +794,23 @@ export function createRuntimeUpdateService(options: RuntimeUpdateServiceOptions)
             const tarball = pkgData.dist?.tarball;
             const integrity = parseNpmIntegrity(pkgData.dist?.integrity);
             const unpackedSize =
-              typeof pkgData.dist?.unpackedSize === 'number' && pkgData.dist.unpackedSize > 0
+              typeof pkgData.dist?.unpackedSize === 'number' &&
+              Number.isFinite(pkgData.dist.unpackedSize) &&
+              pkgData.dist.unpackedSize > 0
                 ? pkgData.dist.unpackedSize
                 : undefined;
-            if (isTrustedNpmTarballUrl(tarball) && integrity) {
+            if (isTrustedNpmTarballUrl(tarball, platformPkg) && integrity) {
               const pinnedForId = isManagedRuntime(id) ? pinnedAssets?.[id] : undefined;
               const baseDownload = pinnedForId?.downloadBytes ?? 140_000_000;
-              const maxDownloadBytes = Math.max(
-                220_000_000,
-                baseDownload * 2,
-                unpackedSize ? Math.ceil(unpackedSize * 1.1) : 0,
+              const maxDownloadBytes = Math.min(
+                MAX_DYNAMIC_DOWNLOAD_BYTES,
+                Math.max(220_000_000, baseDownload * 2, unpackedSize ? Math.ceil(unpackedSize * 1.1) : 0),
               );
               const expandedLimit = unpackedSize
-                ? Math.max(pinnedForId?.expandedLimit ?? 280_000_000, Math.ceil(unpackedSize * 1.35))
+                ? Math.min(
+                    MAX_DYNAMIC_EXPANDED_BYTES,
+                    Math.max(pinnedForId?.expandedLimit ?? 280_000_000, Math.ceil(unpackedSize * 1.35)),
+                  )
                 : undefined;
               dynamicAsset = {
                 version: latestVersion,
@@ -1057,6 +1079,7 @@ export function createRuntimeUpdateService(options: RuntimeUpdateServiceOptions)
     const existing = upstreamCache.get(id);
     if (!existing?.dynamicAsset) {
       let timer: ReturnType<typeof setTimeout> | undefined;
+      let onAbort: (() => void) | undefined;
       try {
         const timeoutPromise = new Promise<'timeout'>((resolve) => {
           timer = setTimeout(() => resolve('timeout'), timeoutMs);
@@ -1064,8 +1087,12 @@ export function createRuntimeUpdateService(options: RuntimeUpdateServiceOptions)
         });
         const abortPromise = signal
           ? new Promise<'aborted'>((resolve) => {
-              if (signal.aborted) resolve('aborted');
-              else signal.addEventListener('abort', () => resolve('aborted'), { once: true });
+              if (signal.aborted) {
+                resolve('aborted');
+                return;
+              }
+              onAbort = () => resolve('aborted');
+              signal.addEventListener('abort', onAbort, { once: true });
             })
           : undefined;
         await Promise.race([
@@ -1077,6 +1104,7 @@ export function createRuntimeUpdateService(options: RuntimeUpdateServiceOptions)
         // Ignore upstream probe failures; caller falls back to pinned baseline.
       } finally {
         if (timer) clearTimeout(timer);
+        if (signal && onAbort) signal.removeEventListener('abort', onAbort);
       }
     }
 

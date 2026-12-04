@@ -298,6 +298,17 @@ export function createRuntimeManager(options: Options) {
 
     try {
       return await withInstallLock(root, signal, async () => {
+        // Re-check active managed runtime after acquiring the lock so a concurrent
+        // install or upgrade (e.g. from the Runtime Update Center) is reused rather
+        // than overwritten back to the pinned baseline.
+        const lockedActive = await resolveActiveManagedPath(kind);
+        if (lockedActive) {
+          const lockedAsset = effectiveActiveAsset(root, asset, lockedActive);
+          const lockedVersion = await usableVersion(lockedActive.path, true, lockedAsset);
+          if (lockedVersion) {
+            return { path: lockedActive.path, source: 'managed', version: lockedVersion };
+          }
+        }
         if (latestAsset) {
           try {
             return await installSingleCandidate(latestAsset);

@@ -632,7 +632,6 @@ export async function dispatch(
         continue;
       }
       const diagDetails = pickDiagnosticDetails(error);
-      if (diagDetails) lastErrorDetails = diagDetails;
       if (!sent || (outcome === 'unexecuted' && !accepted && !output && !effect)) {
         execution.phase(attemptId, 'rejected_unexecuted', { code, sent });
         lastFailedCandidate = candidate;
@@ -656,6 +655,7 @@ export async function dispatch(
           throw new HostError(code, Object.keys(combinedDetails).length > 0 ? combinedDetails : undefined);
         }
         terminalCode = code;
+        lastErrorDetails = diagDetails;
         if (code === 'MODEL_UPSTREAM_TEMPORARY' && outcome === 'unexecuted' && !retried.has(candidate.key)) {
           retried.add(candidate.key);
           retry = next;

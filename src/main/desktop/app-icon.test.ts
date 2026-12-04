@@ -238,15 +238,19 @@ test('macOS packaged controller persists custom icon, coalesces rapid switches, 
   await controller.flushPendingPersistence();
   assert.deepEqual(persisted, ['/res/app-icons/porcelain-dock.png', '/res/app-icons/coral-dock.png', null]);
 
-  // Cold startup with default preference when a stale custom icon exists clears it automatically.
+  // Cold startup with default preference when a stale custom icon exists both restores
+  // the running Dock icon immediately and clears the persisted bundle Icon\r.
   const staleClears: Array<string | null> = [];
+  const coldDockCalls: string[] = [];
   const coldController = createDesktopAppIconController({
     platform: 'darwin',
     isPackaged: true,
     resourcesPath: '/res',
     sourceRoot: '/repo',
     fileExists: () => true,
-    setDockIcon: () => {},
+    setDockIcon: (iconPath) => {
+      coldDockCalls.push(iconPath);
+    },
     loadNativeImage: () => null,
     listWindows: () => [],
     hasPersistedBundleIcon: () => true,
@@ -256,6 +260,7 @@ test('macOS packaged controller persists custom icon, coalesces rapid switches, 
     },
   });
   assert.equal(coldController.apply('default'), true);
+  assert.deepEqual(coldDockCalls, ['/res/app-icons/default-dock.png']);
   await coldController.flushPendingPersistence();
   assert.deepEqual(staleClears, [null]);
 });

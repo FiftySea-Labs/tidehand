@@ -95,6 +95,7 @@ export class AcpSessionPool {
 
     // Disarm turn callbacks while idle so stray tool or protocol requests fail closed.
     entry.bridge?.unbindTurn();
+    entry.client.setActiveLogContext?.(undefined);
     entry.client.notify = undefined;
     entry.client.request = async () => ({ outcome: { outcome: 'cancelled' } });
     entry.client.disconnect = () => {

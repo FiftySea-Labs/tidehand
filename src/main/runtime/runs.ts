@@ -23,6 +23,7 @@ import type { WorkspaceStore } from '../storage/sqlite';
 import { queryQueuedRuns } from '../storage/indexed-queries';
 import { buildErrorRef, extractErrorDiagnostic } from '../diagnostics/error-ref';
 import { createLogger, withLogContext } from '../diagnostics/logger';
+import { redactText } from '../diagnostics/redact';
 import { createAttention } from './attention';
 import { PlanContinuationTracker } from './plan-continuation';
 
@@ -844,7 +845,9 @@ export function createRuntime(store: WorkspaceStore, now = Date.now, parallelism
             : undefined);
         const protocolCode = typeof error.details.protocolCode === 'number' ? error.details.protocolCode : undefined;
         const protocolMessage =
-          typeof error.details.protocolMessage === 'string' ? error.details.protocolMessage : undefined;
+          typeof error.details.protocolMessage === 'string'
+            ? redactText(error.details.protocolMessage, { maxLength: 512 })
+            : undefined;
         const field = typeof error.details.field === 'string' ? error.details.field : undefined;
         const stderrTail = Array.isArray(error.details.stderrTail)
           ? error.details.stderrTail.filter((line): line is string => typeof line === 'string').slice(-5)

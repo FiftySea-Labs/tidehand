@@ -2,6 +2,7 @@ import { mkdir, mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { HostError, type Data } from '../../../shared/host';
+import { getLogContext, withLogContext, withoutLogContext } from '../../diagnostics/logger';
 import { wrapPromptEnvelope } from '../acp-bridge';
 import {
   completion,
@@ -211,13 +212,15 @@ export async function executeAcpTurn(
   let handoffToPool = false;
   let activeComplete: ReturnType<typeof completion<RuntimeOutput>> | undefined;
 
+  const turnLogContext = getLogContext();
   const boundTurn = {
     signal: input.signal,
     tools: input.tools,
     async callTool(callId: string, name: string, args: Data) {
       const releaseIdle = activeComplete?.hold();
+      const invoke = () => input.callTool(callId, name, args);
       try {
-        return await input.callTool(callId, name, args);
+        return await (turnLogContext ? withLogContext(turnLogContext, invoke) : withoutLogContext(invoke));
       } finally {
         releaseIdle?.();
       }
@@ -238,6 +241,7 @@ export async function executeAcpTurn(
   try {
     if (warmEntry) {
       client = warmEntry.client;
+      client.setActiveLogContext(turnLogContext);
       bridge = warmEntry.bridge;
       capabilities = warmEntry.capabilities;
       sessionId = warmEntry.sessionId;
@@ -269,6 +273,7 @@ export async function executeAcpTurn(
         'jsonrpc',
         { ignoreNonJsonLines: true },
       );
+      client.setActiveLogContext(turnLogContext);
 
       const hello = await client.call(
         'initialize',
@@ -557,6 +562,7 @@ export async function executeAcpTurn(
       const storeKey = result.handle ? poolEntryKey(result.handle) : undefined;
       if (canPool && pool && storeKey && result.handle && activeClient.isAlive()) {
         handoffToPool = true;
+        activeClient.setActiveLogContext(undefined);
         const ownedTempDir = tempDir;
         const ownedDispose = profile.onDispose;
         pool.put({
@@ -590,6 +596,7 @@ export async function executeAcpTurn(
       complete.clear();
     }
   } finally {
+    client?.setActiveLogContext(undefined);
     if (!handoffToPool) {
       if (warmEntry?.cleanup) {
         client?.close();

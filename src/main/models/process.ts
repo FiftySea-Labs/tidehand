@@ -6,7 +6,13 @@ import { tmpdir } from 'node:os';
 import type { LogCorrelationContext } from '../../shared/diagnostics';
 import { HostError, type Data } from '../../shared/host';
 import { buildErrorRef } from '../diagnostics/error-ref';
-import { createLogger, getLogContext, logProtocolTrace } from '../diagnostics/logger';
+import {
+  createLogger,
+  getLogContext,
+  logProtocolTrace,
+  withLogContext,
+  withoutLogContext,
+} from '../diagnostics/logger';
 import { redactText } from '../diagnostics/redact';
 import { createDiagnosticStream, type DiagnosticStream } from '../diagnostics/stderr-stream';
 import { record } from './types';
@@ -75,18 +81,22 @@ function sanitizeProtocolErrorData(raw: unknown): Data | undefined {
 }
 
 export class ProtocolError extends HostError {
+  readonly protocolMessage?: string;
+
   constructor(
     readonly method: string,
     readonly protocolCode?: number,
-    readonly protocolMessage?: string,
+    rawProtocolMessage?: string,
     readonly protocolData?: Data,
   ) {
+    const safeMessage = rawProtocolMessage ? redactText(rawProtocolMessage, { maxLength: 512 }) : undefined;
     super('MODEL_PROTOCOL_ERROR', {
       method,
       ...(protocolCode !== undefined ? { protocolCode } : {}),
-      ...(protocolMessage ? { protocolMessage: redactText(protocolMessage, { maxLength: 512 }) } : {}),
+      ...(safeMessage ? { protocolMessage: safeMessage } : {}),
       ...(protocolData && Object.keys(protocolData).length > 0 ? { data: protocolData } : {}),
     });
+    this.protocolMessage = safeMessage;
   }
 }
 export class ChildProcesses {
@@ -102,16 +112,22 @@ export class ChildProcesses {
     const program = bundledNode ? process.execPath : executable;
     const parameters = bundledNode ? [executable, ...args] : args;
     const environment = bundledNode ? { ...env, ELECTRON_RUN_AS_NODE: '1' } : env;
-    const child = spawn(program, parameters, {
-      cwd,
-      env: environment,
-      stdio: ['pipe', 'pipe', 'pipe'],
-      shell: false,
-      detached: true,
-    });
+    // Spawn outside any ambient AsyncLocalStorage turn context so pooled child
+    // processes never permanently attribute later-turn events to the first turn.
+    const child = withoutLogContext(() =>
+      spawn(program, parameters, {
+        cwd,
+        env: environment,
+        stdio: ['pipe', 'pipe', 'pipe'],
+        shell: false,
+        detached: true,
+      }),
+    );
     this.track?.('model', child);
     this.children.add(child);
-    child.once('close', () => this.children.delete(child));
+    withoutLogContext(() => {
+      child.once('close', () => this.children.delete(child));
+    });
     return child;
   }
 
@@ -239,6 +255,7 @@ export class ProtocolClient {
   private readonly maxOutboundFrame: number;
   private readonly ignoreNonJsonLines: boolean;
   private ignoredNonJsonLineCount = 0;
+  private activeLogContext?: LogCorrelationContext;
   notify?: Notify;
   request?: Request;
   disconnect?: (error: HostError) => void;
@@ -251,66 +268,81 @@ export class ProtocolClient {
     this.maxInboundFrame = options?.maxInboundFrame ?? MAX_INBOUND_FRAME;
     this.maxOutboundFrame = options?.maxOutboundFrame ?? MAX_OUTBOUND_FRAME;
     this.ignoreNonJsonLines = options?.ignoreNonJsonLines === true;
+    this.activeLogContext = getLogContext();
     this.stderrStream = createDiagnosticStream({
       emit: (line) => {
-        if (STDERR_WARN_RE.test(line)) modelStderrLog.warn(line, { protocol: this.protocol, pid: child.pid });
-        else modelStderrLog.debug(line, { protocol: this.protocol, pid: child.pid });
+        if (STDERR_WARN_RE.test(line)) {
+          modelStderrLog.warn(line, { protocol: this.protocol, pid: child.pid }, this.activeLogContext);
+        } else {
+          modelStderrLog.debug(line, { protocol: this.protocol, pid: child.pid }, this.activeLogContext);
+        }
       },
     });
-    child.stdout.on('data', (data: Buffer) => {
-      if (this.failure) return;
-      try {
-        this.receive(data);
-      } catch (err) {
-        this.queue = Buffer.alloc(0);
-        const stderrTail = this.stderrStream.recentLines(5);
-        const isFrameTooLarge = err instanceof HostError && err.code === 'MODEL_FRAME_TOO_LARGE';
-        const failure = isFrameTooLarge
-          ? new HostError('MODEL_FRAME_TOO_LARGE', { ...(err.details ?? {}), stderrTail })
-          : new HostError('MODEL_PROTOCOL_ERROR', { stderrTail });
-        modelProcLog.error(
-          'Model protocol frame parse failure',
-          { protocol: this.protocol, error: err, stderrTail },
-          {
-            errRef: isFrameTooLarge ? 'model/FRAME_TOO_LARGE' : 'model/PROTOCOL_ERROR',
-          },
-        );
-        this.fail(failure);
-        this.close();
-      }
-    });
-    child.stderr.on('data', (chunk: Buffer) => this.stderrStream.push(chunk));
-    child.stderr.once('end', () => this.stderrStream.flush());
-    child.stdin.on('error', (err) => {
-      modelProcLog.warn(
-        'Model stdin write error',
-        { protocol: this.protocol, error: err },
-        { errRef: 'model/RUNTIME_DISCONNECTED' },
-      );
-      this.fail(new HostError('MODEL_RUNTIME_DISCONNECTED', { stderrTail: this.stderrStream.recentLines(5) }));
-    });
-    child.once('error', (err) => {
-      modelProcLog.error(
-        'Model child process error',
-        { protocol: this.protocol, error: err },
-        { errRef: 'model/RUNTIME_MISSING' },
-      );
-      this.fail(new HostError('MODEL_RUNTIME_MISSING'));
-    });
-    child.once('close', (code, signal) => {
-      this.stderrStream.flush();
-      const stderrTail = this.stderrStream.recentLines(5);
-      if (code !== 0 && code !== null) {
+    // Register stream and lifecycle listeners detached from any turn AsyncLocalStorage
+    // scope; logs read `this.activeLogContext` dynamically so pooled clients cleanly
+    // re-bind across turns without leaking an earlier turn's `runId`.
+    withoutLogContext(() => {
+      child.stdout.on('data', (data: Buffer) => {
+        if (this.failure) return;
+        try {
+          this.receive(data);
+        } catch (err) {
+          this.queue = Buffer.alloc(0);
+          const stderrTail = this.stderrStream.recentLines(5);
+          const isFrameTooLarge = err instanceof HostError && err.code === 'MODEL_FRAME_TOO_LARGE';
+          const failure = isFrameTooLarge
+            ? new HostError('MODEL_FRAME_TOO_LARGE', { ...(err.details ?? {}), stderrTail })
+            : new HostError('MODEL_PROTOCOL_ERROR', { stderrTail });
+          modelProcLog.error(
+            'Model protocol frame parse failure',
+            { protocol: this.protocol, error: err, stderrTail },
+            {
+              ...this.activeLogContext,
+              errRef: isFrameTooLarge ? 'model/FRAME_TOO_LARGE' : 'model/PROTOCOL_ERROR',
+            },
+          );
+          this.fail(failure);
+          this.close();
+        }
+      });
+      child.stderr.on('data', (chunk: Buffer) => this.stderrStream.push(chunk));
+      child.stderr.once('end', () => this.stderrStream.flush());
+      child.stdin.on('error', (err) => {
         modelProcLog.warn(
-          'Model child process exited abnormally',
-          { protocol: this.protocol, exitCode: code, signal, stderrTail },
-          { errRef: `model/EXIT_${code}` },
+          'Model stdin write error',
+          { protocol: this.protocol, error: err },
+          { ...this.activeLogContext, errRef: 'model/RUNTIME_DISCONNECTED' },
         );
-      }
-      this.fail(
-        new HostError('MODEL_RUNTIME_DISCONNECTED', stderrTail.length ? { exitCode: code, stderrTail } : undefined),
-      );
+        this.fail(new HostError('MODEL_RUNTIME_DISCONNECTED', { stderrTail: this.stderrStream.recentLines(5) }));
+      });
+      child.once('error', (err) => {
+        modelProcLog.error(
+          'Model child process error',
+          { protocol: this.protocol, error: err },
+          { ...this.activeLogContext, errRef: 'model/RUNTIME_MISSING' },
+        );
+        this.fail(new HostError('MODEL_RUNTIME_MISSING'));
+      });
+      child.once('close', (code, signal) => {
+        this.stderrStream.flush();
+        const stderrTail = this.stderrStream.recentLines(5);
+        if (code !== 0 && code !== null) {
+          modelProcLog.warn(
+            'Model child process exited abnormally',
+            { protocol: this.protocol, exitCode: code, signal, stderrTail },
+            { ...this.activeLogContext, errRef: `model/EXIT_${code}` },
+          );
+        }
+        this.fail(
+          new HostError('MODEL_RUNTIME_DISCONNECTED', stderrTail.length ? { exitCode: code, stderrTail } : undefined),
+        );
+      });
     });
+  }
+
+  /** Re-binds or clears the active turn log correlation context (used by warm pools). */
+  setActiveLogContext(ctx?: LogCorrelationContext): void {
+    this.activeLogContext = ctx ? { ...ctx } : undefined;
   }
 
   recentStderr(limit = 10): string[] {
@@ -371,29 +403,33 @@ export class ProtocolClient {
   }
 
   private dispatch(frame: Data): void {
+    const runInContext = <T>(fn: () => T): T =>
+      this.activeLogContext ? withLogContext(this.activeLogContext, fn) : fn();
     if (this.protocol === 'jsonrpc' && typeof frame.method === 'string' && frame.id != null) {
       const method = frame.method;
       const id = frame.id;
-      void Promise.resolve()
-        .then(
-          () =>
-            this.request?.(
-              method,
-              record(frame.params),
-              typeof id === 'string' || typeof id === 'number' ? id : undefined,
-            ) ?? {},
-        )
-        .then(
-          (result) => this.write({ jsonrpc: '2.0', id, result }),
-          () => this.write({ jsonrpc: '2.0', id, error: { code: -32000, message: 'Request refused' } }),
-        )
-        .catch(() => {});
+      void runInContext(() =>
+        Promise.resolve()
+          .then(
+            () =>
+              this.request?.(
+                method,
+                record(frame.params),
+                typeof id === 'string' || typeof id === 'number' ? id : undefined,
+              ) ?? {},
+          )
+          .then(
+            (result) => this.write({ jsonrpc: '2.0', id, result }),
+            () => this.write({ jsonrpc: '2.0', id, error: { code: -32000, message: 'Request refused' } }),
+          )
+          .catch(() => {}),
+      );
       return;
     }
     const isResponse =
       this.protocol === 'pi' ? frame.type === 'response' : frame.result !== undefined || frame.error != null;
     if (!isResponse) {
-      this.notify?.(frame);
+      runInContext(() => this.notify?.(frame));
       return;
     }
     const id = String(frame.id);
@@ -418,11 +454,11 @@ export class ProtocolClient {
           protocol: this.protocol,
           method: entry.method,
           protocolCode: typeof code === 'number' ? code : undefined,
-          protocolMessage: msg,
+          protocolMessage: protocolError.protocolMessage,
           ...(protocolData ? { protocolData } : {}),
           stderrTail: this.stderrStream.recentLines(5),
         },
-        { ...entry.logCtx, errRef: buildErrorRef(protocolError, this.protocol) },
+        { ...(entry.logCtx ?? this.activeLogContext), errRef: buildErrorRef(protocolError, this.protocol) },
       );
       entry.reject(protocolError);
     } else {

@@ -103,6 +103,15 @@ export function createDesktopAppIconController(deps: DesktopAppIconDeps) {
     // or a stale custom bundle icon still needs to be cleared.
     if (deps.platform === 'darwin' && deps.isPackaged && iconId === DEFAULT_APP_ICON_ID && appliedIconId === null) {
       if (deps.hasPersistedBundleIcon?.()) {
+        // Immediately restore the default icon for the running Dock session as well,
+        // since LaunchServices launched this process with the stale persisted Icon\r.
+        if (deps.fileExists(iconPath)) {
+          try {
+            deps.setDockIcon(iconPath);
+          } catch (error) {
+            deps.onError?.(error, DEFAULT_APP_ICON_ID);
+          }
+        }
         scheduleBundlePersistence(DEFAULT_APP_ICON_ID, null);
         appliedIconId = DEFAULT_APP_ICON_ID;
         return true;

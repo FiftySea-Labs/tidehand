@@ -148,6 +148,16 @@ export function getLogContext(): LogCorrelationContext | undefined {
   return store ? { ...store } : undefined;
 }
 
+/**
+ * Runs `fn` detached from any active async log correlation context.
+ * Use when creating long-lived shared resources (such as pooled child
+ * processes or local HTTP bridges) so callbacks do not permanently capture
+ * the initiating turn's `runId`.
+ */
+export function withoutLogContext<T>(fn: () => T): T {
+  return logContextStorage.exit(fn);
+}
+
 export class DiagnosticsLogger {
   private readonly writer?: BoundedLogWriter;
   private readonly ringCapacity: number;

@@ -49,13 +49,28 @@ export async function downloadRuntime(
   signal: AbortSignal,
   progress: (received: number, total?: number) => void,
 ) {
-  const expectedSha256 = asset.sha256 && SHA256_HEX_RE.test(asset.sha256) ? asset.sha256.toLowerCase() : undefined;
+  const hasSha256 = asset.sha256.length > 0;
+  const expectedSha256 = hasSha256 && SHA256_HEX_RE.test(asset.sha256) ? asset.sha256.toLowerCase() : undefined;
+  if (hasSha256 && !expectedSha256) {
+    throw new HostError('MODEL_RUNTIME_VERIFICATION_FAILED');
+  }
+  const hasIntegrity = asset.integrity !== undefined;
   const expectedSri = parseSriIntegrity(asset.integrity);
+  if (hasIntegrity && !expectedSri) {
+    throw new HostError('MODEL_RUNTIME_VERIFICATION_FAILED');
+  }
   if (!expectedSha256 && !expectedSri) {
     throw new HostError('MODEL_RUNTIME_VERIFICATION_FAILED');
   }
-  const boundedMode = typeof asset.maxDownloadBytes === 'number' && asset.maxDownloadBytes > 0;
+  const hasMaxDownloadBytes = asset.maxDownloadBytes !== undefined;
+  const boundedMode = hasMaxDownloadBytes && Number.isFinite(asset.maxDownloadBytes) && asset.maxDownloadBytes! > 0;
+  if (hasMaxDownloadBytes && !boundedMode) {
+    throw new HostError('MODEL_RUNTIME_VERIFICATION_FAILED');
+  }
   const sizeLimit = boundedMode ? asset.maxDownloadBytes! : asset.downloadBytes;
+  if (!Number.isFinite(sizeLimit) || sizeLimit <= 0) {
+    throw new HostError('MODEL_RUNTIME_VERIFICATION_FAILED');
+  }
 
   for (let attempt = 0; attempt < 3; attempt++) {
     const transfer = AbortSignal.any([signal, AbortSignal.timeout(6 * 60_000)]);

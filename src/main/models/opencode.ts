@@ -2,6 +2,7 @@ import { access, mkdir, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { HostError } from '../../shared/host';
+import { redactText } from '../diagnostics/redact';
 import {
   isFreeOpenCodeModel,
   isOpenCodeGoModel,
@@ -54,6 +55,7 @@ export function classifyOpenCodePromptError(error: unknown): RunError {
     protocolError?.protocolMessage ??
     str(details.protocolMessage) ??
     (error instanceof Error ? error.message : String(error ?? ''));
+  const safeProtocolMessage = raw && raw !== 'MODEL_PROTOCOL_ERROR' ? redactText(raw, { maxLength: 512 }) : undefined;
   const data = record(protocolError?.protocolData ?? (error as { data?: unknown } | null)?.data ?? details.data);
   const errorName = str(data.errorName) ?? '';
   const code =
@@ -62,16 +64,17 @@ export function classifyOpenCodePromptError(error: unknown): RunError {
     (typeof (error as { code?: unknown } | null)?.code === 'number'
       ? ((error as { code?: number }).code as number)
       : undefined);
+  const rawRetryAfter = data.retryAfterMs ?? data.retry_after_ms;
   const retryAfterMs =
-    typeof data.retryAfterMs === 'number' && Number.isFinite(data.retryAfterMs) && data.retryAfterMs > 0
-      ? data.retryAfterMs
+    typeof rawRetryAfter === 'number' && Number.isFinite(rawRetryAfter) && rawRetryAfter > 0
+      ? rawRetryAfter
       : undefined;
   const preservedDetails =
     protocolError || Object.keys(details).length > 0 || retryAfterMs !== undefined
       ? {
           ...details,
           ...(code !== undefined ? { protocolCode: code } : {}),
-          ...(raw && raw !== 'MODEL_PROTOCOL_ERROR' ? { protocolMessage: raw } : {}),
+          ...(safeProtocolMessage ? { protocolMessage: safeProtocolMessage } : {}),
           ...(errorName ? { errorName } : {}),
           ...(retryAfterMs !== undefined ? { retryAfterMs } : {}),
         }

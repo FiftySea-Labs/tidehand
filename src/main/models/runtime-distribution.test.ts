@@ -738,6 +738,27 @@ test('downloadRuntime supports npm SHA-512 SRI integrity with bounded maxDownloa
     ),
     { code: 'MODEL_RUNTIME_VERIFICATION_FAILED' },
   );
+
+  // Malformed sha256, malformed integrity, and non-finite maxDownloadBytes fail closed.
+  for (const malformed of [
+    { ...sriAsset, sha256: 'not-hex' },
+    { ...sriAsset, integrity: 'md5-deadbeef' },
+    { ...sriAsset, maxDownloadBytes: Number.POSITIVE_INFINITY },
+    { ...sriAsset, maxDownloadBytes: Number.NaN },
+  ]) {
+    await assert.rejects(
+      downloadRuntime(
+        malformed,
+        join(dir, `malformed-${Math.random().toString(16).slice(2)}.tgz`),
+        async () => {
+          throw new Error('fetch should not be called for malformed verification metadata');
+        },
+        new AbortController().signal,
+        () => {},
+      ),
+      { code: 'MODEL_RUNTIME_VERIFICATION_FAILED' },
+    );
+  }
 });
 
 test('createRuntimeManager prefers latest verified upstream asset on first install and falls back to pinned baseline on failure', async (t) => {
@@ -786,7 +807,10 @@ test('createRuntimeManager prefers latest verified upstream asset on first insta
     localCandidates: async () => [],
     resolveLatestAsset: async () => latestAsset,
     fetchAsset: async (url) => new Response(url.includes('1.9.0') ? latestBytes : pinnedBytes),
-    probeRuntime: async (_kind, _exe, asset) => asset?.version ?? '1.9.0',
+    probeRuntime: async (_kind, exe, asset) => {
+      await readFile(exe);
+      return asset?.version ?? '1.9.0';
+    },
   });
   t.after(() => mgr1.close());
   const res1 = await mgr1.ensure('pi');
@@ -816,4 +840,49 @@ test('createRuntimeManager prefers latest verified upstream asset on first insta
   const res2 = await mgr2.ensure('pi');
   assert.equal(res2.source, 'managed');
   assert.equal(res2.version, '1.6.1');
+
+  // Case 3: Concurrent upgrade completes while prepare() is resolving latest -> re-check inside
+  // the install lock reuses the newer 1.9.0 release instead of downgrading to pinned 1.6.1.
+  const root3 = join(dir, 'mgr-concurrent-upgrade');
+  let fetchPinnedCalls = 0;
+  let releaseResolve!: () => void;
+  let resolveEntered!: () => void;
+  const resolveEnteredPromise = new Promise<void>((r) => {
+    resolveEntered = r;
+  });
+  const mgr3 = createRuntimeManager({
+    root: root3,
+    processes,
+    development: false,
+    platform: 'darwin',
+    arch: 'arm64',
+    managedAssets: { pi: pinnedAsset },
+    sourcePreference: () => 'managed',
+    loginPaths: async () => [],
+    localCandidates: async () => [],
+    resolveLatestAsset: async () => {
+      resolveEntered();
+      await new Promise<void>((r) => {
+        releaseResolve = r;
+      });
+      return undefined; // Simulate upstream lookup timing out while concurrent update installed 1.9.0.
+    },
+    fetchAsset: async (url) => {
+      if (url.includes('1.6.1')) fetchPinnedCalls += 1;
+      return new Response(url.includes('1.9.0') ? latestBytes : pinnedBytes);
+    },
+    probeRuntime: async (_kind, exe, asset) => {
+      await readFile(exe);
+      return asset?.version ?? '1.9.0';
+    },
+  });
+  t.after(() => mgr3.close());
+  const pendingEnsure = mgr3.ensure('pi');
+  await resolveEnteredPromise;
+  await mgr3.installSpecificAsset('pi', latestAsset);
+  releaseResolve();
+  const res3 = await pendingEnsure;
+  assert.equal(res3.source, 'managed');
+  assert.equal(res3.version, '1.9.0');
+  assert.equal(fetchPinnedCalls, 0);
 });
