@@ -1,0 +1,43 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <title>TideHand App Icon — Frosted Glass (Clasp Tide)</title>
+  <defs>
+    <linearGradient id="glass-bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#EDF2F8" />
+      <stop offset="52%" stop-color="#DAE4F0" />
+      <stop offset="100%" stop-color="#C2D0E2" />
+    </linearGradient>
+    <radialGradient id="glass-sheen-tl" cx="18%" cy="14%" r="62%">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.90" />
+      <stop offset="55%" stop-color="#FFFFFF" stop-opacity="0.22" />
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0" />
+    </radialGradient>
+    <radialGradient id="glass-sheen-br" cx="84%" cy="88%" r="58%">
+      <stop offset="0%" stop-color="#8FA7C4" stop-opacity="0.35" />
+      <stop offset="100%" stop-color="#8FA7C4" stop-opacity="0" />
+    </radialGradient>
+    <linearGradient id="glass-coral" x1="0.1" y1="0" x2="0.85" y2="1">
+      <stop offset="0%" stop-color="#F2725A" />
+      <stop offset="55%" stop-color="#E0553D" />
+      <stop offset="100%" stop-color="#C33E28" />
+    </linearGradient>
+    <linearGradient id="glass-smoke" x1="0.1" y1="0" x2="0.9" y2="1">
+      <stop offset="0%" stop-color="#53667D" />
+      <stop offset="50%" stop-color="#334357" />
+      <stop offset="100%" stop-color="#1E2938" />
+    </linearGradient>
+    <filter id="glass-drop" x="-15%" y="-15%" width="130%" height="130%">
+      <feDropShadow dx="0" dy="16" stdDeviation="16" flood-color="#2B4059" flood-opacity="0.24" />
+    </filter>
+  </defs>
+  <rect data-bg="true" width="1024" height="1024" fill="url(#glass-bg)" />
+  <rect data-bg="true" width="1024" height="1024" fill="url(#glass-sheen-tl)" />
+  <rect data-bg="true" width="1024" height="1024" fill="url(#glass-sheen-br)" />
+  <path data-bg="true" d="M -80 560 L 560 -80 L 920 -80 L -80 920 Z" fill="#FFFFFF" opacity="0.24" />
+  <g filter="url(#glass-drop)" fill="none" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M 272 592 L 272 432 A 160 160 0 0 1 592 432 L 592 592" stroke="url(#glass-coral)" stroke-width="84" />
+    <path d="M 752 432 L 752 592 A 160 160 0 0 1 432 592 L 432 432" stroke="url(#glass-smoke)" stroke-width="84" />
+    <path d="M 272 592 L 272 432 A 160 160 0 0 1 592 432 L 592 592" stroke="rgba(255,235,230,0.26)" stroke-width="32" />
+    <path d="M 752 432 L 752 592 A 160 160 0 0 1 432 592 L 432 432" stroke="rgba(255,255,255,0.22)" stroke-width="32" />
+  </g>
+  <rect data-bg="true" x="34" y="34" width="956" height="956" rx="200" fill="none" stroke="rgba(255,255,255,0.72)" stroke-width="6" />
+</svg>

@@ -1,0 +1,284 @@
+/**
+ * TideHand Landing Page Design Tokens.
+ *
+ * Derived directly from TideHand's authoritative Stone Light / Stone Dark theme
+ * (`src/renderer/theme/tokens.css`), extended with all 5 neutral presets, 6 accents,
+ * and PC-only atmospheric studio lighting tokens.
+ */
+
+:root {
+  color-scheme: light;
+  --font-sans:
+    "Geist Variable", "Geist", "PingFang SC", "Hiragino Sans GB", "Noto Sans SC", "Microsoft YaHei", -apple-system,
+    BlinkMacSystemFont, sans-serif;
+  --font-mono: "SF Mono", ui-monospace, Menlo, Monaco, "Cascadia Code", monospace;
+
+  /* Motion grammar */
+  --motion-instant: 80ms;
+  --motion-fast: 150ms;
+  --motion-base: 220ms;
+  --motion-enter: 320ms;
+  --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+  --ease-spring: cubic-bezier(0.22, 1, 0.36, 1);
+
+  /* Stone Light (Default) */
+  --page-bg: #f5f3f0;
+  --surface: #ffffff;
+  --inspector: #faf9f7;
+  --quiet: #efece7;
+  --hover: #eae6e0;
+  --selected: #ebe7e1;
+  --glass-bg: rgba(245, 243, 240, 0.78);
+  --glass-surface: rgba(255, 255, 255, 0.82);
+
+  /* Ink */
+  --text: #181818;
+  --text-secondary: #3d3a37;
+  --muted: #6a6a6a;
+  --text-disabled: #918c86;
+  --on-action: #ffffff;
+
+  /* Borders & Specular */
+  --line: rgba(24, 24, 24, 0.085);
+  --line-strong: rgba(24, 24, 24, 0.14);
+  --field-line: #ddd8d1;
+  --specular-edge: rgba(255, 255, 255, 0.85);
+
+  /* Accent: Coral (Default) */
+  --accent: #c23e28;
+  --action: #c94630;
+  --action-hover: #b33b27;
+  --accent-wash: rgba(201, 70, 48, 0.1);
+  --accent-glow: rgba(227, 90, 66, 0.18);
+  --accent-ring: rgba(201, 70, 48, 0.28);
+
+  /* Status (semantic, theme-independent) */
+  --status-success: #1f7a4c;
+  --status-success-bg: #e7f5ee;
+  --status-warning: #a86209;
+  --status-warning-bg: #fbf1e0;
+  --status-danger: #c52d28;
+  --status-danger-bg: #fdeceb;
+  --status-info: #1d5fd6;
+  --status-info-bg: #eaf1fe;
+
+  /* Shadows */
+  --shadow-soft: 0 1px 2px rgba(24, 20, 18, 0.04), 0 4px 12px rgba(24, 20, 18, 0.04);
+  --shadow-stage:
+    0 2px 6px rgba(24, 20, 18, 0.04), 0 24px 64px -16px rgba(24, 20, 18, 0.12), 0 8px 24px -8px rgba(24, 20, 18, 0.06);
+  --shadow-float: 0 8px 28px -6px rgba(24, 20, 18, 0.12), 0 2px 6px rgba(24, 20, 18, 0.05);
+
+  /* PC Atmospheric Layers */
+  --ambient-coral: rgba(227, 90, 66, 0.11);
+  --ambient-warm: rgba(212, 193, 170, 0.32);
+  --dot-grid: rgba(24, 24, 24, 0.085);
+  --tide-stroke: rgba(201, 70, 48, 0.16);
+  --spotlight-color: rgba(201, 70, 48, 0.12);
+
+  /* Geometry */
+  --radius-sm: 10px;
+  --radius-md: 16px;
+  --radius-lg: 22px;
+  --radius-pill: 999px;
+}
+
+/* Dark Mode (Stone Obsidian) */
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --page-bg: #151413;
+  --surface: #1c1b1a;
+  --inspector: #191817;
+  --quiet: #252321;
+  --hover: #2d2a28;
+  --selected: #302c29;
+  --glass-bg: rgba(21, 20, 19, 0.78);
+  --glass-surface: rgba(28, 27, 26, 0.84);
+
+  --text: #f4f2ef;
+  --text-secondary: #d7d2cc;
+  --muted: #a39c96;
+  --text-disabled: #77716b;
+
+  --line: rgba(255, 255, 255, 0.085);
+  --line-strong: rgba(255, 255, 255, 0.15);
+  --field-line: rgba(255, 255, 255, 0.14);
+  --specular-edge: rgba(255, 255, 255, 0.11);
+
+  --accent: #ff9480;
+  --action: #d9523b;
+  --action-hover: #e5624b;
+  --accent-wash: rgba(232, 92, 67, 0.16);
+  --accent-glow: rgba(232, 92, 67, 0.24);
+  --accent-ring: rgba(255, 148, 128, 0.32);
+
+  --status-success: #5cd095;
+  --status-success-bg: #193426;
+  --status-warning: #f2b458;
+  --status-warning-bg: #362712;
+  --status-danger: #ff817a;
+  --status-danger-bg: #3a1c1b;
+  --status-info: #7eb6ff;
+  --status-info-bg: #192a42;
+
+  --shadow-soft: 0 1px 3px rgba(0, 0, 0, 0.32);
+  --shadow-stage: 0 2px 10px rgba(0, 0, 0, 0.36), 0 32px 80px -16px rgba(0, 0, 0, 0.65);
+  --shadow-float: 0 12px 32px rgba(0, 0, 0, 0.5);
+
+  --ambient-coral: rgba(232, 92, 67, 0.16);
+  --ambient-warm: rgba(188, 134, 96, 0.09);
+  --dot-grid: rgba(255, 255, 255, 0.075);
+  --tide-stroke: rgba(255, 148, 128, 0.2);
+  --spotlight-color: rgba(255, 148, 128, 0.14);
+}
+
+/* Additional Neutral Presets (Interactive S8 Playground) */
+:root[data-preset="paper"] {
+  --page-bg: #fafaf9;
+  --surface: #ffffff;
+  --inspector: #f6f6f4;
+  --quiet: #efefec;
+}
+:root[data-theme="dark"][data-preset="paper"] {
+  --page-bg: #111111;
+  --surface: #181818;
+  --inspector: #141414;
+  --quiet: #222222;
+}
+
+:root[data-preset="slate"] {
+  --page-bg: #f1f4f8;
+  --surface: #ffffff;
+  --inspector: #f7f9fc;
+  --quiet: #e8edf4;
+  --ambient-warm: rgba(164, 186, 214, 0.28);
+}
+:root[data-theme="dark"][data-preset="slate"] {
+  --page-bg: #11151b;
+  --surface: #181d25;
+  --inspector: #141920;
+  --quiet: #212833;
+  --ambient-warm: rgba(107, 152, 224, 0.12);
+}
+
+:root[data-preset="sage"] {
+  --page-bg: #f1f4f1;
+  --surface: #ffffff;
+  --inspector: #f7f9f7;
+  --quiet: #e7ede7;
+  --ambient-warm: rgba(168, 198, 178, 0.28);
+}
+:root[data-theme="dark"][data-preset="sage"] {
+  --page-bg: #121714;
+  --surface: #19201c;
+  --inspector: #151b18;
+  --quiet: #222b26;
+  --ambient-warm: rgba(92, 208, 149, 0.1);
+}
+
+:root[data-preset="hc"] {
+  --page-bg: #ffffff;
+  --surface: #ffffff;
+  --inspector: #f5f5f5;
+  --quiet: #ebebeb;
+  --line: rgba(0, 0, 0, 0.22);
+  --line-strong: rgba(0, 0, 0, 0.36);
+  --text: #000000;
+  --muted: #404040;
+}
+:root[data-theme="dark"][data-preset="hc"] {
+  --page-bg: #000000;
+  --surface: #0c0c0c;
+  --inspector: #080808;
+  --quiet: #1a1a1a;
+  --line: rgba(255, 255, 255, 0.24);
+  --line-strong: rgba(255, 255, 255, 0.42);
+  --text: #ffffff;
+  --muted: #c8c8c8;
+}
+
+/* Curated Accents (Interactive S8 Playground) */
+:root[data-accent="cobalt"] {
+  --accent: #2258c4;
+  --action: #2563eb;
+  --action-hover: #1d4ed8;
+  --accent-wash: rgba(37, 99, 235, 0.1);
+  --accent-glow: rgba(37, 99, 235, 0.18);
+  --ambient-coral: rgba(37, 99, 235, 0.1);
+  --tide-stroke: rgba(37, 99, 235, 0.18);
+  --spotlight-color: rgba(37, 99, 235, 0.13);
+}
+:root[data-theme="dark"][data-accent="cobalt"] {
+  --accent: #7ab3ff;
+  --action: #3b82f6;
+  --action-hover: #60a5fa;
+  --ambient-coral: rgba(59, 130, 246, 0.15);
+}
+
+:root[data-accent="forest"] {
+  --accent: #1c7046;
+  --action: #1f7a4c;
+  --action-hover: #17623c;
+  --accent-wash: rgba(31, 122, 76, 0.1);
+  --accent-glow: rgba(31, 122, 76, 0.18);
+  --ambient-coral: rgba(31, 122, 76, 0.1);
+  --tide-stroke: rgba(31, 122, 76, 0.18);
+  --spotlight-color: rgba(31, 122, 76, 0.13);
+}
+:root[data-theme="dark"][data-accent="forest"] {
+  --accent: #66d49c;
+  --action: #28935d;
+  --action-hover: #34aa6e;
+  --ambient-coral: rgba(40, 147, 93, 0.15);
+}
+
+:root[data-accent="amber"] {
+  --accent: #a6600a;
+  --action: #bd6e0e;
+  --action-hover: #9d5908;
+  --accent-wash: rgba(189, 110, 14, 0.11);
+  --accent-glow: rgba(189, 110, 14, 0.18);
+  --ambient-coral: rgba(189, 110, 14, 0.11);
+  --tide-stroke: rgba(189, 110, 14, 0.18);
+  --spotlight-color: rgba(189, 110, 14, 0.13);
+}
+:root[data-theme="dark"][data-accent="amber"] {
+  --accent: #f2b458;
+  --action: #d98218;
+  --action-hover: #eb9324;
+  --ambient-coral: rgba(217, 130, 24, 0.15);
+}
+
+:root[data-accent="violet"] {
+  --accent: #6344bf;
+  --action: #6d4cd1;
+  --action-hover: #5a3ab9;
+  --accent-wash: rgba(109, 76, 209, 0.1);
+  --accent-glow: rgba(109, 76, 209, 0.18);
+  --ambient-coral: rgba(109, 76, 209, 0.1);
+  --tide-stroke: rgba(109, 76, 209, 0.18);
+  --spotlight-color: rgba(109, 76, 209, 0.13);
+}
+:root[data-theme="dark"][data-accent="violet"] {
+  --accent: #b89eff;
+  --action: #7c5ce0;
+  --action-hover: #8f72eb;
+  --ambient-coral: rgba(124, 92, 224, 0.16);
+}
+
+:root[data-accent="graphite"] {
+  --accent: #2c2a28;
+  --action: #1c1b1a;
+  --action-hover: #33312e;
+  --accent-wash: rgba(28, 27, 26, 0.08);
+  --accent-glow: rgba(28, 27, 26, 0.14);
+  --ambient-coral: rgba(28, 27, 26, 0.07);
+  --tide-stroke: rgba(28, 27, 26, 0.14);
+  --spotlight-color: rgba(28, 27, 26, 0.1);
+}
+:root[data-theme="dark"][data-accent="graphite"] {
+  --accent: #e5e2dd;
+  --action: #eae7e2;
+  --action-hover: #ffffff;
+  --on-action: #151413;
+  --ambient-coral: rgba(255, 255, 255, 0.07);
+}

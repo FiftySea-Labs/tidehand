@@ -1,0 +1,25 @@
+{
+  "name": "@tidehand/site",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Official TideHand landing page built with Astro and SolidJS islands.",
+  "scripts": {
+    "dev": "astro dev --host 127.0.0.1 --port 4321",
+    "build": "node scripts/sync-brand.mjs && astro build",
+    "deploy": "pnpm run build && wrangler deploy",
+    "preview": "astro preview --host 127.0.0.1 --port 4321",
+    "sync:brand": "node scripts/sync-brand.mjs",
+    "typecheck": "astro check && tsc --noEmit"
+  },
+  "dependencies": {
+    "@astrojs/solid-js": "^5.1.1",
+    "@fontsource-variable/geist": "5.3.0",
+    "astro": "^5.13.0",
+    "solid-js": "^1.9.9"
+  },
+  "devDependencies": {
+    "@astrojs/check": "^0.9.4",
+    "typescript": "^5.9.2"
+  }
+}

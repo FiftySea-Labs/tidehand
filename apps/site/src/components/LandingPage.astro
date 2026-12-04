@@ -1,0 +1,583 @@
+---
+import { COPY, type Lang } from '../data/copy';
+import BaseLayout from '../layouts/BaseLayout.astro';
+import AppearancePlayground from './islands/AppearancePlayground';
+import CraftBento from './islands/CraftBento';
+import DownloadMatrix from './islands/DownloadMatrix';
+import { FlowLibraryShowcase, ScrollableReaderLab } from './islands/DualPillarsLab';
+import EverywhereFamilyLab from './islands/EverywhereFamilyLab';
+import HeroStage from './islands/HeroStage';
+import LaunchpadRouter from './islands/LaunchpadRouter';
+import TelemetryInspector from './islands/TelemetryInspector';
+
+interface Props {
+  lang: Lang;
+}
+
+const { lang } = Astro.props;
+const c = COPY[lang];
+const isZh = lang === 'zh';
+---
+
+<BaseLayout lang={lang} title={c.title} description={c.description}>
+  <!-- Sticky Minimal Header -->
+  <header class="site-header">
+    <div class="container site-header__inner">
+      <a href={isZh ? '/zh/' : '/'} class="brand-link" aria-label={c.brandName}>
+        <img src="/brand/mark-light.svg" alt="" class="brand-mark brand-mark--light" width="24" height="24" />
+        <img src="/brand/mark-dark.svg" alt="" class="brand-mark brand-mark--dark" width="24" height="24" />
+        <span>{c.brandName}</span>
+      </a>
+
+      <nav class="site-nav" aria-label="Primary">
+        <a href="#features">{c.nav.features}</a>
+        <a href="#workflows">{c.nav.workflows}</a>
+        <a href="#everywhere">{c.nav.everywhere}</a>
+        <a href="#security">{c.nav.security}</a>
+        <a href="https://github.com/FiftySea-Labs/tidehand#readme" target="_blank" rel="noreferrer">{c.nav.docs}</a>
+      </nav>
+
+      <div class="header-actions">
+        <a href={c.nav.switchLangHref} class="icon-btn" aria-label="Switch language">
+          {c.nav.switchLangLabel}
+        </a>
+        <button type="button" class="icon-btn" data-theme-toggle aria-label="Toggle light and dark theme" title="Light / Dark">
+          <span class="theme-icon--moon">☾</span>
+          <span class="theme-icon--sun">☀</span>
+        </button>
+        <a
+          href="https://github.com/FiftySea-Labs/tidehand"
+          target="_blank"
+          rel="noreferrer"
+          class="icon-btn header-github-btn"
+          aria-label="GitHub Repository"
+        >
+          GitHub
+        </a>
+        <a href="#download" class="btn btn--primary btn--sm">{c.nav.download}</a>
+      </div>
+    </div>
+  </header>
+
+  <main>
+    <!-- S1 · HERO SECTION -->
+    <section class="hero">
+      <!-- PC-only Architectural Stone Ambient Layers (auto-hidden on < 768px) -->
+      <div class="hero-bg" aria-hidden="true">
+        <div class="hero-bg__art hero-bg__art--light"></div>
+        <div class="hero-bg__art hero-bg__art--dark"></div>
+        <div class="hero-bg__aura"></div>
+        <div class="hero-bg__grid"></div>
+        <div class="hero-bg__tide">
+          <svg viewBox="0 0 1440 760" preserveAspectRatio="xMidYMin slice">
+            <path
+              d="M -60 440 C 260 220, 560 560, 880 320 C 1120 140, 1310 260, 1520 180"
+              fill="none"
+              stroke="var(--tide-stroke)"
+              stroke-width="1.35"
+            />
+            <path
+              d="M -40 520 C 310 340, 620 620, 960 390 C 1180 240, 1340 340, 1520 260"
+              fill="none"
+              stroke="var(--line)"
+              stroke-width="1"
+            />
+          </svg>
+        </div>
+      </div>
+
+      <div class="container hero__content">
+        <div class="hero-copy">
+          <a
+            href="https://github.com/FiftySea-Labs/tidehand/releases"
+            target="_blank"
+            rel="noreferrer"
+            class="hero-pill hero-reveal"
+          >
+            <span class="hero-pill__dot"></span>
+            <span>{c.hero.badge}</span>
+          </a>
+
+          <h1 class="hero-h1 hero-reveal hero-reveal--2">
+            <span class="hero-h1__line">{c.hero.h1Parts[0]}</span>{' '}
+            <span class="hero-h1__line">{c.hero.h1Parts[1]}</span>{' '}
+            <span class="hero-h1__line hero-h1__accent">{c.hero.h1Parts[2]}</span>
+          </h1>
+
+          <p class="hero-sub hero-reveal hero-reveal--3">{c.hero.subtitle}</p>
+
+          <div class="hero-cta-row hero-reveal hero-reveal--4">
+            <a href="#download" class="btn btn--primary">{c.hero.primaryCta}</a>
+            <a
+              href="https://github.com/FiftySea-Labs/tidehand"
+              target="_blank"
+              rel="noreferrer"
+              class="btn btn--secondary"
+            >
+              {c.hero.secondaryCta}
+            </a>
+          </div>
+
+          <div class="hero-trust hero-reveal hero-reveal--5">
+            {
+              c.hero.trustItems.map((item) => (
+                <span class="hero-trust__item">
+                  <span style="color: var(--action)">✓</span>
+                  <span>{item}</span>
+                </span>
+              ))
+            }
+          </div>
+        </div>
+
+        <!-- PC Tier: Full Interactive 3-Mode Hero Stage (0 KB on mobile via client:media) -->
+        <div class="desktop-only hero-reveal hero-reveal--5">
+          <HeroStage client:media="(min-width: 1024px)" lang={lang} />
+        </div>
+
+        <!-- Mobile Lite Tier (< 1024px): Featherweight Static Real Captures with Native Touch Tabs -->
+        <div class="mobile-only" data-lite-tabs>
+          <div class="mobile-lite-tabs" role="tablist">
+            <button type="button" class="mobile-lite-tab is-active" data-tab-target="flow">
+              {c.hero.stageTabs[1]}
+            </button>
+            <button type="button" class="mobile-lite-tab" data-tab-target="overview">
+              {isZh ? '设置总控台' : 'Overview Console'}
+            </button>
+            <button type="button" class="mobile-lite-tab" data-tab-target="library">
+              {isZh ? '资料库' : 'Library'}
+            </button>
+          </div>
+          <div class="capture-frame" data-tab-panel="flow">
+            <img
+              src="/captures/flow-canvas-light.png"
+              alt={isZh ? '搭把手可视化 Flow 画布' : 'TideHand Visual Flow Canvas'}
+              width="1280"
+              height="800"
+            />
+          </div>
+          <div class="capture-frame" data-tab-panel="overview" hidden>
+            <img
+              src={isZh ? '/captures/overview-dark-zh.png' : '/captures/overview-light-en.png'}
+              alt={isZh ? '搭把手设置概览总控台' : 'TideHand Settings Overview Console'}
+              loading="lazy"
+            />
+          </div>
+          <div class="capture-frame" data-tab-panel="library" hidden>
+            <img
+              src="/captures/library-light-zh.png"
+              alt={isZh ? '搭把手工作区资料库' : 'TideHand Workspace Library'}
+              loading="lazy"
+            />
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- S2 · 1-MINUTE START & MULTI-ENGINE FREEDOM -->
+    <section id="features" class="section section--tinted">
+      <div class="container">
+        <div class="section-head reveal-on-scroll">
+          <div class="eyebrow">{c.s2.eyebrow}</div>
+          <h2 class="h2">{c.s2.title}</h2>
+          <p class="lead">{c.s2.lead}</p>
+        </div>
+
+        <div class="desktop-only reveal-on-scroll">
+          <LaunchpadRouter client:media="(min-width: 1024px)" lang={lang} />
+        </div>
+
+        <!-- Mobile Lite Summary for S2 -->
+        <div class="mobile-only">
+          <div class="card" style="padding: 20px; display: flex; flex-direction: column; gap: 14px;">
+            <div class="capture-frame">
+              <img
+                src="/captures/launchpad-dark-zh.png"
+                alt={isZh ? '搭把手冷启动引导台' : 'TideHand Cold-Start Launchpad'}
+                loading="lazy"
+              />
+            </div>
+            <div class="provider-strip">
+              <span class="provider-badge">Codex & Pi</span>
+              <span class="provider-badge">ChatGPT SIWC</span>
+              <span class="provider-badge">Claude Code</span>
+              <span class="provider-badge">DeepSeek / ACP</span>
+              <span class="provider-badge">Ollama / Local</span>
+              <span class="provider-badge">Smart Routing</span>
+            </div>
+            {
+              c.s2.routingPillars.map((p) => (
+                <div style="padding-top: 12px; border-top: 1px solid var(--line);">
+                  <div style="font-weight: 600; font-size: 14px; margin-bottom: 4px;">{p.title}</div>
+                  <div style="font-size: 13.5px; color: var(--text-secondary);">{p.desc}</div>
+                </div>
+              ))
+            }
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- S3 · TWO MODES OF WORK: BOTS × VISUAL FLOWS & LIBRARY -->
+    <section id="workflows" class="section">
+      <div class="container" style="display: flex; flex-direction: column; gap: 96px;">
+        <div class="section-head reveal-on-scroll" style="margin-bottom: 0;">
+          <div class="eyebrow">{c.s3.eyebrow}</div>
+          <h2 class="h2">{c.s3.title}</h2>
+          <p class="lead">{c.s3.lead}</p>
+        </div>
+
+        <!-- 3A · Conversational BOTs & Dual-Layer Reading Navigation -->
+        <div class="split-grid reveal-on-scroll">
+          <div>
+            <h3 style="margin: 0 0 22px; font-size: 24px; letter-spacing: -0.02em;">{c.s3.botsHeading}</h3>
+            <div class="feature-points">
+              {
+                c.s3.botsPoints.map((pt) => (
+                  <div class="feature-point">
+                    <h3>{pt.title}</h3>
+                    <p>{pt.desc}</p>
+                  </div>
+                ))
+              }
+            </div>
+          </div>
+
+          <div class="desktop-only">
+            <ScrollableReaderLab client:media="(min-width: 1024px)" lang={lang} />
+          </div>
+          <div class="mobile-only">
+            <div class="capture-frame">
+              <img
+                src="/captures/memory-panel-light.png"
+                alt={isZh ? '搭把手编辑式工作区与记忆面板' : 'TideHand Editorial BOT Workspace'}
+                loading="lazy"
+              />
+            </div>
+          </div>
+        </div>
+
+        <!-- 3B · Visual Flows, Proactive Schedules & Workspace Library -->
+        <div class="split-grid split-grid--reverse reveal-on-scroll">
+          <div class="desktop-only">
+            <FlowLibraryShowcase client:media="(min-width: 1024px)" lang={lang} />
+          </div>
+          <div class="mobile-only">
+            <div class="capture-frame">
+              <img
+                src="/captures/flow-runs-light.png"
+                alt={isZh ? '搭把手 Flow 运行记录审计视图' : 'TideHand Flow Runs Audit View'}
+                loading="lazy"
+              />
+            </div>
+          </div>
+
+          <div>
+            <h3 style="margin: 0 0 22px; font-size: 24px; letter-spacing: -0.02em;">{c.s3.flowsHeading}</h3>
+            <div class="feature-points">
+              {
+                c.s3.flowsPoints.map((pt) => (
+                  <div class="feature-point">
+                    <h3>{pt.title}</h3>
+                    <p>{pt.desc}</p>
+                  </div>
+                ))
+              }
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- S4 · CALM CRAFTSMANSHIP (4-CELL INTERACTIVE BENTO) -->
+    <section class="section section--tinted">
+      <div class="container">
+        <div class="section-head reveal-on-scroll">
+          <div class="eyebrow">{c.s4.eyebrow}</div>
+          <h2 class="h2">{c.s4.title}</h2>
+          <p class="lead">{c.s4.lead}</p>
+        </div>
+
+        <div class="desktop-only reveal-on-scroll">
+          <CraftBento client:media="(min-width: 1024px)" lang={lang} />
+        </div>
+
+        <!-- Mobile Lite 4-Card Stack (Zero Heavy JS) -->
+        <div class="mobile-stack">
+          <div class="card" style="padding: 20px;">
+            <h3 style="margin: 0 0 6px; font-size: 17px;">{c.s4.inboxTitle}</h3>
+            <p class="bento-cell__desc">{c.s4.inboxDesc}</p>
+          </div>
+          <div class="card" style="padding: 20px;">
+            <h3 style="margin: 0 0 6px; font-size: 17px;">{c.s4.settingsTitle}</h3>
+            <p class="bento-cell__desc" style="margin-bottom: 12px;">{c.s4.settingsDesc}</p>
+            <div class="capture-frame">
+              <img
+                src={isZh ? '/captures/overview-dark-zh.png' : '/captures/overview-light-en.png'}
+                alt={c.s4.settingsTitle}
+                loading="lazy"
+              />
+            </div>
+          </div>
+          <div class="card" style="padding: 20px;">
+            <h3 style="margin: 0 0 6px; font-size: 17px;">{c.s4.memoryTitle}</h3>
+            <p class="bento-cell__desc">{c.s4.memoryDesc}</p>
+          </div>
+          <div class="card" style="padding: 20px;">
+            <h3 style="margin: 0 0 6px; font-size: 17px;">{c.s4.extTitle}</h3>
+            <p class="bento-cell__desc">{c.s4.extDesc}</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- S5 · EVERY DEVICE, HOUSEHOLD FAMILY SHARING & 7 IM CHANNELS -->
+    <section id="everywhere" class="section">
+      <div class="container">
+        <div class="section-head reveal-on-scroll">
+          <div class="eyebrow">{c.s5.eyebrow}</div>
+          <h2 class="h2">{c.s5.title}</h2>
+          <p class="lead">{c.s5.lead}</p>
+        </div>
+
+        <div class="desktop-only reveal-on-scroll">
+          <EverywhereFamilyLab client:media="(min-width: 1024px)" lang={lang} />
+        </div>
+
+        <!-- Mobile Lite View for S5 (Includes Family Sharing & WeChat cleanly) -->
+        <div class="mobile-stack">
+          <div class="card" style="padding: 20px;">
+            <div style="display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 10px;">
+              <span class="tag-pill"><span class="conn-dot conn-dot--lan"></span> LAN Direct</span>
+              <span class="tag-pill"><span class="conn-dot conn-dot--relay"></span> E2EE Relay</span>
+            </div>
+            <h3 style="margin: 0 0 8px; font-size: 18px;">{c.s5.networkTitle}</h3>
+            <p class="bento-cell__desc">{c.s5.networkDesc}</p>
+          </div>
+
+          <div class="card" style="padding: 20px; border-color: var(--action);">
+            <div class="eyebrow">{c.s5.familyEyebrow}</div>
+            <h3 style="margin: 0 0 8px; font-size: 20px;">{c.s5.familyTitle}</h3>
+            <p class="bento-cell__desc" style="margin-bottom: 14px;">{c.s5.familyDesc}</p>
+            <div class="feature-points" style="gap: 12px;">
+              {
+                c.s5.familyBullets.map((b) => (
+                  <div class="feature-point" style="padding-top: 12px;">
+                    <h3 style="font-size: 14.5px;">{b.title}</h3>
+                    <p style="font-size: 13px;">{b.desc}</p>
+                  </div>
+                ))
+              }
+            </div>
+          </div>
+
+          <div class="card" style="padding: 20px;">
+            <div class="eyebrow">{c.s5.imEyebrow}</div>
+            <h3 style="margin: 0 0 8px; font-size: 19px;">{c.s5.imTitle}</h3>
+            <p class="bento-cell__desc" style="margin-bottom: 12px;">{c.s5.imDesc}</p>
+            <div class="capture-frame" style="margin-bottom: 12px;">
+              <img src="/captures/weixin-qr-light.png" alt={c.s5.imTitle} loading="lazy" />
+            </div>
+            <p style="margin: 0; font-size: 12.5px; color: var(--muted);">{c.s5.imSafetyNote}</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- S6 · ARCHITECTURAL COMPARISON (POSITIVE, ZERO COMPETITOR NAMES) -->
+    <section class="section section--tinted">
+      <div class="container">
+        <div class="section-head reveal-on-scroll">
+          <div class="eyebrow">{c.s6.eyebrow}</div>
+          <h2 class="h2">{c.s6.title}</h2>
+          <p class="lead">{c.s6.lead}</p>
+        </div>
+
+        <!-- Desktop 4-Column Crisp Table -->
+        <div class="desktop-only compare-wrap reveal-on-scroll">
+          <table class="compare-table">
+            <thead>
+              <tr>
+                <th>{c.s6.cols[0]}</th>
+                <th class="is-tidehand">{c.s6.cols[1]}</th>
+                <th>{c.s6.cols[2]}</th>
+                <th>{c.s6.cols[3]}</th>
+              </tr>
+            </thead>
+            <tbody>
+              {
+                c.s6.rows.map((row) => (
+                  <tr>
+                    <td>{row[0]}</td>
+                    <td class="is-tidehand">{row[1]}</td>
+                    <td>{row[2]}</td>
+                    <td>{row[3]}</td>
+                  </tr>
+                ))
+              }
+            </tbody>
+          </table>
+        </div>
+
+        <!-- Mobile Lite No-Horizontal-Scroll Comparator -->
+        <div class="mobile-only" data-lite-tabs>
+          <div class="mobile-lite-tabs" role="tablist">
+            <button type="button" class="mobile-lite-tab is-active" data-tab-target="cloud">
+              vs {c.s6.cols[2]}
+            </button>
+            <button type="button" class="mobile-lite-tab" data-tab-target="vendor">
+              vs {c.s6.cols[3]}
+            </button>
+          </div>
+
+          <div class="mobile-compare-card" data-tab-panel="cloud">
+            {
+              c.s6.rows.map((row) => (
+                <div class="mobile-compare-row">
+                  <div class="mobile-compare-row__k">{row[0]}</div>
+                  <div class="mobile-compare-row__th">✓ {row[1]}</div>
+                  <div class="mobile-compare-row__other">
+                    {c.s6.cols[2]}: {row[2]}
+                  </div>
+                </div>
+              ))
+            }
+          </div>
+
+          <div class="mobile-compare-card" data-tab-panel="vendor" hidden>
+            {
+              c.s6.rows.map((row) => (
+                <div class="mobile-compare-row">
+                  <div class="mobile-compare-row__k">{row[0]}</div>
+                  <div class="mobile-compare-row__th">✓ {row[1]}</div>
+                  <div class="mobile-compare-row__other">
+                    {c.s6.cols[3]}: {row[3]}
+                  </div>
+                </div>
+              ))
+            }
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- S7 · VERIFIABLE SECURITY, PRIVACY & OPEN-SOURCE INTEGRITY -->
+    <section id="security" class="section">
+      <div class="container">
+        <div class="section-head reveal-on-scroll">
+          <div class="eyebrow">{c.s7.eyebrow}</div>
+          <h2 class="h2">{c.s7.title}</h2>
+          <p class="lead">{c.s7.lead}</p>
+        </div>
+
+        <div class="trust-grid reveal-on-scroll">
+          {
+            c.s7.pillars.map((pillar, i) => (
+              <div class="trust-item">
+                <div class="trust-item__head">
+                  <span class="trust-item__icon">0{i + 1}</span>
+                  <h3>{pillar.title}</h3>
+                </div>
+                <p>{pillar.desc}</p>
+                <a href={pillar.href} target="_blank" rel="noreferrer" class="trust-item__link">
+                  <span>{pillar.linkLabel}</span>
+                  <span>↗</span>
+                </a>
+              </div>
+            ))
+          }
+        </div>
+
+        <div class="desktop-only reveal-on-scroll">
+          <TelemetryInspector client:media="(min-width: 1024px)" lang={lang} />
+        </div>
+      </div>
+    </section>
+
+    <!-- S8 · LIVE APPEARANCE & 7 CLASP TIDE ICONS PLAYGROUND -->
+    <section class="section section--tinted">
+      <div class="container">
+        <div class="section-head reveal-on-scroll">
+          <div class="eyebrow">{c.s8.eyebrow}</div>
+          <h2 class="h2">{c.s8.title}</h2>
+          <p class="lead">{c.s8.lead}</p>
+        </div>
+
+        <div class="desktop-only reveal-on-scroll">
+          <AppearancePlayground client:media="(min-width: 1024px)" lang={lang} />
+        </div>
+
+        <!-- Mobile Lite Static Icon Row -->
+        <div class="mobile-only card" style="padding: 20px;">
+          <div class="icon-gallery">
+            <div class="app-icon-tile"><img src="/brand/icon-classic.svg" alt="Classic" width="56" height="56" /><span>Charcoal</span></div>
+            <div class="app-icon-tile"><img src="/brand/icon-porcelain.svg" alt="Porcelain" width="56" height="56" /><span>Porcelain</span></div>
+            <div class="app-icon-tile"><img src="/brand/icon-abyssal.svg" alt="Abyssal" width="56" height="56" /><span>Abyssal</span></div>
+            <div class="app-icon-tile"><img src="/brand/icon-coral.svg" alt="Coral" width="56" height="56" /><span>Coral</span></div>
+            <div class="app-icon-tile"><img src="/brand/icon-copper.svg" alt="Copper" width="56" height="56" /><span>Copper</span></div>
+            <div class="app-icon-tile"><img src="/brand/icon-glass.svg" alt="Glass" width="56" height="56" /><span>Glass</span></div>
+            <div class="app-icon-tile"><img src="/brand/icon-blueprint.svg" alt="Minimal" width="56" height="56" /><span>Minimal</span></div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- S9 · DOWNLOAD & SELF-HOST -->
+    <section id="download" class="section">
+      <div class="container">
+        <div class="section-head section-head--center reveal-on-scroll">
+          <div class="eyebrow">{c.s9.eyebrow}</div>
+          <h2 class="h2">{c.s9.title}</h2>
+          <p class="lead">{c.s9.lead}</p>
+        </div>
+
+        <div class="reveal-on-scroll">
+          <DownloadMatrix client:visible lang={lang} />
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- Footer -->
+  <footer class="site-footer">
+    <div class="container">
+      <div class="footer-grid">
+        <div class="footer-brand">
+          <a href={isZh ? '/zh/' : '/'} class="brand-link" style="margin-bottom: 12px;">
+            <img src="/brand/mark-light.svg" alt="" class="brand-mark brand-mark--light" width="22" height="22" />
+            <img src="/brand/mark-dark.svg" alt="" class="brand-mark brand-mark--dark" width="22" height="22" />
+            <span>{c.brandName}</span>
+          </a>
+          <p style="margin: 0; font-size: 13.5px; color: var(--muted); max-width: 280px;">{c.footer.tagline}</p>
+        </div>
+
+        {
+          c.footer.cols.map((col) => (
+            <div class="footer-col">
+              <h4>{col.title}</h4>
+              <ul>
+                {col.links.map((l) => (
+                  <li>
+                    <a href={l.href} target={l.external ? '_blank' : undefined} rel={l.external ? 'noreferrer' : undefined}>
+                      {l.label}
+                    </a>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          ))
+        }
+      </div>
+
+      <div class="footer-bottom">
+        <span>{c.footer.copyright}</span>
+        <div style="display: flex; align-items: center; gap: 14px;">
+          <a href={c.nav.switchLangHref}>{isZh ? 'English (TideHand)' : '简体中文（搭把手）'}</a>
+          <button type="button" class="icon-btn" data-theme-toggle>
+            {isZh ? '切换浅/深色' : 'Light / Dark'}
+          </button>
+        </div>
+      </div>
+    </div>
+  </footer>
+</BaseLayout>
