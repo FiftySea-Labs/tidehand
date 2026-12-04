@@ -376,7 +376,7 @@ export type InlineMarkdownSpan =
   | { kind: 'link'; label: string; url: string };
 
 export type RichContentBlock =
-  | { kind: 'heading'; level: 1 | 2 | 3; text: string }
+  | { kind: 'heading'; level: 1 | 2 | 3 | 4; text: string }
   | { kind: 'paragraph'; text: string }
   | { kind: 'list'; ordered: boolean; items: string[] }
   | { kind: 'blockquote'; text: string }
@@ -503,13 +503,16 @@ export function parseRichBlocks(markdown: string): RichContentBlock[] {
       continue;
     }
 
-    const heading = /^(#{1,3})\s+(.+)$/.exec(line);
+    const heading = /^(#{1,4})\s+(.+)$/.exec(line);
     if (heading) {
-      blocks.push({
-        kind: 'heading',
-        level: heading[1]!.length as 1 | 2 | 3,
-        text: heading[2]!.trim(),
-      });
+      const cleaned = heading[2]!.trim().replace(/\s+#+\s*$/, '');
+      if (cleaned.length > 0) {
+        blocks.push({
+          kind: 'heading',
+          level: heading[1]!.length as 1 | 2 | 3 | 4,
+          text: cleaned,
+        });
+      }
       i++;
       continue;
     }
@@ -557,7 +560,7 @@ export function parseRichBlocks(markdown: string): RichContentBlock[] {
       !/^```/.test(lines[i]!) &&
       !/^\s*\$\$/.test(lines[i]!) &&
       !/^\s*(?:-{3,}|\*{3,}|_{3,})\s*$/.test(lines[i]!) &&
-      !/^#{1,3}\s+/.test(lines[i]!) &&
+      !/^#{1,4}\s+/.test(lines[i]!) &&
       !/^\s*>\s?/.test(lines[i]!) &&
       !/^\s*[-*+]\s+/.test(lines[i]!) &&
       !/^\s*\d+[.)]\s+/.test(lines[i]!) &&

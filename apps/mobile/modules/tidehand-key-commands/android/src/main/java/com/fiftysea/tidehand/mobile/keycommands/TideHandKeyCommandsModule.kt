@@ -41,10 +41,22 @@ internal fun resolveHardwareKeyCommand(event: KeyEvent, modalOnly: Boolean): Str
   if (event.action != KeyEvent.ACTION_DOWN || event.repeatCount != 0) {
     return null
   }
+  val hasPrimaryModifier = event.isCtrlPressed || event.isMetaPressed
+  if (!modalOnly) {
+    if (event.isAltPressed && !hasPrimaryModifier && !event.isShiftPressed) {
+      return when (event.keyCode) {
+        KeyEvent.KEYCODE_DPAD_UP -> "prevTurn"
+        KeyEvent.KEYCODE_DPAD_DOWN -> "nextTurn"
+        else -> null
+      }
+    }
+    if (hasPrimaryModifier && event.isShiftPressed && !event.isAltPressed && event.keyCode == KeyEvent.KEYCODE_O) {
+      return "toggleOutline"
+    }
+  }
   if (event.isShiftPressed || event.isAltPressed) {
     return null
   }
-  val hasPrimaryModifier = event.isCtrlPressed || event.isMetaPressed
   if (!hasPrimaryModifier && event.keyCode == KeyEvent.KEYCODE_ESCAPE) {
     return "escape"
   }

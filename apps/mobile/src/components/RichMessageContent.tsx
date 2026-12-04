@@ -274,10 +274,20 @@ const CollapsibleCodeBlock = React.memo(function CollapsibleCodeBlock(props: {
 export const RichMessageContent = React.memo(function RichMessageContent(props: {
   text: string;
   language: MobileLanguage;
+  onRootLayout?: (y: number) => void;
+  onHeadingLayout?: (blockIndex: number, y: number) => void;
 }) {
   const { theme } = useMobileTheme();
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const blocks = useMemo(() => parseRichBlocksCached(props.text), [props.text]);
+  const { onRootLayout, onHeadingLayout } = props;
+
+  const handleRootLayout = useCallback(
+    (e: { nativeEvent: { layout: { y: number } } }) => {
+      onRootLayout?.(e.nativeEvent.layout.y);
+    },
+    [onRootLayout],
+  );
 
   const handleCopyText = useCallback(async (key: string, content: string) => {
     await Clipboard.setStringAsync(content).catch(() => {});
@@ -289,7 +299,7 @@ export const RichMessageContent = React.memo(function RichMessageContent(props: 
   }, []);
 
   return (
-    <View style={styles.root}>
+    <View style={styles.root} onLayout={onRootLayout ? handleRootLayout : undefined}>
       {blocks.map((block, bIdx) => {
         if (block.kind === 'hr') {
           return <View key={bIdx} style={[styles.hr, { backgroundColor: theme.colors.border }]} />;
@@ -331,17 +341,27 @@ export const RichMessageContent = React.memo(function RichMessageContent(props: 
               ? theme.typography.heading + 3
               : block.level === 2
                 ? theme.typography.heading + 1
-                : theme.typography.base + 2;
-          return (
+                : block.level === 3
+                  ? theme.typography.base + 2
+                  : theme.typography.base + 1;
+          const weight = block.level === 4 ? '600' : '700';
+          const headingNode = (
             <InlineMarkdownText
-              key={bIdx}
               text={block.text}
               fontSize={size}
               lineHeight={size + 8}
               color={theme.colors.text}
-              fontWeight="700"
+              fontWeight={weight}
             />
           );
+          if (onHeadingLayout) {
+            return (
+              <View key={bIdx} collapsable={false} onLayout={(e) => onHeadingLayout(bIdx, e.nativeEvent.layout.y)}>
+                {headingNode}
+              </View>
+            );
+          }
+          return <React.Fragment key={bIdx}>{headingNode}</React.Fragment>;
         }
 
         if (block.kind === 'code') {

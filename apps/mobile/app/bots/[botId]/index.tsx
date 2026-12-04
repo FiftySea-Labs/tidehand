@@ -34,8 +34,11 @@ import { useSplitDetailRoot, useTabletShell } from '../../../src/components/Adap
 import { AnchoredHeaderMenu } from '../../../src/components/AnchoredHeaderMenu';
 import { ArtifactPreviewModal, type MobileArtifactPreviewPayload } from '../../../src/components/ArtifactPreviewModal';
 import { BotChatMessageList } from '../../../src/components/BotChatStreamView';
+import { ChatNavigationSheet } from '../../../src/components/ChatNavigationSheet';
 import { ConnectionDot } from '../../../src/components/ConnectionDot';
 import { createInitialBottomScrollTracker } from '../../../src/features/bots/initialScrollBottom';
+import { useMobileChatNavigation } from '../../../src/features/bots/useMobileChatNavigation';
+import { MobileChatNavPill } from '../../../src/components/MobileChatNavPill';
 import { BotEditorModal } from '../../../src/components/BotEditorModal';
 import {
   BotInspectorModal,
@@ -973,19 +976,67 @@ export default function BotChatScreen() {
     };
   }, [sessionScrollKey, messages.length]);
 
-  const handleScroll = useCallback((ev: NativeSyntheticEvent<NativeScrollEvent>) => {
-    if (initialScrollRef.current.isSettling()) {
-      nearBottomRef.current = true;
-      return;
-    }
-    const { contentOffset, contentSize, layoutMeasurement } = ev.nativeEvent;
-    const distanceFromBottom = contentSize.height - (contentOffset.y + layoutMeasurement.height);
-    nearBottomRef.current = distanceFromBottom < 96;
+  const navSourceMessages = useMemo(
+    () =>
+      messages.map((m) => ({
+        id: m.id,
+        role: m.role,
+        text: m.text,
+        createdAt: m.createdAt,
+        attachmentNames: m.attachments?.map((a) => a.name).filter(Boolean),
+        attachmentCount: m.attachments?.length,
+        kind: m.kind,
+      })),
+    [messages],
+  );
+
+  const handleBeforeChatNavigate = useCallback(() => {
+    initialScrollRef.current.onUserDrag();
+    nearBottomRef.current = false;
   }, []);
+
+  const topChromeHeight = insets.top + 56;
+  const showComposerStatusStrip = canChat && !anyModalOpen && (chatKeyboardHeight > 0 || composerFocused);
+  const composerExtraHeight =
+    (attachments.length > 0 || attachedLocation || showScreenshotPill || voiceListening ? 44 : 0) +
+    (quotedMessage || editingMessageId ? 40 : 0) +
+    (showComposerStatusStrip ? 38 : 0);
+  // The list container shrinks by `chatKeyboardHeight`, so `bottomComposerClearance`
+  // only needs to clear the floating composer capsule + active status strip above the keyboard.
+  const bottomComposerClearance =
+    (chatKeyboardHeight > 0 ? 86 : Math.max(insets.bottom, 12) + 94) + composerExtraHeight;
+  const isOnline = connectionState.kind === 'online';
+
+  const chatNav = useMobileChatNavigation({
+    sessionKey: sessionScrollKey,
+    messages: navSourceMessages,
+    listRef,
+    topChromeHeight,
+    topPadding: topChromeHeight + 12,
+    bottomClearance: bottomComposerClearance,
+    keyboardVisible: chatKeyboardHeight > 0 || anyModalOpen,
+    reduceMotion: theme.reduceMotion,
+    onBeforeNavigate: handleBeforeChatNavigate,
+  });
+
+  const handleScroll = useCallback(
+    (ev: NativeSyntheticEvent<NativeScrollEvent>) => {
+      if (initialScrollRef.current.isSettling()) {
+        nearBottomRef.current = true;
+        return;
+      }
+      const { contentOffset, contentSize, layoutMeasurement } = ev.nativeEvent;
+      const distanceFromBottom = contentSize.height - (contentOffset.y + layoutMeasurement.height);
+      nearBottomRef.current = distanceFromBottom < 96;
+      chatNav.onScroll(ev);
+    },
+    [chatNav],
+  );
 
   const handleScrollBeginDrag = useCallback(() => {
     initialScrollRef.current.onUserDrag();
-  }, []);
+    chatNav.onScrollBeginDrag();
+  }, [chatNav]);
 
   const handleContentSizeChange = useCallback(() => {
     if (!initialScrollRef.current.onContentSizeChange(messages.length)) return;
@@ -1675,18 +1726,6 @@ export default function BotChatScreen() {
     [resolvedSessionId],
   );
 
-  const topChromeHeight = insets.top + 56;
-  const showComposerStatusStrip = canChat && !anyModalOpen && (chatKeyboardHeight > 0 || composerFocused);
-  const composerExtraHeight =
-    (attachments.length > 0 || attachedLocation || showScreenshotPill || voiceListening ? 44 : 0) +
-    (quotedMessage || editingMessageId ? 40 : 0) +
-    (showComposerStatusStrip ? 38 : 0);
-  // The list container shrinks by `chatKeyboardHeight`, so `bottomComposerClearance`
-  // only needs to clear the floating composer capsule + active status strip above the keyboard.
-  const bottomComposerClearance =
-    (chatKeyboardHeight > 0 ? 86 : Math.max(insets.bottom, 12) + 94) + composerExtraHeight;
-  const isOnline = connectionState.kind === 'online';
-
   useKeyCommand(
     'send',
     () => {
@@ -1717,6 +1756,34 @@ export default function BotChatScreen() {
       return true;
     },
     isFocused && !anyModalOpen && canCreateSession,
+  );
+
+  useKeyCommand(
+    'prevTurn',
+    () => {
+      if (!isFocused || anyModalOpen || chatNav.getSheetState().open) return false;
+      return chatNav.stepTurn(-1);
+    },
+    isFocused && !anyModalOpen,
+  );
+
+  useKeyCommand(
+    'nextTurn',
+    () => {
+      if (!isFocused || anyModalOpen || chatNav.getSheetState().open) return false;
+      return chatNav.stepTurn(1);
+    },
+    isFocused && !anyModalOpen,
+  );
+
+  useKeyCommand(
+    'toggleOutline',
+    () => {
+      if (!isFocused || anyModalOpen) return false;
+      chatNav.toggleSheet();
+      return true;
+    },
+    isFocused && !anyModalOpen,
   );
 
   return (
@@ -1779,6 +1846,7 @@ export default function BotChatScreen() {
             onInspectFailedRun={handleInspectFailedRun}
             onDismissFailedRun={handleDismissFailedRun}
             onNotice={flashNotice}
+            navController={chatNav}
           />
         </View>
 
@@ -1907,6 +1975,8 @@ export default function BotChatScreen() {
             </Pressable>
           </View>
         </View>
+
+        <MobileChatNavPill controller={chatNav} topOffset={topChromeHeight} language={language} />
 
         {/* Floating iOS Liquid Glass composer capsule — keep KeyboardStickyView mounted and toggle `enabled`
             so opening menus or modals never unmounts/remounts the LiquidGlassSurface. */}
@@ -3327,6 +3397,14 @@ export default function BotChatScreen() {
           </Pressable>
         )}
       </SafeModal>
+
+      <ChatNavigationSheet
+        controller={chatNav}
+        language={language}
+        hasMore={hasMore}
+        loadingOlder={loadingOlder}
+        onLoadOlder={handleLoadOlderCb}
+      />
     </View>
   );
 }
