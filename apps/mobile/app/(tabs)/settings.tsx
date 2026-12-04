@@ -12,8 +12,10 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import {
   OFFICIAL_RELAY_URLS,
   resolveClientConnectionIndicator,
+  SETTINGS_OVERVIEW_CAPABILITY,
   type QuietHoursConfig,
   type RelayEnvironment,
+  type RemoteSettingsOverviewSnapshot,
 } from '@tidehand/remote-protocol';
 import { useTabletShell } from '../../src/components/AdaptiveTabletShell';
 import { useAppLock } from '../../src/components/AppLockGate';
@@ -24,6 +26,7 @@ import {
   mobileConnectionStatusLabel,
 } from '../../src/components/ConnectionDot';
 import { FLOATING_TAB_BAR_CLEARANCE } from '../../src/components/FloatingGlassTabBar';
+import { HostOverviewCard } from '../../src/components/HostOverviewCard';
 import { HostSwitcherModal } from '../../src/components/HostSwitcherModal';
 import { Reicon } from '../../src/components/Reicon';
 import { SafeModal } from '../../src/components/SafeModal';
@@ -184,6 +187,7 @@ export default function SettingsTab() {
     setPushNotificationLevel,
     getQuietHours,
     setQuietHours,
+    getSettingsOverview,
     sendTestPush,
     disconnectAndReset,
   } = useRemoteActions();
@@ -199,6 +203,8 @@ export default function SettingsTab() {
   const [envProbeText, setEnvProbeText] = useState<{ ok: boolean; text: string } | null>(null);
   const [pushLevel, setPushLevel] = useState<'needs_me' | 'all' | 'off'>('needs_me');
   const [quietHours, setQuietHoursState] = useState<QuietHoursConfig | null>(null);
+  const [hostOverview, setHostOverview] = useState<RemoteSettingsOverviewSnapshot | null>(null);
+  const [hostOverviewLoading, setHostOverviewLoading] = useState(false);
   const [pushTestBusy, setPushTestBusy] = useState(false);
   const [pushTestFeedback, setPushTestFeedback] = useState<{ ok: boolean; text: string } | null>(null);
   const locationPrefs = useLocationPreferences();
@@ -208,7 +214,10 @@ export default function SettingsTab() {
   const ownerAccess = isOwnerAcl(effectiveAcl);
 
   React.useEffect(() => {
-    if (!isOnline || !ownerAccess) return;
+    if (!isOnline || !ownerAccess) {
+      setHostOverview(null);
+      return;
+    }
     let active = true;
     void getPushPreferences().then((prefs) => {
       if (active && prefs) setPushLevel(prefs.pushNotificationLevel);
@@ -218,10 +227,30 @@ export default function SettingsTab() {
         if (active && qh) setQuietHoursState(qh);
       });
     }
+    if (hostCapabilities.has(SETTINGS_OVERVIEW_CAPABILITY)) {
+      setHostOverviewLoading(true);
+      void getSettingsOverview(true)
+        .then((snap) => {
+          if (active) setHostOverview(snap);
+        })
+        .finally(() => {
+          if (active) setHostOverviewLoading(false);
+        });
+    } else {
+      setHostOverview(null);
+    }
     return () => {
       active = false;
     };
-  }, [isOnline, ownerAccess, activeHost?.hostId, hostCapabilities, getPushPreferences, getQuietHours]);
+  }, [
+    isOnline,
+    ownerAccess,
+    activeHost?.hostId,
+    hostCapabilities,
+    getPushPreferences,
+    getQuietHours,
+    getSettingsOverview,
+  ]);
 
   async function handleToggleQuietHours(nextEnabled: boolean) {
     tapHaptic();
@@ -428,6 +457,40 @@ export default function SettingsTab() {
               })()
             : null}
         </Pressable>
+
+        {/* Owner-only compact Mac host health & workspace overview (Phase 3) */}
+        {activeHost && isOnline && ownerAccess && hostOverview ? (
+          <HostOverviewCard
+            language={language}
+            snapshot={hostOverview}
+            refreshing={hostOverviewLoading}
+            onRefresh={() => {
+              tapHaptic();
+              setHostOverviewLoading(true);
+              void getSettingsOverview(true)
+                .then((snap) => {
+                  if (snap) setHostOverview(snap);
+                })
+                .finally(() => setHostOverviewLoading(false));
+            }}
+            onOpenUsage={
+              allowViewUsage
+                ? () => {
+                    tapHaptic();
+                    setShowUsageModal(true);
+                  }
+                : undefined
+            }
+            onOpenCapabilities={
+              allowInspectCaps
+                ? () => {
+                    tapHaptic();
+                    setShowCapabilitiesModal(true);
+                  }
+                : undefined
+            }
+          />
+        ) : null}
 
         {/* Host Insights, AI Capabilities & Shared Access Role (Phase 2) */}
         {activeHost ? (

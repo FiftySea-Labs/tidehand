@@ -14,6 +14,7 @@ import {
   buildLegacyInboxSnapshot,
   formatRemoteScheduleHuman,
   isIosAtsSafeDirectEndpoint,
+  parseRemoteSettingsOverview,
   RemoteProtocolError,
   unwrapQuietHoursResponse,
   WorkspaceFrameCache,
@@ -38,6 +39,7 @@ import {
   type QuietHoursConfig,
   type RelayEnvironment,
   type RemoteRpcClient,
+  type RemoteSettingsOverviewSnapshot,
   type RemoteTopic,
   type UnifiedInboxSnapshot,
   type WebhookDeliveryLogPublic,
@@ -632,6 +634,7 @@ interface RemoteAppContextValue {
   setPushNotificationLevel: (level: 'needs_me' | 'all' | 'off') => Promise<void>;
   getQuietHours: () => Promise<QuietHoursConfig | null>;
   setQuietHours: (patch: Partial<QuietHoursConfig>) => Promise<QuietHoursConfig | null>;
+  getSettingsOverview: (includeUsage7d?: boolean) => Promise<RemoteSettingsOverviewSnapshot | null>;
   getProactiveConfig: (botId: string) => Promise<ProactiveConfigPublic | null>;
   saveProactiveConfig: (input: {
     botId: string;
@@ -3973,6 +3976,20 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
     }
   }, [getActiveRpc]);
 
+  const getSettingsOverview = useCallback(
+    async (includeUsage7d = true): Promise<RemoteSettingsOverviewSnapshot | null> => {
+      const rpc = getActiveRpc();
+      if (!rpc) return null;
+      try {
+        const res = await rpc.invoke<unknown>('settings.getOverview', { includeUsage7d });
+        return parseRemoteSettingsOverview(res);
+      } catch {
+        return null;
+      }
+    },
+    [getActiveRpc],
+  );
+
   const setQuietHours = useCallback(
     async (patch: Partial<QuietHoursConfig>): Promise<QuietHoursConfig | null> => {
       const rpc = getActiveRpc();
@@ -5688,6 +5705,7 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
       setPushNotificationLevel,
       getQuietHours,
       setQuietHours,
+      getSettingsOverview,
       getProactiveConfig,
       saveProactiveConfig,
       sendProactiveFeedbackAction,
@@ -5869,6 +5887,7 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
       setPushNotificationLevel,
       getQuietHours,
       setQuietHours,
+      getSettingsOverview,
       getProactiveConfig,
       saveProactiveConfig,
       sendProactiveFeedbackAction,

@@ -2,6 +2,7 @@ import {
   MOBILE_ACTION_HANDOFF_CAPABILITY,
   MOBILE_CONTEXT_CAPABILITY,
   MOBILE_DEVICE_HANDOFF_CAPABILITY,
+  SETTINGS_OVERVIEW_CAPABILITY,
   type MobileNetworkKind,
 } from '@tidehand/remote-protocol';
 import { portableCompressionProvider } from '@tidehand/remote-protocol/noble';
@@ -45,6 +46,7 @@ export const MOBILE_REMOTE_CAPABILITIES = [
   'webhook-remote-v1',
   'memory-lifecycle-v1',
   'unified-inbox-v1',
+  SETTINGS_OVERVIEW_CAPABILITY,
   MOBILE_ACTION_HANDOFF_CAPABILITY,
 ] as const;
 

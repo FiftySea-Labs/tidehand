@@ -21,6 +21,7 @@ export * from './webhook-seal';
 export * from './mobile-context';
 export * from './mobile-actions';
 export * from './proactive';
+export * from './settings-overview';
 export * from './crypto/base64url';
 export * from './crypto/types';
 export * from './crypto/pairing';

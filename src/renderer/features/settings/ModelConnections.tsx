@@ -37,6 +37,7 @@ export function ModelConnections(_props: { page?: string }) {
   const defaultAction = createHostAction();
   const [pickingDefault, setPickingDefault] = createSignal(false);
   const [editor, setEditor] = createSignal<ModelConnection>();
+  const [editorFocusCredential, setEditorFocusCredential] = createSignal(false);
   const [adding, setAdding] = createSignal(false);
   const [addingKind, setAddingKind] = createSignal<'codex' | 'claude' | 'antigravity' | 'opencode' | undefined>();
   const [manual, setManual] = createSignal<ModelConnection>();
@@ -67,6 +68,7 @@ export function ModelConnections(_props: { page?: string }) {
         if (match) {
           setActive(match.id);
           if (req.target.action === 'focus_credential' && !remote.isRemote()) {
+            setEditorFocusCredential(true);
             setEditor(match);
           }
         }
@@ -365,7 +367,10 @@ export function ModelConnections(_props: { page?: string }) {
                     <ProviderDetail
                       connection={conn()}
                       catalog={catalog.data()!}
-                      onEdit={() => setEditor(conn())}
+                      onEdit={() => {
+                        setEditorFocusCredential(false);
+                        setEditor(conn());
+                      }}
                       onAddModel={() => setManual(conn())}
                     />
                   )}
@@ -395,7 +400,16 @@ export function ModelConnections(_props: { page?: string }) {
         />
       </Show>
       <Show when={editor()} keyed>
-        {(item) => <ConnectionEditor connection={item} onClose={() => setEditor(undefined)} />}
+        {(item) => (
+          <ConnectionEditor
+            connection={item}
+            focusCredential={editorFocusCredential()}
+            onClose={() => {
+              setEditor(undefined);
+              setEditorFocusCredential(false);
+            }}
+          />
+        )}
       </Show>
       <Show when={manual()} keyed>
         {(item) => <ManualModelEditor connection={item} onClose={() => setManual(undefined)} />}
@@ -426,9 +440,21 @@ export function ModelConnections(_props: { page?: string }) {
   );
 }
 
-function ConnectionEditor(props: { connection: ModelConnection; onClose: () => void }) {
+function ConnectionEditor(props: { connection: ModelConnection; focusCredential?: boolean; onClose: () => void }) {
   const { t } = usePreferences();
   const kind = () => props.connection.kind;
+  let credentialFieldContainer: HTMLDivElement | undefined;
+
+  createEffect(
+    () => props.focusCredential,
+    (shouldFocus) => {
+      if (!shouldFocus) return;
+      queueMicrotask(() => {
+        const input = credentialFieldContainer?.querySelector<HTMLInputElement>('input');
+        input?.focus();
+      });
+    },
+  );
   const [name, setName] = createSignal(props.connection?.name ?? '');
   const [baseUrl, setBaseUrl] = createSignal(props.connection?.baseUrl ?? '');
   const [executable, setExecutable] = createSignal(props.connection?.executable ?? '');
@@ -548,12 +574,16 @@ function ConnectionEditor(props: { connection: ModelConnection; onClose: () => v
             !(kind() === 'antigravity' && props.connection.authMode !== 'api-key')
           }
         >
-          <Field
-            label={kind() === 'antigravity' ? 'Gemini API key' : kind() === 'opencode' ? 'OpenCode API key' : 'API key'}
-            type="password"
-            value={key()}
-            onInput={setKey}
-          />
+          <div ref={credentialFieldContainer}>
+            <Field
+              label={
+                kind() === 'antigravity' ? 'Gemini API key' : kind() === 'opencode' ? 'OpenCode API key' : 'API key'
+              }
+              type="password"
+              value={key()}
+              onInput={setKey}
+            />
+          </div>
           <Show when={kind() !== 'antigravity' && !(kind() === 'opencode' && !props.connection.baseUrl)}>
             <Field
               label={t('desktop.settingsModels.replacementRequestHeadersJson')}

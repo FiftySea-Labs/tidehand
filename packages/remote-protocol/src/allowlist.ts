@@ -241,6 +241,8 @@ export const REMOTE_CAPABILITY_ACTIONS: Readonly<Record<string, { capability: st
   'inbox.batchAction': { capability: 'unified-inbox-v1', kind: 'write' },
   'inbox.markAllRead': { capability: 'unified-inbox-v1', kind: 'write' },
   'inbox.undo': { capability: 'unified-inbox-v1', kind: 'write' },
+  // Owner-only read-only host health & workspace settings overview (settings-overview-v1)
+  'settings.getOverview': { capability: 'settings-overview-v1', kind: 'read' },
 };
 
 /**
