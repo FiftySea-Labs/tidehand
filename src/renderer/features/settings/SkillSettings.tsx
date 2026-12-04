@@ -46,7 +46,7 @@ export function SkillSettings() {
   const [registryOpen, setRegistryOpen] = createSignal(false);
   return (
     <>
-      <header class="settings-section-head">
+      <header class="settings-section-head" data-setting-target="skills.root">
         <h2>{t('desktop.base.skills')}</h2>
         <RemoteLockBox inline class="live-actions">
           <Action icon="compass" onClick={() => setRegistryOpen(true)}>

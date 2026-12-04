@@ -357,7 +357,7 @@ export function AppearanceSettings() {
 
       <div class="settings-rows appearance-rows">
         {/* Appearance mode */}
-        <div class="setting-row appearance-mode-row">
+        <div class="setting-row appearance-mode-row" data-setting-target="appearance.mode">
           <div class="setting-label">
             <span>{t('desktop.settingsGeneral.appearanceMode')}</span>
             <Show when={lockedScheme()}>
@@ -410,7 +410,7 @@ export function AppearanceSettings() {
         </div>
 
         {/* Color theme presets + local custom themes */}
-        <div class="setting-row appearance-preset-row">
+        <div class="setting-row appearance-preset-row" data-setting-target="appearance.colorTheme">
           <span>{t('desktop.settingsGeneral.colorTheme')}</span>
           <div class="theme-preset-grid" role="radiogroup" aria-label={t('desktop.settingsGeneral.colorTheme')}>
             <For each={appearance.themes()}>
@@ -461,7 +461,7 @@ export function AppearanceSettings() {
         </div>
 
         {/* Accent color override */}
-        <div class="setting-row appearance-accent-row">
+        <div class="setting-row appearance-accent-row" data-setting-target="appearance.accentColor">
           <span>{t('desktop.settingsGeneral.accentColor')}</span>
           <div class="accent-picker" role="radiogroup" aria-label={t('desktop.settingsGeneral.accentColor')}>
             <For each={ACCENT_PRESET_IDS}>
@@ -496,14 +496,14 @@ export function AppearanceSettings() {
         </div>
 
         {/* App icon selector */}
-        <div class="setting-row appearance-icon-row">
+        <div class="setting-row appearance-icon-row" data-setting-target="appearance.appIcon">
           <span>{t('desktop.settingsGeneral.appIcon')}</span>
           <AppIconPicker value={pref().appIcon} onChange={(appIcon) => appearance.update({ appIcon })} />
         </div>
 
         <h3>{t('desktop.settingsGeneral.typographyLayout')}</h3>
 
-        <div class="setting-row">
+        <div class="setting-row" data-setting-target="appearance.fontSize">
           <span>{t('desktop.settingsGeneral.fontSize')}</span>
           <ChoiceGroup
             label={t('desktop.settingsGeneral.fontSize')}
@@ -513,7 +513,7 @@ export function AppearanceSettings() {
           />
         </div>
 
-        <div class="setting-row">
+        <div class="setting-row" data-setting-target="appearance.density">
           <span>{t('desktop.settingsGeneral.layoutDensity')}</span>
           <ChoiceGroup
             label={t('desktop.settingsGeneral.layoutDensity')}
@@ -523,7 +523,7 @@ export function AppearanceSettings() {
           />
         </div>
 
-        <div class="setting-row">
+        <div class="setting-row" data-setting-target="appearance.interfaceFont">
           <span>{t('desktop.settingsGeneral.interfaceFont')}</span>
           <SelectMenu
             variant="compact"
@@ -539,7 +539,7 @@ export function AppearanceSettings() {
           />
         </div>
 
-        <div class="setting-row appearance-code-font-row">
+        <div class="setting-row appearance-code-font-row" data-setting-target="appearance.codeFont">
           <div class="setting-label">
             <span>{t('desktop.settingsGeneral.codeFont')}</span>
             <code class="code-font-sample">// 0O 1lI =&gt; !==</code>
@@ -570,7 +570,7 @@ export function AppearanceSettings() {
 
         <h3>{t('desktop.settingsGeneral.accessibilityWindow')}</h3>
 
-        <div class="setting-row">
+        <div class="setting-row" data-setting-target="appearance.highContrast">
           <span>{t('desktop.settingsGeneral.highContrast')}</span>
           <ChoiceGroup
             label={t('desktop.settingsGeneral.highContrast')}
@@ -580,7 +580,7 @@ export function AppearanceSettings() {
           />
         </div>
 
-        <div class="setting-row">
+        <div class="setting-row" data-setting-target="appearance.reduceMotion">
           <span>{t('desktop.settingsGeneral.reduceMotion')}</span>
           <ChoiceGroup
             label={t('desktop.settingsGeneral.reduceMotion')}
@@ -606,7 +606,7 @@ export function AppearanceSettings() {
 
         <h3>{t('desktop.settingsGeneral.customThemes')}</h3>
 
-        <div class="setting-row appearance-custom-row">
+        <div class="setting-row appearance-custom-row" data-setting-target="appearance.customThemes">
           <span>{t('desktop.settingsGeneral.themeJsonVscodeTheme')}</span>
           <div class="actions">
             <Action icon="upload" disabled={busyImport()} onClick={() => void handleImport()}>

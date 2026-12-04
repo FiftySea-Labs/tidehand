@@ -45,6 +45,7 @@ export const ALLOWED_SHORTCUT_IDS = new Set([
 ]);
 
 export type SettingsPlaceId =
+  | 'overview'
   | 'general'
   | 'appearance'
   | 'notifications'
@@ -77,6 +78,14 @@ export interface SettingsPlace {
 }
 
 export const SETTINGS_PLACES: readonly SettingsPlace[] = [
+  {
+    id: 'overview',
+    path: 'settings/overview',
+    titleKey: 'presets.settingsPlace.overview.title',
+    summaryKey: 'presets.settingsPlace.overview.summary',
+    keywordsKey: 'presets.settingsPlace.overview.keywords',
+    policy: 'owner_ui_only',
+  },
   {
     id: 'general',
     path: 'settings/general',
@@ -250,8 +259,27 @@ export function findSettingsPlace(id: SettingsPlaceId): SettingsPlace {
   return found;
 }
 
+const SAFE_SETTINGS_QUERY_PARAM_RE = /^[A-Za-z0-9._:-]{1,96}$/;
+const ALLOWED_SETTINGS_QUERY_KEYS = new Set(['target', 'expand', 'focus', 'action']);
+
+export function splitSettingsRoutePath(rawPath: string): { basePath: string; query: URLSearchParams | null } {
+  const qIndex = rawPath.indexOf('?');
+  if (qIndex < 0) return { basePath: rawPath, query: null };
+  return {
+    basePath: rawPath.slice(0, qIndex),
+    query: new URLSearchParams(rawPath.slice(qIndex + 1)),
+  };
+}
+
 export function isValidSettingsRoutePath(path: string): boolean {
-  return validPaths.has(path);
+  const { basePath, query } = splitSettingsRoutePath(path);
+  if (!validPaths.has(basePath)) return false;
+  if (!query) return true;
+  for (const [key, value] of query.entries()) {
+    if (!ALLOWED_SETTINGS_QUERY_KEYS.has(key)) return false;
+    if (!SAFE_SETTINGS_QUERY_PARAM_RE.test(value)) return false;
+  }
+  return true;
 }
 
 export function resolveSettingsPlaceText(place: SettingsPlace, locale: DesktopLanguage) {

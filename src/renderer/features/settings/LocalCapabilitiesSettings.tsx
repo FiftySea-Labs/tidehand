@@ -289,7 +289,7 @@ export function LocalCapabilitiesSettings() {
 
       {/* 0. Web Search Engine (optional BYO override; web search is always on by default) */}
       <Show when={sectionVisible('search')}>
-        <section class="local-cap-section">
+        <section class="local-cap-section" data-setting-target="local.webSearch">
           <div class="local-cap-section-head">
             <h3>{t('desktop.settingsCapabilities.sectionWebSearch')}</h3>
             <span class="status-chip">
@@ -438,7 +438,7 @@ export function LocalCapabilitiesSettings() {
 
       {/* 1. Built-in Browser & Isolated Profiles (F25) */}
       <Show when={sectionVisible('browser')}>
-        <section class="local-cap-section">
+        <section class="local-cap-section" data-setting-target="local.browser">
           <div class="local-cap-section-head">
             <h3>{t('desktop.settingsCapabilities.sectionBrowser')}</h3>
             <Show when={browser.data()?.enabled !== false && anyBrowserTakeoverActive()}>

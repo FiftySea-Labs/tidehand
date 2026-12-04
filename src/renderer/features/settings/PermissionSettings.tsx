@@ -57,7 +57,7 @@ export function PermissionSettings() {
 
   return (
     <>
-      <header class="settings-section-head">
+      <header class="settings-section-head" data-setting-target="permissions.authorizedFolders">
         <h2>{t('desktop.base.permissions')}</h2>
         <RemoteLockBox inline>
           <Action icon="plus" onClick={() => setEditor('new')}>
@@ -71,7 +71,7 @@ export function PermissionSettings() {
           <div class="settings-rows">
             <h3>{t('desktop.settingsGeneral.privacyAndContent')}</h3>
             <ErrorNotice error={privacyAction.error()} />
-            <div class="setting-row">
+            <div class="setting-row" data-setting-target="permissions.remoteChatContent">
               <SwitchField
                 label={t('desktop.settingsGeneral.loadRemoteContentInChats')}
                 description={t('desktop.settingsGeneral.offByDefaultToPrevent')}
@@ -123,7 +123,10 @@ export function PermissionSettings() {
         </Show>
 
         {/* Saved Approval Rules section (DEC-04 Option A) */}
-        <header class="settings-section-head settings-subsection-head">
+        <header
+          class="settings-section-head settings-subsection-head"
+          data-setting-target="permissions.savedApprovalRules"
+        >
           <h3>{t('desktop.settingsGeneral.savedApprovalRules')}</h3>
         </header>
         <ErrorNotice error={approvalRules.error()} onRetry={approvalRules.refresh} />
@@ -160,7 +163,7 @@ export function PermissionSettings() {
         </Show>
 
         {/* Encrypted Vault section */}
-        <header class="settings-section-head settings-subsection-head">
+        <header class="settings-section-head settings-subsection-head" data-setting-target="permissions.encryptedVault">
           <h3>{t('desktop.settingsGeneral.encryptedVault')}</h3>
           <Action icon="plus" onClick={() => setVaultModalOpen(true)}>
             {t('desktop.settingsGeneral.addSecret')}

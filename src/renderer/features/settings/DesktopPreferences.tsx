@@ -103,7 +103,7 @@ export function DesktopNotifications() {
                   return val === undefined ? true : Boolean(val);
                 };
                 return (
-                  <div class="setting-row">
+                  <div class="setting-row" data-setting-target={`notifications.${item.key}`}>
                     <SwitchField
                       label={item.label()}
                       description={item.description()}
@@ -142,7 +142,7 @@ export function DesktopNotifications() {
                 };
                 return (
                   <>
-                    <div class="setting-row">
+                    <div class="setting-row" data-setting-target="notifications.quietHours">
                       <SwitchField
                         label={t('desktop.operations.quietHours')}
                         description={t('desktop.operations.quietHoursEnable')}

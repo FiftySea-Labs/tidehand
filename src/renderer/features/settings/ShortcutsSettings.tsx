@@ -98,14 +98,14 @@ export function ShortcutsSettings(props: { desktop?: boolean }) {
         </Show>
         <Show when={data.data()}>
           {(settings) => (
-            <div class="settings-rows">
+            <div class="settings-rows" data-setting-target="shortcuts.list">
               <For each={APP_SHORTCUT_DEFINITIONS}>
                 {(def) => {
                   const currentChord = () => resolveShortcutChord(def.id, settings().shortcuts ?? {});
                   const isCustomized = () => Object.hasOwn(settings().shortcuts ?? {}, def.id);
                   const isDisabled = () => currentChord() === null;
                   return (
-                    <div class="setting-row">
+                    <div class="setting-row" data-setting-target={`shortcuts.item.${def.id}`}>
                       <span>{t(def.labelKey)}</span>
                       <div class="live-actions setting-inline-control">
                         <span class="shortcut-key-pill">

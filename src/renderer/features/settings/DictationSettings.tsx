@@ -169,7 +169,7 @@ export function DictationSettings() {
   }
 
   return (
-    <div class="dictation-settings">
+    <div class="dictation-settings" data-setting-target="voice.root">
       <header class="settings-section-head">
         <h2>{t('desktop.settingsGeneral.voiceInput')}</h2>
         <Show when={savedNotice()}>{(msg) => <span class="dictation-saved-pill">{msg()}</span>}</Show>
@@ -227,7 +227,7 @@ export function DictationSettings() {
                 />
               </div>
 
-              <div class="setting-row">
+              <div class="setting-row" data-setting-target="voice.hotwords">
                 <div class="dictation-row-copy">
                   <span>{t('desktop.settingsGeneral.customHotwords')}</span>
                   <small class="muted">{t('desktop.settingsGeneral.commaSeparatedTermsNamesOr')}</small>
@@ -252,7 +252,7 @@ export function DictationSettings() {
                 </div>
               </div>
 
-              <div class="setting-row">
+              <div class="setting-row" data-setting-target="voice.microphone">
                 <div class="dictation-row-copy">
                   <span>{t('desktop.settingsGeneral.microphoneAccess')}</span>
                   <small class="muted">

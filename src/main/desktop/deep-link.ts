@@ -10,8 +10,11 @@ export type TideHandDeepLink =
   | { kind: 'host_navigate'; hostId: string; path: string };
 
 const SAFE_SEGMENT_RE = /^[A-Za-z0-9._:-]{1,128}$/;
+const SAFE_SETTINGS_ANCHOR_RE = /^[A-Za-z0-9._-]{1,96}$/;
+const SAFE_SETTINGS_FOCUS_RE = /^[A-Za-z0-9._:-]{1,96}$/;
 
 const ALLOWED_SETTINGS_SECTIONS = new Set([
+  'overview',
   'general',
   'appearance',
   'notifications',
@@ -90,9 +93,26 @@ export function parseTideHandDeepLink(rawUrl: string): TideHandDeepLink | null {
   }
 
   if (host === 'settings') {
-    const section = (segments[0] ?? 'general').toLowerCase();
-    if (!ALLOWED_SETTINGS_SECTIONS.has(section)) return { kind: 'navigate', path: 'settings/general' };
-    return { kind: 'navigate', path: `settings/${section}` };
+    const section = (segments[0] ?? 'overview').toLowerCase();
+    if (!ALLOWED_SETTINGS_SECTIONS.has(section)) return { kind: 'navigate', path: 'settings/overview' };
+    let basePath = `settings/${section}`;
+    const sub = segments[1]?.toLowerCase();
+    if (section === 'models' && (sub === 'routes' || sub === 'runtimes')) {
+      basePath = `settings/models/${sub}`;
+    } else if (section === 'mcp' && (sub === 'local' || sub === 'connected')) {
+      basePath = `settings/mcp/${sub}`;
+    }
+    const safeQuery = new URLSearchParams();
+    const targetParam = parsed.searchParams.get('target');
+    if (targetParam && SAFE_SETTINGS_ANCHOR_RE.test(targetParam)) safeQuery.set('target', targetParam);
+    const expandParam = parsed.searchParams.get('expand');
+    if (expandParam && SAFE_SETTINGS_ANCHOR_RE.test(expandParam)) safeQuery.set('expand', expandParam);
+    const focusParam = parsed.searchParams.get('focus');
+    if (focusParam && SAFE_SETTINGS_FOCUS_RE.test(focusParam)) safeQuery.set('focus', focusParam);
+    const actionParam = parsed.searchParams.get('action');
+    if (actionParam === 'add' || actionParam === 'focus_credential') safeQuery.set('action', actionParam);
+    const qs = safeQuery.toString();
+    return { kind: 'navigate', path: qs ? `${basePath}?${qs}` : basePath };
   }
 
   if (host === 'host') {

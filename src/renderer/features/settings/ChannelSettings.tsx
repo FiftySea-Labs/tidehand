@@ -63,7 +63,7 @@ export function ChannelSettings() {
 
   return (
     <>
-      <div class="model-settings-header">
+      <div class="model-settings-header" data-setting-target="channels.list">
         <div class="model-settings-top">
           <h2>{t('desktop.base.channels')}</h2>
           <RemoteLockBox inline class="live-actions model-settings-actions">
@@ -162,7 +162,7 @@ export function ChannelSettings() {
           <ul class="live-rows">
             <For each={channels.data()}>
               {(item) => (
-                <li class="live-row app-server-row">
+                <li class="live-row app-server-row" data-setting-target={`channels.item.${item.id}`}>
                   <div class="live-step-head">
                     <div class="apps-catalog-title">
                       <span class={channelDotClass(item)} />

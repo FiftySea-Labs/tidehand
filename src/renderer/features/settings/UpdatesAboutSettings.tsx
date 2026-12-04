@@ -295,7 +295,7 @@ export function UpdatesAboutSettings(props: { desktop?: boolean }) {
               (upd().status === 'error' && upd().errorCode === 'UPDATE_MANIFEST_MISSING');
             return (
               <div class="settings-rows">
-                <h3>{t('desktop.settingsGeneral.softwareUpdates')}</h3>
+                <h3 data-setting-target="updates.status">{t('desktop.settingsGeneral.softwareUpdates')}</h3>
                 <div class="setting-row">
                   <div class="setting-label">
                     <span>{t('desktop.settingsGeneral.version', { currentVersion: upd().currentVersion })}</span>
@@ -380,7 +380,7 @@ export function UpdatesAboutSettings(props: { desktop?: boolean }) {
                     </Show>
                   </div>
                 </Show>
-                <div class="setting-row">
+                <div class="setting-row" data-setting-target="updates.autoCheck">
                   <SwitchField
                     label={t('desktop.settingsGeneral.checkForUpdatesAutomatically')}
                     checked={upd().preferences.autoCheck}
@@ -388,7 +388,7 @@ export function UpdatesAboutSettings(props: { desktop?: boolean }) {
                     onChange={(autoCheck) => updatePrefs({ autoCheck })}
                   />
                 </div>
-                <div class="setting-row">
+                <div class="setting-row" data-setting-target="updates.autoDownload">
                   <SwitchField
                     label={t('desktop.settingsGeneral.downloadUpdatesInBackground')}
                     description={
@@ -399,7 +399,7 @@ export function UpdatesAboutSettings(props: { desktop?: boolean }) {
                     onChange={(autoDownload) => updatePrefs({ autoDownload })}
                   />
                 </div>
-                <div class="setting-row">
+                <div class="setting-row" data-setting-target="updates.autoInstall">
                   <SwitchField
                     label={t('desktop.settingsGeneral.installAutomaticallyWhenIdle')}
                     description={
@@ -412,7 +412,7 @@ export function UpdatesAboutSettings(props: { desktop?: boolean }) {
                     onChange={(autoInstallOnIdle) => updatePrefs({ autoInstallOnIdle })}
                   />
                 </div>
-                <div class="setting-row">
+                <div class="setting-row" data-setting-target="updates.channel">
                   <span>{t('desktop.settingsGeneral.updateChannel')}</span>
                   <ChoiceGroup
                     label={t('desktop.settingsGeneral.updateChannel')}

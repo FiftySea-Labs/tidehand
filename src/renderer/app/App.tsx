@@ -379,11 +379,13 @@ export function App() {
   const schedule = () => schedules().find((item) => item.id === parts()[1]);
   const run = () => runs().find((item) => item.id === parts()[1]);
   const setting = () =>
-    parts()[1] === 'routes' || (parts()[1] === 'models' && parts()[2] === 'routes')
-      ? 'routes'
-      : parts()[1] === 'runtimes' || (parts()[1] === 'models' && parts()[2] === 'runtimes')
-        ? 'runtimes'
-        : (settingsItems.find((item) => item.key === parts()[1])?.key ?? 'general');
+    parts()[1] === 'overview'
+      ? 'overview'
+      : parts()[1] === 'routes' || (parts()[1] === 'models' && parts()[2] === 'routes')
+        ? 'routes'
+        : parts()[1] === 'runtimes' || (parts()[1] === 'models' && parts()[2] === 'runtimes')
+          ? 'runtimes'
+          : (settingsItems.find((item) => item.key === parts()[1])?.key ?? 'overview');
   function buildNavigationBots() {
     return desktop
       ? (liveBots.data() ?? [])
@@ -1013,7 +1015,15 @@ export function App() {
             />
           </Show>
           <Show when={dialog() === 'search'}>
-            <SearchDialog bots={navigationBots()} flows={navigationFlows()} onClose={closeDialog} />
+            <SearchDialog
+              bots={navigationBots()}
+              flows={navigationFlows()}
+              groupChats={activeGroupChats()}
+              currentPage={page()}
+              canManage={canCreateInActiveHost()}
+              onNew={(kind) => setDialog(kind)}
+              onClose={closeDialog}
+            />
           </Show>
           <Show when={renamingGroup()}>
             {(grp) => (

@@ -227,7 +227,7 @@ export function ModelRuntimes() {
     const menuOpen = () => openMenuId() === tool.id;
 
     return (
-      <div class="runtime-tool-item" data-runtime-id={tool.id}>
+      <div class="runtime-tool-item" data-runtime-id={tool.id} data-setting-target={`runtimes.tool.${tool.id}`}>
         <div class="runtime-tool-row">
           <div class="runtime-tool-main">
             <div class="runtime-tool-title">
@@ -408,7 +408,7 @@ export function ModelRuntimes() {
         {(inv) => (
           <RemoteLockBox>
             <div class="settings-rows runtime-prefs-section">
-              <div class="setting-row">
+              <div class="setting-row" data-setting-target="runtimes.autoCheck">
                 <SwitchField
                   label={t('desktop.settingsModels.runtimesAutoCheck')}
                   checked={inv().preferences.autoCheck}
@@ -416,7 +416,7 @@ export function ModelRuntimes() {
                   onChange={(autoCheck) => updatePreferences({ autoCheck })}
                 />
               </div>
-              <div class="setting-row">
+              <div class="setting-row" data-setting-target="runtimes.autoUpdate">
                 <SwitchField
                   label={t('desktop.settingsModels.runtimesAutoUpdateManaged')}
                   checked={inv().preferences.autoUpdateManaged}
@@ -426,7 +426,7 @@ export function ModelRuntimes() {
               </div>
             </div>
 
-            <div class="settings-rows runtime-group-section">
+            <div class="settings-rows runtime-group-section" data-setting-target="runtimes.list">
               <h3>{t('desktop.settingsModels.runtimesHarnessesGroup')}</h3>
               <div class="runtime-tool-list">
                 <For each={harnesses()}>{(tool) => renderToolRow(tool)}</For>

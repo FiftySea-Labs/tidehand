@@ -341,7 +341,11 @@ export function UsageSettings(props: { desktop?: boolean }) {
               </Show>
 
               {/* 5-cell KPI overview strip */}
-              <section class="usage-kpi-strip" aria-label={t('desktop.usage.overviewMetrics')}>
+              <section
+                class="usage-kpi-strip"
+                data-setting-target="usage.summary"
+                aria-label={t('desktop.usage.overviewMetrics')}
+              >
                 <div class="usage-kpi-cell">
                   <span class="usage-kpi-label">{t('desktop.usage.totalTokens')}</span>
                   <strong class="usage-kpi-value">{formatCompactTokens(data().totals.totalTokens)}</strong>
@@ -713,7 +717,7 @@ export function UsageSettings(props: { desktop?: boolean }) {
 
                 {/* Pricing, budget & data governance */}
                 <RemoteLockBox>
-                  <section class="usage-section">
+                  <section class="usage-section" data-setting-target="usage.budget">
                     <header class="usage-section-head">
                       <h3>{t('desktop.usage.pricingBudgetsData')}</h3>
                       <Show when={actionMessage()}>

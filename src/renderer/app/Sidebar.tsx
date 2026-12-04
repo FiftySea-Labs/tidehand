@@ -1070,7 +1070,7 @@ export function Sidebar(props: {
       <div class="sidebar-footer">
         <a
           class="icon-button outlined"
-          href={href('settings/general')}
+          href={href('settings/overview')}
           aria-label={t('desktop.base.settings')}
           title={t('desktop.base.settings')}
           aria-current={props.page === 'settings' ? 'page' : undefined}

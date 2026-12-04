@@ -1,10 +1,13 @@
-import { createMemo, createSignal, For, Match, Show, Switch } from 'solid-js';
-import { SETTINGS_PLACES, searchSettingsPlaces } from '../../../shared/settings-places';
+import { createEffect, createMemo, createSignal, For, Match, onCleanup, Show, Switch } from 'solid-js';
 import { href, settingsGroups, settingsItems, type SettingsPage } from '../../app/navigation';
+import { useRemoteContext } from '../../app/remote-context';
+import { formatShortcutDisplay, resolveShortcutChord, useShortcutOverrides } from '../../app/shortcuts';
 import { usePreferences } from '../../i18n/preferences';
 import { Action, Empty, KeyValues, Modal, PageHead } from '../../ui/components';
 import { Icon } from '../../ui/icons';
+import { SectionErrorBoundary } from '../../ui/SectionErrorBoundary';
 import { DiagnosticsSettings } from '../diagnostics/DiagnosticsSettings';
+import { splitHighlightSegments } from '../search/engine';
 import { UsageSettings } from '../usage/UsageSettings';
 import { AppearanceSettings } from './AppearanceSettings';
 import { ChannelSettings } from './ChannelSettings';
@@ -16,13 +19,19 @@ import { McpSettings } from './McpSettings';
 import { ModelConnections } from './ModelConnections';
 import { ModelRoutes } from './ModelRoutes';
 import { ModelRuntimes } from './ModelRuntimes';
+import { SettingsOverview } from './overview/SettingsOverview';
 import { PermissionSettings } from './PermissionSettings';
 import { RemoteSettings } from './RemoteSettings';
+import { createSettingsTargetAnchor, navigateToSetting, syncSettingsTargetFromHash } from './search/anchor';
+import { buildSettingSearchDocuments, type SettingSearchMatch, searchSettingDocuments } from './search/matcher';
+import { isPinyinMatcherReady, preloadPinyinMatcher } from './search/pinyin';
+import type { SettingsSearchRuntimeContext } from './search/types';
 import { SetupForm, type SetupKind } from './SetupForm';
 import { ShortcutsSettings } from './ShortcutsSettings';
 import { SkillSettings } from './SkillSettings';
 import { UpdatesAboutSettings } from './UpdatesAboutSettings';
 import './settings.css';
+import './settings-overview.css';
 
 const setup = {
   models: { title: 'desktop.base.addConnection', empty: 'desktop.base.noConnections', icon: 'link' },
@@ -40,36 +49,66 @@ export function Settings(props: {
   routeId?: string;
   desktop?: boolean;
 }) {
-  const { t } = usePreferences();
+  const { t, language } = usePreferences();
+  const remote = useRemoteContext();
+  const shortcutOverrides = useShortcutOverrides();
   const [filterQuery, setFilterQuery] = createSignal('');
+  const [activeMatchIdx, setActiveMatchIdx] = createSignal(0);
+  let contentRef: HTMLDivElement | undefined;
 
-  const matchingKeys = createMemo<Set<string> | null>(() => {
-    const q = filterQuery().trim().toLowerCase();
-    if (!q) return null;
-    const matched = new Set<string>();
-    for (const item of settingsItems) {
-      const label = t(`desktop.base.${item.key}`).toLowerCase();
-      if (label.includes(q) || item.key.includes(q)) {
-        matched.add(item.key);
-      }
-    }
-    for (const place of searchSettingsPlaces(q, SETTINGS_PLACES.length)) {
-      if (place.id === 'routes' || place.id === 'runtimes') matched.add('models');
-      else if (place.id === 'browser') matched.add('mcp');
-      else matched.add(place.id);
-    }
-    return matched;
+  createSettingsTargetAnchor(() => contentRef);
+
+  createEffect(
+    () => true,
+    () => {
+      syncSettingsTargetFromHash();
+      const onHash = () => syncSettingsTargetFromHash();
+      window.addEventListener('hashchange', onHash);
+      onCleanup(() => window.removeEventListener('hashchange', onHash));
+    },
+  );
+
+  const searchCtx = createMemo<SettingsSearchRuntimeContext>(() => ({
+    platform:
+      typeof navigator !== 'undefined' && /mac/i.test(navigator.platform || navigator.userAgent) ? 'darwin' : 'web',
+    isDesktop: Boolean(props.desktop),
+    isRemoteHost: remote.isRemote(),
+    canManage: !remote.isRemote(),
+  }));
+
+  const searchDocs = createMemo(() => buildSettingSearchDocuments(language(), searchCtx()));
+
+  const itemMatches = createMemo<SettingSearchMatch[]>(() => {
+    void isPinyinMatcherReady();
+    const q = filterQuery().trim();
+    if (!q) return [];
+    return searchSettingDocuments(searchDocs(), q, { limit: 14 });
   });
 
-  const visibleGroups = createMemo(() => {
-    const filter = matchingKeys();
-    return settingsGroups
-      .map((group) => ({
-        ...group,
-        items: settingsItems.filter((item) => item.group === group.key && (!filter || filter.has(item.key))),
-      }))
-      .filter((group) => group.items.length > 0);
-  });
+  const hasQuery = () => filterQuery().trim().length > 0;
+
+  createEffect(
+    () => itemMatches().length,
+    (len) => {
+      setActiveMatchIdx((cur) => (len === 0 ? 0 : Math.min(cur, len - 1)));
+    },
+  );
+
+  function selectMatch(match: SettingSearchMatch) {
+    navigateToSetting({
+      placeId: match.doc.entry.placeId,
+      subTab: match.doc.entry.subTab,
+      anchorId: match.doc.entry.anchorId,
+      fallbackAnchorId: match.doc.entry.fallbackAnchorId,
+      expandSectionId: match.doc.entry.expandSectionId,
+    });
+    setFilterQuery('');
+    setActiveMatchIdx(0);
+  }
+
+  const searchShortcutText = createMemo(() =>
+    formatShortcutDisplay(resolveShortcutChord('search', shortcutOverrides()), t),
+  );
 
   return (
     <section class="page settings-page">
@@ -77,19 +116,45 @@ export function Settings(props: {
       <div class="settings-layout">
         <nav class="settings-nav" aria-label={t('desktop.base.settings')}>
           <div class="settings-nav-search">
-            <Icon name="search" />
+            <Icon name="search" size="sm" />
             <input
               type="text"
-              role="searchbox"
+              role="combobox"
+              aria-expanded={hasQuery() ? 'true' : 'false'}
+              aria-controls={hasQuery() ? 'settings-nav-item-results' : undefined}
+              aria-autocomplete="list"
+              aria-activedescendant={
+                hasQuery() && itemMatches().length > 0 ? `settings-nav-match-${activeMatchIdx()}` : undefined
+              }
               class="settings-nav-search-input"
               aria-label={t('desktop.base.filterSettings')}
               placeholder={t('desktop.base.filterSettings')}
               value={filterQuery()}
-              onInput={(event) => setFilterQuery(event.currentTarget.value)}
+              onFocus={() => void preloadPinyinMatcher()}
+              onInput={(event) => {
+                setFilterQuery(event.currentTarget.value);
+                setActiveMatchIdx(0);
+              }}
               onKeyDown={(event) => {
+                if (event.isComposing || event.keyCode === 229) return;
                 if (event.key === 'Escape' && filterQuery()) {
                   event.preventDefault();
                   setFilterQuery('');
+                  setActiveMatchIdx(0);
+                  return;
+                }
+                const list = itemMatches();
+                if (!hasQuery() || list.length === 0) return;
+                if (event.key === 'ArrowDown') {
+                  event.preventDefault();
+                  setActiveMatchIdx((cur) => (cur + 1) % list.length);
+                } else if (event.key === 'ArrowUp') {
+                  event.preventDefault();
+                  setActiveMatchIdx((cur) => (cur - 1 + list.length) % list.length);
+                } else if (event.key === 'Enter') {
+                  event.preventDefault();
+                  const hit = list[activeMatchIdx()] ?? list[0];
+                  if (hit) selectMatch(hit);
                 }
               }}
             />
@@ -98,155 +163,230 @@ export function Settings(props: {
                 type="button"
                 class="settings-nav-search-clear"
                 aria-label={t('desktop.settingsGeneral.clearKey')}
-                onClick={() => setFilterQuery('')}
+                onClick={() => {
+                  setFilterQuery('');
+                  setActiveMatchIdx(0);
+                }}
               >
-                <Icon name="close" />
+                <Icon name="close" size="sm" />
               </button>
             </Show>
           </div>
+
           <Show
-            when={visibleGroups().length > 0}
-            fallback={<p class="muted settings-nav-empty">{t('desktop.base.noMatches')}</p>}
-          >
-            <For each={visibleGroups()}>
-              {(group) => (
-                <div class="settings-nav-group" role="group" aria-label={t(group.labelKey)}>
-                  <div class="settings-nav-group-label" aria-hidden="true">
-                    {t(group.labelKey)}
-                  </div>
-                  <For each={group.items}>
-                    {(item) => (
-                      <a
-                        class="nav-link"
-                        href={href(`settings/${item.key}`)}
-                        aria-current={
-                          props.page === item.key ||
-                          ((props.page === 'routes' || props.page === 'runtimes') && item.key === 'models')
-                            ? 'page'
-                            : undefined
-                        }
-                      >
-                        <Icon name={item.icon} />
-                        <span>{t(`desktop.base.${item.key}`)}</span>
-                      </a>
-                    )}
-                  </For>
+            when={hasQuery()}
+            fallback={
+              <>
+                <div class="settings-nav-overview-slot">
+                  <a
+                    class="nav-link"
+                    href={href('settings/overview')}
+                    aria-current={props.page === 'overview' ? 'page' : undefined}
+                  >
+                    <Icon name="compass" />
+                    <span>{t('desktop.base.overview')}</span>
+                  </a>
                 </div>
-              )}
-            </For>
+                <For each={settingsGroups}>
+                  {(group) => (
+                    <div class="settings-nav-group" role="group" aria-label={t(group.labelKey)}>
+                      <div class="settings-nav-group-label" aria-hidden="true">
+                        {t(group.labelKey)}
+                      </div>
+                      <For each={settingsItems.filter((item) => item.group === group.key)}>
+                        {(item) => (
+                          <a
+                            class="nav-link"
+                            href={href(`settings/${item.key}`)}
+                            aria-current={
+                              props.page === item.key ||
+                              ((props.page === 'routes' || props.page === 'runtimes') && item.key === 'models')
+                                ? 'page'
+                                : undefined
+                            }
+                          >
+                            <Icon name={item.icon} />
+                            <span>{t(`desktop.base.${item.key}`)}</span>
+                          </a>
+                        )}
+                      </For>
+                    </div>
+                  )}
+                </For>
+              </>
+            }
+          >
+            <div
+              id="settings-nav-item-results"
+              role="listbox"
+              aria-label={t('desktop.base.filterSettings')}
+              class="settings-nav-results"
+            >
+              <Show
+                when={itemMatches().length > 0}
+                fallback={<p class="muted settings-nav-empty">{t('desktop.base.noMatches')}</p>}
+              >
+                <For each={itemMatches()}>
+                  {(match, idx) => (
+                    <button
+                      id={`settings-nav-match-${idx()}`}
+                      type="button"
+                      role="option"
+                      aria-selected={activeMatchIdx() === idx() ? 'true' : 'false'}
+                      class="settings-nav-result-row"
+                      data-active={activeMatchIdx() === idx() ? 'true' : undefined}
+                      onMouseMove={() => {
+                        if (activeMatchIdx() !== idx()) setActiveMatchIdx(idx());
+                      }}
+                      onClick={() => selectMatch(match)}
+                    >
+                      <span class="settings-nav-result-title">
+                        <For each={splitHighlightSegments(match.doc.displayTitle, match.titleHighlights)}>
+                          {(seg) => (seg.highlighted ? <mark class="search-mark">{seg.text}</mark> : seg.text)}
+                        </For>
+                      </span>
+                      <span class="muted settings-nav-result-meta">
+                        {match.doc.displaySection === match.doc.displayPlace
+                          ? match.doc.displayPlace
+                          : `${match.doc.displayPlace} · ${match.doc.displaySection}`}
+                      </span>
+                    </button>
+                  )}
+                </For>
+              </Show>
+              <p class="muted settings-nav-search-hint">
+                {t('desktop.search.settingsSidebarHint', { shortcut: searchShortcutText() })}
+              </p>
+            </div>
           </Show>
         </nav>
-        <div class="settings-content">
-          <Switch>
-            <Match when={props.page === 'general'}>
-              <GeneralSettings desktop={props.desktop} />
-            </Match>
-            <Match when={props.page === 'appearance'}>
-              <AppearanceSettings />
-            </Match>
-            <Match when={props.page === 'notifications'}>
-              <Show when={props.desktop} fallback={<NotificationSettings />}>
-                <DesktopNotifications />
-              </Show>
-            </Match>
-            <Match when={props.page === 'shortcuts'}>
-              <ShortcutsSettings desktop={props.desktop} />
-            </Match>
-            <Match when={props.page === 'data'}>
-              <DataBackupSettings desktop={props.desktop} />
-            </Match>
-            <Match when={props.page === 'updates'}>
-              <UpdatesAboutSettings desktop={props.desktop} />
-            </Match>
-            <Match when={props.page === 'diagnostics'}>
-              <DiagnosticsSettings desktop={props.desktop} />
-            </Match>
-            <Match when={props.page === 'models' || props.page === 'routes' || props.page === 'runtimes'}>
-              <Show
-                when={props.desktop}
-                fallback={
-                  <>
-                    <div class="model-settings-bar">
-                      <nav class="model-settings-tabs" aria-label={t('desktop.base.models')}>
-                        <a href={href('settings/models')} aria-current={props.page === 'models' ? 'page' : undefined}>
-                          {t('desktop.base.providers')}
-                        </a>
-                        <a
-                          href={href('settings/models/routes')}
-                          aria-current={props.page === 'routes' ? 'page' : undefined}
-                        >
-                          {t('desktop.base.routes')}
-                        </a>
-                        <a
-                          href={href('settings/models/runtimes')}
-                          aria-current={props.page === 'runtimes' ? 'page' : undefined}
-                        >
-                          {t('desktop.base.runtimes')}
-                        </a>
-                      </nav>
-                    </div>
-                    <Show
-                      when={props.page !== 'runtimes'}
-                      fallback={<p class="muted">{t('desktop.base.unavailable')}</p>}
-                    >
-                      <SetupSettings kind={props.page as 'models' | 'routes'} />
-                    </Show>
-                  </>
-                }
-              >
-                <Switch fallback={<ModelConnections page={props.page === 'routes' ? 'routes' : 'models'} />}>
-                  <Match when={props.page === 'routes'}>
-                    <ModelRoutes botId={props.botId} routeId={props.routeId} />
+
+        <div class="settings-content" ref={contentRef}>
+          <Show when={props.page} keyed>
+            {(activePage) => (
+              <SectionErrorBoundary scope={`settings:${activePage}`} showOverviewLink={activePage !== 'overview'}>
+                <Switch>
+                  <Match when={activePage === 'overview'}>
+                    <SettingsOverview desktop={props.desktop} />
                   </Match>
-                  <Match when={props.page === 'runtimes'}>
-                    <ModelRuntimes />
+                  <Match when={activePage === 'general'}>
+                    <GeneralSettings desktop={props.desktop} />
+                  </Match>
+                  <Match when={activePage === 'appearance'}>
+                    <AppearanceSettings />
+                  </Match>
+                  <Match when={activePage === 'notifications'}>
+                    <Show when={props.desktop} fallback={<NotificationSettings />}>
+                      <DesktopNotifications />
+                    </Show>
+                  </Match>
+                  <Match when={activePage === 'shortcuts'}>
+                    <ShortcutsSettings desktop={props.desktop} />
+                  </Match>
+                  <Match when={activePage === 'data'}>
+                    <DataBackupSettings desktop={props.desktop} />
+                  </Match>
+                  <Match when={activePage === 'updates'}>
+                    <UpdatesAboutSettings desktop={props.desktop} />
+                  </Match>
+                  <Match when={activePage === 'diagnostics'}>
+                    <DiagnosticsSettings desktop={props.desktop} />
+                  </Match>
+                  <Match when={activePage === 'models' || activePage === 'routes' || activePage === 'runtimes'}>
+                    <Show
+                      when={props.desktop}
+                      fallback={
+                        <>
+                          <div class="model-settings-bar">
+                            <nav class="model-settings-tabs" aria-label={t('desktop.base.models')}>
+                              <a
+                                href={href('settings/models')}
+                                aria-current={activePage === 'models' ? 'page' : undefined}
+                              >
+                                {t('desktop.base.providers')}
+                              </a>
+                              <a
+                                href={href('settings/models/routes')}
+                                aria-current={activePage === 'routes' ? 'page' : undefined}
+                              >
+                                {t('desktop.base.routes')}
+                              </a>
+                              <a
+                                href={href('settings/models/runtimes')}
+                                aria-current={activePage === 'runtimes' ? 'page' : undefined}
+                              >
+                                {t('desktop.base.runtimes')}
+                              </a>
+                            </nav>
+                          </div>
+                          <Show
+                            when={activePage !== 'runtimes'}
+                            fallback={<p class="muted">{t('desktop.base.unavailable')}</p>}
+                          >
+                            <SetupSettings kind={activePage as 'models' | 'routes'} />
+                          </Show>
+                        </>
+                      }
+                    >
+                      <Switch fallback={<ModelConnections page={activePage === 'routes' ? 'routes' : 'models'} />}>
+                        <Match when={activePage === 'routes'}>
+                          <ModelRoutes botId={props.botId} routeId={props.routeId} />
+                        </Match>
+                        <Match when={activePage === 'runtimes'}>
+                          <ModelRuntimes />
+                        </Match>
+                      </Switch>
+                    </Show>
+                  </Match>
+                  <Match when={activePage === 'voice'}>
+                    <DictationSettings />
+                  </Match>
+                  <Match when={activePage === 'usage'}>
+                    <UsageSettings desktop={props.desktop} />
+                  </Match>
+                  <Match when={props.desktop && activePage === 'skills'}>
+                    <SkillSettings />
+                  </Match>
+                  <Match when={props.desktop && activePage === 'mcp'}>
+                    <McpSettings
+                      initialTab={
+                        props.subTab === 'local' ? 'local' : props.subTab === 'connected' ? 'connected' : undefined
+                      }
+                    />
+                  </Match>
+                  <Match when={props.desktop && activePage === 'channels'}>
+                    <ChannelSettings />
+                  </Match>
+                  <Match when={activePage === 'remote'}>
+                    <RemoteSettings desktop={props.desktop} />
+                  </Match>
+                  <Match when={props.desktop && activePage === 'permissions'}>
+                    <PermissionSettings />
+                  </Match>
+                  <Match
+                    when={
+                      activePage !== 'overview' &&
+                      activePage !== 'general' &&
+                      activePage !== 'appearance' &&
+                      activePage !== 'notifications' &&
+                      activePage !== 'shortcuts' &&
+                      activePage !== 'data' &&
+                      activePage !== 'updates' &&
+                      activePage !== 'diagnostics' &&
+                      activePage !== 'usage' &&
+                      activePage !== 'voice' &&
+                      activePage !== 'remote' &&
+                      activePage !== 'runtimes' &&
+                      activePage
+                    }
+                    keyed
+                  >
+                    {(page) => <SetupSettings kind={page} />}
                   </Match>
                 </Switch>
-              </Show>
-            </Match>
-            <Match when={props.page === 'voice'}>
-              <DictationSettings />
-            </Match>
-            <Match when={props.page === 'usage'}>
-              <UsageSettings desktop={props.desktop} />
-            </Match>
-            <Match when={props.desktop && props.page === 'skills'}>
-              <SkillSettings />
-            </Match>
-            <Match when={props.desktop && props.page === 'mcp'}>
-              <McpSettings
-                initialTab={props.subTab === 'local' ? 'local' : props.subTab === 'connected' ? 'connected' : undefined}
-              />
-            </Match>
-            <Match when={props.desktop && props.page === 'channels'}>
-              <ChannelSettings />
-            </Match>
-            <Match when={props.page === 'remote'}>
-              <RemoteSettings desktop={props.desktop} />
-            </Match>
-            <Match when={props.desktop && props.page === 'permissions'}>
-              <PermissionSettings />
-            </Match>
-            <Match
-              when={
-                props.page !== 'general' &&
-                props.page !== 'appearance' &&
-                props.page !== 'notifications' &&
-                props.page !== 'shortcuts' &&
-                props.page !== 'data' &&
-                props.page !== 'updates' &&
-                props.page !== 'diagnostics' &&
-                props.page !== 'usage' &&
-                props.page !== 'voice' &&
-                props.page !== 'remote' &&
-                props.page !== 'runtimes' &&
-                props.page
-              }
-              keyed
-            >
-              {(page) => <SetupSettings kind={page} />}
-            </Match>
-          </Switch>
+              </SectionErrorBoundary>
+            )}
+          </Show>
         </div>
       </div>
     </section>
