@@ -319,4 +319,14 @@ export const enErrors = defineMessages('errors', {
   'errors.host.MODEL_NODE_VERSION_TOO_OLD':
     'Installed Node.js is too old for DeepSeek Harness. Upgrade local Node.js to v24.9.0 or newer and try again.',
   'errors.host.MODEL_TOOL_LOOP': 'Stopped the turn after repeated identical tool failures to prevent an infinite loop.',
+  'errors.host.PINNED_BUDGET_EXCEEDED':
+    'Pinned always-on memories reached the 6 KB cap. Unpin another memory first to pin this one.',
+  'errors.host.CURATION_UNDO_CONFLICT':
+    'Some memories changed or their original conversation was deleted after this tidy. Review conflicts to undo remaining unchanged entries.',
+  'errors.host.CURATION_BATCH_NOT_FOUND': 'This memory tidy batch could not be found.',
+  'errors.host.CURATION_BATCH_NOT_UNDOABLE': 'This memory tidy batch cannot be undone.',
+  'errors.host.MEMORY_SINGLE_ENTRY_TOO_LARGE':
+    'This memory is too large to fit into remaining always-on memory space. Keep it in on-demand search or shorten it.',
+  'errors.host.MEMORY_RETIRED_USE_RESTORE':
+    'Archived memories must be restored from the Archived tab instead of toggled directly.',
 });

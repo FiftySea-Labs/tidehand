@@ -91,6 +91,7 @@ import {
   computeMemoryTurnDelta,
   fitMemoriesToWindow,
   getOrFreezeSessionMemorySnapshot,
+  removeSessionMemorySnapshots,
   renderFrozenMemoryBlock,
   touchMemorySnapshotDelta,
 } from './memory-prompt';
@@ -125,6 +126,7 @@ export type Bot = Item & {
 export type SessionSyncWatermark = {
   memoryEpoch?: number;
   memoryDate?: string;
+  compactionId?: string;
   rosterFingerprint?: string;
   profileVersion?: number;
   lastDelegationSeq?: number;
@@ -1512,6 +1514,7 @@ export function createBots(
           if (item.sessionId === row.id || item.id.startsWith(row.id + ':'))
             store.remove('schedule_open_items', item.id);
         }
+        removeSessionMemorySnapshots(store, row.id);
         const bot = get(botId);
         store.put<Bot>('bots', { ...bot, historyEpoch: bot.historyEpoch + 1 });
         store.remove('bot_sessions', row.id);
@@ -2095,21 +2098,23 @@ export function createBots(
       : [];
     const searchableCount = remembered.searchableCount ?? 0;
 
+    const compactionKey = compaction?.id ?? 'root';
     // Prefix-cache-friendly memory injection: freeze the segment's initial essential memories,
     // global user profile, and local date in `memory_session_snapshots` for `resume_owned` sessions
-    // so `messages[0]` remains byte-identical across turns while mid-session changes flow via `<turn-context>`.
+    // (strictly scoped by permission bits so non-owner shared-session turns never poison owner snapshots).
     const frozenResult =
-      sessionMode === 'resume_owned'
+      sessionMode === 'resume_owned' && (memoryAllowed || profileAllowed)
         ? getOrFreezeSessionMemorySnapshot({
             store,
             scopeKind: 'bot_chat',
             botId: bot.id,
             sessionId: session.id,
-            compactionKey: compaction?.id ?? 'root',
+            compactionKey,
             memoryEpoch: remembered.epoch,
             activeEssentials: essentialPool,
             searchableCount,
             windowTokens,
+            memoryAllowed,
             profileAllowed,
             userProfile,
             nowMs: attemptTime,
@@ -2249,27 +2254,30 @@ export function createBots(
     }
 
     const turnDeltaLines: string[] = [];
-    if (sessionMode === 'resume_owned' && watermark && frozenResult && !frozenResult.freshlyFrozen) {
-      const memDelta = computeMemoryTurnDelta({
-        store,
-        botId: bot.id,
-        snapshot: frozenResult.snapshot,
-        watermarkEpoch: watermark.memoryEpoch ?? frozenResult.snapshot.frozenEpoch,
-        watermarkDate: watermark.memoryDate ?? frozenResult.snapshot.frozenDate,
-        currentEpoch: remembered.epoch,
-        localToday,
-        liveActiveEssentials: essentialPool,
-        liveSearchableCount: searchableCount,
-        memoryAllowed,
-        profileAllowed,
-        watermarkProfileVersion: watermark.profileVersion ?? frozenResult.snapshot.profileVersion,
-        userProfile,
-      });
-      if (memDelta.lines.length > 0) {
-        turnDeltaLines.push(...memDelta.lines);
-        if (memDelta.deltaCount > 0) {
-          touchMemorySnapshotDelta(store, frozenResult.snapshot, memDelta.deltaCount, attemptTime);
+    if (sessionMode === 'resume_owned' && watermark) {
+      const sameCompactionSegment = (watermark.compactionId ?? 'root') === compactionKey;
+      if (frozenResult && sameCompactionSegment) {
+        const memDelta = computeMemoryTurnDelta({
+          store,
+          botId: bot.id,
+          snapshot: frozenResult.snapshot,
+          watermarkEpoch: watermark.memoryEpoch,
+          watermarkDate: watermark.memoryDate ?? frozenResult.snapshot.frozenDate,
+          currentEpoch: remembered.epoch,
+          localToday,
+          liveActiveEssentials: essentialPool,
+          liveSearchableCount: searchableCount,
+          memoryAllowed,
+          profileAllowed,
+          watermarkProfileVersion: watermark.profileVersion,
+          userProfile,
+        });
+        if (memDelta.lines.length > 0) {
+          turnDeltaLines.push(...memDelta.lines);
         }
+        // Always refresh `lastUsedAt` on every resumed turn (even with 0 deltas) so active sessions
+        // never falsely trigger idle TTL refreeze while KV cache is still warm.
+        touchMemorySnapshotDelta(store, frozenResult.snapshot, memDelta.deltaCount, attemptTime);
       }
       if (workspaceRoster.fingerprint !== watermark.rosterFingerprint && workspaceRoster.text) {
         turnDeltaLines.push(workspaceRoster.text.slice(0, 1000));
@@ -2334,10 +2342,11 @@ export function createBots(
     }
 
     const syncSnapshot: SessionSyncWatermark = {
-      memoryEpoch: remembered.epoch,
-      memoryDate: localToday,
+      memoryEpoch: memoryAllowed ? remembered.epoch : watermark?.memoryEpoch,
+      memoryDate: memoryAllowed ? localToday : watermark?.memoryDate,
+      compactionId: compactionKey,
       rosterFingerprint: workspaceRoster.fingerprint,
-      profileVersion: userProfile?.version ?? 0,
+      profileVersion: profileAllowed ? (userProfile?.version ?? 0) : watermark?.profileVersion,
       lastDelegationSeq: recentDelegations.at(-1)?.seq ?? watermark?.lastDelegationSeq ?? 0,
     };
 

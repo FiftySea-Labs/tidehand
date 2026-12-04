@@ -108,10 +108,19 @@ export function memorySnapshotId(
   botId: string,
   sessionId: string,
   compactionKey: string,
+  permissionScope = 'm1p1',
 ): string {
   return scopeKind === 'group_chat'
-    ? `group:${sessionId}:${botId}:${compactionKey}`
-    : `bot:${sessionId}:${compactionKey}`;
+    ? `group:${sessionId}:${botId}:${compactionKey}:${permissionScope}`
+    : `bot:${sessionId}:${compactionKey}:${permissionScope}`;
+}
+
+export function removeSessionMemorySnapshots(store: Store, sessionId: string): void {
+  for (const row of store.list<MemorySessionSnapshot>(MEMORY_SESSION_SNAPSHOTS_TABLE)) {
+    if (row.sessionId === sessionId) {
+      store.remove(MEMORY_SESSION_SNAPSHOTS_TABLE, row.id);
+    }
+  }
 }
 
 export interface FreezeMemorySnapshotParams {
@@ -124,6 +133,7 @@ export interface FreezeMemorySnapshotParams {
   activeEssentials: readonly Memory[];
   searchableCount: number;
   windowTokens: number;
+  memoryAllowed?: boolean;
   profileAllowed: boolean;
   userProfile?: { version: number; text: string };
   nowMs?: number;
@@ -136,7 +146,9 @@ export function getOrFreezeSessionMemorySnapshot(params: FreezeMemorySnapshotPar
 } {
   const now = params.nowMs ?? Date.now();
   const localToday = localDateString(now);
-  const key = memorySnapshotId(params.scopeKind, params.botId, params.sessionId, params.compactionKey);
+  const memoryAllowed = params.memoryAllowed !== false;
+  const permissionScope = `m${memoryAllowed ? 1 : 0}p${params.profileAllowed ? 1 : 0}`;
+  const key = memorySnapshotId(params.scopeKind, params.botId, params.sessionId, params.compactionKey, permissionScope);
   const existing = params.store.get<MemorySessionSnapshot>(MEMORY_SESSION_SNAPSHOTS_TABLE, key);
 
   const shouldTtlRefreeze =
@@ -148,8 +160,10 @@ export function getOrFreezeSessionMemorySnapshot(params: FreezeMemorySnapshotPar
     return { snapshot: existing, freshlyFrozen: false };
   }
 
-  const { selected, omittedCount } = fitMemoriesToWindow(params.activeEssentials, params.windowTokens, localToday);
-  const renderedBlock = renderFrozenMemoryBlock(selected, params.searchableCount, omittedCount);
+  const { selected, omittedCount } = memoryAllowed
+    ? fitMemoriesToWindow(params.activeEssentials, params.windowTokens, localToday)
+    : { selected: [] as Memory[], omittedCount: 0 };
+  const renderedBlock = memoryAllowed ? renderFrozenMemoryBlock(selected, params.searchableCount, omittedCount) : '';
   const frozenItems: FrozenMemoryItemRef[] = selected.map((item) => ({
     id: item.id,
     version: item.version,
@@ -198,7 +212,7 @@ export interface MemoryTurnDeltaParams {
   store: Store;
   botId: string;
   snapshot: MemorySessionSnapshot;
-  watermarkEpoch: number;
+  watermarkEpoch?: number;
   watermarkDate?: string;
   currentEpoch: number;
   localToday: string;
@@ -240,9 +254,11 @@ export function computeMemoryTurnDelta(params: MemoryTurnDeltaParams): MemoryTur
   }
 
   if (params.memoryAllowed) {
-    const epochChanged = params.currentEpoch !== params.watermarkEpoch;
+    const hadNoPriorMemory = params.watermarkEpoch === undefined;
+    const effectiveWatermarkEpoch = params.watermarkEpoch ?? 0;
+    const epochChanged = hadNoPriorMemory || params.currentEpoch !== effectiveWatermarkEpoch;
     const newlyExpiredMap = new Map<string, string>();
-    if (dateChanged) {
+    if (dateChanged && !hadNoPriorMemory) {
       for (const item of params.snapshot.frozenItems) {
         if (item.until && params.localToday > item.until && effectiveWatermarkDate <= item.until) {
           newlyExpiredMap.set(item.id, item.until);
@@ -284,18 +300,22 @@ export function computeMemoryTurnDelta(params: MemoryTurnDeltaParams): MemoryTur
         }
       }
 
-      if (epochChanged) {
+      if (hadNoPriorMemory) {
+        for (const [id, live] of liveById) {
+          addedOrUpdated.set(id, live);
+        }
+      } else if (epochChanged) {
         const allLogs = params.store
           .list<MemoryChangeLogEntry>(MEMORY_CHANGE_LOG_TABLE)
           .filter((entry) => entry.botId === params.botId)
           .sort((a, b) => a.epoch - b.epoch || a.createdAt - b.createdAt);
 
         const earliestEpoch = allLogs[0]?.epoch ?? Number.POSITIVE_INFINITY;
-        const canUseChangeLog = allLogs.length > 0 && params.watermarkEpoch + 1 >= earliestEpoch;
+        const canUseChangeLog = allLogs.length > 0 && effectiveWatermarkEpoch + 1 >= earliestEpoch;
 
         if (canUseChangeLog) {
           const relevant = allLogs.filter(
-            (entry) => entry.epoch > params.watermarkEpoch && entry.epoch <= params.currentEpoch,
+            (entry) => entry.epoch > effectiveWatermarkEpoch && entry.epoch <= params.currentEpoch,
           );
           const touchedIds = new Set(relevant.map((entry) => entry.memoryId));
           for (const memoryId of touchedIds) {
@@ -385,11 +405,13 @@ export function computeMemoryTurnDelta(params: MemoryTurnDeltaParams): MemoryTur
         ];
         const fullRefreshText = fullRefreshParts.join('\n');
 
-        const chosen = deltaText.length <= fullRefreshText.length ? deltaText : fullRefreshText;
+        const useDelta = !hadNoPriorMemory && deltaText.length <= fullRefreshText.length;
+        const chosen = useDelta ? deltaText : fullRefreshText;
+        const closingTag = useDelta ? '</memory-delta>' : '</memory-refresh>';
         lines.push(
           chosen.length <= MAX_DELTA_BLOCK_CHARS
             ? chosen
-            : `${chosen.slice(0, MAX_DELTA_BLOCK_CHARS - 64)}\n(truncated; call memory_list or memory_search for full details)\n</memory-delta>`,
+            : `${chosen.slice(0, MAX_DELTA_BLOCK_CHARS - 64)}\n(truncated; call memory_list or memory_search for full details)\n${closingTag}`,
         );
       }
     }
@@ -398,7 +420,7 @@ export function computeMemoryTurnDelta(params: MemoryTurnDeltaParams): MemoryTur
   if (
     params.profileAllowed &&
     params.userProfile &&
-    params.userProfile.version !== (params.watermarkProfileVersion ?? params.snapshot.profileVersion)
+    params.userProfile.version !== (params.watermarkProfileVersion ?? 0)
   ) {
     if (params.userProfile.text) {
       lines.push(`Updated global user profile:\n${params.userProfile.text.slice(0, 1000)}`);

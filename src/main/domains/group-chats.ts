@@ -35,7 +35,12 @@ import { BOT_CAPABILITY_PROMPT } from './capability-prompt';
 import { digest, heading, integer, optionalText, requestId, terminal, text, version } from './common';
 import { estimateTokens, readWorkspaceInstructions, resolveContextWindow } from './context';
 import { localDateString, type Memory } from './memory-model';
-import { computeMemoryTurnDelta, getOrFreezeSessionMemorySnapshot, touchMemorySnapshotDelta } from './memory-prompt';
+import {
+  computeMemoryTurnDelta,
+  getOrFreezeSessionMemorySnapshot,
+  removeSessionMemorySnapshots,
+  touchMemorySnapshotDelta,
+} from './memory-prompt';
 import {
   resolveConversationRuntimeState,
   type ConversationRuntimeSummary,
@@ -542,7 +547,7 @@ export function createGroupChats(
     }
 
     // Memory isolation: only owner runs may read this BOT's own essential memory.
-    const nowMs = Date.now();
+    const nowMs = run.createdAt || Date.now();
     const localToday = localDateString(nowMs);
     const activeSelection = run.request.modelOverride ?? bot.selection;
     const windowTokens = resolveContextWindow(store, activeSelection);
@@ -570,6 +575,7 @@ export function createGroupChats(
           activeEssentials: essentialPool,
           searchableCount,
           windowTokens,
+          memoryAllowed: true,
           profileAllowed: false,
           nowMs,
         })
@@ -635,12 +641,12 @@ export function createGroupChats(
 
     const transcriptLines = windowed.map((m) => formatGroupTranscriptJsonlRow(m));
     const userSections: string[] = [];
-    if (frozenGroupMemory && !frozenGroupMemory.freshlyFrozen && cursor.lastDeliveredSeq > 0) {
+    if (frozenGroupMemory && cursor.lastDeliveredSeq > 0) {
       const memDelta = computeMemoryTurnDelta({
         store,
         botId: bot.id,
         snapshot: frozenGroupMemory.snapshot,
-        watermarkEpoch: cursor.memoryEpoch ?? frozenGroupMemory.snapshot.frozenEpoch,
+        watermarkEpoch: cursor.memoryEpoch,
         watermarkDate: cursor.memoryDate ?? frozenGroupMemory.snapshot.frozenDate,
         currentEpoch: remembered.epoch,
         localToday,
@@ -651,10 +657,8 @@ export function createGroupChats(
       });
       if (memDelta.lines.length > 0) {
         userSections.push(`<turn-context>\n${memDelta.lines.join('\n')}\n</turn-context>`);
-        if (memDelta.deltaCount > 0) {
-          touchMemorySnapshotDelta(store, frozenGroupMemory.snapshot, memDelta.deltaCount, nowMs);
-        }
       }
+      touchMemorySnapshotDelta(store, frozenGroupMemory.snapshot, memDelta.deltaCount, nowMs);
     }
     if (transcriptLines.length > 0) {
       const label =
@@ -718,8 +722,7 @@ export function createGroupChats(
         groupRoundId,
         triggerMessageId,
         nextCursorSeq,
-        memoryEpoch: memoryAllowed ? remembered.epoch : 0,
-        memoryDate: localToday,
+        ...(memoryAllowed ? { memoryEpoch: remembered.epoch, memoryDate: localToday } : {}),
         estimatedTokens: estimateTokens(system.join('\n') + current),
         routingReason: run.request.input?.routingReason,
         allowWebSearch: true,
@@ -1185,7 +1188,10 @@ export function createGroupChats(
           if (msg.groupChatId === groupChatId) store.remove(GROUP_MESSAGES_TABLE, msg.id);
         }
         for (const sess of store.list<GroupSession>(GROUP_SESSIONS_TABLE)) {
-          if (sess.groupChatId === groupChatId) store.remove(GROUP_SESSIONS_TABLE, sess.id);
+          if (sess.groupChatId === groupChatId) {
+            removeSessionMemorySnapshots(store, sess.id);
+            store.remove(GROUP_SESSIONS_TABLE, sess.id);
+          }
         }
         for (const round of store.list<GroupRound>(GROUP_ROUNDS_TABLE)) {
           if (round.groupChatId === groupChatId) store.remove(GROUP_ROUNDS_TABLE, round.id);
@@ -1398,6 +1404,7 @@ export function createGroupChats(
         for (const round of store.list<GroupRound>(GROUP_ROUNDS_TABLE)) {
           if (round.groupSessionId === session.id) store.remove(GROUP_ROUNDS_TABLE, round.id);
         }
+        removeSessionMemorySnapshots(store, session.id);
         store.remove(GROUP_SESSIONS_TABLE, session.id);
       });
       extras?.onGroupChanged?.(groupChatId, groupSessionId);

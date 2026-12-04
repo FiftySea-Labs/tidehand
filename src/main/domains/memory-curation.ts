@@ -387,26 +387,28 @@ export function createMemoryCuration(
 
     const state = getState(botId);
     const localToday = localDateString(nowMs);
-    if (!cadenceDue(state, localToday, nowMs)) {
-      return { eligible: false, reason: 'cadence_not_due', hasExpired: false, editableCount: 0 };
-    }
-    if (state.backoffUntil && nowMs < state.backoffUntil) {
-      return { eligible: false, reason: 'backoff', hasExpired: false, editableCount: 0 };
-    }
-    if (hasActiveInteractiveRun(botId) || hasQueuedCurationRun(botId)) {
-      return { eligible: false, reason: 'bot_busy', hasExpired: false, editableCount: 0 };
-    }
-
     const active = activeBotMemories(botId);
     const expired = active.filter((row) => row.pinned !== true && isMemoryExpired(row, localToday));
     const editableOpen = active.filter((row) => row.pinned !== true && !isMemoryExpired(row, localToday));
+    const hasExpired = expired.length > 0;
+
+    if (!cadenceDue(state, localToday, nowMs)) {
+      return { eligible: false, reason: 'cadence_not_due', hasExpired, editableCount: editableOpen.length };
+    }
+    if (state.backoffUntil && nowMs < state.backoffUntil) {
+      return { eligible: false, reason: 'backoff', hasExpired, editableCount: editableOpen.length };
+    }
+    if (hasActiveInteractiveRun(botId) || hasQueuedCurationRun(botId)) {
+      return { eligible: false, reason: 'bot_busy', hasExpired, editableCount: editableOpen.length };
+    }
+
     const snap = memories.snapshot(botId);
 
     if (editableOpen.length < CURATION_MIN_EDITABLE_FOR_SCHEDULED) {
       return {
         eligible: false,
         reason: 'below_min_entries',
-        hasExpired: expired.length > 0,
+        hasExpired,
         editableCount: editableOpen.length,
       };
     }
@@ -415,13 +417,13 @@ export function createMemoryCuration(
     const dirtyEnough =
       (snap.epoch > state.lastCuratedEpoch &&
         (dirtyOps >= CURATION_MIN_DIRTY_OPS || snap.essentialBytes >= CURATION_ESSENTIAL_SOFT_BYTES)) ||
-      expired.length > 0;
+      hasExpired;
 
     if (!dirtyEnough) {
       return {
         eligible: false,
         reason: 'no_dirty_changes',
-        hasExpired: false,
+        hasExpired,
         editableCount: editableOpen.length,
       };
     }
@@ -429,12 +431,17 @@ export function createMemoryCuration(
     return {
       eligible: true,
       reason: 'ready',
-      hasExpired: expired.length > 0,
+      hasExpired,
       editableCount: editableOpen.length,
     };
   }
 
-  function enqueueCurationRun(botId: string, trigger: MemoryCurationTrigger, nowMs = clock()): Run {
+  function enqueueCurationRun(
+    botId: string,
+    trigger: MemoryCurationTrigger,
+    nowMs = clock(),
+    requesterPrincipalId?: string,
+  ): Run {
     const localToday = localDateString(nowMs);
     const key = `${botId}:${localToday}:${trigger}:${Math.floor(nowMs / 1000)}`;
     return runs.start({
@@ -442,7 +449,11 @@ export function createMemoryCuration(
       trigger: 'memory_curation',
       executor: { kind: 'bot', id: botId },
       target: { reviewId: key },
-      origin: { curationTrigger: trigger, localDate: localToday },
+      origin: {
+        curationTrigger: trigger,
+        localDate: localToday,
+        ...(requesterPrincipalId ? { kind: 'remote', principalId: requesterPrincipalId } : {}),
+      },
     });
   }
 
@@ -597,6 +608,7 @@ export function createMemoryCuration(
       const beforeStates: Record<string, Memory> = {};
       const afterVersions: Record<string, number> = {};
       const items: MemoryCurationItemSummary[] = [];
+      const mergeGroups: string[][] = [];
       const readdGuardIds: string[] = [];
       const counts = { merged: 0, demoted: 0, retired: 0, expired: 0 };
       const touchedIds = new Set<string>();
@@ -741,11 +753,13 @@ export function createMemoryCuration(
 
           remainingBudget -= group.length;
           counts.merged += group.length;
+          const groupMemberIds = group.map((row) => row.id);
+          mergeGroups.push(groupMemberIds);
           if (items.length < CURATION_MAX_ITEMS_SHOWN) {
             items.push({
               op: 'merged',
               primaryId: primary.id,
-              affectedIds: group.map((row) => row.id),
+              affectedIds: groupMemberIds,
               textPreview: op.text.slice(0, 160),
               reason: op.reason ?? `Merged ${group.length} duplicate entries`,
             });
@@ -818,18 +832,10 @@ export function createMemoryCuration(
         }
       }
 
-      // Ensure essential budget stays strictly <= 8 KB after merges.
-      const liveEssentials = activeBotMemories(botId).filter((row) => effectiveTier(row) === 'essential');
-      if (byteLengthOfMemories(liveEssentials) > ESSENTIAL_MEMORY_BUDGET_BYTES) {
-        const overflowPlan = planEssentialOverflow({
-          existingActiveEssentials: liveEssentials,
-          incoming: { text: '' },
-          localToday,
-          budgetBytes: ESSENTIAL_MEMORY_BUDGET_BYTES,
-          pinnedCapBytes: PINNED_MEMORY_CAP_BYTES,
-          protectedIds: touchedIds,
-        });
-        for (const victim of overflowPlan.victims) {
+      // Ensure essential budget stays strictly <= 8 KB after merges via two-pass convergence:
+      // Pass 1 demotes untouched unpinned essentials first; Pass 2 (if still over 8 KB) trims touched unpinned essentials.
+      const demoteOverflowVictims = (victims: readonly Memory[]) => {
+        for (const victim of victims) {
           if (!beforeStates[victim.id]) beforeStates[victim.id] = victim;
           const demoted = memories.applyCurationMutation(
             {
@@ -844,6 +850,32 @@ export function createMemoryCuration(
           );
           afterVersions[victim.id] = demoted.version;
           counts.demoted += 1;
+        }
+      };
+      const liveEssentialsPass1 = activeBotMemories(botId).filter((row) => effectiveTier(row) === 'essential');
+      if (byteLengthOfMemories(liveEssentialsPass1) > ESSENTIAL_MEMORY_BUDGET_BYTES) {
+        const pass1 = planEssentialOverflow({
+          existingActiveEssentials: liveEssentialsPass1,
+          incoming: { text: '' },
+          localToday,
+          budgetBytes: ESSENTIAL_MEMORY_BUDGET_BYTES,
+          pinnedCapBytes: PINNED_MEMORY_CAP_BYTES,
+          protectedIds: touchedIds,
+          allowPartialEviction: true,
+        });
+        demoteOverflowVictims(pass1.victims);
+
+        const liveEssentialsPass2 = activeBotMemories(botId).filter((row) => effectiveTier(row) === 'essential');
+        if (byteLengthOfMemories(liveEssentialsPass2) > ESSENTIAL_MEMORY_BUDGET_BYTES) {
+          const pass2 = planEssentialOverflow({
+            existingActiveEssentials: liveEssentialsPass2,
+            incoming: { text: '' },
+            localToday,
+            budgetBytes: ESSENTIAL_MEMORY_BUDGET_BYTES,
+            pinnedCapBytes: PINNED_MEMORY_CAP_BYTES,
+            allowPartialEviction: true,
+          });
+          demoteOverflowVictims(pass2.victims);
         }
       }
 
@@ -862,6 +894,7 @@ export function createMemoryCuration(
         afterMemoryEpoch: afterEpoch,
         counts,
         items,
+        ...(mergeGroups.length > 0 ? { mergeGroups } : {}),
         beforeStates,
         afterVersions,
         readdGuardIds,
@@ -900,6 +933,13 @@ export function createMemoryCuration(
         backoffUntil: nowMs + backoffDurationMs(nextFailures),
         updatedAt: nowMs,
       });
+      // Even when the auxiliary LLM run fails, still execute zero-LLM Stage A expiry sweep
+      // so expired unpinned entries are never stuck active behind model failures.
+      try {
+        runExpirySweep(botId, nowMs);
+      } catch {
+        // Best effort when bot was archived/deleted concurrently.
+      }
       return;
     }
 
@@ -919,6 +959,15 @@ export function createMemoryCuration(
 
   function buildMergeGroups(batch: MemoryCurationBatch): Map<string, string[]> {
     const groups = new Map<string, string[]>();
+    if (Array.isArray(batch.mergeGroups) && batch.mergeGroups.length > 0) {
+      for (const members of batch.mergeGroups) {
+        if (members.length < 2) continue;
+        for (const memberId of members) {
+          groups.set(memberId, members);
+        }
+      }
+      return groups;
+    }
     for (const item of batch.items) {
       if (item.op !== 'merged' || item.affectedIds.length < 2) continue;
       for (const memberId of item.affectedIds) {
@@ -960,7 +1009,7 @@ export function createMemoryCuration(
     skippedIds: string[];
   } {
     const touchedIds = Object.keys(batch.afterVersions);
-    if (batch.status === 'undone') {
+    if (batch.status === 'undone' || batch.status === 'partially_undone') {
       return {
         preview: {
           batchId: batch.id,
@@ -1148,6 +1197,7 @@ export function createMemoryCuration(
           budgetBytes: ESSENTIAL_MEMORY_BUDGET_BYTES,
           pinnedCapBytes: PINNED_MEMORY_CAP_BYTES,
           protectedIds: restoredIdSet,
+          allowPartialEviction: true,
         });
         for (const victim of pass1.victims) {
           memories.applyCurationMutation(
@@ -1171,6 +1221,7 @@ export function createMemoryCuration(
             localToday,
             budgetBytes: ESSENTIAL_MEMORY_BUDGET_BYTES,
             pinnedCapBytes: PINNED_MEMORY_CAP_BYTES,
+            allowPartialEviction: true,
           });
           for (const victim of pass2.victims) {
             memories.applyCurationMutation(
@@ -1284,7 +1335,15 @@ export function createMemoryCuration(
       if (hasQueuedCurationRun(botId)) {
         return { queued: false, alreadyQueued: true };
       }
-      const run = enqueueCurationRun(botId, 'manual', nowMs);
+      const originObj =
+        input.origin && typeof input.origin === 'object' && !Array.isArray(input.origin)
+          ? (input.origin as Data)
+          : undefined;
+      const requesterPrincipalId =
+        typeof originObj?.principalId === 'string' && originObj.principalId.trim()
+          ? originObj.principalId.trim()
+          : undefined;
+      const run = enqueueCurationRun(botId, 'manual', nowMs, requesterPrincipalId);
       return { queued: true, runId: run.id };
     },
     'memory.previewUndoCurationBatch': (input) => {

@@ -21,6 +21,11 @@ export interface EssentialOverflowInput {
   pinnedCapBytes?: number;
   /** IDs that must not be evicted in this pass (e.g., concurrently restored rows in a batch undo). */
   protectedIds?: ReadonlySet<string>;
+  /**
+   * When true (batch convergence pass 1), return all evictable non-protected victims even if
+   * `pinned + protectedIds` still exceeds `budgetBytes`, so a follow-up pass only trims protected items.
+   */
+  allowPartialEviction?: boolean;
 }
 
 export interface EssentialOverflowPlan {
@@ -122,13 +127,14 @@ export function planEssentialOverflow(input: EssentialOverflowInput): EssentialO
   }
 
   const incomingFitsEssential = projectedBytes <= budgetBytes;
+  const emitVictims = incomingFitsEssential || input.allowPartialEviction === true;
   return {
     incomingFitsEssential,
     pinnedCapExceeded,
     pinnedBytesAfter,
     pinnedCapBytes,
-    essentialBytesAfter: incomingFitsEssential ? projectedBytes : baseBytes,
+    essentialBytesAfter: emitVictims ? projectedBytes : baseBytes,
     budgetBytes,
-    victims: incomingFitsEssential ? victims : [],
+    victims: emitVictims ? victims : [],
   };
 }

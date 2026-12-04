@@ -529,6 +529,7 @@ export async function dispatch(
         messages,
         tools,
         handle: wantOwned ? preferred.handle : undefined,
+        ...(sessionId ? { promptCacheKey: `th_${sessionId.slice(0, 32)}` } : {}),
         sessionMode: wantOwned ? 'resume_owned' : isOwned ? 'new_owned' : 'new_ephemeral',
         signal: execution.signal,
         sent() {

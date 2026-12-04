@@ -246,6 +246,7 @@ export interface MemorySuggestion {
   text: string;
   status: string;
   sourceRefs?: string[];
+  until?: string;
 }
 
 export interface FollowUp {

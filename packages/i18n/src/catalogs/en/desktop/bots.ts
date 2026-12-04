@@ -300,4 +300,12 @@ export const enDesktopBots = defineMessages('desktop.bots', {
   'desktop.bots.memoryCurationDemotedCount': '{count} moved to on-demand',
   'desktop.bots.memoryCurationRetiredCount': '{count} archived',
   'desktop.bots.memoryCurationExpiredCount': '{count} expired',
+  'desktop.bots.memoryUndoConflictModified': 'Edited after this tidy',
+  'desktop.bots.memoryUndoConflictDeleted': 'Deleted permanently',
+  'desktop.bots.memoryUndoConflictSourceDeleted': 'Original source conversation was deleted',
+  'desktop.bots.memoryUndoConflictSuperseded': 'Changed by a newer tidy batch',
+  'desktop.bots.memoryCurateQueued': 'Auto-tidy queued in background.',
+  'desktop.bots.memoryCurateAlreadyQueued': 'A tidy run is already in progress.',
+  'desktop.bots.memoryCurateExpiredSwept': 'Archived {count} expired memories.',
+  'desktop.bots.memoryCurateNothingToDo': 'All memories are already tidy.',
 });

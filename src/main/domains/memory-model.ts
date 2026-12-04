@@ -70,6 +70,7 @@ export type Candidate = Item & {
   reviewId: string;
   targetMemoryId?: string;
   targetVersion?: number;
+  until?: string;
   createdAt: number;
 };
 
@@ -164,6 +165,8 @@ export type MemoryCurationBatch = Item & {
     expired: number;
   };
   items: MemoryCurationItemSummary[];
+  /** Untruncated list of merge-group member IDs for atomic conflict skipping on undo. */
+  mergeGroups?: string[][];
   beforeStates: Record<string, Memory>;
   afterVersions: Record<string, number>;
   readdGuardIds: string[];
@@ -175,7 +178,7 @@ export type MemoryCurationBatch = Item & {
 
 export type MemoryCurationBatchPublicView = Omit<
   MemoryCurationBatch,
-  'beforeStates' | 'afterVersions' | 'readdGuardIds'
+  'beforeStates' | 'afterVersions' | 'readdGuardIds' | 'mergeGroups'
 > & {
   undoable: boolean;
 };
@@ -445,7 +448,7 @@ export function readdSimilarityMatch(
 }
 
 export function toPublicCurationBatch(batch: MemoryCurationBatch): MemoryCurationBatchPublicView {
-  const { beforeStates: _before, afterVersions: _after, readdGuardIds: _guards, ...rest } = batch;
+  const { beforeStates: _before, afterVersions: _after, readdGuardIds: _guards, mergeGroups: _groups, ...rest } = batch;
   return {
     ...rest,
     undoable: batch.status === 'applied' && Object.keys(batch.afterVersions).length > 0,

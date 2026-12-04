@@ -17,13 +17,15 @@ export function MemoryEditorModal(props: {
   botId: string;
   memory?: Memory;
   candidate?: MemorySuggestion;
+  lifecycleSupported?: boolean;
   onClose: () => void;
 }) {
   const { t } = usePreferences();
+  const lifecycle = () => props.lifecycleSupported !== false;
   const [body, setBody] = createSignal(props.memory?.text ?? props.candidate?.text ?? '');
   const [tier, setTier] = createSignal<MemoryTier>(props.memory?.tier === 'searchable' ? 'searchable' : 'essential');
   const [pinned, setPinned] = createSignal(Boolean(props.memory?.pinned));
-  const [until, setUntil] = createSignal(props.memory?.until ?? '');
+  const [until, setUntil] = createSignal(props.memory?.until ?? props.candidate?.until ?? '');
 
   function handlePinToggle(next: boolean) {
     setPinned(next);
@@ -49,6 +51,7 @@ export function MemoryEditorModal(props: {
         label={props.candidate ? t('desktop.bots.applySuggestion') : undefined}
         onSubmit={() => {
           const cleanUntil = until().trim() || undefined;
+          const lifecyclePayload = lifecycle() ? { pinned: pinned(), until: cleanUntil ?? null } : {};
           if (props.candidate) {
             return invoke('memory.applyCandidate', {
               botId: props.botId,
@@ -56,8 +59,7 @@ export function MemoryEditorModal(props: {
               expectedVersion: props.candidate.version,
               text: body(),
               tier: tier(),
-              pinned: pinned(),
-              until: cleanUntil ?? null,
+              ...lifecyclePayload,
             });
           }
           return invoke('memory.save', {
@@ -66,8 +68,7 @@ export function MemoryEditorModal(props: {
             expectedVersion: props.memory?.version,
             text: body(),
             tier: tier(),
-            pinned: pinned(),
-            until: cleanUntil ?? null,
+            ...lifecyclePayload,
           });
         }}
         onSuccess={props.onClose}
@@ -85,16 +86,20 @@ export function MemoryEditorModal(props: {
             onChange={handleTierChange}
           />
         </div>
-        <CheckField label={t('desktop.bots.memoryPinInEssential')} checked={pinned()} onChange={handlePinToggle} />
-        <div class="field">
-          <span>{t('desktop.bots.memoryExpiry')}</span>
-          <div class="memory-expiry-presets">
-            <Action onClick={() => setUntil('')}>{t('desktop.bots.memoryExpiryForever')}</Action>
-            <Action onClick={() => setUntil(addDaysLocalIso(7))}>{t('desktop.bots.memoryExpiry7d')}</Action>
-            <Action onClick={() => setUntil(addDaysLocalIso(30))}>{t('desktop.bots.memoryExpiry30d')}</Action>
-          </div>
-          <Field label={t('desktop.bots.memoryExpiryCustom')} type="date" value={until()} onInput={setUntil} />
-        </div>
+        {lifecycle() ? (
+          <>
+            <CheckField label={t('desktop.bots.memoryPinInEssential')} checked={pinned()} onChange={handlePinToggle} />
+            <div class="field">
+              <span>{t('desktop.bots.memoryExpiry')}</span>
+              <div class="memory-expiry-presets">
+                <Action onClick={() => setUntil('')}>{t('desktop.bots.memoryExpiryForever')}</Action>
+                <Action onClick={() => setUntil(addDaysLocalIso(7))}>{t('desktop.bots.memoryExpiry7d')}</Action>
+                <Action onClick={() => setUntil(addDaysLocalIso(30))}>{t('desktop.bots.memoryExpiry30d')}</Action>
+              </div>
+              <Field label={t('desktop.bots.memoryExpiryCustom')} type="date" value={until()} onInput={setUntil} />
+            </div>
+          </>
+        ) : null}
       </LiveForm>
     </Modal>
   );

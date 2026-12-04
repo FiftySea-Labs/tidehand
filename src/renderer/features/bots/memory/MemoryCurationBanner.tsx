@@ -47,6 +47,13 @@ export function MemoryCurationUndoConflictModal(props: {
     }
   }
 
+  function conflictKindLabel(kind: MemoryUndoPreviewView['conflicts'][number]['kind']): string {
+    if (kind === 'modified_after_batch') return t('desktop.bots.memoryUndoConflictModified');
+    if (kind === 'hard_deleted') return t('desktop.bots.memoryUndoConflictDeleted');
+    if (kind === 'source_deleted') return t('desktop.bots.memoryUndoConflictSourceDeleted');
+    return t('desktop.bots.memoryUndoConflictSuperseded');
+  }
+
   return (
     <Modal title={t('desktop.bots.memoryCurationUndoConflictTitle')} onClose={props.onClose}>
       <p class="muted">
@@ -61,7 +68,7 @@ export function MemoryCurationUndoConflictModal(props: {
           {(item) => (
             <li class="live-row">
               <p>{item.textPreview}</p>
-              <small class="muted">{item.kind}</small>
+              <small class="muted">{conflictKindLabel(item.kind)}</small>
             </li>
           )}
         </For>

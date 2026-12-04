@@ -328,4 +328,11 @@ export const enMobileBots = defineMessages('mobile.bots', {
   'mobile.bots.memoryExpiryClear': 'No expiry',
   'mobile.bots.memoryCurateNow': 'Tidy now',
   'mobile.bots.memoryCurateStarted': 'Memory tidy started',
+  'mobile.bots.memoryCurationNothingRestorable':
+    'None of the {conflictCount} affected memories can be restored because they changed or their source was deleted.',
+  'mobile.bots.memoryExpiredTag': 'Expired',
+  'mobile.bots.memoryRetiredReasonExpired': 'Expired',
+  'mobile.bots.memoryRetiredReasonMerged': 'Merged',
+  'mobile.bots.memoryRetiredReasonContradicted': 'Superseded',
+  'mobile.bots.memoryRetiredReasonObsolete': 'Archived',
 });

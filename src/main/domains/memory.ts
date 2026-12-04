@@ -685,10 +685,10 @@ export function createMemory(
             localToday,
           });
           if (!plan.incomingFitsEssential) {
-            // Only possible if a single legacy >2 KB entry exceeds remaining space; fall back safely.
+            // Only possible if a single legacy >2 KB entry exceeds remaining space after pinned cap.
             throw new HostError('MEMORY_SINGLE_ENTRY_TOO_LARGE', {
               bytes: byteLengthOfText(row.text),
-              maxBytes: ESSENTIAL_MEMORY_BUDGET_BYTES,
+              maxBytes: Math.max(0, ESSENTIAL_MEMORY_BUDGET_BYTES - plan.pinnedBytesAfter),
             });
           }
           if (plan.victims.length > 0) {
@@ -846,6 +846,9 @@ export function createMemory(
         getBots().active(botId);
         const row = get(botId, text(input.id ?? input.memoryId, 'memoryId', 200));
         version(row, input.expectedVersion);
+        if (effectiveStatus(row) === 'retired') {
+          throw new HostError('MEMORY_RETIRED_USE_RESTORE', { id: row.id });
+        }
         const nextEnabled = bool(input.enabled, 'enabled');
         let nextTier = effectiveTier(row);
         let overflowed: MemoryOverflowNotice[] = [];
@@ -986,7 +989,7 @@ export function createMemory(
             text: input.editedText ?? input.text ?? item.text,
             ...(Object.hasOwn(input, 'tier') ? { tier: input.tier } : {}),
             ...(Object.hasOwn(input, 'pinned') ? { pinned: input.pinned } : {}),
-            ...(Object.hasOwn(input, 'until') ? { until: input.until } : {}),
+            ...(Object.hasOwn(input, 'until') ? { until: input.until } : item.until ? { until: item.until } : {}),
           },
           sourceRefs,
           { actor: 'user' },
@@ -1007,7 +1010,7 @@ export function createMemory(
    */
   function proposeDirect(
     botId: string,
-    input: { text: string; targetMemoryId?: string },
+    input: { text: string; targetMemoryId?: string; until?: string },
     sourceRefs: readonly string[],
   ) {
     return store.transaction(() => {
@@ -1016,6 +1019,7 @@ export function createMemory(
       const validRefs = refs(botId, [...sourceRefs]);
       const targetId = optionalText(input.targetMemoryId, 'targetMemoryId', 200);
       const target = targetId ? get(botId, targetId) : undefined;
+      const validUntil = input.until !== undefined ? cleanLocalDate(input.until) : undefined;
       const candidateId = digest([
         botId,
         'direct-chat',
@@ -1023,6 +1027,7 @@ export function createMemory(
         [...validRefs].sort(),
         target?.id,
         target?.version,
+        validUntil,
       ]);
       const existing = store.get<Candidate>('memory_candidates', candidateId);
       if (existing && existing.status === 'pending') {
@@ -1038,6 +1043,7 @@ export function createMemory(
         status: 'pending',
         targetMemoryId: target?.id,
         targetVersion: target?.version,
+        ...(validUntil ? { until: validUntil } : {}),
         createdAt: clock(),
       });
       return { proposed: true, candidateId: saved.id, pendingApproval: true };

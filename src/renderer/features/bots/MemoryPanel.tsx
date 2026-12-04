@@ -1,6 +1,6 @@
 import { createEffect, createMemo, createSignal, For, onCleanup, Show } from 'solid-js';
 import { createHostQuery, invoke, refreshHostViews } from '../../app/host';
-import { RemoteLockBox } from '../../app/remote-context';
+import { RemoteLockBox, useRemoteContext } from '../../app/remote-context';
 import { usePreferences } from '../../i18n/preferences';
 import { Action, ChoiceGroup, Empty, Field, Modal } from '../../ui/components';
 import { Icon } from '../../ui/icons';
@@ -40,6 +40,9 @@ function localTodayIso(): string {
 
 export function MemoryPanel(props: { bot: Bot }) {
   const { t, language } = usePreferences();
+  const remote = useRemoteContext();
+  const lifecycleSupported = () =>
+    !remote.isRemote() || Boolean(remote.activeHost()?.capabilities?.includes('memory-lifecycle-v1'));
   const [query, setQuery] = createSignal('');
   const [debouncedQuery, setDebouncedQuery] = createSignal('');
   const [filter, setFilter] = createSignal<MemoryFilter>('active');
@@ -50,6 +53,21 @@ export function MemoryPanel(props: { bot: Bot }) {
   const [curationHistory, setCurationHistory] = createSignal(false);
   const [actionError, setActionError] = createSignal<unknown>();
   const [curating, setCurating] = createSignal(false);
+  const [curateNotice, setCurateNotice] = createSignal<string>();
+  let noticeTimer: ReturnType<typeof setTimeout> | undefined;
+
+  onCleanup(() => {
+    if (noticeTimer) clearTimeout(noticeTimer);
+  });
+
+  function showNotice(msg: string) {
+    setCurateNotice(msg);
+    if (noticeTimer) clearTimeout(noticeTimer);
+    noticeTimer = setTimeout(() => {
+      noticeTimer = undefined;
+      setCurateNotice(undefined);
+    }, 4_000);
+  }
 
   createEffect(
     () => query(),
@@ -109,12 +127,26 @@ export function MemoryPanel(props: { bot: Bot }) {
   }
 
   async function runCurateNow() {
-    if (curating()) return;
+    if (curating() || !lifecycleSupported()) return;
     setCurating(true);
     setActionError(undefined);
     try {
-      await invoke('memory.curateNow', { botId: props.bot.id });
+      const res = await invoke<{
+        queued?: boolean;
+        alreadyQueued?: boolean;
+        expiryOnly?: boolean;
+        batch?: { counts?: { expired?: number } };
+      }>('memory.curateNow', { botId: props.bot.id });
       refreshHostViews();
+      if (res?.queued) {
+        showNotice(t('desktop.bots.memoryCurateQueued'));
+      } else if (res?.alreadyQueued) {
+        showNotice(t('desktop.bots.memoryCurateAlreadyQueued'));
+      } else if (res?.expiryOnly && (res.batch?.counts?.expired ?? 0) > 0) {
+        showNotice(t('desktop.bots.memoryCurateExpiredSwept', { count: res.batch?.counts?.expired ?? 0 }));
+      } else {
+        showNotice(t('desktop.bots.memoryCurateNothingToDo'));
+      }
     } catch (err) {
       setActionError(err);
     } finally {
@@ -177,8 +209,8 @@ export function MemoryPanel(props: { bot: Bot }) {
               ['active', t('desktop.bots.memoryFilterActive')],
               ['essential', t('desktop.bots.memoryFilterEssential')],
               ['searchable', t('desktop.bots.memoryFilterSearchable')],
-              ['retired', t('desktop.bots.memoryFilterRetired')],
-            ] as const
+              ...(lifecycleSupported() ? ([['retired', t('desktop.bots.memoryFilterRetired')]] as const) : []),
+            ] as ReadonlyArray<readonly [MemoryFilter, string]>
           ).map(([value, label]) => (
             <button
               type="button"
@@ -192,7 +224,7 @@ export function MemoryPanel(props: { bot: Bot }) {
           ))}
         </div>
 
-        <Show when={budget.data()?.latestUndoableBatch} keyed>
+        <Show when={lifecycleSupported() && budget.data()?.latestUndoableBatch} keyed>
           {(batch) => <MemoryCurationBanner botId={props.bot.id} batch={batch} />}
         </Show>
 
@@ -201,14 +233,23 @@ export function MemoryPanel(props: { bot: Bot }) {
           <Action icon="plus" onClick={() => setEditor('new')}>
             {t('desktop.base.addMemory')}
           </Action>
-          <Action disabled={curating()} onClick={() => void runCurateNow()}>
-            {t('desktop.bots.memoryCurateNow')}
-          </Action>
-          <Action onClick={() => setCurationHistory(true)}>{t('desktop.bots.memoryCurationHistory')}</Action>
+          <Show when={lifecycleSupported()}>
+            <Action disabled={curating()} onClick={() => void runCurateNow()}>
+              {t('desktop.bots.memoryCurateNow')}
+            </Action>
+            <Action onClick={() => setCurationHistory(true)}>{t('desktop.bots.memoryCurationHistory')}</Action>
+          </Show>
           <RemoteLockBox inline>
             <Action onClick={() => setReview(true)}>{t('desktop.bots.reviewSettings')}</Action>
           </RemoteLockBox>
         </div>
+        <Show when={curateNotice()}>
+          {(msg) => (
+            <p class="muted" role="status" aria-live="polite">
+              {msg()}
+            </p>
+          )}
+        </Show>
         <Loading active={list.loading()} />
         <ErrorNotice error={list.error() ?? actionError()} onRetry={list.refresh} />
         <Show
@@ -230,7 +271,7 @@ export function MemoryPanel(props: { bot: Bot }) {
                   <li class="live-row">
                     <div class="memory-row-head">
                       <p>{memory.text}</p>
-                      <Show when={!isRetired()}>
+                      <Show when={!isRetired() && lifecycleSupported()}>
                         <button
                           type="button"
                           class={`memory-pin-toggle${memory.pinned ? ' is-pinned' : ''}`}
@@ -370,6 +411,7 @@ export function MemoryPanel(props: { bot: Bot }) {
           <MemoryEditorModal
             botId={props.bot.id}
             memory={item === 'new' ? undefined : item}
+            lifecycleSupported={lifecycleSupported()}
             onClose={() => setEditor(undefined)}
           />
         )}
@@ -378,7 +420,14 @@ export function MemoryPanel(props: { bot: Bot }) {
         {(item) => <MemoryHistory botId={props.bot.id} memory={item} onClose={() => setHistory(undefined)} />}
       </Show>
       <Show when={candidate()} keyed>
-        {(item) => <MemoryEditorModal botId={props.bot.id} candidate={item} onClose={() => setCandidate(undefined)} />}
+        {(item) => (
+          <MemoryEditorModal
+            botId={props.bot.id}
+            candidate={item}
+            lifecycleSupported={lifecycleSupported()}
+            onClose={() => setCandidate(undefined)}
+          />
+        )}
       </Show>
       <Show when={review()}>
         <ReviewEditor botId={props.bot.id} onClose={() => setReview(false)} />
@@ -474,17 +523,23 @@ function ReviewFields(props: {
   );
   const [selected, setSelected] = createSignal(props.settings.sessionIds ?? []);
   const [curationCadence, setCurationCadence] = createSignal<'daily' | 'weekly' | 'off'>(props.curation.cadence);
+  const [savedCurationVersion, setSavedCurationVersion] = createSignal(props.curation.version);
+  const [savedCurationCadence, setSavedCurationCadence] = createSignal(props.curation.cadence);
 
   return (
     <LiveForm
       onSubmit={async () => {
         const [hour, minute] = time().split(':').map(Number);
-        await invoke('memory.saveCurationSettings', {
-          botId: props.botId,
-          expectedVersion: props.curation.version,
-          enabled: curationCadence() !== 'off',
-          cadence: curationCadence(),
-        });
+        if (curationCadence() !== savedCurationCadence()) {
+          const updatedCuration = await invoke<MemoryCurationSettingsView>('memory.saveCurationSettings', {
+            botId: props.botId,
+            expectedVersion: savedCurationVersion(),
+            enabled: curationCadence() !== 'off',
+            cadence: curationCadence(),
+          });
+          setSavedCurationVersion(updatedCuration.version);
+          setSavedCurationCadence(updatedCuration.cadence);
+        }
         return invoke('memory.saveReviewSettings', {
           botId: props.botId,
           expectedVersion: props.settings.version,

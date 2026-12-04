@@ -140,8 +140,8 @@ export function MobileMemoryTab(props: {
                 </Text>
               ) : null}
               <View style={[styles.barTrack, { backgroundColor: theme.colors.quiet }]}>
-                <View style={[styles.barSegment, { width: `${pinnedPct}%`, backgroundColor: theme.colors.muted }]} />
-                <View style={[styles.barSegment, { width: `${unpinnedPct}%`, backgroundColor: theme.colors.accent }]} />
+                <View style={[styles.barSegment, { width: `${pinnedPct}%`, backgroundColor: theme.colors.accent }]} />
+                <View style={[styles.barSegment, { width: `${unpinnedPct}%`, backgroundColor: theme.colors.muted }]} />
               </View>
             </View>
           ) : null}
@@ -219,6 +219,12 @@ export function MobileMemoryTab(props: {
                       if (props.onPreviewUndoCuration) {
                         const preview = await props.onPreviewUndoCuration(props.botId, latestBatch.id);
                         if (!preview.canStrictUndo && preview.conflicts.length > 0) {
+                          if (preview.restorableCount <= 0) {
+                            setPendingConflictBatchId(null);
+                            return tMobile(props.language, 'mobile.bots.memoryCurationNothingRestorable', {
+                              conflictCount: preview.conflicts.length,
+                            });
+                          }
                           setPendingConflictBatchId(latestBatch.id);
                           return tMobile(props.language, 'mobile.bots.memoryCurationConflictNotice', {
                             conflictCount: preview.conflicts.length,
@@ -384,23 +390,39 @@ export function MobileMemoryTab(props: {
         const isRetired = item.status === 'retired';
         const isExpired = Boolean(item.until && today > item.until);
         const isExpanded = expandedId === item.id;
+        const retiredReasonText =
+          item.retiredReason === 'expired'
+            ? tMobile(props.language, 'mobile.bots.memoryRetiredReasonExpired')
+            : item.retiredReason === 'merged'
+              ? tMobile(props.language, 'mobile.bots.memoryRetiredReasonMerged')
+              : item.retiredReason === 'contradicted'
+                ? tMobile(props.language, 'mobile.bots.memoryRetiredReasonContradicted')
+                : tMobile(props.language, 'mobile.bots.memoryRetiredReasonObsolete');
         return (
           <Pressable
             onPress={() => setExpandedId(isExpanded ? null : item.id)}
             style={[styles.memoryRow, { borderColor: theme.colors.border, backgroundColor: theme.colors.background }]}
           >
             <Text style={{ color: theme.colors.text, fontSize: 13.5, lineHeight: 20 }}>{item.text}</Text>
+            {isRetired && item.retiredNote ? (
+              <Text style={{ color: theme.colors.muted, fontSize: 11.5 }}>{item.retiredNote}</Text>
+            ) : null}
             <View style={styles.rowBetween}>
               <Text style={{ color: theme.colors.muted, fontSize: 11.5 }}>
                 {isRetired
-                  ? tMobile(props.language, 'mobile.bots.memoryFilterRetired')
+                  ? retiredReasonText
                   : item.tier === 'essential'
                     ? tMobile(props.language, 'mobile.bots.essential2')
                     : tMobile(props.language, 'mobile.bots.searchable2')}
-                {item.pinned ? ` · ${tMobile(props.language, 'mobile.bots.memoryPinned')}` : ''}
-                {item.until
-                  ? isExpired && item.pinned
-                    ? ` · ${tMobile(props.language, 'mobile.bots.memoryExpiredPinned')}`
+                {!isRetired && item.pinned && !isExpired
+                  ? ` · ${tMobile(props.language, 'mobile.bots.memoryPinned')}`
+                  : ''}
+                {!isRetired && item.pinned && isExpired
+                  ? ` · ${tMobile(props.language, 'mobile.bots.memoryExpiredPinned')}`
+                  : ''}
+                {!isRetired && item.until && !(item.pinned && isExpired)
+                  ? isExpired
+                    ? ` · ${tMobile(props.language, 'mobile.bots.memoryExpiredTag')}`
                     : ` · ${tMobile(props.language, 'mobile.bots.memoryUntilTag', { date: item.until })}`
                   : ''}
               </Text>

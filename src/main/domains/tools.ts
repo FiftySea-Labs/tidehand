@@ -3149,10 +3149,15 @@ export function createTools(
         const sourceRefs = userMsgId ? [userMsgId] : historyIds.slice(-1);
         const ws = resolveExecutorWorkspace(store, execution.run, runPolicy, extras?.dataRoot);
         const existingTarget = parsed.targetMemoryId
-          ? store.get<Item & { botId?: string; userEdited?: boolean }>('memories', parsed.targetMemoryId)
+          ? store.get<Item & { botId?: string; userEdited?: boolean; pinned?: boolean }>(
+              'memories',
+              parsed.targetMemoryId,
+            )
           : undefined;
-        const targetIsUserEdited = existingTarget?.botId === botId && existingTarget.userEdited === true;
-        const directApply = !targetIsUserEdited && canDirectApplyControlAction(execution.run, ws.policy, nonOwnerRun);
+        const targetProtectedFromDirectEdit =
+          existingTarget?.botId === botId && (existingTarget.userEdited === true || existingTarget.pinned === true);
+        const directApply =
+          !targetProtectedFromDirectEdit && canDirectApplyControlAction(execution.run, ws.policy, nonOwnerRun);
         intent();
         if (directApply) {
           const saved = extras.memory.saveDirect(botId, parsed, sourceRefs);

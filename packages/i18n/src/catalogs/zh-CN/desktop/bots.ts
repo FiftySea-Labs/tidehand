@@ -293,4 +293,12 @@ export const zhCNDesktopBots = defineTranslation(enDesktopBots, {
   'desktop.bots.memoryCurationDemotedCount': '移至按需 {count} 条',
   'desktop.bots.memoryCurationRetiredCount': '归档 {count} 条',
   'desktop.bots.memoryCurationExpiredCount': '过期 {count} 条',
+  'desktop.bots.memoryUndoConflictModified': '整理后被手动修改',
+  'desktop.bots.memoryUndoConflictDeleted': '已被永久删除',
+  'desktop.bots.memoryUndoConflictSourceDeleted': '原始来源对话已删除',
+  'desktop.bots.memoryUndoConflictSuperseded': '已被更新的整理批次覆盖',
+  'desktop.bots.memoryCurateQueued': '已加入后台整理队列。',
+  'desktop.bots.memoryCurateAlreadyQueued': '已有整理任务正在进行中。',
+  'desktop.bots.memoryCurateExpiredSwept': '已归档 {count} 条过期记忆。',
+  'desktop.bots.memoryCurateNothingToDo': '当前记忆无需整理。',
 });

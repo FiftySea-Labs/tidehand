@@ -1,11 +1,13 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
+import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { isRemoteActionAllowed } from '@tidehand/remote-protocol';
 import { HostError, type Item, type Run, type Runs, type Store } from '../../shared/host';
+import { piProxy } from '../models/pi-proxy';
 import { createRemoteAclEnforcer, createRemoteAclStore } from '../remote/acl';
 import { openWorkspace } from '../storage/sqlite';
 import { createDomains } from './index';
@@ -13,6 +15,7 @@ import {
   ESSENTIAL_MEMORY_BUDGET_BYTES,
   isMemoryEffectiveForPrompt,
   localDateString,
+  MEMORY_SESSION_SNAPSHOTS_TABLE,
   PINNED_MEMORY_CAP_BYTES,
   readdSimilarityMatch,
   tokenizeForReaddGuard,
@@ -709,7 +712,499 @@ test('Remote protocol capability memory-lifecycle-v1 enforces M18 ACL and hides 
       retiredList.some((m) => m.id === expired.id),
       true,
     );
+
+    // memory.setEnabled rejects operating directly on retired rows (must use memory.restoreRetired).
+    const retiredRow = retiredList.find((m) => m.id === expired.id)!;
+    assert.throws(
+      () =>
+        h.domains.handlers['memory.setEnabled']({
+          botId: h.bot.id,
+          id: retiredRow.id,
+          expectedVersion: retiredRow.version,
+          enabled: false,
+        }),
+      (err: unknown) => err instanceof HostError && err.code === 'MEMORY_RETIRED_USE_RESTORE',
+    );
   } finally {
     h.cleanup();
+  }
+});
+
+test('CR Regression #1 & #2: active turns refresh TTL, refreeze keeps delegations & memory deltas, chat_shared isolates snapshots, delete cleans orphans', async () => {
+  const h = makeHarness(Date.parse('2026-12-04T10:00:00Z'));
+  try {
+    h.domains.handlers['memory.save']({
+      botId: h.bot.id,
+      text: 'OWNER_SECRET_ESSENTIAL_PREFERENCE',
+      tier: 'essential',
+      pinned: true,
+    });
+
+    // CR #2: Non-owner speaks first in a shared session (memoryAllowed = false) -> must NOT poison owner snapshot!
+    const sharedGuest = h.aclStore.savePrincipal({
+      displayName: 'Guest',
+      preset: 'custom',
+      bots: { defaultMode: 'chat_shared', grants: { [h.bot.id]: 'chat_shared' }, canCreateDedicatedBot: false },
+      capabilities: { memoryAccess: 'none' },
+    });
+    const guestTurn = h.domains.handlers['conversations.send']({
+      botId: h.bot.id,
+      requestId: 'shared-guest-1',
+      text: 'Guest hello',
+      origin: { kind: 'remote', principalId: sharedGuest.id },
+    }) as { sessionId: string; runId: string };
+    const guestPrep = await h.domains.prepare(h.runs.get(guestTurn.runId)!);
+    assert.equal(guestPrep.messages[0]!.content.includes('OWNER_SECRET_ESSENTIAL_PREFERENCE'), false);
+    h.runs.finish(guestTurn.runId, 'succeeded', { text: 'Hello guest!' });
+    h.domains.settle(h.runs.get(guestTurn.runId)!, guestPrep);
+
+    // Owner speaks next in the SAME shared session -> sees full essential memory in system AND <turn-context>!
+    const ownerTurn = h.domains.handlers['conversations.send']({
+      botId: h.bot.id,
+      sessionId: guestTurn.sessionId,
+      requestId: 'shared-owner-2',
+      text: 'Owner follow-up',
+    }) as { runId: string };
+    const ownerPrep = await h.domains.prepare(h.runs.get(ownerTurn.runId)!);
+    assert.equal(ownerPrep.messages[0]!.content.includes('OWNER_SECRET_ESSENTIAL_PREFERENCE'), true);
+    assert.equal(ownerPrep.messages.at(-1)!.content.includes('OWNER_SECRET_ESSENTIAL_PREFERENCE'), true);
+    h.runs.finish(ownerTurn.runId, 'succeeded', { text: 'Welcome back!' });
+    h.domains.settle(h.runs.get(ownerTurn.runId)!, ownerPrep);
+
+    // CR #1a: Accumulate 16 deltas while chatting every 2 minutes -> active session MUST NOT falsely refreeze!
+    const baselineSystem = ownerPrep.messages[0]!.content;
+    for (let i = 0; i < 16; i++) {
+      h.domains.handlers['memory.save']({
+        botId: h.bot.id,
+        text: `Iterative note #${i}`,
+        tier: 'essential',
+      });
+    }
+    // 2 minutes later (still warm): turn emits delta & updates lastUsedAt; 3 more turns 2 min apart stay warm!
+    h.setNow(h.getNow() + 2 * 60_000);
+    const warm1 = h.domains.handlers['conversations.send']({
+      botId: h.bot.id,
+      sessionId: guestTurn.sessionId,
+      requestId: 'warm-1',
+      text: 'Warm check 1',
+    }) as { runId: string };
+    const warmPrep1 = await h.domains.prepare(h.runs.get(warm1.runId)!);
+    assert.equal(warmPrep1.messages[0]!.content, baselineSystem);
+    h.runs.finish(warm1.runId, 'succeeded', { text: 'ok' });
+    h.domains.settle(h.runs.get(warm1.runId)!, warmPrep1);
+
+    // 4 minutes after warm1 (6 minutes total from ownerTurn, but only 4 minutes since warm1) -> still warm!
+    h.setNow(h.getNow() + 4 * 60_000);
+    const warm2 = h.domains.handlers['conversations.send']({
+      botId: h.bot.id,
+      sessionId: guestTurn.sessionId,
+      requestId: 'warm-2',
+      text: 'Warm check 2',
+    }) as { runId: string };
+    const warmPrep2 = await h.domains.prepare(h.runs.get(warm2.runId)!);
+    assert.equal(warmPrep2.messages[0]!.content, baselineSystem);
+    h.runs.finish(warm2.runId, 'succeeded', { text: 'ok' });
+    h.domains.settle(h.runs.get(warm2.runId)!, warmPrep2);
+
+    // CR #1b: True idle (>= 7 min) triggers TTL refreeze; BOTH a new memory delta AND a new delegation result
+    // arriving right before the turn MUST appear in <turn-context> (never dropped!).
+    h.setNow(h.getNow() + 7 * 60_000);
+    h.domains.handlers['memory.save']({
+      botId: h.bot.id,
+      text: 'CRITICAL_NEW_MEMORY_AFTER_IDLE',
+      tier: 'essential',
+    });
+    const maxSeq = Math.max(
+      0,
+      ...h.store
+        .list<Item & { sessionId?: string; seq?: number }>('messages')
+        .filter((m) => m.sessionId === guestTurn.sessionId)
+        .map((m) => m.seq ?? 0),
+    );
+    h.store.put('messages', {
+      id: randomUUID(),
+      botId: h.bot.id,
+      sessionId: guestTurn.sessionId,
+      seq: maxSeq + 1,
+      role: 'assistant',
+      kind: 'delegation_result',
+      text: 'Delegation done',
+      createdAt: h.getNow() - 1000,
+      delegation: {
+        taskId: 't1',
+        childRunId: 'r1',
+        targetBotId: 'b2',
+        targetBotName: 'WorkerBot',
+        status: 'succeeded',
+        requestSummary: 'Audit',
+        resultExcerpt: 'DELEGATION_SECRET_OUTPUT',
+      },
+    });
+    const afterIdle = h.domains.handlers['conversations.send']({
+      botId: h.bot.id,
+      sessionId: guestTurn.sessionId,
+      requestId: 'after-idle-1',
+      text: 'After idle check',
+    }) as { runId: string };
+    const afterIdlePrep = await h.domains.prepare(h.runs.get(afterIdle.runId)!);
+    const afterIdleUser = afterIdlePrep.messages.at(-1)!.content;
+    assert.ok(afterIdleUser.includes('CRITICAL_NEW_MEMORY_AFTER_IDLE'));
+    assert.ok(afterIdleUser.includes('DELEGATION_SECRET_OUTPUT'));
+    h.runs.finish(afterIdle.runId, 'succeeded', { text: 'Received!' });
+    h.domains.settle(h.runs.get(afterIdle.runId)!, afterIdlePrep);
+
+    // Nit #4: Deleting conversation removes orphaned memory_session_snapshots.
+    const sessRow = h.store.get<Item & { version: number }>('bot_sessions', guestTurn.sessionId)!;
+    assert.ok(
+      h.store
+        .list<Item & { sessionId?: string }>(MEMORY_SESSION_SNAPSHOTS_TABLE)
+        .some((s) => s.sessionId === guestTurn.sessionId),
+    );
+    h.domains.handlers['conversations.delete']({
+      botId: h.bot.id,
+      sessionId: guestTurn.sessionId,
+      expectedVersion: sessRow.version,
+      confirmed: true,
+    });
+    assert.equal(
+      h.store
+        .list<Item & { sessionId?: string }>(MEMORY_SESSION_SNAPSHOTS_TABLE)
+        .some((s) => s.sessionId === guestTurn.sessionId),
+      false,
+    );
+  } finally {
+    h.cleanup();
+  }
+});
+
+test('CR Regression #3, #4, Suggested #1 & #3: 8 KB merge convergence, restore priority on undo, Stage A under cadence=off, untruncated mergeGroups', async () => {
+  const h = makeHarness(Date.parse('2026-12-04T10:00:00Z'));
+  try {
+    // CR #4: Set cadence = 'off' -> tick() MUST STILL run Stage A zero-LLM expiry sweep!
+    const curSettings = h.domains.handlers['memory.curationSettings']({ botId: h.bot.id }) as { version: number };
+    h.domains.handlers['memory.saveCurationSettings']({
+      botId: h.bot.id,
+      expectedVersion: curSettings.version,
+      enabled: false,
+      cadence: 'off',
+    });
+    const expOff = h.domains.handlers['memory.save']({
+      botId: h.bot.id,
+      text: 'Expired while cadence is off',
+      tier: 'essential',
+      until: '2026-12-01',
+    }) as Memory;
+    h.domains.tick?.(h.getNow());
+    const retiredAfterOffTick = h.domains.handlers['memory.list']({
+      botId: h.bot.id,
+      statusFilter: 'retired',
+    }) as Memory[];
+    assert.ok(retiredAfterOffTick.some((m) => m.id === expOff.id && m.retiredReason === 'expired'));
+
+    // CR #3a & Suggested #1: Seed 52 expired entries (> CURATION_MAX_ITEMS_SHOWN=50) + 6 KB pinned + 2 merge targets
+    // whose expanded merged text pushes pinned + touchedIds > 8 KB -> essential MUST stay <= 8 KB AND mergeGroups MUST stay atomic!
+    for (let i = 0; i < 3; i++) {
+      h.domains.handlers['memory.save']({
+        botId: h.bot.id,
+        text: `P${i}-${'x'.repeat(1_950)}`,
+        tier: 'essential',
+        pinned: true,
+      });
+    }
+    const mA = h.domains.handlers['memory.save']({
+      botId: h.bot.id,
+      text: `MergeA-${'a'.repeat(500)}`,
+      tier: 'essential',
+    }) as Memory;
+    const mB = h.domains.handlers['memory.save']({
+      botId: h.bot.id,
+      text: `MergeB-${'b'.repeat(500)}`,
+      tier: 'essential',
+    }) as Memory;
+    const mC = h.domains.handlers['memory.save']({
+      botId: h.bot.id,
+      text: `MergeC-${'c'.repeat(500)}`,
+      tier: 'essential',
+    }) as Memory;
+    const mD = h.domains.handlers['memory.save']({
+      botId: h.bot.id,
+      text: `MergeD-${'d'.repeat(500)}`,
+      tier: 'essential',
+    }) as Memory;
+    for (let i = 0; i < 52; i++) {
+      h.domains.handlers['memory.save']({
+        botId: h.bot.id,
+        text: `Expired bulk entry #${i}`,
+        tier: 'searchable',
+        until: '2026-12-01',
+      });
+    }
+    for (let i = 0; i < 18; i++) {
+      h.domains.handlers['memory.save']({
+        botId: h.bot.id,
+        text: `Filler active searchable #${i}`,
+        tier: 'searchable',
+      });
+    }
+
+    const trig = h.domains.handlers['memory.curateNow']({ botId: h.bot.id }) as { queued: boolean; runId: string };
+    assert.equal(trig.queued, true);
+    const run = h.runs.get(trig.runId)!;
+    const prep = await h.domains.prepare(run);
+    const editable = prep.metadata?.preparedEditable as Array<{ index: number; id: string }>;
+    const idxOf = (idVal: string) => editable.find((e) => e.id === idVal)!.index;
+    h.runs.finish(run.id, 'succeeded', {
+      text: JSON.stringify({
+        ops: [
+          { op: 'merge', entries: [idxOf(mA.id), idxOf(mB.id)], text: `MergedAB-${'z'.repeat(1_800)}` },
+          { op: 'merge', entries: [idxOf(mC.id), idxOf(mD.id)], text: `MergedCD-${'y'.repeat(1_800)}` },
+        ],
+      }),
+    });
+    h.domains.settle(h.runs.get(run.id)!, prep);
+
+    // Strictly <= 8,192 B invariant MUST hold after oversized merge!
+    const budgetAfterMerge = h.domains.handlers['memory.budget']({ botId: h.bot.id }) as { essentialBytes: number };
+    assert.ok(budgetAfterMerge.essentialBytes <= ESSENTIAL_MEMORY_BUDGET_BYTES);
+
+    // Suggested #1: Even though 52 expired items filled batch.items, editing mA MUST still atomically skip mB on undo!
+    const history = h.domains.handlers['memory.curationHistory']({
+      botId: h.bot.id,
+    }) as MemoryCurationBatchPublicView[];
+    const latestBatch = history[0]!;
+    const liveMA = (h.domains.handlers['memory.list']({ botId: h.bot.id }) as Memory[]).find((m) => m.id === mA.id)!;
+    h.domains.handlers['memory.save']({
+      botId: h.bot.id,
+      id: liveMA.id,
+      expectedVersion: liveMA.version,
+      text: 'User edited merged AB',
+      tier: 'searchable',
+    });
+
+    // CR #3b: Add a newer post-batch unpinned essential item; undo MUST evict newer unpinned BEFORE kicking out restored items!
+    const postBatchNewer = h.domains.handlers['memory.save']({
+      botId: h.bot.id,
+      text: `PostBatchNewer-${'n'.repeat(1_500)}`,
+      tier: 'essential',
+    }) as Memory;
+
+    const undoRes = h.domains.handlers['memory.undoCurationBatch']({
+      botId: h.bot.id,
+      batchId: latestBatch.id,
+      mode: 'skip_conflicts',
+    }) as MemoryUndoResult;
+    assert.equal(undoRes.ok, true);
+    assert.equal(undoRes.partiallyUndone, true);
+
+    const activeAfterUndo = h.domains.handlers['memory.list']({ botId: h.bot.id }) as Memory[];
+    // mB stayed retired because its merge partner mA was edited (untruncated mergeGroups worked!).
+    assert.equal(
+      activeAfterUndo.some((m) => m.id === mB.id),
+      false,
+    );
+    // Budget stayed <= 8 KB AND postBatchNewer was demoted ahead of restored mC/mD!
+    const budgetAfterUndo = h.domains.handlers['memory.budget']({ botId: h.bot.id }) as { essentialBytes: number };
+    assert.ok(budgetAfterUndo.essentialBytes <= ESSENTIAL_MEMORY_BUDGET_BYTES);
+    const newerAfterUndo = activeAfterUndo.find((m) => m.id === postBatchNewer.id)!;
+    assert.equal(newerAfterUndo.tier, 'searchable');
+
+    // Suggested #3: previewUndoCurationBatch on a partially_undone batch returns alreadyUndone: true!
+    const previewAfterPartial = h.domains.handlers['memory.previewUndoCurationBatch']({
+      botId: h.bot.id,
+      batchId: latestBatch.id,
+    }) as MemoryUndoPreview;
+    assert.equal(previewAfterPartial.alreadyUndone, true);
+    assert.equal(previewAfterPartial.canStrictUndo, false);
+  } finally {
+    h.cleanup();
+  }
+});
+
+test('CR Regression #5: M18 ACL enforces isBotWritable on memory writes and checkQuota + principalId on memory.curateNow', () => {
+  const h = makeHarness(Date.parse('2026-12-04T10:00:00Z'));
+  try {
+    const readOnlyBotUser = h.aclStore.savePrincipal({
+      displayName: 'ReadOnlyMem',
+      preset: 'custom',
+      bots: { defaultMode: 'none', grants: { [h.bot.id]: 'read_only' }, canCreateDedicatedBot: false },
+      capabilities: { memoryAccess: 'full' },
+    });
+    assert.equal(h.aclEnforcer.authorizeRpc(readOnlyBotUser, 'memory.list', { botId: h.bot.id }).allowed, true);
+    assert.equal(
+      h.aclEnforcer.authorizeRpc(readOnlyBotUser, 'memory.delete', { botId: h.bot.id, id: 'm1' }).allowed,
+      false,
+    );
+    assert.equal(
+      h.aclEnforcer.authorizeRpc(readOnlyBotUser, 'memory.setPinned', { botId: h.bot.id, id: 'm1', pinned: true })
+        .allowed,
+      false,
+    );
+
+    const quotaUser = h.aclStore.savePrincipal({
+      displayName: 'QuotaUser',
+      preset: 'custom',
+      bots: { defaultMode: 'none', grants: { [h.bot.id]: 'chat_shared' }, canCreateDedicatedBot: false },
+      capabilities: { memoryAccess: 'full' },
+      quota: { dailyTokenLimit: 100 },
+    });
+    const quotaEnforcer = createRemoteAclEnforcer({
+      store: h.store,
+      aclStore: h.aclStore,
+      readUsage: () => ({ dailyTokens: 500, monthlyUsd: 0 }),
+    });
+    const quotaDecision = quotaEnforcer.authorizeRpc(quotaUser, 'memory.curateNow', { botId: h.bot.id });
+    assert.equal(quotaDecision.allowed, false);
+    if (!quotaDecision.allowed) {
+      assert.equal(quotaDecision.code, 'QUOTA_EXCEEDED');
+    }
+
+    // Verify authoritative origin.principalId is stamped onto queued memory_curation runs.
+    h.domains.handlers['memory.save']({ botId: h.bot.id, text: 'Entry 1', tier: 'essential' });
+    h.domains.handlers['memory.save']({ botId: h.bot.id, text: 'Entry 2', tier: 'essential' });
+    const queued = h.domains.handlers['memory.curateNow']({
+      botId: h.bot.id,
+      origin: { kind: 'remote', principalId: quotaUser.id },
+    }) as { queued: boolean; runId: string };
+    assert.equal(queued.queued, true);
+    const run = h.runs.get(queued.runId)!;
+    assert.equal(run.request.origin?.principalId, quotaUser.id);
+  } finally {
+    h.cleanup();
+  }
+});
+
+test('CR Suggested #6: piProxy attaches Anthropic ephemeral cache_control and OpenAI prompt_cache_key with clean 400 fallback', async () => {
+  const receivedBodies: Array<Record<string, unknown>> = [];
+  let failFirstWith400 = false;
+  const server = createServer((req, res) => {
+    const chunks: Buffer[] = [];
+    req.on('data', (chunk) => chunks.push(chunk));
+    req.on('end', () => {
+      const parsed = JSON.parse(Buffer.concat(chunks).toString('utf8')) as Record<string, unknown>;
+      receivedBodies.push(parsed);
+      if (failFirstWith400) {
+        failFirstWith400 = false;
+        res.writeHead(400, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: { message: 'unsupported cache field' } }));
+        return;
+      }
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ id: 'msg_1', content: [{ type: 'text', text: 'ok' }] }));
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const addr = server.address();
+  const baseUrl = `http://127.0.0.1:${typeof addr === 'object' && addr ? addr.port : 0}/v1`;
+
+  try {
+    // 1) Anthropic Messages receives structured system block with cache_control: { type: 'ephemeral' }
+    const anthProxy = await piProxy({
+      connection: {
+        id: 'c-anth',
+        version: 1,
+        name: 'Anthropic',
+        kind: 'pi',
+        enabled: true,
+        identityEpoch: 1,
+        baseUrl,
+        protocol: 'anthropic-messages',
+        configStatus: 'passed',
+        catalogStatus: 'passed',
+        authStatus: 'passed',
+      },
+      modelId: 'claude-sonnet-4-5',
+      protocol: 'anthropic-messages',
+      credentials: { apiKey: 'sk-test' },
+      messages: [
+        { role: 'system', content: 'Frozen stable system instructions.' },
+        { role: 'user', content: 'Hello' },
+      ],
+      tools: [],
+      sessionMode: 'resume_owned',
+      promptCacheKey: 'th_test_session_key_1234',
+      signal: new AbortController().signal,
+      sent() {},
+      accepted() {},
+      delta() {},
+      async callTool() {
+        return {};
+      },
+      async ask() {
+        return {};
+      },
+    });
+    try {
+      const resp = await fetch(`${anthProxy.baseUrl}/v1/messages`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          model: 'claude-sonnet-4-5',
+          max_tokens: 64,
+          messages: [{ role: 'user', content: 'Hello' }],
+        }),
+      });
+      assert.equal(resp.status, 200);
+      const sentAnth = receivedBodies.at(-1)!;
+      assert.ok(Array.isArray(sentAnth.system));
+      const firstBlock = (sentAnth.system as Array<Record<string, unknown>>)[0]!;
+      assert.equal(firstBlock.type, 'text');
+      assert.deepEqual(firstBlock.cache_control, { type: 'ephemeral' });
+    } finally {
+      await anthProxy.close();
+    }
+
+    // 2) OpenAI Chat sends prompt_cache_key and falls back cleanly on HTTP 400
+    failFirstWith400 = true;
+    const oaiProxy = await piProxy({
+      connection: {
+        id: 'c-oai',
+        version: 1,
+        name: 'OpenAI',
+        kind: 'pi',
+        enabled: true,
+        identityEpoch: 1,
+        baseUrl,
+        protocol: 'openai-chat',
+        configStatus: 'passed',
+        catalogStatus: 'passed',
+        authStatus: 'passed',
+      },
+      modelId: 'gpt-5',
+      protocol: 'openai-chat',
+      credentials: { apiKey: 'sk-test' },
+      messages: [
+        { role: 'system', content: 'Frozen stable system instructions.' },
+        { role: 'user', content: 'Hello' },
+      ],
+      tools: [],
+      sessionMode: 'resume_owned',
+      promptCacheKey: 'th_test_session_key_1234',
+      signal: new AbortController().signal,
+      sent() {},
+      accepted() {},
+      delta() {},
+      async callTool() {
+        return {};
+      },
+      async ask() {
+        return {};
+      },
+    });
+    try {
+      const resp = await fetch(`${oaiProxy.baseUrl}/chat/completions`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ model: 'gpt-5', messages: [{ role: 'user', content: 'Hello' }] }),
+      });
+      assert.equal(resp.status, 200);
+      const firstAttempt = receivedBodies.at(-2)!;
+      const fallbackAttempt = receivedBodies.at(-1)!;
+      assert.equal(firstAttempt.prompt_cache_key, 'th_test_session_key_1234');
+      assert.equal(Object.hasOwn(fallbackAttempt, 'prompt_cache_key'), false);
+    } finally {
+      await oaiProxy.close();
+    }
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
   }
 });

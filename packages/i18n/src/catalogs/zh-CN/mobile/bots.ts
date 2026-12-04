@@ -322,4 +322,11 @@ export const zhCNMobileBots = defineTranslation(enMobileBots, {
   'mobile.bots.memoryExpiryClear': '永久',
   'mobile.bots.memoryCurateNow': '立即整理',
   'mobile.bots.memoryCurateStarted': '已启动记忆整理',
+  'mobile.bots.memoryCurationNothingRestorable':
+    '该批次的 {conflictCount} 条记忆均已被改动或原始来源已删除，无法撤销。',
+  'mobile.bots.memoryExpiredTag': '已过期',
+  'mobile.bots.memoryRetiredReasonExpired': '已过期',
+  'mobile.bots.memoryRetiredReasonMerged': '已合并',
+  'mobile.bots.memoryRetiredReasonContradicted': '已被替代',
+  'mobile.bots.memoryRetiredReasonObsolete': '已归档',
 });
