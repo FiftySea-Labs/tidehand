@@ -23,6 +23,7 @@ import { go, href } from '../../app/navigation';
 import { WorkspaceLayout, type WorkspacePanel } from '../../app/workspace/WorkspaceLayout';
 import { usePreferences } from '../../i18n/preferences';
 import { Action, ChoiceGroup, Empty, Field, IconButton, Modal, PageHead } from '../../ui/components';
+import { AnchoredMenuPortal } from '../../ui/AnchoredMenuPortal';
 import { Icon } from '../../ui/icons';
 import { CommandButton, ErrorNotice, Loading } from '../../ui/live';
 import { AvatarPickerPopover } from '../../shared/avatar/AvatarPicker';
@@ -105,6 +106,9 @@ export function FlowPage(props: { flow: Flow; panel: WorkspacePanel; runId?: str
     },
   );
   const [starting, setStarting] = createSignal(false);
+  const [startWithModelOverride, setStartWithModelOverride] = createSignal(false);
+  const [runMenuOpen, setRunMenuOpen] = createSignal(false);
+  let runSplitRef: HTMLDivElement | undefined;
   const [startStepOptions, setStartStepOptions] = createSignal<
     { fromStepId?: string; onlyStepId?: string } | undefined
   >();
@@ -192,6 +196,7 @@ export function FlowPage(props: { flow: Flow; panel: WorkspacePanel; runId?: str
 
   function focusRun(runId: string, switchToRuns: boolean) {
     setStarting(false);
+    setStartWithModelOverride(false);
     setStartStepOptions(undefined);
     setRerunTarget(undefined);
     setViewedRunId(runId);
@@ -549,24 +554,72 @@ export function FlowPage(props: { flow: Flow; panel: WorkspacePanel; runId?: str
             <Show
               when={activeRun()}
               fallback={
-                <>
-                  <Show when={props.flow.inputFields.length === 0 && !props.flow.archived}>
-                    <IconButton
-                      class="outlined"
-                      icon="sliders"
-                      label={t('desktop.flows.options')}
-                      onClick={() => setStarting(true)}
-                    />
-                  </Show>
-                  <Action
-                    icon="play"
-                    primary
-                    disabled={props.flow.archived || quickAction.pending()}
-                    onClick={handlePrimaryRunClick}
+                <Show
+                  when={props.flow.inputFields.length === 0 && !props.flow.archived}
+                  fallback={
+                    <Action
+                      icon="play"
+                      primary
+                      disabled={props.flow.archived || quickAction.pending()}
+                      onClick={handlePrimaryRunClick}
+                    >
+                      {t('desktop.base.run')}
+                    </Action>
+                  }
+                >
+                  <div ref={runSplitRef} class="flow-run-split">
+                    <button
+                      type="button"
+                      class="flow-run-split-main"
+                      disabled={quickAction.pending()}
+                      onClick={() => {
+                        setRunMenuOpen(false);
+                        handlePrimaryRunClick();
+                      }}
+                    >
+                      <Icon name="play" size="sm" />
+                      <span>{t('desktop.base.run')}</span>
+                    </button>
+                    <span class="flow-run-split-divider" aria-hidden="true" />
+                    <button
+                      type="button"
+                      class={['flow-run-split-toggle', { 'is-open': runMenuOpen() }]}
+                      disabled={quickAction.pending()}
+                      aria-haspopup="menu"
+                      aria-expanded={runMenuOpen() ? 'true' : 'false'}
+                      aria-label={t('desktop.flows.runOptions')}
+                      title={t('desktop.flows.runOptions')}
+                      onClick={(event) => {
+                        event.stopPropagation();
+                        setRunMenuOpen((open) => !open);
+                      }}
+                    >
+                      <Icon name="down" size="xs" />
+                    </button>
+                  </div>
+                  <AnchoredMenuPortal
+                    open={runMenuOpen()}
+                    anchorEl={runSplitRef}
+                    align="end"
+                    minWidth={200}
+                    class="sidebar-context-menu flow-run-menu"
+                    onClose={() => setRunMenuOpen(false)}
                   >
-                    {t('desktop.base.run')}
-                  </Action>
-                </>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      class="nav-link"
+                      onClick={() => {
+                        setRunMenuOpen(false);
+                        setStartWithModelOverride(true);
+                        setStarting(true);
+                      }}
+                    >
+                      <Icon name="sparkles" size="sm" />
+                      <span>{t('desktop.flows.runWithAnotherModel')}</span>
+                    </button>
+                  </AnchoredMenuPortal>
+                </Show>
               }
             >
               {(running) => (
@@ -889,8 +942,10 @@ export function FlowPage(props: { flow: Flow; panel: WorkspacePanel; runId?: str
           flow={props.flow}
           fromStepId={startStepOptions()?.fromStepId}
           onlyStepId={startStepOptions()?.onlyStepId}
+          initialShowOverride={startWithModelOverride()}
           onClose={() => {
             setStarting(false);
+            setStartWithModelOverride(false);
             setStartStepOptions(undefined);
           }}
           onStart={(runId) => focusRun(runId, surface() === 'runs')}

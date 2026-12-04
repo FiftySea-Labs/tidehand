@@ -762,3 +762,126 @@ test('Issue #18: horizontal-scroll tab bars inside flex columns declare flex: no
     assert.ok(block.includes('flex: none'), `${selector} must declare flex: none`);
   }
 });
+
+// ---------------------------------------------------------------------------
+// Issue #19 & #20: Flow Run split button (Scheme A) + ScheduleDetail top-row Pause/Delete
+// ---------------------------------------------------------------------------
+test('Issue #19 & #20: FlowPage merges sliders button into Run split button and ScheduleDetail places Pause/Delete in PageHead', () => {
+  const flowPageSrc = readFileSync(join(process.cwd(), 'src/renderer/features/flows/FlowPage.tsx'), 'utf8');
+  assert.ok(!flowPageSrc.includes('icon="sliders"'), 'Standalone sliders button next to Run flow must be removed');
+  assert.ok(flowPageSrc.includes('class="flow-run-split"'), 'Zero-input active Flow must render split Run button');
+  assert.ok(
+    flowPageSrc.includes('initialShowOverride={startWithModelOverride()}'),
+    'Split menu must pre-expand model override picker',
+  );
+
+  const schedSrc = readFileSync(join(process.cwd(), 'src/renderer/features/operations/DesktopSchedules.tsx'), 'utf8');
+  const detailStart = schedSrc.indexOf('function ScheduleDetail');
+  const detailSrc = schedSrc.slice(detailStart);
+  const headStart = detailSrc.indexOf('<PageHead');
+  const kvStart = detailSrc.indexOf('<KeyValues');
+  const pageHeadBlock = detailSrc.slice(headStart, kvStart);
+  assert.ok(pageHeadBlock.includes('schedules.setEnabled'), 'ScheduleDetail PageHead must include Pause/Resume action');
+  assert.ok(pageHeadBlock.includes('schedules.delete'), 'ScheduleDetail PageHead must include Delete action');
+  assert.ok(
+    !detailSrc.includes('<div class="live-actions">'),
+    'ScheduleDetail must not render redundant bottom action bar',
+  );
+});
+
+// ---------------------------------------------------------------------------
+// Issue #21: Library gallery mode lightweight previews (thumbnail mode + text excerpt extraction)
+// ---------------------------------------------------------------------------
+test('Issue #21: library.preview thumbnail mode returns bounded excerpts and LibraryGridCard renders rich previews', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'th-issue21-'));
+  const store = openWorkspace(join(dir, 'state.sqlite'));
+  const runtime = createRuntime(store);
+  const domains = createDomains(store, runtime.runs, createMemorySecrets(), undefined, { root: dir });
+
+  try {
+    const bot = domains.handlers['bots.save']!({
+      name: 'Library Preview Bot',
+      role: 'Holds sample docs',
+    }) as Item;
+    const ensured = domains.handlers['bots.ensureDefaultWorkspace']!({
+      botId: bot.id,
+      expectedVersion: bot.version,
+    }) as { workspacePath: string };
+    const wsDir = ensured.workspacePath;
+
+    writeFileSync(
+      join(wsDir, 'AGENTS.md'),
+      `# Project Guide\n\n- **Rule 1**: Keep layout calm.\n- **Rule 2**: Always test.\n\n${'A'.repeat(4000)}`,
+    );
+    writeFileSync(
+      join(wsDir, 'metrics.csv'),
+      'Name,Score,Status\nAlpha,98,OK\nBeta,91,OK\nGamma,88,Warn\nDelta,80,OK\nEpsilon,75,OK\nZeta,70,OK\nEta,65,OK\n',
+    );
+    const pngBase64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=';
+    const staged = domains.handlers['attachments.stageFromData']!({
+      botId: bot.id,
+      name: 'sample.png',
+      mimeType: 'image/png',
+      base64: pngBase64,
+    }) as { id: string };
+    domains.handlers['conversations.send']!({
+      botId: bot.id,
+      requestId: 'req-issue21-png',
+      text: 'See image',
+      attachmentIds: [staged.id],
+    });
+
+    const listed = domains.handlers['library.list']!({ limit: 20 }) as { items: Array<{ id: string; name: string }> };
+    const mdItem = listed.items.find((it) => it.name === 'AGENTS.md');
+    const csvItem = listed.items.find((it) => it.name === 'metrics.csv');
+    const pngItem = listed.items.find((it) => it.name === 'sample.png');
+    assert.ok(
+      mdItem && csvItem && pngItem,
+      `Expected md, csv, and png items in library.list, got: ${JSON.stringify(listed.items.map((x) => x.name))}`,
+    );
+
+    const mdPrev = domains.handlers['library.preview']!({ itemId: mdItem.id, thumbnail: true }) as {
+      previewKind: string;
+      text?: string;
+      truncated?: boolean;
+    };
+    assert.equal(mdPrev.previewKind, 'markdown');
+    assert.ok((mdPrev.text?.length ?? 0) > 0 && (mdPrev.text?.length ?? 0) <= 2050);
+    assert.equal(mdPrev.truncated, true);
+
+    const csvPrev = domains.handlers['library.preview']!({ itemId: csvItem.id, thumbnail: true }) as {
+      previewKind: string;
+      sheet?: { rows: string[][] };
+    };
+    assert.equal(csvPrev.previewKind, 'sheet');
+    assert.ok((csvPrev.sheet?.rows.length ?? 0) > 0 && (csvPrev.sheet?.rows.length ?? 0) <= 6);
+
+    const pngPrev = domains.handlers['library.preview']!({ itemId: pngItem.id, thumbnail: true }) as {
+      previewKind: string;
+      dataUrl?: string;
+    };
+    assert.equal(pngPrev.previewKind, 'image');
+    assert.ok(pngPrev.dataUrl?.startsWith('data:image/png;base64,'));
+  } finally {
+    await runtime.shutdown();
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// ---------------------------------------------------------------------------
+// Issue #22: .dialog[open] must settle to transform: none so fixed SelectMenu popovers never offset/clip
+// ---------------------------------------------------------------------------
+test('Issue #22: .dialog[open] settles to transform: none and SelectMenu compensates active dialog transforms', () => {
+  const baseCss = readFileSync(join(process.cwd(), 'src/renderer/ui/base.css'), 'utf8');
+  const dialogOpenBlock = baseCss.match(/\.dialog\[open\]\s*\{[^}]+\}/)?.[0] ?? '';
+  assert.ok(
+    dialogOpenBlock.includes('transform: none;'),
+    '.dialog[open] must use transform: none so position: fixed popovers inside modals use the viewport containing block',
+  );
+  const selectMenuSrc = readFileSync(join(process.cwd(), 'src/renderer/ui/SelectMenu.tsx'), 'utf8');
+  assert.ok(
+    selectMenuSrc.includes("getComputedStyle(dialog).transform !== 'none'"),
+    'SelectMenu should defensively compensate mid-transition dialog transforms',
+  );
+});

@@ -152,6 +152,8 @@ export const zhCNDesktopFlows = defineTranslation(enDesktopFlows, {
   'desktop.flows.runTheRequiredToolAnd': '调用指定工具并记录输出结果。',
   'desktop.flows.runningStepSolo': '正在单步试跑「{stepId}」',
   'desktop.flows.runningWithIsolatedContext': '正在独立上下文中执行…',
+  'desktop.flows.runOptions': '运行选项',
+  'desktop.flows.runWithAnotherModel': '使用其他模型运行…',
   'desktop.flows.saveResultFile': '+ 保存结果文件',
   'desktop.flows.savedResultFile': '已保存结果文件',
   'desktop.flows.selectABot': '选择助手…',

@@ -102,7 +102,7 @@ export function AnchoredMenuPortal(
 
   return (
     <Show when={props.open}>
-      <Portal>
+      <Portal mount={props.anchorEl?.closest('dialog') ?? document.body}>
         <div
           ref={menuRef}
           role="menu"

@@ -152,6 +152,8 @@ export const enDesktopFlows = defineMessages('desktop.flows', {
   'desktop.flows.runSolo': 'Run solo',
   'desktop.flows.runTheLinkedSubFlow': 'Run the linked sub-Flow with current inputs.',
   'desktop.flows.runTheRequiredToolAnd': 'Run the required tool and capture its output.',
+  'desktop.flows.runOptions': 'Run options',
+  'desktop.flows.runWithAnotherModel': 'Run with another model…',
   'desktop.flows.runningStepSolo': 'Running step "{stepId}" solo',
   'desktop.flows.runningWithIsolatedContext': 'Running with isolated context…',
   'desktop.flows.saveResultFile': '+ Save result file',

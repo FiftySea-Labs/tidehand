@@ -55,6 +55,8 @@ const WORKSPACE_SCAN_MAX_FILE_BYTES = MAX_ATTACHMENT_BYTES;
 const WORKSPACE_EAGER_HASH_MAX_BYTES = 10 * 1024 * 1024;
 const WORKSPACE_CACHE_TTL_MS = 30_000;
 const MAX_INLINE_TEXT_PREVIEW_BYTES = 256 * 1024;
+const MAX_THUMBNAIL_TEXT_PREVIEW_BYTES = 2 * 1024;
+const MAX_THUMBNAIL_PDF_PREVIEW_BYTES = 4 * 1024 * 1024;
 const MAX_REMOTE_INLINE_TEXT_PREVIEW_BYTES = 180 * 1024;
 const MAX_INLINE_BINARY_PREVIEW_BYTES = 15 * 1024 * 1024;
 const MAX_REMOTE_INLINE_BINARY_PREVIEW_BYTES = 450 * 1024;
@@ -1011,10 +1013,15 @@ export function createLibrary(options: LibraryDomainOptions) {
     bytes: Buffer,
     requestedSheet?: string,
     isRemote = false,
+    thumbnail = false,
   ): LibraryPreviewPayload {
     const ext = extname(item.name).toLowerCase();
     const maxBinaryBytes = isRemote ? MAX_REMOTE_INLINE_BINARY_PREVIEW_BYTES : MAX_INLINE_BINARY_PREVIEW_BYTES;
-    const maxTextBytes = isRemote ? MAX_REMOTE_INLINE_TEXT_PREVIEW_BYTES : MAX_INLINE_TEXT_PREVIEW_BYTES;
+    const maxTextBytes = thumbnail
+      ? MAX_THUMBNAIL_TEXT_PREVIEW_BYTES
+      : isRemote
+        ? MAX_REMOTE_INLINE_TEXT_PREVIEW_BYTES
+        : MAX_INLINE_TEXT_PREVIEW_BYTES;
 
     if (item.category === 'image') {
       if (bytes.byteLength <= maxBinaryBytes) {
@@ -1032,7 +1039,8 @@ export function createLibrary(options: LibraryDomainOptions) {
     }
 
     if (item.category === 'pdf') {
-      if (bytes.byteLength <= maxBinaryBytes) {
+      const pdfLimit = thumbnail ? Math.min(maxBinaryBytes, MAX_THUMBNAIL_PDF_PREVIEW_BYTES) : maxBinaryBytes;
+      if (bytes.byteLength <= pdfLimit) {
         return {
           item,
           previewKind: 'pdf',
@@ -1050,10 +1058,13 @@ export function createLibrary(options: LibraryDomainOptions) {
         return { item, previewKind: 'unsupported', reason: 'FILE_TOO_LARGE_FOR_PREVIEW' };
       }
       try {
-        const sheet = previewSpreadsheetBuffer(new Uint8Array(bytes), ext, requestedSheet, isRemote ? 80 : 100);
-        if (isRemote) {
+        const maxRows = thumbnail ? 6 : isRemote ? 80 : 100;
+        const sheet = previewSpreadsheetBuffer(new Uint8Array(bytes), ext, requestedSheet, maxRows);
+        if (thumbnail || isRemote) {
+          const maxCols = thumbnail ? 4 : Number.POSITIVE_INFINITY;
+          const maxCell = thumbnail ? 64 : 512;
           sheet.rows = sheet.rows.map((row) =>
-            row.map((cell) => (cell.length > 512 ? `${cell.slice(0, 512)}…` : cell)),
+            row.slice(0, maxCols).map((cell) => (cell.length > maxCell ? `${cell.slice(0, maxCell)}…` : cell)),
           );
         }
         return { item, previewKind: 'sheet', sheet };
@@ -1067,9 +1078,11 @@ export function createLibrary(options: LibraryDomainOptions) {
         return { item, previewKind: 'unsupported', reason: 'FILE_TOO_LARGE_FOR_PREVIEW' };
       }
       try {
-        const docx = previewDocxBuffer(new Uint8Array(bytes), isRemote ? 100 : 120);
-        if (isRemote) {
-          docx.paragraphs = docx.paragraphs.map((p) => (p.length > 2000 ? `${p.slice(0, 2000)}…` : p));
+        const maxParas = thumbnail ? 8 : isRemote ? 100 : 120;
+        const docx = previewDocxBuffer(new Uint8Array(bytes), maxParas);
+        if (thumbnail || isRemote) {
+          const maxLen = thumbnail ? 200 : 2000;
+          docx.paragraphs = docx.paragraphs.map((p) => (p.length > maxLen ? `${p.slice(0, maxLen)}…` : p));
         }
         return { item, previewKind: 'docx', docx };
       } catch {
@@ -1082,12 +1095,17 @@ export function createLibrary(options: LibraryDomainOptions) {
         return { item, previewKind: 'unsupported', reason: 'FILE_TOO_LARGE_FOR_PREVIEW' };
       }
       try {
-        const pptx = previewPptxBuffer(new Uint8Array(bytes), isRemote ? 32 : 40);
-        if (isRemote) {
+        const maxSlides = thumbnail ? 2 : isRemote ? 32 : 40;
+        const pptx = previewPptxBuffer(new Uint8Array(bytes), maxSlides);
+        if (thumbnail || isRemote) {
+          const maxTitle = thumbnail ? 120 : 300;
+          const maxLine = thumbnail ? 160 : 600;
           pptx.slides = pptx.slides.map((s) => ({
             ...s,
-            title: s.title.slice(0, 300),
-            lines: s.lines.map((l) => (l.length > 600 ? `${l.slice(0, 600)}…` : l)),
+            title: s.title.slice(0, maxTitle),
+            lines: s.lines
+              .slice(0, thumbnail ? 5 : s.lines.length)
+              .map((l) => (l.length > maxLine ? `${l.slice(0, maxLine)}…` : l)),
           }));
         }
         return { item, previewKind: 'pptx', pptx };
@@ -1253,9 +1271,10 @@ export function createLibrary(options: LibraryDomainOptions) {
       const sheet = optionalText(input.sheet, 'sheet', 120);
       const principalId = optionalText(input.principalId, 'principalId', 128);
       const isRemote = input.remote === true;
+      const thumbnail = input.thumbnail === true;
       const policy = resolvePolicy(principalId);
       const resolved = resolveSingleItemWithBytes(itemId, policy, true);
-      return buildPreviewPayload(resolved.item, resolved.bytes, sheet, isRemote);
+      return buildPreviewPayload(resolved.item, resolved.bytes, sheet, isRemote, thumbnail);
     },
 
     'library.stageToTarget': (input): LibraryStageToTargetResult => {
