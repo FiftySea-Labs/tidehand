@@ -223,6 +223,17 @@ export const REMOTE_CAPABILITY_ACTIONS: Readonly<Record<string, { capability: st
   'webhooks.listDeliveries': { capability: 'webhook-remote-v1', kind: 'read' },
   'webhooks.setEnabled': { capability: 'webhook-remote-v1', kind: 'write' },
   'webhooks.rotateUrl': { capability: 'webhook-remote-v1', kind: 'write' },
+  // Memory overflow, pinning, expiry, soft-archiving & batch curation undo (memory-lifecycle-v1)
+  'memory.setTier': { capability: 'memory-lifecycle-v1', kind: 'write' },
+  'memory.setPinned': { capability: 'memory-lifecycle-v1', kind: 'write' },
+  'memory.setExpiry': { capability: 'memory-lifecycle-v1', kind: 'write' },
+  'memory.restoreRetired': { capability: 'memory-lifecycle-v1', kind: 'write' },
+  'memory.curationHistory': { capability: 'memory-lifecycle-v1', kind: 'read' },
+  'memory.curateNow': { capability: 'memory-lifecycle-v1', kind: 'write' },
+  'memory.previewUndoCurationBatch': { capability: 'memory-lifecycle-v1', kind: 'read' },
+  'memory.undoCurationBatch': { capability: 'memory-lifecycle-v1', kind: 'write' },
+  'memory.curationSettings': { capability: 'memory-lifecycle-v1', kind: 'read' },
+  'memory.saveCurationSettings': { capability: 'memory-lifecycle-v1', kind: 'write' },
 };
 
 /**
@@ -365,6 +376,7 @@ export const REMOTE_ACTION_TIMEOUT_MS: Readonly<Record<string, number>> = {
   'turnChanges.applyAction': 90_000,
   'dictation.transcribe': 60_000,
   'tools.setEnabled': 45_000,
+  'memory.curateNow': 60_000,
 };
 
 export function getRemoteActionTimeoutMs(action: string): number {

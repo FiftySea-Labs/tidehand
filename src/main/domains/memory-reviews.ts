@@ -111,7 +111,15 @@ function localTime(now: number, timezone: string) {
   };
 }
 
-export function createReviews(store: Store, runs: Runs, bots: Bots, memories: Memories) {
+export function createReviews(
+  store: Store,
+  runs: Runs,
+  bots: Bots,
+  memories: Memories,
+  options?: {
+    isReaddBlocked?: (botId: string, candidateText: string) => boolean;
+  },
+) {
   const preferences = (botId: string): Settings =>
     store.get<Settings>('memory_review_settings', botId) ?? {
       id: botId,
@@ -586,6 +594,10 @@ export function createReviews(store: Store, runs: Runs, bots: Bots, memories: Me
       throw new HostError('REVIEW_SCOPE_INVALID');
     if (store.list<Staged>('memory_candidate_stage').filter((row) => row.reviewRunId === run.id).length >= 15) {
       throw new HostError('REVIEW_CANDIDATE_LIMIT');
+    }
+    const rawProposalText = typeof input.text === 'string' ? input.text.trim() : '';
+    if (rawProposalText && options?.isReaddBlocked?.(review.botId, rawProposalText)) {
+      return { proposed: false, skipped: true, reason: 'recently_retired' };
     }
     const candidate = memories.propose(review.botId, review.id, input, permitted);
     store.put<Staged>('memory_candidate_stage', {

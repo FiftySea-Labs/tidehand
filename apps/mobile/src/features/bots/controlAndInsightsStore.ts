@@ -39,6 +39,56 @@ export interface MobileFollowUpRecord {
   updatedAt: number;
 }
 
+export interface MobileMemoryCurationItem {
+  op: 'merged' | 'demoted' | 'retired' | 'expired';
+  primaryId: string;
+  affectedIds: string[];
+  textPreview: string;
+  reason?: string;
+}
+
+export interface MobileMemoryCurationBatch {
+  id: string;
+  version: number;
+  botId: string;
+  trigger: 'scheduled' | 'manual' | 'expiry_sweep' | 'global_tidy';
+  status: 'applied' | 'undone' | 'partially_undone' | 'no_op' | 'failed';
+  localDate: string;
+  counts: {
+    merged: number;
+    demoted: number;
+    retired: number;
+    expired: number;
+  };
+  items: MobileMemoryCurationItem[];
+  createdAt: number;
+  undoneAt?: number;
+  undoable: boolean;
+}
+
+export interface MobileMemoryUndoPreview {
+  batchId: string;
+  canStrictUndo: boolean;
+  alreadyUndone: boolean;
+  totalAffected: number;
+  restorableCount: number;
+  conflicts: Array<{
+    memoryId: string;
+    kind: string;
+    textPreview: string;
+    currentTextPreview?: string;
+  }>;
+}
+
+export interface MobileMemoryUndoResult {
+  ok: true;
+  alreadyUndone?: boolean;
+  partiallyUndone?: boolean;
+  restoredCount: number;
+  skippedConflictIds?: string[];
+  batch: MobileMemoryCurationBatch;
+}
+
 export interface MobileMemoryItem {
   id: string;
   version: number;
@@ -46,6 +96,12 @@ export interface MobileMemoryItem {
   text: string;
   tier: 'essential' | 'searchable';
   enabled: boolean;
+  status?: 'active' | 'paused' | 'retired';
+  pinned?: boolean;
+  until?: string;
+  retiredReason?: 'expired' | 'merged' | 'contradicted' | 'obsolete' | 'user';
+  retiredNote?: string;
+  overflowed?: Array<{ id: string; textPreview: string; until?: string }>;
   updatedAt: number;
 }
 
@@ -53,8 +109,14 @@ export interface MobileMemoryBudget {
   essentialBytes: number;
   essentialLimit: number;
   essentialCount: number;
+  pinnedBytes?: number;
+  pinnedLimit?: number;
+  pinnedCount?: number;
+  expiredActiveCount?: number;
+  retiredCount?: number;
   searchableCount: number;
   totalActiveCount: number;
+  latestUndoableBatch?: MobileMemoryCurationBatch | null;
 }
 
 export interface MobileMemoryCandidate {

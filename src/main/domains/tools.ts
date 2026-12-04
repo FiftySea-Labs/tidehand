@@ -367,13 +367,9 @@ const sessionHistoryReadSchema = z.strictObject({
 });
 
 const proposeMemorySchema = z.strictObject({
-  text: z
-    .string()
-    .trim()
-    .min(1)
-    .max(2000)
-    .describe('Concise, lasting user preference or reusable practice to propose for user approval.'),
-  targetMemoryId: z.string().trim().min(1).max(200).optional().describe('Optional existing memory ID to update.'),
+  text: z.string().trim().min(1).max(2000).describe('Preference or fact.'),
+  targetMemoryId: z.string().trim().min(1).max(200).optional().describe('ID to update.'),
+  until: z.string().trim().max(10).optional().describe('YYYY-MM-DD.'),
 });
 
 const forgetMemorySchema = z.strictObject({
@@ -444,7 +440,7 @@ const SESSION_HISTORY_READ_SPEC = defineBuiltinTool({
 const PROPOSE_MEMORY_SPEC = defineBuiltinTool({
   name: 'propose_memory',
   domain: 'memory_history',
-  description: 'Save or update a durable preference, rule, or fact in BOT memory.',
+  description: 'Save or update BOT memory.',
   guidance:
     'Proactively call propose_memory when the user shares a lasting preference, standing instruction, correction, or durable project fact. Pass targetMemoryId when updating an existing memory. Never store temporary chatter or secrets.',
   searchAlias: 'propose_memory save_memory remember memory preference rule habit',
@@ -3196,6 +3192,13 @@ export function createTools(
             memoryId: saved.memory.id,
             tier: saved.memory.tier ?? 'essential',
             version: saved.memory.version,
+            ...(saved.memory.until ? { until: saved.memory.until } : {}),
+            ...(saved.overflowed?.length
+              ? {
+                  overflowedCount: saved.overflowed.length,
+                  overflowedNote: `Moved ${saved.overflowed.length} older unpinned essential ${saved.overflowed.length === 1 ? 'memory' : 'memories'} to searchable (still retrievable via memory_search).`,
+                }
+              : {}),
             ...(saved.duplicate ? { duplicate: true } : {}),
             ...(controlAction ? { controlActionId: controlAction.id } : {}),
           };

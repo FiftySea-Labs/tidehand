@@ -1,0 +1,453 @@
+import { HostError, type Item, type MemoryTier } from '../../shared/host';
+
+export const ESSENTIAL_MEMORY_BUDGET_BYTES = 8_192;
+/** Hard cap for pinned essential memories (75% of budget), always reserving >= 2 KB for dynamic essential writes. */
+export const PINNED_MEMORY_CAP_BYTES = 6_144;
+export const MAX_SINGLE_MEMORY_TEXT_CHARS = 4_000;
+export const MAX_SINGLE_ESSENTIAL_BYTES = 2_000;
+export const GLOBAL_USER_PROFILE_MAX_BYTES = 2_048;
+export const GLOBAL_USER_PROFILE_TABLE = 'global_user_profile';
+export const MEMORY_CHANGE_LOG_TABLE = 'memory_change_log';
+export const MEMORY_SESSION_SNAPSHOTS_TABLE = 'memory_session_snapshots';
+export const MEMORY_CURATION_BATCHES_TABLE = 'memory_curation_batches';
+export const MEMORY_READD_GUARDS_TABLE = 'memory_readd_guards';
+export const MEMORY_CURATION_STATE_TABLE = 'memory_curation_state';
+
+export const MEMORY_CHANGE_LOG_MAX_PER_BOT = 200;
+export const MEMORY_READD_GUARD_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+export const MEMORY_READD_SIMILARITY_THRESHOLD = 0.8;
+export const MEMORY_READD_MIN_SHARED_TOKENS = 2;
+
+export const SECRET_CREDENTIAL_RE =
+  /\b(?:sk-[a-zA-Z0-9_-]{16,}|gh[pousr]_[a-zA-Z0-9]{20,}|xox[baprs]-[a-zA-Z0-9-]{10,}|AIza[0-9A-Za-z_-]{20,}|Bearer\s+[a-zA-Z0-9._-]{16,})\b/;
+
+export type MemoryStatus = 'active' | 'paused' | 'retired';
+export type MemoryDemoteReason = 'overflow' | 'curation' | 'user';
+export type MemoryRetireReason = 'expired' | 'merged' | 'contradicted' | 'obsolete' | 'user';
+export type MemoryCurationCadence = 'daily' | 'weekly' | 'off';
+export type MemoryCurationTrigger = 'scheduled' | 'manual' | 'expiry_sweep' | 'global_tidy';
+export type MemoryCurationBatchStatus = 'applied' | 'undone' | 'partially_undone' | 'no_op' | 'failed';
+
+export type GlobalUserProfileRecord = Item & {
+  id: 'owner';
+  version: number;
+  text: string;
+  updatedAt: number;
+};
+
+export type Memory = Item & {
+  version: number;
+  botId: string;
+  text: string;
+  tier?: MemoryTier;
+  enabled: boolean;
+  status?: MemoryStatus;
+  userEdited?: boolean;
+  pinned?: boolean;
+  pinnedAt?: number;
+  until?: string;
+  sourceRefs: string[];
+  mergedFromIds?: string[];
+  demoteReason?: MemoryDemoteReason;
+  lastDemotedAt?: number;
+  retiredAt?: number;
+  retiredReason?: MemoryRetireReason;
+  retiredNote?: string;
+  retiredBatchId?: string;
+  mergedIntoId?: string;
+  createdAt?: number;
+  updatedAt: number;
+};
+
+export type MemoryRevision = Memory & { memoryId: string };
+
+export type Candidate = Item & {
+  version: number;
+  botId: string;
+  text: string;
+  status: 'pending' | 'accepted' | 'rejected' | 'invalidated';
+  sourceRefs: string[];
+  reviewId: string;
+  targetMemoryId?: string;
+  targetVersion?: number;
+  createdAt: number;
+};
+
+export type MemoryOverflowNotice = {
+  id: string;
+  textPreview: string;
+  until?: string;
+};
+
+export type MemoryWriteResult = Memory & {
+  overflowed?: MemoryOverflowNotice[];
+  demotedRestoredIds?: string[];
+};
+
+export type MemoryChangeOp =
+  | 'added'
+  | 'updated'
+  | 'tier_changed'
+  | 'pinned_changed'
+  | 'expiry_changed'
+  | 'paused'
+  | 'retired'
+  | 'restored'
+  | 'deleted'
+  | 'batch_undone';
+
+export type MemoryChangeActor = 'user' | 'bot' | 'overflow' | 'curation' | 'curation_undo' | 'source_invalidate';
+
+export type MemoryChangeLogEntry = Item & {
+  botId: string;
+  epoch: number;
+  memoryId: string;
+  op: MemoryChangeOp;
+  actor: MemoryChangeActor;
+  batchId?: string;
+  beforeTier?: MemoryTier;
+  afterTier?: MemoryTier;
+  beforeActive?: boolean;
+  afterActive?: boolean;
+  textPreview?: string;
+  until?: string;
+  pinned?: boolean;
+  createdAt: number;
+};
+
+export type FrozenMemoryItemRef = {
+  id: string;
+  version: number;
+  until?: string;
+  textHash: string;
+};
+
+export type MemorySessionSnapshot = Item & {
+  botId: string;
+  sessionId: string;
+  scopeKind: 'bot_chat' | 'group_chat';
+  compactionKey: string;
+  frozenEpoch: number;
+  frozenDate: string;
+  profileVersion: number;
+  renderedProfile?: string;
+  renderedBlock: string;
+  frozenItems: FrozenMemoryItemRef[];
+  searchableCountAtFreeze: number;
+  omittedCountAtFreeze: number;
+  deltaAccumulatedCount: number;
+  frozenAt: number;
+  lastUsedAt: number;
+};
+
+export type MemoryCurationItemSummary = {
+  op: 'merged' | 'demoted' | 'retired' | 'expired';
+  primaryId: string;
+  affectedIds: string[];
+  textPreview: string;
+  reason?: string;
+};
+
+export type MemoryCurationBatch = Item & {
+  version: number;
+  botId: string;
+  trigger: MemoryCurationTrigger;
+  status: MemoryCurationBatchStatus;
+  localDate: string;
+  runId?: string;
+  baseMemoryEpoch: number;
+  afterMemoryEpoch: number;
+  counts: {
+    merged: number;
+    demoted: number;
+    retired: number;
+    expired: number;
+  };
+  items: MemoryCurationItemSummary[];
+  beforeStates: Record<string, Memory>;
+  afterVersions: Record<string, number>;
+  readdGuardIds: string[];
+  skippedConflictIds?: string[];
+  createdAt: number;
+  undoneAt?: number;
+  error?: string;
+};
+
+export type MemoryCurationBatchPublicView = Omit<
+  MemoryCurationBatch,
+  'beforeStates' | 'afterVersions' | 'readdGuardIds'
+> & {
+  undoable: boolean;
+};
+
+export type MemoryReaddGuard = Item & {
+  botId: string;
+  sourceMemoryId: string;
+  batchId?: string;
+  normalizedText: string;
+  tokens: string[];
+  reason: 'user_delete' | 'user_revoke' | 'curation_retire' | 'curation_merge';
+  createdAt: number;
+  expiresAt: number;
+};
+
+export type MemoryCurationState = Item & {
+  botId: string;
+  version: number;
+  enabled: boolean;
+  cadence: MemoryCurationCadence;
+  lastCuratedEpoch: number;
+  lastCuratedDate?: string;
+  lastExpirySweepDate?: string;
+  lastBatchId?: string;
+  consecutiveFailures: number;
+  backoffUntil?: number;
+  updatedAt: number;
+};
+
+export type MemoryUndoConflictKind =
+  | 'modified_after_batch'
+  | 'hard_deleted'
+  | 'source_deleted'
+  | 'superseded_by_later_batch';
+
+export type MemoryUndoConflict = {
+  memoryId: string;
+  kind: MemoryUndoConflictKind;
+  textPreview: string;
+  currentTextPreview?: string;
+  groupIds?: string[];
+};
+
+export type MemoryUndoPreview = {
+  batchId: string;
+  canStrictUndo: boolean;
+  alreadyUndone: boolean;
+  totalAffected: number;
+  restorableCount: number;
+  conflicts: MemoryUndoConflict[];
+};
+
+export type MemoryUndoResult = {
+  ok: true;
+  alreadyUndone?: boolean;
+  partiallyUndone?: boolean;
+  restoredCount: number;
+  skippedConflictIds?: string[];
+  clearedExpiredUntilIds?: string[];
+  demotedRestoredIds?: string[];
+  batch: MemoryCurationBatchPublicView;
+};
+
+const ISO_DATE_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
+const CJK_SEQ_RE = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]+/gu;
+const LATIN_WORD_RE = /[a-z0-9][a-z0-9_-]{1,}/g;
+const ENGLISH_STOPWORDS = new Set([
+  'the',
+  'and',
+  'for',
+  'that',
+  'this',
+  'with',
+  'from',
+  'have',
+  'will',
+  'your',
+  'user',
+  'always',
+  'prefer',
+  'prefers',
+  'like',
+  'likes',
+  'very',
+  'just',
+  'only',
+  'also',
+  'into',
+  'when',
+  'then',
+  'than',
+  'what',
+  'should',
+  'would',
+  'could',
+  'about',
+  'over',
+  'under',
+]);
+
+export function effectiveTier(row: Pick<Memory, 'tier'>): MemoryTier {
+  return row.tier === 'searchable' ? 'searchable' : 'essential';
+}
+
+export function effectiveStatus(row: Pick<Memory, 'status' | 'enabled'>): MemoryStatus {
+  if (row.status === 'active' || row.status === 'paused' || row.status === 'retired') {
+    return row.status;
+  }
+  return row.enabled ? 'active' : 'paused';
+}
+
+export function normalizeTier(value: unknown, fallback: MemoryTier = 'essential'): MemoryTier {
+  if (value === undefined || value === null || value === '') return fallback;
+  if (value === 'essential' || value === 'searchable') return value;
+  throw new HostError('INVALID_FIELD', { field: 'tier' });
+}
+
+export function normalizeMemoryRecord(row: Memory): Memory {
+  const tier = effectiveTier(row);
+  const status = effectiveStatus(row);
+  const enabled = status === 'active';
+  const pinned = enabled && tier === 'essential' && row.pinned === true;
+  const createdAt = typeof row.createdAt === 'number' && Number.isFinite(row.createdAt) ? row.createdAt : row.updatedAt;
+  const normalized: Memory = {
+    ...row,
+    tier,
+    status,
+    enabled,
+    createdAt,
+  };
+  if (pinned) {
+    normalized.pinned = true;
+    normalized.pinnedAt = typeof row.pinnedAt === 'number' ? row.pinnedAt : row.updatedAt;
+  } else {
+    delete normalized.pinned;
+    delete normalized.pinnedAt;
+  }
+  if (status !== 'retired') {
+    delete normalized.retiredAt;
+    delete normalized.retiredReason;
+    delete normalized.retiredNote;
+    delete normalized.retiredBatchId;
+    delete normalized.mergedIntoId;
+  }
+  return normalized;
+}
+
+export function byteLengthOfText(value: string): number {
+  return Buffer.byteLength(value, 'utf8');
+}
+
+export function byteLengthOfMemories(items: readonly Pick<Memory, 'text'>[]): number {
+  return items.reduce((sum, item) => sum + byteLengthOfText(item.text), 0);
+}
+
+export function localDateString(nowMs = Date.now(), timeZone?: string): string {
+  const tz = timeZone?.trim() || Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
+  try {
+    const parts = new Intl.DateTimeFormat('en-CA', {
+      timeZone: tz,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).formatToParts(new Date(nowMs));
+    const pick = (kind: string) => parts.find((part) => part.type === kind)?.value ?? '';
+    const built = `${pick('year')}-${pick('month')}-${pick('day')}`;
+    if (ISO_DATE_RE.test(built)) return built;
+  } catch {
+    // Fall back to UTC ISO date when timezone formatting fails.
+  }
+  return new Date(nowMs).toISOString().slice(0, 10);
+}
+
+/**
+ * Validates and normalizes an optional local expiry date (`YYYY-MM-DD`).
+ * Rejects impossible calendar dates such as `2026-02-31`.
+ */
+export function cleanLocalDate(raw: unknown): string | undefined {
+  if (raw === undefined || raw === null || raw === '') return undefined;
+  if (typeof raw !== 'string') throw new HostError('INVALID_FIELD', { field: 'until' });
+  const trimmed = raw.trim();
+  if (!trimmed) return undefined;
+  const match = ISO_DATE_RE.exec(trimmed);
+  if (!match) throw new HostError('INVALID_FIELD', { field: 'until', reason: 'Expected YYYY-MM-DD date.' });
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const check = new Date(Date.UTC(year, month - 1, day));
+  if (check.getUTCFullYear() !== year || check.getUTCMonth() !== month - 1 || check.getUTCDate() !== day) {
+    throw new HostError('INVALID_FIELD', { field: 'until', reason: 'Invalid calendar date.' });
+  }
+  return trimmed;
+}
+
+export function isMemoryExpired(row: Pick<Memory, 'until'>, localToday: string): boolean {
+  return Boolean(row.until && ISO_DATE_RE.test(row.until) && localToday > row.until);
+}
+
+export function isMemoryEffectiveForPrompt(
+  row: Pick<Memory, 'status' | 'enabled' | 'until'>,
+  localToday: string,
+): boolean {
+  return effectiveStatus(row) === 'active' && !isMemoryExpired(row, localToday);
+}
+
+export function containsSecretCredential(value: string): boolean {
+  return SECRET_CREDENTIAL_RE.test(value);
+}
+
+export function normalizeTextForMatch(value: string): string {
+  return value.toLowerCase().replace(/\s+/g, ' ').trim();
+}
+
+/**
+ * Bilingual tokenizer producing Latin words (excluding stopwords) and CJK bigrams
+ * so containment similarity works reliably across Chinese, Japanese, Korean, and English text.
+ */
+export function tokenizeForReaddGuard(value: string): string[] {
+  const lower = value.toLowerCase();
+  const tokens = new Set<string>();
+
+  for (const match of lower.matchAll(LATIN_WORD_RE)) {
+    const word = match[0];
+    if (!ENGLISH_STOPWORDS.has(word)) {
+      tokens.add(word);
+    }
+  }
+
+  for (const match of lower.matchAll(CJK_SEQ_RE)) {
+    const seq = match[0];
+    if (seq.length === 1) {
+      tokens.add(seq);
+      continue;
+    }
+    for (let i = 0; i < seq.length - 1; i++) {
+      tokens.add(seq.slice(i, i + 2));
+    }
+  }
+
+  return [...tokens];
+}
+
+/**
+ * Containment-based similarity check preventing recently retired or deleted facts
+ * from being silently resurrected by automated background reviews or merges.
+ */
+export function readdSimilarityMatch(
+  candidateText: string,
+  guardNormalizedText: string,
+  guardTokens: readonly string[],
+): boolean {
+  const normalized = normalizeTextForMatch(candidateText);
+  if (!normalized || !guardNormalizedText) return false;
+  if (normalized === guardNormalizedText) return true;
+
+  const candidateTokens = new Set(tokenizeForReaddGuard(candidateText));
+  const guardSet = new Set(guardTokens);
+  if (candidateTokens.size === 0 || guardSet.size === 0) return false;
+
+  let shared = 0;
+  for (const token of candidateTokens) {
+    if (guardSet.has(token)) shared += 1;
+  }
+  if (shared < MEMORY_READD_MIN_SHARED_TOKENS) return false;
+  const containment = shared / Math.min(candidateTokens.size, guardSet.size);
+  return containment >= MEMORY_READD_SIMILARITY_THRESHOLD;
+}
+
+export function toPublicCurationBatch(batch: MemoryCurationBatch): MemoryCurationBatchPublicView {
+  const { beforeStates: _before, afterVersions: _after, readdGuardIds: _guards, ...rest } = batch;
+  return {
+    ...rest,
+    undoable: batch.status === 'applied' && Object.keys(batch.afterVersions).length > 0,
+  };
+}

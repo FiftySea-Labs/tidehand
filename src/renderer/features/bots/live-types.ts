@@ -159,18 +159,85 @@ export interface Memory {
   text: string;
   tier?: MemoryTier;
   enabled: boolean;
+  status?: 'active' | 'paused' | 'retired';
+  pinned?: boolean;
+  pinnedAt?: number;
+  until?: string;
+  userEdited?: boolean;
+  retiredAt?: number;
+  retiredReason?: 'expired' | 'merged' | 'contradicted' | 'obsolete' | 'user';
+  retiredNote?: string;
+  retiredBatchId?: string;
+  createdAt?: number;
   updatedAt: number;
   revision?: number;
   revisions?: { revision: number; text?: string }[];
   sourceRefs?: string[];
 }
 
+export interface MemoryCurationItemView {
+  op: 'merged' | 'demoted' | 'retired' | 'expired';
+  primaryId: string;
+  affectedIds: string[];
+  textPreview: string;
+  reason?: string;
+}
+
+export interface MemoryCurationBatchView {
+  id: string;
+  version: number;
+  botId: string;
+  trigger: 'scheduled' | 'manual' | 'expiry_sweep' | 'global_tidy';
+  status: 'applied' | 'undone' | 'partially_undone' | 'no_op' | 'failed';
+  localDate: string;
+  counts: {
+    merged: number;
+    demoted: number;
+    retired: number;
+    expired: number;
+  };
+  items: MemoryCurationItemView[];
+  skippedConflictIds?: string[];
+  createdAt: number;
+  undoneAt?: number;
+  undoable: boolean;
+}
+
+export interface MemoryUndoConflictView {
+  memoryId: string;
+  kind: 'modified_after_batch' | 'hard_deleted' | 'source_deleted' | 'superseded_by_later_batch';
+  textPreview: string;
+  currentTextPreview?: string;
+}
+
+export interface MemoryUndoPreviewView {
+  batchId: string;
+  canStrictUndo: boolean;
+  alreadyUndone: boolean;
+  totalAffected: number;
+  restorableCount: number;
+  conflicts: MemoryUndoConflictView[];
+}
+
+export interface MemoryCurationSettingsView {
+  botId: string;
+  version: number;
+  enabled: boolean;
+  cadence: 'daily' | 'weekly' | 'off';
+}
+
 export interface MemoryBudget {
   essentialBytes: number;
   essentialLimit: number;
   essentialCount: number;
+  pinnedBytes?: number;
+  pinnedLimit?: number;
+  pinnedCount?: number;
+  expiredActiveCount?: number;
+  retiredCount?: number;
   searchableCount: number;
   totalActiveCount: number;
+  latestUndoableBatch?: MemoryCurationBatchView | null;
 }
 
 export interface MemorySuggestion {

@@ -135,6 +135,7 @@ export async function dispatch(
     !nonOwnerOrigin &&
       !isGroupChannel &&
       run.request.trigger !== 'memory_review' &&
+      run.request.trigger !== 'memory_curation' &&
       (run.request.modelOverride !== undefined ||
         run.request.origin?.switchOnce === true ||
         prepared.metadata?.explicitModelSwitch === true),
@@ -375,7 +376,9 @@ export async function dispatch(
       !sameProviderFallback &&
       !routeTrustedFallback;
     if (fresh.status === 'needs_handoff' || switchingAfterAttempt) {
-      if (run.request.trigger === 'memory_review') throw new HostError('MODEL_HANDOFF_REVIEW_SCOPE_UNAVAILABLE');
+      if (run.request.trigger === 'memory_review' || run.request.trigger === 'memory_curation') {
+        throw new HostError('MODEL_HANDOFF_REVIEW_SCOPE_UNAVAILABLE');
+      }
       const messages = handoffMessages();
       const canRememberHandoff = Boolean(sessionId && !nonOwnerOrigin && !isGroupChannel);
       const handoff = await execution.ask('approval', {

@@ -1270,7 +1270,14 @@ export function createRemoteAclEnforcer(params: {
       }
 
       case 'memory.save':
-      case 'memory.delete': {
+      case 'memory.delete':
+      case 'memory.setTier':
+      case 'memory.setPinned':
+      case 'memory.setExpiry':
+      case 'memory.restoreRetired':
+      case 'memory.curateNow':
+      case 'memory.undoCurationBatch':
+      case 'memory.saveCurationSettings': {
         const botId = readBotId(input);
         const mode = getBotGrantMode(policy, botId);
         if (!botId || !isBotReadable(mode)) return { allowed: false, code: 'BOT_NOT_FOUND' };
@@ -1845,7 +1852,10 @@ export function createRemoteAclEnforcer(params: {
 
       case 'memory.list':
       case 'memory.search':
-      case 'memory.budget': {
+      case 'memory.budget':
+      case 'memory.curationHistory':
+      case 'memory.previewUndoCurationBatch':
+      case 'memory.curationSettings': {
         const botId = readBotId(input);
         if (!botId || !isBotReadable(getBotGrantMode(policy, botId))) {
           return { allowed: false, code: 'BOT_NOT_FOUND' };

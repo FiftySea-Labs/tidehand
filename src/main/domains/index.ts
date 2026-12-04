@@ -30,6 +30,7 @@ import { createLibrary, type LibraryArtifactReader } from './library';
 import { createFlows, type Flows } from './flows';
 import { executeDagFlow } from './flow-dag-runner';
 import { createMemory } from './memory';
+import { createMemoryCuration } from './memory-curation';
 import { createFollowUps } from './follow-ups';
 import { createReviews } from './memory-reviews';
 import { createSkills } from './skills';
@@ -178,7 +179,7 @@ export function createDomains(
     ssh: options.engineeringCapabilities?.ssh === true,
     android: options.engineeringCapabilities?.android === true,
   };
-  const memory = createMemory(store, () => bots);
+  const memory = createMemory(store, () => bots, { ...(options.now ? { now: options.now } : {}) });
   const attachments = createAttachments(store, root, (owner) => {
     if (owner.kind === 'bot') bots.active(owner.id);
     else flows.active(owner.id);
@@ -252,7 +253,19 @@ export function createDomains(
     },
   );
   const followUps = createFollowUps(store, runs, bots);
-  const reviews = createReviews(store, runs, bots, memory);
+  const curation = createMemoryCuration(store, runs, bots, memory, {
+    ...(options.now ? { now: options.now } : {}),
+  });
+  memory.setLatestUndoableBatchReader((botId) => curation.latestUndoableBatch(botId));
+  memory.setReaddGuardHooks({
+    matches: (botId, candidateText, nowMs) => curation.matchesReaddGuard(botId, candidateText, nowMs ?? Date.now()),
+    record: (botId, sourceMemoryId, rawText, reason, nowMs) =>
+      curation.addReaddGuard(botId, sourceMemoryId, rawText, reason, nowMs),
+    clearMatching: (botId, rawText, nowMs) => curation.clearMatchingReaddGuards(botId, rawText, nowMs),
+  });
+  const reviews = createReviews(store, runs, bots, memory, {
+    isReaddBlocked: (botId, candidateText) => Boolean(curation.matchesReaddGuard(botId, candidateText, Date.now())),
+  });
   proactive = createProactiveDomain(store, runs, bots, {
     getGlobalQuietHours: () =>
       getGlobalQuietHours?.() ?? { enabled: false, start: '22:30', end: '08:00', allowUrgent: true },
@@ -602,6 +615,7 @@ export function createDomains(
       ...controlActions.handlers,
       ...flows.handlers,
       ...memory.handlers,
+      ...curation.handlers,
       ...followUps.handlers,
       ...reviews.handlers,
       ...skills.handlers,
@@ -709,12 +723,14 @@ export function createDomains(
     tick(now) {
       followUps.tick(now);
       reviews.tick(now);
+      curation.tick(now);
       proactive.tick(now);
       waits.expireStale(now);
       webhooks.flushAllDueQueues(now);
     },
     async prepare(run) {
       if (run.request.trigger === 'memory_review') return reviews.prepare(run);
+      if (run.request.trigger === 'memory_curation') return curation.prepare(run);
       if (run.request.trigger === 'follow_up') followUps.check(run);
       const prepared =
         run.request.trigger === 'group_message'
@@ -792,6 +808,10 @@ export function createDomains(
         reviews.validatePrepared(run, prepared);
         return;
       }
+      if (run.request.trigger === 'memory_curation') {
+        curation.validatePrepared(run, prepared);
+        return;
+      }
       if (run.request.trigger === 'follow_up') followUps.check(run);
       tools.validatePrepared(run, prepared, context);
       if (run.startedAt) return;
@@ -805,6 +825,10 @@ export function createDomains(
     settle(run, prepared) {
       if (run.request.trigger === 'memory_review') {
         reviews.settle(run, prepared);
+        return;
+      }
+      if (run.request.trigger === 'memory_curation') {
+        curation.settle(run, prepared);
         return;
       }
       if (run.request.trigger === 'follow_up') {

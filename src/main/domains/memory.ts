@@ -1,68 +1,86 @@
 import { HostError, type Data, type Handlers, type Item, type MemoryTier, type Store } from '../../shared/host';
-import { bool, digest, id, integer, lookupText, optionalText, read, text, version } from './common';
 import type { Bots } from './bots';
+import { bool, digest, id, integer, lookupText, optionalText, read, text, version } from './common';
+import {
+  byteLengthOfMemories,
+  byteLengthOfText,
+  cleanLocalDate,
+  containsSecretCredential,
+  ESSENTIAL_MEMORY_BUDGET_BYTES,
+  effectiveStatus,
+  effectiveTier,
+  GLOBAL_USER_PROFILE_MAX_BYTES,
+  GLOBAL_USER_PROFILE_TABLE,
+  isMemoryEffectiveForPrompt,
+  isMemoryExpired,
+  localDateString,
+  MAX_SINGLE_ESSENTIAL_BYTES,
+  MAX_SINGLE_MEMORY_TEXT_CHARS,
+  MEMORY_CHANGE_LOG_MAX_PER_BOT,
+  MEMORY_CHANGE_LOG_TABLE,
+  normalizeMemoryRecord,
+  normalizeTier,
+  PINNED_MEMORY_CAP_BYTES,
+  type Candidate,
+  type GlobalUserProfileRecord,
+  type Memory,
+  type MemoryChangeActor,
+  type MemoryChangeLogEntry,
+  type MemoryChangeOp,
+  type MemoryCurationBatchPublicView,
+  type MemoryOverflowNotice,
+  type MemoryRevision,
+  type MemoryStatus,
+  type MemoryWriteResult,
+} from './memory-model';
+import { planEssentialOverflow } from './memory-overflow';
 
-export const ESSENTIAL_MEMORY_BUDGET_BYTES = 8_192;
-export const GLOBAL_USER_PROFILE_MAX_BYTES = 2_048;
-export const GLOBAL_USER_PROFILE_TABLE = 'global_user_profile';
+export {
+  ESSENTIAL_MEMORY_BUDGET_BYTES,
+  GLOBAL_USER_PROFILE_MAX_BYTES,
+  GLOBAL_USER_PROFILE_TABLE,
+  PINNED_MEMORY_CAP_BYTES,
+  type Candidate,
+  type GlobalUserProfileRecord,
+  type Memory,
+  type MemoryWriteResult,
+};
+
 const GLOBAL_USER_PROFILE_ID = 'owner';
 const RETRIEVAL_RESPONSE_BUDGET_BYTES = 8_192;
-const PROFILE_SECRET_RE =
-  /\b(?:sk-[a-zA-Z0-9_-]{16,}|gh[pousr]_[a-zA-Z0-9]{20,}|xox[baprs]-[a-zA-Z0-9-]{10,}|AIza[0-9A-Za-z_-]{20,}|Bearer\s+[a-zA-Z0-9._-]{16,})\b/g;
 
-export type GlobalUserProfileRecord = Item & {
-  id: 'owner';
-  version: number;
-  text: string;
-  updatedAt: number;
-};
-
-export type Memory = Item & {
-  version: number;
-  botId: string;
-  text: string;
-  tier?: MemoryTier;
-  enabled: boolean;
-  userEdited?: boolean;
-  sourceRefs: string[];
-  updatedAt: number;
-};
-type Revision = Memory & { memoryId: string };
-export type Candidate = Item & {
-  version: number;
-  botId: string;
-  text: string;
-  status: 'pending' | 'accepted' | 'rejected' | 'invalidated';
-  sourceRefs: string[];
-  reviewId: string;
-  targetMemoryId?: string;
-  targetVersion?: number;
-  createdAt: number;
-};
 type Epoch = Item & { value: number };
 
-function effectiveTier(row: Pick<Memory, 'tier'>): MemoryTier {
-  return row.tier === 'searchable' ? 'searchable' : 'essential';
+export interface MemoryReaddGuardHooks {
+  matches?(botId: string, candidateText: string, nowMs?: number): unknown;
+  record?(
+    botId: string,
+    sourceMemoryId: string,
+    rawText: string,
+    reason: 'user_delete' | 'user_revoke',
+    nowMs: number,
+  ): void;
+  clearMatching?(botId: string, rawText: string, nowMs?: number): void;
 }
 
-function normalizeTier(value: unknown, fallback: MemoryTier = 'essential'): MemoryTier {
-  if (value === undefined || value === null || value === '') return fallback;
-  if (value === 'essential' || value === 'searchable') return value;
-  throw new HostError('INVALID_FIELD', { field: 'tier' });
-}
+export function createMemory(
+  store: Store,
+  getBots: () => Bots,
+  options?: {
+    now?: () => number;
+  },
+) {
+  const clock = () => options?.now?.() ?? Date.now();
+  let latestUndoableBatchReader: ((botId: string) => MemoryCurationBatchPublicView | null) | undefined;
+  let readdGuardHooks: MemoryReaddGuardHooks | undefined;
 
-function byteLengthOf(items: readonly Pick<Memory, 'text'>[]): number {
-  return items.reduce((sum, item) => sum + Buffer.byteLength(item.text, 'utf8'), 0);
-}
-
-export function createMemory(store: Store, getBots: () => Bots) {
-  function get(botId: string, memoryId: string) {
+  function get(botId: string, memoryId: string): Memory {
     const result = read<Memory>(store, 'memories', memoryId, 'MEMORY_NOT_FOUND');
     if (botId !== result.botId) throw new HostError('MEMORY_NOT_FOUND');
-    return result;
+    return normalizeMemoryRecord(result);
   }
 
-  function refs(botId: string, value: unknown) {
+  function refs(botId: string, value: unknown): string[] {
     if (!Array.isArray(value) || value.length > 60) throw new HostError('INVALID_FIELD', { field: 'sourceRefs' });
     const items = [...new Set(value.map((source) => text(source, 'sourceRefs', 200)))];
     if (
@@ -75,97 +93,295 @@ export function createMemory(store: Store, getBots: () => Bots) {
     return items;
   }
 
-  function snapshot(botId: string) {
-    const active = store
+  function currentEpoch(botId: string): number {
+    return store.get<Epoch>('memory_epochs', botId)?.value ?? 0;
+  }
+
+  function bump(botId: string): number {
+    const next = currentEpoch(botId) + 1;
+    store.put<Epoch>('memory_epochs', { id: botId, value: next });
+    return next;
+  }
+
+  function appendChangeLog(params: {
+    botId: string;
+    epoch: number;
+    memoryId: string;
+    op: MemoryChangeOp;
+    actor: MemoryChangeActor;
+    batchId?: string;
+    before?: Memory;
+    after?: Memory;
+    nowMs: number;
+  }): void {
+    const entry: MemoryChangeLogEntry = {
+      id: `${params.botId}:${params.epoch}:${id().slice(0, 8)}`,
+      botId: params.botId,
+      epoch: params.epoch,
+      memoryId: params.memoryId,
+      op: params.op,
+      actor: params.actor,
+      ...(params.batchId ? { batchId: params.batchId } : {}),
+      ...(params.before
+        ? { beforeTier: effectiveTier(params.before), beforeActive: effectiveStatus(params.before) === 'active' }
+        : {}),
+      ...(params.after
+        ? {
+            afterTier: effectiveTier(params.after),
+            afterActive: effectiveStatus(params.after) === 'active',
+            textPreview: params.after.text.slice(0, 500),
+            ...(params.after.until ? { until: params.after.until } : {}),
+            ...(params.after.pinned ? { pinned: true } : {}),
+          }
+        : {}),
+      createdAt: params.nowMs,
+    };
+    store.put<MemoryChangeLogEntry>(MEMORY_CHANGE_LOG_TABLE, entry);
+
+    // Keep bounded per-BOT change log ring buffer so storage never grows unbounded.
+    const botLogs = store
+      .list<MemoryChangeLogEntry>(MEMORY_CHANGE_LOG_TABLE)
+      .filter((row) => row.botId === params.botId)
+      .sort((a, b) => a.epoch - b.epoch || a.createdAt - b.createdAt);
+    if (botLogs.length > MEMORY_CHANGE_LOG_MAX_PER_BOT) {
+      const excess = botLogs.length - MEMORY_CHANGE_LOG_MAX_PER_BOT;
+      for (const old of botLogs.slice(0, excess)) {
+        store.remove(MEMORY_CHANGE_LOG_TABLE, old.id);
+      }
+    }
+  }
+
+  function snapshot(botId: string, nowMs = clock()) {
+    const localToday = localDateString(nowMs);
+    const allForBot = store
       .list<Memory>('memories')
-      .filter((row) => row.botId === botId && row.enabled)
+      .filter((row) => row.botId === botId)
+      .map(normalizeMemoryRecord);
+
+    const active = allForBot
+      .filter((row) => effectiveStatus(row) === 'active')
       .sort((a, b) => b.updatedAt - a.updatedAt || a.id.localeCompare(b.id));
+
     const essentialItems = active.filter((row) => effectiveTier(row) === 'essential');
+    const effectiveEssentialItems = essentialItems.filter((row) => !isMemoryExpired(row, localToday));
+    const pinnedItems = essentialItems.filter((row) => row.pinned === true);
+    const expiredActiveCount = active.filter((row) => isMemoryExpired(row, localToday)).length;
+    const retiredCount = allForBot.filter((row) => effectiveStatus(row) === 'retired').length;
     const searchableCount = active.length - essentialItems.length;
+
     return {
-      epoch: store.get<Epoch>('memory_epochs', botId)?.value ?? 0,
+      epoch: currentEpoch(botId),
       items: active,
-      essentialItems,
-      essentialBytes: byteLengthOf(essentialItems),
+      essentialItems: effectiveEssentialItems,
+      allEssentialItems: essentialItems,
+      essentialBytes: byteLengthOfMemories(essentialItems),
       essentialLimit: ESSENTIAL_MEMORY_BUDGET_BYTES,
+      pinnedBytes: byteLengthOfMemories(pinnedItems),
+      pinnedLimit: PINNED_MEMORY_CAP_BYTES,
+      pinnedCount: pinnedItems.length,
+      expiredActiveCount,
+      retiredCount,
       searchableCount,
     };
   }
 
-  function essentialBytesFor(
-    botId: string,
-    candidateRow?: { id?: string; text: string; enabled: boolean; tier: MemoryTier },
-  ): number {
-    const existing = store
-      .list<Memory>('memories')
-      .filter(
-        (row) =>
-          row.botId === botId && row.enabled && row.id !== candidateRow?.id && effectiveTier(row) === 'essential',
-      );
-    const base = byteLengthOf(existing);
-    if (!candidateRow || !candidateRow.enabled || candidateRow.tier !== 'essential') return base;
-    return base + Buffer.byteLength(candidateRow.text, 'utf8');
-  }
-
-  function bump(botId: string) {
-    store.put<Epoch>('memory_epochs', { id: botId, value: snapshot(botId).epoch + 1 });
-  }
-
-  function saveRevision(row: Memory) {
-    const normalized: Memory = { ...row, tier: effectiveTier(row) };
-    store.put<Revision>('memory_revisions', {
+  function saveRevision(
+    row: Memory,
+    change?: {
+      op: MemoryChangeOp;
+      actor: MemoryChangeActor;
+      before?: Memory;
+      batchId?: string;
+      nowMs?: number;
+      skipEpochBump?: boolean;
+      overrideEpoch?: number;
+    },
+  ): Memory {
+    const normalized = normalizeMemoryRecord(row);
+    store.put<MemoryRevision>('memory_revisions', {
       ...normalized,
-      id: normalized.id + ':' + normalized.version,
+      id: `${normalized.id}:${normalized.version}`,
       memoryId: normalized.id,
     });
     store.put<Memory>('memories', normalized);
-    bump(normalized.botId);
+    const epoch =
+      change?.overrideEpoch ?? (change?.skipEpochBump ? currentEpoch(normalized.botId) : bump(normalized.botId));
+    if (change) {
+      appendChangeLog({
+        botId: normalized.botId,
+        epoch,
+        memoryId: normalized.id,
+        op: change.op,
+        actor: change.actor,
+        batchId: change.batchId,
+        before: change.before,
+        after: normalized,
+        nowMs: change.nowMs ?? normalized.updatedAt,
+      });
+    }
     return normalized;
+  }
+
+  function activeEssentialRows(botId: string): Memory[] {
+    return store
+      .list<Memory>('memories')
+      .filter((row) => row.botId === botId && effectiveStatus(row) === 'active' && effectiveTier(row) === 'essential')
+      .map(normalizeMemoryRecord);
+  }
+
+  function applyOverflowVictims(victims: readonly Memory[], nowMs: number, nextEpoch: number): MemoryOverflowNotice[] {
+    const notices: MemoryOverflowNotice[] = [];
+    for (const victim of victims) {
+      const updated = saveRevision(
+        {
+          ...victim,
+          tier: 'searchable',
+          demoteReason: 'overflow',
+          lastDemotedAt: nowMs,
+          version: victim.version + 1,
+          updatedAt: nowMs,
+        },
+        {
+          op: 'tier_changed',
+          actor: 'overflow',
+          before: victim,
+          nowMs,
+          skipEpochBump: true,
+          overrideEpoch: nextEpoch,
+        },
+      );
+      notices.push({
+        id: updated.id,
+        textPreview: updated.text.slice(0, 120),
+        ...(updated.until ? { until: updated.until } : {}),
+      });
+    }
+    return notices;
+  }
+
+  /**
+   * Internal mutation entrypoint used by `memory-curation.ts` inside an active store transaction.
+   */
+  function applyCurationMutation(
+    nextRow: Memory,
+    meta: { op: MemoryChangeOp; actor: MemoryChangeActor; batchId: string; nowMs: number },
+  ): Memory {
+    const before = store.get<Memory>('memories', nextRow.id);
+    return saveRevision(nextRow, {
+      op: meta.op,
+      actor: meta.actor,
+      before: before ? normalizeMemoryRecord(before) : undefined,
+      batchId: meta.batchId,
+      nowMs: meta.nowMs,
+    });
   }
 
   function save(
     input: Data,
     adoptedRefs?: string[],
-    options?: { autoDemoteOnOverflow?: boolean; forceEnabled?: boolean; userEdited?: boolean },
-  ) {
+    options?: {
+      forceEnabled?: boolean;
+      userEdited?: boolean;
+      actor?: MemoryChangeActor;
+    },
+  ): MemoryWriteResult {
     return store.transaction(() => {
+      const nowMs = clock();
+      const localToday = localDateString(nowMs);
       const botId = text(input.botId, 'botId', 200);
       getBots().active(botId);
       const memoryId = optionalText(input.id, 'memoryId', 200);
       const previous = memoryId ? get(botId, memoryId) : undefined;
       if (previous) version(previous, input.expectedVersion);
+
       const sourceRefs =
         adoptedRefs ?? (input.sourceRefs === undefined ? (previous?.sourceRefs ?? []) : refs(botId, input.sourceRefs));
-      const body = text(input.text, 'text', 4000);
-      const enabled = options?.forceEnabled === true ? true : (previous?.enabled ?? true);
+      const body = text(input.text, 'text', MAX_SINGLE_MEMORY_TEXT_CHARS);
+      const status: MemoryStatus =
+        options?.forceEnabled === true ? 'active' : previous ? effectiveStatus(previous) : 'active';
+      const enabled = status === 'active';
+
+      const requestedPinned = Object.hasOwn(input, 'pinned') ? bool(input.pinned, 'pinned') : previous?.pinned === true;
       let tier = Object.hasOwn(input, 'tier') ? normalizeTier(input.tier) : effectiveTier(previous ?? {});
+      if (requestedPinned && enabled) {
+        tier = 'essential';
+      }
+
+      const nextUntil = Object.hasOwn(input, 'until') ? cleanLocalDate(input.until) : previous?.until;
+      let overflowed: MemoryOverflowNotice[] = [];
 
       if (enabled && tier === 'essential') {
-        const projected = essentialBytesFor(botId, { id: previous?.id, text: body, enabled, tier });
-        if (projected > ESSENTIAL_MEMORY_BUDGET_BYTES) {
-          if (options?.autoDemoteOnOverflow || !Object.hasOwn(input, 'tier')) {
-            tier = 'searchable';
-          } else {
-            throw new HostError('MEMORY_ESSENTIAL_BUDGET_EXCEEDED', {
-              usedBytes: projected,
-              maxBytes: ESSENTIAL_MEMORY_BUDGET_BYTES,
+        const bodyBytes = byteLengthOfText(body);
+        if (requestedPinned) {
+          const plan = planEssentialOverflow({
+            existingActiveEssentials: activeEssentialRows(botId),
+            incoming: { id: previous?.id, text: body, pinned: true },
+            localToday,
+          });
+          if (plan.pinnedCapExceeded) {
+            throw new HostError('PINNED_BUDGET_EXCEEDED', {
+              usedBytes: plan.pinnedBytesAfter,
+              maxBytes: plan.pinnedCapBytes,
             });
+          }
+          if (plan.victims.length > 0) {
+            overflowed = applyOverflowVictims(plan.victims, nowMs, currentEpoch(botId) + 1);
+          }
+        } else if (bodyBytes > MAX_SINGLE_ESSENTIAL_BYTES && bodyBytes > ESSENTIAL_MEMORY_BUDGET_BYTES) {
+          // Single entry larger than total essential budget falls back cleanly to searchable.
+          tier = 'searchable';
+        } else {
+          const plan = planEssentialOverflow({
+            existingActiveEssentials: activeEssentialRows(botId),
+            incoming: { id: previous?.id, text: body, pinned: false },
+            localToday,
+          });
+          if (plan.incomingFitsEssential) {
+            if (plan.victims.length > 0) {
+              overflowed = applyOverflowVictims(plan.victims, nowMs, currentEpoch(botId) + 1);
+            }
+          } else {
+            // Never fail a write due to budget; fall back cleanly to searchable if a single >2 KB item cannot fit.
+            tier = 'searchable';
           }
         }
       }
 
       const userEdited = options?.userEdited === true ? true : previous?.userEdited;
-      return saveRevision({
-        id: previous?.id ?? id(),
-        version: (previous?.version ?? 0) + 1,
-        botId,
-        text: body,
-        tier,
-        enabled,
-        ...(userEdited ? { userEdited: true } : {}),
-        sourceRefs,
-        updatedAt: Date.now(),
-      });
+      const actor: MemoryChangeActor = options?.actor ?? (options?.userEdited ? 'user' : 'bot');
+      const saved = saveRevision(
+        {
+          ...(previous ?? {}),
+          id: previous?.id ?? id(),
+          version: (previous?.version ?? 0) + 1,
+          botId,
+          text: body,
+          tier,
+          status,
+          enabled,
+          ...(userEdited ? { userEdited: true } : {}),
+          ...(requestedPinned && enabled && tier === 'essential'
+            ? { pinned: true, pinnedAt: previous?.pinnedAt ?? nowMs }
+            : { pinned: undefined, pinnedAt: undefined }),
+          ...(nextUntil ? { until: nextUntil } : { until: undefined }),
+          ...(tier === 'essential' ? { demoteReason: undefined, lastDemotedAt: undefined } : {}),
+          sourceRefs,
+          createdAt: previous?.createdAt ?? nowMs,
+          updatedAt: nowMs,
+        },
+        {
+          op: previous ? 'updated' : 'added',
+          actor,
+          before: previous,
+          nowMs,
+        },
+      );
+
+      if (actor === 'user') {
+        readdGuardHooks?.clearMatching?.(botId, body, nowMs);
+      }
+
+      return overflowed.length > 0 ? { ...saved, overflowed } : saved;
     });
   }
 
@@ -188,23 +404,39 @@ export function createMemory(store: Store, getBots: () => Bots) {
 
   function invalidate(botId: string, sourceIds: string[]) {
     const removed = new Set(sourceIds);
+    const nowMs = clock();
     let changed = false;
+    const removedRows: Memory[] = [];
     const references = (row: { botId: string; sourceRefs: string[] }) =>
       row.botId === botId && row.sourceRefs.some((ref) => removed.has(ref));
     for (const row of store.list<Memory>('memories').filter(references)) {
+      removedRows.push(normalizeMemoryRecord(row));
       store.remove('memories', row.id);
       changed = true;
     }
-    for (const row of store.list<Revision>('memory_revisions').filter(references))
+    for (const row of store.list<MemoryRevision>('memory_revisions').filter(references))
       store.remove('memory_revisions', row.id);
     for (const row of store.list<Candidate>('memory_candidates').filter(references)) {
       store.put<Candidate>('memory_candidates', { ...row, text: '', status: 'invalidated', version: row.version + 1 });
     }
-    if (changed) bump(botId);
+    if (changed) {
+      const epoch = bump(botId);
+      for (const old of removedRows) {
+        appendChangeLog({
+          botId,
+          epoch,
+          memoryId: old.id,
+          op: 'deleted',
+          actor: 'source_invalidate',
+          before: old,
+          nowMs,
+        });
+      }
+    }
   }
 
   function propose(botId: string, reviewId: string, input: Data, allowed: readonly string[]) {
-    const proposalText = text(input.text, 'text', 4000);
+    const proposalText = text(input.text, 'text', MAX_SINGLE_MEMORY_TEXT_CHARS);
     const sourceRefs = refs(botId, input.sourceRefs);
     if (!sourceRefs.length || sourceRefs.some((source) => !allowed.includes(source)))
       throw new HostError('MEMORY_SOURCE_NOT_FOUND');
@@ -222,7 +454,7 @@ export function createMemory(store: Store, getBots: () => Bots) {
         status: 'pending' as const,
         targetMemoryId: target?.id,
         targetVersion: target?.version,
-        createdAt: Date.now(),
+        createdAt: clock(),
       }
     );
   }
@@ -243,23 +475,39 @@ export function createMemory(store: Store, getBots: () => Bots) {
   }
 
   /**
-   * Read-only FTS5 retrieval for BOT tools: strictly scoped to active effective memories of `botId`,
-   * never exposing disabled entries, historical revisions, pending candidates, or cross-BOT data.
+   * Read-only FTS5 retrieval for BOT tools: strictly scoped to active non-expired memories of `botId`,
+   * never exposing paused/retired entries, historical revisions, pending candidates, or cross-BOT data.
    */
   function searchEffective(botId: string, query: string, limit = 8) {
+    const localToday = localDateString(clock());
     const needle = query.trim().slice(0, 200);
     const cap = Math.max(1, Math.min(10, Math.trunc(limit)));
     const matches = needle
       ? lookupText<Memory>(store, 'memories', botId, needle, 'text')
       : store.list<Memory>('memories');
     const filtered = matches
-      .filter((row) => row.botId === botId && row.enabled)
+      .map(normalizeMemoryRecord)
+      .filter((row) => row.botId === botId && isMemoryEffectiveForPrompt(row, localToday))
       .sort((a, b) => b.updatedAt - a.updatedAt || a.id.localeCompare(b.id));
 
-    const results: Array<{ id: string; text: string; tier: MemoryTier; updatedAt: number }> = [];
+    const results: Array<{
+      id: string;
+      text: string;
+      tier: MemoryTier;
+      pinned?: boolean;
+      until?: string;
+      updatedAt: number;
+    }> = [];
     let hasMore = filtered.length > cap;
     for (const row of filtered.slice(0, cap)) {
-      const item = { id: row.id, text: row.text, tier: effectiveTier(row), updatedAt: row.updatedAt };
+      const item = {
+        id: row.id,
+        text: row.text,
+        tier: effectiveTier(row),
+        ...(row.pinned ? { pinned: true } : {}),
+        ...(row.until ? { until: row.until } : {}),
+        updatedAt: row.updatedAt,
+      };
       if (
         Buffer.byteLength(JSON.stringify({ memories: [...results, item], hasMore: true }), 'utf8') >
         RETRIEVAL_RESPONSE_BUDGET_BYTES
@@ -273,20 +521,36 @@ export function createMemory(store: Store, getBots: () => Bots) {
   }
 
   /**
-   * Read-only bounded pagination over active effective memories of `botId` for BOT tools.
+   * Read-only bounded pagination over active non-expired effective memories of `botId` for BOT tools.
    */
   function listEffectivePage(botId: string, cursor?: string, limit = 15) {
+    const localToday = localDateString(clock());
     const cap = Math.max(1, Math.min(20, Math.trunc(limit)));
     const active = store
       .list<Memory>('memories')
-      .filter((row) => row.botId === botId && row.enabled)
+      .map(normalizeMemoryRecord)
+      .filter((row) => row.botId === botId && isMemoryEffectiveForPrompt(row, localToday))
       .sort((a, b) => b.updatedAt - a.updatedAt || a.id.localeCompare(b.id));
     const startIndex = cursor ? Math.max(0, active.findIndex((row) => row.id === cursor) + 1) : 0;
     const slice = active.slice(startIndex, startIndex + cap + 1);
     let hasMore = slice.length > cap;
-    const results: Array<{ id: string; text: string; tier: MemoryTier; updatedAt: number }> = [];
+    const results: Array<{
+      id: string;
+      text: string;
+      tier: MemoryTier;
+      pinned?: boolean;
+      until?: string;
+      updatedAt: number;
+    }> = [];
     for (const row of slice.slice(0, cap)) {
-      const item = { id: row.id, text: row.text, tier: effectiveTier(row), updatedAt: row.updatedAt };
+      const item = {
+        id: row.id,
+        text: row.text,
+        tier: effectiveTier(row),
+        ...(row.pinned ? { pinned: true } : {}),
+        ...(row.until ? { until: row.until } : {}),
+        updatedAt: row.updatedAt,
+      };
       if (
         Buffer.byteLength(JSON.stringify({ memories: [...results, item], hasMore: true, nextCursor: row.id }), 'utf8') >
         RETRIEVAL_RESPONSE_BUDGET_BYTES
@@ -329,7 +593,7 @@ export function createMemory(store: Store, getBots: () => Bots) {
       if (typeof input.text !== 'string') {
         throw new HostError('INVALID_FIELD', { field: 'text', reason: 'Expected string.' });
       }
-      if (PROFILE_SECRET_RE.test(rawText)) {
+      if (containsSecretCredential(rawText)) {
         throw new HostError('SETTINGS_SECRET_FIELD_FORBIDDEN', {
           field: 'text',
           reason: 'Global user profile must not contain API keys, tokens, or credentials.',
@@ -346,7 +610,7 @@ export function createMemory(store: Store, getBots: () => Bots) {
         id: GLOBAL_USER_PROFILE_ID,
         version: (existing?.version ?? 0) + 1,
         text: rawText,
-        updatedAt: Date.now(),
+        updatedAt: clock(),
       });
       return { ...saved, bytes, maxBytes: GLOBAL_USER_PROFILE_MAX_BYTES };
     });
@@ -364,120 +628,337 @@ export function createMemory(store: Store, getBots: () => Bots) {
       const botId = text(input.botId, 'botId', 200);
       getBots().get(botId);
       const query = optionalText(input.query, 'query', 200);
+      const statusFilter = optionalText(input.statusFilter, 'statusFilter', 20);
       const rows = query ? lookupText<Memory>(store, 'memories', botId, query, 'text') : store.list<Memory>('memories');
       return rows
-        .filter((row) => row.botId === botId && (input.includeInactive === true || row.enabled))
-        .sort((a, b) => b.updatedAt - a.updatedAt)
-        .slice(0, 200)
-        .map((row) => ({ ...row, tier: effectiveTier(row) }));
+        .filter((row) => row.botId === botId)
+        .map(normalizeMemoryRecord)
+        .filter((row) => {
+          const st = effectiveStatus(row);
+          if (statusFilter === 'retired') return st === 'retired';
+          if (statusFilter === 'paused') return st === 'paused';
+          if (statusFilter === 'active') return st === 'active';
+          if (statusFilter === 'all') return true;
+          // Backward-compatible default: never expose `retired` rows unless explicitly requested.
+          if (st === 'retired') return false;
+          return input.includeInactive === true || st === 'active';
+        })
+        .sort((a, b) => Number(b.pinned === true) - Number(a.pinned === true) || b.updatedAt - a.updatedAt)
+        .slice(0, 200);
     },
     'memory.search': (input) => handlers['memory.list'](input),
     'memory.budget': (input) => {
       const botId = text(input.botId, 'botId', 200);
       getBots().get(botId);
       const snap = snapshot(botId);
+      const latestBatch = latestUndoableBatchReader?.(botId) ?? null;
       return {
         essentialBytes: snap.essentialBytes,
         essentialLimit: snap.essentialLimit,
-        essentialCount: snap.essentialItems.length,
+        essentialCount: snap.allEssentialItems.length,
+        pinnedBytes: snap.pinnedBytes,
+        pinnedLimit: snap.pinnedLimit,
+        pinnedCount: snap.pinnedCount,
+        expiredActiveCount: snap.expiredActiveCount,
+        retiredCount: snap.retiredCount,
         searchableCount: snap.searchableCount,
         totalActiveCount: snap.items.length,
+        latestUndoableBatch: latestBatch,
       };
     },
-    'memory.save': (input) => save(input, undefined, { userEdited: true }),
+    'memory.save': (input) => save(input, undefined, { userEdited: true, actor: 'user' }),
     'memory.setTier': (input) =>
       store.transaction(() => {
+        const nowMs = clock();
+        const localToday = localDateString(nowMs);
         const botId = text(input.botId, 'botId', 200);
         getBots().active(botId);
         const row = get(botId, text(input.id ?? input.memoryId, 'memoryId', 200));
         version(row, input.expectedVersion);
         const nextTier = normalizeTier(input.tier);
-        if (row.enabled && nextTier === 'essential') {
-          const projected = essentialBytesFor(botId, {
-            id: row.id,
-            text: row.text,
-            enabled: row.enabled,
-            tier: nextTier,
+        let overflowed: MemoryOverflowNotice[] = [];
+
+        if (effectiveStatus(row) === 'active' && nextTier === 'essential') {
+          const plan = planEssentialOverflow({
+            existingActiveEssentials: activeEssentialRows(botId),
+            incoming: { id: row.id, text: row.text, pinned: false },
+            localToday,
           });
-          if (projected > ESSENTIAL_MEMORY_BUDGET_BYTES) {
-            throw new HostError('MEMORY_ESSENTIAL_BUDGET_EXCEEDED', {
-              usedBytes: projected,
+          if (!plan.incomingFitsEssential) {
+            // Only possible if a single legacy >2 KB entry exceeds remaining space; fall back safely.
+            throw new HostError('MEMORY_SINGLE_ENTRY_TOO_LARGE', {
+              bytes: byteLengthOfText(row.text),
               maxBytes: ESSENTIAL_MEMORY_BUDGET_BYTES,
             });
           }
+          if (plan.victims.length > 0) {
+            overflowed = applyOverflowVictims(plan.victims, nowMs, currentEpoch(botId) + 1);
+          }
         }
-        return saveRevision({ ...row, tier: nextTier, version: row.version + 1, updatedAt: Date.now() });
+
+        const saved = saveRevision(
+          {
+            ...row,
+            tier: nextTier,
+            ...(nextTier === 'searchable'
+              ? { pinned: undefined, pinnedAt: undefined, demoteReason: 'user', lastDemotedAt: nowMs }
+              : { demoteReason: undefined, lastDemotedAt: undefined }),
+            version: row.version + 1,
+            updatedAt: nowMs,
+          },
+          { op: 'tier_changed', actor: 'user', before: row, nowMs },
+        );
+        return overflowed.length > 0 ? { ...saved, overflowed } : saved;
+      }),
+    'memory.setPinned': (input) =>
+      store.transaction(() => {
+        const nowMs = clock();
+        const localToday = localDateString(nowMs);
+        const botId = text(input.botId, 'botId', 200);
+        getBots().active(botId);
+        const row = get(botId, text(input.id ?? input.memoryId, 'memoryId', 200));
+        version(row, input.expectedVersion);
+        const nextPinned = bool(input.pinned, 'pinned');
+        let overflowed: MemoryOverflowNotice[] = [];
+
+        if (nextPinned) {
+          const plan = planEssentialOverflow({
+            existingActiveEssentials: activeEssentialRows(botId),
+            incoming: { id: row.id, text: row.text, pinned: true },
+            localToday,
+          });
+          if (plan.pinnedCapExceeded) {
+            throw new HostError('PINNED_BUDGET_EXCEEDED', {
+              usedBytes: plan.pinnedBytesAfter,
+              maxBytes: plan.pinnedCapBytes,
+            });
+          }
+          if (plan.victims.length > 0) {
+            overflowed = applyOverflowVictims(plan.victims, nowMs, currentEpoch(botId) + 1);
+          }
+        }
+
+        const saved = saveRevision(
+          {
+            ...row,
+            ...(nextPinned
+              ? {
+                  tier: 'essential',
+                  status: 'active',
+                  enabled: true,
+                  pinned: true,
+                  pinnedAt: nowMs,
+                  demoteReason: undefined,
+                  lastDemotedAt: undefined,
+                }
+              : { pinned: undefined, pinnedAt: undefined }),
+            version: row.version + 1,
+            updatedAt: nowMs,
+          },
+          { op: 'pinned_changed', actor: 'user', before: row, nowMs },
+        );
+        return overflowed.length > 0 ? { ...saved, overflowed } : saved;
+      }),
+    'memory.setExpiry': (input) =>
+      store.transaction(() => {
+        const nowMs = clock();
+        const botId = text(input.botId, 'botId', 200);
+        getBots().active(botId);
+        const row = get(botId, text(input.id ?? input.memoryId, 'memoryId', 200));
+        version(row, input.expectedVersion);
+        const nextUntil = cleanLocalDate(input.until);
+        return saveRevision(
+          {
+            ...row,
+            until: nextUntil,
+            version: row.version + 1,
+            updatedAt: nowMs,
+          },
+          { op: 'expiry_changed', actor: 'user', before: row, nowMs },
+        );
+      }),
+    'memory.restoreRetired': (input) =>
+      store.transaction(() => {
+        const nowMs = clock();
+        const localToday = localDateString(nowMs);
+        const botId = text(input.botId, 'botId', 200);
+        getBots().active(botId);
+        const row = get(botId, text(input.id ?? input.memoryId, 'memoryId', 200));
+        version(row, input.expectedVersion);
+        if (effectiveStatus(row) === 'active') return row;
+        // F17 source safety: never resurrect a memory whose supporting messages were deleted.
+        refs(botId, row.sourceRefs);
+
+        let nextTier = effectiveTier(row);
+        let overflowed: MemoryOverflowNotice[] = [];
+        if (nextTier === 'essential') {
+          const plan = planEssentialOverflow({
+            existingActiveEssentials: activeEssentialRows(botId),
+            incoming: { id: row.id, text: row.text, pinned: false },
+            localToday,
+          });
+          if (plan.incomingFitsEssential) {
+            if (plan.victims.length > 0) {
+              overflowed = applyOverflowVictims(plan.victims, nowMs, currentEpoch(botId) + 1);
+            }
+          } else {
+            nextTier = 'searchable';
+          }
+        }
+
+        // Clear already-expired `until` so restored item is not immediately swept again.
+        const nextUntil = isMemoryExpired(row, localToday) ? undefined : row.until;
+        const saved = saveRevision(
+          {
+            ...row,
+            status: 'active',
+            enabled: true,
+            tier: nextTier,
+            until: nextUntil,
+            retiredAt: undefined,
+            retiredReason: undefined,
+            retiredNote: undefined,
+            retiredBatchId: undefined,
+            mergedIntoId: undefined,
+            version: row.version + 1,
+            updatedAt: nowMs,
+          },
+          { op: 'restored', actor: 'user', before: row, nowMs },
+        );
+        readdGuardHooks?.clearMatching?.(botId, saved.text, nowMs);
+        return overflowed.length > 0 ? { ...saved, overflowed } : saved;
       }),
     'memory.revisions': (input) => {
       const botId = text(input.botId, 'botId', 200);
       const memoryId = text(input.id ?? input.memoryId, 'memoryId', 200);
       get(botId, memoryId);
       return store
-        .list<Revision>('memory_revisions')
+        .list<MemoryRevision>('memory_revisions')
         .filter((row) => row.memoryId === memoryId && row.botId === botId)
         .sort((a, b) => b.version - a.version)
         .slice(0, 100);
     },
     'memory.setEnabled': (input) =>
       store.transaction(() => {
+        const nowMs = clock();
+        const localToday = localDateString(nowMs);
         const botId = text(input.botId, 'botId', 200);
         getBots().active(botId);
         const row = get(botId, text(input.id ?? input.memoryId, 'memoryId', 200));
         version(row, input.expectedVersion);
         const nextEnabled = bool(input.enabled, 'enabled');
         let nextTier = effectiveTier(row);
+        let overflowed: MemoryOverflowNotice[] = [];
+
         if (nextEnabled && nextTier === 'essential') {
-          const projected = essentialBytesFor(botId, { id: row.id, text: row.text, enabled: true, tier: nextTier });
-          if (projected > ESSENTIAL_MEMORY_BUDGET_BYTES) nextTier = 'searchable';
+          const plan = planEssentialOverflow({
+            existingActiveEssentials: activeEssentialRows(botId),
+            incoming: { id: row.id, text: row.text, pinned: false },
+            localToday,
+          });
+          if (plan.incomingFitsEssential) {
+            if (plan.victims.length > 0) {
+              overflowed = applyOverflowVictims(plan.victims, nowMs, currentEpoch(botId) + 1);
+            }
+          } else {
+            nextTier = 'searchable';
+          }
         }
-        return saveRevision({
-          ...row,
-          enabled: nextEnabled,
-          tier: nextTier,
-          version: row.version + 1,
-          updatedAt: Date.now(),
-        });
+
+        const saved = saveRevision(
+          {
+            ...row,
+            status: nextEnabled ? 'active' : 'paused',
+            enabled: nextEnabled,
+            tier: nextTier,
+            ...(!nextEnabled ? { pinned: undefined, pinnedAt: undefined } : {}),
+            version: row.version + 1,
+            updatedAt: nowMs,
+          },
+          { op: nextEnabled ? 'restored' : 'paused', actor: 'user', before: row, nowMs },
+        );
+        return overflowed.length > 0 ? { ...saved, overflowed } : saved;
       }),
     'memory.revert': (input) =>
       store.transaction(() => {
+        const nowMs = clock();
+        const localToday = localDateString(nowMs);
         const botId = text(input.botId, 'botId', 200);
         getBots().active(botId);
         const row = get(botId, text(input.id ?? input.memoryId, 'memoryId', 200));
         version(row, input.expectedVersion);
         const number = integer(input.revision, 'revision', 1, Number.MAX_SAFE_INTEGER);
-        const revision = read<Revision>(store, 'memory_revisions', row.id + ':' + number, 'MEMORY_REVISION_NOT_FOUND');
+        const revision = read<MemoryRevision>(
+          store,
+          'memory_revisions',
+          `${row.id}:${number}`,
+          'MEMORY_REVISION_NOT_FOUND',
+        );
         refs(botId, revision.sourceRefs);
+        const revStatus = effectiveStatus(revision);
         let nextTier = effectiveTier(revision);
-        if (revision.enabled && nextTier === 'essential') {
-          const projected = essentialBytesFor(botId, {
-            id: row.id,
-            text: revision.text,
-            enabled: true,
-            tier: nextTier,
+        let nextPinned = revision.pinned === true && revStatus === 'active' && nextTier === 'essential';
+        let overflowed: MemoryOverflowNotice[] = [];
+
+        if (revStatus === 'active' && nextTier === 'essential') {
+          const plan = planEssentialOverflow({
+            existingActiveEssentials: activeEssentialRows(botId),
+            incoming: { id: row.id, text: revision.text, pinned: nextPinned },
+            localToday,
           });
-          if (projected > ESSENTIAL_MEMORY_BUDGET_BYTES) nextTier = 'searchable';
+          if (plan.pinnedCapExceeded) {
+            nextPinned = false;
+          }
+          if (plan.incomingFitsEssential) {
+            if (plan.victims.length > 0) {
+              overflowed = applyOverflowVictims(plan.victims, nowMs, currentEpoch(botId) + 1);
+            }
+          } else {
+            nextTier = 'searchable';
+            nextPinned = false;
+          }
         }
-        return saveRevision({
-          ...row,
-          version: row.version + 1,
-          text: revision.text,
-          tier: nextTier,
-          enabled: revision.enabled,
-          sourceRefs: revision.sourceRefs,
-          updatedAt: Date.now(),
-        });
+
+        const saved = saveRevision(
+          {
+            ...row,
+            version: row.version + 1,
+            text: revision.text,
+            tier: nextTier,
+            status: revStatus,
+            enabled: revStatus === 'active',
+            pinned: nextPinned ? true : undefined,
+            pinnedAt: nextPinned ? (revision.pinnedAt ?? nowMs) : undefined,
+            until: revision.until,
+            sourceRefs: revision.sourceRefs,
+            updatedAt: nowMs,
+          },
+          { op: 'restored', actor: 'user', before: row, nowMs },
+        );
+        return overflowed.length > 0 ? { ...saved, overflowed } : saved;
       }),
     'memory.delete': (input) =>
       store.transaction(() => {
+        const nowMs = clock();
         const botId = text(input.botId, 'botId', 200);
         getBots().get(botId);
         const row = get(botId, text(input.id ?? input.memoryId, 'memoryId', 200));
         version(row, input.expectedVersion);
         store.remove('memories', row.id);
-        for (const revision of store.list<Revision>('memory_revisions')) {
+        for (const revision of store.list<MemoryRevision>('memory_revisions')) {
           if (revision.memoryId === row.id) store.remove('memory_revisions', revision.id);
         }
-        bump(botId);
+        const epoch = bump(botId);
+        appendChangeLog({
+          botId,
+          epoch,
+          memoryId: row.id,
+          op: 'deleted',
+          actor: 'user',
+          before: row,
+          nowMs,
+        });
+        readdGuardHooks?.record?.(botId, row.id, row.text, 'user_delete', nowMs);
         return { id: row.id };
       }),
     'memory.candidates': (input) => {
@@ -504,9 +985,11 @@ export function createMemory(store: Store, getBots: () => Bots) {
             expectedVersion: target?.version,
             text: input.editedText ?? input.text ?? item.text,
             ...(Object.hasOwn(input, 'tier') ? { tier: input.tier } : {}),
+            ...(Object.hasOwn(input, 'pinned') ? { pinned: input.pinned } : {}),
+            ...(Object.hasOwn(input, 'until') ? { until: input.until } : {}),
           },
           sourceRefs,
-          { autoDemoteOnOverflow: true },
+          { actor: 'user' },
         );
         store.put<Candidate>('memory_candidates', { ...item, status: 'accepted', version: item.version + 1 });
         return saved;
@@ -529,7 +1012,7 @@ export function createMemory(store: Store, getBots: () => Bots) {
   ) {
     return store.transaction(() => {
       getBots().active(botId);
-      const proposalText = text(input.text, 'text', 2000);
+      const proposalText = text(input.text, 'text', MAX_SINGLE_ESSENTIAL_BYTES);
       const validRefs = refs(botId, [...sourceRefs]);
       const targetId = optionalText(input.targetMemoryId, 'targetMemoryId', 200);
       const target = targetId ? get(botId, targetId) : undefined;
@@ -555,7 +1038,7 @@ export function createMemory(store: Store, getBots: () => Bots) {
         status: 'pending',
         targetMemoryId: target?.id,
         targetVersion: target?.version,
-        createdAt: Date.now(),
+        createdAt: clock(),
       });
       return { proposed: true, candidateId: saved.id, pendingApproval: true };
     });
@@ -565,28 +1048,29 @@ export function createMemory(store: Store, getBots: () => Bots) {
    * Directly creates or updates an active BOT memory during an owner 1:1 turn
    * under `workspace_auto` or `trusted` policy (paired with a reversible
    * `save_memory` control action for one-click Undo). Deduplicates exact
-   * normalized matches against existing active memories.
+   * normalized matches and auto-overflows oldest unpinned essential items when full.
    */
   function saveDirect(
     botId: string,
-    input: { text: string; targetMemoryId?: string },
+    input: { text: string; targetMemoryId?: string; until?: string },
     sourceRefs: readonly string[],
   ): {
     memory: Memory;
     created: boolean;
     duplicate: boolean;
+    overflowed?: MemoryOverflowNotice[];
     beforeSnapshot?: Data;
   } {
     return store.transaction(() => {
       getBots().active(botId);
-      const body = text(input.text, 'text', 2000);
+      const body = text(input.text, 'text', MAX_SINGLE_ESSENTIAL_BYTES);
       const validRefs = refs(botId, [...sourceRefs]);
       const normalized = body.trim().toLowerCase();
       const targetId = optionalText(input.targetMemoryId, 'targetMemoryId', 200);
       if (targetId) {
         const target = get(botId, targetId);
-        if (target.enabled && target.text.trim().toLowerCase() === normalized) {
-          return { memory: { ...target, tier: effectiveTier(target) }, created: false, duplicate: true };
+        if (effectiveStatus(target) === 'active' && target.text.trim().toLowerCase() === normalized) {
+          return { memory: target, created: false, duplicate: true };
         }
         const beforeSnapshot: Data = {
           id: target.id,
@@ -594,6 +1078,7 @@ export function createMemory(store: Store, getBots: () => Bots) {
           text: target.text,
           tier: effectiveTier(target),
           enabled: target.enabled,
+          status: effectiveStatus(target),
         };
         const saved = save(
           {
@@ -601,29 +1086,48 @@ export function createMemory(store: Store, getBots: () => Bots) {
             id: target.id,
             expectedVersion: target.version,
             text: body,
+            ...(input.until !== undefined ? { until: input.until } : {}),
           },
           validRefs,
-          { autoDemoteOnOverflow: true, forceEnabled: true },
+          { forceEnabled: true, actor: 'bot' },
         );
-        return { memory: saved, created: false, duplicate: false, beforeSnapshot };
+        const { overflowed, ...memoryRow } = saved;
+        return {
+          memory: memoryRow,
+          created: false,
+          duplicate: false,
+          ...(overflowed?.length ? { overflowed } : {}),
+          beforeSnapshot,
+        };
       }
 
       const duplicate = store
         .list<Memory>('memories')
-        .find((row) => row.botId === botId && row.enabled && row.text.trim().toLowerCase() === normalized);
+        .map(normalizeMemoryRecord)
+        .find(
+          (row) =>
+            row.botId === botId && effectiveStatus(row) === 'active' && row.text.trim().toLowerCase() === normalized,
+        );
       if (duplicate) {
-        return { memory: { ...duplicate, tier: effectiveTier(duplicate) }, created: false, duplicate: true };
+        return { memory: duplicate, created: false, duplicate: true };
       }
 
       const saved = save(
         {
           botId,
           text: body,
+          ...(input.until !== undefined ? { until: input.until } : {}),
         },
         validRefs,
-        { autoDemoteOnOverflow: true },
+        { actor: 'bot' },
       );
-      return { memory: saved, created: true, duplicate: false };
+      const { overflowed, ...memoryRow } = saved;
+      return {
+        memory: memoryRow,
+        created: true,
+        duplicate: false,
+        ...(overflowed?.length ? { overflowed } : {}),
+      };
     });
   }
 
@@ -634,15 +1138,22 @@ export function createMemory(store: Store, getBots: () => Bots) {
    */
   function undoDirectSave(botId: string, memoryId: string, expectedVersion: number, beforeSnapshot?: Data) {
     return store.transaction(() => {
+      const nowMs = clock();
+      const localToday = localDateString(nowMs);
       getBots().active(botId);
       const row = get(botId, text(memoryId, 'memoryId', 200));
       version(row, expectedVersion);
       if (beforeSnapshot && typeof beforeSnapshot.version === 'number') {
-        const prevRevision = store.get<Revision>('memory_revisions', row.id + ':' + beforeSnapshot.version);
+        const prevRevision = store.get<MemoryRevision>('memory_revisions', `${row.id}:${beforeSnapshot.version}`);
         const restoredText =
           prevRevision?.text ?? (typeof beforeSnapshot.text === 'string' ? beforeSnapshot.text : row.text);
         const restoredEnabled =
           prevRevision?.enabled ?? (typeof beforeSnapshot.enabled === 'boolean' ? beforeSnapshot.enabled : true);
+        const restoredStatus: MemoryStatus = prevRevision
+          ? effectiveStatus(prevRevision)
+          : restoredEnabled
+            ? 'active'
+            : 'paused';
         let restoredTier = effectiveTier({
           tier:
             prevRevision?.tier ??
@@ -650,32 +1161,47 @@ export function createMemory(store: Store, getBots: () => Bots) {
               ? beforeSnapshot.tier
               : row.tier),
         });
-        if (restoredEnabled && restoredTier === 'essential') {
-          const projected = essentialBytesFor(botId, {
-            id: row.id,
-            text: restoredText,
-            enabled: true,
-            tier: restoredTier,
+        if (restoredStatus === 'active' && restoredTier === 'essential') {
+          const plan = planEssentialOverflow({
+            existingActiveEssentials: activeEssentialRows(botId),
+            incoming: { id: row.id, text: restoredText, pinned: false },
+            localToday,
           });
-          if (projected > ESSENTIAL_MEMORY_BUDGET_BYTES) restoredTier = 'searchable';
+          if (plan.incomingFitsEssential) {
+            if (plan.victims.length > 0) {
+              applyOverflowVictims(plan.victims, nowMs, currentEpoch(botId) + 1);
+            }
+          } else {
+            restoredTier = 'searchable';
+          }
         }
-        return saveRevision({
-          ...row,
-          version: row.version + 1,
-          text: restoredText,
-          tier: restoredTier,
-          enabled: restoredEnabled,
-          sourceRefs: prevRevision?.sourceRefs ?? row.sourceRefs,
-          updatedAt: Date.now(),
-        });
+        return saveRevision(
+          {
+            ...row,
+            version: row.version + 1,
+            text: restoredText,
+            tier: restoredTier,
+            status: restoredStatus,
+            enabled: restoredStatus === 'active',
+            sourceRefs: prevRevision?.sourceRefs ?? row.sourceRefs,
+            updatedAt: nowMs,
+          },
+          { op: 'restored', actor: 'user', before: row, nowMs },
+        );
       }
-      if (!row.enabled) return row;
-      return saveRevision({
-        ...row,
-        enabled: false,
-        version: row.version + 1,
-        updatedAt: Date.now(),
-      });
+      if (effectiveStatus(row) !== 'active') return row;
+      return saveRevision(
+        {
+          ...row,
+          status: 'paused',
+          enabled: false,
+          pinned: undefined,
+          pinnedAt: undefined,
+          version: row.version + 1,
+          updatedAt: nowMs,
+        },
+        { op: 'paused', actor: 'user', before: row, nowMs },
+      );
     });
   }
 
@@ -684,17 +1210,25 @@ export function createMemory(store: Store, getBots: () => Bots) {
    */
   function revokeEffective(botId: string, memoryId: string) {
     return store.transaction(() => {
+      const nowMs = clock();
       getBots().active(botId);
       const row = get(botId, text(memoryId, 'memoryId', 200));
-      if (!row.enabled) {
+      if (effectiveStatus(row) !== 'active') {
         return { forgotten: true, memoryId: row.id, version: row.version, alreadyDisabled: true };
       }
-      const saved = saveRevision({
-        ...row,
-        enabled: false,
-        version: row.version + 1,
-        updatedAt: Date.now(),
-      });
+      const saved = saveRevision(
+        {
+          ...row,
+          status: 'paused',
+          enabled: false,
+          pinned: undefined,
+          pinnedAt: undefined,
+          version: row.version + 1,
+          updatedAt: nowMs,
+        },
+        { op: 'paused', actor: 'bot', before: row, nowMs },
+      );
+      readdGuardHooks?.record?.(botId, row.id, row.text, 'user_revoke', nowMs);
       return { forgotten: true, memoryId: saved.id, version: saved.version };
     });
   }
@@ -704,22 +1238,40 @@ export function createMemory(store: Store, getBots: () => Bots) {
    */
   function restoreEffective(botId: string, memoryId: string, expectedVersion: number) {
     return store.transaction(() => {
+      const nowMs = clock();
+      const localToday = localDateString(nowMs);
       getBots().active(botId);
       const row = get(botId, text(memoryId, 'memoryId', 200));
       version(row, expectedVersion);
-      if (row.enabled) return row;
+      if (effectiveStatus(row) === 'active') return row;
       let nextTier = effectiveTier(row);
       if (nextTier === 'essential') {
-        const projected = essentialBytesFor(botId, { id: row.id, text: row.text, enabled: true, tier: nextTier });
-        if (projected > ESSENTIAL_MEMORY_BUDGET_BYTES) nextTier = 'searchable';
+        const plan = planEssentialOverflow({
+          existingActiveEssentials: activeEssentialRows(botId),
+          incoming: { id: row.id, text: row.text, pinned: false },
+          localToday,
+        });
+        if (plan.incomingFitsEssential) {
+          if (plan.victims.length > 0) {
+            applyOverflowVictims(plan.victims, nowMs, currentEpoch(botId) + 1);
+          }
+        } else {
+          nextTier = 'searchable';
+        }
       }
-      return saveRevision({
-        ...row,
-        enabled: true,
-        tier: nextTier,
-        version: row.version + 1,
-        updatedAt: Date.now(),
-      });
+      const saved = saveRevision(
+        {
+          ...row,
+          status: 'active',
+          enabled: true,
+          tier: nextTier,
+          version: row.version + 1,
+          updatedAt: nowMs,
+        },
+        { op: 'restored', actor: 'user', before: row, nowMs },
+      );
+      readdGuardHooks?.clearMatching?.(botId, saved.text, nowMs);
+      return saved;
     });
   }
 
@@ -741,6 +1293,13 @@ export function createMemory(store: Store, getBots: () => Bots) {
     refs,
     searchEffective,
     listEffectivePage,
+    applyCurationMutation,
+    setLatestUndoableBatchReader(reader: (botId: string) => MemoryCurationBatchPublicView | null) {
+      latestUndoableBatchReader = reader;
+    },
+    setReaddGuardHooks(hooks: MemoryReaddGuardHooks) {
+      readdGuardHooks = hooks;
+    },
   };
 }
 

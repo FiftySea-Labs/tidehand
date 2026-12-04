@@ -22,7 +22,12 @@ import type { Flow } from '../flows/live-types';
 
 type RunFilterView = 'background' | 'live' | 'attention' | 'all';
 
-const NOISE_TRIGGERS = new Set<Run['request']['trigger']>(['bot_message', 'group_message', 'memory_review']);
+const NOISE_TRIGGERS = new Set<Run['request']['trigger']>([
+  'bot_message',
+  'group_message',
+  'memory_review',
+  'memory_curation',
+]);
 const SPLIT_MIN_WIDTH = 900;
 
 function statusDotClass(status: Run['status']): string {

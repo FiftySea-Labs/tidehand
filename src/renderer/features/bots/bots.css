@@ -1868,19 +1868,195 @@
   justify-content: space-between;
   gap: 8px;
   font-size: 12px;
+  white-space: nowrap;
+}
+.memory-budget-subline {
+  font-size: 11.5px;
 }
 .memory-budget-track {
+  display: flex;
   height: 5px;
   width: 100%;
   border-radius: 99px;
   background: var(--quiet);
   overflow: hidden;
 }
-.memory-budget-fill {
+.memory-budget-pinned {
   height: 100%;
-  border-radius: 99px;
   background: var(--accent);
   transition: width var(--duration-normal) ease;
+}
+.memory-budget-fill {
+  height: 100%;
+  background: var(--muted);
+  transition: width var(--duration-normal) ease;
+}
+.memory-filter-strip {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  margin-bottom: 12px;
+}
+.memory-filter-chip {
+  appearance: none;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 500;
+  padding: 4px 8px;
+  border-radius: 99px;
+  white-space: nowrap;
+  flex: none;
+  cursor: pointer;
+  transition:
+    background var(--motion-fast) ease,
+    color var(--motion-fast) ease,
+    border-color var(--motion-fast) ease;
+}
+.memory-filter-chip:hover {
+  background: var(--quiet);
+  color: var(--ink);
+}
+.memory-filter-chip.is-active {
+  background: var(--quiet);
+  border-color: var(--line);
+  color: var(--ink);
+}
+.memory-curation-banner {
+  background: var(--quiet);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 10px 12px;
+  margin-bottom: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.memory-curation-banner-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--ink);
+}
+.memory-curation-banner-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.memory-curation-banner-actions .action {
+  min-height: 28px;
+  height: 28px;
+  padding: 0 12px;
+  font-size: 12px;
+}
+.memory-banner-link {
+  appearance: none;
+  border: none;
+  background: transparent;
+  padding: 2px 4px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--muted);
+  cursor: pointer;
+  border-radius: 6px;
+  transition:
+    color var(--motion-fast) ease,
+    background var(--motion-fast) ease;
+}
+.memory-banner-link:hover {
+  color: var(--ink);
+  background: var(--hover);
+}
+.memory-toolbar-actions {
+  gap: 6px;
+}
+.memory-toolbar-actions .action {
+  min-height: 30px;
+  height: 30px;
+  padding: 0 10px;
+  font-size: 12px;
+}
+.memory-curation-diff-list {
+  list-style: none;
+  margin: 0;
+  padding: 8px 0 0;
+  border-top: 1px solid var(--line);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.memory-curation-diff-item {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.memory-row-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+.memory-row-head p {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+}
+.memory-pin-toggle {
+  appearance: none;
+  border: none;
+  background: transparent;
+  color: var(--muted);
+  padding: 2px;
+  border-radius: 6px;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  opacity: 0.45;
+  transition:
+    opacity var(--motion-fast) ease,
+    color var(--motion-fast) ease,
+    background var(--motion-fast) ease;
+}
+.live-row:hover .memory-pin-toggle,
+.live-row:focus-within .memory-pin-toggle,
+.memory-pin-toggle.is-pinned {
+  opacity: 1;
+}
+.memory-pin-toggle.is-pinned {
+  color: var(--accent);
+}
+.memory-pin-toggle:hover {
+  background: var(--quiet);
+}
+.memory-meta-pill {
+  font-size: 11px;
+  font-weight: 500;
+  padding: 1px 8px;
+  border-radius: 99px;
+  border: 1px solid var(--line);
+  background: var(--quiet);
+  color: var(--muted);
+}
+.memory-meta-pill.is-expired {
+  color: var(--status-warning);
+  border-color: var(--status-warning);
+}
+.memory-expiry-presets {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
 }
 .memory-row-meta {
   display: flex;

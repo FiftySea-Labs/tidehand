@@ -329,6 +329,19 @@ const migrations: Array<string | ((db: DatabaseSync) => void)> = [
   CREATE INDEX IF NOT EXISTS idx_records_artifacts_run
     ON records(json_extract(body, '$.runId'))
     WHERE scope = 'artifacts';`,
+  // Migration 11: Partial expression indexes for memory lifecycle, change logs, curation batches, and frozen snapshots.
+  `CREATE INDEX IF NOT EXISTS idx_records_memories_bot_status
+    ON records(json_extract(body, '$.botId'), json_extract(body, '$.status'), json_extract(body, '$.tier'))
+    WHERE scope = 'memories';
+  CREATE INDEX IF NOT EXISTS idx_records_memory_changelog_bot_epoch
+    ON records(json_extract(body, '$.botId'), json_extract(body, '$.epoch'))
+    WHERE scope = 'memory_change_log';
+  CREATE INDEX IF NOT EXISTS idx_records_memory_curation_batches_bot_created
+    ON records(json_extract(body, '$.botId'), json_extract(body, '$.createdAt') DESC)
+    WHERE scope = 'memory_curation_batches';
+  CREATE INDEX IF NOT EXISTS idx_records_memory_snapshots_bot
+    ON records(json_extract(body, '$.botId'), json_extract(body, '$.sessionId'))
+    WHERE scope = 'memory_session_snapshots';`,
 ];
 
 export function openWorkspace(

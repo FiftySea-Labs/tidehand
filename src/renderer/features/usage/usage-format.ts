@@ -103,6 +103,7 @@ export function triggerLabel(trigger: string, t: DesktopTranslate): string {
     case 'follow_up':
       return t('desktop.usage.followUp');
     case 'memory_review':
+    case 'memory_curation':
       return t('desktop.usage.memoryReview');
     default:
       return trigger;

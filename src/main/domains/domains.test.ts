@@ -102,7 +102,9 @@ test('BOT turns follow conversation order and memory cannot cross BOTs', async (
   );
   const memory = await invoke<Item>('memory.save', { botId: bot.id, text: 'Isolated preference' });
   const withMemory = await domains.prepare(runs.get(second.runId)!);
-  match(withMemory.messages[0]!.content, /Isolated preference/);
+  // Frozen system prompt stays prefix-cache stable while mid-session memory changes arrive via <turn-context>.
+  equal(withMemory.messages[0]!.content, next.messages[0]!.content);
+  match(withMemory.messages.at(-1)!.content, /Isolated preference/);
   ok(!String(withMemory.metadata?.handoffSystem).includes('Isolated preference'));
   const foreign = await invoke<Submitted>('conversations.send', {
     botId: other.id,
@@ -117,7 +119,7 @@ test('BOT turns follow conversation order and memory cannot cross BOTs', async (
   );
   await invoke('memory.setEnabled', { botId: bot.id, id: memory.id, expectedVersion: memory.version, enabled: false });
   const withoutCurrentMemory = await domains.prepare(runs.get(second.runId)!);
-  ok(!withoutCurrentMemory.messages[0]!.content.includes('Isolated preference'));
+  ok(!withoutCurrentMemory.messages.some((message) => message.content.includes('Isolated preference')));
   // Memory changes advance memoryEpoch for <turn-context> delta sync without invalidating the cached session handle.
   equal(withoutCurrentMemory.contextFingerprint, withMemory.contextFingerprint);
   ok(withoutCurrentMemory.metadata?.memoryEpoch !== withMemory.metadata?.memoryEpoch);
