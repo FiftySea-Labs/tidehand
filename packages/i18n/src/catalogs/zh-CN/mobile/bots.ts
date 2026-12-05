@@ -329,4 +329,6 @@ export const zhCNMobileBots = defineTranslation(enMobileBots, {
   'mobile.bots.memoryRetiredReasonMerged': '已合并',
   'mobile.bots.memoryRetiredReasonContradicted': '已被替代',
   'mobile.bots.memoryRetiredReasonObsolete': '已归档',
+  'mobile.bots.workspaceSkills': '工作区技能',
+  'mobile.bots.workspaceSkillBadge': '工作区',
 });

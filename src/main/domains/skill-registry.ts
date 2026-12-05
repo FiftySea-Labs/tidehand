@@ -1,5 +1,7 @@
 import { HostError, type Handlers } from '../../shared/host';
 import { optionalText, text } from './common';
+import { isUnsafeSkillArchivePath } from './skill-package';
+import { isSensitiveWorkspacePath } from './turn-changes';
 
 export type SkillRegistrySource = 'skills.sh' | 'clawhub' | 'curated';
 export type SkillSearchSourceFilter = 'all' | 'skills.sh' | 'clawhub';
@@ -592,6 +594,119 @@ export async function fetchRemoteSkillPreview(params: {
   }
 
   throw new HostError('SKILL_MANIFEST_REQUIRED');
+}
+
+const GITHUB_COMPANION_EXTENSIONS = new Set([
+  '.md',
+  '.txt',
+  '.json',
+  '.yaml',
+  '.yml',
+  '.toml',
+  '.csv',
+  '.xml',
+  '.sql',
+  '.graphql',
+  '.html',
+  '.css',
+]);
+const MAX_GITHUB_COMPANION_FILES = 16;
+const MAX_GITHUB_COMPANION_FILE_BYTES = 32_768;
+const MAX_GITHUB_COMPANION_TOTAL_BYTES = 256 * 1024;
+
+/**
+ * Best-effort fetches safe non-executable text companion files living alongside a
+ * GitHub subdirectory `SKILL.md` (e.g. `references/*.md`, `templates/*.md`).
+ * Returns an empty array on rate limits, non-GitHub URLs, or repo-root manifests.
+ */
+export async function fetchGitHubSkillCompanionFiles(params: {
+  resolvedManifestUrl: string;
+  fetchImpl?: typeof fetch;
+  timeoutMs?: number;
+}): Promise<Array<{ relPath: string; content: string }>> {
+  let parsed: URL;
+  try {
+    parsed = new URL(params.resolvedManifestUrl);
+  } catch {
+    return [];
+  }
+  if (parsed.protocol !== 'https:' || parsed.hostname.toLowerCase() !== 'raw.githubusercontent.com') {
+    return [];
+  }
+  const parts = parsed.pathname.split('/').filter(Boolean);
+  // Expect at least: owner / repo / ref / <subDir...> / SKILL.md (skip repo-root SKILL.md).
+  if (parts.length < 5 || parts[parts.length - 1]?.toLowerCase() !== 'skill.md') {
+    return [];
+  }
+  const [owner, repo, ref, ...rest] = parts;
+  const subDirParts = rest.slice(0, -1);
+  if (
+    !owner ||
+    !repo ||
+    !ref ||
+    subDirParts.length === 0 ||
+    [owner, repo, ref, ...subDirParts].some((seg) => seg === '.' || seg === '..' || !SAFE_PATH_SEGMENT.test(seg))
+  ) {
+    return [];
+  }
+
+  const fetchImpl = await resolveRuntimeFetch(params.fetchImpl);
+  const timeoutMs = params.timeoutMs ?? 6_000;
+  const prefix = `${subDirParts.join('/')}/`;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  timer.unref?.();
+  let treeEntries: Array<{ path?: string; type?: string; size?: number }> = [];
+  try {
+    const res = await fetchImpl(
+      `https://api.github.com/repos/${owner}/${repo}/git/trees/${encodeURIComponent(ref)}?recursive=1`,
+      {
+        method: 'GET',
+        headers: { Accept: 'application/vnd.github+json', 'User-Agent': 'TideHand/0.1.0' },
+        signal: controller.signal,
+      },
+    );
+    if (!res.ok) return [];
+    const data = (await res.json()) as { tree?: Array<{ path?: string; type?: string; size?: number }> };
+    treeEntries = Array.isArray(data.tree) ? data.tree : [];
+  } catch {
+    return [];
+  } finally {
+    clearTimeout(timer);
+  }
+
+  const candidates: string[] = [];
+  for (const entry of treeEntries) {
+    if (candidates.length >= MAX_GITHUB_COMPANION_FILES) break;
+    if (entry.type !== 'blob' || typeof entry.path !== 'string') continue;
+    if (!entry.path.startsWith(prefix)) continue;
+    if (typeof entry.size === 'number' && entry.size > MAX_GITHUB_COMPANION_FILE_BYTES) continue;
+    const relPath = entry.path.slice(prefix.length);
+    if (!relPath || relPath.toLowerCase() === 'skill.md') continue;
+    const segs = relPath.split('/');
+    if (segs.some((seg) => !seg || seg === '.' || seg === '..' || seg.startsWith('.'))) continue;
+    if (isSensitiveWorkspacePath(relPath) || isUnsafeSkillArchivePath(relPath)) continue;
+    const dot = relPath.lastIndexOf('.');
+    const ext = dot >= 0 ? relPath.slice(dot).toLowerCase() : '';
+    if (!GITHUB_COMPANION_EXTENSIONS.has(ext)) continue;
+    candidates.push(relPath);
+  }
+
+  if (candidates.length === 0) return [];
+
+  const fetched: Array<{ relPath: string; content: string }> = [];
+  let totalBytes = 0;
+  for (const relPath of candidates) {
+    const rawUrl = `https://raw.githubusercontent.com/${owner}/${repo}/${ref}/${prefix}${relPath}`;
+    const body = await tryFetchSkillText(rawUrl, fetchImpl, Math.min(timeoutMs, 4_000)).catch(() => null);
+    if (!body) continue;
+    const bytes = Buffer.byteLength(body, 'utf8');
+    if (bytes > MAX_GITHUB_COMPANION_FILE_BYTES) continue;
+    if (totalBytes + bytes > MAX_GITHUB_COMPANION_TOTAL_BYTES) break;
+    totalBytes += bytes;
+    fetched.push({ relPath, content: body });
+  }
+  return fetched;
 }
 
 export function createSkillRegistryHandlers(fetchImpl?: typeof fetch): Handlers {

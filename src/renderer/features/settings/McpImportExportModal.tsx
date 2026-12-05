@@ -13,15 +13,23 @@ interface ImportResultSummary {
   errors: Array<{ key: string; name: string; code: string }>;
 }
 
-function sourceLabel(source: McpImportPreviewItem['source']): string {
-  if (source === 'claude') return 'Claude';
-  if (source === 'cursor') return 'Cursor';
-  if (source === 'codex') return 'Codex';
+function sourceLabel(item: McpImportPreviewItem): string {
+  if (item.source === 'claude') return 'Claude Code';
+  if (item.source === 'claude_desktop') return 'Claude Desktop';
+  if (item.source === 'cursor') return 'Cursor';
+  if (item.source === 'codex') return 'Codex';
+  if (item.source === 'opencode') return 'OpenCode';
+  if (item.source === 'gemini') return 'Gemini';
+  if (item.source === 'workspace') {
+    const parts = (item.sourcePath ?? '').replace(/\\/g, '/').split('/').filter(Boolean);
+    const folder = parts.length >= 2 ? parts[parts.length - 2] : undefined;
+    return folder ? `${folder}/.mcp.json` : '.mcp.json';
+  }
   return 'JSON';
 }
 
 function selectionIdOf(item: McpImportPreviewItem): string {
-  return `${item.source}:${item.key}`;
+  return `${item.source}:${item.sourcePath ?? ''}:${item.key}`;
 }
 
 /**
@@ -102,7 +110,11 @@ export function McpImportModal(props: { initialMode?: ImportMode; onImported: ()
       const res =
         mode() === 'local'
           ? await invoke<ImportResultSummary>('tools.importConfig', {
-              fromLocalCli: chosen.map((item) => ({ source: item.source, key: item.key })),
+              fromLocalCli: chosen.map((item) => ({
+                source: item.source,
+                key: item.key,
+                ...(item.sourcePath ? { sourcePath: item.sourcePath } : {}),
+              })),
               skipDuplicates: false,
             })
           : await invoke<ImportResultSummary>('tools.importConfig', {
@@ -210,7 +222,7 @@ export function McpImportModal(props: { initialMode?: ImportMode; onImported: ()
                           <strong>{item.name}</strong>
                           <span class="status-chip">{item.transport === 'http' ? 'HTTP' : 'stdio'}</span>
                           <Show when={mode() === 'local'}>
-                            <span class="status-chip">{sourceLabel(item.source)}</span>
+                            <span class="status-chip">{sourceLabel(item)}</span>
                           </Show>
                           <Show when={secretCount() > 0}>
                             <span class="status-chip">

@@ -7,6 +7,7 @@ import {
   detectComposerTrigger,
   estimateVisualLines,
   filterSlashCommands,
+  filterSlashSkills,
   formatMentionToken,
   handleAtomicMentionBackspace,
   insertTrackedMention,
@@ -15,8 +16,10 @@ import {
   mergeLocalDraftIntoRuntimeState,
   parseMentionTokens,
   parseSlashInvocation,
+  parseSlashSkillInvocation,
   rankMentionCandidates,
   reconcileTrackedDraftEdit,
+  removeTriggerRange,
   renderMentionDisplayText,
   resolveConversationRuntimeState,
   serializeDraftToWire,
@@ -221,4 +224,69 @@ test('slash command catalog, long-message heuristics, and 6-state status arbiter
     ),
     true,
   );
+});
+
+test('filterSlashSkills and parseSlashSkillInvocation prioritize workspace skills and preserve built-in commands', () => {
+  const skills = [
+    {
+      id: 'skill-global',
+      slug: 'deploy',
+      name: 'Deploy Global',
+      description: 'Global deploy',
+      origin: 'managed' as const,
+    },
+    {
+      id: 'ws:abc123',
+      slug: 'deploy',
+      name: 'Deploy Workspace',
+      description: 'Repo deploy',
+      origin: 'workspace' as const,
+    },
+    {
+      id: 'skill-plan',
+      slug: 'plan',
+      name: 'Plan Helper',
+      description: 'Conflicts with built-in /plan',
+      origin: 'managed' as const,
+    },
+  ];
+
+  const ranked = filterSlashSkills(skills, 'dep');
+  assert.equal(ranked.length, 2);
+  assert.equal(ranked[0]?.id, 'ws:abc123');
+  assert.equal(ranked[1]?.id, 'skill-global');
+
+  // Built-in /plan takes precedence and is never hijacked by a skill named "plan".
+  assert.equal(parseSlashSkillInvocation('/plan build roadmap', skills), undefined);
+
+  // Direct `/deploy` invocation selects workspace skill over global skill on slug collision.
+  const invoked = parseSlashSkillInvocation('/deploy staging environment', skills);
+  assert.ok(invoked);
+  assert.equal(invoked.skill.id, 'ws:abc123');
+  assert.equal(invoked.arg, 'staging environment');
+
+  // Group chats do not invoke single-BOT slash skills.
+  assert.equal(parseSlashSkillInvocation('/deploy staging', skills, { isGroupChat: true }), undefined);
+
+  // CR regression: direct `/deploy ask @Architect to check` preserves tracked inline `@mention` offsets.
+  const baseDraft = '/deploy ask @Architect to check';
+  const tracked = [
+    {
+      kind: 'bot' as const,
+      id: 'bot-arch',
+      label: 'Architect',
+      displayText: '@Architect',
+      start: baseDraft.indexOf('@Architect'),
+      end: baseDraft.indexOf('@Architect') + '@Architect'.length,
+    },
+  ];
+  const parsedWithMention = parseSlashSkillInvocation(baseDraft, skills);
+  assert.ok(parsedWithMention);
+  const stripped = removeTriggerRange(baseDraft, tracked, { start: 0, end: parsedWithMention.prefixEnd });
+  const serialized = serializeDraftToWire(stripped.text, stripped.tracked, [
+    { kind: 'skill', id: parsedWithMention.skill.id, label: parsedWithMention.skill.name },
+  ]);
+  assert.equal(serialized.wireText, 'ask @[Architect](bot:bot-arch) to check');
+  assert.ok(serialized.contextRefs.some((r) => r.kind === 'bot' && r.id === 'bot-arch'));
+  assert.ok(serialized.contextRefs.some((r) => r.kind === 'skill' && r.id === 'ws:abc123'));
 });

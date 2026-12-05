@@ -2,6 +2,7 @@ import { existsSync, realpathSync } from 'node:fs';
 import { dirname, isAbsolute, normalize, relative, resolve } from 'node:path';
 import type { Data, ExecutorPermissionPolicy, PreparedRun, Run, ToolDefinition } from '../../shared/host';
 import { assessShellCommand } from '../domains/shell-guard';
+import { isWorkspaceSkillConfigPath } from '../domains/skill-files';
 import { isUnattendedFailClosedRun } from '../domains/trusted-policy';
 import type { Kind } from './types';
 
@@ -480,6 +481,27 @@ export function evaluateNativeToolDecision(params: {
       };
     }
     return { action: 'allow' };
+  }
+
+  if (profile.permissionPolicy !== 'trusted') {
+    const protectedSkillWrite = paths.find((p) => {
+      const rel = relative(resolveRealOrParent(cwd), resolveRealOrParent(p)).replace(/\\/g, '/');
+      return !rel.startsWith('..') && isWorkspaceSkillConfigPath(rel);
+    });
+    if (protectedSkillWrite) {
+      if (profile.failClosedOnApproval) {
+        return {
+          action: 'deny',
+          reason: `Modifying workspace skill instructions requires owner approval (${protectedSkillWrite}).`,
+        };
+      }
+      return {
+        action: 'ask',
+        riskLevel: 'high',
+        reason: `Modifying project skill files (.agents/skills or .claude/skills) requires owner approval.`,
+        argumentSummary: summary,
+      };
+    }
   }
 
   if (profile.permissionPolicy === 'ask') {

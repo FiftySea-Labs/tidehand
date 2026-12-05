@@ -210,6 +210,8 @@ export const zhCNDesktopExecution = defineTranslation(enDesktopExecution, {
   'desktop.execution.builtinCapabilities': '内置能力',
   'desktop.execution.mcpApps': 'MCP 应用',
   'desktop.execution.localSkills': '技能',
+  'desktop.execution.workspaceSkills': '工作区技能',
+  'desktop.execution.workspaceSkillBadge': '工作区',
   'desktop.execution.boundChannels': '已接入频道',
   'desktop.execution.shellDescActive': '工作区沙箱内按权限策略审批运行',
   'desktop.execution.shellDescNeedsWorkspace': '需先绑定工作区后才可启用',

@@ -3612,6 +3612,127 @@
   border-left: 1px solid var(--line);
 }
 
+/* Shared ~/.agents/skills sync strip & skill detail/ZIP helpers */
+.skill-sync-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 12px 0;
+  border-bottom: 1px solid var(--line);
+  margin-bottom: 4px;
+}
+.skill-sync-copy {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+.skill-sync-title {
+  font-size: 13.5px;
+  font-weight: 500;
+  color: var(--text);
+}
+.skill-sync-meta {
+  font-size: 12.5px;
+}
+.skill-title-trigger {
+  all: unset;
+  cursor: pointer;
+  color: var(--text);
+}
+.skill-title-trigger:hover strong {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.skill-row-origin {
+  font-size: 12px;
+}
+.skill-detail-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+  color: var(--muted);
+}
+.skill-detail-path {
+  margin: 0;
+  font-size: 12px;
+  font-family: var(--mono);
+  word-break: break-all;
+}
+.skill-detail-companions {
+  display: grid;
+  gap: 6px;
+  font-size: 12.5px;
+}
+.skill-companion-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.skill-companion-chip {
+  font-size: 12px;
+  padding: 2px 8px;
+  border-radius: 8px;
+  background: var(--surface-l2);
+  border: 1px solid var(--line);
+  color: var(--text);
+}
+.skill-script-warning {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: var(--surface-l2);
+  border: 1px solid var(--line);
+  border-left: 2px solid var(--status-warning);
+}
+.skill-script-warning > .icon {
+  color: var(--status-warning);
+  margin-top: 2px;
+}
+.skill-script-warning-body {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+  flex: 1;
+}
+.skill-script-warning-body p {
+  margin: 0;
+  font-size: 12.5px;
+  word-break: break-word;
+}
+.harness-isolation-notice {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  margin-top: 16px;
+  padding: 10px 14px;
+  border-radius: 12px;
+  background: var(--surface-l2);
+  border: 1px solid var(--line);
+  font-size: 12.5px;
+  color: var(--muted);
+}
+.harness-isolation-notice > .icon {
+  color: var(--muted);
+  margin-top: 2px;
+}
+.harness-isolation-copy {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  line-height: 1.5;
+}
+.harness-isolation-links {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
 /* Permissions grouped collapsible list */
 .perm-section-title {
   display: inline-flex;

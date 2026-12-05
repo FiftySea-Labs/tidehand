@@ -13,7 +13,7 @@ import {
   type MentionCandidate,
   type StructuredContextRef,
 } from '@tidehand/composer-kit';
-import type { Data, Handlers, Item, Run, Store } from '../../shared/host';
+import type { Data, Handlers, Item, ObjectRef, Run, Store } from '../../shared/host';
 import {
   canAccessSession,
   filterAuthorizedGroupMembers,
@@ -54,7 +54,14 @@ type WorkspaceFilesBridge = {
 };
 
 type SkillsBridge = {
-  readActiveSkillContent(skillId: string): { id: string; name: string; content: string } | undefined;
+  readActiveSkillContent(
+    skillId: string,
+    executor?: ObjectRef,
+  ): { id: string; name: string; content: string; files?: string[]; origin?: string } | undefined;
+  activeWorkspaceSkillsFor?(
+    executor: ObjectRef,
+  ): Array<{ id: string; name: string; description?: string; sourceLabel: string; updatedAt: number }>;
+  isOptedOut?(executor: ObjectRef, skillId: string): boolean;
 };
 
 type BotRow = Item & {
@@ -225,9 +232,9 @@ export function createComposerMentions(
         });
       }
 
-      // 4. Ready enabled local Skills.
-      // Owners can browse all host-ready skills for on-demand invocation; non-owners (M18 ACL) only see
-      // skills explicitly bound to the current authorized BOT (or authorized group members).
+      // 4. Ready enabled local & workspace Skills.
+      // Owners see active workspace skills first followed by all host-ready non-opted-out global skills;
+      // non-owners (M18 ACL) only see global skills explicitly bound to the current authorized BOT.
       const boundSkillIds = new Set<string>();
       const skillScopeBotIds = new Set<string>();
       if (botId) {
@@ -248,14 +255,30 @@ export function createComposerMentions(
           }
         }
       }
+      if (!policy && botId && deps.skills.activeWorkspaceSkillsFor) {
+        const wsSkills = deps.skills.activeWorkspaceSkillsFor({ kind: 'bot', id: botId });
+        for (const wsSkill of wsSkills) {
+          items.push({
+            kind: 'skill',
+            id: wsSkill.id,
+            label: wsSkill.name,
+            subtitle: wsSkill.description ? `workspace · ${wsSkill.description}` : 'workspace',
+            bound: true,
+            updatedAt: wsSkill.updatedAt,
+          });
+        }
+      }
+      const primaryBotRef: ObjectRef | undefined = botId ? { kind: 'bot', id: botId } : undefined;
       for (const skill of store.list<SkillRow>('skills')) {
         if (!skill.enabled || skill.status !== 'ready') continue;
         if (policy && !boundSkillIds.has(skill.id)) continue;
+        if (!policy && primaryBotRef && deps.skills.isOptedOut?.(primaryBotRef, skill.id)) continue;
+        const skillDesc = (skill as SkillRow & { description?: string }).description;
         items.push({
           kind: 'skill',
           id: skill.id,
           label: skill.name,
-          subtitle: boundSkillIds.has(skill.id) ? 'bound' : 'on-demand',
+          subtitle: skillDesc || (boundSkillIds.has(skill.id) ? 'bound' : 'on-demand'),
           bound: boundSkillIds.has(skill.id),
           updatedAt: skill.updatedAt,
         });
@@ -327,14 +350,18 @@ export function createComposerMentions(
     rawText: string;
     contextRefs?: readonly StructuredContextRef[];
     principalId?: string;
+    nonOwnerRun?: boolean;
+    nonOwnerChannelDm?: boolean;
     alreadyBoundSkillIds?: ReadonlySet<string>;
   }): Promise<string> {
     const refs = collectUniqueContextRefs(params.rawText, params.contextRefs ?? []);
     if (refs.length === 0) return '';
 
     const policy = resolvePolicy(params.principalId ?? OWNER_PRINCIPAL_ID);
-    const allowWorkspace = !policy || policy.capabilities.workspaceBrowseAndDiff;
-    const canReadBot = !policy || isBotReadable(getBotGrantMode(policy, params.botId));
+    const isNonOwner = Boolean(params.nonOwnerRun || params.nonOwnerChannelDm || policy);
+    const blockAllHostPrivateContext = Boolean(params.nonOwnerChannelDm || (params.nonOwnerRun && !policy));
+    const allowWorkspace = !blockAllHostPrivateContext && (!policy || policy.capabilities.workspaceBrowseAndDiff);
+    const canReadBot = !blockAllHostPrivateContext && (!policy || isBotReadable(getBotGrantMode(policy, params.botId)));
 
     // For group chats, resolve workspace files from the same authorized catalog source bot
     // (lead BOT when authorized, else first authorized member) so every member reads the exact file picked.
@@ -355,6 +382,7 @@ export function createComposerMentions(
 
     const blocks: string[] = [];
     let remainingBudget = MAX_CONTEXT_BUDGET_CHARS;
+    let remainingSkillBudget = 16_000;
 
     const pushBlock = (block: string) => {
       if (!block || remainingBudget <= 200) return;
@@ -402,25 +430,43 @@ export function createComposerMentions(
       }
 
       if (ref.kind === 'skill') {
+        // SEC-03: Non-owner channel DMs and non-owner runs without an explicit owner policy
+        // may never inject workspace or host skills via `@[...](skill:...)`.
+        if (blockAllHostPrivateContext) continue;
+        const isWorkspaceSkill = ref.id.startsWith('ws:');
+        if (isNonOwner && isWorkspaceSkill) continue;
         const isBoundToBot =
           Boolean(params.alreadyBoundSkillIds?.has(ref.id)) ||
           store
             .list<SkillBindingRow>('capability_refs')
             .some((b) => b.executor?.kind === 'bot' && b.executor?.id === params.botId && b.skillId === ref.id);
         if (params.alreadyBoundSkillIds?.has(ref.id)) {
-          if (policy && !canReadBot) continue;
+          if (isNonOwner && !canReadBot) continue;
           pushBlock(
             `<mentioned-skill name="${ref.label}">The user explicitly invoked bound Skill "${ref.label}". Prioritize following its instructions for this turn.</mentioned-skill>`,
           );
           continue;
         }
-        // Non-owners cannot load unbound host skills on-demand (M18 ACL).
-        if (policy && (!canReadBot || !isBoundToBot)) continue;
-        const loaded = deps.skills.readActiveSkillContent(ref.id);
+        // Non-owners cannot load unbound host or workspace skills on-demand (M18 ACL / SEC-03).
+        if (isNonOwner && (!canReadBot || !isBoundToBot)) continue;
+        const botRef: ObjectRef = { kind: 'bot', id: params.botId };
+        const loaded = deps.skills.readActiveSkillContent(ref.id, botRef);
         if (!loaded) continue;
-        pushBlock(
-          `<mentioned-skill name="${loaded.name}">\nThe user explicitly invoked local Skill "${loaded.name}" for this turn. Follow its instructions where applicable (tool access still requires current authorization):\n${loaded.content}\n</mentioned-skill>`,
-        );
+        const companionNote =
+          loaded.files && loaded.files.length > 0
+            ? `\nCompanion files available via read_skill_file({ skillId: "${loaded.id}", path }): ${loaded.files.slice(0, 30).join(', ')}\n`
+            : '\n';
+        const originLabel = loaded.origin === 'workspace' ? 'workspace Skill' : 'Skill';
+        const fullBlock = `<mentioned-skill name="${loaded.name}">\nThe user explicitly invoked ${originLabel} "${loaded.name}" (id: ${loaded.id}) for this turn. Follow its instructions where applicable (tool access still requires current authorization):${companionNote}${loaded.content}\n</mentioned-skill>`;
+        // Enforce the dedicated 16 KB explicit-skill budget; degrade gracefully to `read_skill` instead of truncating mid-instructions.
+        if (fullBlock.length <= remainingSkillBudget && fullBlock.length <= remainingBudget) {
+          pushBlock(fullBlock);
+          remainingSkillBudget -= fullBlock.length;
+        } else {
+          pushBlock(
+            `<mentioned-skill name="${loaded.name}">The user explicitly invoked ${originLabel} "${loaded.name}" (id: ${loaded.id}) for this turn. Call read_skill({ skillId: "${loaded.id}" }) to load its full instructions before proceeding.</mentioned-skill>`,
+          );
+        }
         continue;
       }
 
@@ -446,6 +492,7 @@ export function createComposerMentions(
       }
 
       if (ref.kind === 'session' && !params.isGroupChat) {
+        if (blockAllHostPrivateContext) continue;
         const sess = store.get<BotSessionRow>('bot_sessions', ref.id);
         if (!sess || sess.botId !== params.botId || sess.archived) continue;
         const botMode = policy ? getBotGrantMode(policy, params.botId) : 'chat_shared';

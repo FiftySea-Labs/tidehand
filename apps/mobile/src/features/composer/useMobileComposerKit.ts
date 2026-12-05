@@ -3,8 +3,11 @@ import {
   applyMobileTextChangeWithAtomicMentions,
   detectComposerTrigger,
   filterSlashCommands,
+  filterSlashSkills,
   insertTrackedMention,
+  normalizeSlashSkillToken,
   parseSlashInvocation,
+  parseSlashSkillInvocation,
   rankMentionCandidates,
   removeTriggerRange,
   serializeDraftToWire,
@@ -15,6 +18,7 @@ import {
   type MentionFilterCategory,
   type RankedMentionCandidate,
   type SlashCommandSpec,
+  type SlashSkillItem,
   type StructuredContextRef,
   type TrackedDraftMention,
   type TrayContextRef,
@@ -68,6 +72,7 @@ export interface MobileComposerKitState {
   hasWorkspace: boolean;
   mentionItems: RankedMentionCandidate[];
   slashItems: SlashCommandSpec[];
+  slashSkills: SlashSkillItem[];
   trackedMentions: TrackedDraftMention[];
   trayContextRefs: TrayContextRef[];
   draftSegments: DraftDisplaySegment[];
@@ -76,7 +81,8 @@ export interface MobileComposerKitState {
   onChangeText: (nextText: string) => void;
   insertAtTrigger: () => void;
   selectMention: (item: MentionCandidate) => void;
-  removeTrayRef: (kind: 'file' | 'dir', id: string) => void;
+  selectSlashSkill: (skill: SlashSkillItem) => void;
+  removeTrayRef: (kind: 'file' | 'dir' | 'skill', id: string) => void;
   dismissPalette: () => void;
   clearComposerState: () => void;
   serializeForSend: () => {
@@ -168,18 +174,19 @@ export function useMobileComposerKit(params: UseMobileComposerKitParams): Mobile
   }, [trigger?.mode]);
 
   // Fetch mention catalog with 60s TTL cache + debounced server fallback when workspace files are truncated.
+  // Also prefetch on `/` triggers so active global and workspace skills appear in the slash palette.
   useEffect(() => {
-    if (trigger?.mode !== 'mention') return;
+    if (trigger?.mode !== 'mention' && trigger?.mode !== 'slash') return;
     const scopeKey = `${hostId ?? 'local'}:${isGroupChat ? `group:${groupChatId ?? ''}` : `bot:${botId ?? ''}`}`;
     const cached = mobileCatalogCache.get(scopeKey);
     const now = Date.now();
     if (cached && now - cached.fetchedAt < CATALOG_TTL_MS) {
       setCatalogData(cached.data);
-      if (!cached.data.truncatedFiles || !trigger.query.trim()) return;
+      if (trigger.mode !== 'mention' || !cached.data.truncatedFiles || !trigger.query.trim()) return;
     }
 
     let cancelled = false;
-    const query = cached?.data.truncatedFiles ? trigger.query.trim() : '';
+    const query = trigger.mode === 'mention' && cached?.data.truncatedFiles ? trigger.query.trim() : '';
     const delay = query ? 200 : 0;
     const timer = setTimeout(() => {
       setLoading(true);
@@ -222,6 +229,30 @@ export function useMobileComposerKit(params: UseMobileComposerKitParams): Mobile
     if (trigger?.mode !== 'slash') return [];
     return filterSlashCommands(trigger.query, { platform: 'mobile', isGroupChat });
   }, [trigger, isGroupChat]);
+
+  const availableSlashSkills = useMemo<SlashSkillItem[]>(() => {
+    if (isGroupChat) return [];
+    const items = catalogData?.items?.length ? catalogData.items : (fallbackItems ?? []);
+    const out: SlashSkillItem[] = [];
+    for (const item of items) {
+      if (item.kind !== 'skill') continue;
+      const slug = normalizeSlashSkillToken(item.label);
+      if (!slug) continue;
+      out.push({
+        id: item.id,
+        slug,
+        name: item.label,
+        ...(item.subtitle ? { description: item.subtitle } : {}),
+        ...(item.id.startsWith('ws:') ? { origin: 'workspace' as const } : {}),
+      });
+    }
+    return out;
+  }, [catalogData, fallbackItems, isGroupChat]);
+
+  const slashSkills = useMemo<SlashSkillItem[]>(() => {
+    if (trigger?.mode !== 'slash' || isGroupChat) return [];
+    return filterSlashSkills(availableSlashSkills, trigger.query);
+  }, [trigger, availableSlashSkills, isGroupChat]);
 
   const draftSegments = useMemo<DraftDisplaySegment[]>(
     () => splitDraftDisplaySegments(draft, trackedMentions),
@@ -317,7 +348,33 @@ export function useMobileComposerKit(params: UseMobileComposerKitParams): Mobile
     [trigger, draft, trackedMentions, setDraft],
   );
 
-  const removeTrayRef = useCallback((kind: 'file' | 'dir', id: string) => {
+  const selectSlashSkill = useCallback(
+    (skill: SlashSkillItem) => {
+      if (trigger?.mode !== 'slash') return;
+      setRecency(recordMobileMentionUsage('skill', skill.id));
+      setDismissedKey(undefined);
+      const removed = removeTriggerRange(draft, trackedMentions, { start: trigger.start, end: trigger.end });
+      setTrayContextRefs((prev) => {
+        if (prev.some((entry) => entry.kind === 'skill' && entry.id === skill.id)) return prev;
+        return [
+          ...prev,
+          {
+            kind: 'skill',
+            id: skill.id,
+            label: skill.name,
+            ...(skill.description ? { subtitle: skill.description } : {}),
+          },
+        ];
+      });
+      prevDraftRef.current = removed.text;
+      setTrackedMentions(removed.tracked);
+      setDraft(removed.text);
+      setSelection({ start: removed.caret, end: removed.caret });
+    },
+    [trigger, draft, trackedMentions, setDraft],
+  );
+
+  const removeTrayRef = useCallback((kind: 'file' | 'dir' | 'skill', id: string) => {
     setTrayContextRefs((prev) => prev.filter((item) => !(item.kind === kind && item.id === id)));
   }, []);
 
@@ -336,14 +393,39 @@ export function useMobileComposerKit(params: UseMobileComposerKitParams): Mobile
   }, []);
 
   const serializeForSend = useCallback(() => {
-    const slashInvocation = trayContextRefs.length === 0 ? parseSlashInvocation(draft.trim()) : undefined;
+    const trimmed = draft.trim();
+    const slashInvocation = trayContextRefs.length === 0 ? parseSlashInvocation(trimmed, { isGroupChat }) : undefined;
+    if (!slashInvocation && !isGroupChat && trimmed.startsWith('/')) {
+      const parsedSkill = parseSlashSkillInvocation(draft, availableSlashSkills, { isGroupChat: false });
+      if (parsedSkill) {
+        const nextTray: TrayContextRef[] = trayContextRefs.some(
+          (entry) => entry.kind === 'skill' && entry.id === parsedSkill.skill.id,
+        )
+          ? trayContextRefs
+          : [
+              ...trayContextRefs,
+              {
+                kind: 'skill',
+                id: parsedSkill.skill.id,
+                label: parsedSkill.skill.name,
+              },
+            ];
+        const stripped = removeTriggerRange(draft, trackedMentions, { start: 0, end: parsedSkill.prefixEnd });
+        const serializedSkill = serializeDraftToWire(stripped.text, stripped.tracked, nextTray);
+        return {
+          wireText: serializedSkill.wireText || `Use the "${parsedSkill.skill.name}" skill for this request.`,
+          contextRefs: serializedSkill.contextRefs,
+          slashInvocation: undefined,
+        };
+      }
+    }
     const serialized = serializeDraftToWire(draft, trackedMentions, trayContextRefs);
     return {
       wireText: serialized.wireText,
       contextRefs: serialized.contextRefs,
       slashInvocation,
     };
-  }, [draft, trackedMentions, trayContextRefs]);
+  }, [draft, trackedMentions, trayContextRefs, isGroupChat, availableSlashSkills]);
 
   return {
     trigger,
@@ -356,6 +438,7 @@ export function useMobileComposerKit(params: UseMobileComposerKitParams): Mobile
     hasWorkspace: catalogData?.hasWorkspace ?? false,
     mentionItems,
     slashItems,
+    slashSkills,
     trackedMentions,
     trayContextRefs,
     draftSegments,
@@ -364,6 +447,7 @@ export function useMobileComposerKit(params: UseMobileComposerKitParams): Mobile
     onChangeText,
     insertAtTrigger,
     selectMention,
+    selectSlashSkill,
     removeTrayRef,
     dismissPalette,
     clearComposerState,

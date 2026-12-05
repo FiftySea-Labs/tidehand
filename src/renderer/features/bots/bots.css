@@ -1729,6 +1729,17 @@
   flex: none;
   color: var(--muted);
 }
+.composer-palette-divider {
+  display: flex;
+  align-items: center;
+  padding: 6px 10px 2px;
+  margin-top: 4px;
+  border-top: 1px solid var(--line);
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--muted);
+  letter-spacing: 0.02em;
+}
 .composer-palette-copy {
   display: grid;
   min-width: 0;

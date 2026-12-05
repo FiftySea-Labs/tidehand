@@ -21,6 +21,7 @@ import {
 } from './fs-async-guard';
 import { extractPdfText } from './pdf-extract';
 import { isSensitiveWorkspacePath, type TurnChanges } from './turn-changes';
+import { isWorkspaceSkillConfigPath } from './skill-files';
 import { within } from './skills';
 import { defineBuiltinTool, parseToolArguments, type BuiltinToolSpec } from './tool-registry';
 import { isExternalGroupChannel, isNonOwnerRun, isTrustedOwnerBypass } from './trusted-policy';
@@ -1655,12 +1656,20 @@ export async function executeWorkspaceWrite(
   }
 
   const displayPath = isInsideWorkspace ? relative(realWorkspace, candidate).replace(/\\/g, '/') : resolvedCandidate;
-  if (!displayPath || (isInsideWorkspace && isSensitiveWorkspacePath(displayPath))) {
+  const resolvedRelPath = isInsideWorkspace ? relative(realWorkspace, resolvedCandidate).replace(/\\/g, '/') : '';
+  if (
+    !displayPath ||
+    (isInsideWorkspace && (isSensitiveWorkspacePath(displayPath) || isSensitiveWorkspacePath(resolvedRelPath)))
+  ) {
     throw new HostError('SENSITIVE_PATH_BLOCKED');
   }
 
   const isGroupChannel = isExternalGroupChannel(execution.run);
-  const requiresApproval = !isInsideWorkspace || ws.policy === 'ask' || isGroupChannel;
+  const isSkillConfigWrite =
+    isInsideWorkspace &&
+    (isWorkspaceSkillConfigPath(displayPath) || isWorkspaceSkillConfigPath(resolvedRelPath)) &&
+    ws.policy !== 'trusted';
+  const requiresApproval = !isInsideWorkspace || ws.policy === 'ask' || isGroupChannel || isSkillConfigWrite;
 
   if (name === 'write_file') {
     const writeInput = parsed as z.infer<typeof writeFileSchema>;

@@ -140,6 +140,7 @@ import {
   BIND_SKILL_SPEC,
   CREATE_SKILL_SPEC,
   executeSkillLifecycleTool,
+  READ_SKILL_FILE_SPEC,
   READ_SKILL_SPEC,
   SKILL_LIFECYCLE_TOOL_NAMES,
   UPDATE_SKILL_SPEC,
@@ -847,6 +848,7 @@ function stepLabel(name: string, input: Data, serverName?: string, toolLabel?: s
   }
   if (name === UPDATE_SKILL_SPEC.name) return 'Update skill';
   if (name === READ_SKILL_SPEC.name) return 'Read skill';
+  if (name === READ_SKILL_FILE_SPEC.name) return 'Read skill file';
   if (name === BIND_SKILL_SPEC.name) return input.bound === false ? 'Unbind skill' : 'Bind skill';
   if (name === 'schedule_create') {
     const label = typeof input.name === 'string' ? input.name.trim().slice(0, 50) : '';
@@ -1497,8 +1499,9 @@ export function createTools(
           if (extras?.skills && !nonOwner) {
             registerSpec(CREATE_SKILL_SPEC);
             registerSpec(UPDATE_SKILL_SPEC);
-            if (extras.skills.activeFor(run.request.executor).length === 0) {
+            if (!extras.skills.hasActiveSkillsFor(run.request.executor)) {
               registerSpec(READ_SKILL_SPEC);
+              registerSpec(READ_SKILL_FILE_SPEC);
             }
             registerSpec(BIND_SKILL_SPEC);
           }
@@ -1638,11 +1641,12 @@ export function createTools(
         registerSpec(DOCS_MAKE_DOCX_SPEC);
         registerSpec(DOCS_MAKE_PPTX_SPEC);
       }
-      // Expose read_skill directly for owner runs whenever this executor has active local Skills so
-      // models can load full SKILL.md instructions on demand from the compact catalog index in one step.
-      // SEC-03: Never expose local host skills to non-owner principals.
-      if (!nonOwner && extras?.skills && extras.skills.activeFor(run.request.executor).length > 0) {
+      // Expose read_skill and read_skill_file directly for owner runs whenever this executor has
+      // active global or workspace Skills so models can load full SKILL.md and companion files cleanly.
+      // SEC-03: Never expose local or workspace host skills to non-owner principals.
+      if (!nonOwner && extras?.skills && extras.skills.hasActiveSkillsFor(run.request.executor)) {
         registerSpec({ ...READ_SKILL_SPEC, exposure: 'direct' });
+        registerSpec({ ...READ_SKILL_FILE_SPEC, exposure: 'direct' });
       }
       // Controlled run_shell: default ON (opt-out) for interactive BOTs with a workspace;
       // default OFF (opt-in) for unattended Flows; ALWAYS disabled for read-only proactive heartbeats.

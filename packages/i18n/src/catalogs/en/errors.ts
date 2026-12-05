@@ -348,4 +348,7 @@ export const enErrors = defineMessages('errors', {
     'This memory is too large to fit into remaining always-on memory space. Keep it in on-demand search or shorten it.',
   'errors.host.MEMORY_RETIRED_USE_RESTORE':
     'Archived memories must be restored from the Archived tab instead of toggled directly.',
+  'errors.host.SKILL_EXPORT_EXISTS': 'A skill with this name already exists in ~/.agents/skills.',
+  'errors.host.SKILL_SCRIPTS_CONFIRM_REQUIRED':
+    'This skill archive contains script files and requires confirmation before installation.',
 });

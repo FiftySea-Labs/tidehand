@@ -1277,7 +1277,12 @@ export default function GroupChatScreen() {
                       { backgroundColor: theme.colors.surface, borderColor: theme.colors.border },
                     ]}
                   >
-                    <Reicon name="fileText" color={theme.colors.textSecondary} size={13} boxSize={16} />
+                    <Reicon
+                      name={ctx.kind === 'skill' ? 'sparkles' : 'fileText'}
+                      color={theme.colors.textSecondary}
+                      size={13}
+                      boxSize={16}
+                    />
                     <Text
                       style={{ color: theme.colors.text, fontSize: 12, fontWeight: '500', maxWidth: 160 }}
                       numberOfLines={1}

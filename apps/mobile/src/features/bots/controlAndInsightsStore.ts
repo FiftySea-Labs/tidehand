@@ -310,9 +310,20 @@ export interface MobileSkillSummary {
   enabled: boolean;
   status: string;
   sourceUrl?: string;
+  origin?: 'managed' | 'linked' | 'shared_home' | 'workspace';
+  sourceLabel?: string;
+  slug?: string;
+  fileCount?: number;
+  active?: boolean;
+  readonly?: boolean;
   bindings: Array<{ kind: 'bot' | 'flow'; id: string }>;
   optOuts?: Array<{ kind: 'bot' | 'flow'; id: string }>;
   updatedAt?: number;
+}
+
+export interface MobileExecutorSkillsPayload {
+  globalSkills: MobileSkillSummary[];
+  workspaceSkills: MobileSkillSummary[];
 }
 
 export interface MobileWorkspaceTreeEntry {

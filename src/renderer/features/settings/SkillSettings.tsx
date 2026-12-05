@@ -8,7 +8,8 @@ import { Action, ChoiceGroup, Empty, Field, Modal } from '../../ui/components';
 import { Icon } from '../../ui/icons';
 import { CommandButton, ErrorNotice, LiveForm, Loading, SwitchControl } from '../../ui/live';
 import { createExecutorDirectory } from './CapabilityTarget';
-import type { DiscoveredSkill, Skill } from './capability-types';
+import { InstallZipSkillModal, SkillDetailModal } from './SkillModals';
+import type { DiscoveredSkill, Skill, SkillSyncSettings } from './capability-types';
 
 type SkillRegistrySource = 'skills.sh' | 'clawhub' | 'curated';
 type SkillSearchSourceFilter = 'all' | 'skills.sh' | 'clawhub';
@@ -41,16 +42,89 @@ export function SkillSettings() {
   const { t } = usePreferences();
   const remote = useRemoteContext();
   const skills = createHostQuery<Skill[]>('skills.list');
+  const syncSettings = createHostQuery<SkillSyncSettings>(
+    'skills.getSyncSettings',
+    () => (remote.isRemote() ? undefined : {}),
+    true,
+  );
   const executors = createExecutorDirectory();
   const [adding, setAdding] = createSignal(false);
-  const [discovering, setDiscovering] = createSignal(false);
+  const [installingZip, setInstallingZip] = createSignal(false);
+  const initialOpenDiscover = !remote.isRemote() && /[?&]open=discover(?:&|$)/.test(window.location.hash);
+  if (initialOpenDiscover) {
+    try {
+      window.history.replaceState(null, '', '#/settings/skills');
+    } catch {
+      /* ignore */
+    }
+  }
+  const [discovering, setDiscovering] = createSignal(initialOpenDiscover);
   const [installingGh, setInstallingGh] = createSignal(false);
   const [registryOpen, setRegistryOpen] = createSignal(false);
+  const [detailTarget, setDetailTarget] = createSignal<Skill>();
+  const [exportOverwriteTarget, setExportOverwriteTarget] = createSignal<{ skill: Skill; targetPath?: string }>();
+  const [exportedId, setExportedId] = createSignal('');
+  const [syncBusy, setSyncBusy] = createSignal(false);
   const [busyIds, setBusyIds] = createSignal<ReadonlySet<string>>(new Set());
   const [actionError, setActionError] = createSignal<unknown>();
   const [copiedId, setCopiedId] = createSignal('');
   const [menuState, setMenuState] = createSignal<{ skill: Skill; anchorEl: HTMLElement }>();
   const [removeTarget, setRemoveTarget] = createSignal<Skill>();
+
+  async function toggleSharedHomeSync(enabled: boolean) {
+    if (syncBusy()) return;
+    setSyncBusy(true);
+    setActionError(undefined);
+    try {
+      await invoke('skills.setSyncSettings', { sharedHomeSync: enabled });
+      syncSettings.refresh();
+      skills.refresh();
+      refreshHostViews();
+    } catch (err) {
+      setActionError(err);
+    } finally {
+      setSyncBusy(false);
+    }
+  }
+
+  async function exportSkill(skill: Skill, overwrite = false) {
+    if (busyIds().has(skill.id)) return;
+    setBusyIds((prev) => new Set(prev).add(skill.id));
+    setActionError(undefined);
+    try {
+      await invoke('skills.exportToSharedHome', { id: skill.id, overwrite });
+      setExportOverwriteTarget(undefined);
+      setExportedId(skill.id);
+      setTimeout(() => {
+        if (exportedId() === skill.id) setExportedId('');
+      }, 2400);
+      syncSettings.refresh();
+    } catch (err) {
+      const code =
+        err && typeof err === 'object' && 'code' in err ? String((err as { code?: unknown }).code) : undefined;
+      if (code === 'SKILL_EXPORT_EXISTS' && !overwrite) {
+        const details =
+          err && typeof err === 'object' && 'details' in err
+            ? ((err as { details?: { targetPath?: string } }).details ?? {})
+            : {};
+        setExportOverwriteTarget({ skill, targetPath: details.targetPath });
+      } else {
+        setActionError(err);
+      }
+    } finally {
+      setBusyIds((prev) => {
+        const next = new Set(prev);
+        next.delete(skill.id);
+        return next;
+      });
+    }
+  }
+
+  function originLabel(origin?: Skill['origin']): string {
+    if (origin === 'managed') return t('desktop.settingsCapabilities.skillOriginManaged');
+    if (origin === 'shared_home') return t('desktop.settingsCapabilities.skillOriginSharedHome');
+    return t('desktop.settingsCapabilities.skillOriginLinked');
+  }
 
   async function toggleSkillEnabled(skill: Skill, enabled: boolean) {
     if (busyIds().has(skill.id)) return;
@@ -120,6 +194,9 @@ export function SkillSettings() {
           <Action icon="search" onClick={() => setDiscovering(true)}>
             {t('desktop.settingsCapabilities.discoverLocal')}
           </Action>
+          <Action icon="upload" onClick={() => setInstallingZip(true)}>
+            {t('desktop.settingsCapabilities.importZip')}
+          </Action>
           <Action icon="cloud" onClick={() => setInstallingGh(true)}>
             {t('desktop.settingsCapabilities.installFromGithub')}
           </Action>
@@ -128,6 +205,26 @@ export function SkillSettings() {
           </Action>
         </RemoteLockBox>
       </header>
+      <Show when={!remote.isRemote() && syncSettings.data()}>
+        {(sync) => (
+          <div class="skill-sync-strip" data-testid="shared-home-skill-sync">
+            <div class="skill-sync-copy">
+              <span class="skill-sync-title">{t('desktop.settingsCapabilities.sharedHomeSyncTitle')}</span>
+              <span class="muted skill-sync-meta">
+                {sync().sharedHomeSync
+                  ? t('desktop.settingsCapabilities.sharedHomeSyncActive', { count: sync().syncedCount })
+                  : t('desktop.settingsCapabilities.sharedHomeSyncHint')}
+              </span>
+            </div>
+            <SwitchControl
+              label={t('desktop.settingsCapabilities.sharedHomeSyncTitle')}
+              checked={sync().sharedHomeSync}
+              disabled={syncBusy()}
+              onChange={(checked) => void toggleSharedHomeSync(checked)}
+            />
+          </div>
+        )}
+      </Show>
       <Loading active={skills.loading()} />
       <ErrorNotice error={skills.error() ?? actionError()} onRetry={skills.refresh} />
       <Show
@@ -149,7 +246,15 @@ export function SkillSettings() {
                     <div class="cap-row-main">
                       <div class="cap-row-title-line">
                         <span class={skillDotClass(skill)} />
-                        <strong>{skill.name}</strong>
+                        <button type="button" class="skill-title-trigger" onClick={() => setDetailTarget(skill)}>
+                          <strong>{skill.name}</strong>
+                        </button>
+                        <span class="muted skill-row-origin">
+                          {originLabel(skill.origin)}
+                          <Show when={(skill.fileCount ?? 1) > 1}>
+                            {` · ${t('desktop.settingsCapabilities.skillFilesCount', { count: Math.max(1, (skill.fileCount ?? 1) - 1) })}`}
+                          </Show>
+                        </span>
                         <Show when={skill.enabled && !isHealthy()}>
                           <span class="status-chip warn">{t('desktop.settingsCapabilities.skillNeedsAttention')}</span>
                         </Show>
@@ -160,6 +265,9 @@ export function SkillSettings() {
                         </Show>
                         <Show when={copiedId() === skill.id}>
                           <span class="status-chip passed">{t('desktop.settingsCapabilities.skillPathCopied')}</span>
+                        </Show>
+                        <Show when={exportedId() === skill.id}>
+                          <span class="status-chip passed">{t('desktop.settingsCapabilities.skillExported')}</span>
                         </Show>
                       </div>
                       <Show when={skill.description}>
@@ -233,6 +341,18 @@ export function SkillSettings() {
               <button
                 type="button"
                 class="nav-link"
+                onClick={() => {
+                  const target = skill();
+                  setMenuState(undefined);
+                  setDetailTarget(target);
+                }}
+              >
+                <Icon name="file" size="sm" />
+                <span>{t('desktop.settingsCapabilities.skillViewDetails')}</span>
+              </button>
+              <button
+                type="button"
+                class="nav-link"
                 disabled={remote.isRemote() || busyIds().has(skill().id)}
                 onClick={() => {
                   const target = skill();
@@ -243,6 +363,21 @@ export function SkillSettings() {
                 <Icon name="refresh" size="sm" />
                 <span>{t('common.action.refresh')}</span>
               </button>
+              <Show when={!remote.isRemote() && skill().origin !== 'shared_home'}>
+                <button
+                  type="button"
+                  class="nav-link"
+                  disabled={busyIds().has(skill().id)}
+                  onClick={() => {
+                    const target = skill();
+                    setMenuState(undefined);
+                    void exportSkill(target, false);
+                  }}
+                >
+                  <Icon name="upload" size="sm" />
+                  <span>{t('desktop.settingsCapabilities.exportToSharedHome')}</span>
+                </button>
+              </Show>
               <button
                 type="button"
                 class="nav-link"
@@ -302,6 +437,43 @@ export function SkillSettings() {
             skills.refresh();
           }}
         />
+      </Show>
+      <Show when={installingZip()}>
+        <InstallZipSkillModal
+          onInstalled={() => {
+            skills.refresh();
+            refreshHostViews();
+          }}
+          onClose={() => setInstallingZip(false)}
+        />
+      </Show>
+      <Show when={detailTarget()} keyed>
+        {(skill) => <SkillDetailModal skill={skill} onClose={() => setDetailTarget(undefined)} />}
+      </Show>
+      <Show when={exportOverwriteTarget()} keyed>
+        {(target) => (
+          <Modal
+            title={t('desktop.settingsCapabilities.exportToSharedHome')}
+            onClose={() => setExportOverwriteTarget(undefined)}
+          >
+            <div class="live-stack">
+              <p>
+                {t('desktop.settingsCapabilities.exportOverwritePrompt', {
+                  name: target.skill.name,
+                })}
+              </p>
+              <Show when={target.targetPath}>
+                <p class="muted skill-detail-path">{target.targetPath}</p>
+              </Show>
+              <div class="dialog-footer-actions">
+                <Action onClick={() => setExportOverwriteTarget(undefined)}>{t('desktop.base.cancel')}</Action>
+                <Action primary onClick={() => void exportSkill(target.skill, true)}>
+                  {t('desktop.settingsCapabilities.overwriteExport')}
+                </Action>
+              </div>
+            </div>
+          </Modal>
+        )}
       </Show>
       <Show when={discovering()}>
         <DiscoverSkillsModal onImported={() => skills.refresh()} onClose={() => setDiscovering(false)} />

@@ -289,4 +289,6 @@ export const zhCNErrors = defineTranslation(enErrors, {
   'errors.host.CURATION_BATCH_NOT_UNDOABLE': '该记忆整理批次当前不可撤销。',
   'errors.host.MEMORY_SINGLE_ENTRY_TOO_LARGE': '该条记忆体积超出剩余常驻预算空间，请保留在按需检索层或精简内容。',
   'errors.host.MEMORY_RETIRED_USE_RESTORE': '已归档记忆请前往「已归档」列表点击恢复，不可直接切换启用状态。',
+  'errors.host.SKILL_EXPORT_EXISTS': '~/.agents/skills 目录中已存在同名技能。',
+  'errors.host.SKILL_SCRIPTS_CONFIRM_REQUIRED': '该技能压缩包包含脚本文件，请确认后再安装。',
 });

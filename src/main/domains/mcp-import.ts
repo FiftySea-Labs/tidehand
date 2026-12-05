@@ -1,11 +1,19 @@
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import type { McpAuthKind, McpTransportKind } from '../../shared/app-catalog';
 import { HostError, type Data } from '../../shared/host';
 import { isLoopbackHostname, normalizeRemoteMcpUrl } from './mcp-http';
 
-export type McpImportSource = 'json' | 'claude' | 'cursor' | 'codex';
+export type McpImportSource =
+  | 'json'
+  | 'claude'
+  | 'claude_desktop'
+  | 'cursor'
+  | 'codex'
+  | 'opencode'
+  | 'gemini'
+  | 'workspace';
 
 export interface McpImportPreviewItem {
   key: string;
@@ -552,30 +560,119 @@ export function parseCodexMcpToml(
 }
 
 /**
- * Read-only scan of standard local CLI MCP configuration files:
+ * Parses OpenCode `opencode.json` `mcp` map entries:
+ * - `{ type: "local", command: ["npx", "-y", "..."], environment?: { ... }, enabled?: boolean }`
+ * - `{ type: "remote", url: "https://...", headers?: { ... }, enabled?: boolean }`
+ */
+export function parseOpenCodeMcpJson(
+  rawJson: string,
+  existing: readonly ExistingMcpSummary[] = [],
+  sourcePath?: string,
+): ParsedMcpImportEntry[] {
+  if (typeof rawJson !== 'string' || !rawJson.trim()) return [];
+  if (Buffer.byteLength(rawJson, 'utf8') > MAX_IMPORT_BYTES) return [];
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(rawJson);
+  } catch {
+    return [];
+  }
+  const root = asRecord(parsed);
+  const mcpMap = asRecord(root?.mcp);
+  if (!mcpMap) return [];
+
+  const out: ParsedMcpImportEntry[] = [];
+  for (const [key, val] of Object.entries(mcpMap).slice(0, MAX_IMPORT_ENTRIES)) {
+    const rec = asRecord(val);
+    if (!rec || rec.enabled === false || rec.disabled === true) continue;
+    let adapted: Data | undefined;
+    if (rec.type === 'local' || Array.isArray(rec.command)) {
+      const cmdParts = Array.isArray(rec.command)
+        ? rec.command.filter((part): part is string => typeof part === 'string' && !part.includes('\0'))
+        : typeof rec.command === 'string' && rec.command.trim()
+          ? [rec.command.trim(), ...(Array.isArray(rec.args) ? (rec.args as string[]) : [])]
+          : [];
+      if (cmdParts.length === 0) continue;
+      adapted = {
+        command: cmdParts[0],
+        args: cmdParts.slice(1),
+        ...(typeof rec.cwd === 'string' ? { cwd: rec.cwd } : {}),
+        ...(asRecord(rec.environment) || asRecord(rec.env)
+          ? { env: { ...(asRecord(rec.environment) ?? {}), ...(asRecord(rec.env) ?? {}) } }
+          : {}),
+      };
+    } else if (rec.type === 'remote' || typeof rec.url === 'string') {
+      adapted = {
+        url: rec.url,
+        ...(asRecord(rec.headers) ? { headers: rec.headers } : {}),
+      };
+    }
+    if (!adapted) continue;
+    const normalized = normalizeServerEntry(key, adapted, 'opencode', existing, sourcePath);
+    if (normalized) out.push(normalized);
+  }
+  return out;
+}
+
+function resolveClaudeDesktopConfigPath(home: string, platform: NodeJS.Platform, appDataDir?: string): string {
+  if (platform === 'darwin') {
+    return join(home, 'Library', 'Application Support', 'Claude', 'claude_desktop_config.json');
+  }
+  if (platform === 'win32') {
+    const base = appDataDir ?? process.env.APPDATA ?? join(home, 'AppData', 'Roaming');
+    return join(base, 'Claude', 'claude_desktop_config.json');
+  }
+  return join(home, '.config', 'Claude', 'claude_desktop_config.json');
+}
+
+/**
+ * Read-only scan of standard local CLI & workspace MCP configuration files:
  * - `~/.claude.json`
+ * - Claude Desktop `claude_desktop_config.json`
  * - `~/.cursor/mcp.json`
  * - `~/.codex/config.toml`
+ * - `~/.config/opencode/opencode.json`
+ * - `~/.gemini/settings.json`
+ * - `<workspace>/.mcp.json` (for supplied bound workspaces)
  */
 export function discoverLocalCliMcpConfigs(
   existing: readonly ExistingMcpSummary[] = [],
-  options?: { homeDir?: string },
+  options?: {
+    homeDir?: string;
+    platform?: NodeJS.Platform;
+    appDataDir?: string;
+    workspacePaths?: readonly string[];
+  },
 ): { sourcesScanned: string[]; entries: ParsedMcpImportEntry[] } {
   const home = options?.homeDir ?? process.env.HOME ?? homedir();
+  const platform = options?.platform ?? process.platform;
   const sourcesScanned: string[] = [];
   const entries: ParsedMcpImportEntry[] = [];
   if (!home) return { sourcesScanned, entries };
 
-  const jsonCandidates: Array<{ source: 'claude' | 'cursor'; path: string }> = [
+  const jsonCandidates: Array<{ source: 'claude' | 'claude_desktop' | 'cursor' | 'gemini'; path: string }> = [
     { source: 'claude', path: join(home, '.claude.json') },
+    { source: 'claude_desktop', path: resolveClaudeDesktopConfigPath(home, platform, options?.appDataDir) },
     { source: 'cursor', path: join(home, '.cursor', 'mcp.json') },
+    { source: 'gemini', path: join(home, '.gemini', 'settings.json') },
   ];
+
+  const readBoundedConfig = (filePath: string): string | undefined => {
+    try {
+      const info = statSync(filePath);
+      if (!info.isFile() || info.size > MAX_IMPORT_BYTES) return undefined;
+      return readFileSync(filePath, 'utf8');
+    } catch {
+      return undefined;
+    }
+  };
 
   for (const cand of jsonCandidates) {
     if (!existsSync(cand.path)) continue;
     sourcesScanned.push(cand.path);
     try {
-      const raw = readFileSync(cand.path, 'utf8');
+      const raw = readBoundedConfig(cand.path);
+      if (!raw) continue;
       const parsed = JSON.parse(raw) as Data;
       const mcpServers = asRecord(parsed?.mcpServers);
       if (!mcpServers || Object.keys(mcpServers).length === 0) continue;
@@ -589,10 +686,42 @@ export function discoverLocalCliMcpConfigs(
   if (existsSync(codexPath)) {
     sourcesScanned.push(codexPath);
     try {
-      const raw = readFileSync(codexPath, 'utf8');
-      entries.push(...parseCodexMcpToml(raw, existing, codexPath));
+      const raw = readBoundedConfig(codexPath);
+      if (raw) entries.push(...parseCodexMcpToml(raw, existing, codexPath));
     } catch {
       // Ignore unreadable external config files.
+    }
+  }
+
+  const openCodePath = join(home, '.config', 'opencode', 'opencode.json');
+  if (existsSync(openCodePath)) {
+    sourcesScanned.push(openCodePath);
+    try {
+      const raw = readBoundedConfig(openCodePath);
+      if (raw) entries.push(...parseOpenCodeMcpJson(raw, existing, openCodePath));
+    } catch {
+      // Ignore unreadable or malformed external config files.
+    }
+  }
+
+  const seenWorkspaceFiles = new Set<string>();
+  for (const wsPath of options?.workspacePaths ?? []) {
+    if (typeof wsPath !== 'string' || !wsPath.trim()) continue;
+    const mcpJsonPath = join(wsPath.trim(), '.mcp.json');
+    if (seenWorkspaceFiles.has(mcpJsonPath) || !existsSync(mcpJsonPath)) continue;
+    seenWorkspaceFiles.add(mcpJsonPath);
+    sourcesScanned.push(mcpJsonPath);
+    try {
+      const raw = readBoundedConfig(mcpJsonPath);
+      if (!raw) continue;
+      const parsed = JSON.parse(raw) as Data;
+      const container = asRecord(parsed?.mcpServers) ?? asRecord(parsed?.servers);
+      if (!container || Object.keys(container).length === 0) continue;
+      entries.push(
+        ...parseMcpImportJson(JSON.stringify({ mcpServers: container }), existing, 'workspace', mcpJsonPath),
+      );
+    } catch {
+      // Ignore unreadable or malformed workspace .mcp.json files.
     }
   }
 

@@ -18,7 +18,7 @@ export interface TrackedDraftMention {
 }
 
 export interface TrayContextRef {
-  kind: 'file' | 'dir';
+  kind: 'file' | 'dir' | 'skill';
   id: string;
   label: string;
   subtitle?: string;

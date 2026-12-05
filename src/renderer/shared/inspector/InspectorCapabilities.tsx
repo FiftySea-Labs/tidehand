@@ -12,6 +12,7 @@ import type {
   BrowserSettingsState,
   ChannelItem,
   ComputerUseSettingsState,
+  ExecutorSkillsPayload,
   Grant,
   McpServer,
   Skill,
@@ -56,6 +57,11 @@ function useCapabilitiesModel(props: InspectorCapabilitiesProps) {
     true,
   );
   const skills = createHostQuery<Skill[]>('skills.list', () => ({}), true);
+  const executorSkills = createHostQuery<ExecutorSkillsPayload>(
+    'skills.listForExecutor',
+    () => ({ executor: props.executor }),
+    true,
+  );
   const skillOptOuts = createHostQuery<Array<{ executor: ObjectRef; skillId: string }>>(
     'skills.listOptOuts',
     () => ({}),
@@ -73,6 +79,7 @@ function useCapabilitiesModel(props: InspectorCapabilitiesProps) {
   const enabledSkills = createMemo(() =>
     (skills.data() ?? []).filter((skill) => skill.enabled && skill.status === 'ready'),
   );
+  const workspaceSkills = createMemo(() => executorSkills.data()?.workspaceSkills ?? []);
   const boundChannels = createMemo(() =>
     props.executor.kind === 'bot'
       ? (channels.data() ?? []).filter((item) => item.enabled && item.defaultBotId === props.executor.id)
@@ -114,6 +121,16 @@ function useCapabilitiesModel(props: InspectorCapabilitiesProps) {
   }
 
   function isSkillActive(skill: Skill): boolean {
+    if (skill.origin === 'workspace') {
+      const optedOut = (skillOptOuts.data() ?? []).some(
+        (entry) =>
+          entry.executor.kind === props.executor.kind &&
+          entry.executor.id === props.executor.id &&
+          entry.skillId === skill.id,
+      );
+      if (optedOut) return false;
+      return skill.active !== false;
+    }
     if (Array.isArray(skill.optOuts)) {
       return !skill.optOuts.some((ref) => ref.kind === props.executor.kind && ref.id === props.executor.id);
     }
@@ -131,14 +148,13 @@ function useCapabilitiesModel(props: InspectorCapabilitiesProps) {
     const hasBrowserRow = browserEnabledGlobally();
 
     const activeMcpCount = readyServers().filter(isServerActive).length;
-    const activeSkillCount = enabledSkills().filter(isSkillActive).length;
+    const activeGlobalSkillCount = enabledSkills().filter(isSkillActive).length;
+    const activeWorkspaceSkillCount = workspaceSkills().filter(isSkillActive).length;
+    const activeSkillCount = activeGlobalSkillCount + activeWorkspaceSkillCount;
+    const totalSkillCount = enabledSkills().length + workspaceSkills().length;
 
     const totalCount =
-      (hasShellRow ? 1 : 0) +
-      (hasBrowserRow ? 1 : 0) +
-      (hasComputer ? 1 : 0) +
-      readyServers().length +
-      enabledSkills().length;
+      (hasShellRow ? 1 : 0) + (hasBrowserRow ? 1 : 0) + (hasComputer ? 1 : 0) + readyServers().length + totalSkillCount;
 
     const activeCount =
       (hasShellRow && shellActive() ? 1 : 0) +
@@ -149,7 +165,7 @@ function useCapabilitiesModel(props: InspectorCapabilitiesProps) {
 
     // Count items explicitly turned off relative to executor defaults.
     const optedOutMcpCount = readyServers().length - activeMcpCount;
-    const optedOutSkillCount = enabledSkills().length - activeSkillCount;
+    const optedOutSkillCount = totalSkillCount - activeSkillCount;
     let localOnlyOptedOutCount = 0;
     if (hasShellRow && isBot() && !shellActive()) localOnlyOptedOutCount++;
     if (hasBrowserRow && !browserActiveForExecutor()) localOnlyOptedOutCount++;
@@ -198,6 +214,8 @@ function useCapabilitiesModel(props: InspectorCapabilitiesProps) {
       optedOutCount,
       restorableOptedOutCount,
       activeMcpCount,
+      activeGlobalSkillCount,
+      activeWorkspaceSkillCount,
       activeSkillCount,
       badgeText,
       subLine,
@@ -210,6 +228,8 @@ function useCapabilitiesModel(props: InspectorCapabilitiesProps) {
     computer,
     readyServers,
     enabledSkills,
+    workspaceSkills,
+    executorSkills,
     boundChannels,
     browserEnabledGlobally,
     namedProfiles,
@@ -295,7 +315,8 @@ export function InspectorCapabilitiesSubpage(props: InspectorCapabilitiesProps) 
       1 +
       (model.computer.data()?.enabled ? 1 : 0) +
       model.readyServers().length +
-      model.enabledSkills().length >
+      model.enabledSkills().length +
+      model.workspaceSkills().length >
     6;
 
   const filteredServers = createMemo(() => model.readyServers().filter((s) => matches(s.name)));
@@ -306,6 +327,9 @@ export function InspectorCapabilitiesSubpage(props: InspectorCapabilitiesProps) 
   });
   const hiddenServerCount = () => filteredServers().length - visibleServers().length;
 
+  const filteredWorkspaceSkills = createMemo(() =>
+    model.workspaceSkills().filter((s) => matches(s.name, s.description, s.sourceLabel)),
+  );
   const filteredSkills = createMemo(() => model.enabledSkills().filter((s) => matches(s.name, s.description)));
   const visibleSkills = createMemo(() => {
     const list = filteredSkills();
@@ -385,6 +409,7 @@ export function InspectorCapabilitiesSubpage(props: InspectorCapabilitiesProps) 
         confirmedHighRisk: true,
       });
       refreshHostViews();
+      model.executorSkills.refresh();
     } catch (err) {
       setError(err);
     } finally {
@@ -623,12 +648,51 @@ export function InspectorCapabilitiesSubpage(props: InspectorCapabilitiesProps) 
         </section>
       </Show>
 
+      <Show when={filteredWorkspaceSkills().length > 0}>
+        <section class="inspector-subpage-group">
+          <div class="inspector-subpage-group-head">
+            <h4>{t('desktop.execution.workspaceSkills')}</h4>
+            <span>
+              {model.summary().activeWorkspaceSkillCount}/{model.workspaceSkills().length}
+            </span>
+          </div>
+          <div class="inspector-calm-list">
+            <For each={filteredWorkspaceSkills()}>
+              {(skill) => {
+                const active = () => model.isSkillActive(skill);
+                return (
+                  <div class={['inspector-subpage-row', { 'is-off': !active() }]}>
+                    <span class="inspector-subpage-row-info">
+                      <Icon name="folder" />
+                      <span class="inspector-subpage-row-copy">
+                        <strong class="live-wrap">{skill.name}</strong>
+                        <small>
+                          {active()
+                            ? [skill.sourceLabel, skill.description].filter(Boolean).join(' · ')
+                            : t('desktop.execution.turnedOffHere')}
+                        </small>
+                      </span>
+                    </span>
+                    <SwitchControl
+                      label={skill.name}
+                      checked={active()}
+                      disabled={props.archived || busyKey() === `skill:${skill.id}`}
+                      onChange={(checked) => void toggleSkill(skill, checked)}
+                    />
+                  </div>
+                );
+              }}
+            </For>
+          </div>
+        </section>
+      </Show>
+
       <Show when={filteredSkills().length > 0}>
         <section class="inspector-subpage-group">
           <div class="inspector-subpage-group-head">
             <h4>{t('desktop.execution.localSkills')}</h4>
             <span>
-              {model.summary().activeSkillCount}/{model.enabledSkills().length}
+              {model.summary().activeGlobalSkillCount}/{model.enabledSkills().length}
             </span>
           </div>
           <div class="inspector-calm-list">
@@ -688,7 +752,14 @@ export function InspectorCapabilitiesSubpage(props: InspectorCapabilitiesProps) 
         </section>
       </Show>
 
-      <Show when={!model.readyServers().length && !model.enabledSkills().length && !model.boundChannels().length}>
+      <Show
+        when={
+          !model.readyServers().length &&
+          !model.enabledSkills().length &&
+          !model.workspaceSkills().length &&
+          !model.boundChannels().length
+        }
+      >
         <section class="inspector-subpage-group">
           <a class="inspector-group-row" href={href('settings/mcp')}>
             <span class="inspector-group-label">
