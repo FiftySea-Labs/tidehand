@@ -523,6 +523,12 @@ export default function BotChatScreen() {
     return out;
   }, [bots, botId, flows, conversations, resolvedSessionId]);
 
+  const activeFlowsForSchedule = useMemo(() => flows.filter((f) => !f.archived), [flows]);
+  const scheduleDefaultTarget = useMemo<{ mode: 'bot'; targetId: string } | undefined>(
+    () => (editingSchedule ? undefined : botId ? { mode: 'bot', targetId: botId } : undefined),
+    [botId, editingSchedule],
+  );
+
   const composerKit = useMobileComposerKit({
     hostId: activeHostId ?? undefined,
     botId,
@@ -3198,10 +3204,10 @@ export default function BotChatScreen() {
         language={language}
         rule={editingSchedule}
         bots={bots}
-        flows={flows.filter((f) => !f.archived)}
+        flows={activeFlowsForSchedule}
         sessions={conversations}
         defaultSessionId={resolvedSessionId}
-        defaultTarget={editingSchedule ? undefined : botId ? { mode: 'bot', targetId: botId } : undefined}
+        defaultTarget={scheduleDefaultTarget}
         onPreview={previewSchedule}
         onSave={saveSchedule}
         onDelete={deleteSchedule}

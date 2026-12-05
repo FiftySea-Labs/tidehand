@@ -1,13 +1,8 @@
 import { useEffect, useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { formatRemoteScheduleHuman, parseStructuredFlowOutput } from '@tidehand/remote-protocol';
-import type {
-  MobileFlowOutputMode,
-  MobileFlowSummary,
-  MobileScheduleOccurrence,
-  MobileScheduleSummary,
-} from '../features/flows/flowStore';
+import { parseStructuredFlowOutput } from '@tidehand/remote-protocol';
+import type { MobileFlowOutputMode, MobileFlowSummary } from '../features/flows/flowStore';
 import type { MobileTurnChangeSetSummary } from '../features/files/diffAndFilesStore';
 import { formatRemoteErrorMessage } from '../features/security/aclPermissions';
 import { tMobile, type MobileLanguage } from '../i18n';
@@ -15,7 +10,6 @@ import { useMobileTheme } from '../theme/ThemeProvider';
 import { KeyboardAwareBottomSheet } from './KeyboardAwareBottomSheet';
 import { Reicon } from './Reicon';
 import { HighlightedCodeText, RichMessageContent } from './RichMessageContent';
-import { useRetainedModalValue } from './SafeModal';
 import { TurnChangesCard } from './TurnChangesAndDiff';
 
 function formatCellValue(value: unknown): string {
@@ -368,110 +362,6 @@ export function FlowDefinitionModal(props: {
   );
 }
 
-/**
- * Schedule occurrences history modal consuming `schedules.occurrences`.
- */
-export function ScheduleOccurrencesModal(props: {
-  rule: MobileScheduleSummary | null;
-  language: MobileLanguage;
-  onLoadOccurrences: (scheduleId: string) => Promise<MobileScheduleOccurrence[]>;
-  onClose: () => void;
-}) {
-  const { theme } = useMobileTheme();
-  const insets = useSafeAreaInsets();
-  const [items, setItems] = useState<MobileScheduleOccurrence[]>([]);
-  const [loading, setLoading] = useState(false);
-  const [retainedRule, clearRetainedRule] = useRetainedModalValue(props.rule);
-
-  useEffect(() => {
-    if (!props.rule) return;
-    let active = true;
-    setLoading(true);
-    void props
-      .onLoadOccurrences(props.rule.id)
-      .then((list) => {
-        if (active) setItems(list);
-      })
-      .catch(() => {
-        if (active) setItems([]);
-      })
-      .finally(() => {
-        if (active) setLoading(false);
-      });
-    return () => {
-      active = false;
-    };
-  }, [props.rule, props.onLoadOccurrences]);
-
-  const statusTone = (status: MobileScheduleOccurrence['status']) => {
-    if (status === 'claimed') return theme.colors.successFg;
-    if (status === 'blocked' || status === 'missed') return theme.colors.dangerFg;
-    return theme.colors.muted;
-  };
-
-  return (
-    <KeyboardAwareBottomSheet
-      visible={Boolean(props.rule)}
-      onClose={props.onClose}
-      onDismiss={clearRetainedRule}
-      maxHeightRatio={0.78}
-    >
-      <View style={[styles.sheetHead, { borderBottomColor: theme.colors.border }]}>
-        <View style={{ flex: 1, gap: 2 }}>
-          <Text style={{ color: theme.colors.text, fontSize: 16, fontWeight: '700' }} numberOfLines={1}>
-            {retainedRule?.name ?? ''}
-          </Text>
-          {retainedRule ? (
-            <Text style={{ color: theme.colors.muted, fontSize: 12 }} numberOfLines={1}>
-              {formatRemoteScheduleHuman(retainedRule, props.language)}
-            </Text>
-          ) : null}
-        </View>
-        <Pressable onPress={props.onClose} hitSlop={8}>
-          <Reicon name="x" color={theme.colors.muted} size={17} />
-        </Pressable>
-      </View>
-
-      <ScrollView
-        style={styles.sheetScroll}
-        contentContainerStyle={{ padding: 16, gap: 10, paddingBottom: Math.max(insets.bottom, 18) }}
-        nestedScrollEnabled
-        showsVerticalScrollIndicator
-      >
-        <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '600' }}>
-          {tMobile(props.language, 'mobile.flows.recentTriggerHistory')}
-        </Text>
-        {loading ? (
-          <Text style={{ color: theme.colors.muted, fontSize: 13.5, paddingVertical: 16 }}>
-            {tMobile(props.language, 'mobile.flows.loadingOccurrences')}
-          </Text>
-        ) : items.length === 0 ? (
-          <Text style={{ color: theme.colors.muted, fontSize: 13.5, paddingVertical: 16 }}>
-            {tMobile(props.language, 'mobile.flows.noTriggerRecordsYet')}
-          </Text>
-        ) : (
-          items.map((occ) => (
-            <View
-              key={occ.id}
-              style={[styles.occRow, { backgroundColor: theme.colors.background, borderColor: theme.colors.border }]}
-            >
-              <View style={{ flex: 1, gap: 3 }}>
-                <Text style={{ color: theme.colors.text, fontSize: 13.5, fontWeight: '600' }}>{occ.nominalLocal}</Text>
-                {occ.reason || occ.runStatus ? (
-                  <Text style={{ color: theme.colors.muted, fontSize: 12 }}>
-                    {[occ.runStatus, occ.reason].filter(Boolean).join(' · ')}
-                  </Text>
-                ) : null}
-              </View>
-              <Text style={{ color: statusTone(occ.status), fontSize: 12, fontWeight: '600' }}>{occ.status}</Text>
-            </View>
-          ))
-        )}
-      </ScrollView>
-    </KeyboardAwareBottomSheet>
-  );
-}
-
 const styles = StyleSheet.create({
   toggleRow: { flexDirection: 'row', alignItems: 'center' },
   toggleGroup: { flexDirection: 'row', borderRadius: 999, padding: 3, gap: 2 },
@@ -543,16 +433,6 @@ const styles = StyleSheet.create({
     alignItems: 'flex-start',
     gap: 8,
     padding: 12,
-    borderRadius: 14,
-    borderWidth: StyleSheet.hairlineWidth,
-  },
-  occRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: 12,
-    paddingHorizontal: 14,
-    paddingVertical: 12,
     borderRadius: 14,
     borderWidth: StyleSheet.hairlineWidth,
   },

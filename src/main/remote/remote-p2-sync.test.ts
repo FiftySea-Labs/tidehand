@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { computeAllowlistHash, type RemoteMessage } from '@tidehand/remote-protocol';
+import { createScheduler } from '../schedules';
 import { createRemoteGateway } from './gateway';
 
 test('P2-2 & P2-3: gateway supports sync-v1 revision short-circuiting, write-triggered invalidation, and read-only host health summary', async () => {
@@ -177,10 +178,17 @@ test('remote.syncSnapshot enriches schedule rules with latest occurrence summary
               {
                 id: 'o3',
                 scheduleId: 'sch-flow',
-                status: 'missed',
-                scheduledForUtc: 1500,
+                status: 'claimed',
+                runStatus: 'completed',
                 nominalLocal: '2026-12-05T08:30',
-                reason: 'APP_UNAVAILABLE',
+                runId: 'run-ok',
+              },
+              {
+                id: 'o4',
+                scheduleId: 'sch-flow',
+                status: 'skipped',
+                nominalLocal: '2026-12-04T08:30',
+                reason: 'DST_GAP',
               },
             ],
           },
@@ -225,14 +233,84 @@ test('remote.syncSnapshot enriches schedule rules with latest occurrence summary
     runId: 'run-err',
   });
 
+  // Equal/missing timestamps must break ties by nominalLocal descending (newer completed must not be overwritten by older DST_GAP skipped)
   const flowRule = val.schedules.find((s) => s.id === 'sch-flow')!;
-  assert.equal(flowRule.lastOutcome, 'missed');
+  assert.equal(flowRule.lastOutcome, 'succeeded');
   assert.deepEqual(flowRule.lastOccurrence, {
-    status: 'missed',
+    status: 'claimed',
+    runStatus: 'completed',
     nominalLocal: '2026-12-05T08:30',
-    scheduledForUtc: 1500,
-    reason: 'APP_UNAVAILABLE',
+    runId: 'run-ok',
   });
 
   gateway.close();
+});
+
+test('schedules.runNow enforces expectedVersion and returns request.target.sessionId for background BOT schedules', () => {
+  const items = new Map<string, Record<string, unknown>>();
+  const store = {
+    get: <T>(collection: string, id: string) => items.get(`${collection}:${id}`) as T | undefined,
+    put: <T extends { id: string }>(collection: string, value: T) => {
+      items.set(`${collection}:${value.id}`, value as unknown as Record<string, unknown>);
+      return value;
+    },
+    delete: (collection: string, id: string) => {
+      items.delete(`${collection}:${id}`);
+    },
+    list: <T>(collection: string) =>
+      [...items.entries()].filter(([k]) => k.startsWith(`${collection}:`)).map(([, v]) => v as T),
+    transaction: <T>(fn: () => T) => fn(),
+  };
+
+  store.put('bots', { id: 'bot-1', name: 'Researcher', archived: false });
+  store.put('schedules', {
+    id: 'sch-bot-bg',
+    version: 3,
+    owner: { kind: 'bot', id: 'bot-1' },
+    name: 'Daily Digest',
+    mode: 'bot',
+    targetId: 'bot-1',
+    instruction: 'Summarize updates',
+    frequency: 'daily',
+    time: '09:00',
+    timeZone: 'Asia/Shanghai',
+    enabled: true,
+  });
+
+  const runtime = {
+    runs: {
+      start: (req: Record<string, unknown>) => ({
+        id: 'run-trial-1',
+        status: 'running',
+        request: req,
+      }),
+    },
+    invalidateSchedule: () => {},
+  };
+
+  const domains = {
+    ensureSession: (botId: string) => {
+      const sid = 'sess-bg-1';
+      store.put('bot_sessions', { id: sid, botId, archived: false, deleted: false });
+      return sid;
+    },
+  };
+
+  const scheduler = createScheduler(store as never, runtime as never, domains as never);
+
+  // Missing expectedVersion must reject with VERSION_CONFLICT
+  assert.throws(
+    () => scheduler.handlers['schedules.runNow']({ id: 'sch-bot-bg', requestId: 'req-1' }),
+    (err: unknown) => (err as { code?: string })?.code === 'VERSION_CONFLICT',
+  );
+
+  // Matching expectedVersion succeeds and exposes request.target.sessionId
+  const run = scheduler.handlers['schedules.runNow']({
+    id: 'sch-bot-bg',
+    expectedVersion: 3,
+    requestId: 'req-2',
+  }) as { id: string; request?: { target?: { sessionId?: string } } };
+
+  assert.equal(run.id, 'run-trial-1');
+  assert.equal(run.request?.target?.sessionId, 'sess-bg-1');
 });

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { formatRemoteScheduleHuman } from '@tidehand/remote-protocol';
 import type { MobileBotSummary, MobileConversationItem } from '../features/bots/botChatStore';
@@ -70,9 +70,18 @@ export function ScheduleEditorModal(props: {
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [busy, setBusy] = useState(false);
   const [errorText, setErrorText] = useState<string | null>(null);
+  const initializedKeyRef = useRef<string | null>(null);
 
   useEffect(() => {
-    if (!props.visible) return;
+    if (!props.visible) {
+      initializedKeyRef.current = null;
+      return;
+    }
+    const initKey = props.rule
+      ? `edit:${props.rule.id}`
+      : `new:${props.defaultTarget?.mode ?? ''}:${props.defaultTarget?.targetId ?? ''}:${props.defaultSessionId ?? ''}`;
+    if (initializedKeyRef.current === initKey) return;
+    initializedKeyRef.current = initKey;
     setErrorText(null);
     setConfirmDelete(false);
     setPreviewTimes([]);
@@ -115,7 +124,7 @@ export function ScheduleEditorModal(props: {
       setCronExpr('0 9 * * 1-5');
       setTimeZone(tz);
     }
-  }, [props.visible, props.rule, props.defaultTarget, props.bots, props.flows]);
+  }, [props.visible, props.rule, props.defaultTarget, props.defaultSessionId, props.bots, props.flows]);
 
   const timingPayload = useMemo(() => {
     const out: Record<string, unknown> = { frequency, timeZone };
@@ -198,8 +207,7 @@ export function ScheduleEditorModal(props: {
         isEdit &&
         Boolean(existingRuleSessionId) &&
         sessionId === existingRuleSessionId &&
-        targetId === props.rule?.targetId &&
-        targetChatSessions.length === 0;
+        targetId === props.rule?.targetId;
       const validSessionId =
         mode === 'bot' &&
         deliveryMode === 'conversation' &&

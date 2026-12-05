@@ -3,9 +3,18 @@ import fs from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
 import { buildWorkspaceMetaPatch, projectMetaSnapshotToMobileState } from './features/cache/workspaceCacheBridge';
-import { normalizeScheduleList, type MobileFlowSummary, type MobileScheduleSummary } from './features/flows/flowStore';
+import {
+  createFlowController,
+  normalizeScheduleList,
+  type MobileFlowSummary,
+  type MobileScheduleSummary,
+} from './features/flows/flowStore';
 import type { MobileBotSummary, MobileConversationItem } from './features/bots/botChatStore';
-import { resolveTabletDomainNavigationPlan, resolveTabletRouteContext } from './features/navigation/tabletShell';
+import {
+  resolveMasterSelectNavigationMode,
+  resolveTabletDomainNavigationPlan,
+  resolveTabletRouteContext,
+} from './features/navigation/tabletShell';
 import {
   buildScheduleTargetHref,
   countSchedulesByMode,
@@ -244,6 +253,50 @@ test('Schedules IA (AC-6): tabletShell classifies /schedules routes and keeps ro
     kind: 'dismissToTab',
     href: '/(tabs)/bots',
   });
+
+  // Stack depth invariants for `/schedules` (non-tab root) and depth-3 `/schedules/[id]` recovery
+  assert.equal(resolveMasterSelectNavigationMode(listCtx, { rootStackDepth: 2 }), 'replace');
+  assert.equal(resolveMasterSelectNavigationMode(detailCtx, { rootStackDepth: 3 }), 'dismissAndReplace');
+  assert.deepEqual(resolveTabletDomainNavigationPlan(detailCtx, 'library', { rootStackDepth: 3 }), {
+    kind: 'dismissAndReplace',
+    href: '/library',
+  });
+  assert.deepEqual(resolveTabletDomainNavigationPlan(detailCtx, 'schedules', { rootStackDepth: 3 }), {
+    kind: 'dismissAndReplace',
+    href: '/schedules',
+  });
+});
+
+test('Schedules IA (CR regression): normalizeScheduleList breaks equal-timestamp ties by nominalLocal descending and runScheduleNow forwards expectedVersion', async () => {
+  const normalized = normalizeScheduleList({
+    rules: [makeRule({ id: 'sch-tie', name: 'Morning Sync' })],
+    occurrences: [
+      {
+        id: 'o-new',
+        scheduleId: 'sch-tie',
+        status: 'claimed',
+        runStatus: 'completed',
+        nominalLocal: '2026-12-05T09:00',
+      },
+      { id: 'o-old', scheduleId: 'sch-tie', status: 'skipped', reason: 'DST_GAP', nominalLocal: '2026-12-04T09:00' },
+    ],
+  });
+  assert.equal(normalized[0]?.lastOutcome, 'succeeded');
+  assert.equal(normalized[0]?.lastOccurrence?.nominalLocal, '2026-12-05T09:00');
+
+  const invoked: Array<{ action: string; input: Record<string, unknown> }> = [];
+  const ctrl = createFlowController({
+    invoke: async <T>(action: string, input: Record<string, unknown>) => {
+      invoked.push({ action, input });
+      return { id: 'run-1', request: { target: { sessionId: 'sess-bg-1' } } } as T;
+    },
+    subscribe: async () => {},
+  } as never);
+  const runRes = await ctrl.runScheduleNow('sch-tie', 4);
+  assert.equal(invoked[0]?.action, 'schedules.runNow');
+  assert.equal(invoked[0]?.input.id, 'sch-tie');
+  assert.equal(invoked[0]?.input.expectedVersion, 4);
+  assert.equal(runRes?.request?.target?.sessionId, 'sess-bg-1');
 });
 
 test('Schedules IA (AC-7): offline workspace cache persists sessionId and lastOutcome while stripping prompt instruction', () => {
@@ -295,29 +348,57 @@ test('Schedules IA (AC-7): offline workspace cache persists sessionId and lastOu
   assert.equal(hydrated.schedules[0]?.lastOutcome, 'failed');
 });
 
-test('Schedules IA (AC-8): top-bar parity, pure Flows tab, zero sidebar modals, and editor instruction backfill invariants hold', () => {
+test('Schedules IA (AC-8): top-bar parity, pure Flows tab, zero sidebar modals, and CR regression invariants hold', () => {
   const botsSrc = readMobileSource('app/(tabs)/bots.tsx');
   const flowsSrc = readMobileSource('app/(tabs)/flows.tsx');
+  const schedulesIndexSrc = readMobileSource('app/schedules/index.tsx');
+  const scheduleDetailScreenSrc = readMobileSource('app/schedules/[scheduleId].tsx');
+  const scheduleDetailViewSrc = readMobileSource('src/components/ScheduleDetailView.tsx');
   const tabletFlowsSrc = readMobileSource('src/components/TabletFlowsMasterPane.tsx');
   const tabletSchedulesSrc = readMobileSource('src/components/TabletSchedulesMasterPane.tsx');
   const editorSrc = readMobileSource('src/components/ScheduleEditorModal.tsx');
   const inspectorSrc = readMobileSource('src/components/BotInspectorModal.tsx');
+  const remoteCtxSrc = readMobileSource('src/context/RemoteAppContext.tsx');
+  const flowStructuredSrc = readMobileSource('src/components/FlowStructuredResult.tsx');
 
-  // Symmetric phone header Workspace Tools button on both BOTs and Flows tabs
-  assert.match(botsSrc, /bots\.headerWorkspaceButton/);
-  assert.match(flowsSrc, /flows\.headerWorkspaceButton/);
+  // Symmetric phone header Workspace Tools button on both BOTs and Flows tabs (hidden when tablet Rail is visible)
+  assert.match(botsSrc, /!shell\.geometry\.showRail[\s\S]{0,120}bots\.headerWorkspaceButton/);
+  assert.match(flowsSrc, /!shell\.geometry\.showRail[\s\S]{0,120}flows\.headerWorkspaceButton/);
   assert.doesNotMatch(flowsSrc, /flowsSegmentSchedules/);
-  assert.match(flowsSrc, /router\.replace\('\/schedules'/);
 
-  // Pure Tablet Flows Master & modal-free Tablet Schedules Master
+  // Legacy deep link pushes `/schedules` after clearing `segment` without replacing `(tabs)`
+  assert.match(flowsSrc, /router\.setParams\(\{\s*segment:\s*undefined\s*\}\)/);
+  assert.match(flowsSrc, /router\.push\('\/schedules'/);
+  assert.doesNotMatch(flowsSrc, /router\.replace\('\/schedules'/);
+
+  // Cold-start safe back navigation and depth-3-safe delete exit
+  assert.match(schedulesIndexSrc, /router\.canGoBack\(\)/);
+  assert.match(scheduleDetailScreenSrc, /router\.canGoBack\(\)/);
+  assert.match(scheduleDetailScreenSrc, /readRootStackDepth/);
+  assert.match(schedulesIndexSrc, /scheduleAfterDismiss\([\s\S]{0,80}Alert\.alert/);
+
+  // Pure Tablet Flows Master & modal-free Tablet Schedules Master with toggle error handling
   assert.doesNotMatch(tabletFlowsSrc, /flowsSegmentSchedules/);
   assert.doesNotMatch(tabletSchedulesSrc, /<(?:SafeModal|Modal|KeyboardAwareBottomSheet)\b/);
+  assert.match(tabletSchedulesSrc, /toggleSchedule\(rule\)\.catch\(/);
 
-  // ScheduleEditorModal preserves existing BOT instruction and displays read-only target header
+  // ScheduleDetailView guards rapid switching with loadSeqRef
+  assert.match(scheduleDetailViewSrc, /loadSeqRef/);
+
+  // RemoteAppContext parses request.target.sessionId and passes expectedVersion
+  assert.match(remoteCtxSrc, /res\.request\?\.target\?\.sessionId/);
+  assert.match(remoteCtxSrc, /runScheduleNow\(scheduleId,\s*resolvedVersion\)/);
+
+  // ScheduleEditorModal guards init-once, preserves BOT instruction, and preserves sessionId even when other sessions are loaded
+  assert.match(editorSrc, /initializedKeyRef/);
   assert.match(editorSrc, /setInstruction\(props\.rule\.instruction \?\? ''\)/);
   assert.match(editorSrc, /scheduleEditor\.readonlyTarget/);
+  assert.doesNotMatch(editorSrc, /targetChatSessions\.length === 0/);
 
   // BotInspectorModal provides interactive schedule management + link to all schedules
   assert.match(inspectorSrc, /botInspector\.addScheduleButton/);
   assert.match(inspectorSrc, /botInspector\.viewAllSchedulesButton/);
+
+  // Dead ScheduleOccurrencesModal removed
+  assert.doesNotMatch(flowStructuredSrc, /ScheduleOccurrencesModal/);
 });

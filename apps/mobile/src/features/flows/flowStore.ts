@@ -308,9 +308,11 @@ export function normalizeScheduleList(raw: unknown): MobileScheduleSummary[] {
     const sid = typeof occ.scheduleId === 'string' ? occ.scheduleId : '';
     if (!sid) continue;
     const occTime = Number(occ.actualStartedAt ?? occ.scheduledForUtc ?? 0);
+    const occNominal = typeof occ.nominalLocal === 'string' ? occ.nominalLocal : '';
     const prev = latestBySchedule.get(sid);
     const prevTime = prev ? Number(prev.actualStartedAt ?? prev.scheduledForUtc ?? 0) : -1;
-    if (!prev || occTime >= prevTime) {
+    const prevNominal = prev?.nominalLocal ?? '';
+    if (!prev || occTime > prevTime || (occTime === prevTime && occNominal.localeCompare(prevNominal) > 0)) {
       const status =
         occ.status === 'skipped' || occ.status === 'missed' || occ.status === 'blocked' ? occ.status : 'claimed';
       latestBySchedule.set(sid, {
@@ -529,13 +531,20 @@ export function createFlowController(
       return client.invoke('schedules.setEnabled', { id, enabled, expectedVersion });
     },
 
-    async runScheduleNow(id: string) {
+    async runScheduleNow(id: string, expectedVersion?: number) {
       return client.invoke<{
         id?: string;
         runId?: string;
         sessionId?: string;
-        request?: { sessionId?: string };
-      }>('schedules.runNow', { id, requestId: makeId() });
+        request?: {
+          sessionId?: string;
+          target?: { kind?: string; botId?: string; sessionId?: string };
+        };
+      }>('schedules.runNow', {
+        id,
+        ...(typeof expectedVersion === 'number' ? { expectedVersion } : {}),
+        requestId: makeId(),
+      });
     },
 
     async listScheduleOccurrences(scheduleId: string, limit = 15): Promise<MobileScheduleOccurrence[]> {

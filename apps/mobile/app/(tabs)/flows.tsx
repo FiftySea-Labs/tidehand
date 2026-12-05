@@ -213,10 +213,12 @@ export default function FlowsTab() {
   const allowGlobalSearch = canGlobalSearchOnHost(hostCapabilities);
   const allowLibrary = canViewLibraryOnHost(hostCapabilities);
 
-  // Redirect legacy deep links (`/(tabs)/flows?segment=schedules`) to the dedicated `/schedules` route.
+  // Redirect legacy deep links (`/(tabs)/flows?segment=schedules`) to the dedicated `/schedules` route
+  // without replacing `(tabs)` on the root stack.
   useEffect(() => {
     if (segmentParam === 'schedules') {
-      router.replace('/schedules' as Href);
+      router.setParams({ segment: undefined });
+      router.push('/schedules' as Href);
     }
   }, [router, segmentParam]);
 
@@ -647,11 +649,13 @@ export default function FlowsTab() {
               {translateMobile(language, 'tabFlows')}
             </Text>
             <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-              <MobileWorkspaceToolsButton
-                language={language}
-                testID="flows.headerWorkspaceButton"
-                onPress={() => setShowWorkspaceTools(true)}
-              />
+              {!shell.geometry.showRail ? (
+                <MobileWorkspaceToolsButton
+                  language={language}
+                  testID="flows.headerWorkspaceButton"
+                  onPress={() => setShowWorkspaceTools(true)}
+                />
+              ) : null}
               {allowGlobalSearch ? (
                 <Pressable
                   onPress={() => setShowGlobalSearch(true)}
@@ -783,14 +787,16 @@ export default function FlowsTab() {
         onClose={() => setShowGlobalSearch(false)}
       />
 
-      <MobileWorkspaceToolsMenu
-        visible={showWorkspaceTools}
-        language={language}
-        allowLibrary={allowLibrary}
-        rightOffset={adaptive.horizontalPadding}
-        testID="flows.workspaceToolsMenu"
-        onClose={() => setShowWorkspaceTools(false)}
-      />
+      {!shell.geometry.showRail ? (
+        <MobileWorkspaceToolsMenu
+          visible={showWorkspaceTools}
+          language={language}
+          allowLibrary={allowLibrary}
+          rightOffset={adaptive.horizontalPadding}
+          testID="flows.workspaceToolsMenu"
+          onClose={() => setShowWorkspaceTools(false)}
+        />
+      ) : null}
     </SafeAreaView>
   );
 }

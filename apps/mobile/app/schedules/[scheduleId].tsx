@@ -1,6 +1,6 @@
 import { useCallback, useMemo, useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
-import { type Href, useLocalSearchParams, useRouter } from 'expo-router';
+import { type Href, useLocalSearchParams, useNavigationContainerRef, useRouter } from 'expo-router';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useSplitDetailRoot, useTabletShell } from '../../src/components/AdaptiveTabletShell';
 import { Reicon } from '../../src/components/Reicon';
@@ -9,6 +9,7 @@ import { ScheduleDetailView } from '../../src/components/ScheduleDetailView';
 import { ScheduleEditorModal } from '../../src/components/ScheduleEditorModal';
 import { useRemoteActions } from '../../src/context/RemoteAppContext';
 import type { MobileScheduleSummary } from '../../src/features/flows/flowStore';
+import { readRootStackDepth } from '../../src/features/navigation/tabletShell';
 import { resolveScheduleTargetMeta } from '../../src/features/schedules/schedulePresentation';
 import {
   canEditSchedulesOnHost,
@@ -22,6 +23,7 @@ import { useMobileTheme } from '../../src/theme/ThemeProvider';
 export default function ScheduleDetailScreen() {
   useSplitDetailRoot();
   const router = useRouter();
+  const navContainerRef = useNavigationContainerRef();
   const { scheduleId } = useLocalSearchParams<{ scheduleId: string }>();
   const adaptive = useAdaptiveLayout();
   const shell = useTabletShell();
@@ -72,16 +74,28 @@ export default function ScheduleDetailScreen() {
     return out;
   }, [sessionsByBot]);
 
+  const exitAfterDelete = useCallback(() => {
+    const rootStackDepth = readRootStackDepth(navContainerRef.getRootState());
+    if (shell.geometry.showDockedMaster) {
+      if (typeof rootStackDepth === 'number' && rootStackDepth >= 3 && router.canDismiss()) {
+        router.dismiss(1);
+      }
+      router.replace('/schedules' as Href);
+      return;
+    }
+    if (router.canGoBack()) {
+      router.back();
+    } else {
+      router.replace('/schedules' as Href);
+    }
+  }, [navContainerRef, router, shell.geometry.showDockedMaster]);
+
   const handleDelete = useCallback(
     async (item: MobileScheduleSummary) => {
       await deleteSchedule(item.id, item.version);
-      if (shell.geometry.showDockedMaster) {
-        router.replace('/schedules' as Href);
-      } else {
-        router.back();
-      }
+      exitAfterDelete();
     },
-    [deleteSchedule, router, shell.geometry.showDockedMaster],
+    [deleteSchedule, exitAfterDelete],
   );
 
   const showSidebarToggle =
@@ -105,7 +119,13 @@ export default function ScheduleDetailScreen() {
       >
         {showBackButton ? (
           <Pressable
-            onPress={() => router.back()}
+            onPress={() => {
+              if (router.canGoBack()) {
+                router.back();
+              } else {
+                router.replace('/schedules' as Href);
+              }
+            }}
             hitSlop={8}
             accessibilityRole="button"
             accessibilityLabel={tMobile(language, 'common.action.back')}
@@ -161,7 +181,7 @@ export default function ScheduleDetailScreen() {
             allowEdit={allowEditSchedules}
             onLoadOccurrences={listScheduleOccurrences}
             onToggle={toggleSchedule}
-            onTrialRun={(item) => triggerScheduleNow(item.id)}
+            onTrialRun={(item) => triggerScheduleNow(item.id, item.version)}
             onEdit={setEditingRule}
             onDelete={handleDelete}
             onRefreshWorkspace={refreshWorkspace}
@@ -188,11 +208,7 @@ export default function ScheduleDetailScreen() {
         onDelete={async (id, expectedVersion) => {
           await deleteSchedule(id, expectedVersion);
           setEditingRule(null);
-          if (shell.geometry.showDockedMaster) {
-            router.replace('/schedules' as Href);
-          } else {
-            router.back();
-          }
+          exitAfterDelete();
         }}
         onClose={() => setEditingRule(null)}
       />

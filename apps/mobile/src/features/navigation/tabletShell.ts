@@ -347,13 +347,13 @@ export function resolveMasterSelectNavigationMode(
   routeContext: TabletRouteContext,
   options?: { rootStackDepth?: number },
 ): MasterSelectNavigationMode {
-  if (routeContext.isSubDetail) {
+  if (routeContext.isSubDetail || (typeof options?.rootStackDepth === 'number' && options.rootStackDepth >= 3)) {
     if (typeof options?.rootStackDepth === 'number' && options.rootStackDepth < 3) {
       return 'replace';
     }
     return 'dismissAndReplace';
   }
-  return routeContext.isDetail ? 'replace' : 'push';
+  return routeContext.isDetail || !isTabletTabRoot(routeContext) ? 'replace' : 'push';
 }
 
 const DOMAIN_DEFAULT_HREF: Record<Exclude<TabletDomain, 'modal'>, string> = {
@@ -388,7 +388,7 @@ export function resolveTabletDomainNavigationPlan(
     if (routeContext.domain === targetDomain && !routeContext.isDetail && !options?.hrefOverride) {
       return { kind: 'noop' };
     }
-    if (routeContext.isSubDetail) {
+    if (routeContext.isSubDetail || (typeof options?.rootStackDepth === 'number' && options.rootStackDepth >= 3)) {
       if (typeof options?.rootStackDepth === 'number' && options.rootStackDepth < 3) {
         return { kind: 'replace', href };
       }

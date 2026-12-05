@@ -160,7 +160,7 @@ export default function SchedulesScreen() {
         void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
       }
       try {
-        const res = await triggerScheduleNow(rule.id);
+        const res = await triggerScheduleNow(rule.id, rule.version);
         const target = resolveScheduleTargetMeta(rule, botsById, flowsById, sessionsByBot);
         if (target.mode === 'flow' && target.targetId && res?.runId) {
           router.push(`/flows/${encodeURIComponent(target.targetId)}/runs/${encodeURIComponent(res.runId)}` as Href);
@@ -367,7 +367,13 @@ export default function SchedulesScreen() {
             <View style={styles.topBarLeft}>
               {!shell.geometry.showRail ? (
                 <Pressable
-                  onPress={() => router.back()}
+                  onPress={() => {
+                    if (router.canGoBack()) {
+                      router.back();
+                    } else {
+                      router.replace('/(tabs)/bots' as Href);
+                    }
+                  }}
                   hitSlop={8}
                   accessibilityRole="button"
                   accessibilityLabel={tMobile(language, 'common.action.back')}
@@ -532,18 +538,20 @@ export default function SchedulesScreen() {
                 onPress={() => {
                   const rule = retainedAction;
                   setActionSchedule(null);
-                  Alert.alert(tMobile(language, 'common.action.delete'), rule.name, [
-                    { text: tMobile(language, 'common.action.cancel'), style: 'cancel' },
-                    {
-                      text: tMobile(language, 'common.action.delete'),
-                      style: 'destructive',
-                      onPress: () => {
-                        void deleteSchedule(rule.id, rule.version).catch((err) =>
-                          setErrorBanner(formatRemoteErrorMessage(err, language)),
-                        );
+                  actionTransitionRef.current.scheduleAfterDismiss(() => {
+                    Alert.alert(tMobile(language, 'common.action.delete'), rule.name, [
+                      { text: tMobile(language, 'common.action.cancel'), style: 'cancel' },
+                      {
+                        text: tMobile(language, 'common.action.delete'),
+                        style: 'destructive',
+                        onPress: () => {
+                          void deleteSchedule(rule.id, rule.version).catch((err) =>
+                            setErrorBanner(formatRemoteErrorMessage(err, language)),
+                          );
+                        },
                       },
-                    },
-                  ]);
+                    ]);
+                  });
                 }}
                 style={[
                   styles.sheetRow,

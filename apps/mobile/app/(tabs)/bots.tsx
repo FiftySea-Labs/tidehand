@@ -1015,11 +1015,13 @@ export default function BotsTab() {
                   <Reicon name="chevronDown" color={theme.colors.muted} size={13} boxSize={15} />
                 </Pressable>
 
-                <MobileWorkspaceToolsButton
-                  language={language}
-                  testID="bots.headerWorkspaceButton"
-                  onPress={() => setShowWorkspaceTools(true)}
-                />
+                {!shell.geometry.showRail ? (
+                  <MobileWorkspaceToolsButton
+                    language={language}
+                    testID="bots.headerWorkspaceButton"
+                    onPress={() => setShowWorkspaceTools(true)}
+                  />
+                ) : null}
 
                 {allowGlobalSearch ? (
                   <Pressable
@@ -1209,14 +1211,16 @@ export default function BotsTab() {
         onClose={() => setShowGlobalSearch(false)}
       />
 
-      <MobileWorkspaceToolsMenu
-        visible={showWorkspaceTools}
-        language={language}
-        allowLibrary={allowLibrary}
-        rightOffset={adaptive.horizontalPadding}
-        testID="bots.workspaceToolsMenu"
-        onClose={() => setShowWorkspaceTools(false)}
-      />
+      {!shell.geometry.showRail ? (
+        <MobileWorkspaceToolsMenu
+          visible={showWorkspaceTools}
+          language={language}
+          allowLibrary={allowLibrary}
+          rightOffset={adaptive.horizontalPadding}
+          testID="bots.workspaceToolsMenu"
+          onClose={() => setShowWorkspaceTools(false)}
+        />
+      ) : null}
     </SafeAreaView>
   );
 }

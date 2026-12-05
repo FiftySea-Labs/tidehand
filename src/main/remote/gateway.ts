@@ -521,9 +521,11 @@ export function createRemoteGateway(deps: RemoteGatewayDeps) {
             const sid = typeof occ.scheduleId === 'string' ? occ.scheduleId : '';
             if (!sid) continue;
             const occTime = Number(occ.actualStartedAt ?? occ.scheduledForUtc ?? 0);
+            const occNominal = typeof occ.nominalLocal === 'string' ? occ.nominalLocal : '';
             const prev = latestBySchedule.get(sid);
             const prevTime = prev ? Number(prev.actualStartedAt ?? prev.scheduledForUtc ?? 0) : -1;
-            if (!prev || occTime >= prevTime) {
+            const prevNominal = prev && typeof prev.nominalLocal === 'string' ? prev.nominalLocal : '';
+            if (!prev || occTime > prevTime || (occTime === prevTime && occNominal.localeCompare(prevNominal) > 0)) {
               latestBySchedule.set(sid, occ);
             }
           }

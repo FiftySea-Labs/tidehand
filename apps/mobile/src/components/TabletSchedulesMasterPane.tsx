@@ -1,5 +1,6 @@
 import React, { useCallback, useMemo, useState } from 'react';
 import {
+  Alert,
   FlatList,
   Platform,
   Pressable,
@@ -21,7 +22,12 @@ import {
   type ScheduleModeFilter,
   type ScheduleTargetResolution,
 } from '../features/schedules/schedulePresentation';
-import { canEditSchedulesOnHost, canGlobalSearchOnHost, canManageSchedules } from '../features/security/aclPermissions';
+import {
+  canEditSchedulesOnHost,
+  canGlobalSearchOnHost,
+  canManageSchedules,
+  formatRemoteErrorMessage,
+} from '../features/security/aclPermissions';
 import { tMobile, translateMobile } from '../i18n';
 import { useChatStore, useFlowStore, useHostSessionStore, useRosterStore } from '../stores/remoteStores';
 import { useMobileTheme } from '../theme/ThemeProvider';
@@ -107,9 +113,11 @@ export const TabletSchedulesMasterPane = React.memo(function TabletSchedulesMast
 
   const handleToggle = useCallback(
     (rule: MobileScheduleSummary) => {
-      void toggleSchedule(rule);
+      void toggleSchedule(rule).catch((err) => {
+        Alert.alert(tMobile(language, 'mobile.flows.schedulesTitle'), formatRemoteErrorMessage(err, language));
+      });
     },
-    [toggleSchedule],
+    [language, toggleSchedule],
   );
 
   const renderRow = useCallback(

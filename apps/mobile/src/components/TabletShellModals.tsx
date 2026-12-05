@@ -142,7 +142,18 @@ export const TabletShellModals = React.memo(function TabletShellModals(props: {
       }),
     [botGroups, bots, groupChats, ownerAccess, sidebarPrefs],
   );
+  const activeBots = useMemo(() => bots.filter((b) => !b.archived), [bots]);
   const activeFlows = useMemo(() => flows.filter((f) => !f.archived), [flows]);
+  const scheduleDefaultTarget = useMemo<{ mode: 'bot' | 'flow'; targetId: string } | undefined>(() => {
+    if (state.editingSchedule) return undefined;
+    if (state.scheduleDefaultMode === 'bot' && activeBots[0]) {
+      return { mode: 'bot', targetId: activeBots[0].id };
+    }
+    if (state.scheduleDefaultMode === 'flow' && activeFlows[0]) {
+      return { mode: 'flow', targetId: activeFlows[0].id };
+    }
+    return undefined;
+  }, [activeBots, activeFlows, state.editingSchedule, state.scheduleDefaultMode]);
   const allBotSessions = useMemo(() => {
     const out = [];
     for (const list of Object.values(sessionsByBot)) {
@@ -297,18 +308,10 @@ export const TabletShellModals = React.memo(function TabletShellModals(props: {
         visible={state.showScheduleEditor}
         language={language}
         rule={state.editingSchedule}
-        bots={bots.filter((b) => !b.archived)}
+        bots={activeBots}
         flows={activeFlows}
         sessions={allBotSessions}
-        defaultTarget={
-          state.editingSchedule
-            ? undefined
-            : state.scheduleDefaultMode === 'bot' && bots.find((b) => !b.archived)
-              ? { mode: 'bot', targetId: bots.find((b) => !b.archived)!.id }
-              : state.scheduleDefaultMode === 'flow' && activeFlows[0]
-                ? { mode: 'flow', targetId: activeFlows[0].id }
-                : undefined
-        }
+        defaultTarget={scheduleDefaultTarget}
         onPreview={previewSchedule}
         onSave={saveSchedule}
         onDelete={deleteSchedule}

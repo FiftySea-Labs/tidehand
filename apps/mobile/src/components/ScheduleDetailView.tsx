@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
@@ -89,17 +89,21 @@ export const ScheduleDetailView = React.memo(function ScheduleDetailView(props: 
   const [promptExpanded, setPromptExpanded] = useState(false);
   const [notice, setNotice] = useState<{ text: string; actionHref?: string; actionLabel?: string } | null>(null);
   const [errorText, setErrorText] = useState<string | null>(null);
+  const loadSeqRef = useRef(0);
 
   const loadHistory = useCallback(
     async (silent = false) => {
+      const seq = ++loadSeqRef.current;
       if (!silent) setLoadingOccurrences(true);
       try {
         const list = await onLoadOccurrences(rule.id, 20);
+        if (seq !== loadSeqRef.current) return;
         setOccurrences(Array.isArray(list) ? list : []);
       } catch (err) {
+        if (seq !== loadSeqRef.current) return;
         setErrorText(formatRemoteErrorMessage(err, language));
       } finally {
-        if (!silent) setLoadingOccurrences(false);
+        if (!silent && seq === loadSeqRef.current) setLoadingOccurrences(false);
       }
     },
     [language, onLoadOccurrences, rule.id],
@@ -110,6 +114,9 @@ export const ScheduleDetailView = React.memo(function ScheduleDetailView(props: 
     setErrorText(null);
     setPromptExpanded(false);
     void loadHistory(false);
+    return () => {
+      loadSeqRef.current += 1;
+    };
   }, [loadHistory, rule.id]);
 
   const handleRefresh = useCallback(async () => {
