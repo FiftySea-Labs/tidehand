@@ -15,7 +15,9 @@ import { refreshAccountQuota } from './account-quota';
 import { createModels } from './index';
 import { normalizeBase } from './network';
 import { createProviderImport } from './provider-import';
+import { registerModelNetworkFetch } from './proxy-env';
 import { completion } from './process';
+import { mergePiErrorDetails } from './pi';
 import { piProxy, resolvePiToolBindings } from './pi-proxy';
 import { TABLE } from './routes';
 import { RunError, type Connection, type Runtime, type RuntimeInput } from './types';
@@ -1441,6 +1443,205 @@ test('piProxy records structured connect-error and loopback-close diagnostics', 
     .records.find((entry) => entry.scope === 'models:pi-proxy');
   assert.ok(closeLog, 'Expected models:pi-proxy warning for premature loopback close');
   assert.equal(closeLog.data?.faultSource, 'loopback_client_closed');
+});
+
+test('piProxy suppresses spurious warnings on proxy.close, surfaces DOMException TimeoutError cleanly, redacts secrets, and logs HTTP error statuses', async (t) => {
+  const previousLogger = getGlobalDiagnosticsLogger();
+  const testLogger = new DiagnosticsLogger({ level: 'debug' });
+  setGlobalDiagnosticsLogger(testLogger);
+  t.after(() => {
+    setGlobalDiagnosticsLogger(previousLogger);
+    registerModelNetworkFetch(undefined);
+  });
+
+  // 1. proxy.close() aborts pending upstream connect and suppresses false loopback_client_closed warning.
+  let observedUpstreamAborted = false;
+  registerModelNetworkFetch(
+    ((_url: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) =>
+      new Promise<Response>((_resolve, reject) => {
+        const sig = init?.signal;
+        const onAbort = () => {
+          observedUpstreamAborted = true;
+          reject(new DOMException('The operation was aborted.', 'AbortError'));
+        };
+        if (sig?.aborted) onAbort();
+        else sig?.addEventListener('abort', onAbort, { once: true });
+      })) as unknown as typeof fetch,
+  );
+
+  const closingProxy = await withLogContext({ runId: 'run-pi-proxy-close-1' }, () =>
+    piProxy({
+      connection: { baseUrl: 'https://example.invalid/v1', protocol: 'openai-chat' } as Connection,
+      modelId: 'deepseek-flash',
+      credentials: { apiKey: 'test-key' },
+      messages: [{ role: 'user', content: 'hi' }],
+      tools: [],
+      sessionMode: 'new_ephemeral',
+      signal: new AbortController().signal,
+      sent() {},
+      accepted() {},
+      delta() {},
+      callTool: async () => {},
+      ask: async () => ({}),
+    }),
+  );
+  const inflightFetch = fetch(closingProxy.baseUrl + '/chat/completions', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ model: 'deepseek-flash', stream: true, messages: [{ role: 'user', content: 'hi' }] }),
+  }).catch(() => {});
+  await new Promise((resolve) => setTimeout(resolve, 25));
+  closingProxy.close();
+  await inflightFetch;
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  assert.equal(observedUpstreamAborted, true, 'Expected proxy.close() to abort in-flight upstream endpoint signal');
+  assert.equal(closingProxy.error(), undefined);
+  assert.equal(testLogger.queryRunLogs('run-pi-proxy-close-1').records.length, 0);
+
+  // 2. DOMException TimeoutError surfaces "TimeoutError" (not legacy numeric code 23) and redacts secrets.
+  const canarySecret = 'sk-proj-canarysecret9876543210abcdef';
+  registerModelNetworkFetch((async () => {
+    throw new DOMException(`Request timed out with Bearer ${canarySecret}`, 'TimeoutError');
+  }) as unknown as typeof fetch);
+
+  const timeoutProxy = await withLogContext({ runId: 'run-pi-timeout-dom-1' }, () =>
+    piProxy({
+      connection: { baseUrl: 'https://example.invalid/v1', protocol: 'openai-chat' } as Connection,
+      modelId: 'deepseek-flash',
+      credentials: { apiKey: 'test-key' },
+      messages: [{ role: 'user', content: 'hi' }],
+      tools: [],
+      sessionMode: 'new_ephemeral',
+      signal: new AbortController().signal,
+      sent() {},
+      accepted() {},
+      delta() {},
+      callTool: async () => {},
+      ask: async () => ({}),
+    }),
+  );
+  t.after(() => timeoutProxy.close());
+
+  await fetch(timeoutProxy.baseUrl + '/chat/completions', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ model: 'deepseek-flash', stream: true, messages: [{ role: 'user', content: 'hi' }] }),
+  })
+    .then((r) => r.text())
+    .catch(() => {});
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  const timeoutDetail = timeoutProxy.errorDetail();
+  assert.equal(timeoutDetail?.reason, 'UPSTREAM_CONNECT_FAILED (TimeoutError)');
+  assert.equal(timeoutDetail?.reason?.includes('23'), false);
+  assert.equal(timeoutDetail?.protocolMessage?.includes(canarySecret), false);
+  assert.match(timeoutDetail?.protocolMessage ?? '', /before response headers/u);
+
+  // 3. Non-2xx upstream status (502) and 200 empty body record structured reason and run-correlated log.
+  registerModelNetworkFetch(
+    (async () =>
+      new Response('bad gateway', {
+        status: 502,
+        headers: { 'Content-Type': 'text/plain' },
+      })) as unknown as typeof fetch,
+  );
+
+  const http502Proxy = await withLogContext({ runId: 'run-pi-http-502-1' }, () =>
+    piProxy({
+      connection: { baseUrl: 'https://example.invalid/v1', protocol: 'openai-chat' } as Connection,
+      modelId: 'deepseek-flash',
+      credentials: { apiKey: 'test-key' },
+      messages: [{ role: 'user', content: 'hi' }],
+      tools: [],
+      sessionMode: 'new_ephemeral',
+      signal: new AbortController().signal,
+      sent() {},
+      accepted() {},
+      delta() {},
+      callTool: async () => {},
+      ask: async () => ({}),
+    }),
+  );
+  t.after(() => http502Proxy.close());
+
+  await fetch(http502Proxy.baseUrl + '/chat/completions', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ model: 'deepseek-flash', stream: true, messages: [{ role: 'user', content: 'hi' }] }),
+  })
+    .then((r) => r.text())
+    .catch(() => {});
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  assert.equal(http502Proxy.error(), 'MODEL_ENDPOINT_FAILED');
+  assert.deepEqual(http502Proxy.errorDetail(), { protocolCode: 502, reason: 'HTTP_502' });
+  const httpLog = testLogger
+    .queryRunLogs('run-pi-http-502-1')
+    .records.find((entry) => entry.scope === 'models:pi-proxy');
+  assert.ok(httpLog, 'Expected models:pi-proxy warning for HTTP 502');
+  assert.equal(httpLog.data?.status, 502);
+
+  registerModelNetworkFetch((async () => new Response(null, { status: 200 })) as unknown as typeof fetch);
+  const emptyBodyProxy = await withLogContext({ runId: 'run-pi-empty-body-1' }, () =>
+    piProxy({
+      connection: { baseUrl: 'https://example.invalid/v1', protocol: 'openai-chat' } as Connection,
+      modelId: 'deepseek-flash',
+      credentials: { apiKey: 'test-key' },
+      messages: [{ role: 'user', content: 'hi' }],
+      tools: [],
+      sessionMode: 'new_ephemeral',
+      signal: new AbortController().signal,
+      sent() {},
+      accepted() {},
+      delta() {},
+      callTool: async () => {},
+      ask: async () => ({}),
+    }),
+  );
+  t.after(() => emptyBodyProxy.close());
+
+  await fetch(emptyBodyProxy.baseUrl + '/chat/completions', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ model: 'deepseek-flash', stream: true, messages: [{ role: 'user', content: 'hi' }] }),
+  })
+    .then((r) => r.text())
+    .catch(() => {});
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  assert.deepEqual(emptyBodyProxy.errorDetail(), { protocolCode: 200, reason: 'EMPTY_UPSTREAM_BODY' });
+});
+
+test('mergePiErrorDetails filters generic gateway bounce text and combines distinct Pi diagnostics', () => {
+  assert.equal(mergePiErrorDetails(undefined, undefined), undefined);
+  assert.deepEqual(
+    mergePiErrorDetails(
+      {
+        reason: 'UPSTREAM_STREAM_INTERRUPTED (ECONNRESET)',
+        protocolMessage: 'Upstream stream interrupted before completion (512 bytes forwarded): ECONNRESET',
+        errorName: 'TypeError',
+      },
+      '502: {"message":"TideHand model gateway rejected the request"}',
+    ),
+    {
+      reason: 'UPSTREAM_STREAM_INTERRUPTED (ECONNRESET)',
+      errorName: 'TypeError',
+      protocolMessage: 'Upstream stream interrupted before completion (512 bytes forwarded): ECONNRESET',
+    },
+  );
+  assert.deepEqual(
+    mergePiErrorDetails(
+      {
+        reason: 'UPSTREAM_STREAM_INTERRUPTED (ECONNRESET)',
+        protocolMessage: 'Upstream stream interrupted: ECONNRESET',
+      },
+      'Premature close',
+    ),
+    {
+      reason: 'UPSTREAM_STREAM_INTERRUPTED (ECONNRESET)',
+      protocolMessage: 'Upstream stream interrupted: ECONNRESET | Premature close',
+    },
+  );
+  assert.deepEqual(mergePiErrorDetails(undefined, 'Request timed out.'), {
+    protocolMessage: 'Request timed out.',
+  });
 });
 
 test('dispatch preserves protocolMessage and reason when wrapping EXECUTION_UNKNOWN', async () => {

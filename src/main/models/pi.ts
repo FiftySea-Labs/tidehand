@@ -93,7 +93,7 @@ export function bridgeSource(
 
 const GENERIC_GATEWAY_ERROR_RE = /TideHand model gateway rejected the request|Model endpoint rejected the request/iu;
 
-function mergePiErrorDetails(
+export function mergePiErrorDetails(
   proxyDetail: PiProxyErrorDetail | undefined,
   assistantErrorMessage: string | undefined,
 ): Data | undefined {

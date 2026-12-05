@@ -262,6 +262,9 @@ interface SummarizedProxyError {
 
 function readErrorCode(value: unknown): string | undefined {
   if (!value || typeof value !== 'object') return undefined;
+  // Ignore legacy numeric DOMException codes (e.g. 23 for TimeoutError, 20 for AbortError)
+  // so readable names like TimeoutError are preferred over opaque integers.
+  if (typeof DOMException !== 'undefined' && value instanceof DOMException) return undefined;
   const code = (value as { code?: unknown }).code;
   if (typeof code === 'string' && code.trim()) return code.trim().slice(0, 64);
   if (typeof code === 'number' && Number.isFinite(code)) return String(code);
@@ -425,12 +428,15 @@ export async function piProxy(input: RuntimeInput, options: PiProxyOptions = {})
   let providerError: string | undefined;
   let providerErrorDetail: PiProxyErrorDetail | undefined;
   let capturedUsage: RunUsage | undefined;
+  let closed = false;
+  const proxyAbort = new AbortController();
+  const upstreamSignal = AbortSignal.any([input.signal, proxyAbort.signal]);
   const server = createServer((request, response) => {
     let requestErrorLogged = false;
     void respond(request, response, () => {
       requestErrorLogged = true;
     }).catch((error: unknown) => {
-      if (pathname(request) === '/' + token + '/' + actionPath && !input.signal.aborted) {
+      if (pathname(request) === '/' + token + '/' + actionPath && !closed && !input.signal.aborted) {
         if (error instanceof HostError) {
           providerError ??= error.code;
         } else {
@@ -439,7 +445,9 @@ export async function piProxy(input: RuntimeInput, options: PiProxyOptions = {})
           if (!requestErrorLogged) {
             const summary = summarizeProxyError(error);
             const codeTag = summary.causeCode ?? summary.errorCode ?? summary.errorName;
-            const reason = codeTag ? `GATEWAY_REQUEST_FAILED (${codeTag})` : 'GATEWAY_REQUEST_FAILED';
+            const reason = redactText(codeTag ? `GATEWAY_REQUEST_FAILED (${codeTag})` : 'GATEWAY_REQUEST_FAILED', {
+              maxLength: 256,
+            });
             const protocolMessage = redactText(`Model gateway request failed: ${summary.summary}`, { maxLength: 512 });
             providerErrorDetail ??= {
               reason,
@@ -485,16 +493,20 @@ export async function piProxy(input: RuntimeInput, options: PiProxyOptions = {})
     if (action === 'tool') {
       const tool = tools.get(String(content.name));
       const id = str(content.id);
-      if (!tool || !id || !started || input.signal.aborted) throw new HostError('MODEL_TOOL_DENIED');
+      if (!tool || !id || !started || closed || input.signal.aborted) throw new HostError('MODEL_TOOL_DENIED');
       let result: unknown;
       let clientDisconnected = false;
       const onClose = () => {
-        if (!response.writableEnded) {
+        if (!response.writableEnded && !closed) {
           clientDisconnected = true;
-          piProxyLogger.warn('Loopback tool bridge client closed before tool completed', {
-            toolName: tool.name,
-            toolCallId: id,
-          });
+          piProxyLogger.warn(
+            'Loopback tool bridge client closed before tool completed',
+            {
+              toolName: tool.name,
+              toolCallId: id,
+            },
+            activeLogContext,
+          );
         }
       };
       response.once('close', onClose);
@@ -665,7 +677,7 @@ export async function piProxy(input: RuntimeInput, options: PiProxyOptions = {})
         consecutiveLocalRecoveries,
         ...(unmatchedTools.length > 0 ? { unmatchedTools } : {}),
       };
-      piProxyLogger.warn('Rejected continuation dispatch: MODEL_DUPLICATE_DISPATCH', details);
+      piProxyLogger.warn('Rejected continuation dispatch: MODEL_DUPLICATE_DISPATCH', details, activeLogContext);
       throw new HostError('MODEL_DUPLICATE_DISPATCH', details);
     }
     input.sent();
@@ -903,7 +915,7 @@ export async function piProxy(input: RuntimeInput, options: PiProxyOptions = {})
 
       let upstream = await endpoint(destination, path, activeCredentials, {
         body: outboundBody,
-        signal: input.signal,
+        signal: upstreamSignal,
         protocol,
         extraHeaders,
       });
@@ -916,7 +928,7 @@ export async function piProxy(input: RuntimeInput, options: PiProxyOptions = {})
             activeCredentials = { ...activeCredentials, ...refreshed };
             upstream = await endpoint(destination, path, activeCredentials, {
               body: outboundBody,
-              signal: input.signal,
+              signal: upstreamSignal,
               protocol,
               extraHeaders,
             });
@@ -934,7 +946,7 @@ export async function piProxy(input: RuntimeInput, options: PiProxyOptions = {})
         const { stream_options: _ignoredStream, prompt_cache_key: _ignoredKey, ...fallbackPayload } = payload;
         upstream = await endpoint(destination, path, activeCredentials, {
           body: JSON.stringify(fallbackPayload),
-          signal: input.signal,
+          signal: upstreamSignal,
           protocol,
         });
       } else if (
@@ -946,7 +958,7 @@ export async function piProxy(input: RuntimeInput, options: PiProxyOptions = {})
         void upstream.body?.cancel();
         upstream = await endpoint(destination, path, activeCredentials, {
           body: JSON.stringify(nativePayloadFallbackBase),
-          signal: input.signal,
+          signal: upstreamSignal,
           protocol,
         });
       }
@@ -976,7 +988,7 @@ export async function piProxy(input: RuntimeInput, options: PiProxyOptions = {})
         rejectionProven = !accepted && [401, 402, 403, 404, 429].includes(upstream.status);
         providerErrorDetail ??= {
           protocolCode: upstream.status,
-          reason: `HTTP_${upstream.status}`,
+          reason: upstream.ok ? 'EMPTY_UPSTREAM_BODY' : `HTTP_${upstream.status}`,
         };
         piProxyLogger.warn(
           'Upstream model endpoint returned error status',
@@ -1055,7 +1067,7 @@ export async function piProxy(input: RuntimeInput, options: PiProxyOptions = {})
         response.off('close', onResponseClose);
       }
     } catch (error) {
-      if (!input.signal.aborted && !(error instanceof HostError)) {
+      if (!closed && !input.signal.aborted && !(error instanceof HostError)) {
         providerError ??= 'EXECUTION_UNKNOWN';
         const faultSource =
           streamStage === 'upstream_connect'
@@ -1069,7 +1081,7 @@ export async function piProxy(input: RuntimeInput, options: PiProxyOptions = {})
         const primaryError = upstreamStreamError ?? error;
         const summary = summarizeProxyError(primaryError);
         const codeTag = summary.causeCode ?? summary.errorCode ?? summary.errorName;
-        const reason =
+        const rawReason =
           faultSource === 'upstream_connect_error'
             ? codeTag
               ? `UPSTREAM_CONNECT_FAILED (${codeTag})`
@@ -1081,6 +1093,7 @@ export async function piProxy(input: RuntimeInput, options: PiProxyOptions = {})
               : codeTag
                 ? `UPSTREAM_STREAM_INTERRUPTED (${codeTag})`
                 : 'UPSTREAM_STREAM_INTERRUPTED';
+        const reason = redactText(rawReason, { maxLength: 256 });
         const protocolMessage = redactText(
           faultSource === 'upstream_connect_error'
             ? `Upstream model request failed before response headers: ${summary.summary}`
@@ -1146,6 +1159,8 @@ export async function piProxy(input: RuntimeInput, options: PiProxyOptions = {})
     rejectedBeforeExecution: () => rejectionProven,
     usage: () => capturedUsage,
     close() {
+      closed = true;
+      proxyAbort.abort();
       server.close();
       server.closeAllConnections();
     },
