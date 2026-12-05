@@ -222,13 +222,18 @@ export function McpAppFrame(props: {
   window.addEventListener('message', onMessage);
   onCleanup(() => window.removeEventListener('message', onMessage));
 
+  const appTitle = () => {
+    const label = props.block.toolLabel?.trim();
+    return label ? `${props.block.serverName} · ${label}` : props.block.serverName;
+  };
+
   return (
-    <section class="mcp-app-card" aria-label={`${props.block.serverName} · ${props.block.toolLabel}`}>
+    <section class="mcp-app-card" aria-label={appTitle()}>
       <div class="mcp-app-head">
         <span class="mcp-app-title">
           <Icon name="plug" />
           <strong>{props.block.serverName}</strong>
-          <span class="muted">· {props.block.toolLabel}</span>
+          <Show when={props.block.toolLabel?.trim()}>{(label) => <span class="muted">· {label()}</span>}</Show>
         </span>
         <div class="mcp-app-actions">
           <span class="mcp-app-badge">MCP App</span>
@@ -243,7 +248,7 @@ export function McpAppFrame(props: {
           <iframe
             ref={inlineIframeRef}
             class="mcp-app-iframe"
-            title={`${props.block.serverName} · ${props.block.toolLabel}`}
+            title={appTitle()}
             sandbox="allow-scripts"
             referrerpolicy="no-referrer"
             style={{ height: `${height()}px` }}
@@ -254,15 +259,11 @@ export function McpAppFrame(props: {
 
       <Show when={expanded() && sandboxUrl()}>
         {(url) => (
-          <Modal
-            title={`${props.block.serverName} · ${props.block.toolLabel}`}
-            class="modal-wide"
-            onClose={() => setExpanded(false)}
-          >
+          <Modal title={appTitle()} class="modal-wide" onClose={() => setExpanded(false)}>
             <iframe
               ref={modalIframeRef}
               class="mcp-app-iframe mcp-app-iframe-modal"
-              title={`${props.block.serverName} · ${props.block.toolLabel}`}
+              title={appTitle()}
               sandbox="allow-scripts"
               referrerpolicy="no-referrer"
               src={url()}

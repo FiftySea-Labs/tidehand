@@ -226,6 +226,37 @@ export function FlowCanvas(props: {
     return nodeHeights()[stepId] ?? FLOW_NODE_HEIGHT;
   }
 
+  const nodeHeightObservers = new Map<string, ResizeObserver>();
+  createEffect(
+    () => steps().map((step) => step.id),
+    (stepIds) => {
+      const activeIds = new Set(stepIds);
+      let removedAny = false;
+      for (const [stepId, ro] of nodeHeightObservers.entries()) {
+        if (!activeIds.has(stepId)) {
+          ro.disconnect();
+          nodeHeightObservers.delete(stepId);
+          removedAny = true;
+        }
+      }
+      if (removedAny) {
+        setNodeHeights((prev) => {
+          const next: Record<string, number> = {};
+          for (const [id, height] of Object.entries(prev)) {
+            if (activeIds.has(id)) next[id] = height;
+          }
+          return next;
+        });
+      }
+    },
+  );
+  onCleanup(() => {
+    for (const ro of nodeHeightObservers.values()) {
+      ro.disconnect();
+    }
+    nodeHeightObservers.clear();
+  });
+
   function observeNodeHeight(stepId: string, el: HTMLDivElement) {
     const update = () => {
       const h = Math.round(el.offsetHeight);
@@ -235,9 +266,10 @@ export function FlowCanvas(props: {
     };
     update();
     if (typeof ResizeObserver === 'undefined') return;
+    nodeHeightObservers.get(stepId)?.disconnect();
     const ro = new ResizeObserver(update);
     ro.observe(el);
-    onCleanup(() => ro.disconnect());
+    nodeHeightObservers.set(stepId, ro);
   }
 
   function commit(nextSteps: FlowStep[], nextEdges: FlowEdge[], recordUndo = true) {

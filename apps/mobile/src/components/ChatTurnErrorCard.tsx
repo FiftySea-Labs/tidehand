@@ -105,7 +105,7 @@ export const ChatTurnErrorCard = React.memo(function ChatTurnErrorCard(props: {
         style={[
           styles.card,
           {
-            backgroundColor: theme.colors.quiet,
+            backgroundColor: theme.colors.surfaceL2,
             borderColor: theme.colors.border,
           },
         ]}
@@ -139,13 +139,13 @@ export const ChatTurnErrorCard = React.memo(function ChatTurnErrorCard(props: {
               style={[
                 styles.primaryBtn,
                 {
-                  backgroundColor: theme.colors.action,
+                  backgroundColor: theme.colors.ctaNeutral,
                   opacity: props.retrying ? 0.55 : 1,
                 },
               ]}
             >
-              <Reicon name="refresh" color={theme.colors.onAction} size={13} boxSize={14} />
-              <Text style={[styles.primaryBtnText, { color: theme.colors.onAction }]}>
+              <Reicon name="refresh" color={theme.colors.onCtaNeutral} size={13} boxSize={14} />
+              <Text style={[styles.primaryBtnText, { color: theme.colors.onCtaNeutral }]}>
                 {tMobile(language, 'common.action.retry')}
               </Text>
             </Pressable>
@@ -186,8 +186,7 @@ export const ChatTurnErrorCard = React.memo(function ChatTurnErrorCard(props: {
             style={[
               styles.techBox,
               {
-                backgroundColor: theme.colors.surface,
-                borderColor: theme.colors.border,
+                borderTopColor: theme.colors.border,
               },
             ]}
           >
@@ -309,15 +308,14 @@ const styles = StyleSheet.create({
     fontWeight: '500',
   },
   techBox: {
-    borderRadius: 10,
-    borderWidth: StyleSheet.hairlineWidth,
-    paddingHorizontal: 11,
-    paddingVertical: 9,
+    borderTopWidth: StyleSheet.hairlineWidth,
+    paddingTop: 10,
     gap: 8,
   },
   techLine: {
     fontSize: 11.5,
     lineHeight: 17,
+    fontVariant: ['tabular-nums'],
   },
   techFoot: {
     flexDirection: 'row',

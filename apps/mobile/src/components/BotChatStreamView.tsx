@@ -139,13 +139,11 @@ const BotChatMessageRow = React.memo(function BotChatMessageRow(props: {
       <Pressable onLongPress={() => props.onLongPress(msg)} style={styles.messageRow}>
         <View
           style={{
-            borderRadius: 14,
-            borderWidth: StyleSheet.hairlineWidth,
-            borderColor: theme.colors.border,
-            backgroundColor: theme.colors.quiet,
-            paddingHorizontal: 14,
-            paddingVertical: 10,
-            gap: 6,
+            borderLeftWidth: 2,
+            borderLeftColor: isErr ? theme.colors.danger : theme.colors.fieldBorder,
+            paddingLeft: 12,
+            paddingVertical: 3,
+            gap: 5,
           }}
         >
           <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>

@@ -2,7 +2,6 @@ import { createSignal, For, Show } from 'solid-js';
 import type { TurnChangeActionResult, TurnChangeSetSummary } from '../../../shared/host';
 import { createHostAction, invoke, refreshHostViews } from '../../app/host';
 import { usePreferences } from '../../i18n/preferences';
-import { Action } from '../../ui/components';
 import { Icon } from '../../ui/icons';
 import { ErrorNotice } from '../../ui/live';
 
@@ -82,11 +81,13 @@ export function TurnChangesCard(props: {
 
         <div class="turn-changes-actions">
           <Show when={props.changeSet.isReversible && !props.disabled}>
-            <Action disabled={action.pending()} onClick={toggleUndoReapply}>
+            <button type="button" class="turn-changes-undo-btn" disabled={action.pending()} onClick={toggleUndoReapply}>
               {isUndone() ? t('desktop.execution.reapply') : t('desktop.execution.undo')}
-            </Action>
+            </button>
           </Show>
-          <Action onClick={() => props.onInspectDiff(props.changeSet)}>{t('desktop.execution.diff')}</Action>
+          <button type="button" class="turn-changes-diff-btn" onClick={() => props.onInspectDiff(props.changeSet)}>
+            {t('desktop.execution.diff')}
+          </button>
         </div>
       </div>
 

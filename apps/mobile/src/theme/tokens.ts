@@ -50,9 +50,24 @@ export interface MobileStatusTokens {
   danger: string;
   dangerBg: string;
   dangerFg: string;
+  /** High-contrast foreground text placed directly on a solid `danger` fill (e.g., armed high-risk CTA). */
+  onDanger: string;
   info: string;
   infoBg: string;
   infoFg: string;
+}
+
+export interface MobileConversationTokens {
+  /** Theme-aware neutral inverse primary CTA fill inside conversation cards. */
+  ctaNeutral: string;
+  /** High-contrast foreground text on `ctaNeutral`. */
+  onCtaNeutral: string;
+  /** Calm L2 content container surface (errors, turn changes, code/diff). */
+  surfaceL2: string;
+  /** Elevated L3 decision card surface (approvals, structured inputs). */
+  surfaceL3: string;
+  /** Restrained crimson border for Step-1 high-risk confirmation buttons. */
+  dangerBorderSoft: string;
 }
 
 export interface MobileTheme {
@@ -62,7 +77,7 @@ export interface MobileTheme {
   density: MobileDensityPreset;
   highContrastBoost: boolean;
   reduceMotion: boolean;
-  colors: MobileSurfaceTokens & MobileAccentTokens & MobileStatusTokens;
+  colors: MobileSurfaceTokens & MobileAccentTokens & MobileStatusTokens & MobileConversationTokens;
   avatarTones: Readonly<Record<AvatarToneId, AvatarTonePalette>>;
   avatarRings: {
     thinking: string;
@@ -324,6 +339,7 @@ export const MOBILE_STATUS_COLORS: Record<MobileColorScheme, MobileStatusTokens>
     danger: '#c52d28',
     dangerBg: '#fdeceb',
     dangerFg: '#9e211d',
+    onDanger: '#ffffff',
     info: '#1d5fd6',
     infoBg: '#eaf1fe',
     infoFg: '#174aa8',
@@ -338,6 +354,7 @@ export const MOBILE_STATUS_COLORS: Record<MobileColorScheme, MobileStatusTokens>
     danger: '#ff817a',
     dangerBg: '#3a1c1b',
     dangerFg: '#ffb2ad',
+    onDanger: '#0b120e',
     info: '#7eb6ff',
     infoBg: '#192a42',
     infoFg: '#b2d4ff',
@@ -384,6 +401,20 @@ export function resolveMobileTheme(options: {
         }
     : baseSurface;
 
+  const effectiveHighContrast = highContrastBoost || options.presetId === 'high-contrast';
+  const statusColors = MOBILE_STATUS_COLORS[scheme];
+  const conversationTokens: MobileConversationTokens = {
+    ctaNeutral: boostedSurface.text,
+    onCtaNeutral: scheme === 'dark' ? boostedSurface.surface : '#ffffff',
+    surfaceL2: mixMobileHex(boostedSurface.surface, boostedSurface.quiet, 0.55),
+    surfaceL3: boostedSurface.raised,
+    dangerBorderSoft: effectiveHighContrast
+      ? statusColors.danger
+      : scheme === 'dark'
+        ? 'rgba(255, 129, 122, 0.42)'
+        : 'rgba(197, 45, 40, 0.34)',
+  };
+
   return {
     scheme,
     presetId: options.presetId,
@@ -394,7 +425,8 @@ export function resolveMobileTheme(options: {
     colors: {
       ...boostedSurface,
       ...MOBILE_ACCENTS[accentId][scheme],
-      ...MOBILE_STATUS_COLORS[scheme],
+      ...statusColors,
+      ...conversationTokens,
     },
     avatarTones: AVATAR_TONE_PALETTES[scheme],
     avatarRings:
@@ -422,6 +454,23 @@ export function resolveMobileTheme(options: {
     space: MOBILE_DENSITY_SPACE[density],
     radius: { sm: 8, md: 12, lg: 18, xl: 24, pill: 9999 },
   };
+}
+
+export function mixMobileHex(hexA: string, hexB: string, weightB: number): string {
+  const cleanA = hexA.replace('#', '');
+  const cleanB = hexB.replace('#', '');
+  if (!/^[0-9a-fA-F]{6}$/.test(cleanA) || !/^[0-9a-fA-F]{6}$/.test(cleanB)) return hexA;
+  const a = Number.parseInt(cleanA, 16);
+  const b = Number.parseInt(cleanB, 16);
+  const t = Math.max(0, Math.min(1, weightB));
+  const blend = (shift: number) => {
+    const ca = (a >> shift) & 255;
+    const cb = (b >> shift) & 255;
+    return Math.round(ca + (cb - ca) * t)
+      .toString(16)
+      .padStart(2, '0');
+  };
+  return `#${blend(16)}${blend(8)}${blend(0)}`;
 }
 
 export function hexContrastRatio(fgHex: string, bgHex: string): number {

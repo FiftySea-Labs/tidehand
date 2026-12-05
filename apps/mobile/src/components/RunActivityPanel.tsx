@@ -107,7 +107,7 @@ export const RunActivityPanel = React.memo(function RunActivityPanel(props: {
     : translateMobile(props.language, 'chatThinking');
 
   return (
-    <View style={[styles.wrap, { backgroundColor: theme.colors.quiet, borderColor: theme.colors.border }]}>
+    <View style={styles.wrap}>
       <Pressable
         onPress={() => setUserOverride(expanded ? 'collapsed' : 'expanded')}
         style={styles.header}
@@ -121,13 +121,13 @@ export const RunActivityPanel = React.memo(function RunActivityPanel(props: {
           {props.active ? (
             <StreamingIndicator compact label={summaryLabel} />
           ) : (
-            <Text style={{ color: theme.colors.textSecondary, fontSize: 12.5, fontWeight: '600' }}>{summaryLabel}</Text>
+            <Text style={{ color: theme.colors.muted, fontSize: 12.5, fontWeight: '500' }}>{summaryLabel}</Text>
           )}
         </View>
       </Pressable>
 
       {expanded ? (
-        <View style={[styles.body, { borderTopColor: theme.colors.border }]}>
+        <View style={[styles.body, { borderLeftColor: theme.colors.border }]}>
           {hasReasoning ? (
             <View style={styles.reasoningBoxWrap}>
               <ScrollView
@@ -142,9 +142,7 @@ export const RunActivityPanel = React.memo(function RunActivityPanel(props: {
                 scrollEventThrottle={32}
                 style={{ maxHeight: isLiveThinking ? 120 : 280 }}
               >
-                <Text style={{ color: theme.colors.muted, fontSize: 12.5, lineHeight: 19, fontStyle: 'italic' }}>
-                  {trimmedReasoning}
-                </Text>
+                <Text style={{ color: theme.colors.muted, fontSize: 13, lineHeight: 20 }}>{trimmedReasoning}</Text>
               </ScrollView>
 
               {isLiveThinking && !pinnedToBottom && hasOverflow ? (
@@ -201,17 +199,13 @@ export const RunActivityPanel = React.memo(function RunActivityPanel(props: {
 
 const styles = StyleSheet.create({
   wrap: {
-    borderWidth: StyleSheet.hairlineWidth,
-    borderRadius: 14,
-    borderCurve: 'continuous',
-    overflow: 'hidden',
+    gap: 4,
   },
   header: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    paddingHorizontal: 12,
-    paddingVertical: 9,
+    paddingVertical: 4,
   },
   headerLeft: {
     flexDirection: 'row',
@@ -221,9 +215,10 @@ const styles = StyleSheet.create({
     minWidth: 0,
   },
   body: {
-    borderTopWidth: StyleSheet.hairlineWidth,
-    paddingHorizontal: 12,
-    paddingVertical: 10,
+    borderLeftWidth: 1.5,
+    marginLeft: 7,
+    paddingLeft: 12,
+    paddingVertical: 4,
     gap: 8,
   },
   reasoningBoxWrap: {

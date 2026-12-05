@@ -49,8 +49,10 @@ export function SwitchOfferBanner(props: { run: Run; onSwitched?: (runId: string
       {(current) => (
         <div class="switch-offer-banner" role="region" aria-label={t('desktop.operations.oneTimeSwitchSuggestion')}>
           <div class="switch-offer-copy">
-            <strong>
+            <span class="switch-offer-lead">
               {t('desktop.operations.autoFallbackIsOffNext', { routeName: current().routeName })}
+            </span>
+            <strong class="switch-offer-target">
               {current().candidate.modelName} · {current().candidate.connectionName}
             </strong>
             <small class="muted">
