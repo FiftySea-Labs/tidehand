@@ -1,4 +1,11 @@
-import { classifyInlineLink, COLLAPSED_CODE_LINES, type InlineLinkKind, LONG_CODE_LINES } from '@tidehand/composer-kit';
+import {
+  classifyInlineLink,
+  COLLAPSED_CODE_LINES,
+  getFileVisualKind,
+  LONG_CODE_LINES,
+  parseMentionTokens,
+  type MentionKind,
+} from '@tidehand/composer-kit';
 import { createEffect, createMemo, createSignal, For, Show } from 'solid-js';
 import { Marked, type Token, type Tokens } from 'marked';
 import markedCjkFriendly from 'marked-cjk-friendly';
@@ -16,6 +23,7 @@ import { parseA2uiText, type A2uiUserAction } from './a2ui';
 import { A2uiCard } from './A2uiCard';
 import { HtmlArtifactFrame } from './HtmlArtifactFrame';
 import { InlineChartBlock } from './InlineChartBlock';
+import { inlineLinkVisualSvg, mentionKindSvg } from '../icons/web-brand-icons';
 import { extractRemoteImageHost, isExternalRemoteImageUrl } from './RemoteImageGate';
 
 const LONG_MESSAGE_COLLAPSE_CHARS = 20_000;
@@ -128,9 +136,14 @@ function safeHref(raw: string | null | undefined): string | undefined {
  */
 function renderMathPlaceholders(source: string): { text: string; tokens: Map<string, string> } {
   const tokens = new Map<string, string>();
+  if (!source.includes('$')) return { text: source, tokens };
+  let mathPrefix = 'TIDEHANDMATH';
+  while (source.includes(mathPrefix)) mathPrefix += 'X';
+  let codePrefix = 'TIDEHANDCODE';
+  while (source.includes(codePrefix)) codePrefix += 'X';
   let seq = 0;
   const hold = (latex: string, displayMode: boolean) => {
-    const key = `TIDEHANDMATH${seq++}END`;
+    const key = `${mathPrefix}${seq++}END`;
     try {
       tokens.set(key, katex.renderToString(latex.trim(), { displayMode, throwOnError: false, strict: 'ignore' }));
     } catch {
@@ -143,7 +156,7 @@ function renderMathPlaceholders(source: string): { text: string; tokens: Map<str
   const codeSpans: string[] = [];
   let text = source.replace(/`+[^`\n]+`+/g, (match) => {
     const idx = codeSpans.push(match) - 1;
-    return `TIDEHANDCODE${idx}END`;
+    return `${codePrefix}${idx}END`;
   });
 
   // Block math: $$...$$
@@ -151,35 +164,69 @@ function renderMathPlaceholders(source: string): { text: string; tokens: Map<str
   // Inline math: $...$ (must not start/end with space, avoids currency like "$5 and $10").
   text = text.replace(/(?<!\\)\$([^\s$](?:[^$\n]*?[^\s$])?)\$/g, (_, expr: string) => hold(expr, false));
 
-  text = text.replace(/TIDEHANDCODE(\d+)END/g, (_, idx: string) => codeSpans[Number(idx)] ?? '');
+  text = text.replace(new RegExp(`${codePrefix}(\\d+)END`, 'g'), (_, idx: string) => codeSpans[Number(idx)] ?? '');
   return { text, tokens };
 }
 
 const REMOTE_IMAGE_LOAD_LABEL_TOKEN = '__TIDEHAND_REMOTE_IMG_LOAD_LABEL__';
 
-function inlineLinkIconSvg(kind: InlineLinkKind): string {
-  const attrs =
-    'class="md-link-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"';
-  switch (kind) {
-    case 'github_pr':
-      return `<svg ${attrs}><circle cx="4.5" cy="4" r="1.5"/><circle cx="4.5" cy="12" r="1.5"/><circle cx="11.5" cy="12" r="1.5"/><path d="M4.5 5.5v5M8.5 4h1.5A1.5 1.5 0 0 1 11.5 5.5v5M9.5 2.5L8 4l1.5 1.5"/></svg>`;
-    case 'github_issue':
-      return `<svg ${attrs}><circle cx="8" cy="8" r="5.75"/><circle cx="8" cy="8" r="1.25" fill="currentColor" stroke="none"/></svg>`;
-    case 'code_file':
-      return `<svg ${attrs}><path d="M9.5 2H4.5A1.5 1.5 0 0 0 3 3.5v9A1.5 1.5 0 0 0 4.5 14h7a1.5 1.5 0 0 0 1.5-1.5V5.5L9.5 2z"/><path d="M6.5 9.8L5.1 8.4 6.5 7M9.5 7l1.4 1.4-1.4 1.4"/></svg>`;
-    case 'doc_file':
-      return `<svg ${attrs}><path d="M9.5 2H4.5A1.5 1.5 0 0 0 3 3.5v9A1.5 1.5 0 0 0 4.5 14h7a1.5 1.5 0 0 0 1.5-1.5V5.5L9.5 2z"/><path d="M5.5 7.5h5M5.5 10.5h3.5"/></svg>`;
-    case 'pdf_file':
-      return `<svg ${attrs}><path d="M9.5 2H4.5A1.5 1.5 0 0 0 3 3.5v9A1.5 1.5 0 0 0 4.5 14h7a1.5 1.5 0 0 0 1.5-1.5V5.5L9.5 2z"/><path d="M9.25 2.25V5.5h3.25M5.5 10.5h5"/></svg>`;
-    case 'folder':
-      return `<svg ${attrs}><path d="M2.25 4.5A1.5 1.5 0 0 1 3.75 3h2.4l1.35 1.5h4.75a1.5 1.5 0 0 1 1.5 1.5v5.5a1.5 1.5 0 0 1-1.5 1.5h-8.5a1.5 1.5 0 0 1-1.5-1.5v-7z"/></svg>`;
-    case 'flow_entity':
-      return `<svg ${attrs}><circle cx="4.5" cy="4.25" r="1.5"/><circle cx="11.5" cy="11.75" r="1.5"/><path d="M6 4.25h2.25a2 2 0 0 1 2 2V9.5"/><path d="M9.5 8.5L10.25 10l1.25-.75"/></svg>`;
-    case 'mail':
-      return `<svg ${attrs}><rect x="2.25" y="3.5" width="11.5" height="9" rx="1.5"/><path d="M2.75 4.5L8 8.4l5.25-3.9"/></svg>`;
-    default:
-      return `<svg ${attrs}><circle cx="8" cy="8" r="5.75"/><path d="M2.5 8h11M8 2.25A8.8 8.8 0 0 1 10.25 8 8.8 8.8 0 0 1 8 13.75 8.8 8.8 0 0 1 5.75 8 8.8 8.8 0 0 1 8 2.25z"/></svg>`;
+function renderStructuredMentionHtml(kind: MentionKind, id: string, label: string): string {
+  const fileVisual =
+    kind === 'attachment'
+      ? getFileVisualKind({ name: label || id })
+      : kind === 'file'
+        ? getFileVisualKind({ name: id || label })
+        : undefined;
+  const iconSvg = mentionKindSvg(kind, fileVisual, 'md-link-icon');
+  const display = kind === 'all' ? '@all' : `@${label}`;
+  const titleAttr = id && id !== label && kind !== 'all' ? ` title="${escapeHtml(id)}"` : '';
+  const interactive = (kind === 'file' || kind === 'dir' || kind === 'flow' || kind === 'bot') && Boolean(id);
+  const dataAttrs =
+    (kind === 'file' || kind === 'dir') && id
+      ? ` role="link" tabindex="0" data-copy-path="${escapeHtml(id)}"`
+      : kind === 'flow' && id
+        ? ` role="link" tabindex="0" data-internal-route="${escapeHtml(`flows/${id}`)}"`
+        : kind === 'bot' && id
+          ? ` role="link" tabindex="0" data-internal-route="${escapeHtml(`bots/${id}`)}"`
+          : '';
+  const fileClass = fileVisual ? ` is-file-${fileVisual}` : '';
+  const interactiveClass = interactive ? ' is-interactive' : '';
+  return `<span class="mention-chip mention-chip-${kind} is-${kind}${fileClass}${interactiveClass}" data-mention-kind="${kind}"${dataAttrs}${titleAttr}>${iconSvg}<span class="mention-chip-label">${escapeHtml(display)}</span></span>`;
+}
+
+/**
+ * Extracts structured `@[Label](kind:id)` mention tokens outside inline code spans
+ * so assistant/quoted Markdown prose renders matching clipboard-safe typed chips.
+ */
+function renderMentionPlaceholders(source: string): { text: string; tokens: Map<string, string> } {
+  const tokens = new Map<string, string>();
+  if (!source.includes('@[')) return { text: source, tokens };
+  let mentionPrefix = 'TIDEHANDMENTION';
+  while (source.includes(mentionPrefix)) mentionPrefix += 'X';
+  let codePrefix = 'TIDEHANDMCODE';
+  while (source.includes(codePrefix)) codePrefix += 'X';
+  const codeSpans: string[] = [];
+  let text = source.replace(/`+[^`\n]+`+/g, (match) => {
+    const idx = codeSpans.push(match) - 1;
+    return `${codePrefix}${idx}END`;
+  });
+  const parsed = parseMentionTokens(text);
+  if (parsed.length > 0) {
+    let out = '';
+    let cursor = 0;
+    let seq = 0;
+    for (const tok of parsed) {
+      if (tok.start > cursor) out += text.slice(cursor, tok.start);
+      const key = `${mentionPrefix}${seq++}END`;
+      tokens.set(key, renderStructuredMentionHtml(tok.kind, tok.id, tok.label));
+      out += key;
+      cursor = tok.end;
+    }
+    if (cursor < text.length) out += text.slice(cursor);
+    text = out;
   }
+  text = text.replace(new RegExp(`${codePrefix}(\\d+)END`, 'g'), (_, idx: string) => codeSpans[Number(idx)] ?? '');
+  return { text, tokens };
 }
 
 function tokensContainImage(tokens: readonly Token[] | undefined): boolean {
@@ -246,32 +293,41 @@ export function createMarkdownParser(allowRemoteImages: boolean): Marked {
         const classified = classifyInlineLink(token.href, plainLabel);
         if (!classified) return `<span>${richLabel}</span>`;
 
-        const iconSvg = inlineLinkIconSvg(classified.kind);
+        const iconSvg = inlineLinkVisualSvg(classified);
         const tooltip = token.title || classified.copyPath || classified.href || classified.internalRoute || '';
         const titleAttr = tooltip ? ` title="${escapeHtml(tooltip)}"` : '';
         const suffixClass = classified.suffix?.startsWith(':') ? 'md-link-suffix is-line' : 'md-link-suffix';
         const suffixHtml = classified.suffix
           ? `<span class="${suffixClass}">${escapeHtml(classified.suffix)}</span>`
           : '';
+        const extraClasses = [
+          `is-${classified.kind}`,
+          classified.webBrand ? `is-brand-${classified.webBrand}` : '',
+          classified.githubSubkind ? `is-gh-${classified.githubSubkind}` : '',
+          classified.fileVisualKind ? `is-file-${classified.fileVisualKind}` : '',
+        ]
+          .filter(Boolean)
+          .join(' ');
+        const brandAttr = classified.webBrand ? ` data-web-brand="${classified.webBrand}"` : '';
 
         if (classified.style === 'prose') {
           const proseBody = classified.isBareUrl ? escapeHtml(classified.displayText) : richLabel;
           const hrefAttr = classified.href ? ` href="${escapeHtml(classified.href)}"` : '';
-          return `<a${hrefAttr} target="_blank" rel="noopener noreferrer" class="md-link md-link-prose is-${classified.kind}"${titleAttr}>${iconSvg}<span class="md-link-prose-label">${proseBody}</span></a>`;
+          return `<a${hrefAttr} target="_blank" rel="noopener noreferrer" class="md-link md-link-prose ${extraClasses}"${brandAttr}${titleAttr}>${iconSvg}<span class="md-link-prose-label">${proseBody}</span></a>`;
         }
 
         const chipInner = `${iconSvg}<span class="md-link-chip-label">${escapeHtml(classified.displayText)}</span>${suffixHtml}`;
 
         if (classified.action === 'internal_route' && classified.internalRoute) {
-          return `<a href="#/${escapeHtml(classified.internalRoute)}" data-internal-route="${escapeHtml(classified.internalRoute)}" class="md-link md-link-chip is-${classified.kind}"${titleAttr}>${chipInner}</a>`;
+          return `<a href="#/${escapeHtml(classified.internalRoute)}" data-internal-route="${escapeHtml(classified.internalRoute)}" class="md-link md-link-chip ${extraClasses}"${titleAttr}>${chipInner}</a>`;
         }
 
         if (classified.action === 'copy_path' && classified.copyPath) {
-          return `<span role="link" tabindex="0" data-copy-path="${escapeHtml(classified.copyPath)}" class="md-link md-link-chip md-link-local is-${classified.kind}"${titleAttr}>${chipInner}</span>`;
+          return `<span role="link" tabindex="0" data-copy-path="${escapeHtml(classified.copyPath)}" class="md-link md-link-chip md-link-local ${extraClasses}"${titleAttr}>${chipInner}</span>`;
         }
 
         if (!classified.href) return `<span>${richLabel}</span>`;
-        return `<a href="${escapeHtml(classified.href)}" target="_blank" rel="noopener noreferrer" class="md-link md-link-chip is-${classified.kind}"${titleAttr}>${chipInner}</a>`;
+        return `<a href="${escapeHtml(classified.href)}" target="_blank" rel="noopener noreferrer" class="md-link md-link-chip ${extraClasses}"${brandAttr}${titleAttr}>${chipInner}</a>`;
       },
       table(token: Tokens.Table) {
         const header = token.header
@@ -452,14 +508,20 @@ function renderProseHtml(text: string, allowRemoteImages: boolean, loadImageLabe
     return cached;
   }
   proseCacheMisses += 1;
-  const { text: withPlaceholders, tokens } = renderMathPlaceholders(text);
+  // Extract structured mentions BEFORE math so file paths containing multiple `$`
+  // characters (e.g. `src/routes/$org/$id.tsx`) are never rewritten as KaTeX spans.
+  const { text: withMentions, tokens: mentionTokens } = renderMentionPlaceholders(text);
+  const { text: withPlaceholders, tokens: mathTokens } = renderMathPlaceholders(withMentions);
   const parser = allowRemoteImages ? markdownParserAllowed : markdownParserBlocked;
   let html = parser.parse(withPlaceholders, { async: false }) as string;
   if (!allowRemoteImages && html.includes(REMOTE_IMAGE_LOAD_LABEL_TOKEN)) {
     html = html.replaceAll(REMOTE_IMAGE_LOAD_LABEL_TOKEN, escapeHtml(loadImageLabel));
   }
-  for (const [key, rendered] of tokens) {
+  for (const [key, rendered] of mathTokens) {
     // Use a replacer callback so `$&`, `$$`, `` $` ``, and `$'` inside rendered KaTeX are inserted verbatim.
+    html = html.replaceAll(key, () => rendered);
+  }
+  for (const [key, rendered] of mentionTokens) {
     html = html.replaceAll(key, () => rendered);
   }
   lruSet(proseHtmlCache, cacheKey, html, PROSE_CACHE_LIMIT);
@@ -750,19 +812,23 @@ export function MarkdownContent(props: {
       .catch(() => {});
   }
 
+  function navigateInternalRoute(internalRoute: string) {
+    const flowRunMatch = /^flows\/[^/]+\/runs\/([^/]+)$/.exec(internalRoute);
+    const desktopCandidate = flowRunMatch ? `runs/${flowRunMatch[1]}` : internalRoute;
+    const normalized = normalizeDesktopNavigationTarget(desktopCandidate);
+    if (normalized) go(normalized);
+  }
+
   function handleProseClick(event: MouseEvent) {
     const target = event.target as HTMLElement | null;
+    const internalEl = target?.closest<HTMLElement>('[data-internal-route]');
+    if (internalEl?.dataset.internalRoute) {
+      event.preventDefault();
+      navigateInternalRoute(internalEl.dataset.internalRoute);
+      return;
+    }
     const anchor = target?.closest<HTMLAnchorElement>('a[href]');
     if (anchor) {
-      const internalRoute = anchor.dataset.internalRoute;
-      if (internalRoute) {
-        event.preventDefault();
-        const flowRunMatch = /^flows\/[^/]+\/runs\/([^/]+)$/.exec(internalRoute);
-        const desktopCandidate = flowRunMatch ? `runs/${flowRunMatch[1]}` : internalRoute;
-        const normalized = normalizeDesktopNavigationTarget(desktopCandidate);
-        if (normalized) go(normalized);
-        return;
-      }
       const safeUrl = safeHref(anchor.getAttribute('href'));
       event.preventDefault();
       if (!safeUrl) return;
@@ -794,6 +860,12 @@ export function MarkdownContent(props: {
   function handleProseKeyDown(event: KeyboardEvent) {
     if (event.key !== 'Enter' && event.key !== ' ') return;
     const target = event.target as HTMLElement | null;
+    const internalEl = target?.closest<HTMLElement>('[data-internal-route]');
+    if (internalEl?.dataset.internalRoute) {
+      event.preventDefault();
+      navigateInternalRoute(internalEl.dataset.internalRoute);
+      return;
+    }
     const localChip = target?.closest<HTMLElement>('[data-copy-path]');
     if (localChip?.dataset.copyPath) {
       event.preventDefault();

@@ -3,7 +3,13 @@
  * and wire serialization for Desktop (`<textarea>`) and Mobile (`<TextInput>`).
  */
 
-import { collectUniqueContextRefs, formatMentionToken, type MentionKind, type StructuredContextRef } from './wire';
+import {
+  collectUniqueContextRefs,
+  formatMentionToken,
+  parseMentionTokens,
+  type MentionKind,
+  type StructuredContextRef,
+} from './wire';
 
 export interface TrackedDraftMention {
   kind: MentionKind;
@@ -300,4 +306,81 @@ export function splitDraftDisplaySegments(
     segments.push({ kind: 'text', text: text.slice(cursor) });
   }
   return segments;
+}
+
+/**
+ * Removes any tracked inline `attachment` mention spans whose IDs are no longer
+ * present in `validAttachmentIds` (e.g. after deleting a staged attachment chip).
+ */
+export function pruneTrackedAttachmentMentions(
+  text: string,
+  tracked: readonly TrackedDraftMention[],
+  validAttachmentIds: ReadonlySet<string>,
+): { text: string; tracked: TrackedDraftMention[]; changed: boolean } {
+  const orphans = tracked
+    .filter((item) => item.kind === 'attachment' && !validAttachmentIds.has(item.id) && isTrackedSpanIntact(text, item))
+    .sort((a, b) => b.start - a.start);
+  if (orphans.length === 0) {
+    return { text, tracked: [...tracked], changed: false };
+  }
+  let nextText = text;
+  let nextTracked: TrackedDraftMention[] = [...tracked];
+  for (const orphan of orphans) {
+    const hasTrailingSpace = nextText[orphan.end] === ' ';
+    const removeEnd = hasTrailingSpace ? orphan.end + 1 : orphan.end;
+    const removedLen = removeEnd - orphan.start;
+    nextText = `${nextText.slice(0, orphan.start)}${nextText.slice(removeEnd)}`;
+    nextTracked = nextTracked
+      .filter((item) => !(item.start === orphan.start && item.end === orphan.end))
+      .map((item) =>
+        item.start >= removeEnd ? { ...item, start: item.start - removedLen, end: item.end - removedLen } : item,
+      );
+  }
+  return { text: nextText, tracked: nextTracked, changed: true };
+}
+
+/**
+ * Hydrates canonical persisted wire text (containing `@[Label](kind:id)` tokens) back into
+ * editable composer draft `{ text, tracked }` state (e.g. for history Up/Down recall).
+ *
+ * Historical `attachment` tokens whose IDs are not present in `validAttachmentIds` are
+ * downgraded to plain `@Label` text so orphan-attachment pruning does not erase the prompt.
+ */
+export function hydrateWireToDraft(
+  wireText: string,
+  options?: { validAttachmentIds?: ReadonlySet<string> },
+): { text: string; tracked: TrackedDraftMention[] } {
+  if (!wireText) return { text: '', tracked: [] };
+  const tokens = parseMentionTokens(wireText);
+  if (tokens.length === 0) return { text: wireText, tracked: [] };
+
+  let text = '';
+  let cursor = 0;
+  const tracked: TrackedDraftMention[] = [];
+
+  for (const tok of tokens) {
+    if (tok.start > cursor) {
+      text += wireText.slice(cursor, tok.start);
+    }
+    const displayText = tok.kind === 'all' ? '@all' : `@${tok.label}`;
+    const start = text.length;
+    text += displayText;
+    const keepTracked = tok.kind !== 'attachment' || Boolean(options?.validAttachmentIds?.has(tok.id));
+    if (keepTracked) {
+      tracked.push({
+        kind: tok.kind,
+        id: tok.id,
+        label: tok.label,
+        displayText,
+        start,
+        end: start + displayText.length,
+      });
+    }
+    cursor = tok.end;
+  }
+
+  if (cursor < wireText.length) {
+    text += wireText.slice(cursor);
+  }
+  return { text, tracked };
 }

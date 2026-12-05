@@ -10,7 +10,7 @@
  * messages and plain-text `@all` / `@everyone` / localized group broadcast aliases.
  */
 
-export const MENTION_KINDS = ['bot', 'all', 'file', 'dir', 'skill', 'flow', 'session'] as const;
+export const MENTION_KINDS = ['bot', 'all', 'file', 'dir', 'attachment', 'skill', 'flow', 'session'] as const;
 export type MentionKind = (typeof MENTION_KINDS)[number];
 
 export interface ParsedMentionToken {
@@ -35,7 +35,7 @@ export type MentionTextSegment =
     };
 
 export interface StructuredContextRef {
-  kind: Exclude<MentionKind, 'all'>;
+  kind: Exclude<MentionKind, 'all' | 'attachment'>;
   id: string;
   label: string;
 }
@@ -44,7 +44,7 @@ const MENTION_KIND_SET = new Set<string>(MENTION_KINDS);
 
 /** Matches `@[Label](kind:id)` and `@[EncodedLabel](kind+uri:EncodedId)`. */
 export const WIRE_MENTION_TOKEN_RE =
-  /@\[([^\]]{1,240})\]\((bot|all|file|dir|skill|flow|session)(\+uri)?:([^)\r\n]{1,512})\)/g;
+  /@\[([^\]]{1,240})\]\((bot|all|file|dir|attachment|skill|flow|session)(\+uri)?:([^)\r\n]{1,512})\)/g;
 
 /** Matches standalone `@all` / `@everyone` / CJK broadcast aliases (Unicode-escaped). */
 export const ALL_BROADCAST_RE =
@@ -189,7 +189,7 @@ export function collectUniqueContextRefs(
     result.push({ kind: ref.kind, id: ref.id.trim(), label: ref.label.trim() || ref.id.trim() });
   };
   for (const token of parseMentionTokens(wireText)) {
-    if (token.kind === 'all') continue;
+    if (token.kind === 'all' || token.kind === 'attachment') continue;
     push({ kind: token.kind, id: token.id, label: token.label });
   }
   for (const ref of extraRefs) {

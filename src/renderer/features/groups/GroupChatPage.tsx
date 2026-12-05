@@ -471,7 +471,7 @@ export function GroupChatPage(props: {
                       </Show>
                       <div class={['user-msg-fold', { 'is-collapsed': isCollapsed() }]}>
                         <p class="live-wrap">
-                          <MentionInlineText text={msg.text} />
+                          <MentionInlineText text={msg.text} highlightAllBroadcast botsById={botsById()} />
                         </p>
                         <Show when={isCollapsed()}>
                           <div class="user-msg-fold-mask" aria-hidden="true" />

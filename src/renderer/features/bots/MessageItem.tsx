@@ -1,5 +1,6 @@
 import {
   buildAssistantFoldSummary,
+  getFileVisualKind,
   isAssistantMessageCollapsible,
   renderMentionDisplayText,
   shouldAutoCollapseUserMessage,
@@ -12,6 +13,7 @@ import { Collapse } from '../../ui/Collapse';
 import { Action } from '../../ui/components';
 import { Icon } from '../../ui/icons';
 import { Status, timestamp } from '../../ui/live';
+import { fileVisualToDesktopIcon } from '../../shared/icons/web-brand-icons';
 import { formatBytes } from '../../shared/execution/AttachmentPreviewModal';
 import { A2uiCard } from '../../shared/execution/A2uiCard';
 import { MobileActionsCard } from '../../shared/execution/MobileActionsCard';
@@ -43,6 +45,7 @@ import type { AttachmentMeta, Bot, ConversationMessage, TurnChangeSetSummary } f
  */
 export function MessageItem(props: {
   bot: Bot;
+  botsById?: ReadonlyMap<string, Bot>;
   sessionId?: string;
   message: ConversationMessage;
   run?: Run;
@@ -65,6 +68,7 @@ export function MessageItem(props: {
   onA2uiAction?: (messageId: string, action: A2uiUserAction, summary: string, blockId: string) => void | Promise<void>;
   onMcpAppMessage?: (text: string) => void;
   onInsertDraft?: (text: string) => void;
+  onSelectSession?: (sessionId: string) => void;
   onNotice?: (text: string) => void;
 }) {
   const { t, language } = usePreferences();
@@ -231,13 +235,25 @@ export function MessageItem(props: {
                   {(quote) => (
                     <div class="message-quote-ref">
                       <Icon name="chat" />
-                      <span>{quote()}</span>
+                      <span>{renderMentionDisplayText(quote())}</span>
                     </div>
                   )}
                 </Show>
                 <div class={['user-msg-fold', { 'is-collapsed': isUserCollapsed() }]}>
                   <p class="live-wrap">
-                    <MentionInlineText text={props.message.text} />
+                    <MentionInlineText
+                      text={props.message.text}
+                      botsById={props.botsById}
+                      attachments={props.message.attachments}
+                      onPreviewAttachment={props.onPreviewAttachment}
+                      onSelectSession={props.onSelectSession}
+                      onCopyPath={(path) => {
+                        void navigator.clipboard
+                          ?.writeText(path)
+                          .then(() => props.onNotice?.(t('common.action.copied')))
+                          .catch(() => {});
+                      }}
+                    />
                   </p>
                   <Show when={isUserCollapsed()}>
                     <div class="user-msg-fold-mask" aria-hidden="true" />
@@ -260,7 +276,14 @@ export function MessageItem(props: {
                     <For each={props.message.attachments}>
                       {(att) => (
                         <button type="button" class="attachment-chip" onClick={() => props.onPreviewAttachment(att)}>
-                          <Icon name={att.kind === 'image' ? 'image' : 'file'} size="sm" />
+                          <Icon
+                            name={
+                              att.kind === 'image'
+                                ? 'image'
+                                : fileVisualToDesktopIcon(getFileVisualKind({ name: att.name, mimeType: att.mimeType }))
+                            }
+                            size="sm"
+                          />
                           <span class="attachment-chip-name">{att.name}</span>
                           <small class="muted">{formatBytes(att.bytes)}</small>
                         </button>
@@ -531,7 +554,14 @@ export function MessageItem(props: {
             <For each={props.message.attachments}>
               {(att) => (
                 <button type="button" class="attachment-chip" onClick={() => props.onPreviewAttachment(att)}>
-                  <Icon name={att.kind === 'image' ? 'image' : 'file'} size="sm" />
+                  <Icon
+                    name={
+                      att.kind === 'image'
+                        ? 'image'
+                        : fileVisualToDesktopIcon(getFileVisualKind({ name: att.name, mimeType: att.mimeType }))
+                    }
+                    size="sm"
+                  />
                   <span class="attachment-chip-name">{att.name}</span>
                   <small class="muted">{formatBytes(att.bytes)}</small>
                 </button>

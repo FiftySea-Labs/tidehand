@@ -8,7 +8,9 @@ import {
   normalizeSlashSkillToken,
   parseSlashInvocation,
   parseSlashSkillInvocation,
+  pruneTrackedAttachmentMentions,
   rankMentionCandidates,
+  reconcileTrackedDraftEdit,
   removeTriggerRange,
   serializeDraftToWire,
   splitDraftDisplaySegments,
@@ -45,6 +47,14 @@ export function clearMobileMentionCatalogCache(): void {
   mobileCatalogCache.clear();
 }
 
+export interface MobileStagedAttachmentRef {
+  id: string;
+  name: string;
+  mimeType?: string;
+  kind?: 'image' | 'file';
+  size?: number;
+}
+
 export interface UseMobileComposerKitParams {
   hostId?: string;
   botId?: string;
@@ -53,6 +63,7 @@ export interface UseMobileComposerKitParams {
   draft: string;
   setDraft: (value: string) => void;
   fallbackItems?: readonly MentionCandidate[];
+  stagedAttachments?: readonly MobileStagedAttachmentRef[];
   fetchCatalog: (params: {
     botId?: string;
     groupChatId?: string;
@@ -80,6 +91,7 @@ export interface MobileComposerKitState {
   onSelectionChange: (start: number, end: number) => void;
   onChangeText: (nextText: string) => void;
   insertAtTrigger: () => void;
+  insertAttachmentRef: (att: MobileStagedAttachmentRef) => void;
   selectMention: (item: MentionCandidate) => void;
   selectSlashSkill: (skill: SlashSkillItem) => void;
   removeTrayRef: (kind: 'file' | 'dir' | 'skill', id: string) => void;
@@ -99,7 +111,8 @@ export interface MobileComposerKitState {
  * top Context Tray (`@file`/`@dir`), and 2-step atomic Backspace deletion.
  */
 export function useMobileComposerKit(params: UseMobileComposerKitParams): MobileComposerKitState {
-  const { hostId, botId, groupChatId, isGroupChat, draft, setDraft, fallbackItems, fetchCatalog } = params;
+  const { hostId, botId, groupChatId, isGroupChat, draft, setDraft, fallbackItems, stagedAttachments, fetchCatalog } =
+    params;
 
   const [selection, setSelection] = useState<{ start: number; end: number }>({
     start: draft.length,
@@ -213,9 +226,43 @@ export function useMobileComposerKit(params: UseMobileComposerKitParams): Mobile
     };
   }, [trigger, hostId, botId, groupChatId, isGroupChat, fetchCatalog]);
 
+  const stagedAttachmentCandidates = useMemo<MentionCandidate[]>(
+    () =>
+      (stagedAttachments ?? []).map((att) => ({
+        kind: 'attachment',
+        id: att.id,
+        label: att.name,
+        ...(att.size !== undefined ? { size: att.size } : {}),
+        ...(att.mimeType ? { mimeType: att.mimeType } : {}),
+        ...(att.kind ? { attachmentKind: att.kind } : {}),
+      })),
+    [stagedAttachments],
+  );
+
+  // Prune orphaned inline `@attachment` spans when a staged attachment is removed.
+  const stagedAttachmentIdsKey = useMemo(
+    () => (stagedAttachments ?? []).map((a) => a.id).join('\u0000'),
+    [stagedAttachments],
+  );
+  useEffect(() => {
+    if (!trackedMentions.some((m) => m.kind === 'attachment')) return;
+    const valid = new Set((stagedAttachments ?? []).map((a) => a.id));
+    const pruned = pruneTrackedAttachmentMentions(draft, trackedMentions, valid);
+    if (pruned.changed) {
+      prevDraftRef.current = pruned.text;
+      setTrackedMentions(pruned.tracked);
+      setDraft(pruned.text);
+      setSelection((prev) => ({
+        start: Math.min(prev.start, pruned.text.length),
+        end: Math.min(prev.end, pruned.text.length),
+      }));
+    }
+  }, [stagedAttachmentIdsKey, stagedAttachments, draft, trackedMentions, setDraft]);
+
   const mentionItems = useMemo<RankedMentionCandidate[]>(() => {
     if (trigger?.mode !== 'mention') return [];
-    const items = catalogData?.items?.length ? catalogData.items : (fallbackItems ?? []);
+    const baseItems = catalogData?.items?.length ? catalogData.items : (fallbackItems ?? []);
+    const items = stagedAttachmentCandidates.length > 0 ? [...stagedAttachmentCandidates, ...baseItems] : baseItems;
     return rankMentionCandidates(items, trigger.query, {
       category,
       isGroupChat,
@@ -223,7 +270,7 @@ export function useMobileComposerKit(params: UseMobileComposerKitParams): Mobile
       directoryPrefix: drillDir,
       limit: 14,
     });
-  }, [trigger, catalogData, fallbackItems, category, isGroupChat, recency, drillDir]);
+  }, [trigger, catalogData, fallbackItems, stagedAttachmentCandidates, category, isGroupChat, recency, drillDir]);
 
   const slashItems = useMemo<SlashCommandSpec[]>(() => {
     if (trigger?.mode !== 'slash') return [];
@@ -304,6 +351,31 @@ export function useMobileComposerKit(params: UseMobileComposerKitParams): Mobile
     });
   }, []);
 
+  const insertAttachmentRef = useCallback(
+    (att: MobileStagedAttachmentRef) => {
+      const pos = Math.max(0, Math.min(selectionRef.current.start, draft.length));
+      const end = Math.max(pos, Math.min(selectionRef.current.end, draft.length));
+      const before = draft.slice(0, pos);
+      const after = draft.slice(end);
+      const needLeadSpace = before.length > 0 && !/[\s\n([{"'（【「]$/.test(before);
+      const prefixDraft = needLeadSpace ? `${before} ${after}` : `${before}${after}`;
+      const insertOffset = needLeadSpace ? pos + 1 : pos;
+      const baseTracked = reconcileTrackedDraftEdit(draft, prefixDraft, trackedMentions, { start: pos, end });
+      const inserted = insertTrackedMention(
+        prefixDraft,
+        baseTracked,
+        { start: insertOffset, end: insertOffset },
+        { kind: 'attachment', id: att.id, label: att.name },
+      );
+      prevDraftRef.current = inserted.text;
+      setDismissedKey(undefined);
+      setTrackedMentions(inserted.tracked);
+      setDraft(inserted.text);
+      setSelection({ start: inserted.caret, end: inserted.caret });
+    },
+    [draft, trackedMentions, setDraft],
+  );
+
   const selectMention = useCallback(
     (item: MentionCandidate) => {
       if (trigger?.mode !== 'mention') return;
@@ -311,29 +383,8 @@ export function useMobileComposerKit(params: UseMobileComposerKitParams): Mobile
       setDismissedKey(undefined);
       setDrillDir(undefined);
 
-      if (item.kind === 'file' || item.kind === 'dir') {
-        const trayKind: 'file' | 'dir' = item.kind;
-        const removed = removeTriggerRange(draft, trackedMentions, { start: trigger.start, end: trigger.end });
-        setTrayContextRefs((prev) => {
-          if (prev.some((entry) => entry.kind === trayKind && entry.id === item.id)) return prev;
-          return [
-            ...prev,
-            {
-              kind: trayKind,
-              id: item.id,
-              label: item.label,
-              subtitle: item.relPath ?? item.subtitle,
-              size: item.size,
-            },
-          ];
-        });
-        prevDraftRef.current = removed.text;
-        setTrackedMentions(removed.tracked);
-        setDraft(removed.text);
-        setSelection({ start: removed.caret, end: removed.caret });
-        return;
-      }
-
+      // Pure inline model: insert every picked mention (`file`, `dir`, `attachment`, `bot`,
+      // `all`, `skill`, `flow`, `session`) inline at the caret so reference relationships stay clear.
       const inserted = insertTrackedMention(
         draft,
         trackedMentions,
@@ -435,7 +486,7 @@ export function useMobileComposerKit(params: UseMobileComposerKitParams): Mobile
     setDrillDir,
     stepBackDir,
     loading,
-    hasWorkspace: catalogData?.hasWorkspace ?? false,
+    hasWorkspace: (catalogData?.hasWorkspace ?? false) || stagedAttachmentCandidates.length > 0,
     mentionItems,
     slashItems,
     slashSkills,
@@ -446,6 +497,7 @@ export function useMobileComposerKit(params: UseMobileComposerKitParams): Mobile
     onSelectionChange,
     onChangeText,
     insertAtTrigger,
+    insertAttachmentRef,
     selectMention,
     selectSlashSkill,
     removeTrayRef,

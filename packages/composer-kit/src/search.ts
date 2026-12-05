@@ -26,6 +26,10 @@ export interface MentionCandidate {
   bound?: boolean;
   /** Optional status label for Flow / BOT. */
   statusLabel?: string;
+  /** Optional MIME type hint for `file` / `attachment` visual icon resolution. */
+  mimeType?: string;
+  /** Optional coarse attachment kind (`image` | `file`) for staged attachment candidates. */
+  attachmentKind?: 'image' | 'file';
 }
 
 export type MentionFilterCategory = 'all' | 'members' | 'files' | 'bots' | 'skills' | 'flows_sessions';
@@ -148,7 +152,7 @@ function matchSubsequence(haystack: string, needle: string): number[] | undefine
 function categoryMatches(item: MentionCandidate, category: MentionFilterCategory): boolean {
   if (category === 'all') return true;
   if (category === 'members') return item.kind === 'all' || (item.kind === 'bot' && item.groupMember === true);
-  if (category === 'files') return item.kind === 'file' || item.kind === 'dir';
+  if (category === 'files') return item.kind === 'file' || item.kind === 'dir' || item.kind === 'attachment';
   if (category === 'bots') return item.kind === 'bot' || item.kind === 'all';
   if (category === 'skills') return item.kind === 'skill';
   if (category === 'flows_sessions') return item.kind === 'flow' || item.kind === 'session';
@@ -202,12 +206,14 @@ export function rankMentionCandidates(
       if (options?.isGroupChat) {
         if (item.kind === 'all') base = 900;
         else if (item.kind === 'bot' && item.groupMember) base = item.lead ? 820 : 760;
+        else if (item.kind === 'attachment') base = 460;
         else if (item.kind === 'file' || item.kind === 'dir') base = 420;
         else if (item.kind === 'skill') base = 360;
         else if (item.kind === 'flow') base = 320;
         else base = 260;
       } else {
-        if (item.kind === 'file') base = 540;
+        if (item.kind === 'attachment') base = 580;
+        else if (item.kind === 'file') base = 540;
         else if (item.kind === 'dir') base = 520;
         else if (item.kind === 'bot') base = 480;
         else if (item.kind === 'skill') base = item.bound ? 460 : 420;

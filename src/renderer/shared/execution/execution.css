@@ -261,11 +261,64 @@
 .md-prose .md-link.is-github_issue .md-link-icon {
   color: var(--status-info);
 }
-.md-prose .md-link.is-pdf_file .md-link-icon {
+.md-prose .md-link.is-pdf_file .md-link-icon,
+.md-prose .md-link.is-file-pdf .md-link-icon {
   color: var(--status-danger);
+}
+.md-prose .md-link.is-file-sheet .md-link-icon {
+  color: var(--status-success);
+}
+.md-prose .md-link.is-file-slide .md-link-icon {
+  color: var(--status-warning);
+}
+.md-prose .md-link.is-file-image .md-link-icon,
+.md-prose .md-link.is-file-video .md-link-icon,
+.md-prose .md-link.is-file-audio .md-link-icon {
+  color: var(--status-info);
 }
 .md-prose .md-link.is-flow_entity .md-link-icon {
   color: var(--accent);
+}
+.md-prose .md-link.is-brand-notion .md-link-icon,
+.md-prose .md-link.is-brand-github:not(.is-github_pr):not(.is-github_issue):not(.is-gh-file) .md-link-icon,
+.md-prose .md-link.is-brand-vercel .md-link-icon,
+.md-prose .md-link.is-brand-x .md-link-icon {
+  color: var(--text);
+}
+.md-prose .md-link.is-brand-feishu .md-link-icon,
+.md-prose .md-link.is-brand-google_docs .md-link-icon,
+.md-prose .md-link.is-brand-jira .md-link-icon,
+.md-prose .md-link.is-brand-confluence .md-link-icon,
+.md-prose .md-link.is-brand-dingtalk .md-link-icon,
+.md-prose .md-link.is-brand-zhihu .md-link-icon,
+.md-prose .md-link.is-brand-bilibili .md-link-icon {
+  color: var(--status-info);
+}
+.md-prose .md-link.is-brand-google_sheets .md-link-icon,
+.md-prose .md-link.is-brand-yuque .md-link-icon,
+.md-prose .md-link.is-brand-wechat_mp .md-link-icon {
+  color: var(--status-success);
+}
+.md-prose .md-link.is-brand-youtube .md-link-icon,
+.md-prose .md-link.is-brand-xiaohongshu .md-link-icon,
+.md-prose .md-link.is-brand-npm .md-link-icon,
+.md-prose .md-link.is-brand-gmail .md-link-icon {
+  color: var(--status-danger);
+}
+.md-prose .md-link.is-brand-gitlab .md-link-icon,
+.md-prose .md-link.is-brand-cloudflare .md-link-icon,
+.md-prose .md-link.is-brand-stackoverflow .md-link-icon,
+.md-prose .md-link.is-brand-google_slides .md-link-icon,
+.md-prose .md-link.is-brand-huggingface .md-link-icon,
+.md-prose .md-link.is-brand-reddit .md-link-icon {
+  color: var(--status-warning);
+}
+.md-prose .md-link.is-brand-linear .md-link-icon,
+.md-prose .md-link.is-brand-figma .md-link-icon,
+.md-prose .md-link.is-brand-discord .md-link-icon,
+.md-prose .md-link.is-brand-slack .md-link-icon,
+.md-prose .md-link.is-brand-sentry .md-link-icon {
+  color: var(--tone-violet-fg);
 }
 .md-prose hr {
   border: 0;

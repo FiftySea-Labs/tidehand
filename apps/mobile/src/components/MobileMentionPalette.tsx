@@ -1,18 +1,20 @@
 import React from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import * as Haptics from 'expo-haptics';
-import type {
-  MentionCandidate,
-  MentionFilterCategory,
-  RankedMentionCandidate,
-  SlashCommandId,
-  SlashCommandSpec,
-  SlashSkillItem,
+import {
+  getFileVisualKind,
+  type MentionCandidate,
+  type MentionFilterCategory,
+  type RankedMentionCandidate,
+  type SlashCommandId,
+  type SlashCommandSpec,
+  type SlashSkillItem,
 } from '@tidehand/composer-kit';
 import { tMobile, type MobileLanguage } from '../i18n';
 import { useMobileTheme } from '../theme/ThemeProvider';
 import type { MobileTheme } from '../theme/tokens';
 import { Reicon, type ReiconName } from './Reicon';
+import { fileVisualMobileColor, mentionKindToMobileIcon } from './WebBrandIcon';
 
 function slashDescKey(id: SlashCommandId) {
   if (id === 'new') return 'common.composer.slash.new' as const;
@@ -30,17 +32,18 @@ function kindBadgeKey(kind: MentionCandidate['kind']) {
   if (kind === 'all') return 'common.composer.mention.kindAll' as const;
   if (kind === 'file') return 'common.composer.mention.kindFile' as const;
   if (kind === 'dir') return 'common.composer.mention.kindDir' as const;
+  if (kind === 'attachment') return 'common.composer.mention.kindAttachment' as const;
   if (kind === 'skill') return 'common.composer.mention.kindSkill' as const;
   if (kind === 'flow') return 'common.composer.mention.kindFlow' as const;
   return 'common.composer.mention.kindSession' as const;
 }
 
-function kindIcon(kind: MentionCandidate['kind']): ReiconName {
-  if (kind === 'bot' || kind === 'all') return 'bots';
-  if (kind === 'file' || kind === 'dir') return 'fileText';
-  if (kind === 'skill') return 'sliders';
-  if (kind === 'flow') return 'flows';
-  return 'clock';
+function kindIcon(item: MentionCandidate): ReiconName {
+  const fileVisual =
+    item.kind === 'file' || item.kind === 'attachment'
+      ? getFileVisualKind({ name: item.relPath ?? item.label, mimeType: item.mimeType })
+      : undefined;
+  return mentionKindToMobileIcon(item.kind, fileVisual);
 }
 
 function kindColors(kind: MentionCandidate['kind'], theme: MobileTheme): { bg: string; fg: string } {
@@ -329,6 +332,11 @@ export const MobileMentionPalette = React.memo(function MobileMentionPalette(pro
             const { item, matchRanges } = ranked;
             const tone = kindColors(item.kind, theme);
             const subtitle = formatSubtitle(item);
+            const fileVisual =
+              item.kind === 'file' || item.kind === 'attachment'
+                ? getFileVisualKind({ name: item.relPath ?? item.label, mimeType: item.mimeType })
+                : undefined;
+            const iconTint = fileVisual ? fileVisualMobileColor(fileVisual, theme) : tone.fg;
             return (
               <Pressable
                 key={`${item.kind}:${item.id}`}
@@ -339,7 +347,7 @@ export const MobileMentionPalette = React.memo(function MobileMentionPalette(pro
                 style={({ pressed }) => [styles.row, pressed ? { backgroundColor: theme.colors.selected } : undefined]}
               >
                 <View style={[styles.leadBox, { backgroundColor: tone.bg }]}>
-                  <Reicon name={kindIcon(item.kind)} color={tone.fg} size={15} boxSize={20} />
+                  <Reicon name={kindIcon(item)} color={iconTint} size={15} boxSize={20} />
                 </View>
                 <View style={styles.rowCopy}>
                   <HighlightedLabel

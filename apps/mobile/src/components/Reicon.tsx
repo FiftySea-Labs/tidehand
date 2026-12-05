@@ -67,6 +67,14 @@ export type ReiconName =
   | 'gitPullRequest'
   | 'circleDot'
   | 'fileCode'
+  | 'file'
+  | 'fileAudio'
+  | 'database'
+  | 'users'
+  | 'gitCommit'
+  | 'gitRepo'
+  | 'tag'
+  | 'messageSquare'
   | 'mail'
   | 'layers';
 
@@ -753,6 +761,114 @@ export const Reicon = React.memo(function Reicon({
               strokeLinejoin="round"
             />
           </>
+        )}
+        {name === 'file' && (
+          <>
+            <Path
+              d="M14.2 3.5H7.2A2.2 2.2 0 0 0 5 5.7v12.6a2.2 2.2 0 0 0 2.2 2.2h9.6a2.2 2.2 0 0 0 2.2-2.2V8.3l-4.8-4.8Z"
+              stroke={color}
+              strokeWidth={strokeWidth}
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            />
+            <Path
+              d="M14 3.5v4.8h5"
+              stroke={color}
+              strokeWidth={strokeWidth}
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            />
+          </>
+        )}
+        {name === 'fileAudio' && (
+          <>
+            <Path
+              d="M9.75 17.25V6.75l9-2.25v10.5"
+              stroke={color}
+              strokeWidth={strokeWidth}
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            />
+            <Circle cx={7.25} cy={17.25} r={2.5} stroke={color} strokeWidth={strokeWidth} />
+            <Circle cx={16.25} cy={15} r={2.5} stroke={color} strokeWidth={strokeWidth} />
+          </>
+        )}
+        {name === 'database' && (
+          <>
+            <Path
+              d="M5 6.5c0 1.66 3.13 3 7 3s7-1.34 7-3-3.13-3-7-3-7 1.34-7 3Z"
+              stroke={color}
+              strokeWidth={strokeWidth}
+            />
+            <Path
+              d="M5 6.5v11c0 1.66 3.13 3 7 3s7-1.34 7-3v-11M5 12c0 1.66 3.13 3 7 3s7-1.34 7-3"
+              stroke={color}
+              strokeWidth={strokeWidth}
+              strokeLinecap="round"
+            />
+          </>
+        )}
+        {name === 'users' && (
+          <>
+            <Circle cx={9} cy={8.25} r={3} stroke={color} strokeWidth={strokeWidth} />
+            <Path
+              d="M3.75 19.25c.55-2.85 2.6-4.5 5.25-4.5s4.7 1.65 5.25 4.5"
+              stroke={color}
+              strokeWidth={strokeWidth}
+              strokeLinecap="round"
+            />
+            <Circle cx={16.25} cy={9} r={2.25} stroke={color} strokeWidth={strokeWidth} />
+            <Path
+              d="M17 14.5c1.7.4 3.05 1.65 3.4 3.75"
+              stroke={color}
+              strokeWidth={strokeWidth}
+              strokeLinecap="round"
+            />
+          </>
+        )}
+        {name === 'gitCommit' && (
+          <>
+            <Circle cx={12} cy={12} r={3.25} stroke={color} strokeWidth={strokeWidth} />
+            <Path d="M3.5 12h5.25M15.25 12h5.25" stroke={color} strokeWidth={strokeWidth} strokeLinecap="round" />
+          </>
+        )}
+        {name === 'gitRepo' && (
+          <>
+            <Path
+              d="M5.25 4.75A2.25 2.25 0 0 1 7.5 2.5h11.25v17.25H7.5a2.25 2.25 0 0 0-2.25 2.25V4.75Z"
+              stroke={color}
+              strokeWidth={strokeWidth}
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            />
+            <Path
+              d="M5.25 18.25A2.25 2.25 0 0 1 7.5 16h11.25"
+              stroke={color}
+              strokeWidth={strokeWidth}
+              strokeLinecap="round"
+            />
+          </>
+        )}
+        {name === 'tag' && (
+          <>
+            <Path
+              d="M12.6 3.75H5.6A1.85 1.85 0 0 0 3.75 5.6v7a1.85 1.85 0 0 0 .55 1.32l7.35 7.35a1.85 1.85 0 0 0 2.63 0l6.98-6.98a1.85 1.85 0 0 0 0-2.63l-7.35-7.35a1.85 1.85 0 0 0-1.31-.56Z"
+              stroke={color}
+              strokeWidth={strokeWidth}
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            />
+            <Circle cx={8.6} cy={8.6} r={1.25} fill={color} />
+          </>
+        )}
+        {name === 'messageSquare' && (
+          <Path
+            d="M4.5 6.4A2.6 2.6 0 0 1 7.1 3.8h9.8a2.6 2.6 0 0 1 2.6 2.6v6.8a2.6 2.6 0 0 1-2.6 2.6h-6.1l-4.5 3.7v-3.7h-.2a2.6 2.6 0 0 1-1.6-2.6V6.4Z"
+            stroke={color}
+            strokeWidth={strokeWidth}
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
         )}
       </Svg>
     </View>

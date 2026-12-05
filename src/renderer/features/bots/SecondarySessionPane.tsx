@@ -59,6 +59,7 @@ function requestId(): string {
  */
 export function SecondarySessionPane(props: {
   bot: Bot;
+  botsById?: ReadonlyMap<string, Bot>;
   sessionId: string;
   primarySessionId?: string;
   sessions: Conversation[];
@@ -86,7 +87,7 @@ export function SecondarySessionPane(props: {
   const [compactingSessionId, setCompactingSessionId] = createSignal<string>();
   const scrollController = createChatScrollController();
   onCleanup(() => scrollController.dispose());
-  let inputEl: HTMLTextAreaElement | undefined;
+  let inputEl: HTMLElement | undefined;
 
   const session = () => props.sessions.find((s) => s.id === props.sessionId);
   const messages = createHostQuery<ConversationPage>(
@@ -439,7 +440,9 @@ export function SecondarySessionPane(props: {
                 {(message) => (
                   <MessageItem
                     bot={props.bot}
+                    botsById={props.botsById}
                     sessionId={props.sessionId}
+                    onSelectSession={props.onSelectSession}
                     message={message}
                     run={message.runId ? runsById().get(message.runId) : undefined}
                     turnChangeSet={

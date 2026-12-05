@@ -1,14 +1,16 @@
-import type {
-  MentionCandidate,
-  MentionFilterCategory,
-  RankedMentionCandidate,
-  SlashCommandId,
-  SlashCommandSpec,
-  SlashSkillItem,
+import {
+  getFileVisualKind,
+  type MentionCandidate,
+  type MentionFilterCategory,
+  type RankedMentionCandidate,
+  type SlashCommandId,
+  type SlashCommandSpec,
+  type SlashSkillItem,
 } from '@tidehand/composer-kit';
 import { createEffect, For, Show } from 'solid-js';
 import { usePreferences } from '../../i18n/preferences';
 import { formatBytes } from '../../shared/execution/AttachmentPreviewModal';
+import { mentionKindToDesktopIcon } from '../../shared/icons/web-brand-icons';
 import { Icon, type IconName } from '../../ui/icons';
 import { Avatar } from './Avatar';
 import type { Bot } from './live-types';
@@ -29,19 +31,18 @@ function mentionKindBadgeKey(kind: MentionCandidate['kind']) {
   if (kind === 'all') return 'common.composer.mention.kindAll' as const;
   if (kind === 'file') return 'common.composer.mention.kindFile' as const;
   if (kind === 'dir') return 'common.composer.mention.kindDir' as const;
+  if (kind === 'attachment') return 'common.composer.mention.kindAttachment' as const;
   if (kind === 'skill') return 'common.composer.mention.kindSkill' as const;
   if (kind === 'flow') return 'common.composer.mention.kindFlow' as const;
   return 'common.composer.mention.kindSession' as const;
 }
 
-function mentionIcon(kind: MentionCandidate['kind']): IconName {
-  if (kind === 'all') return 'sparkles';
-  if (kind === 'bot') return 'user';
-  if (kind === 'file') return 'file';
-  if (kind === 'dir') return 'folder';
-  if (kind === 'skill') return 'sparkles';
-  if (kind === 'flow') return 'checklist';
-  return 'history';
+function mentionIcon(item: MentionCandidate): IconName {
+  const fileVisual =
+    item.kind === 'file' || item.kind === 'attachment'
+      ? getFileVisualKind({ name: item.relPath ?? item.label, mimeType: item.mimeType })
+      : undefined;
+  return mentionKindToDesktopIcon(item.kind, fileVisual);
 }
 
 function HighlightedLabel(props: { label: string; ranges: ReadonlyArray<readonly [number, number]> }) {
@@ -129,8 +130,9 @@ export function UnifiedMentionPalette(props: {
     if (item.kind === 'skill') {
       return item.bound ? t('common.composer.mention.boundSkill') : t('common.composer.mention.onDemandSkill');
     }
-    if (item.kind === 'file' && item.size !== undefined) {
-      return `${item.subtitle ?? item.relPath ?? ''} · ${formatBytes(item.size)}`;
+    if ((item.kind === 'file' || item.kind === 'attachment') && item.size !== undefined) {
+      const base = item.subtitle ?? item.relPath ?? '';
+      return base ? `${base} · ${formatBytes(item.size)}` : formatBytes(item.size);
     }
     if (item.kind === 'flow' && item.statusLabel) {
       return item.subtitle ? `${item.subtitle} · ${item.statusLabel}` : item.statusLabel;
@@ -305,8 +307,16 @@ export function UnifiedMentionPalette(props: {
                       <Show
                         when={botObj()}
                         fallback={
-                          <span class={['palette-kind-icon', `is-${item.kind}`]}>
-                            <Icon name={mentionIcon(item.kind)} />
+                          <span
+                            class={[
+                              'palette-kind-icon',
+                              `is-${item.kind}`,
+                              item.kind === 'file' || item.kind === 'attachment'
+                                ? `is-file-${getFileVisualKind({ name: item.relPath ?? item.label, mimeType: item.mimeType })}`
+                                : '',
+                            ]}
+                          >
+                            <Icon name={mentionIcon(item)} />
                           </span>
                         }
                       >

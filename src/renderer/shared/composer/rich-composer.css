@@ -1,0 +1,164 @@
+/* Native contenteditable Rich Composer Editor & Atomic Inline Reference Chips */
+
+.rich-composer-editor {
+  position: relative;
+  width: 100%;
+  min-width: 0;
+  min-height: 24px;
+  max-height: 180px;
+  padding: 2px 2px 0;
+  overflow-y: auto;
+  background: transparent;
+  color: var(--text);
+  font-family: inherit;
+  font-size: var(--text-chat);
+  font-weight: 400;
+  line-height: 1.54;
+  white-space: pre-wrap;
+  word-wrap: break-word;
+  overflow-wrap: break-word;
+  outline: none;
+  cursor: text;
+}
+
+.rich-composer-editor.is-disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.rich-composer-editor.is-empty::before {
+  content: attr(data-placeholder);
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  right: 2px;
+  color: var(--muted);
+  pointer-events: none;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.composer-inline-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: min(240px, 65%);
+  min-width: 0;
+  padding: 1px 6px 1px 5px;
+  margin-inline: 1.5px;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  background: var(--accent-wash);
+  color: var(--accent);
+  font-size: 0.92em;
+  font-weight: 500;
+  line-height: 1.38;
+  vertical-align: -0.1em;
+  user-select: none;
+  -webkit-user-select: none;
+  cursor: default;
+}
+
+.composer-inline-chip.is-file,
+.composer-inline-chip.is-dir,
+.composer-inline-chip.is-attachment {
+  background: var(--surface-l2);
+  color: var(--text);
+  border-color: var(--line);
+}
+
+.composer-inline-chip.is-skill {
+  background: var(--tone-violet-bg);
+  color: var(--tone-violet-fg);
+}
+
+.composer-inline-chip.is-flow {
+  background: var(--tone-amber-bg);
+  color: var(--tone-amber-fg);
+}
+
+.composer-inline-chip.is-session {
+  background: var(--tone-teal-bg);
+  color: var(--tone-teal-fg);
+}
+
+.composer-inline-chip-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 13px;
+  height: 13px;
+  flex: none;
+  color: inherit;
+}
+
+.composer-inline-chip.is-file .composer-inline-chip-icon,
+.composer-inline-chip.is-dir .composer-inline-chip-icon,
+.composer-inline-chip.is-attachment .composer-inline-chip-icon {
+  color: var(--muted);
+}
+
+.composer-inline-chip.is-file-pdf .composer-inline-chip-icon {
+  color: var(--status-danger);
+}
+
+.composer-inline-chip.is-file-sheet .composer-inline-chip-icon {
+  color: var(--status-success);
+}
+
+.composer-inline-chip.is-file-slide .composer-inline-chip-icon {
+  color: var(--status-warning);
+}
+
+.composer-inline-chip.is-file-image .composer-inline-chip-icon,
+.composer-inline-chip.is-file-video .composer-inline-chip-icon,
+.composer-inline-chip.is-file-audio .composer-inline-chip-icon {
+  color: var(--status-info);
+}
+
+.composer-inline-chip-svg {
+  width: 13px;
+  height: 13px;
+  display: block;
+}
+
+.composer-inline-chip-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+/* Quick "@" inline reference trigger on staged attachment chips */
+.staged-chip-ref {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 20px;
+  padding: 0 5px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1;
+  cursor: pointer;
+  opacity: 0;
+  transition:
+    opacity var(--motion-fast) var(--ease-out),
+    background-color var(--motion-fast) var(--ease-out),
+    color var(--motion-fast) var(--ease-out);
+}
+
+.staged-chip:hover .staged-chip-ref,
+.staged-chip:focus-within .staged-chip-ref,
+.staged-chip-ref:focus-visible {
+  opacity: 1;
+}
+
+.staged-chip-ref:hover {
+  background: var(--hover);
+  color: var(--text);
+}

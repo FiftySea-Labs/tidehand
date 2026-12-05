@@ -5,10 +5,7 @@ import {
   insertTrackedMention,
   parseSlashInvocation,
   rankMentionCandidates,
-  reconcileTrackedDraftEdit,
-  removeTriggerRange,
   serializeDraftToWire,
-  splitDraftDisplaySegments,
   type MentionCandidate,
   type MentionFilterCategory,
   type SlashCommandSpec,
@@ -21,6 +18,7 @@ import { createKeyedEffect } from '../../ui/reactivity';
 import type { Run } from '../../../shared/host';
 import { invoke } from '../../app/host';
 import { usePreferences } from '../../i18n/preferences';
+import { RichComposerInput, type RichComposerHandle } from '../../shared/composer/RichComposerInput';
 import { Icon } from '../../ui/icons';
 import type { Bot } from '../bots/live-types';
 import {
@@ -69,8 +67,7 @@ export function GroupComposer(props: {
   const [catalogTruncated, setCatalogTruncated] = createSignal(false);
   const [catalogLoading, setCatalogLoading] = createSignal(false);
   const [recencyMap, setRecencyMap] = createSignal<Record<string, number>>(loadMentionRecency());
-  let textareaRef: HTMLTextAreaElement | undefined;
-  let backdropRef: HTMLDivElement | undefined;
+  let editorHandle: RichComposerHandle | undefined;
 
   const botsById = createMemo(() => new Map(props.members.map((b) => [b.id, b])));
   const leadBot = createMemo(() => botsById().get(props.groupChat.leadBotId) ?? props.members[0]);
@@ -239,32 +236,15 @@ export function GroupComposer(props: {
     },
   );
 
-  const highlightSegments = createMemo(() => splitDraftDisplaySegments(draft(), trackedMentions()));
   const hasPayload = () => draft().trim().length > 0 || trayContextRefs().length > 0;
-
-  function syncBackdropScroll() {
-    if (textareaRef && backdropRef) {
-      backdropRef.scrollTop = textareaRef.scrollTop;
-      backdropRef.scrollLeft = textareaRef.scrollLeft;
-    }
-  }
-
-  function applyDraftChange(nextText: string, nextCaret: number, nextEnd = nextCaret) {
-    const prev = draft();
-    setTrackedMentions((spans) => reconcileTrackedDraftEdit(prev, nextText, spans));
-    setDraft(nextText);
-    setCaretPos(nextCaret);
-    setSelEndPos(nextEnd);
-  }
 
   function focusAt(caret: number) {
     setCaretPos(caret);
     setSelEndPos(caret);
     queueMicrotask(() => {
-      if (textareaRef) {
-        textareaRef.focus();
-        textareaRef.setSelectionRange(caret, caret);
-        syncBackdropScroll();
+      if (editorHandle) {
+        editorHandle.focus();
+        editorHandle.setSelection(caret, caret);
       }
     });
   }
@@ -280,28 +260,7 @@ export function GroupComposer(props: {
     const active = trigger();
     if (active?.mode !== 'mention') return;
     setRecencyMap(recordMentionUsage(candidate.kind, candidate.id));
-    if (candidate.kind === 'file' || candidate.kind === 'dir') {
-      const trayKind: 'file' | 'dir' = candidate.kind;
-      const removed = removeTriggerRange(draft(), trackedMentions(), { start: active.start, end: active.end });
-      setDraft(removed.text);
-      setTrackedMentions(removed.tracked);
-      setTrayContextRefs((prev) => {
-        if (prev.some((ref) => ref.kind === trayKind && ref.id === candidate.id)) return prev;
-        return [
-          ...prev,
-          {
-            kind: trayKind,
-            id: candidate.id,
-            label: candidate.label,
-            subtitle: candidate.relPath ?? candidate.subtitle,
-            size: candidate.size,
-          },
-        ];
-      });
-      setDrillDir(undefined);
-      focusAt(removed.caret);
-      return;
-    }
+    setDrillDir(undefined);
 
     const res = insertTrackedMention(
       draft(),
@@ -370,7 +329,7 @@ export function GroupComposer(props: {
 
   function handleKeyDown(event: KeyboardEvent) {
     // Never intercept keys during IME composition (prevents Enter from prematurely picking candidates).
-    if (event.isComposing || event.keyCode === 229) return;
+    if (event.isComposing || event.keyCode === 229 || event.key === 'Process') return;
 
     const active = trigger();
     if (active) {
@@ -421,11 +380,10 @@ export function GroupComposer(props: {
     }
 
     // Two-step atomic backspace for tracked inline mention chips.
-    if (event.key === 'Backspace' && textareaRef) {
-      const start = textareaRef.selectionStart ?? draft().length;
-      const end = textareaRef.selectionEnd ?? start;
-      if (start === end) {
-        const atomic = handleAtomicMentionBackspace(draft(), start, trackedMentions());
+    if (event.key === 'Backspace' && editorHandle) {
+      const sel = editorHandle.getSelection();
+      if (sel.start === sel.end) {
+        const atomic = handleAtomicMentionBackspace(draft(), sel.start, trackedMentions());
         if (atomic.handled) {
           event.preventDefault();
           setDraft(atomic.text);
@@ -570,43 +528,24 @@ export function GroupComposer(props: {
 
           <div class="composer-group-input-row">
             <div class="composer-editor-stack">
-              <div ref={backdropRef} class="composer-editor-backdrop" aria-hidden="true">
-                <For each={highlightSegments()}>
-                  {(seg) =>
-                    seg.kind === 'mention' ? (
-                      <span class={`composer-chip-inline is-${seg.mention.kind}`}>{seg.text}</span>
-                    ) : (
-                      seg.text
-                    )
-                  }
-                </For>
-                {draft().endsWith('\n') ? '\n ' : ''}
-              </div>
-              <textarea
-                ref={textareaRef}
-                rows={1}
-                disabled={isDisabled()}
+              <RichComposerInput
                 value={draft()}
+                trackedMentions={trackedMentions()}
+                ariaLabel={t('desktop.base.message')}
                 placeholder={props.readOnly ? t('desktop.nav.readOnlyAccess') : t('desktop.nav.messageTheGroupTypeTo')}
-                onInput={(e) => {
-                  const next = e.currentTarget.value;
-                  const s = e.currentTarget.selectionStart ?? next.length;
-                  const end = e.currentTarget.selectionEnd ?? s;
-                  applyDraftChange(next, s, end);
-                  syncBackdropScroll();
+                disabled={isDisabled()}
+                editorRef={(h) => {
+                  editorHandle = h;
                 }}
-                onScroll={syncBackdropScroll}
-                onClick={(e) => {
-                  setCaretPos(e.currentTarget.selectionStart ?? draft().length);
-                  setSelEndPos(e.currentTarget.selectionEnd ?? draft().length);
+                onChange={(nextText, nextTracked, sel) => {
+                  setDraft(nextText);
+                  setTrackedMentions(nextTracked);
+                  setCaretPos(sel.start);
+                  setSelEndPos(sel.end);
                 }}
-                onKeyUp={(e) => {
-                  setCaretPos(e.currentTarget.selectionStart ?? draft().length);
-                  setSelEndPos(e.currentTarget.selectionEnd ?? draft().length);
-                }}
-                onSelect={(e) => {
-                  setCaretPos(e.currentTarget.selectionStart ?? draft().length);
-                  setSelEndPos(e.currentTarget.selectionEnd ?? draft().length);
+                onSelectionChange={(sel) => {
+                  setCaretPos(sel.start);
+                  setSelEndPos(sel.end);
                 }}
                 onKeyDown={handleKeyDown}
               />

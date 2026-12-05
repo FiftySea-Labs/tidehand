@@ -10,6 +10,9 @@
  * - Strictly rejects unsafe protocols (`javascript:`, `data:`, `vbscript:`, `blob:`).
  */
 
+import { getFileVisualKind, type FileVisualKind } from './file-presentation';
+import { matchWebBrand, type WebBrandKind } from './web-brands';
+
 export type InlineLinkKind =
   | 'web'
   | 'github_pr'
@@ -20,6 +23,8 @@ export type InlineLinkKind =
   | 'folder'
   | 'flow_entity'
   | 'mail';
+
+export type GithubLinkSubkind = 'pull' | 'issue' | 'discussion' | 'commit' | 'file' | 'folder' | 'release' | 'repo';
 
 export type InlineLinkStyle = 'prose' | 'chip';
 
@@ -37,19 +42,52 @@ export interface ClassifiedInlineLink {
   copyPath?: string;
   /** Primary visible text (abbreviated cleanly for bare URLs, bare GitHub links, and long local paths). */
   displayText: string;
-  /** Optional muted tabular suffix such as `#111`, `:42`, or `:10-20`. */
+  /** Optional muted tabular suffix such as `#111`, `:42`, `:10-20`, or `@a1b2c3d`. */
   suffix?: string;
   /** Cleaned hostname (without `www.`) for tooltips and bare-URL abbreviation. */
   host?: string;
   /** True when the author label matched the raw URL (bare URL / autolink). */
   isBareUrl: boolean;
+  /** Optional built-in local brand key for matched common websites/platforms. */
+  webBrand?: WebBrandKind;
+  /** Optional fine-grained GitHub URL subtype (`pull`, `issue`, `discussion`, `commit`, `file`, `folder`, `release`, `repo`). */
+  githubSubkind?: GithubLinkSubkind;
+  /** Optional 12-kind file visual category for local/workspace or remote file links. */
+  fileVisualKind?: FileVisualKind;
 }
 
 const UNSAFE_SCHEME_RE = /^(?:javascript|data|vbscript|blob|about):/i;
 const INTERNAL_ROUTE_RE =
   /^(?:(?:flows|bots|runs|groups)\/[A-Za-z0-9._:-]{1,128}|flows\/[A-Za-z0-9._:-]{1,128}\/runs\/[A-Za-z0-9._:-]{1,128}|settings(?:\/[A-Za-z0-9._-]{1,64})?)$/;
-const GITHUB_PR_OR_ISSUE_RE = /^\/([^/]+)\/([^/]+)\/(pull|issues)\/(\d+)(?:\/.*)?$/i;
-const HASH_LINE_RE = /^#L(\d+)(?:-L?(\d+))?$/i;
+const GITHUB_NAME_RE = /^[A-Za-z0-9_.-]+$/;
+const GITHUB_RESERVED_OWNERS = new Set([
+  'about',
+  'apps',
+  'collections',
+  'contact',
+  'customer-stories',
+  'enterprise',
+  'events',
+  'explore',
+  'features',
+  'login',
+  'logout',
+  'marketplace',
+  'new',
+  'notifications',
+  'orgs',
+  'organizations',
+  'pricing',
+  'pulls',
+  'issues',
+  'search',
+  'settings',
+  'signup',
+  'sponsors',
+  'topics',
+  'trending',
+]);
+const HASH_LINE_RE = /^#L(\d+)(?:C\d+)?(?:-L?(\d+)(?:C\d+)?)?$/i;
 const COLON_LINE_RE = /^(.*?):(\d+(?:-\d+)?)$/;
 
 const DOC_EXTENSIONS = new Set(['md', 'mdx', 'txt', 'rst', 'adoc', 'doc', 'docx', 'rtf', 'org']);
@@ -213,7 +251,7 @@ function extractLocalFileRef(
         lineSuffix = hashMatch[2] ? `:${hashMatch[1]}-${hashMatch[2]}` : `:${hashMatch[1]}`;
       } else {
         const colonMatch = COLON_LINE_RE.exec(path);
-        if (colonMatch && colonMatch[1] && colonMatch[2]) {
+        if (colonMatch?.[1] && colonMatch[2]) {
           path = colonMatch[1];
           lineSuffix = `:${colonMatch[2]}`;
         }
@@ -245,7 +283,7 @@ function extractLocalFileRef(
     }
   } else {
     const colonMatch = COLON_LINE_RE.exec(basePath);
-    if (colonMatch && colonMatch[1] && colonMatch[2]) {
+    if (colonMatch?.[1] && colonMatch[2]) {
       basePath = colonMatch[1];
       lineSuffix = `:${colonMatch[2]}`;
     }
@@ -271,7 +309,7 @@ function extractLocalFileRef(
 function splitLabelLineSuffix(label: string): { text: string; suffix?: string } {
   const trimmed = label.trim();
   const colonMatch = COLON_LINE_RE.exec(trimmed);
-  if (colonMatch && colonMatch[1] && colonMatch[2]) {
+  if (colonMatch?.[1] && colonMatch[2]) {
     return { text: colonMatch[1], suffix: `:${colonMatch[2]}` };
   }
   const hashIdx = trimmed.indexOf('#L');
@@ -362,37 +400,177 @@ export function classifyInlineLink(rawHref: string | null | undefined, rawLabel 
     const host = parsed.hostname.replace(/^www\./i, '');
     const isBare = isBareLabelMatch(hrefTrimmed, labelTrimmed);
 
-    // 2a. GitHub Pull Request / Issue
-    if (host.toLowerCase() === 'github.com') {
-      const ghMatch = GITHUB_PR_OR_ISSUE_RE.exec(parsed.pathname);
-      if (ghMatch) {
-        const repo = ghMatch[2]!;
-        const type = ghMatch[3]!.toLowerCase();
-        const num = ghMatch[4]!;
-        const kind: InlineLinkKind = type === 'pull' ? 'github_pr' : 'github_issue';
-        if (isBare) {
+    // 2a. GitHub fine-grained link classification (PR, Issue, Discussion, Commit, File, Folder, Release, Repo)
+    if (host.toLowerCase() === 'github.com' && !parsed.port) {
+      const segments = parsed.pathname.split('/').filter(Boolean).map(safeDecodeURIComponent);
+      const [owner, rawRepo, section, ...rest] = segments;
+      const repo = rawRepo?.replace(/\.git$/i, '');
+      if (
+        owner &&
+        repo &&
+        GITHUB_NAME_RE.test(owner) &&
+        GITHUB_NAME_RE.test(repo) &&
+        !GITHUB_RESERVED_OWNERS.has(owner.toLowerCase())
+      ) {
+        const lowerSection = section?.toLowerCase();
+        // Pull Request or Issue
+        if ((lowerSection === 'pull' || lowerSection === 'issues') && rest[0] && /^[1-9]\d{0,9}$/.test(rest[0])) {
+          const num = rest[0];
+          const isPr = lowerSection === 'pull';
+          const kind: InlineLinkKind = isPr ? 'github_pr' : 'github_issue';
+          const githubSubkind: GithubLinkSubkind = isPr ? 'pull' : 'issue';
+          if (isBare) {
+            return {
+              kind,
+              style: 'chip',
+              action: 'external',
+              href: parsed.href,
+              displayText: repo,
+              suffix: `#${num}`,
+              host,
+              isBareUrl: true,
+              webBrand: 'github',
+              githubSubkind,
+            };
+          }
+          const split = splitTrailingNumberSuffix(labelTrimmed, num);
           return {
             kind,
             style: 'chip',
             action: 'external',
             href: parsed.href,
-            displayText: repo,
-            suffix: `#${num}`,
+            displayText: split.displayText,
+            ...(split.suffix ? { suffix: split.suffix } : {}),
             host,
-            isBareUrl: true,
+            isBareUrl: false,
+            webBrand: 'github',
+            githubSubkind,
           };
         }
-        const split = splitTrailingNumberSuffix(labelTrimmed, num);
-        return {
-          kind,
-          style: 'chip',
-          action: 'external',
-          href: parsed.href,
-          displayText: split.displayText,
-          ...(split.suffix ? { suffix: split.suffix } : {}),
-          host,
-          isBareUrl: false,
-        };
+
+        // Discussion
+        if (lowerSection === 'discussions' && rest[0] && /^[1-9]\d{0,9}$/.test(rest[0])) {
+          const num = rest[0];
+          const split = isBare
+            ? { displayText: repo, suffix: `#${num}` }
+            : splitTrailingNumberSuffix(labelTrimmed, num);
+          return {
+            kind: 'web',
+            style: isBare ? 'chip' : 'prose',
+            action: 'external',
+            href: parsed.href,
+            displayText: split.displayText,
+            ...(split.suffix ? { suffix: split.suffix } : {}),
+            host,
+            isBareUrl: isBare,
+            webBrand: 'github',
+            githubSubkind: 'discussion',
+          };
+        }
+
+        // Commit
+        if (lowerSection === 'commit' && rest[0] && /^[0-9a-f]{7,40}$/i.test(rest[0])) {
+          const shortSha = rest[0].slice(0, 7).toLowerCase();
+          return {
+            kind: 'web',
+            style: isBare ? 'chip' : 'prose',
+            action: 'external',
+            href: parsed.href,
+            displayText: isBare ? repo : labelTrimmed,
+            ...(isBare ? { suffix: `@${shortSha}` } : {}),
+            host,
+            isBareUrl: isBare,
+            webBrand: 'github',
+            githubSubkind: 'commit',
+          };
+        }
+
+        // Blob (File) or Tree (Folder / Root)
+        if ((lowerSection === 'blob' || lowerSection === 'tree') && rest.length >= 1) {
+          const subPath = rest.slice(1).join('/');
+          if (lowerSection === 'tree' && !subPath) {
+            return {
+              kind: 'web',
+              style: isBare ? 'chip' : 'prose',
+              action: 'external',
+              href: parsed.href,
+              displayText: isBare ? `${owner}/${repo}` : labelTrimmed,
+              host,
+              isBareUrl: isBare,
+              webBrand: 'github',
+              githubSubkind: 'repo',
+            };
+          }
+          if (subPath) {
+            const parts = subPath.split('/').filter(Boolean);
+            const leaf = parts[parts.length - 1] ?? subPath;
+            if (lowerSection === 'blob') {
+              const hashMatch = HASH_LINE_RE.exec(parsed.hash);
+              const lineSuffix = hashMatch
+                ? hashMatch[2]
+                  ? `:${hashMatch[1]}-${hashMatch[2]}`
+                  : `:${hashMatch[1]}`
+                : undefined;
+              const visualKind = getFileVisualKind({ name: leaf });
+              return {
+                kind: 'web',
+                style: isBare ? 'chip' : 'prose',
+                action: 'external',
+                href: parsed.href,
+                displayText: isBare ? `${repo}/${leaf}` : labelTrimmed,
+                ...(isBare && lineSuffix ? { suffix: lineSuffix } : {}),
+                host,
+                isBareUrl: isBare,
+                webBrand: 'github',
+                githubSubkind: 'file',
+                fileVisualKind: visualKind,
+              };
+            }
+            return {
+              kind: 'web',
+              style: isBare ? 'chip' : 'prose',
+              action: 'external',
+              href: parsed.href,
+              displayText: isBare ? `${repo}/${leaf}/` : labelTrimmed,
+              host,
+              isBareUrl: isBare,
+              webBrand: 'github',
+              githubSubkind: 'folder',
+            };
+          }
+        }
+
+        // Release tag
+        if (lowerSection === 'releases' && rest[0]?.toLowerCase() === 'tag' && rest[1]) {
+          const tag = rest.slice(1).join('/');
+          return {
+            kind: 'web',
+            style: isBare ? 'chip' : 'prose',
+            action: 'external',
+            href: parsed.href,
+            displayText: isBare ? repo : labelTrimmed,
+            ...(isBare ? { suffix: `@${tag}` } : {}),
+            host,
+            isBareUrl: isBare,
+            webBrand: 'github',
+            githubSubkind: 'release',
+          };
+        }
+
+        // Repository root (`github.com/owner/repo`)
+        if (section === undefined) {
+          return {
+            kind: 'web',
+            style: isBare ? 'chip' : 'prose',
+            action: 'external',
+            href: parsed.href,
+            displayText: isBare ? `${owner}/${repo}` : labelTrimmed,
+            host,
+            isBareUrl: isBare,
+            webBrand: 'github',
+            githubSubkind: 'repo',
+          };
+        }
       }
     }
 
@@ -407,10 +585,12 @@ export function classifyInlineLink(rawHref: string | null | undefined, rawLabel 
         displayText: isBare ? basename : labelTrimmed,
         host,
         isBareUrl: isBare,
+        fileVisualKind: 'pdf',
       };
     }
 
     // 2c. Bare web URL -> compact micro-chip; labeled prose web link -> calm inline prose link
+    const webBrand = matchWebBrand(parsed);
     return {
       kind: 'web',
       style: isBare ? 'chip' : 'prose',
@@ -419,6 +599,7 @@ export function classifyInlineLink(rawHref: string | null | undefined, rawLabel 
       displayText: isBare ? compactWebUrl(parsed) : labelTrimmed,
       host,
       isBareUrl: isBare,
+      ...(webBrand ? { webBrand } : {}),
     };
   }
 
@@ -461,6 +642,7 @@ export function classifyInlineLink(rawHref: string | null | undefined, rawLabel 
       displayText,
       ...(suffix ? { suffix } : {}),
       isBareUrl: isBare,
+      ...(kind !== 'folder' ? { fileVisualKind: getFileVisualKind({ name: localRef.cleanPath }) } : {}),
     };
   }
 
