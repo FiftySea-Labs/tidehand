@@ -63,6 +63,42 @@ function trimDraftMap(map: HostDraftMap): HostDraftMap {
   return out;
 }
 
+export interface DraftScopeSnapshot {
+  hostId: string | undefined;
+  draftKey: string;
+  text: string;
+}
+
+/**
+ * Pure transition resolver when a chat screen's `(hostId, draftKey)` changes.
+ * - Never writes across different hosts or unrelated sessions.
+ * - Smoothly migrates in-progress text when an unsessioned key (`bot:<id>` / `group:<id>`)
+ *   resolves to its initial session (`bot:<id>:<sid>` / `group:<id>:<sid>`) on the SAME host
+ *   and the target session slot is still empty.
+ */
+export function resolveDraftScopeTransition(
+  store: Pick<ReturnType<typeof createMobileDraftStore>, 'getDraft' | 'setDraft' | 'clearDraft'> | null | undefined,
+  prev: DraftScopeSnapshot | null,
+  next: { hostId: string | undefined; draftKey: string },
+): string {
+  if (!next.draftKey) return '';
+  const restored = store?.getDraft(next.hostId, next.draftKey) ?? '';
+  if (
+    prev &&
+    prev.hostId &&
+    prev.hostId === next.hostId &&
+    prev.draftKey &&
+    prev.text.length > 0 &&
+    next.draftKey.startsWith(`${prev.draftKey}:`) &&
+    !restored
+  ) {
+    store?.clearDraft(prev.hostId, prev.draftKey);
+    store?.setDraft(next.hostId, next.draftKey, prev.text);
+    return prev.text;
+  }
+  return restored;
+}
+
 /**
  * Per-host encrypted composer draft persistence backed by MMKV (`tidehand.cache.v1`).
  * Debounces writes (400ms), flushes cleanly on app background, and isolates/wipes
@@ -70,11 +106,21 @@ function trimDraftMap(map: HostDraftMap): HostDraftMap {
  */
 export function createMobileDraftStore(getStorage: () => MobileKeyValueStorage) {
   const cacheByHost = new Map<string, HostDraftMap>();
+  const dirtyKeysByHost = new Map<string, Set<string>>();
   const timersByHost = new Map<string, ReturnType<typeof setTimeout>>();
   const epochByHost = new Map<string, number>();
 
   function getEpoch(hostId: string): number {
     return epochByHost.get(hostId) ?? 0;
+  }
+
+  function markDirtyKey(hostId: string, targetKey: string): void {
+    let set = dirtyKeysByHost.get(hostId);
+    if (!set) {
+      set = new Set<string>();
+      dirtyKeysByHost.set(hostId, set);
+    }
+    set.add(targetKey);
   }
 
   function ensureLoadedSync(hostId: string): HostDraftMap {
@@ -121,15 +167,26 @@ export function createMobileDraftStore(getStorage: () => MobileKeyValueStorage) 
     async hydrateHost(hostId: string): Promise<void> {
       const epoch = getEpoch(hostId);
       const syncRaw = getStorage().getItemSync(draftsKey(hostId));
-      if (syncRaw !== null) {
-        cacheByHost.set(hostId, parseDraftMap(syncRaw));
+      const raw =
+        syncRaw !== null ? syncRaw : await Promise.resolve(getStorage().getItem(draftsKey(hostId))).catch(() => null);
+      if (epoch !== getEpoch(hostId)) return;
+      const diskMap = parseDraftMap(raw);
+      const inMemory = cacheByHost.get(hostId);
+      const dirtyKeys = dirtyKeysByHost.get(hostId);
+      if (!inMemory || !dirtyKeys || dirtyKeys.size === 0) {
+        cacheByHost.set(hostId, diskMap);
         return;
       }
-      const raw = await Promise.resolve(getStorage().getItem(draftsKey(hostId))).catch(() => null);
-      if (epoch !== getEpoch(hostId)) return;
-      if (!cacheByHost.has(hostId) || Object.keys(cacheByHost.get(hostId)!).length === 0) {
-        cacheByHost.set(hostId, parseDraftMap(raw));
+      // Merge disk drafts with any dirty in-memory edits/clears that happened before hydration finished.
+      const merged: HostDraftMap = { ...diskMap };
+      for (const key of dirtyKeys) {
+        if (key in inMemory) {
+          merged[key] = inMemory[key]!;
+        } else {
+          delete merged[key];
+        }
       }
+      cacheByHost.set(hostId, merged);
     },
 
     getDraft(hostId: string | undefined, targetKey: string): string {
@@ -142,7 +199,10 @@ export function createMobileDraftStore(getStorage: () => MobileKeyValueStorage) 
       if (!hostId || !targetKey) return;
       const map = { ...ensureLoadedSync(hostId) };
       if (!text) {
-        if (!(targetKey in map)) return;
+        if (!(targetKey in map)) {
+          markDirtyKey(hostId, targetKey);
+          return;
+        }
         delete map[targetKey];
       } else {
         map[targetKey] = {
@@ -150,6 +210,7 @@ export function createMobileDraftStore(getStorage: () => MobileKeyValueStorage) 
           updatedAt: Date.now(),
         };
       }
+      markDirtyKey(hostId, targetKey);
       cacheByHost.set(hostId, map);
       schedulePersist(hostId);
     },
@@ -157,6 +218,7 @@ export function createMobileDraftStore(getStorage: () => MobileKeyValueStorage) 
     clearDraft(hostId: string | undefined, targetKey: string): void {
       if (!hostId || !targetKey) return;
       const map = { ...ensureLoadedSync(hostId) };
+      markDirtyKey(hostId, targetKey);
       if (!(targetKey in map)) return;
       delete map[targetKey];
       cacheByHost.set(hostId, map);
@@ -168,6 +230,34 @@ export function createMobileDraftStore(getStorage: () => MobileKeyValueStorage) 
       await Promise.all(pendingHostIds.map((hostId) => persistHostNow(hostId)));
     },
 
+    async retainHosts(validHostIds: Iterable<string>): Promise<void> {
+      const valid = new Set(validHostIds);
+      const storage = getStorage();
+      const keys = storage.listKeys ? await Promise.resolve(storage.listKeys()).catch(() => []) : [];
+      const orphans = new Set<string>();
+      for (const key of keys) {
+        if (!key.startsWith(COMPOSER_DRAFTS_KEY_PREFIX)) continue;
+        const hostId = key.slice(COMPOSER_DRAFTS_KEY_PREFIX.length);
+        if (hostId && !valid.has(hostId)) orphans.add(hostId);
+      }
+      for (const hostId of cacheByHost.keys()) {
+        if (!valid.has(hostId)) orphans.add(hostId);
+      }
+      await Promise.all(
+        [...orphans].map(async (hostId) => {
+          epochByHost.set(hostId, getEpoch(hostId) + 1);
+          const timer = timersByHost.get(hostId);
+          if (timer) {
+            clearTimeout(timer);
+            timersByHost.delete(hostId);
+          }
+          cacheByHost.delete(hostId);
+          dirtyKeysByHost.delete(hostId);
+          await Promise.resolve(storage.removeItem(draftsKey(hostId))).catch(() => {});
+        }),
+      );
+    },
+
     async wipeHost(hostId: string): Promise<void> {
       epochByHost.set(hostId, getEpoch(hostId) + 1);
       const timer = timersByHost.get(hostId);
@@ -176,6 +266,7 @@ export function createMobileDraftStore(getStorage: () => MobileKeyValueStorage) 
         timersByHost.delete(hostId);
       }
       cacheByHost.delete(hostId);
+      dirtyKeysByHost.delete(hostId);
       await Promise.resolve(getStorage().removeItem(draftsKey(hostId))).catch(() => {});
     },
 
@@ -189,6 +280,7 @@ export function createMobileDraftStore(getStorage: () => MobileKeyValueStorage) 
         epochByHost.set(hostId, getEpoch(hostId) + 1);
       }
       cacheByHost.clear();
+      dirtyKeysByHost.clear();
       await getStorage()
         .removeByPrefix(COMPOSER_DRAFTS_KEY_PREFIX)
         .catch(() => {});

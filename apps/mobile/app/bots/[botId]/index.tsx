@@ -64,7 +64,9 @@ import { useRetainedModalValue } from '../../../src/components/SafeModal';
 import { ScheduleEditorModal } from '../../../src/components/ScheduleEditorModal';
 import { UnifiedDiffModal, WorkspaceFilesModal } from '../../../src/components/TurnChangesAndDiff';
 import { useRemoteActions } from '../../../src/context/RemoteAppContext';
-import { getSharedMobileDraftStore, makeBotDraftKey } from '../../../src/features/composer/draftStore';
+import { makeBotDraftKey } from '../../../src/features/composer/draftStore';
+import { usePersistedDraft } from '../../../src/features/composer/usePersistedDraft';
+import { getHostArtifactsDir } from '../../../src/features/media/hostMediaCache';
 import { useMobileComposerKit } from '../../../src/features/composer/useMobileComposerKit';
 import { useKeyCommand } from '../../../src/features/keyboard/useKeyCommand';
 import { createModalTransitionController } from '../../../src/features/ui/modalTransition';
@@ -315,7 +317,6 @@ export default function BotChatScreen() {
   } = useRemoteActions();
 
   const [sessionId, setSessionId] = useState<string | undefined>(initialSessionParam);
-  const [draft, setDraft] = useState('');
   const [loadingOlder, setLoadingOlder] = useState(false);
   const [showSessions, setShowSessions] = useState(false);
   const [showModels, setShowModels] = useState(false);
@@ -464,19 +465,7 @@ export default function BotChatScreen() {
   );
   const resolvedSessionId = sessionId ?? initialSessionParam ?? defaultChatSessionId;
   const draftKey = useMemo(() => (botId ? makeBotDraftKey(botId, resolvedSessionId) : ''), [botId, resolvedSessionId]);
-  const lastDraftScopeRef = useRef<string>('');
-  useEffect(() => {
-    const scope = `${activeHostId ?? ''}\u0000${draftKey}`;
-    if (lastDraftScopeRef.current === scope) return;
-    lastDraftScopeRef.current = scope;
-    const restored = draftKey ? (getSharedMobileDraftStore()?.getDraft(activeHostId, draftKey) ?? '') : '';
-    setDraft(restored);
-  }, [activeHostId, draftKey]);
-  useEffect(() => {
-    const scope = `${activeHostId ?? ''}\u0000${draftKey}`;
-    if (!draftKey || lastDraftScopeRef.current !== scope) return;
-    getSharedMobileDraftStore()?.setDraft(activeHostId, draftKey, draft);
-  }, [activeHostId, draftKey, draft]);
+  const [draft, setDraft] = usePersistedDraft(activeHostId, draftKey);
   const activeConversation = useMemo(
     () => conversations.find((c) => c.id === resolvedSessionId),
     [conversations, resolvedSessionId],
@@ -708,16 +697,16 @@ export default function BotChatScreen() {
   const handleResolveAttachmentImageUri = useCallback(
     async (att: MobileChatAttachment): Promise<string | undefined> => {
       if (att.localUri) return att.localUri;
-      const cached = getCachedAttachmentThumbnailUri(att.id);
+      const cached = getCachedAttachmentThumbnailUri(att.id, activeHostId);
       if (cached) return cached;
       if (!botId || !allowDownloadAttach) return undefined;
       const res = await downloadAttachment(att.id, { kind: 'bot', id: botId });
       if (res.localUri) {
-        cacheAttachmentThumbnailUri(att.id, res.localUri);
+        cacheAttachmentThumbnailUri(att.id, res.localUri, activeHostId);
       }
       return res.localUri;
     },
-    [allowDownloadAttach, botId, downloadAttachment],
+    [activeHostId, allowDownloadAttach, botId, downloadAttachment],
   );
 
   const handleOpenMessageAttachment = useCallback(
@@ -737,7 +726,7 @@ export default function BotChatScreen() {
       try {
         const res = await downloadAttachment(att.id, { kind: 'bot', id: botId });
         if (res.localUri && isImageAttachment(att)) {
-          cacheAttachmentThumbnailUri(att.id, res.localUri);
+          cacheAttachmentThumbnailUri(att.id, res.localUri, activeHostId);
         }
         const kind = classifyArtifactPreviewKind(res.name, res.mimeType);
         const text = kind === 'text' || kind === 'html' ? new TextDecoder().decode(res.bytes) : undefined;
@@ -932,13 +921,16 @@ export default function BotChatScreen() {
           setArtifactDownloadProgress({ artifactId: artifact.id, percent: pct }),
         );
         const kind = classifyArtifactPreviewKind(downloaded.name, downloaded.mimeType);
-        const dir = `${FileSystem.cacheDirectory ?? ''}tidehand-artifacts/`;
-        await FileSystem.makeDirectoryAsync(dir, { intermediates: true }).catch(() => {});
-        const safeName = downloaded.name.replace(/[^a-zA-Z0-9._-]/g, '_');
-        const targetUri = `${dir}${Date.now()}-${safeName}`;
-        await FileSystem.writeAsStringAsync(targetUri, uint8ArrayToBase64(downloaded.bytes), {
-          encoding: FileSystem.EncodingType.Base64,
-        }).catch(() => {});
+        const dir = getHostArtifactsDir(activeHostId);
+        let targetUri: string | undefined;
+        if (dir) {
+          await FileSystem.makeDirectoryAsync(dir, { intermediates: true }).catch(() => {});
+          const safeName = downloaded.name.replace(/[^a-zA-Z0-9._-]/g, '_');
+          targetUri = `${dir}${Date.now()}-${safeName}`;
+          await FileSystem.writeAsStringAsync(targetUri, uint8ArrayToBase64(downloaded.bytes), {
+            encoding: FileSystem.EncodingType.Base64,
+          }).catch(() => {});
+        }
         const text = kind === 'text' || kind === 'html' ? new TextDecoder().decode(downloaded.bytes) : undefined;
         setArtifactPreview({
           name: downloaded.name,
@@ -953,7 +945,7 @@ export default function BotChatScreen() {
         setArtifactDownloadProgress(null);
       }
     },
-    [downloadArtifact, flashNotice, language],
+    [activeHostId, downloadArtifact, flashNotice, language],
   );
 
   useEffect(() => {
@@ -1175,7 +1167,7 @@ export default function BotChatScreen() {
         throw new Error('UPLOAD_COMMIT_EMPTY');
       }
       if (asset.mimeType?.startsWith('image/') && asset.uri) {
-        cacheAttachmentThumbnailUri(uploaded.id, asset.uri);
+        cacheAttachmentThumbnailUri(uploaded.id, asset.uri, activeHostId);
       }
       setAttachments((prev) =>
         prev.map((item) =>

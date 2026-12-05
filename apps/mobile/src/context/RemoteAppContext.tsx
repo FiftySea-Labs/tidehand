@@ -73,6 +73,7 @@ import {
   setMobileAvatarFetcher,
   type RemoteAvatarBlob,
 } from '../features/media/avatarCache';
+import { clearAttachmentThumbnailCache } from '../components/ChatAttachmentGallery';
 import { clearAllOfflineMediaDirs, getHostArtifactsDir, wipeHostMediaDir } from '../features/media/hostMediaCache';
 import {
   buildWorkspaceMetaPatch,
@@ -1342,6 +1343,7 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
     setFlows([]);
     setSchedules([]);
     setAttentions([]);
+    useAttentionStore.getState().setActiveHostUnifiedInbox(null);
     setHostSummary(null);
     setEffectiveAcl(null);
     setHostCapabilities(new Set());
@@ -1735,16 +1737,16 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
                         nextBeforeSeqRef.current[sid] = opened.page.nextBeforeSeq;
                         setHasMoreBySession((prev) => ({ ...prev, [sid]: opened.page!.hasMore }));
                         setProjectedSessionMessages(sid, opened.page.messages);
-                        void workspaceCache
-                          .saveSessionSnapshot(hostId, {
+                        runPageCacheWrite(hostId, () =>
+                          workspaceCache.saveSessionSnapshot(hostId, {
                             botId: payloadBotId,
                             sessionId: sid,
                             title: sessionMeta?.title,
-                            lastSeq: opened.page.messages.at(-1)?.seq ?? 0,
+                            lastSeq: opened.page!.messages.at(-1)?.seq ?? 0,
                             updatedAt: Date.now(),
-                            messages: toCacheableMessages(opened.page.messages),
-                          })
-                          .catch(() => {});
+                            messages: toCacheableMessages(opened.page!.messages),
+                          }),
+                        );
                       }
                     })
                     .catch(() => {});
@@ -1760,16 +1762,16 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
                     nextBeforeSeqRef.current[sid] = page.nextBeforeSeq;
                     setHasMoreBySession((prev) => ({ ...prev, [sid]: page.hasMore }));
                     setProjectedSessionMessages(sid, page.messages);
-                    void workspaceCache
-                      .saveSessionSnapshot(hostId, {
+                    runPageCacheWrite(hostId, () =>
+                      workspaceCache.saveSessionSnapshot(hostId, {
                         botId: payloadBotId,
                         sessionId: sid,
                         title: sessionMeta?.title,
                         lastSeq: page.messages.at(-1)?.seq ?? 0,
                         updatedAt: Date.now(),
                         messages: toCacheableMessages(page.messages),
-                      })
-                      .catch(() => {});
+                      }),
+                    );
                   })
                   .catch(() => {});
               }
@@ -1894,13 +1896,15 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
                   nextBeforeSeqRef.current[target.sessionId] = page.nextBeforeSeq;
                   setHasMoreBySession((prev) => ({ ...prev, [target.sessionId]: page.hasMore }));
                   setProjectedSessionMessages(target.sessionId, page.messages);
-                  void workspaceCache.saveSessionSnapshot(hostId, {
-                    botId: target.botId,
-                    sessionId: target.sessionId,
-                    lastSeq: snap?.lastSeq ?? 0,
-                    updatedAt: Date.now(),
-                    messages: toCacheableMessages(page.messages),
-                  });
+                  runPageCacheWrite(hostId, () =>
+                    workspaceCache.saveSessionSnapshot(hostId, {
+                      botId: target.botId,
+                      sessionId: target.sessionId,
+                      lastSeq: snap?.lastSeq ?? 0,
+                      updatedAt: Date.now(),
+                      messages: toCacheableMessages(page.messages),
+                    }),
+                  );
                 })
                 .catch(() => {});
             } else if (target.kind === 'group') {
@@ -2062,6 +2066,22 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
 
       if (activeHostRef.current?.hostId !== hostId) return;
 
+      const hasFreshSnapshot =
+        Boolean(snapshot && snapshot.unchanged !== true && typeof snapshot.revision === 'number') ||
+        summary !== null ||
+        botList !== null ||
+        attList !== null ||
+        overview !== null ||
+        Array.isArray(groupList) ||
+        Array.isArray(flowGroupList) ||
+        prefsRes !== null ||
+        Array.isArray(groupChatList);
+      if (!hasFreshSnapshot) {
+        // Every hydration RPC failed (e.g. instant disconnect after handshake): keep cached
+        // state intact without falsely flipping to `live` or overwriting disk cache with empties.
+        return;
+      }
+
       if (summary) setHostSummary(summary);
       if (attList !== null) {
         reconcileAttentionNotifications(hostId, attList);
@@ -2117,7 +2137,12 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
         inboxSnapshot: useAttentionStore.getState().unifiedInboxByHost[hostId] ?? null,
         language: languageRef.current,
       });
-      void workspaceCache.saveSkeleton(hostId, immediatePatch).catch(() => {});
+      void workspaceCache
+        .saveSkeleton(hostId, immediatePatch)
+        .then((saved) => {
+          if (saved) metaPersister.recordSaved(hostId, immediatePatch);
+        })
+        .catch(() => {});
 
       // Round 2: open initial BOT in a single composite RPC (`conversations.openBot`).
       if (botList?.[0]) {
@@ -2209,8 +2234,14 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
         return;
       }
 
-      // Clean up any orphaned cache entries left behind by hosts no longer paired.
-      void workspaceCache.retainHosts(hosts.map((h) => h.hostId)).catch(() => {});
+      // Clean up any orphaned cache entries (meta/pages, collapse prefs, drafts) left behind by hosts no longer paired.
+      const validHostIds = hosts.map((h) => h.hostId);
+      void workspaceCache.retainHosts(validHostIds).catch(() => {});
+      void useRosterPrefsStore
+        .getState()
+        .retainHosts(validHostIds)
+        .catch(() => {});
+      void draftStore.retainHosts(validHostIds).catch(() => {});
 
       const storedActive = await hostManager.getActiveHost().catch(() => null);
       const targetCred =
@@ -2492,6 +2523,8 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
           credsByHostRef.current.delete(revokedHostId);
           syncCursorByHostRef.current.delete(revokedHostId);
           pendingAttentionIdsByHostRef.current.delete(revokedHostId);
+          useAttentionStore.getState().syncUnifiedInbox(revokedHostId, null, activeHostRef.current?.hostId);
+          clearAttachmentThumbnailCache(revokedHostId);
           void dismissDeliveredNotificationsForHost(revokedHostId).catch(() => {});
           await Promise.all([
             hostManager.wipeRevokedHost(revokedHostId),
@@ -2510,6 +2543,7 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
             setActiveHost(nextCred);
             activeHostRef.current = nextCred;
             clearActiveWorkspaceView();
+            useAttentionStore.getState().setActiveHostUnifiedInbox(nextCred?.hostId ?? null);
             if (nextCred) {
               void hydrateOfflineSkeleton(nextCred.hostId, nextEpoch).then(() => {
                 void hydrateOfflinePagesLazy(nextCred.hostId, nextEpoch);
@@ -2946,6 +2980,8 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
       attentionCtrlsByHostRef.current.delete(hostId);
       syncCursorByHostRef.current.delete(hostId);
       pendingAttentionIdsByHostRef.current.delete(hostId);
+      useAttentionStore.getState().syncUnifiedInbox(hostId, null, activeHostRef.current?.hostId);
+      clearAttachmentThumbnailCache(hostId);
       void dismissDeliveredNotificationsForHost(hostId).catch(() => {});
       await Promise.all([
         hostManager.wipeRevokedHost(hostId),
@@ -2956,6 +2992,8 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
       if (remaining.length === 0) {
         await clearAllOfflineMediaDirs().catch(() => {});
         clearMobileAvatarMemoryCache();
+        clearAttachmentThumbnailCache();
+        useAttentionStore.getState().clearAllUnifiedInbox();
         poolRef.current?.stopAll();
         poolRef.current = null;
         setActiveHost(null);
@@ -2996,6 +3034,7 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
           flows?: MobileFlowSummary[];
           schedules?: MobileScheduleSummary[];
           attentions?: MobileAttentionItem[];
+          inboxSnapshot?: UnifiedInboxSnapshot;
         }>('remote.syncSnapshot', {
           sinceRevision: prevCursor?.revision ?? 0,
           sinceAclVersion: prevCursor?.aclVersion ?? -1,
@@ -3019,6 +3058,11 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
             reconcileAttentionNotifications(hostId, delta.attentions);
             setAttentions(delta.attentions);
             poolRef.current?.updateHostAttentions(hostId, delta.attentions);
+          }
+          if (delta.inboxSnapshot && typeof delta.inboxSnapshot === 'object') {
+            useAttentionStore.getState().syncUnifiedInbox(hostId, delta.inboxSnapshot, activeHostRef.current?.hostId);
+          } else if (delta.inboxSnapshot === null) {
+            useAttentionStore.getState().syncUnifiedInbox(hostId, null, activeHostRef.current?.hostId);
           }
           return;
         }
@@ -4955,12 +4999,17 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
       clearAllOfflineMediaDirs().catch(() => {}),
     ]);
     clearMobileAvatarMemoryCache();
+    clearAttachmentThumbnailCache();
+    useAttentionStore.getState().clearAllUnifiedInbox();
     const activeId = activeHostRef.current?.hostId;
     if (activeId && connectionsByHostRef.current.has(activeId)) {
       syncCursorByHostRef.current.delete(activeId);
       await refreshWorkspace().catch(() => {});
-    } else if (activeId) {
-      clearActiveWorkspaceView();
+    } else {
+      useAttentionStore.getState().syncAttentions([], []);
+      if (activeId) {
+        clearActiveWorkspaceView();
+      }
     }
   }, [clearActiveWorkspaceView, refreshWorkspace]);
 

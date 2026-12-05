@@ -78,7 +78,29 @@ async function dirSizeBytes(dirUri: string, depth = 0): Promise<number> {
   }
 }
 
-/** Estimates total bytes used by offline cache files & cached media on disk. */
+async function estimateMmkvOfflineCacheBytes(): Promise<number> {
+  if (!FileSystem.documentDirectory || typeof FileSystem.readDirectoryAsync !== 'function') return 0;
+  const mmkvDir = `${FileSystem.documentDirectory}mmkv/`;
+  try {
+    const info = await FileSystem.getInfoAsync(mmkvDir);
+    if (!info.exists || !info.isDirectory) return 0;
+    const entries = await FileSystem.readDirectoryAsync(mmkvDir);
+    let total = 0;
+    for (const entry of entries) {
+      // Count only the encrypted offline cache MMKV files, excluding UI preferences (`tidehand.prefs.v1`).
+      if (!entry.startsWith('tidehand.cache.v1')) continue;
+      const childInfo = await FileSystem.getInfoAsync(`${mmkvDir}${entry}`).catch(() => null);
+      if (childInfo?.exists && !childInfo.isDirectory && typeof childInfo.size === 'number') {
+        total += childInfo.size;
+      }
+    }
+    return total;
+  } catch {
+    return 0;
+  }
+}
+
+/** Estimates total bytes used by offline cache files, MMKV cache store & cached media on disk. */
 export async function estimateMobileOfflineCacheBytes(): Promise<number> {
   const dirs: string[] = [];
   if (FileSystem.documentDirectory) {
@@ -92,6 +114,9 @@ export async function estimateMobileOfflineCacheBytes(): Promise<number> {
       `${FileSystem.cacheDirectory}${AVATARS_SUBDIR}`,
     );
   }
-  const sizes = await Promise.all(dirs.map((d) => dirSizeBytes(d)));
-  return sizes.reduce((sum, n) => sum + n, 0);
+  const [dirSizes, mmkvBytes] = await Promise.all([
+    Promise.all(dirs.map((d) => dirSizeBytes(d))),
+    estimateMmkvOfflineCacheBytes(),
+  ]);
+  return dirSizes.reduce((sum, n) => sum + n, mmkvBytes);
 }

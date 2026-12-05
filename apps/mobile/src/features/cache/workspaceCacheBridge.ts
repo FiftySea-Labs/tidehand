@@ -134,7 +134,12 @@ export function buildWorkspaceMetaPatch(source: LiveWorkspaceMetaSource): Worksp
       ...(typeof f.paused === 'boolean' ? { paused: f.paused } : {}),
       ...(Array.isArray(f.steps) ? { stepsCount: f.steps.length } : {}),
       ...((f.inputFields?.length ?? 0) > 0 || (f.inputPresets?.length ?? 0) > 0 ? { hasInputs: true } : {}),
-      ...(f.latestRunStatus ? { latestRunStatus: f.latestRunStatus } : {}),
+      ...(f.latestRunStatus &&
+      f.latestRunStatus !== 'running' &&
+      f.latestRunStatus !== 'preparing' &&
+      f.latestRunStatus !== 'queued'
+        ? { latestRunStatus: f.latestRunStatus }
+        : {}),
       ...(typeof f.version === 'number' ? { version: f.version } : {}),
     })),
     schedules: source.schedules.map((s) => ({
@@ -242,7 +247,13 @@ export function projectMetaSnapshotToMobileState(meta: WorkspaceMetaSnapshot): H
     paused: f.paused,
     ...(typeof f.stepsCount === 'number' ? { cachedStepCount: f.stepsCount } : {}),
     ...(f.hasInputs ? { cachedHasInputs: true } : {}),
-    latestRunStatus: f.latestRunStatus,
+    latestRunStatus:
+      f.latestRunStatus &&
+      f.latestRunStatus !== 'running' &&
+      f.latestRunStatus !== 'preparing' &&
+      f.latestRunStatus !== 'queued'
+        ? f.latestRunStatus
+        : undefined,
   }));
 
   const schedules: MobileScheduleSummary[] = meta.schedules.map((s) => ({
@@ -383,6 +394,10 @@ export function createDebouncedMetaPersister(cache: WorkspaceFrameCache, debounc
       }
       pendingCollectors.delete(hostId);
       lastSignatureByHost.delete(hostId);
+    },
+
+    recordSaved(hostId: string, patch: WorkspaceMetaPatch): void {
+      lastSignatureByHost.set(hostId, JSON.stringify(patch));
     },
 
     resetSignatures(): void {

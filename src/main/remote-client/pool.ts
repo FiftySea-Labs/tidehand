@@ -1168,6 +1168,8 @@ export function createDesktopRemoteClientPool(options: DesktopRemoteClientPoolOp
             name: String(b.name),
             ...(typeof b.role === 'string' ? { role: b.role } : {}),
             ...(typeof b.avatarColor === 'string' ? { avatarColor: b.avatarColor } : {}),
+            ...(typeof b.groupId === 'string' && b.groupId ? { groupId: b.groupId } : {}),
+            ...(typeof b.archived === 'boolean' ? { archived: b.archived } : {}),
             ...(typeof b.updatedAt === 'number' ? { updatedAt: b.updatedAt } : {}),
           }));
         await options.storage.workspaceCache.saveSkeleton(hostId, { bots });
@@ -1178,6 +1180,9 @@ export function createDesktopRemoteClientPool(options: DesktopRemoteClientPoolOp
             id: String(t.id),
             name: String(t.name),
             ...(typeof t.goal === 'string' ? { goal: t.goal } : {}),
+            ...(typeof t.groupId === 'string' && t.groupId ? { groupId: t.groupId } : {}),
+            ...(typeof t.archived === 'boolean' ? { archived: t.archived } : {}),
+            ...(typeof t.paused === 'boolean' ? { paused: t.paused } : {}),
             ...(typeof t.updatedAt === 'number' ? { updatedAt: t.updatedAt } : {}),
           }));
         await options.storage.workspaceCache.saveSkeleton(hostId, { flows });

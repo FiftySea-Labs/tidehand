@@ -498,6 +498,7 @@ export interface AttentionStoreState {
   syncAttentions: (attentions: MobileAttentionItem[], allPendingAttentions: RemoteCrossHostAttentionItem[]) => void;
   syncUnifiedInbox: (hostId: string, snapshot: UnifiedInboxSnapshot | null, activeHostId?: string) => void;
   setActiveHostUnifiedInbox: (activeHostId: string | null) => void;
+  clearAllUnifiedInbox: () => void;
 }
 
 function computeMobileBadgeCount(
@@ -562,6 +563,12 @@ export const useAttentionStore = create<AttentionStoreState>((set) => ({
   setActiveHostUnifiedInbox: (activeHostId) =>
     set((state) => ({
       unifiedInbox: activeHostId ? (state.unifiedInboxByHost[activeHostId] ?? null) : null,
+    })),
+  clearAllUnifiedInbox: () =>
+    set((state) => ({
+      unifiedInbox: null,
+      unifiedInboxByHost: {},
+      pendingAttentionCount: computeMobileBadgeCount(state.attentions, state.allPendingAttentions, {}),
     })),
 }));
 

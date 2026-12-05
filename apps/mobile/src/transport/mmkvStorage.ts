@@ -241,7 +241,19 @@ export function createPlainMmkvStorage(options: {
       }
       if (options.legacyFallback?.listKeys) {
         const legacy = await Promise.resolve(options.legacyFallback.listKeys()).catch(() => []);
-        await Promise.all(legacy.map((k) => Promise.resolve(options.legacyFallback!.removeItem(k)).catch(() => {})));
+        // Never touch encrypted offline cache files that may coexist in legacy `th-cache/`.
+        const encryptedCachePrefixes = [
+          'tidehand:workspace-meta:',
+          'tidehand:workspace-pages:',
+          'tidehand:workspace-frame:',
+          'tidehand:host-ui-prefs:',
+          'tidehand:drafts:',
+        ];
+        await Promise.all(
+          legacy
+            .filter((k) => !encryptedCachePrefixes.some((p) => k.startsWith(p)))
+            .map((k) => Promise.resolve(options.legacyFallback!.removeItem(k)).catch(() => {})),
+        );
       }
     },
   };

@@ -80,6 +80,7 @@ export interface RosterPrefsStoreState {
     storage?: MobileKeyValueStorage,
   ) => void;
   wipeHost: (hostId: string, storage?: MobileKeyValueStorage) => Promise<void>;
+  retainHosts: (validHostIds: Iterable<string>, storage?: MobileKeyValueStorage) => Promise<void>;
   clearAll: (storage?: MobileKeyValueStorage) => Promise<void>;
 }
 
@@ -218,6 +219,21 @@ export const useRosterPrefsStore = create<RosterPrefsStoreState>((set, get) => (
     if (kv) {
       await Promise.resolve(kv.removeItem(prefsKey(hostId))).catch(() => {});
     }
+  },
+
+  async retainHosts(validHostIds, storage) {
+    const kv = resolvePrefsStorage(storage);
+    const valid = new Set(validHostIds);
+    const activeId = get().hostId;
+    if (activeId && !valid.has(activeId)) {
+      set({ hostId: null, ...emptyPrefs() });
+    }
+    if (!kv?.listKeys) return;
+    const keys = await Promise.resolve(kv.listKeys()).catch(() => []);
+    const orphanKeys = keys.filter(
+      (k) => k.startsWith(ROSTER_PREFS_KEY_PREFIX) && !valid.has(k.slice(ROSTER_PREFS_KEY_PREFIX.length)),
+    );
+    await Promise.all(orphanKeys.map((k) => Promise.resolve(kv.removeItem(k)).catch(() => {})));
   },
 
   async clearAll(storage) {

@@ -118,7 +118,9 @@ export const TabletFlowsMasterPane = React.memo(function TabletFlowsMasterPane(p
           kind: 'flow',
           key: `${keyPrefix}:flow:${flow.id}`,
           flow,
-          needsInput: Boolean((flow.inputFields?.length ?? 0) > 0 || (flow.inputPresets?.length ?? 0) > 0),
+          needsInput: Boolean(
+            (flow.inputFields?.length ?? 0) > 0 || (flow.inputPresets?.length ?? 0) > 0 || flow.cachedHasInputs,
+          ),
           runnable: canRunFlow(effectiveAcl, flow.id),
           isRunning,
         };
@@ -294,7 +296,7 @@ export const TabletFlowsMasterPane = React.memo(function TabletFlowsMasterPane(p
 
       const { flow, needsInput, runnable, isRunning } = item;
       const selected = activeFlowId === flow.id;
-      const stepCount = flow.steps?.length ?? 0;
+      const stepCount = flow.steps && flow.steps.length > 0 ? flow.steps.length : (flow.cachedStepCount ?? 0);
 
       return (
         <Pressable

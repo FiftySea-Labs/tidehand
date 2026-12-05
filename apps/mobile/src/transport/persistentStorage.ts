@@ -22,6 +22,10 @@ export {
 const SAFE_META_FILE_PREFIX = `kv-${WORKSPACE_META_KEY_PREFIX.replace(/[^a-zA-Z0-9._-]/g, '_')}`;
 const SAFE_PAGES_FILE_PREFIX = `kv-${WORKSPACE_PAGES_KEY_PREFIX.replace(/[^a-zA-Z0-9._-]/g, '_')}`;
 const SAFE_LEGACY_FILE_PREFIX = `kv-${LEGACY_FRAME_KEY_PREFIX.replace(/[^a-zA-Z0-9._-]/g, '_')}`;
+const HOST_UI_PREFS_KEY_PREFIX = 'tidehand:host-ui-prefs:v1:';
+const COMPOSER_DRAFTS_KEY_PREFIX = 'tidehand:drafts:v1:';
+const SAFE_ROSTER_PREFS_FILE_PREFIX = `kv-${HOST_UI_PREFS_KEY_PREFIX.replace(/[^a-zA-Z0-9._-]/g, '_')}`;
+const SAFE_DRAFTS_FILE_PREFIX = `kv-${COMPOSER_DRAFTS_KEY_PREFIX.replace(/[^a-zA-Z0-9._-]/g, '_')}`;
 
 function safeFileName(prefix: string, key: string): string {
   return `${prefix}${key.replace(/[^a-zA-Z0-9._-]/g, '_')}.json`;
@@ -38,6 +42,12 @@ function decodeKnownFileNameToKey(fileName: string): string | null {
   }
   if (stem.startsWith(SAFE_LEGACY_FILE_PREFIX)) {
     return `${LEGACY_FRAME_KEY_PREFIX}${stem.slice(SAFE_LEGACY_FILE_PREFIX.length)}`;
+  }
+  if (stem.startsWith(SAFE_ROSTER_PREFS_FILE_PREFIX)) {
+    return `${HOST_UI_PREFS_KEY_PREFIX}${stem.slice(SAFE_ROSTER_PREFS_FILE_PREFIX.length)}`;
+  }
+  if (stem.startsWith(SAFE_DRAFTS_FILE_PREFIX)) {
+    return `${COMPOSER_DRAFTS_KEY_PREFIX}${stem.slice(SAFE_DRAFTS_FILE_PREFIX.length)}`;
   }
   return null;
 }

@@ -48,7 +48,8 @@ import { useRetainedModalValue } from '../../../src/components/SafeModal';
 import { useRemoteActions } from '../../../src/context/RemoteAppContext';
 import { createModalTransitionController } from '../../../src/features/ui/modalTransition';
 import type { MobileBotSummary } from '../../../src/features/bots/botChatStore';
-import { getSharedMobileDraftStore, makeGroupDraftKey } from '../../../src/features/composer/draftStore';
+import { makeGroupDraftKey } from '../../../src/features/composer/draftStore';
+import { usePersistedDraft } from '../../../src/features/composer/usePersistedDraft';
 import { useMobileComposerKit } from '../../../src/features/composer/useMobileComposerKit';
 import { useKeyCommand } from '../../../src/features/keyboard/useKeyCommand';
 import { renderMobileMentionText, type MobileGroupMessage } from '../../../src/features/groups/groupChatStore';
@@ -615,7 +616,6 @@ export default function GroupChatScreen() {
     typeof initialSessionParam === 'string' && initialSessionParam.trim() ? initialSessionParam.trim() : undefined;
   const groupChat = useMemo(() => groupChats.find((g) => g.id === decodedId), [groupChats, decodedId]);
   const [sessionId, setSessionId] = useState<string | undefined>(initialSessionId);
-  const [draft, setDraft] = useState('');
   const [replyTo, setReplyTo] = useState<MobileGroupMessage | null>(null);
   const [actionMsg, setActionMsg] = useState<MobileGroupMessage | null>(null);
   const [showInspector, setShowInspector] = useState(false);
@@ -683,19 +683,7 @@ export default function GroupChatScreen() {
     () => (decodedId ? makeGroupDraftKey(decodedId, activeSessionId) : ''),
     [decodedId, activeSessionId],
   );
-  const lastDraftScopeRef = useRef<string>('');
-  useEffect(() => {
-    const scope = `${activeHostId ?? ''}\u0000${draftKey}`;
-    if (lastDraftScopeRef.current === scope) return;
-    lastDraftScopeRef.current = scope;
-    const restored = draftKey ? (getSharedMobileDraftStore()?.getDraft(activeHostId, draftKey) ?? '') : '';
-    setDraft(restored);
-  }, [activeHostId, draftKey]);
-  useEffect(() => {
-    const scope = `${activeHostId ?? ''}\u0000${draftKey}`;
-    if (!draftKey || lastDraftScopeRef.current !== scope) return;
-    getSharedMobileDraftStore()?.setDraft(activeHostId, draftKey, draft);
-  }, [activeHostId, draftKey, draft]);
+  const [draft, setDraft] = usePersistedDraft(activeHostId, draftKey);
   const activeSession = useMemo(() => sessions.find((s) => s.id === activeSessionId), [activeSessionId, sessions]);
   const messages = useGroupMessages(activeSessionId);
   // Select only the primitive roundId so token deltas never re-render GroupChatScreen.

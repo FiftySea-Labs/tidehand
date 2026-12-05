@@ -11,9 +11,15 @@ import {
   createDebouncedMetaPersister,
   projectMetaSnapshotToMobileState,
 } from './features/cache/workspaceCacheBridge';
-import { createMobileDraftStore, makeBotDraftKey, makeGroupDraftKey } from './features/composer/draftStore';
+import {
+  createMobileDraftStore,
+  makeBotDraftKey,
+  makeGroupDraftKey,
+  resolveDraftScopeTransition,
+} from './features/composer/draftStore';
 import { partitionMobileRoster } from './features/groups/rosterLayout';
 import { useRosterPrefsStore } from './features/groups/rosterPrefsStore';
+import { resetAllRemoteStores, useAttentionStore } from './stores/remoteStores';
 import { createEncryptedKeyValueStorage } from './transport/encryptedStorage';
 import { createEncryptedMmkvStorage, createPlainMmkvStorage, type MmkvInstanceLike } from './transport/mmkvStorage';
 import type { SecretStorageAdapter } from './transport/secureStore';
@@ -342,4 +348,197 @@ test('DraftStore & DebouncedMetaPersister deduplicate writes, flush immediately,
   persister.cancelHost('host-1');
   await persister.flushAll();
   assert.equal(saveCalls, 1);
+
+  // Recording a direct saveSkeleton prevents a duplicate debounced write for the same payload.
+  const directPatch = { bots: [{ id: 'b2', name: 'C' }], botGroups: [] };
+  await cache.saveSkeleton('host-1', directPatch);
+  persister.recordSaved('host-1', directPatch);
+  const callsAfterDirect = saveCalls;
+  persister.schedule('host-1', () => directPatch);
+  await persister.flushHost('host-1');
+  assert.equal(saveCalls, callsAfterDirect);
+});
+
+test('EncryptedKeyValueStorage fails closed when Keychain is transiently locked (preserves ciphertext, never writes plaintext)', async () => {
+  const inner = createMemoryKv();
+  const backingSecrets = createMemorySecrets();
+  let keychainLocked = false;
+  const flakySecrets: SecretStorageAdapter = {
+    getItemSync: (k) => (keychainLocked ? null : (backingSecrets.getItemSync?.(k) ?? null)),
+    async getItemAsync(k) {
+      if (keychainLocked) throw new Error('errSecInteractionNotAllowed');
+      return backingSecrets.getItemAsync(k);
+    },
+    async setItemAsync(k, v) {
+      if (keychainLocked) throw new Error('errSecInteractionNotAllowed');
+      return backingSecrets.setItemAsync(k, v);
+    },
+    async deleteItemAsync(k) {
+      if (keychainLocked) throw new Error('errSecInteractionNotAllowed');
+      return backingSecrets.deleteItemAsync(k);
+    },
+  };
+
+  // Seed encrypted payload while unlocked.
+  const enc1 = createEncryptedKeyValueStorage({ inner, secrets: flakySecrets });
+  await enc1.setItem('tidehand:workspace-pages:v2:host-1', JSON.stringify({ secret: 'top-secret-msg' }));
+  const rawCiphertext = await inner.getItem('tidehand:workspace-pages:v2:host-1');
+  assert.ok(rawCiphertext?.includes('"enc":"aes-256-gcm"'));
+
+  // Simulate background wake with Keychain transiently locked using a fresh wrapper (no cached masterKey).
+  keychainLocked = true;
+  const encLocked = createEncryptedKeyValueStorage({ inner, secrets: flakySecrets });
+  assert.equal(await encLocked.getItem('tidehand:workspace-pages:v2:host-1'), null);
+  // Intact ciphertext MUST NOT be deleted on transient Keychain failure.
+  assert.equal(await inner.getItem('tidehand:workspace-pages:v2:host-1'), rawCiphertext);
+
+  // Writing while locked MUST fail closed and NEVER persist plaintext.
+  await encLocked.setItem('tidehand:workspace-pages:v2:host-2', JSON.stringify({ secret: 'must-not-leak' }));
+  assert.equal(await inner.getItem('tidehand:workspace-pages:v2:host-2'), null);
+
+  // Once unlocked again, original ciphertext decrypts cleanly.
+  keychainLocked = false;
+  assert.equal(
+    await encLocked.getItem('tidehand:workspace-pages:v2:host-1'),
+    JSON.stringify({ secret: 'top-secret-msg' }),
+  );
+});
+
+test('Draft transitions prevent cross-host leaks, migrate unsessioned drafts, and merge async hydration without erasing old drafts', async () => {
+  const registry = createFakeMmkvRegistry();
+  const secrets = createMemorySecrets();
+  const encryptedMmkv = createEncryptedMmkvStorage({
+    id: 'tidehand.cache.v1',
+    secrets,
+    legacyFallback: createMemoryKv(),
+    factory: registry.factory,
+  });
+  const drafts = createMobileDraftStore(() => encryptedMmkv);
+
+  drafts.setDraft('host-a', makeBotDraftKey('bot-1', 'sess-a1'), 'Host A secret');
+  drafts.setDraft('host-b', makeBotDraftKey('bot-1', 'sess-b1'), 'Host B draft');
+
+  // Switching from Host A to Host B must restore Host B's draft without modifying Host B's slot.
+  const onHostB = resolveDraftScopeTransition(
+    drafts,
+    { hostId: 'host-a', draftKey: makeBotDraftKey('bot-1', 'sess-a1'), text: 'Host A secret' },
+    { hostId: 'host-b', draftKey: makeBotDraftKey('bot-1', 'sess-b1') },
+  );
+  assert.equal(onHostB, 'Host B draft');
+  assert.equal(drafts.getDraft('host-b', makeBotDraftKey('bot-1', 'sess-b1')), 'Host B draft');
+  assert.equal(drafts.getDraft('host-a', makeBotDraftKey('bot-1', 'sess-a1')), 'Host A secret');
+
+  // Typing before session ID resolves migrates smoothly to first session when target slot is empty.
+  drafts.setDraft('host-a', makeBotDraftKey('bot-2'), 'typed before session load');
+  const migrated = resolveDraftScopeTransition(
+    drafts,
+    { hostId: 'host-a', draftKey: makeBotDraftKey('bot-2'), text: 'typed before session load' },
+    { hostId: 'host-a', draftKey: makeBotDraftKey('bot-2', 'sess-first') },
+  );
+  assert.equal(migrated, 'typed before session load');
+  assert.equal(drafts.getDraft('host-a', makeBotDraftKey('bot-2', 'sess-first')), 'typed before session load');
+  assert.equal(drafts.getDraft('host-a', makeBotDraftKey('bot-2')), '');
+
+  // Async fallback hydration merges disk drafts with dirty in-memory edits instead of dropping older sessions.
+  const asyncBacking = new Map<string, string>([
+    [
+      'tidehand:drafts:v1:host-async',
+      JSON.stringify({
+        'bot:b1:s-old': { text: 'existing disk draft', updatedAt: 100 },
+        'bot:b1:s-active': { text: 'old active draft', updatedAt: 100 },
+      }),
+    ],
+  ]);
+  const asyncOnlyStorage = {
+    isNativeMmkvActive: () => false,
+    getItemSync: () => null,
+    getItem: async (k: string) => asyncBacking.get(k) ?? null,
+    setItem: async (k: string, v: string) => {
+      asyncBacking.set(k, v);
+    },
+    removeItem: async (k: string) => {
+      asyncBacking.delete(k);
+    },
+    listKeys: async () => [...asyncBacking.keys()],
+    removeByPrefix: async (prefix: string) => {
+      for (const k of [...asyncBacking.keys()]) {
+        if (k.startsWith(prefix)) asyncBacking.delete(k);
+      }
+    },
+    clearAll: async () => {
+      asyncBacking.clear();
+    },
+  };
+  const asyncDrafts = createMobileDraftStore(() => asyncOnlyStorage);
+  // User types in s-active BEFORE async hydration resolves.
+  asyncDrafts.setDraft('host-async', 'bot:b1:s-active', 'fresh typing');
+  await asyncDrafts.hydrateHost('host-async');
+  assert.equal(asyncDrafts.getDraft('host-async', 'bot:b1:s-active'), 'fresh typing');
+  assert.equal(asyncDrafts.getDraft('host-async', 'bot:b1:s-old'), 'existing disk draft');
+
+  // Orphan cleanup removes drafts for unpaired hosts.
+  await asyncDrafts.retainHosts(['host-other']);
+  assert.equal(asyncBacking.has('tidehand:drafts:v1:host-async'), false);
+});
+
+test('Offline projection strips transient Flow running statuses, PlainMmkv clearAll protects encrypted keys, and Inbox clears on revocation', async () => {
+  const patch = buildWorkspaceMetaPatch({
+    bots: [],
+    botGroups: [],
+    flowGroups: [],
+    sidebarPrefs: null,
+    groupChats: [],
+    flows: [
+      { id: 'f-running', version: 1, name: 'Running', latestRunStatus: 'running' },
+      { id: 'f-prep', version: 1, name: 'Prep', latestRunStatus: 'preparing' },
+      { id: 'f-done', version: 1, name: 'Done', latestRunStatus: 'succeeded' },
+    ],
+    schedules: [],
+    effectiveAcl: null,
+    hostCapabilities: new Set(),
+    hostSummary: null,
+    inboxSnapshot: null,
+    language: 'en',
+  });
+  const kv = createMemoryKv();
+  const cache = new WorkspaceFrameCache(kv, () => 1_760_000_000_000);
+  await cache.saveSkeleton('host-1', patch);
+  const meta = await cache.readSkeletonFast('host-1');
+  assert.ok(meta);
+  const projected = projectMetaSnapshotToMobileState(meta);
+  assert.equal(projected.flows.find((f) => f.id === 'f-running')?.latestRunStatus, undefined);
+  assert.equal(projected.flows.find((f) => f.id === 'f-prep')?.latestRunStatus, undefined);
+  assert.equal(projected.flows.find((f) => f.id === 'f-done')?.latestRunStatus, 'succeeded');
+
+  // PlainMmkv clearAll must not delete encrypted offline cache keys sharing legacyFallback.
+  const sharedLegacy = createMemoryKv();
+  await sharedLegacy.setItem('tidehand:workspace-meta:v2:host-1', '{"enc":"aes-256-gcm"}');
+  await sharedLegacy.setItem('tidehand.theme.v1', 'dark');
+  const plainPrefs = createPlainMmkvStorage({ id: 'tidehand.prefs.v1', legacyFallback: sharedLegacy });
+  await plainPrefs.clearAll();
+  assert.equal(await sharedLegacy.getItem('tidehand:workspace-meta:v2:host-1'), '{"enc":"aes-256-gcm"}');
+  assert.equal(await sharedLegacy.getItem('tidehand.theme.v1'), null);
+
+  // AttentionStore revocation & full clear leave zero stale entries or badge count.
+  resetAllRemoteStores();
+  const snap: UnifiedInboxSnapshot = {
+    schemaVersion: UNIFIED_INBOX_SCHEMA_VERSION,
+    revision: 1,
+    generatedAt: 1_760_000_000_000,
+    counts: { decide: 2, fix: 1, suggest: 0, actionable: 3, totalPending: 3, unread: 1 },
+    items: [],
+    unreadConversations: [],
+    resolved: [],
+  };
+  useAttentionStore.getState().syncUnifiedInbox('host-revoked', snap, 'host-revoked');
+  assert.equal(useAttentionStore.getState().pendingAttentionCount, 3);
+  useAttentionStore.getState().syncUnifiedInbox('host-revoked', null, 'host-other');
+  assert.equal(useAttentionStore.getState().unifiedInboxByHost['host-revoked'], undefined);
+  assert.equal(useAttentionStore.getState().pendingAttentionCount, 0);
+
+  useAttentionStore.getState().syncUnifiedInbox('host-a', snap, 'host-a');
+  useAttentionStore.getState().clearAllUnifiedInbox();
+  assert.deepEqual(useAttentionStore.getState().unifiedInboxByHost, {});
+  assert.equal(useAttentionStore.getState().unifiedInbox, null);
+  assert.equal(useAttentionStore.getState().pendingAttentionCount, 0);
 });

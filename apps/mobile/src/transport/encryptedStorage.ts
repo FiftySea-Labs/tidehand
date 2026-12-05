@@ -75,9 +75,14 @@ export function createEncryptedKeyValueStorage(options: {
           typeof parsed.ct === 'string'
         ) {
           const masterKey = await resolveMasterKey();
+          if (!masterKey) {
+            // Transient Keychain lock (e.g. background wake with errSecInteractionNotAllowed):
+            // keep intact ciphertext on disk and fail closed instead of deleting it.
+            return null;
+          }
           const iv = decodeBase64Url(parsed.iv);
           const ct = decodeBase64Url(parsed.ct);
-          if (!masterKey || !iv || !ct) {
+          if (!iv || !ct) {
             await Promise.resolve(options.inner.removeItem(key)).catch(() => {});
             return null;
           }
@@ -98,7 +103,7 @@ export function createEncryptedKeyValueStorage(options: {
     async setItem(key: string, value: string): Promise<void> {
       const masterKey = await resolveMasterKey();
       if (!masterKey) {
-        await Promise.resolve(options.inner.setItem(key, value));
+        // Fail closed: never persist sensitive offline cache payloads in plaintext.
         return;
       }
       const iv = crypto.randomBytes(12);
