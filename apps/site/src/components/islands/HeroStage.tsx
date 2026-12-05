@@ -231,7 +231,7 @@ export default function HeroStage(props: Props) {
               <span class="tidekin tidekin--sage">Q</span>
               <div class="sidebar-item__meta">
                 <div class="sidebar-item__title">{isZh() ? '家庭生活管家' : 'Home Concierge'}</div>
-                <div class="sidebar-item__sub">{isZh() ? '已共享 · 伴侣 iPhone' : 'Shared · Family ACL'}</div>
+                <div class="sidebar-item__sub">{isZh() ? '已共享 · 伴侣手机 / 平板' : 'Shared · Family ACL'}</div>
               </div>
             </div>
 
@@ -321,7 +321,7 @@ export default function HeroStage(props: Props) {
                   <h4>{sections()[activeSection()]}</h4>
                   <p>
                     {isZh()
-                      ? '同一 Wi-Fi 下移动端优先直连 Mac 宿主机，端到端加密后往返延迟约 4ms；离开局域网自动无缝切至 E2EE 中继，全程无须开放公网端口。'
+                      ? '同一 Wi-Fi 下手机与平板优先直连电脑宿主机，端到端加密后往返延迟约 4ms；离开局域网自动无缝切至 E2EE 中继，全程无须开放公网端口。'
                       : 'On shared Wi-Fi, TideHand races direct encrypted LAN first (~4ms RTT). Stepping away transitions seamlessly to the zero-knowledge E2EE relay with no port forwarding.'}
                   </p>
                   <div class="mini-code">
@@ -676,16 +676,16 @@ export default function HeroStage(props: Props) {
             <span class="conn-dot conn-dot--lan" />
             <span>{isZh() ? 'LAN 局域网直连' : 'LAN Connected'}</span>
           </span>
-          <span style={{ color: 'var(--muted)' }}>iPhone</span>
+          <span style={{ color: 'var(--muted)' }}>{isZh() ? 'iOS · Android · 平板' : 'iOS · Android · Pad'}</span>
         </div>
         <div class="phone-msg">
           {mode() === 'flow'
             ? isZh()
-              ? '晨间情报简报已完成第 4/5 步，等待你在手机上确认发送。'
+              ? '晨间情报简报已完成第 4/5 步，等待你在手机或平板上确认发送。'
               : 'Morning Digest reached step 4/5 — ready for one-tap sign-off.'
             : isZh()
-              ? '已与 Mac 实时同步当前会话与资料库，离开 Wi-Fi 自动切蓝点 E2EE 中继。'
-              : 'Live-synced with your Mac. Auto-switches to E2EE relay when you leave Wi-Fi.'}
+              ? '已与电脑端实时同步当前会话与资料库，离开 Wi-Fi 自动切蓝点 E2EE 中继。'
+              : 'Live-synced with your desktop. Auto-switches to E2EE relay when you leave Wi-Fi.'}
         </div>
         <div class="phone-pill-row">
           <span>{isZh() ? '就地审批' : 'Approve'}</span>

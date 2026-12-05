@@ -1414,6 +1414,12 @@
   white-space: nowrap;
 }
 
+.download-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+
 .download-grid {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
@@ -1425,6 +1431,76 @@
   display: flex;
   flex-direction: column;
   gap: 12px;
+}
+
+.dl-card__links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  font-size: 12.5px;
+  color: var(--muted);
+}
+
+.dl-card__links a {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.dl-card__meta {
+  font-size: 12px;
+  color: var(--muted);
+  line-height: 1.45;
+}
+
+.dl-selfhost-bar {
+  padding: 20px 24px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 24px;
+  flex-wrap: wrap;
+}
+
+.dl-selfhost-bar__copy {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  flex: 1 1 360px;
+}
+
+.dl-selfhost-bar__title {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.dl-selfhost-bar__title h3 {
+  margin: 0;
+  font-size: 15.5px;
+  font-weight: 600;
+  line-height: 1.3;
+}
+
+.dl-selfhost-bar__copy p {
+  margin: 0;
+  font-size: 13px;
+  color: var(--text-secondary);
+}
+
+.dl-selfhost-bar__actions {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 10px;
+  flex: 0 1 320px;
+  min-width: 0;
+}
+
+.dl-selfhost-bar__actions .copy-cmd {
+  width: 100%;
+  max-width: 320px;
 }
 
 .dl-card--primary {
@@ -1574,6 +1650,18 @@
 @media (max-width: 767px) {
   .download-grid {
     grid-template-columns: 1fr;
+  }
+  .dl-selfhost-bar {
+    padding: 20px;
+    gap: 14px;
+  }
+  .dl-selfhost-bar__actions {
+    width: 100%;
+    flex: 1 1 100%;
+    align-items: flex-start;
+  }
+  .dl-selfhost-bar__actions .copy-cmd {
+    max-width: none;
   }
   .family-phone-grid {
     grid-template-columns: 1fr;

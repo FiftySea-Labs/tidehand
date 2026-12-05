@@ -14,10 +14,13 @@ import {
   extractReleaseTagsFromAtom,
   handleWorkerRequest,
   parseLatestMacYaml,
+  parseLatestWinYaml,
   resolveLatestAndroidApk,
   resolveLatestDesktopRelease,
+  resolveLatestWindowsRelease,
   selectAndroidApkFromApi,
   selectDesktopReleaseFromApi,
+  selectWindowsReleaseFromApi,
 } from '../apps/site/worker/release-resolver.ts';
 
 const SAMPLE_LATEST_MAC_YML = `version: 0.2.4
@@ -36,6 +39,16 @@ files:
     size: 170737409
 path: TideHand-0.2.4-mac-arm64.dmg
 sha512: abc123==
+releaseDate: '2026-12-10T08:47:17.468Z'
+`;
+
+const SAMPLE_LATEST_WIN_YML = `version: 0.2.4
+files:
+  - url: TideHand-0.2.4-win-x64.exe
+    sha512: win123==
+    size: 159368818
+path: TideHand-0.2.4-win-x64.exe
+sha512: win123==
 releaseDate: '2026-12-10T08:47:17.468Z'
 `;
 
@@ -126,6 +139,29 @@ files:
     );
     assert.ok(parsed);
     assert.equal(parsed.tag, 'v0.2.4');
+  });
+
+  it('parses Windows latest.yml and rejects unsafe .exe filenames', () => {
+    const parsed = parseLatestWinYaml(
+      SAMPLE_LATEST_WIN_YML,
+      'https://github.com/FiftySea-Labs/tidehand/releases/download/v0.2.4/latest.yml',
+    );
+    assert.ok(parsed);
+    assert.equal(parsed.source, 'manifest');
+    assert.equal(parsed.version, '0.2.4');
+    assert.equal(parsed.tag, 'v0.2.4');
+    assert.equal(
+      parsed.winX64Url,
+      'https://github.com/FiftySea-Labs/tidehand/releases/download/v0.2.4/TideHand-0.2.4-win-x64.exe',
+    );
+    assert.equal(parsed.sha256Url, 'https://github.com/FiftySea-Labs/tidehand/releases/download/v0.2.4/SHA256SUMS.txt');
+
+    const malicious = `version: 0.2.4
+files:
+  - url: ../evil-win.exe
+  - url: .hidden.exe
+`;
+    assert.equal(parseLatestWinYaml(malicious), null);
   });
 
   it('extracts ordered tags from releases.atom and safe APK links from expanded_assets HTML', () => {
@@ -339,6 +375,62 @@ describe('site release resolver — multi-tier resolution & zero-404 fallback', 
     assert.equal(fallback.fallback, true);
   });
 
+  it('resolves Windows installer via latest.yml, Atom fallback, API fallback, and zero-404 fail-safe', async () => {
+    let apiCalls = 0;
+    const atomMockFetch = (async (input: string | URL | Request) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.endsWith('/releases/latest/download/latest.yml')) {
+        return new Response('Not Found', { status: 404 });
+      }
+      if (url.endsWith('/releases.atom')) {
+        return new Response(SAMPLE_RELEASES_ATOM, { status: 200 });
+      }
+      if (url.endsWith('/releases/download/v0.2.4/latest.yml')) {
+        return new Response(SAMPLE_LATEST_WIN_YML, { status: 200 });
+      }
+      if (url.includes('api.github.com')) {
+        apiCalls += 1;
+        return new Response('Rate limited', { status: 403 });
+      }
+      return new Response('Unexpected', { status: 500 });
+    }) as typeof fetch;
+
+    const viaAtom = await resolveLatestWindowsRelease(atomMockFetch);
+    assert.equal(viaAtom.source, 'atom');
+    assert.equal(viaAtom.tag, 'v0.2.4');
+    assert.equal(apiCalls, 0);
+    assert.equal(
+      viaAtom.winX64Url,
+      'https://github.com/FiftySea-Labs/tidehand/releases/download/v0.2.4/TideHand-0.2.4-win-x64.exe',
+    );
+
+    const apiWin = selectWindowsReleaseFromApi([
+      {
+        tag_name: 'v0.2.5',
+        draft: false,
+        prerelease: false,
+        assets: [
+          {
+            name: 'TideHand-0.2.5-win-x64.exe',
+            browser_download_url:
+              'https://github.com/FiftySea-Labs/tidehand/releases/download/v0.2.5/TideHand-0.2.5-win-x64.exe',
+          },
+        ],
+      },
+    ]);
+    assert.ok(apiWin);
+    assert.equal(
+      apiWin.winX64Url,
+      'https://github.com/FiftySea-Labs/tidehand/releases/download/v0.2.5/TideHand-0.2.5-win-x64.exe',
+    );
+
+    const failSafe = await resolveLatestWindowsRelease(
+      (async () => new Response('err', { status: 503 })) as typeof fetch,
+    );
+    assert.equal(failSafe.source, 'fallback');
+    assert.equal(failSafe.winX64Url, LATEST_RELEASE_URL);
+  });
+
   it('ignores untrusted external URLs returned by spoofed API payloads', () => {
     const spoofed: GitHubReleaseRecord[] = [
       {
@@ -367,6 +459,13 @@ describe('site release resolver — Worker HTTP routes & decoupled caching', () 
         const res = new Response(SAMPLE_LATEST_MAC_YML, { status: 200 });
         Object.defineProperty(res, 'url', {
           value: 'https://github.com/FiftySea-Labs/tidehand/releases/download/v0.2.4/latest-mac.yml',
+        });
+        return res;
+      }
+      if (url.endsWith('latest.yml')) {
+        const res = new Response(SAMPLE_LATEST_WIN_YML, { status: 200 });
+        Object.defineProperty(res, 'url', {
+          value: 'https://github.com/FiftySea-Labs/tidehand/releases/download/v0.2.4/latest.yml',
         });
         return res;
       }
@@ -418,6 +517,19 @@ describe('site release resolver — Worker HTTP routes & decoupled caching', () 
       'https://github.com/FiftySea-Labs/tidehand/releases/download/v0.2.4/TideHand-0.2.4-mac-x64.dmg',
     );
 
+    // Windows EXE redirect (aliases /download/win, /download/win-x64, /download/windows)
+    const winRes = await handleWorkerRequest(
+      new Request('https://tidehand.app/download/Windows'),
+      {},
+      { fetchImpl: mockFetch, edgeCache: cache },
+    );
+    assert.equal(winRes.status, 302);
+    assert.equal(
+      winRes.headers.get('Location'),
+      'https://github.com/FiftySea-Labs/tidehand/releases/download/v0.2.4/TideHand-0.2.4-win-x64.exe',
+    );
+    assert.equal(winRes.headers.get('Cache-Control'), CLIENT_DOWNLOAD_CACHE_CONTROL);
+
     // SHA256SUMS redirect
     const shaRes = await handleWorkerRequest(
       new Request('https://tidehand.app/download/sha256'),
@@ -448,10 +560,15 @@ describe('site release resolver — Worker HTTP routes & decoupled caching', () 
     );
     assert.equal(apiMiss.status, 200);
     assert.equal(apiMiss.headers.get('Cache-Control'), CLIENT_API_CACHE_CONTROL);
-    const body = (await apiMiss.json()) as { ok: boolean; tag: string; downloads: { ios: string; macArm64: string } };
+    const body = (await apiMiss.json()) as {
+      ok: boolean;
+      tag: string;
+      downloads: { ios: string; macArm64: string; winX64: string };
+    };
     assert.equal(body.ok, true);
     assert.equal(body.tag, 'v0.2.4');
     assert.equal(body.downloads.ios, TESTFLIGHT_URL);
+    assert.equal(body.downloads.winX64, '/download/win-x64');
 
     const apiHit = await handleWorkerRequest(
       new Request('https://tidehand.app/API/RELEASE'),
@@ -515,6 +632,7 @@ describe('landing page release constants & TestFlight guardrails', () => {
     assert.match(matrixSource, /TESTFLIGHT_URL/);
     assert.match(matrixSource, /DOWNLOAD_ROUTES\.macArm64/);
     assert.match(matrixSource, /DOWNLOAD_ROUTES\.macX64/);
+    assert.match(matrixSource, /DOWNLOAD_ROUTES\.winX64/);
     assert.match(matrixSource, /DOWNLOAD_ROUTES\.sha256/);
     assert.match(matrixSource, /navigator\.maxTouchPoints\s*>\s*1/);
     assert.match(matrixSource, /r\.status\s*===\s*404/);
@@ -522,5 +640,9 @@ describe('landing page release constants & TestFlight guardrails', () => {
     assert.doesNotMatch(matrixSource, /createSignal\(['"]v0\./);
     assert.doesNotMatch(matrixSource, /\/download\/SHA256SUMS\.txt/);
     assert.match(copySource, /TESTFLIGHT_URL/);
+    assert.doesNotMatch(copySource, /on your Mac\./i);
+    assert.doesNotMatch(copySource, /运行在你 Mac 本机/);
+    assert.doesNotMatch(copySource, /Download for macOS/);
+    assert.doesNotMatch(copySource, /下载 macOS 正式版/);
   });
 });

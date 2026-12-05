@@ -52,7 +52,7 @@ export default function EverywhereFamilyLab(props: Props) {
     }
     if (m === 'partner') {
       return {
-        badge: isZh() ? 'Family · 伴侣 iPhone / iPad' : 'Family · Partner iPhone / iPad',
+        badge: isZh() ? 'Family · 伴侣 iPhone / 平板' : 'Family · Partner Phone / Pad',
         bots: isZh()
           ? ['家庭旅行助手（仅见自己会话）', '灵感写作伙伴（专属 BOT）']
           : ['Home Concierge (Isolated chats)', 'Writing Partner (Dedicated BOT)'],
@@ -71,7 +71,7 @@ export default function EverywhereFamilyLab(props: Props) {
       };
     }
     return {
-      badge: isZh() ? 'Family · 父母手机 App' : 'Family · Parents Mobile App',
+      badge: isZh() ? 'Family · 父母手机 / 平板' : 'Family · Parents Phone / Tablet',
       bots: isZh()
         ? ['长辈生活与健康助手（专属 BOT）', '晨间天气与提醒简报（只读结果）']
         : ['Everyday & Health Helper (Dedicated)', 'Morning Weather Digest (View results)'],
@@ -183,11 +183,11 @@ export default function EverywhereFamilyLab(props: Props) {
               />
             </circle>
 
-            {/* Left Node: Mac Host */}
+            {/* Left Node: Desktop Host */}
             <g transform="translate(20, 38)">
               <rect width="190" height="80" rx="16" fill="var(--surface)" stroke="var(--line-strong)" />
               <text x="18" y="34" fill="var(--text)" font-size="14" font-weight="600">
-                {isZh() ? 'Mac 宿主机' : 'Mac Host'}
+                {isZh() ? 'Mac / Windows 宿主' : 'Mac / Windows Host'}
               </text>
               <text x="18" y="56" fill="var(--muted)" font-size="11.5">
                 SQLite · Ed25519 Root
@@ -243,10 +243,10 @@ export default function EverywhereFamilyLab(props: Props) {
             <g transform="translate(710, 38)">
               <rect width="190" height="80" rx="16" fill="var(--surface)" stroke="var(--line-strong)" />
               <text x="18" y="34" fill="var(--text)" font-size="14" font-weight="600">
-                iPhone · iPad · Mac
+                iOS · Android · Pad
               </text>
               <text x="18" y="56" fill="var(--muted)" font-size="11.5">
-                {isZh() ? '原生双栏 · 桌面互连' : 'Split-View · Desktop-to-Desktop'}
+                {isZh() ? '平板双栏 · 桌面互连' : 'Split-View Pad · Desktop'}
               </text>
             </g>
           </svg>
@@ -332,7 +332,7 @@ export default function EverywhereFamilyLab(props: Props) {
               <div class="acl-box">
                 <div style={{ 'font-weight': 600, color: 'var(--text)' }}>{memberView().badge}</div>
                 <div style={{ 'font-size': '11.5px', color: 'var(--muted)' }}>
-                  {isZh() ? '该手机 App 可见的 BOT 列表：' : 'BOTs visible on this phone:'}
+                  {isZh() ? '该手机 / 平板可见的 BOT 列表：' : 'BOTs visible on this device:'}
                 </div>
                 <For each={memberView().bots}>
                   {(bot) => (
