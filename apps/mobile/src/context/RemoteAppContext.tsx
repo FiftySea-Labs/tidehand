@@ -55,6 +55,7 @@ import {
   type WebhookRelayStatusSummary,
 } from '@tidehand/remote-protocol';
 import { clearFormatCaches, setCurrentMobileLanguage, type MobileLanguage } from '../i18n';
+import type { MobileFlowRetrospectiveListResponse } from '../features/flows/flowRetrospective';
 import {
   getRemoteLibraryItem,
   listRemoteLibrary,
@@ -505,6 +506,40 @@ interface RemoteAppContextValue {
   ) => Promise<InboxBatchActionResponse>;
   markAllInboxRead: (scope?: 'all' | 'bots' | 'groups', hostId?: string) => Promise<InboxMarkAllReadResponse>;
   undoInboxAction: (undoToken: string, hostId?: string) => Promise<InboxUndoResponse>;
+  listFlowRetrospective: (
+    flowId: string,
+    options?: { includeHistory?: boolean; limit?: number },
+    hostId?: string,
+  ) => Promise<MobileFlowRetrospectiveListResponse>;
+  triggerFlowRetrospective: (
+    flowId: string,
+    hostId?: string,
+  ) => Promise<{ kind?: 'stage_a' | 'queued'; suggestion?: { id: string }; run?: { id: string } }>;
+  applyFlowOptimization: (
+    params: { suggestionId: string; expectedFlowVersion: number; rerunAfterApply?: boolean },
+    hostId?: string,
+  ) => Promise<{
+    flow: MobileFlowSummary;
+    undoToken?: string;
+    rerunId?: string;
+  }>;
+  rollbackFlowOptimization: (
+    params: { suggestionId: string; force?: boolean },
+    hostId?: string,
+  ) => Promise<{ flow: MobileFlowSummary }>;
+  dismissFlowOptimization: (suggestionId: string, hostId?: string) => Promise<{ undoToken?: string }>;
+  undoFlowOptimization: (
+    undoToken: string,
+    hostId?: string,
+  ) => Promise<{ kind: 'apply' | 'dismiss'; flow?: MobileFlowSummary }>;
+  handoffFlowOptimizationToBot: (
+    params: { suggestionId: string; botId?: string; sessionMode?: 'new' | 'latest'; note?: string },
+    hostId?: string,
+  ) => Promise<{ botId: string; sessionId: string; runId?: string }>;
+  rollbackFlowVersion: (
+    params: { flowId: string; targetVersion: number; expectedVersion: number },
+    hostId?: string,
+  ) => Promise<MobileFlowSummary>;
   getFlow: (flowId: string) => Promise<MobileFlowSummary | null>;
   getFlowDetail: (
     flowId: string,
@@ -4348,6 +4383,159 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
     [fetchUnifiedInbox, resolveHostRpc],
   );
 
+  const listFlowRetrospective = useCallback(
+    async (
+      flowId: string,
+      options?: { includeHistory?: boolean; limit?: number },
+      targetHostId?: string,
+    ): Promise<MobileFlowRetrospectiveListResponse> => {
+      const resolved = resolveHostRpc(targetHostId);
+      if (!resolved) return { items: [], inFlight: false };
+      try {
+        const res = await resolved.rpc.invoke<MobileFlowRetrospectiveListResponse>('flows.retrospective.list', {
+          flowId,
+          ...(options ?? {}),
+        });
+        return {
+          flowId: res?.flowId ?? flowId,
+          items: Array.isArray(res?.items) ? res.items : [],
+          inFlight: Boolean(res?.inFlight),
+          cooldownUntil: res?.cooldownUntil,
+          backoffUntil: res?.backoffUntil,
+        };
+      } catch {
+        return { items: [], inFlight: false };
+      }
+    },
+    [resolveHostRpc],
+  );
+
+  const triggerFlowRetrospective = useCallback(
+    async (
+      flowId: string,
+      targetHostId?: string,
+    ): Promise<{ kind?: 'stage_a' | 'queued'; suggestion?: { id: string }; run?: { id: string } }> => {
+      const resolved = resolveHostRpc(targetHostId);
+      if (!resolved) throw new RemoteProtocolError('HOST_OFFLINE');
+      const res = await resolved.rpc.invoke<{
+        kind?: 'stage_a' | 'queued';
+        suggestion?: { id: string };
+        run?: { id: string };
+      }>('flows.retrospective.trigger', { flowId });
+      void fetchUnifiedInbox(resolved.resolvedHostId);
+      return res ?? {};
+    },
+    [fetchUnifiedInbox, resolveHostRpc],
+  );
+
+  const applyFlowOptimization = useCallback(
+    async (
+      params: { suggestionId: string; expectedFlowVersion: number; rerunAfterApply?: boolean },
+      targetHostId?: string,
+    ): Promise<{ flow: MobileFlowSummary; undoToken?: string; rerunId?: string }> => {
+      const resolved = resolveHostRpc(targetHostId);
+      if (!resolved) throw new RemoteProtocolError('HOST_OFFLINE');
+      const res = await resolved.rpc.invoke<{ flow: MobileFlowSummary; undoToken?: string; rerunId?: string }>(
+        'flows.retrospective.apply',
+        params,
+      );
+      if (res?.flow && resolved.resolvedHostId === useHostSessionStore.getState().activeHost?.hostId) {
+        const normalized = normalizeMobileFlowList([res.flow])[0] ?? res.flow;
+        setFlows((prev) => prev.map((f) => (f.id === normalized.id ? normalized : f)));
+      }
+      void fetchUnifiedInbox(resolved.resolvedHostId);
+      return res;
+    },
+    [fetchUnifiedInbox, resolveHostRpc],
+  );
+
+  const rollbackFlowOptimization = useCallback(
+    async (
+      params: { suggestionId: string; force?: boolean },
+      targetHostId?: string,
+    ): Promise<{ flow: MobileFlowSummary }> => {
+      const resolved = resolveHostRpc(targetHostId);
+      if (!resolved) throw new RemoteProtocolError('HOST_OFFLINE');
+      const res = await resolved.rpc.invoke<{ flow: MobileFlowSummary }>('flows.retrospective.rollback', params);
+      if (res?.flow && resolved.resolvedHostId === useHostSessionStore.getState().activeHost?.hostId) {
+        const normalized = normalizeMobileFlowList([res.flow])[0] ?? res.flow;
+        setFlows((prev) => prev.map((f) => (f.id === normalized.id ? normalized : f)));
+      }
+      void fetchUnifiedInbox(resolved.resolvedHostId);
+      return res;
+    },
+    [fetchUnifiedInbox, resolveHostRpc],
+  );
+
+  const dismissFlowOptimization = useCallback(
+    async (suggestionId: string, targetHostId?: string): Promise<{ undoToken?: string }> => {
+      const resolved = resolveHostRpc(targetHostId);
+      if (!resolved) throw new RemoteProtocolError('HOST_OFFLINE');
+      const res = await resolved.rpc.invoke<{ undoToken?: string }>('flows.retrospective.dismiss', { suggestionId });
+      void fetchUnifiedInbox(resolved.resolvedHostId);
+      return res ?? {};
+    },
+    [fetchUnifiedInbox, resolveHostRpc],
+  );
+
+  const undoFlowOptimization = useCallback(
+    async (
+      undoToken: string,
+      targetHostId?: string,
+    ): Promise<{ kind: 'apply' | 'dismiss'; flow?: MobileFlowSummary }> => {
+      const resolved = resolveHostRpc(targetHostId);
+      if (!resolved) throw new RemoteProtocolError('HOST_OFFLINE');
+      const res = await resolved.rpc.invoke<{ kind: 'apply' | 'dismiss'; flow?: MobileFlowSummary }>(
+        'flows.retrospective.undo',
+        { undoToken },
+      );
+      if (res?.flow && resolved.resolvedHostId === useHostSessionStore.getState().activeHost?.hostId) {
+        const normalized = normalizeMobileFlowList([res.flow])[0] ?? res.flow;
+        setFlows((prev) => prev.map((f) => (f.id === normalized.id ? normalized : f)));
+      }
+      void fetchUnifiedInbox(resolved.resolvedHostId);
+      return res;
+    },
+    [fetchUnifiedInbox, resolveHostRpc],
+  );
+
+  const handoffFlowOptimizationToBot = useCallback(
+    async (
+      params: { suggestionId: string; botId?: string; sessionMode?: 'new' | 'latest'; note?: string },
+      targetHostId?: string,
+    ): Promise<{ botId: string; sessionId: string; runId?: string }> => {
+      const resolved = resolveHostRpc(targetHostId);
+      if (!resolved) throw new RemoteProtocolError('HOST_OFFLINE');
+      const res = await resolved.rpc.invoke<{ botId: string; sessionId: string; runId?: string }>(
+        'flows.retrospective.handoffToBot',
+        params,
+      );
+      void fetchUnifiedInbox(resolved.resolvedHostId);
+      return res;
+    },
+    [fetchUnifiedInbox, resolveHostRpc],
+  );
+
+  const rollbackFlowVersion = useCallback(
+    async (
+      params: { flowId: string; targetVersion: number; expectedVersion: number },
+      targetHostId?: string,
+    ): Promise<MobileFlowSummary> => {
+      const resolved = resolveHostRpc(targetHostId);
+      if (!resolved) throw new RemoteProtocolError('HOST_OFFLINE');
+      const updated = await resolved.rpc.invoke<MobileFlowSummary>('flows.rollbackVersion', params);
+      if (updated) {
+        const normalized = normalizeMobileFlowList([updated])[0] ?? updated;
+        if (resolved.resolvedHostId === useHostSessionStore.getState().activeHost?.hostId) {
+          setFlows((prev) => prev.map((f) => (f.id === normalized.id ? normalized : f)));
+        }
+        return normalized;
+      }
+      return updated;
+    },
+    [resolveHostRpc],
+  );
+
   const listBotWaits = useCallback(
     async (botId: string): Promise<BotEventWaitPublic[]> => {
       const rpc = getActiveRpc();
@@ -6003,6 +6191,14 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
       runInboxBatchAction,
       markAllInboxRead,
       undoInboxAction,
+      listFlowRetrospective,
+      triggerFlowRetrospective,
+      applyFlowOptimization,
+      rollbackFlowOptimization,
+      dismissFlowOptimization,
+      undoFlowOptimization,
+      handoffFlowOptimizationToBot,
+      rollbackFlowVersion,
       getFlow,
       getFlowDetail,
       getFlowVersion,
@@ -6199,6 +6395,14 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
       runInboxBatchAction,
       markAllInboxRead,
       undoInboxAction,
+      listFlowRetrospective,
+      triggerFlowRetrospective,
+      applyFlowOptimization,
+      rollbackFlowOptimization,
+      dismissFlowOptimization,
+      undoFlowOptimization,
+      handoffFlowOptimizationToBot,
+      rollbackFlowVersion,
       getFlow,
       getFlowDetail,
       getFlowVersion,

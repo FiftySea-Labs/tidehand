@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Alert,
   FlatList,
   Platform,
   Pressable,
@@ -25,12 +26,18 @@ import {
 import { useTabletShell } from '../../src/components/AdaptiveTabletShell';
 import { AttentionCard } from '../../src/components/AttentionCard';
 import { FLOATING_TAB_BAR_CLEARANCE } from '../../src/components/FloatingGlassTabBar';
+import { FlowSuggestionReviewSheet } from '../../src/components/FlowSuggestionReviewSheet';
 import { useKeyboardHeight } from '../../src/components/KeyboardAwareBottomSheet';
 import { MobileInboxTriageCard, type MobileInboxItemActions } from '../../src/components/MobileInboxTriageCard';
 import { Reicon } from '../../src/components/Reicon';
 import { useAdaptiveLayout } from '../../src/components/ResponsiveLayout';
 import { useRemoteActions } from '../../src/context/RemoteAppContext';
 import type { MobileAttentionItem } from '../../src/features/attention/attentionStore';
+import {
+  parseMobileFlowOptimizationFromInboxItem,
+  type MobileFlowOptimizationView,
+} from '../../src/features/flows/flowRetrospective';
+import { formatRemoteErrorMessage } from '../../src/features/security/aclPermissions';
 import { tMobile, translateMobile, type MobileLanguage } from '../../src/i18n';
 import { useAttentionStore, useFlowStore, useHostSessionStore, useRosterStore } from '../../src/stores/remoteStores';
 import { useMobileTheme } from '../../src/theme/ThemeProvider';
@@ -92,6 +99,13 @@ export default function InboxTab() {
     runInboxBatchAction,
     markAllInboxRead,
     undoInboxAction,
+    applyFlowOptimization,
+    rollbackFlowOptimization,
+    dismissFlowOptimization,
+    undoFlowOptimization,
+    handoffFlowOptimizationToBot,
+    startFlow,
+    rerunFlow,
     applyMemoryCandidate,
     respondFollowUp,
     closeFollowUp,
@@ -105,7 +119,14 @@ export default function InboxTab() {
   const [busy, setBusy] = useState(false);
   const [selectMode, setSelectMode] = useState(false);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
-  const [undoBanner, setUndoBanner] = useState<{ message: string; undoToken?: string; hostId?: string } | null>(null);
+  const [reviewingSuggestion, setReviewingSuggestion] = useState<MobileFlowOptimizationView | null>(null);
+  const [undoBanner, setUndoBanner] = useState<{
+    message: string;
+    undoToken?: string;
+    undoKind?: 'inbox' | 'flow_retro';
+    hostId?: string;
+    secondaryAction?: { label: string; onPress: () => void };
+  } | null>(null);
   const undoTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const keyboardHeight = useKeyboardHeight();
 
@@ -115,14 +136,28 @@ export default function InboxTab() {
     [language],
   );
 
-  const showUndo = useCallback((message: string, undoToken?: string, hostId?: string) => {
-    if (undoTimerRef.current) clearTimeout(undoTimerRef.current);
-    setUndoBanner({ message, undoToken, hostId });
-    undoTimerRef.current = setTimeout(() => {
-      undoTimerRef.current = null;
-      setUndoBanner(null);
-    }, 5_000);
-  }, []);
+  const showUndo = useCallback(
+    (
+      message: string,
+      undoToken?: string,
+      hostId?: string,
+      options?: { undoKind?: 'inbox' | 'flow_retro'; secondaryAction?: { label: string; onPress: () => void } },
+    ) => {
+      if (undoTimerRef.current) clearTimeout(undoTimerRef.current);
+      setUndoBanner({
+        message,
+        undoToken,
+        hostId,
+        undoKind: options?.undoKind ?? 'inbox',
+        secondaryAction: options?.secondaryAction,
+      });
+      undoTimerRef.current = setTimeout(() => {
+        undoTimerRef.current = null;
+        setUndoBanner(null);
+      }, 5_000);
+    },
+    [],
+  );
 
   useEffect(
     () => () => {
@@ -322,6 +357,17 @@ export default function InboxTab() {
       async onDismiss(item) {
         setBusy(true);
         try {
+          if (item.kind === 'flow_optimization') {
+            const suggestionId = typeof item.payload.suggestionId === 'string' ? item.payload.suggestionId : item.ref;
+            const res = await dismissFlowOptimization(suggestionId, item.entity.hostId);
+            showUndo(
+              tInbox('inbox.batch.doneSummary', { count: 1 }),
+              res.undoToken,
+              item.entity.hostId ?? activeHostId,
+              { undoKind: 'flow_retro' },
+            );
+            return;
+          }
           const res = await dismissInboxItems([item.id], item.entity.hostId);
           if (res.dismissedIds.length > 0) {
             showUndo(
@@ -430,6 +476,22 @@ export default function InboxTab() {
           setBusy(false);
         }
       },
+      onReviewFlowOptimization(item) {
+        setReviewingSuggestion(parseMobileFlowOptimizationFromInboxItem(item));
+      },
+      onFocusFlowOptimization(suggestionId, targetHostId) {
+        const match = effectiveSnapshot.items.find(
+          (entry) =>
+            entry.item.kind === 'flow_optimization' &&
+            (entry.item.payload.suggestionId === suggestionId || entry.item.ref === suggestionId) &&
+            (!targetHostId || entry.hostId === targetHostId),
+        );
+        if (match) {
+          setReviewingSuggestion(
+            parseMobileFlowOptimizationFromInboxItem(decorateItemHost(match.item, match.hostId, match.hostAlias)),
+          );
+        }
+      },
       onOpenSource(item) {
         void handleOpenEntitySource(
           item.entity.hostId ?? activeHostId,
@@ -444,7 +506,9 @@ export default function InboxTab() {
       activeHostId,
       applyMemoryCandidate,
       closeFollowUp,
+      dismissFlowOptimization,
       dismissInboxItems,
+      effectiveSnapshot.items,
       fetchUnifiedInbox,
       handleOpenEntitySource,
       hasUnifiedCap,
@@ -768,7 +832,71 @@ export default function InboxTab() {
               {h.entity.name} · {tInbox(`inbox.kind.${h.kind}`)}
             </Text>
           </View>
-          {h.restorable ? (
+          {h.kind === 'flow_optimization' && h.status === 'applied' ? (
+            <Pressable
+              disabled={busy}
+              onPress={async () => {
+                setBusy(true);
+                try {
+                  const res = await rollbackFlowOptimization({ suggestionId: h.ref }, row.hostId);
+                  showUndo(
+                    tInbox('inbox.flowOpt.rolledBackToast', {
+                      name: h.entity.name,
+                      version: res.flow?.version ?? '',
+                    }),
+                    undefined,
+                    row.hostId,
+                  );
+                } catch (err) {
+                  const code = (err as { code?: string } | undefined)?.code;
+                  if (code === 'FLOW_MODIFIED_SINCE_APPLY') {
+                    Alert.alert(tInbox('inbox.flowOpt.rollback'), tInbox('inbox.flowOpt.forceRollbackConfirm'), [
+                      { text: tInbox('common.action.cancel'), style: 'cancel' },
+                      {
+                        text: tInbox('inbox.flowOpt.rollback'),
+                        style: 'destructive',
+                        onPress: () => {
+                          void (async () => {
+                            setBusy(true);
+                            try {
+                              const forced = await rollbackFlowOptimization(
+                                { suggestionId: h.ref, force: true },
+                                row.hostId,
+                              );
+                              showUndo(
+                                tInbox('inbox.flowOpt.rolledBackToast', {
+                                  name: h.entity.name,
+                                  version: forced.flow?.version ?? '',
+                                }),
+                                undefined,
+                                row.hostId,
+                              );
+                            } catch (forceErr) {
+                              Alert.alert(
+                                tInbox('inbox.flowOpt.rollback'),
+                                formatRemoteErrorMessage(forceErr, language),
+                              );
+                            } finally {
+                              setBusy(false);
+                            }
+                          })();
+                        },
+                      },
+                    ]);
+                  } else {
+                    Alert.alert(tInbox('inbox.flowOpt.rollback'), formatRemoteErrorMessage(err, language));
+                  }
+                } finally {
+                  setBusy(false);
+                }
+              }}
+              style={[styles.chipBtn, { backgroundColor: theme.colors.quiet, borderColor: theme.colors.border }]}
+            >
+              <Text style={{ color: theme.colors.text, fontSize: 12, fontWeight: '500' }}>
+                {tInbox('inbox.flowOpt.rollback')}
+              </Text>
+            </Pressable>
+          ) : h.restorable ? (
             <Pressable
               disabled={busy}
               onPress={async () => {
@@ -786,7 +914,17 @@ export default function InboxTab() {
               </Text>
             </Pressable>
           ) : (
-            <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '500' }}>{h.status}</Text>
+            <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '500' }}>
+              {h.status === 'applied'
+                ? tInbox('inbox.flowOpt.status.applied')
+                : h.status === 'rolled_back'
+                  ? tInbox('inbox.flowOpt.status.rolled_back')
+                  : h.status === 'handed_off'
+                    ? tInbox('inbox.flowOpt.status.handed_off')
+                    : h.status === 'dismissed'
+                      ? tInbox('inbox.flowOpt.status.dismissed')
+                      : h.status}
+            </Text>
           )}
         </View>
       );
@@ -799,6 +937,7 @@ export default function InboxTab() {
       itemActions,
       language,
       respondSwitchOffer,
+      rollbackFlowOptimization,
       runInboxBatchAction,
       selectMode,
       selectedIds,
@@ -1014,14 +1153,38 @@ export default function InboxTab() {
           ]}
         >
           <Text style={{ color: theme.colors.text, fontSize: 13, flex: 1 }}>{undoBanner.message}</Text>
+          {undoBanner.secondaryAction ? (
+            <Pressable
+              disabled={busy}
+              onPress={() => {
+                const fn = undoBanner.secondaryAction?.onPress;
+                setUndoBanner(null);
+                fn?.();
+              }}
+              style={[styles.chipBtn, { backgroundColor: theme.colors.quiet, borderColor: theme.colors.border }]}
+            >
+              <Text style={{ color: theme.colors.text, fontSize: 12.5, fontWeight: '600' }}>
+                {undoBanner.secondaryAction.label}
+              </Text>
+            </Pressable>
+          ) : null}
           {undoBanner.undoToken ? (
             <Pressable
               disabled={busy}
               onPress={async () => {
                 const token = undoBanner.undoToken!;
+                const kind = undoBanner.undoKind ?? 'inbox';
                 const targetHost = undoBanner.hostId ?? activeHostId;
                 setUndoBanner(null);
-                await undoInboxAction(token, targetHost);
+                try {
+                  if (kind === 'flow_retro') {
+                    await undoFlowOptimization(token, targetHost);
+                  } else {
+                    await undoInboxAction(token, targetHost);
+                  }
+                } catch (err) {
+                  Alert.alert(tInbox('inbox.action.undo'), formatRemoteErrorMessage(err, language));
+                }
               }}
               style={[styles.chipBtn, { backgroundColor: theme.colors.quiet, borderColor: theme.colors.border }]}
             >
@@ -1095,6 +1258,90 @@ export default function InboxTab() {
           </View>
         </View>
       ) : null}
+      <FlowSuggestionReviewSheet
+        visible={Boolean(reviewingSuggestion)}
+        language={language}
+        view={reviewingSuggestion}
+        bots={
+          reviewingSuggestion?.hostId && reviewingSuggestion.hostId !== activeHostId
+            ? []
+            : bots.filter((b) => !b.archived).map((b) => ({ id: b.id, name: b.name }))
+        }
+        busy={busy}
+        onApply={async (view) => {
+          const targetHost = view.hostId ?? activeHostId;
+          const res = await applyFlowOptimization(
+            {
+              suggestionId: view.suggestionId,
+              expectedFlowVersion: view.baseFlowVersion,
+            },
+            targetHost,
+          );
+          const nextVersion = res.flow?.version ?? view.baseFlowVersion + 1;
+          showUndo(
+            tInbox('inbox.flowOpt.appliedToast', { name: view.flowName, version: nextVersion }),
+            res.undoToken,
+            targetHost,
+            {
+              undoKind: 'flow_retro',
+              secondaryAction: {
+                label: tInbox('inbox.flowOpt.runNow'),
+                onPress: () => {
+                  void (async () => {
+                    try {
+                      if (targetHost && targetHost !== activeHostId) {
+                        await switchHost(targetHost);
+                      }
+                      const lastRunId = view.analyzedRunIds[0];
+                      const runId = lastRunId
+                        ? await rerunFlow(lastRunId, view.flowId)
+                        : await startFlow(view.flowId, {}, []);
+                      if (runId) {
+                        router.push(`/flows/${encodeURIComponent(view.flowId)}/runs/${encodeURIComponent(runId)}`);
+                      } else {
+                        router.push(`/flows/${encodeURIComponent(view.flowId)}`);
+                      }
+                    } catch (err) {
+                      const code = (err as { code?: string } | undefined)?.code;
+                      if (code === 'FLOW_INPUT_REQUIRED' || code === 'INVALID_FLOW_INPUT') {
+                        router.push(`/flows/${encodeURIComponent(view.flowId)}`);
+                      } else {
+                        Alert.alert(tInbox('inbox.flowOpt.runNow'), formatRemoteErrorMessage(err, language));
+                      }
+                    }
+                  })();
+                },
+              },
+            },
+          );
+        }}
+        onDismiss={async (view) => {
+          const targetHost = view.hostId ?? activeHostId;
+          const res = await dismissFlowOptimization(view.suggestionId, targetHost);
+          showUndo(tInbox('inbox.batch.doneSummary', { count: 1 }), res.undoToken, targetHost, {
+            undoKind: 'flow_retro',
+          });
+        }}
+        onHandoffToBot={async (view, botId) => {
+          const targetHost = view.hostId ?? activeHostId;
+          const res = await handoffFlowOptimizationToBot(
+            { suggestionId: view.suggestionId, botId, sessionMode: 'new' },
+            targetHost,
+          );
+          if (res?.botId) {
+            void handleOpenEntitySource(targetHost, res.botId, undefined, res.sessionId);
+          }
+        }}
+        onOpenRun={(flowId, runId, targetHost) => {
+          void (async () => {
+            if (targetHost && targetHost !== activeHostId) {
+              await switchHost(targetHost);
+            }
+            router.push(`/flows/${encodeURIComponent(flowId)}/runs/${encodeURIComponent(runId)}`);
+          })();
+        }}
+        onClose={() => setReviewingSuggestion(null)}
+      />
     </SafeAreaView>
   );
 }
