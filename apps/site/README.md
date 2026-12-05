@@ -14,7 +14,7 @@ Official marketing landing page for **TideHand** (`https://tidehand.app`, Englis
   - `/download/ios` (alias `/download/testflight`) → `302` to the public Apple TestFlight invite
   - `/download/android` → `302` to the latest signed Android `.apk` (or GitHub Releases fallback)
   - `/api/release` → edge-cached JSON metadata for hydrating the live version badge without browser-side GitHub API rate limits
-  - Resolution prefers `releases/latest/download/latest-mac.yml` (no GitHub REST API rate limit), falls back to scanning the GitHub Releases API for the newest stable Desktop `.dmg` release, and finally falls back to `releases/latest` so downloads never 404.
+  - Resolution prefers `releases/latest/download/latest-mac.yml` (no GitHub REST API rate limit), falls back to `releases.atom` (for both Mac desktop tags and Android `mobile-v*` + `expanded_assets`, also zero REST API rate limit) and the GitHub Releases API, and finally falls back to `releases/latest` so downloads never 404. Edge cache TTL (5 min / 60 s fallback) is decoupled from client `Cache-Control` (`no-store` for `/download/*`, `no-cache` for `/api/release`) so browsers never cache stale redirect targets across releases.
 
 ## Commands
 

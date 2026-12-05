@@ -4,11 +4,19 @@
  * Resolution cascade for macOS installers:
  *   1. Primary: `github.com/.../releases/latest/download/latest-mac.yml`
  *      (standard GitHub web redirect, exempt from unauthenticated `api.github.com` 60 req/hr limits).
- *   2. Secondary: `api.github.com/repos/.../releases?per_page=15` scanning for the newest
- *      stable non-draft, non-prerelease release containing macOS `.dmg` assets
- *      (guards against non-desktop releases accidentally marked as GitHub Latest).
- *   3. Tertiary fail-safe: `https://github.com/FiftySea-Labs/tidehand/releases/latest`
+ *   2. Secondary A: `github.com/.../releases.atom` -> newest stable desktop SemVer tag `vX.Y.Z`
+ *      -> `releases/download/<tag>/latest-mac.yml` (zero REST API rate limit, guards against
+ *      non-desktop releases accidentally marked as GitHub Latest).
+ *   3. Secondary B: `api.github.com/repos/.../releases?per_page=15` scanning for the newest
+ *      stable non-draft, non-prerelease release containing macOS `.dmg` assets.
+ *   4. Tertiary fail-safe: `https://github.com/FiftySea-Labs/tidehand/releases/latest`
  *      (guarantees zero 404/500 responses even during upstream outages).
+ *
+ * Caching invariant:
+ *   Edge cache TTL (`caches.default`) is strictly decoupled from client `Cache-Control`.
+ *   Cloudflare's default Browser Cache TTL (4h / 14400s) can inflate cached `max-age` on
+ *   `edgeCache.match()`, so every response returned to clients (both HIT and MISS) explicitly
+ *   rewrites client `Cache-Control` (`no-store` for `/download/*`, `no-cache` for `/api/release`).
  */
 
 import {
@@ -16,6 +24,7 @@ import {
   GITHUB_REPO,
   LATEST_MAC_MANIFEST_URL,
   LATEST_RELEASE_URL,
+  RELEASES_ATOM_URL,
   RELEASES_URL,
   TESTFLIGHT_URL,
   type ReleaseApiPayload,
@@ -23,12 +32,19 @@ import {
 
 export const EDGE_CACHE_TTL_SECONDS = 300;
 export const FALLBACK_CACHE_TTL_SECONDS = 60;
+export const CLIENT_DOWNLOAD_CACHE_CONTROL = 'no-store';
+export const CLIENT_API_CACHE_CONTROL = 'no-cache';
 const UPSTREAM_TIMEOUT_MS = 4500;
 
 const DOWNLOAD_ORIGIN_PREFIX = `https://github.com/${GITHUB_REPO}/releases/download/`;
+const DOWNLOAD_PATH_PREFIX = `/${GITHUB_REPO}/releases/download/`;
 const SEMVER_RE = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/;
 const SAFE_TAG_RE = /^v\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/;
+const STABLE_DESKTOP_TAG_RE = /^v\d+\.\d+\.\d+$/;
+const STABLE_MOBILE_TAG_RE = /^mobile-v\d+\.\d+\.\d+$/;
+const ANY_MOBILE_TAG_RE = /^mobile-v\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/;
 const SAFE_DMG_NAME_RE = /^[A-Za-z0-9._-]+\.dmg$/;
+const SAFE_APK_NAME_RE = /^[A-Za-z0-9._-]+\.apk$/;
 
 export interface GitHubReleaseAsset {
   name: string;
@@ -45,7 +61,7 @@ export interface GitHubReleaseRecord {
 }
 
 export interface ResolvedDesktopRelease {
-  source: 'manifest' | 'api' | 'fallback';
+  source: 'manifest' | 'atom' | 'api' | 'fallback';
   version: string | null;
   tag: string | null;
   releaseDate: string | null;
@@ -88,6 +104,10 @@ function stripQuotes(raw: string): string {
   return trimmed;
 }
 
+function isSafeArtifactName(candidate: string, pattern: RegExp): boolean {
+  return pattern.test(candidate) && !candidate.includes('..') && !candidate.startsWith('.');
+}
+
 function isSafeDownloadUrl(url: string | undefined): url is string {
   return typeof url === 'string' && url.startsWith(DOWNLOAD_ORIGIN_PREFIX) && !url.includes('..');
 }
@@ -96,18 +116,72 @@ function buildAssetUrl(tag: string, filename: string): string {
   return `${DOWNLOAD_ORIGIN_PREFIX}${encodeURIComponent(tag)}/${encodeURIComponent(filename)}`;
 }
 
+function safeDecodeURIComponent(value: string): string | null {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return null;
+  }
+}
+
 function extractTagFromManifestUrl(finalUrl?: string): string | null {
   if (!finalUrl) return null;
   const match = finalUrl.match(/\/releases\/download\/([^/?#]+)\/latest-mac\.yml(?:[?#]|$)/i);
   if (!match?.[1]) return null;
-  const candidate = decodeURIComponent(match[1]);
-  return SAFE_TAG_RE.test(candidate) ? candidate : null;
+  const candidate = safeDecodeURIComponent(match[1]);
+  return candidate && SAFE_TAG_RE.test(candidate) ? candidate : null;
+}
+
+/**
+ * Extract ordered GitHub release tag names from `releases.atom` without XML parser dependencies.
+ */
+export function extractReleaseTagsFromAtom(atomXml: string): string[] {
+  if (!atomXml || atomXml.length > 512 * 1024) return [];
+  const tags: string[] = [];
+  const linkRe = new RegExp(`/${GITHUB_REPO}/releases/tag/([^"'<>\\s/?#]+)`, 'gi');
+  for (const match of atomXml.matchAll(linkRe)) {
+    const raw = match[1];
+    if (!raw) continue;
+    const decoded = safeDecodeURIComponent(raw);
+    if (decoded && !tags.includes(decoded)) {
+      tags.push(decoded);
+    }
+  }
+  return tags;
+}
+
+/**
+ * Extract the first safe `.apk` asset download URL from GitHub's `releases/expanded_assets/<tag>` HTML fragment.
+ */
+export function extractApkUrlFromExpandedAssets(html: string, expectedTag: string): string | null {
+  if (!html || html.length > 512 * 1024) return null;
+  const encodedTag = encodeURIComponent(expectedTag);
+  const hrefRe = /href="([^"]+\.apk)"/gi;
+  for (const match of html.matchAll(hrefRe)) {
+    const rawPath = match[1];
+    if (!rawPath) continue;
+    if (!rawPath.startsWith(DOWNLOAD_PATH_PREFIX)) continue;
+    const rest = rawPath.slice(DOWNLOAD_PATH_PREFIX.length);
+    const parts = rest.split('/');
+    if (parts.length !== 2) continue;
+    const [pathTag, rawFile] = parts;
+    if (!pathTag || !rawFile) continue;
+    if (pathTag !== encodedTag && safeDecodeURIComponent(pathTag) !== expectedTag) continue;
+    const fileName = safeDecodeURIComponent(rawFile);
+    if (!fileName || !isSafeArtifactName(fileName, SAFE_APK_NAME_RE)) continue;
+    return buildAssetUrl(expectedTag, fileName);
+  }
+  return null;
 }
 
 /**
  * Parse electron-builder's `latest-mac.yml` manifest without external YAML dependencies.
  */
-export function parseLatestMacYaml(yamlText: string, finalUrl?: string): ResolvedDesktopRelease | null {
+export function parseLatestMacYaml(
+  yamlText: string,
+  finalUrl?: string,
+  source: 'manifest' | 'atom' = 'manifest',
+): ResolvedDesktopRelease | null {
   if (!yamlText || yamlText.length > 64 * 1024) return null;
 
   let version: string | null = null;
@@ -140,7 +214,7 @@ export function parseLatestMacYaml(yamlText: string, finalUrl?: string): Resolve
     const fileUrlMatch = line.match(/^(?:-\s*)?(?:url|path):\s*(.+)$/);
     if (fileUrlMatch?.[1]) {
       const candidate = stripQuotes(fileUrlMatch[1]);
-      if (SAFE_DMG_NAME_RE.test(candidate) && !dmgNames.includes(candidate)) {
+      if (isSafeArtifactName(candidate, SAFE_DMG_NAME_RE) && !dmgNames.includes(candidate)) {
         dmgNames.push(candidate);
       }
     }
@@ -157,7 +231,7 @@ export function parseLatestMacYaml(yamlText: string, finalUrl?: string): Resolve
 
   const releaseUrl = `${RELEASES_URL}/tag/${encodeURIComponent(tag)}`;
   return {
-    source: 'manifest',
+    source,
     version,
     tag,
     releaseDate,
@@ -183,14 +257,14 @@ export function selectDesktopReleaseFromApi(releases: GitHubReleaseRecord[]): Re
     const arm = assets.find(
       (a) =>
         typeof a.name === 'string' &&
-        a.name.endsWith('.dmg') &&
+        isSafeArtifactName(a.name, SAFE_DMG_NAME_RE) &&
         /arm64/i.test(a.name) &&
         isSafeDownloadUrl(a.browser_download_url),
     );
     const x64 = assets.find(
       (a) =>
         typeof a.name === 'string' &&
-        a.name.endsWith('.dmg') &&
+        isSafeArtifactName(a.name, SAFE_DMG_NAME_RE) &&
         /(?:x64|intel|x86_64)/i.test(a.name) &&
         isSafeDownloadUrl(a.browser_download_url),
     );
@@ -229,7 +303,10 @@ export function selectAndroidApkFromApi(releases: GitHubReleaseRecord[]): string
       if (!allowPrerelease && rel.prerelease) continue;
       const assets = Array.isArray(rel.assets) ? rel.assets : [];
       const apk = assets.find(
-        (a) => typeof a.name === 'string' && a.name.endsWith('.apk') && isSafeDownloadUrl(a.browser_download_url),
+        (a) =>
+          typeof a.name === 'string' &&
+          isSafeArtifactName(a.name, SAFE_APK_NAME_RE) &&
+          isSafeDownloadUrl(a.browser_download_url),
       );
       if (apk) return apk.browser_download_url;
     }
@@ -297,14 +374,49 @@ export async function resolveLatestDesktopRelease(
     );
     if (res.ok) {
       const yaml = await res.text();
-      const parsed = parseLatestMacYaml(yaml, res.url || LATEST_MAC_MANIFEST_URL);
+      const parsed = parseLatestMacYaml(yaml, res.url || LATEST_MAC_MANIFEST_URL, 'manifest');
       if (parsed) return parsed;
     }
   } catch {
-    // Fall through to Tier 2.
+    // Fall through to Tier 2A.
   }
 
-  // Tier 2: GitHub Releases API scan (protects against non-desktop releases marked as Latest).
+  // Tier 2A: GitHub Atom feed (zero REST API rate limit; guards against non-desktop releases marked Latest).
+  try {
+    const atomRes = await fetchWithTimeout(
+      fetchImpl,
+      RELEASES_ATOM_URL,
+      {
+        headers: { 'User-Agent': 'TideHand-Site/1.0', Accept: 'application/atom+xml, application/xml' },
+        redirect: 'follow',
+      },
+      timeoutMs,
+    );
+    if (atomRes.ok) {
+      const tags = extractReleaseTagsFromAtom(await atomRes.text());
+      const stableDesktopTag = tags.find((tag) => STABLE_DESKTOP_TAG_RE.test(tag));
+      if (stableDesktopTag) {
+        const taggedManifestUrl = buildAssetUrl(stableDesktopTag, 'latest-mac.yml');
+        const manifestRes = await fetchWithTimeout(
+          fetchImpl,
+          taggedManifestUrl,
+          {
+            headers: { 'User-Agent': 'TideHand-Site/1.0' },
+            redirect: 'follow',
+          },
+          timeoutMs,
+        );
+        if (manifestRes.ok) {
+          const parsed = parseLatestMacYaml(await manifestRes.text(), taggedManifestUrl, 'atom');
+          if (parsed) return parsed;
+        }
+      }
+    }
+  } catch {
+    // Fall through to Tier 2B.
+  }
+
+  // Tier 2B: GitHub Releases API scan (optional GITHUB_TOKEN supported).
   try {
     const res = await fetchWithTimeout(
       fetchImpl,
@@ -332,6 +444,48 @@ export async function resolveLatestAndroidApk(
   options: ResolveOptions = {},
 ): Promise<{ url: string; fallback: boolean }> {
   const timeoutMs = options.timeoutMs ?? UPSTREAM_TIMEOUT_MS;
+
+  // Primary: GitHub Atom feed + expanded_assets (zero REST API 60 req/hr rate limit).
+  try {
+    const atomRes = await fetchWithTimeout(
+      fetchImpl,
+      RELEASES_ATOM_URL,
+      {
+        headers: { 'User-Agent': 'TideHand-Site/1.0', Accept: 'application/atom+xml, application/xml' },
+        redirect: 'follow',
+      },
+      timeoutMs,
+    );
+    if (atomRes.ok) {
+      const tags = extractReleaseTagsFromAtom(await atomRes.text());
+      const candidateTags = [
+        ...tags.filter((tag) => STABLE_MOBILE_TAG_RE.test(tag)),
+        ...tags.filter((tag) => ANY_MOBILE_TAG_RE.test(tag) && !STABLE_MOBILE_TAG_RE.test(tag)),
+      ].slice(0, 3);
+      for (const mobileTag of candidateTags) {
+        const expandedUrl = `${RELEASES_URL}/expanded_assets/${encodeURIComponent(mobileTag)}`;
+        const assetsRes = await fetchWithTimeout(
+          fetchImpl,
+          expandedUrl,
+          {
+            headers: { 'User-Agent': 'TideHand-Site/1.0' },
+            redirect: 'follow',
+          },
+          timeoutMs,
+        );
+        if (assetsRes.ok) {
+          const apkUrl = extractApkUrlFromExpandedAssets(await assetsRes.text(), mobileTag);
+          if (apkUrl) {
+            return { url: apkUrl, fallback: false };
+          }
+        }
+      }
+    }
+  } catch {
+    // Fall through to GitHub Releases API.
+  }
+
+  // Secondary: GitHub Releases API scan.
   try {
     const res = await fetchWithTimeout(
       fetchImpl,
@@ -351,6 +505,7 @@ export async function resolveLatestAndroidApk(
   } catch {
     // Fall through to GitHub Releases list.
   }
+
   return { url: RELEASES_URL, fallback: true };
 }
 
@@ -361,30 +516,47 @@ function withSecurityHeaders(headers: HeadersInit): Headers {
   return h;
 }
 
-function redirect302(location: string, maxAgeSeconds: number): Response {
+function withClientCacheControl(res: Response, clientCacheControl: string, headOnly: boolean): Response {
+  const headers = withSecurityHeaders(res.headers);
+  headers.set('Cache-Control', clientCacheControl);
+  if (headOnly) {
+    void res.body?.cancel();
+    return new Response(null, { status: res.status, headers });
+  }
+  return new Response(res.body, { status: res.status, headers });
+}
+
+function redirect302(location: string, cacheControl: string): Response {
   return new Response(null, {
     status: 302,
     headers: withSecurityHeaders({
       Location: location,
-      'Cache-Control': `public, max-age=${maxAgeSeconds}`,
+      'Cache-Control': cacheControl,
     }),
   });
 }
 
+function edgeCacheControl(ttlSeconds: number): string {
+  return `public, s-maxage=${ttlSeconds}, max-age=${ttlSeconds}`;
+}
+
 function normalizePath(pathname: string): string {
-  if (pathname.length > 1 && pathname.endsWith('/')) {
-    return pathname.slice(0, -1);
+  const lower = pathname.toLowerCase();
+  if (lower.length > 1 && lower.endsWith('/')) {
+    return lower.slice(0, -1);
   }
-  return pathname;
+  return lower;
 }
 
 async function respondWithEdgeCache(
   request: Request,
   cacheKeyPath: string,
+  clientCacheControl: string,
   deps: WorkerRuntimeDeps,
   compute: () => Promise<Response>,
 ): Promise<Response> {
   const edgeCache = deps.edgeCache;
+  const headOnly = request.method === 'HEAD';
   const cacheUrl = new URL(request.url);
   cacheUrl.pathname = cacheKeyPath;
   cacheUrl.search = '';
@@ -394,20 +566,17 @@ async function respondWithEdgeCache(
     try {
       const cached = await edgeCache.match(cacheKey);
       if (cached) {
-        if (request.method === 'HEAD') {
-          return new Response(null, { status: cached.status, headers: cached.headers });
-        }
-        return cached;
+        return withClientCacheControl(cached, clientCacheControl, headOnly);
       }
     } catch {
       // Ignore cache read failure and compute live response.
     }
   }
 
-  const response = await compute();
+  const edgeResponse = await compute();
 
   if (edgeCache) {
-    const toStore = response.clone();
+    const toStore = edgeResponse.clone();
     const putPromise = edgeCache.put(cacheKey, toStore).catch(() => {});
     if (deps.waitUntil) {
       deps.waitUntil(putPromise);
@@ -416,10 +585,7 @@ async function respondWithEdgeCache(
     }
   }
 
-  if (request.method === 'HEAD') {
-    return new Response(null, { status: response.status, headers: response.headers });
-  }
-  return response;
+  return withClientCacheControl(edgeResponse, clientCacheControl, headOnly);
 }
 
 export async function handleWorkerRequest(
@@ -445,11 +611,11 @@ export async function handleWorkerRequest(
   }
 
   if (path === '/download') {
-    return redirect302('/#download', EDGE_CACHE_TTL_SECONDS);
+    return redirect302('/#download', CLIENT_DOWNLOAD_CACHE_CONTROL);
   }
 
   if (path === '/download/ios' || path === '/download/testflight') {
-    return redirect302(TESTFLIGHT_URL, EDGE_CACHE_TTL_SECONDS);
+    return redirect302(TESTFLIGHT_URL, CLIENT_DOWNLOAD_CACHE_CONTROL);
   }
 
   if (
@@ -462,7 +628,7 @@ export async function handleWorkerRequest(
     const canonicalKey =
       path === '/download/mac' ? '/download/mac-arm64' : path === '/download/mac-intel' ? '/download/mac-x64' : path;
 
-    return respondWithEdgeCache(request, canonicalKey, deps, async () => {
+    return respondWithEdgeCache(request, canonicalKey, CLIENT_DOWNLOAD_CACHE_CONTROL, deps, async () => {
       const release = await resolveLatestDesktopRelease(fetchImpl, resolveOpts);
       const ttl = release.source === 'fallback' ? FALLBACK_CACHE_TTL_SECONDS : EDGE_CACHE_TTL_SECONDS;
       const target =
@@ -471,20 +637,20 @@ export async function handleWorkerRequest(
           : canonicalKey === '/download/sha256'
             ? release.sha256Url
             : release.macArm64Url;
-      return redirect302(target, ttl);
+      return redirect302(target, edgeCacheControl(ttl));
     });
   }
 
   if (path === '/download/android') {
-    return respondWithEdgeCache(request, '/download/android', deps, async () => {
+    return respondWithEdgeCache(request, '/download/android', CLIENT_DOWNLOAD_CACHE_CONTROL, deps, async () => {
       const android = await resolveLatestAndroidApk(fetchImpl, resolveOpts);
       const ttl = android.fallback ? FALLBACK_CACHE_TTL_SECONDS : EDGE_CACHE_TTL_SECONDS;
-      return redirect302(android.url, ttl);
+      return redirect302(android.url, edgeCacheControl(ttl));
     });
   }
 
   if (path === '/api/release') {
-    return respondWithEdgeCache(request, '/api/release', deps, async () => {
+    return respondWithEdgeCache(request, '/api/release', CLIENT_API_CACHE_CONTROL, deps, async () => {
       const release = await resolveLatestDesktopRelease(fetchImpl, resolveOpts);
       const ttl = release.source === 'fallback' ? FALLBACK_CACHE_TTL_SECONDS : EDGE_CACHE_TTL_SECONDS;
       const payload: ReleaseApiPayload = {
@@ -507,7 +673,7 @@ export async function handleWorkerRequest(
         status: 200,
         headers: withSecurityHeaders({
           'Content-Type': 'application/json; charset=utf-8',
-          'Cache-Control': `public, max-age=${ttl}`,
+          'Cache-Control': edgeCacheControl(ttl),
         }),
       });
     });

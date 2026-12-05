@@ -29,48 +29,50 @@ export default function DownloadMatrix(props: Props) {
 
   onMount(() => {
     const ua = navigator.userAgent.toLowerCase();
-    if (/iphone|ipad|ipod/.test(ua)) setPlatformHint('ios');
+    const isIpadDesktopUa = /mac/.test(ua) && navigator.maxTouchPoints > 1;
+    if (/iphone|ipad|ipod/.test(ua) || isIpadDesktopUa) setPlatformHint('ios');
     else if (/android/.test(ua)) setPlatformHint('android');
     else if (/mac/.test(ua)) setPlatformHint('mac');
     else setPlatformHint('other');
 
     // Primary: hydrate live version tag from the same-origin Cloudflare Worker edge endpoint.
-    // The permanent /download/* routes resolve dynamically at the edge with zero manual version bumps.
+    // Keep permanent /download/* routes untouched on transient network errors or 5xx responses.
+    // Only fall back to direct GitHub API resolution when /api/release explicitly returns 404
+    // (local `astro dev` / `astro preview` without Worker routes mounted).
     void fetch(DOWNLOAD_ROUTES.api, { headers: { Accept: 'application/json' } })
-      .then((r) => (r.ok ? (r.json() as Promise<ReleaseApiPayload>) : null))
-      .then((data) => {
+      .then(async (r) => {
+        if (r.status === 404) return { missingEdgeEndpoint: true as const, data: null };
+        if (!r.ok) return { missingEdgeEndpoint: false as const, data: null };
+        const data = (await r.json()) as ReleaseApiPayload;
+        return { missingEdgeEndpoint: false as const, data };
+      })
+      .catch(() => ({ missingEdgeEndpoint: false as const, data: null }))
+      .then(({ missingEdgeEndpoint, data }) => {
         if (data?.tag) {
           setVersion(data.tag);
-          return true;
+          return;
         }
-        if (data) return true;
-        return false;
-      })
-      .catch(() => false)
-      .then((handledByEdge) => {
-        if (handledByEdge) return;
+        if (!missingEdgeEndpoint) return;
 
         // Local static preview fallback (when Cloudflare Worker routes are not mounted).
         setMacArmUrl(LATEST_RELEASE_URL);
         setMacIntelUrl(LATEST_RELEASE_URL);
-        setSha256Url(`${LATEST_RELEASE_URL}/download/SHA256SUMS.txt`);
+        setSha256Url(LATEST_RELEASE_URL);
         setAndroidUrl(RELEASES_URL);
 
         return fetch(GITHUB_LATEST_API_URL, { headers: { Accept: 'application/vnd.github+json' } })
           .then((r) => (r.ok ? r.json() : null))
-          .then(
-            (data: { tag_name?: string; assets?: Array<{ name: string; browser_download_url: string }> } | null) => {
-              if (!data) return;
-              if (data.tag_name) setVersion(data.tag_name);
-              const assets = data.assets ?? [];
-              const arm = assets.find((a) => a.name.endsWith('.dmg') && /arm64/i.test(a.name));
-              const intel = assets.find((a) => a.name.endsWith('.dmg') && /(?:x64|intel)/i.test(a.name));
-              const sha = assets.find((a) => /^SHA256SUMS(\.txt)?$/i.test(a.name));
-              if (arm) setMacArmUrl(arm.browser_download_url);
-              if (intel) setMacIntelUrl(intel.browser_download_url);
-              if (sha) setSha256Url(sha.browser_download_url);
-            },
-          )
+          .then((gh: { tag_name?: string; assets?: Array<{ name: string; browser_download_url: string }> } | null) => {
+            if (!gh) return;
+            if (gh.tag_name) setVersion(gh.tag_name);
+            const assets = gh.assets ?? [];
+            const arm = assets.find((a) => a.name.endsWith('.dmg') && /arm64/i.test(a.name));
+            const intel = assets.find((a) => a.name.endsWith('.dmg') && /(?:x64|intel|x86_64)/i.test(a.name));
+            const sha = assets.find((a) => /^SHA256SUMS(\.txt)?$/i.test(a.name));
+            if (arm) setMacArmUrl(arm.browser_download_url);
+            if (intel) setMacIntelUrl(intel.browser_download_url);
+            if (sha) setSha256Url(sha.browser_download_url);
+          })
           .catch(() => {
             // Keep GitHub Releases fallback silently.
           });
@@ -115,7 +117,7 @@ export default function DownloadMatrix(props: Props) {
       <div class={`card spotlight-card dl-card ${platformHint() === 'ios' ? 'dl-card--primary' : ''}`}>
         <div class="dl-card__head">
           <h3>iOS & iPadOS</h3>
-          <span class="tag-pill">{isZh() ? 'TestFlight' : 'TestFlight'}</span>
+          <span class="tag-pill">TestFlight</span>
         </div>
         <p>
           {isZh()

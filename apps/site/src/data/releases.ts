@@ -7,6 +7,7 @@ export const GITHUB_REPO = 'FiftySea-Labs/tidehand';
 export const RELEASES_URL = `https://github.com/${GITHUB_REPO}/releases`;
 export const LATEST_RELEASE_URL = `${RELEASES_URL}/latest`;
 export const LATEST_MAC_MANIFEST_URL = `${LATEST_RELEASE_URL}/download/latest-mac.yml`;
+export const RELEASES_ATOM_URL = `${RELEASES_URL}.atom`;
 export const GITHUB_RELEASES_API_URL = `https://api.github.com/repos/${GITHUB_REPO}/releases?per_page=15`;
 export const GITHUB_LATEST_API_URL = `https://api.github.com/repos/${GITHUB_REPO}/releases/latest`;
 export const TESTFLIGHT_URL = 'https://testflight.apple.com/join/YjJfxQmq';
@@ -24,7 +25,7 @@ export const DOWNLOAD_ROUTES = {
 export interface ReleaseApiPayload {
   ok: boolean;
   fallback: boolean;
-  source: 'manifest' | 'api' | 'fallback';
+  source: 'manifest' | 'atom' | 'api' | 'fallback';
   version: string | null;
   tag: string | null;
   releaseDate: string | null;

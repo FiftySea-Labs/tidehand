@@ -4,10 +4,14 @@ import { resolve } from 'node:path';
 import { describe, it } from 'node:test';
 import { LATEST_RELEASE_URL, RELEASES_URL, TESTFLIGHT_URL } from '../apps/site/src/data/releases.ts';
 import {
+  CLIENT_API_CACHE_CONTROL,
+  CLIENT_DOWNLOAD_CACHE_CONTROL,
   EDGE_CACHE_TTL_SECONDS,
   FALLBACK_CACHE_TTL_SECONDS,
   type EdgeCacheLike,
   type GitHubReleaseRecord,
+  extractApkUrlFromExpandedAssets,
+  extractReleaseTagsFromAtom,
   handleWorkerRequest,
   parseLatestMacYaml,
   resolveLatestAndroidApk,
@@ -35,21 +39,55 @@ sha512: abc123==
 releaseDate: '2026-12-10T08:47:17.468Z'
 `;
 
-function createMemoryCache(): EdgeCacheLike & { size: () => number } {
+const SAMPLE_RELEASES_ATOM = `<?xml version="1.0" encoding="UTF-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom">
+  <entry>
+    <link rel="alternate" type="text/html" href="https://github.com/FiftySea-Labs/tidehand/releases/tag/relay-v0.1.5"/>
+  </entry>
+  <entry>
+    <link rel="alternate" type="text/html" href="https://github.com/FiftySea-Labs/tidehand/releases/tag/v0.3.0-beta.1"/>
+  </entry>
+  <entry>
+    <link rel="alternate" type="text/html" href="https://github.com/FiftySea-Labs/tidehand/releases/tag/v0.2.4"/>
+  </entry>
+  <entry>
+    <link rel="alternate" type="text/html" href="https://github.com/FiftySea-Labs/tidehand/releases/tag/mobile-v0.1.2"/>
+  </entry>
+</feed>
+`;
+
+const SAMPLE_EXPANDED_ASSETS_HTML = `
+<ul>
+  <li><a href="/FiftySea-Labs/tidehand/releases/download/mobile-v0.1.2/tidehand-mobile-0.1.2-android-preview.apk">APK</a></li>
+  <li><a href="/FiftySea-Labs/tidehand/releases/download/mobile-v0.1.2/tidehand-mobile-0.1.2-android-preview.apk.sha256">SHA</a></li>
+</ul>
+`;
+
+function createMemoryCache(options?: { simulateCloudflareBrowserTtlInflation?: boolean }): EdgeCacheLike & {
+  size: () => number;
+  getStoredHeader: (url: string, name: string) => string | null;
+} {
   const store = new Map<string, Response>();
   return {
     async match(req: Request) {
       const hit = store.get(req.url);
-      return hit ? hit.clone() : undefined;
+      if (!hit) return undefined;
+      if (!options?.simulateCloudflareBrowserTtlInflation) {
+        return hit.clone();
+      }
+      const inflatedHeaders = new Headers(hit.headers);
+      inflatedHeaders.set('Cache-Control', 'public, max-age=14400');
+      return new Response(hit.clone().body, { status: hit.status, headers: inflatedHeaders });
     },
     async put(req: Request, res: Response) {
       store.set(req.url, res.clone());
     },
     size: () => store.size,
+    getStoredHeader: (url: string, name: string) => store.get(url)?.headers.get(name) ?? null,
   };
 }
 
-describe('site release resolver — parseLatestMacYaml', () => {
+describe('site release resolver — parseLatestMacYaml & Atom helpers', () => {
   it('parses version, releaseDate, arm64/x64 DMG and SHA256SUMS URLs from latest-mac.yml', () => {
     const parsed = parseLatestMacYaml(
       SAMPLE_LATEST_MAC_YML,
@@ -71,18 +109,78 @@ describe('site release resolver — parseLatestMacYaml', () => {
     assert.equal(parsed.sha256Url, 'https://github.com/FiftySea-Labs/tidehand/releases/download/v0.2.4/SHA256SUMS.txt');
   });
 
-  it('rejects unsafe filenames or path traversal in manifest entries', () => {
+  it('rejects unsafe filenames, leading dots, double dots, and malformed percent-encoding gracefully', () => {
     const malicious = `version: 0.2.4
 files:
   - url: ../evil-arm64.dmg
+  - url: ..arm64.dmg
+  - url: .hidden-x64.dmg
   - url: https://evil.example/TideHand-0.2.4-mac-x64.dmg
 `;
     assert.equal(parseLatestMacYaml(malicious), null);
+
+    // Malformed percent encoding in finalUrl must not throw; falls back cleanly to v${version}
+    const parsed = parseLatestMacYaml(
+      SAMPLE_LATEST_MAC_YML,
+      'https://github.com/FiftySea-Labs/tidehand/releases/download/%E0%A4%A/latest-mac.yml',
+    );
+    assert.ok(parsed);
+    assert.equal(parsed.tag, 'v0.2.4');
+  });
+
+  it('extracts ordered tags from releases.atom and safe APK links from expanded_assets HTML', () => {
+    assert.deepEqual(extractReleaseTagsFromAtom(SAMPLE_RELEASES_ATOM), [
+      'relay-v0.1.5',
+      'v0.3.0-beta.1',
+      'v0.2.4',
+      'mobile-v0.1.2',
+    ]);
+    assert.equal(
+      extractApkUrlFromExpandedAssets(SAMPLE_EXPANDED_ASSETS_HTML, 'mobile-v0.1.2'),
+      'https://github.com/FiftySea-Labs/tidehand/releases/download/mobile-v0.1.2/tidehand-mobile-0.1.2-android-preview.apk',
+    );
+    assert.equal(
+      extractApkUrlFromExpandedAssets(
+        '<a href="/FiftySea-Labs/tidehand/releases/download/mobile-v0.1.2/..evil.apk">x</a>',
+        'mobile-v0.1.2',
+      ),
+      null,
+    );
   });
 });
 
 describe('site release resolver — multi-tier resolution & zero-404 fallback', () => {
-  it('falls back to GitHub Releases API when latest-mac.yml is 404 (e.g. relay release marked latest)', async () => {
+  it('resolves via Atom feed (Tier 2A, zero REST API calls) when latest-mac.yml at /latest is 404', async () => {
+    let apiCalls = 0;
+    const mockFetch = (async (input: string | URL | Request) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.endsWith('/releases/latest/download/latest-mac.yml')) {
+        return new Response('Not Found', { status: 404 });
+      }
+      if (url.endsWith('/releases.atom')) {
+        return new Response(SAMPLE_RELEASES_ATOM, { status: 200 });
+      }
+      if (url.endsWith('/releases/download/v0.2.4/latest-mac.yml')) {
+        return new Response(SAMPLE_LATEST_MAC_YML, { status: 200 });
+      }
+      if (url.includes('api.github.com')) {
+        apiCalls += 1;
+        return new Response('Rate limited', { status: 403 });
+      }
+      return new Response('Unexpected', { status: 500 });
+    }) as typeof fetch;
+
+    const resolved = await resolveLatestDesktopRelease(mockFetch);
+    assert.equal(resolved.source, 'atom');
+    assert.equal(resolved.tag, 'v0.2.4');
+    assert.equal(apiCalls, 0);
+    assert.equal(
+      resolved.macArm64Url,
+      'https://github.com/FiftySea-Labs/tidehand/releases/download/v0.2.4/TideHand-0.2.4-mac-arm64.dmg',
+    );
+  });
+
+  it('falls back to GitHub Releases API (Tier 2B) when both latest-mac.yml and releases.atom fail', async () => {
     const apiReleases: GitHubReleaseRecord[] = [
       {
         tag_name: 'relay-v0.1.5',
@@ -136,7 +234,7 @@ describe('site release resolver — multi-tier resolution & zero-404 fallback', 
 
     const mockFetch = (async (input: string | URL | Request) => {
       const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
-      if (url.endsWith('latest-mac.yml')) {
+      if (url.endsWith('latest-mac.yml') || url.endsWith('releases.atom')) {
         return new Response('Not Found', { status: 404 });
       }
       if (url.includes('api.github.com/repos/FiftySea-Labs/tidehand/releases')) {
@@ -170,6 +268,32 @@ describe('site release resolver — multi-tier resolution & zero-404 fallback', 
     assert.equal(resolved.macArm64Url, LATEST_RELEASE_URL);
     assert.equal(resolved.macX64Url, LATEST_RELEASE_URL);
     assert.equal(resolved.sha256Url, LATEST_RELEASE_URL);
+  });
+
+  it('resolves Android APK via Atom feed + expanded_assets without hitting api.github.com', async () => {
+    let apiCalls = 0;
+    const mockFetch = (async (input: string | URL | Request) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.endsWith('/releases.atom')) {
+        return new Response(SAMPLE_RELEASES_ATOM, { status: 200 });
+      }
+      if (url.endsWith('/releases/expanded_assets/mobile-v0.1.2')) {
+        return new Response(SAMPLE_EXPANDED_ASSETS_HTML, { status: 200 });
+      }
+      if (url.includes('api.github.com')) {
+        apiCalls += 1;
+        return new Response('Rate limited', { status: 403 });
+      }
+      return new Response('Not Found', { status: 404 });
+    }) as typeof fetch;
+
+    const android = await resolveLatestAndroidApk(mockFetch);
+    assert.equal(android.fallback, false);
+    assert.equal(apiCalls, 0);
+    assert.equal(
+      android.url,
+      'https://github.com/FiftySea-Labs/tidehand/releases/download/mobile-v0.1.2/tidehand-mobile-0.1.2-android-preview.apk',
+    );
   });
 
   it('selects newest Android APK preferring stable over prerelease and falling back cleanly', async () => {
@@ -233,8 +357,8 @@ describe('site release resolver — multi-tier resolution & zero-404 fallback', 
   });
 });
 
-describe('site release resolver — Worker HTTP routes & caching', () => {
-  it('routes /download/* with 302 Found, edge caching, HEAD support, and 405 on POST', async () => {
+describe('site release resolver — Worker HTTP routes & decoupled caching', () => {
+  it('routes /download/* with 302 Found, decoupled client Cache-Control even on Cloudflare 14400s HIT, case-insensitivity, HEAD & 405', async () => {
     let manifestCalls = 0;
     const mockFetch = (async (input: string | URL | Request) => {
       const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
@@ -249,9 +373,10 @@ describe('site release resolver — Worker HTTP routes & caching', () => {
       return new Response('Not Found', { status: 404 });
     }) as typeof fetch;
 
-    const cache = createMemoryCache();
+    // Simulate Cloudflare's 4-hour Browser Cache TTL inflation on cache HIT
+    const cache = createMemoryCache({ simulateCloudflareBrowserTtlInflation: true });
 
-    // Apple Silicon DMG redirect (must be 302, never 301)
+    // Apple Silicon DMG redirect (MISS -> stores 300s edge TTL, sends no-store to client)
     const armRes = await handleWorkerRequest(
       new Request('https://tidehand.app/download/mac-arm64'),
       {},
@@ -262,22 +387,28 @@ describe('site release resolver — Worker HTTP routes & caching', () => {
       armRes.headers.get('Location'),
       'https://github.com/FiftySea-Labs/tidehand/releases/download/v0.2.4/TideHand-0.2.4-mac-arm64.dmg',
     );
-    assert.equal(armRes.headers.get('Cache-Control'), `public, max-age=${EDGE_CACHE_TTL_SECONDS}`);
+    assert.equal(armRes.headers.get('Cache-Control'), CLIENT_DOWNLOAD_CACHE_CONTROL);
+    assert.equal(
+      cache.getStoredHeader('https://tidehand.app/download/mac-arm64', 'Cache-Control'),
+      `public, s-maxage=${EDGE_CACHE_TTL_SECONDS}, max-age=${EDGE_CACHE_TTL_SECONDS}`,
+    );
     assert.equal(manifestCalls, 1);
 
-    // Second request (alias /download/mac with HEAD) hits edge cache directly
+    // Second request (case-insensitive alias /download/Mac with HEAD) hits inflated edge cache
+    // but MUST still return CLIENT_DOWNLOAD_CACHE_CONTROL (never max-age=14400)
     const armCachedHead = await handleWorkerRequest(
-      new Request('https://tidehand.app/download/mac', { method: 'HEAD' }),
+      new Request('https://tidehand.app/download/Mac', { method: 'HEAD' }),
       {},
       { fetchImpl: mockFetch, edgeCache: cache },
     );
     assert.equal(armCachedHead.status, 302);
+    assert.equal(armCachedHead.headers.get('Cache-Control'), CLIENT_DOWNLOAD_CACHE_CONTROL);
     assert.equal(manifestCalls, 1);
     assert.equal(await armCachedHead.text(), '');
 
-    // Intel DMG redirect
+    // Intel DMG redirect (mixed case)
     const intelRes = await handleWorkerRequest(
-      new Request('https://tidehand.app/download/mac-x64'),
+      new Request('https://tidehand.app/download/MAC-X64'),
       {},
       { fetchImpl: mockFetch, edgeCache: cache },
     );
@@ -299,30 +430,37 @@ describe('site release resolver — Worker HTTP routes & caching', () => {
       'https://github.com/FiftySea-Labs/tidehand/releases/download/v0.2.4/SHA256SUMS.txt',
     );
 
-    // iOS TestFlight redirect
+    // Case-insensitive iOS TestFlight redirect
     const iosRes = await handleWorkerRequest(
-      new Request('https://tidehand.app/download/ios'),
+      new Request('https://tidehand.app/download/iOS'),
       {},
       { fetchImpl: mockFetch, edgeCache: cache },
     );
     assert.equal(iosRes.status, 302);
     assert.equal(iosRes.headers.get('Location'), TESTFLIGHT_URL);
+    assert.equal(iosRes.headers.get('Cache-Control'), CLIENT_DOWNLOAD_CACHE_CONTROL);
 
-    // /api/release JSON payload
-    const apiRes = await handleWorkerRequest(
+    // /api/release MISS + HIT (even when cache HIT has inflated max-age=14400)
+    const apiMiss = await handleWorkerRequest(
       new Request('https://tidehand.app/api/release'),
       {},
       { fetchImpl: mockFetch, edgeCache: cache },
     );
-    assert.equal(apiRes.status, 200);
-    const body = (await apiRes.json()) as { ok: boolean; tag: string; downloads: { ios: string; macArm64: string } };
+    assert.equal(apiMiss.status, 200);
+    assert.equal(apiMiss.headers.get('Cache-Control'), CLIENT_API_CACHE_CONTROL);
+    const body = (await apiMiss.json()) as { ok: boolean; tag: string; downloads: { ios: string; macArm64: string } };
     assert.equal(body.ok, true);
     assert.equal(body.tag, 'v0.2.4');
     assert.equal(body.downloads.ios, TESTFLIGHT_URL);
-    assert.equal(
-      body.downloads.macArm64,
-      'https://github.com/FiftySea-Labs/tidehand/releases/download/v0.2.4/TideHand-0.2.4-mac-arm64.dmg',
+
+    const apiHit = await handleWorkerRequest(
+      new Request('https://tidehand.app/API/RELEASE'),
+      {},
+      { fetchImpl: mockFetch, edgeCache: cache },
     );
+    assert.equal(apiHit.status, 200);
+    assert.equal(apiHit.headers.get('Cache-Control'), CLIENT_API_CACHE_CONTROL);
+    assert.equal(((await apiHit.json()) as { tag: string }).tag, 'v0.2.4');
 
     // /download root redirects to anchor
     const rootDl = await handleWorkerRequest(
@@ -342,18 +480,23 @@ describe('site release resolver — Worker HTTP routes & caching', () => {
     assert.equal(postRes.status, 405);
   });
 
-  it('uses shorter fallback Cache-Control when upstream is unavailable', async () => {
+  it('stores 60s edge TTL on upstream fallback while keeping client Cache-Control no-cache', async () => {
     const failingFetch = (async () => {
       throw new Error('network down');
     }) as typeof fetch;
+    const cache = createMemoryCache({ simulateCloudflareBrowserTtlInflation: true });
 
     const res = await handleWorkerRequest(
       new Request('https://tidehand.app/api/release'),
       {},
-      { fetchImpl: failingFetch },
+      { fetchImpl: failingFetch, edgeCache: cache },
     );
     assert.equal(res.status, 200);
-    assert.equal(res.headers.get('Cache-Control'), `public, max-age=${FALLBACK_CACHE_TTL_SECONDS}`);
+    assert.equal(res.headers.get('Cache-Control'), CLIENT_API_CACHE_CONTROL);
+    assert.equal(
+      cache.getStoredHeader('https://tidehand.app/api/release', 'Cache-Control'),
+      `public, s-maxage=${FALLBACK_CACHE_TTL_SECONDS}, max-age=${FALLBACK_CACHE_TTL_SECONDS}`,
+    );
     const body = (await res.json()) as { ok: boolean; fallback: boolean; releaseUrl: string };
     assert.equal(body.ok, false);
     assert.equal(body.fallback, true);
@@ -362,7 +505,7 @@ describe('site release resolver — Worker HTTP routes & caching', () => {
 });
 
 describe('landing page release constants & TestFlight guardrails', () => {
-  it('points TestFlight to the official invite URL and avoids hardcoded desktop versions in DownloadMatrix', () => {
+  it('points TestFlight to the official invite URL, detects iPadOS 13+, and gates local fallback strictly on 404', () => {
     assert.equal(TESTFLIGHT_URL, 'https://testflight.apple.com/join/YjJfxQmq');
 
     const rootDir = resolve(import.meta.dirname, '..');
@@ -373,7 +516,11 @@ describe('landing page release constants & TestFlight guardrails', () => {
     assert.match(matrixSource, /DOWNLOAD_ROUTES\.macArm64/);
     assert.match(matrixSource, /DOWNLOAD_ROUTES\.macX64/);
     assert.match(matrixSource, /DOWNLOAD_ROUTES\.sha256/);
+    assert.match(matrixSource, /navigator\.maxTouchPoints\s*>\s*1/);
+    assert.match(matrixSource, /r\.status\s*===\s*404/);
+    assert.match(matrixSource, /x86_64/);
     assert.doesNotMatch(matrixSource, /createSignal\(['"]v0\./);
+    assert.doesNotMatch(matrixSource, /\/download\/SHA256SUMS\.txt/);
     assert.match(copySource, /TESTFLIGHT_URL/);
   });
 });

@@ -12,7 +12,7 @@ function getDefaultEdgeCache(): EdgeCacheLike | undefined {
 export default {
   async fetch(request: Request, env: SiteWorkerEnv, ctx: WorkerExecutionContext): Promise<Response> {
     return handleWorkerRequest(request, env, {
-      fetchImpl: fetch,
+      fetchImpl: (input, init) => fetch(input, init),
       edgeCache: getDefaultEdgeCache(),
       waitUntil: (promise) => ctx.waitUntil(promise),
     });
