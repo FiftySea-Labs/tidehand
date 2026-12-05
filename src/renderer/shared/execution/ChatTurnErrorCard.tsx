@@ -1,5 +1,5 @@
 import type { HostErrorDetails } from '@tidehand/i18n';
-import { createEffect, createSignal, Show } from 'solid-js';
+import { createEffect, createMemo, createSignal, Show } from 'solid-js';
 import type { Run } from '../../../shared/host';
 import { href } from '../../app/navigation';
 import { SwitchOfferBanner } from '../../features/operations/SwitchOfferBanner';
@@ -52,13 +52,14 @@ export function ChatTurnErrorCard(props: {
   const [copiedSummary, setCopiedSummary] = createSignal(false);
   let cardRef: HTMLElement | undefined;
 
-  createEffect(
-    () => props.run.id,
-    () => {
-      setDetailsOpen(false);
-      setCopiedSummary(false);
-    },
-  );
+  const runId = createMemo(() => props.run.id);
+  let prevRunId: string | undefined = props.run.id;
+  createEffect(runId, (id) => {
+    if (id === prevRunId) return;
+    prevRunId = id;
+    setDetailsOpen(false);
+    setCopiedSummary(false);
+  });
 
   const formatted = () => formatError(props.run.error, props.run.errorDetail as HostErrorDetails | undefined);
   const errorCode = () => props.run.error ?? '';

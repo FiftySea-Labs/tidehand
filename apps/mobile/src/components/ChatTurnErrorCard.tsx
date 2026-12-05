@@ -97,6 +97,7 @@ export const ChatTurnErrorCard = React.memo(function ChatTurnErrorCard(props: {
           language={language}
           reasoningText={failedRun.reasoningText ?? ''}
           steps={failedRun.steps ?? []}
+          runId={failedRun.runId}
         />
       ) : null}
 

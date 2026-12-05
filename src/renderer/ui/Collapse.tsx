@@ -1,4 +1,4 @@
-import { createEffect, createSignal, onCleanup, Show } from 'solid-js';
+import { createEffect, createMemo, createSignal, onCleanup, Show } from 'solid-js';
 import type { JSX } from '@solidjs/web';
 
 const UNMOUNT_FALLBACK_MS = 280;
@@ -21,10 +21,19 @@ function isReducedMotion(): boolean {
  * and degrades to an instant toggle under reduced motion.
  */
 export function Collapse(props: { open: boolean; class?: string; innerClass?: string; children: JSX.Element }) {
-  const [mounted, setMounted] = createSignal(props.open);
-  const [expanded, setExpanded] = createSignal(props.open);
-  let isFirstRun = true;
+  const isOpen = createMemo(() => Boolean(props.open));
+  const [mounted, setMounted] = createSignal(isOpen());
+  const [expanded, setExpanded] = createSignal(isOpen());
+  let prevOpen = isOpen();
+  let frameId: number | undefined;
   let fallbackTimer: ReturnType<typeof setTimeout> | undefined;
+
+  function clearFrame() {
+    if (frameId !== undefined) {
+      cancelAnimationFrame(frameId);
+      frameId = undefined;
+    }
+  }
 
   function clearFallback() {
     if (fallbackTimer !== undefined) {
@@ -33,44 +42,46 @@ export function Collapse(props: { open: boolean; class?: string; innerClass?: st
     }
   }
 
-  createEffect(
-    () => props.open,
-    (open) => {
-      if (isFirstRun) {
-        isFirstRun = false;
-        return;
-      }
-      clearFallback();
-      if (open) {
-        setMounted(true);
-        if (isReducedMotion()) {
-          setExpanded(true);
-          return;
-        }
-        const frame = requestAnimationFrame(() => setExpanded(true));
-        onCleanup(() => cancelAnimationFrame(frame));
-        return;
-      }
-      setExpanded(false);
+  createEffect(isOpen, (open) => {
+    if (open === prevOpen) return;
+    prevOpen = open;
+    clearFrame();
+    clearFallback();
+    if (open) {
+      setMounted(true);
       if (isReducedMotion()) {
-        setMounted(false);
+        setExpanded(true);
         return;
       }
-      fallbackTimer = setTimeout(() => {
-        fallbackTimer = undefined;
-        setMounted(false);
-      }, UNMOUNT_FALLBACK_MS);
-    },
-  );
+      frameId = requestAnimationFrame(() => {
+        frameId = undefined;
+        setExpanded(true);
+      });
+      return () => clearFrame();
+    }
+    setExpanded(false);
+    if (isReducedMotion()) {
+      setMounted(false);
+      return;
+    }
+    fallbackTimer = setTimeout(() => {
+      fallbackTimer = undefined;
+      setMounted(false);
+    }, UNMOUNT_FALLBACK_MS);
+    return () => clearFallback();
+  });
 
-  onCleanup(clearFallback);
+  onCleanup(() => {
+    clearFrame();
+    clearFallback();
+  });
 
   return (
     <Show when={mounted()}>
       <div
         class={['ui-collapse', { 'is-expanded': expanded() }, props.class]}
         onTransitionEnd={(event) => {
-          if (event.target === event.currentTarget && event.propertyName === 'grid-template-rows' && !props.open) {
+          if (event.target === event.currentTarget && event.propertyName === 'grid-template-rows' && !isOpen()) {
             clearFallback();
             setMounted(false);
           }

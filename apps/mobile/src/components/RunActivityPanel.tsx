@@ -42,17 +42,21 @@ export const RunActivityPanel = React.memo(function RunActivityPanel(props: {
   const [hasOverflow, setHasOverflow] = useState(false);
   const scrollRef = useRef<ScrollView | null>(null);
   const viewportHeightRef = useRef(0);
-  const chevronDeg = useSharedValue(0);
-
   const trimmedReasoning = props.reasoningText?.trim() ?? '';
   const hasReasoning = trimmedReasoning.length > 0;
   const hasSteps = props.steps.length > 0;
   const isLiveThinking = Boolean(props.active) && hasReasoning && !props.hasFinalText;
 
   const expanded = userOverride === 'expanded' ? true : userOverride === 'collapsed' ? false : isLiveThinking;
+  const chevronDeg = useSharedValue(expanded ? 90 : 0);
+  const prevRunIdRef = useRef<string | undefined>(props.runId);
 
-  // Reset manual override when switching to a fresh run.
+  // Reset manual override only when switching away from a previous defined run ID.
   useEffect(() => {
+    const prev = prevRunIdRef.current;
+    if (prev === props.runId) return;
+    prevRunIdRef.current = props.runId;
+    if (prev === undefined) return;
     setUserOverride('auto');
     setPinnedToBottom(true);
   }, [props.runId]);
