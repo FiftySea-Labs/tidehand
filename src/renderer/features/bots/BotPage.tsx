@@ -44,7 +44,7 @@ import { BotComposer } from './BotComposer';
 import { formatCompactTokens } from './ContextGauge';
 import {
   consumeComposerHandoff,
-  consumeJumpMessage,
+  consumeJumpMessageIf,
   OPEN_INSPECTOR_FILES_STORAGE_KEY,
 } from '../library/library-helpers';
 import { BotEditor, DeleteBotModal } from './BotEditor';
@@ -63,6 +63,7 @@ import { SessionPopover } from './SessionPopover';
 import { SideQuestionView, type SideQuestionEntry } from './SideQuestionView';
 import { TurnDiffModal } from '../../shared/execution/TurnDiffModal';
 import { consumeBotDraft } from '../../shared/execution/run-detail/run-detail-utils';
+import { stopSpeechTts, useSpeechTtsState } from './useSpeechTts';
 import type {
   AsyncBotTaskItem,
   AttachmentMeta,
@@ -520,12 +521,13 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
     { skipInitial: false },
   );
 
-  // Honor Library message provenance jump once transcript items mount.
+  // Honor Library or Read Aloud message jump only once the target session has loaded
+  // and its transcript contains the target message, avoiding premature consumption during switches.
   createEffect(
-    () => transcript().length,
-    (count) => {
-      if (count === 0 || !scroll) return;
-      const targetMsgId = consumeJumpMessage();
+    () => ({ sessionId: selected() ?? '', loading: messages.loading(), items: transcript() }),
+    ({ loading, items }) => {
+      if (loading || items.length === 0 || !scroll) return;
+      const targetMsgId = consumeJumpMessageIf((id) => items.some((m) => m.id === id));
       if (!targetMsgId) return;
       requestAnimationFrame(() => {
         const node = scroll?.querySelector(`[data-message-id="${CSS.escape(targetMsgId)}"]`);
@@ -899,7 +901,10 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
           text: nextText,
           requestId: requestId(),
         }),
-      refreshHostViews,
+      () => {
+        if (useSpeechTtsState()().sessionId === sid) stopSpeechTts();
+        refreshHostViews();
+      },
     );
   }
 
@@ -914,7 +919,10 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
           messageId: message.id,
           confirmedHighRisk: true,
         }),
-      refreshHostViews,
+      () => {
+        if (useSpeechTtsState()().messageId === message.id) stopSpeechTts();
+        refreshHostViews();
+      },
     );
   }
 
@@ -1840,6 +1848,7 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
             message={target}
             onClose={() => setRewindTarget(undefined)}
             onCompleted={(result) => {
+              if (useSpeechTtsState()().sessionId === selected()) stopSpeechTts();
               setRewindTarget(undefined);
               setDraft(result.targetMessageText);
               queueMicrotask(() => input?.focus());

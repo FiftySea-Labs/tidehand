@@ -206,7 +206,7 @@ test('FlowRunDetailScreen, FlowDetailScreen, FlowPage, and RemoteAppContext enfo
   const desktopFlowPageSrc = readFileSync(join(mobileRoot, '../../src/renderer/features/flows/FlowPage.tsx'), 'utf8');
   assert.match(
     desktopFlowPageSrc,
-    /const targetRunId = \(\) => activeRunId\(\) \?\? history\.data\(\)\?\.\[0\]\?\.id;/,
+    /const targetRunId = (?:createMemo\()?\(\) => activeRunId\(\) \?\? history\.data\(\)\?\.\[0\]\?\.id\)?;/,
   );
   assert.match(desktopFlowPageSrc, /targetRunId\(\) \? \{ runId: targetRunId\(\) \} : undefined/);
 });
