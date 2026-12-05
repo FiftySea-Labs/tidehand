@@ -26,7 +26,13 @@ import { MarkdownContent } from '../../shared/execution/MarkdownContent';
 import { McpAppFrame } from '../../shared/execution/McpAppFrame';
 import { MessageSteps } from '../../shared/execution/MessageSteps';
 import { TurnChangesCard } from '../../shared/execution/TurnChangesCard';
-import { isSpeechTtsSupported, stopSpeechTts, toggleSpeakMessage, useSpeechTtsState } from './useSpeechTts';
+import {
+  isSpeechTtsSupported,
+  stopSpeechTts,
+  stripMarkdownForSpeech,
+  toggleSpeakMessage,
+  useSpeechTtsState,
+} from './useSpeechTts';
 import type { A2uiUserAction } from '../../shared/execution/a2ui';
 import type { AttachmentMeta, Bot, ConversationMessage, TurnChangeSetSummary } from './live-types';
 
@@ -405,13 +411,9 @@ export function MessageItem(props: {
   const assistantSummary = createMemo(() =>
     assistantCollapsible() ? buildAssistantFoldSummary(props.message.text) : undefined,
   );
+  const canReadAloud = createMemo(() => isSpeechTtsSupported() && Boolean(stripMarkdownForSpeech(props.message.text)));
   const hasBotOverflow = () =>
-    Boolean(
-      (isSpeechTtsSupported() && props.message.text.trim()) ||
-        props.onSideQuestion ||
-        !props.archived ||
-        props.message.runId,
-    );
+    Boolean(canReadAloud() || props.onSideQuestion || !props.archived || props.message.runId);
 
   const speechState = useSpeechTtsState();
   const isSpeakingThis = () => speechState().messageId === props.message.id && speechState().status !== 'idle';
@@ -499,6 +501,15 @@ export function MessageItem(props: {
                         blocks: summary().codeBlockCount,
                       })
                     : t('common.longMsg.foldedMeta', { chars: summary().charCount.toLocaleString() })}
+                  <Show when={isSpeakingThis()}>
+                    {' · '}
+                    <span class={['msg-speaking-badge', { 'is-paused': isPausedThis() }]} role="status">
+                      <span class="msg-speaking-dot" aria-hidden="true" />
+                      <span>
+                        {isPausedThis() ? t('desktop.bots.readingAloudPaused') : t('desktop.bots.readingAloud')}
+                      </span>
+                    </span>
+                  </Show>
                 </span>
               </div>
               <button
@@ -643,7 +654,7 @@ export function MessageItem(props: {
               </button>
               <Show when={moreOpen()}>
                 <div role="menu" class="action-popover msg-more-menu">
-                  <Show when={isSpeechTtsSupported() && props.message.text.trim()}>
+                  <Show when={canReadAloud()}>
                     <button
                       type="button"
                       role="menuitem"

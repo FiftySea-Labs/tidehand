@@ -931,7 +931,15 @@ export function App() {
             onKeyDown={handleSidebarResizerKeyDown}
           />
           <div class="workspace-content" inert={panels.navigationOpen()}>
-            <SpeechTtsBar />
+            <SpeechTtsBar
+              rightOffset={
+                panels.wide() &&
+                panels.inspectorOpen() &&
+                (page() === 'flows' || page() === 'bots' || page() === 'groups')
+                  ? panels.inspectorWidth()
+                  : 0
+              }
+            />
             <Show when={showCrashBanner()}>
               <div class="crash-recovery-banner" role="status">
                 <span>{t('desktop.nav.tidehandExitedUnexpectedlyInThe')}</span>

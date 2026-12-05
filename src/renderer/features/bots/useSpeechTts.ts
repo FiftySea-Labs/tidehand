@@ -52,6 +52,7 @@ const DEFAULT_MAX_CHUNK_CHARS = 320;
 const DEFAULT_MAX_TOTAL_CHARS = 24_000;
 const EXCERPT_MAX_CHARS = 96;
 const REPLACE_SPEAK_DELAY_MS = 40;
+const RESUME_VERIFY_DELAY_MS = 300;
 const WATCHDOG_INTERVAL_MS = 1000;
 const WATCHDOG_GRACE_MS = 1500;
 
@@ -85,6 +86,7 @@ let activeUtterance: SpeechUtteranceLike | null = null;
 let pendingChunks: string[] = [];
 let activeLang = 'en-US';
 let speakDelayTimer: ReturnType<typeof setTimeout> | null = null;
+let resumeVerifyTimer: ReturnType<typeof setTimeout> | null = null;
 let watchdogTimer: ReturnType<typeof setInterval> | null = null;
 let lastSpeakStartedAt = 0;
 let lifecycleListenersBound = false;
@@ -110,6 +112,10 @@ function clearTimers(): void {
   if (speakDelayTimer !== null) {
     runtime.clearTimeout(speakDelayTimer);
     speakDelayTimer = null;
+  }
+  if (resumeVerifyTimer !== null) {
+    runtime.clearTimeout(resumeVerifyTimer);
+    resumeVerifyTimer = null;
   }
   if (watchdogTimer !== null) {
     runtime.clearInterval(watchdogTimer);
@@ -183,12 +189,30 @@ export function splitSpeechChunks(
     let splitAt = -1;
 
     // 1. Prefer sentence boundary in the back half of the window.
+    // For ASCII terminators (., !, ?), require whitespace, end-of-text, or a closing quote/bracket
+    // after the punctuation so decimals/versions/filenames like v3.14 or AGENTS.md stay intact.
     const minPreferred = Math.floor(limit * 0.45);
     for (let i = limit; i >= minPreferred; i -= 1) {
       const ch = windowText[i - 1];
-      if (ch === '。' || ch === '！' || ch === '？' || ch === '.' || ch === '!' || ch === '?') {
+      if (ch === '。' || ch === '！' || ch === '？') {
         splitAt = i;
         break;
+      }
+      if (ch === '.' || ch === '!' || ch === '?') {
+        const nextCh = windowText[i];
+        if (
+          nextCh === undefined ||
+          nextCh === ' ' ||
+          nextCh === ')' ||
+          nextCh === ']' ||
+          nextCh === '"' ||
+          nextCh === "'" ||
+          nextCh === '”' ||
+          nextCh === '’'
+        ) {
+          splitAt = i;
+          break;
+        }
       }
     }
 
@@ -332,6 +356,12 @@ function speakChunk(seq: number, index: number, deferAfterCancel: boolean): void
     };
     utterance.onerror = () => {
       if (seq !== playbackSeq) return;
+      // If an engine emits a transient error while paused (e.g., audio route change),
+      // keep the paused state and chunkIndex intact so Resume replays cleanly.
+      if (ttsState().status === 'paused') {
+        detachActiveUtterance();
+        return;
+      }
       resetToIdle();
     };
     // Retain reference at module scope so the utterance is not garbage-collected mid-speech.
@@ -400,9 +430,28 @@ export function resumeSpeechTts(): void {
   lastSpeakStartedAt = runtime.now();
 
   if (synth.paused && typeof synth.resume === 'function' && activeUtterance) {
+    const resumeSeq = playbackSeq;
+    const chunkToReplay = Math.min(current.chunkIndex, Math.max(0, pendingChunks.length - 1));
     try {
       synth.resume();
-      startWatchdog(playbackSeq);
+      startWatchdog(resumeSeq);
+      // Verify that native resume actually unstuck playback; some desktop engines silently
+      // keep paused=true or drop the utterance without firing an event.
+      resumeVerifyTimer = runtime.setTimeout(() => {
+        resumeVerifyTimer = null;
+        if (resumeSeq !== playbackSeq || ttsState().status !== 'speaking') return;
+        const activeSynth = runtime.getSynthesis();
+        if (!activeSynth) {
+          resetToIdle();
+          return;
+        }
+        if (activeSynth.paused || (!activeSynth.speaking && !activeSynth.pending)) {
+          const replaySeq = ++playbackSeq;
+          const needsDelay = Boolean(activeSynth.speaking || activeSynth.pending || activeSynth.paused);
+          safeCancelSynthesis(activeSynth);
+          speakChunk(replaySeq, chunkToReplay, needsDelay);
+        }
+      }, RESUME_VERIFY_DELAY_MS);
       return;
     } catch {
       // Fall back to re-speaking from the current chunk below.

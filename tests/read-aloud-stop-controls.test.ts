@@ -25,7 +25,12 @@ interface FakeUtterance extends SpeechUtteranceLike {
   text: string;
 }
 
-function createFakeSpeechHarness(options?: { supportPause?: boolean; dropPausedOnPause?: boolean }) {
+function createFakeSpeechHarness(options?: {
+  supportPause?: boolean;
+  dropPausedOnPause?: boolean;
+  resumeStuckPaused?: boolean;
+  resumeDropsPlayback?: boolean;
+}) {
   const spoken: FakeUtterance[] = [];
   const calls: string[] = [];
   let nowMs = 10_000;
@@ -65,6 +70,16 @@ function createFakeSpeechHarness(options?: { supportPause?: boolean; dropPausedO
           },
           resume() {
             calls.push('resume');
+            if (options?.resumeStuckPaused) {
+              // Simulate a desktop engine where resume() silently leaves paused=true.
+              return;
+            }
+            if (options?.resumeDropsPlayback) {
+              // Simulate a desktop engine where resume() clears paused but drops playback.
+              synth.paused = false;
+              synth.speaking = false;
+              return;
+            }
             if (synth.paused) {
               synth.paused = false;
               synth.speaking = true;
@@ -167,6 +182,19 @@ describe('Read Aloud playback & stop controls', () => {
     assert.ok(enChunks.every((chunk) => chunk.length <= 60));
 
     assert.equal(stripMarkdownForSpeech('**Bold** and `inline` [link](https://example.com)'), 'Bold and inline link');
+
+    // ASCII decimals, versions, and filenames must not be split mid-token.
+    const versionText =
+      'Please verify the release candidate v3.14 and inspect AGENTS.md carefully before publishing to production.';
+    const versionChunks = splitSpeechChunks(versionText, 44);
+    assert.ok(
+      versionChunks.some((chunk) => chunk.includes('v3.14')),
+      `v3.14 was split: ${JSON.stringify(versionChunks)}`,
+    );
+    assert.ok(
+      versionChunks.some((chunk) => chunk.includes('AGENTS.md')),
+      `AGENTS.md was split: ${JSON.stringify(versionChunks)}`,
+    );
   });
 
   it('tracks metadata, advances through multi-chunk replies, and stops cleanly mid-stream', () => {
@@ -285,6 +313,58 @@ describe('Read Aloud playback & stop controls', () => {
     assert.equal(dropHarness.spoken[1]!.text, 'Fallback resume should continue speaking.');
   });
 
+  it('preserves paused state across transient onerror and replays current chunk when native resume() silently fails', () => {
+    // 1. Transient onerror while paused must not reset to idle.
+    const errHarness = createFakeSpeechHarness();
+    setSpeechTtsRuntimeForTest(errHarness.runtime);
+    const state = useSpeechTtsState();
+    const multiChunk = `${'第一段中文内容用于测试暂停容错。'.repeat(12)} ${'第二段中文内容紧随其后。'.repeat(12)}`;
+
+    toggleSpeakMessage('msg-err', multiChunk, { botId: 'b1', botName: 'Bot' });
+    const firstChunkText = errHarness.spoken[0]!.text;
+    pauseSpeechTts();
+    assert.equal(state().status, 'paused');
+
+    // Engine fires transient onerror during pause -> state stays paused and chunkIndex stays 0.
+    errHarness.spoken[0]!.onerror?.();
+    assert.equal(state().status, 'paused');
+    assert.equal(state().chunkIndex, 0);
+
+    // Resuming replays chunk 0 cleanly.
+    resumeSpeechTts();
+    assert.equal(state().status, 'speaking');
+    errHarness.advanceTime(50);
+    assert.equal(errHarness.spoken.length, 2);
+    assert.equal(errHarness.spoken[1]!.text, firstChunkText);
+
+    // 2. Native resume() silently leaving paused=true must trigger fallback replay of current chunk (not hang).
+    const stuckHarness = createFakeSpeechHarness({ resumeStuckPaused: true });
+    setSpeechTtsRuntimeForTest(stuckHarness.runtime);
+    toggleSpeakMessage('msg-stuck', multiChunk, { botId: 'b1', botName: 'Bot' });
+    const stuckChunk0 = stuckHarness.spoken[0]!.text;
+    pauseSpeechTts();
+    resumeSpeechTts();
+    assert.equal(state().status, 'speaking');
+    assert.equal(stuckHarness.spoken.length, 1);
+
+    stuckHarness.advanceTime(350);
+    assert.equal(stuckHarness.spoken.length, 2);
+    assert.equal(state().chunkIndex, 0);
+    assert.equal(stuckHarness.spoken[1]!.text, stuckChunk0);
+
+    // 3. Native resume() dropping playback must replay chunk 0 (never skip straight to chunk 1).
+    const dropResumeHarness = createFakeSpeechHarness({ resumeDropsPlayback: true });
+    setSpeechTtsRuntimeForTest(dropResumeHarness.runtime);
+    toggleSpeakMessage('msg-drop-resume', multiChunk, { botId: 'b1', botName: 'Bot' });
+    const dropChunk0 = dropResumeHarness.spoken[0]!.text;
+    pauseSpeechTts();
+    resumeSpeechTts();
+    dropResumeHarness.advanceTime(350);
+    assert.equal(dropResumeHarness.spoken.length, 2);
+    assert.equal(state().chunkIndex, 0);
+    assert.equal(dropResumeHarness.spoken[1]!.text, dropChunk0);
+  });
+
   it('recovers cleanly via watchdog if the speech engine silently finishes without onend', () => {
     const h = createFakeSpeechHarness();
     setSpeechTtsRuntimeForTest(h.runtime);
@@ -326,21 +406,42 @@ describe('Read Aloud playback & stop controls', () => {
   it('wires global floating stop pill, composer collar, message inline stop control, and lifecycle cleanup hooks', () => {
     const root = resolve(import.meta.dirname, '..');
     const appSrc = readFileSync(resolve(root, 'src/renderer/app/App.tsx'), 'utf8');
+    const botPageSrc = readFileSync(resolve(root, 'src/renderer/features/bots/BotPage.tsx'), 'utf8');
+    const secondarySrc = readFileSync(resolve(root, 'src/renderer/features/bots/SecondarySessionPane.tsx'), 'utf8');
     const composerSrc = readFileSync(resolve(root, 'src/renderer/features/bots/BotComposer.tsx'), 'utf8');
+    const groupComposerSrc = readFileSync(resolve(root, 'src/renderer/features/groups/GroupComposer.tsx'), 'utf8');
     const barSrc = readFileSync(resolve(root, 'src/renderer/features/bots/SpeechTtsBar.tsx'), 'utf8');
     const msgSrc = readFileSync(resolve(root, 'src/renderer/features/bots/MessageItem.tsx'), 'utf8');
     const dictSrc = readFileSync(resolve(root, 'src/renderer/features/bots/useDictation.ts'), 'utf8');
 
-    assert.ok(appSrc.includes('<SpeechTtsBar />'), 'App shell must mount SpeechTtsBar inside workspace-content');
+    assert.ok(appSrc.includes('<SpeechTtsBar'), 'App shell must mount SpeechTtsBar inside workspace-content');
+    assert.ok(appSrc.includes('rightOffset='), 'App shell must offset floating pill past an open inline inspector');
     assert.ok(appSrc.includes('stopSpeechTts()'), 'App shell must stop TTS on host switch');
     assert.ok(composerSrc.includes('<SpeechTtsBar variant="collar" />'), 'BotComposer must dock TTS collar');
     assert.ok(composerSrc.includes('registerInlineSpeechHost()'), 'BotComposer must register inline host lifecycle');
+    assert.ok(
+      secondarySrc.includes('showSpeechCollar={false}'),
+      'SecondarySessionPane must suppress duplicate collar in split view',
+    );
+    assert.ok(
+      groupComposerSrc.includes('<SpeechTtsBar variant="collar" />') &&
+        groupComposerSrc.includes('registerInlineSpeechHost()'),
+      'GroupComposer must dock TTS collar and register inline host',
+    );
+    assert.ok(
+      botPageSrc.includes('consumeJumpMessageIf') && botPageSrc.includes('stopSpeechTts()'),
+      'BotPage must guard cross-session jump consumption and stop TTS on message delete/rewind',
+    );
     assert.ok(barSrc.includes('stopSpeechTts()'), 'SpeechTtsBar must expose one-click stop');
     assert.ok(barSrc.includes('togglePauseSpeechTts()'), 'SpeechTtsBar must expose pause/resume');
     assert.ok(barSrc.includes('scheduleJumpMessage'), 'SpeechTtsBar must support jumping back to the reading message');
     assert.ok(msgSrc.includes("'is-speaking': isSpeakingThis()"), 'MessageItem must pin actions while speaking');
     assert.ok(msgSrc.includes('msg-speaking-stop-btn'), 'MessageItem must render inline stop button while speaking');
     assert.ok(msgSrc.includes('msg-speaking-badge'), 'MessageItem must render reading indicator in message header');
+    assert.ok(
+      msgSrc.includes('stripMarkdownForSpeech(props.message.text)'),
+      'MessageItem must hide Read aloud on code-only replies with no speakable text',
+    );
     assert.ok(dictSrc.includes('stopSpeechTts()'), 'Starting voice dictation must stop active TTS playback');
   });
 });

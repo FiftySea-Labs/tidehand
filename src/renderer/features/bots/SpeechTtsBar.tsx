@@ -11,7 +11,7 @@ import { hasInlineSpeechHost, stopSpeechTts, togglePauseSpeechTts, useSpeechTtsS
  * - as a bottom-right floating pill inside the workspace shell on all other pages (`variant="floating"`),
  * ensuring zero visual collision and one-click stop/pause across long-reply scroll and page switches.
  */
-export function SpeechTtsBar(props: { variant?: 'floating' | 'collar' }) {
+export function SpeechTtsBar(props: { variant?: 'floating' | 'collar'; rightOffset?: number }) {
   const { t } = usePreferences();
   const state = useSpeechTtsState();
   const variant = () => props.variant ?? 'floating';
@@ -33,8 +33,12 @@ export function SpeechTtsBar(props: { variant?: 'floating' | 'collar' }) {
     }
 
     if (!current.botId) return;
-    scheduleJumpMessage(current.messageId);
-    go(current.sessionId ? `bots/${current.botId}/${current.sessionId}` : `bots/${current.botId}`);
+    const targetRoute = current.sessionId ? `bots/${current.botId}/${current.sessionId}` : `bots/${current.botId}`;
+    const currentRoute = location.hash.replace(/^#\/?/, '');
+    if (currentRoute !== targetRoute) {
+      scheduleJumpMessage(current.messageId);
+      go(targetRoute);
+    }
   }
 
   const content = () => (
@@ -103,7 +107,12 @@ export function SpeechTtsBar(props: { variant?: 'floating' | 'collar' }) {
   return (
     <Show when={visible()}>
       <Show when={variant() === 'floating'} fallback={content()}>
-        <div class="speech-tts-dock" role="region" aria-label={t('desktop.bots.readAloudControls')}>
+        <div
+          class="speech-tts-dock"
+          role="region"
+          aria-label={t('desktop.bots.readAloudControls')}
+          style={props.rightOffset ? { '--speech-tts-right-offset': `${props.rightOffset}px` } : undefined}
+        >
           {content()}
         </div>
       </Show>

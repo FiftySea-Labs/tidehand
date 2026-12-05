@@ -37,6 +37,7 @@ import { BotComposer } from './BotComposer';
 import { formatCompactTokens } from './ContextGauge';
 import { MessageItem } from './MessageItem';
 import { isUserQueuedMessageRun } from './queued-run-utils';
+import { stopSpeechTts, useSpeechTtsState } from './useSpeechTts';
 import type {
   AttachmentMeta,
   Bot,
@@ -492,7 +493,10 @@ export function SecondarySessionPane(props: {
                             text: nextText,
                             requestId: requestId(),
                           }),
-                        refreshHostViews,
+                        () => {
+                          if (useSpeechTtsState()().sessionId === props.sessionId) stopSpeechTts();
+                          refreshHostViews();
+                        },
                       );
                     }}
                     onDelete={(msg) => {
@@ -504,7 +508,10 @@ export function SecondarySessionPane(props: {
                             messageId: msg.id,
                             confirmedHighRisk: true,
                           }),
-                        refreshHostViews,
+                        () => {
+                          if (useSpeechTtsState()().messageId === msg.id) stopSpeechTts();
+                          refreshHostViews();
+                        },
                       );
                     }}
                     onPreviewAttachment={(att) => props.onPreviewAttachment(att, false)}
@@ -624,6 +631,7 @@ export function SecondarySessionPane(props: {
       <BotComposer
         bot={props.bot}
         session={session()}
+        showSpeechCollar={false}
         models={props.models}
         activeRun={activeRun()}
         queuedRuns={queuedRuns()}

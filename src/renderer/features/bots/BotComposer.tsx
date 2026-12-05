@@ -114,6 +114,7 @@ export function BotComposer(props: {
   onPreviewAttachment: (attachment: AttachmentMeta) => void;
   onNotice?: (text: string) => void;
   inputRef: (el: HTMLTextAreaElement) => void;
+  showSpeechCollar?: boolean;
   pending: boolean;
   error?: unknown;
 }) {
@@ -934,8 +935,13 @@ export function BotComposer(props: {
       ? props.activeRun?.status === 'cancelling'
       : !hasPayload() || props.pending || uploading() || disabled();
   const speechState = useSpeechTtsState();
-  const speechActive = () => speechState().status !== 'idle' && Boolean(speechState().messageId);
-  onCleanup(registerInlineSpeechHost());
+  const speechCollarEnabled = () => props.showSpeechCollar !== false;
+  const speechActive = () =>
+    speechCollarEnabled() && speechState().status !== 'idle' && Boolean(speechState().messageId);
+  createEffect(speechCollarEnabled, (enabled) => {
+    if (!enabled) return;
+    return registerInlineSpeechHost();
+  });
   const hasDockedCollar = () => speechActive() || props.queuedRuns.length > 0 || Boolean(props.replyTo);
 
   return (
@@ -943,7 +949,9 @@ export function BotComposer(props: {
       <div class={['composer-anchor', { 'has-collar': hasDockedCollar() }]}>
         <Show when={hasDockedCollar()}>
           <div class="composer-collar-stack">
-            <SpeechTtsBar variant="collar" />
+            <Show when={speechCollarEnabled()}>
+              <SpeechTtsBar variant="collar" />
+            </Show>
             <Show when={props.queuedRuns.length > 0}>
               <div class="queue-strip" role="region" aria-label={t('desktop.bots.queuedMessages')}>
                 <div class="queue-strip-head">

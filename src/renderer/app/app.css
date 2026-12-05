@@ -414,7 +414,7 @@
 .speech-tts-dock {
   position: absolute;
   bottom: 18px;
-  right: 20px;
+  right: calc(20px + var(--speech-tts-right-offset, 0px));
   left: 20px;
   z-index: 25;
   display: flex;
