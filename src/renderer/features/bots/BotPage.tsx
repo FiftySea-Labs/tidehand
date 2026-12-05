@@ -182,7 +182,7 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
   let innerStage: HTMLDivElement | undefined;
   const scrollController = createChatScrollController();
   onCleanup(() => scrollController.dispose());
-  let input: HTMLTextAreaElement | undefined;
+  let input: HTMLElement | undefined;
   let findInput: HTMLInputElement | undefined;
   let _mainHostEl: HTMLElement | undefined;
   let splitContainerEl: HTMLDivElement | undefined;

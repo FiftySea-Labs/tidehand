@@ -38,6 +38,7 @@ import { GroupInspectorModal } from '../../../src/components/GroupChatModals';
 import { KeyboardAwareBottomSheet, useKeyboardHeight } from '../../../src/components/KeyboardAwareBottomSheet';
 import { LiquidGlassSurface } from '../../../src/components/LiquidGlassSurface';
 import { MobileChatNavPill } from '../../../src/components/MobileChatNavPill';
+import { MobileComposerMentionStrip } from '../../../src/components/MobileComposerMentionStrip';
 import { MobileMentionPalette } from '../../../src/components/MobileMentionPalette';
 import { MobileMentionText } from '../../../src/components/MobileMentionText';
 import { Reicon } from '../../../src/components/Reicon';
@@ -375,6 +376,7 @@ const GroupChatMessageRow = React.memo(function GroupChatMessageRow(props: {
               ) : null}
               <MobileMentionText
                 text={msg.text}
+                highlightAllBroadcast
                 numberOfLines={isUserCollapsed ? COLLAPSED_USER_LINES_MOBILE : undefined}
                 style={{ color: theme.colors.text, fontSize: theme.typography.base + 1, lineHeight: 22 }}
               />
@@ -1320,6 +1322,10 @@ export default function GroupChatScreen() {
               </View>
             ) : null}
 
+            {writable && composerKit.trackedMentions.length > 0 ? (
+              <MobileComposerMentionStrip mentions={composerKit.trackedMentions} />
+            ) : null}
+
             {!writable ? (
               <LiquidGlassSurface
                 cornerRadius={24}
@@ -1390,7 +1396,11 @@ export default function GroupChatScreen() {
                                     ? theme.avatarTones.amber.fg
                                     : seg.mention.kind === 'session'
                                       ? theme.avatarTones.teal.fg
-                                      : theme.colors.accent,
+                                      : seg.mention.kind === 'file' ||
+                                          seg.mention.kind === 'dir' ||
+                                          seg.mention.kind === 'attachment'
+                                        ? theme.colors.text
+                                        : theme.colors.accent,
                               backgroundColor:
                                 seg.mention.kind === 'skill'
                                   ? theme.avatarTones.violet.bg
@@ -1398,7 +1408,11 @@ export default function GroupChatScreen() {
                                     ? theme.avatarTones.amber.bg
                                     : seg.mention.kind === 'session'
                                       ? theme.avatarTones.teal.bg
-                                      : theme.colors.accentWash,
+                                      : seg.mention.kind === 'file' ||
+                                          seg.mention.kind === 'dir' ||
+                                          seg.mention.kind === 'attachment'
+                                        ? theme.colors.surfaceL2
+                                        : theme.colors.accentWash,
                               fontWeight: '600',
                             }}
                           >

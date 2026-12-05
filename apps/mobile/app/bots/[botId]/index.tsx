@@ -28,7 +28,12 @@ import { KeyboardStickyView } from 'react-native-keyboard-controller';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useShallow } from 'zustand/react/shallow';
 import { resolveClientConnectionIndicator } from '@tidehand/remote-protocol';
-import { renderMentionDisplayText, type MentionCandidate, type SlashCommandSpec } from '@tidehand/composer-kit';
+import {
+  getFileVisualKind,
+  renderMentionDisplayText,
+  type MentionCandidate,
+  type SlashCommandSpec,
+} from '@tidehand/composer-kit';
 import { AdaptiveSheetModal } from '../../../src/components/AdaptiveSheetFrame';
 import { useSplitDetailRoot, useTabletShell } from '../../../src/components/AdaptiveTabletShell';
 import { AnchoredHeaderMenu } from '../../../src/components/AnchoredHeaderMenu';
@@ -56,8 +61,10 @@ import { ContextRing } from '../../../src/components/ContextRing';
 import { GroupCreateModal } from '../../../src/components/GroupChatModals';
 import { KeyboardAwareBottomSheet, useKeyboardHeight } from '../../../src/components/KeyboardAwareBottomSheet';
 import { LiquidGlassSurface } from '../../../src/components/LiquidGlassSurface';
+import { MobileComposerMentionStrip } from '../../../src/components/MobileComposerMentionStrip';
 import { MobileMentionPalette } from '../../../src/components/MobileMentionPalette';
 import { Reicon } from '../../../src/components/Reicon';
+import { fileVisualMobileColor, fileVisualToMobileIcon } from '../../../src/components/WebBrandIcon';
 import { useAdaptiveLayout } from '../../../src/components/ResponsiveLayout';
 import { RichMessageContent } from '../../../src/components/RichMessageContent';
 import { useRetainedModalValue } from '../../../src/components/SafeModal';
@@ -530,6 +537,23 @@ export default function BotChatScreen() {
     [botId, editingSchedule],
   );
 
+  const stagedMentionAttachments = useMemo(
+    () =>
+      attachments
+        .filter((a) => a.status === 'ready' && a.attachmentId)
+        .map((a) => ({
+          id: a.attachmentId!,
+          name: a.name,
+          mimeType: a.sourceAsset?.mimeType,
+          kind: (a.isImage ? 'image' : 'file') as 'image' | 'file',
+        })),
+    [attachments],
+  );
+  const stagedAttachmentMimeById = useMemo(
+    () => new Map(stagedMentionAttachments.map((a) => [a.id, a.mimeType ?? ''])),
+    [stagedMentionAttachments],
+  );
+
   const composerKit = useMobileComposerKit({
     hostId: activeHostId ?? undefined,
     botId,
@@ -537,6 +561,7 @@ export default function BotChatScreen() {
     draft,
     setDraft,
     fallbackItems: fallbackMentionItems,
+    stagedAttachments: stagedMentionAttachments,
     fetchCatalog: getMentionCatalog,
   });
 
@@ -2189,7 +2214,19 @@ export default function BotChatScreen() {
                             contentFit="cover"
                             cachePolicy="memory-disk"
                           />
-                        ) : null}
+                        ) : (
+                          <Reicon
+                            name={fileVisualToMobileIcon(
+                              getFileVisualKind({ name: att.name, mimeType: att.sourceAsset?.mimeType }),
+                            )}
+                            color={fileVisualMobileColor(
+                              getFileVisualKind({ name: att.name, mimeType: att.sourceAsset?.mimeType }),
+                              theme,
+                            )}
+                            size={13}
+                            boxSize={16}
+                          />
+                        )}
                         <Text
                           style={{
                             color: att.status === 'error' ? theme.colors.dangerFg : theme.colors.text,
@@ -2200,6 +2237,24 @@ export default function BotChatScreen() {
                         >
                           {att.name}
                         </Text>
+                        {att.status === 'ready' && att.attachmentId ? (
+                          <Pressable
+                            accessibilityLabel={tMobile(language, 'common.composer.mention.insertRef')}
+                            onPress={() => {
+                              void Haptics.selectionAsync().catch(() => {});
+                              composerKit.insertAttachmentRef({
+                                id: att.attachmentId!,
+                                name: att.name,
+                                mimeType: att.sourceAsset?.mimeType,
+                                kind: att.isImage ? 'image' : 'file',
+                              });
+                              inputRef.current?.focus();
+                            }}
+                            hitSlop={6}
+                          >
+                            <Text style={{ color: theme.colors.accent, fontSize: 12, fontWeight: '700' }}>@</Text>
+                          </Pressable>
+                        ) : null}
                         {att.status === 'preparing' ? (
                           <Text style={{ color: theme.colors.muted, fontSize: 11, fontWeight: '500' }}>
                             {translateMobile(language, 'chatPreparing')}
@@ -2326,6 +2381,13 @@ export default function BotChatScreen() {
                     onSelectSlash={handleSelectSlashCommand}
                     onSelectSlashSkill={composerKit.selectSlashSkill}
                     onDismiss={composerKit.dismissPalette}
+                  />
+                ) : null}
+
+                {canChat && composerKit.trackedMentions.length > 0 ? (
+                  <MobileComposerMentionStrip
+                    mentions={composerKit.trackedMentions}
+                    attachmentMimeById={stagedAttachmentMimeById}
                   />
                 ) : null}
 
@@ -2530,7 +2592,11 @@ export default function BotChatScreen() {
                                         ? theme.avatarTones.amber.fg
                                         : seg.mention.kind === 'session'
                                           ? theme.avatarTones.teal.fg
-                                          : theme.colors.accent,
+                                          : seg.mention.kind === 'file' ||
+                                              seg.mention.kind === 'dir' ||
+                                              seg.mention.kind === 'attachment'
+                                            ? theme.colors.text
+                                            : theme.colors.accent,
                                   backgroundColor:
                                     seg.mention.kind === 'skill'
                                       ? theme.avatarTones.violet.bg
@@ -2538,7 +2604,11 @@ export default function BotChatScreen() {
                                         ? theme.avatarTones.amber.bg
                                         : seg.mention.kind === 'session'
                                           ? theme.avatarTones.teal.bg
-                                          : theme.colors.accentWash,
+                                          : seg.mention.kind === 'file' ||
+                                              seg.mention.kind === 'dir' ||
+                                              seg.mention.kind === 'attachment'
+                                            ? theme.colors.surfaceL2
+                                            : theme.colors.accentWash,
                                   fontWeight: '600',
                                 }}
                               >

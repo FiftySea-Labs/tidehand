@@ -18,23 +18,28 @@ import ChevronRight from 'reicon/icons/ChevronRight';
 import ChevronUp from 'reicon/icons/ChevronUp';
 import Clock from 'reicon/icons/Clock';
 import Cloud from 'reicon/icons/Cloud';
+import CodeFile from 'reicon/icons/CodeFile';
 import Compass from 'reicon/icons/Compass';
 import Copy from 'reicon/icons/Copy';
 import Cpu from 'reicon/icons/Cpu';
 import Database from 'reicon/icons/Database';
 import Devices from 'reicon/icons/Devices';
+import DocumentText from 'reicon/icons/DocumentText';
 import Download from 'reicon/icons/Download';
 import Edit from 'reicon/icons/Edit';
 import Expand from 'reicon/icons/Expand';
 import Eye from 'reicon/icons/Eye';
 import EyeOff from 'reicon/icons/EyeOff';
 import Feather from 'reicon/icons/Feather';
+import File from 'reicon/icons/File';
 import FileDownload from 'reicon/icons/FileDownload';
 import FilePdf from 'reicon/icons/FilePdf';
 import FileText from 'reicon/icons/FileText';
+import FileZip from 'reicon/icons/FileZip';
 import Film from 'reicon/icons/Film';
 import FolderOpen from 'reicon/icons/FolderOpen';
 import Globe from 'reicon/icons/Globe';
+import Grid from 'reicon/icons/Grid';
 import Grid4 from 'reicon/icons/Grid4';
 import HelpCircle from 'reicon/icons/HelpCircle';
 import History from 'reicon/icons/History';
@@ -54,9 +59,12 @@ import Monitor from 'reicon/icons/Monitor';
 import Moon from 'reicon/icons/Moon';
 import More from 'reicon/icons/More';
 import MoreH from 'reicon/icons/MoreH';
+import MusicNote from 'reicon/icons/MusicNote';
+import Nodes from 'reicon/icons/Nodes';
 import Palette from 'reicon/icons/Palette';
 import Paperclip from 'reicon/icons/Paperclip';
 import Pause from 'reicon/icons/Pause';
+import People from 'reicon/icons/People';
 import Play from 'reicon/icons/Play';
 import Plug from 'reicon/icons/Plug';
 import Plus from 'reicon/icons/Plus';
@@ -74,6 +82,7 @@ import Sparkles from 'reicon/icons/Sparkles';
 import Star from 'reicon/icons/Star';
 import Stop from 'reicon/icons/Stop';
 import Sun from 'reicon/icons/Sun';
+import Tag from 'reicon/icons/Tag';
 import TerminalSquare from 'reicon/icons/TerminalSquare';
 import Thumbtack from 'reicon/icons/Thumbtack';
 import Trash from 'reicon/icons/Trash';
@@ -114,9 +123,17 @@ export const icons = {
   eyeOff: EyeOff,
   feather: Feather,
   file: FileText,
+  fileArchive: FileZip,
+  fileAudio: MusicNote,
+  fileCode: CodeFile,
+  fileDoc: DocumentText,
   fileDownload: FileDownload,
+  fileGeneric: File,
   filePdf: FilePdf,
+  fileSheet: Grid,
+  fileSlide: ChartBar,
   film: Film,
+  flow: Nodes,
   folder: FolderOpen,
   fork: BranchUp,
   globe: Globe,
@@ -160,12 +177,14 @@ export const icons = {
   stop: Stop,
   sun: Sun,
   swap: ArrowSwapHorizontal,
+  tag: Tag,
   terminal: TerminalSquare,
   tidy: AlignHSpacing,
   trash: Trash,
   undo: Undo,
   upload: Upload,
   user: User,
+  users: People,
   volume: VolumeUp,
   close: X,
 } satisfies Record<string, IconFunction>;

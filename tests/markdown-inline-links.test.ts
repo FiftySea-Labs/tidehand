@@ -81,4 +81,43 @@ test('MarkdownContent.tsx routes ordinary external links via window.open and gua
     false,
     'MarkdownContent must not route ordinary external links through OAuth-only links.open IPC',
   );
+  assert.ok(source.includes('inlineLinkVisualSvg(classified)'));
+  assert.ok(source.includes('renderMentionPlaceholders'));
+});
+
+test('inline-icons registry covers every WebBrandKind, FileVisualKind, GithubLinkSubkind, and MentionKind locally', async () => {
+  const { FILE_VISUAL_KINDS, MENTION_KINDS, WEB_BRAND_KINDS } = await import('@tidehand/composer-kit');
+  const { fileVisualSvg, githubSubkindSvg, inlineLinkVisualSvg, mentionKindSvg, webBrandSvg } = await import(
+    '../src/renderer/shared/icons/web-brand-icons'
+  );
+
+  for (const brand of WEB_BRAND_KINDS) {
+    const svg = webBrandSvg(brand);
+    assert.ok(svg.startsWith('<svg '), `missing svg for web brand ${brand}`);
+    assert.equal(/https?:\/\//i.test(svg), false, `brand svg ${brand} must have zero external URLs`);
+    assert.equal(/<script/i.test(svg), false, `brand svg ${brand} must not contain script`);
+  }
+
+  for (const fk of FILE_VISUAL_KINDS) {
+    const svg = fileVisualSvg(fk);
+    assert.ok(svg.startsWith('<svg '), `missing svg for file kind ${fk}`);
+  }
+
+  for (const sub of ['pull', 'issue', 'discussion', 'commit', 'file', 'folder', 'release', 'repo'] as const) {
+    const svg = githubSubkindSvg(sub);
+    assert.ok(svg.startsWith('<svg '), `missing svg for github subkind ${sub}`);
+  }
+
+  for (const mk of MENTION_KINDS) {
+    const svg = mentionKindSvg(mk, mk === 'file' ? 'code' : undefined);
+    assert.ok(svg.startsWith('<svg '), `missing svg for mention kind ${mk}`);
+  }
+
+  const notionClassified = classifyInlineLink(
+    'https://app.notion.com/p/42d6b3023c2381188dc0',
+    'https://app.notion.com/p/42d6b3023c2381188dc0',
+  );
+  assert.ok(notionClassified);
+  assert.equal(notionClassified.webBrand, 'notion');
+  assert.ok(inlineLinkVisualSvg(notionClassified).startsWith('<svg '));
 });

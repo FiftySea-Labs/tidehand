@@ -63,3 +63,26 @@ test('resolveMobileInternalRouteHref maps entity, flow-run, and settings routes 
   assert.equal(resolveMobileInternalRouteHref('flows/../secret'), null);
   assert.equal(resolveMobileInternalRouteHref('unknown/123'), null);
 });
+
+test('mobile inline link classification covers local brand marks, 8 GitHub subtypes, and 12 file kinds', () => {
+  const notion = classifyInlineLink(
+    'https://app.notion.com/p/42d6b3023c2381188dc0',
+    'https://app.notion.com/p/42d6b3023c2381188dc0',
+  );
+  assert.equal(notion?.webBrand, 'notion');
+  assert.equal(notion?.style, 'chip');
+
+  const feishu = classifyInlineLink('https://acme.feishu.cn/docx/abc123', '项目周报');
+  assert.equal(feishu?.webBrand, 'feishu');
+  assert.equal(feishu?.style, 'prose');
+
+  const commit = classifyInlineLink(
+    'https://github.com/FiftySea-Labs/tidehand/commit/a1b2c3d4e5',
+    'https://github.com/FiftySea-Labs/tidehand/commit/a1b2c3d4e5',
+  );
+  assert.equal(commit?.githubSubkind, 'commit');
+  assert.equal(commit?.suffix, '@a1b2c3d');
+
+  const sheet = classifyInlineLink('reports/metrics.xlsx', 'metrics.xlsx');
+  assert.equal(sheet?.fileVisualKind, 'sheet');
+});

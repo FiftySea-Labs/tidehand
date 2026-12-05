@@ -301,3 +301,34 @@ export function splitDraftDisplaySegments(
   }
   return segments;
 }
+
+/**
+ * Removes any tracked inline `attachment` mention spans whose IDs are no longer
+ * present in `validAttachmentIds` (e.g. after deleting a staged attachment chip).
+ */
+export function pruneTrackedAttachmentMentions(
+  text: string,
+  tracked: readonly TrackedDraftMention[],
+  validAttachmentIds: ReadonlySet<string>,
+): { text: string; tracked: TrackedDraftMention[]; changed: boolean } {
+  const orphans = tracked
+    .filter((item) => item.kind === 'attachment' && !validAttachmentIds.has(item.id) && isTrackedSpanIntact(text, item))
+    .sort((a, b) => b.start - a.start);
+  if (orphans.length === 0) {
+    return { text, tracked: [...tracked], changed: false };
+  }
+  let nextText = text;
+  let nextTracked: TrackedDraftMention[] = [...tracked];
+  for (const orphan of orphans) {
+    const hasTrailingSpace = nextText[orphan.end] === ' ';
+    const removeEnd = hasTrailingSpace ? orphan.end + 1 : orphan.end;
+    const removedLen = removeEnd - orphan.start;
+    nextText = `${nextText.slice(0, orphan.start)}${nextText.slice(removeEnd)}`;
+    nextTracked = nextTracked
+      .filter((item) => !(item.start === orphan.start && item.end === orphan.end))
+      .map((item) =>
+        item.start >= removeEnd ? { ...item, start: item.start - removedLen, end: item.end - removedLen } : item,
+      );
+  }
+  return { text: nextText, tracked: nextTracked, changed: true };
+}

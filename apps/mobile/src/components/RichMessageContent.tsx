@@ -4,7 +4,13 @@ import * as Clipboard from 'expo-clipboard';
 import * as Haptics from 'expo-haptics';
 import { router } from 'expo-router';
 import * as WebBrowser from 'expo-web-browser';
-import { classifyInlineLink, COLLAPSED_CODE_LINES, type InlineLinkKind, LONG_CODE_LINES } from '@tidehand/composer-kit';
+import {
+  classifyInlineLink,
+  COLLAPSED_CODE_LINES,
+  type ClassifiedInlineLink,
+  type InlineLinkKind,
+  LONG_CODE_LINES,
+} from '@tidehand/composer-kit';
 import { resolveMobileInternalRouteHref, stripOuterInlineMarkdown } from '../features/bots/botChatStore';
 import { formatMathExpression, tableToCsv, type CodeTokenKind } from '../features/bots/codeHighlight';
 import { computeMarkdownTableLayout } from '../features/bots/tableLayout';
@@ -19,9 +25,22 @@ import { tMobile, type MobileLanguage } from '../i18n';
 import { useMobileTheme } from '../theme/ThemeProvider';
 import type { MobileTheme } from '../theme/tokens';
 import { Reicon, type ReiconName } from './Reicon';
+import {
+  fileVisualMobileColor,
+  fileVisualToMobileIcon,
+  githubSubkindToMobileIcon,
+  WebBrandIcon,
+  webBrandMobileColor,
+} from './WebBrandIcon';
 
-function mobileInlineLinkIcon(kind: InlineLinkKind): ReiconName {
-  switch (kind) {
+function mobileInlineLinkIcon(classified: ClassifiedInlineLink): ReiconName {
+  if (classified.githubSubkind) {
+    return githubSubkindToMobileIcon(classified.githubSubkind, classified.fileVisualKind);
+  }
+  if (classified.fileVisualKind) {
+    return fileVisualToMobileIcon(classified.fileVisualKind);
+  }
+  switch (classified.kind) {
     case 'github_pr':
       return 'gitPullRequest';
     case 'github_issue':
@@ -43,19 +62,14 @@ function mobileInlineLinkIcon(kind: InlineLinkKind): ReiconName {
   }
 }
 
-function mobileInlineLinkIconColor(kind: InlineLinkKind, theme: MobileTheme): string {
-  switch (kind) {
-    case 'github_pr':
-      return theme.colors.success;
-    case 'github_issue':
-      return theme.colors.info;
-    case 'pdf_file':
-      return theme.colors.danger;
-    case 'flow_entity':
-      return theme.colors.accent;
-    default:
-      return theme.colors.muted;
-  }
+function mobileInlineLinkIconColor(classified: ClassifiedInlineLink, theme: MobileTheme): string {
+  if (classified.kind === 'github_pr') return theme.colors.success;
+  if (classified.kind === 'github_issue') return theme.colors.info;
+  if (classified.kind === 'flow_entity') return theme.colors.accent;
+  if (classified.fileVisualKind) return fileVisualMobileColor(classified.fileVisualKind, theme);
+  if (classified.kind === 'pdf_file') return theme.colors.danger;
+  if (classified.webBrand) return webBrandMobileColor(classified.webBrand, theme);
+  return theme.colors.muted;
 }
 
 function isMonoLinkKind(kind: InlineLinkKind): boolean {
@@ -230,8 +244,10 @@ const InlineMarkdownText = React.memo(function InlineMarkdownText(props: {
 
           const linkCopyKey = `${props.blockKey ?? 'inline'}-link-${idx}`;
           const isPathCopied = classified.action === 'copy_path' && props.copiedKey === linkCopyKey;
-          const iconName: ReiconName = isPathCopied ? 'check' : mobileInlineLinkIcon(classified.kind);
-          const iconColor = isPathCopied ? theme.colors.successFg : mobileInlineLinkIconColor(classified.kind, theme);
+          const iconName: ReiconName = isPathCopied ? 'check' : mobileInlineLinkIcon(classified);
+          const iconColor = isPathCopied ? theme.colors.successFg : mobileInlineLinkIconColor(classified, theme);
+          const useBrandGlyph =
+            !isPathCopied && Boolean(classified.webBrand) && !classified.githubSubkind && !classified.fileVisualKind;
           const handleLinkPress = () => {
             if (classified.action === 'external' && classified.href) {
               if (classified.href.startsWith('mailto:')) {
@@ -268,7 +284,11 @@ const InlineMarkdownText = React.memo(function InlineMarkdownText(props: {
             return (
               <Text key={idx} onPress={handleLinkPress}>
                 <View pointerEvents="none" style={styles.inlineLinkIconWrap}>
-                  <Reicon name={iconName} color={iconColor} size={12} boxSize={13} />
+                  {useBrandGlyph && classified.webBrand ? (
+                    <WebBrandIcon brand={classified.webBrand} color={iconColor} size={12} boxSize={13} />
+                  ) : (
+                    <Reicon name={iconName} color={iconColor} size={12} boxSize={13} />
+                  )}
                 </View>
                 {'\u2060'}
                 <Text
@@ -297,7 +317,11 @@ const InlineMarkdownText = React.memo(function InlineMarkdownText(props: {
                   },
                 ]}
               >
-                <Reicon name={iconName} color={iconColor} size={11.5} boxSize={13} />
+                {useBrandGlyph && classified.webBrand ? (
+                  <WebBrandIcon brand={classified.webBrand} color={iconColor} size={11.5} boxSize={13} />
+                ) : (
+                  <Reicon name={iconName} color={iconColor} size={11.5} boxSize={13} />
+                )}
                 <Text
                   numberOfLines={1}
                   style={{
