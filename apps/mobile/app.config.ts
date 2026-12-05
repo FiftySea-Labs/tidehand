@@ -20,31 +20,30 @@ const easSlug = process.env.EAS_SLUG?.trim() || 'tidehand-mobile';
 
 const otaChannel = appEnv === 'preview' ? 'preview' : 'production';
 
-const updatesConfig =
-  otaUrl && otaUrl.startsWith('https://')
-    ? {
-        enabled: true,
-        url: otaUrl,
-        requestHeaders: {
-          'expo-channel-name': otaChannel,
-        },
-        checkAutomatically: 'NEVER',
-        fallbackToCacheTimeout: 0,
-        ...(otaCertPath
-          ? {
-              codeSigningCertificate: otaCertPath,
-              codeSigningMetadata: {
-                keyid: 'main',
-                alg: 'rsa-v1_5-sha256',
-              },
-            }
-          : {}),
-      }
-    : {
-        enabled: false,
-        checkAutomatically: 'NEVER',
-        fallbackToCacheTimeout: 0,
-      };
+const updatesConfig = otaUrl?.startsWith('https://')
+  ? {
+      enabled: true,
+      url: otaUrl,
+      requestHeaders: {
+        'expo-channel-name': otaChannel,
+      },
+      checkAutomatically: 'NEVER',
+      fallbackToCacheTimeout: 0,
+      ...(otaCertPath
+        ? {
+            codeSigningCertificate: otaCertPath,
+            codeSigningMetadata: {
+              keyid: 'main',
+              alg: 'rsa-v1_5-sha256',
+            },
+          }
+        : {}),
+    }
+  : {
+      enabled: false,
+      checkAutomatically: 'NEVER',
+      fallbackToCacheTimeout: 0,
+    };
 
 export default {
   expo: {
@@ -234,6 +233,7 @@ export default {
       ],
       './plugins/with-brand-assets',
       './plugins/with-ios-scene-lifecycle',
+      './plugins/with-ios-rnscreens-fabric-fix',
       './plugins/with-android-release-optimization',
       './plugins/with-android-large-screen-rotation',
       './plugins/with-android-optional-features',

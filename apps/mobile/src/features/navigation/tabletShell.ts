@@ -46,6 +46,14 @@ export interface TabletShellGeometry {
 export type TabletAndroidBackAction = 'passthrough' | 'closeDrawer' | 'navigateBots' | 'navigateBotsRoot';
 export type MasterSelectNavigationMode = 'dismissAndReplace' | 'replace' | 'push';
 
+export type TabletDomainNavigationPlan =
+  | { kind: 'noop' }
+  | { kind: 'tabSwitch'; href: string }
+  | { kind: 'dismissToTab'; href: string }
+  | { kind: 'push'; href: string }
+  | { kind: 'replace'; href: string }
+  | { kind: 'dismissAndReplace'; href: string };
+
 export interface PersistedTabletShellPrefs {
   masterWidth: number;
   userCollapsed: boolean;
@@ -244,11 +252,147 @@ export function computeTabletShellGeometry(input: TabletShellGeometryInput): Tab
  * Chooses how Master-Detail selection navigates without stranding stale screens:
  * - `dismissAndReplace` from a sub-detail (`/flows/:id/runs/:runId`) so the old parent Flow is dismissed first
  * - `replace` between peer detail screens so browsing never bloats the back stack
+/**
+ * Returns true when `routeContext` represents one of the four root screens inside `(tabs)`.
+ *
+ * When `(tabs)` is already at the top of the root Stack, switching tabs MUST use `NAVIGATE`
+ * inside `TabRouter` — never `dismissTo` (`POP_TO`), because `TabRouter` does not handle
+ * `POP_TO` and silently drops the action when `router.canDismiss()` is true (for example,
+ * if a stale screen remains underneath `(tabs)`).
+ */
+export function isTabletTabRoot(routeContext: TabletRouteContext): boolean {
+  return (
+    !routeContext.isDetail &&
+    (routeContext.domain === 'bots' ||
+      routeContext.domain === 'flows' ||
+      routeContext.domain === 'inbox' ||
+      routeContext.domain === 'settings')
+  );
+}
+
+/**
+ * Returns true when a target Expo Router href addresses a tab screen inside `(tabs)`.
+ */
+export function isTabRouteHref(href: string): boolean {
+  const pathOnly = href.split(/[?#]/u, 1)[0] ?? '';
+  return /^\/\(tabs\)(?:\/|$)/u.test(pathOnly) || /^\/(?:bots|flows|inbox|settings)\/?$/u.test(pathOnly);
+}
+
+export type TabReturnNavigationAction = 'dismissTo' | 'navigate' | 'replace';
+
+/**
+ * Resolves the root-stack-safe action when jumping to a `/(tabs)/*` route from `pathname`:
+ * - Already on a tab root: `navigate` (switches active tab inside `TabRouter`, never `POP_TO`)
+ * - On a pushed screen (`/bots/*`, `/library`, `/pair`, etc.) above `(tabs)`: `dismissTo` (unwinds back to `(tabs)`)
+ * - On a cold-started non-tab screen with no `(tabs)` underneath (`!canDismiss`): `replace`
+ */
+export function resolveTabReturnAction(pathname: string, canDismiss: boolean): TabReturnNavigationAction {
+  const routeContext = resolveTabletRouteContext(pathname);
+  if (isTabletTabRoot(routeContext)) {
+    return 'navigate';
+  }
+  return canDismiss ? 'dismissTo' : 'replace';
+}
+
+interface NavStateLike {
+  type?: unknown;
+  routes?: Array<{ name?: unknown; state?: NavStateLike }>;
+}
+
+/**
+ * Extracts the root `<Stack />` route count from an Expo Router / React Navigation root state.
+ * Unwraps the single top-level `__root` wrapper route when present.
+ */
+export function readRootStackDepth(rootState: unknown): number | undefined {
+  if (!rootState || typeof rootState !== 'object') return undefined;
+  const state = rootState as NavStateLike;
+  if (!Array.isArray(state.routes)) return undefined;
+  if (
+    state.routes.length === 1 &&
+    state.routes[0]?.state?.type === 'stack' &&
+    Array.isArray(state.routes[0].state.routes)
+  ) {
+    return state.routes[0].state.routes.length;
+  }
+  if (state.type === 'stack') {
+    return state.routes.length;
+  }
+  return undefined;
+}
+
+/**
+ * Determines how selecting a different entity from the Tablet Master pane should mutate
+ * the navigation stack so the root stack stays shallow without ever discarding `(tabs)`:
+ * - `dismissAndReplace` from a sub-detail (e.g. `/flows/[flowId]/runs/[runId]`) ONLY when
+ *   root stack depth is `>= 3` (`[(tabs), detail, sub-detail]`); if pushed directly from a
+ *   tab root (depth 2), fall back to `replace` so `(tabs)` is preserved.
+ * - `replace` from a detail root so rapid sidebar clicks do not grow an unbounded back stack
  * - `push` from a tab root so shrinking to compact still leaves a valid back target
  */
-export function resolveMasterSelectNavigationMode(routeContext: TabletRouteContext): MasterSelectNavigationMode {
-  if (routeContext.isSubDetail) return 'dismissAndReplace';
+export function resolveMasterSelectNavigationMode(
+  routeContext: TabletRouteContext,
+  options?: { rootStackDepth?: number },
+): MasterSelectNavigationMode {
+  if (routeContext.isSubDetail) {
+    if (typeof options?.rootStackDepth === 'number' && options.rootStackDepth < 3) {
+      return 'replace';
+    }
+    return 'dismissAndReplace';
+  }
   return routeContext.isDetail ? 'replace' : 'push';
+}
+
+const DOMAIN_DEFAULT_HREF: Record<Exclude<TabletDomain, 'modal'>, string> = {
+  bots: '/(tabs)/bots',
+  flows: '/(tabs)/flows',
+  inbox: '/(tabs)/inbox',
+  library: '/library',
+  settings: '/(tabs)/settings',
+};
+
+/**
+ * Resolves a root-stack-safe navigation plan for tablet domain switches (Rail clicks,
+ * Cmd+1..4 shortcuts, Android Back, and deep tab jumps).
+ *
+ * - Never uses root-stack `NAVIGATE` when returning from a pushed detail or `/library`
+ *   screen to `(tabs)` because React Navigation 7 reorders an existing `(tabs)` route to
+ *   the top of the stack instead of popping above it, triggering Fabric snapshot lock-in.
+ * - Never uses `dismissTo` when already on a `(tabs)` root screen because `TabRouter` does
+ *   not handle `POP_TO` and would silently drop the switch if `canDismiss` is true.
+ * - Only uses `dismissAndReplace` from sub-detail screens when `rootStackDepth >= 3` so a
+ *   sub-detail pushed directly from a tab (depth 2) never replaces the `(tabs)` root.
+ */
+export function resolveTabletDomainNavigationPlan(
+  routeContext: TabletRouteContext,
+  targetDomain: Exclude<TabletDomain, 'modal'>,
+  options?: { canDismiss?: boolean; rootStackDepth?: number; hrefOverride?: string },
+): TabletDomainNavigationPlan {
+  const href = options?.hrefOverride ?? DOMAIN_DEFAULT_HREF[targetDomain];
+
+  if (targetDomain === 'library') {
+    if (routeContext.domain === 'library') {
+      return { kind: 'noop' };
+    }
+    if (routeContext.isSubDetail) {
+      if (typeof options?.rootStackDepth === 'number' && options.rootStackDepth < 3) {
+        return { kind: 'replace', href };
+      }
+      return { kind: 'dismissAndReplace', href };
+    }
+    if (routeContext.isDetail) {
+      return { kind: 'replace', href };
+    }
+    return { kind: 'push', href };
+  }
+
+  // Target is a tab domain (`bots`, `flows`, `inbox`, `settings`) inside `(tabs)`.
+  if (isTabletTabRoot(routeContext)) {
+    return { kind: 'tabSwitch', href };
+  }
+  if (options?.canDismiss === false) {
+    return { kind: 'replace', href };
+  }
+  return { kind: 'dismissToTab', href };
 }
 
 /**

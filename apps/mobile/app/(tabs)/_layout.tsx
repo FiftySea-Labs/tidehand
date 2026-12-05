@@ -24,7 +24,7 @@ export default function TabsLayout() {
   const screenOptions = useMemo(
     () => ({
       headerShown: false,
-      freezeOnBlur: true,
+      freezeOnBlur: false,
       lazy: true,
       sceneStyle: {
         backgroundColor: theme.colors.background,

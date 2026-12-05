@@ -11,7 +11,7 @@ import {
   View,
 } from 'react-native';
 import * as Haptics from 'expo-haptics';
-import { useRouter } from 'expo-router';
+import { usePathname, useRouter } from 'expo-router';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { parsePairUri, type PairUriPayload } from '@tidehand/remote-protocol';
 import { PairQrScanner } from '../../src/components/PairQrScanner';
@@ -21,6 +21,7 @@ import { UpdateReadyBanner } from '../../src/components/UpdateReadyBanner';
 import { useShallow } from 'zustand/react/shallow';
 import { useRemoteActions } from '../../src/context/RemoteAppContext';
 import { useHostSessionStore } from '../../src/stores/remoteStores';
+import { resolveTabReturnAction } from '../../src/features/navigation/tabletShell';
 import { formatPairCountdown } from '../../src/features/pairing/pairCountdown';
 import { tMobile, translateMobile, type MobileLanguage } from '../../src/i18n';
 import { useMobileTheme } from '../../src/theme/ThemeProvider';
@@ -49,6 +50,7 @@ function formatPairingError(language: MobileLanguage, errorCode?: string): strin
 
 export default function PairScreen() {
   const router = useRouter();
+  const pathname = usePathname();
   const adaptive = useAdaptiveLayout();
   const { theme } = useMobileTheme();
   const { language, pairingState } = useHostSessionStore(
@@ -81,10 +83,17 @@ export default function PairScreen() {
         if (Platform.OS === 'ios') {
           void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
         }
-        router.replace('/(tabs)/bots');
+        const navAction = resolveTabReturnAction(pathname, router.canDismiss());
+        if (navAction === 'dismissTo') {
+          router.dismissTo('/(tabs)/bots');
+        } else if (navAction === 'replace') {
+          router.replace('/(tabs)/bots');
+        } else {
+          router.navigate('/(tabs)/bots');
+        }
       }
     },
-    [pairWithPayload, router],
+    [pairWithPayload, pathname, router],
   );
 
   useEffect(() => {

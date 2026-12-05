@@ -1,7 +1,8 @@
 import { useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
-import { useRouter } from 'expo-router';
+import { usePathname, useRouter } from 'expo-router';
 import { resolveMobileSettingsTarget, type MobileControlActionRecord } from '../features/bots/controlAndInsightsStore';
+import { resolveTabReturnAction } from '../features/navigation/tabletShell';
 import { formatRemoteErrorMessage } from '../features/security/aclPermissions';
 import { tMobile, type MobileLanguage } from '../i18n';
 import { useMobileTheme } from '../theme/ThemeProvider';
@@ -19,6 +20,7 @@ export function AppliedActionList(props: {
   onNotice?: (message: string) => void;
 }) {
   const router = useRouter();
+  const pathname = usePathname();
   const { theme } = useMobileTheme();
   const [pendingId, setPendingId] = useState<string | null>(null);
 
@@ -56,7 +58,14 @@ export function AppliedActionList(props: {
     const target = resolveMobileSettingsTarget(action.settingsPath);
     if (!target) return;
     if (target.kind === 'mobile_settings') {
-      router.push('/(tabs)/settings');
+      const navAction = resolveTabReturnAction(pathname, router.canDismiss());
+      if (navAction === 'dismissTo') {
+        router.dismissTo('/(tabs)/settings');
+      } else if (navAction === 'replace') {
+        router.replace('/(tabs)/settings');
+      } else {
+        router.navigate('/(tabs)/settings');
+      }
       return;
     }
     props.onNotice?.(tMobile(props.language, 'mobile.bots.hostOnlySettingOpenSettings'));

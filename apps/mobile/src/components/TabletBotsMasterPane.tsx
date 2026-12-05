@@ -66,7 +66,7 @@ const masterRowKeyExtractor = (row: MasterRow) => row.key;
 /**
  * Unfrozen live BOT & Group Chat sidebar list for the tablet Master column and
  * `medium` slide-over drawer. Rendered inside `AdaptiveTabletShell` outside `<Stack />`
- * so `enableFreeze(true)` never pauses live running dots or pending attention badges.
+ * so live running dots and pending attention badges stay continuously synchronized.
  * All modals live persistently in `TabletShellModals` so closing the drawer or collapsing
  * the sidebar never unmounts an animating `<SafeModal>`.
  */
@@ -118,7 +118,6 @@ export const TabletBotsMasterPane = React.memo(function TabletBotsMasterPane(pro
   const [refreshing, setRefreshing] = useState(false);
   const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({});
 
-  const isOnline = connectionState.kind === 'online';
   const ownerAccess = isOwnerAcl(effectiveAcl);
   const allowCreateBot = canCreateBotOnHost(effectiveAcl, hostCapabilities);
   const allowGlobalSearch = canGlobalSearchOnHost(hostCapabilities);
