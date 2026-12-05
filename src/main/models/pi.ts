@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { CHATGPT_SIWC_PRESET_ID } from '../../shared/chatgpt-siwc';
 import { modelProtocol } from '../../shared/provider-presets';
 import { HostError, type Data, type RunUsage } from '../../shared/host';
+import { redactText } from '../diagnostics/redact';
 import { normalizeGenericUsage } from '../usage/normalize';
 import { assertEndpointStatus, endpoint, readLimited } from './network';
 import { probeOllamaCapabilities, resolveOllamaRoot } from './ollama-capabilities';
@@ -14,7 +15,10 @@ import type { ResolveRuntime } from './runtimes/manager';
 import { piRpcArguments } from './runtimes/probe';
 import { record, RunError, str, type ListedModel, type Runtime, type RuntimeOutput } from './types';
 
-function bridgeSource(baseUrl: string, tools: { name: string; description?: string; inputSchema: Data }[]): string {
+export function bridgeSource(
+  baseUrl: string,
+  tools: { name: string; description?: string; inputSchema: Data }[],
+): string {
   const definitions = resolvePiToolBindings(tools).map(({ exposedName, tool }) => {
     const rawDescription = tool.description || tool.name;
     const description =
@@ -24,17 +28,62 @@ function bridgeSource(baseUrl: string, tools: { name: string; description?: stri
     return { ...tool, name: exposedName, description };
   });
   return [
-    'const url = ' + JSON.stringify(baseUrl + '/tool') + ';',
+    'import { request as httpRequest } from "node:http";',
+    'const target = new URL(' + JSON.stringify(baseUrl + '/tool') + ');',
     'const tools = ' + JSON.stringify(definitions) + ';',
+    'function postToolLoopback(payload, signal) {',
+    '  return new Promise((resolve, reject) => {',
+    '    if (signal?.aborted) { reject(new Error("Tool call aborted")); return; }',
+    '    const body = Buffer.from(JSON.stringify(payload), "utf8");',
+    '    let settled = false;',
+    '    const finish = (err, value) => {',
+    '      if (settled) return;',
+    '      settled = true;',
+    '      signal?.removeEventListener("abort", onAbort);',
+    '      if (err) reject(err); else resolve(value);',
+    '    };',
+    '    const req = httpRequest({',
+    '      hostname: target.hostname,',
+    '      port: Number(target.port),',
+    '      path: target.pathname + target.search,',
+    '      method: "POST",',
+    '      agent: false,',
+    '      timeout: 0,',
+    '      headers: { "Content-Type": "application/json", "Content-Length": String(body.length) },',
+    '    }, (res) => {',
+    '      const chunks = [];',
+    '      res.on("data", (chunk) => chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)));',
+    '      res.on("end", () => {',
+    '        const status = res.statusCode ?? 500;',
+    '        const text = Buffer.concat(chunks).toString("utf8");',
+    '        if (status < 200 || status >= 300) {',
+    '          finish(new Error("Tool declined by TideHand"));',
+    '          return;',
+    '        }',
+    '        try {',
+    '          finish(null, JSON.parse(text));',
+    '        } catch {',
+    '          finish(new Error("Invalid tool response from TideHand"));',
+    '        }',
+    '      });',
+    '      res.on("error", (err) => finish(err));',
+    '    });',
+    '    req.setTimeout(0);',
+    '    const onAbort = () => {',
+    '      req.destroy(new Error("Tool call aborted"));',
+    '      finish(new Error("Tool call aborted"));',
+    '    };',
+    '    signal?.addEventListener("abort", onAbort, { once: true });',
+    '    req.on("error", (err) => finish(err));',
+    '    req.end(body);',
+    '  });',
+    '}',
     'export default function (pi) {',
     '  for (const tool of tools) {',
     '    pi.registerTool({ name: tool.name, label: tool.name, description: tool.description || tool.name,',
     '      parameters: tool.inputSchema,',
     '      async execute(id, input, signal) {',
-    '        const response = await fetch(url, { method: "POST", signal, headers: { "Content-Type": "application/json" },',
-    '          body: JSON.stringify({ id, input, name: tool.name }) });',
-    '        if (!response.ok) throw new Error("Tool declined by TideHand");',
-    '        const { result } = await response.json();',
+    '        const { result } = await postToolLoopback({ id, input, name: tool.name }, signal);',
     '        return { content: [{ type: "text", text: JSON.stringify(result ?? null) }], details: {} };',
     '      } });',
     '  }',
@@ -187,6 +236,7 @@ export function createPi(
           client.disconnect = complete.reject;
           let text = '';
           let failed = false;
+          let assistantErrorMessage: string | undefined;
           let fallbackUsage: RunUsage | undefined;
           client.notify = (event) => {
             complete.touch();
@@ -204,21 +254,35 @@ export function createPi(
             }
             if (event.type === 'message_end') {
               const message = record(event.message);
-              if (message.role === 'assistant' && message.stopReason === 'error') failed = true;
+              if (message.role === 'assistant' && message.stopReason === 'error') {
+                failed = true;
+                const rawErr = str(message.errorMessage);
+                if (rawErr) {
+                  assistantErrorMessage = redactText(rawErr, { maxLength: 512 });
+                }
+              }
               if (message.usage) {
                 const parsed = normalizeGenericUsage(message.usage);
                 if (parsed) fallbackUsage = parsed;
               }
             }
             if (event.type === 'agent_settled') {
+              const errorDetails = assistantErrorMessage ? { protocolMessage: assistantErrorMessage } : undefined;
               if (proxy.error() === 'EXECUTION_UNKNOWN') {
-                complete.reject(new HostError('EXECUTION_UNKNOWN'));
+                complete.reject(new HostError('EXECUTION_UNKNOWN', errorDetails));
               } else if (input.signal.aborted) {
                 complete.reject(new RunError('EXECUTION_CANCELLED', 'cancelled'));
               } else if (proxy.rejectedBeforeExecution()) {
-                complete.reject(new RunError(proxy.error() ?? 'MODEL_PROVIDER_FAILED', 'unexecuted', true));
+                complete.reject(
+                  new RunError(proxy.error() ?? 'MODEL_PROVIDER_FAILED', 'unexecuted', true, errorDetails),
+                );
               } else if (proxy.error() || failed) {
-                complete.reject(new RunError(proxy.error() ?? 'MODEL_PROVIDER_FAILED', 'failed'));
+                const code =
+                  proxy.error() ??
+                  (assistantErrorMessage && /\b(timed?\s*out|timeout|headers\s*timeout)\b/iu.test(assistantErrorMessage)
+                    ? 'MODEL_PROTOCOL_TIMEOUT'
+                    : 'MODEL_PROVIDER_FAILED');
+                complete.reject(new RunError(code, 'failed', false, errorDetails));
               } else if (!proxy.started()) {
                 complete.reject(new RunError('MODEL_PROMPT_NOT_STARTED', 'unexecuted', true));
               } else {

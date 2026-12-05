@@ -1,4 +1,4 @@
-import { readFileSync, realpathSync, statSync } from 'node:fs';
+import { readFile, realpath, stat } from 'node:fs/promises';
 import { basename, isAbsolute, relative, resolve } from 'node:path';
 import { z } from 'zod';
 import {
@@ -12,6 +12,7 @@ import {
 } from '../../shared/host';
 import type { PrincipalAclPolicy } from '../remote/acl';
 import { MAX_ATTACHMENT_BYTES } from './attachments';
+import { DEFAULT_FS_READ_TIMEOUT_MS, withFsTimeout } from './fs-async-guard';
 import { within } from './skills';
 import { defineBuiltinTool, parseToolArguments, type BuiltinToolSpec } from './tool-registry';
 import { isSensitiveWorkspacePath } from './turn-changes';
@@ -81,14 +82,14 @@ export function consumeRunDeliverableAttachments(store: Store, runId: string): A
  * blocking path traversal, symlinks outside scope, and sensitive credential files.
  * Shared by `attach_file` and `browser_upload`.
  */
-export function resolveAuthorizedFileForExport(
+export async function resolveAuthorizedFileForExport(
   store: Store,
   execution: Execution,
   activeGrants: readonly ReadGrantRow[],
   requestedPath: string,
   principalPolicy?: PrincipalAclPolicy,
   dataRoot?: string,
-): { realPath: string; relPath: string; bytes: number } {
+): Promise<{ realPath: string; relPath: string; bytes: number }> {
   const runOutputDir =
     typeof execution.prepared.metadata?.runOutputDir === 'string'
       ? execution.prepared.metadata.runOutputDir
@@ -97,7 +98,7 @@ export function resolveAuthorizedFileForExport(
   const runDirs = Array.isArray(execution.prepared.metadata?.runDirectoryPaths)
     ? (execution.prepared.metadata.runDirectoryPaths as string[])
     : [];
-  const roots = resolveAuthorizedReadRoots(execution.run, ws, activeGrants, runDirs);
+  const roots = await resolveAuthorizedReadRoots(execution.run, ws, activeGrants, runDirs, execution.signal);
 
   let candidate: string;
   if (isAbsolute(requestedPath)) {
@@ -106,8 +107,15 @@ export function resolveAuthorizedFileForExport(
     if (!ws.workspacePath) throw new HostError('RESOURCE_OUT_OF_SCOPE');
     let realWs: string;
     try {
-      realWs = realpathSync(ws.workspacePath);
-    } catch {
+      realWs = await withFsTimeout(() => realpath(ws.workspacePath!), {
+        targetPath: ws.workspacePath,
+        timeoutMs: DEFAULT_FS_READ_TIMEOUT_MS,
+        signal: execution.signal,
+      });
+    } catch (err) {
+      if (err instanceof HostError && (err.code === 'FS_PERMISSION_TIMEOUT' || err.code === 'EXECUTION_CANCELLED')) {
+        throw err;
+      }
       throw new HostError('RESOURCE_OUT_OF_SCOPE');
     }
     candidate = resolve(realWs, requestedPath);
@@ -116,8 +124,15 @@ export function resolveAuthorizedFileForExport(
 
   let realPath: string;
   try {
-    realPath = realpathSync(candidate);
-  } catch {
+    realPath = await withFsTimeout(() => realpath(candidate), {
+      targetPath: candidate,
+      timeoutMs: DEFAULT_FS_READ_TIMEOUT_MS,
+      signal: execution.signal,
+    });
+  } catch (err) {
+    if (err instanceof HostError && (err.code === 'FS_PERMISSION_TIMEOUT' || err.code === 'EXECUTION_CANCELLED')) {
+      throw err;
+    }
     throw new HostError('RESOURCE_UNREADABLE');
   }
 
@@ -134,8 +149,15 @@ export function resolveAuthorizedFileForExport(
 
   let info;
   try {
-    info = statSync(realPath);
-  } catch {
+    info = await withFsTimeout(() => stat(realPath), {
+      targetPath: realPath,
+      timeoutMs: DEFAULT_FS_READ_TIMEOUT_MS,
+      signal: execution.signal,
+    });
+  } catch (err) {
+    if (err instanceof HostError && (err.code === 'FS_PERMISSION_TIMEOUT' || err.code === 'EXECUTION_CANCELLED')) {
+      throw err;
+    }
     throw new HostError('RESOURCE_UNREADABLE');
   }
   if (!info.isFile()) throw new HostError('RESOURCE_UNREADABLE');
@@ -147,7 +169,7 @@ export function resolveAuthorizedFileForExport(
   return { realPath, relPath, bytes: info.size };
 }
 
-export function executeAttachFile(deps: {
+export async function executeAttachFile(deps: {
   store: Store;
   execution: Execution;
   activeGrants: readonly ReadGrantRow[];
@@ -158,7 +180,7 @@ export function executeAttachFile(deps: {
     run: Run,
     params: { name: string; mimeType?: string; bytes: Buffer; caption?: string; origin?: 'deliverable' | 'generated' },
   ) => AttachmentMeta;
-}): Data {
+}): Promise<Data> {
   const { store, execution, activeGrants, rawInput, principalPolicy, dataRoot, stageRunAttachment } = deps;
   if (!stageRunAttachment) {
     throw new HostError('TOOL_NOT_AVAILABLE', { toolName: ATTACH_FILE_SPEC.name });
@@ -170,7 +192,7 @@ export function executeAttachFile(deps: {
     throw new HostError('TOO_MANY_ATTACHMENTS', { max: MAX_STAGED_DELIVERABLES_PER_RUN });
   }
 
-  const { realPath } = resolveAuthorizedFileForExport(
+  const { realPath } = await resolveAuthorizedFileForExport(
     store,
     execution,
     activeGrants,
@@ -178,7 +200,11 @@ export function executeAttachFile(deps: {
     principalPolicy,
     dataRoot,
   );
-  const bytes = readFileSync(realPath);
+  const bytes = await withFsTimeout(() => readFile(realPath), {
+    targetPath: realPath,
+    timeoutMs: DEFAULT_FS_READ_TIMEOUT_MS,
+    signal: execution.signal,
+  });
   const displayName = input.name?.trim() || basename(realPath);
   const meta = stageRunAttachment(execution.run, {
     name: displayName,

@@ -8,12 +8,14 @@
  * Generated documents can be delivered directly via `attach_file`.
  */
 
-import { existsSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { realpath, stat } from 'node:fs/promises';
 import { dirname, extname, isAbsolute, relative, resolve } from 'node:path';
 import { strFromU8, strToU8, unzipSync, zipSync } from 'fflate';
 import { z } from 'zod';
 import { HostError, type Data, type Execution, type Store } from '../../shared/host';
 import type { PrincipalAclPolicy } from '../remote/acl';
+import { DEFAULT_FS_READ_TIMEOUT_MS, withFsTimeout } from './fs-async-guard';
 import { extractPdfText } from './pdf-extract';
 import { within } from './skills';
 import { defineBuiltinTool, parseToolArguments, type BuiltinToolSpec } from './tool-registry';
@@ -772,14 +774,14 @@ export const OFFICE_DOCS_TOOL_SPECS: readonly BuiltinToolSpec[] = [
 
 export const OFFICE_DOCS_TOOL_NAMES = new Set(OFFICE_DOCS_TOOL_SPECS.map((spec) => spec.name));
 
-function resolveReadableDocPath(
+async function resolveReadableDocPath(
   store: Store,
   execution: Execution,
   activeGrants: readonly ReadGrantRow[],
   rawPath: string,
   principalPolicy?: PrincipalAclPolicy,
   dataRoot?: string,
-): { realPath: string; relPath: string; size: number } {
+): Promise<{ realPath: string; relPath: string; size: number }> {
   const runOutputDir =
     typeof execution.prepared.metadata?.runOutputDir === 'string'
       ? execution.prepared.metadata.runOutputDir
@@ -789,7 +791,7 @@ function resolveReadableDocPath(
     ? (execution.prepared.metadata.runDirectoryPaths as string[])
     : [];
   const runReadFilePaths = getRunReadFilePaths(execution);
-  const roots = resolveAuthorizedReadRoots(execution.run, ws, activeGrants, runDirs);
+  const roots = await resolveAuthorizedReadRoots(execution.run, ws, activeGrants, runDirs, execution.signal);
 
   let candidate: string;
   if (isAbsolute(rawPath)) {
@@ -797,32 +799,44 @@ function resolveReadableDocPath(
   } else {
     const baseRoot = ws.workspacePath ?? roots[0]?.root;
     if (!baseRoot) throw new HostError('RESOURCE_OUT_OF_SCOPE');
-    const realBase = realpathSync(baseRoot);
+    const realBase = await withFsTimeout(() => realpath(baseRoot), {
+      targetPath: baseRoot,
+      timeoutMs: DEFAULT_FS_READ_TIMEOUT_MS,
+      signal: execution.signal,
+    });
     candidate = resolve(realBase, rawPath);
     if (!within(realBase, candidate)) throw new HostError('RESOURCE_OUT_OF_SCOPE');
   }
 
   let realPath: string;
   try {
-    realPath = realpathSync(candidate);
-  } catch {
+    realPath = await withFsTimeout(() => realpath(candidate), {
+      targetPath: candidate,
+      timeoutMs: DEFAULT_FS_READ_TIMEOUT_MS,
+      signal: execution.signal,
+    });
+  } catch (err) {
+    if (err instanceof HostError && (err.code === 'FS_PERMISSION_TIMEOUT' || err.code === 'EXECUTION_CANCELLED')) {
+      throw err;
+    }
     throw new HostError('RESOURCE_UNREADABLE');
   }
   let matchedRoot = roots.find((r) => within(r.root, realPath));
   let isAttachmentRead = false;
   if (!matchedRoot && isAbsolute(rawPath)) {
-    const attachmentTarget = resolveRunReadFileTarget(rawPath, runReadFilePaths);
+    const attachmentTarget = await resolveRunReadFileTarget(rawPath, runReadFilePaths, execution.signal);
     if (attachmentTarget) {
       matchedRoot = attachmentTarget.matchedRoot;
       isAttachmentRead = true;
     } else {
-      const trustedTarget = resolveTrustedExternalReadTarget(
+      const trustedTarget = await resolveTrustedExternalReadTarget(
         rawPath,
         ws,
         execution.run,
         principalPolicy,
         dataRoot,
         runReadFilePaths,
+        execution.signal,
       );
       if (trustedTarget) {
         matchedRoot = trustedTarget.matchedRoot;
@@ -836,7 +850,11 @@ function resolveReadableDocPath(
   if (!relPath || relPath.startsWith('..') || (!isAttachmentRead && isSensitiveWorkspacePath(relPath))) {
     throw new HostError('SENSITIVE_PATH_BLOCKED');
   }
-  const info = statSync(realPath);
+  const info = await withFsTimeout(() => stat(realPath), {
+    targetPath: realPath,
+    timeoutMs: DEFAULT_FS_READ_TIMEOUT_MS,
+    signal: execution.signal,
+  });
   if (!info.isFile()) throw new HostError('RESOURCE_UNREADABLE');
   if (info.size > MAX_READ_DOC_BYTES) {
     throw new HostError('FILE_TOO_LARGE', { maxBytes: MAX_READ_DOC_BYTES });
@@ -923,7 +941,7 @@ export async function executeOfficeDocsTool(deps: {
 
   if (name === DOCS_INSPECT_PDF_SPEC.name) {
     const parsed = parseToolArguments(name, docsInspectPdfSchema, input, DOCS_INSPECT_PDF_SPEC.inputSchema);
-    const { realPath, relPath, size } = resolveReadableDocPath(
+    const { realPath, relPath, size } = await resolveReadableDocPath(
       store,
       execution,
       activeGrants,
@@ -948,7 +966,7 @@ export async function executeOfficeDocsTool(deps: {
 
   if (name === DOCS_READ_SHEET_SPEC.name) {
     const parsed = parseToolArguments(name, docsReadSheetSchema, input, DOCS_READ_SHEET_SPEC.inputSchema);
-    const { realPath, relPath, size } = resolveReadableDocPath(
+    const { realPath, relPath, size } = await resolveReadableDocPath(
       store,
       execution,
       activeGrants,

@@ -15,7 +15,8 @@
  */
 
 import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
-import { dirname, extname, isAbsolute, join, resolve } from 'node:path';
+import { chmod, mkdir, readFile, realpath, stat, writeFile } from 'node:fs/promises';
+import { basename, dirname, extname, isAbsolute, join, resolve } from 'node:path';
 import { z } from 'zod';
 import {
   HostError,
@@ -27,10 +28,27 @@ import {
   type ObjectRef,
   type Store,
 } from '../../shared/host';
+import type { PrincipalAclPolicy } from '../remote/acl';
+import { DEFAULT_FS_READ_TIMEOUT_MS, withFsTimeout } from './fs-async-guard';
 import { assertNoSecretFields, assertOwnerSettingsWrite } from './settings-tools';
+import {
+  collectSkillDirectory,
+  inspectSkillPackage,
+  isZipMagic,
+  readSkillArchive,
+  type SkillPackageContent,
+} from './skill-package';
 import { checkExecutor, readBoundedFile, within, type createSkills } from './skills';
 import { defineBuiltinTool, parseToolArguments, type BuiltinToolSpec } from './tool-registry';
 import { isSensitiveWorkspacePath } from './turn-changes';
+import {
+  getRunReadFilePaths,
+  resolveAuthorizedReadRoots,
+  resolveExecutorWorkspace,
+  resolveRunReadFileTarget,
+  resolveTrustedExternalReadTarget,
+  type ReadGrantRow,
+} from './workspace-tools';
 
 const MAX_SKILL_MD_BYTES = 24_000;
 const MAX_COMPANION_FILE_BYTES = 32_768;
@@ -74,25 +92,38 @@ export const createSkillSchema = z.strictObject({
     .trim()
     .min(1)
     .max(64)
-    .describe('Lowercase ASCII slug (a-z, 0-9, hyphens) for the managed skill folder under <dataRoot>/skills/<slug>.'),
+    .optional()
+    .describe(
+      'Lowercase ASCII slug (a-z, 0-9, hyphens) for the managed skill folder under <dataRoot>/skills/<slug>. Required for inline content; optional when installing from sourcePath.',
+    ),
   name: z
     .string()
     .trim()
     .min(1)
     .max(120)
     .optional()
-    .describe('Optional friendly display name (defaults to SKILL.md heading or slug).'),
+    .describe('Optional friendly display name (defaults to SKILL.md frontmatter/heading or slug).'),
+  sourcePath: z
+    .string()
+    .trim()
+    .min(1)
+    .max(4096)
+    .optional()
+    .describe(
+      'Optional path to an authorized .zip skill archive (including a session attachment) or extracted workspace skill folder containing SKILL.md. Mutually exclusive with inline content/files.',
+    ),
   content: z
     .string()
     .min(1)
     .max(MAX_SKILL_MD_BYTES)
     .refine((v) => v.trim().length > 0, 'Content cannot be empty.')
-    .describe('Complete SKILL.md Markdown instructions (<= 24 KB UTF-8).'),
+    .optional()
+    .describe('Complete SKILL.md Markdown instructions (<= 24 KB UTF-8). Required when sourcePath is omitted.'),
   files: z
     .array(companionFileSchema)
     .max(MAX_COMPANION_FILES)
     .optional()
-    .describe('Optional non-executable text reference files stored alongside SKILL.md.'),
+    .describe('Optional non-executable text reference files stored alongside inline SKILL.md.'),
   bindTo: z
     .array(executorTargetSchema)
     .max(10)
@@ -136,10 +167,10 @@ export const CREATE_SKILL_SPEC: BuiltinToolSpec = defineBuiltinTool({
   name: 'create_skill',
   domain: 'settings',
   description:
-    'Create and register a reusable local Skill (SKILL.md + optional text reference files) in TideHand managed skill storage, optionally binding it to one or more BOTs or Flows immediately (owner 1:1 with confirmation + Undo).',
+    'Create or install a reusable local Skill in TideHand managed skill storage from either inline SKILL.md content or an authorized .zip skill archive / workspace skill folder (sourcePath), optionally binding it to BOTs or Flows immediately (owner 1:1 with confirmation + Undo).',
   guidance:
-    'Use create_skill when migrating a skill or codifying a reusable SOP for a BOT or Flow. Never write executable scripts; keep SKILL.md under 24 KB UTF-8.',
-  searchAlias: 'create_skill install_skill save_skill new skill SKILL.md 创建技能 安装技能 迁移技能 学会本事',
+    'When the user uploads a .zip skill archive or provides a skill folder in the workspace, pass sourcePath directly to install the complete validated skill package (SKILL.md plus companion files). Use inline slug + content when authoring a new SOP directly.',
+  searchAlias: 'create_skill install_skill save_skill import_skill zip skill SKILL.md 创建技能 安装技能 导入技能 迁移技能 学会本事',
   schema: createSkillSchema,
   annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
   approvalTier: 'L2_confirm',
@@ -275,6 +306,8 @@ export interface ExecuteSkillLifecycleDeps {
   nonOwnerRun: boolean;
   directApplyAllowed: boolean;
   trustedAutoApprove?: boolean;
+  activeGrants?: readonly ReadGrantRow[];
+  principalPolicy?: PrincipalAclPolicy;
   dataRoot?: string;
   skills?: ReturnType<typeof createSkills>;
   approve: (
@@ -314,6 +347,8 @@ export async function executeSkillLifecycleTool(deps: ExecuteSkillLifecycleDeps)
     nonOwnerRun,
     directApplyAllowed,
     trustedAutoApprove,
+    activeGrants = [],
+    principalPolicy,
     dataRoot,
     skills,
     approve,
@@ -386,10 +421,255 @@ export async function executeSkillLifecycleTool(deps: ExecuteSkillLifecycleDeps)
   assertOwnerSettingsWrite(store, run, nonOwnerRun, 'skills');
 
   // -------------------------------------------------------------------------
-  // create_skill (Tier 2 F10 confirmation + Undo)
+  // create_skill (Tier 2 F10 confirmation + Undo; supports inline OR sourcePath .zip/folder)
   // -------------------------------------------------------------------------
   if (name === CREATE_SKILL_SPEC.name) {
     const parsed = parseToolArguments(name, createSkillSchema, input, CREATE_SKILL_SPEC.inputSchema);
+    const hasSourcePath = typeof parsed.sourcePath === 'string' && parsed.sourcePath.length > 0;
+    const hasInlineContent = typeof parsed.content === 'string' && parsed.content.length > 0;
+
+    if (hasSourcePath && (hasInlineContent || (parsed.files && parsed.files.length > 0))) {
+      throw new HostError('INVALID_TOOL_ARGUMENTS', {
+        toolName: name,
+        field: 'sourcePath',
+        reason: 'Provide either sourcePath (for .zip archive or skill folder) or inline content, not both.',
+      });
+    }
+    if (!hasSourcePath && !hasInlineContent) {
+      throw new HostError('INVALID_TOOL_ARGUMENTS', {
+        toolName: name,
+        field: 'content',
+        reason: 'Provide either sourcePath or inline slug + content.',
+      });
+    }
+
+    const targets = parsed.bindTo ?? [];
+    for (const target of targets) {
+      checkExecutor(store, { kind: target.kind, id: target.id });
+    }
+
+    const baseDir = managedSkillsRoot(dataRoot);
+
+    if (hasSourcePath) {
+      const requestedSource = parsed.sourcePath!;
+      const runOutputDir =
+        typeof execution.prepared.metadata?.runOutputDir === 'string'
+          ? execution.prepared.metadata.runOutputDir
+          : undefined;
+      const ws = resolveExecutorWorkspace(store, execution.run, principalPolicy, dataRoot, runOutputDir);
+      const runDirs = Array.isArray(execution.prepared.metadata?.runDirectoryPaths)
+        ? (execution.prepared.metadata.runDirectoryPaths as string[])
+        : [];
+      const runReadFilePaths = getRunReadFilePaths(execution);
+      const roots = await resolveAuthorizedReadRoots(execution.run, ws, activeGrants, runDirs, execution.signal);
+
+      let candidate: string;
+      if (isAbsolute(requestedSource)) {
+        candidate = resolve(requestedSource);
+      } else {
+        if (!ws.workspacePath) throw new HostError('RESOURCE_OUT_OF_SCOPE');
+        const realWs = await withFsTimeout(() => realpath(ws.workspacePath!), {
+          targetPath: ws.workspacePath,
+          timeoutMs: DEFAULT_FS_READ_TIMEOUT_MS,
+          signal: execution.signal,
+        });
+        candidate = resolve(realWs, requestedSource);
+        if (!within(realWs, candidate)) throw new HostError('RESOURCE_OUT_OF_SCOPE');
+      }
+
+      let realSource: string;
+      try {
+        realSource = await withFsTimeout(() => realpath(candidate), {
+          targetPath: candidate,
+          timeoutMs: DEFAULT_FS_READ_TIMEOUT_MS,
+          signal: execution.signal,
+        });
+      } catch (err) {
+        if (err instanceof HostError && (err.code === 'FS_PERMISSION_TIMEOUT' || err.code === 'EXECUTION_CANCELLED')) {
+          throw err;
+        }
+        throw new HostError('RESOURCE_UNREADABLE', { field: 'sourcePath' });
+      }
+
+      let authorized = roots.some((entry) => within(entry.root, realSource));
+      if (!authorized && isAbsolute(requestedSource)) {
+        const attachmentTarget = await resolveRunReadFileTarget(requestedSource, runReadFilePaths, execution.signal);
+        if (attachmentTarget) {
+          authorized = true;
+        } else {
+          const trustedTarget = await resolveTrustedExternalReadTarget(
+            requestedSource,
+            ws,
+            execution.run,
+            principalPolicy,
+            dataRoot,
+            runReadFilePaths,
+            execution.signal,
+          );
+          if (trustedTarget) authorized = true;
+        }
+      }
+      if (!authorized) {
+        throw new HostError(isAbsolute(requestedSource) ? 'TOOL_PERMISSION_REQUIRED' : 'RESOURCE_OUT_OF_SCOPE');
+      }
+
+      const sourceInfo = await withFsTimeout(() => stat(realSource), {
+        targetPath: realSource,
+        timeoutMs: DEFAULT_FS_READ_TIMEOUT_MS,
+        signal: execution.signal,
+      });
+
+      let pkg: SkillPackageContent;
+      let fallbackName: string;
+      if (sourceInfo.isDirectory()) {
+        pkg = await collectSkillDirectory(realSource, execution.signal);
+        fallbackName = basename(realSource);
+      } else if (sourceInfo.isFile()) {
+        const rawBytes = new Uint8Array(
+          await withFsTimeout(() => readFile(realSource), {
+            targetPath: realSource,
+            timeoutMs: DEFAULT_FS_READ_TIMEOUT_MS,
+            signal: execution.signal,
+          }),
+        );
+        if (!isZipMagic(rawBytes)) {
+          throw new HostError('SKILL_ARCHIVE_INVALID', {
+            field: 'sourcePath',
+            reason: 'sourcePath must be a .zip skill archive or a directory containing SKILL.md.',
+          });
+        }
+        pkg = readSkillArchive(rawBytes);
+        fallbackName = basename(realSource, extname(realSource));
+      } else {
+        throw new HostError('RESOURCE_UNREADABLE', { field: 'sourcePath' });
+      }
+
+      const inspected = inspectSkillPackage(pkg.files, pkg.executable, fallbackName);
+      const slug = (parsed.slug ?? inspected.slug).toLowerCase();
+      if (!SAFE_SLUG_PATTERN.test(slug)) {
+        throw new HostError('INVALID_FIELD', {
+          field: 'slug',
+          reason: 'Slug must match /^[a-z0-9][a-z0-9-]{0,63}$/.',
+        });
+      }
+
+      const targetDir = resolve(baseDir, slug);
+      if (!within(baseDir, targetDir) || targetDir === baseDir) {
+        throw new HostError('SKILL_FILE_FORBIDDEN', { slug });
+      }
+      const manifestPath = join(targetDir, 'SKILL.md');
+      if (existsSync(manifestPath)) {
+        const realManifest = await realpath(manifestPath);
+        const existingSkill = store
+          .list<StoredSkill>('skills')
+          .find((row) => row.path === realManifest && row.status !== 'removed');
+        if (existingSkill) {
+          throw new HostError('SKILL_ALREADY_EXISTS', {
+            slug,
+            skillId: existingSkill.id,
+            hint: `Skill "${existingSkill.name}" already exists at slug "${slug}". Use update_skill({ skillId: "${existingSkill.id}", ... }) instead.`,
+          });
+        }
+      }
+
+      const displayName = parsed.name ?? inspected.name;
+      const hasScripts = inspected.scriptFiles.length > 0;
+      if (!trustedAutoApprove || hasScripts) {
+        await approve(
+          name,
+          {
+            slug,
+            name: displayName,
+            sourceKind: sourceInfo.isDirectory() ? 'directory' : 'zip',
+            totalBytes: inspected.totalBytes,
+            fileCount: inspected.fileNames.length,
+            files: inspected.fileNames.slice(0, 30),
+            ...(hasScripts ? { scriptFiles: inspected.scriptFiles.slice(0, 20) } : {}),
+            contentPreview: inspected.skillMd.slice(0, 400),
+            bindTo: targets.map((t) => `${t.kind}:${t.id}`),
+          },
+          {
+            destinationOverride: `Install Skill Package · ${displayName}`,
+            sensitiveReason: hasScripts ? 'SKILL_PACKAGE_CONTAINS_SCRIPTS' : 'SKILL_CREATE_CONFIRMATION',
+            riskLevel: hasScripts ? 'high' : 'medium',
+            approvalType: 'settings_action',
+          },
+        );
+      }
+
+      intent();
+      await mkdir(targetDir, { recursive: true, mode: 0o700 });
+      const realTargetDir = await realpath(targetDir);
+      if (!within(baseDir, realTargetDir)) {
+        throw new HostError('SKILL_FILE_FORBIDDEN', { slug });
+      }
+      for (const [relPath, fileBytes] of Object.entries(pkg.files)) {
+        const dest = resolve(realTargetDir, relPath);
+        if (!within(realTargetDir, dest)) {
+          throw new HostError('SKILL_FILE_FORBIDDEN', { path: relPath });
+        }
+        await mkdir(dirname(dest), { recursive: true, mode: 0o700 });
+        const realParent = await realpath(dirname(dest));
+        if (!within(realTargetDir, realParent)) {
+          throw new HostError('SKILL_FILE_FORBIDDEN', { path: relPath });
+        }
+        await writeFile(dest, fileBytes);
+        if (pkg.executable.has(relPath)) {
+          await chmod(dest, 0o755).catch(() => {});
+        }
+      }
+
+      const registered = skills.handlers['skills.add']({
+        path: join(realTargetDir, 'SKILL.md'),
+        name: displayName,
+      }) as StoredSkill;
+
+      const boundTargets: Array<{ kind: 'bot' | 'flow'; id: string }> = [];
+      for (const target of targets) {
+        skills.handlers['skills.bind']({
+          skillId: registered.id,
+          executor: { kind: target.kind, id: target.id },
+          required: target.required === true,
+        });
+        boundTargets.push({ kind: target.kind, id: target.id });
+      }
+
+      const controlAction = recordControlAction?.({
+        runId: run.id,
+        botId: callerBotId,
+        sessionId,
+        kind: 'skill_create',
+        targetId: registered.id,
+        targetName: registered.name,
+        summary: `Installed skill package "${registered.name}" (${slug}, ${inspected.fileNames.length} files)`,
+        settingsPath: 'settings/skills',
+        targetRoute: 'settings/skills',
+        beforeSnapshot: { slug, boundTargets },
+        afterVersion: registered.version,
+      });
+
+      return {
+        created: true,
+        skillId: registered.id,
+        slug,
+        name: registered.name,
+        version: registered.version,
+        bytes: inspected.totalBytes,
+        files: inspected.fileNames,
+        companionFiles: inspected.fileNames.filter((f) => f !== 'SKILL.md'),
+        boundTo: boundTargets,
+        effective: 'next_turn',
+        ...(controlAction ? { controlActionId: controlAction.id } : {}),
+      };
+    }
+
+    if (!parsed.slug) {
+      throw new HostError('INVALID_TOOL_ARGUMENTS', {
+        toolName: name,
+        field: 'slug',
+        reason: 'slug is required when creating a skill from inline content.',
+      });
+    }
     const slug = parsed.slug.toLowerCase();
     if (!SAFE_SLUG_PATTERN.test(slug)) {
       throw new HostError('INVALID_FIELD', {
@@ -397,7 +677,8 @@ export async function executeSkillLifecycleTool(deps: ExecuteSkillLifecycleDeps)
         reason: 'Slug must match /^[a-z0-9][a-z0-9-]{0,63}$/.',
       });
     }
-    const contentBytes = Buffer.byteLength(parsed.content, 'utf8');
+    const contentText = parsed.content!;
+    const contentBytes = Buffer.byteLength(contentText, 'utf8');
     if (contentBytes > MAX_SKILL_MD_BYTES) {
       throw new HostError('RESOURCE_TOO_LARGE', { maxBytes: MAX_SKILL_MD_BYTES });
     }
@@ -411,12 +692,6 @@ export async function executeSkillLifecycleTool(deps: ExecuteSkillLifecycleDeps)
       validatedFiles.push({ relPath, content: file.content });
     }
 
-    const targets = parsed.bindTo ?? [];
-    for (const target of targets) {
-      checkExecutor(store, { kind: target.kind, id: target.id });
-    }
-
-    const baseDir = managedSkillsRoot(dataRoot);
     const targetDir = resolve(baseDir, slug);
     if (!within(baseDir, targetDir) || targetDir === baseDir) {
       throw new HostError('SKILL_FILE_FORBIDDEN', { slug });
@@ -443,7 +718,7 @@ export async function executeSkillLifecycleTool(deps: ExecuteSkillLifecycleDeps)
           slug,
           ...(parsed.name ? { name: parsed.name } : {}),
           bytes: contentBytes,
-          contentPreview: parsed.content.slice(0, 400),
+          contentPreview: contentText.slice(0, 400),
           companionFiles: validatedFiles.map((f) => f.relPath),
           bindTo: targets.map((t) => `${t.kind}:${t.id}`),
         },
@@ -462,7 +737,7 @@ export async function executeSkillLifecycleTool(deps: ExecuteSkillLifecycleDeps)
     if (!within(baseDir, realTargetDir)) {
       throw new HostError('SKILL_FILE_FORBIDDEN', { slug });
     }
-    writeFileSync(join(realTargetDir, 'SKILL.md'), parsed.content, 'utf8');
+    writeFileSync(join(realTargetDir, 'SKILL.md'), contentText, 'utf8');
 
     for (const file of validatedFiles) {
       const dest = resolve(realTargetDir, file.relPath);

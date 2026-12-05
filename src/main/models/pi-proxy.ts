@@ -361,6 +361,11 @@ export async function piProxy(input: RuntimeInput, options: PiProxyOptions = {})
       if (!response.writableEnded) response.end('{"error":{"message":"TideHand model gateway rejected the request"}}');
     });
   });
+  // Disable Node's default 300s HTTP request/headers timeout on the loopback tool bridge
+  // so legitimate human-in-the-loop approvals or long-running tools never disconnect mid-wait.
+  server.requestTimeout = 0;
+  server.headersTimeout = 0;
+  server.keepAliveTimeout = 95_000;
   async function respond(request: IncomingMessage, response: ServerResponse) {
     const pathName = pathname(request);
     if (request.method !== 'POST' || !pathName?.startsWith('/' + token + '/')) {
@@ -374,6 +379,17 @@ export async function piProxy(input: RuntimeInput, options: PiProxyOptions = {})
       const id = str(content.id);
       if (!tool || !id || !started || input.signal.aborted) throw new HostError('MODEL_TOOL_DENIED');
       let result: unknown;
+      let clientDisconnected = false;
+      const onClose = () => {
+        if (!response.writableEnded) {
+          clientDisconnected = true;
+          piProxyLogger.warn('Loopback tool bridge client closed before tool completed', {
+            toolName: tool.name,
+            toolCallId: id,
+          });
+        }
+      };
+      response.once('close', onClose);
       const releaseIdle = options.holdIdle?.();
       try {
         result = await input.callTool(id, tool.name, record(content.input));
@@ -385,10 +401,13 @@ export async function piProxy(input: RuntimeInput, options: PiProxyOptions = {})
         }
         result = formatToolErrorPayload(error, code);
       } finally {
+        response.off('close', onClose);
         releaseIdle?.();
       }
       completedTools.add(id);
-      response.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ result }));
+      if (!clientDisconnected && !response.writableEnded) {
+        response.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ result }));
+      }
       return;
     }
     if (action !== actionPath || content.model !== input.modelId || !destination) {

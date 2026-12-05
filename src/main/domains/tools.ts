@@ -2886,6 +2886,8 @@ export function createTools(
         nonOwnerRun,
         directApplyAllowed: directApply,
         trustedAutoApprove,
+        activeGrants: effectiveReadGrants,
+        principalPolicy: runPolicy,
         dataRoot: extras?.dataRoot,
         skills: extras?.skills,
         approve: async (toolName, previewPayload, options) => {
@@ -3576,11 +3578,21 @@ export function createTools(
               recordDeliverableAttachment: (meta) => recordRunDeliverableAttachment(store, execution.run.id, meta),
             }
           : {}),
-        resolveUploadPaths: (paths) =>
-          paths.map(
-            (p) =>
-              resolveAuthorizedFileForExport(store, execution, effectiveReadGrants, p, runPolicy, extras?.dataRoot)
-                .realPath,
+        resolveUploadPaths: async (paths) =>
+          Promise.all(
+            paths.map(
+              async (p) =>
+                (
+                  await resolveAuthorizedFileForExport(
+                    store,
+                    execution,
+                    effectiveReadGrants,
+                    p,
+                    runPolicy,
+                    extras?.dataRoot,
+                  )
+                ).realPath,
+            ),
           ),
         resolveVaultSecret: async (vaultName) => {
           if (!extras?.vault) return undefined;

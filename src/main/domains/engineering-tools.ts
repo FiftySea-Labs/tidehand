@@ -13,16 +13,8 @@
  */
 
 import { execFile } from 'node:child_process';
-import {
-  chmodSync,
-  mkdtempSync,
-  readdirSync,
-  readFileSync,
-  realpathSync,
-  rmSync,
-  statSync,
-  writeFileSync,
-} from 'node:fs';
+import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { readdir, readFile, realpath, stat } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
 import { extname, isAbsolute, join, relative, resolve } from 'node:path';
 import { promisify } from 'node:util';
@@ -31,6 +23,12 @@ import { HostError, type Data, type Execution, type Item, type Store } from '../
 import { redactOutboundText } from '../channels/redact';
 import type { PrincipalAclPolicy } from '../remote/acl';
 import { id } from './common';
+import {
+  DEFAULT_FS_READ_TIMEOUT_MS,
+  DEFAULT_FS_SCAN_TIMEOUT_MS,
+  withFsTimeout,
+  yieldEventLoop,
+} from './fs-async-guard';
 import { assertNoSecretFields, assertOwnerSettingsWrite } from './settings-tools';
 import { assessShellCommand } from './shell-guard';
 import { within } from './skills';
@@ -433,14 +431,30 @@ export async function executeEngineeringTool(deps: {
     const runDirs = Array.isArray(execution.prepared.metadata?.runDirectoryPaths)
       ? (execution.prepared.metadata.runDirectoryPaths as string[])
       : [];
-    const roots = resolveAuthorizedReadRoots(execution.run, ws, activeGrants, runDirs);
+    const roots = await resolveAuthorizedReadRoots(execution.run, ws, activeGrants, runDirs, execution.signal);
     const baseRoot = ws.workspacePath ?? roots[0]?.root;
     if (!baseRoot) throw new HostError('RESOURCE_OUT_OF_SCOPE');
-    const candidate = isAbsolute(parsed.path) ? resolve(parsed.path) : resolve(realpathSync(baseRoot), parsed.path);
+    const candidate = isAbsolute(parsed.path)
+      ? resolve(parsed.path)
+      : resolve(
+          await withFsTimeout(() => realpath(baseRoot), {
+            targetPath: baseRoot,
+            timeoutMs: DEFAULT_FS_READ_TIMEOUT_MS,
+            signal: execution.signal,
+          }),
+          parsed.path,
+        );
     let realPath: string;
     try {
-      realPath = realpathSync(candidate);
-    } catch {
+      realPath = await withFsTimeout(() => realpath(candidate), {
+        targetPath: candidate,
+        timeoutMs: DEFAULT_FS_READ_TIMEOUT_MS,
+        signal: execution.signal,
+      });
+    } catch (err) {
+      if (err instanceof HostError && (err.code === 'FS_PERMISSION_TIMEOUT' || err.code === 'EXECUTION_CANCELLED')) {
+        throw err;
+      }
       throw new HostError('RESOURCE_UNREADABLE');
     }
     const matchedRoot = roots.find((r) => within(r.root, realPath));
@@ -449,12 +463,20 @@ export async function executeEngineeringTool(deps: {
     if (!relPath || relPath.startsWith('..') || isSensitiveWorkspacePath(relPath)) {
       throw new HostError('SENSITIVE_PATH_BLOCKED');
     }
-    const info = statSync(realPath);
+    const info = await withFsTimeout(() => stat(realPath), {
+      targetPath: realPath,
+      timeoutMs: DEFAULT_FS_READ_TIMEOUT_MS,
+      signal: execution.signal,
+    });
     if (!info.isFile() || info.size > MAX_CODE_FILE_BYTES) {
       throw new HostError(info.isFile() ? 'FILE_TOO_LARGE' : 'RESOURCE_UNREADABLE');
     }
     intent();
-    const content = readFileSync(realPath, 'utf8');
+    const content = await withFsTimeout(() => readFile(realPath, 'utf8'), {
+      targetPath: realPath,
+      timeoutMs: DEFAULT_FS_READ_TIMEOUT_MS,
+      signal: execution.signal,
+    });
     const symbols = extractOutline(content);
     return { path: relPath, symbolCount: symbols.length, symbols };
   }
@@ -465,14 +487,27 @@ export async function executeEngineeringTool(deps: {
     const runDirs = Array.isArray(execution.prepared.metadata?.runDirectoryPaths)
       ? (execution.prepared.metadata.runDirectoryPaths as string[])
       : [];
-    const roots = resolveAuthorizedReadRoots(execution.run, ws, activeGrants, runDirs);
+    const roots = await resolveAuthorizedReadRoots(execution.run, ws, activeGrants, runDirs, execution.signal);
     if (roots.length === 0) throw new HostError('RESOURCE_OUT_OF_SCOPE');
 
     const startTargets: Array<{ root: string; startPath: string }> = [];
     if (parsed.path) {
       const baseRoot = ws.workspacePath ?? roots[0]!.root;
-      const candidate = isAbsolute(parsed.path) ? resolve(parsed.path) : resolve(realpathSync(baseRoot), parsed.path);
-      const realStart = realpathSync(candidate);
+      const candidate = isAbsolute(parsed.path)
+        ? resolve(parsed.path)
+        : resolve(
+            await withFsTimeout(() => realpath(baseRoot), {
+              targetPath: baseRoot,
+              timeoutMs: DEFAULT_FS_READ_TIMEOUT_MS,
+              signal: execution.signal,
+            }),
+            parsed.path,
+          );
+      const realStart = await withFsTimeout(() => realpath(candidate), {
+        targetPath: candidate,
+        timeoutMs: DEFAULT_FS_READ_TIMEOUT_MS,
+        signal: execution.signal,
+      });
       const matched = roots.find((r) => within(r.root, realStart));
       if (!matched) throw new HostError('RESOURCE_OUT_OF_SCOPE');
       startTargets.push({ root: matched.root, startPath: realStart });
@@ -486,16 +521,26 @@ export async function executeEngineeringTool(deps: {
     const references: Array<{ path: string; line: number; text: string }> = [];
     let scanned = 0;
     let truncated = false;
+    const deadline = Date.now() + DEFAULT_FS_SCAN_TIMEOUT_MS;
+    const remainingMs = () => Math.max(1, deadline - Date.now());
 
-    const walk = (root: string, current: string, depth: number) => {
-      if (depth > 5 || scanned >= MAX_REF_FILES_SCANNED || references.length >= limit) {
-        if (scanned >= MAX_REF_FILES_SCANNED || references.length >= limit) truncated = true;
+    const walk = async (root: string, current: string, depth: number): Promise<void> => {
+      if (execution.signal.aborted) throw new HostError('EXECUTION_CANCELLED');
+      if (Date.now() >= deadline || depth > 5 || scanned >= MAX_REF_FILES_SCANNED || references.length >= limit) {
+        if (Date.now() >= deadline || scanned >= MAX_REF_FILES_SCANNED || references.length >= limit) truncated = true;
         return;
       }
       let info;
       try {
-        info = statSync(current);
-      } catch {
+        info = await withFsTimeout(() => stat(current), {
+          targetPath: current,
+          timeoutMs: remainingMs(),
+          signal: execution.signal,
+        });
+      } catch (err) {
+        if (err instanceof HostError && (err.code === 'FS_PERMISSION_TIMEOUT' || err.code === 'EXECUTION_CANCELLED')) {
+          throw err;
+        }
         return;
       }
       if (info.isFile()) {
@@ -503,10 +548,18 @@ export async function executeEngineeringTool(deps: {
         const rel = relative(root, current).replace(/\\/g, '/');
         if (!rel || rel.startsWith('..') || isSensitiveWorkspacePath(rel)) return;
         scanned++;
+        if (scanned % 20 === 0) await yieldEventLoop();
         let content: string;
         try {
-          content = readFileSync(current, 'utf8');
-        } catch {
+          content = await withFsTimeout(() => readFile(current, 'utf8'), {
+            targetPath: current,
+            timeoutMs: remainingMs(),
+            signal: execution.signal,
+          });
+        } catch (err) {
+          if (err instanceof HostError && (err.code === 'FS_PERMISSION_TIMEOUT' || err.code === 'EXECUTION_CANCELLED')) {
+            throw err;
+          }
           return;
         }
         const lines = content.split(/\r?\n/);
@@ -523,8 +576,15 @@ export async function executeEngineeringTool(deps: {
       if (!info.isDirectory()) return;
       let entries;
       try {
-        entries = readdirSync(current, { withFileTypes: true });
-      } catch {
+        entries = await withFsTimeout(() => readdir(current, { withFileTypes: true }), {
+          targetPath: current,
+          timeoutMs: remainingMs(),
+          signal: execution.signal,
+        });
+      } catch (err) {
+        if (err instanceof HostError && (err.code === 'FS_PERMISSION_TIMEOUT' || err.code === 'EXECUTION_CANCELLED')) {
+          throw err;
+        }
         return;
       }
       for (const ent of entries) {
@@ -532,16 +592,23 @@ export async function executeEngineeringTool(deps: {
         const nextPath = join(current, ent.name);
         let realNext: string;
         try {
-          realNext = realpathSync(nextPath);
+          realNext = await withFsTimeout(() => realpath(nextPath), {
+            targetPath: nextPath,
+            timeoutMs: remainingMs(),
+            signal: execution.signal,
+          });
           if (!within(root, realNext)) continue;
-        } catch {
+        } catch (err) {
+          if (err instanceof HostError && (err.code === 'FS_PERMISSION_TIMEOUT' || err.code === 'EXECUTION_CANCELLED')) {
+            throw err;
+          }
           continue;
         }
-        walk(root, realNext, depth + 1);
+        await walk(root, realNext, depth + 1);
       }
     };
 
-    for (const t of startTargets) walk(t.root, t.startPath, 0);
+    for (const t of startTargets) await walk(t.root, t.startPath, 0);
     return { symbol: parsed.symbol, count: references.length, truncated, references };
   }
 
