@@ -2784,7 +2784,7 @@ export default function BotChatScreen() {
                   onPress={() => {
                     const firstImg = menuMsg.attachments?.find((a) => isImageAttachment(a));
                     const cachedImgUri = firstImg
-                      ? (firstImg.localUri ?? getCachedAttachmentThumbnailUri(firstImg.id))
+                      ? (firstImg.localUri ?? getCachedAttachmentThumbnailUri(firstImg.id, activeHostId))
                       : undefined;
                     setQuotedMessage({
                       id: menuMsg.id,
