@@ -81,6 +81,7 @@ const SPILL_ELIGIBLE_TOOLS = new Set([
   'browser_evaluate',
   'browser_run_script',
   'web_fetch',
+  'http_request',
   'web_search',
   'run_shell',
   'read_file',

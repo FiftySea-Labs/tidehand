@@ -85,6 +85,7 @@ import {
   REQUEST_MCP_SETUP_SPEC,
   REQUEST_SECRET_HANDOFF_SPEC,
   SECRET_HANDOFF_TOOL_NAMES,
+  VAULT_LIST_SPEC,
 } from './secret-handoff-tools';
 import {
   BOT_COLLAB_TOOL_NAMES,
@@ -246,6 +247,7 @@ import {
   recordRunBrowserAuthRequired,
   recordRunUnattendedBlock,
 } from './run-guardrails';
+import { executeHttpRequest, HTTP_REQUEST_SPEC } from './http-request-tool';
 import { executeWebFetch, WEB_FETCH_SPEC } from './web-fetch';
 import { WEB_SEARCH_SPEC, type createWebSearch } from './web-search';
 import {
@@ -753,6 +755,16 @@ function stepLabel(name: string, input: Data, serverName?: string, toolLabel?: s
       return 'Read webpage';
     }
   }
+  if (name === HTTP_REQUEST_SPEC.name) {
+    const method = typeof input.method === 'string' ? input.method.toUpperCase() : 'GET';
+    const rawUrl = typeof input.url === 'string' ? input.url.trim() : '';
+    try {
+      const host = rawUrl ? new URL(rawUrl).hostname : '';
+      return host ? `${method} ${host}` : `HTTP ${method}`;
+    } catch {
+      return `HTTP ${method}`;
+    }
+  }
   if (name === BROWSER_OPEN_SPEC.name || name === 'browser_navigate') {
     const rawUrl = typeof input.url === 'string' ? input.url.trim() : '';
     try {
@@ -860,6 +872,7 @@ function stepLabel(name: string, input: Data, serverName?: string, toolLabel?: s
   if (name === ASK_USER_SPEC.name) return 'Ask user for clarification';
   if (name === REQUEST_USER_LOCATION_SPEC.name) return 'Request user location';
   if (name === OFFER_MOBILE_ACTIONS_SPEC.name) return 'Offer mobile quick actions';
+  if (name === VAULT_LIST_SPEC.name) return 'List Vault credentials';
   if (name === REQUEST_SECRET_HANDOFF_SPEC.name) return 'Request Vault secret';
   if (name === REQUEST_MCP_SETUP_SPEC.name) return 'Set up MCP server';
   if (name === FLOW_REQUEST_APPROVAL_SPEC.name) return 'Flow approval checkpoint';
@@ -1402,6 +1415,10 @@ export function createTools(
         registerSpec(WEB_SEARCH_SPEC);
       }
       registerSpec(WEB_FETCH_SPEC);
+      registerSpec(HTTP_REQUEST_SPEC);
+      if (extras?.vault && !nonOwner && !isExternalGroupChannel(run)) {
+        registerSpec(VAULT_LIST_SPEC);
+      }
       // Paginated reader for spilled >24KB tool outputs (deferred, 0 eager bytes).
       registerSpec(READ_TOOL_RESULT_SPEC);
       // Deliverable attachment exporter for both BOT replies and Flow results (deferred, 0 eager bytes).
@@ -1742,6 +1759,8 @@ export function createTools(
           toolName === RUN_SHELL_SPEC.name ||
           toolName === WEB_SEARCH_SPEC.name ||
           toolName === WEB_FETCH_SPEC.name ||
+          toolName === HTTP_REQUEST_SPEC.name ||
+          toolName === VAULT_LIST_SPEC.name ||
           toolName.startsWith('mcp_') ||
           isAnyBrowserToolName(toolName) ||
           isComputerToolName(toolName),
@@ -2406,6 +2425,8 @@ export function createTools(
           target !== RUN_SHELL_SPEC.name &&
           target !== WEB_SEARCH_SPEC.name &&
           target !== WEB_FETCH_SPEC.name &&
+          target !== HTTP_REQUEST_SPEC.name &&
+          target !== VAULT_LIST_SPEC.name &&
           !mcp.find(target) &&
           !isAnyBrowserToolName(target) &&
           !isComputerToolName(target)) ||
@@ -2423,6 +2444,7 @@ export function createTools(
         workspaceReadTools.has(target) ||
         target === WEB_FETCH_SPEC.name ||
         target === WEB_SEARCH_SPEC.name ||
+        target === VAULT_LIST_SPEC.name ||
         (targetMcp?.tool.annotations?.readOnlyHint === true && !targetMcpDestructive) ||
         target === BROWSER_OPEN_SPEC.name ||
         target === BROWSER_SNAPSHOT_SPEC.name ||
@@ -2499,6 +2521,49 @@ export function createTools(
       intent();
       return executeWebFetch(input, execution.signal);
     }
+    if (name === HTTP_REQUEST_SPEC.name) {
+      return executeHttpRequest({
+        store,
+        execution,
+        rawInput: input,
+        intent,
+        vault: extras?.vault,
+        principalPolicy: runPolicy,
+        dataRoot: extras?.dataRoot,
+        approveRequest: async (req) => {
+          const usesVault = req.vaultNames.length > 0;
+          await approve(
+            execution,
+            HTTP_REQUEST_SPEC.name,
+            {
+              method: req.method,
+              url: req.url,
+              ...(usesVault ? { vaultNames: req.vaultNames } : {}),
+            },
+            undefined,
+            {
+              approvalType: 'controlled_http',
+              destinationOverride: `${req.method} ${req.host}`,
+              destructive: req.isMutating,
+              riskLevel: usesVault || req.isMutating ? 'high' : 'medium',
+              sensitiveReason: usesVault
+                ? 'VAULT_HTTP_INJECTION_REVIEW'
+                : req.isMutating
+                  ? 'HTTP_MUTATING_REQUEST_REVIEW'
+                  : 'TOOL_APPROVAL_REQUIRED',
+              extraDetails: {
+                method: req.method,
+                url: req.url,
+                host: req.host,
+                path: req.path,
+                isMutating: req.isMutating,
+                ...(usesVault ? { vaultNames: req.vaultNames } : {}),
+              },
+            },
+          );
+        },
+      });
+    }
 
     // Overflow tool-result paginated reader (L0_auto, per-run bounded cache)
     if (name === READ_TOOL_RESULT_SPEC.name) {
@@ -2561,7 +2626,8 @@ export function createTools(
         input,
         intent,
         async (req) => {
-          const isDangerous = req.assessment.risk === 'dangerous_blocked' || req.allowNetwork;
+          const usesVault = req.vaultEnv.length > 0;
+          const isDangerous = req.assessment.risk === 'dangerous_blocked' || req.allowNetwork || usesVault;
           const shellRiskLevel: 'low' | 'medium' | 'high' =
             isDangerous || !req.sandboxed ? 'high' : req.assessment.risk === 'safe_readonly' ? 'low' : 'medium';
           await approve(
@@ -2571,6 +2637,7 @@ export function createTools(
               command: req.command,
               cwd: req.cwd,
               ...(req.allowNetwork ? { allowNetwork: true } : {}),
+              ...(usesVault ? { vaultEnv: req.vaultEnv } : {}),
             },
             undefined,
             {
@@ -2583,11 +2650,13 @@ export function createTools(
               sensitiveReason:
                 req.assessment.risk === 'dangerous_blocked'
                   ? 'SHELL_DANGEROUS_COMMAND_REVIEW'
-                  : req.allowNetwork
-                    ? 'SHELL_NETWORK_ACCESS_REVIEW'
-                    : !req.sandboxed
-                      ? 'SHELL_UNSANDBOXED_REVIEW'
-                      : 'TOOL_APPROVAL_REQUIRED',
+                  : usesVault
+                    ? 'SHELL_VAULT_ENV_REVIEW'
+                    : req.allowNetwork
+                      ? 'SHELL_NETWORK_ACCESS_REVIEW'
+                      : !req.sandboxed
+                        ? 'SHELL_UNSANDBOXED_REVIEW'
+                        : 'TOOL_APPROVAL_REQUIRED',
               sessionScopeKey: isDangerous ? undefined : req.assessment.prefixKey,
               sessionScopeLabel: isDangerous ? undefined : req.assessment.prefixLabel,
               extraDetails: {
@@ -2596,12 +2665,14 @@ export function createTools(
                 shellReasons: req.assessment.catastrophic ? req.assessment.catastrophicReasons : req.assessment.reasons,
                 sandboxed: req.sandboxed,
                 sandboxEngine: req.sandboxEngine,
+                ...(usesVault ? { vaultEnv: req.vaultEnv } : {}),
               },
             },
           );
         },
         runPolicy,
         extras?.dataRoot,
+        extras?.vault,
       );
     }
 

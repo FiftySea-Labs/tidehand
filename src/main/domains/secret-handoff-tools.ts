@@ -19,11 +19,15 @@ import { HostError, type Data, type Execution, type Store } from '../../shared/h
 import type { createMcp } from './mcp';
 import { assertNoSecretFields, assertOwnerSettingsWrite } from './settings-tools';
 import { defineBuiltinTool, parseToolArguments, type BuiltinToolSpec } from './tool-registry';
-import type { Vault } from './vault';
+import { normalizeVaultAllowedHosts, type Vault, type VaultScope } from './vault';
 
 const SAFE_VAULT_NAME_RE = /^[A-Za-z][A-Za-z0-9._:-]{1,95}$/;
 const SAFE_HEADER_NAME_RE = /^[A-Za-z][A-Za-z0-9-]{0,63}$/;
 const URL_SECRET_QUERY_RE = /(?:^|[&?])(?:token|api_?key|key|secret|password|auth|access_token)=/i;
+
+export const vaultListSchema = z.strictObject({
+  scope: z.enum(['global', 'mcp', 'webhook', 'ssh', 'custom']).optional().describe('Optional Vault scope filter.'),
+});
 
 export const requestSecretHandoffSchema = z.strictObject({
   name: z.string().trim().min(2).max(96).describe('Vault entry name (e.g. "GITHUB_TOKEN", "NOTION_API_KEY").'),
@@ -40,6 +44,17 @@ export const requestSecretHandoffSchema = z.strictObject({
     .max(120)
     .optional()
     .describe('Optional non-secret input placeholder hint (e.g. "ghp_...").'),
+  allowedHosts: z
+    .array(z.string().trim().min(3).max(253))
+    .max(16)
+    .optional()
+    .describe(
+      'Optional public HTTPS hostnames allowed to receive this secret via http_request (e.g. ["api.example.com"]).',
+    ),
+  botScope: z
+    .enum(['all', 'current'])
+    .optional()
+    .describe('Who may consume this Vault secret: "all" owner BOTs (default) or only the "current" BOT.'),
 });
 
 export const requestMcpSetupSchema = z.strictObject({
@@ -61,13 +76,27 @@ export const requestMcpSetupSchema = z.strictObject({
   note: z.string().trim().max(240).optional().describe('Optional short setup guidance shown on the confirmation card.'),
 });
 
+export const VAULT_LIST_SPEC: BuiltinToolSpec = defineBuiltinTool({
+  name: 'vault_list',
+  domain: 'settings',
+  description:
+    'List saved TideHand encrypted Vault credential names and metadata (scope, maskedHint, allowedHosts) accessible to this BOT without ever returning plaintext secrets.',
+  guidance:
+    'Call vault_list before calling request_secret_handoff to check whether a required API key or token is already configured. Consume saved secrets via http_request (vaultHeaders) or run_shell (vaultEnv).',
+  searchAlias: 'vault_list list_vault list_api_keys secrets credentials 凭据列表 保险库 密钥列表',
+  schema: vaultListSchema,
+  annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  approvalTier: 'L0_auto',
+  exposure: 'deferred',
+});
+
 export const REQUEST_SECRET_HANDOFF_SPEC: BuiltinToolSpec = defineBuiltinTool({
   name: 'request_secret_handoff',
   domain: 'settings',
   description:
     'Open an in-place zero-touch secret input card so the owner can save an API key, token, or password directly into the encrypted Vault without exposing plaintext to the chat or model.',
   guidance:
-    'Use request_secret_handoff whenever a task needs a new API key or Vault credential. Never ask the user to paste secrets into normal chat messages.',
+    'Use request_secret_handoff whenever a task needs a new API key or Vault credential. Pass allowedHosts (e.g. ["api.example.com"]) when the token targets specific HTTPS API host(s). Never ask the user to paste secrets into normal chat messages.',
   searchAlias:
     'request_secret_handoff request_api_key input_handoff vault secret credential 代填密钥 填写API Key 凭据 保险库',
   schema: requestSecretHandoffSchema,
@@ -91,6 +120,7 @@ export const REQUEST_MCP_SETUP_SPEC: BuiltinToolSpec = defineBuiltinTool({
 });
 
 export const SECRET_HANDOFF_TOOL_SPECS: readonly BuiltinToolSpec[] = [
+  VAULT_LIST_SPEC,
   REQUEST_SECRET_HANDOFF_SPEC,
   REQUEST_MCP_SETUP_SPEC,
 ];
@@ -129,6 +159,43 @@ export interface ExecuteSecretHandoffDeps {
 
 export async function executeSecretHandoffTool(deps: ExecuteSecretHandoffDeps): Promise<Data> {
   const { store, execution, name, input, intent, nonOwnerRun, vault, mcp } = deps;
+
+  // -------------------------------------------------------------------------
+  // vault_list (read-only metadata discovery for owner runs, zero plaintext)
+  // -------------------------------------------------------------------------
+  if (name === VAULT_LIST_SPEC.name) {
+    if (!vault) throw new HostError('TOOL_NOT_AVAILABLE', { toolName: name });
+    if (
+      nonOwnerRun ||
+      (execution.run.request.origin?.kind === 'channel' && execution.run.request.origin?.chatType === 'group')
+    ) {
+      throw new HostError('VAULT_ACCESS_DENIED', {
+        reason: 'Vault listing is unavailable in non-owner or external group runs.',
+      });
+    }
+    const parsed = parseToolArguments(name, vaultListSchema, input, VAULT_LIST_SPEC.inputSchema);
+    intent();
+    const entries = vault.listAccessibleMeta({
+      scope: parsed.scope as VaultScope | undefined,
+      executor: execution.run.request.executor,
+      includeSsh: parsed.scope === 'ssh',
+    });
+    return {
+      count: entries.length,
+      entries: entries.map((entry) => ({
+        name: entry.name,
+        scope: entry.scope,
+        maskedHint: entry.maskedHint,
+        ...(entry.description ? { description: entry.description } : {}),
+        ...(entry.allowedHosts?.length ? { allowedHosts: entry.allowedHosts } : {}),
+        ...(entry.allowedBotIds?.length ? { allowedBotIds: entry.allowedBotIds } : {}),
+        updatedAt: entry.updatedAt,
+      })),
+      usageHint:
+        'Use http_request with vaultHeaders for HTTPS APIs, or run_shell with vaultEnv for CLI commands/scripts. Plaintext values are never returned.',
+    };
+  }
+
   assertNoSecretFields(input);
   assertOwnerSettingsWrite(store, execution.run, nonOwnerRun, 'secret_handoff');
 
@@ -144,6 +211,12 @@ export async function executeSecretHandoffTool(deps: ExecuteSecretHandoffDeps): 
         reason: 'Vault name must start with a letter and contain only letters, digits, ., _, :, or - (2..96 chars).',
       });
     }
+    const normalizedAllowedHosts = normalizeVaultAllowedHosts(parsed.allowedHosts);
+    const botScope = parsed.botScope ?? 'all';
+    const allowedBotIds =
+      botScope === 'current' && execution.run.request.executor.kind === 'bot'
+        ? [execution.run.request.executor.id]
+        : undefined;
     const scope = parsed.scope ?? 'global';
     intent();
     const response = await execution.ask('input', {
@@ -155,6 +228,8 @@ export async function executeSecretHandoffTool(deps: ExecuteSecretHandoffDeps): 
       scope,
       question: parsed.purpose,
       ...(parsed.placeholder ? { placeholder: parsed.placeholder } : {}),
+      ...(normalizedAllowedHosts?.length ? { allowedHosts: normalizedAllowedHosts } : {}),
+      ...(botScope === 'current' ? { botScope: 'current' } : {}),
     });
 
     if (response.decision !== 'allow') {
@@ -170,7 +245,17 @@ export async function executeSecretHandoffTool(deps: ExecuteSecretHandoffDeps): 
       scope,
       value: secretValue,
       description: parsed.purpose,
-    })) as { id: string; name: string; scope: string; maskedHint: string; version: number };
+      ...(normalizedAllowedHosts !== undefined ? { allowedHosts: normalizedAllowedHosts } : {}),
+      ...(allowedBotIds !== undefined ? { allowedBotIds } : {}),
+    })) as {
+      id: string;
+      name: string;
+      scope: string;
+      maskedHint: string;
+      allowedHosts?: string[];
+      allowedBotIds?: string[];
+      version: number;
+    };
 
     // Return ONLY redacted metadata — never the plaintext secret.
     return {
@@ -179,7 +264,11 @@ export async function executeSecretHandoffTool(deps: ExecuteSecretHandoffDeps): 
       vaultName: saved.name,
       scope: saved.scope,
       maskedHint: saved.maskedHint,
+      ...(saved.allowedHosts?.length ? { allowedHosts: saved.allowedHosts } : {}),
+      ...(saved.allowedBotIds?.length ? { allowedBotIds: saved.allowedBotIds } : {}),
       version: saved.version,
+      usageHint:
+        'Saved in encrypted Vault. Call http_request with vaultHeaders (HTTPS APIs) or run_shell with vaultEnv (CLI/scripts) right now in this turn.',
     };
   }
 

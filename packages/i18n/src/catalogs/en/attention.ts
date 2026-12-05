@@ -53,6 +53,8 @@ export const enAttention = {
   'attention.intent.flowCheckpoint': 'Flow approval checkpoint',
   'attention.intent.askUser': 'Clarification needed',
   'attention.intent.secretHandoff': 'Save credential to vault',
+  'attention.intent.httpRequest': 'Send HTTP request',
+  'attention.intent.httpRequestVault': 'Send authenticated HTTPS request',
   'attention.intent.mcpSetup': 'Connect MCP server',
   'attention.intent.genericApproval': 'Approve action',
   'attention.intent.genericInput': 'Input needed',
@@ -60,6 +62,12 @@ export const enAttention = {
   // Blocking / risk reasons
   'attention.reason.shellDangerous': 'Command matches high-risk patterns. Review carefully before allowing.',
   'attention.reason.shellNetwork': 'Requests external network access during command execution.',
+  'attention.reason.shellVaultEnv':
+    'Injects encrypted Vault credentials into the command environment (in-memory only).',
+  'attention.reason.vaultHttpInjection':
+    'Injects encrypted Vault credentials into HTTPS request headers for this target host.',
+  'attention.reason.httpMutatingRequest': 'Sends a write/mutating HTTP request to an external API.',
+  'attention.reason.vaultCredentialsList': 'Vault credentials: {names}',
   'attention.reason.shellUnsandboxed': 'Runs outside workspace sandbox isolation.',
   'attention.reason.groupChatMutation': 'Triggered from a group chat. Host owner confirmation is required.',
   'attention.reason.oauthPage': 'Target page is an OAuth sign-in or authorization page.',
@@ -175,6 +183,10 @@ export const enAttention = {
   'attention.ui.waitingOwner': 'Waiting for host owner confirmation',
   'attention.ui.requestedBy': 'From {name}',
   'attention.ui.kvTarget': 'Target',
+  'attention.ui.vaultCredentials': 'Vault credentials',
+  'attention.ui.allowedHosts': 'Allowed hosts',
+  'attention.ui.accessScope': 'Access',
+  'attention.ui.currentBotOnly': 'Current BOT only',
   'attention.ui.kvDetails': 'Details',
   'attention.ui.kvContext': 'Context',
   'attention.ui.kvSection': 'Section',

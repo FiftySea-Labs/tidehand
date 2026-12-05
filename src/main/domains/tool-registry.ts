@@ -497,7 +497,7 @@ function splitWords(value: string): string[] {
     .filter((token) => token.length > 0);
 }
 
-export function formatDeferredCatalogIndex(deferred: readonly BuiltinToolSpec[]): string {
+export function formatDeferredCatalogIndex(deferred: readonly BuiltinToolSpec[], maxLength = 220): string {
   const groups = new Map<string, string[]>();
   for (const item of deferred) {
     const list = groups.get(item.domain) ?? [];
@@ -505,12 +505,12 @@ export function formatDeferredCatalogIndex(deferred: readonly BuiltinToolSpec[])
     groups.set(item.domain, list);
   }
   const summary = [...groups.entries()].map(([domain, names]) => `${domain}.{${names.join(',')}}`).join('; ');
-  return summary.length > 220 ? `${summary.slice(0, 217)}...` : summary;
+  return summary.length > maxLength ? `${summary.slice(0, maxLength - 3)}...` : summary;
 }
 
 export function buildDiscoveryTools(deferred: readonly BuiltinToolSpec[]): ToolDefinition[] {
   if (deferred.length === 0) return [];
-  const catalogLine = formatDeferredCatalogIndex(deferred);
+  const catalogLine = formatDeferredCatalogIndex(deferred, 160);
   const searchSchema = advertisedJsonSchema(toolSearchSchema);
   const describeSchema = advertisedJsonSchema(toolDescribeSchema);
   const callSchema = advertisedJsonSchema(toolCallSchema);
