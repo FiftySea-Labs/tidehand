@@ -113,4 +113,6 @@ export const zhCNInbox = defineTranslation(enInbox, {
   'inbox.flowOpt.status.applied': '已应用',
   'inbox.flowOpt.status.rolled_back': '已回滚',
   'inbox.flowOpt.status.handed_off': '已交接',
+  'inbox.flowOpt.status.dismissed': '已忽略',
+  'inbox.flowOpt.forceRollbackConfirm': '应用该建议后流程已被再次修改，确认仍要基于旧快照生成新版本并覆盖回滚吗？',
 });

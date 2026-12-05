@@ -112,4 +112,7 @@ export const enInbox = defineMessages('inbox', {
   'inbox.flowOpt.status.applied': 'Applied',
   'inbox.flowOpt.status.rolled_back': 'Rolled back',
   'inbox.flowOpt.status.handed_off': 'Handed off',
+  'inbox.flowOpt.status.dismissed': 'Dismissed',
+  'inbox.flowOpt.forceRollbackConfirm':
+    'This Flow was edited after the suggestion was applied. Roll back anyway and overwrite with a new version?',
 });

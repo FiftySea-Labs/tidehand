@@ -80,17 +80,27 @@ test('Desktop Phase 2: InboxPage, InboxItemBody, FlowPage, and FlowInspector wir
   const inboxBody = readFileSync(join(root, 'src/renderer/features/operations/inbox/InboxItemBody.tsx'), 'utf8');
   const flowPage = readFileSync(join(root, 'src/renderer/features/flows/FlowPage.tsx'), 'utf8');
   const flowInspector = readFileSync(join(root, 'src/renderer/features/flows/FlowInspector.tsx'), 'utf8');
+  const flowOptBody = readFileSync(
+    join(root, 'src/renderer/features/operations/inbox/FlowOptimizationBody.tsx'),
+    'utf8',
+  );
 
   assert.ok(inboxPage.includes("'flows.retrospective.apply'"));
   assert.ok(inboxPage.includes("'flows.retrospective.dismiss'"));
   assert.ok(inboxPage.includes("'flows.retrospective.undo'"));
   assert.ok(inboxPage.includes("'flows.retrospective.rollback'"));
   assert.ok(inboxPage.includes("'flows.retrospective.handoffToBot'"));
+  assert.ok(inboxPage.includes('FLOW_MODIFIED_SINCE_APPLY'));
+  assert.ok(inboxPage.includes("'flows.rerun'"));
   assert.ok(inboxBody.includes("item().kind === 'flow_optimization'"));
   assert.ok(inboxBody.includes('optimizationSuggestionId'));
 
   assert.ok(flowPage.includes("'flows.retrospective.list'"));
   assert.ok(flowPage.includes("'flows.retrospective.trigger'"));
   assert.ok(flowPage.includes('FlowOptimizationBody'));
+  assert.ok(flowPage.includes('remoteActive={props.remoteActive}'));
+  assert.ok(flowPage.includes('ACL_FORBIDDEN'));
   assert.ok(flowInspector.includes("'flows.rollbackVersion'"));
+  assert.ok(flowOptBody.includes('pointerdown'));
+  assert.ok(flowOptBody.includes("'Escape'"));
 });

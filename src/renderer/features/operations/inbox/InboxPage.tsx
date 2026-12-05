@@ -375,12 +375,30 @@ export function InboxPage(props: { remoteActive?: boolean; onClose?: () => void 
               secondaryAction: {
                 label: translate('inbox.flowOpt.runNow'),
                 onClick: () => {
-                  void invoke<{ runId: string }>('flows.start', {
-                    flowId: res.flow.id,
-                    requestId: requestId(),
-                  }).then((started) => {
-                    go(`flows/${res.flow.id}/runs/${started.runId}`);
-                  });
+                  const lastRunId = view.analyzedRunIds[0];
+                  void (async () => {
+                    try {
+                      const started = lastRunId
+                        ? await invoke<{ id?: string; runId?: string }>('flows.rerun', {
+                            flowId: res.flow.id,
+                            runId: lastRunId,
+                            requestId: requestId(),
+                          })
+                        : await invoke<{ id?: string; runId?: string }>('flows.start', {
+                            flowId: res.flow.id,
+                            requestId: requestId(),
+                          });
+                      const nextRunId = started.runId ?? started.id;
+                      if (nextRunId) {
+                        go(`flows/${res.flow.id}/runs/${nextRunId}`);
+                      } else {
+                        go(`flows/${res.flow.id}`);
+                      }
+                    } catch {
+                      // Fall back to Flow page (e.g. when required inputs need manual entry).
+                      go(`flows/${res.flow.id}`);
+                    }
+                  })();
                 },
               },
             },
@@ -515,9 +533,23 @@ export function InboxPage(props: { remoteActive?: boolean; onClose?: () => void 
   function handleRollbackFlowOptimization(entry: ResolvedInboxItem) {
     void action.execute(
       async () => {
-        const res = await invoke<{ flow: { name: string; version: number } }>('flows.retrospective.rollback', {
-          suggestionId: entry.ref,
-        });
+        let res: { flow: { name: string; version: number } };
+        try {
+          res = await invoke<{ flow: { name: string; version: number } }>('flows.retrospective.rollback', {
+            suggestionId: entry.ref,
+          });
+        } catch (err) {
+          const code = (err as { code?: string } | undefined)?.code;
+          if (code === 'FLOW_MODIFIED_SINCE_APPLY') {
+            if (!window.confirm(translate('inbox.flowOpt.forceRollbackConfirm'))) return;
+            res = await invoke<{ flow: { name: string; version: number } }>('flows.retrospective.rollback', {
+              suggestionId: entry.ref,
+              force: true,
+            });
+          } else {
+            throw err;
+          }
+        }
         showUndoToast(
           translate('inbox.flowOpt.rolledBackToast', {
             name: res.flow.name || entry.entity.name,

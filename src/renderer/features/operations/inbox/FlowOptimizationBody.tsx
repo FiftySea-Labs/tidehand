@@ -1,4 +1,4 @@
-import { createSignal, For, Show } from 'solid-js';
+import { createEffect, createSignal, For, onCleanup, Show } from 'solid-js';
 import { go } from '../../../app/navigation';
 import { usePreferences } from '../../../i18n/preferences';
 import { Action } from '../../../ui/components';
@@ -39,6 +39,30 @@ export function FlowOptimizationBody(props: {
   const [diffOpen, setDiffOpen] = createSignal(Boolean(props.defaultExpanded));
   const [runsOpen, setRunsOpen] = createSignal(false);
   const [botPickerOpen, setBotPickerOpen] = createSignal(false);
+  let handoffWrapRef: HTMLDivElement | undefined;
+
+  createEffect(
+    () => botPickerOpen(),
+    (open) => {
+      if (!open) return;
+      const onPointerDown = (event: PointerEvent) => {
+        if (handoffWrapRef && event.target instanceof Node && !handoffWrapRef.contains(event.target)) {
+          setBotPickerOpen(false);
+        }
+      };
+      const onKeyDown = (event: KeyboardEvent) => {
+        if (event.key === 'Escape') {
+          setBotPickerOpen(false);
+        }
+      };
+      document.addEventListener('pointerdown', onPointerDown, true);
+      document.addEventListener('keydown', onKeyDown, true);
+      onCleanup(() => {
+        document.removeEventListener('pointerdown', onPointerDown, true);
+        document.removeEventListener('keydown', onKeyDown, true);
+      });
+    },
+  );
 
   const view = () => props.view;
   const patch = () => view().proposedPatch;
@@ -121,7 +145,7 @@ export function FlowOptimizationBody(props: {
             {translate('inbox.action.dismiss')}
           </Action>
 
-          <div class="uinbox-flowopt-handoff-wrap">
+          <div class="uinbox-flowopt-handoff-wrap" ref={handoffWrapRef}>
             <Action
               primary={!patch() && !repair()?.browserProfileKey && !repair()?.settingsRoute}
               disabled={props.busy}

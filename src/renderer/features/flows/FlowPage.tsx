@@ -98,7 +98,13 @@ export function DesktopFlowCatalog(props: { flows: Flow[]; onNew: () => void; in
   );
 }
 
-export function FlowPage(props: { flow: Flow; panel: WorkspacePanel; runId?: string; reuseRunId?: string }) {
+export function FlowPage(props: {
+  flow: Flow;
+  panel: WorkspacePanel;
+  remoteActive?: boolean;
+  runId?: string;
+  reuseRunId?: string;
+}) {
   const { t } = usePreferences();
   const [surface, setSurface] = createSignal<'canvas' | 'runs'>(props.runId ? 'runs' : 'canvas');
   const [viewedRunId, setViewedRunId] = createSignal<string | undefined>(props.runId);
@@ -154,6 +160,10 @@ export function FlowPage(props: { flow: Flow; panel: WorkspacePanel; runId?: str
     });
   });
   const retroInFlight = () => retroQuery.data()?.inFlight === true;
+  const retroForbidden = () => {
+    const err = retroQuery.error() as { code?: string } | undefined;
+    return err?.code === 'ACL_FORBIDDEN';
+  };
   createEffect(
     () => props.flow.id,
     () => {
@@ -925,6 +935,7 @@ export function FlowPage(props: { flow: Flow; panel: WorkspacePanel; runId?: str
                         <Show
                           when={
                             !props.flow.archived &&
+                            !retroForbidden() &&
                             (retroInFlight() ||
                               (history.data() ?? []).some(
                                 (r) =>
@@ -994,6 +1005,7 @@ export function FlowPage(props: { flow: Flow; panel: WorkspacePanel; runId?: str
                               <FlowOptimizationBody
                                 view={suggestion()}
                                 busy={quickAction.pending()}
+                                remoteActive={props.remoteActive}
                                 defaultExpanded
                                 bots={activeBotOptions()}
                                 onOpenRun={(_fid, runId) => openRunInRunsPane(runId)}
