@@ -1,23 +1,69 @@
 /**
- * Offline Workspace Frame Cache (M15 §4):
- * Persists only sanitized BOT/Flow skeletons plus up to 3 recent sessions
- * (<= 30 plain-text messages each), auto-expires after 30 days, and supports
- * atomic per-host erasure upon revocation (4410) or unpair.
+ * Offline Workspace Frame Cache (M15 / M19):
+ * Persists sanitized workspace metadata (BOTs, Flows, groups, sidebar prefs,
+ * group chats, schedules, host ACL/capabilities, and redacted Inbox summary)
+ * separately from heavier conversation/group message pages.
+ *
+ * Design guarantees:
+ * - Split storage support: lightweight metadata can live in synchronous native
+ *   encrypted KV (e.g., MMKV on mobile) while message pages stay in atomic
+ *   encrypted files without inflating memory-mapped storage.
+ * - Per-host serialized I/O queue and monotonic write-epoch fencing prevent
+ *   concurrent read-modify-write races and ghost write-backs after revocation.
+ * - 30-day TTL auto-expiration, UTF-8 byte-size budgets, and atomic per-host wipe.
  */
 
 import type { EntityAvatarConfig } from '@tidehand/avatar-kit';
+import type { UnifiedInboxItem, UnifiedInboxSnapshot } from './inbox';
+import type { RemoteScheduleFrequency } from './schedule-human';
+import type { EffectiveAclView } from './types';
 
 export const WORKSPACE_CACHE_TTL_MS = 30 * 24 * 60 * 60 * 1000;
-export const MAX_CACHED_SESSIONS = 3;
+export const MAX_CACHED_SESSIONS = 8;
+export const MAX_CACHED_GROUP_SESSIONS = 4;
+export const MAX_CACHED_CONVERSATIONS_PER_BOT = 10;
 export const MAX_CACHED_MESSAGES_PER_SESSION = 30;
-const KEY_PREFIX = 'tidehand:workspace-frame:v1:';
-const META_KEY_PREFIX = 'tidehand:workspace-meta:v2:';
-const PAGES_KEY_PREFIX = 'tidehand:workspace-pages:v2:';
+export const MAX_META_CACHE_BYTES = 512 * 1024;
+export const MAX_PAGES_CACHE_BYTES = 2 * 1024 * 1024;
+
+export const LEGACY_FRAME_KEY_PREFIX = 'tidehand:workspace-frame:v1:';
+export const WORKSPACE_META_KEY_PREFIX = 'tidehand:workspace-meta:v2:';
+export const WORKSPACE_PAGES_KEY_PREFIX = 'tidehand:workspace-pages:v2:';
+
+const MAX_INBOX_CACHED_ITEMS = 60;
+const MAX_INBOX_CACHED_UNREAD = 40;
+const MAX_INBOX_CACHED_RESOLVED = 20;
+
+const SENSITIVE_PAYLOAD_KEYS = new Set([
+  'rawarguments',
+  'arguments',
+  'args',
+  'toolinput',
+  'input',
+  'command',
+  'cmd',
+  'env',
+  'secret',
+  'token',
+  'accesstoken',
+  'refreshtoken',
+  'apikey',
+  'password',
+  'cookie',
+  'authorization',
+  'headers',
+  'body',
+  'content',
+  'patch',
+  'diff',
+  'raw',
+]);
 
 export interface KeyValueStorage {
   getItem(key: string): Promise<string | null> | string | null;
   setItem(key: string, value: string): Promise<void> | void;
   removeItem(key: string): Promise<void> | void;
+  listKeys?(): Promise<string[]> | string[];
 }
 
 export interface CachedBotSkeleton {
@@ -30,6 +76,54 @@ export interface CachedBotSkeleton {
   avatarColor?: string;
   avatar?: EntityAvatarConfig;
   updatedAt?: number;
+  groupId?: string;
+  archived?: boolean;
+  permissionPolicy?: 'ask' | 'workspace_auto' | 'trusted';
+  dedicatedPrincipalId?: string;
+  version?: number;
+}
+
+export interface CachedBotGroup {
+  id: string;
+  version: number;
+  name: string;
+  order: number;
+}
+
+export interface CachedFlowGroup {
+  id: string;
+  version: number;
+  name: string;
+  order: number;
+  createdAt?: number;
+  updatedAt?: number;
+}
+
+export interface CachedSidebarItemRef {
+  kind: 'bot' | 'group' | 'flow';
+  id: string;
+}
+
+export interface CachedSidebarPrefs {
+  id: string;
+  version: number;
+  sortMode: 'recent' | 'manual';
+  pins: CachedSidebarItemRef[];
+  itemOrder: CachedSidebarItemRef[];
+}
+
+export interface CachedGroupChatSkeleton {
+  id: string;
+  version: number;
+  name: string;
+  summary?: string;
+  groupId?: string;
+  memberBotIds: string[];
+  leadBotId: string;
+  defaultResponder: 'lead' | 'mentions_only' | 'auto';
+  archived?: boolean;
+  lastActivityAt?: number;
+  updatedAt?: number;
 }
 
 export interface CachedFlowSkeleton {
@@ -39,6 +133,53 @@ export interface CachedFlowSkeleton {
   avatar?: EntityAvatarConfig;
   scheduleSummary?: string;
   updatedAt?: number;
+  groupId?: string;
+  archived?: boolean;
+  paused?: boolean;
+  stepsCount?: number;
+  hasInputs?: boolean;
+  latestRunStatus?: string;
+  version?: number;
+}
+
+export interface CachedScheduleSkeleton {
+  id: string;
+  version?: number;
+  name?: string;
+  mode: 'bot' | 'flow';
+  targetId?: string;
+  frequency?: RemoteScheduleFrequency;
+  date?: string;
+  time?: string;
+  weekday?: number;
+  minute?: number;
+  dayOfMonth?: number;
+  intervalMinutes?: number;
+  cronExpr?: string;
+  timeZone?: string;
+  enabled: boolean;
+  nextAt?: number;
+  humanLabel?: string;
+  lastOutcome?: string;
+}
+
+export interface CachedHostMeta {
+  effectiveAcl?: EffectiveAclView;
+  hostCapabilities?: string[];
+  hostVersion?: string;
+  hostCommit?: string;
+  platform?: string;
+  botCount?: number;
+  flowCount?: number;
+}
+
+export interface CachedConversationMeta {
+  id: string;
+  botId: string;
+  title: string;
+  updatedAt?: number;
+  pinned?: boolean;
+  archived?: boolean;
 }
 
 export interface CachedSessionSnapshot {
@@ -50,51 +191,574 @@ export interface CachedSessionSnapshot {
   messages: Array<{ id: string; role: 'user' | 'assistant'; text: string; createdAt: number }>;
 }
 
-export interface WorkspaceFrameDocument {
-  v: 1;
+export interface CachedGroupSessionSnapshot {
+  groupChatId: string;
+  sessionId: string;
+  title?: string;
+  updatedAt: number;
+  messages: Array<{
+    id: string;
+    seq: number;
+    sender: {
+      kind: 'user' | 'bot' | 'system';
+      botId?: string;
+      displayName: string;
+    };
+    text: string;
+    createdAt: number;
+  }>;
+}
+
+export interface WorkspaceMetaSnapshot {
   hostId: string;
   savedAt: number;
   writeId?: string;
   bots: CachedBotSkeleton[];
+  botGroups: CachedBotGroup[];
+  flowGroups: CachedFlowGroup[];
+  sidebarPrefs: CachedSidebarPrefs | null;
+  groupChats: CachedGroupChatSkeleton[];
   flows: CachedFlowSkeleton[];
+  schedules: CachedScheduleSkeleton[];
+  hostMeta: CachedHostMeta | null;
+  inboxSnapshot: UnifiedInboxSnapshot | null;
+}
+
+export interface WorkspacePagesSnapshot {
+  hostId: string;
+  savedAt: number;
+  writeId?: string;
+  conversationsByBot: Record<string, CachedConversationMeta[]>;
   recentSessions: CachedSessionSnapshot[];
+  recentGroupSessions: CachedGroupSessionSnapshot[];
+}
+
+export interface WorkspaceFrameDocument extends WorkspaceMetaSnapshot {
+  v: 1;
+  conversationsByBot: Record<string, CachedConversationMeta[]>;
+  recentSessions: CachedSessionSnapshot[];
+  recentGroupSessions: CachedGroupSessionSnapshot[];
+}
+
+export interface WorkspaceMetaPatch {
+  bots?: CachedBotSkeleton[];
+  botGroups?: CachedBotGroup[];
+  flowGroups?: CachedFlowGroup[];
+  sidebarPrefs?: CachedSidebarPrefs | null;
+  groupChats?: CachedGroupChatSkeleton[];
+  flows?: CachedFlowSkeleton[];
+  schedules?: CachedScheduleSkeleton[];
+  hostMeta?: CachedHostMeta | null;
+  inboxSnapshot?: UnifiedInboxSnapshot | null;
 }
 
 interface WorkspaceMetaDocument {
   v: 2;
+  schemaRev?: 3;
   hostId: string;
   savedAt: number;
   writeId: string;
   bots: CachedBotSkeleton[];
+  botGroups?: CachedBotGroup[];
+  flowGroups?: CachedFlowGroup[];
+  sidebarPrefs?: CachedSidebarPrefs | null;
+  groupChats?: CachedGroupChatSkeleton[];
   flows: CachedFlowSkeleton[];
+  schedules?: CachedScheduleSkeleton[];
+  hostMeta?: CachedHostMeta | null;
+  inboxSnapshot?: UnifiedInboxSnapshot | null;
 }
 
 interface WorkspacePagesDocument {
   v: 2;
+  schemaRev?: 3;
   hostId: string;
   savedAt: number;
   writeId: string;
+  conversationsByBot?: Record<string, CachedConversationMeta[]>;
   recentSessions: CachedSessionSnapshot[];
+  recentGroupSessions?: CachedGroupSessionSnapshot[];
+}
+
+/** Counts exact UTF-8 byte length without relying on global TextEncoder/Blob availability. */
+export function utf8ByteLength(value: string): number {
+  let bytes = 0;
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.codePointAt(i) ?? 0;
+    if (code > 0xffff) i += 1;
+    bytes += code <= 0x7f ? 1 : code <= 0x7ff ? 2 : code <= 0xffff ? 3 : 4;
+  }
+  return bytes;
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
+
+function trimString(value: unknown, maxLen: number): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  return value.length > maxLen ? value.slice(0, maxLen) : value;
+}
+
+function sanitizeInboxPayload(payload: Record<string, unknown>, depth = 0): Record<string, unknown> {
+  if (depth > 2) return {};
+  const out: Record<string, unknown> = {};
+  for (const [key, val] of Object.entries(payload)) {
+    if (SENSITIVE_PAYLOAD_KEYS.has(key.toLowerCase())) continue;
+    if (typeof val === 'string') {
+      out[key] = val.slice(0, 240);
+    } else if (typeof val === 'number' || typeof val === 'boolean' || val === null) {
+      out[key] = val;
+    } else if (Array.isArray(val)) {
+      const safeArr = val
+        .slice(0, 12)
+        .filter((entry) => typeof entry === 'string' || typeof entry === 'number' || typeof entry === 'boolean')
+        .map((entry) => (typeof entry === 'string' ? entry.slice(0, 120) : entry));
+      if (safeArr.length > 0) out[key] = safeArr;
+    } else if (isPlainRecord(val)) {
+      const nested = sanitizeInboxPayload(val, depth + 1);
+      if (Object.keys(nested).length > 0) out[key] = nested;
+    }
+  }
+  return out;
+}
+
+/**
+ * Produces a privacy-safe, size-bounded copy of a UnifiedInboxSnapshot for offline display,
+ * stripping high-sensitivity tool arguments and capping list lengths.
+ */
+export function sanitizeInboxSnapshotForCache(
+  snapshot: UnifiedInboxSnapshot | null | undefined,
+  limits?: { items?: number; unread?: number; resolved?: number },
+): UnifiedInboxSnapshot | null {
+  if (!snapshot || typeof snapshot !== 'object' || !snapshot.counts) return null;
+  const maxItems = limits?.items ?? MAX_INBOX_CACHED_ITEMS;
+  const maxUnread = limits?.unread ?? MAX_INBOX_CACHED_UNREAD;
+  const maxResolved = limits?.resolved ?? MAX_INBOX_CACHED_RESOLVED;
+
+  const sanitizeItem = (item: UnifiedInboxItem): UnifiedInboxItem => ({
+    id: item.id,
+    kind: item.kind,
+    group: item.group,
+    ref: item.ref,
+    ...(typeof item.version === 'number' ? { version: item.version } : {}),
+    createdAt: item.createdAt,
+    updatedAt: item.updatedAt,
+    ...(typeof item.expiresAt === 'number' ? { expiresAt: item.expiresAt } : {}),
+    fingerprint: item.fingerprint,
+    availability: item.availability,
+    blocking: Boolean(item.blocking),
+    batchActions: Array.isArray(item.batchActions) ? [...item.batchActions] : [],
+    entity: {
+      kind: item.entity.kind,
+      id: item.entity.id,
+      name: item.entity.name.slice(0, 100),
+      ...(item.entity.sessionId ? { sessionId: item.entity.sessionId } : {}),
+      ...(item.entity.sessionTitle ? { sessionTitle: item.entity.sessionTitle.slice(0, 120) } : {}),
+      ...(item.entity.runId ? { runId: item.entity.runId } : {}),
+      ...(item.entity.hostId ? { hostId: item.entity.hostId } : {}),
+      ...(item.entity.hostAlias ? { hostAlias: item.entity.hostAlias.slice(0, 80) } : {}),
+    },
+    title: item.title.slice(0, 160),
+    summary: item.summary.slice(0, 240),
+    payload: isPlainRecord(item.payload) ? sanitizeInboxPayload(item.payload) : {},
+  });
+
+  return {
+    schemaVersion: snapshot.schemaVersion,
+    revision: snapshot.revision,
+    generatedAt: snapshot.generatedAt,
+    counts: {
+      decide: snapshot.counts.decide ?? 0,
+      fix: snapshot.counts.fix ?? 0,
+      suggest: snapshot.counts.suggest ?? 0,
+      actionable: snapshot.counts.actionable ?? 0,
+      totalPending: snapshot.counts.totalPending ?? 0,
+      unread: snapshot.counts.unread ?? 0,
+    },
+    items: Array.isArray(snapshot.items) ? snapshot.items.slice(0, maxItems).map(sanitizeItem) : [],
+    unreadConversations: Array.isArray(snapshot.unreadConversations)
+      ? snapshot.unreadConversations.slice(0, maxUnread).map((u) => ({
+          id: u.id,
+          entityKind: u.entityKind,
+          entityId: u.entityId,
+          entityName: u.entityName.slice(0, 100),
+          sessionId: u.sessionId,
+          sessionTitle: u.sessionTitle.slice(0, 120),
+          lastMessageAt: u.lastMessageAt,
+          preview: u.preview.slice(0, 200),
+          unreadCount: u.unreadCount,
+          ...(u.hostId ? { hostId: u.hostId } : {}),
+          ...(u.hostAlias ? { hostAlias: u.hostAlias.slice(0, 80) } : {}),
+        }))
+      : [],
+    resolved: Array.isArray(snapshot.resolved)
+      ? snapshot.resolved.slice(0, maxResolved).map((r) => ({
+          id: r.id,
+          kind: r.kind,
+          ref: r.ref,
+          status: r.status,
+          title: r.title.slice(0, 160),
+          ...(r.summary ? { summary: r.summary.slice(0, 200) } : {}),
+          entity: {
+            kind: r.entity.kind,
+            id: r.entity.id,
+            name: r.entity.name.slice(0, 100),
+            ...(r.entity.sessionId ? { sessionId: r.entity.sessionId } : {}),
+            ...(r.entity.runId ? { runId: r.entity.runId } : {}),
+          },
+          resolvedAt: r.resolvedAt,
+          restorable: Boolean(r.restorable),
+        }))
+      : [],
+    ...(Array.isArray(snapshot.degradedSources) && snapshot.degradedSources.length > 0
+      ? { degradedSources: snapshot.degradedSources.slice(0, 12) }
+      : {}),
+    ...(snapshot.truncated ? { truncated: true } : {}),
+  };
+}
+
+function sanitizeBots(bots: readonly CachedBotSkeleton[]): CachedBotSkeleton[] {
+  return bots
+    .filter((b) => Boolean(b && typeof b.id === 'string' && typeof b.name === 'string'))
+    .map((b) => ({
+      id: b.id,
+      name: b.name.slice(0, 100),
+      ...(b.role ? { role: b.role.slice(0, 120) } : {}),
+      ...(b.summary ? { summary: b.summary.slice(0, 160) } : {}),
+      ...(b.workspaceLabel ? { workspaceLabel: b.workspaceLabel.slice(0, 80) } : {}),
+      ...(typeof b.hasWorkspace === 'boolean' ? { hasWorkspace: b.hasWorkspace } : {}),
+      ...(b.avatarColor ? { avatarColor: b.avatarColor } : {}),
+      ...(b.avatar ? { avatar: b.avatar } : {}),
+      ...(typeof b.updatedAt === 'number' ? { updatedAt: b.updatedAt } : {}),
+      ...(typeof b.groupId === 'string' && b.groupId ? { groupId: b.groupId } : {}),
+      ...(typeof b.archived === 'boolean' ? { archived: b.archived } : {}),
+      ...(b.permissionPolicy ? { permissionPolicy: b.permissionPolicy } : {}),
+      ...(typeof b.dedicatedPrincipalId === 'string' && b.dedicatedPrincipalId
+        ? { dedicatedPrincipalId: b.dedicatedPrincipalId }
+        : {}),
+      ...(typeof b.version === 'number' ? { version: b.version } : {}),
+    }));
+}
+
+function sanitizeBotGroups(groups: readonly CachedBotGroup[]): CachedBotGroup[] {
+  return groups
+    .filter((g) => Boolean(g && typeof g.id === 'string' && typeof g.name === 'string'))
+    .map((g) => ({
+      id: g.id,
+      version: typeof g.version === 'number' ? g.version : 1,
+      name: g.name.slice(0, 100),
+      order: typeof g.order === 'number' ? g.order : 0,
+    }));
+}
+
+function sanitizeFlowGroups(groups: readonly CachedFlowGroup[]): CachedFlowGroup[] {
+  return groups
+    .filter((g) => Boolean(g && typeof g.id === 'string' && typeof g.name === 'string'))
+    .map((g) => ({
+      id: g.id,
+      version: typeof g.version === 'number' ? g.version : 1,
+      name: g.name.slice(0, 100),
+      order: typeof g.order === 'number' ? g.order : 0,
+      ...(typeof g.createdAt === 'number' ? { createdAt: g.createdAt } : {}),
+      ...(typeof g.updatedAt === 'number' ? { updatedAt: g.updatedAt } : {}),
+    }));
+}
+
+function sanitizeSidebarItemRefs(refs: readonly CachedSidebarItemRef[] | undefined): CachedSidebarItemRef[] {
+  if (!Array.isArray(refs)) return [];
+  const out: CachedSidebarItemRef[] = [];
+  for (const ref of refs) {
+    if (
+      ref &&
+      typeof ref.id === 'string' &&
+      ref.id &&
+      (ref.kind === 'bot' || ref.kind === 'group' || ref.kind === 'flow')
+    ) {
+      out.push({ kind: ref.kind, id: ref.id });
+    }
+  }
+  return out;
+}
+
+function sanitizeSidebarPrefs(prefs: CachedSidebarPrefs | null | undefined): CachedSidebarPrefs | null {
+  if (!prefs || typeof prefs !== 'object') return null;
+  return {
+    id: typeof prefs.id === 'string' ? prefs.id : 'default',
+    version: typeof prefs.version === 'number' ? prefs.version : 1,
+    sortMode: prefs.sortMode === 'manual' ? 'manual' : 'recent',
+    pins: sanitizeSidebarItemRefs(prefs.pins),
+    itemOrder: sanitizeSidebarItemRefs(prefs.itemOrder),
+  };
+}
+
+function sanitizeGroupChats(chats: readonly CachedGroupChatSkeleton[]): CachedGroupChatSkeleton[] {
+  return chats
+    .filter((gc) => Boolean(gc && typeof gc.id === 'string' && typeof gc.name === 'string'))
+    .map((gc) => ({
+      id: gc.id,
+      version: typeof gc.version === 'number' ? gc.version : 1,
+      name: gc.name.slice(0, 100),
+      ...(gc.summary ? { summary: gc.summary.slice(0, 160) } : {}),
+      ...(typeof gc.groupId === 'string' && gc.groupId ? { groupId: gc.groupId } : {}),
+      memberBotIds: Array.isArray(gc.memberBotIds)
+        ? gc.memberBotIds.filter((id): id is string => typeof id === 'string' && id.length > 0)
+        : [],
+      leadBotId: typeof gc.leadBotId === 'string' ? gc.leadBotId : '',
+      defaultResponder:
+        gc.defaultResponder === 'mentions_only' || gc.defaultResponder === 'auto' ? gc.defaultResponder : 'lead',
+      ...(typeof gc.archived === 'boolean' ? { archived: gc.archived } : {}),
+      ...(typeof gc.lastActivityAt === 'number' ? { lastActivityAt: gc.lastActivityAt } : {}),
+      ...(typeof gc.updatedAt === 'number' ? { updatedAt: gc.updatedAt } : {}),
+    }));
+}
+
+function sanitizeFlows(flows: readonly CachedFlowSkeleton[]): CachedFlowSkeleton[] {
+  return flows
+    .filter((f) => Boolean(f && typeof f.id === 'string' && typeof f.name === 'string'))
+    .map((f) => ({
+      id: f.id,
+      name: f.name.slice(0, 100),
+      ...(f.goal ? { goal: f.goal.slice(0, 160) } : {}),
+      ...(f.avatar ? { avatar: f.avatar } : {}),
+      ...(f.scheduleSummary ? { scheduleSummary: f.scheduleSummary.slice(0, 120) } : {}),
+      ...(typeof f.updatedAt === 'number' ? { updatedAt: f.updatedAt } : {}),
+      ...(typeof f.groupId === 'string' && f.groupId ? { groupId: f.groupId } : {}),
+      ...(typeof f.archived === 'boolean' ? { archived: f.archived } : {}),
+      ...(typeof f.paused === 'boolean' ? { paused: f.paused } : {}),
+      ...(typeof f.stepsCount === 'number' ? { stepsCount: f.stepsCount } : {}),
+      ...(typeof f.hasInputs === 'boolean' ? { hasInputs: f.hasInputs } : {}),
+      ...(f.latestRunStatus ? { latestRunStatus: f.latestRunStatus.slice(0, 40) } : {}),
+      ...(typeof f.version === 'number' ? { version: f.version } : {}),
+    }));
+}
+
+function sanitizeSchedules(schedules: readonly CachedScheduleSkeleton[]): CachedScheduleSkeleton[] {
+  return schedules
+    .filter((s) => Boolean(s && typeof s.id === 'string'))
+    .map((s) => ({
+      id: s.id,
+      ...(typeof s.version === 'number' ? { version: s.version } : {}),
+      ...(s.name ? { name: s.name.slice(0, 100) } : {}),
+      mode: s.mode === 'bot' ? 'bot' : 'flow',
+      ...(s.targetId ? { targetId: s.targetId } : {}),
+      ...(s.frequency ? { frequency: s.frequency } : {}),
+      ...(s.date ? { date: s.date.slice(0, 32) } : {}),
+      ...(s.time ? { time: s.time.slice(0, 16) } : {}),
+      ...(typeof s.weekday === 'number' ? { weekday: s.weekday } : {}),
+      ...(typeof s.minute === 'number' ? { minute: s.minute } : {}),
+      ...(typeof s.dayOfMonth === 'number' ? { dayOfMonth: s.dayOfMonth } : {}),
+      ...(typeof s.intervalMinutes === 'number' ? { intervalMinutes: s.intervalMinutes } : {}),
+      ...(s.cronExpr ? { cronExpr: s.cronExpr.slice(0, 80) } : {}),
+      ...(s.timeZone ? { timeZone: s.timeZone.slice(0, 64) } : {}),
+      enabled: Boolean(s.enabled),
+      ...(typeof s.nextAt === 'number' ? { nextAt: s.nextAt } : {}),
+      ...(s.humanLabel ? { humanLabel: s.humanLabel.slice(0, 120) } : {}),
+      ...(s.lastOutcome ? { lastOutcome: s.lastOutcome.slice(0, 60) } : {}),
+    }));
+}
+
+function sanitizeHostMeta(meta: CachedHostMeta | null | undefined): CachedHostMeta | null {
+  if (!meta || typeof meta !== 'object') return null;
+  return {
+    ...(meta.effectiveAcl ? { effectiveAcl: meta.effectiveAcl } : {}),
+    ...(Array.isArray(meta.hostCapabilities)
+      ? { hostCapabilities: meta.hostCapabilities.filter((c): c is string => typeof c === 'string') }
+      : {}),
+    ...(trimString(meta.hostVersion, 40) ? { hostVersion: trimString(meta.hostVersion, 40) } : {}),
+    ...(trimString(meta.hostCommit, 40) ? { hostCommit: trimString(meta.hostCommit, 40) } : {}),
+    ...(trimString(meta.platform, 40) ? { platform: trimString(meta.platform, 40) } : {}),
+    ...(typeof meta.botCount === 'number' ? { botCount: meta.botCount } : {}),
+    ...(typeof meta.flowCount === 'number' ? { flowCount: meta.flowCount } : {}),
+  };
+}
+
+function sanitizeConversationsByBot(
+  raw: Record<string, CachedConversationMeta[]> | undefined,
+): Record<string, CachedConversationMeta[]> {
+  if (!raw || typeof raw !== 'object') return {};
+  const out: Record<string, CachedConversationMeta[]> = {};
+  for (const [botId, list] of Object.entries(raw)) {
+    if (!botId || !Array.isArray(list)) continue;
+    const cleaned = list
+      .filter((c) => Boolean(c && typeof c.id === 'string'))
+      .slice(0, MAX_CACHED_CONVERSATIONS_PER_BOT)
+      .map((c) => ({
+        id: c.id,
+        botId,
+        title: (c.title || 'Session').slice(0, 120),
+        ...(typeof c.updatedAt === 'number' ? { updatedAt: c.updatedAt } : {}),
+        ...(typeof c.pinned === 'boolean' ? { pinned: c.pinned } : {}),
+        ...(typeof c.archived === 'boolean' ? { archived: c.archived } : {}),
+      }));
+    if (cleaned.length > 0) out[botId] = cleaned;
+  }
+  return out;
+}
+
+function parseMetaDocument(
+  raw: string | null,
+  hostId: string,
+  nowMs: number,
+): {
+  expired?: boolean;
+  snapshot: WorkspaceMetaSnapshot | null;
+} {
+  if (!raw) return { snapshot: null };
+  try {
+    const parsed = JSON.parse(raw) as Partial<WorkspaceMetaDocument>;
+    if (parsed?.v === 2 && parsed.hostId === hostId && typeof parsed.savedAt === 'number') {
+      if (nowMs - parsed.savedAt > WORKSPACE_CACHE_TTL_MS) {
+        return { expired: true, snapshot: null };
+      }
+      return {
+        snapshot: {
+          hostId: parsed.hostId,
+          savedAt: parsed.savedAt,
+          ...(parsed.writeId ? { writeId: parsed.writeId } : {}),
+          bots: Array.isArray(parsed.bots) ? sanitizeBots(parsed.bots) : [],
+          botGroups: Array.isArray(parsed.botGroups) ? sanitizeBotGroups(parsed.botGroups) : [],
+          flowGroups: Array.isArray(parsed.flowGroups) ? sanitizeFlowGroups(parsed.flowGroups) : [],
+          sidebarPrefs: sanitizeSidebarPrefs(parsed.sidebarPrefs),
+          groupChats: Array.isArray(parsed.groupChats) ? sanitizeGroupChats(parsed.groupChats) : [],
+          flows: Array.isArray(parsed.flows) ? sanitizeFlows(parsed.flows) : [],
+          schedules: Array.isArray(parsed.schedules) ? sanitizeSchedules(parsed.schedules) : [],
+          hostMeta: sanitizeHostMeta(parsed.hostMeta),
+          inboxSnapshot: sanitizeInboxSnapshotForCache(parsed.inboxSnapshot),
+        },
+      };
+    }
+  } catch {
+    // Fall through to null.
+  }
+  return { snapshot: null };
+}
+
+function parsePagesDocument(
+  raw: string | null,
+  hostId: string,
+  nowMs: number,
+): {
+  expired?: boolean;
+  snapshot: WorkspacePagesSnapshot | null;
+} {
+  if (!raw) return { snapshot: null };
+  try {
+    const parsed = JSON.parse(raw) as Partial<WorkspacePagesDocument>;
+    if (parsed?.v === 2 && parsed.hostId === hostId && typeof parsed.savedAt === 'number') {
+      if (nowMs - parsed.savedAt > WORKSPACE_CACHE_TTL_MS) {
+        return { expired: true, snapshot: null };
+      }
+      return {
+        snapshot: {
+          hostId: parsed.hostId,
+          savedAt: parsed.savedAt,
+          ...(parsed.writeId ? { writeId: parsed.writeId } : {}),
+          conversationsByBot: sanitizeConversationsByBot(parsed.conversationsByBot),
+          recentSessions: Array.isArray(parsed.recentSessions) ? parsed.recentSessions : [],
+          recentGroupSessions: Array.isArray(parsed.recentGroupSessions) ? parsed.recentGroupSessions : [],
+        },
+      };
+    }
+  } catch {
+    // Corrupt pages file returns null without disturbing metadata.
+  }
+  return { snapshot: null };
+}
+
+function serializeMetaWithBudget(doc: WorkspaceMetaDocument): string {
+  let serialized = JSON.stringify(doc);
+  if (utf8ByteLength(serialized) <= MAX_META_CACHE_BYTES) return serialized;
+
+  // Step 1: trim inbox snapshot lists.
+  if (doc.inboxSnapshot) {
+    const shrunkInbox: WorkspaceMetaDocument = {
+      ...doc,
+      inboxSnapshot: sanitizeInboxSnapshotForCache(doc.inboxSnapshot, { items: 20, unread: 15, resolved: 0 }),
+    };
+    serialized = JSON.stringify(shrunkInbox);
+    if (utf8ByteLength(serialized) <= MAX_META_CACHE_BYTES) return serialized;
+
+    // Step 2: drop inbox items completely while keeping core workspace lists + groups.
+    const noInbox: WorkspaceMetaDocument = { ...doc, inboxSnapshot: null };
+    serialized = JSON.stringify(noInbox);
+    if (utf8ByteLength(serialized) <= MAX_META_CACHE_BYTES) return serialized;
+    doc = noInbox;
+  }
+
+  // Step 3: drop optional summaries/goals to preserve structural roster & groups.
+  const minimal: WorkspaceMetaDocument = {
+    ...doc,
+    bots: doc.bots.map(({ summary: _s, role: _r, ...rest }) => rest),
+    flows: doc.flows.map(({ goal: _g, scheduleSummary: _sc, ...rest }) => rest),
+    schedules: (doc.schedules ?? []).slice(0, 50),
+  };
+  return JSON.stringify(minimal);
+}
+
+function serializePagesWithBudget(doc: WorkspacePagesDocument): string {
+  let current: WorkspacePagesDocument = doc;
+  let serialized = JSON.stringify(current);
+  if (utf8ByteLength(serialized) <= MAX_PAGES_CACHE_BYTES) return serialized;
+
+  const shrinkLimits: ReadonlyArray<{ sessions: number; groupSessions: number; messages: number }> = [
+    { sessions: MAX_CACHED_SESSIONS, groupSessions: MAX_CACHED_GROUP_SESSIONS, messages: 15 },
+    { sessions: 4, groupSessions: 2, messages: 15 },
+    { sessions: 2, groupSessions: 1, messages: 10 },
+  ];
+  for (const step of shrinkLimits) {
+    current = {
+      ...doc,
+      recentSessions: doc.recentSessions
+        .slice(0, step.sessions)
+        .map((s) => ({ ...s, messages: s.messages.slice(-step.messages) })),
+      recentGroupSessions: (doc.recentGroupSessions ?? [])
+        .slice(0, step.groupSessions)
+        .map((s) => ({ ...s, messages: s.messages.slice(-step.messages) })),
+    };
+    serialized = JSON.stringify(current);
+    if (utf8ByteLength(serialized) <= MAX_PAGES_CACHE_BYTES) return serialized;
+  }
+
+  // Final fallback: keep conversation lists only.
+  return JSON.stringify({
+    ...doc,
+    recentSessions: [],
+    recentGroupSessions: [],
+  });
+}
+
+function extractHostIdFromCacheKey(key: string): string | null {
+  if (key.startsWith(WORKSPACE_META_KEY_PREFIX)) return key.slice(WORKSPACE_META_KEY_PREFIX.length);
+  if (key.startsWith(WORKSPACE_PAGES_KEY_PREFIX)) return key.slice(WORKSPACE_PAGES_KEY_PREFIX.length);
+  if (key.startsWith(LEGACY_FRAME_KEY_PREFIX)) return key.slice(LEGACY_FRAME_KEY_PREFIX.length);
+  return null;
 }
 
 export class WorkspaceFrameCache {
   private writeCounter = 0;
+  private readonly pagesStorage: KeyValueStorage;
+  private readonly queues = new Map<string, Promise<unknown>>();
+  private readonly writeEpochByHost = new Map<string, number>();
 
   constructor(
     private readonly storage: KeyValueStorage,
     private readonly now: () => number = Date.now,
-  ) {}
+    pagesStorage?: KeyValueStorage,
+  ) {
+    this.pagesStorage = pagesStorage ?? storage;
+  }
 
   private key(hostId: string): string {
-    return `${KEY_PREFIX}${hostId}`;
+    return `${LEGACY_FRAME_KEY_PREFIX}${hostId}`;
   }
 
   private metaKey(hostId: string): string {
-    return `${META_KEY_PREFIX}${hostId}`;
+    return `${WORKSPACE_META_KEY_PREFIX}${hostId}`;
   }
 
   private pagesKey(hostId: string): string {
-    return `${PAGES_KEY_PREFIX}${hostId}`;
+    return `${WORKSPACE_PAGES_KEY_PREFIX}${hostId}`;
   }
 
   private nextWriteId(): string {
@@ -102,46 +766,38 @@ export class WorkspaceFrameCache {
     return `${this.now()}-${this.writeCounter}`;
   }
 
-  /**
-   * Fast cold-start read that decrypts only the lightweight metadata file (BOT/Flow lists)
-   * without waiting to decode larger cached message pages.
-   */
-  async readSkeletonFast(
-    hostId: string,
-  ): Promise<Pick<WorkspaceFrameDocument, 'hostId' | 'savedAt' | 'bots' | 'flows' | 'writeId'> | null> {
-    const rawMeta = await this.storage.getItem(this.metaKey(hostId));
-    if (rawMeta) {
-      try {
-        const parsed = JSON.parse(rawMeta) as Partial<WorkspaceMetaDocument>;
-        if (parsed?.v === 2 && parsed.hostId === hostId && typeof parsed.savedAt === 'number') {
-          if (this.now() - parsed.savedAt > WORKSPACE_CACHE_TTL_MS) {
-            await this.wipeHost(hostId);
-            return null;
-          }
-          return {
-            hostId: parsed.hostId,
-            savedAt: parsed.savedAt,
-            writeId: parsed.writeId,
-            bots: Array.isArray(parsed.bots) ? parsed.bots : [],
-            flows: Array.isArray(parsed.flows) ? parsed.flows : [],
-          };
-        }
-      } catch {
-        // Fall through to legacy v1 single-key cache.
-      }
-    }
-    const legacy = await this.readLegacyV1(hostId);
-    if (!legacy) return null;
-    return {
-      hostId: legacy.hostId,
-      savedAt: legacy.savedAt,
-      bots: legacy.bots,
-      flows: legacy.flows,
-    };
+  private getHostEpoch(hostId: string): number {
+    return this.writeEpochByHost.get(hostId) ?? 0;
   }
 
-  private async readLegacyV1(hostId: string): Promise<WorkspaceFrameDocument | null> {
-    const raw = await this.storage.getItem(this.key(hostId));
+  /**
+   * Immediately advances the write-epoch fence for `hostId` so any in-flight
+   * async persist scheduled before a wipe/revocation becomes a no-op.
+   */
+  invalidateHost(hostId: string): number {
+    const next = this.getHostEpoch(hostId) + 1;
+    this.writeEpochByHost.set(hostId, next);
+    return next;
+  }
+
+  private inOrder<T>(hostId: string, operation: () => Promise<T>): Promise<T> {
+    const prev = this.queues.get(hostId) ?? Promise.resolve();
+    const next = prev.then(operation, operation);
+    const tail = next.catch(() => undefined);
+    this.queues.set(hostId, tail);
+    void tail.then(() => {
+      if (this.queues.get(hostId) === tail) {
+        this.queues.delete(hostId);
+      }
+    });
+    return next;
+  }
+
+  private async readLegacyV1(
+    hostId: string,
+    source: KeyValueStorage = this.storage,
+  ): Promise<WorkspaceFrameDocument | null> {
+    const raw = await Promise.resolve(source.getItem(this.key(hostId)));
     if (!raw) return null;
     try {
       const parsed = JSON.parse(raw) as Partial<WorkspaceFrameDocument> & { tasks?: CachedFlowSkeleton[] };
@@ -149,133 +805,379 @@ export class WorkspaceFrameCache {
         return null;
       }
       if (this.now() - parsed.savedAt > WORKSPACE_CACHE_TTL_MS) {
-        await this.wipeHost(hostId);
+        await this.wipeHostUnlocked(hostId);
         return null;
       }
       return {
         v: 1,
         hostId: parsed.hostId,
         savedAt: parsed.savedAt,
-        bots: Array.isArray(parsed.bots) ? parsed.bots : [],
-        flows: Array.isArray(parsed.flows) ? parsed.flows : Array.isArray(parsed.tasks) ? parsed.tasks : [],
+        bots: Array.isArray(parsed.bots) ? sanitizeBots(parsed.bots) : [],
+        botGroups: [],
+        flowGroups: [],
+        sidebarPrefs: null,
+        groupChats: [],
+        flows: Array.isArray(parsed.flows)
+          ? sanitizeFlows(parsed.flows)
+          : Array.isArray(parsed.tasks)
+            ? sanitizeFlows(parsed.tasks)
+            : [],
+        schedules: [],
+        hostMeta: null,
+        inboxSnapshot: null,
+        conversationsByBot: {},
         recentSessions: Array.isArray(parsed.recentSessions) ? parsed.recentSessions : [],
+        recentGroupSessions: [],
       };
     } catch {
       return null;
     }
   }
 
-  async read(hostId: string): Promise<WorkspaceFrameDocument | null> {
-    const meta = await this.readSkeletonFast(hostId);
-    if (!meta) return null;
-    let recentSessions: CachedSessionSnapshot[] = [];
-    const rawPages = await this.storage.getItem(this.pagesKey(hostId));
-    if (rawPages) {
-      try {
-        const parsed = JSON.parse(rawPages) as Partial<WorkspacePagesDocument>;
-        if (parsed?.v === 2 && parsed.hostId === hostId && Array.isArray(parsed.recentSessions)) {
-          recentSessions = parsed.recentSessions;
-        }
-      } catch {
-        // Corrupt pages file still preserves fast metadata skeleton.
-      }
-    } else {
-      const legacy = await this.readLegacyV1(hostId);
-      if (legacy) recentSessions = legacy.recentSessions;
+  private async readMetaUnlocked(hostId: string): Promise<WorkspaceMetaSnapshot | null> {
+    const rawMeta = await Promise.resolve(this.storage.getItem(this.metaKey(hostId)));
+    const parsed = parseMetaDocument(rawMeta, hostId, this.now());
+    if (parsed.expired) {
+      await this.wipeHostUnlocked(hostId);
+      return null;
     }
+    if (parsed.snapshot) return parsed.snapshot;
+    const legacy = await this.readLegacyV1(hostId, this.storage);
+    if (!legacy) return null;
     return {
-      v: 1,
-      hostId: meta.hostId,
-      savedAt: meta.savedAt,
-      ...(meta.writeId ? { writeId: meta.writeId } : {}),
-      bots: meta.bots,
-      flows: meta.flows,
-      recentSessions,
+      hostId: legacy.hostId,
+      savedAt: legacy.savedAt,
+      bots: legacy.bots,
+      botGroups: legacy.botGroups,
+      flowGroups: legacy.flowGroups,
+      sidebarPrefs: legacy.sidebarPrefs,
+      groupChats: legacy.groupChats,
+      flows: legacy.flows,
+      schedules: legacy.schedules,
+      hostMeta: legacy.hostMeta,
+      inboxSnapshot: legacy.inboxSnapshot,
     };
   }
 
-  async saveSkeleton(
-    hostId: string,
-    patch: { bots?: CachedBotSkeleton[]; flows?: CachedFlowSkeleton[] },
-  ): Promise<WorkspaceFrameDocument> {
-    const existing = await this.read(hostId);
-    const savedAt = this.now();
-    const writeId = this.nextWriteId();
-    const bots = (patch.bots ?? existing?.bots ?? []).map((b) => ({
-      id: b.id,
-      name: b.name,
-      ...(b.role ? { role: b.role.slice(0, 120) } : {}),
-      ...(b.summary ? { summary: b.summary.slice(0, 160) } : {}),
-      ...(b.workspaceLabel ? { workspaceLabel: b.workspaceLabel.slice(0, 80) } : {}),
-      ...(typeof b.hasWorkspace === 'boolean' ? { hasWorkspace: b.hasWorkspace } : {}),
-      ...(b.avatarColor ? { avatarColor: b.avatarColor } : {}),
-      ...(b.avatar ? { avatar: b.avatar } : {}),
-      ...(b.updatedAt ? { updatedAt: b.updatedAt } : {}),
-    }));
-    const flows = (patch.flows ?? existing?.flows ?? []).map((f) => ({
-      id: f.id,
-      name: f.name,
-      ...(f.goal ? { goal: f.goal.slice(0, 160) } : {}),
-      ...(f.avatar ? { avatar: f.avatar } : {}),
-      ...(f.scheduleSummary ? { scheduleSummary: f.scheduleSummary } : {}),
-      ...(f.updatedAt ? { updatedAt: f.updatedAt } : {}),
-    }));
-    const metaDoc: WorkspaceMetaDocument = { v: 2, hostId, savedAt, writeId, bots, flows };
-    await this.storage.setItem(this.metaKey(hostId), JSON.stringify(metaDoc));
-    const recentSessions = existing?.recentSessions ?? [];
-    return { v: 1, hostId, savedAt, writeId, bots, flows, recentSessions };
+  private async readPagesUnlocked(hostId: string): Promise<WorkspacePagesSnapshot | null> {
+    const rawPages = await Promise.resolve(this.pagesStorage.getItem(this.pagesKey(hostId)));
+    const parsed = parsePagesDocument(rawPages, hostId, this.now());
+    if (parsed.expired) {
+      await Promise.resolve(this.pagesStorage.removeItem(this.pagesKey(hostId)));
+      return null;
+    }
+    if (parsed.snapshot) return parsed.snapshot;
+    const legacy = await this.readLegacyV1(hostId, this.pagesStorage);
+    if (!legacy) return null;
+    return {
+      hostId: legacy.hostId,
+      savedAt: legacy.savedAt,
+      conversationsByBot: legacy.conversationsByBot,
+      recentSessions: legacy.recentSessions,
+      recentGroupSessions: legacy.recentGroupSessions,
+    };
   }
 
-  async saveSessionSnapshot(hostId: string, snapshot: CachedSessionSnapshot): Promise<void> {
-    const existing = (await this.read(hostId)) ?? {
-      v: 1 as const,
-      hostId,
-      savedAt: this.now(),
-      bots: [],
-      flows: [],
-      recentSessions: [],
-    };
+  private async wipeHostUnlocked(hostId: string): Promise<void> {
+    const removals: Array<Promise<void>> = [
+      Promise.resolve(this.storage.removeItem(this.metaKey(hostId))),
+      Promise.resolve(this.pagesStorage.removeItem(this.pagesKey(hostId))),
+      Promise.resolve(this.storage.removeItem(this.key(hostId))),
+    ];
+    if (this.pagesStorage !== this.storage) {
+      removals.push(
+        Promise.resolve(this.storage.removeItem(this.pagesKey(hostId))),
+        Promise.resolve(this.pagesStorage.removeItem(this.metaKey(hostId))),
+        Promise.resolve(this.pagesStorage.removeItem(this.key(hostId))),
+      );
+    }
+    await Promise.all(removals);
+  }
 
-    const trimmed: CachedSessionSnapshot = {
-      botId: snapshot.botId,
-      sessionId: snapshot.sessionId,
-      ...(snapshot.title ? { title: snapshot.title.slice(0, 120) } : {}),
-      lastSeq: snapshot.lastSeq,
-      updatedAt: snapshot.updatedAt,
-      messages: snapshot.messages.slice(-MAX_CACHED_MESSAGES_PER_SESSION).map((m) => ({
-        id: m.id,
-        role: m.role,
-        text: m.text.slice(0, 4_000),
-        createdAt: m.createdAt,
-      })),
-    };
+  /**
+   * Synchronous fast-path read for JSI-backed metadata storage (e.g. MMKV).
+   * Returns `null` when the backing storage is asynchronous, empty, corrupt, or expired.
+   */
+  readSkeletonFastSync(hostId: string): WorkspaceMetaSnapshot | null {
+    const maybeRaw = this.storage.getItem(this.metaKey(hostId));
+    if (typeof maybeRaw !== 'string') return null;
+    const parsed = parseMetaDocument(maybeRaw, hostId, this.now());
+    if (parsed.expired) {
+      void this.wipeHost(hostId).catch(() => {});
+      return null;
+    }
+    return parsed.snapshot;
+  }
 
-    const filtered = existing.recentSessions.filter((s) => s.sessionId !== trimmed.sessionId);
-    filtered.unshift(trimmed);
-    const savedAt = this.now();
-    const writeId = existing.writeId ?? this.nextWriteId();
-    const recentSessions = filtered.slice(0, MAX_CACHED_SESSIONS);
-    const pagesDoc: WorkspacePagesDocument = { v: 2, hostId, savedAt, writeId, recentSessions };
-    await this.storage.setItem(this.pagesKey(hostId), JSON.stringify(pagesDoc));
-    if (!existing.writeId) {
+  /**
+   * Fast cold-start read that decodes only the lightweight workspace metadata
+   * (BOTs, Flows, groups, sidebar prefs, group chats, schedules, ACL/capabilities,
+   * and redacted Inbox summary) without touching heavier cached message pages.
+   */
+  async readSkeletonFast(hostId: string): Promise<WorkspaceMetaSnapshot | null> {
+    return this.inOrder(hostId, () => this.readMetaUnlocked(hostId));
+  }
+
+  /**
+   * Lazy background read of cached conversation lists and recent BOT/group message pages.
+   */
+  async readPages(hostId: string): Promise<WorkspacePagesSnapshot | null> {
+    return this.inOrder(hostId, () => this.readPagesUnlocked(hostId));
+  }
+
+  /**
+   * Full combined read of metadata + pages. Prefer `readSkeletonFast` + lazy `readPages`
+   * on cold start so first-frame rendering never waits on large message pages.
+   */
+  async read(hostId: string): Promise<WorkspaceFrameDocument | null> {
+    return this.inOrder(hostId, async () => {
+      const meta = await this.readMetaUnlocked(hostId);
+      if (!meta) return null;
+      const pages = await this.readPagesUnlocked(hostId);
+      return {
+        v: 1,
+        ...meta,
+        conversationsByBot: pages?.conversationsByBot ?? {},
+        recentSessions: pages?.recentSessions ?? [],
+        recentGroupSessions: pages?.recentGroupSessions ?? [],
+      };
+    });
+  }
+
+  /**
+   * Saves workspace metadata (BOTs, Flows, groups, sidebar prefs, group chats, schedules,
+   * host ACL/capabilities, redacted Inbox) without reading or rewriting heavy message pages.
+   */
+  async saveSkeleton(hostId: string, patch: WorkspaceMetaPatch): Promise<WorkspaceMetaSnapshot | null> {
+    const epoch = this.getHostEpoch(hostId);
+    return this.inOrder(hostId, async () => {
+      if (epoch !== this.getHostEpoch(hostId)) return null;
+      const existing = await this.readMetaUnlocked(hostId);
+      if (epoch !== this.getHostEpoch(hostId)) return null;
+
+      const savedAt = this.now();
+      const writeId = this.nextWriteId();
+      const bots = sanitizeBots(patch.bots ?? existing?.bots ?? []);
+      const botGroups = sanitizeBotGroups(patch.botGroups ?? existing?.botGroups ?? []);
+      const flowGroups = sanitizeFlowGroups(patch.flowGroups ?? existing?.flowGroups ?? []);
+      const sidebarPrefs =
+        patch.sidebarPrefs !== undefined ? sanitizeSidebarPrefs(patch.sidebarPrefs) : (existing?.sidebarPrefs ?? null);
+      const groupChats = sanitizeGroupChats(patch.groupChats ?? existing?.groupChats ?? []);
+      const flows = sanitizeFlows(patch.flows ?? existing?.flows ?? []);
+      const schedules = sanitizeSchedules(patch.schedules ?? existing?.schedules ?? []);
+      const hostMeta = patch.hostMeta !== undefined ? sanitizeHostMeta(patch.hostMeta) : (existing?.hostMeta ?? null);
+      const inboxSnapshot =
+        patch.inboxSnapshot !== undefined
+          ? sanitizeInboxSnapshotForCache(patch.inboxSnapshot)
+          : (existing?.inboxSnapshot ?? null);
+
       const metaDoc: WorkspaceMetaDocument = {
         v: 2,
+        schemaRev: 3,
         hostId,
         savedAt,
         writeId,
-        bots: existing.bots,
-        flows: existing.flows,
+        bots,
+        botGroups,
+        flowGroups,
+        sidebarPrefs,
+        groupChats,
+        flows,
+        schedules,
+        hostMeta,
+        inboxSnapshot,
       };
-      await this.storage.setItem(this.metaKey(hostId), JSON.stringify(metaDoc));
-    }
+      const serialized = serializeMetaWithBudget(metaDoc);
+      if (epoch !== this.getHostEpoch(hostId)) return null;
+      await Promise.resolve(this.storage.setItem(this.metaKey(hostId), serialized));
+      if (epoch !== this.getHostEpoch(hostId)) {
+        await Promise.resolve(this.storage.removeItem(this.metaKey(hostId))).catch(() => {});
+        return null;
+      }
+
+      return {
+        hostId,
+        savedAt,
+        writeId,
+        bots,
+        botGroups,
+        flowGroups,
+        sidebarPrefs,
+        groupChats,
+        flows,
+        schedules,
+        hostMeta,
+        inboxSnapshot,
+      };
+    });
+  }
+
+  /**
+   * Saves a BOT session message snapshot into `pagesStorage` without touching `metaStorage`.
+   */
+  async saveSessionSnapshot(hostId: string, snapshot: CachedSessionSnapshot): Promise<void> {
+    const epoch = this.getHostEpoch(hostId);
+    await this.inOrder(hostId, async () => {
+      if (epoch !== this.getHostEpoch(hostId)) return;
+      const existing = await this.readPagesUnlocked(hostId);
+      if (epoch !== this.getHostEpoch(hostId)) return;
+
+      const trimmed: CachedSessionSnapshot = {
+        botId: snapshot.botId,
+        sessionId: snapshot.sessionId,
+        ...(snapshot.title ? { title: snapshot.title.slice(0, 120) } : {}),
+        lastSeq: snapshot.lastSeq,
+        updatedAt: snapshot.updatedAt,
+        messages: snapshot.messages.slice(-MAX_CACHED_MESSAGES_PER_SESSION).map((m) => ({
+          id: m.id,
+          role: m.role,
+          text: m.text.slice(0, 4_000),
+          createdAt: m.createdAt,
+        })),
+      };
+
+      const filtered = (existing?.recentSessions ?? []).filter((s) => s.sessionId !== trimmed.sessionId);
+      filtered.unshift(trimmed);
+      const savedAt = this.now();
+      const writeId = existing?.writeId ?? this.nextWriteId();
+      const pagesDoc: WorkspacePagesDocument = {
+        v: 2,
+        schemaRev: 3,
+        hostId,
+        savedAt,
+        writeId,
+        conversationsByBot: existing?.conversationsByBot ?? {},
+        recentSessions: filtered.slice(0, MAX_CACHED_SESSIONS),
+        recentGroupSessions: existing?.recentGroupSessions ?? [],
+      };
+      const serialized = serializePagesWithBudget(pagesDoc);
+      if (epoch !== this.getHostEpoch(hostId)) return;
+      await Promise.resolve(this.pagesStorage.setItem(this.pagesKey(hostId), serialized));
+      if (epoch !== this.getHostEpoch(hostId)) {
+        await Promise.resolve(this.pagesStorage.removeItem(this.pagesKey(hostId))).catch(() => {});
+      }
+    });
+  }
+
+  /**
+   * Saves a Group Chat session message snapshot into `pagesStorage`.
+   */
+  async saveGroupSessionSnapshot(hostId: string, snapshot: CachedGroupSessionSnapshot): Promise<void> {
+    const epoch = this.getHostEpoch(hostId);
+    await this.inOrder(hostId, async () => {
+      if (epoch !== this.getHostEpoch(hostId)) return;
+      const existing = await this.readPagesUnlocked(hostId);
+      if (epoch !== this.getHostEpoch(hostId)) return;
+
+      const trimmed: CachedGroupSessionSnapshot = {
+        groupChatId: snapshot.groupChatId,
+        sessionId: snapshot.sessionId,
+        ...(snapshot.title ? { title: snapshot.title.slice(0, 120) } : {}),
+        updatedAt: snapshot.updatedAt,
+        messages: snapshot.messages.slice(-MAX_CACHED_MESSAGES_PER_SESSION).map((m) => ({
+          id: m.id,
+          seq: m.seq,
+          sender: {
+            kind: m.sender.kind,
+            ...(m.sender.botId ? { botId: m.sender.botId } : {}),
+            displayName: m.sender.displayName.slice(0, 80),
+          },
+          text: m.text.slice(0, 4_000),
+          createdAt: m.createdAt,
+        })),
+      };
+
+      const filtered = (existing?.recentGroupSessions ?? []).filter((s) => s.sessionId !== trimmed.sessionId);
+      filtered.unshift(trimmed);
+      const savedAt = this.now();
+      const writeId = existing?.writeId ?? this.nextWriteId();
+      const pagesDoc: WorkspacePagesDocument = {
+        v: 2,
+        schemaRev: 3,
+        hostId,
+        savedAt,
+        writeId,
+        conversationsByBot: existing?.conversationsByBot ?? {},
+        recentSessions: existing?.recentSessions ?? [],
+        recentGroupSessions: filtered.slice(0, MAX_CACHED_GROUP_SESSIONS),
+      };
+      const serialized = serializePagesWithBudget(pagesDoc);
+      if (epoch !== this.getHostEpoch(hostId)) return;
+      await Promise.resolve(this.pagesStorage.setItem(this.pagesKey(hostId), serialized));
+      if (epoch !== this.getHostEpoch(hostId)) {
+        await Promise.resolve(this.pagesStorage.removeItem(this.pagesKey(hostId))).catch(() => {});
+      }
+    });
+  }
+
+  /**
+   * Saves sanitized conversation list metadata for one or more BOTs into `pagesStorage`.
+   */
+  async saveBotConversations(
+    hostId: string,
+    conversationsPatch: Record<string, CachedConversationMeta[]>,
+  ): Promise<void> {
+    const epoch = this.getHostEpoch(hostId);
+    await this.inOrder(hostId, async () => {
+      if (epoch !== this.getHostEpoch(hostId)) return;
+      const existing = await this.readPagesUnlocked(hostId);
+      if (epoch !== this.getHostEpoch(hostId)) return;
+
+      const merged = sanitizeConversationsByBot({
+        ...(existing?.conversationsByBot ?? {}),
+        ...conversationsPatch,
+      });
+      const savedAt = this.now();
+      const writeId = existing?.writeId ?? this.nextWriteId();
+      const pagesDoc: WorkspacePagesDocument = {
+        v: 2,
+        schemaRev: 3,
+        hostId,
+        savedAt,
+        writeId,
+        conversationsByBot: merged,
+        recentSessions: existing?.recentSessions ?? [],
+        recentGroupSessions: existing?.recentGroupSessions ?? [],
+      };
+      const serialized = serializePagesWithBudget(pagesDoc);
+      if (epoch !== this.getHostEpoch(hostId)) return;
+      await Promise.resolve(this.pagesStorage.setItem(this.pagesKey(hostId), serialized));
+      if (epoch !== this.getHostEpoch(hostId)) {
+        await Promise.resolve(this.pagesStorage.removeItem(this.pagesKey(hostId))).catch(() => {});
+      }
+    });
   }
 
   /** Atomically wipes all cached skeletons and session snapshots for a host. */
   async wipeHost(hostId: string): Promise<void> {
-    await Promise.all([
-      this.storage.removeItem(this.metaKey(hostId)),
-      this.storage.removeItem(this.pagesKey(hostId)),
-      this.storage.removeItem(this.key(hostId)),
-    ]);
+    this.invalidateHost(hostId);
+    await this.inOrder(hostId, () => this.wipeHostUnlocked(hostId));
+  }
+
+  /**
+   * Garbage-collects orphaned cache entries for hosts no longer present in `validHostIds`.
+   * Requires backing storage(s) to implement optional `listKeys()`.
+   */
+  async retainHosts(validHostIds: readonly string[]): Promise<number> {
+    const keep = new Set(validHostIds);
+    const orphanHosts = new Set<string>();
+    const scan = async (store: KeyValueStorage) => {
+      if (!store.listKeys) return;
+      const keys = await Promise.resolve(store.listKeys());
+      for (const k of keys) {
+        const hostId = extractHostIdFromCacheKey(k);
+        if (hostId && !keep.has(hostId)) {
+          orphanHosts.add(hostId);
+        }
+      }
+    };
+    await scan(this.storage);
+    if (this.pagesStorage !== this.storage) {
+      await scan(this.pagesStorage);
+    }
+    for (const hostId of orphanHosts) {
+      await this.wipeHost(hostId);
+    }
+    return orphanHosts.size;
   }
 }

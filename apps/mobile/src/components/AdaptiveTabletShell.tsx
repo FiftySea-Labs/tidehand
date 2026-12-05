@@ -33,7 +33,7 @@ import {
 import { canViewLibraryOnHost } from '../features/security/aclPermissions';
 import { useHostSessionStore, usePendingAttentionCount } from '../stores/remoteStores';
 import { useMobileTheme } from '../theme/ThemeProvider';
-import { createFileKeyValueStorage } from '../transport/persistentStorage';
+import { getSharedMobilePrefsStorage } from '../transport/persistentStorage';
 import { PaneWidthProvider } from './ResponsiveLayout';
 import { TabletBotsMasterPane } from './TabletBotsMasterPane';
 import { type FlowsMasterSegment, TabletFlowsMasterPane } from './TabletFlowsMasterPane';
@@ -41,7 +41,7 @@ import { TabletNavigationRail } from './TabletNavigationRail';
 import { INITIAL_TABLET_SHELL_MODAL_STATE, type TabletShellModalState, TabletShellModals } from './TabletShellModals';
 
 const TABLET_SHELL_PREFS_KEY = 'tidehand.mobile.tabletShellPrefs.v1';
-const shellPrefsStorage = createFileKeyValueStorage();
+const shellPrefsStorage = getSharedMobilePrefsStorage();
 
 interface AutoCollapseState {
   reasons: string[];

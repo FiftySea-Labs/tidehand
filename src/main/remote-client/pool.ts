@@ -426,7 +426,17 @@ export function createDesktopRemoteClientPool(options: DesktopRemoteClientPoolOp
     return handle;
   }
 
-  async function saveSkeletonFromLists(hostId: string, bots: unknown, flows: unknown): Promise<void> {
+  async function saveSkeletonFromLists(
+    hostId: string,
+    bots: unknown,
+    flows: unknown,
+    extras?: {
+      botGroups?: unknown;
+      flowGroups?: unknown;
+      sidebarPrefs?: unknown;
+      groupChats?: unknown;
+    },
+  ): Promise<void> {
     const botSkeletons: CachedBotSkeleton[] = Array.isArray(bots)
       ? (bots as Array<Record<string, unknown>>)
           .filter((b) => typeof b.id === 'string' && typeof b.name === 'string')
@@ -435,6 +445,8 @@ export function createDesktopRemoteClientPool(options: DesktopRemoteClientPoolOp
             name: String(b.name),
             ...(typeof b.role === 'string' ? { role: b.role } : {}),
             ...(typeof b.avatarColor === 'string' ? { avatarColor: b.avatarColor } : {}),
+            ...(typeof b.groupId === 'string' && b.groupId ? { groupId: b.groupId } : {}),
+            ...(typeof b.archived === 'boolean' ? { archived: b.archived } : {}),
             ...(typeof b.updatedAt === 'number' ? { updatedAt: b.updatedAt } : {}),
           }))
       : [];
@@ -445,12 +457,20 @@ export function createDesktopRemoteClientPool(options: DesktopRemoteClientPoolOp
             id: String(t.id),
             name: String(t.name),
             ...(typeof t.goal === 'string' ? { goal: t.goal } : {}),
+            ...(typeof t.groupId === 'string' && t.groupId ? { groupId: t.groupId } : {}),
+            ...(typeof t.archived === 'boolean' ? { archived: t.archived } : {}),
             ...(typeof t.updatedAt === 'number' ? { updatedAt: t.updatedAt } : {}),
           }))
       : [];
     await options.storage.workspaceCache.saveSkeleton(hostId, {
       bots: botSkeletons,
       flows: flowSkeletons,
+      ...(Array.isArray(extras?.botGroups) ? { botGroups: extras.botGroups as never } : {}),
+      ...(Array.isArray(extras?.flowGroups) ? { flowGroups: extras.flowGroups as never } : {}),
+      ...(extras?.sidebarPrefs && typeof extras.sidebarPrefs === 'object'
+        ? { sidebarPrefs: extras.sidebarPrefs as never }
+        : {}),
+      ...(Array.isArray(extras?.groupChats) ? { groupChats: extras.groupChats as never } : {}),
     });
   }
 
@@ -494,7 +514,12 @@ export function createDesktopRemoteClientPool(options: DesktopRemoteClientPoolOp
             hostCommit: typeof hs.hostCommit === 'string' && hs.hostCommit ? hs.hostCommit : prevBuild?.hostCommit,
           });
         }
-        void saveSkeletonFromLists(hostId, snapshot.bots, snapshot.flows).catch(() => {});
+        void saveSkeletonFromLists(hostId, snapshot.bots, snapshot.flows, {
+          botGroups: snapshot.botGroups,
+          flowGroups: snapshot.flowGroups,
+          sidebarPrefs: snapshot.sidebarPrefs,
+          groupChats: snapshot.groupChats,
+        }).catch(() => {});
         return;
       }
     } else {
@@ -1143,6 +1168,8 @@ export function createDesktopRemoteClientPool(options: DesktopRemoteClientPoolOp
             name: String(b.name),
             ...(typeof b.role === 'string' ? { role: b.role } : {}),
             ...(typeof b.avatarColor === 'string' ? { avatarColor: b.avatarColor } : {}),
+            ...(typeof b.groupId === 'string' && b.groupId ? { groupId: b.groupId } : {}),
+            ...(typeof b.archived === 'boolean' ? { archived: b.archived } : {}),
             ...(typeof b.updatedAt === 'number' ? { updatedAt: b.updatedAt } : {}),
           }));
         await options.storage.workspaceCache.saveSkeleton(hostId, { bots });
@@ -1153,6 +1180,9 @@ export function createDesktopRemoteClientPool(options: DesktopRemoteClientPoolOp
             id: String(t.id),
             name: String(t.name),
             ...(typeof t.goal === 'string' ? { goal: t.goal } : {}),
+            ...(typeof t.groupId === 'string' && t.groupId ? { groupId: t.groupId } : {}),
+            ...(typeof t.archived === 'boolean' ? { archived: t.archived } : {}),
+            ...(typeof t.paused === 'boolean' ? { paused: t.paused } : {}),
             ...(typeof t.updatedAt === 'number' ? { updatedAt: t.updatedAt } : {}),
           }));
         await options.storage.workspaceCache.saveSkeleton(hostId, { flows });

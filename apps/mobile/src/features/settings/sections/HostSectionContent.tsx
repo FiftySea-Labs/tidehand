@@ -1,4 +1,5 @@
-import { StyleSheet, Text, View } from 'react-native';
+import { useEffect, useState } from 'react';
+import { Alert, StyleSheet, Text, View } from 'react-native';
 import { resolveClientConnectionIndicator } from '@tidehand/remote-protocol';
 import {
   ConnectionDot,
@@ -7,11 +8,13 @@ import {
 } from '../../../components/ConnectionDot';
 import { HostOverviewCard } from '../../../components/HostOverviewCard';
 import { Reicon } from '../../../components/Reicon';
+import { useRemoteActions } from '../../../context/RemoteAppContext';
 import { tMobile, translateMobile } from '../../../i18n';
 import { useHostSessionStore } from '../../../stores/remoteStores';
 import { useMobileTheme } from '../../../theme/ThemeProvider';
 import { resolveMobileWeixinStatus } from '../../bots/controlAndInsightsStore';
 import { formatHostHealthSummary } from '../../hosts/hostHealth';
+import { estimateMobileOfflineCacheBytes } from '../../media/hostMediaCache';
 import {
   canInspectCapabilitiesOnHost,
   canViewUsageOnHost,
@@ -45,6 +48,56 @@ export function HostSectionContent({ onOpenHostSwitcher, onOpenUsage, onOpenCapa
   const hostOverviewLoading = useSettingsRemoteDataStore((s) => s.hostOverviewLoading);
   const weixinChannels = useSettingsRemoteDataStore((s) => s.weixinChannels);
   const { refreshOverview } = useSyncHostSettingsRemoteData();
+  const { clearLocalOfflineCache } = useRemoteActions();
+  const [cacheBytes, setCacheBytes] = useState<number | null>(null);
+  const [clearingCache, setClearingCache] = useState(false);
+  const [cacheNotice, setCacheNotice] = useState<string | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    void estimateMobileOfflineCacheBytes()
+      .then((bytes) => {
+        if (active) setCacheBytes(bytes);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [activeHost?.hostId]);
+
+  const formatCacheBytes = (bytes: number | null): string | undefined => {
+    if (bytes === null) return undefined;
+    if (bytes < 1024) return `${bytes} B`;
+    if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+    return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  };
+
+  const confirmClearCache = () => {
+    Alert.alert(
+      tMobile(language, 'mobile.settings.clearOfflineCacheConfirmTitle'),
+      tMobile(language, 'mobile.settings.clearOfflineCacheConfirmBody'),
+      [
+        { text: tMobile(language, 'common.action.cancel'), style: 'cancel' },
+        {
+          text: tMobile(language, 'mobile.settings.clearOfflineCacheAction'),
+          style: 'destructive',
+          onPress: () => {
+            setClearingCache(true);
+            setCacheNotice(null);
+            void clearLocalOfflineCache()
+              .then(async () => {
+                const nextBytes = await estimateMobileOfflineCacheBytes().catch(() => 0);
+                setCacheBytes(nextBytes);
+                setCacheNotice(tMobile(language, 'mobile.settings.clearOfflineCacheDone'));
+              })
+              .finally(() => {
+                setClearingCache(false);
+              });
+          },
+        },
+      ],
+    );
+  };
 
   const isOnline = connectionState.kind === 'online';
   const ownerAccess = isOwnerAcl(effectiveAcl);
@@ -242,6 +295,22 @@ export function HostSectionContent({ onOpenHostSwitcher, onOpenUsage, onOpenCapa
           </View>
         </SettingsSection>
       ) : null}
+
+      <SettingsSection
+        title={tMobile(language, 'mobile.settings.sectionOfflineCache')}
+        footer={tMobile(language, 'mobile.settings.clearOfflineCacheFooter')}
+        messages={cacheNotice ? [{ text: cacheNotice, tone: 'success', testID: 'settings.cacheClearedNotice' }] : []}
+      >
+        <SettingsActionRow
+          icon="refresh"
+          title={tMobile(language, 'mobile.settings.clearOfflineCacheTitle')}
+          value={formatCacheBytes(cacheBytes)}
+          tone="danger"
+          disabled={clearingCache}
+          onPress={confirmClearCache}
+          testID="settings.clearOfflineCache"
+        />
+      </SettingsSection>
     </View>
   );
 }

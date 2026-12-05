@@ -11,11 +11,11 @@ import {
 } from '../features/security/appLock';
 import { translateMobile } from '../i18n';
 import { useMobileTheme } from '../theme/ThemeProvider';
-import { createFileKeyValueStorage } from '../transport/persistentStorage';
+import { getSharedMobilePrefsStorage } from '../transport/persistentStorage';
 import { Reicon } from './Reicon';
 
 const APP_LOCK_STORAGE_KEY = 'tidehand.mobile.applock.v1';
-const storage = createFileKeyValueStorage();
+const storage = getSharedMobilePrefsStorage();
 
 function mapAppState(state: AppStateStatus): MobileAppState {
   if (state === 'active') return 'active';
@@ -45,8 +45,12 @@ const AppLockContext = createContext<AppLockContextValue | null>(null);
  */
 export function AppLockProvider(props: { children: React.ReactNode; language?: 'en' | 'zh-CN' }) {
   const { theme } = useMobileTheme();
+  const initialSyncTimeout: AppLockTimeoutPreset = (() => {
+    const raw = storage.getItemSync(APP_LOCK_STORAGE_KEY);
+    return isValidTimeout(raw) ? raw : 'off';
+  })();
   const [lockState, setLockState] = useState<AppLockState>({
-    timeout: 'off',
+    timeout: initialSyncTimeout,
     locked: false,
     privacyShieldVisible: false,
     unlocking: false,
@@ -56,7 +60,7 @@ export function AppLockProvider(props: { children: React.ReactNode; language?: '
   if (!controllerRef.current) {
     const isIpad = Platform.OS === 'ios' && Boolean((Platform as { isPad?: boolean }).isPad);
     controllerRef.current = createAppLockController({
-      initialTimeout: 'off',
+      initialTimeout: initialSyncTimeout,
       shieldOnInactive: !isIpad,
       authenticator: {
         async isAvailable() {

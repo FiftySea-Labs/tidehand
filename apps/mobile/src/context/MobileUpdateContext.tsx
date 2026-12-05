@@ -1,7 +1,7 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { AppState, Linking, Platform } from 'react-native';
 import Constants from 'expo-constants';
-import { createFileKeyValueStorage } from '../transport/persistentStorage';
+import { getSharedMobilePrefsStorage } from '../transport/persistentStorage';
 import { resolveMobileBuildInfo } from '../features/diagnostics/buildInfo';
 import {
   createMobileUpdateService,
@@ -110,7 +110,7 @@ export function MobileUpdateProvider(props: { children: React.ReactNode }) {
       buildNumber: buildInfo.buildNumber,
       gitCommit: buildInfo.gitCommit,
       platform,
-      storage: createFileKeyValueStorage(),
+      storage: getSharedMobilePrefsStorage(),
       updates: createRuntimeExpoUpdatesAdapter(),
       officialPolicyBaseUrl: extra.otaPolicyBaseUrl || undefined,
       openUrl: async (url) => {

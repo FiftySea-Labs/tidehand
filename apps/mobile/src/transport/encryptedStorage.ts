@@ -9,10 +9,14 @@ import type { SecretStorageAdapter } from './secureStore';
 
 const CACHE_KEY_SECRET_ID = 'tidehand.mobile.cacheKey.v1';
 // Avoid invoking global TextEncoder at module evaluation time on Hermes.
-const ENCRYPTED_CACHE_AAD = Uint8Array.from('tidehand-mobile-cache-v1', (ch) => ch.charCodeAt(0));
+const ENCRYPTED_CACHE_AAD_V1 = Uint8Array.from('tidehand-mobile-cache-v1', (ch) => ch.charCodeAt(0));
+
+function buildKeyBoundAadV2(key: string): Uint8Array {
+  return new TextEncoder().encode(`tidehand-mobile-cache-v2:${key}`);
+}
 
 interface EncryptedCacheEnvelope {
-  v: 1;
+  v: 1 | 2;
   enc: 'aes-256-gcm';
   iv: string;
   ct: string;
@@ -20,8 +24,13 @@ interface EncryptedCacheEnvelope {
 
 /**
  * Pure-TS AES-256-GCM encrypted KeyValueStorage wrapper backed by an OS
- * Keychain/Keystore master key. Legacy plaintext JSON values remain readable and are
- * seamlessly re-encrypted on next write.
+ * Keychain/Keystore master key.
+ * - v2 envelopes cryptographically bind `key` into AES-GCM AAD so ciphertext
+ *   cannot be transplanted across host files.
+ * - Legacy v1 envelopes and plaintext JSON values remain readable and are
+ *   seamlessly upgraded to v2 on next write.
+ * - Unrecoverable corrupt encrypted envelopes are self-healed by deleting the
+ *   damaged key and returning `null`.
  */
 export function createEncryptedKeyValueStorage(options: {
   inner: KeyValueStorage;
@@ -48,7 +57,9 @@ export function createEncryptedKeyValueStorage(options: {
         }
       })();
     }
-    return cachedKeyPromise;
+    const key = await cachedKeyPromise;
+    if (!key) cachedKeyPromise = null;
+    return key;
   }
 
   return {
@@ -58,35 +69,47 @@ export function createEncryptedKeyValueStorage(options: {
       try {
         const parsed = JSON.parse(raw) as Partial<EncryptedCacheEnvelope>;
         if (
-          parsed?.v === 1 &&
+          (parsed?.v === 1 || parsed?.v === 2) &&
           parsed.enc === 'aes-256-gcm' &&
           typeof parsed.iv === 'string' &&
           typeof parsed.ct === 'string'
         ) {
           const masterKey = await resolveMasterKey();
+          if (!masterKey) {
+            // Transient Keychain lock (e.g. background wake with errSecInteractionNotAllowed):
+            // keep intact ciphertext on disk and fail closed instead of deleting it.
+            return null;
+          }
           const iv = decodeBase64Url(parsed.iv);
           const ct = decodeBase64Url(parsed.ct);
-          if (!masterKey || !iv || !ct) return null;
-          const plainBytes = crypto.aes256GcmDecrypt(masterKey, iv, ct, ENCRYPTED_CACHE_AAD);
+          if (!iv || !ct) {
+            await Promise.resolve(options.inner.removeItem(key)).catch(() => {});
+            return null;
+          }
+          const aad = parsed.v === 2 ? buildKeyBoundAadV2(key) : ENCRYPTED_CACHE_AAD_V1;
+          const plainBytes = crypto.aes256GcmDecrypt(masterKey, iv, ct, aad);
           return new TextDecoder().decode(plainBytes);
         }
       } catch {
-        // Not an encrypted envelope or decryption failed -> handle gracefully below.
+        // Corrupt or key-mismatched encrypted envelope: self-heal below.
       }
-      if (raw.includes('"enc":"aes-256-gcm"')) return null;
+      if (raw.includes('"enc":"aes-256-gcm"')) {
+        await Promise.resolve(options.inner.removeItem(key)).catch(() => {});
+        return null;
+      }
       return raw;
     },
 
     async setItem(key: string, value: string): Promise<void> {
       const masterKey = await resolveMasterKey();
       if (!masterKey) {
-        await Promise.resolve(options.inner.setItem(key, value));
+        // Fail closed: never persist sensitive offline cache payloads in plaintext.
         return;
       }
       const iv = crypto.randomBytes(12);
-      const ct = crypto.aes256GcmEncrypt(masterKey, iv, new TextEncoder().encode(value), ENCRYPTED_CACHE_AAD);
+      const ct = crypto.aes256GcmEncrypt(masterKey, iv, new TextEncoder().encode(value), buildKeyBoundAadV2(key));
       const envelope: EncryptedCacheEnvelope = {
-        v: 1,
+        v: 2,
         enc: 'aes-256-gcm',
         iv: encodeBase64Url(iv),
         ct: encodeBase64Url(ct),
@@ -97,5 +120,13 @@ export function createEncryptedKeyValueStorage(options: {
     async removeItem(key: string): Promise<void> {
       await Promise.resolve(options.inner.removeItem(key));
     },
+
+    ...(options.inner.listKeys
+      ? {
+          async listKeys(): Promise<string[]> {
+            return Promise.resolve(options.inner.listKeys!());
+          },
+        }
+      : {}),
   };
 }

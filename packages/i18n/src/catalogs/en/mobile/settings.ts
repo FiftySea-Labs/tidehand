@@ -187,4 +187,13 @@ export const enMobileSettings = defineMessages('mobile.settings', {
   'mobile.settings.sectionUnavailable': 'This section is not available for the current host or build.',
   'mobile.settings.hostOverviewShowAllGaps': 'Show all ({count})',
   'mobile.settings.hostOverviewShowFewerGaps': 'Show fewer',
+  'mobile.settings.sectionOfflineCache': 'Offline cache',
+  'mobile.settings.clearOfflineCacheTitle': 'Clear local offline cache',
+  'mobile.settings.clearOfflineCacheFooter':
+    'Clears cached lists, groups, recent messages, drafts, and downloaded previews while keeping paired Macs intact.',
+  'mobile.settings.clearOfflineCacheConfirmTitle': 'Clear local offline cache?',
+  'mobile.settings.clearOfflineCacheConfirmBody':
+    'Paired Mac credentials will be preserved. Cached lists, groups, drafts, and media previews will be removed and re-synced once online.',
+  'mobile.settings.clearOfflineCacheAction': 'Clear cache',
+  'mobile.settings.clearOfflineCacheDone': 'Local offline cache cleared.',
 });

@@ -26,6 +26,7 @@ import {
 } from '../features/security/aclPermissions';
 import { tMobile, translateMobile } from '../i18n';
 import { useFlowStore, useHostSessionStore, useRosterStore } from '../stores/remoteStores';
+import { useRosterPrefsStore } from '../features/groups/rosterPrefsStore';
 import { useMobileTheme } from '../theme/ThemeProvider';
 import { MobileFlowAvatar } from './EntityAvatar';
 import { Reicon } from './Reicon';
@@ -91,7 +92,8 @@ export const TabletFlowsMasterPane = React.memo(function TabletFlowsMasterPane(p
   const { refreshWorkspace, startFlow, toggleSchedule } = useRemoteActions();
 
   const [refreshing, setRefreshing] = useState(false);
-  const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({});
+  const collapsedGroups = useRosterPrefsStore((s) => s.collapsedFlowGroupIds);
+  const toggleFlowGroupCollapsed = useRosterPrefsStore((s) => s.toggleFlowGroupCollapsed);
 
   const ownerAccess = isOwnerAcl(effectiveAcl);
   const allowCreateFlow = canManageFlowsOnHost(effectiveAcl, hostCapabilities);
@@ -116,7 +118,9 @@ export const TabletFlowsMasterPane = React.memo(function TabletFlowsMasterPane(p
           kind: 'flow',
           key: `${keyPrefix}:flow:${flow.id}`,
           flow,
-          needsInput: Boolean((flow.inputFields?.length ?? 0) > 0 || (flow.inputPresets?.length ?? 0) > 0),
+          needsInput: Boolean(
+            (flow.inputFields?.length ?? 0) > 0 || (flow.inputPresets?.length ?? 0) > 0 || flow.cachedHasInputs,
+          ),
           runnable: canRunFlow(effectiveAcl, flow.id),
           isRunning,
         };
@@ -244,10 +248,7 @@ export const TabletFlowsMasterPane = React.memo(function TabletFlowsMasterPane(p
       }
       if (item.kind === 'groupHeader') {
         return (
-          <Pressable
-            onPress={() => setCollapsedGroups((prev) => ({ ...prev, [item.groupId]: !prev[item.groupId] }))}
-            style={styles.groupHeader}
-          >
+          <Pressable onPress={() => toggleFlowGroupCollapsed(item.groupId)} style={styles.groupHeader}>
             <Reicon
               name={item.collapsed ? 'chevronRight' : 'chevronDown'}
               color={theme.colors.muted}
@@ -295,7 +296,7 @@ export const TabletFlowsMasterPane = React.memo(function TabletFlowsMasterPane(p
 
       const { flow, needsInput, runnable, isRunning } = item;
       const selected = activeFlowId === flow.id;
-      const stepCount = flow.steps?.length ?? 0;
+      const stepCount = flow.steps && flow.steps.length > 0 ? flow.steps.length : (flow.cachedStepCount ?? 0);
 
       return (
         <Pressable

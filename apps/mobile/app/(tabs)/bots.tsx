@@ -43,6 +43,7 @@ import { useRemoteActions } from '../../src/context/RemoteAppContext';
 import type { MobileBotSummary } from '../../src/features/bots/botChatStore';
 import type { MobileGroupChat } from '../../src/features/groups/groupChatStore';
 import { partitionMobileRoster, type MobileRosterEntry } from '../../src/features/groups/rosterLayout';
+import { useRosterPrefsStore } from '../../src/features/groups/rosterPrefsStore';
 import { createModalTransitionController } from '../../src/features/ui/modalTransition';
 import {
   canCreateBotOnHost,
@@ -281,11 +282,12 @@ export default function BotsTab() {
   const adaptive = useAdaptiveLayout();
   const shell = useTabletShell();
   const { theme } = useMobileTheme();
-  const { language, connectionState, activeHost, effectiveAcl, hostCapabilities, hostPoolEntries } =
+  const { language, connectionState, hydrationState, activeHost, effectiveAcl, hostCapabilities, hostPoolEntries } =
     useHostSessionStore(
       useShallow((s) => ({
         language: s.language,
         connectionState: s.connectionState,
+        hydrationState: s.hydrationState,
         activeHost: s.activeHost,
         effectiveAcl: s.effectiveAcl,
         hostCapabilities: s.hostCapabilities,
@@ -331,7 +333,8 @@ export default function BotsTab() {
 
   const [refreshing, setRefreshing] = useState(false);
   const [showHostSwitcher, setShowHostSwitcher] = useState(false);
-  const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({});
+  const collapsedGroups = useRosterPrefsStore((s) => s.collapsedBotGroupIds);
+  const toggleGroupCollapsed = useRosterPrefsStore((s) => s.toggleBotGroupCollapsed);
   const [actionEntry, setActionEntry] = useState<RosterEntry | null>(null);
   const [showCreateSheet, setShowCreateSheet] = useState(false);
   const [showGuidedCreate, setShowGuidedCreate] = useState(false);
@@ -480,10 +483,6 @@ export default function BotsTab() {
       setRefreshing(false);
     }
   }, [refreshWorkspace]);
-
-  const toggleGroupCollapsed = useCallback((groupId: string) => {
-    setCollapsedGroups((prev) => ({ ...prev, [groupId]: !prev[groupId] }));
-  }, []);
 
   const openEntryActions = useCallback((entry: RosterEntry) => {
     if (Platform.OS === 'ios') {
@@ -884,7 +883,7 @@ export default function BotsTab() {
           </View>
         ) : null}
 
-        {roster.allEntries.length === 0 ? (
+        {roster.allEntries.length === 0 && (hydrationState !== 'empty' || connectionState.kind !== 'connecting') ? (
           <View style={styles.emptyWrap}>
             <Text style={{ color: theme.colors.text, fontSize: 16, fontWeight: '600', textAlign: 'center' }}>
               {tMobile(language, 'mobile.onboarding.emptyBotsTitle')}
@@ -938,6 +937,7 @@ export default function BotsTab() {
       connectionState,
       effectiveAcl,
       fetchModelReadiness,
+      hydrationState,
       language,
       modelReadiness,
       openDesktopSettings,

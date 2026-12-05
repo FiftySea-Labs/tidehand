@@ -1,6 +1,9 @@
+import { useEffect, useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { resolveClientConnectionIndicator, type ConnectionState } from '@tidehand/remote-protocol';
+import { useShallow } from 'zustand/react/shallow';
 import { translateMobile, type MobileLanguage } from '../i18n';
+import { useHostSessionStore } from '../stores/remoteStores';
 import { useMobileTheme } from '../theme/ThemeProvider';
 import { ConnectionDot } from './ConnectionDot';
 
@@ -12,9 +15,28 @@ export function StatusPill(props: {
 }) {
   const { theme } = useMobileTheme();
   const { state, language } = props;
+  const { hydrationState, quietStartUntil } = useHostSessionStore(
+    useShallow((s) => ({
+      hydrationState: s.hydrationState,
+      quietStartUntil: s.quietStartUntil,
+    })),
+  );
+  const [quietTick, setQuietTick] = useState(0);
 
-  // Stay unobtrusive when healthy online or unpaired (dedicated pairing screen handles unpaired).
-  if (state.kind === 'online' || state.kind === 'unpaired') return null;
+  const inQuietGrace =
+    hydrationState === 'cached' &&
+    (state.kind === 'connecting' || (state.kind === 'reconnecting' && state.attempt <= 1)) &&
+    quietStartUntil > Date.now();
+
+  useEffect(() => {
+    if (!inQuietGrace) return;
+    const remaining = Math.max(50, quietStartUntil - Date.now() + 20);
+    const timer = setTimeout(() => setQuietTick((t) => t + 1), remaining);
+    return () => clearTimeout(timer);
+  }, [inQuietGrace, quietStartUntil, quietTick]);
+
+  // Stay unobtrusive when healthy online, unpaired, or during brief cached cold-start grace window.
+  if (state.kind === 'online' || state.kind === 'unpaired' || inQuietGrace) return null;
 
   let label = translateMobile(language, 'statusConnecting');
   let bg = theme.colors.quiet;

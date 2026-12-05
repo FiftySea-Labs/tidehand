@@ -181,4 +181,13 @@ export const zhCNMobileSettings = defineTranslation(enMobileSettings, {
   'mobile.settings.sectionUnavailable': '当前主机权限或版本不支持查看此页面。',
   'mobile.settings.hostOverviewShowAllGaps': '展开全部（{count} 项）',
   'mobile.settings.hostOverviewShowFewerGaps': '收起',
+  'mobile.settings.sectionOfflineCache': '本地离线缓存',
+  'mobile.settings.clearOfflineCacheTitle': '清除本地离线缓存',
+  'mobile.settings.clearOfflineCacheFooter':
+    '仅清理本地缓存的列表、分组、近期消息、草稿与媒体预览，保留已配对的 Mac 连接凭证。',
+  'mobile.settings.clearOfflineCacheConfirmTitle': '清除本地离线缓存？',
+  'mobile.settings.clearOfflineCacheConfirmBody':
+    '将保留已配对的 Mac 凭证，仅删除离线快照、分组折叠状态、输入框草稿与临时媒体缓存，联网后自动重新同步。',
+  'mobile.settings.clearOfflineCacheAction': '清除缓存',
+  'mobile.settings.clearOfflineCacheDone': '已清除本地离线缓存。',
 });

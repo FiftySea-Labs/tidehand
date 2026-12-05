@@ -15,6 +15,7 @@ import { useShallow } from 'zustand/react/shallow';
 import { useRemoteActions } from '../context/RemoteAppContext';
 import type { MobileBotSummary } from '../features/bots/botChatStore';
 import { partitionMobileRoster, type MobileRosterEntry } from '../features/groups/rosterLayout';
+import { useRosterPrefsStore } from '../features/groups/rosterPrefsStore';
 import {
   canCreateBotOnHost,
   canGlobalSearchOnHost,
@@ -116,7 +117,8 @@ export const TabletBotsMasterPane = React.memo(function TabletBotsMasterPane(pro
   const { refreshWorkspace } = useRemoteActions();
 
   const [refreshing, setRefreshing] = useState(false);
-  const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({});
+  const collapsedGroups = useRosterPrefsStore((s) => s.collapsedBotGroupIds);
+  const toggleBotGroupCollapsed = useRosterPrefsStore((s) => s.toggleBotGroupCollapsed);
 
   const ownerAccess = isOwnerAcl(effectiveAcl);
   const allowCreateBot = canCreateBotOnHost(effectiveAcl, hostCapabilities);
@@ -244,10 +246,7 @@ export const TabletBotsMasterPane = React.memo(function TabletBotsMasterPane(pro
       }
       if (item.kind === 'groupHeader') {
         return (
-          <Pressable
-            onPress={() => setCollapsedGroups((prev) => ({ ...prev, [item.groupId]: !prev[item.groupId] }))}
-            style={styles.groupHeader}
-          >
+          <Pressable onPress={() => toggleBotGroupCollapsed(item.groupId)} style={styles.groupHeader}>
             <Reicon
               name={item.collapsed ? 'chevronRight' : 'chevronDown'}
               color={theme.colors.muted}

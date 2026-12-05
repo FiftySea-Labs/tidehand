@@ -28,6 +28,7 @@ import type {
   MobileFlowSummary,
 } from '../../../../src/features/flows/flowStore';
 import { classifyArtifactPreviewKind, uint8ArrayToBase64 } from '../../../../src/features/media/binaryUtils';
+import { getHostArtifactsDir } from '../../../../src/features/media/hostMediaCache';
 import { canRunFlow, formatRemoteErrorMessage } from '../../../../src/features/security/aclPermissions';
 import { tMobile, translateMobile, type MobileLanguage } from '../../../../src/i18n';
 import {
@@ -103,6 +104,7 @@ export default function FlowRunDetailScreen() {
   const adaptive = useAdaptiveLayout();
   const { theme } = useMobileTheme();
   const language = useHostSessionStore((s) => s.language);
+  const activeHostId = useHostSessionStore((s) => s.activeHost?.hostId);
   const effectiveAcl = useHostSessionStore((s) => s.effectiveAcl);
   const bots = useRosterStore((s) => s.bots);
   const groupChats = useRosterStore((s) => s.groupChats);
@@ -349,13 +351,16 @@ export default function FlowRunDetailScreen() {
         setArtifactProgress({ id: artifact.id, percent: pct }),
       );
       const kind = classifyArtifactPreviewKind(downloaded.name, downloaded.mimeType);
-      const dir = `${FileSystem.cacheDirectory ?? ''}tidehand-artifacts/`;
-      await FileSystem.makeDirectoryAsync(dir, { intermediates: true }).catch(() => {});
-      const safeName = downloaded.name.replace(/[^a-zA-Z0-9._-]/g, '_');
-      const targetUri = `${dir}${Date.now()}-${safeName}`;
-      await FileSystem.writeAsStringAsync(targetUri, uint8ArrayToBase64(downloaded.bytes), {
-        encoding: FileSystem.EncodingType.Base64,
-      }).catch(() => {});
+      const dir = getHostArtifactsDir(activeHostId);
+      let targetUri: string | undefined;
+      if (dir) {
+        await FileSystem.makeDirectoryAsync(dir, { intermediates: true }).catch(() => {});
+        const safeName = downloaded.name.replace(/[^a-zA-Z0-9._-]/g, '_');
+        targetUri = `${dir}${Date.now()}-${safeName}`;
+        await FileSystem.writeAsStringAsync(targetUri, uint8ArrayToBase64(downloaded.bytes), {
+          encoding: FileSystem.EncodingType.Base64,
+        }).catch(() => {});
+      }
       const text = kind === 'text' || kind === 'html' ? new TextDecoder().decode(downloaded.bytes) : undefined;
       setArtifactPreview({
         name: downloaded.name,

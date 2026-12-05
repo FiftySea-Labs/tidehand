@@ -3,14 +3,20 @@ import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-nati
 import * as FileSystem from 'expo-file-system';
 import { Image as ExpoImage } from 'expo-image';
 import type { MobileChatAttachment } from '../features/bots/botChatStore';
+import { getHostArtifactsDir } from '../features/media/hostMediaCache';
+import { useHostSessionStore } from '../stores/remoteStores';
 import { useMobileTheme } from '../theme/ThemeProvider';
 import { Reicon } from './Reicon';
 
 const IMAGE_EXT_RE = /\.(png|jpe?g|gif|webp|heic|heif|bmp|avif)$/i;
 
-/** Module-level cache mapping attachment ID -> verified local file URI for instant thumbnail rendering. */
+/** Module-level host-scoped cache mapping `(hostId, attachmentId)` -> verified local file URI. */
 const thumbnailUriCache = new Map<string, string>();
 const inflightDownloads = new Map<string, Promise<string | undefined>>();
+
+function thumbnailCacheKey(attachmentId: string, hostId?: string | null): string {
+  return `${hostId ?? ''}\u0000${attachmentId}`;
+}
 
 export function isImageAttachment(att: Pick<MobileChatAttachment, 'kind' | 'mimeType' | 'name'>): boolean {
   if (att.kind === 'image') return true;
@@ -18,23 +24,43 @@ export function isImageAttachment(att: Pick<MobileChatAttachment, 'kind' | 'mime
   return IMAGE_EXT_RE.test(att.name ?? '');
 }
 
-export function cacheAttachmentThumbnailUri(attachmentId: string, localUri: string) {
+export function cacheAttachmentThumbnailUri(attachmentId: string, localUri: string, hostId?: string | null) {
   if (attachmentId && localUri) {
-    thumbnailUriCache.set(attachmentId, localUri);
+    thumbnailUriCache.set(thumbnailCacheKey(attachmentId, hostId), localUri);
   }
 }
 
-export function getCachedAttachmentThumbnailUri(attachmentId: string): string | undefined {
-  return thumbnailUriCache.get(attachmentId);
+export function getCachedAttachmentThumbnailUri(attachmentId: string, hostId?: string | null): string | undefined {
+  return thumbnailUriCache.get(thumbnailCacheKey(attachmentId, hostId));
 }
 
-async function resolveDiskCachedUri(attachmentId: string, name: string): Promise<string | undefined> {
-  if (!FileSystem.cacheDirectory) return undefined;
+export function clearAttachmentThumbnailCache(hostId?: string | null) {
+  if (!hostId) {
+    thumbnailUriCache.clear();
+    inflightDownloads.clear();
+    return;
+  }
+  const prefix = `${hostId}\u0000`;
+  for (const key of thumbnailUriCache.keys()) {
+    if (key.startsWith(prefix)) thumbnailUriCache.delete(key);
+  }
+  for (const key of inflightDownloads.keys()) {
+    if (key.startsWith(prefix)) inflightDownloads.delete(key);
+  }
+}
+
+async function resolveDiskCachedUri(
+  attachmentId: string,
+  name: string,
+  hostId?: string | null,
+): Promise<string | undefined> {
+  const dir = getHostArtifactsDir(hostId);
+  if (!dir) return undefined;
   const safeName = (name || 'attachment').replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 80) || 'attachment';
-  const candidate = `${FileSystem.cacheDirectory}tidehand-artifacts/att-${attachmentId.replace(/[^a-zA-Z0-9._-]/g, '_')}-${safeName}`;
+  const candidate = `${dir}att-${attachmentId.replace(/[^a-zA-Z0-9._-]/g, '_')}-${safeName}`;
   const info = await FileSystem.getInfoAsync(candidate).catch(() => null);
   if (info?.exists && !info.isDirectory) {
-    thumbnailUriCache.set(attachmentId, candidate);
+    thumbnailUriCache.set(thumbnailCacheKey(attachmentId, hostId), candidate);
     return candidate;
   }
   return undefined;
@@ -42,26 +68,28 @@ async function resolveDiskCachedUri(attachmentId: string, name: string): Promise
 
 const ImageAttachmentTile = React.memo(function ImageAttachmentTile(props: {
   attachment: MobileChatAttachment;
+  hostId?: string;
   single: boolean;
   canDownload: boolean;
   onResolveUri: (att: MobileChatAttachment) => Promise<string | undefined>;
   onOpen: (att: MobileChatAttachment, resolvedUri?: string) => void;
 }) {
   const { theme } = useMobileTheme();
-  const initialUri = props.attachment.localUri ?? thumbnailUriCache.get(props.attachment.id);
+  const cacheKey = thumbnailCacheKey(props.attachment.id, props.hostId);
+  const initialUri = props.attachment.localUri ?? thumbnailUriCache.get(cacheKey);
   const [uri, setUri] = useState<string | undefined>(initialUri);
   const [loading, setLoading] = useState(!initialUri && props.canDownload);
   const [failed, setFailed] = useState(false);
 
   useEffect(() => {
     if (props.attachment.localUri) {
-      thumbnailUriCache.set(props.attachment.id, props.attachment.localUri);
+      thumbnailUriCache.set(cacheKey, props.attachment.localUri);
       setUri(props.attachment.localUri);
       setLoading(false);
       setFailed(false);
       return;
     }
-    const cached = thumbnailUriCache.get(props.attachment.id);
+    const cached = thumbnailUriCache.get(cacheKey);
     if (cached) {
       setUri(cached);
       setLoading(false);
@@ -77,18 +105,18 @@ const ImageAttachmentTile = React.memo(function ImageAttachmentTile(props: {
     setFailed(false);
 
     const run = async () => {
-      const diskUri = await resolveDiskCachedUri(props.attachment.id, props.attachment.name);
+      const diskUri = await resolveDiskCachedUri(props.attachment.id, props.attachment.name, props.hostId);
       if (diskUri) return diskUri;
 
-      let pending = inflightDownloads.get(props.attachment.id);
+      let pending = inflightDownloads.get(cacheKey);
       if (!pending) {
         pending = props.onResolveUri(props.attachment).finally(() => {
-          inflightDownloads.delete(props.attachment.id);
+          inflightDownloads.delete(cacheKey);
         });
-        inflightDownloads.set(props.attachment.id, pending);
+        inflightDownloads.set(cacheKey, pending);
       }
       const fetched = await pending;
-      if (fetched) thumbnailUriCache.set(props.attachment.id, fetched);
+      if (fetched) thumbnailUriCache.set(cacheKey, fetched);
       return fetched;
     };
 
@@ -111,7 +139,14 @@ const ImageAttachmentTile = React.memo(function ImageAttachmentTile(props: {
     return () => {
       cancelled = true;
     };
-  }, [props.attachment.id, props.attachment.localUri, props.attachment.name, props.canDownload]);
+  }, [
+    cacheKey,
+    props.attachment.id,
+    props.attachment.localUri,
+    props.attachment.name,
+    props.canDownload,
+    props.hostId,
+  ]);
 
   const tileStyle = props.single ? styles.singleThumb : styles.gridThumb;
 
@@ -136,7 +171,10 @@ const ImageAttachmentTile = React.memo(function ImageAttachmentTile(props: {
           cachePolicy="memory-disk"
           recyclingKey={props.attachment.id}
           transition={120}
-          onError={() => setFailed(true)}
+          onError={() => {
+            thumbnailUriCache.delete(cacheKey);
+            setFailed(true);
+          }}
         />
       ) : loading ? (
         <View style={styles.placeholder}>
@@ -163,11 +201,14 @@ const ImageAttachmentTile = React.memo(function ImageAttachmentTile(props: {
  */
 export const ChatAttachmentGallery = React.memo(function ChatAttachmentGallery(props: {
   attachments: readonly MobileChatAttachment[];
+  hostId?: string;
   canDownload: boolean;
   onResolveImageUri: (att: MobileChatAttachment) => Promise<string | undefined>;
   onOpenAttachment: (att: MobileChatAttachment, resolvedUri?: string) => void;
 }) {
   const { theme } = useMobileTheme();
+  const activeHostId = useHostSessionStore((s) => s.activeHost?.hostId);
+  const effectiveHostId = props.hostId ?? activeHostId;
   const images = useMemo(() => props.attachments.filter((att) => isImageAttachment(att)), [props.attachments]);
   const files = useMemo(() => props.attachments.filter((att) => !isImageAttachment(att)), [props.attachments]);
 
@@ -179,6 +220,7 @@ export const ChatAttachmentGallery = React.memo(function ChatAttachmentGallery(p
             <ImageAttachmentTile
               key={att.id}
               attachment={att}
+              hostId={effectiveHostId}
               single={images.length === 1}
               canDownload={props.canDownload}
               onResolveUri={props.onResolveImageUri}

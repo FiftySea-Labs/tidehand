@@ -18,6 +18,8 @@ import {
 import { uint8ArrayToBase64 } from '../features/media/binaryUtils';
 import { formatRemoteErrorMessage } from '../features/security/aclPermissions';
 import { tMobile, type MobileLanguage } from '../i18n';
+import { getHostLibraryDir } from '../features/media/hostMediaCache';
+import { useHostSessionStore } from '../stores/remoteStores';
 import { useMobileTheme } from '../theme/ThemeProvider';
 import { Reicon } from './Reicon';
 import { RichMessageContent } from './RichMessageContent';
@@ -60,8 +62,8 @@ function categoryLabel(category: MobileLibraryItem['category'], language: Mobile
 }
 
 async function writeBase64ToLibraryCache(item: MobileLibraryItem, base64: string): Promise<string | null> {
-  if (!FileSystem.cacheDirectory) return null;
-  const dir = `${FileSystem.cacheDirectory}tidehand-library/`;
+  const dir = getHostLibraryDir(useHostSessionStore.getState().activeHost?.hostId);
+  if (!dir) return null;
   await FileSystem.makeDirectoryAsync(dir, { intermediates: true }).catch(() => {});
   const safeId = item.id.replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 48);
   const safeName = sanitizeCacheFileName(item.name);
@@ -73,8 +75,8 @@ async function writeBase64ToLibraryCache(item: MobileLibraryItem, base64: string
 }
 
 async function writeTextToLibraryCache(item: MobileLibraryItem, content: string): Promise<string | null> {
-  if (!FileSystem.cacheDirectory) return null;
-  const dir = `${FileSystem.cacheDirectory}tidehand-library/`;
+  const dir = getHostLibraryDir(useHostSessionStore.getState().activeHost?.hostId);
+  if (!dir) return null;
   await FileSystem.makeDirectoryAsync(dir, { intermediates: true }).catch(() => {});
   const safeId = item.id.replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 48);
   const safeName = sanitizeCacheFileName(item.name);

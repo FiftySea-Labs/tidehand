@@ -1,6 +1,6 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import { AccessibilityInfo, Platform, useColorScheme } from 'react-native';
-import { createFileKeyValueStorage } from '../transport/persistentStorage';
+import { getSharedMobilePrefsStorage } from '../transport/persistentStorage';
 import {
   resolveMobileTheme,
   type MobileAccentId,
@@ -12,7 +12,17 @@ import {
 } from './tokens';
 
 const THEME_PREFS_KEY = 'tidehand.mobile.themePrefs.v1';
-const prefsStorage = createFileKeyValueStorage();
+const prefsStorage = getSharedMobilePrefsStorage();
+
+function readInitialThemePrefsSync(): Partial<PersistedThemePrefs> {
+  try {
+    const raw = prefsStorage.getItemSync(THEME_PREFS_KEY);
+    if (!raw) return {};
+    return JSON.parse(raw) as Partial<PersistedThemePrefs>;
+  } catch {
+    return {};
+  }
+}
 
 interface PersistedThemePrefs {
   mode: MobileAppearanceMode;
@@ -52,13 +62,28 @@ const VALID_DENSITIES = new Set<MobileDensityPreset>(['compact', 'standard', 'sp
 
 export function MobileThemeProvider(props: { children: React.ReactNode }) {
   const system = useColorScheme() === 'dark' ? 'dark' : 'light';
-  const [mode, setModeState] = useState<MobileAppearanceMode>('auto');
-  const [presetId, setPresetIdState] = useState<MobileThemePresetId>('stone');
-  const [accent, setAccentState] = useState<MobileAccentId>('theme');
-  const [fontSize, setFontSizeState] = useState<MobileFontSizePreset>('default');
-  const [density, setDensityState] = useState<MobileDensityPreset>('standard');
-  const [highContrastBoost, setHighContrastBoostState] = useState<boolean>(false);
-  const [reduceMotion, setReduceMotionState] = useState<boolean>(false);
+  const [initialPrefs] = useState<Partial<PersistedThemePrefs>>(() => readInitialThemePrefsSync());
+  const [mode, setModeState] = useState<MobileAppearanceMode>(() =>
+    initialPrefs.mode && VALID_MODES.has(initialPrefs.mode) ? initialPrefs.mode : 'auto',
+  );
+  const [presetId, setPresetIdState] = useState<MobileThemePresetId>(() =>
+    initialPrefs.presetId && VALID_PRESETS.has(initialPrefs.presetId) ? initialPrefs.presetId : 'stone',
+  );
+  const [accent, setAccentState] = useState<MobileAccentId>(() =>
+    initialPrefs.accent && VALID_ACCENTS.has(initialPrefs.accent) ? initialPrefs.accent : 'theme',
+  );
+  const [fontSize, setFontSizeState] = useState<MobileFontSizePreset>(() =>
+    initialPrefs.fontSize && VALID_FONTS.has(initialPrefs.fontSize) ? initialPrefs.fontSize : 'default',
+  );
+  const [density, setDensityState] = useState<MobileDensityPreset>(() =>
+    initialPrefs.density && VALID_DENSITIES.has(initialPrefs.density) ? initialPrefs.density : 'standard',
+  );
+  const [highContrastBoost, setHighContrastBoostState] = useState<boolean>(() =>
+    typeof initialPrefs.highContrastBoost === 'boolean' ? initialPrefs.highContrastBoost : false,
+  );
+  const [reduceMotion, setReduceMotionState] = useState<boolean>(() =>
+    typeof initialPrefs.reduceMotion === 'boolean' ? initialPrefs.reduceMotion : false,
+  );
   const [systemReduceMotion, setSystemReduceMotion] = useState<boolean>(false);
 
   const persist = useCallback((next: PersistedThemePrefs) => {

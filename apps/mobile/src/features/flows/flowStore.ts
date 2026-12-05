@@ -114,6 +114,9 @@ export interface MobileFlowSummary {
   inputFields?: MobileFlowInputField[];
   inputPresets?: MobileFlowInputPreset[];
   latestRunStatus?: string;
+  /** Sanitized offline-cache fallback metadata used before live Flow detail loads. */
+  cachedStepCount?: number;
+  cachedHasInputs?: boolean;
 }
 
 export interface MobileScheduleSummary extends RemoteScheduleSummaryInput {
