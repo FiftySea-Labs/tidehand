@@ -6,7 +6,8 @@ import Constants from 'expo-constants';
 import * as FileSystem from 'expo-file-system';
 import * as Localization from 'expo-localization';
 import * as Network from 'expo-network';
-import { router } from 'expo-router';
+import { router, usePathname } from 'expo-router';
+import { isTabRouteHref, resolveTabReturnAction } from '../features/navigation/tabletShell';
 import type { EntityAvatarConfig } from '@tidehand/avatar-kit';
 import {
   fallbackMobileBotTemplates,
@@ -940,6 +941,10 @@ function credToProfile(cred: PairedHostCredential, order: number): HostPoolProfi
 }
 
 export function RemoteAppProvider(props: { children: React.ReactNode }) {
+  const pathname = usePathname();
+  const pathnameRef = useRef(pathname);
+  pathnameRef.current = pathname;
+
   const testEntryEnabled = useMemo(() => {
     const extra = (Constants.expoConfig?.extra ?? {}) as { appEnv?: string };
     return isMobileTestBuild({
@@ -2598,7 +2603,18 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
         const targetRoute = interceptIncomingDeepLink(action.deepLink);
         if (targetRoute) {
           try {
-            router.push(targetRoute as never);
+            if (isTabRouteHref(targetRoute)) {
+              const navAction = resolveTabReturnAction(pathnameRef.current, router.canDismiss());
+              if (navAction === 'dismissTo') {
+                router.dismissTo(targetRoute as never);
+              } else if (navAction === 'replace') {
+                router.replace(targetRoute as never);
+              } else {
+                router.navigate(targetRoute as never);
+              }
+            } else {
+              router.push(targetRoute as never);
+            }
           } catch {
             // Router may not be mounted yet; pairIntentStore retains host switch.
           }

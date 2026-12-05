@@ -6,8 +6,9 @@
  */
 
 import { Pressable, StyleSheet, Text, View } from 'react-native';
-import { useRouter } from 'expo-router';
+import { usePathname, useRouter } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { resolveTabReturnAction } from '../features/navigation/tabletShell';
 import { tMobile } from '../i18n';
 import { acknowledgeMobileTelemetryNotice, useMobileTelemetryState } from '../features/telemetry/runtime';
 import { useMobileTheme } from '../theme/ThemeProvider';
@@ -16,6 +17,7 @@ import { FLOATING_TAB_BAR_CLEARANCE } from './FloatingGlassTabBar';
 export function MobileTelemetryNoticePill({ language }: { language: 'en' | 'zh-CN' }) {
   const { theme } = useMobileTheme();
   const router = useRouter();
+  const pathname = usePathname();
   const insets = useSafeAreaInsets();
   const telemetry = useMobileTelemetryState();
 
@@ -52,8 +54,11 @@ export function MobileTelemetryNoticePill({ language }: { language: 'en' | 'zh-C
             accessibilityRole="button"
             onPress={() => {
               void acknowledgeMobileTelemetryNotice();
-              if (router.canDismiss()) {
+              const action = resolveTabReturnAction(pathname, router.canDismiss());
+              if (action === 'dismissTo') {
                 router.dismissTo('/(tabs)/settings');
+              } else if (action === 'replace') {
+                router.replace('/(tabs)/settings');
               } else {
                 router.navigate('/(tabs)/settings');
               }

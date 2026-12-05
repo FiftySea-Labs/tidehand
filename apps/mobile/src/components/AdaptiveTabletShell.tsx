@@ -1,6 +1,14 @@
-import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import type React from 'react';
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { BackHandler, PanResponder, Platform, Pressable, StyleSheet, useWindowDimensions, View } from 'react-native';
-import { type Href, useGlobalSearchParams, useNavigation, usePathname, useRouter } from 'expo-router';
+import {
+  type Href,
+  useGlobalSearchParams,
+  useNavigation,
+  useNavigationContainerRef,
+  usePathname,
+  useRouter,
+} from 'expo-router';
 import { SafeAreaInsetsContext, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useShallow } from 'zustand/react/shallow';
 import type { MobileFlowSummary, MobileScheduleSummary } from '../features/flows/flowStore';
@@ -11,6 +19,7 @@ import {
   clampMasterWidth,
   computeTabletShellGeometry,
   parseTabletShellPrefs,
+  readRootStackDepth,
   resolveMasterSelectNavigationMode,
   resolveTabletAndroidBackAction,
   resolveTabletDomainNavigationPlan,
@@ -119,6 +128,7 @@ export function useSplitDetailRoot(): void {
  */
 export function AdaptiveTabletShell(props: { children: React.ReactNode }) {
   const router = useRouter();
+  const navContainerRef = useNavigationContainerRef();
   const pathname = usePathname();
   const globalParams = useGlobalSearchParams<{ segment?: string }>();
   const insets = useSafeAreaInsets();
@@ -294,8 +304,10 @@ export function AdaptiveTabletShell(props: { children: React.ReactNode }) {
 
   const executeDomainNavigation = useCallback(
     (domain: Exclude<TabletDomain, 'modal'>, hrefOverride?: string) => {
+      const rootStackDepth = readRootStackDepth(navContainerRef.getRootState());
       const plan = resolveTabletDomainNavigationPlan(routeContext, domain, {
         canDismiss: router.canDismiss(),
+        rootStackDepth,
         hrefOverride,
       });
       if (plan.kind === 'noop') return;
@@ -305,7 +317,7 @@ export function AdaptiveTabletShell(props: { children: React.ReactNode }) {
       } else if (plan.kind === 'tabSwitch') {
         router.navigate(href);
       } else if (plan.kind === 'dismissAndReplace') {
-        if (router.canDismiss()) {
+        if (router.canDismiss() && (rootStackDepth === undefined || rootStackDepth >= 3)) {
           router.dismiss(1);
         }
         router.replace(href);
@@ -315,7 +327,7 @@ export function AdaptiveTabletShell(props: { children: React.ReactNode }) {
         router.push(href);
       }
     },
-    [routeContext, router],
+    [navContainerRef, routeContext, router],
   );
 
   const navigateDomain = useCallback(
@@ -414,9 +426,10 @@ export function AdaptiveTabletShell(props: { children: React.ReactNode }) {
   const navigateEntity = useCallback(
     (href: Href) => {
       setOverlayDrawerOpen(false);
-      const mode = resolveMasterSelectNavigationMode(routeContext);
+      const rootStackDepth = readRootStackDepth(navContainerRef.getRootState());
+      const mode = resolveMasterSelectNavigationMode(routeContext, { rootStackDepth });
       if (mode === 'dismissAndReplace') {
-        if (router.canDismiss()) {
+        if (router.canDismiss() && (rootStackDepth === undefined || rootStackDepth >= 3)) {
           router.dismiss(1);
         }
         router.replace(href);
@@ -426,7 +439,7 @@ export function AdaptiveTabletShell(props: { children: React.ReactNode }) {
         router.push(href);
       }
     },
-    [routeContext, router],
+    [navContainerRef, routeContext, router],
   );
 
   const handleSelectBot = useCallback(
