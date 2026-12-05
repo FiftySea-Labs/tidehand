@@ -193,6 +193,13 @@ test('iPad stability (AC-4): with-ios-rnscreens-fabric-fix plugin patches RNScre
   const appConfigSrc = fs.readFileSync(path.join(mobileRoot, 'app.config.ts'), 'utf8');
   assert.match(appConfigSrc, /\.\/plugins\/with-ios-rnscreens-fabric-fix/);
 
+  // Apply the idempotent RNScreens patch during `postinstall` so `@expo/fingerprint`
+  // hashes the exact same patched native source before and after `expo prebuild` in EAS builds.
+  const mobilePkg = JSON.parse(fs.readFileSync(path.join(mobileRoot, 'package.json'), 'utf8')) as {
+    scripts?: Record<string, string>;
+  };
+  assert.match(mobilePkg.scripts?.postinstall ?? '', /with-ios-rnscreens-fabric-fix\.js\s+--apply-project\s+\./);
+
   const plugin = require(path.join(mobileRoot, 'plugins/with-ios-rnscreens-fabric-fix.js')) as {
     applyPodfilePatch: (src: string) => string;
     applyRnsScreenHeaderPatch: (src: string) => string;
