@@ -24,6 +24,8 @@ import { statusLabel } from '../ui/live';
 import { BotCatalog } from '../features/bots/BotCatalog';
 import { BotForm } from '../features/bots/BotForm';
 import { BotWorkspace } from '../features/bots/BotWorkspace';
+import { SpeechTtsBar } from '../features/bots/SpeechTtsBar';
+import { stopSpeechTts } from '../features/bots/useSpeechTts';
 import { exampleBots } from '../features/bots/examples';
 import { Attention } from '../features/operations/Attention';
 import { exampleRuns, exampleSchedules } from '../features/operations/examples';
@@ -338,6 +340,7 @@ export function App() {
   onCleanup(() => unlisten?.());
 
   async function selectActiveHost(hostId: string | 'local') {
+    stopSpeechTts();
     if (!desktop) {
       setPreviewRemoteState((prev) => ({ ...prev, activeHostId: hostId }));
       return;
@@ -928,6 +931,7 @@ export function App() {
             onKeyDown={handleSidebarResizerKeyDown}
           />
           <div class="workspace-content" inert={panels.navigationOpen()}>
+            <SpeechTtsBar />
             <Show when={showCrashBanner()}>
               <div class="crash-recovery-banner" role="status">
                 <span>{t('desktop.nav.tidehandExitedUnexpectedlyInThe')}</span>

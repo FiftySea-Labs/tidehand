@@ -520,10 +520,10 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
     { skipInitial: false },
   );
 
-  // Honor Library message provenance jump once transcript items mount.
+  // Honor Library or Read Aloud message jump once transcript items mount.
   createEffect(
-    () => transcript().length,
-    (count) => {
+    () => ({ sessionId: selected() ?? '', count: transcript().length }),
+    ({ count }) => {
       if (count === 0 || !scroll) return;
       const targetMsgId = consumeJumpMessage();
       if (!targetMsgId) return;

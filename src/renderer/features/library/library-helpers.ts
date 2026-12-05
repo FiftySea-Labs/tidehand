@@ -180,6 +180,14 @@ export function consumeComposerHandoff(botId: string, sessionId?: string): Compo
   }
 }
 
+export function scheduleJumpMessage(messageId: string): void {
+  try {
+    sessionStorage.setItem(JUMP_MESSAGE_STORAGE_KEY, messageId);
+  } catch {
+    // Ignore storage restrictions.
+  }
+}
+
 export function consumeJumpMessage(): string | undefined {
   try {
     const id = sessionStorage.getItem(JUMP_MESSAGE_STORAGE_KEY);
