@@ -6,7 +6,7 @@ import {
   type ObjectRef,
   type Store,
 } from '../../shared/host';
-import { digest, id, optionalText, text } from './common';
+import { id, optionalText, text } from './common';
 import { checkExecutor, executorRef } from './skills';
 
 export const APPROVAL_RULES_TABLE = 'approval_rules';
@@ -87,14 +87,6 @@ export function createApprovalRules(store: Store) {
     return { id: existing.id, deleted: true };
   }
 
-  function stamp(executor: ObjectRef): string {
-    return digest(
-      listForExecutor(executor)
-        .map((row) => [row.id, row.version, row.scopeKey])
-        .sort(),
-    );
-  }
-
   const handlers: Handlers = {
     'approvalRules.list': (input: Data) => {
       const executor = input.executor ? executorRef(input.executor) : undefined;
@@ -107,7 +99,7 @@ export function createApprovalRules(store: Store) {
     },
   };
 
-  return { handlers, listForExecutor, matches, save, remove, stamp };
+  return { handlers, listForExecutor, matches, save, remove };
 }
 
 export type ApprovalRules = ReturnType<typeof createApprovalRules>;

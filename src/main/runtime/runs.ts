@@ -769,12 +769,17 @@ export function createRuntime(store: WorkspaceStore, now = Date.now, parallelism
           } catch (cause) {
             const error = cause instanceof HostError ? cause : new HostError('TOOL_EXECUTION_FAILED');
             if (error.code !== 'EXECUTION_CANCELLED' && error.code !== 'RUN_CANCELLED') {
+              const detailToolName =
+                typeof error.details?.toolName === 'string' && error.details.toolName.trim()
+                  ? error.details.toolName.trim()
+                  : undefined;
               const effectiveName =
-                name === 'tool_call' && typeof input?.name === 'string' && input.name.trim()
+                detailToolName ??
+                (name === 'tool_call' && typeof input?.name === 'string' && input.name.trim()
                   ? input.name.trim()
                   : name === 'invoke_flow_tool' && typeof input?.toolName === 'string' && input.toolName.trim()
                     ? input.toolName.trim()
-                    : name;
+                    : name);
               const errorDetail = formatToolStepErrorDetail(error);
               const ts = now();
               execution.recordStep?.({

@@ -1041,3 +1041,183 @@ test('mid-run capability toggles are domain-scoped, widening never aborts active
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('CR edge cases: folder grant contextFingerprint refresh, default browserProfile normalization, and Flow stepId pre-check step name', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'tidehand-domain-grants-cr-'));
+  const workDir = join(dir, 'workspace');
+  const sharedDir = join(dir, 'shared');
+  mkdirSync(workDir, { recursive: true });
+  mkdirSync(sharedDir, { recursive: true });
+  writeFileSync(join(workDir, 'doc.txt'), 'flow-doc', 'utf8');
+
+  let harness!: ReturnType<typeof makeHarness>;
+  let mode: 'fp_probe' | 'browser_default_equiv' | 'flow_shell_revoke' | 'flow_shell_widen' = 'fp_probe';
+  const fingerprints: string[] = [];
+  let botId = '';
+  let flowId = '';
+
+  harness = makeHarness(dir, async (execution) => {
+    const attempt = execution.attempt({ provider: 'mock', model: 'mock-1' });
+    execution.phase(attempt, 'send_intent');
+    execution.phase(attempt, 'accepted');
+
+    if (mode === 'fp_probe') {
+      fingerprints.push(String(execution.prepared.contextFingerprint ?? ''));
+      execution.phase(attempt, 'terminal');
+      return { text: 'fp-ok' };
+    }
+
+    if (mode === 'browser_default_equiv') {
+      const currentBot = harness.store.get<Item & { version: number; name: string; role: string }>('bots', botId)!;
+      // Saving equivalent `{ mode: 'default' }` when initial browserProfile was `undefined` must NOT trip TOOL_GRANT_CHANGED.
+      await harness.invoke('bots.save', {
+        id: currentBot.id,
+        expectedVersion: currentBot.version,
+        name: currentBot.name,
+        role: currentBot.role,
+        workspacePath: workDir,
+        permissionPolicy: 'trusted',
+        browserProfile: { mode: 'default' },
+      });
+      const liveRun = harness.runtime.runs.get(execution.run.id)!;
+      harness.domains.validatePrepared(liveRun, execution.prepared, {
+        toolName: 'browser_open',
+        input: { url: 'https://example.com' },
+      });
+      execution.phase(attempt, 'terminal');
+      return { text: 'browser-default-equiv-ok' };
+    }
+
+    if (mode === 'flow_shell_revoke') {
+      await harness.invoke('flows.setAllowShell', { flowId, allowShell: false });
+      await assert.rejects(
+        async () =>
+          await execution.callTool(attempt, 'c-flow-sh', 'invoke_flow_tool', {
+            stepId: 'step-sh',
+            arguments: { command: 'echo blocked' },
+          }),
+        (err: unknown) =>
+          err instanceof HostError && err.code === 'TOOL_GRANT_CHANGED' && err.details?.toolName === 'run_shell',
+      );
+      const runSnapshot = harness.runtime.runs.get(execution.run.id);
+      const failedStep = runSnapshot?.steps?.find(
+        (step) => step.name === 'run_shell' && step.status === 'failed' && step.error === 'TOOL_GRANT_CHANGED',
+      );
+      assert.ok(failedStep, 'Flow stepId-inferred invoke_flow_tool rejection must record resolved tool name run_shell');
+
+      // Unrelated Flow read_file step still succeeds.
+      const readRes = (await execution.callTool(attempt, 'c-flow-read', 'invoke_flow_tool', {
+        stepId: 'step-read',
+        arguments: { path: 'doc.txt' },
+      })) as { text: string };
+      assert.equal(readRes.text, 'flow-doc');
+
+      execution.phase(attempt, 'terminal');
+      return { text: 'flow-shell-revoke-ok' };
+    }
+
+    if (mode === 'flow_shell_widen') {
+      await harness.invoke('flows.setAllowShell', { flowId, allowShell: true });
+      const readRes = (await execution.callTool(attempt, 'c-flow-read-widen', 'invoke_flow_tool', {
+        stepId: 'step-read',
+        arguments: { path: 'doc.txt' },
+      })) as { text: string };
+      assert.equal(readRes.text, 'flow-doc');
+      execution.phase(attempt, 'terminal');
+      return { text: 'flow-shell-widen-ok' };
+    }
+
+    execution.phase(attempt, 'terminal');
+    return { text: 'ok' };
+  });
+
+  try {
+    // 1. BOT created with browserProfile: undefined.
+    const bot = await harness.invoke<Item & { version: number }>('bots.save', {
+      name: 'CR Check Bot',
+      role: 'Verify edge cases',
+      workspacePath: workDir,
+      permissionPolicy: 'trusted',
+    });
+    botId = bot.id;
+
+    // Cross-turn contextFingerprint must update when read-only folder grants are added or revoked.
+    mode = 'fp_probe';
+    let sent = await harness.invoke<{ runId: string }>('conversations.send', {
+      botId,
+      requestId: 'req-fp-1',
+      text: 'turn 1',
+    });
+    await harness.waitSucceeded(sent.runId);
+
+    const grant = await harness.invoke<Item & { version: number }>('grants.save', {
+      executor: { kind: 'bot', id: botId },
+      toolName: 'read_file',
+      resourcePath: sharedDir,
+      access: 'read',
+    });
+    sent = await harness.invoke<{ runId: string }>('conversations.send', {
+      botId,
+      requestId: 'req-fp-2',
+      text: 'turn 2',
+    });
+    await harness.waitSucceeded(sent.runId);
+
+    await harness.invoke('grants.revoke', { id: grant.id, expectedVersion: grant.version });
+    sent = await harness.invoke<{ runId: string }>('conversations.send', {
+      botId,
+      requestId: 'req-fp-3',
+      text: 'turn 3',
+    });
+    await harness.waitSucceeded(sent.runId);
+
+    assert.equal(fingerprints.length, 3);
+    assert.notEqual(fingerprints[0], fingerprints[1], 'adding folder grant must advance cross-turn contextFingerprint');
+    assert.notEqual(
+      fingerprints[1],
+      fingerprints[2],
+      'revoking folder grant must advance cross-turn contextFingerprint',
+    );
+
+    // 2. Saving equivalent `{ mode: 'default' }` browserProfile mid-run does not trip TOOL_GRANT_CHANGED.
+    mode = 'browser_default_equiv';
+    sent = await harness.invoke<{ runId: string }>('conversations.send', {
+      botId,
+      requestId: 'req-browser-default',
+      text: 'check browser default normalization',
+    });
+    await harness.waitSucceeded(sent.runId);
+
+    // 3. Flow allowShell revocation & stepId-inferred invoke_flow_tool rejection + Flow allowShell widening.
+    const flow = await harness.invoke<Item & { version: number }>('flows.save', {
+      name: 'Scoped Shell Flow',
+      goal: 'Read doc and optionally run shell',
+      output: 'Summary',
+      workspacePath: workDir,
+      permissionPolicy: 'trusted',
+      allowShell: true,
+      steps: [
+        { id: 'step-sh', instruction: 'Run shell command', kind: 'tool', toolName: 'run_shell', required: false },
+        { id: 'step-read', instruction: 'Read doc', kind: 'tool', toolName: 'read_file', required: true },
+      ],
+    });
+    flowId = flow.id;
+
+    mode = 'flow_shell_revoke';
+    let started = await harness.invoke<{ runId: string }>('flows.start', {
+      flowId,
+      requestId: 'req-flow-sh-revoke',
+    });
+    await harness.waitSucceeded(started.runId);
+
+    mode = 'flow_shell_widen';
+    started = await harness.invoke<{ runId: string }>('flows.start', {
+      flowId,
+      requestId: 'req-flow-sh-widen',
+    });
+    await harness.waitSucceeded(started.runId);
+  } finally {
+    await harness.cleanup();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

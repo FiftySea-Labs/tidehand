@@ -19,6 +19,7 @@ import {
   type ToolExposureTier,
   type ValidatePreparedContext,
 } from '../../shared/host';
+import { normalizeBrowserProfileBinding } from '../../shared/browser';
 import { formatToolStepErrorDetail } from '../../shared/tool-errors';
 import { redactOutboundText, redactValue } from '../diagnostics/redact';
 import { buildAttentionPresentation, truncateUtf8Safe } from './attention-presenter';
@@ -1896,6 +1897,7 @@ export function createTools(
       tools.map((tool) => tool.name),
       deferredToolNames,
       authMeta.authorizationStamp,
+      Object.entries(authMeta.nonMcpGrantsSnapshot).sort(),
       authMeta.capabilityStamps.browserProfileDigest,
       mcpServerStamps,
     ]);
@@ -1944,7 +1946,7 @@ export function createTools(
     return {
       shellAllowed: isShellAllowed(run.request.executor.kind, entity),
       browserEnabled: browser?.isEnabled() === true,
-      browserProfileDigest: digest(entity?.browserProfile ?? null),
+      browserProfileDigest: digest(normalizeBrowserProfileBinding(entity?.browserProfile) ?? { mode: 'default' }),
       computerUseAllowed: !isComputerUseOptedOut(run.request.executor),
       sshAllowed: extras?.getEngineeringCapabilities?.()?.ssh === true,
       androidAllowed: extras?.getEngineeringCapabilities?.()?.android === true,
@@ -1959,14 +1961,14 @@ export function createTools(
     };
   }
 
-  function validateNonMcpGrantsPrepared(run: Run, prepared: PreparedRun) {
+  function validateNonMcpGrantsPrepared(run: Run, prepared: PreparedRun, details?: Data) {
     const rawSnapshot = prepared.metadata?.nonMcpGrantsSnapshot;
     if (!rawSnapshot || typeof rawSnapshot !== 'object' || Array.isArray(rawSnapshot)) return;
     const prevSnapshot = rawSnapshot as Record<string, string>;
     const currentSnapshot = nonMcpGrantsSnapshot(run);
     for (const [grantId, prevDigest] of Object.entries(prevSnapshot)) {
       if (currentSnapshot[grantId] !== prevDigest) {
-        throw new HostError('TOOL_GRANT_CHANGED');
+        throw new HostError('TOOL_GRANT_CHANGED', details);
       }
     }
   }
@@ -1978,30 +1980,35 @@ export function createTools(
         ? (rawStamps as Partial<CapabilityStamps>)
         : undefined;
     const current = capabilitySecurityStamps(run);
+    const details = { toolName: targetName };
 
     if (targetName === RUN_SHELL_SPEC.name) {
-      if (stamped?.shellAllowed === true && !current.shellAllowed) throw new HostError('TOOL_GRANT_CHANGED');
+      if (stamped?.shellAllowed === true && !current.shellAllowed) throw new HostError('TOOL_GRANT_CHANGED', details);
       return;
     }
     if (isAnyBrowserToolName(targetName)) {
-      if (stamped?.browserEnabled === true && !current.browserEnabled) throw new HostError('TOOL_GRANT_CHANGED');
+      if (stamped?.browserEnabled === true && !current.browserEnabled) {
+        throw new HostError('TOOL_GRANT_CHANGED', details);
+      }
       if (stamped?.browserProfileDigest && current.browserProfileDigest !== stamped.browserProfileDigest) {
-        throw new HostError('TOOL_GRANT_CHANGED');
+        throw new HostError('TOOL_GRANT_CHANGED', details);
       }
       return;
     }
     if (isComputerToolName(targetName)) {
       if (stamped?.computerUseAllowed === true && !current.computerUseAllowed) {
-        throw new HostError('TOOL_GRANT_CHANGED');
+        throw new HostError('TOOL_GRANT_CHANGED', details);
       }
       return;
     }
     if (SSH_TOOL_NAMES.has(targetName)) {
-      if (stamped?.sshAllowed === true && !current.sshAllowed) throw new HostError('TOOL_GRANT_CHANGED');
+      if (stamped?.sshAllowed === true && !current.sshAllowed) throw new HostError('TOOL_GRANT_CHANGED', details);
       return;
     }
     if (ANDROID_TOOL_NAMES.has(targetName)) {
-      if (stamped?.androidAllowed === true && !current.androidAllowed) throw new HostError('TOOL_GRANT_CHANGED');
+      if (stamped?.androidAllowed === true && !current.androidAllowed) {
+        throw new HostError('TOOL_GRANT_CHANGED', details);
+      }
     }
   }
 
@@ -2088,21 +2095,25 @@ export function createTools(
     const isMcpTarget = Boolean(mappedServerId) || targetName.startsWith('mcp_');
     if (!isMcpTarget) return;
     const serverId = mappedServerId ?? mcp.find(targetName)?.server.id;
+    const details = { toolName: targetName };
     if (!serverId || !serverStamps || typeof serverStamps[serverId] !== 'string') {
-      throw new HostError('TOOL_GRANT_CHANGED');
+      throw new HostError('TOOL_GRANT_CHANGED', details);
     }
     const trackedToolNames = Object.entries(toolServerMap ?? {})
       .filter(([, id]) => id === serverId)
       .map(([name]) => name);
     if (mcpServerSecurityStamp(run, serverId, trackedToolNames) !== serverStamps[serverId]) {
-      throw new HostError('TOOL_GRANT_CHANGED');
+      throw new HostError('TOOL_GRANT_CHANGED', details);
     }
   }
 
   function validatePrepared(run: Run, prepared: PreparedRun, context?: ValidatePreparedContext) {
-    if (prepared.metadata?.authorizationStamp !== coreGrantStamp(run)) throw new HostError('TOOL_GRANT_CHANGED');
-    validateNonMcpGrantsPrepared(run, prepared);
     const targetName = resolveTargetToolName(prepared, context?.toolName, context?.input);
+    const grantDetails = targetName ? { toolName: targetName } : undefined;
+    if (prepared.metadata?.authorizationStamp !== coreGrantStamp(run)) {
+      throw new HostError('TOOL_GRANT_CHANGED', grantDetails);
+    }
+    validateNonMcpGrantsPrepared(run, prepared, grantDetails);
     if (targetName) {
       validateCapabilityTargetPrepared(run, prepared, targetName);
       validateMcpTargetPrepared(run, prepared, targetName);
@@ -2491,6 +2502,7 @@ export function createTools(
         ...deferredList,
       ]);
       const target = normalizeDomainPrefixedToolName(rawTarget, availableToolNames);
+      validateCapabilityTargetPrepared(execution.run, execution.prepared, target);
       validateMcpTargetPrepared(execution.run, execution.prepared, target);
       const targetAvailable =
         execution.prepared.tools?.some((tool) => tool.name === target) ||
