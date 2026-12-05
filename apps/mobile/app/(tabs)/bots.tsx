@@ -24,6 +24,7 @@ import { FLOATING_TAB_BAR_CLEARANCE } from '../../src/components/FloatingGlassTa
 import { GlobalSearchModal } from '../../src/components/GlobalSearchModal';
 import { GroupCreateModal } from '../../src/components/GroupChatModals';
 import { HostSwitcherModal } from '../../src/components/HostSwitcherModal';
+import { MobileWorkspaceToolsButton, MobileWorkspaceToolsMenu } from '../../src/components/MobileWorkspaceToolsMenu';
 import { Reicon } from '../../src/components/Reicon';
 import { useAdaptiveLayout } from '../../src/components/ResponsiveLayout';
 import { TabletEmptyDetailStage } from '../../src/components/TabletEmptyDetailStage';
@@ -343,6 +344,7 @@ export default function BotsTab() {
   const [showCreateGroupChat, setShowCreateGroupChat] = useState(false);
   const [showCreateBot, setShowCreateBot] = useState(false);
   const [showGlobalSearch, setShowGlobalSearch] = useState(false);
+  const [showWorkspaceTools, setShowWorkspaceTools] = useState(false);
   const [archivedOpen, setArchivedOpen] = useState(false);
   const [archivedLoading, setArchivedLoading] = useState(false);
   const [archivedBots, setArchivedBots] = useState<MobileBotSummary[]>([]);
@@ -1013,25 +1015,12 @@ export default function BotsTab() {
                   <Reicon name="chevronDown" color={theme.colors.muted} size={13} boxSize={15} />
                 </Pressable>
 
-                {allowLibrary ? (
-                  <Pressable
-                    onPress={() => {
-                      if (Platform.OS === 'ios') {
-                        void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
-                      }
-                      router.push('/library' as Href);
-                    }}
-                    hitSlop={6}
-                    accessibilityRole="button"
-                    accessibilityLabel={tMobile(language, 'mobile.library.title')}
-                    testID="bots.headerLibraryButton"
-                    style={[
-                      styles.iconActionPill,
-                      { backgroundColor: theme.colors.surface, borderColor: theme.colors.border },
-                    ]}
-                  >
-                    <Reicon name="library" color={theme.colors.text} size={16} boxSize={20} />
-                  </Pressable>
+                {!shell.geometry.showRail ? (
+                  <MobileWorkspaceToolsButton
+                    language={language}
+                    testID="bots.headerWorkspaceButton"
+                    onPress={() => setShowWorkspaceTools(true)}
+                  />
                 ) : null}
 
                 {allowGlobalSearch ? (
@@ -1210,7 +1199,7 @@ export default function BotsTab() {
           } else if (hit.kind === 'flow') {
             router.push(`/flows/${encodeURIComponent(hit.id)}` as Href);
           } else if (hit.kind === 'schedule') {
-            router.push('/(tabs)/flows?segment=schedules' as Href);
+            router.push((hit.id ? `/schedules/${encodeURIComponent(hit.id)}` : '/schedules') as Href);
           } else if (hit.botId) {
             router.push(
               (hit.sessionId
@@ -1221,6 +1210,17 @@ export default function BotsTab() {
         }}
         onClose={() => setShowGlobalSearch(false)}
       />
+
+      {!shell.geometry.showRail ? (
+        <MobileWorkspaceToolsMenu
+          visible={showWorkspaceTools}
+          language={language}
+          allowLibrary={allowLibrary}
+          rightOffset={adaptive.horizontalPadding}
+          testID="bots.workspaceToolsMenu"
+          onClose={() => setShowWorkspaceTools(false)}
+        />
+      ) : null}
     </SafeAreaView>
   );
 }

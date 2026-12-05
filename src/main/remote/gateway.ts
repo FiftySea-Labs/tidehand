@@ -510,7 +510,55 @@ export function createRemoteGateway(deps: RemoteGatewayDeps) {
           typeof projected === 'object' &&
           Array.isArray((projected as { rules?: unknown }).rules)
         ) {
-          return (projected as { rules: unknown[] }).rules;
+          const rulesList = (projected as { rules: unknown[] }).rules;
+          const occurrencesList = Array.isArray((projected as { occurrences?: unknown[] }).occurrences)
+            ? (projected as { occurrences: unknown[] }).occurrences
+            : [];
+          const latestBySchedule = new Map<string, Record<string, unknown>>();
+          for (const rawOcc of occurrencesList) {
+            if (!rawOcc || typeof rawOcc !== 'object') continue;
+            const occ = rawOcc as Record<string, unknown>;
+            const sid = typeof occ.scheduleId === 'string' ? occ.scheduleId : '';
+            if (!sid) continue;
+            const occTime = Number(occ.actualStartedAt ?? occ.scheduledForUtc ?? 0);
+            const occNominal = typeof occ.nominalLocal === 'string' ? occ.nominalLocal : '';
+            const prev = latestBySchedule.get(sid);
+            const prevTime = prev ? Number(prev.actualStartedAt ?? prev.scheduledForUtc ?? 0) : -1;
+            const prevNominal = prev && typeof prev.nominalLocal === 'string' ? prev.nominalLocal : '';
+            if (!prev || occTime > prevTime || (occTime === prevTime && occNominal.localeCompare(prevNominal) > 0)) {
+              latestBySchedule.set(sid, occ);
+            }
+          }
+          return rulesList.map((rawRule) => {
+            if (!rawRule || typeof rawRule !== 'object') return rawRule;
+            const rule = rawRule as Record<string, unknown>;
+            const sid = typeof rule.id === 'string' ? rule.id : '';
+            const latest = sid ? latestBySchedule.get(sid) : undefined;
+            if (!latest) return rule;
+            const status = typeof latest.status === 'string' ? latest.status : 'claimed';
+            const runStatus = typeof latest.runStatus === 'string' ? latest.runStatus : undefined;
+            const lastOutcome =
+              runStatus === 'failed'
+                ? 'failed'
+                : status === 'blocked' || status === 'missed' || status === 'skipped'
+                  ? status
+                  : runStatus === 'completed' || runStatus === 'succeeded'
+                    ? 'succeeded'
+                    : undefined;
+            return {
+              ...rule,
+              ...(lastOutcome ? { lastOutcome } : {}),
+              lastOccurrence: {
+                status,
+                ...(runStatus ? { runStatus } : {}),
+                ...(typeof latest.nominalLocal === 'string' ? { nominalLocal: latest.nominalLocal } : {}),
+                ...(typeof latest.actualStartedAt === 'number' ? { actualStartedAt: latest.actualStartedAt } : {}),
+                ...(typeof latest.scheduledForUtc === 'number' ? { scheduledForUtc: latest.scheduledForUtc } : {}),
+                ...(typeof latest.runId === 'string' ? { runId: latest.runId } : {}),
+                ...(typeof latest.reason === 'string' ? { reason: latest.reason } : {}),
+              },
+            };
+          });
         }
         return [];
       };

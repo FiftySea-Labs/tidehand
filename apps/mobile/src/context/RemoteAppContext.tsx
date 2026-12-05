@@ -629,7 +629,11 @@ interface RemoteAppContextValue {
     | undefined
   >;
   toggleSchedule: (rule: MobileScheduleSummary) => Promise<void>;
-  runScheduleNow: (scheduleId: string) => Promise<string | undefined>;
+  runScheduleNow: (scheduleId: string, expectedVersion?: number) => Promise<string | undefined>;
+  triggerScheduleNow: (
+    scheduleId: string,
+    expectedVersion?: number,
+  ) => Promise<{ runId?: string; sessionId?: string } | undefined>;
   listScheduleOccurrences: (scheduleId: string, limit?: number) => Promise<MobileScheduleOccurrence[]>;
   uploadAttachment: (
     owner: { kind: 'bot' | 'flow'; id: string },
@@ -4119,11 +4123,32 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
     setSchedules(overview.schedules);
   }, []);
 
-  const runScheduleNow = useCallback(async (scheduleId: string): Promise<string | undefined> => {
-    if (!flowCtrlRef.current) return undefined;
-    const res = await flowCtrlRef.current.runScheduleNow(scheduleId);
-    return res?.runId;
-  }, []);
+  const triggerScheduleNow = useCallback(
+    async (
+      scheduleId: string,
+      expectedVersion?: number,
+    ): Promise<{ runId?: string; sessionId?: string } | undefined> => {
+      if (!flowCtrlRef.current) return undefined;
+      const resolvedVersion =
+        typeof expectedVersion === 'number'
+          ? expectedVersion
+          : useFlowStore.getState().schedules.find((item) => item.id === scheduleId)?.version;
+      const res = await flowCtrlRef.current.runScheduleNow(scheduleId, resolvedVersion);
+      if (!res) return undefined;
+      const runId = res.runId ?? res.id;
+      const sessionId = res.sessionId ?? res.request?.target?.sessionId ?? res.request?.sessionId;
+      return { runId, sessionId };
+    },
+    [],
+  );
+
+  const runScheduleNow = useCallback(
+    async (scheduleId: string, expectedVersion?: number): Promise<string | undefined> => {
+      const res = await triggerScheduleNow(scheduleId, expectedVersion);
+      return res?.runId;
+    },
+    [triggerScheduleNow],
+  );
 
   const listScheduleOccurrences = useCallback(
     async (scheduleId: string, limit?: number): Promise<MobileScheduleOccurrence[]> => {
@@ -6578,6 +6603,7 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
       handoffFlowToBot,
       toggleSchedule,
       runScheduleNow,
+      triggerScheduleNow,
       listScheduleOccurrences,
       uploadAttachment,
       listWorkspaceFiles,
@@ -6783,6 +6809,7 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
       handoffFlowToBot,
       toggleSchedule,
       runScheduleNow,
+      triggerScheduleNow,
       listScheduleOccurrences,
       uploadAttachment,
       listWorkspaceFiles,

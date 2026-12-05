@@ -1,14 +1,7 @@
 import type React from 'react';
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { BackHandler, PanResponder, Platform, Pressable, StyleSheet, useWindowDimensions, View } from 'react-native';
-import {
-  type Href,
-  useGlobalSearchParams,
-  useNavigation,
-  useNavigationContainerRef,
-  usePathname,
-  useRouter,
-} from 'expo-router';
+import { type Href, useNavigation, useNavigationContainerRef, usePathname, useRouter } from 'expo-router';
 import { SafeAreaInsetsContext, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useShallow } from 'zustand/react/shallow';
 import type { MobileFlowSummary, MobileScheduleSummary } from '../features/flows/flowStore';
@@ -36,8 +29,9 @@ import { useMobileTheme } from '../theme/ThemeProvider';
 import { getSharedMobilePrefsStorage } from '../transport/persistentStorage';
 import { PaneWidthProvider } from './ResponsiveLayout';
 import { TabletBotsMasterPane } from './TabletBotsMasterPane';
-import { type FlowsMasterSegment, TabletFlowsMasterPane } from './TabletFlowsMasterPane';
+import { TabletFlowsMasterPane } from './TabletFlowsMasterPane';
 import { TabletNavigationRail } from './TabletNavigationRail';
+import { TabletSchedulesMasterPane } from './TabletSchedulesMasterPane';
 import { INITIAL_TABLET_SHELL_MODAL_STATE, type TabletShellModalState, TabletShellModals } from './TabletShellModals';
 
 const TABLET_SHELL_PREFS_KEY = 'tidehand.mobile.tabletShellPrefs.v1';
@@ -130,7 +124,6 @@ export function AdaptiveTabletShell(props: { children: React.ReactNode }) {
   const router = useRouter();
   const navContainerRef = useNavigationContainerRef();
   const pathname = usePathname();
-  const globalParams = useGlobalSearchParams<{ segment?: string }>();
   const insets = useSafeAreaInsets();
   const { width: windowWidth } = useWindowDimensions();
   const { theme } = useMobileTheme();
@@ -153,7 +146,6 @@ export function AdaptiveTabletShell(props: { children: React.ReactNode }) {
     userOverrideExpanded: false,
   });
   const [overlayDrawerOpen, setOverlayDrawerOpen] = useState(false);
-  const [flowsMasterSegment, setFlowsMasterSegment] = useState<FlowsMasterSegment>('flows');
   const [modalState, setModalState] = useState<TabletShellModalState>(INITIAL_TABLET_SHELL_MODAL_STATE);
 
   // Hydrate persisted sidebar width & collapse state once on startup.
@@ -194,16 +186,6 @@ export function AdaptiveTabletShell(props: { children: React.ReactNode }) {
       if (persistTimerRef.current) clearTimeout(persistTimerRef.current);
     };
   }, [prefsHydrated, requestedMasterWidth, userCollapsed]);
-
-  // Sync left Flows Master segment when navigated via URL query (`/(tabs)/flows?segment=schedules`).
-  useEffect(() => {
-    if (routeContext.domain !== 'flows') return;
-    if (globalParams.segment === 'schedules') {
-      setFlowsMasterSegment('schedules');
-    } else if (globalParams.segment === 'flows') {
-      setFlowsMasterSegment('flows');
-    }
-  }, [globalParams.segment, routeContext.domain]);
 
   // Pure React 19 state updater: keeps reasons and override in one atomic state object.
   const setAutoCollapseReason = useCallback((reason: string, active: boolean) => {
@@ -497,12 +479,18 @@ export function AdaptiveTabletShell(props: { children: React.ReactNode }) {
     [routeContext.activeEntityId, routeContext.domain, routeContext.isDetail, routeContext.isSubDetail, router],
   );
 
-  const handleSelectSchedules = useCallback(() => {
-    setOverlayDrawerOpen(false);
-    setFlowsMasterSegment('schedules');
-    setUserCollapsed(false);
-    executeDomainNavigation('flows', '/(tabs)/flows?segment=schedules');
-  }, [executeDomainNavigation]);
+  const handleSelectSchedules = useCallback(
+    (scheduleId?: string) => {
+      setOverlayDrawerOpen(false);
+      setUserCollapsed(false);
+      if (scheduleId) {
+        navigateEntity(`/schedules/${encodeURIComponent(scheduleId)}` as Href);
+        return;
+      }
+      executeDomainNavigation('schedules');
+    },
+    [executeDomainNavigation, navigateEntity],
+  );
 
   // Persistent shell modal trigger callbacks (passed down to Master panes).
   const handleOpenHostSwitcher = useCallback(() => {
@@ -526,8 +514,13 @@ export function AdaptiveTabletShell(props: { children: React.ReactNode }) {
   const handleOpenCreateFlow = useCallback(() => {
     setModalState((prev) => ({ ...prev, showCreateFlow: true }));
   }, []);
-  const handleOpenScheduleEditor = useCallback((rule: MobileScheduleSummary | null) => {
-    setModalState((prev) => ({ ...prev, editingSchedule: rule, showScheduleEditor: true }));
+  const handleOpenScheduleEditor = useCallback((rule: MobileScheduleSummary | null, defaultMode?: 'bot' | 'flow') => {
+    setModalState((prev) => ({
+      ...prev,
+      editingSchedule: rule,
+      scheduleDefaultMode: defaultMode,
+      showScheduleEditor: true,
+    }));
   }, []);
 
   // Vertical edge drag handle for resizing Master column (260-380pt) + double-tap reset to 300pt.
@@ -585,7 +578,8 @@ export function AdaptiveTabletShell(props: { children: React.ReactNode }) {
     [closeOverlayDrawer, geometry, overlayDrawerOpen, routeContext, setAutoCollapseReason, toggleSidebar],
   );
 
-  const masterDomain: 'bots' | 'flows' = routeContext.domain === 'flows' ? 'flows' : 'bots';
+  const masterDomain: 'bots' | 'flows' | 'schedules' =
+    routeContext.domain === 'flows' ? 'flows' : routeContext.domain === 'schedules' ? 'schedules' : 'bots';
 
   return (
     <TabletShellContext.Provider value={contextValue}>
@@ -627,20 +621,28 @@ export function AdaptiveTabletShell(props: { children: React.ReactNode }) {
               <PaneWidthProvider width={geometry.masterWidth}>
                 {masterDomain === 'flows' ? (
                   <TabletFlowsMasterPane
-                    segment={flowsMasterSegment}
-                    onChangeSegment={setFlowsMasterSegment}
                     activeFlowId={routeContext.activeEntityKind === 'flow' ? routeContext.activeEntityId : null}
                     onSelectFlow={handleSelectFlow}
                     onOpenFlowRun={handleOpenFlowRun}
                     onOpenRunInputSheet={handleOpenRunInputSheet}
                     onOpenSearch={handleOpenSearch}
                     onOpenCreateFlow={handleOpenCreateFlow}
-                    onOpenScheduleEditor={handleOpenScheduleEditor}
                     onOpenFlowActions={handleOpenFlowActions}
+                  />
+                ) : masterDomain === 'schedules' ? (
+                  <TabletSchedulesMasterPane
+                    activeScheduleId={routeContext.activeEntityKind === 'schedule' ? routeContext.activeEntityId : null}
+                    onSelectSchedule={handleSelectSchedules}
+                    onOpenSearch={handleOpenSearch}
+                    onOpenCreateSchedule={(mode) => handleOpenScheduleEditor(null, mode)}
                   />
                 ) : (
                   <TabletBotsMasterPane
-                    activeEntityKind={routeContext.activeEntityKind}
+                    activeEntityKind={
+                      routeContext.activeEntityKind === 'bot' || routeContext.activeEntityKind === 'group'
+                        ? routeContext.activeEntityKind
+                        : null
+                    }
                     activeEntityId={routeContext.activeEntityId}
                     onSelectBot={handleSelectBot}
                     onSelectGroup={handleSelectGroup}
@@ -685,21 +687,30 @@ export function AdaptiveTabletShell(props: { children: React.ReactNode }) {
               <PaneWidthProvider width={geometry.drawerWidth}>
                 {masterDomain === 'flows' ? (
                   <TabletFlowsMasterPane
-                    segment={flowsMasterSegment}
-                    onChangeSegment={setFlowsMasterSegment}
                     activeFlowId={routeContext.activeEntityKind === 'flow' ? routeContext.activeEntityId : null}
                     onSelectFlow={handleSelectFlow}
                     onOpenFlowRun={handleOpenFlowRun}
                     onOpenRunInputSheet={handleOpenRunInputSheet}
                     onOpenSearch={handleOpenSearch}
                     onOpenCreateFlow={handleOpenCreateFlow}
-                    onOpenScheduleEditor={handleOpenScheduleEditor}
                     onOpenFlowActions={handleOpenFlowActions}
+                    onCloseDrawer={closeOverlayDrawer}
+                  />
+                ) : masterDomain === 'schedules' ? (
+                  <TabletSchedulesMasterPane
+                    activeScheduleId={routeContext.activeEntityKind === 'schedule' ? routeContext.activeEntityId : null}
+                    onSelectSchedule={handleSelectSchedules}
+                    onOpenSearch={handleOpenSearch}
+                    onOpenCreateSchedule={(mode) => handleOpenScheduleEditor(null, mode)}
                     onCloseDrawer={closeOverlayDrawer}
                   />
                 ) : (
                   <TabletBotsMasterPane
-                    activeEntityKind={routeContext.activeEntityKind}
+                    activeEntityKind={
+                      routeContext.activeEntityKind === 'bot' || routeContext.activeEntityKind === 'group'
+                        ? routeContext.activeEntityKind
+                        : null
+                    }
                     activeEntityId={routeContext.activeEntityId}
                     onSelectBot={handleSelectBot}
                     onSelectGroup={handleSelectGroup}

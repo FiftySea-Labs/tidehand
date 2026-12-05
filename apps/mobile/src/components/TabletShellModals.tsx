@@ -6,7 +6,7 @@ import type { MobileFlowSummary, MobileScheduleSummary } from '../features/flows
 import { partitionMobileRoster, type MobileRosterEntry } from '../features/groups/rosterLayout';
 import { canCreateBotOnHost, isOwnerAcl } from '../features/security/aclPermissions';
 import { createModalTransitionController } from '../features/ui/modalTransition';
-import { useFlowStore, useHostSessionStore, useRosterStore } from '../stores/remoteStores';
+import { useChatStore, useFlowStore, useHostSessionStore, useRosterStore } from '../stores/remoteStores';
 import { BotEditorModal } from './BotEditorModal';
 import { FlowEditorModal } from './FlowEditorModal';
 import { FlowRunInputSheet } from './FlowRunInputSheet';
@@ -34,6 +34,7 @@ export interface TabletShellModalState {
   showCreateFlow: boolean;
   showScheduleEditor: boolean;
   editingSchedule: MobileScheduleSummary | null;
+  scheduleDefaultMode?: 'bot' | 'flow';
 }
 
 export const INITIAL_TABLET_SHELL_MODAL_STATE: TabletShellModalState = {
@@ -49,6 +50,7 @@ export const INITIAL_TABLET_SHELL_MODAL_STATE: TabletShellModalState = {
   showCreateFlow: false,
   showScheduleEditor: false,
   editingSchedule: null,
+  scheduleDefaultMode: undefined,
 };
 
 /**
@@ -63,7 +65,7 @@ export const TabletShellModals = React.memo(function TabletShellModals(props: {
   onSelectBot: (botId: string, sessionId?: string) => void;
   onSelectGroup: (groupId: string) => void;
   onSelectFlow: (flowId: string) => void;
-  onSelectSchedules: () => void;
+  onSelectSchedules: (scheduleId?: string) => void;
   onOpenFlowRun: (flowId: string, runId: string) => void;
   onCloseDrawer: () => void;
 }) {
@@ -93,6 +95,7 @@ export const TabletShellModals = React.memo(function TabletShellModals(props: {
       flowGroups: s.flowGroups,
     })),
   );
+  const sessionsByBot = useChatStore((s) => s.conversationsByBot);
   const {
     switchHost,
     renameHost,
@@ -139,7 +142,25 @@ export const TabletShellModals = React.memo(function TabletShellModals(props: {
       }),
     [botGroups, bots, groupChats, ownerAccess, sidebarPrefs],
   );
+  const activeBots = useMemo(() => bots.filter((b) => !b.archived), [bots]);
   const activeFlows = useMemo(() => flows.filter((f) => !f.archived), [flows]);
+  const scheduleDefaultTarget = useMemo<{ mode: 'bot' | 'flow'; targetId: string } | undefined>(() => {
+    if (state.editingSchedule) return undefined;
+    if (state.scheduleDefaultMode === 'bot' && activeBots[0]) {
+      return { mode: 'bot', targetId: activeBots[0].id };
+    }
+    if (state.scheduleDefaultMode === 'flow' && activeFlows[0]) {
+      return { mode: 'flow', targetId: activeFlows[0].id };
+    }
+    return undefined;
+  }, [activeBots, activeFlows, state.editingSchedule, state.scheduleDefaultMode]);
+  const allBotSessions = useMemo(() => {
+    const out = [];
+    for (const list of Object.values(sessionsByBot)) {
+      if (Array.isArray(list)) out.push(...list);
+    }
+    return out;
+  }, [sessionsByBot]);
 
   return (
     <>
@@ -287,12 +308,21 @@ export const TabletShellModals = React.memo(function TabletShellModals(props: {
         visible={state.showScheduleEditor}
         language={language}
         rule={state.editingSchedule}
-        bots={bots}
+        bots={activeBots}
         flows={activeFlows}
+        sessions={allBotSessions}
+        defaultTarget={scheduleDefaultTarget}
         onPreview={previewSchedule}
         onSave={saveSchedule}
         onDelete={deleteSchedule}
-        onClose={() => setState((prev) => ({ ...prev, showScheduleEditor: false, editingSchedule: null }))}
+        onClose={() =>
+          setState((prev) => ({
+            ...prev,
+            showScheduleEditor: false,
+            editingSchedule: null,
+            scheduleDefaultMode: undefined,
+          }))
+        }
       />
 
       <GlobalSearchModal
@@ -306,7 +336,7 @@ export const TabletShellModals = React.memo(function TabletShellModals(props: {
           } else if (hit.kind === 'flow') {
             onSelectFlow(hit.id);
           } else if (hit.kind === 'schedule') {
-            onSelectSchedules();
+            onSelectSchedules(hit.id || undefined);
           } else if (hit.botId) {
             onSelectBot(hit.botId, hit.sessionId);
           } else if (hit.id) {

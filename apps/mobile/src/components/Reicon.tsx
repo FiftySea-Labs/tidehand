@@ -67,7 +67,8 @@ export type ReiconName =
   | 'gitPullRequest'
   | 'circleDot'
   | 'fileCode'
-  | 'mail';
+  | 'mail'
+  | 'layers';
 
 interface ReiconProps {
   name: ReiconName;
@@ -721,6 +722,31 @@ export const Reicon = React.memo(function Reicon({
             <Rect x={3.5} y={5.5} width={17} height={13} rx={2.2} stroke={color} strokeWidth={strokeWidth} />
             <Path
               d="m4.3 7 7.7 5.8L19.7 7"
+              stroke={color}
+              strokeWidth={strokeWidth}
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            />
+          </>
+        )}
+        {name === 'layers' && (
+          <>
+            <Path
+              d="M12 3.75 3.5 8.25 12 12.75l8.5-4.5L12 3.75Z"
+              stroke={color}
+              strokeWidth={strokeWidth}
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            />
+            <Path
+              d="m3.5 12.25 8.5 4.5 8.5-4.5"
+              stroke={color}
+              strokeWidth={strokeWidth}
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            />
+            <Path
+              d="m3.5 16.25 8.5 4.5 8.5-4.5"
               stroke={color}
               strokeWidth={strokeWidth}
               strokeLinecap="round"

@@ -25,7 +25,7 @@ describe('Cross-platform motion & reduced-motion contract', () => {
 
   it('respects theme.reduceMotion across Mobile animated components', () => {
     const mobileFiles = [
-      'apps/mobile/app/(tabs)/flows.tsx',
+      'apps/mobile/src/components/FloatingGlassTabBar.tsx',
       'apps/mobile/src/components/AnchoredHeaderMenu.tsx',
       'apps/mobile/src/components/ConnectionDot.tsx',
       'apps/mobile/src/components/ImageGenerationBlock.tsx',

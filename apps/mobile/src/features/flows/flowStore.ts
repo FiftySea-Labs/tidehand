@@ -119,16 +119,31 @@ export interface MobileFlowSummary {
   cachedHasInputs?: boolean;
 }
 
+export interface MobileScheduleLastOccurrence {
+  status: 'claimed' | 'skipped' | 'missed' | 'blocked';
+  runStatus?: string;
+  nominalLocal?: string;
+  actualStartedAt?: number;
+  scheduledForUtc?: number;
+  runId?: string;
+  reason?: string;
+}
+
 export interface MobileScheduleSummary extends RemoteScheduleSummaryInput {
   id: string;
   version: number;
   name: string;
+  owner?: { kind: 'bot' | 'flow'; id: string };
   mode?: 'bot' | 'flow';
   targetId?: string;
+  sessionId?: string;
+  instruction?: string;
+  input?: Record<string, unknown>;
   timeZone?: string;
   enabled: boolean;
   nextAt?: number;
   lastOutcome?: string;
+  lastOccurrence?: MobileScheduleLastOccurrence;
 }
 
 export interface MobileScheduleOccurrence {
@@ -268,19 +283,64 @@ export function validateFlowInputs(
 
 export { buildInitialFlowInputValues, prepareFlowInputPayload };
 
+function deriveLastOutcomeFromOccurrence(occ: MobileScheduleLastOccurrence | undefined): string | undefined {
+  if (!occ) return undefined;
+  if (occ.runStatus === 'failed') return 'failed';
+  if (occ.status === 'blocked' || occ.status === 'missed' || occ.status === 'skipped') return occ.status;
+  if (occ.runStatus === 'completed' || occ.runStatus === 'succeeded') return 'succeeded';
+  return undefined;
+}
+
 /**
  * Normalizes desktop host `schedules.list` payloads (which return `{ rules, occurrences }`)
- * as well as flat `MobileScheduleSummary[]` arrays from `remote.syncSnapshot` into a safe array.
+ * as well as flat `MobileScheduleSummary[]` arrays from `remote.syncSnapshot` into a safe array,
+ * merging the latest occurrence summary onto each rule for backward compatibility with older hosts.
  */
 export function normalizeScheduleList(raw: unknown): MobileScheduleSummary[] {
-  const list = Array.isArray(raw)
-    ? raw
-    : raw && typeof raw === 'object' && Array.isArray((raw as { rules?: unknown }).rules)
-      ? (raw as { rules: unknown[] }).rules
-      : [];
-  return list.filter((item): item is MobileScheduleSummary =>
-    Boolean(item && typeof item === 'object' && typeof (item as { id?: unknown }).id === 'string'),
-  );
+  const rawObj = raw && typeof raw === 'object' && !Array.isArray(raw) ? (raw as Record<string, unknown>) : null;
+  const list = Array.isArray(raw) ? raw : rawObj && Array.isArray(rawObj.rules) ? rawObj.rules : [];
+  const occurrences = rawObj && Array.isArray(rawObj.occurrences) ? rawObj.occurrences : [];
+
+  const latestBySchedule = new Map<string, MobileScheduleLastOccurrence>();
+  for (const entry of occurrences) {
+    if (!entry || typeof entry !== 'object') continue;
+    const occ = entry as Record<string, unknown>;
+    const sid = typeof occ.scheduleId === 'string' ? occ.scheduleId : '';
+    if (!sid) continue;
+    const occTime = Number(occ.actualStartedAt ?? occ.scheduledForUtc ?? 0);
+    const occNominal = typeof occ.nominalLocal === 'string' ? occ.nominalLocal : '';
+    const prev = latestBySchedule.get(sid);
+    const prevTime = prev ? Number(prev.actualStartedAt ?? prev.scheduledForUtc ?? 0) : -1;
+    const prevNominal = prev?.nominalLocal ?? '';
+    if (!prev || occTime > prevTime || (occTime === prevTime && occNominal.localeCompare(prevNominal) > 0)) {
+      const status =
+        occ.status === 'skipped' || occ.status === 'missed' || occ.status === 'blocked' ? occ.status : 'claimed';
+      latestBySchedule.set(sid, {
+        status,
+        ...(typeof occ.runStatus === 'string' ? { runStatus: occ.runStatus } : {}),
+        ...(typeof occ.nominalLocal === 'string' ? { nominalLocal: occ.nominalLocal } : {}),
+        ...(typeof occ.actualStartedAt === 'number' ? { actualStartedAt: occ.actualStartedAt } : {}),
+        ...(typeof occ.scheduledForUtc === 'number' ? { scheduledForUtc: occ.scheduledForUtc } : {}),
+        ...(typeof occ.runId === 'string' ? { runId: occ.runId } : {}),
+        ...(typeof occ.reason === 'string' ? { reason: occ.reason } : {}),
+      });
+    }
+  }
+
+  return list
+    .filter((item): item is MobileScheduleSummary =>
+      Boolean(item && typeof item === 'object' && typeof (item as { id?: unknown }).id === 'string'),
+    )
+    .map((rule) => {
+      const mergedOcc = rule.lastOccurrence ?? latestBySchedule.get(rule.id);
+      const derivedOutcome = rule.lastOutcome ?? deriveLastOutcomeFromOccurrence(mergedOcc);
+      if (!mergedOcc && !derivedOutcome) return rule;
+      return {
+        ...rule,
+        ...(derivedOutcome ? { lastOutcome: derivedOutcome } : {}),
+        ...(mergedOcc ? { lastOccurrence: mergedOcc } : {}),
+      };
+    });
 }
 
 /**
@@ -471,8 +531,20 @@ export function createFlowController(
       return client.invoke('schedules.setEnabled', { id, enabled, expectedVersion });
     },
 
-    async runScheduleNow(id: string) {
-      return client.invoke<{ runId?: string }>('schedules.runNow', { id, requestId: makeId() });
+    async runScheduleNow(id: string, expectedVersion?: number) {
+      return client.invoke<{
+        id?: string;
+        runId?: string;
+        sessionId?: string;
+        request?: {
+          sessionId?: string;
+          target?: { kind?: string; botId?: string; sessionId?: string };
+        };
+      }>('schedules.runNow', {
+        id,
+        ...(typeof expectedVersion === 'number' ? { expectedVersion } : {}),
+        requestId: makeId(),
+      });
     },
 
     async listScheduleOccurrences(scheduleId: string, limit = 15): Promise<MobileScheduleOccurrence[]> {

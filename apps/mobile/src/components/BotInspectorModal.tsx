@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Pressable, ScrollView, SectionList, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Pressable, ScrollView, SectionList, StyleSheet, Switch, Text, TextInput, View } from 'react-native';
 import type { MobileBotSummary, MobileConversationItem } from '../features/bots/botChatStore';
 import type {
   MobileFollowUpRecord,
@@ -57,6 +57,7 @@ export function BotInspectorModal(props: {
   canStartGroupChat: boolean;
   canEditBot?: boolean;
   canCreateSchedule?: boolean;
+  canManageSchedules?: boolean;
   canInspectCapabilities?: boolean;
   canWriteMemory?: boolean;
   canReviewMemoryCandidates?: boolean;
@@ -122,6 +123,10 @@ export function BotInspectorModal(props: {
   onOpenCapabilities?: () => void;
   onEditBot?: () => void;
   onCreateSchedule?: () => void;
+  onToggleSchedule?: (rule: MobileScheduleSummary) => Promise<void>;
+  onEditSchedule?: (rule: MobileScheduleSummary) => void;
+  onOpenScheduleDetail?: (rule: MobileScheduleSummary) => void;
+  onViewAllSchedules?: () => void;
   onStartGroupChat: () => void;
   onClose: () => void;
   onDismiss?: () => void;
@@ -686,6 +691,7 @@ export function BotInspectorModal(props: {
           | { kind: 'wait'; item: BotEventWaitPublic }
           | { kind: 'followup'; item: MobileFollowUpRecord }
           | { kind: 'schedule'; item: MobileScheduleSummary }
+          | { kind: 'schedule_actions' }
           | { kind: 'empty_followups' },
           { title: string; key: string }
         >
@@ -733,12 +739,17 @@ export function BotInspectorModal(props: {
                   },
                 ]
               : []),
-            ...(botSchedules.length > 0
+            ...(botSchedules.length > 0 || props.canCreateSchedule || props.onViewAllSchedules
               ? [
                   {
                     key: 'schedules',
                     title: tMobile(props.language, 'mobile.bots.linkedSchedules'),
-                    data: botSchedules.map((item) => ({ kind: 'schedule' as const, item })),
+                    data: [
+                      ...botSchedules.map((item) => ({ kind: 'schedule' as const, item })),
+                      ...(props.canCreateSchedule || props.onViewAllSchedules
+                        ? [{ kind: 'schedule_actions' as const }]
+                        : []),
+                    ],
                   },
                 ]
               : []),
@@ -746,7 +757,9 @@ export function BotInspectorModal(props: {
             botWebhooks.length === 0 &&
             activeWaits.length === 0 &&
             openFollowUps.length === 0 &&
-            botSchedules.length === 0
+            botSchedules.length === 0 &&
+            !props.canCreateSchedule &&
+            !props.onViewAllSchedules
               ? [
                   {
                     key: 'empty',
@@ -763,7 +776,9 @@ export function BotInspectorModal(props: {
                 ? 'proactive-config'
                 : entry.kind === 'webhooks'
                   ? 'bot-webhooks'
-                  : `${entry.kind}-${entry.item.id}`
+                  : entry.kind === 'schedule_actions'
+                    ? 'bot-schedule-actions'
+                    : `${entry.kind}-${entry.item.id}`
           }
           renderSectionHeader={({ section }) => (
             <Text
@@ -950,22 +965,104 @@ export function BotInspectorModal(props: {
                 </Text>
               );
             }
+            if (entry.kind === 'schedule_actions') {
+              return (
+                <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
+                  {props.canCreateSchedule && props.onCreateSchedule ? (
+                    <Pressable
+                      onPress={() => {
+                        props.onClose();
+                        props.onCreateSchedule?.();
+                      }}
+                      testID="botInspector.addScheduleButton"
+                      style={[
+                        styles.pillBtn,
+                        { backgroundColor: theme.colors.quiet, borderColor: theme.colors.border },
+                      ]}
+                    >
+                      <Text style={{ color: theme.colors.text, fontSize: 12.5, fontWeight: '600' }}>
+                        + {tMobile(props.language, 'mobile.flows.newSchedule')}
+                      </Text>
+                    </Pressable>
+                  ) : null}
+                  {props.onViewAllSchedules ? (
+                    <Pressable
+                      onPress={() => {
+                        props.onClose();
+                        props.onViewAllSchedules?.();
+                      }}
+                      testID="botInspector.viewAllSchedulesButton"
+                      style={[
+                        styles.pillBtn,
+                        { backgroundColor: theme.colors.background, borderColor: theme.colors.border },
+                      ]}
+                    >
+                      <Text style={{ color: theme.colors.accent, fontSize: 12.5, fontWeight: '600' }}>
+                        {tMobile(props.language, 'mobile.flows.scheduleViewAll')} ›
+                      </Text>
+                    </Pressable>
+                  ) : null}
+                </View>
+              );
+            }
             if (entry.kind === 'schedule') {
               const rule = entry.item;
+              const deliveryTag = tMobile(
+                props.language,
+                rule.sessionId
+                  ? 'mobile.flows.scheduleDeliveryConversation'
+                  : 'mobile.flows.scheduleDeliveryBackground',
+              );
+              const handlePressRule = () => {
+                if (props.onOpenScheduleDetail) {
+                  props.onClose();
+                  props.onOpenScheduleDetail(rule);
+                } else if (props.onEditSchedule) {
+                  props.onClose();
+                  props.onEditSchedule(rule);
+                }
+              };
               return (
                 <View
                   style={[
                     styles.memoryRow,
+                    styles.rowBetween,
                     { borderColor: theme.colors.border, backgroundColor: theme.colors.background },
                   ]}
                 >
-                  <Text style={{ color: theme.colors.text, fontSize: 13.5, fontWeight: '600' }}>{rule.name}</Text>
-                  <Text style={{ color: theme.colors.muted, fontSize: 12 }}>
-                    {formatRemoteScheduleHuman(rule, props.language)} ·{' '}
-                    {rule.enabled
-                      ? tMobile(props.language, 'mobile.bots.enabled')
-                      : tMobile(props.language, 'common.state.paused')}
-                  </Text>
+                  <Pressable
+                    onPress={handlePressRule}
+                    disabled={!props.onOpenScheduleDetail && !props.onEditSchedule}
+                    style={{ flex: 1, minWidth: 0, gap: 3 }}
+                  >
+                    <Text
+                      style={{
+                        color: rule.enabled ? theme.colors.text : theme.colors.muted,
+                        fontSize: 13.5,
+                        fontWeight: '600',
+                      }}
+                      numberOfLines={1}
+                    >
+                      {rule.name}
+                    </Text>
+                    <Text style={{ color: theme.colors.muted, fontSize: 12 }} numberOfLines={1}>
+                      {`${formatRemoteScheduleHuman(rule, props.language)} · ${deliveryTag}`}
+                    </Text>
+                  </Pressable>
+                  {props.canManageSchedules && props.onToggleSchedule ? (
+                    <Switch
+                      value={rule.enabled}
+                      disabled={busy}
+                      onValueChange={() => void run(() => props.onToggleSchedule!(rule))}
+                      trackColor={{ false: theme.colors.quiet, true: theme.colors.action }}
+                    />
+                  ) : (
+                    <Text style={{ color: theme.colors.muted, fontSize: 12 }}>
+                      {rule.enabled
+                        ? tMobile(props.language, 'mobile.bots.enabled')
+                        : tMobile(props.language, 'common.state.paused')}
+                    </Text>
+                  )}
                 </View>
               );
             }

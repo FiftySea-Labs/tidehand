@@ -9,7 +9,8 @@ import {
 import { Reicon } from '../../../components/Reicon';
 import { useMobileUpdates } from '../../../context/MobileUpdateContext';
 import { tMobile, translateMobile } from '../../../i18n';
-import { useHostSessionStore } from '../../../stores/remoteStores';
+import { useFlowStore, useHostSessionStore } from '../../../stores/remoteStores';
+import { formatSchedulesEntrySummary } from '../../schedules/schedulePresentation';
 import { useMobileTheme } from '../../../theme/ThemeProvider';
 import { MOBILE_ACCENTS } from '../../../theme/tokens';
 import { useLocationPreferences } from '../../location/locationPreferences';
@@ -42,9 +43,12 @@ export interface SettingsHomeListProps {
   selectedSection?: MobileSettingsSectionId | null;
   /** True when TabletNavigationRail is visible (hides duplicate Library row). */
   hideLibraryEntry?: boolean;
+  /** True when TabletNavigationRail is visible (hides duplicate Schedules row). */
+  hideSchedulesEntry?: boolean;
   /** Compact heading style for iPad left split pane. */
   compactHeader?: boolean;
   onSelectSection: (section: MobileSettingsSectionId) => void;
+  onOpenSchedules?: () => void;
   onOpenLibrary: () => void;
   onOpenHostSwitcher: () => void;
   onOpenLanguagePicker: () => void;
@@ -61,8 +65,10 @@ export interface SettingsHomeListProps {
 export function SettingsHomeList({
   selectedSection = null,
   hideLibraryEntry = false,
+  hideSchedulesEntry = false,
   compactHeader = false,
   onSelectSection,
+  onOpenSchedules,
   onOpenLibrary,
   onOpenHostSwitcher,
   onOpenLanguagePicker,
@@ -84,6 +90,7 @@ export function SettingsHomeList({
   const hostPoolEntries = useHostSessionStore((s) => s.hostPoolEntries);
   const pushStatus = useHostSessionStore((s) => s.pushStatus);
   const connectionState = useHostSessionStore((s) => s.connectionState);
+  const schedules = useFlowStore((s) => s.schedules);
 
   const hostOverview = useSettingsRemoteDataStore((s) => s.hostOverview);
   const weixinChannels = useSettingsRemoteDataStore((s) => s.weixinChannels);
@@ -111,6 +118,7 @@ export function SettingsHomeList({
   });
   const usageSummary = formatUsageRowSummary(ownerAccess && isOnline ? hostOverview : null);
   const capsSummary = formatCapabilitiesRowSummary(language, ownerAccess && isOnline ? hostOverview : null);
+  const schedulesSummary = formatSchedulesEntrySummary(Array.isArray(schedules) ? schedules : [], language);
   const appearanceSummary = formatAppearanceSummary(language, mode, presetId);
   const accentSwatchColor = MOBILE_ACCENTS[theme.accentId][theme.scheme].action;
   const notificationsSummary = formatNotificationsSummary({
@@ -291,6 +299,15 @@ export function SettingsHomeList({
               selected={selectedSection === 'capabilities'}
               onPress={() => onSelectSection('capabilities')}
               testID="settings.capabilitiesOverview"
+            />
+          ) : null}
+          {!hideSchedulesEntry && onOpenSchedules ? (
+            <SettingsNavRow
+              icon="clock"
+              title={tMobile(language, 'mobile.flows.schedulesTitle')}
+              value={schedulesSummary}
+              onPress={onOpenSchedules}
+              testID="settings.schedulesEntry"
             />
           ) : null}
           {!hideLibraryEntry && allowViewLibrary ? (

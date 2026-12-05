@@ -1,0 +1,732 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  ActivityIndicator,
+  Alert,
+  Platform,
+  Pressable,
+  RefreshControl,
+  ScrollView,
+  StyleSheet,
+  Switch,
+  Text,
+  View,
+} from 'react-native';
+import * as Haptics from 'expo-haptics';
+import { type Href, useRouter } from 'expo-router';
+import { formatRemoteScheduleHuman } from '@tidehand/remote-protocol';
+import type { MobileScheduleOccurrence, MobileScheduleSummary } from '../features/flows/flowStore';
+import {
+  buildScheduleTargetHref,
+  formatScheduleNextTime,
+  resolveScheduleIssueBadge,
+  type ScheduleTargetResolution,
+} from '../features/schedules/schedulePresentation';
+import { formatRemoteErrorMessage } from '../features/security/aclPermissions';
+import { tMobile, translateMobile, type MobileLanguage } from '../i18n';
+import { useMobileTheme } from '../theme/ThemeProvider';
+import { MobileBotAvatar, MobileFlowAvatar } from './EntityAvatar';
+import { Reicon } from './Reicon';
+
+function occurrenceToneColor(
+  occ: MobileScheduleOccurrence,
+  colors: { success: string; danger: string; warning: string; muted: string },
+): string {
+  if (occ.runStatus === 'failed') return colors.danger;
+  if (occ.status === 'blocked' || occ.status === 'missed' || occ.status === 'skipped') return colors.warning;
+  if (occ.runStatus === 'completed' || occ.runStatus === 'succeeded' || occ.status === 'claimed') {
+    return colors.success;
+  }
+  return colors.muted;
+}
+
+function occurrenceStatusText(occ: MobileScheduleOccurrence, language: MobileLanguage): string {
+  if (occ.runStatus === 'failed') return tMobile(language, 'mobile.flows.scheduleLastFailed');
+  if (occ.status === 'blocked') return tMobile(language, 'mobile.flows.scheduleLastBlocked');
+  if (occ.status === 'missed') return tMobile(language, 'mobile.flows.scheduleLastMissed');
+  if (occ.status === 'skipped') return tMobile(language, 'mobile.flows.scheduleLastSkipped');
+  return occ.runStatus || occ.status;
+}
+
+/**
+ * Shared calm Schedule detail view rendered inside `/schedules/[scheduleId]` on Phone
+ * and in the right-hand Detail stage on iPad (`expanded >= 960pt`).
+ */
+export const ScheduleDetailView = React.memo(function ScheduleDetailView(props: {
+  rule: MobileScheduleSummary;
+  target: ScheduleTargetResolution;
+  language: MobileLanguage;
+  allowToggle: boolean;
+  allowTrial: boolean;
+  allowEdit: boolean;
+  onLoadOccurrences: (scheduleId: string, limit?: number) => Promise<MobileScheduleOccurrence[]>;
+  onToggle: (rule: MobileScheduleSummary) => Promise<void>;
+  onTrialRun: (rule: MobileScheduleSummary) => Promise<{ runId?: string; sessionId?: string } | undefined>;
+  onEdit: (rule: MobileScheduleSummary) => void;
+  onDelete: (rule: MobileScheduleSummary) => Promise<void>;
+  onRefreshWorkspace?: () => Promise<void>;
+}) {
+  const router = useRouter();
+  const { theme } = useMobileTheme();
+  const {
+    rule,
+    target,
+    language,
+    allowToggle,
+    allowTrial,
+    allowEdit,
+    onLoadOccurrences,
+    onToggle,
+    onTrialRun,
+    onEdit,
+    onDelete,
+    onRefreshWorkspace,
+  } = props;
+
+  const [occurrences, setOccurrences] = useState<MobileScheduleOccurrence[]>([]);
+  const [loadingOccurrences, setLoadingOccurrences] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
+  const [busyTrial, setBusyTrial] = useState(false);
+  const [promptExpanded, setPromptExpanded] = useState(false);
+  const [notice, setNotice] = useState<{ text: string; actionHref?: string; actionLabel?: string } | null>(null);
+  const [errorText, setErrorText] = useState<string | null>(null);
+  const loadSeqRef = useRef(0);
+
+  const loadHistory = useCallback(
+    async (silent = false) => {
+      const seq = ++loadSeqRef.current;
+      if (!silent) setLoadingOccurrences(true);
+      try {
+        const list = await onLoadOccurrences(rule.id, 20);
+        if (seq !== loadSeqRef.current) return;
+        setOccurrences(Array.isArray(list) ? list : []);
+      } catch (err) {
+        if (seq !== loadSeqRef.current) return;
+        setErrorText(formatRemoteErrorMessage(err, language));
+      } finally {
+        if (!silent && seq === loadSeqRef.current) setLoadingOccurrences(false);
+      }
+    },
+    [language, onLoadOccurrences, rule.id],
+  );
+
+  useEffect(() => {
+    setNotice(null);
+    setErrorText(null);
+    setPromptExpanded(false);
+    void loadHistory(false);
+    return () => {
+      loadSeqRef.current += 1;
+    };
+  }, [loadHistory, rule.id]);
+
+  const handleRefresh = useCallback(async () => {
+    setRefreshing(true);
+    try {
+      await Promise.all([onRefreshWorkspace?.(), loadHistory(true)]);
+    } finally {
+      setRefreshing(false);
+    }
+  }, [loadHistory, onRefreshWorkspace]);
+
+  const targetHref = useMemo(() => buildScheduleTargetHref(target), [target]);
+  const humanLabel = useMemo(() => formatRemoteScheduleHuman(rule, language), [language, rule]);
+  const nextLabel = useMemo(
+    () => (rule.enabled ? formatScheduleNextTime(rule.nextAt, language) : null),
+    [language, rule.enabled, rule.nextAt],
+  );
+  const issue = useMemo(() => resolveScheduleIssueBadge(rule), [rule]);
+
+  const inputEntries = useMemo(() => {
+    if (target.mode !== 'flow' || !rule.input || typeof rule.input !== 'object') return [];
+    return Object.entries(rule.input).filter(
+      ([, val]) => val !== undefined && val !== null && String(val).trim() !== '',
+    );
+  }, [rule.input, target.mode]);
+
+  const promptText = rule.instruction?.trim() || '';
+  const promptCollapsible = promptText.length > 140 || promptText.split('\n').length > 4;
+
+  const handleTrial = useCallback(async () => {
+    if (busyTrial) return;
+    setErrorText(null);
+    setNotice(null);
+    if (Platform.OS === 'ios') {
+      void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
+    }
+    setBusyTrial(true);
+    try {
+      const res = await onTrialRun(rule);
+      if (target.mode === 'flow' && target.targetId && res?.runId) {
+        router.push(`/flows/${encodeURIComponent(target.targetId)}/runs/${encodeURIComponent(res.runId)}` as Href);
+        return;
+      }
+      if (target.mode === 'bot' && target.targetId) {
+        const destSession = res?.sessionId ?? target.sessionId;
+        const botHref = destSession
+          ? `/bots/${encodeURIComponent(target.targetId)}?sessionId=${encodeURIComponent(destSession)}`
+          : `/bots/${encodeURIComponent(target.targetId)}`;
+        setNotice({
+          text: tMobile(language, 'mobile.flows.scheduleTrialStarted'),
+          actionHref: botHref,
+          actionLabel: tMobile(language, 'mobile.flows.scheduleOpenConversation'),
+        });
+      } else {
+        setNotice({ text: tMobile(language, 'mobile.flows.scheduleTrialStarted') });
+      }
+      void loadHistory(true);
+    } catch (err) {
+      setErrorText(formatRemoteErrorMessage(err, language));
+    } finally {
+      setBusyTrial(false);
+    }
+  }, [busyTrial, language, loadHistory, onTrialRun, router, rule, target.mode, target.sessionId, target.targetId]);
+
+  const handleConfirmDelete = useCallback(() => {
+    Alert.alert(tMobile(language, 'common.action.delete'), rule.name, [
+      { text: tMobile(language, 'common.action.cancel'), style: 'cancel' },
+      {
+        text: tMobile(language, 'common.action.delete'),
+        style: 'destructive',
+        onPress: () => {
+          void onDelete(rule).catch((err) => setErrorText(formatRemoteErrorMessage(err, language)));
+        },
+      },
+    ]);
+  }, [language, onDelete, rule]);
+
+  const deliveryDesc =
+    target.mode === 'bot'
+      ? target.deliveryMode === 'conversation'
+        ? target.sessionTitle || tMobile(language, 'mobile.flows.scheduleDeliveryConversation')
+        : tMobile(language, 'mobile.flows.scheduleDeliveryDedicatedSession')
+      : null;
+
+  return (
+    <ScrollView
+      contentContainerStyle={styles.content}
+      refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => void handleRefresh()} />}
+      showsVerticalScrollIndicator={false}
+    >
+      {/* Title & Status Bar */}
+      <View style={styles.heroBlock}>
+        <View style={styles.heroTitleRow}>
+          <Text style={[styles.heroTitle, { color: theme.colors.text }]}>{rule.name}</Text>
+          {allowToggle ? (
+            <Switch
+              value={rule.enabled}
+              onValueChange={() => {
+                if (Platform.OS === 'ios') {
+                  void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+                }
+                void onToggle(rule).catch((err) => setErrorText(formatRemoteErrorMessage(err, language)));
+              }}
+              trackColor={{ false: theme.colors.quiet, true: theme.colors.action }}
+            />
+          ) : null}
+        </View>
+        <View style={styles.statusRow}>
+          <View
+            style={[
+              styles.statusDot,
+              {
+                backgroundColor: !rule.enabled
+                  ? theme.colors.muted
+                  : issue?.tone === 'danger'
+                    ? theme.colors.danger
+                    : issue?.tone === 'warning'
+                      ? theme.colors.warning
+                      : theme.colors.success,
+              },
+            ]}
+          />
+          <Text style={{ color: theme.colors.textSecondary, fontSize: 13, fontWeight: '500' }}>
+            {rule.enabled ? tMobile(language, 'mobile.bots.enabled') : tMobile(language, 'common.state.paused')}
+          </Text>
+          {issue ? (
+            <Text
+              style={{
+                color: issue.tone === 'danger' ? theme.colors.dangerFg : theme.colors.warningFg,
+                fontSize: 12.5,
+                fontWeight: '600',
+              }}
+            >
+              · {tMobile(language, issue.labelKey)}
+            </Text>
+          ) : null}
+        </View>
+
+        {/* Primary & Secondary Actions */}
+        {allowTrial || allowEdit ? (
+          <View style={styles.actionsRow}>
+            {allowTrial && !target.missing ? (
+              <Pressable
+                disabled={busyTrial}
+                onPress={() => void handleTrial()}
+                testID="scheduleDetail.runNowButton"
+                style={({ pressed }) => [
+                  styles.primaryBtn,
+                  {
+                    backgroundColor: theme.colors.ctaNeutral,
+                    opacity: busyTrial ? 0.6 : pressed ? 0.85 : 1,
+                  },
+                ]}
+              >
+                <Reicon name="play" color={theme.colors.onCtaNeutral} size={14} boxSize={16} />
+                <Text style={{ color: theme.colors.onCtaNeutral, fontSize: 13.5, fontWeight: '600' }}>
+                  {translateMobile(language, 'scheduleTrialNow')}
+                </Text>
+              </Pressable>
+            ) : null}
+            {allowEdit ? (
+              <Pressable
+                onPress={() => onEdit(rule)}
+                testID="scheduleDetail.editButton"
+                style={({ pressed }) => [
+                  styles.secondaryBtn,
+                  {
+                    backgroundColor: pressed ? theme.colors.selected : theme.colors.surface,
+                    borderColor: theme.colors.border,
+                  },
+                ]}
+              >
+                <Text style={{ color: theme.colors.text, fontSize: 13.5, fontWeight: '500' }}>
+                  {tMobile(language, 'common.action.edit')}
+                </Text>
+              </Pressable>
+            ) : null}
+            {allowEdit ? (
+              <Pressable
+                onPress={handleConfirmDelete}
+                testID="scheduleDetail.deleteButton"
+                style={({ pressed }) => [
+                  styles.secondaryBtn,
+                  {
+                    backgroundColor: pressed ? theme.colors.dangerBg : theme.colors.surface,
+                    borderColor: theme.colors.border,
+                  },
+                ]}
+              >
+                <Text style={{ color: theme.colors.dangerFg, fontSize: 13.5, fontWeight: '500' }}>
+                  {tMobile(language, 'common.action.delete')}
+                </Text>
+              </Pressable>
+            ) : null}
+          </View>
+        ) : null}
+      </View>
+
+      {errorText ? (
+        <View style={[styles.banner, { backgroundColor: theme.colors.dangerBg }]}>
+          <Text style={{ color: theme.colors.dangerFg, fontSize: 13, flex: 1 }}>{errorText}</Text>
+        </View>
+      ) : null}
+
+      {notice ? (
+        <View
+          style={[
+            styles.banner,
+            {
+              backgroundColor: theme.colors.quiet,
+              borderColor: theme.colors.border,
+              borderWidth: StyleSheet.hairlineWidth,
+            },
+          ]}
+        >
+          <Text style={{ color: theme.colors.text, fontSize: 13, flex: 1 }}>{notice.text}</Text>
+          {notice.actionHref && notice.actionLabel ? (
+            <Pressable onPress={() => router.push(notice.actionHref as Href)} hitSlop={6}>
+              <Text style={{ color: theme.colors.accent, fontSize: 13, fontWeight: '600' }}>{notice.actionLabel}</Text>
+            </Pressable>
+          ) : null}
+        </View>
+      ) : null}
+
+      {/* Executor Section (Clickable direct jump to bound BOT or Flow) */}
+      <View style={styles.section}>
+        <Text style={[styles.sectionTitle, { color: theme.colors.muted }]}>
+          {tMobile(language, 'mobile.flows.scheduleExecutor')}
+        </Text>
+        <Pressable
+          disabled={!targetHref}
+          onPress={() => {
+            if (targetHref) router.push(targetHref as Href);
+          }}
+          testID="scheduleDetail.executorCard"
+          style={({ pressed }) => [
+            styles.l2Card,
+            styles.executorRow,
+            {
+              backgroundColor: pressed && targetHref ? theme.colors.selected : theme.colors.surface,
+              borderColor: theme.colors.border,
+              opacity: target.missing ? 0.72 : 1,
+            },
+          ]}
+        >
+          {target.mode === 'bot' ? (
+            target.bot ? (
+              <MobileBotAvatar bot={target.bot} size={40} state="idle" cutoutColor={theme.colors.surface} />
+            ) : (
+              <View
+                style={[
+                  styles.fallbackAvatar,
+                  { borderRadius: 20, backgroundColor: theme.colors.quiet, borderColor: theme.colors.border },
+                ]}
+              >
+                <Reicon name="bots" color={theme.colors.muted} size={18} boxSize={22} />
+              </View>
+            )
+          ) : target.flow ? (
+            <MobileFlowAvatar
+              flow={target.flow}
+              size={40}
+              state={target.flowPaused ? 'offline' : 'idle'}
+              cutoutColor={theme.colors.surface}
+            />
+          ) : (
+            <View
+              style={[
+                styles.fallbackAvatar,
+                { borderRadius: 11, backgroundColor: theme.colors.quiet, borderColor: theme.colors.border },
+              ]}
+            >
+              <Reicon name="flows" color={theme.colors.muted} size={18} boxSize={22} />
+            </View>
+          )}
+
+          <View style={{ flex: 1, minWidth: 0, gap: 3 }}>
+            <Text style={{ color: theme.colors.text, fontSize: 15, fontWeight: '600' }} numberOfLines={1}>
+              {target.missing ? tMobile(language, 'mobile.flows.scheduleTargetMissing') : target.targetName}
+            </Text>
+            <Text style={{ color: theme.colors.muted, fontSize: 12.5 }} numberOfLines={1}>
+              {[
+                tMobile(
+                  language,
+                  target.mode === 'bot' ? 'mobile.flows.scheduleFilterBot' : 'mobile.flows.scheduleFilterFlow',
+                ),
+                deliveryDesc,
+                target.flowPaused ? tMobile(language, 'mobile.flows.scheduleFlowPaused') : null,
+              ]
+                .filter(Boolean)
+                .join(' · ')}
+            </Text>
+          </View>
+
+          {targetHref ? (
+            <View style={styles.executorTrailing}>
+              <Text style={{ color: theme.colors.accent, fontSize: 13, fontWeight: '600' }}>
+                {tMobile(
+                  language,
+                  target.mode === 'bot' ? 'mobile.flows.scheduleOpenBot' : 'mobile.flows.scheduleOpenFlow',
+                )}
+              </Text>
+              <Reicon name="chevronRight" color={theme.colors.muted} size={15} boxSize={18} />
+            </View>
+          ) : null}
+        </Pressable>
+      </View>
+
+      {/* Schedule Timing & Prompt / Inputs */}
+      <View style={styles.section}>
+        <Text style={[styles.sectionTitle, { color: theme.colors.muted }]}>
+          {tMobile(language, 'mobile.flows.scheduleRuleSection')}
+        </Text>
+        <View style={[styles.l2Card, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border }]}>
+          <View style={styles.kvRow}>
+            <Text style={{ color: theme.colors.muted, fontSize: 13 }}>
+              {tMobile(language, 'mobile.flows.frequency')}
+            </Text>
+            <Text
+              style={{ color: theme.colors.text, fontSize: 13.5, fontWeight: '500', flexShrink: 1, textAlign: 'right' }}
+            >
+              {humanLabel}
+            </Text>
+          </View>
+
+          <View
+            style={[styles.kvRow, { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: theme.colors.border }]}
+          >
+            <Text style={{ color: theme.colors.muted, fontSize: 13 }}>
+              {translateMobile(language, 'scheduleNextRun')}
+            </Text>
+            <Text
+              style={{
+                color: rule.enabled ? theme.colors.text : theme.colors.muted,
+                fontSize: 13.5,
+                fontWeight: '500',
+                fontVariant: ['tabular-nums'],
+              }}
+            >
+              {rule.enabled && nextLabel ? nextLabel : '—'}
+            </Text>
+          </View>
+
+          {rule.timeZone ? (
+            <View
+              style={[styles.kvRow, { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: theme.colors.border }]}
+            >
+              <Text style={{ color: theme.colors.muted, fontSize: 13 }}>
+                {tMobile(language, 'mobile.flows.scheduleTimezone')}
+              </Text>
+              <Text style={{ color: theme.colors.textSecondary, fontSize: 13 }}>{rule.timeZone}</Text>
+            </View>
+          ) : null}
+
+          {target.mode === 'bot' && promptText ? (
+            <View
+              style={[
+                styles.promptBlock,
+                { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: theme.colors.border },
+              ]}
+            >
+              <Text style={{ color: theme.colors.muted, fontSize: 12.5, fontWeight: '600' }}>
+                {tMobile(language, 'mobile.flows.schedulePromptLabel')}
+              </Text>
+              <Text
+                style={{ color: theme.colors.text, fontSize: 13.5, lineHeight: 20 }}
+                numberOfLines={promptExpanded || !promptCollapsible ? undefined : 4}
+              >
+                {promptText}
+              </Text>
+              {promptCollapsible ? (
+                <Pressable onPress={() => setPromptExpanded((v) => !v)} hitSlop={6} style={{ alignSelf: 'flex-start' }}>
+                  <Text style={{ color: theme.colors.accent, fontSize: 12.5, fontWeight: '600' }}>
+                    {tMobile(
+                      language,
+                      promptExpanded ? 'mobile.flows.scheduleShowLess' : 'mobile.flows.scheduleShowMore',
+                    )}
+                  </Text>
+                </Pressable>
+              ) : null}
+            </View>
+          ) : null}
+
+          {target.mode === 'flow' && inputEntries.length > 0 ? (
+            <View
+              style={[
+                styles.promptBlock,
+                { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: theme.colors.border },
+              ]}
+            >
+              <Text style={{ color: theme.colors.muted, fontSize: 12.5, fontWeight: '600' }}>
+                {tMobile(language, 'mobile.flows.scheduleInputsLabel')}
+              </Text>
+              {inputEntries.slice(0, 6).map(([k, v]) => (
+                <Text key={k} style={{ color: theme.colors.textSecondary, fontSize: 13 }} numberOfLines={2}>
+                  {`${k}: ${typeof v === 'string' ? v : JSON.stringify(v)}`}
+                </Text>
+              ))}
+            </View>
+          ) : null}
+        </View>
+      </View>
+
+      {/* Recent Trigger History */}
+      <View style={styles.section}>
+        <Text style={[styles.sectionTitle, { color: theme.colors.muted }]}>
+          {tMobile(language, 'mobile.flows.recentTriggerHistory')}
+        </Text>
+        <View style={[styles.l2Card, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border }]}>
+          {loadingOccurrences ? (
+            <View style={styles.centerPad}>
+              <ActivityIndicator color={theme.colors.accent} />
+            </View>
+          ) : occurrences.length === 0 ? (
+            <View style={styles.centerPad}>
+              <Text style={{ color: theme.colors.muted, fontSize: 13 }}>
+                {tMobile(language, 'mobile.flows.noTriggerRecordsYet')}
+              </Text>
+            </View>
+          ) : (
+            occurrences.map((occ, idx) => {
+              const canOpenFlowRun = Boolean(target.mode === 'flow' && target.targetId && occ.runId);
+              const canOpenBot = Boolean(target.mode === 'bot' && targetHref);
+              const pressable = canOpenFlowRun || canOpenBot;
+              return (
+                <Pressable
+                  key={occ.id}
+                  disabled={!pressable}
+                  onPress={() => {
+                    if (canOpenFlowRun && occ.runId) {
+                      router.push(
+                        `/flows/${encodeURIComponent(target.targetId)}/runs/${encodeURIComponent(occ.runId)}` as Href,
+                      );
+                    } else if (canOpenBot && targetHref) {
+                      router.push(targetHref as Href);
+                    }
+                  }}
+                  style={({ pressed }) => [
+                    styles.occRow,
+                    {
+                      borderTopWidth: idx === 0 ? 0 : StyleSheet.hairlineWidth,
+                      borderTopColor: theme.colors.border,
+                      backgroundColor: pressed && pressable ? theme.colors.selected : 'transparent',
+                    },
+                  ]}
+                >
+                  <View
+                    style={[
+                      styles.statusDot,
+                      {
+                        backgroundColor: occurrenceToneColor(occ, {
+                          success: theme.colors.success,
+                          danger: theme.colors.danger,
+                          warning: theme.colors.warning,
+                          muted: theme.colors.muted,
+                        }),
+                      },
+                    ]}
+                  />
+                  <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
+                    <Text
+                      style={{
+                        color: theme.colors.text,
+                        fontSize: 13.5,
+                        fontWeight: '500',
+                        fontVariant: ['tabular-nums'],
+                      }}
+                      numberOfLines={1}
+                    >
+                      {occ.nominalLocal.replace('T', ' ')}
+                    </Text>
+                    <Text style={{ color: theme.colors.muted, fontSize: 12 }} numberOfLines={2}>
+                      {[occurrenceStatusText(occ, language), occ.reason].filter(Boolean).join(' · ')}
+                    </Text>
+                  </View>
+                  {canOpenFlowRun ? (
+                    <Text style={{ color: theme.colors.accent, fontSize: 12.5, fontWeight: '600' }}>
+                      {tMobile(language, 'mobile.flows.scheduleViewRun')}
+                    </Text>
+                  ) : null}
+                </Pressable>
+              );
+            })
+          )}
+        </View>
+      </View>
+    </ScrollView>
+  );
+});
+
+const styles = StyleSheet.create({
+  content: {
+    paddingHorizontal: 16,
+    paddingTop: 8,
+    paddingBottom: 40,
+    gap: 20,
+  },
+  heroBlock: {
+    gap: 10,
+  },
+  heroTitleRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 12,
+  },
+  heroTitle: {
+    flex: 1,
+    fontSize: 22,
+    fontWeight: '700',
+    letterSpacing: -0.3,
+  },
+  statusRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  statusDot: {
+    width: 7,
+    height: 7,
+    borderRadius: 4,
+    flexShrink: 0,
+  },
+  actionsRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 8,
+    marginTop: 4,
+  },
+  primaryBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: 14,
+    paddingVertical: 9,
+    borderRadius: 999,
+  },
+  secondaryBtn: {
+    paddingHorizontal: 14,
+    paddingVertical: 9,
+    borderRadius: 999,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  banner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 10,
+    paddingHorizontal: 14,
+    paddingVertical: 11,
+    borderRadius: 14,
+  },
+  section: {
+    gap: 8,
+  },
+  sectionTitle: {
+    fontSize: 12.5,
+    fontWeight: '600',
+    paddingHorizontal: 4,
+  },
+  l2Card: {
+    borderRadius: 14,
+    borderCurve: 'continuous',
+    borderWidth: StyleSheet.hairlineWidth,
+    overflow: 'hidden',
+  },
+  executorRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    paddingHorizontal: 14,
+    paddingVertical: 13,
+  },
+  executorTrailing: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 2,
+    flexShrink: 0,
+  },
+  fallbackAvatar: {
+    width: 40,
+    height: 40,
+    borderWidth: StyleSheet.hairlineWidth,
+    alignItems: 'center',
+    justifyContent: 'center',
+    flexShrink: 0,
+  },
+  kvRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 12,
+    paddingHorizontal: 14,
+    paddingVertical: 12,
+  },
+  promptBlock: {
+    paddingHorizontal: 14,
+    paddingVertical: 12,
+    gap: 6,
+  },
+  centerPad: {
+    paddingVertical: 24,
+    paddingHorizontal: 14,
+    alignItems: 'center',
+  },
+  occRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    paddingHorizontal: 14,
+    paddingVertical: 12,
+  },
+});

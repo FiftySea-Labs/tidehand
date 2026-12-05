@@ -14,7 +14,7 @@ import { Reicon } from './Reicon';
  * preventing duplicate side-by-side lists while keeping sidebar re-expansion reachable.
  */
 export const TabletEmptyDetailStage = React.memo(function TabletEmptyDetailStage(props: {
-  domain: 'bots' | 'flows';
+  domain: 'bots' | 'flows' | 'schedules';
   language: MobileLanguage;
   hostLabel?: string;
   isOnline: boolean;
@@ -28,7 +28,11 @@ export const TabletEmptyDetailStage = React.memo(function TabletEmptyDetailStage
   const { theme } = useMobileTheme();
   const insets = useSafeAreaInsets();
   const promptKey =
-    props.domain === 'flows' ? 'mobile.base.tabletSelectFlowPrompt' : 'mobile.base.tabletSelectBotPrompt';
+    props.domain === 'flows'
+      ? 'mobile.base.tabletSelectFlowPrompt'
+      : props.domain === 'schedules'
+        ? 'mobile.base.tabletSelectSchedulePrompt'
+        : 'mobile.base.tabletSelectBotPrompt';
 
   return (
     <View

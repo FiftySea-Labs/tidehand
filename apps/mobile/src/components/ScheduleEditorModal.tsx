@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { formatRemoteScheduleHuman } from '@tidehand/remote-protocol';
 import type { MobileBotSummary, MobileConversationItem } from '../features/bots/botChatStore';
@@ -6,6 +6,7 @@ import type { MobileFlowSummary, MobileScheduleSummary } from '../features/flows
 import { formatRemoteErrorMessage } from '../features/security/aclPermissions';
 import { tMobile, type MobileLanguage } from '../i18n';
 import { useMobileTheme } from '../theme/ThemeProvider';
+import { MobileBotAvatar, MobileFlowAvatar } from './EntityAvatar';
 import { KeyboardAwareBottomSheet } from './KeyboardAwareBottomSheet';
 import { Reicon } from './Reicon';
 
@@ -69,9 +70,18 @@ export function ScheduleEditorModal(props: {
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [busy, setBusy] = useState(false);
   const [errorText, setErrorText] = useState<string | null>(null);
+  const initializedKeyRef = useRef<string | null>(null);
 
   useEffect(() => {
-    if (!props.visible) return;
+    if (!props.visible) {
+      initializedKeyRef.current = null;
+      return;
+    }
+    const initKey = props.rule
+      ? `edit:${props.rule.id}`
+      : `new:${props.defaultTarget?.mode ?? ''}:${props.defaultTarget?.targetId ?? ''}:${props.defaultSessionId ?? ''}`;
+    if (initializedKeyRef.current === initKey) return;
+    initializedKeyRef.current = initKey;
     setErrorText(null);
     setConfirmDelete(false);
     setPreviewTimes([]);
@@ -80,10 +90,10 @@ export function ScheduleEditorModal(props: {
       setName(props.rule.name);
       setMode(props.rule.mode ?? 'flow');
       setTargetId(props.rule.targetId ?? '');
-      const existingSess = (props.rule as { sessionId?: string }).sessionId ?? '';
+      const existingSess = props.rule.sessionId ?? '';
       setDeliveryMode(existingSess ? 'conversation' : 'background');
       setSessionId(existingSess);
-      setInstruction('');
+      setInstruction(props.rule.instruction ?? '');
       setFrequency((props.rule.frequency as ScheduleFrequency) || 'daily');
       setTime(props.rule.time ?? '09:00');
       setWeekday(String(props.rule.weekday ?? 1));
@@ -114,7 +124,7 @@ export function ScheduleEditorModal(props: {
       setCronExpr('0 9 * * 1-5');
       setTimeZone(tz);
     }
-  }, [props.visible, props.rule, props.defaultTarget, props.bots, props.flows]);
+  }, [props.visible, props.rule, props.defaultTarget, props.defaultSessionId, props.bots, props.flows]);
 
   const timingPayload = useMemo(() => {
     const out: Record<string, unknown> = { frequency, timeZone };
@@ -197,8 +207,7 @@ export function ScheduleEditorModal(props: {
         isEdit &&
         Boolean(existingRuleSessionId) &&
         sessionId === existingRuleSessionId &&
-        targetId === props.rule?.targetId &&
-        targetChatSessions.length === 0;
+        targetId === props.rule?.targetId;
       const validSessionId =
         mode === 'bot' &&
         deliveryMode === 'conversation' &&
@@ -214,10 +223,10 @@ export function ScheduleEditorModal(props: {
         enabled: props.rule ? props.rule.enabled : true,
         ...(mode === 'bot'
           ? {
-              instruction: instruction.trim() || name.trim(),
+              instruction: instruction.trim() || props.rule?.instruction?.trim() || name.trim(),
               sessionId: validSessionId,
             }
-          : { input: {} }),
+          : { input: props.rule?.input ?? {} }),
         ...timingPayload,
       };
       await props.onSave(payload);
@@ -334,8 +343,49 @@ export function ScheduleEditorModal(props: {
           />
         </View>
 
-        {/* Target mode + target picker */}
-        {!isEdit ? (
+        {/* Target mode + target picker (or read-only target identity in edit mode) */}
+        {isEdit ? (
+          <View style={{ gap: 6 }}>
+            <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '600' }}>
+              {tMobile(props.language, 'mobile.flows.scheduleExecutor')}
+            </Text>
+            <View
+              testID="scheduleEditor.readonlyTarget"
+              style={[
+                styles.readonlyTargetCard,
+                { backgroundColor: theme.colors.quiet, borderColor: theme.colors.border },
+              ]}
+            >
+              {mode === 'bot'
+                ? (() => {
+                    const boundBot = props.bots.find((b) => b.id === targetId);
+                    return boundBot ? (
+                      <MobileBotAvatar bot={boundBot} size={24} state="idle" cutoutColor={theme.colors.quiet} />
+                    ) : (
+                      <Reicon name="bots" color={theme.colors.muted} size={16} boxSize={24} />
+                    );
+                  })()
+                : (() => {
+                    const boundFlow = props.flows.find((f) => f.id === targetId);
+                    return boundFlow ? (
+                      <MobileFlowAvatar flow={boundFlow} size={24} state="idle" cutoutColor={theme.colors.quiet} />
+                    ) : (
+                      <Reicon name="flows" color={theme.colors.muted} size={16} boxSize={24} />
+                    );
+                  })()}
+              <Text style={{ color: theme.colors.text, fontSize: 13.5, fontWeight: '600', flex: 1 }} numberOfLines={1}>
+                {`${tMobile(
+                  props.language,
+                  mode === 'bot' ? 'mobile.flows.scheduleFilterBot' : 'mobile.flows.scheduleFilterFlow',
+                )} · ${
+                  (mode === 'bot'
+                    ? props.bots.find((b) => b.id === targetId)?.name
+                    : props.flows.find((f) => f.id === targetId)?.name) ?? targetId
+                }`}
+              </Text>
+            </View>
+          </View>
+        ) : (
           <View style={{ gap: 8 }}>
             <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '600' }}>
               {tMobile(props.language, 'mobile.flows.target')}
@@ -378,12 +428,28 @@ export function ScheduleEditorModal(props: {
                     onPress={() => selectModeAndTarget(mode, item.id)}
                     style={[
                       styles.chip,
+                      styles.targetChip,
                       {
                         backgroundColor: active ? theme.colors.selected : theme.colors.quiet,
                         borderColor: active ? theme.colors.accent : 'transparent',
                       },
                     ]}
                   >
+                    {mode === 'bot' ? (
+                      <MobileBotAvatar
+                        bot={item as MobileBotSummary}
+                        size={18}
+                        state="idle"
+                        cutoutColor={active ? theme.colors.selected : theme.colors.quiet}
+                      />
+                    ) : (
+                      <MobileFlowAvatar
+                        flow={item as MobileFlowSummary}
+                        size={18}
+                        state="idle"
+                        cutoutColor={active ? theme.colors.selected : theme.colors.quiet}
+                      />
+                    )}
                     <Text style={{ color: active ? theme.colors.accent : theme.colors.text, fontSize: 12.5 }}>
                       {item.name}
                     </Text>
@@ -392,7 +458,7 @@ export function ScheduleEditorModal(props: {
               })}
             </View>
           </View>
-        ) : null}
+        )}
 
         {mode === 'bot' ? (
           <View style={{ gap: 10 }}>
@@ -781,6 +847,20 @@ const styles = StyleSheet.create({
     paddingVertical: 6,
     borderRadius: 999,
     borderWidth: 1,
+  },
+  targetChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  readonlyTargetCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    borderRadius: 12,
+    borderWidth: StyleSheet.hairlineWidth,
   },
   segTrack: {
     flexDirection: 'row',
