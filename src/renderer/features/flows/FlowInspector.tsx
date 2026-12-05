@@ -367,13 +367,40 @@ export function FlowInspector(props: {
               </Show>
 
               <Show when={isViewingHistorical()}>
-                <div class="inspector-subpage-banner">
+                <div class="inspector-subpage-banner is-stacked">
                   <span>
                     {t('desktop.flows.viewingVersionSnapshot', { version: inspectVersion() ?? props.flow.version })}
                   </span>
-                  <button type="button" class="inspector-subpage-reset" onClick={() => setInspectVersion(undefined)}>
-                    {t('desktop.flows.backToCurrentVersion', { version: props.flow.version })}
-                  </button>
+                  <div class="inspector-subpage-banner-actions">
+                    <Show when={!props.flow.archived && inspectVersion()}>
+                      {(targetVer) => (
+                        <button
+                          type="button"
+                          class="inspector-subpage-restore"
+                          disabled={action.pending()}
+                          onClick={() => {
+                            void action.execute(
+                              () =>
+                                invoke('flows.rollbackVersion', {
+                                  flowId: props.flow.id,
+                                  targetVersion: targetVer(),
+                                  expectedVersion: props.flow.version,
+                                }),
+                              () => {
+                                setInspectVersion(undefined);
+                                refreshHostViews();
+                              },
+                            );
+                          }}
+                        >
+                          {t('desktop.flows.restoreVersionAs', { version: props.flow.version + 1 })}
+                        </button>
+                      )}
+                    </Show>
+                    <button type="button" class="inspector-subpage-reset" onClick={() => setInspectVersion(undefined)}>
+                      {t('desktop.flows.backToCurrentVersion', { version: props.flow.version })}
+                    </button>
+                  </div>
                 </div>
               </Show>
 

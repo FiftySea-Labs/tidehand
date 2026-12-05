@@ -151,6 +151,7 @@ export function DesktopContent(props: {
           <FlowPage
             flow={props.flows.find((value) => value.id === id)!}
             panel={props.panel}
+            remoteActive={props.remoteActive}
             runId={props.parts[2] === 'runs' ? props.parts[3] : undefined}
             reuseRunId={props.parts[2] === 'reuse' ? props.parts[3] : undefined}
           />
