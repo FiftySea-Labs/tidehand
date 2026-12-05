@@ -322,7 +322,8 @@ test('Pad Phase 2 (AC-P2-2/3/4/6): shell tree stability, sidebar toggles, DAG au
   assert.ok(shellSrc.includes('!routeContext.hideRail'));
   assert.ok(shellSrc.includes('SafeAreaInsetsContext.Provider'));
   assert.ok(shellSrc.includes('zIndex: 5'));
-  assert.ok(shellSrc.includes("setFlowsMasterSegment('schedules')"));
+  assert.ok(shellSrc.includes("executeDomainNavigation('schedules')"));
+  assert.ok(shellSrc.includes('<TabletSchedulesMasterPane'));
 
   const markSrc = fs.readFileSync(path.join(mobileRoot, 'src/components/ClaspTideMark.tsx'), 'utf8');
   assert.ok(markSrc.includes('#E35A42'));

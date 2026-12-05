@@ -7,13 +7,13 @@ import { resolveWindowSizeClass, type WindowSizeClass } from '../../theme/adapti
  * - expanded (>=960): 68pt leading Navigation Rail + collapsible/resizable Master column + Detail stage
  */
 
-export type TabletDomain = 'bots' | 'flows' | 'inbox' | 'library' | 'settings' | 'modal';
+export type TabletDomain = 'bots' | 'flows' | 'schedules' | 'inbox' | 'library' | 'settings' | 'modal';
 
 export interface TabletRouteContext {
   domain: TabletDomain;
   isDetail: boolean;
   isSubDetail: boolean;
-  activeEntityKind: 'bot' | 'group' | 'flow' | null;
+  activeEntityKind: 'bot' | 'group' | 'flow' | 'schedule' | null;
   activeEntityId: string | null;
   supportsSplitMaster: boolean;
   hideRail: boolean;
@@ -145,6 +145,19 @@ export function resolveTabletRouteContext(rawPathname: string | null | undefined
       isSubDetail,
       activeEntityKind: flowId ? 'flow' : null,
       activeEntityId: flowId,
+      supportsSplitMaster: true,
+      hideRail: false,
+    };
+  }
+
+  if (head === 'schedules') {
+    const scheduleId = segments[1] ? safeDecodeSegment(segments[1]) : null;
+    return {
+      domain: 'schedules',
+      isDetail: Boolean(scheduleId),
+      isSubDetail: false,
+      activeEntityKind: scheduleId ? 'schedule' : null,
+      activeEntityId: scheduleId,
       supportsSplitMaster: true,
       hideRail: false,
     };
@@ -346,6 +359,7 @@ export function resolveMasterSelectNavigationMode(
 const DOMAIN_DEFAULT_HREF: Record<Exclude<TabletDomain, 'modal'>, string> = {
   bots: '/(tabs)/bots',
   flows: '/(tabs)/flows',
+  schedules: '/schedules',
   inbox: '/(tabs)/inbox',
   library: '/library',
   settings: '/(tabs)/settings',
@@ -370,8 +384,8 @@ export function resolveTabletDomainNavigationPlan(
 ): TabletDomainNavigationPlan {
   const href = options?.hrefOverride ?? DOMAIN_DEFAULT_HREF[targetDomain];
 
-  if (targetDomain === 'library') {
-    if (routeContext.domain === 'library') {
+  if (targetDomain === 'library' || targetDomain === 'schedules') {
+    if (routeContext.domain === targetDomain && !routeContext.isDetail && !options?.hrefOverride) {
       return { kind: 'noop' };
     }
     if (routeContext.isSubDetail) {
@@ -380,7 +394,7 @@ export function resolveTabletDomainNavigationPlan(
       }
       return { kind: 'dismissAndReplace', href };
     }
-    if (routeContext.isDetail) {
+    if (routeContext.isDetail || !isTabletTabRoot(routeContext)) {
       return { kind: 'replace', href };
     }
     return { kind: 'push', href };

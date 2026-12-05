@@ -253,8 +253,10 @@ export default function SettingsTab() {
               <SettingsHomeList
                 selectedSection={selectedSection}
                 hideLibraryEntry
+                hideSchedulesEntry
                 compactHeader
                 onSelectSection={handleSelectSection}
+                onOpenSchedules={() => router.push('/schedules' as Href)}
                 onOpenLibrary={() => router.push('/library')}
                 onOpenHostSwitcher={() => setShowHostSwitcher(true)}
                 onOpenLanguagePicker={() => setShowLanguagePicker(true)}
@@ -314,7 +316,9 @@ export default function SettingsTab() {
         >
           <SettingsHomeList
             hideLibraryEntry={shell.geometry.showRail}
+            hideSchedulesEntry={shell.geometry.showRail}
             onSelectSection={handleSelectSection}
+            onOpenSchedules={() => router.push('/schedules' as Href)}
             onOpenLibrary={() => router.push('/library')}
             onOpenHostSwitcher={() => setShowHostSwitcher(true)}
             onOpenLanguagePicker={() => setShowLanguagePicker(true)}

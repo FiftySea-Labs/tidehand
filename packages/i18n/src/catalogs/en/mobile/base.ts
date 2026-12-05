@@ -132,8 +132,12 @@ export const enMobileBase = defineMessages('mobile.base', {
   'mobile.base.statusRevoked': 'This phone was removed from Mac',
   'mobile.base.tabBots': 'BOT',
   'mobile.base.tabFlows': 'Flows',
+  'mobile.base.tabSchedules': 'Schedules',
   'mobile.base.tabInbox': 'Attention',
   'mobile.base.tabSettings': 'Settings',
+  'mobile.base.workspaceTools': 'Workspace',
+  'mobile.base.tabletSelectSchedulePrompt':
+    'Select a schedule from the sidebar to inspect its target and trigger history',
   'mobile.base.testEntryEnvProduction': 'Production',
   'mobile.base.testEntryEnvStaging': 'Staging',
   'mobile.base.testEntryProbe': 'Probe',

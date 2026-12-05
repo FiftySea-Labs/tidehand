@@ -5,70 +5,57 @@ import {
   Pressable,
   RefreshControl,
   StyleSheet,
-  Switch,
   Text,
   View,
   type ListRenderItemInfo,
 } from 'react-native';
-import { formatRemoteScheduleHuman } from '@tidehand/remote-protocol';
 import * as Haptics from 'expo-haptics';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useShallow } from 'zustand/react/shallow';
 import { useRemoteActions } from '../context/RemoteAppContext';
-import type { MobileFlowSummary, MobileScheduleSummary } from '../features/flows/flowStore';
+import type { MobileFlowSummary } from '../features/flows/flowStore';
+import { useRosterPrefsStore } from '../features/groups/rosterPrefsStore';
 import {
-  canEditSchedulesOnHost,
   canGlobalSearchOnHost,
   canManageFlowsOnHost,
-  canManageSchedules,
   canRunFlow,
   isOwnerAcl,
 } from '../features/security/aclPermissions';
 import { tMobile, translateMobile } from '../i18n';
 import { useFlowStore, useHostSessionStore, useRosterStore } from '../stores/remoteStores';
-import { useRosterPrefsStore } from '../features/groups/rosterPrefsStore';
 import { useMobileTheme } from '../theme/ThemeProvider';
 import { MobileFlowAvatar } from './EntityAvatar';
 import { Reicon } from './Reicon';
 
-export type FlowsMasterSegment = 'flows' | 'schedules';
-
 type FlowMasterRow =
   | { kind: 'sectionLabel'; key: string; label: string }
   | { kind: 'groupHeader'; key: string; groupId: string; title: string; count: number; collapsed: boolean }
-  | { kind: 'flow'; key: string; flow: MobileFlowSummary; needsInput: boolean; runnable: boolean; isRunning: boolean }
-  | { kind: 'schedule'; key: string; rule: MobileScheduleSummary; humanLabel: string };
+  | { kind: 'flow'; key: string; flow: MobileFlowSummary; needsInput: boolean; runnable: boolean; isRunning: boolean };
 
 const rowKeyExtractor = (row: FlowMasterRow) => row.key;
 
 /**
- * Unfrozen live Flows & Schedules sidebar list for the tablet Master column and
- * `medium` slide-over drawer. All modals live persistently in `TabletShellModals`
- * so closing the drawer or collapsing the sidebar never unmounts an animating `<SafeModal>`.
+ * Unfrozen live Flows sidebar list for the tablet Master column and `medium`
+ * slide-over drawer. All modals live persistently in `TabletShellModals` so
+ * closing the drawer or collapsing the sidebar never unmounts an animating `<SafeModal>`.
  */
 export const TabletFlowsMasterPane = React.memo(function TabletFlowsMasterPane(props: {
-  segment: FlowsMasterSegment;
-  onChangeSegment: (segment: FlowsMasterSegment) => void;
   activeFlowId: string | null;
   onSelectFlow: (flowId: string) => void;
   onOpenFlowRun: (flowId: string, runId: string) => void;
   onOpenRunInputSheet: (flow: MobileFlowSummary) => void;
   onOpenSearch: () => void;
   onOpenCreateFlow: () => void;
-  onOpenScheduleEditor: (rule: MobileScheduleSummary | null) => void;
   onOpenFlowActions?: (flow: MobileFlowSummary) => void;
   onCloseDrawer?: () => void;
 }) {
   const {
-    segment,
-    onChangeSegment,
     activeFlowId,
     onSelectFlow,
     onOpenFlowRun,
     onOpenRunInputSheet,
     onOpenSearch,
     onOpenCreateFlow,
-    onOpenScheduleEditor,
     onOpenFlowActions,
     onCloseDrawer,
   } = props;
@@ -81,15 +68,14 @@ export const TabletFlowsMasterPane = React.memo(function TabletFlowsMasterPane(p
       hostCapabilities: s.hostCapabilities,
     })),
   );
-  const { flows, flowGroups, schedules } = useFlowStore(
+  const { flows, flowGroups } = useFlowStore(
     useShallow((s) => ({
       flows: s.flows,
       flowGroups: s.flowGroups,
-      schedules: s.schedules,
     })),
   );
   const sidebarPrefs = useRosterStore((s) => s.sidebarPrefs);
-  const { refreshWorkspace, startFlow, toggleSchedule } = useRemoteActions();
+  const { refreshWorkspace, startFlow } = useRemoteActions();
 
   const [refreshing, setRefreshing] = useState(false);
   const collapsedGroups = useRosterPrefsStore((s) => s.collapsedFlowGroupIds);
@@ -97,9 +83,7 @@ export const TabletFlowsMasterPane = React.memo(function TabletFlowsMasterPane(p
 
   const ownerAccess = isOwnerAcl(effectiveAcl);
   const allowCreateFlow = canManageFlowsOnHost(effectiveAcl, hostCapabilities);
-  const allowEditSchedules = canEditSchedulesOnHost(effectiveAcl, hostCapabilities);
   const allowGlobalSearch = canGlobalSearchOnHost(hostCapabilities);
-  const allowToggleSchedules = canManageSchedules(effectiveAcl);
 
   const activeFlows = useMemo(() => flows.filter((f) => !f.archived), [flows]);
   const pinnedFlowIds = useMemo(() => {
@@ -111,104 +95,86 @@ export const TabletFlowsMasterPane = React.memo(function TabletFlowsMasterPane(p
   }, [sidebarPrefs]);
 
   const rows = useMemo<FlowMasterRow[]>(() => {
-    if (segment === 'flows') {
-      const toFlowRow = (flow: MobileFlowSummary, keyPrefix: string): FlowMasterRow => {
-        const isRunning = flow.latestRunStatus === 'running' || flow.latestRunStatus === 'preparing';
-        return {
-          kind: 'flow',
-          key: `${keyPrefix}:flow:${flow.id}`,
-          flow,
-          needsInput: Boolean(
-            (flow.inputFields?.length ?? 0) > 0 || (flow.inputPresets?.length ?? 0) > 0 || flow.cachedHasInputs,
-          ),
-          runnable: canRunFlow(effectiveAcl, flow.id),
-          isRunning,
-        };
+    const toFlowRow = (flow: MobileFlowSummary, keyPrefix: string): FlowMasterRow => {
+      const isRunning = flow.latestRunStatus === 'running' || flow.latestRunStatus === 'preparing';
+      return {
+        kind: 'flow',
+        key: `${keyPrefix}:flow:${flow.id}`,
+        flow,
+        needsInput: Boolean(
+          (flow.inputFields?.length ?? 0) > 0 || (flow.inputPresets?.length ?? 0) > 0 || flow.cachedHasInputs,
+        ),
+        runnable: canRunFlow(effectiveAcl, flow.id),
+        isRunning,
       };
+    };
 
-      const safeGroups = Array.isArray(flowGroups) ? flowGroups : [];
-      if (safeGroups.length === 0 && pinnedFlowIds.size === 0) {
-        return activeFlows.map((flow) => toFlowRow(flow, 'flat'));
-      }
-
-      const list: FlowMasterRow[] = [];
-      const pinned = activeFlows.filter((f) => pinnedFlowIds.has(f.id));
-      const regular = activeFlows.filter((f) => !pinnedFlowIds.has(f.id));
-
-      if (pinned.length > 0) {
-        list.push({
-          kind: 'sectionLabel',
-          key: 'sec:pinned',
-          label: tMobile(language, 'mobile.bots.pinned'),
-        });
-        for (const flow of pinned) list.push(toFlowRow(flow, 'pinned'));
-      }
-
-      if (safeGroups.length === 0) {
-        for (const flow of regular) list.push(toFlowRow(flow, 'regular'));
-      } else {
-        const knownIds = new Set(safeGroups.map((g) => g.id));
-        const groupedMap = new Map<string, MobileFlowSummary[]>();
-        const ungrouped: MobileFlowSummary[] = [];
-        for (const flow of regular) {
-          if (flow.groupId && knownIds.has(flow.groupId)) {
-            const items = groupedMap.get(flow.groupId) ?? [];
-            items.push(flow);
-            groupedMap.set(flow.groupId, items);
-          } else {
-            ungrouped.push(flow);
-          }
-        }
-        for (const group of safeGroups) {
-          const members = groupedMap.get(group.id) ?? [];
-          if (members.length === 0 && !ownerAccess) continue;
-          const collapsed = Boolean(collapsedGroups[group.id]);
-          list.push({
-            kind: 'groupHeader',
-            key: `fgh:${group.id}`,
-            groupId: group.id,
-            title: group.name,
-            count: members.length,
-            collapsed,
-          });
-          if (!collapsed) {
-            for (const flow of members) list.push(toFlowRow(flow, `grp:${group.id}`));
-          }
-        }
-        if (ungrouped.length > 0) {
-          const collapsed = Boolean(collapsedGroups.__ungrouped__);
-          list.push({
-            kind: 'groupHeader',
-            key: 'fgh:__ungrouped__',
-            groupId: '__ungrouped__',
-            title: tMobile(language, 'mobile.bots.ungrouped'),
-            count: ungrouped.length,
-            collapsed,
-          });
-          if (!collapsed) {
-            for (const flow of ungrouped) list.push(toFlowRow(flow, 'ungrouped'));
-          }
-        }
-      }
-      return list;
+    const safeGroups = Array.isArray(flowGroups) ? flowGroups : [];
+    if (safeGroups.length === 0 && pinnedFlowIds.size === 0) {
+      return activeFlows.map((flow) => toFlowRow(flow, 'flat'));
     }
-    return schedules.map((rule) => ({
-      kind: 'schedule',
-      key: `sched:${rule.id}`,
-      rule,
-      humanLabel: formatRemoteScheduleHuman(rule, language),
-    }));
-  }, [
-    activeFlows,
-    collapsedGroups,
-    effectiveAcl,
-    flowGroups,
-    language,
-    ownerAccess,
-    pinnedFlowIds,
-    schedules,
-    segment,
-  ]);
+
+    const list: FlowMasterRow[] = [];
+    const pinned = activeFlows.filter((f) => pinnedFlowIds.has(f.id));
+    const regular = activeFlows.filter((f) => !pinnedFlowIds.has(f.id));
+
+    if (pinned.length > 0) {
+      list.push({
+        kind: 'sectionLabel',
+        key: 'sec:pinned',
+        label: tMobile(language, 'mobile.bots.pinned'),
+      });
+      for (const flow of pinned) list.push(toFlowRow(flow, 'pinned'));
+    }
+
+    if (safeGroups.length === 0) {
+      for (const flow of regular) list.push(toFlowRow(flow, 'regular'));
+    } else {
+      const knownIds = new Set(safeGroups.map((g) => g.id));
+      const groupedMap = new Map<string, MobileFlowSummary[]>();
+      const ungrouped: MobileFlowSummary[] = [];
+      for (const flow of regular) {
+        if (flow.groupId && knownIds.has(flow.groupId)) {
+          const items = groupedMap.get(flow.groupId) ?? [];
+          items.push(flow);
+          groupedMap.set(flow.groupId, items);
+        } else {
+          ungrouped.push(flow);
+        }
+      }
+      for (const group of safeGroups) {
+        const members = groupedMap.get(group.id) ?? [];
+        if (members.length === 0 && !ownerAccess) continue;
+        const collapsed = Boolean(collapsedGroups[group.id]);
+        list.push({
+          kind: 'groupHeader',
+          key: `fgh:${group.id}`,
+          groupId: group.id,
+          title: group.name,
+          count: members.length,
+          collapsed,
+        });
+        if (!collapsed) {
+          for (const flow of members) list.push(toFlowRow(flow, `grp:${group.id}`));
+        }
+      }
+      if (ungrouped.length > 0) {
+        const collapsed = Boolean(collapsedGroups.__ungrouped__);
+        list.push({
+          kind: 'groupHeader',
+          key: 'fgh:__ungrouped__',
+          groupId: '__ungrouped__',
+          title: tMobile(language, 'mobile.bots.ungrouped'),
+          count: ungrouped.length,
+          collapsed,
+        });
+        if (!collapsed) {
+          for (const flow of ungrouped) list.push(toFlowRow(flow, 'ungrouped'));
+        }
+      }
+    }
+    return list;
+  }, [activeFlows, collapsedGroups, effectiveAcl, flowGroups, language, ownerAccess, pinnedFlowIds]);
 
   const handleRefresh = useCallback(async () => {
     setRefreshing(true);
@@ -259,37 +225,6 @@ export const TabletFlowsMasterPane = React.memo(function TabletFlowsMasterPane(p
               {item.title}
             </Text>
             <Text style={[styles.groupHeaderCount, { color: theme.colors.muted }]}>{item.count}</Text>
-          </Pressable>
-        );
-      }
-      if (item.kind === 'schedule') {
-        const rule = item.rule;
-        return (
-          <Pressable
-            onPress={() => {
-              if (allowEditSchedules) {
-                onOpenScheduleEditor(rule);
-              } else if (rule.mode === 'flow' && rule.targetId) {
-                onSelectFlow(rule.targetId);
-              }
-            }}
-            style={({ pressed }) => [styles.row, { backgroundColor: pressed ? theme.colors.quiet : 'transparent' }]}
-          >
-            <View style={styles.rowBody}>
-              <Text style={[styles.rowTitle, { color: theme.colors.text }]} numberOfLines={1}>
-                {rule.name}
-              </Text>
-              <Text style={[styles.rowSub, { color: theme.colors.muted }]} numberOfLines={1}>
-                {item.humanLabel}
-              </Text>
-            </View>
-            {allowToggleSchedules ? (
-              <Switch
-                value={rule.enabled}
-                onValueChange={() => void toggleSchedule(rule)}
-                trackColor={{ false: theme.colors.border, true: theme.colors.accent }}
-              />
-            ) : null}
           </Pressable>
         );
       }
@@ -347,12 +282,9 @@ export const TabletFlowsMasterPane = React.memo(function TabletFlowsMasterPane(p
     },
     [
       activeFlowId,
-      allowEditSchedules,
-      allowToggleSchedules,
       handleQuickRun,
       language,
       onOpenFlowActions,
-      onOpenScheduleEditor,
       onSelectFlow,
       theme.colors.accent,
       theme.colors.border,
@@ -360,11 +292,9 @@ export const TabletFlowsMasterPane = React.memo(function TabletFlowsMasterPane(p
       theme.colors.quiet,
       theme.colors.selected,
       theme.colors.text,
-      toggleSchedule,
+      toggleFlowGroupCollapsed,
     ],
   );
-
-  const canCreate = segment === 'flows' ? allowCreateFlow : allowEditSchedules;
 
   return (
     <View
@@ -378,42 +308,9 @@ export const TabletFlowsMasterPane = React.memo(function TabletFlowsMasterPane(p
       ]}
     >
       <View style={[styles.header, { borderBottomColor: theme.colors.border }]}>
-        <View style={[styles.segmentBar, { backgroundColor: theme.colors.quiet }]}>
-          <Pressable
-            onPress={() => onChangeSegment('flows')}
-            style={[styles.segmentBtn, segment === 'flows' ? { backgroundColor: theme.colors.surface } : null]}
-          >
-            <Text
-              style={[
-                styles.segmentText,
-                {
-                  color: segment === 'flows' ? theme.colors.text : theme.colors.muted,
-                  fontWeight: segment === 'flows' ? '600' : '500',
-                },
-              ]}
-              numberOfLines={1}
-            >
-              {translateMobile(language, 'tabFlows')}
-            </Text>
-          </Pressable>
-          <Pressable
-            onPress={() => onChangeSegment('schedules')}
-            style={[styles.segmentBtn, segment === 'schedules' ? { backgroundColor: theme.colors.surface } : null]}
-          >
-            <Text
-              style={[
-                styles.segmentText,
-                {
-                  color: segment === 'schedules' ? theme.colors.text : theme.colors.muted,
-                  fontWeight: segment === 'schedules' ? '600' : '500',
-                },
-              ]}
-              numberOfLines={1}
-            >
-              {translateMobile(language, 'flowsSegmentSchedules')}
-            </Text>
-          </Pressable>
-        </View>
+        <Text style={[styles.headerTitle, { color: theme.colors.text }]} numberOfLines={1}>
+          {translateMobile(language, 'tabFlows')}
+        </Text>
 
         <View style={styles.headerActions}>
           {allowGlobalSearch ? (
@@ -430,22 +327,12 @@ export const TabletFlowsMasterPane = React.memo(function TabletFlowsMasterPane(p
               <Reicon name="search" color={theme.colors.textSecondary} size={17} />
             </Pressable>
           ) : null}
-          {canCreate ? (
+          {allowCreateFlow ? (
             <Pressable
-              onPress={() => {
-                if (segment === 'flows') {
-                  onOpenCreateFlow();
-                } else {
-                  onOpenScheduleEditor(null);
-                }
-              }}
+              onPress={onOpenCreateFlow}
               hitSlop={6}
               accessibilityRole="button"
-              accessibilityLabel={
-                segment === 'flows'
-                  ? tMobile(language, 'mobile.flows.newFlow')
-                  : tMobile(language, 'mobile.flows.newSchedule')
-              }
+              accessibilityLabel={tMobile(language, 'mobile.flows.newFlow')}
               style={({ pressed }) => [
                 styles.iconBtn,
                 { backgroundColor: pressed ? theme.colors.selected : 'transparent' },
@@ -481,9 +368,7 @@ export const TabletFlowsMasterPane = React.memo(function TabletFlowsMasterPane(p
         ListEmptyComponent={
           <View style={styles.emptyWrap}>
             <Text style={[styles.emptyText, { color: theme.colors.muted }]}>
-              {segment === 'flows'
-                ? translateMobile(language, 'emptyFlows')
-                : translateMobile(language, 'emptySchedules')}
+              {translateMobile(language, 'emptyFlows')}
             </Text>
           </View>
         }
@@ -501,27 +386,14 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'space-between',
     gap: 6,
-    paddingHorizontal: 10,
+    paddingHorizontal: 12,
     paddingBottom: 10,
     borderBottomWidth: StyleSheet.hairlineWidth,
   },
-  segmentBar: {
+  headerTitle: {
+    fontSize: 16,
+    fontWeight: '700',
     flex: 1,
-    flexDirection: 'row',
-    padding: 3,
-    borderRadius: 10,
-    gap: 2,
-  },
-  segmentBtn: {
-    flex: 1,
-    paddingVertical: 5,
-    paddingHorizontal: 6,
-    borderRadius: 8,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  segmentText: {
-    fontSize: 12,
   },
   headerActions: {
     flexDirection: 'row',

@@ -1,0 +1,239 @@
+import { useCallback, useMemo, useState } from 'react';
+import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { type Href, useLocalSearchParams, useRouter } from 'expo-router';
+import { SafeAreaView } from 'react-native-safe-area-context';
+import { useSplitDetailRoot, useTabletShell } from '../../src/components/AdaptiveTabletShell';
+import { Reicon } from '../../src/components/Reicon';
+import { useAdaptiveLayout } from '../../src/components/ResponsiveLayout';
+import { ScheduleDetailView } from '../../src/components/ScheduleDetailView';
+import { ScheduleEditorModal } from '../../src/components/ScheduleEditorModal';
+import { useRemoteActions } from '../../src/context/RemoteAppContext';
+import type { MobileScheduleSummary } from '../../src/features/flows/flowStore';
+import { resolveScheduleTargetMeta } from '../../src/features/schedules/schedulePresentation';
+import {
+  canEditSchedulesOnHost,
+  canManageSchedules,
+  canTriggerScheduleTrial,
+} from '../../src/features/security/aclPermissions';
+import { tMobile } from '../../src/i18n';
+import { useChatStore, useFlowStore, useHostSessionStore, useRosterStore } from '../../src/stores/remoteStores';
+import { useMobileTheme } from '../../src/theme/ThemeProvider';
+
+export default function ScheduleDetailScreen() {
+  useSplitDetailRoot();
+  const router = useRouter();
+  const { scheduleId } = useLocalSearchParams<{ scheduleId: string }>();
+  const adaptive = useAdaptiveLayout();
+  const shell = useTabletShell();
+  const { theme } = useMobileTheme();
+
+  const language = useHostSessionStore((s) => s.language);
+  const effectiveAcl = useHostSessionStore((s) => s.effectiveAcl);
+  const hostCapabilities = useHostSessionStore((s) => s.hostCapabilities);
+  const bots = useRosterStore((s) => s.bots);
+  const flows = useFlowStore((s) => s.flows);
+  const schedules = useFlowStore((s) => s.schedules);
+  const sessionsByBot = useChatStore((s) => s.conversationsByBot);
+
+  const {
+    refreshWorkspace,
+    toggleSchedule,
+    triggerScheduleNow,
+    listScheduleOccurrences,
+    previewSchedule,
+    saveSchedule,
+    deleteSchedule,
+  } = useRemoteActions();
+
+  const [editingRule, setEditingRule] = useState<MobileScheduleSummary | null>(null);
+
+  const allowEditSchedules = canEditSchedulesOnHost(effectiveAcl, hostCapabilities);
+  const allowToggleSchedules = canManageSchedules(effectiveAcl);
+  const allowTrialSchedules = canTriggerScheduleTrial(effectiveAcl);
+
+  const rule = useMemo(
+    () => (Array.isArray(schedules) ? schedules.find((item) => item.id === scheduleId) : undefined),
+    [scheduleId, schedules],
+  );
+  const botsById = useMemo(() => new Map((Array.isArray(bots) ? bots : []).map((b) => [b.id, b])), [bots]);
+  const flowsById = useMemo(() => new Map((Array.isArray(flows) ? flows : []).map((f) => [f.id, f])), [flows]);
+  const target = useMemo(
+    () => (rule ? resolveScheduleTargetMeta(rule, botsById, flowsById, sessionsByBot) : null),
+    [botsById, flowsById, rule, sessionsByBot],
+  );
+
+  const activeFlows = useMemo(() => (Array.isArray(flows) ? flows.filter((f) => !f.archived) : []), [flows]);
+  const activeBots = useMemo(() => (Array.isArray(bots) ? bots.filter((b) => !b.archived) : []), [bots]);
+  const editorSessions = useMemo(() => {
+    const out = [];
+    for (const list of Object.values(sessionsByBot)) {
+      if (Array.isArray(list)) out.push(...list);
+    }
+    return out;
+  }, [sessionsByBot]);
+
+  const handleDelete = useCallback(
+    async (item: MobileScheduleSummary) => {
+      await deleteSchedule(item.id, item.version);
+      if (shell.geometry.showDockedMaster) {
+        router.replace('/schedules' as Href);
+      } else {
+        router.back();
+      }
+    },
+    [deleteSchedule, router, shell.geometry.showDockedMaster],
+  );
+
+  const showSidebarToggle =
+    shell.geometry.canUseOverlayDrawer || (shell.geometry.canDockMaster && !shell.geometry.showDockedMaster);
+  const showBackButton = !shell.geometry.showRail;
+
+  return (
+    <SafeAreaView
+      style={[styles.screen, { backgroundColor: theme.colors.background }]}
+      edges={['top']}
+      testID="scheduleDetail.screen"
+    >
+      <View
+        style={[
+          styles.topBar,
+          {
+            paddingHorizontal: adaptive.horizontalPadding,
+            maxWidth: adaptive.isWide ? adaptive.maxContentWidth : undefined,
+          },
+        ]}
+      >
+        {showBackButton ? (
+          <Pressable
+            onPress={() => router.back()}
+            hitSlop={8}
+            accessibilityRole="button"
+            accessibilityLabel={tMobile(language, 'common.action.back')}
+            testID="scheduleDetail.backButton"
+            style={({ pressed }) => [
+              styles.iconBtn,
+              {
+                backgroundColor: pressed ? theme.colors.selected : theme.colors.surface,
+                borderColor: theme.colors.border,
+              },
+            ]}
+          >
+            <Reicon name="back" color={theme.colors.text} size={17} boxSize={20} />
+          </Pressable>
+        ) : showSidebarToggle ? (
+          <Pressable
+            onPress={shell.toggleSidebar}
+            hitSlop={8}
+            accessibilityRole="button"
+            accessibilityLabel={tMobile(language, 'mobile.base.tabletToggleSidebar')}
+            style={({ pressed }) => [
+              styles.iconBtn,
+              {
+                backgroundColor: pressed ? theme.colors.selected : theme.colors.surface,
+                borderColor: theme.colors.border,
+              },
+            ]}
+          >
+            <Reicon name="sidebar" color={theme.colors.text} size={17} boxSize={20} />
+          </Pressable>
+        ) : null}
+
+        <Text style={[styles.barTitle, { color: theme.colors.muted }]} numberOfLines={1}>
+          {tMobile(language, 'mobile.flows.schedulesTitle')}
+        </Text>
+      </View>
+
+      <View
+        style={[
+          styles.stageWrap,
+          {
+            maxWidth: adaptive.isWide ? adaptive.maxContentWidth : undefined,
+          },
+        ]}
+      >
+        {rule && target ? (
+          <ScheduleDetailView
+            rule={rule}
+            target={target}
+            language={language}
+            allowToggle={allowToggleSchedules}
+            allowTrial={allowTrialSchedules}
+            allowEdit={allowEditSchedules}
+            onLoadOccurrences={listScheduleOccurrences}
+            onToggle={toggleSchedule}
+            onTrialRun={(item) => triggerScheduleNow(item.id)}
+            onEdit={setEditingRule}
+            onDelete={handleDelete}
+            onRefreshWorkspace={refreshWorkspace}
+          />
+        ) : (
+          <View style={styles.emptyWrap}>
+            <Reicon name="clock" color={theme.colors.muted} size={28} boxSize={40} />
+            <Text style={{ color: theme.colors.muted, fontSize: 14, textAlign: 'center' }}>
+              {tMobile(language, 'mobile.flows.scheduleNotFound')}
+            </Text>
+          </View>
+        )}
+      </View>
+
+      <ScheduleEditorModal
+        visible={Boolean(editingRule)}
+        language={language}
+        rule={editingRule}
+        bots={activeBots}
+        flows={activeFlows}
+        sessions={editorSessions}
+        onPreview={previewSchedule}
+        onSave={saveSchedule}
+        onDelete={async (id, expectedVersion) => {
+          await deleteSchedule(id, expectedVersion);
+          setEditingRule(null);
+          if (shell.geometry.showDockedMaster) {
+            router.replace('/schedules' as Href);
+          } else {
+            router.back();
+          }
+        }}
+        onClose={() => setEditingRule(null)}
+      />
+    </SafeAreaView>
+  );
+}
+
+const styles = StyleSheet.create({
+  screen: { flex: 1 },
+  topBar: {
+    width: '100%',
+    alignSelf: 'center',
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    paddingTop: 10,
+    paddingBottom: 8,
+  },
+  iconBtn: {
+    width: 36,
+    height: 36,
+    borderRadius: 18,
+    borderWidth: StyleSheet.hairlineWidth,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  barTitle: {
+    fontSize: 14,
+    fontWeight: '600',
+    flex: 1,
+  },
+  stageWrap: {
+    flex: 1,
+    width: '100%',
+    alignSelf: 'center',
+  },
+  emptyWrap: {
+    flex: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 12,
+    paddingHorizontal: 32,
+  },
+});

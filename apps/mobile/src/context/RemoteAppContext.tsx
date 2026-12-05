@@ -630,6 +630,7 @@ interface RemoteAppContextValue {
   >;
   toggleSchedule: (rule: MobileScheduleSummary) => Promise<void>;
   runScheduleNow: (scheduleId: string) => Promise<string | undefined>;
+  triggerScheduleNow: (scheduleId: string) => Promise<{ runId?: string; sessionId?: string } | undefined>;
   listScheduleOccurrences: (scheduleId: string, limit?: number) => Promise<MobileScheduleOccurrence[]>;
   uploadAttachment: (
     owner: { kind: 'bot' | 'flow'; id: string },
@@ -4119,11 +4120,25 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
     setSchedules(overview.schedules);
   }, []);
 
-  const runScheduleNow = useCallback(async (scheduleId: string): Promise<string | undefined> => {
-    if (!flowCtrlRef.current) return undefined;
-    const res = await flowCtrlRef.current.runScheduleNow(scheduleId);
-    return res?.runId;
-  }, []);
+  const triggerScheduleNow = useCallback(
+    async (scheduleId: string): Promise<{ runId?: string; sessionId?: string } | undefined> => {
+      if (!flowCtrlRef.current) return undefined;
+      const res = await flowCtrlRef.current.runScheduleNow(scheduleId);
+      if (!res) return undefined;
+      const runId = res.runId ?? res.id;
+      const sessionId = res.sessionId ?? res.request?.sessionId;
+      return { runId, sessionId };
+    },
+    [],
+  );
+
+  const runScheduleNow = useCallback(
+    async (scheduleId: string): Promise<string | undefined> => {
+      const res = await triggerScheduleNow(scheduleId);
+      return res?.runId;
+    },
+    [triggerScheduleNow],
+  );
 
   const listScheduleOccurrences = useCallback(
     async (scheduleId: string, limit?: number): Promise<MobileScheduleOccurrence[]> => {
@@ -6578,6 +6593,7 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
       handoffFlowToBot,
       toggleSchedule,
       runScheduleNow,
+      triggerScheduleNow,
       listScheduleOccurrences,
       uploadAttachment,
       listWorkspaceFiles,
@@ -6783,6 +6799,7 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
       handoffFlowToBot,
       toggleSchedule,
       runScheduleNow,
+      triggerScheduleNow,
       listScheduleOccurrences,
       uploadAttachment,
       listWorkspaceFiles,

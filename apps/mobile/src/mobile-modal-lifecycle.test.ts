@@ -201,7 +201,11 @@ test('Tablet shell keeps all SafeModal instances persistently mounted outside co
 
   const forbiddenModalPattern =
     /<(?:SafeModal|GlobalSearchModal|HostSwitcherModal|BotEditorModal|FlowEditorModal|FlowRunInputSheet|ScheduleEditorModal|GroupCreateModal|RosterCreateActionSheet|RosterRowActionSheet|ManageGroupsAndSortModal)\b/;
-  for (const rel of ['src/components/TabletBotsMasterPane.tsx', 'src/components/TabletFlowsMasterPane.tsx']) {
+  for (const rel of [
+    'src/components/TabletBotsMasterPane.tsx',
+    'src/components/TabletFlowsMasterPane.tsx',
+    'src/components/TabletSchedulesMasterPane.tsx',
+  ]) {
     const paneSrc = readFileSync(join(mobileRoot, rel), 'utf8')
       .replace(/\/\*[\s\S]*?\*\//g, '')
       .replace(/\/\/.*$/gm, '');

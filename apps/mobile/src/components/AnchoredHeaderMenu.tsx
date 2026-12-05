@@ -20,6 +20,7 @@ import { Reicon, type ReiconName } from './Reicon';
 export interface AnchoredHeaderMenuItem {
   key: string;
   label: string;
+  subtitle?: string;
   icon?: ReiconName;
   destructive?: boolean;
   testID?: string;
@@ -175,17 +176,23 @@ export function AnchoredHeaderMenu(props: {
                 boxSize={20}
               />
             ) : null}
-            <Text
-              style={{
-                color: item.destructive ? theme.colors.dangerFg : theme.colors.text,
-                fontSize: 15,
-                fontWeight: '500',
-                flex: 1,
-              }}
-              numberOfLines={1}
-            >
-              {item.label}
-            </Text>
+            <View style={{ flex: 1, gap: 2 }}>
+              <Text
+                style={{
+                  color: item.destructive ? theme.colors.dangerFg : theme.colors.text,
+                  fontSize: 15,
+                  fontWeight: '500',
+                }}
+                numberOfLines={1}
+              >
+                {item.label}
+              </Text>
+              {item.subtitle ? (
+                <Text style={{ color: theme.colors.muted, fontSize: 12 }} numberOfLines={1}>
+                  {item.subtitle}
+                </Text>
+              ) : null}
+            </View>
           </Pressable>
         ))}
       </Animated.View>

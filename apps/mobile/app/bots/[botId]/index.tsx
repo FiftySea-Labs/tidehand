@@ -22,7 +22,7 @@ import * as FileSystem from 'expo-file-system';
 import { Image as ExpoImage } from 'expo-image';
 import { requireNativeViewManager } from 'expo-modules-core';
 import * as Haptics from 'expo-haptics';
-import { useLocalSearchParams, useRouter } from 'expo-router';
+import { type Href, useLocalSearchParams, useRouter } from 'expo-router';
 import { useIsFocused } from '@react-navigation/native';
 import { KeyboardStickyView } from 'react-native-keyboard-controller';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -105,6 +105,7 @@ import type {
   MobileTurnChangeSetDetail,
   MobileTurnChangeSetSummary,
 } from '../../../src/features/files/diffAndFilesStore';
+import type { MobileScheduleSummary } from '../../../src/features/flows/flowStore';
 import { classifyArtifactPreviewKind, uint8ArrayToBase64 } from '../../../src/features/media/binaryUtils';
 import type { MobileLocationPrecision, MobileLocationSnapshot } from '@tidehand/remote-protocol';
 import { readCurrentDeviceLocation } from '../../../src/features/location/locationClient';
@@ -138,6 +139,7 @@ import {
   canDownloadAttachmentsOnHost,
   canEditBotOnHost,
   canEditSchedulesOnHost,
+  canManageSchedules,
   canInspectCapabilitiesOnHost,
   canManageCapabilitiesOnHost,
   canReadBotWorkspace,
@@ -286,6 +288,8 @@ export default function BotChatScreen() {
     archiveBot,
     previewSchedule,
     saveSchedule,
+    deleteSchedule,
+    toggleSchedule,
     askSideQuestion,
     deleteConversationMessage,
     listBotTasks,
@@ -328,6 +332,7 @@ export default function BotChatScreen() {
   const [showCapabilities, setShowCapabilities] = useState(false);
   const [showEditBot, setShowEditBot] = useState(false);
   const [showAddSchedule, setShowAddSchedule] = useState(false);
+  const [editingSchedule, setEditingSchedule] = useState<MobileScheduleSummary | null>(null);
   const [sideQuestionAnchor, setSideQuestionAnchor] = useState<MobileChatMessage | null>(null);
   const [sideQuestionInput, setSideQuestionInput] = useState('');
   const [sideQuestionAnswer, setSideQuestionAnswer] = useState<string | null>(null);
@@ -3080,6 +3085,7 @@ export default function BotChatScreen() {
         canStartGroupChat={ownerAccess && bots.length > 1}
         canEditBot={allowEditBot}
         canCreateSchedule={allowCreateSchedule}
+        canManageSchedules={canManageSchedules(effectiveAcl)}
         canInspectCapabilities={canInspectCapabilitiesOnHost(effectiveAcl, hostCapabilities)}
         canWriteMemory={allowWriteMemory}
         canReviewMemoryCandidates={ownerAccess && allowManageV1}
@@ -3127,7 +3133,29 @@ export default function BotChatScreen() {
         onOpenWorkspaceFiles={() => queueModalAfterDismiss(() => setShowWorkspaceFiles(true))}
         onOpenCapabilities={() => queueModalAfterDismiss(() => setShowCapabilities(true))}
         onEditBot={() => queueModalAfterDismiss(() => setShowEditBot(true))}
-        onCreateSchedule={() => queueModalAfterDismiss(() => setShowAddSchedule(true))}
+        onCreateSchedule={() =>
+          queueModalAfterDismiss(() => {
+            setEditingSchedule(null);
+            setShowAddSchedule(true);
+          })
+        }
+        onToggleSchedule={toggleSchedule}
+        onEditSchedule={(rule) =>
+          queueModalAfterDismiss(() => {
+            setEditingSchedule(rule);
+            setShowAddSchedule(true);
+          })
+        }
+        onOpenScheduleDetail={(rule) =>
+          queueModalAfterDismiss(() => {
+            router.push(`/schedules/${encodeURIComponent(rule.id)}` as Href);
+          })
+        }
+        onViewAllSchedules={() =>
+          queueModalAfterDismiss(() => {
+            router.push('/schedules?mode=bot' as Href);
+          })
+        }
         onStartGroupChat={() => queueModalAfterDismiss(() => setShowCreateGroupFromBot(true))}
         onClose={() => setShowInspector(false)}
         onDismiss={handleModalDismissed}
@@ -3168,14 +3196,19 @@ export default function BotChatScreen() {
       <ScheduleEditorModal
         visible={showAddSchedule}
         language={language}
+        rule={editingSchedule}
         bots={bots}
         flows={flows.filter((f) => !f.archived)}
         sessions={conversations}
         defaultSessionId={resolvedSessionId}
-        defaultTarget={botId ? { mode: 'bot', targetId: botId } : undefined}
+        defaultTarget={editingSchedule ? undefined : botId ? { mode: 'bot', targetId: botId } : undefined}
         onPreview={previewSchedule}
         onSave={saveSchedule}
-        onClose={() => setShowAddSchedule(false)}
+        onDelete={deleteSchedule}
+        onClose={() => {
+          setShowAddSchedule(false);
+          setEditingSchedule(null);
+        }}
       />
 
       <KeyboardAwareBottomSheet

@@ -148,6 +148,7 @@ export interface CachedScheduleSkeleton {
   name?: string;
   mode: 'bot' | 'flow';
   targetId?: string;
+  sessionId?: string;
   frequency?: RemoteScheduleFrequency;
   date?: string;
   time?: string;
@@ -542,6 +543,7 @@ function sanitizeSchedules(schedules: readonly CachedScheduleSkeleton[]): Cached
       ...(s.name ? { name: s.name.slice(0, 100) } : {}),
       mode: s.mode === 'bot' ? 'bot' : 'flow',
       ...(s.targetId ? { targetId: s.targetId } : {}),
+      ...(s.sessionId ? { sessionId: s.sessionId.slice(0, 80) } : {}),
       ...(s.frequency ? { frequency: s.frequency } : {}),
       ...(s.date ? { date: s.date.slice(0, 32) } : {}),
       ...(s.time ? { time: s.time.slice(0, 16) } : {}),
