@@ -123,17 +123,18 @@ export function RunDetailCanvas(props: {
     }, 2600);
   }
 
-  createEffect(
-    () => props.run.id,
-    () => {
-      setCopied(false);
-      setMoreOpen(false);
-      setTimelineOverride(undefined);
-      setAuditOpen(false);
-      setLogFilter('all');
-      setFocusAnchor(undefined);
-    },
-  );
+  const runId = createMemo(() => props.run.id);
+  let prevRunId: string | undefined = props.run.id;
+  createEffect(runId, (id) => {
+    if (id === prevRunId) return;
+    prevRunId = id;
+    setCopied(false);
+    setMoreOpen(false);
+    setTimelineOverride(undefined);
+    setAuditOpen(false);
+    setLogFilter('all');
+    setFocusAnchor(undefined);
+  });
 
   // Close overflow menu on outside pointerdown or Escape.
   createEffect(

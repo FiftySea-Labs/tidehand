@@ -151,23 +151,23 @@ export function RunExecutionTimeline(props: {
     return [...steps, ...extras];
   });
 
-  // Auto-expand the first failing step when viewing a failed run or when explicitly focused.
-  createEffect(
-    () => props.run.id,
-    () => {
-      setViewMode('steps');
-      setFullOutputKeys({});
-      setReasoningOpen(false);
-      const initial: Record<string, boolean> = {};
-      if (isFailedRunStatus(props.run.status)) {
-        const failedDeclared = declared().find((s) => props.stepResults?.[s.id]?.status === 'failed');
-        if (failedDeclared) initial[`declared:${failedDeclared.id}`] = true;
-        const failedStep = unifiedToolSteps().find((s) => s.status === 'failed' || s.status === 'unknown');
-        if (failedStep) initial[`step:${failedStep.id}`] = true;
-      }
-      setExpandedKeys(initial);
-    },
-  );
+  // Auto-expand the first failing step when viewing a failed run or switching runs,
+  // without resetting user-toggled reasoning/step disclosures on live same-run updates.
+  const runId = createMemo(() => props.run.id);
+  createEffect(runId, (id, prev) => {
+    if (id === prev) return;
+    setViewMode('steps');
+    setFullOutputKeys({});
+    setReasoningOpen(false);
+    const initial: Record<string, boolean> = {};
+    if (isFailedRunStatus(props.run.status)) {
+      const failedDeclared = declared().find((s) => props.stepResults?.[s.id]?.status === 'failed');
+      if (failedDeclared) initial[`declared:${failedDeclared.id}`] = true;
+      const failedStep = unifiedToolSteps().find((s) => s.status === 'failed' || s.status === 'unknown');
+      if (failedStep) initial[`step:${failedStep.id}`] = true;
+    }
+    setExpandedKeys(initial);
+  });
 
   // React to explicit locate-step clicks from Failure Diagnosis banner or Waterfall lanes.
   createEffect(
