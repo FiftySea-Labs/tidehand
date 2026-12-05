@@ -465,14 +465,15 @@
   flex-basis: 16px;
 }
 
-/* Failure Diagnosis Hero Banner */
+/* Failure Diagnosis Hero Banner (L2 calm container + 3px left semantic danger rail) */
 .run-diag-banner {
   display: grid;
   gap: 10px;
   padding: 14px 16px;
   border-radius: 14px;
-  background: var(--status-danger-bg);
+  background: var(--surface-l2);
   border: 1px solid var(--line);
+  box-shadow: inset 3px 0 0 var(--status-danger);
 }
 
 .run-diag-top {
@@ -491,7 +492,7 @@
 .run-diag-headline {
   font-size: 14px;
   font-weight: 600;
-  color: var(--status-danger-fg);
+  color: var(--text);
   overflow-wrap: anywhere;
 }
 
@@ -510,6 +511,7 @@
   color: var(--muted);
   font-family: var(--font-mono);
   font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
 }
 
 .run-err-ref:hover {
@@ -528,11 +530,11 @@
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  padding: 4px 11px;
+  padding: 4px 12px;
   border-radius: var(--radius-pill);
-  border: 1px solid var(--line);
-  background: var(--surface);
-  color: var(--status-danger-fg);
+  border: 1px solid transparent;
+  background: var(--cta-neutral);
+  color: var(--on-cta-neutral);
   font-size: 12.5px;
   font-weight: 600;
 }
@@ -546,7 +548,7 @@
 }
 
 .run-locate-chip:hover {
-  background: var(--raised);
+  background: var(--cta-neutral-hover);
 }
 
 .run-diag-pill-link {
@@ -626,7 +628,8 @@
   width: 100%;
   padding: 10px 14px;
   border-radius: 12px;
-  background: var(--quiet);
+  border: 1px solid var(--line);
+  background: var(--surface-l2);
   color: var(--text);
   font-size: 13px;
   font-weight: 500;

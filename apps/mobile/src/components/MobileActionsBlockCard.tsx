@@ -110,7 +110,7 @@ export const MobileActionsBlockCard = React.memo(function MobileActionsBlockCard
       style={[
         styles.card,
         {
-          backgroundColor: theme.colors.surface,
+          backgroundColor: theme.colors.surfaceL3,
           borderColor: theme.colors.border,
         },
       ]}
@@ -143,7 +143,7 @@ export const MobileActionsBlockCard = React.memo(function MobileActionsBlockCard
               <View style={[styles.iconBox, { backgroundColor: theme.colors.quiet }]}>
                 <Reicon
                   name={done ? 'check' : iconForAction(action.kind)}
-                  color={done ? theme.colors.successFg : theme.colors.accent}
+                  color={done ? theme.colors.successFg : theme.colors.textSecondary}
                   size={16}
                   boxSize={20}
                 />
@@ -160,13 +160,13 @@ export const MobileActionsBlockCard = React.memo(function MobileActionsBlockCard
                 style={[
                   styles.ctaPill,
                   {
-                    backgroundColor: done ? theme.colors.successBg : theme.colors.selected,
+                    backgroundColor: done ? theme.colors.successBg : theme.colors.ctaNeutral,
                   },
                 ]}
               >
                 <Text
                   style={{
-                    color: done ? theme.colors.successFg : theme.colors.accent,
+                    color: done ? theme.colors.successFg : theme.colors.onCtaNeutral,
                     fontSize: 12,
                     fontWeight: '600',
                   }}

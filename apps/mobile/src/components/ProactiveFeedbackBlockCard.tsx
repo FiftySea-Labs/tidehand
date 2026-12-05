@@ -94,14 +94,20 @@ export const ProactiveFeedbackBlockCard = React.memo(function ProactiveFeedbackB
                 style={[
                   styles.proposalBtn,
                   {
-                    borderColor: isPrimary ? theme.colors.accent : theme.colors.border,
-                    backgroundColor: isPrimary ? theme.colors.accent : 'transparent',
+                    borderColor: isPrimary ? 'transparent' : theme.colors.border,
+                    backgroundColor: isPrimary ? theme.colors.ctaNeutral : 'transparent',
                     opacity: !canInteract || busy ? 0.55 : 1,
                   },
                 ]}
               >
                 <Text
-                  style={[styles.proposalBtnText, { color: isPrimary ? theme.colors.onAction : theme.colors.text }]}
+                  style={[
+                    styles.proposalBtnText,
+                    {
+                      color: isPrimary ? theme.colors.onCtaNeutral : theme.colors.text,
+                      fontWeight: isPrimary ? '600' : '500',
+                    },
+                  ]}
                   numberOfLines={1}
                 >
                   {done ? `✓ ${item.label}` : item.label}

@@ -1690,11 +1690,11 @@ export const InteractiveUiBlockCard = React.memo(function InteractiveUiBlockCard
         <View
           style={[
             styles.card,
-            { backgroundColor: theme.colors.surface, borderColor: theme.colors.border, borderRadius: 16 },
+            { backgroundColor: theme.colors.surfaceL3, borderColor: theme.colors.border, borderRadius: 16 },
           ]}
         >
           <View
-            style={[styles.banner, { backgroundColor: theme.colors.quiet, borderBottomColor: theme.colors.border }]}
+            style={[styles.banner, { backgroundColor: theme.colors.surfaceL2, borderBottomColor: theme.colors.border }]}
           >
             <Text
               style={{ color: theme.colors.textSecondary, fontSize: 12.5, fontWeight: '600', flex: 1 }}
@@ -1830,10 +1830,12 @@ export const InteractiveUiBlockCard = React.memo(function InteractiveUiBlockCard
     <View
       style={[
         styles.card,
-        { backgroundColor: theme.colors.surface, borderColor: theme.colors.border, borderRadius: 18 },
+        { backgroundColor: theme.colors.surfaceL3, borderColor: theme.colors.border, borderRadius: 18 },
       ]}
     >
-      <View style={[styles.banner, { backgroundColor: theme.colors.quiet, borderBottomColor: theme.colors.border }]}>
+      <View
+        style={[styles.banner, { backgroundColor: theme.colors.surfaceL2, borderBottomColor: theme.colors.border }]}
+      >
         <Text style={{ color: theme.colors.text, fontSize: 13, fontWeight: '600' }}>{title}</Text>
       </View>
       <View style={styles.body}>

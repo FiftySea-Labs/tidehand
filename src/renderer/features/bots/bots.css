@@ -2037,10 +2037,10 @@
   color: var(--text);
 }
 .memory-curation-banner {
-  background: var(--quiet);
+  background: var(--surface-l2);
   border: 1px solid var(--line);
-  border-radius: 12px;
-  padding: 10px 12px;
+  border-radius: 14px;
+  padding: 12px 14px;
   margin-bottom: 12px;
   display: flex;
   flex-direction: column;
@@ -2051,9 +2051,9 @@
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  font-size: 12.5px;
+  font-size: 13px;
   font-weight: 500;
-  color: var(--ink);
+  color: var(--text);
 }
 .memory-curation-banner-actions {
   display: flex;
@@ -2066,6 +2066,15 @@
   height: 28px;
   padding: 0 12px;
   font-size: 12px;
+}
+.memory-curation-banner-actions .action.primary {
+  background: var(--cta-neutral);
+  border-color: transparent;
+  color: var(--on-cta-neutral);
+  font-weight: 600;
+}
+.memory-curation-banner-actions .action.primary:hover:not(:disabled) {
+  background: var(--cta-neutral-hover);
 }
 .memory-banner-link {
   appearance: none;
@@ -2082,7 +2091,7 @@
     background var(--motion-fast) ease;
 }
 .memory-banner-link:hover {
-  color: var(--ink);
+  color: var(--text);
   background: var(--hover);
 }
 .memory-toolbar-actions {
