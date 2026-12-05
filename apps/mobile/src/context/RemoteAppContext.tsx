@@ -4439,7 +4439,7 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
         'flows.retrospective.apply',
         params,
       );
-      if (res?.flow) {
+      if (res?.flow && resolved.resolvedHostId === useHostSessionStore.getState().activeHost?.hostId) {
         const normalized = normalizeMobileFlowList([res.flow])[0] ?? res.flow;
         setFlows((prev) => prev.map((f) => (f.id === normalized.id ? normalized : f)));
       }
@@ -4457,7 +4457,7 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
       const resolved = resolveHostRpc(targetHostId);
       if (!resolved) throw new RemoteProtocolError('HOST_OFFLINE');
       const res = await resolved.rpc.invoke<{ flow: MobileFlowSummary }>('flows.retrospective.rollback', params);
-      if (res?.flow) {
+      if (res?.flow && resolved.resolvedHostId === useHostSessionStore.getState().activeHost?.hostId) {
         const normalized = normalizeMobileFlowList([res.flow])[0] ?? res.flow;
         setFlows((prev) => prev.map((f) => (f.id === normalized.id ? normalized : f)));
       }
@@ -4489,7 +4489,7 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
         'flows.retrospective.undo',
         { undoToken },
       );
-      if (res?.flow) {
+      if (res?.flow && resolved.resolvedHostId === useHostSessionStore.getState().activeHost?.hostId) {
         const normalized = normalizeMobileFlowList([res.flow])[0] ?? res.flow;
         setFlows((prev) => prev.map((f) => (f.id === normalized.id ? normalized : f)));
       }
@@ -4526,7 +4526,9 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
       const updated = await resolved.rpc.invoke<MobileFlowSummary>('flows.rollbackVersion', params);
       if (updated) {
         const normalized = normalizeMobileFlowList([updated])[0] ?? updated;
-        setFlows((prev) => prev.map((f) => (f.id === normalized.id ? normalized : f)));
+        if (resolved.resolvedHostId === useHostSessionStore.getState().activeHost?.hostId) {
+          setFlows((prev) => prev.map((f) => (f.id === normalized.id ? normalized : f)));
+        }
         return normalized;
       }
       return updated;

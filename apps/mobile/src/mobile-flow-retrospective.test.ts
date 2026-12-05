@@ -105,19 +105,28 @@ test('Mobile Phase 3: RemoteAppContext, Inbox, FlowSuggestionReviewSheet, Flow D
   assert.ok(triageCard.includes('optimizationSuggestionId'));
   assert.ok(triageCard.includes('onReviewFlowOptimization'));
 
-  // Native scrolling bottom sheet must use KeyboardAwareBottomSheet + single top-level ScrollView
+  // Native scrolling bottom sheet must use KeyboardAwareBottomSheet + single top-level ScrollView + cross-platform mono font
   assert.ok(reviewSheet.includes('KeyboardAwareBottomSheet'));
   assert.ok(reviewSheet.includes('nestedScrollEnabled'));
   assert.ok(reviewSheet.includes('requiresDesktopRepair'));
+  assert.ok(reviewSheet.includes('Platform.select'));
+  assert.equal(reviewSheet.includes("'Courier'"), false);
 
   assert.ok(inboxScreen.includes('FlowSuggestionReviewSheet'));
   assert.ok(inboxScreen.includes('undoFlowOptimization'));
   assert.ok(inboxScreen.includes('rollbackFlowOptimization'));
   assert.ok(inboxScreen.includes('handoffFlowOptimizationToBot'));
+  assert.ok(inboxScreen.includes('reviewingSuggestion?.hostId && reviewingSuggestion.hostId !== activeHostId'));
+  assert.ok(inboxScreen.includes('FLOW_MODIFIED_SINCE_APPLY'));
+  assert.ok(inboxScreen.includes('FLOW_INPUT_REQUIRED'));
 
   assert.ok(flowDetail.includes('listFlowRetrospective'));
   assert.ok(flowDetail.includes('triggerFlowRetrospective'));
   assert.ok(flowDetail.includes('FlowSuggestionReviewSheet'));
   assert.ok(flowDetail.includes('rollbackFlowVersion'));
+  assert.ok(flowDetail.includes('browserAuthRequired'));
+  assert.ok(flowDetail.includes('unattendedBlocked'));
   assert.ok(flowDefModal.includes('onRollbackVersion'));
+  assert.ok(flowDefModal.includes('restoreError'));
+  assert.ok(remoteCtx.includes('resolved.resolvedHostId === useHostSessionStore.getState().activeHost?.hostId'));
 });

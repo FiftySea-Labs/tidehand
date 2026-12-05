@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import * as Haptics from 'expo-haptics';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { requiresDesktopRepair, type MobileFlowOptimizationView } from '../features/flows/flowRetrospective';
@@ -366,6 +366,8 @@ export function FlowSuggestionReviewSheet(props: {
   );
 }
 
+const MONO_FONT_FAMILY = Platform.select({ ios: 'Menlo', android: 'monospace', default: 'monospace' });
+
 const styles = StyleSheet.create({
   sheetHead: {
     flexDirection: 'row',
@@ -431,7 +433,7 @@ const styles = StyleSheet.create({
   },
   diffField: {
     fontSize: 11.5,
-    fontFamily: 'Courier',
+    fontFamily: MONO_FONT_FAMILY,
   },
   runRow: {
     flexDirection: 'row',
@@ -443,7 +445,7 @@ const styles = StyleSheet.create({
   },
   runIdText: {
     fontSize: 11.5,
-    fontFamily: 'Courier',
+    fontFamily: MONO_FONT_FAMILY,
     fontWeight: '600',
   },
   botChipRow: {

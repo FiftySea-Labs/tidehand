@@ -9,6 +9,7 @@ import type {
   MobileScheduleSummary,
 } from '../features/flows/flowStore';
 import type { MobileTurnChangeSetSummary } from '../features/files/diffAndFilesStore';
+import { formatRemoteErrorMessage } from '../features/security/aclPermissions';
 import { tMobile, type MobileLanguage } from '../i18n';
 import { useMobileTheme } from '../theme/ThemeProvider';
 import { KeyboardAwareBottomSheet } from './KeyboardAwareBottomSheet';
@@ -152,6 +153,7 @@ export function FlowDefinitionModal(props: {
   const [versionSnapshot, setVersionSnapshot] = useState<MobileFlowSummary | null>(null);
   const [loadingVersion, setLoadingVersion] = useState(false);
   const [restoringVersion, setRestoringVersion] = useState(false);
+  const [restoreError, setRestoreError] = useState<string | null>(null);
 
   const flow = props.flow;
   const activeView = versionSnapshot ?? flow;
@@ -162,6 +164,7 @@ export function FlowDefinitionModal(props: {
     if (!props.visible) {
       setSelectedVersion(null);
       setVersionSnapshot(null);
+      setRestoreError(null);
     }
   }, [props.visible]);
 
@@ -252,12 +255,15 @@ export function FlowDefinitionModal(props: {
                   disabled={restoringVersion}
                   onPress={async () => {
                     if (!props.onRollbackVersion || restoringVersion) return;
+                    setRestoreError(null);
                     setRestoringVersion(true);
                     try {
                       await props.onRollbackVersion(selectedVersion);
                       setSelectedVersion(null);
                       setVersionSnapshot(null);
                       props.onClose();
+                    } catch (err) {
+                      setRestoreError(formatRemoteErrorMessage(err, props.language));
                     } finally {
                       setRestoringVersion(false);
                     }
@@ -272,6 +278,9 @@ export function FlowDefinitionModal(props: {
                   </Text>
                 </Pressable>
               </View>
+            ) : null}
+            {restoreError ? (
+              <Text style={{ color: theme.colors.dangerFg, fontSize: 12, lineHeight: 17 }}>{restoreError}</Text>
             ) : null}
           </View>
         ) : null}

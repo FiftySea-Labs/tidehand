@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Alert,
   FlatList,
   Platform,
   Pressable,
@@ -36,6 +37,7 @@ import {
   parseMobileFlowOptimizationFromInboxItem,
   type MobileFlowOptimizationView,
 } from '../../src/features/flows/flowRetrospective';
+import { formatRemoteErrorMessage } from '../../src/features/security/aclPermissions';
 import { tMobile, translateMobile, type MobileLanguage } from '../../src/i18n';
 import { useAttentionStore, useFlowStore, useHostSessionStore, useRosterStore } from '../../src/stores/remoteStores';
 import { useMobileTheme } from '../../src/theme/ThemeProvider';
@@ -103,6 +105,7 @@ export default function InboxTab() {
     undoFlowOptimization,
     handoffFlowOptimizationToBot,
     startFlow,
+    rerunFlow,
     applyMemoryCandidate,
     respondFollowUp,
     closeFollowUp,
@@ -844,6 +847,45 @@ export default function InboxTab() {
                     undefined,
                     row.hostId,
                   );
+                } catch (err) {
+                  const code = (err as { code?: string } | undefined)?.code;
+                  if (code === 'FLOW_MODIFIED_SINCE_APPLY') {
+                    Alert.alert(tInbox('inbox.flowOpt.rollback'), tInbox('inbox.flowOpt.forceRollbackConfirm'), [
+                      { text: tInbox('common.action.cancel'), style: 'cancel' },
+                      {
+                        text: tInbox('inbox.flowOpt.rollback'),
+                        style: 'destructive',
+                        onPress: () => {
+                          void (async () => {
+                            setBusy(true);
+                            try {
+                              const forced = await rollbackFlowOptimization(
+                                { suggestionId: h.ref, force: true },
+                                row.hostId,
+                              );
+                              showUndo(
+                                tInbox('inbox.flowOpt.rolledBackToast', {
+                                  name: h.entity.name,
+                                  version: forced.flow?.version ?? '',
+                                }),
+                                undefined,
+                                row.hostId,
+                              );
+                            } catch (forceErr) {
+                              Alert.alert(
+                                tInbox('inbox.flowOpt.rollback'),
+                                formatRemoteErrorMessage(forceErr, language),
+                              );
+                            } finally {
+                              setBusy(false);
+                            }
+                          })();
+                        },
+                      },
+                    ]);
+                  } else {
+                    Alert.alert(tInbox('inbox.flowOpt.rollback'), formatRemoteErrorMessage(err, language));
+                  }
                 } finally {
                   setBusy(false);
                 }
@@ -879,7 +921,9 @@ export default function InboxTab() {
                   ? tInbox('inbox.flowOpt.status.rolled_back')
                   : h.status === 'handed_off'
                     ? tInbox('inbox.flowOpt.status.handed_off')
-                    : h.status}
+                    : h.status === 'dismissed'
+                      ? tInbox('inbox.flowOpt.status.dismissed')
+                      : h.status}
             </Text>
           )}
         </View>
@@ -1132,10 +1176,14 @@ export default function InboxTab() {
                 const kind = undoBanner.undoKind ?? 'inbox';
                 const targetHost = undoBanner.hostId ?? activeHostId;
                 setUndoBanner(null);
-                if (kind === 'flow_retro') {
-                  await undoFlowOptimization(token, targetHost);
-                } else {
-                  await undoInboxAction(token, targetHost);
+                try {
+                  if (kind === 'flow_retro') {
+                    await undoFlowOptimization(token, targetHost);
+                  } else {
+                    await undoInboxAction(token, targetHost);
+                  }
+                } catch (err) {
+                  Alert.alert(tInbox('inbox.action.undo'), formatRemoteErrorMessage(err, language));
                 }
               }}
               style={[styles.chipBtn, { backgroundColor: theme.colors.quiet, borderColor: theme.colors.border }]}
@@ -1214,7 +1262,11 @@ export default function InboxTab() {
         visible={Boolean(reviewingSuggestion)}
         language={language}
         view={reviewingSuggestion}
-        bots={bots.filter((b) => !b.archived).map((b) => ({ id: b.id, name: b.name }))}
+        bots={
+          reviewingSuggestion?.hostId && reviewingSuggestion.hostId !== activeHostId
+            ? []
+            : bots.filter((b) => !b.archived).map((b) => ({ id: b.id, name: b.name }))
+        }
         busy={busy}
         onApply={async (view) => {
           const targetHost = view.hostId ?? activeHostId;
@@ -1236,14 +1288,26 @@ export default function InboxTab() {
                 label: tInbox('inbox.flowOpt.runNow'),
                 onPress: () => {
                   void (async () => {
-                    if (targetHost && targetHost !== activeHostId) {
-                      await switchHost(targetHost);
-                    }
-                    const runId = await startFlow(view.flowId, {}, []);
-                    if (runId) {
-                      router.push(`/flows/${encodeURIComponent(view.flowId)}/runs/${encodeURIComponent(runId)}`);
-                    } else {
-                      router.push(`/flows/${encodeURIComponent(view.flowId)}`);
+                    try {
+                      if (targetHost && targetHost !== activeHostId) {
+                        await switchHost(targetHost);
+                      }
+                      const lastRunId = view.analyzedRunIds[0];
+                      const runId = lastRunId
+                        ? await rerunFlow(lastRunId, view.flowId)
+                        : await startFlow(view.flowId, {}, []);
+                      if (runId) {
+                        router.push(`/flows/${encodeURIComponent(view.flowId)}/runs/${encodeURIComponent(runId)}`);
+                      } else {
+                        router.push(`/flows/${encodeURIComponent(view.flowId)}`);
+                      }
+                    } catch (err) {
+                      const code = (err as { code?: string } | undefined)?.code;
+                      if (code === 'FLOW_INPUT_REQUIRED' || code === 'INVALID_FLOW_INPUT') {
+                        router.push(`/flows/${encodeURIComponent(view.flowId)}`);
+                      } else {
+                        Alert.alert(tInbox('inbox.flowOpt.runNow'), formatRemoteErrorMessage(err, language));
+                      }
                     }
                   })();
                 },

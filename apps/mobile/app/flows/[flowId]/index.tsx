@@ -365,7 +365,14 @@ export default function FlowDetailScreen() {
     () =>
       history.some((r) => {
         const st = r.status.toLowerCase();
-        if (st !== 'failed' && st !== 'error') return false;
+        const failedLike =
+          st === 'failed' ||
+          st === 'error' ||
+          st === 'partial' ||
+          st === 'interrupted' ||
+          Boolean(r.result?.browserAuthRequired) ||
+          Boolean(r.result?.unattendedBlocked);
+        if (!failedLike) return false;
         const ver = typeof r.result?.definitionVersion === 'number' ? r.result.definitionVersion : undefined;
         return !flow?.version || !ver || ver === flow.version;
       }),
@@ -380,11 +387,13 @@ export default function FlowDetailScreen() {
       if (res.kind === 'queued' || res.kind === 'stage_a') {
         showRetroToast(tMobile(language, 'mobile.flows.analysisQueued'));
       }
+      if (res.kind === 'stage_a') {
+        setRetroRunning(false);
+      }
       await loadDetail();
     } catch (err) {
-      setErrorBanner(formatRemoteErrorMessage(err, language));
-    } finally {
       setRetroRunning(false);
+      setErrorBanner(formatRemoteErrorMessage(err, language));
     }
   }, [flowId, language, loadDetail, retroRunning, showRetroToast, triggerFlowRetrospective]);
 
@@ -1391,9 +1400,13 @@ export default function FlowDetailScreen() {
               onPress={async () => {
                 const token = retroToast.undoToken!;
                 setRetroToast(null);
-                const res = await undoFlowOptimization(token);
-                if (res.flow) setFlow(res.flow);
-                void loadDetail();
+                try {
+                  const res = await undoFlowOptimization(token);
+                  if (res.flow) setFlow(res.flow);
+                  void loadDetail();
+                } catch (err) {
+                  setErrorBanner(formatRemoteErrorMessage(err, language));
+                }
               }}
               style={[styles.retroToastBtn, { backgroundColor: theme.colors.quiet, borderColor: theme.colors.border }]}
             >

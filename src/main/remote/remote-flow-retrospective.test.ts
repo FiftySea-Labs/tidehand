@@ -155,6 +155,25 @@ test('Remote Gateway Phase 3: Owner end-to-end retrospective apply/undo/rollback
       expiresAt: now + 86_400_000,
     });
 
+    // Seed a failed run on v1 so we can also assert `failed_flow_run.payload` strips owner optimizationTitle for non-owners.
+    ctx.store.put('runs', {
+      id: 'run-r1',
+      status: 'failed',
+      lastSeq: 1,
+      createdAt: now - 30_000,
+      startedAt: now - 30_000,
+      endedAt: now - 25_000,
+      text: '',
+      error: 'FLOW_STEP_ALREADY_STARTED',
+      request: {
+        requestId: 'req-r1',
+        trigger: 'schedule',
+        executor: { kind: 'flow', id: flow.id },
+        target: { flowId: flow.id },
+      },
+      result: { definitionVersion: flow.version },
+    });
+
     // 1. Owner sees flow_optimization in suggest group without inflating actionable count
     const ownerSnapRes = await ctx.gateway.dispatchInvoke(ctx.ownerDevice, 'inbox.snapshot', {});
     assert.equal(ownerSnapRes.ok, true);
@@ -163,9 +182,15 @@ test('Remote Gateway Phase 3: Owner end-to-end retrospective apply/undo/rollback
     assert.ok(ownerOpt, 'Owner should see pending flow_optimization over remote RPC');
     assert.equal(ownerOpt.group, 'suggest');
     assert.deepEqual(ownerOpt.batchActions, ['dismiss']);
-    assert.equal(ownerSnap?.counts.actionable, 0);
+    assert.equal(
+      ownerSnap?.counts.actionable,
+      1,
+      'Only failed_flow_run counts as actionable; suggest does not inflate',
+    );
+    const ownerFailed = ownerSnap?.items.find((item) => item.kind === 'failed_flow_run' && item.entity.id === flow.id);
+    assert.equal(ownerFailed?.payload.optimizationSuggestionId, 'fsug_remote_1');
 
-    // 2. Non-owner is completely isolated from flow_optimization in inbox.snapshot & all retrospective/rollback RPCs
+    // 2. Non-owner is completely isolated from flow_optimization in inbox.snapshot & failed_flow_run cross-link fields
     const guestSnapRes = await ctx.gateway.dispatchInvoke(guestDevice, 'inbox.snapshot', {});
     assert.equal(guestSnapRes.ok, true);
     const guestSnap = guestSnapRes.ok ? (guestSnapRes.value as UnifiedInboxSnapshot) : null;
@@ -174,6 +199,10 @@ test('Remote Gateway Phase 3: Owner end-to-end retrospective apply/undo/rollback
       false,
       'Non-owner must never see flow_optimization items',
     );
+    const guestFailed = guestSnap?.items.find((item) => item.kind === 'failed_flow_run' && item.entity.id === flow.id);
+    assert.ok(guestFailed, 'Non-owner with run grant can still see failed_flow_run');
+    assert.equal(guestFailed.payload.optimizationSuggestionId, undefined);
+    assert.equal(guestFailed.payload.optimizationTitle, undefined);
 
     for (const [action, input] of [
       ['flows.retrospective.list', { flowId: flow.id }],
@@ -286,6 +315,18 @@ test('Remote Gateway Phase 3: Owner end-to-end retrospective apply/undo/rollback
     const handedOff = handedOffRes.ok ? (handedOffRes.value as { botId: string; sessionId: string }) : null;
     assert.equal(handedOff?.botId, bot.id);
     assert.ok(handedOff?.sessionId);
+
+    // 7. After apply/rollback/handoff, non-owner MUST NOT see any flow_optimization record in inbox.snapshot.resolved!
+    const guestResolvedSnapRes = await ctx.gateway.dispatchInvoke(guestDevice, 'inbox.snapshot', {
+      includeResolved: true,
+    });
+    assert.equal(guestResolvedSnapRes.ok, true);
+    const guestResolvedSnap = guestResolvedSnapRes.ok ? (guestResolvedSnapRes.value as UnifiedInboxSnapshot) : null;
+    assert.equal(
+      guestResolvedSnap?.resolved.some((entry) => entry.kind === 'flow_optimization'),
+      false,
+      'Non-owner must never see owner flow_optimization history or private BOT sessionIds in resolved',
+    );
   } finally {
     ctx.cleanup();
   }
