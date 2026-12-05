@@ -102,6 +102,80 @@ export function filterSlashCommands(
   });
 }
 
+export interface SlashSkillItem {
+  id: string;
+  slug: string;
+  name: string;
+  description?: string;
+  origin?: 'workspace' | 'managed' | 'linked' | 'shared_home';
+}
+
+export function normalizeSlashSkillToken(raw: string): string {
+  return raw
+    .trim()
+    .toLowerCase()
+    .replace(/^\/+/u, '')
+    .replace(/[^a-z0-9\u4e00-\u9fff_-]+/gu, '-')
+    .replace(/^-+|-+$/gu, '');
+}
+
+export function filterSlashSkills(skills: readonly SlashSkillItem[], query: string, limit = 10): SlashSkillItem[] {
+  const q = query.trim().toLowerCase().replace(/^\/+/u, '');
+  const sorted = [...skills].sort((a, b) => {
+    const aWs = a.origin === 'workspace' ? 0 : 1;
+    const bWs = b.origin === 'workspace' ? 0 : 1;
+    if (aWs !== bWs) return aWs - bWs;
+    return a.name.localeCompare(b.name);
+  });
+  if (!q) return sorted.slice(0, limit);
+  const scored: Array<{ item: SlashSkillItem; score: number }> = [];
+  for (const item of sorted) {
+    const slug = item.slug.toLowerCase();
+    const name = item.name.toLowerCase();
+    const desc = (item.description ?? '').toLowerCase();
+    let score = 0;
+    if (slug === q || name === q) score = 100;
+    else if (slug.startsWith(q) || name.startsWith(q)) score = 80;
+    else if (slug.includes(q) || name.includes(q)) score = 50;
+    else if (desc.includes(q)) score = 20;
+    if (score > 0) {
+      if (item.origin === 'workspace') score += 5;
+      scored.push({ item, score });
+    }
+  }
+  scored.sort((a, b) => b.score - a.score || a.item.name.localeCompare(b.item.name));
+  return scored.slice(0, limit).map((entry) => entry.item);
+}
+
+export function parseSlashSkillInvocation(
+  rawText: string,
+  skills: readonly SlashSkillItem[],
+  options?: { isGroupChat?: boolean },
+): { skill: SlashSkillItem; arg: string } | undefined {
+  if (options?.isGroupChat) return undefined;
+  const trimmed = rawText.trim();
+  if (!trimmed.startsWith('/')) return undefined;
+  // Built-in commands always win on exact match.
+  if (parseSlashInvocation(trimmed, options)) return undefined;
+  const spaceIdx = trimmed.search(/\s/u);
+  const rawToken = (spaceIdx >= 0 ? trimmed.slice(1, spaceIdx) : trimmed.slice(1)).trim();
+  if (!rawToken) return undefined;
+  const normToken = normalizeSlashSkillToken(rawToken);
+  const lowerToken = rawToken.toLowerCase();
+  const arg = spaceIdx >= 0 ? trimmed.slice(spaceIdx).trim() : '';
+  // Prefer workspace skill on name/slug collision.
+  const ordered = [...skills].sort((a, b) => (a.origin === 'workspace' ? 0 : 1) - (b.origin === 'workspace' ? 0 : 1));
+  const match = ordered.find(
+    (skill) =>
+      skill.slug.toLowerCase() === lowerToken ||
+      skill.name.toLowerCase() === lowerToken ||
+      normalizeSlashSkillToken(skill.slug) === normToken ||
+      normalizeSlashSkillToken(skill.name) === normToken,
+  );
+  if (!match) return undefined;
+  return { skill: match, arg };
+}
+
 export function parseSlashInvocation(
   rawText: string,
   options?: { isGroupChat?: boolean },

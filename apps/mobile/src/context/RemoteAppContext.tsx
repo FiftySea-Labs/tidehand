@@ -118,6 +118,7 @@ import {
 import {
   normalizeUsageBreakdownRows,
   type MobileControlActionRecord,
+  type MobileExecutorSkillsPayload,
   type MobileFlowTemplate,
   type MobileFollowUpRecord,
   type MobileGlobalSearchHit,
@@ -849,6 +850,7 @@ interface RemoteAppContextValue {
   bindMcpServerToBot: (botId: string, serverId: string) => Promise<void>;
   unbindMcpServerFromBot: (botId: string, serverId: string) => Promise<void>;
   listSkills: () => Promise<MobileSkillSummary[]>;
+  listSkillsForExecutor: (botId: string) => Promise<MobileExecutorSkillsPayload>;
   setSkillEnabled: (
     skillId: string,
     enabled: boolean,
@@ -6319,6 +6321,30 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
     return Array.isArray(res) ? (res as MobileSkillSummary[]) : [];
   }, [getActiveRpc]);
 
+  const listSkillsForExecutor = useCallback(
+    async (botId: string): Promise<MobileExecutorSkillsPayload> => {
+      const rpc = getActiveRpc();
+      if (!rpc) throw new RemoteProtocolError('HOST_OFFLINE');
+      try {
+        const res = await rpc.invoke<unknown>('skills.listForExecutor', {
+          executor: { kind: 'bot', id: botId },
+        });
+        if (res && typeof res === 'object' && 'globalSkills' in res) {
+          const payload = res as Partial<MobileExecutorSkillsPayload>;
+          return {
+            globalSkills: Array.isArray(payload.globalSkills) ? payload.globalSkills : [],
+            workspaceSkills: Array.isArray(payload.workspaceSkills) ? payload.workspaceSkills : [],
+          };
+        }
+      } catch {
+        // Older host versions without `skills.listForExecutor` gracefully fall back to `skills.list`.
+      }
+      const globalSkills = await listSkills();
+      return { globalSkills, workspaceSkills: [] };
+    },
+    [getActiveRpc, listSkills],
+  );
+
   const setSkillEnabled = useCallback(
     async (skillId: string, enabled: boolean, expectedVersion: number): Promise<MobileSkillSummary | undefined> => {
       const rpc = getActiveRpc();
@@ -6679,6 +6705,7 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
       bindMcpServerToBot,
       unbindMcpServerFromBot,
       listSkills,
+      listSkillsForExecutor,
       setSkillEnabled,
       bindSkillToBot,
       unbindSkillFromBot,
@@ -6885,6 +6912,7 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
       bindMcpServerToBot,
       unbindMcpServerFromBot,
       listSkills,
+      listSkillsForExecutor,
       setSkillEnabled,
       bindSkillToBot,
       unbindSkillFromBot,

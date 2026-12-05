@@ -4,6 +4,7 @@ import type {
   RankedMentionCandidate,
   SlashCommandId,
   SlashCommandSpec,
+  SlashSkillItem,
 } from '@tidehand/composer-kit';
 import { createEffect, For, Show } from 'solid-js';
 import { usePreferences } from '../../i18n/preferences';
@@ -80,6 +81,7 @@ export function UnifiedMentionPalette(props: {
   onDrillDir?: (relPath: string) => void;
   mentionItems: readonly RankedMentionCandidate[];
   slashItems: readonly SlashCommandSpec[];
+  slashSkills?: readonly SlashSkillItem[];
   botsById?: ReadonlyMap<string, Bot>;
   planMode?: boolean;
   compacting?: boolean;
@@ -88,6 +90,7 @@ export function UnifiedMentionPalette(props: {
   onHover: (index: number) => void;
   onSelectMention: (item: MentionCandidate) => void;
   onSelectSlash: (cmd: SlashCommandSpec) => void;
+  onSelectSlashSkill?: (skill: SlashSkillItem) => void;
 }) {
   const { t } = usePreferences();
   let listRef: HTMLDivElement | undefined;
@@ -200,41 +203,86 @@ export function UnifiedMentionPalette(props: {
         fallback={<p class="composer-palette-empty muted">{t('common.composer.mention.searching')}</p>}
       >
         <Show
-          when={props.mode === 'slash' ? props.slashItems.length > 0 : props.mentionItems.length > 0}
+          when={
+            props.mode === 'slash'
+              ? props.slashItems.length + (props.slashSkills?.length ?? 0) > 0
+              : props.mentionItems.length > 0
+          }
           fallback={<p class="composer-palette-empty muted">{t('common.composer.mention.empty')}</p>}
         >
           <div ref={listRef} class="composer-palette-list">
             <Show
               when={props.mode === 'mention'}
               fallback={
-                <For each={props.slashItems}>
-                  {(cmd, idx) => (
-                    <button
-                      type="button"
-                      role="option"
-                      data-palette-idx={idx()}
-                      class={['composer-palette-row', { 'is-active': idx() === props.activeIndex }]}
-                      aria-selected={idx() === props.activeIndex ? 'true' : 'false'}
-                      onMouseEnter={() => props.onHover(idx())}
-                      onMouseDown={(e) => {
-                        e.preventDefault();
-                        props.onSelectSlash(cmd);
+                <>
+                  <For each={props.slashItems}>
+                    {(cmd, idx) => (
+                      <button
+                        type="button"
+                        role="option"
+                        data-palette-idx={idx()}
+                        class={['composer-palette-row', { 'is-active': idx() === props.activeIndex }]}
+                        aria-selected={idx() === props.activeIndex ? 'true' : 'false'}
+                        onMouseEnter={() => props.onHover(idx())}
+                        onMouseDown={(e) => {
+                          e.preventDefault();
+                          props.onSelectSlash(cmd);
+                        }}
+                      >
+                        <Icon name={cmd.icon} />
+                        <span class="composer-palette-copy">
+                          <strong>{cmd.command}</strong>
+                          <small class="muted">{t(slashDescriptionKey(cmd.id))}</small>
+                        </span>
+                        <Show when={cmd.id === 'plan' && props.planMode}>
+                          <span class="composer-palette-meta is-accent">{t('desktop.bots.slashActive')}</span>
+                        </Show>
+                        <Show when={cmd.id === 'compact' && props.compacting}>
+                          <span class="composer-palette-meta">{t('desktop.bots.slashCompacting')}</span>
+                        </Show>
+                      </button>
+                    )}
+                  </For>
+                  <Show when={(props.slashSkills?.length ?? 0) > 0}>
+                    <div class="composer-palette-divider" role="presentation">
+                      <span>{t('desktop.base.skills')}</span>
+                    </div>
+                    <For each={props.slashSkills ?? []}>
+                      {(skill, sIdx) => {
+                        const globalIdx = () => props.slashItems.length + sIdx();
+                        return (
+                          <button
+                            type="button"
+                            role="option"
+                            data-palette-idx={globalIdx()}
+                            class={['composer-palette-row', { 'is-active': globalIdx() === props.activeIndex }]}
+                            aria-selected={globalIdx() === props.activeIndex ? 'true' : 'false'}
+                            onMouseEnter={() => props.onHover(globalIdx())}
+                            onMouseDown={(e) => {
+                              e.preventDefault();
+                              props.onSelectSlashSkill?.(skill);
+                            }}
+                          >
+                            <span class="palette-kind-icon is-skill">
+                              <Icon name="sparkles" />
+                            </span>
+                            <span class="composer-palette-copy">
+                              <strong>/{skill.slug || skill.name}</strong>
+                              <Show when={skill.description}>
+                                <small class="muted">{skill.description}</small>
+                              </Show>
+                            </span>
+                            <small class={['composer-palette-meta', { 'is-accent': skill.origin === 'workspace' }]}>
+                              {skill.origin === 'workspace'
+                                ? t('desktop.execution.workspaceSkillBadge')
+                                : t('common.composer.mention.kindSkill')}
+                            </small>
+                          </button>
+                        );
                       }}
-                    >
-                      <Icon name={cmd.icon} />
-                      <span class="composer-palette-copy">
-                        <strong>{cmd.command}</strong>
-                        <small class="muted">{t(slashDescriptionKey(cmd.id))}</small>
-                      </span>
-                      <Show when={cmd.id === 'plan' && props.planMode}>
-                        <span class="composer-palette-meta is-accent">{t('desktop.bots.slashActive')}</span>
-                      </Show>
-                      <Show when={cmd.id === 'compact' && props.compacting}>
-                        <span class="composer-palette-meta">{t('desktop.bots.slashCompacting')}</span>
-                      </Show>
-                    </button>
-                  )}
-                </For>
+                    </For>
+                  </Show>
+                </>
               }
             >
               <For each={props.mentionItems}>

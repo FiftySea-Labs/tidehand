@@ -156,6 +156,12 @@ function projectSkill(raw: unknown): unknown {
     version: item.version,
     name: typeof item.name === 'string' ? sanitizeFreeText(item.name) : item.name,
     ...(typeof item.description === 'string' ? { description: sanitizeFreeText(item.description.slice(0, 200)) } : {}),
+    ...(typeof item.origin === 'string' ? { origin: item.origin } : {}),
+    ...(typeof item.sourceLabel === 'string' ? { sourceLabel: sanitizeFreeText(item.sourceLabel) } : {}),
+    ...(typeof item.slug === 'string' ? { slug: sanitizeFreeText(item.slug) } : {}),
+    ...(typeof item.fileCount === 'number' ? { fileCount: item.fileCount } : {}),
+    ...(typeof item.active === 'boolean' ? { active: item.active } : {}),
+    ...(typeof item.readonly === 'boolean' ? { readonly: item.readonly } : {}),
     enabled: item.enabled === true,
     status: typeof item.status === 'string' ? sanitizeFreeText(item.status) : item.status,
     ...(safeSourceUrl ? { sourceUrl: safeSourceUrl } : {}),
@@ -681,6 +687,21 @@ export function projectRemoteResult(action: string, value: unknown): unknown {
   }
   if (action === 'skills.list' && Array.isArray(value)) {
     return value.map(projectSkill);
+  }
+  if (action === 'skills.listForExecutor' && value && typeof value === 'object' && !Array.isArray(value)) {
+    const obj = value as Record<string, unknown>;
+    return {
+      globalSkills: Array.isArray(obj.globalSkills) ? obj.globalSkills.map(projectSkill) : [],
+      workspaceSkills: Array.isArray(obj.workspaceSkills) ? obj.workspaceSkills.map(projectSkill) : [],
+    };
+  }
+  if (action === 'skills.inspect' && value && typeof value === 'object' && !Array.isArray(value)) {
+    const obj = value as Record<string, unknown>;
+    return {
+      ...(projectSkill(obj) as Record<string, unknown>),
+      content: typeof obj.content === 'string' ? obj.content : '',
+      files: Array.isArray(obj.files) ? obj.files.filter((f): f is string => typeof f === 'string') : [],
+    };
   }
   if (action === 'skills.setEnabled' && value && typeof value === 'object' && !Array.isArray(value)) {
     return projectSkill(value);

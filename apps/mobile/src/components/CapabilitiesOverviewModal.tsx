@@ -12,6 +12,7 @@ import {
 } from 'react-native';
 import { AdaptiveSheetModal } from './AdaptiveSheetFrame';
 import type {
+  MobileExecutorSkillsPayload,
   MobileMcpOptOut,
   MobileMcpServerSummary,
   MobileSkillSummary,
@@ -51,6 +52,7 @@ export interface CapabilitiesOverviewContentProps {
   onBindMcpToBot?: (botId: string, serverId: string) => Promise<void>;
   onUnbindMcpFromBot?: (botId: string, serverId: string) => Promise<void>;
   onListSkills: () => Promise<MobileSkillSummary[]>;
+  onListExecutorSkills?: (botId: string) => Promise<MobileExecutorSkillsPayload>;
   onSetSkillEnabled: (
     skillId: string,
     enabled: boolean,
@@ -72,6 +74,7 @@ export function CapabilitiesOverviewContent(props: CapabilitiesOverviewContentPr
   const [servers, setServers] = useState<MobileMcpServerSummary[]>([]);
   const [optOuts, setOptOuts] = useState<MobileMcpOptOut[]>([]);
   const [skills, setSkills] = useState<MobileSkillSummary[]>([]);
+  const [workspaceSkills, setWorkspaceSkills] = useState<MobileSkillSummary[]>([]);
   const [notice, setNotice] = useState<{ kind: 'error' | 'info'; text: string } | null>(null);
   const reqSeqRef = useRef(0);
   const lastHostKeyRef = useRef<string | undefined>(props.hostKey);
@@ -82,15 +85,18 @@ export function CapabilitiesOverviewContent(props: CapabilitiesOverviewContentPr
       setLoading(true);
       if (!options?.keepNotice) setNotice(null);
       try {
-        const [mcpList, optOutList, skillList] = await Promise.all([
+        const [mcpList, optOutList, skillPayload] = await Promise.all([
           props.onListMcpServers(),
           props.botId ? props.onListMcpOptOuts(props.botId) : Promise.resolve([]),
-          props.onListSkills(),
+          props.botId && props.onListExecutorSkills
+            ? props.onListExecutorSkills(props.botId)
+            : props.onListSkills().then((globalSkills) => ({ globalSkills, workspaceSkills: [] })),
         ]);
         if (reqSeqRef.current !== seq) return;
         setServers(mcpList);
         setOptOuts(optOutList);
-        setSkills(skillList);
+        setSkills(skillPayload.globalSkills);
+        setWorkspaceSkills(skillPayload.workspaceSkills);
       } catch (err) {
         if (reqSeqRef.current !== seq) return;
         if (!options?.keepNotice) {
@@ -100,7 +106,14 @@ export function CapabilitiesOverviewContent(props: CapabilitiesOverviewContentPr
         if (reqSeqRef.current === seq) setLoading(false);
       }
     },
-    [props.botId, props.language, props.onListMcpOptOuts, props.onListMcpServers, props.onListSkills],
+    [
+      props.botId,
+      props.language,
+      props.onListExecutorSkills,
+      props.onListMcpOptOuts,
+      props.onListMcpServers,
+      props.onListSkills,
+    ],
   );
 
   useEffect(() => {
@@ -112,6 +125,7 @@ export function CapabilitiesOverviewContent(props: CapabilitiesOverviewContentPr
       setServers([]);
       setOptOuts([]);
       setSkills([]);
+      setWorkspaceSkills([]);
       setBusyKey(null);
       setNotice(null);
       if (!props.active) return;
@@ -250,7 +264,7 @@ export function CapabilitiesOverviewContent(props: CapabilitiesOverviewContentPr
               >
                 {key === 'mcp'
                   ? `MCP (${servers.length})`
-                  : tMobile(props.language, 'mobile.bots.skills', { count: skills.length })}
+                  : tMobile(props.language, 'mobile.bots.skills', { count: skills.length + workspaceSkills.length })}
               </Text>
             </Pressable>
           );
@@ -361,81 +375,153 @@ export function CapabilitiesOverviewContent(props: CapabilitiesOverviewContentPr
             })}
           </View>
         )
-      ) : skills.length === 0 ? (
+      ) : skills.length === 0 && workspaceSkills.length === 0 ? (
         <View style={styles.centerBox}>
           <Text style={{ color: theme.colors.muted, fontSize: 14 }}>
             {tMobile(props.language, 'mobile.bots.noLocalSkillsInstalledOn')}
           </Text>
         </View>
       ) : (
-        <View style={[styles.card, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border }]}>
-          {skills.map((skill, idx) => {
-            const isReady = skill.enabled && skill.status === 'ready';
-            const optedOut = props.botId
-              ? (skill.optOuts ?? []).some((ref) => ref.kind === 'bot' && ref.id === props.botId)
-              : false;
-            const activeOnBot = isReady && !optedOut;
-            const rowBusy = busyKey === `skill:${skill.id}` || busyKey === `skill-bind:${skill.id}`;
-            return (
-              <View
-                key={skill.id}
-                style={[
-                  styles.itemRow,
-                  {
-                    borderTopWidth: idx === 0 ? 0 : StyleSheet.hairlineWidth,
-                    borderTopColor: theme.colors.border,
-                  },
-                ]}
+        <View style={{ gap: 12 }}>
+          {workspaceSkills.length > 0 ? (
+            <View style={{ gap: 6 }}>
+              <Text
+                style={{
+                  color: theme.colors.muted,
+                  fontSize: 12,
+                  fontWeight: '600',
+                  paddingHorizontal: 4,
+                }}
               >
-                <View style={{ flex: 1, gap: 4 }}>
-                  <Text style={{ color: theme.colors.text, fontSize: 15, fontWeight: '600' }} numberOfLines={1}>
-                    {skill.name}
-                  </Text>
-                  <Text style={{ color: theme.colors.muted, fontSize: 12 }} numberOfLines={1}>
-                    {skill.description
-                      ? skill.description
-                      : `${formatCapabilityStatus(skill.status, props.language)} · ${tMobile(props.language, 'mobile.bots.defaultOnAllBots')}`}
-                  </Text>
-                </View>
-
-                {props.canManage ? (
-                  <View style={styles.actionRow}>
-                    {props.botId && isReady ? (
-                      <Pressable
-                        disabled={rowBusy}
-                        onPress={() => void handleToggleSkillBinding(skill, activeOnBot)}
-                        style={[
-                          styles.bindPill,
-                          {
-                            backgroundColor: activeOnBot ? theme.colors.selected : theme.colors.quiet,
-                            borderRadius: theme.radius.pill,
-                          },
-                        ]}
-                      >
-                        <Text
-                          style={{
-                            color: activeOnBot ? theme.colors.accent : theme.colors.textSecondary,
-                            fontSize: 12,
-                            fontWeight: '600',
-                          }}
-                        >
-                          {activeOnBot
-                            ? tMobile(props.language, 'mobile.bots.activeOnBot')
-                            : tMobile(props.language, 'mobile.bots.offOnBot')}
+                {tMobile(props.language, 'mobile.bots.workspaceSkills')}
+              </Text>
+              <View style={[styles.card, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border }]}>
+                {workspaceSkills.map((skill, idx) => {
+                  const activeOnBot = skill.active !== false;
+                  const rowBusy = busyKey === `skill-bind:${skill.id}`;
+                  return (
+                    <View
+                      key={skill.id}
+                      style={[
+                        styles.itemRow,
+                        {
+                          borderTopWidth: idx === 0 ? 0 : StyleSheet.hairlineWidth,
+                          borderTopColor: theme.colors.border,
+                        },
+                      ]}
+                    >
+                      <View style={{ flex: 1, gap: 4 }}>
+                        <Text style={{ color: theme.colors.text, fontSize: 15, fontWeight: '600' }} numberOfLines={1}>
+                          {skill.name}
                         </Text>
-                      </Pressable>
-                    ) : null}
-                    <Switch
-                      value={skill.enabled}
-                      disabled={rowBusy}
-                      onValueChange={(val) => void handleToggleSkill(skill, val)}
-                      trackColor={{ false: theme.colors.quiet, true: theme.colors.accent }}
-                    />
-                  </View>
-                ) : null}
+                        <Text style={{ color: theme.colors.muted, fontSize: 12 }} numberOfLines={1}>
+                          {skill.description ||
+                            skill.sourceLabel ||
+                            tMobile(props.language, 'mobile.bots.workspaceSkillBadge')}
+                        </Text>
+                      </View>
+                      {props.canManage && props.botId ? (
+                        <Pressable
+                          disabled={rowBusy}
+                          onPress={() => void handleToggleSkillBinding(skill, activeOnBot)}
+                          style={[
+                            styles.bindPill,
+                            {
+                              backgroundColor: activeOnBot ? theme.colors.selected : theme.colors.quiet,
+                              borderRadius: theme.radius.pill,
+                            },
+                          ]}
+                        >
+                          <Text
+                            style={{
+                              color: activeOnBot ? theme.colors.accent : theme.colors.textSecondary,
+                              fontSize: 12,
+                              fontWeight: '600',
+                            }}
+                          >
+                            {activeOnBot
+                              ? tMobile(props.language, 'mobile.bots.activeOnBot')
+                              : tMobile(props.language, 'mobile.bots.offOnBot')}
+                          </Text>
+                        </Pressable>
+                      ) : null}
+                    </View>
+                  );
+                })}
               </View>
-            );
-          })}
+            </View>
+          ) : null}
+          {skills.length > 0 ? (
+            <View style={[styles.card, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border }]}>
+              {skills.map((skill, idx) => {
+                const isReady = skill.enabled && skill.status === 'ready';
+                const optedOut = props.botId
+                  ? (skill.optOuts ?? []).some((ref) => ref.kind === 'bot' && ref.id === props.botId)
+                  : false;
+                const activeOnBot = isReady && !optedOut;
+                const rowBusy = busyKey === `skill:${skill.id}` || busyKey === `skill-bind:${skill.id}`;
+                return (
+                  <View
+                    key={skill.id}
+                    style={[
+                      styles.itemRow,
+                      {
+                        borderTopWidth: idx === 0 ? 0 : StyleSheet.hairlineWidth,
+                        borderTopColor: theme.colors.border,
+                      },
+                    ]}
+                  >
+                    <View style={{ flex: 1, gap: 4 }}>
+                      <Text style={{ color: theme.colors.text, fontSize: 15, fontWeight: '600' }} numberOfLines={1}>
+                        {skill.name}
+                      </Text>
+                      <Text style={{ color: theme.colors.muted, fontSize: 12 }} numberOfLines={1}>
+                        {skill.description
+                          ? skill.description
+                          : `${formatCapabilityStatus(skill.status, props.language)} · ${tMobile(props.language, 'mobile.bots.defaultOnAllBots')}`}
+                      </Text>
+                    </View>
+
+                    {props.canManage ? (
+                      <View style={styles.actionRow}>
+                        {props.botId && isReady ? (
+                          <Pressable
+                            disabled={rowBusy}
+                            onPress={() => void handleToggleSkillBinding(skill, activeOnBot)}
+                            style={[
+                              styles.bindPill,
+                              {
+                                backgroundColor: activeOnBot ? theme.colors.selected : theme.colors.quiet,
+                                borderRadius: theme.radius.pill,
+                              },
+                            ]}
+                          >
+                            <Text
+                              style={{
+                                color: activeOnBot ? theme.colors.accent : theme.colors.textSecondary,
+                                fontSize: 12,
+                                fontWeight: '600',
+                              }}
+                            >
+                              {activeOnBot
+                                ? tMobile(props.language, 'mobile.bots.activeOnBot')
+                                : tMobile(props.language, 'mobile.bots.offOnBot')}
+                            </Text>
+                          </Pressable>
+                        ) : null}
+                        <Switch
+                          value={skill.enabled}
+                          disabled={rowBusy}
+                          onValueChange={(val) => void handleToggleSkill(skill, val)}
+                          trackColor={{ false: theme.colors.quiet, true: theme.colors.accent }}
+                        />
+                      </View>
+                    ) : null}
+                  </View>
+                );
+              })}
+            </View>
+          ) : null}
         </View>
       )}
 
@@ -469,6 +555,7 @@ export function CapabilitiesOverviewModal(props: {
   onBindMcpToBot?: (botId: string, serverId: string) => Promise<void>;
   onUnbindMcpFromBot?: (botId: string, serverId: string) => Promise<void>;
   onListSkills: () => Promise<MobileSkillSummary[]>;
+  onListExecutorSkills?: (botId: string) => Promise<MobileExecutorSkillsPayload>;
   onSetSkillEnabled: (
     skillId: string,
     enabled: boolean,
@@ -516,6 +603,7 @@ export function CapabilitiesOverviewModal(props: {
           onBindMcpToBot={props.onBindMcpToBot}
           onUnbindMcpFromBot={props.onUnbindMcpFromBot}
           onListSkills={props.onListSkills}
+          onListExecutorSkills={props.onListExecutorSkills}
           onSetSkillEnabled={props.onSetSkillEnabled}
           onBindSkillToBot={props.onBindSkillToBot}
           onUnbindSkillFromBot={props.onUnbindSkillFromBot}

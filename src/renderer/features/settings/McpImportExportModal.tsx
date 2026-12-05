@@ -14,9 +14,13 @@ interface ImportResultSummary {
 }
 
 function sourceLabel(source: McpImportPreviewItem['source']): string {
-  if (source === 'claude') return 'Claude';
+  if (source === 'claude') return 'Claude Code';
+  if (source === 'claude_desktop') return 'Claude Desktop';
   if (source === 'cursor') return 'Cursor';
   if (source === 'codex') return 'Codex';
+  if (source === 'opencode') return 'OpenCode';
+  if (source === 'gemini') return 'Gemini';
+  if (source === 'workspace') return '.mcp.json';
   return 'JSON';
 }
 

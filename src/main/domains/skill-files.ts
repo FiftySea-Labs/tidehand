@@ -1,0 +1,547 @@
+/**
+ * Bounded companion-file inspection, workspace-scoped skill discovery,
+ * write-protection helpers, and safe one-way export for local Skills.
+ *
+ * Security invariants:
+ * - Never follow symlinks escaping a skill root or bound workspace.
+ * - Never expose hidden segments, `.git`, `node_modules`, or sensitive credential files.
+ * - Workspace skill discovery is strictly read-only and bounded in file count and byte size.
+ */
+
+import { createHash } from 'node:crypto';
+import {
+  chmodSync,
+  closeSync,
+  constants,
+  existsSync,
+  fstatSync,
+  lstatSync,
+  mkdirSync,
+  openSync,
+  readdirSync,
+  readFileSync,
+  readSync,
+  realpathSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
+import { homedir } from 'node:os';
+import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
+import { HostError } from '../../shared/host';
+import { isUnsafeSkillArchivePath, slugifySkillName } from './skill-package';
+import { isSensitiveWorkspacePath } from './turn-changes';
+
+export const MAX_SKILL_MANIFEST_BYTES = 24_000;
+export const MAX_SKILL_COMPANION_READ_BYTES = 64 * 1024;
+export const MAX_SKILL_COMPANION_LIST_FILES = 200;
+export const MAX_SKILL_COMPANION_DEPTH = 4;
+export const MAX_WORKSPACE_SKILLS = 50;
+export const WORKSPACE_SKILL_ID_PREFIX = 'ws:';
+
+const IGNORED_DIRS = new Set([
+  '.git',
+  'node_modules',
+  '__MACOSX',
+  '__pycache__',
+  '.pytest_cache',
+  '.mypy_cache',
+  '.ruff_cache',
+]);
+
+const WORKSPACE_SKILL_SOURCES: readonly Array<{
+  sourceLabel: '.agents/skills' | '.claude/skills';
+  segments: [string, string];
+}>[number][] = [
+  { sourceLabel: '.agents/skills', segments: ['.agents', 'skills'] },
+  { sourceLabel: '.claude/skills', segments: ['.claude', 'skills'] },
+];
+
+export type SkillOrigin = 'managed' | 'linked' | 'shared_home' | 'workspace';
+
+export interface WorkspaceSkillEntry {
+  id: string;
+  slug: string;
+  name: string;
+  description?: string;
+  path: string;
+  root: string;
+  origin: 'workspace';
+  sourceLabel: '.agents/skills' | '.claude/skills';
+  contentDigest: string;
+  fileCount: number;
+  updatedAt: number;
+}
+
+export interface ReadSkillCompanionResult {
+  path: string;
+  text: string;
+  bytes: number;
+  totalLines: number;
+  startLine: number;
+  endLine: number;
+  truncated: boolean;
+}
+
+function isWithinRoot(root: string, target: string): boolean {
+  const rel = relative(root, target);
+  return rel === '' || (rel !== '..' && !rel.startsWith('../') && !rel.startsWith('..\\') && !isAbsolute(rel));
+}
+
+export function isWorkspaceSkillId(skillId: string): boolean {
+  return typeof skillId === 'string' && skillId.startsWith(WORKSPACE_SKILL_ID_PREFIX) && skillId.length > 3;
+}
+
+/**
+ * Returns true when a workspace-relative path targets project skill config folders
+ * (`.agents/skills/...` or `.claude/skills/...`) so non-trusted runs require approval before writing.
+ */
+export function isWorkspaceSkillConfigPath(rawRelativePath: string): boolean {
+  const normalized = rawRelativePath.replace(/\\/g, '/').replace(/^\/+/u, '').toLowerCase();
+  return (
+    normalized === '.agents/skills' ||
+    normalized.startsWith('.agents/skills/') ||
+    normalized === '.claude/skills' ||
+    normalized.startsWith('.claude/skills/')
+  );
+}
+
+/**
+ * Extracts title and bounded description from `SKILL.md` frontmatter or leading heading.
+ */
+export function extractSkillMetadata(content: string, fallbackFolder: string): { name: string; description?: string } {
+  const rawName =
+    content.match(/^name:\s*["']?([^"'\r\n]{1,120})["']?/m)?.[1]?.trim() ??
+    content.match(/^#\s+([^\r\n]{1,120})/m)?.[1]?.trim() ??
+    basename(fallbackFolder);
+  const block = content.match(/^description:\s*[>|]-?\s*\r?\n((?:[ \t]+[^\r\n]+\r?\n?)+)/m)?.[1];
+  const rawDesc = block
+    ? block
+        .split(/\r?\n/)
+        .map((line) => line.trim())
+        .filter(Boolean)
+        .join(' ')
+    : content.match(/^description:\s*([^\r\n]+)/m)?.[1]?.trim();
+  let description: string | undefined;
+  if (rawDesc) {
+    const cleaned = rawDesc.replace(/^['"]|['"]$/g, '').trim();
+    if (cleaned && cleaned !== '>' && cleaned !== '|') {
+      description = cleaned.length > 160 ? `${cleaned.slice(0, 157).trimEnd()}…` : cleaned;
+    }
+  }
+  return { name: rawName.slice(0, 120), ...(description ? { description } : {}) };
+}
+
+function readBoundedUtf8File(filePath: string, approvedRoot: string, limit: number): { text: string; bytes: number } {
+  try {
+    const realRoot = realpathSync(approvedRoot);
+    const realFile = realpathSync(filePath);
+    if (!isWithinRoot(realRoot, realFile)) throw new HostError('RESOURCE_OUT_OF_SCOPE');
+    const handle = openSync(realFile, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    try {
+      const file = fstatSync(handle, { bigint: true });
+      const named = statSync(realFile, { bigint: true });
+      if (!file.isFile() || file.dev !== named.dev || file.ino !== named.ino || realpathSync(realFile) !== realFile) {
+        throw new HostError('RESOURCE_CHANGED');
+      }
+      if (file.size > BigInt(limit)) throw new HostError('RESOURCE_TOO_LARGE', { maxBytes: limit });
+      const data = Buffer.allocUnsafe(limit + 1);
+      let length = 0;
+      while (length < data.length) {
+        const count = readSync(handle, data, length, data.length - length, null);
+        if (!count) break;
+        length += count;
+      }
+      if (length > limit) throw new HostError('RESOURCE_TOO_LARGE', { maxBytes: limit });
+      return {
+        text: new TextDecoder('utf-8', { fatal: true }).decode(data.subarray(0, length)),
+        bytes: length,
+      };
+    } finally {
+      closeSync(handle);
+    }
+  } catch (error) {
+    if (error instanceof HostError) throw error;
+    throw new HostError('RESOURCE_UNREADABLE');
+  }
+}
+
+/**
+ * Lists safe companion files inside a skill directory (excluding `SKILL.md` itself,
+ * dotfiles, symlinks, `.git`, `node_modules`, and sensitive files).
+ */
+export function listSkillCompanionFiles(skillRoot: string): string[] {
+  let realRoot: string;
+  try {
+    realRoot = realpathSync(skillRoot);
+    if (!statSync(realRoot).isDirectory()) return [];
+  } catch {
+    return [];
+  }
+
+  const files: string[] = [];
+  const walk = (dir: string, depth: number) => {
+    if (depth > MAX_SKILL_COMPANION_DEPTH || files.length >= MAX_SKILL_COMPANION_LIST_FILES) return;
+    let entries;
+    try {
+      entries = readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      if (files.length >= MAX_SKILL_COMPANION_LIST_FILES) break;
+      if (entry.name.startsWith('.') || IGNORED_DIRS.has(entry.name)) continue;
+      if (entry.isSymbolicLink()) continue;
+      const fullPath = join(dir, entry.name);
+      const rel = relative(realRoot, fullPath).replace(/\\/g, '/');
+      if (!rel || rel.startsWith('..') || isSensitiveWorkspacePath(rel)) continue;
+      if (entry.isDirectory()) {
+        walk(fullPath, depth + 1);
+      } else if (entry.isFile()) {
+        if (rel.toLowerCase() === 'skill.md') continue;
+        files.push(rel);
+      }
+    }
+  };
+
+  walk(realRoot, 0);
+  files.sort((a, b) => a.localeCompare(b));
+  return files;
+}
+
+/**
+ * Reads a bounded UTF-8 companion file strictly inside an approved `skillRoot`,
+ * rejecting path traversal, symlinks, hidden segments, and sensitive file names.
+ */
+export function readBoundedSkillCompanionFile(
+  skillRoot: string,
+  rawRelPath: string,
+  options?: { startLine?: number; endLine?: number; maxBytes?: number },
+): ReadSkillCompanionResult {
+  const normalized = rawRelPath.replace(/\\/g, '/').trim().replace(/^\.\//u, '');
+  if (!normalized || isAbsolute(normalized) || normalized.startsWith('/') || normalized.includes('\0')) {
+    throw new HostError('SKILL_FILE_FORBIDDEN', { path: rawRelPath, reason: 'Path must be relative to skill root.' });
+  }
+  const segments = normalized.split('/');
+  for (const seg of segments) {
+    if (!seg || seg === '.' || seg === '..' || seg.startsWith('.') || IGNORED_DIRS.has(seg)) {
+      throw new HostError('SKILL_FILE_FORBIDDEN', {
+        path: rawRelPath,
+        reason: 'Path traversal and hidden segments are forbidden.',
+      });
+    }
+  }
+  if (isSensitiveWorkspacePath(normalized)) {
+    throw new HostError('SENSITIVE_PATH_BLOCKED', { path: normalized });
+  }
+
+  let realRoot: string;
+  try {
+    realRoot = realpathSync(skillRoot);
+  } catch {
+    throw new HostError('RESOURCE_UNREADABLE');
+  }
+
+  // Reject any symbolic link component along the path inside `skillRoot`.
+  let cursor = realRoot;
+  for (const seg of segments) {
+    cursor = join(cursor, seg);
+    let info;
+    try {
+      info = lstatSync(cursor);
+    } catch {
+      throw new HostError('RESOURCE_UNREADABLE', { path: normalized });
+    }
+    if (info.isSymbolicLink()) {
+      throw new HostError('SKILL_FILE_FORBIDDEN', {
+        path: normalized,
+        reason: 'Symbolic links are not permitted in skill companion files.',
+      });
+    }
+  }
+
+  const target = resolve(realRoot, normalized);
+  if (!isWithinRoot(realRoot, target)) {
+    throw new HostError('RESOURCE_OUT_OF_SCOPE', { path: normalized });
+  }
+
+  const maxBytes = options?.maxBytes ?? MAX_SKILL_COMPANION_READ_BYTES;
+  const { text, bytes } = readBoundedUtf8File(target, realRoot, maxBytes);
+  const lines = text.split(/\r?\n/u);
+  const totalLines = lines.length;
+  const hasSlice = options?.startLine !== undefined || options?.endLine !== undefined;
+  if (!hasSlice) {
+    return {
+      path: normalized,
+      text,
+      bytes,
+      totalLines,
+      startLine: 1,
+      endLine: totalLines,
+      truncated: false,
+    };
+  }
+  const start = Math.max(1, Math.min(totalLines, Math.floor(options?.startLine ?? 1)));
+  const end = Math.max(start, Math.min(totalLines, Math.floor(options?.endLine ?? totalLines)));
+  return {
+    path: normalized,
+    text: lines.slice(start - 1, end).join('\n'),
+    bytes,
+    totalLines,
+    startLine: start,
+    endLine: end,
+    truncated: start > 1 || end < totalLines,
+  };
+}
+
+interface WorkspaceCacheEntry {
+  signature: string;
+  skills: WorkspaceSkillEntry[];
+}
+
+const workspaceSkillCache = new Map<string, WorkspaceCacheEntry>();
+
+export function clearWorkspaceSkillCache(): void {
+  workspaceSkillCache.clear();
+}
+
+function directoryMtimeSignature(workspaceRoot: string): string {
+  const parts: string[] = [];
+  for (const src of WORKSPACE_SKILL_SOURCES) {
+    const dir = join(workspaceRoot, ...src.segments);
+    try {
+      const st = statSync(dir);
+      if (st.isDirectory()) {
+        const children = readdirSync(dir);
+        let childSig = `${st.mtimeMs}:${children.length}`;
+        for (const child of children.slice(0, 60)) {
+          try {
+            const manifestStat = statSync(join(dir, child, 'SKILL.md'));
+            childSig += `|${child}:${manifestStat.mtimeMs}:${manifestStat.size}`;
+          } catch {
+            // Skip folders without SKILL.md.
+          }
+        }
+        parts.push(`${src.sourceLabel}=${childSig}`);
+      } else {
+        parts.push(`${src.sourceLabel}=none`);
+      }
+    } catch {
+      parts.push(`${src.sourceLabel}=none`);
+    }
+  }
+  return parts.join(';');
+}
+
+/**
+ * Read-only discovery of project-scoped skills inside `<workspace>/.agents/skills/`
+ * and `<workspace>/.claude/skills/`. Enforces workspace containment (no symlink escape),
+ * deduplicates by realpath and slug (preferring `.agents/skills`), and caches by mtime.
+ */
+export function discoverWorkspaceSkills(workspacePath: string | undefined): WorkspaceSkillEntry[] {
+  if (!workspacePath || !isAbsolute(workspacePath)) return [];
+  let realWorkspace: string;
+  try {
+    realWorkspace = realpathSync(workspacePath);
+    if (!statSync(realWorkspace).isDirectory()) return [];
+  } catch {
+    return [];
+  }
+
+  const signature = directoryMtimeSignature(realWorkspace);
+  const cached = workspaceSkillCache.get(realWorkspace);
+  if (cached && cached.signature === signature) {
+    return cached.skills;
+  }
+
+  const discovered: WorkspaceSkillEntry[] = [];
+  const seenManifestPaths = new Set<string>();
+  const seenSlugs = new Set<string>();
+
+  for (const src of WORKSPACE_SKILL_SOURCES) {
+    if (discovered.length >= MAX_WORKSPACE_SKILLS) break;
+    const baseDir = join(realWorkspace, ...src.segments);
+    let realBase: string;
+    try {
+      realBase = realpathSync(baseDir);
+      if (!statSync(realBase).isDirectory()) continue;
+      if (!isWithinRoot(realWorkspace, realBase)) continue;
+    } catch {
+      continue;
+    }
+
+    let children;
+    try {
+      children = readdirSync(realBase, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+
+    for (const child of children) {
+      if (discovered.length >= MAX_WORKSPACE_SKILLS) break;
+      if (child.name.startsWith('.')) continue;
+      if (!child.isDirectory() && !child.isSymbolicLink()) continue;
+      const folder = join(realBase, child.name);
+      try {
+        const realFolder = realpathSync(folder);
+        if (!statSync(realFolder).isDirectory()) continue;
+        // Never allow workspace skill symlinks to escape the bound workspace.
+        if (!isWithinRoot(realWorkspace, realFolder)) continue;
+        const manifestPath = join(realFolder, 'SKILL.md');
+        const realManifest = realpathSync(manifestPath);
+        if (!isWithinRoot(realFolder, realManifest)) continue;
+        if (seenManifestPaths.has(realManifest)) continue;
+
+        const { text: content } = readBoundedUtf8File(realManifest, realFolder, MAX_SKILL_MANIFEST_BYTES);
+        if (!content.trim()) continue;
+        const meta = extractSkillMetadata(content, realFolder);
+        const slug = slugifySkillName(child.name || meta.name);
+        if (seenSlugs.has(slug)) continue;
+
+        seenManifestPaths.add(realManifest);
+        seenSlugs.add(slug);
+
+        const idHash = createHash('sha256').update(realManifest).digest('hex').slice(0, 12);
+        const contentDigest = createHash('sha256').update(content).digest('hex');
+        const manifestStat = statSync(realManifest);
+        const companionFiles = listSkillCompanionFiles(realFolder);
+
+        discovered.push({
+          id: `${WORKSPACE_SKILL_ID_PREFIX}${idHash}`,
+          slug,
+          name: meta.name,
+          ...(meta.description ? { description: meta.description } : {}),
+          path: realManifest,
+          root: realFolder,
+          origin: 'workspace',
+          sourceLabel: src.sourceLabel,
+          contentDigest,
+          fileCount: companionFiles.length + 1,
+          updatedAt: Math.round(manifestStat.mtimeMs),
+        });
+      } catch {
+        // Ignore unreadable or non-conforming folders.
+      }
+    }
+  }
+
+  discovered.sort((a, b) => a.name.localeCompare(b.name));
+  workspaceSkillCache.set(realWorkspace, { signature, skills: discovered });
+  if (workspaceSkillCache.size > 64) {
+    const oldestKey = workspaceSkillCache.keys().next().value;
+    if (oldestKey) workspaceSkillCache.delete(oldestKey);
+  }
+  return discovered;
+}
+
+export function defaultSharedHomeSkillsDir(homeDir = homedir()): string {
+  return join(homeDir, '.agents', 'skills');
+}
+
+/**
+ * Safely copies a skill folder one-way into `<sharedHomeDir>/<slug>/`
+ * (default `~/.agents/skills/<slug>/`) so external CLIs can reuse it on demand.
+ * Never follows symlinks and rejects unsafe or sensitive files.
+ */
+export function exportSkillDirectoryToSharedHome(params: {
+  sourceRoot: string;
+  slug: string;
+  sharedHomeDir?: string;
+  overwrite?: boolean;
+}): { targetDir: string; manifestPath: string; fileCount: number; slug: string } {
+  const safeSlug = slugifySkillName(params.slug);
+  const sharedBase = params.sharedHomeDir ?? defaultSharedHomeSkillsDir();
+  mkdirSync(sharedBase, { recursive: true, mode: 0o700 });
+  const realSharedBase = realpathSync(sharedBase);
+  const targetDir = resolve(realSharedBase, safeSlug);
+  if (!isWithinRoot(realSharedBase, targetDir) || targetDir === realSharedBase) {
+    throw new HostError('SKILL_FILE_FORBIDDEN', { slug: safeSlug });
+  }
+
+  let realSourceRoot: string;
+  try {
+    realSourceRoot = realpathSync(params.sourceRoot);
+    if (!statSync(realSourceRoot).isDirectory()) throw new HostError('RESOURCE_UNREADABLE');
+  } catch (err) {
+    if (err instanceof HostError) throw err;
+    throw new HostError('RESOURCE_UNREADABLE');
+  }
+
+  // Prevent exporting a directory onto itself.
+  if (existsSync(targetDir)) {
+    try {
+      if (realpathSync(targetDir) === realSourceRoot) {
+        return {
+          targetDir,
+          manifestPath: join(targetDir, 'SKILL.md'),
+          fileCount: listSkillCompanionFiles(realSourceRoot).length + 1,
+          slug: safeSlug,
+        };
+      }
+    } catch {
+      // Fall through to overwrite check.
+    }
+    if (!params.overwrite) {
+      throw new HostError('SKILL_EXPORT_EXISTS', { slug: safeSlug, targetPath: targetDir });
+    }
+  }
+
+  const manifestSource = join(realSourceRoot, 'SKILL.md');
+  const { text: manifestText } = readBoundedUtf8File(manifestSource, realSourceRoot, MAX_SKILL_MANIFEST_BYTES);
+  if (!manifestText.trim()) throw new HostError('SKILL_MANIFEST_REQUIRED');
+
+  const companionRelPaths = listSkillCompanionFiles(realSourceRoot);
+  const filesToCopy: Array<{ relPath: string; bytes: Buffer; executable: boolean }> = [
+    { relPath: 'SKILL.md', bytes: Buffer.from(manifestText, 'utf8'), executable: false },
+  ];
+
+  let totalBytes = Buffer.byteLength(manifestText, 'utf8');
+  for (const relPath of companionRelPaths) {
+    if (isUnsafeSkillArchivePath(relPath)) continue;
+    const srcPath = resolve(realSourceRoot, relPath);
+    if (!isWithinRoot(realSourceRoot, srcPath)) continue;
+    const info = lstatSync(srcPath);
+    if (info.isSymbolicLink() || !info.isFile()) continue;
+    totalBytes += info.size;
+    if (totalBytes > 10 * 1024 * 1024) {
+      throw new HostError('RESOURCE_TOO_LARGE', { maxBytes: 10 * 1024 * 1024 });
+    }
+    filesToCopy.push({
+      relPath,
+      bytes: readFileSync(srcPath),
+      executable: Boolean(info.mode & 0o111),
+    });
+  }
+
+  if (existsSync(targetDir)) {
+    rmSync(targetDir, { recursive: true, force: true });
+  }
+  mkdirSync(targetDir, { recursive: true, mode: 0o700 });
+  const realTargetDir = realpathSync(targetDir);
+  if (!isWithinRoot(realSharedBase, realTargetDir)) {
+    throw new HostError('SKILL_FILE_FORBIDDEN', { slug: safeSlug });
+  }
+
+  for (const item of filesToCopy) {
+    const dest = resolve(realTargetDir, item.relPath);
+    if (!isWithinRoot(realTargetDir, dest)) {
+      throw new HostError('SKILL_FILE_FORBIDDEN', { path: item.relPath });
+    }
+    mkdirSync(dirname(dest), { recursive: true, mode: 0o700 });
+    writeFileSync(dest, item.bytes);
+    if (item.executable) {
+      try {
+        chmodSync(dest, 0o755);
+      } catch {
+        // Best-effort on non-POSIX filesystems.
+      }
+    }
+  }
+
+  return {
+    targetDir: realTargetDir,
+    manifestPath: join(realTargetDir, 'SKILL.md'),
+    fileCount: filesToCopy.length,
+    slug: safeSlug,
+  };
+}

@@ -12,6 +12,7 @@ import { AntigravityConnect } from './AntigravityConnect';
 import { ClaudeConnect } from './ClaudeConnect';
 import { CodexConnect } from './CodexConnect';
 import { DeepSeekHarnessConnect } from './DeepSeekHarnessConnect';
+import { ExternalHarnessImportBanner } from './ExternalHarnessImportBanner';
 import { AcpPluginConnect, OpenCodeConnect } from './HarnessConnect';
 import { OAuthConnect } from './OAuthConnect';
 import { presetLabel, ProviderEndpointForm } from './ProviderEndpointForm';
@@ -334,6 +335,7 @@ export function ProviderWizard(props: {
             {t('desktop.base.back')}
           </button>
           <AntigravityConnect onClose={props.onClose} />
+          <ExternalHarnessImportBanner onNavigate={props.onClose} />
         </Match>
 
         <Match when={active() === 'opencode'}>
@@ -342,6 +344,7 @@ export function ProviderWizard(props: {
             {t('desktop.base.back')}
           </button>
           <OpenCodeConnect onClose={props.onClose} />
+          <ExternalHarnessImportBanner onNavigate={props.onClose} />
         </Match>
 
         <Match when={active() === 'deepseek-harness'}>
@@ -350,6 +353,7 @@ export function ProviderWizard(props: {
             {t('desktop.base.back')}
           </button>
           <DeepSeekHarnessConnect onClose={props.onClose} />
+          <ExternalHarnessImportBanner onNavigate={props.onClose} />
         </Match>
 
         <Match when={active() === 'acp-registry'}>
@@ -362,6 +366,7 @@ export function ProviderWizard(props: {
             onConnected={props.onConnected}
             onSwitchCustom={() => setActive('acp-plugin')}
           />
+          <ExternalHarnessImportBanner onNavigate={props.onClose} />
         </Match>
 
         <Match when={active() === 'acp-plugin'}>
@@ -370,6 +375,7 @@ export function ProviderWizard(props: {
             {t('desktop.base.back')}
           </button>
           <AcpPluginConnect onClose={props.onClose} />
+          <ExternalHarnessImportBanner onNavigate={props.onClose} />
         </Match>
 
         <Match when={active()}>
@@ -425,10 +431,12 @@ export function ProviderWizard(props: {
 
             <Match when={activePreset()?.id === 'openai-api' && !useApiKey() && useCodexCli()}>
               <CodexConnect onClose={props.onClose} onApi={() => setUseApiKey(true)} />
+              <ExternalHarnessImportBanner onNavigate={props.onClose} />
             </Match>
 
             <Match when={activePreset()?.id === 'anthropic-api' && !useApiKey()}>
               <ClaudeConnect onClose={props.onClose} onApi={() => setUseApiKey(true)} />
+              <ExternalHarnessImportBanner onNavigate={props.onClose} />
             </Match>
 
             <Match when={activePreset() && activeOAuth() && !useApiKey()}>

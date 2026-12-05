@@ -155,7 +155,7 @@ export const enDesktopSettingsCapabilities = defineMessages('desktop.settingsCap
   'desktop.settingsCapabilities.progressive': 'Progressive',
   'desktop.settingsCapabilities.proxyUrlOptional': 'Proxy URL (optional)',
   'desktop.settingsCapabilities.readOnlyScanOfAgents':
-    'Read-only scan of ~/.agents/skills and ~/.claude/skills. Skills are never enabled until imported and bound.',
+    'Read-only scan of ~/.agents/skills, ~/.claude/skills, ~/.codex/skills, ~/.cursor/skills, ~/.config/opencode/skills, ~/.gemini/skills, and ~/.dsh/skills.',
   'desktop.settingsCapabilities.reconnect': 'Reconnect',
   'desktop.settingsCapabilities.refresh': 'Refresh',
   'desktop.settingsCapabilities.registry': 'Registry',
@@ -226,7 +226,7 @@ export const enDesktopSettingsCapabilities = defineMessages('desktop.settingsCap
   'desktop.settingsCapabilities.alreadyConnectedAs': 'Already connected ({name})',
   'desktop.settingsCapabilities.secretKeysCount': '{count} secret(s)',
   'desktop.settingsCapabilities.noLocalCliMcpFound':
-    'No importable MCP servers found in ~/.claude.json, ~/.cursor/mcp.json, or ~/.codex/config.toml.',
+    'No importable MCP servers found in Claude Code, Claude Desktop, Cursor, Codex, OpenCode, Gemini, or workspace .mcp.json configs.',
   'desktop.settingsCapabilities.exportRedactedNote':
     'Secret headers and secret environment variables are replaced with empty placeholders and never exported.',
   'desktop.settingsCapabilities.copyJson': 'Copy JSON',
@@ -277,4 +277,26 @@ export const enDesktopSettingsCapabilities = defineMessages('desktop.settingsCap
   'desktop.settingsCapabilities.skillNeedsAttention': 'Needs check',
   'desktop.settingsCapabilities.skillCopyPath': 'Copy path',
   'desktop.settingsCapabilities.skillPathCopied': 'Path copied',
+  'desktop.settingsCapabilities.importZip': 'Import ZIP',
+  'desktop.settingsCapabilities.installSkillFromZip': 'Install skill from ZIP',
+  'desktop.settingsCapabilities.zipArchivePath': 'ZIP archive path',
+  'desktop.settingsCapabilities.zipContainsScriptsWarning':
+    'This archive includes {count} script file(s). Review the contents before installing.',
+  'desktop.settingsCapabilities.zipConfirmScripts': 'I reviewed the script files and want to install this skill',
+  'desktop.settingsCapabilities.sharedHomeSyncTitle': 'Auto-sync ~/.agents/skills (read-only)',
+  'desktop.settingsCapabilities.sharedHomeSyncActive': 'Syncing {count} skill(s) from ~/.agents/skills (read-only)',
+  'desktop.settingsCapabilities.sharedHomeSyncHint':
+    'Automatically mirrors skills from ~/.agents/skills without modifying files on disk.',
+  'desktop.settingsCapabilities.skillOriginManaged': 'TideHand managed',
+  'desktop.settingsCapabilities.skillOriginSharedHome': '~/.agents/skills',
+  'desktop.settingsCapabilities.skillOriginLinked': 'Local folder',
+  'desktop.settingsCapabilities.skillOriginWorkspace': 'Workspace',
+  'desktop.settingsCapabilities.skillFilesCount': '{count} companion files',
+  'desktop.settingsCapabilities.skillCompanionFiles': 'Companion files',
+  'desktop.settingsCapabilities.skillViewDetails': 'View details',
+  'desktop.settingsCapabilities.exportToSharedHome': 'Export to ~/.agents/skills',
+  'desktop.settingsCapabilities.skillExported': 'Exported to ~/.agents/skills',
+  'desktop.settingsCapabilities.exportOverwritePrompt':
+    '"{name}" already exists in ~/.agents/skills. Replace the existing directory with this skill?',
+  'desktop.settingsCapabilities.overwriteExport': 'Overwrite',
 });

@@ -40,6 +40,7 @@ import {
   readSkillArchive,
   type SkillPackageContent,
 } from './skill-package';
+import { isWorkspaceSkillId, listSkillCompanionFiles, readBoundedSkillCompanionFile } from './skill-files';
 import { checkExecutor, readBoundedFile, within, type createSkills } from './skills';
 import { defineBuiltinTool, parseToolArguments, type BuiltinToolSpec } from './tool-registry';
 import { isSensitiveWorkspacePath } from './turn-changes';
@@ -150,7 +151,19 @@ export const updateSkillSchema = z.strictObject({
 });
 
 export const readSkillSchema = z.strictObject({
-  skillId: z.string().trim().min(1).max(200).describe('Existing Skill ID to inspect.'),
+  skillId: z.string().trim().min(1).max(200).describe('Existing Skill ID (global or ws:* workspace skill) to inspect.'),
+});
+
+export const readSkillFileSchema = z.strictObject({
+  skillId: z.string().trim().min(1).max(200).describe('Skill ID returned in the skill catalog or read_skill.'),
+  path: z
+    .string()
+    .trim()
+    .min(1)
+    .max(300)
+    .describe('Relative path to a companion file inside the skill directory (e.g. "references/api.md").'),
+  startLine: z.number().int().min(1).optional().describe('Optional 1-based start line for reading a slice.'),
+  endLine: z.number().int().min(1).optional().describe('Optional 1-based inclusive end line for reading a slice.'),
 });
 
 export const bindSkillSchema = z.strictObject({
@@ -196,9 +209,23 @@ export const UPDATE_SKILL_SPEC: BuiltinToolSpec = defineBuiltinTool({
 export const READ_SKILL_SPEC: BuiltinToolSpec = defineBuiltinTool({
   name: 'read_skill',
   domain: 'settings',
-  description: 'Read metadata, current bindings, and full SKILL.md text of an existing local Skill (read-only).',
+  description:
+    'Read metadata, companion file inventory, current bindings, and full SKILL.md text of an active local or workspace Skill (read-only).',
   searchAlias: 'read_skill get_skill inspect_skill 查看技能 读取技能',
   schema: readSkillSchema,
+  annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  approvalTier: 'L0_auto',
+  exposure: 'deferred',
+});
+
+export const READ_SKILL_FILE_SPEC: BuiltinToolSpec = defineBuiltinTool({
+  name: 'read_skill_file',
+  domain: 'settings',
+  description:
+    'Read a UTF-8 companion reference/template/script file inside an active local or workspace Skill directory (read-only, bounded to 64 KB).',
+  guidance: 'Call read_skill first to see the available relative companion file paths in `files`.',
+  searchAlias: 'read_skill_file skill_file skill_reference 读取技能文件 技能参考文档',
+  schema: readSkillFileSchema,
   annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   approvalTier: 'L0_auto',
   exposure: 'deferred',
@@ -221,6 +248,7 @@ export const SKILL_LIFECYCLE_TOOL_SPECS: readonly BuiltinToolSpec[] = [
   CREATE_SKILL_SPEC,
   UPDATE_SKILL_SPEC,
   READ_SKILL_SPEC,
+  READ_SKILL_FILE_SPEC,
   BIND_SKILL_SPEC,
 ];
 
@@ -371,18 +399,51 @@ export async function executeSkillLifecycleTool(deps: ExecuteSkillLifecycleDeps)
       throw new HostError('TOOL_NOT_AVAILABLE', { toolName: name });
     }
     const parsed = parseToolArguments(name, readSkillSchema, input, READ_SKILL_SPEC.inputSchema);
+    const isInteractiveOwnerBot =
+      run.request.executor.kind === 'bot' && run.request.trigger === 'bot_message' && !nonOwnerRun;
+
+    if (isWorkspaceSkillId(parsed.skillId)) {
+      const resolved = skills.resolveSkillForExecutor(parsed.skillId, run.request.executor);
+      if (!resolved) {
+        throw new HostError('SKILL_NOT_FOUND', { skillId: parsed.skillId });
+      }
+      if (!isInteractiveOwnerBot && skills.isOptedOut(run.request.executor, resolved.id)) {
+        throw new HostError('SKILL_UNAVAILABLE', { skillId: resolved.id, reason: 'SKILL_OPTED_OUT' });
+      }
+      intent();
+      return {
+        skill: {
+          id: resolved.id,
+          version: resolved.version,
+          name: resolved.name,
+          origin: 'workspace',
+          sourceLabel: resolved.sourceLabel,
+          enabled: true,
+          status: 'ready',
+          managed: false,
+          activeForCurrentExecutor: !skills.isOptedOut(run.request.executor, resolved.id),
+          files: resolved.files,
+          ...(resolved.files.length > 0
+            ? { companionHint: 'Use read_skill_file({ skillId, path }) to inspect companion files listed in `files`.' }
+            : {}),
+          content: resolved.content,
+        },
+      };
+    }
+
     const skill = store.get<StoredSkill>('skills', parsed.skillId);
     if (!skill || skill.status === 'removed') {
       throw new HostError('SKILL_NOT_FOUND', { skillId: parsed.skillId });
     }
-    const isInteractiveOwnerBot =
-      run.request.executor.kind === 'bot' && run.request.trigger === 'bot_message' && !nonOwnerRun;
     if (!isInteractiveOwnerBot) {
       if (!skill.enabled || skills.isOptedOut(run.request.executor, skill.id)) {
         throw new HostError('SKILL_UNAVAILABLE', { skillId: skill.id, reason: 'SKILL_OPTED_OUT' });
       }
     }
     const content = readBoundedFile(skill.path, skill.root, MAX_SKILL_MD_BYTES);
+    const companionFiles = listSkillCompanionFiles(skill.root);
+    const managed = isManagedSkillPath(skill.path, dataRoot);
+    const origin = (skill as StoredSkill & { origin?: string }).origin ?? (managed ? 'managed' : 'linked');
     const topologyMeta = isInteractiveOwnerBot
       ? {
           bindings: store
@@ -401,14 +462,50 @@ export async function executeSkillLifecycleTool(deps: ExecuteSkillLifecycleDeps)
         id: skill.id,
         version: skill.version,
         name: skill.name,
+        origin,
         enabled: skill.enabled,
         status: skill.status,
-        managed: isManagedSkillPath(skill.path, dataRoot),
+        managed,
         ...(skill.sourceUrl ? { sourceUrl: skill.sourceUrl } : {}),
         ...topologyMeta,
         activeForCurrentExecutor: skill.enabled && !skills.isOptedOut(run.request.executor, skill.id),
+        files: companionFiles,
+        ...(companionFiles.length > 0
+          ? { companionHint: 'Use read_skill_file({ skillId, path }) to inspect companion files listed in `files`.' }
+          : {}),
         content,
       },
+    };
+  }
+
+  // -------------------------------------------------------------------------
+  // read_skill_file (L0 read-only; bounded companion file reader inside skill.root)
+  // -------------------------------------------------------------------------
+  if (name === READ_SKILL_FILE_SPEC.name) {
+    // SEC-03: Non-owner principals may never read host or workspace skill companion files.
+    if (nonOwnerRun) {
+      throw new HostError('TOOL_NOT_AVAILABLE', { toolName: name });
+    }
+    const parsed = parseToolArguments(name, readSkillFileSchema, input, READ_SKILL_FILE_SPEC.inputSchema);
+    const isInteractiveOwnerBot =
+      run.request.executor.kind === 'bot' && run.request.trigger === 'bot_message' && !nonOwnerRun;
+    const resolved = skills.resolveSkillForExecutor(parsed.skillId, run.request.executor);
+    if (!resolved) {
+      throw new HostError('SKILL_NOT_FOUND', { skillId: parsed.skillId });
+    }
+    if (!isInteractiveOwnerBot && (!resolved.enabled || skills.isOptedOut(run.request.executor, resolved.id))) {
+      throw new HostError('SKILL_UNAVAILABLE', { skillId: resolved.id, reason: 'SKILL_OPTED_OUT' });
+    }
+    const readResult = readBoundedSkillCompanionFile(resolved.root, parsed.path, {
+      ...(parsed.startLine !== undefined ? { startLine: parsed.startLine } : {}),
+      ...(parsed.endLine !== undefined ? { endLine: parsed.endLine } : {}),
+    });
+    intent();
+    return {
+      skillId: resolved.id,
+      skillName: resolved.name,
+      origin: resolved.origin,
+      ...readResult,
     };
   }
 

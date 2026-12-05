@@ -13,12 +13,55 @@ export interface Skill {
   id: string;
   version: number;
   name: string;
+  slug?: string;
   description?: string;
   path: string;
+  origin?: 'managed' | 'linked' | 'shared_home' | 'workspace';
+  sourceLabel?: string;
+  sourceUrl?: string;
+  fileCount?: number;
+  active?: boolean;
+  readonly?: boolean;
   enabled: boolean;
   status: string;
   bindings: ObjectRef[];
   optOuts?: ObjectRef[];
+}
+
+export interface ExecutorSkillsPayload {
+  globalSkills: Skill[];
+  workspaceSkills: Skill[];
+}
+
+export interface SkillSyncSettings {
+  sharedHomeSync: boolean;
+  sharedHomeDir: string;
+  syncedCount: number;
+}
+
+export interface SkillDetail {
+  id: string;
+  version: number;
+  name: string;
+  description?: string;
+  path: string;
+  origin: 'managed' | 'linked' | 'shared_home' | 'workspace';
+  sourceLabel?: string;
+  sourceUrl?: string;
+  enabled: boolean;
+  status: string;
+  content: string;
+  files: string[];
+}
+
+export interface ZipSkillPreview {
+  slug: string;
+  name: string;
+  description: string;
+  fileNames: string[];
+  scriptFiles: string[];
+  totalBytes: number;
+  contentPreview: string;
 }
 
 export interface DiscoveredSkill {
@@ -82,7 +125,7 @@ export interface RegistryInputFieldHint {
 export interface McpImportPreviewItem {
   key: string;
   name: string;
-  source: 'json' | 'claude' | 'cursor' | 'codex';
+  source: 'json' | 'claude' | 'claude_desktop' | 'cursor' | 'codex' | 'opencode' | 'gemini' | 'workspace';
   sourcePath?: string;
   transport: McpTransportKind;
   url?: string;

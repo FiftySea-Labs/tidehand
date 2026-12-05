@@ -745,6 +745,28 @@ export function createMcp(store: Store, secrets?: DomainSecrets, track?: TrackPr
     return count;
   }
 
+  function collectBoundWorkspacePaths(extra?: unknown): string[] {
+    const seen = new Set<string>();
+    const out: string[] = [];
+    const push = (val: unknown) => {
+      if (typeof val !== 'string') return;
+      const trimmed = val.trim();
+      if (!trimmed || !isAbsolute(trimmed) || seen.has(trimmed)) return;
+      seen.add(trimmed);
+      out.push(trimmed);
+    };
+    if (Array.isArray(extra)) {
+      for (const item of extra.slice(0, 12)) push(item);
+    }
+    for (const bot of store.list<Item & { workspacePath?: string; archived?: boolean }>('bots')) {
+      if (!bot.archived) push(bot.workspacePath);
+    }
+    for (const flow of store.list<Item & { workspacePath?: string; archived?: boolean }>('flows')) {
+      if (!flow.archived) push(flow.workspacePath);
+    }
+    return out.slice(0, 24);
+  }
+
   function listExistingSummaries(): ExistingMcpSummary[] {
     return store
       .list<McpServerRecord>(table)
@@ -1206,7 +1228,11 @@ export function createMcp(store: Store, secrets?: DomainSecrets, track?: TrackPr
 
     'tools.discoverLocalConfigs': (input) => {
       const homeDir = optionalText(input.homeDir, 'homeDir', 1024);
-      const found = discoverLocalCliMcpConfigs(listExistingSummaries(), homeDir ? { homeDir } : undefined);
+      const workspacePaths = collectBoundWorkspacePaths(input.workspacePaths);
+      const found = discoverLocalCliMcpConfigs(listExistingSummaries(), {
+        ...(homeDir ? { homeDir } : {}),
+        ...(workspacePaths.length ? { workspacePaths } : {}),
+      });
       return {
         sourcesScanned: found.sourcesScanned,
         entries: found.entries.map((item) => item.preview),
@@ -1225,7 +1251,11 @@ export function createMcp(store: Store, secrets?: DomainSecrets, track?: TrackPr
         candidates = selectedKeys ? allParsed.filter((item) => selectedKeys.has(item.preview.key)) : allParsed;
       } else if (Array.isArray(input.fromLocalCli)) {
         const homeDir = optionalText(input.homeDir, 'homeDir', 1024);
-        const found = discoverLocalCliMcpConfigs(listExistingSummaries(), homeDir ? { homeDir } : undefined);
+        const workspacePaths = collectBoundWorkspacePaths(input.workspacePaths);
+        const found = discoverLocalCliMcpConfigs(listExistingSummaries(), {
+          ...(homeDir ? { homeDir } : {}),
+          ...(workspacePaths.length ? { workspacePaths } : {}),
+        });
         const requestedPairs = new Set(
           input.fromLocalCli
             .filter((pair): pair is { source: McpImportSource; key: string } =>

@@ -530,4 +530,8 @@ export const enDesktopSettingsModels = defineMessages('desktop.settingsModels', 
   'desktop.settingsModels.acpRegistryConnectedNoModels':
     '{name} is connected, but no models were discovered yet. Configure its API key or environment variables in the connection details and refresh.',
   'desktop.settingsModels.acpRegistryOpenConnection': 'Open connection settings',
+  'desktop.settingsModels.harnessIsolationNotice':
+    'External harnesses run in an isolated environment and only see TideHand-managed Skills and MCP tools (plus bound workspace skills).',
+  'desktop.settingsModels.harnessImportSkillsLink': 'Import {count} local skill(s)',
+  'desktop.settingsModels.harnessImportMcpsLink': 'Import {count} local MCP server(s)',
 });

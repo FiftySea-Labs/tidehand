@@ -1,20 +1,26 @@
+import { randomUUID } from 'node:crypto';
 import {
+  chmodSync,
   constants,
   closeSync,
+  existsSync,
   fstatSync,
   lstatSync,
   mkdirSync,
   openSync,
   readdirSync,
+  readFileSync,
   readSync,
   realpathSync,
+  renameSync,
+  rmSync,
   statSync,
   watch,
   writeFileSync,
   type FSWatcher,
 } from 'node:fs';
 import { homedir } from 'node:os';
-import { basename, dirname, isAbsolute, join, relative } from 'node:path';
+import { basename, dirname, extname, isAbsolute, join, relative, resolve } from 'node:path';
 import {
   HostError,
   type Data,
@@ -28,7 +34,28 @@ import {
 import { isOwnerPolicy, resolveRunPrincipalId, type RemoteAclStore } from '../remote/acl';
 import { bool, digest, id, object, optionalText, text, version } from './common';
 import type { Flows, FlowSkill } from './flows';
-import { fetchRemoteSkillPreview, resolveRuntimeFetch, type SkillRegistrySource } from './skill-registry';
+import {
+  defaultSharedHomeSkillsDir,
+  discoverWorkspaceSkills,
+  exportSkillDirectoryToSharedHome,
+  isWorkspaceSkillId,
+  listSkillCompanionFiles,
+  type SkillOrigin,
+  type WorkspaceSkillEntry,
+} from './skill-files';
+import {
+  inspectSkillPackage,
+  isZipMagic,
+  MAX_SKILL_ARCHIVE_BYTES,
+  readSkillArchive,
+  slugifySkillName,
+} from './skill-package';
+import {
+  fetchGitHubSkillCompanionFiles,
+  fetchRemoteSkillPreview,
+  resolveRuntimeFetch,
+  type SkillRegistrySource,
+} from './skill-registry';
 
 const MAX_SKILL_BYTES = 24_000;
 const MAX_REQUIRED_SKILL_CHARS = 16_000;
@@ -87,6 +114,7 @@ type Skill = Item & {
   description?: string;
   path: string;
   root: string;
+  origin?: 'managed' | 'linked' | 'shared_home';
   enabled: boolean;
   status: string;
   contentDigest: string;
@@ -95,6 +123,7 @@ type Skill = Item & {
 };
 type Binding = Item & { skillId: string; executor: ObjectRef; required: boolean };
 type SkillOptOut = Item & { executor: ObjectRef; skillId: string; disabledAt: number };
+type SkillSettingsRow = Item & { sharedHomeSync: boolean; updatedAt: number };
 
 const bindingKey = (skillId: string, executor: ObjectRef) => skillId + ':' + executor.kind + ':' + executor.id;
 const skillOptOutKey = (executor: ObjectRef, skillId: string) => `${executor.kind}:${executor.id}:${skillId}`;
@@ -269,13 +298,16 @@ function description(content: string) {
   return cleaned.length > 160 ? `${cleaned.slice(0, 157).trimEnd()}…` : cleaned;
 }
 
-function discoverLocalSkills(extraDirs: string[], existingPaths: Set<string>, dataRoot?: string) {
-  const home = homedir();
+function discoverLocalSkills(extraDirs: string[], existingPaths: Set<string>, dataRoot?: string, homeDir = homedir()) {
+  const home = homeDir;
   const sources: Array<{ source: string; dir: string }> = [
     { source: '~/.agents/skills', dir: join(home, '.agents', 'skills') },
     { source: '~/.claude/skills', dir: join(home, '.claude', 'skills') },
     { source: '~/.codex/skills', dir: join(home, '.codex', 'skills') },
     { source: '~/.cursor/skills', dir: join(home, '.cursor', 'skills') },
+    { source: '~/.config/opencode/skills', dir: join(home, '.config', 'opencode', 'skills') },
+    { source: '~/.gemini/skills', dir: join(home, '.gemini', 'skills') },
+    { source: '~/.dsh/skills', dir: join(home, '.dsh', 'skills') },
     ...(dataRoot ? [{ source: 'TideHand installed', dir: join(dataRoot, 'skills') }] : []),
     ...extraDirs.map((dir) => ({ source: dir, dir })),
   ];
@@ -332,17 +364,235 @@ export interface CreateSkillsOptions {
   fetchImpl?: typeof fetch;
   watchEnabled?: boolean;
   onHotReload?: (skillId: string) => void;
+  /** Optional override for `~/.agents/skills` (used in tests). */
+  sharedHomeDir?: string;
+  /** Optional home directory override for local discovery (used in tests). */
+  homeDir?: string;
 }
 
 export function createSkills(store: Store, flows: Flows, options?: CreateSkillsOptions) {
   const skills = 'skills';
   const bound = 'capability_refs';
   const optOutsTable = 'skill_optouts';
+  const settingsTable = 'skill_settings';
   const _fetchImpl = options?.fetchImpl ?? fetch;
   const watchEnabled = options?.watchEnabled !== false;
+  const sharedHomeDir = options?.sharedHomeDir ?? defaultSharedHomeSkillsDir(options?.homeDir ?? homedir());
   const watchers = new Map<string, FSWatcher>();
   const debounceTimers = new Map<string, ReturnType<typeof setTimeout>>();
   const startupTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  let sharedHomeWatcher: FSWatcher | undefined;
+  let sharedHomeDebounce: ReturnType<typeof setTimeout> | undefined;
+
+  function resolveOrigin(skill: Skill): 'managed' | 'linked' | 'shared_home' {
+    if (skill.origin === 'shared_home') return 'shared_home';
+    if (skill.origin === 'managed') return 'managed';
+    if (options?.dataRoot) {
+      try {
+        const base = join(options.dataRoot, 'skills');
+        if (existsSync(base) && within(realpathSync(base), realpathSync(skill.path))) {
+          return 'managed';
+        }
+      } catch {
+        // Fall through to linked.
+      }
+    }
+    return 'linked';
+  }
+
+  function resolveExecutorWorkspacePath(executor: ObjectRef): string | undefined {
+    const tableName = executor.kind === 'bot' ? 'bots' : 'flows';
+    const row = store.get<Item & { workspacePath?: string }>(tableName, executor.id);
+    if (!row || typeof row.workspacePath !== 'string' || !row.workspacePath.trim()) return undefined;
+    return row.workspacePath.trim();
+  }
+
+  function workspaceSkillsFor(executor: ObjectRef): WorkspaceSkillEntry[] {
+    const wsPath = resolveExecutorWorkspacePath(executor);
+    if (!wsPath) return [];
+    return discoverWorkspaceSkills(wsPath);
+  }
+
+  function activeWorkspaceSkillsFor(executor: ObjectRef): WorkspaceSkillEntry[] {
+    return workspaceSkillsFor(executor).filter((entry) => !isOptedOut(executor, entry.id));
+  }
+
+  function hasActiveSkillsFor(executor: ObjectRef): boolean {
+    return activeFor(executor).length > 0 || activeWorkspaceSkillsFor(executor).length > 0;
+  }
+
+  function isSharedHomeSyncEnabled(): boolean {
+    return store.get<SkillSettingsRow>(settingsTable, 'default')?.sharedHomeSync === true;
+  }
+
+  function stopSharedHomeWatch() {
+    if (sharedHomeDebounce) {
+      clearTimeout(sharedHomeDebounce);
+      sharedHomeDebounce = undefined;
+    }
+    if (sharedHomeWatcher) {
+      try {
+        sharedHomeWatcher.close();
+      } catch {
+        /* ignore */
+      }
+      sharedHomeWatcher = undefined;
+    }
+  }
+
+  function reconcileSharedHomeSkills() {
+    if (!isSharedHomeSyncEnabled()) {
+      stopSharedHomeWatch();
+      store.transaction(() => {
+        for (const row of store.list<Skill>(skills)) {
+          if (row.origin === 'shared_home' && row.status !== 'removed') {
+            unwatchSkill(row.id);
+            store.put<Skill>(skills, {
+              ...row,
+              enabled: false,
+              status: 'removed',
+              version: row.version + 1,
+              updatedAt: Date.now(),
+            });
+          }
+        }
+      });
+      return;
+    }
+
+    const foundByManifest = new Map<
+      string,
+      { name: string; description?: string; path: string; root: string; content: string }
+    >();
+    try {
+      if (existsSync(sharedHomeDir)) {
+        const realBase = realpathSync(sharedHomeDir);
+        if (statSync(realBase).isDirectory()) {
+          const children = readdirSync(realBase, { withFileTypes: true });
+          for (const child of children) {
+            if (foundByManifest.size >= 120) break;
+            if (child.name.startsWith('.')) continue;
+            if (!child.isDirectory() && !child.isSymbolicLink()) continue;
+            const folder = join(realBase, child.name);
+            try {
+              const realFolder = realpathSync(folder);
+              if (!statSync(realFolder).isDirectory()) continue;
+              const manifestPath = join(realFolder, 'SKILL.md');
+              const content = readBoundedFile(manifestPath, realFolder, MAX_SKILL_BYTES);
+              if (!content.trim()) continue;
+              const realManifest = realpathSync(manifestPath);
+              foundByManifest.set(realManifest, {
+                name: title(content, realFolder),
+                description: description(content),
+                path: realManifest,
+                root: realFolder,
+                content,
+              });
+            } catch {
+              // Ignore folders without a readable SKILL.md manifest.
+            }
+          }
+        }
+      }
+    } catch {
+      // Ignore missing or inaccessible shared home directory.
+    }
+
+    let changed = false;
+    store.transaction(() => {
+      const allRows = store.list<Skill>(skills);
+      const activeByPath = new Map<string, Skill>();
+      for (const row of allRows) {
+        if (row.status !== 'removed') activeByPath.set(row.path, row);
+      }
+
+      for (const [manifestPath, entry] of foundByManifest) {
+        const existing = activeByPath.get(manifestPath);
+        if (existing) {
+          if (existing.origin === 'shared_home') {
+            const nextDigest = digest(entry.content);
+            if (
+              existing.contentDigest !== nextDigest ||
+              existing.name !== entry.name ||
+              existing.description !== entry.description ||
+              existing.status !== 'ready'
+            ) {
+              const updated: Skill = {
+                ...existing,
+                name: entry.name,
+                contentDigest: nextDigest,
+                status: 'ready',
+                version: existing.version + 1,
+                updatedAt: Date.now(),
+              };
+              if (entry.description !== undefined) updated.description = entry.description;
+              else delete updated.description;
+              store.put<Skill>(skills, updated);
+              watchSkill(updated);
+              changed = true;
+            }
+          }
+          continue;
+        }
+        const saved = store.put<Skill>(skills, {
+          id: id(),
+          version: 1,
+          name: entry.name,
+          ...(entry.description !== undefined ? { description: entry.description } : {}),
+          path: entry.path,
+          root: entry.root,
+          origin: 'shared_home',
+          enabled: true,
+          status: 'ready',
+          updatedAt: Date.now(),
+          contentDigest: digest(entry.content),
+        });
+        watchSkill(saved);
+        changed = true;
+      }
+
+      for (const row of allRows) {
+        if (row.origin === 'shared_home' && row.status !== 'removed' && !foundByManifest.has(row.path)) {
+          unwatchSkill(row.id);
+          for (const opt of store.list<SkillOptOut>(optOutsTable)) {
+            if (opt.skillId === row.id) store.remove(optOutsTable, opt.id);
+          }
+          store.put<Skill>(skills, {
+            ...row,
+            enabled: false,
+            status: 'removed',
+            version: row.version + 1,
+            updatedAt: Date.now(),
+          });
+          changed = true;
+        }
+      }
+    });
+
+    if (changed) {
+      options?.onHotReload?.('shared_home');
+    }
+    startSharedHomeWatch();
+  }
+
+  function startSharedHomeWatch() {
+    if (!watchEnabled || !isSharedHomeSyncEnabled() || sharedHomeWatcher) return;
+    if (!existsSync(sharedHomeDir)) return;
+    try {
+      const watcher = watch(sharedHomeDir, () => {
+        if (sharedHomeDebounce) clearTimeout(sharedHomeDebounce);
+        sharedHomeDebounce = setTimeout(() => {
+          sharedHomeDebounce = undefined;
+          reconcileSharedHomeSkills();
+        }, 250);
+        sharedHomeDebounce.unref();
+      });
+      watcher.on('error', () => stopSharedHomeWatch());
+      sharedHomeWatcher = watcher;
+    } catch {
+      // Directory watching may be unsupported on some virtual filesystems.
+    }
+  }
 
   const get = (skillId: string) => {
     const skill = store.get<Skill>(skills, skillId);
@@ -469,12 +719,32 @@ export function createSkills(store: Store, flows: Flows, options?: CreateSkillsO
   for (const row of store.list<Skill>(skills)) {
     if (row.enabled && row.status !== 'removed') watchSkill(row);
   }
+  if (isSharedHomeSyncEnabled()) {
+    reconcileSharedHomeSkills();
+  }
 
   function bind(input: Data, attaching: boolean) {
     return store.transaction(() => {
       const executor = executorRef(input.executor);
       checkExecutor(store, executor);
-      const skill = get(text(input.skillId ?? input.id, 'skillId', 200));
+      const requestedId = text(input.skillId ?? input.id, 'skillId', 200);
+      if (isWorkspaceSkillId(requestedId)) {
+        const wsSkill = workspaceSkillsFor(executor).find((entry) => entry.id === requestedId);
+        if (!wsSkill) throw new HostError('SKILL_NOT_FOUND');
+        const optKey = skillOptOutKey(executor, wsSkill.id);
+        if (attaching) {
+          store.remove(optOutsTable, optKey);
+        } else {
+          store.put<SkillOptOut>(optOutsTable, {
+            id: optKey,
+            executor,
+            skillId: wsSkill.id,
+            disabledAt: Date.now(),
+          });
+        }
+        return { id: optKey, definitionVersion: undefined };
+      }
+      const skill = get(requestedId);
       const key = bindingKey(skill.id, executor);
       const optKey = skillOptOutKey(executor, skill.id);
       const previous = store.get<Binding>(bound, key);
@@ -513,6 +783,124 @@ export function createSkills(store: Store, flows: Flows, options?: CreateSkillsO
     version(row, input.expectedVersion);
     return row;
   };
+  function formatSkillRow(skill: Skill, bindings: Binding[], optOuts: SkillOptOut[]) {
+    const origin = resolveOrigin(skill);
+    const companionCount = skill.status === 'ready' ? listSkillCompanionFiles(skill.root).length : 0;
+    return {
+      ...skill,
+      origin,
+      fileCount: companionCount + 1,
+      bindings: bindings.filter((binding) => binding.skillId === skill.id).map((binding) => binding.executor),
+      optOuts: optOuts.filter((entry) => entry.skillId === skill.id).map((entry) => entry.executor),
+    };
+  }
+
+  function writeCompanionFiles(targetDir: string, files: ReadonlyArray<{ relPath: string; content: string }>) {
+    const realTargetDir = realpathSync(targetDir);
+    for (const file of files) {
+      const dest = resolve(realTargetDir, file.relPath);
+      if (!within(realTargetDir, dest)) continue;
+      mkdirSync(dirname(dest), { recursive: true, mode: 0o700 });
+      const realParent = realpathSync(dirname(dest));
+      if (!within(realTargetDir, realParent)) continue;
+      writeFileSync(dest, file.content, 'utf8');
+    }
+  }
+
+  function readZipPackageFromPath(rawPath: string) {
+    const requested = text(rawPath, 'path', 4096);
+    if (!isAbsolute(requested)) throw new HostError('INVALID_FIELD', { field: 'path' });
+    let realZip: string;
+    try {
+      realZip = realpathSync(requested);
+    } catch {
+      throw new HostError('RESOURCE_UNREADABLE', { field: 'path' });
+    }
+    const info = statSync(realZip);
+    if (!info.isFile()) throw new HostError('SKILL_ARCHIVE_INVALID', { reason: 'Expected a .zip file.' });
+    if (info.size === 0) throw new HostError('SKILL_ARCHIVE_INVALID', { reason: 'Archive file is empty.' });
+    if (info.size > MAX_SKILL_ARCHIVE_BYTES) {
+      throw new HostError('RESOURCE_TOO_LARGE', {
+        maxBytes: MAX_SKILL_ARCHIVE_BYTES,
+        reason: 'Skill archive exceeds maximum allowed size (10 MB).',
+      });
+    }
+    const rawBytes = new Uint8Array(readFileSync(realZip));
+    if (!isZipMagic(rawBytes)) {
+      throw new HostError('SKILL_ARCHIVE_INVALID', { reason: 'File is not a valid ZIP archive.' });
+    }
+    const pkg = readSkillArchive(rawBytes);
+    const fallbackName = basename(realZip, extname(realZip));
+    const inspected = inspectSkillPackage(pkg.files, pkg.executable, fallbackName);
+    return { pkg, inspected };
+  }
+
+  function resolveSkillForExecutor(
+    skillId: string,
+    executor?: ObjectRef,
+  ):
+    | {
+        id: string;
+        version: number;
+        name: string;
+        description?: string;
+        path: string;
+        root: string;
+        origin: SkillOrigin;
+        sourceLabel?: string;
+        sourceUrl?: string;
+        enabled: boolean;
+        status: string;
+        content: string;
+        files: string[];
+      }
+    | undefined {
+    if (isWorkspaceSkillId(skillId)) {
+      if (!executor) return undefined;
+      const wsSkill = workspaceSkillsFor(executor).find((entry) => entry.id === skillId);
+      if (!wsSkill) return undefined;
+      try {
+        const content = readBoundedFile(wsSkill.path, wsSkill.root, MAX_SKILL_BYTES);
+        if (!content.trim()) return undefined;
+        return {
+          id: wsSkill.id,
+          version: 1,
+          name: wsSkill.name,
+          ...(wsSkill.description ? { description: wsSkill.description } : {}),
+          path: wsSkill.path,
+          root: wsSkill.root,
+          origin: 'workspace',
+          sourceLabel: wsSkill.sourceLabel,
+          enabled: true,
+          status: 'ready',
+          content,
+          files: listSkillCompanionFiles(wsSkill.root),
+        };
+      } catch {
+        return undefined;
+      }
+    }
+
+    const row = store.get<Skill>(skills, skillId);
+    if (!row || row.status === 'removed') return undefined;
+    const snap = refresh(row);
+    if (!snap.content) return undefined;
+    return {
+      id: snap.skill.id,
+      version: snap.skill.version,
+      name: snap.skill.name,
+      ...(snap.skill.description ? { description: snap.skill.description } : {}),
+      path: snap.skill.path,
+      root: snap.skill.root,
+      origin: resolveOrigin(snap.skill),
+      ...(snap.skill.sourceUrl ? { sourceUrl: snap.skill.sourceUrl } : {}),
+      enabled: snap.skill.enabled,
+      status: snap.skill.status,
+      content: snap.content,
+      files: listSkillCompanionFiles(snap.skill.root),
+    };
+  }
+
   const handlers: Handlers = {
     'skills.list': () => {
       const bindings = store.list<Binding>(bound);
@@ -520,11 +908,168 @@ export function createSkills(store: Store, flows: Flows, options?: CreateSkillsO
       return store
         .list<Skill>(skills)
         .filter((row) => row.status !== 'removed')
+        .map((skill) => formatSkillRow(skill, bindings, optOuts));
+    },
+    'skills.listForExecutor': (input) => {
+      const executor = executorRef(input.executor);
+      checkExecutor(store, executor);
+      const bindings = store.list<Binding>(bound);
+      const optOuts = store.list<SkillOptOut>(optOutsTable);
+      const globalSkills = store
+        .list<Skill>(skills)
+        .filter((row) => row.enabled && row.status === 'ready')
         .map((skill) => ({
-          ...skill,
-          bindings: bindings.filter((binding) => binding.skillId === skill.id).map((binding) => binding.executor),
-          optOuts: optOuts.filter((entry) => entry.skillId === skill.id).map((entry) => entry.executor),
+          ...formatSkillRow(skill, bindings, optOuts),
+          active: !isOptedOut(executor, skill.id),
         }));
+      const workspaceSkills = workspaceSkillsFor(executor).map((entry) => ({
+        ...entry,
+        enabled: true,
+        status: 'ready',
+        readonly: true,
+        active: !isOptedOut(executor, entry.id),
+      }));
+      return { globalSkills, workspaceSkills };
+    },
+    'skills.inspect': (input) => {
+      const skillId = text(input.id ?? input.skillId, 'skillId', 200);
+      const executor = input.executor && typeof input.executor === 'object' ? executorRef(input.executor) : undefined;
+      const resolved = resolveSkillForExecutor(skillId, executor);
+      if (!resolved) throw new HostError('SKILL_NOT_FOUND');
+      return resolved;
+    },
+    'skills.getSyncSettings': () => {
+      const sharedHomeSync = isSharedHomeSyncEnabled();
+      const syncedCount = store
+        .list<Skill>(skills)
+        .filter((row) => row.origin === 'shared_home' && row.status !== 'removed').length;
+      return {
+        sharedHomeSync,
+        sharedHomeDir,
+        syncedCount,
+      };
+    },
+    'skills.setSyncSettings': (input) => {
+      const sharedHomeSync = bool(input.sharedHomeSync, 'sharedHomeSync');
+      store.put<SkillSettingsRow>(settingsTable, {
+        id: 'default',
+        sharedHomeSync,
+        updatedAt: Date.now(),
+      });
+      reconcileSharedHomeSkills();
+      const syncedCount = store
+        .list<Skill>(skills)
+        .filter((row) => row.origin === 'shared_home' && row.status !== 'removed').length;
+      return {
+        sharedHomeSync,
+        sharedHomeDir,
+        syncedCount,
+      };
+    },
+    'skills.exportToSharedHome': (input) => {
+      const skill = get(text(input.id ?? input.skillId, 'skillId', 200));
+      if (skill.status === 'removed') throw new HostError('SKILL_NOT_FOUND');
+      const overwrite = input.overwrite === true;
+      const slug = optionalText(input.slug, 'slug', 64) ?? slugifySkillName(basename(skill.root) || skill.name);
+      return exportSkillDirectoryToSharedHome({
+        sourceRoot: skill.root,
+        slug,
+        sharedHomeDir,
+        overwrite,
+      });
+    },
+    'skills.previewZip': (input) => {
+      const { inspected } = readZipPackageFromPath(text(input.path, 'path', 4096));
+      return {
+        slug: inspected.slug,
+        name: inspected.name,
+        description: inspected.description,
+        fileNames: inspected.fileNames,
+        scriptFiles: inspected.scriptFiles,
+        totalBytes: inspected.totalBytes,
+        contentPreview: inspected.skillMd.slice(0, 1_500),
+      };
+    },
+    'skills.installFromZip': (input) => {
+      if (!options?.dataRoot) throw new HostError('STORAGE_UNAVAILABLE');
+      const { pkg, inspected } = readZipPackageFromPath(text(input.path, 'path', 4096));
+      if (inspected.scriptFiles.length > 0 && input.confirmScripts !== true) {
+        throw new HostError('SKILL_SCRIPTS_CONFIRM_REQUIRED', {
+          scriptFiles: inspected.scriptFiles.slice(0, 20),
+        });
+      }
+      const slug = slugifySkillName(optionalText(input.slug, 'slug', 64) ?? inspected.slug);
+      const displayName = optionalText(input.name, 'name', 120) ?? inspected.name;
+      const skillsBase = join(options.dataRoot, 'skills');
+      mkdirSync(skillsBase, { recursive: true, mode: 0o700 });
+      const realBase = realpathSync(skillsBase);
+      const targetDir = resolve(realBase, slug);
+      if (!within(realBase, targetDir) || targetDir === realBase) {
+        throw new HostError('SKILL_FILE_FORBIDDEN', { slug });
+      }
+      const stagingDir = join(realBase, `.staging-zip-${slug}-${randomUUID()}`);
+      let realTargetDir: string;
+      try {
+        mkdirSync(stagingDir, { recursive: true, mode: 0o700 });
+        const realStagingDir = realpathSync(stagingDir);
+        for (const [relPath, fileBytes] of Object.entries(pkg.files)) {
+          const dest = resolve(realStagingDir, relPath);
+          if (!within(realStagingDir, dest)) throw new HostError('SKILL_FILE_FORBIDDEN', { path: relPath });
+          mkdirSync(dirname(dest), { recursive: true, mode: 0o700 });
+          const realParent = realpathSync(dirname(dest));
+          if (!within(realStagingDir, realParent)) throw new HostError('SKILL_FILE_FORBIDDEN', { path: relPath });
+          writeFileSync(dest, fileBytes);
+          if (pkg.executable.has(relPath)) {
+            try {
+              chmodSync(dest, 0o755);
+            } catch {
+              /* ignore on non-POSIX */
+            }
+          }
+        }
+        rmSync(targetDir, { recursive: true, force: true });
+        renameSync(realStagingDir, targetDir);
+        realTargetDir = realpathSync(targetDir);
+      } catch (err) {
+        rmSync(stagingDir, { recursive: true, force: true });
+        throw err;
+      }
+
+      const manifestPath = realpathSync(join(realTargetDir, 'SKILL.md'));
+      return store.transaction(() => {
+        const desc = description(inspected.skillMd);
+        const known = store.list<Skill>(skills).find((row) => row.path === manifestPath && row.status !== 'removed');
+        if (known) {
+          const updated = store.put<Skill>(skills, {
+            ...known,
+            name: displayName,
+            ...(desc !== undefined ? { description: desc } : {}),
+            origin: 'managed',
+            contentDigest: digest(inspected.skillMd),
+            status: 'ready',
+            enabled: true,
+            version: known.version + 1,
+            updatedAt: Date.now(),
+          });
+          watchSkill(updated);
+          return { ...updated, fileCount: inspected.fileNames.length };
+        }
+        const saved = store.put<Skill>(skills, {
+          id: id(),
+          version: 1,
+          name: displayName,
+          ...(desc !== undefined ? { description: desc } : {}),
+          path: manifestPath,
+          root: realTargetDir,
+          origin: 'managed',
+          enabled: true,
+          status: 'ready',
+          updatedAt: Date.now(),
+          contentDigest: digest(inspected.skillMd),
+        });
+        watchSkill(saved);
+        return { ...saved, fileCount: inspected.fileNames.length };
+      });
     },
     'skills.listOptOuts': (input) => {
       const all = store.list<SkillOptOut>(optOutsTable);
@@ -555,7 +1100,7 @@ export function createSkills(store: Store, flows: Flows, options?: CreateSkillsO
           .filter((row) => row.status !== 'removed')
           .map((row) => row.path),
       );
-      return discoverLocalSkills(extra, existingPaths, options?.dataRoot);
+      return discoverLocalSkills(extra, existingPaths, options?.dataRoot, options?.homeDir);
     },
     'skills.add': (input) =>
       store.transaction(() => {
@@ -567,6 +1112,10 @@ export function createSkills(store: Store, flows: Flows, options?: CreateSkillsO
           return updated;
         }
         const desc = description(selected.content);
+        const isManaged =
+          Boolean(options?.dataRoot) &&
+          existsSync(join(options!.dataRoot!, 'skills')) &&
+          within(realpathSync(join(options!.dataRoot!, 'skills')), selected.path);
         const value: Skill = {
           id: id(),
           version: 1,
@@ -574,6 +1123,7 @@ export function createSkills(store: Store, flows: Flows, options?: CreateSkillsO
           ...(desc !== undefined ? { description: desc } : {}),
           path: selected.path,
           root: selected.root,
+          origin: isManaged ? 'managed' : 'linked',
           enabled: true,
           status: 'ready',
           updatedAt: Date.now(),
@@ -627,6 +1177,13 @@ export function createSkills(store: Store, flows: Flows, options?: CreateSkillsO
       mkdirSync(targetDir, { recursive: true, mode: 0o700 });
       const manifestPath = join(targetDir, 'SKILL.md');
       writeFileSync(manifestPath, content, 'utf8');
+      const companions = await fetchGitHubSkillCompanionFiles({
+        resolvedManifestUrl: resolvedSourceUrl,
+        fetchImpl: runtimeFetch,
+      });
+      if (companions.length > 0) {
+        writeCompanionFiles(targetDir, companions);
+      }
 
       const realManifest = realpathSync(manifestPath);
       const realRoot = dirname(realManifest);
@@ -638,6 +1195,7 @@ export function createSkills(store: Store, flows: Flows, options?: CreateSkillsO
             ...known,
             name: optionalText(input.name, 'name', 120) ?? title(content!, realRoot),
             ...(desc !== undefined ? { description: desc } : {}),
+            origin: 'managed',
             contentDigest: digest(content!),
             sourceUrl: resolvedSourceUrl,
             status: 'ready',
@@ -654,6 +1212,7 @@ export function createSkills(store: Store, flows: Flows, options?: CreateSkillsO
           ...(desc !== undefined ? { description: desc } : {}),
           path: realManifest,
           root: realRoot,
+          origin: 'managed',
           sourceUrl: resolvedSourceUrl,
           enabled: true,
           status: 'ready',
@@ -686,6 +1245,14 @@ export function createSkills(store: Store, flows: Flows, options?: CreateSkillsO
       mkdirSync(targetDir, { recursive: true, mode: 0o700 });
       const manifestPath = join(targetDir, 'SKILL.md');
       writeFileSync(manifestPath, preview.content, 'utf8');
+      const runtimeFetch = await resolveRuntimeFetch(options?.fetchImpl);
+      const companions = await fetchGitHubSkillCompanionFiles({
+        resolvedManifestUrl: preview.resolvedUrl,
+        fetchImpl: runtimeFetch,
+      });
+      if (companions.length > 0) {
+        writeCompanionFiles(targetDir, companions);
+      }
 
       const realManifest = realpathSync(manifestPath);
       const realRoot = dirname(realManifest);
@@ -697,6 +1264,7 @@ export function createSkills(store: Store, flows: Flows, options?: CreateSkillsO
             ...known,
             name: optionalText(input.name, 'name', 120) ?? title(preview.content, realRoot),
             ...(desc !== undefined ? { description: desc } : {}),
+            origin: 'managed',
             contentDigest: digest(preview.content),
             sourceUrl: preview.resolvedUrl,
             status: 'ready',
@@ -713,6 +1281,7 @@ export function createSkills(store: Store, flows: Flows, options?: CreateSkillsO
           ...(desc !== undefined ? { description: desc } : {}),
           path: realManifest,
           root: realRoot,
+          origin: 'managed',
           sourceUrl: preview.resolvedUrl,
           enabled: true,
           status: 'ready',
@@ -833,9 +1402,11 @@ export function createSkills(store: Store, flows: Flows, options?: CreateSkillsO
       });
     }
 
-    // Tier 1: All other enabled, non-opted-out skills are exposed via a compact catalog index;
-    // models load full instructions on demand via `read_skill({ skillId })`.
-    // SEC-03: Never expose local host skill catalog to non-owner principals.
+    // Tier 1: All active workspace skills (listed first with [workspace] marker) and
+    // non-required enabled global skills are exposed via a compact catalog index;
+    // models load full instructions via `read_skill({ skillId })` and companion files via `read_skill_file`.
+    // SEC-03: Never expose local or workspace skill catalog to non-owner principals.
+    const workspaceCandidates = nonOwner ? [] : activeWorkspaceSkillsFor(executor);
     const catalogCandidates = nonOwner
       ? []
       : activeFor(executor)
@@ -843,6 +1414,26 @@ export function createSkills(store: Store, flows: Flows, options?: CreateSkillsO
           .sort((a, b) => a.name.localeCompare(b.name));
     const catalogLines: string[] = [];
     let catalogBudget = MAX_SKILL_CATALOG_CHARS;
+
+    for (const wsSkill of workspaceCandidates) {
+      const desc = wsSkill.description?.trim();
+      const line = desc
+        ? `- [${wsSkill.id}] ${wsSkill.name} [workspace]: ${desc}`
+        : `- [${wsSkill.id}] ${wsSkill.name} [workspace]`;
+      if (line.length + 1 > catalogBudget) {
+        diagnostics.push({ id: wsSkill.id, reason: 'SKILL_CATALOG_LIMIT' });
+        continue;
+      }
+      catalogBudget -= line.length + 1;
+      catalogLines.push(line);
+      active.push({
+        id: wsSkill.id,
+        version: 1,
+        digest: wsSkill.contentDigest,
+        mode: 'catalog',
+      });
+    }
+
     for (const candidate of catalogCandidates) {
       const snapshot = refresh(candidate);
       if (!snapshot.content) {
@@ -870,7 +1461,7 @@ export function createSkills(store: Store, flows: Flows, options?: CreateSkillsO
       prepared.messages.splice(1, 0, {
         role: 'system',
         content:
-          'Available local Skills (enabled by default; call read_skill({ skillId }) when a task matches to load full instructions):\n' +
+          'Available local Skills (enabled by default; call read_skill({ skillId }) when a task matches to load full instructions, and read_skill_file({ skillId, path }) for companion files):\n' +
           catalogLines.join('\n'),
       });
     }
@@ -912,15 +1503,24 @@ export function createSkills(store: Store, flows: Flows, options?: CreateSkillsO
         throw new HostError('SKILL_CHANGED', { id: active.id });
     }
   }
-  function readActiveSkillContent(skillId: string): { id: string; name: string; content: string } | undefined {
-    const row = store.get<Skill>('skills', skillId);
-    if (!row?.enabled || row.status === 'removed') return undefined;
-    const snap = refresh(row);
-    if (!snap.content || snap.skill.status !== 'ready') return undefined;
-    return { id: snap.skill.id, name: snap.skill.name, content: snap.content };
+  function readActiveSkillContent(
+    skillId: string,
+    executor?: ObjectRef,
+  ): { id: string; name: string; content: string; files: string[]; origin: SkillOrigin } | undefined {
+    const resolved = resolveSkillForExecutor(skillId, executor);
+    if (!resolved || !resolved.enabled || resolved.status !== 'ready') return undefined;
+    if (executor && isOptedOut(executor, resolved.id)) return undefined;
+    return {
+      id: resolved.id,
+      name: resolved.name,
+      content: resolved.content,
+      files: resolved.files,
+      origin: resolved.origin,
+    };
   }
 
   function close() {
+    stopSharedHomeWatch();
     for (const skillId of [...watchers.keys()]) unwatchSkill(skillId);
   }
   return {
@@ -928,6 +1528,11 @@ export function createSkills(store: Store, flows: Flows, options?: CreateSkillsO
     decorate,
     validatePrepared,
     readActiveSkillContent,
+    resolveSkillForExecutor,
+    workspaceSkillsFor,
+    activeWorkspaceSkillsFor,
+    hasActiveSkillsFor,
+    reconcileSharedHomeSkills,
     close,
     isOptedOut,
     activeFor,

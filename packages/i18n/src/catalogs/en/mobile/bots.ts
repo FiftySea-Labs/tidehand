@@ -335,4 +335,6 @@ export const enMobileBots = defineMessages('mobile.bots', {
   'mobile.bots.memoryRetiredReasonMerged': 'Merged',
   'mobile.bots.memoryRetiredReasonContradicted': 'Superseded',
   'mobile.bots.memoryRetiredReasonObsolete': 'Archived',
+  'mobile.bots.workspaceSkills': 'Workspace skills',
+  'mobile.bots.workspaceSkillBadge': 'Workspace',
 });

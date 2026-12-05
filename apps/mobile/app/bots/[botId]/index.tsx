@@ -309,6 +309,7 @@ export default function BotChatScreen() {
     bindMcpServerToBot,
     unbindMcpServerFromBot,
     listSkills,
+    listSkillsForExecutor,
     setSkillEnabled,
     bindSkillToBot,
     unbindSkillFromBot,
@@ -2319,9 +2320,11 @@ export default function BotChatScreen() {
                     onDrillDir={composerKit.setDrillDir}
                     mentionItems={composerKit.mentionItems}
                     slashItems={composerKit.slashItems}
+                    slashSkills={composerKit.slashSkills}
                     loading={composerKit.loading}
                     onSelectMention={composerKit.selectMention}
                     onSelectSlash={handleSelectSlashCommand}
+                    onSelectSlashSkill={composerKit.selectSlashSkill}
                     onDismiss={composerKit.dismissPalette}
                   />
                 ) : null}
@@ -2341,12 +2344,17 @@ export default function BotChatScreen() {
                           { backgroundColor: theme.colors.surface, borderColor: theme.colors.border },
                         ]}
                       >
-                        <Reicon name="fileText" color={theme.colors.textSecondary} size={13} boxSize={16} />
+                        <Reicon
+                          name={ctx.kind === 'skill' ? 'sparkles' : 'fileText'}
+                          color={theme.colors.textSecondary}
+                          size={13}
+                          boxSize={16}
+                        />
                         <Text
                           style={{ color: theme.colors.text, fontSize: 12, fontWeight: '500', maxWidth: 160 }}
                           numberOfLines={1}
                         >
-                          {ctx.label}
+                          {ctx.kind === 'skill' ? `/${ctx.label}` : ctx.label}
                         </Text>
                         <Pressable onPress={() => composerKit.removeTrayRef(ctx.kind, ctx.id)} hitSlop={6}>
                           <Reicon name="x" color={theme.colors.muted} size={12} boxSize={14} />
@@ -3193,6 +3201,7 @@ export default function BotChatScreen() {
         onBindMcpToBot={bindMcpServerToBot}
         onUnbindMcpFromBot={unbindMcpServerFromBot}
         onListSkills={listSkills}
+        onListExecutorSkills={listSkillsForExecutor}
         onSetSkillEnabled={setSkillEnabled}
         onBindSkillToBot={bindSkillToBot}
         onUnbindSkillFromBot={unbindSkillFromBot}

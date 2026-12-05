@@ -7,6 +7,7 @@ import type {
   RankedMentionCandidate,
   SlashCommandId,
   SlashCommandSpec,
+  SlashSkillItem,
 } from '@tidehand/composer-kit';
 import { tMobile, type MobileLanguage } from '../i18n';
 import { useMobileTheme } from '../theme/ThemeProvider';
@@ -119,9 +120,11 @@ export const MobileMentionPalette = React.memo(function MobileMentionPalette(pro
   onDrillDir: (relPath: string) => void;
   mentionItems: readonly RankedMentionCandidate[];
   slashItems: readonly SlashCommandSpec[];
+  slashSkills?: readonly SlashSkillItem[];
   loading?: boolean;
   onSelectMention: (item: MentionCandidate) => void;
   onSelectSlash: (cmd: SlashCommandSpec) => void;
+  onSelectSlashSkill?: (skill: SlashSkillItem) => void;
   onDismiss: () => void;
 }) {
   const { theme } = useMobileTheme();
@@ -238,29 +241,82 @@ export const MobileMentionPalette = React.memo(function MobileMentionPalette(pro
         nestedScrollEnabled
       >
         {props.mode === 'slash' ? (
-          props.slashItems.length > 0 ? (
-            props.slashItems.map((cmd) => (
-              <Pressable
-                key={cmd.id}
-                onPress={() => {
-                  void Haptics.selectionAsync().catch(() => {});
-                  props.onSelectSlash(cmd);
-                }}
-                style={({ pressed }) => [styles.row, pressed ? { backgroundColor: theme.colors.selected } : undefined]}
-              >
-                <View style={[styles.leadBox, { backgroundColor: theme.colors.quiet }]}>
-                  <Text style={{ color: theme.colors.accent, fontSize: 14, fontWeight: '700' }}>/</Text>
-                </View>
-                <View style={styles.rowCopy}>
-                  <Text style={[styles.itemTitle, { color: theme.colors.text }]} numberOfLines={1}>
-                    /{cmd.id}
-                  </Text>
-                  <Text style={[styles.itemSub, { color: theme.colors.muted }]} numberOfLines={1}>
-                    {tMobile(language, slashDescKey(cmd.id))}
-                  </Text>
-                </View>
-              </Pressable>
-            ))
+          props.slashItems.length > 0 || (props.slashSkills && props.slashSkills.length > 0) ? (
+            <>
+              {props.slashItems.map((cmd) => (
+                <Pressable
+                  key={cmd.id}
+                  onPress={() => {
+                    void Haptics.selectionAsync().catch(() => {});
+                    props.onSelectSlash(cmd);
+                  }}
+                  style={({ pressed }) => [
+                    styles.row,
+                    pressed ? { backgroundColor: theme.colors.selected } : undefined,
+                  ]}
+                >
+                  <View style={[styles.leadBox, { backgroundColor: theme.colors.quiet }]}>
+                    <Text style={{ color: theme.colors.accent, fontSize: 14, fontWeight: '700' }}>/</Text>
+                  </View>
+                  <View style={styles.rowCopy}>
+                    <Text style={[styles.itemTitle, { color: theme.colors.text }]} numberOfLines={1}>
+                      /{cmd.id}
+                    </Text>
+                    <Text style={[styles.itemSub, { color: theme.colors.muted }]} numberOfLines={1}>
+                      {tMobile(language, slashDescKey(cmd.id))}
+                    </Text>
+                  </View>
+                </Pressable>
+              ))}
+              {props.slashSkills && props.slashSkills.length > 0 ? (
+                <>
+                  {props.slashItems.length > 0 ? (
+                    <View style={[styles.sectionDivider, { borderTopColor: theme.colors.border }]}>
+                      <Text style={{ color: theme.colors.muted, fontSize: 11, fontWeight: '600' }}>
+                        {tMobile(language, 'common.composer.mention.tabSkills')}
+                      </Text>
+                    </View>
+                  ) : null}
+                  {props.slashSkills.map((skill) => {
+                    const tone = kindColors('skill', theme);
+                    return (
+                      <Pressable
+                        key={`skill:${skill.id}`}
+                        onPress={() => {
+                          void Haptics.selectionAsync().catch(() => {});
+                          props.onSelectSlashSkill?.(skill);
+                        }}
+                        style={({ pressed }) => [
+                          styles.row,
+                          pressed ? { backgroundColor: theme.colors.selected } : undefined,
+                        ]}
+                      >
+                        <View style={[styles.leadBox, { backgroundColor: tone.bg }]}>
+                          <Reicon name="sparkles" color={tone.fg} size={15} boxSize={20} />
+                        </View>
+                        <View style={styles.rowCopy}>
+                          <Text style={[styles.itemTitle, { color: theme.colors.text }]} numberOfLines={1}>
+                            /{skill.slug}
+                          </Text>
+                          {skill.description ? (
+                            <Text style={[styles.itemSub, { color: theme.colors.muted }]} numberOfLines={1}>
+                              {skill.description}
+                            </Text>
+                          ) : null}
+                        </View>
+                        <View style={[styles.kindBadge, { backgroundColor: tone.bg }]}>
+                          <Text style={{ color: tone.fg, fontSize: 10.5, fontWeight: '600' }}>
+                            {skill.origin === 'workspace'
+                              ? tMobile(language, 'mobile.bots.workspaceSkillBadge')
+                              : tMobile(language, 'common.composer.mention.kindSkill')}
+                          </Text>
+                        </View>
+                      </Pressable>
+                    );
+                  })}
+                </>
+              ) : null}
+            </>
           ) : (
             <View style={styles.emptyBox}>
               <Text style={{ color: theme.colors.muted, fontSize: 12.5 }}>
@@ -457,5 +513,12 @@ const styles = StyleSheet.create({
     paddingVertical: 18,
     paddingHorizontal: 12,
     alignItems: 'center',
+  },
+  sectionDivider: {
+    borderTopWidth: StyleSheet.hairlineWidth,
+    marginTop: 4,
+    paddingTop: 6,
+    paddingHorizontal: 10,
+    paddingBottom: 2,
   },
 });

@@ -215,6 +215,8 @@ export const enDesktopExecution = defineMessages('desktop.execution', {
   'desktop.execution.builtinCapabilities': 'Built-in',
   'desktop.execution.mcpApps': 'MCP Apps',
   'desktop.execution.localSkills': 'Skills',
+  'desktop.execution.workspaceSkills': 'Workspace skills',
+  'desktop.execution.workspaceSkillBadge': 'Workspace',
   'desktop.execution.boundChannels': 'Connected channels',
   'desktop.execution.shellDescActive': 'Runs inside workspace sandbox under your permission policy',
   'desktop.execution.shellDescNeedsWorkspace': 'Bind a workspace first to enable controlled shell',

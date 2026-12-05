@@ -13,7 +13,7 @@ import {
   type MentionCandidate,
   type StructuredContextRef,
 } from '@tidehand/composer-kit';
-import type { Data, Handlers, Item, Run, Store } from '../../shared/host';
+import type { Data, Handlers, Item, ObjectRef, Run, Store } from '../../shared/host';
 import {
   canAccessSession,
   filterAuthorizedGroupMembers,
@@ -54,7 +54,14 @@ type WorkspaceFilesBridge = {
 };
 
 type SkillsBridge = {
-  readActiveSkillContent(skillId: string): { id: string; name: string; content: string } | undefined;
+  readActiveSkillContent(
+    skillId: string,
+    executor?: ObjectRef,
+  ): { id: string; name: string; content: string; files?: string[]; origin?: string } | undefined;
+  activeWorkspaceSkillsFor?(
+    executor: ObjectRef,
+  ): Array<{ id: string; name: string; description?: string; sourceLabel: string; updatedAt: number }>;
+  isOptedOut?(executor: ObjectRef, skillId: string): boolean;
 };
 
 type BotRow = Item & {
@@ -225,9 +232,9 @@ export function createComposerMentions(
         });
       }
 
-      // 4. Ready enabled local Skills.
-      // Owners can browse all host-ready skills for on-demand invocation; non-owners (M18 ACL) only see
-      // skills explicitly bound to the current authorized BOT (or authorized group members).
+      // 4. Ready enabled local & workspace Skills.
+      // Owners see active workspace skills first followed by all host-ready non-opted-out global skills;
+      // non-owners (M18 ACL) only see global skills explicitly bound to the current authorized BOT.
       const boundSkillIds = new Set<string>();
       const skillScopeBotIds = new Set<string>();
       if (botId) {
@@ -248,14 +255,30 @@ export function createComposerMentions(
           }
         }
       }
+      if (!policy && botId && deps.skills.activeWorkspaceSkillsFor) {
+        const wsSkills = deps.skills.activeWorkspaceSkillsFor({ kind: 'bot', id: botId });
+        for (const wsSkill of wsSkills) {
+          items.push({
+            kind: 'skill',
+            id: wsSkill.id,
+            label: wsSkill.name,
+            subtitle: wsSkill.description ? `workspace · ${wsSkill.description}` : 'workspace',
+            bound: true,
+            updatedAt: wsSkill.updatedAt,
+          });
+        }
+      }
+      const primaryBotRef: ObjectRef | undefined = botId ? { kind: 'bot', id: botId } : undefined;
       for (const skill of store.list<SkillRow>('skills')) {
         if (!skill.enabled || skill.status !== 'ready') continue;
         if (policy && !boundSkillIds.has(skill.id)) continue;
+        if (!policy && primaryBotRef && deps.skills.isOptedOut?.(primaryBotRef, skill.id)) continue;
+        const skillDesc = (skill as SkillRow & { description?: string }).description;
         items.push({
           kind: 'skill',
           id: skill.id,
           label: skill.name,
-          subtitle: boundSkillIds.has(skill.id) ? 'bound' : 'on-demand',
+          subtitle: skillDesc || (boundSkillIds.has(skill.id) ? 'bound' : 'on-demand'),
           bound: boundSkillIds.has(skill.id),
           updatedAt: skill.updatedAt,
         });
@@ -414,12 +437,18 @@ export function createComposerMentions(
           );
           continue;
         }
-        // Non-owners cannot load unbound host skills on-demand (M18 ACL).
+        // Non-owners cannot load unbound host or workspace skills on-demand (M18 ACL / SEC-03).
         if (policy && (!canReadBot || !isBoundToBot)) continue;
-        const loaded = deps.skills.readActiveSkillContent(ref.id);
+        const botRef: ObjectRef = { kind: 'bot', id: params.botId };
+        const loaded = deps.skills.readActiveSkillContent(ref.id, botRef);
         if (!loaded) continue;
+        const companionNote =
+          loaded.files && loaded.files.length > 0
+            ? `\nCompanion files available via read_skill_file({ skillId: "${loaded.id}", path }): ${loaded.files.slice(0, 30).join(', ')}\n`
+            : '\n';
+        const originLabel = loaded.origin === 'workspace' ? 'workspace Skill' : 'Skill';
         pushBlock(
-          `<mentioned-skill name="${loaded.name}">\nThe user explicitly invoked local Skill "${loaded.name}" for this turn. Follow its instructions where applicable (tool access still requires current authorization):\n${loaded.content}\n</mentioned-skill>`,
+          `<mentioned-skill name="${loaded.name}">\nThe user explicitly invoked ${originLabel} "${loaded.name}" (id: ${loaded.id}) for this turn. Follow its instructions where applicable (tool access still requires current authorization):${companionNote}${loaded.content}\n</mentioned-skill>`,
         );
         continue;
       }

@@ -1,9 +1,12 @@
 import {
   detectComposerTrigger,
   filterSlashCommands,
+  filterSlashSkills,
   handleAtomicMentionBackspace,
   insertTrackedMention,
+  normalizeSlashSkillToken,
   parseSlashInvocation,
+  parseSlashSkillInvocation,
   rankMentionCandidates,
   reconcileTrackedDraftEdit,
   removeTriggerRange,
@@ -12,6 +15,7 @@ import {
   type MentionCandidate,
   type MentionFilterCategory,
   type SlashCommandSpec,
+  type SlashSkillItem,
   type StructuredContextRef,
   type TrackedDraftMention,
   type TrayContextRef,
@@ -28,6 +32,7 @@ import { Icon } from '../../ui/icons';
 import { ErrorNotice } from '../../ui/live';
 import { StreamingIndicator } from '../../ui/StreamingIndicator';
 import { modelLabel, ModelPicker } from '../settings/ModelPicker';
+import type { ExecutorSkillsPayload } from '../settings/capability-types';
 import type { ModelDirectory } from '../settings/model-types';
 import { formatBytes } from '../../shared/execution/AttachmentPreviewModal';
 import { ContextGauge } from './ContextGauge';
@@ -262,10 +267,49 @@ export function BotComposer(props: {
     },
   );
 
+  const executorSkills = createHostQuery<ExecutorSkillsPayload>(
+    'skills.listForExecutor',
+    () => (props.bot?.id ? { executor: { kind: 'bot', id: props.bot.id } } : undefined),
+    true,
+  );
+
+  const availableSlashSkills = createMemo<SlashSkillItem[]>(() => {
+    const data = executorSkills.data();
+    if (!data) return [];
+    const out: SlashSkillItem[] = [];
+    for (const s of data.workspaceSkills ?? []) {
+      if (s.active === false) continue;
+      out.push({
+        id: s.id,
+        slug: s.slug || normalizeSlashSkillToken(s.name),
+        name: s.name,
+        description: s.description,
+        origin: 'workspace',
+      });
+    }
+    for (const s of data.globalSkills ?? []) {
+      if (s.active === false || !s.enabled) continue;
+      out.push({
+        id: s.id,
+        slug: s.slug || normalizeSlashSkillToken(s.name),
+        name: s.name,
+        description: s.description,
+        origin: s.origin === 'managed' || s.origin === 'shared_home' ? s.origin : 'linked',
+      });
+    }
+    return out;
+  });
+
   const slashItems = createMemo<SlashCommandSpec[]>(() => {
     const active = trigger();
     if (active?.mode !== 'slash') return [];
     return filterSlashCommands(active.query, { platform: 'desktop', isGroupChat: false });
+  });
+
+  const slashSkillItems = createMemo<SlashSkillItem[]>(() => {
+    const active = trigger();
+    if (active?.mode !== 'slash') return [];
+    return filterSlashSkills(availableSlashSkills(), active.query, 8);
   });
 
   const mentionItems = createMemo(() => {
@@ -281,7 +325,8 @@ export function BotComposer(props: {
     });
   });
 
-  const paletteCount = () => (trigger()?.mode === 'slash' ? slashItems().length : mentionItems().length);
+  const paletteCount = () =>
+    trigger()?.mode === 'slash' ? slashItems().length + slashSkillItems().length : mentionItems().length;
 
   createEffect(
     () => ({ mode: trigger()?.mode, count: paletteCount(), cat: mentionCategory(), dir: drillDir() }),
@@ -489,6 +534,29 @@ export function BotComposer(props: {
     } else if (cmdId === 'help') setHelpOpen(true);
   }
 
+  function selectSlashSkill(skill: SlashSkillItem) {
+    const active = trigger();
+    setPaletteDismissedFor(undefined);
+    setTrayContextRefs((prev) => {
+      if (prev.some((entry) => entry.kind === 'skill' && entry.id === skill.id)) return prev;
+      return [
+        ...prev,
+        {
+          kind: 'skill',
+          id: skill.id,
+          label: `/${skill.slug || skill.name}`,
+          subtitle: skill.name !== skill.slug ? skill.name : undefined,
+        },
+      ];
+    });
+    if (active?.mode === 'slash') {
+      const removed = removeTriggerRange(props.draft, trackedMentions(), { start: active.start, end: active.end });
+      applyDraftWithCaret(removed.text, removed.tracked, removed.caret);
+    } else {
+      queueMicrotask(() => textareaEl?.focus());
+    }
+  }
+
   function selectMentionCandidate(item: MentionCandidate) {
     const active = trigger();
     if (active?.mode !== 'mention') return;
@@ -546,6 +614,37 @@ export function BotComposer(props: {
       const parsedSlash = parseSlashInvocation(trimmed, { isGroupChat: false });
       if (parsedSlash) {
         executeSlashCommand(parsedSlash.id, parsedSlash.arg);
+        return;
+      }
+    }
+    // Support direct `/skill-slug [prompt]` submission without opening the palette.
+    if (trimmed.startsWith('/')) {
+      const parsedSkill = parseSlashSkillInvocation(trimmed, availableSlashSkills(), { isGroupChat: false });
+      if (parsedSkill) {
+        const nextTray: TrayContextRef[] = trayContextRefs().some(
+          (entry) => entry.kind === 'skill' && entry.id === parsedSkill.skill.id,
+        )
+          ? trayContextRefs()
+          : [
+              ...trayContextRefs(),
+              {
+                kind: 'skill',
+                id: parsedSkill.skill.id,
+                label: parsedSkill.skill.name,
+              },
+            ];
+        const { wireText, contextRefs } = serializeDraftToWire(parsedSkill.arg, trackedMentions(), nextTray);
+        const combined = [wireText, ...pastes().map((item) => item.text)].filter(Boolean).join('\n\n');
+        const attachmentIds = props.stagedAttachments.map((item) => item.id);
+        setPastes([]);
+        setTrackedMentions([]);
+        setTrayContextRefs([]);
+        setHistoryIndex(-1);
+        props.onSend(
+          combined || `Use the "${parsedSkill.skill.name}" skill for this request.`,
+          attachmentIds,
+          contextRefs,
+        );
         return;
       }
     }
@@ -612,8 +711,15 @@ export function BotComposer(props: {
       if (event.key === 'Tab' || (event.key === 'Enter' && !event.shiftKey)) {
         event.preventDefault();
         if (active.mode === 'slash') {
-          const chosen = slashItems()[paletteIndex()];
-          if (chosen) executeSlashCommand(chosen.id);
+          const idx = paletteIndex();
+          const cmds = slashItems();
+          if (idx < cmds.length) {
+            const chosen = cmds[idx];
+            if (chosen) executeSlashCommand(chosen.id);
+          } else {
+            const chosenSkill = slashSkillItems()[idx - cmds.length];
+            if (chosenSkill) selectSlashSkill(chosenSkill);
+          }
         } else {
           const chosen = mentionItems()[paletteIndex()]?.item;
           if (chosen) selectMentionCandidate(chosen);
@@ -960,6 +1066,7 @@ export function BotComposer(props: {
               onDrillDir={(rel) => setDrillDir(rel)}
               mentionItems={mentionItems()}
               slashItems={slashItems()}
+              slashSkills={slashSkillItems()}
               botsById={botsById()}
               planMode={props.planMode}
               compacting={props.compacting}
@@ -968,6 +1075,7 @@ export function BotComposer(props: {
               onHover={setPaletteIndex}
               onSelectMention={selectMentionCandidate}
               onSelectSlash={(cmd) => executeSlashCommand(cmd.id)}
+              onSelectSlashSkill={selectSlashSkill}
             />
           )}
         </Show>
@@ -982,7 +1090,7 @@ export function BotComposer(props: {
                     title={refItem.subtitle ?? refItem.id}
                   >
                     <span class="staged-chip-main">
-                      <Icon name={refItem.kind === 'dir' ? 'folder' : 'file'} />
+                      <Icon name={refItem.kind === 'dir' ? 'folder' : refItem.kind === 'skill' ? 'sparkles' : 'file'} />
                       <span>{refItem.label}</span>
                       <Show when={refItem.subtitle && refItem.subtitle !== refItem.label}>
                         <small class="ctx-tray-sub">{refItem.subtitle}</small>

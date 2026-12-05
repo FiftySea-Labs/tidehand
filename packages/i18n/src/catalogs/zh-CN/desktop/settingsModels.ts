@@ -507,4 +507,8 @@ export const zhCNDesktopSettingsModels = defineTranslation(enDesktopSettingsMode
   'desktop.settingsModels.acpRegistryConnectedNoModels':
     '已接入 {name}，但暂未发现可用模型。请前往连接详情配置 API 密钥或环境变量后刷新模型列表。',
   'desktop.settingsModels.acpRegistryOpenConnection': '前往连接详情',
+  'desktop.settingsModels.harnessIsolationNotice':
+    '外部 Harness 默认运行在隔离环境中，仅使用搭把手统一托管的 Skill、MCP 工具以及绑定的工作区技能。',
+  'desktop.settingsModels.harnessImportSkillsLink': '导入本机 {count} 个技能',
+  'desktop.settingsModels.harnessImportMcpsLink': '导入本机 {count} 个 MCP',
 });
