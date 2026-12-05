@@ -30,8 +30,9 @@ import {
 } from '../remote/acl';
 import type { Attachments } from './attachments';
 import { consumeRunDeliverableAttachments } from './attach-file-tool';
+import { buildGroupBotCapabilityBlocks } from '../capabilities/context-assembler';
+import { evaluateRunCapabilities, type RunCapabilityProbes } from '../capabilities/evaluate-run';
 import type { Bot, Message as BotMessage, Session as BotSession } from './bots';
-import { BOT_CAPABILITY_PROMPT } from './capability-prompt';
 import { digest, heading, integer, optionalText, requestId, terminal, text, version } from './common';
 import { estimateTokens, readWorkspaceInstructions, resolveContextWindow } from './context';
 import { localDateString, type Memory } from './memory-model';
@@ -248,6 +249,7 @@ export function createGroupChats(
   extras?: {
     aclStore?: RemoteAclStore;
     onGroupChanged?: (groupChatId: string, groupSessionId?: string) => void;
+    getCapabilityProbes?: () => RunCapabilityProbes | undefined;
   },
 ) {
   function getBot(botId: string): Bot {
@@ -584,7 +586,13 @@ export function createGroupChats(
       system.push(frozenGroupMemory.snapshot.renderedBlock);
     }
 
-    system.push(BOT_CAPABILITY_PROMPT);
+    const groupCapabilitySnapshot = evaluateRunCapabilities({
+      store,
+      run,
+      principalPolicy: callerPolicy,
+      probes: extras?.getCapabilityProbes?.(),
+    });
+    system.push(...buildGroupBotCapabilityBlocks(groupCapabilitySnapshot));
 
     // Dynamic User Turn Delta (placed in user message to preserve System Prompt cache).
     const allMessages = listSessionMessages(groupChatId, groupSessionId);

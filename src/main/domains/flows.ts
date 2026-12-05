@@ -38,10 +38,12 @@ import {
   getGroupGrantMode,
   isOwnerPolicy,
   OWNER_PRINCIPAL_ID,
+  resolveRunPrincipalId,
   type RemoteAclStore,
 } from '../remote/acl';
 import { queryFlowHistory } from '../storage/indexed-queries';
-import { FLOW_CAPABILITY_PROMPT } from './capability-prompt';
+import { assembleFlowSystemContext } from '../capabilities/context-assembler';
+import { evaluateRunCapabilities, type RunCapabilityProbes } from '../capabilities/evaluate-run';
 import { consumeRunDeliverableAttachments } from './attach-file-tool';
 import { consumeRunGuardrailNotices } from './run-guardrails';
 import { allocateFlowRunOutputDir, cleanupFlowRunOutputDir, collectFallbackFlowRunOutputs } from './flow-run-sandbox';
@@ -963,6 +965,8 @@ export function createFlows(
     aclStore?: RemoteAclStore;
     createGroupSession?: GroupSessionCreator;
     onVersionChanged?: (flowId: string, newVersion: number, options?: { archived?: boolean }) => void;
+    getCapabilityProbes?: () => RunCapabilityProbes | undefined;
+    hasChannelBridge?: () => boolean;
   },
 ) {
   const get = (flowId: string) => read<Flow>(store, 'flows', flowId, 'FLOW_NOT_FOUND');
@@ -2068,49 +2072,57 @@ export function createFlows(
       ? `Quiet mode: if there are no substantive updates or actionable findings in this run, call flow_report_no_update (or respond solely with ${NO_UPDATE_MARKER}) so the user is not disturbed.`
       : undefined;
 
+    const stepLines = activeSteps.map((step, index) => {
+      const tag = step.required ? '[Required] ' : '[Optional] ';
+      const suffix =
+        step.kind === 'object_call'
+          ? ` (invoke_bot stepId=${step.id}${step.targetBotId ? `, botId=${step.targetBotId}` : ''})`
+          : step.kind === 'flow_call'
+            ? ` (invoke_flow stepId=${step.id}${step.targetFlowId ? `, flowId=${step.targetFlowId}` : ''})`
+            : step.kind === 'tool'
+              ? ` (invoke_flow_tool stepId=${step.id}${step.toolName ? `, toolName=${step.toolName}` : ''})`
+              : step.kind === 'approval'
+                ? ` (flow_request_approval stepId=${step.id}${step.approvalPrompt ? `, prompt=${step.approvalPrompt}` : ''})`
+                : step.kind === 'condition'
+                  ? ` (condition${step.conditionExpr ? `: ${step.conditionExpr}` : ''}${step.onTrueStepId ? ` -> true:${step.onTrueStepId}` : ''}${step.onFalseStepId ? ` -> false:${step.onFalseStepId}` : ''})`
+                  : '';
+      return `${index + 1}. [id=${step.id}] ${tag}${step.instruction}${suffix}`;
+    });
+    const callerPolicy = extras?.aclStore?.resolvePolicy(resolveRunPrincipalId(run));
+    const flowCapabilitySnapshot = evaluateRunCapabilities({
+      store,
+      run,
+      principalPolicy: callerPolicy,
+      runOutputDir,
+      runDirectoryPaths,
+      probes: {
+        dataRoot,
+        ...(extras?.getCapabilityProbes?.() ?? {}),
+      },
+    });
+    const assembledFlowSystem = assembleFlowSystemContext({
+      flowName: flow.name,
+      flowGoal: flow.goal,
+      stepLines,
+      flowOutput: flow.output,
+      flowCompletion: flow.completion,
+      snapshot: flowCapabilitySnapshot,
+      hostClockLine: formatHostClockPromptLine(),
+      workspacePath: flow.workspacePath,
+      runOutputDir,
+      runDirectoryPaths,
+      fromStepId,
+      outputGuidance,
+      quietGuidance,
+      allowWorkspaceWrite: flow.allowWorkspaceWrite === true,
+      hasChannelBridge: extras?.hasChannelBridge?.(),
+    });
+
     return {
       messages: [
         {
           role: 'system',
-          content: [
-            'Complete the current Flow using only its definition, explicit inputs and the work produced for this run.',
-            'Flow: ' + flow.name,
-            'Goal: ' + flow.goal,
-            formatHostClockPromptLine(),
-            ...(flow.workspacePath ? ['Bound workspace directory: ' + flow.workspacePath] : []),
-            ...(runOutputDir
-              ? [
-                  'Isolated run output directory: ' +
-                    runOutputDir +
-                    ' (write generated reports/CSV/JSON/ZIP here and call attach_file to deliver them to the user)',
-                ]
-              : []),
-            ...(runDirectoryPaths.length
-              ? ['Run-scoped authorized read directories: ' + runDirectoryPaths.join(', ')]
-              : []),
-            ...(fromStepId ? [`Resume from step "${fromStepId}" (skip steps before it).`] : []),
-            ...activeSteps.map((step, index) => {
-              const tag = step.required ? '[Required] ' : '[Optional] ';
-              const suffix =
-                step.kind === 'object_call'
-                  ? ` (invoke_bot stepId=${step.id}${step.targetBotId ? `, botId=${step.targetBotId}` : ''})`
-                  : step.kind === 'flow_call'
-                    ? ` (invoke_flow stepId=${step.id}${step.targetFlowId ? `, flowId=${step.targetFlowId}` : ''})`
-                    : step.kind === 'tool'
-                      ? ` (invoke_flow_tool stepId=${step.id}${step.toolName ? `, toolName=${step.toolName}` : ''})`
-                      : step.kind === 'approval'
-                        ? ` (flow_request_approval stepId=${step.id}${step.approvalPrompt ? `, prompt=${step.approvalPrompt}` : ''})`
-                        : step.kind === 'condition'
-                          ? ` (condition${step.conditionExpr ? `: ${step.conditionExpr}` : ''}${step.onTrueStepId ? ` -> true:${step.onTrueStepId}` : ''}${step.onFalseStepId ? ` -> false:${step.onFalseStepId}` : ''})`
-                          : '';
-              return `${index + 1}. [id=${step.id}] ${tag}${step.instruction}${suffix}`;
-            }),
-            'Output: ' + flow.output,
-            ...(outputGuidance ? [outputGuidance] : []),
-            ...(quietGuidance ? [quietGuidance] : []),
-            'Completion condition: ' + flow.completion,
-            FLOW_CAPABILITY_PROMPT,
-          ].join('\n'),
+          content: assembledFlowSystem.allBlocks.join('\n'),
         },
         { role: 'user', content: userContent, ...(userParts ? { parts: userParts } : {}) },
       ],
@@ -2128,6 +2140,7 @@ export function createFlows(
         fromStepId: fromStepId ?? null,
         onlyStepId: onlyStepId ?? null,
         executionMode,
+        capabilityFingerprint: flowCapabilitySnapshot.fingerprint,
       }),
       metadata: {
         flowId: flow.id,
@@ -2148,6 +2161,8 @@ export function createFlows(
         ...(flow.workspacePath ? { workspacePath: flow.workspacePath } : {}),
         permissionPolicy: flow.permissionPolicy ?? 'ask',
         allowShell: flow.allowShell === true,
+        computerUseEnabled: flowCapabilitySnapshot.byId.computer_use?.ready === true,
+        capabilityFingerprint: flowCapabilitySnapshot.fingerprint,
         ...(dataRoot ? { dataRoot } : {}),
         // Web search is a foundational default-on capability for all Flow runs.
         allowWebSearch: true,

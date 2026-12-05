@@ -1,5 +1,11 @@
 import type { CapabilityId, CapabilitySnapshot } from './registry';
-import { buildSignalGatedCapabilityBlocks, HOST_CORE_ANCHOR_PROMPT } from './prompt-blocks';
+import {
+  buildSignalGatedCapabilityBlocks,
+  buildSignalGatedFlowCapabilityBlocks,
+  FLOW_CORE_ANCHOR_PROMPT,
+  GROUP_CHAT_BOUNDARY_NOTE,
+  HOST_CORE_ANCHOR_PROMPT,
+} from './prompt-blocks';
 
 const NOTABLE_UNAVAILABLE_IDS: readonly CapabilityId[] = [
   'workspace',
@@ -180,4 +186,113 @@ export function assembleBotSystemContext(input: AssembleBotSystemContextInput): 
     volatileTier,
     allBlocks: [...stableTier, ...contextTier, ...volatileTier],
   };
+}
+
+const FLOW_NOTABLE_CAPABILITY_IDS: readonly CapabilityId[] = ['workspace', 'shell', 'browser', 'computer_use'];
+
+/**
+ * Formats a compact runtime capability & permission summary for unattended Flow runs,
+ * placed in the Volatile tier so prefix caching stays warm across DAG steps.
+ */
+export function formatCompactFlowRuntimeStateLines(
+  snapshot: CapabilitySnapshot,
+  options?: { allowWorkspaceWrite?: boolean; hasRunOutputDir?: boolean },
+): string[] {
+  const allowWorkspaceWrite = options?.allowWorkspaceWrite === true;
+  const lines = [
+    `Flow runtime state: permissionPolicy=${snapshot.permissionPolicy}, allowShell=${snapshot.allowShell}, workspaceBound=${snapshot.workspaceBound}, allowWorkspaceWrite=${allowWorkspaceWrite}${options?.hasRunOutputDir ? ', isolatedRunOutputDir=true' : ''}, unattended=true.`,
+  ];
+  const unavailable = FLOW_NOTABLE_CAPABILITY_IDS.map((id) => snapshot.byId[id]).filter(
+    (entry) => entry && !entry.ready && entry.status !== 'unsupported_platform',
+  );
+  if (unavailable.length > 0) {
+    const summary = unavailable.map((item) => `${item.id} (${item.status})`).join(', ');
+    lines.push(
+      `Unavailable capabilities for this Flow: ${summary}. If a step requires an unavailable capability, do not retry blindly — report the exact missing Flow Inspector or Settings toggle clearly.`,
+    );
+  }
+  return lines;
+}
+
+export interface AssembleFlowSystemContextInput {
+  flowName: string;
+  flowGoal: string;
+  stepLines: readonly string[];
+  flowOutput: string;
+  flowCompletion: string;
+  snapshot: CapabilitySnapshot;
+  hostClockLine: string;
+  workspacePath?: string;
+  runOutputDir?: string;
+  runDirectoryPaths?: readonly string[];
+  fromStepId?: string;
+  outputGuidance?: string;
+  quietGuidance?: string;
+  allowWorkspaceWrite: boolean;
+  hasChannelBridge?: boolean;
+}
+
+/**
+ * Assembles an unattended Flow system prompt in three cache-friendly tiers:
+ * 1. Stable tier: core Flow discipline + signal-gated active capability blocks
+ * 2. Context tier: Flow name, goal, workspace/run paths, ordered steps, output & completion
+ * 3. Volatile tier: compact runtime permission/capability state + host clock line (at end)
+ */
+export function assembleFlowSystemContext(input: AssembleFlowSystemContextInput): AssembledSystemContext {
+  const stableTier: string[] = [
+    FLOW_CORE_ANCHOR_PROMPT,
+    ...buildSignalGatedFlowCapabilityBlocks(input.snapshot, {
+      hasRunOutputDir: Boolean(input.runOutputDir),
+      allowWorkspaceWrite: input.allowWorkspaceWrite,
+      hasChannelBridge: input.hasChannelBridge,
+    }),
+  ];
+
+  const contextTier: string[] = [
+    `Flow: ${input.flowName}`,
+    `Goal: ${input.flowGoal}`,
+    ...(input.workspacePath ? [`Bound workspace directory: ${input.workspacePath}`] : []),
+    ...(input.runOutputDir
+      ? [
+          `Isolated run output directory: ${input.runOutputDir} (write generated reports/CSV/JSON/ZIP here and call attach_file to deliver them to the user)`,
+        ]
+      : []),
+    ...(input.runDirectoryPaths?.length
+      ? [`Run-scoped authorized read directories: ${input.runDirectoryPaths.join(', ')}`]
+      : []),
+    ...(input.fromStepId ? [`Resume from step "${input.fromStepId}" (skip steps before it).`] : []),
+    ...input.stepLines,
+    `Output: ${input.flowOutput}`,
+    ...(input.outputGuidance ? [input.outputGuidance] : []),
+    ...(input.quietGuidance ? [input.quietGuidance] : []),
+    `Completion condition: ${input.flowCompletion}`,
+  ];
+
+  const volatileTier: string[] = [
+    ...formatCompactFlowRuntimeStateLines(input.snapshot, {
+      allowWorkspaceWrite: input.allowWorkspaceWrite,
+      hasRunOutputDir: Boolean(input.runOutputDir),
+    }),
+    input.hostClockLine,
+  ];
+
+  return {
+    stableTier,
+    contextTier,
+    volatileTier,
+    allBlocks: [...stableTier, ...contextTier, ...volatileTier],
+  };
+}
+
+/**
+ * Builds signal-gated capability guidance and compact runtime state for a BOT
+ * participating in a multi-BOT group chat (respecting group security boundaries).
+ */
+export function buildGroupBotCapabilityBlocks(snapshot: CapabilitySnapshot): string[] {
+  return [
+    HOST_CORE_ANCHOR_PROMPT,
+    GROUP_CHAT_BOUNDARY_NOTE,
+    ...buildSignalGatedCapabilityBlocks(snapshot, { includeRichOutput: true }),
+    ...formatCompactRuntimeStateLines(snapshot),
+  ];
 }

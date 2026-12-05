@@ -15,7 +15,12 @@ import { TOOL_CALL_NAME } from '../domains/tool-registry';
 import { evaluateNativeToolDecision, resolveExecutionProfile } from '../models/execution-profile';
 import { createRuntime } from '../runtime/runs';
 import { openWorkspace } from '../storage/sqlite';
-import { assembleBotSystemContext, formatCapabilityTurnDelta } from './context-assembler';
+import {
+  assembleBotSystemContext,
+  assembleFlowSystemContext,
+  buildGroupBotCapabilityBlocks,
+  formatCapabilityTurnDelta,
+} from './context-assembler';
 import { searchControlCatalog } from './control-search';
 import { detectDesktopInputShellBypass } from './desktop-input-guard';
 import { CAPABILITY_SPECS, evaluateCapabilities, type CapabilityEvaluationContext } from './registry';
@@ -256,6 +261,90 @@ test('executor inspector deep-link route helpers validate and parse safely', () 
   });
   assert.equal(isValidExecutorInspectorRoutePath('bots/bot_123?inspector=invalid'), false);
   assert.equal(isValidExecutorInspectorRoutePath('bots/../etc?inspector=permissions'), false);
+});
+
+test('assembleFlowSystemContext & buildGroupBotCapabilityBlocks enforce 3-tier order, signal gating, and unattended/group boundaries', () => {
+  const flowDisabledSnap = evaluateCapabilities(
+    baseCapabilityCtx({
+      executorKind: 'flow',
+      executorId: 'flow-1',
+      trigger: 'flow_manual',
+      allowShell: false,
+      browserEnabled: false,
+      browserProfileAvailable: false,
+      workspaceBound: false,
+      hasWorkspaceRead: false,
+      hasWorkspaceWrite: false,
+      hasRunOutputDir: true,
+    }),
+  );
+  const assembledDisabled = assembleFlowSystemContext({
+    flowName: 'Daily Digest',
+    flowGoal: 'Summarize updates.',
+    stepLines: ['1. [id=s1] [Required] Fetch updates'],
+    flowOutput: 'Markdown summary',
+    flowCompletion: 'Summary delivered',
+    snapshot: flowDisabledSnap,
+    hostClockLine: 'Current host local time: 2026-12-06 01:45 (Asia/Shanghai)',
+    runOutputDir: '/tmp/run-out',
+    allowWorkspaceWrite: false,
+  });
+  const disabledText = assembledDisabled.allBlocks.join('\n');
+  assert.doesNotMatch(disabledText, /- Built-in Browser: persistent-profile Chromium/);
+  assert.doesNotMatch(disabledText, /- Controlled shell: run_shell is explicitly enabled/);
+  assert.match(
+    disabledText,
+    /Flow runtime state: permissionPolicy=workspace_auto, allowShell=false, workspaceBound=false, allowWorkspaceWrite=false, isolatedRunOutputDir=true, unattended=true\./,
+  );
+  assert.match(disabledText, /Unavailable capabilities for this Flow: .*browser/);
+  // Volatile host clock must appear AFTER Flow steps for prefix-cache stability across DAG steps.
+  assert.ok(
+    disabledText.indexOf('1. [id=s1]') < disabledText.indexOf('Current host local time:'),
+    'Host clock line must be in Volatile tier after Flow steps',
+  );
+
+  const flowEnabledSnap = evaluateCapabilities(
+    baseCapabilityCtx({
+      executorKind: 'flow',
+      executorId: 'flow-2',
+      trigger: 'flow_manual',
+      allowShell: true,
+      browserEnabled: true,
+      browserProfileAvailable: true,
+      workspaceBound: true,
+      hasWorkspaceRead: true,
+      hasWorkspaceWrite: true,
+    }),
+  );
+  const assembledEnabled = assembleFlowSystemContext({
+    flowName: 'Repo Check',
+    flowGoal: 'Run checks.',
+    stepLines: ['1. [id=s1] [Required] Run test'],
+    flowOutput: 'Report',
+    flowCompletion: 'Done',
+    snapshot: flowEnabledSnap,
+    hostClockLine: 'Current host local time: 2026-12-06 01:45 (Asia/Shanghai)',
+    workspacePath: '/tmp/repo',
+    allowWorkspaceWrite: true,
+    hasChannelBridge: true,
+  });
+  const enabledText = assembledEnabled.allBlocks.join('\n');
+  assert.match(enabledText, /Unattended Flow runs cannot pause for interactive browser_handoff/);
+  assert.match(enabledText, /- Controlled shell: run_shell is explicitly enabled/);
+  assert.match(enabledText, /- External IM push:/);
+
+  const groupSnap = evaluateCapabilities(
+    baseCapabilityCtx({
+      isNativeGroupChat: true,
+      trustedEffective: false,
+      browserEnabled: false,
+      browserProfileAvailable: false,
+    }),
+  );
+  const groupText = buildGroupBotCapabilityBlocks(groupSnap).join('\n');
+  assert.match(groupText, /Group chat boundary:/);
+  assert.doesNotMatch(groupText, /- Built-in Browser: persistent-profile Chromium/);
+  assert.match(groupText, /Executor state: permissionPolicy=workspace_auto/);
 });
 
 test('End-to-end Phase 1: app_capabilities 4 scopes, dual-scope open_settings_link, Fail-Guided errors, shell anti-bypass, and trusted auto-settle', async () => {

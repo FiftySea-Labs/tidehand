@@ -29,6 +29,7 @@ export interface EvaluateRunCapabilitiesParams {
   principalPolicy?: PrincipalAclPolicy;
   planMode?: boolean;
   runOutputDir?: string;
+  runDirectoryPaths?: readonly string[];
   probes?: RunCapabilityProbes;
 }
 
@@ -151,7 +152,7 @@ export function evaluateRunCapabilities(params: EvaluateRunCapabilitiesParams): 
     isNativeGroupChat,
     isReadOnlyHeartbeat,
     workspaceBound: Boolean(ws.workspacePath),
-    hasWorkspaceRead: Boolean(ws.workspacePath),
+    hasWorkspaceRead: Boolean(ws.workspacePath || (params.runDirectoryPaths && params.runDirectoryPaths.length > 0)),
     hasWorkspaceWrite: ws.allowWorkspaceWrite && !isReadOnlyHeartbeat,
     hasRunOutputDir: Boolean(params.runOutputDir),
     allowShell,
