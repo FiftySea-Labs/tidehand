@@ -48,6 +48,7 @@ import { useRetainedModalValue } from '../../../src/components/SafeModal';
 import { useRemoteActions } from '../../../src/context/RemoteAppContext';
 import { createModalTransitionController } from '../../../src/features/ui/modalTransition';
 import type { MobileBotSummary } from '../../../src/features/bots/botChatStore';
+import { getSharedMobileDraftStore, makeGroupDraftKey } from '../../../src/features/composer/draftStore';
 import { useMobileComposerKit } from '../../../src/features/composer/useMobileComposerKit';
 import { useKeyCommand } from '../../../src/features/keyboard/useKeyCommand';
 import { renderMobileMentionText, type MobileGroupMessage } from '../../../src/features/groups/groupChatStore';
@@ -678,6 +679,23 @@ export default function GroupChatScreen() {
 
   const sessions = useGroupSessions(decodedId);
   const activeSessionId = sessionId ?? sessions.find((s) => !s.archived)?.id ?? sessions[0]?.id;
+  const draftKey = useMemo(
+    () => (decodedId ? makeGroupDraftKey(decodedId, activeSessionId) : ''),
+    [decodedId, activeSessionId],
+  );
+  const lastDraftScopeRef = useRef<string>('');
+  useEffect(() => {
+    const scope = `${activeHostId ?? ''}\u0000${draftKey}`;
+    if (lastDraftScopeRef.current === scope) return;
+    lastDraftScopeRef.current = scope;
+    const restored = draftKey ? (getSharedMobileDraftStore()?.getDraft(activeHostId, draftKey) ?? '') : '';
+    setDraft(restored);
+  }, [activeHostId, draftKey]);
+  useEffect(() => {
+    const scope = `${activeHostId ?? ''}\u0000${draftKey}`;
+    if (!draftKey || lastDraftScopeRef.current !== scope) return;
+    getSharedMobileDraftStore()?.setDraft(activeHostId, draftKey, draft);
+  }, [activeHostId, draftKey, draft]);
   const activeSession = useMemo(() => sessions.find((s) => s.id === activeSessionId), [activeSessionId, sessions]);
   const messages = useGroupMessages(activeSessionId);
   // Select only the primitive roundId so token deltas never re-render GroupChatScreen.

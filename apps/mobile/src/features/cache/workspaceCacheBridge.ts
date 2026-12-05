@@ -1,0 +1,392 @@
+import {
+  formatRemoteScheduleHuman,
+  type CachedConversationMeta,
+  type CachedGroupSessionSnapshot,
+  type EffectiveAclView,
+  type UnifiedInboxSnapshot,
+  type WorkspaceFrameCache,
+  type WorkspaceMetaPatch,
+  type WorkspaceMetaSnapshot,
+} from '@tidehand/remote-protocol';
+import type { MobileLanguage } from '../../i18n';
+import type { MobileBotSummary, MobileConversationItem } from '../bots/botChatStore';
+import type { MobileFlowGroup, MobileFlowSummary, MobileScheduleSummary } from '../flows/flowStore';
+import type { MobileBotGroup, MobileGroupChat, MobileGroupMessage, MobileSidebarPrefs } from '../groups/groupChatStore';
+
+export interface LiveWorkspaceMetaSource {
+  bots: readonly MobileBotSummary[];
+  botGroups: readonly MobileBotGroup[];
+  flowGroups: readonly MobileFlowGroup[];
+  sidebarPrefs: MobileSidebarPrefs | null;
+  groupChats: readonly MobileGroupChat[];
+  flows: readonly MobileFlowSummary[];
+  schedules: readonly MobileScheduleSummary[];
+  effectiveAcl: EffectiveAclView | null;
+  hostCapabilities: ReadonlySet<string>;
+  hostSummary: {
+    botCount: number;
+    flowCount: number;
+    hostVersion?: string;
+    hostCommit?: string;
+    platform?: string;
+  } | null;
+  inboxSnapshot: UnifiedInboxSnapshot | null;
+  language: MobileLanguage;
+}
+
+export interface HydratedMobileMetaState {
+  bots: MobileBotSummary[];
+  botGroups: MobileBotGroup[];
+  flowGroups: MobileFlowGroup[];
+  sidebarPrefs: MobileSidebarPrefs | null;
+  groupChats: MobileGroupChat[];
+  flows: MobileFlowSummary[];
+  schedules: MobileScheduleSummary[];
+  effectiveAcl: EffectiveAclView | null;
+  hostCapabilities: ReadonlySet<string>;
+  hostSummary: {
+    botCount: number;
+    flowCount: number;
+    activeRunCount: number;
+    pendingAttentionCount: number;
+    serverTime: number;
+    hostVersion?: string;
+    hostCommit?: string;
+    platform?: string;
+  } | null;
+  inboxSnapshot: UnifiedInboxSnapshot | null;
+}
+
+/**
+ * Projects live mobile workspace slices into a sanitized `WorkspaceMetaPatch`
+ * suitable for fast encrypted persistence (MMKV / atomic FileKV).
+ * Deliberately strips live-only execution fields so offline startup never renders stale running states.
+ */
+export function buildWorkspaceMetaPatch(source: LiveWorkspaceMetaSource): WorkspaceMetaPatch {
+  const scheduleSummaryByFlow = new Map<string, string>();
+  for (const rule of source.schedules) {
+    if (rule.mode === 'flow' && rule.targetId) {
+      scheduleSummaryByFlow.set(rule.targetId, formatRemoteScheduleHuman(rule, source.language));
+    }
+  }
+
+  return {
+    bots: source.bots.map((b) => ({
+      id: b.id,
+      name: b.name,
+      ...(b.role ? { role: b.role } : {}),
+      ...(b.summary ? { summary: b.summary } : {}),
+      ...(b.workspaceLabel ? { workspaceLabel: b.workspaceLabel } : {}),
+      ...(typeof b.hasWorkspace === 'boolean' ? { hasWorkspace: b.hasWorkspace } : {}),
+      ...(b.avatarColor ? { avatarColor: b.avatarColor } : {}),
+      ...(b.avatar ? { avatar: b.avatar } : {}),
+      ...(typeof b.updatedAt === 'number' ? { updatedAt: b.updatedAt } : {}),
+      ...(b.groupId ? { groupId: b.groupId } : {}),
+      ...(typeof b.archived === 'boolean' ? { archived: b.archived } : {}),
+      ...(b.permissionPolicy ? { permissionPolicy: b.permissionPolicy } : {}),
+      ...(b.dedicatedPrincipalId ? { dedicatedPrincipalId: b.dedicatedPrincipalId } : {}),
+      ...(typeof b.version === 'number' ? { version: b.version } : {}),
+    })),
+    botGroups: source.botGroups.map((g) => ({
+      id: g.id,
+      version: g.version,
+      name: g.name,
+      order: g.order,
+    })),
+    flowGroups: source.flowGroups.map((g) => ({
+      id: g.id,
+      version: g.version,
+      name: g.name,
+      order: g.order,
+      createdAt: g.createdAt,
+      updatedAt: g.updatedAt,
+    })),
+    sidebarPrefs: source.sidebarPrefs
+      ? {
+          id: source.sidebarPrefs.id,
+          version: source.sidebarPrefs.version,
+          sortMode: source.sidebarPrefs.sortMode,
+          pins: source.sidebarPrefs.pins.map((p) => ({ kind: p.kind, id: p.id })),
+          itemOrder: source.sidebarPrefs.itemOrder.map((p) => ({ kind: p.kind, id: p.id })),
+        }
+      : null,
+    groupChats: source.groupChats.map((gc) => ({
+      id: gc.id,
+      version: gc.version,
+      name: gc.name,
+      ...(gc.summary ? { summary: gc.summary } : {}),
+      ...(gc.groupId ? { groupId: gc.groupId } : {}),
+      memberBotIds: [...gc.memberBotIds],
+      leadBotId: gc.leadBotId,
+      defaultResponder: gc.defaultResponder,
+      ...(typeof gc.archived === 'boolean' ? { archived: gc.archived } : {}),
+      ...(typeof gc.lastActivityAt === 'number' ? { lastActivityAt: gc.lastActivityAt } : {}),
+      ...(typeof gc.updatedAt === 'number' ? { updatedAt: gc.updatedAt } : {}),
+    })),
+    flows: source.flows.map((f) => ({
+      id: f.id,
+      name: f.name,
+      ...(f.goal ? { goal: f.goal } : {}),
+      ...(f.avatar ? { avatar: f.avatar } : {}),
+      ...(scheduleSummaryByFlow.get(f.id) ? { scheduleSummary: scheduleSummaryByFlow.get(f.id) } : {}),
+      ...(f.groupId ? { groupId: f.groupId } : {}),
+      ...(typeof f.archived === 'boolean' ? { archived: f.archived } : {}),
+      ...(typeof f.paused === 'boolean' ? { paused: f.paused } : {}),
+      ...(Array.isArray(f.steps) ? { stepsCount: f.steps.length } : {}),
+      ...((f.inputFields?.length ?? 0) > 0 || (f.inputPresets?.length ?? 0) > 0 ? { hasInputs: true } : {}),
+      ...(f.latestRunStatus ? { latestRunStatus: f.latestRunStatus } : {}),
+      ...(typeof f.version === 'number' ? { version: f.version } : {}),
+    })),
+    schedules: source.schedules.map((s) => ({
+      id: s.id,
+      version: s.version,
+      name: s.name,
+      mode: s.mode === 'bot' ? 'bot' : 'flow',
+      ...(s.targetId ? { targetId: s.targetId } : {}),
+      frequency: s.frequency,
+      ...(s.date ? { date: s.date } : {}),
+      ...(s.time ? { time: s.time } : {}),
+      ...(typeof s.weekday === 'number' ? { weekday: s.weekday } : {}),
+      ...(typeof s.minute === 'number' ? { minute: s.minute } : {}),
+      ...(typeof s.dayOfMonth === 'number' ? { dayOfMonth: s.dayOfMonth } : {}),
+      ...(typeof s.intervalMinutes === 'number' ? { intervalMinutes: s.intervalMinutes } : {}),
+      ...(s.cronExpr ? { cronExpr: s.cronExpr } : {}),
+      ...(s.timeZone ? { timeZone: s.timeZone } : {}),
+      enabled: Boolean(s.enabled),
+      ...(typeof s.nextAt === 'number' ? { nextAt: s.nextAt } : {}),
+      humanLabel: formatRemoteScheduleHuman(s, source.language),
+      ...(s.lastOutcome ? { lastOutcome: s.lastOutcome } : {}),
+    })),
+    hostMeta: {
+      ...(source.effectiveAcl ? { effectiveAcl: source.effectiveAcl } : {}),
+      hostCapabilities: [...source.hostCapabilities],
+      ...(source.hostSummary?.hostVersion ? { hostVersion: source.hostSummary.hostVersion } : {}),
+      ...(source.hostSummary?.hostCommit ? { hostCommit: source.hostSummary.hostCommit } : {}),
+      ...(source.hostSummary?.platform ? { platform: source.hostSummary.platform } : {}),
+      botCount: source.hostSummary?.botCount ?? source.bots.length,
+      flowCount: source.hostSummary?.flowCount ?? source.flows.length,
+    },
+    inboxSnapshot: source.inboxSnapshot,
+  };
+}
+
+/**
+ * Reconstructs mobile UI store state from a cached `WorkspaceMetaSnapshot`.
+ */
+export function projectMetaSnapshotToMobileState(meta: WorkspaceMetaSnapshot): HydratedMobileMetaState {
+  const bots: MobileBotSummary[] = meta.bots.map((b) => ({
+    id: b.id,
+    name: b.name,
+    role: b.role,
+    summary: b.summary,
+    workspaceLabel: b.workspaceLabel,
+    hasWorkspace: b.hasWorkspace,
+    avatarColor: b.avatarColor,
+    avatar: b.avatar,
+    updatedAt: b.updatedAt,
+    groupId: b.groupId,
+    archived: b.archived,
+    permissionPolicy: b.permissionPolicy,
+    dedicatedPrincipalId: b.dedicatedPrincipalId,
+    version: b.version,
+  }));
+
+  const botGroups: MobileBotGroup[] = meta.botGroups.map((g) => ({
+    id: g.id,
+    version: g.version,
+    name: g.name,
+    order: g.order,
+  }));
+
+  const flowGroups: MobileFlowGroup[] = meta.flowGroups.map((g) => ({
+    id: g.id,
+    version: g.version,
+    name: g.name,
+    order: g.order,
+    createdAt: g.createdAt ?? meta.savedAt,
+    updatedAt: g.updatedAt ?? meta.savedAt,
+  }));
+
+  const sidebarPrefs: MobileSidebarPrefs | null = meta.sidebarPrefs
+    ? {
+        id: meta.sidebarPrefs.id,
+        version: meta.sidebarPrefs.version,
+        sortMode: meta.sidebarPrefs.sortMode,
+        pins: meta.sidebarPrefs.pins.map((p) => ({ kind: p.kind, id: p.id })),
+        itemOrder: meta.sidebarPrefs.itemOrder.map((p) => ({ kind: p.kind, id: p.id })),
+      }
+    : null;
+
+  const groupChats: MobileGroupChat[] = meta.groupChats.map((gc) => ({
+    id: gc.id,
+    version: gc.version,
+    name: gc.name,
+    summary: gc.summary,
+    groupId: gc.groupId,
+    memberBotIds: [...gc.memberBotIds],
+    leadBotId: gc.leadBotId,
+    defaultResponder: gc.defaultResponder,
+    archived: gc.archived,
+    lastActivityAt: gc.lastActivityAt,
+    updatedAt: gc.updatedAt,
+  }));
+
+  const flows: MobileFlowSummary[] = meta.flows.map((f) => ({
+    id: f.id,
+    version: f.version ?? 0,
+    name: f.name,
+    goal: f.goal,
+    avatar: f.avatar,
+    groupId: f.groupId,
+    archived: f.archived,
+    paused: f.paused,
+    ...(typeof f.stepsCount === 'number' ? { cachedStepCount: f.stepsCount } : {}),
+    ...(f.hasInputs ? { cachedHasInputs: true } : {}),
+    latestRunStatus: f.latestRunStatus,
+  }));
+
+  const schedules: MobileScheduleSummary[] = meta.schedules.map((s) => ({
+    id: s.id,
+    version: s.version ?? 0,
+    name: s.name ?? '',
+    mode: s.mode,
+    targetId: s.targetId,
+    frequency: s.frequency ?? 'daily',
+    ...(s.date ? { date: s.date } : {}),
+    ...(s.time ? { time: s.time } : {}),
+    ...(typeof s.weekday === 'number' ? { weekday: s.weekday } : {}),
+    ...(typeof s.minute === 'number' ? { minute: s.minute } : {}),
+    ...(typeof s.dayOfMonth === 'number' ? { dayOfMonth: s.dayOfMonth } : {}),
+    ...(typeof s.intervalMinutes === 'number' ? { intervalMinutes: s.intervalMinutes } : {}),
+    ...(s.cronExpr ? { cronExpr: s.cronExpr } : {}),
+    ...(s.timeZone ? { timeZone: s.timeZone } : {}),
+    enabled: s.enabled,
+    nextAt: s.nextAt,
+    lastOutcome: s.lastOutcome,
+  }));
+
+  const effectiveAcl = meta.hostMeta?.effectiveAcl ?? null;
+  const hostCapabilities = new Set<string>(meta.hostMeta?.hostCapabilities ?? []);
+  const hostSummary = meta.hostMeta
+    ? {
+        botCount: meta.hostMeta.botCount ?? bots.length,
+        flowCount: meta.hostMeta.flowCount ?? flows.length,
+        activeRunCount: 0,
+        pendingAttentionCount: meta.inboxSnapshot?.counts.actionable ?? 0,
+        serverTime: meta.savedAt,
+        hostVersion: meta.hostMeta.hostVersion,
+        hostCommit: meta.hostMeta.hostCommit,
+        platform: meta.hostMeta.platform,
+      }
+    : null;
+
+  return {
+    bots,
+    botGroups,
+    flowGroups,
+    sidebarPrefs,
+    groupChats,
+    flows,
+    schedules,
+    effectiveAcl,
+    hostCapabilities,
+    hostSummary,
+    inboxSnapshot: meta.inboxSnapshot,
+  };
+}
+
+export function toCacheableConversations(
+  botId: string,
+  convs: readonly MobileConversationItem[],
+): CachedConversationMeta[] {
+  return convs.map((c) => ({
+    id: c.id,
+    botId: c.botId || botId,
+    title: c.title || 'Session',
+    ...(typeof c.updatedAt === 'number' ? { updatedAt: c.updatedAt } : {}),
+    ...(typeof c.pinned === 'boolean' ? { pinned: c.pinned } : {}),
+    ...(typeof c.archived === 'boolean' ? { archived: c.archived } : {}),
+  }));
+}
+
+export function toCacheableGroupMessages(
+  messages: readonly MobileGroupMessage[],
+): CachedGroupSessionSnapshot['messages'] {
+  return messages.map((m) => ({
+    id: m.id,
+    seq: m.seq,
+    sender: {
+      kind: m.sender.kind,
+      ...(m.sender.botId ? { botId: m.sender.botId } : {}),
+      displayName: m.sender.displayName,
+    },
+    text: m.text,
+    createdAt: m.createdAt,
+  }));
+}
+
+/**
+ * Debounced, content-deduplicated metadata persister with immediate flush on app background
+ * and clean cancellation upon host switch/removal/revocation.
+ */
+export function createDebouncedMetaPersister(cache: WorkspaceFrameCache, debounceMs = 1_000) {
+  const timers = new Map<string, ReturnType<typeof setTimeout>>();
+  const pendingCollectors = new Map<string, () => WorkspaceMetaPatch | null>();
+  const lastSignatureByHost = new Map<string, string>();
+
+  async function writeHostNow(hostId: string, collect?: () => WorkspaceMetaPatch | null): Promise<void> {
+    const timer = timers.get(hostId);
+    if (timer) {
+      clearTimeout(timer);
+      timers.delete(hostId);
+    }
+    const fn = collect ?? pendingCollectors.get(hostId);
+    pendingCollectors.delete(hostId);
+    if (!fn) return;
+    const patch = fn();
+    if (!patch) return;
+    const signature = JSON.stringify(patch);
+    if (lastSignatureByHost.get(hostId) === signature) return;
+    const saved = await cache.saveSkeleton(hostId, patch).catch(() => null);
+    if (saved) {
+      lastSignatureByHost.set(hostId, signature);
+    }
+  }
+
+  return {
+    schedule(hostId: string, collect: () => WorkspaceMetaPatch | null): void {
+      pendingCollectors.set(hostId, collect);
+      const existing = timers.get(hostId);
+      if (existing) clearTimeout(existing);
+      const timer = setTimeout(() => {
+        timers.delete(hostId);
+        void writeHostNow(hostId);
+      }, debounceMs);
+      timers.set(hostId, timer);
+    },
+
+    async flushHost(hostId: string): Promise<void> {
+      if (!pendingCollectors.has(hostId) && !timers.has(hostId)) return;
+      await writeHostNow(hostId);
+    },
+
+    async flushAll(): Promise<void> {
+      const ids = [...new Set([...timers.keys(), ...pendingCollectors.keys()])];
+      await Promise.all(ids.map((id) => writeHostNow(id)));
+    },
+
+    cancelHost(hostId: string): void {
+      const timer = timers.get(hostId);
+      if (timer) {
+        clearTimeout(timer);
+        timers.delete(hostId);
+      }
+      pendingCollectors.delete(hostId);
+      lastSignatureByHost.delete(hostId);
+    },
+
+    resetSignatures(): void {
+      lastSignatureByHost.clear();
+    },
+  };
+}

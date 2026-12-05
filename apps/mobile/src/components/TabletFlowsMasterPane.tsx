@@ -26,6 +26,7 @@ import {
 } from '../features/security/aclPermissions';
 import { tMobile, translateMobile } from '../i18n';
 import { useFlowStore, useHostSessionStore, useRosterStore } from '../stores/remoteStores';
+import { useRosterPrefsStore } from '../features/groups/rosterPrefsStore';
 import { useMobileTheme } from '../theme/ThemeProvider';
 import { MobileFlowAvatar } from './EntityAvatar';
 import { Reicon } from './Reicon';
@@ -91,7 +92,8 @@ export const TabletFlowsMasterPane = React.memo(function TabletFlowsMasterPane(p
   const { refreshWorkspace, startFlow, toggleSchedule } = useRemoteActions();
 
   const [refreshing, setRefreshing] = useState(false);
-  const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({});
+  const collapsedGroups = useRosterPrefsStore((s) => s.collapsedFlowGroupIds);
+  const toggleFlowGroupCollapsed = useRosterPrefsStore((s) => s.toggleFlowGroupCollapsed);
 
   const ownerAccess = isOwnerAcl(effectiveAcl);
   const allowCreateFlow = canManageFlowsOnHost(effectiveAcl, hostCapabilities);
@@ -244,10 +246,7 @@ export const TabletFlowsMasterPane = React.memo(function TabletFlowsMasterPane(p
       }
       if (item.kind === 'groupHeader') {
         return (
-          <Pressable
-            onPress={() => setCollapsedGroups((prev) => ({ ...prev, [item.groupId]: !prev[item.groupId] }))}
-            style={styles.groupHeader}
-          >
+          <Pressable onPress={() => toggleFlowGroupCollapsed(item.groupId)} style={styles.groupHeader}>
             <Reicon
               name={item.collapsed ? 'chevronRight' : 'chevronDown'}
               color={theme.colors.muted}

@@ -11,11 +11,11 @@ import {
 } from '../features/security/appLock';
 import { translateMobile } from '../i18n';
 import { useMobileTheme } from '../theme/ThemeProvider';
-import { createFileKeyValueStorage } from '../transport/persistentStorage';
+import { getSharedMobilePrefsStorage } from '../transport/persistentStorage';
 import { Reicon } from './Reicon';
 
 const APP_LOCK_STORAGE_KEY = 'tidehand.mobile.applock.v1';
-const storage = createFileKeyValueStorage();
+const storage = getSharedMobilePrefsStorage();
 
 function mapAppState(state: AppStateStatus): MobileAppState {
   if (state === 'active') return 'active';

@@ -276,8 +276,12 @@ export function createStreamBatcher<T>(onFlush: (batch: ReadonlyMap<string, T>) 
   };
 }
 
+export type WorkspaceHydrationState = 'empty' | 'cached' | 'live';
+
 export interface HostSessionStoreState {
   bootReady: boolean;
+  hydrationState: WorkspaceHydrationState;
+  quietStartUntil: number;
   language: MobileLanguage;
   testEntryEnabled: boolean;
   relayEnv: RelayEnvironment;
@@ -299,6 +303,8 @@ const EMPTY_CAPABILITIES: ReadonlySet<string> = new Set();
 
 export const useHostSessionStore = create<HostSessionStoreState>((set) => ({
   bootReady: false,
+  hydrationState: 'empty',
+  quietStartUntil: 0,
   language: 'en',
   testEntryEnabled: false,
   relayEnv: 'production',
@@ -590,6 +596,8 @@ export const useFlowLiveRun = (flowId: string | undefined): MobileActiveRunStrea
 export function resetAllRemoteStores(): void {
   useHostSessionStore.setState({
     bootReady: false,
+    hydrationState: 'empty',
+    quietStartUntil: 0,
     language: 'en',
     testEntryEnabled: false,
     relayEnv: 'production',
@@ -631,6 +639,7 @@ export function resetAllRemoteStores(): void {
   });
   useFlowStore.setState({
     flows: [],
+    flowGroups: [],
     schedules: [],
   });
   useAttentionStore.setState({

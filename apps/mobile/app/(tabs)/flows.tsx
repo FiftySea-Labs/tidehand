@@ -37,6 +37,7 @@ import { useRetainedModalValue } from '../../src/components/SafeModal';
 import { ScheduleEditorModal } from '../../src/components/ScheduleEditorModal';
 import { useRemoteActions } from '../../src/context/RemoteAppContext';
 import type { MobileFlowSummary, MobileScheduleSummary } from '../../src/features/flows/flowStore';
+import { useRosterPrefsStore } from '../../src/features/groups/rosterPrefsStore';
 import { createModalTransitionController } from '../../src/features/ui/modalTransition';
 import {
   canEditSchedulesOnHost,
@@ -319,7 +320,8 @@ export default function FlowsTab() {
   const [showScheduleEditor, setShowScheduleEditor] = useState(false);
   const [editingSchedule, setEditingSchedule] = useState<MobileScheduleSummary | null>(null);
   const [showGlobalSearch, setShowGlobalSearch] = useState(false);
-  const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({});
+  const collapsedGroups = useRosterPrefsStore((s) => s.collapsedFlowGroupIds);
+  const toggleFlowGroupCollapsed = useRosterPrefsStore((s) => s.toggleFlowGroupCollapsed);
   const [actionFlow, setActionFlow] = useState<MobileFlowSummary | null>(null);
   const segIndex = useSharedValue(0);
 
@@ -411,7 +413,7 @@ export default function FlowsTab() {
   const listRows = useMemo<FlowsTabRow[]>(() => {
     if (segment === 'flows') {
       const toFlowRow = (flow: MobileFlowSummary, keyPrefix: string, idx: number, total: number): FlowsTabRow => {
-        const stepsCount = flow.steps?.length ?? 0;
+        const stepsCount = flow.steps?.length ?? flow.cachedStepCount ?? 0;
         const schedCount = scheduleCountByFlow.get(flow.id) ?? 0;
         const parts = [
           stepsCount > 0 ? tMobile(language, 'mobile.flows.stepsShort', { count: stepsCount }) : null,
@@ -422,7 +424,9 @@ export default function FlowsTab() {
           kind: 'flow',
           key: `${keyPrefix}:flow:${flow.id}`,
           flow,
-          needsInput: Boolean((flow.inputFields?.length ?? 0) > 0 || (flow.inputPresets?.length ?? 0) > 0),
+          needsInput: Boolean(
+            (flow.inputFields?.length ?? 0) > 0 || (flow.inputPresets?.length ?? 0) > 0 || flow.cachedHasInputs,
+          ),
           runnable: !flow.archived && canRunFlow(effectiveAcl, flow.id),
           metaSummary: parts.join(' · '),
           isFirst: idx === 0,
@@ -610,10 +614,7 @@ export default function FlowsTab() {
       }
       if (item.kind === 'groupHeader') {
         return (
-          <Pressable
-            onPress={() => setCollapsedGroups((prev) => ({ ...prev, [item.groupId]: !prev[item.groupId] }))}
-            style={styles.groupHeaderRow}
-          >
+          <Pressable onPress={() => toggleFlowGroupCollapsed(item.groupId)} style={styles.groupHeaderRow}>
             <Reicon
               name={item.collapsed ? 'chevronRight' : 'chevronDown'}
               color={theme.colors.muted}

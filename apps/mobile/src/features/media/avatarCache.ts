@@ -31,6 +31,13 @@ export function setMobileAvatarFetcher(fetcher: AvatarFetcher | null): void {
   activeFetcher = fetcher;
 }
 
+/** Clears in-memory avatar URI cache after offline media cache wipe. */
+export function clearMobileAvatarMemoryCache(): void {
+  memoryUriCache.clear();
+  inflightFetches.clear();
+  dirReadyPromise = null;
+}
+
 async function ensureAvatarCacheDir(): Promise<string | undefined> {
   if (!FileSystem.cacheDirectory) return undefined;
   if (!dirReadyPromise) {

@@ -64,6 +64,7 @@ import { useRetainedModalValue } from '../../../src/components/SafeModal';
 import { ScheduleEditorModal } from '../../../src/components/ScheduleEditorModal';
 import { UnifiedDiffModal, WorkspaceFilesModal } from '../../../src/components/TurnChangesAndDiff';
 import { useRemoteActions } from '../../../src/context/RemoteAppContext';
+import { getSharedMobileDraftStore, makeBotDraftKey } from '../../../src/features/composer/draftStore';
 import { useMobileComposerKit } from '../../../src/features/composer/useMobileComposerKit';
 import { useKeyCommand } from '../../../src/features/keyboard/useKeyCommand';
 import { createModalTransitionController } from '../../../src/features/ui/modalTransition';
@@ -462,6 +463,20 @@ export default function BotChatScreen() {
     [conversations],
   );
   const resolvedSessionId = sessionId ?? initialSessionParam ?? defaultChatSessionId;
+  const draftKey = useMemo(() => (botId ? makeBotDraftKey(botId, resolvedSessionId) : ''), [botId, resolvedSessionId]);
+  const lastDraftScopeRef = useRef<string>('');
+  useEffect(() => {
+    const scope = `${activeHostId ?? ''}\u0000${draftKey}`;
+    if (lastDraftScopeRef.current === scope) return;
+    lastDraftScopeRef.current = scope;
+    const restored = draftKey ? (getSharedMobileDraftStore()?.getDraft(activeHostId, draftKey) ?? '') : '';
+    setDraft(restored);
+  }, [activeHostId, draftKey]);
+  useEffect(() => {
+    const scope = `${activeHostId ?? ''}\u0000${draftKey}`;
+    if (!draftKey || lastDraftScopeRef.current !== scope) return;
+    getSharedMobileDraftStore()?.setDraft(activeHostId, draftKey, draft);
+  }, [activeHostId, draftKey, draft]);
   const activeConversation = useMemo(
     () => conversations.find((c) => c.id === resolvedSessionId),
     [conversations, resolvedSessionId],

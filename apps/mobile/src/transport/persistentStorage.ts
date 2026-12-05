@@ -1,22 +1,57 @@
 import * as FileSystem from 'expo-file-system';
 import * as SecureStore from 'expo-secure-store';
-import type { KeyValueStorage } from '@tidehand/remote-protocol';
+import {
+  LEGACY_FRAME_KEY_PREFIX,
+  WORKSPACE_META_KEY_PREFIX,
+  WORKSPACE_PAGES_KEY_PREFIX,
+  type KeyValueStorage,
+} from '@tidehand/remote-protocol';
+import { createEncryptedKeyValueStorage } from './encryptedStorage';
+import { createEncryptedMmkvStorage, createPlainMmkvStorage, type MobileKeyValueStorage } from './mmkvStorage';
 import type { SecretStorageAdapter } from './secureStore';
+
 export { createEncryptedKeyValueStorage } from './encryptedStorage';
+export {
+  createEncryptedMmkvStorage,
+  createPlainMmkvStorage,
+  type MmkvFactory,
+  type MmkvInstanceLike,
+  type MobileKeyValueStorage,
+} from './mmkvStorage';
+
+const SAFE_META_FILE_PREFIX = `kv-${WORKSPACE_META_KEY_PREFIX.replace(/[^a-zA-Z0-9._-]/g, '_')}`;
+const SAFE_PAGES_FILE_PREFIX = `kv-${WORKSPACE_PAGES_KEY_PREFIX.replace(/[^a-zA-Z0-9._-]/g, '_')}`;
+const SAFE_LEGACY_FILE_PREFIX = `kv-${LEGACY_FRAME_KEY_PREFIX.replace(/[^a-zA-Z0-9._-]/g, '_')}`;
 
 function safeFileName(prefix: string, key: string): string {
   return `${prefix}${key.replace(/[^a-zA-Z0-9._-]/g, '_')}.json`;
 }
 
+function decodeKnownFileNameToKey(fileName: string): string | null {
+  if (!fileName.endsWith('.json') || fileName.includes('.tmp.')) return null;
+  const stem = fileName.slice(0, -5);
+  if (stem.startsWith(SAFE_META_FILE_PREFIX)) {
+    return `${WORKSPACE_META_KEY_PREFIX}${stem.slice(SAFE_META_FILE_PREFIX.length)}`;
+  }
+  if (stem.startsWith(SAFE_PAGES_FILE_PREFIX)) {
+    return `${WORKSPACE_PAGES_KEY_PREFIX}${stem.slice(SAFE_PAGES_FILE_PREFIX.length)}`;
+  }
+  if (stem.startsWith(SAFE_LEGACY_FILE_PREFIX)) {
+    return `${LEGACY_FRAME_KEY_PREFIX}${stem.slice(SAFE_LEGACY_FILE_PREFIX.length)}`;
+  }
+  return null;
+}
+
 /**
- * Persistent KeyValueStorage for offline sanitized WorkspaceFrameCache (M15).
- * Stores each host skeleton in an isolated app-sandbox file so `wipeHost`
- * deletes it atomically with zero residue (`AC-M15-4`).
+ * Atomic persistent KeyValueStorage backed by app-sandbox JSON files (`th-cache/`).
+ * Writes through a temporary sibling file + `moveAsync` so process kills mid-write
+ * never truncate or corrupt cached payloads, and supports key enumeration for orphan GC.
  */
 export function createFileKeyValueStorage(): KeyValueStorage {
   const memoryFallback = new Map<string, string>();
   const baseDir = FileSystem.documentDirectory ? `${FileSystem.documentDirectory}th-cache/` : null;
   let dirReady = false;
+  let writeSeq = 0;
 
   async function ensureDir(): Promise<string | null> {
     if (!baseDir) return null;
@@ -41,13 +76,29 @@ export function createFileKeyValueStorage(): KeyValueStorage {
       }
       return memoryFallback.get(key) ?? null;
     },
+
     async setItem(key: string, value: string): Promise<void> {
       memoryFallback.set(key, value);
       const dir = await ensureDir();
       if (!dir) return;
       const uri = `${dir}${safeFileName('kv-', key)}`;
-      await FileSystem.writeAsStringAsync(uri, value).catch(() => {});
+      writeSeq += 1;
+      const tmpUri = `${uri}.tmp.${writeSeq}`;
+      try {
+        await FileSystem.writeAsStringAsync(tmpUri, value);
+        if (typeof FileSystem.moveAsync === 'function') {
+          await FileSystem.deleteAsync(uri, { idempotent: true }).catch(() => {});
+          await FileSystem.moveAsync({ from: tmpUri, to: uri });
+        } else {
+          await FileSystem.writeAsStringAsync(uri, value);
+          await FileSystem.deleteAsync(tmpUri, { idempotent: true }).catch(() => {});
+        }
+      } catch {
+        await FileSystem.deleteAsync(tmpUri, { idempotent: true }).catch(() => {});
+        await FileSystem.writeAsStringAsync(uri, value).catch(() => {});
+      }
     },
+
     async removeItem(key: string): Promise<void> {
       memoryFallback.delete(key);
       const dir = await ensureDir();
@@ -55,7 +106,60 @@ export function createFileKeyValueStorage(): KeyValueStorage {
       const uri = `${dir}${safeFileName('kv-', key)}`;
       await FileSystem.deleteAsync(uri, { idempotent: true }).catch(() => {});
     },
+
+    async listKeys(): Promise<string[]> {
+      const keys = new Set<string>(memoryFallback.keys());
+      const dir = await ensureDir();
+      if (dir && typeof FileSystem.readDirectoryAsync === 'function') {
+        try {
+          const files = await FileSystem.readDirectoryAsync(dir);
+          for (const fileName of files) {
+            const decoded = decodeKnownFileNameToKey(fileName);
+            if (decoded) keys.add(decoded);
+          }
+        } catch {
+          // Ignore directory read errors.
+        }
+      }
+      return [...keys];
+    },
   };
+}
+
+let sharedPrefsStorage: MobileKeyValueStorage | null = null;
+let sharedEncryptedMetaStorage: MobileKeyValueStorage | null = null;
+
+/**
+ * Shared plaintext MMKV preference storage (`tidehand.prefs.v1`) with one-time
+ * lazy migration from legacy `th-cache/` files and automatic Node fallback.
+ */
+export function getSharedMobilePrefsStorage(): MobileKeyValueStorage {
+  if (!sharedPrefsStorage) {
+    sharedPrefsStorage = createPlainMmkvStorage({
+      id: 'tidehand.prefs.v1',
+      legacyFallback: createFileKeyValueStorage(),
+    });
+  }
+  return sharedPrefsStorage;
+}
+
+/**
+ * Shared native-AES encrypted MMKV metadata storage (`tidehand.cache.v1`) with
+ * one-time lazy migration from legacy encrypted `th-cache/` files.
+ */
+export function getSharedMobileEncryptedMetaStorage(secrets: SecretStorageAdapter): MobileKeyValueStorage {
+  if (!sharedEncryptedMetaStorage) {
+    const legacyEncryptedFiles = createEncryptedKeyValueStorage({
+      inner: createFileKeyValueStorage(),
+      secrets,
+    });
+    sharedEncryptedMetaStorage = createEncryptedMmkvStorage({
+      id: 'tidehand.cache.v1',
+      secrets,
+      legacyFallback: legacyEncryptedFiles,
+    });
+  }
+  return sharedEncryptedMetaStorage;
 }
 
 /**
@@ -78,6 +182,17 @@ export function createMobileSecretStorage(
   }
 
   return {
+    getItemSync(key: string): string | null {
+      try {
+        if (typeof SecureStore.getItem === 'function') {
+          const val = SecureStore.getItem(key);
+          if (val !== null) return val;
+        }
+      } catch {
+        // Ignore sync read errors; async callers handle dev fallback / error policy.
+      }
+      return devMemory.get(key) ?? null;
+    },
     async getItemAsync(key: string): Promise<string | null> {
       try {
         const val = await SecureStore.getItemAsync(key);

@@ -18,6 +18,7 @@ export interface SecretStorageAdapter {
   getItemAsync(key: string): Promise<string | null>;
   setItemAsync(key: string, value: string): Promise<void>;
   deleteItemAsync(key: string): Promise<void>;
+  getItemSync?(key: string): string | null;
 }
 
 const ACTIVE_HOST_KEY = 'tidehand.remote.activeHostId';
