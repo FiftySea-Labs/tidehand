@@ -7,7 +7,8 @@ import { CHATGPT_SIWC_MAX_BODY_BYTES, CHATGPT_SIWC_PRESET_ID } from '../../share
 import { modelProtocol } from '../../shared/provider-presets';
 import { HostError, type Data, type PromptMessage, type RunUsage } from '../../shared/host';
 import { formatToolErrorPayload } from '../../shared/tool-errors';
-import { createLogger } from '../diagnostics/logger';
+import { createLogger, getLogContext } from '../diagnostics/logger';
+import { redactText } from '../diagnostics/redact';
 import { normalizeAnthropicUsage, normalizeOpenAiUsage } from '../usage/normalize';
 import {
   classifyChatGptUpstreamError,
@@ -62,6 +63,7 @@ function createUsageTap(
   onUsage: (usage: RunUsage) => void,
   onTerminal?: () => void,
   onActivity?: () => void,
+  onChunkBytes?: (bytes: number) => void,
 ): { stream: Transform; flushCapturedUsage: () => void } {
   const isSse = contentType.toLowerCase().includes('text/event-stream');
   let sseBuffer = '';
@@ -142,6 +144,8 @@ function createUsageTap(
   const stream = new Transform({
     transform(chunk, _encoding, callback) {
       onActivity?.();
+      const byteLength = Buffer.isBuffer(chunk) ? chunk.byteLength : Buffer.byteLength(String(chunk), 'utf8');
+      onChunkBytes?.(byteLength);
       const text = Buffer.isBuffer(chunk) ? chunk.toString('utf8') : String(chunk);
       if (isSse) {
         sseBuffer += text;
@@ -242,6 +246,80 @@ export interface PiProxyOptions {
   holdIdle?: () => () => void;
 }
 
+export interface PiProxyErrorDetail {
+  reason?: string;
+  protocolCode?: number;
+  protocolMessage?: string;
+  errorName?: string;
+}
+
+interface SummarizedProxyError {
+  errorName?: string;
+  errorCode?: string;
+  causeCode?: string;
+  summary: string;
+}
+
+function readErrorCode(value: unknown): string | undefined {
+  if (!value || typeof value !== 'object') return undefined;
+  // Ignore legacy numeric DOMException codes (e.g. 23 for TimeoutError, 20 for AbortError)
+  // so readable names like TimeoutError are preferred over opaque integers.
+  if (typeof DOMException !== 'undefined' && value instanceof DOMException) return undefined;
+  const code = (value as { code?: unknown }).code;
+  if (typeof code === 'string' && code.trim()) return code.trim().slice(0, 64);
+  if (typeof code === 'number' && Number.isFinite(code)) return String(code);
+  return undefined;
+}
+
+function summarizeProxyError(error: unknown): SummarizedProxyError {
+  const errObj =
+    error && typeof error === 'object' ? (error as { name?: unknown; message?: unknown; cause?: unknown }) : undefined;
+  const errorName =
+    typeof errObj?.name === 'string' && errObj.name.trim() ? errObj.name.trim().slice(0, 64) : undefined;
+  const errorCode = readErrorCode(error);
+  const rawMessage =
+    typeof errObj?.message === 'string' && errObj.message.trim()
+      ? errObj.message.trim()
+      : typeof error === 'string' && error.trim()
+        ? error.trim()
+        : '';
+  const primaryMessage = rawMessage ? redactText(rawMessage, { maxLength: 240 }) : '';
+
+  let causeCode: string | undefined;
+  let causeMessage = '';
+  let cursor: unknown = errObj?.cause;
+  for (let depth = 0; depth < 3 && cursor && typeof cursor === 'object'; depth += 1) {
+    const rec = cursor as { message?: unknown; cause?: unknown };
+    const code = readErrorCode(cursor);
+    if (code && !causeCode && code !== errorCode) causeCode = code;
+    const msg =
+      typeof rec.message === 'string' && rec.message.trim() ? redactText(rec.message.trim(), { maxLength: 180 }) : '';
+    if (msg && !causeMessage && msg !== primaryMessage) causeMessage = msg;
+    cursor = rec.cause;
+  }
+
+  const parts: string[] = [];
+  if (primaryMessage) {
+    parts.push(primaryMessage);
+  } else if (errorName) {
+    parts.push(errorName);
+  }
+  const causeLabel = [causeCode, causeMessage].filter(Boolean).join(': ');
+  if (causeLabel && !parts.some((p) => p.includes(causeLabel))) {
+    parts.push(causeLabel);
+  } else if (errorCode && !parts.some((p) => p.includes(errorCode))) {
+    parts.push(errorCode);
+  }
+
+  const summary = redactText(parts.join(' — ') || 'Unknown stream error', { maxLength: 320 });
+  return {
+    ...(errorName ? { errorName } : {}),
+    ...(errorCode ? { errorCode } : {}),
+    ...(causeCode ? { causeCode } : {}),
+    summary,
+  };
+}
+
 const SAFE_PI_TOOL_NAME = /^[a-zA-Z0-9_-]{1,64}$/u;
 const MAX_UNKNOWN_TOOL_RECOVERIES = 2;
 const MAX_CONSECUTIVE_LOCAL_TOOL_RECOVERIES = 2;
@@ -312,6 +390,7 @@ export function resolvePiToolBindings(tools: RuntimeInput['tools']): PiToolBindi
 }
 
 export async function piProxy(input: RuntimeInput, options: PiProxyOptions = {}) {
+  const activeLogContext = getLogContext();
   const token = randomUUID();
   const protocol = modelProtocol(input.protocol ?? input.connection.protocol);
   const destination = input.endpoint ?? input.connection.baseUrl;
@@ -347,14 +426,51 @@ export async function piProxy(input: RuntimeInput, options: PiProxyOptions = {})
   let consecutiveLocalRecoveries = 0;
   const includedTools = new Set<string>();
   let providerError: string | undefined;
+  let providerErrorDetail: PiProxyErrorDetail | undefined;
   let capturedUsage: RunUsage | undefined;
+  let closed = false;
+  const proxyAbort = new AbortController();
+  const upstreamSignal = AbortSignal.any([input.signal, proxyAbort.signal]);
   const server = createServer((request, response) => {
-    void respond(request, response).catch((error: unknown) => {
-      if (pathname(request) === '/' + token + '/' + actionPath && !input.signal.aborted) {
+    let requestErrorLogged = false;
+    void respond(request, response, () => {
+      requestErrorLogged = true;
+    }).catch((error: unknown) => {
+      if (pathname(request) === '/' + token + '/' + actionPath && !closed && !input.signal.aborted) {
         if (error instanceof HostError) {
           providerError ??= error.code;
         } else {
-          providerError ??= inFlight ? 'EXECUTION_UNKNOWN' : 'MODEL_ENDPOINT_FAILED';
+          const fallbackCode = inFlight ? 'EXECUTION_UNKNOWN' : 'MODEL_ENDPOINT_FAILED';
+          providerError ??= fallbackCode;
+          if (!requestErrorLogged) {
+            const summary = summarizeProxyError(error);
+            const codeTag = summary.causeCode ?? summary.errorCode ?? summary.errorName;
+            const reason = redactText(codeTag ? `GATEWAY_REQUEST_FAILED (${codeTag})` : 'GATEWAY_REQUEST_FAILED', {
+              maxLength: 256,
+            });
+            const protocolMessage = redactText(`Model gateway request failed: ${summary.summary}`, { maxLength: 512 });
+            providerErrorDetail ??= {
+              reason,
+              protocolMessage,
+              ...(summary.errorName ? { errorName: summary.errorName } : {}),
+            };
+            piProxyLogger.warn(
+              'Pi proxy gateway request failed',
+              {
+                stage: 'request_read',
+                providerError: fallbackCode,
+                protocol,
+                modelId: input.modelId,
+                accepted,
+                inFlight,
+                errorName: summary.errorName,
+                errorCode: summary.errorCode,
+                causeCode: summary.causeCode,
+                errorMessage: summary.summary,
+              },
+              activeLogContext,
+            );
+          }
         }
       }
       if (!response.headersSent) response.writeHead(502, { 'Content-Type': 'application/json' });
@@ -366,7 +482,7 @@ export async function piProxy(input: RuntimeInput, options: PiProxyOptions = {})
   server.requestTimeout = 0;
   server.headersTimeout = 0;
   server.keepAliveTimeout = 95_000;
-  async function respond(request: IncomingMessage, response: ServerResponse) {
+  async function respond(request: IncomingMessage, response: ServerResponse, markErrorLogged: () => void) {
     const pathName = pathname(request);
     if (request.method !== 'POST' || !pathName?.startsWith('/' + token + '/')) {
       response.writeHead(404).end();
@@ -377,16 +493,20 @@ export async function piProxy(input: RuntimeInput, options: PiProxyOptions = {})
     if (action === 'tool') {
       const tool = tools.get(String(content.name));
       const id = str(content.id);
-      if (!tool || !id || !started || input.signal.aborted) throw new HostError('MODEL_TOOL_DENIED');
+      if (!tool || !id || !started || closed || input.signal.aborted) throw new HostError('MODEL_TOOL_DENIED');
       let result: unknown;
       let clientDisconnected = false;
       const onClose = () => {
-        if (!response.writableEnded) {
+        if (!response.writableEnded && !closed) {
           clientDisconnected = true;
-          piProxyLogger.warn('Loopback tool bridge client closed before tool completed', {
-            toolName: tool.name,
-            toolCallId: id,
-          });
+          piProxyLogger.warn(
+            'Loopback tool bridge client closed before tool completed',
+            {
+              toolName: tool.name,
+              toolCallId: id,
+            },
+            activeLogContext,
+          );
         }
       };
       response.once('close', onClose);
@@ -557,7 +677,7 @@ export async function piProxy(input: RuntimeInput, options: PiProxyOptions = {})
         consecutiveLocalRecoveries,
         ...(unmatchedTools.length > 0 ? { unmatchedTools } : {}),
       };
-      piProxyLogger.warn('Rejected continuation dispatch: MODEL_DUPLICATE_DISPATCH', details);
+      piProxyLogger.warn('Rejected continuation dispatch: MODEL_DUPLICATE_DISPATCH', details, activeLogContext);
       throw new HostError('MODEL_DUPLICATE_DISPATCH', details);
     }
     input.sent();
@@ -567,6 +687,13 @@ export async function piProxy(input: RuntimeInput, options: PiProxyOptions = {})
     inFlightDone = new Promise<void>((resolve) => {
       resolveInFlightDone = resolve;
     });
+    let streamStage: 'upstream_connect' | 'upstream_stream' = 'upstream_connect';
+    let upstreamStatus: number | undefined;
+    let upstreamTerminated = false;
+    let bytesForwarded = 0;
+    let chunksForwarded = 0;
+    let upstreamStreamError: unknown;
+    let firstStreamFault: 'upstream_stream_error' | 'loopback_client_closed' | undefined;
     try {
       for (const callId of newToolIds) includedTools.add(callId);
       if (canRecoverLocalToolError) {
@@ -788,7 +915,7 @@ export async function piProxy(input: RuntimeInput, options: PiProxyOptions = {})
 
       let upstream = await endpoint(destination, path, activeCredentials, {
         body: outboundBody,
-        signal: input.signal,
+        signal: upstreamSignal,
         protocol,
         extraHeaders,
       });
@@ -801,7 +928,7 @@ export async function piProxy(input: RuntimeInput, options: PiProxyOptions = {})
             activeCredentials = { ...activeCredentials, ...refreshed };
             upstream = await endpoint(destination, path, activeCredentials, {
               body: outboundBody,
-              signal: input.signal,
+              signal: upstreamSignal,
               protocol,
               extraHeaders,
             });
@@ -819,7 +946,7 @@ export async function piProxy(input: RuntimeInput, options: PiProxyOptions = {})
         const { stream_options: _ignoredStream, prompt_cache_key: _ignoredKey, ...fallbackPayload } = payload;
         upstream = await endpoint(destination, path, activeCredentials, {
           body: JSON.stringify(fallbackPayload),
-          signal: input.signal,
+          signal: upstreamSignal,
           protocol,
         });
       } else if (
@@ -831,7 +958,7 @@ export async function piProxy(input: RuntimeInput, options: PiProxyOptions = {})
         void upstream.body?.cancel();
         upstream = await endpoint(destination, path, activeCredentials, {
           body: JSON.stringify(nativePayloadFallbackBase),
-          signal: input.signal,
+          signal: upstreamSignal,
           protocol,
         });
       }
@@ -859,6 +986,21 @@ export async function piProxy(input: RuntimeInput, options: PiProxyOptions = {})
                       : 'MODEL_RATE_LIMITED'
                     : 'MODEL_ENDPOINT_FAILED');
         rejectionProven = !accepted && [401, 402, 403, 404, 429].includes(upstream.status);
+        providerErrorDetail ??= {
+          protocolCode: upstream.status,
+          reason: upstream.ok ? 'EMPTY_UPSTREAM_BODY' : `HTTP_${upstream.status}`,
+        };
+        piProxyLogger.warn(
+          'Upstream model endpoint returned error status',
+          {
+            status: upstream.status,
+            protocol,
+            modelId: input.modelId,
+            providerError,
+            accepted,
+          },
+          activeLogContext,
+        );
         response.writeHead(
           upstream.ok ? 502 : upstream.status >= 300 && upstream.status < 400 ? 502 : upstream.status,
           {
@@ -870,9 +1012,10 @@ export async function piProxy(input: RuntimeInput, options: PiProxyOptions = {})
       }
       accepted = true;
       input.accepted();
+      streamStage = 'upstream_stream';
+      upstreamStatus = upstream.status;
       const contentType = upstream.headers.get('Content-Type') || 'application/json';
       response.writeHead(200, { 'Content-Type': contentType });
-      let upstreamTerminated = false;
       const tap = createUsageTap(
         protocol,
         contentType,
@@ -884,9 +1027,24 @@ export async function piProxy(input: RuntimeInput, options: PiProxyOptions = {})
           inFlightTerminated = true;
         },
         options.onActivity,
+        (bytes) => {
+          bytesForwarded += bytes;
+          chunksForwarded += 1;
+        },
       );
+      const sourceStream = Readable.fromWeb(upstream.body as Parameters<typeof Readable.fromWeb>[0]);
+      const onSourceError = (err: unknown) => {
+        upstreamStreamError ??= err;
+        firstStreamFault ??= 'upstream_stream_error';
+      };
+      const onResponseClose = () => {
+        if (!response.writableEnded) {
+          firstStreamFault ??= 'loopback_client_closed';
+        }
+      };
+      sourceStream.once('error', onSourceError);
+      response.once('close', onResponseClose);
       try {
-        const sourceStream = Readable.fromWeb(upstream.body as Parameters<typeof Readable.fromWeb>[0]);
         if (isChatGptSiwc && contentType.toLowerCase().includes('text/event-stream')) {
           await pipeline(sourceStream, createChatGptSseUnwrapper(), tap.stream, response);
         } else {
@@ -904,10 +1062,73 @@ export async function piProxy(input: RuntimeInput, options: PiProxyOptions = {})
         // cleanly instead of misclassifying a completed turn as EXECUTION_UNKNOWN.
         tap.flushCapturedUsage();
         void upstream.body?.cancel().catch(() => {});
+      } finally {
+        sourceStream.off('error', onSourceError);
+        response.off('close', onResponseClose);
       }
     } catch (error) {
-      if (!input.signal.aborted && !(error instanceof HostError)) {
+      if (!closed && !input.signal.aborted && !(error instanceof HostError)) {
         providerError ??= 'EXECUTION_UNKNOWN';
+        const faultSource =
+          streamStage === 'upstream_connect'
+            ? 'upstream_connect_error'
+            : (firstStreamFault ??
+              (upstreamStreamError !== undefined
+                ? 'upstream_stream_error'
+                : response.destroyed
+                  ? 'loopback_client_closed'
+                  : 'upstream_stream_error'));
+        const primaryError = upstreamStreamError ?? error;
+        const summary = summarizeProxyError(primaryError);
+        const codeTag = summary.causeCode ?? summary.errorCode ?? summary.errorName;
+        const rawReason =
+          faultSource === 'upstream_connect_error'
+            ? codeTag
+              ? `UPSTREAM_CONNECT_FAILED (${codeTag})`
+              : 'UPSTREAM_CONNECT_FAILED'
+            : faultSource === 'loopback_client_closed'
+              ? codeTag
+                ? `LOOPBACK_STREAM_CLOSED (${codeTag})`
+                : 'LOOPBACK_STREAM_CLOSED'
+              : codeTag
+                ? `UPSTREAM_STREAM_INTERRUPTED (${codeTag})`
+                : 'UPSTREAM_STREAM_INTERRUPTED';
+        const reason = redactText(rawReason, { maxLength: 256 });
+        const protocolMessage = redactText(
+          faultSource === 'upstream_connect_error'
+            ? `Upstream model request failed before response headers: ${summary.summary}`
+            : faultSource === 'loopback_client_closed'
+              ? `Model stream closed before completion (${bytesForwarded} bytes forwarded): ${summary.summary}`
+              : `Upstream stream interrupted before completion (${bytesForwarded} bytes forwarded): ${summary.summary}`,
+          { maxLength: 512 },
+        );
+        providerErrorDetail ??= {
+          reason,
+          protocolMessage,
+          ...(summary.errorName ? { errorName: summary.errorName } : {}),
+        };
+        markErrorLogged();
+        piProxyLogger.warn(
+          'Pi proxy upstream request/stream interrupted',
+          {
+            stage: streamStage,
+            faultSource,
+            providerError,
+            protocol,
+            modelId: input.modelId,
+            accepted,
+            upstreamStatus,
+            upstreamTerminated,
+            bytesForwarded,
+            chunksForwarded,
+            responseDestroyed: response.destroyed,
+            errorName: summary.errorName,
+            errorCode: summary.errorCode,
+            causeCode: summary.causeCode,
+            errorMessage: summary.summary,
+          },
+          activeLogContext,
+        );
       }
       throw error;
     } finally {
@@ -933,10 +1154,13 @@ export async function piProxy(input: RuntimeInput, options: PiProxyOptions = {})
   return {
     baseUrl: 'http://127.0.0.1:' + address.port + '/' + token,
     error: () => providerError,
+    errorDetail: () => providerErrorDetail,
     started: () => started,
     rejectedBeforeExecution: () => rejectionProven,
     usage: () => capturedUsage,
     close() {
+      closed = true;
+      proxyAbort.abort();
       server.close();
       server.closeAllConnections();
     },
