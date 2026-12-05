@@ -1166,7 +1166,10 @@ export function collectResolvedHistory(
 
   for (const sug of queryFlowOptimizationSuggestions<FlowOptimizationSuggestion>(ctx.store, { limit: 100 })) {
     if (
-      (sug.status !== 'applied' && sug.status !== 'rolled_back' && sug.status !== 'handed_off') ||
+      (sug.status !== 'applied' &&
+        sug.status !== 'rolled_back' &&
+        sug.status !== 'handed_off' &&
+        sug.status !== 'dismissed') ||
       sug.updatedAt < cutoff
     ) {
       continue;

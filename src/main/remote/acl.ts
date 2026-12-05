@@ -2363,6 +2363,16 @@ export function createRemoteAclEnforcer(params: {
         if (!isEntityVisible(item.entity)) continue;
         if (!owner && (item.kind === 'memory_candidate' || item.kind === 'flow_optimization')) continue;
         if (
+          !owner &&
+          item.kind === 'failed_flow_run' &&
+          item.payload &&
+          ('optimizationSuggestionId' in item.payload || 'optimizationTitle' in item.payload)
+        ) {
+          const { optimizationSuggestionId: _dropId, optimizationTitle: _dropTitle, ...safePayload } = item.payload;
+          filteredItems.push({ ...item, payload: safePayload });
+          continue;
+        }
+        if (
           (item.kind === 'attention_approval' || item.kind === 'attention_input' || item.kind === 'browser_handoff') &&
           item.payload?.attention &&
           typeof item.payload.attention === 'object'
@@ -2388,9 +2398,10 @@ export function createRemoteAclEnforcer(params: {
         }),
       );
 
-      const filteredResolved = (Array.isArray(snapshot.resolved) ? snapshot.resolved : []).filter((entry) =>
-        isEntityVisible(entry.entity),
-      );
+      const filteredResolved = (Array.isArray(snapshot.resolved) ? snapshot.resolved : []).filter((entry) => {
+        if (!owner && (entry.kind === 'memory_candidate' || entry.kind === 'flow_optimization')) return false;
+        return isEntityVisible(entry.entity);
+      });
 
       return {
         ...snapshot,

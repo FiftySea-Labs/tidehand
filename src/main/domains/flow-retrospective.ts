@@ -8,18 +8,21 @@
  */
 
 import { randomUUID } from 'node:crypto';
+import { stat } from 'node:fs/promises';
 import { localePromptLabel, normalizeLocale, type SupportedLocale } from '@tidehand/i18n';
 import type { Data, Handlers, Item, PreparedRun, Run, Runs, Store } from '../../shared/host';
 import { HostError } from '../../shared/host';
 import { TABLE as MODEL_TABLE } from '../models/routes';
 import { OWNER_PRINCIPAL_ID } from '../remote/acl';
 import {
+  queryActiveRunsByTrigger,
   queryFlowHistory,
   queryFlowOptimizationSuggestions,
   queryInboxTriageRecords,
 } from '../storage/indexed-queries';
 import { digest, id, optionalText, text, version as assertVersion } from './common';
 import { validateAndBuildProposedPatch } from './flow-retrospective-diff';
+import { withFsTimeout } from './fs-async-guard';
 import {
   classifyFlowRun,
   evaluateFlowRetrospectiveGate,
@@ -54,16 +57,6 @@ import {
 } from './flow-retrospective-model';
 import type { Flow, Flows } from './flows';
 import type { InboxTriageRecord } from './inbox-types';
-
-const ACTIVE_RUN_STATUSES = new Set([
-  'queued',
-  'preparing',
-  'dispatching',
-  'running',
-  'waiting_input',
-  'waiting_approval',
-  'cancelling',
-]);
 
 const SECRET_LITERAL_RE =
   /\b(?:sk-[a-zA-Z0-9_-]{16,}|gh[pousr]_[a-zA-Z0-9]{20,}|xox[baprs]-[a-zA-Z0-9-]{10,}|AIza[0-9A-Za-z_-]{20,}|Bearer\s+[a-zA-Z0-9._-]{16,})\b/g;
@@ -214,14 +207,7 @@ export function createFlowRetrospective(deps: FlowRetrospectiveDeps) {
   }
 
   function hasActiveRetrospectiveRun(flowId?: string): boolean {
-    return store
-      .list<Run>('runs')
-      .some(
-        (run) =>
-          run.request.trigger === 'flow_retrospective' &&
-          ACTIVE_RUN_STATUSES.has(run.status) &&
-          (!flowId || run.request.executor.id === flowId),
-      );
+    return queryActiveRunsByTrigger(store, 'flow_retrospective', flowId).length > 0;
   }
 
   function countGlobalAutoRunsToday(nowMs: number): number {
@@ -262,9 +248,92 @@ export function createFlowRetrospective(deps: FlowRetrospectiveDeps) {
     return ids;
   }
 
-  function buildStageAEnv(): StageAEnvironmentCheck {
+  type PersistedMcpServer = Item & {
+    name?: string;
+    enabled?: boolean;
+    status?: string;
+    disabledTools?: string[];
+    tools?: Array<{
+      name?: string;
+      qualifiedName?: string;
+      inputSchema?: Record<string, unknown>;
+    }>;
+  };
+
+  function resolvePersistedMcpTool(toolName: string): {
+    found: boolean;
+    serverName?: string;
+    serverEnabled?: boolean;
+    serverStatus?: string;
+    toolDisabled?: boolean;
+    inputSchema?: Record<string, unknown>;
+  } {
+    const mcpServers = store.list<PersistedMcpServer>('mcp_servers');
+    for (const srv of mcpServers) {
+      const tools = Array.isArray(srv.tools) ? srv.tools : [];
+      const match = tools.find((tool) => tool.qualifiedName === toolName || tool.name === toolName);
+      if (match) {
+        const disabledTools = new Set(Array.isArray(srv.disabledTools) ? srv.disabledTools : []);
+        const toolDisabled =
+          (typeof match.name === 'string' && disabledTools.has(match.name)) ||
+          (typeof match.qualifiedName === 'string' && disabledTools.has(match.qualifiedName));
+        return {
+          found: true,
+          serverName: srv.name || srv.id,
+          serverEnabled: srv.enabled !== false,
+          serverStatus: srv.status,
+          toolDisabled,
+          inputSchema: match.inputSchema,
+        };
+      }
+    }
     const cachedTools = listMcpTools?.() ?? [];
-    const mcpServers = store.list<Item & { name?: string; enabled?: boolean; status?: string }>('mcp_servers');
+    const fallbackMatch = cachedTools.find(
+      (item) => item.tool.qualifiedName === toolName || item.tool.name === toolName,
+    );
+    if (fallbackMatch) {
+      return {
+        found: true,
+        serverName: fallbackMatch.server.name,
+        serverEnabled: fallbackMatch.server.enabled !== false,
+        serverStatus: fallbackMatch.server.status,
+        toolDisabled: false,
+        inputSchema: fallbackMatch.tool.inputSchema,
+      };
+    }
+    return { found: false };
+  }
+
+  const WORKSPACE_PROBE_TTL_MS = 60_000;
+  const workspaceProbeCache = new Map<string, { exists: boolean; checkedAt: number }>();
+  const workspaceProbeInFlight = new Set<string>();
+
+  function scheduleWorkspaceProbe(workspacePath: string): void {
+    if (!workspacePath || workspaceProbeInFlight.has(workspacePath)) return;
+    workspaceProbeInFlight.add(workspacePath);
+    void withFsTimeout(
+      async () => {
+        const info = await stat(workspacePath);
+        return info.isDirectory();
+      },
+      { targetPath: workspacePath, timeoutMs: 2_000 },
+    )
+      .then((exists) => {
+        workspaceProbeCache.set(workspacePath, { exists, checkedAt: clock() });
+      })
+      .catch((err) => {
+        // Distinguish ENOENT/ENOTDIR (confirmed missing) from TCC timeout/transient errors (leave unknown).
+        const code = (err as NodeJS.ErrnoException | undefined)?.code;
+        if (code === 'ENOENT' || code === 'ENOTDIR') {
+          workspaceProbeCache.set(workspacePath, { exists: false, checkedAt: clock() });
+        }
+      })
+      .finally(() => {
+        workspaceProbeInFlight.delete(workspacePath);
+      });
+  }
+
+  function buildStageAEnv(): StageAEnvironmentCheck {
     return {
       isBotActive: (botId) => {
         const bot = store.get<Item & { archived?: boolean }>('bots', botId);
@@ -275,26 +344,24 @@ export function createFlowRetrospective(deps: FlowRetrospectiveDeps) {
         return Boolean(flow && !flow.archived);
       },
       lookupBoundToolStatus: (toolName) => {
-        const match = cachedTools.find((item) => item.tool.qualifiedName === toolName || item.tool.name === toolName);
-        if (match) {
+        const resolved = resolvePersistedMcpTool(toolName);
+        if (resolved.found) {
           return {
             exists: true,
-            serverName: match.server.name,
-            serverDisabled: match.server.enabled === false,
+            serverName: resolved.serverName,
+            serverDisabled: resolved.serverEnabled === false || resolved.toolDisabled === true,
           };
         }
-        // Check MCP qualified prefix `mcp_<serverIdPrefix>_...` against disabled servers.
-        for (const srv of mcpServers) {
-          const shortPrefix = `mcp_${srv.id.replace(/[^a-zA-Z0-9]/g, '').slice(0, 8)}_`;
-          if (toolName.startsWith(shortPrefix) && srv.enabled === false) {
-            return {
-              exists: false,
-              serverName: srv.name || srv.id,
-              serverDisabled: true,
-            };
-          }
-        }
         return { exists: true };
+      },
+      workspacePathExists: (workspacePath) => {
+        const nowMs = clock();
+        const cached = workspaceProbeCache.get(workspacePath);
+        if (cached && nowMs - cached.checkedAt < WORKSPACE_PROBE_TTL_MS) {
+          return cached.exists;
+        }
+        scheduleWorkspaceProbe(workspacePath);
+        return cached?.exists;
       },
       language: resolveLanguage(),
     };
@@ -540,18 +607,12 @@ export function createFlowRetrospective(deps: FlowRetrospectiveDeps) {
     const reason: FlowSuggestionSupersededReason = options?.archived ? 'flow_archived' : 'flow_version_changed';
     supersedePendingSuggestions(flowId, reason, nowMs);
 
-    // Cancel any in-flight retrospective run against the stale version.
-    for (const run of store.list<Run>('runs')) {
-      if (
-        run.request.trigger === 'flow_retrospective' &&
-        run.request.executor.id === flowId &&
-        ACTIVE_RUN_STATUSES.has(run.status)
-      ) {
-        try {
-          runs.cancel(run.id);
-        } catch {
-          // Ignore cancellation races.
-        }
+    // Cancel any in-flight retrospective run against the stale version via indexed query.
+    for (const run of queryActiveRunsByTrigger(store, 'flow_retrospective', flowId)) {
+      try {
+        runs.cancel(run.id);
+      } catch {
+        // Ignore cancellation races.
       }
     }
 
@@ -720,23 +781,21 @@ export function createFlowRetrospective(deps: FlowRetrospectiveDeps) {
     );
 
     // 3. Bound local MCP tool schemas & available model routes (zero network, <= 3,500 chars)
-    const cachedTools = listMcpTools?.() ?? [];
     const boundToolsInfo: Array<Record<string, unknown>> = [];
     for (const step of flow.steps) {
       if (step.kind !== 'tool' || !step.toolName) continue;
-      const match = cachedTools.find(
-        (item) => item.tool.qualifiedName === step.toolName || item.tool.name === step.toolName,
-      );
+      const resolved = resolvePersistedMcpTool(step.toolName);
       boundToolsInfo.push({
         stepId: step.id,
         toolName: step.toolName,
-        found: Boolean(match),
-        ...(match
+        found: resolved.found,
+        ...(resolved.found
           ? {
-              serverName: match.server.name,
-              serverEnabled: match.server.enabled !== false,
-              serverStatus: match.server.status,
-              schemaProperties: summarizeSchemaProperties(match.tool.inputSchema),
+              serverName: resolved.serverName,
+              serverEnabled: resolved.serverEnabled,
+              serverStatus: resolved.serverStatus,
+              ...(resolved.toolDisabled ? { toolDisabled: true } : {}),
+              schemaProperties: summarizeSchemaProperties(resolved.inputSchema),
             }
           : {}),
       });
@@ -1220,7 +1279,7 @@ export function createFlowRetrospective(deps: FlowRetrospectiveDeps) {
     const bot = store.get<Item & { archived?: boolean }>('bots', targetBotId);
     if (!bot || bot.archived) throw new HostError('BOT_NOT_FOUND');
 
-    const diffLines = suggestion.proposedPatch?.diffItems.map((item) => {
+    const diffLines = (suggestion.proposedPatch?.diffItems ?? []).map((item) => {
       const change =
         item.kind === 'added'
           ? `+ ${item.afterSummary ?? ''}`
@@ -1230,7 +1289,7 @@ export function createFlowRetrospective(deps: FlowRetrospectiveDeps) {
       return `- [${item.scope}] ${item.targetLabel} · ${item.field}: ${change}`;
     });
 
-    const evidenceLines = suggestion.evidence.map(
+    const evidenceLines = (suggestion.evidence ?? []).map(
       (e) => `- Run \`${e.runId}\`${e.stepId ? ` (step ${e.stepId})` : ''}: ${redactText(e.detail, 200)}`,
     );
 
@@ -1241,7 +1300,9 @@ export function createFlowRetrospective(deps: FlowRetrospectiveDeps) {
       `Summary: ${suggestion.summary}`,
     ];
     if (evidenceLines.length > 0) {
-      sections.push(`Analyzed Failed Runs (${suggestion.analyzedRunIds.join(', ')}):\n${evidenceLines.join('\n')}`);
+      sections.push(
+        `Analyzed Failed Runs (${(suggestion.analyzedRunIds ?? []).join(', ')}):\n${evidenceLines.join('\n')}`,
+      );
     }
     if (diffLines && diffLines.length > 0) {
       sections.push(`Proposed Flow Diff Draft:\n${diffLines.join('\n')}`);

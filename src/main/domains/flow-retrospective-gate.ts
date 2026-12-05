@@ -3,7 +3,6 @@
  * for cumulative Flow failure retrospective.
  */
 
-import { existsSync, statSync } from 'node:fs';
 import { translateForShared, type SupportedLocale } from '@tidehand/i18n';
 import type { Run } from '../../shared/host';
 import type { Flow } from './flows';
@@ -432,6 +431,11 @@ export interface StageAEnvironmentCheck {
     serverName?: string;
     serverDisabled?: boolean;
   };
+  /**
+   * Non-blocking workspace directory availability result (populated via async FS guard).
+   * Returns `false` when confirmed missing, `true` when confirmed directory, or `undefined` when unknown.
+   */
+  workspacePathExists?: (workspacePath: string) => boolean | undefined;
   /** User language preference. */
   language: SupportedLocale;
 }
@@ -495,15 +499,10 @@ export function evaluateStageAFastPath(
     }
   }
 
-  // Case A2: Flow references a missing workspace directory on disk.
-  if (flow.workspacePath) {
-    let dirOk = false;
-    try {
-      dirOk = existsSync(flow.workspacePath) && statSync(flow.workspacePath).isDirectory();
-    } catch {
-      dirOk = false;
-    }
-    if (!dirOk) {
+  // Case A2: Flow references a missing workspace directory on disk (non-blocking async probe cache).
+  if (flow.workspacePath && env.workspacePathExists) {
+    const dirOk = env.workspacePathExists(flow.workspacePath);
+    if (dirOk === false) {
       return {
         rootCauseCategory: 'external_dependency',
         confidence: 'high',

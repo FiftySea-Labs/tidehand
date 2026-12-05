@@ -17,9 +17,11 @@ import { validateAndBuildProposedPatch } from './flow-retrospective-diff';
 import { classifyFlowRun, evaluateFlowRetrospectiveGate } from './flow-retrospective-gate';
 import {
   FLOW_OPTIMIZATION_SUGGESTIONS_TABLE,
+  FLOW_RETROSPECTIVE_STATE_TABLE,
   RETRO_COOLDOWN_MS,
   RETRO_TOTAL_EVIDENCE_CHARS_BUDGET,
   type FlowOptimizationSuggestion,
+  type FlowRetrospectiveState,
 } from './flow-retrospective-model';
 import { createFlows, type Flow } from './flows';
 import { createUnifiedInbox } from './inbox';
@@ -854,6 +856,342 @@ test('AC-8, AC-9, AC-10: versioned apply, optimistic lock, undo, monotonic rollb
     assert.equal(handoffRes.suggestion.handedOffSessionId, 'sess-handoff-1');
     assert.equal(botSubmissions.length, 1);
     assert.ok(String(botSubmissions[0]!.text).includes('Proposed Flow Diff Draft'));
+  } finally {
+    cleanup();
+  }
+});
+
+test('CR Remediation Regressions: ACL resolved/payload strip, batch dismiss parity, real MCP hash Stage A/B, version hooks, rollback groupId & origin', async () => {
+  const { store, runs, cleanup } = makeTempWorkspace();
+  try {
+    const nowMs = 1_760_000_000_000;
+    const botSubmissions: Array<Record<string, unknown>> = [];
+    let onVersionChangedHook: ((flowId: string, version: number, opts?: { archived?: boolean }) => void) | undefined;
+
+    const flows = createFlows(store, runs, undefined, undefined, undefined, undefined, undefined, {
+      onVersionChanged: (fid, ver, opts) => onVersionChangedHook?.(fid, ver, opts),
+    });
+
+    const retro = createFlowRetrospective({
+      store,
+      runs,
+      flows: () => flows,
+      submitToBot: (payload) => {
+        botSubmissions.push(payload);
+        return { sessionId: 'sess-secret-owner', messageId: 'm-1', runId: 'r-bot-1' };
+      },
+      now: () => nowMs,
+    });
+    onVersionChangedHook = (fid, ver, opts) => retro.onFlowVersionChanged(fid, ver, opts);
+
+    const inbox = createUnifiedInbox({
+      store,
+      adapters: {
+        invokeAction: async (action, input) => {
+          const fn = retro.handlers[action];
+          if (!fn) throw new HostError('ACTION_UNSUPPORTED', { action });
+          return await fn(input);
+        },
+      },
+      now: () => nowMs,
+    });
+
+    // 1. Real MCP hashed qualifiedName (`mcp_<digest32>`) disabled server hits Stage A zero-token fast path
+    const { digest } = await import('./common');
+    const disabledSrvId = 'srv-notion-disabled';
+    const qualifiedDisabledTool = `mcp_${digest([disabledSrvId, 'create_pages']).slice(0, 32)}`;
+    store.put('mcp_servers', {
+      id: disabledSrvId,
+      version: 1,
+      name: 'Notion Workspace',
+      enabled: false,
+      status: 'disabled',
+      tools: [
+        {
+          name: 'create_pages',
+          qualifiedName: qualifiedDisabledTool,
+          inputSchema: { type: 'object', properties: { title: { type: 'string' } }, required: ['title'] },
+        },
+      ],
+      createdAt: nowMs,
+      updatedAt: nowMs,
+    });
+
+    const mcpFlow = flows.handlers['flows.save']({
+      name: 'Disabled MCP Flow',
+      goal: 'Write to Notion',
+      output: 'Done',
+      steps: [
+        {
+          id: 's1',
+          title: 'Write Notion',
+          kind: 'tool',
+          toolName: qualifiedDisabledTool,
+          instruction: 'Create pages',
+          required: true,
+        },
+      ],
+    }) as Flow;
+
+    putFlowRun(store, mcpFlow, {
+      id: 'run-mcp-1',
+      status: 'failed',
+      error: 'MCP_TOOL_UNAVAILABLE',
+      createdAt: nowMs - 20_000,
+    });
+    putFlowRun(store, mcpFlow, {
+      id: 'run-mcp-2',
+      status: 'failed',
+      error: 'MCP_TOOL_UNAVAILABLE',
+      createdAt: nowMs - 10_000,
+    });
+
+    const stageARes = retro.handlers['flows.retrospective.trigger']({ flowId: mcpFlow.id }) as {
+      kind: string;
+      suggestion?: FlowOptimizationSuggestion;
+    };
+    assert.equal(stageARes.kind, 'stage_a', 'Disabled persisted MCP tool must hit Stage A zero-token fast path');
+    assert.equal(stageARes.suggestion?.rootCauseCategory, 'external_dependency');
+
+    // Stage B prepare() also resolves persisted schema & errored server status directly from mcp_servers
+    const erroredSrvId = 'srv-linear-err';
+    const qualifiedErrTool = `mcp_${digest([erroredSrvId, 'create_issue']).slice(0, 32)}`;
+    store.put('mcp_servers', {
+      id: erroredSrvId,
+      version: 1,
+      name: 'Linear Tracker',
+      enabled: true,
+      status: 'error',
+      tools: [
+        {
+          name: 'create_issue',
+          qualifiedName: qualifiedErrTool,
+          inputSchema: { type: 'object', properties: { teamId: { type: 'string' }, title: { type: 'string' } } },
+        },
+      ],
+      createdAt: nowMs,
+      updatedAt: nowMs,
+    });
+    const errFlow = flows.handlers['flows.save']({
+      name: 'Errored MCP Flow',
+      goal: 'Create Linear issue',
+      output: 'Issue URL',
+      steps: [
+        {
+          id: 's1',
+          title: 'Create Issue',
+          kind: 'tool',
+          toolName: qualifiedErrTool,
+          instruction: 'Create issue',
+          required: true,
+        },
+      ],
+    }) as Flow;
+    putFlowRun(store, errFlow, {
+      id: 'run-err-mcp',
+      status: 'failed',
+      error: 'MCP_TOOL_ERROR',
+      createdAt: nowMs - 5_000,
+    });
+    const queuedRes = retro.handlers['flows.retrospective.trigger']({ flowId: errFlow.id }) as {
+      kind: string;
+      run?: Run;
+    };
+    assert.equal(queuedRes.kind, 'queued');
+    const prepared = retro.prepare(queuedRes.run!);
+    const promptJson = String(prepared.messages[1]?.content ?? '');
+    assert.ok(promptJson.includes('Linear Tracker'), 'Stage B must resolve persisted MCP server name');
+    assert.ok(promptJson.includes('teamId'), 'Stage B must inject persisted MCP inputSchema properties');
+    assert.ok(
+      promptJson.includes('"serverStatus":"error"') || promptJson.includes('"serverStatus": "error"'),
+      'Stage B must expose errored MCP serverStatus',
+    );
+
+    // 2. Unified Inbox batchAction(dismiss) drives flows.retrospective.dismiss, writes 7d silence, and inbox.undo restores it
+    const pendingSugId = stageARes.suggestion!.id;
+    const batchDismiss = (await inbox.handlers['inbox.batchAction']({
+      action: 'dismiss',
+      targets: [{ itemId: `flow_optimization:${pendingSugId}` }],
+    })) as { appliedCount: number; undoToken?: string };
+    assert.equal(batchDismiss.appliedCount, 1);
+    assert.ok(batchDismiss.undoToken);
+    assert.equal(
+      store.get<FlowOptimizationSuggestion>(FLOW_OPTIMIZATION_SUGGESTIONS_TABLE, pendingSugId)?.status,
+      'dismissed',
+    );
+    const listAfterBatchDismiss = retro.handlers['flows.retrospective.list']({ flowId: mcpFlow.id }) as {
+      items: FlowOptimizationSuggestion[];
+    };
+    assert.equal(listAfterBatchDismiss.items.length, 0);
+    const stateAfterDismiss = store.get<FlowRetrospectiveState>(FLOW_RETROSPECTIVE_STATE_TABLE, mcpFlow.id);
+    assert.ok(
+      Object.keys(stateAfterDismiss?.dismissedSignatures ?? {}).length >= 1,
+      'Batch dismiss must persist 7-day dismissed signature silence',
+    );
+
+    const undoBatch = (await inbox.handlers['inbox.undo']({ undoToken: batchDismiss.undoToken })) as {
+      restoredCount: number;
+    };
+    assert.equal(undoBatch.restoredCount, 1);
+    assert.equal(
+      store.get<FlowOptimizationSuggestion>(FLOW_OPTIMIZATION_SUGGESTIONS_TABLE, pendingSugId)?.status,
+      'pending',
+    );
+
+    // 3. ACL: Non-owner never sees flow_optimization in resolved OR optimizationTitle in failed_flow_run.payload
+    store.put('bots', {
+      id: 'bot-priv',
+      version: 1,
+      name: 'Private Bot',
+      instructions: 'Secret',
+      archived: false,
+      createdAt: nowMs,
+      updatedAt: nowMs,
+    });
+    const aclStore = createRemoteAclStore(store);
+    const enforcer = createRemoteAclEnforcer({ store, aclStore });
+    const memberPolicy = aclStore.savePrincipal({
+      displayName: 'Guest',
+      preset: 'family',
+      flows: { defaultMode: 'none', grants: { [mcpFlow.id]: 'run' } },
+    });
+
+    const ownerSnap = inbox.handlers['inbox.snapshot']({ includeResolved: true }) as UnifiedInboxSnapshot;
+    const ownerFailed = ownerSnap.items.find((i) => i.kind === 'failed_flow_run' && i.entity.id === mcpFlow.id);
+    assert.ok(ownerFailed?.payload.optimizationSuggestionId, 'Owner failed_flow_run has optimization cross-link');
+
+    const filteredWhilePending = enforcer.filterRpcResult(
+      memberPolicy,
+      'inbox.snapshot',
+      {},
+      ownerSnap,
+    ) as UnifiedInboxSnapshot;
+    const guestFailed = filteredWhilePending.items.find(
+      (i) => i.kind === 'failed_flow_run' && i.entity.id === mcpFlow.id,
+    );
+    assert.ok(guestFailed, 'Guest with flow run grant can see failed_flow_run');
+    assert.equal(
+      guestFailed.payload.optimizationSuggestionId,
+      undefined,
+      'Guest must not see optimizationSuggestionId',
+    );
+    assert.equal(guestFailed.payload.optimizationTitle, undefined, 'Guest must not see optimizationTitle');
+
+    // Handoff to private bot -> appears in owner resolved, MUST be stripped from guest resolved!
+    retro.handlers['flows.retrospective.handoffToBot']({ suggestionId: pendingSugId, botId: 'bot-priv' });
+    const ownerSnapAfterHandoff = inbox.handlers['inbox.snapshot']({ includeResolved: true }) as UnifiedInboxSnapshot;
+    assert.ok(
+      ownerSnapAfterHandoff.resolved.some(
+        (r) => r.kind === 'flow_optimization' && r.entity.sessionId === 'sess-secret-owner',
+      ),
+    );
+    const guestSnapAfterHandoff = enforcer.filterRpcResult(
+      memberPolicy,
+      'inbox.snapshot',
+      {},
+      ownerSnapAfterHandoff,
+    ) as UnifiedInboxSnapshot;
+    assert.equal(
+      guestSnapAfterHandoff.resolved.some((r) => r.kind === 'flow_optimization'),
+      false,
+      'Guest must never see owner flow_optimization records or private bot sessionIds in resolved',
+    );
+
+    // 4. All 4 version-bumping Flow mutators supersede stale pending suggestions
+    const mutFlow = flows.handlers['flows.save']({
+      name: 'Toggle Flow',
+      goal: 'Check toggles',
+      output: 'OK',
+      groupId: 'grp-initial',
+      origin: { kind: 'template', templateId: 'tpl-1' },
+      steps: [{ id: 's1', title: 'Step 1', kind: 'instruction', instruction: 'Run', required: true }],
+    }) as Flow;
+
+    const seedPending = (idSuffix: string, ver: number) => {
+      store.put(FLOW_OPTIMIZATION_SUGGESTIONS_TABLE, {
+        id: `fsug_tog_${idSuffix}`,
+        version: 1,
+        flowId: mutFlow.id,
+        flowName: mutFlow.name,
+        baseFlowVersion: ver,
+        status: 'pending',
+        triggerReason: 'consecutive_failures',
+        failureSignature: `sig-${idSuffix}`,
+        analyzedRunIds: ['r1'],
+        failureCount: 2,
+        windowSize: 2,
+        rootCauseCategory: 'definition_design',
+        confidence: 'high',
+        title: 'Stale test',
+        summary: 'Stale test',
+        evidence: [],
+        recommendations: [],
+        createdAt: nowMs,
+        updatedAt: nowMs,
+        expiresAt: nowMs + 86_400_000,
+      });
+    };
+
+    seedPending('web', 1);
+    const v2 = flows.handlers['flows.setAllowWebSearch']({ flowId: mutFlow.id, allowWebSearch: true }) as Flow;
+    assert.equal(
+      store.get<FlowOptimizationSuggestion>(FLOW_OPTIMIZATION_SUGGESTIONS_TABLE, 'fsug_tog_web')?.status,
+      'superseded',
+    );
+
+    seedPending('shell', v2.version);
+    const v3 = flows.handlers['flows.setAllowShell']({ flowId: mutFlow.id, allowShell: true }) as Flow;
+    assert.equal(
+      store.get<FlowOptimizationSuggestion>(FLOW_OPTIMIZATION_SUGGESTIONS_TABLE, 'fsug_tog_shell')?.status,
+      'superseded',
+    );
+
+    seedPending('pause', v3.version);
+    const v4 = flows.handlers['flows.setPaused']({ flowId: mutFlow.id, paused: true }) as Flow;
+    assert.equal(
+      store.get<FlowOptimizationSuggestion>(FLOW_OPTIMIZATION_SUGGESTIONS_TABLE, 'fsug_tog_pause')?.status,
+      'superseded',
+    );
+
+    seedPending('skills', v4.version);
+    const v5Ver = flows.saveSkillRefs(mutFlow.id, [{ skillId: 'sk-1', required: false }]);
+    assert.equal(v5Ver, 5);
+    assert.equal(
+      store.get<FlowOptimizationSuggestion>(FLOW_OPTIMIZATION_SUGGESTIONS_TABLE, 'fsug_tog_skills')?.status,
+      'superseded',
+    );
+
+    // 5. flows.rollbackVersion never resurrects a removed groupId & flows.save preserves flow_retrospective_apply origin
+    const afterV5 = flows.get(mutFlow.id);
+    const afterUngroup = flows.handlers['flows.save']({
+      id: afterV5.id,
+      expectedVersion: afterV5.version,
+      name: afterV5.name,
+      goal: afterV5.goal,
+      output: afterV5.output,
+      steps: afterV5.steps,
+      groupId: null,
+    }) as Flow;
+    assert.equal(afterUngroup.groupId, undefined);
+    const rolled = flows.handlers['flows.rollbackVersion']({
+      flowId: mutFlow.id,
+      targetVersion: 1,
+      expectedVersion: afterUngroup.version,
+    }) as Flow;
+    assert.equal(rolled.groupId, undefined, 'rollbackVersion must not resurrect removed groupId from v1 snapshot');
+
+    const withApplyOrigin = flows.save(
+      {
+        id: mutFlow.id,
+        expectedVersion: rolled.version,
+        name: rolled.name,
+        goal: rolled.goal,
+        output: rolled.output,
+        steps: rolled.steps,
+      },
+      { kind: 'flow_retrospective_apply', suggestionId: 'fsug_origin_test' },
+    );
+    assert.equal((withApplyOrigin.origin as { kind?: string } | undefined)?.kind, 'flow_retrospective_apply');
   } finally {
     cleanup();
   }

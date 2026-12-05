@@ -990,7 +990,10 @@ export function createFlows(
         archived: previous?.archived ?? false,
         createdAt: previous?.createdAt ?? now,
         updatedAt: now,
-        origin: previous?.origin ?? origin,
+        origin:
+          origin?.kind === 'flow_retrospective_apply' || origin?.kind === 'flow_rollback'
+            ? origin
+            : (previous?.origin ?? origin),
         skillRefs: previous?.skillRefs,
       };
       store.put<FlowVersion>('flow_definition_versions', {
@@ -1034,9 +1037,10 @@ export function createFlows(
         archived: false,
         createdAt: flow.createdAt,
         updatedAt: now,
-        ...(flow.groupId !== undefined ? { groupId: flow.groupId } : {}),
         ...(input.origin ? { origin: input.origin } : { origin: flow.origin }),
       };
+      if (flow.groupId !== undefined) restored.groupId = flow.groupId;
+      else delete restored.groupId;
       store.put<FlowVersion>('flow_definition_versions', {
         id: `${restored.id}:${restored.version}`,
         flowId: restored.id,
@@ -1055,8 +1059,9 @@ export function createFlows(
       flowId: next.id,
       definition: next,
     });
-    store.put<Flow>('flows', next);
-    return next.version;
+    const saved = store.put<Flow>('flows', next);
+    extras?.onVersionChanged?.(saved.id, saved.version, { archived: saved.archived });
+    return saved.version;
   }
   function prepareInput(flow: Flow, input: Data) {
     const names = new Set(flow.inputFields.map((field) => field.name));
@@ -1199,7 +1204,9 @@ export function createFlows(
           flowId: next.id,
           definition: next,
         });
-        return store.put<Flow>('flows', next);
+        const saved = store.put<Flow>('flows', next);
+        extras?.onVersionChanged?.(saved.id, saved.version, { archived: saved.archived });
+        return saved;
       }),
     'flows.setAllowShell': (input) =>
       store.transaction(() => {
@@ -1214,7 +1221,9 @@ export function createFlows(
           flowId: next.id,
           definition: next,
         });
-        return store.put<Flow>('flows', next);
+        const saved = store.put<Flow>('flows', next);
+        extras?.onVersionChanged?.(saved.id, saved.version, { archived: saved.archived });
+        return saved;
       }),
     'flows.archive': (input) => changeStatus(input, true),
     'flows.restore': (input) => changeStatus(input, false),
@@ -1298,7 +1307,9 @@ export function createFlows(
           flowId: next.id,
           definition: next,
         });
-        return store.put<Flow>('flows', next);
+        const saved = store.put<Flow>('flows', next);
+        extras?.onVersionChanged?.(saved.id, saved.version, { archived: saved.archived });
+        return saved;
       }),
     'flows.saveLayout': (input) =>
       store.transaction(() => {
