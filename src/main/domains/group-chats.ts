@@ -30,7 +30,7 @@ import {
 } from '../remote/acl';
 import type { Attachments } from './attachments';
 import { consumeRunDeliverableAttachments } from './attach-file-tool';
-import { buildGroupBotCapabilityBlocks } from '../capabilities/context-assembler';
+import { buildGroupBotCapabilitySections } from '../capabilities/context-assembler';
 import { evaluateRunCapabilities, type RunCapabilityProbes } from '../capabilities/evaluate-run';
 import type { Bot, Message as BotMessage, Session as BotSession } from './bots';
 import { digest, heading, integer, optionalText, requestId, terminal, text, version } from './common';
@@ -516,10 +516,19 @@ export function createGroupChats(
       harnessEpoch: 0,
     };
 
-    // Build stable system prompt (maximizing Prompt Cache hit rate across turns).
+    const groupCapabilitySnapshot = evaluateRunCapabilities({
+      store,
+      run,
+      principalPolicy: callerPolicy,
+      probes: extras?.getCapabilityProbes?.(),
+    });
+    const groupCapSections = buildGroupBotCapabilitySections(groupCapabilitySnapshot);
+
+    // Build cache-ordered system prompt: Stable -> Context -> Volatile.
     const system: string[] = [
       `You are ${bot.name}.`,
       bot.role,
+      ...groupCapSections.stableBlocks,
       `You are participating in a multi-BOT group chat named "${groupChat.name}".`,
       'Group participants:\n' + rosterLines.join('\n'),
       'Group rules: Respond directly from your own persona and expertise. Never impersonate other participants or fabricate messages from them. Do not repeat other members verbatim. If you were addressed broadly and genuinely have nothing meaningful to add, reply with exactly NO_REPLY.',
@@ -547,6 +556,7 @@ export function createGroupChats(
     if (workspaceDoc) {
       system.push(`Workspace instructions (${workspaceDoc.fileName}):\n${workspaceDoc.content}`);
     }
+    system.push(...groupCapSections.runtimeStateLines);
 
     // Memory isolation: only owner runs may read this BOT's own essential memory.
     const nowMs = run.createdAt || Date.now();
@@ -585,14 +595,6 @@ export function createGroupChats(
     if (frozenGroupMemory?.snapshot.renderedBlock) {
       system.push(frozenGroupMemory.snapshot.renderedBlock);
     }
-
-    const groupCapabilitySnapshot = evaluateRunCapabilities({
-      store,
-      run,
-      principalPolicy: callerPolicy,
-      probes: extras?.getCapabilityProbes?.(),
-    });
-    system.push(...buildGroupBotCapabilityBlocks(groupCapabilitySnapshot));
 
     // Dynamic User Turn Delta (placed in user message to preserve System Prompt cache).
     const allMessages = listSessionMessages(groupChatId, groupSessionId);

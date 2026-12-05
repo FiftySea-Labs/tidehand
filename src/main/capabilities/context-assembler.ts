@@ -252,11 +252,6 @@ export function assembleFlowSystemContext(input: AssembleFlowSystemContextInput)
     `Flow: ${input.flowName}`,
     `Goal: ${input.flowGoal}`,
     ...(input.workspacePath ? [`Bound workspace directory: ${input.workspacePath}`] : []),
-    ...(input.runOutputDir
-      ? [
-          `Isolated run output directory: ${input.runOutputDir} (write generated reports/CSV/JSON/ZIP here and call attach_file to deliver them to the user)`,
-        ]
-      : []),
     ...(input.runDirectoryPaths?.length
       ? [`Run-scoped authorized read directories: ${input.runDirectoryPaths.join(', ')}`]
       : []),
@@ -273,6 +268,11 @@ export function assembleFlowSystemContext(input: AssembleFlowSystemContextInput)
       allowWorkspaceWrite: input.allowWorkspaceWrite,
       hasRunOutputDir: Boolean(input.runOutputDir),
     }),
+    ...(input.runOutputDir
+      ? [
+          `Isolated run output directory: ${input.runOutputDir} (write generated reports/CSV/JSON/ZIP here and call attach_file to deliver them to the user)`,
+        ]
+      : []),
     input.hostClockLine,
   ];
 
@@ -286,13 +286,24 @@ export function assembleFlowSystemContext(input: AssembleFlowSystemContextInput)
 
 /**
  * Builds signal-gated capability guidance and compact runtime state for a BOT
- * participating in a multi-BOT group chat (respecting group security boundaries).
+ * participating in a multi-BOT group chat, split into Stable and Context tiers
+ * so the group system prompt stays strictly prefix-cache ordered.
  */
+export function buildGroupBotCapabilitySections(snapshot: CapabilitySnapshot): {
+  stableBlocks: string[];
+  runtimeStateLines: string[];
+} {
+  return {
+    stableBlocks: [
+      HOST_CORE_ANCHOR_PROMPT,
+      GROUP_CHAT_BOUNDARY_NOTE,
+      ...buildSignalGatedCapabilityBlocks(snapshot, { includeRichOutput: true }),
+    ],
+    runtimeStateLines: formatCompactRuntimeStateLines(snapshot),
+  };
+}
+
 export function buildGroupBotCapabilityBlocks(snapshot: CapabilitySnapshot): string[] {
-  return [
-    HOST_CORE_ANCHOR_PROMPT,
-    GROUP_CHAT_BOUNDARY_NOTE,
-    ...buildSignalGatedCapabilityBlocks(snapshot, { includeRichOutput: true }),
-    ...formatCompactRuntimeStateLines(snapshot),
-  ];
+  const { stableBlocks, runtimeStateLines } = buildGroupBotCapabilitySections(snapshot);
+  return [...stableBlocks, ...runtimeStateLines];
 }
