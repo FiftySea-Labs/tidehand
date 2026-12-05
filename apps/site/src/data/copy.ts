@@ -5,6 +5,8 @@
  * positive product positioning and architectural comparison only.
  */
 
+import { TESTFLIGHT_URL } from './releases';
+
 export type Lang = 'en' | 'zh';
 
 export interface SiteCopy {
@@ -434,6 +436,7 @@ export const COPY: Record<Lang, SiteCopy> = {
               href: 'https://github.com/FiftySea-Labs/tidehand/blob/main/docs/self-hosted-server.md',
               external: true,
             },
+            { label: 'iOS TestFlight', href: TESTFLIGHT_URL, external: true },
             { label: 'Releases', href: 'https://github.com/FiftySea-Labs/tidehand/releases', external: true },
           ],
         },
@@ -780,6 +783,7 @@ export const COPY: Record<Lang, SiteCopy> = {
               href: 'https://github.com/FiftySea-Labs/tidehand/blob/main/docs/self-hosted-server.md',
               external: true,
             },
+            { label: 'iOS TestFlight 公测', href: TESTFLIGHT_URL, external: true },
             { label: '版本发布记录', href: 'https://github.com/FiftySea-Labs/tidehand/releases', external: true },
           ],
         },

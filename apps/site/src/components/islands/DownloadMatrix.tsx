@@ -1,43 +1,81 @@
 import { Show, createSignal, onMount } from 'solid-js';
 import type { Lang } from '../../data/copy';
+import {
+  DOWNLOAD_ROUTES,
+  GITHUB_LATEST_API_URL,
+  LATEST_RELEASE_URL,
+  RELEASES_URL,
+  TESTFLIGHT_URL,
+  type ReleaseApiPayload,
+} from '../../data/releases';
 import { CheckIcon, CopyIcon, DownloadIcon, ExternalIcon } from '../Icons';
 
 interface Props {
   lang: Lang;
 }
 
-const RELEASES_URL = 'https://github.com/FiftySea-Labs/tidehand/releases';
-const LATEST_API = 'https://api.github.com/repos/FiftySea-Labs/tidehand/releases/latest';
-
 export default function DownloadMatrix(props: Props) {
   const isZh = () => props.lang === 'zh';
-  const [version, setVersion] = createSignal('v0.1.0');
-  const [macArmUrl, setMacArmUrl] = createSignal(`${RELEASES_URL}/latest`);
-  const [macIntelUrl, setMacIntelUrl] = createSignal(`${RELEASES_URL}/latest`);
+  const [version, setVersion] = createSignal<string | null>(null);
+  const [macArmUrl, setMacArmUrl] = createSignal<string>(DOWNLOAD_ROUTES.macArm64);
+  const [macIntelUrl, setMacIntelUrl] = createSignal<string>(DOWNLOAD_ROUTES.macX64);
+  const [sha256Url, setSha256Url] = createSignal<string>(DOWNLOAD_ROUTES.sha256);
+  const [androidUrl, setAndroidUrl] = createSignal<string>(DOWNLOAD_ROUTES.android);
   const [platformHint, setPlatformHint] = createSignal<'mac' | 'ios' | 'android' | 'other'>('mac');
   const [copied, setCopied] = createSignal(false);
 
+  const versionLabel = () => version() ?? (isZh() ? '最新正式版' : 'Latest');
+  const isMacPrimary = () => platformHint() === 'mac' || platformHint() === 'other';
+
   onMount(() => {
     const ua = navigator.userAgent.toLowerCase();
-    if (/iphone|ipad|ipod/.test(ua)) setPlatformHint('ios');
+    const isIpadDesktopUa = /mac/.test(ua) && navigator.maxTouchPoints > 1;
+    if (/iphone|ipad|ipod/.test(ua) || isIpadDesktopUa) setPlatformHint('ios');
     else if (/android/.test(ua)) setPlatformHint('android');
     else if (/mac/.test(ua)) setPlatformHint('mac');
     else setPlatformHint('other');
 
-    // Hydrate direct release DMG links gracefully without blocking page load
-    void fetch(LATEST_API, { headers: { Accept: 'application/vnd.github+json' } })
-      .then((r) => (r.ok ? r.json() : null))
-      .then((data: { tag_name?: string; assets?: Array<{ name: string; browser_download_url: string }> } | null) => {
-        if (!data) return;
-        if (data.tag_name) setVersion(data.tag_name);
-        const assets = data.assets ?? [];
-        const arm = assets.find((a) => a.name.endsWith('.dmg') && /arm64/i.test(a.name));
-        const intel = assets.find((a) => a.name.endsWith('.dmg') && /x64|intel/i.test(a.name));
-        if (arm) setMacArmUrl(arm.browser_download_url);
-        if (intel) setMacIntelUrl(intel.browser_download_url);
+    // Primary: hydrate live version tag from the same-origin Cloudflare Worker edge endpoint.
+    // Keep permanent /download/* routes untouched on transient network errors or 5xx responses.
+    // Only fall back to direct GitHub API resolution when /api/release explicitly returns 404
+    // (local `astro dev` / `astro preview` without Worker routes mounted).
+    void fetch(DOWNLOAD_ROUTES.api, { headers: { Accept: 'application/json' } })
+      .then(async (r) => {
+        if (r.status === 404) return { missingEdgeEndpoint: true as const, data: null };
+        if (!r.ok) return { missingEdgeEndpoint: false as const, data: null };
+        const data = (await r.json()) as ReleaseApiPayload;
+        return { missingEdgeEndpoint: false as const, data };
       })
-      .catch(() => {
-        // Fallback to Releases page silently
+      .catch(() => ({ missingEdgeEndpoint: false as const, data: null }))
+      .then(({ missingEdgeEndpoint, data }) => {
+        if (data?.tag) {
+          setVersion(data.tag);
+          return;
+        }
+        if (!missingEdgeEndpoint) return;
+
+        // Local static preview fallback (when Cloudflare Worker routes are not mounted).
+        setMacArmUrl(LATEST_RELEASE_URL);
+        setMacIntelUrl(LATEST_RELEASE_URL);
+        setSha256Url(LATEST_RELEASE_URL);
+        setAndroidUrl(RELEASES_URL);
+
+        return fetch(GITHUB_LATEST_API_URL, { headers: { Accept: 'application/vnd.github+json' } })
+          .then((r) => (r.ok ? r.json() : null))
+          .then((gh: { tag_name?: string; assets?: Array<{ name: string; browser_download_url: string }> } | null) => {
+            if (!gh) return;
+            if (gh.tag_name) setVersion(gh.tag_name);
+            const assets = gh.assets ?? [];
+            const arm = assets.find((a) => a.name.endsWith('.dmg') && /arm64/i.test(a.name));
+            const intel = assets.find((a) => a.name.endsWith('.dmg') && /(?:x64|intel|x86_64)/i.test(a.name));
+            const sha = assets.find((a) => /^SHA256SUMS(\.txt)?$/i.test(a.name));
+            if (arm) setMacArmUrl(arm.browser_download_url);
+            if (intel) setMacIntelUrl(intel.browser_download_url);
+            if (sha) setSha256Url(sha.browser_download_url);
+          })
+          .catch(() => {
+            // Keep GitHub Releases fallback silently.
+          });
       });
   });
 
@@ -51,27 +89,25 @@ export default function DownloadMatrix(props: Props) {
   return (
     <div class="download-grid">
       {/* macOS */}
-      <div
-        class={`card spotlight-card dl-card ${platformHint() === 'mac' || platformHint() === 'other' ? 'dl-card--primary' : ''}`}
-      >
+      <div class={`card spotlight-card dl-card ${isMacPrimary() ? 'dl-card--primary' : ''}`}>
         <div class="dl-card__head">
           <h3>macOS</h3>
-          <span class="tag-pill tag-pill--accent">{version()}</span>
+          <span class="tag-pill tag-pill--accent">{versionLabel()}</span>
         </div>
         <p>
           {isZh()
-            ? '正式 Apple 签名与公证 DMG，双击拖入即用，内置 Codex 与 Pi 运行时（macOS 13+）。'
-            : 'Apple signed & notarized DMG with bundled Codex and Pi runtimes (macOS 13+).'}
+            ? 'Apple 正式签名公证 DMG，始终自动指向最新正式版，内置 Codex 与 Pi（macOS 13+）。'
+            : 'Apple signed & notarized DMG, always latest stable, with bundled Codex & Pi (macOS 13+).'}
         </p>
-        <a href={macArmUrl()} class="btn btn--primary btn--sm" target="_blank" rel="noreferrer">
+        <a href={macArmUrl()} class={`btn ${isMacPrimary() ? 'btn--primary' : 'btn--secondary'} btn--sm`}>
           <DownloadIcon size={14} />
-          <span>{isZh() ? 'Apple Silicon (.dmg)' : 'Apple Silicon (.dmg)'}</span>
+          <span>Apple Silicon (.dmg)</span>
         </a>
         <div style={{ display: 'flex', gap: '12px', 'font-size': '12.5px', color: 'var(--muted)' }}>
-          <a href={macIntelUrl()} target="_blank" rel="noreferrer" style={{ 'text-decoration': 'underline' }}>
+          <a href={macIntelUrl()} style={{ 'text-decoration': 'underline' }}>
             Intel Mac (.dmg)
           </a>
-          <a href={RELEASES_URL} target="_blank" rel="noreferrer" style={{ 'text-decoration': 'underline' }}>
+          <a href={sha256Url()} target="_blank" rel="noreferrer" style={{ 'text-decoration': 'underline' }}>
             SHA256SUMS
           </a>
         </div>
@@ -81,19 +117,24 @@ export default function DownloadMatrix(props: Props) {
       <div class={`card spotlight-card dl-card ${platformHint() === 'ios' ? 'dl-card--primary' : ''}`}>
         <div class="dl-card__head">
           <h3>iOS & iPadOS</h3>
-          <span class="tag-pill">{isZh() ? '原生双栏' : 'Split-View'}</span>
+          <span class="tag-pill">TestFlight</span>
         </div>
         <p>
           {isZh()
             ? 'iPhone 与 iPad 原生双栏协同，支持局域网绿点直连、离线密封推送与家庭共享扫码加入。'
             : 'Native iPhone & split-view iPad companion with LAN direct, sealed push, and QR family pairing.'}
         </p>
-        <a href={RELEASES_URL} class="btn btn--secondary btn--sm" target="_blank" rel="noreferrer">
-          <span>{isZh() ? '查看 TestFlight / 发布包' : 'Get iOS / TestFlight'}</span>
+        <a
+          href={TESTFLIGHT_URL}
+          class={`btn ${platformHint() === 'ios' ? 'btn--primary' : 'btn--secondary'} btn--sm`}
+          target="_blank"
+          rel="noreferrer"
+        >
+          <span>{isZh() ? '加入 TestFlight' : 'Join TestFlight'}</span>
           <ExternalIcon size={13} />
         </a>
         <span style={{ 'font-size': '12px', color: 'var(--muted)' }}>
-          {isZh() ? '支持系统分享与离线 RSA-SHA256 验签' : 'Share Extension · Signed RSA-SHA256 OTA'}
+          {isZh() ? '原生双栏 · 系统分享 · 离线验签' : 'iPhone & iPad · Share · Signed OTA'}
         </span>
       </div>
 
@@ -108,7 +149,10 @@ export default function DownloadMatrix(props: Props) {
             ? '官方签名 Android 安装包（Android 10+），同享局域网直连、E2EE 中继、Flow 视图与资料库。'
             : 'Signed Android APK (Android 10+) with direct LAN, E2EE relay, Flow pipelines, and Library.'}
         </p>
-        <a href={RELEASES_URL} class="btn btn--secondary btn--sm" target="_blank" rel="noreferrer">
+        <a
+          href={androidUrl()}
+          class={`btn ${platformHint() === 'android' ? 'btn--primary' : 'btn--secondary'} btn--sm`}
+        >
           <DownloadIcon size={14} />
           <span>{isZh() ? '下载签名 APK' : 'Download Signed APK'}</span>
         </a>

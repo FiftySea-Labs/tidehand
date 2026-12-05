@@ -38,6 +38,7 @@ jobs:
       code: ${{ steps.classify.outputs.code }}
       mobile: ${{ steps.classify.outputs.mobile }}
       workers: ${{ steps.classify.outputs.workers }}
+      site: ${{ steps.classify.outputs.site }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -57,6 +58,7 @@ jobs:
             echo "code=true" >> "$GITHUB_OUTPUT"
             echo "mobile=true" >> "$GITHUB_OUTPUT"
             echo "workers=true" >> "$GITHUB_OUTPUT"
+            echo "site=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
 
@@ -67,6 +69,7 @@ jobs:
           code=false
           mobile=false
           workers=false
+          site=false
 
           while IFS= read -r file; do
             [ -z "$file" ] && continue
@@ -87,11 +90,17 @@ jobs:
                 workers=true
                 ;;
             esac
+            case "$file" in
+              apps/site/*|design/*|biome.json|.github/workflows/ci.yml)
+                site=true
+                ;;
+            esac
           done <<< "$CHANGED"
 
           echo "code=$code" >> "$GITHUB_OUTPUT"
           echo "mobile=$mobile" >> "$GITHUB_OUTPUT"
           echo "workers=$workers" >> "$GITHUB_OUTPUT"
+          echo "site=$site" >> "$GITHUB_OUTPUT"
 
   pr-hygiene:
     name: PR title & hygiene
@@ -263,9 +272,38 @@ jobs:
           pnpm --dir services/telemetry-cf typecheck
           pnpm --dir services/telemetry-cf test
 
+  test-site:
+    name: Landing page typecheck & build
+    needs: detect
+    if: needs.detect.outputs.site == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+
+      - name: Setup Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - name: Install site dependencies
+        run: pnpm --dir apps/site install --frozen-lockfile --ignore-workspace
+
+      - name: Typecheck & build landing page
+        run: |
+          pnpm --dir apps/site run typecheck
+          pnpm --dir apps/site run build
+
   ci-summary:
     name: ci-summary
-    needs: [detect, pr-hygiene, quality-gates, test-desktop, test-mobile, test-workers]
+    needs: [detect, pr-hygiene, quality-gates, test-desktop, test-mobile, test-workers, test-site]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -279,9 +317,10 @@ jobs:
           R_DESKTOP: ${{ needs.test-desktop.result }}
           R_MOBILE: ${{ needs.test-mobile.result }}
           R_WORKERS: ${{ needs.test-workers.result }}
+          R_SITE: ${{ needs.test-site.result }}
         run: |
-          echo "detect=$R_DETECT pr-hygiene=$R_HYGIENE quality-gates=$R_GATES test-desktop=$R_DESKTOP test-mobile=$R_MOBILE test-workers=$R_WORKERS"
-          for res in "$R_DETECT" "$R_HYGIENE" "$R_GATES" "$R_DESKTOP" "$R_MOBILE" "$R_WORKERS"; do
+          echo "detect=$R_DETECT pr-hygiene=$R_HYGIENE quality-gates=$R_GATES test-desktop=$R_DESKTOP test-mobile=$R_MOBILE test-workers=$R_WORKERS test-site=$R_SITE"
+          for res in "$R_DETECT" "$R_HYGIENE" "$R_GATES" "$R_DESKTOP" "$R_MOBILE" "$R_WORKERS" "$R_SITE"; do
             if [ "$res" != "success" ] && [ "$res" != "skipped" ]; then
               echo "::error::One or more CI jobs failed or were cancelled."
               exit 1
