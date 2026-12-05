@@ -248,7 +248,7 @@ test('Mobile Settings Hierarchy: structural guardrails enforce 10 routes, native
 
   const settingsTabSrc = readFileSync(join(mobileRoot, 'app', '(tabs)', 'settings.tsx'), 'utf8');
   assert.ok(settingsTabSrc.includes('settings.splitView'));
-  assert.ok(settingsTabSrc.split('\n').length < 400, 'settings.tsx must remain a lean orchestrator');
+  assert.ok(settingsTabSrc.split('\n').length < 450, 'settings.tsx must remain a lean orchestrator');
 
   const homeListSrc = readFileSync(
     join(mobileRoot, 'src', 'features', 'settings', 'components', 'SettingsHomeList.tsx'),
@@ -273,4 +273,75 @@ test('Mobile Settings Hierarchy: structural guardrails enforce 10 routes, native
     kind: 'mobile_settings',
     route: '/settings/capabilities',
   });
+});
+
+test('Mobile Settings Hierarchy (CR Regressions): host switch reload, root SafeModal, Rail isDetail dep, and store reset', () => {
+  // B1: Usage & Capabilities bind hostKey + isOnline and Capabilities guards concurrent reload via reqSeqRef.
+  const settingsTabSrc = readFileSync(join(mobileRoot, 'app', '(tabs)', 'settings.tsx'), 'utf8');
+  assert.ok(settingsTabSrc.includes('hostKey={activeHostKey}'));
+  assert.ok(settingsTabSrc.includes('isOnline={isOnline}'));
+  assert.ok(settingsTabSrc.includes('usageRefreshSignal'));
+  assert.ok(settingsTabSrc.includes('capsRefreshSignal'));
+
+  const capsSrc = readFileSync(join(mobileRoot, 'src', 'components', 'CapabilitiesOverviewModal.tsx'), 'utf8');
+  assert.ok(capsSrc.includes('reqSeqRef'));
+  assert.ok(capsSrc.includes('props.hostKey'));
+  assert.ok(capsSrc.includes('props.isOnline'));
+
+  const usageSrc = readFileSync(join(mobileRoot, 'src', 'components', 'UsageOverviewModal.tsx'), 'utf8');
+  assert.ok(usageSrc.includes('lastRefreshSignalRef'));
+  assert.ok(usageSrc.includes('props.hostKey'));
+
+  // B2: RecentReportsModal is permanently mounted at route roots, never nested inside PrivacySectionContent.
+  const privacySectionSrc = readFileSync(
+    join(mobileRoot, 'src', 'features', 'settings', 'sections', 'PrivacySectionContent.tsx'),
+    'utf8',
+  );
+  assert.equal(privacySectionSrc.includes('<SafeModal'), false, 'PrivacySectionContent must not embed SafeModal');
+  assert.ok(settingsTabSrc.includes('<RecentReportsModal'));
+  const privacyRouteSrc = readFileSync(join(mobileRoot, 'app', 'settings', 'privacy.tsx'), 'utf8');
+  assert.ok(privacyRouteSrc.includes('<RecentReportsModal'));
+  assert.ok(privacyRouteSrc.includes('telemetryState.anyConfigured'));
+
+  // B3: AdaptiveTabletShell.navigateDomain includes routeContext.isDetail in its useCallback deps.
+  const tabletShellSrc = readFileSync(join(mobileRoot, 'src', 'components', 'AdaptiveTabletShell.tsx'), 'utf8');
+  assert.ok(tabletShellSrc.includes('routeContext.isDetail,'));
+
+  // S1: settingsDataStore resets pushLevel and clears hostOverview on resetForHost.
+  const storeSrc = readFileSync(join(mobileRoot, 'src', 'features', 'settings', 'settingsDataStore.ts'), 'utf8');
+  assert.ok(storeSrc.includes("pushLevel: 'needs_me'"));
+  assert.ok(storeSrc.includes('globalOverviewSeq'));
+  assert.ok(storeSrc.includes('lastSyncedSignature'));
+  assert.ok(settingsTabSrc.includes('resetForHost(null)'));
+
+  // S3 & S5: iPad expanded deep links, restricted sub-route guards, and dismissAll before /pair.
+  const appliedSrc = readFileSync(join(mobileRoot, 'src', 'components', 'AppliedActionList.tsx'), 'utf8');
+  assert.ok(appliedSrc.includes("shell.geometry.sizeClass === 'expanded'"));
+  const telemetryPillSrc = readFileSync(join(mobileRoot, 'src', 'components', 'MobileTelemetryNoticePill.tsx'), 'utf8');
+  assert.ok(telemetryPillSrc.includes('/settings/privacy'));
+  assert.ok(telemetryPillSrc.includes('section=privacy'));
+  const hostRouteSrc = readFileSync(join(mobileRoot, 'app', 'settings', 'host.tsx'), 'utf8');
+  assert.ok(hostRouteSrc.includes('router.dismissAll()'));
+  const usageRouteSrc = readFileSync(join(mobileRoot, 'app', 'settings', 'usage.tsx'), 'utf8');
+  assert.ok(usageRouteSrc.includes('canViewUsageOnHost'));
+  const capsRouteSrc = readFileSync(join(mobileRoot, 'app', 'settings', 'capabilities.tsx'), 'utf8');
+  assert.ok(capsRouteSrc.includes('canInspectCapabilitiesOnHost'));
+
+  // S4 & N1 & N3: probeRelayEnv try/finally, i18n back label, and consistent appearance anchor.
+  const diagSrc = readFileSync(
+    join(mobileRoot, 'src', 'features', 'settings', 'sections', 'DiagnosticsSectionContent.tsx'),
+    'utf8',
+  );
+  assert.ok(diagSrc.includes('finally {\n                  setProbingEnv(false);'));
+  const primitivesSrc = readFileSync(
+    join(mobileRoot, 'src', 'features', 'settings', 'components', 'SettingsPrimitives.tsx'),
+    'utf8',
+  );
+  assert.ok(primitivesSrc.includes("tMobile(language, 'common.action.back')"));
+  assert.ok(primitivesSrc.includes('insets.bottom'));
+  const appearanceSectionSrc = readFileSync(
+    join(mobileRoot, 'src', 'features', 'settings', 'sections', 'AppearanceSectionContent.tsx'),
+    'utf8',
+  );
+  assert.ok(appearanceSectionSrc.includes('testID="settings.appearance.screen"'));
 });

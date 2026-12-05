@@ -47,6 +47,10 @@ function rangeLabel(range: UsageRangeKey, lang: MobileLanguage): string {
 export interface UsageOverviewContentProps {
   active: boolean;
   language: MobileLanguage;
+  /** Stable active host identifier; switching hosts clears stale data and reloads. */
+  hostKey?: string;
+  /** Connection online flag; reconnecting triggers an automatic reload. */
+  isOnline?: boolean;
   refreshSignal?: number;
   onLoadSummary: (range: UsageRangeKey) => Promise<MobileUsageSummary | null>;
   onLoadBreakdown: (range: UsageRangeKey) => Promise<{
@@ -72,6 +76,8 @@ export function UsageOverviewContent(props: UsageOverviewContentProps) {
   }>({ model: [], executor: [] });
   const [quotas, setQuotas] = useState<MobileUsageQuotasResult | null>(null);
   const reqSeqRef = useRef(0);
+  const lastHostKeyRef = useRef<string | undefined>(props.hostKey);
+  const lastRefreshSignalRef = useRef<number>(props.refreshSignal ?? 0);
 
   const loadAll = useCallback(
     async (activeRange: UsageRangeKey, forceQuotas = false) => {
@@ -99,16 +105,27 @@ export function UsageOverviewContent(props: UsageOverviewContentProps) {
   );
 
   useEffect(() => {
-    if (!props.active) {
+    const hostChanged = lastHostKeyRef.current !== props.hostKey;
+    lastHostKeyRef.current = props.hostKey;
+
+    const currentSignal = props.refreshSignal ?? 0;
+    const isManualRefresh = currentSignal > lastRefreshSignalRef.current;
+    lastRefreshSignalRef.current = currentSignal;
+
+    if (!props.active || hostChanged) {
       reqSeqRef.current += 1;
       setSummary(null);
       setBreakdown({ model: [], executor: [] });
       setQuotas(null);
       setErrorText(null);
+      if (!props.active) return;
+    }
+    if (props.isOnline === false) {
+      setLoading(false);
       return;
     }
-    void loadAll(range, Boolean(props.refreshSignal && props.refreshSignal > 0));
-  }, [props.active, props.refreshSignal, range, loadAll]);
+    void loadAll(range, isManualRefresh);
+  }, [props.active, props.hostKey, props.isOnline, props.refreshSignal, range, loadAll]);
 
   const totals = summary?.totals;
   const maxModelTokens = Math.max(1, ...breakdown.model.map((r) => (Number.isFinite(r.tokens) ? r.tokens : 0)));

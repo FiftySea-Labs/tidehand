@@ -4,6 +4,7 @@ import { HostSwitcherModal } from '../../src/components/HostSwitcherModal';
 import { useRemoteActions } from '../../src/context/RemoteAppContext';
 import { SettingsSubScreenScaffold } from '../../src/features/settings/components/SettingsPrimitives';
 import { HostSectionContent } from '../../src/features/settings/sections/HostSectionContent';
+import { useSettingsRemoteDataStore } from '../../src/features/settings/settingsDataStore';
 import { tMobile } from '../../src/i18n';
 import { useHostSessionStore } from '../../src/stores/remoteStores';
 
@@ -41,7 +42,13 @@ export default function SettingsHostScreen() {
         onRemove={async (hostId) => {
           const empty = await removeHost(hostId);
           setShowHostSwitcher(false);
-          if (empty) router.replace('/pair');
+          if (empty) {
+            useSettingsRemoteDataStore.getState().resetForHost(null);
+            if (router.canDismiss()) {
+              router.dismissAll();
+            }
+            router.replace('/pair');
+          }
         }}
         onAddNew={() => {
           setShowHostSwitcher(false);

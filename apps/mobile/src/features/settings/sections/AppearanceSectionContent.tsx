@@ -95,7 +95,7 @@ export function AppearanceSectionContent() {
   ];
 
   return (
-    <View style={styles.stack}>
+    <View style={styles.stack} testID="settings.appearance.screen">
       <SettingsSection title={tMobile(language, 'mobile.settings.sectionThemeStyle')}>
         <View style={styles.blockPad}>
           <SettingsSegmentedControl value={mode} options={modeOptions} onChange={setMode} />

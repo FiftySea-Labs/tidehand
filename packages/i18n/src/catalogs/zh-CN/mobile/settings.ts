@@ -178,4 +178,7 @@ export const zhCNMobileSettings = defineTranslation(enMobileSettings, {
   'mobile.settings.diagHostKeyLabel': '主机公钥',
   'mobile.settings.diagDeviceIdLabel': '设备标识',
   'mobile.settings.currentLanguageName': '简体中文',
+  'mobile.settings.sectionUnavailable': '当前主机权限或版本不支持查看此页面。',
+  'mobile.settings.hostOverviewShowAllGaps': '展开全部（{count} 项）',
+  'mobile.settings.hostOverviewShowFewerGaps': '收起',
 });

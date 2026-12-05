@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { StyleSheet, View } from 'react-native';
 import { tMobile } from '../../../i18n';
 import { useHostSessionStore } from '../../../stores/remoteStores';
@@ -18,6 +18,13 @@ export function DeviceCapabilitiesSectionContent() {
   const locationPrefs = useLocationPreferences();
   const screenshotQuickAttachEnabled = useScreenshotQuickAttachEnabled();
   const [locationNotice, setLocationNotice] = useState<string | null>(null);
+  const noticeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (noticeTimerRef.current) clearTimeout(noticeTimerRef.current);
+    };
+  }, []);
 
   return (
     <View style={styles.stack}>
@@ -40,7 +47,8 @@ export function DeviceCapabilitiesSectionContent() {
             onPress={() => {
               clearAllSessionLocationGrants();
               setLocationNotice(tMobile(language, 'mobile.settings.locationSessionGrantsCleared'));
-              setTimeout(() => setLocationNotice(null), 2_500);
+              if (noticeTimerRef.current) clearTimeout(noticeTimerRef.current);
+              noticeTimerRef.current = setTimeout(() => setLocationNotice(null), 2_500);
             }}
           />
         ) : null}

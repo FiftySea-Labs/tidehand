@@ -1,11 +1,8 @@
-import { useState } from 'react';
-import { Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { useEffect, useRef, useState } from 'react';
+import { StyleSheet, View } from 'react-native';
 import * as WebBrowser from 'expo-web-browser';
-import { SafeAreaView } from 'react-native-safe-area-context';
-import { SafeModal } from '../../../components/SafeModal';
 import { tMobile } from '../../../i18n';
 import { useHostSessionStore } from '../../../stores/remoteStores';
-import { useMobileTheme } from '../../../theme/ThemeProvider';
 import { MOBILE_TELEMETRY_POLICY_URL } from '../../telemetry/mobileTelemetry';
 import {
   resetMobileAnonymousId,
@@ -21,14 +18,19 @@ import {
 } from '../components/SettingsPrimitives';
 
 /**
- * Privacy & anonymous diagnostics / crash reporting controls with full payload inspection.
+ * Privacy & anonymous diagnostics / crash reporting controls with externalized modal trigger.
  */
-export function PrivacySectionContent() {
-  const { theme } = useMobileTheme();
+export function PrivacySectionContent(props: { onOpenRecentReports: () => void }) {
   const language = useHostSessionStore((s) => s.language);
   const telemetryState = useMobileTelemetryState();
   const [telemetryNotice, setTelemetryNotice] = useState<string | null>(null);
-  const [showRecentReportsModal, setShowRecentReportsModal] = useState(false);
+  const noticeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (noticeTimerRef.current) clearTimeout(noticeTimerRef.current);
+    };
+  }, []);
 
   return (
     <View style={styles.stack}>
@@ -67,7 +69,7 @@ export function PrivacySectionContent() {
           value={
             telemetryState.recentDispatched.length > 0 ? String(telemetryState.recentDispatched.length) : undefined
           }
-          onPress={() => setShowRecentReportsModal(true)}
+          onPress={props.onOpenRecentReports}
         />
         <SettingsActionRow
           icon="refresh"
@@ -75,7 +77,8 @@ export function PrivacySectionContent() {
           onPress={() => {
             void resetMobileAnonymousId().then(() => {
               setTelemetryNotice(tMobile(language, 'mobile.settings.anonymousIdReset'));
-              setTimeout(() => setTelemetryNotice(null), 2_500);
+              if (noticeTimerRef.current) clearTimeout(noticeTimerRef.current);
+              noticeTimerRef.current = setTimeout(() => setTelemetryNotice(null), 2_500);
             });
           }}
         />
@@ -87,68 +90,10 @@ export function PrivacySectionContent() {
           }}
         />
       </SettingsSection>
-
-      <SafeModal
-        visible={showRecentReportsModal}
-        animationType="slide"
-        presentationStyle="pageSheet"
-        onRequestClose={() => setShowRecentReportsModal(false)}
-      >
-        {() => (
-          <SafeAreaView style={{ flex: 1, backgroundColor: theme.colors.background }}>
-            <View style={[styles.modalHeader, { borderBottomColor: theme.colors.border }]}>
-              <Text style={{ color: theme.colors.text, fontSize: 16, fontWeight: '600' }}>
-                {tMobile(language, 'mobile.settings.recentReportsTitle')}
-              </Text>
-              <Pressable onPress={() => setShowRecentReportsModal(false)} hitSlop={8}>
-                <Text style={{ color: theme.colors.accent, fontSize: 14, fontWeight: '600' }}>
-                  {tMobile(language, 'mobile.settings.telemetryNoticeGotIt')}
-                </Text>
-              </Pressable>
-            </View>
-            <ScrollView contentContainerStyle={{ padding: 18, gap: 12 }}>
-              <Text style={{ color: theme.colors.textSecondary, fontSize: 12.5, lineHeight: 18 }}>
-                {tMobile(language, 'mobile.settings.recentReportsSubtitle')}
-              </Text>
-              {telemetryState.recentDispatched.length === 0 ? (
-                <Text style={{ color: theme.colors.muted, fontSize: 13 }}>
-                  {tMobile(language, 'mobile.settings.noRecentReportsYet')}
-                </Text>
-              ) : (
-                <View style={[styles.jsonBox, { backgroundColor: theme.colors.quiet }]}>
-                  <Text
-                    selectable
-                    style={{
-                      color: theme.colors.text,
-                      fontFamily: Platform.OS === 'ios' ? 'Menlo' : 'monospace',
-                      fontSize: 11.5,
-                      lineHeight: 16,
-                    }}
-                  >
-                    {JSON.stringify(telemetryState.recentDispatched, null, 2)}
-                  </Text>
-                </View>
-              )}
-            </ScrollView>
-          </SafeAreaView>
-        )}
-      </SafeModal>
     </View>
   );
 }
 
 const styles = StyleSheet.create({
   stack: { gap: 20 },
-  modalHeader: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    paddingHorizontal: 18,
-    paddingVertical: 14,
-    borderBottomWidth: StyleSheet.hairlineWidth,
-  },
-  jsonBox: {
-    borderRadius: 12,
-    padding: 12,
-  },
 });

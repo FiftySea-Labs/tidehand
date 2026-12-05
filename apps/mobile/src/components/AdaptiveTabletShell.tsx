@@ -334,7 +334,7 @@ export function AdaptiveTabletShell(props: { children: React.ReactNode }) {
     (domain: Exclude<TabletDomain, 'modal'>) => {
       if (domain === routeContext.domain) {
         if (domain === 'settings' && routeContext.isDetail) {
-          router.navigate('/(tabs)/settings');
+          executeDomainNavigation('settings');
           return;
         }
         if (geometry.canDockMaster && !geometry.showDockedMaster) {
@@ -357,6 +357,7 @@ export function AdaptiveTabletShell(props: { children: React.ReactNode }) {
       geometry.canUseOverlayDrawer,
       geometry.showDockedMaster,
       routeContext.domain,
+      routeContext.isDetail,
     ],
   );
 

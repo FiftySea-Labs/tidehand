@@ -15,6 +15,7 @@ import {
   canViewUsageOnHost,
 } from '../../src/features/security/aclPermissions';
 import { LanguagePickerModal } from '../../src/features/settings/components/LanguagePickerModal';
+import { RecentReportsModal } from '../../src/features/settings/components/RecentReportsModal';
 import { SettingsHomeList } from '../../src/features/settings/components/SettingsHomeList';
 import { tapSettingsHaptic } from '../../src/features/settings/components/SettingsPrimitives';
 import { AppearanceSectionContent } from '../../src/features/settings/sections/AppearanceSectionContent';
@@ -25,13 +26,16 @@ import { HostSectionContent } from '../../src/features/settings/sections/HostSec
 import { NotificationsSectionContent } from '../../src/features/settings/sections/NotificationsSectionContent';
 import { PrivacySectionContent } from '../../src/features/settings/sections/PrivacySectionContent';
 import { UpdatesSectionContent } from '../../src/features/settings/sections/UpdatesSectionContent';
-import { useSyncHostSettingsRemoteData } from '../../src/features/settings/settingsDataStore';
 import {
-  resolveDefaultSettingsSection,
+  useSettingsRemoteDataStore,
+  useSyncHostSettingsRemoteData,
+} from '../../src/features/settings/settingsDataStore';
+import {
   type MobileSettingsSectionId,
+  resolveDefaultSettingsSection,
 } from '../../src/features/settings/settingsSummaries';
 import { useMobileTelemetryState } from '../../src/features/telemetry/runtime';
-import { tMobile, translateMobile, type MobileLanguage } from '../../src/i18n';
+import { type MobileLanguage, tMobile, translateMobile } from '../../src/i18n';
 import { useHostSessionStore } from '../../src/stores/remoteStores';
 import { useMobileTheme } from '../../src/theme/ThemeProvider';
 
@@ -86,6 +90,7 @@ export default function SettingsTab() {
   const effectiveAcl = useHostSessionStore((s) => s.effectiveAcl);
   const hostCapabilities = useHostSessionStore((s) => s.hostCapabilities);
   const hostPoolEntries = useHostSessionStore((s) => s.hostPoolEntries);
+  const connectionState = useHostSessionStore((s) => s.connectionState);
   const {
     setLanguage,
     switchHost,
@@ -104,13 +109,17 @@ export default function SettingsTab() {
 
   useSyncHostSettingsRemoteData();
 
+  const isOnline = connectionState.kind === 'online';
+  const activeHostKey = activeHost?.hostId ?? 'none';
   const isSplitExpanded = shell.geometry.sizeClass === 'expanded';
   const [selectedSection, setSelectedSection] = useState<MobileSettingsSectionId>(() =>
     resolveDefaultSettingsSection(Boolean(activeHost)),
   );
   const [showHostSwitcher, setShowHostSwitcher] = useState(false);
   const [showLanguagePicker, setShowLanguagePicker] = useState(false);
-  const [detailRefreshSignal, setDetailRefreshSignal] = useState(0);
+  const [showRecentReports, setShowRecentReports] = useState(false);
+  const [usageRefreshSignal, setUsageRefreshSignal] = useState(0);
+  const [capsRefreshSignal, setCapsRefreshSignal] = useState(0);
 
   const allowViewUsage = canViewUsageOnHost(hostCapabilities);
   const allowInspectCaps = canInspectCapabilitiesOnHost(effectiveAcl, hostCapabilities);
@@ -158,6 +167,7 @@ export default function SettingsTab() {
   );
 
   const handleDisconnectReset = useCallback(async () => {
+    useSettingsRemoteDataStore.getState().resetForHost(null);
     await disconnectAndReset();
     router.replace('/pair');
   }, [disconnectAndReset, router]);
@@ -175,9 +185,12 @@ export default function SettingsTab() {
       case 'usage':
         return (
           <UsageOverviewContent
+            key={activeHostKey}
             active
             language={language}
-            refreshSignal={detailRefreshSignal}
+            hostKey={activeHostKey}
+            isOnline={isOnline}
+            refreshSignal={usageRefreshSignal}
             onLoadSummary={getUsageSummary}
             onLoadBreakdown={getUsageBreakdown}
             onLoadQuotas={getUsageQuotas}
@@ -186,10 +199,13 @@ export default function SettingsTab() {
       case 'capabilities':
         return (
           <CapabilitiesOverviewContent
+            key={activeHostKey}
             active
             language={language}
             canManage={allowManageCaps}
-            refreshSignal={detailRefreshSignal}
+            hostKey={activeHostKey}
+            isOnline={isOnline}
+            refreshSignal={capsRefreshSignal}
             onListMcpServers={listMcpServers}
             onListMcpOptOuts={listMcpOptOuts}
             onSetMcpEnabled={setMcpServerEnabled}
@@ -206,7 +222,7 @@ export default function SettingsTab() {
       case 'device-capabilities':
         return <DeviceCapabilitiesSectionContent />;
       case 'privacy':
-        return <PrivacySectionContent />;
+        return <PrivacySectionContent onOpenRecentReports={() => setShowRecentReports(true)} />;
       case 'updates':
         return <UpdatesSectionContent />;
       case 'diagnostics':
@@ -260,7 +276,11 @@ export default function SettingsTab() {
                 <Pressable
                   onPress={() => {
                     tapSettingsHaptic();
-                    setDetailRefreshSignal((v) => v + 1);
+                    if (selectedSection === 'usage') {
+                      setUsageRefreshSignal((v) => v + 1);
+                    } else if (selectedSection === 'capabilities') {
+                      setCapsRefreshSignal((v) => v + 1);
+                    }
                   }}
                   hitSlop={8}
                   style={{ paddingHorizontal: 8, paddingVertical: 4 }}
@@ -316,7 +336,10 @@ export default function SettingsTab() {
         onRemove={async (hostId) => {
           const empty = await removeHost(hostId);
           setShowHostSwitcher(false);
-          if (empty) router.replace('/pair');
+          if (empty) {
+            useSettingsRemoteDataStore.getState().resetForHost(null);
+            router.replace('/pair');
+          }
         }}
         onAddNew={() => {
           setShowHostSwitcher(false);
@@ -331,6 +354,8 @@ export default function SettingsTab() {
         onSelect={setLanguage}
         onClose={() => setShowLanguagePicker(false)}
       />
+
+      <RecentReportsModal visible={showRecentReports} language={language} onClose={() => setShowRecentReports(false)} />
     </SafeAreaView>
   );
 }

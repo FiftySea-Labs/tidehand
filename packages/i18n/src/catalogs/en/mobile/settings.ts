@@ -184,4 +184,7 @@ export const enMobileSettings = defineMessages('mobile.settings', {
   'mobile.settings.diagHostKeyLabel': 'Host key',
   'mobile.settings.diagDeviceIdLabel': 'Device ID',
   'mobile.settings.currentLanguageName': 'English',
+  'mobile.settings.sectionUnavailable': 'This section is not available for the current host or build.',
+  'mobile.settings.hostOverviewShowAllGaps': 'Show all ({count})',
+  'mobile.settings.hostOverviewShowFewerGaps': 'Show fewer',
 });

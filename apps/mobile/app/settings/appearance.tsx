@@ -7,10 +7,7 @@ export default function SettingsAppearanceScreen() {
   const language = useHostSessionStore((s) => s.language);
 
   return (
-    <SettingsSubScreenScaffold
-      title={translateMobile(language, 'settingsAppearance')}
-      testID="settings.appearance.screen"
-    >
+    <SettingsSubScreenScaffold title={translateMobile(language, 'settingsAppearance')}>
       <AppearanceSectionContent />
     </SettingsSubScreenScaffold>
   );

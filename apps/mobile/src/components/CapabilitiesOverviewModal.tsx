@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
@@ -36,6 +36,10 @@ export interface CapabilitiesOverviewContentProps {
   language: MobileLanguage;
   botId?: string;
   canManage: boolean;
+  /** Stable active host identifier; switching hosts clears stale MCP/Skills lists and reloads. */
+  hostKey?: string;
+  /** Connection online flag; reconnecting triggers an automatic reload. */
+  isOnline?: boolean;
   refreshSignal?: number;
   onListMcpServers: () => Promise<MobileMcpServerSummary[]>;
   onListMcpOptOuts: (botId?: string) => Promise<MobileMcpOptOut[]>;
@@ -69,9 +73,12 @@ export function CapabilitiesOverviewContent(props: CapabilitiesOverviewContentPr
   const [optOuts, setOptOuts] = useState<MobileMcpOptOut[]>([]);
   const [skills, setSkills] = useState<MobileSkillSummary[]>([]);
   const [notice, setNotice] = useState<{ kind: 'error' | 'info'; text: string } | null>(null);
+  const reqSeqRef = useRef(0);
+  const lastHostKeyRef = useRef<string | undefined>(props.hostKey);
 
   const reload = useCallback(
     async (options?: { keepNotice?: boolean }) => {
+      const seq = ++reqSeqRef.current;
       setLoading(true);
       if (!options?.keepNotice) setNotice(null);
       try {
@@ -80,27 +87,41 @@ export function CapabilitiesOverviewContent(props: CapabilitiesOverviewContentPr
           props.botId ? props.onListMcpOptOuts(props.botId) : Promise.resolve([]),
           props.onListSkills(),
         ]);
+        if (reqSeqRef.current !== seq) return;
         setServers(mcpList);
         setOptOuts(optOutList);
         setSkills(skillList);
       } catch (err) {
+        if (reqSeqRef.current !== seq) return;
         if (!options?.keepNotice) {
           setNotice({ kind: 'error', text: formatRemoteErrorMessage(err, props.language) });
         }
       } finally {
-        setLoading(false);
+        if (reqSeqRef.current === seq) setLoading(false);
       }
     },
     [props.botId, props.language, props.onListMcpOptOuts, props.onListMcpServers, props.onListSkills],
   );
 
   useEffect(() => {
-    if (!props.active) {
+    const hostChanged = lastHostKeyRef.current !== props.hostKey;
+    lastHostKeyRef.current = props.hostKey;
+
+    if (!props.active || hostChanged) {
+      reqSeqRef.current += 1;
+      setServers([]);
+      setOptOuts([]);
+      setSkills([]);
+      setBusyKey(null);
       setNotice(null);
+      if (!props.active) return;
+    }
+    if (props.isOnline === false) {
+      setLoading(false);
       return;
     }
     void reload();
-  }, [props.active, props.refreshSignal, reload]);
+  }, [props.active, props.hostKey, props.isOnline, props.refreshSignal, reload]);
 
   const optedOutServerIds = new Set(optOuts.map((o) => o.serverId));
 

@@ -2,9 +2,11 @@ import { Children, isValidElement, type ReactNode } from 'react';
 import { Platform, Pressable, ScrollView, StyleSheet, Switch, Text, View } from 'react-native';
 import * as Haptics from 'expo-haptics';
 import { useRouter } from 'expo-router';
-import { SafeAreaView } from 'react-native-safe-area-context';
+import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useAdaptiveLayout } from '../../../components/ResponsiveLayout';
 import { Reicon, type ReiconName } from '../../../components/Reicon';
+import { tMobile } from '../../../i18n';
+import { useHostSessionStore } from '../../../stores/remoteStores';
 import { useMobileTheme } from '../../../theme/ThemeProvider';
 
 export function tapSettingsHaptic() {
@@ -476,6 +478,8 @@ export function SettingsSubScreenScaffold(props: {
 }) {
   const router = useRouter();
   const adaptive = useAdaptiveLayout();
+  const insets = useSafeAreaInsets();
+  const language = useHostSessionStore((s) => s.language);
   const { theme } = useMobileTheme();
 
   return (
@@ -496,7 +500,7 @@ export function SettingsSubScreenScaffold(props: {
         <Pressable
           testID="settings.subScreen.back"
           accessibilityRole="button"
-          accessibilityLabel="Back"
+          accessibilityLabel={tMobile(language, 'common.action.back')}
           hitSlop={10}
           onPress={() => {
             tapSettingsHaptic();
@@ -531,7 +535,7 @@ export function SettingsSubScreenScaffold(props: {
         contentContainerStyle={{
           paddingHorizontal: adaptive.horizontalPadding,
           paddingTop: 16,
-          paddingBottom: 40,
+          paddingBottom: 40 + insets.bottom,
           gap: 20,
           width: '100%',
           maxWidth: adaptive.isWide ? Math.min(adaptive.maxContentWidth, 720) : undefined,

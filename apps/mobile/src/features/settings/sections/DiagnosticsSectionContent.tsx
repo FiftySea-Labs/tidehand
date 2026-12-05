@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Platform, StyleSheet, Text, View } from 'react-native';
 import * as Clipboard from 'expo-clipboard';
 import Constants from 'expo-constants';
@@ -45,8 +45,21 @@ export function DiagnosticsSectionContent() {
   const { setRelayEnv, probeRelayEnv } = useRemoteActions();
 
   const [diagNotice, setDiagNotice] = useState<string | null>(null);
+  const diagTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [probingEnv, setProbingEnv] = useState(false);
   const [envProbeText, setEnvProbeText] = useState<{ ok: boolean; text: string } | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (diagTimerRef.current) clearTimeout(diagTimerRef.current);
+    };
+  }, []);
+
+  function showTransientNotice(message: string) {
+    setDiagNotice(message);
+    if (diagTimerRef.current) clearTimeout(diagTimerRef.current);
+    diagTimerRef.current = setTimeout(() => setDiagNotice(null), 2_500);
+  }
 
   const clientBuildLabel = formatMobileClientBuild({
     appVersion: updateSnapshot.appVersion,
@@ -134,8 +147,7 @@ export function DiagnosticsSectionContent() {
             void Clipboard.setStringAsync(report)
               .catch(() => {})
               .finally(() => {
-                setDiagNotice(tMobile(language, 'mobile.settings.redactedDiagnosticsCopied'));
-                setTimeout(() => setDiagNotice(null), 2_500);
+                showTransientNotice(tMobile(language, 'mobile.settings.redactedDiagnosticsCopied'));
               });
           }}
         />
@@ -151,8 +163,7 @@ export function DiagnosticsSectionContent() {
                 await Sharing.shareAsync(target, { mimeType: 'application/json' }).catch(() => {});
               } else {
                 await Clipboard.setStringAsync(report).catch(() => {});
-                setDiagNotice(tMobile(language, 'mobile.settings.copiedToClipboard'));
-                setTimeout(() => setDiagNotice(null), 2_500);
+                showTransientNotice(tMobile(language, 'mobile.settings.copiedToClipboard'));
               }
             })();
           }}
@@ -221,19 +232,27 @@ export function DiagnosticsSectionContent() {
             onPress={() => {
               void (async () => {
                 setProbingEnv(true);
-                const res = await probeRelayEnv(relayEnv);
-                setProbingEnv(false);
-                setEnvProbeText(
-                  res.ok
-                    ? {
-                        ok: true,
-                        text: `${translateMobile(language, 'testEntryProbeOk')} · v${res.protocolVersion ?? 1} · ${res.latencyMs ?? 0} ms`,
-                      }
-                    : {
-                        ok: false,
-                        text: `${translateMobile(language, 'testEntryProbeFail')} (${res.url})`,
-                      },
-                );
+                try {
+                  const res = await probeRelayEnv(relayEnv);
+                  setEnvProbeText(
+                    res.ok
+                      ? {
+                          ok: true,
+                          text: `${translateMobile(language, 'testEntryProbeOk')} · v${res.protocolVersion ?? 1} · ${res.latencyMs ?? 0} ms`,
+                        }
+                      : {
+                          ok: false,
+                          text: `${translateMobile(language, 'testEntryProbeFail')} (${res.url})`,
+                        },
+                  );
+                } catch {
+                  setEnvProbeText({
+                    ok: false,
+                    text: `${translateMobile(language, 'testEntryProbeFail')} (${OFFICIAL_RELAY_URLS[relayEnv]})`,
+                  });
+                } finally {
+                  setProbingEnv(false);
+                }
               })();
             }}
           />

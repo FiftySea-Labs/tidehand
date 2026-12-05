@@ -12,12 +12,14 @@ import { resolveTabReturnAction } from '../features/navigation/tabletShell';
 import { tMobile } from '../i18n';
 import { acknowledgeMobileTelemetryNotice, useMobileTelemetryState } from '../features/telemetry/runtime';
 import { useMobileTheme } from '../theme/ThemeProvider';
+import { useTabletShell } from './AdaptiveTabletShell';
 import { FLOATING_TAB_BAR_CLEARANCE } from './FloatingGlassTabBar';
 
 export function MobileTelemetryNoticePill({ language }: { language: 'en' | 'zh-CN' }) {
   const { theme } = useMobileTheme();
   const router = useRouter();
   const pathname = usePathname();
+  const shell = useTabletShell();
   const insets = useSafeAreaInsets();
   const telemetry = useMobileTelemetryState();
 
@@ -54,13 +56,18 @@ export function MobileTelemetryNoticePill({ language }: { language: 'en' | 'zh-C
             accessibilityRole="button"
             onPress={() => {
               void acknowledgeMobileTelemetryNotice();
-              const action = resolveTabReturnAction(pathname, router.canDismiss());
-              if (action === 'dismissTo') {
-                router.dismissTo('/(tabs)/settings');
-              } else if (action === 'replace') {
-                router.replace('/(tabs)/settings');
+              if (shell.geometry.sizeClass === 'expanded') {
+                const action = resolveTabReturnAction(pathname, router.canDismiss());
+                const href = '/(tabs)/settings?section=privacy' as never;
+                if (action === 'dismissTo') {
+                  router.dismissTo(href);
+                } else if (action === 'replace') {
+                  router.replace(href);
+                } else {
+                  router.navigate(href);
+                }
               } else {
-                router.navigate('/(tabs)/settings');
+                router.push('/settings/privacy');
               }
             }}
             style={styles.actionBtn}

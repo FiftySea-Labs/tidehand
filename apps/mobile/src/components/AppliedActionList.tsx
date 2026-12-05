@@ -6,6 +6,7 @@ import { resolveTabReturnAction } from '../features/navigation/tabletShell';
 import { formatRemoteErrorMessage } from '../features/security/aclPermissions';
 import { tMobile, type MobileLanguage } from '../i18n';
 import { useMobileTheme } from '../theme/ThemeProvider';
+import { useTabletShell } from './AdaptiveTabletShell';
 import { Reicon } from './Reicon';
 
 /**
@@ -21,6 +22,7 @@ export function AppliedActionList(props: {
 }) {
   const router = useRouter();
   const pathname = usePathname();
+  const shell = useTabletShell();
   const { theme } = useMobileTheme();
   const [pendingId, setPendingId] = useState<string | null>(null);
 
@@ -58,14 +60,20 @@ export function AppliedActionList(props: {
     const target = resolveMobileSettingsTarget(action.settingsPath);
     if (!target) return;
     if (target.kind === 'mobile_settings') {
-      if (target.route === '/(tabs)/settings') {
+      const targetTabHref =
+        target.route === '/(tabs)/settings'
+          ? '/(tabs)/settings'
+          : shell.geometry.sizeClass === 'expanded' && target.route.startsWith('/settings/')
+            ? `/(tabs)/settings?section=${encodeURIComponent(target.route.slice('/settings/'.length))}`
+            : null;
+      if (targetTabHref) {
         const navAction = resolveTabReturnAction(pathname, router.canDismiss());
         if (navAction === 'dismissTo') {
-          router.dismissTo('/(tabs)/settings');
+          router.dismissTo(targetTabHref as never);
         } else if (navAction === 'replace') {
-          router.replace('/(tabs)/settings');
+          router.replace(targetTabHref as never);
         } else {
-          router.navigate('/(tabs)/settings');
+          router.navigate(targetTabHref as never);
         }
       } else {
         router.push(target.route as never);
