@@ -6,6 +6,11 @@ import { Action } from '../../../ui/components';
 export interface UndoToastState {
   message: string;
   undoToken?: string;
+  undoKind?: 'inbox' | 'flow_retro';
+  secondaryAction?: {
+    label: string;
+    onClick: () => void;
+  };
 }
 
 /**
@@ -42,6 +47,13 @@ export function InboxBatchBar(props: {
         {(toast) => (
           <div class="uinbox-undo-toast" role="status">
             <span>{toast().message}</span>
+            <Show when={toast().secondaryAction}>
+              {(sec) => (
+                <Action disabled={props.busy} onClick={sec().onClick}>
+                  {sec().label}
+                </Action>
+              )}
+            </Show>
             <Show when={toast().undoToken}>
               {(token) => (
                 <Action disabled={props.busy} onClick={() => props.onUndo(token())}>

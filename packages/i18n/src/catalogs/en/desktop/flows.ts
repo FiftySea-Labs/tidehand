@@ -232,4 +232,12 @@ export const enDesktopFlows = defineMessages('desktop.flows', {
   'desktop.flows.guardActiveShort': 'Guard on',
   'desktop.flows.quietShort': 'Quiet',
   'desktop.flows.bindWorkspaceForGuard': 'Bind a workspace directory to enable 0-token pre-run guards.',
+  'desktop.flows.analyzeFailures': 'Analyze failures',
+  'desktop.flows.analyzingFailures': 'Analyzing…',
+  'desktop.flows.analysisQueued': 'Failure analysis started',
+  'desktop.flows.suggestionStrip': 'Recurring failures on v{version}',
+  'desktop.flows.reviewSuggestion': 'Review suggestion',
+  'desktop.flows.hideSuggestion': 'Hide',
+  'desktop.flows.restoreVersionAs': 'Restore as v{version}',
+  'desktop.flows.restoredVersionToast': 'Restored v{from} as v{to}',
 });

@@ -6,6 +6,12 @@ import { AttentionCardView } from '../../../shared/execution/AttentionCardView';
 import { Action } from '../../../ui/components';
 import { Icon } from '../../../ui/icons';
 import type { AttentionItem } from '../live-types';
+import {
+  FlowOptimizationBody,
+  parseFlowOptimizationView,
+  type FlowOptimizationBotOption,
+  type FlowOptimizationPayloadView,
+} from './FlowOptimizationBody';
 
 export interface InboxItemHandlers {
   onRespondAttention: (
@@ -22,6 +28,11 @@ export interface InboxItemHandlers {
   onOpenMacPrivacy: (area: string) => void;
   onApplyMemory: (item: UnifiedInboxItem, editedText?: string, tier?: 'essential' | 'searchable') => void;
   onRejectMemory: (item: UnifiedInboxItem) => void;
+  onApplyFlowOptimization: (view: FlowOptimizationPayloadView) => void;
+  onDismissFlowOptimization: (view: FlowOptimizationPayloadView) => void;
+  onHandoffFlowOptimization: (view: FlowOptimizationPayloadView, botId?: string) => void;
+  onFocusSuggestion: (suggestionId: string) => void;
+  activeBots?: () => readonly FlowOptimizationBotOption[];
   onFollowUpReply: (item: UnifiedInboxItem, text: string) => void;
   onFollowUpClose: (item: UnifiedInboxItem, mode: 'close' | 'ignore') => void;
   onProactiveAction: (item: UnifiedInboxItem, action: 'dismiss' | 'throttle' | 'pause') => void;
@@ -55,6 +66,8 @@ export function InboxItemBody(props: {
   const embeddedAttention = () => payload().attention as AttentionItem | undefined;
 
   const isFlowFailure = () => item().kind === 'failed_flow_run';
+  const linkedOptId = () =>
+    typeof payload().optimizationSuggestionId === 'string' ? (payload().optimizationSuggestionId as string) : undefined;
   const browserAuth = () => payload().browserAuthRequired as { profileKey?: string; profileName?: string } | undefined;
   const techText = () => {
     const errorDetail = payload().errorDetail as
@@ -246,6 +259,19 @@ export function InboxItemBody(props: {
                 <span>{t('desktop.operations.diagnosticDetails')}</span>
               </button>
             </Show>
+            <Show when={isFlowFailure() && linkedOptId()}>
+              {(sugId) => (
+                <button
+                  type="button"
+                  class="uinbox-opt-crosslink"
+                  onClick={() => props.handlers.onFocusSuggestion(sugId())}
+                >
+                  <span class="uinbox-opt-crosslink-dot" aria-hidden="true" />
+                  <span>{translate('inbox.flowOpt.suggestionReady')}</span>
+                  <span class="uinbox-opt-crosslink-cta">{translate('inbox.flowOpt.viewSuggestion')}</span>
+                </button>
+              )}
+            </Show>
           </div>
           <div class="uinbox-inline-actions">
             <Action disabled={props.busy} onClick={() => props.handlers.onDismiss(item())}>
@@ -393,6 +419,26 @@ export function InboxItemBody(props: {
             </Action>
           </div>
         </Show>
+      </Match>
+
+      {/* 8b. Cumulative Flow optimization suggestion */}
+      <Match when={item().kind === 'flow_optimization'}>
+        <FlowOptimizationBody
+          view={parseFlowOptimizationView(payload(), {
+            ref: item().ref,
+            flowId: item().entity.id,
+            flowName: item().entity.name,
+            title: item().title,
+            summary: item().summary,
+          })}
+          busy={props.busy}
+          remoteActive={props.remoteActive}
+          bots={props.handlers.activeBots?.()}
+          onApply={props.handlers.onApplyFlowOptimization}
+          onDismiss={props.handlers.onDismissFlowOptimization}
+          onHandoffToBot={props.handlers.onHandoffFlowOptimization}
+          onOpenBrowserProfile={props.handlers.onOpenBrowserProfile}
+        />
       </Match>
 
       {/* 9. Follow-up item */}

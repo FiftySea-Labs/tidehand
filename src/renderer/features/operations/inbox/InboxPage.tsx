@@ -19,6 +19,7 @@ import { usePreferences } from '../../../i18n/preferences';
 import { Action, ChoiceGroup, Empty } from '../../../ui/components';
 import { ErrorNotice, Loading, timestamp } from '../../../ui/live';
 import { InboxBatchBar, type UndoToastState } from './InboxBatchBar';
+import type { FlowOptimizationBotOption, FlowOptimizationPayloadView } from './FlowOptimizationBody';
 import type { InboxItemHandlers } from './InboxItemBody';
 import { InboxTriageCard, sourceLinkForItem } from './InboxTriageCard';
 import { InboxUnreadList } from './InboxUnreadList';
@@ -68,15 +69,23 @@ export function InboxPage(props: { remoteActive?: boolean; onClose?: () => void 
     () => ({ includeResolved: true }),
     true,
   );
+  const botsQuery = createHostQuery<Array<{ id: string; name: string; archived?: boolean }>>('bots.list', () => ({}));
+  const activeBotOptions = createMemo<FlowOptimizationBotOption[]>(() =>
+    (botsQuery.data() ?? []).filter((b) => !b.archived).map((b) => ({ id: b.id, name: b.name })),
+  );
   const action = createHostAction();
 
   onCleanup(() => {
     if (undoTimer) clearTimeout(undoTimer);
   });
 
-  function showUndoToast(message: string, undoToken?: string) {
+  function showUndoToast(
+    message: string,
+    undoToken?: string,
+    options?: Pick<UndoToastState, 'undoKind' | 'secondaryAction'>,
+  ) {
     if (undoTimer) clearTimeout(undoTimer);
-    setUndoToast({ message, undoToken });
+    setUndoToast({ message, undoToken, ...options });
     undoTimer = setTimeout(() => {
       undoTimer = undefined;
       setUndoToast(undefined);
@@ -344,6 +353,80 @@ export function InboxPage(props: { remoteActive?: boolean; onClose?: () => void 
         () => void runRefresh(),
       );
     },
+    activeBots: () => activeBotOptions(),
+    onApplyFlowOptimization(view: FlowOptimizationPayloadView) {
+      void action.execute(
+        async () => {
+          const res = await invoke<{ flow: { id: string; name: string; version: number }; undoToken?: string }>(
+            'flows.retrospective.apply',
+            {
+              suggestionId: view.suggestionId,
+              expectedFlowVersion: view.baseFlowVersion,
+            },
+          );
+          showUndoToast(
+            translate('inbox.flowOpt.appliedToast', {
+              name: res.flow.name || view.flowName || view.flowId,
+              version: res.flow.version,
+            }),
+            res.undoToken,
+            {
+              undoKind: 'flow_retro',
+              secondaryAction: {
+                label: translate('inbox.flowOpt.runNow'),
+                onClick: () => {
+                  void invoke<{ runId: string }>('flows.start', {
+                    flowId: res.flow.id,
+                    requestId: requestId(),
+                  }).then((started) => {
+                    go(`flows/${res.flow.id}/runs/${started.runId}`);
+                  });
+                },
+              },
+            },
+          );
+        },
+        () => void runRefresh(),
+      );
+    },
+    onDismissFlowOptimization(view: FlowOptimizationPayloadView) {
+      void action.execute(
+        async () => {
+          const res = await invoke<{ undoToken?: string }>('flows.retrospective.dismiss', {
+            suggestionId: view.suggestionId,
+          });
+          showUndoToast(translate('inbox.batch.doneSummary', { count: 1 }), res.undoToken, {
+            undoKind: 'flow_retro',
+          });
+        },
+        () => void runRefresh(),
+      );
+    },
+    onHandoffFlowOptimization(view: FlowOptimizationPayloadView, botId?: string) {
+      void action.execute(
+        async () => {
+          const res = await invoke<{ botId: string; sessionId: string }>('flows.retrospective.handoffToBot', {
+            suggestionId: view.suggestionId,
+            ...(botId ? { botId } : {}),
+            requestId: requestId(),
+          });
+          refreshHostViews();
+          go(`bots/${res.botId}/${res.sessionId}`);
+        },
+        () => void runRefresh(),
+      );
+    },
+    onFocusSuggestion(suggestionId: string) {
+      const targetId = `flow_optimization:${suggestionId}`;
+      setTab('pending');
+      setGroupFilter('all');
+      setFocusedId(targetId);
+      queueMicrotask(() => {
+        const el = rowRefs.get(targetId);
+        el?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        el?.focus({ preventScroll: true });
+      });
+    },
     onFollowUpReply(item, replyText) {
       const fu = item.payload.followUp as { id?: string; botId?: string; version?: number } | undefined;
       if (!fu?.id || !fu?.botId) return;
@@ -429,9 +512,33 @@ export function InboxPage(props: { remoteActive?: boolean; onClose?: () => void 
     );
   }
 
-  function handleUndo(token: string) {
+  function handleRollbackFlowOptimization(entry: ResolvedInboxItem) {
     void action.execute(
       async () => {
+        const res = await invoke<{ flow: { name: string; version: number } }>('flows.retrospective.rollback', {
+          suggestionId: entry.ref,
+        });
+        showUndoToast(
+          translate('inbox.flowOpt.rolledBackToast', {
+            name: res.flow.name || entry.entity.name,
+            version: res.flow.version,
+          }),
+        );
+      },
+      () => void runRefresh(),
+    );
+  }
+
+  function handleUndo(token: string) {
+    const kind = undoToast()?.undoKind ?? 'inbox';
+    void action.execute(
+      async () => {
+        if (kind === 'flow_retro') {
+          await invoke('flows.retrospective.undo', { undoToken: token });
+          setUndoToast(undefined);
+          showUndoToast(translate('inbox.batch.undone', { count: 1 }));
+          return;
+        }
         const res = await invoke<InboxUndoResponse>('inbox.undo', { undoToken: token });
         setUndoToast(undefined);
         if (res.restoredCount > 0) {
@@ -617,8 +724,23 @@ export function InboxPage(props: { remoteActive?: boolean; onClose?: () => void 
 
   function statusLabel(status: string): { text: string; tone: 'ok' | 'danger' | 'neutral' } {
     const key = status.toLowerCase();
-    if (key === 'approved' || key === 'allowed' || key === 'accepted') {
-      return { text: translate(key === 'accepted' ? 'inbox.status.accepted' : 'inbox.status.handled'), tone: 'ok' };
+    if (key === 'approved' || key === 'allowed' || key === 'accepted' || key === 'applied') {
+      return {
+        text: translate(
+          key === 'applied'
+            ? 'inbox.flowOpt.status.applied'
+            : key === 'accepted'
+              ? 'inbox.status.accepted'
+              : 'inbox.status.handled',
+        ),
+        tone: 'ok',
+      };
+    }
+    if (key === 'rolled_back') {
+      return { text: translate('inbox.flowOpt.status.rolled_back'), tone: 'neutral' };
+    }
+    if (key === 'handed_off') {
+      return { text: translate('inbox.flowOpt.status.handed_off'), tone: 'neutral' };
     }
     if (key === 'denied' || key === 'rejected') {
       return { text: translate('inbox.status.rejected'), tone: 'danger' };
@@ -864,6 +986,11 @@ export function InboxPage(props: { remoteActive?: boolean; onClose?: () => void 
                       <Show when={entry.restorable}>
                         <Action disabled={action.pending()} onClick={() => handleRestoreHandled(entry)}>
                           {translate('inbox.action.restore')}
+                        </Action>
+                      </Show>
+                      <Show when={entry.kind === 'flow_optimization' && entry.status === 'applied'}>
+                        <Action disabled={action.pending()} onClick={() => handleRollbackFlowOptimization(entry)}>
+                          {translate('inbox.flowOpt.rollback')}
                         </Action>
                       </Show>
                     </div>

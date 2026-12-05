@@ -29,6 +29,12 @@ import { CommandButton, ErrorNotice, Loading } from '../../ui/live';
 import { AvatarPickerPopover } from '../../shared/avatar/AvatarPicker';
 import { runToAvatarSnapshot } from '../../shared/avatar/live-state';
 import { InlineAttentionCard } from '../../shared/execution/InlineAttentionCard';
+import {
+  FlowOptimizationBody,
+  parseFlowOptimizationView,
+  type FlowOptimizationBotOption,
+  type FlowOptimizationPayloadView,
+} from '../operations/inbox/FlowOptimizationBody';
 import { FlowAvatar } from './FlowAvatar';
 import { FlowCanvas } from './canvas/FlowCanvas';
 import { FlowEditor } from './FlowEditor';
@@ -121,8 +127,39 @@ export function FlowPage(props: { flow: Flow; panel: WorkspacePanel; runId?: str
   const [archiveConfirm, setArchiveConfirm] = createSignal(false);
   const [archiveError, setArchiveError] = createSignal<unknown>();
   const [notice, setNotice] = createSignal<string>();
+  const [retroExpanded, setRetroExpanded] = createSignal(false);
   const [graphSaveError, setGraphSaveError] = createSignal<unknown>();
   const quickAction = createHostAction();
+  const retroQuery = createHostQuery<{
+    flowId: string;
+    inFlight: boolean;
+    items: Array<Record<string, unknown>>;
+  }>('flows.retrospective.list', () => ({ flowId: props.flow.id }));
+  const handoffBotsQuery = createHostQuery<Array<{ id: string; name: string; archived?: boolean }>>(
+    'bots.list',
+    () => ({}),
+  );
+  const activeBotOptions = createMemo<FlowOptimizationBotOption[]>(() =>
+    (handoffBotsQuery.data() ?? []).filter((b) => !b.archived).map((b) => ({ id: b.id, name: b.name })),
+  );
+  const pendingRetroSuggestion = createMemo<FlowOptimizationPayloadView | undefined>(() => {
+    const raw = retroQuery.data()?.items?.[0];
+    if (!raw || raw.status !== 'pending') return undefined;
+    return parseFlowOptimizationView(raw, {
+      ref: String(raw.id ?? ''),
+      flowId: props.flow.id,
+      flowName: props.flow.name,
+      title: String(raw.title ?? ''),
+      summary: String(raw.summary ?? ''),
+    });
+  });
+  const retroInFlight = () => retroQuery.data()?.inFlight === true;
+  createEffect(
+    () => props.flow.id,
+    () => {
+      setRetroExpanded(false);
+    },
+  );
   let commitChain: Promise<void> = Promise.resolve();
   let queuedGraphState:
     | { flowId: string; version: number; steps: FlowStep[]; edges: FlowEdge[]; layout?: Flow['layout'] }
@@ -881,6 +918,151 @@ export function FlowPage(props: { flow: Flow; panel: WorkspacePanel; runId?: str
                   <div class="flow-runs-stage-inner">
                     <Loading active={requested.loading()} />
                     <ErrorNotice error={requested.error()} onRetry={requested.refresh} />
+
+                    <Show
+                      when={pendingRetroSuggestion()}
+                      fallback={
+                        <Show
+                          when={
+                            !props.flow.archived &&
+                            (retroInFlight() ||
+                              (history.data() ?? []).some(
+                                (r) =>
+                                  (r.result?.definitionVersion ?? props.flow.version) === props.flow.version &&
+                                  (r.status === 'failed' ||
+                                    r.status === 'partial' ||
+                                    r.status === 'interrupted' ||
+                                    Boolean(r.result?.browserAuthRequired) ||
+                                    Boolean(r.result?.unattendedBlocked)),
+                              ))
+                          }
+                        >
+                          <div class="flow-retro-strip is-subtle">
+                            <span class="flow-retro-dot" aria-hidden="true" />
+                            <span class="flow-retro-strip-text">
+                              {retroInFlight()
+                                ? t('desktop.flows.analyzingFailures')
+                                : t('desktop.flows.suggestionStrip', { version: props.flow.version })}
+                            </span>
+                            <Show when={!retroInFlight()}>
+                              <button
+                                type="button"
+                                class="flow-retro-strip-btn"
+                                disabled={quickAction.pending()}
+                                onClick={() => {
+                                  void quickAction.execute(
+                                    () => invoke('flows.retrospective.trigger', { flowId: props.flow.id }),
+                                    () => {
+                                      showNotice(t('desktop.flows.analysisQueued'));
+                                      retroQuery.refresh();
+                                      refreshHostViews();
+                                    },
+                                  );
+                                }}
+                              >
+                                {t('desktop.flows.analyzeFailures')}
+                              </button>
+                            </Show>
+                          </div>
+                        </Show>
+                      }
+                    >
+                      {(suggestion) => (
+                        <div class="flow-retro-wrap">
+                          <div class="flow-retro-strip">
+                            <span class="flow-retro-dot" aria-hidden="true" />
+                            <span class="flow-retro-strip-text">
+                              <strong>
+                                {t('desktop.flows.suggestionStrip', { version: suggestion().baseFlowVersion })}
+                              </strong>
+                              {' · '}
+                              <span>{suggestion().title}</span>
+                            </span>
+                            <button
+                              type="button"
+                              class="flow-retro-strip-btn"
+                              aria-expanded={retroExpanded() ? 'true' : 'false'}
+                              onClick={() => setRetroExpanded((v) => !v)}
+                            >
+                              {retroExpanded()
+                                ? t('desktop.flows.hideSuggestion')
+                                : t('desktop.flows.reviewSuggestion')}
+                            </button>
+                          </div>
+                          <Show when={retroExpanded()}>
+                            <div class="flow-retro-disclosure">
+                              <FlowOptimizationBody
+                                view={suggestion()}
+                                busy={quickAction.pending()}
+                                defaultExpanded
+                                bots={activeBotOptions()}
+                                onOpenRun={(_fid, runId) => openRunInRunsPane(runId)}
+                                onOpenBrowserProfile={(profileKey) => {
+                                  void invoke('browser.openWindow', { profileKey }).catch(() => {});
+                                }}
+                                onApply={(view) => {
+                                  void quickAction.execute(
+                                    () =>
+                                      invoke<{ flow: { version: number } }>('flows.retrospective.apply', {
+                                        suggestionId: view.suggestionId,
+                                        expectedFlowVersion: view.baseFlowVersion,
+                                      }),
+                                    (res) => {
+                                      setRetroExpanded(false);
+                                      const nextVer = (res as { flow?: { version?: number } })?.flow?.version;
+                                      showNotice(
+                                        t('inbox.flowOpt.appliedToast', {
+                                          name: props.flow.name,
+                                          version: nextVer ?? view.baseFlowVersion + 1,
+                                        }),
+                                      );
+                                      retroQuery.refresh();
+                                      refreshHostViews();
+                                    },
+                                  );
+                                }}
+                                onDismiss={(view) => {
+                                  void quickAction.execute(
+                                    () =>
+                                      invoke('flows.retrospective.dismiss', {
+                                        suggestionId: view.suggestionId,
+                                      }),
+                                    () => {
+                                      setRetroExpanded(false);
+                                      retroQuery.refresh();
+                                      refreshHostViews();
+                                    },
+                                  );
+                                }}
+                                onHandoffToBot={(view, botId) => {
+                                  void quickAction.execute(
+                                    () =>
+                                      invoke<{ botId: string; sessionId: string }>('flows.retrospective.handoffToBot', {
+                                        suggestionId: view.suggestionId,
+                                        ...(botId ? { botId } : {}),
+                                        requestId: requestId(),
+                                      }),
+                                    (res) => {
+                                      const target = res as { botId?: string; sessionId?: string };
+                                      setRetroExpanded(false);
+                                      retroQuery.refresh();
+                                      refreshHostViews();
+                                      if (target.botId) {
+                                        go(
+                                          target.sessionId
+                                            ? `bots/${target.botId}/${target.sessionId}`
+                                            : `bots/${target.botId}`,
+                                        );
+                                      }
+                                    },
+                                  );
+                                }}
+                              />
+                            </div>
+                          </Show>
+                        </div>
+                      )}
+                    </Show>
 
                     <Show
                       when={selected()}

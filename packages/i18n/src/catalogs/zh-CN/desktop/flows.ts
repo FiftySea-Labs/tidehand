@@ -229,4 +229,12 @@ export const zhCNDesktopFlows = defineTranslation(enDesktopFlows, {
   'desktop.flows.guardActiveShort': '守卫已开',
   'desktop.flows.quietShort': '静默',
   'desktop.flows.bindWorkspaceForGuard': '绑定工作区目录后，可启用零 Token 前置守卫。',
+  'desktop.flows.analyzeFailures': '分析失败原因',
+  'desktop.flows.analyzingFailures': '正在分析…',
+  'desktop.flows.analysisQueued': '已启动后台失败回溯',
+  'desktop.flows.suggestionStrip': 'v{version} 检测到累计失败',
+  'desktop.flows.reviewSuggestion': '查看优化建议',
+  'desktop.flows.hideSuggestion': '收起',
+  'desktop.flows.restoreVersionAs': '恢复为 v{version}',
+  'desktop.flows.restoredVersionToast': '已将 v{from} 恢复为 v{to}',
 });

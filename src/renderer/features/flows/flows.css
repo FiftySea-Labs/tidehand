@@ -559,6 +559,120 @@
   flex: none;
 }
 
+/* Slim retrospective suggestion strip in Flow Runs stage (zero nested card chrome) */
+.flow-retro-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.flow-retro-strip {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 12px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--quiet);
+  font-size: 12.5px;
+  line-height: 18px;
+  color: var(--text);
+  min-width: 0;
+}
+
+.flow-retro-strip.is-subtle {
+  color: var(--muted);
+  margin-bottom: 12px;
+}
+
+.flow-retro-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--status-info);
+  flex: none;
+}
+
+.flow-retro-strip-text {
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.flow-retro-strip-btn {
+  flex: none;
+  padding: 2px 8px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--action);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.flow-retro-strip-btn:hover {
+  background: var(--hover);
+}
+
+.flow-retro-disclosure {
+  padding: 14px 16px;
+  border-radius: 14px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+}
+
+.flow-retro-disclosure .uinbox-flowopt-summary {
+  display: block;
+  -webkit-line-clamp: unset;
+  overflow: visible;
+}
+
+.inspector-subpage-banner.is-stacked {
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.inspector-subpage-banner-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.inspector-subpage-banner.is-stacked .inspector-subpage-banner-actions {
+  width: 100%;
+  justify-content: flex-end;
+}
+
+.inspector-subpage-restore {
+  border: 0;
+  padding: 3px 7px;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--action);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  flex: none;
+  transition: background-color var(--motion-instant) var(--ease-out);
+}
+
+.inspector-subpage-restore:hover {
+  background: var(--hover);
+}
+
+.inspector-subpage-restore:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
 .flow-template-strip {
   display: grid;
   gap: 8px;
