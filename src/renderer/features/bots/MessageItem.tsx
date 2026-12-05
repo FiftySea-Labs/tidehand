@@ -450,6 +450,7 @@ export function MessageItem(props: {
                 <div class="message-bubble">
                   <MarkdownContent
                     text={props.message.text}
+                    scopeKey={props.message.id}
                     disabled={props.archived || props.busy}
                     onA2uiAction={(act, summary, blockId) =>
                       props.onA2uiAction?.(props.message.id, act, summary, blockId)
@@ -556,6 +557,7 @@ export function MessageItem(props: {
                 ) : (
                   <A2uiCard
                     block={block}
+                    scopeKey={props.message.id}
                     disabled={props.archived || props.busy}
                     onAction={(act, summary, blockId) => props.onA2uiAction?.(props.message.id, act, summary, blockId)}
                   />

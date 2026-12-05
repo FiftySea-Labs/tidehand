@@ -8,6 +8,7 @@ export const zhCNMobileInbox = defineTranslation(enMobileInbox, {
   'mobile.inbox.approvals': '待审批 ({count})',
   'mobile.inbox.approvedOnceFromNotification': '已在锁屏完成本次批准',
   'mobile.inbox.awaitingHostOwnerApproval': '等待主机主人审批',
+  'mobile.inbox.completeRequiredFields': '请先填写必填项：{fields}',
   'mobile.inbox.couldNotReachMacIn': '后台未能连上 Mac，请打开搭把手完成审批',
   'mobile.inbox.couldNotSubmitApprovalOpen': '锁屏审批未完成，请打开搭把手确认',
   'mobile.inbox.decline': '拒绝',

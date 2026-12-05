@@ -9,6 +9,7 @@ import {
   activeRunStatuses,
   createHostAction,
   createHostQuery,
+  HostFailure,
   invoke,
   refreshHostViews,
   requestId,
@@ -107,6 +108,7 @@ export function RunDetailCanvas(props: {
   const [dispatchedA2ui, setDispatchedA2ui] = createSignal<{
     runId: string;
     targetPath: string;
+    targetName: string;
     followUpRunId?: string;
     summary: string;
   }>();
@@ -491,21 +493,23 @@ export function RunDetailCanvas(props: {
         }).catch(() => {});
       }
       const resolvedGroupSessionId = sent?.groupSessionId ?? groupSessionId;
+      const groupTargetName = props.targetNamesById?.get(groupChatId) ?? props.executorName;
       setDispatchedA2ui({
         runId: props.run.id,
         targetPath: resolvedGroupSessionId
           ? `groups/${groupChatId}/${resolvedGroupSessionId}`
           : `groups/${groupChatId}`,
+        targetName: groupTargetName,
         summary,
       });
       refreshHostViews();
-      props.onNotice?.(t('desktop.execution.cardSentToSession', { name: props.executorName }));
+      props.onNotice?.(t('desktop.execution.cardSentToSession', { name: groupTargetName }));
       return;
     }
 
     if (req.executor.kind === 'bot') {
       if (props.bot?.archived) {
-        throw new Error(formatError('BOT_ARCHIVED').message);
+        throw new HostFailure('BOT_ARCHIVED');
       }
       const botId = req.executor.id;
       const targetSessionId = req.target.sessionId;
@@ -528,6 +532,7 @@ export function RunDetailCanvas(props: {
       setDispatchedA2ui({
         runId: props.run.id,
         targetPath: resolvedSessionId ? `bots/${botId}/${resolvedSessionId}` : `bots/${botId}`,
+        targetName: props.executorName,
         followUpRunId: sent?.runId,
         summary,
       });
@@ -608,6 +613,7 @@ export function RunDetailCanvas(props: {
                   <Show when={props.run.text?.trim()}>
                     <MarkdownContent
                       text={props.run.text}
+                      scopeKey={props.run.id}
                       streaming={isActive()}
                       disabled={Boolean(props.flow?.archived || props.bot?.archived) || isActive()}
                       onA2uiAction={handleA2uiAction}
@@ -624,6 +630,7 @@ export function RunDetailCanvas(props: {
                 rawText={props.run.text}
                 preferredView={props.flow?.outputMode === 'json' ? 'json' : 'table'}
                 filePrefix={props.executorName}
+                scopeKey={props.run.id}
                 disabled={Boolean(props.flow?.archived || props.bot?.archived) || isActive()}
                 onA2uiAction={handleA2uiAction}
                 onNotice={emitNotice}
@@ -652,6 +659,7 @@ export function RunDetailCanvas(props: {
                     ) : (
                       <A2uiCard
                         block={block}
+                        scopeKey={props.run.id}
                         disabled={Boolean(props.flow?.archived || props.bot?.archived) || isActive()}
                         onAction={handleA2uiAction}
                       />
@@ -666,7 +674,7 @@ export function RunDetailCanvas(props: {
                 <div class="run-a2ui-dispatched" role="status" data-testid="run-a2ui-dispatched">
                   <span class="run-a2ui-dispatched-copy">
                     <Icon name="check" size="sm" />
-                    <span>{t('desktop.execution.cardSentToSession', { name: props.executorName })}</span>
+                    <span>{t('desktop.execution.cardSentToSession', { name: receipt().targetName })}</span>
                   </span>
                   <span class="run-a2ui-dispatched-links">
                     <a class="run-ctx-chip" href={href(receipt().targetPath)}>

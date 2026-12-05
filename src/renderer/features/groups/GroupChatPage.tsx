@@ -13,6 +13,7 @@ import {
   activeRunStatuses,
   createHostAction,
   createHostQuery,
+  HostFailure,
   invoke,
   refreshHostViews,
   requestId,
@@ -251,7 +252,12 @@ export function GroupChatPage(props: {
     summary: string,
     blockId: string,
   ) {
-    if (readOnly()) return;
+    if (readOnly()) {
+      const currentSess = sessions.data()?.find((s) => s.id === selectedSessionId());
+      throw new HostFailure(
+        props.groupChat.archived || currentSess?.archived ? 'CONVERSATION_ARCHIVED' : 'ACL_FORBIDDEN',
+      );
+    }
     const groupSessionId = selectedSessionId();
     const payload = formatA2uiActionMessage(summary, act);
     const res = await invoke<{ groupSessionId: string }>('groupChats.send', {
@@ -550,6 +556,7 @@ export function GroupChatPage(props: {
                             <div class="message-bubble">
                               <MarkdownContent
                                 text={msg.text}
+                                scopeKey={msg.id}
                                 disabled={readOnly()}
                                 onA2uiAction={(act, summary, blockId) =>
                                   handleA2uiAction(msg.id, msg.runId, act, summary, blockId)
@@ -616,6 +623,7 @@ export function GroupChatPage(props: {
                             ) : block.kind === 'a2ui' ? (
                               <A2uiCard
                                 block={block}
+                                scopeKey={msg.id}
                                 disabled={readOnly()}
                                 onAction={(act, summary, blockId) =>
                                   handleA2uiAction(msg.id, msg.runId, act, summary, blockId)

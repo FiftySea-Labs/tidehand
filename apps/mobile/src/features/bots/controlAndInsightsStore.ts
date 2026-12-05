@@ -380,6 +380,7 @@ export interface MobileRunInspectDetail {
   request?: {
     trigger?: string;
     executor?: { kind?: string; id?: string };
+    target?: { sessionId?: string; groupChatId?: string; groupSessionId?: string };
     input?: Record<string, unknown>;
   };
   actualModel?: {

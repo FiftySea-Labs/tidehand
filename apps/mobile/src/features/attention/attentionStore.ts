@@ -139,7 +139,7 @@ export function extractMobileA2uiCardSpec(
   if (rawMessages.length > 0) {
     let surfaceId = defaultSurfaceId;
     let title = defaultTitle;
-    const components: Array<{ id: string; type: string; props: Record<string, unknown> }> = [];
+    const componentsById = new Map<string, { id: string; type: string; props: Record<string, unknown> }>();
     const dataFields: Record<string, unknown> = {};
 
     for (const rawMsg of rawMessages) {
@@ -160,12 +160,12 @@ export function extractMobileA2uiCardSpec(
           if (!id) continue;
           if (typeof c.component === 'string') {
             const { id: _id, component: _comp, ...rest } = c;
-            components.push({ id, type: c.component, props: rest });
+            componentsById.set(id, { id, type: c.component, props: rest });
           } else if (c.component && typeof c.component === 'object' && !Array.isArray(c.component)) {
             const entries = Object.entries(c.component as Record<string, unknown>);
             if (entries.length > 0) {
               const [type, inner] = entries[0]!;
-              components.push({
+              componentsById.set(id, {
                 id,
                 type,
                 props:
@@ -196,7 +196,7 @@ export function extractMobileA2uiCardSpec(
     const fields: MobileA2uiField[] = [];
     const actions: MobileA2uiAction[] = [];
 
-    for (const node of components) {
+    for (const node of componentsById.values()) {
       const p = node.props;
       if (node.type === 'Text') {
         const text = resolveA2uiString(p.text ?? p.value, dataFields).trim();

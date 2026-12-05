@@ -352,6 +352,10 @@ export function createMcpApps(store: Store, mcp: McpApi) {
         const groupChatId = optionalText(input.groupChatId, 'groupChatId', 200);
         const groupSessionId = optionalText(input.groupSessionId, 'groupSessionId', 200);
 
+        if (botId && groupChatId) {
+          throw new HostError('INVALID_FIELD', { field: 'groupChatId' });
+        }
+
         let run: Run | undefined;
         let message: MessageRecord | undefined;
         let groupMessage: GroupMessageRecord | undefined;
@@ -360,55 +364,85 @@ export function createMcpApps(store: Store, mcp: McpApi) {
           run = store.get<Run>('runs', runId);
           if (!run && !messageId) throw new HostError('RUN_NOT_FOUND');
           if (run) {
+            const execTable = run.request.executor.kind === 'bot' ? 'bots' : 'flows';
+            const execRecord = store.get<ExecutorRecord>(execTable, run.request.executor.id);
+            if (execRecord?.archived) {
+              throw new HostError(run.request.executor.kind === 'bot' ? 'BOT_ARCHIVED' : 'FLOW_ARCHIVED');
+            }
             if (run.request.trigger === 'group_message') {
+              if (
+                botId ||
+                (groupChatId && run.request.target.groupChatId && groupChatId !== run.request.target.groupChatId) ||
+                (groupSessionId &&
+                  run.request.target.groupSessionId &&
+                  groupSessionId !== run.request.target.groupSessionId)
+              ) {
+                throw new HostError('MESSAGE_NOT_FOUND');
+              }
               const candidateId = messageId ?? `run:${run.id}`;
               const gm = store.get<GroupMessageRecord>('group_messages', candidateId);
               if (
                 gm &&
+                (gm.id === `run:${run.id}` || gm.runId === run.id) &&
                 (!run.request.target.groupChatId || gm.groupChatId === run.request.target.groupChatId) &&
+                (!run.request.target.groupSessionId || gm.groupSessionId === run.request.target.groupSessionId) &&
                 (!groupChatId || gm.groupChatId === groupChatId) &&
                 (!groupSessionId || gm.groupSessionId === groupSessionId)
               ) {
                 groupMessage = gm;
               }
             } else if (run.request.executor.kind === 'bot') {
+              if (
+                groupChatId ||
+                (botId && botId !== run.request.executor.id) ||
+                (sessionId && run.request.target.sessionId && sessionId !== run.request.target.sessionId)
+              ) {
+                throw new HostError('MESSAGE_NOT_FOUND');
+              }
               const candidateId = messageId ?? `run:${run.id}`;
               const m = store.get<MessageRecord>('messages', candidateId);
               if (
                 m &&
+                (m.id === `run:${run.id}` || m.runId === run.id) &&
                 m.botId === run.request.executor.id &&
+                (!run.request.target.sessionId || m.sessionId === run.request.target.sessionId) &&
                 (!botId || m.botId === botId) &&
                 (!sessionId || m.sessionId === sessionId)
               ) {
                 message = m;
               }
+            } else if (botId || groupChatId) {
+              // Never allow a Flow run to fall through and mutate unrelated BOT or Group messages.
+              throw new HostError('MESSAGE_NOT_FOUND');
             }
           }
         }
 
-        if (!message && !groupMessage && groupChatId) {
-          const resolvedGroupSessionId = text(input.groupSessionId, 'groupSessionId', 200);
-          const resolvedMessageId = text(input.messageId, 'messageId', 200);
-          const gm = store.get<GroupMessageRecord>('group_messages', resolvedMessageId);
-          if (!gm || gm.groupChatId !== groupChatId || gm.groupSessionId !== resolvedGroupSessionId) {
-            throw new HostError('MESSAGE_NOT_FOUND');
-          }
-          groupMessage = gm;
-          if (!run && typeof gm.runId === 'string' && gm.runId.trim()) {
-            run = store.get<Run>('runs', gm.runId.trim());
-          }
-        } else if (!message && !groupMessage && (!run || botId)) {
-          const resolvedBotId = text(input.botId, 'botId', 200);
-          const resolvedSessionId = text(input.sessionId, 'sessionId', 200);
-          const resolvedMessageId = text(input.messageId, 'messageId', 200);
-          activeExecutor({ kind: 'bot', id: resolvedBotId });
-          const m = store.get<MessageRecord>('messages', resolvedMessageId);
-          if (!m || m.botId !== resolvedBotId || m.sessionId !== resolvedSessionId) {
-            throw new HostError('MESSAGE_NOT_FOUND');
-          }
-          message = m;
-          if (!run && typeof m.runId === 'string' && m.runId.trim()) {
-            run = store.get<Run>('runs', m.runId.trim());
+        if (!run) {
+          if (groupChatId) {
+            const resolvedGroupSessionId = text(input.groupSessionId, 'groupSessionId', 200);
+            const resolvedMessageId = text(input.messageId, 'messageId', 200);
+            const gm = store.get<GroupMessageRecord>('group_messages', resolvedMessageId);
+            if (!gm || gm.groupChatId !== groupChatId || gm.groupSessionId !== resolvedGroupSessionId) {
+              throw new HostError('MESSAGE_NOT_FOUND');
+            }
+            groupMessage = gm;
+            if (typeof gm.runId === 'string' && gm.runId.trim()) {
+              run = store.get<Run>('runs', gm.runId.trim());
+            }
+          } else {
+            const resolvedBotId = text(input.botId, 'botId', 200);
+            const resolvedSessionId = text(input.sessionId, 'sessionId', 200);
+            const resolvedMessageId = text(input.messageId, 'messageId', 200);
+            activeExecutor({ kind: 'bot', id: resolvedBotId });
+            const m = store.get<MessageRecord>('messages', resolvedMessageId);
+            if (!m || m.botId !== resolvedBotId || m.sessionId !== resolvedSessionId) {
+              throw new HostError('MESSAGE_NOT_FOUND');
+            }
+            message = m;
+            if (typeof m.runId === 'string' && m.runId.trim()) {
+              run = store.get<Run>('runs', m.runId.trim());
+            }
           }
         }
 

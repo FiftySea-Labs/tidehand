@@ -5637,11 +5637,15 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
     async (input: A2uiSurfaceActionInput) => {
       const hostId = activeHostRef.current?.hostId;
       const attCtrl = hostId ? attentionCtrlsByHostRef.current.get(hostId) : undefined;
-      if (!attCtrl) return;
+      const rpc = getActiveRpc();
+      if (!attCtrl || !rpc) {
+        throw new RemoteProtocolError('HOST_OFFLINE');
+      }
       const blockId = input.blockId ?? input.surfaceId ?? '';
       const payload = formatMobileA2uiActionMessage(input);
 
       if (input.botId && input.sessionId) {
+        if (!chatCtrlRef.current) throw new RemoteProtocolError('HOST_OFFLINE');
         await sendBotMessage(input.botId, input.sessionId, payload);
         if (!blockId.startsWith('md-a2ui-')) {
           await attCtrl.submitA2uiAction(input).catch(() => {});
@@ -5655,18 +5659,40 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
         if (!blockId.startsWith('md-a2ui-')) {
           await attCtrl.submitA2uiAction(input).catch(() => {});
         }
+        await loadGroupConversation(input.groupChatId, input.groupSessionId).catch(() => {});
         return;
       }
 
-      const recorded = !blockId.startsWith('md-a2ui-') ? await attCtrl.submitA2uiAction(input) : undefined;
-      if (recorded?.botId && recorded?.sessionId) {
-        await sendBotMessage(recorded.botId, recorded.sessionId, payload);
-        await loadBotConversation(recorded.botId, recorded.sessionId).catch(() => {});
-      } else if (recorded?.groupChatId && recorded?.groupSessionId) {
-        await sendGroupMessage(recorded.groupChatId, recorded.groupSessionId, payload);
+      // Run-only fallback: inspect the run first so BOT/Group runs always dispatch BEFORE locking DB state.
+      if (input.runId) {
+        const inspected = await rpc
+          .invoke<MobileRunInspectDetail>('runs.get', { runId: input.runId })
+          .catch(() => null);
+        const req = inspected?.request;
+        if (req?.trigger === 'group_message' && req.target?.groupChatId && req.target?.groupSessionId) {
+          await sendGroupMessage(req.target.groupChatId, req.target.groupSessionId, payload);
+          if (!blockId.startsWith('md-a2ui-')) {
+            await attCtrl.submitA2uiAction(input).catch(() => {});
+          }
+          await loadGroupConversation(req.target.groupChatId, req.target.groupSessionId).catch(() => {});
+          return;
+        }
+        if (req?.executor?.kind === 'bot' && req.executor.id && req.target?.sessionId) {
+          if (!chatCtrlRef.current) throw new RemoteProtocolError('HOST_OFFLINE');
+          await sendBotMessage(req.executor.id, req.target.sessionId, payload);
+          if (!blockId.startsWith('md-a2ui-')) {
+            await attCtrl.submitA2uiAction(input).catch(() => {});
+          }
+          await loadBotConversation(req.executor.id, req.target.sessionId).catch(() => {});
+          return;
+        }
+      }
+
+      if (!blockId.startsWith('md-a2ui-')) {
+        await attCtrl.submitA2uiAction(input);
       }
     },
-    [loadBotConversation, sendBotMessage, sendGroupMessage],
+    [getActiveRpc, loadBotConversation, loadGroupConversation, sendBotMessage, sendGroupMessage],
   );
 
   const cancelGroupRound = useCallback(

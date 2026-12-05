@@ -41,6 +41,7 @@ import {
   setSessionCityLocationAllowed,
   useLocationPreferences,
 } from '../features/location/locationPreferences';
+import { formatRemoteErrorMessage } from '../features/security/aclPermissions';
 import { tMobile, translateMobile, type MobileLanguage } from '../i18n';
 import { useMobileTheme } from '../theme/ThemeProvider';
 import { ArtifactPreviewModal, type MobileArtifactPreviewPayload } from './ArtifactPreviewModal';
@@ -1840,7 +1841,7 @@ export const InteractiveUiBlockCard = React.memo(function InteractiveUiBlockCard
         })
         .map((f) => f.label || f.id);
       if (missing.length > 0) {
-        setSubmitError(missing.join(', '));
+        setSubmitError(tMobile(language, 'mobile.inbox.completeRequiredFields', { fields: missing.join(', ') }));
         return;
       }
     }
@@ -1858,6 +1859,7 @@ export const InteractiveUiBlockCard = React.memo(function InteractiveUiBlockCard
       .map(([k, v]) => `${k}=${Array.isArray(v) ? v.join(', ') : typeof v === 'string' ? v : JSON.stringify(v)}`);
     const summary = entries.length ? `${act.name} (${entries.join(', ')})` : act.label || act.name;
 
+    const activeBlockKey = blockIdKey;
     setSubmitError(null);
     setSubmitting(true);
     try {
@@ -1875,11 +1877,17 @@ export const InteractiveUiBlockCard = React.memo(function InteractiveUiBlockCard
         groupChatId: props.groupChatId,
         groupSessionId: props.groupSessionId,
       });
-      setSubmittedLabel(summary);
+      if (prevBlockIdRef.current === activeBlockKey) {
+        setSubmittedLabel(summary);
+      }
     } catch (err) {
-      setSubmitError(err instanceof Error && err.message ? err.message : translateMobile(language, 'attentionSubmit'));
+      if (prevBlockIdRef.current === activeBlockKey) {
+        setSubmitError(formatRemoteErrorMessage(err, language));
+      }
     } finally {
-      setSubmitting(false);
+      if (prevBlockIdRef.current === activeBlockKey) {
+        setSubmitting(false);
+      }
     }
   }
 

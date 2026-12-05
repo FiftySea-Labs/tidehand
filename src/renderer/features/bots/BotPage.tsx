@@ -8,6 +8,7 @@ import {
   createHostAction,
   createHostQuery,
   desktopBridge,
+  HostFailure,
   invoke,
   refreshHostViews,
   requestId,
@@ -991,7 +992,8 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
   }
 
   async function handleA2uiAction(messageId: string, act: A2uiUserAction, summary: string, blockId: string) {
-    if (props.bot.archived || session()?.archived) return;
+    if (props.bot.archived) throw new HostFailure('BOT_ARCHIVED');
+    if (session()?.archived) throw new HostFailure('CONVERSATION_ARCHIVED');
     const sid = selected();
     const payload = formatA2uiActionMessage(summary, act);
     const result = await invoke<{ sessionId: string; runId: string }>('conversations.send', {

@@ -118,6 +118,42 @@ test('extractMobileA2uiCardSpec parses A2UI v0.9 render_interactive_card blocks 
   assert.equal(flatSpec.isStructured, false);
   assert.equal(flatSpec.fields.length, 2);
   assert.equal(flatSpec.actions[0]?.name, 'ok');
+
+  // Repeated updateComponents with the same component id deduplicates cleanly (latest wins).
+  const dedupSpec = extractMobileA2uiCardSpec(
+    {
+      id: 'a2ui:dedup',
+      kind: 'a2ui',
+      surfaceId: 'card-dedup',
+      messages: [
+        {
+          version: 'v0.9',
+          updateComponents: {
+            surfaceId: 'card-dedup',
+            components: [
+              { id: 'field-note', component: 'TextField', label: 'Draft label', text: { path: '/fields/note' } },
+              { id: 'action-ok', component: 'Button', label: 'Old OK', primary: true, action: { name: 'ok' } },
+            ],
+          },
+        },
+        {
+          version: 'v0.9',
+          updateComponents: {
+            surfaceId: 'card-dedup',
+            components: [
+              { id: 'field-note', component: 'TextField', label: 'Final label', text: { path: '/fields/note' } },
+              { id: 'action-ok', component: 'Button', label: 'Apply Now', primary: true, action: { name: 'ok' } },
+            ],
+          },
+        },
+      ],
+    },
+    'Submit',
+  );
+  assert.equal(dedupSpec.fields.length, 1);
+  assert.equal(dedupSpec.fields[0]?.label, 'Final label');
+  assert.equal(dedupSpec.actions.length, 1);
+  assert.equal(dedupSpec.actions[0]?.label, 'Apply Now');
 });
 
 test('formatMobileA2uiActionMessage and submitA2uiAction forward full BOT/Group context', async () => {

@@ -105,6 +105,7 @@ export function StructuredResultView(props: {
   rawText?: string;
   preferredView?: ViewMode;
   filePrefix?: string;
+  scopeKey?: string;
   disabled?: boolean;
   onA2uiAction?: (action: A2uiUserAction, summary: string, blockId: string) => void | Promise<void>;
   onNotice?: (msg: string) => void;
@@ -319,7 +320,12 @@ export function StructuredResultView(props: {
       </Show>
 
       <Show when={mode() === 'raw' && props.rawText}>
-        <MarkdownContent text={props.rawText!} disabled={props.disabled} onA2uiAction={props.onA2uiAction} />
+        <MarkdownContent
+          text={props.rawText!}
+          scopeKey={props.scopeKey}
+          disabled={props.disabled}
+          onA2uiAction={props.onA2uiAction}
+        />
       </Show>
     </div>
   );

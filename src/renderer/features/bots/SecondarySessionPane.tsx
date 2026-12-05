@@ -2,7 +2,14 @@ import { deriveTurnNavEntries, type StructuredContextRef } from '@tidehand/compo
 import { createEffect, createMemo, createSignal, For, onCleanup, Show } from 'solid-js';
 import type { ControlActionRecord, Run } from '../../../shared/host';
 import { summarizeAnnotationRegions, type ImageAnnotationItem } from '../../../shared/image-annotation';
-import { activeRunStatuses, createHostAction, createHostQuery, invoke, refreshHostViews } from '../../app/host';
+import {
+  activeRunStatuses,
+  createHostAction,
+  createHostQuery,
+  HostFailure,
+  invoke,
+  refreshHostViews,
+} from '../../app/host';
 import { usePreferences } from '../../i18n/preferences';
 import { Empty, IconButton } from '../../ui/components';
 import { Icon } from '../../ui/icons';
@@ -357,7 +364,8 @@ export function SecondarySessionPane(props: {
   }
 
   async function handleA2uiAction(messageId: string, act: A2uiUserAction, summary: string, blockId: string) {
-    if (props.bot.archived || session()?.archived) return;
+    if (props.bot.archived) throw new HostFailure('BOT_ARCHIVED');
+    if (session()?.archived) throw new HostFailure('CONVERSATION_ARCHIVED');
     const payload = formatA2uiActionMessage(summary, act);
     await invoke('conversations.send', {
       botId: props.bot.id,

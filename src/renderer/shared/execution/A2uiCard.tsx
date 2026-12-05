@@ -1,7 +1,9 @@
+import type { HostErrorDetails } from '@tidehand/i18n';
 import { createEffect, createMemo, createSignal, For, Show } from 'solid-js';
 import type { JSX } from '@solidjs/web';
 import type { A2uiSurfaceBlock, Data } from '../../../shared/host';
-import { usePreferences } from '../../i18n/preferences';
+import { HostFailure } from '../../app/host';
+import { useI18n } from '../../i18n/preferences';
 import { Icon } from '../../ui/icons';
 import { RemoteImageGate } from './RemoteImageGate';
 import {
@@ -57,17 +59,18 @@ function isEmptyFieldValue(value: unknown): boolean {
  */
 export function A2uiCard(props: {
   block: A2uiSurfaceBlock;
+  scopeKey?: string;
   disabled?: boolean;
   onAction?: (action: A2uiUserAction, summary: string, blockId: string) => void | Promise<void>;
 }) {
-  const { t, format } = usePreferences();
+  const { t, format, formatError } = useI18n();
   const surface = createMemo(() => buildA2uiSurface(props.block.messages, props.block.surfaceId));
   const [model, setModel] = createSignal<Record<string, unknown>>({});
   const [submitted, setSubmitted] = createSignal(props.block.submittedAction);
   const [submitting, setSubmitting] = createSignal(false);
   const [validationError, setValidationError] = createSignal<string>();
   const [submitError, setSubmitError] = createSignal<string>();
-  let initializedBlockId: string | undefined;
+  let initializedInstanceKey: string | undefined;
 
   function hydrateModel(
     initial: Record<string, unknown>,
@@ -82,11 +85,13 @@ export function A2uiCard(props: {
     return next;
   }
 
+  const instanceKey = () => `${props.scopeKey ?? ''}\u0000${props.block.id}`;
+
   createEffect(
-    () => ({ blockId: props.block.id, initial: surface().dataModel, persisted: props.block.submittedAction }),
-    ({ blockId, initial, persisted }) => {
-      if (initializedBlockId !== blockId) {
-        initializedBlockId = blockId;
+    () => ({ key: instanceKey(), initial: surface().dataModel, persisted: props.block.submittedAction }),
+    ({ key, initial, persisted }) => {
+      if (initializedInstanceKey !== key) {
+        initializedInstanceKey = key;
         setSubmitted(persisted);
         setSubmitting(false);
         setModel(hydrateModel(initial, persisted?.values));
@@ -148,19 +153,25 @@ export function A2uiCard(props: {
     const payload = resolveActionPayload(rawAction, surface().surfaceId, node.id, model());
     const summary = summarizeAction(payload);
     const activeBlockId = props.block.id;
+    const activeInstanceKey = instanceKey();
     setSubmitting(true);
     try {
       await props.onAction?.(payload, summary, activeBlockId);
-      if (initializedBlockId === activeBlockId) {
+      if (initializedInstanceKey === activeInstanceKey) {
         setSubmitted({ name: payload.name, submittedAt: Date.now(), summary, values: payload.context });
       }
     } catch (err) {
-      if (initializedBlockId === activeBlockId) {
-        const msg = err instanceof Error && err.message ? err.message : t('desktop.execution.cardSubmitFailed');
-        setSubmitError(msg);
+      if (initializedInstanceKey === activeInstanceKey) {
+        const msg =
+          err instanceof HostFailure
+            ? formatError(err.code, err.details as HostErrorDetails | undefined).message
+            : err instanceof Error && err.message
+              ? formatError(err.message).message
+              : t('desktop.execution.cardSubmitFailed');
+        setSubmitError(msg || t('desktop.execution.cardSubmitFailed'));
       }
     } finally {
-      if (initializedBlockId === activeBlockId) {
+      if (initializedInstanceKey === activeInstanceKey) {
         setSubmitting(false);
       }
     }

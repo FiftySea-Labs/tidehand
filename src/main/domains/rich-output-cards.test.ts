@@ -833,6 +833,34 @@ test('mcpApps.recordA2uiAction bidirectionally syncs runs and linked BOT/group m
       'run:run-group-a2ui-1',
     );
     assert.equal(savedGrpMsg?.uiBlocks?.[0]?.submittedAction?.name, 'approve');
+
+    // 6. Archived BOT run rejects recordA2uiAction with BOT_ARCHIVED.
+    const archivedBot = harness.domains.handlers['bots.save']({
+      name: 'ArchivedBot',
+      role: 'Retired helper.',
+    }) as { id: string; version: number };
+    harness.domains.handlers['bots.archive']({ id: archivedBot.id, expectedVersion: archivedBot.version });
+    harness.store.put('runs', {
+      id: 'run-archived-bot-1',
+      status: 'succeeded',
+      request: {
+        requestId: 'req-arch-1',
+        trigger: 'bot_message',
+        executor: { kind: 'bot', id: archivedBot.id },
+        target: {},
+      },
+      uiBlocks: [{ id: 'a2ui:arch-card', kind: 'a2ui', surfaceId: 's-arch', messages: [] }],
+      createdAt: Date.now(),
+    });
+    assert.throws(
+      () =>
+        harness.domains.handlers['mcpApps.recordA2uiAction']({
+          runId: 'run-archived-bot-1',
+          blockId: 'a2ui:arch-card',
+          actionName: 'confirm',
+        }),
+      (err: unknown) => err instanceof HostError && err.code === 'BOT_ARCHIVED',
+    );
   } finally {
     await harness.cleanup();
     rmSync(dir, { recursive: true, force: true });
