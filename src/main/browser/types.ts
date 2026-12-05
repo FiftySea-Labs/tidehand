@@ -72,7 +72,7 @@ export interface BrowserRunContext {
   signal?: AbortSignal;
   stageAttachment?: (params: { name: string; mimeType: string; bytes: Buffer }) => AttachmentMeta;
   recordDeliverableAttachment?: (meta: AttachmentMeta) => void;
-  resolveUploadPaths?: (paths: string[]) => string[];
+  resolveUploadPaths?: (paths: string[]) => Promise<string[]> | string[];
   resolveVaultSecret?: (vaultName: string) => Promise<{ value: string; maskedHint: string } | undefined>;
   waitForHandoffResume?: (params: {
     reason: 'login' | 'captcha' | 'payment' | 'other';

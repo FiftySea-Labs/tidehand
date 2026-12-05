@@ -2366,6 +2366,21 @@ export function createBots(
       ? attachments.resolveForPrompt(bot.id, attachmentIds)
       : { parts: [] as PromptPart[], hasImages: false, textSummary: '' };
     const runReadFilePaths = attachments ? attachments.resolveFilePaths(bot.id, sessionAttachmentIds) : [];
+    const currentAttachmentIdSet = new Set(attachmentIds);
+    const priorSessionAttachmentIds = sessionAttachmentIds.filter((attId) => !currentAttachmentIdSet.has(attId));
+    const priorSessionViews =
+      attachments && priorSessionAttachmentIds.length
+        ? attachments.resolveSessionAttachmentViews(bot.id, priorSessionAttachmentIds.slice(0, 12))
+        : [];
+    if (priorSessionViews.length > 0) {
+      const priorLines = priorSessionViews.map((item) => {
+        const isZip = item.name.toLowerCase().endsWith('.zip') || item.mimeType === 'application/zip';
+        return isZip
+          ? `- ${item.name} (${item.mimeType}, ${item.bytes} bytes, read-only path: ${item.path} — accessible in run_shell e.g. unzip into workspace, or pass to create_skill({ sourcePath }) for skill packages)`
+          : `- ${item.name} (${item.mimeType}, ${item.bytes} bytes, read-only path: ${item.path})`;
+      });
+      current = `${current}\n\nEarlier attachments in this session (read-only paths):\n${priorLines.join('\n')}`;
+    }
     if (resolvedAttachments.textSummary) {
       current = `${current}\n\n${resolvedAttachments.textSummary}`;
     }

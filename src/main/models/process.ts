@@ -156,14 +156,24 @@ function stopGroup(child: ChildProcessWithoutNullStreams, signal: NodeJS.Signals
 }
 
 export function terminate(child: ChildProcessWithoutNullStreams): void {
-  child.stdin.end();
+  try {
+    child.stdin.end();
+  } catch {
+    // Ignore already closed stdin.
+  }
   if (child.exitCode != null || child.signalCode != null) return;
-  stopGroup(child, 'SIGTERM');
-  const timer = setTimeout(() => {
+  const termTimer = setTimeout(() => {
+    if (child.exitCode == null && child.signalCode == null) stopGroup(child, 'SIGTERM');
+  }, 150);
+  termTimer.unref();
+  const killTimer = setTimeout(() => {
     if (child.exitCode == null && child.signalCode == null) stopGroup(child, 'SIGKILL');
-  }, 2_000);
-  timer.unref();
-  child.once('close', () => clearTimeout(timer));
+  }, 2_150);
+  killTimer.unref();
+  child.once('close', () => {
+    clearTimeout(termTimer);
+    clearTimeout(killTimer);
+  });
 }
 
 export function mergePathEnv(preferredDirs: readonly string[], existingPath?: string): string {
@@ -400,6 +410,7 @@ export class ProtocolClient {
     }
   >();
   private failure?: HostError;
+  private closing = false;
   private readonly stderrStream: DiagnosticStream;
   private readonly maxInboundFrame: number;
   private readonly maxOutboundFrame: number;
@@ -476,7 +487,7 @@ export class ProtocolClient {
       child.once('close', (code, signal) => {
         this.stderrStream.flush();
         const stderrTail = this.stderrStream.recentLines(5);
-        if (code !== 0 && code !== null) {
+        if (!this.closing && code !== 0 && code !== null) {
           modelProcLog.warn(
             'Model child process exited abnormally',
             { protocol: this.protocol, exitCode: code, signal, stderrTail },
@@ -684,6 +695,7 @@ export class ProtocolClient {
   }
 
   close(): void {
+    this.closing = true;
     this.fail(new HostError('MODEL_RUNTIME_DISCONNECTED'));
     terminate(this.child);
   }

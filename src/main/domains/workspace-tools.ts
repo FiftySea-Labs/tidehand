@@ -1,18 +1,47 @@
-import { execFileSync } from 'node:child_process';
+import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs';
+import { type Dirent, type Stats, statSync } from 'node:fs';
+import { access, mkdir, open, readdir, readFile, realpath, stat, writeFile } from 'node:fs/promises';
 import { basename, dirname, extname, isAbsolute, join, relative, resolve } from 'node:path';
+import { promisify } from 'node:util';
 import type { FileDiffPreview } from '@tidehand/remote-protocol';
 import { structuredPatch } from 'diff';
 import { z } from 'zod';
 import { HostError, type Data, type Execution, type Item, type Run, type Store } from '../../shared/host';
 import { getBotGrantMode, type PrincipalAclPolicy } from '../remote/acl';
 import { isDefaultBotWorkspace } from './bot-workspace';
+import {
+  DEFAULT_FS_READ_TIMEOUT_MS,
+  DEFAULT_FS_SCAN_TIMEOUT_MS,
+  detectMacosTccRoot,
+  isTccRootBlocked,
+  readBoundedFileAsync,
+  withFsTimeout,
+  yieldEventLoop,
+} from './fs-async-guard';
 import { extractPdfText } from './pdf-extract';
 import { isSensitiveWorkspacePath, type TurnChanges } from './turn-changes';
-import { readBoundedFile, within } from './skills';
+import { within } from './skills';
 import { defineBuiltinTool, parseToolArguments, type BuiltinToolSpec } from './tool-registry';
 import { isExternalGroupChannel, isNonOwnerRun, isTrustedOwnerBypass } from './trusted-policy';
+
+const execFileAsync = promisify(execFile);
+
+async function pathExists(target: string, signal?: AbortSignal): Promise<boolean> {
+  try {
+    await withFsTimeout(() => access(target), {
+      targetPath: target,
+      timeoutMs: DEFAULT_FS_READ_TIMEOUT_MS,
+      signal,
+    });
+    return true;
+  } catch (err) {
+    if (err instanceof HostError && (err.code === 'FS_PERMISSION_TIMEOUT' || err.code === 'EXECUTION_CANCELLED')) {
+      throw err;
+    }
+    return false;
+  }
+}
 
 const MAX_READ_BYTES = 64_000;
 const MAX_CONTROLLED_WRITE_BYTES = 2 * 1024 * 1024;
@@ -61,6 +90,16 @@ export type ReadGrantRow = {
 
 export function directoryIdentity(path: string): string {
   const info = statSync(path, { bigint: true });
+  if (!info.isDirectory()) throw new HostError('INVALID_DIRECTORY');
+  return `${String(info.dev)}:${String(info.ino)}`;
+}
+
+export async function directoryIdentityAsync(path: string, signal?: AbortSignal): Promise<string> {
+  const info = await withFsTimeout(() => stat(path, { bigint: true }), {
+    targetPath: path,
+    timeoutMs: DEFAULT_FS_READ_TIMEOUT_MS,
+    signal,
+  });
   if (!info.isDirectory()) throw new HostError('INVALID_DIRECTORY');
   return `${String(info.dev)}:${String(info.ino)}`;
 }
@@ -137,26 +176,32 @@ export function getRunReadFilePaths(execution: Execution): string[] {
  * (SQLite DB, Vault, sibling BOT workspaces, other BOTs' attachments) while
  * permitting the executor's own workspace and explicitly authorized run attachments.
  */
-export function isProtectedExternalPath(
+export async function isProtectedExternalPath(
   realPath: string,
   dataRoot?: string,
   ownWorkspacePath?: string,
   allowedReadFilePaths: readonly string[] = [],
-): boolean {
+  signal?: AbortSignal,
+): Promise<boolean> {
   for (const allowed of allowedReadFilePaths) {
     try {
-      if (realpathSync(resolve(allowed)) === realPath) return false;
+      const allowedReal = await withFsTimeout(() => realpath(resolve(allowed)), {
+        targetPath: allowed,
+        timeoutMs: DEFAULT_FS_READ_TIMEOUT_MS,
+        signal,
+      });
+      if (allowedReal === realPath) return false;
     } catch {
       // Ignore stale attachment path.
     }
   }
   if (dataRoot) {
     try {
-      const realDataRoot = realpathSync(dataRoot);
+      const realDataRoot = await realpath(dataRoot);
       if (within(realDataRoot, realPath)) {
         if (ownWorkspacePath) {
           try {
-            if (within(realpathSync(ownWorkspacePath), realPath)) return false;
+            if (within(await realpath(ownWorkspacePath), realPath)) return false;
           } catch {
             // Fall through to block.
           }
@@ -175,20 +220,33 @@ export function isProtectedExternalPath(
   return isSensitiveWorkspacePath(normalized);
 }
 
-export function resolveRunReadFileTarget(
+export async function resolveRunReadFileTarget(
   requested: string,
   runReadFilePaths: readonly string[],
-): { realPath: string; matchedRoot: { root: string; label: string } } | undefined {
+  signal?: AbortSignal,
+): Promise<{ realPath: string; matchedRoot: { root: string; label: string } } | undefined> {
   if (!runReadFilePaths.length || !isAbsolute(requested)) return undefined;
   let candidateReal: string;
   try {
-    candidateReal = realpathSync(resolve(requested));
-  } catch {
+    candidateReal = await withFsTimeout(() => realpath(resolve(requested)), {
+      targetPath: requested,
+      timeoutMs: DEFAULT_FS_READ_TIMEOUT_MS,
+      signal,
+    });
+  } catch (err) {
+    if (err instanceof HostError && (err.code === 'FS_PERMISSION_TIMEOUT' || err.code === 'EXECUTION_CANCELLED')) {
+      throw err;
+    }
     return undefined;
   }
   for (const allowed of runReadFilePaths) {
     try {
-      if (realpathSync(resolve(allowed)) === candidateReal) {
+      const allowedReal = await withFsTimeout(() => realpath(resolve(allowed)), {
+        targetPath: allowed,
+        timeoutMs: DEFAULT_FS_READ_TIMEOUT_MS,
+        signal,
+      });
+      if (allowedReal === candidateReal) {
         return { realPath: candidateReal, matchedRoot: { root: dirname(candidateReal), label: 'attachments' } };
       }
     } catch {
@@ -198,28 +256,40 @@ export function resolveRunReadFileTarget(
   return undefined;
 }
 
-export function resolveTrustedExternalReadTarget(
+export async function resolveTrustedExternalReadTarget(
   requested: string,
   ws: WorkspacePolicyInfo,
   run: Run,
   principalPolicy: PrincipalAclPolicy | undefined,
   dataRoot: string | undefined,
   runReadFilePaths: readonly string[] = [],
-): { realPath: string; matchedRoot: { root: string; label: string } } | undefined {
+  signal?: AbortSignal,
+): Promise<{ realPath: string; matchedRoot: { root: string; label: string } } | undefined> {
   if (!isAbsolute(requested)) return undefined;
   const nonOwner = isNonOwnerRun(run, principalPolicy);
   const isGroupChannel = isExternalGroupChannel(run);
   if (!isTrustedOwnerBypass(ws.policy, { isGroupChannel, nonOwnerRun: nonOwner })) return undefined;
   let realPath: string;
   try {
-    realPath = realpathSync(resolve(requested));
-  } catch {
+    realPath = await withFsTimeout(() => realpath(resolve(requested)), {
+      targetPath: requested,
+      timeoutMs: DEFAULT_FS_READ_TIMEOUT_MS,
+      signal,
+    });
+  } catch (err) {
+    if (err instanceof HostError && (err.code === 'FS_PERMISSION_TIMEOUT' || err.code === 'EXECUTION_CANCELLED')) {
+      throw err;
+    }
     throw new HostError('RESOURCE_UNREADABLE');
   }
-  if (isProtectedExternalPath(realPath, dataRoot, ws.workspacePath, runReadFilePaths)) {
+  if (await isProtectedExternalPath(realPath, dataRoot, ws.workspacePath, runReadFilePaths, signal)) {
     throw new HostError('SENSITIVE_PATH_BLOCKED');
   }
-  const info = statSync(realPath);
+  const info = await withFsTimeout(() => stat(realPath), {
+    targetPath: realPath,
+    timeoutMs: DEFAULT_FS_READ_TIMEOUT_MS,
+    signal,
+  });
   const root = info.isDirectory() ? realPath : dirname(realPath);
   return { realPath, matchedRoot: { root, label: basename(root) || root } };
 }
@@ -246,21 +316,31 @@ export function hasWorkspaceReadAccess(
   return run.request.executor.kind === 'bot' || ws.policy !== 'ask';
 }
 
-export function resolveAuthorizedReadRoots(
+export async function resolveAuthorizedReadRoots(
   run: Run,
   ws: WorkspacePolicyInfo,
   activeGrants: readonly ReadGrantRow[],
   runDirs: readonly string[],
-): Array<{ root: string; label: string }> {
+  signal?: AbortSignal,
+): Promise<Array<{ root: string; label: string }>> {
   const seen = new Set<string>();
   const roots: Array<{ root: string; label: string }> = [];
 
-  const pushRoot = (candidate: string | undefined, expectedIdentity?: string) => {
+  const pushRoot = async (candidate: string | undefined, expectedIdentity?: string) => {
     if (!candidate) return;
     try {
-      const real = realpathSync(candidate);
-      if (expectedIdentity && directoryIdentity(real) !== expectedIdentity) return;
-      if (!statSync(real).isDirectory()) return;
+      const real = await withFsTimeout(() => realpath(candidate), {
+        targetPath: candidate,
+        timeoutMs: DEFAULT_FS_READ_TIMEOUT_MS,
+        signal,
+      });
+      if (expectedIdentity && (await directoryIdentityAsync(real, signal)) !== expectedIdentity) return;
+      const info = await withFsTimeout(() => stat(real), {
+        targetPath: real,
+        timeoutMs: DEFAULT_FS_READ_TIMEOUT_MS,
+        signal,
+      });
+      if (!info.isDirectory()) return;
       if (seen.has(real)) return;
       seen.add(real);
       roots.push({ root: real, label: basename(real) || real });
@@ -270,18 +350,18 @@ export function resolveAuthorizedReadRoots(
   };
 
   if (ws.workspacePath && (run.request.executor.kind === 'bot' || ws.policy !== 'ask')) {
-    pushRoot(ws.workspacePath);
+    await pushRoot(ws.workspacePath);
   }
   if (ws.readWorkspacePath) {
-    pushRoot(ws.readWorkspacePath);
+    await pushRoot(ws.readWorkspacePath);
   }
   for (const grant of activeGrants) {
     if (grant.toolName === 'read_file' && grant.access === 'read' && grant.resourcePath) {
-      pushRoot(grant.resourcePath, grant.resourceIdentity);
+      await pushRoot(grant.resourcePath, grant.resourceIdentity);
     }
   }
   for (const dir of runDirs) {
-    pushRoot(dir);
+    await pushRoot(dir);
   }
   return roots;
 }
@@ -400,11 +480,12 @@ export const WORKSPACE_WRITE_SPECS: readonly BuiltinToolSpec[] = [WRITE_FILE_SPE
 // Execution Handlers
 // ---------------------------------------------------------------------------
 
-function resolveScopedTarget(
+async function resolveScopedTarget(
   requested: string,
   ws: WorkspacePolicyInfo,
   roots: ReadonlyArray<{ root: string; label: string }>,
-): { realPath: string; matchedRoot: { root: string; label: string } } {
+  signal?: AbortSignal,
+): Promise<{ realPath: string; matchedRoot: { root: string; label: string } }> {
   let candidatePath: string;
   if (isAbsolute(requested)) {
     candidatePath = resolve(requested);
@@ -412,8 +493,15 @@ function resolveScopedTarget(
     if (!ws.workspacePath) throw new HostError('RESOURCE_OUT_OF_SCOPE');
     let realWorkspace: string;
     try {
-      realWorkspace = realpathSync(ws.workspacePath);
-    } catch {
+      realWorkspace = await withFsTimeout(() => realpath(ws.workspacePath!), {
+        targetPath: ws.workspacePath,
+        timeoutMs: DEFAULT_FS_READ_TIMEOUT_MS,
+        signal,
+      });
+    } catch (err) {
+      if (err instanceof HostError && (err.code === 'FS_PERMISSION_TIMEOUT' || err.code === 'EXECUTION_CANCELLED')) {
+        throw err;
+      }
       throw new HostError('RESOURCE_OUT_OF_SCOPE');
     }
     candidatePath = resolve(realWorkspace, requested);
@@ -422,8 +510,15 @@ function resolveScopedTarget(
 
   let realPath: string;
   try {
-    realPath = realpathSync(candidatePath);
-  } catch {
+    realPath = await withFsTimeout(() => realpath(candidatePath), {
+      targetPath: candidatePath,
+      timeoutMs: DEFAULT_FS_READ_TIMEOUT_MS,
+      signal,
+    });
+  } catch (err) {
+    if (err instanceof HostError && (err.code === 'FS_PERMISSION_TIMEOUT' || err.code === 'EXECUTION_CANCELLED')) {
+      throw err;
+    }
     throw new HostError('RESOURCE_UNREADABLE');
   }
 
@@ -435,11 +530,44 @@ function resolveScopedTarget(
   return { realPath, matchedRoot };
 }
 
-function isPdfTarget(realPath: string): boolean {
+async function readMagicHeader(realPath: string, length: number, signal?: AbortSignal): Promise<Buffer> {
+  return withFsTimeout(
+    async () => {
+      const handle = await open(realPath, 'r');
+      try {
+        const buf = Buffer.alloc(length);
+        const { bytesRead } = await handle.read(buf, 0, length, 0);
+        return buf.subarray(0, bytesRead);
+      } finally {
+        await handle.close();
+      }
+    },
+    { targetPath: realPath, timeoutMs: DEFAULT_FS_READ_TIMEOUT_MS, signal },
+  );
+}
+
+async function isPdfTarget(realPath: string, signal?: AbortSignal): Promise<boolean> {
   if (extname(realPath).toLowerCase() === '.pdf') return true;
   try {
-    const sample = readFileSync(realPath).subarray(0, 5).toString('latin1');
-    return sample === '%PDF-';
+    const sample = await readMagicHeader(realPath, 5, signal);
+    return sample.toString('latin1') === '%PDF-';
+  } catch {
+    return false;
+  }
+}
+
+async function isZipArchiveTarget(realPath: string, signal?: AbortSignal): Promise<boolean> {
+  if (extname(realPath).toLowerCase() === '.zip') return true;
+  try {
+    const sample = await readMagicHeader(realPath, 4, signal);
+    return (
+      sample.length >= 4 &&
+      sample[0] === 0x50 &&
+      sample[1] === 0x4b &&
+      ((sample[2] === 0x03 && sample[3] === 0x04) ||
+        (sample[2] === 0x05 && sample[3] === 0x06) ||
+        (sample[2] === 0x07 && sample[3] === 0x08))
+    );
   } catch {
     return false;
   }
@@ -482,18 +610,27 @@ const CODEX_SYSTEM_SKILL_READ_EXTS = new Set(['.md', '.txt']);
  * `<dataRoot>/model-runtimes/codex/<uuid>/skills/.system/` (e.g. `imagegen/SKILL.md`)
  * without exposing auth credentials, sessions, or SQLite state.
  */
-function resolveCodexSystemSkillTarget(
+async function resolveCodexSystemSkillTarget(
   requested: string,
   dataRoot: string | undefined,
-): { realPath: string; matchedRoot: { root: string; label: string } } | undefined {
+  signal?: AbortSignal,
+): Promise<{ realPath: string; matchedRoot: { root: string; label: string } } | undefined> {
   if (!dataRoot || !isAbsolute(requested)) return undefined;
   const ext = extname(requested).toLowerCase();
   if (!CODEX_SYSTEM_SKILL_READ_EXTS.has(ext)) return undefined;
   let codexBase: string;
   let realPath: string;
   try {
-    codexBase = realpathSync(join(dataRoot, 'model-runtimes', 'codex'));
-    realPath = realpathSync(resolve(requested));
+    codexBase = await withFsTimeout(() => realpath(join(dataRoot, 'model-runtimes', 'codex')), {
+      targetPath: dataRoot,
+      timeoutMs: DEFAULT_FS_READ_TIMEOUT_MS,
+      signal,
+    });
+    realPath = await withFsTimeout(() => realpath(resolve(requested)), {
+      targetPath: requested,
+      timeoutMs: DEFAULT_FS_READ_TIMEOUT_MS,
+      signal,
+    });
   } catch {
     return undefined;
   }
@@ -505,7 +642,7 @@ function resolveCodexSystemSkillTarget(
   }
   const systemRoot = join(codexBase, parts[0]!, 'skills', '.system');
   try {
-    const realSystemRoot = realpathSync(systemRoot);
+    const realSystemRoot = await realpath(systemRoot);
     if (!within(realSystemRoot, realPath)) return undefined;
     return { realPath, matchedRoot: { root: realSystemRoot, label: 'codex-system-skills' } };
   } catch {
@@ -513,14 +650,14 @@ function resolveCodexSystemSkillTarget(
   }
 }
 
-export function executeReadFile(
+export async function executeReadFile(
   store: Store,
   execution: Execution,
   activeGrants: readonly ReadGrantRow[],
   rawInput: Data,
   principalPolicy?: PrincipalAclPolicy,
   dataRoot?: string,
-): Data {
+): Promise<Data> {
   const input = parseToolArguments(READ_FILE_SPEC.name, readFileSchema, rawInput, READ_FILE_SPEC.inputSchema);
   if (input.startLine !== undefined && input.endLine !== undefined && input.endLine < input.startLine) {
     throw new HostError('INVALID_TOOL_ARGUMENTS', {
@@ -539,30 +676,31 @@ export function executeReadFile(
     ? (execution.prepared.metadata.runDirectoryPaths as string[])
     : [];
   const runReadFilePaths = getRunReadFilePaths(execution);
-  const roots = resolveAuthorizedReadRoots(execution.run, ws, activeGrants, runDirs);
+  const roots = await resolveAuthorizedReadRoots(execution.run, ws, activeGrants, runDirs, execution.signal);
   let target: { realPath: string; matchedRoot: { root: string; label: string } };
   let isAttachmentRead = false;
   try {
-    target = resolveScopedTarget(input.path, ws, roots);
+    target = await resolveScopedTarget(input.path, ws, roots, execution.signal);
   } catch (error) {
     if (error instanceof HostError && error.code === 'TOOL_PERMISSION_REQUIRED') {
-      const attachmentTarget = resolveRunReadFileTarget(input.path, runReadFilePaths);
+      const attachmentTarget = await resolveRunReadFileTarget(input.path, runReadFilePaths, execution.signal);
       if (attachmentTarget) {
         target = attachmentTarget;
         isAttachmentRead = true;
       } else {
-        const trustedTarget = resolveTrustedExternalReadTarget(
+        const trustedTarget = await resolveTrustedExternalReadTarget(
           input.path,
           ws,
           execution.run,
           principalPolicy,
           dataRoot,
           runReadFilePaths,
+          execution.signal,
         );
         if (trustedTarget) {
           target = trustedTarget;
         } else {
-          const codexSkillTarget = resolveCodexSystemSkillTarget(input.path, dataRoot);
+          const codexSkillTarget = await resolveCodexSystemSkillTarget(input.path, dataRoot, execution.signal);
           if (!codexSkillTarget) throw error;
           target = codexSkillTarget;
         }
@@ -577,7 +715,7 @@ export function executeReadFile(
     throw new HostError('SENSITIVE_PATH_BLOCKED');
   }
 
-  if (isPdfTarget(realPath)) {
+  if (await isPdfTarget(realPath, execution.signal)) {
     const extracted = extractPdfText(realPath);
     const sliced = sliceBoundedText(extracted.text, input.startLine, input.endLine);
     return {
@@ -589,13 +727,26 @@ export function executeReadFile(
     };
   }
 
+  if (await isZipArchiveTarget(realPath, execution.signal)) {
+    throw new HostError('RESOURCE_UNREADABLE', {
+      reason: 'Binary ZIP archive cannot be read as UTF-8 text.',
+      hint: 'Use run_shell (e.g. unzip -l or unzip into the workspace) to inspect archive contents, or pass this path directly to create_skill({ sourcePath }) if installing a skill package.',
+    });
+  }
+
   const hasLineSlice = input.startLine !== undefined || input.endLine !== undefined;
   if (!hasLineSlice) {
-    return { text: readBoundedFile(realPath, matchedRoot.root, MAX_READ_BYTES) };
+    return {
+      text: await readBoundedFileAsync(realPath, matchedRoot.root, MAX_READ_BYTES, {
+        signal: execution.signal,
+      }),
+    };
   }
 
   // For sliced reading, allow up to 1 MB source file and return a bounded slice (<= 64 KB).
-  const fullText = readBoundedFile(realPath, matchedRoot.root, MAX_SEARCH_FILE_BYTES);
+  const fullText = await readBoundedFileAsync(realPath, matchedRoot.root, MAX_SEARCH_FILE_BYTES, {
+    signal: execution.signal,
+  });
   return sliceBoundedText(fullText, input.startLine, input.endLine);
 }
 
@@ -670,7 +821,7 @@ function inspectImageHeader(buf: Buffer): { mimeType: string; width?: number; he
   return null;
 }
 
-export function executeReadImage(
+export async function executeReadImage(
   store: Store,
   execution: Execution,
   activeGrants: readonly ReadGrantRow[],
@@ -678,7 +829,7 @@ export function executeReadImage(
   principalPolicy?: PrincipalAclPolicy,
   dataRoot?: string,
   allowedScreenshotPaths: readonly string[] = [],
-): Data {
+): Promise<Data> {
   const input = parseToolArguments(READ_IMAGE_SPEC.name, readImageSchema, rawInput, READ_IMAGE_SPEC.inputSchema);
   const runOutputDir =
     typeof execution.prepared.metadata?.runOutputDir === 'string'
@@ -700,10 +851,14 @@ export function executeReadImage(
   let matchedDirectFileRealPath: string | undefined;
   if (directAllowedFiles.length > 0 && isAbsolute(input.path)) {
     try {
-      const candidateReal = realpathSync(resolve(input.path));
+      const candidateReal = await withFsTimeout(() => realpath(resolve(input.path)), {
+        targetPath: input.path,
+        timeoutMs: DEFAULT_FS_READ_TIMEOUT_MS,
+        signal: execution.signal,
+      });
       for (const allowedPath of directAllowedFiles) {
         try {
-          if (realpathSync(resolve(allowedPath)) === candidateReal) {
+          if ((await realpath(resolve(allowedPath))) === candidateReal) {
             matchedDirectFileRealPath = candidateReal;
             break;
           }
@@ -711,7 +866,10 @@ export function executeReadImage(
           // Ignore stale/deleted paths.
         }
       }
-    } catch {
+    } catch (err) {
+      if (err instanceof HostError && (err.code === 'FS_PERMISSION_TIMEOUT' || err.code === 'EXECUTION_CANCELLED')) {
+        throw err;
+      }
       // Fall through to standard scoped root resolution / RESOURCE_OUT_OF_SCOPE.
     }
   }
@@ -725,14 +883,22 @@ export function executeReadImage(
       throw new HostError('SENSITIVE_PATH_BLOCKED');
     }
   } else {
-    const roots = resolveAuthorizedReadRoots(execution.run, ws, activeGrants, runDirs);
+    const roots = await resolveAuthorizedReadRoots(execution.run, ws, activeGrants, runDirs, execution.signal);
     let scoped: { realPath: string; matchedRoot: { root: string; label: string } };
     try {
-      scoped = resolveScopedTarget(input.path, ws, roots);
+      scoped = await resolveScopedTarget(input.path, ws, roots, execution.signal);
     } catch (error) {
       const trustedTarget =
         error instanceof HostError && error.code === 'TOOL_PERMISSION_REQUIRED'
-          ? resolveTrustedExternalReadTarget(input.path, ws, execution.run, principalPolicy, dataRoot, runReadFilePaths)
+          ? await resolveTrustedExternalReadTarget(
+              input.path,
+              ws,
+              execution.run,
+              principalPolicy,
+              dataRoot,
+              runReadFilePaths,
+              execution.signal,
+            )
           : undefined;
       if (!trustedTarget) throw error;
       scoped = trustedTarget;
@@ -744,10 +910,17 @@ export function executeReadImage(
     }
   }
 
-  let info;
+  let info: Stats;
   try {
-    info = statSync(realPath);
-  } catch {
+    info = await withFsTimeout(() => stat(realPath), {
+      targetPath: realPath,
+      timeoutMs: DEFAULT_FS_READ_TIMEOUT_MS,
+      signal: execution.signal,
+    });
+  } catch (err) {
+    if (err instanceof HostError && (err.code === 'FS_PERMISSION_TIMEOUT' || err.code === 'EXECUTION_CANCELLED')) {
+      throw err;
+    }
     throw new HostError('RESOURCE_UNREADABLE');
   }
   if (!info.isFile()) throw new HostError('RESOURCE_UNREADABLE');
@@ -755,7 +928,11 @@ export function executeReadImage(
     throw new HostError('FILE_TOO_LARGE', { maxBytes: MAX_IMAGE_FILE_BYTES });
   }
 
-  const buf = readFileSync(realPath);
+  const buf = await withFsTimeout(() => readFile(realPath), {
+    targetPath: realPath,
+    timeoutMs: DEFAULT_FS_READ_TIMEOUT_MS,
+    signal: execution.signal,
+  });
   const header = inspectImageHeader(buf);
   if (!header) {
     throw new HostError('UNSUPPORTED_IMAGE_FORMAT');
@@ -778,14 +955,14 @@ export function executeReadImage(
   };
 }
 
-export function executeListFiles(
+export async function executeListFiles(
   store: Store,
   execution: Execution,
   activeGrants: readonly ReadGrantRow[],
   rawInput: Data,
   principalPolicy?: PrincipalAclPolicy,
   dataRoot?: string,
-): Data {
+): Promise<Data> {
   const input = parseToolArguments(LIST_FILES_SPEC.name, listFilesSchema, rawInput, LIST_FILES_SPEC.inputSchema);
   const runOutputDir =
     typeof execution.prepared.metadata?.runOutputDir === 'string'
@@ -795,7 +972,7 @@ export function executeListFiles(
   const runDirs = Array.isArray(execution.prepared.metadata?.runDirectoryPaths)
     ? (execution.prepared.metadata.runDirectoryPaths as string[])
     : [];
-  const allRoots = resolveAuthorizedReadRoots(execution.run, ws, activeGrants, runDirs);
+  const allRoots = await resolveAuthorizedReadRoots(execution.run, ws, activeGrants, runDirs, execution.signal);
   const runReadFilePaths = getRunReadFilePaths(execution);
   if (allRoots.length === 0 && !input.directory) {
     return { roots: [], entries: [], truncated: false };
@@ -805,24 +982,30 @@ export function executeListFiles(
   if (input.directory) {
     let resolvedDir: { realPath: string; matchedRoot: { root: string; label: string } };
     try {
-      resolvedDir = resolveScopedTarget(input.directory, ws, allRoots);
+      resolvedDir = await resolveScopedTarget(input.directory, ws, allRoots, execution.signal);
     } catch (error) {
       const trustedTarget =
         error instanceof HostError && error.code === 'TOOL_PERMISSION_REQUIRED'
-          ? resolveTrustedExternalReadTarget(
+          ? await resolveTrustedExternalReadTarget(
               input.directory,
               ws,
               execution.run,
               principalPolicy,
               dataRoot,
               runReadFilePaths,
+              execution.signal,
             )
           : undefined;
       if (!trustedTarget) throw error;
       resolvedDir = trustedTarget;
     }
     const { realPath, matchedRoot } = resolvedDir;
-    if (!statSync(realPath).isDirectory()) {
+    const dirInfo = await withFsTimeout(() => stat(realPath), {
+      targetPath: realPath,
+      timeoutMs: DEFAULT_FS_READ_TIMEOUT_MS,
+      signal: execution.signal,
+    });
+    if (!dirInfo.isDirectory()) {
       throw new HostError('INVALID_DIRECTORY', { field: 'directory' });
     }
     scanRoots = [{ root: realPath, label: matchedRoot.label }];
@@ -834,38 +1017,66 @@ export function executeListFiles(
   const entries: Array<{ path: string; kind: 'file' | 'directory'; size?: number }> = [];
   let scanned = 0;
   let truncated = false;
+  const deadline = Date.now() + DEFAULT_FS_SCAN_TIMEOUT_MS;
 
-  const walk = (root: string, rootLabel: string, currentDir: string, depth: number) => {
+  const remainingMs = () => Math.max(1, deadline - Date.now());
+
+  const walk = async (root: string, rootLabel: string, currentDir: string, depth: number): Promise<void> => {
+    if (execution.signal.aborted) throw new HostError('EXECUTION_CANCELLED');
+    if (Date.now() >= deadline) {
+      truncated = true;
+      return;
+    }
     if (depth > maxDepth || scanned >= MAX_LIST_SCANNED) {
       truncated = true;
       return;
     }
-    let dirEntries;
+    let dirEntries: Dirent[];
     try {
-      dirEntries = readdirSync(currentDir, { withFileTypes: true });
-    } catch {
+      dirEntries = await withFsTimeout(() => readdir(currentDir, { withFileTypes: true }), {
+        targetPath: currentDir,
+        timeoutMs: remainingMs(),
+        signal: execution.signal,
+      });
+    } catch (err) {
+      if (err instanceof HostError && (err.code === 'FS_PERMISSION_TIMEOUT' || err.code === 'EXECUTION_CANCELLED')) {
+        throw err;
+      }
       return;
     }
     dirEntries.sort((a, b) => a.name.localeCompare(b.name));
     for (const dirent of dirEntries) {
-      if (scanned >= MAX_LIST_SCANNED) {
+      if (execution.signal.aborted) throw new HostError('EXECUTION_CANCELLED');
+      if (Date.now() >= deadline || scanned >= MAX_LIST_SCANNED) {
         truncated = true;
         break;
       }
       if (IGNORED_DIRS.has(dirent.name) || dirent.name.startsWith('.')) continue;
       const candidate = join(currentDir, dirent.name);
       let real: string;
-      let info;
+      let info: Stats;
       try {
-        real = realpathSync(candidate);
+        real = await withFsTimeout(() => realpath(candidate), {
+          targetPath: candidate,
+          timeoutMs: remainingMs(),
+          signal: execution.signal,
+        });
         if (!within(root, real)) continue;
-        info = statSync(real);
-      } catch {
+        info = await withFsTimeout(() => stat(real), {
+          targetPath: real,
+          timeoutMs: remainingMs(),
+          signal: execution.signal,
+        });
+      } catch (err) {
+        if (err instanceof HostError && (err.code === 'FS_PERMISSION_TIMEOUT' || err.code === 'EXECUTION_CANCELLED')) {
+          throw err;
+        }
         continue;
       }
       const rel = relative(root, real).replace(/\\/g, '/');
       if (!rel || rel.startsWith('..') || isSensitiveWorkspacePath(rel)) continue;
       scanned++;
+      if (scanned % 25 === 0) await yieldEventLoop();
       const displayPath = scanRoots.length > 1 ? `${rootLabel}/${rel}` : rel;
       const matches =
         !needle || displayPath.toLowerCase().includes(needle) || dirent.name.toLowerCase().includes(needle);
@@ -873,7 +1084,7 @@ export function executeListFiles(
         if (matches && entries.length < limit) {
           entries.push({ path: `${displayPath}/`, kind: 'directory' });
         }
-        if (depth < maxDepth) walk(root, rootLabel, real, depth + 1);
+        if (depth < maxDepth) await walk(root, rootLabel, real, depth + 1);
         continue;
       }
       if (!info.isFile()) continue;
@@ -893,7 +1104,7 @@ export function executeListFiles(
   };
 
   for (const entry of scanRoots) {
-    walk(entry.root, entry.label, entry.root, 0);
+    await walk(entry.root, entry.label, entry.root, 0);
   }
 
   return {
@@ -903,24 +1114,24 @@ export function executeListFiles(
   };
 }
 
-function resolveRipgrepBinary(dataRoot?: string): string | null {
+async function resolveRipgrepBinary(dataRoot?: string, signal?: AbortSignal): Promise<string | null> {
   if (process.env.TIDEHAND_DISABLE_RG === '1') return null;
   const override = process.env.TIDEHAND_RG_PATH?.trim();
-  if (override && existsSync(override)) return override;
+  if (override && (await pathExists(override))) return override;
 
   // Prefer TideHand's managed Codex runtime ripgrep binary if installed.
   if (dataRoot) {
     const codexRoot = join(dataRoot, 'model-runtimes', 'codex');
-    if (existsSync(codexRoot)) {
+    if (await pathExists(codexRoot)) {
       try {
-        const versions = readdirSync(codexRoot, { withFileTypes: true })
+        const versions = (await readdir(codexRoot, { withFileTypes: true }))
           .filter((entry) => entry.isDirectory())
           .map((entry) => entry.name)
           .sort()
           .reverse();
         for (const ver of versions) {
           const candidate = join(codexRoot, ver, 'codex-path', process.platform === 'win32' ? 'rg.exe' : 'rg');
-          if (existsSync(candidate)) return candidate;
+          if (await pathExists(candidate)) return candidate;
         }
       } catch {
         // Ignore unreadable runtime dir.
@@ -929,29 +1140,35 @@ function resolveRipgrepBinary(dataRoot?: string): string | null {
   }
 
   for (const candidate of ['/opt/homebrew/bin/rg', '/usr/local/bin/rg', '/usr/bin/rg']) {
-    if (existsSync(candidate)) return candidate;
+    if (await pathExists(candidate)) return candidate;
   }
   try {
-    const found = execFileSync(process.platform === 'win32' ? 'where' : 'which', ['rg'], {
+    const { stdout } = await execFileAsync(process.platform === 'win32' ? 'where' : 'which', ['rg'], {
       encoding: 'utf8',
       timeout: 2000,
-      stdio: ['ignore', 'pipe', 'ignore'],
-    })
-      .trim()
-      .split(/\r?\n/)[0];
-    if (found && existsSync(found)) return found;
+      signal,
+    });
+    const found = stdout.trim().split(/\r?\n/)[0];
+    if (found && (await pathExists(found))) return found;
   } catch {
     // rg not found on PATH
   }
   return null;
 }
 
-function loadGitignoreMatcher(root: string): (relPath: string, isDir: boolean) => boolean {
+async function loadGitignoreMatcher(
+  root: string,
+  signal?: AbortSignal,
+): Promise<(relPath: string, isDir: boolean) => boolean> {
   const ignorePath = join(root, '.gitignore');
-  if (!existsSync(ignorePath)) return () => false;
+  if (!(await pathExists(ignorePath, signal))) return () => false;
   let content: string;
   try {
-    content = readFileSync(ignorePath, 'utf8');
+    content = await withFsTimeout(() => readFile(ignorePath, 'utf8'), {
+      targetPath: ignorePath,
+      timeoutMs: DEFAULT_FS_READ_TIMEOUT_MS,
+      signal,
+    });
   } catch {
     return () => false;
   }
@@ -994,14 +1211,14 @@ function loadGitignoreMatcher(root: string): (relPath: string, isDir: boolean) =
   };
 }
 
-export function executeSearchFiles(
+export async function executeSearchFiles(
   store: Store,
   execution: Execution,
   activeGrants: readonly ReadGrantRow[],
   rawInput: Data,
   dataRoot?: string,
   principalPolicy?: PrincipalAclPolicy,
-): Data {
+): Promise<Data> {
   const input = parseToolArguments(SEARCH_FILES_SPEC.name, searchFilesSchema, rawInput, SEARCH_FILES_SPEC.inputSchema);
   let matcher: (line: string) => boolean;
   if (input.regex === true) {
@@ -1029,7 +1246,7 @@ export function executeSearchFiles(
   const runDirs = Array.isArray(execution.prepared.metadata?.runDirectoryPaths)
     ? (execution.prepared.metadata.runDirectoryPaths as string[])
     : [];
-  const allRoots = resolveAuthorizedReadRoots(execution.run, ws, activeGrants, runDirs);
+  const allRoots = await resolveAuthorizedReadRoots(execution.run, ws, activeGrants, runDirs, execution.signal);
   const runReadFilePaths = getRunReadFilePaths(execution);
   if (allRoots.length === 0 && !input.path) {
     return { matches: [], truncated: false, engine: 'node' };
@@ -1039,11 +1256,19 @@ export function executeSearchFiles(
   if (input.path) {
     let resolvedTarget: { realPath: string; matchedRoot: { root: string; label: string } };
     try {
-      resolvedTarget = resolveScopedTarget(input.path, ws, allRoots);
+      resolvedTarget = await resolveScopedTarget(input.path, ws, allRoots, execution.signal);
     } catch (error) {
       const trustedTarget =
         error instanceof HostError && error.code === 'TOOL_PERMISSION_REQUIRED'
-          ? resolveTrustedExternalReadTarget(input.path, ws, execution.run, principalPolicy, dataRoot, runReadFilePaths)
+          ? await resolveTrustedExternalReadTarget(
+              input.path,
+              ws,
+              execution.run,
+              principalPolicy,
+              dataRoot,
+              runReadFilePaths,
+              execution.signal,
+            )
           : undefined;
       if (!trustedTarget) throw error;
       resolvedTarget = trustedTarget;
@@ -1060,10 +1285,18 @@ export function executeSearchFiles(
   const matches: Array<{ path: string; line: number; text: string }> = [];
   let truncated = false;
 
-  const rgBinary = resolveRipgrepBinary(dataRoot);
+  const rgBinary = await resolveRipgrepBinary(dataRoot, execution.signal);
   if (rgBinary) {
     let rgSucceeded = true;
     for (const target of targets) {
+      if (execution.signal.aborted) throw new HostError('EXECUTION_CANCELLED');
+      const targetTccRoot = detectMacosTccRoot(target.startPath);
+      if (targetTccRoot && isTccRootBlocked(targetTccRoot)) {
+        throw new HostError('FS_PERMISSION_TIMEOUT', {
+          reason: `macOS folder permission for ${targetTccRoot} is still pending or blocked`,
+          hint: 'Do not retry probing this macOS protected folder. Work inside the bound workspace or ask the user to grant access or provide the file.',
+        });
+      }
       if (matches.length >= limit) {
         truncated = true;
         break;
@@ -1083,21 +1316,30 @@ export function executeSearchFiles(
       ];
       let output = '';
       try {
-        output = execFileSync(rgBinary, rgArgs, {
+        const res = await execFileAsync(rgBinary, rgArgs, {
           cwd: target.root,
           encoding: 'utf8',
           maxBuffer: 2 * 1024 * 1024,
           timeout: 10_000,
-          stdio: ['ignore', 'pipe', 'pipe'],
+          signal: execution.signal,
         });
+        output = res.stdout;
       } catch (err) {
-        const status = (err as { status?: number; stdout?: string })?.status;
-        if (status === 1) {
+        if (execution.signal.aborted) throw new HostError('EXECUTION_CANCELLED');
+        const execErr = err as { code?: number | string; status?: number; stdout?: string; killed?: boolean };
+        const exitCode = typeof execErr?.code === 'number' ? execErr.code : execErr?.status;
+        if (exitCode === 1) {
           // ripgrep exits with 1 when zero matches are found.
           output = '';
-        } else if (typeof (err as { stdout?: string })?.stdout === 'string' && status === 2) {
+        } else if (typeof execErr?.stdout === 'string' && exitCode === 2) {
           // Partial permission errors: consume available stdout if valid.
-          output = (err as { stdout: string }).stdout;
+          output = execErr.stdout;
+        } else if (execErr?.killed === true && targetTccRoot) {
+          // Do not fall back to an in-process Node walk when ripgrep timed out on a macOS TCC root.
+          throw new HostError('FS_PERMISSION_TIMEOUT', {
+            reason: `Search timed out waiting for macOS folder access (${targetTccRoot})`,
+            hint: 'macOS may be waiting for a Files & Folders permission prompt. Do not retry probing this folder; work inside the workspace or ask the user.',
+          });
         } else {
           rgSucceeded = false;
           break;
@@ -1122,7 +1364,11 @@ export function executeSearchFiles(
         const absHit = isAbsolute(hitPath) ? hitPath : resolve(target.root, hitPath);
         let realHit: string;
         try {
-          realHit = realpathSync(absHit);
+          realHit = await withFsTimeout(() => realpath(absHit), {
+            targetPath: absHit,
+            timeoutMs: DEFAULT_FS_READ_TIMEOUT_MS,
+            signal: execution.signal,
+          });
         } catch {
           continue;
         }
@@ -1154,28 +1400,46 @@ export function executeSearchFiles(
   }
 
   let scannedFiles = 0;
+  const deadline = Date.now() + DEFAULT_FS_SCAN_TIMEOUT_MS;
+  const remainingMs = () => Math.max(1, deadline - Date.now());
 
-  const inspectFile = (root: string, label: string, realFile: string) => {
-    if (scannedFiles >= MAX_SEARCH_SCANNED_FILES || matches.length >= limit) {
+  const inspectFile = async (root: string, label: string, realFile: string): Promise<void> => {
+    if (execution.signal.aborted) throw new HostError('EXECUTION_CANCELLED');
+    if (Date.now() >= deadline || scannedFiles >= MAX_SEARCH_SCANNED_FILES || matches.length >= limit) {
       truncated = true;
       return;
     }
     const rel = relative(root, realFile).replace(/\\/g, '/');
     if (!rel || rel.startsWith('..') || isSensitiveWorkspacePath(rel)) return;
-    let info;
+    let info: Stats;
     try {
-      info = statSync(realFile);
-    } catch {
+      info = await withFsTimeout(() => stat(realFile), {
+        targetPath: realFile,
+        timeoutMs: remainingMs(),
+        signal: execution.signal,
+      });
+    } catch (err) {
+      if (err instanceof HostError && (err.code === 'FS_PERMISSION_TIMEOUT' || err.code === 'EXECUTION_CANCELLED')) {
+        throw err;
+      }
       return;
     }
     if (!info.isFile() || info.size > MAX_SEARCH_FILE_BYTES) return;
     scannedFiles++;
+    if (scannedFiles % 20 === 0) await yieldEventLoop();
     let content: string;
     try {
-      const buf = readFileSync(realFile);
+      const buf = await withFsTimeout(() => readFile(realFile), {
+        targetPath: realFile,
+        timeoutMs: remainingMs(),
+        signal: execution.signal,
+      });
       if (buf.subarray(0, Math.min(buf.length, 512)).includes(0)) return; // Skip binary files.
       content = new TextDecoder('utf-8', { fatal: true }).decode(buf);
-    } catch {
+    } catch (err) {
+      if (err instanceof HostError && (err.code === 'FS_PERMISSION_TIMEOUT' || err.code === 'EXECUTION_CANCELLED')) {
+        throw err;
+      }
       return;
     }
 
@@ -1201,37 +1465,55 @@ export function executeSearchFiles(
     }
   };
 
-  const walk = (
+  const walk = async (
     root: string,
     label: string,
     current: string,
     depth: number,
     isGitignored: (relPath: string, isDir: boolean) => boolean,
-  ) => {
-    if (depth > 4 || scannedFiles >= MAX_SEARCH_SCANNED_FILES || matches.length >= limit) {
-      if (scannedFiles >= MAX_SEARCH_SCANNED_FILES || matches.length >= limit) truncated = true;
+  ): Promise<void> => {
+    if (execution.signal.aborted) throw new HostError('EXECUTION_CANCELLED');
+    if (Date.now() >= deadline || depth > 4 || scannedFiles >= MAX_SEARCH_SCANNED_FILES || matches.length >= limit) {
+      if (Date.now() >= deadline || scannedFiles >= MAX_SEARCH_SCANNED_FILES || matches.length >= limit) {
+        truncated = true;
+      }
       return;
     }
-    let info;
+    let info: Stats;
     try {
-      info = statSync(current);
-    } catch {
+      info = await withFsTimeout(() => stat(current), {
+        targetPath: current,
+        timeoutMs: remainingMs(),
+        signal: execution.signal,
+      });
+    } catch (err) {
+      if (err instanceof HostError && (err.code === 'FS_PERMISSION_TIMEOUT' || err.code === 'EXECUTION_CANCELLED')) {
+        throw err;
+      }
       return;
     }
     if (info.isFile()) {
-      inspectFile(root, label, current);
+      await inspectFile(root, label, current);
       return;
     }
     if (!info.isDirectory()) return;
-    let dirEntries;
+    let dirEntries: Dirent[];
     try {
-      dirEntries = readdirSync(current, { withFileTypes: true });
-    } catch {
+      dirEntries = await withFsTimeout(() => readdir(current, { withFileTypes: true }), {
+        targetPath: current,
+        timeoutMs: remainingMs(),
+        signal: execution.signal,
+      });
+    } catch (err) {
+      if (err instanceof HostError && (err.code === 'FS_PERMISSION_TIMEOUT' || err.code === 'EXECUTION_CANCELLED')) {
+        throw err;
+      }
       return;
     }
     dirEntries.sort((a, b) => a.name.localeCompare(b.name));
     for (const dirent of dirEntries) {
-      if (scannedFiles >= MAX_SEARCH_SCANNED_FILES || matches.length >= limit) {
+      if (execution.signal.aborted) throw new HostError('EXECUTION_CANCELLED');
+      if (Date.now() >= deadline || scannedFiles >= MAX_SEARCH_SCANNED_FILES || matches.length >= limit) {
         truncated = true;
         break;
       }
@@ -1239,20 +1521,27 @@ export function executeSearchFiles(
       const candidate = join(current, dirent.name);
       let real: string;
       try {
-        real = realpathSync(candidate);
+        real = await withFsTimeout(() => realpath(candidate), {
+          targetPath: candidate,
+          timeoutMs: remainingMs(),
+          signal: execution.signal,
+        });
         if (!within(root, real)) continue;
-      } catch {
+      } catch (err) {
+        if (err instanceof HostError && (err.code === 'FS_PERMISSION_TIMEOUT' || err.code === 'EXECUTION_CANCELLED')) {
+          throw err;
+        }
         continue;
       }
       const rel = relative(root, real).replace(/\\/g, '/');
       if (rel && isGitignored(rel, dirent.isDirectory())) continue;
-      walk(root, label, real, depth + 1, isGitignored);
+      await walk(root, label, real, depth + 1, isGitignored);
     }
   };
 
   for (const target of targets) {
-    const isGitignored = loadGitignoreMatcher(target.root);
-    walk(target.root, target.label, target.startPath, 0, isGitignored);
+    const isGitignored = await loadGitignoreMatcher(target.root, execution.signal);
+    await walk(target.root, target.label, target.startPath, 0, isGitignored);
   }
 
   return { matches, truncated, engine: 'node' };
@@ -1315,8 +1604,15 @@ export async function executeWorkspaceWrite(
 
   let realWorkspace: string;
   try {
-    realWorkspace = realpathSync(ws.workspacePath);
-  } catch {
+    realWorkspace = await withFsTimeout(() => realpath(ws.workspacePath!), {
+      targetPath: ws.workspacePath,
+      timeoutMs: DEFAULT_FS_READ_TIMEOUT_MS,
+      signal: execution.signal,
+    });
+  } catch (err) {
+    if (err instanceof HostError && (err.code === 'FS_PERMISSION_TIMEOUT' || err.code === 'EXECUTION_CANCELLED')) {
+      throw err;
+    }
     throw new HostError('INVALID_DIRECTORY');
   }
 
@@ -1324,16 +1620,23 @@ export async function executeWorkspaceWrite(
   const nonOwner = isNonOwnerRun(execution.run, principalPolicy);
 
   // Verify nearest existing ancestor realpath (blocks symlink escape for new files too).
-  let probe = existsSync(candidate) ? candidate : dirname(candidate);
-  while (!existsSync(probe)) {
+  let probe = (await pathExists(candidate, execution.signal)) ? candidate : dirname(candidate);
+  while (!(await pathExists(probe, execution.signal))) {
     const parent = dirname(probe);
     if (parent === probe) break;
     probe = parent;
   }
   let realProbe: string;
   try {
-    realProbe = realpathSync(probe);
-  } catch {
+    realProbe = await withFsTimeout(() => realpath(probe), {
+      targetPath: probe,
+      timeoutMs: DEFAULT_FS_READ_TIMEOUT_MS,
+      signal: execution.signal,
+    });
+  } catch (err) {
+    if (err instanceof HostError && (err.code === 'FS_PERMISSION_TIMEOUT' || err.code === 'EXECUTION_CANCELLED')) {
+      throw err;
+    }
     throw new HostError('RESOURCE_OUT_OF_SCOPE');
   }
   const resolvedTail = relative(probe, candidate);
@@ -1346,7 +1649,7 @@ export async function executeWorkspaceWrite(
     if (!isAbsolute(parsed.path) || nonOwner || ws.isEphemeralOutput) {
       throw new HostError('RESOURCE_OUT_OF_SCOPE');
     }
-    if (isProtectedExternalPath(resolvedCandidate, dataRoot, realWorkspace)) {
+    if (await isProtectedExternalPath(resolvedCandidate, dataRoot, realWorkspace, [], execution.signal)) {
       throw new HostError('SENSITIVE_PATH_BLOCKED');
     }
   }
@@ -1365,17 +1668,28 @@ export async function executeWorkspaceWrite(
     if (bytes > MAX_CONTROLLED_WRITE_BYTES) {
       throw new HostError('FILE_TOO_LARGE', { maxBytes: MAX_CONTROLLED_WRITE_BYTES });
     }
-    const fileExists = existsSync(candidate);
+    const fileExists = await pathExists(candidate, execution.signal);
     let before = '';
     let beforeLoaded = !fileExists;
     if (fileExists) {
       try {
-        const stat = statSync(candidate);
-        if (stat.size <= MAX_READ_BYTES) {
-          before = readFileSync(candidate, 'utf8');
+        const info = await withFsTimeout(() => stat(candidate), {
+          targetPath: candidate,
+          timeoutMs: DEFAULT_FS_READ_TIMEOUT_MS,
+          signal: execution.signal,
+        });
+        if (info.size <= MAX_READ_BYTES) {
+          before = await withFsTimeout(() => readFile(candidate, 'utf8'), {
+            targetPath: candidate,
+            timeoutMs: DEFAULT_FS_READ_TIMEOUT_MS,
+            signal: execution.signal,
+          });
           beforeLoaded = true;
         }
-      } catch {
+      } catch (err) {
+        if (err instanceof HostError && (err.code === 'FS_PERMISSION_TIMEOUT' || err.code === 'EXECUTION_CANCELLED')) {
+          throw err;
+        }
         before = '';
         beforeLoaded = false;
       }
@@ -1396,14 +1710,26 @@ export async function executeWorkspaceWrite(
     }
     intent();
     if (isInsideWorkspace && !ws.isEphemeralOutput) turnChanges?.capturePreimage(execution.run.id, candidate);
-    mkdirSync(dirname(candidate), { recursive: true });
-    writeFileSync(candidate, writeInput.content, 'utf8');
+    await withFsTimeout(() => mkdir(dirname(candidate), { recursive: true }), {
+      targetPath: dirname(candidate),
+      timeoutMs: DEFAULT_FS_READ_TIMEOUT_MS,
+      signal: execution.signal,
+    });
+    await withFsTimeout(() => writeFile(candidate, writeInput.content, 'utf8'), {
+      targetPath: candidate,
+      timeoutMs: DEFAULT_FS_READ_TIMEOUT_MS,
+      signal: execution.signal,
+    });
     return { ok: true, path: displayPath, bytes, ...(!isInsideWorkspace ? { external: true } : {}) };
   }
 
   const editInput = parsed as z.infer<typeof editFileSchema>;
-  if (!existsSync(candidate)) throw new HostError('RESOURCE_UNREADABLE');
-  const current = readFileSync(candidate, 'utf8');
+  if (!(await pathExists(candidate, execution.signal))) throw new HostError('RESOURCE_UNREADABLE');
+  const current = await withFsTimeout(() => readFile(candidate, 'utf8'), {
+    targetPath: candidate,
+    timeoutMs: DEFAULT_FS_READ_TIMEOUT_MS,
+    signal: execution.signal,
+  });
   if (!current.includes(editInput.oldText)) throw new HostError('EDIT_TARGET_NOT_FOUND');
   const next =
     editInput.replaceAll === true
@@ -1429,6 +1755,10 @@ export async function executeWorkspaceWrite(
   }
   intent();
   if (isInsideWorkspace && !ws.isEphemeralOutput) turnChanges?.capturePreimage(execution.run.id, candidate);
-  writeFileSync(candidate, next, 'utf8');
+  await withFsTimeout(() => writeFile(candidate, next, 'utf8'), {
+    targetPath: candidate,
+    timeoutMs: DEFAULT_FS_READ_TIMEOUT_MS,
+    signal: execution.signal,
+  });
   return { ok: true, path: displayPath, bytes, ...(!isInsideWorkspace ? { external: true } : {}) };
 }

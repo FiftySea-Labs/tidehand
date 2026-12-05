@@ -1488,7 +1488,7 @@ export function createPlaywrightBrowserDriver(options: {
               reason: 'Upload path authorization is unavailable in this runtime.',
             });
           }
-          const resolvedPaths = ctx.resolveUploadPaths(rawPaths);
+          const resolvedPaths = await ctx.resolveUploadPaths(rawPaths);
           const { locator, displayTarget } = await resolveLocator(sess, page, input);
           await locator.setInputFiles(resolvedPaths, { timeout: ACTION_TIMEOUT_MS });
           await page.waitForTimeout(150);

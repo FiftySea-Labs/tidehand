@@ -185,6 +185,10 @@ function buildErrorMessage(payload: Omit<ToolErrorPayload, 'message'>): string {
       return 'Requested path is outside the authorized workspace or folder scope.';
     case 'RESOURCE_UNREADABLE':
       return 'Requested file does not exist or cannot be read.';
+    case 'FS_PERMISSION_TIMEOUT':
+      return `Access to this system-protected folder timed out waiting for OS permission${reason ? ` (${reason})` : ''}.${suffix || ' Do not keep probing this folder; work inside the workspace or ask the user.'}`.trim();
+    case 'SKILL_ARCHIVE_INVALID':
+      return `Invalid skill package${reason ? `: ${reason}` : '.'}${suffix}`.trim();
     case 'SENSITIVE_PATH_BLOCKED':
       return 'Access to protected or sensitive workspace paths (such as .git or credential files) is blocked.';
     case 'EDIT_TARGET_NOT_FOUND':

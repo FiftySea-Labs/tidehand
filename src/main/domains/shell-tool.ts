@@ -1,10 +1,11 @@
 import { spawn } from 'node:child_process';
-import { realpathSync, statSync } from 'node:fs';
+import { realpath, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { isAbsolute, relative, resolve } from 'node:path';
 import { z } from 'zod';
 import { HostError, type Data, type Execution, type Store } from '../../shared/host';
 import type { PrincipalAclPolicy } from '../remote/acl';
+import { DEFAULT_FS_READ_TIMEOUT_MS, withFsTimeout } from './fs-async-guard';
 import { resolveSandboxTempDir, wrapWithProcessSandbox } from './process-sandbox';
 import { assessShellCommand, type ShellRiskAssessment } from './shell-guard';
 import { within } from './skills';
@@ -72,14 +73,24 @@ function buildSanitizedEnv(workspacePath: string): NodeJS.ProcessEnv {
   };
 }
 
-function resolveShellCwd(
+async function resolveShellCwd(
   workspacePath: string,
   requestedCwd?: string,
-): { realWorkspace: string; realCwd: string; displayCwd: string } {
+  signal?: AbortSignal,
+): Promise<{ realWorkspace: string; realCwd: string; displayCwd: string }> {
   let realWorkspace: string;
   try {
-    realWorkspace = realpathSync(workspacePath);
-    if (!statSync(realWorkspace).isDirectory()) throw new HostError('INVALID_DIRECTORY');
+    realWorkspace = await withFsTimeout(() => realpath(workspacePath), {
+      targetPath: workspacePath,
+      timeoutMs: DEFAULT_FS_READ_TIMEOUT_MS,
+      signal,
+    });
+    const wsInfo = await withFsTimeout(() => stat(realWorkspace), {
+      targetPath: realWorkspace,
+      timeoutMs: DEFAULT_FS_READ_TIMEOUT_MS,
+      signal,
+    });
+    if (!wsInfo.isDirectory()) throw new HostError('INVALID_DIRECTORY');
   } catch (err) {
     if (err instanceof HostError) throw err;
     throw new HostError('INVALID_DIRECTORY');
@@ -92,8 +103,17 @@ function resolveShellCwd(
   if (!within(realWorkspace, candidate)) throw new HostError('RESOURCE_OUT_OF_SCOPE');
   let realCwd: string;
   try {
-    realCwd = realpathSync(candidate);
-    if (!statSync(realCwd).isDirectory()) throw new HostError('INVALID_DIRECTORY', { field: 'cwd' });
+    realCwd = await withFsTimeout(() => realpath(candidate), {
+      targetPath: candidate,
+      timeoutMs: DEFAULT_FS_READ_TIMEOUT_MS,
+      signal,
+    });
+    const cwdInfo = await withFsTimeout(() => stat(realCwd), {
+      targetPath: realCwd,
+      timeoutMs: DEFAULT_FS_READ_TIMEOUT_MS,
+      signal,
+    });
+    if (!cwdInfo.isDirectory()) throw new HostError('INVALID_DIRECTORY', { field: 'cwd' });
   } catch (err) {
     if (err instanceof HostError) throw err;
     throw new HostError('INVALID_DIRECTORY', { field: 'cwd' });
@@ -139,7 +159,7 @@ export async function executeRunShell(
   }
 
   const parsed = parseToolArguments(RUN_SHELL_SPEC.name, runShellSchema, rawInput, RUN_SHELL_SPEC.inputSchema);
-  const { realWorkspace, realCwd, displayCwd } = resolveShellCwd(ws.workspacePath, parsed.cwd);
+  const { realWorkspace, realCwd, displayCwd } = await resolveShellCwd(ws.workspacePath, parsed.cwd, execution.signal);
   const assessment = assessShellCommand(parsed.command, realWorkspace);
   const allowNetwork = parsed.allowNetwork === true;
   const timeoutMs = parsed.timeoutMs ?? DEFAULT_SHELL_TIMEOUT_MS;

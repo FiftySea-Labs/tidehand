@@ -2,9 +2,11 @@ import { createHash, randomUUID } from 'node:crypto';
 import {
   closeSync,
   constants,
+  copyFileSync,
   existsSync,
   fstatSync,
   fsyncSync,
+  linkSync,
   mkdirSync,
   openSync,
   readFileSync,
@@ -132,6 +134,7 @@ const MIME_BY_EXT: Record<string, string> = {
   '.tsx': 'text/typescript',
   '.js': 'text/javascript',
   '.py': 'text/x-python',
+  '.zip': 'application/zip',
 };
 
 function sha256(content: Buffer): string {
@@ -139,8 +142,11 @@ function sha256(content: Buffer): string {
 }
 
 function sanitizeFileName(raw: string): string {
-  const base = basename(raw.trim()).replace(/[\u0000-\u001f/\\]/g, '_');
-  return base.slice(0, 180) || 'attachment';
+  const base = basename(raw.trim())
+    .replace(/[\u0000-\u001f/\\]/g, '_')
+    .slice(0, 180);
+  if (!base || base === '.' || base === '..') return 'attachment';
+  return base;
 }
 
 export function classifyAttachment(
@@ -197,11 +203,44 @@ function matchesOwner(meta: AttachmentMeta, owner: ObjectRef): boolean {
 export function createAttachments(store: Store, root?: string, assertOwner?: (owner: ObjectRef) => void) {
   const memoryBlobs = new Map<string, Buffer>();
   const dir = root ? join(root, 'attachments') : undefined;
+  const viewDir = root ? join(root, 'attachment-views') : undefined;
   if (dir) mkdirSync(dir, { recursive: true, mode: 0o700 });
+  if (viewDir) mkdirSync(viewDir, { recursive: true, mode: 0o700 });
 
   function blobPath(id: string): string | undefined {
     if (!dir || !/^[0-9a-f-]{36}$/.test(id)) return undefined;
     return join(dir, id);
+  }
+
+  /**
+   * Materializes a read-only named view preserving the original filename and extension
+   * (e.g. `<root>/attachment-views/<uuid>/bundle.zip`) via zero-copy hard link (falling
+   * back to atomic copy across devices) so sandboxed shell commands and skill installers
+   * can access the attachment directly without lifting isolation on `attachments/`.
+   */
+  function materializeReadablePath(meta: AttachmentMeta): string | undefined {
+    const blob = blobPath(meta.id);
+    if (!blob || !viewDir || !existsSync(blob)) return undefined;
+    const itemDir = join(viewDir, meta.id);
+    const safeName = sanitizeFileName(meta.name);
+    const dest = join(itemDir, safeName);
+    try {
+      if (existsSync(dest) && statSync(dest).size === meta.bytes) {
+        return realpathSync(dest);
+      }
+      mkdirSync(itemDir, { recursive: true, mode: 0o700 });
+      try {
+        if (existsSync(dest)) rmSync(dest, { force: true });
+        linkSync(blob, dest);
+      } catch {
+        const tmp = join(itemDir, `.${meta.id}.tmp`);
+        copyFileSync(blob, tmp);
+        renameSync(tmp, dest);
+      }
+      return realpathSync(dest);
+    } catch {
+      return blob;
+    }
   }
 
   function writeBlob(id: string, bytes: Buffer): void {
@@ -364,7 +403,9 @@ export function createAttachments(store: Store, root?: string, assertOwner?: (ow
     for (const attachmentId of attachmentIds) {
       const meta = store.get<AttachmentMeta>('attachments', attachmentId);
       if (!meta || !matchesOwner(meta, owner)) continue;
-      const localPath = blobPath(meta.id) ?? `memory://attachments/${meta.id}/${meta.name}`;
+      const localPath =
+        materializeReadablePath(meta) ?? blobPath(meta.id) ?? `memory://attachments/${meta.id}/${meta.name}`;
+      const isZipFile = extname(meta.name).toLowerCase() === '.zip' || meta.mimeType === 'application/zip';
       if (meta.kind === 'image') {
         hasImages = true;
         parts.push({ type: 'image', attachmentId: meta.id, path: localPath, mimeType: meta.mimeType, name: meta.name });
@@ -397,7 +438,9 @@ export function createAttachments(store: Store, root?: string, assertOwner?: (ow
         lines.push(
           inlineExcerpt
             ? `- [File: ${meta.name}]\n\`\`\`\n${inlineExcerpt}\n\`\`\``
-            : `- [File] ${meta.name} (${meta.mimeType}, ${meta.bytes} bytes, read-only path: ${localPath})`,
+            : isZipFile
+              ? `- [File] ${meta.name} (${meta.mimeType}, ${meta.bytes} bytes, read-only path: ${localPath} — accessible in run_shell e.g. unzip into workspace, or pass directly to create_skill({ sourcePath }) if installing a skill package)`
+              : `- [File] ${meta.name} (${meta.mimeType}, ${meta.bytes} bytes, read-only path: ${localPath})`,
         );
       }
     }
@@ -415,6 +458,7 @@ export function createAttachments(store: Store, root?: string, assertOwner?: (ow
       store.remove('attachments', meta.id);
       const dest = blobPath(meta.id);
       if (dest) rmSync(dest, { force: true });
+      if (viewDir) rmSync(join(viewDir, meta.id), { recursive: true, force: true });
       memoryBlobs.delete(meta.id);
     }
   }
@@ -424,7 +468,41 @@ export function createAttachments(store: Store, root?: string, assertOwner?: (ow
     attachmentId: string,
   ): { meta: AttachmentMeta; path?: string } {
     const meta = getScoped(normalizeOwner(ownerOrBotId), attachmentId);
-    return { meta, path: blobPath(meta.id) };
+    return { meta, path: materializeReadablePath(meta) ?? blobPath(meta.id) };
+  }
+
+  function resolveSessionAttachmentViews(
+    ownerOrBotId: ObjectRef | string,
+    attachmentIds: readonly string[],
+  ): Array<{ id: string; name: string; mimeType: string; bytes: number; kind: AttachmentKind; path: string }> {
+    if (!attachmentIds.length) return [];
+    const owner = normalizeOwner(ownerOrBotId);
+    const seen = new Set<string>();
+    const views: Array<{
+      id: string;
+      name: string;
+      mimeType: string;
+      bytes: number;
+      kind: AttachmentKind;
+      path: string;
+    }> = [];
+    for (const attachmentId of attachmentIds) {
+      if (typeof attachmentId !== 'string' || !attachmentId.trim() || seen.has(attachmentId)) continue;
+      const meta = store.get<AttachmentMeta>('attachments', attachmentId);
+      if (!meta || !matchesOwner(meta, owner)) continue;
+      const viewPath = materializeReadablePath(meta) ?? blobPath(meta.id);
+      if (!viewPath) continue;
+      seen.add(attachmentId);
+      views.push({
+        id: meta.id,
+        name: meta.name,
+        mimeType: meta.mimeType,
+        bytes: meta.bytes,
+        kind: meta.kind,
+        path: viewPath,
+      });
+    }
+    return views;
   }
 
   function resolveFilePaths(ownerOrBotId: ObjectRef | string, attachmentIds: readonly string[]): string[] {
@@ -432,20 +510,23 @@ export function createAttachments(store: Store, root?: string, assertOwner?: (ow
     const owner = normalizeOwner(ownerOrBotId);
     const seen = new Set<string>();
     const paths: string[] = [];
-    for (const attachmentId of attachmentIds) {
-      if (typeof attachmentId !== 'string' || !attachmentId.trim()) continue;
-      const meta = store.get<AttachmentMeta>('attachments', attachmentId);
-      if (!meta || !matchesOwner(meta, owner)) continue;
-      const diskPath = blobPath(meta.id);
-      if (!diskPath) continue;
+    const pushReal = (candidate: string | undefined) => {
+      if (!candidate) return;
       try {
-        const real = realpathSync(diskPath);
-        if (!statSync(real).isFile() || seen.has(real)) continue;
+        const real = realpathSync(candidate);
+        if (!statSync(real).isFile() || seen.has(real)) return;
         seen.add(real);
         paths.push(real);
       } catch {
         // Ignore missing/evicted blobs.
       }
+    };
+    for (const attachmentId of attachmentIds) {
+      if (typeof attachmentId !== 'string' || !attachmentId.trim()) continue;
+      const meta = store.get<AttachmentMeta>('attachments', attachmentId);
+      if (!meta || !matchesOwner(meta, owner)) continue;
+      pushReal(materializeReadablePath(meta));
+      pushReal(blobPath(meta.id));
     }
     return paths;
   }
@@ -523,6 +604,7 @@ export function createAttachments(store: Store, root?: string, assertOwner?: (ow
     bindToSession,
     resolveForPrompt,
     resolveFilePaths,
+    resolveSessionAttachmentViews,
     removeSessionAttachments,
     readAttachmentFilePath,
     readBlob,
