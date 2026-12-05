@@ -2143,15 +2143,121 @@ export function createRemoteAclEnforcer(params: {
       }
 
       case 'mcpApps.recordA2uiAction': {
-        if (typeof input.runId === 'string' && input.runId.trim()) {
-          const run = params.store.get<Run>('runs', input.runId.trim());
+        const runId = typeof input.runId === 'string' ? input.runId.trim() : '';
+        const botId = readBotId(input);
+        const sessionId = typeof input.sessionId === 'string' ? input.sessionId.trim() : '';
+        const groupChatId = readGroupChatId(input);
+        const groupSessionId = typeof input.groupSessionId === 'string' ? input.groupSessionId.trim() : '';
+        const messageId = typeof input.messageId === 'string' ? input.messageId.trim() : '';
+
+        // Reject mixed BOT + Group selectors or empty target requests.
+        if (botId && groupChatId) {
+          return { allowed: false, code: 'ACL_FORBIDDEN' };
+        }
+        if (!runId && !botId && !groupChatId) {
+          return { allowed: false, code: 'ACL_FORBIDDEN' };
+        }
+
+        // Validate every non-empty target selector in the request (never early-return on the first match).
+        if (runId) {
+          const run = params.store.get<Run>('runs', runId);
           if (!run) return { allowed: false, code: 'RUN_NOT_FOUND' };
           const access = resolveRunAccess(params.store, policy, run);
           if (!access.readable) return { allowed: false, code: 'RUN_NOT_FOUND' };
           if (!access.writable) return { allowed: false, code: 'ACL_FORBIDDEN' };
-          return { allowed: true };
+
+          if (
+            botId &&
+            (run.request.trigger === 'group_message' ||
+              run.request.executor.kind !== 'bot' ||
+              run.request.executor.id !== botId)
+          ) {
+            return { allowed: false, code: 'ACL_FORBIDDEN' };
+          }
+          if (sessionId && run.request.target.sessionId && run.request.target.sessionId !== sessionId) {
+            return { allowed: false, code: 'ACL_FORBIDDEN' };
+          }
+          if (
+            groupChatId &&
+            (run.request.trigger !== 'group_message' || run.request.target.groupChatId !== groupChatId)
+          ) {
+            return { allowed: false, code: 'ACL_FORBIDDEN' };
+          }
+          if (
+            groupSessionId &&
+            run.request.target.groupSessionId &&
+            run.request.target.groupSessionId !== groupSessionId
+          ) {
+            return { allowed: false, code: 'ACL_FORBIDDEN' };
+          }
+          if (messageId && messageId !== `run:${run.id}`) {
+            if (run.request.trigger === 'group_message') {
+              const gm = params.store.get<Item & { groupChatId?: string; groupSessionId?: string; runId?: string }>(
+                'group_messages',
+                messageId,
+              );
+              if (
+                !gm ||
+                gm.runId !== run.id ||
+                (run.request.target.groupChatId && gm.groupChatId !== run.request.target.groupChatId) ||
+                (run.request.target.groupSessionId && gm.groupSessionId !== run.request.target.groupSessionId)
+              ) {
+                return { allowed: false, code: 'ACL_FORBIDDEN' };
+              }
+            } else if (run.request.executor.kind === 'bot') {
+              const msg = params.store.get<Item & { botId?: string; sessionId?: string; runId?: string }>(
+                'messages',
+                messageId,
+              );
+              if (
+                !msg ||
+                msg.runId !== run.id ||
+                msg.botId !== run.request.executor.id ||
+                (run.request.target.sessionId && msg.sessionId !== run.request.target.sessionId)
+              ) {
+                return { allowed: false, code: 'ACL_FORBIDDEN' };
+              }
+            } else {
+              return { allowed: false, code: 'ACL_FORBIDDEN' };
+            }
+          }
         }
-        return { allowed: false, code: 'ACL_FORBIDDEN' };
+
+        if (botId) {
+          const mode = getBotGrantMode(policy, botId);
+          if (!isBotReadable(mode)) return { allowed: false, code: 'BOT_NOT_FOUND' };
+          if (!isBotWritable(mode)) return { allowed: false, code: 'ACL_FORBIDDEN' };
+          if (sessionId) {
+            const sessionCheck = checkSessionAccess(policy, botId, sessionId, true);
+            if (!sessionCheck.allowed) return sessionCheck;
+          }
+          if (messageId) {
+            const msg = params.store.get<Item & { botId?: string; sessionId?: string }>('messages', messageId);
+            if (msg) {
+              if (msg.botId !== botId || (sessionId && msg.sessionId !== sessionId)) {
+                return { allowed: false, code: 'ACL_FORBIDDEN' };
+              }
+              if (msg.sessionId) {
+                const msgSessionCheck = checkSessionAccess(policy, botId, msg.sessionId, true);
+                if (!msgSessionCheck.allowed) return msgSessionCheck;
+              }
+            }
+          }
+        }
+
+        if (groupChatId) {
+          const base = checkGroupChatReadable(policy, groupChatId);
+          if (!base.allowed) return base;
+          if (!isGroupWritable(getGroupGrantMode(policy, groupChatId))) {
+            return { allowed: false, code: 'ACL_FORBIDDEN' };
+          }
+          if (groupSessionId) {
+            const sessionCheck = checkGroupSessionAccess(policy, groupChatId, groupSessionId, true);
+            if (!sessionCheck.allowed) return sessionCheck;
+          }
+        }
+
+        return { allowed: true };
       }
 
       case 'dictation.transcribe': {

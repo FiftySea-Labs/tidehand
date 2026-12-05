@@ -9,6 +9,7 @@ import {
   activeRunStatuses,
   createHostAction,
   createHostQuery,
+  HostFailure,
   invoke,
   refreshHostViews,
   requestId,
@@ -26,7 +27,7 @@ import { Icon } from '../../../ui/icons';
 import { ErrorNotice, Status, timestamp } from '../../../ui/live';
 import { EntityAvatar } from '../../avatar/EntityAvatar';
 import { runToAvatarSnapshot } from '../../avatar/live-state';
-import type { A2uiUserAction } from '../a2ui';
+import { formatA2uiActionMessage, type A2uiUserAction } from '../a2ui';
 import { A2uiCard } from '../A2uiCard';
 import { MobileActionsCard } from '../MobileActionsCard';
 import { ProactiveFeedbackCard } from '../ProactiveFeedbackCard';
@@ -104,6 +105,17 @@ export function RunDetailCanvas(props: {
   const [logFilter, setLogFilter] = createSignal<'all' | 'errors'>('all');
   const [focusAnchor, setFocusAnchor] = createSignal<{ key: string; nonce: number }>();
   const [localNotice, setLocalNotice] = createSignal<string>();
+  const [dispatchedA2ui, setDispatchedA2ui] = createSignal<{
+    runId: string;
+    targetPath: string;
+    targetName: string;
+    followUpRunId?: string;
+    summary: string;
+  }>();
+  const activeDispatchedA2ui = () => {
+    const d = dispatchedA2ui();
+    return d && d.runId === props.run.id ? d : undefined;
+  };
   const [previewArtifact, setPreviewArtifact] = createSignal<ArtifactPreviewTarget>();
   const [previewAttachment, setPreviewAttachment] = createSignal<AttachmentMeta>();
   const [inspectDiff, setInspectDiff] = createSignal<{ changeSet: TurnChangeSetSummary; initialFile?: string }>();
@@ -459,18 +471,87 @@ export function RunDetailCanvas(props: {
     );
   }
 
-  function handleA2uiAction(act: A2uiUserAction, summary: string, blockId: string) {
+  async function handleA2uiAction(act: A2uiUserAction, summary: string, blockId: string) {
+    const payload = formatA2uiActionMessage(summary, act);
+    const req = props.run.request;
+
+    if (req.trigger === 'group_message' && req.target.groupChatId) {
+      const groupChatId = req.target.groupChatId;
+      const groupSessionId = req.target.groupSessionId;
+      const sent = await invoke<{ groupSessionId?: string }>('groupChats.send', {
+        groupChatId,
+        ...(groupSessionId ? { groupSessionId } : {}),
+        requestId: requestId(),
+        text: payload,
+      });
+      if (!blockId.startsWith('md-a2ui-')) {
+        await invoke('mcpApps.recordA2uiAction', {
+          runId: props.run.id,
+          blockId,
+          actionName: act.name,
+          summary,
+          values: act.context,
+        }).catch(() => {});
+      }
+      const resolvedGroupSessionId = sent?.groupSessionId ?? groupSessionId;
+      const groupTargetName = props.targetNamesById?.get(groupChatId) ?? props.executorName;
+      setDispatchedA2ui({
+        runId: props.run.id,
+        targetPath: resolvedGroupSessionId
+          ? `groups/${groupChatId}/${resolvedGroupSessionId}`
+          : `groups/${groupChatId}`,
+        targetName: groupTargetName,
+        summary,
+      });
+      refreshHostViews();
+      props.onNotice?.(t('desktop.execution.cardSentToSession', { name: groupTargetName }));
+      return;
+    }
+
+    if (req.executor.kind === 'bot') {
+      if (props.bot?.archived) {
+        throw new HostFailure('BOT_ARCHIVED');
+      }
+      const botId = req.executor.id;
+      const targetSessionId = req.target.sessionId;
+      const sent = await invoke<{ sessionId?: string; runId?: string }>('conversations.send', {
+        botId,
+        ...(targetSessionId ? { sessionId: targetSessionId } : {}),
+        requestId: requestId(),
+        text: payload,
+      });
+      if (!blockId.startsWith('md-a2ui-')) {
+        await invoke('mcpApps.recordA2uiAction', {
+          runId: props.run.id,
+          blockId,
+          actionName: act.name,
+          summary,
+          values: act.context,
+        }).catch(() => {});
+      }
+      const resolvedSessionId = sent?.sessionId ?? targetSessionId;
+      setDispatchedA2ui({
+        runId: props.run.id,
+        targetPath: resolvedSessionId ? `bots/${botId}/${resolvedSessionId}` : `bots/${botId}`,
+        targetName: props.executorName,
+        followUpRunId: sent?.runId,
+        summary,
+      });
+      refreshHostViews();
+      props.onNotice?.(t('desktop.execution.cardSentToSession', { name: props.executorName }));
+      return;
+    }
+
     if (!blockId.startsWith('md-a2ui-')) {
-      void invoke('mcpApps.recordA2uiAction', {
+      await invoke('mcpApps.recordA2uiAction', {
         runId: props.run.id,
         blockId,
         actionName: act.name,
         summary,
         values: act.context,
-      })
-        .then(() => refreshHostViews())
-        .catch(() => {});
+      });
     }
+    refreshHostViews();
     emitNotice(t('desktop.flows.recordedAction', { summary }));
   }
 
@@ -533,8 +614,9 @@ export function RunDetailCanvas(props: {
                   <Show when={props.run.text?.trim()}>
                     <MarkdownContent
                       text={props.run.text}
+                      scopeKey={props.run.id}
                       streaming={isActive()}
-                      disabled={Boolean(props.flow?.archived) || isActive()}
+                      disabled={Boolean(props.flow?.archived || props.bot?.archived) || isActive()}
                       onA2uiAction={handleA2uiAction}
                     />
                   </Show>
@@ -549,6 +631,9 @@ export function RunDetailCanvas(props: {
                 rawText={props.run.text}
                 preferredView={props.flow?.outputMode === 'json' ? 'json' : 'table'}
                 filePrefix={props.executorName}
+                scopeKey={props.run.id}
+                disabled={Boolean(props.flow?.archived || props.bot?.archived) || isActive()}
+                onA2uiAction={handleA2uiAction}
                 onNotice={emitNotice}
               />
             </Show>
@@ -575,13 +660,48 @@ export function RunDetailCanvas(props: {
                     ) : (
                       <A2uiCard
                         block={block}
-                        disabled={Boolean(props.flow?.archived) || isActive()}
+                        scopeKey={props.run.id}
+                        disabled={Boolean(props.flow?.archived || props.bot?.archived) || isActive()}
                         onAction={handleA2uiAction}
                       />
                     )
                   }
                 </For>
               </div>
+            </Show>
+
+            <Show when={activeDispatchedA2ui()}>
+              {(receipt) => (
+                <div class="run-a2ui-dispatched" role="status" data-testid="run-a2ui-dispatched">
+                  <span class="run-a2ui-dispatched-copy">
+                    <Icon name="check" size="sm" />
+                    <span>{t('desktop.execution.cardSentToSession', { name: receipt().targetName })}</span>
+                  </span>
+                  <span class="run-a2ui-dispatched-links">
+                    <a class="run-ctx-chip" href={href(receipt().targetPath)}>
+                      <span>{t('desktop.execution.openSession')}</span>
+                      <Icon name="next" size="xs" />
+                    </a>
+                    <Show when={receipt().followUpRunId}>
+                      {(nextRunId) => (
+                        <a
+                          class="run-ctx-chip"
+                          href={href(`runs/${nextRunId()}`)}
+                          onClick={(e) => {
+                            if (props.onSelectRun) {
+                              e.preventDefault();
+                              props.onSelectRun(nextRunId());
+                            }
+                          }}
+                        >
+                          <span>{t('desktop.execution.openFollowUpRun')}</span>
+                          <Icon name="next" size="xs" />
+                        </a>
+                      )}
+                    </Show>
+                  </span>
+                </div>
+              )}
             </Show>
           </Show>
 

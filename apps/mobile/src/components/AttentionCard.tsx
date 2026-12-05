@@ -29,8 +29,10 @@ import {
 } from '@tidehand/remote-protocol';
 import {
   buildSandboxedArtifactHtml,
+  extractMobileA2uiCardSpec,
   isArtifactNavigationAllowed,
   isHighRiskAttention,
+  type A2uiSurfaceActionInput,
   type MobileAttentionItem,
 } from '../features/attention/attentionStore';
 import { readCurrentDeviceLocation } from '../features/location/locationClient';
@@ -39,6 +41,7 @@ import {
   setSessionCityLocationAllowed,
   useLocationPreferences,
 } from '../features/location/locationPreferences';
+import { formatRemoteErrorMessage } from '../features/security/aclPermissions';
 import { tMobile, translateMobile, type MobileLanguage } from '../i18n';
 import { useMobileTheme } from '../theme/ThemeProvider';
 import { ArtifactPreviewModal, type MobileArtifactPreviewPayload } from './ArtifactPreviewModal';
@@ -1633,20 +1636,18 @@ export const InteractiveUiBlockCard = React.memo(function InteractiveUiBlockCard
   language: MobileLanguage;
   runId?: string;
   messageId?: string;
+  botId?: string;
+  sessionId?: string;
+  groupChatId?: string;
+  groupSessionId?: string;
+  disabled?: boolean;
   canDownloadAttachments?: boolean;
   onDownloadAttachment?: (
     attachmentId: string,
     owner?: { kind: 'bot' | 'flow'; id: string },
     onProgress?: (percent: number) => void,
   ) => Promise<{ name: string; mimeType: string; bytes: Uint8Array; sha256: string; localUri?: string }>;
-  onSubmitA2ui: (input: {
-    blockId: string;
-    actionName: string;
-    values?: Record<string, unknown>;
-    summary?: string;
-    runId?: string;
-    messageId?: string;
-  }) => Promise<void>;
+  onSubmitA2ui: (input: A2uiSurfaceActionInput) => Promise<void>;
   onProactiveFeedbackAction?: (input: {
     blockId: string;
     messageId?: string;
@@ -1657,15 +1658,43 @@ export const InteractiveUiBlockCard = React.memo(function InteractiveUiBlockCard
 }) {
   const { theme } = useMobileTheme();
   const { block, language } = props;
-  const [textVal, setTextVal] = useState('');
-  const [selectedChoice, setSelectedChoice] = useState<string | null>(null);
-  const [submittedLabel, setSubmittedLabel] = useState<string | null>(
-    typeof (block.submittedAction as { summary?: unknown } | undefined)?.summary === 'string'
-      ? String((block.submittedAction as { summary: string }).summary)
-      : null,
+  const fallbackSubmitLabel = translateMobile(language, 'attentionSubmit');
+  const a2uiSpec = useMemo(
+    () => (String(block.kind ?? '') === 'a2ui' ? extractMobileA2uiCardSpec(block, fallbackSubmitLabel) : null),
+    [block, fallbackSubmitLabel],
   );
+  const blockIdKey = typeof block.id === 'string' ? block.id : '';
+  const persistedSubmittedAction = block.submittedAction as { name?: unknown; summary?: unknown } | undefined;
+  const persistedSubmittedLabel =
+    typeof persistedSubmittedAction?.summary === 'string' && persistedSubmittedAction.summary.trim()
+      ? persistedSubmittedAction.summary.trim()
+      : typeof persistedSubmittedAction?.name === 'string' && persistedSubmittedAction.name.trim()
+        ? persistedSubmittedAction.name.trim()
+        : null;
+
+  const [fieldValues, setFieldValues] = useState<Record<string, unknown>>(() => ({
+    ...(a2uiSpec?.initialValues ?? {}),
+  }));
+  const [submittedLabel, setSubmittedLabel] = useState<string | null>(persistedSubmittedLabel);
+  const [submitting, setSubmitting] = useState(false);
+  const [submitError, setSubmitError] = useState<string | null>(null);
   const [showHtmlSource, setShowHtmlSource] = useState(false);
   const [fullscreenArtifact, setFullscreenArtifact] = useState<MobileArtifactPreviewPayload | null>(null);
+  const prevBlockIdRef = useRef<string>(blockIdKey);
+
+  useEffect(() => {
+    if (prevBlockIdRef.current !== blockIdKey) {
+      prevBlockIdRef.current = blockIdKey;
+      setFieldValues({ ...(a2uiSpec?.initialValues ?? {}) });
+      setSubmittedLabel(persistedSubmittedLabel);
+      setSubmitting(false);
+      setSubmitError(null);
+      return;
+    }
+    if (persistedSubmittedLabel) {
+      setSubmittedLabel(persistedSubmittedLabel);
+    }
+  }, [a2uiSpec?.initialValues, blockIdKey, persistedSubmittedLabel]);
 
   const kind = String(block.kind ?? '');
   const title =
@@ -1787,43 +1816,79 @@ export const InteractiveUiBlockCard = React.memo(function InteractiveUiBlockCard
     );
   }
 
-  if (kind !== 'a2ui') return null;
+  if (kind !== 'a2ui' || !a2uiSpec) return null;
 
   const blockId = typeof block.id === 'string' ? block.id : `a2ui-${Date.now()}`;
-  const description =
-    typeof block.description === 'string' ? block.description : typeof block.text === 'string' ? block.text : '';
-  const options = Array.isArray(block.options)
-    ? block.options
-        .map((o) => (typeof o === 'string' ? o : String((o as { label?: unknown })?.label ?? '')))
-        .filter(Boolean)
-    : [];
-  const actions = Array.isArray(block.actions)
-    ? block.actions.map((a) => ({
-        name:
-          typeof a === 'string'
-            ? a
-            : String((a as { name?: unknown; id?: unknown })?.name ?? (a as { id?: unknown })?.id ?? 'submit'),
-        label:
-          typeof a === 'string'
-            ? a
-            : String((a as { label?: unknown })?.label ?? (a as { name?: unknown })?.name ?? 'Submit'),
-      }))
-    : [{ name: 'submit', label: translateMobile(language, 'attentionSubmit') }];
+  const locked = props.disabled === true || submitting || Boolean(submittedLabel);
 
-  async function fireAction(actionName: string, label: string) {
+  function setFieldValue(fieldId: string, value: unknown) {
+    if (locked) return;
+    setSubmitError(null);
+    setFieldValues((prev) => ({ ...prev, [fieldId]: value }));
+  }
+
+  async function fireAction(act: { name: string; label: string; sourceComponentId: string; validates: boolean }) {
+    if (locked || !a2uiSpec) return;
+    if (act.validates) {
+      const missing = a2uiSpec.fields
+        .filter((f) => {
+          if (!f.required) return false;
+          const v = fieldValues[f.id];
+          if (v === undefined || v === null) return true;
+          if (typeof v === 'string') return v.trim().length === 0;
+          if (Array.isArray(v)) return v.length === 0;
+          return false;
+        })
+        .map((f) => f.label || f.id);
+      if (missing.length > 0) {
+        setSubmitError(tMobile(language, 'mobile.inbox.completeRequiredFields', { fields: missing.join(', ') }));
+        return;
+      }
+    }
+
     const values: Record<string, unknown> = {};
-    if (selectedChoice) values.choice = selectedChoice;
-    if (textVal.trim()) values.text = textVal.trim();
-    const summary = [label, selectedChoice, textVal.trim()].filter(Boolean).join(' · ');
-    await props.onSubmitA2ui({
-      blockId,
-      actionName,
-      values,
-      summary,
-      runId: props.runId,
-      messageId: props.messageId,
-    });
-    setSubmittedLabel(summary);
+    for (const f of a2uiSpec.fields) {
+      const v = fieldValues[f.id];
+      if (v === undefined || v === null) continue;
+      if (typeof v === 'string' && !v.trim()) continue;
+      if (Array.isArray(v) && v.length === 0) continue;
+      values[f.id] = typeof v === 'string' ? v.trim() : v;
+    }
+    const entries = Object.entries(values)
+      .slice(0, 6)
+      .map(([k, v]) => `${k}=${Array.isArray(v) ? v.join(', ') : typeof v === 'string' ? v : JSON.stringify(v)}`);
+    const summary = entries.length ? `${act.name} (${entries.join(', ')})` : act.label || act.name;
+
+    const activeBlockKey = blockIdKey;
+    setSubmitError(null);
+    setSubmitting(true);
+    try {
+      await props.onSubmitA2ui({
+        blockId,
+        surfaceId: a2uiSpec.surfaceId,
+        sourceComponentId: act.sourceComponentId,
+        actionName: act.name,
+        values,
+        summary,
+        runId: props.runId,
+        messageId: props.messageId,
+        botId: props.botId,
+        sessionId: props.sessionId,
+        groupChatId: props.groupChatId,
+        groupSessionId: props.groupSessionId,
+      });
+      if (prevBlockIdRef.current === activeBlockKey) {
+        setSubmittedLabel(summary);
+      }
+    } catch (err) {
+      if (prevBlockIdRef.current === activeBlockKey) {
+        setSubmitError(formatRemoteErrorMessage(err, language));
+      }
+    } finally {
+      if (prevBlockIdRef.current === activeBlockKey) {
+        setSubmitting(false);
+      }
+    }
   }
 
   return (
@@ -1836,77 +1901,158 @@ export const InteractiveUiBlockCard = React.memo(function InteractiveUiBlockCard
       <View
         style={[styles.banner, { backgroundColor: theme.colors.surfaceL2, borderBottomColor: theme.colors.border }]}
       >
-        <Text style={{ color: theme.colors.text, fontSize: 13, fontWeight: '600' }}>{title}</Text>
+        <Text style={{ color: theme.colors.text, fontSize: 13, fontWeight: '600', flex: 1 }} numberOfLines={1}>
+          {a2uiSpec.title}
+        </Text>
+        {submittedLabel ? (
+          <Text style={{ color: theme.colors.successFg, fontSize: 11.5, fontWeight: '600' }}>✓ {submittedLabel}</Text>
+        ) : null}
       </View>
       <View style={styles.body}>
-        {description ? (
-          <Text style={{ color: theme.colors.textSecondary, fontSize: 13.5, lineHeight: 20 }}>{description}</Text>
+        {a2uiSpec.description ? (
+          <Text style={{ color: theme.colors.textSecondary, fontSize: 13.5, lineHeight: 20 }}>
+            {a2uiSpec.description}
+          </Text>
         ) : null}
 
-        {submittedLabel ? (
-          <Text style={{ color: theme.colors.successFg, fontSize: 13, fontWeight: '600' }}>✓ {submittedLabel}</Text>
-        ) : (
+        {submittedLabel ? null : (
           <>
-            {options.length > 0 ? (
-              <View style={styles.optionRow}>
-                {options.map((opt) => {
-                  const active = selectedChoice === opt;
-                  return (
-                    <Pressable
-                      key={opt}
-                      onPress={() => setSelectedChoice(opt)}
-                      style={[
-                        styles.optionChip,
-                        {
-                          backgroundColor: active ? theme.colors.selected : theme.colors.quiet,
-                          borderColor: active ? theme.colors.accent : theme.colors.border,
-                        },
-                      ]}
-                    >
-                      <Text style={{ color: active ? theme.colors.accent : theme.colors.text, fontSize: 13 }}>
-                        {opt}
+            {a2uiSpec.fields.map((field) => {
+              const rawVal = fieldValues[field.id];
+              if (field.kind === 'single_select' || field.kind === 'multi_select') {
+                const selectedList = Array.isArray(rawVal)
+                  ? rawVal.map(String)
+                  : typeof rawVal === 'string' && rawVal
+                    ? [rawVal]
+                    : [];
+                return (
+                  <View key={field.id} style={{ gap: 6 }}>
+                    {field.label ? (
+                      <Text style={{ color: theme.colors.textSecondary, fontSize: 12.5, fontWeight: '600' }}>
+                        {field.label}
+                        {field.required ? ' *' : ''}
                       </Text>
-                    </Pressable>
-                  );
-                })}
-              </View>
-            ) : null}
+                    ) : null}
+                    <View style={styles.optionRow}>
+                      {(field.options ?? []).map((opt) => {
+                        const active = selectedList.includes(opt.value);
+                        return (
+                          <Pressable
+                            key={opt.value}
+                            disabled={locked}
+                            onPress={() => {
+                              if (field.kind === 'single_select') {
+                                setFieldValue(field.id, a2uiSpec.isStructured ? [opt.value] : opt.value);
+                              } else {
+                                const next = active
+                                  ? selectedList.filter((item) => item !== opt.value)
+                                  : [...selectedList, opt.value];
+                                setFieldValue(field.id, next);
+                              }
+                            }}
+                            style={[
+                              styles.optionChip,
+                              {
+                                backgroundColor: active ? theme.colors.selected : theme.colors.quiet,
+                                borderColor: active ? theme.colors.accent : theme.colors.border,
+                              },
+                            ]}
+                          >
+                            <Text style={{ color: active ? theme.colors.accent : theme.colors.text, fontSize: 13 }}>
+                              {active ? `✓ ${opt.label}` : opt.label}
+                            </Text>
+                          </Pressable>
+                        );
+                      })}
+                    </View>
+                  </View>
+                );
+              }
+              if (field.kind === 'toggle') {
+                const checked = rawVal === true;
+                return (
+                  <Pressable
+                    key={field.id}
+                    disabled={locked}
+                    onPress={() => setFieldValue(field.id, !checked)}
+                    style={[
+                      styles.optionChip,
+                      {
+                        alignSelf: 'flex-start',
+                        backgroundColor: checked ? theme.colors.selected : theme.colors.quiet,
+                        borderColor: checked ? theme.colors.accent : theme.colors.border,
+                      },
+                    ]}
+                  >
+                    <Text style={{ color: checked ? theme.colors.accent : theme.colors.text, fontSize: 13 }}>
+                      {checked ? `✓ ${field.label}` : field.label}
+                    </Text>
+                  </Pressable>
+                );
+              }
+              const strVal = typeof rawVal === 'string' ? rawVal : typeof rawVal === 'number' ? String(rawVal) : '';
+              return (
+                <View key={field.id} style={{ gap: 6 }}>
+                  {field.label ? (
+                    <Text style={{ color: theme.colors.textSecondary, fontSize: 12.5, fontWeight: '600' }}>
+                      {field.label}
+                      {field.required ? ' *' : ''}
+                    </Text>
+                  ) : null}
+                  <TextInput
+                    value={strVal}
+                    editable={!locked}
+                    multiline={field.kind === 'textarea'}
+                    keyboardType={field.kind === 'number' ? 'numeric' : 'default'}
+                    onChangeText={(txt) => setFieldValue(field.id, txt)}
+                    placeholder={field.placeholder || translateMobile(language, 'attentionInputPlaceholder')}
+                    placeholderTextColor={theme.colors.muted}
+                    style={[
+                      styles.inputBox,
+                      {
+                        backgroundColor: theme.colors.background,
+                        borderColor: theme.colors.fieldBorder,
+                        color: theme.colors.text,
+                        fontSize: theme.typography.base,
+                        ...(field.kind === 'textarea' ? { minHeight: 72, textAlignVertical: 'top' } : {}),
+                      },
+                    ]}
+                  />
+                </View>
+              );
+            })}
 
-            {block.allowTextInput !== false ? (
-              <TextInput
-                value={textVal}
-                onChangeText={setTextVal}
-                placeholder={translateMobile(language, 'attentionInputPlaceholder')}
-                placeholderTextColor={theme.colors.muted}
-                style={[
-                  styles.inputBox,
-                  {
-                    backgroundColor: theme.colors.background,
-                    borderColor: theme.colors.fieldBorder,
-                    color: theme.colors.text,
-                    fontSize: theme.typography.base,
-                  },
-                ]}
-              />
-            ) : null}
+            {submitError ? <Text style={{ color: theme.colors.dangerFg, fontSize: 12.5 }}>{submitError}</Text> : null}
 
             <View style={styles.actions}>
-              {actions.map((act, idx) => (
+              {a2uiSpec.actions.map((act) => (
                 <Pressable
-                  key={act.name}
-                  onPress={() => void fireAction(act.name, act.label)}
+                  key={act.sourceComponentId}
+                  disabled={locked}
+                  onPress={() => void fireAction(act)}
                   style={[
                     styles.btn,
                     {
-                      backgroundColor: idx === 0 ? theme.colors.ctaNeutral : theme.colors.quiet,
+                      backgroundColor:
+                        act.style === 'danger'
+                          ? theme.colors.dangerBg
+                          : act.style === 'primary'
+                            ? theme.colors.ctaNeutral
+                            : theme.colors.quiet,
                       borderRadius: theme.radius.pill,
+                      opacity: locked ? 0.6 : 1,
                       flex: 1,
                     },
                   ]}
                 >
                   <Text
                     style={{
-                      color: idx === 0 ? theme.colors.onCtaNeutral : theme.colors.text,
+                      color:
+                        act.style === 'danger'
+                          ? theme.colors.dangerFg
+                          : act.style === 'primary'
+                            ? theme.colors.onCtaNeutral
+                            : theme.colors.text,
                       fontSize: 13.5,
                       fontWeight: '600',
                     }}

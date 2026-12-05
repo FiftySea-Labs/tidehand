@@ -9,7 +9,7 @@ import {
   ArtifactPreviewModal,
   type MobileArtifactPreviewPayload,
 } from '../../../../src/components/ArtifactPreviewModal';
-import { AttentionCard } from '../../../../src/components/AttentionCard';
+import { AttentionCard, InteractiveUiBlockCard } from '../../../../src/components/AttentionCard';
 import { FlowStructuredResultView } from '../../../../src/components/FlowStructuredResult';
 import { KeyboardAwareBottomSheet } from '../../../../src/components/KeyboardAwareBottomSheet';
 import { Reicon } from '../../../../src/components/Reicon';
@@ -123,6 +123,7 @@ export default function FlowRunDetailScreen() {
     respondAttention,
     getAttentionFullPayload,
     respondSwitchOffer,
+    submitA2uiAction,
     listRunArtifacts,
     downloadArtifact,
     listTurnChanges,
@@ -197,6 +198,9 @@ export default function FlowRunDetailScreen() {
           error: inspected.error,
           errorDetail: inspected.errorDetail,
           result: inspected.result,
+          ...(Array.isArray(inspected.uiBlocks) && inspected.uiBlocks.length > 0
+            ? { uiBlocks: inspected.uiBlocks }
+            : {}),
           request: inspected.request,
           actualModel: inspected.actualModel,
           steps: inspected.steps,
@@ -742,6 +746,23 @@ export default function FlowRunDetailScreen() {
               {isActive ? formatStatusLabel(currentStatus, language) : '—'}
             </Text>
           )}
+          {Array.isArray(historyRun?.uiBlocks) && historyRun.uiBlocks.length > 0 ? (
+            <View style={{ gap: 10, marginTop: 8 }}>
+              {historyRun.uiBlocks.map((block, idx) => (
+                <InteractiveUiBlockCard
+                  key={`flow-run-ui-${runId}-${idx}`}
+                  block={block}
+                  language={language}
+                  runId={runId}
+                  disabled={Boolean(flow?.archived) || isActive}
+                  onSubmitA2ui={async (input) => {
+                    await submitA2uiAction(input);
+                    await loadRun();
+                  }}
+                />
+              ))}
+            </View>
+          ) : null}
         </View>
 
         {/* Artifacts & Handoff Back-links */}

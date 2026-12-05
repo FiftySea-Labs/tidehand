@@ -16,6 +16,7 @@ import {
 } from '../../shared/host';
 import {
   buildA2uiSurface,
+  formatA2uiActionMessage,
   resolveActionPayload,
   resolveBoundValue,
   setPointer,
@@ -606,6 +607,260 @@ test('External tool-less harness (Codex) strips built-in UI tools and receives r
     // Helper unit check: when tools ARE kept, no fallback note is appended.
     const unchanged = applyNoUiToolsFallback(prepared.messages, prepared.tools, prepared.tools ?? []);
     assert.strictEqual(unchanged, prepared.messages);
+  } finally {
+    await harness.cleanup();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('mcpApps.recordA2uiAction bidirectionally syncs runs and linked BOT/group messages and supports task-log dispatch', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'tidehand-a2ui-sync-'));
+  const receivedUserTurns: string[] = [];
+  const harness = makeHarness(dir, async (execution) => {
+    if (execution.run.request.trigger === 'schedule') {
+      await execution.callTool(
+        `attempt-${execution.run.id}`,
+        `call-card-${execution.run.id}`,
+        'render_interactive_card',
+        {
+          title: 'Tracking Renewal',
+          description: 'Choose whether to resume tracking.',
+          fields: [
+            {
+              id: 'mode',
+              type: 'single_select',
+              label: 'Action',
+              required: true,
+              options: [
+                { value: 'pause', label: 'Keep paused' },
+                { value: 'renew', label: 'Create new tracking task' },
+              ],
+            },
+            {
+              id: 'conditions',
+              type: 'textarea',
+              label: 'New conditions',
+            },
+          ],
+          actions: [
+            { id: 'confirm', label: 'Apply', style: 'primary' },
+            { id: 'keep_paused', label: 'Keep paused', style: 'secondary' },
+          ],
+        },
+      );
+      return { text: 'Use the card below to decide.' };
+    }
+    const text = typeof execution.run.request.input?.text === 'string' ? execution.run.request.input.text : '';
+    receivedUserTurns.push(text);
+    return { text: 'Received your card selection and created the new tracking task.' };
+  });
+
+  try {
+    const bot = harness.domains.handlers['bots.save']({
+      name: 'TrackerBot',
+      role: 'Monitors items on a schedule.',
+    }) as { id: string };
+    const schedSessionId = harness.domains.ensureSession(bot.id, 'schedule', 'sched-tracker', 'Schedule · Tracker');
+    harness.store.put('schedules', {
+      id: 'sched-tracker',
+      version: 1,
+      mode: 'bot',
+      targetId: bot.id,
+      sessionId: schedSessionId,
+      name: 'Tracker Schedule',
+      instruction: 'Check tracking status',
+      frequency: 'daily',
+      time: '09:30',
+      enabled: true,
+    });
+
+    // 1. Scheduled BOT run emits an A2UI card persisted to both `runs` and `messages['run:' + runId]`.
+    const schedRun = harness.runtime.runs.start({
+      requestId: 'sched-a2ui-sync-1',
+      trigger: 'schedule',
+      executor: { kind: 'bot', id: bot.id },
+      target: { sessionId: schedSessionId },
+      input: { instruction: 'Check tracking status' },
+      origin: { scheduleId: 'sched-tracker', scheduleVersion: 1 },
+    });
+    const settled = await waitRunTerminal(harness.runtime, schedRun.id);
+    assert.equal(settled.status, 'succeeded');
+    const blockId = settled.uiBlocks?.[0]?.id;
+    assert.ok(blockId, 'expected A2UI block on scheduled run');
+
+    // 2. Submitting from Task Log (`RunDetailCanvas`) sends [A2UI Action] to the BOT session and calls recordA2uiAction({ runId }).
+    const actionPayload = {
+      name: 'confirm',
+      surfaceId: 'card-test',
+      sourceComponentId: 'action-confirm',
+      timestamp: '2026-12-05T14:30:00.000Z',
+      context: { mode: ['renew'], conditions: 'Track until next earnings' },
+    };
+    const formatted = formatA2uiActionMessage('confirm (mode=renew)', actionPayload);
+    assert.ok(formatted.startsWith('[A2UI Action] confirm (mode=renew)\n```json\n'));
+
+    const followUp = harness.domains.handlers['conversations.send']({
+      botId: bot.id,
+      sessionId: schedSessionId,
+      requestId: 'task-log-a2ui-submit-1',
+      text: formatted,
+    }) as { sessionId: string; runId: string };
+    assert.equal(followUp.sessionId, schedSessionId);
+    const followUpSettled = await waitRunTerminal(harness.runtime, followUp.runId);
+    assert.equal(followUpSettled.status, 'succeeded');
+    assert.equal(receivedUserTurns.length, 1);
+    assert.ok(receivedUserTurns[0]!.includes('[A2UI Action] confirm (mode=renew)'));
+
+    const recorded = harness.domains.handlers['mcpApps.recordA2uiAction']({
+      runId: schedRun.id,
+      blockId,
+      actionName: 'confirm',
+      summary: 'confirm (mode=renew)',
+      values: actionPayload.context,
+    }) as { runId?: string; messageId?: string; botId?: string; sessionId?: string };
+
+    assert.equal(recorded.runId, schedRun.id);
+    assert.equal(recorded.messageId, `run:${schedRun.id}`);
+    assert.equal(recorded.botId, bot.id);
+    assert.equal(recorded.sessionId, schedSessionId);
+
+    // Both `runs` and `messages` must reflect the submitted state immediately.
+    const savedRun = harness.store.get<Item & { uiBlocks?: Array<{ submittedAction?: { name: string } }> }>(
+      'runs',
+      schedRun.id,
+    );
+    const savedMsg = harness.store.get<Item & { uiBlocks?: Array<{ submittedAction?: { name: string } }> }>(
+      'messages',
+      `run:${schedRun.id}`,
+    );
+    assert.equal(savedRun?.uiBlocks?.[0]?.submittedAction?.name, 'confirm');
+    assert.equal(savedMsg?.uiBlocks?.[0]?.submittedAction?.name, 'confirm');
+
+    // 3. Reverse direction: recording by `{ botId, sessionId, messageId }` also updates `runs[runId]`.
+    const schedRun2 = harness.runtime.runs.start({
+      requestId: 'sched-a2ui-sync-2',
+      trigger: 'schedule',
+      executor: { kind: 'bot', id: bot.id },
+      target: { sessionId: schedSessionId },
+      input: { instruction: 'Check again' },
+      origin: { scheduleId: 'sched-tracker', scheduleVersion: 1 },
+    });
+    const settled2 = await waitRunTerminal(harness.runtime, schedRun2.id);
+    const blockId2 = settled2.uiBlocks?.[0]?.id;
+    assert.ok(blockId2, 'expected A2UI block on second scheduled run');
+    const revRec = harness.domains.handlers['mcpApps.recordA2uiAction']({
+      botId: bot.id,
+      sessionId: schedSessionId,
+      messageId: `run:${schedRun2.id}`,
+      blockId: blockId2,
+      actionName: 'keep_paused',
+      summary: 'keep_paused',
+    }) as { runId?: string; messageId?: string };
+    assert.equal(revRec.runId, schedRun2.id);
+    assert.equal(revRec.messageId, `run:${schedRun2.id}`);
+    const savedRun2 = harness.store.get<Item & { uiBlocks?: Array<{ submittedAction?: { name: string } }> }>(
+      'runs',
+      schedRun2.id,
+    );
+    assert.equal(savedRun2?.uiBlocks?.[0]?.submittedAction?.name, 'keep_paused');
+
+    // 4. Mobile shape: `{ runId, messageId, payload }` without botId/sessionId succeeds and syncs both tables.
+    const schedRun3 = harness.runtime.runs.start({
+      requestId: 'sched-a2ui-sync-3',
+      trigger: 'schedule',
+      executor: { kind: 'bot', id: bot.id },
+      target: { sessionId: schedSessionId },
+      input: { instruction: 'Check mobile shape' },
+      origin: { scheduleId: 'sched-tracker', scheduleVersion: 1 },
+    });
+    const settled3 = await waitRunTerminal(harness.runtime, schedRun3.id);
+    const blockId3 = settled3.uiBlocks?.[0]?.id;
+    assert.ok(blockId3, 'expected A2UI block on third scheduled run');
+    const mobRec = harness.domains.handlers['mcpApps.recordA2uiAction']({
+      runId: schedRun3.id,
+      messageId: `run:${schedRun3.id}`,
+      blockId: blockId3,
+      actionName: 'confirm',
+      payload: { mode: ['pause'] },
+      summary: 'confirm (mode=pause)',
+    }) as { runId?: string; messageId?: string; botId?: string; sessionId?: string };
+    assert.equal(mobRec.runId, schedRun3.id);
+    assert.equal(mobRec.botId, bot.id);
+    assert.equal(mobRec.sessionId, schedSessionId);
+    const savedRun3 = harness.store.get<
+      Item & {
+        uiBlocks?: Array<{ submittedAction?: { name: string; values?: Record<string, unknown> } }>;
+      }
+    >('runs', schedRun3.id);
+    const savedMsg3 = harness.store.get<
+      Item & {
+        uiBlocks?: Array<{ submittedAction?: { name: string; values?: Record<string, unknown> } }>;
+      }
+    >('messages', `run:${schedRun3.id}`);
+    assert.deepEqual(savedRun3?.uiBlocks?.[0]?.submittedAction?.values, { mode: ['pause'] });
+    assert.deepEqual(savedMsg3?.uiBlocks?.[0]?.submittedAction?.values, { mode: ['pause'] });
+
+    // 5. Group chat run + group_messages bidirectional sync.
+    harness.store.put('runs', {
+      id: 'run-group-a2ui-1',
+      status: 'succeeded',
+      request: {
+        requestId: 'req-grp-1',
+        trigger: 'group_message',
+        executor: { kind: 'bot', id: bot.id },
+        target: { groupChatId: 'grp-1', groupSessionId: 'gsess-1' },
+      },
+      uiBlocks: [{ id: 'a2ui:grp-card', kind: 'a2ui', surfaceId: 's-grp', messages: [] }],
+      createdAt: Date.now(),
+    });
+    harness.store.put('group_messages', {
+      id: 'run:run-group-a2ui-1',
+      groupChatId: 'grp-1',
+      groupSessionId: 'gsess-1',
+      runId: 'run-group-a2ui-1',
+      uiBlocks: [{ id: 'a2ui:grp-card', kind: 'a2ui', surfaceId: 's-grp', messages: [] }],
+    });
+    const grpRec = harness.domains.handlers['mcpApps.recordA2uiAction']({
+      runId: 'run-group-a2ui-1',
+      blockId: 'a2ui:grp-card',
+      actionName: 'approve',
+      summary: 'approve',
+    }) as { runId?: string; messageId?: string; groupChatId?: string; groupSessionId?: string };
+    assert.equal(grpRec.groupChatId, 'grp-1');
+    assert.equal(grpRec.groupSessionId, 'gsess-1');
+    const savedGrpMsg = harness.store.get<Item & { uiBlocks?: Array<{ submittedAction?: { name: string } }> }>(
+      'group_messages',
+      'run:run-group-a2ui-1',
+    );
+    assert.equal(savedGrpMsg?.uiBlocks?.[0]?.submittedAction?.name, 'approve');
+
+    // 6. Archived BOT run rejects recordA2uiAction with BOT_ARCHIVED.
+    const archivedBot = harness.domains.handlers['bots.save']({
+      name: 'ArchivedBot',
+      role: 'Retired helper.',
+    }) as { id: string; version: number };
+    harness.domains.handlers['bots.archive']({ id: archivedBot.id, expectedVersion: archivedBot.version });
+    harness.store.put('runs', {
+      id: 'run-archived-bot-1',
+      status: 'succeeded',
+      request: {
+        requestId: 'req-arch-1',
+        trigger: 'bot_message',
+        executor: { kind: 'bot', id: archivedBot.id },
+        target: {},
+      },
+      uiBlocks: [{ id: 'a2ui:arch-card', kind: 'a2ui', surfaceId: 's-arch', messages: [] }],
+      createdAt: Date.now(),
+    });
+    assert.throws(
+      () =>
+        harness.domains.handlers['mcpApps.recordA2uiAction']({
+          runId: 'run-archived-bot-1',
+          blockId: 'a2ui:arch-card',
+          actionName: 'confirm',
+        }),
+      (err: unknown) => err instanceof HostError && err.code === 'BOT_ARCHIVED',
+    );
   } finally {
     await harness.cleanup();
     rmSync(dir, { recursive: true, force: true });

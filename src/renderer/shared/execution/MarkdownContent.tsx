@@ -728,7 +728,8 @@ export function MarkdownContent(props: {
   text: string;
   streaming?: boolean;
   disabled?: boolean;
-  onA2uiAction?: (action: A2uiUserAction, summary: string, blockId: string) => void;
+  scopeKey?: string;
+  onA2uiAction?: (action: A2uiUserAction, summary: string, blockId: string) => void | Promise<void>;
   onArtifactMessage?: (text: string) => void;
   onArtifactDraft?: (text: string) => void;
   onNotice?: (text: string) => void;
@@ -845,6 +846,7 @@ export function MarkdownContent(props: {
                       surfaceId: `md-surface-${segment.index}`,
                       messages: parsed,
                     }}
+                    scopeKey={props.scopeKey}
                     disabled={props.disabled || props.streaming}
                     onAction={props.onA2uiAction}
                   />

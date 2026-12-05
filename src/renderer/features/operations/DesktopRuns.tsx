@@ -54,6 +54,7 @@ export function DesktopRuns(props: { runId?: string; bots: Bot[]; flows: Flow[] 
   let rootRef: HTMLElement | undefined;
 
   const history = createHostQuery<Run[]>('runs.list', () => ({}), true);
+  const groupChats = createHostQuery<Array<{ id: string; name: string }>>('groupChats.list', () => ({}), true);
 
   // Synchronize route param changes into selected run id.
   createEffect(
@@ -85,6 +86,7 @@ export function DesktopRuns(props: { runId?: string; bots: Bot[]; flows: Flow[] 
     const map = new Map<string, string>();
     for (const bot of props.bots) map.set(bot.id, bot.name);
     for (const flow of props.flows) map.set(flow.id, flow.name);
+    for (const group of groupChats.data() ?? []) map.set(group.id, group.name);
     return map;
   });
 

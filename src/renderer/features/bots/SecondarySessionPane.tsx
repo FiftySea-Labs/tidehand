@@ -2,14 +2,21 @@ import { deriveTurnNavEntries, type StructuredContextRef } from '@tidehand/compo
 import { createEffect, createMemo, createSignal, For, onCleanup, Show } from 'solid-js';
 import type { ControlActionRecord, Run } from '../../../shared/host';
 import { summarizeAnnotationRegions, type ImageAnnotationItem } from '../../../shared/image-annotation';
-import { activeRunStatuses, createHostAction, createHostQuery, invoke, refreshHostViews } from '../../app/host';
+import {
+  activeRunStatuses,
+  createHostAction,
+  createHostQuery,
+  HostFailure,
+  invoke,
+  refreshHostViews,
+} from '../../app/host';
 import { usePreferences } from '../../i18n/preferences';
 import { Empty, IconButton } from '../../ui/components';
 import { Icon } from '../../ui/icons';
 import { SelectMenu } from '../../ui/SelectMenu';
 import { ErrorNotice, Loading, Status } from '../../ui/live';
 import { StreamingIndicator } from '../../ui/StreamingIndicator';
-import type { A2uiUserAction } from '../../shared/execution/a2ui';
+import { formatA2uiActionMessage, type A2uiUserAction } from '../../shared/execution/a2ui';
 import { A2uiCard } from '../../shared/execution/A2uiCard';
 import { ChatTurnErrorCard } from '../../shared/execution/ChatTurnErrorCard';
 import { MobileActionsCard } from '../../shared/execution/MobileActionsCard';
@@ -356,9 +363,19 @@ export function SecondarySessionPane(props: {
     );
   }
 
-  function handleA2uiAction(messageId: string, act: A2uiUserAction, summary: string, blockId: string) {
+  async function handleA2uiAction(messageId: string, act: A2uiUserAction, summary: string, blockId: string) {
+    if (props.bot.archived) throw new HostFailure('BOT_ARCHIVED');
+    if (session()?.archived) throw new HostFailure('CONVERSATION_ARCHIVED');
+    const payload = formatA2uiActionMessage(summary, act);
+    await invoke('conversations.send', {
+      botId: props.bot.id,
+      sessionId: props.sessionId,
+      requestId: requestId(),
+      text: payload,
+    });
+    scrollController.pinToBottom();
     if (!blockId.startsWith('md-a2ui-')) {
-      void invoke('mcpApps.recordA2uiAction', {
+      await invoke('mcpApps.recordA2uiAction', {
         botId: props.bot.id,
         sessionId: props.sessionId,
         messageId,
@@ -366,11 +383,9 @@ export function SecondarySessionPane(props: {
         actionName: act.name,
         summary,
         values: act.context,
-      })
-        .then(() => refreshHostViews())
-        .catch(() => {});
+      }).catch(() => {});
     }
-    send(`[A2UI Action] ${summary}\n\`\`\`json\n${JSON.stringify(act, null, 2)}\n\`\`\``, []);
+    refreshHostViews();
   }
 
   const switchableSessions = () => props.sessions.filter((s) => !s.archived && s.id !== props.primarySessionId);

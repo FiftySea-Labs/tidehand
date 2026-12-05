@@ -7,6 +7,7 @@ export const enMobileInbox = defineMessages('mobile.inbox', {
   'mobile.inbox.approvals': 'Approvals ({count})',
   'mobile.inbox.approvedOnceFromNotification': 'Approved once from notification',
   'mobile.inbox.awaitingHostOwnerApproval': 'Awaiting host owner approval',
+  'mobile.inbox.completeRequiredFields': 'Please fill in: {fields}',
   'mobile.inbox.couldNotReachMacIn': 'Could not reach Mac in background — open TideHand to respond',
   'mobile.inbox.couldNotSubmitApprovalOpen': 'Could not submit approval — open TideHand to confirm',
   'mobile.inbox.decline': 'Decline',
