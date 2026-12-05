@@ -1,5 +1,7 @@
 import { HostError, type Handlers } from '../../shared/host';
 import { optionalText, text } from './common';
+import { isUnsafeSkillArchivePath } from './skill-package';
+import { isSensitiveWorkspacePath } from './turn-changes';
 
 export type SkillRegistrySource = 'skills.sh' | 'clawhub' | 'curated';
 export type SkillSearchSourceFilter = 'all' | 'skills.sh' | 'clawhub';
@@ -683,6 +685,7 @@ export async function fetchGitHubSkillCompanionFiles(params: {
     if (!relPath || relPath.toLowerCase() === 'skill.md') continue;
     const segs = relPath.split('/');
     if (segs.some((seg) => !seg || seg === '.' || seg === '..' || seg.startsWith('.'))) continue;
+    if (isSensitiveWorkspacePath(relPath) || isUnsafeSkillArchivePath(relPath)) continue;
     const dot = relPath.lastIndexOf('.');
     const ext = dot >= 0 ? relPath.slice(dot).toLowerCase() : '';
     if (!GITHUB_COMPANION_EXTENSIONS.has(ext)) continue;

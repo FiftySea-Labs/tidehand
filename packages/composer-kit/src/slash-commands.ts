@@ -151,18 +151,21 @@ export function parseSlashSkillInvocation(
   rawText: string,
   skills: readonly SlashSkillItem[],
   options?: { isGroupChat?: boolean },
-): { skill: SlashSkillItem; arg: string } | undefined {
+): { skill: SlashSkillItem; arg: string; prefixEnd: number } | undefined {
   if (options?.isGroupChat) return undefined;
+  const leadMatch = /^(\s*)\/([^\s]+)/u.exec(rawText);
+  if (!leadMatch) return undefined;
   const trimmed = rawText.trim();
-  if (!trimmed.startsWith('/')) return undefined;
   // Built-in commands always win on exact match.
   if (parseSlashInvocation(trimmed, options)) return undefined;
-  const spaceIdx = trimmed.search(/\s/u);
-  const rawToken = (spaceIdx >= 0 ? trimmed.slice(1, spaceIdx) : trimmed.slice(1)).trim();
+  const rawToken = (leadMatch[2] ?? '').trim();
   if (!rawToken) return undefined;
   const normToken = normalizeSlashSkillToken(rawToken);
   const lowerToken = rawToken.toLowerCase();
-  const arg = spaceIdx >= 0 ? trimmed.slice(spaceIdx).trim() : '';
+  const tokenEnd = leadMatch[0].length;
+  const trailingWs = /^\s*/u.exec(rawText.slice(tokenEnd))?.[0] ?? '';
+  const prefixEnd = tokenEnd + trailingWs.length;
+  const arg = rawText.slice(prefixEnd).trim();
   // Prefer workspace skill on name/slug collision.
   const ordered = [...skills].sort((a, b) => (a.origin === 'workspace' ? 0 : 1) - (b.origin === 'workspace' ? 0 : 1));
   const match = ordered.find(
@@ -173,7 +176,7 @@ export function parseSlashSkillInvocation(
       normalizeSlashSkillToken(skill.name) === normToken,
   );
   if (!match) return undefined;
-  return { skill: match, arg };
+  return { skill: match, arg, prefixEnd };
 }
 
 export function parseSlashInvocation(

@@ -382,6 +382,7 @@ export function createSkills(store: Store, flows: Flows, options?: CreateSkillsO
   const debounceTimers = new Map<string, ReturnType<typeof setTimeout>>();
   const startupTimers = new Map<string, ReturnType<typeof setTimeout>>();
   let sharedHomeWatcher: FSWatcher | undefined;
+  let sharedHomeWatchTarget: string | undefined;
   let sharedHomeDebounce: ReturnType<typeof setTimeout> | undefined;
 
   function resolveOrigin(skill: Skill): 'managed' | 'linked' | 'shared_home' {
@@ -437,6 +438,7 @@ export function createSkills(store: Store, flows: Flows, options?: CreateSkillsO
         /* ignore */
       }
       sharedHomeWatcher = undefined;
+      sharedHomeWatchTarget = undefined;
     }
   }
 
@@ -502,17 +504,30 @@ export function createSkills(store: Store, flows: Flows, options?: CreateSkillsO
     store.transaction(() => {
       const allRows = store.list<Skill>(skills);
       const activeByPath = new Map<string, Skill>();
+      const managedSlugDigests = new Set<string>();
       for (const row of allRows) {
-        if (row.status !== 'removed') activeByPath.set(row.path, row);
+        if (row.status === 'removed') continue;
+        activeByPath.set(row.path, row);
+        if (resolveOrigin(row) === 'managed') {
+          const managedSlug = slugifySkillName(basename(row.root) || row.name);
+          managedSlugDigests.add(`${managedSlug}:${row.contentDigest}`);
+        }
       }
 
+      const matchedSharedPaths = new Set<string>();
       for (const [manifestPath, entry] of foundByManifest) {
+        const entryDigest = digest(entry.content);
+        const entrySlug = slugifySkillName(basename(entry.root) || entry.name);
         const existing = activeByPath.get(manifestPath);
+        // Skip mirroring an exported copy whose slug + contentDigest already match an active TideHand-managed skill.
+        if (!existing && managedSlugDigests.has(`${entrySlug}:${entryDigest}`)) {
+          continue;
+        }
+        matchedSharedPaths.add(manifestPath);
         if (existing) {
           if (existing.origin === 'shared_home') {
-            const nextDigest = digest(entry.content);
             if (
-              existing.contentDigest !== nextDigest ||
+              existing.contentDigest !== entryDigest ||
               existing.name !== entry.name ||
               existing.description !== entry.description ||
               existing.status !== 'ready'
@@ -520,7 +535,7 @@ export function createSkills(store: Store, flows: Flows, options?: CreateSkillsO
               const updated: Skill = {
                 ...existing,
                 name: entry.name,
-                contentDigest: nextDigest,
+                contentDigest: entryDigest,
                 status: 'ready',
                 version: existing.version + 1,
                 updatedAt: Date.now(),
@@ -545,14 +560,14 @@ export function createSkills(store: Store, flows: Flows, options?: CreateSkillsO
           enabled: true,
           status: 'ready',
           updatedAt: Date.now(),
-          contentDigest: digest(entry.content),
+          contentDigest: entryDigest,
         });
         watchSkill(saved);
         changed = true;
       }
 
       for (const row of allRows) {
-        if (row.origin === 'shared_home' && row.status !== 'removed' && !foundByManifest.has(row.path)) {
+        if (row.origin === 'shared_home' && row.status !== 'removed' && !matchedSharedPaths.has(row.path)) {
           unwatchSkill(row.id);
           for (const opt of store.list<SkillOptOut>(optOutsTable)) {
             if (opt.skillId === row.id) store.remove(optOutsTable, opt.id);
@@ -576,10 +591,16 @@ export function createSkills(store: Store, flows: Flows, options?: CreateSkillsO
   }
 
   function startSharedHomeWatch() {
-    if (!watchEnabled || !isSharedHomeSyncEnabled() || sharedHomeWatcher) return;
-    if (!existsSync(sharedHomeDir)) return;
+    if (!watchEnabled || !isSharedHomeSyncEnabled()) return;
+    const sharedExists = existsSync(sharedHomeDir);
+    const parentDir = dirname(sharedHomeDir);
+    const desiredTarget = sharedExists ? sharedHomeDir : existsSync(parentDir) ? parentDir : undefined;
+    if (!desiredTarget) return;
+    if (sharedHomeWatcher && sharedHomeWatchTarget === desiredTarget) return;
+    stopSharedHomeWatch();
     try {
-      const watcher = watch(sharedHomeDir, () => {
+      const recursive = sharedExists && (process.platform === 'darwin' || process.platform === 'win32');
+      const watcher = watch(desiredTarget, { recursive }, () => {
         if (sharedHomeDebounce) clearTimeout(sharedHomeDebounce);
         sharedHomeDebounce = setTimeout(() => {
           sharedHomeDebounce = undefined;
@@ -589,6 +610,7 @@ export function createSkills(store: Store, flows: Flows, options?: CreateSkillsO
       });
       watcher.on('error', () => stopSharedHomeWatch());
       sharedHomeWatcher = watcher;
+      sharedHomeWatchTarget = desiredTarget;
     } catch {
       // Directory watching may be unsupported on some virtual filesystems.
     }
@@ -1040,17 +1062,20 @@ export function createSkills(store: Store, flows: Flows, options?: CreateSkillsO
         const desc = description(inspected.skillMd);
         const known = store.list<Skill>(skills).find((row) => row.path === manifestPath && row.status !== 'removed');
         if (known) {
-          const updated = store.put<Skill>(skills, {
+          const nextRow: Skill = {
             ...known,
             name: displayName,
-            ...(desc !== undefined ? { description: desc } : {}),
             origin: 'managed',
             contentDigest: digest(inspected.skillMd),
             status: 'ready',
             enabled: true,
             version: known.version + 1,
             updatedAt: Date.now(),
-          });
+          };
+          if (desc !== undefined) nextRow.description = desc;
+          else delete nextRow.description;
+          const updated = store.put<Skill>(skills, nextRow);
+          unwatchSkill(known.id);
           watchSkill(updated);
           return { ...updated, fileCount: inspected.fileNames.length };
         }
@@ -1191,17 +1216,20 @@ export function createSkills(store: Store, flows: Flows, options?: CreateSkillsO
         const desc = description(content!);
         const known = store.list<Skill>(skills).find((row) => row.path === realManifest && row.status !== 'removed');
         if (known) {
-          const updated = store.put<Skill>(skills, {
+          const nextRow: Skill = {
             ...known,
             name: optionalText(input.name, 'name', 120) ?? title(content!, realRoot),
-            ...(desc !== undefined ? { description: desc } : {}),
             origin: 'managed',
             contentDigest: digest(content!),
             sourceUrl: resolvedSourceUrl,
             status: 'ready',
             version: known.version + 1,
             updatedAt: Date.now(),
-          });
+          };
+          if (desc !== undefined) nextRow.description = desc;
+          else delete nextRow.description;
+          const updated = store.put<Skill>(skills, nextRow);
+          unwatchSkill(known.id);
           watchSkill(updated);
           return updated;
         }
@@ -1260,17 +1288,20 @@ export function createSkills(store: Store, flows: Flows, options?: CreateSkillsO
         const desc = description(preview.content);
         const known = store.list<Skill>(skills).find((row) => row.path === realManifest && row.status !== 'removed');
         if (known) {
-          const updated = store.put<Skill>(skills, {
+          const nextRow: Skill = {
             ...known,
             name: optionalText(input.name, 'name', 120) ?? title(preview.content, realRoot),
-            ...(desc !== undefined ? { description: desc } : {}),
             origin: 'managed',
             contentDigest: digest(preview.content),
             sourceUrl: preview.resolvedUrl,
             status: 'ready',
             version: known.version + 1,
             updatedAt: Date.now(),
-          });
+          };
+          if (desc !== undefined) nextRow.description = desc;
+          else delete nextRow.description;
+          const updated = store.put<Skill>(skills, nextRow);
+          unwatchSkill(known.id);
           watchSkill(updated);
           return updated;
         }

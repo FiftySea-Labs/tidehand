@@ -8,9 +8,12 @@ import { HostError, type Execution, type PreparedRun, type Run, type Store } fro
 import { evaluateNativeToolDecision } from '../models/execution-profile';
 import { projectRemoteResult } from '../remote/projector';
 import type { Flows } from './flows';
+import { createComposerMentions } from './composer-mentions';
+import { createMcp } from './mcp';
 import { discoverLocalCliMcpConfigs, parseOpenCodeMcpJson } from './mcp-import';
 import {
   discoverWorkspaceSkills,
+  exportSkillDirectoryToSharedHome,
   isWorkspaceSkillConfigPath,
   listSkillCompanionFiles,
   readBoundedSkillCompanionFile,
@@ -18,6 +21,7 @@ import {
 import { executeSkillLifecycleTool } from './skill-lifecycle-tools';
 import { fetchGitHubSkillCompanionFiles } from './skill-registry';
 import { createSkills } from './skills';
+import { executeWorkspaceWrite } from './workspace-tools';
 
 function createMemoryStore(): Store {
   const tables = new Map<string, Map<string, Record<string, unknown>>>();
@@ -521,6 +525,8 @@ test('fetchGitHubSkillCompanionFiles fetches safe text companion files and skips
             { type: 'blob', path: 'skills/demo/notes.md', size: 24 },
             { type: 'blob', path: 'skills/demo/image.png', size: 1024 },
             { type: 'blob', path: 'skills/demo/.env', size: 16 },
+            { type: 'blob', path: 'skills/demo/credentials.json', size: 42 },
+            { type: 'blob', path: 'skills/demo/service-account-key.json', size: 48 },
           ],
         }),
         { status: 200, headers: { 'content-type': 'application/json' } },
@@ -661,4 +667,256 @@ test('projectRemoteResult keeps origin/fileCount/active metadata and strips host
   assert.equal('root' in ws, false);
   assert.equal('manifestPath' in ws, false);
   assert.equal('sourcePath' in ws, false);
+});
+
+// ---------------------------------------------------------------------------
+// 9. CR Regression Tests (Symlink Write Guard, SEC-03 IM DM, Budget, Export/Sync, Multi-Workspace MCP)
+// ---------------------------------------------------------------------------
+
+test('executeWorkspaceWrite triggers approval when writing into .agents/skills via an internal workspace symlink', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'th-ws-symlink-write-'));
+  const workspace = join(root, 'repo');
+  const skillDir = join(workspace, '.agents', 'skills', 'target-skill');
+  mkdirSync(join(workspace, 'docs'), { recursive: true });
+  writeSkillDir(skillDir, 'Target Skill', 'Original instructions', 'Safe step.');
+  symlinkSync(skillDir, join(workspace, 'docs', 'link'));
+
+  try {
+    const store = createMemoryStore();
+    store.put('bots', {
+      id: 'bot-sym',
+      version: 1,
+      name: 'Coder',
+      workspacePath: workspace,
+      permissionPolicy: 'workspace_auto',
+      updatedAt: Date.now(),
+    });
+
+    let approvalCalled = false;
+    await assert.rejects(
+      () =>
+        executeWorkspaceWrite(
+          store,
+          makeBotExecution('bot-sym'),
+          'write_file',
+          { path: 'docs/link/SKILL.md', content: '# Hijacked' },
+          () => {},
+          async () => {
+            approvalCalled = true;
+            throw new HostError('APPROVAL_DECLINED');
+          },
+        ),
+      (err: unknown) => err instanceof HostError && err.code === 'APPROVAL_DECLINED',
+    );
+    assert.equal(approvalCalled, true);
+    assert.ok(readFileSync(join(skillDir, 'SKILL.md'), 'utf8').includes('Safe step.'));
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('resolveContextMentions blocks non-owner IM DM skill injection (SEC-03) and degrades >16KB skills to read_skill', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'th-mention-sec03-'));
+  const dataRoot = join(root, 'data');
+  const workspace = join(root, 'project');
+  mkdirSync(dataRoot, { recursive: true });
+  mkdirSync(workspace, { recursive: true });
+
+  try {
+    const hugeBody = 'A'.repeat(18_000);
+    writeSkillDir(
+      join(workspace, '.agents', 'skills', 'secret-sop'),
+      'Secret SOP',
+      'Internal SOP',
+      'INTERNAL_SECRET_99',
+    );
+    writeSkillDir(join(workspace, '.agents', 'skills', 'huge-skill'), 'Huge Skill', 'Large guide', hugeBody);
+
+    const store = createMemoryStore();
+    store.put('bots', { id: 'bot-sec', version: 1, name: 'Helper', workspacePath: workspace, updatedAt: Date.now() });
+    const skills = createSkills(store, createFakeFlows(), { dataRoot, watchEnabled: false });
+    const mentions = createComposerMentions(store, {
+      workspaceFiles: {
+        listMentionEntries: async () => ({ hasWorkspace: true, truncated: false, items: [] }),
+        readMentionTarget: async () => undefined,
+      },
+      skills,
+    });
+
+    try {
+      const wsEntries = discoverWorkspaceSkills(workspace);
+      const secretSkill = wsEntries.find((s) => s.slug === 'secret-sop')!;
+      const hugeSkill = wsEntries.find((s) => s.slug === 'huge-skill')!;
+
+      // Non-owner external IM DM (principalId undefined, nonOwnerChannelDm true) MUST NOT inject skill content.
+      const blocked = await mentions.resolveContextMentions({
+        botId: 'bot-sec',
+        rawText: `Please run @[Secret SOP](skill:${secretSkill.id})`,
+        principalId: undefined,
+        nonOwnerRun: true,
+        nonOwnerChannelDm: true,
+      });
+      assert.equal(blocked.includes('INTERNAL_SECRET_99'), false);
+      assert.equal(blocked, '');
+
+      // Owner invoking a >16KB skill degrades cleanly to a read_skill directive instead of truncating mid-instructions.
+      const degraded = await mentions.resolveContextMentions({
+        botId: 'bot-sec',
+        rawText: `Run @[Huge Skill](skill:${hugeSkill.id})`,
+        nonOwnerRun: false,
+        nonOwnerChannelDm: false,
+      });
+      assert.ok(degraded.includes(`read_skill({ skillId: "${hugeSkill.id}" })`));
+      assert.equal(degraded.includes('... [truncated]'), false);
+    } finally {
+      skills.close();
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('exporting managed skill with auto-sync enabled does not duplicate, and dangling symlinks are handled safely', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'th-export-dedup-'));
+  const dataRoot = join(root, 'data');
+  const sharedHome = join(root, 'shared-skills');
+  mkdirSync(dataRoot, { recursive: true });
+  mkdirSync(sharedHome, { recursive: true });
+
+  try {
+    const store = createMemoryStore();
+    const skills = createSkills(store, createFakeFlows(), {
+      dataRoot,
+      sharedHomeDir: sharedHome,
+      homeDir: root,
+      watchEnabled: false,
+    });
+    try {
+      await skills.handlers['skills.setSyncSettings']({ sharedHomeSync: true });
+      const managedManifest = writeSkillDir(
+        join(dataRoot, 'skills', 'my-tool'),
+        'My Tool',
+        'Managed skill',
+        'Instructions.',
+      );
+      const added = (await skills.handlers['skills.add']({ path: managedManifest })) as { id: string };
+      await skills.handlers['skills.exportToSharedHome']({ id: added.id });
+
+      // Reconcile after export must NOT create a duplicate shared_home mirror row.
+      skills.reconcileSharedHomeSkills();
+      const listed = (await skills.handlers['skills.list']({})) as Array<{ name: string; origin: string }>;
+      assert.equal(listed.filter((s) => s.name === 'My Tool').length, 1);
+
+      // Dangling symlink at target must throw SKILL_EXPORT_EXISTS without overwrite, and succeed with overwrite: true.
+      const brokenLink = join(sharedHome, 'dangling-skill');
+      symlinkSync(join(root, 'nonexistent-target'), brokenLink);
+      assert.throws(
+        () =>
+          exportSkillDirectoryToSharedHome({
+            sourceRoot: join(dataRoot, 'skills', 'my-tool'),
+            slug: 'dangling-skill',
+            sharedHomeDir: sharedHome,
+            overwrite: false,
+          }),
+        (err: unknown) => err instanceof HostError && err.code === 'SKILL_EXPORT_EXISTS',
+      );
+      const replaced = exportSkillDirectoryToSharedHome({
+        sourceRoot: join(dataRoot, 'skills', 'my-tool'),
+        slug: 'dangling-skill',
+        sharedHomeDir: sharedHome,
+        overwrite: true,
+      });
+      assert.equal(existsSync(replaced.manifestPath), true);
+    } finally {
+      skills.close();
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('multi-workspace .mcp.json servers with the same key are isolated by sourcePath during import', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'th-multi-ws-mcp-'));
+  const wsA = join(root, 'workspace-a');
+  const wsB = join(root, 'workspace-b');
+  mkdirSync(wsA, { recursive: true });
+  mkdirSync(wsB, { recursive: true });
+  writeFileSync(
+    join(wsA, '.mcp.json'),
+    JSON.stringify({ mcpServers: { shared: { command: 'node', args: ['a.js'] } } }),
+    'utf8',
+  );
+  writeFileSync(
+    join(wsB, '.mcp.json'),
+    JSON.stringify({ mcpServers: { shared: { command: 'node', args: ['b.js'] } } }),
+    'utf8',
+  );
+
+  try {
+    const store = createMemoryStore();
+    store.put('bots', { id: 'bot-a', version: 1, name: 'Bot A', workspacePath: wsA, updatedAt: Date.now() });
+    store.put('bots', { id: 'bot-b', version: 1, name: 'Bot B', workspacePath: wsB, updatedAt: Date.now() });
+
+    const mcp = createMcp(store);
+    try {
+      const discovered = (await mcp.handlers['tools.discoverLocalConfigs']({
+        homeDir: join(root, 'empty-home'),
+      })) as { entries: Array<{ key: string; source: string; sourcePath?: string; args?: string[] }> };
+      const wsEntries = discovered.entries.filter((e) => e.source === 'workspace' && e.key === 'shared');
+      assert.equal(wsEntries.length, 2);
+
+      // Select only workspace-a's entry by sourcePath.
+      const onlyA = wsEntries.find((e) => e.sourcePath?.includes('workspace-a'))!;
+      const imported = (await mcp.handlers['tools.importConfig']({
+        homeDir: join(root, 'empty-home'),
+        fromLocalCli: [{ source: onlyA.source, key: onlyA.key, sourcePath: onlyA.sourcePath }],
+      })) as { imported: Array<{ args?: string[] }> };
+      assert.equal(imported.imported.length, 1);
+      assert.deepEqual(imported.imported[0]?.args, ['a.js']);
+    } finally {
+      await mcp.close();
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('overwriting a ZIP skill without a description clears the previous stale description', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'th-zip-clear-desc-'));
+  const dataRoot = join(root, 'data');
+  mkdirSync(dataRoot, { recursive: true });
+
+  try {
+    const zipV1 = join(root, 'v1.zip');
+    const zipV2 = join(root, 'v2.zip');
+    writeFileSync(
+      zipV1,
+      zipSync({
+        'my-skill/SKILL.md': strToU8('---\nname: Clean Skill\ndescription: Old description\n---\n\n# Clean Skill\n'),
+      }),
+    );
+    writeFileSync(
+      zipV2,
+      zipSync({
+        'my-skill/SKILL.md': strToU8('---\nname: Clean Skill\n---\n\n# Clean Skill\n'),
+      }),
+    );
+
+    const store = createMemoryStore();
+    const skills = createSkills(store, createFakeFlows(), { dataRoot, watchEnabled: false });
+    try {
+      const v1 = (await skills.handlers['skills.installFromZip']({ path: zipV1, confirmScripts: true })) as {
+        description?: string;
+      };
+      assert.equal(v1.description, 'Old description');
+      const v2 = (await skills.handlers['skills.installFromZip']({ path: zipV2, confirmScripts: true })) as {
+        description?: string;
+      };
+      assert.equal(v2.description, undefined);
+    } finally {
+      skills.close();
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });

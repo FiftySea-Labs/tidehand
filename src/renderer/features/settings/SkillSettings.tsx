@@ -50,7 +50,15 @@ export function SkillSettings() {
   const executors = createExecutorDirectory();
   const [adding, setAdding] = createSignal(false);
   const [installingZip, setInstallingZip] = createSignal(false);
-  const [discovering, setDiscovering] = createSignal(false);
+  const initialOpenDiscover = !remote.isRemote() && /[?&]open=discover(?:&|$)/.test(window.location.hash);
+  if (initialOpenDiscover) {
+    try {
+      window.history.replaceState(null, '', '#/settings/skills');
+    } catch {
+      /* ignore */
+    }
+  }
+  const [discovering, setDiscovering] = createSignal(initialOpenDiscover);
   const [installingGh, setInstallingGh] = createSignal(false);
   const [registryOpen, setRegistryOpen] = createSignal(false);
   const [detailTarget, setDetailTarget] = createSignal<Skill>();

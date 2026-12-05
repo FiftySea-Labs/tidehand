@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import type { McpAuthKind, McpTransportKind } from '../../shared/app-catalog';
@@ -657,11 +657,22 @@ export function discoverLocalCliMcpConfigs(
     { source: 'gemini', path: join(home, '.gemini', 'settings.json') },
   ];
 
+  const readBoundedConfig = (filePath: string): string | undefined => {
+    try {
+      const info = statSync(filePath);
+      if (!info.isFile() || info.size > MAX_IMPORT_BYTES) return undefined;
+      return readFileSync(filePath, 'utf8');
+    } catch {
+      return undefined;
+    }
+  };
+
   for (const cand of jsonCandidates) {
     if (!existsSync(cand.path)) continue;
     sourcesScanned.push(cand.path);
     try {
-      const raw = readFileSync(cand.path, 'utf8');
+      const raw = readBoundedConfig(cand.path);
+      if (!raw) continue;
       const parsed = JSON.parse(raw) as Data;
       const mcpServers = asRecord(parsed?.mcpServers);
       if (!mcpServers || Object.keys(mcpServers).length === 0) continue;
@@ -675,8 +686,8 @@ export function discoverLocalCliMcpConfigs(
   if (existsSync(codexPath)) {
     sourcesScanned.push(codexPath);
     try {
-      const raw = readFileSync(codexPath, 'utf8');
-      entries.push(...parseCodexMcpToml(raw, existing, codexPath));
+      const raw = readBoundedConfig(codexPath);
+      if (raw) entries.push(...parseCodexMcpToml(raw, existing, codexPath));
     } catch {
       // Ignore unreadable external config files.
     }
@@ -686,8 +697,8 @@ export function discoverLocalCliMcpConfigs(
   if (existsSync(openCodePath)) {
     sourcesScanned.push(openCodePath);
     try {
-      const raw = readFileSync(openCodePath, 'utf8');
-      entries.push(...parseOpenCodeMcpJson(raw, existing, openCodePath));
+      const raw = readBoundedConfig(openCodePath);
+      if (raw) entries.push(...parseOpenCodeMcpJson(raw, existing, openCodePath));
     } catch {
       // Ignore unreadable or malformed external config files.
     }
@@ -701,7 +712,8 @@ export function discoverLocalCliMcpConfigs(
     seenWorkspaceFiles.add(mcpJsonPath);
     sourcesScanned.push(mcpJsonPath);
     try {
-      const raw = readFileSync(mcpJsonPath, 'utf8');
+      const raw = readBoundedConfig(mcpJsonPath);
+      if (!raw) continue;
       const parsed = JSON.parse(raw) as Data;
       const container = asRecord(parsed?.mcpServers) ?? asRecord(parsed?.servers);
       if (!container || Object.keys(container).length === 0) continue;

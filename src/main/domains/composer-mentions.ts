@@ -350,14 +350,18 @@ export function createComposerMentions(
     rawText: string;
     contextRefs?: readonly StructuredContextRef[];
     principalId?: string;
+    nonOwnerRun?: boolean;
+    nonOwnerChannelDm?: boolean;
     alreadyBoundSkillIds?: ReadonlySet<string>;
   }): Promise<string> {
     const refs = collectUniqueContextRefs(params.rawText, params.contextRefs ?? []);
     if (refs.length === 0) return '';
 
     const policy = resolvePolicy(params.principalId ?? OWNER_PRINCIPAL_ID);
-    const allowWorkspace = !policy || policy.capabilities.workspaceBrowseAndDiff;
-    const canReadBot = !policy || isBotReadable(getBotGrantMode(policy, params.botId));
+    const isNonOwner = Boolean(params.nonOwnerRun || params.nonOwnerChannelDm || policy);
+    const blockAllHostPrivateContext = Boolean(params.nonOwnerChannelDm || (params.nonOwnerRun && !policy));
+    const allowWorkspace = !blockAllHostPrivateContext && (!policy || policy.capabilities.workspaceBrowseAndDiff);
+    const canReadBot = !blockAllHostPrivateContext && (!policy || isBotReadable(getBotGrantMode(policy, params.botId)));
 
     // For group chats, resolve workspace files from the same authorized catalog source bot
     // (lead BOT when authorized, else first authorized member) so every member reads the exact file picked.
@@ -378,6 +382,7 @@ export function createComposerMentions(
 
     const blocks: string[] = [];
     let remainingBudget = MAX_CONTEXT_BUDGET_CHARS;
+    let remainingSkillBudget = 16_000;
 
     const pushBlock = (block: string) => {
       if (!block || remainingBudget <= 200) return;
@@ -425,20 +430,25 @@ export function createComposerMentions(
       }
 
       if (ref.kind === 'skill') {
+        // SEC-03: Non-owner channel DMs and non-owner runs without an explicit owner policy
+        // may never inject workspace or host skills via `@[...](skill:...)`.
+        if (blockAllHostPrivateContext) continue;
+        const isWorkspaceSkill = ref.id.startsWith('ws:');
+        if (isNonOwner && isWorkspaceSkill) continue;
         const isBoundToBot =
           Boolean(params.alreadyBoundSkillIds?.has(ref.id)) ||
           store
             .list<SkillBindingRow>('capability_refs')
             .some((b) => b.executor?.kind === 'bot' && b.executor?.id === params.botId && b.skillId === ref.id);
         if (params.alreadyBoundSkillIds?.has(ref.id)) {
-          if (policy && !canReadBot) continue;
+          if (isNonOwner && !canReadBot) continue;
           pushBlock(
             `<mentioned-skill name="${ref.label}">The user explicitly invoked bound Skill "${ref.label}". Prioritize following its instructions for this turn.</mentioned-skill>`,
           );
           continue;
         }
         // Non-owners cannot load unbound host or workspace skills on-demand (M18 ACL / SEC-03).
-        if (policy && (!canReadBot || !isBoundToBot)) continue;
+        if (isNonOwner && (!canReadBot || !isBoundToBot)) continue;
         const botRef: ObjectRef = { kind: 'bot', id: params.botId };
         const loaded = deps.skills.readActiveSkillContent(ref.id, botRef);
         if (!loaded) continue;
@@ -447,9 +457,16 @@ export function createComposerMentions(
             ? `\nCompanion files available via read_skill_file({ skillId: "${loaded.id}", path }): ${loaded.files.slice(0, 30).join(', ')}\n`
             : '\n';
         const originLabel = loaded.origin === 'workspace' ? 'workspace Skill' : 'Skill';
-        pushBlock(
-          `<mentioned-skill name="${loaded.name}">\nThe user explicitly invoked ${originLabel} "${loaded.name}" (id: ${loaded.id}) for this turn. Follow its instructions where applicable (tool access still requires current authorization):${companionNote}${loaded.content}\n</mentioned-skill>`,
-        );
+        const fullBlock = `<mentioned-skill name="${loaded.name}">\nThe user explicitly invoked ${originLabel} "${loaded.name}" (id: ${loaded.id}) for this turn. Follow its instructions where applicable (tool access still requires current authorization):${companionNote}${loaded.content}\n</mentioned-skill>`;
+        // Enforce the dedicated 16 KB explicit-skill budget; degrade gracefully to `read_skill` instead of truncating mid-instructions.
+        if (fullBlock.length <= remainingSkillBudget && fullBlock.length <= remainingBudget) {
+          pushBlock(fullBlock);
+          remainingSkillBudget -= fullBlock.length;
+        } else {
+          pushBlock(
+            `<mentioned-skill name="${loaded.name}">The user explicitly invoked ${originLabel} "${loaded.name}" (id: ${loaded.id}) for this turn. Call read_skill({ skillId: "${loaded.id}" }) to load its full instructions before proceeding.</mentioned-skill>`,
+          );
+        }
         continue;
       }
 
@@ -475,6 +492,7 @@ export function createComposerMentions(
       }
 
       if (ref.kind === 'session' && !params.isGroupChat) {
+        if (blockAllHostPrivateContext) continue;
         const sess = store.get<BotSessionRow>('bot_sessions', ref.id);
         if (!sess || sess.botId !== params.botId || sess.archived) continue;
         const botMode = policy ? getBotGrantMode(policy, params.botId) : 'chat_shared';

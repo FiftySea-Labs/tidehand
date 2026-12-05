@@ -13,7 +13,6 @@ import {
   chmodSync,
   closeSync,
   constants,
-  existsSync,
   fstatSync,
   lstatSync,
   mkdirSync,
@@ -372,7 +371,7 @@ export function discoverWorkspaceSkills(workspacePath: string | undefined): Work
 
     let children;
     try {
-      children = readdirSync(realBase, { withFileTypes: true });
+      children = readdirSync(realBase, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name));
     } catch {
       continue;
     }
@@ -467,8 +466,17 @@ export function exportSkillDirectoryToSharedHome(params: {
     throw new HostError('RESOURCE_UNREADABLE');
   }
 
+  // Detect existing directory, file, or dangling symlink via lstatSync so broken symlinks never slip through.
+  let targetEntryExists = false;
+  try {
+    lstatSync(targetDir);
+    targetEntryExists = true;
+  } catch {
+    targetEntryExists = false;
+  }
+
   // Prevent exporting a directory onto itself.
-  if (existsSync(targetDir)) {
+  if (targetEntryExists) {
     try {
       if (realpathSync(targetDir) === realSourceRoot) {
         return {
@@ -479,7 +487,7 @@ export function exportSkillDirectoryToSharedHome(params: {
         };
       }
     } catch {
-      // Fall through to overwrite check.
+      // Dangling symlink or unreadable target: fall through to overwrite guard.
     }
     if (!params.overwrite) {
       throw new HostError('SKILL_EXPORT_EXISTS', { slug: safeSlug, targetPath: targetDir });
@@ -513,7 +521,7 @@ export function exportSkillDirectoryToSharedHome(params: {
     });
   }
 
-  if (existsSync(targetDir)) {
+  if (targetEntryExists) {
     rmSync(targetDir, { recursive: true, force: true });
   }
   mkdirSync(targetDir, { recursive: true, mode: 0o700 });

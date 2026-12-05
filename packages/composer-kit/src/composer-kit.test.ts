@@ -19,6 +19,7 @@ import {
   parseSlashSkillInvocation,
   rankMentionCandidates,
   reconcileTrackedDraftEdit,
+  removeTriggerRange,
   renderMentionDisplayText,
   resolveConversationRuntimeState,
   serializeDraftToWire,
@@ -266,4 +267,26 @@ test('filterSlashSkills and parseSlashSkillInvocation prioritize workspace skill
 
   // Group chats do not invoke single-BOT slash skills.
   assert.equal(parseSlashSkillInvocation('/deploy staging', skills, { isGroupChat: true }), undefined);
+
+  // CR regression: direct `/deploy ask @Architect to check` preserves tracked inline `@mention` offsets.
+  const baseDraft = '/deploy ask @Architect to check';
+  const tracked = [
+    {
+      kind: 'bot' as const,
+      id: 'bot-arch',
+      label: 'Architect',
+      displayText: '@Architect',
+      start: baseDraft.indexOf('@Architect'),
+      end: baseDraft.indexOf('@Architect') + '@Architect'.length,
+    },
+  ];
+  const parsedWithMention = parseSlashSkillInvocation(baseDraft, skills);
+  assert.ok(parsedWithMention);
+  const stripped = removeTriggerRange(baseDraft, tracked, { start: 0, end: parsedWithMention.prefixEnd });
+  const serialized = serializeDraftToWire(stripped.text, stripped.tracked, [
+    { kind: 'skill', id: parsedWithMention.skill.id, label: parsedWithMention.skill.name },
+  ]);
+  assert.equal(serialized.wireText, 'ask @[Architect](bot:bot-arch) to check');
+  assert.ok(serialized.contextRefs.some((r) => r.kind === 'bot' && r.id === 'bot-arch'));
+  assert.ok(serialized.contextRefs.some((r) => r.kind === 'skill' && r.id === 'ws:abc123'));
 });

@@ -85,18 +85,19 @@ export function CapabilitiesOverviewContent(props: CapabilitiesOverviewContentPr
       setLoading(true);
       if (!options?.keepNotice) setNotice(null);
       try {
-        const [mcpList, optOutList, skillPayload] = await Promise.all([
+        const [mcpList, optOutList, globalSkillList, executorSkillPayload] = await Promise.all([
           props.onListMcpServers(),
           props.botId ? props.onListMcpOptOuts(props.botId) : Promise.resolve([]),
+          props.onListSkills(),
           props.botId && props.onListExecutorSkills
-            ? props.onListExecutorSkills(props.botId)
-            : props.onListSkills().then((globalSkills) => ({ globalSkills, workspaceSkills: [] })),
+            ? props.onListExecutorSkills(props.botId).catch(() => ({ globalSkills: [], workspaceSkills: [] }))
+            : Promise.resolve({ globalSkills: [], workspaceSkills: [] }),
         ]);
         if (reqSeqRef.current !== seq) return;
         setServers(mcpList);
         setOptOuts(optOutList);
-        setSkills(skillPayload.globalSkills);
-        setWorkspaceSkills(skillPayload.workspaceSkills);
+        setSkills(globalSkillList);
+        setWorkspaceSkills(executorSkillPayload.workspaceSkills);
       } catch (err) {
         if (reqSeqRef.current !== seq) return;
         if (!options?.keepNotice) {

@@ -60,7 +60,17 @@ export function McpSettings(props: { initialTab?: AppsTab } = {}) {
   const [category, setCategory] = createSignal<CategoryFilter>('all');
   const [query, setQuery] = createSignal('');
   const [editor, setEditor] = createSignal<McpServer | 'new' | { preset: McpEditorPreset }>();
-  const [importModalMode, setImportModalMode] = createSignal<'json' | 'local'>();
+  const initialOpenLocalImport = !remote.isRemote() && /[?&]open=import-local(?:&|$)/.test(window.location.hash);
+  if (initialOpenLocalImport) {
+    try {
+      window.history.replaceState(null, '', '#/settings/mcp');
+    } catch {
+      /* ignore */
+    }
+  }
+  const [importModalMode, setImportModalMode] = createSignal<'json' | 'local' | undefined>(
+    initialOpenLocalImport ? 'local' : undefined,
+  );
   const [exportOpen, setExportOpen] = createSignal(false);
   const [registryOpen, setRegistryOpen] = createSignal(false);
   const [retrustingServerId, setRetrustingServerId] = createSignal('');

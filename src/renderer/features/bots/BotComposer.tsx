@@ -619,7 +619,7 @@ export function BotComposer(props: {
     }
     // Support direct `/skill-slug [prompt]` submission without opening the palette.
     if (trimmed.startsWith('/')) {
-      const parsedSkill = parseSlashSkillInvocation(trimmed, availableSlashSkills(), { isGroupChat: false });
+      const parsedSkill = parseSlashSkillInvocation(props.draft, availableSlashSkills(), { isGroupChat: false });
       if (parsedSkill) {
         const nextTray: TrayContextRef[] = trayContextRefs().some(
           (entry) => entry.kind === 'skill' && entry.id === parsedSkill.skill.id,
@@ -630,10 +630,15 @@ export function BotComposer(props: {
               {
                 kind: 'skill',
                 id: parsedSkill.skill.id,
-                label: parsedSkill.skill.name,
+                label: `/${parsedSkill.skill.slug || parsedSkill.skill.name}`,
+                subtitle: parsedSkill.skill.name !== parsedSkill.skill.slug ? parsedSkill.skill.name : undefined,
               },
             ];
-        const { wireText, contextRefs } = serializeDraftToWire(parsedSkill.arg, trackedMentions(), nextTray);
+        const stripped = removeTriggerRange(props.draft, trackedMentions(), {
+          start: 0,
+          end: parsedSkill.prefixEnd,
+        });
+        const { wireText, contextRefs } = serializeDraftToWire(stripped.text, stripped.tracked, nextTray);
         const combined = [wireText, ...pastes().map((item) => item.text)].filter(Boolean).join('\n\n');
         const attachmentIds = props.stagedAttachments.map((item) => item.id);
         setPastes([]);

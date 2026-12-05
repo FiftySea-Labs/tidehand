@@ -1656,12 +1656,19 @@ export async function executeWorkspaceWrite(
   }
 
   const displayPath = isInsideWorkspace ? relative(realWorkspace, candidate).replace(/\\/g, '/') : resolvedCandidate;
-  if (!displayPath || (isInsideWorkspace && isSensitiveWorkspacePath(displayPath))) {
+  const resolvedRelPath = isInsideWorkspace ? relative(realWorkspace, resolvedCandidate).replace(/\\/g, '/') : '';
+  if (
+    !displayPath ||
+    (isInsideWorkspace && (isSensitiveWorkspacePath(displayPath) || isSensitiveWorkspacePath(resolvedRelPath)))
+  ) {
     throw new HostError('SENSITIVE_PATH_BLOCKED');
   }
 
   const isGroupChannel = isExternalGroupChannel(execution.run);
-  const isSkillConfigWrite = isInsideWorkspace && isWorkspaceSkillConfigPath(displayPath) && ws.policy !== 'trusted';
+  const isSkillConfigWrite =
+    isInsideWorkspace &&
+    (isWorkspaceSkillConfigPath(displayPath) || isWorkspaceSkillConfigPath(resolvedRelPath)) &&
+    ws.policy !== 'trusted';
   const requiresApproval = !isInsideWorkspace || ws.policy === 'ask' || isGroupChannel || isSkillConfigWrite;
 
   if (name === 'write_file') {

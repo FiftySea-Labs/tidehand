@@ -1256,16 +1256,29 @@ export function createMcp(store: Store, secrets?: DomainSecrets, track?: TrackPr
           ...(homeDir ? { homeDir } : {}),
           ...(workspacePaths.length ? { workspacePaths } : {}),
         });
-        const requestedPairs = new Set(
-          input.fromLocalCli
-            .filter((pair): pair is { source: McpImportSource; key: string } =>
-              Boolean(
-                pair && typeof pair === 'object' && typeof pair.source === 'string' && typeof pair.key === 'string',
-              ),
-            )
-            .map((pair) => `${pair.source}:${pair.key}`),
-        );
-        candidates = found.entries.filter((item) => requestedPairs.has(`${item.preview.source}:${item.preview.key}`));
+        const exactKeys = new Set<string>();
+        const looseKeys = new Set<string>();
+        for (const pair of input.fromLocalCli) {
+          if (
+            !pair ||
+            typeof pair !== 'object' ||
+            typeof (pair as { source?: unknown }).source !== 'string' ||
+            typeof (pair as { key?: unknown }).key !== 'string'
+          ) {
+            continue;
+          }
+          const rec = pair as { source: McpImportSource; key: string; sourcePath?: unknown };
+          if (typeof rec.sourcePath === 'string' && rec.sourcePath.trim()) {
+            exactKeys.add(`${rec.source}:${rec.sourcePath.trim()}:${rec.key}`);
+          } else {
+            looseKeys.add(`${rec.source}:${rec.key}`);
+          }
+        }
+        candidates = found.entries.filter((item) => {
+          const exact = `${item.preview.source}:${item.preview.sourcePath ?? ''}:${item.preview.key}`;
+          const loose = `${item.preview.source}:${item.preview.key}`;
+          return exactKeys.has(exact) || looseKeys.has(loose);
+        });
       } else {
         throw new HostError('INVALID_INPUT');
       }

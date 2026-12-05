@@ -396,7 +396,7 @@ export function useMobileComposerKit(params: UseMobileComposerKitParams): Mobile
     const trimmed = draft.trim();
     const slashInvocation = trayContextRefs.length === 0 ? parseSlashInvocation(trimmed, { isGroupChat }) : undefined;
     if (!slashInvocation && !isGroupChat && trimmed.startsWith('/')) {
-      const parsedSkill = parseSlashSkillInvocation(trimmed, availableSlashSkills, { isGroupChat: false });
+      const parsedSkill = parseSlashSkillInvocation(draft, availableSlashSkills, { isGroupChat: false });
       if (parsedSkill) {
         const nextTray: TrayContextRef[] = trayContextRefs.some(
           (entry) => entry.kind === 'skill' && entry.id === parsedSkill.skill.id,
@@ -410,7 +410,8 @@ export function useMobileComposerKit(params: UseMobileComposerKitParams): Mobile
                 label: parsedSkill.skill.name,
               },
             ];
-        const serializedSkill = serializeDraftToWire(parsedSkill.arg, trackedMentions, nextTray);
+        const stripped = removeTriggerRange(draft, trackedMentions, { start: 0, end: parsedSkill.prefixEnd });
+        const serializedSkill = serializeDraftToWire(stripped.text, stripped.tracked, nextTray);
         return {
           wireText: serializedSkill.wireText || `Use the "${parsedSkill.skill.name}" skill for this request.`,
           contextRefs: serializedSkill.contextRefs,

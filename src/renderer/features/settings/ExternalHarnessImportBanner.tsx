@@ -40,7 +40,7 @@ export function ExternalHarnessImportBanner(props: { onNavigate?: () => void }) 
         <Show when={pendingSkillCount() > 0 || pendingMcpCount() > 0}>
           <span class="harness-isolation-links">
             <Show when={pendingSkillCount() > 0}>
-              <button type="button" class="text-link" onClick={() => go('settings/skills')}>
+              <button type="button" class="text-link" onClick={() => go('settings/skills?open=discover')}>
                 {t('desktop.settingsModels.harnessImportSkillsLink', { count: pendingSkillCount() })}
               </button>
             </Show>
@@ -48,7 +48,7 @@ export function ExternalHarnessImportBanner(props: { onNavigate?: () => void }) 
               <span class="muted">·</span>
             </Show>
             <Show when={pendingMcpCount() > 0}>
-              <button type="button" class="text-link" onClick={() => go('settings/mcp')}>
+              <button type="button" class="text-link" onClick={() => go('settings/mcp?open=import-local')}>
                 {t('desktop.settingsModels.harnessImportMcpsLink', { count: pendingMcpCount() })}
               </button>
             </Show>
