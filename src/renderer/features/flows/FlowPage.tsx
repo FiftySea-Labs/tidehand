@@ -195,7 +195,7 @@ export function FlowPage(props: {
   const history = createHostQuery<Run[]>('flows.history', () => ({ flowId: props.flow.id }), true);
   const activeRunId = () => viewedRunId() ?? props.runId;
   const fromHistory = () => history.data()?.find((item) => item.id === activeRunId());
-  const targetRunId = () => activeRunId() ?? history.data()?.[0]?.id;
+  const targetRunId = createMemo(() => activeRunId() ?? history.data()?.[0]?.id);
   const requested = createHostQuery<Run>(
     'runs.get',
     () => (targetRunId() ? { runId: targetRunId() } : undefined),

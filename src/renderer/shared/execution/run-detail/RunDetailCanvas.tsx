@@ -124,10 +124,10 @@ export function RunDetailCanvas(props: {
   }
 
   const runId = createMemo(() => props.run.id);
-  let prevRunId: string | undefined = props.run.id;
-  createEffect(runId, (id) => {
-    if (id === prevRunId) return;
-    prevRunId = id;
+
+  // Reset per-run UI disclosure state only when switching to a different run, not on streaming deltas.
+  createEffect(runId, (nextRunId, prevRunId) => {
+    if (nextRunId === prevRunId) return;
     setCopied(false);
     setMoreOpen(false);
     setTimelineOverride(undefined);
@@ -156,18 +156,18 @@ export function RunDetailCanvas(props: {
     },
   );
 
-  const isActive = () => activeRunStatuses.has(props.run.status);
+  const isActive = createMemo(() => activeRunStatuses.has(props.run.status));
   const isFailed = () => isFailedRunStatus(props.run.status);
   const isFlowRun = () => props.run.request.executor.kind === 'flow';
   const executorId = () => props.run.request.executor.id;
 
   const readingGuide = createConversationNavGuide({
-    sessionKey: () => props.run.id,
+    sessionKey: runId,
     turns: () => [],
     refreshKey: () => `${isActive() ? '1' : '0'}:${props.run.text?.length ?? 0}:${resultEl() ? '1' : '0'}`,
     adapter: createSingleDocumentNavAdapter({
       getElement: () => (isActive() ? null : resultEl()),
-      getDocumentId: () => props.run.id,
+      getDocumentId: runId,
     }),
   });
 
@@ -188,16 +188,16 @@ export function RunDetailCanvas(props: {
       : undefined,
   );
 
-  const artifacts = createHostQuery<Artifact[]>('artifacts.list', () => ({ runId: props.run.id }), true);
+  const artifacts = createHostQuery<Artifact[]>('artifacts.list', () => ({ runId: runId() }), true);
   const receipts = createHostQuery<ToolReceiptRecord[]>(
     'tools.receipts',
-    () => (remote.isRemote() ? undefined : { runId: props.run.id }),
+    () => (remote.isRemote() ? undefined : { runId: runId() }),
     true,
   );
-  const childRuns = createHostQuery<ChildRunSummary[]>('runs.children', () => ({ runId: props.run.id }), true);
+  const childRuns = createHostQuery<ChildRunSummary[]>('runs.children', () => ({ runId: runId() }), true);
   const runLogs = createHostQuery<RunLogsResponse>(
     'diagnostics.queryRunLogs',
-    () => (remote.isRemote() ? undefined : { runId: props.run.id, limit: 100 }),
+    () => (remote.isRemote() ? undefined : { runId: runId(), limit: 100 }),
     true,
   );
 
@@ -206,7 +206,7 @@ export function RunDetailCanvas(props: {
     () => {
       if (isActive()) return undefined;
       if (isFlowRun() && (props.flow?.allowWorkspaceWrite || typeof props.run.result?.changeSetId === 'string')) {
-        return { flowId: executorId(), runId: props.run.id };
+        return { flowId: executorId(), runId: runId() };
       }
       if (!isFlowRun() && props.run.request.target.sessionId && typeof props.run.result?.changeSetId === 'string') {
         return { botId: executorId(), sessionId: props.run.request.target.sessionId };
@@ -216,7 +216,7 @@ export function RunDetailCanvas(props: {
     true,
   );
 
-  const matchingChanges = createMemo(() => (runChanges.data() ?? []).filter((cs) => cs.runId === props.run.id));
+  const matchingChanges = createMemo(() => (runChanges.data() ?? []).filter((cs) => cs.runId === runId()));
 
   const declaredSteps = () => (isFlowRun() ? (historicalDef.data() ?? props.flow)?.steps : undefined);
   const stepResults = () => props.run.result?.stepResults as Record<string, FlowStepExecutionState> | undefined;

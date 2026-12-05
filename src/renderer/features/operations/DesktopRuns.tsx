@@ -243,27 +243,27 @@ export function DesktopRuns(props: { runId?: string; bots: Bot[]; flows: Flow[] 
             }
           >
             <div class="runs-rail-scroll">
-              <For each={visible()}>
+              <For each={visible()} keyed={(run) => run.id}>
                 {(run) => {
-                  const isFlow = () => run.request.executor.kind === 'flow';
-                  const name = () => executorName(run);
+                  const isFlow = () => run().request.executor.kind === 'flow';
+                  const name = () => executorName(run());
                   const dur = () =>
-                    formatCompactDuration(run.startedAt ?? run.createdAt, run.endedAt, run.timing?.durationMs);
-                  const excerpt = () => summarizeRunListExcerpt(run, t, formatErrMessage);
-                  const botRecord = () => (!isFlow() ? botsById().get(run.request.executor.id) : undefined);
-                  const flowRecord = () => (isFlow() ? flowsById().get(run.request.executor.id) : undefined);
-                  const selected = () => activeRunId() === run.id;
+                    formatCompactDuration(run().startedAt ?? run().createdAt, run().endedAt, run().timing?.durationMs);
+                  const excerpt = () => summarizeRunListExcerpt(run(), t, formatErrMessage);
+                  const botRecord = () => (!isFlow() ? botsById().get(run().request.executor.id) : undefined);
+                  const flowRecord = () => (isFlow() ? flowsById().get(run().request.executor.id) : undefined);
+                  const selected = () => activeRunId() === run().id;
 
                   return (
                     <a
-                      data-run-row-id={run.id}
+                      data-run-row-id={run().id}
                       class="runs-rail-row"
-                      href={href(`runs/${run.id}`)}
+                      href={href(`runs/${run().id}`)}
                       aria-current={selected() ? 'true' : undefined}
                       onClick={(e) => {
                         if (!isNarrow() && !e.metaKey && !e.ctrlKey && !e.shiftKey) {
                           e.preventDefault();
-                          selectRun(run.id);
+                          selectRun(run().id);
                         }
                       }}
                     >
@@ -273,8 +273,8 @@ export function DesktopRuns(props: { runId?: string; bots: Bot[]; flows: Flow[] 
                             entity={isFlow() ? 'flow' : 'bot'}
                             config={
                               isFlow()
-                                ? resolveFlowAvatar(flowRecord() ?? { id: run.request.executor.id })
-                                : resolveBotAvatar(botRecord() ?? { id: run.request.executor.id })
+                                ? resolveFlowAvatar(flowRecord() ?? { id: run().request.executor.id })
+                                : resolveBotAvatar(botRecord() ?? { id: run().request.executor.id })
                             }
                             name={name()}
                             size="xs"
@@ -284,10 +284,10 @@ export function DesktopRuns(props: { runId?: string; bots: Bot[]; flows: Flow[] 
                         <Show when={dur()}>{(d) => <span class="runs-rail-row-dur">{d()}</span>}</Show>
                       </span>
                       <span class="runs-rail-row-meta">
-                        <span class={`run-status-dot ${statusDotClass(run.status)}`} />
-                        <Status value={run.status} />
-                        <span>· {formatRunTriggerLabel(run.request.trigger, t)}</span>
-                        <span>· {timestamp(run.createdAt, language())}</span>
+                        <span class={`run-status-dot ${statusDotClass(run().status)}`} />
+                        <Status value={run().status} />
+                        <span>· {formatRunTriggerLabel(run().request.trigger, t)}</span>
+                        <span>· {timestamp(run().createdAt, language())}</span>
                       </span>
                       <Show when={excerpt()}>
                         {(ex) => (
