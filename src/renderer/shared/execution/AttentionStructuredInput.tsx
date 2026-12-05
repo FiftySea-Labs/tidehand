@@ -67,6 +67,8 @@ export function formatAttentionToolLabel(value: unknown, t: DesktopTranslate): s
       return t('desktop.execution.locationRequested');
     case 'request_secret_handoff':
       return t('desktop.execution.saveCredentialToVault');
+    case 'http_request':
+      return t('attention.intent.httpRequest');
     case 'request_mcp_setup':
       return t('desktop.execution.connectMcpServer');
     case 'ssh_manage_host':
@@ -357,7 +359,25 @@ export function AttentionStructuredInput(props: {
             <Show when={typeof props.item.details.scope === 'string'}>
               <span class="muted">{String(props.item.details.scope)}</span>
             </Show>
+            <Show when={props.item.details.botScope === 'current'}>
+              <span class="muted">{t('attention.ui.currentBotOnly')}</span>
+            </Show>
           </div>
+          <Show
+            when={
+              Array.isArray(props.item.details.allowedHosts) &&
+              props.item.details.allowedHosts.some((item) => typeof item === 'string' && Boolean(item.trim()))
+            }
+          >
+            <div class="attention-secret-meta">
+              <span class="muted">{t('attention.ui.allowedHosts')}:</span>
+              <span class="attention-mcp-url">
+                {(props.item.details.allowedHosts as unknown[])
+                  .filter((item): item is string => typeof item === 'string' && Boolean(item.trim()))
+                  .join(', ')}
+              </span>
+            </div>
+          </Show>
           <input
             class="attention-text-input"
             type="password"

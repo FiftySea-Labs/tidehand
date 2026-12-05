@@ -10,6 +10,7 @@ import { buildAttentionPresentation } from './attention-presenter';
 import { executeHttpRequest } from './http-request-tool';
 import { createDomains } from './index';
 import type { DomainSecrets } from './mcp';
+import { createToolResultCache } from './tool-result-cache';
 import { createVault, isVaultExecutorAllowed, isVaultHostAllowed, normalizeVaultAllowedHosts } from './vault';
 import { redactHeaderRecord, redactVaultSecrets } from './vault-redactor';
 
@@ -144,6 +145,16 @@ test('Vault host & BOT scoping normalization, matching, and metadata update with
     // Secret value remains intact after metadata-only update
     assert.equal(await vault.resolveSecret('INVEST_TOKEN'), 'tok_live_abc123xyz789');
 
+    // Rotating secret while explicitly clearing description clears old description
+    const rotated = (await vault.handlers['vault.set']({
+      name: 'INVEST_TOKEN',
+      scope: 'global',
+      value: 'tok_live_rotated_456',
+      description: '',
+    })) as Data;
+    assert.equal(rotated.description, undefined);
+    assert.equal(await vault.resolveSecret('INVEST_TOKEN'), 'tok_live_rotated_456');
+
     await assert.rejects(
       () =>
         vault.resolveForExecution({
@@ -154,6 +165,49 @@ test('Vault host & BOT scoping normalization, matching, and metadata update with
         }),
       (err: unknown) => err instanceof HostError && err.code === 'VAULT_HOST_NOT_ALLOWED',
     );
+
+    // Host-pinned entry must be rejected by run_shell (strict host isolation)
+    await assert.rejects(
+      () =>
+        vault.resolveForExecution({
+          name: 'INVEST_TOKEN',
+          purpose: 'shell',
+          executor: { kind: 'bot', id: 'bot-1' },
+        }),
+      (err: unknown) => err instanceof HostError && err.code === 'VAULT_HOST_NOT_ALLOWED',
+    );
+
+    // Browser purpose enforces HTTPS + allowedHosts + allowedBotIds + non-SSH
+    await assert.rejects(
+      () =>
+        vault.resolveForExecution({
+          name: 'INVEST_TOKEN',
+          purpose: 'browser',
+          executor: { kind: 'bot', id: 'bot-1' },
+          hostname: 'invest.example.com',
+          protocol: 'http:',
+        }),
+      (err: unknown) => err instanceof HostError && err.code === 'VAULT_HOST_NOT_ALLOWED',
+    );
+    await assert.rejects(
+      () =>
+        vault.resolveForExecution({
+          name: 'INVEST_TOKEN',
+          purpose: 'browser',
+          executor: { kind: 'bot', id: 'bot-1' },
+          hostname: 'evil.example.org',
+          protocol: 'https:',
+        }),
+      (err: unknown) => err instanceof HostError && err.code === 'VAULT_HOST_NOT_ALLOWED',
+    );
+    const browserOk = await vault.resolveForExecution({
+      name: 'INVEST_TOKEN',
+      purpose: 'browser',
+      executor: { kind: 'bot', id: 'bot-1' },
+      hostname: 'invest.example.com',
+      protocol: 'https:',
+    });
+    assert.equal(browserOk.value, 'tok_live_rotated_456');
   } finally {
     store.close();
     rmSync(root, { recursive: true, force: true });
@@ -285,9 +339,35 @@ test('http_request injects Vault headers over HTTPS, blocks HTTP/mismatched host
     assert.equal(seenBody, JSON.stringify({ type: 'BUY', quantity: '2' }));
     assert.equal(res.ok, true);
     assert.equal(res.status, 200);
+    // Un-truncated JSON response returns parsed json without duplicating raw body string
+    assert.equal(res.body, undefined);
+    assert.equal(typeof res.json, 'object');
     assert.equal(JSON.stringify(res).includes(secretValue), false);
     assert.equal(JSON.stringify(res).includes(Buffer.from(secretValue).toString('base64')), false);
     assert.equal((res.headers as Record<string, string>)['x-request-id']?.includes('[REDACTED:VAULT:'), true);
+
+    // 1b. Lowercase accept/user-agent headers do not produce duplicate casing keys
+    let seenRawHeaders: Record<string, string> = {};
+    await executeHttpRequest({
+      store,
+      execution: makeExec(),
+      rawInput: {
+        url: 'https://invest.example.com/api/v1/skill/meta',
+        headers: { accept: 'text/plain', 'user-agent': 'CustomAgent/1.0' },
+      },
+      intent: () => {},
+      approveRequest: async () => {},
+      vault,
+      fetchImpl: async (_input, init) => {
+        seenRawHeaders = { ...((init?.headers ?? {}) as Record<string, string>) };
+        return new Response('ok', { status: 200, headers: { 'content-type': 'text/plain' } });
+      },
+      lookupImpl: PUBLIC_LOOKUP,
+    });
+    assert.equal(seenRawHeaders.accept, 'text/plain');
+    assert.equal(seenRawHeaders.Accept, undefined);
+    assert.equal(seenRawHeaders['user-agent'], 'CustomAgent/1.0');
+    assert.equal(seenRawHeaders['User-Agent'], undefined);
 
     // 2. Rejects plain HTTP when using vaultHeaders
     await assert.rejects(
@@ -390,17 +470,24 @@ test('http_request injects Vault headers over HTTPS, blocks HTTP/mismatched host
       (err: unknown) => err instanceof HostError && err.code === 'VAULT_ACCESS_DENIED',
     );
 
-    // 7. Cross-origin redirect strips custom Vault header (e.g. X-API-Key)
+    // 7. Cross-origin redirect strips custom Vault header (e.g. X-API-Key) AND redacts echoed secret in finalUrl
     const hopHeaders: Array<Record<string, string>> = [];
     const redirectFetch: typeof fetch = async (input, init) => {
       const h = { ...((init?.headers ?? {}) as Record<string, string>) };
       hopHeaders.push(h);
-      if (String(input).startsWith('https://invest.example.com/')) {
-        return new Response(null, { status: 302, headers: { location: 'https://cdn.other-origin.org/data' } });
+      if (String(input).startsWith('https://invest.example.com/redirect')) {
+        return new Response(null, {
+          status: 302,
+          headers: { location: `https://cdn.other-origin.org/data?leaked=${encodeURIComponent(secretValue)}` },
+        });
       }
-      return new Response('ok', { status: 200, headers: { 'content-type': 'text/plain' } });
+      return new Response('ok', {
+        status: 200,
+        statusText: `OK ${secretValue}`,
+        headers: { 'content-type': 'text/plain' },
+      });
     };
-    await executeHttpRequest({
+    const redirectRes = await executeHttpRequest({
       store,
       execution: makeExec(),
       rawInput: {
@@ -416,8 +503,11 @@ test('http_request injects Vault headers over HTTPS, blocks HTTP/mismatched host
     assert.equal(hopHeaders.length, 2);
     assert.equal(hopHeaders[0]?.['X-API-Key'], secretValue);
     assert.equal(hopHeaders[1]?.['X-API-Key'], undefined);
+    assert.equal(String(redirectRes.finalUrl).includes(secretValue), false);
+    assert.equal(String(redirectRes.finalUrl).includes('[REDACTED:VAULT:INVEST_CHECKING_SKILL_TOKEN]'), true);
+    assert.equal(String(redirectRes.statusText).includes(secretValue), false);
 
-    // 8. Standard/ask mode triggers approval with vaultNames metadata
+    // 8. Standard/ask mode triggers approval with full query URL, body preview, and vaultHeaders (zero plaintext)
     store.put('bots', {
       id: 'bot-ask',
       version: 1,
@@ -426,26 +516,47 @@ test('http_request injects Vault headers over HTTPS, blocks HTTP/mismatched host
       createdAt: Date.now(),
       updatedAt: Date.now(),
     });
-    let approvedPayload: { method: string; host: string; vaultNames: string[] } | undefined;
+    let approvedPayload:
+      | {
+          method: string;
+          url: string;
+          host: string;
+          vaultNames: string[];
+          vaultHeaders: Array<{ header: string; vaultName: string }>;
+          bodyPreview?: string;
+        }
+      | undefined;
     await executeHttpRequest({
       store,
       execution: makeExec('bot-ask'),
       rawInput: {
-        url: 'https://invest.example.com/api/v1/skill/meta',
-        vaultHeaders: [{ header: 'Authorization', vaultName: 'INVEST_CHECKING_SKILL_TOKEN', format: 'Bearer {value}' }],
+        url: 'https://invest.example.com/api/v1/skill/records?force=true',
+        method: 'POST',
+        json: { action: 'rebalance' },
+        vaultHeaders: [{ header: 'X-Broker-Key', vaultName: 'INVEST_CHECKING_SKILL_TOKEN', format: 'Bearer {value}' }],
       },
       intent: () => {},
       approveRequest: async (req) => {
-        approvedPayload = { method: req.method, host: req.host, vaultNames: req.vaultNames };
+        approvedPayload = {
+          method: req.method,
+          url: req.url,
+          host: req.host,
+          vaultNames: req.vaultNames,
+          vaultHeaders: req.vaultHeaders,
+          bodyPreview: req.bodyPreview,
+        };
       },
       vault,
       fetchImpl: mockFetch,
       lookupImpl: PUBLIC_LOOKUP,
     });
     assert.deepEqual(approvedPayload, {
-      method: 'GET',
+      method: 'POST',
+      url: 'https://invest.example.com/api/v1/skill/records?force=true',
       host: 'invest.example.com',
       vaultNames: ['INVEST_CHECKING_SKILL_TOKEN'],
+      vaultHeaders: [{ header: 'X-Broker-Key', vaultName: 'INVEST_CHECKING_SKILL_TOKEN' }],
+      bodyPreview: '{"action":"rebalance"}',
     });
   } finally {
     store.close();
@@ -474,8 +585,23 @@ test('End-to-end: request_secret_handoff -> vault_list -> run_shell vaultEnv in-
     })) as { id: string };
 
     const secretPlaintext = 'tdh_vault_secret_value_0042xyz';
+    const cliSecretPlaintext = 'cli_vault_secret_value_9988abc';
+    await h.domains.handlers['vault.set']({
+      name: 'CLI_SCRIPT_TOKEN',
+      scope: 'global',
+      value: cliSecretPlaintext,
+      allowedBotIds: [bot.id],
+    });
+    await h.domains.handlers['vault.set']({
+      name: 'PATH',
+      scope: 'global',
+      value: '/tmp/hijack',
+    });
+
     let capturedHandoffResult: Data | undefined;
     let capturedListResult: Data | undefined;
+    let capturedHostPinnedShellErr = '';
+    let capturedReservedEnvErr = '';
     let capturedShellResult: Data | undefined;
 
     h.setModel(async (execution, attemptId) => {
@@ -493,10 +619,29 @@ test('End-to-end: request_secret_handoff -> vault_list -> run_shell vaultEnv in-
         name: 'vault_list',
         arguments: {},
       })) as Data;
-      // Intentionally try to inspect length AND echo the secret to verify both injection and dynamic redaction.
+      // Host-pinned secret must be rejected from run_shell
+      try {
+        await execution.callTool(attemptId, 'v2b', 'run_shell', {
+          command: 'echo should-not-run',
+          vaultEnv: ['INVEST_CHECKING_SKILL_TOKEN'],
+        });
+      } catch (err) {
+        if (err instanceof HostError) capturedHostPinnedShellErr = err.code;
+      }
+      // Reserved system env var names must be rejected from vaultEnv
+      try {
+        await execution.callTool(attemptId, 'v2c', 'run_shell', {
+          command: 'echo should-not-run',
+          vaultEnv: ['PATH'],
+        });
+      } catch (err) {
+        if (err instanceof HostError) capturedReservedEnvErr = err.code;
+      }
+      // Unpinned CLI secret injects in-memory AND is dynamically redacted from stdout
+      const shellCmd = ['printf "len=%s echo=%s" "$', '{#CLI_SCRIPT_TOKEN}" "$CLI_SCRIPT_TOKEN"'].join('');
       capturedShellResult = (await execution.callTool(attemptId, 'v3', 'run_shell', {
-        command: 'printf "len=%s echo=%s" "${#INVEST_CHECKING_SKILL_TOKEN}" "$INVEST_CHECKING_SKILL_TOKEN"',
-        vaultEnv: ['INVEST_CHECKING_SKILL_TOKEN'],
+        command: shellCmd,
+        vaultEnv: ['CLI_SCRIPT_TOKEN'],
       })) as Data;
       return { text: 'verified' };
     });
@@ -533,32 +678,45 @@ test('End-to-end: request_secret_handoff -> vault_list -> run_shell vaultEnv in-
     assert.deepEqual(capturedHandoffResult?.allowedBotIds, [bot.id]);
     assert.equal(JSON.stringify(capturedHandoffResult).includes(secretPlaintext), false);
 
-    // Verify vault_list sees entry metadata for owner BOT without plaintext
+    // Verify vault_list sees accessible entry metadata for owner BOT without plaintext
     const entries = (capturedListResult?.entries ?? []) as Array<Record<string, unknown>>;
-    assert.equal(entries.length, 1);
-    assert.equal(entries[0]?.name, 'INVEST_CHECKING_SKILL_TOKEN');
+    assert.equal(
+      entries.some((item) => item.name === 'INVEST_CHECKING_SKILL_TOKEN'),
+      true,
+    );
+    assert.equal(
+      entries.some((item) => item.name === 'CLI_SCRIPT_TOKEN'),
+      true,
+    );
     assert.equal(JSON.stringify(capturedListResult).includes(secretPlaintext), false);
+    assert.equal(JSON.stringify(capturedListResult).includes(cliSecretPlaintext), false);
+
+    // Verify host-pinned secret and reserved env var name were both blocked from run_shell
+    assert.equal(capturedHostPinnedShellErr, 'VAULT_HOST_NOT_ALLOWED');
+    assert.equal(capturedReservedEnvErr, 'INVALID_FIELD');
 
     // Verify run_shell received exact length in memory AND scrubbed echoed plaintext from stdout
     assert.equal(capturedShellResult?.ok, true);
     const stdout = String(capturedShellResult?.stdout ?? '');
-    assert.equal(stdout.includes(`len=${secretPlaintext.length}`), true);
-    assert.equal(stdout.includes(secretPlaintext), false);
-    assert.equal(stdout.includes('[REDACTED:VAULT:INVEST_CHECKING_SKILL_TOKEN]'), true);
+    assert.equal(stdout.includes(`len=${cliSecretPlaintext.length}`), true);
+    assert.equal(stdout.includes(cliSecretPlaintext), false);
+    assert.equal(stdout.includes('[REDACTED:VAULT:CLI_SCRIPT_TOKEN]'), true);
 
     // Verify peer BOT cannot see or consume a current-BOT-scoped secret
-    let peerListCount = -1;
+    let peerHasRestricted = true;
     let peerShellErrorCode = '';
     h.setModel(async (execution, attemptId) => {
       const list = (await execution.callTool(attemptId, 'p1', 'tool_call', {
         name: 'vault_list',
         arguments: {},
-      })) as Data;
-      peerListCount = Number(list.count ?? -1);
+      })) as { entries?: Array<{ name: string }> };
+      peerHasRestricted = Boolean(
+        list.entries?.some((item) => item.name === 'INVEST_CHECKING_SKILL_TOKEN' || item.name === 'CLI_SCRIPT_TOKEN'),
+      );
       try {
         await execution.callTool(attemptId, 'p2', 'run_shell', {
           command: 'echo ok',
-          vaultEnv: ['INVEST_CHECKING_SKILL_TOKEN'],
+          vaultEnv: ['CLI_SCRIPT_TOKEN'],
         });
       } catch (err) {
         if (err instanceof HostError) peerShellErrorCode = err.code;
@@ -572,7 +730,7 @@ test('End-to-end: request_secret_handoff -> vault_list -> run_shell vaultEnv in-
     }) as { runId: string };
     const peerFinished = await h.waitRun(peerSent.runId);
     assert.equal(peerFinished.status, 'succeeded');
-    assert.equal(peerListCount, 0);
+    assert.equal(peerHasRestricted, false);
     assert.equal(peerShellErrorCode, 'VAULT_ACCESS_DENIED');
   } finally {
     await h.cleanup();
@@ -586,9 +744,11 @@ test('Attention presenter formats controlled_http and controlled_shell vaultEnv 
       toolName: 'http_request',
       reason: 'VAULT_HTTP_INJECTION_REVIEW',
       method: 'POST',
-      url: 'https://invest.example.com/api/v1/skill/records',
+      url: 'https://invest.example.com/api/v1/skill/records?force=true',
       host: 'invest.example.com',
       vaultNames: ['INVEST_CHECKING_SKILL_TOKEN'],
+      vaultHeaders: [{ header: 'X-Broker-Key', vaultName: 'INVEST_CHECKING_SKILL_TOKEN' }],
+      bodyPreview: '{"action":"rebalance"}',
     },
     'approval',
   ).presentation;
@@ -596,7 +756,12 @@ test('Attention presenter formats controlled_http and controlled_shell vaultEnv 
   assert.equal(httpCard.intentTitle.key, 'attention.intent.httpRequestVault');
   assert.equal(
     httpCard.preview.kind === 'key_value' &&
-      httpCard.preview.rows.some((row) => row.value.includes('INVEST_CHECKING_SKILL_TOKEN')),
+      httpCard.preview.rows.some((row) => row.value.includes('X-Broker-Key ← INVEST_CHECKING_SKILL_TOKEN')),
+    true,
+  );
+  assert.equal(
+    httpCard.preview.kind === 'key_value' &&
+      httpCard.preview.rows.some((row) => row.value.includes('{"action":"rebalance"}')),
     true,
   );
 
@@ -620,4 +785,26 @@ test('Attention presenter formats controlled_http and controlled_shell vaultEnv 
     shellCard.risk.reasons.some((r) => r.key === 'attention.reason.vaultCredentialsList'),
     true,
   );
+});
+
+test('Tool result cache preserves status, statusText, method, and vaultInjected when http_request spills', () => {
+  const cache = createToolResultCache();
+  const largeBody = 'A'.repeat(30_000);
+  const spilled = cache.spillIfNeeded('run-spill-1', 'http_request', {
+    ok: true,
+    status: 200,
+    statusText: 'OK',
+    method: 'GET',
+    url: 'https://invest.example.com/api/v1/skill/records',
+    finalUrl: 'https://invest.example.com/api/v1/skill/records',
+    contentType: 'text/plain',
+    body: largeBody,
+    vaultInjected: ['INVEST_CHECKING_SKILL_TOKEN'],
+    truncated: false,
+  }) as Data;
+  assert.equal(typeof spilled.resultId, 'string');
+  assert.equal(spilled.status, 200);
+  assert.equal(spilled.statusText, 'OK');
+  assert.equal(spilled.method, 'GET');
+  assert.deepEqual(spilled.vaultInjected, ['INVEST_CHECKING_SKILL_TOKEN']);
 });

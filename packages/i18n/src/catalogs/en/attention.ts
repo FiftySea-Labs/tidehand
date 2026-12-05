@@ -184,6 +184,7 @@ export const enAttention = {
   'attention.ui.requestedBy': 'From {name}',
   'attention.ui.kvTarget': 'Target',
   'attention.ui.vaultCredentials': 'Vault credentials',
+  'attention.ui.requestBody': 'Request body',
   'attention.ui.allowedHosts': 'Allowed hosts',
   'attention.ui.accessScope': 'Access',
   'attention.ui.currentBotOnly': 'Current BOT only',

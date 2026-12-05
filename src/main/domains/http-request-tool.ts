@@ -137,6 +137,8 @@ export interface HttpRequestApprovalRequest {
   path: string;
   isMutating: boolean;
   vaultNames: string[];
+  vaultHeaders: Array<{ header: string; vaultName: string }>;
+  bodyPreview?: string;
 }
 
 export interface ExecuteHttpRequestDeps {
@@ -223,10 +225,7 @@ export async function executeHttpRequest(deps: ExecuteHttpRequestDeps): Promise<
     }
   }
 
-  const mergedHeaders: Record<string, string> = {
-    Accept: 'application/json, text/plain;q=0.9, text/markdown;q=0.8, */*;q=0.1',
-    'User-Agent': 'TideHand/1.0 (+https://github.com/FiftySea-Labs/tidehand)',
-  };
+  const mergedHeaders: Record<string, string> = {};
   const usedHeaderNames = new Set<string>();
 
   if (args.headers) {
@@ -255,6 +254,12 @@ export async function executeHttpRequest(deps: ExecuteHttpRequestDeps): Promise<
       usedHeaderNames.add(lower);
       mergedHeaders[key] = sanitizeHeaderValue(key, rawValue);
     }
+  }
+  if (!usedHeaderNames.has('accept')) {
+    mergedHeaders.Accept = 'application/json, text/plain;q=0.9, text/markdown;q=0.8, */*;q=0.1';
+  }
+  if (!usedHeaderNames.has('user-agent')) {
+    mergedHeaders['User-Agent'] = 'TideHand/1.0 (+https://github.com/FiftySea-Labs/tidehand)';
   }
 
   let bodyText: string | undefined;
@@ -285,6 +290,7 @@ export async function executeHttpRequest(deps: ExecuteHttpRequestDeps): Promise<
 
   const vaultHeaderNames: string[] = [];
   const vaultNames: string[] = [];
+  const vaultHeaderBindings: Array<{ header: string; vaultName: string }> = [];
   const resolvedSecrets: RedactableVaultSecret[] = [];
   const injectedHeaderEntries: Array<{ header: string; value: string }> = [];
 
@@ -333,6 +339,7 @@ export async function executeHttpRequest(deps: ExecuteHttpRequestDeps): Promise<
 
     usedHeaderNames.add(lower);
     vaultHeaderNames.push(headerKey);
+    vaultHeaderBindings.push({ header: headerKey, vaultName: resolved.entry.name });
     if (!vaultNames.includes(resolved.entry.name)) {
       vaultNames.push(resolved.entry.name);
     }
@@ -345,13 +352,23 @@ export async function executeHttpRequest(deps: ExecuteHttpRequestDeps): Promise<
   const mustApprove = isGroupChannel ? true : (isMutating || usesVault) && !trustedOwnerBypass;
 
   if (mustApprove) {
+    const safeDisplayUrl = redactVaultSecrets(
+      `${parsedUrl.origin}${parsedUrl.pathname}${parsedUrl.search}`,
+      resolvedSecrets,
+    );
+    const bodyPreview =
+      bodyText !== undefined
+        ? redactVaultSecrets(bodyText.length > 4096 ? `${bodyText.slice(0, 4096)}…` : bodyText, resolvedSecrets)
+        : undefined;
     await approveRequest({
       method,
-      url: `${parsedUrl.origin}${parsedUrl.pathname}`,
+      url: safeDisplayUrl,
       host: parsedUrl.hostname,
-      path: parsedUrl.pathname || '/',
+      path: `${parsedUrl.pathname || '/'}${parsedUrl.search}`,
       isMutating,
       vaultNames,
+      vaultHeaders: vaultHeaderBindings,
+      ...(bodyPreview !== undefined ? { bodyPreview } : {}),
     });
   }
 
@@ -396,18 +413,21 @@ export async function executeHttpRequest(deps: ExecuteHttpRequestDeps): Promise<
   const charTruncated = scrubbedText.length > maxChars;
   const bodyOut = charTruncated ? scrubbedText.slice(0, maxChars) : scrubbedText;
   const safeHeaders = collectSafeResponseHeaders(response.headers, resolvedSecrets);
+  const safeRequestUrl = redactVaultSecrets(args.url, resolvedSecrets);
+  const safeFinalUrl = redactVaultSecrets(finalUrl, resolvedSecrets);
+  const safeStatusText = redactVaultSecrets(response.statusText, resolvedSecrets);
+  const returnParsedJson = parsedJson !== undefined && !charTruncated;
 
   return {
     ok: response.ok,
     status: response.status,
-    statusText: response.statusText,
+    statusText: safeStatusText,
     method,
-    url: args.url,
-    finalUrl,
+    url: safeRequestUrl,
+    finalUrl: safeFinalUrl,
     contentType: lowerMime || 'text/plain',
     headers: safeHeaders,
-    body: bodyOut,
-    ...(parsedJson !== undefined && !charTruncated ? { json: parsedJson } : {}),
+    ...(returnParsedJson ? { json: parsedJson } : { body: bodyOut }),
     truncated: bodyBytesTruncated || charTruncated,
     ...(vaultNames.length > 0 ? { vaultInjected: vaultNames } : {}),
   };

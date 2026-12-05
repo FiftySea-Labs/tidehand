@@ -21,6 +21,7 @@ export const zhCNDesktopSettingsGeneral = defineTranslation(enDesktopSettingsGen
   'desktop.settingsGeneral.vaultBotAccess': '可用助手范围',
   'desktop.settingsGeneral.vaultAllBots': '全部助手',
   'desktop.settingsGeneral.vaultRestrictedBots': '限 {count} 个助手',
+  'desktop.settingsGeneral.vaultDeletedBot': '已删除助手（{id}）',
   'desktop.settingsGeneral.vaultRotateValueOptional': '更新密钥内容（留空则不改）',
   'desktop.settingsGeneral.allowsTheDisplayToDim': '仅在助手或流程执行期间阻止系统休眠，屏幕仍可正常熄屏锁屏。',
   'desktop.settingsGeneral.apiKeyStoredInMacos': 'API Key（加密存系统钥匙串）',

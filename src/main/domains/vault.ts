@@ -5,7 +5,7 @@ import type { DomainSecrets } from './mcp';
 import { isLocalHostname } from './net-guard';
 
 export type VaultScope = 'global' | 'mcp' | 'webhook' | 'ssh' | 'custom';
-export type VaultExecutionPurpose = 'http' | 'shell';
+export type VaultExecutionPurpose = 'http' | 'shell' | 'browser';
 
 export interface VaultExecutorRef {
   kind: 'bot' | 'flow';
@@ -167,7 +167,7 @@ export function isVaultExecutorAllowed(
   executor?: VaultExecutorRef,
 ): boolean {
   if (!entry.allowedBotIds || entry.allowedBotIds.length === 0) return true;
-  if (!executor || executor.kind !== 'bot') return false;
+  if (executor?.kind !== 'bot') return false;
   return entry.allowedBotIds.includes(executor.id);
 }
 
@@ -222,6 +222,7 @@ export function createVault(store: Store, secrets: DomainSecrets | undefined) {
     purpose: VaultExecutionPurpose;
     executor?: VaultExecutorRef;
     hostname?: string;
+    protocol?: string;
   }): Promise<{ entry: VaultPublicEntry; value: string }> {
     if (!secrets) {
       throw new HostError('VAULT_SECRET_STORE_UNAVAILABLE', { name: params.name });
@@ -242,6 +243,24 @@ export function createVault(store: Store, secrets: DomainSecrets | undefined) {
         name: row.name,
         reason: 'This Vault credential is restricted to specific BOTs.',
       });
+    }
+    if (params.purpose === 'shell' && row.allowedHosts?.length) {
+      throw new HostError('VAULT_HOST_NOT_ALLOWED', {
+        name: row.name,
+        allowedHosts: row.allowedHosts,
+        reason:
+          'This Vault credential is pinned to specific HTTPS hosts and cannot be injected into run_shell. Use http_request instead, or clear allowedHosts in Settings for CLI use.',
+      });
+    }
+    if (params.purpose === 'browser' && row.allowedHosts?.length) {
+      const isHttpsPage = params.protocol === 'https:';
+      if (!isHttpsPage || !params.hostname || !isVaultHostAllowed(row, params.hostname)) {
+        throw new HostError('VAULT_HOST_NOT_ALLOWED', {
+          name: row.name,
+          host: params.hostname ?? '',
+          allowedHosts: row.allowedHosts,
+        });
+      }
     }
     if (params.purpose === 'http' && params.hostname && !isVaultHostAllowed(row, params.hostname)) {
       throw new HostError('VAULT_HOST_NOT_ALLOWED', {
@@ -282,9 +301,10 @@ export function createVault(store: Store, secrets: DomainSecrets | undefined) {
         throw new HostError('INVALID_FIELD', { field: 'scope' });
       }
       const scope = rawScope as VaultScope;
-      const description = optionalText(input.description, 'description', 240);
-
       const existing = findByName(name);
+      const hasDescription = Object.hasOwn(input, 'description');
+      const description = hasDescription ? optionalText(input.description, 'description', 240) : existing?.description;
+
       const hasAllowedHosts = Object.hasOwn(input, 'allowedHosts');
       const hasAllowedBotIds = Object.hasOwn(input, 'allowedBotIds');
       const allowedHosts = hasAllowedHosts ? normalizeVaultAllowedHosts(input.allowedHosts) : existing?.allowedHosts;
@@ -301,11 +321,7 @@ export function createVault(store: Store, secrets: DomainSecrets | undefined) {
         version: (existing?.version ?? 0) + 1,
         name,
         scope,
-        ...(description !== undefined
-          ? { description }
-          : existing?.description
-            ? { description: existing.description }
-            : {}),
+        ...(description ? { description } : {}),
         ...(allowedHosts?.length ? { allowedHosts } : {}),
         ...(allowedBotIds?.length ? { allowedBotIds } : {}),
         secretRef,

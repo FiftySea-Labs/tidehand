@@ -257,7 +257,7 @@ import {
   resolveAuthorizedFileForExport,
 } from './attach-file-tool';
 import { createToolResultCache, READ_TOOL_RESULT_SPEC } from './tool-result-cache';
-import type { Vault } from './vault';
+import { isVaultExecutorAllowed, type Vault } from './vault';
 import {
   executeScheduleTool,
   SCHEDULE_TOOL_NAMES,
@@ -697,6 +697,7 @@ const LARGE_LIFECYCLE_TOOLS = new Set([
   UPDATE_BOT_SPEC.name,
   CREATE_SKILL_SPEC.name,
   UPDATE_SKILL_SPEC.name,
+  HTTP_REQUEST_SPEC.name,
   'create_flow',
   UPDATE_FLOW_SPEC.name,
   DOCS_MAKE_XLSX_SPEC.name,
@@ -2538,7 +2539,8 @@ export function createTools(
             {
               method: req.method,
               url: req.url,
-              ...(usesVault ? { vaultNames: req.vaultNames } : {}),
+              ...(usesVault ? { vaultNames: req.vaultNames, vaultHeaders: req.vaultHeaders } : {}),
+              ...(req.bodyPreview !== undefined ? { bodyPreview: req.bodyPreview } : {}),
             },
             undefined,
             {
@@ -2557,7 +2559,8 @@ export function createTools(
                 host: req.host,
                 path: req.path,
                 isMutating: req.isMutating,
-                ...(usesVault ? { vaultNames: req.vaultNames } : {}),
+                ...(usesVault ? { vaultNames: req.vaultNames, vaultHeaders: req.vaultHeaders } : {}),
+                ...(req.bodyPreview !== undefined ? { bodyPreview: req.bodyPreview } : {}),
               },
             },
           );
@@ -3195,7 +3198,19 @@ export function createTools(
         dataRoot: extras?.dataRoot,
         capabilities: extras?.getEngineeringCapabilities?.(),
         commandRunner: extras?.engineeringCommandRunner,
-        resolveVaultSecret: extras?.vault ? (vaultName) => extras.vault!.resolveSecret(vaultName) : undefined,
+        resolveVaultSecret: extras?.vault
+          ? async (vaultName) => {
+              const meta = extras.vault!.getEntryMeta(vaultName);
+              if (!meta) return undefined;
+              if (!isVaultExecutorAllowed(meta, execution.run.request.executor)) {
+                throw new HostError('VAULT_ACCESS_DENIED', {
+                  name: meta.name,
+                  reason: 'This Vault credential is restricted to specific BOTs.',
+                });
+              }
+              return extras.vault!.resolveSecret(vaultName);
+            }
+          : undefined,
         getVaultEntryMeta: extras?.vault ? (vaultName) => extras.vault!.getEntryMeta(vaultName) : undefined,
         approve: async (toolName, previewPayload, options) => {
           await approve(execution, toolName, previewPayload, undefined, options);
@@ -3665,13 +3680,34 @@ export function createTools(
                 ).realPath,
             ),
           ),
-        resolveVaultSecret: async (vaultName) => {
+        resolveVaultSecret: async (vaultName, pageUrl) => {
           if (!extras?.vault) return undefined;
-          const meta = extras.vault.getEntryMeta(vaultName);
-          if (!meta) return undefined;
-          const value = await extras.vault.resolveSecret(vaultName);
-          if (value === undefined) return undefined;
-          return { value, maskedHint: meta.maskedHint };
+          if (nonOwnerRun || isGroupChannel) {
+            throw new HostError('VAULT_ACCESS_DENIED', {
+              name: vaultName,
+              reason: 'Vault credentials are unavailable in non-owner or external group runs.',
+            });
+          }
+          let hostname: string | undefined;
+          let protocol: string | undefined;
+          if (typeof pageUrl === 'string' && pageUrl.trim()) {
+            try {
+              const parsed = new URL(pageUrl);
+              hostname = parsed.hostname;
+              protocol = parsed.protocol;
+            } catch {
+              hostname = undefined;
+              protocol = undefined;
+            }
+          }
+          const resolved = await extras.vault.resolveForExecution({
+            name: vaultName,
+            purpose: 'browser',
+            executor: execution.run.request.executor,
+            hostname,
+            protocol,
+          });
+          return { value: resolved.value, maskedHint: resolved.entry.maskedHint };
         },
         ...(!unattended
           ? {

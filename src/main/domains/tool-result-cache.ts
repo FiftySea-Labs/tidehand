@@ -53,6 +53,10 @@ const PRESERVED_META_KEYS = [
   'signals',
   'secretTaintActive',
   'contentType',
+  'status',
+  'statusText',
+  'method',
+  'vaultInjected',
   'attachmentId',
   'ok',
   'cwd',
@@ -103,6 +107,9 @@ function serializeForSpill(result: unknown): string {
     }
     if (typeof record.text === 'string' && Buffer.byteLength(record.text, 'utf8') > TOOL_RESULT_OVERFLOW_BYTES * 0.7) {
       return record.text;
+    }
+    if (typeof record.body === 'string' && Buffer.byteLength(record.body, 'utf8') > TOOL_RESULT_OVERFLOW_BYTES * 0.7) {
+      return record.body;
     }
     if (
       typeof record.content === 'string' &&

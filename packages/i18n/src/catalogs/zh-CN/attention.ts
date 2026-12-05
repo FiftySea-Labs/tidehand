@@ -177,6 +177,7 @@ export const zhCNAttention = {
   'attention.ui.requestedBy': '来自 {name}',
   'attention.ui.kvTarget': '目标',
   'attention.ui.vaultCredentials': '注入凭据',
+  'attention.ui.requestBody': '请求正文',
   'attention.ui.allowedHosts': '允许域名',
   'attention.ui.accessScope': '访问范围',
   'attention.ui.currentBotOnly': '仅当前助手',

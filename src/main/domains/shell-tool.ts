@@ -19,6 +19,36 @@ const DEFAULT_SHELL_TIMEOUT_MS = 30_000;
 const MAX_SHELL_TIMEOUT_MS = 120_000;
 const MAX_STREAM_BYTES = 32 * 1024;
 const SAFE_ENV_VAR_NAME_RE = /^[A-Za-z_][A-Za-z0-9_]{1,95}$/;
+const RESERVED_SHELL_ENV_NAMES = new Set([
+  'PATH',
+  'HOME',
+  'TMPDIR',
+  'PWD',
+  'SHELL',
+  'IFS',
+  'ENV',
+  'BASH_ENV',
+  'ZDOTDIR',
+  'CDPATH',
+  'GLOBIGNORE',
+  'NODE_OPTIONS',
+  'HTTP_PROXY',
+  'HTTPS_PROXY',
+  'ALL_PROXY',
+  'NO_PROXY',
+  'LANG',
+  'LC_ALL',
+  'TERM',
+  'CI',
+  'NO_COLOR',
+]);
+const RESERVED_SHELL_ENV_PREFIXES = ['LD_', 'DYLD_', 'PYTHON', 'PERL', 'RUBY', 'NODE_'] as const;
+
+function isReservedShellEnvName(name: string): boolean {
+  const upper = name.toUpperCase();
+  if (RESERVED_SHELL_ENV_NAMES.has(upper)) return true;
+  return RESERVED_SHELL_ENV_PREFIXES.some((prefix) => upper.startsWith(prefix));
+}
 
 export const runShellSchema = z.strictObject({
   command: z.string().trim().min(1).max(4000).describe('Shell command.'),
@@ -201,10 +231,10 @@ export async function executeRunShell(
       throw new HostError('VAULT_SECRET_STORE_UNAVAILABLE');
     }
     for (const envName of requestedVaultEnv) {
-      if (!SAFE_ENV_VAR_NAME_RE.test(envName)) {
+      if (!SAFE_ENV_VAR_NAME_RE.test(envName) || isReservedShellEnvName(envName)) {
         throw new HostError('INVALID_FIELD', {
           field: 'vaultEnv',
-          reason: `Vault entry "${envName}" is not a valid environment variable name.`,
+          reason: `Vault entry "${envName}" is not permitted as a shell environment variable name.`,
         });
       }
       const resolved = await vault.resolveForExecution({

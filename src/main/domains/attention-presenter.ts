@@ -574,6 +574,16 @@ export function buildAttentionPresentation(
     const vaultNames = Array.isArray(details.vaultNames)
       ? details.vaultNames.filter((item): item is string => typeof item === 'string' && Boolean(item.trim()))
       : [];
+    const vaultHeaders = Array.isArray(details.vaultHeaders)
+      ? details.vaultHeaders.filter(
+          (item): item is { header: string; vaultName: string } =>
+            Boolean(item) &&
+            typeof item === 'object' &&
+            typeof (item as Record<string, unknown>).header === 'string' &&
+            typeof (item as Record<string, unknown>).vaultName === 'string',
+        )
+      : [];
+    const bodyPreview = asString(details.bodyPreview) ?? asString(args?.bodyPreview);
     intentTitle =
       vaultNames.length > 0
         ? loc('attention.intent.httpRequestVault', 'Send authenticated HTTPS request')
@@ -583,10 +593,23 @@ export function buildAttentionPresentation(
     if (url) {
       rows.push({ label: loc('attention.ui.kvTarget', 'Target'), value: `${method} ${url}`, mono: true });
     }
-    if (vaultNames.length > 0) {
+    if (vaultHeaders.length > 0) {
+      rows.push({
+        label: loc('attention.ui.vaultCredentials', 'Vault credentials'),
+        value: vaultHeaders.map((item) => `${item.header} ← ${item.vaultName}`).join(', '),
+        mono: true,
+      });
+    } else if (vaultNames.length > 0) {
       rows.push({
         label: loc('attention.ui.vaultCredentials', 'Vault credentials'),
         value: vaultNames.join(', '),
+        mono: true,
+      });
+    }
+    if (bodyPreview) {
+      rows.push({
+        label: loc('attention.ui.requestBody', 'Request body'),
+        value: bodyPreview.length > 240 ? `${bodyPreview.slice(0, 240)}…` : bodyPreview,
         mono: true,
       });
     }

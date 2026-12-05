@@ -523,6 +523,14 @@ function VaultEntryModal(props: {
     for (const bot of bots) {
       options.push({ value: bot.id, label: bot.name });
     }
+    const singleBoundBotId =
+      props.entry?.allowedBotIds && props.entry.allowedBotIds.length === 1 ? props.entry.allowedBotIds[0] : undefined;
+    if (singleBoundBotId && !options.some((opt) => opt.value === singleBoundBotId)) {
+      options.push({
+        value: singleBoundBotId,
+        label: t('desktop.settingsGeneral.vaultDeletedBot', { id: singleBoundBotId.slice(0, 8) }),
+      });
+    }
     return options;
   });
 
@@ -547,7 +555,7 @@ function VaultEntryModal(props: {
             return invoke('vault.updateMeta', {
               id: props.entry!.id,
               scope: scope(),
-              description: description().trim() || undefined,
+              description: description().trim(),
               allowedHosts,
               allowedBotIds,
             });
@@ -556,7 +564,7 @@ function VaultEntryModal(props: {
             name: name().trim(),
             scope: scope(),
             value: value(),
-            description: description().trim() || undefined,
+            description: description().trim(),
             allowedHosts,
             allowedBotIds,
           });

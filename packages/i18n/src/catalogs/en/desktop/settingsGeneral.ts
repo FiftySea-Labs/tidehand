@@ -20,6 +20,7 @@ export const enDesktopSettingsGeneral = defineMessages('desktop.settingsGeneral'
   'desktop.settingsGeneral.vaultBotAccess': 'BOT access',
   'desktop.settingsGeneral.vaultAllBots': 'All BOTs',
   'desktop.settingsGeneral.vaultRestrictedBots': '{count} BOTs',
+  'desktop.settingsGeneral.vaultDeletedBot': 'Removed BOT ({id})',
   'desktop.settingsGeneral.vaultRotateValueOptional': 'New secret value (optional)',
   'desktop.settingsGeneral.allowsTheDisplayToDim':
     'Allows the display to dim and lock normally while keeping active BOT or Flow runs uninterrupted.',
