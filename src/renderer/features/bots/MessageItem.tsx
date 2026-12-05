@@ -56,7 +56,7 @@ export function MessageItem(props: {
   onPreviewAttachment: (attachment: AttachmentMeta) => void;
   onInspectDiff?: (changeSet: TurnChangeSetSummary, initialFile?: string) => void;
   onSideQuestion?: (quote: string) => void;
-  onA2uiAction?: (messageId: string, action: A2uiUserAction, summary: string, blockId: string) => void;
+  onA2uiAction?: (messageId: string, action: A2uiUserAction, summary: string, blockId: string) => void | Promise<void>;
   onMcpAppMessage?: (text: string) => void;
   onInsertDraft?: (text: string) => void;
   onNotice?: (text: string) => void;

@@ -54,6 +54,8 @@ const messageItemType = (item: MobileChatMessage): string => {
 
 const BotChatMessageRow = React.memo(function BotChatMessageRow(props: {
   msg: MobileChatMessage;
+  botId: string;
+  sessionId: string | undefined;
   language: MobileLanguage;
   ownerAccess: boolean;
   allowDownloadAttach: boolean;
@@ -463,6 +465,8 @@ const BotChatMessageRow = React.memo(function BotChatMessageRow(props: {
           language={language}
           runId={msg.runId}
           messageId={msg.id}
+          botId={props.botId}
+          sessionId={props.sessionId}
           canDownloadAttachments={props.allowDownloadAttach}
           onDownloadAttachment={props.onDownloadAttachment}
           onSubmitA2ui={props.onSubmitA2ui}
@@ -507,6 +511,7 @@ const BotChatMessageRow = React.memo(function BotChatMessageRow(props: {
  * live token deltas never re-render historical message rows or the composer.
  */
 const BotLiveStreamFooter = React.memo(function BotLiveStreamFooter(props: {
+  botId: string;
   sessionId: string | undefined;
   language: MobileLanguage;
   streamingMode?: MobileStreamingMode;
@@ -633,6 +638,9 @@ const BotLiveStreamFooter = React.memo(function BotLiveStreamFooter(props: {
               block={block}
               language={props.language}
               runId={sessionStream.runId}
+              botId={props.botId}
+              sessionId={props.sessionId}
+              disabled={isStreaming}
               canDownloadAttachments={props.allowDownloadAttach}
               onDownloadAttachment={props.onDownloadAttachment}
               onSubmitA2ui={props.onSubmitA2ui}
@@ -818,6 +826,7 @@ const BotLiveStreamFooter = React.memo(function BotLiveStreamFooter(props: {
 
 export interface BotChatMessageListProps {
   listRef: React.RefObject<LegendListRef | null>;
+  botId: string;
   sessionId: string | undefined;
   messages: readonly MobileChatMessage[];
   initialScrollIndex?: number;
@@ -941,6 +950,8 @@ export const BotChatMessageList = React.memo(function BotChatMessageList(props: 
         >
           <BotChatMessageRow
             msg={msg}
+            botId={props.botId}
+            sessionId={props.sessionId}
             language={props.language}
             ownerAccess={props.ownerAccess}
             allowDownloadAttach={props.allowDownloadAttach}
@@ -978,6 +989,7 @@ export const BotChatMessageList = React.memo(function BotChatMessageList(props: 
       props.allowDownloadAttach,
       props.artifactDownloadProgress,
       props.artifactsByRun,
+      props.botId,
       props.changesByMessageId,
       props.language,
       props.onDownloadAttachment,
@@ -991,6 +1003,7 @@ export const BotChatMessageList = React.memo(function BotChatMessageList(props: 
       props.onSubmitA2ui,
       props.onUndoControlAction,
       props.ownerAccess,
+      props.sessionId,
     ],
   );
 
@@ -1052,6 +1065,7 @@ export const BotChatMessageList = React.memo(function BotChatMessageList(props: 
     () => (
       <View style={centeredColumnStyle}>
         <BotLiveStreamFooter
+          botId={props.botId}
           sessionId={props.sessionId}
           language={props.language}
           streamingMode={props.streamingMode}
@@ -1078,6 +1092,7 @@ export const BotChatMessageList = React.memo(function BotChatMessageList(props: 
     [
       centeredColumnStyle,
       props.allowDownloadAttach,
+      props.botId,
       props.inlineAttentions,
       props.language,
       props.onCancelRun,

@@ -259,6 +259,24 @@ test('P0-B E2E (M09/M10/M11/M13): conversations pagination/create, A2UI canonica
     assert.deepEqual(a2uiCall.input.values, { choice: 'Canary' });
     assert.equal(a2uiCall.input.runId, 'run-42');
 
+    // 2b. A2UI action authorized via `{ botId, sessionId, messageId }` without `runId` also passes ACL.
+    await attCtrl.submitA2uiAction({
+      blockId: 'blk-43',
+      actionName: 'confirm',
+      values: { mode: ['renew'] },
+      summary: 'confirm (mode=renew)',
+      botId: 'bot-1',
+      sessionId: 'sess-new',
+      messageId: 'msg-43',
+    });
+    const a2uiBotCall = recordedCalls.find(
+      (c) => c.action === 'mcpApps.recordA2uiAction' && c.input.blockId === 'blk-43',
+    );
+    assert.ok(a2uiBotCall, 'mcpApps.recordA2uiAction with botId/sessionId/messageId must pass ACL');
+    assert.equal(a2uiBotCall.input.botId, 'bot-1');
+    assert.equal(a2uiBotCall.input.sessionId, 'sess-new');
+    assert.equal(a2uiBotCall.input.messageId, 'msg-43');
+
     // 3. M11: Task detail, history, rerun with reuseInput: true, handoffToBot, schedule runNow.
     const detail = await taskCtrl.getFlowDetail('task-daily');
     assert.equal(detail.flow.name, 'Daily Digest');

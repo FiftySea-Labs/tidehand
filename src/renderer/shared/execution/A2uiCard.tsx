@@ -58,13 +58,15 @@ function isEmptyFieldValue(value: unknown): boolean {
 export function A2uiCard(props: {
   block: A2uiSurfaceBlock;
   disabled?: boolean;
-  onAction?: (action: A2uiUserAction, summary: string, blockId: string) => void;
+  onAction?: (action: A2uiUserAction, summary: string, blockId: string) => void | Promise<void>;
 }) {
   const { t, format } = usePreferences();
   const surface = createMemo(() => buildA2uiSurface(props.block.messages, props.block.surfaceId));
   const [model, setModel] = createSignal<Record<string, unknown>>({});
   const [submitted, setSubmitted] = createSignal(props.block.submittedAction);
+  const [submitting, setSubmitting] = createSignal(false);
   const [validationError, setValidationError] = createSignal<string>();
+  const [submitError, setSubmitError] = createSignal<string>();
   let initializedBlockId: string | undefined;
 
   function hydrateModel(
@@ -83,22 +85,28 @@ export function A2uiCard(props: {
   createEffect(
     () => ({ blockId: props.block.id, initial: surface().dataModel, persisted: props.block.submittedAction }),
     ({ blockId, initial, persisted }) => {
-      if (persisted) setSubmitted(persisted);
       if (initializedBlockId !== blockId) {
         initializedBlockId = blockId;
+        setSubmitted(persisted);
+        setSubmitting(false);
         setModel(hydrateModel(initial, persisted?.values));
         setValidationError(undefined);
-      } else if (persisted?.values) {
-        setModel((current) => hydrateModel(current, persisted.values));
+        setSubmitError(undefined);
+      } else {
+        if (persisted) setSubmitted(persisted);
+        if (persisted?.values) {
+          setModel((current) => hydrateModel(current, persisted.values));
+        }
       }
     },
   );
 
-  const locked = () => props.disabled === true || !!submitted();
+  const locked = () => props.disabled === true || submitting() || !!submitted();
 
   function updateField(path: string | undefined, value: unknown) {
     if (!path || locked()) return;
     setValidationError(undefined);
+    setSubmitError(undefined);
     setModel((current) => setPointer(current, path, value));
   }
 
@@ -122,7 +130,7 @@ export function A2uiCard(props: {
     return missing;
   }
 
-  function triggerButton(node: A2uiComponentNode) {
+  async function triggerButton(node: A2uiComponentNode) {
     if (locked()) return;
     if (node.props.validates === true) {
       const missing = findMissingRequiredLabels();
@@ -132,14 +140,30 @@ export function A2uiCard(props: {
       }
     }
     setValidationError(undefined);
+    setSubmitError(undefined);
     const rawAction =
       node.props.action && typeof node.props.action === 'object'
         ? (node.props.action as Data)
         : { name: typeof node.props.action === 'string' ? node.props.action : node.id };
     const payload = resolveActionPayload(rawAction, surface().surfaceId, node.id, model());
     const summary = summarizeAction(payload);
-    setSubmitted({ name: payload.name, submittedAt: Date.now(), summary });
-    props.onAction?.(payload, summary, props.block.id);
+    const activeBlockId = props.block.id;
+    setSubmitting(true);
+    try {
+      await props.onAction?.(payload, summary, activeBlockId);
+      if (initializedBlockId === activeBlockId) {
+        setSubmitted({ name: payload.name, submittedAt: Date.now(), summary, values: payload.context });
+      }
+    } catch (err) {
+      if (initializedBlockId === activeBlockId) {
+        const msg = err instanceof Error && err.message ? err.message : t('desktop.execution.cardSubmitFailed');
+        setSubmitError(msg);
+      }
+    } finally {
+      if (initializedBlockId === activeBlockId) {
+        setSubmitting(false);
+      }
+    }
   }
 
   function renderNode(nodeId: string, depth = 0): JSX.Element {
@@ -432,7 +456,14 @@ export function A2uiCard(props: {
           <Icon name="sparkles" />
           <span>{surface().title ?? t('desktop.execution.interactiveCard')}</span>
         </span>
-        <Show when={submitted()}>
+        <Show
+          when={submitted()}
+          fallback={
+            <Show when={submitting()}>
+              <span class="a2ui-submitting-pill">{t('desktop.execution.submitting')}</span>
+            </Show>
+          }
+        >
           {(done) => (
             <span class="a2ui-submitted-pill">
               <Icon name="check" />
@@ -447,7 +478,7 @@ export function A2uiCard(props: {
         <Show when={surface().rootId} fallback={<p class="muted">{t('desktop.execution.waitingForCardLayout')}</p>}>
           {(rootId) => renderNode(rootId())}
         </Show>
-        <Show when={validationError()}>
+        <Show when={validationError() || submitError()}>
           {(msg) => (
             <p class="a2ui-error" role="alert">
               {msg()}

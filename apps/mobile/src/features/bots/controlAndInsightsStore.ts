@@ -376,6 +376,7 @@ export interface MobileRunInspectDetail {
   error?: string;
   errorDetail?: Record<string, unknown>;
   result?: Record<string, unknown>;
+  uiBlocks?: Array<Record<string, unknown>>;
   request?: {
     trigger?: string;
     executor?: { kind?: string; id?: string };

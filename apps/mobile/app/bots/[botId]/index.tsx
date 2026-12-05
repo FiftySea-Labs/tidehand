@@ -1812,6 +1812,7 @@ export default function BotChatScreen() {
         <View style={{ flex: 1, marginBottom: chatKeyboardHeight }}>
           <BotChatMessageList
             listRef={listRef}
+            botId={botId}
             sessionId={resolvedSessionId}
             messages={messages}
             initialScrollIndex={messages.length > 0 ? messages.length - 1 : undefined}

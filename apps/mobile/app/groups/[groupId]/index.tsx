@@ -176,6 +176,9 @@ const GroupLiveStreamFooter = React.memo(function GroupLiveStreamFooter(props: {
                 block={block}
                 language={props.language}
                 runId={entry.stream.runId}
+                groupChatId={props.groupChatId}
+                groupSessionId={props.sessionId}
+                disabled
                 canDownloadAttachments={props.allowDownloadAttach}
                 onDownloadAttachment={props.onDownloadAttachment}
                 onSubmitA2ui={props.onSubmitA2ui}
@@ -248,6 +251,8 @@ const GroupLiveStreamFooter = React.memo(function GroupLiveStreamFooter(props: {
 
 const GroupChatMessageRow = React.memo(function GroupChatMessageRow(props: {
   msg: MobileGroupMessage;
+  groupChatId: string;
+  groupSessionId: string | undefined;
   language: MobileLanguage;
   allowDownloadAttach: boolean;
   onLongPress: (msg: MobileGroupMessage) => void;
@@ -255,14 +260,7 @@ const GroupChatMessageRow = React.memo(function GroupChatMessageRow(props: {
     attachmentId: string,
     owner?: { kind: 'bot' | 'flow'; id: string },
   ) => Promise<{ name: string; mimeType: string; bytes: Uint8Array; sha256: string; localUri?: string }>;
-  onSubmitA2ui: (input: {
-    blockId: string;
-    actionName: string;
-    values?: Record<string, unknown>;
-    summary?: string;
-    runId?: string;
-    messageId?: string;
-  }) => Promise<void>;
+  onSubmitA2ui: GroupFooterActions['submitA2uiAction'];
   trackOutline?: boolean;
   onContentTopLayout?: (messageId: string, y: number) => void;
   onHeadingLayout?: (messageId: string, blockIndex: number, y: number) => void;
@@ -543,6 +541,8 @@ const GroupChatMessageRow = React.memo(function GroupChatMessageRow(props: {
           language={language}
           runId={msg.runId}
           messageId={msg.id}
+          groupChatId={props.groupChatId}
+          groupSessionId={props.groupSessionId}
           canDownloadAttachments={props.allowDownloadAttach}
           onDownloadAttachment={props.onDownloadAttachment}
           onSubmitA2ui={props.onSubmitA2ui}
@@ -958,6 +958,8 @@ export default function GroupChatScreen() {
         <View style={centeredColumnStyle} onLayout={(e) => chatNav.onRowLayout(msg.id, e.nativeEvent.layout.height)}>
           <GroupChatMessageRow
             msg={msg}
+            groupChatId={decodedId}
+            groupSessionId={activeSessionId}
             language={language}
             allowDownloadAttach={allowDownloadAttach}
             onLongPress={handleLongPressMsg}
@@ -972,9 +974,11 @@ export default function GroupChatScreen() {
       );
     },
     [
+      activeSessionId,
       allowDownloadAttach,
       centeredColumnStyle,
       chatNav,
+      decodedId,
       downloadAttachment,
       handleLongPressMsg,
       language,

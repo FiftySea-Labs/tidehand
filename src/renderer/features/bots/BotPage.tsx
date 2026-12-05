@@ -22,7 +22,7 @@ import { Icon } from '../../ui/icons';
 import { CommandButton, ErrorNotice, Loading, Status } from '../../ui/live';
 import { StreamingIndicator } from '../../ui/StreamingIndicator';
 import type { ModelDirectory } from '../settings/model-types';
-import type { A2uiUserAction } from '../../shared/execution/a2ui';
+import { formatA2uiActionMessage, type A2uiUserAction } from '../../shared/execution/a2ui';
 import { A2uiCard } from '../../shared/execution/A2uiCard';
 import { ChatTurnErrorCard } from '../../shared/execution/ChatTurnErrorCard';
 import { MobileActionsCard } from '../../shared/execution/MobileActionsCard';
@@ -990,10 +990,22 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
     });
   }
 
-  function handleA2uiAction(messageId: string, act: A2uiUserAction, summary: string, blockId: string) {
+  async function handleA2uiAction(messageId: string, act: A2uiUserAction, summary: string, blockId: string) {
+    if (props.bot.archived || session()?.archived) return;
     const sid = selected();
+    const payload = formatA2uiActionMessage(summary, act);
+    const result = await invoke<{ sessionId: string; runId: string }>('conversations.send', {
+      botId: props.bot.id,
+      sessionId: sid,
+      requestId: requestId(),
+      text: payload,
+    });
+    scrollController.pinToBottom();
+    if (result.sessionId !== selected() || !props.sessionId) {
+      go(`bots/${props.bot.id}/${result.sessionId}`);
+    }
     if (sid && !blockId.startsWith('md-a2ui-')) {
-      void invoke('mcpApps.recordA2uiAction', {
+      await invoke('mcpApps.recordA2uiAction', {
         botId: props.bot.id,
         sessionId: sid,
         messageId,
@@ -1001,12 +1013,9 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
         actionName: act.name,
         summary,
         values: act.context,
-      })
-        .then(() => refreshHostViews())
-        .catch(() => {});
+      }).catch(() => {});
     }
-    const payload = `[A2UI Action] ${summary}\n\`\`\`json\n${JSON.stringify(act, null, 2)}\n\`\`\``;
-    send(payload, []);
+    refreshHostViews();
   }
 
   function showOlder() {

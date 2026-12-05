@@ -2151,6 +2151,36 @@ export function createRemoteAclEnforcer(params: {
           if (!access.writable) return { allowed: false, code: 'ACL_FORBIDDEN' };
           return { allowed: true };
         }
+        const botId = readBotId(input);
+        if (botId) {
+          const mode = getBotGrantMode(policy, botId);
+          if (!isBotReadable(mode)) return { allowed: false, code: 'BOT_NOT_FOUND' };
+          if (!isBotWritable(mode)) return { allowed: false, code: 'ACL_FORBIDDEN' };
+          if (typeof input.sessionId === 'string' && input.sessionId.trim()) {
+            const sessionCheck = checkSessionAccess(policy, botId, input.sessionId.trim(), true);
+            if (!sessionCheck.allowed) return sessionCheck;
+          }
+          return { allowed: true };
+        }
+        const groupChatId = readGroupChatId(input);
+        if (groupChatId) {
+          const base = checkGroupChatReadable(policy, groupChatId);
+          if (!base.allowed) return base;
+          if (!isGroupWritable(getGroupGrantMode(policy, groupChatId))) {
+            return { allowed: false, code: 'ACL_FORBIDDEN' };
+          }
+          const groupSessionId =
+            typeof input.groupSessionId === 'string'
+              ? input.groupSessionId.trim()
+              : typeof input.sessionId === 'string'
+                ? input.sessionId.trim()
+                : '';
+          if (groupSessionId) {
+            const sessionCheck = checkGroupSessionAccess(policy, groupChatId, groupSessionId, true);
+            if (!sessionCheck.allowed) return sessionCheck;
+          }
+          return { allowed: true };
+        }
         return { allowed: false, code: 'ACL_FORBIDDEN' };
       }
 

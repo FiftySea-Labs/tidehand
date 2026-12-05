@@ -539,7 +539,15 @@ export const ScheduleDetailView = React.memo(function ScheduleDetailView(props: 
           ) : (
             occurrences.map((occ, idx) => {
               const canOpenFlowRun = Boolean(target.mode === 'flow' && target.targetId && occ.runId);
-              const canOpenBot = Boolean(target.mode === 'bot' && targetHref);
+              const resolvedBotOccHref =
+                target.mode === 'bot' && target.targetId && !target.missing
+                  ? target.sessionId
+                    ? `/bots/${encodeURIComponent(target.targetId)}?sessionId=${encodeURIComponent(target.sessionId)}`
+                    : target.dedicatedSessionId
+                      ? `/bots/${encodeURIComponent(target.targetId)}?sessionId=${encodeURIComponent(target.dedicatedSessionId)}`
+                      : targetHref
+                  : null;
+              const canOpenBot = Boolean(resolvedBotOccHref);
               const pressable = canOpenFlowRun || canOpenBot;
               return (
                 <Pressable
@@ -550,8 +558,8 @@ export const ScheduleDetailView = React.memo(function ScheduleDetailView(props: 
                       router.push(
                         `/flows/${encodeURIComponent(target.targetId)}/runs/${encodeURIComponent(occ.runId)}` as Href,
                       );
-                    } else if (canOpenBot && targetHref) {
-                      router.push(targetHref as Href);
+                    } else if (resolvedBotOccHref) {
+                      router.push(resolvedBotOccHref as Href);
                     }
                   }}
                   style={({ pressed }) => [

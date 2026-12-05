@@ -728,7 +728,7 @@ export function MarkdownContent(props: {
   text: string;
   streaming?: boolean;
   disabled?: boolean;
-  onA2uiAction?: (action: A2uiUserAction, summary: string, blockId: string) => void;
+  onA2uiAction?: (action: A2uiUserAction, summary: string, blockId: string) => void | Promise<void>;
   onArtifactMessage?: (text: string) => void;
   onArtifactDraft?: (text: string) => void;
   onNotice?: (text: string) => void;

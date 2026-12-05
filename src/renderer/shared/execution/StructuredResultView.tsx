@@ -3,6 +3,7 @@ import { invoke } from '../../app/host';
 import { usePreferences } from '../../i18n/preferences';
 import { Action, ChoiceGroup } from '../../ui/components';
 import { Icon } from '../../ui/icons';
+import type { A2uiUserAction } from './a2ui';
 import { MarkdownContent } from './MarkdownContent';
 
 type ViewMode = 'table' | 'json' | 'raw';
@@ -104,6 +105,8 @@ export function StructuredResultView(props: {
   rawText?: string;
   preferredView?: ViewMode;
   filePrefix?: string;
+  disabled?: boolean;
+  onA2uiAction?: (action: A2uiUserAction, summary: string, blockId: string) => void | Promise<void>;
   onNotice?: (msg: string) => void;
 }) {
   const { t } = usePreferences();
@@ -316,7 +319,7 @@ export function StructuredResultView(props: {
       </Show>
 
       <Show when={mode() === 'raw' && props.rawText}>
-        <MarkdownContent text={props.rawText!} />
+        <MarkdownContent text={props.rawText!} disabled={props.disabled} onA2uiAction={props.onA2uiAction} />
       </Show>
     </div>
   );

@@ -56,8 +56,33 @@ type GrantRow = Item & {
 type MessageRecord = Item & {
   botId: string;
   sessionId: string;
+  runId?: string;
   uiBlocks?: UiBlock[];
 };
+
+type GroupMessageRecord = Item & {
+  groupChatId: string;
+  groupSessionId: string;
+  runId?: string;
+  uiBlocks?: UiBlock[];
+};
+
+function markA2uiBlockSubmitted(
+  blocks: UiBlock[] | undefined,
+  blockId: string,
+  submittedAction: NonNullable<A2uiSurfaceBlock['submittedAction']>,
+): { updated: boolean; nextBlocks: UiBlock[] } {
+  const list = blocks ?? [];
+  let updated = false;
+  const nextBlocks = list.map((block) => {
+    if (block.kind === 'a2ui' && block.id === blockId) {
+      updated = true;
+      return { ...block, submittedAction };
+    }
+    return block;
+  });
+  return { updated, nextBlocks };
+}
 
 function isAllowedUiMime(mimeType?: string): boolean {
   if (!mimeType) return true;
@@ -312,68 +337,128 @@ export function createMcpApps(store: Store, mcp: McpApi) {
         const blockId = text(input.blockId, 'blockId', 200);
         const actionName = text(input.actionName, 'actionName', 160);
         const summary = optionalText(input.summary, 'summary', 400);
+        const rawCandidate = input.values !== undefined ? input.values : input.payload;
         const rawValues =
-          input.values && typeof input.values === 'object' && !Array.isArray(input.values)
-            ? (input.values as Record<string, unknown>)
+          rawCandidate && typeof rawCandidate === 'object' && !Array.isArray(rawCandidate)
+            ? (rawCandidate as Record<string, unknown>)
             : undefined;
         const values =
           rawValues && Buffer.byteLength(JSON.stringify(rawValues), 'utf8') <= 16_000 ? rawValues : undefined;
 
-        if (input.runId !== undefined && input.messageId === undefined) {
-          const runId = text(input.runId, 'runId', 200);
-          const run = store.get<Run>('runs', runId);
-          if (!run) throw new HostError('RUN_NOT_FOUND');
-          const blocks = run.uiBlocks ?? [];
-          let updated = false;
-          const nextBlocks = blocks.map((block) => {
-            if (block.kind === 'a2ui' && block.id === blockId) {
-              updated = true;
-              return {
-                ...block,
-                submittedAction: {
-                  name: actionName,
-                  submittedAt: Date.now(),
-                  ...(summary ? { summary } : {}),
-                  ...(values ? { values } : {}),
-                },
-              };
+        const runId = optionalText(input.runId, 'runId', 200);
+        const botId = optionalText(input.botId, 'botId', 200);
+        const sessionId = optionalText(input.sessionId, 'sessionId', 200);
+        const messageId = optionalText(input.messageId, 'messageId', 200);
+        const groupChatId = optionalText(input.groupChatId, 'groupChatId', 200);
+        const groupSessionId = optionalText(input.groupSessionId, 'groupSessionId', 200);
+
+        let run: Run | undefined;
+        let message: MessageRecord | undefined;
+        let groupMessage: GroupMessageRecord | undefined;
+
+        if (runId) {
+          run = store.get<Run>('runs', runId);
+          if (!run && !messageId) throw new HostError('RUN_NOT_FOUND');
+          if (run) {
+            if (run.request.trigger === 'group_message') {
+              const candidateId = messageId ?? `run:${run.id}`;
+              const gm = store.get<GroupMessageRecord>('group_messages', candidateId);
+              if (
+                gm &&
+                (!run.request.target.groupChatId || gm.groupChatId === run.request.target.groupChatId) &&
+                (!groupChatId || gm.groupChatId === groupChatId) &&
+                (!groupSessionId || gm.groupSessionId === groupSessionId)
+              ) {
+                groupMessage = gm;
+              }
+            } else if (run.request.executor.kind === 'bot') {
+              const candidateId = messageId ?? `run:${run.id}`;
+              const m = store.get<MessageRecord>('messages', candidateId);
+              if (
+                m &&
+                m.botId === run.request.executor.id &&
+                (!botId || m.botId === botId) &&
+                (!sessionId || m.sessionId === sessionId)
+              ) {
+                message = m;
+              }
             }
-            return block;
-          });
-          if (!updated) throw new HostError('UI_BLOCK_NOT_FOUND');
-          store.put<Run>('runs', { ...run, uiBlocks: nextBlocks });
-          return { runId, blockId, actionName };
-        }
-
-        const botId = text(input.botId, 'botId', 200);
-        const sessionId = text(input.sessionId, 'sessionId', 200);
-        const messageId = text(input.messageId, 'messageId', 200);
-        activeExecutor({ kind: 'bot', id: botId });
-
-        const message = store.get<MessageRecord>('messages', messageId);
-        if (!message || message.botId !== botId || message.sessionId !== sessionId) {
-          throw new HostError('MESSAGE_NOT_FOUND');
-        }
-        const blocks = message.uiBlocks ?? [];
-        let updated = false;
-        const nextBlocks = blocks.map((block) => {
-          if (block.kind === 'a2ui' && block.id === blockId) {
-            updated = true;
-            return {
-              ...block,
-              submittedAction: {
-                name: actionName,
-                submittedAt: Date.now(),
-                ...(summary ? { summary } : {}),
-                ...(values ? { values } : {}),
-              },
-            };
           }
-          return block;
-        });
-        if (!updated) throw new HostError('UI_BLOCK_NOT_FOUND');
-        store.put<MessageRecord>('messages', { ...message, uiBlocks: nextBlocks });
-        return { messageId, blockId, actionName };
+        }
+
+        if (!message && !groupMessage && groupChatId) {
+          const resolvedGroupSessionId = text(input.groupSessionId, 'groupSessionId', 200);
+          const resolvedMessageId = text(input.messageId, 'messageId', 200);
+          const gm = store.get<GroupMessageRecord>('group_messages', resolvedMessageId);
+          if (!gm || gm.groupChatId !== groupChatId || gm.groupSessionId !== resolvedGroupSessionId) {
+            throw new HostError('MESSAGE_NOT_FOUND');
+          }
+          groupMessage = gm;
+          if (!run && typeof gm.runId === 'string' && gm.runId.trim()) {
+            run = store.get<Run>('runs', gm.runId.trim());
+          }
+        } else if (!message && !groupMessage && (!run || botId)) {
+          const resolvedBotId = text(input.botId, 'botId', 200);
+          const resolvedSessionId = text(input.sessionId, 'sessionId', 200);
+          const resolvedMessageId = text(input.messageId, 'messageId', 200);
+          activeExecutor({ kind: 'bot', id: resolvedBotId });
+          const m = store.get<MessageRecord>('messages', resolvedMessageId);
+          if (!m || m.botId !== resolvedBotId || m.sessionId !== resolvedSessionId) {
+            throw new HostError('MESSAGE_NOT_FOUND');
+          }
+          message = m;
+          if (!run && typeof m.runId === 'string' && m.runId.trim()) {
+            run = store.get<Run>('runs', m.runId.trim());
+          }
+        }
+
+        const submittedAction: NonNullable<A2uiSurfaceBlock['submittedAction']> = {
+          name: actionName,
+          submittedAt: Date.now(),
+          ...(summary ? { summary } : {}),
+          ...(values ? { values } : {}),
+        };
+
+        // Atomically sync submitted state across both the run log and the linked conversation message
+        // so RunDetailCanvas and BOT/Group conversation views stay strictly consistent.
+        let anyUpdated = false;
+        if (run) {
+          const res = markA2uiBlockSubmitted(run.uiBlocks, blockId, submittedAction);
+          if (res.updated) {
+            store.put<Run>('runs', { ...run, uiBlocks: res.nextBlocks });
+            anyUpdated = true;
+          }
+        }
+        if (message) {
+          const res = markA2uiBlockSubmitted(message.uiBlocks, blockId, submittedAction);
+          if (res.updated) {
+            store.put<MessageRecord>('messages', { ...message, uiBlocks: res.nextBlocks });
+            anyUpdated = true;
+          }
+        }
+        if (groupMessage) {
+          const res = markA2uiBlockSubmitted(groupMessage.uiBlocks, blockId, submittedAction);
+          if (res.updated) {
+            store.put<GroupMessageRecord>('group_messages', { ...groupMessage, uiBlocks: res.nextBlocks });
+            anyUpdated = true;
+          }
+        }
+
+        if (!anyUpdated) throw new HostError('UI_BLOCK_NOT_FOUND');
+
+        return {
+          ...(run ? { runId: run.id } : {}),
+          ...(message ? { messageId: message.id, botId: message.botId, sessionId: message.sessionId } : {}),
+          ...(groupMessage
+            ? {
+                messageId: groupMessage.id,
+                groupChatId: groupMessage.groupChatId,
+                groupSessionId: groupMessage.groupSessionId,
+              }
+            : {}),
+          blockId,
+          actionName,
+        };
       }),
   };
 

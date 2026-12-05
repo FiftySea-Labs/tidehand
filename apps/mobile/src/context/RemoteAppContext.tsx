@@ -87,6 +87,7 @@ import { bindSharedMobileDraftStore } from '../features/composer/draftStore';
 import { bindRosterPrefsStorage, useRosterPrefsStore } from '../features/groups/rosterPrefsStore';
 import {
   createAttentionController,
+  formatMobileA2uiActionMessage,
   type A2uiSurfaceActionInput,
   type MobileAttentionItem,
 } from '../features/attention/attentionStore';
@@ -3732,13 +3733,6 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
     return attCtrl.getFullPayload(attentionId).catch(() => null);
   }, []);
 
-  const submitA2uiAction = useCallback(async (input: A2uiSurfaceActionInput) => {
-    const hostId = activeHostRef.current?.hostId;
-    const attCtrl = hostId ? attentionCtrlsByHostRef.current.get(hostId) : undefined;
-    if (!attCtrl) return;
-    await attCtrl.submitA2uiAction(input);
-  }, []);
-
   const respondSwitchOffer = useCallback(
     async (params: { runId: string; accept: boolean; candidateIndex?: number }) => {
       const hostId = activeHostRef.current?.hostId;
@@ -5637,6 +5631,42 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
       await loadGroupConversation(groupChatId, targetSid);
     },
     [getActiveRpc, loadGroupConversation, registerGroupRunStreams],
+  );
+
+  const submitA2uiAction = useCallback(
+    async (input: A2uiSurfaceActionInput) => {
+      const hostId = activeHostRef.current?.hostId;
+      const attCtrl = hostId ? attentionCtrlsByHostRef.current.get(hostId) : undefined;
+      if (!attCtrl) return;
+      const blockId = input.blockId ?? input.surfaceId ?? '';
+      const payload = formatMobileA2uiActionMessage(input);
+
+      if (input.botId && input.sessionId) {
+        await sendBotMessage(input.botId, input.sessionId, payload);
+        if (!blockId.startsWith('md-a2ui-')) {
+          await attCtrl.submitA2uiAction(input).catch(() => {});
+        }
+        await loadBotConversation(input.botId, input.sessionId).catch(() => {});
+        return;
+      }
+
+      if (input.groupChatId && input.groupSessionId) {
+        await sendGroupMessage(input.groupChatId, input.groupSessionId, payload);
+        if (!blockId.startsWith('md-a2ui-')) {
+          await attCtrl.submitA2uiAction(input).catch(() => {});
+        }
+        return;
+      }
+
+      const recorded = !blockId.startsWith('md-a2ui-') ? await attCtrl.submitA2uiAction(input) : undefined;
+      if (recorded?.botId && recorded?.sessionId) {
+        await sendBotMessage(recorded.botId, recorded.sessionId, payload);
+        await loadBotConversation(recorded.botId, recorded.sessionId).catch(() => {});
+      } else if (recorded?.groupChatId && recorded?.groupSessionId) {
+        await sendGroupMessage(recorded.groupChatId, recorded.groupSessionId, payload);
+      }
+    },
+    [loadBotConversation, sendBotMessage, sendGroupMessage],
   );
 
   const cancelGroupRound = useCallback(
