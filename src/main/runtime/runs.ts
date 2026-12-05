@@ -875,7 +875,10 @@ export function createRuntime(store: WorkspaceStore, now = Date.now, parallelism
       let errorDetail: Run['errorDetail'];
       const diag = extractErrorDiagnostic(error, 'runtime');
       if (error instanceof HostError && error.details) {
-        const rawReason = typeof error.details.reason === 'string' ? error.details.reason : undefined;
+        const rawReason =
+          typeof error.details.reason === 'string' && error.details.reason.trim()
+            ? redactText(error.details.reason.trim(), { maxLength: 256 })
+            : undefined;
         const underlyingCode =
           typeof error.details.code === 'string' && error.details.code !== code ? error.details.code : undefined;
         const timeoutKind = typeof error.details.timeoutKind === 'string' ? error.details.timeoutKind : undefined;

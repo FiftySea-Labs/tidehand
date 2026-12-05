@@ -10,7 +10,7 @@ import { assertEndpointStatus, endpoint, readLimited } from './network';
 import { probeOllamaCapabilities, resolveOllamaRoot } from './ollama-capabilities';
 import { completion, executablePath, processEnv, ProtocolClient, workspace, type ChildProcesses } from './process';
 import { buildModelProxyEnv } from './proxy-env';
-import { piProxy, resolvePiToolBindings } from './pi-proxy';
+import { piProxy, resolvePiToolBindings, type PiProxyErrorDetail } from './pi-proxy';
 import type { ResolveRuntime } from './runtimes/manager';
 import { piRpcArguments } from './runtimes/probe';
 import { record, RunError, str, type ListedModel, type Runtime, type RuntimeOutput } from './types';
@@ -89,6 +89,34 @@ export function bridgeSource(
     '  }',
     '}',
   ].join('\n');
+}
+
+const GENERIC_GATEWAY_ERROR_RE = /TideHand model gateway rejected the request|Model endpoint rejected the request/iu;
+
+function mergePiErrorDetails(
+  proxyDetail: PiProxyErrorDetail | undefined,
+  assistantErrorMessage: string | undefined,
+): Data | undefined {
+  const proxyMessage = proxyDetail?.protocolMessage;
+  let protocolMessage: string | undefined;
+  if (proxyMessage && assistantErrorMessage) {
+    const redundant =
+      assistantErrorMessage === proxyMessage ||
+      proxyMessage.includes(assistantErrorMessage) ||
+      GENERIC_GATEWAY_ERROR_RE.test(assistantErrorMessage);
+    protocolMessage = redundant
+      ? proxyMessage
+      : redactText(`${proxyMessage} | ${assistantErrorMessage}`, { maxLength: 512 });
+  } else {
+    protocolMessage = proxyMessage ?? assistantErrorMessage;
+  }
+  const out: Data = {
+    ...(proxyDetail?.reason ? { reason: proxyDetail.reason } : {}),
+    ...(proxyDetail?.protocolCode !== undefined ? { protocolCode: proxyDetail.protocolCode } : {}),
+    ...(proxyDetail?.errorName ? { errorName: proxyDetail.errorName } : {}),
+    ...(protocolMessage ? { protocolMessage } : {}),
+  };
+  return Object.keys(out).length > 0 ? out : undefined;
 }
 
 export function createPi(
@@ -267,7 +295,7 @@ export function createPi(
               }
             }
             if (event.type === 'agent_settled') {
-              const errorDetails = assistantErrorMessage ? { protocolMessage: assistantErrorMessage } : undefined;
+              const errorDetails = mergePiErrorDetails(proxy.errorDetail(), assistantErrorMessage);
               if (proxy.error() === 'EXECUTION_UNKNOWN') {
                 complete.reject(new HostError('EXECUTION_UNKNOWN', errorDetails));
               } else if (input.signal.aborted) {

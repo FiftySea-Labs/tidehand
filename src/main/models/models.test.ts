@@ -5,6 +5,12 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { HostError, type Data, type Execution, type Item, type ModelSelection, type Store } from '../../shared/host';
+import {
+  DiagnosticsLogger,
+  getGlobalDiagnosticsLogger,
+  setGlobalDiagnosticsLogger,
+  withLogContext,
+} from '../diagnostics/logger';
 import { refreshAccountQuota } from './account-quota';
 import { createModels } from './index';
 import { normalizeBase } from './network';
@@ -1172,7 +1178,7 @@ test('piProxy tolerates client closing SSE right after [DONE] and allows tool co
   assert.equal(proxy.usage()?.outputTokens, 30);
 });
 
-test('piProxy still marks EXECUTION_UNKNOWN when stream breaks before completion sentinel', async (t) => {
+test('piProxy still marks EXECUTION_UNKNOWN when stream breaks before completion sentinel and records stream diagnostics', async (t) => {
   const server = createServer((_request, response) => {
     response.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8' });
     response.write('data: {"choices":[{"delta":{"content":"partial"}}]}\n\n');
@@ -1187,20 +1193,27 @@ test('piProxy still marks EXECUTION_UNKNOWN when stream breaks before completion
   const addr = server.address();
   assert.ok(addr && typeof addr !== 'string');
 
-  const proxy = await piProxy({
-    connection: { baseUrl: `http://127.0.0.1:${addr.port}/v1`, protocol: 'openai-chat' } as Connection,
-    modelId: 'deepseek-flash',
-    credentials: { apiKey: 'test-key' },
-    messages: [{ role: 'user', content: 'hi' }],
-    tools: [],
-    sessionMode: 'new_ephemeral',
-    signal: new AbortController().signal,
-    sent() {},
-    accepted() {},
-    delta() {},
-    callTool: async () => {},
-    ask: async () => ({}),
-  });
+  const previousLogger = getGlobalDiagnosticsLogger();
+  const testLogger = new DiagnosticsLogger({ level: 'debug' });
+  setGlobalDiagnosticsLogger(testLogger);
+  t.after(() => setGlobalDiagnosticsLogger(previousLogger));
+
+  const proxy = await withLogContext({ runId: 'run-pi-stream-break-1' }, () =>
+    piProxy({
+      connection: { baseUrl: `http://127.0.0.1:${addr.port}/v1`, protocol: 'openai-chat' } as Connection,
+      modelId: 'deepseek-flash',
+      credentials: { apiKey: 'test-key' },
+      messages: [{ role: 'user', content: 'hi' }],
+      tools: [],
+      sessionMode: 'new_ephemeral',
+      signal: new AbortController().signal,
+      sent() {},
+      accepted() {},
+      delta() {},
+      callTool: async () => {},
+      ask: async () => ({}),
+    }),
+  );
   t.after(() => proxy.close());
 
   await fetch(proxy.baseUrl + '/chat/completions', {
@@ -1212,6 +1225,18 @@ test('piProxy still marks EXECUTION_UNKNOWN when stream breaks before completion
     .catch(() => {});
   await new Promise((resolve) => setTimeout(resolve, 40));
   assert.equal(proxy.error(), 'EXECUTION_UNKNOWN');
+  const detail = proxy.errorDetail();
+  assert.ok(detail, 'Expected piProxy.errorDetail() to be populated on mid-stream disconnect');
+  assert.match(detail.reason ?? '', /^UPSTREAM_STREAM_INTERRUPTED\b/u);
+  assert.match(detail.protocolMessage ?? '', /Upstream stream interrupted before completion/u);
+
+  const runLogs = testLogger.queryRunLogs('run-pi-stream-break-1');
+  const proxyLog = runLogs.records.find((entry) => entry.scope === 'models:pi-proxy');
+  assert.ok(proxyLog, 'Expected models:pi-proxy warning to correlate with active runId');
+  assert.equal(proxyLog.data?.stage, 'upstream_stream');
+  assert.equal(proxyLog.data?.faultSource, 'upstream_stream_error');
+  assert.equal(proxyLog.data?.upstreamTerminated, false);
+  assert.ok(Number(proxyLog.data?.bytesForwarded ?? 0) > 0);
 });
 
 test('completion supports inactivity touch, host-wait hold, idle timeout, and total ceiling', async () => {
@@ -1304,6 +1329,154 @@ test('dispatch preserves underlying timeout metadata when wrapping EXECUTION_UNK
       err.details?.timeoutKind === 'idle' &&
       err.details?.timeoutMs === 120_000,
   );
+});
+
+test('piProxy records structured connect-error and loopback-close diagnostics', async (t) => {
+  const previousLogger = getGlobalDiagnosticsLogger();
+  const testLogger = new DiagnosticsLogger({ level: 'debug' });
+  setGlobalDiagnosticsLogger(testLogger);
+  t.after(() => setGlobalDiagnosticsLogger(previousLogger));
+
+  // 1. Pre-headers upstream connection failure (connection refused on closed port).
+  const closedServer = createServer();
+  await new Promise<void>((resolve) => closedServer.listen(0, '127.0.0.1', resolve));
+  const closedAddr = closedServer.address();
+  assert.ok(closedAddr && typeof closedAddr !== 'string');
+  const unusedPort = closedAddr.port;
+  await new Promise<void>((resolve) => closedServer.close(() => resolve()));
+
+  const connectProxy = await withLogContext({ runId: 'run-pi-connect-fail-1' }, () =>
+    piProxy({
+      connection: { baseUrl: `http://127.0.0.1:${unusedPort}/v1`, protocol: 'openai-chat' } as Connection,
+      modelId: 'deepseek-flash',
+      credentials: { apiKey: 'test-key' },
+      messages: [{ role: 'user', content: 'hi' }],
+      tools: [],
+      sessionMode: 'new_ephemeral',
+      signal: new AbortController().signal,
+      sent() {},
+      accepted() {},
+      delta() {},
+      callTool: async () => {},
+      ask: async () => ({}),
+    }),
+  );
+  t.after(() => connectProxy.close());
+
+  await fetch(connectProxy.baseUrl + '/chat/completions', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ model: 'deepseek-flash', stream: true, messages: [{ role: 'user', content: 'hi' }] }),
+  })
+    .then((r) => r.text())
+    .catch(() => {});
+  await new Promise((resolve) => setTimeout(resolve, 40));
+  assert.equal(connectProxy.error(), 'EXECUTION_UNKNOWN');
+  const connectDetail = connectProxy.errorDetail();
+  assert.match(connectDetail?.reason ?? '', /^UPSTREAM_CONNECT_FAILED\b/u);
+  assert.match(connectDetail?.protocolMessage ?? '', /before response headers/u);
+  const connectLog = testLogger
+    .queryRunLogs('run-pi-connect-fail-1')
+    .records.find((entry) => entry.scope === 'models:pi-proxy');
+  assert.ok(connectLog, 'Expected models:pi-proxy warning for connect failure');
+  assert.equal(connectLog.data?.stage, 'upstream_connect');
+  assert.equal(connectLog.data?.faultSource, 'upstream_connect_error');
+
+  // 2. Downstream loopback client disconnects mid-stream before upstream sends [DONE].
+  let releaseUpstream: (() => void) | undefined;
+  const slowServer = createServer((_request, response) => {
+    response.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8' });
+    response.write('data: {"choices":[{"delta":{"content":"first"}}]}\n\n');
+    const timer = setTimeout(() => {
+      if (!response.writableEnded) response.end();
+    }, 5_000);
+    releaseUpstream = () => {
+      clearTimeout(timer);
+      if (!response.writableEnded) response.end();
+    };
+  });
+  await new Promise<void>((resolve) => slowServer.listen(0, '127.0.0.1', resolve));
+  t.after(() => {
+    releaseUpstream?.();
+    slowServer.close();
+    slowServer.closeAllConnections();
+  });
+  const slowAddr = slowServer.address();
+  assert.ok(slowAddr && typeof slowAddr !== 'string');
+
+  const closeProxy = await withLogContext({ runId: 'run-pi-client-close-1' }, () =>
+    piProxy({
+      connection: { baseUrl: `http://127.0.0.1:${slowAddr.port}/v1`, protocol: 'openai-chat' } as Connection,
+      modelId: 'deepseek-flash',
+      credentials: { apiKey: 'test-key' },
+      messages: [{ role: 'user', content: 'hi' }],
+      tools: [],
+      sessionMode: 'new_ephemeral',
+      signal: new AbortController().signal,
+      sent() {},
+      accepted() {},
+      delta() {},
+      callTool: async () => {},
+      ask: async () => ({}),
+    }),
+  );
+  t.after(() => closeProxy.close());
+
+  const res = await fetch(closeProxy.baseUrl + '/chat/completions', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ model: 'deepseek-flash', stream: true, messages: [{ role: 'user', content: 'hi' }] }),
+  });
+  assert.equal(res.status, 200);
+  const reader = res.body?.getReader();
+  assert.ok(reader);
+  await reader.read();
+  await reader.cancel();
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  assert.equal(closeProxy.error(), 'EXECUTION_UNKNOWN');
+  const closeDetail = closeProxy.errorDetail();
+  assert.match(closeDetail?.reason ?? '', /^LOOPBACK_STREAM_CLOSED\b/u);
+  const closeLog = testLogger
+    .queryRunLogs('run-pi-client-close-1')
+    .records.find((entry) => entry.scope === 'models:pi-proxy');
+  assert.ok(closeLog, 'Expected models:pi-proxy warning for premature loopback close');
+  assert.equal(closeLog.data?.faultSource, 'loopback_client_closed');
+});
+
+test('dispatch preserves protocolMessage and reason when wrapping EXECUTION_UNKNOWN', async () => {
+  const { connection, models } = harness(async (input) => {
+    input.sent();
+    input.accepted();
+    throw new HostError('EXECUTION_UNKNOWN', {
+      reason: 'UPSTREAM_STREAM_INTERRUPTED (ECONNRESET)',
+      protocolMessage: 'Upstream stream interrupted before completion (420 bytes forwarded): terminated — ECONNRESET',
+      errorName: 'TypeError',
+    });
+  });
+  const a = await connection('StreamBreakHost', 5300);
+  const phases: Array<{ phase: string; evidence?: Record<string, unknown> }> = [];
+  const request = execution(
+    { kind: 'direct', connectionId: a.id, modelId: 'text-1' },
+    {
+      phase(_id, phase, evidence) {
+        phases.push({ phase, evidence });
+      },
+    },
+  );
+  await assert.rejects(
+    models.execute(request.value),
+    (err: unknown) =>
+      err instanceof HostError &&
+      err.code === 'EXECUTION_UNKNOWN' &&
+      err.details?.reason === 'UPSTREAM_STREAM_INTERRUPTED (ECONNRESET)' &&
+      err.details?.protocolMessage ===
+        'Upstream stream interrupted before completion (420 bytes forwarded): terminated — ECONNRESET' &&
+      err.details?.errorName === 'TypeError',
+  );
+  const unknownPhase = phases.find((entry) => entry.phase === 'unknown');
+  assert.ok(unknownPhase, 'Expected unknown attempt_phase event');
+  assert.equal(unknownPhase.evidence?.reason, 'UPSTREAM_STREAM_INTERRUPTED (ECONNRESET)');
+  assert.match(String(unknownPhase.evidence?.protocolMessage ?? ''), /ECONNRESET/u);
 });
 
 test('resolvePiToolBindings exposes safe canonical tool names and falls back for unsafe names', () => {

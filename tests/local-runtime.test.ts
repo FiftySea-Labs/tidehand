@@ -580,3 +580,25 @@ test('preserves underlying timeout code and window in errorDetail when EXECUTION
   assert.equal(settled.error, 'EXECUTION_UNKNOWN');
   assert.equal(settled.errorDetail?.reason, 'MODEL_PROTOCOL_TIMEOUT (idle 120s)');
 });
+
+test('preserves redacted reason and protocolMessage in errorDetail when EXECUTION_UNKNOWN interrupts mid-stream', async (t) => {
+  const canarySecret = 'sk-proj-secretcanary1234567890abcdef';
+  const { runtime } = fixture(t, async () => {
+    throw new HostError('EXECUTION_UNKNOWN', {
+      code: 'EXECUTION_UNKNOWN',
+      reason: `UPSTREAM_STREAM_INTERRUPTED (ECONNRESET) ${canarySecret}`,
+      protocolMessage: `Upstream stream interrupted before completion: terminated (Bearer ${canarySecret})`,
+    });
+  });
+  runtime.resume();
+  const run = runtime.runs.start(request());
+  const settled = await runtime.runs.wait(run.id);
+  assert.equal(settled.status, 'interrupted');
+  assert.equal(settled.error, 'EXECUTION_UNKNOWN');
+  assert.equal(settled.needsVerification, true);
+  assert.equal(settled.switchOffer, undefined);
+  assert.match(settled.errorDetail?.reason ?? '', /^UPSTREAM_STREAM_INTERRUPTED \(ECONNRESET\)/u);
+  assert.match(settled.errorDetail?.protocolMessage ?? '', /Upstream stream interrupted before completion/u);
+  assert.equal(settled.errorDetail?.reason?.includes(canarySecret), false);
+  assert.equal(settled.errorDetail?.protocolMessage?.includes(canarySecret), false);
+});
