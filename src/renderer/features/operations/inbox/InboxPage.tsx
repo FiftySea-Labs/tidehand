@@ -382,6 +382,7 @@ export function InboxPage(props: { remoteActive?: boolean; onClose?: () => void 
                         ? await invoke<{ id?: string; runId?: string }>('flows.rerun', {
                             flowId: res.flow.id,
                             runId: lastRunId,
+                            reuseInput: true,
                             requestId: requestId(),
                           })
                         : await invoke<{ id?: string; runId?: string }>('flows.start', {
