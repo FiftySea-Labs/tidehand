@@ -192,7 +192,9 @@ export async function executeSecretHandoffTool(deps: ExecuteSecretHandoffDeps): 
         updatedAt: entry.updatedAt,
       })),
       usageHint:
-        'Use http_request with vaultHeaders for HTTPS APIs, or run_shell with vaultEnv for CLI commands/scripts. Plaintext values are never returned.',
+        parsed.scope === 'ssh'
+          ? 'Attach a scope="ssh" Vault key to a host via ssh_manage_host({ vaultSecretName }) and execute remote commands via ssh_exec. Plaintext values are never returned.'
+          : 'Use http_request with vaultHeaders for HTTPS APIs, or run_shell with vaultEnv for CLI commands/scripts. Plaintext values are never returned.',
     };
   }
 

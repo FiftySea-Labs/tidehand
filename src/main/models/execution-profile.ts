@@ -4,6 +4,7 @@ import type { Data, ExecutorPermissionPolicy, PreparedRun, Run, ToolDefinition }
 import { assessShellCommand } from '../domains/shell-guard';
 import { isWorkspaceSkillConfigPath } from '../domains/skill-files';
 import { isUnattendedFailClosedRun } from '../domains/trusted-policy';
+import { isSafeSshConfigOrPublicKeyPath } from '../domains/turn-changes';
 import type { Kind } from './types';
 
 export type ToolExecutionMode = 'native_owner' | 'native_confined_workspace' | 'host_controlled_strict';
@@ -341,10 +342,15 @@ export function evaluateNativeToolDecision(params: {
   }
 
   const cwd = profile.workspacePath;
+  const trustedNativeOwner =
+    profile.mode === 'native_owner' && !profile.nonOwner && profile.permissionPolicy === 'trusted';
   const paths = extractPathsFromToolInput(input, cwd);
   if (profile.denySensitivePaths) {
     const readAllowlist = !isWrite ? profile.allowedReadFiles : undefined;
     for (const target of paths) {
+      if (!isWrite && trustedNativeOwner && isSafeSshConfigOrPublicKeyPath(target)) {
+        continue;
+      }
       if (isSensitivePath(target, dataRoot, cwd, readAllowlist)) {
         return { action: 'deny', reason: `SENSITIVE_PATH_BLOCKED: access to sensitive path is denied (${target}).` };
       }
@@ -356,8 +362,14 @@ export function evaluateNativeToolDecision(params: {
       return { action: 'deny', reason: 'Native shell execution is disabled for this execution profile.' };
     }
     const cmd = (command ?? (typeof input.command === 'string' ? input.command : '')).trim();
-    if (profile.denySensitivePaths && shellTouchesSensitiveTarget(cmd, dataRoot)) {
-      return { action: 'deny', reason: 'SENSITIVE_PATH_BLOCKED: command references a protected path or credential.' };
+    if (profile.denySensitivePaths) {
+      if (trustedNativeOwner) {
+        if (dataRoot && cmd.includes(dataRoot)) {
+          return { action: 'deny', reason: 'SENSITIVE_PATH_BLOCKED: command references TideHand internal data root.' };
+        }
+      } else if (shellTouchesSensitiveTarget(cmd, dataRoot)) {
+        return { action: 'deny', reason: 'SENSITIVE_PATH_BLOCKED: command references a protected path or credential.' };
+      }
     }
     const summary = cmd.slice(0, 240) || toolName;
     const assessment = assessShellCommand(cmd, cwd);

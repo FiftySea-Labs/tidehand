@@ -274,4 +274,9 @@ export const zhCNDesktopSettingsGeneral = defineTranslation(enDesktopSettingsGen
   'desktop.settingsGeneral.permissionExpiresAt': '有效期至 {time}',
   'desktop.settingsGeneral.expandAll': '全部展开',
   'desktop.settingsGeneral.collapseAll': '全部收起',
+  'desktop.settingsGeneral.sshToolsLabel': '受控 SSH 工具',
+  'desktop.settingsGeneral.sshToolsDesc':
+    '允许本机机主单聊自动发现 ~/.ssh/config 主机别名并通过 ssh_exec 执行远程命令（常规模式需审批，高信任免打扰）。',
+  'desktop.settingsGeneral.sshHostsSummary': '~/.ssh/config 发现 {configCount} 台 · 搭把手自管 {managedCount} 台',
+  'desktop.settingsGeneral.sshHostsSummaryEmpty': '暂未在 ~/.ssh/config 或搭把手中发现 SSH 主机',
 });

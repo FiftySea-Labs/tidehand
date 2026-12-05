@@ -1,0 +1,589 @@
+import assert from 'node:assert/strict';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import test from 'node:test';
+import { HostError, type Data, type Execution, type Item, type Run } from '../../shared/host';
+import { createCoreHost } from '../core/host';
+import { assertCodexThreadPermissions, codexThreadPermissions } from '../models/codex-permissions';
+import { evaluateNativeToolDecision, resolveExecutionProfile } from '../models/execution-profile';
+import { createRemoteAclStore } from '../remote/acl';
+import { createRuntime } from '../runtime/runs';
+import { openWorkspace } from '../storage/sqlite';
+import { createDomains } from './index';
+import type { DomainSecrets } from './mcp';
+import { discoverLocalSshConfigHosts } from './ssh-config-discovery';
+import { TOOL_CALL_NAME } from './tool-registry';
+import { isSafeSshConfigOrPublicKeyPath } from './turn-changes';
+
+function createMemorySecrets(): DomainSecrets {
+  const map = new Map<string, string>();
+  return {
+    get: async (k: string) => map.get(k),
+    set: async (k: string, v: string) => {
+      map.set(k, v);
+    },
+    remove: async (k: string) => {
+      map.delete(k);
+    },
+  };
+}
+
+function makeFakeExecution(
+  run: Run,
+  prepared: Awaited<ReturnType<ReturnType<typeof createDomains>['prepare']>>,
+  onAsk: (kind: 'approval' | 'input', details: Data) => Promise<Data>,
+): Execution {
+  return {
+    run,
+    prepared,
+    signal: new AbortController().signal,
+    attempt: () => `att-${run.id}`,
+    phase: () => {},
+    delta: () => {},
+    callTool: () => Promise.resolve(undefined),
+    ask: onAsk,
+  };
+}
+
+test('AC-1 & AC-2: owner trusted run_shell runs unsandboxed with SSH_AUTH_SOCK and catastrophic floor, while workspace_auto stays sandboxed', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'th-trusted-shell-ssh-'));
+  const ws = join(dir, 'ws');
+  const fakeSshDir = join(dir, '.ssh');
+  mkdirSync(ws, { recursive: true });
+  mkdirSync(fakeSshDir, { recursive: true });
+  writeFileSync(join(fakeSshDir, 'config'), 'Host game-box\n  HostName 203.0.113.10\n  User ops\n', 'utf8');
+
+  const store = openWorkspace(join(dir, 'state.sqlite'));
+  const runtime = createRuntime(store);
+  const aclStore = createRemoteAclStore(store);
+  const secrets = createMemorySecrets();
+  const domains = createDomains(store, runtime.runs, secrets, undefined, {
+    root: dir,
+    aclStore,
+  });
+
+  const prevAuthSock = process.env.SSH_AUTH_SOCK;
+  process.env.SSH_AUTH_SOCK = '/tmp/test-tidehand-agent.sock';
+
+  try {
+    await domains.handlers['vault.set']!({
+      name: 'DEPLOY_TOKEN',
+      scope: 'global',
+      value: 'super-secret-deploy-token-9999',
+    });
+
+    const trustedBot = domains.handlers['bots.save']!({
+      name: 'Trusted Ops Bot',
+      role: 'Operations',
+      workspacePath: ws,
+      permissionPolicy: 'trusted',
+      allowShell: true,
+    }) as Item;
+
+    const autoBot = domains.handlers['bots.save']!({
+      name: 'Auto Ops Bot',
+      role: 'Operations',
+      workspacePath: ws,
+      permissionPolicy: 'workspace_auto',
+      allowShell: true,
+    }) as Item;
+
+    // 1. Trusted owner 1:1 run_shell -> unsandboxed, SSH_AUTH_SOCK preserved, Vault redacted, catastrophic gated.
+    const sentTrusted = domains.handlers['conversations.send']!({
+      botId: trustedBot.id,
+      requestId: 'req-trusted-unsandboxed',
+      text: 'Check ssh env',
+    }) as { runId: string };
+    const trustedRun = runtime.runs.get(sentTrusted.runId)!;
+    const trustedPrepared = await domains.prepare(trustedRun);
+    const trustedApprovals: Data[] = [];
+    const trustedExec = makeFakeExecution(trustedRun, trustedPrepared, async (_kind, details) => {
+      trustedApprovals.push(details);
+      return { decision: 'deny' };
+    });
+
+    const resTrusted = (await domains.callTool(trustedExec, 'att-1', 'c-env', 'run_shell', {
+      command: `echo "SOCK=$SSH_AUTH_SOCK"; echo "TOK=$DEPLOY_TOKEN"; cat "${join(fakeSshDir, 'config')}"`,
+      vaultEnv: ['DEPLOY_TOKEN'],
+    })) as Data;
+    assert.equal(resTrusted.ok, true);
+    assert.equal(resTrusted.sandboxed, false);
+    assert.equal(resTrusted.sandboxEngine, 'none');
+    assert.match(String(resTrusted.stdout), /SOCK=\/tmp\/test-tidehand-agent\.sock/);
+    assert.match(String(resTrusted.stdout), /Host game-box/);
+    assert.ok(!String(resTrusted.stdout).includes('super-secret-deploy-token-9999'));
+    assert.equal(trustedApprovals.length, 0);
+
+    // Catastrophic command still requires approval under trusted.
+    await assert.rejects(
+      domains.callTool(trustedExec, 'att-1', 'c-cat', 'run_shell', { command: 'rm -rf /' }),
+      (err: unknown) => err instanceof HostError && err.code === 'TOOL_APPROVAL_DENIED',
+    );
+    assert.equal(trustedApprovals.length, 1);
+
+    // 2. Non-trusted workspace_auto run_shell -> stays sandboxed on macOS and strips SSH_AUTH_SOCK.
+    const sentAuto = domains.handlers['conversations.send']!({
+      botId: autoBot.id,
+      requestId: 'req-auto-sandboxed',
+      text: 'Check sandboxed env',
+    }) as { runId: string };
+    const autoRun = runtime.runs.get(sentAuto.runId)!;
+    const autoPrepared = await domains.prepare(autoRun);
+    const autoExec = makeFakeExecution(autoRun, autoPrepared, async () => ({ decision: 'allow' }));
+    const resAuto = (await domains.callTool(autoExec, 'att-2', 'c-auto', 'run_shell', {
+      command: 'echo "SOCK=${SSH_AUTH_SOCK:-UNSET}"',
+    })) as Data;
+    assert.equal(resAuto.ok, true);
+    assert.match(String(resAuto.stdout), /SOCK=UNSET/);
+    if (process.platform === 'darwin') {
+      assert.equal(resAuto.sandboxed, true);
+      assert.equal(resAuto.sandboxEngine, 'macos-seatbelt');
+    }
+
+    // 3. External group channel on trusted BOT -> NEVER inherits trusted unsandboxed bypass.
+    const groupSession = domains.handlers['conversations.create']!({
+      botId: trustedBot.id,
+      title: 'Group session',
+    }) as { id: string };
+    const groupRun = runtime.runs.start({
+      requestId: 'req-group-trusted',
+      trigger: 'bot_message',
+      executor: { kind: 'bot', id: trustedBot.id },
+      target: { sessionId: groupSession.id },
+      origin: { kind: 'channel', chatType: 'group', channelId: 'feishu-1', chatId: 'grp-1', isOwner: true },
+    });
+    const groupPrepared = await domains.prepare(groupRun);
+    const groupApprovals: Data[] = [];
+    const groupExec = makeFakeExecution(groupRun, groupPrepared, async (_kind, details) => {
+      groupApprovals.push(details);
+      return { decision: 'allow' };
+    });
+    const resGroup = (await domains.callTool(groupExec, 'att-3', 'c-grp', 'run_shell', {
+      command: 'echo "SOCK=${SSH_AUTH_SOCK:-UNSET}"',
+    })) as Data;
+    assert.equal(groupApprovals.length, 1);
+    assert.match(String(resGroup.stdout), /SOCK=UNSET/);
+    if (process.platform === 'darwin') {
+      assert.equal(resGroup.sandboxed, true);
+      assert.equal(resGroup.sandboxEngine, 'macos-seatbelt');
+    }
+  } finally {
+    if (prevAuthSock === undefined) delete process.env.SSH_AUTH_SOCK;
+    else process.env.SSH_AUTH_SOCK = prevAuthSock;
+    await domains.close?.();
+    await runtime.shutdown();
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('AC-3: isSafeSshConfigOrPublicKeyPath, trusted read_file, execution-profile, and codex-permissions align cleanly', async () => {
+  // Path classification matrix
+  assert.equal(isSafeSshConfigOrPublicKeyPath('/Users/alice/.ssh/config'), true);
+  assert.equal(isSafeSshConfigOrPublicKeyPath('/Users/alice/.ssh/config.d/work.conf'), true);
+  assert.equal(isSafeSshConfigOrPublicKeyPath('/Users/alice/.ssh/known_hosts'), true);
+  assert.equal(isSafeSshConfigOrPublicKeyPath('/Users/alice/.ssh/id_ed25519.pub'), true);
+
+  assert.equal(isSafeSshConfigOrPublicKeyPath('/Users/alice/.ssh/id_ed25519'), false);
+  assert.equal(isSafeSshConfigOrPublicKeyPath('/Users/alice/.ssh/id_rsa'), false);
+  assert.equal(isSafeSshConfigOrPublicKeyPath('/Users/alice/.ssh/prod.pem'), false);
+  assert.equal(isSafeSshConfigOrPublicKeyPath('/Users/alice/.ssh/prod.key'), false);
+  assert.equal(isSafeSshConfigOrPublicKeyPath('/Users/alice/.ssh/authorized_keys'), false);
+  assert.equal(isSafeSshConfigOrPublicKeyPath('/Users/alice/.ssh/config.d/id_rsa'), false);
+  assert.equal(isSafeSshConfigOrPublicKeyPath('/Users/alice/.ssh/config.d/secret.pem'), false);
+
+  const dir = mkdtempSync(join(tmpdir(), 'th-ssh-read-'));
+  const ws = join(dir, 'ws');
+  const dataRoot = join(dir, 'data');
+  const sshDir = join(dir, '.ssh');
+  mkdirSync(ws, { recursive: true });
+  mkdirSync(dataRoot, { recursive: true });
+  mkdirSync(sshDir, { recursive: true });
+  writeFileSync(join(sshDir, 'config'), 'Host game-box\n  HostName 203.0.113.20\n', 'utf8');
+  writeFileSync(join(sshDir, 'id_ed25519.pub'), 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITest user@host\n', 'utf8');
+  writeFileSync(join(sshDir, 'id_ed25519'), '-----BEGIN OPENSSH PRIVATE KEY-----\nSECRET\n', 'utf8');
+  writeFileSync(join(dataRoot, 'workspace.sqlite'), 'db', 'utf8');
+
+  const store = openWorkspace(join(dataRoot, 'state.sqlite'));
+  const runtime = createRuntime(store);
+  const domains = createDomains(store, runtime.runs, createMemorySecrets(), undefined, { root: dataRoot });
+
+  try {
+    const trustedBot = domains.handlers['bots.save']!({
+      name: 'Trusted Reader',
+      role: 'Reader',
+      workspacePath: ws,
+      permissionPolicy: 'trusted',
+    }) as Item;
+    const sent = domains.handlers['conversations.send']!({
+      botId: trustedBot.id,
+      requestId: 'req-read-ssh',
+      text: 'Inspect ssh config',
+    }) as { runId: string };
+    const run = runtime.runs.get(sent.runId)!;
+    const prepared = await domains.prepare(run);
+    const exec = makeFakeExecution(run, prepared, async () => ({ decision: 'deny' }));
+
+    // Trusted read_file allows ~/.ssh/config and *.pub
+    const cfg = (await domains.callTool(exec, 'att-r', 'r1', 'read_file', {
+      path: join(sshDir, 'config'),
+    })) as { text: string };
+    assert.match(cfg.text, /Host game-box/);
+
+    const pub = (await domains.callTool(exec, 'att-r', 'r2', 'read_file', {
+      path: join(sshDir, 'id_ed25519.pub'),
+    })) as { text: string };
+    assert.match(pub.text, /ssh-ed25519/);
+
+    // Private key and dataRoot remain blocked with SSH hint on private key
+    await assert.rejects(
+      domains.callTool(exec, 'att-r', 'r3', 'read_file', { path: join(sshDir, 'id_ed25519') }),
+      (err: unknown) =>
+        err instanceof HostError &&
+        err.code === 'SENSITIVE_PATH_BLOCKED' &&
+        typeof err.details?.hint === 'string' &&
+        err.details.hint.includes('ssh_list_hosts'),
+    );
+    await assert.rejects(
+      domains.callTool(exec, 'att-r', 'r4', 'read_file', { path: join(dataRoot, 'workspace.sqlite') }),
+      (err: unknown) => err instanceof HostError && err.code === 'SENSITIVE_PATH_BLOCKED',
+    );
+
+    // Cross-harness execution-profile + codex-permissions checks
+    const trustedProfile = resolveExecutionProfile({
+      run,
+      prepared: {
+        sessionMode: 'new_owned',
+        messages: [],
+        contextFingerprint: 'fp',
+        metadata: { workspacePath: ws, permissionPolicy: 'trusted', allowShell: true },
+      },
+      nonOwner: false,
+    });
+    assert.equal(
+      evaluateNativeToolDecision({
+        profile: trustedProfile,
+        toolName: 'Read',
+        isWrite: false,
+        isShell: false,
+        input: { file_path: join(sshDir, 'config') },
+        dataRoot,
+      }).action,
+      'allow',
+    );
+    assert.equal(
+      evaluateNativeToolDecision({
+        profile: trustedProfile,
+        toolName: 'Read',
+        isWrite: false,
+        isShell: false,
+        input: { file_path: join(sshDir, 'id_ed25519') },
+        dataRoot,
+      }).action,
+      'deny',
+    );
+    assert.equal(
+      evaluateNativeToolDecision({
+        profile: trustedProfile,
+        toolName: 'Bash',
+        isWrite: false,
+        isShell: true,
+        input: { command: 'ssh -F ~/.ssh/config game-box uptime' },
+        dataRoot,
+      }).action,
+      'allow',
+    );
+    assert.equal(
+      evaluateNativeToolDecision({
+        profile: trustedProfile,
+        toolName: 'Bash',
+        isWrite: false,
+        isShell: true,
+        input: { command: `cat "${join(dataRoot, 'workspace.sqlite')}"` },
+        dataRoot,
+      }).action,
+      'deny',
+    );
+
+    // Codex permissions -> danger-full-access for trusted native_owner with shell, workspace-write for workspace_auto
+    const codexTrusted = codexThreadPermissions(ws, trustedProfile);
+    assert.equal(codexTrusted.sandbox, 'danger-full-access');
+    assert.deepEqual(codexTrusted.sandboxPolicy, { type: 'dangerFullAccess' });
+    assert.doesNotThrow(() =>
+      assertCodexThreadPermissions({ sandbox: 'danger-full-access', instructionSources: [] }, trustedProfile),
+    );
+
+    const autoProfile = resolveExecutionProfile({
+      run,
+      prepared: {
+        sessionMode: 'new_owned',
+        messages: [],
+        contextFingerprint: 'fp',
+        metadata: { workspacePath: ws, permissionPolicy: 'workspace_auto', allowShell: true },
+      },
+      nonOwner: false,
+    });
+    const codexAuto = codexThreadPermissions(ws, autoProfile);
+    assert.equal(codexAuto.sandbox, 'workspace-write');
+    assert.equal(
+      evaluateNativeToolDecision({
+        profile: autoProfile,
+        toolName: 'Bash',
+        isWrite: false,
+        isShell: true,
+        input: { command: 'cat ~/.ssh/config' },
+        dataRoot,
+      }).action,
+      'deny',
+    );
+  } finally {
+    await domains.close?.();
+    await runtime.shutdown();
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('AC-4: discoverLocalSshConfigHosts parses Host/Include/Host* safely and ssh_exec supports ~/.ssh/config aliases', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'th-ssh-discover-'));
+  const sshDir = join(dir, '.ssh');
+  const confD = join(sshDir, 'config.d');
+  mkdirSync(confD, { recursive: true });
+
+  // Includes + concrete Host blocks + Host * fallback (OpenSSH first-match-wins) + ProxyJump + wildcards/negations + self-cycle include
+  writeFileSync(
+    join(sshDir, 'config'),
+    [
+      'Include config.d/*.conf',
+      'Include config',
+      '',
+      'Host game-server *.ignored !excluded',
+      '  HostName game.example.net',
+      '  User mcadmin',
+      '  Port 22',
+      '',
+      'Host *',
+      '  User default-ops',
+      '  Port 2222',
+      '  IdentityFile ~/.ssh/id_default',
+      '',
+    ].join('\n'),
+    'utf8',
+  );
+  writeFileSync(
+    join(confD, 'bastion.conf'),
+    ['Host prod-app', '  HostName 10.20.30.40', '  ProxyJump jump-box', ''].join('\n'),
+    'utf8',
+  );
+
+  const discovered = await discoverLocalSshConfigHosts({
+    configPath: join(sshDir, 'config'),
+    homeDir: dir,
+    defaultUser: 'fallback',
+  });
+  assert.equal(discovered.length, 2);
+  const game = discovered.find((h) => h.alias === 'game-server')!;
+  assert.equal(game.host, 'game.example.net');
+  assert.equal(game.username, 'mcadmin');
+  assert.equal(game.port, 22);
+  assert.equal(game.identityFile, join(dir, '.ssh', 'id_default'));
+  assert.equal(game.source, 'ssh_config');
+
+  const prod = discovered.find((h) => h.alias === 'prod-app')!;
+  assert.equal(prod.host, '10.20.30.40');
+  assert.equal(prod.username, 'default-ops');
+  assert.equal(prod.port, 2222);
+  assert.equal(prod.hasProxy, true);
+
+  // Missing config returns [] cleanly.
+  const empty = await discoverLocalSshConfigHosts({ configPath: join(dir, 'nonexistent'), homeDir: dir });
+  assert.deepEqual(empty, []);
+
+  // End-to-end ssh_list_hosts + ssh_manage_host read-only guard + ssh_exec on ssh_config alias
+  const store = openWorkspace(join(dir, 'state.sqlite'));
+  const runtime = createRuntime(store);
+  const runnerCalls: Array<{ binary: string; args: string[] }> = [];
+  const domains = createDomains(store, runtime.runs, createMemorySecrets(), undefined, {
+    root: dir,
+    engineeringCapabilities: { ssh: true, android: false },
+    sshConfigDiscover: async () => discovered,
+    engineeringCommandRunner: async (binary, args) => {
+      runnerCalls.push({ binary, args });
+      if (args[args.length - 1] === 'fail-auth') {
+        return { exitCode: 255, stdout: '', stderr: 'Permission denied (publickey).' };
+      }
+      return { exitCode: 0, stdout: 'game-server-ok\n', stderr: '' };
+    },
+  });
+
+  try {
+    const bot = domains.handlers['bots.save']!({
+      name: 'SSH Auto Bot',
+      role: 'Infra',
+      permissionPolicy: 'workspace_auto',
+    }) as Item;
+    const sent = domains.handlers['conversations.send']!({
+      botId: bot.id,
+      requestId: 'req-ssh-cfg-1',
+      text: 'Check remote game server',
+    }) as { runId: string };
+    const run = runtime.runs.get(sent.runId)!;
+    const prepared = await domains.prepare(run);
+    const approvals: Data[] = [];
+    const exec = makeFakeExecution(run, prepared, async (_kind, details) => {
+      approvals.push(details);
+      return { decision: 'allow' };
+    });
+
+    const listRes = (await domains.callTool(exec, 'att-s', 's1', TOOL_CALL_NAME, {
+      name: 'ssh_list_hosts',
+      arguments: {},
+    })) as { hosts: Array<{ alias: string; source: string }>; sshConfigCount: number; managedCount: number };
+    assert.equal(listRes.sshConfigCount, 2);
+    assert.equal(listRes.managedCount, 0);
+    assert.ok(listRes.hosts.some((h) => h.alias === 'game-server' && h.source === 'ssh_config'));
+
+    // Read-only guard when attempting to remove ~/.ssh/config entry via ssh_manage_host
+    await assert.rejects(
+      domains.callTool(exec, 'att-s', 's2', TOOL_CALL_NAME, {
+        name: 'ssh_manage_host',
+        arguments: { action: 'remove', alias: 'game-server' },
+      }),
+      (err: unknown) => err instanceof HostError && err.code === 'SSH_CONFIG_HOST_READ_ONLY',
+    );
+
+    // ssh_exec on ~/.ssh/config alias passes `-- game-server <cmd>` directly to OpenSSH and requires F10 approval under workspace_auto
+    const execRes = (await domains.callTool(exec, 'att-s', 's3', TOOL_CALL_NAME, {
+      name: 'ssh_exec',
+      arguments: { alias: 'game-server', command: 'systemctl is-active bedrock-server' },
+    })) as Data;
+    assert.equal(execRes.exitCode, 0);
+    assert.equal(execRes.source, 'ssh_config');
+    assert.equal(approvals.length, 1);
+    assert.equal(runnerCalls.length, 1);
+    assert.equal(runnerCalls[0]!.binary, 'ssh');
+    assert.deepEqual(runnerCalls[0]!.args.slice(-3), ['--', 'game-server', 'systemctl is-active bedrock-server']);
+
+    // Deterministic stderr classification hint on Permission denied
+    const failRes = (await domains.callTool(exec, 'att-s', 's4', TOOL_CALL_NAME, {
+      name: 'ssh_exec',
+      arguments: { alias: 'game-server', command: 'fail-auth' },
+    })) as Data;
+    assert.equal(failRes.exitCode, 255);
+    assert.match(String(failRes.hint), /ssh-agent|IdentityFile|Vault/);
+  } finally {
+    await domains.close?.();
+    await runtime.shutdown();
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('AC-5: createCoreHost enables SSH tools by default, syncs live via settings.updateBehavior, and blocks AI self-toggle', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'th-host-ssh-wiring-'));
+  let capturedDomains: ReturnType<typeof createDomains> | undefined;
+  const host = createCoreHost(
+    dir,
+    {
+      platform: {
+        secretBackend: {
+          isAvailable: async () => true,
+          encrypt: async (plaintext: string) => Buffer.from(plaintext, 'utf8'),
+          decrypt: async (ciphertext: Buffer) => ({ result: ciphertext.toString('utf8'), shouldReEncrypt: false }),
+        },
+      },
+      domains: (store, runs, secrets, track, options) => {
+        capturedDomains = createDomains(store, runs, secrets, track, {
+          ...options,
+          sshConfigDiscover: async () => [
+            {
+              alias: 'mc-box',
+              host: '203.0.113.55',
+              port: 22,
+              username: 'ubuntu',
+              source: 'ssh_config',
+            },
+          ],
+        });
+        return capturedDomains;
+      },
+      models: () => ({
+        handlers: {},
+        execute: async () => ({ text: 'ok' }),
+        close: async () => {},
+      }),
+    },
+    () => {},
+    () => {},
+  );
+
+  try {
+    // 1. Default enabled on boot
+    const initialRes = (await host.invoke('settings.get', {})) as {
+      ok: boolean;
+      value: {
+        version: number;
+        behavior: { keepRunningInBackground: boolean; preventSleepDuringRuns: boolean; sshEnabled: boolean };
+      };
+    };
+    assert.equal(initialRes.ok, true);
+    assert.equal(initialRes.value.behavior.sshEnabled, true);
+
+    const initialSshRes = (await host.invoke('ssh.listHosts', {})) as {
+      ok: boolean;
+      value: { enabled: boolean; sshConfigCount: number; hosts: Array<{ alias: string }> };
+    };
+    assert.equal(initialSshRes.ok, true);
+    assert.equal(initialSshRes.value.enabled, true);
+    assert.equal(initialSshRes.value.sshConfigCount, 1);
+    assert.equal(initialSshRes.value.hosts[0]?.alias, 'mc-box');
+
+    // 2. Toggle OFF via settings.updateBehavior -> live syncs to domains
+    const updatedRes = (await host.invoke('settings.updateBehavior', {
+      expectedVersion: initialRes.value.version,
+      behavior: {
+        keepRunningInBackground: initialRes.value.behavior.keepRunningInBackground,
+        preventSleepDuringRuns: initialRes.value.behavior.preventSleepDuringRuns,
+        sshEnabled: false,
+      },
+    })) as { ok: boolean; value: { behavior: { sshEnabled: boolean } } };
+    assert.equal(updatedRes.ok, true);
+    assert.equal(updatedRes.value.behavior.sshEnabled, false);
+
+    const disabledSshRes = (await host.invoke('ssh.listHosts', {})) as {
+      ok: boolean;
+      value: { enabled: boolean };
+    };
+    assert.equal(disabledSshRes.ok, true);
+    assert.equal(disabledSshRes.value.enabled, false);
+
+    // 3. AI settings tool cannot modify sshEnabled (owner UI only)
+    const bot = capturedDomains!.handlers['bots.save']!({
+      name: 'Settings Test Bot',
+      role: 'Helper',
+      permissionPolicy: 'trusted',
+    }) as Item;
+    const sent = capturedDomains!.handlers['conversations.send']!({
+      botId: bot.id,
+      requestId: 'req-ai-ssh-toggle',
+      text: 'Try enabling ssh',
+    }) as { runId: string };
+    const run = host.store.get<Run>('runs', sent.runId)!;
+    const prepared = await capturedDomains!.prepare(run);
+    const exec = makeFakeExecution(run, prepared, async () => ({ decision: 'allow' }));
+    await assert.rejects(
+      capturedDomains!.callTool(exec, 'att-ai', 'c-ai-ssh', TOOL_CALL_NAME, {
+        name: 'app_settings_update',
+        arguments: {
+          section: 'desktop_behavior',
+          patch: { sshEnabled: true },
+        },
+      }),
+      (err: unknown) => err instanceof HostError && err.code === 'INVALID_FIELD',
+    );
+  } finally {
+    await host.shutdown();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

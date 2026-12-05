@@ -6,6 +6,17 @@ const RESTRICTED_PROFILE = 'tidehand-restricted';
 const WORKSPACE_PROFILE = 'tidehand-workspace';
 const PLAN_READONLY_PROFILE = 'tidehand-plan-readonly';
 
+function isTrustedFullAccessProfile(executionProfile?: ToolExecutionProfile): boolean {
+  return Boolean(
+    executionProfile &&
+      executionProfile.mode === 'native_owner' &&
+      !executionProfile.nonOwner &&
+      executionProfile.permissionPolicy === 'trusted' &&
+      executionProfile.allowNativeShell &&
+      !executionProfile.planMode,
+  );
+}
+
 export function codexThreadPermissions(cwd: string, executionProfile?: ToolExecutionProfile) {
   if (
     !executionProfile ||
@@ -22,6 +33,14 @@ export function codexThreadPermissions(cwd: string, executionProfile?: ToolExecu
           network: { enabled: false },
         },
       },
+    };
+  }
+
+  if (isTrustedFullAccessProfile(executionProfile)) {
+    return {
+      approvalPolicy: 'on-request',
+      sandbox: 'danger-full-access',
+      sandboxPolicy: { type: 'dangerFullAccess' },
     };
   }
 
@@ -58,6 +77,17 @@ export function assertCodexThreadPermissions(response: Data, executionProfile?: 
       record(response.activePermissionProfile).id !== RESTRICTED_PROFILE ||
       (Array.isArray(response.instructionSources) && response.instructionSources.length > 0)
     ) {
+      throw new HostError('MODEL_SESSION_ISOLATION_UNVERIFIED');
+    }
+    return;
+  }
+
+  if (isTrustedFullAccessProfile(executionProfile)) {
+    const activeSandbox = str(response.sandbox);
+    if (activeSandbox && activeSandbox !== 'danger-full-access') {
+      throw new HostError('MODEL_SESSION_ISOLATION_UNVERIFIED');
+    }
+    if (Array.isArray(response.instructionSources) && response.instructionSources.length > 0) {
       throw new HostError('MODEL_SESSION_ISOLATION_UNVERIFIED');
     }
     return;

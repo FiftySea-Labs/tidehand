@@ -6,7 +6,7 @@ import { z } from 'zod';
 import { HostError, type Data, type Execution, type Store } from '../../shared/host';
 import type { PrincipalAclPolicy } from '../remote/acl';
 import { DEFAULT_FS_READ_TIMEOUT_MS, withFsTimeout } from './fs-async-guard';
-import { resolveSandboxTempDir, wrapWithProcessSandbox } from './process-sandbox';
+import { resolveSandboxTempDir, wrapWithProcessSandbox, type SandboxedSpawnPlan } from './process-sandbox';
 import { assessShellCommand, type ShellRiskAssessment } from './shell-guard';
 import { within } from './skills';
 import { defineBuiltinTool, parseToolArguments, type BuiltinToolSpec } from './tool-registry';
@@ -61,7 +61,7 @@ export const runShellSchema = z.strictObject({
 export const RUN_SHELL_SPEC: BuiltinToolSpec = defineBuiltinTool({
   name: 'run_shell',
   domain: 'workspace',
-  description: 'Run sandboxed workspace shell command.',
+  description: 'Run workspace shell command (unsandboxed in Trusted mode).',
   guidance: 'Use for builds, tests, git, or scripts; pass Vault keys via vaultEnv.',
   schema: runShellSchema,
   annotations: {
@@ -88,11 +88,15 @@ function redactShellOutput(text: string, secrets?: readonly RedactableVaultSecre
   return redactVaultSecrets(text, secrets);
 }
 
-function buildSanitizedEnv(workspacePath: string): NodeJS.ProcessEnv {
+function buildSanitizedEnv(workspacePath: string, options?: { preserveSshAgent?: boolean }): NodeJS.ProcessEnv {
   const basePath =
     process.env.PATH && process.env.PATH.trim()
       ? process.env.PATH
       : '/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin';
+  const sshAuthSock =
+    options?.preserveSshAgent && typeof process.env.SSH_AUTH_SOCK === 'string' && process.env.SSH_AUTH_SOCK.trim()
+      ? process.env.SSH_AUTH_SOCK
+      : undefined;
   return {
     PATH: basePath,
     HOME: homedir(),
@@ -102,6 +106,7 @@ function buildSanitizedEnv(workspacePath: string): NodeJS.ProcessEnv {
     PWD: workspacePath,
     CI: '1',
     NO_COLOR: '1',
+    ...(sshAuthSock ? { SSH_AUTH_SOCK: sshAuthSock } : {}),
   };
 }
 
@@ -194,7 +199,9 @@ export async function executeRunShell(
   const parsed = parseToolArguments(RUN_SHELL_SPEC.name, runShellSchema, rawInput, RUN_SHELL_SPEC.inputSchema);
   const { realWorkspace, realCwd, displayCwd } = await resolveShellCwd(ws.workspacePath, parsed.cwd, execution.signal);
   const assessment = assessShellCommand(parsed.command, realWorkspace);
-  const allowNetwork = parsed.allowNetwork === true;
+  const isGroupChannel = isExternalGroupChannel(execution.run);
+  const trustedOwnerBypass = isTrustedOwnerBypass(ws.policy, { isGroupChannel, nonOwnerRun: nonOwner });
+  const allowNetwork = trustedOwnerBypass ? true : parsed.allowNetwork === true;
   const timeoutMs = parsed.timeoutMs ?? DEFAULT_SHELL_TIMEOUT_MS;
 
   const shellBin = process.platform === 'win32' ? 'cmd.exe' : '/bin/sh';
@@ -204,15 +211,17 @@ export async function executeRunShell(
     ? (execution.prepared.metadata.runReadFilePaths as string[]).filter((p): p is string => typeof p === 'string')
     : undefined;
 
-  const plan = wrapWithProcessSandbox(shellBin, shellArgs, {
-    workspacePath: realWorkspace,
-    ...(runReadFilePaths?.length ? { extraReadFilePaths: runReadFilePaths } : {}),
-    allowNetwork,
-    dataRoot,
-  });
-
-  const isGroupChannel = isExternalGroupChannel(execution.run);
-  const trustedOwnerBypass = isTrustedOwnerBypass(ws.policy, { isGroupChannel, nonOwnerRun: nonOwner });
+  // Under owner 1:1 `trusted` mode, run directly in the host environment without process sandboxing
+  // so host SSH config/agent, git, rsync, and local ops scripts work seamlessly while still keeping
+  // the catastrophic command confirmation floor and SEC-03 group/non-owner isolation intact.
+  const plan: SandboxedSpawnPlan = trustedOwnerBypass
+    ? { command: shellBin, args: shellArgs, sandboxed: false, engine: 'none' }
+    : wrapWithProcessSandbox(shellBin, shellArgs, {
+        workspacePath: realWorkspace,
+        ...(runReadFilePaths?.length ? { extraReadFilePaths: runReadFilePaths } : {}),
+        allowNetwork,
+        dataRoot,
+      });
 
   const rawVaultEnv = (parsed.vaultEnv ?? []).map((item) => item.trim());
   if (rawVaultEnv.length > 16) {
@@ -276,7 +285,7 @@ export async function executeRunShell(
   return new Promise<Data>((resolvePromise, rejectPromise) => {
     const child = spawn(plan.command, plan.args, {
       cwd: realCwd,
-      env: { ...buildSanitizedEnv(realCwd), ...injectedEnv },
+      env: { ...buildSanitizedEnv(realCwd, { preserveSshAgent: trustedOwnerBypass }), ...injectedEnv },
       stdio: ['ignore', 'pipe', 'pipe'],
       detached: process.platform !== 'win32',
     });

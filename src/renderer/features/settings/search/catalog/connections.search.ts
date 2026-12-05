@@ -58,6 +58,15 @@ const entries = defineSettingsSearch([
     synonymKeys: ['desktop.search.synonyms.permissions'],
   },
   {
+    id: 'permissions.sshTools',
+    placeId: 'permissions',
+    anchorId: 'permissions.sshTools',
+    titleKey: 'desktop.settingsGeneral.sshToolsLabel',
+    sectionKey: 'desktop.base.permissions',
+    synonymKeys: ['desktop.search.synonyms.permissions'],
+    isVisible: (ctx) => ctx.isDesktop,
+  },
+  {
     id: 'permissions.authorizedFolders',
     placeId: 'permissions',
     anchorId: 'permissions.authorizedFolders',

@@ -31,6 +31,7 @@ import {
 } from './fs-async-guard';
 import { assertNoSecretFields, assertOwnerSettingsWrite } from './settings-tools';
 import { assessShellCommand } from './shell-guard';
+import { discoverLocalSshConfigHosts, type DiscoveredSshConfigHost } from './ssh-config-discovery';
 import { within } from './skills';
 import { defineBuiltinTool, parseToolArguments, type BuiltinToolSpec } from './tool-registry';
 import { isSensitiveWorkspacePath } from './turn-changes';
@@ -93,6 +94,92 @@ export type EngineeringCommandRunner = (
   args: string[],
   timeoutMs: number,
 ) => Promise<{ stdout: string; stderr: string; exitCode: number }>;
+
+export type SshConfigDiscoverer = (signal?: AbortSignal) => Promise<DiscoveredSshConfigHost[]>;
+
+export interface CombinedSshHostSummary {
+  alias: string;
+  host: string;
+  port: number;
+  username: string;
+  source: 'tidehand' | 'ssh_config';
+  identityFile?: string;
+  vaultSecretName?: string;
+  hasProxy?: boolean;
+  overridesSshConfig?: boolean;
+  description?: string;
+}
+
+export async function listCombinedSshHosts(
+  store: Store,
+  discoverSshConfig?: SshConfigDiscoverer,
+  signal?: AbortSignal,
+): Promise<{ hosts: CombinedSshHostSummary[]; managedCount: number; sshConfigCount: number }> {
+  const managed = store.list<SshHostRecord>(SSH_HOSTS_TABLE);
+  const discovered = discoverSshConfig
+    ? await discoverSshConfig(signal).catch(() => [] as DiscoveredSshConfigHost[])
+    : await discoverLocalSshConfigHosts({ signal }).catch(() => [] as DiscoveredSshConfigHost[]);
+
+  const sshConfigAliasSet = new Set(discovered.map((entry) => entry.alias));
+  const managedAliasSet = new Set(managed.map((entry) => entry.alias));
+  const combined: CombinedSshHostSummary[] = [];
+
+  for (const h of managed) {
+    combined.push({
+      alias: h.alias,
+      host: h.host,
+      port: h.port,
+      username: h.username,
+      source: 'tidehand',
+      ...(h.identityFile ? { identityFile: h.identityFile } : {}),
+      ...(h.vaultSecretName ? { vaultSecretName: h.vaultSecretName } : {}),
+      ...(sshConfigAliasSet.has(h.alias) ? { overridesSshConfig: true } : {}),
+      ...(h.description ? { description: h.description } : {}),
+    });
+  }
+
+  for (const h of discovered) {
+    if (managedAliasSet.has(h.alias)) continue;
+    combined.push({
+      alias: h.alias,
+      host: h.host,
+      port: h.port,
+      username: h.username,
+      source: 'ssh_config',
+      ...(h.identityFile ? { identityFile: h.identityFile } : {}),
+      ...(h.hasProxy ? { hasProxy: true } : {}),
+    });
+  }
+
+  combined.sort((a, b) => a.alias.localeCompare(b.alias));
+  return {
+    hosts: combined,
+    managedCount: managed.length,
+    sshConfigCount: discovered.length,
+  };
+}
+
+function classifySshStderrHint(stderr: string): string | undefined {
+  const text = stderr.toLowerCase();
+  if (!text.trim()) return undefined;
+  if (text.includes('permission denied')) {
+    return 'SSH authentication failed (BatchMode disables password prompts). Ensure the key is loaded in ssh-agent, referenced via IdentityFile in ~/.ssh/config, or saved in Vault (scope="ssh") and linked with ssh_manage_host.';
+  }
+  if (text.includes('host key verification failed') || text.includes('remote host identification has changed')) {
+    return 'Remote host key verification failed. Check ~/.ssh/known_hosts before retrying.';
+  }
+  if (text.includes('could not resolve hostname') || text.includes('nodename nor servname')) {
+    return 'Hostname could not be resolved. Check DNS, VPN/network connectivity, or HostName in ~/.ssh/config.';
+  }
+  if (
+    text.includes('connection refused') ||
+    text.includes('operation timed out') ||
+    text.includes('connection timed out')
+  ) {
+    return 'SSH server did not accept the connection. Check port, firewall, VPN, or whether sshd is running on the remote host.';
+  }
+  return undefined;
+}
 
 export interface SshHostRecord extends Item {
   id: string;
@@ -244,8 +331,8 @@ export const SSH_LIST_HOSTS_SPEC: BuiltinToolSpec = defineBuiltinTool({
   name: 'ssh_list_hosts',
   domain: 'engineering',
   description:
-    'List configured SSH hosts registered in TideHand (opt-in capability; read-only, never returns secrets).',
-  searchAlias: 'ssh_list_hosts ssh hosts servers 远程主机列表 SSH列表',
+    'List available SSH hosts by combining auto-discovered ~/.ssh/config aliases (read-only) with hosts saved in TideHand. Never returns private keys or secrets.',
+  searchAlias: 'ssh_list_hosts ssh hosts servers config alias 远程主机列表 SSH列表 SSH配置',
   schema: sshListHostsSchema,
   annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   approvalTier: 'L0_auto',
@@ -256,7 +343,7 @@ export const SSH_MANAGE_HOST_SPEC: BuiltinToolSpec = defineBuiltinTool({
   name: 'ssh_manage_host',
   domain: 'engineering',
   description:
-    'Add, update, or remove a registered SSH host configuration (opt-in capability; owner 1:1 with F10 confirmation; never pass passwords).',
+    'Add, update, or remove a TideHand-managed SSH host (supports local identityFile or Vault scope="ssh" key; owner 1:1 only; never pass passwords).',
   searchAlias: 'ssh_manage_host add ssh host remove ssh host 配置SSH主机 添加服务器',
   schema: sshManageHostSchema,
   annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
@@ -268,7 +355,7 @@ export const SSH_EXEC_SPEC: BuiltinToolSpec = defineBuiltinTool({
   name: 'ssh_exec',
   domain: 'engineering',
   description:
-    'Execute a command on a registered SSH host via BatchMode SSH with mandatory high-risk F10 confirmation (opt-in capability; owner 1:1 only).',
+    'Execute a command on any SSH host alias from ssh_list_hosts (both ~/.ssh/config aliases and TideHand-managed hosts) via BatchMode SSH on the host.',
   searchAlias: 'ssh_exec remote command ssh server 远程执行 SSH命令',
   schema: sshExecSchema,
   annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
@@ -390,6 +477,7 @@ export async function executeEngineeringTool(deps: {
   dataRoot?: string;
   capabilities?: EngineeringCapabilities;
   commandRunner?: EngineeringCommandRunner;
+  sshConfigDiscover?: SshConfigDiscoverer;
   resolveVaultSecret?: (name: string) => Promise<string | undefined>;
   getVaultEntryMeta?: (name: string) => { name: string; scope: string } | undefined;
   approve: (
@@ -417,6 +505,7 @@ export async function executeEngineeringTool(deps: {
     dataRoot,
     capabilities,
     commandRunner = defaultEngineeringRunner,
+    sshConfigDiscover,
     resolveVaultSecret,
     getVaultEntryMeta,
     approve,
@@ -637,18 +726,21 @@ export async function executeEngineeringTool(deps: {
     if (name === SSH_LIST_HOSTS_SPEC.name) {
       parseToolArguments(name, sshListHostsSchema, input, SSH_LIST_HOSTS_SPEC.inputSchema);
       intent();
-      const hosts = store.list<SshHostRecord>(SSH_HOSTS_TABLE).sort((a, b) => a.alias.localeCompare(b.alias));
+      const { hosts, managedCount, sshConfigCount } = await listCombinedSshHosts(
+        store,
+        sshConfigDiscover,
+        execution.signal,
+      );
       return {
-        hosts: hosts.map((h) => ({
-          alias: h.alias,
-          host: h.host,
-          port: h.port,
-          username: h.username,
-          ...(h.identityFile ? { identityFile: h.identityFile } : {}),
-          ...(h.vaultSecretName ? { vaultSecretName: h.vaultSecretName } : {}),
-          ...(h.description ? { description: h.description } : {}),
-        })),
+        hosts,
         count: hosts.length,
+        managedCount,
+        sshConfigCount,
+        ...(hosts.length === 0
+          ? {
+              hint: 'No SSH hosts found in ~/.ssh/config or TideHand. Add a Host block in ~/.ssh/config or register one with ssh_manage_host.',
+            }
+          : {}),
       };
     }
 
@@ -660,7 +752,19 @@ export async function executeEngineeringTool(deps: {
       const existing = store.list<SshHostRecord>(SSH_HOSTS_TABLE).find((h) => h.alias === parsed.alias);
 
       if (parsed.action === 'remove') {
-        if (!existing) throw new HostError('SSH_HOST_NOT_FOUND', { alias: parsed.alias });
+        if (!existing) {
+          const discovered = await (sshConfigDiscover
+            ? sshConfigDiscover(execution.signal)
+            : discoverLocalSshConfigHosts({ signal: execution.signal })
+          ).catch(() => [] as DiscoveredSshConfigHost[]);
+          if (discovered.some((h) => h.alias === parsed.alias)) {
+            throw new HostError('SSH_CONFIG_HOST_READ_ONLY', {
+              alias: parsed.alias,
+              reason: 'Hosts discovered from ~/.ssh/config are read-only in TideHand. Edit ~/.ssh/config directly.',
+            });
+          }
+          throw new HostError('SSH_HOST_NOT_FOUND', { alias: parsed.alias });
+        }
         if (!trustedAutoApprove) {
           await approve(
             name,
@@ -675,6 +779,21 @@ export async function executeEngineeringTool(deps: {
         intent();
         store.remove(SSH_HOSTS_TABLE, existing.id);
         return { ok: true, action: 'remove', alias: existing.alias };
+      }
+
+      if (parsed.action === 'update' && !existing) {
+        const discovered = await (sshConfigDiscover
+          ? sshConfigDiscover(execution.signal)
+          : discoverLocalSshConfigHosts({ signal: execution.signal })
+        ).catch(() => [] as DiscoveredSshConfigHost[]);
+        if (discovered.some((h) => h.alias === parsed.alias)) {
+          throw new HostError('SSH_CONFIG_HOST_READ_ONLY', {
+            alias: parsed.alias,
+            reason:
+              'Hosts discovered from ~/.ssh/config are read-only in TideHand. Edit ~/.ssh/config directly, or register a TideHand override with action="add".',
+          });
+        }
+        throw new HostError('SSH_HOST_NOT_FOUND', { alias: parsed.alias });
       }
 
       const nextHost = parsed.host ?? existing?.host;
@@ -739,17 +858,40 @@ export async function executeEngineeringTool(deps: {
 
     // ssh_exec
     const parsed = parseToolArguments(name, sshExecSchema, input, SSH_EXEC_SPEC.inputSchema);
-    const host = store.list<SshHostRecord>(SSH_HOSTS_TABLE).find((h) => h.alias === parsed.alias);
-    if (!host) throw new HostError('SSH_HOST_NOT_FOUND', { alias: parsed.alias });
+    if (!SAFE_SSH_ALIAS_RE.test(parsed.alias)) {
+      throw new HostError('INVALID_FIELD', { field: 'alias' });
+    }
+    const managedHost = store.list<SshHostRecord>(SSH_HOSTS_TABLE).find((h) => h.alias === parsed.alias);
+    const discoveredHost = managedHost
+      ? undefined
+      : (
+          await (sshConfigDiscover
+            ? sshConfigDiscover(execution.signal)
+            : discoverLocalSshConfigHosts({ signal: execution.signal })
+          ).catch(() => [] as DiscoveredSshConfigHost[])
+        ).find((h) => h.alias === parsed.alias);
+
+    if (!managedHost && !discoveredHost) {
+      throw new HostError('SSH_HOST_NOT_FOUND', {
+        alias: parsed.alias,
+        hint: 'Call ssh_list_hosts to inspect discovered ~/.ssh/config aliases and saved TideHand SSH hosts, or register a host with ssh_manage_host.',
+      });
+    }
+
+    const activeTarget = managedHost ?? discoveredHost!;
     const timeoutMs = (parsed.timeoutSec ?? 20) * 1000;
 
     const sshShellAssessment = assessShellCommand(parsed.command);
     if (!trustedAutoApprove || sshShellAssessment.catastrophic) {
       await approve(
         name,
-        { alias: host.alias, target: `${host.username}@${host.host}:${host.port}`, command: parsed.command },
         {
-          destinationOverride: `SSH · ${host.alias} (${host.host})`,
+          alias: activeTarget.alias,
+          target: `${activeTarget.username}@${activeTarget.host}:${activeTarget.port}`,
+          command: parsed.command,
+        },
+        {
+          destinationOverride: `SSH · ${activeTarget.alias} (${activeTarget.host})`,
           sensitiveReason: sshShellAssessment.catastrophic
             ? 'SHELL_DANGEROUS_COMMAND_REVIEW'
             : 'SSH_REMOTE_EXECUTION_CONFIRMATION',
@@ -760,31 +902,31 @@ export async function executeEngineeringTool(deps: {
       );
     }
 
-    let resolvedIdentityFile = host.identityFile ? expandHomePath(host.identityFile) : undefined;
+    let resolvedIdentityFile = managedHost?.identityFile ? expandHomePath(managedHost.identityFile) : undefined;
     let ephemeralKeyDir: string | undefined;
     let ephemeralKeyPath: string | undefined;
 
-    if (!resolvedIdentityFile && host.vaultSecretName) {
+    if (managedHost && !resolvedIdentityFile && managedHost.vaultSecretName) {
       if (!resolveVaultSecret) {
-        throw new HostError('VAULT_SECRET_STORE_UNAVAILABLE', { vaultSecretName: host.vaultSecretName });
+        throw new HostError('VAULT_SECRET_STORE_UNAVAILABLE', { vaultSecretName: managedHost.vaultSecretName });
       }
       if (getVaultEntryMeta) {
-        const meta = getVaultEntryMeta(host.vaultSecretName);
+        const meta = getVaultEntryMeta(managedHost.vaultSecretName);
         if (!meta || meta.scope !== 'ssh') {
           throw new HostError('VAULT_ENTRY_NOT_FOUND', {
-            vaultSecretName: host.vaultSecretName,
+            vaultSecretName: managedHost.vaultSecretName,
             expectedScope: 'ssh',
           });
         }
       }
-      const secretValue = await resolveVaultSecret(host.vaultSecretName);
+      const secretValue = await resolveVaultSecret(managedHost.vaultSecretName);
       if (!secretValue) {
-        throw new HostError('VAULT_ENTRY_NOT_FOUND', { vaultSecretName: host.vaultSecretName });
+        throw new HostError('VAULT_ENTRY_NOT_FOUND', { vaultSecretName: managedHost.vaultSecretName });
       }
       const normalizedKey = secretValue.trim();
       if (!normalizedKey.includes('-----BEGIN ') || !normalizedKey.includes('PRIVATE KEY-----')) {
         throw new HostError('SSH_VAULT_SECRET_INVALID', {
-          vaultSecretName: host.vaultSecretName,
+          vaultSecretName: managedHost.vaultSecretName,
           reason: 'Vault SSH secret must contain a PEM private key (BatchMode disables password prompts).',
         });
       }
@@ -796,28 +938,47 @@ export async function executeEngineeringTool(deps: {
       resolvedIdentityFile = ephemeralKeyPath;
     }
 
-    const sshArgs = [
-      '-o',
-      'BatchMode=yes',
-      '-o',
-      'StrictHostKeyChecking=accept-new',
-      '-o',
-      'ConnectTimeout=10',
-      '-p',
-      String(host.port),
-      ...(resolvedIdentityFile ? ['-i', resolvedIdentityFile] : []),
-      '--',
-      `${host.username}@${host.host}`,
-      parsed.command,
-    ];
+    // For ~/.ssh/config-discovered hosts, pass the alias directly to OpenSSH so
+    // native HostName, User, Port, IdentityFile, ProxyJump, ProxyCommand, and
+    // ssh-agent / Keychain directives apply with full fidelity.
+    const sshArgs = managedHost
+      ? [
+          '-o',
+          'BatchMode=yes',
+          '-o',
+          'StrictHostKeyChecking=accept-new',
+          '-o',
+          'ConnectTimeout=10',
+          '-p',
+          String(managedHost.port),
+          ...(resolvedIdentityFile ? ['-i', resolvedIdentityFile] : []),
+          '--',
+          `${managedHost.username}@${managedHost.host}`,
+          parsed.command,
+        ]
+      : [
+          '-o',
+          'BatchMode=yes',
+          '-o',
+          'StrictHostKeyChecking=accept-new',
+          '-o',
+          'ConnectTimeout=10',
+          '--',
+          discoveredHost!.alias,
+          parsed.command,
+        ];
     intent();
     try {
       const res = await commandRunner('ssh', sshArgs, timeoutMs);
+      const stderrText = redact(res.stderr).slice(0, 4000);
+      const hint = res.exitCode !== 0 ? classifySshStderrHint(stderrText) : undefined;
       return {
-        alias: host.alias,
+        alias: activeTarget.alias,
+        source: managedHost ? 'tidehand' : 'ssh_config',
         exitCode: res.exitCode,
         stdout: redact(res.stdout).slice(0, MAX_SSH_OUTPUT_CHARS),
-        stderr: redact(res.stderr).slice(0, 4000),
+        stderr: stderrText,
+        ...(hint ? { hint } : {}),
       };
     } finally {
       if (ephemeralKeyPath) {

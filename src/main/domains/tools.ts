@@ -127,6 +127,7 @@ import {
   SSH_TOOL_SPECS,
   type EngineeringCapabilities,
   type EngineeringCommandRunner,
+  type SshConfigDiscoverer,
 } from './engineering-tools';
 import {
   ARCHIVE_BOT_SPEC,
@@ -1025,6 +1026,7 @@ export function createTools(
     getChannelBridge?: () => ChannelBridge | undefined;
     getEngineeringCapabilities?: () => EngineeringCapabilities | undefined;
     engineeringCommandRunner?: EngineeringCommandRunner;
+    sshConfigDiscover?: SshConfigDiscoverer;
     onSessionBoundary?: (botId: string) => void;
     proactive?: ProactiveDomain;
     waits?: WaitsDomain;
@@ -3289,6 +3291,7 @@ export function createTools(
         dataRoot: extras?.dataRoot,
         capabilities: extras?.getEngineeringCapabilities?.(),
         commandRunner: extras?.engineeringCommandRunner,
+        sshConfigDiscover: extras?.sshConfigDiscover,
         resolveVaultSecret: extras?.vault
           ? async (vaultName) => {
               const meta = extras.vault!.getEntryMeta(vaultName);
