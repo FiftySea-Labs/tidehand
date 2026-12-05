@@ -142,6 +142,7 @@ export function FlowDefinitionModal(props: {
   flow: MobileFlowSummary | null;
   turnChanges: readonly MobileTurnChangeSetSummary[];
   onLoadVersion: (flowId: string, version: number) => Promise<MobileFlowSummary | null>;
+  onRollbackVersion?: (targetVersion: number) => Promise<void>;
   onOpenDiff: (changeSetId: string) => void;
   onClose: () => void;
 }) {
@@ -150,6 +151,7 @@ export function FlowDefinitionModal(props: {
   const [selectedVersion, setSelectedVersion] = useState<number | null>(null);
   const [versionSnapshot, setVersionSnapshot] = useState<MobileFlowSummary | null>(null);
   const [loadingVersion, setLoadingVersion] = useState(false);
+  const [restoringVersion, setRestoringVersion] = useState(false);
 
   const flow = props.flow;
   const activeView = versionSnapshot ?? flow;
@@ -238,6 +240,39 @@ export function FlowDefinitionModal(props: {
                 );
               })}
             </View>
+            {selectedVersion !== null &&
+            selectedVersion !== maxVersion &&
+            props.onRollbackVersion &&
+            !flow?.archived ? (
+              <View
+                style={[styles.restoreRow, { backgroundColor: theme.colors.quiet, borderColor: theme.colors.border }]}
+              >
+                <Text style={{ color: theme.colors.muted, fontSize: 12, flex: 1 }}>v{selectedVersion}</Text>
+                <Pressable
+                  disabled={restoringVersion}
+                  onPress={async () => {
+                    if (!props.onRollbackVersion || restoringVersion) return;
+                    setRestoringVersion(true);
+                    try {
+                      await props.onRollbackVersion(selectedVersion);
+                      setSelectedVersion(null);
+                      setVersionSnapshot(null);
+                      props.onClose();
+                    } finally {
+                      setRestoringVersion(false);
+                    }
+                  }}
+                  style={[
+                    styles.restoreBtn,
+                    { backgroundColor: theme.colors.action, opacity: restoringVersion ? 0.5 : 1 },
+                  ]}
+                >
+                  <Text style={{ color: theme.colors.onAction, fontSize: 12, fontWeight: '600' }}>
+                    {tMobile(props.language, 'mobile.flows.restoreVersionAs', { version: maxVersion + 1 })}
+                  </Text>
+                </Pressable>
+              </View>
+            ) : null}
           </View>
         ) : null}
 
@@ -478,6 +513,21 @@ const styles = StyleSheet.create({
     paddingVertical: 6,
     borderRadius: 999,
     borderWidth: 1,
+  },
+  restoreRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 10,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    borderRadius: 12,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  restoreBtn: {
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: 999,
   },
   stepRow: {
     flexDirection: 'row',

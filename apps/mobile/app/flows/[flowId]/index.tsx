@@ -31,6 +31,7 @@ import { FlowEditorModal } from '../../../src/components/FlowEditorModal';
 import { FlowNodeSheetModal } from '../../../src/components/FlowNodeSheetModal';
 import { FlowRunInputSheet } from '../../../src/components/FlowRunInputSheet';
 import { FlowDefinitionModal } from '../../../src/components/FlowStructuredResult';
+import { FlowSuggestionReviewSheet } from '../../../src/components/FlowSuggestionReviewSheet';
 import { FlowVerticalPipeline } from '../../../src/components/FlowVerticalPipeline';
 import { KeyboardAwareBottomSheet } from '../../../src/components/KeyboardAwareBottomSheet';
 import { Reicon } from '../../../src/components/Reicon';
@@ -43,6 +44,10 @@ import type {
   MobileTurnChangeSetDetail,
   MobileTurnChangeSetSummary,
 } from '../../../src/features/files/diffAndFilesStore';
+import {
+  parseMobileFlowOptimizationFromRecord,
+  type MobileFlowOptimizationView,
+} from '../../../src/features/flows/flowRetrospective';
 import type {
   MobileFlowRunRecord,
   MobileFlowSummary,
@@ -185,6 +190,13 @@ export default function FlowDetailScreen() {
     getWebhookRelayStatus,
     setWebhookEnabled,
     rotateWebhookUrl,
+    listFlowRetrospective,
+    triggerFlowRetrospective,
+    applyFlowOptimization,
+    dismissFlowOptimization,
+    undoFlowOptimization,
+    handoffFlowOptimizationToBot,
+    rollbackFlowVersion,
   } = useRemoteActions();
 
   const cachedFlow = flows.find((t) => t.id === flowId);
@@ -223,6 +235,24 @@ export default function FlowDetailScreen() {
   const [diffDetail, setDiffDetail] = useState<MobileTurnChangeSetDetail | null>(null);
   const [showDiffModal, setShowDiffModal] = useState(false);
   const [loadingDiff, setLoadingDiff] = useState(false);
+  const retroSupported = ownerAccess && hostCapabilities.has('unified-inbox-v1') && !isArchived;
+  const [pendingSuggestion, setPendingSuggestion] = useState<MobileFlowOptimizationView | null>(null);
+  const [retroRunning, setRetroRunning] = useState(false);
+  const [showSuggestionSheet, setShowSuggestionSheet] = useState(false);
+  const [retroToast, setRetroToast] = useState<{
+    message: string;
+    undoToken?: string;
+    canRerun?: boolean;
+  } | null>(null);
+  const retroToastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const showRetroToast = useCallback((message: string, options?: { undoToken?: string; canRerun?: boolean }) => {
+    if (retroToastTimerRef.current) clearTimeout(retroToastTimerRef.current);
+    setRetroToast({ message, undoToken: options?.undoToken, canRerun: options?.canRerun });
+    retroToastTimerRef.current = setTimeout(() => {
+      retroToastTimerRef.current = null;
+      setRetroToast(null);
+    }, 5_000);
+  }, []);
   const insets = useSafeAreaInsets();
   const flowSchedulesTransitionRef = useRef(createModalTransitionController());
   const addStepTransitionRef = useRef(createModalTransitionController());
@@ -230,6 +260,7 @@ export default function FlowDetailScreen() {
     () => () => {
       flowSchedulesTransitionRef.current.cancel();
       addStepTransitionRef.current.cancel();
+      if (retroToastTimerRef.current) clearTimeout(retroToastTimerRef.current);
     },
     [],
   );
@@ -273,6 +304,21 @@ export default function FlowDetailScreen() {
         setFlowWebhooks([]);
         setWebhookRelayStatus(null);
       }
+      if (retroSupported) {
+        const retro = await listFlowRetrospective(flowId).catch(() => ({ items: [], inFlight: false }));
+        const latestPending = retro.items.find((s) => s.status === 'pending');
+        setPendingSuggestion(
+          latestPending
+            ? parseMobileFlowOptimizationFromRecord(latestPending, {
+                flowName: detail?.flow.name ?? flow?.name ?? '',
+              })
+            : null,
+        );
+        setRetroRunning(Boolean(retro.inFlight));
+      } else {
+        setPendingSuggestion(null);
+        setRetroRunning(false);
+      }
     } catch (err) {
       setHistoryError(formatRemoteErrorMessage(err, language));
     } finally {
@@ -281,12 +327,15 @@ export default function FlowDetailScreen() {
   }, [
     getFlowDetail,
     flowId,
+    flow?.name,
     language,
     reconcileTerminalRun,
     listTurnChanges,
     webhooksSupported,
     listWebhooks,
     getWebhookRelayStatus,
+    retroSupported,
+    listFlowRetrospective,
   ]);
 
   useEffect(() => {
@@ -312,6 +361,32 @@ export default function FlowDetailScreen() {
   }, [linkedRunId, flowId, router]);
 
   const activeFlows = useMemo(() => flows.filter((f) => !f.archived), [flows]);
+  const hasFailedRunOnCurrentVersion = useMemo(
+    () =>
+      history.some((r) => {
+        const st = r.status.toLowerCase();
+        if (st !== 'failed' && st !== 'error') return false;
+        const ver = typeof r.result?.definitionVersion === 'number' ? r.result.definitionVersion : undefined;
+        return !flow?.version || !ver || ver === flow.version;
+      }),
+    [history, flow?.version],
+  );
+
+  const handleTriggerRetrospective = useCallback(async () => {
+    if (!flowId || retroRunning) return;
+    setRetroRunning(true);
+    try {
+      const res = await triggerFlowRetrospective(flowId);
+      if (res.kind === 'queued' || res.kind === 'stage_a') {
+        showRetroToast(tMobile(language, 'mobile.flows.analysisQueued'));
+      }
+      await loadDetail();
+    } catch (err) {
+      setErrorBanner(formatRemoteErrorMessage(err, language));
+    } finally {
+      setRetroRunning(false);
+    }
+  }, [flowId, language, loadDetail, retroRunning, showRetroToast, triggerFlowRetrospective]);
 
   useEffect(() => {
     if (liveRun && !isLiveActive) {
@@ -907,6 +982,35 @@ export default function FlowDetailScreen() {
           renderItem={renderRunItem}
           ListHeaderComponent={
             <View style={{ gap: 12, marginBottom: 12 }}>
+              {pendingSuggestion ? (
+                <Pressable
+                  onPress={() => setShowSuggestionSheet(true)}
+                  style={[styles.retroStrip, { backgroundColor: theme.colors.quiet, borderColor: theme.colors.border }]}
+                >
+                  <View style={[styles.retroDot, { backgroundColor: theme.colors.info }]} />
+                  <Text
+                    style={{ color: theme.colors.text, fontSize: 12.5, fontWeight: '500', flex: 1 }}
+                    numberOfLines={1}
+                  >
+                    {tMobile(language, 'mobile.flows.suggestionStrip', {
+                      version: pendingSuggestion.baseFlowVersion,
+                      title: pendingSuggestion.title,
+                    })}
+                  </Text>
+                  <Text style={{ color: theme.colors.accent, fontSize: 12, fontWeight: '600' }}>
+                    {tMobile(language, 'mobile.flows.reviewSuggestion')}
+                  </Text>
+                </Pressable>
+              ) : retroRunning ? (
+                <View
+                  style={[styles.retroStrip, { backgroundColor: theme.colors.quiet, borderColor: theme.colors.border }]}
+                >
+                  <View style={[styles.retroDot, { backgroundColor: theme.colors.info }]} />
+                  <Text style={{ color: theme.colors.muted, fontSize: 12.5, flex: 1 }} numberOfLines={1}>
+                    {tMobile(language, 'mobile.flows.analyzingFailures')}
+                  </Text>
+                </View>
+              ) : null}
               {history.length > 0 ? (
                 <View style={styles.metaChipRow}>
                   {(['all', 'active', 'attention'] as const).map((f) => {
@@ -1133,6 +1237,18 @@ export default function FlowDetailScreen() {
           },
           ...(allowManageFlow
             ? [
+                ...(retroSupported && hasFailedRunOnCurrentVersion && !pendingSuggestion
+                  ? [
+                      {
+                        key: 'analyze-failures',
+                        icon: 'sparkles' as const,
+                        label: retroRunning
+                          ? tMobile(language, 'mobile.flows.analyzingFailures')
+                          : tMobile(language, 'mobile.flows.analyzeFailures'),
+                        onPress: () => void handleTriggerRetrospective(),
+                      },
+                    ]
+                  : []),
                 {
                   key: 'edit',
                   icon: 'sliders' as const,
@@ -1179,9 +1295,115 @@ export default function FlowDetailScreen() {
         flow={flow}
         turnChanges={flowTurnChanges}
         onLoadVersion={getFlowVersion}
+        onRollbackVersion={
+          allowManageFlow && flow
+            ? async (targetVersion) => {
+                const updated = await rollbackFlowVersion({
+                  flowId: flow.id,
+                  targetVersion,
+                  expectedVersion: flow.version,
+                });
+                setFlow(updated);
+                showRetroToast(tMobile(language, 'mobile.flows.restoredVersionToast', { version: updated.version }));
+                void loadDetail();
+              }
+            : undefined
+        }
         onOpenDiff={(changeSetId) => void handleOpenDiff(changeSetId)}
         onClose={() => setShowDefinitionModal(false)}
       />
+
+      <FlowSuggestionReviewSheet
+        visible={showSuggestionSheet && Boolean(pendingSuggestion)}
+        language={language}
+        view={pendingSuggestion}
+        bots={bots.filter((b) => !b.archived).map((b) => ({ id: b.id, name: b.name }))}
+        onApply={async (view) => {
+          const res = await applyFlowOptimization({
+            suggestionId: view.suggestionId,
+            expectedFlowVersion: view.baseFlowVersion,
+          });
+          if (res.flow) setFlow(res.flow);
+          setPendingSuggestion(null);
+          const nextVer = res.flow?.version ?? view.baseFlowVersion + 1;
+          showRetroToast(tMobile(language, 'inbox.flowOpt.appliedToast', { name: view.flowName, version: nextVer }), {
+            undoToken: res.undoToken,
+            canRerun: canExecuteFlow,
+          });
+          void loadDetail();
+        }}
+        onDismiss={async (view) => {
+          const res = await dismissFlowOptimization(view.suggestionId);
+          setPendingSuggestion(null);
+          showRetroToast(tMobile(language, 'inbox.batch.doneSummary', { count: 1 }), {
+            undoToken: res.undoToken,
+          });
+          void loadDetail();
+        }}
+        onHandoffToBot={async (view, botId) => {
+          const res = await handoffFlowOptimizationToBot({
+            suggestionId: view.suggestionId,
+            botId,
+            sessionMode: 'new',
+          });
+          setPendingSuggestion(null);
+          if (res?.botId) {
+            router.push(
+              res.sessionId
+                ? `/bots/${encodeURIComponent(res.botId)}?sessionId=${encodeURIComponent(res.sessionId)}`
+                : `/bots/${encodeURIComponent(res.botId)}`,
+            );
+          }
+        }}
+        onOpenRun={(fid, rid) => {
+          router.push(`/flows/${encodeURIComponent(fid)}/runs/${encodeURIComponent(rid)}`);
+        }}
+        onClose={() => setShowSuggestionSheet(false)}
+      />
+
+      {retroToast ? (
+        <View
+          style={[
+            styles.retroToastBar,
+            {
+              backgroundColor: theme.colors.surface,
+              borderColor: theme.colors.border,
+              bottom: Math.max(insets.bottom, 16) + 12,
+            },
+          ]}
+        >
+          <Text style={{ color: theme.colors.text, fontSize: 13, flex: 1 }}>{retroToast.message}</Text>
+          {retroToast.canRerun ? (
+            <Pressable
+              onPress={() => {
+                setRetroToast(null);
+                void launchRun();
+              }}
+              style={[styles.retroToastBtn, { backgroundColor: theme.colors.quiet, borderColor: theme.colors.border }]}
+            >
+              <Text style={{ color: theme.colors.text, fontSize: 12.5, fontWeight: '600' }}>
+                {tMobile(language, 'inbox.flowOpt.runNow')}
+              </Text>
+            </Pressable>
+          ) : null}
+          {retroToast.undoToken ? (
+            <Pressable
+              onPress={async () => {
+                const token = retroToast.undoToken!;
+                setRetroToast(null);
+                const res = await undoFlowOptimization(token);
+                if (res.flow) setFlow(res.flow);
+                void loadDetail();
+              }}
+              style={[styles.retroToastBtn, { backgroundColor: theme.colors.quiet, borderColor: theme.colors.border }]}
+            >
+              <Text style={{ color: theme.colors.accent, fontSize: 12.5, fontWeight: '600' }}>
+                {tMobile(language, 'inbox.action.undo')}
+              </Text>
+            </Pressable>
+          ) : null}
+        </View>
+      ) : null}
 
       <FlowNodeSheetModal
         visible={Boolean(selectedStep)}
@@ -1387,6 +1609,41 @@ const styles = StyleSheet.create({
   primarySheetBtn: {
     height: 42,
     borderRadius: 999,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  retroStrip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+    borderRadius: 999,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  retroDot: {
+    width: 7,
+    height: 7,
+    borderRadius: 999,
+  },
+  retroToastBar: {
+    position: 'absolute',
+    left: 16,
+    right: 16,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+    borderRadius: 16,
+    borderCurve: 'continuous',
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  retroToastBtn: {
+    minHeight: 32,
+    paddingHorizontal: 12,
+    borderRadius: 999,
+    borderWidth: StyleSheet.hairlineWidth,
     alignItems: 'center',
     justifyContent: 'center',
   },

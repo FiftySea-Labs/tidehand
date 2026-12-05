@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import type { UnifiedInboxItem } from '@tidehand/remote-protocol';
+import { parseMobileFlowOptimizationFromInboxItem, requiresDesktopRepair } from '../features/flows/flowRetrospective';
 import { tMobile, type MobileLanguage } from '../i18n';
 import { useMobileTheme } from '../theme/ThemeProvider';
 import { Reicon } from './Reicon';
@@ -14,6 +15,8 @@ export interface MobileInboxItemActions {
   onFollowUpReply: (item: UnifiedInboxItem, text: string) => Promise<void>;
   onFollowUpClose: (item: UnifiedInboxItem) => Promise<void>;
   onProactiveDismiss: (item: UnifiedInboxItem) => Promise<void>;
+  onReviewFlowOptimization?: (item: UnifiedInboxItem) => void;
+  onFocusFlowOptimization?: (suggestionId: string, hostId?: string) => void;
   onOpenSource: (item: UnifiedInboxItem) => void;
 }
 
@@ -43,6 +46,12 @@ export const MobileInboxTriageCard = React.memo(function MobileInboxTriageCard(p
   const dotColor =
     item.group === 'decide' ? theme.colors.warning : item.group === 'fix' ? theme.colors.dangerFg : theme.colors.info;
   const isReadOnlyRemote = item.availability === 'read_only_remote';
+  const flowOptView = item.kind === 'flow_optimization' ? parseMobileFlowOptimizationFromInboxItem(item) : null;
+  const flowOptDesktopOnly = flowOptView ? requiresDesktopRepair(flowOptView) : false;
+  const linkedSuggestionId =
+    item.kind === 'failed_flow_run' && typeof item.payload.optimizationSuggestionId === 'string'
+      ? item.payload.optimizationSuggestionId
+      : undefined;
 
   return (
     <View
@@ -95,6 +104,40 @@ export const MobileInboxTriageCard = React.memo(function MobileInboxTriageCard(p
 
       {/* Body */}
       <View style={styles.body}>
+        {flowOptView ? (
+          <View style={styles.metaRow}>
+            <View style={[styles.metaPill, { backgroundColor: theme.colors.quiet }]}>
+              <Text
+                style={{
+                  color:
+                    flowOptView.rootCauseCategory === 'external_dependency'
+                      ? theme.colors.warning
+                      : flowOptView.rootCauseCategory === 'model_routing'
+                        ? theme.colors.info
+                        : theme.colors.textSecondary,
+                  fontSize: 11.5,
+                  fontWeight: '600',
+                }}
+              >
+                {tInbox(`inbox.flowOpt.category.${flowOptView.rootCauseCategory}`)}
+              </Text>
+            </View>
+            {flowOptView.proposedPatch ? (
+              <Text style={[styles.metaMono, { color: theme.colors.text }]}>
+                {tInbox('inbox.flowOpt.versionDraft', {
+                  from: flowOptView.baseFlowVersion,
+                  to: flowOptView.baseFlowVersion + 1,
+                })}
+              </Text>
+            ) : null}
+            <Text style={{ color: theme.colors.muted, fontSize: 11.5 }}>
+              {tInbox('inbox.flowOpt.failuresMeta', {
+                version: flowOptView.baseFlowVersion,
+                count: flowOptView.failureCount,
+              })}
+            </Text>
+          </View>
+        ) : null}
         <Text style={[styles.title, { color: theme.colors.text }]} numberOfLines={3}>
           {item.title}
         </Text>
@@ -102,6 +145,21 @@ export const MobileInboxTriageCard = React.memo(function MobileInboxTriageCard(p
           <Text style={[styles.summary, { color: theme.colors.textSecondary }]} numberOfLines={3}>
             {item.summary}
           </Text>
+        ) : null}
+        {flowOptDesktopOnly ? (
+          <Text style={{ color: theme.colors.muted, fontSize: 12 }}>{tInbox('mobile.flows.desktopRepairHint')}</Text>
+        ) : null}
+        {linkedSuggestionId && actions.onFocusFlowOptimization ? (
+          <Pressable
+            onPress={() => actions.onFocusFlowOptimization?.(linkedSuggestionId, item.entity.hostId)}
+            style={styles.crossLinkRow}
+          >
+            <View style={[styles.dot, { backgroundColor: theme.colors.info }]} />
+            <Text style={{ color: theme.colors.muted, fontSize: 12 }}>{tInbox('inbox.flowOpt.suggestionReady')}</Text>
+            <Text style={{ color: theme.colors.accent, fontSize: 12, fontWeight: '600' }}>
+              {tInbox('inbox.flowOpt.viewSuggestion')}
+            </Text>
+          </Pressable>
         ) : null}
 
         {replying && item.kind === 'follow_up' ? (
@@ -239,6 +297,32 @@ export const MobileInboxTriageCard = React.memo(function MobileInboxTriageCard(p
                   </Text>
                 </Pressable>
               </>
+            ) : item.kind === 'flow_optimization' ? (
+              <>
+                <Pressable
+                  disabled={busy}
+                  onPress={() => void actions.onDismiss(item)}
+                  style={[
+                    styles.secondaryBtn,
+                    { backgroundColor: theme.colors.quiet, borderColor: theme.colors.border },
+                  ]}
+                >
+                  <Text style={{ color: theme.colors.textSecondary, fontSize: 12.5, fontWeight: '500' }}>
+                    {tInbox('inbox.action.dismiss')}
+                  </Text>
+                </Pressable>
+                {actions.onReviewFlowOptimization ? (
+                  <Pressable
+                    disabled={busy}
+                    onPress={() => actions.onReviewFlowOptimization?.(item)}
+                    style={[styles.primaryBtn, { backgroundColor: theme.colors.action }]}
+                  >
+                    <Text style={{ color: theme.colors.onAction, fontSize: 12.5, fontWeight: '600' }}>
+                      {tInbox('mobile.flows.reviewSuggestion')}
+                    </Text>
+                  </Pressable>
+                ) : null}
+              </>
             ) : (
               <>
                 {isReadOnlyRemote ? (
@@ -366,5 +450,27 @@ const styles = StyleSheet.create({
     borderRadius: 12,
     borderWidth: StyleSheet.hairlineWidth,
     fontSize: 13.5,
+  },
+  metaRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    flexWrap: 'wrap',
+    gap: 8,
+  },
+  metaPill: {
+    paddingHorizontal: 8,
+    paddingVertical: 2,
+    borderRadius: 999,
+  },
+  metaMono: {
+    fontSize: 11.5,
+    fontWeight: '600',
+    fontVariant: ['tabular-nums'],
+  },
+  crossLinkRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingTop: 2,
   },
 });
