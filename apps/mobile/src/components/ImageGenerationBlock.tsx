@@ -142,10 +142,10 @@ export function MobileImageGenerationBlock(props: {
   if (block.status === 'failed' || block.status === 'interrupted') {
     return (
       <View
-        style={[styles.statusRow, { backgroundColor: theme.colors.quiet, borderColor: theme.colors.border }]}
+        style={[styles.statusRow, { backgroundColor: theme.colors.surfaceL2, borderColor: theme.colors.border }]}
         testID={`imageGen.${block.id}.${block.status}`}
       >
-        <Reicon name="shieldAlert" color={theme.colors.muted} size={15} boxSize={18} />
+        <Reicon name="alertCircle" color={theme.colors.danger} size={15} boxSize={18} />
         <Text style={{ color: theme.colors.textSecondary, fontSize: 13, flex: 1 }}>
           {block.status === 'interrupted'
             ? tMobile(language, 'mobile.bots.imageGenerationInterrupted')
@@ -162,7 +162,7 @@ export function MobileImageGenerationBlock(props: {
           styles.frame,
           {
             aspectRatio,
-            backgroundColor: theme.colors.quiet,
+            backgroundColor: theme.colors.surfaceL2,
             borderColor: theme.colors.border,
           },
         ]}
@@ -177,8 +177,10 @@ export function MobileImageGenerationBlock(props: {
             </View>
           ))}
         </Animated.View>
-        <View style={[styles.centerPill, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border }]}>
-          <Text style={{ color: theme.colors.text, fontSize: 12.5, fontWeight: '600' }}>
+        <View
+          style={[styles.centerPill, { backgroundColor: theme.colors.surfaceL3, borderColor: theme.colors.border }]}
+        >
+          <Text style={{ color: theme.colors.text, fontSize: 12.5, fontWeight: '600', fontVariant: ['tabular-nums'] }}>
             {tMobile(language, 'mobile.bots.generatingImageS', { elapsedSec })}
           </Text>
         </View>
@@ -251,7 +253,9 @@ export function MobileImageGenerationBlock(props: {
         </View>
       )}
 
-      {metaLine ? <Text style={{ color: theme.colors.muted, fontSize: 11.5 }}>{metaLine}</Text> : null}
+      {metaLine ? (
+        <Text style={{ color: theme.colors.muted, fontSize: 11.5, fontVariant: ['tabular-nums'] }}>{metaLine}</Text>
+      ) : null}
 
       <ArtifactPreviewModal payload={lightbox} language={language} onClose={() => setLightbox(null)} />
     </View>

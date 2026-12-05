@@ -147,14 +147,14 @@ export function AppliedActionList(props: {
                 style={[
                   styles.pill,
                   {
-                    backgroundColor: theme.colors.quiet,
+                    backgroundColor: 'transparent',
                     borderColor: theme.colors.border,
                     opacity: busy ? 0.5 : 1,
                   },
                 ]}
                 hitSlop={6}
               >
-                <Text style={{ color: theme.colors.accent, fontSize: 11.5, fontWeight: '600' }}>
+                <Text style={{ color: theme.colors.textSecondary, fontSize: 11.5, fontWeight: '500' }}>
                   {tMobile(props.language, 'mobile.bots.undo')}
                 </Text>
               </Pressable>

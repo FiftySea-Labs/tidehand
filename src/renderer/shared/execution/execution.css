@@ -1734,11 +1734,11 @@
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   gap: 12px;
-  padding: 14px 16px;
-  border-radius: 16px;
-  background: var(--raised);
+  padding: 16px 18px;
+  border-radius: 18px;
+  background: var(--surface-l3);
   border: 1px solid var(--line);
-  box-shadow: var(--shadow-soft);
+  box-shadow: var(--shadow-l3);
 }
 .a2ui-card-head {
   display: flex;
@@ -1757,7 +1757,7 @@
 .a2ui-card-tag .icon {
   width: 15px;
   height: 15px;
-  color: var(--accent);
+  color: var(--text-secondary);
 }
 .a2ui-submitted-pill {
   display: inline-flex;
@@ -1791,7 +1791,7 @@
 .a2ui-subcard {
   padding: 10px 12px;
   border-radius: 12px;
-  background: var(--quiet);
+  background: var(--surface-l2);
   display: grid;
   gap: 8px;
 }
@@ -1891,11 +1891,12 @@
 }
 .a2ui-error {
   margin: 0;
-  padding: 8px 12px;
-  border-radius: 10px;
+  padding: 2px 0 2px 10px;
+  border-left: 2px solid var(--status-danger);
+  border-radius: 0;
   font-size: 12.5px;
   line-height: 1.45;
-  background: var(--status-danger-bg);
+  background: transparent;
   color: var(--status-danger-fg);
 }
 .a2ui-field input[type="text"],
@@ -1980,21 +1981,23 @@
   border-color: var(--field-line);
 }
 .a2ui-btn.is-primary {
-  background: var(--action);
-  color: var(--on-action);
+  background: var(--cta-neutral);
+  color: var(--on-cta-neutral);
   border-color: transparent;
+  font-weight: 600;
 }
 .a2ui-btn.is-primary:hover:not(:disabled) {
-  background: var(--action-hover);
+  background: var(--cta-neutral-hover);
 }
 .a2ui-btn.is-danger {
-  background: var(--status-danger-bg);
+  background: transparent;
   color: var(--status-danger-fg);
-  border-color: var(--status-danger);
+  border-color: var(--danger-border-soft);
+  font-weight: 600;
 }
 .a2ui-btn.is-danger:hover:not(:disabled) {
-  background: var(--status-danger);
-  color: var(--on-action);
+  background: var(--status-danger-bg);
+  color: var(--status-danger-fg);
   border-color: var(--status-danger);
 }
 .a2ui-btn:disabled {
@@ -2028,10 +2031,10 @@
 
 .mcp-app-card {
   width: 100%;
-  border-radius: 16px;
+  border-radius: 14px;
   overflow: hidden;
   border: 1px solid var(--line);
-  background: var(--raised);
+  background: var(--surface-l3);
   box-shadow: var(--shadow-soft);
 }
 .mcp-app-head {
@@ -2041,7 +2044,7 @@
   gap: 8px;
   padding: 8px 10px 8px 14px;
   border-bottom: 1px solid var(--line);
-  background: var(--sidebar);
+  background: var(--surface-l2);
 }
 .mcp-app-title {
   display: inline-flex;
@@ -2746,9 +2749,9 @@
   width: 100%;
   aspect-ratio: var(--img-gen-ratio, 4 / 3);
   max-height: 460px;
-  border-radius: 16px;
+  border-radius: 14px;
   overflow: hidden;
-  background: var(--quiet);
+  background: var(--surface-l2);
   border: 1px solid var(--line);
 }
 
@@ -2768,7 +2771,7 @@
   justify-content: center;
   gap: 16px;
   padding: 24px;
-  background: var(--quiet);
+  background: var(--surface-l2);
 }
 
 .img-gen-dot-grid {
@@ -2808,10 +2811,10 @@
 }
 
 .img-gen-pulse-dot {
-  width: 7px;
-  height: 7px;
+  width: 6px;
+  height: 6px;
   border-radius: 999px;
-  background: var(--action);
+  background: var(--accent);
   flex: none;
   animation: stepPulse 1.4s ease-in-out infinite;
 }
@@ -3038,13 +3041,14 @@
 }
 
 .proactive-proposal-btn.is-primary {
-  background: var(--action);
-  border-color: var(--action);
-  color: var(--on-action);
+  background: var(--cta-neutral);
+  border-color: transparent;
+  color: var(--on-cta-neutral);
+  font-weight: 600;
 }
 
 .proactive-proposal-btn.is-primary:hover:not(:disabled) {
-  opacity: 0.92;
+  background: var(--cta-neutral-hover);
 }
 
 .proactive-proposal-btn:disabled {
