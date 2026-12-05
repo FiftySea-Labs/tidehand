@@ -472,20 +472,51 @@ export function resolveMobileWeixinStatus(channel: MobileChannelSummary): Mobile
   };
 }
 
+export type MobileSettingsDeepLinkRoute =
+  | '/(tabs)/settings'
+  | '/settings/host'
+  | '/settings/usage'
+  | '/settings/capabilities'
+  | '/settings/appearance'
+  | '/settings/notifications'
+  | '/settings/updates'
+  | '/settings/diagnostics';
+
 /**
  * Resolves a desktop `settingsPath` (e.g. `settings/appearance`, `settings/models`)
- * emitted by `open_settings_link` into either a mobile route or a clear desktop-only hint.
+ * emitted by `open_settings_link` into either a precise mobile settings route or a clear desktop-only hint.
  */
 export function resolveMobileSettingsTarget(
   settingsPath: string | undefined,
-): { kind: 'mobile_settings'; route: '/(tabs)/settings' } | { kind: 'desktop_only'; page: string } | null {
+): { kind: 'mobile_settings'; route: MobileSettingsDeepLinkRoute } | { kind: 'desktop_only'; page: string } | null {
   if (!settingsPath || typeof settingsPath !== 'string') return null;
   const cleaned = settingsPath.trim().replace(/^#?\/?/, '');
   const basePath = (cleaned.split('?')[0] ?? '').replace(/\/+$/, '');
   if (!basePath.startsWith('settings')) return null;
   const page = basePath.split('/')[1] ?? 'overview';
-  if (page === 'overview' || page === 'appearance' || page === 'general' || page === 'remote' || page === 'updates') {
+  if (page === 'overview' || page === 'general') {
     return { kind: 'mobile_settings', route: '/(tabs)/settings' };
+  }
+  if (page === 'appearance') {
+    return { kind: 'mobile_settings', route: '/settings/appearance' };
+  }
+  if (page === 'notifications') {
+    return { kind: 'mobile_settings', route: '/settings/notifications' };
+  }
+  if (page === 'updates') {
+    return { kind: 'mobile_settings', route: '/settings/updates' };
+  }
+  if (page === 'diagnostics') {
+    return { kind: 'mobile_settings', route: '/settings/diagnostics' };
+  }
+  if (page === 'remote') {
+    return { kind: 'mobile_settings', route: '/settings/host' };
+  }
+  if (page === 'usage') {
+    return { kind: 'mobile_settings', route: '/settings/usage' };
+  }
+  if (page === 'mcp' || page === 'skills') {
+    return { kind: 'mobile_settings', route: '/settings/capabilities' };
   }
   return { kind: 'desktop_only', page };
 }

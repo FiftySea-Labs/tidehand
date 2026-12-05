@@ -44,22 +44,23 @@ function rangeLabel(range: UsageRangeKey, lang: MobileLanguage): string {
   return tMobile(lang, 'mobile.inbox.all');
 }
 
-/**
- * Read-only Usage & Quotas overview modal (`usage-v1`).
- * Host Owner sees host-wide token/cost breakdown and upstream account quotas;
- * non-owner members strictly see only their own usage and assigned M18 quota limits.
- */
-export function UsageOverviewModal(props: {
-  visible: boolean;
+export interface UsageOverviewContentProps {
+  active: boolean;
   language: MobileLanguage;
+  refreshSignal?: number;
   onLoadSummary: (range: UsageRangeKey) => Promise<MobileUsageSummary | null>;
   onLoadBreakdown: (range: UsageRangeKey) => Promise<{
     model: MobileUsageBreakdownRow[];
     executor: MobileUsageBreakdownRow[];
   }>;
   onLoadQuotas: (forceRefresh?: boolean) => Promise<MobileUsageQuotasResult | null>;
-  onClose: () => void;
-}) {
+}
+
+/**
+ * Reusable Usage & Quotas content surface shared by `/settings/usage`,
+ * iPad split settings, and `UsageOverviewModal`.
+ */
+export function UsageOverviewContent(props: UsageOverviewContentProps) {
   const { theme } = useMobileTheme();
   const [range, setRange] = useState<UsageRangeKey>('7d');
   const [loading, setLoading] = useState(false);
@@ -98,7 +99,7 @@ export function UsageOverviewModal(props: {
   );
 
   useEffect(() => {
-    if (!props.visible) {
+    if (!props.active) {
       reqSeqRef.current += 1;
       setSummary(null);
       setBreakdown({ model: [], executor: [] });
@@ -106,12 +107,299 @@ export function UsageOverviewModal(props: {
       setErrorText(null);
       return;
     }
-    void loadAll(range, false);
-  }, [props.visible, range, loadAll]);
+    void loadAll(range, Boolean(props.refreshSignal && props.refreshSignal > 0));
+  }, [props.active, props.refreshSignal, range, loadAll]);
 
   const totals = summary?.totals;
   const maxModelTokens = Math.max(1, ...breakdown.model.map((r) => (Number.isFinite(r.tokens) ? r.tokens : 0)));
   const maxExecTokens = Math.max(1, ...breakdown.executor.map((r) => (Number.isFinite(r.tokens) ? r.tokens : 0)));
+
+  return (
+    <View style={styles.contentWrap}>
+      <View style={[styles.rangeTrack, { backgroundColor: theme.colors.quiet, borderRadius: theme.radius.pill }]}>
+        {RANGES.map((key) => {
+          const active = range === key;
+          return (
+            <Pressable
+              key={key}
+              onPress={() => setRange(key)}
+              style={[
+                styles.rangeBtn,
+                {
+                  backgroundColor: active ? theme.colors.surface : 'transparent',
+                  borderRadius: theme.radius.pill,
+                },
+              ]}
+            >
+              <Text
+                style={{
+                  color: active ? theme.colors.text : theme.colors.muted,
+                  fontSize: 13,
+                  fontWeight: active ? '600' : '500',
+                }}
+              >
+                {rangeLabel(key, props.language)}
+              </Text>
+            </Pressable>
+          );
+        })}
+      </View>
+
+      {errorText ? (
+        <View
+          style={{
+            backgroundColor: theme.colors.dangerBg,
+            borderRadius: 12,
+            paddingHorizontal: 12,
+            paddingVertical: 9,
+          }}
+        >
+          <Text style={{ color: theme.colors.dangerFg, fontSize: 12.5, lineHeight: 18 }}>{errorText}</Text>
+        </View>
+      ) : null}
+
+      {loading && !summary ? (
+        <View style={styles.centerBox}>
+          <ActivityIndicator color={theme.colors.accent} />
+        </View>
+      ) : (
+        <>
+          {/* KPI Grid */}
+          <View style={styles.kpiGrid}>
+            <View style={[styles.kpiCell, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border }]}>
+              <Text style={{ color: theme.colors.muted, fontSize: 12 }}>
+                {tMobile(props.language, 'mobile.bots.totalTokens')}
+              </Text>
+              <Text style={{ color: theme.colors.text, fontSize: 22, fontWeight: '700' }}>
+                {formatTokens(totals?.totalTokens)}
+              </Text>
+            </View>
+            <View style={[styles.kpiCell, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border }]}>
+              <Text style={{ color: theme.colors.muted, fontSize: 12 }}>
+                {tMobile(props.language, 'mobile.bots.estApiCost')}
+              </Text>
+              <Text style={{ color: theme.colors.text, fontSize: 22, fontWeight: '700' }}>
+                {formatUsd(totals?.apiCostUsd)}
+              </Text>
+            </View>
+            <View style={[styles.kpiCell, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border }]}>
+              <Text style={{ color: theme.colors.muted, fontSize: 12 }}>
+                {tMobile(props.language, 'mobile.bots.runs')}
+              </Text>
+              <Text style={{ color: theme.colors.text, fontSize: 20, fontWeight: '700' }}>{totals?.runCount ?? 0}</Text>
+            </View>
+            <View style={[styles.kpiCell, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border }]}>
+              <Text style={{ color: theme.colors.muted, fontSize: 12 }}>
+                {tMobile(props.language, 'mobile.bots.cacheHit')}
+              </Text>
+              <Text style={{ color: theme.colors.text, fontSize: 20, fontWeight: '700' }}>
+                {typeof totals?.cacheHitRate === 'number' ? `${Math.round(totals.cacheHitRate * 100)}%` : '—'}
+              </Text>
+            </View>
+          </View>
+
+          {/* Quotas Section */}
+          {quotas?.scope === 'member' ? (
+            <View style={[styles.section, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border }]}>
+              <Text style={{ color: theme.colors.text, fontSize: 15, fontWeight: '600' }}>
+                {tMobile(props.language, 'mobile.bots.myPersonalQuota')}
+              </Text>
+              <View style={{ gap: 10 }}>
+                <View style={{ gap: 4 }}>
+                  <View style={styles.rowBetween}>
+                    <Text style={{ color: theme.colors.textSecondary, fontSize: 13 }}>
+                      {tMobile(props.language, 'mobile.bots.dailyTokens')}
+                    </Text>
+                    <Text style={{ color: theme.colors.text, fontSize: 13, fontWeight: '600' }}>
+                      {formatTokens(quotas.dailyTokensUsed)}
+                      {quotas.dailyTokenLimit ? ` / ${formatTokens(quotas.dailyTokenLimit)}` : ''}
+                    </Text>
+                  </View>
+                  {quotas.dailyTokenLimit ? (
+                    <View style={[styles.barTrack, { backgroundColor: theme.colors.quiet }]}>
+                      <View
+                        style={[
+                          styles.barFill,
+                          {
+                            backgroundColor:
+                              quotas.dailyTokensUsed >= quotas.dailyTokenLimit
+                                ? theme.colors.danger
+                                : theme.colors.accent,
+                            width: `${Math.min(100, Math.round((quotas.dailyTokensUsed / quotas.dailyTokenLimit) * 100))}%`,
+                          },
+                        ]}
+                      />
+                    </View>
+                  ) : null}
+                </View>
+                {quotas.monthlyUsdHardCap || quotas.monthlyUsdSoftCap ? (
+                  <View style={{ gap: 4 }}>
+                    <View style={styles.rowBetween}>
+                      <Text style={{ color: theme.colors.textSecondary, fontSize: 13 }}>
+                        {tMobile(props.language, 'mobile.bots.monthlySpend')}
+                      </Text>
+                      <Text style={{ color: theme.colors.text, fontSize: 13, fontWeight: '600' }}>
+                        {formatUsd(quotas.monthlyUsdSpent)} /{' '}
+                        {formatUsd(quotas.monthlyUsdHardCap ?? quotas.monthlyUsdSoftCap)}
+                      </Text>
+                    </View>
+                    <View style={[styles.barTrack, { backgroundColor: theme.colors.quiet }]}>
+                      <View
+                        style={[
+                          styles.barFill,
+                          {
+                            backgroundColor: theme.colors.accent,
+                            width: `${Math.min(
+                              100,
+                              Math.round(
+                                (quotas.monthlyUsdSpent /
+                                  Math.max(0.01, quotas.monthlyUsdHardCap ?? quotas.monthlyUsdSoftCap ?? 1)) *
+                                  100,
+                              ),
+                            )}%`,
+                          },
+                        ]}
+                      />
+                    </View>
+                  </View>
+                ) : null}
+              </View>
+            </View>
+          ) : quotas?.scope === 'owner' && quotas.connections.length > 0 ? (
+            <View style={[styles.section, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border }]}>
+              <Text style={{ color: theme.colors.text, fontSize: 15, fontWeight: '600' }}>
+                {tMobile(props.language, 'mobile.bots.accountQuotas')}
+              </Text>
+              {quotas.connections.map((conn) => (
+                <View key={conn.connectionId} style={{ gap: 6 }}>
+                  <Text style={{ color: theme.colors.text, fontSize: 13.5, fontWeight: '600' }}>
+                    {conn.connectionName}
+                    {conn.accountLabel ? ` · ${conn.accountLabel}` : ''}
+                  </Text>
+                  {conn.windows.length === 0 ? (
+                    <Text style={{ color: theme.colors.muted, fontSize: 12 }}>
+                      {tMobile(props.language, 'mobile.bots.noQuotaWindowData')}
+                    </Text>
+                  ) : (
+                    conn.windows.map((win, idx) => (
+                      <View key={`${conn.connectionId}:${idx}`} style={{ gap: 4 }}>
+                        <View style={styles.rowBetween}>
+                          <Text style={{ color: theme.colors.textSecondary, fontSize: 12 }}>{win.label}</Text>
+                          <Text style={{ color: theme.colors.text, fontSize: 12, fontWeight: '600' }}>
+                            {Math.round(win.remaining)}%
+                          </Text>
+                        </View>
+                        <View style={[styles.barTrack, { backgroundColor: theme.colors.quiet }]}>
+                          <View
+                            style={[
+                              styles.barFill,
+                              {
+                                backgroundColor:
+                                  win.remaining <= 15
+                                    ? theme.colors.danger
+                                    : win.remaining <= 35
+                                      ? theme.colors.warning
+                                      : theme.colors.accent,
+                                width: `${Math.max(0, Math.min(100, Math.round(win.remaining)))}%`,
+                              },
+                            ]}
+                          />
+                        </View>
+                      </View>
+                    ))
+                  )}
+                </View>
+              ))}
+            </View>
+          ) : null}
+
+          {/* Model Breakdown */}
+          {breakdown.model.length > 0 ? (
+            <View style={[styles.section, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border }]}>
+              <Text style={{ color: theme.colors.text, fontSize: 15, fontWeight: '600' }}>
+                {tMobile(props.language, 'mobile.bots.byModel')}
+              </Text>
+              {breakdown.model.slice(0, 8).map((row) => (
+                <View key={row.key} style={{ gap: 4 }}>
+                  <View style={styles.rowBetween}>
+                    <Text style={{ color: theme.colors.text, fontSize: 13.5, flex: 1 }} numberOfLines={1}>
+                      {row.label}
+                    </Text>
+                    <Text style={{ color: theme.colors.textSecondary, fontSize: 12.5 }}>
+                      {formatTokens(row.tokens)} · {row.runs}x
+                    </Text>
+                  </View>
+                  <View style={[styles.barTrack, { backgroundColor: theme.colors.quiet }]}>
+                    <View
+                      style={[
+                        styles.barFill,
+                        {
+                          backgroundColor: theme.colors.accent,
+                          width: clampPercentWidth(row.tokens, maxModelTokens, 3),
+                        },
+                      ]}
+                    />
+                  </View>
+                </View>
+              ))}
+            </View>
+          ) : null}
+
+          {/* Executor Breakdown */}
+          {breakdown.executor.length > 0 ? (
+            <View style={[styles.section, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border }]}>
+              <Text style={{ color: theme.colors.text, fontSize: 15, fontWeight: '600' }}>
+                {tMobile(props.language, 'mobile.bots.byBotFlow')}
+              </Text>
+              {breakdown.executor.slice(0, 8).map((row) => (
+                <View key={row.key} style={{ gap: 4 }}>
+                  <View style={styles.rowBetween}>
+                    <Text style={{ color: theme.colors.text, fontSize: 13.5, flex: 1 }} numberOfLines={1}>
+                      {row.label}
+                    </Text>
+                    <Text style={{ color: theme.colors.textSecondary, fontSize: 12.5 }}>
+                      {formatTokens(row.tokens)} · {row.runs}x
+                    </Text>
+                  </View>
+                  <View style={[styles.barTrack, { backgroundColor: theme.colors.quiet }]}>
+                    <View
+                      style={[
+                        styles.barFill,
+                        {
+                          backgroundColor: theme.colors.textSecondary,
+                          width: clampPercentWidth(row.tokens, maxExecTokens, 3),
+                        },
+                      ]}
+                    />
+                  </View>
+                </View>
+              ))}
+            </View>
+          ) : null}
+        </>
+      )}
+    </View>
+  );
+}
+
+/**
+ * Read-only Usage & Quotas overview modal (`usage-v1`).
+ * Host Owner sees host-wide token/cost breakdown and upstream account quotas;
+ * non-owner members strictly see only their own usage and assigned M18 quota limits.
+ */
+export function UsageOverviewModal(props: {
+  visible: boolean;
+  language: MobileLanguage;
+  onLoadSummary: (range: UsageRangeKey) => Promise<MobileUsageSummary | null>;
+  onLoadBreakdown: (range: UsageRangeKey) => Promise<{
+    model: MobileUsageBreakdownRow[];
+    executor: MobileUsageBreakdownRow[];
+  }>;
+  onLoadQuotas: (forceRefresh?: boolean) => Promise<MobileUsageQuotasResult | null>;
+  onClose: () => void;
+}) {
+  const { theme } = useMobileTheme();
+  const [refreshSignal, setRefreshSignal] = useState(0);
 
   return (
     <AdaptiveSheetModal visible={props.visible} onClose={props.onClose} maxWidth={780}>
@@ -120,7 +408,7 @@ export function UsageOverviewModal(props: {
           {tMobile(props.language, 'mobile.settings.usageQuotas')}
         </Text>
         <Pressable
-          onPress={() => void loadAll(range, true)}
+          onPress={() => setRefreshSignal((v) => v + 1)}
           hitSlop={8}
           style={{ paddingHorizontal: 6, paddingVertical: 4 }}
         >
@@ -134,286 +422,14 @@ export function UsageOverviewModal(props: {
       </View>
 
       <ScrollView contentContainerStyle={styles.body}>
-        <View style={[styles.rangeTrack, { backgroundColor: theme.colors.quiet, borderRadius: theme.radius.pill }]}>
-          {RANGES.map((key) => {
-            const active = range === key;
-            return (
-              <Pressable
-                key={key}
-                onPress={() => setRange(key)}
-                style={[
-                  styles.rangeBtn,
-                  {
-                    backgroundColor: active ? theme.colors.surface : 'transparent',
-                    borderRadius: theme.radius.pill,
-                  },
-                ]}
-              >
-                <Text
-                  style={{
-                    color: active ? theme.colors.text : theme.colors.muted,
-                    fontSize: 13,
-                    fontWeight: active ? '600' : '500',
-                  }}
-                >
-                  {rangeLabel(key, props.language)}
-                </Text>
-              </Pressable>
-            );
-          })}
-        </View>
-
-        {errorText ? (
-          <View
-            style={{
-              backgroundColor: theme.colors.dangerBg,
-              borderRadius: 12,
-              paddingHorizontal: 12,
-              paddingVertical: 9,
-            }}
-          >
-            <Text style={{ color: theme.colors.dangerFg, fontSize: 12.5, lineHeight: 18 }}>{errorText}</Text>
-          </View>
-        ) : null}
-
-        {loading && !summary ? (
-          <View style={styles.centerBox}>
-            <ActivityIndicator color={theme.colors.accent} />
-          </View>
-        ) : (
-          <>
-            {/* KPI Grid */}
-            <View style={styles.kpiGrid}>
-              <View
-                style={[styles.kpiCell, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border }]}
-              >
-                <Text style={{ color: theme.colors.muted, fontSize: 12 }}>
-                  {tMobile(props.language, 'mobile.bots.totalTokens')}
-                </Text>
-                <Text style={{ color: theme.colors.text, fontSize: 22, fontWeight: '700' }}>
-                  {formatTokens(totals?.totalTokens)}
-                </Text>
-              </View>
-              <View
-                style={[styles.kpiCell, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border }]}
-              >
-                <Text style={{ color: theme.colors.muted, fontSize: 12 }}>
-                  {tMobile(props.language, 'mobile.bots.estApiCost')}
-                </Text>
-                <Text style={{ color: theme.colors.text, fontSize: 22, fontWeight: '700' }}>
-                  {formatUsd(totals?.apiCostUsd)}
-                </Text>
-              </View>
-              <View
-                style={[styles.kpiCell, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border }]}
-              >
-                <Text style={{ color: theme.colors.muted, fontSize: 12 }}>
-                  {tMobile(props.language, 'mobile.bots.runs')}
-                </Text>
-                <Text style={{ color: theme.colors.text, fontSize: 20, fontWeight: '700' }}>
-                  {totals?.runCount ?? 0}
-                </Text>
-              </View>
-              <View
-                style={[styles.kpiCell, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border }]}
-              >
-                <Text style={{ color: theme.colors.muted, fontSize: 12 }}>
-                  {tMobile(props.language, 'mobile.bots.cacheHit')}
-                </Text>
-                <Text style={{ color: theme.colors.text, fontSize: 20, fontWeight: '700' }}>
-                  {typeof totals?.cacheHitRate === 'number' ? `${Math.round(totals.cacheHitRate * 100)}%` : '—'}
-                </Text>
-              </View>
-            </View>
-
-            {/* Quotas Section */}
-            {quotas?.scope === 'member' ? (
-              <View
-                style={[styles.section, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border }]}
-              >
-                <Text style={{ color: theme.colors.text, fontSize: 15, fontWeight: '600' }}>
-                  {tMobile(props.language, 'mobile.bots.myPersonalQuota')}
-                </Text>
-                <View style={{ gap: 10 }}>
-                  <View style={{ gap: 4 }}>
-                    <View style={styles.rowBetween}>
-                      <Text style={{ color: theme.colors.textSecondary, fontSize: 13 }}>
-                        {tMobile(props.language, 'mobile.bots.dailyTokens')}
-                      </Text>
-                      <Text style={{ color: theme.colors.text, fontSize: 13, fontWeight: '600' }}>
-                        {formatTokens(quotas.dailyTokensUsed)}
-                        {quotas.dailyTokenLimit ? ` / ${formatTokens(quotas.dailyTokenLimit)}` : ''}
-                      </Text>
-                    </View>
-                    {quotas.dailyTokenLimit ? (
-                      <View style={[styles.barTrack, { backgroundColor: theme.colors.quiet }]}>
-                        <View
-                          style={[
-                            styles.barFill,
-                            {
-                              backgroundColor:
-                                quotas.dailyTokensUsed >= quotas.dailyTokenLimit
-                                  ? theme.colors.danger
-                                  : theme.colors.accent,
-                              width: `${Math.min(100, Math.round((quotas.dailyTokensUsed / quotas.dailyTokenLimit) * 100))}%`,
-                            },
-                          ]}
-                        />
-                      </View>
-                    ) : null}
-                  </View>
-                  {quotas.monthlyUsdHardCap || quotas.monthlyUsdSoftCap ? (
-                    <View style={{ gap: 4 }}>
-                      <View style={styles.rowBetween}>
-                        <Text style={{ color: theme.colors.textSecondary, fontSize: 13 }}>
-                          {tMobile(props.language, 'mobile.bots.monthlySpend')}
-                        </Text>
-                        <Text style={{ color: theme.colors.text, fontSize: 13, fontWeight: '600' }}>
-                          {formatUsd(quotas.monthlyUsdSpent)} /{' '}
-                          {formatUsd(quotas.monthlyUsdHardCap ?? quotas.monthlyUsdSoftCap)}
-                        </Text>
-                      </View>
-                      <View style={[styles.barTrack, { backgroundColor: theme.colors.quiet }]}>
-                        <View
-                          style={[
-                            styles.barFill,
-                            {
-                              backgroundColor: theme.colors.accent,
-                              width: `${Math.min(
-                                100,
-                                Math.round(
-                                  (quotas.monthlyUsdSpent /
-                                    Math.max(0.01, quotas.monthlyUsdHardCap ?? quotas.monthlyUsdSoftCap ?? 1)) *
-                                    100,
-                                ),
-                              )}%`,
-                            },
-                          ]}
-                        />
-                      </View>
-                    </View>
-                  ) : null}
-                </View>
-              </View>
-            ) : quotas?.scope === 'owner' && quotas.connections.length > 0 ? (
-              <View
-                style={[styles.section, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border }]}
-              >
-                <Text style={{ color: theme.colors.text, fontSize: 15, fontWeight: '600' }}>
-                  {tMobile(props.language, 'mobile.bots.accountQuotas')}
-                </Text>
-                {quotas.connections.map((conn) => (
-                  <View key={conn.connectionId} style={{ gap: 6 }}>
-                    <Text style={{ color: theme.colors.text, fontSize: 13.5, fontWeight: '600' }}>
-                      {conn.connectionName}
-                      {conn.accountLabel ? ` · ${conn.accountLabel}` : ''}
-                    </Text>
-                    {conn.windows.length === 0 ? (
-                      <Text style={{ color: theme.colors.muted, fontSize: 12 }}>
-                        {tMobile(props.language, 'mobile.bots.noQuotaWindowData')}
-                      </Text>
-                    ) : (
-                      conn.windows.map((win, idx) => (
-                        <View key={`${conn.connectionId}:${idx}`} style={{ gap: 4 }}>
-                          <View style={styles.rowBetween}>
-                            <Text style={{ color: theme.colors.textSecondary, fontSize: 12 }}>{win.label}</Text>
-                            <Text style={{ color: theme.colors.text, fontSize: 12, fontWeight: '600' }}>
-                              {Math.round(win.remaining)}%
-                            </Text>
-                          </View>
-                          <View style={[styles.barTrack, { backgroundColor: theme.colors.quiet }]}>
-                            <View
-                              style={[
-                                styles.barFill,
-                                {
-                                  backgroundColor:
-                                    win.remaining <= 15
-                                      ? theme.colors.danger
-                                      : win.remaining <= 35
-                                        ? theme.colors.warning
-                                        : theme.colors.accent,
-                                  width: `${Math.max(0, Math.min(100, Math.round(win.remaining)))}%`,
-                                },
-                              ]}
-                            />
-                          </View>
-                        </View>
-                      ))
-                    )}
-                  </View>
-                ))}
-              </View>
-            ) : null}
-
-            {/* Model Breakdown */}
-            {breakdown.model.length > 0 ? (
-              <View
-                style={[styles.section, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border }]}
-              >
-                <Text style={{ color: theme.colors.text, fontSize: 15, fontWeight: '600' }}>
-                  {tMobile(props.language, 'mobile.bots.byModel')}
-                </Text>
-                {breakdown.model.slice(0, 8).map((row) => (
-                  <View key={row.key} style={{ gap: 4 }}>
-                    <View style={styles.rowBetween}>
-                      <Text style={{ color: theme.colors.text, fontSize: 13.5, flex: 1 }} numberOfLines={1}>
-                        {row.label}
-                      </Text>
-                      <Text style={{ color: theme.colors.textSecondary, fontSize: 12.5 }}>
-                        {formatTokens(row.tokens)} · {row.runs}x
-                      </Text>
-                    </View>
-                    <View style={[styles.barTrack, { backgroundColor: theme.colors.quiet }]}>
-                      <View
-                        style={[
-                          styles.barFill,
-                          {
-                            backgroundColor: theme.colors.accent,
-                            width: clampPercentWidth(row.tokens, maxModelTokens, 3),
-                          },
-                        ]}
-                      />
-                    </View>
-                  </View>
-                ))}
-              </View>
-            ) : null}
-
-            {/* Executor Breakdown */}
-            {breakdown.executor.length > 0 ? (
-              <View
-                style={[styles.section, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border }]}
-              >
-                <Text style={{ color: theme.colors.text, fontSize: 15, fontWeight: '600' }}>
-                  {tMobile(props.language, 'mobile.bots.byBotFlow')}
-                </Text>
-                {breakdown.executor.slice(0, 8).map((row) => (
-                  <View key={row.key} style={{ gap: 4 }}>
-                    <View style={styles.rowBetween}>
-                      <Text style={{ color: theme.colors.text, fontSize: 13.5, flex: 1 }} numberOfLines={1}>
-                        {row.label}
-                      </Text>
-                      <Text style={{ color: theme.colors.textSecondary, fontSize: 12.5 }}>
-                        {formatTokens(row.tokens)} · {row.runs}x
-                      </Text>
-                    </View>
-                    <View style={[styles.barTrack, { backgroundColor: theme.colors.quiet }]}>
-                      <View
-                        style={[
-                          styles.barFill,
-                          {
-                            backgroundColor: theme.colors.textSecondary,
-                            width: clampPercentWidth(row.tokens, maxExecTokens, 3),
-                          },
-                        ]}
-                      />
-                    </View>
-                  </View>
-                ))}
-              </View>
-            ) : null}
-          </>
-        )}
+        <UsageOverviewContent
+          active={props.visible}
+          language={props.language}
+          refreshSignal={refreshSignal}
+          onLoadSummary={props.onLoadSummary}
+          onLoadBreakdown={props.onLoadBreakdown}
+          onLoadQuotas={props.onLoadQuotas}
+        />
       </ScrollView>
     </AdaptiveSheetModal>
   );
@@ -434,6 +450,9 @@ const styles = StyleSheet.create({
     padding: 16,
     gap: 16,
     paddingBottom: 40,
+  },
+  contentWrap: {
+    gap: 16,
   },
   rangeTrack: {
     flexDirection: 'row',

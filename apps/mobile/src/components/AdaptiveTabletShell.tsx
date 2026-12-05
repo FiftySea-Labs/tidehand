@@ -333,6 +333,10 @@ export function AdaptiveTabletShell(props: { children: React.ReactNode }) {
   const navigateDomain = useCallback(
     (domain: Exclude<TabletDomain, 'modal'>) => {
       if (domain === routeContext.domain) {
+        if (domain === 'settings' && routeContext.isDetail) {
+          router.navigate('/(tabs)/settings');
+          return;
+        }
         if (geometry.canDockMaster && !geometry.showDockedMaster) {
           setUserCollapsed(false);
           if (autoCollapse.reasons.length > 0) {

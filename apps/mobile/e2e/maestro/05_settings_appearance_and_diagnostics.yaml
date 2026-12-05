@@ -7,6 +7,12 @@ appId: ${APP_ID:-app.tidehand.mobile}
       id: "settings.screen"
     timeout: 10000
 - tapOn:
+    id: "settings.nav.appearance"
+- extendedWaitUntil:
+    visible:
+      id: "settings.appearance.screen"
+    timeout: 10000
+- tapOn:
     id: "settings.density.compact"
 - tapOn:
     id: "settings.highContrastToggle"

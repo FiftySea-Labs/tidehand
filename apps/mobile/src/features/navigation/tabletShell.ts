@@ -175,12 +175,13 @@ export function resolveTabletRouteContext(rawPathname: string | null | undefined
   }
 
   if (head === 'settings') {
+    const section = segments[1] ? safeDecodeSegment(segments[1]) : null;
     return {
       domain: 'settings',
-      isDetail: false,
+      isDetail: Boolean(section),
       isSubDetail: false,
       activeEntityKind: null,
-      activeEntityId: null,
+      activeEntityId: section,
       supportsSplitMaster: false,
       hideRail: false,
     };
@@ -439,6 +440,7 @@ export function resolveTabletAndroidBackAction(input: {
   if (!input.showRail || input.hasModalScope) return 'passthrough';
   if (input.overlayDrawerOpen) return 'closeDrawer';
   if (input.routeContext.isSubDetail) return 'passthrough';
+  if (input.routeContext.domain === 'settings' && input.routeContext.isDetail) return 'passthrough';
   if (input.routeContext.domain !== 'bots') return 'navigateBots';
   if (input.routeContext.isDetail && !input.showDockedMaster) return 'navigateBotsRoot';
   return 'passthrough';

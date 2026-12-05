@@ -58,13 +58,17 @@ export function AppliedActionList(props: {
     const target = resolveMobileSettingsTarget(action.settingsPath);
     if (!target) return;
     if (target.kind === 'mobile_settings') {
-      const navAction = resolveTabReturnAction(pathname, router.canDismiss());
-      if (navAction === 'dismissTo') {
-        router.dismissTo('/(tabs)/settings');
-      } else if (navAction === 'replace') {
-        router.replace('/(tabs)/settings');
+      if (target.route === '/(tabs)/settings') {
+        const navAction = resolveTabReturnAction(pathname, router.canDismiss());
+        if (navAction === 'dismissTo') {
+          router.dismissTo('/(tabs)/settings');
+        } else if (navAction === 'replace') {
+          router.replace('/(tabs)/settings');
+        } else {
+          router.navigate('/(tabs)/settings');
+        }
       } else {
-        router.navigate('/(tabs)/settings');
+        router.push(target.route as never);
       }
       return;
     }
