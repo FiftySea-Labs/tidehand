@@ -156,14 +156,116 @@
   background: var(--quiet);
   color: var(--text);
 }
+/* Hybrid Layered Inline Article Links (Style A):
+ * - Prose web/mail links keep inherited ink with a leading 1.5px icon and subtle persistent underline.
+ * - Structured entity/file/bare-URL links render as compact clipboard-safe micro-chips. */
 .md-prose a {
-  color: var(--accent);
+  color: var(--text);
   text-decoration: underline;
+  text-decoration-color: var(--field-line-focus);
+  text-decoration-thickness: 1px;
   text-underline-offset: 3px;
   cursor: pointer;
+  transition:
+    color var(--motion-fast) var(--ease-out),
+    text-decoration-color var(--motion-fast) var(--ease-out),
+    background-color var(--motion-fast) var(--ease-out),
+    border-color var(--motion-fast) var(--ease-out);
 }
 .md-prose a:hover {
-  opacity: 0.82;
+  color: var(--text);
+  text-decoration-color: var(--text);
+}
+.md-prose .md-link-icon {
+  display: inline-block;
+  width: 13px;
+  height: 13px;
+  flex: none;
+  color: var(--muted);
+  transition: color var(--motion-fast) var(--ease-out);
+}
+.md-prose a.md-link-prose {
+  display: inline;
+  text-decoration: none;
+}
+.md-prose a.md-link-prose .md-link-icon {
+  vertical-align: -2px;
+  margin-right: 4px;
+}
+.md-prose a.md-link-prose .md-link-prose-label {
+  text-decoration: underline;
+  text-decoration-color: var(--field-line-focus);
+  text-decoration-thickness: 1px;
+  text-underline-offset: 3px;
+  transition: text-decoration-color var(--motion-fast) var(--ease-out);
+}
+.md-prose a.md-link-prose:hover .md-link-prose-label {
+  text-decoration-color: var(--text);
+}
+.md-prose a.md-link-prose:hover .md-link-icon {
+  color: var(--text);
+}
+.md-prose .md-link-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  vertical-align: -0.14em;
+  max-width: 100%;
+  min-width: 0;
+  padding: 1px 7px 1px 5px;
+  margin-inline: 1.5px;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  background: var(--surface-l2);
+  color: var(--text);
+  font-size: 0.9em;
+  font-weight: 500;
+  line-height: 1.42;
+  text-decoration: none;
+  cursor: pointer;
+}
+.md-prose .md-link-chip:hover,
+.md-prose .md-link-chip:focus-visible {
+  background: var(--hover);
+  border-color: var(--field-line-focus);
+  color: var(--text);
+  text-decoration: none;
+}
+.md-prose .md-link-chip-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+.md-prose .md-link-chip.is-code_file .md-link-chip-label,
+.md-prose .md-link-chip.is-doc_file .md-link-chip-label,
+.md-prose .md-link-chip.is-pdf_file .md-link-chip-label,
+.md-prose .md-link-chip.is-folder .md-link-chip-label {
+  font-family: var(--font-mono);
+  font-size: 0.92em;
+}
+.md-prose .md-link-suffix {
+  flex: none;
+  font-family: var(--font-mono);
+  font-size: 0.9em;
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+}
+.md-prose .md-link-suffix.is-line {
+  margin-left: -3px;
+}
+.md-prose .md-link.is-github_pr .md-link-icon {
+  color: var(--status-success);
+}
+.md-prose .md-link.is-github_issue .md-link-icon {
+  color: var(--status-info);
+}
+.md-prose .md-link.is-pdf_file .md-link-icon {
+  color: var(--status-danger);
+}
+.md-prose .md-link.is-flow_entity .md-link-icon {
+  color: var(--accent);
 }
 .md-prose hr {
   border: 0;

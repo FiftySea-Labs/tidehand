@@ -1,5 +1,9 @@
 import type { EntityAvatarConfig } from '@tidehand/avatar-kit';
-import type { ConversationRuntimeSummary, StructuredContextRef } from '@tidehand/composer-kit';
+import {
+  trimBareUrlPunctuation,
+  type ConversationRuntimeSummary,
+  type StructuredContextRef,
+} from '@tidehand/composer-kit';
 import {
   MOBILE_CONTEXT_CAPABILITY,
   type FlowStepExecutionState,
@@ -393,7 +397,7 @@ export type RichContentBlock =
 export function parseInlineSpans(input: string): InlineMarkdownSpan[] {
   const spans: InlineMarkdownSpan[] = [];
   const tokenRe =
-    /`([^`\n]+)`|\*\*([^*\n]+)\*\*|~~([^~\n]+)~~|\$([^$\n]+)\$|\*([^*\n]+)\*|\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)/g;
+    /`([^`\n]+)`|\*\*([^*\n]+)\*\*|~~([^~\n]+)~~|\$([^$\n]+)\$|\*([^*\n]+)\*|\[([^\]\n]+)\]\(([^\s)]+)\)|(https?:\/\/[^\s<>[\]\u3000-\u303f\u4e00-\u9fff\uff00-\uffef]+)/g;
   let lastIndex = 0;
   let match: RegExpExecArray | null;
 
@@ -413,6 +417,14 @@ export function parseInlineSpans(input: string): InlineMarkdownSpan[] {
       spans.push({ kind: 'italic', text: match[5] });
     } else if (match[6] !== undefined && match[7] !== undefined) {
       spans.push({ kind: 'link', label: match[6], url: match[7] });
+    } else if (match[8] !== undefined) {
+      const { url, trailing } = trimBareUrlPunctuation(match[8]);
+      if (url) {
+        spans.push({ kind: 'link', label: url, url });
+      }
+      if (trailing) {
+        spans.push({ kind: 'text', text: trailing });
+      }
     }
     lastIndex = match.index + match[0].length;
   }

@@ -62,7 +62,12 @@ export type ReiconName =
   | 'restore'
   | 'undo'
   | 'redo'
-  | 'sidebar';
+  | 'sidebar'
+  | 'globe'
+  | 'gitPullRequest'
+  | 'circleDot'
+  | 'fileCode'
+  | 'mail';
 
 interface ReiconProps {
   name: ReiconName;
@@ -659,6 +664,69 @@ export const Reicon = React.memo(function Reicon({
             strokeLinecap="round"
             strokeLinejoin="round"
           />
+        )}
+        {name === 'globe' && (
+          <>
+            <Circle cx={12} cy={12} r={8.5} stroke={color} strokeWidth={strokeWidth} />
+            <Line x1={3.8} y1={12} x2={20.2} y2={12} stroke={color} strokeWidth={strokeWidth} strokeLinecap="round" />
+            <Path
+              d="M12 3.5a13 13 0 0 1 3.4 8.5A13 13 0 0 1 12 20.5 13 13 0 0 1 8.6 12 13 13 0 0 1 12 3.5Z"
+              stroke={color}
+              strokeWidth={strokeWidth}
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            />
+          </>
+        )}
+        {name === 'gitPullRequest' && (
+          <>
+            <Circle cx={6.5} cy={6} r={2.2} stroke={color} strokeWidth={strokeWidth} />
+            <Circle cx={6.5} cy={18} r={2.2} stroke={color} strokeWidth={strokeWidth} />
+            <Circle cx={17.5} cy={18} r={2.2} stroke={color} strokeWidth={strokeWidth} />
+            <Path
+              d="M6.5 8.2v7.6M13 6h2.2A2.3 2.3 0 0 1 17.5 8.3v7.5M14.5 3.8 12.3 6l2.2 2.2"
+              stroke={color}
+              strokeWidth={strokeWidth}
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            />
+          </>
+        )}
+        {name === 'circleDot' && (
+          <>
+            <Circle cx={12} cy={12} r={8.5} stroke={color} strokeWidth={strokeWidth} />
+            <Circle cx={12} cy={12} r={2} fill={color} />
+          </>
+        )}
+        {name === 'fileCode' && (
+          <>
+            <Path
+              d="M14.2 3.5H7.2A2.2 2.2 0 0 0 5 5.7v12.6a2.2 2.2 0 0 0 2.2 2.2h9.6a2.2 2.2 0 0 0 2.2-2.2V8.3l-4.8-4.8Z"
+              stroke={color}
+              strokeWidth={strokeWidth}
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            />
+            <Path
+              d="m9.8 14.8-2-2 2-2m4.4 0 2 2-2 2"
+              stroke={color}
+              strokeWidth={strokeWidth}
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            />
+          </>
+        )}
+        {name === 'mail' && (
+          <>
+            <Rect x={3.5} y={5.5} width={17} height={13} rx={2.2} stroke={color} strokeWidth={strokeWidth} />
+            <Path
+              d="m4.3 7 7.7 5.8L19.7 7"
+              stroke={color}
+              strokeWidth={strokeWidth}
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            />
+          </>
         )}
       </Svg>
     </View>
