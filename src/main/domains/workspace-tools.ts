@@ -696,7 +696,10 @@ export async function executeReadFile(
   const roots = await resolveAuthorizedReadRoots(execution.run, ws, activeGrants, runDirs, execution.signal);
   let target: { realPath: string; matchedRoot: { root: string; label: string } };
   let isAttachmentRead = false;
-  let isTrustedSafeSshConfigRead = false;
+  const trustedOwnerBypass = isTrustedOwnerBypass(ws.policy, {
+    isGroupChannel: isExternalGroupChannel(execution.run),
+    nonOwnerRun: isNonOwnerRun(execution.run, principalPolicy),
+  });
   try {
     target = await resolveScopedTarget(input.path, ws, roots, execution.signal);
   } catch (error) {
@@ -718,7 +721,6 @@ export async function executeReadFile(
         );
         if (trustedTarget) {
           target = trustedTarget;
-          isTrustedSafeSshConfigRead = isSafeSshConfigOrPublicKeyPath(trustedTarget.realPath);
         } else {
           const codexSkillTarget = await resolveCodexSystemSkillTarget(input.path, dataRoot, execution.signal);
           if (!codexSkillTarget) throw error;
@@ -731,6 +733,12 @@ export async function executeReadFile(
   }
   const { realPath, matchedRoot } = target;
   const rel = relative(matchedRoot.root, realPath).replace(/\\/g, '/');
+  const isTrustedSafeSshConfigRead =
+    trustedOwnerBypass &&
+    isSafeSshConfigOrPublicKeyPath(realPath) &&
+    !(await isProtectedExternalPath(realPath, dataRoot, ws.workspacePath, runReadFilePaths, execution.signal, {
+      allowSafeSshConfig: true,
+    }));
   if (
     !rel ||
     rel.startsWith('..') ||

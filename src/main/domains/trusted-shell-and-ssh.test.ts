@@ -1,12 +1,14 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { delimiter, join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import test from 'node:test';
 import { HostError, type Data, type Execution, type Item, type Run } from '../../shared/host';
+import { inferWatchedScopes } from '../../renderer/app/query-stabilizer';
+import connectionsSearchModule from '../../renderer/features/settings/search/catalog/connections.search';
 import { createCoreHost } from '../core/host';
 import { assertCodexThreadPermissions, codexThreadPermissions } from '../models/codex-permissions';
-import { evaluateNativeToolDecision, resolveExecutionProfile } from '../models/execution-profile';
+import { evaluateNativeToolDecision, resolveExecutionProfile, trustedSshAgentEnv } from '../models/execution-profile';
 import { createRemoteAclStore } from '../remote/acl';
 import { createRuntime } from '../runtime/runs';
 import { openWorkspace } from '../storage/sqlite';
@@ -132,10 +134,10 @@ test('AC-1 & AC-2: owner trusted run_shell runs unsandboxed with SSH_AUTH_SOCK a
     const autoPrepared = await domains.prepare(autoRun);
     const autoExec = makeFakeExecution(autoRun, autoPrepared, async () => ({ decision: 'allow' }));
     const resAuto = (await domains.callTool(autoExec, 'att-2', 'c-auto', 'run_shell', {
-      command: 'echo "SOCK=${SSH_AUTH_SOCK:-UNSET}"',
+      command: 'printf "SOCK=%s\\n" "$SSH_AUTH_SOCK"',
     })) as Data;
     assert.equal(resAuto.ok, true);
-    assert.match(String(resAuto.stdout), /SOCK=UNSET/);
+    assert.equal(String(resAuto.stdout).trim(), 'SOCK=');
     if (process.platform === 'darwin') {
       assert.equal(resAuto.sandboxed, true);
       assert.equal(resAuto.sandboxEngine, 'macos-seatbelt');
@@ -160,10 +162,10 @@ test('AC-1 & AC-2: owner trusted run_shell runs unsandboxed with SSH_AUTH_SOCK a
       return { decision: 'allow' };
     });
     const resGroup = (await domains.callTool(groupExec, 'att-3', 'c-grp', 'run_shell', {
-      command: 'echo "SOCK=${SSH_AUTH_SOCK:-UNSET}"',
+      command: 'printf "SOCK=%s\\n" "$SSH_AUTH_SOCK"',
     })) as Data;
     assert.equal(groupApprovals.length, 1);
-    assert.match(String(resGroup.stdout), /SOCK=UNSET/);
+    assert.equal(String(resGroup.stdout).trim(), 'SOCK=');
     if (process.platform === 'darwin') {
       assert.equal(resGroup.sandboxed, true);
       assert.equal(resGroup.sandboxEngine, 'macos-seatbelt');
@@ -192,6 +194,8 @@ test('AC-3: isSafeSshConfigOrPublicKeyPath, trusted read_file, execution-profile
   assert.equal(isSafeSshConfigOrPublicKeyPath('/Users/alice/.ssh/authorized_keys'), false);
   assert.equal(isSafeSshConfigOrPublicKeyPath('/Users/alice/.ssh/config.d/id_rsa'), false);
   assert.equal(isSafeSshConfigOrPublicKeyPath('/Users/alice/.ssh/config.d/secret.pem'), false);
+  assert.equal(isSafeSshConfigOrPublicKeyPath('/Users/alice/.ssh/config.d/credentials.json'), false);
+  assert.equal(isSafeSshConfigOrPublicKeyPath('/Users/alice/.ssh/config.d/secrets.yaml'), false);
 
   const dir = mkdtempSync(join(tmpdir(), 'th-ssh-read-'));
   const ws = join(dir, 'ws');
@@ -584,6 +588,223 @@ test('AC-5: createCoreHost enables SSH tools by default, syncs live via settings
     );
   } finally {
     await host.shutdown();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('CR regressions: symlink/dataRoot isolation, zero-nslookup canonicalize stripping, spaced Include, negated Host, host cap, home workspace read_file, query scope, and remote search visibility', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'th-cr-ssh-reg-'));
+  const ws = join(dir, 'ws');
+  const dataRoot = join(dir, 'data');
+  const otherBotSsh = join(dataRoot, 'bots', 'other-bot', '.ssh');
+  const realSshDir = join(dir, 'home', '.ssh');
+  const wsSshDir = join(ws, '.ssh');
+  mkdirSync(wsSshDir, { recursive: true });
+  mkdirSync(otherBotSsh, { recursive: true });
+  mkdirSync(realSshDir, { recursive: true });
+  writeFileSync(join(dataRoot, 'workspace.sqlite'), 'db-secret', 'utf8');
+  writeFileSync(join(otherBotSsh, 'config'), 'Host leaked\n', 'utf8');
+  writeFileSync(join(realSshDir, 'config'), 'Host home-box\n  HostName 203.0.113.99\n', 'utf8');
+  writeFileSync(join(realSshDir, 'id_ed25519'), '-----BEGIN OPENSSH PRIVATE KEY-----\nSECRET\n', 'utf8');
+  symlinkSync(join(dataRoot, 'workspace.sqlite'), join(wsSshDir, 'config'));
+  symlinkSync(join(realSshDir, 'id_ed25519'), join(wsSshDir, 'known_hosts'));
+
+  const store = openWorkspace(join(dataRoot, 'state.sqlite'));
+  const runtime = createRuntime(store);
+  const domains = createDomains(store, runtime.runs, createMemorySecrets(), undefined, { root: dataRoot });
+
+  const prevPath = process.env.PATH;
+  const prevAuthSock = process.env.SSH_AUTH_SOCK;
+
+  try {
+    // 1. CR Blocker #1: native CLI trusted read MUST resolve symlinks and enforce dataRoot + Keychains before SSH allowlist.
+    const fakeRun: Run = {
+      id: 'run-cr-1',
+      version: 1,
+      status: 'running',
+      lastSeq: 0,
+      text: '',
+      request: {
+        requestId: 'req-cr-1',
+        trigger: 'bot_message',
+        executor: { kind: 'bot', id: 'bot-cr' },
+        target: { sessionId: 'sess-cr' },
+        input: { text: 'test' },
+      },
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+    };
+    const trustedProfile = resolveExecutionProfile({
+      run: fakeRun,
+      prepared: {
+        sessionMode: 'new_owned',
+        messages: [],
+        contextFingerprint: 'fp',
+        metadata: { workspacePath: ws, permissionPolicy: 'trusted', allowShell: true },
+      },
+      nonOwner: false,
+    });
+    assert.equal(
+      evaluateNativeToolDecision({
+        profile: trustedProfile,
+        toolName: 'Read',
+        isWrite: false,
+        isShell: false,
+        input: { file_path: join(wsSshDir, 'config') },
+        dataRoot,
+      }).action,
+      'deny',
+      'Symlink .ssh/config -> dataRoot/workspace.sqlite must be denied',
+    );
+    assert.equal(
+      evaluateNativeToolDecision({
+        profile: trustedProfile,
+        toolName: 'Read',
+        isWrite: false,
+        isShell: false,
+        input: { file_path: join(wsSshDir, 'known_hosts') },
+        dataRoot,
+      }).action,
+      'deny',
+      'Symlink .ssh/known_hosts -> id_ed25519 must be denied',
+    );
+    assert.equal(
+      evaluateNativeToolDecision({
+        profile: trustedProfile,
+        toolName: 'Read',
+        isWrite: false,
+        isShell: false,
+        input: { file_path: join(otherBotSsh, 'config') },
+        dataRoot,
+      }).action,
+      'deny',
+      'Cross-BOT dataRoot .ssh/config must be denied',
+    );
+    assert.equal(
+      evaluateNativeToolDecision({
+        profile: trustedProfile,
+        toolName: 'Read',
+        isWrite: false,
+        isShell: false,
+        input: { file_path: '/Users/alice/Library/Keychains/.ssh/config' },
+        dataRoot,
+      }).action,
+      'deny',
+      'Library/Keychains path must be denied even if ending in .ssh/config',
+    );
+
+    // 2. CR Blocker #2 + Suggestion #3: CanonicalizeHostname must NEVER spawn nslookup; spaced Include + negated Host + 256 cap.
+    const fakeBinDir = join(dir, 'fake-bin');
+    const nslookupMarker = join(dir, 'nslookup-invoked.marker');
+    mkdirSync(fakeBinDir, { recursive: true });
+    if (process.platform !== 'win32') {
+      const nslookupStub = join(fakeBinDir, 'nslookup');
+      writeFileSync(nslookupStub, `#!/bin/sh\necho "$@" > "${nslookupMarker}"\nexit 0\n`, 'utf8');
+      chmodSync(nslookupStub, 0o755);
+      process.env.PATH = `${fakeBinDir}${delimiter}${prevPath ?? ''}`;
+    }
+
+    const spacedDir = join(realSshDir, 'my conf');
+    mkdirSync(spacedDir, { recursive: true });
+    writeFileSync(join(spacedDir, 'extra.conf'), 'Host spaced-box\n  HostName 198.51.100.7\n', 'utf8');
+
+    const manyHosts = Array.from(
+      { length: 270 },
+      (_, i) => `Host box-${String(i).padStart(3, '0')}\n  HostName 10.0.0.${(i % 250) + 1}\n`,
+    ).join('\n');
+    const complexCfgPath = join(realSshDir, 'complex_config');
+    writeFileSync(
+      complexCfgPath,
+      [
+        'CanonicalizeHostname yes',
+        'CanonicalDomains corp.local example.internal',
+        'Include "my conf/*.conf"',
+        '',
+        'Host !blocked blocked',
+        '  HostName 198.51.100.99',
+        '',
+        'Host corp-box',
+        '  CanonicalizeHostname always',
+        '  CanonicalDomains corp.local',
+        '  HostName corp-box',
+        '',
+        manyHosts,
+      ].join('\n'),
+      'utf8',
+    );
+
+    const discoveredComplex = await discoverLocalSshConfigHosts({
+      configPath: complexCfgPath,
+      homeDir: join(dir, 'home'),
+      defaultUser: 'tester',
+    });
+    assert.equal(existsSync(nslookupMarker), false, 'ssh-config discovery must never invoke nslookup');
+    assert.ok(
+      discoveredComplex.some((h) => h.alias === 'spaced-box' && h.host === '198.51.100.7'),
+      'Quoted Include with spaces must be expanded',
+    );
+    assert.equal(
+      discoveredComplex.some((h) => h.alias === 'blocked'),
+      false,
+      'Negated Host (!blocked blocked) must not emit ghost alias',
+    );
+    assert.equal(discoveredComplex.length, 256, 'Discovered hosts must be capped at 256');
+
+    // 3. CR Suggestion #1: ssh.listHosts watched scopes exclude runs:delta
+    assert.deepEqual(inferWatchedScopes('ssh.listHosts'), ['ssh_hosts', 'settings']);
+
+    // 4. CR Suggestion #2: trusted BOT whose workspace covers ~ can still read ~/.ssh/config while blocking private keys
+    const homeBot = domains.handlers['bots.save']!({
+      name: 'Home Workspace Bot',
+      role: 'Ops',
+      workspacePath: join(dir, 'home'),
+      permissionPolicy: 'trusted',
+    }) as Item;
+    const sentHome = domains.handlers['conversations.send']!({
+      botId: homeBot.id,
+      requestId: 'req-home-ws-ssh',
+      text: 'Read config in home workspace',
+    }) as { runId: string };
+    const homeRun = runtime.runs.get(sentHome.runId)!;
+    const homePrepared = await domains.prepare(homeRun);
+    const homeExec = makeFakeExecution(homeRun, homePrepared, async () => ({ decision: 'deny' }));
+    const homeCfg = (await domains.callTool(homeExec, 'att-h', 'h1', 'read_file', {
+      path: join(realSshDir, 'config'),
+    })) as { text: string };
+    assert.match(homeCfg.text, /Host home-box/);
+    await assert.rejects(
+      domains.callTool(homeExec, 'att-h', 'h2', 'read_file', { path: join(realSshDir, 'id_ed25519') }),
+      (err: unknown) => err instanceof HostError && err.code === 'SENSITIVE_PATH_BLOCKED',
+    );
+
+    // 5. CR Suggestion #4: settings search hides permissions.sshTools when connected to remote host
+    const sshSearchEntry = connectionsSearchModule.entries.find((e) => e.id === 'permissions.sshTools');
+    assert.ok(sshSearchEntry?.isVisible);
+    assert.equal(sshSearchEntry.isVisible({ isDesktop: true, isRemoteHost: false, language: 'en' } as never), true);
+    assert.equal(sshSearchEntry.isVisible({ isDesktop: true, isRemoteHost: true, language: 'en' } as never), false);
+
+    // 6. CR Suggestion #5: trustedSshAgentEnv propagates SSH_AUTH_SOCK only for trusted native_owner with shell
+    process.env.SSH_AUTH_SOCK = '/tmp/cr-agent.sock';
+    assert.deepEqual(trustedSshAgentEnv(trustedProfile), { SSH_AUTH_SOCK: '/tmp/cr-agent.sock' });
+    const autoProfile = resolveExecutionProfile({
+      run: fakeRun,
+      prepared: {
+        sessionMode: 'new_owned',
+        messages: [],
+        contextFingerprint: 'fp',
+        metadata: { workspacePath: ws, permissionPolicy: 'workspace_auto', allowShell: true },
+      },
+      nonOwner: false,
+    });
+    assert.deepEqual(trustedSshAgentEnv(autoProfile), {});
+  } finally {
+    if (prevPath === undefined) delete process.env.PATH;
+    else process.env.PATH = prevPath;
+    if (prevAuthSock === undefined) delete process.env.SSH_AUTH_SOCK;
+    else process.env.SSH_AUTH_SOCK = prevAuthSock;
+    await domains.close?.();
+    await runtime.shutdown();
+    store.close();
     rmSync(dir, { recursive: true, force: true });
   }
 });

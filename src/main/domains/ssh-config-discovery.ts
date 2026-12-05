@@ -1,14 +1,19 @@
 import { readdir, readFile, realpath, stat } from 'node:fs/promises';
 import { homedir, userInfo } from 'node:os';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
-import SSHConfig, { type Directive, LineType, type Section } from 'ssh-config';
+import SSHConfig, { type Directive, glob, LineType, type Section } from 'ssh-config';
 import { DEFAULT_FS_READ_TIMEOUT_MS, withFsTimeout } from './fs-async-guard';
 
 const DEFAULT_PORT = 22;
 const MAX_INCLUDE_DEPTH = 8;
 const MAX_INCLUDE_FILES = 32;
 const MAX_CONFIG_FILE_BYTES = 512 * 1024;
+const MAX_DISCOVERED_HOSTS = 256;
 const SAFE_SSH_ALIAS_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+// Strip OpenSSH hostname canonicalization directives before calling `ssh-config.compute()`,
+// because `ssh-config` executes synchronous `spawnSync('nslookup', ...)` when
+// `CanonicalizeHostname yes` + `CanonicalDomains` are present, even with `matchExec: false`.
+const BLOCKED_CANONICALIZATION_PARAMS = new Set(['canonicalizehostname', 'canonicaldomains']);
 
 export interface DiscoveredSshConfigHost {
   alias: string;
@@ -37,12 +42,27 @@ function isSection(line: unknown): line is Section {
 
 function extractValueTokens(value: Directive['value']): string[] {
   if (typeof value === 'string') {
-    return value.trim().split(/\s+/u).filter(Boolean);
+    const trimmed = value.trim();
+    return trimmed ? [trimmed] : [];
   }
   if (Array.isArray(value)) {
     return value.map((part) => (typeof part?.val === 'string' ? part.val.trim() : '')).filter(Boolean);
   }
   return [];
+}
+
+function sanitizeSectionForCompute(section: Section): Section {
+  const filteredConfig = new SSHConfig();
+  for (const child of section.config) {
+    if (isDirective(child) && BLOCKED_CANONICALIZATION_PARAMS.has(child.param.toLowerCase())) {
+      continue;
+    }
+    filteredConfig.push(child);
+  }
+  return {
+    ...section,
+    config: filteredConfig,
+  };
 }
 
 function expandTildePath(rawPath: string, home: string): string {
@@ -118,9 +138,13 @@ function isPureWildcardHostSection(section: Section): boolean {
 
 function recordConcreteAliases(section: Section, state: FlattenState): void {
   if (section.param.toLowerCase() !== 'host') return;
-  for (const pattern of extractValueTokens(section.value)) {
+  const patterns = extractValueTokens(section.value);
+  for (const pattern of patterns) {
+    if (state.concreteAliases.length >= MAX_DISCOVERED_HOSTS) return;
     if (!pattern || pattern.startsWith('!') || pattern.includes('*') || pattern.includes('?')) continue;
     if (!SAFE_SSH_ALIAS_RE.test(pattern)) continue;
+    // Honor negated Host patterns in the same declaration (e.g. `Host !blocked blocked`).
+    if (!glob(patterns, pattern)) continue;
     if (state.seenAliases.has(pattern)) continue;
     state.seenAliases.add(pattern);
     state.concreteAliases.push(pattern);
@@ -173,6 +197,10 @@ async function loadConfigFileIntoState(filePath: string, depth: number, state: F
   const includeBaseDir = state.sshDir;
 
   for (const line of parsed) {
+    if (isDirective(line) && BLOCKED_CANONICALIZATION_PARAMS.has(line.param.toLowerCase())) {
+      continue;
+    }
+
     if (isDirective(line) && line.param.toLowerCase() === 'include') {
       for (const pattern of extractValueTokens(line.value)) {
         const targets = await resolveIncludePattern(pattern, includeBaseDir, state.home, state.signal);
@@ -197,6 +225,8 @@ async function loadConfigFileIntoState(filePath: string, depth: number, state: F
           }
         }
       }
+      state.combined.push(sanitizeSectionForCompute(line));
+      continue;
     }
 
     state.combined.push(line);

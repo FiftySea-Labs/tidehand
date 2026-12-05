@@ -142,6 +142,7 @@ export function isSafeSshConfigOrPublicKeyPath(filePath: string): boolean {
     const leaf = tail[tail.length - 1]!;
     const lowerLeaf = leaf.toLowerCase();
     if (SSH_PRIVATE_KEY_EXT_RE.test(lowerLeaf)) return false;
+    if (SENSITIVE_FILE_PATTERN.test(lowerLeaf)) return false;
     if (!lowerLeaf.endsWith('.pub') && SSH_PRIVATE_KEY_BASENAME_RE.test(lowerLeaf)) return false;
     return true;
   }

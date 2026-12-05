@@ -5,7 +5,7 @@ import { HostError, type Data } from '../../shared/host';
 import { normalizeAnthropicUsage } from '../usage/normalize';
 import { createControlledToolBridge, wrapPromptEnvelope } from './acp-bridge';
 import { claudeProfiles } from './claude-profile';
-import { evaluateNativeToolDecision } from './execution-profile';
+import { evaluateNativeToolDecision, trustedSshAgentEnv } from './execution-profile';
 import { completion, executablePath, processEnv, ProtocolClient, workspace, type ChildProcesses } from './process';
 import { buildModelProxyEnv } from './proxy-env';
 import {
@@ -388,6 +388,7 @@ export function createClaude(processes: ChildProcesses, root?: string, localHome
           CLAUDE_CODE_TODO_REMINDER_MODE: 'off',
           CLAUDE_CODE_SILENT_TURN_REMINDER: '0',
           ...(terminalMcpTools.length > 0 ? { CLAUDE_CODE_TERMINAL_MCP_TOOLS: terminalMcpTools.join(',') } : {}),
+          ...trustedSshAgentEnv(input.executionProfile),
         };
         if (subscription) {
           const isGuestStrict =

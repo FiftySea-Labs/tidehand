@@ -708,7 +708,7 @@ export async function executeEngineeringTool(deps: {
   }
 
   // -------------------------------------------------------------------------
-  // Opt-in SSH tools (default OFF, owner 1:1 only)
+  // Controlled SSH tools (default ON for owner 1:1 via host settings, owner 1:1 only)
   // -------------------------------------------------------------------------
   if (name === SSH_LIST_HOSTS_SPEC.name || name === SSH_MANAGE_HOST_SPEC.name || name === SSH_EXEC_SPEC.name) {
     if (capabilities?.ssh !== true) {
