@@ -150,6 +150,7 @@ export function queryFlowHistory(store: Store, flowId: string, beforeRun: Run | 
              WHERE scope = 'runs'
                AND json_extract(body, '$.request.executor.kind') = 'flow'
                AND json_extract(body, '$.request.executor.id') = ?
+               AND COALESCE(json_extract(body, '$.request.trigger'), '') != 'flow_retrospective'
                AND (
                  json_extract(body, '$.createdAt') < ?
                  OR (json_extract(body, '$.createdAt') = ? AND id < ?)
@@ -164,6 +165,7 @@ export function queryFlowHistory(store: Store, flowId: string, beforeRun: Run | 
              WHERE scope = 'runs'
                AND json_extract(body, '$.request.executor.kind') = 'flow'
                AND json_extract(body, '$.request.executor.id') = ?
+               AND COALESCE(json_extract(body, '$.request.trigger'), '') != 'flow_retrospective'
              ORDER BY json_extract(body, '$.createdAt') DESC, id DESC
              LIMIT ?`,
             )
@@ -173,7 +175,12 @@ export function queryFlowHistory(store: Store, flowId: string, beforeRun: Run | 
   }
   return store
     .list<Run>('runs')
-    .filter((run) => run.request.executor.kind === 'flow' && run.request.executor.id === flowId)
+    .filter(
+      (run) =>
+        run.request.executor.kind === 'flow' &&
+        run.request.executor.id === flowId &&
+        run.request.trigger !== 'flow_retrospective',
+    )
     .sort((a, b) => b.createdAt - a.createdAt || b.id.localeCompare(a.id))
     .filter(
       (run) =>
@@ -487,4 +494,120 @@ export function queryInboxTriageRecords<T extends Item & { principalId: string; 
     .list<T>('inbox_triage')
     .filter((row) => row.principalId === principalId)
     .sort((a, b) => b.updatedAt - a.updatedAt);
+}
+
+/**
+ * Queries Flow optimization suggestions using `idx_records_flow_opt_suggestions_flow_created`
+ * or `idx_records_flow_opt_suggestions_status_created`.
+ */
+export function queryFlowOptimizationSuggestions<
+  T extends Item & { flowId: string; status: string; createdAt: number },
+>(store: Store, options: { flowId?: string; status?: string; limit?: number } = {}): T[] {
+  const limit = Math.max(1, Math.min(200, options.limit ?? 100));
+  const db = getDb(store);
+  if (db) {
+    if (options.flowId && options.status) {
+      const rows = db
+        .prepare(
+          `SELECT body FROM records
+           WHERE scope = 'flow_optimization_suggestions'
+             AND json_extract(body, '$.flowId') = ?
+             AND json_extract(body, '$.status') = ?
+           ORDER BY json_extract(body, '$.createdAt') DESC
+           LIMIT ?`,
+        )
+        .all(options.flowId, options.status, limit) as Array<{ body: string }>;
+      return rows.map((row) => JSON.parse(row.body) as T);
+    }
+    if (options.flowId) {
+      const rows = db
+        .prepare(
+          `SELECT body FROM records
+           WHERE scope = 'flow_optimization_suggestions'
+             AND json_extract(body, '$.flowId') = ?
+           ORDER BY json_extract(body, '$.createdAt') DESC
+           LIMIT ?`,
+        )
+        .all(options.flowId, limit) as Array<{ body: string }>;
+      return rows.map((row) => JSON.parse(row.body) as T);
+    }
+    if (options.status) {
+      const rows = db
+        .prepare(
+          `SELECT body FROM records
+           WHERE scope = 'flow_optimization_suggestions'
+             AND json_extract(body, '$.status') = ?
+           ORDER BY json_extract(body, '$.createdAt') DESC
+           LIMIT ?`,
+        )
+        .all(options.status, limit) as Array<{ body: string }>;
+      return rows.map((row) => JSON.parse(row.body) as T);
+    }
+    const rows = db
+      .prepare(
+        `SELECT body FROM records
+         WHERE scope = 'flow_optimization_suggestions'
+         ORDER BY json_extract(body, '$.createdAt') DESC
+         LIMIT ?`,
+      )
+      .all(limit) as Array<{ body: string }>;
+    return rows.map((row) => JSON.parse(row.body) as T);
+  }
+  return store
+    .list<T>('flow_optimization_suggestions')
+    .filter(
+      (row) => (!options.flowId || row.flowId === options.flowId) && (!options.status || row.status === options.status),
+    )
+    .sort((a, b) => b.createdAt - a.createdAt)
+    .slice(0, limit);
+}
+
+/**
+ * Queries non-terminal runs matching a specific `request.trigger` (and optional executor ID)
+ * using the partial expression index `idx_records_runs_status_created` to avoid full-table scans.
+ */
+export function queryActiveRunsByTrigger(store: Store, trigger: string, executorId?: string): Run[] {
+  const activeStatuses = [
+    'queued',
+    'preparing',
+    'dispatching',
+    'running',
+    'waiting_approval',
+    'waiting_input',
+    'cancelling',
+  ] as const;
+  const db = getDb(store);
+  if (db) {
+    const placeholders = activeStatuses.map(() => '?').join(',');
+    const rows = (
+      executorId
+        ? db
+            .prepare(
+              `SELECT body FROM records
+               WHERE scope = 'runs'
+                 AND json_extract(body, '$.status') IN (${placeholders})
+                 AND json_extract(body, '$.request.trigger') = ?
+                 AND json_extract(body, '$.request.executor.id') = ?`,
+            )
+            .all(...activeStatuses, trigger, executorId)
+        : db
+            .prepare(
+              `SELECT body FROM records
+               WHERE scope = 'runs'
+                 AND json_extract(body, '$.status') IN (${placeholders})
+                 AND json_extract(body, '$.request.trigger') = ?`,
+            )
+            .all(...activeStatuses, trigger)
+    ) as Array<{ body: string }>;
+    return rows.map((row) => JSON.parse(row.body) as Run);
+  }
+  const activeSet = new Set<string>(activeStatuses);
+  return store
+    .list<Run>('runs')
+    .filter(
+      (run) =>
+        activeSet.has(run.status) &&
+        run.request.trigger === trigger &&
+        (!executorId || run.request.executor.id === executorId),
+    );
 }

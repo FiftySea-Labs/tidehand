@@ -138,6 +138,7 @@ export async function dispatch(
       !isGroupChannel &&
       run.request.trigger !== 'memory_review' &&
       run.request.trigger !== 'memory_curation' &&
+      run.request.trigger !== 'flow_retrospective' &&
       (run.request.modelOverride !== undefined ||
         run.request.origin?.switchOnce === true ||
         prepared.metadata?.explicitModelSwitch === true),
@@ -378,7 +379,11 @@ export async function dispatch(
       !sameProviderFallback &&
       !routeTrustedFallback;
     if (fresh.status === 'needs_handoff' || switchingAfterAttempt) {
-      if (run.request.trigger === 'memory_review' || run.request.trigger === 'memory_curation') {
+      if (
+        run.request.trigger === 'memory_review' ||
+        run.request.trigger === 'memory_curation' ||
+        run.request.trigger === 'flow_retrospective'
+      ) {
         throw new HostError('MODEL_HANDOFF_REVIEW_SCOPE_UNAVAILABLE');
       }
       const messages = handoffMessages();
@@ -513,6 +518,18 @@ export async function dispatch(
     }
     let effect = false;
     let output = false;
+    const requestedMaxOutput =
+      typeof prepared.metadata?.maxOutputTokens === 'number' && prepared.metadata.maxOutputTokens > 0
+        ? Math.floor(prepared.metadata.maxOutputTokens)
+        : undefined;
+    const effectiveMaxOutput =
+      requestedMaxOutput && model.maxOutput
+        ? Math.min(model.maxOutput, requestedMaxOutput)
+        : (requestedMaxOutput ?? model.maxOutput);
+    const effectiveSignal =
+      run.request.trigger === 'flow_retrospective'
+        ? AbortSignal.any([execution.signal, AbortSignal.timeout(45_000)])
+        : execution.signal;
     try {
       const response = await runtimes[connection.kind].run({
         connection,
@@ -523,7 +540,7 @@ export async function dispatch(
         executionProfile,
         ...(dataRoot ? { dataRoot } : {}),
         contextWindow: model.contextWindow,
-        maxOutput: model.maxOutput,
+        maxOutput: effectiveMaxOutput,
         endpoint: model.endpoint,
         protocol: model.protocol,
         onQuota: (quota) => writeQuota(store, connection, quota),
@@ -537,7 +554,7 @@ export async function dispatch(
         handle: wantOwned ? preferred.handle : undefined,
         ...(sessionId ? { promptCacheKey: `th_${sessionId.slice(0, 32)}` } : {}),
         sessionMode: wantOwned ? 'resume_owned' : isOwned ? 'new_owned' : 'new_ephemeral',
-        signal: execution.signal,
+        signal: effectiveSignal,
         sent() {
           if (execution.signal.aborted) throw new HostError('EXECUTION_CANCELLED');
           if (latest(candidate, next).status !== 'eligible') throw new HostError('MODEL_CANDIDATE_UNAVAILABLE');

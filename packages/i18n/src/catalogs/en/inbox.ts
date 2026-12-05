@@ -23,6 +23,7 @@ export const enInbox = defineMessages('inbox', {
   'inbox.kind.cua_permission_missing': 'System permission',
   'inbox.kind.schedule_or_watcher_paused': 'Automation paused',
   'inbox.kind.memory_candidate': 'Memory suggestion',
+  'inbox.kind.flow_optimization': 'Flow optimization',
   'inbox.kind.proactive_feedback': 'Proactive note',
   'inbox.kind.follow_up': 'Follow-up',
   'inbox.action.openChat': 'Open in chat',

@@ -275,6 +275,7 @@ export function createCoreHost(
     'attention_responses',
     'runs',
     'memory_candidates',
+    'flow_optimization_suggestions',
     'follow_ups',
     'pending_briefings',
     'bot_sessions',
@@ -1320,7 +1321,7 @@ export function createCoreHost(
           const policy = remoteAcl.resolvePolicy(principalId);
           if (isOwnerPolicy(policy)) return true;
           if (item.availability === 'host_local_only') return false;
-          if (item.kind === 'memory_candidate') return false;
+          if (item.kind === 'memory_candidate' || item.kind === 'flow_optimization') return false;
           if (item.entity.kind === 'system') return false;
           if (item.entity.kind === 'bot') {
             const mode = getBotGrantMode(policy, item.entity.id);

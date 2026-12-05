@@ -352,6 +352,13 @@ const migrations: Array<string | ((db: DatabaseSync) => void)> = [
   CREATE INDEX IF NOT EXISTS idx_records_inbox_triage_principal
     ON records(json_extract(body, '$.principalId'), json_extract(body, '$.updatedAt'))
     WHERE scope = 'inbox_triage';`,
+  // Migration 13: Partial expression indexes for cumulative Flow retrospective optimization suggestions.
+  `CREATE INDEX IF NOT EXISTS idx_records_flow_opt_suggestions_status_created
+    ON records(json_extract(body, '$.status'), json_extract(body, '$.createdAt') DESC)
+    WHERE scope = 'flow_optimization_suggestions';
+  CREATE INDEX IF NOT EXISTS idx_records_flow_opt_suggestions_flow_created
+    ON records(json_extract(body, '$.flowId'), json_extract(body, '$.createdAt') DESC)
+    WHERE scope = 'flow_optimization_suggestions';`,
 ];
 
 export function openWorkspace(

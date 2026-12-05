@@ -28,6 +28,7 @@ import { createBotTasksDomain } from './bot-collab-tools';
 import { createGroupChats } from './group-chats';
 import { createLibrary, type LibraryArtifactReader } from './library';
 import { createFlows, type Flows } from './flows';
+import { createFlowRetrospective, type FlowRetrospective } from './flow-retrospective';
 import { executeDagFlow } from './flow-dag-runner';
 import { createMemory } from './memory';
 import { createMemoryCuration } from './memory-curation';
@@ -241,6 +242,7 @@ export function createDomains(
     aclStore,
     onGroupChanged: options.onGroupChatChanged,
   });
+  let flowRetrospectiveRef: FlowRetrospective | undefined;
   flows = createFlows(
     store,
     runs,
@@ -252,6 +254,9 @@ export function createDomains(
     {
       aclStore,
       createGroupSession: (input) => groupChats.handlers['groupChats.sessions.create'](input) as { id: string },
+      onVersionChanged: (flowId, newVersion, opts) => {
+        flowRetrospectiveRef?.onFlowVersionChanged(flowId, newVersion, opts);
+      },
     },
   );
   const followUps = createFollowUps(store, runs, bots);
@@ -588,6 +593,15 @@ export function createDomains(
   const mcpApps = createMcpApps(store, mcp);
   const worktreeHandlers = createGitWorktreeHandlers();
   const registryHandlers = createRegistryHandlers();
+  const flowRetrospective = createFlowRetrospective({
+    store,
+    runs,
+    flows: () => flows,
+    listMcpTools: () => mcp.listTools(),
+    submitToBot: (input) => bots.submit(input),
+    ...(options.now ? { now: options.now } : {}),
+  });
+  flowRetrospectiveRef = flowRetrospective;
   const skillRegistryHandlers = createSkillRegistryHandlers();
   return {
     handlers: {
@@ -616,6 +630,7 @@ export function createDomains(
       ...approvalRules.handlers,
       ...controlActions.handlers,
       ...flows.handlers,
+      ...flowRetrospective.handlers,
       ...memory.handlers,
       ...curation.handlers,
       ...followUps.handlers,
@@ -726,6 +741,7 @@ export function createDomains(
       followUps.tick(now);
       reviews.tick(now);
       curation.tick(now);
+      flowRetrospective.tick(now);
       proactive.tick(now);
       waits.expireStale(now);
       webhooks.flushAllDueQueues(now);
@@ -733,6 +749,7 @@ export function createDomains(
     async prepare(run) {
       if (run.request.trigger === 'memory_review') return reviews.prepare(run);
       if (run.request.trigger === 'memory_curation') return curation.prepare(run);
+      if (run.request.trigger === 'flow_retrospective') return flowRetrospective.prepare(run);
       if (run.request.trigger === 'follow_up') followUps.check(run);
       const prepared =
         run.request.trigger === 'group_message'
@@ -814,6 +831,10 @@ export function createDomains(
         curation.validatePrepared(run, prepared);
         return;
       }
+      if (run.request.trigger === 'flow_retrospective') {
+        flowRetrospective.validatePrepared(run, prepared);
+        return;
+      }
       if (run.request.trigger === 'follow_up') followUps.check(run);
       tools.validatePrepared(run, prepared, context);
       if (run.startedAt) return;
@@ -833,6 +854,10 @@ export function createDomains(
         curation.settle(run, prepared);
         return;
       }
+      if (run.request.trigger === 'flow_retrospective') {
+        flowRetrospective.settle(run, prepared);
+        return;
+      }
       if (run.request.trigger === 'follow_up') {
         const published = followUps.settle(run);
         if (published) bots.settle(run, prepared);
@@ -848,7 +873,11 @@ export function createDomains(
       } else if (run.request.executor.kind === 'bot') {
         turnChanges.finalizeTurn(run);
         bots.settle(run, prepared);
-      } else flows.settle(run, prepared);
+      } else {
+        flows.settle(run, prepared);
+        const settledRun = store.get<Run>('runs', run.id) ?? run;
+        flowRetrospective.onFlowRunSettled(settledRun);
+      }
       tools.settle(run);
       botTasks.settleRun(run);
     },

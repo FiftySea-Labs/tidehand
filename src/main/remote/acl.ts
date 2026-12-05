@@ -1218,6 +1218,14 @@ export function createRemoteAclEnforcer(params: {
       case 'flows.setPaused':
       case 'flows.saveLayout':
       case 'flows.applyOps':
+      case 'flows.rollbackVersion':
+      case 'flows.retrospective.list':
+      case 'flows.retrospective.trigger':
+      case 'flows.retrospective.apply':
+      case 'flows.retrospective.rollback':
+      case 'flows.retrospective.dismiss':
+      case 'flows.retrospective.undo':
+      case 'flows.retrospective.handoffToBot':
       case 'flows.exportFile':
       case 'flows.importFile':
       case 'remote.flowSave':
@@ -2353,7 +2361,17 @@ export function createRemoteAclEnforcer(params: {
         // Tier D invariant: host-local-only items (pairing, local browser locks, macOS TCC) never leave the host.
         if (item.availability === 'host_local_only') continue;
         if (!isEntityVisible(item.entity)) continue;
-        if (!owner && item.kind === 'memory_candidate') continue;
+        if (!owner && (item.kind === 'memory_candidate' || item.kind === 'flow_optimization')) continue;
+        if (
+          !owner &&
+          item.kind === 'failed_flow_run' &&
+          item.payload &&
+          ('optimizationSuggestionId' in item.payload || 'optimizationTitle' in item.payload)
+        ) {
+          const { optimizationSuggestionId: _dropId, optimizationTitle: _dropTitle, ...safePayload } = item.payload;
+          filteredItems.push({ ...item, payload: safePayload });
+          continue;
+        }
         if (
           (item.kind === 'attention_approval' || item.kind === 'attention_input' || item.kind === 'browser_handoff') &&
           item.payload?.attention &&
@@ -2380,9 +2398,10 @@ export function createRemoteAclEnforcer(params: {
         }),
       );
 
-      const filteredResolved = (Array.isArray(snapshot.resolved) ? snapshot.resolved : []).filter((entry) =>
-        isEntityVisible(entry.entity),
-      );
+      const filteredResolved = (Array.isArray(snapshot.resolved) ? snapshot.resolved : []).filter((entry) => {
+        if (!owner && (entry.kind === 'memory_candidate' || entry.kind === 'flow_optimization')) return false;
+        return isEntityVisible(entry.entity);
+      });
 
       return {
         ...snapshot,

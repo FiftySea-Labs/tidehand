@@ -41,6 +41,7 @@ type UndoEntry =
       principalId: string;
       createdAt: number;
       recordIds: string[];
+      flowRetroUndoTokens?: string[];
     }
   | {
       kind: 'mark_read';
@@ -356,7 +357,11 @@ export function createUnifiedInbox(options: CreateUnifiedInboxOptions): UnifiedI
     return snapshot.counts;
   }
 
-  function dismissItems(principalId: string, itemIds: readonly string[]): InboxDismissResponse {
+  function dismissItems(
+    principalId: string,
+    itemIds: readonly string[],
+    origin?: Data,
+  ): InboxDismissResponse | Promise<InboxDismissResponse> {
     const nowMs = now();
     const ctx = buildContext(principalId, nowMs);
     const { items: liveItems } = collectRawItems(ctx);
@@ -365,6 +370,7 @@ export function createUnifiedInbox(options: CreateUnifiedInboxOptions): UnifiedI
     const dismissedIds: string[] = [];
     const skippedIds: string[] = [];
     const writtenRecordIds: string[] = [];
+    const flowOptTargets: UnifiedInboxItem[] = [];
 
     for (const itemId of itemIds) {
       const live = liveMap.get(itemId);
@@ -375,6 +381,14 @@ export function createUnifiedInbox(options: CreateUnifiedInboxOptions): UnifiedI
       }
       if (adapters.authorize && !adapters.authorize.canReadItem(principalId, live)) {
         skippedIds.push(itemId);
+        continue;
+      }
+      if (live.kind === 'flow_optimization' && adapters.invokeAction) {
+        if (adapters.authorize && !adapters.authorize.canActOnItem(principalId, 'dismiss', live)) {
+          skippedIds.push(itemId);
+          continue;
+        }
+        flowOptTargets.push(live);
         continue;
       }
       const docId = triageDocId(principalId, itemId);
@@ -397,18 +411,44 @@ export function createUnifiedInbox(options: CreateUnifiedInboxOptions): UnifiedI
       writtenRecordIds.push(docId);
     }
 
-    const undoToken =
-      writtenRecordIds.length > 0
-        ? recordUndo({
-            kind: 'dismiss',
-            principalId,
-            createdAt: nowMs,
-            recordIds: writtenRecordIds,
-          })
-        : undefined;
+    const finalize = (flowRetroUndoTokens: string[]): InboxDismissResponse => {
+      const undoToken =
+        writtenRecordIds.length > 0 || flowRetroUndoTokens.length > 0
+          ? recordUndo({
+              kind: 'dismiss',
+              principalId,
+              createdAt: nowMs,
+              recordIds: writtenRecordIds,
+              ...(flowRetroUndoTokens.length > 0 ? { flowRetroUndoTokens } : {}),
+            })
+          : undefined;
+      if (dismissedIds.length > 0) revision += 1;
+      return { dismissedIds, skippedIds, ...(undoToken ? { undoToken } : {}) };
+    };
 
-    if (dismissedIds.length > 0) revision += 1;
-    return { dismissedIds, skippedIds, ...(undoToken ? { undoToken } : {}) };
+    if (flowOptTargets.length === 0) {
+      return finalize([]);
+    }
+
+    return (async () => {
+      const flowRetroUndoTokens: string[] = [];
+      for (const live of flowOptTargets) {
+        try {
+          const suggestionId = typeof live.payload.suggestionId === 'string' ? live.payload.suggestionId : live.ref;
+          const res = (await adapters.invokeAction!('flows.retrospective.dismiss', {
+            suggestionId,
+            ...(origin ? { origin } : {}),
+          })) as { undoToken?: string } | undefined;
+          if (typeof res?.undoToken === 'string' && res.undoToken) {
+            flowRetroUndoTokens.push(res.undoToken);
+          }
+          dismissedIds.push(live.id);
+        } catch {
+          skippedIds.push(live.id);
+        }
+      }
+      return finalize(flowRetroUndoTokens);
+    })();
   }
 
   function markSessionsRead(
@@ -501,6 +541,7 @@ export function createUnifiedInbox(options: CreateUnifiedInboxOptions): UnifiedI
     let failedCount = 0;
     let retryDispatched = 0;
     const dismissedRecordIds: string[] = [];
+    const flowRetroUndoTokens: string[] = [];
     const rejectedCandidateIds: string[] = [];
     const readTargets: Array<{ entityKind: 'bot' | 'group'; sessionId: string }> = [];
 
@@ -564,6 +605,19 @@ export function createUnifiedInbox(options: CreateUnifiedInboxOptions): UnifiedI
 
       try {
         if (action === 'dismiss') {
+          if (live.kind === 'flow_optimization' && adapters.invokeAction) {
+            const suggestionId = typeof live.payload.suggestionId === 'string' ? live.payload.suggestionId : live.ref;
+            const res = (await adapters.invokeAction('flows.retrospective.dismiss', {
+              suggestionId,
+              ...(origin ? { origin } : {}),
+            })) as { undoToken?: string } | undefined;
+            if (typeof res?.undoToken === 'string' && res.undoToken) {
+              flowRetroUndoTokens.push(res.undoToken);
+            }
+            results.push({ itemId, ok: true, status: 'applied' });
+            appliedCount += 1;
+            continue;
+          }
           const docId = triageDocId(principalId, itemId);
           const existing = store.get<InboxTriageRecord>(INBOX_TRIAGE_TABLE, docId);
           store.put<InboxTriageRecord>(INBOX_TRIAGE_TABLE, {
@@ -672,12 +726,13 @@ export function createUnifiedInbox(options: CreateUnifiedInboxOptions): UnifiedI
     if (readTargets.length > 0) {
       const readRes = markSessionsRead(principalId, readTargets);
       undoToken = readRes.undoToken;
-    } else if (dismissedRecordIds.length > 0) {
+    } else if (dismissedRecordIds.length > 0 || flowRetroUndoTokens.length > 0) {
       undoToken = recordUndo({
         kind: 'dismiss',
         principalId,
         createdAt: nowMs,
         recordIds: dismissedRecordIds,
+        ...(flowRetroUndoTokens.length > 0 ? { flowRetroUndoTokens } : {}),
       });
     } else if (rejectedCandidateIds.length > 0) {
       undoToken = recordUndo({
@@ -713,7 +768,11 @@ export function createUnifiedInbox(options: CreateUnifiedInboxOptions): UnifiedI
           ? [input.itemId.trim()]
           : [];
       if (rawIds.length === 0) throw new HostError('INVALID_INPUT');
-      return dismissItems(principalId, rawIds);
+      const origin =
+        input?.origin && typeof input.origin === 'object' && !Array.isArray(input.origin)
+          ? (input.origin as Data)
+          : undefined;
+      return dismissItems(principalId, rawIds, origin);
     },
     'inbox.undismiss': (input) => {
       const principalId = resolvePrincipalId(input);
@@ -817,7 +876,7 @@ export function createUnifiedInbox(options: CreateUnifiedInboxOptions): UnifiedI
         ...(origin ? { origin } : {}),
       });
     },
-    'inbox.undo': (input): InboxUndoResponse => {
+    'inbox.undo': (input): InboxUndoResponse | Promise<InboxUndoResponse> => {
       const principalId = resolvePrincipalId(input);
       const token = typeof input?.undoToken === 'string' ? input.undoToken.trim() : '';
       if (!token) throw new HostError('INVALID_INPUT');
@@ -835,6 +894,21 @@ export function createUnifiedInbox(options: CreateUnifiedInboxOptions): UnifiedI
             store.remove(INBOX_TRIAGE_TABLE, docId);
             restoredCount += 1;
           }
+        }
+        const retroTokens = entry.flowRetroUndoTokens ?? [];
+        if (retroTokens.length > 0 && adapters.invokeAction) {
+          return (async () => {
+            for (const retroToken of retroTokens) {
+              try {
+                await adapters.invokeAction!('flows.retrospective.undo', { undoToken: retroToken });
+                restoredCount += 1;
+              } catch {
+                // Ignore expired or already-superseded retrospective undo entries.
+              }
+            }
+            if (restoredCount > 0) revision += 1;
+            return { restoredCount, kind: 'dismiss' as const };
+          })();
         }
         if (restoredCount > 0) revision += 1;
         return { restoredCount, kind: 'dismiss' };

@@ -102,4 +102,40 @@ export const enDomain = defineMessages('domain', {
   'domain.status.MCP_SERVER_CHANGED': 'Configuration changed',
   'domain.status.MCP_URL_INVALID': 'Invalid URL',
   'domain.status.MCP_SECRET_UNAVAILABLE': 'Credentials unavailable',
+  'domain.flowRetro.browserAuth.targetWebsite': 'target website',
+  'domain.flowRetro.browserAuth.title': 'Browser sign-in expired for {domain} ({profile})',
+  'domain.flowRetro.browserAuth.summary':
+    'All {count} recent runs were blocked by a sign-in wall on {domain}. This is an expired external browser session rather than a Flow definition defect.',
+  'domain.flowRetro.browserAuth.evidence': 'Sign-in required on {domain} using browser profile {profile}',
+  'domain.flowRetro.browserAuth.recTitle': 'Sign in again in browser profile "{profile}"',
+  'domain.flowRetro.browserAuth.recDetail':
+    'Open "{profile}", complete sign-in for {domain}, then rerun the Flow to verify recovery.',
+  'domain.flowRetro.missingWorkspace.title': 'Bound workspace directory is missing',
+  'domain.flowRetro.missingWorkspace.summary':
+    'The workspace directory "{path}" configured on this Flow no longer exists on disk. Rebind a valid directory in Flow settings.',
+  'domain.flowRetro.missingWorkspace.evidence': 'Workspace directory unavailable: {path}',
+  'domain.flowRetro.missingWorkspace.recTitle': 'Update Flow workspace directory',
+  'domain.flowRetro.missingWorkspace.recDetail':
+    'Open "Workspace & folders" in the Flow Inspector and pick an existing directory or clear the binding.',
+  'domain.flowRetro.missingBot.title': 'Step "{step}" references an unavailable BOT',
+  'domain.flowRetro.missingBot.summary':
+    'Step {stepId} targets BOT "{botId}", which has been archived or removed. Rebind this step to an active BOT.',
+  'domain.flowRetro.missingBot.evidence': 'Target BOT {botId} is missing or archived',
+  'domain.flowRetro.missingBot.recTitle': 'Rebind target BOT for this step',
+  'domain.flowRetro.missingBot.recDetail':
+    'Select step "{step}" in the Flow canvas to choose an active BOT, or hand off to a BOT.',
+  'domain.flowRetro.missingSubFlow.title': 'Step "{step}" references an unavailable sub-Flow',
+  'domain.flowRetro.missingSubFlow.summary':
+    'Step {stepId} invokes sub-Flow "{flowId}", which has been archived or removed.',
+  'domain.flowRetro.missingSubFlow.evidence': 'Target sub-Flow {flowId} is missing or archived',
+  'domain.flowRetro.missingSubFlow.recTitle': 'Update or remove broken sub-Flow step',
+  'domain.flowRetro.missingSubFlow.recDetail':
+    'Rebind step "{step}" to an active Flow, or hand off to a BOT to refactor.',
+  'domain.flowRetro.disabledMcp.title': 'MCP app required by "{step}" is disabled',
+  'domain.flowRetro.disabledMcp.summary':
+    'The MCP server "{server}" backing step {stepId} is currently disabled. Re-enable it in Capabilities settings to restore this Flow.',
+  'domain.flowRetro.disabledMcp.evidence': 'MCP server "{server}" is disabled',
+  'domain.flowRetro.disabledMcp.recTitle': 'Re-enable MCP app "{server}"',
+  'domain.flowRetro.disabledMcp.recDetail':
+    'Open Settings → Apps & skills to re-enable the MCP server and verify its authorization.',
 });

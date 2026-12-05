@@ -81,6 +81,8 @@ export function formatRunTriggerLabel(trigger: Run['request']['trigger'], t: Des
     case 'memory_review':
     case 'memory_curation':
       return t('desktop.bots.experienceReview');
+    case 'flow_retrospective':
+      return t('inbox.kind.flow_optimization');
   }
 }
 
