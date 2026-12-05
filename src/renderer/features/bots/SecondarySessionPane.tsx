@@ -2,14 +2,21 @@ import { deriveTurnNavEntries, type StructuredContextRef } from '@tidehand/compo
 import { createEffect, createMemo, createSignal, For, onCleanup, Show } from 'solid-js';
 import type { ControlActionRecord, Run } from '../../../shared/host';
 import { summarizeAnnotationRegions, type ImageAnnotationItem } from '../../../shared/image-annotation';
-import { activeRunStatuses, createHostAction, createHostQuery, invoke, refreshHostViews } from '../../app/host';
+import {
+  activeRunStatuses,
+  createHostAction,
+  createHostQuery,
+  HostFailure,
+  invoke,
+  refreshHostViews,
+} from '../../app/host';
 import { usePreferences } from '../../i18n/preferences';
 import { Empty, IconButton } from '../../ui/components';
 import { Icon } from '../../ui/icons';
 import { SelectMenu } from '../../ui/SelectMenu';
 import { ErrorNotice, Loading, Status } from '../../ui/live';
 import { StreamingIndicator } from '../../ui/StreamingIndicator';
-import type { A2uiUserAction } from '../../shared/execution/a2ui';
+import { formatA2uiActionMessage, type A2uiUserAction } from '../../shared/execution/a2ui';
 import { A2uiCard } from '../../shared/execution/A2uiCard';
 import { ChatTurnErrorCard } from '../../shared/execution/ChatTurnErrorCard';
 import { MobileActionsCard } from '../../shared/execution/MobileActionsCard';
@@ -30,6 +37,7 @@ import { BotComposer } from './BotComposer';
 import { formatCompactTokens } from './ContextGauge';
 import { MessageItem } from './MessageItem';
 import { isUserQueuedMessageRun } from './queued-run-utils';
+import { stopSpeechTts, useSpeechTtsState } from './useSpeechTts';
 import type {
   AttachmentMeta,
   Bot,
@@ -357,9 +365,19 @@ export function SecondarySessionPane(props: {
     );
   }
 
-  function handleA2uiAction(messageId: string, act: A2uiUserAction, summary: string, blockId: string) {
+  async function handleA2uiAction(messageId: string, act: A2uiUserAction, summary: string, blockId: string) {
+    if (props.bot.archived) throw new HostFailure('BOT_ARCHIVED');
+    if (session()?.archived) throw new HostFailure('CONVERSATION_ARCHIVED');
+    const payload = formatA2uiActionMessage(summary, act);
+    await invoke('conversations.send', {
+      botId: props.bot.id,
+      sessionId: props.sessionId,
+      requestId: requestId(),
+      text: payload,
+    });
+    scrollController.pinToBottom();
     if (!blockId.startsWith('md-a2ui-')) {
-      void invoke('mcpApps.recordA2uiAction', {
+      await invoke('mcpApps.recordA2uiAction', {
         botId: props.bot.id,
         sessionId: props.sessionId,
         messageId,
@@ -367,11 +385,9 @@ export function SecondarySessionPane(props: {
         actionName: act.name,
         summary,
         values: act.context,
-      })
-        .then(() => refreshHostViews())
-        .catch(() => {});
+      }).catch(() => {});
     }
-    send(`[A2UI Action] ${summary}\n\`\`\`json\n${JSON.stringify(act, null, 2)}\n\`\`\``, []);
+    refreshHostViews();
   }
 
   const switchableSessions = () => props.sessions.filter((s) => !s.archived && s.id !== props.primarySessionId);
@@ -480,7 +496,10 @@ export function SecondarySessionPane(props: {
                             text: nextText,
                             requestId: requestId(),
                           }),
-                        refreshHostViews,
+                        () => {
+                          if (useSpeechTtsState()().sessionId === props.sessionId) stopSpeechTts();
+                          refreshHostViews();
+                        },
                       );
                     }}
                     onDelete={(msg) => {
@@ -492,7 +511,10 @@ export function SecondarySessionPane(props: {
                             messageId: msg.id,
                             confirmedHighRisk: true,
                           }),
-                        refreshHostViews,
+                        () => {
+                          if (useSpeechTtsState()().messageId === msg.id) stopSpeechTts();
+                          refreshHostViews();
+                        },
                       );
                     }}
                     onPreviewAttachment={(att) => props.onPreviewAttachment(att, false)}
@@ -612,6 +634,7 @@ export function SecondarySessionPane(props: {
       <BotComposer
         bot={props.bot}
         session={session()}
+        showSpeechCollar={false}
         models={props.models}
         activeRun={activeRun()}
         queuedRuns={queuedRuns()}

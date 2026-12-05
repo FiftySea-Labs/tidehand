@@ -264,6 +264,9 @@ export async function dispatch(
   const pickDiagnosticDetails = (err: unknown): Data | undefined => {
     if (!(err instanceof HostError) || !err.details) return undefined;
     const out: Data = {};
+    if (typeof err.details.reason === 'string' && err.details.reason) {
+      out.reason = err.details.reason;
+    }
     if (typeof err.details.protocolCode === 'number') out.protocolCode = err.details.protocolCode;
     if (typeof err.details.protocolMessage === 'string' && err.details.protocolMessage) {
       out.protocolMessage = err.details.protocolMessage;
@@ -708,15 +711,17 @@ export async function dispatch(
         execution.phase(attemptId, 'terminal', { code, accepted, output, effect });
         throw new HostError(code, diagDetails);
       }
-      const extraDetails =
-        error instanceof HostError && error.details
+      const extraDetails = {
+        ...(diagDetails ?? {}),
+        ...(error instanceof HostError && error.details
           ? {
               ...(typeof error.details.timeoutKind === 'string' ? { timeoutKind: error.details.timeoutKind } : {}),
               ...(typeof error.details.timeoutMs === 'number' ? { timeoutMs: error.details.timeoutMs } : {}),
               ...(typeof error.details.actualBytes === 'number' ? { actualBytes: error.details.actualBytes } : {}),
               ...(typeof error.details.maxBytes === 'number' ? { maxBytes: error.details.maxBytes } : {}),
             }
-          : {};
+          : {}),
+      };
       execution.phase(attemptId, 'unknown', { code, accepted, output, effect, ...extraDetails });
       throw new HostError('EXECUTION_UNKNOWN', { code, ...extraDetails });
     } finally {

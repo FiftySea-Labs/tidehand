@@ -764,3 +764,177 @@ test('AC-M18-ACP: non-owner models.list scrubs owner connections while forwardin
     h.cleanup();
   }
 });
+
+test('AC-M18-A2UI-ACL: non-owner cannot bypass ACL via mixed targets, flow run piggybacking, or cross-session messageId', async () => {
+  const h = createM18Harness();
+  try {
+    // Seed owner private session & card on botA (shared bot with chat_isolated isolation for mom).
+    const ownerSess = h.domains.handlers['conversations.create']({
+      botId: h.botA.id,
+      title: 'Owner Private Chat',
+    }) as { id: string };
+    h.store.put('messages', {
+      id: 'owner-priv-msg-1',
+      botId: h.botA.id,
+      sessionId: ownerSess.id,
+      role: 'assistant',
+      text: 'Owner secret card',
+      runId: 'owner-priv-run-1',
+      uiBlocks: [{ id: 'a2ui:owner-card', kind: 'a2ui', surfaceId: 's-owner', messages: [] }],
+      createdAt: Date.now(),
+    });
+
+    // Seed owner private group chat + message (mom has zero grant on this group).
+    h.store.put('group_chats', {
+      id: 'owner-priv-group',
+      version: 1,
+      name: 'Owner Private Group',
+      memberBotIds: [h.botA.id],
+      archived: false,
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+    });
+    h.store.put('group_sessions', {
+      id: 'owner-priv-gsess',
+      groupChatId: 'owner-priv-group',
+      ownerPrincipalId: OWNER_PRINCIPAL_ID,
+      visibility: 'private',
+      archived: false,
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+    });
+    h.store.put('group_messages', {
+      id: 'owner-priv-gmsg-1',
+      groupChatId: 'owner-priv-group',
+      groupSessionId: 'owner-priv-gsess',
+      runId: 'owner-priv-grun-1',
+      uiBlocks: [{ id: 'a2ui:owner-gcard', kind: 'a2ui', surfaceId: 's-grp', messages: [] }],
+    });
+
+    // Seed mom's own authorized botA session + run, and mom's own authorized flowA run.
+    const momSessRes = await h.gateway.dispatchInvoke(h.momPhone, 'conversations.create', {
+      botId: h.botA.id,
+      title: 'Mom Chat',
+    });
+    assert.equal(momSessRes.ok, true);
+    const momSessionId = (momSessRes.value as { id: string }).id;
+    const momRunId = 'mom-own-run-1';
+    h.store.put('runs', {
+      id: momRunId,
+      status: 'succeeded',
+      createdAt: Date.now(),
+      request: {
+        requestId: 'req-mom-own-1',
+        trigger: 'bot_message',
+        executor: { kind: 'bot', id: h.botA.id },
+        target: { sessionId: momSessionId },
+        origin: { principalId: h.momPolicy.id },
+      },
+      uiBlocks: [{ id: 'a2ui:mom-card', kind: 'a2ui', surfaceId: 's-mom', messages: [] }],
+    });
+    h.store.put('messages', {
+      id: `run:${momRunId}`,
+      botId: h.botA.id,
+      sessionId: momSessionId,
+      role: 'assistant',
+      text: 'Mom own card',
+      runId: momRunId,
+      uiBlocks: [{ id: 'a2ui:mom-card', kind: 'a2ui', surfaceId: 's-mom', messages: [] }],
+      createdAt: Date.now(),
+    });
+
+    // Grant mom `run` (writable) permission on taskA so Vector 2 exercises a truly writable Flow runId.
+    const curMom = h.aclStore.getPrincipal(h.momPolicy.id)!;
+    h.aclStore.savePrincipal({
+      ...curMom,
+      expectedVersion: curMom.version,
+      flows: { ...curMom.flows, grants: { ...curMom.flows.grants, [h.taskA.id]: 'run' } },
+    });
+
+    const momFlowRunId = 'mom-flow-run-1';
+    h.store.put('runs', {
+      id: momFlowRunId,
+      status: 'succeeded',
+      createdAt: Date.now(),
+      request: {
+        requestId: 'req-mom-flow-1',
+        trigger: 'flow_manual',
+        executor: { kind: 'flow', id: h.taskA.id },
+        target: { flowId: h.taskA.id },
+        origin: { principalId: h.momPolicy.id },
+      },
+      uiBlocks: [{ id: 'a2ui:flow-card', kind: 'a2ui', surfaceId: 's-flow', messages: [] }],
+    });
+
+    // Vector 1: Mixed authorized botId + unauthorized groupChatId must be rejected.
+    const v1 = await h.gateway.dispatchInvoke(h.momPhone, 'mcpApps.recordA2uiAction', {
+      botId: h.botA.id,
+      groupChatId: 'owner-priv-group',
+      groupSessionId: 'owner-priv-gsess',
+      messageId: 'owner-priv-gmsg-1',
+      blockId: 'a2ui:owner-gcard',
+      actionName: 'pwn',
+    });
+    assert.equal(v1.ok, false);
+    assert.equal(v1.error.code, 'ACL_FORBIDDEN');
+    const untouchedGroupMsg = h.store.get<Item & { uiBlocks?: Array<{ submittedAction?: unknown }> }>(
+      'group_messages',
+      'owner-priv-gmsg-1',
+    );
+    assert.equal(untouchedGroupMsg?.uiBlocks?.[0]?.submittedAction, undefined);
+
+    // Vector 2: Authorized Flow runId piggybacking unauthorized owner group/BOT target must be rejected.
+    const v2a = await h.gateway.dispatchInvoke(h.momPhone, 'mcpApps.recordA2uiAction', {
+      runId: momFlowRunId,
+      groupChatId: 'owner-priv-group',
+      groupSessionId: 'owner-priv-gsess',
+      messageId: 'owner-priv-gmsg-1',
+      blockId: 'a2ui:owner-gcard',
+      actionName: 'pwn',
+    });
+    assert.equal(v2a.ok, false);
+    assert.equal(v2a.error.code, 'ACL_FORBIDDEN');
+
+    const v2b = await h.gateway.dispatchInvoke(h.momPhone, 'mcpApps.recordA2uiAction', {
+      runId: momFlowRunId,
+      botId: h.botB.id,
+      sessionId: 'any-sess',
+      messageId: 'any-msg',
+      blockId: 'a2ui:owner-card',
+      actionName: 'pwn',
+    });
+    assert.equal(v2b.ok, false);
+    assert.equal(v2b.error.code, 'ACL_FORBIDDEN');
+
+    // Vector 3: Authorized botA runId paired with owner's private session messageId on the same botA must be rejected.
+    const v3 = await h.gateway.dispatchInvoke(h.momPhone, 'mcpApps.recordA2uiAction', {
+      runId: momRunId,
+      messageId: 'owner-priv-msg-1',
+      blockId: 'a2ui:owner-card',
+      actionName: 'pwn',
+    });
+    assert.equal(v3.ok, false);
+    assert.equal(v3.error.code, 'ACL_FORBIDDEN');
+    const untouchedOwnerMsg = h.store.get<Item & { uiBlocks?: Array<{ submittedAction?: unknown }> }>(
+      'messages',
+      'owner-priv-msg-1',
+    );
+    assert.equal(untouchedOwnerMsg?.uiBlocks?.[0]?.submittedAction, undefined);
+
+    // Positive control: mom's own authorized run + own message succeeds and syncs both tables.
+    const ok = await h.gateway.dispatchInvoke(h.momPhone, 'mcpApps.recordA2uiAction', {
+      runId: momRunId,
+      messageId: `run:${momRunId}`,
+      blockId: 'a2ui:mom-card',
+      actionName: 'confirm',
+    });
+    assert.equal(ok.ok, true);
+    const syncedMomMsg = h.store.get<Item & { uiBlocks?: Array<{ submittedAction?: { name: string } }> }>(
+      'messages',
+      `run:${momRunId}`,
+    );
+    assert.equal(syncedMomMsg?.uiBlocks?.[0]?.submittedAction?.name, 'confirm');
+  } finally {
+    h.cleanup();
+  }
+});

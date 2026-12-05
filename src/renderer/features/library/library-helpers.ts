@@ -180,6 +180,33 @@ export function consumeComposerHandoff(botId: string, sessionId?: string): Compo
   }
 }
 
+export function scheduleJumpMessage(messageId: string): void {
+  try {
+    sessionStorage.setItem(JUMP_MESSAGE_STORAGE_KEY, messageId);
+  } catch {
+    // Ignore storage restrictions.
+  }
+}
+
+export function peekJumpMessage(): string | undefined {
+  try {
+    return sessionStorage.getItem(JUMP_MESSAGE_STORAGE_KEY) || undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+export function consumeJumpMessageIf(predicate: (messageId: string) => boolean): string | undefined {
+  try {
+    const id = sessionStorage.getItem(JUMP_MESSAGE_STORAGE_KEY);
+    if (!id || !predicate(id)) return undefined;
+    sessionStorage.removeItem(JUMP_MESSAGE_STORAGE_KEY);
+    return id;
+  } catch {
+    return undefined;
+  }
+}
+
 export function consumeJumpMessage(): string | undefined {
   try {
     const id = sessionStorage.getItem(JUMP_MESSAGE_STORAGE_KEY);

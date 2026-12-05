@@ -13,6 +13,7 @@ import {
   activeRunStatuses,
   createHostAction,
   createHostQuery,
+  HostFailure,
   invoke,
   refreshHostViews,
   requestId,
@@ -28,6 +29,8 @@ import { createChatScrollController } from '../../shared/execution/chat-scroll';
 import { createConversationNavGuide } from '../../shared/execution/createConversationNavGuide';
 import { ConversationNavOverlay } from '../../shared/execution/TurnNavRail';
 import { consumeJumpMessage } from '../library/library-helpers';
+import { formatA2uiActionMessage, type A2uiUserAction } from '../../shared/execution/a2ui';
+import { A2uiCard } from '../../shared/execution/A2uiCard';
 import { ImageGenerationBlock } from '../../shared/execution/ImageGenerationBlock';
 import { InlineAttentionCard } from '../../shared/execution/InlineAttentionCard';
 import { MarkdownContent } from '../../shared/execution/MarkdownContent';
@@ -240,6 +243,46 @@ export function GroupChatPage(props: {
         refreshHostViews();
       },
     );
+  }
+
+  async function handleA2uiAction(
+    messageId: string,
+    runId: string | undefined,
+    act: A2uiUserAction,
+    summary: string,
+    blockId: string,
+  ) {
+    if (readOnly()) {
+      const currentSess = sessions.data()?.find((s) => s.id === selectedSessionId());
+      throw new HostFailure(
+        props.groupChat.archived || currentSess?.archived ? 'CONVERSATION_ARCHIVED' : 'ACL_FORBIDDEN',
+      );
+    }
+    const groupSessionId = selectedSessionId();
+    const payload = formatA2uiActionMessage(summary, act);
+    const res = await invoke<{ groupSessionId: string }>('groupChats.send', {
+      groupChatId: props.groupChat.id,
+      groupSessionId,
+      requestId: requestId(),
+      text: payload,
+    });
+    scrollController.pinToBottom();
+    if (res.groupSessionId && res.groupSessionId !== props.sessionId) {
+      go(`groups/${props.groupChat.id}/${res.groupSessionId}`);
+    }
+    if (!blockId.startsWith('md-a2ui-')) {
+      await invoke('mcpApps.recordA2uiAction', {
+        ...(runId ? { runId } : {}),
+        groupChatId: props.groupChat.id,
+        ...(groupSessionId ? { groupSessionId } : {}),
+        messageId,
+        blockId,
+        actionName: act.name,
+        summary,
+        values: act.context,
+      }).catch(() => {});
+    }
+    refreshHostViews();
   }
 
   function createSession() {
@@ -511,7 +554,14 @@ export function GroupChatPage(props: {
                           <MessageSteps run={run} />
                           <Show when={msg.text.trim()}>
                             <div class="message-bubble">
-                              <MarkdownContent text={msg.text} disabled={readOnly()} />
+                              <MarkdownContent
+                                text={msg.text}
+                                scopeKey={msg.id}
+                                disabled={readOnly()}
+                                onA2uiAction={(act, summary, blockId) =>
+                                  handleA2uiAction(msg.id, msg.runId, act, summary, blockId)
+                                }
+                              />
                             </div>
                           </Show>
                         </>
@@ -557,15 +607,30 @@ export function GroupChatPage(props: {
                       )}
                     </Show>
                     <Show
-                      when={(msg.uiBlocks ?? run?.uiBlocks ?? []).some((block) => block.kind === 'image_generation')}
+                      when={(msg.uiBlocks ?? run?.uiBlocks ?? []).some(
+                        (block) => block.kind === 'image_generation' || block.kind === 'a2ui',
+                      )}
                     >
                       <div class="message-ui-blocks">
                         <For
                           each={(msg.uiBlocks ?? run?.uiBlocks ?? []).filter(
-                            (block) => block.kind === 'image_generation',
+                            (block) => block.kind === 'image_generation' || block.kind === 'a2ui',
                           )}
                         >
-                          {(block) => <ImageGenerationBlock block={block} botId={senderBot.id} />}
+                          {(block) =>
+                            block.kind === 'image_generation' ? (
+                              <ImageGenerationBlock block={block} botId={senderBot.id} />
+                            ) : block.kind === 'a2ui' ? (
+                              <A2uiCard
+                                block={block}
+                                scopeKey={msg.id}
+                                disabled={readOnly()}
+                                onAction={(act, summary, blockId) =>
+                                  handleA2uiAction(msg.id, msg.runId, act, summary, blockId)
+                                }
+                              />
+                            ) : null
+                          }
                         </For>
                       </div>
                     </Show>

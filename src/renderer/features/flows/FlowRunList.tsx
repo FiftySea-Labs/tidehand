@@ -141,41 +141,43 @@ export function FlowRunList(props: {
         }
       >
         <div class="flow-run-list-scroll">
-          <For each={filtered()}>
+          <For each={filtered()} keyed={(item) => item.id}>
             {(item) => {
               const defVer = () =>
-                typeof item.result?.definitionVersion === 'number' ? `v${item.result.definitionVersion}` : undefined;
-              const duration = () => formatDuration(item.startedAt ?? item.createdAt, item.endedAt);
-              const inputPreview = () => summarizeInput(item.request.input);
+                typeof item().result?.definitionVersion === 'number'
+                  ? `v${item().result!.definitionVersion}`
+                  : undefined;
+              const duration = () => formatDuration(item().startedAt ?? item().createdAt, item().endedAt);
+              const inputPreview = () => summarizeInput(item().request.input);
               const quietTag = () =>
-                item.result?.preRunSkipped === true
+                item().result?.preRunSkipped === true
                   ? t('desktop.flows.0TokenSkip')
-                  : item.result?.noUpdate === true
+                  : item().result?.noUpdate === true
                     ? t('desktop.flows.noUpdate')
                     : undefined;
               return (
                 <a
                   class="flow-run-row"
-                  href={href(`flows/${props.flowId}/runs/${item.id}`)}
-                  aria-current={props.selectedId === item.id ? 'true' : undefined}
+                  href={href(`flows/${props.flowId}/runs/${item().id}`)}
+                  aria-current={props.selectedId === item().id ? 'true' : undefined}
                   onClick={(e) => {
                     if (props.onSelect) {
                       e.preventDefault();
-                      props.onSelect(item.id);
+                      props.onSelect(item().id);
                     }
                   }}
                 >
                   <span class="flow-run-row-head">
                     <span class="flow-run-row-primary">
                       <strong>
-                        <Status value={item.status} />
+                        <Status value={item().status} />
                       </strong>
-                      <span class="muted">· {triggerLabel(item.request.trigger)}</span>
+                      <span class="muted">· {triggerLabel(item().request.trigger)}</span>
                     </span>
                     <Show when={duration()}>{(d) => <span class="muted flow-run-duration">{d()}</span>}</Show>
                   </span>
                   <span class="flow-run-row-sub">
-                    <span>{timestamp(item.createdAt, language())}</span>
+                    <span>{timestamp(item().createdAt, language())}</span>
                     <Show when={defVer()}>{(v) => <span>· {v()}</span>}</Show>
                     <Show when={quietTag()}>{(tag) => <span>· {tag()}</span>}</Show>
                     <Show when={inputPreview()}>

@@ -273,3 +273,10 @@ export function resolveActionPayload(
     context,
   };
 }
+
+/**
+ * Formats an A2UI card action into the structured user message delivered to a BOT or Group session.
+ */
+export function formatA2uiActionMessage(summary: string, action: A2uiUserAction): string {
+  return `[A2UI Action] ${summary}\n\`\`\`json\n${JSON.stringify(action, null, 2)}\n\`\`\``;
+}

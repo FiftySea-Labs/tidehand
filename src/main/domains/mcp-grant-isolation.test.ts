@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { HostError, type Data, type Item, type Models } from '../../shared/host';
+import { formatToolErrorText } from '../../shared/tool-errors';
 import { createRuntime } from '../runtime/runs';
 import { openWorkspace } from '../storage/sqlite';
 import { createDomains } from './index';
@@ -691,6 +692,532 @@ test('global security boundaries remain strictly enforced for folder grants, exe
   } finally {
     await harness.cleanup();
     await mock.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('mid-run capability toggles are domain-scoped, widening never aborts active tools, and pre-check rejections record failed steps', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'tidehand-domain-scoped-grants-'));
+  const workDir = join(dir, 'workspace');
+  const extraDir = join(dir, 'extra');
+  mkdirSync(workDir, { recursive: true });
+  mkdirSync(extraDir, { recursive: true });
+  writeFileSync(join(workDir, 'note.txt'), 'hello-workspace', 'utf8');
+  writeFileSync(join(extraDir, 'extra.txt'), 'hello-extra', 'utf8');
+
+  const mock = await startMockMcpServer([
+    {
+      name: 'query_items',
+      description: 'Read items from remote source',
+      inputSchema: { type: 'object', properties: { q: { type: 'string' } } },
+      annotations: { readOnlyHint: true },
+    },
+  ]);
+
+  let harness!: ReturnType<typeof makeHarness>;
+  let botId = '';
+  let mcpQualified = '';
+  let scenario: 'widen_shell_and_grant' | 'revoke_shell' | 'approval_rules_live' | 'other_domain_revokes' =
+    'widen_shell_and_grant';
+  let writeApprovalPrompts = 0;
+  let rememberNextRule = false;
+
+  harness = makeHarness(dir, async (execution) => {
+    const attempt = execution.attempt({ provider: 'mock', model: 'mock-1' });
+    execution.phase(attempt, 'send_intent');
+    execution.phase(attempt, 'accepted');
+
+    if (scenario === 'widen_shell_and_grant') {
+      // Baseline MCP call before mid-run widening.
+      const before = (await execution.callTool(attempt, 'c-before', TOOL_CALL_NAME, {
+        name: mcpQualified,
+        arguments: { q: 'before' },
+      })) as { content: Array<{ text: string }> };
+      assert.equal(before.content[0]?.text, 'ok:query_items');
+
+      // Mid-run widening: enable allowShell (false -> true) and add a brand-new folder grant.
+      await harness.invoke('bots.setAllowShell', { botId, allowShell: true });
+      await harness.invoke('grants.save', {
+        executor: { kind: 'bot', id: botId },
+        toolName: 'read_file',
+        resourcePath: extraDir,
+        access: 'read',
+      });
+
+      // Unrelated MCP, file read, and tool_search calls MUST continue succeeding.
+      const afterMcp = (await execution.callTool(attempt, 'c-after-mcp', TOOL_CALL_NAME, {
+        name: mcpQualified,
+        arguments: { q: 'after' },
+      })) as { content: Array<{ text: string }> };
+      assert.equal(afterMcp.content[0]?.text, 'ok:query_items');
+      const readRes = (await execution.callTool(attempt, 'c-after-read', 'read_file', {
+        path: 'note.txt',
+      })) as { text: string };
+      assert.equal(readRes.text, 'hello-workspace');
+      await execution.callTool(attempt, 'c-after-search', TOOL_SEARCH_NAME, { query: 'query_items', limit: 5 });
+
+      execution.phase(attempt, 'terminal');
+      return { text: 'widening-isolated-ok' };
+    }
+
+    if (scenario === 'revoke_shell') {
+      // Revoke allowShell mid-run (true -> false).
+      await harness.invoke('bots.setAllowShell', { botId, allowShell: false });
+
+      // Calling run_shell MUST immediately reject with TOOL_GRANT_CHANGED and record a failed RunStep.
+      await assert.rejects(
+        async () => await execution.callTool(attempt, 'c-shell-revoked', 'run_shell', { command: 'echo hi' }),
+        (err: unknown) => err instanceof HostError && err.code === 'TOOL_GRANT_CHANGED',
+      );
+      const runSnapshot = harness.runtime.runs.get(execution.run.id);
+      const failedShellStep = runSnapshot?.steps?.find(
+        (step) => step.name === 'run_shell' && step.status === 'failed' && step.error === 'TOOL_GRANT_CHANGED',
+      );
+      assert.ok(failedShellStep, 'pre-check TOOL_GRANT_CHANGED must record a failed RunStep for observability');
+
+      // Unrelated MCP, file read, and tool_search calls MUST STILL SUCCEED!
+      const afterMcp = (await execution.callTool(attempt, 'c-mcp-still-ok', TOOL_CALL_NAME, {
+        name: mcpQualified,
+        arguments: { q: 'still-ok' },
+      })) as { content: Array<{ text: string }> };
+      assert.equal(afterMcp.content[0]?.text, 'ok:query_items');
+      const readRes = (await execution.callTool(attempt, 'c-read-still-ok', 'read_file', {
+        path: 'note.txt',
+      })) as { text: string };
+      assert.equal(readRes.text, 'hello-workspace');
+
+      execution.phase(attempt, 'terminal');
+      return { text: 'shell-revoke-isolated-ok' };
+    }
+
+    if (scenario === 'approval_rules_live') {
+      // 1. First write_file prompts user and saves a persistent approval rule (rememberRule: true).
+      rememberNextRule = true;
+      await execution.callTool(attempt, 'c-write-1', 'write_file', { path: 'a.txt', content: 'first' });
+      assert.equal(writeApprovalPrompts, 1);
+
+      // 2. Saving the approval rule mid-run must NOT break subsequent tools and must auto-approve matching write_file.
+      rememberNextRule = false;
+      await execution.callTool(attempt, 'c-write-2', 'write_file', { path: 'b.txt', content: 'second' });
+      assert.equal(writeApprovalPrompts, 1, 'second write_file must auto-approve via newly saved approval rule');
+      const mcpRes = (await execution.callTool(attempt, 'c-mcp-after-rule', TOOL_CALL_NAME, {
+        name: mcpQualified,
+        arguments: { q: 'after-rule' },
+      })) as { content: Array<{ text: string }> };
+      assert.equal(mcpRes.content[0]?.text, 'ok:query_items');
+
+      // 3. Deleting the approval rule mid-run must NOT break unrelated MCP, and must immediately re-prompt write_file.
+      const rules =
+        (await harness.invoke<Array<{ id: string }>>('approvalRules.list', {
+          executor: { kind: 'bot', id: botId },
+        })) ?? [];
+      assert.equal(rules.length, 1);
+      await harness.invoke('approvalRules.delete', { id: rules[0]!.id });
+
+      const mcpAfterDelete = (await execution.callTool(attempt, 'c-mcp-after-del', TOOL_CALL_NAME, {
+        name: mcpQualified,
+        arguments: { q: 'after-del' },
+      })) as { content: Array<{ text: string }> };
+      assert.equal(mcpAfterDelete.content[0]?.text, 'ok:query_items');
+
+      await execution.callTool(attempt, 'c-write-3', 'write_file', { path: 'c.txt', content: 'third' });
+      assert.equal(
+        writeApprovalPrompts,
+        2,
+        'deleting approval rule mid-run must immediately restore interactive approval',
+      );
+
+      execution.phase(attempt, 'terminal');
+      return { text: 'approval-rules-live-ok' };
+    }
+
+    if (scenario === 'other_domain_revokes') {
+      // Disable SSH & Android engineering capabilities, opt out of Computer Use, and disable browserProfile mid-run.
+      harness.domains.setEngineeringCapabilities({ ssh: false, android: false });
+      await harness.invoke('computer.unbindExecutor', {
+        executor: { kind: 'bot', id: botId },
+      });
+      const currentBot = harness.store.get<Item & { version: number; name: string; role: string }>('bots', botId)!;
+      await harness.invoke('bots.save', {
+        id: currentBot.id,
+        expectedVersion: currentBot.version,
+        name: currentBot.name,
+        role: currentBot.role,
+        workspacePath: workDir,
+        permissionPolicy: 'trusted',
+        allowShell: false,
+        browserProfile: { mode: 'disabled' },
+      });
+
+      const liveRun = harness.runtime.runs.get(execution.run.id)!;
+      // Each affected tool domain rejects cleanly with TOOL_GRANT_CHANGED.
+      assert.throws(
+        () =>
+          harness.domains.validatePrepared(liveRun, execution.prepared, {
+            toolName: TOOL_CALL_NAME,
+            input: { name: 'ssh_list_hosts', arguments: {} },
+          }),
+        (err: unknown) => err instanceof HostError && err.code === 'TOOL_GRANT_CHANGED',
+      );
+      assert.throws(
+        () =>
+          harness.domains.validatePrepared(liveRun, execution.prepared, {
+            toolName: TOOL_CALL_NAME,
+            input: { name: 'android_list_devices', arguments: {} },
+          }),
+        (err: unknown) => err instanceof HostError && err.code === 'TOOL_GRANT_CHANGED',
+      );
+      assert.throws(
+        () =>
+          harness.domains.validatePrepared(liveRun, execution.prepared, {
+            toolName: 'cua_screenshot',
+            input: {},
+          }),
+        (err: unknown) => err instanceof HostError && err.code === 'TOOL_GRANT_CHANGED',
+      );
+      assert.throws(
+        () =>
+          harness.domains.validatePrepared(liveRun, execution.prepared, {
+            toolName: 'browser_open',
+            input: { url: 'https://example.com' },
+          }),
+        (err: unknown) => err instanceof HostError && err.code === 'TOOL_GRANT_CHANGED',
+      );
+
+      // Unrelated MCP & file tools STILL pass and execute cleanly!
+      const mcpStillOk = (await execution.callTool(attempt, 'c-mcp-isolated', TOOL_CALL_NAME, {
+        name: mcpQualified,
+        arguments: { q: 'isolated' },
+      })) as { content: Array<{ text: string }> };
+      assert.equal(mcpStillOk.content[0]?.text, 'ok:query_items');
+      const readStillOk = (await execution.callTool(attempt, 'c-read-isolated', 'read_file', {
+        path: 'note.txt',
+      })) as { text: string };
+      assert.equal(readStillOk.text, 'hello-workspace');
+
+      // Deferred MCP pre-check rejection records unwrapped target tool name in RunStep.
+      await harness.invoke('tools.unbindServer', {
+        serverId: readyServerId,
+        executor: { kind: 'bot', id: botId },
+      });
+      await assert.rejects(
+        async () =>
+          await execution.callTool(attempt, 'c-mcp-revoked', TOOL_CALL_NAME, {
+            name: mcpQualified,
+            arguments: { q: 'blocked' },
+          }),
+        (err: unknown) => err instanceof HostError && err.code === 'TOOL_GRANT_CHANGED',
+      );
+      const runAfterMcpRevoke = harness.runtime.runs.get(execution.run.id);
+      const failedMcpStep = runAfterMcpRevoke?.steps?.find(
+        (step) => step.name === mcpQualified && step.status === 'failed' && step.error === 'TOOL_GRANT_CHANGED',
+      );
+      assert.ok(failedMcpStep, 'deferred tool_call pre-check rejection must record unwrapped target tool name');
+
+      execution.phase(attempt, 'terminal');
+      return { text: 'other-domain-revokes-ok' };
+    }
+
+    execution.phase(attempt, 'terminal');
+    return { text: 'ok' };
+  });
+
+  let readyServerId = '';
+
+  harness.runtime.onAttention({
+    onCreated: (record) => {
+      if (record.kind !== 'approval') return;
+      if (record.details?.toolName === 'write_file') writeApprovalPrompts += 1;
+      const shouldRemember = rememberNextRule && record.details?.toolName === 'write_file';
+      queueMicrotask(() => {
+        harness.runtime.handlers['attention.respond']?.({
+          requestId: `approve-${record.id}`,
+          attentionId: record.id,
+          expectedVersion: record.version,
+          decision: 'allow',
+          ...(shouldRemember ? { rememberRule: true } : {}),
+        });
+      });
+    },
+  });
+
+  try {
+    const savedMcp = await harness.invoke<Item & { version: number }>('tools.save', {
+      transport: 'http',
+      name: 'Analytics MCP',
+      url: mock.url,
+      authKind: 'none',
+    });
+    const readyMcp = await harness.invoke<
+      Item & { version: number; tools: Array<{ name: string; qualifiedName: string }> }
+    >('tools.testConnection', {
+      serverId: savedMcp.id,
+      expectedVersion: savedMcp.version,
+    });
+    const deferredMcp = await harness.invoke<Item & { version: number }>('tools.setProgressiveDiscovery', {
+      serverId: readyMcp.id,
+      expectedVersion: readyMcp.version,
+      mode: 'always',
+    });
+    readyServerId = deferredMcp.id;
+    mcpQualified = readyMcp.tools[0]!.qualifiedName;
+
+    // Create BOT with allowShell: false (reproducing the exact mid-run toggle scenario).
+    const bot = await harness.invoke<Item & { version: number }>('bots.save', {
+      name: 'Analyst Bot',
+      role: 'Run scoped tool checks',
+      workspacePath: workDir,
+      permissionPolicy: 'trusted',
+      allowShell: false,
+      browserProfile: { mode: 'default' },
+    });
+    botId = bot.id;
+
+    // 1. Widening allowShell (false -> true) and adding a new folder grant mid-run must NOT break active tools.
+    scenario = 'widen_shell_and_grant';
+    let sent = await harness.invoke<{ runId: string }>('conversations.send', {
+      botId,
+      requestId: 'req-widen-shell',
+      text: 'run with shell off then turn on',
+    });
+    await harness.waitSucceeded(sent.runId);
+
+    // 2. Revoking allowShell (true -> false) mid-run blocks only run_shell, records failed step, keeps MCP/file ok.
+    scenario = 'revoke_shell';
+    sent = await harness.invoke<{ runId: string }>('conversations.send', {
+      botId,
+      requestId: 'req-revoke-shell',
+      text: 'run with shell on then turn off',
+    });
+    await harness.waitSucceeded(sent.runId);
+
+    // 3. Approval rules live evaluation under `ask` policy: save & delete mid-run never cause TOOL_GRANT_CHANGED.
+    const latestBot = harness.store.get<Item & { version: number; name: string; role: string }>('bots', botId)!;
+    await harness.invoke('bots.save', {
+      id: latestBot.id,
+      expectedVersion: latestBot.version,
+      name: latestBot.name,
+      role: latestBot.role,
+      workspacePath: workDir,
+      permissionPolicy: 'ask',
+      allowShell: false,
+      browserProfile: { mode: 'default' },
+    });
+    scenario = 'approval_rules_live';
+    sent = await harness.invoke<{ runId: string }>('conversations.send', {
+      botId,
+      requestId: 'req-approval-rules',
+      text: 'check live approval rules',
+    });
+    await harness.waitSucceeded(sent.runId);
+
+    // 4. SSH, Android, Computer Use, and Browser profile revocations stay domain-scoped.
+    const preDomainBot = harness.store.get<Item & { version: number; name: string; role: string }>('bots', botId)!;
+    await harness.invoke('bots.save', {
+      id: preDomainBot.id,
+      expectedVersion: preDomainBot.version,
+      name: preDomainBot.name,
+      role: preDomainBot.role,
+      workspacePath: workDir,
+      permissionPolicy: 'trusted',
+      allowShell: false,
+      browserProfile: { mode: 'default' },
+    });
+    harness.domains.setEngineeringCapabilities({ ssh: true, android: true });
+    scenario = 'other_domain_revokes';
+    sent = await harness.invoke<{ runId: string }>('conversations.send', {
+      botId,
+      requestId: 'req-other-domains',
+      text: 'check other capability domains',
+    });
+    await harness.waitSucceeded(sent.runId);
+
+    // 5. Verify model-facing TOOL_GRANT_CHANGED guidance discourages blind retries.
+    const grantChangedText = formatToolErrorText(new HostError('TOOL_GRANT_CHANGED'));
+    assert.match(grantChangedText, /Do not retry this tool in the current turn/i);
+  } finally {
+    await harness.cleanup();
+    await mock.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('CR edge cases: folder grant contextFingerprint refresh, default browserProfile normalization, and Flow stepId pre-check step name', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'tidehand-domain-grants-cr-'));
+  const workDir = join(dir, 'workspace');
+  const sharedDir = join(dir, 'shared');
+  mkdirSync(workDir, { recursive: true });
+  mkdirSync(sharedDir, { recursive: true });
+  writeFileSync(join(workDir, 'doc.txt'), 'flow-doc', 'utf8');
+
+  let harness!: ReturnType<typeof makeHarness>;
+  let mode: 'fp_probe' | 'browser_default_equiv' | 'flow_shell_revoke' | 'flow_shell_widen' = 'fp_probe';
+  const fingerprints: string[] = [];
+  let botId = '';
+  let flowId = '';
+
+  harness = makeHarness(dir, async (execution) => {
+    const attempt = execution.attempt({ provider: 'mock', model: 'mock-1' });
+    execution.phase(attempt, 'send_intent');
+    execution.phase(attempt, 'accepted');
+
+    if (mode === 'fp_probe') {
+      fingerprints.push(String(execution.prepared.contextFingerprint ?? ''));
+      execution.phase(attempt, 'terminal');
+      return { text: 'fp-ok' };
+    }
+
+    if (mode === 'browser_default_equiv') {
+      const currentBot = harness.store.get<Item & { version: number; name: string; role: string }>('bots', botId)!;
+      // Saving equivalent `{ mode: 'default' }` when initial browserProfile was `undefined` must NOT trip TOOL_GRANT_CHANGED.
+      await harness.invoke('bots.save', {
+        id: currentBot.id,
+        expectedVersion: currentBot.version,
+        name: currentBot.name,
+        role: currentBot.role,
+        workspacePath: workDir,
+        permissionPolicy: 'trusted',
+        browserProfile: { mode: 'default' },
+      });
+      const liveRun = harness.runtime.runs.get(execution.run.id)!;
+      harness.domains.validatePrepared(liveRun, execution.prepared, {
+        toolName: 'browser_open',
+        input: { url: 'https://example.com' },
+      });
+      execution.phase(attempt, 'terminal');
+      return { text: 'browser-default-equiv-ok' };
+    }
+
+    if (mode === 'flow_shell_revoke') {
+      await harness.invoke('flows.setAllowShell', { flowId, allowShell: false });
+      await assert.rejects(
+        async () =>
+          await execution.callTool(attempt, 'c-flow-sh', 'invoke_flow_tool', {
+            stepId: 'step-sh',
+            arguments: { command: 'echo blocked' },
+          }),
+        (err: unknown) =>
+          err instanceof HostError && err.code === 'TOOL_GRANT_CHANGED' && err.details?.toolName === 'run_shell',
+      );
+      const runSnapshot = harness.runtime.runs.get(execution.run.id);
+      const failedStep = runSnapshot?.steps?.find(
+        (step) => step.name === 'run_shell' && step.status === 'failed' && step.error === 'TOOL_GRANT_CHANGED',
+      );
+      assert.ok(failedStep, 'Flow stepId-inferred invoke_flow_tool rejection must record resolved tool name run_shell');
+
+      // Unrelated Flow read_file step still succeeds.
+      const readRes = (await execution.callTool(attempt, 'c-flow-read', 'invoke_flow_tool', {
+        stepId: 'step-read',
+        arguments: { path: 'doc.txt' },
+      })) as { text: string };
+      assert.equal(readRes.text, 'flow-doc');
+
+      execution.phase(attempt, 'terminal');
+      return { text: 'flow-shell-revoke-ok' };
+    }
+
+    if (mode === 'flow_shell_widen') {
+      await harness.invoke('flows.setAllowShell', { flowId, allowShell: true });
+      const readRes = (await execution.callTool(attempt, 'c-flow-read-widen', 'invoke_flow_tool', {
+        stepId: 'step-read',
+        arguments: { path: 'doc.txt' },
+      })) as { text: string };
+      assert.equal(readRes.text, 'flow-doc');
+      execution.phase(attempt, 'terminal');
+      return { text: 'flow-shell-widen-ok' };
+    }
+
+    execution.phase(attempt, 'terminal');
+    return { text: 'ok' };
+  });
+
+  try {
+    // 1. BOT created with browserProfile: undefined.
+    const bot = await harness.invoke<Item & { version: number }>('bots.save', {
+      name: 'CR Check Bot',
+      role: 'Verify edge cases',
+      workspacePath: workDir,
+      permissionPolicy: 'trusted',
+    });
+    botId = bot.id;
+
+    // Cross-turn contextFingerprint must update when read-only folder grants are added or revoked.
+    mode = 'fp_probe';
+    let sent = await harness.invoke<{ runId: string }>('conversations.send', {
+      botId,
+      requestId: 'req-fp-1',
+      text: 'turn 1',
+    });
+    await harness.waitSucceeded(sent.runId);
+
+    const grant = await harness.invoke<Item & { version: number }>('grants.save', {
+      executor: { kind: 'bot', id: botId },
+      toolName: 'read_file',
+      resourcePath: sharedDir,
+      access: 'read',
+    });
+    sent = await harness.invoke<{ runId: string }>('conversations.send', {
+      botId,
+      requestId: 'req-fp-2',
+      text: 'turn 2',
+    });
+    await harness.waitSucceeded(sent.runId);
+
+    await harness.invoke('grants.revoke', { id: grant.id, expectedVersion: grant.version });
+    sent = await harness.invoke<{ runId: string }>('conversations.send', {
+      botId,
+      requestId: 'req-fp-3',
+      text: 'turn 3',
+    });
+    await harness.waitSucceeded(sent.runId);
+
+    assert.equal(fingerprints.length, 3);
+    assert.notEqual(fingerprints[0], fingerprints[1], 'adding folder grant must advance cross-turn contextFingerprint');
+    assert.notEqual(
+      fingerprints[1],
+      fingerprints[2],
+      'revoking folder grant must advance cross-turn contextFingerprint',
+    );
+
+    // 2. Saving equivalent `{ mode: 'default' }` browserProfile mid-run does not trip TOOL_GRANT_CHANGED.
+    mode = 'browser_default_equiv';
+    sent = await harness.invoke<{ runId: string }>('conversations.send', {
+      botId,
+      requestId: 'req-browser-default',
+      text: 'check browser default normalization',
+    });
+    await harness.waitSucceeded(sent.runId);
+
+    // 3. Flow allowShell revocation & stepId-inferred invoke_flow_tool rejection + Flow allowShell widening.
+    const flow = await harness.invoke<Item & { version: number }>('flows.save', {
+      name: 'Scoped Shell Flow',
+      goal: 'Read doc and optionally run shell',
+      output: 'Summary',
+      workspacePath: workDir,
+      permissionPolicy: 'trusted',
+      allowShell: true,
+      steps: [
+        { id: 'step-sh', instruction: 'Run shell command', kind: 'tool', toolName: 'run_shell', required: false },
+        { id: 'step-read', instruction: 'Read doc', kind: 'tool', toolName: 'read_file', required: true },
+      ],
+    });
+    flowId = flow.id;
+
+    mode = 'flow_shell_revoke';
+    let started = await harness.invoke<{ runId: string }>('flows.start', {
+      flowId,
+      requestId: 'req-flow-sh-revoke',
+    });
+    await harness.waitSucceeded(started.runId);
+
+    mode = 'flow_shell_widen';
+    started = await harness.invoke<{ runId: string }>('flows.start', {
+      flowId,
+      requestId: 'req-flow-sh-widen',
+    });
+    await harness.waitSucceeded(started.runId);
+  } finally {
+    await harness.cleanup();
     rmSync(dir, { recursive: true, force: true });
   }
 });

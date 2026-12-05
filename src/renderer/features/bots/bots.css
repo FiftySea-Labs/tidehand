@@ -255,6 +255,35 @@
   white-space: nowrap;
   font-variant-numeric: tabular-nums;
 }
+.msg-speaking-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--muted);
+  font-size: 11.5px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+.msg-speaking-dot {
+  width: 6px;
+  height: 6px;
+  flex: none;
+  border-radius: 50%;
+  background: var(--accent);
+  animation: speechTtsPulse 1.4s ease-in-out infinite;
+}
+.msg-speaking-badge.is-paused .msg-speaking-dot {
+  background: var(--muted);
+  animation: none;
+}
+:root[data-motion="reduce"] .msg-speaking-dot {
+  animation: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  .msg-speaking-dot {
+    animation: none;
+  }
+}
 /* Editorial document-first assistant prose breathing directly on --surface */
 .message-bubble {
   padding: 0;
@@ -292,10 +321,33 @@
     transform var(--motion-fast) var(--ease-out);
 }
 .message-user-row:is(:hover, :focus-within, .is-menu-open) .message-actions,
-.message-bot:is(:hover, :focus-within, .is-menu-open) .message-actions {
+.message-bot:is(:hover, :focus-within, .is-menu-open, .is-speaking) .message-actions {
   opacity: 1;
   transform: translateY(0);
   pointer-events: auto;
+}
+.msg-speaking-stop-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 26px;
+  margin-inline: 2px;
+  padding: 0 10px 0 8px;
+  border-radius: var(--radius-pill);
+  background: var(--cta-neutral);
+  color: var(--on-cta-neutral);
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+  transition:
+    background-color var(--motion-fast) var(--ease-out),
+    transform var(--motion-instant) var(--ease-out);
+}
+.msg-speaking-stop-btn:hover {
+  background: var(--cta-neutral-hover);
+}
+.msg-speaking-stop-btn:active {
+  transform: scale(0.96);
 }
 .msg-action-btn {
   display: inline-grid;
@@ -577,6 +629,8 @@
   border-radius: 0;
   background: transparent;
 }
+.composer-collar-stack .speech-tts-collar + .queue-strip,
+.composer-collar-stack .speech-tts-collar + .reply-quote-bar,
 .composer-collar-stack .queue-strip + .reply-quote-bar {
   border-top: 1px solid var(--line);
 }

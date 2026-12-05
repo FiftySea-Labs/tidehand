@@ -1,6 +1,7 @@
 import { resolveBotAvatar, resolveEntityAvatarState, type EntityAvatarConfig } from '@tidehand/avatar-kit';
 import { deriveTurnNavEntries, type StructuredContextRef } from '@tidehand/composer-kit';
 import { createEffect, createMemo, createSignal, createUniqueId, For, onCleanup, Show } from 'solid-js';
+import { createKeyedEffect } from '../../ui/reactivity';
 import type { ControlActionRecord, Run } from '../../../shared/host';
 import { EntityActionMenu } from '../../app/EntityActionMenu';
 import {
@@ -8,6 +9,7 @@ import {
   createHostAction,
   createHostQuery,
   desktopBridge,
+  HostFailure,
   invoke,
   refreshHostViews,
   requestId,
@@ -22,7 +24,7 @@ import { Icon } from '../../ui/icons';
 import { CommandButton, ErrorNotice, Loading, Status } from '../../ui/live';
 import { StreamingIndicator } from '../../ui/StreamingIndicator';
 import type { ModelDirectory } from '../settings/model-types';
-import type { A2uiUserAction } from '../../shared/execution/a2ui';
+import { formatA2uiActionMessage, type A2uiUserAction } from '../../shared/execution/a2ui';
 import { A2uiCard } from '../../shared/execution/A2uiCard';
 import { ChatTurnErrorCard } from '../../shared/execution/ChatTurnErrorCard';
 import { MobileActionsCard } from '../../shared/execution/MobileActionsCard';
@@ -42,7 +44,7 @@ import { BotComposer } from './BotComposer';
 import { formatCompactTokens } from './ContextGauge';
 import {
   consumeComposerHandoff,
-  consumeJumpMessage,
+  consumeJumpMessageIf,
   OPEN_INSPECTOR_FILES_STORAGE_KEY,
 } from '../library/library-helpers';
 import { BotEditor, DeleteBotModal } from './BotEditor';
@@ -61,6 +63,7 @@ import { SessionPopover } from './SessionPopover';
 import { SideQuestionView, type SideQuestionEntry } from './SideQuestionView';
 import { TurnDiffModal } from '../../shared/execution/TurnDiffModal';
 import { consumeBotDraft } from '../../shared/execution/run-detail/run-detail-utils';
+import { stopSpeechTts, useSpeechTtsState } from './useSpeechTts';
 import type {
   AsyncBotTaskItem,
   AttachmentMeta,
@@ -149,7 +152,7 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
   const [editing, setEditing] = createSignal(false);
   const [inviteOpen, setInviteOpen] = createSignal(false);
   const [inspectorSubpage, setInspectorSubpage] = createSignal<BotInspectorSubpage>('none');
-  createEffect(
+  createKeyedEffect(
     () => props.bot.id,
     () => {
       setInspectorSubpage('none');
@@ -505,7 +508,7 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
   );
 
   // Open inspector automatically when jumping to a BOT's isolated workspace document from Library.
-  createEffect(
+  createKeyedEffect(
     () => props.bot.id,
     (botId) => {
       try {
@@ -516,14 +519,16 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
         // Ignore storage restrictions.
       }
     },
+    { skipInitial: false },
   );
 
-  // Honor Library message provenance jump once transcript items mount.
+  // Honor Library or Read Aloud message jump only once the target session has loaded
+  // and its transcript contains the target message, avoiding premature consumption during switches.
   createEffect(
-    () => transcript().length,
-    (count) => {
-      if (count === 0 || !scroll) return;
-      const targetMsgId = consumeJumpMessage();
+    () => ({ sessionId: selected() ?? '', loading: messages.loading(), items: transcript() }),
+    ({ loading, items }) => {
+      if (loading || items.length === 0 || !scroll) return;
+      const targetMsgId = consumeJumpMessageIf((id) => items.some((m) => m.id === id));
       if (!targetMsgId) return;
       requestAnimationFrame(() => {
         const node = scroll?.querySelector(`[data-message-id="${CSS.escape(targetMsgId)}"]`);
@@ -897,7 +902,10 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
           text: nextText,
           requestId: requestId(),
         }),
-      refreshHostViews,
+      () => {
+        if (useSpeechTtsState()().sessionId === sid) stopSpeechTts();
+        refreshHostViews();
+      },
     );
   }
 
@@ -912,7 +920,10 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
           messageId: message.id,
           confirmedHighRisk: true,
         }),
-      refreshHostViews,
+      () => {
+        if (useSpeechTtsState()().messageId === message.id) stopSpeechTts();
+        refreshHostViews();
+      },
     );
   }
 
@@ -991,10 +1002,23 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
     });
   }
 
-  function handleA2uiAction(messageId: string, act: A2uiUserAction, summary: string, blockId: string) {
+  async function handleA2uiAction(messageId: string, act: A2uiUserAction, summary: string, blockId: string) {
+    if (props.bot.archived) throw new HostFailure('BOT_ARCHIVED');
+    if (session()?.archived) throw new HostFailure('CONVERSATION_ARCHIVED');
     const sid = selected();
+    const payload = formatA2uiActionMessage(summary, act);
+    const result = await invoke<{ sessionId: string; runId: string }>('conversations.send', {
+      botId: props.bot.id,
+      sessionId: sid,
+      requestId: requestId(),
+      text: payload,
+    });
+    scrollController.pinToBottom();
+    if (result.sessionId !== selected() || !props.sessionId) {
+      go(`bots/${props.bot.id}/${result.sessionId}`);
+    }
     if (sid && !blockId.startsWith('md-a2ui-')) {
-      void invoke('mcpApps.recordA2uiAction', {
+      await invoke('mcpApps.recordA2uiAction', {
         botId: props.bot.id,
         sessionId: sid,
         messageId,
@@ -1002,12 +1026,9 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
         actionName: act.name,
         summary,
         values: act.context,
-      })
-        .then(() => refreshHostViews())
-        .catch(() => {});
+      }).catch(() => {});
     }
-    const payload = `[A2UI Action] ${summary}\n\`\`\`json\n${JSON.stringify(act, null, 2)}\n\`\`\``;
-    send(payload, []);
+    refreshHostViews();
   }
 
   function showOlder() {
@@ -1831,6 +1852,7 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
             message={target}
             onClose={() => setRewindTarget(undefined)}
             onCompleted={(result) => {
+              if (useSpeechTtsState()().sessionId === selected()) stopSpeechTts();
               setRewindTarget(undefined);
               setDraft(result.targetMessageText);
               queueMicrotask(() => input?.focus());

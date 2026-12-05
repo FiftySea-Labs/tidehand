@@ -1,4 +1,4 @@
-import { createEffect, createMemo, createSignal, For, Match, onCleanup, Show, Switch } from 'solid-js';
+import { createEffect, createMemo, createSignal, For, Match, Show, Switch } from 'solid-js';
 import { href, settingsGroups, settingsItems, type SettingsPage } from '../../app/navigation';
 import { useRemoteContext } from '../../app/remote-context';
 import { formatShortcutDisplay, resolveShortcutChord, useShortcutOverrides } from '../../app/shortcuts';
@@ -64,7 +64,7 @@ export function Settings(props: {
       syncSettingsTargetFromHash();
       const onHash = () => syncSettingsTargetFromHash();
       window.addEventListener('hashchange', onHash);
-      onCleanup(() => window.removeEventListener('hashchange', onHash));
+      return () => window.removeEventListener('hashchange', onHash);
     },
   );
 

@@ -6,7 +6,7 @@ import {
   parseMentionTokens,
   type MentionKind,
 } from '@tidehand/composer-kit';
-import { createEffect, createMemo, createSignal, For, onCleanup, Show } from 'solid-js';
+import { createEffect, createMemo, createSignal, For, Show } from 'solid-js';
 import { Marked, type Token, type Tokens } from 'marked';
 import markedCjkFriendly from 'marked-cjk-friendly';
 import katex from 'katex';
@@ -565,9 +565,9 @@ function CodeBlockView(props: { lang: string; code: string; streaming?: boolean 
         .catch(() => {
           if (!cancelled) setHighlighted(undefined);
         });
-      onCleanup(() => {
+      return () => {
         cancelled = true;
-      });
+      };
     },
   );
 
@@ -688,9 +688,9 @@ function MermaidBlockView(props: { code: string; streaming?: boolean }) {
             setError(err instanceof Error ? err.message : 'Diagram render failed');
           }
         });
-      onCleanup(() => {
+      return () => {
         cancelled = true;
-      });
+      };
     },
   );
 
@@ -790,7 +790,8 @@ export function MarkdownContent(props: {
   text: string;
   streaming?: boolean;
   disabled?: boolean;
-  onA2uiAction?: (action: A2uiUserAction, summary: string, blockId: string) => void;
+  scopeKey?: string;
+  onA2uiAction?: (action: A2uiUserAction, summary: string, blockId: string) => void | Promise<void>;
   onArtifactMessage?: (text: string) => void;
   onArtifactDraft?: (text: string) => void;
   onNotice?: (text: string) => void;
@@ -917,6 +918,7 @@ export function MarkdownContent(props: {
                       surfaceId: `md-surface-${segment.index}`,
                       messages: parsed,
                     }}
+                    scopeKey={props.scopeKey}
                     disabled={props.disabled || props.streaming}
                     onAction={props.onA2uiAction}
                   />

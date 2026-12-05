@@ -28,7 +28,13 @@ import { MarkdownContent } from '../../shared/execution/MarkdownContent';
 import { McpAppFrame } from '../../shared/execution/McpAppFrame';
 import { MessageSteps } from '../../shared/execution/MessageSteps';
 import { TurnChangesCard } from '../../shared/execution/TurnChangesCard';
-import { isSpeechTtsSupported, toggleSpeakMessage, useSpeakingMessageId } from './useSpeechTts';
+import {
+  isSpeechTtsSupported,
+  stopSpeechTts,
+  stripMarkdownForSpeech,
+  toggleSpeakMessage,
+  useSpeechTtsState,
+} from './useSpeechTts';
 import type { A2uiUserAction } from '../../shared/execution/a2ui';
 import type { AttachmentMeta, Bot, ConversationMessage, TurnChangeSetSummary } from './live-types';
 
@@ -59,7 +65,7 @@ export function MessageItem(props: {
   onPreviewAttachment: (attachment: AttachmentMeta) => void;
   onInspectDiff?: (changeSet: TurnChangeSetSummary, initialFile?: string) => void;
   onSideQuestion?: (quote: string) => void;
-  onA2uiAction?: (messageId: string, action: A2uiUserAction, summary: string, blockId: string) => void;
+  onA2uiAction?: (messageId: string, action: A2uiUserAction, summary: string, blockId: string) => void | Promise<void>;
   onMcpAppMessage?: (text: string) => void;
   onInsertDraft?: (text: string) => void;
   onSelectSession?: (sessionId: string) => void;
@@ -428,14 +434,13 @@ export function MessageItem(props: {
   const assistantSummary = createMemo(() =>
     assistantCollapsible() ? buildAssistantFoldSummary(props.message.text) : undefined,
   );
+  const canReadAloud = createMemo(() => isSpeechTtsSupported() && Boolean(stripMarkdownForSpeech(props.message.text)));
   const hasBotOverflow = () =>
-    Boolean(
-      (isSpeechTtsSupported() && props.message.text.trim()) ||
-        props.onSideQuestion ||
-        !props.archived ||
-        props.message.runId,
-    );
+    Boolean(canReadAloud() || props.onSideQuestion || !props.archived || props.message.runId);
 
+  const speechState = useSpeechTtsState();
+  const isSpeakingThis = () => speechState().messageId === props.message.id && speechState().status !== 'idle';
+  const isPausedThis = () => isSpeakingThis() && speechState().status === 'paused';
   const mountedFresh = Date.now() - (props.message.createdAt ?? 0) < 6_000;
 
   return (
@@ -449,6 +454,7 @@ export function MessageItem(props: {
           'is-search-active': props.searchActive,
           'is-menu-open': moreOpen(),
           'is-folded': assistantFolded(),
+          'is-speaking': isSpeakingThis(),
         },
       ]}
     >
@@ -461,6 +467,14 @@ export function MessageItem(props: {
                 <Avatar bot={props.bot} size="small" />
                 <strong>{props.bot.name}</strong>
                 <time>{timestamp(props.message.createdAt, language())}</time>
+                <Show when={isSpeakingThis()}>
+                  <span class={['msg-speaking-badge', { 'is-paused': isPausedThis() }]} role="status">
+                    <span class="msg-speaking-dot" aria-hidden="true" />
+                    <span>
+                      {isPausedThis() ? t('desktop.bots.readingAloudPaused') : t('desktop.bots.readingAloud')}
+                    </span>
+                  </span>
+                </Show>
                 <Show when={assistantCollapsible()}>
                   <button type="button" class="assistant-fold-pill" onClick={() => setAssistantFolded(true)}>
                     <Icon name="up" size="xs" />
@@ -473,6 +487,7 @@ export function MessageItem(props: {
                 <div class="message-bubble">
                   <MarkdownContent
                     text={props.message.text}
+                    scopeKey={props.message.id}
                     disabled={props.archived || props.busy}
                     onA2uiAction={(act, summary, blockId) =>
                       props.onA2uiAction?.(props.message.id, act, summary, blockId)
@@ -509,6 +524,15 @@ export function MessageItem(props: {
                         blocks: summary().codeBlockCount,
                       })
                     : t('common.longMsg.foldedMeta', { chars: summary().charCount.toLocaleString() })}
+                  <Show when={isSpeakingThis()}>
+                    {' · '}
+                    <span class={['msg-speaking-badge', { 'is-paused': isPausedThis() }]} role="status">
+                      <span class="msg-speaking-dot" aria-hidden="true" />
+                      <span>
+                        {isPausedThis() ? t('desktop.bots.readingAloudPaused') : t('desktop.bots.readingAloud')}
+                      </span>
+                    </span>
+                  </Show>
                 </span>
               </div>
               <button
@@ -586,6 +610,7 @@ export function MessageItem(props: {
                 ) : (
                   <A2uiCard
                     block={block}
+                    scopeKey={props.message.id}
                     disabled={props.archived || props.busy}
                     onAction={(act, summary, blockId) => props.onA2uiAction?.(props.message.id, act, summary, blockId)}
                   />
@@ -633,6 +658,18 @@ export function MessageItem(props: {
               <Icon name="refresh" size="md" />
             </button>
           </Show>
+          <Show when={isSpeakingThis()}>
+            <button
+              type="button"
+              class="msg-speaking-stop-btn"
+              title={t('desktop.bots.stopReadingAloud')}
+              aria-label={t('desktop.bots.stopReadingAloud')}
+              onClick={() => stopSpeechTts()}
+            >
+              <Icon name="stop" size="xs" />
+              <span>{t('desktop.bots.stopReadingAloud')}</span>
+            </button>
+          </Show>
           <Show when={hasBotOverflow()}>
             <div ref={moreWrapRef} class="msg-more-wrap">
               <button
@@ -647,23 +684,23 @@ export function MessageItem(props: {
               </button>
               <Show when={moreOpen()}>
                 <div role="menu" class="action-popover msg-more-menu">
-                  <Show when={isSpeechTtsSupported() && props.message.text.trim()}>
+                  <Show when={canReadAloud()}>
                     <button
                       type="button"
                       role="menuitem"
                       class="nav-link"
-                      aria-pressed={useSpeakingMessageId()() === props.message.id ? 'true' : 'false'}
+                      aria-pressed={isSpeakingThis() ? 'true' : 'false'}
                       onClick={() => {
                         setMoreOpen(false);
-                        toggleSpeakMessage(props.message.id, props.message.text);
+                        toggleSpeakMessage(props.message.id, props.message.text, {
+                          botId: props.bot.id,
+                          botName: props.bot.name,
+                          sessionId: props.sessionId,
+                        });
                       }}
                     >
-                      <Icon name={useSpeakingMessageId()() === props.message.id ? 'stop' : 'volume'} size="sm" />
-                      <span>
-                        {useSpeakingMessageId()() === props.message.id
-                          ? t('desktop.bots.stopReadingAloud')
-                          : t('desktop.bots.readAloud')}
-                      </span>
+                      <Icon name={isSpeakingThis() ? 'stop' : 'volume'} size="sm" />
+                      <span>{isSpeakingThis() ? t('desktop.bots.stopReadingAloud') : t('desktop.bots.readAloud')}</span>
                     </button>
                   </Show>
                   <Show when={props.onSideQuestion}>

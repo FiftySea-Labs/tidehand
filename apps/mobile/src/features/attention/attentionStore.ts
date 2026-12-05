@@ -21,14 +21,339 @@ export interface MobileAttentionItem {
 export interface A2uiSurfaceActionInput {
   blockId?: string;
   surfaceId?: string;
+  sourceComponentId?: string;
   actionName?: string;
   actionId?: string;
   runId?: string;
   messageId?: string;
+  botId?: string;
+  sessionId?: string;
+  groupChatId?: string;
+  groupSessionId?: string;
   values?: Record<string, unknown>;
   payload?: Record<string, unknown>;
   summary?: string;
   requestId?: string;
+}
+
+export interface MobileA2uiOption {
+  value: string;
+  label: string;
+}
+
+export interface MobileA2uiField {
+  id: string;
+  kind: 'single_select' | 'multi_select' | 'text' | 'textarea' | 'number' | 'toggle' | 'date';
+  label: string;
+  placeholder?: string;
+  required?: boolean;
+  options?: MobileA2uiOption[];
+}
+
+export interface MobileA2uiAction {
+  name: string;
+  label: string;
+  sourceComponentId: string;
+  style: 'primary' | 'secondary' | 'danger';
+  validates: boolean;
+}
+
+export interface MobileA2uiCardSpec {
+  surfaceId: string;
+  title: string;
+  description: string;
+  fields: MobileA2uiField[];
+  actions: MobileA2uiAction[];
+  initialValues: Record<string, unknown>;
+  isStructured: boolean;
+}
+
+/**
+ * Formats a mobile A2UI submission into the structured `[A2UI Action]` message
+ * matching Desktop so BOT and Group sessions process it identically.
+ */
+export function formatMobileA2uiActionMessage(input: A2uiSurfaceActionInput): string {
+  const actionName = input.actionName ?? input.actionId ?? 'submit';
+  const context = input.values ?? input.payload ?? {};
+  const summary =
+    input.summary?.trim() ||
+    (() => {
+      const entries = Object.entries(context)
+        .filter(([, v]) => v !== undefined && v !== null && v !== '' && !(Array.isArray(v) && v.length === 0))
+        .slice(0, 6)
+        .map(([k, v]) => `${k}=${Array.isArray(v) ? v.join(', ') : typeof v === 'string' ? v : JSON.stringify(v)}`);
+      return entries.length ? `${actionName} (${entries.join(', ')})` : actionName;
+    })();
+  const actionObj = {
+    name: actionName,
+    surfaceId: input.surfaceId ?? input.blockId ?? 'surface-1',
+    sourceComponentId: input.sourceComponentId ?? actionName,
+    timestamp: new Date().toISOString(),
+    context,
+  };
+  return `[A2UI Action] ${summary}\n\`\`\`json\n${JSON.stringify(actionObj, null, 2)}\n\`\`\``;
+}
+
+function resolveA2uiString(raw: unknown, dataFields: Record<string, unknown>): string {
+  if (typeof raw === 'string') return raw;
+  if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+    const obj = raw as Record<string, unknown>;
+    if (typeof obj.literalString === 'string') return obj.literalString;
+    if (typeof obj.path === 'string' && obj.path.startsWith('/fields/')) {
+      const key = obj.path.slice('/fields/'.length);
+      const val = dataFields[key];
+      if (typeof val === 'string') return val;
+    }
+  }
+  return '';
+}
+
+function extractFieldId(spec: unknown, fallbackId: string): string {
+  if (spec && typeof spec === 'object' && !Array.isArray(spec)) {
+    const path = (spec as Record<string, unknown>).path;
+    if (typeof path === 'string' && path.startsWith('/fields/')) {
+      const key = path.slice('/fields/'.length).trim();
+      if (key) return key;
+    }
+  }
+  return fallbackId;
+}
+
+/**
+ * Extracts a renderable form specification from either an A2UI v0.9/v0.8 `messages`
+ * surface block (produced by `render_interactive_card`) or a legacy flat `{ options, actions }` block.
+ */
+export function extractMobileA2uiCardSpec(
+  block: Record<string, unknown>,
+  fallbackSubmitLabel: string,
+): MobileA2uiCardSpec {
+  const defaultTitle = typeof block.title === 'string' && block.title.trim() ? block.title.trim() : 'Interactive card';
+  const defaultSurfaceId =
+    typeof block.surfaceId === 'string' && block.surfaceId.trim()
+      ? block.surfaceId.trim()
+      : typeof block.id === 'string' && block.id.trim()
+        ? block.id.trim()
+        : 'surface-1';
+
+  const rawMessages = Array.isArray(block.messages) ? block.messages : [];
+  if (rawMessages.length > 0) {
+    let surfaceId = defaultSurfaceId;
+    let title = defaultTitle;
+    const componentsById = new Map<string, { id: string; type: string; props: Record<string, unknown> }>();
+    const dataFields: Record<string, unknown> = {};
+
+    for (const rawMsg of rawMessages) {
+      if (!rawMsg || typeof rawMsg !== 'object' || Array.isArray(rawMsg)) continue;
+      const msg = rawMsg as Record<string, unknown>;
+      if (msg.createSurface && typeof msg.createSurface === 'object') {
+        const cs = msg.createSurface as Record<string, unknown>;
+        if (typeof cs.surfaceId === 'string' && cs.surfaceId.trim()) surfaceId = cs.surfaceId.trim();
+        if (typeof cs.title === 'string' && cs.title.trim()) title = cs.title.trim();
+      }
+      const compEnv = (msg.updateComponents ?? msg.surfaceUpdate) as Record<string, unknown> | undefined;
+      if (compEnv && typeof compEnv === 'object' && Array.isArray(compEnv.components)) {
+        if (typeof compEnv.surfaceId === 'string' && compEnv.surfaceId.trim()) surfaceId = compEnv.surfaceId.trim();
+        for (const rawComp of compEnv.components) {
+          if (!rawComp || typeof rawComp !== 'object' || Array.isArray(rawComp)) continue;
+          const c = rawComp as Record<string, unknown>;
+          const id = typeof c.id === 'string' ? c.id : '';
+          if (!id) continue;
+          if (typeof c.component === 'string') {
+            const { id: _id, component: _comp, ...rest } = c;
+            componentsById.set(id, { id, type: c.component, props: rest });
+          } else if (c.component && typeof c.component === 'object' && !Array.isArray(c.component)) {
+            const entries = Object.entries(c.component as Record<string, unknown>);
+            if (entries.length > 0) {
+              const [type, inner] = entries[0]!;
+              componentsById.set(id, {
+                id,
+                type,
+                props:
+                  inner && typeof inner === 'object' && !Array.isArray(inner) ? (inner as Record<string, unknown>) : {},
+              });
+            }
+          }
+        }
+      }
+      const dataEnv = (msg.updateDataModel ?? msg.dataModelUpdate) as Record<string, unknown> | undefined;
+      if (dataEnv && typeof dataEnv === 'object') {
+        const path = typeof dataEnv.path === 'string' ? dataEnv.path : '/';
+        if (path === '/fields' && dataEnv.value && typeof dataEnv.value === 'object' && !Array.isArray(dataEnv.value)) {
+          Object.assign(dataFields, dataEnv.value as Record<string, unknown>);
+        } else if (path.startsWith('/fields/')) {
+          const key = path.slice('/fields/'.length);
+          if (key) dataFields[key] = dataEnv.value;
+        } else if (dataEnv.value && typeof dataEnv.value === 'object' && !Array.isArray(dataEnv.value)) {
+          const valObj = dataEnv.value as Record<string, unknown>;
+          if (valObj.fields && typeof valObj.fields === 'object' && !Array.isArray(valObj.fields)) {
+            Object.assign(dataFields, valObj.fields as Record<string, unknown>);
+          }
+        }
+      }
+    }
+
+    const descriptionParts: string[] = [];
+    const fields: MobileA2uiField[] = [];
+    const actions: MobileA2uiAction[] = [];
+
+    for (const node of componentsById.values()) {
+      const p = node.props;
+      if (node.type === 'Text') {
+        const text = resolveA2uiString(p.text ?? p.value, dataFields).trim();
+        if (text) descriptionParts.push(text);
+      } else if (node.type === 'ChoicePicker' || node.type === 'MultipleChoice') {
+        const fieldId = extractFieldId(p.selections ?? p.value, node.id);
+        const label = resolveA2uiString(p.label, dataFields) || fieldId;
+        const rawOpts = Array.isArray(p.options) ? p.options : [];
+        const options: MobileA2uiOption[] = rawOpts
+          .map((opt) => {
+            if (typeof opt === 'string') return { value: opt, label: opt };
+            if (opt && typeof opt === 'object' && !Array.isArray(opt)) {
+              const o = opt as Record<string, unknown>;
+              const value = typeof o.value === 'string' ? o.value : resolveA2uiString(o.label, dataFields);
+              const optLabel = resolveA2uiString(o.label, dataFields) || value;
+              if (value) return { value, label: optLabel };
+            }
+            return null;
+          })
+          .filter((item): item is MobileA2uiOption => Boolean(item));
+        const isMulti =
+          p.variant === 'multipleSelection' ||
+          (typeof p.maxAllowedSelections === 'number' && p.maxAllowedSelections > 1);
+        fields.push({
+          id: fieldId,
+          kind: isMulti ? 'multi_select' : 'single_select',
+          label,
+          required: p.required === true,
+          options,
+        });
+      } else if (node.type === 'TextField') {
+        const fieldId = extractFieldId(p.text ?? p.value, node.id);
+        const label = resolveA2uiString(p.label, dataFields) || fieldId;
+        const placeholder = resolveA2uiString(p.placeholder, dataFields) || undefined;
+        const kind: MobileA2uiField['kind'] =
+          p.textFieldType === 'longText' || p.multiline === true
+            ? 'textarea'
+            : p.textFieldType === 'number'
+              ? 'number'
+              : 'text';
+        fields.push({ id: fieldId, kind, label, placeholder, required: p.required === true });
+      } else if (node.type === 'CheckBox') {
+        const fieldId = extractFieldId(p.value, node.id);
+        const label = resolveA2uiString(p.label, dataFields) || fieldId;
+        fields.push({ id: fieldId, kind: 'toggle', label });
+      } else if (node.type === 'DateTimeInput') {
+        const fieldId = extractFieldId(p.value, node.id);
+        const label = resolveA2uiString(p.label, dataFields) || fieldId;
+        fields.push({ id: fieldId, kind: 'date', label, required: p.required === true });
+      } else if (node.type === 'Button') {
+        const rawAction =
+          p.action && typeof p.action === 'object' && !Array.isArray(p.action)
+            ? (p.action as Record<string, unknown>)
+            : undefined;
+        const actionName =
+          typeof rawAction?.name === 'string' && rawAction.name.trim()
+            ? rawAction.name.trim()
+            : typeof p.action === 'string' && p.action.trim()
+              ? p.action.trim()
+              : node.id;
+        const label = resolveA2uiString(p.label ?? p.text, dataFields) || actionName;
+        const style: MobileA2uiAction['style'] =
+          p.variant === 'danger' ? 'danger' : p.primary === true || p.variant === 'primary' ? 'primary' : 'secondary';
+        actions.push({
+          name: actionName,
+          label,
+          sourceComponentId: node.id,
+          style,
+          validates: p.validates === true,
+        });
+      }
+    }
+
+    if (descriptionParts.length > 0 || fields.length > 0 || actions.length > 0) {
+      const initialValues: Record<string, unknown> = { ...dataFields };
+      const submittedValues = (block.submittedAction as { values?: unknown } | undefined)?.values;
+      if (submittedValues && typeof submittedValues === 'object' && !Array.isArray(submittedValues)) {
+        Object.assign(initialValues, submittedValues as Record<string, unknown>);
+      }
+      return {
+        surfaceId,
+        title,
+        description: descriptionParts.join('\n'),
+        fields,
+        actions:
+          actions.length > 0
+            ? actions
+            : [
+                {
+                  name: 'submit',
+                  label: fallbackSubmitLabel,
+                  sourceComponentId: 'submit',
+                  style: 'primary',
+                  validates: true,
+                },
+              ],
+        initialValues,
+        isStructured: true,
+      };
+    }
+  }
+
+  // Legacy flat block fallback (`{ description, options, actions, allowTextInput }`).
+  const description =
+    typeof block.description === 'string' ? block.description : typeof block.text === 'string' ? block.text : '';
+  const options: MobileA2uiOption[] = Array.isArray(block.options)
+    ? block.options
+        .map((o) => {
+          const val = typeof o === 'string' ? o : String((o as { label?: unknown })?.label ?? '');
+          return val ? { value: val, label: val } : null;
+        })
+        .filter((item): item is MobileA2uiOption => Boolean(item))
+    : [];
+  const fields: MobileA2uiField[] = [];
+  if (options.length > 0) {
+    fields.push({ id: 'choice', kind: 'single_select', label: '', options });
+  }
+  if (block.allowTextInput !== false) {
+    fields.push({ id: 'text', kind: 'text', label: '' });
+  }
+  const actions: MobileA2uiAction[] = Array.isArray(block.actions)
+    ? block.actions.map((a, idx) => {
+        const name =
+          typeof a === 'string'
+            ? a
+            : String((a as { name?: unknown; id?: unknown })?.name ?? (a as { id?: unknown })?.id ?? 'submit');
+        const label =
+          typeof a === 'string'
+            ? a
+            : String((a as { label?: unknown })?.label ?? (a as { name?: unknown })?.name ?? fallbackSubmitLabel);
+        return {
+          name,
+          label,
+          sourceComponentId: name,
+          style: idx === 0 ? 'primary' : 'secondary',
+          validates: false,
+        };
+      })
+    : [
+        {
+          name: 'submit',
+          label: fallbackSubmitLabel,
+          sourceComponentId: 'submit',
+          style: 'primary',
+          validates: false,
+        },
+      ];
+
+  return {
+    surfaceId: defaultSurfaceId,
+    title: defaultTitle,
+    description,
+    fields,
+    actions,
+    initialValues: {},
+    isStructured: false,
+  };
 }
 
 const HIGH_RISK_RE =
@@ -212,13 +537,26 @@ export function createAttentionController(
       const blockId = input.blockId ?? input.surfaceId ?? '';
       const actionName = input.actionName ?? input.actionId ?? 'submit';
       const values = input.values ?? input.payload;
-      return client.invoke('mcpApps.recordA2uiAction', {
+      return client.invoke<{
+        runId?: string;
+        messageId?: string;
+        botId?: string;
+        sessionId?: string;
+        groupChatId?: string;
+        groupSessionId?: string;
+        blockId?: string;
+        actionName?: string;
+      }>('mcpApps.recordA2uiAction', {
         blockId,
         actionName,
         ...(input.surfaceId ? { surfaceId: input.surfaceId } : {}),
         ...(input.actionId ? { actionId: input.actionId } : {}),
         ...(input.runId ? { runId: input.runId } : {}),
         ...(input.messageId ? { messageId: input.messageId } : {}),
+        ...(input.botId ? { botId: input.botId } : {}),
+        ...(input.sessionId ? { sessionId: input.sessionId } : {}),
+        ...(input.groupChatId ? { groupChatId: input.groupChatId } : {}),
+        ...(input.groupSessionId ? { groupSessionId: input.groupSessionId } : {}),
         ...(values ? { values, payload: values } : {}),
         ...(input.summary ? { summary: input.summary } : {}),
         requestId: input.requestId ?? makeId(),

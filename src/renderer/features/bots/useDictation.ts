@@ -6,6 +6,7 @@ import {
   type DictationTranscribeResult,
 } from '../../../shared/dictation';
 import { invoke } from '../../app/host';
+import { stopSpeechTts } from './useSpeechTts';
 
 const WORKLET_PROCESSOR_NAME = 'tidehand-pcm-capture';
 const WORKLET_SOURCE = `
@@ -174,6 +175,7 @@ export function createDictationController(options: {
 
   async function start() {
     if (options.disabled() || recording() || transcribing()) return;
+    stopSpeechTts();
     setErrorCode(undefined);
     try {
       const perm = await invoke<{ micPermission: string }>('dictation.requestMicPermission').catch(() => ({

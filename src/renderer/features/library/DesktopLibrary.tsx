@@ -1,4 +1,4 @@
-import { createEffect, createMemo, createSignal, For, onCleanup, Show } from 'solid-js';
+import { createEffect, createMemo, createSignal, For, Show } from 'solid-js';
 import {
   LIBRARY_CATEGORIES,
   type LibraryCategory,
@@ -71,7 +71,7 @@ export function DesktopLibrary(props: { itemId?: string; bots: readonly Bot[] })
     () => query(),
     (raw) => {
       const timer = setTimeout(() => setDebouncedQuery(raw.trim()), 180);
-      onCleanup(() => clearTimeout(timer));
+      return () => clearTimeout(timer);
     },
   );
 

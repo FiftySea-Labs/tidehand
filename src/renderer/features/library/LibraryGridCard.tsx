@@ -1,4 +1,5 @@
 import { createEffect, createSignal, For, Match, Show, Switch } from 'solid-js';
+import { createKeyedEffect } from '../../ui/reactivity';
 import type { LibraryItem, LibraryPreviewPayload } from '../../../shared/library';
 import { invoke } from '../../app/host';
 import { Icon } from '../../ui/icons';
@@ -155,7 +156,7 @@ export function LibraryGridCard(props: { item: LibraryItem; selected: boolean; o
   const [imgLoaded, setImgLoaded] = createSignal(false);
 
   // Lazy-trigger preview loading when card enters (or nears) the scroll viewport.
-  createEffect(
+  createKeyedEffect(
     () => props.item.id,
     () => {
       const el = cardRef;
@@ -175,6 +176,7 @@ export function LibraryGridCard(props: { item: LibraryItem; selected: boolean; o
       observer.observe(el);
       return () => observer.disconnect();
     },
+    { skipInitial: false },
   );
 
   createEffect(

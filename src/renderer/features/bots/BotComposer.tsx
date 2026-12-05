@@ -51,7 +51,9 @@ import { loadMentionRecency, recordMentionUsage } from './mention-recency';
 import { PermissionPolicyPill } from './PermissionPolicyPill';
 import { formatQueuedRunPreview } from './queued-run-utils';
 import { UnifiedMentionPalette } from './UnifiedMentionPalette';
+import { SpeechTtsBar } from './SpeechTtsBar';
 import { createDictationController } from './useDictation';
+import { registerInlineSpeechHost, useSpeechTtsState } from './useSpeechTts';
 import type {
   AttachmentMeta,
   Bot,
@@ -117,6 +119,7 @@ export function BotComposer(props: {
   onPreviewAttachment: (attachment: AttachmentMeta) => void;
   onNotice?: (text: string) => void;
   inputRef: (el: HTMLElement) => void;
+  showSpeechCollar?: boolean;
   pending: boolean;
   error?: unknown;
 }) {
@@ -265,10 +268,10 @@ export function BotComposer(props: {
             if (!cancelled) setCatalogLoading(false);
           });
       }, delay);
-      onCleanup(() => {
+      return () => {
         cancelled = true;
         clearTimeout(timer);
-      });
+      };
     },
   );
 
@@ -983,13 +986,24 @@ export function BotComposer(props: {
     primaryMode() === 'stop'
       ? props.activeRun?.status === 'cancelling'
       : !hasPayload() || props.pending || uploading() || disabled();
-  const hasDockedCollar = () => props.queuedRuns.length > 0 || Boolean(props.replyTo);
+  const speechState = useSpeechTtsState();
+  const speechCollarEnabled = () => props.showSpeechCollar !== false;
+  const speechActive = () =>
+    speechCollarEnabled() && speechState().status !== 'idle' && Boolean(speechState().messageId);
+  createEffect(speechCollarEnabled, (enabled) => {
+    if (!enabled) return;
+    return registerInlineSpeechHost();
+  });
+  const hasDockedCollar = () => speechActive() || props.queuedRuns.length > 0 || Boolean(props.replyTo);
 
   return (
     <div class="composer-wrap">
       <div class={['composer-anchor', { 'has-collar': hasDockedCollar() }]}>
         <Show when={hasDockedCollar()}>
           <div class="composer-collar-stack">
+            <Show when={speechCollarEnabled()}>
+              <SpeechTtsBar variant="collar" />
+            </Show>
             <Show when={props.queuedRuns.length > 0}>
               <div class="queue-strip" role="region" aria-label={t('desktop.bots.queuedMessages')}>
                 <div class="queue-strip-head">

@@ -1,5 +1,6 @@
 import { resolveEntityAvatarState, resolveFlowAvatar, type EntityAvatarConfig } from '@tidehand/avatar-kit';
 import { createEffect, createMemo, createSignal, createUniqueId, For, Show } from 'solid-js';
+import { createKeyedEffect } from '../../ui/reactivity';
 import {
   makeEdgeId,
   resolveFlowGraph,
@@ -110,7 +111,7 @@ export function FlowPage(props: {
   const [viewedRunId, setViewedRunId] = createSignal<string | undefined>(props.runId);
   const [selectedStepId, setSelectedStepId] = createSignal<string | undefined>();
   const [inspectorSubpage, setInspectorSubpage] = createSignal<FlowInspectorSubpage>('none');
-  createEffect(
+  createKeyedEffect(
     () => props.flow.id,
     () => {
       setSelectedStepId(undefined);
@@ -164,7 +165,7 @@ export function FlowPage(props: {
     const err = retroQuery.error() as { code?: string } | undefined;
     return err?.code === 'ACL_FORBIDDEN';
   };
-  createEffect(
+  createKeyedEffect(
     () => props.flow.id,
     () => {
       setRetroExpanded(false);
@@ -194,7 +195,7 @@ export function FlowPage(props: {
   const history = createHostQuery<Run[]>('flows.history', () => ({ flowId: props.flow.id }), true);
   const activeRunId = () => viewedRunId() ?? props.runId;
   const fromHistory = () => history.data()?.find((item) => item.id === activeRunId());
-  const targetRunId = () => activeRunId() ?? history.data()?.[0]?.id;
+  const targetRunId = createMemo(() => activeRunId() ?? history.data()?.[0]?.id);
   const requested = createHostQuery<Run>(
     'runs.get',
     () => (targetRunId() ? { runId: targetRunId() } : undefined),

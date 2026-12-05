@@ -1,5 +1,6 @@
 import type { AvatarLiveState, EntityAvatarConfig } from '@tidehand/avatar-kit';
-import { createEffect, createSignal, Show } from 'solid-js';
+import { createSignal, Show } from 'solid-js';
+import { createKeyedEffect } from '../../ui/reactivity';
 import { consumeOpenInspectorFiles } from '../library/library-helpers';
 import type { ExecutorPermissionPolicy, ModelSelection } from '../../../shared/host';
 import { createHostAction, createHostQuery, invoke, refreshHostViews } from '../../app/host';
@@ -46,7 +47,7 @@ export function BotInspector(props: {
     props.onSubpageChange?.(next);
   };
 
-  createEffect(
+  createKeyedEffect(
     () => props.bot.id,
     (botId) => {
       setLocalSubpage('none');
@@ -54,6 +55,7 @@ export function BotInspector(props: {
         setTab('files');
       }
     },
+    { skipInitial: false },
   );
   const memories = createHostQuery<Memory[]>(
     'memory.list',

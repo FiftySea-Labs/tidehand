@@ -1,5 +1,6 @@
 import type { AvatarLiveState, EntityAvatarConfig } from '@tidehand/avatar-kit';
-import { createEffect, createMemo, createSignal, For, Match, onCleanup, Show, Switch } from 'solid-js';
+import { createMemo, createSignal, For, Match, onCleanup, Show, Switch } from 'solid-js';
+import { createKeyedEffect } from '../../ui/reactivity';
 import {
   detectLoopEdges,
   type FlowBranch,
@@ -99,7 +100,7 @@ export function FlowInspector(props: {
   const [guardPathDraft, setGuardPathDraft] = createSignal(props.flow.preRunGuard?.path ?? '');
   const action = createHostAction();
 
-  createEffect(
+  createKeyedEffect(
     () => props.flow.id,
     () => {
       setLocalSubpage('none');
@@ -108,19 +109,20 @@ export function FlowInspector(props: {
     },
   );
 
-  createEffect(
+  createKeyedEffect(
     () => props.flow.preRunGuard?.path ?? '',
     (next) => {
       setGuardPathDraft(next);
     },
   );
 
-  createEffect(
+  createKeyedEffect(
     () => props.flow.goal,
     () => {
       setGoalExpanded(false);
       queueMicrotask(measureGoalOverflow);
     },
+    { skipInitial: false },
   );
 
   const selectedStep = createMemo(() =>

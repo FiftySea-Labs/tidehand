@@ -1,4 +1,5 @@
-import { createEffect, createSignal, Show } from 'solid-js';
+import { createSignal, Show } from 'solid-js';
+import { createKeyedEffect } from '../../ui/reactivity';
 import type { AttachmentMeta, ObjectRef } from '../../../shared/host';
 import { summarizeAnnotationRegions, type ImageAnnotationItem } from '../../../shared/image-annotation';
 import { createHostQuery, invoke } from '../../app/host';
@@ -56,7 +57,7 @@ export function AttachmentPreviewModal(props: {
   const [burning, setBurning] = createSignal(false);
   const [annotateError, setAnnotateError] = createSignal<string>();
 
-  createEffect(
+  createKeyedEffect(
     () => props.attachment?.id,
     () => {
       setAnnotating(Boolean(props.initialAnnotate));

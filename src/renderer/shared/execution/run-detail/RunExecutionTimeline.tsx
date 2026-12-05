@@ -118,10 +118,13 @@ export function RunExecutionTimeline(props: {
   const [copiedKey, setCopiedKey] = createSignal<string>();
   let containerRef: HTMLElement | undefined;
 
+  const runId = createMemo(() => props.run.id);
   const declared = () => props.declaredSteps ?? [];
-  const runtimeSteps = () => props.run.steps ?? [];
+  const runtimeSteps = createMemo(() => props.run.steps ?? []);
   const reasoning = () => props.run.reasoning?.trim() ?? '';
   const childRuns = () => props.children ?? [];
+  let autoExpandedFailed = false;
+  let hasManualToggle = false;
 
   // Merge tool steps with any historical receipts not already covered by `run.steps`.
   const unifiedToolSteps = createMemo(() => {
@@ -130,6 +133,7 @@ export function RunExecutionTimeline(props: {
     const extras: RunStep[] = [];
     for (const receipt of props.receipts ?? []) {
       if (coveredIds.has(receipt.id)) continue;
+      coveredIds.add(receipt.id);
       extras.push({
         id: receipt.id,
         kind: 'tool',
@@ -151,37 +155,55 @@ export function RunExecutionTimeline(props: {
     return [...steps, ...extras];
   });
 
-  // Auto-expand the first failing step when viewing a failed run or when explicitly focused.
+  // Reset local disclosure state only when switching runs, not on live same-run updates.
+  createEffect(runId, (nextRunId, prevRunId) => {
+    if (nextRunId === prevRunId) return;
+    autoExpandedFailed = false;
+    hasManualToggle = false;
+    setViewMode('steps');
+    setFullOutputKeys({});
+    setReasoningOpen(false);
+    setExpandedKeys({});
+  });
+
+  // Auto-expand the first failing step once per run when failure details become available
+  // (supporting immediate failures, delayed remote `runs.get` steps, and running -> failed transitions)
+  // without overriding manual expand/collapse toggles already made by the user.
   createEffect(
-    () => props.run.id,
     () => {
-      setViewMode('steps');
-      setFullOutputKeys({});
-      setReasoningOpen(false);
-      const initial: Record<string, boolean> = {};
-      if (isFailedRunStatus(props.run.status)) {
-        const failedDeclared = declared().find((s) => props.stepResults?.[s.id]?.status === 'failed');
-        if (failedDeclared) initial[`declared:${failedDeclared.id}`] = true;
-        const failedStep = unifiedToolSteps().find((s) => s.status === 'failed' || s.status === 'unknown');
-        if (failedStep) initial[`step:${failedStep.id}`] = true;
-      }
-      setExpandedKeys(initial);
+      if (!isFailedRunStatus(props.run.status)) return undefined;
+      const failedDeclared = declared().find((s) => props.stepResults?.[s.id]?.status === 'failed');
+      const failedStep = unifiedToolSteps().find((s) => s.status === 'failed' || s.status === 'unknown');
+      return {
+        runId: runId(),
+        declaredKey: failedDeclared ? `declared:${failedDeclared.id}` : undefined,
+        stepKey: failedStep ? `step:${failedStep.id}` : undefined,
+      };
+    },
+    (failed) => {
+      if (!failed || autoExpandedFailed || hasManualToggle) return;
+      if (!failed.declaredKey && !failed.stepKey) return;
+      autoExpandedFailed = true;
+      setExpandedKeys((prev) => ({
+        ...prev,
+        ...(failed.declaredKey ? { [failed.declaredKey]: true } : {}),
+        ...(failed.stepKey ? { [failed.stepKey]: true } : {}),
+      }));
     },
   );
 
   // React to explicit locate-step clicks from Failure Diagnosis banner or Waterfall lanes.
-  createEffect(
-    () => props.focusAnchor,
-    (anchor) => {
-      if (!anchor) return;
-      setViewMode('steps');
-      setExpandedKeys((prev) => ({ ...prev, [anchor.key]: true }));
-      queueMicrotask(() => {
-        const el = containerRef?.querySelector(`[data-step-anchor="${CSS.escape(anchor.key)}"]`);
-        el?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-      });
-    },
-  );
+  const focusAnchor = createMemo(() => props.focusAnchor);
+  createEffect(focusAnchor, (anchor, prevAnchor) => {
+    if (!anchor || anchor === prevAnchor) return;
+    hasManualToggle = true;
+    setViewMode('steps');
+    setExpandedKeys((prev) => ({ ...prev, [anchor.key]: true }));
+    queueMicrotask(() => {
+      const el = containerRef?.querySelector(`[data-step-anchor="${CSS.escape(anchor.key)}"]`);
+      el?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    });
+  });
 
   const hasWaterfallData = createMemo(
     () =>
@@ -232,6 +254,7 @@ export function RunExecutionTimeline(props: {
   const isFailed = () => isFailedRunStatus(props.run.status);
 
   function toggleRow(key: string) {
+    hasManualToggle = true;
     setExpandedKeys((prev) => ({ ...prev, [key]: !prev[key] }));
   }
 
@@ -250,6 +273,7 @@ export function RunExecutionTimeline(props: {
 
   function handleSelectWaterfallStep(stepId: string) {
     const key = `step:${stepId}`;
+    hasManualToggle = true;
     setViewMode('steps');
     setExpandedKeys((prev) => ({ ...prev, [key]: true }));
     queueMicrotask(() => {
@@ -343,10 +367,10 @@ export function RunExecutionTimeline(props: {
                   {/* 2. Declared Flow DAG Steps (with per-step output, branch, cache, typed answer & quick debug) */}
                   <Show when={declared().length > 0}>
                     <div class="run-step-group">
-                      <For each={declared()}>
+                      <For each={declared()} keyed={(item) => item.id}>
                         {(item, index) => {
-                          const anchorKey = () => `declared:${item.id}`;
-                          const outcome = () => props.stepResults?.[item.id];
+                          const anchorKey = () => `declared:${item().id}`;
+                          const outcome = () => props.stepResults?.[item().id];
                           const state = () => {
                             if (outcome()?.status) return outcome()!.status;
                             if (props.run.status === 'succeeded') return 'succeeded';
@@ -357,7 +381,7 @@ export function RunExecutionTimeline(props: {
                           const isStepRunning = () => state() === 'running' || state() === 'waiting_approval';
                           const isStepSkipped = () => state() === 'skipped' || state() === 'pending';
                           const expanded = () => Boolean(expandedKeys()[anchorKey()]);
-                          const stepTitle = () => item.title?.trim() || item.instruction.trim();
+                          const stepTitle = () => item().title?.trim() || item().instruction.trim();
                           const stepDur = () =>
                             formatCompactDuration(outcome()?.startedAt, outcome()?.endedAt, outcome()?.durationMs);
                           const hasDetail = () =>
@@ -365,9 +389,9 @@ export function RunExecutionTimeline(props: {
                               outcome()?.output?.trim() ||
                                 outcome()?.error ||
                                 (outcome()?.typedAnswer && Object.keys(outcome()!.typedAnswer!).length > 0) ||
-                                (item.title &&
-                                  item.instruction.trim() &&
-                                  item.title.trim() !== item.instruction.trim()),
+                                (item().title &&
+                                  item().instruction.trim() &&
+                                  item().title!.trim() !== item().instruction.trim()),
                             );
                           const outputText = () => outcome()?.output?.trim() ?? '';
                           const isLongOutput = () => outputText().length > 900;
@@ -404,7 +428,7 @@ export function RunExecutionTimeline(props: {
                                     ]}
                                   />
                                   <span class="run-step-kind-icon">
-                                    <Icon name={stepKindIcon(item.kind)} />
+                                    <Icon name={stepKindIcon(item().kind)} />
                                   </span>
                                   <span class="run-step-title">
                                     {index() + 1}. {stepTitle()}
@@ -426,7 +450,7 @@ export function RunExecutionTimeline(props: {
                                       {t('desktop.operations.iterationRound', { count: outcome()!.iteration! })}
                                     </span>
                                   </Show>
-                                  <Show when={!item.required}>
+                                  <Show when={!item().required}>
                                     <span class="run-step-badge">{t('common.state.optional')}</span>
                                   </Show>
                                 </span>
@@ -449,12 +473,12 @@ export function RunExecutionTimeline(props: {
                                 <div class="run-step-detail">
                                   <Show
                                     when={
-                                      item.title &&
-                                      item.instruction.trim() &&
-                                      item.title.trim() !== item.instruction.trim()
+                                      item().title &&
+                                      item().instruction.trim() &&
+                                      item().title!.trim() !== item().instruction.trim()
                                     }
                                   >
-                                    <p class="run-step-instruction muted">{item.instruction}</p>
+                                    <p class="run-step-instruction muted">{item().instruction}</p>
                                   </Show>
 
                                   <Show when={outcome()?.error}>
@@ -547,7 +571,7 @@ export function RunExecutionTimeline(props: {
                                         <button
                                           type="button"
                                           class="run-step-action-pill"
-                                          onClick={() => props.onRunFromStep?.(item.id)}
+                                          onClick={() => props.onRunFromStep?.(item().id)}
                                         >
                                           <Icon name="play" />
                                           <span>{t('desktop.operations.runFromHere')}</span>
@@ -557,7 +581,7 @@ export function RunExecutionTimeline(props: {
                                         <button
                                           type="button"
                                           class="run-step-action-pill"
-                                          onClick={() => props.onRunSoloStep?.(item.id)}
+                                          onClick={() => props.onRunSoloStep?.(item().id)}
                                         >
                                           <span>{t('desktop.operations.runSoloStep')}</span>
                                         </button>
@@ -576,16 +600,16 @@ export function RunExecutionTimeline(props: {
                   {/* 3. Unified Tool & Memory Calls (deduplicated Run.steps + tools.receipts) */}
                   <Show when={unifiedToolSteps().length > 0}>
                     <div class="run-step-group">
-                      <For each={unifiedToolSteps()}>
+                      <For each={unifiedToolSteps()} keyed={(step) => step.id}>
                         {(step) => {
-                          const anchorKey = () => `step:${step.id}`;
+                          const anchorKey = () => `step:${step().id}`;
                           const expanded = () => Boolean(expandedKeys()[anchorKey()]);
-                          const isStepFailed = () => step.status === 'failed' || step.status === 'unknown';
-                          const isStepRunning = () => step.status === 'running';
-                          const stepDur = () => formatCompactDuration(step.startedAt, step.endedAt);
-                          const inputText = () => step.inputPreview || step.summary || '';
-                          const outputText = () => step.outputPreview || '';
-                          const hasBothIo = () => Boolean(inputText() && (outputText() || step.error));
+                          const isStepFailed = () => step().status === 'failed' || step().status === 'unknown';
+                          const isStepRunning = () => step().status === 'running';
+                          const stepDur = () => formatCompactDuration(step().startedAt, step().endedAt);
+                          const inputText = () => step().inputPreview || step().summary || '';
+                          const outputText = () => step().outputPreview || '';
+                          const hasBothIo = () => Boolean(inputText() && (outputText() || step().error));
                           const showFullOut = () => Boolean(fullOutputKeys()[anchorKey()]);
                           const isLongOut = () => outputText().length > 720;
 
@@ -612,15 +636,17 @@ export function RunExecutionTimeline(props: {
                                     class={[
                                       'run-step-dot',
                                       {
-                                        'is-ok': step.status === 'confirmed',
+                                        'is-ok': step().status === 'confirmed',
                                         'is-failed': isStepFailed(),
                                         'is-live': isStepRunning(),
                                       },
                                     ]}
                                   />
-                                  <span class="run-step-title">{step.label || formatReadableToolName(step.name)}</span>
-                                  <Show when={step.summary && !expanded()}>
-                                    <span class="run-step-param">{step.summary}</span>
+                                  <span class="run-step-title">
+                                    {step().label || formatReadableToolName(step().name)}
+                                  </span>
+                                  <Show when={step().summary && !expanded()}>
+                                    <span class="run-step-param">{step().summary}</span>
                                   </Show>
                                 </span>
                                 <span class="run-step-head-right">
@@ -650,7 +676,7 @@ export function RunExecutionTimeline(props: {
                                       </div>
                                     </Show>
 
-                                    <Show when={step.error}>
+                                    <Show when={step().error}>
                                       <div class="run-io-block">
                                         <div class="run-io-head">
                                           <span class="run-io-label is-danger">
@@ -662,7 +688,7 @@ export function RunExecutionTimeline(props: {
                                             onClick={() =>
                                               void copyText(
                                                 `${anchorKey()}:err`,
-                                                formatStepErrorCode(step.error, step.errorDetail, t),
+                                                formatStepErrorCode(step().error, step().errorDetail, t),
                                               )
                                             }
                                           >
@@ -672,20 +698,22 @@ export function RunExecutionTimeline(props: {
                                           </button>
                                         </div>
                                         <pre class="run-code-mini is-danger">
-                                          {formatStepErrorCode(step.error, step.errorDetail, t)}
+                                          {formatStepErrorCode(step().error, step().errorDetail, t)}
                                         </pre>
                                       </div>
                                     </Show>
 
-                                    <Show when={!step.error && outputText()}>
+                                    <Show when={!step().error && outputText()}>
                                       <div class="run-io-block">
                                         <div class="run-io-head">
                                           <span class="run-io-label">
                                             {t('desktop.operations.stepOutput')}
-                                            <Show when={step.outputTruncated && typeof step.outputBytes === 'number'}>
+                                            <Show
+                                              when={step().outputTruncated && typeof step().outputBytes === 'number'}
+                                            >
                                               {' · '}
                                               {t('desktop.operations.outputTruncatedBytes', {
-                                                size: formatBytes(step.outputBytes!),
+                                                size: formatBytes(step().outputBytes!),
                                               })}
                                             </Show>
                                           </span>
@@ -726,7 +754,7 @@ export function RunExecutionTimeline(props: {
                                     </Show>
                                   </div>
 
-                                  <Show when={!inputText() && !outputText() && !step.error}>
+                                  <Show when={!inputText() && !outputText() && !step().error}>
                                     <p class="muted run-step-empty">{t('desktop.operations.noStepDetail')}</p>
                                   </Show>
                                 </div>
@@ -741,27 +769,27 @@ export function RunExecutionTimeline(props: {
                   {/* 4. Named Child Runs / Delegations */}
                   <Show when={childRuns().length > 0}>
                     <div class="run-step-group">
-                      <For each={childRuns()}>
+                      <For each={childRuns()} keyed={(child) => child.id}>
                         {(child) => {
                           const targetName = () =>
-                            child.targetName ||
-                            props.targetNamesById?.get(child.target.id) ||
-                            (child.required
+                            child().targetName ||
+                            props.targetNamesById?.get(child().target.id) ||
+                            (child().required
                               ? t('desktop.operations.requiredChildRun')
                               : t('desktop.operations.optionalChildRun'));
                           const dur = () =>
-                            typeof child.durationMs === 'number'
-                              ? formatCompactDuration(undefined, undefined, child.durationMs)
+                            typeof child().durationMs === 'number'
+                              ? formatCompactDuration(undefined, undefined, child().durationMs)
                               : '';
-                          const childStatus = () => (child.needsVerification ? 'unknown' : child.status);
+                          const childStatus = () => (child().needsVerification ? 'unknown' : child().status);
                           return (
-                            <a class="run-child-card" href={href(`runs/${child.childRunId}`)}>
+                            <a class="run-child-card" href={href(`runs/${child().childRunId}`)}>
                               <div class="run-step-head">
                                 <span class="run-step-head-left">
-                                  <Icon name={child.target.kind === 'flow' ? 'checklist' : 'sparkles'} />
+                                  <Icon name={child().target.kind === 'flow' ? 'checklist' : 'sparkles'} />
                                   <span class="run-step-title">{targetName()}</span>
                                   <Status value={childStatus()} />
-                                  <Show when={!child.required}>
+                                  <Show when={!child().required}>
                                     <span class="run-step-badge">{t('common.state.optional')}</span>
                                   </Show>
                                 </span>
@@ -771,14 +799,14 @@ export function RunExecutionTimeline(props: {
                                   <Icon name="next" />
                                 </span>
                               </div>
-                              <Show when={child.error || child.resultExcerpt}>
+                              <Show when={child().error || child().resultExcerpt}>
                                 <p
                                   class={[
                                     'run-child-excerpt',
-                                    { 'is-error': Boolean(child.error && !child.resultExcerpt) },
+                                    { 'is-error': Boolean(child().error && !child().resultExcerpt) },
                                   ]}
                                 >
-                                  {child.resultExcerpt || child.error}
+                                  {child().resultExcerpt || child().error}
                                 </p>
                               </Show>
                             </a>

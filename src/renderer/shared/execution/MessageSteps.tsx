@@ -1,5 +1,5 @@
 import type { DesktopTranslate } from '@tidehand/i18n/desktop';
-import { createEffect, createSignal, For, onCleanup, Show } from 'solid-js';
+import { createEffect, createMemo, createSignal, For, onCleanup, Show } from 'solid-js';
 import type { FlowStepKindShared } from '../../../shared/flow-graph';
 import type { Run, RunStep } from '../../../shared/host';
 import { href } from '../../app/navigation';
@@ -7,6 +7,12 @@ import { usePreferences } from '../../i18n/preferences';
 import { Collapse } from '../../ui/Collapse';
 import { Icon } from '../../ui/icons';
 import { StreamingIndicator } from '../../ui/StreamingIndicator';
+import {
+  nextStepsOverrideOnToggle,
+  resolveStepsOpenState,
+  type StepsDisclosureOverride,
+  shouldResetRunDisclosure,
+} from './steps-disclosure';
 
 export interface DeclaredFlowStep {
   id: string;
@@ -107,7 +113,7 @@ export function MessageSteps(props: {
   defaultOpen?: boolean;
 }) {
   const { t } = usePreferences();
-  const [userOverride, setUserOverride] = createSignal<'auto' | 'expanded' | 'collapsed'>(
+  const [userOverride, setUserOverride] = createSignal<StepsDisclosureOverride>(
     props.defaultOpen ? 'expanded' : 'auto',
   );
   const [pinnedToBottom, setPinnedToBottom] = createSignal(true);
@@ -122,20 +128,28 @@ export function MessageSteps(props: {
   const duration = () => formatDuration(props.run?.startedAt ?? props.run?.createdAt, props.run?.endedAt);
   const isLiveThinking = () => Boolean(props.active) && reasoning().length > 0 && !props.hasFinalText;
 
-  const open = () => {
-    const mode = userOverride();
-    if (mode === 'expanded') return true;
-    if (mode === 'collapsed') return false;
-    return isLiveThinking();
-  };
-
-  createEffect(
-    () => props.run?.id,
-    () => {
-      setUserOverride(props.defaultOpen ? 'expanded' : 'auto');
-      setPinnedToBottom(true);
-    },
+  const open = createMemo(() =>
+    resolveStepsOpenState({
+      userOverride: userOverride(),
+      isLiveThinking: isLiveThinking(),
+    }),
   );
+
+  // Reset manual disclosure override only when switching away from a previous run ID.
+  // Same-run streaming updates produce new `props.run` object references and must not
+  // overwrite the user's explicit expand/collapse or scroll-pause state.
+  const runId = createMemo(() => props.run?.id);
+  let prevRunId: string | undefined = props.run?.id;
+
+  createEffect(runId, (id) => {
+    if (id === prevRunId) return;
+    const shouldReset = shouldResetRunDisclosure(prevRunId, id);
+    prevRunId = id;
+    if (!shouldReset) return;
+    setUserOverride(props.defaultOpen ? 'expanded' : 'auto');
+    setPinnedToBottom(true);
+    setHasOverflow(false);
+  });
 
   createEffect(
     () => ({ len: reasoning().length, isOpen: open(), live: isLiveThinking() }),
@@ -152,6 +166,12 @@ export function MessageSteps(props: {
           el.scrollTop = el.scrollHeight;
         }
       });
+      return () => {
+        if (rafId !== undefined) {
+          cancelAnimationFrame(rafId);
+          rafId = undefined;
+        }
+      };
     },
   );
 
@@ -179,7 +199,7 @@ export function MessageSteps(props: {
   }
 
   function toggleOpen() {
-    setUserOverride(open() ? 'collapsed' : 'expanded');
+    setUserOverride(nextStepsOverrideOnToggle(open()));
   }
 
   const summaryLabel = () => {

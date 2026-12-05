@@ -14,6 +14,7 @@ import {
   type TrayContextRef,
 } from '@tidehand/composer-kit';
 import { createEffect, createMemo, createSignal, For, onCleanup, Show } from 'solid-js';
+import { createKeyedEffect } from '../../ui/reactivity';
 import type { Run } from '../../../shared/host';
 import { invoke } from '../../app/host';
 import { usePreferences } from '../../i18n/preferences';
@@ -27,7 +28,9 @@ import {
   useMentionCatalogEpoch,
 } from '../bots/mention-catalog-cache';
 import { loadMentionRecency, recordMentionUsage } from '../bots/mention-recency';
+import { SpeechTtsBar } from '../bots/SpeechTtsBar';
 import { UnifiedMentionPalette } from '../bots/UnifiedMentionPalette';
+import { registerInlineSpeechHost, useSpeechTtsState } from '../bots/useSpeechTts';
 import { renderMentionDisplayText, type GroupChat, type GroupMessage } from './live-types';
 
 /**
@@ -112,7 +115,7 @@ export function GroupComposer(props: {
   );
 
   // Reset draft tracking when switching group chats.
-  createEffect(
+  createKeyedEffect(
     () => props.groupChat.id,
     () => {
       setTrackedMentions([]);
@@ -191,10 +194,10 @@ export function GroupComposer(props: {
             if (!cancelled) setCatalogLoading(false);
           });
       }, delay);
-      onCleanup(() => {
+      return () => {
         cancelled = true;
         clearTimeout(timer);
-      });
+      };
     },
   );
 
@@ -413,6 +416,9 @@ export function GroupComposer(props: {
   });
 
   const isDisabled = () => Boolean(props.readOnly || props.groupChat.archived || props.members.length === 0);
+  const speechState = useSpeechTtsState();
+  const speechActive = () => speechState().status !== 'idle' && Boolean(speechState().messageId);
+  onCleanup(registerInlineSpeechHost());
 
   return (
     <div class="composer-wrap">
@@ -487,6 +493,12 @@ export function GroupComposer(props: {
         <div class="group-composer-meta">
           <span>{routingHint()}</span>
         </div>
+
+        <Show when={speechActive()}>
+          <div class="group-speech-collar">
+            <SpeechTtsBar variant="collar" />
+          </div>
+        </Show>
 
         <div class="composer composer-group-pill">
           <Show when={trayContextRefs().length > 0}>

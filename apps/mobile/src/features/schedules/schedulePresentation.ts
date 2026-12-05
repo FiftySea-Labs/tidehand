@@ -22,6 +22,7 @@ export interface ScheduleTargetResolution {
   flowPaused: boolean;
   deliveryMode: 'conversation' | 'background';
   sessionId?: string;
+  dedicatedSessionId?: string;
   sessionTitle?: string;
 }
 
@@ -92,10 +93,11 @@ export function resolveScheduleTargetMeta(
   if (mode === 'bot') {
     const bot = targetId ? botsById.get(targetId) : undefined;
     const sessionId = rule.sessionId?.trim() || undefined;
-    const sessionTitle =
-      sessionId && targetId && sessionsByBot
-        ? sessionsByBot[targetId]?.find((s) => s.id === sessionId)?.title
-        : undefined;
+    const botSessions = targetId && sessionsByBot ? sessionsByBot[targetId] : undefined;
+    const sessionTitle = sessionId ? botSessions?.find((s) => s.id === sessionId)?.title : undefined;
+    const dedicatedSessionId = !sessionId
+      ? botSessions?.find((s) => !s.archived && s.purpose === 'schedule' && s.purposeRef === rule.id)?.id
+      : undefined;
     return {
       mode: 'bot',
       targetId,
@@ -106,6 +108,7 @@ export function resolveScheduleTargetMeta(
       flowPaused: false,
       deliveryMode: sessionId ? 'conversation' : 'background',
       sessionId,
+      ...(dedicatedSessionId ? { dedicatedSessionId } : {}),
       sessionTitle,
     };
   }

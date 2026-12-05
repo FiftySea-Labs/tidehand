@@ -73,6 +73,7 @@ export interface MobileFlowRunRecord {
   };
   actualModel?: Record<string, unknown>;
   result?: Record<string, unknown>;
+  uiBlocks?: Array<Record<string, unknown>>;
   steps?: Array<{
     id?: string;
     name?: string;
