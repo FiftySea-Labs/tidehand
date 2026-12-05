@@ -226,6 +226,14 @@ export function FlowCanvas(props: {
     return nodeHeights()[stepId] ?? FLOW_NODE_HEIGHT;
   }
 
+  const nodeHeightObservers = new Map<string, ResizeObserver>();
+  onCleanup(() => {
+    for (const ro of nodeHeightObservers.values()) {
+      ro.disconnect();
+    }
+    nodeHeightObservers.clear();
+  });
+
   function observeNodeHeight(stepId: string, el: HTMLDivElement) {
     const update = () => {
       const h = Math.round(el.offsetHeight);
@@ -235,9 +243,10 @@ export function FlowCanvas(props: {
     };
     update();
     if (typeof ResizeObserver === 'undefined') return;
+    nodeHeightObservers.get(stepId)?.disconnect();
     const ro = new ResizeObserver(update);
     ro.observe(el);
-    onCleanup(() => ro.disconnect());
+    nodeHeightObservers.set(stepId, ro);
   }
 
   function commit(nextSteps: FlowStep[], nextEdges: FlowEdge[], recordUndo = true) {

@@ -42,15 +42,23 @@ export const TurnChangesCard = React.memo(function TurnChangesCard(props: {
   if (props.summary.files.length === 0) return null;
 
   return (
-    <View style={[styles.card, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border }]}>
+    <View style={[styles.card, { backgroundColor: theme.colors.surfaceL2, borderColor: theme.colors.border }]}>
       <Pressable onPress={() => props.onOpenDiff(props.summary.id)} style={styles.cardHeader}>
         <View style={styles.headerLeft}>
           <Reicon name="fileText" color={theme.colors.textSecondary} size={14} boxSize={18} />
           <Text style={{ color: theme.colors.text, fontSize: 13, fontWeight: '600' }}>
             {translateMobile(props.language, 'diffTitle')} ({props.summary.files.length})
           </Text>
-          <Text style={{ color: theme.colors.successFg, fontSize: 12, fontWeight: '600' }}>+{additions}</Text>
-          <Text style={{ color: theme.colors.dangerFg, fontSize: 12, fontWeight: '600' }}>-{deletions}</Text>
+          <Text
+            style={{ color: theme.colors.successFg, fontSize: 12, fontWeight: '600', fontVariant: ['tabular-nums'] }}
+          >
+            +{additions}
+          </Text>
+          <Text
+            style={{ color: theme.colors.dangerFg, fontSize: 12, fontWeight: '600', fontVariant: ['tabular-nums'] }}
+          >
+            -{deletions}
+          </Text>
         </View>
         <View style={styles.headerRight}>
           <Pressable
@@ -224,12 +232,12 @@ export function UnifiedDiffModal(props: {
             style={[
               styles.undoBtn,
               {
-                backgroundColor: theme.colors.action,
+                backgroundColor: theme.colors.ctaNeutral,
                 borderRadius: theme.radius.pill,
               },
             ]}
           >
-            <Text style={{ color: theme.colors.onAction, fontSize: 12.5, fontWeight: '600' }}>
+            <Text style={{ color: theme.colors.onCtaNeutral, fontSize: 12.5, fontWeight: '600' }}>
               {tMobile(props.language, 'mobile.workspace.reapply')}
             </Text>
           </Pressable>

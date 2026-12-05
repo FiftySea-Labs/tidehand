@@ -315,7 +315,9 @@ export function RunAuditDrawer(props: {
                 onClick={() => setEventsOpen((v) => !v)}
               >
                 <Icon name={eventsOpen() ? 'down' : 'next'} />
-                <span>{t('desktop.operations.rawStatusEvents', { count: events().length || props.run.lastSeq })}</span>
+                <span>
+                  {t('desktop.operations.rawStatusEvents', { count: events().length || props.run.lastSeq || 0 })}
+                </span>
               </button>
               <Show when={eventsOpen()}>
                 <Loading active={eventLoading()} />

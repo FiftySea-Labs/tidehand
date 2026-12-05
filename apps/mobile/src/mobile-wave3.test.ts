@@ -39,6 +39,17 @@ test('AC-M07-2: all 5 dual-mode presets and 6 accents pass WCAG contrast and pre
       assert.ok(textRatio >= minExpected, `${presetId}/${mode} text contrast ${textRatio.toFixed(2)} < ${minExpected}`);
       const mutedRatio = hexContrastRatio(theme.colors.muted, theme.colors.surface);
       assert.ok(mutedRatio >= 4.5, `${presetId}/${mode} muted contrast ${mutedRatio.toFixed(2)} < 4.5`);
+      const neutralCtaRatio = hexContrastRatio(theme.colors.onCtaNeutral, theme.colors.ctaNeutral);
+      assert.ok(
+        neutralCtaRatio >= minExpected,
+        `${presetId}/${mode} neutral CTA contrast ${neutralCtaRatio.toFixed(2)} < ${minExpected}`,
+      );
+      assert.ok(theme.colors.surfaceL2.startsWith('#'));
+      assert.ok(theme.colors.surfaceL3.startsWith('#'));
+      assert.ok(theme.colors.dangerBorderSoft.length > 0);
+      if (presetId === 'high-contrast') {
+        assert.equal(theme.colors.dangerBorderSoft, theme.colors.danger);
+      }
     }
   }
 
@@ -51,8 +62,18 @@ test('AC-M07-2: all 5 dual-mode presets and 6 accents pass WCAG contrast and pre
         accent,
         fontSize: 'large',
       });
+      const baseStone = resolveMobileTheme({
+        mode,
+        systemScheme: mode,
+        presetId: 'stone',
+        accent: 'theme',
+        fontSize: 'large',
+      });
       const btnRatio = hexContrastRatio(theme.colors.onAction, theme.colors.action);
       assert.ok(btnRatio >= 4.5, `accent ${accent}/${mode} button contrast ${btnRatio.toFixed(2)} < 4.5`);
+      // Conversation card neutral CTA remains invariant under user accent overrides.
+      assert.equal(theme.colors.ctaNeutral, baseStone.colors.ctaNeutral);
+      assert.equal(theme.colors.onCtaNeutral, baseStone.colors.onCtaNeutral);
       assert.equal(theme.typography.base, 15);
     }
   }

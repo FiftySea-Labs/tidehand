@@ -512,33 +512,35 @@ export const AttentionCard = React.memo(function AttentionCard(props: {
               </Text>
             ) : null}
             {typeof pv.sandboxed === 'boolean' ? (
-              <View
-                style={[
-                  styles.pillTag,
-                  { backgroundColor: pv.sandboxed ? theme.colors.successBg : theme.colors.dangerBg },
-                ]}
-              >
+              <View style={styles.metaDotItem}>
+                <View
+                  style={[
+                    styles.statusDot,
+                    { backgroundColor: pv.sandboxed ? theme.colors.success : theme.colors.danger },
+                  ]}
+                />
                 <Text
                   style={{
-                    color: pv.sandboxed ? theme.colors.successFg : theme.colors.dangerFg,
-                    fontSize: 11,
-                    fontWeight: '600',
+                    color: pv.sandboxed ? theme.colors.muted : theme.colors.dangerFg,
+                    fontSize: 11.5,
+                    fontWeight: '500',
                   }}
                 >
                   {pv.sandboxed ? translateAny('attention.ui.sandboxed') : translateAny('attention.ui.unsandboxed')}
                 </Text>
               </View>
             ) : null}
-            <View
-              style={[
-                styles.pillTag,
-                { backgroundColor: pv.allowNetwork ? theme.colors.warningBg : theme.colors.quiet },
-              ]}
-            >
+            <View style={styles.metaDotItem}>
+              <View
+                style={[
+                  styles.statusDot,
+                  { backgroundColor: pv.allowNetwork ? theme.colors.warning : theme.colors.muted },
+                ]}
+              />
               <Text
                 style={{
-                  color: pv.allowNetwork ? theme.colors.warningFg : theme.colors.textSecondary,
-                  fontSize: 11,
+                  color: pv.allowNetwork ? theme.colors.warningFg : theme.colors.muted,
+                  fontSize: 11.5,
                   fontWeight: '500',
                 }}
               >
@@ -900,13 +902,16 @@ export const AttentionCard = React.memo(function AttentionCard(props: {
     );
   };
 
+  const isHighContrast = theme.highContrastBoost || theme.presetId === 'high-contrast';
+
   return (
     <View
       style={[
         styles.card,
         {
-          backgroundColor: theme.colors.surface,
-          borderColor: highRisk ? theme.colors.danger : theme.colors.border,
+          backgroundColor: theme.colors.surfaceL3,
+          borderColor: theme.colors.border,
+          borderWidth: isHighContrast ? 1 : StyleSheet.hairlineWidth,
           borderRadius: props.compact ? 18 : 20,
         },
       ]}
@@ -914,48 +919,56 @@ export const AttentionCard = React.memo(function AttentionCard(props: {
       {/* Layer 1: Intent Header */}
       <View style={[styles.headerRow, { borderBottomColor: theme.colors.border }]}>
         <View style={styles.headerLeft}>
-          <Reicon
-            name={isLocationRequest ? 'mapPin' : mapMobileAttentionIcon(presentation.icon, highRisk)}
-            color={
-              highRisk ? theme.colors.danger : isLocationRequest ? theme.colors.accent : theme.colors.textSecondary
-            }
-            size={16}
-            boxSize={20}
-          />
-          <Text
-            style={{
-              color: theme.colors.text,
-              fontSize: theme.typography.base + 0.5,
-              fontWeight: '600',
-              flexShrink: 1,
-            }}
-            numberOfLines={2}
-          >
-            {headerTitle}
-          </Text>
-          {presentation.actorLabel ? (
-            <View style={[styles.pillTag, { backgroundColor: theme.colors.quiet }]}>
-              <Text style={{ color: theme.colors.muted, fontSize: 11, fontWeight: '500' }} numberOfLines={1}>
+          <View style={[styles.headerIconTile, { backgroundColor: theme.colors.quiet }]}>
+            <Reicon
+              name={isLocationRequest ? 'mapPin' : mapMobileAttentionIcon(presentation.icon, highRisk)}
+              color={
+                highRisk ? theme.colors.danger : isLocationRequest ? theme.colors.accent : theme.colors.textSecondary
+              }
+              size={15}
+              boxSize={18}
+            />
+          </View>
+          <View style={styles.headerHeading}>
+            <Text
+              style={{
+                color: theme.colors.text,
+                fontSize: theme.typography.base + 0.5,
+                fontWeight: '600',
+                lineHeight: 20,
+              }}
+              numberOfLines={2}
+            >
+              {headerTitle}
+            </Text>
+            {presentation.actorLabel ? (
+              <Text style={{ color: theme.colors.muted, fontSize: 11.5, lineHeight: 15 }} numberOfLines={1}>
                 {presentation.actorLabel}
               </Text>
-            </View>
-          ) : null}
+            ) : null}
+          </View>
         </View>
         <View style={styles.headerRight}>
           {highRisk ? (
-            <View style={[styles.pillTag, { backgroundColor: theme.colors.dangerBg }]}>
-              <Text style={{ color: theme.colors.dangerFg, fontSize: 11, fontWeight: '600' }}>
+            <View style={styles.metaDotItem}>
+              <View style={[styles.statusDot, { backgroundColor: theme.colors.danger }]} />
+              <Text style={{ color: theme.colors.dangerFg, fontSize: 11.5, fontWeight: '500' }}>
                 {translateAny('attention.risk.high')}
               </Text>
             </View>
           ) : !isInput && !isSwitchOffer && presentation.risk.level === 'medium' ? (
-            <View style={[styles.pillTag, { backgroundColor: theme.colors.warningBg }]}>
-              <Text style={{ color: theme.colors.warningFg, fontSize: 11, fontWeight: '600' }}>
+            <View style={styles.metaDotItem}>
+              <View style={[styles.statusDot, { backgroundColor: theme.colors.warning }]} />
+              <Text style={{ color: theme.colors.warningFg, fontSize: 11.5, fontWeight: '500' }}>
                 {translateAny('attention.risk.medium')}
               </Text>
             </View>
           ) : null}
-          {expiryText ? <Text style={{ color: theme.colors.muted, fontSize: 11 }}>{expiryText}</Text> : null}
+          {expiryText ? (
+            <Text style={{ color: theme.colors.muted, fontSize: 11.5, fontVariant: ['tabular-nums'] }}>
+              {expiryText}
+            </Text>
+          ) : null}
         </View>
       </View>
 
@@ -968,9 +981,7 @@ export const AttentionCard = React.memo(function AttentionCard(props: {
 
         {/* Layer 1b: Risk / Blocking Reasons */}
         {presentation.risk.reasons.length > 0 ? (
-          <View
-            style={[styles.reasonBox, { backgroundColor: highRisk ? theme.colors.dangerBg : theme.colors.warningBg }]}
-          >
+          <View style={[styles.reasonRail, { borderLeftColor: highRisk ? theme.colors.danger : theme.colors.warning }]}>
             <Text
               style={{
                 color: highRisk ? theme.colors.dangerFg : theme.colors.warningFg,
@@ -1066,13 +1077,13 @@ export const AttentionCard = React.memo(function AttentionCard(props: {
                   style={[
                     styles.btn,
                     {
-                      backgroundColor: theme.colors.action,
+                      backgroundColor: theme.colors.ctaNeutral,
                       borderRadius: theme.radius.pill,
                       opacity: submitting || locating ? 0.55 : 1,
                     },
                   ]}
                 >
-                  <Text style={{ color: theme.colors.onAction, fontSize: 13.5, fontWeight: '600' }}>
+                  <Text style={{ color: theme.colors.onCtaNeutral, fontSize: 13.5, fontWeight: '600' }}>
                     {tMobile(language, 'mobile.inbox.locationShareCity')}
                   </Text>
                 </Pressable>
@@ -1178,14 +1189,14 @@ export const AttentionCard = React.memo(function AttentionCard(props: {
                     style={[
                       styles.btn,
                       {
-                        backgroundColor: theme.colors.action,
+                        backgroundColor: theme.colors.ctaNeutral,
                         borderRadius: theme.radius.pill,
                         flex: 1,
                         opacity: submitting || !answerDraft.trim() ? 0.45 : 1,
                       },
                     ]}
                   >
-                    <Text style={{ color: theme.colors.onAction, fontSize: 13.5, fontWeight: '600' }}>
+                    <Text style={{ color: theme.colors.onCtaNeutral, fontSize: 13.5, fontWeight: '600' }}>
                       {tMobile(language, 'mobile.inbox.respond')}
                     </Text>
                   </Pressable>
@@ -1456,13 +1467,13 @@ export const AttentionCard = React.memo(function AttentionCard(props: {
                   styles.btn,
                   styles.btnPrimary,
                   {
-                    backgroundColor: theme.colors.action,
+                    backgroundColor: theme.colors.ctaNeutral,
                     borderRadius: theme.radius.pill,
                     opacity: submitting || !structuredInputResult.canSubmit ? 0.45 : 1,
                   },
                 ]}
               >
-                <Text style={{ color: theme.colors.onAction, fontSize: 14, fontWeight: '600' }}>
+                <Text style={{ color: theme.colors.onCtaNeutral, fontSize: 14, fontWeight: '600' }}>
                   {isSecretHandoff
                     ? translateAny('attention.ui.saveToVault')
                     : isMcpSetup
@@ -1493,10 +1504,10 @@ export const AttentionCard = React.memo(function AttentionCard(props: {
               style={[
                 styles.btn,
                 styles.btnPrimary,
-                { backgroundColor: theme.colors.action, borderRadius: theme.radius.pill },
+                { backgroundColor: theme.colors.ctaNeutral, borderRadius: theme.radius.pill },
               ]}
             >
-              <Text style={{ color: theme.colors.onAction, fontSize: 14, fontWeight: '600' }}>
+              <Text style={{ color: theme.colors.onCtaNeutral, fontSize: 14, fontWeight: '600' }}>
                 {translateMobile(language, 'attentionSwitchAccept')}
               </Text>
             </Pressable>
@@ -1538,10 +1549,10 @@ export const AttentionCard = React.memo(function AttentionCard(props: {
                       highRisk && armedHighRisk
                         ? theme.colors.danger
                         : highRisk
-                          ? theme.colors.dangerBg
-                          : theme.colors.action,
+                          ? 'transparent'
+                          : theme.colors.ctaNeutral,
                     borderWidth: highRisk && !armedHighRisk ? 1 : 0,
-                    borderColor: theme.colors.danger,
+                    borderColor: theme.colors.dangerBorderSoft,
                     borderRadius: theme.radius.pill,
                     opacity: submitting || isTruncatedLocked ? 0.45 : 1,
                   },
@@ -1549,7 +1560,12 @@ export const AttentionCard = React.memo(function AttentionCard(props: {
               >
                 <Text
                   style={{
-                    color: highRisk && !armedHighRisk ? theme.colors.dangerFg : theme.colors.onAction,
+                    color:
+                      highRisk && !armedHighRisk
+                        ? theme.colors.dangerFg
+                        : highRisk && armedHighRisk
+                          ? theme.colors.onAction
+                          : theme.colors.onCtaNeutral,
                     fontSize: 14,
                     fontWeight: '600',
                   }}
@@ -1880,7 +1896,7 @@ export const InteractiveUiBlockCard = React.memo(function InteractiveUiBlockCard
                   style={[
                     styles.btn,
                     {
-                      backgroundColor: idx === 0 ? theme.colors.action : theme.colors.quiet,
+                      backgroundColor: idx === 0 ? theme.colors.ctaNeutral : theme.colors.quiet,
                       borderRadius: theme.radius.pill,
                       flex: 1,
                     },
@@ -1888,7 +1904,7 @@ export const InteractiveUiBlockCard = React.memo(function InteractiveUiBlockCard
                 >
                   <Text
                     style={{
-                      color: idx === 0 ? theme.colors.onAction : theme.colors.text,
+                      color: idx === 0 ? theme.colors.onCtaNeutral : theme.colors.text,
                       fontSize: 13.5,
                       fontWeight: '600',
                     }}
@@ -1922,34 +1938,62 @@ const styles = StyleSheet.create({
   },
   headerRow: {
     flexDirection: 'row',
-    alignItems: 'center',
+    alignItems: 'flex-start',
     justifyContent: 'space-between',
     paddingHorizontal: 14,
-    paddingVertical: 11,
+    paddingVertical: 12,
     borderBottomWidth: StyleSheet.hairlineWidth,
-    gap: 8,
+    gap: 10,
   },
   headerLeft: {
     flexDirection: 'row',
-    alignItems: 'center',
-    flexWrap: 'wrap',
-    gap: 6,
+    alignItems: 'flex-start',
+    gap: 10,
     flex: 1,
     minWidth: 0,
+  },
+  headerIconTile: {
+    width: 28,
+    height: 28,
+    borderRadius: 8,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginTop: 1,
+  },
+  headerHeading: {
+    flex: 1,
+    minWidth: 0,
+    gap: 2,
   },
   headerRight: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 6,
+    gap: 8,
+    paddingTop: 3,
   },
   body: {
     padding: 14,
     gap: 11,
   },
+  reasonRail: {
+    borderLeftWidth: 2.5,
+    paddingLeft: 10,
+    paddingVertical: 2,
+  },
   reasonBox: {
     paddingHorizontal: 12,
     paddingVertical: 8,
     borderRadius: 10,
+  },
+  metaDotItem: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+  },
+  statusDot: {
+    width: 6,
+    height: 6,
+    borderRadius: 3,
   },
   loadFullBtn: {
     alignSelf: 'flex-start',

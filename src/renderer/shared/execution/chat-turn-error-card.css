@@ -29,7 +29,7 @@
   padding: 14px 16px;
   border-radius: 14px;
   border: 1px solid var(--line);
-  background: var(--quiet);
+  background: var(--surface-l2);
   min-width: 0;
 }
 
@@ -149,13 +149,13 @@
 
 .chat-error-btn.is-primary {
   border: 1px solid transparent;
-  background: var(--action);
-  color: var(--on-action);
+  background: var(--cta-neutral);
+  color: var(--on-cta-neutral);
   font-weight: 600;
 }
 
 .chat-error-btn.is-primary:hover:not(:disabled) {
-  background: var(--action-hover);
+  background: var(--cta-neutral-hover);
 }
 
 .chat-error-btn.is-secondary {
@@ -222,10 +222,9 @@
 .chat-error-tech-box {
   display: grid;
   gap: 10px;
-  padding: 12px 14px;
-  border-radius: 10px;
-  border: 1px solid var(--line);
-  background: var(--surface);
+  padding: 10px 0 0;
+  border-top: 1px solid var(--line);
+  background: transparent;
 }
 
 .chat-error-tech-lines {
@@ -234,6 +233,7 @@
   font-family: var(--font-mono);
   font-size: 12px;
   line-height: 1.6;
+  font-variant-numeric: tabular-nums;
   color: var(--text-secondary);
   overflow-wrap: anywhere;
 }

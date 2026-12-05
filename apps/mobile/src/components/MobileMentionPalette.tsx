@@ -171,6 +171,7 @@ export const MobileMentionPalette = React.memo(function MobileMentionPalette(pro
             horizontal
             showsHorizontalScrollIndicator={false}
             keyboardShouldPersistTaps="always"
+            style={styles.tabsScroll}
             contentContainerStyle={styles.tabsRow}
           >
             {categories.map((tab) => {
@@ -353,14 +354,18 @@ const styles = StyleSheet.create({
     borderBottomWidth: StyleSheet.hairlineWidth,
     paddingVertical: 6,
     paddingLeft: 8,
-    paddingRight: 6,
-    gap: 6,
+    paddingRight: 8,
+    gap: 8,
+  },
+  tabsScroll: {
+    flex: 1,
+    minWidth: 0,
   },
   tabsRow: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 4,
-    paddingRight: 8,
+    paddingRight: 16,
   },
   tabPill: {
     paddingHorizontal: 10,
@@ -368,9 +373,10 @@ const styles = StyleSheet.create({
     borderRadius: 999,
   },
   dismissBtn: {
-    width: 26,
-    height: 26,
-    borderRadius: 13,
+    flexShrink: 0,
+    width: 28,
+    height: 28,
+    borderRadius: 14,
     alignItems: 'center',
     justifyContent: 'center',
   },

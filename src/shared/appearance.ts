@@ -751,6 +751,22 @@ export function contrastRatio(foregroundHex: string, backgroundHex: string): num
   return (lighter + 0.05) / (darker + 0.05);
 }
 
+/**
+ * Linearly blends two 6-digit hex colors in sRGB space (`weightB` in 0..1).
+ * Falls back to `hexA` when either input is not a 6-digit hex literal.
+ */
+export function mixHexColors(hexA: string, hexB: string, weightB: number): string {
+  const a = parseHexColor(hexA);
+  const b = parseHexColor(hexB);
+  if (!a || !b) return hexA;
+  const t = Math.max(0, Math.min(1, weightB));
+  const toHex = (value: number) => Math.round(value).toString(16).padStart(2, '0');
+  const r = a.r + (b.r - a.r) * t;
+  const g = a.g + (b.g - a.g) * t;
+  const bl = a.b + (b.b - a.b) * t;
+  return `#${toHex(r)}${toHex(g)}${toHex(bl)}`;
+}
+
 export function isAppearanceMode(value: unknown): value is AppearanceMode {
   return typeof value === 'string' && (APPEARANCE_MODES as readonly string[]).includes(value);
 }
@@ -1075,12 +1091,30 @@ export function resolveAppearanceTokens(
   const boostedMuted =
     resolvedHighContrast && !highContrastNative ? (resolvedScheme === 'dark' ? '#c8c8d2' : '#3d3d44') : surface.muted;
 
+  const ctaNeutral = surface.text;
+  const ctaNeutralHover = mixHexColors(surface.text, surface.surface, 0.14);
+  const onCtaNeutral = resolvedScheme === 'dark' ? surface.surface : '#ffffff';
+  const surfaceL2 = mixHexColors(surface.surface, surface.quiet, 0.55);
+  const surfaceL3 = surface.raised;
+  const shadowL3 = resolvedHighContrast
+    ? 'none'
+    : resolvedScheme === 'dark'
+      ? '0 2px 6px rgba(0, 0, 0, 0.28), 0 10px 26px rgba(0, 0, 0, 0.34)'
+      : '0 1px 2px rgba(24, 20, 18, 0.04), 0 6px 20px rgba(24, 20, 18, 0.05)';
+  const dangerBorderSoft = resolvedHighContrast
+    ? SEMANTIC_EXEMPT_TOKENS[resolvedScheme]['--status-danger']
+    : resolvedScheme === 'dark'
+      ? 'rgba(255, 129, 122, 0.42)'
+      : 'rgba(197, 45, 40, 0.34)';
+
   const tokens: Record<string, string> = {
     '--surface': surface.surface,
     '--sidebar': surface.sidebar,
     '--inspector': surface.inspector,
     '--raised': surface.raised,
     '--quiet': surface.quiet,
+    '--surface-l2': surfaceL2,
+    '--surface-l3': surfaceL3,
     '--hover': surface.hover,
     '--selected': surface.selected,
     '--line': boostedLine,
@@ -1094,6 +1128,11 @@ export function resolveAppearanceTokens(
     '--shadow': surface.shadow,
     '--shadow-soft': surface.shadowSoft,
     '--shadow-float': surface.shadowFloat,
+    '--shadow-l3': shadowL3,
+    '--cta-neutral': ctaNeutral,
+    '--cta-neutral-hover': ctaNeutralHover,
+    '--on-cta-neutral': onCtaNeutral,
+    '--danger-border-soft': dangerBorderSoft,
     '--code-bg': surface.codeBg,
     '--code-header-bg': surface.codeHeaderBg,
     '--code-border': resolvedHighContrast ? boostedFieldLine : surface.codeBorder,

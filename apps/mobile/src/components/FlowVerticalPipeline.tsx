@@ -133,16 +133,34 @@ export const FlowVerticalPipeline = React.memo(function FlowVerticalPipeline(pro
         const nextItem = items[idx + 1];
         const showConnector = nextItem && nextItem.type === 'step' && nextItem.depth === depth;
 
-        const statusColors =
+        const statusDotColor =
           pill?.tone === 'accent'
-            ? { bg: theme.colors.accentWash, fg: theme.colors.accent }
+            ? theme.colors.accent
             : pill?.tone === 'success'
-              ? { bg: theme.colors.successBg, fg: theme.colors.successFg }
+              ? theme.colors.success
               : pill?.tone === 'warning'
-                ? { bg: theme.colors.warningBg, fg: theme.colors.warningFg }
+                ? theme.colors.warning
                 : pill?.tone === 'danger'
-                  ? { bg: theme.colors.dangerBg, fg: theme.colors.dangerFg }
-                  : { bg: theme.colors.quiet, fg: theme.colors.muted };
+                  ? theme.colors.danger
+                  : theme.colors.muted;
+        const statusTextColor =
+          pill?.tone === 'danger'
+            ? theme.colors.dangerFg
+            : pill?.tone === 'warning'
+              ? theme.colors.warningFg
+              : pill?.tone === 'accent'
+                ? theme.colors.text
+                : theme.colors.muted;
+        const leftAccentColor =
+          state?.status === 'running'
+            ? theme.colors.accent
+            : state?.status === 'failed'
+              ? theme.colors.danger
+              : state?.status === 'waiting_approval'
+                ? theme.colors.warning
+                : state?.status === 'succeeded' || state?.status === 'cached'
+                  ? theme.colors.success
+                  : undefined;
 
         return (
           <View key={item.key} style={{ marginLeft: depth * 16 }}>
@@ -151,19 +169,13 @@ export const FlowVerticalPipeline = React.memo(function FlowVerticalPipeline(pro
               style={({ pressed }) => [
                 styles.stepCard,
                 {
-                  backgroundColor: pressed ? theme.colors.selected : theme.colors.surface,
-                  borderColor:
-                    state?.status === 'running'
-                      ? theme.colors.accent
-                      : state?.status === 'failed'
-                        ? theme.colors.danger
-                        : state?.status === 'waiting_approval'
-                          ? theme.colors.warning
-                          : theme.colors.border,
+                  backgroundColor: pressed ? theme.colors.selected : theme.colors.surfaceL3,
+                  borderColor: theme.colors.border,
                   opacity: state?.status === 'skipped' ? 0.6 : 1,
                 },
               ]}
             >
+              {leftAccentColor ? <View style={[styles.leftAccentBar, { backgroundColor: leftAccentColor }]} /> : null}
               <View style={[styles.stepIconBox, { backgroundColor: theme.colors.quiet }]}>
                 <Reicon
                   name={kindIcon(step.kind)}
@@ -181,17 +193,24 @@ export const FlowVerticalPipeline = React.memo(function FlowVerticalPipeline(pro
                     {`${order}. ${step.title?.trim() || step.id}`}
                   </Text>
                   {pill ? (
-                    <View style={[styles.pill, { backgroundColor: statusColors.bg }]}>
-                      <Text style={{ color: statusColors.fg, fontSize: 10.5, fontWeight: '600' }} numberOfLines={1}>
+                    <View style={styles.statusInline}>
+                      <View style={[styles.statusDot, { backgroundColor: statusDotColor }]} />
+                      <Text
+                        style={{
+                          color: statusTextColor,
+                          fontSize: 11.5,
+                          fontWeight: '500',
+                          fontVariant: ['tabular-nums'],
+                        }}
+                        numberOfLines={1}
+                      >
                         {pill.label}
                       </Text>
                     </View>
                   ) : (
-                    <View style={[styles.pill, { backgroundColor: theme.colors.quiet }]}>
-                      <Text style={{ color: theme.colors.muted, fontSize: 10.5, fontWeight: '500' }}>
-                        {isDeterministic ? '0-Token' : kindLabel(step.kind, props.language)}
-                      </Text>
-                    </View>
+                    <Text style={{ color: theme.colors.muted, fontSize: 11.5, fontWeight: '500' }}>
+                      {isDeterministic ? '0-Token' : kindLabel(step.kind, props.language)}
+                    </Text>
                   )}
                 </View>
 
@@ -261,6 +280,7 @@ const styles = StyleSheet.create({
     marginTop: 4,
   },
   stepCard: {
+    position: 'relative',
     flexDirection: 'row',
     alignItems: 'flex-start',
     gap: 11,
@@ -269,6 +289,16 @@ const styles = StyleSheet.create({
     borderRadius: 16,
     borderCurve: 'continuous',
     borderWidth: StyleSheet.hairlineWidth,
+    overflow: 'hidden',
+  },
+  leftAccentBar: {
+    position: 'absolute',
+    left: 0,
+    top: 10,
+    bottom: 10,
+    width: 3,
+    borderTopRightRadius: 2,
+    borderBottomRightRadius: 2,
   },
   stepIconBox: {
     width: 32,
@@ -283,10 +313,16 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 8,
   },
-  pill: {
-    paddingHorizontal: 8,
-    paddingVertical: 2,
-    borderRadius: 999,
+  statusInline: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    flexShrink: 0,
+  },
+  statusDot: {
+    width: 6,
+    height: 6,
+    borderRadius: 3,
   },
   connector: {
     width: 1.5,

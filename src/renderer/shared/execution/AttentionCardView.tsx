@@ -300,17 +300,29 @@ export function AttentionCardView(props: {
     >
       {/* Layer 1: At-a-Glance Intent, Actor, Risk & Expiry */}
       <div class="inline-attention-head">
-        <span class="inline-attention-title">
-          <Icon name={mapAttentionIcon(presentation().icon)} />
-          <strong>{trLoc(presentation().intentTitle)}</strong>
-          <Show when={presentation().actorLabel}>{(actor) => <span class="sem-attention-actor">{actor()}</span>}</Show>
-        </span>
+        <div class="inline-attention-title">
+          <span class="sem-attention-icon" aria-hidden="true">
+            <Icon name={mapAttentionIcon(presentation().icon)} size="sm" />
+          </span>
+          <div class="sem-attention-heading">
+            <strong class="sem-attention-title-text">{trLoc(presentation().intentTitle)}</strong>
+            <Show when={presentation().actorLabel}>
+              {(actor) => <span class="sem-attention-actor">{actor()}</span>}
+            </Show>
+          </div>
+        </div>
         <div class="sem-attention-meta-right">
           <Show when={props.pending && presentation().risk.level === 'high'}>
-            <span class="sem-risk-badge is-high">{translateAny('attention.risk.high')}</span>
+            <span class="sem-risk-indicator is-high">
+              <span class="sem-status-dot" aria-hidden="true" />
+              <span>{translateAny('attention.risk.high')}</span>
+            </span>
           </Show>
           <Show when={props.pending && presentation().risk.level === 'medium' && isApproval()}>
-            <span class="sem-risk-badge is-medium">{translateAny('attention.risk.medium')}</span>
+            <span class="sem-risk-indicator is-medium">
+              <span class="sem-status-dot" aria-hidden="true" />
+              <span>{translateAny('attention.risk.medium')}</span>
+            </span>
           </Show>
           <Show when={props.pending} fallback={<Status value={props.item.status} />}>
             <Show when={expiryLabel()}>
@@ -328,7 +340,6 @@ export function AttentionCardView(props: {
         {/* Layer 1b: Explicit Blocking / Risk Reasons */}
         <Show when={presentation().risk.reasons.length > 0}>
           <div class={['sem-reason-strip', { 'is-high': isHighRisk() }]}>
-            <span class="sem-reason-dot" aria-hidden="true" />
             <span class="sem-reason-text">
               {presentation()
                 .risk.reasons.map((r) => trLoc(r))
@@ -348,25 +359,32 @@ export function AttentionCardView(props: {
                     <span class="sem-cmd-prompt">$ </span>
                     {pv.command}
                   </pre>
-                  <div class="sem-meta-tags">
+                  <div class="sem-meta-line">
                     <Show when={pv.directory}>
                       {(dir) => (
                         <span class="sem-meta-item">
-                          {translateAny('attention.ui.directory')} <code class="sem-meta-mono">{dir()}</code>
+                          <span>{translateAny('attention.ui.directory')}</span>
+                          <code class="sem-meta-mono">{dir()}</code>
                         </span>
                       )}
                     </Show>
                     <Show when={typeof pv.sandboxed === 'boolean'}>
-                      <span class={['sem-pill', pv.sandboxed ? 'is-ok' : 'is-danger']}>
-                        {pv.sandboxed
-                          ? translateAny('attention.ui.sandboxed')
-                          : translateAny('attention.ui.unsandboxed')}
+                      <span class={['sem-meta-flag', pv.sandboxed ? 'is-ok' : 'is-danger']}>
+                        <span class="sem-status-dot" aria-hidden="true" />
+                        <span>
+                          {pv.sandboxed
+                            ? translateAny('attention.ui.sandboxed')
+                            : translateAny('attention.ui.unsandboxed')}
+                        </span>
                       </span>
                     </Show>
-                    <span class={['sem-pill', pv.allowNetwork ? 'is-warn' : '']}>
-                      {pv.allowNetwork
-                        ? translateAny('attention.ui.networkAllowed')
-                        : translateAny('attention.ui.networkOffline')}
+                    <span class={['sem-meta-flag', pv.allowNetwork ? 'is-warn' : '']}>
+                      <span class="sem-status-dot" aria-hidden="true" />
+                      <span>
+                        {pv.allowNetwork
+                          ? translateAny('attention.ui.networkAllowed')
+                          : translateAny('attention.ui.networkOffline')}
+                      </span>
                     </span>
                   </div>
                 </div>

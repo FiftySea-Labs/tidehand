@@ -31,18 +31,18 @@ function formatDuration(startedAt?: number, endedAt?: number): string {
   return `${mins}m ${rem}s`;
 }
 
-function stepIcon(step: RunStep): 'check' | 'close' | 'clock' | 'terminal' {
-  if (step.status === 'confirmed') return 'check';
-  if (step.status === 'failed') return 'close';
-  if (step.status === 'unknown') return 'clock';
-  return 'terminal';
+function declaredStepDotClass(status?: string): string {
+  if (status === 'succeeded') return 'is-confirmed';
+  if (status === 'failed') return 'is-failed';
+  if (status === 'running') return 'is-running';
+  return 'is-pending';
 }
 
-function declaredStepIcon(status?: string): 'check' | 'close' | 'clock' | 'checklist' {
-  if (status === 'succeeded') return 'check';
-  if (status === 'failed') return 'close';
-  if (status === 'running') return 'clock';
-  return 'checklist';
+function runtimeStepDotClass(step: RunStep): string {
+  if (step.status === 'confirmed') return 'is-confirmed';
+  if (step.status === 'failed') return 'is-failed';
+  if (step.status === 'running') return 'is-running';
+  return 'is-pending';
 }
 
 function formatStepError(error: string | undefined, errorDetail: string | undefined, t: DesktopTranslate): string {
@@ -242,7 +242,7 @@ export function MessageSteps(props: {
                       state() === 'succeeded' ? 'confirmed' : state() === 'failed' ? 'failed' : 'pending';
                     return (
                       <li class={`step-row step-${cls()}`}>
-                        <Icon name={declaredStepIcon(state())} />
+                        <span class={`step-status-dot ${declaredStepDotClass(state())}`} aria-hidden="true" />
                         <span class="step-copy">
                           <span class="step-row-head">
                             <strong>
@@ -289,7 +289,7 @@ export function MessageSteps(props: {
                 <For each={steps()}>
                   {(step) => (
                     <li class={`step-row step-${step.status}`}>
-                      <Icon name={stepIcon(step)} />
+                      <span class={`step-status-dot ${runtimeStepDotClass(step)}`} aria-hidden="true" />
                       <span class="step-copy">
                         <span class="step-row-head">
                           <strong>{step.label}</strong>

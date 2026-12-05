@@ -2404,20 +2404,37 @@
 /* One-Time Switch Offer Banner */
 .switch-offer-banner {
   display: grid;
-  gap: 12px;
+  gap: 10px;
   margin-top: 8px;
   padding: 14px 16px;
   border-radius: 14px;
-  background: var(--selected);
-  border: 1px solid var(--accent-outline);
+  background: var(--surface-l2);
+  border: 1px solid var(--line);
 }
 .switch-offer-copy {
   display: grid;
   gap: 4px;
 }
+.switch-offer-lead {
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--muted);
+  line-height: 1.45;
+}
+.switch-offer-target,
 .switch-offer-copy strong {
   font-weight: 600;
-  font-size: 14px;
+  font-size: 13.5px;
+  color: var(--text);
+  line-height: 1.45;
+}
+.switch-offer-banner .action.primary {
+  background: var(--cta-neutral);
+  border-color: transparent;
+  color: var(--on-cta-neutral);
+}
+.switch-offer-banner .action.primary:hover:not(:disabled) {
+  background: var(--cta-neutral-hover);
 }
 
 /* Responsive breakpoints */

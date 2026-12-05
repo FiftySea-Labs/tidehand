@@ -687,8 +687,8 @@
 .run-strip-dot,
 .run-step-dot,
 .run-status-dot {
-  width: 7px;
-  height: 7px;
+  width: 6px;
+  height: 6px;
   border-radius: 50%;
   flex: none;
   background: var(--muted);
@@ -779,19 +779,19 @@
   padding: 10px 12px;
   border-radius: 12px;
   border: 1px solid var(--line);
-  background: var(--inspector);
+  background: var(--surface-l2);
   min-width: 0;
 }
 
 .run-step-card.is-failed {
   border-color: var(--line);
-  box-shadow: inset 3px 0 0 var(--status-danger);
+  box-shadow: inset 2.5px 0 0 var(--status-danger);
   background: var(--surface);
 }
 
 .run-step-card.is-running {
   border-color: var(--line);
-  box-shadow: inset 3px 0 0 var(--accent-outline);
+  box-shadow: inset 2.5px 0 0 var(--accent);
   background: var(--surface);
 }
 
