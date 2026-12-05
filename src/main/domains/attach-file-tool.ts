@@ -139,7 +139,16 @@ export async function resolveAuthorizedFileForExport(
   const matchedRoot = roots.find((entry) => within(entry.root, realPath));
   if (!matchedRoot) {
     if (!isAbsolute(requestedPath)) throw new HostError('RESOURCE_OUT_OF_SCOPE');
-    throw new HostError('TOOL_PERMISSION_REQUIRED');
+    throw new HostError('TOOL_PERMISSION_REQUIRED', {
+      reason: 'Attaching a file outside the bound workspace requires Trusted mode or an authorized folder.',
+      requiredState: { permissionPolicy: 'trusted', alternative: 'place file inside workspace' },
+      next: 'Call open_settings_link({ scope: "executor_inspector", section: "permissions" }) to guide the user.',
+      suggestedLink: {
+        scope: 'executor_inspector',
+        section: 'permissions',
+        reason: 'Adjust permission policy in the inspector.',
+      },
+    });
   }
 
   const relPath = relative(matchedRoot.root, realPath).replace(/\\/g, '/');

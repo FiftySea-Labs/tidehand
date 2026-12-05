@@ -504,7 +504,14 @@ export function resolveMobileSettingsTarget(
 ): { kind: 'mobile_settings'; route: MobileSettingsDeepLinkRoute } | { kind: 'desktop_only'; page: string } | null {
   if (!settingsPath || typeof settingsPath !== 'string') return null;
   const cleaned = settingsPath.trim().replace(/^#?\/?/, '');
-  const basePath = (cleaned.split('?')[0] ?? '').replace(/\/+$/, '');
+  const [rawBase, rawQuery] = cleaned.split('?');
+  const basePath = (rawBase ?? '').replace(/\/+$/, '');
+  if (rawQuery && /^(?:bots|flows)\/[A-Za-z0-9._-]{1,128}$/.test(basePath)) {
+    const inspectorSection = new URLSearchParams(rawQuery).get('inspector');
+    if (inspectorSection) {
+      return { kind: 'desktop_only', page: inspectorSection };
+    }
+  }
   if (!basePath.startsWith('settings')) return null;
   const page = basePath.split('/')[1] ?? 'overview';
   if (page === 'overview' || page === 'general') {

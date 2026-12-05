@@ -124,15 +124,17 @@ export function BotInspector(props: {
             />
           </Show>
           <Show when={subpage() === 'workspace'}>
-            <WorkspaceDetailSubpage
-              executor={executor()}
-              workspacePath={props.bot.workspacePath}
-              hasWorkspace={props.bot.hasWorkspace}
-              workspaceLabel={props.bot.workspaceLabel}
-              archived={props.bot.archived}
-              onSaveWorkspace={(workspacePath) => saveBotPatch({ workspacePath })}
-              onUseDefaultWorkspace={ensureDefaultWorkspace}
-            />
+            <div data-inspector-target="workspace">
+              <WorkspaceDetailSubpage
+                executor={executor()}
+                workspacePath={props.bot.workspacePath}
+                hasWorkspace={props.bot.hasWorkspace}
+                workspaceLabel={props.bot.workspaceLabel}
+                archived={props.bot.archived}
+                onSaveWorkspace={(workspacePath) => saveBotPatch({ workspacePath })}
+                onUseDefaultWorkspace={ensureDefaultWorkspace}
+              />
+            </div>
           </Show>
           <Show when={subpage() === 'proactive'}>
             <ProactiveCheckinSubpage
@@ -202,14 +204,18 @@ export function BotInspector(props: {
           onOpenDetail={() => setSubpage('capabilities')}
         />
 
-        <EntityAutomationSection
-          owner={executor()}
-          defaultSessionId={
-            props.session && (!props.session.purpose || props.session.purpose === 'chat') ? props.session.id : undefined
-          }
-          archived={props.bot.archived}
-          onOpenProactive={() => setSubpage('proactive')}
-        />
+        <div data-inspector-target="automation">
+          <EntityAutomationSection
+            owner={executor()}
+            defaultSessionId={
+              props.session && (!props.session.purpose || props.session.purpose === 'chat')
+                ? props.session.id
+                : undefined
+            }
+            archived={props.bot.archived}
+            onOpenProactive={() => setSubpage('proactive')}
+          />
+        </div>
 
         <div class="inspector-footer-hint">
           <div class="inspector-footer-hint-bar">

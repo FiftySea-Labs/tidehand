@@ -1,0 +1,166 @@
+import type { Data, ExecutorPermissionPolicy, Item, ObjectRef, Run, Store } from '../../shared/host';
+import { resolveRunBrowserProfile } from '../browser/profiles';
+import { isShellAllowed } from '../domains/shell-tool';
+import { isExternalGroupChannel, isTrustedOwnerBypass } from '../domains/trusted-policy';
+import { resolveExecutorWorkspace } from '../domains/workspace-tools';
+import { COMPUTER_USE_GRANT_NAME } from '../integrations/computer-use';
+import { canAccessBotMemory, isOwnerPolicy, type PrincipalAclPolicy } from '../remote/acl';
+import { evaluateCapabilities, type CapabilitySnapshot, type ComputerUseRuntimeProbe } from './registry';
+
+const COMPUTER_USE_OPTOUTS_TABLE = 'computer_use_optouts';
+const GRANTS_TABLE = 'grants';
+
+export interface RunCapabilityProbes {
+  browser?: {
+    isEnabled(): boolean;
+  };
+  computer?: {
+    isEnabled(): boolean;
+    isReady(): boolean;
+    handlers?: Record<string, (input: Data) => unknown>;
+  };
+  getEngineeringCapabilities?: () => { ssh?: boolean; android?: boolean } | undefined;
+  dataRoot?: string;
+}
+
+export interface EvaluateRunCapabilitiesParams {
+  store: Store;
+  run: Run;
+  principalPolicy?: PrincipalAclPolicy;
+  planMode?: boolean;
+  runOutputDir?: string;
+  probes?: RunCapabilityProbes;
+}
+
+function isComputerUseOptedOut(store: Store, executor: ObjectRef): boolean {
+  return Boolean(store.get(COMPUTER_USE_OPTOUTS_TABLE, `${executor.kind}:${executor.id}`));
+}
+
+function hasExplicitComputerGrant(store: Store, executor: ObjectRef): boolean {
+  return store
+    .list<Item & { executor?: ObjectRef; toolName?: string; revoked?: boolean }>(GRANTS_TABLE)
+    .some(
+      (grant) =>
+        !grant.revoked &&
+        grant.executor?.kind === executor.kind &&
+        grant.executor?.id === executor.id &&
+        grant.toolName === COMPUTER_USE_GRANT_NAME,
+    );
+}
+
+function probeComputerUse(store: Store, run: Run, computer: RunCapabilityProbes['computer']): ComputerUseRuntimeProbe {
+  const executor = run.request.executor;
+  const optedOutForExecutor = isComputerUseOptedOut(store, executor);
+  const hasExplicitFlowGrant = executor.kind === 'flow' ? hasExplicitComputerGrant(store, executor) : false;
+
+  if (!computer) {
+    const stored = store.get<Item & { enabled?: boolean }>('computer_use_settings', 'computer-use');
+    return {
+      enabled: stored?.enabled === true,
+      installed: false,
+      running: false,
+      optedOutForExecutor,
+      hasExplicitFlowGrant,
+      platform: process.platform,
+    };
+  }
+
+  let view: Data | undefined;
+  try {
+    const raw = computer.handlers?.['computer.settings']?.({});
+    if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+      view = raw as Data;
+    }
+  } catch {
+    // Fall back to lightweight probes if settings view cannot be inspected.
+  }
+
+  const driver =
+    view?.driver && typeof view.driver === 'object' && !Array.isArray(view.driver) ? (view.driver as Data) : undefined;
+  const perms =
+    view?.permissions && typeof view.permissions === 'object' && !Array.isArray(view.permissions)
+      ? (view.permissions as Data)
+      : undefined;
+
+  const enabled = computer.isEnabled();
+  const running = computer.isReady();
+  const installed =
+    typeof driver?.installed === 'boolean'
+      ? driver.installed
+      : running || (typeof driver?.state === 'string' && driver.state !== 'not_installed');
+
+  return {
+    enabled,
+    installed,
+    running,
+    optedOutForExecutor,
+    hasExplicitFlowGrant,
+    platform: typeof view?.platform === 'string' ? (view.platform as NodeJS.Platform) : process.platform,
+    ...(perms
+      ? {
+          permissions: {
+            screenRecording: typeof perms.screenRecording === 'string' ? perms.screenRecording : undefined,
+            accessibility: typeof perms.accessibility === 'string' ? perms.accessibility : undefined,
+          },
+        }
+      : {}),
+  };
+}
+
+/**
+ * Evaluates a live `CapabilitySnapshot` for a BOT or Flow run using the exact
+ * host store, ACL policy, workspace binding, browser/computer-use probes, and
+ * engineering capability toggles.
+ */
+export function evaluateRunCapabilities(params: EvaluateRunCapabilitiesParams): CapabilitySnapshot {
+  const { store, run, principalPolicy, probes } = params;
+  const isNonOwnerChannel = run.request.origin?.kind === 'channel' && run.request.origin?.isOwner !== true;
+  const nonOwner = Boolean((principalPolicy && !isOwnerPolicy(principalPolicy)) || isNonOwnerChannel);
+  const isGroupChannel = isExternalGroupChannel(run);
+  const isNativeGroupChat =
+    run.request.trigger === 'group_message' ||
+    run.request.origin?.isGroupChat === true ||
+    Boolean(run.request.target.groupChatId);
+  const isReadOnlyHeartbeat = run.request.trigger === 'proactive' && run.request.origin?.readOnlyOnly === true;
+
+  const ws = resolveExecutorWorkspace(store, run, principalPolicy, probes?.dataRoot, params.runOutputDir);
+  const permissionPolicy: ExecutorPermissionPolicy = ws.policy;
+  const trustedEffective = isTrustedOwnerBypass(permissionPolicy, { isGroupChannel, nonOwnerRun: nonOwner });
+
+  const entityTable = run.request.executor.kind === 'bot' ? 'bots' : 'flows';
+  const entity = store.get<Item & { allowShell?: boolean }>(entityTable, run.request.executor.id);
+  const allowShell = !nonOwner && isShellAllowed(run.request.executor.kind, entity);
+
+  const memoryAllowed =
+    run.request.executor.kind === 'bot' &&
+    (!principalPolicy || canAccessBotMemory(principalPolicy, run.request.executor.id));
+  const allowHostMcpAndCua = !nonOwner || principalPolicy?.capabilities.allowHostMcpAndCua === true;
+
+  const browserEnabled = Boolean(probes?.browser?.isEnabled());
+  const browserProfileAvailable = Boolean(browserEnabled && resolveRunBrowserProfile(store, run, nonOwner));
+
+  return evaluateCapabilities({
+    executorKind: run.request.executor.kind,
+    executorId: run.request.executor.id,
+    trigger: run.request.trigger,
+    permissionPolicy,
+    trustedEffective,
+    planMode: params.planMode === true,
+    nonOwner,
+    isGroupChannel,
+    isNativeGroupChat,
+    isReadOnlyHeartbeat,
+    workspaceBound: Boolean(ws.workspacePath),
+    hasWorkspaceRead: Boolean(ws.workspacePath),
+    hasWorkspaceWrite: ws.allowWorkspaceWrite && !isReadOnlyHeartbeat,
+    hasRunOutputDir: Boolean(params.runOutputDir),
+    allowShell,
+    memoryAllowed,
+    allowHostMcpAndCua,
+    browserEnabled,
+    browserProfileAvailable,
+    computerUse: probeComputerUse(store, run, probes?.computer),
+    engineeringCapabilities: probes?.getEngineeringCapabilities?.(),
+    platform: process.platform,
+  });
+}

@@ -310,6 +310,59 @@ export function createAttention(store: Store, getRun: (id: string) => Run | unde
     invalidateRun(runId: string) {
       invalidate((record) => record.runId === runId, 'cancelled');
     },
+    /**
+     * Auto-settles pending non-high-risk owner 1:1 approvals for a BOT that was
+     * just upgraded to `trusted`, while strictly preserving high-risk, destructive,
+     * handoff, external-write, group, and non-owner gates.
+     */
+    settleBotApprovalsOnTrustedUpgrade(botId: string): number {
+      const NON_BYPASSABLE_APPROVAL_TYPES = new Set([
+        'external_write',
+        'browser_handoff',
+        'secret_handoff',
+        'mcp_setup',
+        'model_handoff',
+      ]);
+      const NON_BYPASSABLE_REASONS = new Set(['SENSITIVE_DESKTOP_APP', 'SHELL_DANGEROUS_COMMAND_REVIEW']);
+      let settled = 0;
+      for (const record of store.list<AttentionRecord>('attention_requests')) {
+        if (record.status !== 'pending' || record.kind !== 'approval') continue;
+        if (!answers.has(record.id)) continue;
+        const run = getRun(record.runId);
+        if (!run || run.status !== 'waiting_approval') continue;
+        if (run.request.executor.kind !== 'bot' || run.request.executor.id !== botId) continue;
+        // Never auto-settle group or non-owner runs.
+        const isGroupChannel = run.request.origin?.kind === 'channel' && run.request.origin?.chatType === 'group';
+        const isNativeGroupChat =
+          run.request.origin?.isGroupChat === true ||
+          Boolean(run.request.target.groupChatId) ||
+          run.request.trigger === 'group_message';
+        const isNonOwnerChannel = run.request.origin?.kind === 'channel' && run.request.origin?.isOwner !== true;
+        const principalId =
+          typeof run.request.origin?.principalId === 'string' && run.request.origin.principalId.trim()
+            ? run.request.origin.principalId.trim()
+            : 'owner';
+        if (isGroupChannel || isNativeGroupChat || isNonOwnerChannel || principalId !== 'owner') continue;
+        // Preserve all high-risk, destructive, catastrophic, and non-bypassable gates.
+        const d = record.details ?? {};
+        if (d.riskLevel === 'high' || d.destructive === true || d.shellCatastrophic === true) continue;
+        if (d.ownerDmOnly === true || d.requesterOnly === true) continue;
+        if (typeof d.approvalType === 'string' && NON_BYPASSABLE_APPROVAL_TYPES.has(d.approvalType)) continue;
+        if (typeof d.sensitiveReason === 'string' && NON_BYPASSABLE_REASONS.has(d.sensitiveReason)) continue;
+        try {
+          handlers['attention.respond']({
+            attentionId: record.id,
+            requestId: `trusted-upgrade:${record.id}:${now()}`,
+            expectedVersion: record.version,
+            decision: 'allow',
+          });
+          settled += 1;
+        } catch {
+          // Ignore individual settlement races; remaining approvals stay actionable.
+        }
+      }
+      return settled;
+    },
     invalidateSchedule(scheduleId: string, exemptRunId?: string) {
       invalidate(
         (record) => record.runId !== exemptRunId && getRun(record.runId)?.request.origin?.scheduleId === scheduleId,

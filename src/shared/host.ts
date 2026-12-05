@@ -480,6 +480,7 @@ export interface Runs {
   events(runId: string, afterSeq: number, limit?: number): RunEvent[];
   wait(runId: string, signal?: AbortSignal): Promise<Run>;
   cancel(runId: string): Run;
+  settleBotApprovalsOnTrustedUpgrade?(botId: string): number;
 }
 
 export type PromptPart =

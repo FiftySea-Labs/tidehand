@@ -237,6 +237,12 @@ export function createDomains(
         watchersRef?.stopForBot(botId);
         void webhooksRef?.deleteForBot(botId);
       },
+      getCapabilityProbes: () => ({
+        browser,
+        computer,
+        getEngineeringCapabilities: () => engineeringCapabilities,
+        dataRoot: root,
+      }),
     },
   );
   const botGroups = createBotGroups(store, {
@@ -569,6 +575,7 @@ export function createDomains(
     getSettingsBridge: () => ({
       ...(settingsBridge ?? {}),
       getBrowserSettings: () => browser.settingsView(),
+      getComputerUseSettings: () => computer.handlers['computer.settings']({}) as Data,
     }),
     scheduleHooks: {
       onScheduleChanged: (scheduleId, exemptRunId) => scheduleChangeHook?.(scheduleId, exemptRunId),

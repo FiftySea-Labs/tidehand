@@ -178,8 +178,8 @@ test('3-tier Browser Profile CRUD, binding, deletion cascade, ephemeral non-owne
         deferredNames = (execution.prepared.metadata?.deferredToolNames as string[]) ?? [];
         botSystemPrompt = execution.prepared.messages.find((m) => m.role === 'system')?.content ?? '';
         discoveredBrowser = (await execution.callTool(attemptId, 'disc-1', 'tool_call', {
-          name: 'app_settings_discover',
-          arguments: { section: 'browser' },
+          name: 'app_capabilities',
+          arguments: { scope: 'control', section: 'browser' },
         })) as Data;
         return { text: 'ok' };
       },

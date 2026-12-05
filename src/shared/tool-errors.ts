@@ -5,6 +5,10 @@ export type ToolErrorIssue = {
   message: string;
 };
 
+export type SuggestedCapabilityLink =
+  | { scope: 'settings'; page: string; target?: string }
+  | { scope: 'executor_inspector'; section: string };
+
 export type ToolErrorPayload = {
   error: string;
   message: string;
@@ -22,6 +26,10 @@ export type ToolErrorPayload = {
   maxBytes?: number;
   selector?: string;
   hostname?: string;
+  currentState?: Record<string, string | boolean | number>;
+  requiredState?: string | Record<string, string | boolean | number>;
+  next?: string;
+  suggestedLink?: SuggestedCapabilityLink;
 };
 
 const MAX_SERIALIZED_ERROR_CHARS = 800;
@@ -76,6 +84,47 @@ function sanitizeIssues(raw: unknown): ToolErrorIssue[] | undefined {
     if (message) list.push({ path, message });
   }
   return list.length > 0 ? list : undefined;
+}
+
+const SAFE_STATE_KEY_RE = /^[A-Za-z][A-Za-z0-9_]{0,47}$/;
+const SECRET_STATE_KEY_RE = /token|password|secret|key|auth|cookie|credential/i;
+
+function sanitizeCurrentState(raw: unknown): Record<string, string | boolean | number> | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const out: Record<string, string | boolean | number> = {};
+  let count = 0;
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+    if (count >= 8) break;
+    if (!SAFE_STATE_KEY_RE.test(k) || SECRET_STATE_KEY_RE.test(k)) continue;
+    if (typeof v === 'boolean' || (typeof v === 'number' && Number.isFinite(v))) {
+      out[k] = v;
+      count++;
+    } else if (typeof v === 'string') {
+      const cleaned = sanitizeText(v, 80);
+      if (cleaned !== undefined) {
+        out[k] = cleaned;
+        count++;
+      }
+    }
+  }
+  return count > 0 ? out : undefined;
+}
+
+function sanitizeSuggestedLink(raw: unknown): SuggestedCapabilityLink | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const obj = raw as Record<string, unknown>;
+  if (obj.scope === 'settings') {
+    const page = sanitizeText(obj.page, 48);
+    if (!page) return undefined;
+    const target = sanitizeText(obj.target, 96);
+    return { scope: 'settings', page, ...(target ? { target } : {}) };
+  }
+  if (obj.scope === 'executor_inspector') {
+    const section = sanitizeText(obj.section, 48);
+    if (!section) return undefined;
+    return { scope: 'executor_inspector', section };
+  }
+  return undefined;
 }
 
 function buildErrorMessage(payload: Omit<ToolErrorPayload, 'message'>): string {
@@ -164,9 +213,15 @@ function buildErrorMessage(payload: Omit<ToolErrorPayload, 'message'>): string {
     case 'TOOL_APPROVAL_DENIED':
       return 'The user declined approval for this tool call.';
     case 'TOOL_PERMISSION_REQUIRED':
-      return 'This tool or resource is not authorized for the current executor.';
+      return reason
+        ? `This tool or resource is not authorized for the current executor: ${reason}${suffix}`.trim()
+        : `This tool or resource is not authorized for the current executor.${suffix}`.trim();
+    case 'SHELL_DISABLED':
+      return reason
+        ? `Shell command execution is disabled for this executor: ${reason}${suffix}`.trim()
+        : `Shell command execution is disabled for this executor.${suffix}`.trim();
     case 'TOOL_NOT_AVAILABLE':
-      return `This tool${toolName ? ` "${toolName}"` : ''} is not available in the current run context.`;
+      return `This tool${toolName ? ` "${toolName}"` : ''} is not available in the current run context.${suffix}`.trim();
     case 'TOOL_GRANT_CHANGED':
       return 'Authorization for this tool changed during execution. Do not retry this tool in the current turn; continue with other still-permitted tools or report the gap to the user.';
     case 'MCP_TOOL_ERROR':
@@ -180,7 +235,7 @@ function buildErrorMessage(payload: Omit<ToolErrorPayload, 'message'>): string {
     case 'TOOL_REQUEST_CONFLICT':
       return 'A different argument payload was submitted for the same tool call ID.';
     case 'WORKSPACE_NOT_BOUND':
-      return 'No workspace directory is bound to this executor.';
+      return `No workspace directory is bound to this executor.${suffix}`.trim();
     case 'RESOURCE_OUT_OF_SCOPE':
       return 'Requested path is outside the authorized workspace or folder scope.';
     case 'RESOURCE_UNREADABLE':
@@ -220,7 +275,7 @@ function buildErrorMessage(payload: Omit<ToolErrorPayload, 'message'>): string {
     case 'BOT_ARCHIVED':
       return 'The specified BOT is archived and cannot be invoked.';
     case 'BROWSER_DISABLED':
-      return 'Controlled Browser is disabled in Settings.';
+      return `Controlled Browser is disabled in Settings.${suffix}`.trim();
     case 'BROWSER_DOMAIN_BLOCKED':
       return `Navigation blocked: domain${hostname ? ` "${hostname}"` : ''} is not in the browser allowlist.`;
     case 'BROWSER_ELEMENT_NOT_FOUND':
@@ -229,7 +284,15 @@ function buildErrorMessage(payload: Omit<ToolErrorPayload, 'message'>): string {
     case 'BROWSER_URL_BLOCKED':
       return 'Browser navigation requires a valid http:// or https:// URL.';
     case 'COMPUTER_DISABLED':
-      return 'Computer Use is disabled in Settings.';
+      return `Computer Use is disabled in Settings.${suffix}`.trim();
+    case 'CUA_OS_PERMISSION_MISSING':
+      return reason
+        ? `Computer Use requires macOS permissions: ${reason}${suffix}`.trim()
+        : `Computer Use requires macOS Accessibility and Screen Recording permissions.${suffix}`.trim();
+    case 'DESKTOP_INPUT_SHELL_BLOCKED':
+      return reason
+        ? `Desktop GUI input via shell is blocked while Computer Use is disabled: ${reason}${suffix}`.trim()
+        : `Desktop GUI input via shell is blocked while Computer Use is disabled.${suffix}`.trim();
     default: {
       const detail = reason ? `: ${reason}` : '.';
       return `Tool call failed (${code})${detail}${suffix}`.trim();
@@ -264,6 +327,13 @@ export function formatToolErrorPayload(error: unknown, fallbackCode = 'MODEL_TOO
       : undefined;
   const selector = code === 'BROWSER_ELEMENT_NOT_FOUND' ? sanitizeText(details?.selector, 120) : undefined;
   const hostname = code === 'BROWSER_DOMAIN_BLOCKED' ? sanitizeText(details?.hostname, 200) : undefined;
+  const currentState = sanitizeCurrentState(details?.currentState);
+  const requiredState =
+    typeof details?.requiredState === 'string'
+      ? sanitizeText(details.requiredState, 160)
+      : sanitizeCurrentState(details?.requiredState);
+  const next = sanitizeText(details?.next, 320);
+  const suggestedLink = sanitizeSuggestedLink(details?.suggestedLink);
 
   const base: Omit<ToolErrorPayload, 'message'> = {
     error: code,
@@ -281,6 +351,10 @@ export function formatToolErrorPayload(error: unknown, fallbackCode = 'MODEL_TOO
     ...(maxBytes !== undefined ? { maxBytes } : {}),
     ...(selector ? { selector } : {}),
     ...(hostname ? { hostname } : {}),
+    ...(currentState ? { currentState } : {}),
+    ...(requiredState ? { requiredState } : {}),
+    ...(next ? { next } : {}),
+    ...(suggestedLink ? { suggestedLink } : {}),
   };
 
   const message = sanitizeText(buildErrorMessage(base), 360) ?? code;
@@ -300,6 +374,8 @@ export function formatToolErrorText(error: unknown, fallbackCode = 'MODEL_TOOL_D
     error: payload.error,
     ...(payload.field ? { field: payload.field } : {}),
     ...(payload.stepId ? { stepId: payload.stepId } : {}),
+    ...(payload.next ? { next: payload.next } : {}),
+    ...(payload.suggestedLink ? { suggestedLink: payload.suggestedLink } : {}),
     message: payload.message.slice(0, 320),
   };
   const compactJson = JSON.stringify(compact);

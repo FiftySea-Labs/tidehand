@@ -1,0 +1,158 @@
+export interface ProductCapabilityEntry {
+  key: string;
+  title: string;
+  oneLiner: string;
+  detail: string;
+}
+
+export interface ProductHelpEntry {
+  key: string;
+  title: string;
+  summary: string;
+  content: string;
+  aliases: readonly string[];
+}
+
+/**
+ * Authoritative on-demand product facts for `app_capabilities({ scope: "product" })`.
+ */
+export const PRODUCT_CAPABILITIES: readonly ProductCapabilityEntry[] = [
+  {
+    key: 'about-tidehand',
+    title: 'About TideHand',
+    oneLiner:
+      'Open-source local-first AI assistant with Desktop, Mobile, Relay, BOTs, Visual Flows, Built-in Browser, Skills, and Vault.',
+    detail:
+      'TideHand (Chinese name: 搭把手) is a local-first open-source AI assistant running across Desktop (macOS/Windows/Linux), Mobile (iOS/Android), and an optional end-to-end encrypted Relay. Users connect their own AI model providers or CLI runtimes directly, organize work into persistent BOTs and reusable visual DAG Flows, and keep credentials isolated in an encrypted host Vault.',
+  },
+  {
+    key: 'permissions-and-trust',
+    title: 'Permission Policies & High-Trust Mode',
+    oneLiner:
+      'Three tiers per BOT/Flow (ask, workspace_auto, trusted); AI can tighten permissions but only the local desktop owner can widen them.',
+    detail:
+      'Each BOT or Flow runs under ask (confirm writes/shell), workspace_auto (default: auto-allow inside bound workspace, confirm outside or non-readonly shell), or trusted (high-trust: auto-allow routine local tools and external read-only paths for local 1:1 owner sessions). AI tools enforce a one-way ratchet and can never widen permissions; external group chats and non-owner sessions never inherit trusted mode. Use open_settings_link({ scope: "executor_inspector", section: "permissions" }) to direct the owner to switch policies.',
+  },
+  {
+    key: 'computer-use',
+    title: 'Computer Use (macOS Desktop Automation)',
+    oneLiner:
+      'Controlled macOS desktop automation via cua-driver (cua_* tools), opt-in globally in Settings -> Apps -> Local.',
+    detail:
+      'Computer Use enables desktop window inspection, accessibility-tree queries, clicks, typing, and hotkeys on macOS via cua-driver. It is disabled by default at machine scope and requires both enabling the toggle in Settings -> Apps -> Local and granting macOS Accessibility and Screen Recording permissions. Sensitive apps (Keychain, password managers, System Settings) remain gated even in trusted mode, and shell GUI-input workarounds (osascript keystroke/click, cliclick) are blocked while Computer Use is off. Always check app_capabilities({ scope: "runtime", id: "computer_use" }) before assuming availability.',
+  },
+  {
+    key: 'built-in-browser',
+    title: 'Built-in Persistent Browser',
+    oneLiner:
+      'Persistent-profile Chromium browser (browser_* tools) with snapshot refs, Vault secret fill, and interactive human handoff.',
+    detail:
+      'TideHand includes a built-in Chromium browser with persistent named profiles managed in Settings -> Apps -> Local. Use browser_open, browser_snapshot, and browser_act (preferring snapshot refs r<rev>:e<N> over CSS selectors). On login walls, captchas, or payment screens, call browser_handoff for human takeover or browser_fill_secret for saved Vault entries instead of asking for passwords in chat.',
+  },
+  {
+    key: 'skills',
+    title: 'Local & Workspace Skills',
+    oneLiner:
+      'Reusable SKILL.md instruction folders active by default (opt-out per BOT/Flow), readable progressively via read_skill and read_skill_file.',
+    detail:
+      'Skills are folders containing SKILL.md and optional companion reference files. Workspace skills (.agents/skills or .claude/skills) and enabled global skills are exposed as a compact catalog index and loaded on demand via read_skill / read_skill_file. Use create_skill / update_skill / bind_skill for managed local Skills, or direct the owner to Settings -> Skills via open_settings_link({ scope: "settings", page: "skills" }) for registry installs or deletions.',
+  },
+  {
+    key: 'flows-vs-schedules',
+    title: 'Schedules vs Visual Flows',
+    oneLiner:
+      'Use schedule_create for reminders and recurring checks; use create_flow for reusable parameterized multi-step DAG pipelines.',
+    detail:
+      'Schedules (schedule_create) run recurring checks, reminders, or digests on a BOT or Flow. Flows (create_flow / update_flow) define reusable parameterized multi-step DAGs with parallel branches, loop back-edges, zero-token deterministic conditionExpr gates, typed answerSpec outputs, and visual run traces.',
+  },
+  {
+    key: 'vault-and-mcp',
+    title: 'Encrypted Vault & MCP Integrations',
+    oneLiner:
+      'Zero-touch encrypted secret handoff (request_secret_handoff) consumed by http_request/run_shell, plus one-click public MCP setup (request_mcp_setup).',
+    detail:
+      'Never ask users to paste passwords, API keys, or tokens into chat. Check saved entry names with vault_list, call request_secret_handoff to let the owner save missing secrets directly into the encrypted Vault, and consume them via http_request (vaultHeaders, HTTPS only) or run_shell (vaultEnv, in-memory only). For public HTTP(S) MCP servers, call request_mcp_setup to pre-fill an owner approval card.',
+  },
+  {
+    key: 'settings-control',
+    title: 'Product Settings & Deep Links',
+    oneLiner:
+      'Inspect runtime readiness and control options via app_capabilities, apply safe reversible edits with Undo, and deep-link owner-only switches.',
+    detail:
+      'Safe preference changes (appearance, language, notifications, shortcuts, global user profile, current BOT profile/one-way tightening) apply directly with persistent SQLite Undo under Standard/Trusted mode. Higher-impact changes (desktop behavior, model switch, enabling/binding MCP or Skills) require confirmation. Owner-only settings (API keys, Computer Use, Browser, remote pairing, permission widening) are surfaced via clickable open_settings_link rows.',
+  },
+];
+
+/**
+ * Concise UI navigation guides for `app_capabilities({ scope: "help" })`.
+ */
+export const PRODUCT_HELP_DOCS: readonly ProductHelpEntry[] = [
+  {
+    key: 'permissions-switch',
+    title: 'Switching BOT Permission Policy (Ask / Standard / Trusted)',
+    summary:
+      'Where to switch a BOT between Ask, Standard (workspace_auto), and High-Trust (trusted), and how to toggle Shell access.',
+    aliases: ['permission', 'trusted', 'ask', 'shell', '权限', '高信任', '命令行'],
+    content: [
+      '1. Click the permission pill in the bottom toolbar of the BOT chat composer, or open the right-hand BOT Inspector (Cmd+I / Ctrl+I) -> Runtime -> Permission Policy.',
+      '2. Selecting Trusted opens an explicit confirmation dialog because it auto-allows routine local actions and external read-only paths on this Mac/PC.',
+      '3. To toggle controlled shell execution, open BOT Inspector -> Capabilities -> Allow Shell (or use the Capabilities subpage).',
+      'Note: High-Trust mode can only be enabled directly on the local desktop host by the owner; mobile and remote sessions can only tighten permissions.',
+    ].join('\n'),
+  },
+  {
+    key: 'computer-use-setup',
+    title: 'Enabling Computer Use & macOS Permissions',
+    summary:
+      'How to enable Computer Use, install cua-driver, and grant macOS Accessibility and Screen Recording permissions.',
+    aliases: ['computer', 'cua', 'accessibility', 'screen recording', '电脑控制', '录屏', '辅助功能'],
+    content: [
+      '1. Open Settings -> Apps -> Local Capabilities -> Computer Use (or click the open_settings_link row pointing to local.computerUse).',
+      '2. Install the verified cua-driver runtime if prompted, then toggle Computer Use on.',
+      '3. On macOS, follow the on-page permission checklist to grant Accessibility and Screen Recording in System Settings -> Privacy & Security.',
+      '4. Once ready, Computer Use tools (cua_*) are automatically available to BOTs on the next turn unless opted out in the BOT Inspector.',
+    ].join('\n'),
+  },
+  {
+    key: 'browser-setup',
+    title: 'Built-in Browser & Persistent Profiles',
+    summary: 'How to enable Built-in Browser, manage persistent profiles, and handle logins.',
+    aliases: ['browser', 'profile', 'login', '浏览器', '登录'],
+    content: [
+      '1. Open Settings -> Apps -> Local Capabilities -> Built-in Browser.',
+      '2. Toggle Built-in Browser on and optionally create named persistent profiles for separate accounts.',
+      '3. Bind a specific profile or disable Browser per BOT/Flow inside its right-hand Inspector -> Capabilities.',
+    ].join('\n'),
+  },
+  {
+    key: 'skills-management',
+    title: 'Installing and Managing Skills',
+    summary: 'How to install Skills from local folders, ZIP archives, GitHub, or registries, and opt-out per BOT.',
+    aliases: ['skill', 'install', 'zip', 'github', '技能', '安装'],
+    content: [
+      '1. Open Settings -> Skills to browse curated/registry Skills, install from GitHub or a local .zip archive, or enable ~/.agents/skills sync.',
+      '2. Enabled Skills are active across all BOTs by default (opt-out model). To disable a specific Skill for one BOT, open BOT Inspector -> Apps & Skills.',
+      '3. Inside a 1:1 owner BOT chat, the assistant can also author or update managed Skills directly using create_skill and update_skill with owner confirmation.',
+    ].join('\n'),
+  },
+];
+
+export function findProductCapability(key: string): ProductCapabilityEntry | undefined {
+  const clean = key.trim().toLowerCase();
+  return PRODUCT_CAPABILITIES.find((entry) => entry.key === clean);
+}
+
+export function findProductHelp(key: string): ProductHelpEntry | undefined {
+  const clean = key.trim().toLowerCase();
+  return PRODUCT_HELP_DOCS.find((entry) => entry.key === clean);
+}
+
+export function searchProductHelp(query?: string): ProductHelpEntry[] {
+  const clean = query?.trim().toLowerCase() ?? '';
+  if (!clean) return [...PRODUCT_HELP_DOCS];
+  const tokens = clean.split(/[\s,，、/]+/).filter(Boolean);
+  return PRODUCT_HELP_DOCS.filter((doc) => {
+    const hay = `${doc.key} ${doc.title} ${doc.summary} ${doc.aliases.join(' ')}`.toLowerCase();
+    return tokens.some((tok) => hay.includes(tok));
+  });
+}

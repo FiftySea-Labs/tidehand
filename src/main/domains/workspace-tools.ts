@@ -542,7 +542,17 @@ async function resolveScopedTarget(
   const matchedRoot = roots.find((entry) => within(entry.root, realPath));
   if (!matchedRoot) {
     if (!isAbsolute(requested)) throw new HostError('RESOURCE_OUT_OF_SCOPE');
-    throw new HostError('TOOL_PERMISSION_REQUIRED');
+    throw new HostError('TOOL_PERMISSION_REQUIRED', {
+      reason:
+        'Reading an absolute path outside the bound workspace requires Trusted mode or an authorized read-only folder.',
+      requiredState: { permissionPolicy: 'trusted', alternative: 'authorize read-only folder or copy into workspace' },
+      next: 'Call open_settings_link({ scope: "executor_inspector", section: "permissions" }) to guide the user to Permissions or Workspace & Folders.',
+      suggestedLink: {
+        scope: 'executor_inspector',
+        section: 'permissions',
+        reason: 'Adjust permission policy or authorized folders in the inspector.',
+      },
+    });
   }
   return { realPath, matchedRoot };
 }
@@ -1626,7 +1636,19 @@ export async function executeWorkspaceWrite(
       : undefined;
   const ws = resolveExecutorWorkspace(store, execution.run, principalPolicy, dataRoot, runOutputDir);
   if (!ws.allowWorkspaceWrite) throw new HostError('TOOL_NOT_AVAILABLE', { toolName: name });
-  if (!ws.workspacePath) throw new HostError('WORKSPACE_NOT_BOUND');
+  if (!ws.workspacePath) {
+    throw new HostError('WORKSPACE_NOT_BOUND', {
+      currentState: { workspaceBound: false },
+      requiredState: { workspaceBound: true },
+      reason: 'No workspace directory is bound to this executor.',
+      next: 'Call open_settings_link({ scope: "executor_inspector", section: "workspace" }) so the user can bind a workspace folder.',
+      suggestedLink: {
+        scope: 'executor_inspector',
+        section: 'workspace',
+        reason: 'Bind a workspace directory in the inspector.',
+      },
+    });
+  }
 
   const spec = name === 'write_file' ? WRITE_FILE_SPEC : EDIT_FILE_SPEC;
   const parsed =

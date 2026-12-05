@@ -1,6 +1,7 @@
 import { createEffect, createMemo, createSignal, Show } from 'solid-js';
 import type { Run } from '../../../shared/host';
 import { createHostAction, createHostQuery, invoke, refreshHostViews, requestId } from '../../app/host';
+import { useRemoteContext } from '../../app/remote-context';
 import type { Bot } from '../../features/bots/live-types';
 import { isPending } from '../../features/operations/DesktopAttention';
 import type { AttentionItem } from '../../features/operations/live-types';
@@ -20,6 +21,7 @@ export function InlineAttentionCard(props: {
   bot?: Bot;
 }) {
   const { t } = usePreferences();
+  const remote = useRemoteContext();
   const items = createHostQuery<AttentionItem[]>('attention.list', () => ({}), true);
   const action = createHostAction();
 
@@ -95,6 +97,37 @@ export function InlineAttentionCard(props: {
           confirmedHighRisk: true,
           rememberForSession: true,
         });
+      },
+      () => refreshHostViews(),
+    );
+  }
+
+  function upgradeToTrustedAndAllow(item: AttentionItem) {
+    const bot = props.bot;
+    if (remote.isRemote() || !bot || bot.archived || action.pending()) return;
+    void action.execute(
+      async () => {
+        await invoke('bots.save', {
+          id: bot.id,
+          expectedVersion: bot.version,
+          name: bot.name,
+          role: bot.role,
+          permissionPolicy: 'trusted',
+        });
+        // Host auto-settles eligible pending non-high-risk approvals on trusted upgrade;
+        // respond explicitly as a fallback in case the item remained pending.
+        try {
+          await invoke('attention.respond', {
+            attentionId: item.id,
+            expectedVersion: item.version,
+            requestId: requestId(),
+            decision: 'allow',
+            confirmedHighRisk: true,
+          });
+        } catch (err) {
+          const code = (err as { code?: string } | null)?.code;
+          if (code !== 'ATTENTION_INACTIVE') throw err;
+        }
       },
       () => refreshHostViews(),
     );
@@ -207,6 +240,7 @@ export function InlineAttentionCard(props: {
             error={action.error()}
             onRespond={respond}
             onUpgradeWorkspaceAuto={upgradeToWorkspaceAutoAndAllow}
+            onUpgradeTrusted={remote.isRemote() ? undefined : upgradeToTrustedAndAllow}
           />
         </div>
       )}

@@ -191,12 +191,12 @@ test('settings tools are deferred, discoverable via tool_search/tool_describe, a
       name: 'app_settings_update',
     })) as Data;
     discoverAppearance = (await execution.callTool(attemptId, 'c3', TOOL_CALL_NAME, {
-      name: 'app_settings_discover',
-      arguments: { section: 'appearance' },
+      name: 'app_capabilities',
+      arguments: { scope: 'control', section: 'appearance' },
     })) as Data;
     discoverModels = (await execution.callTool(attemptId, 'c4', TOOL_CALL_NAME, {
-      name: 'app_settings_discover',
-      arguments: { section: 'models' },
+      name: 'app_capabilities',
+      arguments: { scope: 'control', section: 'models' },
     })) as Data;
     return { text: 'done' };
   });
@@ -212,11 +212,11 @@ test('settings tools are deferred, discoverable via tool_search/tool_describe, a
     assert.equal(settled.status, 'succeeded', `Run failed with error: ${settled.error}`);
 
     assert.ok(!eagerNames.includes('app_settings_update'), 'settings tools must remain deferred');
-    assert.ok(!eagerNames.includes('app_settings_discover'), 'settings tools must remain deferred');
+    assert.ok(!eagerNames.includes('app_capabilities'), 'settings tools must remain deferred');
     assert.ok(eagerBytes < 12_000, `eager tool budget exceeded 12KB: ${eagerBytes}`);
 
     const matches = (searchResult?.tools as Array<{ name: string }>) ?? [];
-    assert.ok(matches.some((m) => m.name === 'app_settings_discover' || m.name === 'app_settings_update'));
+    assert.ok(matches.some((m) => m.name === 'app_capabilities' || m.name === 'app_settings_update'));
     const described = (describeResult?.tools as Array<{ name: string }>) ?? [];
     assert.equal(described[0]?.name, 'app_settings_update');
     assert.equal(discoverAppearance?.settingsPath, 'settings/appearance');
@@ -593,8 +593,8 @@ test('P1-4 MCP settings: redacted discovery, holdsKeys redirect block, asymmetri
   const harness = makeHarness(dir, async (execution: Execution) => {
     const attemptId = execution.attempt({ source: 'test' });
     mcpDiscovery = (await execution.callTool(attemptId, 'm0', TOOL_CALL_NAME, {
-      name: 'app_settings_discover',
-      arguments: { section: 'mcp' },
+      name: 'app_capabilities',
+      arguments: { scope: 'control', section: 'mcp' },
     })) as Data;
 
     const tryMcp = async (label: string, callId: string, patch: Data) => {
@@ -794,8 +794,8 @@ test('P1-4 Skills settings: discovery, owner-UI-only install block, asymmetric c
   const harness = makeHarness(dir, async (execution: Execution) => {
     const attemptId = execution.attempt({ source: 'test' });
     skillDiscovery = (await execution.callTool(attemptId, 'k0', TOOL_CALL_NAME, {
-      name: 'app_settings_discover',
-      arguments: { section: 'skills' },
+      name: 'app_capabilities',
+      arguments: { scope: 'control', section: 'skills' },
     })) as Data;
 
     const trySkill = async (label: string, callId: string, patch: Data) => {
@@ -882,15 +882,15 @@ test('P1-4 Skills settings: discovery, owner-UI-only install block, asymmetric c
   }
 });
 
-test('app_settings_discover exposes targets and open_settings_link validates precision anchors and focus actions', async () => {
+test('app_capabilities exposes targets and open_settings_link validates precision anchors and focus actions', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'tidehand-settings-link-targets-'));
   const outputs: Record<string, Data> = {};
 
   const harness = makeHarness(dir, async (execution: Execution) => {
     const attemptId = execution.attempt({ source: 'test' });
     outputs.discover = (await execution.callTool(attemptId, 'd1', TOOL_CALL_NAME, {
-      name: 'app_settings_discover',
-      arguments: { query: 'appearance' },
+      name: 'app_capabilities',
+      arguments: { scope: 'control', query: 'appearance' },
     })) as Data;
     outputs.validTarget = (await execution.callTool(attemptId, 'l1', TOOL_CALL_NAME, {
       name: 'open_settings_link',

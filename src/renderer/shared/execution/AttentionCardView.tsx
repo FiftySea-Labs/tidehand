@@ -16,7 +16,7 @@ import { href } from '../../app/navigation';
 import type { Bot } from '../../features/bots/live-types';
 import type { AttentionItem } from '../../features/operations/live-types';
 import { usePreferences } from '../../i18n/preferences';
-import { Action, Field } from '../../ui/components';
+import { Action, Field, Modal } from '../../ui/components';
 import { Icon, type IconName } from '../../ui/icons';
 import { ErrorNotice, Status, timestamp } from '../../ui/live';
 import { AttentionStructuredInput, isStructuredInputAttention } from './AttentionStructuredInput';
@@ -96,6 +96,7 @@ export function AttentionCardView(props: {
     options?: { rememberForSession?: boolean; rememberRule?: boolean; answer?: string },
   ) => void;
   onUpgradeWorkspaceAuto?: (item: AttentionItem) => void;
+  onUpgradeTrusted?: (item: AttentionItem) => void;
 }) {
   const { t, language } = usePreferences();
   const translateAny = (key: string, params?: Record<string, string | number>) =>
@@ -109,6 +110,7 @@ export function AttentionCardView(props: {
     canSubmit: false,
   });
   const [armedHighRisk, setArmedHighRisk] = createSignal(false);
+  const [confirmTrustedOpen, setConfirmTrustedOpen] = createSignal(false);
   const [rawExpanded, setRawExpanded] = createSignal(false);
   const [copiedJson, setCopiedJson] = createSignal(false);
   const [loadedFullJson, setLoadedFullJson] = createSignal<string | undefined>(undefined);
@@ -168,6 +170,21 @@ export function AttentionCardView(props: {
         props.bot &&
         !props.bot.archived &&
         (props.bot.permissionPolicy ?? 'workspace_auto') === 'ask',
+    );
+
+  const canUpgradeTrusted = () =>
+    Boolean(
+      props.onUpgradeTrusted &&
+        isApproval() &&
+        !isBrowserHandoff() &&
+        !isHighRisk() &&
+        presentation().category !== 'model_handoff' &&
+        props.item.details.destructive !== true &&
+        props.item.details.shellCatastrophic !== true &&
+        props.item.details.ownerDmOnly !== true &&
+        props.bot &&
+        !props.bot.archived &&
+        (props.bot.permissionPolicy ?? 'workspace_auto') !== 'trusted',
     );
 
   const canSubmitInput = () => {
@@ -742,6 +759,16 @@ export function AttentionCardView(props: {
                 {translateAny('attention.ui.switchWorkspaceAuto')}
               </button>
             </Show>
+            <Show when={canUpgradeTrusted()}>
+              <button
+                type="button"
+                class="text-link inline-attention-upgrade"
+                disabled={props.actionPending || isTruncatedLocked()}
+                onClick={() => setConfirmTrustedOpen(true)}
+              >
+                {translateAny('attention.ui.switchTrusted')}
+              </button>
+            </Show>
           </div>
           <div class="inline-attention-actions">
             <Show when={isBrowserHandoff()}>
@@ -791,6 +818,29 @@ export function AttentionCardView(props: {
             </button>
           </div>
         </div>
+      </Show>
+      <Show when={confirmTrustedOpen()}>
+        <Modal
+          title={translateAny('attention.ui.switchTrustedConfirmTitle')}
+          onClose={() => setConfirmTrustedOpen(false)}
+        >
+          <div class="live-stack">
+            <p>{translateAny('attention.ui.switchTrustedConfirmBody')}</p>
+            <div class="dialog-footer-actions">
+              <Action onClick={() => setConfirmTrustedOpen(false)}>{t('desktop.base.cancel')}</Action>
+              <Action
+                danger
+                disabled={props.actionPending}
+                onClick={() => {
+                  setConfirmTrustedOpen(false);
+                  props.onUpgradeTrusted?.(props.item);
+                }}
+              >
+                {translateAny('attention.ui.switchTrustedConfirmAction')}
+              </Action>
+            </div>
+          </div>
+        </Modal>
       </Show>
     </section>
   );

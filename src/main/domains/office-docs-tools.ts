@@ -844,7 +844,17 @@ async function resolveReadableDocPath(
     }
   }
   if (!matchedRoot) {
-    throw new HostError(isAbsolute(rawPath) ? 'TOOL_PERMISSION_REQUIRED' : 'RESOURCE_OUT_OF_SCOPE');
+    if (!isAbsolute(rawPath)) throw new HostError('RESOURCE_OUT_OF_SCOPE');
+    throw new HostError('TOOL_PERMISSION_REQUIRED', {
+      reason: 'Reading a document outside the bound workspace requires Trusted mode or an authorized read-only folder.',
+      requiredState: { permissionPolicy: 'trusted', alternative: 'authorize folder or place file inside workspace' },
+      next: 'Call open_settings_link({ scope: "executor_inspector", section: "permissions" }) to guide the user.',
+      suggestedLink: {
+        scope: 'executor_inspector',
+        section: 'permissions',
+        reason: 'Adjust permission policy or authorized folders in the inspector.',
+      },
+    });
   }
   const relPath = relative(matchedRoot.root, realPath).replace(/\\/g, '/');
   if (!relPath || relPath.startsWith('..') || (!isAttachmentRead && isSensitiveWorkspacePath(relPath))) {
@@ -894,7 +904,19 @@ async function writeScopedDocument(deps: {
       : undefined;
   const ws = resolveExecutorWorkspace(store, execution.run, principalPolicy, dataRoot, runOutputDir);
   if (!ws.allowWorkspaceWrite) throw new HostError('TOOL_NOT_AVAILABLE', { toolName });
-  if (!ws.workspacePath) throw new HostError('WORKSPACE_NOT_BOUND');
+  if (!ws.workspacePath) {
+    throw new HostError('WORKSPACE_NOT_BOUND', {
+      currentState: { workspaceBound: false },
+      requiredState: { workspaceBound: true },
+      reason: 'No workspace directory is bound to write generated documents.',
+      next: 'Call open_settings_link({ scope: "executor_inspector", section: "workspace" }) so the user can bind a workspace folder.',
+      suggestedLink: {
+        scope: 'executor_inspector',
+        section: 'workspace',
+        reason: 'Bind a workspace directory in the inspector.',
+      },
+    });
+  }
 
   const finalRawPath = extname(rawPath).toLowerCase() === expectedExt ? rawPath : `${rawPath}${expectedExt}`;
   const realWs = realpathSync(ws.workspacePath);

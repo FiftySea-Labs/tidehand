@@ -40,12 +40,16 @@ import {
 } from '../../shared/host';
 import {
   ALLOWED_SHORTCUT_IDS,
+  buildExecutorInspectorRoutePath,
   buildSettingsRoutePath,
   DEFAULT_DESKTOP_BEHAVIOR,
   DEFAULT_DESKTOP_NOTIFICATIONS,
+  EXECUTOR_INSPECTOR_SECTIONS,
   findSettingsPlace,
   getAnchorsForSettingsPlace,
+  isExecutorInspectorSection,
   isSettingsPlaceId,
+  isValidExecutorInspectorRoutePath,
   isValidSettingsRoutePath,
   resolveSettingsPlaceText,
   searchSettingsPlaces,
@@ -53,9 +57,19 @@ import {
   type DesktopBehavior,
   type DesktopLanguage,
   type DesktopNotificationPreferences,
+  type ExecutorInspectorSection,
   type SettingsPlaceId,
   type ShortcutOverrides,
 } from '../../shared/settings-places';
+import { searchControlCatalog } from '../capabilities/control-search';
+import {
+  findProductCapability,
+  findProductHelp,
+  PRODUCT_CAPABILITIES,
+  PRODUCT_HELP_DOCS,
+  searchProductHelp,
+} from '../capabilities/product-catalog';
+import { toSuggestedCapabilityLink, type CapabilitySnapshot } from '../capabilities/registry';
 import type { Bots } from './bots';
 import {
   buildMcpDiscovery,
@@ -85,6 +99,7 @@ export type DiscoverSection =
   | 'mcp'
   | 'skills'
   | 'browser'
+  | 'computer_use'
   | 'places';
 
 export type WritableSettingsSection =
@@ -149,6 +164,7 @@ export interface SettingsBridge {
   ): DesktopSettingsSnapshotForTools;
   listModelsRedacted?(): RedactedModelSummary;
   getBrowserSettings?(): BrowserSettingsState;
+  getComputerUseSettings?(): Data;
 }
 
 type StoredBot = Item & {
@@ -187,7 +203,8 @@ const TIER0_OWNER_UI_SECTIONS: Record<string, SettingsPlaceId> = {
   permissions: 'permissions',
   folders: 'permissions',
   browser: 'browser',
-  computer_use: 'permissions',
+  computer_use: 'browser',
+  android: 'browser',
   voice: 'voice',
   dictation: 'voice',
   usage: 'usage',
@@ -200,13 +217,25 @@ const TIER0_OWNER_UI_SECTIONS: Record<string, SettingsPlaceId> = {
   keys: 'models',
 };
 
-const discoverSchema = z.strictObject({
+const TIER0_OWNER_UI_TARGETS: Record<string, string> = {
+  computer_use: 'local.computerUse',
+};
+
+const appCapabilitiesSchema = z.strictObject({
+  scope: z
+    .enum(['runtime', 'control', 'product', 'help'])
+    .optional()
+    .describe(
+      'Inspection scope: "runtime" (live capability states, prerequisites, and fix links for this run), "control" (settings schema, current values, and writable vs owner-UI-only catalog), "product" (authoritative TideHand feature overview), or "help" (step-by-step UI guides). Defaults to "runtime", or "control" when section is specified.',
+    ),
   query: z
     .string()
     .trim()
     .max(160)
     .optional()
-    .describe('Optional natural-language keyword (English or Chinese) to search TideHand settings or places.'),
+    .describe(
+      'Optional natural-language keyword (English or Chinese) to search capabilities, settings, features, or help guides.',
+    ),
   section: z
     .enum([
       'appearance',
@@ -223,10 +252,27 @@ const discoverSchema = z.strictObject({
       'mcp',
       'skills',
       'browser',
+      'computer_use',
       'places',
     ])
     .optional()
-    .describe('Optional specific section to inspect current values, defaults, and allowed fields.'),
+    .describe(
+      'Optional specific section (used with scope="control") to inspect current values, defaults, and allowed fields.',
+    ),
+  capabilityId: z
+    .string()
+    .trim()
+    .max(80)
+    .optional()
+    .describe(
+      'Optional capability ID (for scope="runtime"), feature ID (for scope="product"), or help topic ID (for scope="help").',
+    ),
+  onlyUnavailable: z
+    .boolean()
+    .optional()
+    .describe(
+      'When true with scope="runtime", returns only capabilities that are disabled, blocked, or missing prerequisites.',
+    ),
 });
 
 const updateSchema = z.strictObject({
@@ -252,16 +298,31 @@ const resetSchema = z.strictObject({
 });
 
 const openSettingsLinkSchema = z.strictObject({
+  scope: z
+    .enum(['settings', 'executor_inspector'])
+    .optional()
+    .describe(
+      'Destination scope: "settings" (default, opens TideHand Settings) or "executor_inspector" (opens the current BOT or Flow right inspector).',
+    ),
   page: z
     .enum(SETTINGS_PLACE_IDS as [SettingsPlaceId, ...SettingsPlaceId[]])
-    .describe('Exact TideHand Settings page ID from app_settings_discover.'),
+    .optional()
+    .describe('Exact TideHand Settings page ID from app_capabilities (required when scope="settings").'),
   target: z
     .string()
     .trim()
     .min(1)
     .max(96)
     .optional()
-    .describe('Optional exact setting row anchor ID from app_settings_discover targets for this page.'),
+    .describe(
+      'Optional exact setting row anchor ID from app_capabilities targets for this page (e.g., "local.computerUse").',
+    ),
+  section: z
+    .enum([...EXECUTOR_INSPECTOR_SECTIONS] as [ExecutorInspectorSection, ...ExecutorInspectorSection[]])
+    .optional()
+    .describe(
+      'Inspector section anchor when scope="executor_inspector" (permissions, shell, workspace, capabilities, automation).',
+    ),
   focus: z
     .string()
     .trim()
@@ -281,16 +342,16 @@ const openSettingsLinkSchema = z.strictObject({
     .describe('Optional concise explanation shown on the clickable Settings link row.'),
 });
 
-export const APP_SETTINGS_DISCOVER_SPEC: BuiltinToolSpec = defineBuiltinTool({
-  name: 'app_settings_discover',
+export const APP_CAPABILITIES_SPEC: BuiltinToolSpec = defineBuiltinTool({
+  name: 'app_capabilities',
   domain: 'settings',
   description:
-    'Inspect TideHand product settings, current values, valid options, and real Settings page paths (read-only).',
+    'Unified read-only introspection for TideHand live runtime capabilities, settings controls, product features, and UI navigation guides.',
   guidance:
-    'Call app_settings_discover before app_settings_update or open_settings_link to see exact field names, allowed enum values, and whether a setting is writable by AI or owner-UI-only.',
+    'Call app_capabilities(scope="runtime") to inspect live capability switches, prerequisites, and exact fix links for this BOT/Flow; scope="control" (with optional section or query) before app_settings_update or open_settings_link; scope="product" for authoritative feature answers; scope="help" for step-by-step UI navigation.',
   searchAlias:
-    'settings preferences theme appearance dark mode light mode language notifications shortcuts bot model config',
-  schema: discoverSchema,
+    'app capabilities settings runtime permissions trusted computer use browser shell ssh android skills mcp preferences theme appearance dark mode light mode language notifications shortcuts bot model config product help guide',
+  schema: appCapabilitiesSchema,
   annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   approvalTier: 'L0_auto',
   exposure: 'deferred',
@@ -302,7 +363,7 @@ export const APP_SETTINGS_UPDATE_SPEC: BuiltinToolSpec = defineBuiltinTool({
   description:
     'Update safe TideHand product settings (appearance, language, notifications, shortcuts, current BOT profile/one-way tightening, desktop behavior, current BOT model, or existing MCP/Skill bindings & enablement).',
   guidance:
-    'Always inspect allowed values via app_settings_discover first. Tier-1 changes (appearance, language, notifications, shortcuts, current BOT name/summary/tightening, unbinding/disabling MCP or Skills) apply directly with one-click Undo in Standard/Trusted mode. Tier-2 changes (desktop_behavior, bot_model, binding/enabling MCP or Skills) ask for user confirmation. Never pass secrets, move credentialed MCP endpoints, or attempt to widen permissions.',
+    'Always inspect allowed values via app_capabilities(scope="control", section=...) first. Tier-1 changes (appearance, language, notifications, shortcuts, current BOT name/summary/tightening, unbinding/disabling MCP or Skills) apply directly with one-click Undo in Standard/Trusted mode. Tier-2 changes (desktop_behavior, bot_model, binding/enabling MCP or Skills) ask for user confirmation. Never pass secrets, move credentialed MCP endpoints, or attempt to widen permissions.',
   searchAlias:
     'update setting change theme dark light accent font size icon language chinese english notifications shortcuts rename bot tighten permission switch model mcp skill bind unbind enable disable',
   schema: updateSchema,
@@ -329,11 +390,11 @@ export const OPEN_SETTINGS_LINK_SPEC: BuiltinToolSpec = defineBuiltinTool({
   name: 'open_settings_link',
   domain: 'settings',
   description:
-    'Render a clickable direct link to a real TideHand Settings page for settings the user should configure themselves (API keys, remote pairing, channels, MCP, permission widening).',
+    'Render a clickable direct link to a real TideHand Settings page or the current BOT/Flow inspector for settings the user should configure themselves (Trusted mode, Shell, Computer Use, Browser, API keys, remote pairing, channels, MCP, Skills).',
   guidance:
-    'Use open_settings_link instead of guessing menu paths whenever a setting is owner-UI-only or involves credentials/secrets.',
+    'Use open_settings_link instead of guessing menu paths whenever a capability is disabled, owner-UI-only, or requires user action. Use scope="executor_inspector" with section="permissions"|"shell"|"workspace"|"capabilities"|"automation" for per-BOT/Flow settings, or scope="settings" (default) with page and optional target for global Settings.',
   searchAlias:
-    'open settings link navigate menu api key remote pairing channels mcp skills permissions voice usage diagnostics',
+    'open settings link navigate menu inspector permissions trusted shell computer use api key remote pairing channels mcp skills voice usage diagnostics',
   schema: openSettingsLinkSchema,
   annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   approvalTier: 'L0_auto',
@@ -341,7 +402,7 @@ export const OPEN_SETTINGS_LINK_SPEC: BuiltinToolSpec = defineBuiltinTool({
 });
 
 export const SETTINGS_TOOL_SPECS: readonly BuiltinToolSpec[] = [
-  APP_SETTINGS_DISCOVER_SPEC,
+  APP_CAPABILITIES_SPEC,
   APP_SETTINGS_UPDATE_SPEC,
   APP_SETTINGS_RESET_SPEC,
   OPEN_SETTINGS_LINK_SPEC,
@@ -824,6 +885,17 @@ function buildSectionDiscovery(
         : null,
     };
   }
+  if (section === 'computer_use') {
+    const view = bridge?.getComputerUseSettings?.();
+    return {
+      section: 'computer_use',
+      tier: 'owner_ui_only',
+      settingsPath: 'settings/mcp/local?target=local.computerUse',
+      available: Boolean(view),
+      note: 'Computer Use (macOS desktop GUI automation) is owner-UI controlled. Call open_settings_link({ scope: "settings", page: "browser", target: "local.computerUse" }) to guide the user.',
+      current: view ?? null,
+    };
+  }
   return {
     section: 'places',
     places: searchSettingsPlaces(undefined, 20).map((place) => {
@@ -868,6 +940,7 @@ export interface ExecuteSettingsToolDeps {
   bridge?: SettingsBridge;
   bots?: () => Bots;
   capabilities?: CapabilityControlDeps;
+  capabilitySnapshot?: CapabilitySnapshot;
   recordControlAction?: (entry: {
     runId: string;
     botId: string;
@@ -899,21 +972,121 @@ export async function executeSettingsTool(deps: ExecuteSettingsToolDeps): Promis
     bridge,
     bots,
     capabilities,
+    capabilitySnapshot,
     recordControlAction,
   } = deps;
   const run = execution.run;
   const botId = run.request.executor.id;
   const sessionId = typeof run.request.target.sessionId === 'string' ? run.request.target.sessionId : undefined;
 
-  if (name === APP_SETTINGS_DISCOVER_SPEC.name) {
-    const parsed = parseToolArguments(name, discoverSchema, input, APP_SETTINGS_DISCOVER_SPEC.inputSchema);
+  if (name === APP_CAPABILITIES_SPEC.name) {
+    const parsed = parseToolArguments(name, appCapabilitiesSchema, input, APP_CAPABILITIES_SPEC.inputSchema);
     intent();
+    const resolvedScope = parsed.scope ?? (parsed.section ? 'control' : 'runtime');
+
+    if (resolvedScope === 'runtime') {
+      const items = capabilitySnapshot ? [...capabilitySnapshot.capabilities] : [];
+      const queryLower = parsed.query?.trim().toLowerCase() ?? '';
+      let filtered = items;
+      if (parsed.capabilityId) {
+        const wanted = parsed.capabilityId.trim().toLowerCase();
+        filtered = filtered.filter((item) => item.id.toLowerCase() === wanted);
+      }
+      if (parsed.onlyUnavailable === true) {
+        filtered = filtered.filter((item) => !item.ready);
+      }
+      if (queryLower) {
+        filtered = filtered.filter(
+          (item) =>
+            item.id.toLowerCase().includes(queryLower) ||
+            item.title.toLowerCase().includes(queryLower) ||
+            item.status.toLowerCase().includes(queryLower) ||
+            (item.reason?.toLowerCase().includes(queryLower) ?? false),
+        );
+      }
+      return {
+        scope: 'runtime',
+        fingerprint: capabilitySnapshot?.fingerprint ?? null,
+        permissionPolicy: capabilitySnapshot?.permissionPolicy ?? null,
+        trustedEffective: capabilitySnapshot?.trustedEffective ?? false,
+        allowShell: capabilitySnapshot?.allowShell ?? false,
+        workspaceBound: capabilitySnapshot?.workspaceBound ?? false,
+        planMode: capabilitySnapshot?.planMode ?? false,
+        platform: process.platform,
+        executor: capabilitySnapshot
+          ? { kind: capabilitySnapshot.executorKind, id: capabilitySnapshot.executorId }
+          : run.request.executor,
+        capabilities: filtered.map((item) => ({
+          id: item.id,
+          title: item.title,
+          tier: item.tier,
+          scope: item.scope,
+          ready: item.ready,
+          status: item.status,
+          ...(item.reason ? { reason: item.reason } : {}),
+          ...(item.missingOsPermissions?.length ? { missingOsPermissions: item.missingOsPermissions } : {}),
+          ...(item.systemSkillId ? { systemSkillId: item.systemSkillId } : {}),
+          ...(item.fixLink ? { fixLink: toSuggestedCapabilityLink(item.fixLink) } : {}),
+        })),
+        hint: 'When a capability is not ready and has a fixLink, call open_settings_link with that scope/page/target/section so the user can jump directly to the exact control.',
+      };
+    }
+
+    if (resolvedScope === 'product') {
+      if (parsed.capabilityId) {
+        const exact = findProductCapability(parsed.capabilityId);
+        return {
+          scope: 'product',
+          feature: exact ?? null,
+          ...(exact ? {} : { availableIds: PRODUCT_CAPABILITIES.map((item) => item.key) }),
+        };
+      }
+      const q = parsed.query?.trim().toLowerCase() ?? '';
+      const features = q
+        ? PRODUCT_CAPABILITIES.filter((item) => {
+            const hay = `${item.key} ${item.title} ${item.detail}`.toLowerCase();
+            return q
+              .split(/[\s,，、/]+/)
+              .filter(Boolean)
+              .some((tok) => hay.includes(tok));
+          })
+        : [...PRODUCT_CAPABILITIES];
+      return {
+        scope: 'product',
+        query: parsed.query ?? null,
+        features,
+      };
+    }
+
+    if (resolvedScope === 'help') {
+      if (parsed.capabilityId) {
+        const exact = findProductHelp(parsed.capabilityId);
+        return {
+          scope: 'help',
+          guide: exact ?? null,
+          ...(exact ? {} : { availableIds: PRODUCT_HELP_DOCS.map((item) => item.key) }),
+        };
+      }
+      return {
+        scope: 'help',
+        query: parsed.query ?? null,
+        guides: searchProductHelp(parsed.query),
+      };
+    }
+
+    // scope === 'control'
     if (parsed.section) {
-      return buildSectionDiscovery(store, run, parsed.section, bridge, capabilities);
+      return {
+        scope: 'control',
+        ...buildSectionDiscovery(store, run, parsed.section, bridge, capabilities),
+      };
     }
     const matchedPlaces = searchSettingsPlaces(parsed.query, 6);
+    const matchedControls = searchControlCatalog(parsed.query, 8);
     return {
+      scope: 'control',
       query: parsed.query ?? null,
+      matchedControls,
       writableSections: [
         { section: 'appearance', tier: 'direct_undo', effective: 'immediate', settingsPath: 'settings/appearance' },
         { section: 'language', tier: 'direct_undo', effective: 'immediate', settingsPath: 'settings/general' },
@@ -960,14 +1133,96 @@ export async function executeSettingsTool(deps: ExecuteSettingsToolDeps): Promis
           ...(place.aiSections ? { aiSections: place.aiSections } : {}),
         };
       }),
-      hint: 'Pass section="<name>" to app_settings_discover to inspect exact current values and allowed fields, or call open_settings_link(page="<id>", target="<anchorId>") to highlight a specific setting row.',
+      hint: 'Pass scope="control", section="<name>" to app_capabilities to inspect exact current values and allowed fields, or call open_settings_link(scope="settings"|"executor_inspector", ...) to guide the user.',
     };
   }
 
   if (name === OPEN_SETTINGS_LINK_SPEC.name) {
     const parsed = parseToolArguments(name, openSettingsLinkSchema, input, OPEN_SETTINGS_LINK_SPEC.inputSchema);
-    if (!isSettingsPlaceId(parsed.page)) {
-      throw new HostError('INVALID_FIELD', { field: 'page', value: parsed.page });
+    const linkScope = parsed.scope ?? (parsed.section && !parsed.page ? 'executor_inspector' : 'settings');
+
+    if (linkScope === 'executor_inspector') {
+      if (!parsed.section || !isExecutorInspectorSection(parsed.section)) {
+        throw new HostError('INVALID_FIELD', {
+          field: 'section',
+          value: parsed.section ?? null,
+          reason: `Expected one of: ${EXECUTOR_INSPECTOR_SECTIONS.join(', ')}.`,
+        });
+      }
+      const executorKind = run.request.executor.kind === 'flow' ? 'flow' : 'bot';
+      const executorId = run.request.executor.id;
+      const routePath = buildExecutorInspectorRoutePath({ kind: executorKind, id: executorId }, parsed.section);
+      if (!isValidExecutorInspectorRoutePath(routePath)) {
+        throw new HostError('INVALID_FIELD', { field: 'section', value: parsed.section });
+      }
+      const currentBot = executorKind === 'bot' ? store.get<StoredBot>('bots', executorId) : undefined;
+      const sectionTitles: Record<ExecutorInspectorSection, string> = {
+        permissions: 'Permissions & Safety',
+        shell: 'Shell Execution',
+        workspace: 'Workspace & Folders',
+        capabilities: 'Apps & Skills',
+        automation: 'Automation',
+      };
+      const sectionTitle = sectionTitles[parsed.section];
+      const executorLabel = executorKind === 'flow' ? 'Flow Inspector' : 'BOT Inspector';
+      const summary = parsed.reason
+        ? `${executorLabel} · ${sectionTitle} — ${parsed.reason}`
+        : `Open ${executorLabel} · ${sectionTitle}`;
+
+      let watchCondition: Data | undefined;
+      if (parsed.section === 'permissions') {
+        watchCondition = {
+          kind: 'permission_policy_upgraded',
+          executorKind,
+          executorId,
+          fromPolicy: currentBot?.permissionPolicy ?? 'workspace_auto',
+        };
+      } else if (parsed.section === 'shell') {
+        watchCondition = { kind: 'shell_enabled', executorKind, executorId };
+      } else if (parsed.section === 'workspace') {
+        watchCondition = { kind: 'workspace_bound', executorKind, executorId };
+      } else if (parsed.section === 'capabilities') {
+        watchCondition = {
+          kind: 'capability_ready',
+          capabilityId: 'capabilities',
+          executorKind,
+          executorId,
+        };
+      }
+
+      intent();
+      const action =
+        run.request.executor.kind === 'bot'
+          ? recordControlAction?.({
+              runId: run.id,
+              botId,
+              sessionId,
+              kind: 'settings_link',
+              targetId: `inspector:${parsed.section}`,
+              targetName: `${executorLabel} · ${sectionTitle}`,
+              summary,
+              settingsPath: routePath,
+              afterSnapshot: {
+                scope: 'executor_inspector',
+                section: parsed.section,
+                ...(watchCondition ? { watchCondition } : {}),
+              },
+              afterVersion: 1,
+            })
+          : undefined;
+      return {
+        ok: true,
+        scope: 'executor_inspector',
+        section: parsed.section,
+        settingsPath: routePath,
+        title: `${executorLabel} · ${sectionTitle}`,
+        policy: 'owner_ui_only',
+        ...(action ? { controlActionId: action.id } : {}),
+      };
+    }
+
+    if (!parsed.page || !isSettingsPlaceId(parsed.page)) {
+      throw new HostError('INVALID_FIELD', { field: 'page', value: parsed.page ?? null });
     }
     const place = findSettingsPlace(parsed.page);
     const placeEn = resolveSettingsPlaceText(place, 'en');
@@ -977,6 +1232,21 @@ export async function executeSettingsTool(deps: ExecuteSettingsToolDeps): Promis
       action: parsed.action,
     });
     const settingsPath = isValidSettingsRoutePath(built.path) ? built.path : place.path;
+    const executorKind = run.request.executor.kind === 'flow' ? 'flow' : 'bot';
+    const executorId = run.request.executor.id;
+    let watchCondition: Data | undefined;
+    if (parsed.target === 'local.computerUse') {
+      watchCondition = { kind: 'capability_ready', capabilityId: 'computer_use', executorKind, executorId };
+    } else if (parsed.target === 'permissions.sshTools') {
+      watchCondition = { kind: 'capability_ready', capabilityId: 'ssh', executorKind, executorId };
+    } else if (place.id === 'browser') {
+      watchCondition = { kind: 'capability_ready', capabilityId: 'browser', executorKind, executorId };
+    } else if (place.id === 'skills') {
+      watchCondition = { kind: 'capability_ready', capabilityId: 'skills', executorKind, executorId };
+    } else if (place.id === 'mcp') {
+      watchCondition = { kind: 'capability_ready', capabilityId: 'mcp', executorKind, executorId };
+    }
+
     intent();
     const summary = parsed.reason ? `${placeEn.title} — ${parsed.reason}` : `Open Settings · ${placeEn.title}`;
     const action =
@@ -990,11 +1260,13 @@ export async function executeSettingsTool(deps: ExecuteSettingsToolDeps): Promis
             targetName: placeEn.title,
             summary,
             settingsPath,
+            ...(watchCondition ? { afterSnapshot: { scope: 'settings', watchCondition } } : {}),
             afterVersion: 1,
           })
         : undefined;
     return {
       ok: true,
+      scope: 'settings',
       page: place.id,
       settingsPath,
       title: placeEn.title,
@@ -1108,11 +1380,22 @@ export async function executeSettingsTool(deps: ExecuteSettingsToolDeps): Promis
   const tier0Page = TIER0_OWNER_UI_SECTIONS[normalizedSection];
   if (tier0Page) {
     const place = findSettingsPlace(tier0Page);
+    const tier0Target = TIER0_OWNER_UI_TARGETS[normalizedSection];
     throw new HostError('SETTINGS_OWNER_UI_ONLY', {
       section: normalizedSection,
       page: place.id,
-      settingsPath: place.path,
-      reason: `Section "${normalizedSection}" can only be changed directly by the user in Settings (${resolveSettingsPlaceText(place, 'en').title}). Call open_settings_link({ page: "${place.id}" }) instead.`,
+      ...(tier0Target ? { target: tier0Target } : {}),
+      settingsPath: tier0Target ? `${place.path}?target=${tier0Target}` : place.path,
+      reason: `Section "${normalizedSection}" can only be changed directly by the user in Settings (${resolveSettingsPlaceText(place, 'en').title}).`,
+      next: tier0Target
+        ? `Call open_settings_link({ scope: "settings", page: "${place.id}", target: "${tier0Target}" }) to guide the user directly.`
+        : `Call open_settings_link({ scope: "settings", page: "${place.id}" }) to guide the user directly.`,
+      suggestedLink: {
+        scope: 'settings',
+        page: place.id,
+        ...(tier0Target ? { target: tier0Target } : {}),
+        reason: `Open ${resolveSettingsPlaceText(place, 'en').title} to configure ${normalizedSection}.`,
+      },
     });
   }
 
@@ -1600,8 +1883,15 @@ export async function executeSettingsTool(deps: ExecuteSettingsToolDeps): Promis
         throw new HostError('SETTINGS_PERMISSION_WIDEN_FORBIDDEN', {
           current: currentPolicy,
           requested: target,
-          reason:
-            'AI cannot widen its own permission policy. Ask the user to change permissions in the BOT inspector or Settings.',
+          currentState: { permissionPolicy: currentPolicy },
+          requiredState: { permissionPolicy: target },
+          reason: 'AI cannot widen its own permission policy.',
+          next: 'Call open_settings_link({ scope: "executor_inspector", section: "permissions" }) so the user can change this BOT permission policy.',
+          suggestedLink: {
+            scope: 'executor_inspector',
+            section: 'permissions',
+            reason: `Switch permission policy to ${target} in BOT Inspector.`,
+          },
         });
       }
       nextPolicy = target;
@@ -1613,7 +1903,15 @@ export async function executeSettingsTool(deps: ExecuteSettingsToolDeps): Promis
       if (patch.allowShell === true && currentBot.allowShell === false) {
         throw new HostError('SETTINGS_PERMISSION_WIDEN_FORBIDDEN', {
           field: 'allowShell',
-          reason: 'AI cannot enable shell execution for itself. Ask the user to enable it in the BOT inspector.',
+          currentState: { allowShell: false },
+          requiredState: { allowShell: true },
+          reason: 'AI cannot enable shell execution for itself.',
+          next: 'Call open_settings_link({ scope: "executor_inspector", section: "shell" }) so the user can enable Shell Execution.',
+          suggestedLink: {
+            scope: 'executor_inspector',
+            section: 'shell',
+            reason: 'Enable Shell Execution in BOT Inspector.',
+          },
         });
       }
       nextAllowShell = patch.allowShell;

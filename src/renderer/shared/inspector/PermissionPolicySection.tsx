@@ -68,7 +68,7 @@ export function PermissionPolicySection(props: {
   }
 
   const row = () => (
-    <div ref={wrapEl} class="inspector-group-row inspector-policy-wrap">
+    <div ref={wrapEl} class="inspector-group-row inspector-policy-wrap" data-inspector-target="permissions">
       <span class="inspector-group-label">
         <Icon name="shield" />
         <span>{t('desktop.bots.permissionPolicy')}</span>

@@ -4,6 +4,10 @@ import { homedir } from 'node:os';
 import { isAbsolute, relative, resolve } from 'node:path';
 import { z } from 'zod';
 import { HostError, type Data, type Execution, type Store } from '../../shared/host';
+import {
+  buildDesktopInputShellBlockedDetails,
+  detectDesktopInputShellBypass,
+} from '../capabilities/desktop-input-guard';
 import type { PrincipalAclPolicy } from '../remote/acl';
 import { DEFAULT_FS_READ_TIMEOUT_MS, withFsTimeout } from './fs-async-guard';
 import { resolveSandboxTempDir, wrapWithProcessSandbox, type SandboxedSpawnPlan } from './process-sandbox';
@@ -178,6 +182,7 @@ export async function executeRunShell(
   principalPolicy?: PrincipalAclPolicy,
   dataRoot?: string,
   vault?: Vault,
+  options?: { computerUseEnabled?: boolean },
 ): Promise<Data> {
   // SEC-03: Non-owner principals (remote members or non-owner IM DMs) may never execute host shell commands.
   const nonOwner = isNonOwnerRun(execution.run, principalPolicy);
@@ -188,15 +193,43 @@ export async function executeRunShell(
   const entityTable = execution.run.request.executor.kind === 'bot' ? 'bots' : 'flows';
   const entity = store.get<{ id: string; allowShell?: boolean }>(entityTable, execution.run.request.executor.id);
   if (!isShellAllowed(execution.run.request.executor.kind, entity)) {
-    throw new HostError('TOOL_NOT_AVAILABLE', { toolName: RUN_SHELL_SPEC.name });
+    throw new HostError('SHELL_DISABLED', {
+      toolName: RUN_SHELL_SPEC.name,
+      currentState: { allowShell: false },
+      requiredState: { allowShell: true },
+      reason: 'Shell execution is disabled for this executor.',
+      next: 'Call open_settings_link({ scope: "executor_inspector", section: "shell" }) so the user can enable Shell Execution.',
+      suggestedLink: {
+        scope: 'executor_inspector',
+        section: 'shell',
+        reason: 'Enable Shell Execution in the inspector.',
+      },
+    });
   }
 
   const ws = resolveExecutorWorkspace(store, execution.run, principalPolicy, dataRoot);
   if (!ws.workspacePath) {
-    throw new HostError('WORKSPACE_NOT_BOUND');
+    throw new HostError('WORKSPACE_NOT_BOUND', {
+      currentState: { workspaceBound: false },
+      requiredState: { workspaceBound: true },
+      reason: 'No workspace directory is bound to this executor.',
+      next: 'Call open_settings_link({ scope: "executor_inspector", section: "workspace" }) so the user can bind a workspace folder.',
+      suggestedLink: {
+        scope: 'executor_inspector',
+        section: 'workspace',
+        reason: 'Bind a workspace directory in the inspector.',
+      },
+    });
   }
 
   const parsed = parseToolArguments(RUN_SHELL_SPEC.name, runShellSchema, rawInput, RUN_SHELL_SPEC.inputSchema);
+  const computerUseEnabled = options?.computerUseEnabled ?? execution.prepared.metadata?.computerUseEnabled === true;
+  if (!computerUseEnabled) {
+    const bypassMatch = detectDesktopInputShellBypass(parsed.command);
+    if (bypassMatch) {
+      throw new HostError('DESKTOP_INPUT_SHELL_BLOCKED', buildDesktopInputShellBlockedDetails(bypassMatch));
+    }
+  }
   const { realWorkspace, realCwd, displayCwd } = await resolveShellCwd(ws.workspacePath, parsed.cwd, execution.signal);
   const assessment = assessShellCommand(parsed.command, realWorkspace);
   const isGroupChannel = isExternalGroupChannel(execution.run);
