@@ -270,7 +270,7 @@ export function useMobileComposerKit(params: UseMobileComposerKitParams): Mobile
       directoryPrefix: drillDir,
       limit: 14,
     });
-  }, [trigger, catalogData, fallbackItems, category, isGroupChat, recency, drillDir]);
+  }, [trigger, catalogData, fallbackItems, stagedAttachmentCandidates, category, isGroupChat, recency, drillDir]);
 
   const slashItems = useMemo<SlashCommandSpec[]>(() => {
     if (trigger?.mode !== 'slash') return [];

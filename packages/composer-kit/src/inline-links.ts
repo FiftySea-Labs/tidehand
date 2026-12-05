@@ -251,7 +251,7 @@ function extractLocalFileRef(
         lineSuffix = hashMatch[2] ? `:${hashMatch[1]}-${hashMatch[2]}` : `:${hashMatch[1]}`;
       } else {
         const colonMatch = COLON_LINE_RE.exec(path);
-        if (colonMatch && colonMatch[1] && colonMatch[2]) {
+        if (colonMatch?.[1] && colonMatch[2]) {
           path = colonMatch[1];
           lineSuffix = `:${colonMatch[2]}`;
         }
@@ -283,7 +283,7 @@ function extractLocalFileRef(
     }
   } else {
     const colonMatch = COLON_LINE_RE.exec(basePath);
-    if (colonMatch && colonMatch[1] && colonMatch[2]) {
+    if (colonMatch?.[1] && colonMatch[2]) {
       basePath = colonMatch[1];
       lineSuffix = `:${colonMatch[2]}`;
     }
@@ -309,7 +309,7 @@ function extractLocalFileRef(
 function splitLabelLineSuffix(label: string): { text: string; suffix?: string } {
   const trimmed = label.trim();
   const colonMatch = COLON_LINE_RE.exec(trimmed);
-  if (colonMatch && colonMatch[1] && colonMatch[2]) {
+  if (colonMatch?.[1] && colonMatch[2]) {
     return { text: colonMatch[1], suffix: `:${colonMatch[2]}` };
   }
   const hashIdx = trimmed.indexOf('#L');

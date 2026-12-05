@@ -20,6 +20,7 @@ export function MentionInlineText(props: {
   attachments?: readonly AttachmentMeta[];
   onPreviewAttachment?: (att: AttachmentMeta) => void;
   onCopyPath?: (path: string) => void;
+  onSelectSession?: (sessionId: string) => void;
 }) {
   const segments = createMemo(() =>
     splitMentionSegments(props.text, { highlightAllBroadcast: props.highlightAllBroadcast }),
@@ -50,6 +51,10 @@ export function MentionInlineText(props: {
     if (kind === 'bot' && id) {
       const target = normalizeDesktopNavigationTarget(`bots/${id}`);
       if (target) go(target);
+      return;
+    }
+    if (kind === 'session' && id) {
+      props.onSelectSession?.(id);
     }
   }
 
@@ -76,7 +81,8 @@ export function MentionInlineText(props: {
           seg.mentionKind === 'dir' ||
           (seg.mentionKind === 'attachment' && Boolean(matchedAtt && props.onPreviewAttachment)) ||
           seg.mentionKind === 'flow' ||
-          seg.mentionKind === 'bot';
+          seg.mentionKind === 'bot' ||
+          (seg.mentionKind === 'session' && Boolean(seg.id && props.onSelectSession));
         const tooltip =
           seg.mentionKind === 'file' || seg.mentionKind === 'dir'
             ? seg.id

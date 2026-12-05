@@ -4,6 +4,7 @@ import {
   filterSlashSkills,
   getFileVisualKind,
   handleAtomicMentionBackspace,
+  hydrateWireToDraft,
   insertTrackedMention,
   normalizeSlashSkillToken,
   parseSlashInvocation,
@@ -12,6 +13,7 @@ import {
   rankMentionCandidates,
   reconcileTrackedDraftEdit,
   removeTriggerRange,
+  renderMentionDisplayText,
   serializeDraftToWire,
   type MentionCandidate,
   type MentionFilterCategory,
@@ -121,6 +123,7 @@ export function BotComposer(props: {
   const { t } = usePreferences();
   const [historyIndex, setHistoryIndex] = createSignal(-1);
   const [savedDraftBeforeHistory, setSavedDraftBeforeHistory] = createSignal('');
+  const [savedTrackedBeforeHistory, setSavedTrackedBeforeHistory] = createSignal<TrackedDraftMention[]>([]);
   const [pastes, setPastes] = createSignal<CollapsedPaste[]>([]);
   const [editingPaste, setEditingPaste] = createSignal<CollapsedPaste>();
   const [editingQueued, setEditingQueued] = createSignal<{ runId: string; text: string }>();
@@ -541,9 +544,7 @@ export function BotComposer(props: {
     const needLeadSpace = before.length > 0 && !/[\s\n([{"'（【「]$/.test(before);
     const prefixDraft = needLeadSpace ? `${before} ${current.slice(end)}` : `${before}${current.slice(end)}`;
     const insertOffset = needLeadSpace ? start + 1 : start;
-    const baseTracked = needLeadSpace
-      ? reconcileTrackedDraftEdit(current, prefixDraft, trackedMentions(), { start, end })
-      : reconcileTrackedDraftEdit(current, prefixDraft, trackedMentions(), { start, end });
+    const baseTracked = reconcileTrackedDraftEdit(current, prefixDraft, trackedMentions(), { start, end });
     const inserted = insertTrackedMention(
       prefixDraft,
       baseTracked,
@@ -816,22 +817,40 @@ export function BotComposer(props: {
         return;
       }
     }
-    if (
-      event.key === 'ArrowUp' &&
-      !props.draft &&
-      props.userHistory.length > 0 &&
-      (editorHandle?.getSelection().start ?? 0) === 0
-    ) {
-      event.preventDefault();
-      const nextIndex = Math.min(props.userHistory.length - 1, historyIndex() + 1);
-      if (historyIndex() === -1) setSavedDraftBeforeHistory(props.draft);
-      setHistoryIndex(nextIndex);
-      props.setDraft(props.userHistory[nextIndex] ?? '');
+    if (event.key === 'ArrowUp' && props.userHistory.length > 0) {
+      const sel = editorHandle?.getSelection() ?? { start: caretPos(), end: selEndPos() };
+      const atBoundary =
+        sel.start === sel.end &&
+        ((!props.draft && sel.start === 0) ||
+          (historyIndex() >= 0 && (sel.start === 0 || sel.start === props.draft.length)));
+      if (atBoundary) {
+        event.preventDefault();
+        const nextIndex = Math.min(props.userHistory.length - 1, historyIndex() + 1);
+        if (historyIndex() === -1) {
+          setSavedDraftBeforeHistory(props.draft);
+          setSavedTrackedBeforeHistory(trackedMentions());
+        }
+        setHistoryIndex(nextIndex);
+        const validAttachmentIds = new Set(props.stagedAttachments.map((item) => item.id));
+        const hydrated = hydrateWireToDraft(props.userHistory[nextIndex] ?? '', { validAttachmentIds });
+        applyDraftWithCaret(hydrated.text, hydrated.tracked, hydrated.text.length);
+      }
     } else if (event.key === 'ArrowDown' && historyIndex() >= 0) {
-      event.preventDefault();
-      const nextIndex = historyIndex() - 1;
-      setHistoryIndex(nextIndex);
-      props.setDraft(nextIndex < 0 ? savedDraftBeforeHistory() : (props.userHistory[nextIndex] ?? ''));
+      const sel = editorHandle?.getSelection() ?? { start: caretPos(), end: selEndPos() };
+      const atBoundary = sel.start === sel.end && (sel.start === 0 || sel.start === props.draft.length);
+      if (atBoundary) {
+        event.preventDefault();
+        const nextIndex = historyIndex() - 1;
+        setHistoryIndex(nextIndex);
+        if (nextIndex < 0) {
+          const restoredText = savedDraftBeforeHistory();
+          applyDraftWithCaret(restoredText, savedTrackedBeforeHistory(), restoredText.length);
+        } else {
+          const validAttachmentIds = new Set(props.stagedAttachments.map((item) => item.id));
+          const hydrated = hydrateWireToDraft(props.userHistory[nextIndex] ?? '', { validAttachmentIds });
+          applyDraftWithCaret(hydrated.text, hydrated.tracked, hydrated.text.length);
+        }
+      }
     }
   }
 
@@ -1076,7 +1095,7 @@ export function BotComposer(props: {
                   <Icon name="reply" size="sm" />
                   <span class="reply-quote-text">
                     <strong>{reply().role === 'user' ? t('desktop.base.user') : props.bot.name}:</strong>{' '}
-                    {reply().text.slice(0, 140)}
+                    {renderMentionDisplayText(reply().text).slice(0, 140)}
                   </span>
                   <button
                     type="button"
@@ -1176,12 +1195,14 @@ export function BotComposer(props: {
                       <button
                         type="button"
                         class="staged-chip-ref"
+                        disabled={disabled()}
                         title={t('common.composer.mention.insertRef')}
                         aria-label={t('common.composer.mention.insertRef')}
                         onMouseDown={(e) => {
+                          // Keep focus and caret position inside the rich composer when clicking.
                           e.preventDefault();
-                          insertAttachmentReference(att);
                         }}
+                        onClick={() => insertAttachmentReference(att)}
                       >
                         @
                       </button>

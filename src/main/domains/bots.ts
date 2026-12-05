@@ -693,7 +693,7 @@ export function createBots(
       if (replyToMessageId) {
         const target = sessionMessages(botId, session.id).find((msg) => msg.id === replyToMessageId);
         if (!target) throw new HostError('MESSAGE_NOT_FOUND');
-        replyPreview = target.text.replace(/\s+/g, ' ').trim().slice(0, 180);
+        replyPreview = renderMentionDisplayText(target.text).replace(/\s+/g, ' ').trim().slice(0, 180);
       }
       const boundAttachments =
         rawAttachments.length && attachments ? attachments.bindToSession(botId, session.id, rawAttachments) : [];
@@ -2036,9 +2036,12 @@ export function createBots(
     }
     const input = run.request.input ?? {};
     const instruction = input.text ?? input.instruction ?? input.request;
-    let current = typeof instruction === 'string' ? text(instruction, 'instruction') : JSON.stringify(input);
+    let current =
+      typeof instruction === 'string'
+        ? renderMentionDisplayText(text(instruction, 'instruction'))
+        : JSON.stringify(input);
     if (typeof input.replyPreview === 'string' && input.replyPreview.trim()) {
-      current = `Replying to earlier message: "${input.replyPreview.trim()}"\n\n${current}`;
+      current = `Replying to earlier message: "${renderMentionDisplayText(input.replyPreview.trim())}"\n\n${current}`;
     }
 
     const isSchedule = run.request.trigger === 'schedule' || run.request.trigger === 'schedule_trial';
@@ -2397,11 +2400,12 @@ export function createBots(
     const coalescedHistory: Array<{ role: 'user' | 'assistant'; content: string }> = [];
     for (const message of selectedHistory.history) {
       const role = message.role as 'user' | 'assistant';
+      const content = renderMentionDisplayText(message.text);
       const prev = coalescedHistory[coalescedHistory.length - 1];
       if (prev && prev.role === role) {
-        prev.content = `${prev.content}\n\n${message.text}`;
+        prev.content = `${prev.content}\n\n${content}`;
       } else {
-        coalescedHistory.push({ role, content: message.text });
+        coalescedHistory.push({ role, content });
       }
     }
 

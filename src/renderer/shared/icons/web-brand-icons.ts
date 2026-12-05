@@ -61,7 +61,7 @@ export function mentionKindToDesktopIcon(kind: MentionKind, fileVisual?: FileVis
     case 'dir':
       return 'folder';
     case 'bot':
-      return 'user';
+      return 'bot';
     case 'all':
       return 'users';
     case 'skill':

@@ -181,6 +181,26 @@ export function RichComposerInput(props: {
     }
   }
 
+  function handleCopy(event: ClipboardEvent) {
+    if (!rootEl || !event.clipboardData) return;
+    const sel = getComposerSelection(rootEl);
+    if (sel.end <= sel.start) return;
+    const snap = serializeComposerElement(rootEl);
+    event.clipboardData.setData('text/plain', snap.text.slice(sel.start, sel.end));
+    event.preventDefault();
+  }
+
+  function handleCut(event: ClipboardEvent) {
+    if (!rootEl || !event.clipboardData) return;
+    const sel = getComposerSelection(rootEl);
+    if (sel.end <= sel.start) return;
+    const snap = serializeComposerElement(rootEl);
+    event.clipboardData.setData('text/plain', snap.text.slice(sel.start, sel.end));
+    event.preventDefault();
+    if (props.disabled) return;
+    insertPlainTextAtCurrentSelection('');
+  }
+
   return (
     <div
       ref={(el) => {
@@ -216,6 +236,8 @@ export function RichComposerInput(props: {
       }}
       onKeyDown={handleKeyDown}
       onPaste={handlePaste}
+      onCopy={handleCopy}
+      onCut={handleCut}
       onClick={() => {
         if (rootEl) props.onSelectionChange?.(getComposerSelection(rootEl));
       }}

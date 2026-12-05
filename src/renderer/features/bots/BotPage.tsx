@@ -156,6 +156,7 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
     },
   );
   const allBots = createHostQuery<Bot[]>('bots.list', () => ({ includeArchived: false }));
+  const botsById = createMemo(() => new Map((allBots.data() ?? []).map((item) => [item.id, item])));
   const botGroups = createHostQuery<BotGroup[]>('botGroups.list', () => ({}));
   const [archiveConfirm, setArchiveConfirm] = createSignal(false);
   const [archiveError, setArchiveError] = createSignal<unknown>();
@@ -1294,6 +1295,7 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
             {(message) => (
               <MessageItem
                 bot={props.bot}
+                botsById={botsById()}
                 sessionId={selected()}
                 message={message}
                 run={message.runId ? runsById().get(message.runId) : undefined}
@@ -1326,6 +1328,7 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
                   setDraft((prev) => (prev ? `${prev}\n${text}` : text));
                   queueMicrotask(() => input?.focus());
                 }}
+                onSelectSession={(targetSessionId) => go(`bots/${props.bot.id}/${targetSessionId}`)}
                 onNotice={showNotice}
               />
             )}
@@ -1747,6 +1750,7 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
               />
               <SecondarySessionPane
                 bot={props.bot}
+                botsById={botsById()}
                 sessionId={secondarySessionId()!}
                 primarySessionId={selected()}
                 sessions={sessions.data() ?? []}

@@ -39,6 +39,7 @@ import type { AttachmentMeta, Bot, ConversationMessage, TurnChangeSetSummary } f
  */
 export function MessageItem(props: {
   bot: Bot;
+  botsById?: ReadonlyMap<string, Bot>;
   sessionId?: string;
   message: ConversationMessage;
   run?: Run;
@@ -61,6 +62,7 @@ export function MessageItem(props: {
   onA2uiAction?: (messageId: string, action: A2uiUserAction, summary: string, blockId: string) => void;
   onMcpAppMessage?: (text: string) => void;
   onInsertDraft?: (text: string) => void;
+  onSelectSession?: (sessionId: string) => void;
   onNotice?: (text: string) => void;
 }) {
   const { t, language } = usePreferences();
@@ -227,7 +229,7 @@ export function MessageItem(props: {
                   {(quote) => (
                     <div class="message-quote-ref">
                       <Icon name="chat" />
-                      <span>{quote()}</span>
+                      <span>{renderMentionDisplayText(quote())}</span>
                     </div>
                   )}
                 </Show>
@@ -235,8 +237,10 @@ export function MessageItem(props: {
                   <p class="live-wrap">
                     <MentionInlineText
                       text={props.message.text}
+                      botsById={props.botsById}
                       attachments={props.message.attachments}
                       onPreviewAttachment={props.onPreviewAttachment}
+                      onSelectSession={props.onSelectSession}
                       onCopyPath={(path) => {
                         void navigator.clipboard
                           ?.writeText(path)
@@ -526,7 +530,14 @@ export function MessageItem(props: {
             <For each={props.message.attachments}>
               {(att) => (
                 <button type="button" class="attachment-chip" onClick={() => props.onPreviewAttachment(att)}>
-                  <Icon name={att.kind === 'image' ? 'image' : 'file'} size="sm" />
+                  <Icon
+                    name={
+                      att.kind === 'image'
+                        ? 'image'
+                        : fileVisualToDesktopIcon(getFileVisualKind({ name: att.name, mimeType: att.mimeType }))
+                    }
+                    size="sm"
+                  />
                   <span class="attachment-chip-name">{att.name}</span>
                   <small class="muted">{formatBytes(att.bytes)}</small>
                 </button>

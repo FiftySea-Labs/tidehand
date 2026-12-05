@@ -90,7 +90,7 @@ export function matchWebBrand(parsed: URL): WebBrandKind | undefined {
   }
 
   // Engineering & Design
-  if (matchesDomain(host, 'github.com') || host === 'gist.github.com') return 'github';
+  if (matchesDomain(host, 'github.com')) return 'github';
   if (matchesDomain(host, 'gitlab.com')) return 'gitlab';
   if (matchesDomain(host, 'linear.app')) return 'linear';
   if (matchesDomain(host, 'figma.com')) return 'figma';

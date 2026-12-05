@@ -51,6 +51,7 @@ function requestId(): string {
  */
 export function SecondarySessionPane(props: {
   bot: Bot;
+  botsById?: ReadonlyMap<string, Bot>;
   sessionId: string;
   primarySessionId?: string;
   sessions: Conversation[];
@@ -423,7 +424,9 @@ export function SecondarySessionPane(props: {
                 {(message) => (
                   <MessageItem
                     bot={props.bot}
+                    botsById={props.botsById}
                     sessionId={props.sessionId}
+                    onSelectSession={props.onSelectSession}
                     message={message}
                     run={message.runId ? runsById().get(message.runId) : undefined}
                     turnChangeSet={

@@ -85,12 +85,32 @@ function isBlockWrapperTag(tagName: string): boolean {
   return tagName === 'DIV' || tagName === 'P' || tagName === 'LI';
 }
 
-function walkComposerNodes(node: Node, state: { text: string; tracked: TrackedDraftMention[] }, isRoot: boolean): void {
+function isEmptyLineBlock(el: HTMLElement): boolean {
+  return (
+    isBlockWrapperTag(el.tagName) &&
+    el.childNodes.length === 1 &&
+    el.firstChild?.nodeType === Node.ELEMENT_NODE &&
+    (el.firstChild as HTMLElement).tagName === 'BR'
+  );
+}
+
+interface WalkSerializeState {
+  text: string;
+  tracked: TrackedDraftMention[];
+  prevWasBlock: boolean;
+}
+
+function walkComposerNodes(node: Node, state: WalkSerializeState, isRoot: boolean): void {
   const children = node.childNodes;
   for (let i = 0; i < children.length; i++) {
     const child = children[i]!;
     if (child.nodeType === Node.TEXT_NODE) {
       const raw = (child.textContent ?? '').replace(/\r\n?/g, '\n');
+      if (raw.length === 0) continue;
+      if (state.prevWasBlock) {
+        state.text += '\n';
+        state.prevWasBlock = false;
+      }
       state.text += raw;
       continue;
     }
@@ -98,6 +118,10 @@ function walkComposerNodes(node: Node, state: { text: string; tracked: TrackedDr
     const el = child as HTMLElement;
 
     if (isComposerChipElement(el)) {
+      if (state.prevWasBlock) {
+        state.text += '\n';
+        state.prevWasBlock = false;
+      }
       const kind = (el.dataset.mentionKind ?? 'file') as MentionKind;
       const id = el.dataset.mentionId ?? '';
       const label = el.dataset.mentionLabel ?? '';
@@ -119,28 +143,25 @@ function walkComposerNodes(node: Node, state: { text: string; tracked: TrackedDr
       // Ignore a trailing sentinel <br> placed solely to keep an empty final line focusable.
       const isTrailingSentinel = isRoot && i === children.length - 1 && el.dataset.composerSentinel === '1';
       if (!isTrailingSentinel) {
+        if (state.prevWasBlock) {
+          state.text += '\n';
+          state.prevWasBlock = false;
+        }
         state.text += '\n';
       }
       continue;
     }
 
     if (isBlockWrapperTag(el.tagName)) {
-      if (state.text.length > 0 && !state.text.endsWith('\n')) {
+      if (state.prevWasBlock || (state.text.length > 0 && !state.text.endsWith('\n'))) {
         state.text += '\n';
       }
-      // Browser wraps empty line as <div><br></div>: treat that single <br> as the block's newline, not two.
-      if (
-        el.childNodes.length === 1 &&
-        el.firstChild?.nodeType === Node.ELEMENT_NODE &&
-        (el.firstChild as HTMLElement).tagName === 'BR'
-      ) {
-        if (i > 0) {
-          // Newline already added above when state.text didn't end with \n; otherwise add one empty line.
-          if (state.text.endsWith('\n')) state.text += '\n';
-        }
-        continue;
+      state.prevWasBlock = false;
+      // Browser wraps an empty line as `<div><br></div>`: its sole `<br>` is a placeholder, not an extra newline.
+      if (!isEmptyLineBlock(el)) {
+        walkComposerNodes(el, state, false);
       }
-      walkComposerNodes(el, state, false);
+      state.prevWasBlock = true;
       continue;
     }
 
@@ -150,7 +171,7 @@ function walkComposerNodes(node: Node, state: { text: string; tracked: TrackedDr
 
 /** Serializes the `contenteditable` DOM tree back into canonical `{ text, tracked }` draft state. */
 export function serializeComposerElement(root: HTMLElement): ComposerDomSnapshot {
-  const state: ComposerDomSnapshot = { text: '', tracked: [] };
+  const state: WalkSerializeState = { text: '', tracked: [], prevWasBlock: false };
   walkComposerNodes(root, state, true);
   // Strip zero-width spaces if any browser helper inserted one.
   if (state.text.includes('\u200B')) {
@@ -159,7 +180,7 @@ export function serializeComposerElement(root: HTMLElement): ComposerDomSnapshot
       state.text = cleaned;
     }
   }
-  return state;
+  return { text: state.text, tracked: state.tracked };
 }
 
 export function sameTrackedMentions(a: readonly TrackedDraftMention[], b: readonly TrackedDraftMention[]): boolean {
@@ -230,87 +251,128 @@ export function renderComposerDom(
   return true;
 }
 
-function serializedLengthOfNode(node: Node, isRootChild: boolean, isLastChild: boolean): number {
-  if (node.nodeType === Node.TEXT_NODE) {
-    return (node.textContent ?? '').replace(/\r\n?/g, '\n').length;
-  }
-  if (node.nodeType !== Node.ELEMENT_NODE) return 0;
-  const el = node as HTMLElement;
-  if (isComposerChipElement(el)) {
-    return (el.dataset.mentionDisplay ?? el.textContent ?? '').length;
-  }
-  if (el.tagName === 'BR') {
-    if (isRootChild && isLastChild && el.dataset.composerSentinel === '1') return 0;
-    return 1;
-  }
-  const snap: ComposerDomSnapshot = { text: '', tracked: [] };
-  walkComposerNodes(el, snap, false);
-  return snap.text.length;
-}
-
 function domBoundaryToTextOffset(root: HTMLElement, targetNode: Node, targetOffset: number): number {
   if (!root.contains(targetNode)) return serializeComposerElement(root).text.length;
 
   let offset = 0;
+  let endsWithNewline = false;
+  let prevWasBlock = false;
   let found = false;
+
+  const appendNewline = () => {
+    offset += 1;
+    endsWithNewline = true;
+  };
+
+  const appendText = (raw: string) => {
+    if (!raw.length) return;
+    offset += raw.length;
+    endsWithNewline = raw.endsWith('\n');
+  };
 
   const visit = (parent: Node, isRoot: boolean): void => {
     if (found) return;
     const children = parent.childNodes;
-    if (parent === targetNode) {
-      const limit = Math.min(targetOffset, children.length);
-      for (let i = 0; i < limit; i++) {
-        offset += serializedLengthOfNode(children[i]!, isRoot, i === children.length - 1);
-      }
-      found = true;
-      return;
-    }
+    const isTargetParent = parent === targetNode;
+    const clampedTargetOffset = isTargetParent ? Math.max(0, Math.min(targetOffset, children.length)) : -1;
 
     for (let i = 0; i < children.length; i++) {
-      if (found) return;
-      const child = children[i]!;
-      if (child === targetNode) {
-        if (child.nodeType === Node.TEXT_NODE) {
-          offset += Math.min(targetOffset, (child.textContent ?? '').length);
-        } else if (isComposerChipElement(child)) {
-          const len = ((child as HTMLElement).dataset.mentionDisplay ?? child.textContent ?? '').length;
-          offset += targetOffset > 0 ? len : 0;
-        } else if (child.nodeType === Node.ELEMENT_NODE) {
-          const subLimit = Math.min(targetOffset, child.childNodes.length);
-          for (let j = 0; j < subLimit; j++) {
-            offset += serializedLengthOfNode(child.childNodes[j]!, false, j === child.childNodes.length - 1);
-          }
-        }
+      if (isTargetParent && i === clampedTargetOffset) {
         found = true;
         return;
       }
+      if (found) return;
+      const child = children[i]!;
 
       if (child.nodeType === Node.TEXT_NODE) {
-        offset += (child.textContent ?? '').replace(/\r\n?/g, '\n').length;
-      } else if (isComposerChipElement(child)) {
-        const len = ((child as HTMLElement).dataset.mentionDisplay ?? child.textContent ?? '').length;
-        if (child.contains(targetNode)) {
-          offset += len;
+        const raw = (child.textContent ?? '').replace(/\r\n?/g, '\n');
+        if (child === targetNode) {
+          if (raw.length > 0 && prevWasBlock) {
+            appendNewline();
+            prevWasBlock = false;
+          }
+          const rawPrefix = (child.textContent ?? '').slice(0, Math.max(0, targetOffset)).replace(/\r\n?/g, '\n');
+          offset += rawPrefix.length;
           found = true;
           return;
         }
-        offset += len;
-      } else if (child.nodeType === Node.ELEMENT_NODE) {
-        const el = child as HTMLElement;
-        if (el.tagName === 'BR') {
-          const isSentinel = isRoot && i === children.length - 1 && el.dataset.composerSentinel === '1';
-          if (!isSentinel) offset += 1;
-        } else {
-          if (isBlockWrapperTag(el.tagName) && offset > 0) {
-            offset += 1;
+        if (raw.length === 0) continue;
+        if (prevWasBlock) {
+          appendNewline();
+          prevWasBlock = false;
+        }
+        appendText(raw);
+        continue;
+      }
+
+      if (child.nodeType !== Node.ELEMENT_NODE) continue;
+      const el = child as HTMLElement;
+
+      if (isComposerChipElement(el)) {
+        if (prevWasBlock) {
+          appendNewline();
+          prevWasBlock = false;
+        }
+        const display = el.dataset.mentionDisplay ?? el.textContent ?? '';
+        if (child === targetNode) {
+          offset += targetOffset > 0 ? display.length : 0;
+          found = true;
+          return;
+        }
+        if (child.contains(targetNode)) {
+          offset += display.length;
+          found = true;
+          return;
+        }
+        appendText(display);
+        continue;
+      }
+
+      if (el.tagName === 'BR') {
+        const isSentinel = isRoot && i === children.length - 1 && el.dataset.composerSentinel === '1';
+        if (child === targetNode) {
+          if (!isSentinel && prevWasBlock) {
+            appendNewline();
+            prevWasBlock = false;
           }
-          if (el.contains(targetNode)) {
-            visit(el, false);
+          if (!isSentinel && targetOffset > 0) appendNewline();
+          found = true;
+          return;
+        }
+        if (!isSentinel) {
+          if (prevWasBlock) {
+            appendNewline();
+            prevWasBlock = false;
+          }
+          appendNewline();
+        }
+        continue;
+      }
+
+      if (isBlockWrapperTag(el.tagName)) {
+        if (prevWasBlock || (offset > 0 && !endsWithNewline)) {
+          appendNewline();
+        }
+        prevWasBlock = false;
+        if (isEmptyLineBlock(el)) {
+          if (el === targetNode || el.contains(targetNode)) {
+            found = true;
             return;
           }
-          offset += serializedLengthOfNode(el, false, i === children.length - 1);
+        } else {
+          visit(el, false);
+          if (found) return;
         }
+        prevWasBlock = true;
+        continue;
       }
+
+      visit(el, false);
+      if (found) return;
+    }
+
+    if (isTargetParent) {
+      found = true;
     }
   };
 
@@ -335,37 +397,129 @@ export function getComposerSelection(root: HTMLElement): ComposerSelectionRange 
 }
 
 function textOffsetToDomBoundary(root: HTMLElement, targetOffset: number): { node: Node; offset: number } {
-  let remaining = Math.max(0, targetOffset);
-  const children = root.childNodes;
-  for (let i = 0; i < children.length; i++) {
-    const child = children[i]!;
-    if (child.nodeType === Node.TEXT_NODE) {
-      const len = (child.textContent ?? '').length;
-      if (remaining <= len) {
-        return { node: child, offset: remaining };
+  const goal = Math.max(0, targetOffset);
+  let offset = 0;
+  let endsWithNewline = false;
+  let prevWasBlock = false;
+  let result: { node: Node; offset: number } | undefined;
+
+  const visit = (parent: Node, isRoot: boolean): void => {
+    if (result) return;
+    const children = parent.childNodes;
+    for (let i = 0; i < children.length; i++) {
+      if (result) return;
+      const child = children[i]!;
+
+      if (child.nodeType === Node.TEXT_NODE) {
+        const raw = (child.textContent ?? '').replace(/\r\n?/g, '\n');
+        if (raw.length === 0) continue;
+        if (prevWasBlock) {
+          if (goal <= offset) {
+            result = { node: parent, offset: i };
+            return;
+          }
+          offset += 1;
+          endsWithNewline = true;
+          prevWasBlock = false;
+        }
+        if (goal <= offset + raw.length) {
+          result = { node: child, offset: Math.max(0, Math.min(goal - offset, (child.textContent ?? '').length)) };
+          return;
+        }
+        offset += raw.length;
+        endsWithNewline = raw.endsWith('\n');
+        continue;
       }
-      remaining -= len;
-      continue;
-    }
-    if (child.nodeType !== Node.ELEMENT_NODE) continue;
-    const el = child as HTMLElement;
-    if (isComposerChipElement(el)) {
-      const len = (el.dataset.mentionDisplay ?? el.textContent ?? '').length;
-      if (remaining === 0) return { node: root, offset: i };
-      if (remaining <= len) return { node: root, offset: i + 1 };
-      remaining -= len;
-      continue;
-    }
-    if (el.tagName === 'BR') {
-      if (i === children.length - 1 && el.dataset.composerSentinel === '1') {
-        return { node: root, offset: i };
+
+      if (child.nodeType !== Node.ELEMENT_NODE) continue;
+      const el = child as HTMLElement;
+
+      if (isComposerChipElement(el)) {
+        if (prevWasBlock) {
+          if (goal <= offset) {
+            result = { node: parent, offset: i };
+            return;
+          }
+          offset += 1;
+          endsWithNewline = true;
+          prevWasBlock = false;
+        }
+        const display = el.dataset.mentionDisplay ?? el.textContent ?? '';
+        if (goal <= offset) {
+          result = { node: parent, offset: i };
+          return;
+        }
+        if (goal <= offset + display.length) {
+          result = { node: parent, offset: i + 1 };
+          return;
+        }
+        offset += display.length;
+        endsWithNewline = display.endsWith('\n');
+        continue;
       }
-      if (remaining === 0) return { node: root, offset: i };
-      remaining -= 1;
-      if (remaining === 0) return { node: root, offset: i + 1 };
+
+      if (el.tagName === 'BR') {
+        if (isRoot && i === children.length - 1 && el.dataset.composerSentinel === '1') {
+          if (goal <= offset) {
+            result = { node: parent, offset: i };
+          }
+          return;
+        }
+        if (prevWasBlock) {
+          if (goal <= offset) {
+            result = { node: parent, offset: i };
+            return;
+          }
+          offset += 1;
+          endsWithNewline = true;
+          prevWasBlock = false;
+        }
+        if (goal <= offset) {
+          result = { node: parent, offset: i };
+          return;
+        }
+        offset += 1;
+        endsWithNewline = true;
+        if (goal === offset) {
+          result = { node: parent, offset: i + 1 };
+          return;
+        }
+        continue;
+      }
+
+      if (isBlockWrapperTag(el.tagName)) {
+        if (prevWasBlock || (offset > 0 && !endsWithNewline)) {
+          if (goal <= offset) {
+            result = { node: parent, offset: i };
+            return;
+          }
+          offset += 1;
+          endsWithNewline = true;
+        }
+        prevWasBlock = false;
+        if (isEmptyLineBlock(el)) {
+          if (goal <= offset) {
+            result = { node: el, offset: 0 };
+            return;
+          }
+        } else {
+          visit(el, false);
+          if (result) return;
+        }
+        prevWasBlock = true;
+        continue;
+      }
+
+      visit(el, false);
+      if (result) return;
     }
-  }
+  };
+
+  visit(root, true);
+  if (result) return result;
+
   // Never place caret after the trailing sentinel <br>.
+  const children = root.childNodes;
   const last = children[children.length - 1];
   if (last && last.nodeType === Node.ELEMENT_NODE && (last as HTMLElement).dataset?.composerSentinel === '1') {
     return { node: root, offset: Math.max(0, children.length - 1) };

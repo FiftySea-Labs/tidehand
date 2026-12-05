@@ -10,7 +10,12 @@ import {
   renderMentionDisplayText,
   splitMentionSegments,
 } from './wire';
-import { insertTrackedMention, pruneTrackedAttachmentMentions, serializeDraftToWire } from './draft-state';
+import {
+  hydrateWireToDraft,
+  insertTrackedMention,
+  pruneTrackedAttachmentMentions,
+  serializeDraftToWire,
+} from './draft-state';
 import { rankMentionCandidates, type MentionCandidate } from './search';
 
 test('getFileVisualKind covers all 12 file kinds and prioritizes filename/extension over broad MIME hints', () => {
@@ -183,4 +188,38 @@ test('attachment mention kind supports wire round-trip, ranking, and orphan prun
   ];
   const ranked = rankMentionCandidates(candidates, '', { category: 'files' });
   assert.equal(ranked[0]?.item.kind, 'attachment');
+});
+
+test('hydrateWireToDraft restores editable chips for history recall and safely downgrades stale attachments', () => {
+  const wire =
+    'Compare @[a.ts](file:src/a.ts) with @[spec.pdf](attachment:att_old) and @[live.png](attachment:att_live) via @[Deploy](flow:fl_1)';
+
+  // When att_old is no longer staged, it downgrades to plain `@spec.pdf` so orphan pruning preserves it.
+  const hydrated = hydrateWireToDraft(wire, { validAttachmentIds: new Set(['att_live']) });
+  assert.equal(hydrated.text, 'Compare @a.ts with @spec.pdf and @live.png via @Deploy');
+  assert.equal(hydrated.tracked.length, 3);
+  assert.deepEqual(
+    hydrated.tracked.map((m) => [m.kind, m.id, hydrated.text.slice(m.start, m.end)]),
+    [
+      ['file', 'src/a.ts', '@a.ts'],
+      ['attachment', 'att_live', '@live.png'],
+      ['flow', 'fl_1', '@Deploy'],
+    ],
+  );
+
+  // Pruning with current staged IDs does not strip the downgraded historical `@spec.pdf`.
+  const afterPrune = pruneTrackedAttachmentMentions(hydrated.text, hydrated.tracked, new Set(['att_live']));
+  assert.equal(afterPrune.changed, false);
+  assert.equal(afterPrune.text, hydrated.text);
+
+  // Round-trip re-serialization preserves all surviving structured tokens cleanly.
+  const reserialized = serializeDraftToWire(hydrated.text, hydrated.tracked);
+  assert.equal(
+    reserialized.wireText,
+    'Compare @[a.ts](file:src/a.ts) with @spec.pdf and @[live.png](attachment:att_live) via @[Deploy](flow:fl_1)',
+  );
+  assert.deepEqual(reserialized.contextRefs, [
+    { kind: 'file', id: 'src/a.ts', label: 'a.ts' },
+    { kind: 'flow', id: 'fl_1', label: 'Deploy' },
+  ]);
 });

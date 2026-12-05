@@ -136,9 +136,14 @@ function safeHref(raw: string | null | undefined): string | undefined {
  */
 function renderMathPlaceholders(source: string): { text: string; tokens: Map<string, string> } {
   const tokens = new Map<string, string>();
+  if (!source.includes('$')) return { text: source, tokens };
+  let mathPrefix = 'TIDEHANDMATH';
+  while (source.includes(mathPrefix)) mathPrefix += 'X';
+  let codePrefix = 'TIDEHANDCODE';
+  while (source.includes(codePrefix)) codePrefix += 'X';
   let seq = 0;
   const hold = (latex: string, displayMode: boolean) => {
-    const key = `TIDEHANDMATH${seq++}END`;
+    const key = `${mathPrefix}${seq++}END`;
     try {
       tokens.set(key, katex.renderToString(latex.trim(), { displayMode, throwOnError: false, strict: 'ignore' }));
     } catch {
@@ -151,7 +156,7 @@ function renderMathPlaceholders(source: string): { text: string; tokens: Map<str
   const codeSpans: string[] = [];
   let text = source.replace(/`+[^`\n]+`+/g, (match) => {
     const idx = codeSpans.push(match) - 1;
-    return `TIDEHANDCODE${idx}END`;
+    return `${codePrefix}${idx}END`;
   });
 
   // Block math: $$...$$
@@ -159,7 +164,7 @@ function renderMathPlaceholders(source: string): { text: string; tokens: Map<str
   // Inline math: $...$ (must not start/end with space, avoids currency like "$5 and $10").
   text = text.replace(/(?<!\\)\$([^\s$](?:[^$\n]*?[^\s$])?)\$/g, (_, expr: string) => hold(expr, false));
 
-  text = text.replace(/TIDEHANDCODE(\d+)END/g, (_, idx: string) => codeSpans[Number(idx)] ?? '');
+  text = text.replace(new RegExp(`${codePrefix}(\\d+)END`, 'g'), (_, idx: string) => codeSpans[Number(idx)] ?? '');
   return { text, tokens };
 }
 
@@ -175,14 +180,18 @@ function renderStructuredMentionHtml(kind: MentionKind, id: string, label: strin
   const iconSvg = mentionKindSvg(kind, fileVisual, 'md-link-icon');
   const display = kind === 'all' ? '@all' : `@${label}`;
   const titleAttr = id && id !== label && kind !== 'all' ? ` title="${escapeHtml(id)}"` : '';
+  const interactive = (kind === 'file' || kind === 'dir' || kind === 'flow' || kind === 'bot') && Boolean(id);
   const dataAttrs =
-    kind === 'file' || kind === 'dir'
+    (kind === 'file' || kind === 'dir') && id
       ? ` role="link" tabindex="0" data-copy-path="${escapeHtml(id)}"`
-      : kind === 'flow'
-        ? ` data-internal-route="${escapeHtml(`flows/${id}`)}"`
-        : '';
+      : kind === 'flow' && id
+        ? ` role="link" tabindex="0" data-internal-route="${escapeHtml(`flows/${id}`)}"`
+        : kind === 'bot' && id
+          ? ` role="link" tabindex="0" data-internal-route="${escapeHtml(`bots/${id}`)}"`
+          : '';
   const fileClass = fileVisual ? ` is-file-${fileVisual}` : '';
-  return `<span class="mention-chip mention-chip-${kind} is-${kind}${fileClass}" data-mention-kind="${kind}"${dataAttrs}${titleAttr}>${iconSvg}<span class="mention-chip-label">${escapeHtml(display)}</span></span>`;
+  const interactiveClass = interactive ? ' is-interactive' : '';
+  return `<span class="mention-chip mention-chip-${kind} is-${kind}${fileClass}${interactiveClass}" data-mention-kind="${kind}"${dataAttrs}${titleAttr}>${iconSvg}<span class="mention-chip-label">${escapeHtml(display)}</span></span>`;
 }
 
 /**
@@ -192,10 +201,14 @@ function renderStructuredMentionHtml(kind: MentionKind, id: string, label: strin
 function renderMentionPlaceholders(source: string): { text: string; tokens: Map<string, string> } {
   const tokens = new Map<string, string>();
   if (!source.includes('@[')) return { text: source, tokens };
+  let mentionPrefix = 'TIDEHANDMENTION';
+  while (source.includes(mentionPrefix)) mentionPrefix += 'X';
+  let codePrefix = 'TIDEHANDMCODE';
+  while (source.includes(codePrefix)) codePrefix += 'X';
   const codeSpans: string[] = [];
   let text = source.replace(/`+[^`\n]+`+/g, (match) => {
     const idx = codeSpans.push(match) - 1;
-    return `TIDEHANDMCODE${idx}END`;
+    return `${codePrefix}${idx}END`;
   });
   const parsed = parseMentionTokens(text);
   if (parsed.length > 0) {
@@ -204,7 +217,7 @@ function renderMentionPlaceholders(source: string): { text: string; tokens: Map<
     let seq = 0;
     for (const tok of parsed) {
       if (tok.start > cursor) out += text.slice(cursor, tok.start);
-      const key = `TIDEHANDMENTION${seq++}END`;
+      const key = `${mentionPrefix}${seq++}END`;
       tokens.set(key, renderStructuredMentionHtml(tok.kind, tok.id, tok.label));
       out += key;
       cursor = tok.end;
@@ -212,7 +225,7 @@ function renderMentionPlaceholders(source: string): { text: string; tokens: Map<
     if (cursor < text.length) out += text.slice(cursor);
     text = out;
   }
-  text = text.replace(/TIDEHANDMCODE(\d+)END/g, (_, idx: string) => codeSpans[Number(idx)] ?? '');
+  text = text.replace(new RegExp(`${codePrefix}(\\d+)END`, 'g'), (_, idx: string) => codeSpans[Number(idx)] ?? '');
   return { text, tokens };
 }
 
@@ -495,18 +508,20 @@ function renderProseHtml(text: string, allowRemoteImages: boolean, loadImageLabe
     return cached;
   }
   proseCacheMisses += 1;
-  const { text: withMath, tokens: mathTokens } = renderMathPlaceholders(text);
-  const { text: withPlaceholders, tokens: mentionTokens } = renderMentionPlaceholders(withMath);
+  // Extract structured mentions BEFORE math so file paths containing multiple `$`
+  // characters (e.g. `src/routes/$org/$id.tsx`) are never rewritten as KaTeX spans.
+  const { text: withMentions, tokens: mentionTokens } = renderMentionPlaceholders(text);
+  const { text: withPlaceholders, tokens: mathTokens } = renderMathPlaceholders(withMentions);
   const parser = allowRemoteImages ? markdownParserAllowed : markdownParserBlocked;
   let html = parser.parse(withPlaceholders, { async: false }) as string;
   if (!allowRemoteImages && html.includes(REMOTE_IMAGE_LOAD_LABEL_TOKEN)) {
     html = html.replaceAll(REMOTE_IMAGE_LOAD_LABEL_TOKEN, escapeHtml(loadImageLabel));
   }
-  for (const [key, rendered] of mentionTokens) {
-    html = html.replaceAll(key, () => rendered);
-  }
   for (const [key, rendered] of mathTokens) {
     // Use a replacer callback so `$&`, `$$`, `` $` ``, and `$'` inside rendered KaTeX are inserted verbatim.
+    html = html.replaceAll(key, () => rendered);
+  }
+  for (const [key, rendered] of mentionTokens) {
     html = html.replaceAll(key, () => rendered);
   }
   lruSet(proseHtmlCache, cacheKey, html, PROSE_CACHE_LIMIT);
@@ -796,19 +811,23 @@ export function MarkdownContent(props: {
       .catch(() => {});
   }
 
+  function navigateInternalRoute(internalRoute: string) {
+    const flowRunMatch = /^flows\/[^/]+\/runs\/([^/]+)$/.exec(internalRoute);
+    const desktopCandidate = flowRunMatch ? `runs/${flowRunMatch[1]}` : internalRoute;
+    const normalized = normalizeDesktopNavigationTarget(desktopCandidate);
+    if (normalized) go(normalized);
+  }
+
   function handleProseClick(event: MouseEvent) {
     const target = event.target as HTMLElement | null;
+    const internalEl = target?.closest<HTMLElement>('[data-internal-route]');
+    if (internalEl?.dataset.internalRoute) {
+      event.preventDefault();
+      navigateInternalRoute(internalEl.dataset.internalRoute);
+      return;
+    }
     const anchor = target?.closest<HTMLAnchorElement>('a[href]');
     if (anchor) {
-      const internalRoute = anchor.dataset.internalRoute;
-      if (internalRoute) {
-        event.preventDefault();
-        const flowRunMatch = /^flows\/[^/]+\/runs\/([^/]+)$/.exec(internalRoute);
-        const desktopCandidate = flowRunMatch ? `runs/${flowRunMatch[1]}` : internalRoute;
-        const normalized = normalizeDesktopNavigationTarget(desktopCandidate);
-        if (normalized) go(normalized);
-        return;
-      }
       const safeUrl = safeHref(anchor.getAttribute('href'));
       event.preventDefault();
       if (!safeUrl) return;
@@ -840,6 +859,12 @@ export function MarkdownContent(props: {
   function handleProseKeyDown(event: KeyboardEvent) {
     if (event.key !== 'Enter' && event.key !== ' ') return;
     const target = event.target as HTMLElement | null;
+    const internalEl = target?.closest<HTMLElement>('[data-internal-route]');
+    if (internalEl?.dataset.internalRoute) {
+      event.preventDefault();
+      navigateInternalRoute(internalEl.dataset.internalRoute);
+      return;
+    }
     const localChip = target?.closest<HTMLElement>('[data-copy-path]');
     if (localChip?.dataset.copyPath) {
       event.preventDefault();

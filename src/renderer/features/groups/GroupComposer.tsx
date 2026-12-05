@@ -326,7 +326,7 @@ export function GroupComposer(props: {
 
   function handleKeyDown(event: KeyboardEvent) {
     // Never intercept keys during IME composition (prevents Enter from prematurely picking candidates).
-    if (event.isComposing || event.keyCode === 229) return;
+    if (event.isComposing || event.keyCode === 229 || event.key === 'Process') return;
 
     const active = trigger();
     if (active) {

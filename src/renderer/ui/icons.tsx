@@ -1,4 +1,4 @@
-import type { IconFunction } from 'reicon/createIcon';
+import createIcon, { type IconFunction } from 'reicon/createIcon';
 import AlertCircle from 'reicon/icons/AlertCircle';
 import AlignHSpacing from 'reicon/icons/AlignHSpacing';
 import ArchiveBox from 'reicon/icons/ArchiveBox';
@@ -92,6 +92,10 @@ import User from 'reicon/icons/User';
 import VolumeUp from 'reicon/icons/VolumeUp';
 import X from 'reicon/icons/X';
 
+const BotGlyph = createIcon('Bot', {
+  O: '<rect x="4" y="6.75" width="16" height="12" rx="3.25" stroke="currentColor" stroke-width="1.5" fill="none"/><path d="M12 3.5v3.25" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/><circle cx="9.2" cy="12.75" r="1.15" fill="currentColor"/><circle cx="14.8" cy="12.75" r="1.15" fill="currentColor"/>',
+});
+
 export const icons = {
   alertCircle: AlertCircle,
   archive: ArchiveBox,
@@ -100,6 +104,7 @@ export const icons = {
   send: ArrowUp,
   arrowUpRight: ArrowUpRight,
   bell: Bell,
+  bot: BotGlyph,
   calendar: Calendar,
   chart: ChartBar,
   chat: ChatRound,
