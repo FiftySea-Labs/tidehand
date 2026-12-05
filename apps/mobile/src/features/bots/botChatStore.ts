@@ -10,6 +10,7 @@ import {
   type MobileClientContext,
   type RemoteRpcClient,
 } from '@tidehand/remote-protocol';
+import { resolveMobileSettingsTarget } from './controlAndInsightsStore';
 
 export interface MobileBotSummary {
   id: string;
@@ -394,10 +395,64 @@ export type RichContentBlock =
  * inline math (`$...$`), inline code, and safe https/http links without
  * external native dependencies.
  */
+export function stripOuterInlineMarkdown(label: string): string {
+  let text = label.trim();
+  for (let i = 0; i < 3; i += 1) {
+    if (text.length >= 2 && text.startsWith('`') && text.endsWith('`') && !text.slice(1, -1).includes('`')) {
+      text = text.slice(1, -1).trim();
+    } else if (text.length >= 4 && text.startsWith('**') && text.endsWith('**')) {
+      text = text.slice(2, -2).trim();
+    } else if (text.length >= 4 && text.startsWith('~~') && text.endsWith('~~')) {
+      text = text.slice(2, -2).trim();
+    } else if (text.length >= 2 && text.startsWith('*') && text.endsWith('*') && !text.startsWith('**')) {
+      text = text.slice(1, -1).trim();
+    } else {
+      break;
+    }
+  }
+  return text;
+}
+
+/**
+ * Maps a normalized TideHand internal route (`flows/id`, `flows/id/runs/runId`,
+ * `bots/id`, `groups/id`, `runs/id`, `settings[/section]`) to an Expo Router href.
+ */
+export function resolveMobileInternalRouteHref(internalRoute: string): string | null {
+  const cleaned = internalRoute
+    .trim()
+    .replace(/^#?\/+/, '')
+    .replace(/\/+$/, '');
+  if (!cleaned) return null;
+  const segments = cleaned.split('/');
+  if (segments.some((seg) => !seg || seg === '.' || seg === '..')) return null;
+
+  if (segments[0] === 'settings') {
+    const settingsTarget = resolveMobileSettingsTarget(cleaned);
+    if (!settingsTarget) return null;
+    return settingsTarget.kind === 'mobile_settings' ? settingsTarget.route : '/(tabs)/settings';
+  }
+  if (segments[0] === 'bots' && segments.length === 2) {
+    return `/bots/${encodeURIComponent(segments[1]!)}`;
+  }
+  if (segments[0] === 'groups' && segments.length === 2) {
+    return `/groups/${encodeURIComponent(segments[1]!)}`;
+  }
+  if (segments[0] === 'flows' && segments.length === 2) {
+    return `/flows/${encodeURIComponent(segments[1]!)}`;
+  }
+  if (segments[0] === 'flows' && segments.length === 4 && segments[2] === 'runs') {
+    return `/flows/${encodeURIComponent(segments[1]!)}/runs/${encodeURIComponent(segments[3]!)}`;
+  }
+  if (segments[0] === 'runs' && segments.length === 2) {
+    return '/(tabs)/flows';
+  }
+  return null;
+}
+
 export function parseInlineSpans(input: string): InlineMarkdownSpan[] {
   const spans: InlineMarkdownSpan[] = [];
   const tokenRe =
-    /`([^`\n]+)`|\*\*([^*\n]+)\*\*|~~([^~\n]+)~~|\$([^$\n]+)\$|\*([^*\n]+)\*|\[([^\]\n]+)\]\(([^\s)]+)\)|(https?:\/\/[^\s<>[\]\u3000-\u303f\u4e00-\u9fff\uff00-\uffef]+)/g;
+    /`([^`\n]+)`|\*\*([^*\n]+)\*\*|~~([^~\n]+)~~|\$([^$\n]+)\$|\*([^*\n]+)\*|\[([^\]\n]+)\]\(((?:[^\s()]|\([^\s()]*\))+)\)|(https?:\/\/[^\s<>[\]\u3000-\u303f\u4e00-\u9fff\uff00-\uffef]+)/g;
   let lastIndex = 0;
   let match: RegExpExecArray | null;
 

@@ -1,7 +1,11 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { classifyInlineLink } from '@tidehand/composer-kit';
-import { parseInlineSpans } from './features/bots/botChatStore';
+import {
+  parseInlineSpans,
+  resolveMobileInternalRouteHref,
+  stripOuterInlineMarkdown,
+} from './features/bots/botChatStore';
 
 test('mobile parseInlineSpans extracts labeled, bare, file, and internal links cleanly', () => {
   const input =
@@ -24,4 +28,38 @@ test('mobile parseInlineSpans extracts labeled, bare, file, and internal links c
   const flow = classifyInlineLink(links[3]!.url, links[3]!.label);
   assert.equal(flow?.kind, 'flow_entity');
   assert.equal(flow?.internalRoute, 'flows/release-guard');
+});
+
+test('mobile parseInlineSpans handles balanced parentheses in URLs without stray trailing parens', () => {
+  const wiki = parseInlineSpans('见 [Rust](https://en.wikipedia.org/wiki/Rust_(programming_language)) 说明。');
+  const wikiLink = wiki.find((s) => s.kind === 'link');
+  assert.ok(wikiLink && wikiLink.kind === 'link');
+  assert.equal(wikiLink.url, 'https://en.wikipedia.org/wiki/Rust_(programming_language)');
+  assert.ok(!wiki.some((s) => s.kind === 'text' && s.text.startsWith(')')));
+
+  const unsafe = parseInlineSpans('危险伪协议 [忽略脚本](javascript:alert(1)) 会自动降级为纯文本。');
+  const unsafeLink = unsafe.find((s) => s.kind === 'link');
+  assert.ok(unsafeLink && unsafeLink.kind === 'link');
+  assert.equal(unsafeLink.url, 'javascript:alert(1)');
+  assert.equal(classifyInlineLink(unsafeLink.url, unsafeLink.label), null);
+  assert.ok(!unsafe.some((s) => s.kind === 'text' && s.text.startsWith(')')));
+});
+
+test('stripOuterInlineMarkdown unwraps codespan and bold labels cleanly', () => {
+  assert.equal(stripOuterInlineMarkdown('`tokens.css`'), 'tokens.css');
+  assert.equal(stripOuterInlineMarkdown('**feat: card craft #111**'), 'feat: card craft #111');
+  assert.equal(stripOuterInlineMarkdown('*README.md*'), 'README.md');
+});
+
+test('resolveMobileInternalRouteHref maps entity, flow-run, and settings routes safely', () => {
+  assert.equal(resolveMobileInternalRouteHref('bots/bot-dev-lead'), '/bots/bot-dev-lead');
+  assert.equal(resolveMobileInternalRouteHref('flows/flow-1'), '/flows/flow-1');
+  assert.equal(resolveMobileInternalRouteHref('flows/flow-1/runs/run-42'), '/flows/flow-1/runs/run-42');
+  assert.equal(resolveMobileInternalRouteHref('groups/grp-alpha'), '/groups/grp-alpha');
+  assert.equal(resolveMobileInternalRouteHref('runs/run-42'), '/(tabs)/flows');
+  assert.equal(resolveMobileInternalRouteHref('settings/appearance'), '/settings/appearance');
+  assert.equal(resolveMobileInternalRouteHref('settings/models'), '/(tabs)/settings');
+  assert.equal(resolveMobileInternalRouteHref('flows/flow:1/runs/run:2'), '/flows/flow%3A1/runs/run%3A2');
+  assert.equal(resolveMobileInternalRouteHref('flows/../secret'), null);
+  assert.equal(resolveMobileInternalRouteHref('unknown/123'), null);
 });

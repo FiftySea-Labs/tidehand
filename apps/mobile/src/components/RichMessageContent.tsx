@@ -2,8 +2,10 @@ import React, { useCallback, useMemo, useState } from 'react';
 import { Linking, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import * as Clipboard from 'expo-clipboard';
 import * as Haptics from 'expo-haptics';
+import { router } from 'expo-router';
 import * as WebBrowser from 'expo-web-browser';
 import { classifyInlineLink, COLLAPSED_CODE_LINES, type InlineLinkKind, LONG_CODE_LINES } from '@tidehand/composer-kit';
+import { resolveMobileInternalRouteHref, stripOuterInlineMarkdown } from '../features/bots/botChatStore';
 import { formatMathExpression, tableToCsv, type CodeTokenKind } from '../features/bots/codeHighlight';
 import { computeMarkdownTableLayout } from '../features/bots/tableLayout';
 import {
@@ -151,6 +153,10 @@ const InlineMarkdownText = React.memo(function InlineMarkdownText(props: {
   lineHeight: number;
   color: string;
   fontWeight?: '400' | '500' | '600' | '700';
+  blockKey?: string;
+  copiedKey?: string | null;
+  onCopyPath?: (key: string, path: string) => void;
+  onOpenInternalRoute?: (internalRoute: string) => void;
 }) {
   const { theme } = useMobileTheme();
   const spans = useMemo(() => parseInlineSpansCached(props.text), [props.text]);
@@ -216,13 +222,16 @@ const InlineMarkdownText = React.memo(function InlineMarkdownText(props: {
           );
         }
         if (span.kind === 'link') {
-          const classified = classifyInlineLink(span.url, span.label);
+          const cleanLabel = stripOuterInlineMarkdown(span.label);
+          const classified = classifyInlineLink(span.url, cleanLabel);
           if (!classified) {
-            return <React.Fragment key={idx}>{span.label}</React.Fragment>;
+            return <React.Fragment key={idx}>{cleanLabel}</React.Fragment>;
           }
 
-          const iconName = mobileInlineLinkIcon(classified.kind);
-          const iconColor = mobileInlineLinkIconColor(classified.kind, theme);
+          const linkCopyKey = `${props.blockKey ?? 'inline'}-link-${idx}`;
+          const isPathCopied = classified.action === 'copy_path' && props.copiedKey === linkCopyKey;
+          const iconName: ReiconName = isPathCopied ? 'check' : mobileInlineLinkIcon(classified.kind);
+          const iconColor = isPathCopied ? theme.colors.successFg : mobileInlineLinkIconColor(classified.kind, theme);
           const handleLinkPress = () => {
             if (classified.action === 'external' && classified.href) {
               if (classified.href.startsWith('mailto:')) {
@@ -232,10 +241,25 @@ const InlineMarkdownText = React.memo(function InlineMarkdownText(props: {
               }
               return;
             }
+            if (classified.action === 'internal_route' && classified.internalRoute) {
+              if (props.onOpenInternalRoute) {
+                props.onOpenInternalRoute(classified.internalRoute);
+                return;
+              }
+              const targetHref = resolveMobileInternalRouteHref(classified.internalRoute);
+              if (targetHref) {
+                router.push(targetHref as never);
+              }
+              return;
+            }
             if (classified.action === 'copy_path' && classified.copyPath) {
-              void Clipboard.setStringAsync(classified.copyPath).catch(() => {});
-              if (Platform.OS === 'ios') {
-                void Haptics.selectionAsync().catch(() => {});
+              if (props.onCopyPath) {
+                props.onCopyPath(linkCopyKey, classified.copyPath);
+              } else {
+                void Clipboard.setStringAsync(classified.copyPath).catch(() => {});
+                if (Platform.OS === 'ios') {
+                  void Haptics.selectionAsync().catch(() => {});
+                }
               }
             }
           };
@@ -243,7 +267,7 @@ const InlineMarkdownText = React.memo(function InlineMarkdownText(props: {
           if (classified.style === 'prose') {
             return (
               <Text key={idx} onPress={handleLinkPress}>
-                <View style={styles.inlineLinkIconWrap}>
+                <View pointerEvents="none" style={styles.inlineLinkIconWrap}>
                   <Reicon name={iconName} color={iconColor} size={12} boxSize={13} />
                 </View>
                 {'\u2060'}
@@ -264,11 +288,12 @@ const InlineMarkdownText = React.memo(function InlineMarkdownText(props: {
           return (
             <Text key={idx} onPress={handleLinkPress}>
               <View
+                pointerEvents="none"
                 style={[
                   styles.inlineChipPill,
                   {
                     backgroundColor: theme.colors.surfaceL2,
-                    borderColor: theme.colors.border,
+                    borderColor: isPathCopied ? theme.colors.success : theme.colors.border,
                   },
                 ]}
               >
@@ -276,6 +301,7 @@ const InlineMarkdownText = React.memo(function InlineMarkdownText(props: {
                 <Text
                   numberOfLines={1}
                   style={{
+                    flexShrink: 1,
                     color: theme.colors.text,
                     fontSize: Math.max(12, props.fontSize - 1.5),
                     fontWeight: '500',
@@ -525,6 +551,7 @@ export const RichMessageContent = React.memo(function RichMessageContent(props: 
   language: MobileLanguage;
   onRootLayout?: (y: number) => void;
   onHeadingLayout?: (blockIndex: number, y: number) => void;
+  onOpenInternalRoute?: (internalRoute: string) => void;
 }) {
   const { theme } = useMobileTheme();
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
@@ -601,6 +628,10 @@ export const RichMessageContent = React.memo(function RichMessageContent(props: 
               lineHeight={size + 8}
               color={theme.colors.text}
               fontWeight={weight}
+              blockKey={`heading-${bIdx}`}
+              copiedKey={copiedKey}
+              onCopyPath={(k, p) => void handleCopyText(k, p)}
+              onOpenInternalRoute={props.onOpenInternalRoute}
             />
           );
           if (onHeadingLayout) {
@@ -656,6 +687,10 @@ export const RichMessageContent = React.memo(function RichMessageContent(props: 
                 fontSize={theme.typography.base}
                 lineHeight={22}
                 color={theme.colors.textSecondary}
+                blockKey={`quote-${bIdx}`}
+                copiedKey={copiedKey}
+                onCopyPath={(k, p) => void handleCopyText(k, p)}
+                onOpenInternalRoute={props.onOpenInternalRoute}
               />
             </View>
           );
@@ -675,6 +710,10 @@ export const RichMessageContent = React.memo(function RichMessageContent(props: 
                       fontSize={theme.typography.base + 0.5}
                       lineHeight={23}
                       color={theme.colors.text}
+                      blockKey={`list-${bIdx}-${idx}`}
+                      copiedKey={copiedKey}
+                      onCopyPath={(k, p) => void handleCopyText(k, p)}
+                      onOpenInternalRoute={props.onOpenInternalRoute}
                     />
                   </View>
                 </View>
@@ -690,6 +729,10 @@ export const RichMessageContent = React.memo(function RichMessageContent(props: 
             fontSize={theme.typography.base + 1}
             lineHeight={24}
             color={theme.colors.text}
+            blockKey={`para-${bIdx}`}
+            copiedKey={copiedKey}
+            onCopyPath={(k, p) => void handleCopyText(k, p)}
+            onOpenInternalRoute={props.onOpenInternalRoute}
           />
         );
       })}
@@ -753,6 +796,7 @@ const styles = StyleSheet.create({
     borderRadius: 6,
     borderWidth: StyleSheet.hairlineWidth,
     maxWidth: 320,
+    overflow: 'hidden',
     transform: [{ translateY: 2.5 }],
   },
 });

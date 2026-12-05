@@ -46,7 +46,8 @@ export interface ClassifiedInlineLink {
 }
 
 const UNSAFE_SCHEME_RE = /^(?:javascript|data|vbscript|blob|about):/i;
-const INTERNAL_ROUTE_RE = /^(?:flows|bots|runs|groups)\/[A-Za-z0-9._:-]{1,128}$/;
+const INTERNAL_ROUTE_RE =
+  /^(?:(?:flows|bots|runs|groups)\/[A-Za-z0-9._:-]{1,128}|flows\/[A-Za-z0-9._:-]{1,128}\/runs\/[A-Za-z0-9._:-]{1,128}|settings(?:\/[A-Za-z0-9._-]{1,64})?)$/;
 const GITHUB_PR_OR_ISSUE_RE = /^\/([^/]+)\/([^/]+)\/(pull|issues)\/(\d+)(?:\/.*)?$/i;
 const HASH_LINE_RE = /^#L(\d+)(?:-L?(\d+))?$/i;
 const COLON_LINE_RE = /^(.*?):(\d+(?:-\d+)?)$/;
@@ -186,6 +187,14 @@ function splitTrailingNumberSuffix(label: string, num: string): { displayText: s
   return { displayText: trimmed };
 }
 
+function safeDecodeURIComponent(value: string): string {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return value;
+  }
+}
+
 function extractLocalFileRef(
   rawHref: string,
 ): { cleanPath: string; lineSuffix?: string; isExplicitScheme: boolean } | null {
@@ -195,7 +204,7 @@ function extractLocalFileRef(
   if (/^file:\/\//i.test(trimmed)) {
     try {
       const parsed = new URL(trimmed);
-      let path = decodeURIComponent(parsed.pathname);
+      let path = safeDecodeURIComponent(parsed.pathname);
       // Normalize Windows `/C:/...` path if present.
       if (/^\/[A-Za-z]:\//.test(path)) path = path.slice(1);
       let lineSuffix: string | undefined;
@@ -216,13 +225,13 @@ function extractLocalFileRef(
     }
   }
 
-  // Reject other URL schemes or protocol-relative URLs.
-  if (/^[a-z][a-z0-9+.-]*:/i.test(trimmed) || trimmed.startsWith('//') || trimmed.startsWith('#')) {
+  if (trimmed.startsWith('//') || trimmed.startsWith('#')) {
     return null;
   }
 
-  // Split optional `#L10-L20` or `:10-20` suffix on relative/local workspace paths.
-  let basePath = trimmed;
+  // Normalize Windows drive paths (`C:\repo\src\a.ts` -> `C:/repo/src/a.ts`) before line/scheme checks.
+  const isWindowsDrive = /^[A-Za-z]:[\\/]/.test(trimmed);
+  let basePath = isWindowsDrive ? trimmed.replace(/\\/g, '/') : trimmed;
   let lineSuffix: string | undefined;
   const hashIdx = basePath.indexOf('#');
   if (hashIdx >= 0) {
@@ -242,7 +251,13 @@ function extractLocalFileRef(
     }
   }
 
-  if (!basePath || basePath.includes('..') || !/^[A-Za-z0-9._/@~-]+$/.test(basePath)) {
+  // Reject unknown URL schemes after peeling trailing `:line` (while keeping Windows drive letters).
+  if (!isWindowsDrive && /^[a-z][a-z0-9+.-]*:/i.test(basePath)) {
+    return null;
+  }
+
+  const charCheckTarget = isWindowsDrive ? basePath.slice(2) : basePath;
+  if (!basePath || basePath.includes('..') || !/^[A-Za-z0-9._/@~-]+$/.test(charCheckTarget)) {
     return null;
   }
 
@@ -284,8 +299,11 @@ function extractInternalRoute(rawHref: string): string | undefined {
   } else {
     return undefined;
   }
-  candidate = candidate.split(/[?#]/)[0] ?? '';
-  return INTERNAL_ROUTE_RE.test(candidate) ? candidate : undefined;
+  candidate = (candidate.split(/[?#]/)[0] ?? '').replace(/\/+$/, '');
+  if (!INTERNAL_ROUTE_RE.test(candidate)) return undefined;
+  const segments = candidate.split('/');
+  if (segments.some((seg) => seg === '.' || seg === '..')) return undefined;
+  return candidate;
 }
 
 /**
@@ -380,7 +398,7 @@ export function classifyInlineLink(rawHref: string | null | undefined, rawLabel 
 
     // 2b. Remote PDF document link
     if (extractExtension(parsed.pathname) === 'pdf') {
-      const basename = decodeURIComponent(parsed.pathname.split('/').pop() || host);
+      const basename = safeDecodeURIComponent(parsed.pathname.split('/').pop() || host);
       return {
         kind: 'pdf_file',
         style: 'chip',

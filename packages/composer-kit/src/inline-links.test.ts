@@ -100,6 +100,67 @@ test('classifyInlineLink classifies local files, docs, PDFs, folders, and line n
   assert.ok(folder);
   assert.equal(folder.kind, 'folder');
   assert.equal(folder.displayText, 'shared/execution/');
+
+  // Root-level files with `:line` or `:start-end` must NOT be mistaken for unknown URL schemes.
+  const rootCode = classifyInlineLink('tokens.ts:42', 'tokens.ts:42');
+  assert.ok(rootCode);
+  assert.equal(rootCode.kind, 'code_file');
+  assert.equal(rootCode.action, 'copy_path');
+  assert.equal(rootCode.displayText, 'tokens.ts');
+  assert.equal(rootCode.suffix, ':42');
+  assert.equal(rootCode.copyPath, 'tokens.ts:42');
+
+  const rootDoc = classifyInlineLink('README.md:10-20', 'README.md:10-20');
+  assert.ok(rootDoc);
+  assert.equal(rootDoc.kind, 'doc_file');
+  assert.equal(rootDoc.displayText, 'README.md');
+  assert.equal(rootDoc.suffix, ':10-20');
+
+  const rootJson = classifyInlineLink('package.json:12', 'package.json:12');
+  assert.ok(rootJson);
+  assert.equal(rootJson.kind, 'code_file');
+  assert.equal(rootJson.displayText, 'package.json');
+  assert.equal(rootJson.suffix, ':12');
+
+  // Windows drive paths (forward or backslash) should classify cleanly.
+  const winFile = classifyInlineLink('C:/repo/src/a.ts:15', 'C:/repo/src/a.ts:15');
+  assert.ok(winFile);
+  assert.equal(winFile.kind, 'code_file');
+  assert.equal(winFile.displayText, 'a.ts');
+  assert.equal(winFile.suffix, ':15');
+  assert.equal(winFile.copyPath, 'C:/repo/src/a.ts:15');
+
+  const winBackslash = classifyInlineLink('C:\\repo\\src\\b.md', 'b.md');
+  assert.ok(winBackslash);
+  assert.equal(winBackslash.kind, 'doc_file');
+  assert.equal(winBackslash.copyPath, 'C:/repo/src/b.md');
+
+  // Non-file schemes with numeric or arbitrary tails must remain rejected.
+  assert.equal(classifyInlineLink('tel:12345', 'call'), null);
+  assert.equal(classifyInlineLink('custom.scheme:foo', 'custom'), null);
+  assert.equal(classifyInlineLink('ftp://example.com:21/file.ts', 'ftp'), null);
+});
+
+test('classifyInlineLink handles malformed percent-encoding in remote PDF and file URLs without throwing', () => {
+  const malformedRemotePdf = classifyInlineLink(
+    'https://example.com/100%_report.pdf',
+    'https://example.com/100%_report.pdf',
+  );
+  assert.ok(malformedRemotePdf);
+  assert.equal(malformedRemotePdf.kind, 'pdf_file');
+  assert.equal(malformedRemotePdf.style, 'chip');
+  assert.equal(malformedRemotePdf.action, 'external');
+  assert.equal(malformedRemotePdf.displayText, '100%_report.pdf');
+
+  const truncatedPercentPdf = classifyInlineLink('https://example.com/%E0%A4%A.pdf', '');
+  assert.ok(truncatedPercentPdf);
+  assert.equal(truncatedPercentPdf.kind, 'pdf_file');
+  assert.equal(truncatedPercentPdf.displayText, '%E0%A4%A.pdf');
+
+  const malformedFileUri = classifyInlineLink('file:///workspace/100%_notes.md', '100%_notes.md');
+  assert.ok(malformedFileUri);
+  assert.equal(malformedFileUri.kind, 'doc_file');
+  assert.equal(malformedFileUri.copyPath, '/workspace/100%_notes.md');
 });
 
 test('classifyInlineLink handles internal entity routes and mailto links', () => {
@@ -116,6 +177,20 @@ test('classifyInlineLink handles internal entity routes and mailto links', () =>
   assert.equal(deepFlow.kind, 'flow_entity');
   assert.equal(deepFlow.internalRoute, 'runs/run-2026-01');
   assert.equal(deepFlow.displayText, 'runs/run-2026-01');
+
+  const flowRun = classifyInlineLink('#/flows/flow-release/runs/run-99', '发版巡检 #99');
+  assert.ok(flowRun);
+  assert.equal(flowRun.kind, 'flow_entity');
+  assert.equal(flowRun.action, 'internal_route');
+  assert.equal(flowRun.internalRoute, 'flows/flow-release/runs/run-99');
+
+  const settingsModels = classifyInlineLink('#/settings/models', '模型设置');
+  assert.ok(settingsModels);
+  assert.equal(settingsModels.kind, 'flow_entity');
+  assert.equal(settingsModels.action, 'internal_route');
+  assert.equal(settingsModels.internalRoute, 'settings/models');
+
+  assert.equal(classifyInlineLink('#/flows/../secrets', 'escape'), null);
 
   const mail = classifyInlineLink('mailto:hello@tidehand.app', 'hello@tidehand.app');
   assert.ok(mail);

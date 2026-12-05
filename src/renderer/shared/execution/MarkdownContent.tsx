@@ -1,12 +1,11 @@
 import { classifyInlineLink, COLLAPSED_CODE_LINES, type InlineLinkKind, LONG_CODE_LINES } from '@tidehand/composer-kit';
 import { createEffect, createMemo, createSignal, For, onCleanup, Show } from 'solid-js';
-import { Marked, type Tokens } from 'marked';
+import { Marked, type Token, type Tokens } from 'marked';
 import markedCjkFriendly from 'marked-cjk-friendly';
 import katex from 'katex';
 import 'katex/dist/katex.min.css';
 import { highlightHTML } from '@speed-highlight/core';
 import type { ShjLanguage } from '@speed-highlight/core';
-import { desktopBridge, invoke } from '../../app/host';
 import { go, normalizeDesktopNavigationTarget } from '../../app/navigation';
 import { usePreferences } from '../../i18n/preferences';
 import { useResolvedTheme } from '../../theme/context';
@@ -183,7 +182,33 @@ function inlineLinkIconSvg(kind: InlineLinkKind): string {
   }
 }
 
-function createMarkdownParser(allowRemoteImages: boolean): Marked {
+function tokensContainImage(tokens: readonly Token[] | undefined): boolean {
+  if (!tokens) return false;
+  for (const child of tokens) {
+    if (child.type === 'image') return true;
+    if ('tokens' in child && Array.isArray(child.tokens) && tokensContainImage(child.tokens as readonly Token[])) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function extractPlainLinkLabel(tokens: readonly Token[] | undefined, fallback: string): string {
+  if (!tokens || tokens.length === 0) return fallback;
+  const parts: string[] = [];
+  for (const child of tokens) {
+    if ('tokens' in child && Array.isArray(child.tokens) && child.tokens.length > 0) {
+      parts.push(extractPlainLinkLabel(child.tokens as readonly Token[], ''));
+    } else if ('text' in child && typeof child.text === 'string') {
+      parts.push(child.text);
+    } else if ('raw' in child && typeof child.raw === 'string') {
+      parts.push(child.raw);
+    }
+  }
+  return parts.join('').trim() || fallback;
+}
+
+export function createMarkdownParser(allowRemoteImages: boolean): Marked {
   const parser = new Marked({ gfm: true, breaks: true });
   parser.use(markedCjkFriendly());
   parser.use({
@@ -210,7 +235,15 @@ function createMarkdownParser(allowRemoteImages: boolean): Marked {
       },
       link(token: Tokens.Link) {
         const richLabel = this.parser.parseInline(token.tokens);
-        const classified = classifyInlineLink(token.href, token.text ?? '');
+        // Preserve image/badge links (e.g., `[![CI](badge.svg)](https://...)`) without collapsing them to plain text.
+        if (tokensContainImage(token.tokens)) {
+          const safe = safeHref(token.href);
+          if (!safe) return `<span>${richLabel}</span>`;
+          const titleAttr = token.title ? ` title="${escapeHtml(token.title)}"` : '';
+          return `<a href="${escapeHtml(safe)}" target="_blank" rel="noopener noreferrer"${titleAttr}>${richLabel}</a>`;
+        }
+        const plainLabel = extractPlainLinkLabel(token.tokens, token.text ?? '');
+        const classified = classifyInlineLink(token.href, plainLabel);
         if (!classified) return `<span>${richLabel}</span>`;
 
         const iconSvg = inlineLinkIconSvg(classified.kind);
@@ -723,18 +756,19 @@ export function MarkdownContent(props: {
       const internalRoute = anchor.dataset.internalRoute;
       if (internalRoute) {
         event.preventDefault();
-        const normalized = normalizeDesktopNavigationTarget(internalRoute);
+        const flowRunMatch = /^flows\/[^/]+\/runs\/([^/]+)$/.exec(internalRoute);
+        const desktopCandidate = flowRunMatch ? `runs/${flowRunMatch[1]}` : internalRoute;
+        const normalized = normalizeDesktopNavigationTarget(desktopCandidate);
         if (normalized) go(normalized);
         return;
       }
       const safeUrl = safeHref(anchor.getAttribute('href'));
       event.preventDefault();
       if (!safeUrl) return;
-      if (desktopBridge()) {
-        void invoke('links.open', { url: safeUrl }).catch(() => {});
-      } else {
-        window.open(safeUrl, '_blank', 'noopener,noreferrer');
-      }
+      // Route ordinary https/http/mailto links through window.open so Electron's
+      // setWindowOpenHandler opens them safely via shell.openExternal (leaving
+      // IPC `links.open` strictly restricted to pending OAuth/MCP login URLs).
+      window.open(safeUrl, '_blank', 'noopener,noreferrer');
       return;
     }
     const localChip = target?.closest<HTMLElement>('[data-copy-path]');
