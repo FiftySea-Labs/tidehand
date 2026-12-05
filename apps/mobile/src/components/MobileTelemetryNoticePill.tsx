@@ -52,7 +52,11 @@ export function MobileTelemetryNoticePill({ language }: { language: 'en' | 'zh-C
             accessibilityRole="button"
             onPress={() => {
               void acknowledgeMobileTelemetryNotice();
-              router.push('/(tabs)/settings');
+              if (router.canDismiss()) {
+                router.dismissTo('/(tabs)/settings');
+              } else {
+                router.navigate('/(tabs)/settings');
+              }
             }}
             style={styles.actionBtn}
           >

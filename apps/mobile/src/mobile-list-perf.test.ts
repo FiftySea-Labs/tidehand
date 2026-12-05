@@ -220,12 +220,14 @@ test('Perf-6: Structural optimization contracts stay wired across RN navigation,
   assert.ok(pkg.dependencies['expo-image'], 'expected expo-image installed');
 
   const rootLayout = readFileSync(join(mobileRoot, 'app/_layout.tsx'), 'utf8');
-  assert.match(rootLayout, /enableFreeze\(true\)/);
-  assert.match(rootLayout, /freezeOnBlur:\s*true/);
+  assert.match(rootLayout, /enableFreeze\(false\)/);
+  assert.match(rootLayout, /freezeOnBlur:\s*false/);
+  assert.doesNotMatch(rootLayout, /enableFreeze\(true\)/);
   assert.doesNotMatch(rootLayout, /useRemoteApp\(/);
 
   const tabsLayout = readFileSync(join(mobileRoot, 'app/(tabs)/_layout.tsx'), 'utf8');
-  assert.match(tabsLayout, /freezeOnBlur:\s*true/);
+  assert.match(tabsLayout, /freezeOnBlur:\s*false/);
+  assert.doesNotMatch(tabsLayout, /freezeOnBlur:\s*true/);
   assert.doesNotMatch(tabsLayout, /useRemoteApp\(/);
 
   const botsTab = readFileSync(join(mobileRoot, 'app/(tabs)/bots.tsx'), 'utf8');

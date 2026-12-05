@@ -56,7 +56,11 @@ export function AppliedActionList(props: {
     const target = resolveMobileSettingsTarget(action.settingsPath);
     if (!target) return;
     if (target.kind === 'mobile_settings') {
-      router.push('/(tabs)/settings');
+      if (router.canDismiss()) {
+        router.dismissTo('/(tabs)/settings');
+      } else {
+        router.navigate('/(tabs)/settings');
+      }
       return;
     }
     props.onNotice?.(tMobile(props.language, 'mobile.bots.hostOnlySettingOpenSettings'));

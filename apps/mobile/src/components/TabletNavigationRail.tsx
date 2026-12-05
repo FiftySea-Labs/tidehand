@@ -159,6 +159,7 @@ export const TabletNavigationRail = React.memo(function TabletNavigationRail(pro
 
 const styles = StyleSheet.create({
   rail: {
+    flex: 1,
     borderRightWidth: StyleSheet.hairlineWidth,
     alignItems: 'center',
     justifyContent: 'space-between',

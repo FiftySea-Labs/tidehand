@@ -234,6 +234,7 @@ export default {
       ],
       './plugins/with-brand-assets',
       './plugins/with-ios-scene-lifecycle',
+      './plugins/with-ios-rnscreens-fabric-fix',
       './plugins/with-android-release-optimization',
       './plugins/with-android-large-screen-rotation',
       './plugins/with-android-optional-features',

@@ -35,9 +35,12 @@ import { useMobileLanguage } from '../src/stores/remoteStores';
 import { resolveWindowSizeClass } from '../src/theme/adaptiveLayout';
 import { MobileThemeProvider, useMobileTheme } from '../src/theme/ThemeProvider';
 
-// Freeze blurred screens at the native screens layer so background tabs/stack screens
-// never waste JS/UI frames re-rendering while another screen is scrolling.
-enableFreeze(true);
+// Keep native react-freeze disabled on Fabric + React 19: suspending blurred screens
+// unmounts lower RNSScreenViews inside RNSScreenStackView, shifting sibling indices via
+// Remove+Insert and causing react-native-screens to replace visible screens with static
+// snapshots on iPad resize/rotation. Scoped Zustand selectors and memoized lists keep
+// background screens idle without native screen freezing.
+enableFreeze(false);
 
 const APP_BOOT_STARTED_AT = Date.now();
 let startupHealthRecorded = false;
@@ -60,7 +63,7 @@ function RootNavigator() {
   const stackScreenOptions = useMemo(
     () => ({
       headerShown: false,
-      freezeOnBlur: true,
+      freezeOnBlur: false,
       animation: (isWide ? 'fade' : 'default') as 'fade' | 'default',
       contentStyle: { backgroundColor: theme.colors.background },
     }),

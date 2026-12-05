@@ -13,6 +13,7 @@ import {
   parseTabletShellPrefs,
   resolveMasterSelectNavigationMode,
   resolveTabletAndroidBackAction,
+  resolveTabletDomainNavigationPlan,
   resolveTabletRouteContext,
   serializeTabletShellPrefs,
   TABLET_MASTER_DEFAULT_WIDTH,
@@ -291,6 +292,32 @@ export function AdaptiveTabletShell(props: { children: React.ReactNode }) {
     geometry.canDockMaster || geometry.canUseOverlayDrawer,
   );
 
+  const executeDomainNavigation = useCallback(
+    (domain: Exclude<TabletDomain, 'modal'>, hrefOverride?: string) => {
+      const plan = resolveTabletDomainNavigationPlan(routeContext, domain, {
+        canDismiss: router.canDismiss(),
+        hrefOverride,
+      });
+      if (plan.kind === 'noop') return;
+      const href = plan.href as Href;
+      if (plan.kind === 'dismissToTab') {
+        router.dismissTo(href);
+      } else if (plan.kind === 'tabSwitch') {
+        router.navigate(href);
+      } else if (plan.kind === 'dismissAndReplace') {
+        if (router.canDismiss()) {
+          router.dismiss(1);
+        }
+        router.replace(href);
+      } else if (plan.kind === 'replace') {
+        router.replace(href);
+      } else {
+        router.push(href);
+      }
+    },
+    [routeContext, router],
+  );
+
   const navigateDomain = useCallback(
     (domain: Exclude<TabletDomain, 'modal'>) => {
       if (domain === routeContext.domain) {
@@ -305,25 +332,15 @@ export function AdaptiveTabletShell(props: { children: React.ReactNode }) {
         return;
       }
       setOverlayDrawerOpen(false);
-      if (domain === 'bots') {
-        router.navigate('/(tabs)/bots');
-      } else if (domain === 'flows') {
-        router.navigate('/(tabs)/flows');
-      } else if (domain === 'inbox') {
-        router.navigate('/(tabs)/inbox');
-      } else if (domain === 'library') {
-        router.navigate('/library');
-      } else if (domain === 'settings') {
-        router.navigate('/(tabs)/settings');
-      }
+      executeDomainNavigation(domain);
     },
     [
       autoCollapse.reasons.length,
+      executeDomainNavigation,
       geometry.canDockMaster,
       geometry.canUseOverlayDrawer,
       geometry.showDockedMaster,
       routeContext.domain,
-      router,
     ],
   );
 
@@ -334,7 +351,7 @@ export function AdaptiveTabletShell(props: { children: React.ReactNode }) {
     () => {
       if (hasActiveModalKeyScope() && !overlayDrawerOpen) return false;
       setOverlayDrawerOpen(false);
-      router.navigate('/(tabs)/bots');
+      executeDomainNavigation('bots');
       return true;
     },
     tabShortcutsEnabled,
@@ -344,7 +361,7 @@ export function AdaptiveTabletShell(props: { children: React.ReactNode }) {
     () => {
       if (hasActiveModalKeyScope() && !overlayDrawerOpen) return false;
       setOverlayDrawerOpen(false);
-      router.navigate('/(tabs)/flows');
+      executeDomainNavigation('flows');
       return true;
     },
     tabShortcutsEnabled,
@@ -354,7 +371,7 @@ export function AdaptiveTabletShell(props: { children: React.ReactNode }) {
     () => {
       if (hasActiveModalKeyScope() && !overlayDrawerOpen) return false;
       setOverlayDrawerOpen(false);
-      router.navigate('/(tabs)/inbox');
+      executeDomainNavigation('inbox');
       return true;
     },
     tabShortcutsEnabled,
@@ -364,7 +381,7 @@ export function AdaptiveTabletShell(props: { children: React.ReactNode }) {
     () => {
       if (hasActiveModalKeyScope() && !overlayDrawerOpen) return false;
       setOverlayDrawerOpen(false);
-      router.navigate('/(tabs)/settings');
+      executeDomainNavigation('settings');
       return true;
     },
     tabShortcutsEnabled,
@@ -386,13 +403,13 @@ export function AdaptiveTabletShell(props: { children: React.ReactNode }) {
         return true;
       }
       if (action === 'navigateBots' || action === 'navigateBotsRoot') {
-        router.navigate('/(tabs)/bots');
+        executeDomainNavigation('bots');
         return true;
       }
       return false;
     });
     return () => sub.remove();
-  }, [geometry.showDockedMaster, geometry.showRail, overlayDrawerOpen, routeContext, router]);
+  }, [executeDomainNavigation, geometry.showDockedMaster, geometry.showRail, overlayDrawerOpen, routeContext]);
 
   const navigateEntity = useCallback(
     (href: Href) => {
@@ -466,8 +483,8 @@ export function AdaptiveTabletShell(props: { children: React.ReactNode }) {
     setOverlayDrawerOpen(false);
     setFlowsMasterSegment('schedules');
     setUserCollapsed(false);
-    router.navigate('/(tabs)/flows?segment=schedules' as Href);
-  }, [router]);
+    executeDomainNavigation('flows', '/(tabs)/flows?segment=schedules');
+  }, [executeDomainNavigation]);
 
   // Persistent shell modal trigger callbacks (passed down to Master panes).
   const handleOpenHostSwitcher = useCallback(() => {
@@ -555,64 +572,77 @@ export function AdaptiveTabletShell(props: { children: React.ReactNode }) {
   return (
     <TabletShellContext.Provider value={contextValue}>
       <View style={[styles.shellRow, { backgroundColor: theme.colors.background }]}>
-        {geometry.showRail ? (
-          <TabletNavigationRail
-            activeDomain={routeContext.domain}
-            language={language}
-            pendingAttentionCount={pendingAttentionCount}
-            showLibrary={showLibrary}
-            onSelectDomain={navigateDomain}
-          />
-        ) : null}
-
-        {geometry.showDockedMaster ? (
-          <View
-            testID="tablet.masterColumn"
-            style={[
-              styles.masterPane,
-              {
-                width: geometry.masterWidth,
-                backgroundColor: theme.colors.surface,
-                borderRightColor: theme.colors.border,
-              },
-            ]}
-          >
-            <PaneWidthProvider width={geometry.masterWidth}>
-              {masterDomain === 'flows' ? (
-                <TabletFlowsMasterPane
-                  segment={flowsMasterSegment}
-                  onChangeSegment={setFlowsMasterSegment}
-                  activeFlowId={routeContext.activeEntityKind === 'flow' ? routeContext.activeEntityId : null}
-                  onSelectFlow={handleSelectFlow}
-                  onOpenFlowRun={handleOpenFlowRun}
-                  onOpenRunInputSheet={handleOpenRunInputSheet}
-                  onOpenSearch={handleOpenSearch}
-                  onOpenCreateFlow={handleOpenCreateFlow}
-                  onOpenScheduleEditor={handleOpenScheduleEditor}
-                  onOpenFlowActions={handleOpenFlowActions}
-                />
-              ) : (
-                <TabletBotsMasterPane
-                  activeEntityKind={routeContext.activeEntityKind}
-                  activeEntityId={routeContext.activeEntityId}
-                  onSelectBot={handleSelectBot}
-                  onSelectGroup={handleSelectGroup}
-                  onOpenHostSwitcher={handleOpenHostSwitcher}
-                  onOpenSearch={handleOpenSearch}
-                  onOpenCreate={handleOpenCreateRoster}
-                  onOpenEntryActions={handleOpenEntryActions}
-                />
-              )}
-            </PaneWidthProvider>
-            <View
-              testID="tablet.masterResizeHandle"
-              accessibilityRole="adjustable"
-              accessibilityLabel="Resize sidebar"
-              style={styles.resizeHandle}
-              {...resizePanResponder.panHandlers}
+        <View
+          key="rail-slot"
+          pointerEvents={geometry.showRail ? 'auto' : 'none'}
+          style={geometry.showRail ? [styles.railSlot, { width: geometry.railWidth }] : styles.collapsedSlot}
+        >
+          {geometry.showRail ? (
+            <TabletNavigationRail
+              activeDomain={routeContext.domain}
+              language={language}
+              pendingAttentionCount={pendingAttentionCount}
+              showLibrary={showLibrary}
+              onSelectDomain={navigateDomain}
             />
-          </View>
-        ) : null}
+          ) : null}
+        </View>
+
+        <View
+          key="master-slot"
+          pointerEvents={geometry.showDockedMaster ? 'auto' : 'none'}
+          style={
+            geometry.showDockedMaster
+              ? [
+                  styles.masterPane,
+                  {
+                    width: geometry.masterWidth,
+                    backgroundColor: theme.colors.surface,
+                    borderRightColor: theme.colors.border,
+                  },
+                ]
+              : styles.collapsedSlot
+          }
+        >
+          {geometry.showDockedMaster ? (
+            <View testID="tablet.masterColumn" style={styles.masterInner}>
+              <PaneWidthProvider width={geometry.masterWidth}>
+                {masterDomain === 'flows' ? (
+                  <TabletFlowsMasterPane
+                    segment={flowsMasterSegment}
+                    onChangeSegment={setFlowsMasterSegment}
+                    activeFlowId={routeContext.activeEntityKind === 'flow' ? routeContext.activeEntityId : null}
+                    onSelectFlow={handleSelectFlow}
+                    onOpenFlowRun={handleOpenFlowRun}
+                    onOpenRunInputSheet={handleOpenRunInputSheet}
+                    onOpenSearch={handleOpenSearch}
+                    onOpenCreateFlow={handleOpenCreateFlow}
+                    onOpenScheduleEditor={handleOpenScheduleEditor}
+                    onOpenFlowActions={handleOpenFlowActions}
+                  />
+                ) : (
+                  <TabletBotsMasterPane
+                    activeEntityKind={routeContext.activeEntityKind}
+                    activeEntityId={routeContext.activeEntityId}
+                    onSelectBot={handleSelectBot}
+                    onSelectGroup={handleSelectGroup}
+                    onOpenHostSwitcher={handleOpenHostSwitcher}
+                    onOpenSearch={handleOpenSearch}
+                    onOpenCreate={handleOpenCreateRoster}
+                    onOpenEntryActions={handleOpenEntryActions}
+                  />
+                )}
+              </PaneWidthProvider>
+              <View
+                testID="tablet.masterResizeHandle"
+                accessibilityRole="adjustable"
+                accessibilityLabel="Resize sidebar"
+                style={styles.resizeHandle}
+                {...resizePanResponder.panHandlers}
+              />
+            </View>
+          ) : null}
+        </View>
 
         <View key="detail-stage" style={styles.detailStage}>
           <SafeAreaInsetsContext.Provider value={detailSafeAreaInsets}>
@@ -687,10 +717,25 @@ const styles = StyleSheet.create({
     flex: 1,
     flexDirection: 'row',
   },
+  collapsedSlot: {
+    width: 0,
+    overflow: 'hidden',
+  },
+  railSlot: {
+    height: '100%',
+    flexShrink: 0,
+    overflow: 'hidden',
+  },
   masterPane: {
+    height: '100%',
     borderRightWidth: StyleSheet.hairlineWidth,
     position: 'relative',
     zIndex: 5,
+    overflow: 'visible',
+  },
+  masterInner: {
+    flex: 1,
+    position: 'relative',
   },
   resizeHandle: {
     position: 'absolute',

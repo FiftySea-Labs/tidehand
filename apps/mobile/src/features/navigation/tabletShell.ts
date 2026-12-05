@@ -46,6 +46,14 @@ export interface TabletShellGeometry {
 export type TabletAndroidBackAction = 'passthrough' | 'closeDrawer' | 'navigateBots' | 'navigateBotsRoot';
 export type MasterSelectNavigationMode = 'dismissAndReplace' | 'replace' | 'push';
 
+export type TabletDomainNavigationPlan =
+  | { kind: 'noop' }
+  | { kind: 'tabSwitch'; href: string }
+  | { kind: 'dismissToTab'; href: string }
+  | { kind: 'push'; href: string }
+  | { kind: 'replace'; href: string }
+  | { kind: 'dismissAndReplace'; href: string };
+
 export interface PersistedTabletShellPrefs {
   masterWidth: number;
   userCollapsed: boolean;
@@ -249,6 +257,53 @@ export function computeTabletShellGeometry(input: TabletShellGeometryInput): Tab
 export function resolveMasterSelectNavigationMode(routeContext: TabletRouteContext): MasterSelectNavigationMode {
   if (routeContext.isSubDetail) return 'dismissAndReplace';
   return routeContext.isDetail ? 'replace' : 'push';
+}
+
+const DOMAIN_DEFAULT_HREF: Record<Exclude<TabletDomain, 'modal'>, string> = {
+  bots: '/(tabs)/bots',
+  flows: '/(tabs)/flows',
+  inbox: '/(tabs)/inbox',
+  library: '/library',
+  settings: '/(tabs)/settings',
+};
+
+/**
+ * Resolves a root-stack-safe navigation plan for tablet domain switches (Rail clicks,
+ * Cmd+1..4 shortcuts, Android Back, and deep tab jumps).
+ *
+ * Never uses root-stack `NAVIGATE` when returning from a pushed detail or `/library`
+ * screen to `(tabs)` because React Navigation 7 reorders an existing `(tabs)` route to
+ * the top of the stack instead of popping above it, which triggers Fabric screen
+ * reordering and snapshot lock-in on iOS.
+ */
+export function resolveTabletDomainNavigationPlan(
+  routeContext: TabletRouteContext,
+  targetDomain: Exclude<TabletDomain, 'modal'>,
+  options?: { canDismiss?: boolean; hrefOverride?: string },
+): TabletDomainNavigationPlan {
+  const href = options?.hrefOverride ?? DOMAIN_DEFAULT_HREF[targetDomain];
+
+  if (targetDomain === 'library') {
+    if (routeContext.domain === 'library') {
+      return { kind: 'noop' };
+    }
+    if (routeContext.isSubDetail) {
+      return { kind: 'dismissAndReplace', href };
+    }
+    if (routeContext.isDetail) {
+      return { kind: 'replace', href };
+    }
+    return { kind: 'push', href };
+  }
+
+  // Target is a tab domain (`bots`, `flows`, `inbox`, `settings`) inside `(tabs)`.
+  const onPushedRootStackScreen =
+    routeContext.isDetail || routeContext.domain === 'library' || Boolean(options?.canDismiss);
+  if (onPushedRootStackScreen) {
+    return { kind: 'dismissToTab', href };
+  }
+
+  return { kind: 'tabSwitch', href };
 }
 
 /**
