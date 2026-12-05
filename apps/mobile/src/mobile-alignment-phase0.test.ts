@@ -196,26 +196,50 @@ test('flowStore normalizes Desktop flow inputs, coerces payload on startFlow, an
   assert.equal(occs[0]?.status, 'claimed');
 });
 
-test('resolveMobileSettingsTarget maps mobile-supported settings and marks host-only security pages (BUG-6)', () => {
+test('resolveMobileSettingsTarget maps mobile-supported settings to exact sub-routes and marks host-only pages (BUG-6)', () => {
   assert.deepEqual(resolveMobileSettingsTarget('settings/overview'), {
     kind: 'mobile_settings',
     route: '/(tabs)/settings',
   });
   assert.deepEqual(resolveMobileSettingsTarget('settings/appearance?target=appearance.reduceMotion'), {
     kind: 'mobile_settings',
-    route: '/(tabs)/settings',
+    route: '/settings/appearance',
   });
   assert.deepEqual(resolveMobileSettingsTarget('/settings/general?target=general.language'), {
     kind: 'mobile_settings',
     route: '/(tabs)/settings',
   });
+  assert.deepEqual(resolveMobileSettingsTarget('settings/notifications'), {
+    kind: 'mobile_settings',
+    route: '/settings/notifications',
+  });
+  assert.deepEqual(resolveMobileSettingsTarget('settings/remote'), {
+    kind: 'mobile_settings',
+    route: '/settings/host',
+  });
+  assert.deepEqual(resolveMobileSettingsTarget('settings/usage'), {
+    kind: 'mobile_settings',
+    route: '/settings/usage',
+  });
+  assert.deepEqual(resolveMobileSettingsTarget('settings/mcp'), {
+    kind: 'mobile_settings',
+    route: '/settings/capabilities',
+  });
+  assert.deepEqual(resolveMobileSettingsTarget('settings/updates'), {
+    kind: 'mobile_settings',
+    route: '/settings/updates',
+  });
+  assert.deepEqual(resolveMobileSettingsTarget('settings/diagnostics'), {
+    kind: 'mobile_settings',
+    route: '/settings/diagnostics',
+  });
   assert.deepEqual(resolveMobileSettingsTarget('settings/models?focus=conn-1&action=focus_credential'), {
     kind: 'desktop_only',
     page: 'models',
   });
-  assert.deepEqual(resolveMobileSettingsTarget('settings/mcp'), {
+  assert.deepEqual(resolveMobileSettingsTarget('settings/permissions'), {
     kind: 'desktop_only',
-    page: 'mcp',
+    page: 'permissions',
   });
   assert.equal(resolveMobileSettingsTarget('not-a-settings-path'), null);
 });

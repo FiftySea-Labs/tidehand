@@ -333,6 +333,10 @@ export function AdaptiveTabletShell(props: { children: React.ReactNode }) {
   const navigateDomain = useCallback(
     (domain: Exclude<TabletDomain, 'modal'>) => {
       if (domain === routeContext.domain) {
+        if (domain === 'settings' && routeContext.isDetail) {
+          executeDomainNavigation('settings');
+          return;
+        }
         if (geometry.canDockMaster && !geometry.showDockedMaster) {
           setUserCollapsed(false);
           if (autoCollapse.reasons.length > 0) {
@@ -353,6 +357,7 @@ export function AdaptiveTabletShell(props: { children: React.ReactNode }) {
       geometry.canUseOverlayDrawer,
       geometry.showDockedMaster,
       routeContext.domain,
+      routeContext.isDetail,
     ],
   );
 

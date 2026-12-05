@@ -111,7 +111,7 @@ test('P0-3: multi-host pool invokes probeAlive on short foreground resume and re
   let fakeNow = 10_000;
   let connectCount = 0;
   let probeCalls = 0;
-  let probeResult = false;
+  const probeResult = false;
 
   const kvMap = new Map<string, string>();
   const pool = createMultiHostPool({
@@ -220,8 +220,18 @@ test('P0-5 & P0-6: Geist TTF assets, font loading, real settings diagnostics, an
   assert.ok(layoutSrc.includes('Geist-Regular'));
 
   const settingsSrc = readFileSync(join(mobileRoot, 'app', '(tabs)', 'settings.tsx'), 'utf8');
+  const settingsHomeSrc = readFileSync(
+    join(mobileRoot, 'src', 'features', 'settings', 'components', 'SettingsHomeList.tsx'),
+    'utf8',
+  );
+  const hostSectionSrc = readFileSync(
+    join(mobileRoot, 'src', 'features', 'settings', 'sections', 'HostSectionContent.tsx'),
+    'utf8',
+  );
   assert.equal(settingsSrc.includes('LAN direct handshake verified with Ed25519 device cert'), false);
-  assert.ok(settingsSrc.includes('getAclRoleLabel'));
+  assert.equal(hostSectionSrc.includes('LAN direct handshake verified with Ed25519 device cert'), false);
+  assert.ok(settingsHomeSrc.includes('getAclRoleLabel'));
+  assert.ok(hostSectionSrc.includes('getAclRoleLabel'));
 
   assert.equal(existsSync(join(mobileRoot, 'src', 'components', 'PrivacyOverlay.tsx')), false);
   assert.equal(existsSync(join(repoRoot, '.github', 'workflows', 'release-mobile.yml')), true);

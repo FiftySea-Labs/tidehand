@@ -1,0 +1,302 @@
+import { StyleSheet, Text, View } from 'react-native';
+import { resolveClientConnectionIndicator } from '@tidehand/remote-protocol';
+import {
+  ConnectionDot,
+  mobileConnectionBadgeColors,
+  mobileConnectionStatusLabel,
+} from '../../../components/ConnectionDot';
+import { HostOverviewCard } from '../../../components/HostOverviewCard';
+import { Reicon } from '../../../components/Reicon';
+import { tMobile, translateMobile } from '../../../i18n';
+import { useHostSessionStore } from '../../../stores/remoteStores';
+import { useMobileTheme } from '../../../theme/ThemeProvider';
+import { resolveMobileWeixinStatus } from '../../bots/controlAndInsightsStore';
+import { formatHostHealthSummary } from '../../hosts/hostHealth';
+import {
+  canInspectCapabilitiesOnHost,
+  canViewUsageOnHost,
+  getAclRoleLabel,
+  isOwnerAcl,
+} from '../../security/aclPermissions';
+import { SettingsActionRow, SettingsInfoRow, SettingsSection } from '../components/SettingsPrimitives';
+import { useSettingsRemoteDataStore, useSyncHostSettingsRemoteData } from '../settingsDataStore';
+
+export interface HostSectionContentProps {
+  onOpenHostSwitcher: () => void;
+  onOpenUsage?: () => void;
+  onOpenCapabilities?: () => void;
+}
+
+/**
+ * Host overview, connection details, WeChat channels, and M18 ACL permissions.
+ * Shared between `/settings/host` (phone/medium) and the iPad expanded split detail pane.
+ */
+export function HostSectionContent({ onOpenHostSwitcher, onOpenUsage, onOpenCapabilities }: HostSectionContentProps) {
+  const { theme } = useMobileTheme();
+  const language = useHostSessionStore((s) => s.language);
+  const activeHost = useHostSessionStore((s) => s.activeHost);
+  const hostSummary = useHostSessionStore((s) => s.hostSummary);
+  const effectiveAcl = useHostSessionStore((s) => s.effectiveAcl);
+  const hostCapabilities = useHostSessionStore((s) => s.hostCapabilities);
+  const hostPoolEntries = useHostSessionStore((s) => s.hostPoolEntries);
+  const connectionState = useHostSessionStore((s) => s.connectionState);
+
+  const hostOverview = useSettingsRemoteDataStore((s) => s.hostOverview);
+  const hostOverviewLoading = useSettingsRemoteDataStore((s) => s.hostOverviewLoading);
+  const weixinChannels = useSettingsRemoteDataStore((s) => s.weixinChannels);
+  const { refreshOverview } = useSyncHostSettingsRemoteData();
+
+  const isOnline = connectionState.kind === 'online';
+  const ownerAccess = isOwnerAcl(effectiveAcl);
+  const allowViewUsage = canViewUsageOnHost(hostCapabilities);
+  const allowInspectCaps = canInspectCapabilitiesOnHost(effectiveAcl, hostCapabilities);
+  const indicator = resolveClientConnectionIndicator(connectionState);
+  const badgePalette = mobileConnectionBadgeColors(theme, indicator.status);
+  const hostHealthLine = formatHostHealthSummary(hostSummary, language);
+
+  let routeEndpoint = translateMobile(language, 'statusHostOffline');
+  if (activeHost) {
+    const activeEntry = hostPoolEntries.find((e) => e.profile.hostId === activeHost.hostId);
+    const activeLanAddr = activeEntry?.profile.dynamicLanHint ?? activeHost.lanHint;
+    const activeDirectAddr = activeEntry?.profile.activeEndpoint;
+    let relayHostLabel = activeHost.relayUrl;
+    try {
+      relayHostLabel = new URL(activeHost.relayUrl).host || activeHost.relayUrl;
+    } catch {
+      // Keep raw URL when not parseable.
+    }
+    if (isOnline) {
+      routeEndpoint =
+        connectionState.route === 'lan'
+          ? (activeDirectAddr ?? activeLanAddr ?? translateMobile(language, 'settingsRouteLan'))
+          : connectionState.route === 'overlay'
+            ? (activeDirectAddr ??
+              activeEntry?.profile.overlayHints?.[0] ??
+              activeHost.overlayHints?.[0] ??
+              translateMobile(language, 'settingsRouteOverlay'))
+            : relayHostLabel;
+    }
+  }
+
+  const permissionItems = [
+    effectiveAcl?.isOwner
+      ? tMobile(language, 'mobile.settings.fullManagement')
+      : effectiveAcl?.capabilities?.canCreateDedicatedBot
+        ? tMobile(language, 'mobile.settings.dedicatedBotSlots', {
+            p0: effectiveAcl.capabilities.remainingDedicatedBotSlots ?? 0,
+          })
+        : tMobile(language, 'mobile.settings.grantedBotsOnly'),
+    effectiveAcl?.capabilities?.canApproveTools === 'full'
+      ? tMobile(language, 'mobile.settings.toolApprovals')
+      : effectiveAcl?.capabilities?.canApproveTools === 'low_risk_only'
+        ? tMobile(language, 'mobile.settings.lowRiskApprovals')
+        : tMobile(language, 'mobile.settings.approvalsDelegatedToOwner'),
+    effectiveAcl?.capabilities?.workspaceBrowseAndDiff ? tMobile(language, 'mobile.settings.workspaceBrowse') : null,
+    effectiveAcl?.capabilities?.memoryAccess === 'full'
+      ? tMobile(language, 'mobile.settings.fullMemory')
+      : effectiveAcl?.capabilities?.memoryAccess === 'dedicated_only'
+        ? tMobile(language, 'mobile.settings.dedicatedMemory')
+        : null,
+  ].filter((x): x is string => Boolean(x));
+
+  return (
+    <View style={styles.stack}>
+      <SettingsSection
+        title={tMobile(language, 'mobile.settings.sectionConnection')}
+        footer={
+          isOnline && connectionState.route === 'relay' ? translateMobile(language, 'settingsLocalNetworkHint') : null
+        }
+      >
+        <View style={styles.hostHeaderRow}>
+          <View style={styles.hostTitleCol}>
+            <Text style={[styles.hostName, { color: theme.colors.text }]} numberOfLines={1}>
+              {activeHost?.hostName ?? tMobile(language, 'mobile.settings.notConnected')}
+            </Text>
+            {hostHealthLine ? (
+              <Text
+                style={[styles.healthText, { color: theme.colors.muted }]}
+                numberOfLines={1}
+                testID="settings.hostHealth"
+              >
+                {hostHealthLine}
+              </Text>
+            ) : null}
+          </View>
+          <View style={[styles.statusBadge, { backgroundColor: badgePalette.bg, borderRadius: theme.radius.pill }]}>
+            <ConnectionDot status={indicator.status} size={7} />
+            <Text style={[styles.statusBadgeText, { color: badgePalette.fg }]}>
+              {mobileConnectionStatusLabel(language, indicator.status)}
+            </Text>
+          </View>
+        </View>
+        {activeHost ? (
+          <SettingsInfoRow
+            icon="wifi"
+            label={tMobile(language, 'mobile.settings.sectionRoute')}
+            value={routeEndpoint}
+          />
+        ) : null}
+        {activeHost ? (
+          <SettingsInfoRow
+            icon="lock"
+            label={tMobile(language, 'mobile.settings.sectionEncryption')}
+            value="Ed25519 · X25519 · AES-256-GCM"
+          />
+        ) : null}
+        <SettingsActionRow
+          icon="refresh"
+          title={tMobile(language, 'mobile.settings.managePairedHosts')}
+          value={tMobile(language, 'mobile.settings.hostCountSummary', { count: hostPoolEntries.length })}
+          tone="accent"
+          onPress={onOpenHostSwitcher}
+          testID="settings.host.manageHosts"
+        />
+      </SettingsSection>
+
+      {activeHost && isOnline && ownerAccess && hostOverview ? (
+        <HostOverviewCard
+          language={language}
+          snapshot={hostOverview}
+          refreshing={hostOverviewLoading}
+          onRefresh={refreshOverview}
+          onOpenUsage={allowViewUsage ? onOpenUsage : undefined}
+          onOpenCapabilities={allowInspectCaps ? onOpenCapabilities : undefined}
+        />
+      ) : null}
+
+      {ownerAccess && weixinChannels.length > 0 ? (
+        <SettingsSection
+          title={tMobile(language, 'mobile.settings.sectionWeixinChannels')}
+          footer={tMobile(language, 'mobile.settings.weixinDesktopManageHint')}
+        >
+          {weixinChannels.map((wx) => {
+            const statusInfo = resolveMobileWeixinStatus(wx);
+            const badgeColor =
+              statusInfo.tone === 'success'
+                ? theme.colors.success
+                : statusInfo.tone === 'danger'
+                  ? theme.colors.danger
+                  : statusInfo.tone === 'warning'
+                    ? theme.colors.warning
+                    : theme.colors.muted;
+            const showAlertIcon = statusInfo.tone === 'danger' || statusInfo.tone === 'warning';
+            return (
+              <View key={wx.id} style={styles.wxRow} testID={`settings.weixinChannel.${wx.id}`}>
+                <Reicon
+                  name={showAlertIcon ? 'alertCircle' : 'send'}
+                  color={showAlertIcon ? badgeColor : theme.colors.textSecondary}
+                  size={17}
+                  boxSize={22}
+                />
+                <View style={styles.wxBody}>
+                  <View style={styles.wxTopLine}>
+                    <Text style={[styles.wxName, { color: theme.colors.text }]} numberOfLines={1}>
+                      {wx.name || tMobile(language, 'mobile.settings.weixinChannelTitle')}
+                    </Text>
+                    <View
+                      style={[
+                        styles.statusBadge,
+                        { backgroundColor: theme.colors.quiet, borderRadius: theme.radius.pill },
+                      ]}
+                    >
+                      <View style={[styles.wxDot, { backgroundColor: badgeColor }]} />
+                      <Text style={[styles.wxBadgeText, { color: theme.colors.textSecondary }]}>
+                        {tMobile(language, statusInfo.labelKey)}
+                      </Text>
+                    </View>
+                  </View>
+                  {showAlertIcon ? (
+                    <Text
+                      style={[
+                        styles.wxHint,
+                        { color: statusInfo.tone === 'danger' ? theme.colors.dangerFg : theme.colors.warningFg },
+                      ]}
+                    >
+                      {tMobile(language, statusInfo.hintKey)}
+                    </Text>
+                  ) : null}
+                </View>
+              </View>
+            );
+          })}
+        </SettingsSection>
+      ) : null}
+
+      {activeHost ? (
+        <SettingsSection
+          title={tMobile(language, 'mobile.settings.accessRolePermissions')}
+          footer={tMobile(language, 'mobile.settings.managingMembersAclPermissionsPaired')}
+        >
+          <SettingsInfoRow
+            icon="shieldCheck"
+            label={tMobile(language, 'mobile.settings.diagRoleLabel')}
+            value={getAclRoleLabel(effectiveAcl, language)}
+            valueTone="text"
+          />
+          <View style={styles.aclPillsWrap}>
+            {permissionItems.map((pill) => (
+              <View key={pill} style={[styles.aclPill, { backgroundColor: theme.colors.quiet }]}>
+                <Text style={[styles.aclPillText, { color: theme.colors.textSecondary }]}>{pill}</Text>
+              </View>
+            ))}
+          </View>
+        </SettingsSection>
+      ) : null}
+    </View>
+  );
+}
+
+const styles = StyleSheet.create({
+  stack: { gap: 20 },
+  hostHeaderRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: 16,
+    paddingVertical: 14,
+    gap: 12,
+  },
+  hostTitleCol: { flex: 1, minWidth: 0, gap: 3 },
+  hostName: { fontSize: 16, fontWeight: '600' },
+  healthText: { fontSize: 12.5 },
+  statusBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+    flexShrink: 0,
+  },
+  statusBadgeText: { fontSize: 12, fontWeight: '600' },
+  wxRow: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    paddingHorizontal: 16,
+    paddingVertical: 13,
+    gap: 12,
+  },
+  wxBody: { flex: 1, minWidth: 0, gap: 4 },
+  wxTopLine: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  wxName: { flex: 1, minWidth: 0, fontSize: 15, fontWeight: '500' },
+  wxDot: { width: 6, height: 6, borderRadius: 3 },
+  wxBadgeText: { fontSize: 11.5, fontWeight: '600' },
+  wxHint: { fontSize: 12, lineHeight: 17 },
+  aclPillsWrap: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 8,
+    paddingHorizontal: 16,
+    paddingVertical: 12,
+  },
+  aclPill: {
+    paddingHorizontal: 12,
+    paddingVertical: 5,
+    borderRadius: 999,
+  },
+  aclPillText: { fontSize: 12, fontWeight: '500' },
+});

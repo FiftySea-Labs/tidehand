@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import {
   formatOverviewCost,
@@ -13,6 +14,8 @@ interface HostOverviewCardProps {
   language: MobileLanguage;
   snapshot: RemoteSettingsOverviewSnapshot;
   refreshing?: boolean;
+  /** When true (default in `/settings/host`), allows expanding past 3 attention items inline. */
+  expandable?: boolean;
   onRefresh: () => void;
   onOpenUsage?: () => void;
   onOpenCapabilities?: () => void;
@@ -72,12 +75,15 @@ export function HostOverviewCard({
   language,
   snapshot,
   refreshing = false,
+  expandable = true,
   onRefresh,
   onOpenUsage,
   onOpenCapabilities,
 }: HostOverviewCardProps) {
   const { theme } = useMobileTheme();
-  const visibleAttention = snapshot.attention.slice(0, 3);
+  const [expanded, setExpanded] = useState(false);
+  const canExpand = expandable && snapshot.attention.length > 3;
+  const visibleAttention = canExpand && expanded ? snapshot.attention : snapshot.attention.slice(0, 3);
   const hiddenCount = Math.max(0, snapshot.attention.length - visibleAttention.length);
   const isHealthy = snapshot.attention.length === 0;
 
@@ -169,17 +175,33 @@ export function HostOverviewCard({
         );
       })}
 
-      {hiddenCount > 0 ? (
-        <View
-          style={[
-            styles.moreRow,
-            { borderBottomColor: theme.colors.border, borderBottomWidth: StyleSheet.hairlineWidth },
-          ]}
-        >
-          <Text style={[styles.metaText, { color: theme.colors.muted }]}>
-            {tMobile(language, 'mobile.settings.hostOverviewMoreGaps', { count: hiddenCount })}
-          </Text>
-        </View>
+      {hiddenCount > 0 || (canExpand && expanded) ? (
+        canExpand ? (
+          <Pressable
+            onPress={() => setExpanded((v) => !v)}
+            style={[
+              styles.moreRow,
+              { borderBottomColor: theme.colors.border, borderBottomWidth: StyleSheet.hairlineWidth },
+            ]}
+          >
+            <Text style={[styles.metaText, { color: theme.colors.accent, fontWeight: '600' }]}>
+              {expanded
+                ? tMobile(language, 'mobile.settings.hostOverviewShowFewerGaps')
+                : tMobile(language, 'mobile.settings.hostOverviewShowAllGaps', { count: snapshot.attention.length })}
+            </Text>
+          </Pressable>
+        ) : (
+          <View
+            style={[
+              styles.moreRow,
+              { borderBottomColor: theme.colors.border, borderBottomWidth: StyleSheet.hairlineWidth },
+            ]}
+          >
+            <Text style={[styles.metaText, { color: theme.colors.muted }]}>
+              {tMobile(language, 'mobile.settings.hostOverviewMoreGaps', { count: hiddenCount })}
+            </Text>
+          </View>
+        )
       ) : null}
 
       {/* Compact host status summary rows */}
