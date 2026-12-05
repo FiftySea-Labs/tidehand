@@ -24,6 +24,7 @@ import {
   GITHUB_REPO,
   LATEST_MAC_MANIFEST_URL,
   LATEST_RELEASE_URL,
+  LATEST_WIN_MANIFEST_URL,
   RELEASES_ATOM_URL,
   RELEASES_URL,
   TESTFLIGHT_URL,
@@ -44,6 +45,7 @@ const STABLE_DESKTOP_TAG_RE = /^v\d+\.\d+\.\d+$/;
 const STABLE_MOBILE_TAG_RE = /^mobile-v\d+\.\d+\.\d+$/;
 const ANY_MOBILE_TAG_RE = /^mobile-v\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/;
 const SAFE_DMG_NAME_RE = /^[A-Za-z0-9._-]+\.dmg$/;
+const SAFE_EXE_NAME_RE = /^[A-Za-z0-9._-]+\.exe$/;
 const SAFE_APK_NAME_RE = /^[A-Za-z0-9._-]+\.apk$/;
 
 export interface GitHubReleaseAsset {
@@ -68,6 +70,16 @@ export interface ResolvedDesktopRelease {
   releaseUrl: string;
   macArm64Url: string;
   macX64Url: string;
+  sha256Url: string;
+}
+
+export interface ResolvedWindowsRelease {
+  source: 'manifest' | 'atom' | 'api' | 'fallback';
+  version: string | null;
+  tag: string | null;
+  releaseDate: string | null;
+  releaseUrl: string;
+  winX64Url: string;
   sha256Url: string;
 }
 
@@ -124,9 +136,10 @@ function safeDecodeURIComponent(value: string): string | null {
   }
 }
 
-function extractTagFromManifestUrl(finalUrl?: string): string | null {
+function extractTagFromManifestUrl(finalUrl?: string, manifestFile = 'latest-mac.yml'): string | null {
   if (!finalUrl) return null;
-  const match = finalUrl.match(/\/releases\/download\/([^/?#]+)\/latest-mac\.yml(?:[?#]|$)/i);
+  const escapedFile = manifestFile.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const match = finalUrl.match(new RegExp(`\\/releases\\/download\\/([^/?#]+)\\/${escapedFile}(?:[?#]|$)`, 'i'));
   if (!match?.[1]) return null;
   const candidate = safeDecodeURIComponent(match[1]);
   return candidate && SAFE_TAG_RE.test(candidate) ? candidate : null;
@@ -243,6 +256,72 @@ export function parseLatestMacYaml(
 }
 
 /**
+ * Parse electron-builder's Windows `latest.yml` manifest without external YAML dependencies.
+ */
+export function parseLatestWinYaml(
+  yamlText: string,
+  finalUrl?: string,
+  source: 'manifest' | 'atom' = 'manifest',
+): ResolvedWindowsRelease | null {
+  if (!yamlText || yamlText.length > 64 * 1024) return null;
+
+  let version: string | null = null;
+  let releaseDate: string | null = null;
+  const exeNames: string[] = [];
+
+  for (const rawLine of yamlText.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith('#')) continue;
+
+    if (version === null) {
+      const versionMatch = line.match(/^version:\s*(.+)$/);
+      if (versionMatch?.[1]) {
+        const candidate = stripQuotes(versionMatch[1]);
+        if (SEMVER_RE.test(candidate)) {
+          version = candidate;
+        }
+        continue;
+      }
+    }
+
+    if (releaseDate === null) {
+      const dateMatch = line.match(/^releaseDate:\s*(.+)$/);
+      if (dateMatch?.[1]) {
+        releaseDate = stripQuotes(dateMatch[1]) || null;
+        continue;
+      }
+    }
+
+    const fileUrlMatch = line.match(/^(?:-\s*)?(?:url|path):\s*(.+)$/);
+    if (fileUrlMatch?.[1]) {
+      const candidate = stripQuotes(fileUrlMatch[1]);
+      if (isSafeArtifactName(candidate, SAFE_EXE_NAME_RE) && !exeNames.includes(candidate)) {
+        exeNames.push(candidate);
+      }
+    }
+  }
+
+  if (!version) return null;
+
+  const tag = extractTagFromManifestUrl(finalUrl, 'latest.yml') ?? `v${version}`;
+  if (!SAFE_TAG_RE.test(tag)) return null;
+
+  const winExe = exeNames.find((name) => /x64|win/i.test(name)) ?? exeNames[0];
+  if (!winExe) return null;
+
+  const releaseUrl = `${RELEASES_URL}/tag/${encodeURIComponent(tag)}`;
+  return {
+    source,
+    version,
+    tag,
+    releaseDate,
+    releaseUrl,
+    winX64Url: buildAssetUrl(tag, winExe),
+    sha256Url: buildAssetUrl(tag, 'SHA256SUMS.txt'),
+  };
+}
+
+/**
  * Select the newest stable Desktop release with macOS `.dmg` assets from GitHub Releases API records.
  */
 export function selectDesktopReleaseFromApi(releases: GitHubReleaseRecord[]): ResolvedDesktopRelease | null {
@@ -283,6 +362,53 @@ export function selectDesktopReleaseFromApi(releases: GitHubReleaseRecord[]): Re
       releaseUrl,
       macArm64Url: arm ? arm.browser_download_url : releaseUrl,
       macX64Url: x64 ? x64.browser_download_url : releaseUrl,
+      sha256Url: sha256 ? sha256.browser_download_url : releaseUrl,
+    };
+  }
+
+  return null;
+}
+
+/**
+ * Select the newest stable Desktop release with a Windows `.exe` installer from GitHub Releases API records.
+ */
+export function selectWindowsReleaseFromApi(releases: GitHubReleaseRecord[]): ResolvedWindowsRelease | null {
+  if (!Array.isArray(releases)) return null;
+
+  for (const rel of releases) {
+    if (rel.draft || rel.prerelease) continue;
+    const tag = typeof rel.tag_name === 'string' ? rel.tag_name.trim() : '';
+    if (!SAFE_TAG_RE.test(tag)) continue;
+
+    const assets = Array.isArray(rel.assets) ? rel.assets : [];
+    const winExe =
+      assets.find(
+        (a) =>
+          typeof a.name === 'string' &&
+          isSafeArtifactName(a.name, SAFE_EXE_NAME_RE) &&
+          /x64|win/i.test(a.name) &&
+          isSafeDownloadUrl(a.browser_download_url),
+      ) ??
+      assets.find(
+        (a) =>
+          typeof a.name === 'string' &&
+          isSafeArtifactName(a.name, SAFE_EXE_NAME_RE) &&
+          isSafeDownloadUrl(a.browser_download_url),
+      );
+    if (!winExe) continue;
+
+    const sha256 = assets.find(
+      (a) =>
+        typeof a.name === 'string' && /^SHA256SUMS(\.txt)?$/i.test(a.name) && isSafeDownloadUrl(a.browser_download_url),
+    );
+    const releaseUrl = `${RELEASES_URL}/tag/${encodeURIComponent(tag)}`;
+    return {
+      source: 'api',
+      version: tag.replace(/^v/, ''),
+      tag,
+      releaseDate: typeof rel.published_at === 'string' ? rel.published_at : null,
+      releaseUrl,
+      winX64Url: winExe.browser_download_url,
       sha256Url: sha256 ? sha256.browser_download_url : releaseUrl,
     };
   }
@@ -351,6 +477,18 @@ export function fallbackDesktopRelease(): ResolvedDesktopRelease {
     releaseUrl: LATEST_RELEASE_URL,
     macArm64Url: LATEST_RELEASE_URL,
     macX64Url: LATEST_RELEASE_URL,
+    sha256Url: LATEST_RELEASE_URL,
+  };
+}
+
+export function fallbackWindowsRelease(): ResolvedWindowsRelease {
+  return {
+    source: 'fallback',
+    version: null,
+    tag: null,
+    releaseDate: null,
+    releaseUrl: LATEST_RELEASE_URL,
+    winX64Url: LATEST_RELEASE_URL,
     sha256Url: LATEST_RELEASE_URL,
   };
 }
@@ -437,6 +575,90 @@ export async function resolveLatestDesktopRelease(
 
   // Tier 3: Zero-404 fail-safe redirect to GitHub's latest release page.
   return fallbackDesktopRelease();
+}
+
+export async function resolveLatestWindowsRelease(
+  fetchImpl: typeof fetch = fetch,
+  options: ResolveOptions = {},
+): Promise<ResolvedWindowsRelease> {
+  const timeoutMs = options.timeoutMs ?? UPSTREAM_TIMEOUT_MS;
+
+  // Tier 1: Direct GitHub web manifest (`latest.yml`, exempt from REST API 60 req/hr limit).
+  try {
+    const res = await fetchWithTimeout(
+      fetchImpl,
+      LATEST_WIN_MANIFEST_URL,
+      {
+        headers: { 'User-Agent': 'TideHand-Site/1.0' },
+        redirect: 'follow',
+      },
+      timeoutMs,
+    );
+    if (res.ok) {
+      const yaml = await res.text();
+      const parsed = parseLatestWinYaml(yaml, res.url || LATEST_WIN_MANIFEST_URL, 'manifest');
+      if (parsed) return parsed;
+    }
+  } catch {
+    // Fall through to Tier 2A.
+  }
+
+  // Tier 2A: GitHub Atom feed -> newest stable desktop SemVer tag -> `latest.yml`.
+  try {
+    const atomRes = await fetchWithTimeout(
+      fetchImpl,
+      RELEASES_ATOM_URL,
+      {
+        headers: { 'User-Agent': 'TideHand-Site/1.0', Accept: 'application/atom+xml, application/xml' },
+        redirect: 'follow',
+      },
+      timeoutMs,
+    );
+    if (atomRes.ok) {
+      const tags = extractReleaseTagsFromAtom(await atomRes.text());
+      const stableDesktopTag = tags.find((tag) => STABLE_DESKTOP_TAG_RE.test(tag));
+      if (stableDesktopTag) {
+        const taggedManifestUrl = buildAssetUrl(stableDesktopTag, 'latest.yml');
+        const manifestRes = await fetchWithTimeout(
+          fetchImpl,
+          taggedManifestUrl,
+          {
+            headers: { 'User-Agent': 'TideHand-Site/1.0' },
+            redirect: 'follow',
+          },
+          timeoutMs,
+        );
+        if (manifestRes.ok) {
+          const parsed = parseLatestWinYaml(await manifestRes.text(), taggedManifestUrl, 'atom');
+          if (parsed) return parsed;
+        }
+      }
+    }
+  } catch {
+    // Fall through to Tier 2B.
+  }
+
+  // Tier 2B: GitHub Releases API scan.
+  try {
+    const res = await fetchWithTimeout(
+      fetchImpl,
+      GITHUB_RELEASES_API_URL,
+      {
+        headers: buildGithubApiHeaders(options.githubToken),
+      },
+      timeoutMs,
+    );
+    if (res.ok) {
+      const records = (await res.json()) as GitHubReleaseRecord[];
+      const selected = selectWindowsReleaseFromApi(records);
+      if (selected) return selected;
+    }
+  } catch {
+    // Fall through to Tier 3.
+  }
+
+  // Tier 3: Zero-404 fail-safe redirect to GitHub's latest release page.
+  return fallbackWindowsRelease();
 }
 
 export async function resolveLatestAndroidApk(
@@ -641,6 +863,14 @@ export async function handleWorkerRequest(
     });
   }
 
+  if (path === '/download/win' || path === '/download/win-x64' || path === '/download/windows') {
+    return respondWithEdgeCache(request, '/download/win-x64', CLIENT_DOWNLOAD_CACHE_CONTROL, deps, async () => {
+      const win = await resolveLatestWindowsRelease(fetchImpl, resolveOpts);
+      const ttl = win.source === 'fallback' ? FALLBACK_CACHE_TTL_SECONDS : EDGE_CACHE_TTL_SECONDS;
+      return redirect302(win.winX64Url, edgeCacheControl(ttl));
+    });
+  }
+
   if (path === '/download/android') {
     return respondWithEdgeCache(request, '/download/android', CLIENT_DOWNLOAD_CACHE_CONTROL, deps, async () => {
       const android = await resolveLatestAndroidApk(fetchImpl, resolveOpts);
@@ -664,6 +894,7 @@ export async function handleWorkerRequest(
         downloads: {
           macArm64: release.macArm64Url,
           macX64: release.macX64Url,
+          winX64: '/download/win-x64',
           sha256: release.sha256Url,
           ios: TESTFLIGHT_URL,
           android: '/download/android',

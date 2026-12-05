@@ -10,11 +10,12 @@ Official marketing landing page for **TideHand** (`https://tidehand.app`, Englis
 - **Always-Latest Edge Download Redirector (`worker/`)**: `wrangler.jsonc` runs `worker/index.ts` exclusively for `/download/*` and `/api/release` (`run_worker_first`) while serving all static pages directly from Cloudflare's asset layer:
   - `/download/mac-arm64` (alias `/download/mac`) → `302` to the latest stable Apple Silicon `.dmg`
   - `/download/mac-x64` (alias `/download/mac-intel`) → `302` to the latest stable Intel `.dmg`
+  - `/download/win-x64` (aliases `/download/win`, `/download/windows`) → `302` to the latest stable Windows x64 `.exe`
   - `/download/sha256` → `302` to the latest stable `SHA256SUMS.txt`
   - `/download/ios` (alias `/download/testflight`) → `302` to the public Apple TestFlight invite
   - `/download/android` → `302` to the latest signed Android `.apk` (or GitHub Releases fallback)
   - `/api/release` → edge-cached JSON metadata for hydrating the live version badge without browser-side GitHub API rate limits
-  - Resolution prefers `releases/latest/download/latest-mac.yml` (no GitHub REST API rate limit), falls back to `releases.atom` (for both Mac desktop tags and Android `mobile-v*` + `expanded_assets`, also zero REST API rate limit) and the GitHub Releases API, and finally falls back to `releases/latest` so downloads never 404. Edge cache TTL (5 min / 60 s fallback) is decoupled from client `Cache-Control` (`no-store` for `/download/*`, `no-cache` for `/api/release`) so browsers never cache stale redirect targets across releases.
+  - Resolution prefers `releases/latest/download/latest-mac.yml` (macOS) and `releases/latest/download/latest.yml` (Windows) with zero GitHub REST API rate limit, falls back to `releases.atom` (for desktop tags and Android `mobile-v*` + `expanded_assets`, also zero REST API rate limit) and the GitHub Releases API, and finally falls back to `releases/latest` so downloads never 404. Edge cache TTL (5 min / 60 s fallback) is decoupled from client `Cache-Control` (`no-store` for `/download/*`, `no-cache` for `/api/release`) so browsers never cache stale redirect targets across releases.
 
 ## Commands
 

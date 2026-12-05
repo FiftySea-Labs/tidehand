@@ -283,7 +283,7 @@ export default function CraftBento(props: Props) {
                 <strong style={{ color: 'var(--muted)' }}>${cloudCost()}/mo</strong>
               </span>
               <span>
-                {isZh() ? '搭把手一台 Mac 共享：' : 'TideHand 1-Mac share: '}
+                {isZh() ? '搭把手一台电脑共享：' : 'TideHand 1-desktop share: '}
                 <strong style={{ color: 'var(--status-success)' }}>
                   {isZh() ? '$0 额外席位费' : '$0 extra seats'}
                 </strong>

@@ -141,7 +141,7 @@ export const COPY: Record<Lang, SiteCopy> = {
     brandName: 'TideHand',
     title: 'TideHand — Chat with BOTs. Automate with Flows. Keep everything yours.',
     description:
-      'A calm, local-first open-source AI workspace on your Mac with visual Flows, multi-model smart routing, household sharing across mobile apps, and 7 chat channels including WeChat.',
+      'A calm, local-first open-source AI workspace for Mac and Windows — with visual Flows, multi-model smart routing, household sharing across phones and tablets (iOS, Android & Pad), and 7 chat channels including WeChat.',
     nav: {
       features: 'Features',
       workflows: 'Workflows',
@@ -153,16 +153,16 @@ export const COPY: Record<Lang, SiteCopy> = {
       switchLangHref: '/zh/',
     },
     hero: {
-      badge: 'Apache-2.0 · macOS, iOS, iPadOS & Android',
+      badge: 'Apache-2.0 · macOS · Windows · iOS · Android · Tablets',
       h1Parts: ['Chat with BOTs.', 'Automate with Flows.', 'Keep everything yours.'],
       subtitle:
-        'A calm, local-first AI workspace on your Mac. Connect the models you already pay for, share dedicated BOTs with family across mobile apps, and pick up seamlessly from iPhone, iPad, Android, or WeChat.',
-      primaryCta: 'Download for macOS',
+        'A calm, local-first AI workspace for Mac and Windows. Connect the models you already pay for, share dedicated BOTs with family across phones and tablets, and pick up seamlessly from iOS, Android, Pad, or WeChat.',
+      primaryCta: 'Download TideHand',
       secondaryCta: 'Explore on GitHub',
       trustItems: [
-        'Signed & Apple Notarized',
-        'macOS 13+ (Apple Silicon & Intel)',
-        'Zero Cloud Lock-in',
+        'macOS & Windows Desktop',
+        'iOS, Android & Native Tablet Split-View',
+        'macOS Signed & Notarized',
         '100% Apache-2.0',
       ],
       stageTabs: ['BOT Workspace', 'Visual Flow', 'Unified Inbox'],
@@ -202,7 +202,7 @@ export const COPY: Record<Lang, SiteCopy> = {
         {
           id: 'family',
           chip: 'Family WeChat Helper',
-          prompt: 'Create a dedicated travel and recipe assistant my partner can use from iPhone and WeChat.',
+          prompt: 'Create a dedicated travel and recipe assistant my partner can use from phone, tablet, and WeChat.',
           kind: 'Dedicated BOT · Family ACL',
           name: 'Home Concierge',
           schedule: '24/7 via LAN / E2EE & WeChat QR',
@@ -241,7 +241,7 @@ export const COPY: Record<Lang, SiteCopy> = {
         },
         {
           title: 'Dual-layer navigation for 10,000-word answers',
-          desc: 'A floating H1–H4 outline capsule appears only when a long reply scrolls past the fold, paired with a left-edge turn scrubber rail across desktop and mobile.',
+          desc: 'A floating H1–H4 outline capsule appears only when a long reply scrolls past the fold, paired with a left-edge turn scrubber rail across desktop, mobile, and tablets.',
         },
         {
           title: 'Flat, equal multi-BOT group chats',
@@ -284,14 +284,14 @@ export const COPY: Record<Lang, SiteCopy> = {
     s5: {
       eyebrow: 'Every Device, Family & Chat App',
       title: 'Fast on LAN. Encrypted everywhere. Shareable at home.',
-      lead: 'Use TideHand natively across Mac, iPhone, split-view iPad, and Android — share one Mac safely with family members — or message your BOTs straight from personal WeChat and 6 more IM channels.',
+      lead: 'Use TideHand natively across Mac, Windows, iOS, Android, and split-view tablets (iPad & Android Pad) — share one desktop safely with family members — or message your BOTs straight from personal WeChat and 6 more IM channels.',
       networkTitle: 'Seamless LAN direct & zero-knowledge E2EE relay',
       networkDesc:
         'At home or in the office, TideHand connects directly over encrypted LAN (green dot) for millisecond latency and fast transfers. Step outside and it shifts automatically to X25519 + AES-256-GCM relay (blue dot) — official or self-hosted, with a strict zero-official-traffic mode.',
       familyEyebrow: 'Household Sharing · Host ACL',
-      familyTitle: 'One Mac at home. Everyone gets their own BOTs.',
+      familyTitle: 'One desktop at home. Everyone gets their own BOTs.',
       familyDesc:
-        'Set up TideHand and your AI models once on your Mac. Family members simply install TideHand Mobile and scan a QR code — no cloud accounts, no extra subscriptions, and zero configuration.',
+        'Set up TideHand and your AI models once on your Mac or Windows PC. Family members simply install TideHand on their phone or tablet and scan a QR code — no cloud accounts, no extra subscriptions, and zero configuration.',
       familyBullets: [
         {
           title: 'Dedicated & isolated BOTs per member',
@@ -299,11 +299,11 @@ export const COPY: Record<Lang, SiteCopy> = {
         },
         {
           title: 'Default-deny 4-layer Host ACL',
-          desc: 'Enforced strictly inside your Mac host — your private work BOTs, personal memory, host files, and API keys remain completely invisible.',
+          desc: 'Enforced strictly inside your desktop host — your private work BOTs, personal memory, host files, and API keys remain completely invisible.',
         },
         {
           title: 'Owner-guarded approvals & budgets',
-          desc: 'Risky tool approvals route back to your Mac or phone, host-level MCP/CUA stays blocked for guests, and per-member token/USD caps keep spend predictable.',
+          desc: 'Risky tool approvals route back to your desktop, phone, or tablet, host-level MCP/CUA stays blocked for guests, and per-member token/USD caps keep spend predictable.',
         },
       ],
       imEyebrow: '7 Outbound IM Channels · No Public IP',
@@ -339,13 +339,13 @@ export const COPY: Record<Lang, SiteCopy> = {
         ],
         [
           'Multi-device sync',
-          'LAN direct (green) + E2EE Relay (blue) + Native iPad Split-View + Desktop-to-Desktop + Self-host',
+          'Mac & Windows + iOS, Android & native tablet split-view + LAN direct (green) / E2EE Relay (blue) + Desktop-to-Desktop',
           'Cloud-only; unusable without vendor servers',
-          'No native mobile/iPad or cloud-relay only',
+          'No native mobile/tablet support or cloud-relay only',
         ],
         [
           'Family sharing',
-          'One Mac → multiple mobile apps, per-member BOTs, isolated chats & budgets (zero cloud accounts)',
+          'One Mac or Windows host → multiple phones & tablets, per-member BOTs, isolated chats & budgets (zero cloud accounts)',
           'Requires separate paid seats and cloud accounts per person',
           'Single-user full access or heavy multi-tenant server setup',
         ],
@@ -363,7 +363,7 @@ export const COPY: Record<Lang, SiteCopy> = {
         ],
         [
           'License & trust',
-          'Full-stack Apache-2.0, Apple signed & notarized DMG, auditable zero-surprise telemetry',
+          'Full-stack Apache-2.0, official Mac (Apple notarized) & Windows installers, auditable zero-surprise telemetry',
           'Closed source',
           'Non-commercial license restrictions or unsigned binaries',
         ],
@@ -408,7 +408,7 @@ export const COPY: Record<Lang, SiteCopy> = {
     s9: {
       eyebrow: 'Get TideHand',
       title: 'Start locally. Scale at your pace.',
-      lead: 'Free, Apache-2.0 open source, signed and notarized for macOS — ready on your machine in minutes.',
+      lead: 'Free, Apache-2.0 open source across Mac, Windows, iOS, Android, and tablets — ready on your devices in minutes.',
     },
     footer: {
       tagline: 'A calm, local-first open-source workspace for AI BOTs, visual Flows, and every device you rely on.',
@@ -436,7 +436,7 @@ export const COPY: Record<Lang, SiteCopy> = {
               href: 'https://github.com/FiftySea-Labs/tidehand/blob/main/docs/self-hosted-server.md',
               external: true,
             },
-            { label: 'iOS TestFlight', href: TESTFLIGHT_URL, external: true },
+            { label: 'iOS / iPadOS TestFlight', href: TESTFLIGHT_URL, external: true },
             { label: 'Releases', href: 'https://github.com/FiftySea-Labs/tidehand/releases', external: true },
           ],
         },
@@ -490,7 +490,7 @@ export const COPY: Record<Lang, SiteCopy> = {
     brandName: '搭把手',
     title: '搭把手（TideHand）— 与 BOT 对话，用 Flow 自动化，一切尽在本地。',
     description:
-      '运行在 Mac 本机的开源 AI 工作台：BOT 对话、可视化 DAG Flow、多模型智能路由、一台电脑家庭共享多手机 App，以及个人微信扫码直连等 7 大通道。',
+      '支持 Mac 与 Windows 的本地优先开源 AI 工作台：BOT 对话、可视化 DAG Flow、多模型智能路由，一台电脑家庭共享多台手机与平板（iOS / Android / Pad），以及个人微信扫码直连等 7 大通道。',
     nav: {
       features: '核心特性',
       workflows: '工作流',
@@ -502,13 +502,18 @@ export const COPY: Record<Lang, SiteCopy> = {
       switchLangHref: '/',
     },
     hero: {
-      badge: 'Apache-2.0 全栈开源 · macOS · iOS · iPadOS · Android',
+      badge: 'Apache-2.0 · Mac · Windows · iOS · Android · 平板',
       h1Parts: ['与 BOT 对话，', '用 Flow 自动化，', '一切尽在本地。'],
       subtitle:
-        '运行在你 Mac 本机的开源 AI 工作台。直连你已有的模型订阅与本地模型，支持一台电脑让全家人各自使用专属 BOT，并随时通过 iPhone、iPad、Android 或个人微信无缝接力。',
-      primaryCta: '下载 macOS 正式版',
+        '运行在 Mac 与 Windows 本机的开源 AI 工作台。直连你已有的模型订阅与本地模型，支持一台电脑让全家人各自使用专属 BOT，并随时通过 iOS、Android 手机与平板（iPad / Android Pad）或个人微信无缝接力。',
+      primaryCta: '下载搭把手',
       secondaryCta: '前往 GitHub',
-      trustItems: ['Apple 正式签名公证', 'macOS 13+（Apple Silicon / Intel）', '无云端绑定', 'Apache-2.0 商用友好'],
+      trustItems: [
+        '支持 Mac & Windows 电脑端',
+        '支持 iOS、Android 与平板双栏适配',
+        'macOS 正式签名公证',
+        'Apache-2.0 商用友好',
+      ],
       stageTabs: ['BOT 工作区', '可视化 Flow', '统一收件箱'],
     },
     s2: {
@@ -545,7 +550,7 @@ export const COPY: Record<Lang, SiteCopy> = {
         {
           id: 'family',
           chip: '家庭微信生活助手',
-          prompt: '给伴侣和家人建一个旅行规划与健康菜谱专属助手，手机 App 和微信都能用。',
+          prompt: '给伴侣和家人建一个旅行规划与健康菜谱专属助手，手机、平板 App 和微信都能用。',
           kind: '专属 BOT · 家庭权限隔离',
           name: '家庭生活管家',
           schedule: '局域网直连 / E2EE 加密 + 个人微信扫码',
@@ -560,7 +565,7 @@ export const COPY: Record<Lang, SiteCopy> = {
       routingPillars: [
         {
           title: '内置 Codex & Pi + OpenCode 免费破冰',
-          desc: 'macOS 安装包预置 Codex 与 Pi 运行时，零命令行配置；同时内置免账号 OpenCode 免费模型，打开即跑。',
+          desc: '桌面端安装包预置 Codex 与 Pi 运行时，零命令行配置；同时内置免账号 OpenCode 免费模型，打开即跑。',
         },
         {
           title: '直连你已付费的主流订阅',
@@ -584,7 +589,7 @@ export const COPY: Record<Lang, SiteCopy> = {
         },
         {
           title: '双层阅读导航，万字长文不迷路',
-          desc: '长回复滚过首屏时自动浮现顶部 H1–H4 目录胶囊秒跳章节，配合左缘轮次刻度轨悬停预览提问与摘要，双端原生适配。',
+          desc: '长回复滚过首屏时自动浮现顶部 H1–H4 目录胶囊秒跳章节，配合左缘轮次刻度轨悬停预览提问与摘要，电脑、手机与平板原生适配。',
         },
         {
           title: '平等协作的多 BOT 群聊',
@@ -603,7 +608,7 @@ export const COPY: Record<Lang, SiteCopy> = {
         },
         {
           title: '工作区统一资料库（Library）',
-          desc: '所有 BOT 与 Flow 产出的文档、表格、图表与图片自动汇聚归档，双端随时预览或一键发给下一个助手继续加工。',
+          desc: '所有 BOT 与 Flow 产出的文档、表格、图表与图片自动汇聚归档，电脑、手机与平板随时预览或一键发给下一个助手继续加工。',
         },
       ],
     },
@@ -627,26 +632,26 @@ export const COPY: Record<Lang, SiteCopy> = {
     s5: {
       eyebrow: '跨端协同 × 家庭共享 × 7 大 IM',
       title: '局域网直连，出门加密，一台电脑全家共享。',
-      lead: '原生覆盖 Mac、iPhone、双栏 iPad 与 Android，支持一台 Mac 安全共享给家人各自使用专属 BOT，也能免公网 IP 直连个人微信与 6 大聊天软件。',
+      lead: '原生覆盖 Mac 与 Windows 电脑端、iOS 与 Android 移动端及平板（iPad / Android Pad）双栏适配；支持一台电脑安全共享给全家人各自使用专属 BOT，也能免公网 IP 直连个人微信与 6 大聊天软件。',
       networkTitle: '局域网绿点直连 × 零知识 E2EE 蓝点中继',
       networkDesc:
         '在家或办公室同 Wi-Fi 下自动走加密局域网直连（绿点），毫秒响应、大文件飞快；出门自动无缝切换至 X25519 + AES-256-GCM 端到端加密中继（蓝点），支持官方节点或 Docker / CF Workers 自建，更有严格 0 官方流量模式。',
       familyEyebrow: '家庭内共享 · 宿主 4 层权限隔离',
       familyTitle: '一台桌面端托管，全家人各用专属 BOT。',
       familyDesc:
-        '你只需在家里的 Mac 上配好一次模型与工作区。伴侣、父母或家人装好手机 App 扫码即可用上自己的专属助手——无需注册云端账号、无需另买订阅、零复杂配置。',
+        '你只需在家里的电脑（Mac 或 Windows）上配好一次模型与工作区。伴侣、父母或家人用手机或平板装好搭把手扫码即可使用专属助手——无需注册云端账号、无需另买订阅、零复杂配置。',
       familyBullets: [
         {
-          title: '多 App 端各用专属 BOT，会话严格私有',
+          title: '多台手机与平板各用专属 BOT，会话严格私有',
           desc: '每个成员只看得到主人显式授权的 BOT 与 Flow；即使共用同一个 BOT，各成员的聊天记录与记忆也默认私有隔离。',
         },
         {
           title: '宿主 4 层默认拒绝（Default-Deny）',
-          desc: '权限 100% 由你的 Mac 宿主强制执行——你的工作私密 BOT、私密记忆、本机文件与 API Key 对其他成员完全不可见。',
+          desc: '权限 100% 由你的电脑宿主强制执行——你的工作私密 BOT、私密记忆、本机文件与 API Key 对其他成员完全不可见。',
         },
         {
           title: '高危归主人审，支持成员独立预算',
-          desc: '非主人触发的工具审批默认回流至主人桌面/手机把关，默认屏蔽宿主全局 MCP/CUA，还可为每位成员设置每日 Token 或月度额度上限。',
+          desc: '非主人触发的工具审批默认回流至主人电脑、手机或平板把关，默认屏蔽宿主全局 MCP/CUA，还可为每位成员设置每日 Token 或月度额度上限。',
         },
       ],
       imEyebrow: '7 大免公网 IP 出站通道',
@@ -682,13 +687,13 @@ export const COPY: Record<Lang, SiteCopy> = {
         ],
         [
           '多端与远程连接',
-          'LAN 绿点直连 + E2EE 蓝点中继 + iPad 原生双栏 + 桌面连桌面 + 一键自建中继',
+          'Mac/Windows + iOS/Android + 平板原生双栏（iPad / Android Pad）+ LAN 绿点直连 / E2EE 蓝点中继 + 桌面互连',
           '强依赖公网云服务，断外网不可用',
-          '无原生移动/iPad 适配或仅靠单一云中转',
+          '无原生移动/平板适配或仅靠单一云中转',
         ],
         [
           '家庭与多人共享',
-          '一台桌面端 → 多个手机 App 扫码共用，成员各用专属 BOT、会话隔离与独立预算（零云端账号）',
+          '一台电脑（Mac/Windows）→ 多台手机与平板扫码共用，成员各用专属 BOT、会话隔离与独立预算（零云端账号）',
           '需每人注册账号并按人头付费订阅',
           '仅限单人全权，或需自建重型云端多租户后台',
         ],
@@ -706,7 +711,7 @@ export const COPY: Record<Lang, SiteCopy> = {
         ],
         [
           '开源与分发信任',
-          '全栈 Apache-2.0 商用友好开源、Apple 签名公证 DMG、透明可审计遥测合约',
+          '全栈 Apache-2.0 商用友好开源、官方 Mac（Apple 签名公证）与 Windows 安装包、透明可审计遥测合约',
           '闭源黑盒',
           '非商用协议受限，或未签名包拦截安全弹窗',
         ],
@@ -751,7 +756,7 @@ export const COPY: Record<Lang, SiteCopy> = {
     s9: {
       eyebrow: '获取搭把手',
       title: '从本机开始，按你的节奏扩展。',
-      lead: '免费、Apache-2.0 全栈开源、macOS 正式签名公证——几分钟内即可在你的设备上运行。',
+      lead: '免费、Apache-2.0 全栈开源，覆盖 Mac / Windows 电脑端与 iOS / Android 手机及平板端——几分钟内即可运行。',
     },
     footer: {
       tagline: '冷静、本地优先的开源 AI 工作台——把对话 BOT、可视化 Flow 与你和家人的设备自然相连。',
@@ -783,7 +788,7 @@ export const COPY: Record<Lang, SiteCopy> = {
               href: 'https://github.com/FiftySea-Labs/tidehand/blob/main/docs/self-hosted-server.md',
               external: true,
             },
-            { label: 'iOS TestFlight 公测', href: TESTFLIGHT_URL, external: true },
+            { label: 'iOS / iPadOS TestFlight 公测', href: TESTFLIGHT_URL, external: true },
             { label: '版本发布记录', href: 'https://github.com/FiftySea-Labs/tidehand/releases', external: true },
           ],
         },

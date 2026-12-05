@@ -145,7 +145,9 @@ export default function AppearancePlayground(props: Props) {
           <span
             style={{ 'font-size': '12px', 'font-weight': 600, color: 'var(--muted)', 'text-transform': 'uppercase' }}
           >
-            {isZh() ? '7 款双潮搭手应用图标变体（桌面与移动可选）' : '7 Selectable Clasp Tide App Icons'}
+            {isZh()
+              ? '7 款双潮搭手应用图标变体（电脑、手机与平板可选）'
+              : '7 Selectable Clasp Tide App Icons (Desktop, Mobile & Pad)'}
           </span>
           <span class="tag-pill tag-pill--accent">{isZh() ? selectedIcon().labelZh : selectedIcon().labelEn}</span>
         </div>
