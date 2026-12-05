@@ -24,6 +24,7 @@ import { queryQueuedRuns } from '../storage/indexed-queries';
 import { buildErrorRef, extractErrorDiagnostic } from '../diagnostics/error-ref';
 import { createLogger, withLogContext } from '../diagnostics/logger';
 import { redactText } from '../diagnostics/redact';
+import { formatToolStepErrorDetail } from '../../shared/tool-errors';
 import { createAttention } from './attention';
 import { PlanContinuationTracker } from './plan-continuation';
 
@@ -763,7 +764,38 @@ export function createRuntime(store: WorkspaceStore, now = Date.now, parallelism
         callTool(attemptId, callId, name, input) {
           if (signal.aborted || paused || ending) throw new HostError('EXECUTION_CANCELLED');
           validateRule(run.request, run.id);
-          domains.validatePrepared?.(get(run.id)!, execution.prepared, { toolName: name, input });
+          try {
+            domains.validatePrepared?.(get(run.id)!, execution.prepared, { toolName: name, input });
+          } catch (cause) {
+            const error = cause instanceof HostError ? cause : new HostError('TOOL_EXECUTION_FAILED');
+            if (error.code !== 'EXECUTION_CANCELLED' && error.code !== 'RUN_CANCELLED') {
+              const detailToolName =
+                typeof error.details?.toolName === 'string' && error.details.toolName.trim()
+                  ? error.details.toolName.trim()
+                  : undefined;
+              const effectiveName =
+                detailToolName ??
+                (name === 'tool_call' && typeof input?.name === 'string' && input.name.trim()
+                  ? input.name.trim()
+                  : name === 'invoke_flow_tool' && typeof input?.toolName === 'string' && input.toolName.trim()
+                    ? input.toolName.trim()
+                    : name);
+              const errorDetail = formatToolStepErrorDetail(error);
+              const ts = now();
+              execution.recordStep?.({
+                id: `precheck:${attemptId}:${callId}`,
+                kind: 'tool',
+                name: effectiveName,
+                label: effectiveName,
+                startedAt: ts,
+                endedAt: ts,
+                status: 'failed',
+                error: error.code,
+                ...(errorDetail ? { errorDetail } : {}),
+              });
+            }
+            throw cause;
+          }
           if (catchUp && name !== 'read_file') throw new HostError('READ_ONLY_TOOL_REQUIRED');
           return domains.callTool(execution, attemptId, callId, name, input);
         },
