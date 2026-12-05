@@ -3647,6 +3647,24 @@
 .skill-row-origin {
   font-size: 12px;
 }
+.system-skills-section {
+  margin-top: 24px;
+  padding-top: 20px;
+  border-top: 1px solid var(--line);
+}
+.system-skills-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 4px;
+}
+.system-skills-head h3 {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--text);
+}
 .skill-detail-meta {
   display: flex;
   flex-wrap: wrap;
@@ -3657,9 +3675,26 @@
 }
 .skill-detail-path {
   margin: 0;
+  min-width: 0;
+  max-width: 100%;
   font-size: 12px;
   font-family: var(--mono);
   word-break: break-all;
+}
+.skill-preview-code {
+  margin: 0;
+  padding: 12px 14px;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  background: var(--surface-l2);
+  color: var(--text);
+  font-family: var(--mono);
+  font-size: 12.5px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 360px;
+  overflow: auto;
 }
 .skill-detail-companions {
   display: grid;

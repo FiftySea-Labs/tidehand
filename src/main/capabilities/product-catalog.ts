@@ -1,3 +1,5 @@
+import { readSystemSkillReference } from '../domains/system-skills';
+
 export interface ProductCapabilityEntry {
   key: string;
   title: string;
@@ -144,7 +146,34 @@ export function findProductCapability(key: string): ProductCapabilityEntry | und
 
 export function findProductHelp(key: string): ProductHelpEntry | undefined {
   const clean = key.trim().toLowerCase();
-  return PRODUCT_HELP_DOCS.find((entry) => entry.key === clean);
+  const base = PRODUCT_HELP_DOCS.find((entry) => entry.key === clean);
+  if (base) return base;
+  // Shared single-source lookup into built-in System Skill reference documents (zero double-write).
+  if (clean === 'flow_dag' || clean === 'dag') {
+    const content = readSystemSkillReference('tidehand-flow-author', 'references/dag-and-expressions.md');
+    if (content) {
+      return {
+        key: 'flow_dag',
+        title: 'Flow Visual DAG, Conditions & Typed Answers',
+        summary: 'Authoritative schema reference for Flow DAG edges, loops, conditionExpr, and answerSpec.',
+        aliases: ['flow', 'dag', 'conditionExpr', 'answerSpec', 'loop'],
+        content,
+      };
+    }
+  }
+  if (clean === 'theme_tokens' || clean === 'custom_theme') {
+    const content = readSystemSkillReference('tidehand-theme-author', 'references/theme-tokens.md');
+    if (content) {
+      return {
+        key: 'theme_tokens',
+        title: 'TideHand Semantic Theme Tokens & Appearance Guide',
+        summary: 'Authoritative reference for TideHand dual-mode themes, accents, and WCAG contrast tokens.',
+        aliases: ['theme', 'token', 'appearance', 'color', 'contrast'],
+        content,
+      };
+    }
+  }
+  return undefined;
 }
 
 export function searchProductHelp(query?: string): ProductHelpEntry[] {

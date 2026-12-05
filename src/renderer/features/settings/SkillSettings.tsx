@@ -42,6 +42,7 @@ export function SkillSettings() {
   const { t } = usePreferences();
   const remote = useRemoteContext();
   const skills = createHostQuery<Skill[]>('skills.list');
+  const systemSkills = createHostQuery<Skill[]>('skills.listSystem');
   const syncSettings = createHostQuery<SkillSyncSettings>(
     'skills.getSyncSettings',
     () => (remote.isRemote() ? undefined : {}),
@@ -121,6 +122,7 @@ export function SkillSettings() {
   }
 
   function originLabel(origin?: Skill['origin']): string {
+    if (origin === 'system') return t('desktop.settingsCapabilities.skillOriginSystem');
     if (origin === 'managed') return t('desktop.settingsCapabilities.skillOriginManaged');
     if (origin === 'shared_home') return t('desktop.settingsCapabilities.skillOriginSharedHome');
     return t('desktop.settingsCapabilities.skillOriginLinked');
@@ -327,6 +329,70 @@ export function SkillSettings() {
             }}
           </For>
         </ul>
+      </Show>
+      <Show when={(systemSkills.data()?.length ?? 0) > 0}>
+        <section class="system-skills-section" data-testid="system-skills-section">
+          <div class="system-skills-head">
+            <h3>{t('desktop.settingsCapabilities.systemSkillsHeading')}</h3>
+            <span class="muted">{systemSkills.data()?.length ?? 0}</span>
+          </div>
+          <ul class="live-rows cap-compact-list">
+            <For each={systemSkills.data()}>
+              {(skill) => (
+                <li class="live-row cap-compact-row">
+                  <div class="cap-row-header">
+                    <div class="cap-row-main">
+                      <div class="cap-row-title-line">
+                        <span class="status-dot active" />
+                        <button type="button" class="skill-title-trigger" onClick={() => setDetailTarget(skill)}>
+                          <strong>{skill.name}</strong>
+                        </button>
+                        <span class="muted skill-row-origin">
+                          {originLabel('system')}
+                          <Show when={(skill.fileCount ?? 1) > 1}>
+                            {` · ${t('desktop.settingsCapabilities.skillFilesCount', { count: Math.max(1, (skill.fileCount ?? 1) - 1) })}`}
+                          </Show>
+                        </span>
+                        <Show when={(skill.optOuts?.length ?? 0) > 0}>
+                          <span class="status-chip">
+                            {t('desktop.settingsCapabilities.optedOutCount', { count: skill.optOuts?.length ?? 0 })}
+                          </span>
+                        </Show>
+                      </div>
+                      <Show when={skill.description}>
+                        <p class="muted cap-row-desc" title={skill.description}>
+                          {skill.description}
+                        </p>
+                      </Show>
+                    </div>
+                    <div class="cap-row-controls">
+                      <span class="cap-status-label">{t('desktop.settingsCapabilities.systemSkillsReadonly')}</span>
+                    </div>
+                  </div>
+                  <Show when={(skill.optOuts?.length ?? 0) > 0}>
+                    <ul class="live-rows cap-optout-list">
+                      <For each={skill.optOuts ?? []}>
+                        {(target) => (
+                          <li class="live-row">
+                            <div class="live-step-head">
+                              <span>{executors.label(target)}</span>
+                              <CommandButton
+                                action="skills.bind"
+                                label={t('desktop.settingsCapabilities.reEnableForObject')}
+                                input={() => ({ skillId: skill.id, executor: target, confirmedHighRisk: true })}
+                                onSuccess={() => systemSkills.refresh()}
+                              />
+                            </div>
+                          </li>
+                        )}
+                      </For>
+                    </ul>
+                  </Show>
+                </li>
+              )}
+            </For>
+          </ul>
+        </section>
       </Show>
       <AnchoredMenuPortal
         open={Boolean(menuState())}

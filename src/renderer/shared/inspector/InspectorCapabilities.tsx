@@ -80,6 +80,7 @@ function useCapabilitiesModel(props: InspectorCapabilitiesProps) {
     (skills.data() ?? []).filter((skill) => skill.enabled && skill.status === 'ready'),
   );
   const workspaceSkills = createMemo(() => executorSkills.data()?.workspaceSkills ?? []);
+  const systemSkills = createMemo(() => executorSkills.data()?.systemSkills ?? []);
   const boundChannels = createMemo(() =>
     props.executor.kind === 'bot'
       ? (channels.data() ?? []).filter((item) => item.enabled && item.defaultBotId === props.executor.id)
@@ -121,7 +122,7 @@ function useCapabilitiesModel(props: InspectorCapabilitiesProps) {
   }
 
   function isSkillActive(skill: Skill): boolean {
-    if (skill.origin === 'workspace') {
+    if (skill.origin === 'workspace' || skill.origin === 'system') {
       const optedOut = (skillOptOuts.data() ?? []).some(
         (entry) =>
           entry.executor.kind === props.executor.kind &&
@@ -150,8 +151,9 @@ function useCapabilitiesModel(props: InspectorCapabilitiesProps) {
     const activeMcpCount = readyServers().filter(isServerActive).length;
     const activeGlobalSkillCount = enabledSkills().filter(isSkillActive).length;
     const activeWorkspaceSkillCount = workspaceSkills().filter(isSkillActive).length;
-    const activeSkillCount = activeGlobalSkillCount + activeWorkspaceSkillCount;
-    const totalSkillCount = enabledSkills().length + workspaceSkills().length;
+    const activeSystemSkillCount = systemSkills().filter(isSkillActive).length;
+    const activeSkillCount = activeGlobalSkillCount + activeWorkspaceSkillCount + activeSystemSkillCount;
+    const totalSkillCount = enabledSkills().length + workspaceSkills().length + systemSkills().length;
 
     const totalCount =
       (hasShellRow ? 1 : 0) + (hasBrowserRow ? 1 : 0) + (hasComputer ? 1 : 0) + readyServers().length + totalSkillCount;
@@ -216,6 +218,7 @@ function useCapabilitiesModel(props: InspectorCapabilitiesProps) {
       activeMcpCount,
       activeGlobalSkillCount,
       activeWorkspaceSkillCount,
+      activeSystemSkillCount,
       activeSkillCount,
       badgeText,
       subLine,
@@ -229,6 +232,7 @@ function useCapabilitiesModel(props: InspectorCapabilitiesProps) {
     readyServers,
     enabledSkills,
     workspaceSkills,
+    systemSkills,
     executorSkills,
     boundChannels,
     browserEnabledGlobally,
@@ -302,6 +306,7 @@ export function InspectorCapabilitiesSubpage(props: InspectorCapabilitiesProps) 
   const [error, setError] = createSignal<unknown>();
   const [mcpExpanded, setMcpExpanded] = createSignal(false);
   const [skillsExpanded, setSkillsExpanded] = createSignal(false);
+  const [systemSkillsExpanded, setSystemSkillsExpanded] = createSignal(false);
 
   const needle = () => query().trim().toLowerCase();
   const matches = (...parts: Array<string | undefined>) => {
@@ -316,7 +321,8 @@ export function InspectorCapabilitiesSubpage(props: InspectorCapabilitiesProps) 
       (model.computer.data()?.enabled ? 1 : 0) +
       model.readyServers().length +
       model.enabledSkills().length +
-      model.workspaceSkills().length >
+      model.workspaceSkills().length +
+      model.systemSkills().length >
     6;
 
   const filteredServers = createMemo(() => model.readyServers().filter((s) => matches(s.name)));
@@ -337,6 +343,16 @@ export function InspectorCapabilitiesSubpage(props: InspectorCapabilitiesProps) 
     return list.slice(0, FOLD_THRESHOLD);
   });
   const hiddenSkillCount = () => filteredSkills().length - visibleSkills().length;
+
+  const filteredSystemSkills = createMemo(() =>
+    model.systemSkills().filter((s) => matches(s.name, s.description, s.capabilityId)),
+  );
+  const visibleSystemSkills = createMemo(() => {
+    const list = filteredSystemSkills();
+    if (needle() || systemSkillsExpanded() || list.length <= FOLD_THRESHOLD + 1) return list;
+    return list.slice(0, FOLD_THRESHOLD);
+  });
+  const hiddenSystemSkillCount = () => filteredSystemSkills().length - visibleSystemSkills().length;
 
   async function changeBrowserProfile(rawValue: string) {
     setError(undefined);
@@ -726,6 +742,48 @@ export function InspectorCapabilitiesSubpage(props: InspectorCapabilitiesProps) 
             <Show when={hiddenSkillCount() > 0}>
               <button type="button" class="inspector-fold-btn" onClick={() => setSkillsExpanded(true)}>
                 {t('desktop.execution.showRemainingItems', { count: hiddenSkillCount() })}
+              </button>
+            </Show>
+          </div>
+        </section>
+      </Show>
+
+      <Show when={filteredSystemSkills().length > 0}>
+        <section class="inspector-subpage-group" data-testid="inspector-system-skills">
+          <div class="inspector-subpage-group-head">
+            <h4>{t('desktop.execution.systemSkills')}</h4>
+            <span>
+              {model.summary().activeSystemSkillCount}/{model.systemSkills().length}
+            </span>
+          </div>
+          <div class="inspector-calm-list">
+            <For each={visibleSystemSkills()}>
+              {(skill) => {
+                const active = () => model.isSkillActive(skill);
+                return (
+                  <div class={['inspector-subpage-row', { 'is-off': !active() }]}>
+                    <span class="inspector-subpage-row-info">
+                      <Icon name="sparkles" />
+                      <span class="inspector-subpage-row-copy">
+                        <strong class="live-wrap">{skill.name}</strong>
+                        <Show when={skill.description || !active()}>
+                          <small>{active() ? skill.description : t('desktop.execution.turnedOffHere')}</small>
+                        </Show>
+                      </span>
+                    </span>
+                    <SwitchControl
+                      label={skill.name}
+                      checked={active()}
+                      disabled={props.archived || busyKey() === `skill:${skill.id}`}
+                      onChange={(checked) => void toggleSkill(skill, checked)}
+                    />
+                  </div>
+                );
+              }}
+            </For>
+            <Show when={hiddenSystemSkillCount() > 0}>
+              <button type="button" class="inspector-fold-btn" onClick={() => setSystemSkillsExpanded(true)}>
+                {t('desktop.execution.showRemainingItems', { count: hiddenSystemSkillCount() })}
               </button>
             </Show>
           </div>

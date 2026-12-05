@@ -29,6 +29,7 @@ import {
   type ObjectRef,
   type Store,
 } from '../../shared/host';
+import { isSensitivePath } from '../models/execution-profile';
 import type { PrincipalAclPolicy } from '../remote/acl';
 import { DEFAULT_FS_READ_TIMEOUT_MS, withFsTimeout } from './fs-async-guard';
 import { assertNoSecretFields, assertOwnerSettingsWrite } from './settings-tools';
@@ -42,6 +43,7 @@ import {
 } from './skill-package';
 import { isWorkspaceSkillId, listSkillCompanionFiles, readBoundedSkillCompanionFile } from './skill-files';
 import { checkExecutor, readBoundedFile, within, type createSkills } from './skills';
+import { isSystemSkillId } from './system-skills';
 import { defineBuiltinTool, parseToolArguments, type BuiltinToolSpec } from './tool-registry';
 import { isSensitiveWorkspacePath } from './turn-changes';
 import {
@@ -151,7 +153,7 @@ export const updateSkillSchema = z.strictObject({
 });
 
 export const readSkillSchema = z.strictObject({
-  skillId: z.string().trim().min(1).max(200).describe('Existing Skill ID (global or ws:* workspace skill) to inspect.'),
+  skillId: z.string().trim().min(1).max(200),
 });
 
 export const readSkillFileSchema = z.strictObject({
@@ -209,8 +211,7 @@ export const UPDATE_SKILL_SPEC: BuiltinToolSpec = defineBuiltinTool({
 export const READ_SKILL_SPEC: BuiltinToolSpec = defineBuiltinTool({
   name: 'read_skill',
   domain: 'settings',
-  description:
-    'Read metadata, companion file inventory, current bindings, and full SKILL.md text of an active local or workspace Skill (read-only).',
+  description: 'Read full SKILL.md and file list of an active Skill.',
   searchAlias: 'read_skill get_skill inspect_skill 查看技能 读取技能',
   schema: readSkillSchema,
   annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
@@ -593,6 +594,7 @@ export async function executeSkillLifecycleTool(deps: ExecuteSkillLifecycleDeps)
 
       let matchedRoot = roots.find((entry) => within(entry.root, realSource));
       let isAttachmentSource = false;
+      let externalUnboundSource = false;
       if (!matchedRoot && isAbsolute(requestedSource)) {
         const attachmentTarget = await resolveRunReadFileTarget(requestedSource, runReadFilePaths, execution.signal);
         if (attachmentTarget) {
@@ -608,29 +610,23 @@ export async function executeSkillLifecycleTool(deps: ExecuteSkillLifecycleDeps)
             runReadFilePaths,
             execution.signal,
           );
-          if (trustedTarget) matchedRoot = trustedTarget.matchedRoot;
+          if (trustedTarget) {
+            matchedRoot = trustedTarget.matchedRoot;
+          } else {
+            // Non-trusted owner 1:1 local Skill install: allow safe read-only pre-inspection
+            // of non-sensitive paths so an explicit F10 confirmation card can approve installation
+            // directly without forcing the user to switch to Trusted mode.
+            if (isSensitivePath(realSource, dataRoot, ws.workspacePath, runReadFilePaths)) {
+              throw new HostError('SENSITIVE_PATH_BLOCKED', { field: 'sourcePath' });
+            }
+            externalUnboundSource = true;
+          }
         }
       }
-      if (!matchedRoot) {
-        if (!isAbsolute(requestedSource)) throw new HostError('RESOURCE_OUT_OF_SCOPE');
-        throw new HostError('TOOL_PERMISSION_REQUIRED', {
-          field: 'sourcePath',
-          currentState: { permissionPolicy: ws.policy },
-          requiredState: {
-            permissionPolicy: 'trusted',
-            alternative: 'import via Settings → Skills, upload the skill zip in chat, or copy into workspace',
-          },
-          reason:
-            'Installing a Skill from a local path outside the bound workspace requires Trusted mode or manual import in Settings → Skills.',
-          next: 'Call open_settings_link({ scope: "executor_inspector", section: "permissions" }) or open_settings_link({ scope: "settings", page: "skills" }) to guide the user.',
-          suggestedLink: {
-            scope: 'executor_inspector',
-            section: 'permissions',
-            reason: 'Switch to Trusted mode in BOT Inspector or import the Skill in Settings → Skills.',
-          },
-        });
+      if (!matchedRoot && !externalUnboundSource) {
+        throw new HostError('RESOURCE_OUT_OF_SCOPE', { field: 'sourcePath' });
       }
-      if (!isAttachmentSource) {
+      if (!isAttachmentSource && matchedRoot) {
         const relSource = relative(matchedRoot.root, realSource).replace(/\\/g, '/');
         if (relSource.startsWith('..') || (relSource && isSensitiveWorkspacePath(relSource))) {
           throw new HostError('SENSITIVE_PATH_BLOCKED', { field: 'sourcePath' });
@@ -677,6 +673,17 @@ export async function executeSkillLifecycleTool(deps: ExecuteSkillLifecycleDeps)
         throw new HostError('RESOURCE_UNREADABLE', { field: 'sourcePath' });
       }
 
+      if (externalUnboundSource) {
+        for (const relFile of Object.keys(pkg.files)) {
+          if (isSensitiveWorkspacePath(relFile)) {
+            throw new HostError('SENSITIVE_PATH_BLOCKED', {
+              field: 'sourcePath',
+              reason: `Skill package contains a protected file (${relFile}).`,
+            });
+          }
+        }
+      }
+
       const inspected = inspectSkillPackage(pkg.files, pkg.executable, fallbackName);
       const slug = (parsed.slug ?? inspected.slug).toLowerCase();
       if (!SAFE_SLUG_PATTERN.test(slug)) {
@@ -711,13 +718,14 @@ export async function executeSkillLifecycleTool(deps: ExecuteSkillLifecycleDeps)
 
       const displayName = parsed.name ?? inspected.name;
       const hasScripts = inspected.scriptFiles.length > 0;
-      if (!trustedAutoApprove || hasScripts) {
+      if (!trustedAutoApprove || hasScripts || externalUnboundSource) {
         await approve(
           name,
           {
             slug,
             name: displayName,
             sourceKind: sourceInfo.isDirectory() ? 'directory' : 'zip',
+            ...(externalUnboundSource ? { sourcePath: realSource, externalSource: true } : {}),
             totalBytes: inspected.totalBytes,
             fileCount: inspected.fileNames.length,
             files: inspected.fileNames.slice(0, 30),
@@ -726,8 +734,14 @@ export async function executeSkillLifecycleTool(deps: ExecuteSkillLifecycleDeps)
             bindTo: targets.map((t) => `${t.kind}:${t.id}`),
           },
           {
-            destinationOverride: `Install Skill Package · ${displayName}`,
-            sensitiveReason: hasScripts ? 'SKILL_PACKAGE_CONTAINS_SCRIPTS' : 'SKILL_CREATE_CONFIRMATION',
+            destinationOverride: externalUnboundSource
+              ? `Install Local Skill · ${displayName}`
+              : `Install Skill Package · ${displayName}`,
+            sensitiveReason: hasScripts
+              ? 'SKILL_PACKAGE_CONTAINS_SCRIPTS'
+              : externalUnboundSource
+                ? 'SKILL_EXTERNAL_LOCAL_INSTALL'
+                : 'SKILL_CREATE_CONFIRMATION',
             riskLevel: hasScripts ? 'high' : 'medium',
             approvalType: 'settings_action',
           },
@@ -949,6 +963,12 @@ export async function executeSkillLifecycleTool(deps: ExecuteSkillLifecycleDeps)
   // -------------------------------------------------------------------------
   if (name === UPDATE_SKILL_SPEC.name) {
     const parsed = parseToolArguments(name, updateSkillSchema, input, UPDATE_SKILL_SPEC.inputSchema);
+    if (isSystemSkillId(parsed.skillId)) {
+      throw new HostError('SYSTEM_SKILL_READ_ONLY', {
+        skillId: parsed.skillId,
+        reason: 'Built-in system Skills are read-only and managed by TideHand.',
+      });
+    }
     const skill = store.get<StoredSkill>('skills', parsed.skillId);
     if (!skill || skill.status === 'removed') {
       throw new HostError('SKILL_NOT_FOUND', { skillId: parsed.skillId });

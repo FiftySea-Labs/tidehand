@@ -16,6 +16,7 @@ export function SkillDetailModal(props: { skill: Skill; onClose: () => void }) {
   const detail = createHostQuery<SkillDetail>('skills.inspect', () => ({ id: props.skill.id }));
 
   function originLabel(origin?: Skill['origin']): string {
+    if (origin === 'system') return t('desktop.settingsCapabilities.skillOriginSystem');
     if (origin === 'managed') return t('desktop.settingsCapabilities.skillOriginManaged');
     if (origin === 'shared_home') return t('desktop.settingsCapabilities.skillOriginSharedHome');
     if (origin === 'workspace') return t('desktop.settingsCapabilities.skillOriginWorkspace');

@@ -16,7 +16,8 @@ export interface Skill {
   slug?: string;
   description?: string;
   path: string;
-  origin?: 'managed' | 'linked' | 'shared_home' | 'workspace';
+  origin?: 'managed' | 'linked' | 'shared_home' | 'workspace' | 'system';
+  capabilityId?: string;
   sourceLabel?: string;
   sourceUrl?: string;
   fileCount?: number;
@@ -31,6 +32,7 @@ export interface Skill {
 export interface ExecutorSkillsPayload {
   globalSkills: Skill[];
   workspaceSkills: Skill[];
+  systemSkills?: Skill[];
 }
 
 export interface SkillSyncSettings {
@@ -45,7 +47,7 @@ export interface SkillDetail {
   name: string;
   description?: string;
   path: string;
-  origin: 'managed' | 'linked' | 'shared_home' | 'workspace';
+  origin: 'managed' | 'linked' | 'shared_home' | 'workspace' | 'system';
   sourceLabel?: string;
   sourceUrl?: string;
   enabled: boolean;

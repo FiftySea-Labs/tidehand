@@ -56,7 +56,7 @@ const WORKSPACE_SKILL_SOURCES: readonly Array<{
   { sourceLabel: '.claude/skills', segments: ['.claude', 'skills'] },
 ];
 
-export type SkillOrigin = 'managed' | 'linked' | 'shared_home' | 'workspace';
+export type SkillOrigin = 'managed' | 'linked' | 'shared_home' | 'workspace' | 'system';
 
 export interface WorkspaceSkillEntry {
   id: string;

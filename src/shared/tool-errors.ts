@@ -244,6 +244,8 @@ function buildErrorMessage(payload: Omit<ToolErrorPayload, 'message'>): string {
       return `Access to this system-protected folder timed out waiting for OS permission${reason ? ` (${reason})` : ''}.${suffix || ' Do not keep probing this folder; work inside the workspace or ask the user.'}`.trim();
     case 'SKILL_ARCHIVE_INVALID':
       return `Invalid skill package${reason ? `: ${reason}` : '.'}${suffix}`.trim();
+    case 'SYSTEM_SKILL_READ_ONLY':
+      return 'Built-in TideHand System Skills are read-only and cannot be modified or removed.';
     case 'SENSITIVE_PATH_BLOCKED':
       return 'Access to protected or sensitive workspace paths (such as .git or credential files) is blocked.';
     case 'EDIT_TARGET_NOT_FOUND':

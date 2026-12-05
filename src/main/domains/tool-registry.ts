@@ -445,9 +445,9 @@ export function parseToolArguments<T>(
 
 export const toolSearchSchema = z
   .strictObject({
-    query: z.string().trim().min(1).max(200).optional().describe('Keyword or tool name.'),
-    queries: z.array(z.string().trim().min(1).max(200)).min(1).max(8).optional().describe('Multiple queries.'),
-    limit: z.number().int().min(1).max(10).optional().describe('Max results (default 5).'),
+    query: z.string().trim().min(1).max(200).optional(),
+    queries: z.array(z.string().trim().min(1).max(200)).min(1).max(8).optional(),
+    limit: z.number().int().min(1).max(10).optional(),
   })
   .refine((data) => Boolean(data.query || data.queries?.length), {
     message: 'Provide either "query" or "queries".',
@@ -455,16 +455,16 @@ export const toolSearchSchema = z
 
 export const toolDescribeSchema = z
   .strictObject({
-    name: z.string().trim().min(1).max(160).optional().describe('Tool name.'),
-    names: z.array(z.string().trim().min(1).max(160)).min(1).max(8).optional().describe('Tool names.'),
+    name: z.string().trim().min(1).max(160).optional(),
+    names: z.array(z.string().trim().min(1).max(160)).min(1).max(8).optional(),
   })
   .refine((data) => Boolean(data.name || data.names?.length), {
     message: 'Provide either "name" or "names".',
   });
 
 export const toolCallSchema = z.strictObject({
-  name: z.string().trim().min(1).max(160).describe('Deferred tool name.'),
-  arguments: z.record(z.string(), z.unknown()).optional().describe('Arguments object.'),
+  name: z.string().trim().min(1).max(160),
+  arguments: z.record(z.string(), z.unknown()).optional(),
 });
 
 /**
@@ -510,7 +510,7 @@ export function formatDeferredCatalogIndex(deferred: readonly BuiltinToolSpec[],
 
 export function buildDiscoveryTools(deferred: readonly BuiltinToolSpec[]): ToolDefinition[] {
   if (deferred.length === 0) return [];
-  const catalogLine = formatDeferredCatalogIndex(deferred, 160);
+  const catalogLine = formatDeferredCatalogIndex(deferred, 96);
   const searchSchema = advertisedJsonSchema(toolSearchSchema);
   const describeSchema = advertisedJsonSchema(toolDescribeSchema);
   const callSchema = advertisedJsonSchema(toolCallSchema);

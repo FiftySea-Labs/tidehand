@@ -1,0 +1,26 @@
+---
+name: TideHand Browser Automation
+description: Built-in persistent-profile Chromium workflow using snapshot refs, login handoffs, Vault autofill, and unattended Flow rules.
+---
+
+# TideHand Browser Automation
+
+Use this Skill for dynamic web apps, SPAs, authenticated websites, or multi-step web interactions using TideHand's built-in Chromium browser.
+
+## Choosing the Right Tool
+
+- Use `web_search` for live factual lookups and `web_fetch` for static public pages.
+- Use `browser_open`, `browser_snapshot`, and `browser_act` when a site requires JavaScript rendering, interaction, or saved login cookies from a persistent Browser Profile.
+- Discover secondary browser tools on demand via `tool_search` / `tool_call`: `browser_read`, `browser_screenshot`, `browser_tabs`, `browser_dialog`, `browser_console_network`, `browser_evaluate`, `browser_handoff`, `browser_upload`, `browser_fill_secret`, `browser_run_script`, and `browser_export_pdf`.
+
+## Execution Best Practices
+
+1. **Prefer snapshot refs (`r<rev>:e<N>`) over raw CSS selectors**: run `browser_snapshot` after navigation or major DOM changes so actions target exact live elements.
+2. **Zero-plaintext authentication**:
+   - Never ask the user to paste passwords or 2FA codes into chat.
+   - For saved Vault credentials, call `browser_fill_secret`.
+   - For login walls, CAPTCHAs, OAuth prompts, or payment pages in an interactive BOT session, call `browser_handoff` so the user signs in directly in the managed browser window.
+3. **Unattended Flow / Schedule runs**:
+   - Interactive `browser_handoff` is unavailable during unattended runs. If a site returns a login wall or CAPTCHA, stop retrying and clearly report the target domain and browser profile name so the owner can sign in.
+4. **If Built-in Browser is disabled**:
+   - Call `app_capabilities({ scope: "runtime", capabilityId: "browser" })` and guide the user with `open_settings_link({ scope: "settings", page: "browser" })` (or `scope: "executor_inspector", section: "capabilities"` if disabled only on this executor).

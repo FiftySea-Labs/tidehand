@@ -56,6 +56,12 @@ import {
   resolveRuntimeFetch,
   type SkillRegistrySource,
 } from './skill-registry';
+import {
+  isSystemSkillEligible,
+  isSystemSkillId,
+  materializeSystemSkills,
+  type MaterializedSystemSkill,
+} from './system-skills';
 
 const MAX_SKILL_BYTES = 24_000;
 const MAX_REQUIRED_SKILL_CHARS = 16_000;
@@ -368,6 +374,10 @@ export interface CreateSkillsOptions {
   sharedHomeDir?: string;
   /** Optional home directory override for local discovery (used in tests). */
   homeDir?: string;
+  /** Optional override for built-in `resources/system-skills` source directory (used in tests). */
+  systemSkillsSourceDir?: string;
+  /** Optional OS platform override for testing platform-gated System Skills. */
+  platform?: NodeJS.Platform;
 }
 
 export function createSkills(store: Store, flows: Flows, options?: CreateSkillsOptions) {
@@ -378,6 +388,11 @@ export function createSkills(store: Store, flows: Flows, options?: CreateSkillsO
   const _fetchImpl = options?.fetchImpl ?? fetch;
   const watchEnabled = options?.watchEnabled !== false;
   const sharedHomeDir = options?.sharedHomeDir ?? defaultSharedHomeSkillsDir(options?.homeDir ?? homedir());
+  const materializedSystem = materializeSystemSkills({
+    dataRoot: options?.dataRoot,
+    sourceDir: options?.systemSkillsSourceDir,
+  });
+  const systemSkills: readonly MaterializedSystemSkill[] = materializedSystem?.skills ?? [];
   const watchers = new Map<string, FSWatcher>();
   const debounceTimers = new Map<string, ReturnType<typeof setTimeout>>();
   const startupTimers = new Map<string, ReturnType<typeof setTimeout>>();
@@ -418,8 +433,22 @@ export function createSkills(store: Store, flows: Flows, options?: CreateSkillsO
     return workspaceSkillsFor(executor).filter((entry) => !isOptedOut(executor, entry.id));
   }
 
-  function hasActiveSkillsFor(executor: ObjectRef): boolean {
+  function systemSkillsFor(executor?: ObjectRef): MaterializedSystemSkill[] {
+    return systemSkills.filter((entry) =>
+      isSystemSkillEligible(entry, { platform: options?.platform, executorKind: executor?.kind }),
+    );
+  }
+
+  function activeSystemSkillsFor(executor: ObjectRef): MaterializedSystemSkill[] {
+    return systemSkillsFor(executor).filter((entry) => !isOptedOut(executor, entry.id));
+  }
+
+  function hasActiveUserSkillsFor(executor: ObjectRef): boolean {
     return activeFor(executor).length > 0 || activeWorkspaceSkillsFor(executor).length > 0;
+  }
+
+  function hasActiveSkillsFor(executor: ObjectRef): boolean {
+    return hasActiveUserSkillsFor(executor) || activeSystemSkillsFor(executor).length > 0;
   }
 
   function isSharedHomeSyncEnabled(): boolean {
@@ -750,6 +779,22 @@ export function createSkills(store: Store, flows: Flows, options?: CreateSkillsO
       const executor = executorRef(input.executor);
       checkExecutor(store, executor);
       const requestedId = text(input.skillId ?? input.id, 'skillId', 200);
+      if (isSystemSkillId(requestedId)) {
+        const sysSkill = systemSkills.find((entry) => entry.id === requestedId);
+        if (!sysSkill) throw new HostError('SKILL_NOT_FOUND');
+        const optKey = skillOptOutKey(executor, sysSkill.id);
+        if (attaching) {
+          store.remove(optOutsTable, optKey);
+        } else {
+          store.put<SkillOptOut>(optOutsTable, {
+            id: optKey,
+            executor,
+            skillId: sysSkill.id,
+            disabledAt: Date.now(),
+          });
+        }
+        return { id: optKey, definitionVersion: undefined };
+      }
       if (isWorkspaceSkillId(requestedId)) {
         const wsSkill = workspaceSkillsFor(executor).find((entry) => entry.id === requestedId);
         if (!wsSkill) throw new HostError('SKILL_NOT_FOUND');
@@ -877,6 +922,31 @@ export function createSkills(store: Store, flows: Flows, options?: CreateSkillsO
         files: string[];
       }
     | undefined {
+    if (isSystemSkillId(skillId)) {
+      const sysSkill = systemSkills.find((entry) => entry.id === skillId);
+      if (!sysSkill) return undefined;
+      try {
+        const content = readBoundedFile(sysSkill.path, sysSkill.root, MAX_SKILL_BYTES);
+        if (!content.trim()) return undefined;
+        return {
+          id: sysSkill.id,
+          version: 1,
+          name: sysSkill.name,
+          ...(sysSkill.description ? { description: sysSkill.description } : {}),
+          path: sysSkill.path,
+          root: sysSkill.root,
+          origin: 'system',
+          sourceLabel: 'TideHand System',
+          enabled: true,
+          status: 'ready',
+          content,
+          files: sysSkill.files,
+        };
+      } catch {
+        return undefined;
+      }
+    }
+
     if (isWorkspaceSkillId(skillId)) {
       if (!executor) return undefined;
       const wsSkill = workspaceSkillsFor(executor).find((entry) => entry.id === skillId);
@@ -932,6 +1002,15 @@ export function createSkills(store: Store, flows: Flows, options?: CreateSkillsO
         .filter((row) => row.status !== 'removed')
         .map((skill) => formatSkillRow(skill, bindings, optOuts));
     },
+    'skills.listSystem': () => {
+      const optOuts = store.list<SkillOptOut>(optOutsTable);
+      return systemSkillsFor().map((entry) => ({
+        ...entry,
+        version: 1,
+        bindings: [],
+        optOuts: optOuts.filter((row) => row.skillId === entry.id).map((row) => row.executor),
+      }));
+    },
     'skills.listForExecutor': (input) => {
       const executor = executorRef(input.executor);
       checkExecutor(store, executor);
@@ -951,7 +1030,12 @@ export function createSkills(store: Store, flows: Flows, options?: CreateSkillsO
         readonly: true,
         active: !isOptedOut(executor, entry.id),
       }));
-      return { globalSkills, workspaceSkills };
+      const resolvedSystemSkills = systemSkillsFor(executor).map((entry) => ({
+        ...entry,
+        version: 1,
+        active: !isOptedOut(executor, entry.id),
+      }));
+      return { globalSkills, workspaceSkills, systemSkills: resolvedSystemSkills };
     },
     'skills.inspect': (input) => {
       const skillId = text(input.id ?? input.skillId, 'skillId', 200);
@@ -989,7 +1073,11 @@ export function createSkills(store: Store, flows: Flows, options?: CreateSkillsO
       };
     },
     'skills.exportToSharedHome': (input) => {
-      const skill = get(text(input.id ?? input.skillId, 'skillId', 200));
+      const requestedId = text(input.id ?? input.skillId, 'skillId', 200);
+      if (isSystemSkillId(requestedId)) {
+        throw new HostError('SYSTEM_SKILL_READ_ONLY', { skillId: requestedId });
+      }
+      const skill = get(requestedId);
       if (skill.status === 'removed') throw new HostError('SKILL_NOT_FOUND');
       const overwrite = input.overwrite === true;
       const slug = optionalText(input.slug, 'slug', 64) ?? slugifySkillName(basename(skill.root) || skill.name);
@@ -1323,9 +1411,15 @@ export function createSkills(store: Store, flows: Flows, options?: CreateSkillsO
         return saved;
       });
     },
-    'skills.refresh': (input) => store.transaction(() => refresh(change(input)).skill),
+    'skills.refresh': (input) => {
+      const requestedId = text(input.id ?? input.skillId, 'skillId', 200);
+      if (isSystemSkillId(requestedId)) throw new HostError('SYSTEM_SKILL_READ_ONLY', { skillId: requestedId });
+      return store.transaction(() => refresh(change(input)).skill);
+    },
     'skills.setEnabled': (input) =>
       store.transaction(() => {
+        const requestedId = text(input.id ?? input.skillId, 'skillId', 200);
+        if (isSystemSkillId(requestedId)) throw new HostError('SYSTEM_SKILL_READ_ONLY', { skillId: requestedId });
         const row = change(input);
         if (row.status === 'removed') throw new HostError('SKILL_NOT_FOUND');
         const enabled = bool(input.enabled, 'enabled');
@@ -1335,6 +1429,8 @@ export function createSkills(store: Store, flows: Flows, options?: CreateSkillsO
       }),
     'skills.remove': (input) =>
       store.transaction(() => {
+        const requestedId = text(input.id ?? input.skillId, 'skillId', 200);
+        if (isSystemSkillId(requestedId)) throw new HostError('SYSTEM_SKILL_READ_ONLY', { skillId: requestedId });
         const row = change(input);
         unwatchSkill(row.id);
         for (const opt of store.list<SkillOptOut>(optOutsTable)) {
@@ -1433,10 +1529,11 @@ export function createSkills(store: Store, flows: Flows, options?: CreateSkillsO
       });
     }
 
-    // Tier 1: All active workspace skills (listed first with [workspace] marker) and
-    // non-required enabled global skills are exposed via a compact catalog index;
+    // Tier 1: Built-in System Skills (`[system]`), workspace skills (`[workspace]`),
+    // and non-required enabled global skills are exposed via a compact deterministic catalog index;
     // models load full instructions via `read_skill({ skillId })` and companion files via `read_skill_file`.
-    // SEC-03: Never expose local or workspace skill catalog to non-owner principals.
+    // SEC-03: Never expose local, system, or workspace skill catalog to non-owner principals.
+    const systemCandidates = nonOwner ? [] : activeSystemSkillsFor(executor);
     const workspaceCandidates = nonOwner ? [] : activeWorkspaceSkillsFor(executor);
     const catalogCandidates = nonOwner
       ? []
@@ -1445,6 +1542,25 @@ export function createSkills(store: Store, flows: Flows, options?: CreateSkillsO
           .sort((a, b) => a.name.localeCompare(b.name));
     const catalogLines: string[] = [];
     let catalogBudget = MAX_SKILL_CATALOG_CHARS;
+
+    for (const sysSkill of systemCandidates) {
+      const desc = sysSkill.description?.trim();
+      const line = desc
+        ? `- [${sysSkill.id}] ${sysSkill.name} [system]: ${desc}`
+        : `- [${sysSkill.id}] ${sysSkill.name} [system]`;
+      if (line.length + 1 > catalogBudget) {
+        diagnostics.push({ id: sysSkill.id, reason: 'SKILL_CATALOG_LIMIT' });
+        continue;
+      }
+      catalogBudget -= line.length + 1;
+      catalogLines.push(line);
+      active.push({
+        id: sysSkill.id,
+        version: 1,
+        digest: sysSkill.contentDigest,
+        mode: 'catalog',
+      });
+    }
 
     for (const wsSkill of workspaceCandidates) {
       const desc = wsSkill.description?.trim();
@@ -1489,12 +1605,37 @@ export function createSkills(store: Store, flows: Flows, options?: CreateSkillsO
       });
     }
     if (catalogLines.length > 0) {
-      prepared.messages.splice(1, 0, {
-        role: 'system',
-        content:
-          'Available local Skills (enabled by default; call read_skill({ skillId }) when a task matches to load full instructions, and read_skill_file({ skillId, path }) for companion files):\n' +
-          catalogLines.join('\n'),
-      });
+      const catalogBlock =
+        'Available local Skills (enabled by default; call read_skill({ skillId }) when a task matches to load full instructions, and read_skill_file({ skillId, path }) for companion files; use tool_call if deferred):\n' +
+        catalogLines.join('\n');
+      const primarySystem = prepared.messages[0];
+      if (primarySystem && primarySystem.role === 'system' && typeof primarySystem.content === 'string') {
+        // Insert strictly BEFORE the Tier-3 volatile tail so KV prefix caching stays intact
+        // across turns and Flow runs without adding a second system message.
+        const volatileMarkers = [
+          '\nExecutor state:',
+          '\nFlow runtime state:',
+          '\nIsolated run output directory:',
+          '\nHost clock at run start:',
+          '\n<turn-context>',
+        ];
+        let insertAt = -1;
+        for (const marker of volatileMarkers) {
+          const idx = primarySystem.content.indexOf(marker);
+          if (idx !== -1 && (insertAt === -1 || idx < insertAt)) {
+            insertAt = idx;
+          }
+        }
+        primarySystem.content =
+          insertAt !== -1
+            ? `${primarySystem.content.slice(0, insertAt)}\n${catalogBlock}${primarySystem.content.slice(insertAt)}`
+            : `${primarySystem.content}\n${catalogBlock}`;
+      } else {
+        prepared.messages.splice(1, 0, {
+          role: 'system',
+          content: catalogBlock,
+        });
+      }
     }
 
     const skillBindingDigest = computeSkillBindingDigest(executor, prepared);
@@ -1560,8 +1701,11 @@ export function createSkills(store: Store, flows: Flows, options?: CreateSkillsO
     validatePrepared,
     readActiveSkillContent,
     resolveSkillForExecutor,
+    systemSkillsFor,
+    activeSystemSkillsFor,
     workspaceSkillsFor,
     activeWorkspaceSkillsFor,
+    hasActiveUserSkillsFor,
     hasActiveSkillsFor,
     reconcileSharedHomeSkills,
     close,

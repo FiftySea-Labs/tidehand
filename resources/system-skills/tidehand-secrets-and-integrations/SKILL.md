@@ -1,0 +1,23 @@
+---
+name: TideHand Secrets & Integrations
+description: Zero-touch encrypted Vault secret handoffs, authenticated HTTPS APIs, Vault shell env injection, public MCP setup, and IM channels.
+---
+
+# TideHand Secrets & Integrations
+
+Use this Skill whenever a task needs API keys, tokens, passwords, MCP server connections, or outbound external IM messages.
+
+## Zero-Touch Secret Discipline
+
+1. **NEVER ask for secrets in chat or `ask_user`**: passwords, API keys, bearer tokens, and private keys must never enter chat transcripts or memory.
+2. **Check Vault first**: call `vault_list` (via `tool_call`) to inspect already-saved encrypted Vault entry names (values are never returned to the model).
+3. **Collect missing secrets safely**: call `request_secret_handoff` with a descriptive entry name and explicit `allowedHosts` (when used with HTTPS REST APIs). The user saves the secret directly into TideHand's encrypted Vault without it ever passing through the LLM.
+4. **Consume secrets without echoing**:
+   - For HTTPS REST APIs (works across all runtimes): use `http_request` with `vaultHeaders` (host injects the secret in memory).
+   - For local CLI tools/scripts: use `run_shell` with `vaultEnv` (injected in memory, automatically redacted from stdout/stderr).
+
+## MCP Apps & External IM Channels
+
+- **Connect a new public HTTP(S) MCP server**: call `request_mcp_setup` to pre-fill the owner approval card instead of asking the user to manually copy JSON configs.
+- **Inspect or toggle existing MCP servers**: use `app_capabilities({ scope: "control", section: "mcp" })` and `app_settings_update({ section: "mcp", patch: ... })`, or guide owner-only edits via `open_settings_link({ scope: "settings", page: "mcp" })`.
+- **External IM channels** (Feishu, Telegram, WeChat, Slack, Discord): always call `channel_list_targets` before `channel_send_message`; guide channel onboarding via `open_settings_link({ scope: "settings", page: "channels" })`.
