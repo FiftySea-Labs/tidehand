@@ -18,6 +18,8 @@ interface VaultPublicEntry {
   name: string;
   scope: 'global' | 'mcp' | 'webhook' | 'ssh' | 'custom';
   description?: string;
+  allowedHosts?: string[];
+  allowedBotIds?: string[];
   maskedHint: string;
   createdAt: number;
   updatedAt: number;
@@ -101,7 +103,7 @@ export function PermissionSettings() {
   const vault = createHostQuery<VaultPublicEntry[]>('vault.list', localOnly, true);
   const targets = createExecutorDirectory();
   const [editor, setEditor] = createSignal<Grant | 'new'>();
-  const [vaultModalOpen, setVaultModalOpen] = createSignal(false);
+  const [vaultEditor, setVaultEditor] = createSignal<VaultPublicEntry | 'new'>();
   const [grantSearch, setGrantSearch] = createSignal('');
   const [expandedGroups, setExpandedGroups] = createSignal<ReadonlySet<string>>(new Set());
   const [manualToggleUsed, setManualToggleUsed] = createSignal(false);
@@ -397,7 +399,7 @@ export function PermissionSettings() {
         {/* Encrypted Vault section */}
         <header class="settings-section-head settings-subsection-head" data-setting-target="permissions.encryptedVault">
           <h3>{t('desktop.settingsGeneral.encryptedVault')}</h3>
-          <Action icon="plus" onClick={() => setVaultModalOpen(true)}>
+          <Action icon="plus" onClick={() => setVaultEditor('new')}>
             {t('desktop.settingsGeneral.addSecret')}
           </Action>
         </header>
@@ -419,14 +421,29 @@ export function PermissionSettings() {
                       <strong>{entry.name}</strong>
                       <span class="status-chip">{entry.scope}</span>
                       <span class="status-chip">{entry.maskedHint}</span>
+                      <Show when={entry.allowedHosts?.length}>
+                        <span class="status-chip">{entry.allowedHosts!.join(', ')}</span>
+                      </Show>
+                      <Show when={entry.allowedBotIds?.length}>
+                        <span class="status-chip">
+                          {entry.allowedBotIds!.length === 1
+                            ? targets.label({ kind: 'bot', id: entry.allowedBotIds![0]! })
+                            : t('desktop.settingsGeneral.vaultRestrictedBots', {
+                                count: entry.allowedBotIds!.length,
+                              })}
+                        </span>
+                      </Show>
                     </div>
-                    <CommandButton
-                      action="vault.delete"
-                      label={t('common.action.delete')}
-                      confirm={t('desktop.settingsGeneral.deleteVaultSecret', { name: entry.name })}
-                      input={() => ({ id: entry.id })}
-                      onSuccess={() => vault.refresh()}
-                    />
+                    <div class="perm-grant-actions">
+                      <Action onClick={() => setVaultEditor(entry)}>{t('common.action.edit')}</Action>
+                      <CommandButton
+                        action="vault.delete"
+                        label={t('common.action.delete')}
+                        confirm={t('desktop.settingsGeneral.deleteVaultSecret', { name: entry.name })}
+                        input={() => ({ id: entry.id })}
+                        onSuccess={() => vault.refresh()}
+                      />
+                    </div>
                   </div>
                   <Show when={entry.description}>
                     <p class="muted">{entry.description}</p>
@@ -447,46 +464,127 @@ export function PermissionSettings() {
           />
         )}
       </Show>
-      <Show when={vaultModalOpen()}>
-        <VaultEntryModal
-          onSaved={() => {
-            setVaultModalOpen(false);
-            vault.refresh();
-          }}
-          onClose={() => setVaultModalOpen(false)}
-        />
+      <Show when={vaultEditor()} keyed>
+        {(entry) => (
+          <VaultEntryModal
+            entry={entry === 'new' ? undefined : entry}
+            targets={targets}
+            onSaved={() => {
+              setVaultEditor(undefined);
+              vault.refresh();
+            }}
+            onClose={() => setVaultEditor(undefined)}
+          />
+        )}
       </Show>
     </>
   );
 }
 
-function VaultEntryModal(props: { onSaved: () => void; onClose: () => void }) {
+function parseHostsInput(raw: string): string[] {
+  return raw
+    .split(/[\s,]+/u)
+    .map((item) => item.trim())
+    .filter(Boolean);
+}
+
+function VaultEntryModal(props: {
+  entry?: VaultPublicEntry;
+  targets: ReturnType<typeof createExecutorDirectory>;
+  onSaved: () => void;
+  onClose: () => void;
+}) {
   const { t } = usePreferences();
-  const [name, setName] = createSignal('');
-  const [scope, setScope] = createSignal<VaultPublicEntry['scope']>('global');
+  const isEditing = () => Boolean(props.entry);
+  const [name, setName] = createSignal(props.entry?.name ?? '');
+  const [scope, setScope] = createSignal<VaultPublicEntry['scope']>(props.entry?.scope ?? 'global');
   const [value, setValue] = createSignal('');
-  const [description, setDescription] = createSignal('');
+  const [description, setDescription] = createSignal(props.entry?.description ?? '');
+  const [allowedHostsRaw, setAllowedHostsRaw] = createSignal((props.entry?.allowedHosts ?? []).join(', '));
+  const initialBotAccess = () => {
+    const ids = props.entry?.allowedBotIds;
+    if (!ids || ids.length === 0) return '';
+    return ids.length === 1 ? ids[0]! : '__preserve_multi__';
+  };
+  const [botAccess, setBotAccess] = createSignal(initialBotAccess());
+  const botAccessOptions = createMemo(() => {
+    const bots = props.targets
+      .items()
+      .filter((item) => item.kind === 'bot' && (!item.archived || item.id === botAccess()));
+    const options: Array<{ value: string; label: string }> = [
+      { value: '', label: t('desktop.settingsGeneral.vaultAllBots') },
+    ];
+    if (props.entry?.allowedBotIds && props.entry.allowedBotIds.length > 1) {
+      options.push({
+        value: '__preserve_multi__',
+        label: t('desktop.settingsGeneral.vaultRestrictedBots', { count: props.entry.allowedBotIds.length }),
+      });
+    }
+    for (const bot of bots) {
+      options.push({ value: bot.id, label: bot.name });
+    }
+    const singleBoundBotId =
+      props.entry?.allowedBotIds && props.entry.allowedBotIds.length === 1 ? props.entry.allowedBotIds[0] : undefined;
+    if (singleBoundBotId && !options.some((opt) => opt.value === singleBoundBotId)) {
+      options.push({
+        value: singleBoundBotId,
+        label: t('desktop.settingsGeneral.vaultDeletedBot', { id: singleBoundBotId.slice(0, 8) }),
+      });
+    }
+    return options;
+  });
+
+  const resolvedAllowedBotIds = (): string[] => {
+    const picked = botAccess();
+    if (!picked) return [];
+    if (picked === '__preserve_multi__') return props.entry?.allowedBotIds ?? [];
+    return [picked];
+  };
+
   return (
-    <Modal title={t('desktop.settingsGeneral.addVaultSecret')} onClose={props.onClose}>
+    <Modal
+      title={isEditing() ? t('desktop.settingsGeneral.editVaultSecret') : t('desktop.settingsGeneral.addVaultSecret')}
+      onClose={props.onClose}
+    >
       <LiveForm
-        disabled={!name().trim() || !value()}
-        onSubmit={() =>
-          invoke('vault.set', {
+        disabled={!name().trim() || (!isEditing() && !value())}
+        onSubmit={() => {
+          const allowedHosts = parseHostsInput(allowedHostsRaw());
+          const allowedBotIds = resolvedAllowedBotIds();
+          if (isEditing() && !value()) {
+            return invoke('vault.updateMeta', {
+              id: props.entry!.id,
+              scope: scope(),
+              description: description().trim(),
+              allowedHosts,
+              allowedBotIds,
+            });
+          }
+          return invoke('vault.set', {
             name: name().trim(),
             scope: scope(),
             value: value(),
-            description: description().trim() || undefined,
-          })
-        }
+            description: description().trim(),
+            allowedHosts,
+            allowedBotIds,
+          });
+        }}
         onSuccess={props.onSaved}
       >
-        <Field
-          label={t('desktop.settingsGeneral.secretName')}
-          required
-          value={name()}
-          onInput={setName}
-          placeholder="GITHUB_TOKEN"
-        />
+        <Show
+          when={!isEditing()}
+          fallback={
+            <Field label={t('desktop.settingsGeneral.secretName')} value={name()} onInput={() => {}} disabled />
+          }
+        >
+          <Field
+            label={t('desktop.settingsGeneral.secretName')}
+            required
+            value={name()}
+            onInput={setName}
+            placeholder="GITHUB_TOKEN"
+          />
+        </Show>
         <SelectField
           label={t('desktop.settingsGeneral.scope')}
           value={scope()}
@@ -500,11 +598,27 @@ function VaultEntryModal(props: { onSaved: () => void; onClose: () => void }) {
           ]}
         />
         <Field
-          label={t('desktop.settingsGeneral.secretValue')}
+          label={
+            isEditing()
+              ? t('desktop.settingsGeneral.vaultRotateValueOptional')
+              : t('desktop.settingsGeneral.secretValue')
+          }
           type="password"
-          required
+          required={!isEditing()}
           value={value()}
           onInput={setValue}
+        />
+        <Field
+          label={t('desktop.settingsGeneral.vaultAllowedHosts')}
+          value={allowedHostsRaw()}
+          onInput={setAllowedHostsRaw}
+          placeholder={t('desktop.settingsGeneral.vaultAllowedHostsPlaceholder')}
+        />
+        <SelectField
+          label={t('desktop.settingsGeneral.vaultBotAccess')}
+          value={botAccess()}
+          onChange={setBotAccess}
+          items={botAccessOptions()}
         />
         <Field
           label={t('desktop.settingsGeneral.descriptionOptional')}

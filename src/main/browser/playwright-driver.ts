@@ -1520,7 +1520,7 @@ export function createPlaywrightBrowserDriver(options: {
           if (!ctx.resolveVaultSecret) {
             throw new HostError('VAULT_ENTRY_NOT_FOUND', { name: vaultName });
           }
-          const secret = await ctx.resolveVaultSecret(vaultName);
+          const secret = await ctx.resolveVaultSecret(vaultName, currentUrl);
           if (!secret) {
             throw new HostError('VAULT_ENTRY_NOT_FOUND', { name: vaultName });
           }

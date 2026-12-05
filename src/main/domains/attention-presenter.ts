@@ -167,6 +167,18 @@ function mapReasonCode(code: string | undefined, chatType?: string): LocalizedTe
       );
     case 'SHELL_NETWORK_ACCESS_REVIEW':
       return loc('attention.reason.shellNetwork', 'Requests external network access during command execution.');
+    case 'SHELL_VAULT_ENV_REVIEW':
+      return loc(
+        'attention.reason.shellVaultEnv',
+        'Injects encrypted Vault credentials into the command environment (in-memory only).',
+      );
+    case 'VAULT_HTTP_INJECTION_REVIEW':
+      return loc(
+        'attention.reason.vaultHttpInjection',
+        'Injects encrypted Vault credentials into HTTPS request headers for this target host.',
+      );
+    case 'HTTP_MUTATING_REQUEST_REVIEW':
+      return loc('attention.reason.httpMutatingRequest', 'Sends a write/mutating HTTP request to an external API.');
     case 'SHELL_UNSANDBOXED_REVIEW':
       return loc('attention.reason.shellUnsandboxed', 'Runs outside workspace sandbox isolation.');
     case 'GROUP_CHAT_MUTATION_APPROVAL':
@@ -523,6 +535,19 @@ export function buildAttentionPresentation(
     if (allowNetwork && reasonCode !== 'SHELL_NETWORK_ACCESS_REVIEW') {
       pushReason(mapReasonCode('SHELL_NETWORK_ACCESS_REVIEW'));
     }
+    const vaultEnvNames = Array.isArray(details.vaultEnv)
+      ? details.vaultEnv.filter((item): item is string => typeof item === 'string' && Boolean(item.trim()))
+      : [];
+    if (vaultEnvNames.length > 0) {
+      if (reasonCode !== 'SHELL_VAULT_ENV_REVIEW') {
+        pushReason(mapReasonCode('SHELL_VAULT_ENV_REVIEW'));
+      }
+      pushReason(
+        loc('attention.reason.vaultCredentialsList', 'Vault credentials: {names}', {
+          names: vaultEnvNames.join(', '),
+        }),
+      );
+    }
     if (Array.isArray(details.shellReasons)) {
       for (const r of details.shellReasons.slice(0, 2)) {
         if (typeof r === 'string' && r.trim()) {
@@ -540,6 +565,60 @@ export function buildAttentionPresentation(
       allowNetwork,
     };
     notificationBodyFallback = cwd ? `${displayCmd.slice(0, 90)} · ${cwd}` : displayCmd.slice(0, 110);
+  } else if (rawType === 'controlled_http' || toolName === 'http_request') {
+    category = 'generic';
+    icon = 'globe';
+    const method = (asString(details.method) ?? asString(args?.method) ?? 'GET').toUpperCase();
+    const url = asString(details.url) ?? asString(args?.url);
+    const host = asString(details.host) ?? parseUrlParts(url).domain;
+    const vaultNames = Array.isArray(details.vaultNames)
+      ? details.vaultNames.filter((item): item is string => typeof item === 'string' && Boolean(item.trim()))
+      : [];
+    const vaultHeaders = Array.isArray(details.vaultHeaders)
+      ? details.vaultHeaders.filter(
+          (item): item is { header: string; vaultName: string } =>
+            Boolean(item) &&
+            typeof item === 'object' &&
+            typeof (item as Record<string, unknown>).header === 'string' &&
+            typeof (item as Record<string, unknown>).vaultName === 'string',
+        )
+      : [];
+    const bodyPreview = asString(details.bodyPreview) ?? asString(args?.bodyPreview);
+    intentTitle =
+      vaultNames.length > 0
+        ? loc('attention.intent.httpRequestVault', 'Send authenticated HTTPS request')
+        : loc('attention.intent.httpRequest', 'Send HTTP request');
+    targetLabel = host ? `${method} ${host}` : method;
+    const rows: Array<{ label: LocalizedText; value: string; mono?: boolean }> = [];
+    if (url) {
+      rows.push({ label: loc('attention.ui.kvTarget', 'Target'), value: `${method} ${url}`, mono: true });
+    }
+    if (vaultHeaders.length > 0) {
+      rows.push({
+        label: loc('attention.ui.vaultCredentials', 'Vault credentials'),
+        value: vaultHeaders.map((item) => `${item.header} ← ${item.vaultName}`).join(', '),
+        mono: true,
+      });
+    } else if (vaultNames.length > 0) {
+      rows.push({
+        label: loc('attention.ui.vaultCredentials', 'Vault credentials'),
+        value: vaultNames.join(', '),
+        mono: true,
+      });
+    }
+    if (bodyPreview) {
+      rows.push({
+        label: loc('attention.ui.requestBody', 'Request body'),
+        value: bodyPreview.length > 240 ? `${bodyPreview.slice(0, 240)}…` : bodyPreview,
+        mono: true,
+      });
+    }
+    preview = { kind: 'key_value', rows };
+    notificationBodyFallback = host
+      ? vaultNames.length > 0
+        ? `${method} ${host} · ${vaultNames.join(', ')}`
+        : `${method} ${host}`
+      : intentTitle.fallback;
   } else if (
     toolName === 'write_file' ||
     toolName === 'edit_file' ||
@@ -800,10 +879,31 @@ export function buildAttentionPresentation(
     const vaultName = asString(details.vaultName) ?? 'VAULT_SECRET';
     const scope = asString(details.scope);
     const note = asString(details.question);
+    const allowedHosts = Array.isArray(details.allowedHosts)
+      ? details.allowedHosts.filter((item): item is string => typeof item === 'string' && Boolean(item.trim()))
+      : [];
+    const botScope = asString(details.botScope);
     targetLabel = vaultName;
+    const rows: Array<{ label: LocalizedText; value: string; mono?: boolean }> = [];
+    if (scope) {
+      rows.push({ label: loc('attention.ui.kvTarget', 'Target'), value: `${vaultName} · ${scope}` });
+    }
+    if (allowedHosts.length > 0) {
+      rows.push({
+        label: loc('attention.ui.allowedHosts', 'Allowed hosts'),
+        value: allowedHosts.join(', '),
+        mono: true,
+      });
+    }
+    if (botScope === 'current') {
+      rows.push({
+        label: loc('attention.ui.accessScope', 'Access'),
+        value: loc('attention.ui.currentBotOnly', 'Current BOT only').fallback,
+      });
+    }
     preview = {
       kind: 'key_value',
-      rows: scope ? [{ label: loc('attention.ui.kvTarget', 'Target'), value: `${vaultName} · ${scope}` }] : [],
+      rows,
       note,
     };
     allowOnceLabel = loc('attention.ui.saveToVault', 'Save to vault');

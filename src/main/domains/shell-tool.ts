@@ -11,27 +11,58 @@ import { assessShellCommand, type ShellRiskAssessment } from './shell-guard';
 import { within } from './skills';
 import { defineBuiltinTool, parseToolArguments, type BuiltinToolSpec } from './tool-registry';
 import { isExternalGroupChannel, isNonOwnerRun, isTrustedOwnerBypass } from './trusted-policy';
+import type { Vault } from './vault';
+import { redactVaultSecrets, type RedactableVaultSecret } from './vault-redactor';
 import { resolveExecutorWorkspace } from './workspace-tools';
 
 const DEFAULT_SHELL_TIMEOUT_MS = 30_000;
 const MAX_SHELL_TIMEOUT_MS = 120_000;
 const MAX_STREAM_BYTES = 32 * 1024;
-const SECRET_OUTPUT_PATTERN =
-  /\b(?:sk-[a-zA-Z0-9_-]{16,}|gh[pousr]_[a-zA-Z0-9]{20,}|xox[baprs]-[a-zA-Z0-9-]{10,}|AIza[0-9A-Za-z_-]{20,}|Bearer\s+[a-zA-Z0-9._-]{16,})\b/g;
+const SAFE_ENV_VAR_NAME_RE = /^[A-Za-z_][A-Za-z0-9_]{1,95}$/;
+const RESERVED_SHELL_ENV_NAMES = new Set([
+  'PATH',
+  'HOME',
+  'TMPDIR',
+  'PWD',
+  'SHELL',
+  'IFS',
+  'ENV',
+  'BASH_ENV',
+  'ZDOTDIR',
+  'CDPATH',
+  'GLOBIGNORE',
+  'NODE_OPTIONS',
+  'HTTP_PROXY',
+  'HTTPS_PROXY',
+  'ALL_PROXY',
+  'NO_PROXY',
+  'LANG',
+  'LC_ALL',
+  'TERM',
+  'CI',
+  'NO_COLOR',
+]);
+const RESERVED_SHELL_ENV_PREFIXES = ['LD_', 'DYLD_', 'PYTHON', 'PERL', 'RUBY', 'NODE_'] as const;
+
+function isReservedShellEnvName(name: string): boolean {
+  const upper = name.toUpperCase();
+  if (RESERVED_SHELL_ENV_NAMES.has(upper)) return true;
+  return RESERVED_SHELL_ENV_PREFIXES.some((prefix) => upper.startsWith(prefix));
+}
 
 export const runShellSchema = z.strictObject({
-  command: z.string().trim().min(1).max(4000).describe('Shell command in workspace.'),
-  cwd: z.string().trim().min(1).max(4096).optional().describe('Relative subdir.'),
+  command: z.string().trim().min(1).max(4000).describe('Shell command.'),
+  cwd: z.string().trim().min(1).max(4096).optional().describe('Subdir.'),
   timeoutMs: z.number().int().min(1000).max(MAX_SHELL_TIMEOUT_MS).optional().describe('Timeout ms.'),
-  allowNetwork: z.boolean().optional().describe('Allow network (default false).'),
+  allowNetwork: z.boolean().optional().describe('Allow network.'),
+  vaultEnv: z.array(z.string()).optional().describe('Vault env keys.'),
 });
 
 export const RUN_SHELL_SPEC: BuiltinToolSpec = defineBuiltinTool({
   name: 'run_shell',
   domain: 'workspace',
-  description: 'Run sandboxed shell command in workspace.',
-  guidance:
-    'Use for running builds, tests, git inspection, or workspace scripts. Prefer dedicated workspace read/write tools for simple file I/O.',
+  description: 'Run sandboxed workspace shell command.',
+  guidance: 'Use for builds, tests, git, or scripts; pass Vault keys via vaultEnv.',
   schema: runShellSchema,
   annotations: {
     readOnlyHint: false,
@@ -49,11 +80,12 @@ export interface ShellApprovalRequest {
   sandboxed: boolean;
   sandboxEngine: 'macos-seatbelt' | 'none';
   allowNetwork: boolean;
+  vaultEnv: string[];
   assessment: ShellRiskAssessment;
 }
 
-function redactShellOutput(text: string): string {
-  return text.replace(SECRET_OUTPUT_PATTERN, '[REDACTED]');
+function redactShellOutput(text: string, secrets?: readonly RedactableVaultSecret[]): string {
+  return redactVaultSecrets(text, secrets);
 }
 
 function buildSanitizedEnv(workspacePath: string): NodeJS.ProcessEnv {
@@ -140,6 +172,7 @@ export async function executeRunShell(
   approveShell: (req: ShellApprovalRequest) => Promise<void>,
   principalPolicy?: PrincipalAclPolicy,
   dataRoot?: string,
+  vault?: Vault,
 ): Promise<Data> {
   // SEC-03: Non-owner principals (remote members or non-owner IM DMs) may never execute host shell commands.
   const nonOwner = isNonOwnerRun(execution.run, principalPolicy);
@@ -180,7 +213,41 @@ export async function executeRunShell(
 
   const isGroupChannel = isExternalGroupChannel(execution.run);
   const trustedOwnerBypass = isTrustedOwnerBypass(ws.policy, { isGroupChannel, nonOwnerRun: nonOwner });
-  // Under owner `trusted` mode, allow regular and networked shell commands without confirmation,
+
+  const rawVaultEnv = (parsed.vaultEnv ?? []).map((item) => item.trim());
+  if (rawVaultEnv.length > 16) {
+    throw new HostError('INVALID_FIELD', { field: 'vaultEnv', reason: 'At most 16 Vault env keys are allowed.' });
+  }
+  const requestedVaultEnv = [...new Set(rawVaultEnv)];
+  const resolvedVaultSecrets: RedactableVaultSecret[] = [];
+  const injectedEnv: Record<string, string> = {};
+  if (requestedVaultEnv.length > 0) {
+    if (isGroupChannel || nonOwner) {
+      throw new HostError('VAULT_ACCESS_DENIED', {
+        reason: 'Vault environment injection is unavailable in non-owner or external group runs.',
+      });
+    }
+    if (!vault) {
+      throw new HostError('VAULT_SECRET_STORE_UNAVAILABLE');
+    }
+    for (const envName of requestedVaultEnv) {
+      if (!SAFE_ENV_VAR_NAME_RE.test(envName) || isReservedShellEnvName(envName)) {
+        throw new HostError('INVALID_FIELD', {
+          field: 'vaultEnv',
+          reason: `Vault entry "${envName}" is not permitted as a shell environment variable name.`,
+        });
+      }
+      const resolved = await vault.resolveForExecution({
+        name: envName,
+        purpose: 'shell',
+        executor: execution.run.request.executor,
+      });
+      injectedEnv[envName] = resolved.value;
+      resolvedVaultSecrets.push({ name: envName, value: resolved.value });
+    }
+  }
+
+  // Under owner `trusted` mode, allow regular, networked, and Vault-injected shell commands without confirmation,
   // preserving only the narrow catastrophic system-command floor and SEC-03 group/non-owner isolation.
   const mustApprove = isGroupChannel
     ? true
@@ -188,6 +255,7 @@ export async function executeRunShell(
       ? assessment.catastrophic
       : assessment.risk === 'dangerous_blocked' ||
         allowNetwork ||
+        requestedVaultEnv.length > 0 ||
         !plan.sandboxed ||
         (assessment.risk === 'safe_readonly' ? ws.policy === 'ask' : ws.policy !== 'trusted');
 
@@ -198,6 +266,7 @@ export async function executeRunShell(
       sandboxed: plan.sandboxed,
       sandboxEngine: plan.engine,
       allowNetwork,
+      vaultEnv: requestedVaultEnv,
       assessment,
     });
   }
@@ -207,7 +276,7 @@ export async function executeRunShell(
   return new Promise<Data>((resolvePromise, rejectPromise) => {
     const child = spawn(plan.command, plan.args, {
       cwd: realCwd,
-      env: buildSanitizedEnv(realCwd),
+      env: { ...buildSanitizedEnv(realCwd), ...injectedEnv },
       stdio: ['ignore', 'pipe', 'pipe'],
       detached: process.platform !== 'win32',
     });
@@ -309,8 +378,8 @@ export async function executeRunShell(
         rejectPromise(new HostError('RUN_CANCELLED'));
         return;
       }
-      const stdout = redactShellOutput(Buffer.concat(stdoutChunks).toString('utf8'));
-      const stderr = redactShellOutput(Buffer.concat(stderrChunks).toString('utf8'));
+      const stdout = redactShellOutput(Buffer.concat(stdoutChunks).toString('utf8'), resolvedVaultSecrets);
+      const stderr = redactShellOutput(Buffer.concat(stderrChunks).toString('utf8'), resolvedVaultSecrets);
       resolvePromise({
         ok: !timedOut && code === 0,
         exitCode: code,
@@ -323,6 +392,7 @@ export async function executeRunShell(
         stdout,
         stderr,
         truncated,
+        ...(requestedVaultEnv.length > 0 ? { vaultEnv: requestedVaultEnv } : {}),
       });
     });
   });

@@ -385,6 +385,8 @@ export interface GuardedFetchOptions {
   requireHttps?: boolean;
   allowProxyFakeIp?: boolean;
   proxyResolver?: (url: string) => Promise<string>;
+  /** Additional header names (case-insensitive) to strip on any cross-origin redirect. */
+  extraSensitiveHeaders?: readonly string[];
   fetchImpl?: typeof fetch;
   lookupImpl?: DnsLookupFn;
 }
@@ -393,11 +395,15 @@ const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
 const SENSITIVE_REDIRECT_HEADERS = new Set(['authorization', 'proxy-authorization', 'cookie']);
 const NATIVE_FETCH = globalThis.fetch;
 
-function stripSensitiveHeaders(headers: Record<string, string> | undefined): Record<string, string> | undefined {
+function stripSensitiveHeaders(
+  headers: Record<string, string> | undefined,
+  extraSensitive?: ReadonlySet<string>,
+): Record<string, string> | undefined {
   if (!headers) return undefined;
   const cleaned: Record<string, string> = {};
   for (const [k, v] of Object.entries(headers)) {
-    if (SENSITIVE_REDIRECT_HEADERS.has(k.toLowerCase())) continue;
+    const lower = k.toLowerCase();
+    if (SENSITIVE_REDIRECT_HEADERS.has(lower) || extraSensitive?.has(lower)) continue;
     cleaned[k] = v;
   }
   return cleaned;
@@ -524,6 +530,10 @@ export async function guardedFetch(
   let method = options.method ?? 'GET';
   let body = options.body;
   let headers = options.headers ? { ...options.headers } : undefined;
+  const extraSensitive =
+    options.extraSensitiveHeaders && options.extraSensitiveHeaders.length > 0
+      ? new Set(options.extraSensitiveHeaders.map((name) => name.toLowerCase()))
+      : undefined;
 
   const combinedSignal = options.signal
     ? AbortSignal.any([options.signal, AbortSignal.timeout(timeoutMs)])
@@ -586,7 +596,7 @@ export async function guardedFetch(
       }
       const nextUrl = new URL(location, href);
       if (nextUrl.origin !== validated.url.origin) {
-        headers = stripSensitiveHeaders(headers);
+        headers = stripSensitiveHeaders(headers, extraSensitive);
       }
       currentUrl = nextUrl.href;
       if (response.status === 303 || ((response.status === 301 || response.status === 302) && method === 'POST')) {
