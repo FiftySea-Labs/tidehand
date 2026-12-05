@@ -1,5 +1,5 @@
 import type { HostErrorDetails } from '@tidehand/i18n';
-import { createSignal, Show } from 'solid-js';
+import { createEffect, createMemo, createSignal, Show } from 'solid-js';
 import type { Run } from '../../../../shared/host';
 import { href } from '../../../app/navigation';
 import { useI18n } from '../../../i18n/preferences';
@@ -40,6 +40,13 @@ export function RunFailureDiagnosis(props: {
   const { t, formatError } = useI18n();
   const [copiedRef, setCopiedRef] = createSignal(false);
   const [rawOpen, setRawOpen] = createSignal(false);
+  const runId = createMemo(() => props.run.id);
+
+  createEffect(runId, (nextRunId, prevRunId) => {
+    if (nextRunId === prevRunId) return;
+    setCopiedRef(false);
+    setRawOpen(false);
+  });
 
   const formatted = () => formatError(props.run.error, props.run.errorDetail as HostErrorDetails | undefined);
 

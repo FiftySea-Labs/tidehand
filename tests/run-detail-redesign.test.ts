@@ -430,3 +430,202 @@ test('projectRemoteResult bounds RunStep inputPreview and outputPreview in runs.
   ok(step?.inputPreview && step.inputPreview.length <= 1_025 && step.inputPreview.endsWith('…'));
   ok(step?.outputPreview && step.outputPreview.length <= 1_025 && step.outputPreview.endsWith('…'));
 });
+
+test('run detail components memoize run.id and key live step lists to preserve expansions during streaming', () => {
+  const root = resolve(import.meta.dirname, '..');
+  const timeline = readFileSync(
+    resolve(root, 'src/renderer/shared/execution/run-detail/RunExecutionTimeline.tsx'),
+    'utf8',
+  );
+  const canvas = readFileSync(resolve(root, 'src/renderer/shared/execution/run-detail/RunDetailCanvas.tsx'), 'utf8');
+  const diagnosis = readFileSync(
+    resolve(root, 'src/renderer/shared/execution/run-detail/RunFailureDiagnosis.tsx'),
+    'utf8',
+  );
+  const desktopRuns = readFileSync(resolve(root, 'src/renderer/features/operations/DesktopRuns.tsx'), 'utf8');
+  const flowRunList = readFileSync(resolve(root, 'src/renderer/features/flows/FlowRunList.tsx'), 'utf8');
+  const flowPage = readFileSync(resolve(root, 'src/renderer/features/flows/FlowPage.tsx'), 'utf8');
+  const auditDrawer = readFileSync(
+    resolve(root, 'src/renderer/shared/execution/run-detail/RunAuditDrawer.tsx'),
+    'utf8',
+  );
+
+  for (const [name, src] of [
+    ['RunExecutionTimeline', timeline],
+    ['RunDetailCanvas', canvas],
+    ['RunFailureDiagnosis', diagnosis],
+  ] as const) {
+    ok(
+      src.includes('const runId = createMemo(() => props.run.id)'),
+      `${name} must memoize props.run.id before passing it to createEffect`,
+    );
+    ok(
+      !/createEffect\(\s*\(\)\s*=>\s*props\.run\.id/.test(src),
+      `${name} must not pass an unmemoized () => props.run.id getter directly to createEffect`,
+    );
+    ok(
+      src.includes('createEffect(runId, (nextRunId, prevRunId) =>'),
+      `${name} must guard run-switch reset effects with memoized runId`,
+    );
+  }
+
+  ok(
+    timeline.includes('<For each={unifiedToolSteps()} keyed={(step) => step.id}>'),
+    'RunExecutionTimeline tool steps must use keyed <For> to avoid DOM teardown on live step updates',
+  );
+  ok(
+    timeline.includes('<For each={declared()} keyed={(item) => item.id}>'),
+    'RunExecutionTimeline declared steps must use keyed <For>',
+  );
+  ok(
+    timeline.includes('<For each={childRuns()} keyed={(child) => child.id}>'),
+    'RunExecutionTimeline child runs must use keyed <For>',
+  );
+  ok(
+    desktopRuns.includes('<For each={visible()} keyed={(run) => run.id}>'),
+    'DesktopRuns rail list must use keyed <For> to keep rows stable during streaming',
+  );
+  ok(
+    flowRunList.includes('<For each={filtered()} keyed={(item) => item.id}>'),
+    'FlowRunList rail list must use keyed <For> to keep rows stable during streaming',
+  );
+  ok(
+    flowPage.includes('const targetRunId = createMemo(() => activeRunId() ?? history.data()?.[0]?.id)'),
+    'FlowPage must memoize targetRunId to prevent redundant runs.get refetches on history refreshes',
+  );
+  ok(
+    canvas.includes('sessionKey: runId') &&
+      canvas.includes('getDocumentId: runId') &&
+      canvas.includes('const isActive = createMemo(() => activeRunStatuses.has(props.run.status))'),
+    'RunDetailCanvas reading guide and isActive must consume memoized runId/status signals',
+  );
+  ok(
+    canvas.includes("createHostQuery<Artifact[]>('artifacts.list', () => ({ runId: runId() }), true)") &&
+      canvas.includes('() => (remote.isRemote() ? undefined : { runId: runId() })') &&
+      canvas.includes("createHostQuery<ChildRunSummary[]>('runs.children', () => ({ runId: runId() }), true)") &&
+      canvas.includes('() => (remote.isRemote() ? undefined : { runId: runId(), limit: 100 })'),
+    'RunDetailCanvas secondary host queries should reference memoized runId() instead of raw props.run.id',
+  );
+  ok(
+    auditDrawer.includes('setInputsOpen(false)') && auditDrawer.includes('setEventsOpen(false)'),
+    'RunAuditDrawer must reset sub-disclosure state when switching runs',
+  );
+});
+
+test('delayed failed-step hydration auto-expands once without overriding user toggles', async () => {
+  const { createEffect, createMemo, createRoot, createSignal, flush } = await import('@solidjs/signals');
+
+  createRoot((dispose) => {
+    const [run, setRun] = createSignal<{
+      id: string;
+      status: string;
+      steps?: Array<{ id: string; status: string }>;
+    }>({ id: 'run-remote-fail', status: 'failed' });
+    const [expandedKeys, setExpandedKeys] = createSignal<Record<string, boolean>>({});
+    let autoExpandedFailed = false;
+    let hasManualToggle = false;
+
+    const runId = createMemo(() => run().id);
+    createEffect(runId, (nextRunId, prevRunId) => {
+      if (nextRunId === prevRunId) return;
+      autoExpandedFailed = false;
+      hasManualToggle = false;
+      setExpandedKeys({});
+    });
+
+    createEffect(
+      () => {
+        if (run().status !== 'failed') return undefined;
+        const failedStep = (run().steps ?? []).find((s) => s.status === 'failed' || s.status === 'unknown');
+        return {
+          runId: runId(),
+          stepKey: failedStep ? `step:${failedStep.id}` : undefined,
+        };
+      },
+      (failed) => {
+        if (!failed || autoExpandedFailed || hasManualToggle || !failed.stepKey) return;
+        autoExpandedFailed = true;
+        setExpandedKeys((prev) => ({ ...prev, [failed.stepKey!]: true }));
+      },
+    );
+
+    // 1. Remote list summary arrives first without `steps`.
+    flush();
+    equal(expandedKeys()['step:s-fail'], undefined);
+
+    // 2. Authoritative `runs.get` arrives with full steps -> auto-expands first failed step once.
+    setRun({ id: 'run-remote-fail', status: 'failed', steps: [{ id: 's-fail', status: 'failed' }] });
+    flush();
+    equal(expandedKeys()['step:s-fail'], true);
+
+    // 3. User manually collapses it -> subsequent refreshes must NOT re-expand it.
+    hasManualToggle = true;
+    setExpandedKeys({ 'step:s-fail': false });
+    flush();
+    setRun({ id: 'run-remote-fail', status: 'failed', steps: [{ id: 's-fail', status: 'failed' }] });
+    flush();
+    equal(expandedKeys()['step:s-fail'], false);
+
+    // 4. Live run where user already interacted transitions running -> failed: manual choice is preserved.
+    setRun({ id: 'run-live-to-fail', status: 'running', steps: [{ id: 's-1', status: 'confirmed' }] });
+    flush();
+    hasManualToggle = true;
+    setExpandedKeys({ 'step:s-1': true });
+    flush();
+    setRun({
+      id: 'run-live-to-fail',
+      status: 'failed',
+      steps: [
+        { id: 's-1', status: 'confirmed' },
+        { id: 's-2', status: 'failed' },
+      ],
+    });
+    flush();
+    equal(expandedKeys()['step:s-1'], true);
+    equal(expandedKeys()['step:s-2'], undefined);
+
+    dispose();
+  });
+});
+
+test('memoized runId effect preserves step expansion across streaming updates and resets on run switch', async () => {
+  const { createEffect, createMemo, createRoot, createSignal, flush } = await import('@solidjs/signals');
+
+  createRoot((dispose) => {
+    const [run, setRun] = createSignal({ id: 'run-live-1', status: 'running', text: 'tick 0' });
+    const [expandedKeys, setExpandedKeys] = createSignal<Record<string, boolean>>({});
+    let resetCount = 0;
+
+    const runId = createMemo(() => run().id);
+    createEffect(runId, (nextRunId, prevRunId) => {
+      if (nextRunId === prevRunId) return;
+      resetCount += 1;
+      setExpandedKeys({});
+    });
+
+    flush();
+    equal(resetCount, 1);
+
+    // User expands a tool step while the run is actively streaming.
+    setExpandedKeys({ 'step:tool-2': true });
+    flush();
+    equal(expandedKeys()['step:tool-2'], true);
+
+    // Subsequent streaming updates produce new Run objects with the same id.
+    setRun({ id: 'run-live-1', status: 'running', text: 'tick 1' });
+    flush();
+    setRun({ id: 'run-live-1', status: 'running', text: 'tick 2' });
+    flush();
+
+    equal(resetCount, 1, 'same-run streaming deltas must not re-fire run-switch reset effect');
+    equal(expandedKeys()['step:tool-2'], true, 'expanded tool step must remain open across streaming updates');
+
+    // Switching to another run must reset local disclosure state.
+    setRun({ id: 'run-other-2', status: 'succeeded', text: 'done' });
+    flush();
+    equal(resetCount, 2);
+    equal(expandedKeys()['step:tool-2'], undefined);
+
+    dispose();
+  });
+});

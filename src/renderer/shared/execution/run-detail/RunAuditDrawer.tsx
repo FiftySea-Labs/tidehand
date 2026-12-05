@@ -57,6 +57,10 @@ export function RunAuditDrawer(props: {
         cursor = 0;
         setEvents([]);
         setEventError(undefined);
+        setInputsOpen(false);
+        setEventsOpen(false);
+        setCopiedInput(false);
+        return;
       }
       if (!active || lastSeq <= cursor) return;
       const requested = ++generation;
