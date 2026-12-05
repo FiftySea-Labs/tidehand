@@ -260,10 +260,10 @@ export function BotComposer(props: {
             if (!cancelled) setCatalogLoading(false);
           });
       }, delay);
-      onCleanup(() => {
+      return () => {
         cancelled = true;
         clearTimeout(timer);
-      });
+      };
     },
   );
 

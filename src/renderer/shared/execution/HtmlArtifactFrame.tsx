@@ -83,9 +83,9 @@ export function HtmlArtifactFrame(props: {
             setLoadError(err instanceof Error ? err.message : 'ARTIFACT_UNAVAILABLE');
           }
         });
-      onCleanup(() => {
+      return () => {
         cancelled = true;
-      });
+      };
     },
   );
 

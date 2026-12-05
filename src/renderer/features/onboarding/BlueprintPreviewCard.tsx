@@ -1,5 +1,6 @@
 import { resolveBotAvatar, resolveFlowAvatar } from '@tidehand/avatar-kit';
-import { createEffect, createSignal, For, Show } from 'solid-js';
+import { createSignal, For, Show } from 'solid-js';
+import { createKeyedEffect } from '../../ui/reactivity';
 import type { OnboardingBlueprint, OnboardingEntityKind } from '../../../shared/onboarding';
 import { usePreferences } from '../../i18n/preferences';
 import { Action, ChoiceGroup } from '../../ui/components';
@@ -24,7 +25,7 @@ export function BlueprintPreviewCard(props: {
   const [runInitialTask, setRunInitialTask] = createSignal(Boolean(props.blueprint.detectedInitialTask));
   const [refineInput, setRefineInput] = createSignal('');
 
-  createEffect(
+  createKeyedEffect(
     () => props.blueprint.detectedInitialTask,
     (detected) => {
       setRunInitialTask(Boolean(detected));

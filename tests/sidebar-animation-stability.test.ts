@@ -72,7 +72,7 @@ test('AC-1c & AC-2: Sidebar uses keyed <For> across all dynamic entity/folder li
 
   const canvasSrc = readFileSync(join(REPO_ROOT, 'src/renderer/features/flows/canvas/FlowCanvas.tsx'), 'utf8');
   assert.match(canvasSrc, /setInterval\(\(\)\s*=>\s*setLiveNow\(Date\.now\(\)\),\s*1000\)/);
-  assert.match(canvasSrc, /onCleanup\(\(\)\s*=>\s*clearInterval\(timer\)\)/);
+  assert.match(canvasSrc, /return\s*\(\)\s*=>\s*clearInterval\(timer\)/);
 
   const selectMenuSrc = readFileSync(join(REPO_ROOT, 'src/renderer/ui/SelectMenu.tsx'), 'utf8');
   assert.match(selectMenuSrc, /<For\s+each=\{props\.options\}\s+keyed=\{\(item\)\s*=>\s*item\.value\}>/);

@@ -1,4 +1,5 @@
-import { createEffect, createSignal, For, Match, Show, Switch } from 'solid-js';
+import { createSignal, For, Match, Show, Switch } from 'solid-js';
+import { createKeyedEffect } from '../../ui/reactivity';
 import type { LibraryItem, LibraryPreviewPayload } from '../../../shared/library';
 import { createHostQuery, invoke } from '../../app/host';
 import { go } from '../../app/navigation';
@@ -37,7 +38,7 @@ export function LibraryPreviewInspector(props: {
   const [actionError, setActionError] = createSignal<unknown>();
   const [busyMode, setBusyMode] = createSignal<string>();
 
-  createEffect(
+  createKeyedEffect(
     () => props.item.id,
     () => {
       setSelectedSheet(undefined);

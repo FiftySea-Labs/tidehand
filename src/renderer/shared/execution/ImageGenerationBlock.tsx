@@ -1,4 +1,4 @@
-import { createEffect, createSignal, For, onCleanup, Show } from 'solid-js';
+import { createEffect, createSignal, For, Show } from 'solid-js';
 import type {
   AttachmentMeta,
   ImageGenerationAspectRatio,
@@ -94,7 +94,7 @@ export function ImageGenerationBlock(props: {
       const tick = () => setElapsedSeconds(Math.max(0, Math.floor((Date.now() - anchor) / 1000)));
       tick();
       const timer = window.setInterval(tick, 1000);
-      onCleanup(() => window.clearInterval(timer));
+      return () => window.clearInterval(timer);
     },
   );
 

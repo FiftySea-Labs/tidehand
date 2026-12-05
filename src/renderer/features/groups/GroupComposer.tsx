@@ -16,7 +16,8 @@ import {
   type TrackedDraftMention,
   type TrayContextRef,
 } from '@tidehand/composer-kit';
-import { createEffect, createMemo, createSignal, For, onCleanup, Show } from 'solid-js';
+import { createEffect, createMemo, createSignal, For, Show } from 'solid-js';
+import { createKeyedEffect } from '../../ui/reactivity';
 import type { Run } from '../../../shared/host';
 import { invoke } from '../../app/host';
 import { usePreferences } from '../../i18n/preferences';
@@ -115,7 +116,7 @@ export function GroupComposer(props: {
   );
 
   // Reset draft tracking when switching group chats.
-  createEffect(
+  createKeyedEffect(
     () => props.groupChat.id,
     () => {
       setTrackedMentions([]);
@@ -194,10 +195,10 @@ export function GroupComposer(props: {
             if (!cancelled) setCatalogLoading(false);
           });
       }, delay);
-      onCleanup(() => {
+      return () => {
         cancelled = true;
         clearTimeout(timer);
-      });
+      };
     },
   );
 

@@ -1,4 +1,4 @@
-import { createEffect, createMemo, createSignal, For, onCleanup, Show } from 'solid-js';
+import { createEffect, createMemo, createSignal, For, Show } from 'solid-js';
 import type { LogLevel, LogRecord, LogStream, TailLogsResponse } from '../../../shared/diagnostics';
 import { invoke } from '../../app/host';
 import { usePreferences } from '../../i18n/preferences';
@@ -65,7 +65,7 @@ export function LiveLogViewer(props: { desktop?: boolean; initialRunId?: string 
     () => query(),
     (raw) => {
       const timer = setTimeout(() => setDebouncedQuery(raw), 200);
-      onCleanup(() => clearTimeout(timer));
+      return () => clearTimeout(timer);
     },
   );
 
@@ -109,7 +109,7 @@ export function LiveLogViewer(props: { desktop?: boolean; initialRunId?: string 
       const timer = setInterval(() => {
         void poll(false);
       }, 1_200);
-      onCleanup(() => clearInterval(timer));
+      return () => clearInterval(timer);
     },
   );
 

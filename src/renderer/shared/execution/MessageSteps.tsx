@@ -148,6 +148,7 @@ export function MessageSteps(props: {
     if (!shouldReset) return;
     setUserOverride(props.defaultOpen ? 'expanded' : 'auto');
     setPinnedToBottom(true);
+    setHasOverflow(false);
   });
 
   createEffect(

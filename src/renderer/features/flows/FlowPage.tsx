@@ -1,5 +1,6 @@
 import { resolveEntityAvatarState, resolveFlowAvatar, type EntityAvatarConfig } from '@tidehand/avatar-kit';
 import { createEffect, createMemo, createSignal, createUniqueId, For, Show } from 'solid-js';
+import { createKeyedEffect } from '../../ui/reactivity';
 import {
   makeEdgeId,
   resolveFlowGraph,
@@ -110,7 +111,7 @@ export function FlowPage(props: {
   const [viewedRunId, setViewedRunId] = createSignal<string | undefined>(props.runId);
   const [selectedStepId, setSelectedStepId] = createSignal<string | undefined>();
   const [inspectorSubpage, setInspectorSubpage] = createSignal<FlowInspectorSubpage>('none');
-  createEffect(
+  createKeyedEffect(
     () => props.flow.id,
     () => {
       setSelectedStepId(undefined);
@@ -164,7 +165,7 @@ export function FlowPage(props: {
     const err = retroQuery.error() as { code?: string } | undefined;
     return err?.code === 'ACL_FORBIDDEN';
   };
-  createEffect(
+  createKeyedEffect(
     () => props.flow.id,
     () => {
       setRetroExpanded(false);

@@ -1,4 +1,5 @@
 import { createEffect, createSignal, onCleanup, Show } from 'solid-js';
+import { createKeyedEffect } from '../../ui/reactivity';
 import type { AppearanceBootstrapSnapshot } from '../../../shared/appearance';
 import type { Data, McpAppUiBlock, ObjectRef } from '../../../shared/host';
 import { invoke } from '../../app/host';
@@ -61,7 +62,7 @@ export function McpAppFrame(props: {
   const activeIframe = () => (expanded() ? modalIframeRef : inlineIframeRef);
   const displayMode = (): 'inline' | 'fullscreen' => (expanded() ? 'fullscreen' : 'inline');
 
-  createEffect(
+  createKeyedEffect(
     () => props.block.html,
     (html) => {
       let cancelled = false;
@@ -73,10 +74,11 @@ export function McpAppFrame(props: {
         .catch(() => {
           if (!cancelled) setSandboxUrl(undefined);
         });
-      onCleanup(() => {
+      return () => {
         cancelled = true;
-      });
+      };
     },
+    { skipInitial: false },
   );
 
   function postToFrame(target: Window | null | undefined, message: Data) {

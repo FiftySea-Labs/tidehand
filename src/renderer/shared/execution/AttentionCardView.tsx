@@ -10,6 +10,7 @@ import {
   type LocalizedText,
 } from '@tidehand/remote-protocol';
 import { createEffect, createMemo, createSignal, For, Show } from 'solid-js';
+import { createKeyedEffect } from '../../ui/reactivity';
 import { invoke } from '../../app/host';
 import { href } from '../../app/navigation';
 import type { Bot } from '../../features/bots/live-types';
@@ -114,7 +115,7 @@ export function AttentionCardView(props: {
   const [fullPayloadUnlocked, setFullPayloadUnlocked] = createSignal(false);
   const [loadingFull, setLoadingFull] = createSignal(false);
 
-  createEffect(
+  createKeyedEffect(
     () => props.item.id,
     () => {
       setAnswer('');

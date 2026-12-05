@@ -1,5 +1,6 @@
 import type { DesktopTranslate } from '@tidehand/i18n/desktop';
 import { createEffect, createSignal, For, Show } from 'solid-js';
+import { createKeyedEffect } from '../../ui/reactivity';
 import type { AttentionItem } from '../../features/operations/live-types';
 import { usePreferences } from '../../i18n/preferences';
 
@@ -162,7 +163,7 @@ export function AttentionStructuredInput(props: {
   const [secretValue, setSecretValue] = createSignal('');
   const [locationText, setLocationText] = createSignal('');
 
-  createEffect(
+  createKeyedEffect(
     () => props.item.id,
     () => {
       // Reset local state whenever the attention item changes.

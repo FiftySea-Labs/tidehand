@@ -1,4 +1,5 @@
-import { createEffect, createSignal, For, Show } from 'solid-js';
+import { createSignal, For, Show } from 'solid-js';
+import { createKeyedEffect } from '../ui/reactivity';
 import { Portal } from '@solidjs/web';
 import { usePreferences } from '../i18n/preferences';
 import { Icon } from '../ui/icons';
@@ -159,7 +160,7 @@ export function EntityActionMenu(props: EntityActionMenuProps) {
     scheduleSubmenuClose();
   }
 
-  createEffect(
+  createKeyedEffect(
     () => props.target.id,
     () => {
       clearTimers();
@@ -211,6 +212,7 @@ export function EntityActionMenu(props: EntityActionMenuProps) {
         window.removeEventListener('resize', onScrollOrResize);
       };
     },
+    { skipInitial: false },
   );
 
   if (!actions) return null;
