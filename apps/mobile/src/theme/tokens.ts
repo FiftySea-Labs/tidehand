@@ -50,6 +50,8 @@ export interface MobileStatusTokens {
   danger: string;
   dangerBg: string;
   dangerFg: string;
+  /** High-contrast foreground text placed directly on a solid `danger` fill (e.g., armed high-risk CTA). */
+  onDanger: string;
   info: string;
   infoBg: string;
   infoFg: string;
@@ -337,6 +339,7 @@ export const MOBILE_STATUS_COLORS: Record<MobileColorScheme, MobileStatusTokens>
     danger: '#c52d28',
     dangerBg: '#fdeceb',
     dangerFg: '#9e211d',
+    onDanger: '#ffffff',
     info: '#1d5fd6',
     infoBg: '#eaf1fe',
     infoFg: '#174aa8',
@@ -351,6 +354,7 @@ export const MOBILE_STATUS_COLORS: Record<MobileColorScheme, MobileStatusTokens>
     danger: '#ff817a',
     dangerBg: '#3a1c1b',
     dangerFg: '#ffb2ad',
+    onDanger: '#0b120e',
     info: '#7eb6ff',
     infoBg: '#192a42',
     infoFg: '#b2d4ff',

@@ -227,6 +227,29 @@ export function FlowCanvas(props: {
   }
 
   const nodeHeightObservers = new Map<string, ResizeObserver>();
+  createEffect(
+    () => steps().map((step) => step.id),
+    (stepIds) => {
+      const activeIds = new Set(stepIds);
+      let removedAny = false;
+      for (const [stepId, ro] of nodeHeightObservers.entries()) {
+        if (!activeIds.has(stepId)) {
+          ro.disconnect();
+          nodeHeightObservers.delete(stepId);
+          removedAny = true;
+        }
+      }
+      if (removedAny) {
+        setNodeHeights((prev) => {
+          const next: Record<string, number> = {};
+          for (const [id, height] of Object.entries(prev)) {
+            if (activeIds.has(id)) next[id] = height;
+          }
+          return next;
+        });
+      }
+    },
+  );
   onCleanup(() => {
     for (const ro of nodeHeightObservers.values()) {
       ro.disconnect();

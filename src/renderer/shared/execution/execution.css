@@ -1146,8 +1146,14 @@
 .action.sem-btn-danger-armed {
   background: var(--status-danger);
   border-color: var(--status-danger);
-  color: var(--on-action);
+  color: var(--on-status);
   font-weight: 600;
+}
+.action.sem-btn-danger-armed:hover:not(:disabled) {
+  background: var(--status-danger);
+  border-color: var(--status-danger);
+  color: var(--on-status);
+  opacity: 0.92;
 }
 
 /* Structured Attention Inputs (ask_user, secret_handoff, mcp_setup) */

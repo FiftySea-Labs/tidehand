@@ -44,6 +44,17 @@ test('AC-M07-2: all 5 dual-mode presets and 6 accents pass WCAG contrast and pre
         neutralCtaRatio >= minExpected,
         `${presetId}/${mode} neutral CTA contrast ${neutralCtaRatio.toFixed(2)} < ${minExpected}`,
       );
+      const armedDangerRatio = hexContrastRatio(theme.colors.onDanger, theme.colors.danger);
+      assert.ok(
+        armedDangerRatio >= 4.5,
+        `${presetId}/${mode} armed danger button (onDanger on danger) contrast ${armedDangerRatio.toFixed(2)} < 4.5`,
+      );
+      if (mode === 'dark') {
+        assert.ok(
+          armedDangerRatio >= 7.0,
+          `${presetId}/dark armed danger button contrast ${armedDangerRatio.toFixed(2)} < 7.0`,
+        );
+      }
       assert.ok(theme.colors.surfaceL2.startsWith('#'));
       assert.ok(theme.colors.surfaceL3.startsWith('#'));
       assert.ok(theme.colors.dangerBorderSoft.length > 0);

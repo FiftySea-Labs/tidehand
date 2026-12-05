@@ -1091,9 +1091,17 @@ export function resolveAppearanceTokens(
   const boostedMuted =
     resolvedHighContrast && !highContrastNative ? (resolvedScheme === 'dark' ? '#c8c8d2' : '#3d3d44') : surface.muted;
 
-  const ctaNeutral = surface.text;
-  const ctaNeutralHover = mixHexColors(surface.text, surface.surface, 0.14);
-  const onCtaNeutral = resolvedScheme === 'dark' ? surface.surface : '#ffffff';
+  const ctaNeutral = resolvedHighContrast ? (resolvedScheme === 'dark' ? '#fafafa' : '#09090b') : surface.text;
+  const onCtaNeutral = resolvedHighContrast
+    ? resolvedScheme === 'dark'
+      ? '#09090b'
+      : '#ffffff'
+    : resolvedScheme === 'dark'
+      ? surface.surface
+      : '#ffffff';
+  const ctaNeutralHover = resolvedHighContrast
+    ? mixHexColors(ctaNeutral, onCtaNeutral, 0.1)
+    : mixHexColors(surface.text, surface.surface, 0.14);
   const surfaceL2 = mixHexColors(surface.surface, surface.quiet, 0.55);
   const surfaceL3 = surface.raised;
   const shadowL3 = resolvedHighContrast

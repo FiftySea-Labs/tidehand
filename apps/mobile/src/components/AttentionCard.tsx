@@ -1564,7 +1564,7 @@ export const AttentionCard = React.memo(function AttentionCard(props: {
                       highRisk && !armedHighRisk
                         ? theme.colors.dangerFg
                         : highRisk && armedHighRisk
-                          ? theme.colors.onAction
+                          ? theme.colors.onDanger
                           : theme.colors.onCtaNeutral,
                     fontSize: 14,
                     fontWeight: '600',

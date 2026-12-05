@@ -135,8 +135,9 @@ export function MessageItem(props: {
           ? `${d.durationMs}ms`
           : `${Math.round(d.durationMs / 1000)}s`
         : undefined;
+    const isDelegationError = d.status === 'failed' || Boolean(d.error && !d.resultExcerpt);
     return (
-      <div class="delegation-result-card" data-message-id={props.message.id}>
+      <div class={['delegation-result-card', { 'is-error': isDelegationError }]} data-message-id={props.message.id}>
         <div class="delegation-result-head">
           <div class="delegation-result-title">
             <Icon name="sparkles" />

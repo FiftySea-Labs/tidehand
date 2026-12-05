@@ -434,6 +434,9 @@
   display: grid;
   gap: 6px;
 }
+.delegation-result-card.is-error {
+  border-left-color: var(--status-danger);
+}
 .delegation-result-head {
   display: flex;
   align-items: center;
