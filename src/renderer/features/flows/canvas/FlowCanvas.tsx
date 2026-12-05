@@ -1,5 +1,6 @@
 import type { DesktopTranslate } from '@tidehand/i18n/desktop';
 import { createEffect, createMemo, createSignal, For, onCleanup, Show } from 'solid-js';
+import { createKeyedEffect } from '../../../ui/reactivity';
 import {
   FLOW_NODE_HEIGHT,
   FLOW_NODE_WIDTH,
@@ -173,7 +174,7 @@ export function FlowCanvas(props: {
   );
 
   // Re-fit smoothly once the canvas container finishes initial width settlement (e.g. inspector open)
-  createEffect(
+  createKeyedEffect(
     () => props.flow.id,
     () => {
       if (typeof ResizeObserver === 'undefined' || !hostRef) return;
@@ -187,8 +188,9 @@ export function FlowCanvas(props: {
         }
       });
       ro.observe(hostRef);
-      onCleanup(() => ro.disconnect());
+      return () => ro.disconnect();
     },
+    { skipInitial: false },
   );
 
   const loopEdgeIds = createMemo(() =>
@@ -443,7 +445,7 @@ export function FlowCanvas(props: {
     () => props.onRegisterDeleteStep,
     (register) => {
       register?.(deleteStepById);
-      onCleanup(() => register?.(undefined));
+      return () => register?.(undefined);
     },
   );
 
@@ -465,7 +467,7 @@ export function FlowCanvas(props: {
   }
 
   // Keyboard shortcuts for canvas (Undo/Redo, Delete edge or selected node)
-  createEffect(
+  createKeyedEffect(
     () => props.flow.id,
     () => {
       const onKeyDown = (e: KeyboardEvent) => {
@@ -486,8 +488,9 @@ export function FlowCanvas(props: {
         }
       };
       window.addEventListener('keydown', onKeyDown);
-      onCleanup(() => window.removeEventListener('keydown', onKeyDown));
+      return () => window.removeEventListener('keydown', onKeyDown);
     },
+    { skipInitial: false },
   );
 
   // Wheel zoom / trackpad pan
@@ -679,7 +682,7 @@ export function FlowCanvas(props: {
       if (!active) return;
       setLiveNow(Date.now());
       const timer = setInterval(() => setLiveNow(Date.now()), 1000);
-      onCleanup(() => clearInterval(timer));
+      return () => clearInterval(timer);
     },
   );
 

@@ -439,7 +439,7 @@ export function createConversationNavGuide(options: ConversationNavGuideOptions)
       syncScrollAttachment();
       scheduleMeasure(true);
 
-      onCleanup(() => {
+      return () => {
         if (scrollAttached) scroller.removeEventListener('scroll', onScroll);
         scroller.removeEventListener('wheel', handleUserScrollIntent);
         scroller.removeEventListener('pointerdown', handleUserScrollIntent);
@@ -447,7 +447,7 @@ export function createConversationNavGuide(options: ConversationNavGuideOptions)
         scroller.removeEventListener('keydown', onKeyDown);
         window.removeEventListener('resize', onWindowResize);
         ro?.disconnect();
-      });
+      };
     },
   );
 

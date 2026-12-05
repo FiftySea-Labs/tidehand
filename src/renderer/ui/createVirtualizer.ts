@@ -1,4 +1,4 @@
-import { createEffect, createMemo, createSignal, onCleanup } from 'solid-js';
+import { createEffect, createMemo, createSignal } from 'solid-js';
 
 export interface VirtualRange {
   virtualized: boolean;
@@ -94,11 +94,11 @@ export function createVirtualWindow(options: {
           : undefined;
       ro?.observe(el);
 
-      onCleanup(() => {
+      return () => {
         el.removeEventListener('scroll', onScroll);
         ro?.disconnect();
         if (rafId !== undefined) cancelAnimationFrame(rafId);
-      });
+      };
     },
   );
 

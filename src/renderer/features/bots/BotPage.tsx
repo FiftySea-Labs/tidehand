@@ -1,6 +1,7 @@
 import { resolveBotAvatar, resolveEntityAvatarState, type EntityAvatarConfig } from '@tidehand/avatar-kit';
 import { deriveTurnNavEntries, type StructuredContextRef } from '@tidehand/composer-kit';
 import { createEffect, createMemo, createSignal, createUniqueId, For, onCleanup, Show } from 'solid-js';
+import { createKeyedEffect } from '../../ui/reactivity';
 import type { ControlActionRecord, Run } from '../../../shared/host';
 import { EntityActionMenu } from '../../app/EntityActionMenu';
 import {
@@ -149,7 +150,7 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
   const [editing, setEditing] = createSignal(false);
   const [inviteOpen, setInviteOpen] = createSignal(false);
   const [inspectorSubpage, setInspectorSubpage] = createSignal<BotInspectorSubpage>('none');
-  createEffect(
+  createKeyedEffect(
     () => props.bot.id,
     () => {
       setInspectorSubpage('none');
@@ -504,7 +505,7 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
   );
 
   // Open inspector automatically when jumping to a BOT's isolated workspace document from Library.
-  createEffect(
+  createKeyedEffect(
     () => props.bot.id,
     (botId) => {
       try {
@@ -515,6 +516,7 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
         // Ignore storage restrictions.
       }
     },
+    { skipInitial: false },
   );
 
   // Honor Library message provenance jump once transcript items mount.

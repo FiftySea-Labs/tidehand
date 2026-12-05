@@ -1,4 +1,4 @@
-import { createEffect, createSignal, onCleanup, type Accessor } from 'solid-js';
+import { createEffect, createSignal, type Accessor } from 'solid-js';
 import { invoke } from '../../app/host';
 
 interface AvatarGetResponse {
@@ -78,9 +78,9 @@ export function useAvatarImageSrc(assetId: Accessor<string | undefined>): Access
       void resolveAvatarImageSrc(id).then((resolved) => {
         if (!cancelled) setSrc(resolved);
       });
-      onCleanup(() => {
+      return () => {
         cancelled = true;
-      });
+      };
     },
   );
 

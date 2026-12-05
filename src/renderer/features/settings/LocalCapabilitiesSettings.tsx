@@ -1,4 +1,4 @@
-import { createEffect, createMemo, createSignal, For, onCleanup, Show } from 'solid-js';
+import { createEffect, createMemo, createSignal, For, Show } from 'solid-js';
 import type { RuntimesInventoryResponse, ToolRuntimeSnapshot } from '../../../shared/model-runtimes';
 import { createHostQuery, invoke, refreshHostViews } from '../../app/host';
 import { href } from '../../app/navigation';
@@ -237,10 +237,10 @@ export function LocalCapabilitiesSettings() {
         }, 600);
       };
       window.addEventListener('focus', onFocus);
-      onCleanup(() => {
+      return () => {
         if (debounceTimer) clearTimeout(debounceTimer);
         window.removeEventListener('focus', onFocus);
-      });
+      };
     },
   );
 

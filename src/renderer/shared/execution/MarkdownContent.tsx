@@ -1,5 +1,5 @@
 import { classifyInlineLink, COLLAPSED_CODE_LINES, type InlineLinkKind, LONG_CODE_LINES } from '@tidehand/composer-kit';
-import { createEffect, createMemo, createSignal, For, onCleanup, Show } from 'solid-js';
+import { createEffect, createMemo, createSignal, For, Show } from 'solid-js';
 import { Marked, type Token, type Tokens } from 'marked';
 import markedCjkFriendly from 'marked-cjk-friendly';
 import katex from 'katex';
@@ -503,9 +503,9 @@ function CodeBlockView(props: { lang: string; code: string; streaming?: boolean 
         .catch(() => {
           if (!cancelled) setHighlighted(undefined);
         });
-      onCleanup(() => {
+      return () => {
         cancelled = true;
-      });
+      };
     },
   );
 
@@ -626,9 +626,9 @@ function MermaidBlockView(props: { code: string; streaming?: boolean }) {
             setError(err instanceof Error ? err.message : 'Diagram render failed');
           }
         });
-      onCleanup(() => {
+      return () => {
         cancelled = true;
-      });
+      };
     },
   );
 

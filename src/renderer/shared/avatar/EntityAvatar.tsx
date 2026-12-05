@@ -9,7 +9,7 @@ import {
   PIXEL_SHAPES,
   TIDEKIN_SHAPES,
 } from '@tidehand/avatar-kit';
-import { createEffect, createSignal, For, Match, onCleanup, Show, Switch } from 'solid-js';
+import { createEffect, createSignal, For, Match, Show, Switch } from 'solid-js';
 import { useAvatarImageSrc } from './avatar-image-cache';
 import './avatar.css';
 
@@ -211,10 +211,10 @@ export function EntityAvatar(props: {
         );
         io.observe(hostEl);
       }
-      onCleanup(() => {
+      return () => {
         document.removeEventListener('visibilitychange', onVis);
         io?.disconnect();
-      });
+      };
     },
   );
 
@@ -228,8 +228,9 @@ export function EntityAvatar(props: {
       if (prev !== undefined && prev !== next && (next === 'done' || next === 'error')) {
         setEntering(true);
         const timer = window.setTimeout(() => setEntering(false), 520);
-        onCleanup(() => window.clearTimeout(timer));
+        return () => window.clearTimeout(timer);
       }
+      return undefined;
     },
   );
 

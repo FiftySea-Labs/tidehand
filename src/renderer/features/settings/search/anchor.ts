@@ -1,4 +1,4 @@
-import { createEffect, createSignal, onCleanup } from 'solid-js';
+import { createEffect, createSignal } from 'solid-js';
 import type { SettingsNavigationTarget } from '../../../../shared/settings-overview';
 import { findSettingsPlace, isSettingsPlaceId, splitSettingsRoutePath } from '../../../../shared/settings-places';
 import { go } from '../../../app/navigation';
@@ -230,7 +230,7 @@ export function createSettingsTargetAnchor(getContainer: () => HTMLElement | und
         scrollHost.addEventListener(name, stopFollowing, { passive: true });
       }
 
-      onCleanup(() => {
+      return () => {
         window.cancelAnimationFrame(frame);
         stopFollowing();
         for (const name of userEvents) {
@@ -240,7 +240,7 @@ export function createSettingsTargetAnchor(getContainer: () => HTMLElement | und
         if (highlightedEl?.dataset.settingHighlighted) {
           delete highlightedEl.dataset.settingHighlighted;
         }
-      });
+      };
     },
   );
 }

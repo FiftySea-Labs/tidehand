@@ -1,4 +1,4 @@
-import { createEffect, createSignal, For, onCleanup, Show } from 'solid-js';
+import { createEffect, createSignal, For, Show } from 'solid-js';
 import { go } from '../../../app/navigation';
 import { usePreferences } from '../../../i18n/preferences';
 import { Action } from '../../../ui/components';
@@ -57,10 +57,10 @@ export function FlowOptimizationBody(props: {
       };
       document.addEventListener('pointerdown', onPointerDown, true);
       document.addEventListener('keydown', onKeyDown, true);
-      onCleanup(() => {
+      return () => {
         document.removeEventListener('pointerdown', onPointerDown, true);
         document.removeEventListener('keydown', onKeyDown, true);
-      });
+      };
     },
   );
 
