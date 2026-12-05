@@ -1,4 +1,5 @@
 export * from './draft-state';
+export * from './inline-links';
 export * from './long-message';
 export * from './reading-navigation';
 export * from './search';

@@ -1,9 +1,11 @@
 import React, { useCallback, useMemo, useState } from 'react';
-import { Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Linking, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import * as Clipboard from 'expo-clipboard';
 import * as Haptics from 'expo-haptics';
+import { router } from 'expo-router';
 import * as WebBrowser from 'expo-web-browser';
-import { COLLAPSED_CODE_LINES, LONG_CODE_LINES } from '@tidehand/composer-kit';
+import { classifyInlineLink, COLLAPSED_CODE_LINES, type InlineLinkKind, LONG_CODE_LINES } from '@tidehand/composer-kit';
+import { resolveMobileInternalRouteHref, stripOuterInlineMarkdown } from '../features/bots/botChatStore';
 import { formatMathExpression, tableToCsv, type CodeTokenKind } from '../features/bots/codeHighlight';
 import { computeMarkdownTableLayout } from '../features/bots/tableLayout';
 import {
@@ -15,7 +17,50 @@ import {
 } from '../features/bots/richContentCache';
 import { tMobile, type MobileLanguage } from '../i18n';
 import { useMobileTheme } from '../theme/ThemeProvider';
-import { Reicon } from './Reicon';
+import type { MobileTheme } from '../theme/tokens';
+import { Reicon, type ReiconName } from './Reicon';
+
+function mobileInlineLinkIcon(kind: InlineLinkKind): ReiconName {
+  switch (kind) {
+    case 'github_pr':
+      return 'gitPullRequest';
+    case 'github_issue':
+      return 'circleDot';
+    case 'code_file':
+      return 'fileCode';
+    case 'doc_file':
+      return 'fileText';
+    case 'pdf_file':
+      return 'filePdf';
+    case 'folder':
+      return 'folder';
+    case 'flow_entity':
+      return 'flows';
+    case 'mail':
+      return 'mail';
+    default:
+      return 'globe';
+  }
+}
+
+function mobileInlineLinkIconColor(kind: InlineLinkKind, theme: MobileTheme): string {
+  switch (kind) {
+    case 'github_pr':
+      return theme.colors.success;
+    case 'github_issue':
+      return theme.colors.info;
+    case 'pdf_file':
+      return theme.colors.danger;
+    case 'flow_entity':
+      return theme.colors.accent;
+    default:
+      return theme.colors.muted;
+  }
+}
+
+function isMonoLinkKind(kind: InlineLinkKind): boolean {
+  return kind === 'code_file' || kind === 'doc_file' || kind === 'pdf_file' || kind === 'folder';
+}
 
 const COLLAPSED_CODE_LINE_THRESHOLD = LONG_CODE_LINES;
 const COLLAPSED_CODE_PREVIEW_LINES = COLLAPSED_CODE_LINES;
@@ -108,6 +153,10 @@ const InlineMarkdownText = React.memo(function InlineMarkdownText(props: {
   lineHeight: number;
   color: string;
   fontWeight?: '400' | '500' | '600' | '700';
+  blockKey?: string;
+  copiedKey?: string | null;
+  onCopyPath?: (key: string, path: string) => void;
+  onOpenInternalRoute?: (internalRoute: string) => void;
 }) {
   const { theme } = useMobileTheme();
   const spans = useMemo(() => parseInlineSpansCached(props.text), [props.text]);
@@ -173,13 +222,108 @@ const InlineMarkdownText = React.memo(function InlineMarkdownText(props: {
           );
         }
         if (span.kind === 'link') {
+          const cleanLabel = stripOuterInlineMarkdown(span.label);
+          const classified = classifyInlineLink(span.url, cleanLabel);
+          if (!classified) {
+            return <React.Fragment key={idx}>{cleanLabel}</React.Fragment>;
+          }
+
+          const linkCopyKey = `${props.blockKey ?? 'inline'}-link-${idx}`;
+          const isPathCopied = classified.action === 'copy_path' && props.copiedKey === linkCopyKey;
+          const iconName: ReiconName = isPathCopied ? 'check' : mobileInlineLinkIcon(classified.kind);
+          const iconColor = isPathCopied ? theme.colors.successFg : mobileInlineLinkIconColor(classified.kind, theme);
+          const handleLinkPress = () => {
+            if (classified.action === 'external' && classified.href) {
+              if (classified.href.startsWith('mailto:')) {
+                void Linking.openURL(classified.href).catch(() => {});
+              } else {
+                void WebBrowser.openBrowserAsync(classified.href).catch(() => {});
+              }
+              return;
+            }
+            if (classified.action === 'internal_route' && classified.internalRoute) {
+              if (props.onOpenInternalRoute) {
+                props.onOpenInternalRoute(classified.internalRoute);
+                return;
+              }
+              const targetHref = resolveMobileInternalRouteHref(classified.internalRoute);
+              if (targetHref) {
+                router.push(targetHref as never);
+              }
+              return;
+            }
+            if (classified.action === 'copy_path' && classified.copyPath) {
+              if (props.onCopyPath) {
+                props.onCopyPath(linkCopyKey, classified.copyPath);
+              } else {
+                void Clipboard.setStringAsync(classified.copyPath).catch(() => {});
+                if (Platform.OS === 'ios') {
+                  void Haptics.selectionAsync().catch(() => {});
+                }
+              }
+            }
+          };
+
+          if (classified.style === 'prose') {
+            return (
+              <Text key={idx} onPress={handleLinkPress}>
+                <View pointerEvents="none" style={styles.inlineLinkIconWrap}>
+                  <Reicon name={iconName} color={iconColor} size={12} boxSize={13} />
+                </View>
+                {'\u2060'}
+                <Text
+                  style={{
+                    color: theme.colors.text,
+                    textDecorationLine: 'underline',
+                    textDecorationColor: theme.colors.fieldBorder,
+                  }}
+                >
+                  {classified.displayText}
+                </Text>
+              </Text>
+            );
+          }
+
+          const monoChip = isMonoLinkKind(classified.kind);
           return (
-            <Text
-              key={idx}
-              onPress={() => void WebBrowser.openBrowserAsync(span.url).catch(() => {})}
-              style={{ color: theme.colors.accent, textDecorationLine: 'underline' }}
-            >
-              {span.label}
+            <Text key={idx} onPress={handleLinkPress}>
+              <View
+                pointerEvents="none"
+                style={[
+                  styles.inlineChipPill,
+                  {
+                    backgroundColor: theme.colors.surfaceL2,
+                    borderColor: isPathCopied ? theme.colors.success : theme.colors.border,
+                  },
+                ]}
+              >
+                <Reicon name={iconName} color={iconColor} size={11.5} boxSize={13} />
+                <Text
+                  numberOfLines={1}
+                  style={{
+                    flexShrink: 1,
+                    color: theme.colors.text,
+                    fontSize: Math.max(12, props.fontSize - 1.5),
+                    fontWeight: '500',
+                    fontFamily: monoChip ? theme.typography.fontMono : undefined,
+                    lineHeight: 16,
+                  }}
+                >
+                  {classified.displayText}
+                  {classified.suffix ? (
+                    <Text
+                      style={{
+                        color: theme.colors.muted,
+                        fontFamily: theme.typography.fontMono,
+                        fontWeight: '400',
+                        fontVariant: ['tabular-nums'],
+                      }}
+                    >
+                      {classified.suffix.startsWith('#') ? ` ${classified.suffix}` : classified.suffix}
+                    </Text>
+                  ) : null}
+                </Text>
+              </View>
             </Text>
           );
         }
@@ -407,6 +551,7 @@ export const RichMessageContent = React.memo(function RichMessageContent(props: 
   language: MobileLanguage;
   onRootLayout?: (y: number) => void;
   onHeadingLayout?: (blockIndex: number, y: number) => void;
+  onOpenInternalRoute?: (internalRoute: string) => void;
 }) {
   const { theme } = useMobileTheme();
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
@@ -483,6 +628,10 @@ export const RichMessageContent = React.memo(function RichMessageContent(props: 
               lineHeight={size + 8}
               color={theme.colors.text}
               fontWeight={weight}
+              blockKey={`heading-${bIdx}`}
+              copiedKey={copiedKey}
+              onCopyPath={(k, p) => void handleCopyText(k, p)}
+              onOpenInternalRoute={props.onOpenInternalRoute}
             />
           );
           if (onHeadingLayout) {
@@ -538,6 +687,10 @@ export const RichMessageContent = React.memo(function RichMessageContent(props: 
                 fontSize={theme.typography.base}
                 lineHeight={22}
                 color={theme.colors.textSecondary}
+                blockKey={`quote-${bIdx}`}
+                copiedKey={copiedKey}
+                onCopyPath={(k, p) => void handleCopyText(k, p)}
+                onOpenInternalRoute={props.onOpenInternalRoute}
               />
             </View>
           );
@@ -557,6 +710,10 @@ export const RichMessageContent = React.memo(function RichMessageContent(props: 
                       fontSize={theme.typography.base + 0.5}
                       lineHeight={23}
                       color={theme.colors.text}
+                      blockKey={`list-${bIdx}-${idx}`}
+                      copiedKey={copiedKey}
+                      onCopyPath={(k, p) => void handleCopyText(k, p)}
+                      onOpenInternalRoute={props.onOpenInternalRoute}
                     />
                   </View>
                 </View>
@@ -572,6 +729,10 @@ export const RichMessageContent = React.memo(function RichMessageContent(props: 
             fontSize={theme.typography.base + 1}
             lineHeight={24}
             color={theme.colors.text}
+            blockKey={`para-${bIdx}`}
+            copiedKey={copiedKey}
+            onCopyPath={(k, p) => void handleCopyText(k, p)}
+            onOpenInternalRoute={props.onOpenInternalRoute}
           />
         );
       })}
@@ -617,4 +778,25 @@ const styles = StyleSheet.create({
   },
   list: { gap: 6 },
   listRow: { flexDirection: 'row', alignItems: 'flex-start' },
+  inlineLinkIconWrap: {
+    width: 16,
+    height: 13,
+    paddingRight: 3,
+    alignItems: 'center',
+    justifyContent: 'center',
+    transform: [{ translateY: 1.5 }],
+  },
+  inlineChipPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 6,
+    paddingVertical: 1.5,
+    marginHorizontal: 2,
+    borderRadius: 6,
+    borderWidth: StyleSheet.hairlineWidth,
+    maxWidth: 320,
+    overflow: 'hidden',
+    transform: [{ translateY: 2.5 }],
+  },
 });

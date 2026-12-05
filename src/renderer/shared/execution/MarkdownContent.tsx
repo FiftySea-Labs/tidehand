@@ -1,12 +1,12 @@
-import { COLLAPSED_CODE_LINES, LONG_CODE_LINES } from '@tidehand/composer-kit';
+import { classifyInlineLink, COLLAPSED_CODE_LINES, type InlineLinkKind, LONG_CODE_LINES } from '@tidehand/composer-kit';
 import { createEffect, createMemo, createSignal, For, onCleanup, Show } from 'solid-js';
-import { Marked, type Tokens } from 'marked';
+import { Marked, type Token, type Tokens } from 'marked';
 import markedCjkFriendly from 'marked-cjk-friendly';
 import katex from 'katex';
 import 'katex/dist/katex.min.css';
 import { highlightHTML } from '@speed-highlight/core';
 import type { ShjLanguage } from '@speed-highlight/core';
-import { desktopBridge, invoke } from '../../app/host';
+import { go, normalizeDesktopNavigationTarget } from '../../app/navigation';
 import { usePreferences } from '../../i18n/preferences';
 import { useResolvedTheme } from '../../theme/context';
 import { IconButton, Modal } from '../../ui/components';
@@ -157,7 +157,58 @@ function renderMathPlaceholders(source: string): { text: string; tokens: Map<str
 
 const REMOTE_IMAGE_LOAD_LABEL_TOKEN = '__TIDEHAND_REMOTE_IMG_LOAD_LABEL__';
 
-function createMarkdownParser(allowRemoteImages: boolean): Marked {
+function inlineLinkIconSvg(kind: InlineLinkKind): string {
+  const attrs =
+    'class="md-link-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"';
+  switch (kind) {
+    case 'github_pr':
+      return `<svg ${attrs}><circle cx="4.5" cy="4" r="1.5"/><circle cx="4.5" cy="12" r="1.5"/><circle cx="11.5" cy="12" r="1.5"/><path d="M4.5 5.5v5M8.5 4h1.5A1.5 1.5 0 0 1 11.5 5.5v5M9.5 2.5L8 4l1.5 1.5"/></svg>`;
+    case 'github_issue':
+      return `<svg ${attrs}><circle cx="8" cy="8" r="5.75"/><circle cx="8" cy="8" r="1.25" fill="currentColor" stroke="none"/></svg>`;
+    case 'code_file':
+      return `<svg ${attrs}><path d="M9.5 2H4.5A1.5 1.5 0 0 0 3 3.5v9A1.5 1.5 0 0 0 4.5 14h7a1.5 1.5 0 0 0 1.5-1.5V5.5L9.5 2z"/><path d="M6.5 9.8L5.1 8.4 6.5 7M9.5 7l1.4 1.4-1.4 1.4"/></svg>`;
+    case 'doc_file':
+      return `<svg ${attrs}><path d="M9.5 2H4.5A1.5 1.5 0 0 0 3 3.5v9A1.5 1.5 0 0 0 4.5 14h7a1.5 1.5 0 0 0 1.5-1.5V5.5L9.5 2z"/><path d="M5.5 7.5h5M5.5 10.5h3.5"/></svg>`;
+    case 'pdf_file':
+      return `<svg ${attrs}><path d="M9.5 2H4.5A1.5 1.5 0 0 0 3 3.5v9A1.5 1.5 0 0 0 4.5 14h7a1.5 1.5 0 0 0 1.5-1.5V5.5L9.5 2z"/><path d="M9.25 2.25V5.5h3.25M5.5 10.5h5"/></svg>`;
+    case 'folder':
+      return `<svg ${attrs}><path d="M2.25 4.5A1.5 1.5 0 0 1 3.75 3h2.4l1.35 1.5h4.75a1.5 1.5 0 0 1 1.5 1.5v5.5a1.5 1.5 0 0 1-1.5 1.5h-8.5a1.5 1.5 0 0 1-1.5-1.5v-7z"/></svg>`;
+    case 'flow_entity':
+      return `<svg ${attrs}><circle cx="4.5" cy="4.25" r="1.5"/><circle cx="11.5" cy="11.75" r="1.5"/><path d="M6 4.25h2.25a2 2 0 0 1 2 2V9.5"/><path d="M9.5 8.5L10.25 10l1.25-.75"/></svg>`;
+    case 'mail':
+      return `<svg ${attrs}><rect x="2.25" y="3.5" width="11.5" height="9" rx="1.5"/><path d="M2.75 4.5L8 8.4l5.25-3.9"/></svg>`;
+    default:
+      return `<svg ${attrs}><circle cx="8" cy="8" r="5.75"/><path d="M2.5 8h11M8 2.25A8.8 8.8 0 0 1 10.25 8 8.8 8.8 0 0 1 8 13.75 8.8 8.8 0 0 1 5.75 8 8.8 8.8 0 0 1 8 2.25z"/></svg>`;
+  }
+}
+
+function tokensContainImage(tokens: readonly Token[] | undefined): boolean {
+  if (!tokens) return false;
+  for (const child of tokens) {
+    if (child.type === 'image') return true;
+    if ('tokens' in child && Array.isArray(child.tokens) && tokensContainImage(child.tokens as readonly Token[])) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function extractPlainLinkLabel(tokens: readonly Token[] | undefined, fallback: string): string {
+  if (!tokens || tokens.length === 0) return fallback;
+  const parts: string[] = [];
+  for (const child of tokens) {
+    if ('tokens' in child && Array.isArray(child.tokens) && child.tokens.length > 0) {
+      parts.push(extractPlainLinkLabel(child.tokens as readonly Token[], ''));
+    } else if ('text' in child && typeof child.text === 'string') {
+      parts.push(child.text);
+    } else if ('raw' in child && typeof child.raw === 'string') {
+      parts.push(child.raw);
+    }
+  }
+  return parts.join('').trim() || fallback;
+}
+
+export function createMarkdownParser(allowRemoteImages: boolean): Marked {
   const parser = new Marked({ gfm: true, breaks: true });
   parser.use(markedCjkFriendly());
   parser.use({
@@ -183,11 +234,44 @@ function createMarkdownParser(allowRemoteImages: boolean): Marked {
         return `<img src="${escapeHtml(safe)}" alt="${escapeHtml(altText)}" loading="lazy"${title} />`;
       },
       link(token: Tokens.Link) {
-        const href = safeHref(token.href);
-        const label = this.parser.parseInline(token.tokens);
-        if (!href) return `<span>${label}</span>`;
-        const title = token.title ? ` title="${escapeHtml(token.title)}"` : '';
-        return `<a href="${escapeHtml(href)}" target="_blank" rel="noopener noreferrer"${title}>${label}</a>`;
+        const richLabel = this.parser.parseInline(token.tokens);
+        // Preserve image/badge links (e.g., `[![CI](badge.svg)](https://...)`) without collapsing them to plain text.
+        if (tokensContainImage(token.tokens)) {
+          const safe = safeHref(token.href);
+          if (!safe) return `<span>${richLabel}</span>`;
+          const titleAttr = token.title ? ` title="${escapeHtml(token.title)}"` : '';
+          return `<a href="${escapeHtml(safe)}" target="_blank" rel="noopener noreferrer"${titleAttr}>${richLabel}</a>`;
+        }
+        const plainLabel = extractPlainLinkLabel(token.tokens, token.text ?? '');
+        const classified = classifyInlineLink(token.href, plainLabel);
+        if (!classified) return `<span>${richLabel}</span>`;
+
+        const iconSvg = inlineLinkIconSvg(classified.kind);
+        const tooltip = token.title || classified.copyPath || classified.href || classified.internalRoute || '';
+        const titleAttr = tooltip ? ` title="${escapeHtml(tooltip)}"` : '';
+        const suffixClass = classified.suffix?.startsWith(':') ? 'md-link-suffix is-line' : 'md-link-suffix';
+        const suffixHtml = classified.suffix
+          ? `<span class="${suffixClass}">${escapeHtml(classified.suffix)}</span>`
+          : '';
+
+        if (classified.style === 'prose') {
+          const proseBody = classified.isBareUrl ? escapeHtml(classified.displayText) : richLabel;
+          const hrefAttr = classified.href ? ` href="${escapeHtml(classified.href)}"` : '';
+          return `<a${hrefAttr} target="_blank" rel="noopener noreferrer" class="md-link md-link-prose is-${classified.kind}"${titleAttr}>${iconSvg}<span class="md-link-prose-label">${proseBody}</span></a>`;
+        }
+
+        const chipInner = `${iconSvg}<span class="md-link-chip-label">${escapeHtml(classified.displayText)}</span>${suffixHtml}`;
+
+        if (classified.action === 'internal_route' && classified.internalRoute) {
+          return `<a href="#/${escapeHtml(classified.internalRoute)}" data-internal-route="${escapeHtml(classified.internalRoute)}" class="md-link md-link-chip is-${classified.kind}"${titleAttr}>${chipInner}</a>`;
+        }
+
+        if (classified.action === 'copy_path' && classified.copyPath) {
+          return `<span role="link" tabindex="0" data-copy-path="${escapeHtml(classified.copyPath)}" class="md-link md-link-chip md-link-local is-${classified.kind}"${titleAttr}>${chipInner}</span>`;
+        }
+
+        if (!classified.href) return `<span>${richLabel}</span>`;
+        return `<a href="${escapeHtml(classified.href)}" target="_blank" rel="noopener noreferrer" class="md-link md-link-chip is-${classified.kind}"${titleAttr}>${chipInner}</a>`;
       },
       table(token: Tokens.Table) {
         const header = token.header
@@ -655,18 +739,42 @@ export function MarkdownContent(props: {
   const visibleText = () => (isVeryLong() ? props.text.slice(0, LONG_MESSAGE_PREVIEW_CHARS) + '\n\n…' : props.text);
   const segments = createMemo<ContentSegment[]>((prev) => reconcileSegments(prev, splitSegments(visibleText())));
 
+  function copyLocalLinkPath(path: string) {
+    if (!path) return;
+    void navigator.clipboard
+      ?.writeText(path)
+      .then(() => {
+        props.onNotice?.(t('common.action.copied'));
+      })
+      .catch(() => {});
+  }
+
   function handleProseClick(event: MouseEvent) {
     const target = event.target as HTMLElement | null;
     const anchor = target?.closest<HTMLAnchorElement>('a[href]');
     if (anchor) {
+      const internalRoute = anchor.dataset.internalRoute;
+      if (internalRoute) {
+        event.preventDefault();
+        const flowRunMatch = /^flows\/[^/]+\/runs\/([^/]+)$/.exec(internalRoute);
+        const desktopCandidate = flowRunMatch ? `runs/${flowRunMatch[1]}` : internalRoute;
+        const normalized = normalizeDesktopNavigationTarget(desktopCandidate);
+        if (normalized) go(normalized);
+        return;
+      }
       const safeUrl = safeHref(anchor.getAttribute('href'));
       event.preventDefault();
       if (!safeUrl) return;
-      if (desktopBridge()) {
-        void invoke('links.open', { url: safeUrl }).catch(() => {});
-      } else {
-        window.open(safeUrl, '_blank', 'noopener,noreferrer');
-      }
+      // Route ordinary https/http/mailto links through window.open so Electron's
+      // setWindowOpenHandler opens them safely via shell.openExternal (leaving
+      // IPC `links.open` strictly restricted to pending OAuth/MCP login URLs).
+      window.open(safeUrl, '_blank', 'noopener,noreferrer');
+      return;
+    }
+    const localChip = target?.closest<HTMLElement>('[data-copy-path]');
+    if (localChip?.dataset.copyPath) {
+      event.preventDefault();
+      copyLocalLinkPath(localChip.dataset.copyPath);
       return;
     }
     const btn = target?.closest<HTMLButtonElement>('[data-remote-img-load="1"]');
@@ -680,6 +788,16 @@ export function MarkdownContent(props: {
     img.loading = 'lazy';
     img.className = 'a2ui-image';
     gate.replaceWith(img);
+  }
+
+  function handleProseKeyDown(event: KeyboardEvent) {
+    if (event.key !== 'Enter' && event.key !== ' ') return;
+    const target = event.target as HTMLElement | null;
+    const localChip = target?.closest<HTMLElement>('[data-copy-path]');
+    if (localChip?.dataset.copyPath) {
+      event.preventDefault();
+      copyLocalLinkPath(localChip.dataset.copyPath);
+    }
   }
 
   return (
@@ -746,6 +864,7 @@ export function MarkdownContent(props: {
             <div
               class={['md-prose', { 'is-streaming-tail': props.streaming && segIndex() === segments().length - 1 }]}
               onClick={handleProseClick}
+              onKeyDown={handleProseKeyDown}
               innerHTML={renderProseHtml(
                 (() => {
                   const s = segAccessor();
