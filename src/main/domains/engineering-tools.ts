@@ -557,7 +557,10 @@ export async function executeEngineeringTool(deps: {
             signal: execution.signal,
           });
         } catch (err) {
-          if (err instanceof HostError && (err.code === 'FS_PERMISSION_TIMEOUT' || err.code === 'EXECUTION_CANCELLED')) {
+          if (
+            err instanceof HostError &&
+            (err.code === 'FS_PERMISSION_TIMEOUT' || err.code === 'EXECUTION_CANCELLED')
+          ) {
             throw err;
           }
           return;
@@ -599,7 +602,10 @@ export async function executeEngineeringTool(deps: {
           });
           if (!within(root, realNext)) continue;
         } catch (err) {
-          if (err instanceof HostError && (err.code === 'FS_PERMISSION_TIMEOUT' || err.code === 'EXECUTION_CANCELLED')) {
+          if (
+            err instanceof HostError &&
+            (err.code === 'FS_PERMISSION_TIMEOUT' || err.code === 'EXECUTION_CANCELLED')
+          ) {
             throw err;
           }
           continue;

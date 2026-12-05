@@ -142,8 +142,11 @@ function sha256(content: Buffer): string {
 }
 
 function sanitizeFileName(raw: string): string {
-  const base = basename(raw.trim()).replace(/[\u0000-\u001f/\\]/g, '_');
-  return base.slice(0, 180) || 'attachment';
+  const base = basename(raw.trim())
+    .replace(/[\u0000-\u001f/\\]/g, '_')
+    .slice(0, 180);
+  if (!base || base === '.' || base === '..') return 'attachment';
+  return base;
 }
 
 export function classifyAttachment(
@@ -400,7 +403,8 @@ export function createAttachments(store: Store, root?: string, assertOwner?: (ow
     for (const attachmentId of attachmentIds) {
       const meta = store.get<AttachmentMeta>('attachments', attachmentId);
       if (!meta || !matchesOwner(meta, owner)) continue;
-      const localPath = materializeReadablePath(meta) ?? blobPath(meta.id) ?? `memory://attachments/${meta.id}/${meta.name}`;
+      const localPath =
+        materializeReadablePath(meta) ?? blobPath(meta.id) ?? `memory://attachments/${meta.id}/${meta.name}`;
       const isZipFile = extname(meta.name).toLowerCase() === '.zip' || meta.mimeType === 'application/zip';
       if (meta.kind === 'image') {
         hasImages = true;

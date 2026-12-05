@@ -19,15 +19,33 @@ const MACOS_TCC_PROTECTED_SUBDIRS = [
 ] as const;
 
 /**
- * Tracks macOS TCC-protected roots that currently have an unsettled timed-out
- * kernel filesystem call in the libuv threadpool. Short-circuiting subsequent
- * calls to the same root prevents repeated probes from starving the default
- * libuv worker pool while a macOS privacy prompt awaits user action.
+ * Tracks active unsettled timed-out/aborted kernel filesystem calls per macOS
+ * TCC-protected root using reference counts. Short-circuiting subsequent calls
+ * to the same root prevents repeated probes from starving the default libuv
+ * worker pool while a macOS privacy prompt awaits user action.
  */
-const blockedTccRoots = new Set<string>();
+const blockedTccRootCounts = new Map<string, number>();
 
-function isPathInsideDir(parent: string, child: string): boolean {
-  const rel = relative(parent, child);
+function markTccRootBlocked(tccRoot: string, opPromise: Promise<unknown>): void {
+  blockedTccRootCounts.set(tccRoot, (blockedTccRootCounts.get(tccRoot) ?? 0) + 1);
+  void opPromise.finally(() => {
+    const next = (blockedTccRootCounts.get(tccRoot) ?? 1) - 1;
+    if (next <= 0) {
+      blockedTccRootCounts.delete(tccRoot);
+    } else {
+      blockedTccRootCounts.set(tccRoot, next);
+    }
+  });
+}
+
+export function isTccRootBlocked(root: string): boolean {
+  return (blockedTccRootCounts.get(resolve(root)) ?? 0) > 0;
+}
+
+function isPathInsideDir(parent: string, child: string, caseInsensitive = false): boolean {
+  const lhs = caseInsensitive ? parent.toLowerCase() : parent;
+  const rhs = caseInsensitive ? child.toLowerCase() : child;
+  const rel = relative(lhs, rhs);
   return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel));
 }
 
@@ -35,6 +53,7 @@ function isPathInsideDir(parent: string, child: string): boolean {
  * Returns the canonical macOS TCC-protected root directory containing `targetPath`
  * (e.g. `~/Desktop`, `~/Downloads`, `~/Documents`), or `undefined` when outside
  * TCC-guarded user folders or on non-macOS platforms.
+ * Matches case-insensitively on macOS APFS so `~/desktop` cannot bypass the guard.
  */
 export function detectMacosTccRoot(
   targetPath: string,
@@ -46,7 +65,7 @@ export function detectMacosTccRoot(
   const resolvedHome = resolve(homeDir);
   for (const sub of MACOS_TCC_PROTECTED_SUBDIRS) {
     const tccRoot = resolve(join(resolvedHome, sub));
-    if (isPathInsideDir(tccRoot, resolvedTarget)) {
+    if (isPathInsideDir(tccRoot, resolvedTarget, true)) {
       return tccRoot;
     }
   }
@@ -75,10 +94,9 @@ export async function withFsTimeout<T>(op: () => Promise<T>, options: FsGuardOpt
     throw new HostError('EXECUTION_CANCELLED');
   }
 
-  const tccRoot =
-    tccRootOverride ?? (targetPath ? detectMacosTccRoot(targetPath, homeDir, platform) : undefined);
+  const tccRoot = tccRootOverride ?? (targetPath ? detectMacosTccRoot(targetPath, homeDir, platform) : undefined);
 
-  if (tccRoot && blockedTccRoots.has(tccRoot)) {
+  if (tccRoot && isTccRootBlocked(tccRoot)) {
     throw new HostError('FS_PERMISSION_TIMEOUT', {
       reason: `macOS folder permission for ${tccRoot} is still pending or blocked`,
       hint: 'Do not retry probing this macOS protected folder. Work inside the bound workspace or ask the user to grant access or provide the file.',
@@ -96,6 +114,7 @@ export async function withFsTimeout<T>(op: () => Promise<T>, options: FsGuardOpt
 
   return new Promise<T>((resolvePromise, rejectPromise) => {
     let settled = false;
+    let opSettled = false;
 
     const cleanup = () => {
       if (timer) clearTimeout(timer);
@@ -106,6 +125,9 @@ export async function withFsTimeout<T>(op: () => Promise<T>, options: FsGuardOpt
       if (settled) return;
       settled = true;
       cleanup();
+      if (tccRoot && !opSettled) {
+        markTccRootBlocked(tccRoot, opPromise);
+      }
       rejectPromise(new HostError('EXECUTION_CANCELLED'));
     };
 
@@ -116,10 +138,7 @@ export async function withFsTimeout<T>(op: () => Promise<T>, options: FsGuardOpt
             settled = true;
             cleanup();
             if (tccRoot) {
-              blockedTccRoots.add(tccRoot);
-              void opPromise.finally(() => {
-                blockedTccRoots.delete(tccRoot);
-              });
+              markTccRootBlocked(tccRoot, opPromise);
               rejectPromise(
                 new HostError('FS_PERMISSION_TIMEOUT', {
                   reason: `Timed out waiting for macOS folder access (${timeoutMs}ms)`,
@@ -141,12 +160,14 @@ export async function withFsTimeout<T>(op: () => Promise<T>, options: FsGuardOpt
 
     opPromise.then(
       (value) => {
+        opSettled = true;
         if (settled) return;
         settled = true;
         cleanup();
         resolvePromise(value);
       },
       (err) => {
+        opSettled = true;
         if (settled) return;
         settled = true;
         cleanup();
@@ -217,9 +238,9 @@ export function yieldEventLoop(): Promise<void> {
 }
 
 export function resetTccGuardForTests(): void {
-  blockedTccRoots.clear();
+  blockedTccRootCounts.clear();
 }
 
 export function isTccRootBlockedForTests(root: string): boolean {
-  return blockedTccRoots.has(resolve(root));
+  return isTccRootBlocked(root);
 }

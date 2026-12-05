@@ -14,9 +14,10 @@
  *   Tier 1 Direct-Apply + Undo for tightening (`bound: false`).
  */
 
+import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
-import { chmod, mkdir, readFile, realpath, stat, writeFile } from 'node:fs/promises';
-import { basename, dirname, extname, isAbsolute, join, resolve } from 'node:path';
+import { access, chmod, mkdir, readFile, realpath, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { basename, dirname, extname, isAbsolute, join, relative, resolve } from 'node:path';
 import { z } from 'zod';
 import {
   HostError,
@@ -35,6 +36,7 @@ import {
   collectSkillDirectory,
   inspectSkillPackage,
   isZipMagic,
+  MAX_SKILL_ARCHIVE_BYTES,
   readSkillArchive,
   type SkillPackageContent,
 } from './skill-package';
@@ -170,7 +172,8 @@ export const CREATE_SKILL_SPEC: BuiltinToolSpec = defineBuiltinTool({
     'Create or install a reusable local Skill in TideHand managed skill storage from either inline SKILL.md content or an authorized .zip skill archive / workspace skill folder (sourcePath), optionally binding it to BOTs or Flows immediately (owner 1:1 with confirmation + Undo).',
   guidance:
     'When the user uploads a .zip skill archive or provides a skill folder in the workspace, pass sourcePath directly to install the complete validated skill package (SKILL.md plus companion files). Use inline slug + content when authoring a new SOP directly.',
-  searchAlias: 'create_skill install_skill save_skill import_skill zip skill SKILL.md 创建技能 安装技能 导入技能 迁移技能 学会本事',
+  searchAlias:
+    'create_skill install_skill save_skill import_skill zip skill SKILL.md 创建技能 安装技能 导入技能 迁移技能 学会本事',
   schema: createSkillSchema,
   annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
   approvalTier: 'L2_confirm',
@@ -491,11 +494,13 @@ export async function executeSkillLifecycleTool(deps: ExecuteSkillLifecycleDeps)
         throw new HostError('RESOURCE_UNREADABLE', { field: 'sourcePath' });
       }
 
-      let authorized = roots.some((entry) => within(entry.root, realSource));
-      if (!authorized && isAbsolute(requestedSource)) {
+      let matchedRoot = roots.find((entry) => within(entry.root, realSource));
+      let isAttachmentSource = false;
+      if (!matchedRoot && isAbsolute(requestedSource)) {
         const attachmentTarget = await resolveRunReadFileTarget(requestedSource, runReadFilePaths, execution.signal);
         if (attachmentTarget) {
-          authorized = true;
+          matchedRoot = attachmentTarget.matchedRoot;
+          isAttachmentSource = true;
         } else {
           const trustedTarget = await resolveTrustedExternalReadTarget(
             requestedSource,
@@ -506,11 +511,17 @@ export async function executeSkillLifecycleTool(deps: ExecuteSkillLifecycleDeps)
             runReadFilePaths,
             execution.signal,
           );
-          if (trustedTarget) authorized = true;
+          if (trustedTarget) matchedRoot = trustedTarget.matchedRoot;
         }
       }
-      if (!authorized) {
+      if (!matchedRoot) {
         throw new HostError(isAbsolute(requestedSource) ? 'TOOL_PERMISSION_REQUIRED' : 'RESOURCE_OUT_OF_SCOPE');
+      }
+      if (!isAttachmentSource) {
+        const relSource = relative(matchedRoot.root, realSource).replace(/\\/g, '/');
+        if (relSource.startsWith('..') || (relSource && isSensitiveWorkspacePath(relSource))) {
+          throw new HostError('SENSITIVE_PATH_BLOCKED', { field: 'sourcePath' });
+        }
       }
 
       const sourceInfo = await withFsTimeout(() => stat(realSource), {
@@ -525,6 +536,15 @@ export async function executeSkillLifecycleTool(deps: ExecuteSkillLifecycleDeps)
         pkg = await collectSkillDirectory(realSource, execution.signal);
         fallbackName = basename(realSource);
       } else if (sourceInfo.isFile()) {
+        if (sourceInfo.size === 0) {
+          throw new HostError('SKILL_ARCHIVE_INVALID', { field: 'sourcePath', reason: 'Archive file is empty.' });
+        }
+        if (sourceInfo.size > MAX_SKILL_ARCHIVE_BYTES) {
+          throw new HostError('RESOURCE_TOO_LARGE', {
+            maxBytes: MAX_SKILL_ARCHIVE_BYTES,
+            reason: 'Skill archive exceeds maximum allowed size (10 MB).',
+          });
+        }
         const rawBytes = new Uint8Array(
           await withFsTimeout(() => readFile(realSource), {
             targetPath: realSource,
@@ -558,7 +578,11 @@ export async function executeSkillLifecycleTool(deps: ExecuteSkillLifecycleDeps)
         throw new HostError('SKILL_FILE_FORBIDDEN', { slug });
       }
       const manifestPath = join(targetDir, 'SKILL.md');
-      if (existsSync(manifestPath)) {
+      const hasExistingManifest = await access(manifestPath).then(
+        () => true,
+        () => false,
+      );
+      if (hasExistingManifest) {
         const realManifest = await realpath(manifestPath);
         const existingSkill = store
           .list<StoredSkill>('skills')
@@ -598,25 +622,37 @@ export async function executeSkillLifecycleTool(deps: ExecuteSkillLifecycleDeps)
       }
 
       intent();
-      await mkdir(targetDir, { recursive: true, mode: 0o700 });
-      const realTargetDir = await realpath(targetDir);
-      if (!within(baseDir, realTargetDir)) {
-        throw new HostError('SKILL_FILE_FORBIDDEN', { slug });
-      }
-      for (const [relPath, fileBytes] of Object.entries(pkg.files)) {
-        const dest = resolve(realTargetDir, relPath);
-        if (!within(realTargetDir, dest)) {
-          throw new HostError('SKILL_FILE_FORBIDDEN', { path: relPath });
+      // Stage into a fresh sibling directory first, then swap atomically into `targetDir`
+      // so stale/unowned files or partial extraction failures never corrupt `<dataRoot>/skills/<slug>`.
+      const stagingDir = join(baseDir, `.staging-${slug}-${randomUUID()}`);
+      let realTargetDir: string;
+      try {
+        await mkdir(stagingDir, { recursive: true, mode: 0o700 });
+        const realStagingDir = await realpath(stagingDir);
+        if (!within(baseDir, realStagingDir)) {
+          throw new HostError('SKILL_FILE_FORBIDDEN', { slug });
         }
-        await mkdir(dirname(dest), { recursive: true, mode: 0o700 });
-        const realParent = await realpath(dirname(dest));
-        if (!within(realTargetDir, realParent)) {
-          throw new HostError('SKILL_FILE_FORBIDDEN', { path: relPath });
+        for (const [relPath, fileBytes] of Object.entries(pkg.files)) {
+          const dest = resolve(realStagingDir, relPath);
+          if (!within(realStagingDir, dest)) {
+            throw new HostError('SKILL_FILE_FORBIDDEN', { path: relPath });
+          }
+          await mkdir(dirname(dest), { recursive: true, mode: 0o700 });
+          const realParent = await realpath(dirname(dest));
+          if (!within(realStagingDir, realParent)) {
+            throw new HostError('SKILL_FILE_FORBIDDEN', { path: relPath });
+          }
+          await writeFile(dest, fileBytes);
+          if (pkg.executable.has(relPath)) {
+            await chmod(dest, 0o755).catch(() => {});
+          }
         }
-        await writeFile(dest, fileBytes);
-        if (pkg.executable.has(relPath)) {
-          await chmod(dest, 0o755).catch(() => {});
-        }
+        await rm(targetDir, { recursive: true, force: true });
+        await rename(realStagingDir, targetDir);
+        realTargetDir = await realpath(targetDir);
+      } catch (err) {
+        await rm(stagingDir, { recursive: true, force: true }).catch(() => {});
+        throw err;
       }
 
       const registered = skills.handlers['skills.add']({

@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { statSync } from 'node:fs';
+import { type Dirent, type Stats, statSync } from 'node:fs';
 import { access, mkdir, open, readdir, readFile, realpath, stat, writeFile } from 'node:fs/promises';
 import { basename, dirname, extname, isAbsolute, join, relative, resolve } from 'node:path';
 import { promisify } from 'node:util';
@@ -13,6 +13,8 @@ import { isDefaultBotWorkspace } from './bot-workspace';
 import {
   DEFAULT_FS_READ_TIMEOUT_MS,
   DEFAULT_FS_SCAN_TIMEOUT_MS,
+  detectMacosTccRoot,
+  isTccRootBlocked,
   readBoundedFileAsync,
   withFsTimeout,
   yieldEventLoop,
@@ -25,11 +27,18 @@ import { isExternalGroupChannel, isNonOwnerRun, isTrustedOwnerBypass } from './t
 
 const execFileAsync = promisify(execFile);
 
-async function pathExists(target: string): Promise<boolean> {
+async function pathExists(target: string, signal?: AbortSignal): Promise<boolean> {
   try {
-    await access(target);
+    await withFsTimeout(() => access(target), {
+      targetPath: target,
+      timeoutMs: DEFAULT_FS_READ_TIMEOUT_MS,
+      signal,
+    });
     return true;
-  } catch {
+  } catch (err) {
+    if (err instanceof HostError && (err.code === 'FS_PERMISSION_TIMEOUT' || err.code === 'EXECUTION_CANCELLED')) {
+      throw err;
+    }
     return false;
   }
 }
@@ -901,7 +910,7 @@ export async function executeReadImage(
     }
   }
 
-  let info;
+  let info: Stats;
   try {
     info = await withFsTimeout(() => stat(realPath), {
       targetPath: realPath,
@@ -1022,7 +1031,7 @@ export async function executeListFiles(
       truncated = true;
       return;
     }
-    let dirEntries;
+    let dirEntries: Dirent[];
     try {
       dirEntries = await withFsTimeout(() => readdir(currentDir, { withFileTypes: true }), {
         targetPath: currentDir,
@@ -1045,7 +1054,7 @@ export async function executeListFiles(
       if (IGNORED_DIRS.has(dirent.name) || dirent.name.startsWith('.')) continue;
       const candidate = join(currentDir, dirent.name);
       let real: string;
-      let info;
+      let info: Stats;
       try {
         real = await withFsTimeout(() => realpath(candidate), {
           targetPath: candidate,
@@ -1152,7 +1161,7 @@ async function loadGitignoreMatcher(
   signal?: AbortSignal,
 ): Promise<(relPath: string, isDir: boolean) => boolean> {
   const ignorePath = join(root, '.gitignore');
-  if (!(await pathExists(ignorePath))) return () => false;
+  if (!(await pathExists(ignorePath, signal))) return () => false;
   let content: string;
   try {
     content = await withFsTimeout(() => readFile(ignorePath, 'utf8'), {
@@ -1281,6 +1290,13 @@ export async function executeSearchFiles(
     let rgSucceeded = true;
     for (const target of targets) {
       if (execution.signal.aborted) throw new HostError('EXECUTION_CANCELLED');
+      const targetTccRoot = detectMacosTccRoot(target.startPath);
+      if (targetTccRoot && isTccRootBlocked(targetTccRoot)) {
+        throw new HostError('FS_PERMISSION_TIMEOUT', {
+          reason: `macOS folder permission for ${targetTccRoot} is still pending or blocked`,
+          hint: 'Do not retry probing this macOS protected folder. Work inside the bound workspace or ask the user to grant access or provide the file.',
+        });
+      }
       if (matches.length >= limit) {
         truncated = true;
         break;
@@ -1318,6 +1334,12 @@ export async function executeSearchFiles(
         } else if (typeof execErr?.stdout === 'string' && exitCode === 2) {
           // Partial permission errors: consume available stdout if valid.
           output = execErr.stdout;
+        } else if (execErr?.killed === true && targetTccRoot) {
+          // Do not fall back to an in-process Node walk when ripgrep timed out on a macOS TCC root.
+          throw new HostError('FS_PERMISSION_TIMEOUT', {
+            reason: `Search timed out waiting for macOS folder access (${targetTccRoot})`,
+            hint: 'macOS may be waiting for a Files & Folders permission prompt. Do not retry probing this folder; work inside the workspace or ask the user.',
+          });
         } else {
           rgSucceeded = false;
           break;
@@ -1389,7 +1411,7 @@ export async function executeSearchFiles(
     }
     const rel = relative(root, realFile).replace(/\\/g, '/');
     if (!rel || rel.startsWith('..') || isSensitiveWorkspacePath(rel)) return;
-    let info;
+    let info: Stats;
     try {
       info = await withFsTimeout(() => stat(realFile), {
         targetPath: realFile,
@@ -1457,7 +1479,7 @@ export async function executeSearchFiles(
       }
       return;
     }
-    let info;
+    let info: Stats;
     try {
       info = await withFsTimeout(() => stat(current), {
         targetPath: current,
@@ -1475,7 +1497,7 @@ export async function executeSearchFiles(
       return;
     }
     if (!info.isDirectory()) return;
-    let dirEntries;
+    let dirEntries: Dirent[];
     try {
       dirEntries = await withFsTimeout(() => readdir(current, { withFileTypes: true }), {
         targetPath: current,
@@ -1598,8 +1620,8 @@ export async function executeWorkspaceWrite(
   const nonOwner = isNonOwnerRun(execution.run, principalPolicy);
 
   // Verify nearest existing ancestor realpath (blocks symlink escape for new files too).
-  let probe = (await pathExists(candidate)) ? candidate : dirname(candidate);
-  while (!(await pathExists(probe))) {
+  let probe = (await pathExists(candidate, execution.signal)) ? candidate : dirname(candidate);
+  while (!(await pathExists(probe, execution.signal))) {
     const parent = dirname(probe);
     if (parent === probe) break;
     probe = parent;
@@ -1646,7 +1668,7 @@ export async function executeWorkspaceWrite(
     if (bytes > MAX_CONTROLLED_WRITE_BYTES) {
       throw new HostError('FILE_TOO_LARGE', { maxBytes: MAX_CONTROLLED_WRITE_BYTES });
     }
-    const fileExists = await pathExists(candidate);
+    const fileExists = await pathExists(candidate, execution.signal);
     let before = '';
     let beforeLoaded = !fileExists;
     if (fileExists) {
@@ -1702,7 +1724,7 @@ export async function executeWorkspaceWrite(
   }
 
   const editInput = parsed as z.infer<typeof editFileSchema>;
-  if (!(await pathExists(candidate))) throw new HostError('RESOURCE_UNREADABLE');
+  if (!(await pathExists(candidate, execution.signal))) throw new HostError('RESOURCE_UNREADABLE');
   const current = await withFsTimeout(() => readFile(candidate, 'utf8'), {
     targetPath: candidate,
     timeoutMs: DEFAULT_FS_READ_TIMEOUT_MS,

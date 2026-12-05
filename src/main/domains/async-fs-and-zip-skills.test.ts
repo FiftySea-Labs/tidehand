@@ -1,6 +1,15 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  truncateSync,
+  writeFileSync,
+} from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -10,16 +19,16 @@ import { HostError, type Execution, type Run, type Store } from '../../shared/ho
 import { bridgeSource } from '../models/pi';
 import { ProtocolClient } from '../models/process';
 import { createAttachments } from './attachments';
-import {
-  detectMacosTccRoot,
-  isTccRootBlockedForTests,
-  resetTccGuardForTests,
-  withFsTimeout,
-} from './fs-async-guard';
+import { detectMacosTccRoot, isTccRootBlockedForTests, resetTccGuardForTests, withFsTimeout } from './fs-async-guard';
 import { canUseMacosSandbox } from './process-sandbox';
 import { executeRunShell } from './shell-tool';
 import { CREATE_SKILL_SPEC, executeSkillLifecycleTool } from './skill-lifecycle-tools';
-import { collectSkillDirectory, inspectSkillPackage, isUnsafeSkillArchivePath, readSkillArchive } from './skill-package';
+import {
+  collectSkillDirectory,
+  inspectSkillPackage,
+  isUnsafeSkillArchivePath,
+  readSkillArchive,
+} from './skill-package';
 import { createSkills } from './skills';
 import { executeReadFile } from './workspace-tools';
 
@@ -54,10 +63,7 @@ function createMemoryStore(): Store {
   } as unknown as Store;
 }
 
-function makeBotExecution(
-  botId: string,
-  options: { runReadFilePaths?: string[]; sessionId?: string } = {},
-): Execution {
+function makeBotExecution(botId: string, options: { runReadFilePaths?: string[]; sessionId?: string } = {}): Execution {
   const controller = new AbortController();
   const run: Run = {
     id: 'run-test-1',
@@ -86,11 +92,11 @@ function makeBotExecution(
 // Module 1: Async FS Guard & macOS TCC Circuit Breaker
 // ---------------------------------------------------------------------------
 
-test('detectMacosTccRoot identifies macOS protected folders and ignores non-TCC paths', () => {
+test('detectMacosTccRoot identifies macOS protected folders (case-insensitive) and ignores non-TCC paths', () => {
   const fakeHome = '/Users/example';
   assert.equal(detectMacosTccRoot('/Users/example/Desktop', fakeHome, 'darwin'), '/Users/example/Desktop');
-  assert.equal(detectMacosTccRoot('/Users/example/Desktop/sub/a.zip', fakeHome, 'darwin'), '/Users/example/Desktop');
-  assert.equal(detectMacosTccRoot('/Users/example/Downloads/file.zip', fakeHome, 'darwin'), '/Users/example/Downloads');
+  assert.equal(detectMacosTccRoot('/Users/example/desktop/sub/a.zip', fakeHome, 'darwin'), '/Users/example/Desktop');
+  assert.equal(detectMacosTccRoot('/Users/example/DOWNLOADS/file.zip', fakeHome, 'darwin'), '/Users/example/Downloads');
   assert.equal(detectMacosTccRoot('/Users/example/Documents/notes', fakeHome, 'darwin'), '/Users/example/Documents');
   assert.equal(detectMacosTccRoot('/Users/example/Projects/app', fakeHome, 'darwin'), undefined);
   assert.equal(detectMacosTccRoot('/Users/example/Desktop', fakeHome, 'linux'), undefined);
@@ -128,8 +134,14 @@ test('withFsTimeout keeps event loop responsive, triggers FS_PERMISSION_TIMEOUT,
   });
   clearInterval(ticker);
 
-  assert.ok(tickDelays.length >= 2, `event loop ticks should keep firing while FS op is pending (got ${tickDelays.length})`);
-  assert.ok(Math.max(...tickDelays) < 120, `event loop should remain responsive (max tick ${Math.max(...tickDelays)}ms)`);
+  assert.ok(
+    tickDelays.length >= 2,
+    `event loop ticks should keep firing while FS op is pending (got ${tickDelays.length})`,
+  );
+  assert.ok(
+    Math.max(...tickDelays) < 120,
+    `event loop should remain responsive (max tick ${Math.max(...tickDelays)}ms)`,
+  );
   assert.equal(isTccRootBlockedForTests(tccRoot), true);
   assert.equal(opCalls, 1);
 
@@ -159,6 +171,68 @@ test('withFsTimeout keeps event loop responsive, triggers FS_PERMISSION_TIMEOUT,
     timeoutMs: 200,
   });
   assert.equal(value, 'ok-after-clear');
+});
+
+test('TCC circuit breaker reference-counts concurrent hung probes and guards user-aborted hung probes', async () => {
+  resetTccGuardForTests();
+  const tccRoot = '/Users/example/Desktop';
+  let releaseFirst!: () => void;
+  let releaseSecond!: () => void;
+
+  // Launch two concurrent hung probes before either times out.
+  const p1 = withFsTimeout(
+    () =>
+      new Promise<string>((resolve) => {
+        releaseFirst = () => resolve('done-1');
+      }),
+    { targetPath: '/Users/example/Desktop/a', homeDir: '/Users/example', platform: 'darwin', timeoutMs: 80 },
+  );
+  const p2 = withFsTimeout(
+    () =>
+      new Promise<string>((resolve) => {
+        releaseSecond = () => resolve('done-2');
+      }),
+    { targetPath: '/Users/example/desktop/b', homeDir: '/Users/example', platform: 'darwin', timeoutMs: 80 },
+  );
+
+  await assert.rejects(p1, (err: unknown) => err instanceof HostError && err.code === 'FS_PERMISSION_TIMEOUT');
+  await assert.rejects(p2, (err: unknown) => err instanceof HostError && err.code === 'FS_PERMISSION_TIMEOUT');
+  assert.equal(isTccRootBlockedForTests(tccRoot), true);
+
+  // Settling only one of the two hung ops must NOT clear the circuit breaker yet.
+  releaseFirst();
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(isTccRootBlockedForTests(tccRoot), true);
+
+  // Settling the second clears the refcount to zero.
+  releaseSecond();
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(isTccRootBlockedForTests(tccRoot), false);
+
+  // Aborting a hung TCC op before timeout must still mark the root blocked until the underlying op settles.
+  let releaseAborted!: () => void;
+  const ac = new AbortController();
+  const p3 = withFsTimeout(
+    () =>
+      new Promise<string>((resolve) => {
+        releaseAborted = () => resolve('late');
+      }),
+    {
+      targetPath: '/Users/example/Desktop/c',
+      homeDir: '/Users/example',
+      platform: 'darwin',
+      timeoutMs: 5000,
+      signal: ac.signal,
+    },
+  );
+  await new Promise((r) => setTimeout(r, 15));
+  ac.abort();
+  await assert.rejects(p3, (err: unknown) => err instanceof HostError && err.code === 'EXECUTION_CANCELLED');
+  assert.equal(isTccRootBlockedForTests(tccRoot), true);
+
+  releaseAborted();
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(isTccRootBlockedForTests(tccRoot), false);
 });
 
 // ---------------------------------------------------------------------------
@@ -203,7 +277,10 @@ test('bridgeSource uses node:http loopback with timeout: 0 and honors AbortSigna
     const modPath = join(dir, 'bridge.mjs');
     writeFileSync(modPath, src, 'utf8');
     const mod = (await import(`file://${modPath}`)) as { default: (pi: unknown) => void };
-    const registered: Array<{ name: string; execute: (id: string, input: unknown, signal?: AbortSignal) => Promise<unknown> }> = [];
+    const registered: Array<{
+      name: string;
+      execute: (id: string, input: unknown, signal?: AbortSignal) => Promise<unknown>;
+    }> = [];
     mod.default({
       registerTool(def: (typeof registered)[number]) {
         registered.push(def);
@@ -232,10 +309,14 @@ test('bridgeSource uses node:http loopback with timeout: 0 and honors AbortSigna
 });
 
 test('ProtocolClient.close() marks intentional shutdown cleanly without throwing unhandled errors', async () => {
-  const child = spawn(process.execPath, ['-e', 'process.stdin.resume(); process.stdin.on("end", () => process.exit(0));'], {
-    stdio: ['pipe', 'pipe', 'pipe'],
-    detached: true,
-  });
+  const child = spawn(
+    process.execPath,
+    ['-e', 'process.stdin.resume(); process.stdin.on("end", () => process.exit(0));'],
+    {
+      stdio: ['pipe', 'pipe', 'pipe'],
+      detached: true,
+    },
+  );
   const client = new ProtocolClient(child, 'pi');
   const closed = new Promise<number | null>((resolve) => {
     child.once('close', (code) => resolve(code));
@@ -277,19 +358,28 @@ test('skill-package validates ZIP archives, strips wrapper dir, rejects Zip Slip
     'SKILL.md': strToU8('# Good'),
     '../evil.txt': strToU8('bad'),
   });
-  assert.throws(() => readSkillArchive(traversalZip), (err: unknown) => err instanceof HostError && err.code === 'SKILL_FILE_FORBIDDEN');
+  assert.throws(
+    () => readSkillArchive(traversalZip),
+    (err: unknown) => err instanceof HostError && err.code === 'SKILL_FILE_FORBIDDEN',
+  );
 
   const envZip = zipSync({
     'SKILL.md': strToU8('# Good'),
     '.env': strToU8('SECRET=1'),
   });
-  assert.throws(() => readSkillArchive(envZip), (err: unknown) => err instanceof HostError && err.code === 'SKILL_FILE_FORBIDDEN');
+  assert.throws(
+    () => readSkillArchive(envZip),
+    (err: unknown) => err instanceof HostError && err.code === 'SKILL_FILE_FORBIDDEN',
+  );
 
   const nestedZip = zipSync({
     'SKILL.md': strToU8('# Good'),
     'inner.zip': strToU8('PK\x03\x04'),
   });
-  assert.throws(() => readSkillArchive(nestedZip), (err: unknown) => err instanceof HostError && err.code === 'SKILL_FILE_FORBIDDEN');
+  assert.throws(
+    () => readSkillArchive(nestedZip),
+    (err: unknown) => err instanceof HostError && err.code === 'SKILL_FILE_FORBIDDEN',
+  );
 
   // Symlink rejection in directory collector
   const tmpDir = mkdtempSync(join(tmpdir(), 'tidehand-skill-dir-'));
@@ -306,6 +396,100 @@ test('skill-package validates ZIP archives, strips wrapper dir, rejects Zip Slip
   } finally {
     rmSync(tmpDir, { recursive: true, force: true });
   }
+});
+
+test('skill-package rejects case collisions, malicious wrapper roots, sensitive files, ZIP symlinks, and detects shebang scripts', () => {
+  // 1. Sensitive workspace credentials rejected inside archives
+  for (const forbidden of [
+    'id_rsa',
+    'keys/id_ed25519',
+    '.npmrc',
+    '.netrc',
+    'credentials.json',
+    'tls/server.pem',
+    'tls/server.key',
+  ]) {
+    assert.equal(isUnsafeSkillArchivePath(forbidden), true, `${forbidden} must be rejected`);
+    const badZip = zipSync({
+      'SKILL.md': strToU8('# Skill'),
+      [forbidden]: strToU8('secret'),
+    });
+    assert.throws(
+      () => readSkillArchive(badZip),
+      (err: unknown) => err instanceof HostError && err.code === 'SKILL_FILE_FORBIDDEN',
+      `ZIP containing ${forbidden} must throw SKILL_FILE_FORBIDDEN`,
+    );
+  }
+
+  // 2. Malicious single-root prefix (../ or .git/) must NOT be stripped as a wrapper directory
+  const dotDotPrefixZip = zipSync({
+    '../SKILL.md': strToU8('# Escape'),
+    '../notes.md': strToU8('oops'),
+  });
+  assert.throws(
+    () => readSkillArchive(dotDotPrefixZip),
+    (err: unknown) => err instanceof HostError && err.code === 'SKILL_FILE_FORBIDDEN',
+  );
+  const gitPrefixZip = zipSync({
+    '.git/SKILL.md': strToU8('# Hidden'),
+    '.git/hooks/pre-commit': strToU8('#!/bin/sh'),
+  });
+  assert.throws(
+    () => readSkillArchive(gitPrefixZip),
+    (err: unknown) => err instanceof HostError && err.code === 'SKILL_FILE_FORBIDDEN',
+  );
+
+  // 3. Case-colliding paths (e.g. SKILL.md + skill.md on APFS/macOS) must be rejected
+  const caseCollisionZip = zipSync({
+    'SKILL.md': strToU8('# Legit'),
+    'skill.md': strToU8('# Shadow'),
+  });
+  assert.throws(
+    () => readSkillArchive(caseCollisionZip),
+    (err: unknown) => err instanceof HostError && err.code === 'SKILL_FILE_FORBIDDEN',
+  );
+
+  // 4. ZIP central-directory POSIX symlink entry (0o120777) must be rejected
+  const symlinkZip = Uint8Array.from(
+    zipSync({
+      'SKILL.md': strToU8('# Skill'),
+      'link.txt': strToU8('/etc/passwd'),
+    }),
+  );
+  // Locate the central directory header for 'link.txt' and tag it as UNIX (os=3) symlink (0o120777).
+  const u32 = (buf: Uint8Array, at: number) =>
+    ((buf[at] ?? 0) | ((buf[at + 1] ?? 0) << 8) | ((buf[at + 2] ?? 0) << 16) | ((buf[at + 3] ?? 0) << 24)) >>> 0;
+  let cdOffset = -1;
+  for (let i = 0; i + 46 <= symlinkZip.byteLength; i += 1) {
+    if (u32(symlinkZip, i) === 0x02014b50) {
+      const nameLen = (symlinkZip[i + 28] ?? 0) | ((symlinkZip[i + 29] ?? 0) << 8);
+      const name = Buffer.from(symlinkZip.subarray(i + 46, i + 46 + nameLen)).toString('utf8');
+      if (name === 'link.txt') {
+        cdOffset = i;
+        break;
+      }
+    }
+  }
+  assert.ok(cdOffset >= 0, 'should locate link.txt central directory header');
+  symlinkZip[cdOffset + 5] = 3; // UNIX versionMadeBy
+  const symlinkAttr = (0o120777 << 16) >>> 0;
+  symlinkZip[cdOffset + 38] = symlinkAttr & 0xff;
+  symlinkZip[cdOffset + 39] = (symlinkAttr >>> 8) & 0xff;
+  symlinkZip[cdOffset + 40] = (symlinkAttr >>> 16) & 0xff;
+  symlinkZip[cdOffset + 41] = (symlinkAttr >>> 24) & 0xff;
+  assert.throws(
+    () => readSkillArchive(symlinkZip),
+    (err: unknown) => err instanceof HostError && err.code === 'SKILL_FILE_FORBIDDEN',
+  );
+
+  // 5. Extensionless shebang script is detected in scriptFiles even without executable mode bit
+  const shebangZip = zipSync({
+    'SKILL.md': strToU8('---\nname: Shebang Skill\ndescription: Has runner\n---\n\n# Body\n'),
+    'scripts/runner': strToU8('#!/usr/bin/env bash\necho hi\n'),
+  });
+  const parsed = readSkillArchive(shebangZip);
+  const inspected = inspectSkillPackage(parsed.files, parsed.executable);
+  assert.deepEqual(inspected.scriptFiles, ['scripts/runner']);
 });
 
 test('attachments materialize named .zip views, run_shell can unzip inside sandbox, and create_skill installs from .zip or folder', async () => {
@@ -336,12 +520,24 @@ test('attachments materialize named .zip views, run_shell can unzip inside sandb
   );
 
   // Stage attachment for session 1 and a sibling attachment for session 2.
-  const att1 = attachments.stageBytes({ kind: 'bot', id: 'bot-1' }, 'investment-dashboard-skill-v4.0.0 (1).zip', skillZipBytes, 'application/zip', {
-    sessionId: 'sess-1',
-  });
-  const att2 = attachments.stageBytes({ kind: 'bot', id: 'bot-1' }, 'other-secret.zip', Buffer.from('PK\x03\x04other'), 'application/zip', {
-    sessionId: 'sess-2',
-  });
+  const att1 = attachments.stageBytes(
+    { kind: 'bot', id: 'bot-1' },
+    'investment-dashboard-skill-v4.0.0 (1).zip',
+    skillZipBytes,
+    'application/zip',
+    {
+      sessionId: 'sess-1',
+    },
+  );
+  const att2 = attachments.stageBytes(
+    { kind: 'bot', id: 'bot-1' },
+    'other-secret.zip',
+    Buffer.from('PK\x03\x04other'),
+    'application/zip',
+    {
+      sessionId: 'sess-2',
+    },
+  );
 
   try {
     const promptRes = attachments.resolveForPrompt('bot-1', [att1.id]);
@@ -438,7 +634,11 @@ test('attachments materialize named .zip views, run_shell can unzip inside sandb
     // Also install from an extracted workspace skill folder via create_skill({ sourcePath }) with scripts -> forces high-risk approval even under trustedAutoApprove.
     const folderSkillDir = join(botWorkspace, 'my-folder-skill');
     mkdirSync(join(folderSkillDir, 'scripts'), { recursive: true });
-    writeFileSync(join(folderSkillDir, 'SKILL.md'), '---\nname: Folder Helper\ndescription: Helps\n---\n\n# Folder Helper\n', 'utf8');
+    writeFileSync(
+      join(folderSkillDir, 'SKILL.md'),
+      '---\nname: Folder Helper\ndescription: Helps\n---\n\n# Folder Helper\n',
+      'utf8',
+    );
     writeFileSync(join(folderSkillDir, 'scripts', 'run.sh'), '#!/bin/sh\necho hi\n', { mode: 0o755 });
     let capturedApprovalRisk: string | undefined;
     const installedFromFolder = (await executeSkillLifecycleTool({
@@ -459,6 +659,86 @@ test('attachments materialize named .zip views, run_shell can unzip inside sandb
     assert.equal(installedFromFolder.created, true);
     assert.equal(installedFromFolder.slug, 'folder-helper');
     assert.equal(capturedApprovalRisk, 'high', 'skill package with scripts must require high-risk approval');
+
+    // Sensitive workspace sourcePath (.git/...) must be blocked.
+    const sensitiveDir = join(botWorkspace, '.git', 'secret-skill');
+    mkdirSync(sensitiveDir, { recursive: true });
+    writeFileSync(join(sensitiveDir, 'SKILL.md'), '# Hidden\n', 'utf8');
+    await assert.rejects(
+      executeSkillLifecycleTool({
+        store,
+        execution,
+        name: CREATE_SKILL_SPEC.name,
+        input: { sourcePath: '.git/secret-skill' },
+        intent: () => {},
+        nonOwnerRun: false,
+        directApplyAllowed: true,
+        trustedAutoApprove: true,
+        dataRoot,
+        skills,
+        approve: async () => {},
+      }),
+      (err: unknown) => err instanceof HostError && err.code === 'SENSITIVE_PATH_BLOCKED',
+    );
+
+    // Oversized archive (> 10 MB) must be rejected before readFile.
+    const hugeZipPath = join(botWorkspace, 'huge.zip');
+    writeFileSync(hugeZipPath, 'PK\x03\x04');
+    truncateSync(hugeZipPath, 10 * 1024 * 1024 + 1024);
+    await assert.rejects(
+      executeSkillLifecycleTool({
+        store,
+        execution,
+        name: CREATE_SKILL_SPEC.name,
+        input: { sourcePath: 'huge.zip' },
+        intent: () => {},
+        nonOwnerRun: false,
+        directApplyAllowed: true,
+        trustedAutoApprove: true,
+        dataRoot,
+        skills,
+        approve: async () => {},
+      }),
+      (err: unknown) => err instanceof HostError && err.code === 'RESOURCE_TOO_LARGE',
+    );
+
+    // Atomic staging cleans up stale unowned files under <dataRoot>/skills/<slug>.
+    const staleDir = join(dataRoot, 'skills', 'clean-atomic');
+    mkdirSync(staleDir, { recursive: true });
+    writeFileSync(join(staleDir, 'stale.txt'), 'leftover', 'utf8');
+    const cleanZipPath = join(botWorkspace, 'clean-atomic.zip');
+    writeFileSync(
+      cleanZipPath,
+      Buffer.from(
+        zipSync({
+          'SKILL.md': strToU8('---\nname: Clean Atomic\ndescription: Atomic install\n---\n\n# Clean Atomic\n'),
+        }),
+      ),
+    );
+    const atomicInstalled = (await executeSkillLifecycleTool({
+      store,
+      execution,
+      name: CREATE_SKILL_SPEC.name,
+      input: { sourcePath: 'clean-atomic.zip', slug: 'clean-atomic' },
+      intent: () => {},
+      nonOwnerRun: false,
+      directApplyAllowed: true,
+      trustedAutoApprove: true,
+      dataRoot,
+      skills,
+      approve: async () => {},
+    })) as { created: boolean; slug: string };
+    assert.equal(atomicInstalled.created, true);
+    assert.equal(existsSync(join(staleDir, 'stale.txt')), false, 'stale unowned file must be replaced atomically');
+    assert.equal(existsSync(join(staleDir, 'SKILL.md')), true);
+
+    // Attachment filenames like '..' or '.' must sanitize safely without escaping directories.
+    const dotDotAtt = attachments.stageBytes({ kind: 'bot', id: 'bot-1' }, '..', Buffer.from('hello'), 'text/plain', {
+      sessionId: 'sess-1',
+    });
+    const dotDotView = attachments.resolveSessionAttachmentViews('bot-1', [dotDotAtt.id])[0]!;
+    assert.equal(dotDotView.name, 'attachment');
+    assert.ok(dotDotView.path.endsWith('/attachment'));
 
     // Removing session attachments cleans up both blob and materialized attachment-views/<id>.
     attachments.removeSessionAttachments('bot-1', 'sess-1');

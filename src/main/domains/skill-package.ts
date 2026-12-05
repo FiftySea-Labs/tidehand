@@ -12,6 +12,7 @@ import { extname, join, relative } from 'node:path';
 import { strFromU8, unzipSync } from 'fflate';
 import { HostError } from '../../shared/host';
 import { DEFAULT_FS_READ_TIMEOUT_MS, DEFAULT_FS_SCAN_TIMEOUT_MS, withFsTimeout } from './fs-async-guard';
+import { isSensitiveWorkspacePath } from './turn-changes';
 
 export const MAX_SKILL_ARCHIVE_BYTES = 10 * 1024 * 1024;
 export const MAX_SKILL_PACKAGE_FILES = 200;
@@ -78,8 +79,19 @@ export function isUnsafeSkillArchivePath(rawName: string): boolean {
     file === '.ds_store' ||
     file.startsWith('.env') ||
     /private.*key/iu.test(file) ||
-    /\.(?:zip|tar|tgz|gz|7z|rar)$/iu.test(file)
+    /\.(?:zip|tar|tgz|gz|7z|rar)$/iu.test(file) ||
+    isSensitiveWorkspacePath(name)
   );
+}
+
+function isSafeWrapperRoot(segment: string): boolean {
+  if (!segment || segment === '.' || segment === '..' || segment.startsWith('.') || segment.includes('\0')) {
+    return false;
+  }
+  if (segment === 'node_modules' || IGNORED_WRAPPER_ROOTS.has(segment) || RUNTIME_CACHE_FOLDERS.has(segment)) {
+    return false;
+  }
+  return !isSensitiveWorkspacePath(segment);
 }
 
 function isIgnorableArchiveEntry(rawName: string): boolean {
@@ -92,13 +104,14 @@ function isIgnorableArchiveEntry(rawName: string): boolean {
   return false;
 }
 
-function extractExecutableZipEntries(bytes: Uint8Array): Set<string> {
+function inspectZipCentralDirectory(bytes: Uint8Array): { executable: Set<string>; symlinks: Set<string> } {
   const u16 = (at: number) => (bytes[at] ?? 0) | ((bytes[at + 1] ?? 0) << 8);
   const u32 = (at: number) => (u16(at) | (u16(at + 2) << 16)) >>> 0;
-  const names = new Set<string>();
+  const executable = new Set<string>();
+  const symlinks = new Set<string>();
   let end = bytes.byteLength - 22;
   while (end > 0 && u32(end) !== 0x06054b50) end -= 1;
-  if (end < 0 || u32(end) !== 0x06054b50) return names;
+  if (end < 0 || u32(end) !== 0x06054b50) return { executable, symlinks };
   let count = u16(end + 8);
   let offset = u32(end + 16);
   if (end >= 20 && u32(end - 20) === 0x07064b50) {
@@ -115,12 +128,18 @@ function extractExecutableZipEntries(bytes: Uint8Array): Set<string> {
     const commentLength = u16(offset + 32);
     if (offset + 46 + nameLength > bytes.byteLength) break;
     const name = strFromU8(bytes.subarray(offset + 46, offset + 46 + nameLength), !(u16(offset + 8) & 0x800));
-    if ((os === 3 || os === 19) && (u32(offset + 38) >>> 16) & 0o111) {
-      names.add(name);
+    if (os === 3 || os === 19) {
+      const mode = u32(offset + 38) >>> 16;
+      const fileType = mode & 0o170000;
+      if (fileType === 0o120000) {
+        symlinks.add(name);
+      } else if (mode & 0o111) {
+        executable.add(name);
+      }
     }
     offset += 46 + nameLength + extraLength + commentLength;
   }
-  return names;
+  return { executable, symlinks };
 }
 
 /**
@@ -166,7 +185,7 @@ export function readSkillArchive(bytes: Uint8Array): SkillPackageContent {
     throw new HostError('SKILL_ARCHIVE_INVALID', { reason: 'Failed to decode ZIP archive.' });
   }
 
-  const executableEntries = extractExecutableZipEntries(bytes);
+  const { executable: executableEntries, symlinks: symlinkEntries } = inspectZipCentralDirectory(bytes);
   const entries = Object.entries(raw).filter(([name]) => !isIgnorableArchiveEntry(name));
   if (!entries.length || entries.length > MAX_SKILL_PACKAGE_FILES) {
     throw new HostError('SKILL_ARCHIVE_INVALID', {
@@ -174,11 +193,36 @@ export function readSkillArchive(bytes: Uint8Array): SkillPackageContent {
     });
   }
 
+  // Validate raw entry names before wrapper detection so `../` or `.git/` prefixes are never stripped.
   const normalizedNames = entries.map(([name]) => name.replaceAll('\\', '/'));
-  const roots = new Set(normalizedNames.map((name) => name.split('/')[0]));
-  const wrapper = roots.size === 1 && normalizedNames.every((name) => name.includes('/')) ? [...roots][0]! : null;
+  for (const [rawName] of entries) {
+    const normalized = rawName.replaceAll('\\', '/');
+    if (symlinkEntries.has(rawName) || symlinkEntries.has(normalized)) {
+      throw new HostError('SKILL_FILE_FORBIDDEN', {
+        path: normalized,
+        reason: 'Symbolic link entries are not permitted in skill archives.',
+      });
+    }
+    const rawParts = normalized.split('/');
+    if (
+      !normalized ||
+      normalized.startsWith('/') ||
+      normalized.includes('\0') ||
+      rawParts.some((part) => !part || part === '.' || part === '..')
+    ) {
+      throw new HostError('SKILL_FILE_FORBIDDEN', {
+        path: normalized || rawName,
+        reason: `Unsafe file path "${normalized || rawName}" inside skill archive.`,
+      });
+    }
+  }
+
+  const roots = new Set(normalizedNames.map((name) => name.split('/')[0]!));
+  const singleRoot = roots.size === 1 && normalizedNames.every((name) => name.includes('/')) ? [...roots][0]! : null;
+  const wrapper = singleRoot && isSafeWrapperRoot(singleRoot) ? singleRoot : null;
 
   const files: Record<string, Uint8Array> = {};
+  const seenLower = new Set<string>();
   const executable = new Set<string>();
   let totalBytes = 0;
   for (const [rawName, data] of entries) {
@@ -190,6 +234,14 @@ export function readSkillArchive(bytes: Uint8Array): SkillPackageContent {
         reason: `Unsafe or disallowed file path "${relName || rawName}" inside skill archive.`,
       });
     }
+    const lowerKey = relName.toLowerCase();
+    if (seenLower.has(lowerKey)) {
+      throw new HostError('SKILL_FILE_FORBIDDEN', {
+        path: relName,
+        reason: `Duplicate case-colliding file path "${relName}" in skill package.`,
+      });
+    }
+    seenLower.add(lowerKey);
     totalBytes += data.byteLength;
     if (totalBytes > MAX_SKILL_ARCHIVE_BYTES) {
       throw new HostError('RESOURCE_TOO_LARGE', {
@@ -212,6 +264,7 @@ export function readSkillArchive(bytes: Uint8Array): SkillPackageContent {
  */
 export async function collectSkillDirectory(rootDir: string, signal?: AbortSignal): Promise<SkillPackageContent> {
   const files: Record<string, Uint8Array> = {};
+  const seenLower = new Set<string>();
   const executable = new Set<string>();
   let totalBytes = 0;
   let fileCount = 0;
@@ -260,6 +313,14 @@ export async function collectSkillDirectory(rootDir: string, signal?: AbortSigna
           reason: `Unsafe or disallowed file path "${relName}" in skill folder.`,
         });
       }
+      const lowerKey = relName.toLowerCase();
+      if (seenLower.has(lowerKey)) {
+        throw new HostError('SKILL_FILE_FORBIDDEN', {
+          path: relName,
+          reason: `Duplicate case-colliding file path "${relName}" in skill folder.`,
+        });
+      }
+      seenLower.add(lowerKey);
       fileCount += 1;
       if (fileCount > MAX_SKILL_PACKAGE_FILES) {
         throw new HostError('RESOURCE_TOO_LARGE', {
@@ -393,9 +454,11 @@ export function inspectSkillPackage(
   const description = (meta.description || '').slice(0, 500);
   const slug = slugifySkillName(meta.name || fallbackName || 'skill');
   const fileNames = Object.keys(files).sort();
-  const scriptFiles = fileNames.filter(
-    (file) => executable.has(file) || SCRIPT_EXTENSIONS.has(extname(file).toLowerCase()),
-  );
+  const scriptFiles = fileNames.filter((file) => {
+    if (executable.has(file) || SCRIPT_EXTENSIONS.has(extname(file).toLowerCase())) return true;
+    const data = files[file];
+    return Boolean(data && data.byteLength >= 2 && data[0] === 0x23 && data[1] === 0x21);
+  });
   const totalBytes = Object.values(files).reduce((sum, buf) => sum + buf.byteLength, 0);
 
   return { slug, name, description, skillMd, fileNames, scriptFiles, totalBytes };
