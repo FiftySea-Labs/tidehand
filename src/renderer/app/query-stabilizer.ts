@@ -103,6 +103,7 @@ export function inferWatchedScopes(action: string): readonly string[] | null {
       'attention_responses',
       'runs',
       'memory_candidates',
+      'flow_optimization_suggestions',
       'follow_ups',
       'pending_briefings',
       'bot_sessions',
@@ -140,7 +141,13 @@ export function inferWatchedScopes(action: string): readonly string[] | null {
     return ['runs', 'flows'];
   }
   if (action.startsWith('flows.') || action.startsWith('flowGroups.')) {
-    return ['flows', 'flow_groups', 'flow_definition_versions'];
+    return [
+      'flows',
+      'flow_groups',
+      'flow_definition_versions',
+      'flow_optimization_suggestions',
+      'flow_retrospective_state',
+    ];
   }
   if (action.startsWith('schedules.')) {
     return ['schedules', 'schedule_occurrences', 'schedule_open_items', 'runs'];

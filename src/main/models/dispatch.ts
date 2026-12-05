@@ -138,6 +138,7 @@ export async function dispatch(
       !isGroupChannel &&
       run.request.trigger !== 'memory_review' &&
       run.request.trigger !== 'memory_curation' &&
+      run.request.trigger !== 'flow_retrospective' &&
       (run.request.modelOverride !== undefined ||
         run.request.origin?.switchOnce === true ||
         prepared.metadata?.explicitModelSwitch === true),
@@ -378,7 +379,11 @@ export async function dispatch(
       !sameProviderFallback &&
       !routeTrustedFallback;
     if (fresh.status === 'needs_handoff' || switchingAfterAttempt) {
-      if (run.request.trigger === 'memory_review' || run.request.trigger === 'memory_curation') {
+      if (
+        run.request.trigger === 'memory_review' ||
+        run.request.trigger === 'memory_curation' ||
+        run.request.trigger === 'flow_retrospective'
+      ) {
         throw new HostError('MODEL_HANDOFF_REVIEW_SCOPE_UNAVAILABLE');
       }
       const messages = handoffMessages();

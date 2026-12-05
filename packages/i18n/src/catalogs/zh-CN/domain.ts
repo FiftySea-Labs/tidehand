@@ -103,4 +103,35 @@ export const zhCNDomain = defineTranslation(enDomain, {
   'domain.status.MCP_SERVER_CHANGED': '配置已变更',
   'domain.status.MCP_URL_INVALID': '服务地址无效',
   'domain.status.MCP_SECRET_UNAVAILABLE': '凭据不可用',
+  'domain.flowRetro.browserAuth.targetWebsite': '目标站点',
+  'domain.flowRetro.browserAuth.title': '{domain} 浏览器登录态已失效（{profile}）',
+  'domain.flowRetro.browserAuth.summary':
+    '最近 {count} 次运行均在访问 {domain} 时被登录验证拦截，属于外部登录态过期而非流程定义错误。重新登录浏览器档案后即可恢复正常执行。',
+  'domain.flowRetro.browserAuth.evidence': '访问 {domain} 需要重新登录浏览器档案 {profile}',
+  'domain.flowRetro.browserAuth.recTitle': '在浏览器档案「{profile}」中重新登录',
+  'domain.flowRetro.browserAuth.recDetail': '打开「{profile}」完成 {domain} 登录后，重新运行一次流程验证恢复。',
+  'domain.flowRetro.missingWorkspace.title': '流程绑定的本地工作目录已不存在',
+  'domain.flowRetro.missingWorkspace.summary':
+    '流程当前绑定的工作目录「{path}」在本机磁盘中已不存在或无法访问，导致连续运行失败。请在流程设置中重新选择有效目录。',
+  'domain.flowRetro.missingWorkspace.evidence': '工作目录不可用：{path}',
+  'domain.flowRetro.missingWorkspace.recTitle': '更新流程工作目录',
+  'domain.flowRetro.missingWorkspace.recDetail':
+    '打开流程右侧面板的「工作区与文件夹」，选择有效的本地目录或清空目录绑定。',
+  'domain.flowRetro.missingBot.title': '步骤「{step}」引用的目标 BOT 已不可用',
+  'domain.flowRetro.missingBot.summary':
+    '步骤 {stepId} 调用的 BOT（{botId}）已被归档或删除，导致流程反复失败。请将该步骤重新绑定至活跃 BOT。',
+  'domain.flowRetro.missingBot.evidence': '目标 BOT {botId} 不存在或已归档',
+  'domain.flowRetro.missingBot.recTitle': '为步骤重新指定目标 BOT',
+  'domain.flowRetro.missingBot.recDetail': '在流程画布中选中步骤「{step}」替换为可用 BOT，或交接给 BOT 协助调整。',
+  'domain.flowRetro.missingSubFlow.title': '步骤「{step}」引用的子流程已不可用',
+  'domain.flowRetro.missingSubFlow.summary': '步骤 {stepId} 调用的子流程（{flowId}）已被归档或删除，导致流程连续失败。',
+  'domain.flowRetro.missingSubFlow.evidence': '目标子流程 {flowId} 不存在或已归档',
+  'domain.flowRetro.missingSubFlow.recTitle': '更新或移除失效的子流程调用步骤',
+  'domain.flowRetro.missingSubFlow.recDetail': '在流程中修复步骤「{step}」的目标子流程引用，或交接给 BOT 调整。',
+  'domain.flowRetro.disabledMcp.title': '步骤「{step}」依赖的 MCP 应用已停用',
+  'domain.flowRetro.disabledMcp.summary':
+    '步骤 {stepId} 绑定的工具所属 MCP 服务「{server}」当前处于停用状态，导致流程连续失败。重新启用该服务后即可恢复。',
+  'domain.flowRetro.disabledMcp.evidence': 'MCP 服务「{server}」已停用',
+  'domain.flowRetro.disabledMcp.recTitle': '重新启用 MCP 应用「{server}」',
+  'domain.flowRetro.disabledMcp.recDetail': '前往「设置 → 应用与技能」检查并开启该 MCP 服务及其授权状态。',
 });

@@ -24,6 +24,7 @@ export type UnifiedInboxItemKind =
   | 'cua_permission_missing'
   | 'schedule_or_watcher_paused'
   | 'memory_candidate'
+  | 'flow_optimization'
   | 'proactive_feedback'
   | 'follow_up';
 
@@ -59,9 +60,24 @@ export const INBOX_GROUP_BY_KIND: Readonly<Record<UnifiedInboxItemKind, UnifiedI
   cua_permission_missing: 'fix',
   schedule_or_watcher_paused: 'fix',
   memory_candidate: 'suggest',
+  flow_optimization: 'suggest',
   proactive_feedback: 'suggest',
   follow_up: 'suggest',
 };
+
+export type FlowOptimizationRootCauseCategory = 'definition_design' | 'external_dependency' | 'model_routing';
+
+export type FlowOptimizationConfidence = 'high' | 'medium' | 'low';
+
+export interface FlowOptimizationDiffItem {
+  scope: 'flow' | 'step' | 'edge';
+  targetId?: string;
+  targetLabel: string;
+  field: string;
+  kind: 'added' | 'changed' | 'removed';
+  beforeSummary?: string;
+  afterSummary?: string;
+}
 
 export interface InboxEntityRef {
   kind: 'bot' | 'flow' | 'group' | 'system';

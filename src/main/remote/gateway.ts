@@ -1399,11 +1399,22 @@ export function createRemoteGateway(deps: RemoteGatewayDeps) {
           action === 'flows.setPaused' ||
           action === 'flows.saveLayout' ||
           action === 'flows.applyOps' ||
+          action === 'flows.rollbackVersion' ||
+          action === 'flows.retrospective.apply' ||
+          action === 'flows.retrospective.rollback' ||
+          action === 'flows.retrospective.dismiss' ||
+          action === 'flows.retrospective.undo' ||
+          action === 'flows.retrospective.trigger' ||
           action === 'flows.importFile'
         ) {
-          const val = response.value as { id?: string; flow?: { id?: string } } | undefined;
+          const val = response.value as
+            | { id?: string; flow?: { id?: string }; suggestion?: { flowId?: string } }
+            | undefined;
           const fid =
-            val?.id ?? val?.flow?.id ?? (typeof sanitizedInput.flowId === 'string' ? sanitizedInput.flowId : undefined);
+            val?.id ??
+            val?.flow?.id ??
+            val?.suggestion?.flowId ??
+            (typeof sanitizedInput.flowId === 'string' ? sanitizedInput.flowId : undefined);
           eventBus.emitFlowsOverview('flow.run.changed', { ...(fid ? { flowId: fid } : {}) });
         }
         if (
@@ -1414,10 +1425,15 @@ export function createRemoteGateway(deps: RemoteGatewayDeps) {
             action === 'flows.start' ||
             action === 'flows.rerun' ||
             action === 'flows.handoffToBot' ||
+            action === 'flows.retrospective.handoffToBot' ||
             action === 'groupChats.send')
         ) {
           const autoTopics: RemoteTopic[] = [...extractRunTopicsFromResult(action, response.value)];
-          if (action === 'flows.handoffToBot' && response.value && typeof response.value === 'object') {
+          if (
+            (action === 'flows.handoffToBot' || action === 'flows.retrospective.handoffToBot') &&
+            response.value &&
+            typeof response.value === 'object'
+          ) {
             const val = response.value as { targetKind?: unknown; botId?: unknown; groupChatId?: unknown };
             if (val.targetKind === 'group' && typeof val.groupChatId === 'string' && val.groupChatId.trim()) {
               autoTopics.push(`group:${val.groupChatId.trim()}:sessions`);

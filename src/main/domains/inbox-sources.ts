@@ -13,10 +13,12 @@ import type { Data, Item, Run } from '../../shared/host';
 import { OWNER_PRINCIPAL_ID } from '../remote/acl';
 import {
   queryAttentionRecords,
+  queryFlowOptimizationSuggestions,
   queryOpenFollowUps,
   queryPendingAttentionRecords,
   queryPendingMemoryCandidates,
 } from '../storage/indexed-queries';
+import type { FlowOptimizationSuggestion } from './flow-retrospective-model';
 import { digest } from './common';
 import {
   CHANNEL_ERROR_HYSTERESIS_MS,
@@ -398,7 +400,14 @@ export const runsAndFailuresSourceProvider: InboxSourceProvider = {
     const latestFlowRunByFlow = new Map<string, Run>();
 
     for (const run of runs) {
-      if (run.request.trigger === 'memory_review' || run.request.trigger === 'follow_up') continue;
+      if (
+        run.request.trigger === 'memory_review' ||
+        run.request.trigger === 'memory_curation' ||
+        run.request.trigger === 'flow_retrospective' ||
+        run.request.trigger === 'follow_up'
+      ) {
+        continue;
+      }
       if (run.request.executor.kind === 'bot') {
         const sessionId = typeof run.request.target.sessionId === 'string' ? run.request.target.sessionId : '';
         if (!sessionId || !activeSessionsById.has(sessionId)) continue;
@@ -509,6 +518,17 @@ export const runsAndFailuresSourceProvider: InboxSourceProvider = {
       }
     }
 
+    // Cross-link any pending cumulative retrospective suggestion onto the latest flow failure item.
+    const pendingOptByFlow = new Map<string, FlowOptimizationSuggestion>();
+    for (const sug of queryFlowOptimizationSuggestions<FlowOptimizationSuggestion>(ctx.store, {
+      status: 'pending',
+      limit: 100,
+    })) {
+      if (sug.expiresAt > ctx.nowMs && !pendingOptByFlow.has(sug.flowId)) {
+        pendingOptByFlow.set(sug.flowId, sug);
+      }
+    }
+
     // Active Flow failures, unattended blocks & browser auth walls
     for (const [flowId, run] of latestFlowRunByFlow) {
       const hasUnattendedBlock = Boolean(run.result?.unattendedBlocked);
@@ -535,6 +555,7 @@ export const runsAndFailuresSourceProvider: InboxSourceProvider = {
           ? clip(`Blocked unattended action (${unattended?.toolName ?? 'approval'})`)
           : clip(run.errorDetail?.protocolMessage || run.errorDetail?.reason || run.error || `Flow ${run.status}`);
 
+      const linkedOpt = pendingOptByFlow.get(flowId);
       items.push({
         id: makeInboxItemId('failed_flow_run', flowId),
         kind: 'failed_flow_run',
@@ -562,6 +583,12 @@ export const runsAndFailuresSourceProvider: InboxSourceProvider = {
           errorDetail: run.errorDetail,
           browserAuthRequired: browserAuth,
           unattendedBlocked: unattended,
+          ...(linkedOpt
+            ? {
+                optimizationSuggestionId: linkedOpt.id,
+                optimizationTitle: linkedOpt.title,
+              }
+            : {}),
         },
       });
     }
@@ -916,6 +943,65 @@ export const proactiveAndFollowUpsSourceProvider: InboxSourceProvider = {
   },
 };
 
+/** 8. Pending cumulative Flow optimization suggestions (owner-only, non-blocking, dismiss-only batch). */
+export const flowOptimizationSourceProvider: InboxSourceProvider = {
+  name: 'flow_optimization',
+  kinds: ['flow_optimization'],
+  collect(ctx) {
+    const rows = queryFlowOptimizationSuggestions<FlowOptimizationSuggestion>(ctx.store, {
+      status: 'pending',
+      limit: 100,
+    });
+    const items: UnifiedInboxItem[] = [];
+    for (const sug of rows) {
+      if (sug.expiresAt <= ctx.nowMs) continue;
+      if (!ctx.activeFlowIds.has(sug.flowId)) continue;
+      const flowName = ctx.flowNames.get(sug.flowId) ?? sug.flowName ?? sug.flowId;
+      items.push({
+        id: makeInboxItemId('flow_optimization', sug.id),
+        kind: 'flow_optimization',
+        group: 'suggest',
+        ref: sug.id,
+        version: sug.version,
+        createdAt: sug.createdAt,
+        updatedAt: sug.updatedAt,
+        expiresAt: sug.expiresAt,
+        fingerprint: `fsug:${sug.id}:${sug.version}:${sug.status}`,
+        availability: 'all',
+        blocking: false,
+        // Never allow bulk auto-apply of Flow definition diffs; only batch dismiss is safe.
+        batchActions: ['dismiss'],
+        entity: {
+          kind: 'flow',
+          id: sug.flowId,
+          name: flowName,
+          ...(sug.analyzedRunIds[0] ? { runId: sug.analyzedRunIds[0] } : {}),
+        },
+        title: clip(sug.title, 180),
+        summary: clip(sug.summary, 280),
+        payload: {
+          suggestionId: sug.id,
+          flowId: sug.flowId,
+          baseFlowVersion: sug.baseFlowVersion,
+          triggerReason: sug.triggerReason,
+          rootCauseCategory: sug.rootCauseCategory,
+          secondaryCategories: sug.secondaryCategories,
+          confidence: sug.confidence,
+          failureCount: sug.failureCount,
+          windowSize: sug.windowSize,
+          analyzedRunIds: sug.analyzedRunIds,
+          evidence: sug.evidence,
+          recommendations: sug.recommendations,
+          proposedPatch: sug.proposedPatch,
+          patchRejectedReasons: sug.patchRejectedReasons,
+          repairContext: sug.repairContext,
+        },
+      });
+    }
+    return items;
+  },
+};
+
 export const BUILTIN_INBOX_SOURCES: readonly InboxSourceProvider[] = [
   attentionSourceProvider,
   browserAndCuaSourceProvider,
@@ -923,6 +1009,7 @@ export const BUILTIN_INBOX_SOURCES: readonly InboxSourceProvider[] = [
   runsAndFailuresSourceProvider,
   healthAlertsSourceProvider,
   memoryCandidatesSourceProvider,
+  flowOptimizationSourceProvider,
   proactiveAndFollowUpsSourceProvider,
 ];
 
@@ -1073,6 +1160,38 @@ export function collectResolvedHistory(
       title: clip(cand.text, 180),
       entity: { kind: 'bot', id: cand.botId, name: botName },
       resolvedAt: cand.createdAt,
+      restorable: false,
+    });
+  }
+
+  for (const sug of queryFlowOptimizationSuggestions<FlowOptimizationSuggestion>(ctx.store, { limit: 100 })) {
+    if (
+      (sug.status !== 'applied' && sug.status !== 'rolled_back' && sug.status !== 'handed_off') ||
+      sug.updatedAt < cutoff
+    ) {
+      continue;
+    }
+    if (!ctx.activeFlowIds.has(sug.flowId)) continue;
+    const flowName = ctx.flowNames.get(sug.flowId) ?? sug.flowName ?? sug.flowId;
+    resolved.push({
+      id: makeInboxItemId('flow_optimization', sug.id),
+      kind: 'flow_optimization',
+      ref: sug.id,
+      status: sug.status,
+      title: clip(sug.title, 180),
+      summary:
+        sug.status === 'applied' && typeof sug.appliedFlowVersion === 'number'
+          ? `Applied as v${sug.appliedFlowVersion} (from v${sug.baseFlowVersion})`
+          : sug.status === 'rolled_back' && typeof sug.rolledBackFlowVersion === 'number'
+            ? `Rolled back to v${sug.baseFlowVersion} as v${sug.rolledBackFlowVersion}`
+            : clip(sug.summary, 180),
+      entity: {
+        kind: 'flow',
+        id: sug.flowId,
+        name: flowName,
+        ...(sug.handedOffSessionId ? { sessionId: sug.handedOffSessionId } : {}),
+      },
+      resolvedAt: sug.updatedAt,
       restorable: false,
     });
   }

@@ -275,12 +275,14 @@ export interface RunRequest {
     | 'proactive'
     | 'follow_up'
     | 'memory_review'
-    | 'memory_curation';
+    | 'memory_curation'
+    | 'flow_retrospective';
   executor: ObjectRef;
   target: {
     sessionId?: string;
     flowId?: string;
     reviewId?: string;
+    retrospectiveId?: string;
     groupChatId?: string;
     groupSessionId?: string;
     groupRoundId?: string;
