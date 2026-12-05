@@ -1878,7 +1878,7 @@ export function createTools(
     prepared.resourceKeys = available.flatMap((row) =>
       row.resourcePath ? [{ path: row.resourcePath, write: row.access === 'write' }] : [],
     );
-    const authorizationStamp = coreGrantStamp(run);
+    const authMeta = buildAuthorizationMetadata(run);
     const mcpServerStamps: Record<string, string> = {};
     for (const serverId of [...trackedToolsByServer.keys()].sort()) {
       mcpServerStamps[serverId] = mcpServerSecurityStamp(run, serverId, trackedToolsByServer.get(serverId) ?? []);
@@ -1886,7 +1886,7 @@ export function createTools(
     const deferredToolNames = deferredSpecs.map((spec) => spec.name);
     prepared.metadata = {
       ...prepared.metadata,
-      authorizationStamp,
+      ...authMeta,
       mcpServerStamps,
       mcpToolServerMap,
       deferredToolNames,
@@ -1895,41 +1895,114 @@ export function createTools(
       prepared.contextFingerprint,
       tools.map((tool) => tool.name),
       deferredToolNames,
-      authorizationStamp,
+      authMeta.authorizationStamp,
+      authMeta.capabilityStamps.browserProfileDigest,
       mcpServerStamps,
     ]);
   }
 
+  const SSH_TOOL_NAMES = new Set(SSH_TOOL_SPECS.map((spec) => spec.name));
+  const ANDROID_TOOL_NAMES = new Set(ANDROID_TOOL_SPECS.map((spec) => spec.name));
+
+  type CapabilityStamps = {
+    shellAllowed: boolean;
+    browserEnabled: boolean;
+    browserProfileDigest: string;
+    computerUseAllowed: boolean;
+    sshAllowed: boolean;
+    androidAllowed: boolean;
+  };
+
   function coreGrantStamp(run: Run) {
     const policy = resolveRunPolicy(run);
+    return digest([policy ? [policy.id, policy.version] : null]);
+  }
+
+  function nonMcpGrantsSnapshot(run: Run): Record<string, string> {
+    const snapshot: Record<string, string> = {};
+    for (const row of grants(run)) {
+      if (row.toolName.startsWith('mcp_')) continue;
+      snapshot[row.id] = digest([
+        row.id,
+        row.version,
+        row.toolName,
+        row.resourcePath ?? null,
+        row.resourceIdentity ?? null,
+        row.access,
+        row.schemaDigest ?? null,
+      ]);
+    }
+    return snapshot;
+  }
+
+  function capabilitySecurityStamps(run: Run): CapabilityStamps {
     const entityTable = run.request.executor.kind === 'bot' ? 'bots' : 'flows';
     const entity = store.get<Item & { allowShell?: boolean; browserProfile?: unknown }>(
       entityTable,
       run.request.executor.id,
     );
-    const shellAllowed = isShellAllowed(run.request.executor.kind, entity);
-    return digest([
-      policy ? [policy.id, policy.version] : null,
-      shellAllowed,
-      browser?.isEnabled() === true,
-      entity?.browserProfile ?? null,
-      isComputerUseOptedOut(run.request.executor),
-      extras?.getEngineeringCapabilities?.()?.ssh === true,
-      extras?.getEngineeringCapabilities?.()?.android === true,
-      extras?.approvalRules?.stamp(run.request.executor) ?? null,
-      grants(run)
-        .filter((row) => !row.toolName.startsWith('mcp_'))
-        .map((row) => [
-          row.id,
-          row.version,
-          row.toolName,
-          row.resourcePath ?? null,
-          row.resourceIdentity ?? null,
-          row.access,
-          row.schemaDigest ?? null,
-        ])
-        .sort(),
-    ]);
+    return {
+      shellAllowed: isShellAllowed(run.request.executor.kind, entity),
+      browserEnabled: browser?.isEnabled() === true,
+      browserProfileDigest: digest(entity?.browserProfile ?? null),
+      computerUseAllowed: !isComputerUseOptedOut(run.request.executor),
+      sshAllowed: extras?.getEngineeringCapabilities?.()?.ssh === true,
+      androidAllowed: extras?.getEngineeringCapabilities?.()?.android === true,
+    };
+  }
+
+  function buildAuthorizationMetadata(run: Run) {
+    return {
+      authorizationStamp: coreGrantStamp(run),
+      nonMcpGrantsSnapshot: nonMcpGrantsSnapshot(run),
+      capabilityStamps: capabilitySecurityStamps(run),
+    };
+  }
+
+  function validateNonMcpGrantsPrepared(run: Run, prepared: PreparedRun) {
+    const rawSnapshot = prepared.metadata?.nonMcpGrantsSnapshot;
+    if (!rawSnapshot || typeof rawSnapshot !== 'object' || Array.isArray(rawSnapshot)) return;
+    const prevSnapshot = rawSnapshot as Record<string, string>;
+    const currentSnapshot = nonMcpGrantsSnapshot(run);
+    for (const [grantId, prevDigest] of Object.entries(prevSnapshot)) {
+      if (currentSnapshot[grantId] !== prevDigest) {
+        throw new HostError('TOOL_GRANT_CHANGED');
+      }
+    }
+  }
+
+  function validateCapabilityTargetPrepared(run: Run, prepared: PreparedRun, targetName: string) {
+    const rawStamps = prepared.metadata?.capabilityStamps;
+    const stamped =
+      rawStamps && typeof rawStamps === 'object' && !Array.isArray(rawStamps)
+        ? (rawStamps as Partial<CapabilityStamps>)
+        : undefined;
+    const current = capabilitySecurityStamps(run);
+
+    if (targetName === RUN_SHELL_SPEC.name) {
+      if (stamped?.shellAllowed === true && !current.shellAllowed) throw new HostError('TOOL_GRANT_CHANGED');
+      return;
+    }
+    if (isAnyBrowserToolName(targetName)) {
+      if (stamped?.browserEnabled === true && !current.browserEnabled) throw new HostError('TOOL_GRANT_CHANGED');
+      if (stamped?.browserProfileDigest && current.browserProfileDigest !== stamped.browserProfileDigest) {
+        throw new HostError('TOOL_GRANT_CHANGED');
+      }
+      return;
+    }
+    if (isComputerToolName(targetName)) {
+      if (stamped?.computerUseAllowed === true && !current.computerUseAllowed) {
+        throw new HostError('TOOL_GRANT_CHANGED');
+      }
+      return;
+    }
+    if (SSH_TOOL_NAMES.has(targetName)) {
+      if (stamped?.sshAllowed === true && !current.sshAllowed) throw new HostError('TOOL_GRANT_CHANGED');
+      return;
+    }
+    if (ANDROID_TOOL_NAMES.has(targetName)) {
+      if (stamped?.androidAllowed === true && !current.androidAllowed) throw new HostError('TOOL_GRANT_CHANGED');
+    }
   }
 
   function mcpServerSecurityStamp(run: Run, serverId: string, trackedToolNames: string[]) {
@@ -2028,8 +2101,10 @@ export function createTools(
 
   function validatePrepared(run: Run, prepared: PreparedRun, context?: ValidatePreparedContext) {
     if (prepared.metadata?.authorizationStamp !== coreGrantStamp(run)) throw new HostError('TOOL_GRANT_CHANGED');
+    validateNonMcpGrantsPrepared(run, prepared);
     const targetName = resolveTargetToolName(prepared, context?.toolName, context?.input);
     if (targetName) {
+      validateCapabilityTargetPrepared(run, prepared, targetName);
       validateMcpTargetPrepared(run, prepared, targetName);
     }
   }
@@ -2851,7 +2926,7 @@ export function createTools(
         execution.prepared.metadata = {
           ...execution.prepared.metadata,
           ...(typeof entity?.version === 'number' ? { botVersion: entity.version } : {}),
-          authorizationStamp: coreGrantStamp(execution.run),
+          ...buildAuthorizationMetadata(execution.run),
           ...nextSkillMeta,
         };
       }
@@ -2928,7 +3003,7 @@ export function createTools(
         execution.prepared.metadata = {
           ...execution.prepared.metadata,
           ...(typeof entity?.version === 'number' ? { botVersion: entity.version } : {}),
-          authorizationStamp: coreGrantStamp(execution.run),
+          ...buildAuthorizationMetadata(execution.run),
         };
       }
       return result;
@@ -2980,7 +3055,7 @@ export function createTools(
         execution.prepared.metadata = {
           ...execution.prepared.metadata,
           skillBindingDigest: digest(bindings.map((ref) => [ref.skillId, ref.required]).sort()),
-          authorizationStamp: coreGrantStamp(execution.run),
+          ...buildAuthorizationMetadata(execution.run),
         };
       }
       return result;
@@ -3011,7 +3086,7 @@ export function createTools(
       if (name === REQUEST_MCP_SETUP_SPEC.name && typeof result.serverId === 'string') {
         execution.prepared.metadata = {
           ...execution.prepared.metadata,
-          authorizationStamp: coreGrantStamp(execution.run),
+          ...buildAuthorizationMetadata(execution.run),
         };
       }
       return result;

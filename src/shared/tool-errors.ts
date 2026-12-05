@@ -168,7 +168,7 @@ function buildErrorMessage(payload: Omit<ToolErrorPayload, 'message'>): string {
     case 'TOOL_NOT_AVAILABLE':
       return `This tool${toolName ? ` "${toolName}"` : ''} is not available in the current run context.`;
     case 'TOOL_GRANT_CHANGED':
-      return 'Tool authorization changed during execution; retry only if still permitted.';
+      return 'Authorization for this tool changed during execution. Do not retry this tool in the current turn; continue with other still-permitted tools or report the gap to the user.';
     case 'MCP_TOOL_ERROR':
       return `MCP tool${toolName ? ` "${toolName}"` : ''} returned an error${reason ? `: ${reason}` : '.'}${suffix}`.trim();
     case 'MCP_RATE_LIMITED':
