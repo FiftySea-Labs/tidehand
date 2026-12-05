@@ -11,6 +11,7 @@ export type DesktopBehavior = {
   keepRunningInBackground: boolean;
   preventSleepDuringRuns: boolean;
   remoteChatContentEnabled?: boolean;
+  sshEnabled?: boolean;
 };
 export type DesktopNotificationPreferences = {
   approval: boolean;
@@ -33,6 +34,7 @@ export const DEFAULT_DESKTOP_BEHAVIOR: DesktopBehavior = {
   keepRunningInBackground: true,
   preventSleepDuringRuns: true,
   remoteChatContentEnabled: false,
+  sshEnabled: true,
 };
 
 export const ALLOWED_SHORTCUT_IDS = new Set([
@@ -319,6 +321,7 @@ export const SETTINGS_PLACE_ANCHORS: Readonly<Record<SettingsPlaceId, readonly s
   remote: ['remote.access', 'remote.pairing', 'remote.audit'],
   permissions: [
     'permissions.remoteChatContent',
+    'permissions.sshTools',
     'permissions.authorizedFolders',
     'permissions.savedApprovalRules',
     'permissions.encryptedVault',

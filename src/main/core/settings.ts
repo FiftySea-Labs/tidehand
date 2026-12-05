@@ -105,6 +105,7 @@ export function createCoreSettings(
           stored?.behavior?.preventSleepDuringRuns ?? DEFAULT_DESKTOP_BEHAVIOR.preventSleepDuringRuns,
         remoteChatContentEnabled:
           stored?.behavior?.remoteChatContentEnabled ?? DEFAULT_DESKTOP_BEHAVIOR.remoteChatContentEnabled,
+        sshEnabled: stored?.behavior?.sshEnabled ?? DEFAULT_DESKTOP_BEHAVIOR.sshEnabled,
       },
       sidebarPins: Array.isArray(stored?.sidebarPins) ? stored.sidebarPins : [],
       shortcuts: stored?.shortcuts && typeof stored.shortcuts === 'object' ? stored.shortcuts : {},
@@ -205,6 +206,10 @@ export function createCoreSettings(
         typeof patch.remoteChatContentEnabled === 'boolean'
           ? patch.remoteChatContentEnabled
           : (currentBehavior.remoteChatContentEnabled ?? false),
+      sshEnabled:
+        typeof patch.sshEnabled === 'boolean'
+          ? patch.sshEnabled
+          : (currentBehavior.sshEnabled ?? DEFAULT_DESKTOP_BEHAVIOR.sshEnabled),
     };
     store.put<Settings>('settings', {
       ...current,
@@ -308,6 +313,7 @@ export function createCoreSettings(
             typeof raw.preventSleepDuringRuns === 'boolean' ? raw.preventSleepDuringRuns : undefined,
           remoteChatContentEnabled:
             typeof raw.remoteChatContentEnabled === 'boolean' ? raw.remoteChatContentEnabled : undefined,
+          sshEnabled: typeof raw.sshEnabled === 'boolean' ? raw.sshEnabled : undefined,
         },
         typeof input.expectedVersion === 'number' ? input.expectedVersion : undefined,
       );

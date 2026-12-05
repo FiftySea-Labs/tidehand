@@ -209,6 +209,9 @@ export function inferWatchedScopes(action: string): readonly string[] | null {
   if (action.startsWith('vault.')) {
     return ['vault_entries'];
   }
+  if (action.startsWith('ssh.')) {
+    return ['ssh_hosts', 'settings'];
+  }
   if (action.startsWith('webhooks.')) {
     return ['inbound_webhooks'];
   }

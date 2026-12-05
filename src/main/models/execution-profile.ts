@@ -4,6 +4,7 @@ import type { Data, ExecutorPermissionPolicy, PreparedRun, Run, ToolDefinition }
 import { assessShellCommand } from '../domains/shell-guard';
 import { isWorkspaceSkillConfigPath } from '../domains/skill-files';
 import { isUnattendedFailClosedRun } from '../domains/trusted-policy';
+import { isSafeSshConfigOrPublicKeyPath } from '../domains/turn-changes';
 import type { Kind } from './types';
 
 export type ToolExecutionMode = 'native_owner' | 'native_confined_workspace' | 'host_controlled_strict';
@@ -118,6 +119,7 @@ export function isSensitivePath(
   dataRoot?: string,
   workspacePath?: string,
   allowedReadFiles?: readonly string[],
+  options?: { allowSafeSshConfig?: boolean },
 ): boolean {
   const resolved = resolveRealOrParent(targetPath);
   if (allowedReadFiles?.length) {
@@ -129,6 +131,16 @@ export function isSensitivePath(
   if (dataRoot && isWithinWorkspace(resolved, dataRoot) && !inOwnWorkspace) return true;
 
   const segments = resolved.split(/[/\\]+/u).filter(Boolean);
+  for (let i = 0; i < segments.length - 1; i += 1) {
+    if (segments[i]!.toLowerCase() === 'library' && segments[i + 1]!.toLowerCase() === 'keychains') {
+      return true;
+    }
+  }
+
+  if (options?.allowSafeSshConfig && isSafeSshConfigOrPublicKeyPath(resolved)) {
+    return false;
+  }
+
   const base = segments[segments.length - 1] ?? '';
   const lowerBase = base.toLowerCase();
 
@@ -148,6 +160,25 @@ export function isSensitivePath(
   }
 
   return false;
+}
+
+/**
+ * Returns `SSH_AUTH_SOCK` from the host environment exclusively for interactive
+ * owner 1:1 `trusted` native CLI sessions with shell access enabled (and not in
+ * read-only Plan Mode) so `ssh`/`git`/`rsync` can authenticate via ssh-agent.
+ */
+export function trustedSshAgentEnv(profile?: ToolExecutionProfile): Record<string, string> {
+  if (
+    profile?.mode !== 'native_owner' ||
+    profile.nonOwner ||
+    profile.permissionPolicy !== 'trusted' ||
+    !profile.allowNativeShell ||
+    profile.planMode
+  ) {
+    return {};
+  }
+  const sock = process.env.SSH_AUTH_SOCK?.trim();
+  return sock ? { SSH_AUTH_SOCK: sock } : {};
 }
 
 /**
@@ -341,11 +372,14 @@ export function evaluateNativeToolDecision(params: {
   }
 
   const cwd = profile.workspacePath;
+  const trustedNativeOwner =
+    profile.mode === 'native_owner' && !profile.nonOwner && profile.permissionPolicy === 'trusted';
   const paths = extractPathsFromToolInput(input, cwd);
   if (profile.denySensitivePaths) {
     const readAllowlist = !isWrite ? profile.allowedReadFiles : undefined;
+    const allowSafeSshConfig = !isWrite && trustedNativeOwner;
     for (const target of paths) {
-      if (isSensitivePath(target, dataRoot, cwd, readAllowlist)) {
+      if (isSensitivePath(target, dataRoot, cwd, readAllowlist, { allowSafeSshConfig })) {
         return { action: 'deny', reason: `SENSITIVE_PATH_BLOCKED: access to sensitive path is denied (${target}).` };
       }
     }
@@ -356,8 +390,14 @@ export function evaluateNativeToolDecision(params: {
       return { action: 'deny', reason: 'Native shell execution is disabled for this execution profile.' };
     }
     const cmd = (command ?? (typeof input.command === 'string' ? input.command : '')).trim();
-    if (profile.denySensitivePaths && shellTouchesSensitiveTarget(cmd, dataRoot)) {
-      return { action: 'deny', reason: 'SENSITIVE_PATH_BLOCKED: command references a protected path or credential.' };
+    if (profile.denySensitivePaths) {
+      if (trustedNativeOwner) {
+        if (dataRoot && cmd.includes(dataRoot)) {
+          return { action: 'deny', reason: 'SENSITIVE_PATH_BLOCKED: command references TideHand internal data root.' };
+        }
+      } else if (shellTouchesSensitiveTarget(cmd, dataRoot)) {
+        return { action: 'deny', reason: 'SENSITIVE_PATH_BLOCKED: command references a protected path or credential.' };
+      }
     }
     const summary = cmd.slice(0, 240) || toolName;
     const assessment = assessShellCommand(cmd, cwd);

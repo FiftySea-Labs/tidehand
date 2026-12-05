@@ -1144,6 +1144,7 @@ export function createCoreHost(
     loginItem: adapters.loginItem,
     onBehaviorChange(behavior) {
       reconcileRunPowerBlocker();
+      domains.setEngineeringCapabilities?.({ ssh: behavior.sshEnabled !== false, android: false });
       adapters.onBehaviorChange?.(behavior);
     },
     onLanguageChange(language) {
@@ -1151,6 +1152,7 @@ export function createCoreHost(
     },
     ...platform.settingsHooks,
   });
+  domains.setEngineeringCapabilities?.({ ssh: settings.getBehavior().sshEnabled !== false, android: false });
   getLanguageForTelemetry = () => settings.getLanguage();
   domains.setGetGlobalQuietHours?.(() => settings.getQuietHours());
   domains.setOnBriefingDelivered?.((info) => {

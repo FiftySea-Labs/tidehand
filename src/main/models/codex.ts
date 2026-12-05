@@ -12,7 +12,7 @@ import { formatToolErrorText } from '../../shared/tool-errors';
 import { computeCodexTurnDelta, parseCodexCounter, type TokenCounterSnapshot } from '../usage/normalize';
 import { codexProfiles } from './codex-profile';
 import { assertCodexThreadPermissions, codexThreadPermissions } from './codex-permissions';
-import { evaluateNativeToolDecision } from './execution-profile';
+import { evaluateNativeToolDecision, trustedSshAgentEnv } from './execution-profile';
 import { parseCodexImageGenerationItem, resolveCodexGeneratedImage } from './image-generation';
 import type { ResolveRuntime } from './runtimes/manager';
 import {
@@ -379,7 +379,7 @@ export function createCodex(
           allowWebSearch: input.allowWebSearch === true,
           allowNativeShell: nativeWorkspaceEnabled && execProfile?.allowNativeShell === true,
           cwd,
-          extraEnv: input.credentials.envVars,
+          extraEnv: { ...trustedSshAgentEnv(execProfile), ...(input.credentials.envVars ?? {}) },
         });
         try {
           const identity = await account(client);

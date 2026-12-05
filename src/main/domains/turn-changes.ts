@@ -107,6 +107,49 @@ export function isSensitiveWorkspacePath(relPath: string): boolean {
   return SENSITIVE_FILE_PATTERN.test(normalized);
 }
 
+const SSH_PRIVATE_KEY_BASENAME_RE =
+  /^(?:id_rsa|id_ed25519|id_ecdsa|id_dsa|id_ecdsa_sk|id_ed25519_sk|authorized_keys|environment|rc)(?:\..+)?$/i;
+const SSH_PRIVATE_KEY_EXT_RE = /\.(?:pem|key|p12|pfx|keystore|jks)$/i;
+
+/**
+ * Returns true strictly for non-secret OpenSSH metadata files inside a `.ssh`
+ * directory (`config`, `config.d/*`, `known_hosts`, `known_hosts.old`, and
+ * public keys `*.pub`). All private keys and unrelated files return false.
+ */
+export function isSafeSshConfigOrPublicKeyPath(filePath: string): boolean {
+  const normalized = filePath.replace(/\\/g, '/');
+  const segments = normalized.split('/').filter(Boolean);
+  let sshIdx = -1;
+  for (let i = segments.length - 1; i >= 0; i -= 1) {
+    if (segments[i]!.toLowerCase() === '.ssh') {
+      sshIdx = i;
+      break;
+    }
+  }
+  if (sshIdx < 0 || sshIdx >= segments.length - 1) return false;
+  const tail = segments.slice(sshIdx + 1);
+  if (tail.some((seg) => seg === '.' || seg === '..' || seg.startsWith('.'))) return false;
+
+  if (tail.length === 1) {
+    const file = tail[0]!;
+    const lower = file.toLowerCase();
+    if (lower === 'config' || lower === 'known_hosts' || lower === 'known_hosts.old') return true;
+    if (lower.endsWith('.pub') && !SSH_PRIVATE_KEY_EXT_RE.test(lower)) return true;
+    return false;
+  }
+
+  if (tail[0]!.toLowerCase() === 'config.d') {
+    const leaf = tail[tail.length - 1]!;
+    const lowerLeaf = leaf.toLowerCase();
+    if (SSH_PRIVATE_KEY_EXT_RE.test(lowerLeaf)) return false;
+    if (SENSITIVE_FILE_PATTERN.test(lowerLeaf)) return false;
+    if (!lowerLeaf.endsWith('.pub') && SSH_PRIVATE_KEY_BASENAME_RE.test(lowerLeaf)) return false;
+    return true;
+  }
+
+  return false;
+}
+
 function countDiffStats(unified: string): { additions: number; deletions: number } {
   let additions = 0;
   let deletions = 0;

@@ -20,7 +20,7 @@ import {
   yieldEventLoop,
 } from './fs-async-guard';
 import { extractPdfText } from './pdf-extract';
-import { isSensitiveWorkspacePath, type TurnChanges } from './turn-changes';
+import { isSafeSshConfigOrPublicKeyPath, isSensitiveWorkspacePath, type TurnChanges } from './turn-changes';
 import { isWorkspaceSkillConfigPath } from './skill-files';
 import { within } from './skills';
 import { defineBuiltinTool, parseToolArguments, type BuiltinToolSpec } from './tool-registry';
@@ -172,6 +172,17 @@ export function getRunReadFilePaths(execution: Execution): string[] {
     : [];
 }
 
+const SSH_DIR_HINT_RE = /(?:^|[\\/])\.ssh(?:[\\/]|$)/i;
+
+function throwSensitivePathBlocked(targetPath: string): never {
+  if (SSH_DIR_HINT_RE.test(targetPath)) {
+    throw new HostError('SENSITIVE_PATH_BLOCKED', {
+      hint: 'Private SSH keys cannot be read directly into chat. Use ssh_list_hosts / ssh_exec (via tool_call) for ~/.ssh/config aliases and remote commands, or run ssh directly via run_shell in Trusted mode.',
+    });
+  }
+  throw new HostError('SENSITIVE_PATH_BLOCKED');
+}
+
 /**
  * Blocks hard-protected OS credential stores and TideHand's internal dataRoot
  * (SQLite DB, Vault, sibling BOT workspaces, other BOTs' attachments) while
@@ -183,6 +194,7 @@ export async function isProtectedExternalPath(
   ownWorkspacePath?: string,
   allowedReadFilePaths: readonly string[] = [],
   signal?: AbortSignal,
+  options?: { allowSafeSshConfig?: boolean },
 ): Promise<boolean> {
   for (const allowed of allowedReadFilePaths) {
     try {
@@ -217,6 +229,9 @@ export async function isProtectedExternalPath(
   const lowerSegments = normalized.toLowerCase().split('/').filter(Boolean);
   for (let i = 0; i < lowerSegments.length - 1; i++) {
     if (lowerSegments[i] === 'library' && lowerSegments[i + 1] === 'keychains') return true;
+  }
+  if (options?.allowSafeSshConfig && isSafeSshConfigOrPublicKeyPath(normalized)) {
+    return false;
   }
   return isSensitiveWorkspacePath(normalized);
 }
@@ -265,6 +280,7 @@ export async function resolveTrustedExternalReadTarget(
   dataRoot: string | undefined,
   runReadFilePaths: readonly string[] = [],
   signal?: AbortSignal,
+  options?: { allowSafeSshConfig?: boolean },
 ): Promise<{ realPath: string; matchedRoot: { root: string; label: string } } | undefined> {
   if (!isAbsolute(requested)) return undefined;
   const nonOwner = isNonOwnerRun(run, principalPolicy);
@@ -283,8 +299,8 @@ export async function resolveTrustedExternalReadTarget(
     }
     throw new HostError('RESOURCE_UNREADABLE');
   }
-  if (await isProtectedExternalPath(realPath, dataRoot, ws.workspacePath, runReadFilePaths, signal)) {
-    throw new HostError('SENSITIVE_PATH_BLOCKED');
+  if (await isProtectedExternalPath(realPath, dataRoot, ws.workspacePath, runReadFilePaths, signal, options)) {
+    throwSensitivePathBlocked(realPath);
   }
   const info = await withFsTimeout(() => stat(realPath), {
     targetPath: realPath,
@@ -680,6 +696,10 @@ export async function executeReadFile(
   const roots = await resolveAuthorizedReadRoots(execution.run, ws, activeGrants, runDirs, execution.signal);
   let target: { realPath: string; matchedRoot: { root: string; label: string } };
   let isAttachmentRead = false;
+  const trustedOwnerBypass = isTrustedOwnerBypass(ws.policy, {
+    isGroupChannel: isExternalGroupChannel(execution.run),
+    nonOwnerRun: isNonOwnerRun(execution.run, principalPolicy),
+  });
   try {
     target = await resolveScopedTarget(input.path, ws, roots, execution.signal);
   } catch (error) {
@@ -697,6 +717,7 @@ export async function executeReadFile(
           dataRoot,
           runReadFilePaths,
           execution.signal,
+          { allowSafeSshConfig: true },
         );
         if (trustedTarget) {
           target = trustedTarget;
@@ -712,8 +733,18 @@ export async function executeReadFile(
   }
   const { realPath, matchedRoot } = target;
   const rel = relative(matchedRoot.root, realPath).replace(/\\/g, '/');
-  if (!rel || rel.startsWith('..') || (!isAttachmentRead && isSensitiveWorkspacePath(rel))) {
-    throw new HostError('SENSITIVE_PATH_BLOCKED');
+  const isTrustedSafeSshConfigRead =
+    trustedOwnerBypass &&
+    isSafeSshConfigOrPublicKeyPath(realPath) &&
+    !(await isProtectedExternalPath(realPath, dataRoot, ws.workspacePath, runReadFilePaths, execution.signal, {
+      allowSafeSshConfig: true,
+    }));
+  if (
+    !rel ||
+    rel.startsWith('..') ||
+    (!isAttachmentRead && !isTrustedSafeSshConfigRead && isSensitiveWorkspacePath(rel))
+  ) {
+    throwSensitivePathBlocked(realPath);
   }
 
   if (await isPdfTarget(realPath, execution.signal)) {

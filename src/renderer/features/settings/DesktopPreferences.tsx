@@ -12,7 +12,12 @@ export interface DesktopSettingsData {
   botWorkspacesRoot?: string;
   notifications: { approval: boolean; completion: boolean; failure: boolean; sound?: boolean; summarize?: boolean };
   quietHours?: QuietHoursConfig;
-  behavior?: { keepRunningInBackground: boolean; preventSleepDuringRuns: boolean; remoteChatContentEnabled?: boolean };
+  behavior?: {
+    keepRunningInBackground: boolean;
+    preventSleepDuringRuns: boolean;
+    remoteChatContentEnabled?: boolean;
+    sshEnabled?: boolean;
+  };
   sidebarPins?: Array<{ kind: 'bot' | 'flow'; id: string }>;
   shortcuts?: ShortcutOverrides;
   loginItem?: { supported: boolean; enabled: boolean; requiresApproval?: boolean };

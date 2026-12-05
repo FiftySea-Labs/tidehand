@@ -503,7 +503,7 @@ test('attachments materialize named .zip views, run_shell can unzip inside sandb
     id: 'bot-1',
     name: 'TestBot',
     workspacePath: botWorkspace,
-    permissionPolicy: 'trusted',
+    permissionPolicy: 'workspace_auto',
     allowShell: true,
     archived: false,
   });

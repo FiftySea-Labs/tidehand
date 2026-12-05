@@ -46,7 +46,12 @@ import { restoreFlowUpdateControlAction } from './flow-lifecycle-tools';
 import { restoreSessionControlAction } from './session-tools';
 import type { SettingsBridge } from './settings-tools';
 import type { ChannelBridge } from './channel-outbound-tools';
-import type { EngineeringCapabilities, EngineeringCommandRunner } from './engineering-tools';
+import {
+  listCombinedSshHosts,
+  type EngineeringCapabilities,
+  type EngineeringCommandRunner,
+  type SshConfigDiscoverer,
+} from './engineering-tools';
 import { createWebSearch, type CodexSearchDelegate } from './web-search';
 import { createTurnChanges } from './turn-changes';
 import { createGlobalSearch } from './global-search';
@@ -76,6 +81,7 @@ export interface CreateDomainsOptions {
   channelBridge?: ChannelBridge;
   engineeringCapabilities?: EngineeringCapabilities;
   engineeringCommandRunner?: EngineeringCommandRunner;
+  sshConfigDiscover?: SshConfigDiscoverer;
   onBrowserChanged?: () => void;
   onBotGroupsChanged?: () => void;
   onGroupChatChanged?: (groupChatId: string, groupSessionId?: string) => void;
@@ -548,6 +554,7 @@ export function createDomains(
     getChannelBridge: () => channelBridge,
     getEngineeringCapabilities: () => engineeringCapabilities,
     engineeringCommandRunner: options.engineeringCommandRunner,
+    sshConfigDiscover: options.sshConfigDiscover,
     onSessionBoundary: (botId) => {
       reviews.maybeTriggerEventReview(botId, 'session_boundary');
     },
@@ -643,6 +650,13 @@ export function createDomains(
       ...webSearch.handlers,
       ...calls.handlers,
       ...tools.handlers,
+      'ssh.listHosts': async () => {
+        const summary = await listCombinedSshHosts(store, options.sshConfigDiscover);
+        return {
+          enabled: engineeringCapabilities.ssh === true,
+          ...summary,
+        };
+      },
     },
     setScheduleChangeHook(fn) {
       scheduleChangeHook = fn;

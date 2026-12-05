@@ -25,6 +25,13 @@ interface VaultPublicEntry {
   updatedAt: number;
 }
 
+interface SshHostsSnapshot {
+  enabled: boolean;
+  managedCount: number;
+  sshConfigCount: number;
+  hosts: Array<{ alias: string; host: string; port: number; username: string; source: 'tidehand' | 'ssh_config' }>;
+}
+
 export interface ResolvedGrantDisplay {
   title: string;
   category: string;
@@ -101,6 +108,7 @@ export function PermissionSettings() {
   const servers = createHostQuery<McpServer[]>('tools.list', localOnly, true);
   const approvalRules = createHostQuery<ApprovalRuleRecord[]>('approvalRules.list', localOnly, true);
   const vault = createHostQuery<VaultPublicEntry[]>('vault.list', localOnly, true);
+  const sshHosts = createHostQuery<SshHostsSnapshot>('ssh.listHosts', localOnly, true);
   const targets = createExecutorDirectory();
   const [editor, setEditor] = createSignal<Grant | 'new'>();
   const [vaultEditor, setVaultEditor] = createSignal<VaultPublicEntry | 'new'>();
@@ -199,6 +207,7 @@ export function PermissionSettings() {
             keepRunningInBackground: current.behavior?.keepRunningInBackground ?? true,
             preventSleepDuringRuns: current.behavior?.preventSleepDuringRuns ?? true,
             remoteChatContentEnabled: enabled,
+            sshEnabled: current.behavior?.sshEnabled ?? true,
           },
         }),
       () => {
@@ -207,6 +216,41 @@ export function PermissionSettings() {
       },
     );
   }
+
+  function toggleSshTools(enabled: boolean) {
+    const current = desktopSettings.data();
+    if (!current) return;
+    void privacyAction.execute(
+      () =>
+        invoke('settings.updateBehavior', {
+          expectedVersion: current.version,
+          behavior: {
+            keepRunningInBackground: current.behavior?.keepRunningInBackground ?? true,
+            preventSleepDuringRuns: current.behavior?.preventSleepDuringRuns ?? true,
+            remoteChatContentEnabled: current.behavior?.remoteChatContentEnabled ?? false,
+            sshEnabled: enabled,
+          },
+        }),
+      () => {
+        desktopSettings.refresh();
+        sshHosts.refresh();
+      },
+    );
+  }
+
+  const sshToolsDescription = () => {
+    const base = t('desktop.settingsGeneral.sshToolsDesc');
+    const summary = sshHosts.data();
+    if (!summary) return base;
+    const detail =
+      summary.hosts.length > 0
+        ? t('desktop.settingsGeneral.sshHostsSummary', {
+            configCount: summary.sshConfigCount,
+            managedCount: summary.managedCount,
+          })
+        : t('desktop.settingsGeneral.sshHostsSummaryEmpty');
+    return `${base} ${detail}`;
+  };
 
   return (
     <>
@@ -233,6 +277,17 @@ export function PermissionSettings() {
                 onChange={(checked) => toggleRemoteChatContent(checked)}
               />
             </div>
+            <Show when={!remote.isRemote()}>
+              <div class="setting-row" data-setting-target="permissions.sshTools">
+                <SwitchField
+                  label={t('desktop.settingsGeneral.sshToolsLabel')}
+                  description={sshToolsDescription()}
+                  checked={current().behavior?.sshEnabled !== false}
+                  disabled={privacyAction.pending()}
+                  onChange={(checked) => toggleSshTools(checked)}
+                />
+              </div>
+            </Show>
           </div>
         )}
       </Show>
