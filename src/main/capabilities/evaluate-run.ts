@@ -98,8 +98,7 @@ function probeComputerUse(store: Store, run: Run, computer: RunCapabilityProbes[
     running,
     optedOutForExecutor,
     hasExplicitFlowGrant,
-    platform:
-      typeof view?.platform === 'string' ? (view.platform as NodeJS.Platform) : running ? 'darwin' : process.platform,
+    platform: typeof view?.platform === 'string' ? (view.platform as NodeJS.Platform) : process.platform,
     ...(perms
       ? {
           permissions: {

@@ -363,13 +363,13 @@ function evalOne(spec: CapabilitySpec, ctx: CapabilityEvaluationContext): Capabi
     }
 
     case 'computer_use': {
-      if (platform !== 'darwin') {
+      const probe = ctx.computerUse;
+      if (platform !== 'darwin' && !probe?.running) {
         return blocked('unsupported_platform', 'Computer Use is currently supported on macOS only.');
       }
       if (!ctx.allowHostMcpAndCua || ctx.isReadOnlyHeartbeat) {
         return blocked('blocked_by_origin', 'Computer Use is unavailable for non-owner or read-only heartbeat runs.');
       }
-      const probe = ctx.computerUse;
       if (!probe?.enabled) {
         return blocked('disabled_globally', 'Computer Use is turned off in Settings -> Apps -> Local.', {
           scope: 'settings',
