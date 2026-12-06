@@ -1,0 +1,425 @@
+import { createHash } from 'node:crypto';
+import type { Stats } from 'node:fs';
+import { open, readFile, realpath, stat } from 'node:fs/promises';
+import { basename, extname, isAbsolute, relative, resolve } from 'node:path';
+import { HostError, type Data, type Execution, type Store } from '../../../shared/host';
+import type { PrincipalAclPolicy } from '../../remote/acl';
+import { DEFAULT_FS_READ_TIMEOUT_MS, readBoundedFileAsync, withFsTimeout } from '../fs-async-guard';
+import { extractPdfText } from '../pdf-extract';
+import { parseToolArguments } from '../tool-registry';
+import { isExternalGroupChannel, isNonOwnerRun, isTrustedOwnerBypass } from '../trusted-policy';
+import { isSafeSshConfigOrPublicKeyPath, isSensitiveWorkspacePath } from '../turn-changes';
+import {
+  getRunReadFilePaths,
+  isProtectedExternalPath,
+  resolveAuthorizedReadRoots,
+  resolveCodexSystemSkillTarget,
+  resolveExecutorWorkspace,
+  resolveRunReadFileTarget,
+  resolveScopedTarget,
+  resolveTrustedExternalReadTarget,
+  throwSensitivePathBlocked,
+  type ReadGrantRow,
+} from './path-policy';
+import {
+  MAX_IMAGE_DATA_URL_BYTES,
+  MAX_IMAGE_FILE_BYTES,
+  MAX_READ_BYTES,
+  MAX_SEARCH_FILE_BYTES,
+  READ_FILE_SPEC,
+  READ_IMAGE_SPEC,
+  readFileSchema,
+  readImageSchema,
+} from './specs';
+
+async function readMagicHeader(realPath: string, length: number, signal?: AbortSignal): Promise<Buffer> {
+  return withFsTimeout(
+    async () => {
+      const handle = await open(realPath, 'r');
+      try {
+        const buf = Buffer.alloc(length);
+        const { bytesRead } = await handle.read(buf, 0, length, 0);
+        return buf.subarray(0, bytesRead);
+      } finally {
+        await handle.close();
+      }
+    },
+    { targetPath: realPath, timeoutMs: DEFAULT_FS_READ_TIMEOUT_MS, signal },
+  );
+}
+
+async function isPdfTarget(realPath: string, signal?: AbortSignal): Promise<boolean> {
+  if (extname(realPath).toLowerCase() === '.pdf') return true;
+  try {
+    const sample = await readMagicHeader(realPath, 5, signal);
+    return sample.toString('latin1') === '%PDF-';
+  } catch {
+    return false;
+  }
+}
+
+async function isZipArchiveTarget(realPath: string, signal?: AbortSignal): Promise<boolean> {
+  if (extname(realPath).toLowerCase() === '.zip') return true;
+  try {
+    const sample = await readMagicHeader(realPath, 4, signal);
+    return (
+      sample.length >= 4 &&
+      sample[0] === 0x50 &&
+      sample[1] === 0x4b &&
+      ((sample[2] === 0x03 && sample[3] === 0x04) ||
+        (sample[2] === 0x05 && sample[3] === 0x06) ||
+        (sample[2] === 0x07 && sample[3] === 0x08))
+    );
+  } catch {
+    return false;
+  }
+}
+
+export function sliceBoundedText(
+  fullText: string,
+  startLine: number | undefined,
+  endLine: number | undefined,
+): { text: string; startLine?: number; endLine?: number; totalLines?: number; truncated: boolean } {
+  const hasLineSlice = startLine !== undefined || endLine !== undefined;
+  if (!hasLineSlice) {
+    const truncated = Buffer.byteLength(fullText, 'utf8') > MAX_READ_BYTES;
+    const text = truncated ? Buffer.from(fullText, 'utf8').subarray(0, MAX_READ_BYTES).toString('utf8') : fullText;
+    return { text, truncated };
+  }
+  const lines = fullText.split(/\r?\n/);
+  const start = Math.max(1, Math.min(lines.length || 1, startLine ?? 1));
+  const end = Math.max(start, Math.min(lines.length, endLine ?? Math.min(lines.length, start + 249)));
+  let slice = lines.slice(start - 1, end).join('\n');
+  let truncated = end < lines.length;
+  if (Buffer.byteLength(slice, 'utf8') > MAX_READ_BYTES) {
+    slice = Buffer.from(slice, 'utf8').subarray(0, MAX_READ_BYTES).toString('utf8');
+    truncated = true;
+  }
+  return {
+    text: slice,
+    startLine: start,
+    endLine: end,
+    totalLines: lines.length,
+    truncated,
+  };
+}
+
+export function inspectImageHeader(buf: Buffer): { mimeType: string; width?: number; height?: number } | null {
+  // PNG: 89 50 4E 47 0D 0A 1A 0A, IHDR at bytes 16..24
+  if (
+    buf.length >= 24 &&
+    buf[0] === 0x89 &&
+    buf[1] === 0x50 &&
+    buf[2] === 0x4e &&
+    buf[3] === 0x47 &&
+    buf[4] === 0x0d &&
+    buf[5] === 0x0a &&
+    buf[6] === 0x1a &&
+    buf[7] === 0x0a
+  ) {
+    return { mimeType: 'image/png', width: buf.readUInt32BE(16), height: buf.readUInt32BE(20) };
+  }
+  // GIF: GIF87a / GIF89a
+  if (buf.length >= 10 && buf.subarray(0, 3).toString('ascii') === 'GIF') {
+    const ver = buf.subarray(3, 6).toString('ascii');
+    if (ver === '87a' || ver === '89a') {
+      return { mimeType: 'image/gif', width: buf.readUInt16LE(6), height: buf.readUInt16LE(8) };
+    }
+  }
+  // WebP: RIFF....WEBP
+  if (
+    buf.length >= 30 &&
+    buf.subarray(0, 4).toString('ascii') === 'RIFF' &&
+    buf.subarray(8, 12).toString('ascii') === 'WEBP'
+  ) {
+    const chunk = buf.subarray(12, 16).toString('ascii');
+    if (chunk === 'VP8X' && buf.length >= 30) {
+      const width = 1 + buf[24]! + (buf[25]! << 8) + (buf[26]! << 16);
+      const height = 1 + buf[27]! + (buf[28]! << 8) + (buf[29]! << 16);
+      return { mimeType: 'image/webp', width, height };
+    }
+    if (chunk === 'VP8 ' && buf.length >= 30) {
+      return { mimeType: 'image/webp', width: buf.readUInt16LE(26) & 0x3fff, height: buf.readUInt16LE(28) & 0x3fff };
+    }
+    if (chunk === 'VP8L' && buf.length >= 25) {
+      const bits = buf.readUInt32LE(21);
+      return { mimeType: 'image/webp', width: (bits & 0x3fff) + 1, height: ((bits >> 14) & 0x3fff) + 1 };
+    }
+    return { mimeType: 'image/webp' };
+  }
+  // JPEG: FF D8 FF
+  if (buf.length >= 4 && buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) {
+    let offset = 2;
+    while (offset + 8 < buf.length) {
+      if (buf[offset] !== 0xff) break;
+      const marker = buf[offset + 1]!;
+      offset += 2;
+      if (marker === 0xd8 || marker === 0x01) continue;
+      if (marker === 0xd9 || marker === 0xda) break;
+      const segLen = buf.readUInt16BE(offset);
+      if (segLen < 2 || offset + segLen > buf.length) break;
+      if (
+        (marker >= 0xc0 && marker <= 0xc3) ||
+        (marker >= 0xc5 && marker <= 0xc7) ||
+        (marker >= 0xc9 && marker <= 0xcb) ||
+        (marker >= 0xcd && marker <= 0xcf)
+      ) {
+        const height = buf.readUInt16BE(offset + 3);
+        const width = buf.readUInt16BE(offset + 5);
+        return { mimeType: 'image/jpeg', width, height };
+      }
+      offset += segLen;
+    }
+    return { mimeType: 'image/jpeg' };
+  }
+  return null;
+}
+
+export async function executeReadFile(
+  store: Store,
+  execution: Execution,
+  activeGrants: readonly ReadGrantRow[],
+  rawInput: Data,
+  principalPolicy?: PrincipalAclPolicy,
+  dataRoot?: string,
+): Promise<Data> {
+  const input = parseToolArguments(READ_FILE_SPEC.name, readFileSchema, rawInput, READ_FILE_SPEC.inputSchema);
+  if (input.startLine !== undefined && input.endLine !== undefined && input.endLine < input.startLine) {
+    throw new HostError('INVALID_TOOL_ARGUMENTS', {
+      toolName: READ_FILE_SPEC.name,
+      field: 'endLine',
+      reason: 'endLine must be greater than or equal to startLine',
+    });
+  }
+
+  const runOutputDir =
+    typeof execution.prepared.metadata?.runOutputDir === 'string'
+      ? execution.prepared.metadata.runOutputDir
+      : undefined;
+  const ws = resolveExecutorWorkspace(store, execution.run, principalPolicy, dataRoot, runOutputDir);
+  const runDirs = Array.isArray(execution.prepared.metadata?.runDirectoryPaths)
+    ? (execution.prepared.metadata.runDirectoryPaths as string[])
+    : [];
+  const runReadFilePaths = getRunReadFilePaths(execution);
+  const roots = await resolveAuthorizedReadRoots(execution.run, ws, activeGrants, runDirs, execution.signal);
+  let target: { realPath: string; matchedRoot: { root: string; label: string } };
+  let isAttachmentRead = false;
+  const trustedOwnerBypass = isTrustedOwnerBypass(ws.policy, {
+    isGroupChannel: isExternalGroupChannel(execution.run),
+    nonOwnerRun: isNonOwnerRun(execution.run, principalPolicy),
+  });
+  try {
+    target = await resolveScopedTarget(input.path, ws, roots, execution.signal);
+  } catch (error) {
+    if (error instanceof HostError && error.code === 'TOOL_PERMISSION_REQUIRED') {
+      const attachmentTarget = await resolveRunReadFileTarget(input.path, runReadFilePaths, execution.signal);
+      if (attachmentTarget) {
+        target = attachmentTarget;
+        isAttachmentRead = true;
+      } else {
+        const trustedTarget = await resolveTrustedExternalReadTarget(
+          input.path,
+          ws,
+          execution.run,
+          principalPolicy,
+          dataRoot,
+          runReadFilePaths,
+          execution.signal,
+          { allowSafeSshConfig: true },
+        );
+        if (trustedTarget) {
+          target = trustedTarget;
+        } else {
+          const codexSkillTarget = await resolveCodexSystemSkillTarget(input.path, dataRoot, execution.signal);
+          if (!codexSkillTarget) throw error;
+          target = codexSkillTarget;
+        }
+      }
+    } else {
+      throw error;
+    }
+  }
+  const { realPath, matchedRoot } = target;
+  const rel = relative(matchedRoot.root, realPath).replace(/\\/g, '/');
+  const isTrustedSafeSshConfigRead =
+    trustedOwnerBypass &&
+    isSafeSshConfigOrPublicKeyPath(realPath) &&
+    !(await isProtectedExternalPath(realPath, dataRoot, ws.workspacePath, runReadFilePaths, execution.signal, {
+      allowSafeSshConfig: true,
+    }));
+  if (
+    !rel ||
+    rel.startsWith('..') ||
+    (!isAttachmentRead && !isTrustedSafeSshConfigRead && isSensitiveWorkspacePath(rel))
+  ) {
+    throwSensitivePathBlocked(realPath);
+  }
+
+  if (await isPdfTarget(realPath, execution.signal)) {
+    const extracted = extractPdfText(realPath);
+    const sliced = sliceBoundedText(extracted.text, input.startLine, input.endLine);
+    return {
+      ...sliced,
+      format: 'pdf',
+      pageCount: extracted.pageCount,
+      engine: extracted.engine,
+      truncated: extracted.truncated || sliced.truncated,
+    };
+  }
+
+  if (await isZipArchiveTarget(realPath, execution.signal)) {
+    throw new HostError('RESOURCE_UNREADABLE', {
+      reason: 'Binary ZIP archive cannot be read as UTF-8 text.',
+      hint: 'Use run_shell (e.g. unzip -l or unzip into the workspace) to inspect archive contents, or pass this path directly to create_skill({ sourcePath }) if installing a skill package.',
+    });
+  }
+
+  const hasLineSlice = input.startLine !== undefined || input.endLine !== undefined;
+  if (!hasLineSlice) {
+    return {
+      text: await readBoundedFileAsync(realPath, matchedRoot.root, MAX_READ_BYTES, {
+        signal: execution.signal,
+      }),
+    };
+  }
+
+  // For sliced reading, allow up to 1 MB source file and return a bounded slice (<= 64 KB).
+  const fullText = await readBoundedFileAsync(realPath, matchedRoot.root, MAX_SEARCH_FILE_BYTES, {
+    signal: execution.signal,
+  });
+  return sliceBoundedText(fullText, input.startLine, input.endLine);
+}
+
+export async function executeReadImage(
+  store: Store,
+  execution: Execution,
+  activeGrants: readonly ReadGrantRow[],
+  rawInput: Data,
+  principalPolicy?: PrincipalAclPolicy,
+  dataRoot?: string,
+  allowedScreenshotPaths: readonly string[] = [],
+): Promise<Data> {
+  const input = parseToolArguments(READ_IMAGE_SPEC.name, readImageSchema, rawInput, READ_IMAGE_SPEC.inputSchema);
+  const runOutputDir =
+    typeof execution.prepared.metadata?.runOutputDir === 'string'
+      ? execution.prepared.metadata.runOutputDir
+      : undefined;
+  const ws = resolveExecutorWorkspace(store, execution.run, principalPolicy, dataRoot, runOutputDir);
+  const runDirs = Array.isArray(execution.prepared.metadata?.runDirectoryPaths)
+    ? [...(execution.prepared.metadata.runDirectoryPaths as string[])]
+    : [];
+  // Allow image inspection inside the run's isolated output directory even when the Flow/BOT
+  // has no bound workspace folder.
+  if (runOutputDir) runDirs.push(runOutputDir);
+
+  const runReadFilePaths = getRunReadFilePaths(execution);
+  const directAllowedFiles = [...allowedScreenshotPaths, ...runReadFilePaths];
+
+  // Also allow inspecting exact managed browser screenshots captured during THIS run
+  // and user-uploaded attachments bound to THIS run/session only.
+  let matchedDirectFileRealPath: string | undefined;
+  if (directAllowedFiles.length > 0 && isAbsolute(input.path)) {
+    try {
+      const candidateReal = await withFsTimeout(() => realpath(resolve(input.path)), {
+        targetPath: input.path,
+        timeoutMs: DEFAULT_FS_READ_TIMEOUT_MS,
+        signal: execution.signal,
+      });
+      for (const allowedPath of directAllowedFiles) {
+        try {
+          if ((await realpath(resolve(allowedPath))) === candidateReal) {
+            matchedDirectFileRealPath = candidateReal;
+            break;
+          }
+        } catch {
+          // Ignore stale/deleted paths.
+        }
+      }
+    } catch (err) {
+      if (err instanceof HostError && (err.code === 'FS_PERMISSION_TIMEOUT' || err.code === 'EXECUTION_CANCELLED')) {
+        throw err;
+      }
+      // Fall through to standard scoped root resolution / RESOURCE_OUT_OF_SCOPE.
+    }
+  }
+
+  let realPath: string;
+  let rel: string;
+  if (matchedDirectFileRealPath) {
+    realPath = matchedDirectFileRealPath;
+    rel = basename(realPath);
+    if (!rel || isSensitiveWorkspacePath(rel)) {
+      throw new HostError('SENSITIVE_PATH_BLOCKED');
+    }
+  } else {
+    const roots = await resolveAuthorizedReadRoots(execution.run, ws, activeGrants, runDirs, execution.signal);
+    let scoped: { realPath: string; matchedRoot: { root: string; label: string } };
+    try {
+      scoped = await resolveScopedTarget(input.path, ws, roots, execution.signal);
+    } catch (error) {
+      const trustedTarget =
+        error instanceof HostError && error.code === 'TOOL_PERMISSION_REQUIRED'
+          ? await resolveTrustedExternalReadTarget(
+              input.path,
+              ws,
+              execution.run,
+              principalPolicy,
+              dataRoot,
+              runReadFilePaths,
+              execution.signal,
+            )
+          : undefined;
+      if (!trustedTarget) throw error;
+      scoped = trustedTarget;
+    }
+    realPath = scoped.realPath;
+    rel = relative(scoped.matchedRoot.root, realPath).replace(/\\/g, '/');
+    if (!rel || rel.startsWith('..') || isSensitiveWorkspacePath(rel)) {
+      throw new HostError('SENSITIVE_PATH_BLOCKED');
+    }
+  }
+
+  let info: Stats;
+  try {
+    info = await withFsTimeout(() => stat(realPath), {
+      targetPath: realPath,
+      timeoutMs: DEFAULT_FS_READ_TIMEOUT_MS,
+      signal: execution.signal,
+    });
+  } catch (err) {
+    if (err instanceof HostError && (err.code === 'FS_PERMISSION_TIMEOUT' || err.code === 'EXECUTION_CANCELLED')) {
+      throw err;
+    }
+    throw new HostError('RESOURCE_UNREADABLE');
+  }
+  if (!info.isFile()) throw new HostError('RESOURCE_UNREADABLE');
+  if (info.size > MAX_IMAGE_FILE_BYTES) {
+    throw new HostError('FILE_TOO_LARGE', { maxBytes: MAX_IMAGE_FILE_BYTES });
+  }
+
+  const buf = await withFsTimeout(() => readFile(realPath), {
+    targetPath: realPath,
+    timeoutMs: DEFAULT_FS_READ_TIMEOUT_MS,
+    signal: execution.signal,
+  });
+  const header = inspectImageHeader(buf);
+  if (!header) {
+    throw new HostError('UNSUPPORTED_IMAGE_FORMAT');
+  }
+
+  const sha256 = createHash('sha256').update(buf).digest('hex');
+  const wantDataUrl = input.includeDataUrl !== false;
+  const includeData = wantDataUrl && buf.length <= MAX_IMAGE_DATA_URL_BYTES;
+
+  return {
+    path: rel,
+    mimeType: header.mimeType,
+    ...(header.width !== undefined ? { width: header.width } : {}),
+    ...(header.height !== undefined ? { height: header.height } : {}),
+    bytes: buf.length,
+    sha256,
+    ...(includeData
+      ? { dataUrl: `data:${header.mimeType};base64,${buf.toString('base64')}` }
+      : { dataUrlOmitted: wantDataUrl && buf.length > MAX_IMAGE_DATA_URL_BYTES }),
+  };
+}
