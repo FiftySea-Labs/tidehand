@@ -4,6 +4,7 @@ import { Platform, Pressable, StyleSheet, useWindowDimensions, View } from 'reac
 import { initialWindowMetrics, SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import { currentMobileLanguage, tMobile } from '../i18n';
 import { CENTERED_MODAL_MIN_WIDTH } from '../theme/adaptiveLayout';
+import { MOBILE_OVERLAY_COLORS } from '../theme/tokens';
 import { useMobileTheme } from '../theme/ThemeProvider';
 import { useKeyboardHeight } from './KeyboardAwareBottomSheet';
 import { SafeModal } from './SafeModal';
@@ -127,7 +128,7 @@ const styles = StyleSheet.create({
   },
   tabletBackdrop: {
     ...StyleSheet.absoluteFillObject,
-    backgroundColor: 'rgba(0, 0, 0, 0.36)',
+    backgroundColor: MOBILE_OVERLAY_COLORS.scrim,
   },
   tabletCardHost: {
     flex: 1,

@@ -907,8 +907,8 @@ export default function BotsTab() {
                     backgroundColor: theme.colors.accent,
                   }}
                 >
-                  <Reicon name="sparkles" color="#FFFFFF" size={14} boxSize={16} />
-                  <Text style={{ color: '#FFFFFF', fontSize: 13.5, fontWeight: '600' }}>
+                  <Reicon name="sparkles" color={theme.colors.onAction} size={14} boxSize={16} />
+                  <Text style={{ color: theme.colors.onAction, fontSize: 13.5, fontWeight: '600' }}>
                     {tMobile(language, 'mobile.onboarding.describeCreateBtn')}
                   </Text>
                 </Pressable>

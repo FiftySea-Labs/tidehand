@@ -12,7 +12,7 @@ import {
 } from '@tidehand/composer-kit';
 import { tMobile, type MobileLanguage } from '../i18n';
 import { useMobileTheme } from '../theme/ThemeProvider';
-import type { MobileTheme } from '../theme/tokens';
+import { MOBILE_OVERLAY_COLORS, type MobileTheme } from '../theme/tokens';
 import { Reicon, type ReiconName } from './Reicon';
 import { fileVisualMobileColor, mentionKindToMobileIcon } from './WebBrandIcon';
 
@@ -406,7 +406,7 @@ const styles = StyleSheet.create({
     borderRadius: 16,
     borderWidth: StyleSheet.hairlineWidth,
     overflow: 'hidden',
-    shadowColor: '#000',
+    shadowColor: MOBILE_OVERLAY_COLORS.shadow,
     shadowOpacity: 0.08,
     shadowRadius: 14,
     shadowOffset: { width: 0, height: 4 },

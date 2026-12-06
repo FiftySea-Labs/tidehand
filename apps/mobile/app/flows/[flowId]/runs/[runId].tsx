@@ -39,6 +39,7 @@ import {
   useHostSessionStore,
   useRosterStore,
 } from '../../../../src/stores/remoteStores';
+import { MOBILE_OVERLAY_COLORS } from '../../../../src/theme/tokens';
 import { useMobileTheme } from '../../../../src/theme/ThemeProvider';
 
 function formatStatusLabel(status: string, language: MobileLanguage): string {
@@ -1141,7 +1142,7 @@ const styles = StyleSheet.create({
   },
   backdrop: {
     flex: 1,
-    backgroundColor: 'rgba(0, 0, 0, 0.36)',
+    backgroundColor: MOBILE_OVERLAY_COLORS.scrim,
     justifyContent: 'flex-end',
     padding: 16,
   },

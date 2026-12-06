@@ -25,6 +25,7 @@ import {
 } from '../features/navigation/tabletShell';
 import { canViewLibraryOnHost } from '../features/security/aclPermissions';
 import { useHostSessionStore, usePendingAttentionCount } from '../stores/remoteStores';
+import { MOBILE_OVERLAY_COLORS } from '../theme/tokens';
 import { useMobileTheme } from '../theme/ThemeProvider';
 import { getSharedMobilePrefsStorage } from '../transport/persistentStorage';
 import { PaneWidthProvider } from './ResponsiveLayout';
@@ -788,7 +789,7 @@ const styles = StyleSheet.create({
   },
   drawerScrim: {
     ...StyleSheet.absoluteFillObject,
-    backgroundColor: 'rgba(0, 0, 0, 0.24)',
+    backgroundColor: MOBILE_OVERLAY_COLORS.scrimLight,
   },
   drawerPanel: {
     height: '100%',

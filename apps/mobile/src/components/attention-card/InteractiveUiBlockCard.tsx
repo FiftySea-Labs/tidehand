@@ -12,6 +12,7 @@ import {
 } from '../../features/attention/attentionStore';
 import { formatRemoteErrorMessage } from '../../features/security/aclPermissions';
 import { tMobile, translateMobile, type MobileLanguage } from '../../i18n';
+import { MOBILE_OVERLAY_COLORS } from '../../theme/tokens';
 import { useMobileTheme } from '../../theme/ThemeProvider';
 import { ArtifactPreviewModal, type MobileArtifactPreviewPayload } from '../ArtifactPreviewModal';
 import { MobileImageGenerationBlock, type MobileImageGenerationBlockData } from '../ImageGenerationBlock';
@@ -162,7 +163,7 @@ export const InteractiveUiBlockCard = React.memo(function InteractiveUiBlockCard
               </View>
             </View>
           ) : (
-            <View style={{ height: 220, backgroundColor: '#ffffff' }}>
+            <View style={{ height: 220, backgroundColor: MOBILE_OVERLAY_COLORS.documentCanvas }}>
               <WebView
                 originWhitelist={['about:blank', 'data:*']}
                 source={{ html: sandboxed }}
@@ -171,7 +172,7 @@ export const InteractiveUiBlockCard = React.memo(function InteractiveUiBlockCard
                 mixedContentMode="never"
                 allowFileAccess={false}
                 onShouldStartLoadWithRequest={(req) => isArtifactNavigationAllowed(req.url)}
-                style={{ flex: 1, backgroundColor: '#ffffff' }}
+                style={{ flex: 1, backgroundColor: MOBILE_OVERLAY_COLORS.documentCanvas }}
               />
             </View>
           )}

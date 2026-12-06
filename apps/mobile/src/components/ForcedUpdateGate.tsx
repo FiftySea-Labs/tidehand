@@ -1,4 +1,5 @@
-import React, { useEffect } from 'react';
+import type React from 'react';
+import { useEffect } from 'react';
 import { Linking, Pressable, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useMobileUpdates } from '../context/MobileUpdateContext';
@@ -42,7 +43,9 @@ export function ForcedUpdateGate(props: { language: MobileLanguage; children: Re
           onPress={() => void Linking.openURL(target.installUrl)}
           style={[styles.primaryBtn, { backgroundColor: theme.colors.accent, borderRadius: theme.radius.pill }]}
         >
-          <Text style={styles.primaryBtnText}>{translateMobile(props.language, 'updateNowAction')}</Text>
+          <Text style={[styles.primaryBtnText, { color: theme.colors.onAction }]}>
+            {translateMobile(props.language, 'updateNowAction')}
+          </Text>
         </Pressable>
 
         <Pressable
@@ -74,6 +77,6 @@ const styles = StyleSheet.create({
     minWidth: 200,
     alignItems: 'center',
   },
-  primaryBtnText: { color: '#FFFFFF', fontSize: 15, fontWeight: '600' },
+  primaryBtnText: { fontSize: 15, fontWeight: '600' },
   secondaryBtn: { paddingHorizontal: 18, paddingVertical: 10 },
 });

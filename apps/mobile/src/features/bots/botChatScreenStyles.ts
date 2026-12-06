@@ -1,4 +1,5 @@
 import { StyleSheet } from 'react-native';
+import { MOBILE_OVERLAY_COLORS } from '../../theme/tokens';
 import type { PickedMobileAssetMeta } from '../media/pickerClient';
 
 export interface NativeProgressiveBlurProps {
@@ -271,7 +272,7 @@ export const botChatScreenStyles = StyleSheet.create({
   },
   sheetBackdrop: {
     flex: 1,
-    backgroundColor: 'rgba(0, 0, 0, 0.36)',
+    backgroundColor: MOBILE_OVERLAY_COLORS.scrim,
     justifyContent: 'flex-end',
     padding: 16,
   },

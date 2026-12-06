@@ -56,8 +56,7 @@ export const FloatingGlassTabBar = React.memo(function FloatingGlassTabBar({
   }
 
   const bottomOffset = Math.max(insets.bottom - 4, 12);
-  const isDark = theme.scheme === 'dark';
-  const activePillBg = isDark ? 'rgba(255, 255, 255, 0.13)' : 'rgba(24, 24, 24, 0.065)';
+  const { activePillBg, tabBorder, badgeCutout } = theme.glass;
 
   // Hide the bottom floating capsule whenever the left Navigation Rail is active (`width >= 700`).
   if (shell.geometry.showRail) {
@@ -81,7 +80,7 @@ export const FloatingGlassTabBar = React.memo(function FloatingGlassTabBar({
                 styles.activeLens,
                 {
                   backgroundColor: activePillBg,
-                  borderColor: isDark ? 'rgba(255, 255, 255, 0.10)' : 'rgba(255, 255, 255, 0.55)',
+                  borderColor: tabBorder,
                 },
                 indicatorStyle,
               ]}
@@ -138,7 +137,7 @@ export const FloatingGlassTabBar = React.memo(function FloatingGlassTabBar({
                         styles.badge,
                         {
                           backgroundColor: theme.colors.action,
-                          borderColor: isDark ? '#1c1b1a' : '#ffffff',
+                          borderColor: badgeCutout,
                         },
                       ]}
                     >

@@ -5,6 +5,7 @@ import type { MobileBotSummary, MobileConversationItem } from '../features/bots/
 import type { MobileFlowSummary, MobileScheduleSummary } from '../features/flows/flowStore';
 import { formatRemoteErrorMessage } from '../features/security/aclPermissions';
 import { tMobile, type MobileLanguage } from '../i18n';
+import { MOBILE_OVERLAY_COLORS } from '../theme/tokens';
 import { useMobileTheme } from '../theme/ThemeProvider';
 import { MobileBotAvatar, MobileFlowAvatar } from './EntityAvatar';
 import { KeyboardAwareBottomSheet } from './KeyboardAwareBottomSheet';
@@ -808,7 +809,7 @@ export function ScheduleEditorModal(props: {
 const styles = StyleSheet.create({
   backdrop: {
     flex: 1,
-    backgroundColor: 'rgba(0, 0, 0, 0.36)',
+    backgroundColor: MOBILE_OVERLAY_COLORS.scrim,
     justifyContent: 'flex-end',
     padding: 16,
   },

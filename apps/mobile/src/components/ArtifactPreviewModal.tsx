@@ -5,6 +5,7 @@ import { WebView } from 'react-native-webview';
 import { buildSandboxedArtifactHtml, isArtifactNavigationAllowed } from '../features/attention/attentionStore';
 import type { ArtifactPreviewKind } from '../features/media/binaryUtils';
 import { tMobile, type MobileLanguage } from '../i18n';
+import { MOBILE_OVERLAY_COLORS } from '../theme/tokens';
 import { useMobileTheme } from '../theme/ThemeProvider';
 import { Reicon } from './Reicon';
 import { RichMessageContent } from './RichMessageContent';
@@ -118,7 +119,7 @@ export function ArtifactPreviewModal(props: {
             mixedContentMode="never"
             allowFileAccess={false}
             onShouldStartLoadWithRequest={(req) => isArtifactNavigationAllowed(req.url)}
-            style={{ flex: 1, backgroundColor: '#ffffff' }}
+            style={{ flex: 1, backgroundColor: MOBILE_OVERLAY_COLORS.documentCanvas }}
           />
         </View>
       ) : payload.kind === 'pdf' && payload.localUri && Platform.OS === 'ios' ? (
