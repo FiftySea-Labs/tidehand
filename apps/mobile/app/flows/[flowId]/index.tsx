@@ -1,24 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import {
-  FlatList,
-  Platform,
-  Pressable,
-  RefreshControl,
-  ScrollView,
-  Share,
-  StyleSheet,
-  Switch,
-  Text,
-  View,
-  type ListRenderItemInfo,
-} from 'react-native';
-import {
-  formatRemoteScheduleHuman,
-  type FlowGraphOp,
-  type FlowStepExecutionState,
-  type FlowStepKindShared,
-  type InboundWebhookSummary,
-  type WebhookRelayStatusSummary,
+import { Platform, Pressable, RefreshControl, ScrollView, Share, Text, View } from 'react-native';
+import type {
+  FlowGraphOp,
+  FlowStepKindShared,
+  InboundWebhookSummary,
+  WebhookRelayStatusSummary,
 } from '@tidehand/remote-protocol';
 import * as Haptics from 'expo-haptics';
 import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
@@ -26,6 +12,12 @@ import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context'
 import { useSplitDetailRoot, useTabletAutoCollapse, useTabletShell } from '../../../src/components/AdaptiveTabletShell';
 import { AnchoredHeaderMenu } from '../../../src/components/AnchoredHeaderMenu';
 import { AttentionCard } from '../../../src/components/AttentionCard';
+import { FlowAddStepSheet } from '../../../src/components/flow-detail/FlowAddStepSheet';
+import { FlowOverviewMetaSection } from '../../../src/components/flow-detail/FlowOverviewMetaSection';
+import { FlowRetroToast, type FlowRetroToastState } from '../../../src/components/flow-detail/FlowRetroToast';
+import { FlowRunsTab } from '../../../src/components/flow-detail/FlowRunsTab';
+import { FlowSchedulesSheet } from '../../../src/components/flow-detail/FlowSchedulesSheet';
+import { flowDetailStyles as styles } from '../../../src/components/flow-detail/flowDetailStyles';
 import { FlowDagCanvas } from '../../../src/components/FlowDagCanvas';
 import { FlowEditorModal } from '../../../src/components/FlowEditorModal';
 import { FlowNodeSheetModal } from '../../../src/components/FlowNodeSheetModal';
@@ -33,17 +25,22 @@ import { FlowRunInputSheet } from '../../../src/components/FlowRunInputSheet';
 import { FlowDefinitionModal } from '../../../src/components/FlowStructuredResult';
 import { FlowSuggestionReviewSheet } from '../../../src/components/FlowSuggestionReviewSheet';
 import { FlowVerticalPipeline } from '../../../src/components/FlowVerticalPipeline';
-import { KeyboardAwareBottomSheet } from '../../../src/components/KeyboardAwareBottomSheet';
 import { Reicon } from '../../../src/components/Reicon';
 import { useAdaptiveLayout } from '../../../src/components/ResponsiveLayout';
 import { ScheduleEditorModal } from '../../../src/components/ScheduleEditorModal';
 import { UnifiedDiffModal } from '../../../src/components/TurnChangesAndDiff';
-import { WebhookSummarySection } from '../../../src/components/WebhookSummarySection';
 import { useRemoteActions } from '../../../src/context/RemoteAppContext';
 import type {
   MobileTurnChangeSetDetail,
   MobileTurnChangeSetSummary,
 } from '../../../src/features/files/diffAndFilesStore';
+import {
+  buildAddStepGraphOps,
+  filterFlowRuns,
+  formatRunStatusLabel,
+  resolveLatestFlowStepResults,
+  type RunFilter,
+} from '../../../src/features/flows/flow-detail-helpers';
 import {
   parseMobileFlowOptimizationFromRecord,
   type MobileFlowOptimizationView,
@@ -53,7 +50,6 @@ import type {
   MobileFlowSummary,
   MobileScheduleSummary,
 } from '../../../src/features/flows/flowStore';
-import { createModalTransitionController } from '../../../src/features/ui/modalTransition';
 import {
   canEditSchedulesOnHost,
   canManageFlowsOnHost,
@@ -62,7 +58,8 @@ import {
   formatRemoteErrorMessage,
   isOwnerAcl,
 } from '../../../src/features/security/aclPermissions';
-import { tMobile, translateMobile, type MobileLanguage } from '../../../src/i18n';
+import { createModalTransitionController } from '../../../src/features/ui/modalTransition';
+import { tMobile, translateMobile } from '../../../src/i18n';
 import {
   isRunStatusActive,
   useAttentionStore,
@@ -72,71 +69,6 @@ import {
   useRosterStore,
 } from '../../../src/stores/remoteStores';
 import { useMobileTheme } from '../../../src/theme/ThemeProvider';
-
-type RunFilter = 'all' | 'active' | 'attention';
-
-const STEP_KIND_CHOICES: readonly FlowStepKindShared[] = [
-  'instruction',
-  'object_call',
-  'tool',
-  'condition',
-  'approval',
-  'flow_call',
-];
-
-function formatRunStatusLabel(status: string, language: MobileLanguage): string {
-  const key = status.toLowerCase();
-  if (key === 'succeeded' || key === 'completed' || key === 'done') return tMobile(language, 'domain.status.succeeded');
-  if (key === 'failed' || key === 'error') return tMobile(language, 'domain.status.failed');
-  if (key === 'running' || key === 'preparing') return tMobile(language, 'domain.status.running');
-  if (key === 'queued' || key === 'pending') return tMobile(language, 'domain.status.queued');
-  if (key === 'cancelled' || key === 'canceled') return tMobile(language, 'domain.status.cancelled');
-  if (key === 'waiting_approval' || key === 'waiting_input') return tMobile(language, 'mobile.flows.approval2');
-  return status;
-}
-
-function formatTriggerLabel(trigger: string | undefined, language: MobileLanguage): string {
-  if (trigger === 'schedule' || trigger === 'schedule_trial') return tMobile(language, 'mobile.flows.triggerScheduled');
-  if (trigger === 'object_call') return tMobile(language, 'mobile.flows.triggerBotCall');
-  return tMobile(language, 'mobile.flows.triggerManual');
-}
-
-function formatDuration(startedAt?: number, endedAt?: number): string {
-  if (!startedAt) return '';
-  const seconds = Math.max(1, Math.round(((endedAt ?? Date.now()) - startedAt) / 1000));
-  if (seconds < 60) return `${seconds}s`;
-  return `${Math.floor(seconds / 60)}m ${seconds % 60}s`;
-}
-
-function summarizeInput(input: Record<string, unknown> | undefined): string {
-  if (!input) return '';
-  return Object.entries(input)
-    .filter(
-      ([key, value]) =>
-        value !== undefined && value !== null && value !== '' && !/token|password|secret|key|credential/i.test(key),
-    )
-    .slice(0, 2)
-    .map(([key, value]) => `${key}: ${typeof value === 'string' ? value : JSON.stringify(value)}`)
-    .join(' · ')
-    .slice(0, 56);
-}
-
-function stepKindLabel(kind: FlowStepKindShared, lang: MobileLanguage): string {
-  switch (kind) {
-    case 'object_call':
-      return tMobile(lang, 'domain.nav.bot');
-    case 'flow_call':
-      return tMobile(lang, 'mobile.flows.subFlow2');
-    case 'tool':
-      return tMobile(lang, 'mobile.flows.tool');
-    case 'condition':
-      return tMobile(lang, 'mobile.flows.condition');
-    case 'approval':
-      return tMobile(lang, 'mobile.flows.approval3');
-    default:
-      return tMobile(lang, 'mobile.flows.step5');
-  }
-}
 
 /**
  * Redesigned Mobile Flow Detail screen:
@@ -239,11 +171,7 @@ export default function FlowDetailScreen() {
   const [pendingSuggestion, setPendingSuggestion] = useState<MobileFlowOptimizationView | null>(null);
   const [retroRunning, setRetroRunning] = useState(false);
   const [showSuggestionSheet, setShowSuggestionSheet] = useState(false);
-  const [retroToast, setRetroToast] = useState<{
-    message: string;
-    undoToken?: string;
-    canRerun?: boolean;
-  } | null>(null);
+  const [retroToast, setRetroToast] = useState<FlowRetroToastState | null>(null);
   const retroToastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const showRetroToast = useCallback((message: string, options?: { undoToken?: string; canRerun?: boolean }) => {
     if (retroToastTimerRef.current) clearTimeout(retroToastTimerRef.current);
@@ -418,35 +346,30 @@ export default function FlowDetailScreen() {
     [attentions, liveRun?.runId, flowId],
   );
 
-  const latestStepResults = useMemo<Record<string, FlowStepExecutionState> | undefined>(() => {
-    if (isLiveActive && liveRun?.stepResults && typeof liveRun.stepResults === 'object') {
-      return liveRun.stepResults;
-    }
-    const first = history[0]?.result?.stepResults;
-    if (first && typeof first === 'object' && !Array.isArray(first)) {
-      return first as Record<string, FlowStepExecutionState>;
-    }
-    return undefined;
-  }, [history, isLiveActive, liveRun?.stepResults]);
+  const latestStepResults = useMemo(
+    () => resolveLatestFlowStepResults(isLiveActive, liveRun?.stepResults, history),
+    [history, isLiveActive, liveRun?.stepResults],
+  );
 
   const selectedStep = useMemo(
     () => (selectedStepId ? ((flow?.steps ?? []).find((s) => s.id === selectedStepId) ?? null) : null),
     [flow?.steps, selectedStepId],
   );
 
-  const filteredRuns = useMemo(() => {
-    return history.filter((run) => {
-      if (runFilter === 'active') {
-        return ['running', 'queued', 'preparing', 'waiting_approval', 'waiting_input'].includes(run.status);
-      }
-      if (runFilter === 'attention') {
-        return ['failed', 'error', 'partial', 'interrupted', 'cancelled', 'waiting_approval', 'waiting_input'].includes(
-          run.status,
-        );
-      }
-      return true;
-    });
-  }, [history, runFilter]);
+  const filteredRuns = useMemo(() => filterFlowRuns(history, runFilter), [history, runFilter]);
+
+  const wideContainerStyle = useMemo(
+    () =>
+      adaptive.isWide
+        ? {
+            width: '100%' as const,
+            maxWidth: adaptive.detailMaxWidth,
+            alignSelf: 'center' as const,
+            paddingHorizontal: adaptive.horizontalPadding,
+          }
+        : null,
+    [adaptive.detailMaxWidth, adaptive.horizontalPadding, adaptive.isWide],
+  );
 
   const openRunDetail = useCallback(
     (runId: string) => {
@@ -499,35 +422,12 @@ export default function FlowDetailScreen() {
     setShowAddStepKind(false);
     if (!flow || canvasBusy) return;
     const prevIds = new Set((flow.steps ?? []).map((s) => s.id));
-    const stepNum = (flow.steps?.length ?? 0) + 1;
-    const lastStep = flow.steps?.[flow.steps.length - 1];
-    const isDualBranchSource = lastStep?.kind === 'condition' || lastStep?.kind === 'approval';
-    let branch: 'yes' | 'no' | undefined;
-    let shouldConnect = Boolean(lastStep);
-    if (lastStep && isDualBranchSource) {
-      const existingOut = (flow.edges ?? []).filter((e) => e.from === lastStep.id);
-      const hasYes = existingOut.some((e) => e.branch === 'yes') || Boolean(lastStep.onTrueStepId);
-      const hasNo = existingOut.some((e) => e.branch === 'no') || Boolean(lastStep.onFalseStepId);
-      if (!hasYes) branch = 'yes';
-      else if (!hasNo) branch = 'no';
-      else shouldConnect = false;
-    }
-    const ops: FlowGraphOp[] = [
-      {
-        op: 'add',
-        ref: 'new_step',
-        kind,
-        title: `${stepKindLabel(kind, language)} ${stepNum}`,
-        instruction: tMobile(language, 'mobile.flows.describeWhatThisStepShould'),
-        required: true,
-        ...(kind === 'condition' ? { conditionExpr: 'score >= 80' } : {}),
-        ...(kind === 'approval' ? { approvalPrompt: tMobile(language, 'mobile.flows.approvalPrompt') } : {}),
-      },
-      ...(shouldConnect && lastStep
-        ? [{ op: 'connect' as const, from: lastStep.id, to: 'new_step', ...(branch ? { branch } : {}) }]
-        : []),
-      { op: 'tidy' },
-    ];
+    const ops = buildAddStepGraphOps({
+      steps: flow.steps,
+      edges: flow.edges,
+      kind,
+      language,
+    });
     setCanvasBusy(true);
     setErrorBanner(null);
     try {
@@ -606,64 +506,6 @@ export default function FlowDetailScreen() {
     if (refreshed) setFlowTurnChanges(refreshed);
     return res;
   }
-
-  const renderRunItem = useCallback(
-    ({ item, index }: ListRenderItemInfo<MobileFlowRunRecord>) => {
-      const isFirst = index === 0;
-      const isLast = index === filteredRuns.length - 1;
-      const dur = formatDuration(item.startedAt ?? item.createdAt, item.endedAt);
-      const ver = typeof item.result?.definitionVersion === 'number' ? `v${item.result.definitionVersion}` : null;
-      const inputPreview = summarizeInput(item.request?.input);
-      const statusColor =
-        item.status === 'failed' || item.status === 'error'
-          ? theme.colors.dangerFg
-          : item.status === 'succeeded' || item.status === 'completed'
-            ? theme.colors.successFg
-            : item.status === 'waiting_approval' || item.status === 'waiting_input'
-              ? theme.colors.warningFg
-              : theme.colors.accent;
-      return (
-        <Pressable
-          onPress={() => openRunDetail(item.id)}
-          style={({ pressed }) => [
-            styles.runRow,
-            {
-              backgroundColor: pressed ? theme.colors.selected : theme.colors.surface,
-              borderColor: theme.colors.border,
-              borderLeftWidth: StyleSheet.hairlineWidth,
-              borderRightWidth: StyleSheet.hairlineWidth,
-              borderTopWidth: StyleSheet.hairlineWidth,
-              borderBottomWidth: isLast ? StyleSheet.hairlineWidth : 0,
-              borderTopLeftRadius: isFirst ? 18 : 0,
-              borderTopRightRadius: isFirst ? 18 : 0,
-              borderBottomLeftRadius: isLast ? 18 : 0,
-              borderBottomRightRadius: isLast ? 18 : 0,
-              borderCurve: 'continuous',
-            },
-          ]}
-        >
-          <View style={{ flex: 1, gap: 4 }}>
-            <View style={styles.rowBetween}>
-              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flex: 1 }}>
-                <Text style={{ color: statusColor, fontSize: 14, fontWeight: '600' }}>
-                  {formatRunStatusLabel(item.status, language)}
-                </Text>
-                <Text style={{ color: theme.colors.muted, fontSize: 12.5 }}>
-                  · {formatTriggerLabel(item.request?.trigger, language)}
-                </Text>
-              </View>
-              {dur ? <Text style={{ color: theme.colors.muted, fontSize: 12 }}>{dur}</Text> : null}
-            </View>
-            <Text style={{ color: theme.colors.muted, fontSize: 12 }} numberOfLines={1}>
-              {[new Date(item.createdAt).toLocaleString(), ver, inputPreview].filter(Boolean).join(' · ')}
-            </Text>
-          </View>
-          <Reicon name="chevronRight" color={theme.colors.muted} size={15} boxSize={18} />
-        </Pressable>
-      );
-    },
-    [filteredRuns.length, language, openRunDetail, theme],
-  );
 
   const stepCount = flow?.steps?.length ?? 0;
   const inputCount = flow?.inputFields?.length ?? 0;
@@ -824,17 +666,7 @@ export default function FlowDetailScreen() {
           </View>
         ) : (
           <ScrollView
-            contentContainerStyle={[
-              styles.scrollBody,
-              adaptive.isWide
-                ? {
-                    width: '100%',
-                    maxWidth: adaptive.detailMaxWidth,
-                    alignSelf: 'center',
-                    paddingHorizontal: adaptive.horizontalPadding,
-                  }
-                : null,
-            ]}
+            contentContainerStyle={[styles.scrollBody, wideContainerStyle]}
             refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => void loadDetail()} />}
           >
             {pendingFlowAttentions.map((item) => (
@@ -865,110 +697,35 @@ export default function FlowDetailScreen() {
               </Pressable>
             ) : null}
 
-            {flow?.goal ? (
-              <Text style={{ color: theme.colors.textSecondary, fontSize: theme.typography.base, lineHeight: 22 }}>
-                {flow.goal}
-              </Text>
-            ) : null}
-
-            {/* Interactive Metadata Chips: Inputs, Schedules, Output Mode */}
-            <View style={styles.metaChipRow}>
-              {inputCount > 0 ? (
-                <Pressable
-                  onPress={() => {
-                    if (allowManageFlow) setShowEditFlow(true);
-                    else setShowDefinitionModal(true);
-                  }}
-                  style={[styles.metaChip, { backgroundColor: theme.colors.quiet, borderColor: theme.colors.border }]}
-                >
-                  <Text style={{ color: theme.colors.textSecondary, fontSize: 12, fontWeight: '500' }}>
-                    {tMobile(language, 'mobile.flows.inputsCount', { count: inputCount })}
-                  </Text>
-                </Pressable>
-              ) : null}
-
-              <Pressable
-                onPress={() => setShowFlowSchedules(true)}
-                style={[
-                  styles.metaChip,
-                  {
-                    backgroundColor: flowSchedules.length > 0 ? theme.colors.accentWash : theme.colors.quiet,
-                    borderColor: flowSchedules.length > 0 ? theme.colors.accent : theme.colors.border,
-                  },
-                ]}
-              >
-                <Reicon
-                  name="clock"
-                  color={flowSchedules.length > 0 ? theme.colors.accent : theme.colors.muted}
-                  size={12}
-                  boxSize={15}
-                />
-                <Text
-                  style={{
-                    color: flowSchedules.length > 0 ? theme.colors.accent : theme.colors.textSecondary,
-                    fontSize: 12,
-                    fontWeight: '600',
-                  }}
-                >
-                  {flowSchedules.length > 0
-                    ? tMobile(language, 'mobile.flows.schedulesCount', { count: flowSchedules.length })
-                    : tMobile(language, 'mobile.flows.noSchedulesYet')}
-                </Text>
-              </Pressable>
-
-              {flow?.outputMode ? (
-                <View
-                  style={[styles.metaChip, { backgroundColor: theme.colors.quiet, borderColor: theme.colors.border }]}
-                >
-                  <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '500' }}>
-                    {flow.outputMode.toUpperCase()}
-                  </Text>
-                </View>
-              ) : null}
-            </View>
-
-            {flowWebhooks.length > 0 ? (
-              <View style={{ gap: 8 }}>
-                <Text style={{ color: theme.colors.muted, fontSize: 12.5, fontWeight: '600' }}>
-                  {tMobile(language, 'mobile.bots.webhooks')}
-                </Text>
-                <WebhookSummarySection
-                  language={language}
-                  webhooks={flowWebhooks}
-                  relayStatus={webhookRelayStatus}
-                  canManage={webhooksSupported && !isArchived}
-                  onToggleEnabled={async (id, enabled) => {
-                    const updated = await setWebhookEnabled(id, enabled);
-                    if (updated) {
-                      setFlowWebhooks((prev) => prev.map((w) => (w.id === id ? updated : w)));
-                    }
-                  }}
-                  onRotateUrl={async (id) => {
-                    const updated = await rotateWebhookUrl(id);
-                    if (updated) {
-                      setFlowWebhooks((prev) => prev.map((w) => (w.id === id ? updated : w)));
-                    }
-                  }}
-                />
-              </View>
-            ) : null}
-
-            {/* Steps Header + List/Graph Toggle */}
-            <View style={styles.rowBetween}>
-              <Text style={{ color: theme.colors.muted, fontSize: 12.5, fontWeight: '600' }}>
-                {tMobile(language, 'mobile.flows.steps2', { count: stepCount })}
-              </Text>
-              {stepCount > 0 ? (
-                <Pressable
-                  onPress={() => setDiagramMode('graph')}
-                  style={[styles.modeChip, { backgroundColor: theme.colors.quiet, borderColor: theme.colors.border }]}
-                >
-                  <Text style={{ color: theme.colors.text, fontSize: 12, fontWeight: '600' }}>
-                    {tMobile(language, 'mobile.flows.viewGraph')}
-                  </Text>
-                </Pressable>
-              ) : null}
-            </View>
+            <FlowOverviewMetaSection
+              language={language}
+              goal={flow?.goal}
+              inputCount={inputCount}
+              scheduleCount={flowSchedules.length}
+              outputMode={flow?.outputMode}
+              stepCount={stepCount}
+              webhooks={flowWebhooks}
+              webhookRelayStatus={webhookRelayStatus}
+              canManageWebhooks={webhooksSupported && !isArchived}
+              onPressInputs={() => {
+                if (allowManageFlow) setShowEditFlow(true);
+                else setShowDefinitionModal(true);
+              }}
+              onPressSchedules={() => setShowFlowSchedules(true)}
+              onPressViewGraph={() => setDiagramMode('graph')}
+              onToggleWebhookEnabled={async (id, enabled) => {
+                const updated = await setWebhookEnabled(id, enabled);
+                if (updated) {
+                  setFlowWebhooks((prev) => prev.map((w) => (w.id === id ? updated : w)));
+                }
+              }}
+              onRotateWebhookUrl={async (id) => {
+                const updated = await rotateWebhookUrl(id);
+                if (updated) {
+                  setFlowWebhooks((prev) => prev.map((w) => (w.id === id ? updated : w)));
+                }
+              }}
+            />
 
             {flow ? (
               <FlowVerticalPipeline
@@ -984,240 +741,55 @@ export default function FlowDetailScreen() {
           </ScrollView>
         )
       ) : (
-        /* TAB 2: RUNS HISTORY (Dedicated drill-down list) */
-        <FlatList
-          data={filteredRuns}
-          keyExtractor={(item) => item.id}
-          renderItem={renderRunItem}
-          ListHeaderComponent={
-            <View style={{ gap: 12, marginBottom: 12 }}>
-              {pendingSuggestion ? (
-                <Pressable
-                  onPress={() => setShowSuggestionSheet(true)}
-                  style={[styles.retroStrip, { backgroundColor: theme.colors.quiet, borderColor: theme.colors.border }]}
-                >
-                  <View style={[styles.retroDot, { backgroundColor: theme.colors.info }]} />
-                  <Text
-                    style={{ color: theme.colors.text, fontSize: 12.5, fontWeight: '500', flex: 1 }}
-                    numberOfLines={1}
-                  >
-                    {tMobile(language, 'mobile.flows.suggestionStrip', {
-                      version: pendingSuggestion.baseFlowVersion,
-                      title: pendingSuggestion.title,
-                    })}
-                  </Text>
-                  <Text style={{ color: theme.colors.accent, fontSize: 12, fontWeight: '600' }}>
-                    {tMobile(language, 'mobile.flows.reviewSuggestion')}
-                  </Text>
-                </Pressable>
-              ) : retroRunning ? (
-                <View
-                  style={[styles.retroStrip, { backgroundColor: theme.colors.quiet, borderColor: theme.colors.border }]}
-                >
-                  <View style={[styles.retroDot, { backgroundColor: theme.colors.info }]} />
-                  <Text style={{ color: theme.colors.muted, fontSize: 12.5, flex: 1 }} numberOfLines={1}>
-                    {tMobile(language, 'mobile.flows.analyzingFailures')}
-                  </Text>
-                </View>
-              ) : null}
-              {history.length > 0 ? (
-                <View style={styles.metaChipRow}>
-                  {(['all', 'active', 'attention'] as const).map((f) => {
-                    const active = runFilter === f;
-                    const labelKey =
-                      f === 'all'
-                        ? 'mobile.flows.filterAll'
-                        : f === 'active'
-                          ? 'mobile.flows.filterActive'
-                          : 'mobile.flows.filterAttention';
-                    return (
-                      <Pressable
-                        key={f}
-                        onPress={() => setRunFilter(f)}
-                        style={[
-                          styles.metaChip,
-                          {
-                            backgroundColor: active ? theme.colors.selected : theme.colors.quiet,
-                            borderColor: active ? theme.colors.accent : theme.colors.border,
-                          },
-                        ]}
-                      >
-                        <Text
-                          style={{
-                            color: active ? theme.colors.accent : theme.colors.textSecondary,
-                            fontSize: 12.5,
-                            fontWeight: active ? '600' : '500',
-                          }}
-                        >
-                          {tMobile(language, labelKey)}
-                        </Text>
-                      </Pressable>
-                    );
-                  })}
-                </View>
-              ) : null}
-            </View>
-          }
-          ListEmptyComponent={
-            <View
-              style={[
-                styles.emptyCard,
-                { backgroundColor: theme.colors.surface, borderColor: theme.colors.border, gap: 10 },
-              ]}
-            >
-              <Text style={{ color: historyError ? theme.colors.dangerFg : theme.colors.muted, fontSize: 13.5 }}>
-                {historyError ?? translateMobile(language, 'flowNoHistory')}
-              </Text>
-              {historyError ? (
-                <Pressable
-                  onPress={() => void loadDetail()}
-                  style={[styles.modeChip, { backgroundColor: theme.colors.quiet, borderColor: theme.colors.border }]}
-                >
-                  <Text style={{ color: theme.colors.text, fontSize: 12.5, fontWeight: '600' }}>
-                    {tMobile(language, 'common.action.retry')}
-                  </Text>
-                </Pressable>
-              ) : null}
-            </View>
-          }
-          contentContainerStyle={[
-            styles.scrollBody,
-            adaptive.isWide
-              ? {
-                  width: '100%',
-                  maxWidth: adaptive.detailMaxWidth,
-                  alignSelf: 'center',
-                  paddingHorizontal: adaptive.horizontalPadding,
-                }
-              : null,
-          ]}
-          refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => void loadDetail()} />}
+        <FlowRunsTab
+          language={language}
+          historyCount={history.length}
+          filteredRuns={filteredRuns}
+          runFilter={runFilter}
+          onChangeRunFilter={setRunFilter}
+          pendingSuggestion={pendingSuggestion}
+          retroRunning={retroRunning}
+          onOpenSuggestionSheet={() => setShowSuggestionSheet(true)}
+          historyError={historyError}
+          refreshing={refreshing}
+          onRefresh={() => void loadDetail()}
+          onOpenRunDetail={openRunDetail}
+          wideContainerStyle={wideContainerStyle}
         />
       )}
 
       {/* 6-Kind Step Type Picker Sheet */}
-      <KeyboardAwareBottomSheet
+      <FlowAddStepSheet
         visible={showAddStepKind}
+        language={language}
+        bottomInset={insets.bottom}
+        onSelectKind={(kind) => void handleCreateStepOfKind(kind)}
         onClose={() => setShowAddStepKind(false)}
         onDismiss={() => addStepTransitionRef.current.notifyDismissed()}
-        maxHeightRatio={0.75}
-      >
-        <View style={[styles.sheetHead, { borderBottomColor: theme.colors.border }]}>
-          <Text style={{ color: theme.colors.text, fontSize: 15.5, fontWeight: '700' }}>
-            {tMobile(language, 'mobile.flows.chooseStepKind')}
-          </Text>
-          <Pressable onPress={() => setShowAddStepKind(false)} hitSlop={8}>
-            <Reicon name="x" color={theme.colors.muted} size={17} />
-          </Pressable>
-        </View>
-        <ScrollView
-          style={{ flexShrink: 1 }}
-          contentContainerStyle={{ paddingBottom: Math.max(insets.bottom, 12) }}
-          nestedScrollEnabled
-        >
-          {STEP_KIND_CHOICES.map((kind, idx) => (
-            <Pressable
-              key={kind}
-              onPress={() => void handleCreateStepOfKind(kind)}
-              style={[
-                styles.sheetRow,
-                {
-                  borderTopWidth: idx === 0 ? 0 : StyleSheet.hairlineWidth,
-                  borderTopColor: theme.colors.border,
-                },
-              ]}
-            >
-              <Text style={{ color: theme.colors.text, fontSize: 15, fontWeight: '500' }}>
-                {stepKindLabel(kind, language)}
-              </Text>
-              <Reicon name="chevronRight" color={theme.colors.muted} size={15} boxSize={18} />
-            </Pressable>
-          ))}
-        </ScrollView>
-      </KeyboardAwareBottomSheet>
+      />
 
       {/* Flow-Scoped Schedules Sheet */}
-      <KeyboardAwareBottomSheet
+      <FlowSchedulesSheet
         visible={showFlowSchedules}
+        language={language}
+        bottomInset={insets.bottom}
+        schedules={flowSchedules}
+        allowEditSchedule={allowEditSchedule}
+        allowToggleSchedule={allowToggleSchedule}
+        onEditSchedule={(rule) => {
+          setShowFlowSchedules(false);
+          setEditingSchedule(rule);
+          flowSchedulesTransitionRef.current.scheduleAfterDismiss(() => setShowScheduleEditor(true));
+        }}
+        onToggleSchedule={(rule) => void toggleSchedule(rule).catch(() => {})}
+        onAddSchedule={() => {
+          setShowFlowSchedules(false);
+          setEditingSchedule(null);
+          flowSchedulesTransitionRef.current.scheduleAfterDismiss(() => setShowScheduleEditor(true));
+        }}
         onClose={() => setShowFlowSchedules(false)}
         onDismiss={() => flowSchedulesTransitionRef.current.notifyDismissed()}
-        maxHeightRatio={0.75}
-      >
-        <View style={[styles.sheetHead, { borderBottomColor: theme.colors.border }]}>
-          <Text style={{ color: theme.colors.text, fontSize: 15.5, fontWeight: '700' }}>
-            {tMobile(language, 'mobile.flows.flowSchedules')}
-          </Text>
-          <Pressable onPress={() => setShowFlowSchedules(false)} hitSlop={8}>
-            <Reicon name="x" color={theme.colors.muted} size={17} />
-          </Pressable>
-        </View>
-        <ScrollView style={{ flexShrink: 1 }} nestedScrollEnabled>
-          {flowSchedules.length === 0 ? (
-            <View style={{ padding: 18 }}>
-              <Text style={{ color: theme.colors.muted, fontSize: 13.5 }}>
-                {translateMobile(language, 'emptySchedules')}
-              </Text>
-            </View>
-          ) : (
-            flowSchedules.map((rule, idx) => (
-              <View
-                key={rule.id}
-                style={[
-                  styles.sheetRow,
-                  {
-                    borderTopWidth: idx === 0 ? 0 : StyleSheet.hairlineWidth,
-                    borderTopColor: theme.colors.border,
-                  },
-                ]}
-              >
-                <Pressable
-                  style={{ flex: 1, gap: 3 }}
-                  onPress={() => {
-                    if (!allowEditSchedule) return;
-                    setShowFlowSchedules(false);
-                    setEditingSchedule(rule);
-                    flowSchedulesTransitionRef.current.scheduleAfterDismiss(() => setShowScheduleEditor(true));
-                  }}
-                >
-                  <Text style={{ color: theme.colors.text, fontSize: 14.5, fontWeight: '600' }}>{rule.name}</Text>
-                  <Text style={{ color: theme.colors.muted, fontSize: 12.5 }}>
-                    {formatRemoteScheduleHuman(rule, language)}
-                  </Text>
-                </Pressable>
-                <Switch
-                  value={rule.enabled}
-                  disabled={!allowToggleSchedule}
-                  onValueChange={() => void toggleSchedule(rule).catch(() => {})}
-                  trackColor={{ false: theme.colors.quiet, true: theme.colors.action }}
-                />
-              </View>
-            ))
-          )}
-        </ScrollView>
-        {allowEditSchedule ? (
-          <View
-            style={{
-              padding: 14,
-              paddingBottom: Math.max(insets.bottom, 14),
-              borderTopWidth: StyleSheet.hairlineWidth,
-              borderTopColor: theme.colors.border,
-            }}
-          >
-            <Pressable
-              onPress={() => {
-                setShowFlowSchedules(false);
-                setEditingSchedule(null);
-                flowSchedulesTransitionRef.current.scheduleAfterDismiss(() => setShowScheduleEditor(true));
-              }}
-              style={[styles.primarySheetBtn, { backgroundColor: theme.colors.action }]}
-            >
-              <Text style={{ color: theme.colors.onAction, fontSize: 14, fontWeight: '600' }}>
-                + {tMobile(language, 'mobile.flows.addScheduleForThisFlow')}
-              </Text>
-            </Pressable>
-          </View>
-        ) : null}
-      </KeyboardAwareBottomSheet>
+      />
 
       {/* On-Demand Parameterized Run Sheet */}
       <FlowRunInputSheet
@@ -1371,51 +943,25 @@ export default function FlowDetailScreen() {
       />
 
       {retroToast ? (
-        <View
-          style={[
-            styles.retroToastBar,
-            {
-              backgroundColor: theme.colors.surface,
-              borderColor: theme.colors.border,
-              bottom: Math.max(insets.bottom, 16) + 12,
-            },
-          ]}
-        >
-          <Text style={{ color: theme.colors.text, fontSize: 13, flex: 1 }}>{retroToast.message}</Text>
-          {retroToast.canRerun ? (
-            <Pressable
-              onPress={() => {
-                setRetroToast(null);
-                void launchRun();
-              }}
-              style={[styles.retroToastBtn, { backgroundColor: theme.colors.quiet, borderColor: theme.colors.border }]}
-            >
-              <Text style={{ color: theme.colors.text, fontSize: 12.5, fontWeight: '600' }}>
-                {tMobile(language, 'inbox.flowOpt.runNow')}
-              </Text>
-            </Pressable>
-          ) : null}
-          {retroToast.undoToken ? (
-            <Pressable
-              onPress={async () => {
-                const token = retroToast.undoToken!;
-                setRetroToast(null);
-                try {
-                  const res = await undoFlowOptimization(token);
-                  if (res.flow) setFlow(res.flow);
-                  void loadDetail();
-                } catch (err) {
-                  setErrorBanner(formatRemoteErrorMessage(err, language));
-                }
-              }}
-              style={[styles.retroToastBtn, { backgroundColor: theme.colors.quiet, borderColor: theme.colors.border }]}
-            >
-              <Text style={{ color: theme.colors.accent, fontSize: 12.5, fontWeight: '600' }}>
-                {tMobile(language, 'inbox.action.undo')}
-              </Text>
-            </Pressable>
-          ) : null}
-        </View>
+        <FlowRetroToast
+          toast={retroToast}
+          language={language}
+          bottomInset={insets.bottom}
+          onRerun={() => {
+            setRetroToast(null);
+            void launchRun();
+          }}
+          onUndo={async (token) => {
+            setRetroToast(null);
+            try {
+              const res = await undoFlowOptimization(token);
+              if (res.flow) setFlow(res.flow);
+              void loadDetail();
+            } catch (err) {
+              setErrorBanner(formatRemoteErrorMessage(err, language));
+            }
+          }}
+        />
       ) : null}
 
       <FlowNodeSheetModal
@@ -1476,188 +1022,3 @@ export default function FlowDetailScreen() {
     </SafeAreaView>
   );
 }
-
-const styles = StyleSheet.create({
-  screen: { flex: 1 },
-  header: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    paddingHorizontal: 14,
-    paddingVertical: 11,
-    borderBottomWidth: StyleSheet.hairlineWidth,
-    gap: 8,
-  },
-  iconBtn: {
-    width: 34,
-    height: 34,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  headerRunBtn: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 5,
-    paddingHorizontal: 13,
-    height: 32,
-    borderRadius: 999,
-  },
-  segBarWrap: {
-    paddingHorizontal: 18,
-    paddingTop: 12,
-    paddingBottom: 6,
-  },
-  segmentedTrack: {
-    flexDirection: 'row',
-    padding: 3,
-    borderRadius: 999,
-    borderWidth: StyleSheet.hairlineWidth,
-    gap: 2,
-  },
-  segmentedBtn: {
-    flex: 1,
-    height: 32,
-    borderRadius: 999,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  liveDot: {
-    width: 6,
-    height: 6,
-    borderRadius: 3,
-  },
-  scrollBody: {
-    paddingHorizontal: 18,
-    paddingTop: 10,
-    paddingBottom: 36,
-    gap: 14,
-  },
-  graphModeWrap: {
-    flex: 1,
-    paddingHorizontal: 18,
-    paddingTop: 10,
-    paddingBottom: 20,
-    gap: 10,
-  },
-  noticeCard: {
-    padding: 12,
-    borderRadius: 12,
-  },
-  liveBanner: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-    paddingHorizontal: 14,
-    paddingVertical: 11,
-    borderRadius: 14,
-    borderWidth: StyleSheet.hairlineWidth,
-  },
-  rowBetween: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: 10,
-  },
-  metaChipRow: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: 8,
-  },
-  metaChip: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 5,
-    paddingHorizontal: 11,
-    paddingVertical: 6,
-    borderRadius: 999,
-    borderWidth: StyleSheet.hairlineWidth,
-  },
-  modeChip: {
-    paddingHorizontal: 11,
-    paddingVertical: 5,
-    borderRadius: 999,
-    borderWidth: StyleSheet.hairlineWidth,
-  },
-  runRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 10,
-    paddingHorizontal: 16,
-    paddingVertical: 14,
-  },
-  emptyCard: {
-    borderWidth: StyleSheet.hairlineWidth,
-    borderRadius: 18,
-    padding: 18,
-    alignItems: 'center',
-  },
-  backdrop: {
-    flex: 1,
-    backgroundColor: 'rgba(0, 0, 0, 0.36)',
-    justifyContent: 'flex-end',
-    padding: 16,
-  },
-  sheet: {
-    borderRadius: 22,
-    borderCurve: 'continuous',
-    borderWidth: StyleSheet.hairlineWidth,
-    overflow: 'hidden',
-  },
-  sheetHead: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    paddingHorizontal: 18,
-    paddingVertical: 14,
-    borderBottomWidth: StyleSheet.hairlineWidth,
-  },
-  sheetRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    paddingHorizontal: 18,
-    paddingVertical: 15,
-    gap: 12,
-  },
-  primarySheetBtn: {
-    height: 42,
-    borderRadius: 999,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  retroStrip: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-    paddingHorizontal: 14,
-    paddingVertical: 10,
-    borderRadius: 999,
-    borderWidth: StyleSheet.hairlineWidth,
-  },
-  retroDot: {
-    width: 7,
-    height: 7,
-    borderRadius: 999,
-  },
-  retroToastBar: {
-    position: 'absolute',
-    left: 16,
-    right: 16,
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-    paddingHorizontal: 14,
-    paddingVertical: 10,
-    borderRadius: 16,
-    borderCurve: 'continuous',
-    borderWidth: StyleSheet.hairlineWidth,
-  },
-  retroToastBtn: {
-    minHeight: 32,
-    paddingHorizontal: 12,
-    borderRadius: 999,
-    borderWidth: StyleSheet.hairlineWidth,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-});

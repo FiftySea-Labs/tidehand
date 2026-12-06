@@ -1,0 +1,108 @@
+import { Pressable, ScrollView, StyleSheet, Switch, Text, View } from 'react-native';
+import { formatRemoteScheduleHuman } from '@tidehand/remote-protocol';
+import type { MobileScheduleSummary } from '../../features/flows/flowStore';
+import { tMobile, translateMobile, type MobileLanguage } from '../../i18n';
+import { useMobileTheme } from '../../theme/ThemeProvider';
+import { KeyboardAwareBottomSheet } from '../KeyboardAwareBottomSheet';
+import { Reicon } from '../Reicon';
+import { flowDetailStyles as styles } from './flowDetailStyles';
+
+interface FlowSchedulesSheetProps {
+  visible: boolean;
+  language: MobileLanguage;
+  bottomInset: number;
+  schedules: readonly MobileScheduleSummary[];
+  allowEditSchedule: boolean;
+  allowToggleSchedule: boolean;
+  onEditSchedule: (rule: MobileScheduleSummary) => void;
+  onToggleSchedule: (rule: MobileScheduleSummary) => void;
+  onAddSchedule: () => void;
+  onClose: () => void;
+  onDismiss: () => void;
+}
+
+export function FlowSchedulesSheet({
+  visible,
+  language,
+  bottomInset,
+  schedules,
+  allowEditSchedule,
+  allowToggleSchedule,
+  onEditSchedule,
+  onToggleSchedule,
+  onAddSchedule,
+  onClose,
+  onDismiss,
+}: FlowSchedulesSheetProps) {
+  const { theme } = useMobileTheme();
+
+  return (
+    <KeyboardAwareBottomSheet visible={visible} onClose={onClose} onDismiss={onDismiss} maxHeightRatio={0.75}>
+      <View style={[styles.sheetHead, { borderBottomColor: theme.colors.border }]}>
+        <Text style={{ color: theme.colors.text, fontSize: 15.5, fontWeight: '700' }}>
+          {tMobile(language, 'mobile.flows.flowSchedules')}
+        </Text>
+        <Pressable onPress={onClose} hitSlop={8}>
+          <Reicon name="x" color={theme.colors.muted} size={17} />
+        </Pressable>
+      </View>
+      <ScrollView style={{ flexShrink: 1 }} nestedScrollEnabled>
+        {schedules.length === 0 ? (
+          <View style={{ padding: 18 }}>
+            <Text style={{ color: theme.colors.muted, fontSize: 13.5 }}>
+              {translateMobile(language, 'emptySchedules')}
+            </Text>
+          </View>
+        ) : (
+          schedules.map((rule, idx) => (
+            <View
+              key={rule.id}
+              style={[
+                styles.sheetRow,
+                {
+                  borderTopWidth: idx === 0 ? 0 : StyleSheet.hairlineWidth,
+                  borderTopColor: theme.colors.border,
+                },
+              ]}
+            >
+              <Pressable
+                style={{ flex: 1, gap: 3 }}
+                onPress={() => {
+                  if (!allowEditSchedule) return;
+                  onEditSchedule(rule);
+                }}
+              >
+                <Text style={{ color: theme.colors.text, fontSize: 14.5, fontWeight: '600' }}>{rule.name}</Text>
+                <Text style={{ color: theme.colors.muted, fontSize: 12.5 }}>
+                  {formatRemoteScheduleHuman(rule, language)}
+                </Text>
+              </Pressable>
+              <Switch
+                value={rule.enabled}
+                disabled={!allowToggleSchedule}
+                onValueChange={() => onToggleSchedule(rule)}
+                trackColor={{ false: theme.colors.quiet, true: theme.colors.action }}
+              />
+            </View>
+          ))
+        )}
+      </ScrollView>
+      {allowEditSchedule ? (
+        <View
+          style={{
+            padding: 14,
+            paddingBottom: Math.max(bottomInset, 14),
+            borderTopWidth: StyleSheet.hairlineWidth,
+            borderTopColor: theme.colors.border,
+          }}
+        >
+          <Pressable onPress={onAddSchedule} style={[styles.primarySheetBtn, { backgroundColor: theme.colors.action }]}>
+            <Text style={{ color: theme.colors.onAction, fontSize: 14, fontWeight: '600' }}>
+              + {tMobile(language, 'mobile.flows.addScheduleForThisFlow')}
+            </Text>
+          </Pressable>
+        </View>
+      ) : null}
+    </KeyboardAwareBottomSheet>
+  );
+}
