@@ -1228,8 +1228,9 @@ export function createBots(
       throw new HostError('BOT_CONTEXT_CHANGED');
     if (prepared.metadata && Object.hasOwn(prepared.metadata, 'compactionId')) {
       const preparedCompactionId =
-        typeof prepared.metadata.compactionId === 'string' ? prepared.metadata.compactionId : undefined;
-      if (preparedCompactionId !== latestCompaction(store, bot.id, sessionId)?.id) {
+        typeof prepared.metadata.compactionId === 'string' ? prepared.metadata.compactionId : null;
+      const latestCompactionId = latestCompaction(store, bot.id, sessionId)?.id ?? null;
+      if (preparedCompactionId !== latestCompactionId) {
         throw new HostError('BOT_CONTEXT_CHANGED');
       }
     }

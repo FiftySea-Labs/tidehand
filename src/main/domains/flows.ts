@@ -1221,6 +1221,7 @@ export function createFlows(
         ...(extras?.getCapabilityProbes?.() ?? {}),
       },
     });
+    const workspaceDoc = readWorkspaceInstructions(flow.workspacePath);
     const assembledFlowSystem = assembleFlowSystemContext({
       flowName: flow.name,
       flowGoal: flow.goal,
@@ -1230,7 +1231,7 @@ export function createFlows(
       snapshot: flowCapabilitySnapshot,
       hostClockLine: formatHostClockPromptLine(),
       workspacePath: flow.workspacePath,
-      workspaceDoc: readWorkspaceInstructions(flow.workspacePath),
+      workspaceDoc,
       runOutputDir,
       runDirectoryPaths,
       fromStepId,
@@ -1282,6 +1283,14 @@ export function createFlows(
         silentWhenNoUpdate: flow.silentWhenNoUpdate === true,
         allowWorkspaceWrite: flow.allowWorkspaceWrite === true,
         ...(flow.workspacePath ? { workspacePath: flow.workspacePath } : {}),
+        ...(workspaceDoc
+          ? {
+              workspaceDocMeta: {
+                fileName: workspaceDoc.fileName,
+                ...(workspaceDoc.realPath ? { realPath: workspaceDoc.realPath } : {}),
+              },
+            }
+          : {}),
         permissionPolicy: flow.permissionPolicy ?? 'ask',
         allowShell: flow.allowShell === true,
         computerUseEnabled: flowCapabilitySnapshot.byId.computer_use?.ready === true,

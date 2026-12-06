@@ -1,5 +1,6 @@
 import { existsSync, realpathSync } from 'node:fs';
 import { join } from 'node:path';
+import { normalizeBrowserProfileBinding, type BrowserProfileBinding } from '../../shared/browser';
 import {
   HostError,
   type Data,
@@ -19,6 +20,7 @@ import { redactInlineSecrets } from '../policy/redact';
 import { digest, id } from './common';
 import { localDateString } from './memory-model';
 import { fitMemoriesToWindow, renderFrozenMemoryBlock } from './memory-prompt';
+import { isShellAllowed } from './shell-tool';
 import { discoverWorkspaceSkills } from './skill-files';
 import { SYSTEM_SKILL_MANIFEST } from './system-skills';
 
@@ -272,11 +274,15 @@ export function inspectSessionContext(
     Item & {
       permissionPolicy?: ExecutorPermissionPolicy;
       allowShell?: boolean;
-      browserProfile?: string;
+      browserProfile?: BrowserProfileBinding;
     }
   >('bots', params.botId);
   const permissionPolicy: ExecutorPermissionPolicy = storedBot?.permissionPolicy ?? 'workspace_auto';
-  const allowShell = storedBot?.allowShell === true;
+  const allowShell = isShellAllowed('bot', storedBot);
+  const browserSettings = store.get<Item & { enabled?: boolean }>('browser_settings', 'controlled-browser');
+  const browserEnabled = browserSettings ? browserSettings.enabled !== false : true;
+  const browserBinding = normalizeBrowserProfileBinding(storedBot?.browserProfile);
+  const browserProfileAvailable = browserEnabled && browserBinding?.mode !== 'disabled';
   const workspaceBound = Boolean(params.workspacePath);
   const nowMs = Date.now();
   const fittedMemories = fitMemoriesToWindow(
@@ -303,8 +309,8 @@ export function inspectSessionContext(
     allowShell,
     memoryAllowed: true,
     allowHostMcpAndCua: true,
-    browserEnabled: true,
-    browserProfileAvailable: storedBot?.browserProfile !== 'off',
+    browserEnabled,
+    browserProfileAvailable,
   });
   const assembled = assembleBotSystemContext({
     botName: params.botName,
@@ -387,7 +393,9 @@ export function inspectSessionContext(
       .map((row) => row.serverId!),
   );
   const activeMcpServers = store
-    .list<Item & { enabled?: boolean; status?: string; tools?: unknown[]; discoveryMode?: string }>('mcp_servers')
+    .list<Item & { enabled?: boolean; status?: string; tools?: unknown[]; progressiveDiscovery?: string }>(
+      'mcp_servers',
+    )
     .filter((srv) => srv.enabled !== false && srv.status !== 'removed' && !optedOutMcpIds.has(srv.id));
   const totalMcpToolCount = activeMcpServers.reduce(
     (sum, srv) => sum + (Array.isArray(srv.tools) ? srv.tools.length : 0),
@@ -398,7 +406,8 @@ export function inspectSessionContext(
   let deferredMcpToolCount = 0;
   for (const srv of activeMcpServers) {
     const count = Array.isArray(srv.tools) ? srv.tools.length : 0;
-    const isDeferred = srv.discoveryMode === 'always' ? true : srv.discoveryMode === 'never' ? false : autoDeferMcp;
+    const isDeferred =
+      srv.progressiveDiscovery === 'always' ? true : srv.progressiveDiscovery === 'never' ? false : autoDeferMcp;
     if (isDeferred) deferredMcpToolCount += count;
     else eagerMcpToolCount += count;
   }

@@ -28,18 +28,22 @@ import {
 import { createAuthorizedMcpFetch, McpOAuthManager, type AuthorizedMcpTarget } from './mcp-oauth';
 import { buildTrustedRuntimePath, probeLocalRuntimes, resolveExecutableBinary } from './mcp-runtime';
 import {
+  clearMcpToolRiskEscalationFlag,
   collectSortedReadyMcpTools,
+  fingerprintMcpTools,
+  isMcpToolRiskEscalation,
+  mergeReconciledMcpTools,
   normalizeToolDescription,
   normalizeToolInputSchema,
   validateToolArguments,
 } from './mcp-schema';
-import { getRegisteredRuntimeFetch } from '../platform/runtime-fetch';
 import { StdioConnection } from './stdio';
 
 export type McpToolEntry = ToolDefinition & {
   qualifiedName: string;
   schemaDigest: string;
   uiResourceUri?: string;
+  riskEscalated?: boolean;
 };
 
 export type McpProgressiveDiscoveryMode = 'auto' | 'always' | 'never';
@@ -376,22 +380,6 @@ function normalizeServerRow(row: McpServerRecord): McpServerRecord {
   return { ...row, transport };
 }
 
-function toolsFingerprint(tools: McpToolEntry[]): string {
-  return digest(
-    [...tools]
-      .sort((a, b) => a.name.localeCompare(b.name))
-      .map((tool) => [
-        tool.name,
-        tool.qualifiedName,
-        tool.schemaDigest,
-        tool.description ?? null,
-        tool.inputSchema ?? null,
-        tool.annotations ?? null,
-        tool.uiResourceUri ?? null,
-      ]),
-  );
-}
-
 const DEFAULT_STDIO_IDLE_MS = 120_000;
 const DEFAULT_HTTP_DISCOVER_CACHE_MS = 5 * 60 * 1000;
 
@@ -435,10 +423,7 @@ export function createMcp(store: Store, secrets?: DomainSecrets, track?: TrackPr
   const testingServerIds = new Set<string>();
   const stdioIdleMs = options?.stdioIdleMs ?? DEFAULT_STDIO_IDLE_MS;
   const httpDiscoverCacheMs = options?.httpDiscoverCacheMs ?? DEFAULT_HTTP_DISCOVER_CACHE_MS;
-  // Delegate lazily to the host-registered proxy-aware fetch (e.g. Electron `net.fetch`)
-  // unless an explicit override was injected for tests.
-  const fetchImpl: typeof fetch =
-    options?.fetchImpl ?? ((input, init) => (getRegisteredRuntimeFetch() ?? fetch)(input, init));
+  const fetchImpl = options?.fetchImpl;
 
   // Automatically recover any legacy MCP servers persisted in `MCP_DIRECTORY_CHANGED`
   // or carrying stale per-tool `schemaReviewRequired` flags from earlier builds so users
@@ -495,6 +480,7 @@ export function createMcp(store: Store, secrets?: DomainSecrets, track?: TrackPr
     },
     fetchImpl,
     options?.oauthCallbackPort,
+    options?.lookupImpl,
   );
 
   async function resolveAuthorizedHttpTarget(
@@ -698,6 +684,7 @@ export function createMcp(store: Store, secrets?: DomainSecrets, track?: TrackPr
           () => resolveAuthorizedHttpTarget(server.id, allowDisabled),
           oauth,
           fetchImpl,
+          options?.lookupImpl ? { lookupImpl: options.lookupImpl } : undefined,
         );
         connection = new HttpMcpConnection(server.url, {}, signal, authorizedFetch, options?.lookupImpl);
       } else {
@@ -1154,7 +1141,7 @@ export function createMcp(store: Store, secrets?: DomainSecrets, track?: TrackPr
           latest.status === 'ready' &&
           latest.protocol === found.protocol &&
           !latest.lastErrorDetail &&
-          toolsFingerprint(latest.tools) === toolsFingerprint(found.tools)
+          fingerprintMcpTools(latest.tools) === fingerprintMcpTools(found.tools)
         ) {
           return publicView(latest);
         }
@@ -1427,14 +1414,14 @@ export function createMcp(store: Store, secrets?: DomainSecrets, track?: TrackPr
     }
   }
 
-  function isRiskEscalation(previous: McpToolEntry, next: McpToolEntry): boolean {
-    if (next.annotations?.destructiveHint === true && previous.annotations?.destructiveHint !== true) {
-      return true;
-    }
-    if (previous.annotations?.readOnlyHint === true && next.annotations?.readOnlyHint !== true) {
-      return true;
-    }
-    return false;
+  async function clearToolRiskEscalation(serverId: string, toolName: string, expectedSchemaDigest: string) {
+    await withServerRefreshLock(serverId, () => {
+      const latest = store.get<McpServerRecord>(table, serverId);
+      if (!latest || latest.status === 'removed') return;
+      const cleared = clearMcpToolRiskEscalationFlag(latest.tools, toolName, expectedSchemaDigest);
+      if (!cleared.changed) return;
+      store.put<McpServerRecord>(table, { ...latest, tools: cleared.tools, updatedAt: Date.now() });
+    });
   }
 
   async function reconcileDiscoveredTool(
@@ -1451,21 +1438,23 @@ export function createMcp(store: Store, secrets?: DomainSecrets, track?: TrackPr
       // tools so an in-flight discovery from a superseded config never writes stale metadata.
       requireCurrent(server);
       const latest = get(server.id);
-      const match = discoveredTools.find((item) => item.name === tool.name);
+      const mergedTools = mergeReconciledMcpTools(latest.tools, discoveredTools);
+      const match = mergedTools.find((item) => item.name === tool.name);
       // Always auto-sync upstream tool definitions in place while keeping server status `ready`
       // and storage `version` stable so active and concurrent runs are never disrupted.
+      // Any escalated tool is persisted with `riskEscalated: true` until explicitly approved.
       if (
         latest.protocol !== discoveredProtocol ||
-        toolsFingerprint(latest.tools) !== toolsFingerprint(discoveredTools)
+        fingerprintMcpTools(latest.tools) !== fingerprintMcpTools(mergedTools)
       ) {
         const previousByName = new Map(latest.tools.map((item) => [item.name, item]));
         store.put<McpServerRecord>(table, {
           ...latest,
           protocol: discoveredProtocol,
-          tools: discoveredTools,
+          tools: mergedTools,
           updatedAt: Date.now(),
         });
-        for (const nextTool of discoveredTools) {
+        for (const nextTool of mergedTools) {
           const prevTool = previousByName.get(nextTool.name);
           if (prevTool && prevTool.schemaDigest !== nextTool.schemaDigest) {
             syncToolGrantsSchemaDigest(nextTool.qualifiedName, prevTool.schemaDigest, nextTool.schemaDigest);
@@ -1495,9 +1484,15 @@ export function createMcp(store: Store, secrets?: DomainSecrets, track?: TrackPr
     // onRiskEscalated() / revalidate() / intent() so broadened or renamed upstream fields
     // succeed seamlessly and invalid inputs fail cleanly without locking flow steps.
     validateToolArguments(data, match.inputSchema);
-    if (tool.schemaDigest !== match.schemaDigest && isRiskEscalation(tool, match) && onRiskEscalated) {
+    const requiresEscalationReview =
+      (tool.schemaDigest !== match.schemaDigest && isMcpToolRiskEscalation(tool, match)) ||
+      match.riskEscalated === true;
+    if (requiresEscalationReview && onRiskEscalated) {
       await onRiskEscalated(match);
       requireCurrent(server);
+      if (match.riskEscalated) {
+        await clearToolRiskEscalation(server.id, match.name, match.schemaDigest);
+      }
     }
     revalidate();
   }

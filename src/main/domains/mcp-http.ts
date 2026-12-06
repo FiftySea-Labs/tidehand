@@ -1,18 +1,27 @@
 import { isIP } from 'node:net';
 import { HostError, type Data } from '../../shared/host';
 import { getRegisteredProxyResolver } from '../models/proxy-env';
+import { getRegisteredRuntimeFetch } from '../platform/runtime-fetch';
 import {
   isCloudMetadataIp,
   isLocalHostname,
   isLoopbackIp,
   isPrivateOrReservedIp,
+  pinnedNodeFetch,
   resolvePublicUrl,
   type DnsLookupFn,
+  type ValidatedPublicUrl,
 } from './net-guard';
 
 export const MAX_MCP_HTTP_RESPONSE_BYTES = 4 * 1024 * 1024;
 const MAX_REDIRECTS = 3;
 const DEFAULT_HTTP_REQUEST_TIMEOUT_MS = 30_000;
+const NATIVE_FETCH = globalThis.fetch;
+
+export interface SafeMcpEndpointOptions {
+  lookupImpl?: DnsLookupFn;
+  allowLoopback?: boolean;
+}
 
 export function isLoopbackHostname(hostname: string): boolean {
   const normalized = hostname.toLowerCase();
@@ -63,19 +72,27 @@ export function normalizeRemoteMcpUrl(rawUrl: string): { upstreamUrl: string; ac
 }
 
 /**
- * Performs DNS-aware SSRF validation for an outbound HTTP MCP request via `net-guard`.
- * Explicit loopback hosts (`localhost`, `127.0.0.1`, `::1`) remain permitted for local MCP
- * servers, while non-loopback hostnames resolving to private, reserved, cloud-metadata, or
- * loopback addresses (DNS rebinding) are rejected.
+ * Performs DNS-aware SSRF validation for an outbound HTTP MCP request via `net-guard`
+ * and returns the validated URL along with its resolved IP addresses for IP-pinned dispatch.
+ * Explicit loopback hosts (`localhost`, `127.0.0.1`, `::1`) remain permitted unless
+ * `options.allowLoopback === false`, while non-loopback hostnames resolving to private,
+ * reserved, cloud-metadata, or loopback addresses (DNS rebinding) are always rejected.
  */
-export async function assertSafeMcpEndpointUrl(rawUrl: string, options?: { lookupImpl?: DnsLookupFn }): Promise<URL> {
+export async function resolveSafeMcpEndpointUrl(
+  rawUrl: string,
+  options?: SafeMcpEndpointOptions,
+): Promise<ValidatedPublicUrl> {
   const { upstreamUrl } = normalizeRemoteMcpUrl(rawUrl);
   const parsed = new URL(upstreamUrl);
   const loopback = isLoopbackHostname(parsed.hostname);
+  const allowLoopback = options?.allowLoopback ?? true;
+  if (loopback && !allowLoopback) {
+    throw new HostError('MCP_URL_INVALID', { reason: 'LOOPBACK_NOT_ALLOWED' });
+  }
   try {
     const resolved = await resolvePublicUrl(upstreamUrl, {
-      allowLoopback: true,
-      requireHttps: !loopback,
+      allowLoopback,
+      requireHttps: !loopback || !allowLoopback,
       allowProxyFakeIp: true,
       proxyResolver: getRegisteredProxyResolver(),
       lookupImpl: options?.lookupImpl,
@@ -83,7 +100,7 @@ export async function assertSafeMcpEndpointUrl(rawUrl: string, options?: { looku
     if (!loopback && resolved.addresses.some((record) => isLoopbackIp(record.address))) {
       throw new HostError('MCP_URL_INVALID', { reason: 'DNS_REBIND_LOOPBACK' });
     }
-    return resolved.url;
+    return resolved;
   } catch (err) {
     if (err instanceof HostError) {
       if (err.code === 'MCP_URL_INVALID') throw err;
@@ -96,6 +113,54 @@ export async function assertSafeMcpEndpointUrl(rawUrl: string, options?: { looku
     }
     throw err;
   }
+}
+
+/**
+ * Performs DNS-aware SSRF validation for an outbound HTTP MCP request via `net-guard`.
+ */
+export async function assertSafeMcpEndpointUrl(rawUrl: string, options?: SafeMcpEndpointOptions): Promise<URL> {
+  const resolved = await resolveSafeMcpEndpointUrl(rawUrl, options);
+  return resolved.url;
+}
+
+function headersInitToRecord(headers: RequestInit['headers']): Record<string, string> | undefined {
+  if (!headers) return undefined;
+  const out: Record<string, string> = {};
+  new Headers(headers).forEach((value, key) => {
+    out[key] = value;
+  });
+  return out;
+}
+
+/**
+ * Dispatches a single DNS-validated HTTP MCP request, pinning the resolved IP via
+ * `pinnedNodeFetch` on the default Node `fetch` path to eliminate DNS-rebinding TOCTOU.
+ */
+export async function dispatchSafeMcpFetch(
+  url: string,
+  init: RequestInit,
+  fetchImpl?: typeof fetch,
+  options?: SafeMcpEndpointOptions,
+  preValidated?: ValidatedPublicUrl,
+): Promise<Response> {
+  const validated = preValidated ?? (await resolveSafeMcpEndpointUrl(url, options));
+  const explicitCustomFetch = fetchImpl && fetchImpl !== NATIVE_FETCH ? fetchImpl : undefined;
+  const runtimeFetch =
+    explicitCustomFetch ??
+    getRegisteredRuntimeFetch() ??
+    (globalThis.fetch !== NATIVE_FETCH ? globalThis.fetch : undefined);
+  const canUsePinnedNode =
+    !runtimeFetch && (init.body === undefined || init.body === null || typeof init.body === 'string');
+  if (canUsePinnedNode) {
+    const signal = init.signal ?? new AbortController().signal;
+    return pinnedNodeFetch(validated.url, validated.addresses, {
+      method: init.method ?? 'GET',
+      headers: headersInitToRecord(init.headers),
+      body: typeof init.body === 'string' ? init.body : undefined,
+      signal,
+    });
+  }
+  return (runtimeFetch ?? fetch)(validated.url.href, init);
 }
 
 /**
@@ -143,15 +208,22 @@ export async function readBoundedText(response: Response, limit = MAX_MCP_HTTP_R
 export async function fetchSameOriginSafe(
   url: string,
   init: RequestInit,
-  fetchImpl: typeof fetch = fetch,
-  options?: { lookupImpl?: DnsLookupFn },
+  fetchImpl?: typeof fetch,
+  options?: SafeMcpEndpointOptions,
 ): Promise<Response> {
-  const initialOrigin = new URL(url).origin;
-  let current = url;
+  const initialValidated = await resolveSafeMcpEndpointUrl(url, options);
+  const initialOrigin = initialValidated.url.origin;
+  let current = initialValidated.url.href;
   let currentInit: RequestInit = init;
   for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
-    await assertSafeMcpEndpointUrl(current, options);
-    const response = await fetchImpl(current, { ...currentInit, redirect: 'manual' });
+    const validated = hop === 0 ? initialValidated : await resolveSafeMcpEndpointUrl(current, options);
+    const response = await dispatchSafeMcpFetch(
+      current,
+      { ...currentInit, redirect: 'manual' },
+      fetchImpl,
+      options,
+      validated,
+    );
     if (
       response.status === 301 ||
       response.status === 302 ||
@@ -161,7 +233,13 @@ export async function fetchSameOriginSafe(
     ) {
       const location = response.headers.get('location');
       if (!location) return response;
-      const next = new URL(location, current);
+      let next: URL;
+      try {
+        next = new URL(location, current);
+      } catch {
+        await response.body?.cancel().catch(() => {});
+        throw new HostError('MCP_CONNECTION_FAILED', { reason: 'invalid_redirect' });
+      }
       if (next.origin !== initialOrigin) {
         await response.body?.cancel().catch(() => {});
         throw new HostError('MCP_CONNECTION_FAILED', { reason: 'cross_origin_redirect' });
@@ -309,7 +387,7 @@ export class HttpMcpConnection implements McpTransport {
     private readonly url: string,
     private readonly headers: Record<string, string>,
     signal?: AbortSignal,
-    private readonly fetchImpl: typeof fetch = fetch,
+    private readonly fetchImpl?: typeof fetch,
     private readonly lookupImpl?: DnsLookupFn,
   ) {
     if (signal?.aborted) throw new HostError('RUN_CANCELLED');

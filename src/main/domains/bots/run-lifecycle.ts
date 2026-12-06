@@ -514,7 +514,7 @@ export function createBotRunLifecycle(deps: BotRunLifecycleDeps) {
         botId: bot.id,
         botVersion: bot.version,
         historyEpoch: bot.historyEpoch,
-        compactionId: compaction?.id,
+        ...(historyScope !== 'none' ? { compactionId: compaction?.id ?? null } : {}),
         sessionId: session.id,
         handoffSystem,
         userMessageId: ownMessage?.id,
@@ -547,7 +547,6 @@ export function createBotRunLifecycle(deps: BotRunLifecycleDeps) {
           : {}),
         ...(resolvedAttachments.hasImages ? { hasImages: true } : {}),
         ...(runReadFilePaths.length ? { runReadFilePaths } : {}),
-        ...(compaction ? { compactionId: compaction.id } : {}),
       },
     };
   }

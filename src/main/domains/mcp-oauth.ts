@@ -1,7 +1,15 @@
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { HostError, type Data } from '../../shared/host';
-import { fetchSameOriginSafe, isLoopbackHostname, normalizeRemoteMcpUrl, readBoundedText } from './mcp-http';
+import {
+  dispatchSafeMcpFetch,
+  fetchSameOriginSafe,
+  isLoopbackHostname,
+  normalizeRemoteMcpUrl,
+  readBoundedText,
+  type SafeMcpEndpointOptions,
+} from './mcp-http';
+import type { DnsLookupFn } from './net-guard';
 
 export interface OAuthSecrets {
   get(id: string): Promise<string | undefined>;
@@ -18,6 +26,7 @@ export interface StoredOAuthGrant {
   clientSecret?: string;
   issuer: string;
   scope?: string;
+  allowLoopback?: boolean;
 }
 
 export type OAuthFlowState = {
@@ -39,6 +48,7 @@ interface ActiveFlow {
   clientSecret?: string;
   issuer: string;
   resourceUrl: string;
+  allowLoopback: boolean;
   oauthRef: string;
   listener: Server;
   timer: NodeJS.Timeout;
@@ -64,7 +74,7 @@ function safeEqual(a: string, b: string): boolean {
   return left.length === right.length && timingSafeEqual(left, right);
 }
 
-function validateOAuthEndpoint(raw: unknown): string {
+function validateOAuthEndpoint(raw: unknown, allowLoopback: boolean): string {
   if (typeof raw !== 'string') throw new HostError('MCP_OAUTH_DISCOVERY_FAILED');
   let parsed: URL;
   try {
@@ -73,7 +83,10 @@ function validateOAuthEndpoint(raw: unknown): string {
     throw new HostError('MCP_OAUTH_DISCOVERY_FAILED');
   }
   const loopback = isLoopbackHostname(parsed.hostname);
-  if (parsed.protocol !== 'https:' && !(parsed.protocol === 'http:' && loopback)) {
+  if (loopback && !allowLoopback) {
+    throw new HostError('MCP_OAUTH_DISCOVERY_FAILED', { reason: 'LOOPBACK_NOT_ALLOWED' });
+  }
+  if (parsed.protocol !== 'https:' && !(parsed.protocol === 'http:' && loopback && allowLoopback)) {
     throw new HostError('MCP_OAUTH_DISCOVERY_FAILED');
   }
   if (parsed.username || parsed.password) throw new HostError('MCP_OAUTH_DISCOVERY_FAILED');
@@ -89,9 +102,10 @@ function parseResourceMetadataFromChallenge(header: string | null): string | und
 async function fetchJson(
   url: string,
   init: RequestInit = {},
-  fetchImpl: typeof fetch = fetch,
+  fetchImpl?: typeof fetch,
+  options?: SafeMcpEndpointOptions,
 ): Promise<{ ok: boolean; status: number; data?: Data }> {
-  const response = await fetchSameOriginSafe(url, init, fetchImpl);
+  const response = await fetchSameOriginSafe(url, init, fetchImpl, options);
   const raw = await readBoundedText(response, MAX_OAUTH_BODY);
   if (!raw.trim()) return { ok: response.ok, status: response.status };
   try {
@@ -154,9 +168,18 @@ export interface OAuthDiscoveryResult {
   scopesSupported?: string[];
 }
 
-export async function discoverMcpOAuth(mcpUrl: string, fetchImpl: typeof fetch = fetch): Promise<OAuthDiscoveryResult> {
+export async function discoverMcpOAuth(
+  mcpUrl: string,
+  fetchImpl?: typeof fetch,
+  options?: { lookupImpl?: DnsLookupFn },
+): Promise<OAuthDiscoveryResult> {
   const { upstreamUrl } = normalizeRemoteMcpUrl(mcpUrl);
   const parsedMcp = new URL(upstreamUrl);
+  const allowLoopback = isLoopbackHostname(parsedMcp.hostname);
+  const endpointOptions: SafeMcpEndpointOptions = {
+    allowLoopback,
+    ...(options?.lookupImpl ? { lookupImpl: options.lookupImpl } : {}),
+  };
   let resourceMetadataUrl: string | undefined;
 
   // Step 1: Probe the MCP endpoint to pick up WWW-Authenticate resource_metadata if advertised.
@@ -174,6 +197,7 @@ export async function discoverMcpOAuth(mcpUrl: string, fetchImpl: typeof fetch =
         }),
       },
       fetchImpl,
+      endpointOptions,
     );
     if (probe.status === 401) {
       resourceMetadataUrl = parseResourceMetadataFromChallenge(probe.headers.get('www-authenticate'));
@@ -192,11 +216,12 @@ export async function discoverMcpOAuth(mcpUrl: string, fetchImpl: typeof fetch =
   let resourceScopes: string[] | undefined;
   for (const candidate of prmCandidates) {
     try {
-      const validCandidate = validateOAuthEndpoint(candidate);
+      const validCandidate = validateOAuthEndpoint(candidate, allowLoopback);
       const res = await fetchJson(
         validCandidate,
         { method: 'GET', headers: { accept: 'application/json' } },
         fetchImpl,
+        endpointOptions,
       );
       if (
         res.ok &&
@@ -204,7 +229,7 @@ export async function discoverMcpOAuth(mcpUrl: string, fetchImpl: typeof fetch =
         Array.isArray(res.data.authorization_servers) &&
         typeof res.data.authorization_servers[0] === 'string'
       ) {
-        authServerBase = validateOAuthEndpoint(res.data.authorization_servers[0]);
+        authServerBase = validateOAuthEndpoint(res.data.authorization_servers[0], allowLoopback);
         if (Array.isArray(res.data.scopes_supported)) {
           resourceScopes = res.data.scopes_supported.filter((s): s is string => typeof s === 'string');
         }
@@ -225,10 +250,15 @@ export async function discoverMcpOAuth(mcpUrl: string, fetchImpl: typeof fetch =
   ];
   for (const candidate of asCandidates) {
     try {
-      const res = await fetchJson(candidate, { method: 'GET', headers: { accept: 'application/json' } }, fetchImpl);
+      const res = await fetchJson(
+        candidate,
+        { method: 'GET', headers: { accept: 'application/json' } },
+        fetchImpl,
+        endpointOptions,
+      );
       if (!res.ok || !res.data) continue;
-      const authorizationEndpoint = validateOAuthEndpoint(res.data.authorization_endpoint);
-      const tokenEndpoint = validateOAuthEndpoint(res.data.token_endpoint);
+      const authorizationEndpoint = validateOAuthEndpoint(res.data.authorization_endpoint, allowLoopback);
+      const tokenEndpoint = validateOAuthEndpoint(res.data.token_endpoint, allowLoopback);
       if (
         Array.isArray(res.data.code_challenge_methods_supported) &&
         !res.data.code_challenge_methods_supported.includes('S256')
@@ -237,7 +267,7 @@ export async function discoverMcpOAuth(mcpUrl: string, fetchImpl: typeof fetch =
       }
       const registrationEndpoint =
         typeof res.data.registration_endpoint === 'string'
-          ? validateOAuthEndpoint(res.data.registration_endpoint)
+          ? validateOAuthEndpoint(res.data.registration_endpoint, allowLoopback)
           : undefined;
       const issuer = typeof res.data.issuer === 'string' ? res.data.issuer : authServerBase;
       const scopesSupported =
@@ -263,8 +293,9 @@ export class McpOAuthManager {
       serverId: string,
       patch: { oauthStatus: string; oauthExpiresAt?: number; oauthLastError?: string; oauthRef?: string },
     ) => void,
-    private readonly fetchImpl: typeof fetch = fetch,
+    private readonly fetchImpl?: typeof fetch,
     private readonly preferredPort = DEFAULT_CALLBACK_PORT,
+    private readonly lookupImpl?: DnsLookupFn,
   ) {}
 
   getFlowStatus(serverId: string): OAuthFlowState | undefined {
@@ -294,7 +325,16 @@ export class McpOAuthManager {
     this.cancelFlow(params.serverId);
 
     const { upstreamUrl } = normalizeRemoteMcpUrl(params.url);
-    const discovered = await discoverMcpOAuth(upstreamUrl, this.fetchImpl);
+    const allowLoopback = isLoopbackHostname(new URL(upstreamUrl).hostname);
+    const endpointOptions: SafeMcpEndpointOptions = {
+      allowLoopback,
+      ...(this.lookupImpl ? { lookupImpl: this.lookupImpl } : {}),
+    };
+    const discovered = await discoverMcpOAuth(
+      upstreamUrl,
+      this.fetchImpl,
+      this.lookupImpl ? { lookupImpl: this.lookupImpl } : undefined,
+    );
 
     let resolveDone!: () => void;
     const done = new Promise<void>((resolve) => {
@@ -331,6 +371,7 @@ export class McpOAuthManager {
             }),
           },
           this.fetchImpl,
+          endpointOptions,
         );
         if (!registered.ok || typeof registered.data?.client_id !== 'string') {
           throw new HostError('MCP_OAUTH_CLIENT_REQUIRED');
@@ -382,6 +423,7 @@ export class McpOAuthManager {
         clientSecret,
         issuer: discovered.issuer,
         resourceUrl: upstreamUrl,
+        allowLoopback,
         oauthRef: params.oauthRef,
         listener,
         timer,
@@ -463,6 +505,10 @@ export class McpOAuthManager {
           body: form.toString(),
         },
         this.fetchImpl,
+        {
+          allowLoopback: flow.allowLoopback,
+          ...(this.lookupImpl ? { lookupImpl: this.lookupImpl } : {}),
+        },
       );
       if (!tokenRes.ok || typeof tokenRes.data?.access_token !== 'string') {
         throw new HostError('MCP_OAUTH_TOKEN_FAILED');
@@ -480,6 +526,7 @@ export class McpOAuthManager {
         clientSecret: flow.clientSecret,
         issuer: flow.issuer,
         scope: typeof tokenRes.data.scope === 'string' ? tokenRes.data.scope : undefined,
+        allowLoopback: flow.allowLoopback,
       };
       await this.secrets!.set(flow.oauthRef, JSON.stringify(grant));
       flow.state.status = 'signed_in';
@@ -505,7 +552,12 @@ export class McpOAuthManager {
     }
   }
 
-  async getValidAccessToken(serverId: string, oauthRef: string | undefined, forceRefresh = false): Promise<string> {
+  async getValidAccessToken(
+    serverId: string,
+    oauthRef: string | undefined,
+    forceRefresh = false,
+    allowLoopbackOverride?: boolean,
+  ): Promise<string> {
     if (!this.secrets || !oauthRef) throw new HostError('MCP_AUTH_REQUIRED');
     const raw = await this.secrets.get(oauthRef);
     if (!raw) throw new HostError('MCP_AUTH_REQUIRED');
@@ -547,6 +599,10 @@ export class McpOAuthManager {
           body: form.toString(),
         },
         this.fetchImpl,
+        {
+          allowLoopback: allowLoopbackOverride ?? grant.allowLoopback ?? false,
+          ...(this.lookupImpl ? { lookupImpl: this.lookupImpl } : {}),
+        },
       );
       if (!res.ok || typeof res.data?.access_token !== 'string') {
         const errCode = typeof res.data?.error === 'string' ? res.data.error : '';
@@ -622,7 +678,8 @@ export interface AuthorizedMcpTarget {
 export function createAuthorizedMcpFetch(
   resolveTarget: () => Promise<AuthorizedMcpTarget | undefined>,
   oauth: McpOAuthManager,
-  fetchImpl: typeof fetch = fetch,
+  fetchImpl?: typeof fetch,
+  options?: { lookupImpl?: DnsLookupFn },
 ): typeof fetch {
   return async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
     const target = await resolveTarget();
@@ -631,16 +688,21 @@ export function createAuthorizedMcpFetch(
     }
     const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
     let requestOrigin: string;
-    let upstreamOrigin: string;
+    let upstreamUrlParsed: URL;
     try {
       requestOrigin = new URL(url).origin;
-      upstreamOrigin = new URL(target.upstreamUrl).origin;
+      upstreamUrlParsed = new URL(target.upstreamUrl);
     } catch {
       throw new HostError('MCP_SERVER_CHANGED');
     }
-    if (requestOrigin !== upstreamOrigin) {
+    if (requestOrigin !== upstreamUrlParsed.origin) {
       throw new HostError('MCP_SERVER_CHANGED');
     }
+    const allowLoopback = isLoopbackHostname(upstreamUrlParsed.hostname);
+    const endpointOptions: SafeMcpEndpointOptions = {
+      allowLoopback,
+      ...(options?.lookupImpl ? { lookupImpl: options.lookupImpl } : {}),
+    };
     const callerHandlesRedirects = init?.redirect === 'manual';
 
     const sendOnce = async (forceRefresh: boolean): Promise<Response> => {
@@ -654,7 +716,7 @@ export function createAuthorizedMcpFetch(
         mergedHeaders.set(key, value);
       }
       if (target.authKind === 'oauth') {
-        const token = await oauth.getValidAccessToken(target.serverId, target.oauthRef, forceRefresh);
+        const token = await oauth.getValidAccessToken(target.serverId, target.oauthRef, forceRefresh, allowLoopback);
         mergedHeaders.set('Authorization', `Bearer ${token}`);
       }
       const nextInit: RequestInit = {
@@ -662,9 +724,9 @@ export function createAuthorizedMcpFetch(
         headers: mergedHeaders,
       };
       if (callerHandlesRedirects) {
-        return fetchImpl(url, nextInit);
+        return dispatchSafeMcpFetch(url, nextInit, fetchImpl, endpointOptions);
       }
-      return fetchSameOriginSafe(url, nextInit, fetchImpl);
+      return fetchSameOriginSafe(url, nextInit, fetchImpl, endpointOptions);
     };
 
     let response = await sendOnce(false);
