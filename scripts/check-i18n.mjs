@@ -42,6 +42,8 @@ const EXEMPT_CODE_FILES = new Set([
   'apps/mobile/src/i18n/index.ts',
   'apps/mobile/src/i18n/context.tsx',
   // Intentional bilingual AI tool searchAlias metadata
+  'src/main/capabilities/control-search.ts',
+  'src/main/capabilities/product-catalog.ts',
   'src/main/domains/engineering-tools.ts',
   'src/main/domains/office-docs-tools.ts',
   'src/main/domains/bot-lifecycle-tools.ts',

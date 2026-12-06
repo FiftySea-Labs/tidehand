@@ -162,7 +162,20 @@ export function createComputerUse(store: Store, profileRoot: string, options?: C
   }
 
   async function executeTool(qualifiedName: string, input: Data): Promise<Data> {
-    if (!settings().enabled) throw new HostError('COMPUTER_DISABLED');
+    if (!settings().enabled) {
+      throw new HostError('COMPUTER_DISABLED', {
+        currentState: { computerUseEnabled: false },
+        requiredState: { computerUseEnabled: true },
+        reason: 'Computer Use is currently disabled in TideHand Settings.',
+        next: 'Call open_settings_link({ scope: "settings", page: "browser", target: "local.computerUse" }) so the user can enable Computer Use.',
+        suggestedLink: {
+          scope: 'settings',
+          page: 'browser',
+          target: 'local.computerUse',
+          reason: 'Enable Computer Use in Settings → Local Capabilities.',
+        },
+      });
+    }
     const inspection = inspectToolCall(qualifiedName, input);
     return safetyGuard.runGuarded(!inspection.readOnly, async () => {
       const result = await runtime.callTool(qualifiedName, input);

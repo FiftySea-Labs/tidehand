@@ -52,6 +52,7 @@ export function MessageItem(props: {
   turnChangeSet?: TurnChangeSetSummary;
   controlActions?: ControlActionRecord[];
   isLastUser?: boolean;
+  isLatestAssistant?: boolean;
   busy?: boolean;
   archived?: boolean;
   searchHit?: boolean;
@@ -67,6 +68,7 @@ export function MessageItem(props: {
   onSideQuestion?: (quote: string) => void;
   onA2uiAction?: (messageId: string, action: A2uiUserAction, summary: string, blockId: string) => void | Promise<void>;
   onMcpAppMessage?: (text: string) => void;
+  onReadyContinue?: (text: string) => void;
   onInsertDraft?: (text: string) => void;
   onSelectSession?: (sessionId: string) => void;
   onNotice?: (text: string) => void;
@@ -629,7 +631,13 @@ export function MessageItem(props: {
           />
         </Show>
         <Show when={(props.controlActions?.length ?? 0) > 0}>
-          <AppliedActionList actions={props.controlActions ?? []} disabled={props.busy || props.archived} />
+          <AppliedActionList
+            actions={props.controlActions ?? []}
+            disabled={props.busy || props.archived}
+            bot={props.bot}
+            isLatestAssistant={props.isLatestAssistant}
+            onReadyContinue={props.onReadyContinue}
+          />
         </Show>
         <div class="message-actions message-actions-bot">
           <button

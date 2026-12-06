@@ -179,6 +179,16 @@ const entries = defineSettingsSearch([
       { value: 'searxng', labelKey: 'desktop.settingsCapabilities.webSearch.searxng' },
     ],
   },
+  {
+    id: 'local.computerUse',
+    placeId: 'browser',
+    subTab: 'local',
+    anchorId: 'local.computerUse',
+    fallbackAnchorId: 'local.browser',
+    titleKey: 'desktop.settingsCapabilities.macosComputerUse',
+    sectionKey: 'desktop.base.mcp',
+    synonymKeys: ['desktop.search.synonyms.capabilities'],
+  },
   // Usage
   {
     id: 'usage.summary',

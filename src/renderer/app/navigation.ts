@@ -1,5 +1,5 @@
 import { createSignal, onCleanup } from 'solid-js';
-import { isValidSettingsRoutePath } from '../../shared/settings-places';
+import { isValidExecutorInspectorRoutePath, isValidSettingsRoutePath } from '../../shared/settings-places';
 import type { IconName } from '../ui/icons';
 
 export const workspaceItems = [
@@ -58,6 +58,7 @@ export function normalizeDesktopNavigationTarget(raw: string): string | undefine
   const normalized = trimmed === 'attention' ? 'inbox' : trimmed;
   if (STATIC_NAV_TARGETS.has(normalized)) return normalized;
   if (isValidSettingsRoutePath(normalized)) return normalized;
+  if (isValidExecutorInspectorRoutePath(normalized)) return normalized;
   if (LIBRARY_NAV_TARGET_RE.test(normalized)) {
     const [, idPart] = normalized.split('/');
     if (idPart && idPart !== '.' && idPart !== '..') return normalized;

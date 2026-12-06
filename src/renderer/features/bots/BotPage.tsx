@@ -49,6 +49,7 @@ import {
 } from '../library/library-helpers';
 import { BotEditor, DeleteBotModal } from './BotEditor';
 import { BotInspector, type BotInspectorSubpage } from './BotInspector';
+import { consumeInspectorSectionFromHash, highlightInspectorTarget } from '../../shared/inspector/inspector-anchor';
 import { GroupCreateForm } from '../groups/GroupCreateModal';
 import type { BotGroup } from '../groups/live-types';
 import { InlineAttentionCard } from '../../shared/execution/InlineAttentionCard';
@@ -154,9 +155,37 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
   const [inspectorSubpage, setInspectorSubpage] = createSignal<BotInspectorSubpage>('none');
   createKeyedEffect(
     () => props.bot.id,
-    () => {
-      setInspectorSubpage('none');
+    (botId) => {
+      let cleanupHighlight: (() => void) | undefined;
+      const applyInspectorDeepLink = () => {
+        const section = consumeInspectorSectionFromHash('bot', botId);
+        if (!section) return false;
+        setRightRailMode('inspector');
+        if (!props.panel.open) props.panel.toggle();
+        if (section === 'workspace') {
+          setInspectorSubpage('workspace');
+        } else if (section === 'capabilities' || section === 'shell') {
+          setInspectorSubpage('capabilities');
+        } else {
+          setInspectorSubpage('none');
+        }
+        cleanupHighlight?.();
+        cleanupHighlight = highlightInspectorTarget(section);
+        return true;
+      };
+      if (!applyInspectorDeepLink()) {
+        setInspectorSubpage('none');
+      }
+      const onHashChange = () => {
+        applyInspectorDeepLink();
+      };
+      window.addEventListener('hashchange', onHashChange);
+      return () => {
+        window.removeEventListener('hashchange', onHashChange);
+        cleanupHighlight?.();
+      };
     },
+    { skipInitial: false },
   );
   const allBots = createHostQuery<Bot[]>('bots.list', () => ({ includeArchived: false }));
   const botsById = createMemo(() => new Map((allBots.data() ?? []).map((item) => [item.id, item])));
@@ -431,6 +460,13 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
     const items = transcript();
     for (let i = items.length - 1; i >= 0; i--) {
       if (items[i]!.role === 'user') return items[i]!.id;
+    }
+    return undefined;
+  });
+  const lastAssistantMessageId = createMemo(() => {
+    const items = transcript();
+    for (let i = items.length - 1; i >= 0; i--) {
+      if (items[i]!.role === 'assistant') return items[i]!.id;
     }
     return undefined;
   });
@@ -1327,6 +1363,7 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
                   message.role === 'assistant' && message.runId ? controlActionsByRunId().get(message.runId) : undefined
                 }
                 isLastUser={message.id === lastUserMessageId()}
+                isLatestAssistant={message.id === lastAssistantMessageId()}
                 busy={inProgress()}
                 archived={props.bot.archived || session()?.archived}
                 searchHit={findMatchSet().has(message.id)}
@@ -1345,6 +1382,7 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
                 onSideQuestion={(quote) => openSideQuestion(quote ? { quote } : undefined)}
                 onA2uiAction={handleA2uiAction}
                 onMcpAppMessage={(text) => send(text, [])}
+                onReadyContinue={(text) => send(text, [])}
                 onInsertDraft={(text) => {
                   setDraft((prev) => (prev ? `${prev}\n${text}` : text));
                   queueMicrotask(() => input?.focus());

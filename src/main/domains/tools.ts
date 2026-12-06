@@ -189,8 +189,9 @@ import {
 } from '../integrations/browser';
 import { canAccessBotMemory, resolveRunPrincipalId, type PrincipalAclPolicy, type RemoteAclStore } from '../remote/acl';
 import { COMPUTER_USE_GRANT_NAME, isComputerToolName, type createComputerUse } from '../integrations/computer-use';
+import { evaluateRunCapabilities } from '../capabilities/evaluate-run';
 import {
-  APP_SETTINGS_DISCOVER_SPEC,
+  APP_CAPABILITIES_SPEC,
   APP_SETTINGS_RESET_SPEC,
   APP_SETTINGS_UPDATE_SPEC,
   executeSettingsTool,
@@ -864,7 +865,7 @@ function stepLabel(name: string, input: Data, serverName?: string, toolLabel?: s
   if (name === 'schedule_run_now') return 'Run schedule now';
   if (name === SCHEDULE_OPEN_ITEM_SPEC.name) return 'Record open item';
   if (name === SCHEDULE_NO_UPDATE_SPEC.name || name === FLOW_NO_UPDATE_SPEC.name) return 'Report no update';
-  if (name === APP_SETTINGS_DISCOVER_SPEC.name) return 'Inspect TideHand settings';
+  if (name === APP_CAPABILITIES_SPEC.name) return 'Inspect TideHand capabilities & settings';
   if (name === APP_SETTINGS_UPDATE_SPEC.name) {
     const section = typeof input.section === 'string' ? input.section.trim().slice(0, 40) : '';
     return section ? `Update setting: ${section}` : 'Update TideHand setting';
@@ -1887,12 +1888,27 @@ export function createTools(
       mcpServerStamps[serverId] = mcpServerSecurityStamp(run, serverId, trackedToolsByServer.get(serverId) ?? []);
     }
     const deferredToolNames = deferredSpecs.map((spec) => spec.name);
+    const isReadOnlyProactive = run.request.trigger === 'proactive' && run.request.origin?.readOnlyOnly === true;
+    const runtimeComputerReady =
+      allowHostMcpAndCua &&
+      !isReadOnlyProactive &&
+      Boolean(
+        computer?.isReady() &&
+          (run.request.executor.kind === 'bot'
+            ? !isComputerUseOptedOut(run.request.executor)
+            : used.has(COMPUTER_USE_GRANT_NAME)),
+      );
+    const computerUseEnabledForRun =
+      typeof prepared.metadata?.computerUseEnabled === 'boolean'
+        ? prepared.metadata.computerUseEnabled && runtimeComputerReady
+        : runtimeComputerReady;
     prepared.metadata = {
       ...prepared.metadata,
       ...authMeta,
       mcpServerStamps,
       mcpToolServerMap,
       deferredToolNames,
+      computerUseEnabled: computerUseEnabledForRun,
     };
     prepared.contextFingerprint = digest([
       prepared.contextFingerprint,
@@ -2769,6 +2785,18 @@ export function createTools(
         runPolicy,
         extras?.dataRoot,
         extras?.vault,
+        {
+          computerUseEnabled:
+            execution.prepared.metadata?.computerUseEnabled === true &&
+            allowHostMcpAndCua &&
+            !(execution.run.request.trigger === 'proactive' && execution.run.request.origin?.readOnlyOnly === true) &&
+            Boolean(
+              computer?.isReady() &&
+                (execution.run.request.executor.kind === 'bot'
+                  ? !isComputerUseOptedOut(execution.run.request.executor)
+                  : grants(execution.run).some((grant) => grant.toolName === COMPUTER_USE_GRANT_NAME)),
+            ),
+        },
       );
     }
 
@@ -2848,11 +2876,31 @@ export function createTools(
       );
     }
 
-    // Product settings control-plane tools (app_settings_discover, app_settings_update, app_settings_reset, open_settings_link)
+    // Product settings & capability control-plane tools (app_capabilities, app_settings_update, app_settings_reset, open_settings_link)
     if (SETTINGS_TOOL_NAMES.has(name)) {
       const ws = resolveExecutorWorkspace(store, execution.run, runPolicy, extras?.dataRoot);
       const directApply = canDirectApplyControlAction(execution.run, ws.policy, nonOwnerRun);
       const trustedAutoApprove = isTrustedOwnerBypass(ws.policy, { isGroupChannel, nonOwnerRun });
+      const runOutputDir =
+        typeof execution.prepared.metadata?.runOutputDir === 'string'
+          ? execution.prepared.metadata.runOutputDir
+          : undefined;
+      const capabilitySnapshot =
+        name === APP_CAPABILITIES_SPEC.name
+          ? evaluateRunCapabilities({
+              store,
+              run: execution.run,
+              principalPolicy: runPolicy,
+              planMode: execution.prepared.metadata?.planMode === true,
+              runOutputDir,
+              probes: {
+                browser,
+                computer,
+                getEngineeringCapabilities: extras?.getEngineeringCapabilities,
+                dataRoot: extras?.dataRoot,
+              },
+            })
+          : undefined;
       const result = await executeSettingsTool({
         store,
         execution,
@@ -2896,6 +2944,7 @@ export function createTools(
           bindMcpServer: (bindInput) => handlers['tools.bindServer'](bindInput) as Data,
           unbindMcpServer: (unbindInput) => handlers['tools.unbindServer'](unbindInput) as Data,
         },
+        capabilitySnapshot,
         recordControlAction: extras?.controlActions ? (entry) => extras.controlActions!.record(entry) : undefined,
       });
       // When the current BOT updates its own `bot`, `bot_model`, `mcp`, or `skills` settings mid-run,
@@ -3708,9 +3757,34 @@ export function createTools(
 
     if (isAnyBrowserToolName(name)) {
       if (!allowHostMcpAndCua) throw new HostError('TOOL_NOT_AVAILABLE', { toolName: name });
-      if (!browser || !browser.isEnabled()) throw new HostError('BROWSER_DISABLED');
+      if (!browser || !browser.isEnabled()) {
+        throw new HostError('BROWSER_DISABLED', {
+          currentState: { browserEnabled: false },
+          requiredState: { browserEnabled: true },
+          reason: 'Built-in Browser is disabled in TideHand Settings.',
+          next: 'Call open_settings_link({ scope: "settings", page: "browser" }) so the user can enable Built-in Browser.',
+          suggestedLink: {
+            scope: 'settings',
+            page: 'browser',
+            reason: 'Enable Built-in Browser in Settings → Local Capabilities.',
+          },
+        });
+      }
       const browserProfile = resolveRunBrowserProfile(store, execution.run, nonOwnerRun);
-      if (!browserProfile) throw new HostError('TOOL_PERMISSION_REQUIRED');
+      if (!browserProfile) {
+        throw new HostError('TOOL_PERMISSION_REQUIRED', {
+          toolName: name,
+          currentState: { browserProfile: 'none' },
+          requiredState: { browserProfile: 'default or bound' },
+          reason: 'Built-in Browser is disabled for this executor.',
+          next: 'Call open_settings_link({ scope: "executor_inspector", section: "capabilities" }) so the user can enable a browser profile for this executor.',
+          suggestedLink: {
+            scope: 'executor_inspector',
+            section: 'capabilities',
+            reason: 'Enable Built-in Browser in the inspector.',
+          },
+        });
+      }
 
       const isNativeGroupChat =
         execution.run.request.trigger === 'group_message' || execution.run.request.origin?.isGroupChat === true;
@@ -3986,13 +4060,39 @@ export function createTools(
 
     if (isComputerToolName(name)) {
       if (!allowHostMcpAndCua) throw new HostError('TOOL_NOT_AVAILABLE', { toolName: name });
-      if (!computer || !computer.isEnabled()) throw new HostError('COMPUTER_DISABLED');
+      if (!computer || !computer.isEnabled()) {
+        throw new HostError('COMPUTER_DISABLED', {
+          currentState: { computerUseEnabled: false },
+          requiredState: { computerUseEnabled: true },
+          reason: 'Computer Use is disabled in TideHand Settings.',
+          next: 'Call open_settings_link({ scope: "settings", page: "browser", target: "local.computerUse" }) so the user can enable Computer Use.',
+          suggestedLink: {
+            scope: 'settings',
+            page: 'browser',
+            target: 'local.computerUse',
+            reason: 'Enable Computer Use in Settings → Local Capabilities.',
+          },
+        });
+      }
       const botDefaultComputerUse =
         execution.run.request.executor.kind === 'bot' && !isComputerUseOptedOut(execution.run.request.executor);
       const hasGrant =
         botDefaultComputerUse ||
         grants(execution.run).some((grant) => grant.toolName === COMPUTER_USE_GRANT_NAME || grant.toolName === name);
-      if (!hasGrant) throw new HostError('TOOL_PERMISSION_REQUIRED');
+      if (!hasGrant) {
+        throw new HostError('TOOL_PERMISSION_REQUIRED', {
+          toolName: name,
+          currentState: { computerUseForExecutor: 'disabled' },
+          requiredState: { computerUseForExecutor: 'enabled' },
+          reason: 'Computer Use is turned off for this executor.',
+          next: 'Call open_settings_link({ scope: "executor_inspector", section: "capabilities" }) so the user can re-enable Computer Use for this executor.',
+          suggestedLink: {
+            scope: 'executor_inspector',
+            section: 'capabilities',
+            reason: 'Enable Computer Use in the inspector.',
+          },
+        });
+      }
       const inspection = computer.inspectToolCall(name, input);
       const { policy } = resolveExecutorWorkspace(store, execution.run, runPolicy, extras?.dataRoot);
       const trustedOwnerBypass = isTrustedOwnerBypass(policy, { isGroupChannel, nonOwnerRun });

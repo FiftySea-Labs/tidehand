@@ -16,7 +16,7 @@ import { href } from '../../app/navigation';
 import type { Bot } from '../../features/bots/live-types';
 import type { AttentionItem } from '../../features/operations/live-types';
 import { usePreferences } from '../../i18n/preferences';
-import { Action, Field } from '../../ui/components';
+import { Action, Field, Modal } from '../../ui/components';
 import { Icon, type IconName } from '../../ui/icons';
 import { ErrorNotice, Status, timestamp } from '../../ui/live';
 import { AttentionStructuredInput, isStructuredInputAttention } from './AttentionStructuredInput';
@@ -96,6 +96,7 @@ export function AttentionCardView(props: {
     options?: { rememberForSession?: boolean; rememberRule?: boolean; answer?: string },
   ) => void;
   onUpgradeWorkspaceAuto?: (item: AttentionItem) => void;
+  onUpgradeTrusted?: (item: AttentionItem) => void;
 }) {
   const { t, language } = usePreferences();
   const translateAny = (key: string, params?: Record<string, string | number>) =>
@@ -109,6 +110,7 @@ export function AttentionCardView(props: {
     canSubmit: false,
   });
   const [armedHighRisk, setArmedHighRisk] = createSignal(false);
+  const [confirmTrustedOpen, setConfirmTrustedOpen] = createSignal(false);
   const [rawExpanded, setRawExpanded] = createSignal(false);
   const [copiedJson, setCopiedJson] = createSignal(false);
   const [loadedFullJson, setLoadedFullJson] = createSignal<string | undefined>(undefined);
@@ -169,6 +171,55 @@ export function AttentionCardView(props: {
         !props.bot.archived &&
         (props.bot.permissionPolicy ?? 'workspace_auto') === 'ask',
     );
+
+  const NON_UPGRADEABLE_TYPES = new Set([
+    'external_write',
+    'browser_handoff',
+    'secret_handoff',
+    'mcp_setup',
+    'model_handoff',
+    'settings_action',
+    'computer_use',
+  ]);
+  const NON_UPGRADEABLE_REASONS = new Set([
+    'EXTERNAL_FILE_WRITE_REVIEW',
+    'BROWSER_HANDOFF_REQUEST',
+    'SKILL_EXTERNAL_LOCAL_INSTALL',
+    'SKILL_PACKAGE_CONTAINS_SCRIPTS',
+    'BOT_CREATE_HIGH_PRIVILEGE',
+    'FLOW_CREATE_HIGH_PRIVILEGE',
+    'BOT_PERMISSION_WIDEN_CONFIRMATION',
+    'SENSITIVE_DESKTOP_APP',
+    'SHELL_DANGEROUS_COMMAND_REVIEW',
+    'GROUP_CHAT_MUTATION_APPROVAL',
+  ]);
+
+  const canUpgradeTrusted = () => {
+    const d = props.item.details;
+    const approvalKind =
+      typeof d.type === 'string' ? d.type : typeof d.approvalType === 'string' ? d.approvalType : undefined;
+    const reasonCode =
+      typeof d.reason === 'string' ? d.reason : typeof d.sensitiveReason === 'string' ? d.sensitiveReason : undefined;
+    return Boolean(
+      props.onUpgradeTrusted &&
+        isApproval() &&
+        !isBrowserHandoff() &&
+        !isHighRisk() &&
+        presentation().category !== 'model_handoff' &&
+        d.destructive !== true &&
+        d.shellCatastrophic !== true &&
+        d.external !== true &&
+        !d.groupChatId &&
+        d.approvalRoute !== 'owner_dm_only' &&
+        d.ownerDmOnly !== true &&
+        d.requesterOnly !== true &&
+        !(approvalKind && NON_UPGRADEABLE_TYPES.has(approvalKind)) &&
+        !(reasonCode && NON_UPGRADEABLE_REASONS.has(reasonCode)) &&
+        props.bot &&
+        !props.bot.archived &&
+        (props.bot.permissionPolicy ?? 'workspace_auto') !== 'trusted',
+    );
+  };
 
   const canSubmitInput = () => {
     if (isApproval()) return true;
@@ -742,6 +793,16 @@ export function AttentionCardView(props: {
                 {translateAny('attention.ui.switchWorkspaceAuto')}
               </button>
             </Show>
+            <Show when={canUpgradeTrusted()}>
+              <button
+                type="button"
+                class="text-link inline-attention-upgrade"
+                disabled={props.actionPending || isTruncatedLocked()}
+                onClick={() => setConfirmTrustedOpen(true)}
+              >
+                {translateAny('attention.ui.switchTrusted')}
+              </button>
+            </Show>
           </div>
           <div class="inline-attention-actions">
             <Show when={isBrowserHandoff()}>
@@ -791,6 +852,29 @@ export function AttentionCardView(props: {
             </button>
           </div>
         </div>
+      </Show>
+      <Show when={confirmTrustedOpen()}>
+        <Modal
+          title={translateAny('attention.ui.switchTrustedConfirmTitle')}
+          onClose={() => setConfirmTrustedOpen(false)}
+        >
+          <div class="live-stack">
+            <p>{translateAny('attention.ui.switchTrustedConfirmBody')}</p>
+            <div class="dialog-footer-actions">
+              <Action onClick={() => setConfirmTrustedOpen(false)}>{t('desktop.base.cancel')}</Action>
+              <Action
+                danger
+                disabled={props.actionPending}
+                onClick={() => {
+                  setConfirmTrustedOpen(false);
+                  props.onUpgradeTrusted?.(props.item);
+                }}
+              >
+                {translateAny('attention.ui.switchTrustedConfirmAction')}
+              </Action>
+            </div>
+          </div>
+        </Modal>
       </Show>
     </section>
   );

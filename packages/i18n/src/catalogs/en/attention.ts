@@ -171,6 +171,11 @@ export const enAttention = {
   'attention.ui.connectMcp': 'Connect MCP',
   'attention.ui.sendAnswer': 'Send answer',
   'attention.ui.switchWorkspaceAuto': 'Switch to Workspace auto',
+  'attention.ui.switchTrusted': 'Switch to Trusted',
+  'attention.ui.switchTrustedConfirmTitle': 'Enable Trusted mode?',
+  'attention.ui.switchTrustedConfirmBody':
+    'Trusted mode allows this BOT to read files across this Mac, run unsandboxed workspace shell commands, and operate desktop apps without routine prompts. Catastrophic commands, external file edits, and sensitive credential apps still require confirmation.',
+  'attention.ui.switchTrustedConfirmAction': 'Enable Trusted & Allow',
   'attention.ui.secretPrivacyNote': 'Encrypted directly in the host vault. Never enters chat context.',
   'attention.ui.secretMasked': 'Masked',
   'attention.ui.mcpTokenOptional': 'Optional token (leave blank if no auth needed)',

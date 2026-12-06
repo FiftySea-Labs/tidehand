@@ -41,6 +41,7 @@ import { FlowCanvas } from './canvas/FlowCanvas';
 import { FlowEditor } from './FlowEditor';
 import { FlowHandoffModal } from './FlowHandoffModal';
 import { FlowInspector, type FlowInspectorSubpage } from './FlowInspector';
+import { consumeInspectorSectionFromHash, highlightInspectorTarget } from '../../shared/inspector/inspector-anchor';
 import { FlowRunList } from './FlowRunList';
 import { FlowRunViewport } from './FlowRunViewport';
 import { FlowStartModal } from './FlowStartModal';
@@ -113,10 +114,37 @@ export function FlowPage(props: {
   const [inspectorSubpage, setInspectorSubpage] = createSignal<FlowInspectorSubpage>('none');
   createKeyedEffect(
     () => props.flow.id,
-    () => {
+    (flowId) => {
       setSelectedStepId(undefined);
-      setInspectorSubpage('none');
+      let cleanupHighlight: (() => void) | undefined;
+      const applyInspectorDeepLink = () => {
+        const section = consumeInspectorSectionFromHash('flow', flowId);
+        if (!section) return false;
+        if (!props.panel.open) props.panel.toggle();
+        if (section === 'workspace') {
+          setInspectorSubpage('workspace');
+        } else if (section === 'capabilities' || section === 'shell') {
+          setInspectorSubpage('capabilities');
+        } else {
+          setInspectorSubpage('none');
+        }
+        cleanupHighlight?.();
+        cleanupHighlight = highlightInspectorTarget(section);
+        return true;
+      };
+      if (!applyInspectorDeepLink()) {
+        setInspectorSubpage('none');
+      }
+      const onHashChange = () => {
+        applyInspectorDeepLink();
+      };
+      window.addEventListener('hashchange', onHashChange);
+      return () => {
+        window.removeEventListener('hashchange', onHashChange);
+        cleanupHighlight?.();
+      };
     },
+    { skipInitial: false },
   );
   const [starting, setStarting] = createSignal(false);
   const [startWithModelOverride, setStartWithModelOverride] = createSignal(false);

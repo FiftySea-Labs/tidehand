@@ -140,7 +140,7 @@ export const updateSkillSchema = z.strictObject({
     .trim()
     .min(1)
     .max(200)
-    .describe('Existing managed Skill ID from app_settings_discover(section="skills") or read_skill.'),
+    .describe('Existing managed Skill ID from app_capabilities(scope="control", section="skills") or read_skill.'),
   content: z
     .string()
     .min(1)
@@ -612,7 +612,23 @@ export async function executeSkillLifecycleTool(deps: ExecuteSkillLifecycleDeps)
         }
       }
       if (!matchedRoot) {
-        throw new HostError(isAbsolute(requestedSource) ? 'TOOL_PERMISSION_REQUIRED' : 'RESOURCE_OUT_OF_SCOPE');
+        if (!isAbsolute(requestedSource)) throw new HostError('RESOURCE_OUT_OF_SCOPE');
+        throw new HostError('TOOL_PERMISSION_REQUIRED', {
+          field: 'sourcePath',
+          currentState: { permissionPolicy: ws.policy },
+          requiredState: {
+            permissionPolicy: 'trusted',
+            alternative: 'import via Settings → Skills, upload the skill zip in chat, or copy into workspace',
+          },
+          reason:
+            'Installing a Skill from a local path outside the bound workspace requires Trusted mode or manual import in Settings → Skills.',
+          next: 'Call open_settings_link({ scope: "executor_inspector", section: "permissions" }) or open_settings_link({ scope: "settings", page: "skills" }) to guide the user.',
+          suggestedLink: {
+            scope: 'executor_inspector',
+            section: 'permissions',
+            reason: 'Switch to Trusted mode in BOT Inspector or import the Skill in Settings → Skills.',
+          },
+        });
       }
       if (!isAttachmentSource) {
         const relSource = relative(matchedRoot.root, realSource).replace(/\\/g, '/');

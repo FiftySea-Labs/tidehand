@@ -489,14 +489,17 @@ export function InspectorCapabilitiesSubpage(props: InspectorCapabilitiesProps) 
       </Show>
 
       <Show when={showBuiltinSection()}>
-        <section class="inspector-subpage-group">
+        <section class="inspector-subpage-group" data-inspector-target="capabilities">
           <div class="inspector-subpage-group-head">
             <h4>{t('desktop.execution.builtinCapabilities')}</h4>
           </div>
           <div class="inspector-calm-list">
             <Show when={props.onToggleShell && matches(t('desktop.execution.controlledShell'))}>
               <RemoteLockBox locked={model.remote.isRemote() && !model.shellActive()}>
-                <div class={['inspector-subpage-row', { 'is-off': !model.shellActive() }]}>
+                <div
+                  class={['inspector-subpage-row', { 'is-off': !model.shellActive() }]}
+                  data-inspector-target="shell"
+                >
                   <span class="inspector-subpage-row-info">
                     <Icon name="terminal" />
                     <span class="inspector-subpage-row-copy">

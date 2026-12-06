@@ -310,6 +310,93 @@ export function createAttention(store: Store, getRun: (id: string) => Run | unde
     invalidateRun(runId: string) {
       invalidate((record) => record.runId === runId, 'cancelled');
     },
+    /**
+     * Auto-settles pending non-high-risk owner 1:1 approvals for a BOT that was
+     * just upgraded to `trusted`, while strictly preserving high-risk, destructive,
+     * handoff, external-write, group, and non-owner gates.
+     */
+    settleBotApprovalsOnTrustedUpgrade(botId: string): number {
+      const NON_BYPASSABLE_APPROVAL_TYPES = new Set([
+        'external_write',
+        'browser_handoff',
+        'secret_handoff',
+        'mcp_setup',
+        'model_handoff',
+        'settings_action',
+        'computer_use',
+      ]);
+      const NON_BYPASSABLE_REASONS = new Set([
+        'EXTERNAL_FILE_WRITE_REVIEW',
+        'BROWSER_HANDOFF_REQUEST',
+        'SKILL_EXTERNAL_LOCAL_INSTALL',
+        'SKILL_PACKAGE_CONTAINS_SCRIPTS',
+        'BOT_CREATE_HIGH_PRIVILEGE',
+        'FLOW_CREATE_HIGH_PRIVILEGE',
+        'BOT_PERMISSION_WIDEN_CONFIRMATION',
+        'SENSITIVE_DESKTOP_APP',
+        'SHELL_DANGEROUS_COMMAND_REVIEW',
+        'SHELL_UNSANDBOXED_REVIEW',
+        'SHELL_NETWORK_ACCESS_REVIEW',
+        'PASSWORD_FIELD',
+        'PAYMENT_FIELD',
+        'PAYMENT_ACTION',
+        'BROWSER_EVAL_PASSWORD_ACCESS',
+        'BROWSER_EVAL_PAYMENT_ACCESS',
+        'BROWSER_EVAL_PAYMENT_PAGE',
+        'DELETE_ACTION',
+        'OAUTH_AUTHORIZE_PAGE',
+        'LOCALHOST_ACCESS_REVIEW',
+        'PRIVATE_NETWORK_REVIEW',
+        'SCHEDULE_DELETE_CONFIRMATION',
+        'FLOW_DELETE_CONFIRMATION',
+        'GROUP_CHAT_MUTATION_APPROVAL',
+      ]);
+      let settled = 0;
+      for (const record of store.list<AttentionRecord>('attention_requests')) {
+        if (record.status !== 'pending' || record.kind !== 'approval') continue;
+        if (!answers.has(record.id)) continue;
+        const run = getRun(record.runId);
+        if (!run || run.status !== 'waiting_approval') continue;
+        if (run.request.executor.kind !== 'bot' || run.request.executor.id !== botId) continue;
+        if (run.request.trigger !== 'bot_message') continue;
+        // Never auto-settle group or non-owner runs.
+        const isGroupChannel = run.request.origin?.kind === 'channel' && run.request.origin?.chatType === 'group';
+        const isNativeGroupChat = run.request.origin?.isGroupChat === true || Boolean(run.request.target.groupChatId);
+        const isNonOwnerChannel = run.request.origin?.kind === 'channel' && run.request.origin?.isOwner !== true;
+        const principalId =
+          typeof run.request.origin?.principalId === 'string' && run.request.origin.principalId.trim()
+            ? run.request.origin.principalId.trim()
+            : 'owner';
+        if (isGroupChannel || isNativeGroupChat || isNonOwnerChannel || principalId !== 'owner') continue;
+        // Preserve all high-risk, destructive, catastrophic, external-write, handoff, and non-bypassable gates.
+        const d = record.details ?? {};
+        if (d.riskLevel === 'high' || d.destructive === true || d.shellCatastrophic === true) continue;
+        if (d.external === true) continue;
+        if (d.approvalRoute === 'owner_dm_only' || d.ownerDmOnly === true || d.requesterOnly === true) continue;
+        const approvalKind =
+          typeof d.type === 'string' ? d.type : typeof d.approvalType === 'string' ? d.approvalType : undefined;
+        const reasonCode =
+          typeof d.reason === 'string'
+            ? d.reason
+            : typeof d.sensitiveReason === 'string'
+              ? d.sensitiveReason
+              : undefined;
+        if (approvalKind && NON_BYPASSABLE_APPROVAL_TYPES.has(approvalKind)) continue;
+        if (reasonCode && NON_BYPASSABLE_REASONS.has(reasonCode)) continue;
+        try {
+          handlers['attention.respond']({
+            attentionId: record.id,
+            requestId: `trusted-upgrade:${record.id}:${now()}`,
+            expectedVersion: record.version,
+            decision: 'allow',
+          });
+          settled += 1;
+        } catch {
+          // Ignore individual settlement races; remaining approvals stay actionable.
+        }
+      }
+      return settled;
+    },
     invalidateSchedule(scheduleId: string, exemptRunId?: string) {
       invalidate(
         (record) => record.runId !== exemptRunId && getRun(record.runId)?.request.origin?.scheduleId === scheduleId,

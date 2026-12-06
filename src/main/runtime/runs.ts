@@ -1091,6 +1091,11 @@ export function createRuntime(store: WorkspaceStore, now = Date.now, parallelism
       publish();
       return get(runId)!;
     },
+    settleBotApprovalsOnTrustedUpgrade(botId) {
+      const settled = attention.settleBotApprovalsOnTrustedUpgrade(botId);
+      if (settled > 0) publish();
+      return settled;
+    },
   };
 
   function runId(input: Data) {

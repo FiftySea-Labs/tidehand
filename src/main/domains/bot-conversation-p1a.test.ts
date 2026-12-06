@@ -450,7 +450,7 @@ test('P1-3: session_start_new/session_manage support Undo and standalone schedul
 // P1-4: Self-control diagnostics/usage/quota/user_profile + autoCompactThreshold + Plan Mode
 // ---------------------------------------------------------------------------
 
-test('P1-4: app_settings_discover serves diagnostics/usage/quota/user_profile, bot tuning supports Undo, and Plan Mode blocks writes', async () => {
+test('P1-4: app_capabilities serves diagnostics/usage/quota/user_profile, bot tuning supports Undo, and Plan Mode blocks writes', async () => {
   const h = makeHarness();
   try {
     const bot = h.domains.handlers['bots.save']({
@@ -468,15 +468,15 @@ test('P1-4: app_settings_discover serves diagnostics/usage/quota/user_profile, b
 
     h.setModel(async (execution) => {
       diagRes = (await execution.callTool('att-d', 'c-diag', 'tool_call', {
-        name: 'app_settings_discover',
+        name: 'app_capabilities',
         arguments: { section: 'diagnostics' },
       })) as Data;
       usageRes = (await execution.callTool('att-d', 'c-usage', 'tool_call', {
-        name: 'app_settings_discover',
+        name: 'app_capabilities',
         arguments: { section: 'usage' },
       })) as Data;
       quotaRes = (await execution.callTool('att-d', 'c-quota', 'tool_call', {
-        name: 'app_settings_discover',
+        name: 'app_capabilities',
         arguments: { section: 'quota' },
       })) as Data;
       profileUpdateRes = (await execution.callTool('att-d', 'c-prof', 'tool_call', {

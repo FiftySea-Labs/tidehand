@@ -1514,6 +1514,27 @@
   color: var(--text);
   border-color: var(--field-line);
 }
+.applied-action-link-btn.is-ready-continue {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  background: var(--cta-neutral);
+  color: var(--on-cta-neutral);
+  border-color: var(--cta-neutral);
+}
+.applied-action-link-btn.is-ready-continue:hover:not(:disabled) {
+  background: var(--cta-neutral);
+  color: var(--on-cta-neutral);
+  border-color: var(--cta-neutral);
+  opacity: 0.9;
+}
+.applied-action-ready-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--status-success);
+  flex: none;
+}
 .applied-action-link-btn:hover,
 .applied-action-undo-btn:hover:not(:disabled) {
   background: var(--hover);

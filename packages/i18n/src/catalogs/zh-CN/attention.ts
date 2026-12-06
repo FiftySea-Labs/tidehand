@@ -164,6 +164,11 @@ export const zhCNAttention = {
   'attention.ui.connectMcp': '连接 MCP',
   'attention.ui.sendAnswer': '提交回复',
   'attention.ui.switchWorkspaceAuto': '切到工作区自动',
+  'attention.ui.switchTrusted': '切到高信任模式',
+  'attention.ui.switchTrustedConfirmTitle': '确认开启高信任模式？',
+  'attention.ui.switchTrustedConfirmBody':
+    '高信任模式允许此助手读取本机文件、在工作区运行非沙箱终端命令以及操作桌面应用，且不再每次弹窗确认。灾难性命令、工作区外写入和敏感凭据应用仍需人工确认。',
+  'attention.ui.switchTrustedConfirmAction': '开启高信任并允许',
   'attention.ui.secretPrivacyNote': '仅加密写入宿主本机密钥库，绝不进入对话上下文。',
   'attention.ui.secretMasked': '已掩码',
   'attention.ui.mcpTokenOptional': '可选 Token（公开无需鉴权的服务请留空）',

@@ -850,7 +850,7 @@ export function LocalCapabilitiesSettings() {
 
       {/* 3. macOS Computer Use & Privacy (F27 · trycua/cua MIT) */}
       <Show when={sectionVisible('computer')}>
-        <section class="local-cap-section">
+        <section class="local-cap-section" data-setting-target="local.computerUse">
           <div class="local-cap-section-head">
             <h3>{t('desktop.settingsCapabilities.sectionDesktopControl')}</h3>
             <Show when={cuaUpdateSnapshot()?.updateAvailable && cuaUpdateSnapshot()?.latestVersion}>

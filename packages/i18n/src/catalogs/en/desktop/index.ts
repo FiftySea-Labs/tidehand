@@ -81,6 +81,11 @@ export const enDesktopCore = defineMessages('desktop', {
   'desktop.settingsCapabilities.scope.flowsRead': 'Read Flows',
   'desktop.settingsCapabilities.scope.runsWrite': 'Start & cancel runs',
   'desktop.execution.action.openSettings': 'Open Settings',
+  'desktop.execution.action.openBotSettings': 'Open BOT Settings',
+  'desktop.execution.action.openFlowSettings': 'Open Flow Settings',
+  'desktop.execution.action.readyContinue': 'Ready · Continue',
+  'desktop.execution.action.readyContinuePrompt':
+    'I have updated the requested setting or permission. Please continue.',
   'desktop.execution.action.view': 'View',
   'desktop.execution.action.viewBot': 'Open BOT',
   'desktop.execution.action.openFlow': 'Open Flow',

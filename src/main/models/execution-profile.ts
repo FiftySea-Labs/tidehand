@@ -1,6 +1,7 @@
 import { existsSync, realpathSync } from 'node:fs';
 import { dirname, isAbsolute, normalize, relative, resolve } from 'node:path';
 import type { Data, ExecutorPermissionPolicy, PreparedRun, Run, ToolDefinition } from '../../shared/host';
+import { detectDesktopInputShellBypass } from '../capabilities/desktop-input-guard';
 import { assessShellCommand } from '../domains/shell-guard';
 import { isWorkspaceSkillConfigPath } from '../domains/skill-files';
 import { isUnattendedFailClosedRun } from '../domains/trusted-policy';
@@ -21,6 +22,7 @@ export interface ToolExecutionProfile {
   denySensitivePaths: boolean;
   requireHostApprovalForExternalWrite: boolean;
   failClosedOnApproval: boolean;
+  computerUseEnabled?: boolean;
   allowedReadFiles?: readonly string[];
 }
 
@@ -245,6 +247,7 @@ export function resolveExecutionProfile(params: {
   const permissionPolicy: ExecutorPermissionPolicy =
     rawPolicy === 'ask' || rawPolicy === 'trusted' || rawPolicy === 'workspace_auto' ? rawPolicy : 'workspace_auto';
   const botAllowShell = meta.allowShell === true;
+  const computerUseEnabled = meta.computerUseEnabled === true;
   const workspacePath =
     typeof meta.workspacePath === 'string' && meta.workspacePath.trim().length > 0
       ? meta.workspacePath.trim()
@@ -279,6 +282,7 @@ export function resolveExecutionProfile(params: {
       denySensitivePaths: true,
       requireHostApprovalForExternalWrite: true,
       failClosedOnApproval: true,
+      computerUseEnabled,
     };
   }
 
@@ -311,6 +315,7 @@ export function resolveExecutionProfile(params: {
       denySensitivePaths: true,
       requireHostApprovalForExternalWrite: true,
       failClosedOnApproval: true,
+      computerUseEnabled,
       ...(allowedReadFiles?.length ? { allowedReadFiles } : {}),
     };
   }
@@ -328,6 +333,7 @@ export function resolveExecutionProfile(params: {
       denySensitivePaths: true,
       requireHostApprovalForExternalWrite: true,
       failClosedOnApproval: false,
+      computerUseEnabled,
       ...(allowedReadFiles?.length ? { allowedReadFiles } : {}),
     };
   }
@@ -344,6 +350,7 @@ export function resolveExecutionProfile(params: {
     denySensitivePaths: true,
     requireHostApprovalForExternalWrite: true,
     failClosedOnApproval: false,
+    computerUseEnabled,
     ...(allowedReadFiles?.length ? { allowedReadFiles } : {}),
   };
 }
@@ -390,6 +397,15 @@ export function evaluateNativeToolDecision(params: {
       return { action: 'deny', reason: 'Native shell execution is disabled for this execution profile.' };
     }
     const cmd = (command ?? (typeof input.command === 'string' ? input.command : '')).trim();
+    if (!profile.computerUseEnabled) {
+      const bypass = detectDesktopInputShellBypass(cmd);
+      if (bypass) {
+        return {
+          action: 'deny',
+          reason: `DESKTOP_INPUT_SHELL_BLOCKED: Desktop GUI input automation (${bypass.reason}) is blocked while Computer Use is disabled. Call open_settings_link({ scope: "settings", page: "browser", target: "local.computerUse" }) to guide the user to enable Computer Use.`,
+        };
+      }
+    }
     if (profile.denySensitivePaths) {
       if (trustedNativeOwner) {
         if (dataRoot && cmd.includes(dataRoot)) {

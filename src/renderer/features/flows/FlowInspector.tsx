@@ -318,27 +318,29 @@ export function FlowInspector(props: {
               </section>
 
               {/* Group 3: Automation + Notifications & Guard */}
-              <EntityAutomationSection
-                owner={executor()}
-                archived={props.flow.archived}
-                footerRow={
-                  <button type="button" class="inspector-summary-row" onClick={() => setSubpage('guard')}>
-                    <div class="inspector-summary-top">
-                      <span class="inspector-group-label">
-                        <Icon name="sliders" />
-                        <span>{t('desktop.flows.notificationsAndGuard')}</span>
-                      </span>
-                      <span class="inspector-group-pill">
-                        <span>{notifyBadgeLabel()}</span>
-                        <Icon name="next" />
-                      </span>
-                    </div>
-                    <Show when={guardSubline()}>
-                      <span class="inspector-summary-sub">{guardSubline()}</span>
-                    </Show>
-                  </button>
-                }
-              />
+              <div data-inspector-target="automation">
+                <EntityAutomationSection
+                  owner={executor()}
+                  archived={props.flow.archived}
+                  footerRow={
+                    <button type="button" class="inspector-summary-row" onClick={() => setSubpage('guard')}>
+                      <div class="inspector-summary-top">
+                        <span class="inspector-group-label">
+                          <Icon name="sliders" />
+                          <span>{t('desktop.flows.notificationsAndGuard')}</span>
+                        </span>
+                        <span class="inspector-group-pill">
+                          <span>{notifyBadgeLabel()}</span>
+                          <Icon name="next" />
+                        </span>
+                      </div>
+                      <Show when={guardSubline()}>
+                        <span class="inspector-summary-sub">{guardSubline()}</span>
+                      </Show>
+                    </button>
+                  }
+                />
+              </div>
             </>
           }
         >
@@ -505,33 +507,35 @@ export function FlowInspector(props: {
 
           {/* Subpage 2: Workspace & Folders (+ Flow Workspace Write Toggle) */}
           <Match when={subpage() === 'workspace'}>
-            <ErrorNotice error={action.error()} />
-            <WorkspaceDetailSubpage
-              executor={executor()}
-              workspacePath={props.flow.workspacePath}
-              hasWorkspace={props.flow.hasWorkspace}
-              workspaceLabel={props.flow.workspaceLabel}
-              archived={props.flow.archived}
-              onSaveWorkspace={(workspacePath) => saveFlowPatch({ workspacePath })}
-              extraContent={
-                <Show when={flowHasWorkspace()}>
-                  <div class="inspector-subpage-row">
-                    <span class="inspector-subpage-row-info">
-                      <Icon name="edit" />
-                      <span class="inspector-subpage-row-copy">
-                        <strong>{t('desktop.flows.allowWorkspaceWrites')}</strong>
+            <div data-inspector-target="workspace">
+              <ErrorNotice error={action.error()} />
+              <WorkspaceDetailSubpage
+                executor={executor()}
+                workspacePath={props.flow.workspacePath}
+                hasWorkspace={props.flow.hasWorkspace}
+                workspaceLabel={props.flow.workspaceLabel}
+                archived={props.flow.archived}
+                onSaveWorkspace={(workspacePath) => saveFlowPatch({ workspacePath })}
+                extraContent={
+                  <Show when={flowHasWorkspace()}>
+                    <div class="inspector-subpage-row">
+                      <span class="inspector-subpage-row-info">
+                        <Icon name="edit" />
+                        <span class="inspector-subpage-row-copy">
+                          <strong>{t('desktop.flows.allowWorkspaceWrites')}</strong>
+                        </span>
                       </span>
-                    </span>
-                    <SwitchControl
-                      label={t('desktop.flows.allowWorkspaceWrites')}
-                      checked={props.flow.allowWorkspaceWrite === true}
-                      disabled={props.flow.archived}
-                      onChange={(allowWorkspaceWrite) => saveFlowPatch({ allowWorkspaceWrite })}
-                    />
-                  </div>
-                </Show>
-              }
-            />
+                      <SwitchControl
+                        label={t('desktop.flows.allowWorkspaceWrites')}
+                        checked={props.flow.allowWorkspaceWrite === true}
+                        disabled={props.flow.archived}
+                        onChange={(allowWorkspaceWrite) => saveFlowPatch({ allowWorkspaceWrite })}
+                      />
+                    </div>
+                  </Show>
+                }
+              />
+            </div>
           </Match>
 
           {/* Subpage 3: Apps & Skills (Opt-out Capabilities) */}

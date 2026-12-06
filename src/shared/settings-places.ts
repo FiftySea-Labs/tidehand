@@ -268,7 +268,7 @@ const ALLOWED_SETTINGS_QUERY_KEYS = new Set(['target', 'expand', 'focus', 'actio
 
 /**
  * Authoritative per-page DOM anchor IDs (`data-setting-target`) shared between
- * the main-process AI settings tools (`app_settings_discover` / `open_settings_link`)
+ * the main-process AI capability/settings tools (`app_capabilities` / `open_settings_link`)
  * and the desktop Settings search registry.
  */
 export const SETTINGS_PLACE_ANCHORS: Readonly<Record<SettingsPlaceId, readonly string[]>> = {
@@ -316,7 +316,7 @@ export const SETTINGS_PLACE_ANCHORS: Readonly<Record<SettingsPlaceId, readonly s
   usage: ['usage.summary', 'usage.budget'],
   skills: ['skills.root'],
   mcp: ['mcp.root'],
-  browser: ['local.browser', 'local.webSearch'],
+  browser: ['local.browser', 'local.webSearch', 'local.computerUse'],
   channels: ['channels.list', 'channels.webhooks'],
   remote: ['remote.access', 'remote.pairing', 'remote.audit'],
   permissions: [
@@ -411,6 +411,57 @@ export function isValidSettingsRoutePath(path: string): boolean {
     if (!SAFE_SETTINGS_QUERY_PARAM_RE.test(value)) return false;
   }
   return true;
+}
+
+export const EXECUTOR_INSPECTOR_SECTIONS = ['permissions', 'shell', 'workspace', 'capabilities', 'automation'] as const;
+
+export type ExecutorInspectorSection = (typeof EXECUTOR_INSPECTOR_SECTIONS)[number];
+
+const EXECUTOR_INSPECTOR_SECTION_SET: ReadonlySet<string> = new Set(EXECUTOR_INSPECTOR_SECTIONS);
+const SAFE_EXECUTOR_ID_RE = /^[A-Za-z0-9._-]{1,128}$/;
+
+export function isExecutorInspectorSection(value: unknown): value is ExecutorInspectorSection {
+  return typeof value === 'string' && EXECUTOR_INSPECTOR_SECTION_SET.has(value);
+}
+
+/**
+ * Builds a validated route pointing directly to a section inside a BOT or Flow inspector.
+ */
+export function buildExecutorInspectorRoutePath(
+  executor: { kind: 'bot' | 'flow'; id: string },
+  section: ExecutorInspectorSection,
+): string {
+  const cleanId = executor.id.trim();
+  if (!SAFE_EXECUTOR_ID_RE.test(cleanId) || cleanId === '.' || cleanId === '..') {
+    throw new Error(`Invalid executor id for inspector route: ${executor.id}`);
+  }
+  const prefix = executor.kind === 'bot' ? 'bots' : 'flows';
+  return `${prefix}/${cleanId}?inspector=${section}`;
+}
+
+/**
+ * Parses a validated `bots/<id>?inspector=<section>` or `flows/<id>?inspector=<section>` route.
+ */
+export function parseExecutorInspectorRoutePath(
+  rawPath: string,
+): { kind: 'bot' | 'flow'; id: string; section: ExecutorInspectorSection } | undefined {
+  const { basePath, query } = splitSettingsRoutePath(rawPath.trim());
+  if (!query) return undefined;
+  const entries = [...query.entries()];
+  if (entries.length !== 1 || entries[0]?.[0] !== 'inspector') return undefined;
+  const section = entries[0]?.[1];
+  if (!isExecutorInspectorSection(section)) return undefined;
+  const parts = basePath.split('/');
+  if (parts.length !== 2) return undefined;
+  const [prefix, id] = parts;
+  if ((prefix !== 'bots' && prefix !== 'flows') || !id || !SAFE_EXECUTOR_ID_RE.test(id) || id === '.' || id === '..') {
+    return undefined;
+  }
+  return { kind: prefix === 'bots' ? 'bot' : 'flow', id, section };
+}
+
+export function isValidExecutorInspectorRoutePath(rawPath: string): boolean {
+  return Boolean(parseExecutorInspectorRoutePath(rawPath));
 }
 
 export function resolveSettingsPlaceText(place: SettingsPlace, locale: DesktopLanguage) {

@@ -237,6 +237,12 @@ export function createDomains(
         watchersRef?.stopForBot(botId);
         void webhooksRef?.deleteForBot(botId);
       },
+      getCapabilityProbes: () => ({
+        browser,
+        computer,
+        getEngineeringCapabilities: () => engineeringCapabilities,
+        dataRoot: root,
+      }),
     },
   );
   const botGroups = createBotGroups(store, {
@@ -248,6 +254,12 @@ export function createDomains(
   const groupChats = createGroupChats(store, runs, memory.snapshot, attachments, {
     aclStore,
     onGroupChanged: options.onGroupChatChanged,
+    getCapabilityProbes: () => ({
+      browser,
+      computer,
+      getEngineeringCapabilities: () => engineeringCapabilities,
+      dataRoot: root,
+    }),
   });
   let flowRetrospectiveRef: FlowRetrospective | undefined;
   flows = createFlows(
@@ -264,6 +276,13 @@ export function createDomains(
       onVersionChanged: (flowId, newVersion, opts) => {
         flowRetrospectiveRef?.onFlowVersionChanged(flowId, newVersion, opts);
       },
+      getCapabilityProbes: () => ({
+        browser,
+        computer,
+        getEngineeringCapabilities: () => engineeringCapabilities,
+        dataRoot: root,
+      }),
+      hasChannelBridge: () => Boolean(channelBridge),
     },
   );
   const followUps = createFollowUps(store, runs, bots);
@@ -569,6 +588,7 @@ export function createDomains(
     getSettingsBridge: () => ({
       ...(settingsBridge ?? {}),
       getBrowserSettings: () => browser.settingsView(),
+      getComputerUseSettings: () => computer.handlers['computer.settings']({}) as Data,
     }),
     scheduleHooks: {
       onScheduleChanged: (scheduleId, exemptRunId) => scheduleChangeHook?.(scheduleId, exemptRunId),

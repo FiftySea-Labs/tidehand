@@ -81,9 +81,9 @@ import {
   type ConversationRuntimeSummary,
   type StructuredContextRef,
 } from '@tidehand/composer-kit';
-import { BOT_CAPABILITY_PROMPT } from './capability-prompt';
+import { assembleBotSystemContext, formatCapabilityTurnDelta } from '../capabilities/context-assembler';
+import { evaluateRunCapabilities, type RunCapabilityProbes } from '../capabilities/evaluate-run';
 import { BOT_SCHEDULE_RICH_OUTPUT_PROMPT } from './rich-output-prompt';
-import { isExternalGroupChannel } from './trusted-policy';
 import { formatWorkspaceRosterPrompt } from './object-calls';
 import type { ProactiveFeedbackUiBlock } from '@tidehand/remote-protocol';
 import { consumeRunDeliverableAttachments } from './attach-file-tool';
@@ -132,6 +132,7 @@ export type SessionSyncWatermark = {
   rosterFingerprint?: string;
   profileVersion?: number;
   lastDelegationSeq?: number;
+  capabilityFingerprint?: string;
 };
 
 export type ScheduleDigestRecord = Item & {
@@ -409,6 +410,7 @@ export function createBots(
       urgent?: boolean;
     };
     onBotDeleted?: (botId: string) => void;
+    getCapabilityProbes?: () => RunCapabilityProbes | undefined;
   },
 ) {
   const autoCompactFailures = new Map<string, number>();
@@ -900,8 +902,9 @@ export function createBots(
     },
     'bots.save': (input) => {
       let createdDefaultDir: string | undefined;
+      let upgradedToTrustedBotId: string | undefined;
       try {
-        return store.transaction(() => {
+        const saved = store.transaction(() => {
           const botId = optionalText(input.id ?? input.botId, 'botId', 200);
           const previous = botId ? get(botId) : undefined;
           if (previous) version(previous, input.expectedVersion);
@@ -962,6 +965,9 @@ export function createBots(
           const groupId = Object.hasOwn(input, 'groupId')
             ? optionalText(input.groupId, 'groupId', 200)
             : previous?.groupId;
+          if (previous && previous.permissionPolicy !== 'trusted' && permissionPolicy === 'trusted') {
+            upgradedToTrustedBotId = nextId;
+          }
           return store.put<Bot>('bots', {
             id: nextId,
             version: (previous?.version ?? 0) + 1,
@@ -987,6 +993,10 @@ export function createBots(
             updatedAt: now,
           });
         });
+        if (upgradedToTrustedBotId) {
+          runs.settleBotApprovalsOnTrustedUpgrade?.(upgradedToTrustedBotId);
+        }
+        return saved;
       } catch (error) {
         if (createdDefaultDir) rollbackCreatedBotWorkspace(createdDefaultDir);
         throw error;
@@ -2167,28 +2177,7 @@ export function createBots(
         ? (frozenResult?.snapshot.frozenItems.map((item) => item.id) ?? [])
         : (ephemeralFit?.selected.map((item) => item.id) ?? []);
 
-    const system = ['You are ' + bot.name + '.', bot.role];
-    const handoffSystem = system.join('\n');
-    if (session.planMode === true) {
-      system.push(
-        '[Plan Mode Active: Read-only planning and analysis only. Do not modify workspace files, run mutating commands, change settings, or save memories until the user exits Plan Mode.]',
-      );
-    }
-    if (bot.workspacePath) {
-      const policy = nonOwnerRun ? 'ask' : (bot.permissionPolicy ?? 'ask');
-      const workspaceTools = 'list_files, search_files, read_file, write_file, and edit_file';
-      const isTrustedOwner = policy === 'trusted' && !nonOwnerRun && !isExternalGroupChannel(run);
-      const policyGuidance =
-        policy === 'ask'
-          ? 'Read/list/search calls inside this workspace execute directly; write and edit calls prompt the user for confirmation before executing.'
-          : isTrustedOwner
-            ? 'In high-trust mode, read/list/search calls work inside this workspace and across local files on this machine; writes and edits inside this workspace execute directly, while edits to files outside this workspace prompt the user for confirmation.'
-            : 'Read, list, search, write, and edit calls inside this workspace execute directly without additional prompts; edits to explicit files outside this workspace prompt the user for confirmation.';
-      system.push(
-        `Bound workspace directory: ${bot.workspacePath}`,
-        `Workspace file access: Use TideHand host tools (${workspaceTools}) with relative paths inside the bound workspace or explicit absolute paths. ${policyGuidance} Never assume this bound workspace is read-only; call write_file or edit_file directly when asked to create or update workspace files.`,
-      );
-    }
+    const handoffSystem = ['You are ' + bot.name + '.', bot.role].join('\n');
     const readGrants = nonOwnerRun
       ? []
       : store
@@ -2211,59 +2200,28 @@ export function createBots(
               typeof grant.resourcePath === 'string' &&
               grant.resourcePath.length > 0,
           );
-    if (readGrants.length > 0) {
-      const uniqueDirs = [...new Set(readGrants.map((grant) => grant.resourcePath!))];
-      system.push(`Authorized read-only folders: ${uniqueDirs.join(', ')}`);
-    }
-    if (workspaceDoc) {
-      system.push(`Workspace instructions (${workspaceDoc.fileName}):\n${workspaceDoc.content}`);
-    }
-    if (run.request.trigger === 'bot_message') {
-      system.push(BOT_CAPABILITY_PROMPT);
-    } else if (isSchedule) {
-      system.push(BOT_SCHEDULE_RICH_OUTPUT_PROMPT);
-      system.push(
-        'Cross-BOT delegation: call list_bots, get_bot, and delegate_to_bot (via tool_search/tool_call) to delegate specialist subtasks to peer BOTs in this workspace.',
-      );
-    } else if (run.request.trigger === 'object_call') {
-      system.push(
-        'Cross-BOT delegation: call list_bots, get_bot, and delegate_to_bot (via tool_search/tool_call) to delegate specialist subtasks to peer BOTs in this workspace (cycle and depth <= 3 protected).',
-      );
-    }
-    if (memoryAllowed && (searchableCount > 0 || run.request.trigger === 'bot_message')) {
-      system.push(
-        'Memory tools: call memory_search, memory_list, and session_history_search to retrieve confirmed memories or past conversations on demand; proactively call propose_memory when the user states a lasting preference, recurring rule, personal/project fact, or correction of how you work (set optional `until` YYYY-MM-DD for temporary facts).',
-      );
-    } else if (!memoryAllowed && run.request.trigger === 'bot_message') {
-      system.push(
-        'You can call read-only tool session_history_search to retrieve snippets from your own past conversations on demand.',
-      );
-    }
-    if (run.request.trigger !== 'follow_up') {
-      system.push(...formatRuntimeEnvironmentContext(run, attemptTime, frozenResult?.snapshot.frozenDate));
-    }
-    if (frozenProfileText) {
-      system.push(`Global user profile:\n${frozenProfileText}`);
-    }
-    if (memoryAllowed && frozenMemoryBlock) {
-      system.push(frozenMemoryBlock);
-    }
+    const uniqueReadGrantDirs =
+      readGrants.length > 0 ? [...new Set(readGrants.map((grant) => grant.resourcePath!))] : [];
+
+    const capabilitySnapshot = evaluateRunCapabilities({
+      store,
+      run,
+      principalPolicy: callerPolicy,
+      planMode: session.planMode === true,
+      probes: {
+        dataRoot: extras?.dataRoot,
+        ...(extras?.getCapabilityProbes?.() ?? {}),
+      },
+    });
+    const runtimeEnvLines =
+      run.request.trigger !== 'follow_up'
+        ? formatRuntimeEnvironmentContext(run, attemptTime, frozenResult?.snapshot.frozenDate)
+        : [];
     const workspaceRoster =
       run.request.trigger !== 'follow_up'
         ? formatWorkspaceRosterPrompt(store, bot.id, callerPolicy)
         : { fingerprint: 'follow_up' };
-    if (workspaceRoster.text) {
-      system.push(workspaceRoster.text);
-    }
-    if (openItem) system.push('Open item from the prior scheduled run:', openItem.text);
-
     const handoffNotes = messages.filter((message) => message.kind === 'handoff' && message.text.trim()).slice(-2);
-    if (handoffNotes.length > 0) {
-      system.push(
-        'Handoff context from previous conversation:',
-        ...handoffNotes.map((message) => message.text.slice(0, 2000)),
-      );
-    }
     const watermark = session.syncWatermark;
     const recentDelegations =
       historyScope === 'none'
@@ -2277,19 +2235,36 @@ export function createBots(
                 (!compaction || message.seq > compaction.coveredUntilSeq),
             )
             .slice(-5);
-    // On fresh sessions (no watermark yet), include recent delegation results in system;
-    // on resumed owned sessions, emit only newly arrived delegations via <turn-context>
-    // so the system prefix remains KV-cache stable.
-    if (recentDelegations.length > 0 && !(sessionMode === 'resume_owned' && watermark)) {
-      system.push(
-        'Recent background delegation results in this conversation:',
-        ...recentDelegations.map((message) => {
-          const d = message.delegation!;
-          const outcome = d.resultExcerpt || d.error || d.requestSummary;
-          return `- ${d.targetBotName} (${d.status}): ${outcome.slice(0, 800)}`;
-        }),
-      );
-    }
+    const recentDelegationLines =
+      recentDelegations.length > 0 && !(sessionMode === 'resume_owned' && watermark)
+        ? recentDelegations.map((message) => {
+            const d = message.delegation!;
+            const outcome = d.resultExcerpt || d.error || d.requestSummary;
+            return `- ${d.targetBotName} (${d.status}): ${outcome.slice(0, 800)}`;
+          })
+        : [];
+
+    const assembledSystem = assembleBotSystemContext({
+      botName: bot.name,
+      botRole: bot.role,
+      trigger: run.request.trigger,
+      planMode: session.planMode === true,
+      snapshot: capabilitySnapshot,
+      workspacePath: bot.workspacePath,
+      authorizedReadDirs: uniqueReadGrantDirs,
+      workspaceDoc,
+      runtimeEnvLines,
+      workspaceRosterText: workspaceRoster.text,
+      openItemText: openItem?.text,
+      handoffNotes: handoffNotes.map((message) => message.text),
+      recentDelegationLines,
+      scheduleRichOutputPrompt: isSchedule ? BOT_SCHEDULE_RICH_OUTPUT_PROMPT : undefined,
+      userProfileText: frozenProfileText,
+      frozenMemoryBlock: memoryAllowed ? frozenMemoryBlock : undefined,
+      memoryAllowed,
+      searchableMemoryCount: searchableCount,
+    });
+    const system = [...assembledSystem.allBlocks];
 
     const turnDeltaLines: string[] = [];
     if (sessionMode === 'resume_owned' && watermark) {
@@ -2319,6 +2294,10 @@ export function createBots(
       }
       if (workspaceRoster.fingerprint !== watermark.rosterFingerprint && workspaceRoster.text) {
         turnDeltaLines.push(workspaceRoster.text.slice(0, 1000));
+      }
+      const capDelta = formatCapabilityTurnDelta(capabilitySnapshot, watermark.capabilityFingerprint);
+      if (capDelta) {
+        turnDeltaLines.push(capDelta);
       }
       const newDelegations = recentDelegations.filter((m) => m.seq > (watermark.lastDelegationSeq ?? 0));
       if (newDelegations.length > 0) {
@@ -2416,6 +2395,7 @@ export function createBots(
       rosterFingerprint: workspaceRoster.fingerprint,
       profileVersion: profileAllowed ? (userProfile?.version ?? 0) : watermark?.profileVersion,
       lastDelegationSeq: recentDelegations.at(-1)?.seq ?? watermark?.lastDelegationSeq ?? 0,
+      capabilityFingerprint: capabilitySnapshot.fingerprint,
     };
 
     return {
@@ -2450,6 +2430,8 @@ export function createBots(
         ...(bot.workspacePath ? { workspacePath: bot.workspacePath } : {}),
         permissionPolicy: bot.permissionPolicy ?? 'workspace_auto',
         allowShell: bot.allowShell !== false,
+        computerUseEnabled: capabilitySnapshot.byId.computer_use?.ready === true,
+        capabilityFingerprint: capabilitySnapshot.fingerprint,
         ...(nonOwnerRun ? { nonOwner: true } : {}),
         ...(extras?.dataRoot ? { dataRoot: extras.dataRoot } : {}),
         // Web search is a foundational default-on capability for normal BOT runs
