@@ -88,6 +88,10 @@ const MAX_TOOL_PAGES = 50;
 const MAX_TOOL_COUNT = 500;
 const HEADER_NAME_RE = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
 
+function compareCodeUnits(a: string, b: string): number {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
 function inspectDirectory(value: string) {
   if (!isAbsolute(value)) throw new HostError('INVALID_FIELD', { field: 'cwd' });
   try {
@@ -324,7 +328,7 @@ async function listServerTools(
         const rawMeta = row._meta && typeof row._meta === 'object' ? (row._meta as Data) : undefined;
         const rawUi = rawMeta?.ui && typeof rawMeta.ui === 'object' ? (rawMeta.ui as Data) : undefined;
         const rawUri = typeof rawUi?.resourceUri === 'string' ? rawUi.resourceUri.trim() : undefined;
-        const uiResourceUri = rawUri && rawUri.startsWith('ui://') && rawUri.length <= 2000 ? rawUri : undefined;
+        const uiResourceUri = rawUri?.startsWith('ui://') && rawUri.length <= 2000 ? rawUri : undefined;
         tools.set(name, {
           name,
           description,
@@ -347,7 +351,7 @@ async function listServerTools(
           restarted = true;
           break;
         }
-        return [...tools.values()];
+        return [...tools.values()].sort((a, b) => compareCodeUnits(a.name, b.name));
       }
       if (seen.has(cursor)) throw new HostError('MCP_INVALID_CURSOR');
       seen.add(cursor);
@@ -503,7 +507,7 @@ export function createMcp(store: Store, secrets?: DomainSecrets, track?: TrackPr
             row.accountKey &&
             proxy.routeKeyFor(row.id, row.accountKey) === routeKey,
         );
-      if (!candidate || !candidate.url) return undefined;
+      if (!candidate?.url) return undefined;
       let secretHeaders: Record<string, string> = {};
       if (candidate.secretRef) {
         const raw = await secrets?.get(candidate.secretRef);
@@ -1382,9 +1386,13 @@ export function createMcp(store: Store, secrets?: DomainSecrets, track?: TrackPr
       .list<McpServerRecord>(table)
       .map(normalizeServerRow)
       .filter((row) => row.enabled && row.status === 'ready')
+      .sort((a, b) => compareCodeUnits(a.id, b.id))
       .flatMap((server) => {
         const disabled = new Set(server.disabledTools ?? []);
-        return server.tools.filter((tool) => !disabled.has(tool.name)).map((tool) => ({ server, tool }));
+        return [...server.tools]
+          .filter((tool) => !disabled.has(tool.name))
+          .sort((a, b) => compareCodeUnits(a.name, b.name))
+          .map((tool) => ({ server, tool }));
       });
   }
 

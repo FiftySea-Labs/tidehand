@@ -1463,7 +1463,10 @@ export function createSkills(store: Store, flows: Flows, options?: CreateSkillsO
     const snapshot = prepared?.metadata?.skillRefs;
     const raw: Array<Binding | FlowSkill> =
       executor.kind === 'flow' && Array.isArray(snapshot) ? snapshot : bindingsFor(executor);
-    return raw.filter((ref) => ref.required === true).map((ref) => ({ skillId: ref.skillId, required: true }));
+    return raw
+      .filter((ref) => ref.required === true)
+      .map((ref) => ({ skillId: ref.skillId, required: true }))
+      .sort((a, b) => (a.skillId < b.skillId ? -1 : a.skillId > b.skillId ? 1 : 0));
   }
 
   function computeRequiredSkillDigest(executor: ObjectRef, prepared?: PreparedRun): string {
@@ -1683,7 +1686,7 @@ export function createSkills(store: Store, flows: Flows, options?: CreateSkillsO
     executor?: ObjectRef,
   ): { id: string; name: string; content: string; files: string[]; origin: SkillOrigin } | undefined {
     const resolved = resolveSkillForExecutor(skillId, executor);
-    if (!resolved || !resolved.enabled || resolved.status !== 'ready') return undefined;
+    if (!resolved?.enabled || resolved.status !== 'ready') return undefined;
     if (executor && isOptedOut(executor, resolved.id)) return undefined;
     return {
       id: resolved.id,

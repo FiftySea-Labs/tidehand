@@ -7,6 +7,7 @@ export type TurnContextKind =
   | 'memory_delta'
   | 'roster_delta'
   | 'capability_delta'
+  | 'workspace_instructions_delta'
   | 'delegations'
   | 'schedule_digests'
   | 'mobile_context'

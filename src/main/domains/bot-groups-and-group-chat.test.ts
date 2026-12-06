@@ -323,7 +323,7 @@ test('P0-B: Group routing, parallel sibling hiding, incremental delta, NO_REPLY,
   equal(runs.get(r3.runIds[0]!)?.request.executor.id, botB.id);
   const preparedBNext = await complete(runs.get(r3.runIds[0]!)!, 'Expanded security notes.');
   ok(
-    preparedBNext.messages[1]!.content.includes('SECRET_ARCHITECT_CRITIQUE_ROUND2'),
+    preparedBNext.messages.at(-1)!.content.includes('SECRET_ARCHITECT_CRITIQUE_ROUND2'),
     'Hidden sibling reply from previous round must be delivered on next turn',
   );
 

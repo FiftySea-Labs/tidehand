@@ -36,8 +36,14 @@ import { credentialsFor, defaultSelection, readCrossProviderHandoffPolicy } from
 import { computeSwitchOffer } from './switch-offer';
 import { INLINE_SECRET_RE } from '../policy/redact';
 import { appendSystemBlocks, promptBlock, renderSystemSegments } from '../context/segments';
+import { isWorkspaceInstructionsReadByCli } from '../context/workspace-instructions-snapshot';
 import { applyNoUiToolsFallback, HARNESS_NO_UI_TOOLS_FALLBACK_NOTE } from '../domains/rich-output-prompt';
-import { filterRedundantHostTools, isNonOwnerChannelOrigin, resolveExecutionProfile } from './execution-profile';
+import {
+  filterRedundantHostTools,
+  isNonOwnerChannelOrigin,
+  resolveExecutionProfile,
+  type ToolExecutionProfile,
+} from './execution-profile';
 import { hasNativeRuntimeWebSearch } from './web-search-native';
 import {
   failureCode,
@@ -110,6 +116,52 @@ function digest(value: unknown): string {
  * rewrite replaced the primary system prompt, and appending any no-UI fallback note
  * to the volatile tier so cacheable prefixes remain intact).
  */
+/**
+ * Removes duplicated Layer-2 workspace instructions (`AGENTS.md` / `CLAUDE.md`) when the
+ * selected CLI runtime natively loads the same file under `nativeWorkspaceEnabled`, keeping
+ * `messages[0]` and `systemSegments` strictly synchronized while preserving full instructions
+ * on fallback to direct-API runtimes such as `pi`.
+ */
+export function applyCliWorkspaceInstructionDedupe(params: {
+  runtimeKind: Kind;
+  executionProfile?: ToolExecutionProfile;
+  prepared: PreparedRun;
+  messages: PromptMessage[];
+  systemSegments?: SystemSegments;
+}): { messages: PromptMessage[]; systemSegments?: SystemSegments } {
+  const { runtimeKind, executionProfile, prepared, messages, systemSegments } = params;
+  if (!systemSegments) return { messages, systemSegments };
+  const docMeta =
+    prepared.metadata?.workspaceDocMeta && typeof prepared.metadata.workspaceDocMeta === 'object'
+      ? (prepared.metadata.workspaceDocMeta as { fileName?: unknown; realPath?: unknown })
+      : undefined;
+  const docFileName = typeof docMeta?.fileName === 'string' ? docMeta.fileName : undefined;
+  const docRealPath = typeof docMeta?.realPath === 'string' ? docMeta.realPath : undefined;
+  const nativeWorkspaceEnabled = Boolean(executionProfile?.allowNativeFileTools && executionProfile.workspacePath);
+  if (
+    !isWorkspaceInstructionsReadByCli({
+      runtimeKind,
+      nativeWorkspaceEnabled,
+      workspacePath: executionProfile?.workspacePath,
+      docFileName,
+      docRealPath,
+    })
+  ) {
+    return { messages, systemSegments };
+  }
+  const hasDocBlock = systemSegments.context.some((block) => block.source === 'workspace_instructions');
+  if (!hasDocBlock) return { messages, systemSegments };
+  const filteredSegments: SystemSegments = {
+    ...systemSegments,
+    context: systemSegments.context.filter((block) => block.source !== 'workspace_instructions'),
+  };
+  const nextRendered = renderSystemSegments(filteredSegments);
+  const firstSystemIndex = messages.findIndex((msg) => msg.role === 'system');
+  if (firstSystemIndex === -1) return { messages, systemSegments: filteredSegments };
+  const nextMessages = messages.map((msg, idx) => (idx === firstSystemIndex ? { ...msg, content: nextRendered } : msg));
+  return { messages: nextMessages, systemSegments: filteredSegments };
+}
+
 export function resolveRuntimeSystemSegments(
   prepared: PreparedRun,
   messages: readonly PromptMessage[],
@@ -499,8 +551,17 @@ export async function dispatch(
         : restrictHistory
           ? historySince(historyFloor)
           : prepared.messages;
-    const messages = applyNoUiToolsFallback(baseMessages, prepared.tools, tools);
-    const runtimeSystemSegments = resolveRuntimeSystemSegments(prepared, messages);
+    const messagesWithUiFallback = applyNoUiToolsFallback(baseMessages, prepared.tools, tools);
+    const syncedSegments = resolveRuntimeSystemSegments(prepared, messagesWithUiFallback);
+    const deduped = applyCliWorkspaceInstructionDedupe({
+      runtimeKind: connection.kind,
+      executionProfile,
+      prepared,
+      messages: messagesWithUiFallback,
+      systemSegments: syncedSegments,
+    });
+    const messages = deduped.messages;
+    const runtimeSystemSegments = deduped.systemSegments;
     const promptCacheKey = resolvePromptCacheKey(run, prepared, sessionId);
     // Resolve reasoning effort in strict priority:
     // task selection -> candidate override -> route effort -> persisted session effort (cold resume cache stability) -> model default.

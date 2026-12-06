@@ -86,6 +86,7 @@ import { assembleBotSystemContext, formatCapabilityTurnDelta } from '../context/
 import { toPromptMemories, type MemorySnapshot } from '../context/memory-helpers';
 import { appendSystemBlocks, promptBlock, renderSystemSegments } from '../context/segments';
 import { prependTurnContext, renderTurnContextBlock, type TurnContextSection } from '../context/turn-context';
+import { resolveFrozenWorkspaceInstructions } from '../context/workspace-instructions-snapshot';
 import { BOT_SCHEDULE_RICH_OUTPUT_PROMPT } from './rich-output-prompt';
 import { formatWorkspaceRosterPrompt } from './object-calls';
 import type { ProactiveFeedbackUiBlock } from '@tidehand/remote-protocol';
@@ -136,6 +137,7 @@ export type SessionSyncWatermark = {
   profileVersion?: number;
   lastDelegationSeq?: number;
   capabilityFingerprint?: string;
+  workspaceDocDigest?: string;
 };
 
 export type ScheduleDigestRecord = Item & {
@@ -2072,7 +2074,7 @@ export function createBots(
       ensureDefaultBotWorkspace(extras.dataRoot, bot.id);
     }
 
-    const workspaceDoc = readWorkspaceInstructions(bot.workspacePath);
+    const liveWorkspaceDoc = readWorkspaceInstructions(bot.workspacePath);
     const callerPolicy = extras?.aclStore?.resolvePolicy(resolveRunPrincipalId(run));
     const memoryAllowed = !callerPolicy || canAccessBotMemory(callerPolicy, bot.id);
     const isNonOwnerChannel = run.request.origin?.kind === 'channel' && run.request.origin?.isOwner !== true;
@@ -2188,6 +2190,20 @@ export function createBots(
         : { fingerprint: 'follow_up' };
     const handoffNotes = messages.filter((message) => message.kind === 'handoff' && message.text.trim()).slice(-2);
     const watermark = session.syncWatermark;
+    const sameCompactionSegmentForDoc = Boolean(watermark && (watermark.compactionId ?? 'root') === compactionKey);
+    const frozenWorkspaceDoc = resolveFrozenWorkspaceInstructions({
+      store,
+      scopeKind: 'bot_chat',
+      botId: bot.id,
+      sessionId: session.id,
+      compactionKey,
+      sessionMode,
+      hasWatermark: sameCompactionSegmentForDoc,
+      watermarkDigest: watermark?.workspaceDocDigest,
+      liveDoc: liveWorkspaceDoc,
+      nowMs: attemptTime,
+    });
+    const workspaceDoc = frozenWorkspaceDoc.frozenDoc;
     const recentDelegations =
       historyScope === 'none'
         ? []
@@ -2263,6 +2279,9 @@ export function createBots(
       const capDelta = formatCapabilityTurnDelta(capabilitySnapshot, watermark.capabilityFingerprint);
       if (capDelta) {
         turnContextSections.push({ kind: 'capability_delta', lines: [capDelta] });
+      }
+      if (frozenWorkspaceDoc.deltaLines.length > 0) {
+        turnContextSections.push({ kind: 'workspace_instructions_delta', lines: frozenWorkspaceDoc.deltaLines });
       }
       const newDelegations = recentDelegations.filter((m) => m.seq > (watermark.lastDelegationSeq ?? 0));
       if (newDelegations.length > 0) {
@@ -2366,6 +2385,7 @@ export function createBots(
       profileVersion: profileAllowed ? (userProfile?.version ?? 0) : watermark?.profileVersion,
       lastDelegationSeq: recentDelegations.at(-1)?.seq ?? watermark?.lastDelegationSeq ?? 0,
       capabilityFingerprint: capabilitySnapshot.fingerprint,
+      workspaceDocDigest: frozenWorkspaceDoc.currentDigest,
     };
 
     return {
@@ -2399,6 +2419,14 @@ export function createBots(
         ...(unreadDigests.length > 0 ? { consumedDigestIds: unreadDigests.map((row) => row.id) } : {}),
         ...(session.planMode === true ? { planMode: true } : {}),
         ...(bot.workspacePath ? { workspacePath: bot.workspacePath } : {}),
+        ...(workspaceDoc
+          ? {
+              workspaceDocMeta: {
+                fileName: workspaceDoc.fileName,
+                ...(workspaceDoc.realPath ? { realPath: workspaceDoc.realPath } : {}),
+              },
+            }
+          : {}),
         permissionPolicy: bot.permissionPolicy ?? 'workspace_auto',
         allowShell: bot.allowShell !== false,
         computerUseEnabled: capabilitySnapshot.byId.computer_use?.ready === true,

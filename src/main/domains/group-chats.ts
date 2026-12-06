@@ -34,6 +34,8 @@ import { evaluateRunCapabilities, type RunCapabilityProbes } from '../capabiliti
 import { assembleGroupSystemContext } from '../context/assemblers';
 import { toPromptMemories, type MemorySnapshot } from '../context/memory-helpers';
 import { renderSystemSegments } from '../context/segments';
+import { prependTurnContext, renderTurnContextBlock, type TurnContextSection } from '../context/turn-context';
+import { resolveFrozenWorkspaceInstructions } from '../context/workspace-instructions-snapshot';
 import type { Bot, Message as BotMessage, Session as BotSession } from './bots';
 import { digest, heading, integer, optionalText, requestId, terminal, text, version } from './common';
 import { estimateTokens, readWorkspaceInstructions, resolveContextWindow } from './context';
@@ -95,6 +97,7 @@ export interface GroupBotCursor {
   harnessEpoch: number;
   memoryEpoch?: number;
   memoryDate?: string;
+  workspaceDocDigest?: string;
 }
 
 export interface GroupSession extends Item {
@@ -487,10 +490,23 @@ export function createGroupChats(
       principalPolicy: callerPolicy,
       probes: groupProbes,
     });
-    const workspaceDoc = readWorkspaceInstructions(bot.workspacePath);
+    const liveWorkspaceDoc = readWorkspaceInstructions(bot.workspacePath);
+    const nowMs = run.createdAt || Date.now();
+    const frozenWorkspaceDoc = resolveFrozenWorkspaceInstructions({
+      store,
+      scopeKind: 'group_chat',
+      botId: bot.id,
+      sessionId: groupSessionId,
+      compactionKey: String(cursor.harnessEpoch),
+      sessionMode: 'resume_owned',
+      hasWatermark: cursor.lastDeliveredSeq > 0,
+      watermarkDigest: cursor.workspaceDocDigest,
+      liveDoc: liveWorkspaceDoc,
+      nowMs,
+    });
+    const workspaceDoc = frozenWorkspaceDoc.frozenDoc;
 
     // Memory isolation: only owner runs may read this BOT's own essential memory.
-    const nowMs = run.createdAt || Date.now();
     const localToday = localDateString(nowMs);
     const activeSelection = run.request.modelOverride ?? bot.selection;
     const windowTokens = resolveContextWindow(store, activeSelection);
@@ -595,7 +611,7 @@ export function createGroupChats(
     }
 
     const transcriptLines = windowed.map((m) => formatGroupTranscriptJsonlRow(m));
-    const userSections: string[] = [];
+    const turnContextSections: TurnContextSection[] = [];
     if (frozenGroupMemory && cursor.lastDeliveredSeq > 0) {
       const memDelta = computeMemoryTurnDelta({
         store,
@@ -611,10 +627,14 @@ export function createGroupChats(
         profileAllowed: false,
       });
       if (memDelta.lines.length > 0) {
-        userSections.push(`<turn-context>\n${memDelta.lines.join('\n')}\n</turn-context>`);
+        turnContextSections.push({ kind: 'memory_delta', lines: memDelta.lines });
       }
       touchMemorySnapshotDelta(store, frozenGroupMemory.snapshot, memDelta.deltaCount, nowMs);
     }
+    if (frozenWorkspaceDoc.deltaLines.length > 0) {
+      turnContextSections.push({ kind: 'workspace_instructions_delta', lines: frozenWorkspaceDoc.deltaLines });
+    }
+    const userSections: string[] = [];
     if (transcriptLines.length > 0) {
       const label =
         cursor.lastDeliveredSeq > 0
@@ -637,7 +657,7 @@ export function createGroupChats(
     }
     userSections.push(`Latest request to respond to:\n${cleanInstruction}`);
 
-    let current = userSections.join('\n\n');
+    let current = prependTurnContext(userSections.join('\n\n'), renderTurnContextBlock(turnContextSections));
     const attachmentIds = run.request.inputRefs ?? [];
     const resolvedAttachments =
       attachments && attachmentIds.length > 0
@@ -652,11 +672,86 @@ export function createGroupChats(
       ? [{ type: 'text', text: current }, ...resolvedAttachments.parts]
       : undefined;
 
+    // Build deterministic turn-framed historical replay (`messages[1..-2]`) for stateless direct-API
+    // runtimes (e.g. `pi`) and cold/rotated handoffs while preserving `messages[last]` as the exact
+    // incremental delta consumed by stateful CLI harnesses on `resumed` turns.
+    const historyTurns: Array<{ role: 'user' | 'assistant'; content: string }> = [];
+    if (cursor.lastDeliveredSeq > 0) {
+      const firstDeltaSeq = deltaMessages[0]?.seq;
+      const eligibleHistory: GroupMessage[] = [];
+      for (const msg of allMessages) {
+        if (msg.hiddenNoReply) continue;
+        if (groupRoundId && msg.roundId === groupRoundId && msg.sender.kind === 'bot' && msg.sender.botId !== bot.id) {
+          continue;
+        }
+        if (callerPolicy && !isOwnerPolicy(callerPolicy) && msg.sender.kind === 'bot' && msg.sender.botId) {
+          if (!visibleMemberBots.some((b) => b.id === msg.sender.botId)) continue;
+        }
+        const isOwnPriorReply =
+          msg.sender.kind === 'bot' &&
+          msg.sender.botId === bot.id &&
+          (!groupRoundId || msg.roundId !== groupRoundId) &&
+          (firstDeltaSeq === undefined || msg.seq < firstDeltaSeq);
+        if (msg.seq <= cursor.lastDeliveredSeq || isOwnPriorReply) {
+          eligibleHistory.push(msg);
+        }
+      }
+
+      const rawTurns: Array<{ role: 'user' | 'assistant'; content: string }> = [];
+      let pendingOthers: GroupMessage[] = [];
+      const flushOthers = () => {
+        if (pendingOthers.length === 0) return;
+        const block = `<group_transcript>\n${pendingOthers.map((row) => formatGroupTranscriptJsonlRow(row)).join('\n')}\n</group_transcript>`;
+        const prev = rawTurns[rawTurns.length - 1];
+        if (prev && prev.role === 'user') {
+          prev.content = `${prev.content}\n\n${block}`;
+        } else {
+          rawTurns.push({ role: 'user', content: block });
+        }
+        pendingOthers = [];
+      };
+
+      for (const msg of eligibleHistory) {
+        if (msg.sender.kind === 'bot' && msg.sender.botId === bot.id) {
+          flushOthers();
+          const prev = rawTurns[rawTurns.length - 1];
+          if (prev && prev.role === 'assistant') {
+            prev.content = `${prev.content}\n\n${msg.text}`;
+          } else {
+            rawTurns.push({ role: 'assistant', content: msg.text });
+          }
+        } else {
+          pendingOthers.push(msg);
+        }
+      }
+      flushOthers();
+
+      // Maintain strict user/assistant alternation ahead of the trailing incremental `user` turn.
+      if (rawTurns.length > 0 && rawTurns[rawTurns.length - 1]!.role === 'user') {
+        rawTurns.push({ role: 'assistant', content: 'NO_REPLY' });
+      }
+
+      const fixedTokens = estimateTokens(renderedSystem) + estimateTokens(current);
+      const usableHistoryTokens = Math.max(2_000, Math.floor(windowTokens * 0.8) - fixedTokens);
+      let remainingHistoryTokens = usableHistoryTokens;
+      for (let i = rawTurns.length - 1; i >= 0; i -= 1) {
+        const turn = rawTurns[i]!;
+        const cost = estimateTokens(turn.content);
+        if (cost > remainingHistoryTokens && historyTurns.length > 0) break;
+        remainingHistoryTokens -= cost;
+        historyTurns.unshift(turn);
+      }
+      while (historyTurns.length > 0 && historyTurns[0]!.role !== 'user') {
+        historyTurns.shift();
+      }
+    }
+
     const sessionRef = `group:${groupSessionId}:${cursor.harnessEpoch}`;
 
     return {
       messages: [
         { role: 'system', content: renderedSystem },
+        ...historyTurns,
         { role: 'user', content: current, ...(currentParts ? { parts: currentParts } : {}) },
       ],
       systemSegments,
@@ -682,14 +777,25 @@ export function createGroupChats(
         triggerMessageId,
         nextCursorSeq,
         ...(memoryAllowed ? { memoryEpoch: remembered.epoch, memoryDate: localToday } : {}),
+        workspaceDocDigest: frozenWorkspaceDoc.currentDigest,
         ...(bot.workspacePath ? { workspacePath: bot.workspacePath } : {}),
+        ...(workspaceDoc
+          ? {
+              workspaceDocMeta: {
+                fileName: workspaceDoc.fileName,
+                ...(workspaceDoc.realPath ? { realPath: workspaceDoc.realPath } : {}),
+              },
+            }
+          : {}),
         permissionPolicy: bot.permissionPolicy ?? 'workspace_auto',
         allowShell: bot.allowShell !== false,
         computerUseEnabled: groupCapabilitySnapshot.byId.computer_use?.ready === true,
         capabilityFingerprint: groupCapabilitySnapshot.fingerprint,
         ...(nonOwnerRun ? { nonOwner: true } : {}),
         ...(groupProbes?.dataRoot ? { dataRoot: groupProbes.dataRoot } : {}),
-        estimatedTokens: estimateTokens(renderedSystem + current),
+        estimatedTokens:
+          estimateTokens(renderedSystem + current) +
+          historyTurns.reduce((sum, turn) => sum + estimateTokens(turn.content), 0),
         routingReason: run.request.input?.routingReason,
         allowWebSearch: true,
         ...(resolvedAttachments.hasImages ? { hasImages: true } : {}),
@@ -780,6 +886,9 @@ export function createGroupChats(
               ? { memoryEpoch: prepared.metadata.memoryEpoch }
               : {}),
             ...(typeof prepared?.metadata?.memoryDate === 'string' ? { memoryDate: prepared.metadata.memoryDate } : {}),
+            ...(typeof prepared?.metadata?.workspaceDocDigest === 'string'
+              ? { workspaceDocDigest: prepared.metadata.workspaceDocDigest }
+              : {}),
           },
         },
       });
