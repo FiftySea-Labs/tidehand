@@ -35,7 +35,7 @@ for (const file of sourceFiles) {
   for (const m of src.matchAll(/testID=\{`([^`$]+)\$\{[^}]+\}`\}/g)) {
     dynamicPrefixes.push(m[1]);
   }
-  for (const m of src.matchAll(/`\$\{[^}]+\}(\.[A-Za-z0-9_.-]+)`/g)) {
+  for (const m of src.matchAll(/testID=\{[^}]*`\$\{[^}]+\}(\.[A-Za-z0-9_.-]+)`/g)) {
     dynamicSuffixes.add(m[1]);
   }
 }

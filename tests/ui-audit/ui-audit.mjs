@@ -24,7 +24,7 @@ const RAW_I18N_KEY_RE =
 
 const ROUTE_READY = {
   '#/bots/bot-1': { selector: '[role="textbox"]', text: 'Release Assistant' },
-  '#/flows/flow-1': { text: 'Nightly Regression Check' },
+  '#/flows/flow-1': { text: 'Collect status' },
   '#/inbox': { selector: '.uinbox-title-group' },
   '#/settings/general': { selector: '.settings-nav' },
   '#/settings/appearance': { selector: '.appearance-settings' },

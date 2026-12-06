@@ -40,6 +40,7 @@
     "test:ui": "vitest run --config vitest.renderer.config.mts",
     "test:ui:audit": "node tests/ui-audit/ui-audit.mjs",
     "test:e2e:desktop": "node tests/e2e/desktop-golden-paths.e2e.mjs",
+    "test:e2e:mobile:local": "npm --prefix apps/mobile run test:maestro:local",
     "test:mobile": "npm --prefix apps/mobile run typecheck && npm --prefix apps/mobile test && npm --prefix apps/mobile run test:maestro:lint",
     "test:workers": "node scripts/run-worker-tests.mjs",
     "test:all": "pnpm test && pnpm test:ui && pnpm test:mobile && pnpm test:workers"
