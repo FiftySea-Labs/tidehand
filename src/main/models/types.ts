@@ -263,7 +263,8 @@ export function isContextOverflowErrorMessage(raw?: string): boolean {
   return (
     typeof raw === 'string' &&
     raw.length > 0 &&
-    (CONTEXT_OVERFLOW_RE.test(raw) || /上下文(?:长度)?超出|超出(?:最大)?上下文/u.test(raw))
+    (CONTEXT_OVERFLOW_RE.test(raw) ||
+      /\u4e0a\u4e0b\u6587(?:\u957f\u5ea6)?\u8d85\u51fa|\u8d85\u51fa(?:\u6700\u5927)?\u4e0a\u4e0b\u6587/u.test(raw))
   );
 }
 
