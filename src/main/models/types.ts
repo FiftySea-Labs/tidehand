@@ -1,7 +1,16 @@
 import type { ModelProtocol } from '../../shared/provider-presets';
 import type { ModelPrice, RouteQuota, RouteStrategy, RouteWindow } from '../../shared/model-routing';
 import { HostError } from '../../shared/host';
-import type { AttachmentMeta, Data, Execution, Item, PromptMessage, ToolDefinition, UiBlock } from '../../shared/host';
+import type {
+  AttachmentMeta,
+  Data,
+  Execution,
+  Item,
+  PromptMessage,
+  SystemSegments,
+  ToolDefinition,
+  UiBlock,
+} from '../../shared/host';
 import type { ToolExecutionProfile } from './execution-profile';
 
 export type Kind = 'codex' | 'pi' | 'opencode' | 'claude' | 'antigravity' | 'acp-plugin';
@@ -154,6 +163,7 @@ export type RuntimeInput = {
   probe?: boolean;
   strictPermissionGate?: boolean;
   messages: PromptMessage[];
+  systemSegments?: SystemSegments;
   tools: ToolDefinition[];
   sessionMode: Execution['prepared']['sessionMode'];
   promptCacheKey?: string;

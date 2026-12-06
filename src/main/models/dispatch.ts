@@ -7,8 +7,10 @@ import {
   type Item,
   type PreparedRun,
   type PromptMessage,
+  type Run,
   type Store,
   type SwitchOffer,
+  type SystemSegments,
 } from '../../shared/host';
 import { routeStrategy } from '../../shared/model-routing';
 import { isUnattendedFailClosedRun } from '../domains/trusted-policy';
@@ -33,7 +35,8 @@ import {
 import { credentialsFor, defaultSelection, readCrossProviderHandoffPolicy } from './settings';
 import { computeSwitchOffer } from './switch-offer';
 import { INLINE_SECRET_RE } from '../policy/redact';
-import { applyNoUiToolsFallback } from '../domains/rich-output-prompt';
+import { appendSystemBlocks, promptBlock, renderSystemSegments } from '../context/segments';
+import { applyNoUiToolsFallback, HARNESS_NO_UI_TOOLS_FALLBACK_NOTE } from '../domains/rich-output-prompt';
 import { filterRedundantHostTools, isNonOwnerChannelOrigin, resolveExecutionProfile } from './execution-profile';
 import { hasNativeRuntimeWebSearch } from './web-search-native';
 import {
@@ -99,6 +102,57 @@ function redactHandoffText(raw: string): string {
 
 function digest(value: unknown): string {
   return createHash('sha256').update(JSON.stringify(value)).digest('hex');
+}
+
+/**
+ * Ensures `RuntimeInput.systemSegments` stays strictly synchronized with the actual
+ * system message sent in `messages` (returning `undefined` whenever handoff or another
+ * rewrite replaced the primary system prompt, and appending any no-UI fallback note
+ * to the volatile tier so cacheable prefixes remain intact).
+ */
+export function resolveRuntimeSystemSegments(
+  prepared: PreparedRun,
+  messages: readonly PromptMessage[],
+): SystemSegments | undefined {
+  if (!prepared.systemSegments) return undefined;
+  const systemMessages = messages.filter((item) => item.role === 'system');
+  if (systemMessages.length !== 1) return undefined;
+  const rendered = renderSystemSegments(prepared.systemSegments);
+  const actual = systemMessages[0]!.content;
+  if (actual === rendered) return prepared.systemSegments;
+  if (actual === `${rendered}\n\n${HARNESS_NO_UI_TOOLS_FALLBACK_NOTE}`) {
+    return appendSystemBlocks(prepared.systemSegments, 'volatile', [
+      promptBlock('dispatch:no_ui_tools', 'runtime_state', HARNESS_NO_UI_TOOLS_FALLBACK_NOTE),
+    ]);
+  }
+  return undefined;
+}
+
+/**
+ * Derives an opaque, <=64-char prompt cache routing key:
+ * - Owned BOT / Group sessions reuse `th_<sessionDigest>` across turns.
+ * - Flow runs derive a deterministic key per `(flowId, definitionVersion, capabilityFingerprint)`
+ *   so DAG nodes within a run and consecutive runs share the same cacheable prefix routing affinity,
+ *   while boolean `condition` sub-prompts receive a separate key to avoid prefix collisions.
+ */
+export function resolvePromptCacheKey(
+  run: Run,
+  prepared: PreparedRun,
+  sessionId: string | undefined,
+): string | undefined {
+  if (sessionId) return `th_${sessionId.slice(0, 32)}`;
+  if (run.request.executor.kind === 'flow') {
+    const flowId = typeof prepared.metadata?.flowId === 'string' ? prepared.metadata.flowId : run.request.executor.id;
+    const defVersion =
+      typeof prepared.metadata?.definitionVersion === 'number' ? prepared.metadata.definitionVersion : 0;
+    if (prepared.metadata?.dagStepKind === 'condition') {
+      return `th_fcond_${digest([flowId, defVersion]).slice(0, 28)}`;
+    }
+    const capFp =
+      typeof prepared.metadata?.capabilityFingerprint === 'string' ? prepared.metadata.capabilityFingerprint : '';
+    return `th_flow_${digest([flowId, defVersion, capFp]).slice(0, 28)}`;
+  }
+  return undefined;
 }
 export async function dispatch(
   store: Store,
@@ -446,6 +500,8 @@ export async function dispatch(
           ? historySince(historyFloor)
           : prepared.messages;
     const messages = applyNoUiToolsFallback(baseMessages, prepared.tools, tools);
+    const runtimeSystemSegments = resolveRuntimeSystemSegments(prepared, messages);
+    const promptCacheKey = resolvePromptCacheKey(run, prepared, sessionId);
     // Resolve reasoning effort in strict priority:
     // task selection -> candidate override -> route effort -> persisted session effort (cold resume cache stability) -> model default.
     const persistedEffort = wantOwned ? preferred?.effort : undefined;
@@ -553,9 +609,10 @@ export async function dispatch(
             ? () => credentialsFor(secrets, connection, oauth, { chatGptSiwc, forceRefresh: true })
             : undefined,
         messages,
+        ...(runtimeSystemSegments ? { systemSegments: runtimeSystemSegments } : {}),
         tools,
         handle: wantOwned ? preferred.handle : undefined,
-        ...(sessionId ? { promptCacheKey: `th_${sessionId.slice(0, 32)}` } : {}),
+        ...(promptCacheKey ? { promptCacheKey } : {}),
         sessionMode: wantOwned ? 'resume_owned' : isOwned ? 'new_owned' : 'new_ephemeral',
         signal: effectiveSignal,
         sent() {

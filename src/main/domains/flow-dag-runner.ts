@@ -338,6 +338,7 @@ async function executeStepNode(params: {
 
     const subPrepared: PreparedRun = {
       ...execution.prepared,
+      systemSegments: undefined,
       messages: [
         {
           role: 'system',
@@ -347,6 +348,12 @@ async function executeStepNode(params: {
         { role: 'user', content: rulePrompt },
       ],
       tools: [],
+      metadata: {
+        ...execution.prepared.metadata,
+        dagStepKind: 'condition',
+        activeDagStepId: step.id,
+        activeDagIteration: iteration,
+      },
     };
     const subExec = makeSubExecution(execution, subPrepared);
     const res = await executeModelStep(subExec);

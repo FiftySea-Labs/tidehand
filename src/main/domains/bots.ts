@@ -2341,7 +2341,7 @@ export function createBots(
     const fixedTokens = estimateTokens(renderSystemSegments(systemSegments)) + estimateTokens(current);
     const selectedHistory = selectHistoryWithinBudget(prior, compaction, windowTokens, fixedTokens, maxMessages);
     if (selectedHistory.summary) {
-      systemSegments = appendSystemBlocks(systemSegments, 'volatile', [
+      systemSegments = appendSystemBlocks(systemSegments, 'context', [
         promptBlock('bot:compaction_summary', 'compaction_summary', selectedHistory.summary),
       ]);
     }

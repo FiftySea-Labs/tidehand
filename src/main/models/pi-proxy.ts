@@ -11,6 +11,11 @@ import { createLogger, getLogContext } from '../diagnostics/logger';
 import { redactText } from '../diagnostics/redact';
 import { normalizeAnthropicUsage, normalizeOpenAiUsage } from '../usage/normalize';
 import {
+  applyAnthropicPromptCaching,
+  buildAnthropicSystemBlocks,
+  stripAnthropicCacheControl,
+} from './anthropic-prompt-cache';
+import {
   classifyChatGptUpstreamError,
   createChatGptSseUnwrapper,
   normalizeChatGptResponsesRequest,
@@ -829,7 +834,10 @@ export async function piProxy(input: RuntimeInput, options: PiProxyOptions = {})
         input.allowWebSearch === true && exposedTools.length === 0
           ? resolveNativeApiWebSearchTool(input.connection, protocol)
           : undefined;
-      const injectedAnthropicCacheControl = protocol === 'anthropic-messages' && Boolean(systemText) && !input.probe;
+      const anthropicSystem =
+        protocol === 'anthropic-messages'
+          ? buildAnthropicSystemBlocks({ systemSegments: input.systemSegments, systemText })
+          : undefined;
       const injectedResponsesCacheKey = protocol === 'openai-responses' && Boolean(promptCacheKey);
       const nativePayloadFallbackBase: Data =
         protocol === 'anthropic-messages'
@@ -861,24 +869,32 @@ export async function piProxy(input: RuntimeInput, options: PiProxyOptions = {})
                   }
                 : {}),
             };
-      const nativePayloadBase: Data =
-        protocol === 'anthropic-messages'
+      let nativePayload: Data;
+      let injectedAnthropicCacheControl = false;
+      if (protocol === 'anthropic-messages') {
+        const anthropicBase: Data = {
+          ...nativePayloadFallbackBase,
+          system: anthropicSystem?.blocks ?? (systemText || undefined),
+          ...(nativeSearchTool ? { tools: [nativeSearchTool] } : {}),
+        };
+        const cached = applyAnthropicPromptCaching(anthropicBase, {
+          enabled: !input.probe,
+          cacheableSystemBlockIndex: anthropicSystem?.cacheableBlockIndex,
+        });
+        nativePayload = cached.payload;
+        injectedAnthropicCacheControl = cached.breakpointsApplied > 0;
+      } else {
+        const responsesBase: Data = {
+          ...nativePayloadFallbackBase,
+          ...(injectedResponsesCacheKey ? { prompt_cache_key: promptCacheKey } : {}),
+        };
+        nativePayload = nativeSearchTool
           ? {
-              ...nativePayloadFallbackBase,
-              system: injectedAnthropicCacheControl
-                ? [{ type: 'text', text: systemText, cache_control: { type: 'ephemeral' } }]
-                : systemText || undefined,
+              ...responsesBase,
+              tools: [...(Array.isArray(responsesBase.tools) ? responsesBase.tools : []), nativeSearchTool],
             }
-          : {
-              ...nativePayloadFallbackBase,
-              ...(injectedResponsesCacheKey ? { prompt_cache_key: promptCacheKey } : {}),
-            };
-      const nativePayload: Data = nativeSearchTool
-        ? {
-            ...nativePayloadBase,
-            tools: [...(Array.isArray(nativePayloadBase.tools) ? nativePayloadBase.tools : []), nativeSearchTool],
-          }
-        : nativePayloadBase;
+          : responsesBase;
+      }
       const path = protocol === 'anthropic-messages' && destination.endsWith('/v1') ? 'messages' : actionPath;
 
       let outboundBody: string;
@@ -896,6 +912,7 @@ export async function piProxy(input: RuntimeInput, options: PiProxyOptions = {})
           model: content.model,
           input: siwcInput,
           instructions: undefined,
+          ...(promptCacheKey ? { prompt_cache_key: promptCacheKey } : {}),
           ...(exposedTools.length > 0
             ? { tools: [...exposedTools, ...(nativeSearchTool ? [nativeSearchTool] : [])] }
             : nativeSearchTool
@@ -950,9 +967,31 @@ export async function piProxy(input: RuntimeInput, options: PiProxyOptions = {})
           protocol,
         });
       } else if (
-        protocol !== 'openai-chat' &&
+        protocol === 'anthropic-messages' &&
+        (injectedAnthropicCacheControl || nativeSearchTool) &&
+        upstream.status === 400
+      ) {
+        if (injectedAnthropicCacheControl) {
+          void upstream.body?.cancel();
+          const withoutCache = stripAnthropicCacheControl(nativePayload);
+          upstream = await endpoint(destination, path, activeCredentials, {
+            body: JSON.stringify(withoutCache),
+            signal: upstreamSignal,
+            protocol,
+          });
+        }
+        if (upstream.status === 400 && (nativeSearchTool || Array.isArray(nativePayload.system))) {
+          void upstream.body?.cancel();
+          upstream = await endpoint(destination, path, activeCredentials, {
+            body: JSON.stringify(nativePayloadFallbackBase),
+            signal: upstreamSignal,
+            protocol,
+          });
+        }
+      } else if (
+        protocol === 'openai-responses' &&
         !isChatGptSiwc &&
-        (nativeSearchTool || injectedAnthropicCacheControl || injectedResponsesCacheKey) &&
+        (nativeSearchTool || injectedResponsesCacheKey) &&
         upstream.status === 400
       ) {
         void upstream.body?.cancel();

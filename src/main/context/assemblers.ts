@@ -131,8 +131,9 @@ export function formatCapabilityTurnDelta(
 /**
  * Assembles the BOT system prompt in three cache-aware tiers:
  * 1. Stable tier: identity -> core host anchor -> signal-gated capability blocks
- * 2. Context tier: Plan Mode, workspace & policy, roster, handoffs, delegations
- * 3. Volatile tier: runtime state snapshot, user profile & frozen memory (compaction summary appends here)
+ * 2. Context tier: Plan Mode, workspace & policy, roster, handoffs, delegations,
+ *    plus session-frozen user profile & memory (skills and compaction summary append here)
+ * 3. Volatile tier: per-turn/drifting runtime state snapshot
  */
 export function assembleBotSystemContext(input: AssembleBotSystemContextInput): AssembledSystemContext {
   const { snapshot, trigger } = input;
@@ -253,17 +254,18 @@ export function assembleBotSystemContext(input: AssembleBotSystemContextInput): 
     );
   }
 
+  if (input.userProfileText) {
+    context.push(promptBlock('bot:user_profile', 'user_profile', `Global user profile:\n${input.userProfileText}`));
+  }
+  if (input.memoryAllowed && input.frozenMemoryBlock) {
+    context.push(promptBlock('bot:memory', 'memory', input.frozenMemoryBlock));
+  }
+
   const volatile: Array<PromptSegmentBlock | undefined> = [];
   if (trigger !== 'follow_up') {
     formatCompactRuntimeStateLines(snapshot).forEach((line, index) => {
       volatile.push(promptBlock(`bot:runtime_state:${index}`, 'runtime_state', line));
     });
-  }
-  if (input.userProfileText) {
-    volatile.push(promptBlock('bot:user_profile', 'user_profile', `Global user profile:\n${input.userProfileText}`));
-  }
-  if (input.memoryAllowed && input.frozenMemoryBlock) {
-    volatile.push(promptBlock('bot:memory', 'memory', input.frozenMemoryBlock));
   }
 
   return finalizeAssembled(createSystemSegments({ stable, context, volatile }));
@@ -434,9 +436,12 @@ export function assembleGroupSystemContext(input: AssembleGroupSystemContextInpu
     );
   }
 
+  if (input.frozenMemoryBlock) {
+    context.push(promptBlock('group:memory', 'memory', input.frozenMemoryBlock));
+  }
+
   const volatile: Array<PromptSegmentBlock | undefined> = [
     ...runtimeStateLines.map((line, index) => promptBlock(`group:runtime_state:${index}`, 'runtime_state', line)),
-    ...(input.frozenMemoryBlock ? [promptBlock('group:memory', 'memory', input.frozenMemoryBlock)] : []),
   ];
 
   return finalizeAssembled(createSystemSegments({ stable, context, volatile }));
