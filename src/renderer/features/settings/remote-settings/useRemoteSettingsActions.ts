@@ -1,0 +1,652 @@
+import QRCode from 'qrcode';
+import type { Accessor, Setter } from 'solid-js';
+import type { createHostAction } from '../../../app/host';
+import { invoke, refreshHostViews } from '../../../app/host';
+import type { PrincipalAclPolicyView, PrincipalSavePayload } from '../PrincipalAclDrawer';
+import {
+  applyPreviewDecidePairing,
+  applyPreviewSaveDeviceAcl,
+  buildPairingDecisionPayload,
+  parseCustomDirectEndpoints,
+} from './preview-mutations';
+import {
+  OFFICIAL_RELAY_URLS,
+  type ActiveQrModal,
+  type PairingRoleDraft,
+  type PushDeliveryMode,
+  type PushNotificationLevel,
+  type RelayEnvironment,
+  type RelayMode,
+  type RelayProxyMode,
+  type RemoteDesktopState,
+  type RemoteDeviceView,
+} from './types';
+
+export interface FeedbackState {
+  ok: boolean;
+  text: string;
+}
+
+export interface RemoteSettingsActionDeps {
+  desktop: () => boolean | undefined;
+  t: (key: string, params?: Record<string, string | number>) => string;
+  state: Accessor<RemoteDesktopState | undefined>;
+  action: ReturnType<typeof createHostAction>;
+  setPreviewState: Setter<RemoteDesktopState>;
+  hostNameDraft: Accessor<string>;
+  setHostNameDirty: Setter<boolean>;
+  setRelayModeDraft: Setter<RelayMode | undefined>;
+  customRelayDraft: Accessor<string>;
+  customDirectDraft: Accessor<string>;
+  setCustomDirectDirty: Setter<boolean>;
+  setDirectFeedback: Setter<FeedbackState | undefined>;
+  setProbeFeedback: Setter<FeedbackState | undefined>;
+  setEnvProbeFeedback: Setter<FeedbackState | undefined>;
+  setTestPushFeedback: Setter<FeedbackState | undefined>;
+  qrModal: Accessor<ActiveQrModal | undefined>;
+  setQrModal: Setter<ActiveQrModal | undefined>;
+  setCopiedLink: Setter<boolean>;
+  modalPendingPairing: Accessor<unknown>;
+  getPairingDraft: (requestId: string) => PairingRoleDraft;
+  renameDraft: Accessor<string>;
+  setRenamingId: Setter<string | undefined>;
+  setConfirmRevokeId: Setter<string | undefined>;
+}
+
+export function createRemoteSettingsActions(deps: RemoteSettingsActionDeps) {
+  const {
+    desktop,
+    t,
+    state,
+    action,
+    setPreviewState,
+    hostNameDraft,
+    setHostNameDirty,
+    setRelayModeDraft,
+    customRelayDraft,
+    customDirectDraft,
+    setCustomDirectDirty,
+    setDirectFeedback,
+    setProbeFeedback,
+    setEnvProbeFeedback,
+    setTestPushFeedback,
+    qrModal,
+    setQrModal,
+    setCopiedLink,
+    modalPendingPairing,
+    getPairingDraft,
+    renameDraft,
+    setRenamingId,
+    setConfirmRevokeId,
+  } = deps;
+
+  async function toggleEnabled(enabled: boolean) {
+    if (!desktop()) {
+      setPreviewState((prev) => ({
+        ...prev,
+        settings: { ...prev.settings, enabled },
+        lan: { ...prev.lan, listening: enabled },
+        relay: { ...prev.relay, status: enabled ? 'online' : 'stopped' },
+        activeConnections: enabled ? prev.activeConnections : [],
+        keepAwakeActive: enabled && prev.settings.keepAwakeWhileConnected && prev.activeConnections.length > 0,
+      }));
+      return;
+    }
+    const version = state()?.settings.version;
+    await action.execute(
+      () => invoke('remote.setEnabled', { enabled, ...(version !== undefined ? { expectedVersion: version } : {}) }),
+      () => refreshHostViews(),
+    );
+  }
+
+  async function toggleKeepAwake(enabled: boolean) {
+    if (!desktop()) {
+      setPreviewState((prev) => ({
+        ...prev,
+        settings: { ...prev.settings, keepAwakeWhileConnected: enabled },
+        keepAwakeActive: enabled && prev.settings.enabled && prev.activeConnections.length > 0,
+      }));
+      return;
+    }
+    const version = state()?.settings.version;
+    await action.execute(
+      () => invoke('remote.setKeepAwake', { enabled, ...(version !== undefined ? { expectedVersion: version } : {}) }),
+      () => refreshHostViews(),
+    );
+  }
+
+  async function changeRelayMode(relayMode: RelayMode, explicitUrl?: string) {
+    setRelayModeDraft(relayMode);
+    setProbeFeedback(undefined);
+    const customUrl = (explicitUrl ?? customRelayDraft()).trim();
+    if (!desktop()) {
+      setPreviewState((prev) => ({
+        ...prev,
+        settings: {
+          ...prev.settings,
+          relayMode,
+          ...(relayMode === 'custom' && customUrl ? { customRelayUrl: customUrl } : {}),
+        },
+        relay: {
+          ...prev.relay,
+          mode: relayMode,
+          url: relayMode === 'custom' && customUrl ? customUrl : prev.relay.url,
+          status: relayMode === 'lan_only' ? 'stopped' : prev.settings.enabled ? 'online' : 'stopped',
+        },
+      }));
+      return;
+    }
+    if (relayMode === 'custom' && !customUrl) return;
+    const version = state()?.settings.version;
+    await action.execute(
+      () =>
+        invoke('remote.setRelayMode', {
+          relayMode,
+          ...(relayMode === 'custom' ? { customRelayUrl: customUrl } : {}),
+          ...(version !== undefined ? { expectedVersion: version } : {}),
+        }),
+      () => {
+        setRelayModeDraft(undefined);
+        refreshHostViews();
+      },
+    );
+  }
+
+  async function changeRelayProxyMode(relayProxyMode: RelayProxyMode) {
+    if (!desktop()) {
+      setPreviewState((prev) => ({
+        ...prev,
+        settings: { ...prev.settings, relayProxyMode },
+        relay: { ...prev.relay, proxyMode: relayProxyMode },
+      }));
+      return;
+    }
+    const version = state()?.settings.version;
+    await action.execute(
+      () =>
+        invoke('remote.setRelayProxyMode', {
+          relayProxyMode,
+          ...(version !== undefined ? { expectedVersion: version } : {}),
+        }),
+      () => refreshHostViews(),
+    );
+  }
+
+  async function changePushNotificationLevel(nextLevel: PushNotificationLevel) {
+    if (!desktop()) {
+      setPreviewState((prev) => ({
+        ...prev,
+        settings: { ...prev.settings, pushNotificationLevel: nextLevel },
+      }));
+      return;
+    }
+    const version = state()?.settings.version;
+    await action.execute(
+      () =>
+        invoke('remote.setPushNotificationLevel', {
+          pushNotificationLevel: nextLevel,
+          ...(version !== undefined ? { expectedVersion: version } : {}),
+        }),
+      () => refreshHostViews(),
+    );
+  }
+
+  async function sendTestMobilePush() {
+    setTestPushFeedback(undefined);
+    if (!desktop()) {
+      setTestPushFeedback({
+        ok: true,
+        text: t('desktop.settingsRemote.previewModeTestPushSimulated'),
+      });
+      return;
+    }
+    await action.execute(async () => {
+      const res = await invoke<{
+        attempted: number;
+        sent: number;
+        forwarded: number;
+        results: Array<{
+          deviceId: string;
+          platform: string;
+          ok: boolean;
+          forwarded: boolean;
+          outcome?: string;
+          error?: string;
+        }>;
+      }>('remote.testPush', {});
+      if (res.attempted === 0) {
+        setTestPushFeedback({
+          ok: false,
+          text: t('desktop.settingsRemote.noMobileDeviceHasRegistered'),
+        });
+      } else if (res.forwarded > 0) {
+        setTestPushFeedback({
+          ok: true,
+          text: t('desktop.settingsRemote.testPushForwardedToDevice', {
+            forwarded: res.forwarded,
+            attempted: res.attempted,
+          }),
+        });
+      } else {
+        const first = res.results[0];
+        const reason = first?.error || first?.outcome || 'not_forwarded';
+        setTestPushFeedback({
+          ok: false,
+          text: t('desktop.settingsRemote.pushGatewayDidNotForward', { reason }),
+        });
+      }
+      return res;
+    });
+  }
+
+  async function toggleCustomBlindPush(enabled: boolean) {
+    const nextMode: PushDeliveryMode = enabled ? 'auto' : 'disabled';
+    if (!desktop()) {
+      setPreviewState((prev) => ({
+        ...prev,
+        settings: { ...prev.settings, pushDeliveryMode: nextMode },
+      }));
+      return;
+    }
+    const version = state()?.settings.version;
+    await action.execute(
+      () =>
+        invoke('remote.setPushDeliveryMode', {
+          pushDeliveryMode: nextMode,
+          ...(version !== undefined ? { expectedVersion: version } : {}),
+        }),
+      () => refreshHostViews(),
+    );
+  }
+
+  async function toggleOverlayDirect(enabled: boolean) {
+    setDirectFeedback(undefined);
+    if (!desktop()) {
+      setPreviewState((prev) => ({
+        ...prev,
+        settings: { ...prev.settings, allowOverlayDirect: enabled },
+        overlay: {
+          enabled,
+          tailscaleDetected: prev.overlay?.tailscaleDetected ?? false,
+          tailscaleDnsName: prev.overlay?.tailscaleDnsName,
+          endpoints: enabled ? (prev.overlay?.customEndpoints ?? []) : [],
+          customEndpoints: prev.overlay?.customEndpoints ?? [],
+        },
+      }));
+      return;
+    }
+    const version = state()?.settings.version;
+    await action.execute(
+      () =>
+        invoke('remote.setDirectAccess', {
+          allowOverlayDirect: enabled,
+          ...(version !== undefined ? { expectedVersion: version } : {}),
+        }),
+      () => refreshHostViews(),
+    );
+  }
+
+  async function saveCustomDirectEndpoints() {
+    setDirectFeedback(undefined);
+    const items = parseCustomDirectEndpoints(customDirectDraft());
+    if (!desktop()) {
+      setPreviewState((prev) => ({
+        ...prev,
+        settings: { ...prev.settings, customDirectEndpoints: items },
+        overlay: {
+          enabled: prev.settings.allowOverlayDirect !== false,
+          tailscaleDetected: prev.overlay?.tailscaleDetected ?? false,
+          tailscaleDnsName: prev.overlay?.tailscaleDnsName,
+          endpoints: prev.settings.allowOverlayDirect !== false ? items : [],
+          customEndpoints: items,
+        },
+      }));
+      setCustomDirectDirty(false);
+      setDirectFeedback({ ok: true, text: t('desktop.bots.saved') });
+      return;
+    }
+    const version = state()?.settings.version;
+    try {
+      await invoke('remote.setDirectAccess', {
+        customDirectEndpoints: items,
+        ...(version !== undefined ? { expectedVersion: version } : {}),
+      });
+      setCustomDirectDirty(false);
+      setDirectFeedback({ ok: true, text: t('desktop.settingsRemote.directEndpointsSaved') });
+      refreshHostViews();
+    } catch {
+      setDirectFeedback({
+        ok: false,
+        text: t('desktop.settingsRemote.invalidEndpointFormatUseHost'),
+      });
+    }
+  }
+
+  async function probeCustomRelay() {
+    const url = customRelayDraft().trim();
+    if (!url) return;
+    if (!desktop()) {
+      setProbeFeedback({ ok: true, text: t('desktop.settingsRemote.reachableProtocolV118Ms') });
+      return;
+    }
+    try {
+      const res = await invoke<{
+        ok: boolean;
+        protocolVersion: number;
+        latencyMs: number;
+        upgradeRecommended?: boolean;
+        missingRecommendedCapabilities?: string[];
+      }>('remote.probeRelay', { url });
+      if (res.upgradeRecommended) {
+        const missing = (res.missingRecommendedCapabilities ?? []).join(', ');
+        setProbeFeedback({
+          ok: true,
+          text: t('desktop.settingsRemote.relayUpgradeRecommended', {
+            version: res.protocolVersion ?? '',
+            latencyMs: res.latencyMs ?? 0,
+            detail: missing || t('desktop.settingsRemote.relayOlderBuild'),
+          }),
+        });
+      } else {
+        setProbeFeedback({
+          ok: true,
+          text: t('desktop.settingsRemote.reachableProtocolVMs', {
+            protocolVersion: res.protocolVersion,
+            latencyMs: res.latencyMs,
+          }),
+        });
+      }
+    } catch {
+      setProbeFeedback({
+        ok: false,
+        text: t('desktop.settingsRemote.cannotReachRelayV1Info'),
+      });
+    }
+  }
+
+  async function changeRelayEnv(relayEnv: RelayEnvironment) {
+    setEnvProbeFeedback(undefined);
+    setRelayModeDraft(undefined);
+    if (!desktop()) {
+      setPreviewState((prev) => ({
+        ...prev,
+        settings: { ...prev.settings, relayMode: 'default', relayEnv },
+        relay: {
+          ...prev.relay,
+          mode: 'default',
+          env: relayEnv,
+          url: OFFICIAL_RELAY_URLS[relayEnv],
+          status: prev.settings.enabled ? 'online' : 'stopped',
+        },
+      }));
+      return;
+    }
+    const version = state()?.settings.version;
+    await action.execute(
+      () => invoke('remote.setRelayEnv', { relayEnv, ...(version !== undefined ? { expectedVersion: version } : {}) }),
+      () => refreshHostViews(),
+    );
+  }
+
+  async function probeActiveOfficialEnv(env: RelayEnvironment) {
+    const url = OFFICIAL_RELAY_URLS[env];
+    if (!desktop()) {
+      setEnvProbeFeedback({ ok: true, text: t('desktop.settingsRemote.reachableV124Ms', { url }) });
+      return;
+    }
+    try {
+      const res = await invoke<{ ok: boolean; protocolVersion: number; latencyMs: number }>('remote.probeRelay', {
+        url,
+      });
+      setEnvProbeFeedback({
+        ok: true,
+        text: t('desktop.settingsRemote.reachableVMs', {
+          protocolVersion: res.protocolVersion,
+          latencyMs: res.latencyMs,
+        }),
+      });
+    } catch {
+      setEnvProbeFeedback({
+        ok: false,
+        text: t('desktop.settingsRemote.cannotReachV1Info', { url }),
+      });
+    }
+  }
+
+  async function toggleLocalRelay(enabled: boolean) {
+    if (!desktop()) {
+      setPreviewState((prev) => ({
+        ...prev,
+        relay: {
+          ...prev.relay,
+          localRelay: enabled
+            ? { running: true, port: 49320, httpUrl: 'http://127.0.0.1:49320', wsUrl: 'ws://127.0.0.1:49320/v1/ws' }
+            : { running: false },
+        },
+      }));
+      return;
+    }
+    await action.execute(
+      () => invoke(enabled ? 'remote.startLocalRelay' : 'remote.stopLocalRelay', {}),
+      () => refreshHostViews(),
+    );
+  }
+
+  async function saveHostName() {
+    const trimmed = hostNameDraft().trim();
+    if (!trimmed) return;
+    if (!desktop()) {
+      setPreviewState((prev) => ({
+        ...prev,
+        settings: { ...prev.settings, hostName: trimmed },
+        identity: { ...prev.identity, hostName: trimmed },
+      }));
+      setHostNameDirty(false);
+      return;
+    }
+    const version = state()?.settings.version;
+    await action.execute(
+      () =>
+        invoke('remote.setHostName', {
+          hostName: trimmed,
+          ...(version !== undefined ? { expectedVersion: version } : {}),
+        }),
+      () => {
+        setHostNameDirty(false);
+        refreshHostViews();
+      },
+    );
+  }
+
+  async function openQrPairing() {
+    setCopiedLink(false);
+    const existingPendingIds = (state()?.pendingPairings ?? []).map((p) => p.requestId);
+    const openedAt = Date.now();
+    if (!desktop()) {
+      const pairUri =
+        'tidehand://pair?v=1&h=preview-host-id&pk=preview-pub&r=https%3A%2F%2Frelay.tidehand.app&jc=preview-join&ps=preview-secret&lan=192.168.1.24%3A49218';
+      const qrSvg = await QRCode.toString(pairUri, { type: 'svg', errorCorrectionLevel: 'M', margin: 0 });
+      setQrModal({
+        codeId: 'preview-qr',
+        pairUri,
+        qrSvg,
+        expiresAt: openedAt + 5 * 60 * 1000,
+        openedAt,
+        initialPendingIds: existingPendingIds,
+      });
+      return;
+    }
+    await action.execute(
+      () => invoke<Omit<ActiveQrModal, 'openedAt' | 'initialPendingIds'>>('remote.startPairing', {}),
+      (res) =>
+        setQrModal({
+          ...(res as Omit<ActiveQrModal, 'openedAt' | 'initialPendingIds'>),
+          openedAt,
+          initialPendingIds: existingPendingIds,
+        }),
+    );
+  }
+
+  async function closeQrPairing(skipCancel = false) {
+    const current = qrModal();
+    const hasArrivedRequest = Boolean(modalPendingPairing());
+    setQrModal(undefined);
+    setCopiedLink(false);
+    if (desktop() && current && !skipCancel && !hasArrivedRequest) {
+      await invoke('remote.cancelPairing', { codeId: current.codeId }).catch(() => {});
+    }
+  }
+
+  async function copyPairingLink() {
+    const uri = qrModal()?.pairUri;
+    if (!uri) return;
+    try {
+      await navigator.clipboard.writeText(uri);
+      setCopiedLink(true);
+    } catch {
+      setCopiedLink(false);
+    }
+  }
+
+  async function decidePairing(requestId: string, approve: boolean) {
+    const draft = getPairingDraft(requestId);
+    if (!desktop()) {
+      setPreviewState((prev) => applyPreviewDecidePairing(prev, requestId, approve, draft));
+      return;
+    }
+    const req = state()?.pendingPairings.find((p) => p.requestId === requestId);
+    const payload = buildPairingDecisionPayload(requestId, approve, draft, req?.deviceName);
+    await action.execute(
+      () => invoke('remote.decidePairing', payload),
+      () => refreshHostViews(),
+    );
+  }
+
+  async function saveDeviceAcl(
+    device: RemoteDeviceView,
+    params: { assignPrincipalId?: string; savePrincipal?: PrincipalSavePayload },
+  ) {
+    if (!desktop()) {
+      setPreviewState((prev) => applyPreviewSaveDeviceAcl(prev, device, params));
+      return;
+    }
+    await action.execute(
+      async () => {
+        let targetPrincipalId = params.assignPrincipalId;
+        if (params.savePrincipal) {
+          const saved = await invoke<PrincipalAclPolicyView>(
+            'remote.savePrincipal',
+            params.savePrincipal as unknown as Record<string, unknown>,
+          );
+          targetPrincipalId = saved.id;
+        }
+        if (targetPrincipalId && targetPrincipalId !== device.principalId) {
+          await invoke('remote.assignDevicePrincipal', {
+            deviceId: device.id,
+            principalId: targetPrincipalId,
+            expectedVersion: device.version,
+          });
+        }
+      },
+      () => refreshHostViews(),
+    );
+  }
+
+  async function commitRename(device: RemoteDeviceView) {
+    const nextName = renameDraft().trim();
+    if (!nextName) return;
+    if (!desktop()) {
+      setPreviewState((prev) => ({
+        ...prev,
+        devices: prev.devices.map((d) => (d.id === device.id ? { ...d, name: nextName } : d)),
+      }));
+      setRenamingId(undefined);
+      return;
+    }
+    await action.execute(
+      () => invoke('remote.renameDevice', { deviceId: device.id, name: nextName, expectedVersion: device.version }),
+      () => {
+        setRenamingId(undefined);
+        refreshHostViews();
+      },
+    );
+  }
+
+  async function toggleDeviceEnabled(device: RemoteDeviceView) {
+    const nextEnabled = device.status !== 'active';
+    if (!desktop()) {
+      setPreviewState((prev) => ({
+        ...prev,
+        devices: prev.devices.map((d) =>
+          d.id === device.id ? { ...d, status: nextEnabled ? 'active' : 'disabled' } : d,
+        ),
+        activeConnections: nextEnabled
+          ? prev.activeConnections
+          : prev.activeConnections.filter((c) => c.deviceId !== device.id),
+      }));
+      return;
+    }
+    await action.execute(
+      () =>
+        invoke('remote.setDeviceEnabled', {
+          deviceId: device.id,
+          enabled: nextEnabled,
+          expectedVersion: device.version,
+        }),
+      () => refreshHostViews(),
+    );
+  }
+
+  async function revokeDevice(device: RemoteDeviceView) {
+    setConfirmRevokeId(undefined);
+    if (!desktop()) {
+      setPreviewState((prev) => ({
+        ...prev,
+        devices: prev.devices.filter((d) => d.id !== device.id),
+        activeConnections: prev.activeConnections.filter((c) => c.deviceId !== device.id),
+      }));
+      return;
+    }
+    await action.execute(
+      () => invoke('remote.revokeDevice', { deviceId: device.id, expectedVersion: device.version }),
+      () => refreshHostViews(),
+    );
+  }
+
+  async function disconnectAll() {
+    if (!desktop()) {
+      setPreviewState((prev) => ({ ...prev, activeConnections: [], keepAwakeActive: false }));
+      return;
+    }
+    await action.execute(
+      () => invoke('remote.disconnectAll', {}),
+      () => refreshHostViews(),
+    );
+  }
+
+  return {
+    toggleEnabled,
+    toggleKeepAwake,
+    changeRelayMode,
+    changeRelayProxyMode,
+    changePushNotificationLevel,
+    sendTestMobilePush,
+    toggleCustomBlindPush,
+    toggleOverlayDirect,
+    saveCustomDirectEndpoints,
+    probeCustomRelay,
+    changeRelayEnv,
+    probeActiveOfficialEnv,
+    toggleLocalRelay,
+    saveHostName,
+    openQrPairing,
+    closeQrPairing,
+    copyPairingLink,
+    decidePairing,
+    saveDeviceAcl,
+    commitRename,
+    toggleDeviceEnabled,
+    revokeDevice,
+    disconnectAll,
+  };
+}
