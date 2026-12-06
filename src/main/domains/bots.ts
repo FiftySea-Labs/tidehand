@@ -86,6 +86,7 @@ import { assembleBotSystemContext, formatCapabilityTurnDelta } from '../context/
 import { toPromptMemories, type MemorySnapshot } from '../context/memory-helpers';
 import { appendSystemBlocks, promptBlock, renderSystemSegments } from '../context/segments';
 import { prependTurnContext, renderTurnContextBlock, type TurnContextSection } from '../context/turn-context';
+import { redactInlineSecrets } from '../policy/redact';
 import { BOT_SCHEDULE_RICH_OUTPUT_PROMPT } from './rich-output-prompt';
 import { formatWorkspaceRosterPrompt } from './object-calls';
 import type { ProactiveFeedbackUiBlock } from '@tidehand/remote-protocol';
@@ -299,10 +300,7 @@ function parseHistoryAfterBound(raw?: string): number | undefined {
 }
 
 function redactSecretTokens(raw: string): string {
-  return raw.replace(
-    /\b(?:sk-[a-zA-Z0-9_-]{16,}|ghp_[a-zA-Z0-9]{20,}|xox[baprs]-[a-zA-Z0-9-]{10,}|Bearer\s+[a-zA-Z0-9._-]{16,})\b/g,
-    '[REDACTED]',
-  );
+  return redactInlineSecrets(raw, '[REDACTED]');
 }
 
 /**
@@ -2222,7 +2220,6 @@ export function createBots(
       workspaceRosterText: workspaceRoster.text,
       openItemText: openItem?.text,
       handoffNotes: handoffNotes.map((message) => message.text),
-      recentDelegationLines,
       scheduleRichOutputPrompt: isSchedule ? BOT_SCHEDULE_RICH_OUTPUT_PROMPT : undefined,
       userProfileText: frozenProfileText,
       frozenMemoryBlock: memoryAllowed ? frozenMemoryBlock : undefined,
@@ -2232,6 +2229,12 @@ export function createBots(
     let systemSegments = assembledSystem.segments;
 
     const turnContextSections: TurnContextSection[] = [];
+    if (recentDelegationLines.length > 0) {
+      turnContextSections.push({
+        kind: 'delegations',
+        lines: ['Recent background delegation results in this conversation:', ...recentDelegationLines],
+      });
+    }
     if (sessionMode === 'resume_owned' && watermark) {
       const sameCompactionSegment = (watermark.compactionId ?? 'root') === compactionKey;
       if (frozenResult && sameCompactionSegment) {
@@ -2341,7 +2344,7 @@ export function createBots(
     const fixedTokens = estimateTokens(renderSystemSegments(systemSegments)) + estimateTokens(current);
     const selectedHistory = selectHistoryWithinBudget(prior, compaction, windowTokens, fixedTokens, maxMessages);
     if (selectedHistory.summary) {
-      systemSegments = appendSystemBlocks(systemSegments, 'volatile', [
+      systemSegments = appendSystemBlocks(systemSegments, 'context', [
         promptBlock('bot:compaction_summary', 'compaction_summary', selectedHistory.summary),
       ]);
     }

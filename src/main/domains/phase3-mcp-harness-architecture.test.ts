@@ -230,7 +230,7 @@ test('Phase 3: standalone model runtime shims load cleanly and HarnessDescriptor
 
   assert.deepEqual([...NATIVE_CLI_ALIGNED_KINDS].sort(), [...listNativeCliAlignedKinds()].sort());
   assert.equal(getHarnessDescriptor('claude').supportsTerminalToolHint, true);
-  assert.equal(getHarnessDescriptor('antigravity').defaultMaxEagerBytes, 12_288);
+  assert.equal(getHarnessDescriptor('antigravity').defaultMaxEagerBytes, 12_000);
   assert.equal(getHarnessDescriptor('opencode').defaultMaxEagerTools, 96);
   assert.equal(Object.keys(HARNESS_DESCRIPTORS).length, 6);
 });

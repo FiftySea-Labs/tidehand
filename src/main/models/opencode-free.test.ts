@@ -792,15 +792,18 @@ lines.on('line', (line) => {
         },
       });
     }
-    send({
-      jsonrpc: '2.0',
-      method: 'session/update',
-      params: {
-        sessionId: 'warm-sess-1',
-        update: { sessionUpdate: 'agent_message_chunk', content: { text: \`reply-\${turn}\` } },
-      },
-    });
-    send({ jsonrpc: '2.0', id: frame.id, result: { stopReason: 'end_turn' } });
+    // Allow the parent to drain stderr on Linux before stdout closes Turn 1's log context.
+    setTimeout(() => {
+      send({
+        jsonrpc: '2.0',
+        method: 'session/update',
+        params: {
+          sessionId: 'warm-sess-1',
+          update: { sessionUpdate: 'agent_message_chunk', content: { text: \`reply-\${turn}\` } },
+        },
+      });
+      send({ jsonrpc: '2.0', id: frame.id, result: { stopReason: 'end_turn' } });
+    }, 25);
   }
 });
 `,

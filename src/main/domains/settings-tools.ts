@@ -473,7 +473,7 @@ export function assertOwnerSettingsWrite(store: Store, run: Run, nonOwnerRun: bo
       reason: 'Only the host owner can change product settings.',
     });
   }
-  const isGlobalSection = section !== 'bot' && section !== 'bot_model';
+  const isGlobalSection = section !== 'bot_self_tighten';
   if (isGlobalSection && isBotMemoryTainted(store, run.request.executor.id)) {
     throw new HostError('SETTINGS_MEMORY_TAINTED', {
       section,
@@ -773,7 +773,7 @@ function buildSectionDiscovery(
       tier: 'owner_ui_only',
       settingsPath: 'settings/models',
       available: Boolean(redacted),
-      note: 'Read-only redacted catalog (no credentials). To switch this BOT to an existing model/route, call app_settings_update with section="bot_model". To add providers or API keys, call open_settings_link(page="models").',
+      note: 'Read-only redacted catalog (no credentials). To switch this BOT to an existing model/route, call update_bot with selection. To add providers or API keys, call open_settings_link(page="models").',
       ...(redacted ?? { connections: [], routes: [] }),
     };
   }
@@ -1027,14 +1027,8 @@ export async function executeSettingsTool(deps: ExecuteSettingsToolDeps): Promis
           settingsPath: 'settings/notifications',
         },
         { section: 'shortcuts', tier: 'direct_undo', effective: 'immediate', settingsPath: 'settings/shortcuts' },
-        {
-          section: 'bot',
-          tier: 'direct_undo',
-          effective: 'next_turn',
-          note: 'Current BOT name, summary, and one-way permission tightening only',
-        },
+        { section: 'user_profile', tier: 'direct_undo', effective: 'next_turn', settingsPath: 'settings/general' },
         { section: 'desktop_behavior', tier: 'confirm', effective: 'immediate', settingsPath: 'settings/general' },
-        { section: 'bot_model', tier: 'confirm', effective: 'next_turn', settingsPath: 'settings/models' },
         {
           section: 'mcp',
           tier: 'confirm',
@@ -1047,7 +1041,7 @@ export async function executeSettingsTool(deps: ExecuteSettingsToolDeps): Promis
           tier: 'confirm',
           effective: 'next_turn',
           settingsPath: 'settings/skills',
-          note: 'Unbind/disable (Tier 1) or bind/enable (Tier 2) on existing local Skills',
+          note: 'Globally disable (Tier 1) or enable (Tier 2) existing local Skills; use bind_skill for per-BOT/Flow opt-out or binding',
         },
       ],
       matchedPlaces: matchedPlaces.map((place) => {

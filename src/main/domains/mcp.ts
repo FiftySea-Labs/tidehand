@@ -653,9 +653,10 @@ export function createMcp(store: Store, secrets?: DomainSecrets, track?: TrackPr
 
   function releasePooledStdio(session: PooledStdioSession, forceEvict = false) {
     session.inFlight = Math.max(0, session.inFlight - 1);
-    if (forceEvict || !session.connection.isAlive || stdioPool.get(session.serverId) !== session) {
+    const shouldEvictOnCancel = forceEvict && session.inFlight === 0;
+    if (shouldEvictOnCancel || !session.connection.isAlive || stdioPool.get(session.serverId) !== session) {
       if (stdioPool.get(session.serverId) === session) {
-        evictPooledStdio(session.serverId, forceEvict ? 'RUN_CANCELLED' : 'MCP_DISCONNECTED');
+        evictPooledStdio(session.serverId, shouldEvictOnCancel ? 'RUN_CANCELLED' : 'MCP_DISCONNECTED');
       } else {
         session.connection.stop();
       }
@@ -1517,18 +1518,30 @@ export function createMcp(store: Store, secrets?: DomainSecrets, track?: TrackPr
     signal: AbortSignal | undefined,
     work: (session: PooledStdioSession) => Promise<T>,
   ): Promise<T> {
+    if (signal?.aborted) throw new HostError('RUN_CANCELLED');
     const session = await acquirePooledStdio(server);
     let abortedDuringCall = signal?.aborted === true;
+    let rejectOnAbort: ((err: Error) => void) | undefined;
+    const abortPromise = signal
+      ? new Promise<never>((_resolve, reject) => {
+          rejectOnAbort = reject;
+        })
+      : undefined;
     const onAbort = () => {
       abortedDuringCall = true;
       if (session.inFlight <= 1) {
         evictPooledStdio(server.id, 'RUN_CANCELLED');
       }
+      rejectOnAbort?.(new HostError('RUN_CANCELLED'));
     };
     signal?.addEventListener('abort', onAbort, { once: true });
     try {
       if (signal?.aborted) throw new HostError('RUN_CANCELLED');
-      return await work(session);
+      const workPromise = work(session);
+      if (!abortPromise) return await workPromise;
+      // Suppress late unhandled rejection if the caller cancels while a sibling request keeps the child alive.
+      workPromise.catch(() => {});
+      return await Promise.race([workPromise, abortPromise]);
     } finally {
       signal?.removeEventListener('abort', onAbort);
       releasePooledStdio(session, abortedDuringCall);

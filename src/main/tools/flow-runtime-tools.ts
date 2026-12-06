@@ -35,7 +35,7 @@ import { defineBuiltinTool, normalizeDomainPrefixedToolName, parseToolArguments 
 import { WEB_FETCH_SPEC } from '../domains/web-fetch';
 import { WEB_SEARCH_SPEC } from '../domains/web-search';
 import { WORKSPACE_READ_SPECS, WORKSPACE_WRITE_SPECS } from '../domains/workspace-tools';
-import { destructiveToolPattern } from './mcp-runner';
+import { isDestructiveMcpTool } from '../policy/tool-risk';
 import type { ApproveToolFn, ToolExecutionContext } from './types';
 
 const workspaceReadTools = new Set(WORKSPACE_READ_SPECS.map((spec) => spec.name));
@@ -259,10 +259,7 @@ export async function executeInvokeFlowTool(params: ExecuteInvokeFlowToolParams)
   const isDagExecution = execution.prepared.metadata?.executionMode === 'dag';
   const targetMcp = mcp.find(target);
   const targetMcpDestructive =
-    targetMcp !== undefined &&
-    (targetMcp.tool.annotations?.destructiveHint === true ||
-      destructiveToolPattern.test(targetMcp.tool.name) ||
-      destructiveToolPattern.test(target));
+    targetMcp !== undefined && isDestructiveMcpTool(targetMcp.tool.name, targetMcp.tool.annotations);
   const isReadOnlyTarget =
     workspaceReadTools.has(target) ||
     target === WEB_FETCH_SPEC.name ||

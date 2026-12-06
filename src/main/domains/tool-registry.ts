@@ -8,6 +8,8 @@ import {
   type ToolExposureTier,
 } from '../../shared/host';
 
+export const MAX_LIFECYCLE_INPUT_CHARS = 256_000;
+
 export type BuiltinToolDomain =
   | 'meta'
   | 'workspace'

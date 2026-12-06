@@ -3,6 +3,7 @@ import { homedir, tmpdir } from 'node:os';
 import { delimiter, dirname, join } from 'node:path';
 import { HostError, type Data } from '../../shared/host';
 import { AcpSessionPool, executeAcpTurn } from './acp';
+import { getHarnessDescriptor } from './harness-descriptors';
 import { antigravityProfiles, ANTIGRAVITY_APP_DATA, type AntigravityProfileOptions } from './antigravity-profile';
 import { ANTIGRAVITY_WSL_ENV_VALUE, createAntigravityQuotaReader, stripAnsi } from './antigravity-quota';
 import type { ResolveRuntime } from './runtimes/manager';
@@ -21,7 +22,7 @@ import {
 
 // Enforce a 12 KB Antigravity eager MCP declaration cap so upstream
 // agy's ~16 KB shared tool budget never silently drops TideHand tools.
-const ANTIGRAVITY_EAGER_TOOL_BUDGET_BYTES = 12_000;
+const ANTIGRAVITY_EAGER_TOOL_BUDGET_BYTES = getHarnessDescriptor('antigravity').defaultMaxEagerBytes ?? 12_000;
 const ANTIGRAVITY_DISABLED_TOOLS = ['schedule', 'run_workflow'] as const;
 const GOOGLE_OAUTH_PATHS = new Set(['/o/oauth2/auth', '/o/oauth2/v2/auth']);
 const GOOGLE_AUTH_URL_RE = /https:\/\/accounts\.google\.com\/[^\s"'<>]+/gu;

@@ -98,16 +98,28 @@
                     "group": [
                       "../domains/*",
                       "../domains",
+                      "../../domains/*",
+                      "../../domains",
                       "../models/*",
                       "../models",
+                      "../../models/*",
+                      "../../models",
                       "../capabilities/*",
                       "../capabilities",
+                      "../../capabilities/*",
+                      "../../capabilities",
                       "../remote/*",
                       "../remote",
+                      "../../remote/*",
+                      "../../remote",
                       "../browser/*",
                       "../browser",
+                      "../../browser/*",
+                      "../../browser",
                       "../integrations/*",
-                      "../integrations"
+                      "../integrations",
+                      "../../integrations/*",
+                      "../../integrations"
                     ],
                     "message": "Foundation leaf modules (platform/policy/frontmatter) must not import higher-level domain, model, or capability layers."
                   }
@@ -131,18 +143,32 @@
                     "group": [
                       "../models/*",
                       "../models",
+                      "../../models/*",
+                      "../../models",
                       "../remote/*",
                       "../remote",
+                      "../../remote/*",
+                      "../../remote",
                       "../browser/*",
                       "../browser",
+                      "../../browser/*",
+                      "../../browser",
                       "../integrations/*",
                       "../integrations",
+                      "../../integrations/*",
+                      "../../integrations",
                       "../domains/tools",
+                      "../../domains/tools",
                       "../domains/bots",
+                      "../../domains/bots",
                       "../domains/flows",
+                      "../../domains/flows",
                       "../domains/group-chats",
+                      "../../domains/group-chats",
                       "../domains/mcp",
-                      "../domains/skills"
+                      "../../domains/mcp",
+                      "../domains/skills",
+                      "../../domains/skills"
                     ],
                     "message": "Context domain modules must remain decoupled from executors, tools, MCP/skills runtime, and model/harness adapters."
                   }
@@ -163,7 +189,20 @@
               "options": {
                 "patterns": [
                   {
-                    "group": ["../models/*", "../models", "../desktop/*", "../desktop", "../core/*", "../core"],
+                    "group": [
+                      "../models/*",
+                      "../models",
+                      "../../models/*",
+                      "../../models",
+                      "../desktop/*",
+                      "../desktop",
+                      "../../desktop/*",
+                      "../../desktop",
+                      "../core/*",
+                      "../core",
+                      "../../core/*",
+                      "../../core"
+                    ],
                     "message": "Tool runtime modules (src/main/tools/) must stay decoupled from model/harness adapters, desktop shell, and core composition roots."
                   }
                 ]
@@ -186,16 +225,40 @@
                     "group": [
                       "../desktop/*",
                       "../desktop",
+                      "../../desktop/*",
+                      "../../desktop",
+                      "../../../desktop/*",
+                      "../../../desktop",
                       "../core/*",
                       "../core",
+                      "../../core/*",
+                      "../../core",
+                      "../../../core/*",
+                      "../../../core",
                       "../domains/tools",
+                      "../../domains/tools",
+                      "../../../domains/tools",
                       "../domains/mcp",
+                      "../../domains/mcp",
+                      "../../../domains/mcp",
                       "../domains/skills",
+                      "../../domains/skills",
+                      "../../../domains/skills",
                       "../domains/bots",
+                      "../../domains/bots",
+                      "../../../domains/bots",
                       "../domains/flows",
+                      "../../domains/flows",
+                      "../../../domains/flows",
                       "../domains/group-chats",
+                      "../../domains/group-chats",
+                      "../../../domains/group-chats",
                       "../tools/*",
-                      "../tools"
+                      "../tools",
+                      "../../tools/*",
+                      "../../tools",
+                      "../../../tools/*",
+                      "../../../tools"
                     ],
                     "message": "Model/harness adapters (src/main/models/) must not depend on domain executors, tool runtime, desktop shell, or core composition roots."
                   }

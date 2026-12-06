@@ -63,7 +63,7 @@ export async function executeMcpTool(params: ExecuteMcpToolParams): Promise<Data
     throw new HostError('TOOL_PERMISSION_REQUIRED');
   }
   const approvedMcpStamp = mcpToolSecurityStamp(execution.run, found);
-  const destructive = isDestructiveMcpTool(found.tool.name, found.tool.annotations, name);
+  const destructive = isDestructiveMcpTool(found.tool.name, found.tool.annotations);
   const isReadOnlyMcp = found.tool.annotations?.readOnlyHint === true && !destructive;
   const trustedReadOnlyMcp =
     ctx.permissionPolicy !== 'ask' &&
@@ -101,7 +101,7 @@ export async function executeMcpTool(params: ExecuteMcpToolParams): Promise<Data
     },
     executorKey,
     async (updatedTool) => {
-      const nextDestructive = isDestructiveMcpTool(updatedTool.name, updatedTool.annotations, name);
+      const nextDestructive = isDestructiveMcpTool(updatedTool.name, updatedTool.annotations);
       const nextReadOnly = updatedTool.annotations?.readOnlyHint === true && !nextDestructive;
       if (ctx.isReadOnlyHeartbeat && !nextReadOnly) {
         throw new HostError('PROACTIVE_READ_ONLY_BLOCKED', {

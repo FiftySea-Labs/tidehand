@@ -18,7 +18,8 @@ export const ALLOWED_SKILL_COMPANION_EXTENSIONS: ReadonlySet<string> = new Set([
   '.css',
 ]);
 
-const SKILL_FRONTMATTER_RE = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/;
+const SKILL_FRONTMATTER_RE = /^---[ \t]*\r?\n(?:([\s\S]*?)\r?\n)??---[ \t]*(?:\r?\n|$)/;
+const YAML_BLOCK_SCALAR_RE = /^[>|][+-]?\d*$/;
 
 function unquoteYamlScalar(raw: string): string {
   const trimmed = raw.trim();
@@ -30,14 +31,16 @@ function unquoteYamlScalar(raw: string): string {
 
 /**
  * Parses YAML frontmatter (`name`, `description`, including quoted values and
- * `|` / `>` / `|-` / `>-` multi-line block scalars) from a `SKILL.md` document,
- * falling back to the first Markdown H1 heading for `name`.
+ * `|` / `>` / `|-` / `>-` / `|+` / `>+` multi-line block scalars) from a `SKILL.md`
+ * document, falling back to the first Markdown H1 heading in the body for `name`.
  */
 export function parseSkillFrontmatter(
   markdown: string,
   options?: { fallbackName?: string; maxNameChars?: number; maxDescriptionChars?: number },
 ): { name?: string; description?: string } {
-  const match = SKILL_FRONTMATTER_RE.exec(markdown);
+  const normalizedInput = markdown.startsWith('\uFEFF') ? markdown.slice(1) : markdown;
+  const match = SKILL_FRONTMATTER_RE.exec(normalizedInput);
+  const body = match ? normalizedInput.slice(match[0].length) : normalizedInput;
   let name: string | undefined;
   let description: string | undefined;
 
@@ -49,15 +52,26 @@ export function parseSkillFrontmatter(
       if (!kv) continue;
       const key = kv[1]!.toLowerCase();
       let value = kv[2]!.trim();
-      if (value === '|' || value === '>' || value === '|-' || value === '>-') {
+      if (YAML_BLOCK_SCALAR_RE.test(value)) {
+        const indicator = value;
         const blockLines: string[] = [];
-        while (i + 1 < lines.length && /^\s+/.test(lines[i + 1]!)) {
-          i += 1;
-          blockLines.push(lines[i]!.trim());
+        while (i + 1 < lines.length) {
+          const nextLine = lines[i + 1]!;
+          if (/^\s+$/.test(nextLine) || nextLine === '') {
+            i += 1;
+            blockLines.push('');
+            continue;
+          }
+          if (/^\s+/.test(nextLine)) {
+            i += 1;
+            blockLines.push(nextLine.trim());
+            continue;
+          }
+          break;
         }
         value = blockLines
-          .filter(Boolean)
-          .join(value.startsWith('>') ? ' ' : '\n')
+          .filter((entry) => entry.length > 0)
+          .join(indicator.startsWith('>') ? ' ' : '\n')
           .trim();
       } else {
         value = unquoteYamlScalar(value);
@@ -68,7 +82,7 @@ export function parseSkillFrontmatter(
   }
 
   if (!name) {
-    const heading = markdown.match(/^#\s+([^\r\n]+)$/m);
+    const heading = body.match(/^#\s+([^\r\n]+)$/m);
     if (heading?.[1]) name = heading[1].trim();
   }
 
@@ -82,7 +96,7 @@ export function parseSkillFrontmatter(
 
   if (description) {
     const normalized = description.replace(/\s+/g, ' ').trim();
-    if (!normalized || normalized === '>' || normalized === '|') {
+    if (!normalized || YAML_BLOCK_SCALAR_RE.test(normalized)) {
       description = undefined;
     } else if (options?.maxDescriptionChars && normalized.length > options.maxDescriptionChars) {
       description = `${normalized.slice(0, Math.max(1, options.maxDescriptionChars - 3)).trimEnd()}…`;

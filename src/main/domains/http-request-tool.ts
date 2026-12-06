@@ -2,7 +2,12 @@ import { z } from 'zod';
 import { HostError, type Data, type Execution, type Store } from '../../shared/host';
 import type { PrincipalAclPolicy } from '../remote/acl';
 import { guardedFetch, readBodyLimited, type DnsLookupFn } from './net-guard';
-import { defineBuiltinTool, parseToolArguments, type BuiltinToolSpec } from './tool-registry';
+import {
+  defineBuiltinTool,
+  MAX_LIFECYCLE_INPUT_CHARS,
+  parseToolArguments,
+  type BuiltinToolSpec,
+} from './tool-registry';
 import { isExternalGroupChannel, isNonOwnerRun, isTrustedOwnerBypass } from './trusted-policy';
 import type { Vault } from './vault';
 import { redactHeaderRecord, redactVaultSecrets, type RedactableVaultSecret } from './vault-redactor';
@@ -128,6 +133,8 @@ export const HTTP_REQUEST_SPEC: BuiltinToolSpec = defineBuiltinTool({
   },
   approvalTier: 'L2_confirm',
   exposure: 'deferred',
+  maxInputChars: MAX_LIFECYCLE_INPUT_CHARS,
+  spillEligible: true,
 });
 
 export interface HttpRequestApprovalRequest {

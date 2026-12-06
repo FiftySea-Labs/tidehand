@@ -1,3 +1,4 @@
+import { OPENCODE_EAGER_TOOL_CAP } from '../../shared/opencode-models';
 import type { Kind } from './types';
 
 export type HarnessToolBridgeMode = 'direct_api' | 'stdio_mcp_bridge' | 'streamable_http_or_stdio_mcp';
@@ -52,7 +53,7 @@ export const HARNESS_DESCRIPTORS: Readonly<Record<Kind, HarnessDescriptor>> = {
     toolBridgeMode: 'streamable_http_or_stdio_mcp',
     supportsStreamableHttpMcp: true,
     supportsTerminalToolHint: false,
-    defaultMaxEagerTools: 96,
+    defaultMaxEagerTools: OPENCODE_EAGER_TOOL_CAP,
   },
   antigravity: {
     kind: 'antigravity',
@@ -60,7 +61,7 @@ export const HARNESS_DESCRIPTORS: Readonly<Record<Kind, HarnessDescriptor>> = {
     toolBridgeMode: 'streamable_http_or_stdio_mcp',
     supportsStreamableHttpMcp: true,
     supportsTerminalToolHint: false,
-    defaultMaxEagerBytes: 12_288,
+    defaultMaxEagerBytes: 12_000,
   },
   'acp-plugin': {
     kind: 'acp-plugin',

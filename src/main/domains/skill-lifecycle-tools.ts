@@ -46,7 +46,12 @@ import { ALLOWED_SKILL_COMPANION_EXTENSIONS } from '../skills/frontmatter';
 import { isWorkspaceSkillId, listSkillCompanionFiles, readBoundedSkillCompanionFile } from './skill-files';
 import { checkExecutor, type createSkills } from './skills';
 import { isSystemSkillId } from './system-skills';
-import { defineBuiltinTool, parseToolArguments, type BuiltinToolSpec } from './tool-registry';
+import {
+  defineBuiltinTool,
+  MAX_LIFECYCLE_INPUT_CHARS,
+  parseToolArguments,
+  type BuiltinToolSpec,
+} from './tool-registry';
 import { isSensitiveWorkspacePath } from './turn-changes';
 import {
   getRunReadFilePaths,
@@ -183,6 +188,7 @@ export const CREATE_SKILL_SPEC: BuiltinToolSpec = defineBuiltinTool({
   annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
   approvalTier: 'L2_confirm',
   exposure: 'deferred',
+  maxInputChars: MAX_LIFECYCLE_INPUT_CHARS,
 });
 
 export const UPDATE_SKILL_SPEC: BuiltinToolSpec = defineBuiltinTool({
@@ -196,6 +202,7 @@ export const UPDATE_SKILL_SPEC: BuiltinToolSpec = defineBuiltinTool({
   annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
   approvalTier: 'L2_confirm',
   exposure: 'deferred',
+  maxInputChars: MAX_LIFECYCLE_INPUT_CHARS,
 });
 
 export const READ_SKILL_SPEC: BuiltinToolSpec = defineBuiltinTool({
@@ -403,10 +410,9 @@ export async function executeSkillLifecycleTool(deps: ExecuteSkillLifecycleDeps)
       if (!isInteractiveOwnerBot && optedOut) {
         throw new HostError('SKILL_UNAVAILABLE', { skillId: target.id, reason: 'SKILL_OPTED_OUT' });
       }
-      const resolved = skills.resolveSkillForExecutor(
-        parsed.skillId,
-        isSystem && isInteractiveOwnerBot ? undefined : run.request.executor,
-      );
+      const resolved = skills.resolveSkillForExecutor(parsed.skillId, run.request.executor, {
+        includeOptedOut: true,
+      });
       if (!resolved) {
         throw new HostError(optedOut ? 'SKILL_UNAVAILABLE' : 'SKILL_NOT_FOUND', {
           skillId: parsed.skillId,
@@ -493,7 +499,9 @@ export async function executeSkillLifecycleTool(deps: ExecuteSkillLifecycleDeps)
     const parsed = parseToolArguments(name, readSkillFileSchema, input, READ_SKILL_FILE_SPEC.inputSchema);
     const isInteractiveOwnerBot =
       run.request.executor.kind === 'bot' && run.request.trigger === 'bot_message' && !nonOwnerRun;
-    const resolved = skills.resolveSkillForExecutor(parsed.skillId, run.request.executor);
+    const resolved = skills.resolveSkillForExecutor(parsed.skillId, run.request.executor, {
+      includeOptedOut: true,
+    });
     if (!resolved) {
       throw new HostError('SKILL_NOT_FOUND', { skillId: parsed.skillId });
     }

@@ -13,6 +13,8 @@
  *   and persistent `control_actions` Undo with optimistic version conflict checks.
  */
 
+import { createRequire } from 'node:module';
+import { pathToFileURL } from 'node:url';
 import {
   AVATAR_TONE_IDS,
   FLOW_SYMBOL_IDS,
@@ -54,7 +56,12 @@ import {
   type SettingsBridge,
 } from './settings-tools';
 import { within, type createSkills } from './skills';
-import { defineBuiltinTool, parseToolArguments, type BuiltinToolSpec } from './tool-registry';
+import {
+  defineBuiltinTool,
+  MAX_LIFECYCLE_INPUT_CHARS,
+  parseToolArguments,
+  type BuiltinToolSpec,
+} from './tool-registry';
 
 const MAX_AGENTS_MD_BYTES = 64_000;
 const MAX_ROLE_CHARS = 40_000;
@@ -332,6 +339,7 @@ export const CREATE_BOT_SPEC: BuiltinToolSpec = defineBuiltinTool({
   annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
   approvalTier: 'L2_confirm',
   exposure: 'deferred',
+  maxInputChars: MAX_LIFECYCLE_INPUT_CHARS,
 });
 
 export const GET_BOT_SPEC: BuiltinToolSpec = defineBuiltinTool({
@@ -352,15 +360,16 @@ export const UPDATE_BOT_SPEC: BuiltinToolSpec = defineBuiltinTool({
   name: 'update_bot',
   domain: 'flow_bot',
   description:
-    'Update an existing BOT (omit botId to update self): name, structured avatar (tidekin/pixel/symbol/emoji/initials or workspace avatarImagePath), summary, starter prompts, role/persona, model selection, group, browser profile, permissions, or workspace AGENTS.md (with one-click Undo).',
+    'Update an existing BOT (omit botId to update self): name, structured avatar (tidekin/pixel/symbol/emoji/initials or workspace avatarImagePath), summary, starter prompts, role/persona, model selection, group, browser profile, permissions, autoCompactThreshold, memoryReviewEnabled, memoryReviewCadence, or workspace AGENTS.md (with one-click Undo).',
   guidance:
-    'Call get_bot first to inspect current values and only pass fields that should change. Self avatar/name/summary/starterPrompts edits apply immediately with one-click Undo under workspace_auto/trusted; role edits, cross-bot edits, and permission widening require user confirmation.',
+    'Call get_bot first to inspect current values and only pass fields that should change. Self avatar/name/summary/starterPrompts/compaction/memory-review edits and one-way permission tightening apply immediately with one-click Undo under workspace_auto/trusted; role edits, cross-bot edits, and permission widening require user confirmation.',
   searchAlias:
-    'update_bot edit_bot modify bot profile avatar icon name summary role AGENTS.md 修改bot 更新助手 换头像 改名字 简介 人设 提示词',
+    'update_bot edit_bot modify bot profile avatar icon name summary role model autoCompactThreshold memoryReviewEnabled memoryReviewCadence AGENTS.md 修改bot 更新助手 换头像 改名字 简介 人设 提示词 自动压缩 记忆回顾',
   schema: updateBotSchema,
   annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
   approvalTier: 'L2_confirm',
   exposure: 'deferred',
+  maxInputChars: MAX_LIFECYCLE_INPUT_CHARS,
 });
 
 export const ARCHIVE_BOT_SPEC: BuiltinToolSpec = defineBuiltinTool({
@@ -509,10 +518,15 @@ function isBotBusy(store: Store, botId: string): boolean {
 
 function compressAvatarBytesIfNeeded(raw: Buffer): Buffer {
   if (raw.byteLength <= MAX_AVATAR_BYTES) return raw;
+  if (!process.versions.electron) return raw;
   try {
-    // Lazy Electron lookup keeps headless server/unit-test environments free of Electron runtime requirements.
-    // eslint-disable-next-line @typescript-eslint/no-require-imports
-    const electron = require('electron') as {
+    // Non-literal specifier keeps headless Node server builds free of any static `require("electron")` edge.
+    const anchor =
+      typeof __filename === 'string' && __filename
+        ? __filename
+        : pathToFileURL(process.argv[1] || `${process.cwd()}/index.js`).href;
+    const runtimeRequire = createRequire(anchor);
+    const electron = runtimeRequire(['elec', 'tron'].join('')) as {
       nativeImage?: {
         createFromBuffer(buf: Buffer): {
           isEmpty(): boolean;
@@ -765,6 +779,7 @@ export async function executeBotLifecycleTool(deps: ExecuteBotLifecycleDeps): Pr
     const scheduleCount = store
       .list<ScheduleRuleLike>('schedules')
       .filter((row) => !row.deleted && row.mode === 'bot' && row.targetId === bot.id).length;
+    const reviewSettings = store.get<Item & { enabled?: boolean; cadence?: string }>('memory_review_settings', bot.id);
 
     intent();
     return {
@@ -781,6 +796,9 @@ export async function executeBotLifecycleTool(deps: ExecuteBotLifecycleDeps): Pr
         workspacePath: bot.workspacePath ?? null,
         permissionPolicy: bot.permissionPolicy ?? 'workspace_auto',
         allowShell: isShellAllowed('bot', bot),
+        autoCompactThreshold: bot.autoCompactThreshold ?? null,
+        memoryReviewEnabled: reviewSettings?.enabled ?? false,
+        memoryReviewCadence: reviewSettings?.cadence ?? 'daily',
         browserProfile: bot.browserProfile ?? { mode: 'default' },
         selection: bot.selection ?? null,
         starterPrompts: bot.starterPrompts ?? [],
@@ -800,7 +818,12 @@ export async function executeBotLifecycleTool(deps: ExecuteBotLifecycleDeps): Pr
 
   // All mutating BOT/Group tools require owner 1:1 interactive provenance and no secret keys.
   assertNoSecretFields(input);
-  assertOwnerSettingsWrite(store, run, nonOwnerRun, 'bot_lifecycle');
+  assertOwnerSettingsWrite(
+    store,
+    run,
+    nonOwnerRun,
+    name === UPDATE_BOT_SPEC.name ? 'bot_self_tighten' : 'bot_lifecycle',
+  );
 
   // -------------------------------------------------------------------------
   // create_bot (Tier 2 F10 confirmation + Undo)
@@ -1044,6 +1067,15 @@ export async function executeBotLifecycleTool(deps: ExecuteBotLifecycleDeps): Pr
       });
     }
 
+    // Memory-tainted BOTs may only perform one-way self permission tightening until reviewed.
+    const isSelfPermissionTightenOnly =
+      existing.id === callerBotId &&
+      !permissionWidened &&
+      changedFields.every((field) => field === 'permissionPolicy' || field === 'allowShell');
+    if (!isSelfPermissionTightenOnly) {
+      assertOwnerSettingsWrite(store, run, nonOwnerRun, 'bot_lifecycle');
+    }
+
     // D1 Tiered self-profile & one-way tuning policy:
     // - Updating own shallow profile fields, tightening own permissions, or tuning compaction/memory review
     //   applies directly with one-click Undo under `workspace_auto` and `trusted` (`ask` still confirms).
@@ -1071,6 +1103,10 @@ export async function executeBotLifecycleTool(deps: ExecuteBotLifecycleDeps): Pr
           ...(normalizedAvatar ? { nextAvatar: normalizedAvatar } : {}),
           ...(parsed.avatarImagePath ? { avatarImagePath: parsed.avatarImagePath } : {}),
           ...(parsed.role !== undefined ? { rolePreview: parsed.role.slice(0, 360) } : {}),
+          ...(Object.hasOwn(parsed, 'selection') ? { selection: validatedSelection ?? null } : {}),
+          ...(Object.hasOwn(parsed, 'groupId') ? { groupId: parsed.groupId ?? null } : {}),
+          ...(Object.hasOwn(parsed, 'browserProfile') ? { browserProfile: parsed.browserProfile ?? null } : {}),
+          ...(Object.hasOwn(parsed, 'starterPrompts') ? { starterPrompts: parsed.starterPrompts ?? [] } : {}),
           ...(parsed.permissionPolicy !== undefined ? { permissionPolicy: nextPolicy } : {}),
           ...(parsed.allowShell !== undefined ? { allowShell: nextAllowShell } : {}),
           ...(Object.hasOwn(parsed, 'autoCompactThreshold')
@@ -1127,6 +1163,7 @@ export async function executeBotLifecycleTool(deps: ExecuteBotLifecycleDeps): Pr
 
     const priorAgents =
       parsed.workspaceAgentsMd !== undefined ? readWorkspaceAgentsMd(latest.workspacePath) : undefined;
+    const nextReviewVersion = hasReviewPatch ? (existingReviewSettings?.version ?? 0) + 1 : undefined;
     const beforeSnapshot: Data = {
       name: latest.name,
       role: latest.role,
@@ -1142,6 +1179,8 @@ export async function executeBotLifecycleTool(deps: ExecuteBotLifecycleDeps): Pr
       starterPrompts: latest.starterPrompts ?? null,
       ...(hasReviewPatch
         ? {
+            memoryReviewExisted: Boolean(existingReviewSettings),
+            memoryReviewAfterVersion: nextReviewVersion,
             memoryReviewEnabled: existingReviewSettings?.enabled ?? false,
             memoryReviewCadence: existingReviewSettings?.cadence ?? 'daily',
           }
@@ -1194,7 +1233,7 @@ export async function executeBotLifecycleTool(deps: ExecuteBotLifecycleDeps): Pr
       try {
         writeWorkspaceAgentsMd(saved.workspacePath, parsed.workspaceAgentsMd);
       } catch (err) {
-        // Compensate by reverting BOT record to pre-update state if AGENTS.md write fails.
+        // Compensate by reverting BOT record and memory review settings if AGENTS.md write fails.
         try {
           bots().handlers['bots.save']({
             id: saved.id,
@@ -1208,9 +1247,20 @@ export async function executeBotLifecycleTool(deps: ExecuteBotLifecycleDeps): Pr
             selection: latest.selection ?? undefined,
             permissionPolicy: latest.permissionPolicy,
             allowShell: isShellAllowed('bot', latest),
+            autoCompactThreshold: latest.autoCompactThreshold ?? null,
             browserProfile: latest.browserProfile,
             starterPrompts: latest.starterPrompts ?? [],
           });
+          if (hasReviewPatch) {
+            if (existingReviewSettings) {
+              store.put('memory_review_settings', {
+                ...existingReviewSettings,
+                version: (nextReviewVersion ?? existingReviewSettings.version ?? 0) + 1,
+              });
+            } else {
+              store.remove('memory_review_settings', latest.id);
+            }
+          }
         } catch {
           // Ignore compensation error and propagate original error.
         }
@@ -1622,24 +1672,35 @@ export function restoreBotLifecycleControlAction(deps: {
       selection: beforeSnapshot.selection ?? undefined,
       starterPrompts: Array.isArray(beforeSnapshot.starterPrompts) ? beforeSnapshot.starterPrompts : [],
     };
+    const hasReviewUndo =
+      Object.hasOwn(beforeSnapshot, 'memoryReviewEnabled') || Object.hasOwn(beforeSnapshot, 'memoryReviewCadence');
+    const currentReview = hasReviewUndo
+      ? store.get<Item & { version?: number; enabled?: boolean; cadence?: string }>(
+          'memory_review_settings',
+          current.id,
+        )
+      : undefined;
+    if (
+      hasReviewUndo &&
+      typeof beforeSnapshot.memoryReviewAfterVersion === 'number' &&
+      (currentReview?.version ?? 0) !== beforeSnapshot.memoryReviewAfterVersion
+    ) {
+      throw new HostError('CONTROL_ACTION_STALE', {
+        reason: 'Memory review settings were modified after this BOT update and cannot be undone here.',
+      });
+    }
     bots.handlers['bots.save'](savePayload);
-    if (Object.hasOwn(beforeSnapshot, 'memoryReviewEnabled') || Object.hasOwn(beforeSnapshot, 'memoryReviewCadence')) {
-      const currentReview = store.get<Item & { version?: number; enabled?: boolean; cadence?: string }>(
-        'memory_review_settings',
-        current.id,
-      );
-      if (currentReview) {
-        store.put('memory_review_settings', {
-          ...currentReview,
-          version: (currentReview.version ?? 0) + 1,
-          ...(typeof beforeSnapshot.memoryReviewEnabled === 'boolean'
-            ? { enabled: beforeSnapshot.memoryReviewEnabled }
-            : {}),
-          ...(typeof beforeSnapshot.memoryReviewCadence === 'string'
-            ? { cadence: beforeSnapshot.memoryReviewCadence }
-            : {}),
-        });
-      }
+    if (hasReviewUndo && currentReview) {
+      store.put('memory_review_settings', {
+        ...currentReview,
+        version: (currentReview.version ?? 0) + 1,
+        ...(typeof beforeSnapshot.memoryReviewEnabled === 'boolean'
+          ? { enabled: beforeSnapshot.memoryReviewEnabled }
+          : {}),
+        ...(typeof beforeSnapshot.memoryReviewCadence === 'string'
+          ? { cadence: beforeSnapshot.memoryReviewCadence }
+          : {}),
+      });
     }
     if (beforeSnapshot.agentsMdChanged === true && current.workspacePath) {
       const prevContent = typeof beforeSnapshot.previousAgentsMd === 'string' ? beforeSnapshot.previousAgentsMd : null;

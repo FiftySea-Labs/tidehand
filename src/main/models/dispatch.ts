@@ -32,7 +32,7 @@ import {
 } from './routes';
 import { credentialsFor, defaultSelection, readCrossProviderHandoffPolicy } from './settings';
 import { computeSwitchOffer } from './switch-offer';
-import { INLINE_SECRET_RE } from '../policy/redact';
+import { redactInlineSecrets } from '../policy/redact';
 import { applyNoUiToolsFallback } from '../domains/rich-output-prompt';
 import { filterRedundantHostTools, isNonOwnerChannelOrigin, resolveExecutionProfile } from './execution-profile';
 import { hasNativeRuntimeWebSearch } from './web-search-native';
@@ -53,7 +53,6 @@ const MAX_DYNAMIC_HANDOFF_TOKENS = 100_000;
 const MAX_DYNAMIC_HANDOFF_CHARS = 250_000;
 const CHARS_PER_TOKEN_ESTIMATE = 4;
 const MAX_SESSION_HANDOFF_BUCKETS = 200;
-const HANDOFF_SECRET_RE = INLINE_SECRET_RE;
 
 /**
  * Computes bounded history handoff character budget from the target model's
@@ -94,7 +93,7 @@ export function clearSessionHandoffApprovals(sessionId: string): void {
 }
 
 function redactHandoffText(raw: string): string {
-  return raw.replace(HANDOFF_SECRET_RE, '[REDACTED]');
+  return redactInlineSecrets(raw, '[REDACTED]');
 }
 
 function digest(value: unknown): string {

@@ -199,7 +199,7 @@ export function readBoundedSkillCompanionFile(
   }
 
   const maxBytes = options?.maxBytes ?? MAX_SKILL_COMPANION_READ_BYTES;
-  const { text, bytes } = readBoundedUtf8File(target, realRoot, maxBytes);
+  const { text, bytes } = readBoundedUtf8File(target, realRoot, maxBytes, { includeLimitDetails: true });
   const lines = text.split(/\r?\n/u);
   const totalLines = lines.length;
   const hasSlice = options?.startLine !== undefined || options?.endLine !== undefined;
@@ -325,7 +325,9 @@ export function discoverWorkspaceSkills(workspacePath: string | undefined): Work
         if (!within(realFolder, realManifest)) continue;
         if (seenManifestPaths.has(realManifest)) continue;
 
-        const { text: content } = readBoundedUtf8File(realManifest, realFolder, MAX_SKILL_MANIFEST_BYTES);
+        const { text: content } = readBoundedUtf8File(realManifest, realFolder, MAX_SKILL_MANIFEST_BYTES, {
+          includeLimitDetails: true,
+        });
         if (!content.trim()) continue;
         const meta = extractSkillMetadata(content, realFolder);
         const slug = slugifySkillName(child.name || meta.name);
@@ -429,7 +431,9 @@ export function exportSkillDirectoryToSharedHome(params: {
   }
 
   const manifestSource = join(realSourceRoot, 'SKILL.md');
-  const { text: manifestText } = readBoundedUtf8File(manifestSource, realSourceRoot, MAX_SKILL_MANIFEST_BYTES);
+  const { text: manifestText } = readBoundedUtf8File(manifestSource, realSourceRoot, MAX_SKILL_MANIFEST_BYTES, {
+    includeLimitDetails: true,
+  });
   if (!manifestText.trim()) throw new HostError('SKILL_MANIFEST_REQUIRED');
 
   const companionRelPaths = listSkillCompanionFiles(realSourceRoot);

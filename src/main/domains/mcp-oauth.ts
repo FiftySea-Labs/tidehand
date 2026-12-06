@@ -611,28 +611,13 @@ export interface AuthorizedMcpTarget {
   oauthRef?: string;
 }
 
-function normalizeInitHeaders(raw: HeadersInit | undefined): Record<string, string> {
-  if (!raw) return {};
-  if (raw instanceof Headers) {
-    const out: Record<string, string> = {};
-    raw.forEach((value, key) => {
-      out[key] = value;
-    });
-    return out;
-  }
-  if (Array.isArray(raw)) {
-    const out: Record<string, string> = {};
-    for (const [key, value] of raw) out[key] = value;
-    return out;
-  }
-  return { ...(raw as Record<string, string>) };
-}
-
 /**
  * Zero-hop in-process authenticated fetch wrapper for HTTP MCP servers.
  * Injects secret headers and OAuth bearer tokens strictly inside the host
- * process, retries once with a forced OAuth token refresh on HTTP 401, and
- * enforces same-origin redirect safety without spinning up a localhost proxy.
+ * process with case-insensitive header merging, validates same-origin against
+ * the configured upstream URL before dispatching, retries once with a forced
+ * OAuth token refresh on HTTP 401, and enforces same-origin redirect safety
+ * without spinning up a localhost proxy.
  */
 export function createAuthorizedMcpFetch(
   resolveTarget: () => Promise<AuthorizedMcpTarget | undefined>,
@@ -645,16 +630,32 @@ export function createAuthorizedMcpFetch(
       throw new HostError('MCP_SERVER_CHANGED');
     }
     const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+    let requestOrigin: string;
+    let upstreamOrigin: string;
+    try {
+      requestOrigin = new URL(url).origin;
+      upstreamOrigin = new URL(target.upstreamUrl).origin;
+    } catch {
+      throw new HostError('MCP_SERVER_CHANGED');
+    }
+    if (requestOrigin !== upstreamOrigin) {
+      throw new HostError('MCP_SERVER_CHANGED');
+    }
     const callerHandlesRedirects = init?.redirect === 'manual';
 
     const sendOnce = async (forceRefresh: boolean): Promise<Response> => {
-      const mergedHeaders: Record<string, string> = {
-        ...normalizeInitHeaders(init?.headers),
-        ...target.headers,
-      };
+      const mergedHeaders = new Headers(input instanceof Request ? input.headers : undefined);
+      if (init?.headers) {
+        new Headers(init.headers).forEach((value, key) => {
+          mergedHeaders.set(key, value);
+        });
+      }
+      for (const [key, value] of Object.entries(target.headers)) {
+        mergedHeaders.set(key, value);
+      }
       if (target.authKind === 'oauth') {
         const token = await oauth.getValidAccessToken(target.serverId, target.oauthRef, forceRefresh);
-        mergedHeaders.Authorization = `Bearer ${token}`;
+        mergedHeaders.set('Authorization', `Bearer ${token}`);
       }
       const nextInit: RequestInit = {
         ...init,

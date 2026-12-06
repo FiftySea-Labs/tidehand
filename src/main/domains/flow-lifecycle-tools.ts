@@ -22,7 +22,12 @@ import type { Flow, FlowStep, Flows } from './flows';
 import { FLOW_DEFINITION_SCHEMA } from './object-calls';
 import { assertNoSecretFields, assertOwnerSettingsWrite } from './settings-tools';
 import type { createSkills } from './skills';
-import { defineBuiltinTool, parseToolArguments, type BuiltinToolSpec } from './tool-registry';
+import {
+  defineBuiltinTool,
+  MAX_LIFECYCLE_INPUT_CHARS,
+  parseToolArguments,
+  type BuiltinToolSpec,
+} from './tool-registry';
 import { resolveNonOwnerAclPolicy } from './trusted-policy';
 
 const FLOW_POLICY_RANK: Record<ExecutorPermissionPolicy, number> = {
@@ -183,6 +188,7 @@ export const UPDATE_FLOW_SPEC: BuiltinToolSpec = {
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
     approvalTier: 'L2_confirm',
     exposure: 'deferred',
+    maxInputChars: MAX_LIFECYCLE_INPUT_CHARS,
   }),
   inputSchema: UPDATE_FLOW_INPUT_SCHEMA,
 };
