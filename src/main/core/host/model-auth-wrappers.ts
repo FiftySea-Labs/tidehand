@@ -75,7 +75,12 @@ export function createHostModelAndAuthWrappers(deps: HostModelAndAuthDeps): Hand
       if (!entry || entry.expiresAt <= nowFn()) {
         throw new HostError('LINK_NOT_ALLOWED');
       }
-      const url = new URL(input.url as string);
+      let url: URL;
+      try {
+        url = new URL(input.url as string);
+      } catch {
+        throw new HostError('LINK_NOT_ALLOWED');
+      }
       if (entry.kind === 'mcp') {
         const loopback = url.hostname === '127.0.0.1' || url.hostname === 'localhost';
         if (url.username || url.password || (url.protocol !== 'https:' && !(url.protocol === 'http:' && loopback))) {

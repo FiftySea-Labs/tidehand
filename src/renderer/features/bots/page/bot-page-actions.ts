@@ -100,7 +100,7 @@ export async function dispatchBotA2uiAction(params: {
     text: payload,
   });
   if (params.sessionId && !params.blockId.startsWith('md-a2ui-')) {
-    await params
+    void params
       .invoke('mcpApps.recordA2uiAction', {
         botId: params.botId,
         sessionId: params.sessionId,

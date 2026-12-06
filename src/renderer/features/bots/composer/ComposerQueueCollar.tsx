@@ -1,11 +1,16 @@
-import { createEffect, createSignal, For, Show } from 'solid-js';
+import { createEffect, createSignal, For, onCleanup, Show } from 'solid-js';
 import type { Run } from '../../../../shared/host';
 import { createHostAction, invoke, refreshHostViews } from '../../../app/host';
 import { usePreferences } from '../../../i18n/preferences';
 import { Action, Modal } from '../../../ui/components';
 import { Icon } from '../../../ui/icons';
-import { formatQueuedRunPreview } from '../queued-run-utils';
 import type { SteerDeliveryResult } from '../live-types';
+import { formatQueuedRunPreview } from '../queued-run-utils';
+
+export interface EditingQueuedRun {
+  runId: string;
+  text: string;
+}
 
 export interface ComposerQueueCollarProps {
   botId: string;
@@ -13,49 +18,34 @@ export interface ComposerQueueCollarProps {
   queuedRuns: Run[];
   inProgress: boolean;
   nativeSteer: boolean;
+  editingRunId?: string;
+  onStartEdit: (runId: string, text: string) => void;
   onNotice?: (text: string) => void;
   onError?: (error: unknown) => void;
 }
 
 /**
  * Attached collar showing queued follow-up turns above the BOT composer,
- * with drag/keyboard reorder, steer promotion, cancel, and inline edit modal.
+ * with drag/keyboard reorder, steer promotion, cancel, and edit trigger.
  */
 export function ComposerQueueCollar(props: ComposerQueueCollarProps) {
   const { t } = usePreferences();
   const queueAction = createHostAction();
-  const [editingQueued, setEditingQueued] = createSignal<{ runId: string; text: string }>();
   const [draggingRunId, setDraggingRunId] = createSignal<string>();
   const [dragOverRunId, setDragOverRunId] = createSignal<string>();
   const [queueAnnouncement, setQueueAnnouncement] = createSignal('');
   let queueListEl: HTMLUListElement | undefined;
+  let detachDragListeners: (() => void) | undefined;
+
   createEffect(queueAction.error, (err) => {
     props.onError?.(err);
   });
 
-  function startEditQueued(runId: string, text: string) {
-    setEditingQueued({ runId, text });
-    void invoke('runs.lockQueuedEdit', { runId, locked: true }).catch(() => {});
-  }
-
-  function closeEditQueued() {
-    const target = editingQueued();
-    setEditingQueued(undefined);
-    if (target) void invoke('runs.lockQueuedEdit', { runId: target.runId, locked: false }).catch(() => {});
-  }
-
-  function saveQueuedEdit(event: Event) {
-    event.preventDefault();
-    const target = editingQueued();
-    if (!target?.text.trim()) return;
-    void queueAction.execute(
-      () => invoke('runs.updateQueued', { runId: target.runId, text: target.text.trim() }),
-      () => {
-        setEditingQueued(undefined);
-        refreshHostViews();
-      },
-    );
-  }
+  onCleanup(() => {
+    detachDragListeners?.();
+    detachDragListeners = undefined;
+    props.onError?.(undefined);
+  });
 
   function reorderQueue(nextIds: string[]) {
     const sid = props.sessionId;
@@ -83,6 +73,7 @@ export function ComposerQueueCollar(props: ComposerQueueCollarProps) {
   function startQueuePointerDrag(runId: string, event: PointerEvent) {
     if (event.button !== 0 || props.queuedRuns.length < 2) return;
     event.preventDefault();
+    detachDragListeners?.();
     setDraggingRunId(runId);
     setDragOverRunId(runId);
     const onMove = (moveEvent: PointerEvent) => {
@@ -100,10 +91,14 @@ export function ComposerQueueCollar(props: ComposerQueueCollarProps) {
       }
       setDragOverRunId(targetId);
     };
-    const onUp = () => {
+    const cleanup = () => {
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
       window.removeEventListener('pointercancel', onUp);
+      if (detachDragListeners === cleanup) detachDragListeners = undefined;
+    };
+    const onUp = () => {
+      cleanup();
       const fromId = draggingRunId();
       const toId = dragOverRunId();
       setDraggingRunId(undefined);
@@ -118,6 +113,7 @@ export function ComposerQueueCollar(props: ComposerQueueCollarProps) {
       next.splice(to, 0, moved!);
       reorderQueue(next);
     };
+    detachDragListeners = cleanup;
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
     window.addEventListener('pointercancel', onUp);
@@ -138,123 +134,137 @@ export function ComposerQueueCollar(props: ComposerQueueCollarProps) {
   }
 
   return (
-    <>
-      <Show when={props.queuedRuns.length > 0}>
-        <div class="queue-strip" role="region" aria-label={t('desktop.bots.queuedMessages')}>
-          <div class="queue-strip-head">
-            <span class="queue-strip-title muted">
-              <Icon name="clock" />
-              <span>{t('desktop.bots.queued', { count: props.queuedRuns.length })}</span>
-            </span>
-            <Show when={props.queuedRuns.length > 1}>
-              <span class="muted queue-drag-hint">{t('desktop.bots.dragOrAltToReorder')}</span>
-            </Show>
-          </div>
-          <ul ref={queueListEl} class="queue-list">
-            <For each={props.queuedRuns}>
-              {(qRun) => {
-                const qText = () => String(qRun.request.input?.text ?? '');
-                const qPreview = () => formatQueuedRunPreview(qRun);
-                const isLocked = () => editingQueued()?.runId === qRun.id;
-                return (
-                  <li
-                    data-queue-run-id={qRun.id}
-                    tabindex={0}
-                    class={[
-                      'queue-item',
-                      {
-                        'is-dragging': draggingRunId() === qRun.id,
-                        'is-drop-target': Boolean(
-                          dragOverRunId() === qRun.id && draggingRunId() && draggingRunId() !== qRun.id,
-                        ),
-                        'is-editing-locked': isLocked(),
-                      },
-                    ]}
-                    onKeyDown={(e) => {
-                      if (e.altKey && e.key === 'ArrowUp') {
-                        e.preventDefault();
-                        moveQueuedByKeyboard(qRun.id, -1);
-                      } else if (e.altKey && e.key === 'ArrowDown') {
-                        e.preventDefault();
-                        moveQueuedByKeyboard(qRun.id, 1);
-                      }
-                    }}
-                  >
-                    <Show when={props.queuedRuns.length > 1}>
-                      <button
-                        type="button"
-                        class="queue-drag-handle"
-                        aria-label={t('desktop.bots.dragToReorder')}
-                        title={t('desktop.bots.dragToReorder')}
-                        onPointerDown={(e) => startQueuePointerDrag(qRun.id, e)}
-                      >
-                        <Icon name="dragHandle" size="sm" />
-                      </button>
-                    </Show>
-                    <span class="queue-item-text" title={qPreview()}>
-                      {qPreview()}
-                    </span>
-                    <div class="queue-item-actions">
-                      <Show when={props.inProgress}>
-                        <button
-                          type="button"
-                          class="mini-icon-btn"
-                          title={props.nativeSteer ? t('desktop.bots.steerNow') : t('desktop.bots.moveToNext')}
-                          onClick={() => promoteQueuedToSteer(qRun.id)}
-                        >
-                          <Icon name="send" />
-                        </button>
-                      </Show>
+    <Show when={props.queuedRuns.length > 0}>
+      <div class="queue-strip" role="region" aria-label={t('desktop.bots.queuedMessages')}>
+        <div class="queue-strip-head">
+          <span class="queue-strip-title muted">
+            <Icon name="clock" />
+            <span>{t('desktop.bots.queued', { count: props.queuedRuns.length })}</span>
+          </span>
+          <Show when={props.queuedRuns.length > 1}>
+            <span class="muted queue-drag-hint">{t('desktop.bots.dragOrAltToReorder')}</span>
+          </Show>
+        </div>
+        <ul ref={queueListEl} class="queue-list">
+          <For each={props.queuedRuns}>
+            {(qRun) => {
+              const qText = () => String(qRun.request.input?.text ?? '');
+              const qPreview = () => formatQueuedRunPreview(qRun);
+              const isLocked = () => props.editingRunId === qRun.id;
+              return (
+                <li
+                  data-queue-run-id={qRun.id}
+                  tabindex={0}
+                  class={[
+                    'queue-item',
+                    {
+                      'is-dragging': draggingRunId() === qRun.id,
+                      'is-drop-target': Boolean(
+                        dragOverRunId() === qRun.id && draggingRunId() && draggingRunId() !== qRun.id,
+                      ),
+                      'is-editing-locked': isLocked(),
+                    },
+                  ]}
+                  onKeyDown={(e) => {
+                    if (e.altKey && e.key === 'ArrowUp') {
+                      e.preventDefault();
+                      moveQueuedByKeyboard(qRun.id, -1);
+                    } else if (e.altKey && e.key === 'ArrowDown') {
+                      e.preventDefault();
+                      moveQueuedByKeyboard(qRun.id, 1);
+                    }
+                  }}
+                >
+                  <Show when={props.queuedRuns.length > 1}>
+                    <button
+                      type="button"
+                      class="queue-drag-handle"
+                      aria-label={t('desktop.bots.dragToReorder')}
+                      title={t('desktop.bots.dragToReorder')}
+                      onPointerDown={(e) => startQueuePointerDrag(qRun.id, e)}
+                    >
+                      <Icon name="dragHandle" size="sm" />
+                    </button>
+                  </Show>
+                  <span class="queue-item-text" title={qPreview()}>
+                    {qPreview()}
+                  </span>
+                  <div class="queue-item-actions">
+                    <Show when={props.inProgress}>
                       <button
                         type="button"
                         class="mini-icon-btn"
-                        title={t('desktop.base.edit')}
-                        onClick={() => startEditQueued(qRun.id, qText())}
+                        title={props.nativeSteer ? t('desktop.bots.steerNow') : t('desktop.bots.moveToNext')}
+                        onClick={() => promoteQueuedToSteer(qRun.id)}
                       >
-                        <Icon name="edit" />
+                        <Icon name="send" />
                       </button>
-                      <button
-                        type="button"
-                        class="mini-icon-btn danger"
-                        title={t('desktop.base.cancel')}
-                        onClick={() =>
-                          void queueAction.execute(() => invoke('runs.cancel', { runId: qRun.id }), refreshHostViews)
-                        }
-                      >
-                        <Icon name="close" />
-                      </button>
-                    </div>
-                  </li>
-                );
-              }}
-            </For>
-          </ul>
-          <span class="sr-only" role="status" aria-live="polite">
-            {queueAnnouncement()}
-          </span>
-        </div>
-      </Show>
+                    </Show>
+                    <button
+                      type="button"
+                      class="mini-icon-btn"
+                      title={t('desktop.base.edit')}
+                      onClick={() => props.onStartEdit(qRun.id, qText())}
+                    >
+                      <Icon name="edit" />
+                    </button>
+                    <button
+                      type="button"
+                      class="mini-icon-btn danger"
+                      title={t('desktop.base.cancel')}
+                      onClick={() =>
+                        void queueAction.execute(() => invoke('runs.cancel', { runId: qRun.id }), refreshHostViews)
+                      }
+                    >
+                      <Icon name="close" />
+                    </button>
+                  </div>
+                </li>
+              );
+            }}
+          </For>
+        </ul>
+        <span class="sr-only" role="status" aria-live="polite">
+          {queueAnnouncement()}
+        </span>
+      </div>
+    </Show>
+  );
+}
 
-      <Show when={editingQueued()} keyed>
-        {(queued) => (
-          <Modal title={t('desktop.bots.editQueuedMessage')} onClose={closeEditQueued}>
-            <form class="live-stack" onSubmit={saveQueuedEdit}>
-              <textarea
-                class="paste-editor-area"
-                rows={4}
-                value={queued.text}
-                onInput={(e) => setEditingQueued({ ...queued, text: e.currentTarget.value })}
-              />
-              <div class="dialog-footer-actions">
-                <Action onClick={closeEditQueued}>{t('desktop.base.cancel')}</Action>
-                <Action primary disabled={!queued.text.trim() || queueAction.pending()} onClick={saveQueuedEdit}>
-                  {t('desktop.base.save')}
-                </Action>
-              </div>
-            </form>
-          </Modal>
-        )}
-      </Show>
-    </>
+/**
+ * Root-mounted modal for editing a queued follow-up turn so clearing the queue
+ * or switching collar visibility never destroys an open edit dialog or leaks its edit lock.
+ */
+export function QueuedEditModal(props: {
+  queued?: EditingQueuedRun;
+  pending: boolean;
+  onChangeText: (text: string) => void;
+  onSave: (event: Event) => void;
+  onClose: () => void;
+}) {
+  const { t } = usePreferences();
+
+  return (
+    <Show when={props.queued} keyed>
+      {(queued) => (
+        <Modal title={t('desktop.bots.editQueuedMessage')} onClose={props.onClose}>
+          <form class="live-stack" onSubmit={props.onSave}>
+            <textarea
+              class="paste-editor-area"
+              rows={4}
+              value={queued.text}
+              onInput={(e) => props.onChangeText(e.currentTarget.value)}
+            />
+            <div class="dialog-footer-actions">
+              <Action onClick={props.onClose}>{t('desktop.base.cancel')}</Action>
+              <Action primary disabled={!queued.text.trim() || props.pending} onClick={props.onSave}>
+                {t('desktop.base.save')}
+              </Action>
+            </div>
+          </form>
+        </Modal>
+      )}
+    </Show>
   );
 }

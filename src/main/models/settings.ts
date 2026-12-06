@@ -438,7 +438,6 @@ export function modelSettings(
         runtimes: MODEL_RUNTIME_KINDS.map((kind) => ({
           kind,
           tools: runtime[kind].tools,
-          secondBatch: false,
           status: isManagedRuntime(kind) ? runtimeStatus?.(kind) : undefined,
         })),
       };

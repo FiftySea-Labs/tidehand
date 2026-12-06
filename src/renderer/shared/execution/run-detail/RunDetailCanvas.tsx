@@ -430,11 +430,8 @@ export function RunDetailCanvas(props: {
   }
 
   async function handleA2uiAction(act: A2uiUserAction, summary: string, blockId: string) {
-    if (
-      props.run.request.trigger !== 'group_message' &&
-      props.run.request.executor.kind === 'bot' &&
-      props.bot?.archived
-    ) {
+    const isGroupRoute = props.run.request.trigger === 'group_message' && Boolean(props.run.request.target.groupChatId);
+    if (!isGroupRoute && props.run.request.executor.kind === 'bot' && props.bot?.archived) {
       throw new HostFailure('BOT_ARCHIVED');
     }
     const outcome = await dispatchRunA2uiAction({

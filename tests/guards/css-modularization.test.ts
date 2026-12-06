@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { resolve } from 'node:path';
-import { readCssBundle } from './helpers/read-css';
+import { readCssBundle } from '../helpers/read-css';
 
-const ROOT = resolve(import.meta.dirname, '..');
+const ROOT = resolve(import.meta.dirname, '../..');
 
 test('modularized desktop CSS entrypoints resolve cleanly without dead legacy collisions', () => {
   const botsCss = readCssBundle(resolve(ROOT, 'src/renderer/features/bots/bots.css'));

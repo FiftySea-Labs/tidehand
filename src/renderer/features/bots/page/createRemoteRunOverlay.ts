@@ -1,4 +1,4 @@
-import { createEffect, createSignal, onCleanup, type Accessor } from 'solid-js';
+import { createEffect, createMemo, createSignal, onCleanup, type Accessor } from 'solid-js';
 import type { Run } from '../../../../shared/host';
 import { activeRunStatuses, desktopBridge, invoke } from '../../../app/host';
 
@@ -8,22 +8,28 @@ export interface RemoteRunDeltaOverlay {
   status?: Run['status'];
 }
 
+function mergeStreamText(base: string | undefined, overlay: string | undefined): string | undefined {
+  if (!overlay) return base;
+  if (!base) return overlay;
+  if (overlay.startsWith(base)) return overlay;
+  if (base.startsWith(overlay) || base.endsWith(overlay)) return base;
+  const maxOverlap = Math.min(base.length, overlay.length);
+  for (let len = maxOverlap; len >= 2; len -= 1) {
+    if (base.endsWith(overlay.slice(0, len))) {
+      return `${base}${overlay.slice(len)}`;
+    }
+  }
+  return `${base}${overlay}`;
+}
+
 export function mergeRemoteRunOverlay(item: Run, overlay: RemoteRunDeltaOverlay | undefined): Run {
   if (!overlay) return item;
-  const mergedText = overlay.text
-    ? item.text && overlay.text.startsWith(item.text)
-      ? overlay.text
-      : `${item.text ?? ''}${overlay.text}`
-    : item.text;
-  const mergedReasoning = overlay.reasoning
-    ? item.reasoning && overlay.reasoning.startsWith(item.reasoning)
-      ? overlay.reasoning
-      : `${item.reasoning ?? ''}${overlay.reasoning}`
-    : item.reasoning;
+  const mergedText = mergeStreamText(item.text, overlay.text);
+  const mergedReasoning = mergeStreamText(item.reasoning, overlay.reasoning);
   return {
     ...item,
     ...(overlay.status ? { status: overlay.status } : {}),
-    text: mergedText,
+    text: mergedText ?? '',
     ...(mergedReasoning ? { reasoning: mergedReasoning } : {}),
   };
 }
@@ -40,23 +46,30 @@ export function createRemoteBotRunOverlay(params: {
 }) {
   const [remoteLiveByRun, setRemoteLiveByRun] = createSignal<Record<string, RemoteRunDeltaOverlay>>({});
 
+  // Clear stale overlays whenever switching host, remote mode, or BOT.
   createEffect(
-    () => ({
-      isRemote: params.isRemote(),
-      hostId: params.activeHostId(),
-      botId: params.botId(),
-      activeRunIds: params
-        .runs()
-        .filter((r) => activeRunStatuses.has(r.status))
-        .slice(0, 4)
-        .map((r) => r.id),
-    }),
-    ({ isRemote, botId, activeRunIds }) => {
-      if (!isRemote || !desktopBridge()) return;
-      const topics = [`bot:${botId}:sessions`, ...activeRunIds.map((id) => `run:${id}`)];
-      void invoke('remoteClients.setViewedTopics', { topics }).catch(() => {});
+    () => `${params.isRemote() ? '1' : '0'}:${params.activeHostId() ?? ''}:${params.botId()}`,
+    () => {
+      setRemoteLiveByRun({});
     },
   );
+
+  // Deduplicate topic subscription strings so periodic `runs` refreshes with unchanged active run IDs
+  // do not repeatedly invoke `remoteClients.setViewedTopics`.
+  const topicsKey = createMemo(() => {
+    if (!params.isRemote()) return '';
+    const activeRunIds = params
+      .runs()
+      .filter((r) => activeRunStatuses.has(r.status))
+      .slice(0, 4)
+      .map((r) => r.id);
+    return [`bot:${params.botId()}:sessions`, ...activeRunIds.map((id) => `run:${id}`)].join('\u0000');
+  });
+
+  createEffect(topicsKey, (key) => {
+    if (!key || !desktopBridge()) return;
+    void invoke('remoteClients.setViewedTopics', { topics: key.split('\u0000') }).catch(() => {});
+  });
 
   onCleanup(() => {
     if (params.isRemote() && desktopBridge()) {

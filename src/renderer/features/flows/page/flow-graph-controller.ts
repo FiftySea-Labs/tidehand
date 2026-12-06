@@ -58,6 +58,7 @@ export function createFlowGraphController(options: FlowGraphControllerOptions) {
       .then(async () => {
         options.onError(undefined);
         const latestFlow = options.getFlow();
+        if (!latestFlow || latestFlow.id !== flowId) return;
         const expectedVersion =
           queuedGraphState && queuedGraphState.flowId === flowId
             ? Math.max(queuedGraphState.version, latestFlow.version)
@@ -130,6 +131,9 @@ export function createFlowGraphController(options: FlowGraphControllerOptions) {
           }
           refreshHostViews();
         } catch (err) {
+          if (queuedGraphState && queuedGraphState.flowId === flowId) {
+            queuedGraphState = undefined;
+          }
           options.onError(err);
         }
       });

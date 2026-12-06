@@ -14,7 +14,8 @@ test('BotPage and BotComposer share deduplicated fileToBase64 helper and extract
   assert.doesNotMatch(composerSrc, /function fileToBase64\(/);
   assert.doesNotMatch(pageSrc, /function fileToBase64\(/);
 
-  assert.match(composerSrc, /import \{ ComposerQueueCollar \} from '\.\/composer\/ComposerQueueCollar'/);
+  assert.match(composerSrc, /import \{[^}]*\bComposerQueueCollar\b[^}]*\} from '\.\/composer\/ComposerQueueCollar'/);
+  assert.match(composerSrc, /QueuedEditModal/);
   assert.match(composerSrc, /ComposerHelpModal/);
   assert.match(composerSrc, /CollapsedPasteModal/);
   assert.match(pageSrc, /import \{ BotDelegationsStrip \} from '\.\/page\/BotDelegationsStrip'/);

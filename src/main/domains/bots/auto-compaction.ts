@@ -217,30 +217,37 @@ export function createBotAutoCompactor(deps: BotAutoCompactionDeps) {
   }
 
   async function awaitInFlight(sessionId: string): Promise<boolean> {
-    const existing = inFlightCompactions.get(sessionId);
-    if (!existing) return false;
-    await existing.catch(() => {});
-    return true;
-  }
-
-  async function trackManualCompaction<T>(sessionId: string, fn: () => Promise<T>): Promise<T> {
-    const existing = inFlightCompactions.get(sessionId);
-    if (existing) {
+    let waited = false;
+    while (true) {
+      const existing = inFlightCompactions.get(sessionId);
+      if (!existing) return waited;
+      waited = true;
       await existing.catch(() => {});
     }
-    const work = fn();
+  }
+
+  function trackManualCompaction<T>(sessionId: string, fn: () => Promise<T>): Promise<T> {
+    const previous = inFlightCompactions.get(sessionId);
+    let work: Promise<T>;
+    if (previous) {
+      work = previous.catch(() => {}).then(() => fn());
+    } else {
+      try {
+        work = fn();
+      } catch (err) {
+        return Promise.reject(err);
+      }
+    }
     const settledMarker = work.then(
       () => {},
       () => {},
     );
     inFlightCompactions.set(sessionId, settledMarker);
-    try {
-      return await work;
-    } finally {
+    return work.finally(() => {
       if (inFlightCompactions.get(sessionId) === settledMarker) {
         inFlightCompactions.delete(sessionId);
       }
-    }
+    });
   }
 
   return {

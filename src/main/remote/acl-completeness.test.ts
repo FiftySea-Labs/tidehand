@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { REMOTE_CAPABILITY_ACTIONS, REMOTE_READ_ACTIONS, REMOTE_WRITE_ACTIONS } from '@tidehand/remote-protocol';
-import { RPC_ACL_POLICIES } from './acl';
+import { createRemoteAclEnforcer, RPC_ACL_POLICIES } from './acl';
+import { buildFailClosedPolicy } from './acl/types';
 import { GATEWAY_NATIVE_ACTION_HANDLERS } from './gateway-handlers';
 
 test('RPC_ACL_POLICIES covers 100% of allowlisted remote actions with zero drift', () => {
@@ -40,4 +41,22 @@ test('GATEWAY_NATIVE_ACTION_HANDLERS only registers allowlisted remote actions',
     `Gateway native handlers not present in remote allowlist: ${unregistered.join(', ')}`,
   );
   assert.ok(GATEWAY_NATIVE_ACTION_HANDLERS.size >= 30);
+});
+
+test('ACL enforcer fails closed on prototype keys (toString, constructor, __proto__)', () => {
+  const store = {
+    get: () => undefined,
+    put: () => {},
+    remove: () => {},
+    list: () => [],
+    transaction: <T>(fn: () => T) => fn(),
+  } as unknown as Parameters<typeof createRemoteAclEnforcer>[0];
+  const enforcer = createRemoteAclEnforcer(store);
+  const viewer = buildFailClosedPolicy('member:viewer-1');
+
+  for (const protoKey of ['toString', 'constructor', '__proto__', 'valueOf']) {
+    const decision = enforcer.authorizeRpc(viewer, protoKey, {});
+    assert.deepEqual(decision, { allowed: false, code: 'ACL_FORBIDDEN', details: { action: protoKey } });
+    assert.deepEqual(enforcer.filterRpcResult(viewer, protoKey, {}, { ok: true }), { ok: true });
+  }
 });

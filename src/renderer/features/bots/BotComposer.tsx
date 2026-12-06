@@ -54,7 +54,7 @@ import { SpeechTtsBar } from './SpeechTtsBar';
 import { createDictationController } from './useDictation';
 import { registerInlineSpeechHost, useSpeechTtsState } from './useSpeechTts';
 import { CollapsedPasteModal, ComposerHelpModal, type CollapsedPaste } from './composer/ComposerHelpAndPasteModals';
-import { ComposerQueueCollar } from './composer/ComposerQueueCollar';
+import { ComposerQueueCollar, QueuedEditModal, type EditingQueuedRun } from './composer/ComposerQueueCollar';
 import { fileToBase64 } from './file-helpers';
 import type { AttachmentMeta, Bot, Conversation, ConversationMessage, SteerMode } from './live-types';
 
@@ -105,6 +105,7 @@ export function BotComposer(props: {
   const [savedTrackedBeforeHistory, setSavedTrackedBeforeHistory] = createSignal<TrackedDraftMention[]>([]);
   const [pastes, setPastes] = createSignal<CollapsedPaste[]>([]);
   const [editingPaste, setEditingPaste] = createSignal<CollapsedPaste>();
+  const [editingQueued, setEditingQueued] = createSignal<EditingQueuedRun>();
   const [queueError, setQueueError] = createSignal<unknown>();
   const [attachError, setAttachError] = createSignal<unknown>();
   const [uploading, setUploading] = createSignal(false);
@@ -127,6 +128,7 @@ export function BotComposer(props: {
   let editorHandle: RichComposerHandle | undefined;
   let lastDraftSeen = props.draft;
   const modelAction = createHostAction();
+  const editQueueAction = createHostAction();
   const steerCapability = createHostQuery<{ mode: SteerMode }>('runs.steerCapability', () => ({ botId: props.bot.id }));
   const allBotsQuery = createHostQuery<Bot[]>('bots.list', () => ({ includeArchived: false }));
   const botsById = createMemo(() => new Map((allBotsQuery.data() ?? []).map((b) => [b.id, b])));
@@ -844,6 +846,43 @@ export function BotComposer(props: {
     );
   }
 
+  function startEditQueued(runId: string, currentText: string) {
+    const prev = editingQueued();
+    if (prev && prev.runId !== runId) {
+      void invoke('runs.lockQueuedEdit', { runId: prev.runId, locked: false }).catch(() => {});
+    }
+    setEditingQueued({ runId, text: currentText });
+    void editQueueAction.execute(() => invoke('runs.lockQueuedEdit', { runId, locked: true }));
+  }
+
+  function closeEditQueued() {
+    const current = editingQueued();
+    setEditingQueued(undefined);
+    if (current) {
+      void invoke('runs.lockQueuedEdit', { runId: current.runId, locked: false }).catch(() => {});
+    }
+  }
+
+  function saveQueuedEdit(event: Event) {
+    event.preventDefault();
+    const current = editingQueued();
+    if (!current || !current.text.trim()) return;
+    void editQueueAction.execute(
+      () => invoke('runs.updateQueued', { runId: current.runId, text: current.text.trim() }),
+      () => {
+        setEditingQueued(undefined);
+        refreshHostViews();
+      },
+    );
+  }
+
+  onCleanup(() => {
+    const current = editingQueued();
+    if (current) {
+      void invoke('runs.lockQueuedEdit', { runId: current.runId, locked: false }).catch(() => {});
+    }
+  });
+
   const primaryMode = () => {
     if (inProgress() && !hasPayload()) return 'stop' as const;
     if (inProgress()) return 'queue' as const;
@@ -877,6 +916,8 @@ export function BotComposer(props: {
               queuedRuns={props.queuedRuns}
               inProgress={inProgress()}
               nativeSteer={nativeSteer()}
+              editingRunId={editingQueued()?.runId}
+              onStartEdit={startEditQueued}
               onNotice={props.onNotice}
               onError={setQueueError}
             />
@@ -1076,7 +1117,9 @@ export function BotComposer(props: {
             />
           </div>
 
-          <ErrorNotice error={props.error ?? attachError() ?? queueError() ?? modelAction.error()} />
+          <ErrorNotice
+            error={props.error ?? attachError() ?? queueError() ?? editQueueAction.error() ?? modelAction.error()}
+          />
 
           <Show when={props.compacting}>
             <div class="composer-status-bar" role="status" aria-live="polite">
@@ -1320,6 +1363,14 @@ export function BotComposer(props: {
           );
           setEditingPaste(undefined);
         }}
+      />
+
+      <QueuedEditModal
+        queued={editingQueued()}
+        pending={editQueueAction.pending()}
+        onChangeText={(text) => setEditingQueued((cur) => (cur ? { ...cur, text } : cur))}
+        onSave={saveQueuedEdit}
+        onClose={closeEditQueued}
       />
     </div>
   );

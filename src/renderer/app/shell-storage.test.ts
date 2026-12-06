@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+  AVATAR_SEEN_STORAGE_KEY,
   AVATAR_SEEN_TTL_MS,
   SIDEBAR_DEFAULT_WIDTH,
   SIDEBAR_MAX_WIDTH,
   SIDEBAR_MIN_WIDTH,
+  SIDEBAR_WIDTH_STORAGE_KEY,
   clampSidebarWidth,
   computeKeyboardSidebarWidth,
   persistAvatarSeenAt,
@@ -42,6 +44,7 @@ test('readStoredSidebarWidth and writeStoredSidebarWidth round-trip and reset cl
   assert.equal(readStoredSidebarWidth(storage), 310);
 
   writeStoredSidebarWidth(900, storage);
+  assert.equal(storage.getItem(SIDEBAR_WIDTH_STORAGE_KEY), String(SIDEBAR_MAX_WIDTH));
   assert.equal(readStoredSidebarWidth(storage), SIDEBAR_MAX_WIDTH);
 
   writeStoredSidebarWidth(null, storage);
@@ -85,4 +88,7 @@ test('persistAvatarSeenAt and readPersistedAvatarSeenAt prune expired entries', 
   const loaded = readPersistedAvatarSeenAt(now, storage);
   assert.equal(loaded.get('bot:fresh'), fresh);
   assert.equal(loaded.has('bot:expired'), false);
+
+  storage.setItem(AVATAR_SEEN_STORAGE_KEY, JSON.stringify([fresh, expired]));
+  assert.equal(readPersistedAvatarSeenAt(now, storage).size, 0);
 });

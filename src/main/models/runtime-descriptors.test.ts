@@ -173,3 +173,24 @@ test('MANAGED_RUNTIME_PROBE_SPECS covers every managed runtime with consistent v
   assert.equal(MANAGED_RUNTIME_PROBE_SPECS.pi.matchManagedVersion('1.6.0', '1.6.0', '1.5.0'), false);
   assert.deepEqual(MANAGED_RUNTIME_PROBE_SPECS.antigravity.binaryNames, ['antigravity', 'agy']);
 });
+
+test('runtime descriptors guard unknown/future kinds and prototype keys safely', () => {
+  const futureKind = 'future-runtime' as unknown as (typeof MODEL_RUNTIME_KINDS)[number];
+  assert.equal(isSubscriptionConnection({ kind: futureKind }), false);
+  assert.equal(isSubscriptionConnection({ kind: futureKind, authMode: 'oauth' }), true);
+  assert.equal(classifyConnectionBilling({ kind: futureKind }, false), 'unknown');
+  assert.equal(classifyConnectionBilling({ kind: futureKind, authMode: 'api-key' }, false), 'api');
+  assert.equal(
+    computeDefaultConnectionRank({ kind: futureKind, authMode: 'free', accountFingerprint: 'fp' }),
+    DEFAULT_CONNECTION_PRIORITY_RANK,
+  );
+  assert.equal(findRecommendedModelId(futureKind), undefined);
+  assert.equal(resolveConnectionProviderKey({ kind: futureKind }), 'future-runtime');
+  assert.equal(supportsAccountFingerprintDedupe(futureKind), false);
+  assert.equal(supportsQuotaByDescriptor({ kind: futureKind }), false);
+  assert.equal(canRenewSubscriptionConnection({ kind: futureKind, authMode: 'subscription' }), false);
+
+  assert.equal(getPresetOnboardingDescriptor('toString'), undefined);
+  assert.equal(getPresetOnboardingDescriptor('__proto__'), undefined);
+  assert.equal(getPresetOnboardingDescriptor('constructor'), undefined);
+});

@@ -1,6 +1,6 @@
 import { resolveBotAvatar, resolveEntityAvatarState, type EntityAvatarConfig } from '@tidehand/avatar-kit';
 import { deriveTurnNavEntries, type StructuredContextRef } from '@tidehand/composer-kit';
-import { createEffect, createMemo, createSignal, createUniqueId, onCleanup, Show } from 'solid-js';
+import { createEffect, createMemo, createSignal, onCleanup, Show } from 'solid-js';
 import { createKeyedEffect } from '../../ui/reactivity';
 import type { ControlActionRecord, Run } from '../../../shared/host';
 import {
@@ -185,8 +185,6 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
   const [splitRatio, setSplitRatio] = createSignal(50);
   const [draggingSplit, setDraggingSplit] = createSignal(false);
   const [focusedPane, setFocusedPane] = createSignal<'primary' | 'secondary'>('primary');
-  const moreMenuId = createUniqueId();
-  let moreMenuRef: HTMLDivElement | undefined;
   let scroll!: HTMLDivElement;
   let outerScroll: HTMLDivElement | undefined;
   let innerScroll: HTMLDivElement | undefined;
@@ -1417,6 +1415,7 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
       <BotPageModals
         bot={props.bot}
         sessionId={selected()}
+        resolvedSessionId={session()?.id}
         allBots={allBots.data() ?? []}
         botGroups={botGroups.data() ?? []}
         stagedAttachments={stagedAttachments()}

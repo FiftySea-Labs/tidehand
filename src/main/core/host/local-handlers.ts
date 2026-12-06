@@ -1,4 +1,4 @@
-import { mkdirSync } from 'node:fs';
+import { existsSync, mkdirSync, statSync } from 'node:fs';
 import { writeFile } from 'node:fs/promises';
 import { basename, resolve } from 'node:path';
 import { findAppCatalogEntry } from '../../../shared/app-catalog';
@@ -52,9 +52,16 @@ export function createHostLocalHandlers(deps: HostLocalHandlersDeps): Handlers {
   return {
     'apps.openDocs': async (input) => {
       const link = typeof input.id === 'string' ? findAppCatalogEntry(input.id)?.docsUrl : undefined;
-      if (!link || new URL(link).protocol !== 'https:') throw new HostError('LINK_NOT_ALLOWED');
+      let parsed: URL;
+      try {
+        if (!link) throw new Error('missing');
+        parsed = new URL(link);
+      } catch {
+        throw new HostError('LINK_NOT_ALLOWED');
+      }
+      if (parsed.protocol !== 'https:') throw new HostError('LINK_NOT_ALLOWED');
       if (!platform.openExternalUrl) throw new HostError('ACTION_UNSUPPORTED');
-      await platform.openExternalUrl(link);
+      await platform.openExternalUrl(parsed.href);
     },
 
     'apps.openMacAutomation': async () => {
@@ -74,9 +81,16 @@ export function createHostLocalHandlers(deps: HostLocalHandlersDeps): Handlers {
 
     'models.openProviderDocs': async (input) => {
       const link = typeof input.id === 'string' ? providerPreset(input.id)?.docsUrl : undefined;
-      if (!link || new URL(link).protocol !== 'https:') throw new HostError('LINK_NOT_ALLOWED');
+      let parsed: URL;
+      try {
+        if (!link) throw new Error('missing');
+        parsed = new URL(link);
+      } catch {
+        throw new HostError('LINK_NOT_ALLOWED');
+      }
+      if (parsed.protocol !== 'https:') throw new HostError('LINK_NOT_ALLOWED');
       if (!platform.openExternalUrl) throw new HostError('ACTION_UNSUPPORTED');
-      await platform.openExternalUrl(link);
+      await platform.openExternalUrl(parsed.href);
     },
 
     'settings.diagnostics': () => ({
@@ -101,7 +115,6 @@ export function createHostLocalHandlers(deps: HostLocalHandlersDeps): Handlers {
       const bot = store.get<{ id: string; workspacePath?: string }>('bots', input.botId.trim());
       if (!bot) throw new HostError('BOT_NOT_FOUND');
       if (!bot.workspacePath) throw new HostError('WORKSPACE_NOT_BOUND');
-      const { existsSync, statSync } = await import('node:fs');
       if (!existsSync(bot.workspacePath) || !statSync(bot.workspacePath).isDirectory()) {
         throw new HostError('INVALID_DIRECTORY');
       }

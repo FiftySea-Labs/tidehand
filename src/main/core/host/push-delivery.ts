@@ -27,9 +27,8 @@ export interface HostPushDeliveryResult {
  * an explicit `TIDEHAND_PUSH_GATEWAY_URL`, a blind-signed push proxy, or the active relay.
  */
 export function createHostPushDeliverer(deps: HostPushDelivererDeps) {
-  const fetchFn = deps.fetchImpl ?? fetch;
-
   return async (payload: OutboundPushDispatch): Promise<HostPushDeliveryResult | void> => {
+    const fetchFn = deps.fetchImpl ?? globalThis.fetch;
     if (deps.customDeliver) {
       return await deps.customDeliver(payload);
     }

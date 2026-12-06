@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { HostError } from '../../shared/host';
 import { buildRedactedInputPreview, buildRedactedOutputPreview, MCP_PROGRESSIVE_DISCOVERY_THRESHOLD } from './tools';
+import { dispatchDomainBuiltinTool, type DomainToolDispatchDeps } from './tools/dispatch-domain-tools';
 import {
   CREATE_FLOW_SPEC,
   crossTools,
@@ -25,4 +27,46 @@ test('tools/types exports static specs, tool sets, and re-exported thresholds cl
   assert.equal(workspaceReadTools.has('read_file'), true);
   assert.equal(workspaceWriteTools.has('write_file'), true);
   assert.equal(typeof toolCallInputSchema, 'object');
+});
+
+function createMinimalDispatchDeps(overrides: Partial<DomainToolDispatchDeps>): DomainToolDispatchDeps {
+  return {
+    store: {} as DomainToolDispatchDeps['store'],
+    runs: {} as DomainToolDispatchDeps['runs'],
+    mcp: {} as DomainToolDispatchDeps['mcp'],
+    calls: {} as DomainToolDispatchDeps['calls'],
+    handlers: {},
+    preparedIndices: new WeakMap(),
+    approve: (async () => {}) as unknown as DomainToolDispatchDeps['approve'],
+    buildAuthorizationMetadata: (() => ({})) as unknown as DomainToolDispatchDeps['buildAuthorizationMetadata'],
+    execution: {
+      run: {
+        id: 'run_test',
+        request: { executor: { kind: 'bot', id: 'bot_test' } },
+      },
+      prepared: { metadata: {} },
+    } as unknown as DomainToolDispatchDeps['execution'],
+    ctx: {
+      principalPolicy: undefined,
+      nonOwnerRun: false,
+      directApplyAllowed: false,
+      trustedAutoApprove: false,
+    } as unknown as DomainToolDispatchDeps['ctx'],
+    effectiveReadGrants: [],
+    key: 'tool_key',
+    name: 'unknown_tool_xyz',
+    input: {},
+    intent: () => {},
+    ...overrides,
+  };
+}
+
+test('dispatchDomainBuiltinTool returns { handled: false } for unknown tools and throws TOOL_NOT_AVAILABLE when domain extras are missing', async () => {
+  const unknown = await dispatchDomainBuiltinTool(createMinimalDispatchDeps({ name: 'definitely_not_a_builtin_tool' }));
+  assert.deepEqual(unknown, { handled: false });
+
+  await assert.rejects(
+    () => dispatchDomainBuiltinTool(createMinimalDispatchDeps({ name: 'list_flows', extras: undefined })),
+    (err: unknown) => err instanceof HostError && err.code === 'TOOL_NOT_AVAILABLE',
+  );
 });

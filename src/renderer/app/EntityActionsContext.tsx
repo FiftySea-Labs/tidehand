@@ -4,6 +4,7 @@ import { BotEditor, DeleteBotModal } from '../features/bots/BotEditor';
 import type { Bot } from '../features/bots/live-types';
 import { FlowEditor } from '../features/flows/FlowEditor';
 import type { Flow, FlowGroup } from '../features/flows/live-types';
+import { buildExportFlowFileName } from '../features/flows/page/flow-page-helpers';
 import { GroupCreateForm } from '../features/groups/GroupCreateModal';
 import type { BotGroup, GroupChat } from '../features/groups/live-types';
 import { usePreferences } from '../i18n/preferences';
@@ -135,7 +136,7 @@ export function EntityActionsProvider(
           const url = URL.createObjectURL(blob);
           const a = document.createElement('a');
           a.href = url;
-          a.download = `${flow.name.replace(/[^a-zA-Z0-9_-]+/g, '-').toLowerCase() || 'flow'}.flow.json`;
+          a.download = buildExportFlowFileName(flow.name);
           a.click();
           URL.revokeObjectURL(url);
         } catch {
