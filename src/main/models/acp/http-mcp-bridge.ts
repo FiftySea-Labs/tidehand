@@ -220,7 +220,7 @@ function projectToolsWithinBudget(
   }
 
   const describeTool: ExposedToolSpec = {
-    name: DESCRIBE_TOOL_NAME,
+    name: 'tool_describe',
     description: 'Inspect the full parameter schema of a deferred TideHand tool before calling it.',
     inputSchema: {
       type: 'object',
@@ -229,7 +229,7 @@ function projectToolsWithinBudget(
     },
   };
   const runTool: ExposedToolSpec = {
-    name: RUN_TOOL_NAME,
+    name: 'tool_call',
     description: 'Invoke a deferred TideHand tool by name with JSON arguments.',
     inputSchema: {
       type: 'object',
@@ -481,7 +481,7 @@ export async function createAcpToolBridge(
         }
       }
 
-      if (targetName === DESCRIBE_TOOL_NAME) {
+      if (targetName === 'tool_describe' || targetName === DESCRIBE_TOOL_NAME) {
         const requested = str(targetArgs.name)?.trim() ?? '';
         const entry = resolveDeferred(requested);
         if (!entry) {
@@ -518,7 +518,7 @@ export async function createAcpToolBridge(
         };
       }
 
-      if (targetName === RUN_TOOL_NAME) {
+      if (targetName === 'tool_call' || targetName === RUN_TOOL_NAME) {
         const requested = str(targetArgs.name)?.trim() ?? '';
         const entry = resolveDeferred(requested);
         if (!entry) {

@@ -264,7 +264,7 @@ test('R1.1 + R1.2: auto-compaction shares exact harness_sessions/promptCacheKey 
     });
     compactor.recordWarmPrefixSnapshot(rawSessionId, {
       compactionId: 'root',
-      systemSegments: { stable: [{ id: 's', kind: 'identity', content: 'System' }], context: [], volatile: [] },
+      systemSegments: { stable: [{ id: 's', source: 'identity', content: 'System' }], context: [], volatile: [] },
       tools: [{ name: 'read_file', description: 'Read file', inputSchema: { type: 'object', properties: {} } }],
     });
     await compactor.runAutoCompactAsync(botId, rawSessionId, { preExpiry: true });
@@ -399,7 +399,6 @@ test('R1.6: Electron global electron-net fetch does NOT bypass pinnedNodeFetch S
 
     await assert.rejects(
       discoverMcpOAuth('https://mcp.example.com/mcp', fakeAuthFetch, {
-        allowLoopback: false,
         lookupImpl: async () => [{ address: '93.184.216.34', family: 4 }],
       }),
       (err: unknown) => err instanceof HostError && err.code === 'MCP_OAUTH_DISCOVERY_FAILED',

@@ -115,3 +115,33 @@ export function evaluateToolApprovalPolicy(input: ToolApprovalPolicyInput): Tool
     sessionApprovalEligible: !destructive,
   };
 }
+
+/**
+ * Convenience wrapper around `evaluateToolApprovalPolicy` for domain tool handlers
+ * that receive flat boolean flags rather than a full `ToolExecutionContext`.
+ */
+export function shouldRequireToolApproval(params: {
+  approvalTier: ToolApprovalTier;
+  trustedAutoApprove?: boolean;
+  directApplyAllowed?: boolean;
+  nonOwnerRun?: boolean;
+  isGroupChannel?: boolean;
+  safetyFloorCategory?: TrustedSafetyFloorCategory;
+  policyAllowsAuto?: boolean;
+  allowDirectApplyWithUndo?: boolean;
+  destructive?: boolean;
+}): boolean {
+  return evaluateToolApprovalPolicy({
+    approvalTier: params.approvalTier,
+    ctx: {
+      trustedAutoApprove: params.trustedAutoApprove === true,
+      directApplyAllowed: params.directApplyAllowed === true,
+      nonOwnerRun: params.nonOwnerRun === true,
+      isGroupChannel: params.isGroupChannel === true,
+    },
+    safetyFloorCategory: params.safetyFloorCategory,
+    policyAllowsAuto: params.policyAllowsAuto,
+    allowDirectApplyWithUndo: params.allowDirectApplyWithUndo,
+    destructive: params.destructive,
+  }).requiresApproval;
+}

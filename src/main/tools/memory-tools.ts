@@ -5,6 +5,7 @@ import type { Bots } from '../domains/bots';
 import type { ControlActions } from '../domains/control-actions';
 import type { Memories } from '../domains/memory';
 import { defineBuiltinTool, parseToolArguments } from '../domains/tool-registry';
+import { evaluateToolApprovalPolicy } from './approval-middleware';
 import type { ApproveToolFn, ToolExecutionContext } from './types';
 
 export const memorySearchSchema = z.strictObject({
@@ -269,7 +270,12 @@ export async function executeMemoryOrHistoryTool(params: ExecuteMemoryToolParams
     }
     const parsed = parseToolArguments(name, forgetMemorySchema, input, FORGET_MEMORY_SPEC.inputSchema);
     const existing = memory.get(botId, parsed.memoryId);
-    if (!ctx.directApplyAllowed && !ctx.trustedAutoApprove) {
+    const forgetDecision = evaluateToolApprovalPolicy({
+      approvalTier: FORGET_MEMORY_SPEC.approvalTier,
+      ctx,
+      allowDirectApplyWithUndo: true,
+    });
+    if (forgetDecision.requiresApproval) {
       await approve(
         execution,
         name,

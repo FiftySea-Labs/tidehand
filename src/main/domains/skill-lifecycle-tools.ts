@@ -30,9 +30,12 @@ import {
   type Store,
 } from '../../shared/host';
 import { isSensitivePath } from '../policy/sensitive-paths';
+import { redactInlineSecrets } from '../policy/redact';
 import type { PrincipalAclPolicy } from '../remote/acl';
+import { evaluateToolApprovalPolicy } from '../tools/approval-middleware';
 import { DEFAULT_FS_READ_TIMEOUT_MS, withFsTimeout } from './fs-async-guard';
 import { assertNoSecretFields, assertOwnerSettingsWrite } from './settings-tools';
+import { isBotMemoryTainted } from './settings-tools/guards';
 import {
   collectSkillDirectory,
   inspectSkillPackage,
@@ -144,6 +147,42 @@ export const updateSkillSchema = z.strictObject({
     .refine((v) => v.trim().length > 0, 'Content cannot be empty.')
     .describe('Updated complete SKILL.md Markdown content (<= 24 KB UTF-8).'),
   name: z.string().trim().min(1).max(120).optional().describe('Optional updated display name.'),
+  expectedRevision: z
+    .number()
+    .int()
+    .min(1)
+    .optional()
+    .describe('Optional optimistic concurrency revision (skill.version from read_skill) to prevent lost updates.'),
+  forceReplace: z
+    .boolean()
+    .optional()
+    .describe('Explicitly allow a major rewrite that shrinks SKILL.md content by more than 60%.'),
+});
+
+export const proposeSkillLearningSchema = z.strictObject({
+  skillId: z
+    .string()
+    .trim()
+    .min(1)
+    .max(200)
+    .describe('Existing managed Skill ID to refine with verified lessons learned from this session.'),
+  expectedRevision: z
+    .number()
+    .int()
+    .min(1)
+    .describe('Required optimistic concurrency revision (skill.version from read_skill) to prevent concurrent clobbering.'),
+  summary: z
+    .string()
+    .trim()
+    .min(5)
+    .max(300)
+    .describe('Short summary of what was learned and why this Skill revision improves future runs.'),
+  content: z
+    .string()
+    .min(1)
+    .max(MAX_SKILL_MD_BYTES)
+    .refine((v) => v.trim().length > 0, 'Content cannot be empty.')
+    .describe('Complete revised SKILL.md content preserving prior rules while integrating the learned improvement.'),
 });
 
 export const readSkillSchema = z.strictObject({
@@ -242,13 +281,56 @@ export const BIND_SKILL_SPEC: BuiltinToolSpec = defineBuiltinTool({
   exposure: 'deferred',
 });
 
+export const PROPOSE_SKILL_LEARNING_SPEC: BuiltinToolSpec = defineBuiltinTool({
+  name: 'propose_skill_learning',
+  domain: 'settings',
+  description:
+    'Propose a guarded, non-degrading revision to an existing managed local Skill from verified session learnings (owner 1:1 only, optimistic revision lock, secret & truncation guards, explicit confirmation + Undo).',
+  guidance:
+    'Always call read_skill first to obtain the current version for expectedRevision. Preserve existing constraints and edge cases while adding the new lesson.',
+  searchAlias: 'propose_skill_learning learn_skill refine_skill evolve_skill 沉淀技能 改进技能 技能学习',
+  schema: proposeSkillLearningSchema,
+  annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+  approvalTier: 'L2_confirm',
+  exposure: 'deferred',
+  maxInputChars: MAX_LIFECYCLE_INPUT_CHARS,
+});
+
 export const SKILL_LIFECYCLE_TOOL_SPECS: readonly BuiltinToolSpec[] = [
   CREATE_SKILL_SPEC,
   UPDATE_SKILL_SPEC,
+  PROPOSE_SKILL_LEARNING_SPEC,
   READ_SKILL_SPEC,
   READ_SKILL_FILE_SPEC,
   BIND_SKILL_SPEC,
 ];
+
+/**
+ * Guards Skill revisions against accidental truncation/degradation or inline secret leakage.
+ */
+export function validateSkillRevisionQuality(
+  previousContent: string,
+  nextContent: string,
+  options?: { forceReplace?: boolean },
+): { ok: true } | { ok: false; code: 'SKILL_REVISION_DEGRADATION' | 'SKILL_SECRET_REDACTED'; reason: string } {
+  const prevTrimmed = previousContent.trim();
+  const nextTrimmed = nextContent.trim();
+  if (redactInlineSecrets(nextTrimmed, '[REDACTED]') !== nextTrimmed) {
+    return {
+      ok: false,
+      code: 'SKILL_SECRET_REDACTED',
+      reason: 'Skill content must not contain inline API keys, tokens, or secrets.',
+    };
+  }
+  if (!options?.forceReplace && prevTrimmed.length >= 160 && nextTrimmed.length < Math.floor(prevTrimmed.length * 0.4)) {
+    return {
+      ok: false,
+      code: 'SKILL_REVISION_DEGRADATION',
+      reason: `Proposed revision shrinks SKILL.md from ${prevTrimmed.length} to ${nextTrimmed.length} chars (>60% drop). Preserve prior instructions or pass forceReplace: true explicitly.`,
+    };
+  }
+  return { ok: true };
+}
 
 export const SKILL_LIFECYCLE_TOOL_NAMES = new Set(SKILL_LIFECYCLE_TOOL_SPECS.map((spec) => spec.name));
 
@@ -729,7 +811,18 @@ export async function executeSkillLifecycleTool(deps: ExecuteSkillLifecycleDeps)
 
       const displayName = parsed.name ?? inspected.name;
       const hasScripts = inspected.scriptFiles.length > 0;
-      if (!trustedAutoApprove || hasScripts || externalUnboundSource) {
+      const pkgDecision = evaluateToolApprovalPolicy({
+        approvalTier: hasScripts || externalUnboundSource ? 'L3_destructive' : CREATE_SKILL_SPEC.approvalTier,
+        ctx: {
+          trustedAutoApprove: trustedAutoApprove === true,
+          directApplyAllowed: false,
+          nonOwnerRun: false,
+          isGroupChannel: false,
+        },
+        destructive: hasScripts || externalUnboundSource,
+        ...(hasScripts || externalUnboundSource ? { safetyFloorCategory: 'executable_skill' as const } : {}),
+      });
+      if (pkgDecision.requiresApproval) {
         await approve(
           name,
           {
@@ -885,7 +978,16 @@ export async function executeSkillLifecycleTool(deps: ExecuteSkillLifecycleDeps)
       }
     }
 
-    if (!trustedAutoApprove) {
+    const inlineCreateDecision = evaluateToolApprovalPolicy({
+      approvalTier: CREATE_SKILL_SPEC.approvalTier,
+      ctx: {
+        trustedAutoApprove: trustedAutoApprove === true,
+        directApplyAllowed: false,
+        nonOwnerRun: false,
+        isGroupChannel: false,
+      },
+    });
+    if (inlineCreateDecision.requiresApproval) {
       await approve(
         name,
         {
@@ -970,10 +1072,38 @@ export async function executeSkillLifecycleTool(deps: ExecuteSkillLifecycleDeps)
   }
 
   // -------------------------------------------------------------------------
-  // update_skill (Tier 2 F10 confirmation + Undo, managed directory only)
+  // update_skill & propose_skill_learning (Tier 2 confirmation + Undo, managed directory only)
   // -------------------------------------------------------------------------
-  if (name === UPDATE_SKILL_SPEC.name) {
-    const parsed = parseToolArguments(name, updateSkillSchema, input, UPDATE_SKILL_SPEC.inputSchema);
+  if (name === UPDATE_SKILL_SPEC.name || name === PROPOSE_SKILL_LEARNING_SPEC.name) {
+    const isLearning = name === PROPOSE_SKILL_LEARNING_SPEC.name;
+    if (isLearning && isBotMemoryTainted(store, callerBotId)) {
+      throw new HostError('SKILL_LEARNING_TAINT_BLOCKED', {
+        reason: 'Skill learning is paused while unreviewed non-owner memory candidates exist for this BOT.',
+      });
+    }
+    const parsed = isLearning
+      ? (() => {
+          const lp = parseToolArguments(name, proposeSkillLearningSchema, input, PROPOSE_SKILL_LEARNING_SPEC.inputSchema);
+          return {
+            skillId: lp.skillId,
+            content: lp.content,
+            name: undefined as string | undefined,
+            expectedRevision: lp.expectedRevision as number | undefined,
+            forceReplace: false,
+            learningSummary: lp.summary,
+          };
+        })()
+      : (() => {
+          const up = parseToolArguments(name, updateSkillSchema, input, UPDATE_SKILL_SPEC.inputSchema);
+          return {
+            skillId: up.skillId,
+            content: up.content,
+            name: up.name,
+            expectedRevision: up.expectedRevision,
+            forceReplace: up.forceReplace === true,
+            learningSummary: undefined as string | undefined,
+          };
+        })();
     if (isSystemSkillId(parsed.skillId)) {
       throw new HostError('SYSTEM_SKILL_READ_ONLY', {
         skillId: parsed.skillId,
@@ -983,6 +1113,14 @@ export async function executeSkillLifecycleTool(deps: ExecuteSkillLifecycleDeps)
     const skill = store.get<StoredSkill>('skills', parsed.skillId);
     if (!skill || skill.status === 'removed') {
       throw new HostError('SKILL_NOT_FOUND', { skillId: parsed.skillId });
+    }
+    if (parsed.expectedRevision !== undefined && parsed.expectedRevision !== skill.version) {
+      throw new HostError('SKILL_VERSION_CONFLICT', {
+        skillId: skill.id,
+        expectedRevision: parsed.expectedRevision,
+        actualRevision: skill.version,
+        hint: 'Call read_skill again to inspect the latest revision before updating.',
+      });
     }
     if (!isManagedSkillPath(skill.path, dataRoot)) {
       throw new HostError('SKILL_EXTERNAL_READONLY', {
@@ -996,19 +1134,38 @@ export async function executeSkillLifecycleTool(deps: ExecuteSkillLifecycleDeps)
     }
 
     const previousContent = existsSync(skill.path) ? readFileSync(skill.path, 'utf8') : '';
+    const qualityCheck = validateSkillRevisionQuality(previousContent, parsed.content, {
+      forceReplace: parsed.forceReplace,
+    });
+    if (!qualityCheck.ok) {
+      throw new HostError(qualityCheck.code, { skillId: skill.id, reason: qualityCheck.reason });
+    }
 
-    if (!trustedAutoApprove) {
+    const updateDecision = evaluateToolApprovalPolicy({
+      approvalTier: isLearning ? PROPOSE_SKILL_LEARNING_SPEC.approvalTier : UPDATE_SKILL_SPEC.approvalTier,
+      ctx: {
+        trustedAutoApprove: isLearning ? false : trustedAutoApprove === true,
+        directApplyAllowed: false,
+        nonOwnerRun: false,
+        isGroupChannel: false,
+      },
+    });
+    if (updateDecision.requiresApproval) {
       await approve(
         name,
         {
           skillId: skill.id,
           skillName: parsed.name ?? skill.name,
+          revision: skill.version,
+          ...(parsed.learningSummary ? { learningSummary: parsed.learningSummary } : {}),
           bytes: contentBytes,
           contentPreview: parsed.content.slice(0, 400),
         },
         {
-          destinationOverride: `Update Skill · ${skill.name}`,
-          sensitiveReason: 'SKILL_UPDATE_CONFIRMATION',
+          destinationOverride: isLearning
+            ? `Learn Skill Revision · ${skill.name}`
+            : `Update Skill · ${skill.name}`,
+          sensitiveReason: isLearning ? 'SKILL_LEARNING_CONFIRMATION' : 'SKILL_UPDATE_CONFIRMATION',
           riskLevel: 'medium',
           approvalType: 'settings_action',
         },
@@ -1098,7 +1255,16 @@ export async function executeSkillLifecycleTool(deps: ExecuteSkillLifecycleDeps)
     if (skill.status !== 'ready') {
       throw new HostError('SKILL_UNHEALTHY', { skillId: skill.id, status: skill.status });
     }
-    if (!trustedAutoApprove) {
+    const bindDecision = evaluateToolApprovalPolicy({
+      approvalTier: BIND_SKILL_SPEC.approvalTier,
+      ctx: {
+        trustedAutoApprove: trustedAutoApprove === true,
+        directApplyAllowed: false,
+        nonOwnerRun: false,
+        isGroupChannel: false,
+      },
+    });
+    if (bindDecision.requiresApproval) {
       await approve(
         name,
         {
@@ -1160,7 +1326,18 @@ export async function executeSkillLifecycleTool(deps: ExecuteSkillLifecycleDeps)
   }
 
   // Unbinding (tightening -> Tier 1)
-  if (!directApplyAllowed && !trustedAutoApprove) {
+  if (
+    evaluateToolApprovalPolicy({
+      approvalTier: 'L2_confirm',
+      ctx: {
+        trustedAutoApprove: trustedAutoApprove === true,
+        directApplyAllowed: directApplyAllowed === true,
+        nonOwnerRun: false,
+        isGroupChannel: false,
+      },
+      allowDirectApplyWithUndo: true,
+    }).requiresApproval
+  ) {
     await approve(
       name,
       {

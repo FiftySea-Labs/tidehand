@@ -6,6 +6,7 @@ import {
   type ProactiveTriggerKind,
 } from '@tidehand/remote-protocol';
 import { HostError, type Data, type Execution, type Store } from '../../shared/host';
+import { shouldRequireToolApproval } from '../tools/approval-middleware';
 import { id } from './common';
 import {
   PROACTIVE_AUDIT_LOGS_TABLE,
@@ -310,7 +311,7 @@ export async function executeProactiveTool(deps: {
     };
   }
 
-  if (!trustedAutoApprove) {
+  if (shouldRequireToolApproval({ approvalTier: PROACTIVE_CHECKLIST_MANAGE_SPEC.approvalTier, trustedAutoApprove })) {
     await approve(name, {
       action: parsed.action,
       ...(parsed.text ? { text: parsed.text } : {}),

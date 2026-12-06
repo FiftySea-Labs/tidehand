@@ -22,7 +22,15 @@ function extractBridgeErrorMessage(status, text) {
               ? nested.message
               : undefined;
         const hint =
-          typeof parsed.hint === 'string' ? parsed.hint : typeof parsed.reason === 'string' ? parsed.reason : undefined;
+          typeof parsed.hint === 'string'
+            ? parsed.hint
+            : typeof parsed.reason === 'string'
+              ? parsed.reason
+              : typeof nested?.hint === 'string'
+                ? nested.hint
+                : typeof nested?.reason === 'string'
+                  ? nested.reason
+                  : undefined;
         if (code || message || hint) {
           return JSON.stringify({
             ...(code ? { code } : {}),
