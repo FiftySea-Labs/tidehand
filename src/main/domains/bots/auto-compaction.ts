@@ -224,7 +224,10 @@ export function createBotAutoCompactor(deps: BotAutoCompactionDeps) {
   }
 
   async function trackManualCompaction<T>(sessionId: string, fn: () => Promise<T>): Promise<T> {
-    await awaitInFlight(sessionId);
+    const existing = inFlightCompactions.get(sessionId);
+    if (existing) {
+      await existing.catch(() => {});
+    }
     const work = fn();
     const settledMarker = work.then(
       () => {},
