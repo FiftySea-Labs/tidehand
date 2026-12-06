@@ -36,6 +36,7 @@ const SYNONYM_CLUSTER_KEYS: readonly DesktopStaticKey[] = [
   'desktop.search.synonyms.typography',
   'desktop.search.synonyms.shortcuts',
   'desktop.search.synonyms.language',
+  'desktop.search.synonyms.profile',
   'desktop.search.synonyms.background',
   'desktop.search.synonyms.models',
   'desktop.search.synonyms.runtimes',

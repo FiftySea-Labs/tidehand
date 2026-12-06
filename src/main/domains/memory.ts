@@ -46,7 +46,12 @@ export {
   type MemoryWriteResult,
 };
 
-const GLOBAL_USER_PROFILE_ID = 'owner';
+import {
+  GLOBAL_USER_PROFILE_ID,
+  normalizeOwnerProfileDisplayName,
+  probeLocalUserDisplayName,
+  syncOwnerPrincipalDisplayName,
+} from './user-profile';
 const RETRIEVAL_RESPONSE_BUDGET_BYTES = 8_192;
 
 type Epoch = Item & { value: number };
@@ -567,12 +572,21 @@ export function createMemory(
     };
   }
 
-  function getUserProfile(): GlobalUserProfileRecord & { bytes: number; maxBytes: number } {
+  function getUserProfile(): GlobalUserProfileRecord & {
+    displayName: string;
+    suggestedDisplayName?: string;
+    bytes: number;
+    maxBytes: number;
+  } {
     const existing = store.get<GlobalUserProfileRecord>(GLOBAL_USER_PROFILE_TABLE, GLOBAL_USER_PROFILE_ID);
     const body = existing?.text ?? '';
+    const displayName = typeof existing?.displayName === 'string' ? existing.displayName : '';
+    const suggestedDisplayName = displayName ? undefined : probeLocalUserDisplayName();
     return {
       id: GLOBAL_USER_PROFILE_ID,
       version: existing?.version ?? 0,
+      displayName,
+      ...(suggestedDisplayName ? { suggestedDisplayName } : {}),
       text: body,
       updatedAt: existing?.updatedAt ?? 0,
       bytes: Buffer.byteLength(body, 'utf8'),
@@ -580,7 +594,12 @@ export function createMemory(
     };
   }
 
-  function saveUserProfile(input: Data): GlobalUserProfileRecord & { bytes: number; maxBytes: number } {
+  function saveUserProfile(input: Data): GlobalUserProfileRecord & {
+    displayName: string;
+    suggestedDisplayName?: string;
+    bytes: number;
+    maxBytes: number;
+  } {
     return store.transaction(() => {
       const existing = store.get<GlobalUserProfileRecord>(GLOBAL_USER_PROFILE_TABLE, GLOBAL_USER_PROFILE_ID);
       if (existing || input.expectedVersion !== undefined) {
@@ -589,36 +608,70 @@ export function createMemory(
           throw new HostError('VERSION_CONFLICT', { id: GLOBAL_USER_PROFILE_ID, version: 0 });
         }
       }
-      const rawText = typeof input.text === 'string' ? input.text.trim() : '';
-      if (typeof input.text !== 'string') {
-        throw new HostError('INVALID_FIELD', { field: 'text', reason: 'Expected string.' });
+      const hasDisplayName = Object.hasOwn(input, 'displayName') && input.displayName !== undefined;
+      const hasText = Object.hasOwn(input, 'text') && input.text !== undefined;
+      if (!hasDisplayName && !hasText) {
+        throw new HostError('INVALID_FIELD', { field: 'text', reason: 'Expected displayName or text.' });
       }
-      if (containsSecretCredential(rawText)) {
-        throw new HostError('SETTINGS_SECRET_FIELD_FORBIDDEN', {
-          field: 'text',
-          reason: 'Global user profile must not contain API keys, tokens, or credentials.',
-        });
+
+      const nextDisplayName = hasDisplayName
+        ? normalizeOwnerProfileDisplayName(input.displayName, 'displayName')
+        : typeof existing?.displayName === 'string'
+          ? existing.displayName
+          : '';
+
+      let nextText = existing?.text ?? '';
+      if (hasText) {
+        if (typeof input.text !== 'string') {
+          throw new HostError('INVALID_FIELD', { field: 'text', reason: 'Expected string.' });
+        }
+        nextText = input.text.trim();
+        if (containsSecretCredential(nextText)) {
+          throw new HostError('SETTINGS_SECRET_FIELD_FORBIDDEN', {
+            field: 'text',
+            reason: 'Global user profile must not contain API keys, tokens, or credentials.',
+          });
+        }
+        const bytes = Buffer.byteLength(nextText, 'utf8');
+        if (bytes > GLOBAL_USER_PROFILE_MAX_BYTES) {
+          throw new HostError('USER_PROFILE_BUDGET_EXCEEDED', {
+            bytes,
+            maxBytes: GLOBAL_USER_PROFILE_MAX_BYTES,
+          });
+        }
       }
-      const bytes = Buffer.byteLength(rawText, 'utf8');
-      if (bytes > GLOBAL_USER_PROFILE_MAX_BYTES) {
-        throw new HostError('USER_PROFILE_BUDGET_EXCEEDED', {
-          bytes,
-          maxBytes: GLOBAL_USER_PROFILE_MAX_BYTES,
-        });
-      }
+
+      const ts = clock();
       const saved = store.put<GlobalUserProfileRecord>(GLOBAL_USER_PROFILE_TABLE, {
         id: GLOBAL_USER_PROFILE_ID,
         version: (existing?.version ?? 0) + 1,
-        text: rawText,
-        updatedAt: clock(),
+        displayName: nextDisplayName,
+        text: nextText,
+        updatedAt: ts,
       });
-      return { ...saved, bytes, maxBytes: GLOBAL_USER_PROFILE_MAX_BYTES };
+      if (hasDisplayName) {
+        syncOwnerPrincipalDisplayName(store, nextDisplayName, ts);
+      }
+      const suggestedDisplayName = nextDisplayName ? undefined : probeLocalUserDisplayName();
+      return {
+        ...saved,
+        displayName: nextDisplayName,
+        ...(suggestedDisplayName ? { suggestedDisplayName } : {}),
+        bytes: Buffer.byteLength(nextText, 'utf8'),
+        maxBytes: GLOBAL_USER_PROFILE_MAX_BYTES,
+      };
     });
   }
 
   function restoreUserProfile(beforeSnapshot: Data, expectedVersion: number) {
-    const prevText = typeof beforeSnapshot.text === 'string' ? beforeSnapshot.text : '';
-    return saveUserProfile({ text: prevText, expectedVersion });
+    const payload: Data = { expectedVersion };
+    if (Object.hasOwn(beforeSnapshot, 'displayName')) {
+      payload.displayName = typeof beforeSnapshot.displayName === 'string' ? beforeSnapshot.displayName : '';
+    }
+    if (Object.hasOwn(beforeSnapshot, 'text') || !Object.hasOwn(beforeSnapshot, 'displayName')) {
+      payload.text = typeof beforeSnapshot.text === 'string' ? beforeSnapshot.text : '';
+    }
+    return saveUserProfile(payload);
   }
 
   const handlers: Handlers = {

@@ -92,6 +92,11 @@ import {
   renderFrozenMemoryBlock,
   touchMemorySnapshotDelta,
 } from './memory-prompt';
+import {
+  formatUserProfilePromptText,
+  isGenericOwnerPlaceholder,
+  sanitizeMemberPromptDisplayName,
+} from './user-profile';
 import { createBotAutoCompactor } from './bots/auto-compaction';
 import { readBotSessionHistory, searchBotSessionHistory } from './bots/session-history';
 import {
@@ -128,7 +133,7 @@ export function createBots(
     aclStore?: RemoteAclStore;
     onScheduleChanged?: (scheduleId: string) => void;
     getCompactionSummarizer?: () => CompactionSummarizer | undefined;
-    getUserProfile?: () => { version: number; text: string };
+    getUserProfile?: () => { version: number; displayName?: string; text: string };
     onTurnSettled?: (botId: string, sessionId: string) => void;
     onPreCompaction?: (botId: string) => void;
     onSessionBoundary?: (botId: string) => void;
@@ -1595,6 +1600,23 @@ export function createBots(
         '---',
         '',
       ];
+      const callerOrigin =
+        input.origin && typeof input.origin === 'object' ? (input.origin as { principalId?: unknown }) : undefined;
+      const callerPrincipalId =
+        typeof callerOrigin?.principalId === 'string' && callerOrigin.principalId.trim()
+          ? callerOrigin.principalId.trim()
+          : undefined;
+      const isNonOwnerCaller = Boolean(callerPrincipalId && callerPrincipalId !== OWNER_PRINCIPAL_ID);
+      const isOwnerSession = !session.ownerPrincipalId || session.ownerPrincipalId === OWNER_PRINCIPAL_ID;
+      const ownerExportName = isOwnerSession
+        ? isNonOwnerCaller
+          ? 'User'
+          : (() => {
+              const safeName = sanitizeMemberPromptDisplayName(extras?.getUserProfile?.()?.displayName);
+              return safeName && !isGenericOwnerPlaceholder(safeName) ? safeName : 'User';
+            })()
+        : sanitizeMemberPromptDisplayName(extras?.aclStore?.resolvePolicy(session.ownerPrincipalId).displayName) ||
+          'User';
       for (const msg of messages) {
         if (msg.kind === 'compaction') {
           lines.push(
@@ -1603,7 +1625,7 @@ export function createBots(
           );
           continue;
         }
-        const speaker = msg.role === 'user' ? 'User' : msg.role === 'assistant' ? bot.name : 'System';
+        const speaker = msg.role === 'user' ? ownerExportName : msg.role === 'assistant' ? bot.name : 'System';
         lines.push(`## ${speaker} (${new Date(msg.createdAt).toLocaleString()})`, '');
         if (msg.attachments?.length) {
           lines.push(`*Attachments*: ${msg.attachments.map((a) => `\`${a.name}\``).join(', ')}`, '');
@@ -1877,8 +1899,17 @@ export function createBots(
     const frozenProfileText = profileAllowed
       ? sessionMode === 'resume_owned'
         ? frozenResult?.snapshot.renderedProfile
-        : userProfile?.text
+        : formatUserProfilePromptText(userProfile)
       : undefined;
+    const participantDisplayName =
+      !profileAllowed &&
+      callerPolicy &&
+      !isOwnerPolicy(callerPolicy) &&
+      !isGroupChannel &&
+      !isNativeGroupChat &&
+      run.request.trigger !== 'follow_up'
+        ? sanitizeMemberPromptDisplayName(callerPolicy.displayName)
+        : undefined;
     const selectedMemoryIds =
       sessionMode === 'resume_owned'
         ? (frozenResult?.snapshot.frozenItems.map((item) => item.id) ?? [])
@@ -1966,6 +1997,7 @@ export function createBots(
       handoffNotes: handoffNotes.map((message) => message.text),
       scheduleRichOutputPrompt: isSchedule ? BOT_SCHEDULE_RICH_OUTPUT_PROMPT : undefined,
       userProfileText: frozenProfileText,
+      participantDisplayName,
       frozenMemoryBlock: memoryAllowed ? frozenMemoryBlock : undefined,
       memoryAllowed,
       searchableMemoryCount: searchableCount,

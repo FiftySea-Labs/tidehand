@@ -196,4 +196,11 @@ export const enMobileSettings = defineMessages('mobile.settings', {
     'Paired Mac credentials will be preserved. Cached lists, groups, drafts, and media previews will be removed and re-synced once online.',
   'mobile.settings.clearOfflineCacheAction': 'Clear cache',
   'mobile.settings.clearOfflineCacheDone': 'Local offline cache cleared.',
+  'mobile.settings.sectionProfile': 'Profile',
+  'mobile.settings.yourNameLabel': 'Your name',
+  'mobile.settings.yourNameNotSet': 'Not set',
+  'mobile.settings.yourNamePlaceholder': 'How BOTs should address you',
+  'mobile.settings.yourNameSaved': 'Display name updated.',
+  'mobile.settings.yourNameSaveFailed': 'Could not update display name.',
+  'mobile.settings.yourNameFooter': 'Used in your 1:1 chats and multi-BOT group chats on this host.',
 });

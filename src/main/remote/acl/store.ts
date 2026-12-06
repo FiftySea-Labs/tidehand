@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import type { ApprovalAuthority, BotGrantMode, FlowGrantMode, GroupGrantMode } from '@tidehand/remote-protocol';
 import { HostError, type Item, type Store } from '../../../shared/host';
+import { sanitizeUserDisplayName, syncProfileDisplayNameFromOwner } from '../../domains/user-profile';
 import {
   buildFailClosedPolicy,
   buildPresetPrincipalPolicy,
@@ -111,13 +112,23 @@ export function createRemoteAclStore(store: Store, now: () => number = Date.now)
         if (input.expectedVersion !== undefined && existing.version !== input.expectedVersion) {
           throw new HostError('VERSION_CONFLICT');
         }
+        const ts = now();
+        let safeOwnerName: string;
+        try {
+          safeOwnerName = sanitizeUserDisplayName(displayName, { field: 'displayName', allowEmpty: false });
+        } catch (err) {
+          if (err instanceof HostError && err.code === 'SETTINGS_SECRET_FIELD_FORBIDDEN') throw err;
+          throw new HostError('INVALID_INPUT', { field: 'displayName' });
+        }
         const next: PrincipalAclPolicy = {
           ...existing,
-          displayName,
+          displayName: safeOwnerName,
           version: existing.version + 1,
-          updatedAt: now(),
+          updatedAt: ts,
         };
-        return store.put<PrincipalAclPolicy>(REMOTE_PRINCIPALS_TABLE, next);
+        const savedOwner = store.put<PrincipalAclPolicy>(REMOTE_PRINCIPALS_TABLE, next);
+        syncProfileDisplayNameFromOwner(store, safeOwnerName, ts);
+        return savedOwner;
       }
 
       const existing = requestedId ? store.get<PrincipalAclPolicy>(REMOTE_PRINCIPALS_TABLE, requestedId) : undefined;

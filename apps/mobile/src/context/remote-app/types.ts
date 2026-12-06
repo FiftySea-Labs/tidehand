@@ -743,6 +743,26 @@ export interface RemoteAppContextValue {
   getRemoteOAuthStatus: (sessionId: string) => Promise<MobileDeviceOAuthStatus | null>;
   cancelRemoteOAuth: (sessionId: string) => Promise<void>;
   commitRemoteOAuth: (sessionId: string, poolMode?: 'pooled' | 'standalone') => Promise<void>;
+  getUserProfile: () => Promise<{
+    id: 'owner';
+    version: number;
+    displayName: string;
+    supportsDisplayName: boolean;
+    suggestedDisplayName?: string;
+    text: string;
+    updatedAt: number;
+    bytes: number;
+    maxBytes: number;
+  } | null>;
+  saveUserProfile: (input: { displayName?: string; text?: string; expectedVersion?: number }) => Promise<{
+    id: 'owner';
+    version: number;
+    displayName: string;
+    text: string;
+    updatedAt: number;
+    bytes: number;
+    maxBytes: number;
+  } | null>;
   clearLocalOfflineCache: () => Promise<void>;
   disconnectAndReset: () => Promise<void>;
 }

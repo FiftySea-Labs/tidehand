@@ -190,4 +190,11 @@ export const zhCNMobileSettings = defineTranslation(enMobileSettings, {
     '将保留已配对的 Mac 凭证，仅删除离线快照、分组折叠状态、输入框草稿与临时媒体缓存，联网后自动重新同步。',
   'mobile.settings.clearOfflineCacheAction': '清除缓存',
   'mobile.settings.clearOfflineCacheDone': '已清除本地离线缓存。',
+  'mobile.settings.sectionProfile': '个人资料',
+  'mobile.settings.yourNameLabel': '你的称呼',
+  'mobile.settings.yourNameNotSet': '未设置',
+  'mobile.settings.yourNamePlaceholder': '助手如何称呼你',
+  'mobile.settings.yourNameSaved': '称呼已更新。',
+  'mobile.settings.yourNameSaveFailed': '无法更新称呼，请检查内容后重试。',
+  'mobile.settings.yourNameFooter': '用于此主机上你本人的 1v1 对话与多助手群聊称呼。',
 });

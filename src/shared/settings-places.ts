@@ -96,7 +96,7 @@ export const SETTINGS_PLACES: readonly SettingsPlace[] = [
     summaryKey: 'presets.settingsPlace.general.summary',
     keywordsKey: 'presets.settingsPlace.general.keywords',
     policy: 'direct_undo',
-    aiSections: ['language', 'desktop_behavior'],
+    aiSections: ['language', 'user_profile', 'desktop_behavior'],
   },
   {
     id: 'appearance',
@@ -275,6 +275,8 @@ export const SETTINGS_PLACE_ANCHORS: Readonly<Record<SettingsPlaceId, readonly s
   overview: ['overview.root'],
   general: [
     'general.language',
+    'general.displayName',
+    'general.userProfile',
     'general.keepRunningInBackground',
     'general.preventSleepDuringRuns',
     'general.launchAtLogin',

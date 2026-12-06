@@ -34,6 +34,7 @@ export interface AssembleBotSystemContextInput {
   recentDelegationLines?: readonly string[];
   scheduleRichOutputPrompt?: string;
   userProfileText?: string;
+  participantDisplayName?: string;
   frozenMemoryBlock?: string;
   memoryAllowed: boolean;
   searchableMemoryCount: number;
@@ -245,6 +246,14 @@ export function assembleBotSystemContext(input: AssembleBotSystemContextInput): 
   }
   if (input.userProfileText) {
     context.push(promptBlock('bot:user_profile', 'user_profile', `Global user profile:\n${input.userProfileText}`));
+  } else if (input.participantDisplayName) {
+    context.push(
+      promptBlock(
+        'bot:member_identity',
+        'user_profile',
+        `Current user display name: ${input.participantDisplayName} (address this user by this name naturally when appropriate)`,
+      ),
+    );
   }
   if (input.memoryAllowed && input.frozenMemoryBlock) {
     context.push(promptBlock('bot:memory', 'memory', input.frozenMemoryBlock));
@@ -407,7 +416,7 @@ export function assembleGroupSystemContext(input: AssembleGroupSystemContextInpu
     promptBlock(
       'group:rules',
       'group_rules',
-      'Group rules: Respond directly from your own persona and expertise. Never impersonate other participants or fabricate messages from them. Do not repeat other members verbatim. If you were addressed broadly and genuinely have nothing meaningful to add, reply with exactly NO_REPLY.',
+      'Group rules: Respond directly from your own persona and expertise. Never impersonate other participants or fabricate messages from them. Do not repeat other members verbatim. Address human participants by their senderName naturally, using direct, equal, collaborative phrasing. If you were addressed broadly and genuinely have nothing meaningful to add, reply with exactly NO_REPLY.',
     ),
   ];
 
