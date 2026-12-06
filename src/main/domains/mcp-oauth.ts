@@ -1,4 +1,4 @@
-import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
+import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { HostError, type Data } from '../../shared/host';
 import { fetchSameOriginSafe, isLoopbackHostname, normalizeRemoteMcpUrl, readBoundedText } from './mcp-http';
@@ -49,7 +49,6 @@ const DEFAULT_CALLBACK_PORT = 28417;
 const FLOW_TTL_MS = 10 * 60_000;
 const TOKEN_SKEW_MS = 60_000;
 const MAX_OAUTH_BODY = 256 * 1024;
-const MAX_PROXY_BODY = 4 * 1024 * 1024;
 
 function base64url(bytes: Buffer): string {
   return bytes.toString('base64url');
@@ -407,7 +406,7 @@ export class McpOAuthManager {
     flow: ActiveFlow | undefined,
     resolveDone: () => void,
   ): Promise<void> {
-    if (!flow || flow.state.status !== 'pending') {
+    if (flow?.state.status !== 'pending') {
       res.writeHead(410, { 'content-type': 'text/plain' }).end('Expired');
       return;
     }
@@ -604,7 +603,7 @@ export class McpOAuthManager {
   }
 }
 
-export interface ProxyTarget {
+export interface AuthorizedMcpTarget {
   serverId: string;
   upstreamUrl: string;
   authKind: 'none' | 'headers' | 'oauth';
@@ -612,245 +611,66 @@ export interface ProxyTarget {
   oauthRef?: string;
 }
 
+function normalizeInitHeaders(raw: HeadersInit | undefined): Record<string, string> {
+  if (!raw) return {};
+  if (raw instanceof Headers) {
+    const out: Record<string, string> = {};
+    raw.forEach((value, key) => {
+      out[key] = value;
+    });
+    return out;
+  }
+  if (Array.isArray(raw)) {
+    const out: Record<string, string> = {};
+    for (const [key, value] of raw) out[key] = value;
+    return out;
+  }
+  return { ...(raw as Record<string, string>) };
+}
+
 /**
- * Localhost reverse proxy for authenticated HTTP MCP servers.
- * Upstream OAuth tokens and secret headers remain inside the host
- * process; callers receive only an executor-scoped HMAC bearer for 127.0.0.1.
+ * Zero-hop in-process authenticated fetch wrapper for HTTP MCP servers.
+ * Injects secret headers and OAuth bearer tokens strictly inside the host
+ * process, retries once with a forced OAuth token refresh on HTTP 401, and
+ * enforces same-origin redirect safety without spinning up a localhost proxy.
  */
-export class McpOAuthProxy {
-  private readonly secret = randomBytes(32);
-  private server?: Server;
-  private port?: number;
-
-  constructor(
-    private readonly resolveTarget: (routeKey: string) => Promise<ProxyTarget | undefined>,
-    private readonly oauth: McpOAuthManager,
-    private readonly fetchImpl: typeof fetch = fetch,
-  ) {}
-
-  routeKeyFor(serverId: string, accountKey: string): string {
-    return createHash('sha256').update(`${serverId}\0${accountKey}`).digest('hex').slice(0, 24);
-  }
-
-  private signBearer(routeKey: string, executorKey: string): string {
-    return createHmac('sha256', this.secret).update(`${routeKey}\0${executorKey}`).digest('base64url');
-  }
-
-  async endpointFor(
-    serverId: string,
-    accountKey: string,
-    executorKey = 'host',
-  ): Promise<{ url: string; bearer: string }> {
-    const port = await this.ensureStarted();
-    const routeKey = this.routeKeyFor(serverId, accountKey);
-    const execHash = createHash('sha256').update(executorKey).digest('hex').slice(0, 16);
-    return {
-      url: `http://127.0.0.1:${port}/mcp/${routeKey}/${execHash}`,
-      bearer: this.signBearer(routeKey, execHash),
-    };
-  }
-
-  private async ensureStarted(): Promise<number> {
-    if (this.port) return this.port;
-    const server = createServer((req, res) => {
-      void this.handleRequest(req, res);
-    });
-    server.requestTimeout = 65_000;
-    server.headersTimeout = 15_000;
-    await new Promise<void>((resolve, reject) => {
-      server.once('error', reject);
-      server.listen(0, '127.0.0.1', () => resolve());
-    });
-    const addr = server.address();
-    if (!addr || typeof addr === 'string') {
-      server.close();
-      throw new HostError('MCP_PROXY_UNAVAILABLE');
-    }
-    this.server = server;
-    this.port = addr.port;
-    return this.port;
-  }
-
-  private async handleRequest(req: IncomingMessage, res: ServerResponse): Promise<void> {
-    const hostHeader = (req.headers.host ?? '').toLowerCase();
-    if (hostHeader !== `127.0.0.1:${this.port}` && hostHeader !== `localhost:${this.port}`) {
-      res.writeHead(403, { 'content-type': 'application/json' }).end(JSON.stringify({ error: 'FORBIDDEN_HOST' }));
-      return;
-    }
-    const match = /^\/mcp\/([a-f0-9]{24})\/([a-f0-9]{16})$/.exec(req.url ?? '');
-    if (!match) {
-      res.writeHead(403, { 'content-type': 'application/json' }).end(JSON.stringify({ error: 'UNKNOWN_ROUTE' }));
-      return;
-    }
-    const [, routeKey, execHash] = match;
-    const authHeader = req.headers.authorization ?? '';
-    const presented = authHeader.startsWith('Bearer ') ? authHeader.slice(7) : '';
-    const expected = this.signBearer(routeKey!, execHash!);
-    if (!presented || !safeEqual(presented, expected)) {
-      res.writeHead(403, { 'content-type': 'application/json' }).end(JSON.stringify({ error: 'INVALID_BEARER' }));
-      return;
-    }
-
-    const target = await this.resolveTarget(routeKey!);
+export function createAuthorizedMcpFetch(
+  resolveTarget: () => Promise<AuthorizedMcpTarget | undefined>,
+  oauth: McpOAuthManager,
+  fetchImpl: typeof fetch = fetch,
+): typeof fetch {
+  return async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
+    const target = await resolveTarget();
     if (!target) {
-      res.writeHead(403, { 'content-type': 'application/json' }).end(JSON.stringify({ error: 'ROUTE_REVOKED' }));
-      return;
+      throw new HostError('MCP_SERVER_CHANGED');
     }
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+    const callerHandlesRedirects = init?.redirect === 'manual';
 
-    const method = (req.method ?? 'POST').toUpperCase();
-    if (method !== 'POST' && method !== 'GET' && method !== 'DELETE') {
-      res.writeHead(405, { 'content-type': 'application/json' }).end(JSON.stringify({ error: 'METHOD_NOT_ALLOWED' }));
-      return;
-    }
-
-    let body: Buffer | undefined;
-    let rpcId: unknown = null;
-    if (method === 'POST') {
-      const chunks: Buffer[] = [];
-      let total = 0;
-      for await (const chunk of req) {
-        const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-        total += buf.byteLength;
-        if (total > MAX_PROXY_BODY) {
-          res
-            .writeHead(413, { 'content-type': 'application/json' })
-            .end(JSON.stringify({ error: 'PAYLOAD_TOO_LARGE' }));
-          return;
-        }
-        chunks.push(buf);
-      }
-      body = Buffer.concat(chunks, total);
-      try {
-        const parsed = JSON.parse(body.toString('utf8')) as Data;
-        if (parsed && typeof parsed === 'object') rpcId = parsed.id ?? null;
-      } catch {
-        // Forward raw body if not JSON.
-      }
-    }
-
-    const forwardOnce = async (forceRefresh: boolean): Promise<Response> => {
-      const headers: Record<string, string> = {
-        accept: (req.headers.accept as string | undefined) ?? 'application/json, text/event-stream',
-        'user-agent': 'TideHand/0.1',
+    const sendOnce = async (forceRefresh: boolean): Promise<Response> => {
+      const mergedHeaders: Record<string, string> = {
+        ...normalizeInitHeaders(init?.headers),
         ...target.headers,
       };
-      if (method === 'POST') {
-        headers['content-type'] = (req.headers['content-type'] as string | undefined) ?? 'application/json';
-      }
-      if (typeof req.headers['mcp-session-id'] === 'string') {
-        headers['mcp-session-id'] = req.headers['mcp-session-id'];
-      }
-      if (typeof req.headers['mcp-protocol-version'] === 'string') {
-        headers['mcp-protocol-version'] = req.headers['mcp-protocol-version'];
-      }
-      if (typeof req.headers['last-event-id'] === 'string') {
-        headers['last-event-id'] = req.headers['last-event-id'];
-      }
       if (target.authKind === 'oauth') {
-        const token = await this.oauth.getValidAccessToken(target.serverId, target.oauthRef, forceRefresh);
-        headers.Authorization = `Bearer ${token}`;
+        const token = await oauth.getValidAccessToken(target.serverId, target.oauthRef, forceRefresh);
+        mergedHeaders.Authorization = `Bearer ${token}`;
       }
-      return fetchSameOriginSafe(
-        target.upstreamUrl,
-        { method, headers, ...(body !== undefined ? { body: new Uint8Array(body) } : {}) },
-        this.fetchImpl,
-      );
+      const nextInit: RequestInit = {
+        ...init,
+        headers: mergedHeaders,
+      };
+      if (callerHandlesRedirects) {
+        return fetchImpl(url, nextInit);
+      }
+      return fetchSameOriginSafe(url, nextInit, fetchImpl);
     };
 
-    try {
-      let upstream = await forwardOnce(false);
-      if (upstream.status === 401 && target.authKind === 'oauth') {
-        await upstream.body?.cancel().catch(() => {});
-        try {
-          upstream = await forwardOnce(true);
-        } catch (refreshError) {
-          if (refreshError instanceof HostError) {
-            res
-              .writeHead(200, { 'content-type': 'application/json' })
-              .end(JSON.stringify({ jsonrpc: '2.0', id: rpcId, error: { code: -32001, message: refreshError.code } }));
-            return;
-          }
-          throw refreshError;
-        }
-      }
-      if (upstream.status === 401) {
-        await upstream.body?.cancel().catch(() => {});
-        res
-          .writeHead(200, { 'content-type': 'application/json' })
-          .end(JSON.stringify({ jsonrpc: '2.0', id: rpcId, error: { code: -32001, message: 'MCP_AUTH_REQUIRED' } }));
-        return;
-      }
-      const outHeaders: Record<string, string> = {};
-      const upstreamContentType = upstream.headers.get('content-type');
-      if (upstreamContentType) outHeaders['content-type'] = upstreamContentType;
-      else if (upstream.status !== 204 && upstream.status !== 202) outHeaders['content-type'] = 'application/json';
-      const session = upstream.headers.get('mcp-session-id');
-      if (session) outHeaders['mcp-session-id'] = session;
-      const protocolVersion = upstream.headers.get('mcp-protocol-version');
-      if (protocolVersion) outHeaders['mcp-protocol-version'] = protocolVersion;
-      const cacheControl = upstream.headers.get('cache-control');
-      if (cacheControl) outHeaders['cache-control'] = cacheControl;
-
-      if (upstream.status === 204) {
-        await upstream.body?.cancel().catch(() => {});
-        res.writeHead(204, outHeaders).end();
-        return;
-      }
-
-      // Stream text/event-stream responses incrementally so open SSE streams do not stall in the proxy.
-      if ((upstreamContentType ?? '').toLowerCase().includes('text/event-stream') && upstream.body) {
-        res.writeHead(upstream.status, outHeaders);
-        const reader = upstream.body.getReader();
-        const abortUpstream = () => {
-          void reader.cancel().catch(() => {});
-        };
-        res.once('close', abortUpstream);
-        let streamed = 0;
-        try {
-          for (;;) {
-            const { done, value } = await reader.read();
-            if (done) break;
-            streamed += value.byteLength;
-            if (streamed > MAX_PROXY_BODY) {
-              await reader.cancel().catch(() => {});
-              res.destroy();
-              return;
-            }
-            if (!res.writableEnded) res.write(value);
-          }
-          if (!res.writableEnded) res.end();
-        } finally {
-          res.off('close', abortUpstream);
-          reader.releaseLock();
-        }
-        return;
-      }
-
-      const responseText = await readBoundedText(upstream, MAX_PROXY_BODY);
-      res.writeHead(upstream.status, outHeaders).end(responseText);
-    } catch (error) {
-      if (res.headersSent) {
-        res.destroy();
-        return;
-      }
-      if (error instanceof HostError && (error.code === 'MCP_AUTH_REQUIRED' || error.code === 'MCP_AUTH_EXPIRED')) {
-        res
-          .writeHead(200, { 'content-type': 'application/json' })
-          .end(JSON.stringify({ jsonrpc: '2.0', id: rpcId, error: { code: -32001, message: error.code } }));
-        return;
-      }
-      res
-        .writeHead(502, { 'content-type': 'application/json' })
-        .end(
-          JSON.stringify({ jsonrpc: '2.0', id: rpcId, error: { code: -32603, message: 'MCP_UPSTREAM_UNAVAILABLE' } }),
-        );
+    let response = await sendOnce(false);
+    if (response.status === 401 && target.authKind === 'oauth') {
+      await response.body?.cancel().catch(() => {});
+      response = await sendOnce(true);
     }
-  }
-
-  close(): void {
-    this.server?.closeAllConnections?.();
-    this.server?.close();
-    this.server = undefined;
-    this.port = undefined;
-  }
+    return response;
+  };
 }

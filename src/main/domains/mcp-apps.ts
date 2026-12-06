@@ -11,11 +11,12 @@ import {
   type Store,
   type UiBlock,
 } from '../../shared/host';
+import { isDestructiveMcpTool } from '../policy/tool-risk';
+import { isMcpServerOptedOut } from '../tools/grant-handlers';
 import { digest, id, object, optionalText, text } from './common';
 import type { McpServerRecord, McpToolEntry } from './mcp';
 
 export const MAX_MCP_APP_HTML_BYTES = 512_000;
-const DESTRUCTIVE_TOOL_PATTERN = /(?:delete|remove|unlink|rmdir|trash|erase|drop|destroy|purge)/i;
 
 type McpApi = {
   listTools(): Array<{ server: McpServerRecord; tool: McpToolEntry }>;
@@ -265,13 +266,12 @@ export function createMcpApps(store: Store, mcp: McpApi) {
         );
       if (!found) throw new HostError('TOOL_PERMISSION_REQUIRED');
 
-      const optedOut = Boolean(store.get('mcp_server_optouts', `${executor.kind}:${executor.id}:${found.server.id}`));
-      if (optedOut) throw new HostError('TOOL_PERMISSION_REQUIRED');
+      if (isMcpServerOptedOut(store, executor, found.server.id)) throw new HostError('TOOL_PERMISSION_REQUIRED');
 
       const approvedGrants = matchingGrants(executor, found).map((g) => [g.id, g.version]);
 
       const policy = record.permissionPolicy ?? 'ask';
-      const destructive = DESTRUCTIVE_TOOL_PATTERN.test(found.tool.name);
+      const destructive = isDestructiveMcpTool(found.tool.name, found.tool.annotations, found.tool.qualifiedName);
       // Never allow an embedded MCP App iframe to bypass F10: only explicitly granted non-destructive tools
       // under `trusted` policy may execute directly; all others fail closed with APPROVAL_REQUIRED so the
       // host routes the action through the user's audited F10 approval loop.
@@ -306,7 +306,7 @@ export function createMcpApps(store: Store, mcp: McpApi) {
           args,
           controller.signal,
           () => {
-            if (store.get('mcp_server_optouts', `${executor.kind}:${executor.id}:${found.server.id}`)) {
+            if (isMcpServerOptedOut(store, executor, found.server.id)) {
               throw new HostError('TOOL_GRANT_CHANGED');
             }
             const latestFound = mcp.find(found.tool.qualifiedName);

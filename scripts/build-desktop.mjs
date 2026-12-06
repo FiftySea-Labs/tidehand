@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, rmSync } from 'node:fs';
+import { cpSync, existsSync, readFileSync, rmSync } from 'node:fs';
 import { builtinModules } from 'node:module';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -124,6 +124,13 @@ export async function buildMainAndPreload(mode = 'production') {
         formats: ['cjs'],
       },
     },
+  });
+
+  // Ship standalone `.mjs` runtime shims alongside `out/main/index.cjs` so
+  // isolated Node workers run identically in dev and packaged Electron builds.
+  cpSync(resolve(root, 'src/main/models/shims'), resolve(root, 'out/main/shims'), {
+    recursive: true,
+    filter: (src) => !src.endsWith('.ts'),
   });
 }
 
