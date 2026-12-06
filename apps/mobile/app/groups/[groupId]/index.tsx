@@ -606,6 +606,26 @@ export default function GroupChatScreen() {
     isFocused && !anyModalOpen,
   );
 
+  const handleCloseActionSheet = useCallback(() => setActionMsg(null), []);
+  const handleDismissActionSheet = useCallback(() => {
+    clearRetainedActionMsg();
+    modalTransitionRef.current.notifyDismissed();
+  }, [clearRetainedActionMsg]);
+  const handleCopiedMessage = useCallback(
+    () => flashNotice(tMobile(language, 'mobile.bots.messageCopied')),
+    [flashNotice, language],
+  );
+  const handleQuoteReplyMessage = useCallback((menuMsg: MobileGroupMessage) => {
+    setReplyTo(menuMsg);
+    modalTransitionRef.current.scheduleAfterDismiss(() => inputRef.current?.focus());
+  }, []);
+  const handleRetryBotReply = useCallback(
+    (rid: string) => {
+      void retryGroupMemberRun(rid).catch((err) => flashNotice(formatRemoteErrorMessage(err, language)));
+    },
+    [flashNotice, language, retryGroupMemberRun],
+  );
+
   return (
     <View style={[styles.screen, { backgroundColor: theme.colors.background }]}>
       <View style={{ flex: 1 }}>
@@ -1000,21 +1020,11 @@ export default function GroupChatScreen() {
         message={retainedActionMsg}
         language={language}
         writable={writable}
-        onClose={() => setActionMsg(null)}
-        onDismiss={() => {
-          clearRetainedActionMsg();
-          modalTransitionRef.current.notifyDismissed();
-        }}
-        onCopied={() => flashNotice(tMobile(language, 'mobile.bots.messageCopied'))}
-        onQuoteReply={(menuMsg) => {
-          setReplyTo(menuMsg);
-          setActionMsg(null);
-          modalTransitionRef.current.scheduleAfterDismiss(() => inputRef.current?.focus());
-        }}
-        onRetryBotReply={(rid) => {
-          setActionMsg(null);
-          void retryGroupMemberRun(rid).catch((err) => flashNotice(formatRemoteErrorMessage(err, language)));
-        }}
+        onClose={handleCloseActionSheet}
+        onDismiss={handleDismissActionSheet}
+        onCopied={handleCopiedMessage}
+        onQuoteReply={handleQuoteReplyMessage}
+        onRetryBotReply={handleRetryBotReply}
       />
 
       <GroupInspectorModal

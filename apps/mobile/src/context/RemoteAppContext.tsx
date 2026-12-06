@@ -28,7 +28,7 @@ import {
 } from '../features/cache/workspaceCacheBridge';
 import { bindSharedMobileDraftStore } from '../features/composer/draftStore';
 import { bindRosterPrefsStorage, useRosterPrefsStore } from '../features/groups/rosterPrefsStore';
-import { createAttentionController, type MobileAttentionItem } from '../features/attention/attentionStore';
+import type { createAttentionController, MobileAttentionItem } from '../features/attention/attentionStore';
 import {
   createBotChatController,
   type MobileActiveRunStream,
@@ -58,13 +58,13 @@ import type {
   MobileGroupSession,
   MobileSidebarPrefs,
 } from '../features/groups/groupChatStore';
-import { createMultiHostPool, type HostPoolEntryState } from '../features/hosts/hostPool';
+import type { createMultiHostPool, HostPoolEntryState } from '../features/hosts/hostPool';
 import {
   createNativePushSealBridge,
   resolveNativePushToken,
   subscribeNativePushTokenChanges,
 } from '../features/notifications/nativePushToken';
-import { type NonGmsKeepaliveMode } from '../features/notifications/nonGmsKeepalive';
+import type { NonGmsKeepaliveMode } from '../features/notifications/nonGmsKeepalive';
 import {
   dismissDeliveredAttentionNotifications,
   presentLocalNotification,
@@ -254,7 +254,7 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
   const hydrationStateRef = useRef<WorkspaceHydrationState>(hydrationState);
   hydrationStateRef.current = hydrationState;
   const hostSwitchEpochRef = useRef<number>(0);
-  const pageRestoreLockRef = useRef<Set<string>>(new Set());
+  const pageRestoreLockRef = useRef<Map<string, number>>(new Map());
   const deferredPageWritesRef = useRef<Map<string, Array<() => Promise<void>>>>(new Map());
 
   const appendSecurityEvent = useCallback((hostId: string, route: string, event: string) => {

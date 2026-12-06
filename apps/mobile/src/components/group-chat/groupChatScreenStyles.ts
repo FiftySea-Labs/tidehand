@@ -37,7 +37,6 @@ export const groupChatScreenStyles = StyleSheet.create({
     paddingVertical: 9,
     maxWidth: '100%',
   },
-  titleDot: { width: 7, height: 7, borderRadius: 4 },
   systemRow: { alignItems: 'center', marginVertical: 8 },
   systemPill: {
     fontSize: 12,
@@ -140,18 +139,6 @@ export const groupChatScreenStyles = StyleSheet.create({
     borderRadius: 17,
     alignItems: 'center',
     justifyContent: 'center',
-  },
-  sheetBackdrop: {
-    flex: 1,
-    backgroundColor: 'rgba(0, 0, 0, 0.36)',
-    justifyContent: 'flex-end',
-    padding: 16,
-  },
-  sheet: {
-    borderRadius: 22,
-    borderCurve: 'continuous',
-    borderWidth: StyleSheet.hairlineWidth,
-    overflow: 'hidden',
   },
   sheetRow: {
     paddingHorizontal: 18,

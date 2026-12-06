@@ -7,20 +7,11 @@ import { createSessionSwitchGuard } from './features/bots/sessionSwitchGuard';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const mobileRoot = join(here, '..');
+const readMobileFile = (absPath: string) => readFileSync(absPath, 'utf8');
 
-test('RemoteAppContext: zero useCallback actions depend on React state (prevents effect loops & unstable useRemoteActions)', () => {
-  const src = readFileSync(join(mobileRoot, 'src/context/RemoteAppContext.tsx'), 'utf8');
-
-  const stateNames = new Set<string>();
-  for (const match of src.matchAll(/const \[(\w+),\s*set\w+\]\s*=\s*useState/g)) {
-    stateNames.add(match[1]!);
-  }
-  assert.ok(stateNames.has('conversationsByBot'), 'expected conversationsByBot state');
-  assert.ok(stateNames.has('groupSessionsByChat'), 'expected groupSessionsByChat state');
-
+function scanCallbackStateViolations(fileLabel: string, src: string, stateNames: ReadonlySet<string>): string[] {
   const lines = src.split('\n');
   const violations: string[] = [];
-
   for (let i = 0; i < lines.length; i += 1) {
     const startMatch = lines[i]!.match(/^\s*const (\w+) = useCallback\(/);
     if (!startMatch) continue;
@@ -47,12 +38,43 @@ test('RemoteAppContext: zero useCallback actions depend on React state (prevents
             .filter(Boolean);
           const badDeps = deps.filter((d) => stateNames.has(d));
           if (badDeps.length > 0) {
-            violations.push(`${fnName} (L${i + 1}) depends on state [${badDeps.join(', ')}]`);
+            violations.push(`${fileLabel}:${fnName} (L${i + 1}) depends on state [${badDeps.join(', ')}]`);
           }
         }
         break;
       }
     }
+  }
+  return violations;
+}
+
+test('RemoteAppContext and extracted remote-app hooks: zero useCallback actions depend on React state', () => {
+  const src = readMobileFile(join(mobileRoot, 'src/context/RemoteAppContext.tsx'));
+
+  const stateNames = new Set<string>();
+  for (const match of src.matchAll(/const \[(\w+),\s*set\w+\]\s*=\s*useState/g)) {
+    stateNames.add(match[1]!);
+  }
+  assert.ok(stateNames.has('conversationsByBot'), 'expected conversationsByBot state');
+  assert.ok(stateNames.has('groupSessionsByChat'), 'expected groupSessionsByChat state');
+
+  const violations = scanCallbackStateViolations('RemoteAppContext.tsx', src, stateNames);
+
+  // Also verify every extracted action/pool/hydration hook in src/context/remote-app/use*.ts.
+  const remoteAppDir = join(mobileRoot, 'src/context/remote-app');
+  const excludedEffectHooks = new Set(['useRemoteStoreSync.ts', 'useLiveMetaPersistence.ts']);
+  const hookFiles = readdirSync(remoteAppDir)
+    .filter((name) => name.startsWith('use') && name.endsWith('.ts') && !name.endsWith('.test.ts'))
+    .filter((name) => !excludedEffectHooks.has(name))
+    .sort();
+  assert.ok(hookFiles.length >= 6, `expected extracted remote-app hooks, found ${hookFiles.length}`);
+
+  for (const fileName of hookFiles) {
+    const hookSrc = readMobileFile(join(remoteAppDir, fileName));
+    if (/\buseState\s*[<(]/.test(hookSrc)) {
+      violations.push(`${fileName} declares useState inside an action/pool hook`);
+    }
+    violations.push(...scanCallbackStateViolations(fileName, hookSrc, stateNames));
   }
 
   assert.deepEqual(violations, [], `useCallback actions must read mutable state via refs: ${violations.join('; ')}`);
