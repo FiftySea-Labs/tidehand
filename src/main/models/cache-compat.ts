@@ -44,13 +44,13 @@ const UNRELATED_ERROR_CODE_RE =
   /auth|permission|forbidden|quota|billing|rate.?limit|model.?not.?found|context|length|content.?filter|policy|invalid.?(?:value|type)|missing.?required/iu;
 
 const UNRELATED_ERROR_BODY_RE =
-  /api.?key|unauthori[sz]ed|authentication|permission\s+denied|quota|rate.?limit|model.{0,30}(?:not\s+found|does\s+not\s+exist)|context.{0,25}(?:length|limit)|prompt\s+is\s+too\s+long|content.?filter|content.?policy|invalid.{0,15}value|missing\s+required|(?:field|parameter|property|argument)\s+(?:is\s+)?required|invalid\s+type|鉴权|认证失败|额度|限流|模型不存在|上下文.{0,8}(?:超|长)|内容审核|参数值/iu;
+  /api.?key|unauthori[sz]ed|authentication|permission\s+denied|quota|rate.?limit|model.{0,30}(?:not\s+found|does\s+not\s+exist)|context.{0,25}(?:length|limit)|prompt\s+is\s+too\s+long|content.?filter|content.?policy|invalid.{0,15}value|missing\s+required|(?:field|parameter|property|argument)\s+(?:is\s+)?required|invalid\s+type|\u9274\u6743|\u8ba4\u8bc1\u5931\u8d25|\u989d\u5ea6|\u9650\u6d41|\u6a21\u578b\u4e0d\u5b58\u5728|\u4e0a\u4e0b\u6587.{0,8}(?:\u8d85|\u957f)|\u5185\u5bb9\u5ba1\u6838|\u53c2\u6570\u503c/iu;
 
 const EXPLICIT_TTL_RE =
-  /(?:unsupported|not\s+supported|unknown|unrecognized|unexpected|invalid|未知|不支持).{0,80}(?:extended[-_]cache[-_]ttl|ephemeral[-_]1h|\bttl\b)|(?:extended[-_]cache[-_]ttl|ephemeral[-_]1h|\bttl\b).{0,80}(?:unsupported|not\s+supported|unknown|unrecognized|unexpected|invalid|未知|不支持)/iu;
+  /(?:unsupported|not\s+supported|unknown|unrecognized|unexpected|invalid|\u672a\u77e5|\u4e0d\u652f\u6301).{0,80}(?:extended[-_]cache[-_]ttl|ephemeral[-_]1h|\bttl\b)|(?:extended[-_]cache[-_]ttl|ephemeral[-_]1h|\bttl\b).{0,80}(?:unsupported|not\s+supported|unknown|unrecognized|unexpected|invalid|\u672a\u77e5|\u4e0d\u652f\u6301)/iu;
 
 const EXPLICIT_CACHE_FIELD_RE =
-  /(?:unsupported|not\s+supported|unknown|unrecognized|unexpected|未知|不支持|不接受|无法识别).{0,80}(?:prompt_cache_(?:key|retention)|cache_control)|(?:prompt_cache_(?:key|retention)|cache_control).{0,80}(?:unsupported|not\s+supported|unknown|unrecognized|unexpected|未知|不支持|不接受|无法识别)/iu;
+  /(?:unsupported|not\s+supported|unknown|unrecognized|unexpected|\u672a\u77e5|\u4e0d\u652f\u6301|\u4e0d\u63a5\u53d7|\u65e0\u6cd5\u8bc6\u522b).{0,80}(?:prompt_cache_(?:key|retention)|cache_control)|(?:prompt_cache_(?:key|retention)|cache_control).{0,80}(?:unsupported|not\s+supported|unknown|unrecognized|unexpected|\u672a\u77e5|\u4e0d\u652f\u6301|\u4e0d\u63a5\u53d7|\u65e0\u6cd5\u8bc6\u522b)/iu;
 
 export function cacheCompatRouteKey(params: {
   connectionId: string;
