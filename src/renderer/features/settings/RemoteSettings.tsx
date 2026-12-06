@@ -1,7 +1,6 @@
 import QRCode from 'qrcode';
 import { createEffect, createMemo, createSignal, For, Show } from 'solid-js';
 import {
-  resolveClientConnectionIndicator,
   resolveHostServiceIndicator,
   resolveRouteConnectionIndicator,
   type BotGrantMode,
@@ -10,7 +9,7 @@ import {
 } from '@tidehand/remote-protocol';
 import { createHostAction, createHostQuery, invoke, refreshHostViews } from '../../app/host';
 import { usePreferences } from '../../i18n/preferences';
-import { Action, ChoiceGroup, Empty, Modal } from '../../ui/components';
+import { Action, ChoiceGroup, Empty } from '../../ui/components';
 import { ConnectionDot, connectionStatusLabel } from '../../ui/ConnectionDot';
 import { Icon } from '../../ui/icons';
 import { ErrorNotice, Loading, SwitchField, timestamp } from '../../ui/live';
@@ -24,342 +23,30 @@ import {
   type PrincipalSavePayload,
 } from './PrincipalAclDrawer';
 import { ConnectRemoteHostModal } from '../remote/ConnectRemoteHostModal';
+import { createPreviewRemoteClientsState, type RemoteClientsPublicState } from '../remote/remote-clients-types';
 import {
-  createPreviewRemoteClientsState,
-  type RemoteClientsPublicState,
-  type RemoteHostPublicEntry,
-  type RemoteStartupTarget,
-} from '../remote/remote-clients-types';
-
-type RelayMode = 'default' | 'custom' | 'lan_only';
-type RelayProxyMode = 'auto' | 'direct' | 'system';
-type PushDeliveryMode = 'auto' | 'official_blind_proxy' | 'disabled';
-type PushNotificationLevel = 'needs_me' | 'all' | 'off';
-type RelayEnvironment = 'production' | 'staging';
-
-const OFFICIAL_RELAY_URLS: Record<RelayEnvironment, string> = {
-  production: 'https://relay.tidehand.app',
-  staging: 'https://relay-staging.tidehand.app',
-};
-
-interface RemoteSettingsRecord {
-  id: string;
-  version: number;
-  enabled: boolean;
-  keepAwakeWhileConnected: boolean;
-  relayMode: RelayMode;
-  relayProxyMode?: RelayProxyMode;
-  pushDeliveryMode?: PushDeliveryMode;
-  pushNotificationLevel?: PushNotificationLevel;
-  relayEnv?: RelayEnvironment;
-  customRelayUrl?: string;
-  allowOverlayDirect?: boolean;
-  customDirectEndpoints?: string[];
-  hostName?: string;
-  updatedAt: number;
-}
-
-interface RemoteDeviceView {
-  id: string;
-  version: number;
-  name: string;
-  reportedModel?: string;
-  platform: 'ios' | 'android' | 'macos' | 'windows' | 'linux' | 'unknown';
-  clientKind?: 'mobile' | 'desktop';
-  principalId: string;
-  appVersion?: string;
-  publicKey: string;
-  authEpoch: number;
-  status: 'active' | 'disabled' | 'revoked';
-  pairedAt: number;
-  lastSeenAt?: number;
-}
-
-interface PendingPairingView {
-  requestId: string;
-  source: 'relay' | 'lan';
-  deviceId: string;
-  deviceName: string;
-  platform: string;
-  verifyCode: string;
-  replacesExisting: boolean;
-  createdAt: number;
-  expiresAt: number;
-}
-
-interface RemoteDesktopState {
-  settings: RemoteSettingsRecord;
-  identity: {
-    hostId: string;
-    fingerprint: string;
-    hostName: string;
-  };
-  lan: {
-    listening: boolean;
-    port?: number;
-    addresses: string[];
-    lanHint?: string;
-  };
-  overlay?: {
-    enabled: boolean;
-    tailscaleDetected: boolean;
-    tailscaleDnsName?: string;
-    endpoints: string[];
-    customEndpoints: string[];
-  };
-  relay: {
-    mode: RelayMode;
-    proxyMode?: RelayProxyMode;
-    env: RelayEnvironment;
-    testEntryEnabled: boolean;
-    url: string;
-    status: 'stopped' | 'connecting' | 'online' | 'error';
-    errorCode?: string;
-    diagnostics?: {
-      suspectedProxyCut: boolean;
-      proxyTunDetected: boolean;
-      periodicCutIntervalSec?: number;
-      recentUnexpectedDrops: number;
-      recentHandshakeTimeouts: number;
-      lastDropAt?: number;
-      lastDropUptimeSec?: number;
-      lastDropCode?: number;
-    };
-    localRelay?: {
-      running: boolean;
-      port?: number;
-      httpUrl?: string;
-      wsUrl?: string;
-    };
-  };
-  keepAwakeActive: boolean;
-  activeConnections: Array<{ deviceId: string; route: 'lan' | 'overlay' | 'relay' }>;
-  pendingPairings: PendingPairingView[];
-  devices: RemoteDeviceView[];
-  principals: PrincipalAclPolicyView[];
-}
-
-interface PairingRoleDraft {
-  role: 'owner' | 'family' | 'viewer';
-  targetPrincipalId: string; // existing member id or '__new__'
-  newMemberName: string;
-  grantedBotIds: string[];
-}
-
-interface ActiveQrModal {
-  codeId: string;
-  pairUri: string;
-  qrSvg: string;
-  expiresAt: number;
-  openedAt: number;
-  initialPendingIds: string[];
-}
-
-interface RemoteAuditRow {
-  id: string;
-  ts: number;
-  deviceId: string;
-  deviceName: string;
-  route?: 'lan' | 'overlay' | 'relay';
-  event: string;
-  action?: string;
-  summary: string;
-  outcome: 'ok' | 'denied' | 'error';
-}
-
-function createPreviewAuditRows(): RemoteAuditRow[] {
-  const now = Date.now();
-  return [
-    {
-      id: 'audit-1',
-      ts: now - 45_000,
-      deviceId: 'preview-iphone',
-      deviceName: 'iPhone 16 Pro Max',
-      route: 'lan',
-      event: 'attention.responded',
-      action: 'attention.respond',
-      summary: 'Attention allow (single-use)',
-      outcome: 'ok',
-    },
-    {
-      id: 'audit-2',
-      ts: now - 180_000,
-      deviceId: 'preview-iphone',
-      deviceName: 'iPhone 16 Pro Max',
-      route: 'relay',
-      event: 'privilege.denied',
-      action: 'models.saveConnection',
-      summary: 'Blocked disallowed action models.saveConnection',
-      outcome: 'denied',
-    },
-  ];
-}
-
-function createPreviewState(): RemoteDesktopState {
-  const now = Date.now();
-  return {
-    settings: {
-      id: 'remote-mobile',
-      version: 1,
-      enabled: true,
-      keepAwakeWhileConnected: false,
-      relayMode: 'default',
-      relayProxyMode: 'auto',
-      pushDeliveryMode: 'auto',
-      allowOverlayDirect: true,
-      customDirectEndpoints: [],
-      hostName: 'Studio MacBook Pro',
-      updatedAt: now,
-    },
-    identity: {
-      hostId: 'preview-host-id',
-      fingerprint: 'a9f4c2e8b10d',
-      hostName: 'Studio MacBook Pro',
-    },
-    lan: {
-      listening: true,
-      port: 49218,
-      addresses: ['192.168.1.24'],
-      lanHint: '192.168.1.24:49218',
-    },
-    overlay: {
-      enabled: true,
-      tailscaleDetected: false,
-      endpoints: [],
-      customEndpoints: [],
-    },
-    relay: {
-      mode: 'default',
-      env: 'production',
-      testEntryEnabled: true,
-      url: OFFICIAL_RELAY_URLS.production,
-      status: 'online',
-      diagnostics: {
-        suspectedProxyCut: false,
-        proxyTunDetected: false,
-        recentUnexpectedDrops: 0,
-        recentHandshakeTimeouts: 0,
-      },
-    },
-    keepAwakeActive: false,
-    activeConnections: [{ deviceId: 'preview-iphone', route: 'lan' }],
-    pendingPairings: [
-      {
-        requestId: 'preview-req-1',
-        source: 'lan',
-        deviceId: 'preview-ipad',
-        deviceName: 'iPad Pro 13-inch (Studio Mobile Workstation)',
-        platform: 'ios',
-        verifyCode: '482 917',
-        replacesExisting: false,
-        createdAt: now - 12_000,
-        expiresAt: now + 288_000,
-      },
-    ],
-    devices: [
-      {
-        id: 'preview-iphone',
-        version: 1,
-        name: 'iPhone 16 Pro Max — Engineering Personal Device',
-        platform: 'ios',
-        clientKind: 'mobile',
-        principalId: 'owner',
-        publicKey: 'preview-key-1',
-        authEpoch: 1,
-        status: 'active',
-        pairedAt: now - 86_400_000 * 3,
-        lastSeenAt: now - 15_000,
-      },
-      {
-        id: 'preview-mac-mom',
-        version: 1,
-        name: "Mom's MacBook Air",
-        platform: 'macos',
-        clientKind: 'desktop',
-        principalId: 'member:preview-mom',
-        publicKey: 'preview-key-2',
-        authEpoch: 1,
-        status: 'active',
-        pairedAt: now - 86_400_000 * 9,
-        lastSeenAt: now - 3_600_000 * 2,
-      },
-    ],
-    principals: [
-      {
-        id: 'owner',
-        version: 1,
-        displayName: 'Owner',
-        preset: 'owner',
-        bots: { defaultMode: 'chat_shared', grants: {}, canCreateDedicatedBot: true },
-        flows: { defaultMode: 'run', grants: {}, canToggleSchedules: true },
-        capabilities: {
-          approvalAuthority: 'owner_full',
-          workspaceBrowseAndDiff: true,
-          workspaceApplyUndo: true,
-          artifactDownload: true,
-          attachmentUpload: true,
-          canSelectBotModel: true,
-          memoryAccess: 'full',
-          allowHostMcpAndCua: true,
-        },
-        notifications: {
-          receiveOwnRunResults: true,
-          receiveAuthorizedFlowResults: true,
-          receiveApprovals: true,
-        },
-        createdAt: now - 86_400_000 * 30,
-        updatedAt: now - 86_400_000 * 30,
-      },
-      {
-        id: 'member:preview-mom',
-        version: 2,
-        displayName: 'Mom',
-        preset: 'family',
-        bots: {
-          defaultMode: 'none',
-          grants: { 'preview-bot-cooking': 'chat_isolated' },
-          canCreateDedicatedBot: false,
-        },
-        flows: { defaultMode: 'none', grants: {}, canToggleSchedules: false },
-        capabilities: {
-          approvalAuthority: 'delegate_to_owner',
-          workspaceBrowseAndDiff: false,
-          workspaceApplyUndo: false,
-          artifactDownload: true,
-          attachmentUpload: true,
-          canSelectBotModel: false,
-          memoryAccess: 'dedicated_only',
-          allowHostMcpAndCua: false,
-        },
-        notifications: {
-          receiveOwnRunResults: true,
-          receiveAuthorizedFlowResults: false,
-          receiveApprovals: false,
-        },
-        quota: { dailyTokenLimit: 100_000 },
-        createdAt: now - 86_400_000 * 9,
-        updatedAt: now - 86_400_000 * 2,
-      },
-    ],
-  };
-}
-
-const PREVIEW_BOTS: AclBotOption[] = [
-  { id: 'preview-bot-cooking', name: 'Family Cooking Guide', permissionPolicy: 'ask' },
-  { id: 'preview-bot-code', name: 'Code Reviewer', workspacePath: '/Users/demo/project', permissionPolicy: 'trusted' },
-];
-
-const PREVIEW_FLOWS: AclFlowOption[] = [
-  { id: 'preview-flow-weather', name: 'Morning Weather Brief' },
-  { id: 'preview-flow-backup', name: 'Nightly Repo Audit' },
-];
-
-function formatCountdown(ms: number): string {
-  const totalSeconds = Math.max(0, Math.ceil(ms / 1000));
-  const mins = Math.floor(totalSeconds / 60);
-  const secs = totalSeconds % 60;
-  return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
-}
+  createPreviewAuditRows,
+  createPreviewState,
+  PREVIEW_BOTS,
+  PREVIEW_FLOWS,
+} from './remote-settings/preview-fixtures';
+import { RemoteAuditSection } from './remote-settings/RemoteAuditSection';
+import { RemoteClientHostsSection } from './remote-settings/RemoteClientHostsSection';
+import { RemoteQrPairingModal } from './remote-settings/RemoteQrPairingModal';
+import {
+  chipClassForConnection,
+  OFFICIAL_RELAY_URLS,
+  type ActiveQrModal,
+  type PairingRoleDraft,
+  type PushDeliveryMode,
+  type PushNotificationLevel,
+  type RelayEnvironment,
+  type RelayMode,
+  type RelayProxyMode,
+  type RemoteAuditRow,
+  type RemoteDesktopState,
+  type RemoteDeviceView,
+} from './remote-settings/types';
 
 export function RemoteSettings(props: { desktop?: boolean }) {
   const { t, language } = usePreferences();
@@ -381,10 +68,6 @@ export function RemoteSettings(props: { desktop?: boolean }) {
     createPreviewRemoteClientsState('multi'),
   );
   const [connectHostOpen, setConnectHostOpen] = createSignal(false);
-  const [renamingRemoteHostId, setRenamingRemoteHostId] = createSignal<string | undefined>();
-  const [renameRemoteHostDraft, setRenameRemoteHostDraft] = createSignal('');
-  const [confirmRemoveRemoteHostId, setConfirmRemoveRemoteHostId] = createSignal<string | undefined>();
-  const [showAuditLog, setShowAuditLog] = createSignal(false);
   const [aclDrawerDeviceId, setAclDrawerDeviceId] = createSignal<string | undefined>();
   const [pairingDrafts, setPairingDrafts] = createSignal<Record<string, PairingRoleDraft>>({});
   const action = createHostAction();
@@ -499,19 +182,6 @@ export function RemoteSettings(props: { desktop?: boolean }) {
     }
     return map;
   });
-
-  function chipClassForConnection(status: ConnectionIndicatorStatus): string {
-    switch (status) {
-      case 'lan':
-        return 'passed';
-      case 'relay':
-        return 'info';
-      case 'connecting':
-        return 'warn';
-      default:
-        return '';
-    }
-  }
 
   const statusBadge = createMemo(() => {
     const current = state();
@@ -1786,260 +1456,16 @@ export function RemoteSettings(props: { desktop?: boolean }) {
                 </ul>
               </Show>
             </section>
-            {/* Section 5: Connected Remote Computers (Client Mode — M19) */}
-            <section class="remote-section" data-testid="remote-client-hosts-section">
-              <div class="remote-section-head">
-                <h3>{t('desktop.settingsRemote.connectedRemoteComputers')}</h3>
-                <Action icon="plus" onClick={() => setConnectHostOpen(true)}>
-                  {t('desktop.settingsRemote.connectComputer')}
-                </Action>
-              </div>
+            <RemoteClientHostsSection
+              desktop={props.desktop}
+              clientState={clientState()}
+              pending={action.pending()}
+              executeAction={(fn, onSuccess) => void action.execute(fn, onSuccess)}
+              updatePreviewClientState={(updater) => setPreviewClientState(updater)}
+              onOpenConnectModal={() => setConnectHostOpen(true)}
+            />
 
-              <Show
-                when={(clientState()?.hosts.length ?? 0) > 0}
-                fallback={<Empty icon="monitor" compact label={t('desktop.settingsRemote.notConnectedToAnyRemote')} />}
-              >
-                <div class="settings-rows remote-client-startup-row">
-                  <div class="setting-row">
-                    <span>{t('desktop.settingsRemote.defaultWorkspaceOnLaunch')}</span>
-                    <SelectMenu
-                      variant="compact"
-                      align="end"
-                      class="setting-select"
-                      ariaLabel={t('desktop.settingsRemote.defaultWorkspaceOnLaunch')}
-                      value={
-                        clientState()?.startupTarget.mode === 'host'
-                          ? `host:${(clientState()?.startupTarget as { mode: 'host'; hostId: string } | undefined)?.hostId ?? ''}`
-                          : (clientState()?.startupTarget.mode ?? 'local')
-                      }
-                      options={[
-                        { value: 'local', label: t('desktop.settingsRemote.thisMacLocal') },
-                        { value: 'last_used', label: t('desktop.settingsRemote.rememberLastUsed') },
-                        ...(clientState()?.hosts ?? []).map((h) => ({ value: `host:${h.hostId}`, label: h.alias })),
-                      ]}
-                      onChange={(val) => {
-                        const next: RemoteStartupTarget =
-                          val === 'local'
-                            ? { mode: 'local' }
-                            : val === 'last_used'
-                              ? { mode: 'last_used' }
-                              : { mode: 'host', hostId: val.replace(/^host:/, '') };
-                        if (!props.desktop) {
-                          setPreviewClientState((prev) => ({ ...prev, startupTarget: next }));
-                          return;
-                        }
-                        void action.execute(() => invoke('remoteClients.setStartupTarget', next));
-                      }}
-                    />
-                  </div>
-                </div>
-
-                <ul class="live-rows">
-                  <For each={clientState()?.hosts ?? []}>
-                    {(remoteHost: RemoteHostPublicEntry) => {
-                      const isActive = () => clientState()?.activeHostId === remoteHost.hostId;
-                      const isRenaming = () => renamingRemoteHostId() === remoteHost.hostId;
-                      const isConfirmingRemove = () => confirmRemoveRemoteHostId() === remoteHost.hostId;
-                      const isOnline = () => remoteHost.connectionState.kind === 'online';
-                      const hostIndicator = () => resolveClientConnectionIndicator(remoteHost.connectionState);
-                      const roleLabel = () => {
-                        const preset = remoteHost.effectiveAcl?.preset;
-                        if (preset === 'family') return t('desktop.nav.family');
-                        if (preset === 'viewer') return t('common.state.readOnly');
-                        return t('desktop.nav.owner');
-                      };
-
-                      return (
-                        <li class="live-row remote-device-row">
-                          <div class="remote-device-main">
-                            <div class="remote-device-title">
-                              <ConnectionDot status={hostIndicator().status} />
-                              <Show
-                                when={!isRenaming()}
-                                fallback={
-                                  <div class="setting-inline-control">
-                                    <input
-                                      type="text"
-                                      class="setting-input"
-                                      value={renameRemoteHostDraft()}
-                                      maxlength={80}
-                                      onInput={(e) => setRenameRemoteHostDraft(e.currentTarget.value)}
-                                    />
-                                    <Action
-                                      primary
-                                      onClick={() => {
-                                        const nextAlias = renameRemoteHostDraft().trim();
-                                        if (!nextAlias) return;
-                                        if (!props.desktop) {
-                                          setPreviewClientState((prev) => ({
-                                            ...prev,
-                                            hosts: prev.hosts.map((h) =>
-                                              h.hostId === remoteHost.hostId ? { ...h, alias: nextAlias } : h,
-                                            ),
-                                          }));
-                                          setRenamingRemoteHostId(undefined);
-                                          return;
-                                        }
-                                        void action.execute(
-                                          () =>
-                                            invoke('remoteClients.renameHost', {
-                                              hostId: remoteHost.hostId,
-                                              alias: nextAlias,
-                                            }),
-                                          () => setRenamingRemoteHostId(undefined),
-                                        );
-                                      }}
-                                    >
-                                      {t('desktop.base.save')}
-                                    </Action>
-                                    <Action onClick={() => setRenamingRemoteHostId(undefined)}>
-                                      {t('desktop.base.cancel')}
-                                    </Action>
-                                  </div>
-                                }
-                              >
-                                <strong class="remote-device-name">{remoteHost.alias}</strong>
-                              </Show>
-                              <span class={`status-chip ${chipClassForConnection(hostIndicator().status)}`}>
-                                {connectionStatusLabel(hostIndicator().status)}
-                              </span>
-                              <span class="status-chip">{roleLabel()}</span>
-                              <Show when={isActive()}>
-                                <span class="status-chip">{t('desktop.settingsRemote.active')}</span>
-                              </Show>
-                            </div>
-                            <p class="muted remote-device-meta">
-                              #{remoteHost.fingerprint}
-                              {' · '}
-                              {isOnline()
-                                ? remoteHost.route === 'lan'
-                                  ? (remoteHost.activeEndpoint ??
-                                    remoteHost.dynamicLanHint ??
-                                    remoteHost.lanHint ??
-                                    remoteHost.relayUrl)
-                                  : remoteHost.route === 'overlay'
-                                    ? (remoteHost.activeEndpoint ?? remoteHost.relayUrl)
-                                    : remoteHost.relayUrl
-                                : remoteHost.relayUrl}
-                            </p>
-                          </div>
-
-                          <Show
-                            when={!isConfirmingRemove()}
-                            fallback={
-                              <div class="live-actions">
-                                <span class="muted">{t('desktop.settingsRemote.disconnectAndEraseLocalCache')}</span>
-                                <Action onClick={() => setConfirmRemoveRemoteHostId(undefined)}>
-                                  {t('desktop.base.cancel')}
-                                </Action>
-                                <Action
-                                  primary
-                                  onClick={() => {
-                                    if (!props.desktop) {
-                                      setPreviewClientState((prev) => ({
-                                        ...prev,
-                                        activeHostId:
-                                          prev.activeHostId === remoteHost.hostId ? 'local' : prev.activeHostId,
-                                        hosts: prev.hosts.filter((h) => h.hostId !== remoteHost.hostId),
-                                      }));
-                                      setConfirmRemoveRemoteHostId(undefined);
-                                      return;
-                                    }
-                                    void action.execute(
-                                      () => invoke('remoteClients.removeHost', { hostId: remoteHost.hostId }),
-                                      () => setConfirmRemoveRemoteHostId(undefined),
-                                    );
-                                  }}
-                                >
-                                  {t('desktop.settingsRemote.remove')}
-                                </Action>
-                              </div>
-                            }
-                          >
-                            <div class="live-actions row-secondary">
-                              <Action
-                                disabled={!isActive() && action.pending()}
-                                onClick={() => {
-                                  const nextId = isActive() ? 'local' : remoteHost.hostId;
-                                  if (!props.desktop) {
-                                    setPreviewClientState((prev) => ({ ...prev, activeHostId: nextId }));
-                                    return;
-                                  }
-                                  if (nextId === 'local') {
-                                    // Escaping back to local bypasses shared pending locks so it is always immediately responsive.
-                                    void invoke('remoteClients.selectHost', { hostId: 'local' })
-                                      .then(() => refreshHostViews())
-                                      .catch(() => {});
-                                    return;
-                                  }
-                                  void action.execute(() => invoke('remoteClients.selectHost', { hostId: nextId }));
-                                }}
-                              >
-                                {isActive()
-                                  ? t('desktop.settingsRemote.switchToThisMac')
-                                  : t('desktop.settingsRemote.switch')}
-                              </Action>
-                              <Action
-                                onClick={() => {
-                                  setRenamingRemoteHostId(remoteHost.hostId);
-                                  setRenameRemoteHostDraft(remoteHost.alias);
-                                }}
-                              >
-                                {t('common.action.rename')}
-                              </Action>
-                              <Action
-                                disabled={action.pending()}
-                                onClick={() => setConfirmRemoveRemoteHostId(remoteHost.hostId)}
-                              >
-                                <span class="danger-link">{t('common.action.remove')}</span>
-                              </Action>
-                            </div>
-                          </Show>
-                        </li>
-                      );
-                    }}
-                  </For>
-                </ul>
-              </Show>
-            </section>
-
-            {/* Section 6: Read-Only Remote Audit Log (M16 P2) */}
-            <section class="remote-section" data-setting-target="remote.audit">
-              <div class="remote-section-head">
-                <h3>{t('desktop.settingsRemote.remoteActivityLog')}</h3>
-                <Action onClick={() => setShowAuditLog((v) => !v)}>
-                  {showAuditLog() ? t('desktop.settingsRemote.hide') : t('desktop.settingsRemote.viewLog')}
-                </Action>
-              </div>
-              <Show when={showAuditLog()}>
-                <Show
-                  when={auditRows().length > 0}
-                  fallback={
-                    <p class="muted remote-device-meta">{t('desktop.settingsRemote.noRemoteActivityRecordedYet')}</p>
-                  }
-                >
-                  <ul class="live-rows">
-                    <For each={auditRows()}>
-                      {(row) => (
-                        <li class="live-row remote-audit-row">
-                          <div class="remote-device-main">
-                            <div class="remote-device-title">
-                              <span class={row.outcome === 'ok' ? 'status-dot active' : 'status-dot warn'} />
-                              <strong>{row.deviceName}</strong>
-                              <span class={row.outcome === 'denied' ? 'status-chip warn' : 'status-chip'}>
-                                {row.event}
-                              </span>
-                            </div>
-                            <p class="muted remote-device-meta">{row.summary}</p>
-                          </div>
-                          <span class="muted remote-audit-time">{timestamp(row.ts, locale())}</span>
-                        </li>
-                      )}
-                    </For>
-                  </ul>
-                </Show>
-              </Show>
-            </section>
+            <RemoteAuditSection rows={auditRows()} locale={locale()} />
           </>
         )}
       </Show>
@@ -2080,164 +1506,22 @@ export function RemoteSettings(props: { desktop?: boolean }) {
       {/* QR Code Pairing Modal — seamlessly transitions to inline confirmation once scanned (M1) */}
       <Show when={qrModal()}>
         {(modal) => (
-          <Modal
-            title={
-              modalPendingPairing()
-                ? t('desktop.settingsRemote.confirmPairing')
-                : t('desktop.settingsRemote.connectNewPhone2')
-            }
-            class="remote-qr-modal"
-            onClose={() => void closeQrPairing()}
-          >
-            <Show
-              when={modalPendingPairing()}
-              fallback={
-                <div class="remote-qr-body">
-                  <div class="remote-qr-frame" aria-label={t('desktop.settingsRemote.pairingQrCode')}>
-                    <div class="remote-qr-svg" innerHTML={modal().qrSvg} />
-                  </div>
-
-                  <div class="remote-qr-meta">
-                    <span class="muted">
-                      {remainingQrMs() > 0
-                        ? t('desktop.settingsRemote.expiresIn', { p0: formatCountdown(remainingQrMs()) })
-                        : t('desktop.settingsRemote.qrCodeExpired')}
-                    </span>
-                    <div class="live-actions">
-                      <Action icon="refresh" disabled={action.pending()} onClick={() => void openQrPairing()}>
-                        {t('common.action.refresh')}
-                      </Action>
-                      <Action icon="copy" onClick={() => void copyPairingLink()}>
-                        {copiedLink() ? t('common.action.copied') : t('desktop.settingsRemote.copyLink')}
-                      </Action>
-                    </div>
-                  </div>
-                </div>
-              }
-            >
-              {(req) => {
-                const draft = () => getPairingDraft(req().requestId);
-                const hasSensitiveBotSelected = () =>
-                  draft().role !== 'owner' &&
-                  draft().targetPrincipalId === '__new__' &&
-                  draft().grantedBotIds.some((id) => {
-                    const bot = availableBots().find((b) => b.id === id);
-                    return Boolean(
-                      bot &&
-                        (bot.workspacePath ||
-                          bot.permissionPolicy === 'trusted' ||
-                          bot.permissionPolicy === 'workspace_auto'),
-                    );
-                  });
-                return (
-                  <div class="remote-qr-confirm" data-testid={`qr-inline-confirm-${req().requestId}`}>
-                    <div class="remote-device-title">
-                      <strong>{req().deviceName}</strong>
-                      <span class="status-chip">{req().platform.toUpperCase()}</span>
-                      <Show when={req().replacesExisting}>
-                        <span class="status-chip warn">{t('desktop.settingsRemote.rePairing')}</span>
-                      </Show>
-                    </div>
-
-                    <div class="remote-verify-line">
-                      <span class="muted">{t('desktop.settingsRemote.verifyCode')}</span>
-                      <code class="remote-verify-code">{req().verifyCode}</code>
-                    </div>
-
-                    <div class="remote-pending-acl">
-                      <ChoiceGroup
-                        label={t('desktop.settingsRemote.accessRole')}
-                        value={draft().role}
-                        items={[
-                          { value: 'owner' as const, label: t('desktop.settingsRemote.ownerDefault') },
-                          { value: 'family' as const, label: t('desktop.nav.family') },
-                          { value: 'viewer' as const, label: t('common.state.readOnly') },
-                        ]}
-                        onChange={(role) => updatePairingDraft(req().requestId, { role })}
-                      />
-
-                      <Show when={draft().role !== 'owner'}>
-                        <div class="remote-pending-acl-form">
-                          <div class="remote-pending-acl-row">
-                            <SelectMenu
-                              variant="compact"
-                              class="setting-select"
-                              ariaLabel={t('desktop.settingsRemote.member')}
-                              value={draft().targetPrincipalId}
-                              options={[
-                                { value: '__new__', label: t('desktop.settingsRemote.createNewMember') },
-                                ...familyPrincipals().map((p) => ({ value: p.id, label: p.displayName })),
-                              ]}
-                              onChange={(next) => updatePairingDraft(req().requestId, { targetPrincipalId: next })}
-                            />
-                            <Show when={draft().targetPrincipalId === '__new__'}>
-                              <input
-                                type="text"
-                                class="setting-input"
-                                maxlength={64}
-                                placeholder={t('desktop.settingsRemote.memberNameEGMom')}
-                                value={draft().newMemberName}
-                                onInput={(e) =>
-                                  updatePairingDraft(req().requestId, { newMemberName: e.currentTarget.value })
-                                }
-                              />
-                            </Show>
-                          </div>
-
-                          <Show when={draft().targetPrincipalId === '__new__' && availableBots().length > 0}>
-                            <div class="remote-pending-bot-checks">
-                              <span class="muted">{t('desktop.settingsRemote.shareBots')}</span>
-                              <For each={availableBots()}>
-                                {(bot) => (
-                                  <label class="remote-bot-check">
-                                    <input
-                                      type="checkbox"
-                                      checked={draft().grantedBotIds.includes(bot.id)}
-                                      onChange={() => togglePairingBot(req().requestId, bot.id)}
-                                    />
-                                    <span>{bot.name}</span>
-                                  </label>
-                                )}
-                              </For>
-                            </div>
-                          </Show>
-
-                          <Show when={hasSensitiveBotSelected()}>
-                            <p class="remote-acl-warn">
-                              <Icon name="shield" />
-                              <span>{t('desktop.settingsRemote.selectedBotBindsALocal')}</span>
-                            </p>
-                          </Show>
-                        </div>
-                      </Show>
-                    </div>
-
-                    <div class="remote-qr-confirm-actions">
-                      <Action
-                        disabled={action.pending()}
-                        onClick={async () => {
-                          await decidePairing(req().requestId, false);
-                          await closeQrPairing(true);
-                        }}
-                      >
-                        {t('desktop.settingsCapabilities.decline')}
-                      </Action>
-                      <Action
-                        primary
-                        disabled={action.pending()}
-                        onClick={async () => {
-                          await decidePairing(req().requestId, true);
-                          await closeQrPairing(true);
-                        }}
-                      >
-                        {t('desktop.settingsRemote.allow2')}
-                      </Action>
-                    </div>
-                  </div>
-                );
-              }}
-            </Show>
-          </Modal>
+          <RemoteQrPairingModal
+            modal={modal()}
+            pendingPairing={modalPendingPairing()}
+            remainingQrMs={remainingQrMs()}
+            copiedLink={copiedLink()}
+            pending={action.pending()}
+            availableBots={availableBots()}
+            familyPrincipals={familyPrincipals()}
+            getPairingDraft={getPairingDraft}
+            updatePairingDraft={updatePairingDraft}
+            togglePairingBot={togglePairingBot}
+            onRefreshQr={openQrPairing}
+            onCopyLink={copyPairingLink}
+            onDecidePairing={decidePairing}
+            onClose={closeQrPairing}
+          />
         )}
       </Show>
     </div>
