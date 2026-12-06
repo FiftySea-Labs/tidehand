@@ -554,7 +554,7 @@ export const COPY: Record<Lang, SiteCopy> = {
           kind: '专属 BOT · 家庭权限隔离',
           name: '家庭生活管家',
           schedule: '局域网直连 / E2EE 加密 + 个人微信扫码',
-          policy: '成员会话私有隔离 · 高危归主人审',
+          policy: '成员会话私有隔离 · 高危由管理员审',
           model: 'ChatGPT 套餐直登（SIWC）',
           summary: '严格限定在家庭成员权限内——你的工作 BOT、私密记忆、本机文件与 API Key 完全不可见。',
         },
@@ -643,15 +643,15 @@ export const COPY: Record<Lang, SiteCopy> = {
       familyBullets: [
         {
           title: '多台手机与平板各用专属 BOT，会话严格私有',
-          desc: '每个成员只看得到主人显式授权的 BOT 与 Flow；即使共用同一个 BOT，各成员的聊天记录与记忆也默认私有隔离。',
+          desc: '每个成员只看得到本机管理员显式授权的 BOT 与 Flow；即使共用同一个 BOT，各成员的聊天记录与记忆也默认私有隔离。',
         },
         {
           title: '宿主 4 层默认拒绝（Default-Deny）',
           desc: '权限 100% 由你的电脑宿主强制执行——你的工作私密 BOT、私密记忆、本机文件与 API Key 对其他成员完全不可见。',
         },
         {
-          title: '高危归主人审，支持成员独立预算',
-          desc: '非主人触发的工具审批默认回流至主人电脑、手机或平板把关，默认屏蔽宿主全局 MCP/CUA，还可为每位成员设置每日 Token 或月度额度上限。',
+          title: '高危由管理员把关，支持成员独立预算',
+          desc: '共享成员触发的工具审批默认回流至本机管理员的电脑、手机或平板把关，默认屏蔽宿主全局 MCP/CUA，还可为每位成员设置每日 Token 或月度额度上限。',
         },
       ],
       imEyebrow: '7 大免公网 IP 出站通道',

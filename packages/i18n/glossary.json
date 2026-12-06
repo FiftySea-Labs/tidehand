@@ -21,6 +21,38 @@
       "preferred": "待处理",
       "forbidden": ["待办", "收件箱"],
       "description": "Use 待处理 for Attention in Simplified Chinese UI copy."
+    },
+    {
+      "id": "owner-addressing-zh",
+      "locale": "zh-CN",
+      "preferred": "本人 / 主机管理员 / 绑定管理员",
+      "forbidden": [
+        "主人",
+        "主仆",
+        "仆人",
+        "仆从",
+        "女仆",
+        "男仆",
+        "家仆",
+        "侍从",
+        "奴仆",
+        "奴隶",
+        "奴才",
+        "主奴",
+        "主子",
+        "效忠",
+        "侍奉",
+        "伺候"
+      ],
+      "forbiddenPatterns": ["(?<![默确])认主", "(?<![随])机主(?![人目页题控进备摄屏干路板])"],
+      "description": "Never use master-servant or 机主/认主 wording in Simplified Chinese UI copy; use 本人 / 主机管理员 / 绑定管理员 by context."
+    },
+    {
+      "id": "owner-addressing-en",
+      "locale": "en",
+      "preferred": "user / host owner / host admin",
+      "forbiddenPatterns": ["\\b(?:master|servants?|slaves?|minions?|subservient)\\b"],
+      "description": "Never use master-servant role phrasing in English UI copy."
     }
   ]
 }

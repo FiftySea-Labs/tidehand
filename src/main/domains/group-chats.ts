@@ -194,6 +194,27 @@ function resolveOriginData(raw: unknown, fallback: Data): Data {
   return fallback;
 }
 
+const GENERIC_OWNER_DISPLAY_NAMES = new Set(['owner', 'you']);
+
+/**
+ * Resolves the human sender display name for multi-BOT group chats so participants
+ * are addressed by their configured real name instead of generic role placeholders.
+ */
+export function resolveGroupUserDisplayName(callerPolicy: PrincipalAclPolicy | undefined, origin: Data): string {
+  if (callerPolicy && !isOwnerPolicy(callerPolicy)) {
+    return callerPolicy.displayName.trim().slice(0, 64) || 'User';
+  }
+  const explicitOriginName =
+    typeof origin.senderDisplayName === 'string' ? origin.senderDisplayName.trim().slice(0, 64) : '';
+  if (explicitOriginName) return explicitOriginName;
+
+  const ownerName = callerPolicy?.displayName?.trim().slice(0, 64) ?? '';
+  if (ownerName && !GENERIC_OWNER_DISPLAY_NAMES.has(ownerName.toLocaleLowerCase())) {
+    return ownerName;
+  }
+  return 'You';
+}
+
 function resolveOriginPrincipal(origin: Data | undefined): string {
   const fromOrigin = origin && typeof origin.principalId === 'string' ? origin.principalId.trim() : '';
   return fromOrigin || OWNER_PRINCIPAL_ID;
@@ -1433,12 +1454,7 @@ export function createGroupChats(
       const principalId = resolveOriginPrincipal(origin);
       const callerPolicy = resolveCallerPolicy(principalId);
       const groupMode = callerPolicy ? getGroupGrantMode(callerPolicy, groupChatId) : 'chat_shared';
-      const senderDisplayName =
-        callerPolicy && !isOwnerPolicy(callerPolicy)
-          ? callerPolicy.displayName
-          : typeof origin.deviceName === 'string' && origin.deviceName.trim()
-            ? 'You'
-            : 'You';
+      const senderDisplayName = resolveGroupUserDisplayName(callerPolicy, origin);
       const replyToMessageId = optionalText(input.replyToMessageId, 'replyToMessageId', 200);
       const attachmentIds = Array.isArray(input.attachmentIds)
         ? input.attachmentIds.filter((v): v is string => typeof v === 'string' && v.trim().length > 0)

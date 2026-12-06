@@ -165,7 +165,7 @@ test('Mobile Settings Hierarchy: host row summary prioritizes attention gaps ove
 
   const withWeixinAlert = formatHostRowSummary({
     language: 'zh-CN',
-    roleLabel: '主机主人',
+    roleLabel: '主机管理员',
     weixinChannels: [
       {
         id: 'wx-1',
@@ -181,7 +181,7 @@ test('Mobile Settings Hierarchy: host row summary prioritizes attention gaps ove
     overview: makeSnapshot(),
   });
   assert.equal(withWeixinAlert.tone, 'danger');
-  assert.equal(withWeixinAlert.text, '主机主人 · 微信异常');
+  assert.equal(withWeixinAlert.text, '主机管理员 · 微信异常');
 
   const healthy = formatHostRowSummary({
     language: 'en',

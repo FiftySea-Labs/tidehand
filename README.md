@@ -17,7 +17,7 @@ pnpm dev
 
 In **Settings → Models & providers**, choose a provider and connect with an existing local Codex sign-in, OpenAI browser sign-in, an API key, or a compatible local service. The Mac package includes Codex and Pi. For an API or local service, continue to discover and choose models. You can also add a model ID directly when the service has no catalogue. The workspace can pick a default after the first connection, and you can set your own defaults and overrides in Smart routing. API keys use macOS protected storage.
 
-Run `pnpm dev:web` to view the browser preview, `pnpm check` (runs `lint`, `typecheck`, `check:theme`, `check:assets`, and `test`) for local verification, and `pnpm package` to create an ad-hoc-signed macOS application under `dist/`. Authoritative brand masters, icons, splash screens, and store reference materials live in [design/](design/README.md) (regenerate derived platform assets with `pnpm sync:assets`).
+Run `pnpm dev:web` to view the browser preview, `pnpm check` (runs `lint`, `typecheck`, `check:theme`, `check:assets`, `check:i18n`, `check:terminology`, and `test`) for local verification, and `pnpm package` to create an ad-hoc-signed macOS application under `dist/`. Authoritative brand masters, icons, splash screens, and store reference materials live in [design/](design/README.md) (regenerate derived platform assets with `pnpm sync:assets`).
 
 The desktop smoke test runs against a packaged app with a fresh data directory. The provider smoke test uses the packaged model runtimes and an isolated loopback server. The original desktop smoke also accepts `TIDEHAND_PI_EXECUTABLE` to exercise an explicit runtime override.
 

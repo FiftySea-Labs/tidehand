@@ -149,7 +149,7 @@ export const zhCNErrors = defineTranslation(enErrors, {
   'errors.host.CHANNEL_INVALID_TOKEN': '渠道拒绝了凭证，请检查 App Secret 或 Bot Token。',
   'errors.host.CHANNEL_CONFLICT': '另一端正在使用同一渠道应用连接，请停止后点击重连。',
   'errors.host.CHANNEL_NETWORK_ERROR': '无法连接消息平台，请检查网络后重试。',
-  'errors.host.CHANNEL_OWNER_REQUIRED': '请先给渠道应用发送一条私聊消息完成认主。',
+  'errors.host.CHANNEL_OWNER_REQUIRED': '请先给渠道应用发送一条私聊消息完成管理员绑定。',
   'errors.host.CHANNEL_NOT_CONNECTED': '该渠道当前未连接，请在设置中重新连接。',
   'errors.host.CHANNEL_NOT_FOUND': '该渠道配置不存在或已移除。',
   'errors.host.CHANNEL_SECRET_UNAVAILABLE': '渠道凭证不可用，请在设置中重新填写。',
