@@ -39,6 +39,14 @@ function makeProfile(hostId: string, order: number): HostPoolProfile {
   };
 }
 
+function createDeferred<T = void>() {
+  let resolve!: (value: T | PromiseLike<T>) => void;
+  const promise = new Promise<T>((res) => {
+    resolve = res;
+  });
+  return { promise, resolve };
+}
+
 test('RemoteRevisionGate enforces monotonic per-scope revision floors and ignores invalid values', () => {
   const gate = new RemoteRevisionGate();
 
@@ -133,21 +141,33 @@ test('reconcileReconnectedHost fetches host summary, pending attentions, and cat
   assert.deepEqual(replayed.get('run-1'), [4, 5]);
 });
 
-test('createMultiHostPool switches active host between full and presence modes and cleans up cleanly', async () => {
+test('createMultiHostPool switches active host, detects half-open sockets on foreground probe, handles removeHost, and wipes cache on revocation', async () => {
   const promoted: string[] = [];
   const demoted: string[] = [];
   const closed: string[] = [];
+  const connectCounts = new Map<string, number>();
   const connectedModes = new Map<string, string>();
+  const bothInitialConnected = createDeferred();
+  const reconnectedAfterProbe = createDeferred();
+  let macAProbeAlive = true;
+
+  const workspaceCache = new WorkspaceFrameCache(createMemoryKv());
+  await workspaceCache.saveSkeleton('mac-a', {
+    bots: [{ id: 'bot-cached-1', name: 'Cached Bot' }],
+  });
+  assert.equal((await workspaceCache.read('mac-a'))?.bots[0]?.id, 'bot-cached-1');
 
   const pool = createMultiHostPool({
-    workspaceCache: new WorkspaceFrameCache(createMemoryKv()),
+    workspaceCache,
     staggerMs: 0,
-    connectHost: async (profile, mode) => {
+    connectHost: async (profile, mode, reason) => {
+      const nextCount = (connectCounts.get(profile.hostId) ?? 0) + 1;
+      connectCounts.set(profile.hostId, nextCount);
       connectedModes.set(profile.hostId, mode);
       const handle: HostPoolConnectionHandle = {
         mode,
         route: 'lan',
-        probeAlive: async () => true,
+        probeAlive: async () => (profile.hostId === 'mac-a' ? macAProbeAlive : true),
         promoteToFull: async () => {
           handle.mode = 'full';
           promoted.push(profile.hostId);
@@ -160,6 +180,12 @@ test('createMultiHostPool switches active host between full and presence modes a
           closed.push(profile.hostId);
         },
       };
+      if (connectedModes.has('mac-a') && connectedModes.has('mac-b')) {
+        bothInitialConnected.resolve();
+      }
+      if (profile.hostId === 'mac-a' && nextCount >= 2 && reason === 'foreground') {
+        reconnectedAfterProbe.resolve();
+      }
       return handle;
     },
   });
@@ -169,18 +195,38 @@ test('createMultiHostPool switches active host between full and presence modes a
     pool.addHost(makeProfile('mac-b', 1));
     pool.start();
 
-    await new Promise((resolve) => setTimeout(resolve, 30));
+    await bothInitialConnected.promise;
     assert.equal(connectedModes.get('mac-a'), 'full');
     assert.equal(connectedModes.get('mac-b'), 'presence');
 
+    // Half-open socket on foreground resume must trigger an automatic reconnect.
+    macAProbeAlive = false;
+    await pool.onAppStateChange('background');
+    await pool.onAppStateChange('active');
+    await reconnectedAfterProbe.promise;
+    assert.ok((connectCounts.get('mac-a') ?? 0) >= 2, 'Half-open foreground probe must trigger reconnect');
+
+    // Switching active host demotes mac-a and promotes mac-b without re-handshaking.
     await pool.switchActiveHost('mac-b');
     assert.equal(demoted.includes('mac-a'), true);
     assert.equal(promoted.includes('mac-b'), true);
     assert.equal(pool.activeHostId, 'mac-b');
+
+    // Removing the active host closes it and falls back activeHostId cleanly.
+    pool.removeHost('mac-b');
+    assert.equal(closed.includes('mac-b'), true);
+    assert.equal(pool.activeHostId, 'mac-a');
+    assert.equal(
+      pool.getSnapshot().some((entry) => entry.profile.hostId === 'mac-b'),
+      false,
+    );
+
+    // Revocation wipe clears cached host frames completely.
+    await workspaceCache.wipeHost('mac-a');
+    assert.equal(await workspaceCache.read('mac-a'), null);
   } finally {
     pool.stopAll();
   }
 
   assert.equal(closed.includes('mac-a'), true);
-  assert.equal(closed.includes('mac-b'), true);
 });

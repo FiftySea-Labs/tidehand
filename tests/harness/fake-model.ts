@@ -23,6 +23,8 @@ export interface FakeModelStep {
   error?: Error | { code: string; message?: string };
   /** When true, holds the turn open until `execution.signal` aborts. */
   waitForAbort?: boolean;
+  /** When true, keeps this step at the head of the queue for subsequent calls. */
+  repeat?: boolean;
   /** Optional model identifier stamped on the recorded attempt. */
   modelId?: string;
   /** Optional custom imperative handler overriding declarative fields. */
@@ -58,13 +60,8 @@ export function createFakeModelScript(initialSteps: FakeModelStep[] = []): FakeM
   const calls: RecordedModelCall[] = [];
 
   const execute: Models['execute'] = async (execution) => {
-    const step = queue.length > 1 ? queue.shift()! : (queue[0] ?? { text: 'ok' });
-    const extractMessageText = (msg: { content?: unknown; text?: unknown } | undefined): string => {
-      if (!msg) return '';
-      if (typeof msg.content === 'string') return msg.content;
-      if (typeof msg.text === 'string') return msg.text;
-      return '';
-    };
+    const next = queue[0];
+    const step = next ? (next.repeat ? next : queue.shift()!) : { text: 'ok' };
     const systemMsg = execution.prepared.messages.find((m) => m.role === 'system');
     const record: RecordedModelCall = {
       index: calls.length,
@@ -72,10 +69,10 @@ export function createFakeModelScript(initialSteps: FakeModelStep[] = []): FakeM
       executorKind: execution.run.request.executor.kind,
       executorId: execution.run.request.executor.id,
       trigger: execution.run.request.trigger,
-      systemText: extractMessageText(systemMsg as { content?: unknown; text?: unknown }),
+      systemText: systemMsg?.content ?? '',
       messages: execution.prepared.messages.map((m) => ({
         role: String(m.role),
-        text: extractMessageText(m as { content?: unknown; text?: unknown }),
+        text: m.content,
       })),
       toolNames: (execution.prepared.tools ?? []).map((t) => t.name),
       toolResults: [],

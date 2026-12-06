@@ -73,7 +73,7 @@ export interface TideHandHarness {
   /** Replaces the active model execution handler for subsequent runs. */
   setModel(execute: Models['execute']): void;
   /** Cleanly shuts down and re-boots a fresh `CoreHost` against the exact same SQLite directory. */
-  reopen(): Promise<CoreHost>;
+  reopen(options?: { cold?: boolean }): Promise<CoreHost>;
   /** Idempotent teardown (also registered automatically on `t.after`). */
   cleanup(): Promise<void>;
 }
@@ -102,7 +102,7 @@ export function createTideHandHarness(t: TestContext, options: TideHandHarnessOp
   const changes: Array<HostChangeDetail | undefined> = [];
   const navigations: string[] = [];
 
-  function bootHost(): CoreHost {
+  function bootHost(cold = false): CoreHost {
     const instance = createCoreHost(
       dataDir,
       {
@@ -135,12 +135,35 @@ export function createTideHandHarness(t: TestContext, options: TideHandHarnessOp
         navigations.push(path);
       },
     );
-    instance.resume();
+    instance.resume(cold);
     return instance;
   }
 
-  let currentHost = bootHost();
+  let currentHost: CoreHost | undefined;
   let cleanedUp = false;
+
+  async function cleanup(): Promise<void> {
+    if (cleanedUp) return;
+    cleanedUp = true;
+    try {
+      await currentHost?.shutdown();
+    } finally {
+      for (const [key, val] of savedEnv.entries()) {
+        if (val === undefined) delete process.env[key];
+        else process.env[key] = val;
+      }
+      if (ownsDataDir) {
+        rmSync(dataDir, { recursive: true, force: true });
+      }
+    }
+  }
+
+  // Register teardown before booting so env and temp dirs are always restored if bootHost throws.
+  t.after(async () => {
+    await cleanup();
+  });
+
+  currentHost = bootHost();
 
   async function waitFor<T>(
     predicate: () => T | undefined | null | false | Promise<T | undefined | null | false>,
@@ -158,6 +181,7 @@ export function createTideHandHarness(t: TestContext, options: TideHandHarnessOp
   }
 
   async function invoke<T = unknown>(action: string, input: Data = {}): Promise<HostResponse<T>> {
+    assert.ok(currentHost, 'CoreHost is not booted');
     return (await currentHost.invoke(action, input)) as HostResponse<T>;
   }
 
@@ -177,36 +201,17 @@ export function createTideHandHarness(t: TestContext, options: TideHandHarnessOp
     }, timeoutMs);
   }
 
-  async function reopen(): Promise<CoreHost> {
-    await currentHost.shutdown();
-    currentHost = bootHost();
+  async function reopen(reopenOptions?: { cold?: boolean }): Promise<CoreHost> {
+    await currentHost?.shutdown();
+    currentHost = bootHost(reopenOptions?.cold ?? false);
     return currentHost;
   }
-
-  async function cleanup(): Promise<void> {
-    if (cleanedUp) return;
-    cleanedUp = true;
-    try {
-      await currentHost.shutdown();
-    } finally {
-      for (const [key, val] of savedEnv.entries()) {
-        if (val === undefined) delete process.env[key];
-        else process.env[key] = val;
-      }
-      if (ownsDataDir) {
-        rmSync(dataDir, { recursive: true, force: true });
-      }
-    }
-  }
-
-  t.after(async () => {
-    await cleanup();
-  });
 
   return {
     dataDir,
     workspaceDir,
     get host() {
+      assert.ok(currentHost, 'CoreHost is not booted');
       return currentHost;
     },
     model,

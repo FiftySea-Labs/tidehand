@@ -10,11 +10,13 @@ import { isSafeSshConfigOrPublicKeyPath, isSensitiveCredentialPath, isSensitiveW
 import { isDestructiveMcpTool } from './tool-risk';
 
 test('policy/redact: scrubs provider API keys, GitHub tokens, Bearer headers, and JWTs while preserving benign text', () => {
+  const syntheticSlackToken = ['xoxb', '123456789012', '1234567890123', 'abcdefghijklmnopqrstuvwx'].join('-');
   const input = [
     'OpenAI: sk-1234567890abcdefghijklmnop',
     'Anthropic: sk-ant-api03-abcdefghijklmnopqrstuvwxyz1234',
     'Google: AIzaSyAbCdEfGhIjKlMnOpQrStUvWxYz1234567',
     'GitHub: ghp_1234567890abcdefghijklmnopqrstuvwxyz',
+    `Slack: ${syntheticSlackToken}`,
     'Header: Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.signatureTokenValue1234',
     'Benign: order-id=12345 status=ok',
   ].join('\n');
@@ -24,6 +26,7 @@ test('policy/redact: scrubs provider API keys, GitHub tokens, Bearer headers, an
   assert.equal(output.includes('sk-ant-api03'), false);
   assert.equal(output.includes('AIzaSyAbCdEf'), false);
   assert.equal(output.includes('ghp_1234567890'), false);
+  assert.equal(output.includes(syntheticSlackToken), false);
   assert.equal(output.includes('eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9'), false);
   assert.ok(output.includes('[redacted]'));
   assert.ok(output.includes('Benign: order-id=12345 status=ok'));
@@ -90,7 +93,19 @@ test('platform/safe-fs: enforces root containment, symlink escape rejection, and
 
   assert.throws(
     () => readBoundedUtf8File(insideFile, wsRoot, 6, { includeLimitDetails: true }),
-    (err: unknown) => err instanceof Error && 'code' in err && (err as { code: string }).code === 'RESOURCE_TOO_LARGE',
+    (err: unknown) => {
+      if (!(err instanceof Error) || !('code' in err)) return false;
+      const hostErr = err as { code: string; details?: { maxBytes?: number; actualBytes?: number } };
+      return hostErr.code === 'RESOURCE_TOO_LARGE' && hostErr.details?.maxBytes === 6;
+    },
+  );
+
+  // Non-regular files (e.g. a subdirectory inside the approved root) must be rejected.
+  const nestedDir = join(wsRoot, 'subdir');
+  mkdirSync(nestedDir, { recursive: true });
+  assert.throws(
+    () => readBoundedUtf8File(nestedDir, wsRoot, 64),
+    (err: unknown) => err instanceof Error && 'code' in err,
   );
 
   // Direct outside file and symlink pointing outside approved root must be rejected with RESOURCE_OUT_OF_SCOPE.

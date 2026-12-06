@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 /**
  * Deterministic offline ACP v1 JSON-RPC subprocess agent for resilience testing.
- * Driven via `FAKE_ACP_SCENARIO` without any network access or live provider credentials.
+ * Driven via `--scenario=<name>` or `FAKE_ACP_SCENARIO` without any network access
+ * or live provider credentials.
  */
 
 import { createInterface } from 'node:readline';
@@ -16,12 +17,17 @@ let nextOutboundId = 1000;
 const pendingClientResponses = new Map();
 let activeCancelHandler = null;
 
-function send(message) {
-  process.stdout.write(`${JSON.stringify({ jsonrpc: '2.0', ...message })}\n`);
+function send(message, onFlushed) {
+  const line = `${JSON.stringify({ jsonrpc: '2.0', ...message })}\n`;
+  if (onFlushed) {
+    process.stdout.write(line, onFlushed);
+  } else {
+    process.stdout.write(line);
+  }
 }
 
-function notify(method, params) {
-  send({ method, params });
+function notify(method, params, onFlushed) {
+  send({ method, params }, onFlushed);
 }
 
 function callClient(method, params) {
@@ -69,15 +75,21 @@ async function handlePrompt(id, params) {
     return;
   }
 
-  if (scenario === 'permission_native_tool' || scenario === 'permission_sensitive_path') {
-    const toolPath =
-      scenario === 'permission_sensitive_path' ? '/Users/example/.ssh/id_ed25519' : `${process.cwd()}/notes.txt`;
+  if (
+    scenario === 'permission_native_tool' ||
+    scenario === 'permission_in_workspace_sensitive' ||
+    scenario === 'permission_disallowed_native'
+  ) {
+    const isSensitive = scenario === 'permission_in_workspace_sensitive';
+    const isDisallowed = scenario === 'permission_disallowed_native';
+    const toolPath = isSensitive ? `${process.cwd()}/.ssh/id_ed25519` : `${process.cwd()}/notes.txt`;
+    const toolName = isSensitive ? 'read_file' : isDisallowed ? 'shell_exec' : 'web_search';
     const response = await callClient('session/request_permission', {
       sessionId,
       toolCall: {
         toolCallId: 'perm-1',
-        title: scenario === 'permission_sensitive_path' ? 'read_file' : 'web_search',
-        name: scenario === 'permission_sensitive_path' ? 'read_file' : 'web_search',
+        title: toolName,
+        name: toolName,
         kind: 'read',
         locations: [{ path: toolPath }],
         rawInput: { path: toolPath },
@@ -93,6 +105,24 @@ async function handlePrompt(id, params) {
       update: {
         sessionUpdate: 'agent_message_chunk',
         content: { type: 'text', text: `permission:${outcome}` },
+      },
+    });
+    send({ id, result: { stopReason: 'end_turn' } });
+    return;
+  }
+
+  if (scenario === 'elicitation_prompt') {
+    const response = await callClient('elicitation/create', {
+      sessionId,
+      message: 'Confirm deployment region?',
+      requestedSchema: { type: 'object', properties: { region: { type: 'string' } } },
+    });
+    const region = response?.content?.region ?? response?.action ?? 'none';
+    notify('session/update', {
+      sessionId,
+      update: {
+        sessionUpdate: 'agent_message_chunk',
+        content: { type: 'text', text: `elicitation:${response?.action}:${region}` },
       },
     });
     send({ id, result: { stopReason: 'end_turn' } });
@@ -117,15 +147,20 @@ async function handlePrompt(id, params) {
     return;
   }
 
-  if (scenario === 'crash_mid_turn') {
-    notify('session/update', {
-      sessionId,
-      update: {
-        sessionUpdate: 'agent_message_chunk',
-        content: { type: 'text', text: 'partial-before-crash' },
+  if (scenario === 'crash_mid_turn' || (scenario === 'crash_on_turn_2' && turnCounter === 2)) {
+    notify(
+      'session/update',
+      {
+        sessionId,
+        update: {
+          sessionUpdate: 'agent_message_chunk',
+          content: { type: 'text', text: 'partial-before-crash' },
+        },
       },
-    });
-    setTimeout(() => process.exit(42), 10);
+      () => {
+        process.exit(42);
+      },
+    );
     return;
   }
 
@@ -151,7 +186,7 @@ rl.on('line', (line) => {
     return;
   }
 
-  // Handle response to an outbound agent->client request (e.g. session/request_permission).
+  // Handle response to an outbound agent->client request (e.g. session/request_permission or elicitation/create).
   if (msg.id !== undefined && !msg.method && pendingClientResponses.has(msg.id)) {
     const waiter = pendingClientResponses.get(msg.id);
     pendingClientResponses.delete(msg.id);

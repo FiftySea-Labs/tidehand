@@ -26,6 +26,9 @@ const EXPECTED_PARTIAL_INDEXES = [
   'idx_records_inbox_triage_principal',
   'idx_records_flow_opt_suggestions_status_created',
   'idx_records_flow_opt_suggestions_flow_created',
+  'idx_records_attachments_created',
+  'idx_records_artifacts_run',
+  'idx_usage_ledger_principal',
 ];
 
 function getIndexNames(db: DatabaseSync): Set<string> {
@@ -45,82 +48,85 @@ test('replays all 13 SQLite migrations losslessly from a legacy v1 database and 
   // 1. Construct a real legacy v1 database (records + run_events only, no FTS, no usage_ledger, legacy `tasks` scope).
   const dbPath = join(dir, 'workspace.sqlite');
   const raw = new DatabaseSync(dbPath);
-  raw.exec(`
-    CREATE TABLE records (
-      scope TEXT NOT NULL,
-      id TEXT NOT NULL,
-      body TEXT NOT NULL CHECK (json_valid(body)),
-      PRIMARY KEY (scope, id)
-    ) WITHOUT ROWID;
-    CREATE TABLE run_events (
-      run_id TEXT NOT NULL,
-      seq INTEGER NOT NULL CHECK (seq > 0),
-      type TEXT NOT NULL,
-      payload TEXT NOT NULL CHECK (json_valid(payload)),
-      PRIMARY KEY (run_id, seq)
-    ) WITHOUT ROWID;
-    PRAGMA user_version = 1;
-  `);
+  try {
+    raw.exec(`
+      CREATE TABLE records (
+        scope TEXT NOT NULL,
+        id TEXT NOT NULL,
+        body TEXT NOT NULL CHECK (json_valid(body)),
+        PRIMARY KEY (scope, id)
+      ) WITHOUT ROWID;
+      CREATE TABLE run_events (
+        run_id TEXT NOT NULL,
+        seq INTEGER NOT NULL CHECK (seq > 0),
+        type TEXT NOT NULL,
+        payload TEXT NOT NULL CHECK (json_valid(payload)),
+        PRIMARY KEY (run_id, seq)
+      ) WITHOUT ROWID;
+      PRAGMA user_version = 1;
+    `);
 
-  const insertRecord = raw.prepare('INSERT INTO records (scope, id, body) VALUES (?, ?, ?)');
-  insertRecord.run(
-    'bots',
-    'bot-legacy-1',
-    JSON.stringify({ id: 'bot-legacy-1', name: 'Legacy Analyst', role: 'Finance review' }),
-  );
-  insertRecord.run(
-    'bot_sessions',
-    'sess-legacy-1',
-    JSON.stringify({ id: 'sess-legacy-1', botId: 'bot-legacy-1', title: 'Q4 Forecast Thread' }),
-  );
-  insertRecord.run(
-    'messages',
-    'msg-legacy-1',
-    JSON.stringify({
-      id: 'msg-legacy-1',
-      botId: 'bot-legacy-1',
-      sessionId: 'sess-legacy-1',
-      seq: 1,
-      text: 'Quarterly nebula metric confirmed',
-    }),
-  );
-  insertRecord.run(
-    'memories',
-    'mem-legacy-1',
-    JSON.stringify({ id: 'mem-legacy-1', botId: 'bot-legacy-1', text: 'Always cite ledger currency in USD' }),
-  );
-  insertRecord.run(
-    'tasks',
-    'task-legacy-1',
-    JSON.stringify({
-      id: 'task-legacy-1',
-      name: 'Nightly Ledger Audit',
-      goal: 'Verify daily settlement totals',
-      version: 1,
-    }),
-  );
-  raw
-    .prepare('INSERT INTO run_events (run_id, seq, type, payload) VALUES (?, ?, ?, ?)')
-    .run('run-legacy-1', 1, 'delta', JSON.stringify({ text: 'Legacy stream chunk' }));
-  raw.close();
+    const insertRecord = raw.prepare('INSERT INTO records (scope, id, body) VALUES (?, ?, ?)');
+    insertRecord.run(
+      'bots',
+      'bot-legacy-1',
+      JSON.stringify({ id: 'bot-legacy-1', name: 'Legacy Analyst', role: 'Finance review' }),
+    );
+    insertRecord.run(
+      'bot_sessions',
+      'sess-legacy-1',
+      JSON.stringify({ id: 'sess-legacy-1', botId: 'bot-legacy-1', title: 'Q4 Forecast Thread' }),
+    );
+    insertRecord.run(
+      'messages',
+      'msg-legacy-1',
+      JSON.stringify({
+        id: 'msg-legacy-1',
+        botId: 'bot-legacy-1',
+        sessionId: 'sess-legacy-1',
+        seq: 1,
+        text: 'Quarterly nebula metric confirmed',
+      }),
+    );
+    insertRecord.run(
+      'memories',
+      'mem-legacy-1',
+      JSON.stringify({ id: 'mem-legacy-1', botId: 'bot-legacy-1', text: 'Always cite ledger currency in USD' }),
+    );
+    insertRecord.run(
+      'tasks',
+      'task-legacy-1',
+      JSON.stringify({
+        id: 'task-legacy-1',
+        name: 'Nightly Ledger Audit',
+        goal: 'Verify daily settlement totals',
+        version: 1,
+      }),
+    );
+    raw
+      .prepare('INSERT INTO run_events (run_id, seq, type, payload) VALUES (?, ?, ?, ?)')
+      .run('run-legacy-1', 1, 'delta', JSON.stringify({ text: 'Legacy stream chunk' }));
+  } finally {
+    raw.close();
+  }
 
   // 2. Open with production `openWorkspace` to replay migrations 2..13.
+  let backupCountAfterUpgrade = 0;
   const store = openWorkspace(dir);
   try {
     assert.ok(store.db, 'WorkspaceStore must expose DatabaseSync instance');
     assert.equal(getUserVersion(store.db), 13);
 
-    // Pre-migration backup snapshot must have been taken.
-    const files = readdirSync(dir);
-    assert.ok(
-      files.some((f) => f.includes('backup') || f.endsWith('.bak') || f === 'backups'),
-      `Expected pre-migration backup in ${JSON.stringify(files)}`,
-    );
+    // Pre-migration backup snapshot must have been taken once.
+    const backupEntries = readdirSync(join(dir, 'backups'));
+    backupCountAfterUpgrade = backupEntries.length;
+    assert.equal(backupCountAfterUpgrade, 1, `Expected 1 pre-migration backup, got: ${JSON.stringify(backupEntries)}`);
 
-    // Legacy records preserved & `tasks` migrated to `flows`.
+    // Legacy records preserved & `tasks` migrated cleanly into `flows` with zero leftover `tasks`.
     assert.equal(store.get('bots', 'bot-legacy-1')?.name, 'Legacy Analyst');
     assert.equal(store.get('messages', 'msg-legacy-1')?.text, 'Quarterly nebula metric confirmed');
     assert.equal(store.get('memories', 'mem-legacy-1')?.text, 'Always cite ledger currency in USD');
+    assert.equal(store.list('tasks').length, 0, 'Legacy tasks scope must be emptied after migration to flows');
     const migratedFlow = store.get('flows', 'task-legacy-1');
     assert.ok(migratedFlow, 'Legacy task record must be migrated into flows scope');
     assert.equal(migratedFlow.name, 'Nightly Ledger Audit');
@@ -130,10 +136,21 @@ test('replays all 13 SQLite migrations losslessly from a legacy v1 database and 
     assert.equal(events.length, 1);
     assert.equal(events[0]?.payload.text, 'Legacy stream chunk');
 
-    // FTS5 trigram search works across migrated bots, messages, and flows.
+    // FTS5 trigram search works across migrated bots, messages, memories, and flows.
     assert.ok(store.search, 'WorkspaceStore must provide FTS search');
+    assert.ok(store.searchGlobal, 'WorkspaceStore must provide global FTS search');
     assert.equal(store.search('messages', 'bot-legacy-1', 'nebula metric').length, 1);
     assert.equal(store.search('memories', 'bot-legacy-1', 'ledger currency').length, 1);
+    assert.equal(
+      store.searchGlobal('Legacy Analyst').some((hit) => hit.scope === 'bots' && hit.id === 'bot-legacy-1'),
+      true,
+      'Global FTS must index migrated bots',
+    );
+    assert.equal(
+      store.searchGlobal('Nightly Ledger').some((hit) => hit.scope === 'flows' && hit.id === 'task-legacy-1'),
+      true,
+      'Global FTS must index migrated flows',
+    );
 
     // All partial expression indexes and materialized tables exist.
     const indexes = getIndexNames(store.db);
@@ -165,10 +182,11 @@ test('replays all 13 SQLite migrations losslessly from a legacy v1 database and 
     store.close();
   }
 
-  // 3. Reopen must be completely idempotent.
+  // 3. Reopen must be completely idempotent without creating duplicate backups.
   const reopened = openWorkspace(dir);
   try {
     assert.equal(getUserVersion(reopened.db!), 13);
+    assert.equal(readdirSync(join(dir, 'backups')).length, backupCountAfterUpgrade);
     assert.equal(reopened.get('flows', 'task-legacy-1')?.name, 'Nightly Ledger Audit');
     assert.equal(reopened.get('group_messages', 'gmsg-1')?.text, 'Canary green on cluster');
   } finally {
@@ -182,81 +200,94 @@ test('upgrades a legacy v3 usage_ledger without principal_id cleanly through mig
 
   const dbPath = join(dir, 'workspace.sqlite');
   const raw = new DatabaseSync(dbPath);
-  raw.exec(`
-    CREATE TABLE records (
-      scope TEXT NOT NULL,
-      id TEXT NOT NULL,
-      body TEXT NOT NULL CHECK (json_valid(body)),
-      PRIMARY KEY (scope, id)
-    ) WITHOUT ROWID;
-    CREATE TABLE run_events (
-      run_id TEXT NOT NULL,
-      seq INTEGER NOT NULL CHECK (seq > 0),
-      type TEXT NOT NULL,
-      payload TEXT NOT NULL CHECK (json_valid(payload)),
-      PRIMARY KEY (run_id, seq)
-    ) WITHOUT ROWID;
-    CREATE VIRTUAL TABLE records_fts USING fts5(scope UNINDEXED, item_id UNINDEXED, owner_id UNINDEXED, content, tokenize='trigram');
-    CREATE TABLE usage_ledger (
-      run_id TEXT PRIMARY KEY,
-      device_id TEXT NOT NULL DEFAULT 'local',
-      occurred_at INTEGER NOT NULL,
-      local_day TEXT NOT NULL,
-      executor_kind TEXT NOT NULL,
-      executor_id TEXT NOT NULL,
-      executor_name TEXT NOT NULL,
-      session_id TEXT,
-      trigger_kind TEXT NOT NULL,
-      parent_run_id TEXT,
-      status TEXT NOT NULL,
-      error_code TEXT,
-      connection_id TEXT,
-      connection_name TEXT,
-      provider_key TEXT,
-      harness TEXT,
-      model_id TEXT,
-      route_id TEXT,
-      route_name TEXT,
-      routing_reason TEXT,
-      dispatch_decision TEXT,
-      fallback_reason TEXT,
-      attempt_count INTEGER NOT NULL DEFAULT 1,
-      billing_kind TEXT NOT NULL DEFAULT 'unknown',
-      input_tokens INTEGER,
-      output_tokens INTEGER,
-      cache_read_tokens INTEGER,
-      cache_write_tokens INTEGER,
-      reasoning_tokens INTEGER,
-      total_tokens INTEGER NOT NULL DEFAULT 0,
-      incomplete_usage INTEGER NOT NULL DEFAULT 0,
-      cost_kind TEXT NOT NULL DEFAULT 'unpriced',
-      cost_usd REAL,
-      cost_currency TEXT NOT NULL DEFAULT 'USD',
-      pricing_source TEXT NOT NULL DEFAULT 'none',
-      queued_ms INTEGER,
-      ttft_ms INTEGER,
-      duration_ms INTEGER,
-      generation_ms INTEGER,
-      tool_calls INTEGER NOT NULL DEFAULT 0,
-      tool_errors INTEGER NOT NULL DEFAULT 0,
-      child_runs INTEGER NOT NULL DEFAULT 0,
-      backfilled INTEGER NOT NULL DEFAULT 0
-    ) WITHOUT ROWID;
-    CREATE TABLE usage_checkpoints (
-      counter_key TEXT PRIMARY KEY,
-      tokens_json TEXT NOT NULL CHECK (json_valid(tokens_json)),
-      updated_at INTEGER NOT NULL
-    ) WITHOUT ROWID;
-    PRAGMA user_version = 3;
-  `);
+  try {
+    raw.exec(`
+      CREATE TABLE records (
+        scope TEXT NOT NULL,
+        id TEXT NOT NULL,
+        body TEXT NOT NULL CHECK (json_valid(body)),
+        PRIMARY KEY (scope, id)
+      ) WITHOUT ROWID;
+      CREATE TABLE run_events (
+        run_id TEXT NOT NULL,
+        seq INTEGER NOT NULL CHECK (seq > 0),
+        type TEXT NOT NULL,
+        payload TEXT NOT NULL CHECK (json_valid(payload)),
+        PRIMARY KEY (run_id, seq)
+      ) WITHOUT ROWID;
+      CREATE VIRTUAL TABLE records_fts USING fts5(scope UNINDEXED, item_id UNINDEXED, owner_id UNINDEXED, content, tokenize='trigram');
+      CREATE TABLE usage_ledger (
+        run_id TEXT PRIMARY KEY,
+        device_id TEXT NOT NULL DEFAULT 'local',
+        occurred_at INTEGER NOT NULL,
+        local_day TEXT NOT NULL,
+        executor_kind TEXT NOT NULL,
+        executor_id TEXT NOT NULL,
+        executor_name TEXT NOT NULL,
+        session_id TEXT,
+        trigger_kind TEXT NOT NULL,
+        parent_run_id TEXT,
+        status TEXT NOT NULL,
+        error_code TEXT,
+        connection_id TEXT,
+        connection_name TEXT,
+        provider_key TEXT,
+        harness TEXT,
+        model_id TEXT,
+        route_id TEXT,
+        route_name TEXT,
+        routing_reason TEXT,
+        dispatch_decision TEXT,
+        fallback_reason TEXT,
+        attempt_count INTEGER NOT NULL DEFAULT 1,
+        billing_kind TEXT NOT NULL DEFAULT 'unknown',
+        input_tokens INTEGER,
+        output_tokens INTEGER,
+        cache_read_tokens INTEGER,
+        cache_write_tokens INTEGER,
+        reasoning_tokens INTEGER,
+        total_tokens INTEGER NOT NULL DEFAULT 0,
+        incomplete_usage INTEGER NOT NULL DEFAULT 0,
+        cost_kind TEXT NOT NULL DEFAULT 'unpriced',
+        cost_usd REAL,
+        cost_currency TEXT NOT NULL DEFAULT 'USD',
+        pricing_source TEXT NOT NULL DEFAULT 'none',
+        queued_ms INTEGER,
+        ttft_ms INTEGER,
+        duration_ms INTEGER,
+        generation_ms INTEGER,
+        tool_calls INTEGER NOT NULL DEFAULT 0,
+        tool_errors INTEGER NOT NULL DEFAULT 0,
+        child_runs INTEGER NOT NULL DEFAULT 0,
+        backfilled INTEGER NOT NULL DEFAULT 0
+      ) WITHOUT ROWID;
+      CREATE TABLE usage_checkpoints (
+        counter_key TEXT PRIMARY KEY,
+        tokens_json TEXT NOT NULL CHECK (json_valid(tokens_json)),
+        updated_at INTEGER NOT NULL
+      ) WITHOUT ROWID;
+      PRAGMA user_version = 3;
+    `);
 
-  raw
-    .prepare(
-      `INSERT INTO usage_ledger (run_id, occurred_at, local_day, executor_kind, executor_id, executor_name, trigger_kind, status, total_tokens)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    )
-    .run('run-v3-1', 1_700_000_000_000, '2026-01-15', 'task', 'task-1', 'Legacy Task', 'task_manual', 'succeeded', 420);
-  raw.close();
+    raw
+      .prepare(
+        `INSERT INTO usage_ledger (run_id, occurred_at, local_day, executor_kind, executor_id, executor_name, trigger_kind, status, total_tokens)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        'run-v3-1',
+        1_700_000_000_000,
+        '2026-01-15',
+        'task',
+        'task-1',
+        'Legacy Task',
+        'task_manual',
+        'succeeded',
+        420,
+      );
+  } finally {
+    raw.close();
+  }
 
   const store = openWorkspace(dir);
   try {
