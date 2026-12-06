@@ -285,7 +285,7 @@
   font-weight: 500;
 }
 .runtime-status-text.tone-danger {
-  color: var(--danger);
+  color: var(--status-danger);
 }
 .runtime-path-text {
   font-family: var(--font-mono);
@@ -456,7 +456,7 @@
   color: var(--status-success-fg);
 }
 .connection-test-status.is-fail {
-  color: var(--danger);
+  color: var(--status-danger-fg);
 }
 .detected-cli-section {
   margin-top: 16px;

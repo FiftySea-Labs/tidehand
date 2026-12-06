@@ -309,7 +309,7 @@
 }
 
 .library-origin-badge.is-missing {
-  color: var(--danger);
+  color: var(--status-danger);
   background: var(--quiet);
 }
 

@@ -961,7 +961,7 @@ export function Sidebar(props: {
                       aria-expanded={!collapsedIds().has('__ungrouped__') ? 'true' : 'false'}
                       onClick={() => toggleCollapsed('__ungrouped__')}
                     >
-                      <Icon name={collapsedIds().has('__ungrouped__') ? 'next' : 'down'} />
+                      <Icon name={collapsedIds().has('__ungrouped__') ? 'next' : 'down'} size="xs" />
                       <span class="sidebar-folder-name">{t('desktop.nav.ungrouped')}</span>
                       <span class="sidebar-folder-count">{ungroupedItems().length}</span>
                     </button>

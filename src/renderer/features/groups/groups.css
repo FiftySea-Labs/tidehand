@@ -168,7 +168,7 @@
   color: var(--text);
 }
 .sidebar-folder-action-btn.danger:hover {
-  color: var(--danger);
+  color: var(--status-danger);
 }
 
 .sidebar-row-wrap.is-drop-before {
@@ -471,7 +471,7 @@
   border-radius: var(--radius-pill);
   background: var(--surface);
   border: 1px solid var(--line);
-  color: var(--danger);
+  color: var(--status-danger);
   font-size: 12px;
   font-weight: 600;
 }
