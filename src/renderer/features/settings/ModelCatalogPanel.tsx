@@ -10,7 +10,7 @@ import { ModelDetailModal } from './ModelDetailModal';
 import type { ModelChoice, ModelConnection } from './model-types';
 
 function formatTokens(count?: number): string | undefined {
-  if (!count || count <= 0) return undefined;
+  if (!count || !Number.isFinite(count) || count <= 0) return undefined;
   return formatCompactTokens(count, { millionDecimals: 'auto', thousandDecimals: 0 });
 }
 
