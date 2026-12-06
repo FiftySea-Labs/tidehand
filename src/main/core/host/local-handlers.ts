@@ -1,0 +1,284 @@
+import { mkdirSync } from 'node:fs';
+import { writeFile } from 'node:fs/promises';
+import { basename, resolve } from 'node:path';
+import { findAppCatalogEntry } from '../../../shared/app-catalog';
+import { HostError, type Data, type Handlers, type ObjectRef, type Runs, type Store } from '../../../shared/host';
+import { providerPreset } from '../../../shared/provider-presets';
+import { registerArtifactView } from '../../desktop/artifact-sandbox';
+import { registerMcpAppView } from '../../desktop/mcp-sandbox';
+import { classifyAttachment } from '../../domains/attachments';
+import type { createArtifacts } from '../../storage/artifacts';
+import type { ChannelCapableDomains, CoreHostPlatformHooks } from '../host';
+
+const MAC_PRIVACY_PANES: Record<string, string> = {
+  automation: 'Privacy_Automation',
+  screen: 'Privacy_ScreenCapture',
+  accessibility: 'Privacy_Accessibility',
+  microphone: 'Privacy_Microphone',
+};
+
+export interface HostLocalHandlersDeps {
+  root: string;
+  store: Store;
+  domains: Pick<ChannelCapableDomains, 'attachmentPath' | 'resolveLibraryItemForLocalAction'>;
+  runs: Pick<Runs, 'get'>;
+  artifacts: ReturnType<typeof createArtifacts>;
+  platform: CoreHostPlatformHooks;
+  eventLoop: { percentile(percentile: number): number; max: number };
+}
+
+/**
+ * Local desktop, file-system, sandbox-view, artifact, and library handlers owned by the host shell.
+ */
+export function createHostLocalHandlers(deps: HostLocalHandlersDeps): Handlers {
+  const { root, store, domains, runs, artifacts, platform, eventLoop } = deps;
+
+  async function openSafeHttpLink(input: Data) {
+    if (typeof input.url !== 'string') throw new HostError('LINK_NOT_ALLOWED');
+    let parsed: URL;
+    try {
+      parsed = new URL(input.url);
+    } catch {
+      throw new HostError('LINK_NOT_ALLOWED');
+    }
+    if ((parsed.protocol !== 'https:' && parsed.protocol !== 'http:') || parsed.username || parsed.password) {
+      throw new HostError('LINK_NOT_ALLOWED');
+    }
+    if (!platform.openExternalUrl) throw new HostError('ACTION_UNSUPPORTED');
+    await platform.openExternalUrl(parsed.href);
+    return { opened: true };
+  }
+
+  return {
+    'apps.openDocs': async (input) => {
+      const link = typeof input.id === 'string' ? findAppCatalogEntry(input.id)?.docsUrl : undefined;
+      if (!link || new URL(link).protocol !== 'https:') throw new HostError('LINK_NOT_ALLOWED');
+      if (!platform.openExternalUrl) throw new HostError('ACTION_UNSUPPORTED');
+      await platform.openExternalUrl(link);
+    },
+
+    'apps.openMacAutomation': async () => {
+      if (process.platform !== 'darwin' || !platform.openExternalUrl) throw new HostError('ACTION_UNSUPPORTED');
+      await platform.openExternalUrl('x-apple.systempreferences:com.apple.preference.security?Privacy_Automation');
+      return { opened: true };
+    },
+
+    'apps.openMacPrivacy': async (input) => {
+      if (process.platform !== 'darwin' || !platform.openExternalUrl) throw new HostError('ACTION_UNSUPPORTED');
+      const area = typeof input.area === 'string' ? input.area : 'automation';
+      const pane = MAC_PRIVACY_PANES[area];
+      if (!pane) throw new HostError('INVALID_FIELD', { field: 'area' });
+      await platform.openExternalUrl(`x-apple.systempreferences:com.apple.preference.security?${pane}`);
+      return { opened: true, area };
+    },
+
+    'models.openProviderDocs': async (input) => {
+      const link = typeof input.id === 'string' ? providerPreset(input.id)?.docsUrl : undefined;
+      if (!link || new URL(link).protocol !== 'https:') throw new HostError('LINK_NOT_ALLOWED');
+      if (!platform.openExternalUrl) throw new HostError('ACTION_UNSUPPORTED');
+      await platform.openExternalUrl(link);
+    },
+
+    'settings.diagnostics': () => ({
+      version: process.versions.electron ?? 'headless',
+      node: process.versions.node,
+      architecture: process.arch,
+      eventLoopP95Ms: Math.round(eventLoop.percentile(95) / 1e6),
+      eventLoopMaxMs: Math.round(eventLoop.max / 1e6),
+    }),
+
+    'files.select': async (input) => {
+      if (!platform.showOpenDialog) throw new HostError('ACTION_UNSUPPORTED');
+      const paths = await platform.showOpenDialog({
+        kind: input.kind === 'directory' ? 'directory' : 'file',
+      });
+      return paths?.[0];
+    },
+
+    'bots.revealWorkspace': async (input) => {
+      if (!platform.openPath) throw new HostError('ACTION_UNSUPPORTED');
+      if (typeof input.botId !== 'string' || !input.botId.trim()) throw new HostError('INVALID_INPUT');
+      const bot = store.get<{ id: string; workspacePath?: string }>('bots', input.botId.trim());
+      if (!bot) throw new HostError('BOT_NOT_FOUND');
+      if (!bot.workspacePath) throw new HostError('WORKSPACE_NOT_BOUND');
+      const { existsSync, statSync } = await import('node:fs');
+      if (!existsSync(bot.workspacePath) || !statSync(bot.workspacePath).isDirectory()) {
+        throw new HostError('INVALID_DIRECTORY');
+      }
+      await platform.openPath(bot.workspacePath);
+      return { revealed: true };
+    },
+
+    'files.selectMultiple': async () => {
+      if (!platform.showOpenDialog) throw new HostError('ACTION_UNSUPPORTED');
+      return (await platform.showOpenDialog({ kind: 'file', multiSelections: true })) ?? [];
+    },
+
+    'files.saveText': async (input) => {
+      if (!platform.showSaveDialog) throw new HostError('ACTION_UNSUPPORTED');
+      const rawName = typeof input.defaultName === 'string' ? input.defaultName : 'export.md';
+      const safeName = rawName.replace(/[/\\\0]/g, '_').slice(0, 120) || 'export.md';
+      const content = typeof input.content === 'string' ? input.content : '';
+      if (Buffer.byteLength(content, 'utf8') > 20_000_000) throw new HostError('FILE_TOO_LARGE');
+      const filePath = await platform.showSaveDialog({ defaultPath: safeName });
+      if (!filePath) return { saved: false };
+      await writeFile(filePath, content, { encoding: 'utf8', mode: 0o600 });
+      return { saved: true, path: filePath };
+    },
+
+    'mcpApps.registerView': (input) => {
+      if (typeof input.html !== 'string') throw new HostError('MCP_RESOURCE_UNAVAILABLE');
+      return registerMcpAppView(input.html);
+    },
+
+    'artifactSandbox.registerView': (input) => {
+      if (typeof input.html !== 'string') throw new HostError('ARTIFACT_UNAVAILABLE');
+      const themeCss = typeof input.themeCss === 'string' ? input.themeCss : undefined;
+      return registerArtifactView(input.html, themeCss);
+    },
+
+    'artifactSandbox.openLink': openSafeHttpLink,
+    'mcpApps.openLink': openSafeHttpLink,
+
+    'attachments.reveal': async (input) => {
+      if (!platform.showItemInFolder) throw new HostError('ACTION_UNSUPPORTED');
+      if (typeof input.attachmentId !== 'string') throw new HostError('INVALID_INPUT');
+      let owner: ObjectRef | string | undefined;
+      if (input.owner && typeof input.owner === 'object' && !Array.isArray(input.owner)) {
+        const raw = input.owner as Data;
+        if ((raw.kind === 'bot' || raw.kind === 'flow') && typeof raw.id === 'string') {
+          owner = { kind: raw.kind, id: raw.id };
+        }
+      } else if (typeof input.botId === 'string') {
+        owner = input.botId;
+      }
+      if (!owner) throw new HostError('INVALID_INPUT');
+      const resolved = domains.attachmentPath?.(owner, input.attachmentId);
+      if (!resolved?.path) throw new HostError('ATTACHMENT_UNAVAILABLE');
+      platform.showItemInFolder(resolved.path);
+      return { revealed: true };
+    },
+
+    'artifacts.list': (input) => {
+      if (typeof input.runId !== 'string' || !runs.get(input.runId)) throw new HostError('NOT_FOUND');
+      return store.list('artifacts').filter((artifact) => artifact.runId === input.runId);
+    },
+
+    'artifacts.read': (input) => {
+      if (typeof input.artifactId !== 'string' || typeof input.runId !== 'string' || !runs.get(input.runId)) {
+        throw new HostError('INVALID_INPUT');
+      }
+      const { artifact, bytes } = artifacts.read(input.artifactId, input.runId);
+      const { kind, mimeType, dangerous } = classifyAttachment(artifact.name);
+      const meta = {
+        id: artifact.id,
+        botId: '',
+        runId: artifact.runId,
+        name: artifact.name,
+        mimeType,
+        bytes: artifact.bytes,
+        kind,
+        ...(dangerous ? { dangerous: true } : {}),
+        sha256: artifact.sha256,
+        createdAt: Date.now(),
+      };
+      const maxTextPreview = 128_000;
+      const maxBinaryPreview = 15 * 1024 * 1024;
+      if (kind === 'text') {
+        const truncated = bytes.length > maxTextPreview;
+        return {
+          meta,
+          text: bytes.subarray(0, maxTextPreview).toString('utf8'),
+          truncated,
+        };
+      }
+      if ((kind === 'image' || kind === 'pdf') && bytes.length <= maxBinaryPreview) {
+        return {
+          meta,
+          base64: bytes.toString('base64'),
+          dataUrl: `data:${mimeType};base64,${bytes.toString('base64')}`,
+        };
+      }
+      return { meta };
+    },
+
+    'artifacts.saveResult': (input) => {
+      if (typeof input.runId !== 'string') throw new HostError('INVALID_INPUT');
+      const run = runs.get(input.runId);
+      if (!run || (run.status !== 'succeeded' && run.status !== 'partial') || !run.text) {
+        throw new HostError('RESULT_UNAVAILABLE');
+      }
+      const existing = store.list('artifacts').find((item) => item.runId === run.id && item.name === 'result.txt');
+      if (existing) return existing;
+      return artifacts.publish(run.id, 'result.txt', Buffer.from(run.text));
+    },
+
+    'artifacts.export': async (input) => {
+      if (!platform.showSaveDialog) throw new HostError('ACTION_UNSUPPORTED');
+      if (typeof input.artifactId !== 'string' || typeof input.runId !== 'string' || !runs.get(input.runId)) {
+        throw new HostError('INVALID_INPUT');
+      }
+      const { artifact, bytes } = artifacts.read(input.artifactId, input.runId);
+      const safeName = artifact.name.replace(/[/\\\0]/g, '_');
+      const filePath = await platform.showSaveDialog({ defaultPath: safeName });
+      if (!filePath) return false;
+      await writeFile(filePath, bytes, { mode: 0o600 });
+      return true;
+    },
+
+    'library.revealOrOpen': async (input) => {
+      if (typeof input.itemId !== 'string' || !input.itemId.trim()) throw new HostError('INVALID_INPUT');
+      const mode = input.mode === 'export' || input.mode === 'openSystem' ? input.mode : 'reveal';
+      if (!domains.resolveLibraryItemForLocalAction) throw new HostError('ACTION_UNSUPPORTED');
+      const resolved = domains.resolveLibraryItemForLocalAction(input.itemId.trim());
+      const rawLeaf = basename(resolved.item.name.replace(/\\/g, '/'))
+        .replace(/[\0-\x1f\x7f/\\]/g, '_')
+        .trim()
+        .slice(0, 180);
+      const safeName = !rawLeaf || rawLeaf === '.' || rawLeaf === '..' ? 'document' : rawLeaf;
+
+      const materializeReadableCopy = async (): Promise<string> => {
+        const shaPrefix = (resolved.item.sha256 || '').replace(/[^0-9a-f]/gi, '').slice(0, 16) || 'item';
+        const copyDir = resolve(root, 'tmp-open', shaPrefix);
+        mkdirSync(copyDir, { recursive: true, mode: 0o700 });
+        const targetPath = resolve(copyDir, safeName);
+        if (!targetPath.startsWith(`${copyDir}/`) && targetPath !== copyDir) {
+          throw new HostError('RESOURCE_OUT_OF_SCOPE');
+        }
+        await writeFile(targetPath, resolved.bytes, { mode: 0o600 });
+        return targetPath;
+      };
+
+      if (mode === 'export') {
+        if (!platform.showSaveDialog) throw new HostError('ACTION_UNSUPPORTED');
+        const filePath = await platform.showSaveDialog({ defaultPath: safeName });
+        if (!filePath) return { ok: false, cancelled: true };
+        await writeFile(filePath, resolved.bytes, { mode: 0o600 });
+        platform.showItemInFolder?.(filePath);
+        return { ok: true, exported: true };
+      }
+
+      if (mode === 'openSystem') {
+        if (resolved.item.dangerous) throw new HostError('DANGEROUS_FILE_BLOCKED');
+        if (!platform.openPath) throw new HostError('ACTION_UNSUPPORTED');
+        const targetPath =
+          resolved.item.entryKind === 'workspace_doc' && resolved.localPath
+            ? resolved.localPath
+            : await materializeReadableCopy();
+        await platform.openPath(targetPath);
+        return { ok: true, opened: true };
+      }
+
+      // reveal
+      if (!platform.showItemInFolder) throw new HostError('ACTION_UNSUPPORTED');
+      if (resolved.item.entryKind === 'workspace_doc' && resolved.localPath) {
+        platform.showItemInFolder(resolved.localPath);
+        return { ok: true, revealed: true };
+      }
+      // For managed UUID blobs, materialize a readable private copy with its semantic filename before revealing.
+      const readablePath = await materializeReadableCopy();
+      platform.showItemInFolder(readablePath);
+      return { ok: true, revealed: true };
+    },
+  };
+}
