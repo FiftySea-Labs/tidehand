@@ -15,6 +15,7 @@ import type {
   MobileExecutorSkillsPayload,
   MobileMcpOptOut,
   MobileMcpServerSummary,
+  MobileSkillDetail,
   MobileSkillSummary,
 } from '../features/bots/controlAndInsightsStore';
 import { formatRemoteErrorMessage } from '../features/security/aclPermissions';
@@ -36,6 +37,7 @@ export interface CapabilitiesOverviewContentProps {
   active: boolean;
   language: MobileLanguage;
   botId?: string;
+  initialTab?: 'mcp' | 'skills';
   canManage: boolean;
   /** Stable active host identifier; switching hosts clears stale MCP/Skills lists and reloads. */
   hostKey?: string;
@@ -52,7 +54,12 @@ export interface CapabilitiesOverviewContentProps {
   onBindMcpToBot?: (botId: string, serverId: string) => Promise<void>;
   onUnbindMcpFromBot?: (botId: string, serverId: string) => Promise<void>;
   onListSkills: () => Promise<MobileSkillSummary[]>;
+  onListSystemSkills?: () => Promise<MobileSkillSummary[]>;
   onListExecutorSkills?: (botId: string) => Promise<MobileExecutorSkillsPayload>;
+  onInspectSkill?: (
+    skillId: string,
+    executor?: { kind: 'bot' | 'flow'; id: string },
+  ) => Promise<MobileSkillDetail | null>;
   onSetSkillEnabled: (
     skillId: string,
     enabled: boolean,
@@ -62,22 +69,38 @@ export interface CapabilitiesOverviewContentProps {
   onUnbindSkillFromBot?: (botId: string, skillId: string) => Promise<void>;
 }
 
+const SYSTEM_SKILLS_FOLD_THRESHOLD = 5;
+
 /**
  * Reusable MCP & Skills management surface shared by `/settings/capabilities`,
  * iPad split settings, and `CapabilitiesOverviewModal` (used by BOT Inspector).
  */
 export function CapabilitiesOverviewContent(props: CapabilitiesOverviewContentProps) {
   const { theme } = useMobileTheme();
-  const [tab, setTab] = useState<'mcp' | 'skills'>('mcp');
+  const [tab, setTab] = useState<'mcp' | 'skills'>(props.initialTab ?? 'mcp');
   const [loading, setLoading] = useState(false);
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [servers, setServers] = useState<MobileMcpServerSummary[]>([]);
   const [optOuts, setOptOuts] = useState<MobileMcpOptOut[]>([]);
   const [skills, setSkills] = useState<MobileSkillSummary[]>([]);
   const [workspaceSkills, setWorkspaceSkills] = useState<MobileSkillSummary[]>([]);
+  const [systemSkills, setSystemSkills] = useState<MobileSkillSummary[]>([]);
+  const [systemSkillsExpanded, setSystemSkillsExpanded] = useState(false);
+  const [expandedSkillId, setExpandedSkillId] = useState<string | null>(null);
+  const [inspectingSkillId, setInspectingSkillId] = useState<string | null>(null);
+  const [skillDetailsById, setSkillDetailsById] = useState<Record<string, MobileSkillDetail>>({});
+  const [failedSkillIds, setFailedSkillIds] = useState<Record<string, boolean>>({});
   const [notice, setNotice] = useState<{ kind: 'error' | 'info'; text: string } | null>(null);
   const reqSeqRef = useRef(0);
+  const inspectSeqRef = useRef(0);
   const lastHostKeyRef = useRef<string | undefined>(props.hostKey);
+  const lastBotIdRef = useRef<string | undefined>(props.botId);
+
+  useEffect(() => {
+    if (props.initialTab) {
+      setTab(props.initialTab);
+    }
+  }, [props.initialTab]);
 
   const reload = useCallback(
     async (options?: { keepNotice?: boolean }) => {
@@ -85,19 +108,23 @@ export function CapabilitiesOverviewContent(props: CapabilitiesOverviewContentPr
       setLoading(true);
       if (!options?.keepNotice) setNotice(null);
       try {
-        const [mcpList, optOutList, globalSkillList, executorSkillPayload] = await Promise.all([
+        const [mcpList, optOutList, globalSkillList, executorSkillPayload, globalSystemSkills] = await Promise.all([
           props.onListMcpServers(),
           props.botId ? props.onListMcpOptOuts(props.botId) : Promise.resolve([]),
           props.onListSkills(),
           props.botId && props.onListExecutorSkills
-            ? props.onListExecutorSkills(props.botId).catch(() => ({ globalSkills: [], workspaceSkills: [] }))
-            : Promise.resolve({ globalSkills: [], workspaceSkills: [] }),
+            ? props
+                .onListExecutorSkills(props.botId)
+                .catch(() => ({ globalSkills: [], workspaceSkills: [], systemSkills: [] }))
+            : Promise.resolve({ globalSkills: [], workspaceSkills: [], systemSkills: [] }),
+          !props.botId && props.onListSystemSkills ? props.onListSystemSkills().catch(() => []) : Promise.resolve([]),
         ]);
         if (reqSeqRef.current !== seq) return;
         setServers(mcpList);
         setOptOuts(optOutList);
         setSkills(globalSkillList);
         setWorkspaceSkills(executorSkillPayload.workspaceSkills);
+        setSystemSkills(props.botId ? executorSkillPayload.systemSkills : globalSystemSkills);
       } catch (err) {
         if (reqSeqRef.current !== seq) return;
         if (!options?.keepNotice) {
@@ -114,19 +141,29 @@ export function CapabilitiesOverviewContent(props: CapabilitiesOverviewContentPr
       props.onListMcpOptOuts,
       props.onListMcpServers,
       props.onListSkills,
+      props.onListSystemSkills,
     ],
   );
 
   useEffect(() => {
     const hostChanged = lastHostKeyRef.current !== props.hostKey;
+    const botChanged = lastBotIdRef.current !== props.botId;
     lastHostKeyRef.current = props.hostKey;
+    lastBotIdRef.current = props.botId;
 
-    if (!props.active || hostChanged) {
+    if (!props.active || hostChanged || botChanged) {
       reqSeqRef.current += 1;
+      inspectSeqRef.current += 1;
       setServers([]);
       setOptOuts([]);
       setSkills([]);
       setWorkspaceSkills([]);
+      setSystemSkills([]);
+      setSystemSkillsExpanded(false);
+      setExpandedSkillId(null);
+      setInspectingSkillId(null);
+      setSkillDetailsById({});
+      setFailedSkillIds({});
       setBusyKey(null);
       setNotice(null);
       if (!props.active) return;
@@ -136,7 +173,7 @@ export function CapabilitiesOverviewContent(props: CapabilitiesOverviewContentPr
       return;
     }
     void reload();
-  }, [props.active, props.hostKey, props.isOnline, props.refreshSignal, reload]);
+  }, [props.active, props.botId, props.hostKey, props.isOnline, props.refreshSignal, reload]);
 
   const optedOutServerIds = new Set(optOuts.map((o) => o.serverId));
 
@@ -239,6 +276,51 @@ export function CapabilitiesOverviewContent(props: CapabilitiesOverviewContentPr
     }
   }
 
+  async function handleInspectSystemSkill(skill: MobileSkillSummary) {
+    if (expandedSkillId === skill.id) {
+      setExpandedSkillId(null);
+      return;
+    }
+    setExpandedSkillId(skill.id);
+    if (skillDetailsById[skill.id] || !props.onInspectSkill) return;
+    const inspectSeq = ++inspectSeqRef.current;
+    const activeReqSeq = reqSeqRef.current;
+    setInspectingSkillId(skill.id);
+    setFailedSkillIds((prev) => {
+      if (!prev[skill.id]) return prev;
+      const next = { ...prev };
+      delete next[skill.id];
+      return next;
+    });
+    try {
+      // Built-in system skills are inspected without an executor scope so users
+      // can still read SKILL.md after toggling a system skill Off for a BOT.
+      const detail = await props.onInspectSkill(
+        skill.id,
+        skill.origin === 'workspace' && props.botId ? { kind: 'bot', id: props.botId } : undefined,
+      );
+      if (inspectSeqRef.current !== inspectSeq || reqSeqRef.current !== activeReqSeq) return;
+      if (detail) {
+        setSkillDetailsById((prev) => ({ ...prev, [skill.id]: detail }));
+      } else {
+        setFailedSkillIds((prev) => ({ ...prev, [skill.id]: true }));
+      }
+    } catch {
+      if (inspectSeqRef.current !== inspectSeq || reqSeqRef.current !== activeReqSeq) return;
+      setFailedSkillIds((prev) => ({ ...prev, [skill.id]: true }));
+    } finally {
+      if (inspectSeqRef.current === inspectSeq) {
+        setInspectingSkillId((curr) => (curr === skill.id ? null : curr));
+      }
+    }
+  }
+
+  const visibleSystemSkills =
+    systemSkillsExpanded || systemSkills.length <= SYSTEM_SKILLS_FOLD_THRESHOLD + 1
+      ? systemSkills
+      : systemSkills.slice(0, SYSTEM_SKILLS_FOLD_THRESHOLD);
+  const hiddenSystemSkillCount = systemSkills.length - visibleSystemSkills.length;
+
   return (
     <View style={styles.contentWrap}>
       <View style={[styles.segTrack, { backgroundColor: theme.colors.quiet, borderRadius: theme.radius.pill }]}>
@@ -265,7 +347,9 @@ export function CapabilitiesOverviewContent(props: CapabilitiesOverviewContentPr
               >
                 {key === 'mcp'
                   ? `MCP (${servers.length})`
-                  : tMobile(props.language, 'mobile.bots.skills', { count: skills.length + workspaceSkills.length })}
+                  : tMobile(props.language, 'mobile.bots.skills', {
+                      count: skills.length + workspaceSkills.length + systemSkills.length,
+                    })}
               </Text>
             </Pressable>
           );
@@ -293,7 +377,7 @@ export function CapabilitiesOverviewContent(props: CapabilitiesOverviewContentPr
         </View>
       ) : null}
 
-      {loading && servers.length === 0 && skills.length === 0 ? (
+      {loading && servers.length === 0 && skills.length === 0 && systemSkills.length === 0 ? (
         <View style={styles.centerBox}>
           <ActivityIndicator color={theme.colors.accent} />
         </View>
@@ -376,7 +460,7 @@ export function CapabilitiesOverviewContent(props: CapabilitiesOverviewContentPr
             })}
           </View>
         )
-      ) : skills.length === 0 && workspaceSkills.length === 0 ? (
+      ) : skills.length === 0 && workspaceSkills.length === 0 && systemSkills.length === 0 ? (
         <View style={styles.centerBox}>
           <Text style={{ color: theme.colors.muted, fontSize: 14 }}>
             {tMobile(props.language, 'mobile.bots.noLocalSkillsInstalledOn')}
@@ -523,6 +607,165 @@ export function CapabilitiesOverviewContent(props: CapabilitiesOverviewContentPr
               })}
             </View>
           ) : null}
+          {systemSkills.length > 0 ? (
+            <View style={{ gap: 6 }} testID="capabilities.systemSkillsSection">
+              <View style={styles.sectionHeaderRow}>
+                <Text
+                  style={{
+                    color: theme.colors.muted,
+                    fontSize: 12,
+                    fontWeight: '600',
+                  }}
+                >
+                  {tMobile(props.language, 'mobile.bots.systemSkills')}
+                </Text>
+                <Text style={{ color: theme.colors.muted, fontSize: 12 }}>{systemSkills.length}</Text>
+              </View>
+              <View style={[styles.card, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border }]}>
+                {visibleSystemSkills.map((skill, idx) => {
+                  const activeOnBot = skill.active !== false;
+                  const rowBusy = busyKey === `skill-bind:${skill.id}`;
+                  const isExpanded = expandedSkillId === skill.id;
+                  const detail = skillDetailsById[skill.id];
+                  const isLoadingDetail = inspectingSkillId === skill.id;
+                  return (
+                    <View
+                      key={skill.id}
+                      style={{
+                        borderTopWidth: idx === 0 ? 0 : StyleSheet.hairlineWidth,
+                        borderTopColor: theme.colors.border,
+                      }}
+                    >
+                      <View style={styles.itemRow}>
+                        <Pressable
+                          style={{ flex: 1, gap: 4 }}
+                          onPress={() => void handleInspectSystemSkill(skill)}
+                          testID={`capabilities.systemSkill.${skill.slug ?? skill.id}`}
+                        >
+                          <View style={styles.titleRow}>
+                            <Text
+                              style={{ color: theme.colors.text, fontSize: 15, fontWeight: '600', flexShrink: 1 }}
+                              numberOfLines={1}
+                            >
+                              {skill.name}
+                            </Text>
+                            <Text style={{ color: theme.colors.muted, fontSize: 11.5 }}>
+                              {tMobile(props.language, 'mobile.bots.systemSkillBadge')}
+                            </Text>
+                          </View>
+                          <Text style={{ color: theme.colors.muted, fontSize: 12 }} numberOfLines={isExpanded ? 3 : 1}>
+                            {skill.description || tMobile(props.language, 'mobile.bots.systemSkillBadge')}
+                          </Text>
+                        </Pressable>
+                        {props.botId && props.canManage ? (
+                          <Pressable
+                            disabled={rowBusy}
+                            onPress={() => void handleToggleSkillBinding(skill, activeOnBot)}
+                            style={[
+                              styles.bindPill,
+                              {
+                                backgroundColor: activeOnBot ? theme.colors.selected : theme.colors.quiet,
+                                borderRadius: theme.radius.pill,
+                              },
+                            ]}
+                          >
+                            <Text
+                              style={{
+                                color: activeOnBot ? theme.colors.accent : theme.colors.textSecondary,
+                                fontSize: 12,
+                                fontWeight: '600',
+                              }}
+                            >
+                              {activeOnBot
+                                ? tMobile(props.language, 'mobile.bots.activeOnBot')
+                                : tMobile(props.language, 'mobile.bots.offOnBot')}
+                            </Text>
+                          </Pressable>
+                        ) : (
+                          <Text style={{ color: theme.colors.muted, fontSize: 12 }}>
+                            {tMobile(props.language, 'mobile.bots.readOnly')}
+                          </Text>
+                        )}
+                      </View>
+                      {isExpanded ? (
+                        <View
+                          style={[
+                            styles.detailPreview,
+                            {
+                              backgroundColor: theme.colors.quiet,
+                              borderTopColor: theme.colors.border,
+                            },
+                          ]}
+                        >
+                          {isLoadingDetail && !detail ? (
+                            <ActivityIndicator size="small" color={theme.colors.accent} />
+                          ) : detail ? (
+                            <View style={{ gap: 8 }}>
+                              {detail.files.length > 0 ? (
+                                <View style={{ gap: 4 }}>
+                                  <Text style={{ color: theme.colors.muted, fontSize: 11.5, fontWeight: '600' }}>
+                                    {tMobile(props.language, 'mobile.bots.companionFiles')}
+                                  </Text>
+                                  <View style={styles.companionWrap}>
+                                    {detail.files.map((file) => (
+                                      <View
+                                        key={file}
+                                        style={[
+                                          styles.companionChip,
+                                          {
+                                            backgroundColor: theme.colors.surface,
+                                            borderColor: theme.colors.border,
+                                          },
+                                        ]}
+                                      >
+                                        <Text style={{ color: theme.colors.textSecondary, fontSize: 11.5 }}>
+                                          {file}
+                                        </Text>
+                                      </View>
+                                    ))}
+                                  </View>
+                                </View>
+                              ) : null}
+                              <Text
+                                style={{
+                                  color: theme.colors.textSecondary,
+                                  fontSize: 12,
+                                  lineHeight: 18,
+                                }}
+                                selectable
+                              >
+                                {detail.content}
+                              </Text>
+                            </View>
+                          ) : failedSkillIds[skill.id] || !props.onInspectSkill ? (
+                            <Text style={{ color: theme.colors.muted, fontSize: 12, lineHeight: 18 }}>
+                              {tMobile(props.language, 'mobile.bots.skillDetailsUnavailable')}
+                            </Text>
+                          ) : null}
+                        </View>
+                      ) : null}
+                    </View>
+                  );
+                })}
+                {hiddenSystemSkillCount > 0 ? (
+                  <Pressable
+                    onPress={() => setSystemSkillsExpanded(true)}
+                    style={[
+                      styles.foldRow,
+                      {
+                        borderTopWidth: StyleSheet.hairlineWidth,
+                        borderTopColor: theme.colors.border,
+                      },
+                    ]}
+                  >
+                    <Text style={{ color: theme.colors.accent, fontSize: 13, fontWeight: '600' }}>
+                      {tMobile(props.language, 'mobile.bots.showMoreSkills', { count: hiddenSystemSkillCount })}
+                    </Text>
+                  </Pressable>
+                ) : null}
+              </View>
+            </View>
+          ) : null}
         </View>
       )}
 
@@ -545,7 +788,10 @@ export function CapabilitiesOverviewModal(props: {
   language: MobileLanguage;
   botId?: string;
   botName?: string;
+  initialTab?: 'mcp' | 'skills';
   canManage: boolean;
+  hostKey?: string;
+  isOnline?: boolean;
   onListMcpServers: () => Promise<MobileMcpServerSummary[]>;
   onListMcpOptOuts: (botId?: string) => Promise<MobileMcpOptOut[]>;
   onSetMcpEnabled: (
@@ -556,7 +802,12 @@ export function CapabilitiesOverviewModal(props: {
   onBindMcpToBot?: (botId: string, serverId: string) => Promise<void>;
   onUnbindMcpFromBot?: (botId: string, serverId: string) => Promise<void>;
   onListSkills: () => Promise<MobileSkillSummary[]>;
+  onListSystemSkills?: () => Promise<MobileSkillSummary[]>;
   onListExecutorSkills?: (botId: string) => Promise<MobileExecutorSkillsPayload>;
+  onInspectSkill?: (
+    skillId: string,
+    executor?: { kind: 'bot' | 'flow'; id: string },
+  ) => Promise<MobileSkillDetail | null>;
   onSetSkillEnabled: (
     skillId: string,
     enabled: boolean,
@@ -596,7 +847,10 @@ export function CapabilitiesOverviewModal(props: {
           active={props.visible}
           language={props.language}
           botId={props.botId}
+          initialTab={props.initialTab}
           canManage={props.canManage}
+          hostKey={props.hostKey}
+          isOnline={props.isOnline}
           refreshSignal={refreshSignal}
           onListMcpServers={props.onListMcpServers}
           onListMcpOptOuts={props.onListMcpOptOuts}
@@ -604,7 +858,9 @@ export function CapabilitiesOverviewModal(props: {
           onBindMcpToBot={props.onBindMcpToBot}
           onUnbindMcpFromBot={props.onUnbindMcpFromBot}
           onListSkills={props.onListSkills}
+          onListSystemSkills={props.onListSystemSkills}
           onListExecutorSkills={props.onListExecutorSkills}
+          onInspectSkill={props.onInspectSkill}
           onSetSkillEnabled={props.onSetSkillEnabled}
           onBindSkillToBot={props.onBindSkillToBot}
           onUnbindSkillFromBot={props.onUnbindSkillFromBot}
@@ -676,5 +932,31 @@ const styles = StyleSheet.create({
   bindPill: {
     paddingHorizontal: 10,
     paddingVertical: 5,
+  },
+  sectionHeaderRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: 4,
+  },
+  detailPreview: {
+    paddingHorizontal: 16,
+    paddingVertical: 12,
+    borderTopWidth: StyleSheet.hairlineWidth,
+  },
+  companionWrap: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 6,
+  },
+  companionChip: {
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 8,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  foldRow: {
+    alignItems: 'center',
+    paddingVertical: 11,
   },
 });

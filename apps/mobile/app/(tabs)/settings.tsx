@@ -79,7 +79,7 @@ function sectionTitle(section: MobileSettingsSectionId, language: MobileLanguage
 
 export default function SettingsTab() {
   const router = useRouter();
-  const params = useLocalSearchParams<{ section?: string }>();
+  const params = useLocalSearchParams<{ section?: string; tab?: string }>();
   const adaptive = useAdaptiveLayout();
   const shell = useTabletShell();
   const { theme } = useMobileTheme();
@@ -103,6 +103,8 @@ export default function SettingsTab() {
     listMcpOptOuts,
     setMcpServerEnabled,
     listSkills,
+    listSystemSkills,
+    inspectSkill,
     setSkillEnabled,
     disconnectAndReset,
   } = useRemoteActions();
@@ -201,6 +203,7 @@ export default function SettingsTab() {
           <CapabilitiesOverviewContent
             key={activeHostKey}
             active
+            initialTab={params.tab === 'skills' ? 'skills' : params.tab === 'mcp' ? 'mcp' : undefined}
             language={language}
             canManage={allowManageCaps}
             hostKey={activeHostKey}
@@ -210,6 +213,8 @@ export default function SettingsTab() {
             onListMcpOptOuts={listMcpOptOuts}
             onSetMcpEnabled={setMcpServerEnabled}
             onListSkills={listSkills}
+            onListSystemSkills={listSystemSkills}
+            onInspectSkill={inspectSkill}
             onSetSkillEnabled={setSkillEnabled}
           />
         );

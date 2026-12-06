@@ -310,7 +310,8 @@ export interface MobileSkillSummary {
   enabled: boolean;
   status: string;
   sourceUrl?: string;
-  origin?: 'managed' | 'linked' | 'shared_home' | 'workspace';
+  origin?: 'managed' | 'linked' | 'shared_home' | 'workspace' | 'system';
+  capabilityId?: string;
   sourceLabel?: string;
   slug?: string;
   fileCount?: number;
@@ -321,9 +322,24 @@ export interface MobileSkillSummary {
   updatedAt?: number;
 }
 
+export interface MobileSkillDetail {
+  id: string;
+  version: number;
+  name: string;
+  description?: string;
+  origin: 'managed' | 'linked' | 'shared_home' | 'workspace' | 'system';
+  sourceLabel?: string;
+  sourceUrl?: string;
+  enabled: boolean;
+  status: string;
+  content: string;
+  files: string[];
+}
+
 export interface MobileExecutorSkillsPayload {
   globalSkills: MobileSkillSummary[];
   workspaceSkills: MobileSkillSummary[];
+  systemSkills: MobileSkillSummary[];
 }
 
 export interface MobileWorkspaceTreeEntry {
@@ -495,21 +511,40 @@ export type MobileSettingsDeepLinkRoute =
   | '/settings/updates'
   | '/settings/diagnostics';
 
+export type MobileExecutorInspectorSection = 'permissions' | 'shell' | 'workspace' | 'capabilities' | 'automation';
+
+const VALID_INSPECTOR_SECTIONS = new Set<string>(['permissions', 'shell', 'workspace', 'capabilities', 'automation']);
+
+export type MobileResolvedSettingsTarget =
+  | { kind: 'mobile_settings'; route: MobileSettingsDeepLinkRoute; initialTab?: 'mcp' | 'skills' }
+  | {
+      kind: 'executor_inspector';
+      entityKind: 'bot' | 'flow';
+      entityId: string;
+      section: MobileExecutorInspectorSection;
+    }
+  | { kind: 'desktop_only'; page: string };
+
 /**
- * Resolves a desktop `settingsPath` (e.g. `settings/appearance`, `settings/models`)
- * emitted by `open_settings_link` into either a precise mobile settings route or a clear desktop-only hint.
+ * Resolves a desktop `settingsPath` (e.g. `settings/appearance`, `settings/skills`,
+ * `bots/<id>?inspector=capabilities`) emitted by `open_settings_link` into a precise
+ * mobile settings route, native executor inspector target, or a clear desktop-only hint.
  */
-export function resolveMobileSettingsTarget(
-  settingsPath: string | undefined,
-): { kind: 'mobile_settings'; route: MobileSettingsDeepLinkRoute } | { kind: 'desktop_only'; page: string } | null {
+export function resolveMobileSettingsTarget(settingsPath: string | undefined): MobileResolvedSettingsTarget | null {
   if (!settingsPath || typeof settingsPath !== 'string') return null;
   const cleaned = settingsPath.trim().replace(/^#?\/?/, '');
   const [rawBase, rawQuery] = cleaned.split('?');
   const basePath = (rawBase ?? '').replace(/\/+$/, '');
-  if (rawQuery && /^(?:bots|flows)\/[A-Za-z0-9._-]{1,128}$/.test(basePath)) {
+  const inspectorMatch = /^(bots|flows)\/([A-Za-z0-9._-]{1,128})$/.exec(basePath);
+  if (rawQuery && inspectorMatch) {
     const inspectorSection = new URLSearchParams(rawQuery).get('inspector');
-    if (inspectorSection) {
-      return { kind: 'desktop_only', page: inspectorSection };
+    if (inspectorSection && VALID_INSPECTOR_SECTIONS.has(inspectorSection)) {
+      return {
+        kind: 'executor_inspector',
+        entityKind: inspectorMatch[1] === 'flows' ? 'flow' : 'bot',
+        entityId: inspectorMatch[2]!,
+        section: inspectorSection as MobileExecutorInspectorSection,
+      };
     }
   }
   if (!basePath.startsWith('settings')) return null;
@@ -535,8 +570,11 @@ export function resolveMobileSettingsTarget(
   if (page === 'usage') {
     return { kind: 'mobile_settings', route: '/settings/usage' };
   }
-  if (page === 'mcp' || page === 'skills') {
-    return { kind: 'mobile_settings', route: '/settings/capabilities' };
+  if (page === 'mcp') {
+    return { kind: 'mobile_settings', route: '/settings/capabilities', initialTab: 'mcp' };
+  }
+  if (page === 'skills') {
+    return { kind: 'mobile_settings', route: '/settings/capabilities', initialTab: 'skills' };
   }
   return { kind: 'desktop_only', page };
 }

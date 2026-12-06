@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { Pressable, Text, View } from 'react-native';
+import { useLocalSearchParams } from 'expo-router';
 import { CapabilitiesOverviewContent } from '../../src/components/CapabilitiesOverviewModal';
 import { useRemoteActions } from '../../src/context/RemoteAppContext';
 import { canInspectCapabilitiesOnHost, canManageCapabilitiesOnHost } from '../../src/features/security/aclPermissions';
@@ -14,12 +15,22 @@ import { useMobileTheme } from '../../src/theme/ThemeProvider';
 
 export default function SettingsCapabilitiesScreen() {
   const { theme } = useMobileTheme();
+  const { tab: tabParam } = useLocalSearchParams<{ tab?: string }>();
+  const initialTab = tabParam === 'skills' ? 'skills' : tabParam === 'mcp' ? 'mcp' : undefined;
   const language = useHostSessionStore((s) => s.language);
   const activeHost = useHostSessionStore((s) => s.activeHost);
   const effectiveAcl = useHostSessionStore((s) => s.effectiveAcl);
   const hostCapabilities = useHostSessionStore((s) => s.hostCapabilities);
   const connectionState = useHostSessionStore((s) => s.connectionState);
-  const { listMcpServers, listMcpOptOuts, setMcpServerEnabled, listSkills, setSkillEnabled } = useRemoteActions();
+  const {
+    listMcpServers,
+    listMcpOptOuts,
+    setMcpServerEnabled,
+    listSkills,
+    listSystemSkills,
+    inspectSkill,
+    setSkillEnabled,
+  } = useRemoteActions();
   const [refreshSignal, setRefreshSignal] = useState(0);
 
   const allowInspectCaps = Boolean(activeHost) && canInspectCapabilitiesOnHost(effectiveAcl, hostCapabilities);
@@ -52,6 +63,7 @@ export default function SettingsCapabilitiesScreen() {
         <CapabilitiesOverviewContent
           key={hostKey}
           active
+          initialTab={initialTab}
           language={language}
           canManage={allowManageCaps}
           hostKey={hostKey}
@@ -61,6 +73,8 @@ export default function SettingsCapabilitiesScreen() {
           onListMcpOptOuts={listMcpOptOuts}
           onSetMcpEnabled={setMcpServerEnabled}
           onListSkills={listSkills}
+          onListSystemSkills={listSystemSkills}
+          onInspectSkill={inspectSkill}
           onSetSkillEnabled={setSkillEnabled}
         />
       ) : (

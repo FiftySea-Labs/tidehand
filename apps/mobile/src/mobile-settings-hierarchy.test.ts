@@ -272,6 +272,7 @@ test('Mobile Settings Hierarchy: structural guardrails enforce 10 routes, native
   assert.deepEqual(resolveMobileSettingsTarget('settings/skills'), {
     kind: 'mobile_settings',
     route: '/settings/capabilities',
+    initialTab: 'skills',
   });
 });
 

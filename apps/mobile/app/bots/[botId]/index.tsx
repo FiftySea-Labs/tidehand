@@ -195,12 +195,14 @@ export default function BotChatScreen() {
     send: initialSend,
     mode: devMode,
     openFiles: openFilesParam,
+    inspector: inspectorParam,
   } = useLocalSearchParams<{
     botId: string;
     sessionId?: string;
     send?: string;
     mode?: string;
     openFiles?: string;
+    inspector?: string;
   }>();
   const router = useRouter();
   const isFocused = useIsFocused();
@@ -316,7 +318,9 @@ export default function BotChatScreen() {
     bindMcpServerToBot,
     unbindMcpServerFromBot,
     listSkills,
+    listSystemSkills,
     listSkillsForExecutor,
+    inspectSkill,
     setSkillEnabled,
     bindSkillToBot,
     unbindSkillFromBot,
@@ -338,6 +342,7 @@ export default function BotChatScreen() {
   const [showHeaderMenu, setShowHeaderMenu] = useState(false);
   const [showInspector, setShowInspector] = useState(false);
   const [showCapabilities, setShowCapabilities] = useState(false);
+  const [capabilitiesInitialTab, setCapabilitiesInitialTab] = useState<'mcp' | 'skills' | undefined>(undefined);
   const [showEditBot, setShowEditBot] = useState(false);
   const [showAddSchedule, setShowAddSchedule] = useState(false);
   const [editingSchedule, setEditingSchedule] = useState<MobileScheduleSummary | null>(null);
@@ -949,6 +954,49 @@ export default function BotChatScreen() {
     setFeedbackNotice(text);
     setTimeout(() => setFeedbackNotice((cur) => (cur === text ? null : cur)), 2_400);
   }, []);
+
+  const openInspectorSection = useCallback(
+    (section: string) => {
+      if (section === 'shell') {
+        flashNotice(tMobile(language, 'mobile.bots.hostOnlySettingOpenSettings'));
+        return;
+      }
+      if (section === 'capabilities') {
+        if (canInspectCapabilitiesOnHost(effectiveAcl, hostCapabilities)) {
+          setCapabilitiesInitialTab('skills');
+          setShowCapabilities(true);
+        } else {
+          setShowInspector(true);
+        }
+        return;
+      }
+      setShowInspector(true);
+    },
+    [effectiveAcl, flashNotice, hostCapabilities, language],
+  );
+
+  const handleOpenExecutorInspector = useCallback(
+    (target: { entityKind: 'bot' | 'flow'; entityId: string; section: string }) => {
+      if (target.entityKind === 'bot' && target.entityId === botId) {
+        openInspectorSection(target.section);
+        return;
+      }
+      if (target.entityKind === 'bot') {
+        router.push(
+          `/bots/${encodeURIComponent(target.entityId)}?inspector=${encodeURIComponent(target.section)}` as never,
+        );
+      } else {
+        router.push(`/flows/${encodeURIComponent(target.entityId)}` as never);
+      }
+    },
+    [botId, openInspectorSection, router],
+  );
+
+  useEffect(() => {
+    if (!inspectorParam) return;
+    openInspectorSection(inspectorParam);
+    router.setParams({ inspector: undefined });
+  }, [inspectorParam, openInspectorSection, router]);
 
   const handlePreviewArtifact = useCallback(
     async (runId: string, artifact: MobileArtifactRecord) => {
@@ -1868,6 +1916,7 @@ export default function BotChatScreen() {
             onPreviewArtifact={handlePreviewArtifactCb}
             onOpenDiff={handleOpenDiffCb}
             onUndoControlAction={handleUndoControlAction}
+            onOpenExecutorInspector={handleOpenExecutorInspector}
             onRespondAttention={respondAttention}
             onLoadAttentionFullPayload={getAttentionFullPayload}
             onRespondSwitchOffer={respondSwitchOffer}
@@ -3265,18 +3314,26 @@ export default function BotChatScreen() {
         language={language}
         botId={botId}
         botName={bot?.name}
+        initialTab={capabilitiesInitialTab}
         canManage={canManageCapabilitiesOnHost(effectiveAcl, hostCapabilities)}
+        hostKey={activeHostId ?? 'none'}
+        isOnline={connectionState.kind === 'online'}
         onListMcpServers={listMcpServers}
         onListMcpOptOuts={listMcpOptOuts}
         onSetMcpEnabled={setMcpServerEnabled}
         onBindMcpToBot={bindMcpServerToBot}
         onUnbindMcpFromBot={unbindMcpServerFromBot}
         onListSkills={listSkills}
+        onListSystemSkills={listSystemSkills}
         onListExecutorSkills={listSkillsForExecutor}
+        onInspectSkill={inspectSkill}
         onSetSkillEnabled={setSkillEnabled}
         onBindSkillToBot={bindSkillToBot}
         onUnbindSkillFromBot={unbindSkillFromBot}
-        onClose={() => setShowCapabilities(false)}
+        onClose={() => {
+          setShowCapabilities(false);
+          setCapabilitiesInitialTab(undefined);
+        }}
       />
 
       <ScheduleEditorModal

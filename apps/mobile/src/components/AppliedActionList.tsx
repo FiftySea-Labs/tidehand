@@ -1,7 +1,11 @@
 import { useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { usePathname, useRouter } from 'expo-router';
-import { resolveMobileSettingsTarget, type MobileControlActionRecord } from '../features/bots/controlAndInsightsStore';
+import {
+  resolveMobileSettingsTarget,
+  type MobileControlActionRecord,
+  type MobileExecutorInspectorSection,
+} from '../features/bots/controlAndInsightsStore';
 import { resolveTabReturnAction } from '../features/navigation/tabletShell';
 import { formatRemoteErrorMessage } from '../features/security/aclPermissions';
 import { tMobile, type MobileLanguage } from '../i18n';
@@ -13,11 +17,18 @@ import { Reicon } from './Reicon';
  * Minimalist single-line control-plane receipt list aligned with Desktop
  * `AppliedActionList` (AGENTS.md: zero nested boxes, 4px spacing, Reicon 18px).
  */
+export interface MobileExecutorInspectorTarget {
+  entityKind: 'bot' | 'flow';
+  entityId: string;
+  section: MobileExecutorInspectorSection;
+}
+
 export function AppliedActionList(props: {
   actions: readonly MobileControlActionRecord[];
   language: MobileLanguage;
   canUndo: boolean;
   onUndo: (actionId: string) => Promise<void>;
+  onOpenExecutorInspector?: (target: MobileExecutorInspectorTarget) => void;
   onNotice?: (message: string) => void;
 }) {
   const router = useRouter();
@@ -59,12 +70,31 @@ export function AppliedActionList(props: {
   function handleOpenSettings(action: MobileControlActionRecord) {
     const target = resolveMobileSettingsTarget(action.settingsPath);
     if (!target) return;
+    if (target.kind === 'executor_inspector') {
+      if (props.onOpenExecutorInspector) {
+        props.onOpenExecutorInspector({
+          entityKind: target.entityKind,
+          entityId: target.entityId,
+          section: target.section,
+        });
+        return;
+      }
+      if (target.entityKind === 'bot') {
+        router.push(
+          `/bots/${encodeURIComponent(target.entityId)}?inspector=${encodeURIComponent(target.section)}` as never,
+        );
+      } else {
+        router.push(`/flows/${encodeURIComponent(target.entityId)}` as never);
+      }
+      return;
+    }
     if (target.kind === 'mobile_settings') {
+      const tabSuffix = target.initialTab ? `tab=${encodeURIComponent(target.initialTab)}` : '';
       const targetTabHref =
         target.route === '/(tabs)/settings'
           ? '/(tabs)/settings'
           : shell.geometry.sizeClass === 'expanded' && target.route.startsWith('/settings/')
-            ? `/(tabs)/settings?section=${encodeURIComponent(target.route.slice('/settings/'.length))}`
+            ? `/(tabs)/settings?section=${encodeURIComponent(target.route.slice('/settings/'.length))}${tabSuffix ? `&${tabSuffix}` : ''}`
             : null;
       if (targetTabHref) {
         const navAction = resolveTabReturnAction(pathname, router.canDismiss());
@@ -76,7 +106,8 @@ export function AppliedActionList(props: {
           router.navigate(targetTabHref as never);
         }
       } else {
-        router.push(target.route as never);
+        const href = tabSuffix ? `${target.route}?${tabSuffix}` : target.route;
+        router.push(href as never);
       }
       return;
     }
@@ -88,8 +119,17 @@ export function AppliedActionList(props: {
       {props.actions.map((action) => {
         const isLinkOnly = action.kind === 'settings_link';
         const entityTarget = !action.undone ? resolveEntityTarget(action.targetRoute) : null;
-        const hasSettingsTarget = !entityTarget && Boolean(resolveMobileSettingsTarget(action.settingsPath));
+        const resolvedSettingsTarget = !entityTarget ? resolveMobileSettingsTarget(action.settingsPath) : null;
+        const hasSettingsTarget = Boolean(resolvedSettingsTarget);
         const busy = pendingId === action.id;
+        const settingsButtonLabel =
+          resolvedSettingsTarget?.kind === 'executor_inspector'
+            ? resolvedSettingsTarget.entityKind === 'flow'
+              ? tMobile(props.language, 'mobile.bots.openFlowSettings')
+              : tMobile(props.language, 'mobile.bots.openBotSettings')
+            : isLinkOnly
+              ? tMobile(props.language, 'mobile.bots.settings')
+              : tMobile(props.language, 'mobile.bots.view');
         return (
           <View key={action.id} style={styles.row} testID={`controlAction.${action.id}`}>
             <Reicon
@@ -133,9 +173,7 @@ export function AppliedActionList(props: {
                 hitSlop={6}
               >
                 <Text style={{ color: theme.colors.text, fontSize: 11.5, fontWeight: '600' }}>
-                  {isLinkOnly
-                    ? tMobile(props.language, 'mobile.bots.settings')
-                    : tMobile(props.language, 'mobile.bots.view')}
+                  {settingsButtonLabel}
                 </Text>
               </Pressable>
             ) : null}
