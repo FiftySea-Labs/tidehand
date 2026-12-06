@@ -28,10 +28,7 @@ export function encodeToolWireName(canonicalName: string, dialect: WireNameDiale
  * Resolves a wire tool name received from any harness back to its canonical TideHand tool name
  * using an optional lookup map for hashed/indexed dialects.
  */
-export function decodeToolWireName(
-  wireName: string,
-  reverseMap?: ReadonlyMap<string, string>,
-): string {
+export function decodeToolWireName(wireName: string, reverseMap?: ReadonlyMap<string, string>): string {
   if (reverseMap?.has(wireName)) return reverseMap.get(wireName)!;
   if (wireName.startsWith('mcp__tidehand__')) return wireName.slice('mcp__tidehand__'.length);
   if (wireName.startsWith('tidehand__')) return wireName.slice('tidehand__'.length);

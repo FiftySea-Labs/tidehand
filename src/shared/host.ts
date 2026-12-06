@@ -45,12 +45,14 @@ export type Handlers = Record<string, Handler>;
 
 /**
  * Wraps a typed host action implementation into the standard `Handler` signature
- * so domain modules can author strongly-typed RPC handlers incrementally.
+ * with optional runtime input validation so domain modules can enforce strongly-typed
+ * RPC handlers incrementally.
  */
 export function defineTypedHandler<TInput extends Data, TOutput>(
   impl: (input: TInput) => TOutput | Promise<TOutput>,
+  validate?: (raw: Data) => TInput,
 ): Handler {
-  return (input: Data) => impl(input as TInput);
+  return (input: Data) => impl(validate ? validate(input) : (input as TInput));
 }
 
 export type ExecutorPermissionPolicy = 'ask' | 'workspace_auto' | 'trusted';

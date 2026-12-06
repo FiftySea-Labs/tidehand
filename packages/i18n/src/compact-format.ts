@@ -26,20 +26,32 @@ export function formatCompactDuration(
 
 export function formatCompactTokens(
   count: number | null | undefined,
-  options?: { millionDecimals?: number | 'auto'; thousandDecimals?: number; zeroFallback?: string },
+  options?: {
+    millionDecimals?: number | 'auto' | 'adaptive';
+    thousandDecimals?: number | 'adaptive';
+    zeroFallback?: string;
+    nullFallback?: string;
+    stripTrailingZeros?: boolean;
+  },
 ): string {
-  const value = typeof count === 'number' && Number.isFinite(count) ? count : 0;
+  if (count === null || count === undefined || !Number.isFinite(count)) {
+    return options?.nullFallback ?? options?.zeroFallback ?? '0';
+  }
+  const value = count;
   if (value <= 0) return options?.zeroFallback ?? '0';
+  const trim = (raw: string) => (options?.stripTrailingZeros ? String(Number(raw)) : raw);
   if (value >= 1_000_000) {
     const m = value / 1_000_000;
     const dec = options?.millionDecimals ?? 'auto';
     if (dec === 'auto') return `${m.toFixed(value % 1_000_000 === 0 ? 0 : 1)}M`;
-    return `${m.toFixed(dec)}M`;
+    if (dec === 'adaptive') return `${trim(m >= 100 ? m.toFixed(1) : m.toFixed(2))}M`;
+    return `${trim(m.toFixed(dec))}M`;
   }
   if (value >= 1_000) {
     const k = value / 1_000;
     const dec = options?.thousandDecimals ?? 0;
-    return dec === 0 ? `${Math.round(k)}K` : `${k.toFixed(dec)}K`;
+    if (dec === 'adaptive') return `${trim(k >= 100 ? k.toFixed(0) : k.toFixed(1))}K`;
+    return dec === 0 ? `${Math.round(k)}K` : `${trim(k.toFixed(dec))}K`;
   }
   return String(Math.round(value));
 }

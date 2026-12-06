@@ -1,3 +1,4 @@
+import { REMOTE_ACTION_CONTRACTS, type CoreHostActionName, type CoreHostActionSchemaMap } from './action-contracts';
 import { computeAllowlistHash, getRemoteActionTimeoutMs } from './allowlist';
 import type { EncryptedSession } from './crypto/session';
 import type { RemoteCompressionProvider } from './crypto/types';
@@ -264,6 +265,12 @@ export class RemoteRpcClient {
     });
   }
 
+  async invoke<K extends CoreHostActionName>(
+    action: K,
+    input?: CoreHostActionSchemaMap[K]['input'],
+    timeoutOverrideMs?: number,
+  ): Promise<CoreHostActionSchemaMap[K]['output']>;
+  async invoke<T = unknown>(action: string, input?: Record<string, unknown>, timeoutOverrideMs?: number): Promise<T>;
   async invoke<T = unknown>(
     action: string,
     input: Record<string, unknown> = {},
@@ -271,7 +278,8 @@ export class RemoteRpcClient {
   ): Promise<T> {
     if (this.closed) throw new RemoteProtocolError('TRANSPORT_CLOSED');
     const id = `rpc-${this.nextId++}`;
-    const timeoutMs = timeoutOverrideMs ?? getRemoteActionTimeoutMs(action);
+    const timeoutMs =
+      timeoutOverrideMs ?? REMOTE_ACTION_CONTRACTS[action]?.timeoutMs ?? getRemoteActionTimeoutMs(action);
 
     return new Promise<T>((resolve, reject) => {
       const timer = setTimeout(() => {

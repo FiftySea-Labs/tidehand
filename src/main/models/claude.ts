@@ -3,10 +3,7 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { HostError, type Data } from '../../shared/host';
 import { redactText } from '../diagnostics/redact';
-import {
-  evaluateCapabilityRoutingPolicy,
-  type CapabilityConflictDomain,
-} from '../policy/capability-routing';
+import { evaluateCapabilityRoutingPolicy, type CapabilityConflictDomain } from '../policy/capability-routing';
 import { normalizeAnthropicUsage } from '../usage/normalize';
 import { createControlledToolBridge, wrapPromptEnvelope } from './acp-bridge';
 import { encodeToolWireName } from './tool-wire-names';

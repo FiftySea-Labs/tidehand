@@ -8,12 +8,7 @@
  * the user explicitly requests an override.
  */
 
-export type CapabilityConflictDomain =
-  | 'computer_use'
-  | 'browser'
-  | 'workspace_files'
-  | 'shell'
-  | 'user_deliverables';
+export type CapabilityConflictDomain = 'computer_use' | 'browser' | 'workspace_files' | 'shell' | 'user_deliverables';
 
 export interface CapabilityRoutingRule {
   readonly id: string;
@@ -74,9 +69,7 @@ export interface CapabilityRoutingDecision {
 /**
  * Evaluates cross-harness capability conflict arbitration deterministically.
  */
-export function evaluateCapabilityRoutingPolicy(
-  input: CapabilityRoutingEvaluationInput,
-): CapabilityRoutingDecision {
+export function evaluateCapabilityRoutingPolicy(input: CapabilityRoutingEvaluationInput): CapabilityRoutingDecision {
   const suppressedPlugins = new Set<string>();
   const disallowedNativeTools = new Set<string>();
   const suppressedExternalMcps = new Set<string>();

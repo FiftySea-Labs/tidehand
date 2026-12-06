@@ -2,12 +2,7 @@ import { isAbsolute, normalize, relative, resolve } from 'node:path';
 import type { Data, ExecutorPermissionPolicy, PreparedRun, Run, ToolDefinition } from '../../shared/host';
 import { detectDesktopInputShellBypass } from '../capabilities/desktop-input-guard';
 import { isUnattendedFailClosedRun } from '../policy/run-origin';
-import {
-  isSensitivePath,
-  isWithinWorkspace,
-  resolveRealOrParent,
-  SENSITIVE_SHELL_RE,
-} from '../policy/sensitive-paths';
+import { isSensitivePath, isWithinWorkspace, resolveRealOrParent, SENSITIVE_SHELL_RE } from '../policy/sensitive-paths';
 import { assessShellCommand } from '../policy/shell-guard';
 import { isWorkspaceSkillConfigPath } from '../policy/skill-paths';
 import { listNativeCliAlignedKinds } from './harness-descriptors';

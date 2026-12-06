@@ -10,13 +10,7 @@ import {
   type SafeMcpEndpointOptions,
 } from './mcp-http';
 import { isIP } from 'node:net';
-import {
-  isCloudMetadataIp,
-  isLocalHostname,
-  isLoopbackIp,
-  isPrivateOrReservedIp,
-  type DnsLookupFn,
-} from './net-guard';
+import { isCloudMetadataIp, isLocalHostname, isLoopbackIp, isPrivateOrReservedIp, type DnsLookupFn } from './net-guard';
 
 export interface OAuthSecrets {
   get(id: string): Promise<string | undefined>;

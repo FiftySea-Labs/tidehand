@@ -31,7 +31,7 @@ import {
   yieldEventLoop,
 } from './fs-async-guard';
 import { assertNoSecretFields, assertOwnerSettingsWrite } from './settings-tools';
-import { assessShellCommand } from './shell-guard';
+import { assessShellCommand } from '../policy/shell-guard';
 import { discoverLocalSshConfigHosts, type DiscoveredSshConfigHost } from './ssh-config-discovery';
 import { within } from './skills';
 import { defineBuiltinTool, parseToolArguments, type BuiltinToolSpec } from './tool-registry';

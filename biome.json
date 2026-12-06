@@ -473,6 +473,33 @@
           }
         }
       }
+    },
+    {
+      "includes": ["src/main/context/**/*.ts", "!src/main/context/**/*.test.ts"],
+      "linter": {
+        "rules": {
+          "style": {
+            "noRestrictedImports": {
+              "level": "error",
+              "options": {
+                "patterns": [
+                  {
+                    "group": [
+                      "../domains",
+                      "../domains/**",
+                      "../../domains",
+                      "../../domains/**",
+                      "../../../domains",
+                      "../../../domains/**"
+                    ],
+                    "message": "Context assembly layer (src/main/context/**) must stay unidirectional and never import from src/main/domains/**."
+                  }
+                ]
+              }
+            }
+          }
+        }
+      }
     }
   ],
   "assist": {

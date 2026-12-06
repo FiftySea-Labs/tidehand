@@ -12,6 +12,7 @@ import {
   type SystemSegments,
   type ToolDefinition,
 } from '../../shared/host';
+import { STORE_TABLES } from '../../shared/store-tables';
 import { evaluateCapabilities } from '../capabilities/registry';
 import { assembleBotSystemContext } from '../context/assemblers';
 import { toPromptMemories } from '../context/memory-helpers';
@@ -178,7 +179,7 @@ export function resolveContextWindow(store: Store, selection?: ModelSelection): 
   } else if (selection?.kind === 'modelRoute') {
     const route = store.get<
       Item & { candidates?: Array<{ connectionId: string; modelId?: string; enabled?: boolean }> }
-    >('model_routes', selection.routeId);
+    >(STORE_TABLES.model_routes, selection.routeId);
     const first = route?.candidates?.find((c) => c.enabled !== false);
     if (first) {
       const hit = models.find(

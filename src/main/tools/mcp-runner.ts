@@ -86,7 +86,9 @@ export async function executeMcpTool(params: ExecuteMcpToolParams): Promise<Data
       destructive: approvalDecision.destructive,
       riskLevel: approvalDecision.riskLevel,
       sessionScopeKey: approvalDecision.sessionApprovalEligible ? `mcp:${found.tool.qualifiedName}` : undefined,
-      sessionScopeLabel: approvalDecision.sessionApprovalEligible ? `${found.server.name}: ${found.tool.name}` : undefined,
+      sessionScopeLabel: approvalDecision.sessionApprovalEligible
+        ? `${found.server.name}: ${found.tool.name}`
+        : undefined,
     });
   }
 

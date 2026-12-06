@@ -40,7 +40,7 @@ import {
   touchMemorySnapshotDelta,
 } from '../memory-prompt';
 import { formatWorkspaceRosterPrompt } from '../object-calls';
-import { BOT_SCHEDULE_RICH_OUTPUT_PROMPT } from '../rich-output-prompt';
+import { BOT_SCHEDULE_RICH_OUTPUT_PROMPT } from '../../policy/rich-output-prompt';
 import { consumeRunGuardrailNotices } from '../run-guardrails';
 import { formatUserProfilePromptText, sanitizeMemberPromptDisplayName } from '../user-profile';
 import type { createBotAutoCompactor } from './auto-compaction';

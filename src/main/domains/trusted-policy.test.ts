@@ -17,7 +17,7 @@ import { createMcp, type DomainSecrets } from './mcp';
 import { createReviews } from './memory-reviews';
 import { createCalls } from './object-calls';
 import { scheduleSpecsForRun } from './schedule-tools';
-import { assessShellCommand } from './shell-guard';
+import { assessShellCommand } from '../policy/shell-guard';
 import { TOOL_CALL_NAME } from './tool-registry';
 import { createTools } from './tools';
 import {

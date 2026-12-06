@@ -251,9 +251,7 @@ export async function executeControlledBrowserTool(params: ExecuteControlledBrow
   const isPdfExportNeedingAsk =
     name === BROWSER_EXPORT_PDF_SPEC.name && (ctx.permissionPolicy === 'ask' || ctx.nonOwnerRun || ctx.isGroupChannel);
   const isSensitiveBrowserSafetyFloor =
-    inspection.sensitive === true ||
-    name === BROWSER_UPLOAD_SPEC.name ||
-    name === BROWSER_FILL_SECRET_SPEC.name;
+    inspection.sensitive === true || name === BROWSER_UPLOAD_SPEC.name || name === BROWSER_FILL_SECRET_SPEC.name;
 
   const browserApprovalDecision = evaluateToolApprovalPolicy({
     approvalTier: isSensitiveBrowserSafetyFloor

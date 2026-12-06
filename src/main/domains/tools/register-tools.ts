@@ -121,13 +121,13 @@ import { WEB_FETCH_SPEC } from '../web-fetch';
 import { WEB_SEARCH_SPEC } from '../web-search';
 import { WEBHOOK_TOOL_SPECS } from '../webhooks';
 import {
-  hasWorkspaceReadAccess,
   READ_FILE_SPEC,
   READ_IMAGE_SPEC,
   resolveExecutorWorkspace,
   WORKSPACE_READ_SPECS,
   WORKSPACE_WRITE_SPECS,
 } from '../workspace-tools';
+import { createToolModuleRegistry } from './module-registry';
 import {
   CREATE_FLOW_SPEC,
   INVOKE_BOT_SPEC,
@@ -318,26 +318,49 @@ export function assembleRunTools(deps: AssembleRunToolsDeps, run: Run, prepared:
           registerSpec(CHANNEL_SEND_MESSAGE_SPEC);
         }
         if (interactiveOwner) {
-          if (capSnapshot.byId.ssh.ready) {
-            for (const spec of SSH_TOOL_SPECS) registerSpec(spec);
-          }
-          if (capSnapshot.byId.android.ready) {
-            for (const spec of ANDROID_TOOL_SPECS) registerSpec(spec);
-          }
-          if (capSnapshot.byId.schedule.ready) {
-            if (extras?.proactive) {
-              registerSpec(PROACTIVE_RECENT_ACTIVITY_SPEC);
-              registerSpec(PROACTIVE_CHECKLIST_MANAGE_SPEC);
-            }
-            if (extras?.waits) {
-              for (const spec of WAIT_TOOL_SPECS) registerSpec(spec);
-            }
-            if (extras?.watchers) {
-              for (const spec of WATCHER_TOOL_SPECS) registerSpec(spec);
-            }
-            if (extras?.webhooks) {
-              for (const spec of WEBHOOK_TOOL_SPECS) registerSpec(spec);
-            }
+          const ownerModuleRegistry = createToolModuleRegistry<{
+            proactive?: boolean;
+            waits?: boolean;
+            watchers?: boolean;
+            webhooks?: boolean;
+          }>();
+          ownerModuleRegistry.register({
+            id: 'engineering_ssh',
+            specs: SSH_TOOL_SPECS,
+            isEnabled: (snap) => snap.byId.ssh.ready,
+          });
+          ownerModuleRegistry.register({
+            id: 'engineering_android',
+            specs: ANDROID_TOOL_SPECS,
+            isEnabled: (snap) => snap.byId.android.ready,
+          });
+          ownerModuleRegistry.register({
+            id: 'proactive_owner',
+            specs: [PROACTIVE_RECENT_ACTIVITY_SPEC, PROACTIVE_CHECKLIST_MANAGE_SPEC],
+            isEnabled: (snap, c) => snap.byId.schedule.ready && Boolean(c.proactive),
+          });
+          ownerModuleRegistry.register({
+            id: 'automation_waits',
+            specs: WAIT_TOOL_SPECS,
+            isEnabled: (snap, c) => snap.byId.schedule.ready && Boolean(c.waits),
+          });
+          ownerModuleRegistry.register({
+            id: 'automation_watchers',
+            specs: WATCHER_TOOL_SPECS,
+            isEnabled: (snap, c) => snap.byId.schedule.ready && Boolean(c.watchers),
+          });
+          ownerModuleRegistry.register({
+            id: 'automation_webhooks',
+            specs: WEBHOOK_TOOL_SPECS,
+            isEnabled: (snap, c) => snap.byId.schedule.ready && Boolean(c.webhooks),
+          });
+          for (const spec of ownerModuleRegistry.collectEnabledSpecs(capSnapshot, {
+            proactive: Boolean(extras?.proactive),
+            waits: Boolean(extras?.waits),
+            watchers: Boolean(extras?.watchers),
+            webhooks: Boolean(extras?.webhooks),
+          })) {
+            registerSpec(spec);
           }
         }
       }
@@ -422,7 +445,11 @@ export function assembleRunTools(deps: AssembleRunToolsDeps, run: Run, prepared:
         registerSpec(DOCS_MAKE_PPTX_SPEC);
       }
     }
-    if (capSnapshot.byId.skill_runtime.ready && extras?.skills && extras.skills.hasActiveSkillsFor(run.request.executor)) {
+    if (
+      capSnapshot.byId.skill_runtime.ready &&
+      extras?.skills &&
+      extras.skills.hasActiveSkillsFor(run.request.executor)
+    ) {
       if (extras.skills.hasActiveUserSkillsFor(run.request.executor)) {
         registerSpec({ ...READ_SKILL_SPEC, exposure: 'direct' });
       } else {

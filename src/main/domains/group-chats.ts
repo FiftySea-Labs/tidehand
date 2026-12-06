@@ -44,7 +44,11 @@ import {
   buildGroupResumedTurnContextSections,
   composeGroupTurnUserMessage,
   selectGroupDeltaWindow,
+  type GroupBotCursor,
+  type GroupDeliveredTurn,
 } from './group-chat-history';
+
+export type { GroupBotCursor, GroupDeliveredTurn };
 import type { Bot, Message as BotMessage, Session as BotSession } from './bots';
 import { digest, heading, integer, optionalText, requestId, terminal, text, version } from './common';
 import { estimateTokens, readWorkspaceInstructions, resolveContextWindow } from './context';
@@ -93,25 +97,6 @@ export interface GroupChat extends Item {
   createdAt: number;
   updatedAt: number;
   lastActivityAt: number;
-}
-
-export interface GroupDeliveredTurn {
-  messageSeqs: number[];
-  replySeq?: number;
-  /** Exact user message delivered on that turn, reused verbatim on replay when ACL permits. */
-  renderedUserContent?: string;
-}
-
-export interface GroupBotCursor {
-  lastDeliveredSeq: number;
-  summaryVersion: number;
-  harnessEpoch: number;
-  memoryEpoch?: number;
-  memoryDate?: string;
-  workspaceDocDigest?: string;
-  capabilityFingerprint?: string;
-  rosterFingerprint?: string;
-  deliveredTurns?: GroupDeliveredTurn[];
 }
 
 export interface GroupSession extends Item {

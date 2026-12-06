@@ -15,7 +15,7 @@ import { evaluateRunNotification } from '../desktop/notification-policy';
 import { resolveExecutionProfile } from '../models/execution-profile';
 import { createRuntime } from '../runtime/runs';
 import { openWorkspace } from '../storage/sqlite';
-import { buildAttentionPresentation } from './attention-presenter';
+import { buildAttentionPresentation } from '../runtime/attention-presenter';
 import { createDomains } from './index';
 import type { DomainSecrets } from './mcp';
 import {

@@ -30,7 +30,7 @@ export function isInteractiveOwnerTurn(run: Run, principalPolicy?: PrincipalAclP
   if (!isInteractiveBotMessage(run)) return false;
   if (isNonOwnerRun(run, principalPolicy)) return false;
   if (isExternalGroupChannel(run)) return false;
-  if (run.request.origin?.isGroupChat === true || Boolean(run.request.target.groupChatId)) return false;
+  if (run.request.origin?.isGroupChat === true || run.request.target.groupChatId) return false;
   return true;
 }
 

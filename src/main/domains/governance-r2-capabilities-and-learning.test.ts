@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -45,7 +45,10 @@ test('R2.2: canonical wire-name codec round-trips canonical, claude_mcp, and acp
   const hashed = encodeToolWireName('mcp_server_very_long_tool_name', 'acp_hashed');
   assert.ok(hashed.length <= 64);
   assert.match(hashed, /^tidehand_[a-z0-9_]+_[0-9a-f]{8}$/);
-  assert.equal(decodeToolWireName(hashed, new Map([[hashed, 'mcp_server_very_long_tool_name']])), 'mcp_server_very_long_tool_name');
+  assert.equal(
+    decodeToolWireName(hashed, new Map([[hashed, 'mcp_server_very_long_tool_name']])),
+    'mcp_server_very_long_tool_name',
+  );
 });
 
 test('R2.3: Skill expectedRevision optimistic lock, non-degradation guard, and propose_skill_learning flow', async () => {
@@ -66,7 +69,11 @@ test('R2.3: Skill expectedRevision optimistic lock, non-degradation guard, and p
   const runtime = createRuntime(store);
   const domains = createDomains(store, runtime.runs, undefined, undefined, { root: dir });
   try {
-    const bot = domains.handlers['bots.save']!({ name: 'Learn Bot', role: 'Helper', permissionPolicy: 'trusted' }) as Item;
+    const bot = domains.handlers['bots.save']!({
+      name: 'Learn Bot',
+      role: 'Helper',
+      permissionPolicy: 'trusted',
+    }) as Item;
     const sent = domains.handlers['conversations.send']!({
       botId: bot.id,
       requestId: 'req-r2-learn',
@@ -149,7 +156,10 @@ test('R2.4: TurnContextState tracks { current, delivered } idempotently and rese
   // Changing only capability_delta emits only capability_delta.
   state.set('capability_delta', ['Shell enabled']);
   const second = state.take();
-  assert.deepEqual(second.map((s) => s.kind), ['capability_delta']);
+  assert.deepEqual(
+    second.map((s) => s.kind),
+    ['capability_delta'],
+  );
 
   // Resetting on compaction with seeded baseline suppresses unchanged baseline items.
   state.resetOnCompaction({

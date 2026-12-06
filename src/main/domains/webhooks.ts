@@ -1500,9 +1500,8 @@ export function createInboundWebhooks(
     const parsed = parseToolArguments(name, webhookSetEnabledSchema, input, WEBHOOK_SET_ENABLED_SPEC.inputSchema);
     const existing = get(parsed.webhookId);
     if (existing.target.kind !== 'bot' || existing.target.id !== botId) throw new HostError('WEBHOOK_NOT_FOUND');
-    if (shouldRequireToolApproval({ approvalTier: WEBHOOK_SET_ENABLED_SPEC.approvalTier, trustedAutoApprove })) {
+    if (shouldRequireToolApproval({ approvalTier: WEBHOOK_SET_ENABLED_SPEC.approvalTier, trustedAutoApprove }))
       await approve(name, { webhookId: existing.id, name: existing.name, enabled: parsed.enabled });
-    }
     intent();
     const updated = handlers['webhooks.setEnabled']({ id: existing.id, enabled: parsed.enabled });
     return { updated: true, webhook: updated };

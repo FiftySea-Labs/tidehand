@@ -13,7 +13,25 @@ import { isOwnerPolicy, type PrincipalAclPolicy } from '../remote/acl';
 import type { Memory, MemorySessionSnapshot } from './memory-model';
 import { computeMemoryTurnDelta, touchMemorySnapshotDelta } from './memory-prompt';
 import { formatGroupTranscriptJsonlRow } from './group-mentions';
-import type { GroupBotCursor, GroupDeliveredTurn, GroupMessage } from './group-chats';
+import type { GroupMessage } from './group-chats';
+
+export interface GroupDeliveredTurn {
+  messageSeqs: number[];
+  replySeq?: number;
+  renderedUserContent?: string;
+}
+
+export interface GroupBotCursor {
+  lastDeliveredSeq: number;
+  summaryVersion: number;
+  harnessEpoch: number;
+  memoryEpoch?: number;
+  memoryDate?: string;
+  workspaceDocDigest?: string;
+  capabilityFingerprint?: string;
+  rosterFingerprint?: string;
+  deliveredTurns?: GroupDeliveredTurn[];
+}
 
 const MAX_DELIVERED_TURNS_HISTORY = 60;
 

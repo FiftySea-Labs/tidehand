@@ -22,7 +22,7 @@ import { projectRemoteResult } from '../remote/projector';
 import type { AttentionRecord } from '../runtime/attention';
 import { createRuntime } from '../runtime/runs';
 import { openWorkspace } from '../storage/sqlite';
-import { buildAttentionPresentation } from './attention-presenter';
+import { buildAttentionPresentation } from '../runtime/attention-presenter';
 import type { Flows } from './flows';
 import { createDomains } from './index';
 import { createSkills } from './skills';

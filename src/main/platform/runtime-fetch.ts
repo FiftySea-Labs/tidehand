@@ -8,10 +8,7 @@ let registeredRuntimeFetchKind: RuntimeFetchKind | null = null;
  * `electron.net.fetch` wired by the Electron main process) without importing
  * `electron` inside shared domain code bundled by the headless server.
  */
-export function registerRuntimeFetch(
-  fetchImpl: typeof fetch | null,
-  options?: { kind?: RuntimeFetchKind },
-): void {
+export function registerRuntimeFetch(fetchImpl: typeof fetch | null, options?: { kind?: RuntimeFetchKind }): void {
   registeredRuntimeFetch = fetchImpl;
   registeredRuntimeFetchKind = fetchImpl ? (options?.kind ?? 'custom') : null;
 }

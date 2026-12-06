@@ -1,18 +1,16 @@
+import { formatCompactTokens as formatSharedCompactTokens } from '@tidehand/i18n';
 import type { DesktopTranslate } from '@tidehand/i18n/desktop';
 import type { CostKind, UsageDisplayCurrency } from '../../../shared/usage';
 
 const CNY_PER_USD = 7.2;
 
 export function formatCompactTokens(value: number | null | undefined): string {
-  if (value === null || value === undefined || !Number.isFinite(value)) return '—';
-  if (value === 0) return '0';
-  if (value < 1_000) return String(Math.round(value));
-  if (value < 1_000_000) {
-    const k = value / 1_000;
-    return `${k >= 100 ? k.toFixed(0) : k.toFixed(1)}K`;
-  }
-  const m = value / 1_000_000;
-  return `${m >= 100 ? m.toFixed(1) : m.toFixed(2)}M`;
+  return formatSharedCompactTokens(value, {
+    nullFallback: '—',
+    zeroFallback: '0',
+    thousandDecimals: 'adaptive',
+    millionDecimals: 'adaptive',
+  });
 }
 
 export function formatExactTokens(value: number | null | undefined): string {

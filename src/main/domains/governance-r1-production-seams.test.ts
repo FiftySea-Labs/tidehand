@@ -5,7 +5,7 @@ import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { HostError, type Data, type Execution, type Item, type Run } from '../../shared/host';
+import { HostError, type Execution, type Item, type Run } from '../../shared/host';
 import { computeBotSessionPromptCacheKey, computeHarnessSessionKey } from '../context/session-keys';
 import { dispatch } from '../models/dispatch';
 import { registerRuntimeFetch } from '../platform/runtime-fetch';
@@ -350,7 +350,11 @@ test('R1.4: deleting or editing messages in session A preserves sibling session 
     const prepA2 = await domains.prepare(runA);
     const prepB2 = await domains.prepare(runB);
     assert.notEqual(prepA2.contextFingerprint, prepA1.contextFingerprint, 'session A fingerprint must advance');
-    assert.equal(prepB2.contextFingerprint, prepB1.contextFingerprint, 'sibling session B fingerprint must stay intact');
+    assert.equal(
+      prepB2.contextFingerprint,
+      prepB1.contextFingerprint,
+      'sibling session B fingerprint must stay intact',
+    );
   } finally {
     await domains.close?.();
     await runtime.shutdown();
@@ -377,14 +381,15 @@ test('R1.6: Electron global electron-net fetch does NOT bypass pinnedNodeFetch S
       { kind: 'electron-net' },
     );
 
-    const res = await dispatchSafeMcpFetch(
-      `http://127.0.0.1:${port}/mcp`,
-      { method: 'GET' },
-      undefined,
-      { allowLoopback: true },
-    );
+    const res = await dispatchSafeMcpFetch(`http://127.0.0.1:${port}/mcp`, { method: 'GET' }, undefined, {
+      allowLoopback: true,
+    });
     assert.equal(await res.text(), 'pinned-ok');
-    assert.equal(electronFetchCalls, 0, 'direct MCP fetch must use pinnedNodeFetch even when electron-net is registered');
+    assert.equal(
+      electronFetchCalls,
+      0,
+      'direct MCP fetch must use pinnedNodeFetch even when electron-net is registered',
+    );
 
     // OAuth discovery MUST reject private IP authorization_endpoint!
     const fakeAuthFetch = (async () =>

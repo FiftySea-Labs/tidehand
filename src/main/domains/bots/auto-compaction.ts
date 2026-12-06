@@ -268,7 +268,12 @@ export function createBotAutoCompactor(deps: BotAutoCompactionDeps) {
         const compactionKey = latest?.id ?? 'root';
         // For `native_cli` harnesses with an active warm owned session, pass the native target
         // so the summarizer resumes that warm CLI session directly instead of degrading to cold.
-        if (options?.preExpiry && !isSharedSession && compactionOwnership === 'native_cli' && resolvedOwnership.ownedFingerprint) {
+        if (
+          options?.preExpiry &&
+          !isSharedSession &&
+          compactionOwnership === 'native_cli' &&
+          resolvedOwnership.ownedFingerprint
+        ) {
           nativeTarget = {
             sessionRef: session.id,
             contextFingerprint: resolvedOwnership.ownedFingerprint,
@@ -358,11 +363,7 @@ export function createBotAutoCompactor(deps: BotAutoCompactionDeps) {
               snapshot: capSnap,
               workspacePath: bot.workspacePath,
               workspaceDoc,
-              runtimeEnvLines: formatRuntimeEnvironmentContext(
-                syntheticRun,
-                Date.now(),
-                frozenSnapshot?.frozenDate,
-              ),
+              runtimeEnvLines: formatRuntimeEnvironmentContext(syntheticRun, Date.now(), frozenSnapshot?.frozenDate),
               workspaceRosterText: workspaceRoster.text,
               userProfileText: frozenSnapshot?.renderedProfile,
               frozenMemoryBlock: frozenSnapshot?.renderedBlock,
