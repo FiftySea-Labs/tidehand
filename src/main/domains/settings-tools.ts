@@ -26,7 +26,8 @@ import {
   type AppearanceSnapshot,
 } from '../../shared/appearance';
 import type { BrowserSettingsState } from '../../shared/browser';
-import { sanitizeUserDisplayName, syncOwnerPrincipalDisplayName } from './user-profile';
+import { containsSecretCredential } from './memory-model';
+import { normalizeOwnerProfileDisplayName, syncOwnerPrincipalDisplayName } from './user-profile';
 import {
   HostError,
   type ControlActionKind,
@@ -1379,7 +1380,7 @@ export async function executeSettingsTool(deps: ExecuteSettingsToolDeps): Promis
     const prevText = typeof existing?.text === 'string' ? existing.text : '';
 
     const nextDisplayName = hasDisplayName
-      ? sanitizeUserDisplayName(patch.displayName, { field: 'patch.displayName', allowEmpty: true })
+      ? normalizeOwnerProfileDisplayName(patch.displayName, 'patch.displayName')
       : prevDisplayName;
 
     let nextText = prevText;
@@ -1392,9 +1393,7 @@ export async function executeSettingsTool(deps: ExecuteSettingsToolDeps): Promis
       if (bytes > 2048) {
         throw new HostError('USER_PROFILE_BUDGET_EXCEEDED', { bytes, maxBytes: 2048 });
       }
-      const PROFILE_SECRET_GUARD_RE =
-        /\b(?:sk-[a-zA-Z0-9_-]{16,}|gh[pousr]_[a-zA-Z0-9]{20,}|xox[baprs]-[a-zA-Z0-9-]{10,}|AIza[0-9A-Za-z_-]{20,}|AKIA[0-9A-Z]{16}|Bearer\s+[a-zA-Z0-9._-]{16,})\b|-----BEGIN\s+(?:[A-Z]+\s+)?PRIVATE\s+KEY-----/i;
-      if (PROFILE_SECRET_GUARD_RE.test(nextText)) {
+      if (containsSecretCredential(nextText)) {
         throw new HostError('SETTINGS_SECRET_FIELD_FORBIDDEN', {
           field: 'patch.text',
           reason: 'Global user profile must not contain API keys, tokens, or credentials.',
@@ -1442,14 +1441,14 @@ export async function executeSettingsTool(deps: ExecuteSettingsToolDeps): Promis
           }
           return put;
         });
+    const nameSummary = nextDisplayName ? `Updated display name to "${nextDisplayName}"` : 'Cleared display name';
+    const textSummary = nextText ? `Updated global user profile (${bytes} B)` : 'Cleared global user profile';
     const summary =
-      hasDisplayName && !hasText
-        ? nextDisplayName
-          ? `Updated display name to "${nextDisplayName}"`
-          : 'Cleared display name'
-        : nextText
-          ? `Updated global user profile (${bytes} B)`
-          : 'Cleared global user profile';
+      hasDisplayName && hasText
+        ? `${nameSummary} and ${textSummary.charAt(0).toLowerCase()}${textSummary.slice(1)}`
+        : hasDisplayName
+          ? nameSummary
+          : textSummary;
     const controlAction = recordControlAction?.({
       runId: run.id,
       botId,

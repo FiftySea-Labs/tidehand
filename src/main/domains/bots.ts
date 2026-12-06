@@ -1600,14 +1600,23 @@ export function createBots(
         '---',
         '',
       ];
-      const ownerExportName =
-        !session.ownerPrincipalId || session.ownerPrincipalId === OWNER_PRINCIPAL_ID
-          ? (() => {
-              const rawName = extras?.getUserProfile?.()?.displayName?.trim() ?? '';
-              return rawName && !isGenericOwnerPlaceholder(rawName) ? rawName : 'User';
+      const callerOrigin =
+        input.origin && typeof input.origin === 'object' ? (input.origin as { principalId?: unknown }) : undefined;
+      const callerPrincipalId =
+        typeof callerOrigin?.principalId === 'string' && callerOrigin.principalId.trim()
+          ? callerOrigin.principalId.trim()
+          : undefined;
+      const isNonOwnerCaller = Boolean(callerPrincipalId && callerPrincipalId !== OWNER_PRINCIPAL_ID);
+      const isOwnerSession = !session.ownerPrincipalId || session.ownerPrincipalId === OWNER_PRINCIPAL_ID;
+      const ownerExportName = isOwnerSession
+        ? isNonOwnerCaller
+          ? 'User'
+          : (() => {
+              const safeName = sanitizeMemberPromptDisplayName(extras?.getUserProfile?.()?.displayName);
+              return safeName && !isGenericOwnerPlaceholder(safeName) ? safeName : 'User';
             })()
-          : sanitizeMemberPromptDisplayName(extras?.aclStore?.resolvePolicy(session.ownerPrincipalId).displayName) ||
-            'User';
+        : sanitizeMemberPromptDisplayName(extras?.aclStore?.resolvePolicy(session.ownerPrincipalId).displayName) ||
+          'User';
       for (const msg of messages) {
         if (msg.kind === 'compaction') {
           lines.push(

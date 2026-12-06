@@ -16,9 +16,10 @@ export const GLOBAL_USER_PROFILE_ID = 'owner' as const;
 const GENERIC_OWNER_PLACEHOLDERS = new Set(['owner', 'you']);
 const GENERIC_SYSTEM_USERNAMES = new Set(['root', 'admin', 'administrator', 'user', 'guest', 'owner', 'nobody']);
 
-// Reject line breaks, ASCII control chars, Unicode bidi/zero-width control chars, and XML fence brackets.
+// Reject line breaks, ASCII/C1 control chars, Unicode line/paragraph separators, bidi/zero-width chars, and XML fence brackets.
 // biome-ignore lint/suspicious/noControlCharactersInRegex: intentional security validation blocking control characters
-const UNSAFE_DISPLAY_NAME_RE = /[\u0000-\u001F\u007F\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF<>]/;
+const UNSAFE_DISPLAY_NAME_RE = /[\u0000-\u001F\u007F-\u009F\u200B-\u200F\u2028-\u202E\u2066-\u2069\uFEFF<>]/;
+const UNSAFE_DISPLAY_NAME_STRIP_RE = new RegExp(UNSAFE_DISPLAY_NAME_RE.source, 'g');
 
 /** Returns true when a display name is an uncustomized generic owner placeholder ('Owner' or 'You'). */
 export function isGenericOwnerPlaceholder(name: string | undefined): boolean {
@@ -65,14 +66,22 @@ export function sanitizeUserDisplayName(raw: unknown, options: { field?: string;
 }
 
 /**
+ * Normalizes an owner profile display name for storage, collapsing generic
+ * placeholders ('Owner', 'You') to '' symmetrically with ACL-to-profile sync.
+ */
+export function normalizeOwnerProfileDisplayName(raw: unknown, field = 'displayName'): string {
+  const clean = sanitizeUserDisplayName(raw, { field, allowEmpty: true });
+  return isGenericOwnerPlaceholder(clean) ? '' : clean;
+}
+
+/**
  * Defensively normalizes a stored member display name before injecting it into an LLM prompt.
  * Never throws on legacy records; strips unsafe control/fence characters and clamps length.
  */
 export function sanitizeMemberPromptDisplayName(raw: string | undefined): string | undefined {
   if (typeof raw !== 'string') return undefined;
   const cleaned = raw
-    // biome-ignore lint/suspicious/noControlCharactersInRegex: strip unsafe control chars before prompt injection
-    .replace(/[\u0000-\u001F\u007F\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF<>]/g, ' ')
+    .replace(UNSAFE_DISPLAY_NAME_STRIP_RE, ' ')
     .replace(/\s+/g, ' ')
     .trim()
     .slice(0, USER_DISPLAY_NAME_MAX_CHARS);

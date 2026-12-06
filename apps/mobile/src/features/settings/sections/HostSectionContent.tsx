@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Alert, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import { resolveClientConnectionIndicator } from '@tidehand/remote-protocol';
 import {
@@ -110,17 +110,21 @@ export function HostSectionContent({ onOpenHostSwitcher, onOpenUsage, onOpenCapa
 
   const isOnline = connectionState.kind === 'online';
   const ownerAccess = isOwnerAcl(effectiveAcl);
+  const activeHostIdRef = useRef<string | undefined>(activeHost?.hostId);
+  activeHostIdRef.current = activeHost?.hostId;
 
   useEffect(() => {
     setEditingName(false);
+    setSavingName(false);
     setProfileNotice(null);
-    if (!activeHost?.hostId || !isOnline || !ownerAccess) {
+    const targetHostId = activeHost?.hostId;
+    if (!targetHostId || !isOnline || !ownerAccess) {
       setProfileState(null);
       return;
     }
     let active = true;
     void getUserProfile().then((res) => {
-      if (!active) return;
+      if (!active || activeHostIdRef.current !== targetHostId) return;
       if (res?.supportsDisplayName) {
         setProfileState({
           version: res.version,
@@ -138,7 +142,8 @@ export function HostSectionContent({ onOpenHostSwitcher, onOpenUsage, onOpenCapa
   }, [activeHost?.hostId, getUserProfile, isOnline, ownerAccess]);
 
   const handleSaveDisplayName = () => {
-    if (!profileState || savingName) return;
+    const targetHostId = activeHost?.hostId;
+    if (!targetHostId || !profileState || savingName) return;
     const trimmed = nameDraft.trim();
     if (trimmed === profileState.displayName.trim()) {
       setEditingName(false);
@@ -148,6 +153,7 @@ export function HostSectionContent({ onOpenHostSwitcher, onOpenUsage, onOpenCapa
     setProfileNotice(null);
     void saveUserProfile({ displayName: trimmed, expectedVersion: profileState.version })
       .then((saved) => {
+        if (activeHostIdRef.current !== targetHostId) return;
         if (saved) {
           setProfileState({
             version: saved.version,
@@ -157,13 +163,30 @@ export function HostSectionContent({ onOpenHostSwitcher, onOpenUsage, onOpenCapa
           setNameDraft(saved.displayName);
           setEditingName(false);
           setProfileNotice({ text: tMobile(language, 'mobile.settings.yourNameSaved'), tone: 'success' });
+        } else {
+          setProfileNotice({ text: tMobile(language, 'mobile.settings.yourNameSaveFailed'), tone: 'danger' });
         }
       })
       .catch(() => {
+        if (activeHostIdRef.current !== targetHostId) return;
         setProfileNotice({ text: tMobile(language, 'mobile.settings.yourNameSaveFailed'), tone: 'danger' });
+        // Refresh the host's latest profile version so VERSION_CONFLICT never deadlocks retries,
+        // while keeping the user's current nameDraft intact for immediate re-submission.
+        void getUserProfile().then((fresh) => {
+          if (activeHostIdRef.current !== targetHostId) return;
+          if (fresh?.supportsDisplayName) {
+            setProfileState({
+              version: fresh.version,
+              displayName: fresh.displayName,
+              supportsDisplayName: true,
+            });
+          }
+        });
       })
       .finally(() => {
-        setSavingName(false);
+        if (activeHostIdRef.current === targetHostId) {
+          setSavingName(false);
+        }
       });
   };
   const allowViewUsage = canViewUsageOnHost(hostCapabilities);

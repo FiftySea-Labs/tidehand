@@ -754,11 +754,7 @@ export interface RemoteAppContextValue {
     bytes: number;
     maxBytes: number;
   } | null>;
-  saveUserProfile: (input: {
-    displayName?: string;
-    text?: string;
-    expectedVersion?: number;
-  }) => Promise<{
+  saveUserProfile: (input: { displayName?: string; text?: string; expectedVersion?: number }) => Promise<{
     id: 'owner';
     version: number;
     displayName: string;

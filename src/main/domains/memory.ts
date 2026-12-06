@@ -48,8 +48,8 @@ export {
 
 import {
   GLOBAL_USER_PROFILE_ID,
+  normalizeOwnerProfileDisplayName,
   probeLocalUserDisplayName,
-  sanitizeUserDisplayName,
   syncOwnerPrincipalDisplayName,
 } from './user-profile';
 const RETRIEVAL_RESPONSE_BUDGET_BYTES = 8_192;
@@ -615,7 +615,7 @@ export function createMemory(
       }
 
       const nextDisplayName = hasDisplayName
-        ? sanitizeUserDisplayName(input.displayName, { field: 'displayName', allowEmpty: true })
+        ? normalizeOwnerProfileDisplayName(input.displayName, 'displayName')
         : typeof existing?.displayName === 'string'
           ? existing.displayName
           : '';
