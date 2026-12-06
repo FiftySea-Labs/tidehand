@@ -1,0 +1,258 @@
+import { mkdir, readFile, realpath, stat, writeFile } from 'node:fs/promises';
+import { dirname, isAbsolute, relative, resolve } from 'node:path';
+import type { FileDiffPreview } from '@tidehand/remote-protocol';
+import { structuredPatch } from 'diff';
+import type { z } from 'zod';
+import { HostError, type Data, type Execution, type Store } from '../../../shared/host';
+import type { PrincipalAclPolicy } from '../../remote/acl';
+import { DEFAULT_FS_READ_TIMEOUT_MS, withFsTimeout } from '../fs-async-guard';
+import { isWorkspaceSkillConfigPath } from '../skill-files';
+import { within } from '../skills';
+import { parseToolArguments } from '../tool-registry';
+import { isExternalGroupChannel, isNonOwnerRun } from '../trusted-policy';
+import { isSensitiveWorkspacePath, type TurnChanges } from '../turn-changes';
+import { isProtectedExternalPath, pathExists, resolveExecutorWorkspace } from './path-policy';
+import {
+  EDIT_FILE_SPEC,
+  editFileSchema,
+  MAX_CONTROLLED_WRITE_BYTES,
+  MAX_READ_BYTES,
+  WRITE_FILE_SPEC,
+  writeFileSchema,
+} from './specs';
+
+export interface WorkspaceWriteApprovalPreview {
+  operation: 'create' | 'edit';
+  fileExists: boolean;
+  fileBytes: number;
+  diffPreview?: FileDiffPreview;
+  external?: boolean;
+}
+
+const MAX_DIFF_PREVIEW_LINES = 8;
+const MAX_DIFF_PREVIEW_CHARS = 1200;
+
+export function buildWorkspaceDiffPreview(relPath: string, before: string, after: string): FileDiffPreview {
+  const patch = structuredPatch(relPath, relPath, before, after, '', '', { context: 1 });
+  let addedLines = 0;
+  let removedLines = 0;
+  const previewLines: string[] = [];
+  for (const hunk of patch.hunks) {
+    for (const line of hunk.lines) {
+      if (line.startsWith('+')) addedLines++;
+      else if (line.startsWith('-')) removedLines++;
+      if (previewLines.length < MAX_DIFF_PREVIEW_LINES && !line.startsWith('\\')) {
+        previewLines.push(line.length > 160 ? `${line.slice(0, 160)}…` : line);
+      }
+    }
+  }
+  const joined = previewLines.join('\n');
+  const hunks = joined.length > MAX_DIFF_PREVIEW_CHARS ? `${joined.slice(0, MAX_DIFF_PREVIEW_CHARS)}…` : joined;
+  return { addedLines, removedLines, hunks };
+}
+
+export async function executeWorkspaceWrite(
+  store: Store,
+  execution: Execution,
+  name: 'write_file' | 'edit_file',
+  rawInput: Data,
+  intent: () => void,
+  approveWrite: (relPath: string, preview?: WorkspaceWriteApprovalPreview) => Promise<void>,
+  turnChanges?: TurnChanges,
+  principalPolicy?: PrincipalAclPolicy,
+  dataRoot?: string,
+): Promise<Data> {
+  const runOutputDir =
+    typeof execution.prepared.metadata?.runOutputDir === 'string'
+      ? execution.prepared.metadata.runOutputDir
+      : undefined;
+  const ws = resolveExecutorWorkspace(store, execution.run, principalPolicy, dataRoot, runOutputDir);
+  if (!ws.allowWorkspaceWrite) throw new HostError('TOOL_NOT_AVAILABLE', { toolName: name });
+  if (!ws.workspacePath) {
+    throw new HostError('WORKSPACE_NOT_BOUND', {
+      currentState: { workspaceBound: false },
+      requiredState: { workspaceBound: true },
+      reason: 'No workspace directory is bound to this executor.',
+      next: 'Call open_settings_link({ scope: "executor_inspector", section: "workspace" }) so the user can bind a workspace folder.',
+      suggestedLink: {
+        scope: 'executor_inspector',
+        section: 'workspace',
+        reason: 'Bind a workspace directory in the inspector.',
+      },
+    });
+  }
+
+  const spec = name === 'write_file' ? WRITE_FILE_SPEC : EDIT_FILE_SPEC;
+  const parsed =
+    name === 'write_file'
+      ? parseToolArguments(name, writeFileSchema, rawInput, spec.inputSchema)
+      : parseToolArguments(name, editFileSchema, rawInput, spec.inputSchema);
+
+  let realWorkspace: string;
+  try {
+    realWorkspace = await withFsTimeout(() => realpath(ws.workspacePath!), {
+      targetPath: ws.workspacePath,
+      timeoutMs: DEFAULT_FS_READ_TIMEOUT_MS,
+      signal: execution.signal,
+    });
+  } catch (err) {
+    if (err instanceof HostError && (err.code === 'FS_PERMISSION_TIMEOUT' || err.code === 'EXECUTION_CANCELLED')) {
+      throw err;
+    }
+    throw new HostError('INVALID_DIRECTORY');
+  }
+
+  const candidate = isAbsolute(parsed.path) ? resolve(parsed.path) : resolve(realWorkspace, parsed.path);
+  const nonOwner = isNonOwnerRun(execution.run, principalPolicy);
+
+  // Verify nearest existing ancestor realpath (blocks symlink escape for new files too).
+  let probe = (await pathExists(candidate, execution.signal)) ? candidate : dirname(candidate);
+  while (!(await pathExists(probe, execution.signal))) {
+    const parent = dirname(probe);
+    if (parent === probe) break;
+    probe = parent;
+  }
+  let realProbe: string;
+  try {
+    realProbe = await withFsTimeout(() => realpath(probe), {
+      targetPath: probe,
+      timeoutMs: DEFAULT_FS_READ_TIMEOUT_MS,
+      signal: execution.signal,
+    });
+  } catch (err) {
+    if (err instanceof HostError && (err.code === 'FS_PERMISSION_TIMEOUT' || err.code === 'EXECUTION_CANCELLED')) {
+      throw err;
+    }
+    throw new HostError('RESOURCE_OUT_OF_SCOPE');
+  }
+  const resolvedTail = relative(probe, candidate);
+  const resolvedCandidate = resolvedTail ? resolve(realProbe, resolvedTail) : realProbe;
+  const isInsideWorkspace = within(realWorkspace, candidate) && within(realWorkspace, realProbe);
+
+  if (!isInsideWorkspace) {
+    // Only the local owner specifying an explicit absolute path may request approval to edit a file
+    // outside the bound workspace. Relative traversal, non-owner runs, and ephemeral Flow outputs stay hard-blocked.
+    if (!isAbsolute(parsed.path) || nonOwner || ws.isEphemeralOutput) {
+      throw new HostError('RESOURCE_OUT_OF_SCOPE');
+    }
+    if (await isProtectedExternalPath(resolvedCandidate, dataRoot, realWorkspace, [], execution.signal)) {
+      throw new HostError('SENSITIVE_PATH_BLOCKED');
+    }
+  }
+
+  const displayPath = isInsideWorkspace ? relative(realWorkspace, candidate).replace(/\\/g, '/') : resolvedCandidate;
+  const resolvedRelPath = isInsideWorkspace ? relative(realWorkspace, resolvedCandidate).replace(/\\/g, '/') : '';
+  if (
+    !displayPath ||
+    (isInsideWorkspace && (isSensitiveWorkspacePath(displayPath) || isSensitiveWorkspacePath(resolvedRelPath)))
+  ) {
+    throw new HostError('SENSITIVE_PATH_BLOCKED');
+  }
+
+  const isGroupChannel = isExternalGroupChannel(execution.run);
+  const isSkillConfigWrite =
+    isInsideWorkspace &&
+    (isWorkspaceSkillConfigPath(displayPath) || isWorkspaceSkillConfigPath(resolvedRelPath)) &&
+    ws.policy !== 'trusted';
+  const requiresApproval = !isInsideWorkspace || ws.policy === 'ask' || isGroupChannel || isSkillConfigWrite;
+
+  if (name === 'write_file') {
+    const writeInput = parsed as z.infer<typeof writeFileSchema>;
+    const bytes = Buffer.byteLength(writeInput.content, 'utf8');
+    if (bytes > MAX_CONTROLLED_WRITE_BYTES) {
+      throw new HostError('FILE_TOO_LARGE', { maxBytes: MAX_CONTROLLED_WRITE_BYTES });
+    }
+    const fileExists = await pathExists(candidate, execution.signal);
+    let before = '';
+    let beforeLoaded = !fileExists;
+    if (fileExists) {
+      try {
+        const info = await withFsTimeout(() => stat(candidate), {
+          targetPath: candidate,
+          timeoutMs: DEFAULT_FS_READ_TIMEOUT_MS,
+          signal: execution.signal,
+        });
+        if (info.size <= MAX_READ_BYTES) {
+          before = await withFsTimeout(() => readFile(candidate, 'utf8'), {
+            targetPath: candidate,
+            timeoutMs: DEFAULT_FS_READ_TIMEOUT_MS,
+            signal: execution.signal,
+          });
+          beforeLoaded = true;
+        }
+      } catch (err) {
+        if (err instanceof HostError && (err.code === 'FS_PERMISSION_TIMEOUT' || err.code === 'EXECUTION_CANCELLED')) {
+          throw err;
+        }
+        before = '';
+        beforeLoaded = false;
+      }
+    }
+    if (requiresApproval) {
+      // Never compute a misleading pure-add diff when overwriting an existing file larger than MAX_READ_BYTES.
+      const diffPreview =
+        beforeLoaded && bytes <= MAX_READ_BYTES
+          ? buildWorkspaceDiffPreview(displayPath, before, writeInput.content)
+          : undefined;
+      await approveWrite(displayPath, {
+        operation: fileExists ? 'edit' : 'create',
+        fileExists,
+        fileBytes: bytes,
+        diffPreview,
+        ...(!isInsideWorkspace ? { external: true } : {}),
+      });
+    }
+    intent();
+    if (isInsideWorkspace && !ws.isEphemeralOutput) turnChanges?.capturePreimage(execution.run.id, candidate);
+    await withFsTimeout(() => mkdir(dirname(candidate), { recursive: true }), {
+      targetPath: dirname(candidate),
+      timeoutMs: DEFAULT_FS_READ_TIMEOUT_MS,
+      signal: execution.signal,
+    });
+    await withFsTimeout(() => writeFile(candidate, writeInput.content, 'utf8'), {
+      targetPath: candidate,
+      timeoutMs: DEFAULT_FS_READ_TIMEOUT_MS,
+      signal: execution.signal,
+    });
+    return { ok: true, path: displayPath, bytes, ...(!isInsideWorkspace ? { external: true } : {}) };
+  }
+
+  const editInput = parsed as z.infer<typeof editFileSchema>;
+  if (!(await pathExists(candidate, execution.signal))) throw new HostError('RESOURCE_UNREADABLE');
+  const current = await withFsTimeout(() => readFile(candidate, 'utf8'), {
+    targetPath: candidate,
+    timeoutMs: DEFAULT_FS_READ_TIMEOUT_MS,
+    signal: execution.signal,
+  });
+  if (!current.includes(editInput.oldText)) throw new HostError('EDIT_TARGET_NOT_FOUND');
+  const next =
+    editInput.replaceAll === true
+      ? current.split(editInput.oldText).join(editInput.newText)
+      : current.replace(editInput.oldText, () => editInput.newText);
+  const bytes = Buffer.byteLength(next, 'utf8');
+  if (bytes > MAX_CONTROLLED_WRITE_BYTES) {
+    throw new HostError('FILE_TOO_LARGE', { maxBytes: MAX_CONTROLLED_WRITE_BYTES });
+  }
+  if (requiresApproval) {
+    const currentBytes = Buffer.byteLength(current, 'utf8');
+    const diffPreview =
+      currentBytes <= MAX_READ_BYTES && bytes <= MAX_READ_BYTES
+        ? buildWorkspaceDiffPreview(displayPath, current, next)
+        : undefined;
+    await approveWrite(displayPath, {
+      operation: 'edit',
+      fileExists: true,
+      fileBytes: bytes,
+      diffPreview,
+      ...(!isInsideWorkspace ? { external: true } : {}),
+    });
+  }
+  intent();
+  if (isInsideWorkspace && !ws.isEphemeralOutput) turnChanges?.capturePreimage(execution.run.id, candidate);
+  await withFsTimeout(() => writeFile(candidate, next, 'utf8'), {
+    targetPath: candidate,
+    timeoutMs: DEFAULT_FS_READ_TIMEOUT_MS,
+    signal: execution.signal,
+  });
+  return { ok: true, path: displayPath, bytes, ...(!isInsideWorkspace ? { external: true } : {}) };
+}
