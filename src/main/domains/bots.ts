@@ -1,6 +1,6 @@
 import { existsSync } from 'node:fs';
 import { normalizeAvatarTone, type EntityAvatarConfig } from '@tidehand/avatar-kit';
-import { normalizeMobileClientContext } from '@tidehand/remote-protocol';
+import { normalizeMobileClientContext, type ProactiveFeedbackUiBlock } from '@tidehand/remote-protocol';
 import { normalizeBrowserProfileBinding } from '../../shared/browser';
 import {
   HostError,
@@ -8,30 +8,14 @@ import {
   type Handlers,
   type Item,
   type PreparedRun,
-  type PromptPart,
-  type RewindCommitResult,
-  type RewindPreview,
   type Run,
   type Runs,
   type Store,
 } from '../../shared/host';
 import type { Attachments } from './attachments';
 import { ensureDefaultBotWorkspace, isDefaultBotWorkspace, rollbackCreatedBotWorkspace } from './bot-workspace';
-import { consumeRunGuardrailNotices } from './run-guardrails';
-import {
-  clearEphemeralRunClientContext,
-  formatMobileTurnContextLines,
-  getEphemeralRunClientContext,
-  setEphemeralRunClientContext,
-} from './device-location-tool';
-import {
-  canAccessBotMemory,
-  isOwnerPolicy,
-  OWNER_PRINCIPAL_ID,
-  resolveRunPrincipalId,
-  type PrincipalAclPolicy,
-  type RemoteAclStore,
-} from '../remote/acl';
+import { setEphemeralRunClientContext } from './device-location-tool';
+import { OWNER_PRINCIPAL_ID, type PrincipalAclPolicy, type RemoteAclStore } from '../remote/acl';
 import type { TurnChanges } from './turn-changes';
 import {
   queryAllSessionMessages,
@@ -56,16 +40,12 @@ import {
   version,
 } from './common';
 import {
-  estimateTokens,
   extractReportedContextTokens,
   inspectSessionContext,
   invalidateCompactions,
   latestCompaction,
   persistCompaction,
-  readWorkspaceInstructions,
-  resolveContextWindow,
   selectEligibleCompactionMessages,
-  selectHistoryWithinBudget,
   type CompactionSummarizer,
 } from './context';
 import {
@@ -73,34 +53,21 @@ import {
   resolveConversationRuntimeState,
   type ConversationRuntimeSummary,
 } from '@tidehand/composer-kit';
-import { evaluateRunCapabilities, type RunCapabilityProbes } from '../capabilities/evaluate-run';
-import { assembleBotSystemContext, formatCapabilityTurnDelta } from '../context/assemblers';
-import { toPromptMemories, type MemorySnapshot } from '../context/memory-helpers';
-import { appendSystemBlocks, promptBlock, renderSystemSegments } from '../context/segments';
-import { prependTurnContext, renderTurnContextBlock, type TurnContextSection } from '../context/turn-context';
-import { BOT_SCHEDULE_RICH_OUTPUT_PROMPT } from './rich-output-prompt';
-import { formatWorkspaceRosterPrompt } from './object-calls';
-import type { ProactiveFeedbackUiBlock } from '@tidehand/remote-protocol';
-import { consumeRunDeliverableAttachments } from './attach-file-tool';
-import { recordGuardBaseline } from './flow-guard';
-import { localDateString } from './memory-model';
-import {
-  computeMemoryTurnDelta,
-  fitMemoriesToWindow,
-  getOrFreezeSessionMemorySnapshot,
-  removeSessionMemorySnapshots,
-  renderFrozenMemoryBlock,
-  touchMemorySnapshotDelta,
-} from './memory-prompt';
-import {
-  formatUserProfilePromptText,
-  isGenericOwnerPlaceholder,
-  sanitizeMemberPromptDisplayName,
-} from './user-profile';
+import type { RunCapabilityProbes } from '../capabilities/evaluate-run';
+import type { MemorySnapshot } from '../context/memory-helpers';
+import { removeSessionMemorySnapshots } from './memory-prompt';
 import { createBotAutoCompactor } from './bots/auto-compaction';
+import { deleteBotCascade, previewBotDeletion } from './bots/bot-deletion';
+import {
+  commitBotConversationRewind,
+  exportBotConversationMarkdown,
+  forkBotConversation,
+  previewBotConversationRewind,
+} from './bots/conversation-ops';
+import { createBotRunLifecycle } from './bots/run-lifecycle';
+import { createScheduleDigestStore } from './bots/schedule-digests';
 import { readBotSessionHistory, searchBotSessionHistory } from './bots/session-history';
 import {
-  formatRuntimeEnvironmentContext,
   normalizeAutoCompactThreshold,
   normalizeAvatarColor,
   normalizeBotAvatar,
@@ -147,60 +114,8 @@ export function createBots(
     getCapabilityProbes?: () => RunCapabilityProbes | undefined;
   },
 ) {
-  const SCHEDULE_DIGESTS_TABLE = 'schedule_digests';
-  const SCHEDULE_DIGEST_MAX_ENTRY_CHARS = 1_500;
-  const SCHEDULE_DIGEST_MAX_UNREAD_BYTES = 6_144;
-
-  function appendScheduleDigest(params: {
-    botId: string;
-    scheduleId?: string;
-    title: string;
-    summary: string;
-    runId: string;
-  }): void {
-    const cleanSummary = redactSecretTokens(params.summary.trim()).slice(0, SCHEDULE_DIGEST_MAX_ENTRY_CHARS);
-    if (!cleanSummary) return;
-    const digestId = `sdig:${params.runId}`;
-    if (store.get<ScheduleDigestRecord>(SCHEDULE_DIGESTS_TABLE, digestId)) return;
-    store.put<ScheduleDigestRecord>(SCHEDULE_DIGESTS_TABLE, {
-      id: digestId,
-      botId: params.botId,
-      ...(params.scheduleId ? { scheduleId: params.scheduleId } : {}),
-      title: params.title.slice(0, 120),
-      summary: cleanSummary,
-      runId: params.runId,
-      createdAt: Date.now(),
-    });
-    // Enforce a rolling 6 KB cap per BOT on unread standalone schedule digests.
-    const unread = store
-      .list<ScheduleDigestRecord>(SCHEDULE_DIGESTS_TABLE)
-      .filter((row) => row.botId === params.botId && !row.consumedAt)
-      .sort((a, b) => a.createdAt - b.createdAt);
-    let totalBytes = unread.reduce((sum, row) => sum + Buffer.byteLength(row.summary, 'utf8'), 0);
-    for (const oldest of unread) {
-      if (totalBytes <= SCHEDULE_DIGEST_MAX_UNREAD_BYTES) break;
-      store.remove(SCHEDULE_DIGESTS_TABLE, oldest.id);
-      totalBytes -= Buffer.byteLength(oldest.summary, 'utf8');
-    }
-  }
-
-  function listUnreadScheduleDigests(botId: string): ScheduleDigestRecord[] {
-    return store
-      .list<ScheduleDigestRecord>(SCHEDULE_DIGESTS_TABLE)
-      .filter((row) => row.botId === botId && !row.consumedAt)
-      .sort((a, b) => a.createdAt - b.createdAt)
-      .slice(-8);
-  }
-
-  function markScheduleDigestsConsumed(ids: readonly string[]): void {
-    const now = Date.now();
-    for (const digestId of ids) {
-      const row = store.get<ScheduleDigestRecord>(SCHEDULE_DIGESTS_TABLE, digestId);
-      if (row && !row.consumedAt) {
-        store.put<ScheduleDigestRecord>(SCHEDULE_DIGESTS_TABLE, { ...row, consumedAt: now });
-      }
-    }
-  }
+  const scheduleDigests = createScheduleDigestStore(store);
+  const { listUnreadScheduleDigests } = scheduleDigests;
   const get = (botId: string) => read<Bot>(store, 'bots', botId, 'BOT_NOT_FOUND');
 
   // DEC-01 Option A: smoothly migrate legacy non-archived BOTs that use an isolated default
@@ -613,6 +528,29 @@ export function createBots(
     return unread;
   };
 
+  const deletionDeps = {
+    store,
+    getBot: get,
+    dataRoot: extras?.dataRoot,
+    onBotDeleted: extras?.onBotDeleted,
+    onScheduleChanged: extras?.onScheduleChanged,
+  };
+
+  const conversationOpsDeps = {
+    store,
+    runs,
+    getBot: get,
+    getActiveBot: active,
+    getSession,
+    sessionMessages,
+    ensureNoActiveRunForSession,
+    invalidateSources,
+    previewMemoryRemoval: extras?.previewMemoryRemoval,
+    turnChanges: extras?.turnChanges,
+    aclStore: extras?.aclStore,
+    getUserProfile: extras?.getUserProfile,
+  };
+
   const handlers: Handlers = {
     'bots.list': (input) => {
       const unreadByBot = new Map<string, number>();
@@ -810,257 +748,8 @@ export function createBots(
     },
     'bots.archive': (input) => changeBot(input, true),
     'bots.restore': (input) => changeBot(input, false),
-    'bots.deletePreview': (input) => {
-      const botId = text(input.id ?? input.botId, 'botId', 200);
-      const bot = get(botId);
-      const sessionCount = store.list<Session>('bot_sessions').filter((s) => s.botId === botId).length;
-      const messageCount = store.list<Message>('messages').filter((m) => m.botId === botId).length;
-      const activeRunCount = store
-        .list<Run>('runs')
-        .filter(
-          (run) =>
-            run.request.executor.kind === 'bot' && run.request.executor.id === botId && !terminal.has(run.status),
-        ).length;
-      const isScheduleForBot = (s: { owner?: { kind?: string; id?: string }; mode?: string; targetId?: string }) => {
-        if (s.mode === 'bot') return s.targetId === botId;
-        if (s.mode === 'flow') return false;
-        return s.owner?.kind === 'bot' && s.owner?.id === botId;
-      };
-      const scheduleCount = store
-        .list<Item & { owner?: { kind?: string; id?: string }; mode?: string; targetId?: string; deleted?: boolean }>(
-          'schedules',
-        )
-        .filter((s) => !s.deleted && isScheduleForBot(s)).length;
-      const groupChatCount = store
-        .list<Item & { memberBotIds?: string[] }>('group_chats')
-        .filter((gc) => Array.isArray(gc.memberBotIds) && gc.memberBotIds.includes(botId)).length;
-      const hasDefaultWorkspace = Boolean(
-        extras?.dataRoot && bot.workspacePath && isDefaultBotWorkspace(extras.dataRoot, bot.id, bot.workspacePath),
-      );
-      const isExternalWorkspace = Boolean(bot.workspacePath && !hasDefaultWorkspace);
-      return {
-        botId: bot.id,
-        name: bot.name,
-        archived: bot.archived,
-        sessionCount,
-        messageCount,
-        activeRunCount,
-        scheduleCount,
-        groupChatCount,
-        hasDefaultWorkspace,
-        isExternalWorkspace,
-      };
-    },
-    'bots.delete': (input) => {
-      const botId = text(input.id ?? input.botId, 'botId', 200);
-      const wantDeleteDefaultWorkspace = input.deleteDefaultWorkspace === true;
-      let removedBot: Bot | undefined;
-      const removedScheduleIds = new Set<string>();
-      const removedSessionIds = new Set<string>();
-      store.transaction(() => {
-        const row = get(botId);
-        if (input.expectedVersion !== undefined) version(row, input.expectedVersion);
-        const busy = store
-          .list<Run>('runs')
-          .some(
-            (run) =>
-              run.request.executor.kind === 'bot' && run.request.executor.id === botId && !terminal.has(run.status),
-          );
-        if (busy) throw new HostError('BOT_BUSY', { id: botId });
-
-        for (const msg of store.list<Message>('messages')) {
-          if (msg.botId === botId) store.remove('messages', msg.id);
-        }
-        for (const sess of store.list<Session>('bot_sessions')) {
-          if (sess.botId === botId) {
-            removedSessionIds.add(sess.id);
-            store.remove('bot_sessions', sess.id);
-          }
-        }
-        for (const table of [
-          'memories',
-          'memory_candidates',
-          'memory_revisions',
-          'memory_reviews',
-          'memory_change_log',
-          'memory_session_snapshots',
-          'memory_curation_batches',
-          'memory_readd_guards',
-          'follow_ups',
-          'session_compactions',
-          'turn_change_sets',
-          'control_actions',
-          'proactive_audit_logs',
-          'pending_briefings',
-          'proactive_feedback_stats',
-          'bot_event_waits',
-          'workspace_watchers',
-        ] as const) {
-          for (const rec of store.list<Item & { botId?: string }>(table)) {
-            if (rec.botId === botId) store.remove(table, rec.id);
-          }
-        }
-        for (const keyedTable of [
-          'memory_epochs',
-          'memory_review_settings',
-          'memory_review_cursors',
-          'memory_curation_state',
-          'follow_up_settings',
-          'proactive_configs',
-        ] as const) {
-          if (store.get(keyedTable, botId)) store.remove(keyedTable, botId);
-        }
-        extras?.onBotDeleted?.(botId);
-        for (const sched of store.list<
-          Item & {
-            version?: number;
-            owner?: { kind?: string; id?: string };
-            createdBy?: { kind?: string; id?: string };
-            mode?: string;
-            targetId?: string;
-            updatedAt?: number;
-          }
-        >('schedules')) {
-          const targetsBot =
-            sched.mode === 'bot'
-              ? sched.targetId === botId
-              : sched.mode !== 'flow' && sched.owner?.kind === 'bot' && sched.owner?.id === botId;
-          if (targetsBot) {
-            removedScheduleIds.add(sched.id);
-            store.remove('schedules', sched.id);
-          } else if (
-            sched.mode === 'flow' &&
-            sched.owner?.kind === 'bot' &&
-            sched.owner?.id === botId &&
-            typeof sched.targetId === 'string' &&
-            sched.targetId
-          ) {
-            // Normalize legacy BOT-owned Flow schedules onto their Flow target instead of deleting them.
-            store.put('schedules', {
-              ...sched,
-              owner: { kind: 'flow', id: sched.targetId },
-              createdBy: sched.createdBy ?? { kind: 'bot', id: botId },
-              version: (sched.version ?? 0) + 1,
-              updatedAt: Date.now(),
-            });
-          }
-        }
-        if (removedScheduleIds.size > 0) {
-          for (const occ of store.list<Item & { scheduleId?: string }>('schedule_occurrences')) {
-            if (occ.scheduleId && removedScheduleIds.has(occ.scheduleId)) {
-              store.remove('schedule_occurrences', occ.id);
-            }
-          }
-        }
-        if (removedSessionIds.size > 0 || removedScheduleIds.size > 0) {
-          for (const openItem of store.list<Item>('schedule_open_items')) {
-            const [sessPart, schedPart] = openItem.id.split(':');
-            if ((sessPart && removedSessionIds.has(sessPart)) || (schedPart && removedScheduleIds.has(schedPart))) {
-              store.remove('schedule_open_items', openItem.id);
-            }
-          }
-        }
-        for (const table of ['capability_refs', 'mcp_server_optouts', 'grants', 'approval_rules'] as const) {
-          for (const rec of store.list<Item & { executor?: { kind?: string; id?: string } }>(table)) {
-            if (rec.executor?.kind === 'bot' && rec.executor?.id === botId) {
-              store.remove(table, rec.id);
-            }
-          }
-        }
-        for (const att of store.list<Item & { botId?: string; owner?: { kind?: string; id?: string } }>(
-          'attachments',
-        )) {
-          if (att.botId === botId || (att.owner?.kind === 'bot' && att.owner?.id === botId)) {
-            store.remove('attachments', att.id);
-          }
-        }
-        for (const task of store.list<Item & { parentBotId?: string; targetBotId?: string }>('async_bot_tasks')) {
-          if (task.parentBotId === botId || task.targetBotId === botId) {
-            store.remove('async_bot_tasks', task.id);
-          }
-        }
-        for (const hook of store.list<Item & { target?: { kind?: string; id?: string } }>('inbound_webhooks')) {
-          if (hook.target?.kind === 'bot' && hook.target?.id === botId) {
-            store.remove('inbound_webhooks', hook.id);
-          }
-        }
-        for (const pref of store.list<
-          Item & {
-            pins?: Array<{ kind?: string; id?: string }>;
-            itemOrder?: Array<{ kind?: string; id?: string }>;
-            version?: number;
-          }
-        >('sidebar_prefs')) {
-          const nextPins = Array.isArray(pref.pins)
-            ? pref.pins.filter((p) => !(p.kind === 'bot' && p.id === botId))
-            : pref.pins;
-          const nextOrder = Array.isArray(pref.itemOrder)
-            ? pref.itemOrder.filter((p) => !(p.kind === 'bot' && p.id === botId))
-            : pref.itemOrder;
-          if (nextPins?.length !== pref.pins?.length || nextOrder?.length !== pref.itemOrder?.length) {
-            store.put('sidebar_prefs', {
-              ...pref,
-              ...(nextPins ? { pins: nextPins } : {}),
-              ...(nextOrder ? { itemOrder: nextOrder } : {}),
-              version: (pref.version ?? 0) + 1,
-              updatedAt: Date.now(),
-            });
-          }
-        }
-        const desktopSettings = store.get<
-          Item & { sidebarPins?: Array<{ kind?: string; id?: string }>; version?: number }
-        >('settings', 'desktop');
-        if (desktopSettings && Array.isArray(desktopSettings.sidebarPins)) {
-          const nextPins = desktopSettings.sidebarPins.filter((p) => !(p.kind === 'bot' && p.id === botId));
-          if (nextPins.length !== desktopSettings.sidebarPins.length) {
-            store.put('settings', {
-              ...desktopSettings,
-              sidebarPins: nextPins,
-              version: (desktopSettings.version ?? 0) + 1,
-            });
-          }
-        }
-        // Detach deleted BOT from any group chats and reassign leadBotId if needed.
-        for (const gc of store.list<
-          Item & {
-            memberBotIds?: string[];
-            leadBotId?: string;
-            archived?: boolean;
-            version?: number;
-          }
-        >('group_chats')) {
-          if (!Array.isArray(gc.memberBotIds) || !gc.memberBotIds.includes(botId)) continue;
-          const remaining = gc.memberBotIds.filter((idVal) => idVal !== botId);
-          const nextLead = gc.leadBotId === botId ? (remaining[0] ?? '') : gc.leadBotId;
-          store.put('group_chats', {
-            ...gc,
-            memberBotIds: remaining,
-            leadBotId: nextLead,
-            archived: remaining.length === 0 ? true : gc.archived,
-            version: (gc.version ?? 0) + 1,
-            updatedAt: Date.now(),
-          });
-        }
-        store.remove('bots', botId);
-        removedBot = row;
-      });
-
-      for (const schedId of removedScheduleIds) {
-        extras?.onScheduleChanged?.(schedId);
-      }
-
-      let deletedDefaultWorkspace = false;
-      if (
-        wantDeleteDefaultWorkspace &&
-        removedBot?.workspacePath &&
-        extras?.dataRoot &&
-        isDefaultBotWorkspace(extras.dataRoot, botId, removedBot.workspacePath)
-      ) {
-        rollbackCreatedBotWorkspace(removedBot.workspacePath);
-        deletedDefaultWorkspace = true;
-      }
-      return { deleted: true, id: botId, deletedDefaultWorkspace };
-    },
+    'bots.deletePreview': (input) => previewBotDeletion(deletionDeps, input),
+    'bots.delete': (input) => deleteBotCascade(deletionDeps, input),
     'conversations.list': (input) => {
       const botId = text(input.botId, 'botId', 200);
       get(botId);
@@ -1486,272 +1175,11 @@ export function createBots(
         });
       });
     },
-    'conversations.fork': (input) =>
-      store.transaction(() => {
-        const botId = text(input.botId, 'botId', 200);
-        const sourceSessionId = text(input.sessionId, 'sessionId', 200);
-        const fromMessageId = text(input.fromMessageId, 'fromMessageId', 200);
-        active(botId);
-        const source = getSession(botId, sourceSessionId);
-        const messages = sessionMessages(botId, sourceSessionId);
-        const target = messages.find((msg) => msg.id === fromMessageId);
-        if (!target) throw new HostError('MESSAGE_NOT_FOUND');
-
-        const title =
-          optionalText(input.title, 'title', 120) ?? heading(`${source.title} (Fork)`, 'Forked conversation');
-        const now = Date.now();
-        const slice = messages.filter((msg) => msg.seq <= target.seq);
-        const forkedId = id();
-        const idMap = new Map<string, string>();
-        const seqMap = new Map<number, number>();
-        let completedSeq = 0;
-        let nextSeq = 1;
-
-        for (const msg of slice) {
-          const clonedId = id();
-          idMap.set(msg.id, clonedId);
-          seqMap.set(msg.seq, nextSeq);
-          const mappedReplyTo = msg.replyToMessageId ? idMap.get(msg.replyToMessageId) : undefined;
-          const mappedUserMsg = msg.userMessageId ? idMap.get(msg.userMessageId) : undefined;
-          const nextCompleted = msg.completedSeq !== undefined ? ++completedSeq : undefined;
-          store.put<Message>('messages', {
-            id: clonedId,
-            botId,
-            sessionId: forkedId,
-            seq: nextSeq,
-            role: msg.role,
-            text: msg.text,
-            createdAt: msg.createdAt,
-            ...(nextCompleted !== undefined ? { completedSeq: nextCompleted } : {}),
-            ...(mappedUserMsg ? { userMessageId: mappedUserMsg } : {}),
-            ...(msg.attachments?.length ? { attachments: msg.attachments } : {}),
-            ...(mappedReplyTo ? { replyToMessageId: mappedReplyTo, replyPreview: msg.replyPreview } : {}),
-            ...(msg.uiBlocks?.length ? { uiBlocks: msg.uiBlocks } : {}),
-            ...(msg.kind ? { kind: msg.kind } : {}),
-            ...(msg.compaction
-              ? {
-                  compaction: {
-                    ...msg.compaction,
-                    coveredUntilSeq: seqMap.get(msg.compaction.coveredUntilSeq) ?? nextSeq - 1,
-                  },
-                }
-              : {}),
-          });
-          nextSeq++;
-        }
-
-        const priorCompaction = latestCompaction(store, botId, sourceSessionId);
-        if (priorCompaction && priorCompaction.coveredUntilSeq <= target.seq) {
-          const mappedBoundary = seqMap.get(priorCompaction.coveredUntilSeq) ?? 0;
-          if (mappedBoundary > 0) {
-            store.put('session_compactions', {
-              ...priorCompaction,
-              id: id(),
-              sessionId: forkedId,
-              coveredUntilSeq: mappedBoundary,
-              sourceIds: [
-                forkedId,
-                ...priorCompaction.sourceIds.map((ref) => idMap.get(ref)).filter((v): v is string => !!v),
-              ],
-              createdAt: now,
-            });
-          }
-        }
-
-        const forkOrigin =
-          input.origin && typeof input.origin === 'object' && !Array.isArray(input.origin)
-            ? (input.origin as Data)
-            : undefined;
-        const forkOwner =
-          typeof forkOrigin?.principalId === 'string' && forkOrigin.principalId.trim()
-            ? forkOrigin.principalId.trim()
-            : OWNER_PRINCIPAL_ID;
-        return store.put<Session>('bot_sessions', {
-          id: forkedId,
-          version: 1,
-          botId,
-          title,
-          purpose: 'chat',
-          ownerPrincipalId: forkOwner,
-          visibility: 'private',
-          forkedFromSessionId: sourceSessionId,
-          forkedFromMessageId: fromMessageId,
-          archived: false,
-          createdAt: now,
-          updatedAt: now,
-          nextSeq,
-          completedSeq,
-        });
-      }),
-    'conversations.exportMarkdown': (input) => {
-      const botId = text(input.botId, 'botId', 200);
-      const sessionId = text(input.sessionId, 'sessionId', 200);
-      const includeSteps = input.includeSteps === true;
-      const bot = get(botId);
-      const session = getSession(botId, sessionId);
-      const messages = sessionMessages(botId, sessionId);
-      const lines: string[] = [
-        `# ${session.title}`,
-        '',
-        `- **BOT**: ${bot.name}`,
-        `- **Exported**: ${new Date().toISOString()}`,
-        ...(session.forkedFromSessionId ? [`- **Forked from session**: \`${session.forkedFromSessionId}\``] : []),
-        '',
-        '---',
-        '',
-      ];
-      const callerOrigin =
-        input.origin && typeof input.origin === 'object' ? (input.origin as { principalId?: unknown }) : undefined;
-      const callerPrincipalId =
-        typeof callerOrigin?.principalId === 'string' && callerOrigin.principalId.trim()
-          ? callerOrigin.principalId.trim()
-          : undefined;
-      const isNonOwnerCaller = Boolean(callerPrincipalId && callerPrincipalId !== OWNER_PRINCIPAL_ID);
-      const isOwnerSession = !session.ownerPrincipalId || session.ownerPrincipalId === OWNER_PRINCIPAL_ID;
-      const ownerExportName = isOwnerSession
-        ? isNonOwnerCaller
-          ? 'User'
-          : (() => {
-              const safeName = sanitizeMemberPromptDisplayName(extras?.getUserProfile?.()?.displayName);
-              return safeName && !isGenericOwnerPlaceholder(safeName) ? safeName : 'User';
-            })()
-        : sanitizeMemberPromptDisplayName(extras?.aclStore?.resolvePolicy(session.ownerPrincipalId).displayName) ||
-          'User';
-      for (const msg of messages) {
-        if (msg.kind === 'compaction') {
-          lines.push(
-            `> *Context compacted (${msg.compaction?.beforeTokens ?? 0} → ${msg.compaction?.afterTokens ?? 0} tokens)*`,
-            '',
-          );
-          continue;
-        }
-        const speaker = msg.role === 'user' ? ownerExportName : msg.role === 'assistant' ? bot.name : 'System';
-        lines.push(`## ${speaker} (${new Date(msg.createdAt).toLocaleString()})`, '');
-        if (msg.attachments?.length) {
-          lines.push(`*Attachments*: ${msg.attachments.map((a) => `\`${a.name}\``).join(', ')}`, '');
-        }
-        if (includeSteps && msg.runId) {
-          const run = runs.get(msg.runId);
-          if (run?.reasoning) {
-            lines.push('<details><summary>Reasoning</summary>', '', run.reasoning, '', '</details>', '');
-          }
-          if (run?.steps?.length) {
-            lines.push('**Steps**:', ...run.steps.map((s) => `- [${s.status}] ${s.label}`), '');
-          }
-        }
-        lines.push(renderMentionDisplayText(msg.text), '');
-      }
-      const slug =
-        session.title
-          .replace(/[^a-zA-Z0-9\u4e00-\u9fa5_-]+/g, '-')
-          .replace(/^-|-$/g, '')
-          .slice(0, 48) || 'conversation';
-      return {
-        fileName: `${slug}.md`,
-        markdown: lines.join('\n'),
-      };
-    },
+    'conversations.fork': (input) => forkBotConversation(conversationOpsDeps, input),
+    'conversations.exportMarkdown': (input) => exportBotConversationMarkdown(conversationOpsDeps, input),
     'conversations.send': (input) => submit(input),
-    'conversations.rewindPreview': (input) => {
-      const botId = text(input.botId, 'botId', 200);
-      const sessionId = text(input.sessionId, 'sessionId', 200);
-      const targetMessageId = text(input.targetMessageId ?? input.messageId, 'targetMessageId', 200);
-      active(botId);
-      getSession(botId, sessionId, true);
-      ensureNoActiveRunForSession(sessionId);
-      const messages = sessionMessages(botId, sessionId);
-      const target = messages.find((msg) => msg.id === targetMessageId);
-      if (!target) throw new HostError('MESSAGE_NOT_FOUND');
-      if (target.role !== 'user') throw new HostError('REWIND_TARGET_MUST_BE_USER_MESSAGE');
-
-      const toRemove = messages.filter((msg) => msg.seq >= target.seq);
-      const removedIds = toRemove.map((msg) => msg.id);
-      const removedSet = new Set(removedIds);
-      const filePreview = extras?.turnChanges
-        ? extras.turnChanges.previewRewindFiles(botId, sessionId, removedSet)
-        : { affectedChangeSets: [], filesToRevert: [], hasConflicts: false };
-      const memoryPreview = extras?.previewMemoryRemoval
-        ? extras.previewMemoryRemoval(botId, removedIds)
-        : { memoryIds: [], candidateIds: [] };
-
-      return {
-        botId,
-        sessionId,
-        targetMessageId: target.id,
-        targetMessageSeq: target.seq,
-        targetMessageText: target.text,
-        removedMessageCount: toRemove.length,
-        removedUserTurns: toRemove.filter((msg) => msg.role === 'user').length,
-        affectedChangeSets: filePreview.affectedChangeSets,
-        filesToRevert: filePreview.filesToRevert,
-        hasConflicts: filePreview.hasConflicts,
-        affectedMemoryIds: memoryPreview.memoryIds,
-        affectedCandidateIds: memoryPreview.candidateIds,
-      } satisfies RewindPreview;
-    },
-    'conversations.rewindCommit': (input) => {
-      const botId = text(input.botId, 'botId', 200);
-      const sessionId = text(input.sessionId, 'sessionId', 200);
-      const targetMessageId = text(input.targetMessageId ?? input.messageId, 'targetMessageId', 200);
-      const restoreFiles = input.restoreFiles !== false;
-      active(botId);
-      getSession(botId, sessionId, true);
-      ensureNoActiveRunForSession(sessionId);
-
-      const initialMessages = sessionMessages(botId, sessionId);
-      const target = initialMessages.find((msg) => msg.id === targetMessageId);
-      if (!target) throw new HostError('MESSAGE_NOT_FOUND');
-      if (target.role !== 'user') throw new HostError('REWIND_TARGET_MUST_BE_USER_MESSAGE');
-      const toRemove = initialMessages.filter((msg) => msg.seq >= target.seq);
-      const removedIds = toRemove.map((msg) => msg.id);
-      const removedSet = new Set(removedIds);
-
-      // Revert workspace files first (outside SQLite transaction) with pre-rollback safety snapshot.
-      const fileOutcome =
-        restoreFiles && extras?.turnChanges
-          ? extras.turnChanges.revertForRewind(botId, sessionId, removedSet)
-          : { revertedChangeSetCount: 0, revertedFileCount: 0, preRollbackSnapshotId: undefined };
-
-      return store.transaction(() => {
-        ensureNoActiveRunForSession(sessionId);
-        const session = getSession(botId, sessionId, true);
-        const currentMessages = sessionMessages(botId, sessionId);
-        const currentRemove = currentMessages.filter((msg) => msg.seq >= target.seq);
-        const currentIds = currentRemove.map((msg) => msg.id);
-        const currentSet = new Set(currentIds);
-        const memPreview = extras?.previewMemoryRemoval
-          ? extras.previewMemoryRemoval(botId, currentIds)
-          : { memoryIds: [], candidateIds: [] };
-
-        invalidateSources(botId, currentIds);
-        invalidateCompactions(store, botId, currentIds);
-        extras?.turnChanges?.removeForMessages(botId, sessionId, currentSet);
-        for (const msg of currentRemove) store.remove('messages', msg.id);
-
-        const remaining = currentMessages.filter((msg) => msg.seq < target.seq);
-        const maxSeq = remaining.at(-1)?.seq ?? 0;
-        const maxCompleted = remaining.reduce((max, msg) => Math.max(max, msg.completedSeq ?? 0), 0);
-        store.put<Session>('bot_sessions', {
-          ...session,
-          nextSeq: maxSeq + 1,
-          completedSeq: maxCompleted,
-          updatedAt: Date.now(),
-        });
-        const bot = get(botId);
-        store.put<Bot>('bots', { ...bot, historyEpoch: bot.historyEpoch + 1, updatedAt: Date.now() });
-
-        return {
-          sessionId,
-          targetMessageId: target.id,
-          targetMessageText: target.text,
-          removedMessageCount: currentRemove.length,
-          revertedChangeSetCount: fileOutcome.revertedChangeSetCount,
-          revertedFileCount: fileOutcome.revertedFileCount,
-          invalidatedMemoryCount: memPreview.memoryIds.length,
-          ...(fileOutcome.preRollbackSnapshotId ? { preRollbackSnapshotId: fileOutcome.preRollbackSnapshotId } : {}),
-        } satisfies RewindCommitResult;
-      });
-    },
+    'conversations.rewindPreview': (input) => previewBotConversationRewind(conversationOpsDeps, input),
+    'conversations.rewindCommit': (input) => commitBotConversationRewind(conversationOpsDeps, input),
     'conversations.retry': (input) => {
       const original = runs.get(text(input.runId, 'runId', 200));
       if (
@@ -1767,444 +1195,6 @@ export function createBots(
     },
   };
 
-  async function prepare(run: Run): Promise<PreparedRun> {
-    let bot = active(run.request.executor.id);
-    const session = getSession(bot.id, text(run.request.target.sessionId, 'sessionId', 200), true);
-    if (await autoCompactor.awaitInFlight(session.id)) {
-      bot = active(run.request.executor.id);
-    }
-    const input = run.request.input ?? {};
-    const instruction = input.text ?? input.instruction ?? input.request;
-    let current =
-      typeof instruction === 'string'
-        ? renderMentionDisplayText(text(instruction, 'instruction'))
-        : JSON.stringify(input);
-    if (typeof input.replyPreview === 'string' && input.replyPreview.trim()) {
-      current = `Replying to earlier message: "${renderMentionDisplayText(input.replyPreview.trim())}"\n\n${current}`;
-    }
-
-    const isSchedule = run.request.trigger === 'schedule' || run.request.trigger === 'schedule_trial';
-    const historyScope = input.historyScope;
-
-    // Pre-turn budget guard: compact earlier turns before sending if current input would exceed the threshold.
-    if (run.request.trigger === 'bot_message' && historyScope !== 'none') {
-      const preMessages = sessionMessages(bot.id, session.id);
-      const preOwn = preMessages.find((message) => message.id === input.messageId);
-      const incomingTokens = estimateTokens(current);
-      await autoCompactor.runAutoCompactAsync(bot.id, session.id, {
-        incomingInputTokens: incomingTokens,
-        excludeFromSeq: preOwn?.seq,
-        selectionOverride: run.request.modelOverride,
-      });
-      bot = active(run.request.executor.id);
-    }
-
-    const remembered = memory(bot.id);
-    const messages = sessionMessages(bot.id, session.id);
-    const ownMessage = messages.find((message) => message.id === input.messageId);
-    const attemptTime = run.createdAt;
-    const maxMessages =
-      historyScope === 'none'
-        ? 0
-        : typeof historyScope === 'number'
-          ? Math.max(0, Math.min(80, Math.trunc(historyScope)))
-          : undefined;
-
-    const byId = new Map(messages.map((message) => [message.id, message]));
-    const answered = new Set(messages.flatMap((message) => (message.userMessageId ? [message.userMessageId] : [])));
-    const prior = messages.filter((message) => {
-      if (message.role === 'system') return false;
-      const authorMessage = message.userMessageId ? byId.get(message.userMessageId) : undefined;
-      const position = authorMessage ?? message;
-      if (ownMessage && position.seq >= ownMessage.seq) return false;
-      if (!ownMessage && position.createdAt > attemptTime) return false;
-      return message.role === 'assistant' || answered.has(message.id);
-    });
-
-    const openItem =
-      isSchedule && typeof run.request.origin?.scheduleId === 'string'
-        ? store.get<Item & { text: string }>('schedule_open_items', session.id + ':' + run.request.origin.scheduleId)
-        : undefined;
-
-    // Self-heal if this BOT's default managed workspace folder was removed externally.
-    if (
-      bot.workspacePath &&
-      extras?.dataRoot &&
-      !existsSync(bot.workspacePath) &&
-      isDefaultBotWorkspace(extras.dataRoot, bot.id, bot.workspacePath)
-    ) {
-      ensureDefaultBotWorkspace(extras.dataRoot, bot.id);
-    }
-
-    const workspaceDoc = readWorkspaceInstructions(bot.workspacePath);
-    const callerPolicy = extras?.aclStore?.resolvePolicy(resolveRunPrincipalId(run));
-    const memoryAllowed = !callerPolicy || canAccessBotMemory(callerPolicy, bot.id);
-    const isNonOwnerChannel = run.request.origin?.kind === 'channel' && run.request.origin?.isOwner !== true;
-    const nonOwnerRun = Boolean((callerPolicy && !isOwnerPolicy(callerPolicy)) || isNonOwnerChannel);
-    const isGroupChannel = run.request.origin?.kind === 'channel' && run.request.origin?.chatType === 'group';
-    const isNativeGroupChat = run.request.origin?.isGroupChat === true || Boolean(run.request.target.groupChatId);
-    const isOwnerInteractive1on1 = !nonOwnerRun && !isGroupChannel && !isNativeGroupChat;
-    const profileAllowed = isOwnerInteractive1on1 && run.request.trigger !== 'follow_up';
-    const userProfile = profileAllowed ? extras?.getUserProfile?.() : undefined;
-    const activeSelection = run.request.modelOverride ?? bot.selection;
-    const windowTokens = resolveContextWindow(store, activeSelection);
-    const compaction = historyScope === 'none' ? undefined : latestCompaction(store, bot.id, session.id);
-    const sessionMode =
-      isSchedule || run.request.trigger === 'follow_up' || run.request.trigger === 'proactive'
-        ? 'new_ephemeral'
-        : 'resume_owned';
-    const localToday = localDateString(attemptTime);
-    const essentialPool = memoryAllowed
-      ? toPromptMemories(
-          bot.id,
-          remembered.essentialItems ?? remembered.items.filter((item) => item.tier !== 'searchable'),
-          attemptTime,
-        )
-      : [];
-    const searchableCount = remembered.searchableCount ?? 0;
-
-    const compactionKey = compaction?.id ?? 'root';
-    // Prefix-cache-friendly memory injection: freeze the segment's initial essential memories,
-    // global user profile, and local date in `memory_session_snapshots` for `resume_owned` sessions
-    // (strictly scoped by permission bits so non-owner shared-session turns never poison owner snapshots).
-    const frozenResult =
-      sessionMode === 'resume_owned' && (memoryAllowed || profileAllowed)
-        ? getOrFreezeSessionMemorySnapshot({
-            store,
-            scopeKind: 'bot_chat',
-            botId: bot.id,
-            sessionId: session.id,
-            compactionKey,
-            memoryEpoch: remembered.epoch,
-            activeEssentials: essentialPool,
-            searchableCount,
-            windowTokens,
-            memoryAllowed,
-            profileAllowed,
-            userProfile,
-            nowMs: attemptTime,
-          })
-        : undefined;
-
-    const ephemeralFit =
-      sessionMode === 'new_ephemeral' && memoryAllowed
-        ? fitMemoriesToWindow(essentialPool, windowTokens, localToday)
-        : undefined;
-    const frozenMemoryBlock =
-      sessionMode === 'resume_owned'
-        ? (frozenResult?.snapshot.renderedBlock ?? '')
-        : ephemeralFit
-          ? renderFrozenMemoryBlock(ephemeralFit.selected, searchableCount, ephemeralFit.omittedCount)
-          : '';
-    const frozenProfileText = profileAllowed
-      ? sessionMode === 'resume_owned'
-        ? frozenResult?.snapshot.renderedProfile
-        : formatUserProfilePromptText(userProfile)
-      : undefined;
-    const participantDisplayName =
-      !profileAllowed &&
-      callerPolicy &&
-      !isOwnerPolicy(callerPolicy) &&
-      !isGroupChannel &&
-      !isNativeGroupChat &&
-      run.request.trigger !== 'follow_up'
-        ? sanitizeMemberPromptDisplayName(callerPolicy.displayName)
-        : undefined;
-    const selectedMemoryIds =
-      sessionMode === 'resume_owned'
-        ? (frozenResult?.snapshot.frozenItems.map((item) => item.id) ?? [])
-        : (ephemeralFit?.selected.map((item) => item.id) ?? []);
-
-    const handoffSystem = ['You are ' + bot.name + '.', bot.role].join('\n');
-    const readGrants = nonOwnerRun
-      ? []
-      : store
-          .list<
-            Item & {
-              executor?: { kind?: string; id?: string };
-              toolName?: string;
-              resourcePath?: string;
-              revoked?: boolean;
-              expiresAt?: number;
-            }
-          >('grants')
-          .filter(
-            (grant) =>
-              !grant.revoked &&
-              (!grant.expiresAt || grant.expiresAt > attemptTime) &&
-              grant.executor?.kind === 'bot' &&
-              grant.executor?.id === bot.id &&
-              grant.toolName === 'read_file' &&
-              typeof grant.resourcePath === 'string' &&
-              grant.resourcePath.length > 0,
-          );
-    const uniqueReadGrantDirs =
-      readGrants.length > 0 ? [...new Set(readGrants.map((grant) => grant.resourcePath!))] : [];
-
-    const capabilitySnapshot = evaluateRunCapabilities({
-      store,
-      run,
-      principalPolicy: callerPolicy,
-      planMode: session.planMode === true,
-      probes: {
-        dataRoot: extras?.dataRoot,
-        ...(extras?.getCapabilityProbes?.() ?? {}),
-      },
-    });
-    const runtimeEnvLines =
-      run.request.trigger !== 'follow_up'
-        ? formatRuntimeEnvironmentContext(run, attemptTime, frozenResult?.snapshot.frozenDate)
-        : [];
-    const workspaceRoster =
-      run.request.trigger !== 'follow_up'
-        ? formatWorkspaceRosterPrompt(store, bot.id, callerPolicy)
-        : { fingerprint: 'follow_up' };
-    const handoffNotes = messages.filter((message) => message.kind === 'handoff' && message.text.trim()).slice(-2);
-    const watermark = session.syncWatermark;
-    const recentDelegations =
-      historyScope === 'none'
-        ? []
-        : messages
-            .filter(
-              (message) =>
-                message.kind === 'delegation_result' &&
-                message.delegation &&
-                message.createdAt <= attemptTime &&
-                (!compaction || message.seq > compaction.coveredUntilSeq),
-            )
-            .slice(-5);
-    const recentDelegationLines =
-      recentDelegations.length > 0 && !(sessionMode === 'resume_owned' && watermark)
-        ? recentDelegations.map((message) => {
-            const d = message.delegation!;
-            const outcome = d.resultExcerpt || d.error || d.requestSummary;
-            return `- ${d.targetBotName} (${d.status}): ${outcome.slice(0, 800)}`;
-          })
-        : [];
-
-    const assembledSystem = assembleBotSystemContext({
-      botName: bot.name,
-      botRole: bot.role,
-      trigger: run.request.trigger,
-      planMode: session.planMode === true,
-      snapshot: capabilitySnapshot,
-      workspacePath: bot.workspacePath,
-      authorizedReadDirs: uniqueReadGrantDirs,
-      workspaceDoc,
-      runtimeEnvLines,
-      workspaceRosterText: workspaceRoster.text,
-      openItemText: openItem?.text,
-      handoffNotes: handoffNotes.map((message) => message.text),
-      scheduleRichOutputPrompt: isSchedule ? BOT_SCHEDULE_RICH_OUTPUT_PROMPT : undefined,
-      userProfileText: frozenProfileText,
-      participantDisplayName,
-      frozenMemoryBlock: memoryAllowed ? frozenMemoryBlock : undefined,
-      memoryAllowed,
-      searchableMemoryCount: searchableCount,
-    });
-    let systemSegments = assembledSystem.segments;
-
-    const turnContextSections: TurnContextSection[] = [];
-    if (recentDelegationLines.length > 0) {
-      turnContextSections.push({
-        kind: 'delegations',
-        lines: ['Recent background delegation results in this conversation:', ...recentDelegationLines],
-      });
-    }
-    if (sessionMode === 'resume_owned' && watermark) {
-      const sameCompactionSegment = (watermark.compactionId ?? 'root') === compactionKey;
-      if (frozenResult && sameCompactionSegment) {
-        const memDelta = computeMemoryTurnDelta({
-          store,
-          botId: bot.id,
-          snapshot: frozenResult.snapshot,
-          watermarkEpoch: watermark.memoryEpoch,
-          watermarkDate: watermark.memoryDate ?? frozenResult.snapshot.frozenDate,
-          currentEpoch: remembered.epoch,
-          localToday,
-          liveActiveEssentials: essentialPool,
-          liveSearchableCount: searchableCount,
-          memoryAllowed,
-          profileAllowed,
-          watermarkProfileVersion: watermark.profileVersion,
-          userProfile,
-        });
-        if (memDelta.lines.length > 0) {
-          turnContextSections.push({ kind: 'memory_delta', lines: memDelta.lines });
-        }
-        // Always refresh `lastUsedAt` on every resumed turn (even with 0 deltas) so active sessions
-        // never falsely trigger idle TTL refreeze while KV cache is still warm.
-        touchMemorySnapshotDelta(store, frozenResult.snapshot, memDelta.deltaCount, attemptTime);
-      }
-      if (workspaceRoster.fingerprint !== watermark.rosterFingerprint && workspaceRoster.text) {
-        turnContextSections.push({ kind: 'roster_delta', lines: [workspaceRoster.text.slice(0, 1000)] });
-      }
-      const capDelta = formatCapabilityTurnDelta(capabilitySnapshot, watermark.capabilityFingerprint);
-      if (capDelta) {
-        turnContextSections.push({ kind: 'capability_delta', lines: [capDelta] });
-      }
-      const newDelegations = recentDelegations.filter((m) => m.seq > (watermark.lastDelegationSeq ?? 0));
-      if (newDelegations.length > 0) {
-        turnContextSections.push({
-          kind: 'delegations',
-          lines: [
-            'New background task results:',
-            ...newDelegations.map((message) => {
-              const d = message.delegation!;
-              const outcome = d.resultExcerpt || d.error || d.requestSummary;
-              return `- ${d.targetBotName} (${d.status}): ${outcome.slice(0, 600)}`;
-            }),
-          ],
-        });
-      }
-    }
-    const unreadDigests =
-      isOwnerInteractive1on1 && session.purpose === 'chat' && run.request.trigger === 'bot_message'
-        ? listUnreadScheduleDigests(bot.id)
-        : [];
-    if (unreadDigests.length > 0) {
-      turnContextSections.push({
-        kind: 'schedule_digests',
-        lines: [
-          'Recent standalone schedule updates since your last turn:',
-          ...unreadDigests.map((row) => `- [${row.title}] ${row.summary.slice(0, 600)}`),
-        ],
-      });
-    }
-    const mobileClientContext = getEphemeralRunClientContext(run.id);
-    if (mobileClientContext) {
-      turnContextSections.push({ kind: 'mobile_context', lines: formatMobileTurnContextLines(mobileClientContext) });
-    }
-    current = prependTurnContext(current, renderTurnContextBlock(turnContextSections));
-
-    const attachmentIds = run.request.inputRefs ?? ownMessage?.attachments?.map((a) => a.id) ?? [];
-    const sessionAttachmentIds: string[] = [...attachmentIds];
-    const seenSessionAttIds = new Set(sessionAttachmentIds);
-    for (let i = messages.length - 1; i >= 0 && sessionAttachmentIds.length < 24; i--) {
-      const msgAtts = messages[i]?.attachments;
-      if (!msgAtts?.length) continue;
-      for (const att of msgAtts) {
-        if (att?.id && !seenSessionAttIds.has(att.id)) {
-          seenSessionAttIds.add(att.id);
-          sessionAttachmentIds.push(att.id);
-          if (sessionAttachmentIds.length >= 24) break;
-        }
-      }
-    }
-    const resolvedAttachments = attachments
-      ? attachments.resolveForPrompt(bot.id, attachmentIds)
-      : { parts: [] as PromptPart[], hasImages: false, textSummary: '' };
-    const runReadFilePaths = attachments ? attachments.resolveFilePaths(bot.id, sessionAttachmentIds) : [];
-    const currentAttachmentIdSet = new Set(attachmentIds);
-    const priorSessionAttachmentIds = sessionAttachmentIds.filter((attId) => !currentAttachmentIdSet.has(attId));
-    const priorSessionViews =
-      attachments && priorSessionAttachmentIds.length
-        ? attachments.resolveSessionAttachmentViews(bot.id, priorSessionAttachmentIds.slice(0, 12))
-        : [];
-    if (priorSessionViews.length > 0) {
-      const priorLines = priorSessionViews.map((item) => {
-        const isZip = item.name.toLowerCase().endsWith('.zip') || item.mimeType === 'application/zip';
-        return isZip
-          ? `- ${item.name} (${item.mimeType}, ${item.bytes} bytes, read-only path: ${item.path} — accessible in run_shell e.g. unzip into workspace, or pass to create_skill({ sourcePath }) for skill packages)`
-          : `- ${item.name} (${item.mimeType}, ${item.bytes} bytes, read-only path: ${item.path})`;
-      });
-      current = `${current}\n\nEarlier attachments in this session (read-only paths):\n${priorLines.join('\n')}`;
-    }
-    if (resolvedAttachments.textSummary) {
-      current = `${current}\n\n${resolvedAttachments.textSummary}`;
-    }
-    const currentParts: PromptPart[] | undefined = resolvedAttachments.parts.length
-      ? [{ type: 'text', text: current }, ...resolvedAttachments.parts]
-      : undefined;
-
-    const fixedTokens = estimateTokens(renderSystemSegments(systemSegments)) + estimateTokens(current);
-    const selectedHistory = selectHistoryWithinBudget(prior, compaction, windowTokens, fixedTokens, maxMessages);
-    if (selectedHistory.summary) {
-      systemSegments = appendSystemBlocks(systemSegments, 'context', [
-        promptBlock('bot:compaction_summary', 'compaction_summary', selectedHistory.summary),
-      ]);
-    }
-
-    const coalescedHistory: Array<{ role: 'user' | 'assistant'; content: string }> = [];
-    for (const message of selectedHistory.history) {
-      const role = message.role as 'user' | 'assistant';
-      const content = renderMentionDisplayText(message.text);
-      const prev = coalescedHistory[coalescedHistory.length - 1];
-      if (prev && prev.role === role) {
-        prev.content = `${prev.content}\n\n${content}`;
-      } else {
-        coalescedHistory.push({ role, content });
-      }
-    }
-
-    const syncSnapshot: SessionSyncWatermark = {
-      memoryEpoch: memoryAllowed ? remembered.epoch : watermark?.memoryEpoch,
-      memoryDate: memoryAllowed ? localToday : watermark?.memoryDate,
-      compactionId: compactionKey,
-      rosterFingerprint: workspaceRoster.fingerprint,
-      profileVersion: profileAllowed ? (userProfile?.version ?? 0) : watermark?.profileVersion,
-      lastDelegationSeq: recentDelegations.at(-1)?.seq ?? watermark?.lastDelegationSeq ?? 0,
-      capabilityFingerprint: capabilitySnapshot.fingerprint,
-    };
-
-    return {
-      messages: [
-        { role: 'system', content: renderSystemSegments(systemSegments) },
-        ...coalescedHistory,
-        { role: 'user', content: current, ...(currentParts ? { parts: currentParts } : {}) },
-      ],
-      systemSegments,
-      selection: activeSelection,
-      sessionMode,
-      sessionRef: session.id,
-      contextFingerprint: digest({
-        botId: bot.id,
-        version: bot.version,
-        history: bot.historyEpoch,
-        compaction: compaction?.id,
-        planMode: session.planMode === true,
-      }),
-      metadata: {
-        botId: bot.id,
-        botVersion: bot.version,
-        historyEpoch: bot.historyEpoch,
-        sessionId: session.id,
-        handoffSystem,
-        userMessageId: ownMessage?.id,
-        historyIds: selectedHistory.history.map((message) => message.id),
-        memoryIds: selectedMemoryIds,
-        memoryEpoch: remembered.epoch,
-        syncSnapshot,
-        ...(unreadDigests.length > 0 ? { consumedDigestIds: unreadDigests.map((row) => row.id) } : {}),
-        ...(session.planMode === true ? { planMode: true } : {}),
-        ...(bot.workspacePath ? { workspacePath: bot.workspacePath } : {}),
-        permissionPolicy: bot.permissionPolicy ?? 'workspace_auto',
-        allowShell: bot.allowShell !== false,
-        computerUseEnabled: capabilitySnapshot.byId.computer_use?.ready === true,
-        capabilityFingerprint: capabilitySnapshot.fingerprint,
-        ...(nonOwnerRun ? { nonOwner: true } : {}),
-        ...(extras?.dataRoot ? { dataRoot: extras.dataRoot } : {}),
-        // Web search is a foundational default-on capability for normal BOT runs
-        // and disabled only for non-interactive follow-up evaluations.
-        ...(run.request.trigger !== 'follow_up' ? { allowWebSearch: true } : {}),
-        ...(run.request.trigger === 'bot_message' && activeSelection?.kind === 'direct'
-          ? { explicitModelSwitch: true }
-          : {}),
-        ...(resolvedAttachments.hasImages ? { hasImages: true } : {}),
-        ...(runReadFilePaths.length ? { runReadFilePaths } : {}),
-        ...(compaction ? { compactionId: compaction.id } : {}),
-      },
-    };
-  }
-
-  function validatePrepared(run: Run, prepared: PreparedRun) {
-    const bot = active(run.request.executor.id);
-    const sessionId = text(run.request.target.sessionId, 'sessionId', 200);
-    getSession(bot.id, sessionId, true);
-    if (prepared.metadata?.botVersion !== bot.version || prepared.metadata?.historyEpoch !== bot.historyEpoch)
-      throw new HostError('BOT_CONTEXT_CHANGED');
-  }
-
   const autoCompactor = createBotAutoCompactor({
     store,
     memory,
@@ -2215,167 +1205,30 @@ export function createBots(
     getCompactionSummarizer: extras?.getCompactionSummarizer,
   });
 
-  function settle(run: Run, prepared: PreparedRun | undefined) {
-    clearEphemeralRunClientContext(run.id);
-    const guardrailNotices = consumeRunGuardrailNotices(store, run.id);
-    const hasGuardrailNotice = Boolean(guardrailNotices.unattendedBlocked || guardrailNotices.browserAuthRequired);
-    const noUpdateStage = store.get<Item & { reason?: string; nextDigest?: string }>('flow_no_update_stage', run.id);
-    if (noUpdateStage) {
-      store.remove('flow_no_update_stage', run.id);
-    }
-    if (hasGuardrailNotice) {
-      store.put<Run>('runs', {
-        ...run,
-        result: {
-          ...(run.result ?? {}),
-          ...(guardrailNotices.unattendedBlocked ? { unattendedBlocked: guardrailNotices.unattendedBlocked } : {}),
-          ...(guardrailNotices.browserAuthRequired
-            ? { browserAuthRequired: guardrailNotices.browserAuthRequired }
-            : {}),
-        },
-      });
-    } else if (
-      noUpdateStage &&
-      (run.request.trigger === 'schedule' ||
-        run.request.trigger === 'proactive' ||
-        run.request.origin?.kind === 'webhook') &&
-      run.status === 'succeeded'
-    ) {
-      run = store.put<Run>('runs', {
-        ...run,
-        result: {
-          ...(run.result ?? {}),
-          noUpdate: true,
-          ...(noUpdateStage.reason ? { noUpdateReason: noUpdateStage.reason } : {}),
-          ...(noUpdateStage.nextDigest ? { nextDigest: noUpdateStage.nextDigest } : {}),
-        },
-      });
-      extras?.onProactiveSettle?.(run);
-      return;
-    }
+  const { prepare, settle } = createBotRunLifecycle({
+    store,
+    memory,
+    attachments,
+    getActiveBot: active,
+    getSession,
+    sessionMessages,
+    writeMessage,
+    autoCompactor,
+    scheduleDigests,
+    dataRoot: extras?.dataRoot,
+    aclStore: extras?.aclStore,
+    getUserProfile: extras?.getUserProfile,
+    onTurnSettled: extras?.onTurnSettled,
+    onProactiveSettle: extras?.onProactiveSettle,
+    getCapabilityProbes: extras?.getCapabilityProbes,
+  });
 
-    const proactiveOutcome = extras?.onProactiveSettle?.(run);
-    if (!hasGuardrailNotice && proactiveOutcome?.suppressChatMessage) {
-      store.put<Run>('runs', {
-        ...run,
-        result: {
-          ...(run.result ?? {}),
-          ...(proactiveOutcome.deferredToBriefing ? { deferredToBriefing: true } : { noUpdate: true }),
-        },
-      });
-      return;
-    }
-    if (proactiveOutcome?.feedbackBlock || proactiveOutcome?.urgent) {
-      run = store.put<Run>('runs', {
-        ...run,
-        ...(proactiveOutcome.feedbackBlock
-          ? { uiBlocks: [...(run.uiBlocks ?? []), proactiveOutcome.feedbackBlock] }
-          : {}),
-        result: {
-          ...(run.result ?? {}),
-          proactiveEmitted: true,
-          ...(proactiveOutcome.urgent ? { proactiveUrgent: true } : {}),
-        },
-      });
-    }
-    // Update BOT schedule zero-token pre-run guard baseline on successful completion.
-    if (
-      run.request.trigger === 'schedule' &&
-      run.status === 'succeeded' &&
-      typeof run.request.origin?.scheduleId === 'string' &&
-      typeof run.request.origin?.preRunGuardFingerprint === 'string'
-    ) {
-      recordGuardBaseline(
-        store,
-        `schedule:${run.request.origin.scheduleId}`,
-        run.request.origin.preRunGuardFingerprint,
-      );
-    }
-    const sessionId = run.request.target.sessionId;
-    const session = sessionId ? store.get<Session>('bot_sessions', sessionId) : undefined;
-    const stagedAttachments = consumeRunDeliverableAttachments(store, run.id);
-    if (
-      !session ||
-      session.botId !== run.request.executor.id ||
-      (!run.text && !run.uiBlocks?.length && !stagedAttachments.length) ||
-      store.get('messages', 'run:' + run.id)
-    )
-      return;
-    const messageId = prepared?.metadata?.userMessageId ?? run.request.input?.messageId;
-    const isDelegationWakeup = run.request.origin?.delegationWakeup === true;
-    const isWaitWake = run.request.origin?.kind === 'wait_wake';
-    const completed =
-      run.request.trigger === 'bot_message' &&
-      run.status === 'succeeded' &&
-      (typeof messageId === 'string' || isDelegationWakeup || isWaitWake);
-    const shouldMarkSessionUnread =
-      (completed ||
-        ((run.request.trigger === 'schedule' ||
-          run.request.trigger === 'schedule_trial' ||
-          run.request.trigger === 'proactive') &&
-          (run.status === 'succeeded' || run.status === 'partial') &&
-          session.purpose === 'chat')) &&
-      run.result?.noUpdate !== true &&
-      run.result?.deferredToBriefing !== true;
-    const assistantMessageId = 'run:' + run.id;
-    if (stagedAttachments.length && attachments) {
-      for (const att of stagedAttachments) {
-        attachments.updateMetadata(att.id, {
-          sessionId: session.id,
-          messageId: assistantMessageId,
-          origin: att.origin ?? 'deliverable',
-        });
-      }
-    }
-    writeMessage(session, 'assistant', run.text, {
-      id: assistantMessageId,
-      runId: run.id,
-      userMessageId: typeof messageId === 'string' ? messageId : undefined,
-      completedSeq: completed ? session.completedSeq + 1 : undefined,
-      ...(run.uiBlocks?.length ? { uiBlocks: run.uiBlocks } : {}),
-      ...(stagedAttachments.length ? { attachments: stagedAttachments } : {}),
-    });
-    if (completed || shouldMarkSessionUnread) {
-      const freshSession = store.get<Session>('bot_sessions', session.id) ?? session;
-      const syncSnap = completed ? (prepared?.metadata?.syncSnapshot as SessionSyncWatermark | undefined) : undefined;
-      store.put<Session>('bot_sessions', {
-        ...freshSession,
-        lastAssistantMessageAt: Date.now(),
-        ...(syncSnap && typeof syncSnap === 'object' ? { syncWatermark: syncSnap } : {}),
-      });
-      if (completed) {
-        const consumedDigestIds = prepared?.metadata?.consumedDigestIds;
-        if (Array.isArray(consumedDigestIds) && consumedDigestIds.length > 0) {
-          markScheduleDigestsConsumed(consumedDigestIds.filter((v): v is string => typeof v === 'string'));
-        }
-        const bot = store.get<Bot>('bots', session.botId);
-        if (bot && !bot.archived) {
-          autoCompactor.maybeAutoCompact(bot, freshSession, run);
-          extras?.onTurnSettled?.(bot.id, freshSession.id);
-        }
-      }
-    }
-    const scheduleId = run.request.origin?.scheduleId;
-    const openItem = run.result?.openItem;
-    if (
-      (run.request.trigger === 'schedule' || run.request.trigger === 'schedule_trial') &&
-      typeof scheduleId === 'string' &&
-      run.status === 'succeeded'
-    ) {
-      const key = session.id + ':' + scheduleId;
-      if (typeof openItem === 'string' && openItem.trim()) {
-        store.put('schedule_open_items', { id: key, text: openItem.slice(0, 4000), runId: run.id });
-      } else if (openItem === null) store.remove('schedule_open_items', key);
-      if (run.request.trigger === 'schedule' && session.purpose === 'schedule' && run.text?.trim()) {
-        appendScheduleDigest({
-          botId: session.botId,
-          scheduleId,
-          title: session.title || 'Scheduled run',
-          summary: run.text,
-          runId: run.id,
-        });
-      }
-    }
+  function validatePrepared(run: Run, prepared: PreparedRun) {
+    const bot = active(run.request.executor.id);
+    const sessionId = text(run.request.target.sessionId, 'sessionId', 200);
+    getSession(bot.id, sessionId, true);
+    if (prepared.metadata?.botVersion !== bot.version || prepared.metadata?.historyEpoch !== bot.historyEpoch)
+      throw new HostError('BOT_CONTEXT_CHANGED');
   }
 
   const historyDeps = { store, assertBotExists: get, sessionMessages };
