@@ -427,8 +427,8 @@ test('End-to-end Phase 1: app_capabilities 4 scopes, dual-scope open_settings_li
 
       try {
         await execution.callTool(attemptId, 'c-err-widen', TOOL_CALL_NAME, {
-          name: 'app_settings_update',
-          arguments: { section: 'bot', patch: { permissionPolicy: 'trusted' } },
+          name: 'update_bot',
+          arguments: { permissionPolicy: 'trusted' },
         });
       } catch (err) {
         errorPayloads.widen = formatToolErrorPayload(err) as unknown as Data;

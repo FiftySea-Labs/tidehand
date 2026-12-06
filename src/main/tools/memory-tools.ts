@@ -1,0 +1,339 @@
+import { z } from 'zod';
+import { HostError, type Data, type Execution, type Item, type Store } from '../../shared/host';
+import { canAccessBotMemory } from '../remote/acl';
+import type { Bots } from '../domains/bots';
+import type { ControlActions } from '../domains/control-actions';
+import type { Memories } from '../domains/memory';
+import { defineBuiltinTool, parseToolArguments } from '../domains/tool-registry';
+import type { ApproveToolFn, ToolExecutionContext } from './types';
+
+export const memorySearchSchema = z.strictObject({
+  query: z.string().trim().min(1).max(200).describe('Lookup query.'),
+  limit: z.number().int().min(1).max(10).optional(),
+});
+
+export const memoryListSchema = z.strictObject({
+  cursor: z.string().trim().min(1).max(200).optional(),
+  limit: z.number().int().min(1).max(20).optional(),
+});
+
+export const sessionHistorySearchSchema = z.strictObject({
+  query: z.string().trim().min(1).max(200).describe('Search keywords.'),
+  sessionId: z.string().trim().min(1).max(200).optional(),
+  excludeCurrentSession: z.boolean().optional(),
+  after: z.string().trim().min(1).max(40).optional().describe('24h, 7d, 30d, or ISO date.'),
+  limit: z.number().int().min(1).max(10).optional(),
+});
+
+export const sessionHistoryReadSchema = z.strictObject({
+  sessionId: z.string().trim().min(1).max(200).describe('Conversation session ID from session_history_search.'),
+  aroundMessageId: z
+    .string()
+    .trim()
+    .min(1)
+    .max(200)
+    .optional()
+    .describe('Optional message ID to center the window around.'),
+  offset: z.number().int().min(0).max(50_000).optional(),
+  limit: z.number().int().min(1).max(30).optional().describe('Number of messages to read (default 12, max 30).'),
+});
+
+export const proposeMemorySchema = z.strictObject({
+  text: z.string().trim().min(1).max(2000).describe('Preference or fact.'),
+  targetMemoryId: z.string().trim().min(1).max(200).optional().describe('ID to update.'),
+  until: z.string().trim().max(10).optional().describe('YYYY-MM-DD.'),
+});
+
+export const forgetMemorySchema = z.strictObject({
+  memoryId: z
+    .string()
+    .trim()
+    .min(1)
+    .max(200)
+    .describe('Confirmed memory ID from memory_search or memory_list to disable.'),
+  reason: z.string().trim().max(400).optional(),
+});
+
+export const MEMORY_SEARCH_SPEC = defineBuiltinTool({
+  name: 'memory_search',
+  domain: 'memory_history',
+  description: 'Search confirmed memories of this BOT.',
+  schema: memorySearchSchema,
+  annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  approvalTier: 'L0_auto',
+  exposure: 'direct',
+});
+
+export const MEMORY_LIST_SPEC = defineBuiltinTool({
+  name: 'memory_list',
+  domain: 'memory_history',
+  description: 'List confirmed active memories for this BOT.',
+  schema: memoryListSchema,
+  annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  approvalTier: 'L0_auto',
+  exposure: 'deferred',
+});
+
+export const SESSION_HISTORY_SEARCH_SPEC = defineBuiltinTool({
+  name: 'session_history_search',
+  domain: 'memory_history',
+  description: 'Search prior conversation messages of this BOT.',
+  schema: sessionHistorySearchSchema,
+  annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  approvalTier: 'L0_auto',
+  exposure: 'direct',
+});
+
+export const SESSION_HISTORY_READ_SPEC = defineBuiltinTool({
+  name: 'session_history_read',
+  domain: 'memory_history',
+  description:
+    'Read full messages from a specific prior conversation session of this BOT (supports aroundMessageId or offset/limit).',
+  schema: sessionHistoryReadSchema,
+  annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  approvalTier: 'L0_auto',
+  exposure: 'deferred',
+});
+
+export const PROPOSE_MEMORY_SPEC = defineBuiltinTool({
+  name: 'propose_memory',
+  domain: 'memory_history',
+  description: 'Save or update BOT memory.',
+  guidance:
+    'Proactively call propose_memory when the user shares a lasting preference, standing instruction, correction, or durable project fact. Pass targetMemoryId when updating an existing memory. Never store temporary chatter or secrets.',
+  searchAlias: 'propose_memory save_memory remember memory preference rule habit',
+  schema: proposeMemorySchema,
+  annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  approvalTier: 'L0_auto',
+  exposure: 'direct',
+});
+
+export const FORGET_MEMORY_SPEC = defineBuiltinTool({
+  name: 'forget_memory',
+  domain: 'memory_history',
+  description:
+    'Disable an existing confirmed memory of this BOT with explicit user confirmation (preserves revision history).',
+  schema: forgetMemorySchema,
+  annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  approvalTier: 'L2_confirm',
+  exposure: 'deferred',
+});
+
+export const BUILTIN_MEMORY_TOOL_NAMES = new Set([
+  MEMORY_SEARCH_SPEC.name,
+  MEMORY_LIST_SPEC.name,
+  PROPOSE_MEMORY_SPEC.name,
+  FORGET_MEMORY_SPEC.name,
+  SESSION_HISTORY_SEARCH_SPEC.name,
+  SESSION_HISTORY_READ_SPEC.name,
+]);
+
+export interface ExecuteMemoryToolParams {
+  store: Store;
+  execution: Execution;
+  ctx: ToolExecutionContext;
+  name: string;
+  input: Data;
+  intent: () => void;
+  approve: ApproveToolFn;
+  countConfirmedProposalsInRun: () => number;
+  memory?: Memories;
+  bots?: () => Bots;
+  controlActions?: ControlActions;
+}
+
+export async function executeMemoryOrHistoryTool(params: ExecuteMemoryToolParams): Promise<unknown> {
+  const {
+    store,
+    execution,
+    ctx,
+    name,
+    input,
+    intent,
+    approve,
+    countConfirmedProposalsInRun,
+    memory,
+    bots,
+    controlActions,
+  } = params;
+  if (execution.run.request.executor.kind !== 'bot') {
+    throw new HostError('TOOL_NOT_AVAILABLE', { toolName: name });
+  }
+  const botId = execution.run.request.executor.id;
+  const runPolicy = ctx.principalPolicy;
+
+  if (name === MEMORY_SEARCH_SPEC.name) {
+    if (!memory || (runPolicy && !canAccessBotMemory(runPolicy, botId))) {
+      throw new HostError('TOOL_NOT_AVAILABLE', { toolName: name });
+    }
+    const parsed = parseToolArguments(name, memorySearchSchema, input, MEMORY_SEARCH_SPEC.inputSchema);
+    intent();
+    return memory.searchEffective(botId, parsed.query, parsed.limit);
+  }
+
+  if (name === MEMORY_LIST_SPEC.name) {
+    if (!memory || (runPolicy && !canAccessBotMemory(runPolicy, botId))) {
+      throw new HostError('TOOL_NOT_AVAILABLE', { toolName: name });
+    }
+    const parsed = parseToolArguments(name, memoryListSchema, input, MEMORY_LIST_SPEC.inputSchema);
+    intent();
+    return memory.listEffectivePage(botId, parsed.cursor, parsed.limit);
+  }
+
+  if (name === PROPOSE_MEMORY_SPEC.name) {
+    if (
+      !memory ||
+      execution.run.request.trigger !== 'bot_message' ||
+      (runPolicy && !canAccessBotMemory(runPolicy, botId))
+    ) {
+      throw new HostError('TOOL_NOT_AVAILABLE', { toolName: name });
+    }
+    const parsed = parseToolArguments(name, proposeMemorySchema, input, PROPOSE_MEMORY_SPEC.inputSchema);
+    if (countConfirmedProposalsInRun() >= 5) {
+      throw new HostError('REVIEW_CANDIDATE_LIMIT', { limit: 5 });
+    }
+    const userMsgId =
+      typeof execution.prepared.metadata?.userMessageId === 'string'
+        ? execution.prepared.metadata.userMessageId
+        : undefined;
+    const historyIds = Array.isArray(execution.prepared.metadata?.historyIds)
+      ? (execution.prepared.metadata.historyIds as string[]).filter((v) => typeof v === 'string')
+      : [];
+    const sourceRefs = userMsgId ? [userMsgId] : historyIds.slice(-1);
+    const existingTarget = parsed.targetMemoryId
+      ? store.get<Item & { botId?: string; userEdited?: boolean; pinned?: boolean }>('memories', parsed.targetMemoryId)
+      : undefined;
+    const targetProtectedFromDirectEdit =
+      existingTarget?.botId === botId && (existingTarget.userEdited === true || existingTarget.pinned === true);
+    const directApply = !targetProtectedFromDirectEdit && ctx.directApplyAllowed;
+    intent();
+    if (directApply) {
+      const saved = memory.saveDirect(botId, parsed, sourceRefs);
+      const controlAction = !saved.duplicate
+        ? controlActions?.record({
+            runId: execution.run.id,
+            botId,
+            sessionId:
+              typeof execution.run.request.target.sessionId === 'string'
+                ? execution.run.request.target.sessionId
+                : undefined,
+            kind: 'save_memory',
+            targetId: saved.memory.id,
+            targetName: saved.memory.text.slice(0, 60),
+            summary: saved.created
+              ? `Saved memory "${saved.memory.text.slice(0, 60)}"`
+              : `Updated memory "${saved.memory.text.slice(0, 60)}"`,
+            ...(saved.beforeSnapshot ? { beforeSnapshot: saved.beforeSnapshot } : {}),
+            afterSnapshot: {
+              id: saved.memory.id,
+              version: saved.memory.version,
+              text: saved.memory.text,
+              tier: saved.memory.tier ?? 'essential',
+              enabled: saved.memory.enabled,
+            },
+            afterVersion: saved.memory.version,
+          })
+        : undefined;
+      if (execution.prepared.metadata) {
+        execution.prepared.metadata.memoryEpoch = memory.snapshot(botId).epoch;
+      }
+      return {
+        proposed: true,
+        saved: true,
+        directApplied: true,
+        pendingApproval: false,
+        memoryId: saved.memory.id,
+        tier: saved.memory.tier ?? 'essential',
+        version: saved.memory.version,
+        ...(saved.memory.until ? { until: saved.memory.until } : {}),
+        ...(saved.overflowed?.length
+          ? {
+              overflowedCount: saved.overflowed.length,
+              overflowedNote: `Moved ${saved.overflowed.length} older unpinned essential ${saved.overflowed.length === 1 ? 'memory' : 'memories'} to searchable (still retrievable via memory_search).`,
+            }
+          : {}),
+        ...(saved.duplicate ? { duplicate: true } : {}),
+        ...(controlAction ? { controlActionId: controlAction.id } : {}),
+      };
+    }
+    return memory.proposeDirect(botId, parsed, sourceRefs);
+  }
+
+  if (name === FORGET_MEMORY_SPEC.name) {
+    if (
+      !memory ||
+      execution.run.request.trigger !== 'bot_message' ||
+      (runPolicy && !canAccessBotMemory(runPolicy, botId))
+    ) {
+      throw new HostError('TOOL_NOT_AVAILABLE', { toolName: name });
+    }
+    const parsed = parseToolArguments(name, forgetMemorySchema, input, FORGET_MEMORY_SPEC.inputSchema);
+    const existing = memory.get(botId, parsed.memoryId);
+    if (!ctx.directApplyAllowed && !ctx.trustedAutoApprove) {
+      await approve(
+        execution,
+        name,
+        {
+          memoryId: existing.id,
+          text: existing.text.slice(0, 240),
+          ...(parsed.reason ? { reason: parsed.reason } : {}),
+        },
+        undefined,
+        {
+          destinationOverride: 'BOT Memory',
+          riskLevel: 'low',
+        },
+      );
+    }
+    intent();
+    const revoked = memory.revokeEffective(botId, existing.id);
+    if (execution.prepared.metadata) {
+      execution.prepared.metadata.memoryEpoch = memory.snapshot(botId).epoch;
+    }
+    const controlAction =
+      ctx.directApplyAllowed && !revoked.alreadyDisabled
+        ? controlActions?.record({
+            runId: execution.run.id,
+            botId,
+            sessionId:
+              typeof execution.run.request.target.sessionId === 'string'
+                ? execution.run.request.target.sessionId
+                : undefined,
+            kind: 'forget_memory',
+            targetId: existing.id,
+            targetName: existing.text.slice(0, 60),
+            summary: `Disabled memory "${existing.text.slice(0, 60)}"`,
+            beforeSnapshot: { enabled: existing.enabled },
+            afterVersion: revoked.version,
+          })
+        : undefined;
+    return {
+      ...revoked,
+      ...(controlAction ? { controlActionId: controlAction.id, directApplied: true } : {}),
+    };
+  }
+
+  if (name === SESSION_HISTORY_READ_SPEC.name) {
+    if (!bots) throw new HostError('TOOL_NOT_AVAILABLE', { toolName: name });
+    const parsed = parseToolArguments(name, sessionHistoryReadSchema, input, SESSION_HISTORY_READ_SPEC.inputSchema);
+    intent();
+    return bots().readSessionHistory(botId, parsed.sessionId, {
+      aroundMessageId: parsed.aroundMessageId,
+      offset: parsed.offset,
+      limit: parsed.limit,
+      principalPolicy: runPolicy,
+    });
+  }
+
+  if (!bots) throw new HostError('TOOL_NOT_AVAILABLE', { toolName: name });
+  const parsed = parseToolArguments(name, sessionHistorySearchSchema, input, SESSION_HISTORY_SEARCH_SPEC.inputSchema);
+  const excludeSessionId = parsed.excludeCurrentSession === true ? execution.run.request.target.sessionId : undefined;
+  intent();
+  return bots().searchSessionHistory(botId, parsed.query, {
+    sessionId: parsed.sessionId,
+    excludeSessionId,
+    after: parsed.after,
+    limit: parsed.limit,
+    principalPolicy: runPolicy,
+  });
+}

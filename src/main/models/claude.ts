@@ -376,8 +376,9 @@ export function createClaude(processes: ChildProcesses, root?: string, localHome
         };
         const bridge = input.tools.length ? await createControlledToolBridge(dir, bridgedInput) : undefined;
         const terminalMcpTools = bridge
-          ? ['schedule_report_no_update', 'flow_report_no_update', 'proactive_stay_silent']
-              .map((toolName) => bridge.exposedNameFor(toolName))
+          ? input.tools
+              .filter((tool) => tool.terminalHint === true)
+              .map((tool) => bridge.exposedNameFor(tool.name))
               .filter((exposedName): exposedName is string => Boolean(exposedName))
               .map((exposedName) => `mcp__tidehand__${exposedName}`)
           : [];

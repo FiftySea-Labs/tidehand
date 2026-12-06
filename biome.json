@@ -152,6 +152,26 @@
           }
         }
       }
+    },
+    {
+      "includes": ["src/main/tools/**/*.ts", "!src/main/tools/**/*.test.ts"],
+      "linter": {
+        "rules": {
+          "style": {
+            "noRestrictedImports": {
+              "level": "error",
+              "options": {
+                "patterns": [
+                  {
+                    "group": ["../models/*", "../models", "../desktop/*", "../desktop", "../core/*", "../core"],
+                    "message": "Tool runtime modules (src/main/tools/) must stay decoupled from model/harness adapters, desktop shell, and core composition roots."
+                  }
+                ]
+              }
+            }
+          }
+        }
+      }
     }
   ],
   "assist": {

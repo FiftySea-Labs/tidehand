@@ -94,7 +94,8 @@ const SPILL_ELIGIBLE_TOOLS = new Set([
   'docs_read_sheet',
 ]);
 
-function isSpillEligibleTool(toolName: string): boolean {
+function isSpillEligibleTool(toolName: string, spillEligible?: boolean): boolean {
+  if (typeof spillEligible === 'boolean') return spillEligible;
   return SPILL_ELIGIBLE_TOOLS.has(toolName) || toolName.startsWith('mcp_');
 }
 
@@ -141,8 +142,8 @@ function serializeForSpill(result: unknown): string {
 export function createToolResultCache() {
   const byRun = new Map<string, Map<string, CachedToolResult>>();
 
-  function spillIfNeeded(runId: string, toolName: string, result: unknown): unknown {
-    if (!isSpillEligibleTool(toolName)) return result;
+  function spillIfNeeded(runId: string, toolName: string, result: unknown, spillEligible?: boolean): unknown {
+    if (!isSpillEligibleTool(toolName, spillEligible)) return result;
     if (result === null || result === undefined) return result;
     let serialized: string;
     try {

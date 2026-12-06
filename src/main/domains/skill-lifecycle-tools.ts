@@ -164,7 +164,8 @@ export const bindSkillSchema = z.strictObject({
       kind: z.enum(['bot', 'flow']),
       id: z.string().trim().min(1).max(200),
     })
-    .describe('Target BOT or Flow to bind or unbind.'),
+    .optional()
+    .describe('Target BOT or Flow to bind or unbind (omit to target the current BOT).'),
   bound: z.boolean().describe('true to bind the skill to the target; false to unbind.'),
   required: z.boolean().optional().describe('Optional required flag when binding (default false).'),
 });
@@ -1068,7 +1069,9 @@ export async function executeSkillLifecycleTool(deps: ExecuteSkillLifecycleDeps)
   // bind_skill (cross-executor: any active BOT or Flow, including system:* & ws:*)
   // -------------------------------------------------------------------------
   const parsed = parseToolArguments(name, bindSkillSchema, input, BIND_SKILL_SPEC.inputSchema);
-  const targetRef: ObjectRef = { kind: parsed.target.kind, id: parsed.target.id };
+  const targetRef: ObjectRef = parsed.target
+    ? { kind: parsed.target.kind, id: parsed.target.id }
+    : { kind: 'bot', id: callerBotId };
   const targetRow = checkExecutor(store, targetRef) as Item & { name?: string };
   const targetName = typeof targetRow.name === 'string' ? targetRow.name : targetRef.id;
   const skill = skills.resolveSkillTarget(parsed.skillId, targetRef);
@@ -1106,8 +1109,7 @@ export async function executeSkillLifecycleTool(deps: ExecuteSkillLifecycleDeps)
     }
     const latestSkill = skills.resolveSkillTarget(parsed.skillId, targetRef);
     if (
-      !latestSkill ||
-      latestSkill.status !== 'ready' ||
+      latestSkill?.status !== 'ready' ||
       !latestSkill.enabled ||
       (!isVirtualSkill && latestSkill.version !== skill.version)
     ) {

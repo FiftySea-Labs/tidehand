@@ -1,10 +1,10 @@
 import type { Data, ExecutorPermissionPolicy, Item, ObjectRef, Run, Store } from '../../shared/host';
 import { resolveRunBrowserProfile } from '../browser/profiles';
 import { isShellAllowed } from '../domains/shell-tool';
-import { isExternalGroupChannel, isTrustedOwnerBypass } from '../domains/trusted-policy';
+import { isExternalGroupChannel, isNonOwnerRun, isTrustedOwnerBypass } from '../domains/trusted-policy';
 import { resolveExecutorWorkspace } from '../domains/workspace-tools';
 import { COMPUTER_USE_GRANT_NAME } from '../integrations/computer-use';
-import { canAccessBotMemory, isOwnerPolicy, type PrincipalAclPolicy } from '../remote/acl';
+import { canAccessBotMemory, type PrincipalAclPolicy } from '../remote/acl';
 import { evaluateCapabilities, type CapabilitySnapshot, type ComputerUseRuntimeProbe } from './registry';
 
 const COMPUTER_USE_OPTOUTS_TABLE = 'computer_use_optouts';
@@ -117,8 +117,7 @@ function probeComputerUse(store: Store, run: Run, computer: RunCapabilityProbes[
  */
 export function evaluateRunCapabilities(params: EvaluateRunCapabilitiesParams): CapabilitySnapshot {
   const { store, run, principalPolicy, probes } = params;
-  const isNonOwnerChannel = run.request.origin?.kind === 'channel' && run.request.origin?.isOwner !== true;
-  const nonOwner = Boolean((principalPolicy && !isOwnerPolicy(principalPolicy)) || isNonOwnerChannel);
+  const nonOwner = isNonOwnerRun(run, principalPolicy);
   const isGroupChannel = isExternalGroupChannel(run);
   const isNativeGroupChat =
     run.request.trigger === 'group_message' ||

@@ -23,15 +23,6 @@ import {
 import type { createMcp, McpServerRecord } from './mcp';
 import type { createSkills } from './skills';
 
-type GrantRecord = Item & {
-  version: number;
-  executor: ObjectRef;
-  toolName: string;
-  ruleId?: string;
-  purpose?: string;
-  revoked?: boolean;
-};
-
 type SkillRow = Item & {
   version: number;
   name: string;
@@ -169,12 +160,12 @@ export function buildSkillsDiscovery(store: Store, botId: string, skills?: Retur
     effective: 'next_turn',
     settingsPath: 'settings/skills',
     available: Boolean(skills),
-    note: 'Built-in system Skills and enabled local Skills are active for all BOTs by default unless explicitly opted out. Use create_skill({ sourcePath }) with F10 confirmation to install a local Skill folder or ZIP, unbind/set_enabled(false) to disable, or open_settings_link(page="skills") for marketplace/GitHub installs.',
+    note: 'Built-in system Skills and enabled local Skills are active for all BOTs by default unless explicitly opted out. Use bind_skill({ skillId, bound: true|false }) to bind/unbind a Skill on this BOT or another executor, app_settings_update(section="skills", patch={ action: "set_enabled", ... }) for global enablement, create_skill({ sourcePath }) to install a local Skill folder or ZIP, or open_settings_link(page="skills") for marketplace/GitHub installs.',
     allowed: {
-      skillId: 'existing Skill ID (or system:<slug> for per-BOT opt-out)',
-      action: ['bind', 'unbind', 'set_enabled'],
+      skillId: 'existing user Skill ID',
+      action: ['set_enabled'],
       enabled: 'boolean (required for set_enabled, user Skills only)',
-      required: 'boolean (optional for bind, default false)',
+      perExecutorBindingTool: 'bind_skill({ skillId, bound, target? })',
     },
     systemSkills: sysRows.map((row) => {
       const optedOut = Array.isArray(row.optOuts)
@@ -595,7 +586,6 @@ export async function executeMcpSettingsUpdate(params: ExecuteCapabilitySettings
 
 export async function executeSkillSettingsUpdate(params: ExecuteCapabilitySettingsParams): Promise<Data> {
   const {
-    store,
     skills,
     runId,
     botId,
@@ -705,94 +695,18 @@ export async function executeSkillSettingsUpdate(params: ExecuteCapabilitySettin
   }
 
   if (rawAction === 'bind' || rawAction === 'unbind') {
-    const isBind = rawAction === 'bind';
-    const required = patch.required === true;
-    if (isBind && !skill.enabled) {
-      throw new HostError('SKILL_DISABLED', {
-        skillId: skill.id,
-        skillName: skill.name,
-        reason: 'Enable this Skill before binding it to the current BOT.',
-      });
-    }
-    if (!trustedAutoApprove && (isBind || !directApplyAllowed)) {
-      await approve(
-        'app_settings_update',
-        {
-          section: 'skills',
-          action: isBind ? 'bind_skill' : 'unbind_skill',
-          skillId: skill.id,
-          skillName: skill.name,
-        },
-        {
-          destinationOverride: `Skill · ${skill.name}`,
-          riskLevel: isBind ? 'medium' : 'low',
-          approvalType: 'settings_action',
-        },
-      );
-    }
-    intent();
-    if (isBind) {
-      skills.handlers['skills.bind']({
-        skillId: skill.id,
-        executor: { kind: 'bot', id: botId },
-        required,
-      });
-      const controlAction = recordControlAction?.({
-        runId,
-        botId,
-        sessionId,
-        kind: 'skill_settings_update',
-        targetId: skill.id,
-        targetName: skill.name,
-        summary: `Bound skill "${skill.name}" to current BOT`,
-        settingsPath: 'settings/skills',
-        beforeSnapshot: { operation: 'bind', botId, required },
-        afterVersion: skill.version,
-      });
-      return {
-        ok: true,
-        section: 'skills',
-        action: 'bind',
-        skillId: skill.id,
-        skillName: skill.name,
-        effective: 'next_turn',
-        settingsPath: 'settings/skills',
-        ...(controlAction ? { controlActionId: controlAction.id } : {}),
-      };
-    }
-
-    const existingBinding = store.get<Item & { required?: boolean }>('capability_refs', `${skill.id}:bot:${botId}`);
-    skills.handlers['skills.unbind']({
-      skillId: skill.id,
-      executor: { kind: 'bot', id: botId },
+    throw new HostError('INVALID_FIELD', {
+      field: 'patch.action',
+      value: rawAction,
+      reason:
+        'Per-executor skill binding/unbinding has been converged into bind_skill. Call bind_skill({ skillId, bound: true|false }) (omit target for the current BOT) instead.',
+      next: `Call bind_skill({ skillId: "${skill.id}", bound: ${rawAction === 'bind' ? 'true' : 'false'} }) to update this BOT's skill binding.`,
     });
-    const controlAction = recordControlAction?.({
-      runId,
-      botId,
-      sessionId,
-      kind: 'skill_settings_update',
-      targetId: skill.id,
-      targetName: skill.name,
-      summary: `Unbound skill "${skill.name}" from current BOT`,
-      settingsPath: 'settings/skills',
-      beforeSnapshot: { operation: 'unbind', botId, required: existingBinding?.required === true },
-      afterVersion: skill.version,
-    });
-    return {
-      ok: true,
-      section: 'skills',
-      action: 'unbind',
-      skillId: skill.id,
-      skillName: skill.name,
-      effective: 'next_turn',
-      settingsPath: 'settings/skills',
-      ...(controlAction ? { controlActionId: controlAction.id, directApplied: directApplyAllowed } : {}),
-    };
   }
 
   throw new HostError('INVALID_FIELD', {
     field: 'patch.action',
-    reason: 'Expected one of: bind, unbind, set_enabled.',
+    reason: 'Expected: set_enabled (use bind_skill for per-executor bind/unbind).',
   });
 }
 
