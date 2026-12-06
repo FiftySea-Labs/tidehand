@@ -3,13 +3,13 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import type { Data, Execution, Models } from '../../shared/host';
+import { HostError, type Data, type Execution, type Models } from '../../shared/host';
 import {
   buildExecutorInspectorRoutePath,
   isValidExecutorInspectorRoutePath,
   parseExecutorInspectorRoutePath,
 } from '../../shared/settings-places';
-import { formatToolErrorPayload } from '../../shared/tool-errors';
+import { formatToolErrorPayload, formatToolErrorText } from '../../shared/tool-errors';
 import { createDomains } from '../domains';
 import { TOOL_CALL_NAME } from '../domains/tool-registry';
 import { evaluateNativeToolDecision, resolveExecutionProfile } from '../models/execution-profile';
@@ -23,6 +23,7 @@ import {
 } from './context-assembler';
 import { searchControlCatalog } from './control-search';
 import { detectDesktopInputShellBypass } from './desktop-input-guard';
+import { evaluateRunCapabilities } from './evaluate-run';
 import { CAPABILITY_SPECS, evaluateCapabilities, type CapabilityEvaluationContext } from './registry';
 
 function baseCapabilityCtx(overrides?: Partial<CapabilityEvaluationContext>): CapabilityEvaluationContext {
@@ -190,7 +191,11 @@ test('searchControlCatalog ranks English and Chinese queries and distinguishes o
 
 test('desktop-input-guard blocks shell GUI bypasses when Computer Use is disabled and allows benign commands', () => {
   assert.ok(detectDesktopInputShellBypass(`osascript -e 'tell application "System Events" to keystroke "hi"'`));
+  assert.ok(detectDesktopInputShellBypass(`osascript -l JavaScript -e 'Application("System Events").keystroke("x")'`));
   assert.ok(detectDesktopInputShellBypass('cliclick c:100,200'));
+  assert.ok(detectDesktopInputShellBypass('/opt/homebrew/bin/cliclick c:100,200'));
+  assert.ok(detectDesktopInputShellBypass('"/opt/homebrew/bin/cliclick" c:100,200'));
+  assert.ok(detectDesktopInputShellBypass('./cua-driver click 10 20'));
   assert.ok(detectDesktopInputShellBypass('xdotool mousemove 50 50 click 1'));
   assert.ok(detectDesktopInputShellBypass('python3 -c "import pyautogui; pyautogui.click()"'));
   assert.equal(detectDesktopInputShellBypass('git status && pnpm test'), undefined);
@@ -368,8 +373,12 @@ test('End-to-end Phase 1: app_capabilities 4 scopes, dual-scope open_settings_li
       const attemptId = execution.attempt({ model: 'mock' });
       const textInput = String(execution.run.request.input?.text ?? '');
       if (textInput.includes('trigger-approval')) {
-        // Trigger a non-high-risk shell approval under ask mode.
-        await execution.callTool(attemptId, 'sh-1', 'run_shell', { command: 'echo hello-trusted' });
+        // Trigger a cross-platform low-risk workspace write approval under ask mode
+        // (unlike run_shell which escalates to unsandboxed high-risk on Linux CI).
+        await execution.callTool(attemptId, 'wr-1', 'write_file', {
+          path: 'trusted-auto-settle.txt',
+          content: 'hello-trusted',
+        });
         return { text: 'approved-and-done' };
       }
 
@@ -528,12 +537,171 @@ test('End-to-end Phase 1: app_capabilities 4 scopes, dual-scope open_settings_li
       permissionPolicy: 'trusted',
     });
 
-    const settledApprovalRun = await runtime.runs.wait(pendingNormalRunId);
+    // Wait with bounded timeout so regressions fail fast instead of hanging CI.
+    const settledApprovalRun = await Promise.race([
+      runtime.runs.wait(pendingNormalRunId),
+      new Promise<never>((_, reject) =>
+        setTimeout(() => reject(new Error('Timed out waiting for trusted-upgrade auto-settle')), 10_000),
+      ),
+    ]);
     assert.equal(
       settledApprovalRun.status,
       'succeeded',
       'Expected pending non-high-risk approval to auto-settle on trusted upgrade',
     );
+  } finally {
+    await runtime.shutdown();
+    await domains.close();
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('CR regressions: trusted upgrade preserves external writes/handoffs, CUA probe reads driver.status, and error text keeps structured guidance up to 1200 chars', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'tidehand-p1-cr-'));
+  const wsDir = join(dir, 'ws');
+  const outsideFile = join(dir, 'outside-secret.txt');
+  mkdirSync(wsDir, { recursive: true });
+  writeFileSync(outsideFile, 'before', 'utf8');
+
+  const store = openWorkspace(dir);
+  const runtime = createRuntime(store);
+  const domains = createDomains(store, runtime.runs, undefined, undefined, { root: dir });
+
+  const models: Models = {
+    handlers: {},
+    async execute(execution: Execution) {
+      execution.attempt({ model: 'mock' });
+      const textInput = String(execution.run.request.input?.text ?? '');
+      if (textInput === 'ext-write') {
+        await execution.ask('approval', {
+          type: 'object_action',
+          riskLevel: 'medium',
+          reason: 'EXTERNAL_FILE_WRITE_REVIEW',
+          external: true,
+        });
+        return { text: 'ext-done' };
+      }
+      if (textInput === 'browser-handoff') {
+        await execution.ask('approval', {
+          type: 'browser_handoff',
+          reason: 'BROWSER_HANDOFF_REQUEST',
+        });
+        return { text: 'bh-done' };
+      }
+      if (textInput === 'model-handoff') {
+        await execution.ask('approval', {
+          type: 'model_handoff',
+          riskLevel: 'low',
+        });
+        return { text: 'mh-done' };
+      }
+      return { text: 'ok' };
+    },
+  };
+  runtime.configure(domains, models);
+  runtime.resume();
+
+  try {
+    const bot = domains.handlers['bots.save']({
+      name: 'SafetyBot',
+      role: 'Verifies trusted upgrade safety.',
+      workspacePath: wsDir,
+      permissionPolicy: 'ask',
+    }) as { id: string; version: number; name: string; role: string };
+
+    // 1. Real CUA probe reads driver.status (not nonexistent driver.state) so installed-but-missing-TCC reports missing_os_permission.
+    const snap = evaluateRunCapabilities({
+      store,
+      run: {
+        id: 'run-cua-probe',
+        status: 'running',
+        lastSeq: 0,
+        text: '',
+        createdAt: Date.now(),
+        request: {
+          requestId: 'req-cua-probe',
+          trigger: 'bot_message',
+          executor: { kind: 'bot', id: bot.id },
+          target: { sessionId: 'sess-cua' },
+          input: {},
+        },
+      },
+      probes: {
+        computer: {
+          isEnabled: () => true,
+          isReady: () => false,
+          handlers: {
+            'computer.settings': () => ({
+              enabled: true,
+              platform: 'darwin',
+              driver: { status: 'installed' },
+              permissions: { screenRecording: 'denied', accessibility: 'denied' },
+            }),
+          },
+        },
+      },
+    });
+    assert.equal(snap.byId.computer_use.status, 'missing_os_permission');
+    assert.deepEqual(snap.byId.computer_use.missingOsPermissions, ['accessibility', 'screenRecording']);
+
+    // 2. Trusted upgrade MUST NOT auto-settle external write, browser_handoff, or model_handoff approvals.
+    const runsToHold: string[] = [];
+    for (const kind of ['ext-write', 'browser-handoff', 'model-handoff']) {
+      const sent = domains.handlers['conversations.send']({
+        botId: bot.id,
+        requestId: `req-${kind}`,
+        text: kind,
+      }) as { runId: string };
+      runsToHold.push(sent.runId);
+    }
+    const deadline = Date.now() + 5000;
+    while (Date.now() < deadline) {
+      if (runsToHold.every((id) => runtime.runs.get(id)?.status === 'waiting_approval')) break;
+      await new Promise((r) => setTimeout(r, 25));
+    }
+    assert.ok(runsToHold.every((id) => runtime.runs.get(id)?.status === 'waiting_approval'));
+
+    const freshBot = domains.handlers['bots.get']({ botId: bot.id }) as {
+      id: string;
+      version: number;
+      name: string;
+      role: string;
+    };
+    domains.handlers['bots.save']({
+      id: freshBot.id,
+      expectedVersion: freshBot.version,
+      name: freshBot.name,
+      role: freshBot.role,
+      permissionPolicy: 'trusted',
+    });
+
+    // Give any rogue settlement a tick, then verify all 3 remain strictly waiting_approval.
+    await new Promise((r) => setTimeout(r, 60));
+    for (const id of runsToHold) {
+      assert.equal(
+        runtime.runs.get(id)?.status,
+        'waiting_approval',
+        `Run ${id} must NOT be auto-settled on trusted upgrade`,
+      );
+    }
+
+    // 3. Serialized tool error keeps structured Fail-Guided fields within the 1200-char budget.
+    const serialized = formatToolErrorText(
+      new HostError('TOOL_PERMISSION_REQUIRED', {
+        reason: 'External skill install requires confirmation or owner action.',
+        currentState: { permissionPolicy: 'workspace_auto', workspaceBound: true },
+        requiredState: 'trusted_or_f10_confirmation',
+        suggestedLink: { scope: 'executor_inspector', section: 'permissions' },
+        next: 'Explain the required permission and call open_settings_link({ scope: "executor_inspector", section: "permissions" }).',
+      }),
+    );
+    const parsed = JSON.parse(serialized) as Record<string, unknown>;
+    assert.ok(serialized.length <= 1200);
+    assert.ok(parsed.currentState);
+    assert.ok(parsed.requiredState);
+    assert.ok(parsed.reason);
+    assert.ok(parsed.suggestedLink);
   } finally {
     await runtime.shutdown();
     await domains.close();

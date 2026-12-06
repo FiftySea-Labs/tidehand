@@ -139,7 +139,13 @@ export function AppliedActionList(props: {
     if (cond.kind === 'capability_ready') {
       if (cond.capabilityId === 'computer_use') {
         const cua = computerSettings.data();
-        return Boolean(cua?.enabled && cua.driver?.status !== 'not_installed');
+        if (!cua?.enabled || cua.driver?.status !== 'running') return false;
+        if (cua.platform === 'darwin') {
+          return (
+            cua.permissions?.accessibility === 'granted' && cua.permissions?.screenRecording === 'granted'
+          );
+        }
+        return true;
       }
       if (cond.capabilityId === 'browser') {
         return Boolean(browserSettings.data()?.enabled);

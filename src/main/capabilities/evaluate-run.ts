@@ -85,10 +85,16 @@ function probeComputerUse(store: Store, run: Run, computer: RunCapabilityProbes[
 
   const enabled = computer.isEnabled();
   const running = computer.isReady();
+  const driverStatus =
+    typeof driver?.status === 'string'
+      ? driver.status
+      : typeof driver?.state === 'string'
+        ? driver.state
+        : undefined;
   const installed =
     typeof driver?.installed === 'boolean'
       ? driver.installed
-      : running || (typeof driver?.state === 'string' && driver.state !== 'not_installed');
+      : running || Boolean(driverStatus && driverStatus !== 'not_installed' && driverStatus !== 'downloading');
 
   return {
     enabled,

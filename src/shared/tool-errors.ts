@@ -32,7 +32,7 @@ export type ToolErrorPayload = {
   suggestedLink?: SuggestedCapabilityLink;
 };
 
-const MAX_SERIALIZED_ERROR_CHARS = 800;
+const MAX_SERIALIZED_ERROR_CHARS = 1200;
 const MAX_STEP_DETAIL_CHARS = 240;
 
 // Patterns that could carry secrets, credentials, or auth headers if ever embedded in error text.
@@ -363,7 +363,7 @@ export function formatToolErrorPayload(error: unknown, fallbackCode = 'MODEL_TOO
 
 /**
  * Serializes a sanitized tool error payload into a bounded JSON string
- * (<= 800 characters, always valid JSON) suitable for Codex/MCP text responses.
+ * (<= 1200 characters, always valid JSON) suitable for Codex/MCP text responses.
  */
 export function formatToolErrorText(error: unknown, fallbackCode = 'MODEL_TOOL_DENIED'): string {
   const payload = formatToolErrorPayload(error, fallbackCode);
@@ -374,6 +374,9 @@ export function formatToolErrorText(error: unknown, fallbackCode = 'MODEL_TOOL_D
     error: payload.error,
     ...(payload.field ? { field: payload.field } : {}),
     ...(payload.stepId ? { stepId: payload.stepId } : {}),
+    ...(payload.reason ? { reason: payload.reason.slice(0, 160) } : {}),
+    ...(payload.currentState ? { currentState: payload.currentState } : {}),
+    ...(payload.requiredState ? { requiredState: payload.requiredState } : {}),
     ...(payload.next ? { next: payload.next } : {}),
     ...(payload.suggestedLink ? { suggestedLink: payload.suggestedLink } : {}),
     message: payload.message.slice(0, 320),

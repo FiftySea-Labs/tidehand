@@ -1181,13 +1181,6 @@ export async function executeSettingsTool(deps: ExecuteSettingsToolDeps): Promis
         watchCondition = { kind: 'shell_enabled', executorKind, executorId };
       } else if (parsed.section === 'workspace') {
         watchCondition = { kind: 'workspace_bound', executorKind, executorId };
-      } else if (parsed.section === 'capabilities') {
-        watchCondition = {
-          kind: 'capability_ready',
-          capabilityId: 'capabilities',
-          executorKind,
-          executorId,
-        };
       }
 
       intent();
@@ -1237,14 +1230,8 @@ export async function executeSettingsTool(deps: ExecuteSettingsToolDeps): Promis
     let watchCondition: Data | undefined;
     if (parsed.target === 'local.computerUse') {
       watchCondition = { kind: 'capability_ready', capabilityId: 'computer_use', executorKind, executorId };
-    } else if (parsed.target === 'permissions.sshTools') {
-      watchCondition = { kind: 'capability_ready', capabilityId: 'ssh', executorKind, executorId };
     } else if (place.id === 'browser') {
       watchCondition = { kind: 'capability_ready', capabilityId: 'browser', executorKind, executorId };
-    } else if (place.id === 'skills') {
-      watchCondition = { kind: 'capability_ready', capabilityId: 'skills', executorKind, executorId };
-    } else if (place.id === 'mcp') {
-      watchCondition = { kind: 'capability_ready', capabilityId: 'mcp', executorKind, executorId };
     }
 
     intent();

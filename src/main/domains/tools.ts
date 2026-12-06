@@ -1888,14 +1888,20 @@ export function createTools(
       mcpServerStamps[serverId] = mcpServerSecurityStamp(run, serverId, trackedToolsByServer.get(serverId) ?? []);
     }
     const deferredToolNames = deferredSpecs.map((spec) => spec.name);
-    const computerUseEnabledForRun =
+    const isReadOnlyProactive = run.request.trigger === 'proactive' && run.request.origin?.readOnlyOnly === true;
+    const runtimeComputerReady =
       allowHostMcpAndCua &&
+      !isReadOnlyProactive &&
       Boolean(
         computer?.isReady() &&
           (run.request.executor.kind === 'bot'
             ? !isComputerUseOptedOut(run.request.executor)
             : used.has(COMPUTER_USE_GRANT_NAME)),
       );
+    const computerUseEnabledForRun =
+      typeof prepared.metadata?.computerUseEnabled === 'boolean'
+        ? prepared.metadata.computerUseEnabled && runtimeComputerReady
+        : runtimeComputerReady;
     prepared.metadata = {
       ...prepared.metadata,
       ...authMeta,
@@ -2781,7 +2787,9 @@ export function createTools(
         extras?.vault,
         {
           computerUseEnabled:
+            execution.prepared.metadata?.computerUseEnabled === true &&
             allowHostMcpAndCua &&
+            !(execution.run.request.trigger === 'proactive' && execution.run.request.origin?.readOnlyOnly === true) &&
             Boolean(
               computer?.isReady() &&
                 (execution.run.request.executor.kind === 'bot'
