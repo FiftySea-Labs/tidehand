@@ -86,11 +86,7 @@ function probeComputerUse(store: Store, run: Run, computer: RunCapabilityProbes[
   const enabled = computer.isEnabled();
   const running = computer.isReady();
   const driverStatus =
-    typeof driver?.status === 'string'
-      ? driver.status
-      : typeof driver?.state === 'string'
-        ? driver.state
-        : undefined;
+    typeof driver?.status === 'string' ? driver.status : typeof driver?.state === 'string' ? driver.state : undefined;
   const installed =
     typeof driver?.installed === 'boolean'
       ? driver.installed
@@ -145,6 +141,7 @@ export function evaluateRunCapabilities(params: EvaluateRunCapabilitiesParams): 
 
   const browserEnabled = Boolean(probes?.browser?.isEnabled());
   const browserProfileAvailable = Boolean(browserEnabled && resolveRunBrowserProfile(store, run, nonOwner));
+  const computerUse = probeComputerUse(store, run, probes?.computer);
 
   return evaluateCapabilities({
     executorKind: run.request.executor.kind,
@@ -166,8 +163,8 @@ export function evaluateRunCapabilities(params: EvaluateRunCapabilitiesParams): 
     allowHostMcpAndCua,
     browserEnabled,
     browserProfileAvailable,
-    computerUse: probeComputerUse(store, run, probes?.computer),
+    computerUse,
     engineeringCapabilities: probes?.getEngineeringCapabilities?.(),
-    platform: process.platform,
+    platform: computerUse.platform,
   });
 }

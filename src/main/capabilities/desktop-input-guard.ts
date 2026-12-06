@@ -9,8 +9,7 @@ export interface DesktopInputBypassMatch {
 const OSASCRIPT_GUI_RE =
   /\bosascript\b[\s\S]*?(?:\bSystem\s+Events\b|\bkeystroke\b|\bkey\s+code\b|\bclick\s+(?:at|menu|button|checkbox|radio|UI\s+element)\b|\bUI\s+elements?\b|\bperform\s+action\b|\bCGEvent\b|\bAXUIElement\b)/i;
 
-const DIRECT_GUI_CLI_RE =
-  /(?:^|[\s;|&`("'/\\])(?:cliclick|xdotool|ydotool|wtype|cua-driver)(?=$|[\s;|&`)"'])/i;
+const DIRECT_GUI_CLI_RE = /(?:^|[\s;|&`("'/\\])(?:cliclick|xdotool|ydotool|wtype|cua-driver)(?=$|[\s;|&`)"'])/i;
 
 const INLINE_GUI_API_RE =
   /\b(?:CGEventCreateKeyboardEvent|CGEventCreateMouseEvent|CGEventPost|Quartz\.CoreGraphics|pyautogui|pynput\.(?:mouse|keyboard))\b/i;

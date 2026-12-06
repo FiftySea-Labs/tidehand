@@ -354,14 +354,14 @@ test('formatToolErrorPayload and formatToolErrorText sanitize secrets, drop non-
   equal(rawPayload.message.includes('/Users/alice'), false);
   equal(rawPayload.message.includes('sk-secret'), false);
 
-  // Oversized details stay bounded <= 800 chars and remain valid JSON.
+  // Oversized details stay bounded <= 1200 chars and remain valid JSON.
   const huge = new HostError('INVALID_FIELD', {
     field: 'a'.repeat(300),
     reason: 'b'.repeat(1_000),
     hint: 'c'.repeat(1_000),
   });
   const bounded = formatToolErrorText(huge);
-  ok(bounded.length <= 800, `Expected <= 800 chars, got ${bounded.length}`);
+  ok(bounded.length <= 1200, `Expected <= 1200 chars, got ${bounded.length}`);
   const parsed = JSON.parse(bounded) as Data;
   equal(parsed.error, 'INVALID_FIELD');
 

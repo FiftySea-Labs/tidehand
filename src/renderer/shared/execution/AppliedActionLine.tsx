@@ -141,9 +141,7 @@ export function AppliedActionList(props: {
         const cua = computerSettings.data();
         if (!cua?.enabled || cua.driver?.status !== 'running') return false;
         if (cua.platform === 'darwin') {
-          return (
-            cua.permissions?.accessibility === 'granted' && cua.permissions?.screenRecording === 'granted'
-          );
+          return cua.permissions?.accessibility === 'granted' && cua.permissions?.screenRecording === 'granted';
         }
         return true;
       }

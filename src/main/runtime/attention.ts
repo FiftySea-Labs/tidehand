@@ -361,8 +361,7 @@ export function createAttention(store: Store, getRun: (id: string) => Run | unde
         if (run.request.trigger !== 'bot_message') continue;
         // Never auto-settle group or non-owner runs.
         const isGroupChannel = run.request.origin?.kind === 'channel' && run.request.origin?.chatType === 'group';
-        const isNativeGroupChat =
-          run.request.origin?.isGroupChat === true || Boolean(run.request.target.groupChatId);
+        const isNativeGroupChat = run.request.origin?.isGroupChat === true || Boolean(run.request.target.groupChatId);
         const isNonOwnerChannel = run.request.origin?.kind === 'channel' && run.request.origin?.isOwner !== true;
         const principalId =
           typeof run.request.origin?.principalId === 'string' && run.request.origin.principalId.trim()
@@ -377,7 +376,11 @@ export function createAttention(store: Store, getRun: (id: string) => Run | unde
         const approvalKind =
           typeof d.type === 'string' ? d.type : typeof d.approvalType === 'string' ? d.approvalType : undefined;
         const reasonCode =
-          typeof d.reason === 'string' ? d.reason : typeof d.sensitiveReason === 'string' ? d.sensitiveReason : undefined;
+          typeof d.reason === 'string'
+            ? d.reason
+            : typeof d.sensitiveReason === 'string'
+              ? d.sensitiveReason
+              : undefined;
         if (approvalKind && NON_BYPASSABLE_APPROVAL_TYPES.has(approvalKind)) continue;
         if (reasonCode && NON_BYPASSABLE_REASONS.has(reasonCode)) continue;
         try {
