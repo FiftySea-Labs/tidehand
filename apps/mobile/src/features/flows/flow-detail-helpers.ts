@@ -1,0 +1,138 @@
+import type { FlowEdge, FlowGraphOp, FlowStepExecutionState, FlowStepKindShared } from '@tidehand/remote-protocol';
+import { tMobile, type MobileLanguage } from '../../i18n';
+import type { MobileFlowRunRecord, MobileFlowStepSummary } from './flowStore';
+
+export type RunFilter = 'all' | 'active' | 'attention';
+
+export const STEP_KIND_CHOICES: readonly FlowStepKindShared[] = [
+  'instruction',
+  'object_call',
+  'tool',
+  'condition',
+  'approval',
+  'flow_call',
+];
+
+export function formatRunStatusLabel(status: string, language: MobileLanguage): string {
+  const key = status.toLowerCase();
+  if (key === 'succeeded' || key === 'completed' || key === 'done') return tMobile(language, 'domain.status.succeeded');
+  if (key === 'failed' || key === 'error') return tMobile(language, 'domain.status.failed');
+  if (key === 'running' || key === 'preparing') return tMobile(language, 'domain.status.running');
+  if (key === 'queued' || key === 'pending') return tMobile(language, 'domain.status.queued');
+  if (key === 'cancelled' || key === 'canceled') return tMobile(language, 'domain.status.cancelled');
+  if (key === 'waiting_approval' || key === 'waiting_input') return tMobile(language, 'mobile.flows.approval2');
+  return status;
+}
+
+export function formatTriggerLabel(trigger: string | undefined, language: MobileLanguage): string {
+  if (trigger === 'schedule' || trigger === 'schedule_trial') return tMobile(language, 'mobile.flows.triggerScheduled');
+  if (trigger === 'object_call') return tMobile(language, 'mobile.flows.triggerBotCall');
+  return tMobile(language, 'mobile.flows.triggerManual');
+}
+
+export function formatDuration(startedAt?: number, endedAt?: number, now = Date.now()): string {
+  if (!startedAt) return '';
+  const seconds = Math.max(1, Math.round(((endedAt ?? now) - startedAt) / 1000));
+  if (seconds < 60) return `${seconds}s`;
+  return `${Math.floor(seconds / 60)}m ${seconds % 60}s`;
+}
+
+export function summarizeInput(input: Record<string, unknown> | undefined): string {
+  if (!input) return '';
+  return Object.entries(input)
+    .filter(
+      ([key, value]) =>
+        value !== undefined && value !== null && value !== '' && !/token|password|secret|key|credential/i.test(key),
+    )
+    .slice(0, 2)
+    .map(([key, value]) => `${key}: ${typeof value === 'string' ? value : JSON.stringify(value)}`)
+    .join(' · ')
+    .slice(0, 56);
+}
+
+export function stepKindLabel(kind: FlowStepKindShared, lang: MobileLanguage): string {
+  switch (kind) {
+    case 'object_call':
+      return tMobile(lang, 'domain.nav.bot');
+    case 'flow_call':
+      return tMobile(lang, 'mobile.flows.subFlow2');
+    case 'tool':
+      return tMobile(lang, 'mobile.flows.tool');
+    case 'condition':
+      return tMobile(lang, 'mobile.flows.condition');
+    case 'approval':
+      return tMobile(lang, 'mobile.flows.approval3');
+    default:
+      return tMobile(lang, 'mobile.flows.step5');
+  }
+}
+
+export function filterFlowRuns(runs: readonly MobileFlowRunRecord[], runFilter: RunFilter): MobileFlowRunRecord[] {
+  return runs.filter((run) => {
+    if (runFilter === 'active') {
+      return ['running', 'queued', 'preparing', 'waiting_approval', 'waiting_input'].includes(run.status);
+    }
+    if (runFilter === 'attention') {
+      return ['failed', 'error', 'partial', 'interrupted', 'cancelled', 'waiting_approval', 'waiting_input'].includes(
+        run.status,
+      );
+    }
+    return true;
+  });
+}
+
+export function resolveLatestFlowStepResults(
+  isLiveActive: boolean,
+  liveStepResults: Record<string, FlowStepExecutionState> | undefined,
+  history: readonly MobileFlowRunRecord[],
+): Record<string, FlowStepExecutionState> | undefined {
+  if (isLiveActive && liveStepResults && typeof liveStepResults === 'object') {
+    return liveStepResults;
+  }
+  const first = history[0]?.result?.stepResults;
+  if (first && typeof first === 'object' && !Array.isArray(first)) {
+    return first as Record<string, FlowStepExecutionState>;
+  }
+  return undefined;
+}
+
+export function buildAddStepGraphOps(params: {
+  steps?: readonly MobileFlowStepSummary[];
+  edges?: readonly FlowEdge[];
+  kind: FlowStepKindShared;
+  language: MobileLanguage;
+}): FlowGraphOp[] {
+  const steps = params.steps ?? [];
+  const edges = params.edges ?? [];
+  const stepNum = steps.length + 1;
+  const lastStep = steps[steps.length - 1];
+  const isDualBranchSource = lastStep?.kind === 'condition' || lastStep?.kind === 'approval';
+  let branch: 'yes' | 'no' | undefined;
+  let shouldConnect = Boolean(lastStep);
+  if (lastStep && isDualBranchSource) {
+    const existingOut = edges.filter((e) => e.from === lastStep.id);
+    const hasYes = existingOut.some((e) => e.branch === 'yes') || Boolean(lastStep.onTrueStepId);
+    const hasNo = existingOut.some((e) => e.branch === 'no') || Boolean(lastStep.onFalseStepId);
+    if (!hasYes) branch = 'yes';
+    else if (!hasNo) branch = 'no';
+    else shouldConnect = false;
+  }
+  return [
+    {
+      op: 'add',
+      ref: 'new_step',
+      kind: params.kind,
+      title: `${stepKindLabel(params.kind, params.language)} ${stepNum}`,
+      instruction: tMobile(params.language, 'mobile.flows.describeWhatThisStepShould'),
+      required: true,
+      ...(params.kind === 'condition' ? { conditionExpr: 'score >= 80' } : {}),
+      ...(params.kind === 'approval'
+        ? { approvalPrompt: tMobile(params.language, 'mobile.flows.approvalPrompt') }
+        : {}),
+    },
+    ...(shouldConnect && lastStep
+      ? [{ op: 'connect' as const, from: lastStep.id, to: 'new_step', ...(branch ? { branch } : {}) }]
+      : []),
+    { op: 'tidy' },
+  ];
+}
