@@ -1,5 +1,17 @@
-import { HostError, type Data, type Item, type ModelSelection, type Run, type Store } from '../../../shared/host';
+import {
+  HostError,
+  type Data,
+  type ExecutorPermissionPolicy,
+  type Item,
+  type ModelSelection,
+  type PromptMessage,
+  type Run,
+  type Store,
+} from '../../../shared/host';
+import { evaluateCapabilities } from '../../capabilities/registry';
+import { assembleBotSystemContext } from '../../context/assemblers';
 import type { MemorySnapshot } from '../../context/memory-helpers';
+import { appendSystemBlocks, promptBlock } from '../../context/segments';
 import { removeSessionWorkspaceDocSnapshots } from '../../context/workspace-instructions-snapshot';
 import { CacheExpiryCompactionScheduler } from '../cache-expiry-compaction';
 import { terminal } from '../common';
@@ -14,9 +26,13 @@ import {
   inspectSessionContext,
   latestCompaction,
   persistCompaction,
+  readWorkspaceInstructions,
   selectEligibleCompactionMessages,
   type CompactionSummarizer,
+  type WarmCompactionPrefix,
 } from '../context';
+import { memorySnapshotId } from '../memory-prompt';
+import type { MemorySessionSnapshot } from '../memory-model';
 import type { Bot, Message, Session } from './types';
 
 export interface BotAutoCompactionDeps {
@@ -186,6 +202,70 @@ export function createBotAutoCompactor(deps: BotAutoCompactionDeps) {
         const targetMaxSeq = eligible[eligible.length - 1]!.seq;
         const eligibleIds = eligible.map((m) => m.id);
 
+        let warmPrefix: WarmCompactionPrefix | undefined;
+        if (options?.preExpiry) {
+          const policy: ExecutorPermissionPolicy = bot.permissionPolicy ?? 'workspace_auto';
+          const workspaceBound = Boolean(bot.workspacePath);
+          const compactionKey = latest?.id ?? 'root';
+          const frozenSnapshot = deps.store.get<MemorySessionSnapshot>(
+            'memory_session_snapshots',
+            memorySnapshotId('bot_chat', bot.id, session.id, compactionKey, 'm1p1'),
+          );
+          const capSnap = evaluateCapabilities({
+            executorKind: 'bot',
+            executorId: bot.id,
+            trigger: 'bot_message',
+            permissionPolicy: policy,
+            trustedEffective: policy === 'trusted',
+            planMode: session.planMode === true,
+            nonOwner: false,
+            isGroupChannel: false,
+            isNativeGroupChat: false,
+            isReadOnlyHeartbeat: false,
+            workspaceBound,
+            hasWorkspaceRead: workspaceBound,
+            hasWorkspaceWrite: workspaceBound,
+            hasRunOutputDir: false,
+            allowShell: bot.allowShell === true,
+            memoryAllowed: true,
+            allowHostMcpAndCua: true,
+            browserEnabled: true,
+            browserProfileAvailable: bot.browserProfile?.mode !== 'disabled',
+          });
+          let segments = assembleBotSystemContext({
+            botName: bot.name,
+            botRole: bot.role,
+            trigger: 'bot_message',
+            planMode: session.planMode === true,
+            snapshot: capSnap,
+            workspacePath: bot.workspacePath,
+            workspaceDoc: readWorkspaceInstructions(bot.workspacePath),
+            runtimeEnvLines: [],
+            frozenMemoryBlock: frozenSnapshot?.renderedBlock,
+            memoryAllowed: true,
+            searchableMemoryCount: remembered.searchableCount ?? 0,
+          }).segments;
+          if (latest?.summary) {
+            segments = appendSystemBlocks(segments, 'context', [
+              promptBlock(
+                'bot:compaction_summary',
+                'compaction_summary',
+                `Compacted summary of earlier conversation in this session:\n${latest.summary}`,
+              ),
+            ]);
+          }
+          const warmMessages: PromptMessage[] = eligible
+            .filter((m) => m.role === 'user' || m.role === 'assistant')
+            .map((m) => ({ role: m.role, content: m.text }));
+          if (warmMessages.length > 0) {
+            warmPrefix = {
+              systemSegments: segments,
+              messages: warmMessages,
+              promptCacheKey: `th_${session.id.slice(0, 32)}`,
+            };
+          }
+        }
+
         let summaryOverride: string | undefined;
         const summarizer = deps.getCompactionSummarizer?.();
         if (summarizer) {
@@ -193,8 +273,11 @@ export function createBotAutoCompactor(deps: BotAutoCompactionDeps) {
             summaryOverride = await summarizer({
               botId: bot.id,
               botName: bot.name,
+              sessionId: session.id,
               selection: selectionUsed,
               messages: eligible,
+              preExpiry: options?.preExpiry,
+              warmPrefix,
             });
           } catch {
             summaryOverride = undefined;

@@ -2,7 +2,7 @@ import type { Data, ExecutorPermissionPolicy, Item, ObjectRef, Run, Store } from
 import { resolveRunBrowserProfile } from '../browser/profiles';
 import { isShellAllowed } from '../domains/shell-tool';
 import { isExternalGroupChannel, isNonOwnerRun, isTrustedOwnerBypass } from '../domains/trusted-policy';
-import { resolveExecutorWorkspace } from '../domains/workspace-tools';
+import { hasWorkspaceReadAccess, resolveExecutorWorkspace } from '../domains/workspace-tools';
 import { COMPUTER_USE_GRANT_NAME } from '../integrations/computer-use';
 import { canAccessBotMemory, type PrincipalAclPolicy } from '../remote/acl';
 import { evaluateCapabilities, type CapabilitySnapshot, type ComputerUseRuntimeProbe } from './registry';
@@ -98,7 +98,8 @@ function probeComputerUse(store: Store, run: Run, computer: RunCapabilityProbes[
     running,
     optedOutForExecutor,
     hasExplicitFlowGrant,
-    platform: typeof view?.platform === 'string' ? (view.platform as NodeJS.Platform) : process.platform,
+    platform:
+      typeof view?.platform === 'string' ? (view.platform as NodeJS.Platform) : running ? 'darwin' : process.platform,
     ...(perms
       ? {
           permissions: {
@@ -154,7 +155,7 @@ export function evaluateRunCapabilities(params: EvaluateRunCapabilitiesParams): 
     isNativeGroupChat,
     isReadOnlyHeartbeat,
     workspaceBound: Boolean(ws.workspacePath),
-    hasWorkspaceRead: Boolean(ws.workspacePath || (params.runDirectoryPaths && params.runDirectoryPaths.length > 0)),
+    hasWorkspaceRead: hasWorkspaceReadAccess(run, ws, false, params.runDirectoryPaths ?? [], [], principalPolicy),
     hasWorkspaceWrite: ws.allowWorkspaceWrite && !isReadOnlyHeartbeat,
     hasRunOutputDir: Boolean(params.runOutputDir),
     allowShell,

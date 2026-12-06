@@ -88,6 +88,7 @@ const MAX_BACKFILL_ENTRIES = 64;
 const BACKFILL_TTL_MS = 5 * 60_000;
 const DESCRIBE_TOOL_NAME = 'tidehand_describe_tool';
 const RUN_TOOL_NAME = 'tidehand_run_tool';
+const CANONICAL_DISCOVERY_NAMES = new Set(['tool_search', 'tool_describe', 'tool_call']);
 
 type ExposedToolSpec = { name: string; description: string; inputSchema: Data };
 type DeferredToolSpec = { name: string; originalName: string; description: string; inputSchema: Data };
@@ -153,7 +154,7 @@ function toolDeclarationBytes(tool: ExposedToolSpec): number {
 function projectToolsWithinBudget(
   tools: Array<{ exposedName: string; original: ToolDefinition }>,
   options: AcpMcpBridgeOptions = {},
-): { eager: ExposedToolSpec[]; deferred: DeferredToolSpec[] } {
+): { eager: ExposedToolSpec[]; deferred: DeferredToolSpec[]; usesCanonicalDiscovery: boolean } {
   const { maxEagerBytes, maxEagerTools } = options;
   const specs = tools.map(({ exposedName, original }) => {
     const rawDescription = original.description || original.name;
@@ -174,7 +175,48 @@ function projectToolsWithinBudget(
   const withinBytes = !maxEagerBytes || totalBytes <= maxEagerBytes;
   const withinCount = !maxEagerTools || specs.length <= maxEagerTools;
   if (withinBytes && withinCount) {
-    return { eager: specs.map((item) => item.spec), deferred: [] };
+    return { eager: specs.map((item) => item.spec), deferred: [], usesCanonicalDiscovery: false };
+  }
+
+  const canonicalDescribe = specs.find((item) => item.original.name === 'tool_describe');
+  const canonicalCall = specs.find((item) => item.original.name === 'tool_call');
+  const usesCanonicalDiscovery = Boolean(canonicalDescribe && canonicalCall);
+
+  if (usesCanonicalDiscovery) {
+    const reserved = specs.filter((item) => CANONICAL_DISCOVERY_NAMES.has(item.original.name));
+    const others = specs.filter((item) => !CANONICAL_DISCOVERY_NAMES.has(item.original.name));
+    const reservedSpecs = reserved.map((item) => ({ ...item.spec }));
+    const reservedBytes = reservedSpecs.reduce((sum, s) => sum + toolDeclarationBytes(s), 0);
+    let remainingBytes = maxEagerBytes ? maxEagerBytes - reservedBytes : Number.POSITIVE_INFINITY;
+    const eagerSlotLimit = maxEagerTools ? Math.max(0, maxEagerTools - reservedSpecs.length) : Number.POSITIVE_INFINITY;
+    const eager: ExposedToolSpec[] = [];
+    const deferred: DeferredToolSpec[] = [];
+    for (const item of others) {
+      const size = toolDeclarationBytes(item.spec);
+      if (eager.length < eagerSlotLimit && size <= remainingBytes) {
+        eager.push(item.spec);
+        if (Number.isFinite(remainingBytes)) remainingBytes -= size;
+      } else {
+        deferred.push({
+          name: item.exposedName,
+          originalName: item.original.name,
+          description: item.spec.description,
+          inputSchema: item.spec.inputSchema,
+        });
+      }
+    }
+    if (deferred.length > 0) {
+      const describeEntry = reservedSpecs.find((s) => s.name === canonicalDescribe!.exposedName);
+      if (describeEntry) {
+        const indexSummary = deferred
+          .slice(0, 80)
+          .map((item) => `${item.originalName}`)
+          .join(', ');
+        const more = deferred.length > 80 ? ` (+${deferred.length - 80} more)` : '';
+        describeEntry.description = `${describeEntry.description} Bridge-overflow tools (${deferred.length}): ${indexSummary}${more}.`;
+      }
+    }
+    return { eager: [...eager, ...reservedSpecs], deferred, usesCanonicalDiscovery: true };
   }
 
   const describeTool: ExposedToolSpec = {
@@ -234,7 +276,7 @@ function projectToolsWithinBudget(
     describeTool.description = `Inspect schema of deferred TideHand tools (${deferred.length} available: ${indexSummary}${more}).`;
     eager.push(describeTool, runTool);
   }
-  return { eager, deferred };
+  return { eager, deferred, usesCanonicalDiscovery: false };
 }
 
 function bearerAuthorized(header: string | undefined, expectedToken: string): boolean {
@@ -283,6 +325,7 @@ export async function createAcpToolBridge(
   let deferred: DeferredToolSpec[] = [];
   let deferredByExposed = new Map<string, DeferredToolSpec>();
   let deferredByOriginal = new Map<string, DeferredToolSpec>();
+  let usesCanonicalDiscovery = false;
   let lastListedAt: number | undefined;
   let cachedScriptPath: string | undefined;
   const backfillBucket: McpBackfillEntry[] = [];
@@ -305,10 +348,11 @@ export async function createAcpToolBridge(
     const projected = projectToolsWithinBudget(mappings, options);
     eager = projected.eager;
     deferred = projected.deferred;
+    usesCanonicalDiscovery = projected.usesCanonicalDiscovery;
     deferredByExposed = new Map(deferred.map((item) => [item.name, item]));
     deferredByOriginal = new Map(deferred.map((item) => [item.originalName, item]));
     exposedNames = new Set(exposedToOriginal.keys());
-    if (deferred.length > 0) {
+    if (deferred.length > 0 && !usesCanonicalDiscovery) {
       exposedNames.add(DESCRIBE_TOOL_NAME);
       exposedNames.add(RUN_TOOL_NAME);
     }
@@ -387,6 +431,42 @@ export async function createAcpToolBridge(
     if (method === 'tools/call') {
       let targetName = str(params.name);
       let targetArgs = record(params.arguments);
+
+      const canonicalDescribeExposed = usesCanonicalDiscovery ? originalToExposed.get('tool_describe') : undefined;
+      const canonicalCallExposed = usesCanonicalDiscovery ? originalToExposed.get('tool_call') : undefined;
+
+      if (canonicalDescribeExposed && targetName === canonicalDescribeExposed) {
+        const requested = str(targetArgs.name)?.trim() ?? '';
+        const entry = resolveDeferred(requested);
+        if (entry) {
+          return {
+            jsonrpc: '2.0',
+            id,
+            result: {
+              content: [
+                {
+                  type: 'text',
+                  text: JSON.stringify({
+                    name: entry.originalName,
+                    exposedName: entry.name,
+                    description: entry.description,
+                    inputSchema: entry.inputSchema,
+                  }),
+                },
+              ],
+            },
+          };
+        }
+      }
+
+      if (canonicalCallExposed && targetName === canonicalCallExposed) {
+        const requested = str(targetArgs.name)?.trim() ?? '';
+        const entry = resolveDeferred(requested);
+        if (entry) {
+          targetName = entry.name;
+          targetArgs = record(targetArgs.arguments);
+        }
+      }
 
       if (targetName === DESCRIBE_TOOL_NAME) {
         const requested = str(targetArgs.name)?.trim() ?? '';

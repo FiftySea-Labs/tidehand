@@ -152,6 +152,25 @@ const STEP_LABEL_REGISTRY = new Map<string, ToolStepLabelFormatter>([
   ['archive_bot', () => 'Archive BOT'],
   ['manage_bot_group', () => 'Manage BOT group'],
   [
+    'search_skill_registry',
+    (input) => {
+      const q = typeof input.query === 'string' && input.query.trim() ? input.query.trim().slice(0, 40) : '';
+      return q ? `Search skills: ${q}` : 'Search skill registry';
+    },
+  ],
+  [
+    'install_skill',
+    (input) => {
+      const label =
+        typeof input.name === 'string' && input.name.trim()
+          ? input.name.trim().slice(0, 50)
+          : typeof input.source === 'string' && input.source.trim()
+            ? input.source.trim().slice(0, 50)
+            : '';
+      return label ? `Install skill ${label}` : 'Install remote skill';
+    },
+  ],
+  [
     'create_skill',
     (input) => {
       const label =

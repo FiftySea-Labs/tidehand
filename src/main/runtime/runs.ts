@@ -30,12 +30,8 @@ import { PlanContinuationTracker } from './plan-continuation';
 
 const runLog = createLogger('runtime:runs');
 
-export const terminal = (status: RunStatus) =>
-  status === 'succeeded' ||
-  status === 'partial' ||
-  status === 'failed' ||
-  status === 'cancelled' ||
-  status === 'interrupted';
+const TERMINAL_RUN_STATUSES = new Set<RunStatus>(['succeeded', 'partial', 'failed', 'cancelled', 'interrupted']);
+export const terminal = (status: RunStatus) => TERMINAL_RUN_STATUSES.has(status);
 
 type Attempt = Item & {
   runId: string;
@@ -770,9 +766,10 @@ export function createRuntime(store: WorkspaceStore, now = Date.now, parallelism
           publish();
         },
         stageGeneratedImage: domains.stageRunAttachment
-          ? (params) => domains.stageRunAttachment!(get(run.id) ?? run, params)
+          ? (p) => domains.stageRunAttachment!(get(run.id) ?? run, p)
           : undefined,
         ask,
+        approveNativeTool: domains.approveNativeTool ? (d) => domains.approveNativeTool!(execution, d) : undefined,
         callTool(attemptId, callId, name, input) {
           if (signal.aborted || paused || ending) throw new HostError('EXECUTION_CANCELLED');
           validateRule(run.request, run.id);

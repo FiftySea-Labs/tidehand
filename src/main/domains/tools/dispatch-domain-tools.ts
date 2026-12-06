@@ -70,6 +70,7 @@ import {
   SKILL_LIFECYCLE_TOOL_NAMES,
   UPDATE_SKILL_SPEC,
 } from '../skill-lifecycle-tools';
+import { executeSkillRemoteTool, SKILL_REMOTE_TOOL_NAMES } from '../skill-remote-tools';
 import { isSystemSkillId } from '../system-skills';
 import { isVaultExecutorAllowed } from '../vault';
 import { WAIT_TOOL_NAMES } from '../waits';
@@ -333,6 +334,34 @@ export async function dispatchDomainBuiltinTool(deps: DomainToolDispatchDeps): P
       onSessionBoundary: extras.onSessionBoundary,
       recordControlAction: extras.controlActions ? (entry) => extras.controlActions!.record(entry) : undefined,
     });
+    return { handled: true, result };
+  }
+
+  // Controlled remote Skill registry search & install tools
+  if (SKILL_REMOTE_TOOL_NAMES.has(name)) {
+    const result = await executeSkillRemoteTool({
+      execution,
+      name,
+      input,
+      intent,
+      nonOwnerRun,
+      directApplyAllowed: ctx.directApplyAllowed,
+      trustedAutoApprove: ctx.trustedAutoApprove,
+      skills: extras?.skills,
+      approve: async (toolName, previewPayload, options) => {
+        await approve(execution, toolName, previewPayload, undefined, options);
+      },
+      recordControlAction: extras?.controlActions ? (entry) => extras.controlActions!.record(entry) : undefined,
+    });
+    if (result.updatedSelf === true && extras?.skills) {
+      const executor = execution.run.request.executor;
+      execution.prepared.metadata = {
+        ...execution.prepared.metadata,
+        skillBindingDigest: extras.skills.computeSkillBindingDigest(executor, execution.prepared),
+        requiredSkillDigest: extras.skills.computeRequiredSkillDigest(executor, execution.prepared),
+        ...buildAuthorizationMetadata(execution.run),
+      };
+    }
     return { handled: true, result };
   }
 

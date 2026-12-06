@@ -292,8 +292,145 @@ export function createApprovalService(deps: ApprovalServiceDeps) {
     enforceLive(execution);
   }
 
+  /**
+   * Unified approval entry point for native CLI harness tools (Claude Code / Codex)
+   * so native approvals share session pre-authorization, persistent approval rules,
+   * unattended fail-closed telemetry, and rich attention card presentation with
+   * TideHand-controlled tools.
+   */
+  async function approveNativeTool(execution: Execution, details: Data): Promise<Data> {
+    const rawToolName =
+      typeof details.toolName === 'string' && details.toolName.trim()
+        ? details.toolName.trim()
+        : typeof details.tool === 'string' && details.tool.trim()
+          ? details.tool.trim()
+          : 'native_tool';
+    const rawReason = typeof details.reason === 'string' ? details.reason : undefined;
+    const isDestructive =
+      details.destructive === true ||
+      details.riskLevel === 'high' ||
+      (rawReason !== undefined && HIGH_RISK_SENSITIVE_REASONS.has(rawReason));
+    const isGroupChannel = isExternalGroupChannel(execution.run);
+    const isRemoteOrigin =
+      execution.run.request.origin?.kind === 'remote' || execution.run.request.origin?.kind === 'remote_mobile';
+    const runPolicy = resolveRunPolicy(execution.run);
+    const nonOwner = isNonOwnerRun(execution.run, runPolicy);
+    const bucketKey = sessionBucketKey(execution.run);
+    const scopeKey =
+      typeof details.sessionScopeKey === 'string' && details.sessionScopeKey.trim()
+        ? details.sessionScopeKey.trim()
+        : `native:${rawToolName}`;
+    const scopeLabel =
+      typeof details.sessionScopeLabel === 'string' && details.sessionScopeLabel.trim()
+        ? details.sessionScopeLabel.trim()
+        : `Native tool: ${rawToolName}`;
+    const sessionApprovalEligible = Boolean(!isDestructive && !nonOwner && !isGroupChannel);
+
+    if (sessionApprovalEligible) {
+      if (sessionApprovals.get(bucketKey)?.has(scopeKey)) {
+        enforceLive(execution);
+        return { decision: 'allow', fromSessionApproval: true };
+      }
+      if (approvalRules?.matches(execution.run.request.executor, scopeKey)) {
+        enforceLive(execution);
+        return { decision: 'allow', fromApprovalRule: true };
+      }
+    }
+
+    const riskLevel: 'low' | 'medium' | 'high' =
+      details.riskLevel === 'low' || details.riskLevel === 'medium' || details.riskLevel === 'high'
+        ? details.riskLevel
+        : isDestructive || isGroupChannel
+          ? 'high'
+          : 'medium';
+    const ruleEligible = Boolean(sessionApprovalEligible && riskLevel !== 'high' && !isRemoteOrigin);
+
+    if (isUnattendedFailClosedRun(execution.run)) {
+      const effectiveReason = rawReason ?? (isGroupChannel ? 'GROUP_CHAT_MUTATION_APPROVAL' : 'TOOL_APPROVAL_REQUIRED');
+      recordRunUnattendedBlock(store, execution.run.id, {
+        toolName: rawToolName,
+        reason: effectiveReason,
+        riskLevel,
+        blockedAt: Date.now(),
+      });
+      return { decision: 'deny', unattended: true, reason: effectiveReason };
+    }
+
+    const executorBot =
+      execution.run.request.executor.kind === 'bot'
+        ? store.get<Item & { name?: string }>('bots', execution.run.request.executor.id)
+        : undefined;
+    const executorFlow =
+      execution.run.request.executor.kind === 'flow'
+        ? store.get<Item & { name?: string; definition?: { name?: string } }>(
+            'flows',
+            execution.run.request.executor.id,
+          )
+        : undefined;
+    const flowName =
+      typeof executorFlow?.definition?.name === 'string'
+        ? executorFlow.definition.name
+        : typeof executorFlow?.name === 'string'
+          ? executorFlow.name
+          : undefined;
+    const rawInput =
+      details.input && typeof details.input === 'object' && !Array.isArray(details.input)
+        ? (details.input as Data)
+        : details;
+    const baseDetails: Data = {
+      ...details,
+      type: typeof details.type === 'string' ? details.type : 'native_tool',
+      toolName: rawToolName,
+      toolLabel: typeof details.toolLabel === 'string' ? details.toolLabel : rawToolName,
+      executor: execution.run.request.executor,
+      ...(executorBot?.name ? { botId: executorBot.id, botName: executorBot.name } : {}),
+      ...(executorFlow ? { flowId: executorFlow.id, ...(flowName ? { flowName } : {}) } : {}),
+      riskLevel,
+      ...(isGroupChannel ? { approvalRoute: 'owner_dm_only' } : {}),
+      ...(sessionApprovalEligible
+        ? {
+            sessionApprovalEligible: true,
+            sessionScopeKey: scopeKey,
+            sessionScopeLabel: scopeLabel,
+          }
+        : {}),
+      ...(ruleEligible ? { ruleApprovalEligible: true } : {}),
+      ...(isDestructive ? { destructive: true } : {}),
+      reason: rawReason ?? (isGroupChannel ? 'GROUP_CHAT_MUTATION_APPROVAL' : 'TOOL_APPROVAL_REQUIRED'),
+    };
+    const presented = buildAttentionPresentation(baseDetails, 'approval', {
+      executor: execution.run.request.executor,
+      executorName: executorBot?.name ?? flowName,
+      rawInput,
+      sessionScopeKey: sessionApprovalEligible ? scopeKey : undefined,
+    });
+    const response = await execution.ask('approval', {
+      ...baseDetails,
+      presentation: presented.presentation,
+      ...(presented.fullRawArguments && presented.presentation.technical.truncated
+        ? { __fullRawArguments: presented.fullRawArguments }
+        : {}),
+    });
+    if (response.decision === 'allow' && sessionApprovalEligible) {
+      if (response.rememberForSession === true) {
+        rememberSessionApproval(bucketKey, scopeKey, scopeLabel);
+      }
+      if (ruleEligible && response.rememberRule === true && approvalRules) {
+        approvalRules.save({
+          executor: execution.run.request.executor,
+          scopeKey,
+          scopeLabel,
+          toolName: rawToolName,
+        });
+      }
+    }
+    enforceLive(execution);
+    return response;
+  }
+
   return {
     approve,
+    approveNativeTool,
     listSessionApprovals,
     clearSessionApprovals,
   };

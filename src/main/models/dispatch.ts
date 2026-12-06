@@ -17,6 +17,7 @@ import { isUnattendedFailClosedRun } from '../domains/trusted-policy';
 import { refreshRoutingQuota } from './account-quota';
 import { createCacheCompatPort, readPromptCachePreferences } from './cache-compat';
 import type { ChatGptSiwcService } from './chatgpt-siwc';
+import { buildHandoffWorkingStateLedger } from './handoff-ledger';
 import type { OAuthService } from './oauth';
 import { clearCandidateFailure, recordCandidateFailure, reserveRoutePick, reserve } from './strategy';
 import { roleRoute } from './role-routing';
@@ -194,6 +195,13 @@ export function resolvePromptCacheKey(
   prepared: PreparedRun,
   sessionId: string | undefined,
 ): string | undefined {
+  if (
+    prepared.metadata?.warmCacheReuse === true &&
+    typeof prepared.metadata?.promptCacheKeyOverride === 'string' &&
+    prepared.metadata.promptCacheKeyOverride.trim()
+  ) {
+    return prepared.metadata.promptCacheKeyOverride.trim().slice(0, 64);
+  }
   if (sessionId) return `th_${sessionId.slice(0, 32)}`;
   if (run.request.executor.kind === 'flow') {
     const flowId = typeof prepared.metadata?.flowId === 'string' ? prepared.metadata.flowId : run.request.executor.id;
@@ -421,8 +429,15 @@ export async function dispatch(
     const system = base.filter((item) => item.role === 'system');
     const latestInput = base.findLast((item) => item.role === 'user');
     const prior = prepared.messages.filter((item) => item.role !== 'system').slice(0, -1);
-    if (!prior.length) return base;
+    const ledger = buildHandoffWorkingStateLedger(store, sessionId);
+    if (!prior.length && !ledger) return base;
     let remaining = computeHandoffCharBudget(targetContextWindow, latestInput?.content.length ?? 0);
+    const ledgerMessages: PromptMessage[] = [];
+    if (ledger && remaining > 512) {
+      const clippedLedger = ledger.slice(0, Math.min(2_000, Math.floor(remaining * 0.25)));
+      ledgerMessages.push({ role: 'user', content: clippedLedger });
+      remaining -= clippedLedger.length;
+    }
     const kept: PromptMessage[] = [];
     for (let i = prior.length - 1; i >= 0; i -= 1) {
       const msg = prior[i]!;
@@ -433,7 +448,7 @@ export async function dispatch(
       remaining -= clipped.length;
       if (remaining <= 256) break;
     }
-    return latestInput ? [...system, ...kept, latestInput] : [...system, ...kept];
+    return latestInput ? [...system, ...ledgerMessages, ...kept, latestInput] : [...system, ...ledgerMessages, ...kept];
   }
   function sequenceOf(id: unknown): number | undefined {
     if (!isOwned || typeof id !== 'string') return;
@@ -886,6 +901,9 @@ export async function dispatch(
           return execution.ask('input', details);
         },
         askApproval(details) {
+          if (execution.approveNativeTool) {
+            return execution.approveNativeTool(details);
+          }
           if (executionProfile.failClosedOnApproval) {
             return Promise.resolve({ decision: 'deny', unattended: true });
           }

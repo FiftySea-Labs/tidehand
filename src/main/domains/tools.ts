@@ -823,5 +823,12 @@ export function createTools(
     store.remove('schedule_open_item_stage', run.id);
   }
 
-  return { handlers, decorate, validatePrepared, callTool, settle };
+  return {
+    handlers,
+    decorate,
+    validatePrepared,
+    callTool,
+    approveNativeTool: approvalService.approveNativeTool,
+    settle,
+  };
 }
