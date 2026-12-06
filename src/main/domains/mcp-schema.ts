@@ -1,5 +1,5 @@
 import { HostError, type Data } from '../../shared/host';
-import { digest, object } from './common';
+import { digest, object, sortByCodeUnit } from './common';
 
 export const MAX_TOOL_SCHEMA_BYTES = 262_144; // 256 KiB per tool inputSchema
 export const MAX_TOOL_SCHEMA_DEPTH = 32;
@@ -470,4 +470,21 @@ export function validateToolArguments(value: unknown, shape: unknown): void {
       ...(hintParts.length > 0 ? { hint: hintParts.join(' ') } : {}),
     });
   }
+}
+
+export function collectSortedReadyMcpTools<
+  S extends {
+    id: string;
+    enabled: boolean;
+    status: string;
+    disabledTools?: string[];
+    tools: readonly { name: string }[];
+  },
+>(servers: readonly S[]): Array<{ server: S; tool: S['tools'][number] }> {
+  const ready = servers.filter((row) => row.enabled && row.status === 'ready');
+  return sortByCodeUnit(ready, (row) => row.id).flatMap((server) => {
+    const disabled = new Set(server.disabledTools ?? []);
+    const enabled = server.tools.filter((tool) => !disabled.has(tool.name));
+    return sortByCodeUnit(enabled, (tool) => tool.name).map((tool) => ({ server, tool }));
+  });
 }

@@ -2,6 +2,7 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
 import { delimiter, dirname, join } from 'node:path';
 import { HostError, type Data } from '../../shared/host';
+import { redactText } from '../diagnostics/redact';
 import { AcpSessionPool, executeAcpTurn } from './acp';
 import { getHarnessDescriptor } from './harness-descriptors';
 import { antigravityProfiles, ANTIGRAVITY_APP_DATA, type AntigravityProfileOptions } from './antigravity-profile';
@@ -10,6 +11,7 @@ import type { ResolveRuntime } from './runtimes/manager';
 import { buildModelProxyEnv } from './proxy-env';
 import { executablePath, processEnv, ProtocolClient, ProtocolError, workspace, type ChildProcesses } from './process';
 import {
+  isContextOverflowErrorMessage,
   isRefusedSessionMessage,
   record,
   RunError,
@@ -171,6 +173,9 @@ function classifyAntigravityError(message: string, code?: number): string {
     )
   ) {
     return 'MODEL_NOT_FOUND';
+  }
+  if (isContextOverflowErrorMessage(message)) {
+    return 'MODEL_CONTEXT_OVERFLOW';
   }
   if (isRefusedSessionMessage(message)) {
     return 'MODEL_SESSION_REFUSED';
@@ -813,6 +818,13 @@ export function createAntigravity(
             if (error instanceof RunError) return error;
             if (error instanceof ProtocolError) {
               const code = classifyAntigravityError(error.protocolMessage ?? error.message, error.protocolCode);
+              if (code === 'MODEL_CONTEXT_OVERFLOW') {
+                const detail = error.protocolMessage ?? error.message;
+                return new RunError(code, 'unexecuted', true, {
+                  reason: 'CONTEXT_LENGTH_EXCEEDED',
+                  ...(detail ? { protocolMessage: redactText(detail, { maxLength: 512 }) } : {}),
+                });
+              }
               if (code === 'MODEL_SESSION_REFUSED') {
                 return new RunError(code, 'unexecuted', true);
               }

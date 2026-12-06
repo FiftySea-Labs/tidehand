@@ -1,4 +1,9 @@
 import { HostError, type Data, type Item, type Run, type Store } from '../../../shared/host';
+import {
+  removeBotWorkspaceDocSnapshots,
+  removeSessionWorkspaceDocSnapshots,
+} from '../../context/workspace-instructions-snapshot';
+import { resetCompactionGuard } from '../compaction-guard';
 import { isDefaultBotWorkspace, rollbackCreatedBotWorkspace } from '../bot-workspace';
 import { terminal, text, version } from '../common';
 import { SCHEDULE_DIGESTS_TABLE } from './schedule-digests';
@@ -114,9 +119,12 @@ export function deleteBotCascade(deps: BotDeletionDeps, input: Data) {
     for (const sess of store.list<Session>('bot_sessions')) {
       if (sess.botId === botId) {
         removedSessionIds.add(sess.id);
+        resetCompactionGuard(store, sess.id);
+        removeSessionWorkspaceDocSnapshots(store, sess.id);
         store.remove('bot_sessions', sess.id);
       }
     }
+    removeBotWorkspaceDocSnapshots(store, botId);
     for (const table of BOT_OWNED_TABLES) {
       for (const rec of store.list<Item & { botId?: string }>(table)) {
         if (rec.botId === botId) store.remove(table, rec.id);

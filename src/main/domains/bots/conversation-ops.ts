@@ -4,11 +4,12 @@ import {
   type Data,
   type RewindCommitResult,
   type RewindPreview,
+  type Run,
   type Runs,
   type Store,
 } from '../../../shared/host';
 import { OWNER_PRINCIPAL_ID, type RemoteAclStore } from '../../remote/acl';
-import { heading, id, optionalText, text } from '../common';
+import { heading, id, optionalText, terminal, text } from '../common';
 import { invalidateCompactions, latestCompaction } from '../context';
 import type { TurnChanges } from '../turn-changes';
 import { isGenericOwnerPlaceholder, sanitizeMemberPromptDisplayName } from '../user-profile';
@@ -27,6 +28,27 @@ export interface ConversationOpsDeps {
   turnChanges?: TurnChanges;
   aclStore?: RemoteAclStore;
   getUserProfile?: () => { version: number; displayName?: string; text: string };
+}
+
+export function ensureNoActiveRunForBotSession(store: Store, sessionId: string): void {
+  const db = (store as Store & { db?: import('node:sqlite').DatabaseSync }).db;
+  if (db) {
+    const row = db
+      .prepare(
+        `SELECT 1 AS busy FROM records
+         WHERE scope = 'runs'
+           AND json_extract(body, '$.request.target.sessionId') = ?
+           AND json_extract(body, '$.status') NOT IN ('succeeded', 'partial', 'failed', 'cancelled', 'interrupted')
+         LIMIT 1`,
+      )
+      .get(sessionId) as { busy?: number } | undefined;
+    if (row?.busy) throw new HostError('CONVERSATION_BUSY');
+    return;
+  }
+  const busy = store
+    .list<Run>('runs')
+    .some((run) => run.request.target.sessionId === sessionId && !terminal.has(run.status));
+  if (busy) throw new HostError('CONVERSATION_BUSY');
 }
 
 export function formatConversationExportSlug(title: string): string {

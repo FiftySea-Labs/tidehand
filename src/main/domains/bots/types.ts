@@ -50,6 +50,7 @@ export type SessionSyncWatermark = {
   profileVersion?: number;
   lastDelegationSeq?: number;
   capabilityFingerprint?: string;
+  workspaceDocDigest?: string;
 };
 
 export type ScheduleDigestRecord = Item & {

@@ -1,8 +1,19 @@
 import type { ModelProtocol } from '../../shared/provider-presets';
 import type { ModelPrice, RouteQuota, RouteStrategy, RouteWindow } from '../../shared/model-routing';
 import { HostError } from '../../shared/host';
-import type { AttachmentMeta, Data, Execution, Item, PromptMessage, ToolDefinition, UiBlock } from '../../shared/host';
+import type {
+  AttachmentMeta,
+  Data,
+  Execution,
+  Item,
+  PromptMessage,
+  SystemSegments,
+  ToolDefinition,
+  UiBlock,
+} from '../../shared/host';
 import type { ConnectionAuthMode, ModelRuntimeKind } from '../../shared/runtime-descriptors';
+import type { AnthropicCacheTtl } from './anthropic-prompt-cache';
+import type { CacheCompatPort } from './cache-compat';
 import type { ToolExecutionProfile } from './execution-profile';
 
 export type Kind = ModelRuntimeKind;
@@ -155,9 +166,12 @@ export type RuntimeInput = {
   probe?: boolean;
   strictPermissionGate?: boolean;
   messages: PromptMessage[];
+  systemSegments?: SystemSegments;
   tools: ToolDefinition[];
   sessionMode: Execution['prepared']['sessionMode'];
   promptCacheKey?: string;
+  promptCacheTtl?: AnthropicCacheTtl;
+  cacheCompat?: CacheCompatPort;
   handle?: string;
   signal: AbortSignal;
   sent(): void;
@@ -229,7 +243,10 @@ export function failureCode(error: unknown, fallback = 'MODEL_RUNTIME_FAILED'): 
 }
 
 const REFUSED_SESSION_RE =
-  /\bsession_turn_limit_exceeded\b|\b(?:invalid|unknown|expired|missing)[ _-]?(?:session|thread)(?:[ _-]?id)?\b|\b(?:session|thread|conversation)[ _-]?(?:not[ _-]?found|expired|invalid|closed|missing)\b|\b(?:prompt is too long|context_length_exceeded|context_too_long|maximum context length)\b|\b(?:unreadable|corrupt(?:ed)?)\s+(?:session|history|thread)\b/iu;
+  /\bsession_turn_limit_exceeded\b|\b(?:invalid|unknown|expired|missing)[ _-]?(?:session|thread)(?:[ _-]?id)?\b|\b(?:session|thread|conversation)[ _-]?(?:not[ _-]?found|expired|invalid|closed|missing)\b|\b(?:unreadable|corrupt(?:ed)?)\s+(?:session|history|thread)\b/iu;
+
+const CONTEXT_OVERFLOW_RE =
+  /\b(?:context_length_exceeded|context_too_long|maximum\s+context\s+length|prompt\s+is\s+too\s+long|input\s+is\s+too\s+long|too\s+many\s+tokens|exceeds?\s+(?:the\s+)?(?:maximum\s+)?(?:context|token)\s*(?:length|limit|window)|input\s+length(?:\s+and\s+`?max_tokens`?)?\s+exceed)/iu;
 
 /**
  * Identifies upstream provider errors indicating that a persisted native session handle
@@ -237,6 +254,19 @@ const REFUSED_SESSION_RE =
  */
 export function isRefusedSessionMessage(raw?: string): boolean {
   return typeof raw === 'string' && raw.length > 0 && REFUSED_SESSION_RE.test(raw);
+}
+
+/**
+ * Identifies upstream provider error messages indicating that the request exceeded the
+ * model's context window and should trigger bounded emergency compaction / handoff recovery.
+ */
+export function isContextOverflowErrorMessage(raw?: string): boolean {
+  return (
+    typeof raw === 'string' &&
+    raw.length > 0 &&
+    (CONTEXT_OVERFLOW_RE.test(raw) ||
+      /\u4e0a\u4e0b\u6587(?:\u957f\u5ea6)?\u8d85\u51fa|\u8d85\u51fa(?:\u6700\u5927)?\u4e0a\u4e0b\u6587/u.test(raw))
+  );
 }
 
 export function validModelId(value: unknown): string {

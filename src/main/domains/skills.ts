@@ -31,7 +31,7 @@ import { resolveRuntimeFetch } from '../platform/runtime-fetch';
 import { readBoundedFile, within } from '../platform/safe-fs';
 import { isOwnerPolicy, resolveRunPrincipalId, type RemoteAclStore } from '../remote/acl';
 import { parseSkillFrontmatter } from '../skills/frontmatter';
-import { bool, digest, id, object, optionalText, text, version } from './common';
+import { bool, digest, id, object, optionalText, sortByCodeUnit, text, version } from './common';
 import type { Flows, FlowSkill } from './flows';
 import {
   defaultSharedHomeSkillsDir,
@@ -1464,15 +1464,12 @@ export function createSkills(store: Store, flows: Flows, options?: CreateSkillsO
     const snapshot = prepared?.metadata?.skillRefs;
     const raw: Array<Binding | FlowSkill> =
       executor.kind === 'flow' && Array.isArray(snapshot) ? snapshot : bindingsFor(executor);
-    return raw.filter((ref) => ref.required === true).map((ref) => ({ skillId: ref.skillId, required: true }));
+    const pins = raw.filter((ref) => ref.required === true).map((ref) => ({ skillId: ref.skillId, required: true }));
+    return sortByCodeUnit(pins, (ref) => ref.skillId);
   }
 
   function computeRequiredSkillDigest(executor: ObjectRef, prepared?: PreparedRun): string {
-    return digest(
-      requiredPinsFor(executor, prepared)
-        .map((ref) => [ref.skillId, ref.required])
-        .sort(),
-    );
+    return digest(requiredPinsFor(executor, prepared).map((ref) => [ref.skillId, ref.required]));
   }
 
   function computeSkillBindingDigest(executor: ObjectRef, prepared?: PreparedRun): string {
@@ -1684,7 +1681,7 @@ export function createSkills(store: Store, flows: Flows, options?: CreateSkillsO
     executor?: ObjectRef,
   ): { id: string; name: string; content: string; files: string[]; origin: SkillOrigin } | undefined {
     const resolved = resolveSkillForExecutor(skillId, executor);
-    if (!resolved || !resolved.enabled || resolved.status !== 'ready') return undefined;
+    if (!resolved?.enabled || resolved.status !== 'ready') return undefined;
     if (executor && isOptedOut(executor, resolved.id)) return undefined;
     return {
       id: resolved.id,

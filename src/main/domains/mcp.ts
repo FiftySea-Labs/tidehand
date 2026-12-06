@@ -14,7 +14,7 @@ import {
 } from '../../shared/host';
 import { buildModelProxyEnv } from '../models/proxy-env';
 import { redactText } from '../diagnostics/redact';
-import { bool, digest, id, object, optionalText, text, version } from './common';
+import { bool, digest, id, object, optionalText, sortByCodeUnit, text, version } from './common';
 import { HttpMcpConnection, normalizeRemoteMcpUrl, sanitizeUrlForLog, type McpTransport } from './mcp-http';
 import {
   discoverLocalCliMcpConfigs,
@@ -26,7 +26,12 @@ import {
 } from './mcp-import';
 import { createAuthorizedMcpFetch, McpOAuthManager, type AuthorizedMcpTarget } from './mcp-oauth';
 import { buildTrustedRuntimePath, probeLocalRuntimes, resolveExecutableBinary } from './mcp-runtime';
-import { normalizeToolDescription, normalizeToolInputSchema, validateToolArguments } from './mcp-schema';
+import {
+  collectSortedReadyMcpTools,
+  normalizeToolDescription,
+  normalizeToolInputSchema,
+  validateToolArguments,
+} from './mcp-schema';
 import { getRegisteredRuntimeFetch } from '../platform/runtime-fetch';
 import { StdioConnection } from './stdio';
 
@@ -347,7 +352,7 @@ async function listServerTools(
           restarted = true;
           break;
         }
-        return [...tools.values()];
+        return sortByCodeUnit([...tools.values()], (tool) => tool.name);
       }
       if (seen.has(cursor)) throw new HostError('MCP_INVALID_CURSOR');
       seen.add(cursor);
@@ -1381,14 +1386,7 @@ export function createMcp(store: Store, secrets?: DomainSecrets, track?: TrackPr
   };
 
   function listTools() {
-    return store
-      .list<McpServerRecord>(table)
-      .map(normalizeServerRow)
-      .filter((row) => row.enabled && row.status === 'ready')
-      .flatMap((server) => {
-        const disabled = new Set(server.disabledTools ?? []);
-        return server.tools.filter((tool) => !disabled.has(tool.name)).map((tool) => ({ server, tool }));
-      });
+    return collectSortedReadyMcpTools(store.list<McpServerRecord>(table).map(normalizeServerRow));
   }
 
   function find(name: string) {

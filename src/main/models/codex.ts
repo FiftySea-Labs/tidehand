@@ -9,6 +9,7 @@ import {
   type ToolDefinition,
 } from '../../shared/host';
 import { formatToolErrorText } from '../../shared/tool-errors';
+import { redactText } from '../diagnostics/redact';
 import { computeCodexTurnDelta, parseCodexCounter, type TokenCounterSnapshot } from '../usage/normalize';
 import { codexProfiles } from './codex-profile';
 import { assertCodexThreadPermissions, codexThreadPermissions } from './codex-permissions';
@@ -27,6 +28,7 @@ import {
 import { buildModelProxyEnv } from './proxy-env';
 import {
   failureCode,
+  isContextOverflowErrorMessage,
   isRefusedSessionMessage,
   record,
   RunError,
@@ -692,7 +694,14 @@ export function createCodex(
               } else {
                 const turnErr = record(record(params.turn).error);
                 const errDetail = str(turnErr.message) ?? str(turnErr.code) ?? str(record(params.turn).error);
-                if (isRefusedSessionMessage(errDetail)) {
+                if (isContextOverflowErrorMessage(errDetail)) {
+                  complete.reject(
+                    new RunError('MODEL_CONTEXT_OVERFLOW', 'unexecuted', true, {
+                      reason: 'CONTEXT_LENGTH_EXCEEDED',
+                      ...(errDetail ? { protocolMessage: redactText(errDetail, { maxLength: 512 }) } : {}),
+                    }),
+                  );
+                } else if (isRefusedSessionMessage(errDetail)) {
                   complete.reject(new RunError('MODEL_SESSION_REFUSED', 'unexecuted', true));
                 } else {
                   complete.reject(new RunError('MODEL_PROVIDER_FAILED', 'failed'));

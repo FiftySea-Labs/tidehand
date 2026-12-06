@@ -25,6 +25,8 @@ function finalizeUsage(parts: {
   outputTokens?: number;
   cacheReadTokens?: number;
   cacheWriteTokens?: number;
+  cacheWrite5mTokens?: number;
+  cacheWrite1hTokens?: number;
   reasoningTokens?: number;
   contextTokens?: number;
   totalTokens?: number;
@@ -36,6 +38,8 @@ function finalizeUsage(parts: {
     outputTokens,
     cacheReadTokens,
     cacheWriteTokens,
+    cacheWrite5mTokens,
+    cacheWrite1hTokens,
     reasoningTokens,
     contextTokens,
     reportedCostUsd,
@@ -45,6 +49,8 @@ function finalizeUsage(parts: {
     outputTokens !== undefined ||
     cacheReadTokens !== undefined ||
     cacheWriteTokens !== undefined ||
+    cacheWrite5mTokens !== undefined ||
+    cacheWrite1hTokens !== undefined ||
     reasoningTokens !== undefined ||
     parts.totalTokens !== undefined ||
     reportedCostUsd !== undefined;
@@ -64,6 +70,8 @@ function finalizeUsage(parts: {
     ...(outputTokens !== undefined ? { outputTokens } : {}),
     ...(cacheReadTokens !== undefined ? { cacheReadTokens, cachedTokens: cacheReadTokens } : {}),
     ...(cacheWriteTokens !== undefined ? { cacheWriteTokens } : {}),
+    ...(cacheWrite5mTokens !== undefined && cacheWrite5mTokens > 0 ? { cacheWrite5mTokens } : {}),
+    ...(cacheWrite1hTokens !== undefined && cacheWrite1hTokens > 0 ? { cacheWrite1hTokens } : {}),
     ...(reasoningTokens !== undefined ? { reasoningTokens } : {}),
     ...(contextTokens !== undefined ? { contextTokens } : {}),
     totalTokens,
@@ -128,6 +136,9 @@ export function normalizeAnthropicUsage(raw: unknown, reportedCostUsd?: number):
   const outputTokens = nonNegInt(obj.output_tokens) ?? nonNegInt(obj.outputTokens);
   const cacheRead = nonNegInt(obj.cache_read_input_tokens) ?? nonNegInt(obj.cacheReadInputTokens) ?? 0;
   const cacheWrite = nonNegInt(obj.cache_creation_input_tokens) ?? nonNegInt(obj.cacheCreationInputTokens) ?? 0;
+  const cacheCreation = asObj(obj.cache_creation);
+  const cacheWrite5m = nonNegInt(cacheCreation.ephemeral_5m_input_tokens) ?? nonNegInt(obj.cacheWrite5mTokens);
+  const cacheWrite1h = nonNegInt(cacheCreation.ephemeral_1h_input_tokens) ?? nonNegInt(obj.cacheWrite1hTokens);
   const reasoning = nonNegInt(obj.reasoning_tokens) ?? nonNegInt(obj.thinking_tokens) ?? 0;
   const contextTokens = inputTokens !== undefined ? inputTokens + cacheRead + cacheWrite : undefined;
   const cost = nonNegFloat(reportedCostUsd) ?? nonNegFloat(obj.total_cost_usd) ?? nonNegFloat(obj.costUSD);
@@ -137,6 +148,8 @@ export function normalizeAnthropicUsage(raw: unknown, reportedCostUsd?: number):
     outputTokens,
     cacheReadTokens: cacheRead,
     cacheWriteTokens: cacheWrite,
+    cacheWrite5mTokens: cacheWrite5m,
+    cacheWrite1hTokens: cacheWrite1h,
     reasoningTokens: reasoning,
     contextTokens,
     reportedCostUsd: cost,

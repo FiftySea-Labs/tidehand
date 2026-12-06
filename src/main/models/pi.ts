@@ -13,7 +13,15 @@ import { buildModelProxyEnv } from './proxy-env';
 import { piProxy, resolvePiToolBindings, type PiProxyErrorDetail } from './pi-proxy';
 import type { ResolveRuntime } from './runtimes/manager';
 import { piRpcArguments } from './runtimes/probe';
-import { record, RunError, str, type ListedModel, type Runtime, type RuntimeOutput } from './types';
+import {
+  isContextOverflowErrorMessage,
+  record,
+  RunError,
+  str,
+  type ListedModel,
+  type Runtime,
+  type RuntimeOutput,
+} from './types';
 
 export function bridgeSource(
   baseUrl: string,
@@ -307,9 +315,12 @@ export function createPi(
               } else if (proxy.error() || failed) {
                 const code =
                   proxy.error() ??
-                  (assistantErrorMessage && /\b(timed?\s*out|timeout|headers\s*timeout)\b/iu.test(assistantErrorMessage)
-                    ? 'MODEL_PROTOCOL_TIMEOUT'
-                    : 'MODEL_PROVIDER_FAILED');
+                  (assistantErrorMessage && isContextOverflowErrorMessage(assistantErrorMessage)
+                    ? 'MODEL_CONTEXT_OVERFLOW'
+                    : assistantErrorMessage &&
+                        /\b(timed?\s*out|timeout|headers\s*timeout)\b/iu.test(assistantErrorMessage)
+                      ? 'MODEL_PROTOCOL_TIMEOUT'
+                      : 'MODEL_PROVIDER_FAILED');
                 complete.reject(new RunError(code, 'failed', false, errorDetails));
               } else if (!proxy.started()) {
                 complete.reject(new RunError('MODEL_PROMPT_NOT_STARTED', 'unexecuted', true));

@@ -7,12 +7,15 @@ import {
   type Item,
   type PreparedRun,
   type PromptMessage,
+  type Run,
   type Store,
   type SwitchOffer,
+  type SystemSegments,
 } from '../../shared/host';
 import { routeStrategy } from '../../shared/model-routing';
 import { isUnattendedFailClosedRun } from '../domains/trusted-policy';
 import { refreshRoutingQuota } from './account-quota';
+import { createCacheCompatPort, readPromptCachePreferences } from './cache-compat';
 import type { ChatGptSiwcService } from './chatgpt-siwc';
 import type { OAuthService } from './oauth';
 import { clearCandidateFailure, recordCandidateFailure, reserveRoutePick, reserve } from './strategy';
@@ -33,11 +36,20 @@ import {
 import { credentialsFor, defaultSelection, readCrossProviderHandoffPolicy } from './settings';
 import { computeSwitchOffer } from './switch-offer';
 import { redactInlineSecrets } from '../policy/redact';
-import { applyNoUiToolsFallback } from '../domains/rich-output-prompt';
-import { filterRedundantHostTools, isNonOwnerChannelOrigin, resolveExecutionProfile } from './execution-profile';
+import { appendSystemBlocks, promptBlock, renderSystemSegments } from '../context/segments';
+import { estimateTokens } from '../context/tokens';
+import { isWorkspaceInstructionsReadByCli } from '../context/workspace-instructions-snapshot';
+import { applyNoUiToolsFallback, HARNESS_NO_UI_TOOLS_FALLBACK_NOTE } from '../domains/rich-output-prompt';
+import {
+  filterRedundantHostTools,
+  isNonOwnerChannelOrigin,
+  resolveExecutionProfile,
+  type ToolExecutionProfile,
+} from './execution-profile';
 import { hasNativeRuntimeWebSearch } from './web-search-native';
 import {
   failureCode,
+  isContextOverflowErrorMessage,
   isRefusedSessionMessage,
   RunError,
   type Connection,
@@ -98,6 +110,248 @@ function redactHandoffText(raw: string): string {
 
 function digest(value: unknown): string {
   return createHash('sha256').update(JSON.stringify(value)).digest('hex');
+}
+
+/**
+ * Ensures `RuntimeInput.systemSegments` stays strictly synchronized with the actual
+ * system message sent in `messages` (returning `undefined` whenever handoff or another
+ * rewrite replaced the primary system prompt, and appending any no-UI fallback note
+ * to the volatile tier so cacheable prefixes remain intact).
+ */
+/**
+ * Removes duplicated Layer-2 workspace instructions (`AGENTS.md` / `CLAUDE.md`) when the
+ * selected CLI runtime natively loads the same file under `nativeWorkspaceEnabled`, keeping
+ * `messages[0]` and `systemSegments` strictly synchronized while preserving full instructions
+ * on fallback to direct-API runtimes such as `pi`.
+ */
+export function applyCliWorkspaceInstructionDedupe(params: {
+  runtimeKind: Kind;
+  executionProfile?: ToolExecutionProfile;
+  prepared: PreparedRun;
+  messages: PromptMessage[];
+  systemSegments?: SystemSegments;
+}): { messages: PromptMessage[]; systemSegments?: SystemSegments } {
+  const { runtimeKind, executionProfile, prepared, messages, systemSegments } = params;
+  if (!systemSegments) return { messages, systemSegments };
+  const docMeta =
+    prepared.metadata?.workspaceDocMeta && typeof prepared.metadata.workspaceDocMeta === 'object'
+      ? (prepared.metadata.workspaceDocMeta as { fileName?: unknown; realPath?: unknown })
+      : undefined;
+  const docFileName = typeof docMeta?.fileName === 'string' ? docMeta.fileName : undefined;
+  const docRealPath = typeof docMeta?.realPath === 'string' ? docMeta.realPath : undefined;
+  const nativeWorkspaceEnabled = Boolean(executionProfile?.allowNativeFileTools && executionProfile.workspacePath);
+  if (
+    !isWorkspaceInstructionsReadByCli({
+      runtimeKind,
+      nativeWorkspaceEnabled,
+      workspacePath: executionProfile?.workspacePath,
+      docFileName,
+      docRealPath,
+    })
+  ) {
+    return { messages, systemSegments };
+  }
+  const hasDocBlock = systemSegments.context.some((block) => block.source === 'workspace_instructions');
+  if (!hasDocBlock) return { messages, systemSegments };
+  const filteredSegments: SystemSegments = {
+    ...systemSegments,
+    context: systemSegments.context.filter((block) => block.source !== 'workspace_instructions'),
+  };
+  const nextRendered = renderSystemSegments(filteredSegments);
+  const firstSystemIndex = messages.findIndex((msg) => msg.role === 'system');
+  if (firstSystemIndex === -1) return { messages, systemSegments: filteredSegments };
+  const nextMessages = messages.map((msg, idx) => (idx === firstSystemIndex ? { ...msg, content: nextRendered } : msg));
+  return { messages: nextMessages, systemSegments: filteredSegments };
+}
+
+export function resolveRuntimeSystemSegments(
+  prepared: PreparedRun,
+  messages: readonly PromptMessage[],
+): SystemSegments | undefined {
+  if (!prepared.systemSegments) return undefined;
+  const systemMessages = messages.filter((item) => item.role === 'system');
+  if (systemMessages.length !== 1) return undefined;
+  const rendered = renderSystemSegments(prepared.systemSegments);
+  const actual = systemMessages[0]!.content;
+  if (actual === rendered) return prepared.systemSegments;
+  if (actual === `${rendered}\n\n${HARNESS_NO_UI_TOOLS_FALLBACK_NOTE}`) {
+    return appendSystemBlocks(prepared.systemSegments, 'volatile', [
+      promptBlock('dispatch:no_ui_tools', 'runtime_state', HARNESS_NO_UI_TOOLS_FALLBACK_NOTE),
+    ]);
+  }
+  return undefined;
+}
+
+/**
+ * Derives an opaque, <=64-char prompt cache routing key:
+ * - Owned BOT / Group sessions reuse `th_<sessionDigest>` across turns.
+ * - Flow runs derive a deterministic key per `(flowId, definitionVersion, capabilityFingerprint)`
+ *   so DAG nodes within a run and consecutive runs share the same cacheable prefix routing affinity,
+ *   while boolean `condition` sub-prompts receive a separate key to avoid prefix collisions.
+ */
+export function resolvePromptCacheKey(
+  run: Run,
+  prepared: PreparedRun,
+  sessionId: string | undefined,
+): string | undefined {
+  if (sessionId) return `th_${sessionId.slice(0, 32)}`;
+  if (run.request.executor.kind === 'flow') {
+    const flowId = typeof prepared.metadata?.flowId === 'string' ? prepared.metadata.flowId : run.request.executor.id;
+    const defVersion =
+      typeof prepared.metadata?.definitionVersion === 'number' ? prepared.metadata.definitionVersion : 0;
+    if (prepared.metadata?.dagStepKind === 'condition') {
+      return `th_fcond_${digest([flowId, defVersion]).slice(0, 28)}`;
+    }
+    const capFp =
+      typeof prepared.metadata?.capabilityFingerprint === 'string' ? prepared.metadata.capabilityFingerprint : '';
+    return `th_flow_${digest([flowId, defVersion, capFp]).slice(0, 28)}`;
+  }
+  return undefined;
+}
+
+function stripMessageImagesToNotices(msg: PromptMessage): PromptMessage {
+  if (!msg.parts?.length) return msg;
+  const imageNotes: string[] = [];
+  for (const part of msg.parts) {
+    if (part.type === 'image') {
+      imageNotes.push(`[Image omitted during context overflow recovery (${part.name}): ${JSON.stringify(part.path)}]`);
+    }
+  }
+  if (!imageNotes.length) return msg;
+  return {
+    role: msg.role,
+    content: msg.content ? `${msg.content}\n\n${imageNotes.join('\n')}` : imageNotes.join('\n'),
+  };
+}
+
+function clipTextToTokenBudget(text: string, maxTokens: number): string {
+  const currentTokens = estimateTokens(text);
+  if (currentTokens <= maxTokens) return text;
+  if (maxTokens <= 64) {
+    const ratio = maxTokens / Math.max(1, currentTokens);
+    return text.slice(0, Math.max(32, Math.floor(text.length * ratio)));
+  }
+  // Scale char budget using this text's actual CJK-aware chars-per-token ratio so
+  // dense CJK transcripts never exceed the model's context window after emergency truncation.
+  const charsPerToken = Math.max(0.5, text.length / Math.max(1, currentTokens));
+  const maxChars = Math.max(200, Math.floor(maxTokens * charsPerToken));
+  if (text.length <= maxChars) return text;
+  const head = Math.floor(maxChars * 0.6);
+  const tail = Math.max(0, maxChars - head - 72);
+  let clipped = `${text.slice(0, head)}\n...[truncated ${text.length - head - tail} chars due to context overflow]...\n${tail > 0 ? text.slice(-tail) : ''}`;
+  if (estimateTokens(clipped) > maxTokens) {
+    const tightenRatio = (maxTokens * 0.92) / Math.max(1, estimateTokens(clipped));
+    const tightChars = Math.max(160, Math.floor(maxChars * tightenRatio));
+    const tHead = Math.floor(tightChars * 0.6);
+    const tTail = Math.max(0, tightChars - tHead - 72);
+    clipped = `${text.slice(0, tHead)}\n...[truncated ${text.length - tHead - tTail} chars due to context overflow]...\n${tTail > 0 ? text.slice(-tTail) : ''}`;
+  }
+  return clipped;
+}
+
+function estimatePromptPayloadTokens(messages: readonly PromptMessage[]): number {
+  let total = 0;
+  for (const msg of messages) {
+    total += estimateTokens(msg.content);
+    if (msg.parts?.length) {
+      for (const part of msg.parts) {
+        if (part.type === 'image') total += 4_000;
+      }
+    }
+  }
+  return total;
+}
+
+/**
+ * Builds a bounded emergency message set when an upstream model rejects a request with
+ * context-length overflow (strictly before any output or tool side effects):
+ * - Level 1: Deterministically condenses older turns into a concise digest appended to the
+ *   system prompt while keeping the latest turn intact.
+ * - Level 2: Falls back to minimal handoff messages with inline images stripped and head+tail
+ *   clipping bounded to 50% of the model context window (CJK-aware token estimation).
+ * Returns `undefined` when the prompt is already minimal and cannot be reduced meaningfully.
+ */
+export function buildEmergencyOverflowMessages(params: {
+  currentMessages: readonly PromptMessage[];
+  contextWindow?: number;
+  handoffMessages: () => PromptMessage[];
+}): { messages: PromptMessage[]; level: 1 | 2 } | undefined {
+  const originalTokens = estimatePromptPayloadTokens(params.currentMessages);
+  if (originalTokens <= 600) return undefined;
+  const windowTokens =
+    typeof params.contextWindow === 'number' && Number.isFinite(params.contextWindow) && params.contextWindow > 0
+      ? params.contextWindow
+      : 128_000;
+  const maxWindowTokens = Math.max(1_000, Math.min(60_000, Math.floor(windowTokens * 0.5)));
+  const targetTokens = Math.min(maxWindowTokens, Math.max(500, Math.floor(originalTokens * 0.55)));
+
+  const systemMsgs = params.currentMessages.filter((msg) => msg.role === 'system');
+  const turnMsgs = params.currentMessages.filter((msg) => msg.role !== 'system');
+
+  // Level 1: Multi-turn history exists -> condense older turns into a compact system digest.
+  if (turnMsgs.length >= 2) {
+    const older = turnMsgs.slice(0, -1);
+    const latestTurn = stripMessageImagesToNotices(turnMsgs[turnMsgs.length - 1]!);
+    const digestTokenBudget = Math.min(3_000, Math.max(250, Math.floor(targetTokens * 0.25)));
+    const perLineTokenCap = Math.min(120, Math.max(32, Math.floor(digestTokenBudget / Math.max(1, older.length))));
+    const lines: string[] = [];
+    let usedTokens = 0;
+    for (let i = older.length - 1; i >= 0; i -= 1) {
+      const m = older[i]!;
+      const cleaned = redactHandoffText(m.content).replace(/\s+/g, ' ').trim();
+      const snippet =
+        estimateTokens(cleaned) > perLineTokenCap ? `${clipTextToTokenBudget(cleaned, perLineTokenCap)}...` : cleaned;
+      const line = `- ${m.role}: ${snippet}`;
+      const lineTokens = estimateTokens(line);
+      if (usedTokens + lineTokens > digestTokenBudget && lines.length > 0) break;
+      lines.unshift(line);
+      usedTokens += lineTokens;
+    }
+    const digestBlock =
+      `[Emergency context summary — earlier turns were condensed after hitting the model context limit]\n` +
+      lines.join('\n');
+    const latestTokenBudget = Math.max(300, Math.floor(targetTokens * 0.45));
+    const boundedLatest: PromptMessage = {
+      role: latestTurn.role,
+      content: clipTextToTokenBudget(latestTurn.content, latestTokenBudget),
+    };
+    const baseSystem = systemMsgs.map((m) => m.content).join('\n\n');
+    const systemTokenBudget = Math.max(250, Math.floor(targetTokens * 0.3));
+    const boundedSystem = baseSystem ? clipTextToTokenBudget(baseSystem, systemTokenBudget) : '';
+    const mergedSystem = boundedSystem ? `${boundedSystem}\n\n${digestBlock}` : digestBlock;
+    const candidate: PromptMessage[] = [{ role: 'system', content: mergedSystem }, boundedLatest];
+    if (estimatePromptPayloadTokens(candidate) < originalTokens * 0.9) {
+      return { level: 1, messages: candidate };
+    }
+  }
+
+  // Level 2: Minimal handoff fallback with inline images stripped and deterministic truncation.
+  const handoff = params.handoffMessages().map(stripMessageImagesToNotices);
+  const handoffSystems = handoff.filter((m) => m.role === 'system');
+  const handoffTurns = handoff.filter((m) => m.role !== 'system');
+  const sysTokenCap = Math.max(200, Math.floor(targetTokens * 0.35));
+  const turnTokenCap = Math.max(300, Math.floor(targetTokens * 0.65));
+  const compactHandoff: PromptMessage[] = [
+    ...(handoffSystems.length
+      ? [
+          {
+            role: 'system' as const,
+            content: clipTextToTokenBudget(handoffSystems.map((m) => m.content).join('\n\n'), sysTokenCap),
+          },
+        ]
+      : []),
+    ...handoffTurns.map((m) => ({
+      role: m.role,
+      content: clipTextToTokenBudget(
+        m.content,
+        Math.max(200, Math.floor(turnTokenCap / Math.max(1, handoffTurns.length))),
+      ),
+    })),
+  ];
+  if (compactHandoff.length > 0 && estimatePromptPayloadTokens(compactHandoff) < originalTokens * 0.9) {
+    return { level: 2, messages: compactHandoff };
+  }
+  return undefined;
 }
 export async function dispatch(
   store: Store,
@@ -258,6 +512,8 @@ export async function dispatch(
   const retried = new Set<string>();
   let rotatedStaleSession = false;
   let forceFreshSession = false;
+  let overflowRecoveryAttempts = 0;
+  let emergencyOverrideMessages: PromptMessage[] | undefined;
   let lastErrorDetails: Data | undefined;
 
   const pickDiagnosticDetails = (err: unknown): Data | undefined => {
@@ -437,14 +693,35 @@ export async function dispatch(
       (changedDestination && !preserveBoundedHistory) || restrictedInitial
         ? sequenceOf(prepared.metadata?.userMessageId)
         : previous?.historyFloor;
-    const baseMessages = preserveBoundedHistory
-      ? boundedHandoffMessages(model.contextWindow)
-      : changedDestination || restrictedInitial
-        ? handoffMessages()
-        : restrictHistory
-          ? historySince(historyFloor)
-          : prepared.messages;
-    const messages = applyNoUiToolsFallback(baseMessages, prepared.tools, tools);
+    const baseMessages = emergencyOverrideMessages
+      ? emergencyOverrideMessages
+      : preserveBoundedHistory
+        ? boundedHandoffMessages(model.contextWindow)
+        : changedDestination || restrictedInitial
+          ? handoffMessages()
+          : restrictHistory
+            ? historySince(historyFloor)
+            : prepared.messages;
+    const messagesWithUiFallback = emergencyOverrideMessages
+      ? baseMessages
+      : applyNoUiToolsFallback(baseMessages, prepared.tools, tools);
+    const syncedSegments = emergencyOverrideMessages
+      ? undefined
+      : resolveRuntimeSystemSegments(prepared, messagesWithUiFallback);
+    const deduped = emergencyOverrideMessages
+      ? { messages: messagesWithUiFallback, systemSegments: undefined }
+      : applyCliWorkspaceInstructionDedupe({
+          runtimeKind: connection.kind,
+          executionProfile,
+          prepared,
+          messages: messagesWithUiFallback,
+          systemSegments: syncedSegments,
+        });
+    const messages = deduped.messages;
+    const runtimeSystemSegments = deduped.systemSegments;
+    const promptCacheKey = resolvePromptCacheKey(run, prepared, sessionId);
+    const promptCachePrefs = readPromptCachePreferences(store);
+    const cacheCompat = createCacheCompatPort(store);
     // Resolve reasoning effort in strict priority:
     // task selection -> candidate override -> route effort -> persisted session effort (cold resume cache stability) -> model default.
     const persistedEffort = wantOwned ? preferred?.effort : undefined;
@@ -552,9 +829,12 @@ export async function dispatch(
             ? () => credentialsFor(secrets, connection, oauth, { chatGptSiwc, forceRefresh: true })
             : undefined,
         messages,
+        ...(runtimeSystemSegments ? { systemSegments: runtimeSystemSegments } : {}),
         tools,
         handle: wantOwned ? preferred.handle : undefined,
-        ...(sessionId ? { promptCacheKey: `th_${sessionId.slice(0, 32)}` } : {}),
+        ...(promptCacheKey ? { promptCacheKey } : {}),
+        promptCacheTtl: promptCachePrefs.ttl,
+        cacheCompat,
         sessionMode: wantOwned ? 'resume_owned' : isOwned ? 'new_owned' : 'new_ephemeral',
         signal: effectiveSignal,
         sent() {
@@ -639,14 +919,44 @@ export async function dispatch(
         execution.phase(attemptId, 'terminal', { cancelled: true, accepted, output, effect });
         throw new HostError('EXECUTION_CANCELLED');
       }
+      const diagDetails = pickDiagnosticDetails(error);
+      const rawErrorText = [
+        error instanceof Error ? error.message : String(error ?? ''),
+        typeof diagDetails?.protocolMessage === 'string' ? diagDetails.protocolMessage : '',
+      ]
+        .filter(Boolean)
+        .join(' ');
+      const isContextOverflow = code === 'MODEL_CONTEXT_OVERFLOW' || isContextOverflowErrorMessage(rawErrorText);
+      if (isContextOverflow && overflowRecoveryAttempts === 0 && !output && !effect) {
+        const recovered = buildEmergencyOverflowMessages({
+          currentMessages: messages,
+          contextWindow: model.contextWindow,
+          handoffMessages,
+        });
+        if (recovered) {
+          overflowRecoveryAttempts += 1;
+          emergencyOverrideMessages = recovered.messages;
+          if (sessionId) {
+            forceFreshSession = true;
+            store.remove(TABLE.session, sessionId);
+          }
+          execution.phase(attemptId, 'rejected_unexecuted', {
+            code: 'MODEL_CONTEXT_OVERFLOW',
+            sent,
+            overflowRecoveryLevel: recovered.level,
+          });
+          attempted.delete(candidate.key);
+          retry = next;
+          continue;
+        }
+      }
       const refusedStaleSession =
         wantOwned &&
         !rotatedStaleSession &&
         !output &&
         !effect &&
         Boolean(sessionId) &&
-        (code === 'MODEL_SESSION_REFUSED' ||
-          isRefusedSessionMessage(error instanceof Error ? error.message : String(error ?? '')));
+        (code === 'MODEL_SESSION_REFUSED' || isRefusedSessionMessage(rawErrorText));
       if (refusedStaleSession && sessionId) {
         rotatedStaleSession = true;
         forceFreshSession = true;
@@ -660,9 +970,16 @@ export async function dispatch(
         retry = next;
         continue;
       }
-      const diagDetails = pickDiagnosticDetails(error);
+      const effectiveCode = isContextOverflow ? 'MODEL_CONTEXT_OVERFLOW' : code;
+      const effectiveDiagDetails = isContextOverflow
+        ? {
+            ...(diagDetails ?? {}),
+            ...(typeof model.contextWindow === 'number' ? { contextWindow: model.contextWindow } : {}),
+            estimatedTokens: estimatePromptPayloadTokens(messages),
+          }
+        : diagDetails;
       if (!sent || (outcome === 'unexecuted' && !accepted && !output && !effect)) {
-        execution.phase(attemptId, 'rejected_unexecuted', { code, sent });
+        execution.phase(attemptId, 'rejected_unexecuted', { code: effectiveCode, sent });
         lastFailedCandidate = candidate;
         if (snapshot.autoFallback) {
           recordCandidateFailure(store, candidate.key);
@@ -674,24 +991,24 @@ export async function dispatch(
               snapshot,
               failedCandidate: candidate,
               failedConnection: connection,
-              failureCode: code,
+              failureCode: effectiveCode,
               previous,
               needsTools,
               hasImages: prepared.metadata?.hasImages === true,
             });
           }
-          const combinedDetails = { ...(diagDetails ?? {}), ...(switchOffer ? { switchOffer } : {}) };
-          throw new HostError(code, Object.keys(combinedDetails).length > 0 ? combinedDetails : undefined);
+          const combinedDetails = { ...(effectiveDiagDetails ?? {}), ...(switchOffer ? { switchOffer } : {}) };
+          throw new HostError(effectiveCode, Object.keys(combinedDetails).length > 0 ? combinedDetails : undefined);
         }
-        terminalCode = code;
-        lastErrorDetails = diagDetails;
-        if (code === 'MODEL_UPSTREAM_TEMPORARY' && outcome === 'unexecuted' && !retried.has(candidate.key)) {
+        terminalCode = effectiveCode;
+        lastErrorDetails = effectiveDiagDetails;
+        if (effectiveCode === 'MODEL_UPSTREAM_TEMPORARY' && outcome === 'unexecuted' && !retried.has(candidate.key)) {
           retried.add(candidate.key);
           retry = next;
           continue;
         }
         if (
-          code.startsWith('MODEL_RUNTIME_') ||
+          effectiveCode.startsWith('MODEL_RUNTIME_') ||
           [
             'MODEL_AUTH_FAILED',
             'MODEL_AUTH_REQUIRED',
@@ -700,15 +1017,15 @@ export async function dispatch(
             'MODEL_RUNTIME_MISSING',
             'MODEL_PAYMENT_REQUIRED',
             'MODEL_CONNECTION_DISABLED',
-          ].includes(code)
+          ].includes(effectiveCode)
         ) {
           rejectedConnections.add(connection.id);
         }
         continue;
       }
       if (outcome === 'failed') {
-        execution.phase(attemptId, 'terminal', { code, accepted, output, effect });
-        throw new HostError(code, diagDetails);
+        execution.phase(attemptId, 'terminal', { code: effectiveCode, accepted, output, effect });
+        throw new HostError(effectiveCode, effectiveDiagDetails);
       }
       const extraDetails = {
         ...(diagDetails ?? {}),

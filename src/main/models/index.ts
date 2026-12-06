@@ -19,6 +19,7 @@ import { createClaude } from './claude';
 import { createCodex } from './codex';
 import { buildModelReadinessSummary, createColdStartProbe } from './cold-start-probe';
 import { inspectLocalDeepSeekHarness } from './acp';
+import { createPromptCacheSettingsHandlers } from './cache-compat';
 import { dispatch } from './dispatch';
 import { resolveEnvApiKeyForImport } from './env-api-keys';
 import { createLocalProviderImport, type LocalScanContext } from './local-import';
@@ -259,6 +260,7 @@ export function createModels(
   return {
     handlers: {
       ...settingsHandlers,
+      ...createPromptCacheSettingsHandlers(store),
       'models.readinessSummary': async (input) => {
         const probe = await coldStartProbe.run({
           language: normalizeLocale(input?.language),

@@ -164,3 +164,11 @@ export function requestId(input: Data) {
 export function heading(value: string, fallback: string) {
   return (value.split(/\r?\n/, 1)[0]?.trim() ?? '').slice(0, 75) || fallback;
 }
+
+export function sortByCodeUnit<T>(items: readonly T[], key: (item: T) => string): T[] {
+  return [...items].sort((a, b) => {
+    const ka = key(a);
+    const kb = key(b);
+    return ka < kb ? -1 : ka > kb ? 1 : 0;
+  });
+}

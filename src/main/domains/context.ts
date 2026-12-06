@@ -13,7 +13,7 @@ import { toPromptMemories } from '../context/memory-helpers';
 import { estimateTokens } from '../context/tokens';
 import { readBoundedFile } from '../platform/safe-fs';
 import { redactInlineSecrets } from '../policy/redact';
-import { id } from './common';
+import { digest, id } from './common';
 import { localDateString } from './memory-model';
 import { fitMemoriesToWindow } from './memory-prompt';
 import { BOT_RICH_OUTPUT_PROMPT } from './rich-output-prompt';
@@ -87,7 +87,9 @@ export type CompactionSummarizer = (params: {
 /**
  * Reads AGENTS.md or CLAUDE.md from an explicitly bound BOT workspace directory, bounded to 32 KB.
  */
-export function readWorkspaceInstructions(workspacePath?: string): { fileName: string; content: string } | undefined {
+export function readWorkspaceInstructions(
+  workspacePath?: string,
+): { fileName: string; content: string; realPath: string; digest: string } | undefined {
   if (!workspacePath) return undefined;
   let root: string;
   try {
@@ -100,7 +102,10 @@ export function readWorkspaceInstructions(workspacePath?: string): { fileName: s
     if (!existsSync(candidate)) continue;
     try {
       const content = readBoundedFile(candidate, root, MAX_WORKSPACE_INSTRUCTIONS_CHARS).trim();
-      if (content) return { fileName, content };
+      if (content) {
+        const realPath = realpathSync(candidate);
+        return { fileName, content, realPath, digest: digest([fileName, content]) };
+      }
     } catch {}
   }
   return undefined;

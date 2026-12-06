@@ -2,6 +2,7 @@ import { createRequire } from 'node:module';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { HostError, type Data } from '../../shared/host';
+import { redactText } from '../diagnostics/redact';
 import { normalizeAnthropicUsage } from '../usage/normalize';
 import { createControlledToolBridge, wrapPromptEnvelope } from './acp-bridge';
 import { claudeProfiles } from './claude-profile';
@@ -10,6 +11,7 @@ import { completion, executablePath, processEnv, ProtocolClient, workspace, type
 import { buildModelProxyEnv } from './proxy-env';
 import { loadModelShim } from './shims/loader';
 import {
+  isContextOverflowErrorMessage,
   isRefusedSessionMessage,
   record,
   RunError,
@@ -322,7 +324,14 @@ export function createClaude(processes: ChildProcesses, root?: string, localHome
                 });
               } else if (!stopRequested) {
                 const detail = str(event.text) ?? str(event.error);
-                if (isRefusedSessionMessage(detail)) {
+                if (isContextOverflowErrorMessage(detail)) {
+                  complete.reject(
+                    new RunError('MODEL_CONTEXT_OVERFLOW', 'unexecuted', true, {
+                      reason: 'CONTEXT_LENGTH_EXCEEDED',
+                      ...(detail ? { protocolMessage: redactText(detail, { maxLength: 512 }) } : {}),
+                    }),
+                  );
+                } else if (isRefusedSessionMessage(detail)) {
                   complete.reject(new RunError('MODEL_SESSION_REFUSED', 'unexecuted', true));
                 } else {
                   complete.reject(new RunError('MODEL_PROVIDER_FAILED', 'failed'));
@@ -331,7 +340,14 @@ export function createClaude(processes: ChildProcesses, root?: string, localHome
             }
             if (event.type === 'ended' || event.type === 'failed') {
               const detail = str(event.error);
-              if (event.type === 'failed' && isRefusedSessionMessage(detail)) {
+              if (event.type === 'failed' && isContextOverflowErrorMessage(detail)) {
+                complete.reject(
+                  new RunError('MODEL_CONTEXT_OVERFLOW', 'unexecuted', true, {
+                    reason: 'CONTEXT_LENGTH_EXCEEDED',
+                    ...(detail ? { protocolMessage: redactText(detail, { maxLength: 512 }) } : {}),
+                  }),
+                );
+              } else if (event.type === 'failed' && isRefusedSessionMessage(detail)) {
                 complete.reject(new RunError('MODEL_SESSION_REFUSED', 'unexecuted', true));
               } else {
                 complete.reject(new HostError('MODEL_RUNTIME_DISCONNECTED'));

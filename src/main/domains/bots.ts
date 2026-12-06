@@ -60,6 +60,7 @@ import { createBotAutoCompactor } from './bots/auto-compaction';
 import { deleteBotCascade, previewBotDeletion } from './bots/bot-deletion';
 import {
   commitBotConversationRewind,
+  ensureNoActiveRunForBotSession,
   exportBotConversationMarkdown,
   forkBotConversation,
   previewBotConversationRewind,
@@ -472,11 +473,13 @@ export function createBots(
   }
 
   function changeBot(input: Data, archived: boolean) {
-    return store.transaction(() => {
+    const updated = store.transaction(() => {
       const row = get(text(input.id ?? input.botId, 'botId', 200));
       version(row, input.expectedVersion);
       return store.put<Bot>('bots', { ...row, archived, version: row.version + 1, updatedAt: Date.now() });
     });
+    if (archived) autoCompactor.forgetBot(updated.id);
+    return updated;
   }
 
   function changeSession(input: Data, update: (row: Session) => Partial<Session>) {
@@ -496,26 +499,7 @@ export function createBots(
     return [sessionId, ...sessionMessages(botId, sessionId).map((message) => message.id)];
   }
 
-  function ensureNoActiveRunForSession(sessionId: string) {
-    const db = (store as Store & { db?: import('node:sqlite').DatabaseSync }).db;
-    if (db) {
-      const row = db
-        .prepare(
-          `SELECT 1 AS busy FROM records
-           WHERE scope = 'runs'
-             AND json_extract(body, '$.request.target.sessionId') = ?
-             AND json_extract(body, '$.status') NOT IN ('succeeded', 'partial', 'failed', 'cancelled', 'interrupted')
-           LIMIT 1`,
-        )
-        .get(sessionId) as { busy?: number } | undefined;
-      if (row?.busy) throw new HostError('CONVERSATION_BUSY');
-      return;
-    }
-    const busy = store
-      .list<Run>('runs')
-      .some((run) => run.request.target.sessionId === sessionId && !terminal.has(run.status));
-    if (busy) throw new HostError('CONVERSATION_BUSY');
-  }
+  const ensureNoActiveRunForSession = (sessionId: string) => ensureNoActiveRunForBotSession(store, sessionId);
 
   const countUnreadForBot = (botId: string): number => {
     let unread = 0;
@@ -532,7 +516,10 @@ export function createBots(
     store,
     getBot: get,
     dataRoot: extras?.dataRoot,
-    onBotDeleted: extras?.onBotDeleted,
+    onBotDeleted: (id: string) => {
+      autoCompactor.forgetBot(id);
+      extras?.onBotDeleted?.(id);
+    },
     onScheduleChanged: extras?.onScheduleChanged,
   };
 
@@ -976,7 +963,7 @@ export function createBots(
         const bot = get(botId);
         store.put<Bot>('bots', { ...bot, historyEpoch: bot.historyEpoch + 1 });
         store.remove('bot_sessions', row.id);
-        autoCompactor.resetSessionFailures(row.id);
+        autoCompactor.resetSessionFailures(row.id, { removeWorkspaceDocSnapshots: true });
         return { sessionId: row.id };
       }),
     'conversations.setPlanMode': (input) =>
@@ -1344,6 +1331,7 @@ export function createBots(
     appendDelegationResult,
     appendHandoffMessage,
     listUnreadScheduleDigests,
+    close: autoCompactor.dispose,
   };
 }
 

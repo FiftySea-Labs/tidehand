@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { HostError, type Data } from '../../../shared/host';
 import { getLogContext, withLogContext, withoutLogContext } from '../../diagnostics/logger';
+import { redactText } from '../../diagnostics/redact';
 import { wrapPromptEnvelope } from '../acp-bridge';
 import {
   completion,
@@ -12,7 +13,16 @@ import {
   ProtocolError,
   type ChildProcesses,
 } from '../process';
-import { record, RunError, str, type ListedModel, type RuntimeInput, type RuntimeOutput } from '../types';
+import {
+  isContextOverflowErrorMessage,
+  isRefusedSessionMessage,
+  record,
+  RunError,
+  str,
+  type ListedModel,
+  type RuntimeInput,
+  type RuntimeOutput,
+} from '../types';
 import {
   createAcpToolBridge,
   toolCatalogFingerprint,
@@ -158,9 +168,31 @@ export async function discoverAcpCatalog(options: AcpCatalogOptions): Promise<Li
 
 function defaultClassifyPromptError(error: unknown): RunError {
   if (error instanceof RunError) return error;
+  if (error instanceof ProtocolError) {
+    const detail = error.protocolMessage ?? error.message;
+    if (isContextOverflowErrorMessage(detail)) {
+      return new RunError('MODEL_CONTEXT_OVERFLOW', 'unexecuted', true, {
+        reason: 'CONTEXT_LENGTH_EXCEEDED',
+        ...(detail ? { protocolMessage: redactText(detail, { maxLength: 512 }) } : {}),
+      });
+    }
+    if (isRefusedSessionMessage(detail)) {
+      return new RunError('MODEL_SESSION_REFUSED', 'unexecuted', true);
+    }
+  }
   if (error instanceof HostError) {
-    const retryable = error.code === 'MODEL_RATE_LIMITED' || error.code === 'MODEL_SESSION_REFUSED';
-    return new RunError(error.code, retryable ? 'unexecuted' : 'failed', retryable);
+    const retryable =
+      error.code === 'MODEL_RATE_LIMITED' ||
+      error.code === 'MODEL_SESSION_REFUSED' ||
+      error.code === 'MODEL_CONTEXT_OVERFLOW';
+    return new RunError(error.code, retryable ? 'unexecuted' : 'failed', retryable, error.details);
+  }
+  const message = error instanceof Error ? error.message : String(error ?? '');
+  if (isContextOverflowErrorMessage(message)) {
+    return new RunError('MODEL_CONTEXT_OVERFLOW', 'unexecuted', true, {
+      reason: 'CONTEXT_LENGTH_EXCEEDED',
+      protocolMessage: redactText(message, { maxLength: 512 }),
+    });
   }
   return new RunError('MODEL_PROVIDER_FAILED', 'failed', false);
 }
