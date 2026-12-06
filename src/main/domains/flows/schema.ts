@@ -688,3 +688,25 @@ export function validateFlowDefinition(
     permissionPolicy,
   };
 }
+
+/**
+ * Formats ordered Flow steps into prompt lines for system context assembly.
+ */
+export function formatFlowStepLines(steps: readonly FlowStep[]): string[] {
+  return steps.map((step, index) => {
+    const tag = step.required ? '[Required] ' : '[Optional] ';
+    const suffix =
+      step.kind === 'object_call'
+        ? ` (invoke_bot stepId=${step.id}${step.targetBotId ? `, botId=${step.targetBotId}` : ''})`
+        : step.kind === 'flow_call'
+          ? ` (invoke_flow stepId=${step.id}${step.targetFlowId ? `, flowId=${step.targetFlowId}` : ''})`
+          : step.kind === 'tool'
+            ? ` (invoke_flow_tool stepId=${step.id}${step.toolName ? `, toolName=${step.toolName}` : ''})`
+            : step.kind === 'approval'
+              ? ` (flow_request_approval stepId=${step.id}${step.approvalPrompt ? `, prompt=${step.approvalPrompt}` : ''})`
+              : step.kind === 'condition'
+                ? ` (condition${step.conditionExpr ? `: ${step.conditionExpr}` : ''}${step.onTrueStepId ? ` -> true:${step.onTrueStepId}` : ''}${step.onFalseStepId ? ` -> false:${step.onFalseStepId}` : ''})`
+                : '';
+    return `${index + 1}. [id=${step.id}] ${tag}${step.instruction}${suffix}`;
+  });
+}

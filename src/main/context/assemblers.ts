@@ -313,6 +313,7 @@ export interface AssembleFlowSystemContextInput {
   snapshot: CapabilitySnapshot;
   hostClockLine: string;
   workspacePath?: string;
+  workspaceDoc?: { fileName: string; content: string };
   runOutputDir?: string;
   runDirectoryPaths?: readonly string[];
   fromStepId?: string;
@@ -343,6 +344,15 @@ export function assembleFlowSystemContext(input: AssembleFlowSystemContextInput)
     promptBlock('flow:goal', 'flow_spec', `Goal: ${input.flowGoal}`),
     ...(input.workspacePath
       ? [promptBlock('flow:workspace', 'workspace', `Bound workspace directory: ${input.workspacePath}`)]
+      : []),
+    ...(input.workspaceDoc
+      ? [
+          promptBlock(
+            'flow:workspace_doc',
+            'workspace_instructions',
+            `Workspace instructions (${input.workspaceDoc.fileName}):\n${input.workspaceDoc.content}`,
+          ),
+        ]
       : []),
     ...(input.runDirectoryPaths?.length
       ? [

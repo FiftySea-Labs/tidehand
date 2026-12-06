@@ -37,12 +37,14 @@ import { consumeRunDeliverableAttachments } from './attach-file-tool';
 import { consumeRunGuardrailNotices } from './run-guardrails';
 import { allocateFlowRunOutputDir, cleanupFlowRunOutputDir, collectFallbackFlowRunOutputs } from './flow-run-sandbox';
 import { digest, id, object, optionalText, read, requestId, selection, terminal, text, version } from './common';
+import { readWorkspaceInstructions } from './context';
 import { evaluatePreRunGuard, recordGuardBaseline } from './flow-guard';
 import { BUILTIN_FLOW_TEMPLATES, extractStructuredJson } from './flow-templates';
 import { assertNoSecretFields } from './settings-tools';
 import type { TurnChanges } from './turn-changes';
 import {
   formatDurationMs,
+  formatFlowStepLines,
   formatHostClockPromptLine,
   normalizeExecutionMode,
   parseValue,
@@ -1206,22 +1208,7 @@ export function createFlows(
       ? `Quiet mode: if there are no substantive updates or actionable findings in this run, call flow_report_no_update (or respond solely with ${NO_UPDATE_MARKER}) so the user is not disturbed.`
       : undefined;
 
-    const stepLines = activeSteps.map((step, index) => {
-      const tag = step.required ? '[Required] ' : '[Optional] ';
-      const suffix =
-        step.kind === 'object_call'
-          ? ` (invoke_bot stepId=${step.id}${step.targetBotId ? `, botId=${step.targetBotId}` : ''})`
-          : step.kind === 'flow_call'
-            ? ` (invoke_flow stepId=${step.id}${step.targetFlowId ? `, flowId=${step.targetFlowId}` : ''})`
-            : step.kind === 'tool'
-              ? ` (invoke_flow_tool stepId=${step.id}${step.toolName ? `, toolName=${step.toolName}` : ''})`
-              : step.kind === 'approval'
-                ? ` (flow_request_approval stepId=${step.id}${step.approvalPrompt ? `, prompt=${step.approvalPrompt}` : ''})`
-                : step.kind === 'condition'
-                  ? ` (condition${step.conditionExpr ? `: ${step.conditionExpr}` : ''}${step.onTrueStepId ? ` -> true:${step.onTrueStepId}` : ''}${step.onFalseStepId ? ` -> false:${step.onFalseStepId}` : ''})`
-                  : '';
-      return `${index + 1}. [id=${step.id}] ${tag}${step.instruction}${suffix}`;
-    });
+    const stepLines = formatFlowStepLines(activeSteps);
     const callerPolicy = extras?.aclStore?.resolvePolicy(resolveRunPrincipalId(run));
     const flowCapabilitySnapshot = evaluateRunCapabilities({
       store,
@@ -1243,6 +1230,7 @@ export function createFlows(
       snapshot: flowCapabilitySnapshot,
       hostClockLine: formatHostClockPromptLine(),
       workspacePath: flow.workspacePath,
+      workspaceDoc: readWorkspaceInstructions(flow.workspacePath),
       runOutputDir,
       runDirectoryPaths,
       fromStepId,

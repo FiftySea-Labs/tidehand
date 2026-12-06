@@ -1,4 +1,14 @@
+import { isIP } from 'node:net';
 import { HostError, type Data } from '../../shared/host';
+import { getRegisteredProxyResolver } from '../models/proxy-env';
+import {
+  isCloudMetadataIp,
+  isLocalHostname,
+  isLoopbackIp,
+  isPrivateOrReservedIp,
+  resolvePublicUrl,
+  type DnsLookupFn,
+} from './net-guard';
 
 export const MAX_MCP_HTTP_RESPONSE_BYTES = 4 * 1024 * 1024;
 const MAX_REDIRECTS = 3;
@@ -9,20 +19,24 @@ export function isLoopbackHostname(hostname: string): boolean {
   return normalized === '127.0.0.1' || normalized === 'localhost' || normalized === '[::1]' || normalized === '::1';
 }
 
-function isBlockedPrivateIp(hostname: string): boolean {
-  const host = hostname.replace(/^\[|\]$/g, '').toLowerCase();
-  if (isLoopbackHostname(host)) return false;
-  if (/^10\.\d+\.\d+\.\d+$/.test(host)) return true;
-  if (/^192\.168\.\d+\.\d+$/.test(host)) return true;
-  if (/^169\.254\.\d+\.\d+$/.test(host)) return true;
-  if (/^0\.\d+\.\d+\.\d+$/.test(host)) return true;
-  const match172 = /^172\.(\d+)\.\d+\.\d+$/.exec(host);
-  if (match172) {
-    const second = Number(match172[1]);
-    if (second >= 16 && second <= 31) return true;
+function assertStaticMcpHostAllowed(hostname: string, loopback: boolean): void {
+  const bareHost = hostname
+    .trim()
+    .toLowerCase()
+    .replace(/^\[|\]$/gu, '');
+  if (!bareHost) throw new HostError('MCP_URL_INVALID');
+  if (isIP(bareHost)) {
+    if (isCloudMetadataIp(bareHost)) {
+      throw new HostError('MCP_URL_INVALID', { reason: 'CLOUD_METADATA_IP' });
+    }
+    if (isPrivateOrReservedIp(bareHost) && !(loopback && isLoopbackIp(bareHost))) {
+      throw new HostError('MCP_URL_INVALID', { reason: 'PRIVATE_IP' });
+    }
+    return;
   }
-  if (host.startsWith('fe80:') || host.startsWith('fc') || host.startsWith('fd')) return true;
-  return false;
+  if (isLocalHostname(bareHost) && !loopback) {
+    throw new HostError('MCP_URL_INVALID', { reason: 'LOCAL_HOSTNAME' });
+  }
 }
 
 /**
@@ -42,12 +56,46 @@ export function normalizeRemoteMcpUrl(rawUrl: string): { upstreamUrl: string; ac
   if (parsed.protocol !== 'https:' && !(parsed.protocol === 'http:' && loopback)) {
     throw new HostError('MCP_URL_INVALID');
   }
-  if (isBlockedPrivateIp(parsed.hostname)) {
-    throw new HostError('MCP_URL_INVALID');
-  }
+  assertStaticMcpHostAllowed(parsed.hostname, loopback);
   const accountKey = parsed.href;
   parsed.hash = '';
   return { upstreamUrl: parsed.href, accountKey };
+}
+
+/**
+ * Performs DNS-aware SSRF validation for an outbound HTTP MCP request via `net-guard`.
+ * Explicit loopback hosts (`localhost`, `127.0.0.1`, `::1`) remain permitted for local MCP
+ * servers, while non-loopback hostnames resolving to private, reserved, cloud-metadata, or
+ * loopback addresses (DNS rebinding) are rejected.
+ */
+export async function assertSafeMcpEndpointUrl(rawUrl: string, options?: { lookupImpl?: DnsLookupFn }): Promise<URL> {
+  const { upstreamUrl } = normalizeRemoteMcpUrl(rawUrl);
+  const parsed = new URL(upstreamUrl);
+  const loopback = isLoopbackHostname(parsed.hostname);
+  try {
+    const resolved = await resolvePublicUrl(upstreamUrl, {
+      allowLoopback: true,
+      requireHttps: !loopback,
+      allowProxyFakeIp: true,
+      proxyResolver: getRegisteredProxyResolver(),
+      lookupImpl: options?.lookupImpl,
+    });
+    if (!loopback && resolved.addresses.some((record) => isLoopbackIp(record.address))) {
+      throw new HostError('MCP_URL_INVALID', { reason: 'DNS_REBIND_LOOPBACK' });
+    }
+    return resolved.url;
+  } catch (err) {
+    if (err instanceof HostError) {
+      if (err.code === 'MCP_URL_INVALID') throw err;
+      if (err.code === 'WEB_SSRF_BLOCKED' || err.code === 'WEB_URL_BLOCKED' || err.code === 'WEB_URL_INVALID') {
+        throw new HostError('MCP_URL_INVALID', err.details);
+      }
+      if (err.code === 'WEB_DNS_FAILED') {
+        throw new HostError('MCP_CONNECTION_FAILED', { reason: 'dns_failed' });
+      }
+    }
+    throw err;
+  }
 }
 
 /**
@@ -96,11 +144,13 @@ export async function fetchSameOriginSafe(
   url: string,
   init: RequestInit,
   fetchImpl: typeof fetch = fetch,
+  options?: { lookupImpl?: DnsLookupFn },
 ): Promise<Response> {
   const initialOrigin = new URL(url).origin;
   let current = url;
   let currentInit: RequestInit = init;
   for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
+    await assertSafeMcpEndpointUrl(current, options);
     const response = await fetchImpl(current, { ...currentInit, redirect: 'manual' });
     if (
       response.status === 301 ||

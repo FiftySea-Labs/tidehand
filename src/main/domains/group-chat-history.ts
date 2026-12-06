@@ -1,8 +1,17 @@
 import { renderMentionDisplayText } from '@tidehand/composer-kit';
-import type { Data } from '../../shared/host';
+import type { Data, Store } from '../../shared/host';
+import type { CapabilitySnapshot } from '../capabilities/registry';
+import { formatCapabilityTurnDelta } from '../context/assemblers';
 import { estimateTokens } from '../context/tokens';
-import { prependTurnContext, renderTurnContextBlock, type TurnContextSection } from '../context/turn-context';
+import {
+  collectResumedTurnContextSections,
+  prependTurnContext,
+  renderTurnContextBlock,
+  type TurnContextSection,
+} from '../context/turn-context';
 import { isOwnerPolicy, type PrincipalAclPolicy } from '../remote/acl';
+import type { Memory, MemorySessionSnapshot } from './memory-model';
+import { computeMemoryTurnDelta, touchMemorySnapshotDelta } from './memory-prompt';
 import { formatGroupTranscriptJsonlRow } from './group-mentions';
 import type { GroupBotCursor, GroupDeliveredTurn, GroupMessage } from './group-chats';
 
@@ -242,7 +251,58 @@ export function advanceGroupBotCursor(
     ...(typeof metadata?.memoryEpoch === 'number' ? { memoryEpoch: metadata.memoryEpoch } : {}),
     ...(typeof metadata?.memoryDate === 'string' ? { memoryDate: metadata.memoryDate } : {}),
     ...(typeof metadata?.workspaceDocDigest === 'string' ? { workspaceDocDigest: metadata.workspaceDocDigest } : {}),
+    ...(typeof metadata?.capabilityFingerprint === 'string'
+      ? { capabilityFingerprint: metadata.capabilityFingerprint }
+      : {}),
+    ...(typeof metadata?.rosterFingerprint === 'string' ? { rosterFingerprint: metadata.rosterFingerprint } : {}),
   };
+}
+
+export function buildGroupResumedTurnContextSections(params: {
+  store: Store;
+  botId: string;
+  cursor: GroupBotCursor;
+  frozenSnapshot?: MemorySessionSnapshot;
+  currentMemoryEpoch: number;
+  localToday: string;
+  essentialPool: Memory[];
+  searchableCount: number;
+  memoryAllowed: boolean;
+  nowMs: number;
+  rosterLines: readonly string[];
+  rosterFingerprint: string;
+  capabilitySnapshot: CapabilitySnapshot;
+  workspaceInstructionsDeltaLines: readonly string[];
+}): TurnContextSection[] {
+  if (params.cursor.lastDeliveredSeq <= 0) return [];
+  let memoryDeltaLines: readonly string[] | undefined;
+  if (params.frozenSnapshot) {
+    const memDelta = computeMemoryTurnDelta({
+      store: params.store,
+      botId: params.botId,
+      snapshot: params.frozenSnapshot,
+      watermarkEpoch: params.cursor.memoryEpoch,
+      watermarkDate: params.cursor.memoryDate ?? params.frozenSnapshot.frozenDate,
+      currentEpoch: params.currentMemoryEpoch,
+      localToday: params.localToday,
+      liveActiveEssentials: params.essentialPool,
+      liveSearchableCount: params.searchableCount,
+      memoryAllowed: params.memoryAllowed,
+      profileAllowed: false,
+    });
+    memoryDeltaLines = memDelta.lines;
+    touchMemorySnapshotDelta(params.store, params.frozenSnapshot, memDelta.deltaCount, params.nowMs);
+  }
+  return collectResumedTurnContextSections({
+    sameCompactionSegment: true,
+    memoryDeltaLines,
+    rosterChanged: Boolean(
+      params.cursor.rosterFingerprint && params.cursor.rosterFingerprint !== params.rosterFingerprint,
+    ),
+    rosterText: `Group participants updated:\n${params.rosterLines.join('\n')}`,
+    capabilityDeltaLine: formatCapabilityTurnDelta(params.capabilitySnapshot, params.cursor.capabilityFingerprint),
+    workspaceInstructionsDeltaLines: params.workspaceInstructionsDeltaLines,
+  });
 }
 
 export function composeGroupTurnUserMessage(params: {
