@@ -1,0 +1,356 @@
+import { existsSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { z } from 'zod';
+import {
+  HostError,
+  type ControlActionKind,
+  type ControlActionRecord,
+  type Data,
+  type Item,
+  type Run,
+  type Store,
+} from '../../shared/host';
+import { within } from '../platform/safe-fs';
+import { redactInlineSecrets } from '../policy/redact';
+import { shouldRequireToolApproval } from '../tools/approval-middleware';
+import { isBotMemoryTainted } from './settings-tools/guards';
+import type { createSkills } from './skills';
+import { isSystemSkillId } from './system-skills';
+import {
+  defineBuiltinTool,
+  MAX_LIFECYCLE_INPUT_CHARS,
+  parseToolArguments,
+  type BuiltinToolSpec,
+} from './tool-registry';
+
+export const MAX_SKILL_MD_BYTES = 24_000;
+
+export type StoredSkill = Item & {
+  version: number;
+  name: string;
+  path: string;
+  root: string;
+  enabled: boolean;
+  status: string;
+  contentDigest?: string;
+  sourceUrl?: string;
+  updatedAt?: number;
+};
+
+export function isManagedSkillPath(skillPath: string, dataRoot?: string): boolean {
+  if (!dataRoot) return false;
+  try {
+    const base = join(dataRoot, 'skills');
+    if (!existsSync(base)) return false;
+    const realBase = realpathSync(base);
+    const realSkill = realpathSync(skillPath);
+    return within(realBase, realSkill);
+  } catch {
+    return false;
+  }
+}
+
+export const updateSkillSchema = z.strictObject({
+  skillId: z
+    .string()
+    .trim()
+    .min(1)
+    .max(200)
+    .describe('Existing managed Skill ID from app_capabilities(scope="control", section="skills") or read_skill.'),
+  content: z
+    .string()
+    .min(1)
+    .max(MAX_SKILL_MD_BYTES)
+    .refine((v) => v.trim().length > 0, 'Content cannot be empty.')
+    .describe('Updated complete SKILL.md Markdown content (<= 24 KB UTF-8).'),
+  name: z.string().trim().min(1).max(120).optional().describe('Optional updated display name.'),
+  expectedRevision: z.number().int().min(1).optional().describe('Optional optimistic concurrency revision.'),
+  forceReplace: z.boolean().optional().describe('Allow shrinking SKILL.md by >60%.'),
+});
+
+export const UPDATE_SKILL_SPEC: BuiltinToolSpec = defineBuiltinTool({
+  name: 'update_skill',
+  domain: 'settings',
+  description:
+    'Update the SKILL.md content of an existing TideHand-managed local Skill with confirmation and one-click Undo (external directories are read-only).',
+  guidance: 'Call read_skill first before revising a managed Skill.',
+  searchAlias: 'update_skill edit_skill revise_skill 修改技能 更新技能',
+  schema: updateSkillSchema,
+  annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+  approvalTier: 'L2_confirm',
+  exposure: 'deferred',
+  maxInputChars: MAX_LIFECYCLE_INPUT_CHARS,
+});
+
+export const proposeSkillLearningSchema = z.strictObject({
+  skillId: z
+    .string()
+    .trim()
+    .min(1)
+    .max(200)
+    .describe('Existing managed Skill ID to refine with verified lessons learned from this session.'),
+  expectedRevision: z
+    .number()
+    .int()
+    .min(1)
+    .describe(
+      'Required optimistic concurrency revision (skill.version from read_skill) to prevent concurrent clobbering.',
+    ),
+  summary: z
+    .string()
+    .trim()
+    .min(5)
+    .max(300)
+    .describe('Short summary of what was learned and why this Skill revision improves future runs.'),
+  content: z
+    .string()
+    .min(1)
+    .max(MAX_SKILL_MD_BYTES)
+    .refine((v) => v.trim().length > 0, 'Content cannot be empty.')
+    .describe('Complete revised SKILL.md content preserving prior rules while integrating the learned improvement.'),
+});
+
+export const PROPOSE_SKILL_LEARNING_SPEC: BuiltinToolSpec = defineBuiltinTool({
+  name: 'propose_skill_learning',
+  domain: 'settings',
+  description:
+    'Propose a guarded, non-degrading revision to an existing managed local Skill from verified session learnings (owner 1:1 only, optimistic revision lock, secret & truncation guards, explicit confirmation + Undo).',
+  guidance:
+    'Always call read_skill first to obtain the current version for expectedRevision. Preserve existing constraints and edge cases while adding the new lesson.',
+  searchAlias: 'propose_skill_learning learn_skill refine_skill evolve_skill 沉淀技能 改进技能 技能学习',
+  schema: proposeSkillLearningSchema,
+  annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+  approvalTier: 'L2_confirm',
+  exposure: 'deferred',
+  maxInputChars: MAX_LIFECYCLE_INPUT_CHARS,
+});
+
+/**
+ * Guards Skill revisions against accidental truncation/degradation or inline secret leakage.
+ */
+export function validateSkillRevisionQuality(
+  previousContent: string,
+  nextContent: string,
+  options?: { forceReplace?: boolean },
+): { ok: true } | { ok: false; code: 'SKILL_REVISION_DEGRADATION' | 'SKILL_SECRET_REDACTED'; reason: string } {
+  const prevTrimmed = previousContent.trim();
+  const nextTrimmed = nextContent.trim();
+  if (redactInlineSecrets(nextTrimmed, '[REDACTED]') !== nextTrimmed) {
+    return {
+      ok: false,
+      code: 'SKILL_SECRET_REDACTED',
+      reason: 'Skill content must not contain inline API keys, tokens, or secrets.',
+    };
+  }
+  if (
+    !options?.forceReplace &&
+    prevTrimmed.length >= 160 &&
+    nextTrimmed.length < Math.floor(prevTrimmed.length * 0.4)
+  ) {
+    return {
+      ok: false,
+      code: 'SKILL_REVISION_DEGRADATION',
+      reason: `Proposed revision shrinks SKILL.md from ${prevTrimmed.length} to ${nextTrimmed.length} chars (>60% drop). Preserve prior instructions or pass forceReplace: true explicitly.`,
+    };
+  }
+  return { ok: true };
+}
+
+export async function executeSkillUpdateOrLearning(deps: {
+  store: Store;
+  run: Run;
+  callerBotId: string;
+  sessionId?: string;
+  name: string;
+  input: Data;
+  intent: () => void;
+  trustedAutoApprove?: boolean;
+  dataRoot?: string;
+  skills: ReturnType<typeof createSkills>;
+  approve: (
+    toolName: string,
+    previewPayload: Data,
+    options?: {
+      destinationOverride?: string;
+      sensitiveReason?: string;
+      destructive?: boolean;
+      riskLevel?: 'low' | 'medium' | 'high';
+      approvalType?: string;
+    },
+  ) => Promise<void>;
+  recordControlAction?: (entry: {
+    runId: string;
+    botId: string;
+    sessionId?: string;
+    kind: ControlActionKind;
+    targetId: string;
+    targetName: string;
+    summary: string;
+    settingsPath?: string;
+    targetRoute?: string;
+    beforeSnapshot?: Data;
+    afterSnapshot?: Data;
+    afterVersion: number;
+  }) => ControlActionRecord;
+}): Promise<Data> {
+  const {
+    store,
+    run,
+    callerBotId,
+    sessionId,
+    name,
+    input,
+    intent,
+    trustedAutoApprove,
+    dataRoot,
+    skills,
+    approve,
+    recordControlAction,
+  } = deps;
+  const isLearning = name === PROPOSE_SKILL_LEARNING_SPEC.name;
+  if (isLearning && isBotMemoryTainted(store, callerBotId)) {
+    throw new HostError('SKILL_LEARNING_TAINT_BLOCKED', {
+      reason: 'Skill learning is paused while unreviewed non-owner memory candidates exist for this BOT.',
+    });
+  }
+  const parsed = isLearning
+    ? (() => {
+        const lp = parseToolArguments(name, proposeSkillLearningSchema, input, PROPOSE_SKILL_LEARNING_SPEC.inputSchema);
+        return {
+          skillId: lp.skillId,
+          content: lp.content,
+          name: undefined as string | undefined,
+          expectedRevision: lp.expectedRevision as number | undefined,
+          forceReplace: false,
+          learningSummary: lp.summary,
+        };
+      })()
+    : (() => {
+        const up = parseToolArguments(name, updateSkillSchema, input, UPDATE_SKILL_SPEC.inputSchema);
+        return {
+          skillId: up.skillId,
+          content: up.content,
+          name: up.name,
+          expectedRevision: up.expectedRevision,
+          forceReplace: up.forceReplace === true,
+          learningSummary: undefined as string | undefined,
+        };
+      })();
+  if (isSystemSkillId(parsed.skillId)) {
+    throw new HostError('SYSTEM_SKILL_READ_ONLY', {
+      skillId: parsed.skillId,
+      reason: 'Built-in system Skills are read-only and managed by TideHand.',
+    });
+  }
+  const skill = store.get<StoredSkill>('skills', parsed.skillId);
+  if (!skill || skill.status === 'removed') {
+    throw new HostError('SKILL_NOT_FOUND', { skillId: parsed.skillId });
+  }
+  if (parsed.expectedRevision !== undefined && parsed.expectedRevision !== skill.version) {
+    throw new HostError('SKILL_VERSION_CONFLICT', {
+      skillId: skill.id,
+      expectedRevision: parsed.expectedRevision,
+      actualRevision: skill.version,
+      hint: 'Call read_skill again to inspect the latest revision before updating.',
+    });
+  }
+  if (!isManagedSkillPath(skill.path, dataRoot)) {
+    throw new HostError('SKILL_EXTERNAL_READONLY', {
+      skillId: skill.id,
+      reason: 'Only TideHand-managed skills under <dataRoot>/skills/ can be edited via update_skill.',
+    });
+  }
+  const contentBytes = Buffer.byteLength(parsed.content, 'utf8');
+  if (contentBytes > MAX_SKILL_MD_BYTES) {
+    throw new HostError('RESOURCE_TOO_LARGE', { maxBytes: MAX_SKILL_MD_BYTES });
+  }
+
+  const previousContent = existsSync(skill.path) ? readFileSync(skill.path, 'utf8') : '';
+  const qualityCheck = validateSkillRevisionQuality(previousContent, parsed.content, {
+    forceReplace: parsed.forceReplace,
+  });
+  if (!qualityCheck.ok) {
+    throw new HostError(qualityCheck.code, { skillId: skill.id, reason: qualityCheck.reason });
+  }
+
+  if (
+    shouldRequireToolApproval({
+      approvalTier: isLearning ? PROPOSE_SKILL_LEARNING_SPEC.approvalTier : UPDATE_SKILL_SPEC.approvalTier,
+      trustedAutoApprove: isLearning ? false : trustedAutoApprove,
+    })
+  ) {
+    await approve(
+      name,
+      {
+        skillId: skill.id,
+        skillName: parsed.name ?? skill.name,
+        revision: skill.version,
+        ...(parsed.learningSummary ? { learningSummary: parsed.learningSummary } : {}),
+        bytes: contentBytes,
+        contentPreview: parsed.content.slice(0, 400),
+      },
+      {
+        destinationOverride: isLearning ? `Learn Skill Revision · ${skill.name}` : `Update Skill · ${skill.name}`,
+        sensitiveReason: isLearning ? 'SKILL_LEARNING_CONFIRMATION' : 'SKILL_UPDATE_CONFIRMATION',
+        riskLevel: 'medium',
+        approvalType: 'settings_action',
+      },
+    );
+  }
+
+  const latest = store.get<StoredSkill>('skills', parsed.skillId);
+  if (!latest || latest.status === 'removed' || latest.version !== skill.version) {
+    throw new HostError('TOOL_TARGET_CHANGED', { skillId: parsed.skillId });
+  }
+  let realTargetPath: string;
+  try {
+    realTargetPath = realpathSync(latest.path);
+  } catch {
+    throw new HostError('SKILL_NOT_FOUND', { skillId: latest.id });
+  }
+  if (!isManagedSkillPath(realTargetPath, dataRoot)) {
+    throw new HostError('SKILL_EXTERNAL_READONLY', { skillId: latest.id });
+  }
+
+  intent();
+  writeFileSync(realTargetPath, parsed.content, 'utf8');
+  let refreshed = skills.handlers['skills.refresh']({
+    id: latest.id,
+    expectedVersion: latest.version,
+  }) as StoredSkill;
+  if (parsed.name && parsed.name !== refreshed.name) {
+    refreshed = store.put<StoredSkill>('skills', {
+      ...refreshed,
+      name: parsed.name,
+      version: refreshed.version + 1,
+      updatedAt: Date.now(),
+    });
+  }
+
+  const controlAction = recordControlAction?.({
+    runId: run.id,
+    botId: callerBotId,
+    sessionId,
+    kind: 'skill_update',
+    targetId: refreshed.id,
+    targetName: refreshed.name,
+    summary: `Updated skill "${refreshed.name}"`,
+    settingsPath: 'settings/skills',
+    targetRoute: 'settings/skills',
+    beforeSnapshot: {
+      previousContent,
+      previousName: latest.name,
+    },
+    afterVersion: refreshed.version,
+  });
+
+  return {
+    updated: true,
+    skillId: refreshed.id,
+    name: refreshed.name,
+    version: refreshed.version,
+    bytes: contentBytes,
+    effective: 'next_turn',
+    ...(controlAction ? { controlActionId: controlAction.id } : {}),
+  };
+}

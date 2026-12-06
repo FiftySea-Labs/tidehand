@@ -15,7 +15,7 @@
  */
 
 import { randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, realpathSync, writeFileSync } from 'node:fs';
 import { access, chmod, mkdir, readFile, realpath, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { basename, dirname, extname, isAbsolute, join, relative, resolve } from 'node:path';
 import { z } from 'zod';
@@ -31,8 +31,28 @@ import {
 } from '../../shared/host';
 import { isSensitivePath } from '../policy/sensitive-paths';
 import type { PrincipalAclPolicy } from '../remote/acl';
+import { shouldRequireToolApproval } from '../tools/approval-middleware';
 import { DEFAULT_FS_READ_TIMEOUT_MS, withFsTimeout } from './fs-async-guard';
 import { assertNoSecretFields, assertOwnerSettingsWrite } from './settings-tools';
+import {
+  executeSkillUpdateOrLearning,
+  isManagedSkillPath,
+  MAX_SKILL_MD_BYTES,
+  PROPOSE_SKILL_LEARNING_SPEC,
+  proposeSkillLearningSchema,
+  type StoredSkill,
+  UPDATE_SKILL_SPEC,
+  updateSkillSchema,
+  validateSkillRevisionQuality,
+} from './skill-learning-tools';
+
+export {
+  PROPOSE_SKILL_LEARNING_SPEC,
+  proposeSkillLearningSchema,
+  UPDATE_SKILL_SPEC,
+  updateSkillSchema,
+  validateSkillRevisionQuality,
+};
 import {
   collectSkillDirectory,
   inspectSkillPackage,
@@ -62,7 +82,6 @@ import {
   type ReadGrantRow,
 } from './workspace-tools';
 
-const MAX_SKILL_MD_BYTES = 24_000;
 const MAX_COMPANION_FILE_BYTES = 32_768;
 const MAX_COMPANION_FILES = 8;
 
@@ -130,22 +149,6 @@ export const createSkillSchema = z.strictObject({
     .describe('Optional BOTs or Flows to bind this new skill to immediately.'),
 });
 
-export const updateSkillSchema = z.strictObject({
-  skillId: z
-    .string()
-    .trim()
-    .min(1)
-    .max(200)
-    .describe('Existing managed Skill ID from app_capabilities(scope="control", section="skills") or read_skill.'),
-  content: z
-    .string()
-    .min(1)
-    .max(MAX_SKILL_MD_BYTES)
-    .refine((v) => v.trim().length > 0, 'Content cannot be empty.')
-    .describe('Updated complete SKILL.md Markdown content (<= 24 KB UTF-8).'),
-  name: z.string().trim().min(1).max(120).optional().describe('Optional updated display name.'),
-});
-
 export const readSkillSchema = z.strictObject({
   skillId: z.string().trim().min(1).max(200),
 });
@@ -185,20 +188,6 @@ export const CREATE_SKILL_SPEC: BuiltinToolSpec = defineBuiltinTool({
   searchAlias:
     'create_skill install_skill save_skill import_skill zip skill SKILL.md 创建技能 安装技能 导入技能 迁移技能 学会本事',
   schema: createSkillSchema,
-  annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
-  approvalTier: 'L2_confirm',
-  exposure: 'deferred',
-  maxInputChars: MAX_LIFECYCLE_INPUT_CHARS,
-});
-
-export const UPDATE_SKILL_SPEC: BuiltinToolSpec = defineBuiltinTool({
-  name: 'update_skill',
-  domain: 'settings',
-  description:
-    'Update the SKILL.md content of an existing TideHand-managed local Skill with confirmation and one-click Undo (external directories are read-only).',
-  guidance: 'Call read_skill first before revising a managed Skill.',
-  searchAlias: 'update_skill edit_skill revise_skill 修改技能 更新技能',
-  schema: updateSkillSchema,
   annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
   approvalTier: 'L2_confirm',
   exposure: 'deferred',
@@ -245,24 +234,13 @@ export const BIND_SKILL_SPEC: BuiltinToolSpec = defineBuiltinTool({
 export const SKILL_LIFECYCLE_TOOL_SPECS: readonly BuiltinToolSpec[] = [
   CREATE_SKILL_SPEC,
   UPDATE_SKILL_SPEC,
+  PROPOSE_SKILL_LEARNING_SPEC,
   READ_SKILL_SPEC,
   READ_SKILL_FILE_SPEC,
   BIND_SKILL_SPEC,
 ];
 
 export const SKILL_LIFECYCLE_TOOL_NAMES = new Set(SKILL_LIFECYCLE_TOOL_SPECS.map((spec) => spec.name));
-
-type StoredSkill = Item & {
-  version: number;
-  name: string;
-  path: string;
-  root: string;
-  enabled: boolean;
-  status: string;
-  contentDigest?: string;
-  sourceUrl?: string;
-  updatedAt?: number;
-};
 
 type StoredBinding = Item & {
   skillId: string;
@@ -275,19 +253,6 @@ function managedSkillsRoot(dataRoot?: string): string {
   const root = join(dataRoot, 'skills');
   mkdirSync(root, { recursive: true, mode: 0o700 });
   return realpathSync(root);
-}
-
-function isManagedSkillPath(skillPath: string, dataRoot?: string): boolean {
-  if (!dataRoot) return false;
-  try {
-    const base = join(dataRoot, 'skills');
-    if (!existsSync(base)) return false;
-    const realBase = realpathSync(base);
-    const realSkill = realpathSync(skillPath);
-    return within(realBase, realSkill);
-  } catch {
-    return false;
-  }
 }
 
 function validateCompanionRelativePath(rawPath: string): string {
@@ -729,7 +694,14 @@ export async function executeSkillLifecycleTool(deps: ExecuteSkillLifecycleDeps)
 
       const displayName = parsed.name ?? inspected.name;
       const hasScripts = inspected.scriptFiles.length > 0;
-      if (!trustedAutoApprove || hasScripts || externalUnboundSource) {
+      if (
+        shouldRequireToolApproval({
+          approvalTier: hasScripts || externalUnboundSource ? 'L3_destructive' : CREATE_SKILL_SPEC.approvalTier,
+          trustedAutoApprove,
+          destructive: hasScripts || externalUnboundSource,
+          ...(hasScripts || externalUnboundSource ? { safetyFloorCategory: 'executable_skill' as const } : {}),
+        })
+      ) {
         await approve(
           name,
           {
@@ -885,7 +857,7 @@ export async function executeSkillLifecycleTool(deps: ExecuteSkillLifecycleDeps)
       }
     }
 
-    if (!trustedAutoApprove) {
+    if (shouldRequireToolApproval({ approvalTier: CREATE_SKILL_SPEC.approvalTier, trustedAutoApprove })) {
       await approve(
         name,
         {
@@ -970,107 +942,23 @@ export async function executeSkillLifecycleTool(deps: ExecuteSkillLifecycleDeps)
   }
 
   // -------------------------------------------------------------------------
-  // update_skill (Tier 2 F10 confirmation + Undo, managed directory only)
+  // update_skill & propose_skill_learning (Tier 2 confirmation + Undo, managed directory only)
   // -------------------------------------------------------------------------
-  if (name === UPDATE_SKILL_SPEC.name) {
-    const parsed = parseToolArguments(name, updateSkillSchema, input, UPDATE_SKILL_SPEC.inputSchema);
-    if (isSystemSkillId(parsed.skillId)) {
-      throw new HostError('SYSTEM_SKILL_READ_ONLY', {
-        skillId: parsed.skillId,
-        reason: 'Built-in system Skills are read-only and managed by TideHand.',
-      });
-    }
-    const skill = store.get<StoredSkill>('skills', parsed.skillId);
-    if (!skill || skill.status === 'removed') {
-      throw new HostError('SKILL_NOT_FOUND', { skillId: parsed.skillId });
-    }
-    if (!isManagedSkillPath(skill.path, dataRoot)) {
-      throw new HostError('SKILL_EXTERNAL_READONLY', {
-        skillId: skill.id,
-        reason: 'Only TideHand-managed skills under <dataRoot>/skills/ can be edited via update_skill.',
-      });
-    }
-    const contentBytes = Buffer.byteLength(parsed.content, 'utf8');
-    if (contentBytes > MAX_SKILL_MD_BYTES) {
-      throw new HostError('RESOURCE_TOO_LARGE', { maxBytes: MAX_SKILL_MD_BYTES });
-    }
-
-    const previousContent = existsSync(skill.path) ? readFileSync(skill.path, 'utf8') : '';
-
-    if (!trustedAutoApprove) {
-      await approve(
-        name,
-        {
-          skillId: skill.id,
-          skillName: parsed.name ?? skill.name,
-          bytes: contentBytes,
-          contentPreview: parsed.content.slice(0, 400),
-        },
-        {
-          destinationOverride: `Update Skill · ${skill.name}`,
-          sensitiveReason: 'SKILL_UPDATE_CONFIRMATION',
-          riskLevel: 'medium',
-          approvalType: 'settings_action',
-        },
-      );
-    }
-
-    const latest = store.get<StoredSkill>('skills', parsed.skillId);
-    if (!latest || latest.status === 'removed' || latest.version !== skill.version) {
-      throw new HostError('TOOL_TARGET_CHANGED', { skillId: parsed.skillId });
-    }
-    // Re-verify realpath on disk right before write to prevent TOCTOU symlink substitution.
-    let realTargetPath: string;
-    try {
-      realTargetPath = realpathSync(latest.path);
-    } catch {
-      throw new HostError('SKILL_NOT_FOUND', { skillId: latest.id });
-    }
-    if (!isManagedSkillPath(realTargetPath, dataRoot)) {
-      throw new HostError('SKILL_EXTERNAL_READ_ONLY', { skillId: latest.id });
-    }
-
-    intent();
-    writeFileSync(realTargetPath, parsed.content, 'utf8');
-    let refreshed = skills.handlers['skills.refresh']({
-      id: latest.id,
-      expectedVersion: latest.version,
-    }) as StoredSkill;
-    if (parsed.name && parsed.name !== refreshed.name) {
-      refreshed = store.put<StoredSkill>('skills', {
-        ...refreshed,
-        name: parsed.name,
-        version: refreshed.version + 1,
-        updatedAt: Date.now(),
-      });
-    }
-
-    const controlAction = recordControlAction?.({
-      runId: run.id,
-      botId: callerBotId,
+  if (name === UPDATE_SKILL_SPEC.name || name === PROPOSE_SKILL_LEARNING_SPEC.name) {
+    return executeSkillUpdateOrLearning({
+      store,
+      run,
+      callerBotId,
       sessionId,
-      kind: 'skill_update',
-      targetId: refreshed.id,
-      targetName: refreshed.name,
-      summary: `Updated skill "${refreshed.name}"`,
-      settingsPath: 'settings/skills',
-      targetRoute: 'settings/skills',
-      beforeSnapshot: {
-        previousContent,
-        previousName: latest.name,
-      },
-      afterVersion: refreshed.version,
+      name,
+      input,
+      intent,
+      trustedAutoApprove,
+      dataRoot,
+      skills,
+      approve,
+      recordControlAction,
     });
-
-    return {
-      updated: true,
-      skillId: refreshed.id,
-      name: refreshed.name,
-      version: refreshed.version,
-      bytes: contentBytes,
-      effective: 'next_turn',
-      ...(controlAction ? { controlActionId: controlAction.id } : {}),
-    };
   }
 
   // -------------------------------------------------------------------------
@@ -1098,7 +986,7 @@ export async function executeSkillLifecycleTool(deps: ExecuteSkillLifecycleDeps)
     if (skill.status !== 'ready') {
       throw new HostError('SKILL_UNHEALTHY', { skillId: skill.id, status: skill.status });
     }
-    if (!trustedAutoApprove) {
+    if (shouldRequireToolApproval({ approvalTier: BIND_SKILL_SPEC.approvalTier, trustedAutoApprove })) {
       await approve(
         name,
         {
@@ -1160,7 +1048,14 @@ export async function executeSkillLifecycleTool(deps: ExecuteSkillLifecycleDeps)
   }
 
   // Unbinding (tightening -> Tier 1)
-  if (!directApplyAllowed && !trustedAutoApprove) {
+  if (
+    shouldRequireToolApproval({
+      approvalTier: 'L2_confirm',
+      trustedAutoApprove,
+      directApplyAllowed,
+      allowDirectApplyWithUndo: true,
+    })
+  ) {
     await approve(
       name,
       {

@@ -1,4 +1,4 @@
-import { BOT_RICH_OUTPUT_PROMPT } from '../domains/rich-output-prompt';
+import { BOT_RICH_OUTPUT_PROMPT } from '../policy/rich-output-prompt';
 import type { CapabilitySnapshot } from './registry';
 
 /**

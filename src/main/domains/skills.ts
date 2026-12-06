@@ -50,7 +50,12 @@ import {
   readSkillArchive,
   slugifySkillName,
 } from './skill-package';
-import { fetchGitHubSkillCompanionFiles, fetchRemoteSkillPreview, type SkillRegistrySource } from './skill-registry';
+import {
+  fetchGitHubSkillCompanionFiles,
+  fetchRemoteSkillPreview,
+  readBoundedSkillResponseText,
+  type SkillRegistrySource,
+} from './skill-registry';
 import {
   isSystemSkillEligible,
   isSystemSkillId,
@@ -1133,21 +1138,13 @@ export function createSkills(store: Store, flows: Flows, options?: CreateSkillsO
       const expectedDigest = optionalText(input.expectedContentDigest, 'expectedContentDigest', 128);
       const verified =
         input.verifiedPreview && typeof input.verifiedPreview === 'object' && !Array.isArray(input.verifiedPreview)
-          ? (input.verifiedPreview as {
-              content?: unknown;
-              resolvedUrl?: unknown;
-              companions?: unknown;
-            })
+          ? (input.verifiedPreview as { content?: unknown; resolvedUrl?: unknown; companions?: unknown })
           : undefined;
       const tryFetch = async (url: string): Promise<string | null> => {
-        const res = await runtimeFetch(url, { headers: { Accept: 'text/plain' } });
+        const res = await runtimeFetch(url, { headers: { Accept: 'text/plain' }, redirect: 'error' });
         if (res.status === 404) return null;
         if (!res.ok) throw new HostError('SKILL_DOWNLOAD_FAILED', { status: res.status });
-        const body = await res.text();
-        if (Buffer.byteLength(body, 'utf8') > MAX_SKILL_BYTES) {
-          throw new HostError('RESOURCE_TOO_LARGE', { maxBytes: MAX_SKILL_BYTES });
-        }
-        return body;
+        return readBoundedSkillResponseText(res, MAX_SKILL_BYTES);
       };
 
       let content: string | null =

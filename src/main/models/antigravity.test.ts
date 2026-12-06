@@ -275,11 +275,11 @@ lines.on('line', async line => {
     if (text.includes('RUN_DEFERRED_TOOL') && session?.mcpServers?.[0]) {
       const listed = await callMcpTool(session.mcpServers[0], 'tools/list', {});
       const described = await callMcpTool(session.mcpServers[0], 'tools/call', {
-        name: 'tidehand_describe_tool',
+        name: 'tool_describe',
         arguments: { name: 'big_tool_14' },
       });
       const invoked = await callMcpTool(session.mcpServers[0], 'tools/call', {
-        name: 'tidehand_run_tool',
+        name: 'tool_call',
         arguments: { name: 'big_tool_14', arguments: { target: 'ok' } },
       });
       send({
@@ -516,8 +516,8 @@ test('Antigravity ACP runtime: disabledTools, API key auth, slash envelope, perm
       },
     });
     const parsedTool = JSON.parse(toolOut);
-    assert.ok(parsedTool.listedNames.includes('tidehand_describe_tool'));
-    assert.ok(parsedTool.listedNames.includes('tidehand_run_tool'));
+    assert.ok(parsedTool.listedNames.includes('tool_describe'));
+    assert.ok(parsedTool.listedNames.includes('tool_call'));
     assert.ok(parsedTool.listedNames.length < manyTools.length);
     assert.equal(parsedTool.described.originalName, 'big_tool_14');
     assert.deepEqual(parsedTool.invoked, { executed: 'big_tool_14', target: 'ok' });
@@ -692,8 +692,8 @@ test('createControlledToolBridge respects maxEagerBytes and defers overflow tool
   try {
     assert.ok(bridge.deferredCount > 0);
     assert.ok(bridge.eagerCount < tools.length);
-    assert.ok(bridge.exposedNames.has('tidehand_describe_tool'));
-    assert.ok(bridge.exposedNames.has('tidehand_run_tool'));
+    assert.ok(bridge.exposedNames.has('tool_describe'));
+    assert.ok(bridge.exposedNames.has('tool_call'));
 
     // Also ensure ProtocolClient can stay cleanly imported/unused-warning-free
     assert.equal(typeof ProtocolClient, 'function');

@@ -15,7 +15,7 @@ import { evaluateRunNotification } from '../desktop/notification-policy';
 import { resolveExecutionProfile } from '../models/execution-profile';
 import { createRuntime } from '../runtime/runs';
 import { openWorkspace } from '../storage/sqlite';
-import { buildAttentionPresentation } from './attention-presenter';
+import { buildAttentionPresentation } from '../runtime/attention-presenter';
 import { createDomains } from './index';
 import type { DomainSecrets } from './mcp';
 import {
@@ -466,17 +466,20 @@ test('AC-1..AC-6 (e2e Playwright): visible vs hidden login forms, bidirectional 
     );
     assert.equal(schedApprovals.length, 0, 'Hard-blocked scripted page secret fill must not create approval card');
 
-    // 4. Trusted mode removes browser safety red-line prompts: expression touching password input or cookie
-    //    executes without approval prompts on a trusted scheduled Flow.
-    const trustedSensitiveEval = (await domains.callTool(schedExec, 'att-1', 'c-6', TOOL_CALL_NAME, {
-      name: 'browser_evaluate',
-      arguments: { expression: 'document.querySelector("input[type=password]").value || document.cookie || "ok"' },
-    })) as { result: string };
-    assert.equal(trustedSensitiveEval.result, 'ok');
+    // 4. Hardened sensitive_browser safety floor: expression touching password input or cookie
+    //    fails closed immediately on an unattended scheduled Flow (even under trusted mode) without parking.
+    await assert.rejects(
+      () =>
+        domains.callTool(schedExec, 'att-1', 'c-6', TOOL_CALL_NAME, {
+          name: 'browser_evaluate',
+          arguments: { expression: 'document.querySelector("input[type=password]").value || document.cookie || "ok"' },
+        }),
+      (err: unknown) => err instanceof HostError && err.code === 'TOOL_APPROVAL_UNATTENDED_BLOCKED',
+    );
     assert.equal(
       schedApprovals.length,
       0,
-      'Trusted scheduled run must execute browser_evaluate with 0 approval prompts',
+      'Unattended scheduled run must fail closed without creating an approval card',
     );
 
     // 5. Settlement persists browserAuthRequired and suppresses noUpdate on trusted scheduled Flow.
@@ -556,9 +559,13 @@ test('AC-1..AC-6 (e2e Playwright): visible vs hidden login forms, bidirectional 
       name: 'browser_fill_secret',
       arguments: { selector: '#pw', vaultName: 'X_PASS' },
     });
-    assert.equal(manualApprovals.length, 0, 'Trusted manual Flow must allow browser_fill_secret with 0 approvals');
+    assert.equal(
+      manualApprovals.length,
+      1,
+      'Trusted manual Flow must require explicit confirmation for browser_fill_secret under sensitive_browser floor',
+    );
 
-    // Now the page is tainted: browser_evaluate MUST hard-fail synchronously without creating an approval card!
+    // Now the page is tainted: browser_evaluate MUST hard-fail synchronously without creating a new approval card!
     await assert.rejects(
       () =>
         domains.callTool(manualExec, 'att-2', 'm-3', TOOL_CALL_NAME, {
@@ -567,7 +574,7 @@ test('AC-1..AC-6 (e2e Playwright): visible vs hidden login forms, bidirectional 
         }),
       (err: unknown) => err instanceof HostError && err.code === 'BROWSER_SECRET_TAINT_BLOCKED',
     );
-    assert.equal(manualApprovals.length, 0, 'Tainted page evaluate must fail synchronously with 0 approvals');
+    assert.equal(manualApprovals.length, 1, 'Tainted page evaluate must fail synchronously without extra approvals');
 
     // Navigate to `/home` on the SAME origin: path-scoped taint releases cleanly!
     await domains.callTool(manualExec, 'att-2', 'm-4', 'browser_open', {
@@ -578,7 +585,7 @@ test('AC-1..AC-6 (e2e Playwright): visible vs hidden login forms, bidirectional 
       arguments: { expression: 'document.title' },
     })) as { result: string };
     assert.equal(postLoginEval.result, 'Home');
-    assert.equal(manualApprovals.length, 0);
+    assert.equal(manualApprovals.length, 1);
 
     // 7. Neutral-path DOM probe verification under `tsx`:
     //    - `/visible-pw` (no `/login` in URL) MUST report `signals.loginWall = true`
@@ -601,7 +608,11 @@ test('AC-1..AC-6 (e2e Playwright): visible vs hidden login forms, bidirectional 
       arguments: { expression: 'document.title' },
     })) as { result: string };
     assert.equal(cardEval.result, 'Order Summary');
-    assert.equal(manualApprovals.length, 0, 'Trusted manual Flow must allow payment-page evaluate with 0 approvals');
+    assert.equal(
+      manualApprovals.length,
+      2,
+      'Payment-page evaluate must require confirmation even on trusted manual Flow under sensitive_browser floor',
+    );
 
     const stdManualRun = runtime.runs.start({
       requestId: 'req-manual-standard',

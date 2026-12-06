@@ -1,5 +1,14 @@
+import { formatCompactTokens as formatCompactTokensShared } from '@tidehand/i18n';
 import { tMobile, type MobileLanguage } from '../../i18n';
 import type { MobileModelCatalog } from './botChatStore';
+
+export function formatCompactTokens(tokens: number | undefined | null): string {
+  return formatCompactTokensShared(tokens, {
+    millionDecimals: 'adaptive',
+    thousandDecimals: 'adaptive',
+    stripTrailingZeros: true,
+  });
+}
 
 export type MobileEffortLevel = '' | 'low' | 'medium' | 'high';
 export type MobileStreamingMode = 'token' | 'step-committed';
@@ -22,22 +31,6 @@ export interface ResolvedMobileModelSelection {
   source: 'bot' | 'workspace' | 'unset';
   /** True when the saved selection references a model/connection that is no longer active. */
   unavailable: boolean;
-}
-
-/**
- * Formats token counts compactly using K / M suffixes matching Desktop's ContextGauge.
- */
-export function formatCompactTokens(tokens: number | undefined | null): string {
-  const n = typeof tokens === 'number' && Number.isFinite(tokens) && tokens > 0 ? tokens : 0;
-  if (n >= 1_000_000) {
-    const m = n / 1_000_000;
-    return `${m >= 10 ? m.toFixed(1) : Number(m.toFixed(2))}M`;
-  }
-  if (n >= 1_000) {
-    const k = n / 1_000;
-    return `${k >= 100 ? Math.round(k) : Number(k.toFixed(1))}K`;
-  }
-  return String(Math.round(n));
 }
 
 export function formatEffortLabel(effort: MobileEffortLevel, language: MobileLanguage, short = false): string | null {

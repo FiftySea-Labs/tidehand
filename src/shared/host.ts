@@ -45,12 +45,14 @@ export type Handlers = Record<string, Handler>;
 
 /**
  * Wraps a typed host action implementation into the standard `Handler` signature
- * so domain modules can author strongly-typed RPC handlers incrementally.
+ * with optional runtime input validation so domain modules can enforce strongly-typed
+ * RPC handlers incrementally.
  */
 export function defineTypedHandler<TInput extends Data, TOutput>(
   impl: (input: TInput) => TOutput | Promise<TOutput>,
+  validate?: (raw: Data) => TInput,
 ): Handler {
-  return (input: Data) => impl(input as TInput);
+  return (input: Data) => impl(validate ? validate(input) : (input as TInput));
 }
 
 export type ExecutorPermissionPolicy = 'ask' | 'workspace_auto' | 'trusted';
@@ -569,20 +571,49 @@ export interface SystemSegments {
  */
 export interface PreparedRunMetadata extends Data {
   botId?: string;
+  botVersion?: number;
   flowId?: string;
   sessionId?: string;
   groupChatId?: string;
+  groupChatVersion?: number;
   groupSessionId?: string;
+  groupRoundId?: string;
   compactionId?: string | null;
   promptCacheKey?: string;
   warmCacheReuse?: boolean;
+  nativeWarmCompaction?: boolean;
   promptCacheKeyOverride?: string;
   capabilityFingerprint?: string;
+  rosterFingerprint?: string;
   runOutputDir?: string;
+  runDirectoryPaths?: string[];
+  runReadFilePaths?: string[];
   skillBindingDigest?: string;
   modelRouteId?: string;
   providerId?: string;
   historyEpoch?: number;
+  sessionHistoryEpoch?: number;
+  userMessageId?: string;
+  historyIds?: string[];
+  memoryIds?: string[];
+  memoryEpoch?: number;
+  syncSnapshot?: Data;
+  handoffSystem?: string;
+  workspacePath?: string;
+  workspaceDocMeta?: { fileName: string; realPath?: string };
+  workspaceDocDigest?: string;
+  hasImages?: boolean;
+  allowWebSearch?: boolean;
+  allowShell?: boolean;
+  computerUseEnabled?: boolean;
+  permissionPolicy?: ExecutorPermissionPolicy;
+  nonOwner?: boolean;
+  explicitModelSwitch?: boolean;
+  dagStepKind?: string;
+  definitionVersion?: number;
+  semanticCompaction?: boolean;
+  maxOutputTokens?: number;
+  deliveredUserContent?: string;
   planMode?: boolean;
   readOnlyOnly?: boolean;
   turnContext?: Data;

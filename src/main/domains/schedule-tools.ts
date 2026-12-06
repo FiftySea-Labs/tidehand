@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
+import { shouldRequireToolApproval } from '../tools/approval-middleware';
 import {
   HostError,
   type Data,
@@ -697,7 +698,14 @@ export async function executeScheduleTool(
         : { flowId: targetId, input: validatedInput }),
     };
 
-    if (!directApply && !trustedAutoApprove) {
+    if (
+      shouldRequireToolApproval({
+        approvalTier: SCHEDULE_CREATE_SPEC.approvalTier,
+        trustedAutoApprove,
+        directApplyAllowed: directApply,
+        allowDirectApplyWithUndo: true,
+      })
+    ) {
       await approveAction(name, approvalPreview, {
         destinationOverride: `Schedule (${input.name} · ${targetLabel})`,
         sensitiveReason: 'SCHEDULE_CREATE_APPROVAL',
@@ -818,7 +826,14 @@ export async function executeScheduleTool(
     }
     const nextRuns = existing.enabled ? previewNextRuns(mergedTiming, 3, now) : [];
 
-    if (!directApply && !trustedAutoApprove) {
+    if (
+      shouldRequireToolApproval({
+        approvalTier: SCHEDULE_UPDATE_SPEC.approvalTier,
+        trustedAutoApprove,
+        directApplyAllowed: directApply,
+        allowDirectApplyWithUndo: true,
+      })
+    ) {
       await approveAction(
         name,
         {
@@ -932,7 +947,15 @@ export async function executeScheduleTool(
       run.request.origin?.scheduleId === existing.id &&
       input.enabled === false;
 
-    if (!directApply && !trustedAutoApprove && !isSelfPauseOwnSchedule) {
+    if (
+      !isSelfPauseOwnSchedule &&
+      shouldRequireToolApproval({
+        approvalTier: SCHEDULE_SET_ENABLED_SPEC.approvalTier,
+        trustedAutoApprove,
+        directApplyAllowed: directApply,
+        allowDirectApplyWithUndo: true,
+      })
+    ) {
       await approveAction(
         name,
         {
@@ -995,7 +1018,7 @@ export async function executeScheduleTool(
     const existing = getActiveRule(store, input.scheduleId);
     assertWritableRule(run, existing, name);
 
-    if (!trustedAutoApprove) {
+    if (shouldRequireToolApproval({ approvalTier: 'L2_confirm', trustedAutoApprove })) {
       await approveAction(
         name,
         {
@@ -1043,7 +1066,7 @@ export async function executeScheduleTool(
       throw new HostError('TOOL_NOT_AVAILABLE', { toolName: name });
     }
 
-    if (!trustedAutoApprove) {
+    if (shouldRequireToolApproval({ approvalTier: SCHEDULE_RUN_NOW_SPEC.approvalTier, trustedAutoApprove })) {
       await approveAction(
         name,
         {

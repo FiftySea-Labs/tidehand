@@ -43,7 +43,9 @@ export function roleRoute(store: Store, _configured: ModelSelection, execution: 
           enabled: true,
         });
       }
-    } catch {}
+    } catch {
+      // Ignore invalid or unavailable role-routing slot candidates and try remaining slots.
+    }
   }
   if (!candidates.length) return;
   return {

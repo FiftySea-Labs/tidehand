@@ -1,6 +1,7 @@
 import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { shouldRequireToolApproval } from '../tools/approval-middleware';
 import {
   buildPublicWebhookUrl,
   CUSTOM_WEBHOOK_HEADER_PATTERN,
@@ -1472,7 +1473,7 @@ export function createInboundWebhooks(
     }
     if (name === WEBHOOK_CREATE_SPEC.name) {
       const parsed = parseToolArguments(name, webhookCreateSchema, input, WEBHOOK_CREATE_SPEC.inputSchema);
-      if (!trustedAutoApprove) {
+      if (shouldRequireToolApproval({ approvalTier: WEBHOOK_CREATE_SPEC.approvalTier, trustedAutoApprove })) {
         await approve(name, {
           name: parsed.name,
           ...(parsed.eventTypeFilter ? { eventTypeFilter: parsed.eventTypeFilter } : {}),
@@ -1499,9 +1500,8 @@ export function createInboundWebhooks(
     const parsed = parseToolArguments(name, webhookSetEnabledSchema, input, WEBHOOK_SET_ENABLED_SPEC.inputSchema);
     const existing = get(parsed.webhookId);
     if (existing.target.kind !== 'bot' || existing.target.id !== botId) throw new HostError('WEBHOOK_NOT_FOUND');
-    if (!trustedAutoApprove) {
+    if (shouldRequireToolApproval({ approvalTier: WEBHOOK_SET_ENABLED_SPEC.approvalTier, trustedAutoApprove }))
       await approve(name, { webhookId: existing.id, name: existing.name, enabled: parsed.enabled });
-    }
     intent();
     const updated = handlers['webhooks.setEnabled']({ id: existing.id, enabled: parsed.enabled });
     return { updated: true, webhook: updated };

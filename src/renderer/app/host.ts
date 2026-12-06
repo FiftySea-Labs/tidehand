@@ -1,4 +1,5 @@
 import { createEffect, createSignal, onCleanup } from 'solid-js';
+import type { CoreHostActionName, CoreHostActionSchemaMap } from '@tidehand/remote-protocol';
 import type { Data } from '../../shared/host';
 import {
   inferWatchDebounceMs,
@@ -24,6 +25,11 @@ export class HostFailure extends Error {
   }
 }
 
+export async function invoke<K extends CoreHostActionName>(
+  action: K,
+  input?: CoreHostActionSchemaMap[K]['input'],
+): Promise<CoreHostActionSchemaMap[K]['output']>;
+export async function invoke<T = unknown>(action: string, input?: Data): Promise<T>;
 export async function invoke<T = unknown>(action: string, input?: Data): Promise<T> {
   const bridge = desktopBridge();
   if (!bridge) throw new HostFailure('UNAVAILABLE');

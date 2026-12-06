@@ -15,7 +15,11 @@ import type { Data, Models, Run } from '../../shared/host';
 import { createAttention } from '../runtime/attention';
 import { createRuntime } from '../runtime/runs';
 import { openWorkspace } from '../storage/sqlite';
-import { buildAttentionPresentation, RAW_PAYLOAD_PREVIEW_LIMIT, truncateUtf8Safe } from './attention-presenter';
+import {
+  buildAttentionPresentation,
+  RAW_PAYLOAD_PREVIEW_LIMIT,
+  truncateUtf8Safe,
+} from '../runtime/attention-presenter';
 import { createDomains } from './index';
 
 test('unwrapShellCommand and shortenHomePath clean display without hiding commands', () => {

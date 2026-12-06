@@ -11,10 +11,12 @@ import { isAnyBrowserToolName } from '../integrations/browser';
 import { isComputerToolName } from '../integrations/computer-use';
 import type { PrincipalAclPolicy } from '../remote/acl';
 import type { ApprovalRules } from '../domains/approval-rules';
-import { buildAttentionPresentation } from '../domains/attention-presenter';
+import { buildAttentionPresentation } from '../runtime/attention-presenter';
+import { createToolReceiptWriter } from './receipts';
 import { digest } from '../domains/common';
 import type { createMcp } from '../domains/mcp';
 import { extractDomainFromUrl, recordRunUnattendedBlock } from '../domains/run-guardrails';
+import { isShellAllowed } from '../domains/shell-tool';
 import { isExternalGroupChannel, isNonOwnerRun, isUnattendedFailClosedRun } from '../domains/trusted-policy';
 import type { ToolApprovalOptions } from './types';
 
@@ -423,6 +425,28 @@ export function createApprovalService(deps: ApprovalServiceDeps) {
       rawInput,
       sessionScopeKey: sessionApprovalEligible ? scopeKey : undefined,
     });
+    const executorKind = execution.run.request.executor.kind;
+    const executorTable = executorKind === 'bot' ? 'bots' : executorKind === 'flow' ? 'flows' : undefined;
+    const preWaitEntity = executorTable
+      ? store.get<Item & { permissionPolicy?: string; allowShell?: boolean; workspacePath?: string }>(
+          executorTable,
+          execution.run.request.executor.id,
+        )
+      : undefined;
+    const effectivePolicyRank = (kind: 'bot' | 'flow', policy: string | undefined): number => {
+      const normalized = policy ?? (kind === 'bot' ? 'workspace_auto' : 'ask');
+      return normalized === 'trusted' ? 2 : normalized === 'workspace_auto' ? 1 : 0;
+    };
+    const receiptId = digest(['native_tool', execution.run.id, rawToolName, rawInput, Date.now()]);
+    const nativeReceipt = createToolReceiptWriter(store, {
+      id: receiptId,
+      runId: execution.run.id,
+      attemptId: execution.run.id,
+      toolCallId: receiptId.slice(0, 16),
+      toolName: `native:${rawToolName}`,
+      fingerprint: digest([rawToolName, rawInput]),
+    });
+    nativeReceipt.markWaiting();
     const response = await execution.ask('approval', {
       ...baseDetails,
       presentation: presented.presentation,
@@ -430,6 +454,27 @@ export function createApprovalService(deps: ApprovalServiceDeps) {
         ? { __fullRawArguments: presented.fullRawArguments }
         : {}),
     });
+    enforceLive(execution);
+    if (
+      response.decision === 'allow' &&
+      preWaitEntity &&
+      executorTable &&
+      (executorKind === 'bot' || executorKind === 'flow')
+    ) {
+      const postWaitEntity = store.get<
+        Item & { permissionPolicy?: string; allowShell?: boolean; workspacePath?: string }
+      >(executorTable, preWaitEntity.id);
+      const policyTightened =
+        !postWaitEntity ||
+        effectivePolicyRank(executorKind, postWaitEntity.permissionPolicy) <
+          effectivePolicyRank(executorKind, preWaitEntity.permissionPolicy) ||
+        (isShellAllowed(executorKind, preWaitEntity) && !isShellAllowed(executorKind, postWaitEntity)) ||
+        (preWaitEntity.workspacePath ?? '') !== (postWaitEntity.workspacePath ?? '');
+      if (policyTightened) {
+        nativeReceipt.markFailed('TOOL_POLICY_TIGHTENED');
+        return { decision: 'deny', reason: 'TOOL_POLICY_TIGHTENED' };
+      }
+    }
     if (response.decision === 'allow' && sessionApprovalEligible && scopeKey) {
       if (response.rememberForSession === true) {
         rememberSessionApproval(bucketKey, scopeKey, scopeLabel);
@@ -443,7 +488,11 @@ export function createApprovalService(deps: ApprovalServiceDeps) {
         });
       }
     }
-    enforceLive(execution);
+    if (response.decision === 'allow') {
+      nativeReceipt.markConfirmed();
+    } else {
+      nativeReceipt.markFailed('TOOL_APPROVAL_DENIED');
+    }
     return response;
   }
 

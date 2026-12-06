@@ -23,6 +23,7 @@ import {
   type Store,
 } from '../../shared/host';
 import { getBotGrantMode, isBotWritable, type PrincipalAclPolicy } from '../remote/acl';
+import { shouldRequireToolApproval } from '../tools/approval-middleware';
 import type { Bots } from './bots';
 import { digest, id, optionalText, terminal, text } from './common';
 import type { createGroupChats } from './group-chats';
@@ -432,7 +433,7 @@ export async function executeBotCollabTool(deps: ExecuteBotCollabDeps): Promise<
     const childRef: ObjectRef = { kind: 'bot', id: targetBot.id };
     calls.lineage(execution, childRef);
 
-    if (!trustedAutoApprove) {
+    if (shouldRequireToolApproval({ approvalTier: START_BOT_TASK_SPEC.approvalTier, trustedAutoApprove })) {
       await approve(
         name,
         { botId: targetBot.id, botName: targetBot.name, requestPreview: parsed.request.slice(0, 360) },
@@ -531,7 +532,7 @@ export async function executeBotCollabTool(deps: ExecuteBotCollabDeps): Promise<
       intent();
       return { cancelled: false, alreadyTerminal: true, taskId: task.id, status: liveRun.status };
     }
-    if (!trustedAutoApprove) {
+    if (shouldRequireToolApproval({ approvalTier: CANCEL_BOT_TASK_SPEC.approvalTier, trustedAutoApprove })) {
       await approve(
         name,
         { taskId: task.id, botName: task.targetBotName, childRunId: task.childRunId },
@@ -592,7 +593,7 @@ export async function executeBotCollabTool(deps: ExecuteBotCollabDeps): Promise<
     }
     for (const botId of parsed.memberBotIds) bots().active(botId);
 
-    if (!trustedAutoApprove) {
+    if (shouldRequireToolApproval({ approvalTier: MANAGE_GROUP_CHAT_SPEC.approvalTier, trustedAutoApprove })) {
       await approve(
         name,
         { action: 'create', name: parsed.name, memberCount: parsed.memberBotIds.length },
@@ -628,7 +629,7 @@ export async function executeBotCollabTool(deps: ExecuteBotCollabDeps): Promise<
     const currentSet = new Set(currentMembers);
     const addBotIds = parsed.memberBotIds.filter((idVal) => !currentSet.has(idVal));
     const removeBotIds = currentMembers.filter((idVal) => !desiredSet.has(idVal));
-    if (!trustedAutoApprove) {
+    if (shouldRequireToolApproval({ approvalTier: MANAGE_GROUP_CHAT_SPEC.approvalTier, trustedAutoApprove })) {
       await approve(
         name,
         {
@@ -666,7 +667,7 @@ export async function executeBotCollabTool(deps: ExecuteBotCollabDeps): Promise<
   const existing = groupChats.handlers['groupChats.get']({ groupChatId: parsed.groupChatId }) as Data & {
     name?: string;
   };
-  if (!trustedAutoApprove) {
+  if (shouldRequireToolApproval({ approvalTier: MANAGE_GROUP_CHAT_SPEC.approvalTier, trustedAutoApprove })) {
     await approve(
       name,
       { action: 'send', groupChatId: parsed.groupChatId, name: existing.name, textPreview: parsed.text.slice(0, 300) },

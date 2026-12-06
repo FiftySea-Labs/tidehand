@@ -8,6 +8,7 @@ import type { ToolApprovalOptions } from '../tools/types';
 import { digest } from './common';
 import type { ControlActions } from './control-actions';
 import { isBotMemoryTainted } from './settings-tools/guards';
+import { readBodyLimited } from './net-guard';
 import { fetchGitHubSkillCompanionFiles, fetchRemoteSkillPreview, searchSkillRegistry } from './skill-registry';
 import { parseGitHubSkillSource, type createSkills } from './skills';
 import {
@@ -110,9 +111,16 @@ async function fetchGitHubSkillPreview(
   const runtimeFetch = await resolveRuntimeFetch(fetchImpl);
   const parsed = parseGitHubSkillSource(source);
   const tryFetch = async (url: string): Promise<string | null> => {
-    const res = await runtimeFetch(url, { headers: { Accept: 'text/plain' } });
+    const res = await runtimeFetch(url, { headers: { Accept: 'text/plain' }, redirect: 'error' });
     if (res.status === 404) return null;
     if (!res.ok) throw new HostError('SKILL_DOWNLOAD_FAILED', { status: res.status });
+    if (res.body) {
+      const { buffer, truncated } = await readBodyLimited(res.body, MAX_REMOTE_GITHUB_SKILL_BYTES);
+      if (truncated) {
+        throw new HostError('RESOURCE_TOO_LARGE', { maxBytes: MAX_REMOTE_GITHUB_SKILL_BYTES });
+      }
+      return buffer.toString('utf8');
+    }
     const body = await res.text();
     if (Buffer.byteLength(body, 'utf8') > MAX_REMOTE_GITHUB_SKILL_BYTES) {
       throw new HostError('RESOURCE_TOO_LARGE', { maxBytes: MAX_REMOTE_GITHUB_SKILL_BYTES });

@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs';
+import { readFileSync, statSync } from 'node:fs';
 import { HostError, type Data, type PromptMessage } from '../../shared/host';
 import {
   applyAnthropicPromptCaching,
@@ -58,16 +58,40 @@ export function safeCancelBody(res: Response): void {
   }
 }
 
+const MAX_SINGLE_INLINE_IMAGE_BYTES = 5 * 1024 * 1024;
+
+function readBoundedInlineImageBase64(path: string, name: string): { base64: string } | { omittedNotice: string } {
+  try {
+    const size = statSync(path).size;
+    if (size > MAX_SINGLE_INLINE_IMAGE_BYTES) {
+      return {
+        omittedNotice: `[Image omitted: ${name} (${Math.round(size / 1024)} KB) exceeds single-image inline limit. Read local path on demand: ${JSON.stringify(path)}]`,
+      };
+    }
+    const raw = readFileSync(path);
+    if (raw.byteLength > MAX_SINGLE_INLINE_IMAGE_BYTES) {
+      return {
+        omittedNotice: `[Image omitted: ${name} (${Math.round(raw.byteLength / 1024)} KB) exceeds single-image inline limit. Read local path on demand: ${JSON.stringify(path)}]`,
+      };
+    }
+    return { base64: raw.toString('base64') };
+  } catch {
+    return {
+      omittedNotice: `[Image unreadable (${name}): ${JSON.stringify(path)}]`,
+    };
+  }
+}
+
 function encodeOpenAiMessage(message: PromptMessage): Data {
   const images = message.parts?.filter((part) => part.type === 'image') ?? [];
   if (!images.length || message.role !== 'user') return { role: message.role, content: message.content };
   const blocks: Data[] = [{ type: 'text', text: message.content }];
   for (const img of images) {
-    try {
-      const base64 = readFileSync(img.path).toString('base64');
-      blocks.push({ type: 'image_url', image_url: { url: `data:${img.mimeType};base64,${base64}` } });
-    } catch {
-      // Skip unreadable attachment gracefully; textual summary remains in message.content.
+    const encoded = readBoundedInlineImageBase64(img.path, img.name);
+    if ('base64' in encoded) {
+      blocks.push({ type: 'image_url', image_url: { url: `data:${img.mimeType};base64,${encoded.base64}` } });
+    } else {
+      blocks.push({ type: 'text', text: encoded.omittedNotice });
     }
   }
   return { role: message.role, content: blocks };
@@ -78,14 +102,30 @@ function encodeAnthropicMessage(message: PromptMessage): Data {
   if (!images.length || message.role !== 'user') return { role: message.role, content: message.content };
   const blocks: Data[] = [{ type: 'text', text: message.content }];
   for (const img of images) {
-    try {
-      const data = readFileSync(img.path).toString('base64');
-      blocks.push({ type: 'image', source: { type: 'base64', media_type: img.mimeType, data } });
-    } catch {
-      // Skip unreadable attachment gracefully.
+    const encoded = readBoundedInlineImageBase64(img.path, img.name);
+    if ('base64' in encoded) {
+      blocks.push({ type: 'image', source: { type: 'base64', media_type: img.mimeType, data: encoded.base64 } });
+    } else {
+      blocks.push({ type: 'text', text: encoded.omittedNotice });
     }
   }
   return { role: message.role, content: blocks };
+}
+
+function encodeResponsesMessage(message: PromptMessage, roleOverride?: string): Data {
+  const role = roleOverride ?? message.role;
+  const images = message.parts?.filter((part) => part.type === 'image') ?? [];
+  if (!images.length || message.role !== 'user') return { role, content: message.content };
+  const blocks: Data[] = [{ type: 'input_text', text: message.content }];
+  for (const img of images) {
+    const encoded = readBoundedInlineImageBase64(img.path, img.name);
+    if ('base64' in encoded) {
+      blocks.push({ type: 'input_image', image_url: `data:${img.mimeType};base64,${encoded.base64}` });
+    } else {
+      blocks.push({ type: 'input_text', text: encoded.omittedNotice });
+    }
+  }
+  return { role, content: blocks };
 }
 
 /**
@@ -175,7 +215,7 @@ export async function dispatchPiProxyUpstream(params: PiProxyDispatchParams): Pr
           }
         : {
             model: content.model,
-            input: [...turns.map((item) => ({ role: item.role, content: item.content })), ...responsesContinuation],
+            input: [...turns.map((item) => encodeResponsesMessage(item)), ...responsesContinuation],
             instructions: systemText || undefined,
             stream: content.stream === true,
             store: false,
@@ -226,10 +266,7 @@ export async function dispatchPiProxyUpstream(params: PiProxyDispatchParams): Pr
     let nextExtraHeaders: Record<string, string> | undefined;
     if (isChatGptSiwc) {
       const siwcInput: Data[] = [
-        ...activeMessages.map((msg) => ({
-          role: msg.role === 'system' ? 'developer' : msg.role,
-          content: msg.content,
-        })),
+        ...activeMessages.map((msg) => encodeResponsesMessage(msg, msg.role === 'system' ? 'developer' : msg.role)),
         ...responsesContinuation,
       ];
       const siwcBasePayload: Data = {

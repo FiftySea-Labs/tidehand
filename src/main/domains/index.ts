@@ -83,6 +83,32 @@ export interface CreateDomainsOptions {
   now?: () => number;
 }
 
+export interface DomainRuntimePorts {
+  scheduleChangeHook?: (scheduleId: string, exemptRunId?: string) => void;
+  scheduleRunNowHook?: (scheduleId: string, requestId: string) => { id?: string; runId?: string };
+  codexSearchDelegate?: CodexSearchDelegate;
+  settingsBridge?: SettingsBridge;
+  channelBridge?: ChannelBridge;
+  engineeringCapabilities?: EngineeringCapabilities;
+  compactionSummarizer?: CompactionSummarizer | undefined;
+  getGlobalQuietHours?: () => QuietHoursConfig;
+  onBriefingDelivered?: (params: {
+    botId: string;
+    botName: string;
+    sessionId: string;
+    count: number;
+    title: string;
+    summary: string;
+    botNotificationLevel?: 'all' | 'needs_me' | 'muted';
+  }) => void;
+  webhookRelayBridge?: {
+    getHostId: () => Promise<string | undefined>;
+    getPublicRelayStatus: () => WebhookPublicRelayStatus;
+    onPublicEndpointsChanged: () => void;
+    onPublicEndpointDeleted: (endpointId: string) => void;
+  };
+}
+
 export function createDomains(
   store: Store,
   runs: Runs,
@@ -92,6 +118,7 @@ export function createDomains(
 ): Domains & {
   close(): Promise<void>;
   validatePrepared(run: Run, prepared: PreparedRun, context?: { toolName?: string; input?: Data }): void;
+  bindRuntimePorts(ports: DomainRuntimePorts): void;
   setScheduleChangeHook(fn: (scheduleId: string, exemptRunId?: string) => void): void;
   setScheduleRunNowHook(fn: (scheduleId: string, requestId: string) => { id?: string; runId?: string }): void;
   setCodexSearchDelegate(fn: CodexSearchDelegate): void;
@@ -525,6 +552,23 @@ export function createDomains(
         };
       },
     },
+    bindRuntimePorts(ports) {
+      if (ports.scheduleChangeHook) bridges.scheduleChange = ports.scheduleChangeHook;
+      if (ports.scheduleRunNowHook) bridges.scheduleRunNow = ports.scheduleRunNowHook;
+      if (ports.codexSearchDelegate) bridges.codexSearchDelegate = ports.codexSearchDelegate;
+      if (ports.settingsBridge) bridges.settings = ports.settingsBridge;
+      if (ports.channelBridge) bridges.channel = ports.channelBridge;
+      if (ports.engineeringCapabilities) {
+        bridges.engineeringCapabilities = {
+          ssh: ports.engineeringCapabilities.ssh === true,
+          android: ports.engineeringCapabilities.android === true,
+        };
+      }
+      if ('compactionSummarizer' in ports) bridges.compactionSummarizer = ports.compactionSummarizer;
+      if (ports.getGlobalQuietHours) bridges.getGlobalQuietHours = ports.getGlobalQuietHours;
+      if (ports.onBriefingDelivered) bridges.onBriefingDelivered = ports.onBriefingDelivered;
+      if (ports.webhookRelayBridge) bridges.webhookRelay = ports.webhookRelayBridge;
+    },
     setScheduleChangeHook(fn) {
       bridges.scheduleChange = fn;
     },
@@ -689,6 +733,23 @@ export function createDomains(
         }
       }
       tools.decorate(run, prepared);
+      if (
+        run.request.executor.kind === 'bot' &&
+        run.request.trigger === 'bot_message' &&
+        run.request.target.sessionId &&
+        prepared.systemSegments &&
+        prepared.metadata?.nonOwner !== true
+      ) {
+        const compactionId =
+          typeof prepared.metadata?.compactionId === 'string' && prepared.metadata.compactionId
+            ? prepared.metadata.compactionId
+            : 'root';
+        bots.recordWarmPrefixSnapshot(run.request.target.sessionId, {
+          compactionId,
+          systemSegments: prepared.systemSegments,
+          tools: prepared.tools,
+        });
+      }
       if (
         run.request.executor.kind === 'bot' &&
         (run.request.trigger === 'bot_message' || run.request.trigger === 'group_message') &&

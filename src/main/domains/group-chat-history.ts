@@ -13,9 +13,42 @@ import { isOwnerPolicy, type PrincipalAclPolicy } from '../remote/acl';
 import type { Memory, MemorySessionSnapshot } from './memory-model';
 import { computeMemoryTurnDelta, touchMemorySnapshotDelta } from './memory-prompt';
 import { formatGroupTranscriptJsonlRow } from './group-mentions';
-import type { GroupBotCursor, GroupDeliveredTurn, GroupMessage } from './group-chats';
+import type { GroupMessage } from './group-chats';
+
+export interface GroupDeliveredTurn {
+  messageSeqs: number[];
+  replySeq?: number;
+  renderedUserContent?: string;
+}
+
+export interface GroupBotCursor {
+  lastDeliveredSeq: number;
+  summaryVersion: number;
+  harnessEpoch: number;
+  memoryEpoch?: number;
+  memoryDate?: string;
+  workspaceDocDigest?: string;
+  capabilityFingerprint?: string;
+  rosterFingerprint?: string;
+  deliveredTurns?: GroupDeliveredTurn[];
+}
 
 const MAX_DELIVERED_TURNS_HISTORY = 60;
+const MAX_DELIVERED_TURN_CONTENT_BYTES = 8_192;
+const MAX_TOTAL_DELIVERED_CONTENT_BYTES = 48_000;
+
+export type PublicGroupSession<T extends { botCursors?: unknown }> = {
+  [K in keyof T as K extends 'botCursors' ? never : K]: T[K];
+};
+
+/**
+ * Strips internal per-BOT prompt cursor state (`botCursors`) from a GroupSession
+ * before returning it over RPC or projecting it to remote clients.
+ */
+export function stripInternalGroupSessionFields<T extends { botCursors?: unknown }>(session: T): PublicGroupSession<T> {
+  const { botCursors: _omit, ...publicSession } = session;
+  return publicSession as unknown as PublicGroupSession<T>;
+}
 
 /**
  * Selects the bounded incremental delta messages for a BOT's current group turn while
@@ -134,7 +167,11 @@ export function buildGroupHistoryTurns(params: {
       const replyMsg = turn.replySeq !== undefined ? bySeq.get(turn.replySeq) : undefined;
       const replyText = replyMsg && !replyMsg.hiddenNoReply ? replyMsg.text : 'NO_REPLY';
       if (turnMsgs.length > 0) {
-        const block = `<group_transcript>\n${turnMsgs.map((row) => formatGroupTranscriptJsonlRow(row)).join('\n')}\n</group_transcript>`;
+        const allVisible = turnMsgs.length === turn.messageSeqs.length;
+        const block =
+          allVisible && typeof turn.renderedUserContent === 'string' && turn.renderedUserContent.length > 0
+            ? turn.renderedUserContent
+            : `<group_transcript>\n${turnMsgs.map((row) => formatGroupTranscriptJsonlRow(row)).join('\n')}\n</group_transcript>`;
         rawTurns.push({ role: 'user', content: block });
         rawTurns.push({ role: 'assistant', content: replyText });
       } else if (replyMsg && !replyMsg.hiddenNoReply && rawTurns.length > 0) {
@@ -231,19 +268,42 @@ export function advanceGroupBotCursor(
   const deliveredSeqs = Array.isArray(metadata?.deliveredSeqs)
     ? (metadata.deliveredSeqs as unknown[]).filter((n): n is number => typeof n === 'number' && Number.isFinite(n))
     : [];
+  const rawDeliveredUserContent =
+    typeof metadata?.deliveredUserContent === 'string' && metadata.deliveredUserContent.length > 0
+      ? metadata.deliveredUserContent
+      : undefined;
+  const deliveredUserContent =
+    rawDeliveredUserContent && Buffer.byteLength(rawDeliveredUserContent, 'utf8') <= MAX_DELIVERED_TURN_CONTENT_BYTES
+      ? rawDeliveredUserContent
+      : undefined;
   const priorTurns = base.deliveredTurns ?? [];
-  const nextDeliveredTurns: GroupDeliveredTurn[] | undefined =
+  let nextDeliveredTurns: GroupDeliveredTurn[] | undefined =
     deliveredSeqs.length > 0 || writtenReplySeq !== undefined
       ? [
           ...priorTurns,
           {
             messageSeqs: deliveredSeqs,
             ...(writtenReplySeq !== undefined ? { replySeq: writtenReplySeq } : {}),
+            ...(deliveredUserContent ? { renderedUserContent: deliveredUserContent } : {}),
           },
         ].slice(-MAX_DELIVERED_TURNS_HISTORY)
       : priorTurns.length > 0
         ? priorTurns
         : undefined;
+  if (nextDeliveredTurns) {
+    let totalBytes = nextDeliveredTurns.reduce(
+      (sum, entry) => sum + (entry.renderedUserContent ? Buffer.byteLength(entry.renderedUserContent, 'utf8') : 0),
+      0,
+    );
+    if (totalBytes > MAX_TOTAL_DELIVERED_CONTENT_BYTES) {
+      nextDeliveredTurns = nextDeliveredTurns.map((entry) => {
+        if (totalBytes <= MAX_TOTAL_DELIVERED_CONTENT_BYTES || !entry.renderedUserContent) return entry;
+        totalBytes -= Buffer.byteLength(entry.renderedUserContent, 'utf8');
+        const { renderedUserContent: _trimmed, ...rest } = entry;
+        return rest;
+      });
+    }
+  }
   return {
     ...base,
     lastDeliveredSeq: deliveredFloor,

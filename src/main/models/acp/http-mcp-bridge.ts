@@ -7,6 +7,7 @@ import { formatToolErrorPayload } from '../../../shared/tool-errors';
 import { withoutLogContext } from '../../diagnostics/logger';
 import { executablePath, mergePathEnv } from '../process';
 import { loadModelShim } from '../shims/loader';
+import { encodeToolWireName } from '../tool-wire-names';
 import { record, str, type RuntimeInput } from '../types';
 
 export type AcpMcpBridgeOptions = {
@@ -99,13 +100,7 @@ type DeferredToolSpec = { name: string; originalName: string; description: strin
  * never shifts when tools are added, removed, or reordered between turns.
  */
 export function stableExposedToolName(originalName: string): string {
-  const slug = originalName
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/gu, '_')
-    .replace(/^_+|_+$/gu, '')
-    .slice(0, 32);
-  const digest = createHash('sha256').update(originalName).digest('hex').slice(0, 8);
-  return slug ? `tidehand_${slug}_${digest}` : `tidehand_${digest}`;
+  return encodeToolWireName(originalName, 'acp_hashed');
 }
 
 function stableJson(value: unknown): string {
@@ -220,7 +215,7 @@ function projectToolsWithinBudget(
   }
 
   const describeTool: ExposedToolSpec = {
-    name: DESCRIBE_TOOL_NAME,
+    name: 'tool_describe',
     description: 'Inspect the full parameter schema of a deferred TideHand tool before calling it.',
     inputSchema: {
       type: 'object',
@@ -229,7 +224,7 @@ function projectToolsWithinBudget(
     },
   };
   const runTool: ExposedToolSpec = {
-    name: RUN_TOOL_NAME,
+    name: 'tool_call',
     description: 'Invoke a deferred TideHand tool by name with JSON arguments.',
     inputSchema: {
       type: 'object',
@@ -366,8 +361,8 @@ export async function createAcpToolBridge(
     deferredByOriginal = new Map(deferred.map((item) => [item.originalName, item]));
     exposedNames = new Set(exposedToOriginal.keys());
     if (deferred.length > 0 && !usesCanonicalDiscovery) {
-      exposedNames.add(DESCRIBE_TOOL_NAME);
-      exposedNames.add(RUN_TOOL_NAME);
+      exposedNames.add('tool_describe');
+      exposedNames.add('tool_call');
     }
   }
 
@@ -481,7 +476,7 @@ export async function createAcpToolBridge(
         }
       }
 
-      if (targetName === DESCRIBE_TOOL_NAME) {
+      if (targetName === 'tool_describe' || targetName === DESCRIBE_TOOL_NAME) {
         const requested = str(targetArgs.name)?.trim() ?? '';
         const entry = resolveDeferred(requested);
         if (!entry) {
@@ -518,7 +513,7 @@ export async function createAcpToolBridge(
         };
       }
 
-      if (targetName === RUN_TOOL_NAME) {
+      if (targetName === 'tool_call' || targetName === RUN_TOOL_NAME) {
         const requested = str(targetArgs.name)?.trim() ?? '';
         const entry = resolveDeferred(requested);
         if (!entry) {
@@ -670,8 +665,10 @@ export async function createAcpToolBridge(
     const bridgeConfig = {
       endpoint: toolUrl,
       token,
-      describeToolName: DESCRIBE_TOOL_NAME,
-      runToolName: RUN_TOOL_NAME,
+      describeToolName: 'tool_describe',
+      runToolName: 'tool_call',
+      legacyDescribeToolName: DESCRIBE_TOOL_NAME,
+      legacyRunToolName: RUN_TOOL_NAME,
       ...(usesCanonicalDiscovery
         ? {
             canonicalDescribeToolName: originalToExposed.get('tool_describe'),

@@ -1,8 +1,10 @@
 import { isIP } from 'node:net';
 import { HostError, type Data } from '../../shared/host';
 import { getRegisteredProxyResolver } from '../models/proxy-env';
-import { getRegisteredRuntimeFetch } from '../platform/runtime-fetch';
+import { getRegisteredRuntimeFetch, getRegisteredRuntimeFetchKind } from '../platform/runtime-fetch';
+import { detectLocalProxyOrTun } from '../remote/proxy-diagnostics';
 import {
+  hasActiveProxyDirective,
   isCloudMetadataIp,
   isLocalHostname,
   isLoopbackIp,
@@ -90,11 +92,21 @@ export async function resolveSafeMcpEndpointUrl(
     throw new HostError('MCP_URL_INVALID', { reason: 'LOOPBACK_NOT_ALLOWED' });
   }
   try {
+    const proxyResolver = getRegisteredProxyResolver();
+    const registeredFetch = getRegisteredRuntimeFetch();
+    const registeredKind = getRegisteredRuntimeFetchKind();
+    const hasCustomNonElectronFetch =
+      Boolean(registeredFetch && registeredKind !== 'electron-net') || globalThis.fetch !== NATIVE_FETCH;
+    const localProxyActive = detectLocalProxyOrTun();
+    const activeSystemProxy =
+      !localProxyActive && !hasCustomNonElectronFetch && proxyResolver
+        ? hasActiveProxyDirective(await proxyResolver(upstreamUrl).catch(() => undefined))
+        : false;
     const resolved = await resolvePublicUrl(upstreamUrl, {
       allowLoopback,
       requireHttps: !loopback || !allowLoopback,
-      allowProxyFakeIp: true,
-      proxyResolver: getRegisteredProxyResolver(),
+      allowProxyFakeIp: localProxyActive || hasCustomNonElectronFetch || activeSystemProxy,
+      proxyResolver,
       lookupImpl: options?.lookupImpl,
     });
     if (!loopback && resolved.addresses.some((record) => isLoopbackIp(record.address))) {
@@ -145,12 +157,27 @@ export async function dispatchSafeMcpFetch(
 ): Promise<Response> {
   const validated = preValidated ?? (await resolveSafeMcpEndpointUrl(url, options));
   const explicitCustomFetch = fetchImpl && fetchImpl !== NATIVE_FETCH ? fetchImpl : undefined;
-  const runtimeFetch =
+  const registeredFetch = getRegisteredRuntimeFetch();
+  const registeredKind = getRegisteredRuntimeFetchKind();
+  const nonElectronCustomFetch =
     explicitCustomFetch ??
-    getRegisteredRuntimeFetch() ??
+    (registeredFetch && registeredKind !== 'electron-net' ? registeredFetch : undefined) ??
     (globalThis.fetch !== NATIVE_FETCH ? globalThis.fetch : undefined);
+
+  let activeSystemProxy = false;
+  if (!nonElectronCustomFetch && registeredFetch && registeredKind === 'electron-net') {
+    const proxyResolver = getRegisteredProxyResolver();
+    if (proxyResolver) {
+      const directive = await proxyResolver(validated.url.href).catch(() => undefined);
+      activeSystemProxy = hasActiveProxyDirective(directive);
+    }
+  }
+
   const canUsePinnedNode =
-    !runtimeFetch && (init.body === undefined || init.body === null || typeof init.body === 'string');
+    !nonElectronCustomFetch &&
+    !activeSystemProxy &&
+    validated.addresses.length > 0 &&
+    (init.body === undefined || init.body === null || typeof init.body === 'string');
   if (canUsePinnedNode) {
     const signal = init.signal ?? new AbortController().signal;
     return pinnedNodeFetch(validated.url, validated.addresses, {
@@ -160,7 +187,7 @@ export async function dispatchSafeMcpFetch(
       signal,
     });
   }
-  return (runtimeFetch ?? fetch)(validated.url.href, init);
+  return (nonElectronCustomFetch ?? registeredFetch ?? fetch)(validated.url.href, init);
 }
 
 /**

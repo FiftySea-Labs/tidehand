@@ -1,5 +1,6 @@
 import {
   isValidRelayHostId,
+  matchRelayControlRoute,
   OFFICIAL_WEBHOOK_MAX_BODY_BYTES,
   RELAY_PROTOCOL_CAPABILITIES,
   REMOTE_PROTOCOL_VERSION,
@@ -113,8 +114,9 @@ async function readBoundedJson(
 async function handleRelayFetch(request: Request, env: Env, pathname: string): Promise<Response> {
   const url = new URL(request.url);
   const method = request.method.toUpperCase();
+  const route = matchRelayControlRoute(pathname);
 
-  if (method === 'GET' && (pathname === '/v1/health' || pathname === '/v1/info')) {
+  if (method === 'GET' && (route.kind === 'health' || pathname === '/v1/info')) {
     return jsonResponse(200, {
       ok: true,
       product: 'TideHand-Relay',
@@ -155,7 +157,7 @@ async function handleRelayFetch(request: Request, env: Env, pathname: string): P
   }
 
   // 2. Pairing submission (extracts hostId from body; edge rate-limited per IP).
-  if (method === 'POST' && pathname === '/v1/pair/submit') {
+  if (method === 'POST' && route.kind === 'pair_submit') {
     const limited = await checkRateLimit(env.RL_PAIR_SUBMIT, `pair:${clientIp(request)}`, 60);
     if (limited) return limited;
     const body = await readBoundedJson(request);

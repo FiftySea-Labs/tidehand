@@ -13,6 +13,10 @@ const ENDPOINT = config.endpoint;
 const TOKEN = config.token;
 const DESCRIBE_TOOL_NAME = config.describeToolName;
 const RUN_TOOL_NAME = config.runToolName;
+const LEGACY_DESCRIBE_TOOL_NAME =
+  typeof config.legacyDescribeToolName === 'string' ? config.legacyDescribeToolName : 'tidehand_describe_tool';
+const LEGACY_RUN_TOOL_NAME =
+  typeof config.legacyRunToolName === 'string' ? config.legacyRunToolName : 'tidehand_run_tool';
 const CANONICAL_DESCRIBE_TOOL_NAME =
   typeof config.canonicalDescribeToolName === 'string' ? config.canonicalDescribeToolName : undefined;
 const CANONICAL_CALL_TOOL_NAME =
@@ -112,7 +116,7 @@ rl.on('line', async (line) => {
         targetArgs = parseArgumentsObject(targetArgs.arguments);
       }
     }
-    if (targetName === DESCRIBE_TOOL_NAME) {
+    if (targetName === DESCRIBE_TOOL_NAME || targetName === LEGACY_DESCRIBE_TOOL_NAME) {
       const requested = typeof targetArgs.name === 'string' ? targetArgs.name.trim() : '';
       const entry = resolveDeferred(requested);
       if (!entry) {
@@ -150,7 +154,7 @@ rl.on('line', async (line) => {
       });
       return;
     }
-    if (targetName === RUN_TOOL_NAME) {
+    if (targetName === RUN_TOOL_NAME || targetName === LEGACY_RUN_TOOL_NAME) {
       const requested = typeof targetArgs.name === 'string' ? targetArgs.name.trim() : '';
       const entry = resolveDeferred(requested);
       if (!entry) {

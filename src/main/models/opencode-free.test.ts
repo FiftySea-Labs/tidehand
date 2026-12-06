@@ -141,14 +141,14 @@ lines.on('line', async line => {
       const listRes = await callMcp(2, 'tools/list', {});
       const tools = listRes.result.tools;
       const runOverflow = await callMcp(3, 'tools/call', {
-        name: 'tidehand_run_tool',
+        name: 'tool_call',
         arguments: { name: 'tool_105', arguments: { probe: 'ok' } },
       });
       child.kill();
       mcpInfo = JSON.stringify({
         eagerCount: tools.length,
-        hasDescribe: tools.some(t => t.name === 'tidehand_describe_tool'),
-        hasRun: tools.some(t => t.name === 'tidehand_run_tool'),
+        hasDescribe: tools.some(t => t.name === 'tool_describe'),
+        hasRun: tools.some(t => t.name === 'tool_call'),
         overflowResult: runOverflow.result.content[0].text,
       });
     }

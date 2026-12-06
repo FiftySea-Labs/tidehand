@@ -1,10 +1,8 @@
 import { createHash } from 'node:crypto';
 import {
-  COALESCABLE_READ_ACTIONS,
   computeAllowlistHash,
   DEVICE_LOCATION_REQUEST_TYPE,
   evaluateHandshakeCompatibility,
-  getRemoteActionKind,
   isValidPayloadValue,
   MAX_FRAME_BYTES,
   MIN_SUPPORTED_MOBILE_VERSION,
@@ -14,6 +12,7 @@ import {
   normalizeMobileClientContext,
   REMOTE_PROTOCOL_VERSION,
   RemoteProtocolError,
+  resolveRemoteActionContract,
   type RemoteMessage,
   type RemoteTopic,
 } from '@tidehand/remote-protocol';
@@ -278,8 +277,8 @@ export function createRemoteGateway(deps: RemoteGatewayDeps) {
     }
 
     const caps = device.capabilities ?? negotiatedCapabilities(device.deviceId);
-    const kind = getRemoteActionKind(action, caps);
-    if (kind === 'denied') {
+    const contract = resolveRemoteActionContract(action, caps);
+    if (!contract) {
       deps.audit?.record({
         deviceId: device.deviceId,
         deviceName: device.deviceName,
@@ -290,6 +289,7 @@ export function createRemoteGateway(deps: RemoteGatewayDeps) {
       });
       return { ok: false, error: { code: 'REMOTE_ACTION_NOT_ALLOWED', details: { action } } };
     }
+    const kind = contract.kind;
 
     if (!isValidPayloadValue(rawInput)) {
       return { ok: false, error: { code: 'INVALID_INPUT' } };
@@ -517,8 +517,8 @@ export function createRemoteGateway(deps: RemoteGatewayDeps) {
       return { ok: true, value: projected };
     };
 
-    // Per-device single-flight coalescing for high-frequency read-only list actions.
-    if (kind === 'read' && COALESCABLE_READ_ACTIONS.has(action)) {
+    // Per-device single-flight coalescing driven directly by ActionContract metadata.
+    if (contract.kind === 'read' && contract.coalescable) {
       const key = `${device.deviceId}:${policy.id}:${policy.version}:${action}:${JSON.stringify(sanitizedInput)}`;
       const inflight = inflightReads.get(key);
       if (inflight) return inflight;

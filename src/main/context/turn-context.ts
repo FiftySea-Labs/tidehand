@@ -40,26 +40,88 @@ export interface ResumedTurnDeltaInput {
  * `workspace_instructions_delta`) on `sameCompactionSegment` so BOT and Group Chat
  * executors share identical compaction-reset semantics.
  */
-export function collectResumedTurnContextSections(input: ResumedTurnDeltaInput): TurnContextSection[] {
-  const sections: TurnContextSection[] = [];
-  if (input.sameCompactionSegment) {
-    if (input.memoryDeltaLines && input.memoryDeltaLines.length > 0) {
-      sections.push({ kind: 'memory_delta', lines: input.memoryDeltaLines });
+/**
+ * Stateful `{ current, delivered }` delta engine for mid-session `<turn-context>` updates.
+ * Tracks what each channel/category currently holds versus what was last delivered in the
+ * active compaction segment, guaranteeing idempotent delta emission and atomic reset on compaction.
+ */
+export class TurnContextState {
+  private readonly current = new Map<TurnContextKind, readonly string[]>();
+  private readonly delivered = new Map<TurnContextKind, string>();
+
+  constructor(initialDelivered?: Readonly<Partial<Record<TurnContextKind, string>>>) {
+    if (initialDelivered) {
+      for (const [k, v] of Object.entries(initialDelivered)) {
+        if (typeof v === 'string') this.delivered.set(k as TurnContextKind, v);
+      }
     }
+  }
+
+  /** Records the latest desired lines for a context category (empty clears it). */
+  set(kind: TurnContextKind, lines: readonly string[] | undefined): void {
+    const cleaned = (lines ?? []).map((l) => l.trim()).filter((l) => l.length > 0);
+    if (cleaned.length === 0) {
+      this.current.delete(kind);
+    } else {
+      this.current.set(kind, cleaned);
+    }
+  }
+
+  /**
+   * Emits only sections whose content changed since the last delivery and advances
+   * the internal `delivered` watermark for every emitted section.
+   */
+  take(): TurnContextSection[] {
+    const sections: TurnContextSection[] = [];
+    for (const [kind, lines] of this.current.entries()) {
+      const digestValue = lines.join('\n');
+      if (this.delivered.get(kind) === digestValue) continue;
+      this.delivered.set(kind, digestValue);
+      sections.push({ kind, lines });
+    }
+    return sections;
+  }
+
+  /**
+   * Resets baseline-seeded delivered watermarks when a session compacts or rolls epoch
+   * so fresh state rendered in `SystemSegments` is treated as the new delivered baseline.
+   */
+  resetOnCompaction(seededBaseline?: Readonly<Partial<Record<TurnContextKind, readonly string[]>>>): void {
+    this.delivered.clear();
+    if (seededBaseline) {
+      for (const [k, lines] of Object.entries(seededBaseline)) {
+        const cleaned = (lines ?? []).map((l) => l.trim()).filter((l) => l.length > 0);
+        if (cleaned.length > 0) {
+          this.delivered.set(k as TurnContextKind, cleaned.join('\n'));
+        }
+      }
+    }
+  }
+
+  /** Serializes delivered watermarks for persistence or diagnostics. */
+  snapshot(): Partial<Record<TurnContextKind, string>> {
+    const out: Partial<Record<TurnContextKind, string>> = {};
+    for (const [k, v] of this.delivered.entries()) {
+      out[k] = v;
+    }
+    return out;
+  }
+}
+
+export function collectResumedTurnContextSections(input: ResumedTurnDeltaInput): TurnContextSection[] {
+  const state = new TurnContextState();
+  if (input.sameCompactionSegment) {
+    state.set('memory_delta', input.memoryDeltaLines);
     if (input.rosterChanged && input.rosterText) {
-      sections.push({ kind: 'roster_delta', lines: [input.rosterText.slice(0, 1000)] });
+      state.set('roster_delta', [input.rosterText.slice(0, 1000)]);
     }
     if (input.capabilityDeltaLine) {
-      sections.push({ kind: 'capability_delta', lines: [input.capabilityDeltaLine] });
+      state.set('capability_delta', [input.capabilityDeltaLine]);
     }
-    if (input.workspaceInstructionsDeltaLines && input.workspaceInstructionsDeltaLines.length > 0) {
-      sections.push({ kind: 'workspace_instructions_delta', lines: input.workspaceInstructionsDeltaLines });
-    }
+    state.set('workspace_instructions_delta', input.workspaceInstructionsDeltaLines);
   }
-  if (input.delegationLines && input.delegationLines.length > 0) {
-    sections.push({ kind: 'delegations', lines: input.delegationLines });
-  }
-  return sections;
+  state.set('delegations', input.delegationLines);
+  return state.take();
 }
 
 const DEFAULT_MAX_TURN_CONTEXT_CHARS = 4_000;

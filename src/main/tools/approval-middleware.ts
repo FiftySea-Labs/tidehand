@@ -1,5 +1,5 @@
 import type { ToolApprovalTier } from '../../shared/host';
-import { requiresConfirmationUnderTrusted, type TrustedSafetyFloorCategory } from '../domains/trusted-policy';
+import { requiresConfirmationUnderTrusted, type TrustedSafetyFloorCategory } from '../policy/trusted-policy';
 import type { ToolExecutionContext } from './types';
 
 export interface ToolApprovalPolicyInput {
@@ -73,10 +73,18 @@ export function evaluateToolApprovalPolicy(input: ToolApprovalPolicyInput): Tool
   }
 
   if (ctx.trustedAutoApprove) {
+    if (destructive) {
+      return {
+        requiresApproval: true,
+        destructive: true,
+        riskLevel: 'high',
+        sessionApprovalEligible: false,
+      };
+    }
     return {
       requiresApproval: false,
-      destructive,
-      riskLevel: destructive ? 'high' : 'medium',
+      destructive: false,
+      riskLevel: 'medium',
       sessionApprovalEligible: false,
     };
   }
@@ -106,4 +114,34 @@ export function evaluateToolApprovalPolicy(input: ToolApprovalPolicyInput): Tool
     riskLevel: destructive ? 'high' : 'medium',
     sessionApprovalEligible: !destructive,
   };
+}
+
+/**
+ * Convenience wrapper around `evaluateToolApprovalPolicy` for domain tool handlers
+ * that receive flat boolean flags rather than a full `ToolExecutionContext`.
+ */
+export function shouldRequireToolApproval(params: {
+  approvalTier: ToolApprovalTier;
+  trustedAutoApprove?: boolean;
+  directApplyAllowed?: boolean;
+  nonOwnerRun?: boolean;
+  isGroupChannel?: boolean;
+  safetyFloorCategory?: TrustedSafetyFloorCategory;
+  policyAllowsAuto?: boolean;
+  allowDirectApplyWithUndo?: boolean;
+  destructive?: boolean;
+}): boolean {
+  return evaluateToolApprovalPolicy({
+    approvalTier: params.approvalTier,
+    ctx: {
+      trustedAutoApprove: params.trustedAutoApprove === true,
+      directApplyAllowed: params.directApplyAllowed === true,
+      nonOwnerRun: params.nonOwnerRun === true,
+      isGroupChannel: params.isGroupChannel === true,
+    },
+    safetyFloorCategory: params.safetyFloorCategory,
+    policyAllowsAuto: params.policyAllowsAuto,
+    allowDirectApplyWithUndo: params.allowDirectApplyWithUndo,
+    destructive: params.destructive,
+  }).requiresApproval;
 }

@@ -456,7 +456,11 @@ test('S1.3: mid-session MCP schema rug-pull to destructive requires confirmation
 
     await domains.callTool(exec, 'att-rp', 'call-rp-4', syncQualified, {});
     assert.equal(syncCallCount, 2);
-    assert.equal(approvals.length, 3, 'once explicitly approved, riskEscalated clears without nagging again');
+    assert.equal(
+      approvals.length,
+      4,
+      'destructive MCP tools consistently require explicit confirmation under the destructive_mcp safety floor',
+    );
   } finally {
     await domains.close?.();
     await runtime.shutdown();

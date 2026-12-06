@@ -1,7 +1,7 @@
 import { existsSync } from 'node:fs';
 import { renderMentionDisplayText } from '@tidehand/composer-kit';
 import type { ProactiveFeedbackUiBlock } from '@tidehand/remote-protocol';
-import type { Data, Item, PreparedRun, PromptPart, Run, Store } from '../../../shared/host';
+import type { Data, Item, PreparedRun, PromptMessage, PromptPart, Run, Store } from '../../../shared/host';
 import { evaluateRunCapabilities, type RunCapabilityProbes } from '../../capabilities/evaluate-run';
 import { assembleBotSystemContext, formatCapabilityTurnDelta } from '../../context/assemblers';
 import { toPromptMemories, type MemorySnapshot } from '../../context/memory-helpers';
@@ -40,7 +40,7 @@ import {
   touchMemorySnapshotDelta,
 } from '../memory-prompt';
 import { formatWorkspaceRosterPrompt } from '../object-calls';
-import { BOT_SCHEDULE_RICH_OUTPUT_PROMPT } from '../rich-output-prompt';
+import { BOT_SCHEDULE_RICH_OUTPUT_PROMPT } from '../../policy/rich-output-prompt';
 import { consumeRunGuardrailNotices } from '../run-guardrails';
 import { formatUserProfilePromptText, sanitizeMemberPromptDisplayName } from '../user-profile';
 import type { createBotAutoCompactor } from './auto-compaction';
@@ -470,15 +470,41 @@ export function createBotRunLifecycle(deps: BotRunLifecycleDeps) {
       ]);
     }
 
-    const coalescedHistory: Array<{ role: 'user' | 'assistant'; content: string }> = [];
+    const coalescedHistory: PromptMessage[] = [];
     for (const message of selectedHistory.history) {
       const role = message.role as 'user' | 'assistant';
       const content = renderMentionDisplayText(message.text);
+      let imageParts: PromptPart[] | undefined;
+      if (role === 'user' && attachments && message.attachments?.length) {
+        const imgIds = message.attachments
+          .filter((att) => att.kind === 'image' || att.mimeType?.startsWith('image/'))
+          .map((att) => att.id);
+        if (imgIds.length > 0) {
+          const resolvedHist = attachments.resolveForPrompt(bot.id, imgIds);
+          const imgs = resolvedHist.parts.filter((part: PromptPart) => part.type === 'image');
+          if (imgs.length > 0) imageParts = imgs;
+        }
+      }
       const prev = coalescedHistory[coalescedHistory.length - 1];
       if (prev && prev.role === role) {
         prev.content = `${prev.content}\n\n${content}`;
+        if (prev.parts?.length) {
+          const updatedParts: PromptPart[] = prev.parts.map((part, idx) =>
+            idx === 0 && part.type === 'text' ? { type: 'text', text: prev.content } : part,
+          );
+          if (updatedParts[0]?.type !== 'text') {
+            updatedParts.unshift({ type: 'text', text: prev.content });
+          }
+          prev.parts = imageParts?.length ? [...updatedParts, ...imageParts] : updatedParts;
+        } else if (imageParts?.length) {
+          prev.parts = [{ type: 'text', text: prev.content }, ...imageParts];
+        }
       } else {
-        coalescedHistory.push({ role, content });
+        coalescedHistory.push({
+          role,
+          content,
+          ...(imageParts?.length ? { parts: [{ type: 'text', text: content }, ...imageParts] } : {}),
+        });
       }
     }
 
@@ -507,6 +533,7 @@ export function createBotRunLifecycle(deps: BotRunLifecycleDeps) {
         botId: bot.id,
         version: bot.version,
         history: bot.historyEpoch,
+        sessionHistoryEpoch: session.historyEpoch ?? 0,
         compaction: compaction?.id,
         planMode: session.planMode === true,
       }),
@@ -514,6 +541,7 @@ export function createBotRunLifecycle(deps: BotRunLifecycleDeps) {
         botId: bot.id,
         botVersion: bot.version,
         historyEpoch: bot.historyEpoch,
+        sessionHistoryEpoch: session.historyEpoch ?? 0,
         ...(historyScope !== 'none' ? { compactionId: compaction?.id ?? null } : {}),
         sessionId: session.id,
         handoffSystem,

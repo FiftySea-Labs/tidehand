@@ -1,4 +1,5 @@
 import {
+  defineTypedHandler,
   HostError,
   type ControlActionKind,
   type ControlActionRecord,
@@ -362,16 +363,21 @@ export function createControlActions(store: Store, hooks?: ControlActionHooks) {
   }
 
   const handlers: Handlers = {
-    'controlActions.list': (input: Data) => {
-      const botId = optionalText(input.botId, 'botId', 200);
-      const sessionId = optionalText(input.sessionId, 'sessionId', 200);
-      const runId = optionalText(input.runId, 'runId', 200);
-      return list({ botId, sessionId, runId });
-    },
-    'controlActions.undo': (input: Data) => {
-      const actionId = text(input.actionId ?? input.id, 'actionId', 200);
-      return undo(actionId);
-    },
+    'controlActions.list': defineTypedHandler<
+      { botId?: string; sessionId?: string; runId?: string },
+      ControlActionRecord[]
+    >(
+      (parsed) => list(parsed),
+      (raw) => ({
+        botId: optionalText(raw.botId, 'botId', 200),
+        sessionId: optionalText(raw.sessionId, 'sessionId', 200),
+        runId: optionalText(raw.runId, 'runId', 200),
+      }),
+    ),
+    'controlActions.undo': defineTypedHandler<{ actionId: string }, ControlActionUndoResult>(
+      (parsed) => undo(parsed.actionId),
+      (raw) => ({ actionId: text(raw.actionId ?? raw.id, 'actionId', 200) }),
+    ),
   };
 
   return { handlers, record, list, undo };

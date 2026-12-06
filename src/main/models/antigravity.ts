@@ -248,7 +248,7 @@ export function createAntigravity(
           clientCapabilities: {
             fs: { readTextFile: false, writeTextFile: false },
             terminal: false,
-            elicitation: { form: true },
+            elicitation: { form: {} },
           },
         },
         20_000,

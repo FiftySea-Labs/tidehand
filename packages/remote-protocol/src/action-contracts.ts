@@ -82,16 +82,93 @@ function buildRemoteActionContracts(): Readonly<Record<string, ActionContract>> 
 export const REMOTE_ACTION_CONTRACTS: Readonly<Record<string, ActionContract>> = buildRemoteActionContracts();
 
 /**
+ * Resolves the authoritative `ActionContract` for a remote RPC action when permitted
+ * under the negotiated capability set, or returns `undefined` if denied.
+ */
+export function resolveRemoteActionContract(
+  action: string,
+  enabledCapabilities?: ReadonlySet<string>,
+): ActionContract | undefined {
+  if (!Object.hasOwn(REMOTE_ACTION_CONTRACTS, action)) return undefined;
+  const contract = REMOTE_ACTION_CONTRACTS[action];
+  if (!contract) return undefined;
+  if (contract.access === 'remote_capability') {
+    if (!contract.capability || !enabledCapabilities?.has(contract.capability)) return undefined;
+  }
+  return contract;
+}
+
+export interface BotSummaryDto {
+  id: string;
+  version?: number;
+  name?: string;
+  role?: string;
+  archived?: boolean;
+  permissionPolicy?: string;
+  [key: string]: unknown;
+}
+
+export interface ConversationSessionDto {
+  id: string;
+  botId?: string;
+  title?: string;
+  archived?: boolean;
+  updatedAt?: number;
+  [key: string]: unknown;
+}
+
+export interface FlowSummaryDto {
+  id: string;
+  version?: number;
+  name?: string;
+  goal?: string;
+  archived?: boolean;
+  [key: string]: unknown;
+}
+
+export interface RunSummaryDto {
+  id: string;
+  status?: string;
+  createdAt?: number;
+  updatedAt?: number;
+  [key: string]: unknown;
+}
+
+export interface AttentionItemDto {
+  id: string;
+  runId?: string;
+  kind?: string;
+  status?: string;
+  [key: string]: unknown;
+}
+
+export interface ScheduleSummaryDto {
+  id: string;
+  name?: string;
+  enabled?: boolean;
+  [key: string]: unknown;
+}
+
+export interface ControlActionSummaryDto {
+  id: string;
+  kind?: string;
+  summary?: string;
+  undoneAt?: number;
+  [key: string]: unknown;
+}
+
+/**
  * Typed input/output contract definitions for high-frequency core host RPC actions.
  * Incremental: actions not yet listed here fall back to generic `Record<string, unknown>`
- * while listed actions receive strict compile-time inference on `bridge.invoke(...)`.
+ * while listed actions receive strict compile-time inference on `bridge.invoke(...)`,
+ * desktop `invoke(...)`, and mobile `RpcClient.invoke(...)`.
  */
 export interface CoreHostActionSchemaMap {
-  'bots.list': { input: { includeArchived?: boolean }; output: Array<Record<string, unknown>> };
-  'bots.get': { input: { id?: string; botId?: string }; output: Record<string, unknown> };
+  'bots.list': { input: { includeArchived?: boolean }; output: BotSummaryDto[] };
+  'bots.get': { input: { id?: string; botId?: string }; output: BotSummaryDto };
   'conversations.list': {
     input: { botId: string; includeArchived?: boolean; origin?: Record<string, unknown> };
-    output: Array<Record<string, unknown>>;
+    output: ConversationSessionDto[];
   };
   'conversations.send': {
     input: {
@@ -122,8 +199,8 @@ export interface CoreHostActionSchemaMap {
       createdAt: number;
     };
   };
-  'flows.list': { input: { includeArchived?: boolean }; output: Array<Record<string, unknown>> };
-  'flows.get': { input: { id?: string; flowId?: string }; output: Record<string, unknown> };
+  'flows.list': { input: { includeArchived?: boolean }; output: FlowSummaryDto[] };
+  'flows.get': { input: { id?: string; flowId?: string }; output: FlowSummaryDto };
   'flows.start': {
     input: {
       id?: string;
@@ -139,11 +216,11 @@ export interface CoreHostActionSchemaMap {
   };
   'runs.list': {
     input: { botId?: string; flowId?: string; sessionId?: string; status?: string; limit?: number };
-    output: Array<Record<string, unknown>>;
+    output: RunSummaryDto[];
   };
-  'runs.get': { input: { id?: string; runId?: string }; output: Record<string, unknown> };
-  'runs.cancel': { input: { id?: string; runId?: string }; output: Record<string, unknown> };
-  'attention.list': { input: Record<string, unknown>; output: Array<Record<string, unknown>> };
+  'runs.get': { input: { id?: string; runId?: string }; output: RunSummaryDto };
+  'runs.cancel': { input: { id?: string; runId?: string }; output: RunSummaryDto };
+  'attention.list': { input: Record<string, unknown>; output: AttentionItemDto[] };
   'attention.respond': {
     input: {
       attentionId: string;
@@ -158,7 +235,7 @@ export interface CoreHostActionSchemaMap {
   };
   'schedules.list': {
     input: Record<string, unknown>;
-    output: { rules: Array<Record<string, unknown>>; occurrences: Array<Record<string, unknown>> };
+    output: { rules: ScheduleSummaryDto[]; occurrences: Array<Record<string, unknown>> };
   };
   'models.list': {
     input: Record<string, unknown>;
@@ -171,11 +248,11 @@ export interface CoreHostActionSchemaMap {
   };
   'controlActions.list': {
     input: { botId?: string; sessionId?: string; runId?: string };
-    output: Array<Record<string, unknown>>;
+    output: ControlActionSummaryDto[];
   };
   'controlActions.undo': {
     input: { actionId?: string; id?: string };
-    output: { ok: true; alreadyUndone?: boolean; action: Record<string, unknown> };
+    output: { ok: true; alreadyUndone?: boolean; action: ControlActionSummaryDto };
   };
 }
 

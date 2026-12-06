@@ -1,0 +1,11 @@
+{
+  "maxBytes": {
+    "botMinimalStable": 4096,
+    "botFullStable": 5632,
+    "flowStable": 2304,
+    "groupStable": 6000,
+    "coreDirectToolsJson": 5120,
+    "deferredCatalogSchemasJson": 24576,
+    "deferredCatalogDescriptionsJson": 9216
+  }
+}

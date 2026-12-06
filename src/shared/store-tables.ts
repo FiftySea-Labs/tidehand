@@ -29,6 +29,8 @@ export type StoredSessionRecord = Item & {
   botId?: string;
   title?: string;
   archived?: boolean;
+  historyEpoch?: number;
+  planMode?: boolean;
   createdAt?: number;
   updatedAt?: number;
 };
@@ -71,78 +73,186 @@ export type StoredGroupChatRecord = Item & {
 };
 
 /**
- * Canonical SQLite store scope -> record type map.
- * Every key in this interface MUST match an actual `records.scope` value used
- * by `src/main/` production code (verified by `action-contracts-parity.test.ts`).
+ * Complete canonical SQLite store scope -> record type map covering every production
+ * `records.scope` table across `src/main/` (enforced by parity test).
  */
 export interface StoreTableRecordMap {
-  bots: StoredBotRecord;
-  flows: StoredFlowRecord;
-  bot_sessions: StoredSessionRecord;
-  messages: StoredMessageRecord;
-  runs: Run;
-  attention_requests: StoredAttentionRecord;
-  schedules: StoredScheduleRecord;
-  schedule_occurrences: Item & { ruleId?: string; nominalLocal?: string; runId?: string };
-  control_actions: ControlActionRecord;
+  app_settings: Item;
   approval_rules: ApprovalRuleRecord;
-  turn_change_sets: TurnChangeSetSummary;
-  tool_receipts: StoredToolReceiptRecord;
+  artifacts: Item & { runId?: string; title?: string; kind?: string };
+  async_bot_tasks: Item & { parentBotId?: string; targetBotId?: string; childRunId?: string; status?: string };
+  attachments: Item & { name?: string; mimeType?: string; size?: number };
+  attention_requests: StoredAttentionRecord;
+  attention_responses: Item & { requestId?: string; decision?: string };
+  bot_groups: Item & { name?: string; order?: number };
+  bot_sessions: StoredSessionRecord;
+  bots: StoredBotRecord;
+  browser_profiles: Item & { name?: string; mode?: string };
+  browser_settings: Item & { enabled?: boolean };
+  capability_refs: Item & { skillId?: string; required?: boolean; executor?: { kind: string; id: string } };
+  channels: Item & { kind?: string; name?: string; enabled?: boolean };
+  computer_use_settings: Item & { enabled?: boolean };
+  connections: Item & { kind?: string; name?: string };
+  control_actions: ControlActionRecord;
+  conversation_requests: Item & { botId?: string; sessionId?: string; runId?: string };
+  event_waits: Item & { botId?: string; status?: string };
+  flow_creation_receipts: Item & { flowId?: string };
+  flow_definition_versions: Item & { flowId?: string; version?: number };
+  flow_groups: Item & { name?: string; order?: number };
+  flow_guard_state: Item & { flowId?: string };
+  flow_no_update_stage: Item & { flowId?: string };
+  flow_optimization_suggestions: Item & { flowId?: string; status?: string };
+  flow_retrospective_state: Item & { flowId?: string };
+  flow_tool_steps: Item & { runId?: string; stepId?: string };
+  flows: StoredFlowRecord;
+  follow_up_settings: Item;
+  follow_ups: Item & { botId?: string; status?: string };
+  global_user_profile: Item & { displayName?: string; version?: number };
+  grants: Item & { executor?: { kind: 'bot' | 'flow'; id: string }; toolName?: string };
   group_chats: StoredGroupChatRecord;
-  group_sessions: Item & { groupChatId?: string; title?: string };
   group_messages: Item & { groupChatId?: string; groupSessionId?: string; text?: string };
+  group_rounds: Item & { groupChatId?: string; groupSessionId?: string };
+  group_sessions: Item & { groupChatId?: string; title?: string };
+  harness_sessions: Item & { connectionId?: string; modelId?: string; fingerprint?: string; handle?: string };
+  host_migrations: Item & { appliedAt?: number };
+  inbound_webhooks: Item & { name?: string; enabled?: boolean };
+  mcp_server_optouts: Item & { serverId?: string; executor?: { kind: string; id: string } };
+  mcp_servers: Item & { name?: string; enabled?: boolean };
   memories: Item & { botId?: string; content?: string; tier?: string };
+  memory_candidate_stage: Item & { botId?: string };
   memory_candidates: Item & { botId?: string; content?: string; status?: string };
+  memory_epochs: Item & { epoch?: number };
+  memory_review_cursors: Item & { botId?: string };
+  memory_review_settings: Item;
+  memory_reviews: Item & { botId?: string; status?: string };
+  memory_revisions: Item & { memoryId?: string };
+  memory_session_snapshots: Item & { botId?: string; sessionId?: string; compactionKey?: string };
+  messages: StoredMessageRecord;
+  model_cache_compat: Item & { routeKey?: string; allowPromptCache?: boolean };
+  model_connections: Item & { kind?: string; name?: string; enabled?: boolean };
+  model_routes: Item & { name?: string; kind?: string; candidates?: Data[] };
+  model_settings: Item;
+  models: Item & { connectionId?: string; modelId?: string; contextWindow?: number };
+  notification_deliveries: Item & { key?: string; sentAt?: number };
+  pending_briefings: Item & { botId?: string; sessionId?: string };
+  proactive_configs: Item & { botId?: string; enabled?: boolean };
+  remote_settings: Item;
+  run_attempts: Item & { runId?: string };
+  run_requests: Item & { runId?: string };
+  runs: Run;
+  schedule_occurrences: Item & { ruleId?: string; nominalLocal?: string; runId?: string };
+  schedule_open_item_stage: Item & { sessionId?: string };
+  schedule_open_items: Item & { sessionId?: string };
+  schedules: StoredScheduleRecord;
+  secret_material: Item;
+  session_compaction_guards: Item & { sessionId?: string };
   session_compactions: Item & {
     botId?: string;
     sessionId?: string;
     summary?: string;
     coveredUntilSeq?: number;
   };
-  skills: Item & { slug?: string; name?: string; enabled?: boolean };
-  mcp_servers: Item & { name?: string; enabled?: boolean };
-  attachments: Item & { name?: string; mimeType?: string; size?: number };
-  artifacts: Item & { runId?: string; title?: string; kind?: string };
-  bot_groups: Item & { name?: string; order?: number };
-  flow_groups: Item & { name?: string; order?: number };
-  model_connections: Item & { kind?: string; name?: string; enabled?: boolean };
-  grants: Item & { executor?: { kind: 'bot' | 'flow'; id: string }; toolName?: string };
-  channels: Item & { kind?: string; name?: string; enabled?: boolean };
-  inbound_webhooks: Item & { name?: string; enabled?: boolean };
   settings: Item;
+  sidebar_prefs: Item;
+  skill_optouts: Item & { skillId?: string; executor?: { kind: string; id: string } };
+  skills: Item & { slug?: string; name?: string; enabled?: boolean };
+  ssh_hosts: Item & { alias?: string; host?: string };
+  tool_receipts: StoredToolReceiptRecord;
+  turn_change_sets: TurnChangeSetSummary;
+  usage_ledger: Item & { runId?: string };
+  web_search_settings: Item;
+  workspace_doc_snapshots: Item & { botId?: string; sessionId?: string; compactionKey?: string };
+  workspace_watchers: Item & { botId?: string; enabled?: boolean };
 }
 
 export type KnownStoreTable = keyof StoreTableRecordMap;
 
 /** Runtime list of every key declared in `StoreTableRecordMap` for parity verification. */
 export const KNOWN_STORE_TABLES: readonly KnownStoreTable[] = [
-  'bots',
-  'flows',
-  'bot_sessions',
-  'messages',
-  'runs',
-  'attention_requests',
-  'schedules',
-  'schedule_occurrences',
-  'control_actions',
+  'app_settings',
   'approval_rules',
-  'turn_change_sets',
-  'tool_receipts',
-  'group_chats',
-  'group_sessions',
-  'group_messages',
-  'memories',
-  'memory_candidates',
-  'session_compactions',
-  'skills',
-  'mcp_servers',
-  'attachments',
   'artifacts',
+  'async_bot_tasks',
+  'attachments',
+  'attention_requests',
+  'attention_responses',
   'bot_groups',
-  'flow_groups',
-  'model_connections',
-  'grants',
+  'bot_sessions',
+  'bots',
+  'browser_profiles',
+  'browser_settings',
+  'capability_refs',
   'channels',
+  'computer_use_settings',
+  'connections',
+  'control_actions',
+  'conversation_requests',
+  'event_waits',
+  'flow_creation_receipts',
+  'flow_definition_versions',
+  'flow_groups',
+  'flow_guard_state',
+  'flow_no_update_stage',
+  'flow_optimization_suggestions',
+  'flow_retrospective_state',
+  'flow_tool_steps',
+  'flows',
+  'follow_up_settings',
+  'follow_ups',
+  'global_user_profile',
+  'grants',
+  'group_chats',
+  'group_messages',
+  'group_rounds',
+  'group_sessions',
+  'harness_sessions',
+  'host_migrations',
   'inbound_webhooks',
+  'mcp_server_optouts',
+  'mcp_servers',
+  'memories',
+  'memory_candidate_stage',
+  'memory_candidates',
+  'memory_epochs',
+  'memory_review_cursors',
+  'memory_review_settings',
+  'memory_reviews',
+  'memory_revisions',
+  'memory_session_snapshots',
+  'messages',
+  'model_cache_compat',
+  'model_connections',
+  'model_routes',
+  'model_settings',
+  'models',
+  'notification_deliveries',
+  'pending_briefings',
+  'proactive_configs',
+  'remote_settings',
+  'run_attempts',
+  'run_requests',
+  'runs',
+  'schedule_occurrences',
+  'schedule_open_item_stage',
+  'schedule_open_items',
+  'schedules',
+  'secret_material',
+  'session_compaction_guards',
+  'session_compactions',
   'settings',
+  'sidebar_prefs',
+  'skill_optouts',
+  'skills',
+  'ssh_hosts',
+  'tool_receipts',
+  'turn_change_sets',
+  'usage_ledger',
+  'web_search_settings',
+  'workspace_doc_snapshots',
+  'workspace_watchers',
 ] as const;
+
+/** Typed scope constants so production callers never misspell SQLite table names. */
+export const STORE_TABLES: Readonly<{ [K in KnownStoreTable]: K }> = Object.freeze(
+  Object.fromEntries(KNOWN_STORE_TABLES.map((name) => [name, name])) as { [K in KnownStoreTable]: K },
+);

@@ -1,23 +1,27 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import test from 'node:test';
 import {
+  extractBearerToken,
+  matchRelayControlRoute,
   REMOTE_ACTION_CONTRACTS,
   REMOTE_CAPABILITY_ACTIONS,
   REMOTE_READ_ACTIONS,
   REMOTE_WRITE_ACTIONS,
+  resolveRemoteActionContract,
   verifyRemoteActionAclCompleteness,
   type HostActionOutput,
 } from '@tidehand/remote-protocol';
 import { defineTypedHandler, type PreparedRunMetadata, type Store } from '../../shared/host';
-import { KNOWN_STORE_TABLES } from '../../shared/store-tables';
+import { KNOWN_STORE_TABLES, STORE_TABLES } from '../../shared/store-tables';
 import { APPROVAL_RULES_TABLE } from '../domains/approval-rules';
 import { BOT_GROUPS_TABLE } from '../domains/bot-groups';
 import { CONTROL_ACTIONS_TABLE } from '../domains/control-actions';
 import { FLOW_GROUPS_TABLE } from '../domains/flow-groups';
 import { createDomains } from '../domains';
+import { createToolModuleRegistry } from '../domains/tools/module-registry';
 import { createRuntime } from '../runtime/runs';
 import { createScheduler } from '../schedules';
 import { openWorkspace } from '../storage/sqlite';
@@ -71,6 +75,52 @@ test('StoreTableRecordMap keys match real production SQLite store scopes and for
   assert.equal(tableSet.has('memory'), false);
   assert.equal(tableSet.has('turn_changes'), false);
   assert.equal(tableSet.has('run_events'), false);
+  assert.equal(STORE_TABLES.model_routes, 'model_routes');
+
+  // Scan ALL production files under src/main/ and assert 100% of string literal SQLite table names
+  // are declared in StoreTableRecordMap / KNOWN_STORE_TABLES.
+  const mainDir = resolve(process.cwd(), 'src/main');
+  const discoveredTables = new Set<string>();
+  const walk = (dir: string) => {
+    for (const ent of readdirSync(dir, { withFileTypes: true })) {
+      const full = join(dir, ent.name);
+      if (ent.isDirectory()) walk(full);
+      else if (ent.name.endsWith('.ts') && !ent.name.endsWith('.test.ts')) {
+        const txt = readFileSync(full, 'utf8');
+        const re = /store\.(?:get|list|put|remove)(?:<[^>]*>)?\(\s*['"]([a-z0-9_:-]+)['"]/g;
+        for (const match of txt.matchAll(re)) {
+          if (match[1]) discoveredTables.add(match[1]);
+        }
+      }
+    }
+  };
+  walk(mainDir);
+  const missing = [...discoveredTables].filter((t) => !tableSet.has(t)).sort();
+  assert.deepEqual(missing, [], `Production SQLite tables missing from StoreTableRecordMap: ${missing.join(', ')}`);
+});
+
+test('R3: resolveRemoteActionContract, shared relay control-plane helpers, and ToolModuleRegistry work end-to-end', () => {
+  assert.equal(resolveRemoteActionContract('bots.list')?.kind, 'read');
+  assert.equal(resolveRemoteActionContract('bots.list')?.coalescable, true);
+  assert.equal(resolveRemoteActionContract('botGroups.list', new Set()), undefined);
+  assert.equal(resolveRemoteActionContract('botGroups.list', new Set(['bot-groups-v1']))?.kind, 'read');
+
+  assert.equal(extractBearerToken('Bearer tok_123'), 'tok_123');
+  assert.equal(extractBearerToken('Basic abc'), undefined);
+  assert.deepEqual(matchRelayControlRoute('/v1/health'), { kind: 'health' });
+  assert.deepEqual(matchRelayControlRoute('/v1/pair/submit'), { kind: 'pair_submit' });
+  assert.deepEqual(matchRelayControlRoute('/wh/ep_abcdef1234'), {
+    kind: 'webhook_ingress',
+    endpointId: 'ep_abcdef1234',
+  });
+
+  const reg = createToolModuleRegistry<{ enabled: boolean }>();
+  reg.register({
+    id: 'demo',
+    specs: [],
+    isEnabled: (_snap, ctx) => ctx.enabled,
+  });
+  assert.equal(reg.listModules().length, 1);
 });
 
 test('CoreHostActionSchemaMap output shapes match real host RPC handlers at runtime', async () => {

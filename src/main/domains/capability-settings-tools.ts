@@ -20,6 +20,7 @@ import {
   type ObjectRef,
   type Store,
 } from '../../shared/host';
+import { shouldRequireToolApproval } from '../tools/approval-middleware';
 import type { createMcp, McpServerRecord } from './mcp';
 import type { createSkills } from './skills';
 
@@ -326,7 +327,14 @@ export async function executeMcpSettingsUpdate(params: ExecuteCapabilitySettings
     }
     const nextEnabled = patch.enabled;
     const isExpanding = nextEnabled === true;
-    if (!trustedAutoApprove && (isExpanding || !directApplyAllowed)) {
+    if (
+      shouldRequireToolApproval({
+        approvalTier: 'L2_confirm',
+        trustedAutoApprove,
+        directApplyAllowed,
+        allowDirectApplyWithUndo: !isExpanding,
+      })
+    ) {
       await approve(
         'app_settings_update',
         {
@@ -421,7 +429,14 @@ export async function executeMcpSettingsUpdate(params: ExecuteCapabilitySettings
       (server.disabledTools ?? []).includes(canonicalName) ||
       (server.disabledTools ?? []).includes(matchingTool.qualifiedName);
     const isExpanding = patch.disabled === false;
-    if (!trustedAutoApprove && (isExpanding || !directApplyAllowed)) {
+    if (
+      shouldRequireToolApproval({
+        approvalTier: 'L2_confirm',
+        trustedAutoApprove,
+        directApplyAllowed,
+        allowDirectApplyWithUndo: !isExpanding,
+      })
+    ) {
       await approve(
         'app_settings_update',
         {
@@ -492,7 +507,14 @@ export async function executeMcpSettingsUpdate(params: ExecuteCapabilitySettings
         reason: 'Enable this MCP server before binding it to the current BOT.',
       });
     }
-    if (!trustedAutoApprove && (isBind || !directApplyAllowed)) {
+    if (
+      shouldRequireToolApproval({
+        approvalTier: 'L2_confirm',
+        trustedAutoApprove,
+        directApplyAllowed,
+        allowDirectApplyWithUndo: !isBind,
+      })
+    ) {
       await approve(
         'app_settings_update',
         {
@@ -643,7 +665,14 @@ export async function executeSkillSettingsUpdate(params: ExecuteCapabilitySettin
     }
     const nextEnabled = patch.enabled;
     const isExpanding = nextEnabled === true;
-    if (!trustedAutoApprove && (isExpanding || !directApplyAllowed)) {
+    if (
+      shouldRequireToolApproval({
+        approvalTier: 'L2_confirm',
+        trustedAutoApprove,
+        directApplyAllowed,
+        allowDirectApplyWithUndo: !isExpanding,
+      })
+    ) {
       await approve(
         'app_settings_update',
         {

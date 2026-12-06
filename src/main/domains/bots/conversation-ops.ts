@@ -30,6 +30,38 @@ export interface ConversationOpsDeps {
   getUserProfile?: () => { version: number; displayName?: string; text: string };
 }
 
+export function bumpSessionHistoryEpoch(store: Store, session: Session): Session {
+  return store.put<Session>('bot_sessions', {
+    ...session,
+    historyEpoch: (session.historyEpoch ?? 0) + 1,
+    updatedAt: Date.now(),
+  });
+}
+
+export function assertPreparedBotSessionValid(
+  store: Store,
+  bot: Bot,
+  session: Session,
+  prepared: { metadata?: Data },
+): void {
+  if (
+    prepared.metadata?.botVersion !== bot.version ||
+    prepared.metadata?.historyEpoch !== bot.historyEpoch ||
+    (typeof prepared.metadata?.sessionHistoryEpoch === 'number' &&
+      prepared.metadata.sessionHistoryEpoch !== (session.historyEpoch ?? 0))
+  ) {
+    throw new HostError('BOT_CONTEXT_CHANGED');
+  }
+  if (prepared.metadata && Object.hasOwn(prepared.metadata, 'compactionId')) {
+    const preparedCompactionId =
+      typeof prepared.metadata.compactionId === 'string' ? prepared.metadata.compactionId : null;
+    const latestCompactionId = latestCompaction(store, bot.id, session.id)?.id ?? null;
+    if (preparedCompactionId !== latestCompactionId) {
+      throw new HostError('BOT_CONTEXT_CHANGED');
+    }
+  }
+}
+
 export function ensureNoActiveRunForBotSession(store: Store, sessionId: string): void {
   const db = (store as Store & { db?: import('node:sqlite').DatabaseSync }).db;
   if (db) {
@@ -322,10 +354,9 @@ export function commitBotConversationRewind(deps: ConversationOpsDeps, input: Da
       ...session,
       nextSeq: maxSeq + 1,
       completedSeq: maxCompleted,
+      historyEpoch: (session.historyEpoch ?? 0) + 1,
       updatedAt: Date.now(),
     });
-    const bot = getBot(botId);
-    store.put<Bot>('bots', { ...bot, historyEpoch: bot.historyEpoch + 1, updatedAt: Date.now() });
 
     return {
       sessionId,

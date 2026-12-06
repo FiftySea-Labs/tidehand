@@ -81,6 +81,7 @@ export type Session = Item & {
   lastAssistantMessageAt?: number;
   syncWatermark?: SessionSyncWatermark;
   archived: boolean;
+  historyEpoch?: number;
   createdAt: number;
   updatedAt: number;
   nextSeq: number;

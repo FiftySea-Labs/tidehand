@@ -6,7 +6,7 @@ import test from 'node:test';
 import { HostError, type Data, type Execution, type Models, type Run } from '../../shared/host';
 import { createRuntime } from '../runtime/runs';
 import { openWorkspace } from '../storage/sqlite';
-import { buildAttentionPresentation } from './attention-presenter';
+import { buildAttentionPresentation } from '../runtime/attention-presenter';
 import { executeHttpRequest } from './http-request-tool';
 import { createDomains } from './index';
 import type { DomainSecrets } from './mcp';
