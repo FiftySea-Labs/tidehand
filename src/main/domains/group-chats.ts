@@ -30,12 +30,14 @@ import {
 } from '../remote/acl';
 import type { Attachments } from './attachments';
 import { consumeRunDeliverableAttachments } from './attach-file-tool';
-import { buildGroupBotCapabilitySections } from '../capabilities/context-assembler';
 import { evaluateRunCapabilities, type RunCapabilityProbes } from '../capabilities/evaluate-run';
+import { assembleGroupSystemContext } from '../context/assemblers';
+import { toPromptMemories, type MemorySnapshot } from '../context/memory-helpers';
+import { renderSystemSegments } from '../context/segments';
 import type { Bot, Message as BotMessage, Session as BotSession } from './bots';
 import { digest, heading, integer, optionalText, requestId, terminal, text, version } from './common';
 import { estimateTokens, readWorkspaceInstructions, resolveContextWindow } from './context';
-import { localDateString, type Memory } from './memory-model';
+import { localDateString } from './memory-model';
 import {
   computeMemoryTurnDelta,
   getOrFreezeSessionMemorySnapshot,
@@ -170,44 +172,6 @@ type GroupRequestReceipt = Item & {
   roundId?: string;
   runIds: string[];
 };
-
-type MemorySnapshotItem = {
-  id: string;
-  version?: number;
-  botId?: string;
-  text: string;
-  tier?: 'essential' | 'searchable';
-  enabled?: boolean;
-  status?: 'active' | 'paused' | 'retired';
-  pinned?: boolean;
-  until?: string;
-  createdAt?: number;
-  updatedAt?: number;
-};
-
-type MemorySnapshot = {
-  epoch: number;
-  items: MemorySnapshotItem[];
-  essentialItems?: MemorySnapshotItem[];
-  searchableCount?: number;
-};
-
-function toGroupPromptMemories(botId: string, items: readonly MemorySnapshotItem[], fallbackNow: number): Memory[] {
-  return items.map((item) => ({
-    id: item.id,
-    version: item.version ?? 1,
-    botId: item.botId ?? botId,
-    text: item.text,
-    tier: item.tier === 'searchable' ? 'searchable' : 'essential',
-    enabled: item.enabled ?? true,
-    status: item.status ?? 'active',
-    ...(item.pinned ? { pinned: true } : {}),
-    ...(item.until ? { until: item.until } : {}),
-    sourceRefs: [],
-    createdAt: item.createdAt ?? item.updatedAt ?? fallbackNow,
-    updatedAt: item.updatedAt ?? fallbackNow,
-  }));
-}
 
 function isNoReplyText(raw: string): boolean {
   const normalized = raw.trim();
@@ -516,47 +480,14 @@ export function createGroupChats(
       harnessEpoch: 0,
     };
 
+    const groupProbes = extras?.getCapabilityProbes?.();
     const groupCapabilitySnapshot = evaluateRunCapabilities({
       store,
       run,
       principalPolicy: callerPolicy,
-      probes: extras?.getCapabilityProbes?.(),
+      probes: groupProbes,
     });
-    const groupCapSections = buildGroupBotCapabilitySections(groupCapabilitySnapshot);
-
-    // Build cache-ordered system prompt: Stable -> Context -> Volatile.
-    const system: string[] = [
-      `You are ${bot.name}.`,
-      bot.role,
-      ...groupCapSections.stableBlocks,
-      `You are participating in a multi-BOT group chat named "${groupChat.name}".`,
-      'Group participants:\n' + rosterLines.join('\n'),
-      'Group rules: Respond directly from your own persona and expertise. Never impersonate other participants or fabricate messages from them. Do not repeat other members verbatim. If you were addressed broadly and genuinely have nothing meaningful to add, reply with exactly NO_REPLY.',
-    ];
-
-    if (groupChat.instructions) {
-      system.push(
-        `<group_instructions readonly="true">\n${neutralizeGroupFence(groupChat.instructions)}\n</group_instructions>`,
-      );
-    }
-
-    if (bot.workspacePath) {
-      const effectivePolicy = nonOwnerRun ? 'ask' : (bot.permissionPolicy ?? 'ask');
-      const policyGuidance =
-        effectivePolicy === 'ask'
-          ? 'Read/list/search calls inside your workspace execute directly; write and edit calls prompt the user for confirmation before executing.'
-          : 'Read, list, search, write, and edit calls inside your workspace execute directly without additional prompts.';
-      system.push(
-        `Bound workspace directory: ${bot.workspacePath}`,
-        `Workspace file access: You can work with files strictly inside your own bound workspace using TideHand host tools (list_files, search_files, read_file, write_file, edit_file). ${policyGuidance}`,
-      );
-    }
-
     const workspaceDoc = readWorkspaceInstructions(bot.workspacePath);
-    if (workspaceDoc) {
-      system.push(`Workspace instructions (${workspaceDoc.fileName}):\n${workspaceDoc.content}`);
-    }
-    system.push(...groupCapSections.runtimeStateLines);
 
     // Memory isolation: only owner runs may read this BOT's own essential memory.
     const nowMs = run.createdAt || Date.now();
@@ -566,7 +497,7 @@ export function createGroupChats(
     const remembered = memory(bot.id);
     const memoryAllowed = !nonOwnerRun && (!callerPolicy || canAccessBotMemory(callerPolicy, bot.id));
     const essentialPool = memoryAllowed
-      ? toGroupPromptMemories(
+      ? toPromptMemories(
           bot.id,
           remembered.essentialItems ?? remembered.items.filter((item) => item.tier !== 'searchable'),
           nowMs,
@@ -592,9 +523,23 @@ export function createGroupChats(
           nowMs,
         })
       : undefined;
-    if (frozenGroupMemory?.snapshot.renderedBlock) {
-      system.push(frozenGroupMemory.snapshot.renderedBlock);
-    }
+
+    const assembledGroup = assembleGroupSystemContext({
+      botName: bot.name,
+      botRole: bot.role,
+      groupName: groupChat.name,
+      rosterLines,
+      snapshot: groupCapabilitySnapshot,
+      groupInstructionsXml: groupChat.instructions
+        ? `<group_instructions readonly="true">\n${neutralizeGroupFence(groupChat.instructions)}\n</group_instructions>`
+        : undefined,
+      workspacePath: bot.workspacePath,
+      workspaceDoc,
+      frozenMemoryBlock: frozenGroupMemory?.snapshot.renderedBlock,
+    });
+    const systemSegments = assembledGroup.segments;
+    const renderedSystem = renderSystemSegments(systemSegments);
+    const handoffSystem = [`You are ${bot.name}.`, bot.role, `Group chat: ${groupChat.name}`].join('\n');
 
     // Dynamic User Turn Delta (placed in user message to preserve System Prompt cache).
     const allMessages = listSessionMessages(groupChatId, groupSessionId);
@@ -711,9 +656,10 @@ export function createGroupChats(
 
     return {
       messages: [
-        { role: 'system', content: system.join('\n\n') },
+        { role: 'system', content: renderedSystem },
         { role: 'user', content: current, ...(currentParts ? { parts: currentParts } : {}) },
       ],
+      systemSegments,
       selection: activeSelection,
       sessionMode: 'resume_owned',
       sessionRef,
@@ -732,10 +678,18 @@ export function createGroupChats(
         groupChatVersion: groupChat.version,
         groupSessionId,
         groupRoundId,
+        handoffSystem,
         triggerMessageId,
         nextCursorSeq,
         ...(memoryAllowed ? { memoryEpoch: remembered.epoch, memoryDate: localToday } : {}),
-        estimatedTokens: estimateTokens(system.join('\n') + current),
+        ...(bot.workspacePath ? { workspacePath: bot.workspacePath } : {}),
+        permissionPolicy: bot.permissionPolicy ?? 'workspace_auto',
+        allowShell: bot.allowShell !== false,
+        computerUseEnabled: groupCapabilitySnapshot.byId.computer_use?.ready === true,
+        capabilityFingerprint: groupCapabilitySnapshot.fingerprint,
+        ...(nonOwnerRun ? { nonOwner: true } : {}),
+        ...(groupProbes?.dataRoot ? { dataRoot: groupProbes.dataRoot } : {}),
+        estimatedTokens: estimateTokens(renderedSystem + current),
         routingReason: run.request.input?.routingReason,
         allowWebSearch: true,
         ...(resolvedAttachments.hasImages ? { hasImages: true } : {}),

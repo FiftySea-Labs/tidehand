@@ -12,6 +12,7 @@
  * - Live step status persistence onto `runs` so the SolidJS visual canvas highlights nodes in real time
  */
 
+import { renderSystemSegments } from '../context/segments';
 import { redactInlineSecrets } from '../policy/redact';
 import {
   FLOW_DEFAULT_LOOP_ITERATIONS,
@@ -476,10 +477,12 @@ async function executeStepNode(params: {
   // -------------------------------------------------------------------------
   // 4. Instruction / Tool Model Step (with optional Typed Answer validation + 1 retry)
   // -------------------------------------------------------------------------
-  const baseSystem = execution.prepared.messages
-    .filter((m) => m.role === 'system')
-    .map((m) => m.content)
-    .join('\n\n');
+  const baseSystem = execution.prepared.systemSegments
+    ? renderSystemSegments(execution.prepared.systemSegments)
+    : execution.prepared.messages
+        .filter((m) => m.role === 'system')
+        .map((m) => m.content)
+        .join('\n\n');
   const stepPromptLines = [
     `Execute Flow step "${step.title || step.id}" (id=${step.id}${iteration > 1 ? `, iteration ${iteration}` : ''}).`,
     `Step instruction:\n${renderedInstruction.text}`,

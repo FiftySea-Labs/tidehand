@@ -8,16 +8,24 @@ import {
   type PromptMessage,
   type Store,
 } from '../../shared/host';
+import { HOST_CORE_ANCHOR_PROMPT } from '../capabilities/prompt-blocks';
+import { toPromptMemories } from '../context/memory-helpers';
+import { estimateTokens } from '../context/tokens';
 import { readBoundedFile } from '../platform/safe-fs';
 import { INLINE_SECRET_RE } from '../policy/redact';
-import { BOT_CAPABILITY_PROMPT } from './capability-prompt';
 import { id } from './common';
+import { localDateString } from './memory-model';
+import { fitMemoriesToWindow } from './memory-prompt';
+import { BOT_RICH_OUTPUT_PROMPT } from './rich-output-prompt';
+import { SYSTEM_SKILL_MANIFEST } from './system-skills';
+
+export { estimateTokens };
 
 const DEFAULT_CONTEXT_WINDOW = 128_000;
 const OUTPUT_HEADROOM_RATIO = 0.2;
 const MIN_HISTORY_TOKENS = 2_000;
 const MAX_WORKSPACE_INSTRUCTIONS_CHARS = 32_000;
-const MAX_MEMORY_INJECT_BYTES = 8_192;
+const BASELINE_EAGER_BUILTIN_TOOL_TOKENS = 1_100;
 const MAX_COMPACTION_SUMMARY_CHARS = 6_000;
 const MAX_COMPACTION_TRANSCRIPT_BYTES = 48 * 1024;
 const MIN_SEMANTIC_SUMMARY_CHARS = 24;
@@ -75,26 +83,6 @@ export type CompactionSummarizer = (params: {
   messages: ContextMessage[];
   instructions?: string;
 }) => Promise<string | undefined>;
-
-/**
- * Estimates token count using a CJK-aware heuristic (~1.5 chars per CJK token, ~4 chars per Latin token).
- */
-export function estimateTokens(value: string): number {
-  if (!value) return 0;
-  let cjk = 0;
-  for (let i = 0; i < value.length; i++) {
-    const code = value.charCodeAt(i);
-    if (
-      (code >= 0x4e00 && code <= 0x9fff) ||
-      (code >= 0x3040 && code <= 0x30ff) ||
-      (code >= 0xac00 && code <= 0xd7af)
-    ) {
-      cjk++;
-    }
-  }
-  const other = value.length - cjk;
-  return Math.max(1, Math.ceil(cjk / 1.5 + other / 4));
-}
 
 /**
  * Reads AGENTS.md or CLAUDE.md from an explicitly bound BOT workspace directory, bounded to 32 KB.
@@ -156,24 +144,6 @@ export function resolveContextWindow(store: Store, selection?: ModelSelection): 
     }
   }
   return DEFAULT_CONTEXT_WINDOW;
-}
-
-/**
- * Selects active memories under an explicit byte budget (8 KB) so system instructions stay predictable.
- */
-export function selectMemoriesForBudget(
-  items: Array<{ id: string; text: string }>,
-): Array<{ id: string; text: string }> {
-  const chosen: Array<{ id: string; text: string }> = [];
-  let bytes = 0;
-  for (const item of items) {
-    const size = Buffer.byteLength(item.text, 'utf8');
-    if (bytes + size > MAX_MEMORY_INJECT_BYTES && chosen.length > 0) break;
-    bytes += size;
-    chosen.push(item);
-    if (chosen.length >= 40) break;
-  }
-  return chosen;
 }
 
 /**
@@ -294,32 +264,46 @@ export function inspectSessionContext(
   const systemText = [
     `You are ${params.botName}.`,
     params.botRole,
-    BOT_CAPABILITY_PROMPT,
+    HOST_CORE_ANCHOR_PROMPT,
+    BOT_RICH_OUTPUT_PROMPT,
     workspaceDoc?.content ?? '',
   ].join('\n');
   const systemTokens = estimateTokens(systemText);
-  const selectedMemories = selectMemoriesForBudget(params.memories);
-  const memoryTokens = selectedMemories.reduce((sum, item) => sum + estimateTokens(item.text), 0);
+  const nowMs = Date.now();
+  const fittedMemories = fitMemoriesToWindow(
+    toPromptMemories(params.botId, params.memories, nowMs),
+    windowTokens,
+    localDateString(nowMs),
+  );
+  const memoryTokens = fittedMemories.selected.reduce((sum, item) => sum + estimateTokens(item.text), 0);
 
-  // Estimate active skills (compact catalog index) and MCP tools footprint for this BOT.
+  // Estimate active skills (compact catalog index: built-in system skills + enabled user skills)
+  // and tool definitions (eager built-in baseline + active MCP grants) for this BOT.
   const skillOptOuts = new Set(
     store
       .list<Item & { skillId: string; executor: { kind: string; id: string } }>('skill_optouts')
       .filter((row) => row.executor?.kind === 'bot' && row.executor?.id === params.botId)
       .map((row) => row.skillId),
   );
+  const activeSystemSkillCount = SYSTEM_SKILL_MANIFEST.filter(
+    (entry) =>
+      (!entry.platforms || entry.platforms.includes(process.platform)) && !skillOptOuts.has(`system:${entry.slug}`),
+  ).length;
   const activeSkills = store
     .list<Item & { enabled?: boolean; status?: string; name?: string; description?: string }>('skills')
     .filter((row) => row.enabled === true && row.status === 'ready' && !skillOptOuts.has(row.id));
-  const skillsTokens = activeSkills.reduce(
-    (sum, row) => sum + estimateTokens(`- [${row.id}] ${row.name ?? ''}: ${row.description ?? ''}`),
-    activeSkills.length > 0 ? 24 : 0,
-  );
+  const totalActiveSkills = activeSystemSkillCount + activeSkills.length;
+  const skillsTokens =
+    activeSystemSkillCount * 24 +
+    activeSkills.reduce(
+      (sum, row) => sum + estimateTokens(`- [${row.id}] ${row.name ?? ''}: ${row.description ?? ''}`),
+      totalActiveSkills > 0 ? 24 : 0,
+    );
 
   const toolGrants = store
     .list<Item & { revoked?: boolean; executor: { kind: string; id: string } }>('grants')
     .filter((g) => !g.revoked && g.executor?.kind === 'bot' && g.executor?.id === params.botId);
-  const toolsTokens = toolGrants.length * 160;
+  const toolsTokens = BASELINE_EAGER_BUILTIN_TOOL_TOKENS + toolGrants.length * 160;
 
   const compaction = params.sessionId ? latestCompaction(store, params.botId, params.sessionId) : undefined;
   const conversational = params.messages.filter((m) => m.role === 'user' || m.role === 'assistant');

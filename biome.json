@@ -117,6 +117,41 @@
           }
         }
       }
+    },
+    {
+      "includes": ["src/main/context/**/*.ts", "!src/main/context/**/*.test.ts"],
+      "linter": {
+        "rules": {
+          "style": {
+            "noRestrictedImports": {
+              "level": "error",
+              "options": {
+                "patterns": [
+                  {
+                    "group": [
+                      "../models/*",
+                      "../models",
+                      "../remote/*",
+                      "../remote",
+                      "../browser/*",
+                      "../browser",
+                      "../integrations/*",
+                      "../integrations",
+                      "../domains/tools",
+                      "../domains/bots",
+                      "../domains/flows",
+                      "../domains/group-chats",
+                      "../domains/mcp",
+                      "../domains/skills"
+                    ],
+                    "message": "Context domain modules must remain decoupled from executors, tools, MCP/skills runtime, and model/harness adapters."
+                  }
+                ]
+              }
+            }
+          }
+        }
+      }
     }
   ],
   "assist": {

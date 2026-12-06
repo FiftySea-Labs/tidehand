@@ -20,7 +20,7 @@ import {
   assembleFlowSystemContext,
   buildGroupBotCapabilityBlocks,
   formatCapabilityTurnDelta,
-} from './context-assembler';
+} from '../context/assemblers';
 import { searchControlCatalog } from './control-search';
 import { detectDesktopInputShellBypass } from './desktop-input-guard';
 import { evaluateRunCapabilities } from './evaluate-run';
