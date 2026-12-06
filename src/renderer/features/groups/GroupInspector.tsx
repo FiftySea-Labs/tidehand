@@ -213,7 +213,7 @@ export function GroupInspector(props: {
                             title={t('desktop.nav.setAsLead')}
                             onClick={() => updateMembers({ leadBotId: bot.id })}
                           >
-                            <Icon name="star" />
+                            <Icon name="star" size="xs" />
                           </button>
                         </Show>
                       }
@@ -227,7 +227,7 @@ export function GroupInspector(props: {
                         title={t('desktop.nav.removeFromGroup')}
                         onClick={() => updateMembers({ removeBotIds: [bot.id] })}
                       >
-                        <Icon name="close" />
+                        <Icon name="close" size="xs" />
                       </button>
                     </Show>
                   </div>

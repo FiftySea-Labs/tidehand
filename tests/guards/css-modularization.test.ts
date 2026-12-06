@@ -30,4 +30,25 @@ test('modularized desktop CSS entrypoints resolve cleanly without dead legacy co
   assert.match(appCss, /\.host-dot-local\s*\{/);
   assert.doesNotMatch(appCss, /\.host-dot-lan\b|\.host-dot-relay\b|\.host-dot-warn\b/);
   assert.doesNotMatch(appCss, /\.search-fts-entry\b/);
+
+  // Narrow-screen settings navigation grid lives authoritatively in settings-overview.css,
+  // never overridden by an obsolete flex rule in settings.css regardless of import order.
+  const settingsOverviewCss = readCssBundle(resolve(ROOT, 'src/renderer/features/settings/settings-overview.css'));
+  assert.doesNotMatch(settingsCss, /@media\s*\(max-width:\s*900px\)\s*\{[^@]*\.settings-nav\s*\{[^}]*display:\s*flex/s);
+  assert.match(
+    settingsOverviewCss,
+    /@media\s*\(max-width:\s*900px\)\s*\{[^@]*\.settings-nav\s*\{[^}]*display:\s*grid/s,
+  );
+
+  // Settings styles must only reference defined semantic CSS tokens (no --ink / --line-strong / --accent-soft).
+  assert.doesNotMatch(settingsCss, /var\(--ink\)|var\(--line-strong\)|var\(--accent-soft\)/);
+
+  // Rich composer suppresses inner focus-visible ring (outer dock halo handles focus) and uses muted disabled placeholder.
+  const richComposerCss = readCssBundle(resolve(ROOT, 'src/renderer/shared/composer/rich-composer.css'));
+  assert.match(richComposerCss, /\.rich-composer-editor:focus-visible\s*\{[^}]*outline:\s*none;/s);
+  assert.match(richComposerCss, /\.rich-composer-editor\.is-empty::before\s*\{[^}]*color:\s*var\(--text-disabled\);/s);
+
+  // Sidebar folder action buttons keep icons bounded inside the 22x22 control.
+  const groupsCss = readCssBundle(resolve(ROOT, 'src/renderer/features/groups/groups.css'));
+  assert.match(groupsCss, /\.sidebar-folder-action-btn\s+\.icon\s*\{[^}]*width:\s*14px;[^}]*height:\s*14px;/s);
 });

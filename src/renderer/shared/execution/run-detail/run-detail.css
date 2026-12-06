@@ -10,6 +10,11 @@
   outline: none;
 }
 
+.runs-shell-main:focus,
+.runs-shell-main:focus-visible {
+  outline: none;
+}
+
 .runs-workspace {
   display: grid;
   grid-template-columns: 280px minmax(0, 1fr);

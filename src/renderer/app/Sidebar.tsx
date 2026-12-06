@@ -902,7 +902,7 @@ export function Sidebar(props: {
                           aria-expanded={!isCollapsed() ? 'true' : 'false'}
                           onClick={() => toggleCollapsed(section().group.id)}
                         >
-                          <Icon name={isCollapsed() ? 'next' : 'down'} />
+                          <Icon name={isCollapsed() ? 'next' : 'down'} size="xs" />
                           <span class="sidebar-folder-name">{section().group.name}</span>
                           <span class="sidebar-folder-count">{section().items.length}</span>
                         </button>
@@ -914,7 +914,7 @@ export function Sidebar(props: {
                               title={t('desktop.nav.renameGroup')}
                               onClick={() => props.onRenameGroup?.(section().group)}
                             >
-                              <Icon name="edit" />
+                              <Icon name="edit" size="xs" />
                             </button>
                             <button
                               type="button"
@@ -922,7 +922,7 @@ export function Sidebar(props: {
                               title={t('desktop.nav.deleteGroup')}
                               onClick={() => props.onDeleteGroup?.(section().group)}
                             >
-                              <Icon name="trash" />
+                              <Icon name="trash" size="xs" />
                             </button>
                           </div>
                         </Show>

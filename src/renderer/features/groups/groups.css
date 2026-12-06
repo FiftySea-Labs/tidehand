@@ -159,6 +159,10 @@
   border-radius: 6px;
   color: var(--muted);
 }
+.sidebar-folder-action-btn .icon {
+  width: 14px;
+  height: 14px;
+}
 .sidebar-folder-action-btn:hover {
   background: var(--hover);
   color: var(--text);
