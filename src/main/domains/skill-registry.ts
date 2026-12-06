@@ -247,6 +247,7 @@ export async function searchSkillRegistry(options: SearchSkillRegistryOptions = 
       const res = await fetchImpl(url, {
         method: 'GET',
         headers: { Accept: 'application/json', 'User-Agent': 'TideHand/0.1.0' },
+        redirect: 'error',
         signal: controller.signal,
       });
       if (!res.ok) return null;
@@ -621,6 +622,7 @@ export async function fetchGitHubSkillCompanionFiles(params: {
       {
         method: 'GET',
         headers: { Accept: 'application/vnd.github+json', 'User-Agent': 'TideHand/0.1.0' },
+        redirect: 'error',
         signal: controller.signal,
       },
     );

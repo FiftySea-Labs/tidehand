@@ -5,7 +5,7 @@ import { isIP } from 'node:net';
 import { HostError } from '../../shared/host';
 import { getRegisteredProxyResolver } from '../models/proxy-env';
 import { detectLocalProxyOrTun } from '../remote/proxy-diagnostics';
-import { getRegisteredRuntimeFetch } from '../platform/runtime-fetch';
+import { getRegisteredRuntimeFetch, getRegisteredRuntimeFetchKind } from '../platform/runtime-fetch';
 
 export type DnsLookupFn = (hostname: string) => Promise<Array<{ address: string; family: number }>>;
 
@@ -227,7 +227,7 @@ export interface AssertPublicUrlOptions {
   lookupImpl?: DnsLookupFn;
 }
 
-function hasActiveProxyDirective(directive: string | undefined): boolean {
+export function hasActiveProxyDirective(directive: string | undefined): boolean {
   if (!directive) return false;
   return directive
     .split(';')
@@ -430,7 +430,11 @@ export function pinnedNodeFetch(
     }
 
     const isHttps = target.protocol === 'https:';
-    const primary = addresses[0]!;
+    const primary = addresses[0];
+    if (!primary) {
+      rejectPromise(new HostError('WEB_DNS_FAILED', { host: target.hostname }));
+      return;
+    }
     const pinnedLookup: NonNullable<http.RequestOptions['lookup']> = (_hostname, opts, cb) => {
       const callback = typeof opts === 'function' ? opts : cb;
       if (typeof opts === 'object' && opts && opts.all) {
@@ -539,10 +543,16 @@ export async function guardedFetch(
     ? AbortSignal.any([options.signal, AbortSignal.timeout(timeoutMs)])
     : AbortSignal.timeout(timeoutMs);
 
-  const registeredFetch = options.fetchImpl ?? getRegisteredRuntimeFetch();
-  const customFetch = registeredFetch ?? (globalThis.fetch !== NATIVE_FETCH ? globalThis.fetch : undefined);
-  const allowProxyFakeIp = options.allowProxyFakeIp ?? (Boolean(registeredFetch) || detectLocalProxyOrTun());
-  const proxyResolver = customFetch ? (options.proxyResolver ?? getRegisteredProxyResolver()) : undefined;
+  const explicitFetch = options.fetchImpl;
+  const registeredFetch = getRegisteredRuntimeFetch();
+  const registeredKind = getRegisteredRuntimeFetchKind();
+  const customFetch =
+    explicitFetch ??
+    (registeredFetch && registeredKind !== 'electron-net' ? registeredFetch : undefined) ??
+    (globalThis.fetch !== NATIVE_FETCH ? globalThis.fetch : undefined);
+  const localProxyActive = detectLocalProxyOrTun();
+  const allowProxyFakeIp = options.allowProxyFakeIp ?? localProxyActive;
+  const proxyResolver = options.proxyResolver ?? getRegisteredProxyResolver();
 
   for (let hop = 0; hop <= maxRedirects; hop++) {
     const validated = await resolvePublicUrl(currentUrl, {
@@ -558,10 +568,21 @@ export async function guardedFetch(
     }
     visited.add(href);
 
+    let proxyDirective: string | undefined;
+    if (!customFetch && registeredFetch && registeredKind === 'electron-net' && proxyResolver) {
+      proxyDirective = await proxyResolver(href).catch(() => undefined);
+    }
+    const useElectronProxyFetch =
+      !customFetch &&
+      registeredFetch &&
+      registeredKind === 'electron-net' &&
+      (validated.addresses.length === 0 || hasActiveProxyDirective(proxyDirective));
+
     let response: Response;
     try {
-      if (customFetch) {
-        response = await customFetch(href, {
+      if (customFetch || useElectronProxyFetch) {
+        const transportFetch = customFetch ?? registeredFetch!;
+        response = await transportFetch(href, {
           method,
           headers,
           body,

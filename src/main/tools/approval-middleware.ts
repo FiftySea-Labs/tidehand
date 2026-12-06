@@ -1,5 +1,5 @@
 import type { ToolApprovalTier } from '../../shared/host';
-import { requiresConfirmationUnderTrusted, type TrustedSafetyFloorCategory } from '../domains/trusted-policy';
+import { requiresConfirmationUnderTrusted, type TrustedSafetyFloorCategory } from '../policy/trusted-policy';
 import type { ToolExecutionContext } from './types';
 
 export interface ToolApprovalPolicyInput {
@@ -73,10 +73,18 @@ export function evaluateToolApprovalPolicy(input: ToolApprovalPolicyInput): Tool
   }
 
   if (ctx.trustedAutoApprove) {
+    if (destructive) {
+      return {
+        requiresApproval: true,
+        destructive: true,
+        riskLevel: 'high',
+        sessionApprovalEligible: false,
+      };
+    }
     return {
       requiresApproval: false,
-      destructive,
-      riskLevel: destructive ? 'high' : 'medium',
+      destructive: false,
+      riskLevel: 'medium',
       sessionApprovalEligible: false,
     };
   }

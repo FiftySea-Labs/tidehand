@@ -11,7 +11,8 @@ import { isAnyBrowserToolName } from '../integrations/browser';
 import { isComputerToolName } from '../integrations/computer-use';
 import type { PrincipalAclPolicy } from '../remote/acl';
 import type { ApprovalRules } from '../domains/approval-rules';
-import { buildAttentionPresentation } from '../domains/attention-presenter';
+import { buildAttentionPresentation } from '../runtime/attention-presenter';
+import { createToolReceiptWriter } from './receipts';
 import { digest } from '../domains/common';
 import type { createMcp } from '../domains/mcp';
 import { extractDomainFromUrl, recordRunUnattendedBlock } from '../domains/run-guardrails';
@@ -423,6 +424,25 @@ export function createApprovalService(deps: ApprovalServiceDeps) {
       rawInput,
       sessionScopeKey: sessionApprovalEligible ? scopeKey : undefined,
     });
+    const preWaitBot =
+      execution.run.request.executor.kind === 'bot'
+        ? store.get<Item & { permissionPolicy?: string; allowShell?: boolean; workspacePath?: string }>(
+            'bots',
+            execution.run.request.executor.id,
+          )
+        : undefined;
+    const preWaitPolicyRank = (policy: string | undefined): number =>
+      policy === 'trusted' ? 2 : policy === 'workspace_auto' ? 1 : 0;
+    const receiptId = digest(['native_tool', execution.run.id, rawToolName, rawInput, Date.now()]);
+    const nativeReceipt = createToolReceiptWriter(store, {
+      id: receiptId,
+      runId: execution.run.id,
+      attemptId: execution.run.id,
+      toolCallId: receiptId.slice(0, 16),
+      toolName: `native:${rawToolName}`,
+      fingerprint: digest([rawToolName, rawInput]),
+    });
+    nativeReceipt.markWaiting();
     const response = await execution.ask('approval', {
       ...baseDetails,
       presentation: presented.presentation,
@@ -444,6 +464,26 @@ export function createApprovalService(deps: ApprovalServiceDeps) {
       }
     }
     enforceLive(execution);
+    if (response.decision === 'allow' && preWaitBot) {
+      const postWaitBot = store.get<Item & { permissionPolicy?: string; allowShell?: boolean; workspacePath?: string }>(
+        'bots',
+        preWaitBot.id,
+      );
+      const policyTightened =
+        !postWaitBot ||
+        preWaitPolicyRank(postWaitBot.permissionPolicy) < preWaitPolicyRank(preWaitBot.permissionPolicy) ||
+        (preWaitBot.allowShell === true && postWaitBot.allowShell !== true) ||
+        (preWaitBot.workspacePath ?? '') !== (postWaitBot.workspacePath ?? '');
+      if (policyTightened) {
+        nativeReceipt.markFailed('TOOL_POLICY_TIGHTENED');
+        return { decision: 'deny', reason: 'TOOL_POLICY_TIGHTENED' };
+      }
+    }
+    if (response.decision === 'allow') {
+      nativeReceipt.markConfirmed();
+    } else {
+      nativeReceipt.markFailed('TOOL_APPROVAL_DENIED');
+    }
     return response;
   }
 

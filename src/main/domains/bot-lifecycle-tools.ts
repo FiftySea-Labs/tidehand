@@ -28,6 +28,7 @@ import {
 import { existsSync, lstatSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { isAbsolute, resolve } from 'node:path';
 import { z } from 'zod';
+import { evaluateToolApprovalPolicy } from '../tools/approval-middleware';
 import {
   HostError,
   type ControlActionKind,
@@ -1326,7 +1327,18 @@ export async function executeBotLifecycleTool(deps: ExecuteBotLifecycleDeps): Pr
       throw new HostError('BOT_BUSY', { botId: existing.id });
     }
 
-    if (!trustedAutoApprove) {
+    const archiveDecision = evaluateToolApprovalPolicy({
+      approvalTier: ARCHIVE_BOT_SPEC.approvalTier,
+      ctx: {
+        trustedAutoApprove: trustedAutoApprove === true,
+        directApplyAllowed: false,
+        nonOwnerRun: false,
+        isGroupChannel: false,
+      },
+      destructive: true,
+      safetyFloorCategory: 'archive_bot',
+    });
+    if (archiveDecision.requiresApproval) {
       await approve(
         name,
         {

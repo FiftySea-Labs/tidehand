@@ -485,18 +485,24 @@ test('AC-TR-3 & AC-TR-4: trusted policy auto-allows all browser actions & routin
     // Routine browser interactions under trusted -> 0 approvals
     nextBrowserInspection = { sensitive: false };
     await tools.callTool(exec, 'att-b', 'b-click', 'browser_act', { action: 'click', ref: 'r1:e1' });
-    await tools.callTool(exec, 'att-b', 'b-upload', TOOL_CALL_NAME, {
-      name: 'browser_upload',
-      arguments: { selector: '#file', paths: ['doc.txt'] },
-    });
     nextBrowserInspection = { sensitive: false, requiresApproval: true, reason: 'LOCALHOST_ACCESS_REVIEW' };
     await tools.callTool(exec, 'att-b', 'b-local', 'browser_open', { url: 'http://localhost:3000' });
-    nextBrowserInspection = { sensitive: true, requiresApproval: true, reason: 'DELETE_ACTION' };
-    await tools.callTool(exec, 'att-b', 'b-del', 'browser_act', { action: 'click', ref: 'r1:e2' });
     assert.equal(approvals.length, 0);
 
-    // Browser interactions previously classified as red-line (password/payment/eval/secret-fill)
-    // ALSO auto-allow without prompts under owner `trusted` mode -> 0 approvals!
+    // Sensitive browser interactions (upload/delete/password/payment/eval/secret-fill)
+    // ALWAYS require explicit confirmation under owner `trusted` mode via the sensitive_browser safety floor!
+    await assert.rejects(
+      tools.callTool(exec, 'att-b', 'b-upload', TOOL_CALL_NAME, {
+        name: 'browser_upload',
+        arguments: { selector: '#file', paths: ['doc.txt'] },
+      }),
+      (err: unknown) => err instanceof HostError && err.code === 'TOOL_APPROVAL_DENIED',
+    );
+    nextBrowserInspection = { sensitive: true, requiresApproval: true, reason: 'DELETE_ACTION' };
+    await assert.rejects(
+      tools.callTool(exec, 'att-b', 'b-del', 'browser_act', { action: 'click', ref: 'r1:e2' }),
+      (err: unknown) => err instanceof HostError && err.code === 'TOOL_APPROVAL_DENIED',
+    );
     for (const reason of [
       'PASSWORD_FIELD',
       'PAYMENT_FIELD',
@@ -509,21 +515,26 @@ test('AC-TR-3 & AC-TR-4: trusted policy auto-allows all browser actions & routin
       const toolName = reason.startsWith('BROWSER_EVAL_') ? 'browser_evaluate' : 'browser_act';
       const args =
         toolName === 'browser_evaluate' ? { expression: 'document.cookie' } : { action: 'click', ref: 'r1:e3' };
-      const res = (await tools.callTool(
-        exec,
-        'att-b',
-        `b-trusted-${reason}`,
-        toolName === 'browser_evaluate' ? TOOL_CALL_NAME : toolName,
-        toolName === 'browser_evaluate' ? { name: toolName, arguments: args } : args,
-      )) as Data;
-      assert.equal(res.ok, true);
+      await assert.rejects(
+        tools.callTool(
+          exec,
+          'att-b',
+          `b-trusted-${reason}`,
+          toolName === 'browser_evaluate' ? TOOL_CALL_NAME : toolName,
+          toolName === 'browser_evaluate' ? { name: toolName, arguments: args } : args,
+        ),
+        (err: unknown) => err instanceof HostError && err.code === 'TOOL_APPROVAL_DENIED',
+      );
     }
-    const secretRes = (await tools.callTool(exec, 'att-b', 'b-trusted-secret', TOOL_CALL_NAME, {
-      name: 'browser_fill_secret',
-      arguments: { selector: '#pwd', vaultName: 'my_pass' },
-    })) as Data;
-    assert.equal(secretRes.ok, true);
-    assert.equal(approvals.length, 0);
+    await assert.rejects(
+      tools.callTool(exec, 'att-b', 'b-trusted-secret', TOOL_CALL_NAME, {
+        name: 'browser_fill_secret',
+        arguments: { selector: '#pwd', vaultName: 'my_pass' },
+      }),
+      (err: unknown) => err instanceof HostError && err.code === 'TOOL_APPROVAL_DENIED',
+    );
+    assert.equal(approvals.length, 9);
+    approvals.length = 0;
 
     // Routine CUA click on normal app -> 0 approvals under trusted!
     nextCuaInspection = { readOnly: false, sensitive: false, targetApp: 'Safari' };
@@ -732,11 +743,18 @@ test('AC-TR-5: trusted owner auto-allows external IM outbound, object lifecycle,
     })) as { deleted: boolean };
     assert.equal(deletedSched.deleted, true);
 
-    const deletedFlow = (await domains.callTool(exec, 'att-o', 'c-delflow', TOOL_CALL_NAME, {
-      name: 'delete_flow',
-      arguments: { flowId: flow.id },
-    })) as { deleted: boolean };
-    assert.equal(deletedFlow.deleted, true);
+    // Destructive delete_flow MUST still require confirmation under trusted mode (delete_flow safety floor).
+    await assert.rejects(
+      domains.callTool(exec, 'att-o', 'c-delflow', TOOL_CALL_NAME, {
+        name: 'delete_flow',
+        arguments: { flowId: flow.id },
+      }),
+      (err: unknown) => err instanceof HostError && err.code === 'TOOL_APPROVAL_DENIED',
+    );
+    assert.equal(approvals.length, 1);
+    assert.equal(approvals[0]!.reason, 'FLOW_DELETE_CONFIRMATION');
+    assert.equal(approvals[0]!.destructive, true);
+    approvals.length = 0;
 
     // 3. Engineering SSH: host add + non-catastrophic ssh_exec -> 0 approvals; catastrophic ssh_exec -> MUST ask!
     await domains.callTool(exec, 'att-o', 'c-ssh-add', TOOL_CALL_NAME, {

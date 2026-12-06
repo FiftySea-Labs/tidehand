@@ -98,6 +98,8 @@ export interface GroupChat extends Item {
 export interface GroupDeliveredTurn {
   messageSeqs: number[];
   replySeq?: number;
+  /** Exact user message delivered on that turn, reused verbatim on replay when ACL permits. */
+  renderedUserContent?: string;
 }
 
 export interface GroupBotCursor {
@@ -692,6 +694,7 @@ export function createGroupChats(
         triggerMessageId,
         nextCursorSeq,
         deliveredSeqs: windowed.map((m) => m.seq),
+        deliveredUserContent: current,
         ...(memoryAllowed ? { memoryEpoch: remembered.epoch, memoryDate: localToday } : {}),
         workspaceDocDigest: frozenWorkspaceDoc.currentDigest,
         ...(bot.workspacePath ? { workspacePath: bot.workspacePath } : {}),

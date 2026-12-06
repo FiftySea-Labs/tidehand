@@ -7,11 +7,14 @@ import {
   type PromptMessage,
   type Run,
   type Store,
+  type SystemSegments,
+  type ToolDefinition,
 } from '../../../shared/host';
 import { evaluateCapabilities } from '../../capabilities/registry';
 import { assembleBotSystemContext } from '../../context/assemblers';
 import type { MemorySnapshot } from '../../context/memory-helpers';
 import { appendSystemBlocks, promptBlock } from '../../context/segments';
+import { computeBotSessionPromptCacheKey, computeHarnessSessionKey } from '../../context/session-keys';
 import {
   removeSessionWorkspaceDocSnapshots,
   WORKSPACE_DOC_SNAPSHOTS_TABLE,
@@ -35,11 +38,13 @@ import {
   readWorkspaceInstructions,
   selectEligibleCompactionMessages,
   type CompactionSummarizer,
+  type NativeCompactionTarget,
   type WarmCompactionPrefix,
 } from '../context';
 import { memorySnapshotId } from '../memory-prompt';
 import type { MemorySessionSnapshot } from '../memory-model';
-import type { Bot, Message, Session } from './types';
+import { formatWorkspaceRosterPrompt } from '../object-calls';
+import { formatRuntimeEnvironmentContext, type Bot, type Message, type Session } from './types';
 
 export interface BotAutoCompactionDeps {
   store: Store;
@@ -51,17 +56,27 @@ export interface BotAutoCompactionDeps {
   getCompactionSummarizer?: () => CompactionSummarizer | undefined;
 }
 
+interface ResolvedCompactionOwnership {
+  ownership?: HarnessCompactionOwnership;
+  harnessSessionKey: string;
+  ownedFingerprint?: string;
+}
+
 function resolveSessionCompactionOwnership(
   store: Store,
+  botId: string,
   sessionId: string,
   selection?: ModelSelection,
-): HarnessCompactionOwnership | undefined {
+): ResolvedCompactionOwnership {
   const resolveKindByConnectionId = (connectionId: string | undefined): Kind | undefined => {
     if (!connectionId) return undefined;
     const conn = store.get<Item & { kind?: Kind }>('model_connections', connectionId);
     return conn?.kind;
   };
-  const owned = store.get<Item & { connectionId?: string }>('harness_sessions', sessionId);
+  const harnessSessionKey = computeHarnessSessionKey(botId, sessionId);
+  const owned =
+    store.get<Item & { connectionId?: string; fingerprint?: string }>('harness_sessions', harnessSessionKey) ??
+    store.get<Item & { connectionId?: string; fingerprint?: string }>('harness_sessions', sessionId);
   let kind = resolveKindByConnectionId(owned?.connectionId);
   if (!kind && selection?.kind === 'direct') {
     kind = resolveKindByConnectionId(selection.connectionId);
@@ -73,11 +88,19 @@ function resolveSessionCompactionOwnership(
     const first = route?.candidates?.find((c) => c.enabled !== false);
     kind = resolveKindByConnectionId(first?.connectionId);
   }
-  return kind ? HARNESS_DESCRIPTORS[kind]?.compactionOwnership : undefined;
+  return {
+    ownership: kind ? HARNESS_DESCRIPTORS[kind]?.compactionOwnership : undefined,
+    harnessSessionKey,
+    ownedFingerprint: typeof owned?.fingerprint === 'string' && owned.fingerprint ? owned.fingerprint : undefined,
+  };
 }
 
 export function createBotAutoCompactor(deps: BotAutoCompactionDeps) {
   const inFlightCompactions = new Map<string, Promise<void>>();
+  const liveWarmPrefixes = new Map<
+    string,
+    { compactionId: string; systemSegments: SystemSegments; tools?: ToolDefinition[] }
+  >();
 
   const cacheExpiryCompaction = new CacheExpiryCompactionScheduler({
     enabled: () => {
@@ -109,6 +132,8 @@ export function createBotAutoCompactor(deps: BotAutoCompactionDeps) {
         memories: remembered.essentialItems ?? remembered.items,
         messages,
         lastReportedContextTokens: reported,
+        planMode: session.planMode === true,
+        searchableMemoryCount: remembered.searchableCount ?? 0,
       });
       return { usedTokens: breakdown.usedTokens, windowTokens: breakdown.windowTokens };
     },
@@ -209,6 +234,8 @@ export function createBotAutoCompactor(deps: BotAutoCompactionDeps) {
           memories: remembered.essentialItems ?? remembered.items,
           messages,
           lastReportedContextTokens: reported,
+          planMode: session.planMode === true,
+          searchableMemoryCount: remembered.searchableCount ?? 0,
         });
         const threshold = bot.autoCompactThreshold ?? 0.8;
         lastBreakdown = { usedTokens: breakdown.usedTokens, windowTokens: breakdown.windowTokens };
@@ -234,8 +261,20 @@ export function createBotAutoCompactor(deps: BotAutoCompactionDeps) {
         const eligibleIds = eligible.map((m) => m.id);
 
         let warmPrefix: WarmCompactionPrefix | undefined;
+        let nativeTarget: NativeCompactionTarget | undefined;
         const isSharedSession = session.visibility === 'shared';
-        const compactionOwnership = resolveSessionCompactionOwnership(deps.store, session.id, selectionUsed);
+        const resolvedOwnership = resolveSessionCompactionOwnership(deps.store, bot.id, session.id, selectionUsed);
+        const compactionOwnership = resolvedOwnership.ownership;
+        const compactionKey = latest?.id ?? 'root';
+        // For `native_cli` harnesses with an active warm owned session, pass the native target
+        // so the summarizer resumes that warm CLI session directly instead of degrading to cold.
+        if (options?.preExpiry && !isSharedSession && compactionOwnership === 'native_cli' && resolvedOwnership.ownedFingerprint) {
+          nativeTarget = {
+            sessionRef: session.id,
+            contextFingerprint: resolvedOwnership.ownedFingerprint,
+            harnessSessionKey: resolvedOwnership.harnessSessionKey,
+          };
+        }
         // Never inject owner `m1p1` memory/profile into `shared` sessions, and only build a
         // host warm-prefix payload when the active harness supports `host_warm_session` (or is
         // unresolved in minimal test harnesses).
@@ -244,69 +283,97 @@ export function createBotAutoCompactor(deps: BotAutoCompactionDeps) {
           !isSharedSession &&
           (!compactionOwnership || compactionOwnership === 'host_warm_session')
         ) {
-          const policy: ExecutorPermissionPolicy = bot.permissionPolicy ?? 'workspace_auto';
-          const workspaceBound = Boolean(bot.workspacePath);
-          const compactionKey = latest?.id ?? 'root';
-          const frozenSnapshot = deps.store.get<MemorySessionSnapshot>(
-            'memory_session_snapshots',
-            memorySnapshotId('bot_chat', bot.id, session.id, compactionKey, 'm1p1'),
-          );
-          const frozenWsDocRow = bot.workspacePath
-            ? deps.store
-                .list<WorkspaceDocSnapshotRecord>(WORKSPACE_DOC_SNAPSHOTS_TABLE)
-                .find(
-                  (row) =>
-                    row.scopeKind === 'bot_chat' &&
-                    row.botId === bot.id &&
-                    row.sessionId === session.id &&
-                    row.compactionKey === compactionKey &&
-                    row.workspacePath === bot.workspacePath,
-                )
-            : undefined;
-          const workspaceDoc = frozenWsDocRow
-            ? frozenWsDocRow.present && frozenWsDocRow.fileName && frozenWsDocRow.content
-              ? { fileName: frozenWsDocRow.fileName, content: frozenWsDocRow.content }
-              : undefined
-            : readWorkspaceInstructions(bot.workspacePath);
-          const capSnap = evaluateCapabilities({
-            executorKind: 'bot',
-            executorId: bot.id,
-            trigger: 'bot_message',
-            permissionPolicy: policy,
-            trustedEffective: policy === 'trusted',
-            planMode: session.planMode === true,
-            nonOwner: false,
-            isGroupChannel: false,
-            isNativeGroupChat: false,
-            isReadOnlyHeartbeat: false,
-            workspaceBound,
-            hasWorkspaceRead: workspaceBound,
-            hasWorkspaceWrite: workspaceBound,
-            hasRunOutputDir: false,
-            allowShell: bot.allowShell === true,
-            memoryAllowed: true,
-            allowHostMcpAndCua: true,
-            browserEnabled: true,
-            browserProfileAvailable: bot.browserProfile?.mode !== 'disabled',
-          });
-          let segments = assembleBotSystemContext({
-            botName: bot.name,
-            botRole: bot.role,
-            trigger: 'bot_message',
-            planMode: session.planMode === true,
-            snapshot: capSnap,
-            workspacePath: bot.workspacePath,
-            workspaceDoc,
-            runtimeEnvLines: [],
-            userProfileText: frozenSnapshot?.renderedProfile,
-            frozenMemoryBlock: frozenSnapshot?.renderedBlock,
-            memoryAllowed: true,
-            searchableMemoryCount: remembered.searchableCount ?? 0,
-          }).segments;
-          if (latest?.summary) {
-            segments = appendSystemBlocks(segments, 'context', [
-              promptBlock('bot:compaction_summary', 'compaction_summary', latest.summary),
-            ]);
+          const capturedPrefix = liveWarmPrefixes.get(session.id);
+          let segments: SystemSegments;
+          let capturedTools: ToolDefinition[] | undefined;
+          if (capturedPrefix && capturedPrefix.compactionId === compactionKey) {
+            segments = capturedPrefix.systemSegments;
+            capturedTools = capturedPrefix.tools;
+          } else {
+            const policy: ExecutorPermissionPolicy = bot.permissionPolicy ?? 'workspace_auto';
+            const workspaceBound = Boolean(bot.workspacePath);
+            const frozenSnapshot = deps.store.get<MemorySessionSnapshot>(
+              'memory_session_snapshots',
+              memorySnapshotId('bot_chat', bot.id, session.id, compactionKey, 'm1p1'),
+            );
+            const frozenWsDocRow = bot.workspacePath
+              ? deps.store
+                  .list<WorkspaceDocSnapshotRecord>(WORKSPACE_DOC_SNAPSHOTS_TABLE)
+                  .find(
+                    (row) =>
+                      row.scopeKind === 'bot_chat' &&
+                      row.botId === bot.id &&
+                      row.sessionId === session.id &&
+                      row.compactionKey === compactionKey &&
+                      row.workspacePath === bot.workspacePath,
+                  )
+              : undefined;
+            const workspaceDoc = frozenWsDocRow
+              ? frozenWsDocRow.present && frozenWsDocRow.fileName && frozenWsDocRow.content
+                ? { fileName: frozenWsDocRow.fileName, content: frozenWsDocRow.content }
+                : undefined
+              : readWorkspaceInstructions(bot.workspacePath);
+            const capSnap = evaluateCapabilities({
+              executorKind: 'bot',
+              executorId: bot.id,
+              trigger: 'bot_message',
+              permissionPolicy: policy,
+              trustedEffective: policy === 'trusted',
+              planMode: session.planMode === true,
+              nonOwner: false,
+              isGroupChannel: false,
+              isNativeGroupChat: false,
+              isReadOnlyHeartbeat: false,
+              workspaceBound,
+              hasWorkspaceRead: workspaceBound,
+              hasWorkspaceWrite: workspaceBound,
+              hasRunOutputDir: false,
+              allowShell: bot.allowShell === true,
+              memoryAllowed: true,
+              allowHostMcpAndCua: true,
+              browserEnabled: true,
+              browserProfileAvailable: bot.browserProfile?.mode !== 'disabled',
+            });
+            const workspaceRoster = formatWorkspaceRosterPrompt(deps.store, bot.id);
+            const syntheticRun: Run = {
+              id: `compact-env:${session.id}`,
+              request: {
+                requestId: `compact-env:${session.id}`,
+                trigger: 'bot_message',
+                executor: { kind: 'bot', id: bot.id },
+                target: { sessionId: session.id },
+                input: {},
+              },
+              status: 'running',
+              lastSeq: 0,
+              text: '',
+              createdAt: Date.now(),
+              updatedAt: Date.now(),
+            };
+            segments = assembleBotSystemContext({
+              botName: bot.name,
+              botRole: bot.role,
+              trigger: 'bot_message',
+              planMode: session.planMode === true,
+              snapshot: capSnap,
+              workspacePath: bot.workspacePath,
+              workspaceDoc,
+              runtimeEnvLines: formatRuntimeEnvironmentContext(
+                syntheticRun,
+                Date.now(),
+                frozenSnapshot?.frozenDate,
+              ),
+              workspaceRosterText: workspaceRoster.text,
+              userProfileText: frozenSnapshot?.renderedProfile,
+              frozenMemoryBlock: frozenSnapshot?.renderedBlock,
+              memoryAllowed: true,
+              searchableMemoryCount: remembered.searchableCount ?? 0,
+            }).segments;
+            if (latest?.summary) {
+              segments = appendSystemBlocks(segments, 'context', [
+                promptBlock('bot:compaction_summary', 'compaction_summary', latest.summary),
+              ]);
+            }
           }
           const warmMessages: PromptMessage[] = [];
           for (const m of eligible) {
@@ -322,7 +389,8 @@ export function createBotAutoCompactor(deps: BotAutoCompactionDeps) {
             warmPrefix = {
               systemSegments: segments,
               messages: warmMessages,
-              promptCacheKey: `th_${session.id.slice(0, 32)}`,
+              promptCacheKey: computeBotSessionPromptCacheKey(bot.id, session.id),
+              ...(capturedTools ? { tools: capturedTools } : {}),
             };
           }
         }
@@ -339,6 +407,7 @@ export function createBotAutoCompactor(deps: BotAutoCompactionDeps) {
               messages: eligible,
               preExpiry: options?.preExpiry,
               warmPrefix,
+              nativeTarget,
             });
           } catch {
             summaryOverride = undefined;
@@ -425,6 +494,8 @@ export function createBotAutoCompactor(deps: BotAutoCompactionDeps) {
         memories: remembered.essentialItems ?? remembered.items,
         messages,
         lastReportedContextTokens: reported,
+        planMode: session.planMode === true,
+        searchableMemoryCount: remembered.searchableCount ?? 0,
       });
       lastBreakdown = { usedTokens: breakdown.usedTokens, windowTokens: breakdown.windowTokens };
       if (breakdown.windowTokens <= 0) return;
@@ -497,9 +568,16 @@ export function createBotAutoCompactor(deps: BotAutoCompactionDeps) {
     resetSessionFailures: (sessionId: string, opts?: { removeWorkspaceDocSnapshots?: boolean }) => {
       resetCompactionGuard(deps.store, sessionId);
       cacheExpiryCompaction.cancel(sessionId);
+      liveWarmPrefixes.delete(sessionId);
       if (opts?.removeWorkspaceDocSnapshots) {
         removeSessionWorkspaceDocSnapshots(deps.store, sessionId);
       }
+    },
+    recordWarmPrefixSnapshot: (
+      sessionId: string,
+      snapshot: { compactionId: string; systemSegments: SystemSegments; tools?: ToolDefinition[] },
+    ) => {
+      liveWarmPrefixes.set(sessionId, snapshot);
     },
     beginTurn: (sessionId: string) => cacheExpiryCompaction.beginTurn(sessionId),
     observeUsage: (sessionId: string, usage?: Data) => cacheExpiryCompaction.observeUsage(sessionId, usage),

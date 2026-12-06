@@ -691,6 +691,23 @@ export function createDomains(
       tools.decorate(run, prepared);
       if (
         run.request.executor.kind === 'bot' &&
+        run.request.trigger === 'bot_message' &&
+        run.request.target.sessionId &&
+        prepared.systemSegments &&
+        prepared.metadata?.nonOwner !== true
+      ) {
+        const compactionId =
+          typeof prepared.metadata?.compactionId === 'string' && prepared.metadata.compactionId
+            ? prepared.metadata.compactionId
+            : 'root';
+        bots.recordWarmPrefixSnapshot(run.request.target.sessionId, {
+          compactionId,
+          systemSegments: prepared.systemSegments,
+          tools: prepared.tools,
+        });
+      }
+      if (
+        run.request.executor.kind === 'bot' &&
         (run.request.trigger === 'bot_message' || run.request.trigger === 'group_message') &&
         run.request.target.sessionId
       ) {

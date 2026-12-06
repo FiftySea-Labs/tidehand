@@ -34,10 +34,19 @@ const SENSITIVE_CREDENTIAL_PATTERNS: readonly RegExp[] = [
   /(^|[\\/])\.gnupg([\\/]|$)/i,
   /(^|[\\/])\.kube([\\/]|$)/i,
   /(^|[\\/])\.netrc$/i,
+  /(^|[\\/])\.npmrc$/i,
+  /(^|[\\/])\.pypirc$/i,
   /(^|[\\/])\.env(\.[^\\/]+)?$/i,
-  /(^|[\\/])id_(rsa|ed25519|ecdsa)(\.pub)?$/i,
+  /(^|[\\/])id_(rsa|ed25519|ecdsa|dsa)(\.pub)?$/i,
+  /(^|[\\/])credentials\.json$/i,
+  /(^|[\\/])application_default_credentials\.json$/i,
+  /(^|[\\/])tidehand\.db(-wal|-shm)?$/i,
+  /\.(?:pem|key|p12|pfx|keystore|jks)$/i,
   /(^|[\\/])Library[\\/]Keychains([\\/]|$)/i,
 ];
+
+export const SENSITIVE_SHELL_RE =
+  /(?:~\/|\/|^|\s)(?:\.ssh|\.gnupg|\.aws|\.kube|\.netrc|\.npmrc|\.pypirc|\.env(?:\.[a-zA-Z0-9_-]+)?|\.git\/hooks|id_rsa|id_ed25519|id_ecdsa|id_dsa|tidehand\.db)\b/u;
 
 /**
  * Returns true if a workspace-relative path enters sensitive config/credential directories
@@ -189,7 +198,14 @@ export function isSensitivePath(
   if (lowerBase.startsWith('.env.') && !lowerBase.endsWith('.example') && !lowerBase.endsWith('.template')) {
     return true;
   }
-  if (lowerBase.endsWith('.pem') || lowerBase.endsWith('.key') || lowerBase.endsWith('.p12')) {
+  if (
+    lowerBase.endsWith('.pem') ||
+    lowerBase.endsWith('.key') ||
+    lowerBase.endsWith('.p12') ||
+    lowerBase.endsWith('.pfx') ||
+    lowerBase.endsWith('.keystore') ||
+    lowerBase.endsWith('.jks')
+  ) {
     return true;
   }
 

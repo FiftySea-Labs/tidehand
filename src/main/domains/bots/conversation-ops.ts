@@ -322,10 +322,9 @@ export function commitBotConversationRewind(deps: ConversationOpsDeps, input: Da
       ...session,
       nextSeq: maxSeq + 1,
       completedSeq: maxCompleted,
+      historyEpoch: (session.historyEpoch ?? 0) + 1,
       updatedAt: Date.now(),
     });
-    const bot = getBot(botId);
-    store.put<Bot>('bots', { ...bot, historyEpoch: bot.historyEpoch + 1, updatedAt: Date.now() });
 
     return {
       sessionId,
