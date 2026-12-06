@@ -310,6 +310,7 @@ export class HttpMcpConnection implements McpTransport {
     private readonly headers: Record<string, string>,
     signal?: AbortSignal,
     private readonly fetchImpl: typeof fetch = fetch,
+    private readonly lookupImpl?: DnsLookupFn,
   ) {
     if (signal?.aborted) throw new HostError('RUN_CANCELLED');
     this.externalSignal = signal;
@@ -353,6 +354,7 @@ export class HttpMcpConnection implements McpTransport {
           signal: this.controller.signal,
         },
         this.fetchImpl,
+        this.lookupImpl ? { lookupImpl: this.lookupImpl } : undefined,
       );
       await response.body?.cancel().catch(() => {});
     } catch {
@@ -377,6 +379,7 @@ export class HttpMcpConnection implements McpTransport {
           signal: timeoutController.signal,
         },
         this.fetchImpl,
+        this.lookupImpl ? { lookupImpl: this.lookupImpl } : undefined,
       );
       const nextSession = response.headers.get('mcp-session-id');
       if (nextSession) this.sessionId = nextSession;

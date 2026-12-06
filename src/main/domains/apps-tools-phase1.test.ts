@@ -157,7 +157,9 @@ describe('Apps & Tools Phase 1 — Proxy Fetch & Fake-IP SSRF Defense', () => {
       // 4. createMcp picks up host-registered runtime fetch automatically for HTTP MCP servers.
       const store = createMemoryStore();
       const { secrets } = createMemorySecrets();
-      const mcp = createMcp(store, secrets);
+      const mcp = createMcp(store, secrets, undefined, {
+        lookupImpl: async () => [{ address: '93.184.216.34', family: 4 }],
+      });
       try {
         const saved = (await mcp.handlers['tools.save']!({
           transport: 'http',

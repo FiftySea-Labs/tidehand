@@ -16,6 +16,7 @@ import { buildModelProxyEnv } from '../models/proxy-env';
 import { redactText } from '../diagnostics/redact';
 import { bool, digest, id, object, optionalText, sortByCodeUnit, text, version } from './common';
 import { HttpMcpConnection, normalizeRemoteMcpUrl, sanitizeUrlForLog, type McpTransport } from './mcp-http';
+import type { DnsLookupFn } from './net-guard';
 import {
   discoverLocalCliMcpConfigs,
   exportMcpServersRedactedJson,
@@ -418,6 +419,7 @@ interface PooledStdioSession {
 
 export interface CreateMcpOptions {
   fetchImpl?: typeof fetch;
+  lookupImpl?: DnsLookupFn;
   oauthCallbackPort?: number;
   stdioIdleMs?: number;
   httpDiscoverCacheMs?: number;
@@ -697,9 +699,9 @@ export function createMcp(store: Store, secrets?: DomainSecrets, track?: TrackPr
           oauth,
           fetchImpl,
         );
-        connection = new HttpMcpConnection(server.url, {}, signal, authorizedFetch);
+        connection = new HttpMcpConnection(server.url, {}, signal, authorizedFetch, options?.lookupImpl);
       } else {
-        connection = new HttpMcpConnection(server.url, server.headers ?? {}, signal, fetchImpl);
+        connection = new HttpMcpConnection(server.url, server.headers ?? {}, signal, fetchImpl, options?.lookupImpl);
       }
     } else {
       const env = await buildStdioEnv(server, allowDisabled);
