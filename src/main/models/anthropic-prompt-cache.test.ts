@@ -13,7 +13,7 @@ import {
   splitSystemSegmentsForCache,
 } from '../context/segments';
 import { createDomains } from '../domains';
-import { HARNESS_NO_UI_TOOLS_FALLBACK_NOTE } from '../domains/rich-output-prompt';
+import { HARNESS_NO_UI_TOOLS_FALLBACK_NOTE } from '../policy/rich-output-prompt';
 import { createRuntime } from '../runtime/runs';
 import { openWorkspace } from '../storage/sqlite';
 import {

@@ -46,7 +46,7 @@ import { createSecurityStampValidator } from '../tools/security-stamps';
 import { formatToolStepLabel } from '../tools/step-labels';
 import type { ToolExecutionContext } from '../tools/types';
 import { ATTACH_FILE_SPEC, executeAttachFile } from './attach-file-tool';
-import { truncateUtf8Safe } from './attention-presenter';
+import { truncateUtf8Safe } from '../runtime/attention-presenter';
 import { MANAGE_GROUP_CHAT_SPEC, START_BOT_TASK_SPEC, START_SIDE_TASK_SPEC } from './bot-collab-tools';
 import { digest, terminal } from './common';
 import { executeHttpRequest, HTTP_REQUEST_SPEC } from './http-request-tool';

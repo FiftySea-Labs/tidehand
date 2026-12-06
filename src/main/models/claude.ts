@@ -3,8 +3,10 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { HostError, type Data } from '../../shared/host';
 import { redactText } from '../diagnostics/redact';
+import { evaluateCapabilityRoutingPolicy, type CapabilityConflictDomain } from '../policy/capability-routing';
 import { normalizeAnthropicUsage } from '../usage/normalize';
 import { createControlledToolBridge, wrapPromptEnvelope } from './acp-bridge';
+import { encodeToolWireName } from './tool-wire-names';
 import { claudeProfiles } from './claude-profile';
 import { evaluateNativeToolDecision, trustedSshAgentEnv } from './execution-profile';
 import { completion, executablePath, processEnv, ProtocolClient, workspace, type ChildProcesses } from './process';
@@ -165,7 +167,7 @@ export function createClaude(processes: ChildProcesses, root?: string, localHome
               .filter((tool) => tool.terminalHint === true)
               .map((tool) => bridge.exposedNameFor(tool.name))
               .filter((exposedName): exposedName is string => Boolean(exposedName))
-              .map((exposedName) => `mcp__tidehand__${exposedName}`)
+              .map((exposedName) => encodeToolWireName(exposedName, 'claude_mcp'))
           : [];
         let extraEnv: NodeJS.ProcessEnv = {
           // Disable native auto-memory and repetitive turn/task reminders so TideHand stays the single source of truth.
@@ -360,7 +362,7 @@ export function createClaude(processes: ChildProcesses, root?: string, localHome
           try {
             if (input.signal.aborted) throw new RunError('EXECUTION_CANCELLED', 'cancelled');
             const allowedTools = bridge
-              ? [...bridge.exposedNames].flatMap((name) => [name, `mcp__tidehand__${name}`])
+              ? [...bridge.exposedNames].flatMap((name) => [name, encodeToolWireName(name, 'claude_mcp')])
               : [];
             const persist = input.sessionMode !== 'new_ephemeral';
             const resume = input.sessionMode === 'resume_owned' && input.handle ? input.handle : undefined;
@@ -391,13 +393,24 @@ export function createClaude(processes: ChildProcesses, root?: string, localHome
             const nativeToolsEnabled = Boolean(
               input.executionProfile?.allowNativeFileTools && input.executionProfile.workspacePath,
             );
+            const hostOwnedDomains = new Set<CapabilityConflictDomain>(['user_deliverables', 'browser']);
+            if (input.executionProfile?.computerUseEnabled) {
+              hostOwnedDomains.add('computer_use');
+            }
+            const routingDecision = evaluateCapabilityRoutingPolicy({
+              harness: 'claude',
+              hostOwnedDomains,
+            });
             const disallowedTools = nativeToolsEnabled
-              ? [
-                  ...CLAUDE_ALWAYS_DISALLOWED,
-                  ...(!input.executionProfile?.allowNativeShell ? ['Bash'] : []),
-                  ...(input.executionProfile?.planMode ? ['Write', 'Edit', 'MultiEdit'] : []),
-                  ...(input.allowWebSearch !== true ? ['WebSearch', 'WebFetch'] : []),
-                ]
+              ? Array.from(
+                  new Set([
+                    ...CLAUDE_ALWAYS_DISALLOWED,
+                    ...routingDecision.disallowedNativeTools,
+                    ...(!input.executionProfile?.allowNativeShell ? ['Bash'] : []),
+                    ...(input.executionProfile?.planMode ? ['Write', 'Edit', 'MultiEdit'] : []),
+                    ...(input.allowWebSearch !== true ? ['WebSearch', 'WebFetch'] : []),
+                  ]),
+                )
               : [];
             await client.call('start', {
               prompt: wrapPromptEnvelope(promptMessages),

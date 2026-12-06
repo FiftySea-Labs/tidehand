@@ -44,7 +44,11 @@ import {
   buildGroupResumedTurnContextSections,
   composeGroupTurnUserMessage,
   selectGroupDeltaWindow,
+  type GroupBotCursor,
+  type GroupDeliveredTurn,
 } from './group-chat-history';
+
+export type { GroupBotCursor, GroupDeliveredTurn };
 import type { Bot, Message as BotMessage, Session as BotSession } from './bots';
 import { digest, heading, integer, optionalText, requestId, terminal, text, version } from './common';
 import { estimateTokens, readWorkspaceInstructions, resolveContextWindow } from './context';
@@ -93,23 +97,6 @@ export interface GroupChat extends Item {
   createdAt: number;
   updatedAt: number;
   lastActivityAt: number;
-}
-
-export interface GroupDeliveredTurn {
-  messageSeqs: number[];
-  replySeq?: number;
-}
-
-export interface GroupBotCursor {
-  lastDeliveredSeq: number;
-  summaryVersion: number;
-  harnessEpoch: number;
-  memoryEpoch?: number;
-  memoryDate?: string;
-  workspaceDocDigest?: string;
-  capabilityFingerprint?: string;
-  rosterFingerprint?: string;
-  deliveredTurns?: GroupDeliveredTurn[];
 }
 
 export interface GroupSession extends Item {
@@ -692,6 +679,7 @@ export function createGroupChats(
         triggerMessageId,
         nextCursorSeq,
         deliveredSeqs: windowed.map((m) => m.seq),
+        deliveredUserContent: current,
         ...(memoryAllowed ? { memoryEpoch: remembered.epoch, memoryDate: localToday } : {}),
         workspaceDocDigest: frozenWorkspaceDoc.currentDigest,
         ...(bot.workspacePath ? { workspacePath: bot.workspacePath } : {}),

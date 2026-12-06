@@ -59,6 +59,8 @@ import { removeSessionMemorySnapshots } from './memory-prompt';
 import { createBotAutoCompactor } from './bots/auto-compaction';
 import { deleteBotCascade, previewBotDeletion } from './bots/bot-deletion';
 import {
+  assertPreparedBotSessionValid,
+  bumpSessionHistoryEpoch,
   commitBotConversationRewind,
   ensureNoActiveRunForBotSession,
   exportBotConversationMarkdown,
@@ -960,8 +962,6 @@ export function createBots(
             store.remove('schedule_open_items', item.id);
         }
         removeSessionMemorySnapshots(store, row.id);
-        const bot = get(botId);
-        store.put<Bot>('bots', { ...bot, historyEpoch: bot.historyEpoch + 1 });
         store.remove('bot_sessions', row.id);
         autoCompactor.resetSessionFailures(row.id, { removeWorkspaceDocSnapshots: true });
         return { sessionId: row.id };
@@ -988,7 +988,7 @@ export function createBots(
         const sessionId = text(input.sessionId, 'sessionId', 200);
         const messageId = text(input.messageId, 'messageId', 200);
         active(botId);
-        getSession(botId, sessionId, true);
+        const session = getSession(botId, sessionId, true);
         ensureNoActiveRunForSession(sessionId);
         const target = store.get<Message>('messages', messageId);
         if (!target || target.botId !== botId || target.sessionId !== sessionId)
@@ -996,8 +996,7 @@ export function createBots(
         invalidateSources(botId, [messageId]);
         invalidateCompactions(store, botId, [messageId]);
         store.remove('messages', messageId);
-        const bot = get(botId);
-        store.put<Bot>('bots', { ...bot, historyEpoch: bot.historyEpoch + 1, updatedAt: Date.now() });
+        bumpSessionHistoryEpoch(store, session);
         return { messageId };
       }),
     'conversations.editAndResend': (input) =>
@@ -1055,20 +1054,15 @@ export function createBots(
           runId: run.id,
           ...(boundAttachments.length ? { attachments: boundAttachments } : {}),
         });
-        store.put<Session>('bot_sessions', { ...session, updatedAt: Date.now() });
-        const bot = get(botId);
-        store.put<Bot>('bots', { ...bot, historyEpoch: bot.historyEpoch + 1, updatedAt: Date.now() });
+        bumpSessionHistoryEpoch(store, session);
         return { sessionId, messageId, runId: run.id, truncatedCount: toRemove.length };
       }),
     'conversations.context': (input) => {
       const botId = text(input.botId, 'botId', 200);
       const bot = get(botId);
       const sessionId = optionalText(input.sessionId, 'sessionId', 200);
-      let messages: Message[] = [];
-      if (sessionId) {
-        getSession(botId, sessionId);
-        messages = sessionMessages(botId, sessionId);
-      }
+      const session = sessionId ? getSession(botId, sessionId) : undefined;
+      const messages = sessionId ? sessionMessages(botId, sessionId) : [];
       const remembered = memory(botId);
       return inspectSessionContext(store, {
         botId,
@@ -1080,6 +1074,8 @@ export function createBots(
         memories: remembered.essentialItems ?? remembered.items,
         messages,
         lastReportedContextTokens: sessionId ? latestSessionReportedTokens(botId, sessionId) : undefined,
+        planMode: session?.planMode === true,
+        searchableMemoryCount: remembered.searchableCount ?? 0,
       });
     },
     'conversations.compact': async (input) => {
@@ -1223,17 +1219,7 @@ export function createBots(
   function validatePrepared(run: Run, prepared: PreparedRun) {
     const bot = active(run.request.executor.id);
     const sessionId = text(run.request.target.sessionId, 'sessionId', 200);
-    getSession(bot.id, sessionId, true);
-    if (prepared.metadata?.botVersion !== bot.version || prepared.metadata?.historyEpoch !== bot.historyEpoch)
-      throw new HostError('BOT_CONTEXT_CHANGED');
-    if (prepared.metadata && Object.hasOwn(prepared.metadata, 'compactionId')) {
-      const preparedCompactionId =
-        typeof prepared.metadata.compactionId === 'string' ? prepared.metadata.compactionId : null;
-      const latestCompactionId = latestCompaction(store, bot.id, sessionId)?.id ?? null;
-      if (preparedCompactionId !== latestCompactionId) {
-        throw new HostError('BOT_CONTEXT_CHANGED');
-      }
-    }
+    assertPreparedBotSessionValid(store, bot, getSession(bot.id, sessionId, true), prepared);
   }
 
   const historyDeps = { store, assertBotExists: get, sessionMessages };
@@ -1340,6 +1326,7 @@ export function createBots(
     appendDelegationResult,
     appendHandoffMessage,
     listUnreadScheduleDigests,
+    recordWarmPrefixSnapshot: autoCompactor.recordWarmPrefixSnapshot,
     close: autoCompactor.dispose,
   };
 }

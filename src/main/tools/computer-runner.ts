@@ -1,5 +1,6 @@
 import { HostError, type Data, type Execution, type Store } from '../../shared/host';
 import { COMPUTER_USE_GRANT_NAME, type createComputerUse } from '../integrations/computer-use';
+import { evaluateToolApprovalPolicy } from './approval-middleware';
 import { isComputerUseOptedOut, listRunGrants } from './grant-handlers';
 import type { ApproveToolFn, ToolExecutionContext } from './types';
 
@@ -51,12 +52,14 @@ export async function executeComputerUseTool(params: {
     });
   }
   const inspection = computer.inspectToolCall(name, input);
-  if (
-    ctx.nonOwnerRun ||
-    ctx.isGroupChannel ||
-    inspection.sensitive ||
-    (!inspection.readOnly && !ctx.trustedAutoApprove)
-  ) {
+  const cuaDecision = evaluateToolApprovalPolicy({
+    approvalTier: inspection.sensitive ? 'L3_destructive' : inspection.readOnly ? 'L1_policy' : 'L2_confirm',
+    ctx,
+    destructive: inspection.sensitive,
+    policyAllowsAuto: inspection.readOnly,
+    ...(inspection.sensitive ? { safetyFloorCategory: 'sensitive_desktop_app' as const } : {}),
+  });
+  if (cuaDecision.requiresApproval) {
     await approve(execution, name, input, undefined, {
       sensitiveReason: inspection.reason,
       redactText: inspection.sensitive,

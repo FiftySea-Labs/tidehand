@@ -16,6 +16,7 @@ import {
   isAnyBrowserToolName,
   LEGACY_BROWSER_TOOL_NAMES,
 } from '../integrations/browser';
+import { evaluateToolApprovalPolicy } from './approval-middleware';
 import { isComputerToolName } from '../integrations/computer-use';
 import { digest, object, text } from '../domains/common';
 import type { ControlActions } from '../domains/control-actions';
@@ -378,7 +379,13 @@ export async function executeDeleteFlow(params: {
   const parsed = parseToolArguments(name, deleteFlowSchema, input, DELETE_FLOW_SPEC.inputSchema);
   const flowsApi = flows();
   const existing = flowsApi.active(parsed.flowId);
-  if (!ctx.trustedAutoApprove) {
+  const deleteDecision = evaluateToolApprovalPolicy({
+    approvalTier: DELETE_FLOW_SPEC.approvalTier,
+    ctx,
+    destructive: true,
+    safetyFloorCategory: 'delete_flow',
+  });
+  if (deleteDecision.requiresApproval) {
     await approve(
       execution,
       name,

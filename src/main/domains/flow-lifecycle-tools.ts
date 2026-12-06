@@ -5,6 +5,7 @@
  */
 
 import { z } from 'zod';
+import { shouldRequireToolApproval } from '../tools/approval-middleware';
 import {
   HostError,
   type ControlActionKind,
@@ -459,7 +460,14 @@ export async function executeFlowLifecycleTool(deps: ExecuteFlowLifecycleDeps): 
     FLOW_POLICY_RANK[nextFlowPolicy] > FLOW_POLICY_RANK[currentFlowPolicy] ||
     (nextFlowAllowShell && existing.allowShell !== true);
 
-  if (!trustedAutoApprove || flowPermissionWidened) {
+  if (
+    shouldRequireToolApproval({
+      approvalTier: flowPermissionWidened ? 'L3_destructive' : UPDATE_FLOW_SPEC.approvalTier,
+      trustedAutoApprove,
+      destructive: flowPermissionWidened,
+      ...(flowPermissionWidened ? { safetyFloorCategory: 'privilege_escalation' as const } : {}),
+    })
+  ) {
     await approve(
       name,
       {

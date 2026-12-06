@@ -13,7 +13,25 @@ import { isOwnerPolicy, type PrincipalAclPolicy } from '../remote/acl';
 import type { Memory, MemorySessionSnapshot } from './memory-model';
 import { computeMemoryTurnDelta, touchMemorySnapshotDelta } from './memory-prompt';
 import { formatGroupTranscriptJsonlRow } from './group-mentions';
-import type { GroupBotCursor, GroupDeliveredTurn, GroupMessage } from './group-chats';
+import type { GroupMessage } from './group-chats';
+
+export interface GroupDeliveredTurn {
+  messageSeqs: number[];
+  replySeq?: number;
+  renderedUserContent?: string;
+}
+
+export interface GroupBotCursor {
+  lastDeliveredSeq: number;
+  summaryVersion: number;
+  harnessEpoch: number;
+  memoryEpoch?: number;
+  memoryDate?: string;
+  workspaceDocDigest?: string;
+  capabilityFingerprint?: string;
+  rosterFingerprint?: string;
+  deliveredTurns?: GroupDeliveredTurn[];
+}
 
 const MAX_DELIVERED_TURNS_HISTORY = 60;
 
@@ -134,7 +152,11 @@ export function buildGroupHistoryTurns(params: {
       const replyMsg = turn.replySeq !== undefined ? bySeq.get(turn.replySeq) : undefined;
       const replyText = replyMsg && !replyMsg.hiddenNoReply ? replyMsg.text : 'NO_REPLY';
       if (turnMsgs.length > 0) {
-        const block = `<group_transcript>\n${turnMsgs.map((row) => formatGroupTranscriptJsonlRow(row)).join('\n')}\n</group_transcript>`;
+        const allVisible = turnMsgs.length === turn.messageSeqs.length;
+        const block =
+          allVisible && typeof turn.renderedUserContent === 'string' && turn.renderedUserContent.length > 0
+            ? turn.renderedUserContent
+            : `<group_transcript>\n${turnMsgs.map((row) => formatGroupTranscriptJsonlRow(row)).join('\n')}\n</group_transcript>`;
         rawTurns.push({ role: 'user', content: block });
         rawTurns.push({ role: 'assistant', content: replyText });
       } else if (replyMsg && !replyMsg.hiddenNoReply && rawTurns.length > 0) {
@@ -231,6 +253,10 @@ export function advanceGroupBotCursor(
   const deliveredSeqs = Array.isArray(metadata?.deliveredSeqs)
     ? (metadata.deliveredSeqs as unknown[]).filter((n): n is number => typeof n === 'number' && Number.isFinite(n))
     : [];
+  const deliveredUserContent =
+    typeof metadata?.deliveredUserContent === 'string' && metadata.deliveredUserContent.length > 0
+      ? metadata.deliveredUserContent
+      : undefined;
   const priorTurns = base.deliveredTurns ?? [];
   const nextDeliveredTurns: GroupDeliveredTurn[] | undefined =
     deliveredSeqs.length > 0 || writtenReplySeq !== undefined
@@ -239,6 +265,7 @@ export function advanceGroupBotCursor(
           {
             messageSeqs: deliveredSeqs,
             ...(writtenReplySeq !== undefined ? { replySeq: writtenReplySeq } : {}),
+            ...(deliveredUserContent ? { renderedUserContent: deliveredUserContent } : {}),
           },
         ].slice(-MAX_DELIVERED_TURNS_HISTORY)
       : priorTurns.length > 0

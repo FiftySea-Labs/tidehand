@@ -6,7 +6,7 @@ import {
   type CompactionSummarizer,
 } from '../../domains/context';
 
-function buildCompactionRun(ephemeralId: string, botId: string): Run {
+function buildCompactionRun(ephemeralId: string, botId: string, sessionId?: string): Run {
   const now = Date.now();
   return {
     id: ephemeralId,
@@ -14,7 +14,7 @@ function buildCompactionRun(ephemeralId: string, botId: string): Run {
       requestId: ephemeralId,
       trigger: 'memory_review',
       executor: { kind: 'bot', id: botId },
-      target: {},
+      target: sessionId ? { sessionId } : {},
       input: {},
     },
     status: 'running',
@@ -25,12 +25,17 @@ function buildCompactionRun(ephemeralId: string, botId: string): Run {
   };
 }
 
-async function runCompactionCall(models: Models, botId: string, prepared: PreparedRun): Promise<string | undefined> {
+async function runCompactionCall(
+  models: Models,
+  botId: string,
+  prepared: PreparedRun,
+  sessionId?: string,
+): Promise<string | undefined> {
   const ephemeralId = `compact:${botId}:${Date.now()}`;
   const signal = AbortSignal.timeout(45_000);
   let streamed = '';
   const result = await models.execute({
-    run: buildCompactionRun(ephemeralId, botId),
+    run: buildCompactionRun(ephemeralId, botId, sessionId),
     prepared,
     signal,
     attempt: () => `attempt:${ephemeralId}`,
@@ -55,7 +60,29 @@ async function runCompactionCall(models: Models, botId: string, prepared: Prepar
  * `promptCacheKey` to hit 0.1x cache reads) and automatic cold-summary fallback.
  */
 export function createHostCompactionSummarizer(models: Models): CompactionSummarizer {
-  return async ({ botId, selection, messages, instructions, preExpiry, warmPrefix }) => {
+  return async ({ botId, sessionId, selection, messages, instructions, preExpiry, warmPrefix, nativeTarget }) => {
+    if (preExpiry && nativeTarget) {
+      try {
+        const nativePrepared: PreparedRun = {
+          selection,
+          messages: [{ role: 'user', content: buildWarmCompactionInstruction(instructions) }],
+          tools: [],
+          sessionMode: 'resume_owned',
+          sessionRef: nativeTarget.sessionRef,
+          contextFingerprint: nativeTarget.contextFingerprint,
+          metadata: {
+            semanticCompaction: true,
+            warmCacheReuse: true,
+            nativeWarmCompaction: true,
+          },
+        };
+        const nativeText = await runCompactionCall(models, botId, nativePrepared, sessionId ?? nativeTarget.sessionRef);
+        if (nativeText && nativeText.length >= 24) return nativeText;
+      } catch {
+        // Fall back transparently to the warm prefix or cold compaction prompt below.
+      }
+    }
+
     if (preExpiry && warmPrefix && warmPrefix.messages.length > 0) {
       try {
         const coalescedWarm: Array<{ role: 'user' | 'assistant'; content: string }> = [];
@@ -79,7 +106,7 @@ export function createHostCompactionSummarizer(models: Models): CompactionSummar
           selection,
           systemSegments: warmPrefix.systemSegments,
           messages: [{ role: 'system', content: renderSystemSegments(warmPrefix.systemSegments) }, ...coalescedWarm],
-          tools: [],
+          tools: warmPrefix.tools ?? [],
           sessionMode: 'new_ephemeral',
           metadata: {
             semanticCompaction: true,
@@ -87,7 +114,7 @@ export function createHostCompactionSummarizer(models: Models): CompactionSummar
             promptCacheKeyOverride: warmPrefix.promptCacheKey,
           },
         };
-        const warmText = await runCompactionCall(models, botId, warmPrepared);
+        const warmText = await runCompactionCall(models, botId, warmPrepared, sessionId);
         if (warmText && warmText.length >= 24) return warmText;
       } catch {
         // Fall back transparently to the cold compaction prompt below.
@@ -95,12 +122,17 @@ export function createHostCompactionSummarizer(models: Models): CompactionSummar
     }
 
     const promptMessages = buildCompactionPrompt(messages, instructions);
-    return runCompactionCall(models, botId, {
-      selection,
-      messages: promptMessages,
-      tools: [],
-      sessionMode: 'new_ephemeral',
-      metadata: { semanticCompaction: true },
-    });
+    return runCompactionCall(
+      models,
+      botId,
+      {
+        selection,
+        messages: promptMessages,
+        tools: [],
+        sessionMode: 'new_ephemeral',
+        metadata: { semanticCompaction: true },
+      },
+      sessionId,
+    );
   };
 }

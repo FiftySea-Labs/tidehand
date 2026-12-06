@@ -7,6 +7,7 @@ import {
   type Run,
   type Store,
 } from '../../shared/host';
+import { evaluateToolApprovalPolicy } from './approval-middleware';
 import {
   BROWSER_ACT_SPEC,
   BROWSER_DIALOG_SPEC,
@@ -249,12 +250,24 @@ export async function executeControlledBrowserTool(params: ExecuteControlledBrow
 
   const isPdfExportNeedingAsk =
     name === BROWSER_EXPORT_PDF_SPEC.name && (ctx.permissionPolicy === 'ask' || ctx.nonOwnerRun || ctx.isGroupChannel);
+  const isSensitiveBrowserSafetyFloor =
+    inspection.sensitive === true || name === BROWSER_UPLOAD_SPEC.name || name === BROWSER_FILL_SECRET_SPEC.name;
 
-  const requiresApproval = ctx.trustedAutoApprove
-    ? false
-    : inspection.sensitive || inspection.requiresApproval === true || isPdfExportNeedingAsk || isMutatingBrowserCall;
+  const browserApprovalDecision = evaluateToolApprovalPolicy({
+    approvalTier: isSensitiveBrowserSafetyFloor
+      ? 'L3_destructive'
+      : isMutatingBrowserCall || inspection.requiresApproval === true
+        ? 'L2_confirm'
+        : isPdfExportNeedingAsk
+          ? 'L1_policy'
+          : 'L0_auto',
+    ctx,
+    destructive: isSensitiveBrowserSafetyFloor,
+    policyAllowsAuto: !isPdfExportNeedingAsk,
+    ...(isSensitiveBrowserSafetyFloor ? { safetyFloorCategory: 'sensitive_browser' as const } : {}),
+  });
 
-  if (requiresApproval) {
+  if (browserApprovalDecision.requiresApproval) {
     const highRisk =
       inspection.sensitive ||
       name === BROWSER_UPLOAD_SPEC.name ||

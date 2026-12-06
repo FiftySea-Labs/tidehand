@@ -9,7 +9,8 @@ import {
   readBoundedText,
   type SafeMcpEndpointOptions,
 } from './mcp-http';
-import type { DnsLookupFn } from './net-guard';
+import { isIP } from 'node:net';
+import { isCloudMetadataIp, isLocalHostname, isLoopbackIp, isPrivateOrReservedIp, type DnsLookupFn } from './net-guard';
 
 export interface OAuthSecrets {
   get(id: string): Promise<string | undefined>;
@@ -82,9 +83,20 @@ function validateOAuthEndpoint(raw: unknown, allowLoopback: boolean): string {
   } catch {
     throw new HostError('MCP_OAUTH_DISCOVERY_FAILED');
   }
+  const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/gu, '');
   const loopback = isLoopbackHostname(parsed.hostname);
   if (loopback && !allowLoopback) {
     throw new HostError('MCP_OAUTH_DISCOVERY_FAILED', { reason: 'LOOPBACK_NOT_ALLOWED' });
+  }
+  if (isIP(host)) {
+    if (isCloudMetadataIp(host)) {
+      throw new HostError('MCP_OAUTH_DISCOVERY_FAILED', { reason: 'CLOUD_METADATA_IP' });
+    }
+    if (isPrivateOrReservedIp(host) && !(allowLoopback && isLoopbackIp(host))) {
+      throw new HostError('MCP_OAUTH_DISCOVERY_FAILED', { reason: 'PRIVATE_IP' });
+    }
+  } else if (isLocalHostname(host) && !(allowLoopback && (host === 'localhost' || host.endsWith('.localhost')))) {
+    throw new HostError('MCP_OAUTH_DISCOVERY_FAILED', { reason: 'LOCAL_HOSTNAME' });
   }
   if (parsed.protocol !== 'https:' && !(parsed.protocol === 'http:' && loopback && allowLoopback)) {
     throw new HostError('MCP_OAUTH_DISCOVERY_FAILED');

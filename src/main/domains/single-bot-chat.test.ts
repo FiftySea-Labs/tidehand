@@ -344,10 +344,15 @@ test('Trusted BOT policy skips approval for enabled MCP tools in owner 1:1 while
       },
     };
 
-    // Under owner 1:1 trusted policy, all enabled MCP tools (including delete_note) execute without asking.
+    // Under owner 1:1 trusted policy, non-destructive enabled MCP tools execute without asking,
+    // while destructive MCP tools (delete_note) ALWAYS hit the non-bypassable safety floor.
     await domains.callTool(execution, 'att-tr', 'call-safe', safeTool, {});
-    await domains.callTool(execution, 'att-tr', 'call-del', dangerousTool, {});
     equal(approvalsRequested, 0);
+    await rejects(
+      domains.callTool(execution, 'att-tr', 'call-del', dangerousTool, {}),
+      isHostError('TOOL_APPROVAL_DENIED'),
+    );
+    equal(approvalsRequested, 1);
 
     // External group channels NEVER inherit trusted auto-approval (SEC-03).
     const groupExec: Execution = {
@@ -364,7 +369,7 @@ test('Trusted BOT policy skips approval for enabled MCP tools in owner 1:1 while
       domains.callTool(groupExec, 'att-tr-grp', 'call-del-grp', dangerousTool, {}),
       isHostError('TOOL_APPROVAL_DENIED'),
     );
-    equal(approvalsRequested, 1);
+    equal(approvalsRequested, 2);
 
     // Under workspace_auto, destructive MCP tools still require approval.
     await invoke('bots.save', {
@@ -378,7 +383,7 @@ test('Trusted BOT policy skips approval for enabled MCP tools in owner 1:1 while
       domains.callTool(execution, 'att-tr-wa', 'call-del-wa', dangerousTool, {}),
       isHostError('TOOL_APPROVAL_DENIED'),
     );
-    equal(approvalsRequested, 2);
+    equal(approvalsRequested, 3);
     domains.close?.();
   } finally {
     rmSync(dir, { recursive: true, force: true });

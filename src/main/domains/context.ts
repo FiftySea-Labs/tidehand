@@ -10,7 +10,9 @@ import {
   type PromptMessage,
   type Store,
   type SystemSegments,
+  type ToolDefinition,
 } from '../../shared/host';
+import { STORE_TABLES } from '../../shared/store-tables';
 import { evaluateCapabilities } from '../capabilities/registry';
 import { assembleBotSystemContext } from '../context/assemblers';
 import { toPromptMemories } from '../context/memory-helpers';
@@ -85,6 +87,13 @@ export interface WarmCompactionPrefix {
   readonly systemSegments: SystemSegments;
   readonly messages: PromptMessage[];
   readonly promptCacheKey: string;
+  readonly tools?: ToolDefinition[];
+}
+
+export interface NativeCompactionTarget {
+  readonly sessionRef: string;
+  readonly contextFingerprint: string;
+  readonly harnessSessionKey: string;
 }
 
 export type CompactionSummarizer = (params: {
@@ -96,6 +105,7 @@ export type CompactionSummarizer = (params: {
   instructions?: string;
   preExpiry?: boolean;
   warmPrefix?: WarmCompactionPrefix;
+  nativeTarget?: NativeCompactionTarget;
 }) => Promise<string | undefined>;
 
 /**
@@ -135,7 +145,9 @@ export function readWorkspaceInstructions(
         const realPath = realpathSync(candidate);
         return { fileName, content, realPath, digest: digest([fileName, content]) };
       }
-    } catch {}
+    } catch {
+      // Unreadable instruction file candidate; fall through to next filename.
+    }
   }
   return undefined;
 }
@@ -167,7 +179,7 @@ export function resolveContextWindow(store: Store, selection?: ModelSelection): 
   } else if (selection?.kind === 'modelRoute') {
     const route = store.get<
       Item & { candidates?: Array<{ connectionId: string; modelId?: string; enabled?: boolean }> }
-    >('routes', selection.routeId);
+    >(STORE_TABLES.model_routes, selection.routeId);
     const first = route?.candidates?.find((c) => c.enabled !== false);
     if (first) {
       const hit = models.find(
@@ -291,6 +303,8 @@ export function inspectSessionContext(
     memories: Array<{ id: string; text: string }>;
     messages: ContextMessage[];
     lastReportedContextTokens?: number;
+    planMode?: boolean;
+    searchableMemoryCount?: number;
   },
 ): ContextBreakdown {
   const windowTokens = resolveContextWindow(store, params.selection);
@@ -322,7 +336,7 @@ export function inspectSessionContext(
     trigger: 'bot_message',
     permissionPolicy,
     trustedEffective: permissionPolicy === 'trusted',
-    planMode: false,
+    planMode: params.planMode === true,
     nonOwner: false,
     isGroupChannel: false,
     isNativeGroupChat: false,
@@ -341,14 +355,14 @@ export function inspectSessionContext(
     botName: params.botName,
     botRole: params.botRole,
     trigger: 'bot_message',
-    planMode: false,
+    planMode: params.planMode === true,
     snapshot,
     workspacePath: params.workspacePath,
     workspaceDoc,
     runtimeEnvLines: [],
     frozenMemoryBlock,
     memoryAllowed: true,
-    searchableMemoryCount: 0,
+    searchableMemoryCount: params.searchableMemoryCount ?? 0,
   });
   const segmentTokens = computeSegmentTokenBreakdown(assembled.segments, estimateTokens);
   const systemTokens = segmentTokens.system;

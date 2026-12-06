@@ -100,6 +100,7 @@ import { RUN_SHELL_SPEC } from '../shell-tool';
 import {
   BIND_SKILL_SPEC,
   CREATE_SKILL_SPEC,
+  PROPOSE_SKILL_LEARNING_SPEC,
   READ_SKILL_FILE_SPEC,
   READ_SKILL_SPEC,
   UPDATE_SKILL_SPEC,
@@ -120,13 +121,13 @@ import { WEB_FETCH_SPEC } from '../web-fetch';
 import { WEB_SEARCH_SPEC } from '../web-search';
 import { WEBHOOK_TOOL_SPECS } from '../webhooks';
 import {
-  hasWorkspaceReadAccess,
   READ_FILE_SPEC,
   READ_IMAGE_SPEC,
   resolveExecutorWorkspace,
   WORKSPACE_READ_SPECS,
   WORKSPACE_WRITE_SPECS,
 } from '../workspace-tools';
+import { createToolModuleRegistry } from './module-registry';
 import {
   CREATE_FLOW_SPEC,
   INVOKE_BOT_SPEC,
@@ -216,7 +217,7 @@ export function assembleRunTools(deps: AssembleRunToolsDeps, run: Run, prepared:
     }
   };
 
-  if (run.request.trigger !== 'follow_up') {
+  if (capSnapshot.byId.web.ready) {
     if (extras?.webSearch) {
       registerSpec(WEB_SEARCH_SPEC);
     }
@@ -266,7 +267,11 @@ export function assembleRunTools(deps: AssembleRunToolsDeps, run: Run, prepared:
         if (!isExternalChannel) {
           registerSpec(OFFER_MOBILE_ACTIONS_SPEC);
         }
-        for (const spec of SETTINGS_TOOL_SPECS) registerSpec(spec);
+        if (capSnapshot.byId.app_control.ready || interactiveBotMessage) {
+          // Product introspection (`app_capabilities` / `open_settings_link`) remains available
+          // to interactive BOT turns; mutation tools self-guard on owner 1:1 provenance.
+          for (const spec of SETTINGS_TOOL_SPECS) registerSpec(spec);
+        }
         if (!isGroupChannel && !isNativeGroupChat) {
           registerSpec(ASK_USER_SPEC);
           const targetSessionId = typeof run.request.target?.sessionId === 'string' ? run.request.target.sessionId : '';
@@ -282,7 +287,7 @@ export function assembleRunTools(deps: AssembleRunToolsDeps, run: Run, prepared:
           }
         }
         if (extras?.bots) {
-          if (interactiveOwner) {
+          if (capSnapshot.byId.session.ready) {
             registerSpec(START_SIDE_TASK_SPEC);
             for (const spec of SESSION_LIFECYCLE_TOOL_SPECS) registerSpec(spec);
           }
@@ -294,10 +299,11 @@ export function assembleRunTools(deps: AssembleRunToolsDeps, run: Run, prepared:
             if (extras?.groupChats) registerSpec(MANAGE_GROUP_CHAT_SPEC);
           }
         }
-        if (extras?.skills && !nonOwner) {
+        if (extras?.skills && capSnapshot.byId.skill_runtime.ready) {
           registerSpec(CREATE_SKILL_SPEC);
           registerSpec(UPDATE_SKILL_SPEC);
           if (interactiveOwner) {
+            registerSpec(PROPOSE_SKILL_LEARNING_SPEC);
             registerSpec(SEARCH_SKILL_REGISTRY_SPEC);
             registerSpec(INSTALL_SKILL_SPEC);
           }
@@ -312,35 +318,53 @@ export function assembleRunTools(deps: AssembleRunToolsDeps, run: Run, prepared:
           registerSpec(CHANNEL_SEND_MESSAGE_SPEC);
         }
         if (interactiveOwner) {
-          if (capSnapshot.byId.ssh.ready) {
-            for (const spec of SSH_TOOL_SPECS) registerSpec(spec);
-          }
-          if (capSnapshot.byId.android.ready) {
-            for (const spec of ANDROID_TOOL_SPECS) registerSpec(spec);
-          }
-          if (extras?.proactive) {
-            registerSpec(PROACTIVE_RECENT_ACTIVITY_SPEC);
-            registerSpec(PROACTIVE_CHECKLIST_MANAGE_SPEC);
-          }
-          if (extras?.waits) {
-            for (const spec of WAIT_TOOL_SPECS) registerSpec(spec);
-          }
-          if (extras?.watchers) {
-            for (const spec of WATCHER_TOOL_SPECS) registerSpec(spec);
-          }
-          if (extras?.webhooks) {
-            for (const spec of WEBHOOK_TOOL_SPECS) registerSpec(spec);
+          const ownerModuleRegistry = createToolModuleRegistry<{
+            proactive?: boolean;
+            waits?: boolean;
+            watchers?: boolean;
+            webhooks?: boolean;
+          }>();
+          ownerModuleRegistry.register({
+            id: 'engineering_ssh',
+            specs: SSH_TOOL_SPECS,
+            isEnabled: (snap) => snap.byId.ssh.ready,
+          });
+          ownerModuleRegistry.register({
+            id: 'engineering_android',
+            specs: ANDROID_TOOL_SPECS,
+            isEnabled: (snap) => snap.byId.android.ready,
+          });
+          ownerModuleRegistry.register({
+            id: 'proactive_owner',
+            specs: [PROACTIVE_RECENT_ACTIVITY_SPEC, PROACTIVE_CHECKLIST_MANAGE_SPEC],
+            isEnabled: (snap, c) => snap.byId.schedule.ready && Boolean(c.proactive),
+          });
+          ownerModuleRegistry.register({
+            id: 'automation_waits',
+            specs: WAIT_TOOL_SPECS,
+            isEnabled: (snap, c) => snap.byId.schedule.ready && Boolean(c.waits),
+          });
+          ownerModuleRegistry.register({
+            id: 'automation_watchers',
+            specs: WATCHER_TOOL_SPECS,
+            isEnabled: (snap, c) => snap.byId.schedule.ready && Boolean(c.watchers),
+          });
+          ownerModuleRegistry.register({
+            id: 'automation_webhooks',
+            specs: WEBHOOK_TOOL_SPECS,
+            isEnabled: (snap, c) => snap.byId.schedule.ready && Boolean(c.webhooks),
+          });
+          for (const spec of ownerModuleRegistry.collectEnabledSpecs(capSnapshot, {
+            proactive: Boolean(extras?.proactive),
+            waits: Boolean(extras?.waits),
+            watchers: Boolean(extras?.watchers),
+            webhooks: Boolean(extras?.webhooks),
+          })) {
+            registerSpec(spec);
           }
         }
       }
-      if (
-        extras?.bots &&
-        !isReadOnlyHeartbeat &&
-        (run.request.trigger === 'bot_message' ||
-          run.request.trigger === 'object_call' ||
-          run.request.trigger === 'schedule' ||
-          run.request.trigger === 'schedule_trial')
-      ) {
+      if (extras?.bots && capSnapshot.byId.bot_collab.ready && !isReadOnlyHeartbeat) {
         registerSpec(GET_BOT_SPEC);
         registerSpec(DELEGATE_TO_BOT_SPEC);
       }
@@ -401,30 +425,31 @@ export function assembleRunTools(deps: AssembleRunToolsDeps, run: Run, prepared:
     }
 
     const ws = resolveExecutorWorkspace(store, run, policy, extras?.dataRoot, runOutputDir);
-    const hasWsRead = hasWorkspaceReadAccess(
-      run,
-      ws,
-      !nonOwner && used.has(READ_FILE_SPEC.name),
-      runDirs,
-      runReadFilePaths,
-      policy,
-    );
+    const hasWsRead = capSnapshot.byId.workspace.ready && capSnapshot.byId.code_nav.ready;
     const hasRunBrowserAccess = capSnapshot.byId.browser.ready;
     if (hasWsRead) {
       for (const spec of WORKSPACE_READ_SPECS) registerSpec(spec);
-      registerSpec(DOCS_INSPECT_PDF_SPEC);
-      registerSpec(DOCS_READ_SHEET_SPEC);
+      if (capSnapshot.byId.docs.ready) {
+        registerSpec(DOCS_INSPECT_PDF_SPEC);
+        registerSpec(DOCS_READ_SHEET_SPEC);
+      }
       for (const spec of CODE_NAV_SPECS) registerSpec(spec);
     } else if (runOutputDir || hasRunBrowserAccess) {
       registerSpec(READ_IMAGE_SPEC);
     }
-    if (ws.allowWorkspaceWrite && !isReadOnlyHeartbeat) {
+    if (capSnapshot.byId.workspace.ready && ws.allowWorkspaceWrite && !isReadOnlyHeartbeat) {
       for (const spec of WORKSPACE_WRITE_SPECS) registerSpec(spec);
-      registerSpec(DOCS_MAKE_XLSX_SPEC);
-      registerSpec(DOCS_MAKE_DOCX_SPEC);
-      registerSpec(DOCS_MAKE_PPTX_SPEC);
+      if (capSnapshot.byId.docs.ready) {
+        registerSpec(DOCS_MAKE_XLSX_SPEC);
+        registerSpec(DOCS_MAKE_DOCX_SPEC);
+        registerSpec(DOCS_MAKE_PPTX_SPEC);
+      }
     }
-    if (!nonOwner && extras?.skills && extras.skills.hasActiveSkillsFor(run.request.executor)) {
+    if (
+      capSnapshot.byId.skill_runtime.ready &&
+      extras?.skills &&
+      extras.skills.hasActiveSkillsFor(run.request.executor)
+    ) {
       if (extras.skills.hasActiveUserSkillsFor(run.request.executor)) {
         registerSpec({ ...READ_SKILL_SPEC, exposure: 'direct' });
       } else {

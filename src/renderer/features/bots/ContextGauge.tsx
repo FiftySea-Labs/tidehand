@@ -1,3 +1,4 @@
+import { formatCompactTokens as formatSharedCompactTokens } from '@tidehand/i18n';
 import { createSignal, onCleanup, Show } from 'solid-js';
 import { createHostAction, createHostQuery, invoke, refreshHostViews } from '../../app/host';
 import { usePreferences } from '../../i18n/preferences';
@@ -6,9 +7,7 @@ import { ErrorNotice } from '../../ui/live';
 import type { ContextBreakdown } from './live-types';
 
 export function formatCompactTokens(tokens: number): string {
-  if (tokens < 1000) return String(tokens);
-  if (tokens < 1_000_000) return `${(tokens / 1000).toFixed(tokens >= 100_000 ? 0 : 1)}K`;
-  return `${(tokens / 1_000_000).toFixed(2)}M`;
+  return formatSharedCompactTokens(tokens, { thousandDecimals: 'adaptive', millionDecimals: 2 });
 }
 
 /**

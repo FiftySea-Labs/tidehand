@@ -12,18 +12,17 @@
     "apps/mobile/src/features/bots/botChatStore.ts": 1474,
     "src/main/browser/electron-views.ts": 1407,
     "src/main/channels/index.ts": 1542,
-    "src/main/core/host.ts": 1330,
-    "src/main/domains/bot-lifecycle-tools.ts": 1817,
-    "src/main/domains/bots.ts": 1347,
+    "src/main/core/host.ts": 1270,
+    "src/main/domains/bot-lifecycle-tools.ts": 1583,
+    "src/main/domains/bots.ts": 1334,
     "src/main/domains/flow-retrospective.ts": 1435,
     "src/main/domains/flows.ts": 1419,
-    "src/main/domains/group-chats.ts": 1683,
+    "src/main/domains/group-chats.ts": 1671,
     "src/main/domains/inbox-sources.ts": 1218,
     "src/main/domains/library.ts": 1336,
     "src/main/domains/mcp.ts": 1676,
     "src/main/domains/memory-curation.ts": 1381,
     "src/main/domains/memory.ts": 1365,
-    "src/main/domains/skill-lifecycle-tools.ts": 1270,
     "src/main/domains/skills.ts": 1647,
     "src/main/domains/webhooks.ts": 1554,
     "src/main/models/runtimes/update-service.ts": 1279,
@@ -36,8 +35,5 @@
     "src/renderer/features/bots/BotComposer.tsx": 1377,
     "src/renderer/features/bots/BotPage.tsx": 1465
   },
-  "emptyCatches": {
-    "src/main/domains/context.ts": 1,
-    "src/main/models/role-routing.ts": 1
-  }
+  "emptyCatches": {}
 }

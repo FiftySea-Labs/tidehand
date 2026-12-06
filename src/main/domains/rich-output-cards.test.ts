@@ -36,7 +36,7 @@ import {
   BOT_RICH_OUTPUT_PROMPT,
   BOT_SCHEDULE_RICH_OUTPUT_PROMPT,
   HARNESS_NO_UI_TOOLS_FALLBACK_NOTE,
-} from './rich-output-prompt';
+} from '../policy/rich-output-prompt';
 import { createSideQuestion } from './side-question';
 import { dispatch } from '../models/dispatch';
 import { TABLE } from '../models/routes';

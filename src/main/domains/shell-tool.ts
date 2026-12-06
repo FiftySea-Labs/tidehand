@@ -11,7 +11,7 @@ import {
 import type { PrincipalAclPolicy } from '../remote/acl';
 import { DEFAULT_FS_READ_TIMEOUT_MS, withFsTimeout } from './fs-async-guard';
 import { resolveSandboxTempDir, wrapWithProcessSandbox, type SandboxedSpawnPlan } from './process-sandbox';
-import { assessShellCommand, type ShellRiskAssessment } from './shell-guard';
+import { assessShellCommand, type ShellRiskAssessment } from '../policy/shell-guard';
 import { within } from './skills';
 import { defineBuiltinTool, parseToolArguments, type BuiltinToolSpec } from './tool-registry';
 import { isExternalGroupChannel, isNonOwnerRun, isTrustedOwnerBypass } from './trusted-policy';

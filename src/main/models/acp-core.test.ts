@@ -133,10 +133,10 @@ test('In-process Streamable HTTP MCP bridge serves tools with Bearer auth, defer
     equal(listRes.status, 200);
     const listJson = (await listRes.json()) as { result: { tools: Array<{ name: string }> } };
     ok(bridge.hasBeenListed());
-    ok(listJson.result.tools.some((item) => item.name === 'tidehand_describe_tool'));
-    ok(listJson.result.tools.some((item) => item.name === 'tidehand_run_tool'));
+    ok(listJson.result.tools.some((item) => item.name === 'tool_describe'));
+    ok(listJson.result.tools.some((item) => item.name === 'tool_call'));
 
-    // Invoke deferred tool via tidehand_run_tool.
+    // Invoke deferred tool via canonical tool_call (legacy tidehand_run_tool alias remains accepted too).
     const callRes = await fetch(bridge.mcpUrl, {
       method: 'POST',
       headers,
@@ -144,7 +144,7 @@ test('In-process Streamable HTTP MCP bridge serves tools with Bearer auth, defer
         jsonrpc: '2.0',
         id: 3,
         method: 'tools/call',
-        params: { name: 'tidehand_run_tool', arguments: { name: 'beta', arguments: { q: 'hello' } } },
+        params: { name: 'tool_call', arguments: { name: 'beta', arguments: { q: 'hello' } } },
       }),
     });
     equal(callRes.status, 200);

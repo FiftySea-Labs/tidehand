@@ -22,6 +22,7 @@ import { z } from 'zod';
 import { HostError, type Data, type Execution, type Item, type Store } from '../../shared/host';
 import { redactOutboundText } from '../channels/redact';
 import type { PrincipalAclPolicy } from '../remote/acl';
+import { shouldRequireToolApproval } from '../tools/approval-middleware';
 import { id } from './common';
 import {
   DEFAULT_FS_READ_TIMEOUT_MS,
@@ -30,7 +31,7 @@ import {
   yieldEventLoop,
 } from './fs-async-guard';
 import { assertNoSecretFields, assertOwnerSettingsWrite } from './settings-tools';
-import { assessShellCommand } from './shell-guard';
+import { assessShellCommand } from '../policy/shell-guard';
 import { discoverLocalSshConfigHosts, type DiscoveredSshConfigHost } from './ssh-config-discovery';
 import { within } from './skills';
 import { defineBuiltinTool, parseToolArguments, type BuiltinToolSpec } from './tool-registry';
@@ -765,7 +766,7 @@ export async function executeEngineeringTool(deps: {
           }
           throw new HostError('SSH_HOST_NOT_FOUND', { alias: parsed.alias });
         }
-        if (!trustedAutoApprove) {
+        if (shouldRequireToolApproval({ approvalTier: SSH_MANAGE_HOST_SPEC.approvalTier, trustedAutoApprove })) {
           await approve(
             name,
             { action: 'remove', alias: existing.alias, host: existing.host },
@@ -813,7 +814,7 @@ export async function executeEngineeringTool(deps: {
         }
       }
 
-      if (!trustedAutoApprove) {
+      if (shouldRequireToolApproval({ approvalTier: SSH_MANAGE_HOST_SPEC.approvalTier, trustedAutoApprove })) {
         await approve(
           name,
           { action: parsed.action, alias: parsed.alias, host: nextHost, port: nextPort, username: nextUser },
@@ -882,7 +883,14 @@ export async function executeEngineeringTool(deps: {
     const timeoutMs = (parsed.timeoutSec ?? 20) * 1000;
 
     const sshShellAssessment = assessShellCommand(parsed.command);
-    if (!trustedAutoApprove || sshShellAssessment.catastrophic) {
+    if (
+      shouldRequireToolApproval({
+        approvalTier: sshShellAssessment.catastrophic ? 'L3_destructive' : SSH_EXEC_SPEC.approvalTier,
+        trustedAutoApprove,
+        destructive: sshShellAssessment.catastrophic,
+        ...(sshShellAssessment.catastrophic ? { safetyFloorCategory: 'catastrophic_shell' as const } : {}),
+      })
+    ) {
       await approve(
         name,
         {
@@ -1097,7 +1105,7 @@ export async function executeEngineeringTool(deps: {
     ];
   }
 
-  if (!trustedAutoApprove) {
+  if (shouldRequireToolApproval({ approvalTier: ANDROID_ACT_SPEC.approvalTier, trustedAutoApprove })) {
     await approve(
       name,
       {

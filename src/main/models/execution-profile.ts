@@ -2,7 +2,7 @@ import { isAbsolute, normalize, relative, resolve } from 'node:path';
 import type { Data, ExecutorPermissionPolicy, PreparedRun, Run, ToolDefinition } from '../../shared/host';
 import { detectDesktopInputShellBypass } from '../capabilities/desktop-input-guard';
 import { isUnattendedFailClosedRun } from '../policy/run-origin';
-import { isSensitivePath, isWithinWorkspace, resolveRealOrParent } from '../policy/sensitive-paths';
+import { isSensitivePath, isWithinWorkspace, resolveRealOrParent, SENSITIVE_SHELL_RE } from '../policy/sensitive-paths';
 import { assessShellCommand } from '../policy/shell-guard';
 import { isWorkspaceSkillConfigPath } from '../policy/skill-paths';
 import { listNativeCliAlignedKinds } from './harness-descriptors';
@@ -64,9 +64,6 @@ export const NATIVE_REDUNDANT_FILE_TOOLS = new Set([
 ]);
 
 export const NATIVE_REDUNDANT_SHELL_TOOLS = new Set(['run_shell']);
-
-const SENSITIVE_SHELL_RE =
-  /(?:~\/|\/|^|\s)(?:\.ssh|\.gnupg|\.aws|\.kube|\.netrc|\.npmrc|\.env(?:\.[a-zA-Z0-9_-]+)?|\.git\/hooks|id_rsa|id_ed25519)\b/u;
 
 /**
  * Returns `SSH_AUTH_SOCK` from the host environment exclusively for interactive

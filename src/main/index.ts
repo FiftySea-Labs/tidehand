@@ -84,7 +84,7 @@ const electronRuntimeFetch = ((input: Parameters<typeof fetch>[0], init?: Parame
     input as Parameters<typeof net.fetch>[0],
     init as Parameters<typeof net.fetch>[1],
   )) as unknown as typeof fetch;
-registerRuntimeFetch(electronRuntimeFetch);
+registerRuntimeFetch(electronRuntimeFetch, { kind: 'electron-net' });
 registerModelNetworkFetch(electronRuntimeFetch);
 registerModelProxyResolver((url) =>
   app.isReady() ? session.defaultSession.resolveProxy(url) : Promise.resolve('DIRECT'),

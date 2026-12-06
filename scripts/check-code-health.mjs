@@ -116,6 +116,12 @@ export function checkCrossLayerTarget(sourceRelPath, targetRelPath) {
   ) {
     return 'Runtime kernel (`src/main/runtime/**`) must not import from `src/main/domains/**` or `src/main/models/**`. Depend on interfaces in `src/shared/host.ts`.';
   }
+  if (
+    src.startsWith('src/main/context/') &&
+    (target === 'src/main/domains' || target.startsWith('src/main/domains/'))
+  ) {
+    return 'Context assembly (`src/main/context/**`) must not import from `src/main/domains/**`. Keep context helpers pure.';
+  }
   return null;
 }
 

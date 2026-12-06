@@ -14,6 +14,7 @@ import { z } from 'zod';
 import { HostError, type Data, type Execution, type Store } from '../../shared/host';
 import { redactOutboundText } from '../channels/redact';
 import type { PrincipalAclPolicy } from '../remote/acl';
+import { shouldRequireToolApproval } from '../tools/approval-middleware';
 import { defineBuiltinTool, parseToolArguments, type BuiltinToolSpec } from './tool-registry';
 import { isNonOwnerRun } from './trusted-policy';
 
@@ -169,7 +170,7 @@ export async function executeChannelOutboundTool(deps: ExecuteChannelOutboundDep
         reason: 'Scheduled/Flow autonomous IM delivery is only allowed to an owner DM with pushSchedules enabled.',
       });
     }
-  } else if (!trustedAutoApprove) {
+  } else if (shouldRequireToolApproval({ approvalTier: CHANNEL_SEND_MESSAGE_SPEC.approvalTier, trustedAutoApprove })) {
     await approve(
       name,
       {

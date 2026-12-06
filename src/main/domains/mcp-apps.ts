@@ -271,6 +271,13 @@ export function createMcpApps(store: Store, mcp: McpApi) {
       if (isMcpServerOptedOut(store, executor, found.server.id)) throw new HostError('TOOL_PERMISSION_REQUIRED');
 
       const approvedGrants = matchingGrants(executor, found).map((g) => [g.id, g.version]);
+      if (executor.kind === 'flow' && approvedGrants.length === 0) {
+        throw new HostError('TOOL_PERMISSION_REQUIRED', {
+          serverId: found.server.id,
+          toolName: found.tool.name,
+          reason: 'FLOW_EXPLICIT_GRANT_REQUIRED',
+        });
+      }
 
       const policy = record.permissionPolicy ?? 'ask';
       const destructive = isDestructiveMcpTool(found.tool.name, found.tool.annotations);
@@ -337,11 +344,19 @@ export function createMcpApps(store: Store, mcp: McpApi) {
             });
           },
         );
-        receipt.markConfirmed();
+        if (result && typeof result === 'object' && (result as Data).isError === true) {
+          receipt.markFailed('MCP_TOOL_ERROR');
+        } else {
+          receipt.markConfirmed();
+        }
         return result;
       } catch (cause) {
         const err = cause instanceof HostError ? cause : new HostError('TOOL_EXECUTION_FAILED');
-        receipt.markFailed(err.code);
+        if (err.details?.needsVerification === true) {
+          receipt.markUnknown(err.code);
+        } else {
+          receipt.markFailed(err.code);
+        }
         throw err;
       }
     },

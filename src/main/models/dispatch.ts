@@ -38,6 +38,7 @@ import { credentialsFor, defaultSelection, readCrossProviderHandoffPolicy } from
 import { computeSwitchOffer } from './switch-offer';
 import { redactInlineSecrets } from '../policy/redact';
 import { appendSystemBlocks, promptBlock, renderSystemSegments } from '../context/segments';
+import { computeHarnessSessionKey, computeSessionPromptCacheKey } from '../context/session-keys';
 import { estimateTokens } from '../context/tokens';
 import { isWorkspaceInstructionsReadByCli } from '../context/workspace-instructions-snapshot';
 import { applyNoUiToolsFallback, HARNESS_NO_UI_TOOLS_FALLBACK_NOTE } from '../policy/rich-output-prompt';
@@ -202,7 +203,7 @@ export function resolvePromptCacheKey(
   ) {
     return prepared.metadata.promptCacheKeyOverride.trim().slice(0, 64);
   }
-  if (sessionId) return `th_${sessionId.slice(0, 32)}`;
+  if (sessionId) return computeSessionPromptCacheKey(sessionId);
   if (run.request.executor.kind === 'flow') {
     const flowId = typeof prepared.metadata?.flowId === 'string' ? prepared.metadata.flowId : run.request.executor.id;
     const defVersion =
@@ -379,7 +380,8 @@ export async function dispatch(
   const selection = hostedRole ? { kind: 'modelRoute' as const, routeId: hostedRole.id } : baseSelection;
   const isOwned =
     run.request.executor.kind === 'bot' && prepared.sessionMode !== 'new_ephemeral' && !!prepared.sessionRef;
-  const sessionId = isOwned ? digest([run.request.executor.id, prepared.sessionRef]) : undefined;
+  const sessionId = isOwned ? computeHarnessSessionKey(run.request.executor.id, prepared.sessionRef!) : undefined;
+  const rawSessionId = run.request.target.sessionId ?? prepared.sessionRef;
   const previous = sessionId ? store.get<OwnedSession>(TABLE.session, sessionId) : undefined;
   const preferred =
     prepared.sessionMode === 'resume_owned' &&
@@ -432,7 +434,7 @@ export async function dispatch(
     const isNonOwner = nonOwnerOrigin || prepared.metadata?.nonOwner === true;
     let remaining = computeHandoffCharBudget(targetContextWindow, latestInput?.content.length ?? 0);
     const ledgerBudget = !isNonOwner && remaining > 512 ? Math.min(2_000, Math.floor(remaining * 0.25)) : 0;
-    const ledger = ledgerBudget >= 120 ? buildHandoffWorkingStateLedger(store, sessionId, ledgerBudget) : undefined;
+    const ledger = ledgerBudget >= 120 ? buildHandoffWorkingStateLedger(store, rawSessionId, ledgerBudget) : undefined;
     if (!prior.length && !ledger) return base;
     const rawTurns: PromptMessage[] = [];
     if (ledger) {

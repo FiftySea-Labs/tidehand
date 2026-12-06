@@ -11,7 +11,6 @@ import {
   type HostChangeDetail,
   type Item,
   type Models,
-  type ObjectRef,
   type Runs,
   type Store,
 } from '../../shared/host';
@@ -29,7 +28,6 @@ import { classifyAttachment } from '../domains/attachments';
 import { createDictation } from '../domains/dictation';
 import { createUnifiedInbox } from '../domains/inbox';
 import type { UnifiedInboxDomain } from '../domains/inbox-types';
-import type { CompactionSummarizer } from '../domains/context';
 import { createOnboardingDomain } from '../domains/onboarding';
 import { createSideQuestion } from '../domains/side-question';
 import { openWorkspace } from '../storage/sqlite';
@@ -62,9 +60,7 @@ import {
   type RemoteAclStore,
 } from '../remote';
 import type { AppearanceService } from '../appearance';
-import type { RedactedModelSummary, SettingsBridge } from '../domains/settings-tools';
-import type { ChannelBridge } from '../domains/channel-outbound-tools';
-import type { EngineeringCapabilities } from '../domains/engineering-tools';
+import type { RedactedModelSummary } from '../domains/settings-tools';
 import type { LoginItemService } from '../desktop/login-item';
 import { evaluateRunNotification, isProactiveRun, type FlowNotifyPolicy } from '../desktop/notification-policy';
 import { createUpdateService, type UpdateBackend } from '../desktop/updater';
@@ -79,65 +75,7 @@ import { createSettingsOverviewService } from './settings-overview';
 
 export type CoreSecrets = ReturnType<typeof createCoreSecrets>;
 
-export type ChannelCapableDomains = Domains & {
-  setWebhookRelayBridge?(bridge: {
-    getHostId: () => Promise<string | undefined>;
-    getPublicRelayStatus: () => import('../domains/webhooks').WebhookPublicRelayStatus;
-    onPublicEndpointsChanged: () => void;
-    onPublicEndpointDeleted: (endpointId: string) => void;
-  }): void;
-  listPublicWebhookEndpoints?(): import('@tidehand/remote-protocol').WebhookEndpointSyncEntry[];
-  setScheduleChangeHook?(fn: (scheduleId: string, exemptRunId?: string) => void): void;
-  setScheduleRunNowHook?(fn: (scheduleId: string, requestId: string) => { id?: string; runId?: string }): void;
-  setCodexSearchDelegate?(
-    fn: (
-      query: string,
-      signal: AbortSignal,
-    ) => Promise<{
-      query: string;
-      provider: string;
-      answer?: string;
-      results: Array<{ title: string; url: string; snippet: string }>;
-    } | null>,
-  ): void;
-  setSettingsBridge?(bridge: SettingsBridge): void;
-  setChannelBridge?(bridge: ChannelBridge): void;
-  setEngineeringCapabilities?(caps: EngineeringCapabilities): void;
-  setCompactionSummarizer?(fn: CompactionSummarizer | undefined): void;
-  submitChannelMessage?(params: {
-    botId: string;
-    sessionKey: string;
-    sessionTitle: string;
-    requestId: string;
-    text: string;
-    attachmentIds?: string[];
-    origin: Data;
-  }): { runId: string; sessionId: string; messageId: string };
-  startFlowWithOrigin?(input: Data, origin: Data): { runId: string };
-  setGetGlobalQuietHours?(fn: () => import('@tidehand/remote-protocol').QuietHoursConfig): void;
-  setOnBriefingDelivered?(
-    fn: (params: {
-      botId: string;
-      botName: string;
-      sessionId: string;
-      count: number;
-      title: string;
-      summary: string;
-      botNotificationLevel?: 'all' | 'needs_me' | 'muted';
-    }) => void,
-  ): void;
-  startWatchers?(): void;
-  dispatchWebhook?(input: Data): Promise<Data> | Data;
-  wakeWait?(input: Data): Data;
-  attachmentPath?(ownerOrBotId: ObjectRef | string, attachmentId: string): { path?: string; dangerous?: boolean };
-  stageAttachmentBuffer?(params: { owner: ObjectRef; name: string; mimeType?: string; bytes: Buffer }): AttachmentMeta;
-  readAttachmentBytes?(
-    attachmentId: string,
-    owner?: ObjectRef,
-  ): { name: string; mimeType: string; bytes: Buffer; owner: ObjectRef };
-  startComputerUseIfEnabled?(): Promise<void>;
-  controlActions?: ReturnType<typeof import('../domains/control-actions').createControlActions>;
-};
+export type ChannelCapableDomains = Domains & Partial<ReturnType<typeof import('../domains').createDomains>>;
 
 export interface CoreHostPlatformHooks {
   secretBackend: SecretBackend;
@@ -937,12 +875,12 @@ export function createCoreHost(
   }, models.handlers['models.saveConnection']);
 
   const scheduler = createScheduler(store, runtime, domains);
-  domains.setCompactionSummarizer?.(createHostCompactionSummarizer(models));
-  domains.setScheduleChangeHook?.((scheduleId, exemptRunId) => scheduler.onExternalChange(scheduleId, exemptRunId));
-  domains.setScheduleRunNowHook?.(
-    (scheduleId, requestId) =>
+  domains.bindRuntimePorts?.({
+    compactionSummarizer: createHostCompactionSummarizer(models),
+    scheduleChangeHook: (scheduleId, exemptRunId) => scheduler.onExternalChange(scheduleId, exemptRunId),
+    scheduleRunNowHook: (scheduleId, requestId) =>
       scheduler.handlers['schedules.runNow']({ scheduleId, requestId }) as { id?: string; runId?: string },
-  );
+  });
 
   settings = createCoreSettings(root, store, () => awake, navigate, {
     loginItem: adapters.loginItem,
@@ -956,31 +894,33 @@ export function createCoreHost(
     },
     ...platform.settingsHooks,
   });
-  domains.setEngineeringCapabilities?.({ ssh: settings.getBehavior().sshEnabled !== false, android: false });
   getLanguageForTelemetry = () => settings.getLanguage();
-  domains.setGetGlobalQuietHours?.(() => settings.getQuietHours());
-  domains.setOnBriefingDelivered?.((info) => {
-    if (info.botNotificationLevel === 'muted') return;
-    const key = `briefing:${info.botId}:${Date.now()}`;
-    settings.notifyBriefing({
-      key,
-      botId: info.botId,
-      sessionId: info.sessionId,
-      title: `${info.botName} · ${info.title}`,
-      body: info.summary,
-    });
-    void remotePush
-      .onRunSettled({
-        runId: key,
+  domains.bindRuntimePorts?.({
+    engineeringCapabilities: { ssh: settings.getBehavior().sshEnabled !== false, android: false },
+    getGlobalQuietHours: () => settings.getQuietHours(),
+    onBriefingDelivered: (info) => {
+      if (info.botNotificationLevel === 'muted') return;
+      const key = `briefing:${info.botId}:${Date.now()}`;
+      settings.notifyBriefing({
+        key,
+        botId: info.botId,
         sessionId: info.sessionId,
-        entityName: info.botName,
-        status: 'succeeded',
-        summary: `${info.title}: ${info.summary}`.slice(0, 180),
-        isProactive: true,
-        botNotificationLevel: info.botNotificationLevel,
-        quietHours: settings.getQuietHours(),
-      })
-      .catch(() => {});
+        title: `${info.botName} · ${info.title}`,
+        body: info.summary,
+      });
+      void remotePush
+        .onRunSettled({
+          runId: key,
+          sessionId: info.sessionId,
+          entityName: info.botName,
+          status: 'succeeded',
+          summary: `${info.title}: ${info.summary}`.slice(0, 180),
+          isProactive: true,
+          botNotificationLevel: info.botNotificationLevel,
+          quietHours: settings.getQuietHours(),
+        })
+        .catch(() => {});
+    },
   });
   domains.startWatchers?.();
 

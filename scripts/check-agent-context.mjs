@@ -9,7 +9,9 @@
  *  2. Byte/token budget ceilings: system prompt tiers and core direct-exposed tool
  *     schemas stay within ~2x baseline budgets so accidental prompt bloat fails CI.
  */
-import { pathToFileURL } from 'node:url';
+import { readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { evaluateCapabilities } from '../src/main/capabilities/registry.ts';
 import {
   assembleBotSystemContext,
@@ -18,18 +20,25 @@ import {
 } from '../src/main/context/assemblers.ts';
 import { ASK_USER_SPEC } from '../src/main/domains/ask-user-tool.ts';
 import { ATTACH_FILE_SPEC } from '../src/main/domains/attach-file-tool.ts';
+import { BOT_LIFECYCLE_TOOL_SPECS } from '../src/main/domains/bot-lifecycle-tools.ts';
+import { FLOW_LIFECYCLE_TOOL_SPECS } from '../src/main/domains/flow-lifecycle-tools.ts';
 import { MEMORY_LIST_SPEC, MEMORY_SEARCH_SPEC } from '../src/main/tools/memory-tools.ts';
 import { RUN_SHELL_SPEC } from '../src/main/domains/shell-tool.ts';
+import { SETTINGS_TOOL_SPECS } from '../src/main/domains/settings-tools.ts';
+import { SKILL_LIFECYCLE_TOOL_SPECS } from '../src/main/domains/skill-lifecycle-tools.ts';
+import { SKILL_REMOTE_TOOL_SPECS } from '../src/main/domains/skill-remote-tools.ts';
 import { buildDiscoveryTools, toToolDefinition } from '../src/main/domains/tool-registry.ts';
 import { WORKSPACE_READ_SPECS, WORKSPACE_WRITE_SPECS } from '../src/main/domains/workspace-tools.ts';
 
-export const CONTEXT_BUDGETS_BYTES = Object.freeze({
-  botMinimalStable: 8 * 1024,
-  botFullStable: 12 * 1024,
-  flowStable: 5 * 1024,
-  groupStable: 12 * 1024,
-  coreDirectToolsJson: 16 * 1024,
-});
+const SCRIPT_DIR = dirname(fileURLToPath(import.meta.url));
+const BUDGET_BASELINE_PATH = join(SCRIPT_DIR, 'agent-context-budget.json');
+
+function loadRatchetBudgets() {
+  const raw = JSON.parse(readFileSync(BUDGET_BASELINE_PATH, 'utf8'));
+  return Object.freeze(raw.maxBytes);
+}
+
+export const CONTEXT_BUDGETS_BYTES = loadRatchetBudgets();
 
 function utf8Bytes(text) {
   return Buffer.byteLength(text, 'utf8');
@@ -185,6 +194,13 @@ export function evaluateAgentContextBudgets() {
   const groupB = assembleGroupSystemContext(groupInput);
   assertDeterministicTiers('Group Chat', groupA, groupB, failures);
 
+  const deferredSpecs = [
+    ...SETTINGS_TOOL_SPECS,
+    ...BOT_LIFECYCLE_TOOL_SPECS,
+    ...FLOW_LIFECYCLE_TOOL_SPECS,
+    ...SKILL_LIFECYCLE_TOOL_SPECS,
+    ...SKILL_REMOTE_TOOL_SPECS,
+  ];
   const coreDirectTools = [
     ...WORKSPACE_READ_SPECS.map(toToolDefinition),
     ...WORKSPACE_WRITE_SPECS.map(toToolDefinition),
@@ -193,9 +209,13 @@ export function evaluateAgentContextBudgets() {
     toToolDefinition(MEMORY_LIST_SPEC),
     toToolDefinition(ASK_USER_SPEC),
     toToolDefinition(ATTACH_FILE_SPEC),
-    ...buildDiscoveryTools([]),
+    ...buildDiscoveryTools(deferredSpecs),
   ];
   const coreDirectToolsJson = JSON.stringify(coreDirectTools);
+  const deferredCatalogSchemasJson = JSON.stringify(deferredSpecs.map((s) => s.inputSchema));
+  const deferredCatalogDescriptionsJson = JSON.stringify(
+    deferredSpecs.map((s) => ({ name: s.name, description: s.description, guidance: s.guidance ?? '' })),
+  );
 
   const measurements = {
     botMinimalStable: utf8Bytes(joinBlocks(botMinA.stableTier)),
@@ -203,6 +223,8 @@ export function evaluateAgentContextBudgets() {
     flowStable: utf8Bytes(joinBlocks(flowA.stableTier)),
     groupStable: utf8Bytes(joinBlocks(groupA.stableTier)),
     coreDirectToolsJson: utf8Bytes(coreDirectToolsJson),
+    deferredCatalogSchemasJson: utf8Bytes(deferredCatalogSchemasJson),
+    deferredCatalogDescriptionsJson: utf8Bytes(deferredCatalogDescriptionsJson),
   };
 
   for (const [key, ceiling] of Object.entries(CONTEXT_BUDGETS_BYTES)) {

@@ -1,6 +1,7 @@
 import { existsSync, realpathSync, statSync, watch, type FSWatcher } from 'node:fs';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { z } from 'zod';
+import { shouldRequireToolApproval } from '../tools/approval-middleware';
 import type { WorkspaceWatcherKind, WorkspaceWatcherPublic } from '@tidehand/remote-protocol';
 import {
   HostError,
@@ -518,7 +519,7 @@ export function createWatchersDomain(
     }
     if (name === WATCHER_CREATE_SPEC.name) {
       const parsed = parseToolArguments(name, watcherCreateSchema, input, WATCHER_CREATE_SPEC.inputSchema);
-      if (!trustedAutoApprove) {
+      if (shouldRequireToolApproval({ approvalTier: WATCHER_CREATE_SPEC.approvalTier, trustedAutoApprove })) {
         await approve(name, {
           name: parsed.name,
           kind: parsed.kind,
@@ -538,7 +539,7 @@ export function createWatchersDomain(
     const parsed = parseToolArguments(name, watcherSetEnabledSchema, input, WATCHER_SET_ENABLED_SPEC.inputSchema);
     const existing = get(parsed.watcherId);
     if (existing.botId !== botId) throw new HostError('WATCHER_NOT_FOUND');
-    if (!trustedAutoApprove) {
+    if (shouldRequireToolApproval({ approvalTier: WATCHER_SET_ENABLED_SPEC.approvalTier, trustedAutoApprove })) {
       await approve(name, { watcherId: existing.id, name: existing.name, enabled: parsed.enabled });
     }
     intent();

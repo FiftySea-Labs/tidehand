@@ -3,9 +3,11 @@ import { createServer as createHttpServer, type IncomingMessage, type Server, ty
 import { createServer as createHttpsServer } from 'node:https';
 import type { AddressInfo, Socket } from 'node:net';
 import {
+  createWebhookReplyTracker,
   CUSTOM_WEBHOOK_HEADER_PATTERN,
   decodeBase64Url,
   encodeStandardBase64,
+  extractBearerToken,
   filterWebhookHeaders,
   filterWebhookQuery,
   isValidRelayHostId,
@@ -25,7 +27,6 @@ import {
   type RelayEnvelope,
   type SealedPushEnvelope,
   type WebhookEndpointSyncEntry,
-  type WebhookSyncReply,
 } from '@tidehand/remote-protocol';
 import { nodeCryptoProvider } from '@tidehand/remote-protocol/node';
 import { WebSocketServer } from 'ws';
@@ -175,10 +176,7 @@ async function readJsonBody(req: IncomingMessage): Promise<Record<string, unknow
 }
 
 function bearerToken(req: IncomingMessage): string | null {
-  const header = req.headers.authorization;
-  if (!header || !header.startsWith('Bearer ')) return null;
-  const token = header.slice('Bearer '.length).trim();
-  return token || null;
+  return extractBearerToken(req.headers.authorization) ?? null;
 }
 
 /**
@@ -193,16 +191,19 @@ export async function startRelayServer(options: RelayServerOptions = {}): Promis
     ...options.webhookLimits,
   };
   const webhookIngressEnabled = options.webhookIngressEnabled !== false;
-  const webhookReplyWaiters = new Map<string, (reply: WebhookSyncReply) => void>();
+  const webhookReplyTrackers = new Map<string, ReturnType<typeof createWebhookReplyTracker>>();
+  const getReplyTracker = (hostId: string) => {
+    let tracker = webhookReplyTrackers.get(hostId);
+    if (!tracker) {
+      tracker = createWebhookReplyTracker();
+      webhookReplyTrackers.set(hostId, tracker);
+    }
+    return tracker;
+  };
   const hub = new RelayHub(store, now, { ...DEFAULT_RELAY_HUB_LIMITS, ...options.limits }, options.onForwardAudit, {
     getPendingWebhookCount: (hostId) => webhooks.getInboxStats(hostId, now()).count,
     onHostWebhookReply: (hostId, reply) => {
-      const key = `${hostId}:${reply.deliveryId}`;
-      const waiter = webhookReplyWaiters.get(key);
-      if (waiter) {
-        webhookReplyWaiters.delete(key);
-        waiter(reply);
-      }
+      webhookReplyTrackers.get(hostId)?.resolve(reply);
     },
   });
   const pairing = new RelayPairingExchange(store, now, (hostId, view) => {
@@ -736,17 +737,8 @@ export async function startRelayServer(options: RelayServerOptions = {}): Promis
         );
 
         if (hub.isOnline(parsedToken.hostId) && endpoint.allowSyncReply) {
-          const waiterKey = `${parsedToken.hostId}:${deliveryId}`;
-          const replyPromise = new Promise<WebhookSyncReply | null>((resolve) => {
-            const timer = setTimeout(() => {
-              webhookReplyWaiters.delete(waiterKey);
-              resolve(null);
-            }, webhookLimits.syncTimeoutMs);
-            webhookReplyWaiters.set(waiterKey, (reply) => {
-              clearTimeout(timer);
-              resolve(reply);
-            });
-          });
+          const tracker = getReplyTracker(parsedToken.hostId);
+          const replyPromise = tracker.wait(deliveryId, webhookLimits.syncTimeoutMs);
 
           const sent = hub.sendHostEnvelope(parsedToken.hostId, {
             v: 1,
@@ -774,7 +766,7 @@ export async function startRelayServer(options: RelayServerOptions = {}): Promis
               return;
             }
           } else {
-            webhookReplyWaiters.delete(waiterKey);
+            tracker.cancel(deliveryId);
           }
         }
 

@@ -50,6 +50,7 @@ const EXEMPT_CODE_FILES = new Set([
   'src/main/domains/bot-collab-tools.ts',
   'src/main/domains/flow-lifecycle-tools.ts',
   'src/main/domains/skill-lifecycle-tools.ts',
+  'src/main/domains/skill-learning-tools.ts',
   'src/main/domains/ask-user-tool.ts',
   'src/main/domains/channel-outbound-tools.ts',
   'src/main/domains/secret-handoff-tools.ts',

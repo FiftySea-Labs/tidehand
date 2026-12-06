@@ -1,4 +1,23 @@
-import type { Memory } from '../domains/memory-model';
+import type { Item } from '../../shared/host';
+
+/**
+ * Structural prompt-ready memory record kept inside `src/main/context/` so the
+ * context layer stays strictly unidirectional and never imports `src/main/domains/`.
+ */
+export interface PromptMemoryRecord extends Item {
+  id: string;
+  version: number;
+  botId: string;
+  text: string;
+  tier: 'essential' | 'searchable';
+  enabled: boolean;
+  status: 'active' | 'paused' | 'retired';
+  pinned?: boolean;
+  until?: string;
+  sourceRefs: string[];
+  createdAt: number;
+  updatedAt: number;
+}
 
 export type MemorySnapshotItem = {
   id: string;
@@ -22,10 +41,14 @@ export type MemorySnapshot = {
 };
 
 /**
- * Normalizes raw memory snapshot entries into strongly-typed `Memory` records
+ * Normalizes raw memory snapshot entries into strongly-typed `PromptMemoryRecord` records
  * for window-budgeted prompt rendering across BOT and Group Chat executors.
  */
-export function toPromptMemories(botId: string, items: readonly MemorySnapshotItem[], fallbackNow: number): Memory[] {
+export function toPromptMemories(
+  botId: string,
+  items: readonly MemorySnapshotItem[],
+  fallbackNow: number,
+): PromptMemoryRecord[] {
   return items.map((item) => ({
     id: item.id,
     version: item.version ?? 1,
