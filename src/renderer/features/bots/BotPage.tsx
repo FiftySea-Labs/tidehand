@@ -56,7 +56,10 @@ import { InlineAttentionCard } from '../../shared/execution/InlineAttentionCard'
 import { MarkdownContent } from '../../shared/execution/MarkdownContent';
 import { McpAppFrame } from '../../shared/execution/McpAppFrame';
 import { MessageItem } from './MessageItem';
-import { formatInlinePreviewText, isUserQueuedMessageRun } from './queued-run-utils';
+import { isUserQueuedMessageRun } from './queued-run-utils';
+import { fileToBase64 } from './file-helpers';
+import { BotDelegationsStrip } from './page/BotDelegationsStrip';
+import { BotFindBar } from './page/BotFindBar';
 import { MessageSteps } from '../../shared/execution/MessageSteps';
 import { RewindPreviewModal } from './RewindPreviewModal';
 import { SecondarySessionPane } from './SecondarySessionPane';
@@ -77,19 +80,6 @@ import type {
 } from './live-types';
 import '../../shared/execution/execution.css';
 import './bots.css';
-
-function fileToBase64(file: File): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onerror = () => reject(new Error('READ_FAILED'));
-    reader.onload = () => {
-      const result = typeof reader.result === 'string' ? reader.result : '';
-      const comma = result.indexOf(',');
-      resolve(comma >= 0 ? result.slice(comma + 1) : result);
-    };
-    reader.readAsDataURL(file);
-  });
-}
 
 export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspacePanel }) {
   const { t } = usePreferences();
@@ -1135,59 +1125,21 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
         )}
       </Show>
       <InlineAttentionCard sessionRuns={sessionRuns()} bot={props.bot} />
-      <Show when={(activeDelegations.data()?.length ?? 0) > 0}>
-        <div class="delegations-strip">
-          <button
-            type="button"
-            class="delegations-strip-pill"
-            aria-expanded={delegationsOpen() ? 'true' : 'false'}
-            onClick={() => setDelegationsOpen((open) => !open)}
-          >
-            <span class="delegations-dot" aria-hidden="true" />
-            <span>{t('desktop.bots.delegationsRunning', { length0: activeDelegations.data()?.length ?? 0 })}</span>
-            <Icon name={delegationsOpen() ? 'up' : 'down'} />
-          </button>
-          <Show when={delegationsOpen()}>
-            <ul class="queue-list delegations-list">
-              <For each={activeDelegations.data() ?? []}>
-                {(task) => (
-                  <li class="queue-item">
-                    <span class="queue-item-text">
-                      <strong>{task.targetBotName}</strong> · {formatInlinePreviewText(task.requestSummary)}
-                    </span>
-                    <div class="queue-item-actions">
-                      <a
-                        class="mini-icon-btn"
-                        href={href(`runs/${task.childRunId}`)}
-                        title={t('desktop.bots.viewDetails')}
-                      >
-                        <Icon name="next" />
-                      </a>
-                      <button
-                        type="button"
-                        class="mini-icon-btn danger"
-                        disabled={action.pending()}
-                        title={t('desktop.bots.stopDelegation')}
-                        onClick={() =>
-                          void action.execute(
-                            () => invoke('botTasks.cancel', { taskId: task.id }),
-                            () => {
-                              activeDelegations.refresh();
-                              refreshHostViews();
-                            },
-                          )
-                        }
-                      >
-                        <Icon name="close" />
-                      </button>
-                    </div>
-                  </li>
-                )}
-              </For>
-            </ul>
-          </Show>
-        </div>
-      </Show>
+      <BotDelegationsStrip
+        tasks={activeDelegations.data() ?? []}
+        open={delegationsOpen()}
+        pending={action.pending()}
+        onToggle={() => setDelegationsOpen((open) => !open)}
+        onCancelTask={(taskId) =>
+          void action.execute(
+            () => invoke('botTasks.cancel', { taskId }),
+            () => {
+              activeDelegations.refresh();
+              refreshHostViews();
+            },
+          )
+        }
+      />
       <BotComposer
         bot={props.bot}
         session={session()}
@@ -1244,62 +1196,22 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
           </a>
         </div>
       </Show>
-      <Show when={findOpen()}>
-        <div class="chat-find-bar" role="search" aria-label={t('desktop.bots.findInConversation')}>
-          <Icon name="search" />
-          <input
-            ref={findInput}
-            type="search"
-            placeholder={t('desktop.bots.findInConversation2')}
-            value={findQuery()}
-            onInput={(e) => setFindQuery(e.currentTarget.value)}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter' && findMatches().length > 0) {
-                e.preventDefault();
-                setFindIndex((i) =>
-                  e.shiftKey ? (i - 1 + findMatches().length) % findMatches().length : (i + 1) % findMatches().length,
-                );
-              } else if (e.key === 'Escape') {
-                e.preventDefault();
-                setFindOpen(false);
-                setFindQuery('');
-              }
-            }}
-          />
-          <span class="chat-find-count muted">
-            {findMatches().length ? `${findIndex() + 1} / ${findMatches().length}` : '0'}
-          </span>
-          <button
-            type="button"
-            class="mini-icon-btn"
-            disabled={!findMatches().length}
-            title={t('desktop.bots.previousMatch')}
-            onClick={() => setFindIndex((i) => (i - 1 + findMatches().length) % findMatches().length)}
-          >
-            <Icon name="up" />
-          </button>
-          <button
-            type="button"
-            class="mini-icon-btn"
-            disabled={!findMatches().length}
-            title={t('desktop.bots.nextMatch')}
-            onClick={() => setFindIndex((i) => (i + 1) % findMatches().length)}
-          >
-            <Icon name="down" />
-          </button>
-          <button
-            type="button"
-            class="mini-icon-btn"
-            title={t('desktop.base.close')}
-            onClick={() => {
-              setFindOpen(false);
-              setFindQuery('');
-            }}
-          >
-            <Icon name="close" />
-          </button>
-        </div>
-      </Show>
+      <BotFindBar
+        open={findOpen()}
+        query={findQuery()}
+        matchCount={findMatches().length}
+        activeIndex={findIndex()}
+        inputRef={(el) => {
+          findInput = el;
+        }}
+        onQueryChange={setFindQuery}
+        onPrev={() => setFindIndex((i) => (i - 1 + findMatches().length) % findMatches().length)}
+        onNext={() => setFindIndex((i) => (i + 1) % findMatches().length)}
+        onClose={() => {
+          setFindOpen(false);
+          setFindQuery('');
+        }}
+      />
 
       <div class={['transcript', { 'split-transcript': splitActive() }]}>
         <ErrorNotice
