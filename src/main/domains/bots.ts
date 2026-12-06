@@ -1165,7 +1165,8 @@ export function createBots(
               coveredUntilSeq: compaction.coveredUntilSeq,
             },
           });
-          store.put<Bot>('bots', { ...bot, historyEpoch: bot.historyEpoch + 1, updatedAt: Date.now() });
+          // Per-session compaction invalidates only this session via `compaction.id` without
+          // disturbing sibling sessions' `contextFingerprint` or active prepared runs.
           autoCompactor.resetSessionFailures(sessionId);
           return compaction;
         });
@@ -1225,6 +1226,14 @@ export function createBots(
     getSession(bot.id, sessionId, true);
     if (prepared.metadata?.botVersion !== bot.version || prepared.metadata?.historyEpoch !== bot.historyEpoch)
       throw new HostError('BOT_CONTEXT_CHANGED');
+    if (prepared.metadata && Object.hasOwn(prepared.metadata, 'compactionId')) {
+      const preparedCompactionId =
+        typeof prepared.metadata.compactionId === 'string' ? prepared.metadata.compactionId : null;
+      const latestCompactionId = latestCompaction(store, bot.id, sessionId)?.id ?? null;
+      if (preparedCompactionId !== latestCompactionId) {
+        throw new HostError('BOT_CONTEXT_CHANGED');
+      }
+    }
   }
 
   const historyDeps = { store, assertBotExists: get, sessionMessages };

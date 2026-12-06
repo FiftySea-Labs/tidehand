@@ -6,7 +6,12 @@ import { evaluateRunCapabilities, type RunCapabilityProbes } from '../../capabil
 import { assembleBotSystemContext, formatCapabilityTurnDelta } from '../../context/assemblers';
 import { toPromptMemories, type MemorySnapshot } from '../../context/memory-helpers';
 import { appendSystemBlocks, promptBlock, renderSystemSegments } from '../../context/segments';
-import { prependTurnContext, renderTurnContextBlock, type TurnContextSection } from '../../context/turn-context';
+import {
+  collectResumedTurnContextSections,
+  prependTurnContext,
+  renderTurnContextBlock,
+  type TurnContextSection,
+} from '../../context/turn-context';
 import { resolveFrozenWorkspaceInstructions } from '../../context/workspace-instructions-snapshot';
 import { canAccessBotMemory, isOwnerPolicy, resolveRunPrincipalId, type RemoteAclStore } from '../../remote/acl';
 import { consumeRunDeliverableAttachments } from '../attach-file-tool';
@@ -352,6 +357,7 @@ export function createBotRunLifecycle(deps: BotRunLifecycleDeps) {
     }
     if (sessionMode === 'resume_owned' && watermark) {
       const sameCompactionSegment = (watermark.compactionId ?? 'root') === compactionKey;
+      let memoryDeltaLines: readonly string[] | undefined;
       if (frozenResult && sameCompactionSegment) {
         const memDelta = computeMemoryTurnDelta({
           store,
@@ -368,37 +374,34 @@ export function createBotRunLifecycle(deps: BotRunLifecycleDeps) {
           watermarkProfileVersion: watermark.profileVersion,
           userProfile,
         });
-        if (memDelta.lines.length > 0) {
-          turnContextSections.push({ kind: 'memory_delta', lines: memDelta.lines });
-        }
+        memoryDeltaLines = memDelta.lines;
         // Always refresh `lastUsedAt` on every resumed turn (even with 0 deltas) so active sessions
         // never falsely trigger idle TTL refreeze while KV cache is still warm.
         touchMemorySnapshotDelta(store, frozenResult.snapshot, memDelta.deltaCount, attemptTime);
       }
-      if (workspaceRoster.fingerprint !== watermark.rosterFingerprint && workspaceRoster.text) {
-        turnContextSections.push({ kind: 'roster_delta', lines: [workspaceRoster.text.slice(0, 1000)] });
-      }
-      const capDelta = formatCapabilityTurnDelta(capabilitySnapshot, watermark.capabilityFingerprint);
-      if (capDelta) {
-        turnContextSections.push({ kind: 'capability_delta', lines: [capDelta] });
-      }
-      if (frozenWorkspaceDoc.deltaLines.length > 0) {
-        turnContextSections.push({ kind: 'workspace_instructions_delta', lines: frozenWorkspaceDoc.deltaLines });
-      }
       const newDelegations = recentDelegations.filter((m) => m.seq > (watermark.lastDelegationSeq ?? 0));
-      if (newDelegations.length > 0) {
-        turnContextSections.push({
-          kind: 'delegations',
-          lines: [
-            'New background task results:',
-            ...newDelegations.map((message) => {
-              const d = message.delegation!;
-              const outcome = d.resultExcerpt || d.error || d.requestSummary;
-              return `- ${d.targetBotName} (${d.status}): ${outcome.slice(0, 600)}`;
-            }),
-          ],
-        });
-      }
+      const delegationLines =
+        newDelegations.length > 0
+          ? [
+              'New background task results:',
+              ...newDelegations.map((message) => {
+                const d = message.delegation!;
+                const outcome = d.resultExcerpt || d.error || d.requestSummary;
+                return `- ${d.targetBotName} (${d.status}): ${outcome.slice(0, 600)}`;
+              }),
+            ]
+          : undefined;
+      turnContextSections.push(
+        ...collectResumedTurnContextSections({
+          sameCompactionSegment,
+          memoryDeltaLines,
+          rosterChanged: workspaceRoster.fingerprint !== watermark.rosterFingerprint,
+          rosterText: workspaceRoster.text,
+          capabilityDeltaLine: formatCapabilityTurnDelta(capabilitySnapshot, watermark.capabilityFingerprint),
+          workspaceInstructionsDeltaLines: frozenWorkspaceDoc.deltaLines,
+          delegationLines,
+        }),
+      );
     }
     const unreadDigests =
       isOwnerInteractive1on1 && session.purpose === 'chat' && run.request.trigger === 'bot_message'
@@ -511,6 +514,7 @@ export function createBotRunLifecycle(deps: BotRunLifecycleDeps) {
         botId: bot.id,
         botVersion: bot.version,
         historyEpoch: bot.historyEpoch,
+        ...(historyScope !== 'none' ? { compactionId: compaction?.id ?? null } : {}),
         sessionId: session.id,
         handoffSystem,
         userMessageId: ownMessage?.id,
@@ -543,7 +547,6 @@ export function createBotRunLifecycle(deps: BotRunLifecycleDeps) {
           : {}),
         ...(resolvedAttachments.hasImages ? { hasImages: true } : {}),
         ...(runReadFilePaths.length ? { runReadFilePaths } : {}),
-        ...(compaction ? { compactionId: compaction.id } : {}),
       },
     };
   }

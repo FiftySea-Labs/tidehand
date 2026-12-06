@@ -118,6 +118,29 @@ export function resolveNonOwnerAclPolicy(principalPolicy?: PrincipalAclPolicy): 
 }
 
 /**
+ * Authoritative narrow safety floor categories that ALWAYS require explicit owner
+ * confirmation even when `trusted` mode auto-approval is active.
+ */
+export const TRUSTED_SAFETY_FLOOR_CATEGORIES = [
+  'catastrophic_shell',
+  'sensitive_desktop_app',
+  'privilege_escalation',
+  'cross_bot_or_self_role_edit',
+  'executable_skill',
+  'mcp_risk_escalation_destructive',
+] as const;
+
+export type TrustedSafetyFloorCategory = (typeof TRUSTED_SAFETY_FLOOR_CATEGORIES)[number];
+
+/**
+ * Returns true when a sensitive action belongs to the narrow safety floor that
+ * cannot be bypassed by `trusted` mode auto-approval.
+ */
+export function requiresConfirmationUnderTrusted(category: TrustedSafetyFloorCategory): boolean {
+  return TRUSTED_SAFETY_FLOOR_CATEGORIES.includes(category);
+}
+
+/**
  * Single source of truth for whether a run qualifies for `trusted` default-allow
  * auto-approval. External group chats and non-owner runs are strictly excluded.
  */

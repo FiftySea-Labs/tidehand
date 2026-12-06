@@ -102,7 +102,9 @@ export function createBotAutoCompactor(deps: BotAutoCompactionDeps) {
         auto: true,
       },
     });
-    deps.store.put<Bot>('bots', { ...bot, historyEpoch: bot.historyEpoch + 1, updatedAt: Date.now() });
+    // Per-session compaction is tracked via `compaction.id` in `contextFingerprint` and
+    // `validatePrepared`; avoid incrementing BOT-level `historyEpoch` so sibling sessions
+    // keep their warm native session handles and KV prompt caches intact.
     if (guardMeta) {
       recordAutoCompactionSuccess(deps.store, session.id, {
         beforeTokens: compaction.beforeTokens,

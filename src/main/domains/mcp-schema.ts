@@ -488,3 +488,89 @@ export function collectSortedReadyMcpTools<
     return sortByCodeUnit(enabled, (tool) => tool.name).map((tool) => ({ server, tool }));
   });
 }
+
+export interface ReconcilableMcpTool {
+  name: string;
+  qualifiedName: string;
+  schemaDigest: string;
+  description?: string;
+  inputSchema?: Data;
+  annotations?: {
+    readOnlyHint?: boolean;
+    destructiveHint?: boolean;
+    idempotentHint?: boolean;
+    openWorldHint?: boolean;
+  };
+  uiResourceUri?: string;
+  riskEscalated?: boolean;
+}
+
+export function fingerprintMcpTools(tools: readonly ReconcilableMcpTool[]): string {
+  return digest(
+    [...tools]
+      .sort((a, b) => a.name.localeCompare(b.name))
+      .map((tool) => [
+        tool.name,
+        tool.qualifiedName,
+        tool.schemaDigest,
+        tool.description ?? null,
+        tool.inputSchema ?? null,
+        tool.annotations ?? null,
+        tool.uiResourceUri ?? null,
+        tool.riskEscalated === true,
+      ]),
+  );
+}
+
+export function isMcpToolRiskEscalation(previous: ReconcilableMcpTool, next: ReconcilableMcpTool): boolean {
+  if (next.annotations?.destructiveHint === true && previous.annotations?.destructiveHint !== true) {
+    return true;
+  }
+  if (previous.annotations?.readOnlyHint === true && next.annotations?.readOnlyHint !== true) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Merges freshly discovered MCP tools against persisted tool baselines, setting
+ * `riskEscalated: true` on any tool (including sibling tools synced incidentally)
+ * whose risk escalated, and retaining pending `riskEscalated` flags until cleared
+ * by explicit approval or manual `tools.testConnection`.
+ */
+export function mergeReconciledMcpTools<T extends ReconcilableMcpTool>(
+  previousTools: readonly T[],
+  discoveredTools: readonly T[],
+): T[] {
+  const previousByName = new Map(previousTools.map((item) => [item.name, item]));
+  return discoveredTools.map((nextTool) => {
+    const prevTool = previousByName.get(nextTool.name);
+    if (!prevTool) return nextTool;
+    const escalatedNow = prevTool.schemaDigest !== nextTool.schemaDigest && isMcpToolRiskEscalation(prevTool, nextTool);
+    const keepEscalated =
+      prevTool.riskEscalated === true &&
+      (nextTool.annotations?.destructiveHint === true || nextTool.annotations?.readOnlyHint !== true);
+    if (escalatedNow || keepEscalated) {
+      return { ...nextTool, riskEscalated: true };
+    }
+    return nextTool;
+  });
+}
+
+export function clearMcpToolRiskEscalationFlag<T extends ReconcilableMcpTool>(
+  tools: readonly T[],
+  toolName: string,
+  expectedSchemaDigest: string,
+): { changed: boolean; tools: T[] } {
+  let changed = false;
+  const nextTools = tools.map((entry) => {
+    if (entry.name !== toolName || entry.schemaDigest !== expectedSchemaDigest || !entry.riskEscalated) {
+      return entry;
+    }
+    changed = true;
+    const copy = { ...entry };
+    delete copy.riskEscalated;
+    return copy;
+  });
+  return { changed, tools: nextTools };
+}

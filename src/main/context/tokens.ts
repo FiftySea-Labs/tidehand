@@ -1,4 +1,11 @@
 /**
+ * Tool count threshold above which active MCP tools fold into progressive discovery
+ * (`tool_search` / `tool_describe` / `tool_call`). Shared between tool registration and
+ * session context inspection so token estimates stay aligned with runtime registration.
+ */
+export const MCP_PROGRESSIVE_DISCOVERY_THRESHOLD = 12;
+
+/**
  * Estimates token count using a CJK-aware heuristic (~1.5 chars per CJK token, ~4 chars per Latin token).
  */
 export function estimateTokens(value: string): number {

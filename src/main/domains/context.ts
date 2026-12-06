@@ -1,22 +1,26 @@
 import { existsSync, realpathSync } from 'node:fs';
 import { join } from 'node:path';
+import { normalizeBrowserProfileBinding, type BrowserProfileBinding } from '../../shared/browser';
 import {
   HostError,
   type Data,
+  type ExecutorPermissionPolicy,
   type Item,
   type ModelSelection,
   type PromptMessage,
   type Store,
 } from '../../shared/host';
-import { HOST_CORE_ANCHOR_PROMPT } from '../capabilities/prompt-blocks';
+import { evaluateCapabilities } from '../capabilities/registry';
+import { assembleBotSystemContext } from '../context/assemblers';
 import { toPromptMemories } from '../context/memory-helpers';
-import { estimateTokens } from '../context/tokens';
+import { computeSegmentTokenBreakdown } from '../context/segments';
+import { estimateTokens, MCP_PROGRESSIVE_DISCOVERY_THRESHOLD } from '../context/tokens';
 import { readBoundedFile } from '../platform/safe-fs';
 import { redactInlineSecrets } from '../policy/redact';
 import { digest, id } from './common';
 import { localDateString } from './memory-model';
-import { fitMemoriesToWindow } from './memory-prompt';
-import { BOT_RICH_OUTPUT_PROMPT } from './rich-output-prompt';
+import { fitMemoriesToWindow, renderFrozenMemoryBlock } from './memory-prompt';
+import { isShellAllowed } from './shell-tool';
 import { discoverWorkspaceSkills } from './skill-files';
 import { SYSTEM_SKILL_MANIFEST } from './system-skills';
 
@@ -266,21 +270,64 @@ export function inspectSessionContext(
 ): ContextBreakdown {
   const windowTokens = resolveContextWindow(store, params.selection);
   const workspaceDoc = readWorkspaceInstructions(params.workspacePath);
-  const systemText = [
-    `You are ${params.botName}.`,
-    params.botRole,
-    HOST_CORE_ANCHOR_PROMPT,
-    BOT_RICH_OUTPUT_PROMPT,
-    workspaceDoc?.content ?? '',
-  ].join('\n');
-  const systemTokens = estimateTokens(systemText);
+  const storedBot = store.get<
+    Item & {
+      permissionPolicy?: ExecutorPermissionPolicy;
+      allowShell?: boolean;
+      browserProfile?: BrowserProfileBinding;
+    }
+  >('bots', params.botId);
+  const permissionPolicy: ExecutorPermissionPolicy = storedBot?.permissionPolicy ?? 'workspace_auto';
+  const allowShell = isShellAllowed('bot', storedBot);
+  const browserSettings = store.get<Item & { enabled?: boolean }>('browser_settings', 'controlled-browser');
+  const browserEnabled = browserSettings ? browserSettings.enabled !== false : true;
+  const browserBinding = normalizeBrowserProfileBinding(storedBot?.browserProfile);
+  const browserProfileAvailable = browserEnabled && browserBinding?.mode !== 'disabled';
+  const workspaceBound = Boolean(params.workspacePath);
   const nowMs = Date.now();
   const fittedMemories = fitMemoriesToWindow(
     toPromptMemories(params.botId, params.memories, nowMs),
     windowTokens,
     localDateString(nowMs),
   );
-  const memoryTokens = fittedMemories.selected.reduce((sum, item) => sum + estimateTokens(item.text), 0);
+  const frozenMemoryBlock = renderFrozenMemoryBlock(fittedMemories.selected, 0, fittedMemories.omittedCount);
+  const snapshot = evaluateCapabilities({
+    executorKind: 'bot',
+    executorId: params.botId,
+    trigger: 'bot_message',
+    permissionPolicy,
+    trustedEffective: permissionPolicy === 'trusted',
+    planMode: false,
+    nonOwner: false,
+    isGroupChannel: false,
+    isNativeGroupChat: false,
+    isReadOnlyHeartbeat: false,
+    workspaceBound,
+    hasWorkspaceRead: workspaceBound,
+    hasWorkspaceWrite: workspaceBound,
+    hasRunOutputDir: false,
+    allowShell,
+    memoryAllowed: true,
+    allowHostMcpAndCua: true,
+    browserEnabled,
+    browserProfileAvailable,
+  });
+  const assembled = assembleBotSystemContext({
+    botName: params.botName,
+    botRole: params.botRole,
+    trigger: 'bot_message',
+    planMode: false,
+    snapshot,
+    workspacePath: params.workspacePath,
+    workspaceDoc,
+    runtimeEnvLines: [],
+    frozenMemoryBlock,
+    memoryAllowed: true,
+    searchableMemoryCount: 0,
+  });
+  const segmentTokens = computeSegmentTokenBreakdown(assembled.segments, estimateTokens);
+  const systemTokens = segmentTokens.system;
+  const memoryTokens = segmentTokens.memory;
 
   // Estimate active skills (compact catalog index + full text for required skills + workspace skills)
   // and tool definitions (eager built-in baseline + active non-opted-out MCP servers) for this BOT.
@@ -345,11 +392,29 @@ export function inspectSessionContext(
       )
       .map((row) => row.serverId!),
   );
-  const activeMcpToolCount = store
-    .list<Item & { enabled?: boolean; status?: string; tools?: unknown[] }>('mcp_servers')
-    .filter((srv) => srv.enabled !== false && srv.status !== 'removed' && !optedOutMcpIds.has(srv.id))
-    .reduce((sum, srv) => sum + (Array.isArray(srv.tools) ? srv.tools.length : 0), 0);
-  const toolsTokens = BASELINE_EAGER_BUILTIN_TOOL_TOKENS + activeMcpToolCount * 160;
+  const activeMcpServers = store
+    .list<Item & { enabled?: boolean; status?: string; tools?: unknown[]; progressiveDiscovery?: string }>(
+      'mcp_servers',
+    )
+    .filter((srv) => srv.enabled !== false && srv.status !== 'removed' && !optedOutMcpIds.has(srv.id));
+  const totalMcpToolCount = activeMcpServers.reduce(
+    (sum, srv) => sum + (Array.isArray(srv.tools) ? srv.tools.length : 0),
+    0,
+  );
+  const autoDeferMcp = totalMcpToolCount > MCP_PROGRESSIVE_DISCOVERY_THRESHOLD;
+  let eagerMcpToolCount = 0;
+  let deferredMcpToolCount = 0;
+  for (const srv of activeMcpServers) {
+    const count = Array.isArray(srv.tools) ? srv.tools.length : 0;
+    const isDeferred =
+      srv.progressiveDiscovery === 'always' ? true : srv.progressiveDiscovery === 'never' ? false : autoDeferMcp;
+    if (isDeferred) deferredMcpToolCount += count;
+    else eagerMcpToolCount += count;
+  }
+  const toolsTokens =
+    BASELINE_EAGER_BUILTIN_TOOL_TOKENS +
+    eagerMcpToolCount * 160 +
+    (deferredMcpToolCount > 0 ? 120 + deferredMcpToolCount * 24 : 0);
 
   const compaction = params.sessionId ? latestCompaction(store, params.botId, params.sessionId) : undefined;
   const conversational = params.messages.filter((m) => m.role === 'user' || m.role === 'assistant');

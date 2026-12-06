@@ -34,7 +34,6 @@ import { evaluateRunCapabilities, type RunCapabilityProbes } from '../capabiliti
 import { assembleGroupSystemContext } from '../context/assemblers';
 import { toPromptMemories, type MemorySnapshot } from '../context/memory-helpers';
 import { renderSystemSegments } from '../context/segments';
-import type { TurnContextSection } from '../context/turn-context';
 import {
   removeSessionWorkspaceDocSnapshots,
   resolveFrozenWorkspaceInstructions,
@@ -42,6 +41,7 @@ import {
 import {
   advanceGroupBotCursor,
   buildGroupHistoryTurns,
+  buildGroupResumedTurnContextSections,
   composeGroupTurnUserMessage,
   selectGroupDeltaWindow,
 } from './group-chat-history';
@@ -49,12 +49,7 @@ import type { Bot, Message as BotMessage, Session as BotSession } from './bots';
 import { digest, heading, integer, optionalText, requestId, terminal, text, version } from './common';
 import { estimateTokens, readWorkspaceInstructions, resolveContextWindow } from './context';
 import { localDateString } from './memory-model';
-import {
-  computeMemoryTurnDelta,
-  getOrFreezeSessionMemorySnapshot,
-  removeSessionMemorySnapshots,
-  touchMemorySnapshotDelta,
-} from './memory-prompt';
+import { getOrFreezeSessionMemorySnapshot, removeSessionMemorySnapshots } from './memory-prompt';
 import {
   resolveConversationRuntimeState,
   type ConversationRuntimeSummary,
@@ -112,6 +107,8 @@ export interface GroupBotCursor {
   memoryEpoch?: number;
   memoryDate?: string;
   workspaceDocDigest?: string;
+  capabilityFingerprint?: string;
+  rosterFingerprint?: string;
   deliveredTurns?: GroupDeliveredTurn[];
 }
 
@@ -612,29 +609,23 @@ export function createGroupChats(
     });
 
     const transcriptLines = windowed.map((m) => formatGroupTranscriptJsonlRow(m));
-    const turnContextSections: TurnContextSection[] = [];
-    if (frozenGroupMemory && cursor.lastDeliveredSeq > 0) {
-      const memDelta = computeMemoryTurnDelta({
-        store,
-        botId: bot.id,
-        snapshot: frozenGroupMemory.snapshot,
-        watermarkEpoch: cursor.memoryEpoch,
-        watermarkDate: cursor.memoryDate ?? frozenGroupMemory.snapshot.frozenDate,
-        currentEpoch: remembered.epoch,
-        localToday,
-        liveActiveEssentials: essentialPool,
-        liveSearchableCount: searchableCount,
-        memoryAllowed,
-        profileAllowed: false,
-      });
-      if (memDelta.lines.length > 0) {
-        turnContextSections.push({ kind: 'memory_delta', lines: memDelta.lines });
-      }
-      touchMemorySnapshotDelta(store, frozenGroupMemory.snapshot, memDelta.deltaCount, nowMs);
-    }
-    if (frozenWorkspaceDoc.deltaLines.length > 0) {
-      turnContextSections.push({ kind: 'workspace_instructions_delta', lines: frozenWorkspaceDoc.deltaLines });
-    }
+    const rosterFingerprint = digest(rosterLines);
+    const turnContextSections = buildGroupResumedTurnContextSections({
+      store,
+      botId: bot.id,
+      cursor,
+      frozenSnapshot: frozenGroupMemory?.snapshot,
+      currentMemoryEpoch: remembered.epoch,
+      localToday,
+      essentialPool,
+      searchableCount,
+      memoryAllowed,
+      nowMs,
+      rosterLines,
+      rosterFingerprint,
+      capabilitySnapshot: groupCapabilitySnapshot,
+      workspaceInstructionsDeltaLines: frozenWorkspaceDoc.deltaLines,
+    });
     const rawInstruction =
       typeof run.request.input?.text === 'string' ? run.request.input.text : (triggerMessage?.text ?? '');
     let current = composeGroupTurnUserMessage({
@@ -716,6 +707,7 @@ export function createGroupChats(
         allowShell: groupCapabilitySnapshot.allowShell,
         computerUseEnabled: groupCapabilitySnapshot.byId.computer_use?.ready === true,
         capabilityFingerprint: groupCapabilitySnapshot.fingerprint,
+        rosterFingerprint,
         ...(nonOwnerRun ? { nonOwner: true } : {}),
         ...(groupProbes?.dataRoot ? { dataRoot: groupProbes.dataRoot } : {}),
         estimatedTokens:

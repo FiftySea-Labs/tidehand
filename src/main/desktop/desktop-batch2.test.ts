@@ -478,7 +478,10 @@ EOF
     const tasks = createFlows(store, runtime.runs);
     const calls = createCalls(store, runtime.runs, bots, tasks);
     const reviews = createReviews(store, runtime.runs, bots, memory);
-    const mcp = createMcp(store, undefined, undefined, { fetchImpl: fakeFetch });
+    const mcp = createMcp(store, undefined, undefined, {
+      fetchImpl: fakeFetch,
+      lookupImpl: async () => [{ address: '93.184.216.34', family: 4 }],
+    });
     const tools = createTools(store, runtime.runs, mcp, calls, reviews, undefined, undefined, {
       flows: () => tasks,
       bots: () => bots,

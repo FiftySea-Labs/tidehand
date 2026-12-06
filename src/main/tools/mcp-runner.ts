@@ -2,6 +2,7 @@ import { HostError, type Data, type Execution, type ObjectRef, type Run } from '
 import { redactOutboundText } from '../diagnostics/redact';
 import { digest } from '../domains/common';
 import type { createMcp } from '../domains/mcp';
+import { requiresConfirmationUnderTrusted } from '../domains/trusted-policy';
 import { extractToolUiBlocks } from '../domains/mcp-apps';
 import { destructiveToolPattern, isDestructiveMcpTool } from '../policy/tool-risk';
 import type { ApproveToolFn, ToolExecutionContext } from './types';
@@ -111,7 +112,16 @@ export async function executeMcpTool(params: ExecuteMcpToolParams): Promise<Data
         });
       }
       const escalatedFromReadOnlyAutoAllow = !mustApproveMcp && !ctx.trustedAutoApprove && !nextReadOnly;
-      const escalatedToDestructive = !ctx.trustedAutoApprove && !destructive && nextDestructive;
+      // Mid-session schema rug-pull escalation to destructive ALWAYS requires confirmation,
+      // even under owner `trusted` mode, as part of the narrow safety floor. When a prior
+      // attempt was denied or a sibling tool synced the escalation first, `riskEscalated`
+      // remains set until explicitly approved (or manually refreshed via `tools.testConnection`).
+      const alreadyApprovedDestructive = mustApproveMcp && destructive;
+      const escalatedToDestructive =
+        !alreadyApprovedDestructive &&
+        (!destructive || updatedTool.riskEscalated === true) &&
+        nextDestructive &&
+        requiresConfirmationUnderTrusted('mcp_risk_escalation_destructive');
       if (!escalatedFromReadOnlyAutoAllow && !escalatedToDestructive) return;
       await approve(execution, name, input, undefined, {
         destructive: nextDestructive,

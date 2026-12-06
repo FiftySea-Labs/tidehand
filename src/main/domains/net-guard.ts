@@ -413,7 +413,7 @@ function stripSensitiveHeaders(
  * Executes an HTTP(S) request pinned to pre-validated IP addresses via a custom
  * DNS lookup callback so no second DNS resolution can rebind to a private IP.
  */
-function pinnedNodeFetch(
+export function pinnedNodeFetch(
   target: URL,
   addresses: ReadonlyArray<{ address: string; family: number }>,
   init: {

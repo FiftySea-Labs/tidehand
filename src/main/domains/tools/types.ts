@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { MCP_PROGRESSIVE_DISCOVERY_THRESHOLD } from '../../context/tokens';
 import type {
   AttachmentMeta,
   AttachmentOrigin,
@@ -87,7 +88,7 @@ export type ToolsExtras = {
 };
 
 export const MAX_WRITE_INPUT_CHARS = 2_100_000;
-export const MCP_PROGRESSIVE_DISCOVERY_THRESHOLD = 12;
+export { MCP_PROGRESSIVE_DISCOVERY_THRESHOLD };
 
 export function wrapStaticSpec(
   def: ToolDefinition,
