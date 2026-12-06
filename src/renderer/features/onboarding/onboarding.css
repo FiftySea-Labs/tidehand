@@ -232,6 +232,11 @@
   padding: 0;
 }
 
+.onboarding-textarea:focus,
+.onboarding-textarea:focus-visible {
+  outline: none;
+}
+
 .onboarding-textarea::placeholder {
   color: var(--muted);
 }
@@ -526,7 +531,9 @@
   padding: 2px 0;
 }
 
-.onboarding-name-input:focus {
+.onboarding-name-input:focus,
+.onboarding-name-input:focus-visible {
+  outline: none;
   border-bottom: 1px solid var(--accent);
 }
 

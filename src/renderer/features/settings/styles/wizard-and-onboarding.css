@@ -918,14 +918,6 @@
   .settings-layout {
     grid-template-columns: minmax(0, 1fr);
   }
-  .settings-nav {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 4px;
-    border-right: 0;
-    padding: 0 0 16px;
-    border-bottom: 1px solid var(--line);
-  }
 }
 @media (max-width: 760px) {
   .settings-page {

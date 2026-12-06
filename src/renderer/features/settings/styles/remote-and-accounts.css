@@ -151,7 +151,7 @@
   border-radius: 8px;
   border: 1px solid var(--line);
   background: var(--surface);
-  color: var(--ink);
+  color: var(--text);
   font-size: 13px;
 }
 .weixin-channel-note {

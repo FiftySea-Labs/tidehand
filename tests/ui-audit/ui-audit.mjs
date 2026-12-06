@@ -550,6 +550,29 @@ async function runAudit() {
           );
         }
 
+        // Verify focused rich composer suppresses inner :focus-visible outline (outer dock halo handles focus).
+        if (route === '#/bots/bot-1') {
+          const editor = page.locator('.rich-composer-editor').first();
+          if ((await editor.count()) > 0) {
+            await editor.click();
+            const outlineStyle = await editor.evaluate((el) => getComputedStyle(el).outlineStyle);
+            if (outlineStyle !== 'none') {
+              failures.push(`${label}: focused .rich-composer-editor must not show inner outline (${outlineStyle})`);
+            }
+          }
+        }
+
+        // Verify narrow-screen settings navigation preserves its 2-column CSS Grid layout.
+        if (route === '#/settings/general' && scenario.viewport.width <= 900) {
+          const navDisplay = await page.evaluate(() => {
+            const nav = document.querySelector('.settings-nav');
+            return nav ? getComputedStyle(nav).display : null;
+          });
+          if (navDisplay !== 'grid') {
+            failures.push(`${label}: narrow .settings-nav expected display "grid", got "${navDisplay}"`);
+          }
+        }
+
         if (screenshotDir) {
           const safeRoute = route.replace(/[^a-z0-9]+/gi, '_').replace(/^_+|_+$/g, '');
           await page.screenshot({

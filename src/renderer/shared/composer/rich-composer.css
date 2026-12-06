@@ -21,6 +21,11 @@
   cursor: text;
 }
 
+.rich-composer-editor:focus,
+.rich-composer-editor:focus-visible {
+  outline: none;
+}
+
 .rich-composer-editor.is-disabled {
   opacity: 0.6;
   cursor: not-allowed;
@@ -32,7 +37,7 @@
   top: 2px;
   left: 2px;
   right: 2px;
-  color: var(--muted);
+  color: var(--text-disabled);
   pointer-events: none;
   white-space: nowrap;
   overflow: hidden;
