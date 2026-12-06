@@ -77,15 +77,45 @@ export function parseNotificationResponseAction(
   return null;
 }
 
+export interface IncomingNotificationLike {
+  request?: {
+    content?: {
+      data?: Record<string, unknown>;
+    };
+  };
+}
+
+export interface ForegroundNotificationBehavior {
+  shouldShowAlert: boolean;
+  shouldShowBanner: boolean;
+  shouldShowList: boolean;
+  shouldPlaySound: boolean;
+  shouldSetBadge: boolean;
+}
+
+/**
+ * Resolves foreground OS presentation behavior for an incoming notification.
+ * Only scheduled local reminders (`source === 'tidehand_local_reminder'`) force
+ * a foreground banner & sound; remote pushes stay quiet while the user is
+ * already active inside the foregrounded app.
+ */
+export function resolveForegroundNotificationBehavior(
+  notification: IncomingNotificationLike | null | undefined,
+): ForegroundNotificationBehavior {
+  const source = notification?.request?.content?.data?.source;
+  const isLocalReminder = source === 'tidehand_local_reminder';
+  return {
+    shouldShowAlert: isLocalReminder,
+    shouldShowBanner: isLocalReminder,
+    shouldShowList: isLocalReminder,
+    shouldPlaySound: isLocalReminder,
+    shouldSetBadge: false,
+  };
+}
+
 interface OptionalNotificationsRuntime {
   setNotificationHandler?: (handler: {
-    handleNotification: () => Promise<{
-      shouldShowAlert: boolean;
-      shouldShowBanner: boolean;
-      shouldShowList: boolean;
-      shouldPlaySound: boolean;
-      shouldSetBadge: boolean;
-    }>;
+    handleNotification: (notification?: IncomingNotificationLike) => Promise<ForegroundNotificationBehavior>;
   }) => void;
   setNotificationCategoryAsync?: (
     identifier: string,
@@ -128,8 +158,8 @@ let foregroundHandlerRegistered = false;
 
 /**
  * Registers the app-wide foreground notification presentation policy once at
- * startup so local reminders and foreground notifications display consistently
- * without lazy mutation from feature executors.
+ * startup so local reminders display visibly while foregrounded without
+ * disrupting active in-app sessions with redundant remote push banners.
  */
 export function ensureForegroundNotificationHandler(): boolean {
   if (foregroundHandlerRegistered) return true;
@@ -137,13 +167,7 @@ export function ensureForegroundNotificationHandler(): boolean {
   if (!mod?.setNotificationHandler) return false;
   try {
     mod.setNotificationHandler({
-      handleNotification: async () => ({
-        shouldShowAlert: true,
-        shouldShowBanner: true,
-        shouldShowList: true,
-        shouldPlaySound: true,
-        shouldSetBadge: false,
-      }),
+      handleNotification: async (notification) => resolveForegroundNotificationBehavior(notification),
     });
     foregroundHandlerRegistered = true;
     return true;

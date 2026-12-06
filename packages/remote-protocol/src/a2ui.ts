@@ -141,7 +141,15 @@ export function getPointer(model: Record<string, unknown>, pointer: string): unk
   const parts = clean.split('/').map((p) => p.replaceAll('~1', '/').replaceAll('~0', '~'));
   let cur: unknown = model;
   for (const part of parts) {
+    if (part === '__proto__' || part === 'constructor' || part === 'prototype') return undefined;
     if (!cur || typeof cur !== 'object') return undefined;
+    if (Array.isArray(cur)) {
+      const idx = Number(part);
+      if (!Number.isInteger(idx) || idx < 0 || idx >= cur.length) return undefined;
+      cur = cur[idx];
+      continue;
+    }
+    if (!Object.hasOwn(cur, part)) return undefined;
     cur = (cur as Record<string, unknown>)[part];
   }
   return cur;

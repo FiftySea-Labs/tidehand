@@ -22,15 +22,14 @@ import {
   normalizeMobileActionCard,
   normalizeProactiveFeedbackBlock,
   parseAskUserQuestions,
-  resolveActionPayload,
   resolveLocalizedText,
   sensitiveBadgeKey,
-  setPointer,
   type AttentionIconName,
   type LocalizedText,
   type MobileLocationPrecision,
 } from '@tidehand/remote-protocol';
 import {
+  buildMobileA2uiSubmission,
   buildSandboxedArtifactHtml,
   extractMobileA2uiCardSpec,
   isArtifactNavigationAllowed,
@@ -1795,27 +1794,7 @@ export const InteractiveUiBlockCard = React.memo(function InteractiveUiBlockCard
       }
     }
 
-    const values: Record<string, unknown> = {};
-    let liveModel: Record<string, unknown> = { ...(a2uiSpec.dataModel ?? {}) };
-    for (const f of a2uiSpec.fields) {
-      const v = fieldValues[f.id];
-      if (v === undefined || v === null) continue;
-      if (typeof v === 'string' && !v.trim()) continue;
-      if (Array.isArray(v) && v.length === 0) continue;
-      const clean = typeof v === 'string' ? v.trim() : v;
-      values[f.id] = clean;
-      if (f.bindingPath) {
-        liveModel = setPointer(liveModel, f.bindingPath, clean);
-      }
-    }
-    const resolvedContext =
-      act.rawActionSpec && Object.hasOwn(act.rawActionSpec, 'context')
-        ? resolveActionPayload(act.rawActionSpec, a2uiSpec.surfaceId, act.sourceComponentId, liveModel).context
-        : values;
-    const entries = Object.entries(resolvedContext)
-      .slice(0, 6)
-      .map(([k, v]) => `${k}=${Array.isArray(v) ? v.join(', ') : typeof v === 'string' ? v : JSON.stringify(v)}`);
-    const summary = entries.length ? `${act.name} (${entries.join(', ')})` : act.label || act.name;
+    const { values: resolvedContext, summary } = buildMobileA2uiSubmission(a2uiSpec, act, fieldValues);
 
     const activeBlockKey = blockIdKey;
     setSubmitError(null);

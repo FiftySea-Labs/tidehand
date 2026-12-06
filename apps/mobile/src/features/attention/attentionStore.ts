@@ -8,7 +8,9 @@ import {
   isHighRiskAttentionDetails,
   orderedSurfaceComponents,
   RemoteProtocolError,
+  resolveActionPayload,
   resolveBoundValue,
+  setPointer,
   type A2uiRecord,
   type AttentionFullPayloadResponse,
   type RemoteRpcClient,
@@ -149,6 +151,14 @@ export function extractMobileA2uiCardSpec(
     const surface = buildA2uiSurface(rawMessages, defaultSurfaceId);
     const title = surface.title?.trim() || defaultTitle;
     const orderedNodes = orderedSurfaceComponents(surface);
+    const buttonChildIds = new Set<string>();
+    for (const node of orderedNodes) {
+      if (node.type === 'Button') {
+        for (const childId of node.childrenIds) {
+          buttonChildIds.add(childId);
+        }
+      }
+    }
     const descriptionParts: string[] = [];
     const fields: MobileA2uiField[] = [];
     const actions: MobileA2uiAction[] = [];
@@ -177,6 +187,7 @@ export function extractMobileA2uiCardSpec(
     for (const node of orderedNodes) {
       const p = node.props;
       if (node.type === 'Text') {
+        if (buttonChildIds.has(node.id)) continue;
         const text = resolveA2uiString(p.text ?? p.value, surface.dataModel).trim();
         if (text) descriptionParts.push(text);
       } else if (node.type === 'ChoicePicker' || node.type === 'MultipleChoice') {
@@ -259,7 +270,15 @@ export function extractMobileA2uiCardSpec(
             : typeof p.action === 'string' && p.action.trim()
               ? p.action.trim()
               : node.id;
-        const label = resolveA2uiString(p.label ?? p.text, surface.dataModel) || actionName;
+        const childTextLabel = node.childrenIds
+          .map((childId) => {
+            const child = surface.components.get(childId);
+            if (!child || child.type !== 'Text') return '';
+            return resolveA2uiString(child.props.text ?? child.props.value, surface.dataModel).trim();
+          })
+          .filter(Boolean)
+          .join(' ');
+        const label = resolveA2uiString(p.label ?? p.text, surface.dataModel) || childTextLabel || actionName;
         const style: MobileA2uiAction['style'] =
           p.variant === 'danger' ? 'danger' : p.primary === true || p.variant === 'primary' ? 'primary' : 'secondary';
         actions.push({
@@ -357,6 +376,43 @@ export function extractMobileA2uiCardSpec(
     initialValues: {},
     isStructured: false,
   };
+}
+
+/**
+ * Resolves the final submission context and human-readable summary for a mobile
+ * A2UI card action. Always writes user-cleared strings (`''`) and emptied
+ * multi-select arrays (`[]`) into the bound `liveModel` so stale initial defaults
+ * are never resurrected, and omits empty values from the receipt summary to match
+ * Desktop `A2uiCard.tsx`.
+ */
+export function buildMobileA2uiSubmission(
+  spec: MobileA2uiCardSpec,
+  action: MobileA2uiAction,
+  fieldValues: Record<string, unknown>,
+): { values: Record<string, unknown>; summary: string } {
+  const values: Record<string, unknown> = {};
+  let liveModel: Record<string, unknown> = { ...(spec.dataModel ?? {}) };
+  for (const f of spec.fields) {
+    const v = fieldValues[f.id];
+    if (v === undefined || v === null) continue;
+    const clean = typeof v === 'string' ? v.trim() : v;
+    if (f.bindingPath) {
+      liveModel = setPointer(liveModel, f.bindingPath, clean);
+    }
+    if (typeof clean === 'string' && !clean) continue;
+    if (Array.isArray(clean) && clean.length === 0) continue;
+    values[f.id] = clean;
+  }
+  const resolvedContext =
+    action.rawActionSpec && Object.hasOwn(action.rawActionSpec, 'context')
+      ? resolveActionPayload(action.rawActionSpec, spec.surfaceId, action.sourceComponentId, liveModel).context
+      : values;
+  const entries = Object.entries(resolvedContext)
+    .filter(([, v]) => v !== undefined && v !== null && v !== '' && !(Array.isArray(v) && v.length === 0))
+    .slice(0, 6)
+    .map(([k, v]) => `${k}=${Array.isArray(v) ? v.join(', ') : typeof v === 'string' ? v : JSON.stringify(v)}`);
+  const summary = entries.length ? `${action.name} (${entries.join(', ')})` : action.label || action.name;
+  return { values: resolvedContext, summary };
 }
 
 /** Strict zero-egress CSP shared with Desktop `artifact-sandbox.ts` via `@tidehand/remote-protocol`. */

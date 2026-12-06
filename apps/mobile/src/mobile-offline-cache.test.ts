@@ -525,13 +525,17 @@ test('Offline projection strips transient Flow running statuses, PlainMmkv clear
   assert.equal(await sharedLegacy.getItem('tidehand.theme.v1'), null);
 
   const reportedOps: string[] = [];
+  let mmkvSetAttempts = 0;
+  const fallbackKv = createMemoryKv();
   const brokenMmkv = createPlainMmkvStorage({
     id: 'tidehand.broken.v1',
+    legacyFallback: fallbackKv,
     factory: () => ({
       getString() {
         throw new Error('disk read failure');
       },
       set() {
+        mmkvSetAttempts += 1;
         throw new Error('disk full');
       },
       delete() {},
@@ -546,8 +550,11 @@ test('Offline projection strips transient Flow running statuses, PlainMmkv clear
   });
   assert.equal(brokenMmkv.getItemSync('k'), null);
   await brokenMmkv.setItem('k', 'v');
+  assert.equal(mmkvSetAttempts, 1, 'setItem must not retry broken sync MMKV instance via resolveAsync');
+  assert.equal(await fallbackKv.getItem('k'), 'v');
   assert.ok(reportedOps.includes('getItemSync'));
   assert.ok(reportedOps.includes('setItem.sync'));
+  assert.equal(reportedOps.includes('setItem.async'), false);
 
   // AttentionStore revocation & full clear leave zero stale entries or badge count.
   resetAllRemoteStores();

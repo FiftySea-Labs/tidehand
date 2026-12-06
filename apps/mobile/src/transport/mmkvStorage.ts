@@ -68,7 +68,6 @@ function defaultNativeMmkvFactory(config: { id: string; encryptionKey?: string }
     cachedNativeFactory = null;
     return null;
   }
-  const report = createDefaultErrorReporter(config.id);
   try {
     // eslint-disable-next-line @typescript-eslint/no-require-imports
     const mod = require('react-native-mmkv') as {
@@ -83,13 +82,13 @@ function defaultNativeMmkvFactory(config: { id: string; encryptionKey?: string }
       try {
         return new MmkvCtor(cfg);
       } catch (err) {
-        report('open', err);
+        createDefaultErrorReporter(cfg.id)('open', err);
         return null;
       }
     };
     return cachedNativeFactory(config);
   } catch (err) {
-    report('loadModule', err);
+    createDefaultErrorReporter(config.id)('loadModule', err);
     cachedNativeFactory = null;
     return null;
   }
@@ -232,6 +231,10 @@ function createMigratingMmkvStorage(config: MigratingMmkvAdapterConfig): MobileK
           return;
         } catch (err) {
           report('setItem.sync', err);
+          if (config.legacyFallback) {
+            return config.legacyFallback.setItem(key, value);
+          }
+          return;
         }
       }
       return (async () => {
