@@ -243,14 +243,11 @@ export function assembleBotSystemContext(input: AssembleBotSystemContextInput): 
       ),
     );
   }
-  if (input.recentDelegationLines?.length) {
-    context.push(
-      promptBlock(
-        'bot:delegations',
-        'delegations',
-        ['Recent background delegation results in this conversation:', ...input.recentDelegationLines].join('\n'),
-      ),
-    );
+  if (input.userProfileText) {
+    context.push(promptBlock('bot:user_profile', 'user_profile', `Global user profile:\n${input.userProfileText}`));
+  }
+  if (input.memoryAllowed && input.frozenMemoryBlock) {
+    context.push(promptBlock('bot:memory', 'memory', input.frozenMemoryBlock));
   }
 
   const volatile: Array<PromptSegmentBlock | undefined> = [];
@@ -259,11 +256,14 @@ export function assembleBotSystemContext(input: AssembleBotSystemContextInput): 
       volatile.push(promptBlock(`bot:runtime_state:${index}`, 'runtime_state', line));
     });
   }
-  if (input.userProfileText) {
-    volatile.push(promptBlock('bot:user_profile', 'user_profile', `Global user profile:\n${input.userProfileText}`));
-  }
-  if (input.memoryAllowed && input.frozenMemoryBlock) {
-    volatile.push(promptBlock('bot:memory', 'memory', input.frozenMemoryBlock));
+  if (input.recentDelegationLines?.length) {
+    volatile.push(
+      promptBlock(
+        'bot:delegations',
+        'delegations',
+        ['Recent background delegation results in this conversation:', ...input.recentDelegationLines].join('\n'),
+      ),
+    );
   }
 
   return finalizeAssembled(createSystemSegments({ stable, context, volatile }));
@@ -433,10 +433,12 @@ export function assembleGroupSystemContext(input: AssembleGroupSystemContextInpu
       ),
     );
   }
+  if (input.frozenMemoryBlock) {
+    context.push(promptBlock('group:memory', 'memory', input.frozenMemoryBlock));
+  }
 
   const volatile: Array<PromptSegmentBlock | undefined> = [
     ...runtimeStateLines.map((line, index) => promptBlock(`group:runtime_state:${index}`, 'runtime_state', line)),
-    ...(input.frozenMemoryBlock ? [promptBlock('group:memory', 'memory', input.frozenMemoryBlock)] : []),
   ];
 
   return finalizeAssembled(createSystemSegments({ stable, context, volatile }));

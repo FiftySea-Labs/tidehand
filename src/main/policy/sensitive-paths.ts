@@ -73,6 +73,12 @@ export function isSafeSshConfigOrPublicKeyPath(filePath: string): boolean {
     }
   }
   if (sshIdx < 0 || sshIdx >= segments.length - 1) return false;
+  const ancestors = segments.slice(0, sshIdx);
+  for (let i = 0; i < ancestors.length; i += 1) {
+    const lowerAnc = ancestors[i]!.toLowerCase();
+    if (SENSITIVE_CREDENTIAL_DIR_SEGMENTS.has(lowerAnc)) return false;
+    if (lowerAnc === 'library' && ancestors[i + 1]?.toLowerCase() === 'keychains') return false;
+  }
   const tail = segments.slice(sshIdx + 1);
   if (tail.some((seg) => seg === '.' || seg === '..' || seg.startsWith('.'))) return false;
 

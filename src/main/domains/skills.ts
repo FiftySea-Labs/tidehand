@@ -904,6 +904,7 @@ export function createSkills(store: Store, flows: Flows, options?: CreateSkillsO
   function resolveSkillForExecutor(
     skillId: string,
     executor?: ObjectRef,
+    resolveOptions?: { includeOptedOut?: boolean },
   ):
     | {
         id: string;
@@ -927,7 +928,7 @@ export function createSkills(store: Store, flows: Flows, options?: CreateSkillsO
       if (
         executor &&
         (!isSystemSkillEligible(sysSkill, { platform: options?.platform, executorKind: executor.kind }) ||
-          isOptedOut(executor, skillId))
+          (!resolveOptions?.includeOptedOut && isOptedOut(executor, skillId)))
       ) {
         return undefined;
       }

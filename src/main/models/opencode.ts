@@ -7,10 +7,10 @@ import {
   isFreeOpenCodeModel,
   isOpenCodeGoModel,
   isOpenCodeZenModel,
-  OPENCODE_EAGER_TOOL_CAP,
   sortOpenCodeModels,
 } from '../../shared/opencode-models';
 import { AcpSessionPool, discoverAcpCatalog, executeAcpTurn } from './acp';
+import { getHarnessDescriptor } from './harness-descriptors';
 import { discoverLocalCli } from './acp-bridge';
 import { assertEndpointStatus, endpoint, readLimited } from './network';
 import { piProxy } from './pi-proxy';
@@ -268,7 +268,7 @@ export function createOpenCode(processes: ChildProcesses, root?: string, resolve
           {
             profileId: 'opencode',
             effectiveModelId: effectiveModel,
-            bridgeOptions: { maxEagerTools: OPENCODE_EAGER_TOOL_CAP },
+            bridgeOptions: { maxEagerTools: getHarnessDescriptor('opencode').defaultMaxEagerTools },
             allowedNativeTools: allowWebSearch ? [/^web[_-]?search$/iu] : undefined,
             extractLeadingThoughts: true,
             allowLegacySetModel: false,

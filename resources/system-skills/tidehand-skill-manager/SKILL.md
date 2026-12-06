@@ -27,4 +27,4 @@ Use this Skill whenever the user asks to install, inspect, create, update, bind,
    - For GitHub URLs, marketplace browsing, or deleting Skills, call `open_settings_link({ scope: "settings", page: "skills" })` so the user can complete the action directly in **Settings → Skills**.
 
 5. **Per-BOT / Flow opt-out and bindings**
-   - Enabled Skills apply to all BOTs by default (opt-out model). Use `bind_skill({ skillId, executor, bound: false })` to opt out on a specific BOT/Flow, or `bound: true` to re-enable.
+   - Enabled Skills apply to all BOTs by default (opt-out model). Use `bind_skill({ skillId, bound: false, target? })` to opt out on a specific BOT/Flow, or `bound: true` to re-enable.

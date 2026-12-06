@@ -19,6 +19,10 @@ export interface TurnContextSection {
 
 const DEFAULT_MAX_TURN_CONTEXT_CHARS = 4_000;
 
+function escapeTurnContextLine(line: string): string {
+  return line.replace(/<\/turn-context>/gi, '<\\/turn-context>');
+}
+
 export function renderTurnContextBlock(
   sections: readonly TurnContextSection[],
   maxChars = DEFAULT_MAX_TURN_CONTEXT_CHARS,
@@ -26,7 +30,7 @@ export function renderTurnContextBlock(
   const lines: string[] = [];
   for (const section of sections) {
     for (const line of section.lines) {
-      if (line.trim().length > 0) lines.push(line);
+      if (line.trim().length > 0) lines.push(escapeTurnContextLine(line));
     }
   }
   if (lines.length === 0) return undefined;

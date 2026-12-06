@@ -19,5 +19,5 @@ Use this Skill when setting up recurring checks, reminders, event-driven trigger
 ## Quiet & Safe Unattended Discipline
 
 - Always inspect existing schedules/watchers/webhooks first so you update in place instead of creating duplicates.
-- During scheduled or proactive background runs, call `schedule_no_update` or `proactive_stay_silent` whenever there are no actionable findings so the user is never spammed.
+- During scheduled or proactive background runs, call `schedule_report_no_update` or `proactive_stay_silent` whenever there are no actionable findings so the user is never spammed.
 - For automation inspection or manual toggles, guide the owner via `open_settings_link({ scope: "executor_inspector", section: "automation" })`.

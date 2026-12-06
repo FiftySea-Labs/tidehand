@@ -156,10 +156,11 @@ export function isSensitivePath(
   }
 
   for (let i = 0; i < segments.length; i += 1) {
-    const seg = segments[i]!;
-    if (SENSITIVE_DIR_SEGMENTS.has(seg)) return true;
-    if (seg === '.docker' && segments[i + 1] === 'config.json') return true;
-    if (seg === '.git' && segments[i + 1] === 'hooks') return true;
+    const lowerSeg = segments[i]!.toLowerCase();
+    const lowerNext = segments[i + 1]?.toLowerCase();
+    if (SENSITIVE_DIR_SEGMENTS.has(lowerSeg)) return true;
+    if (lowerSeg === '.docker' && lowerNext === 'config.json') return true;
+    if (lowerSeg === '.git' && lowerNext === 'hooks') return true;
   }
 
   return false;

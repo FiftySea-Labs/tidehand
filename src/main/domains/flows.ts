@@ -45,6 +45,7 @@ import { queryFlowHistory } from '../storage/indexed-queries';
 import { evaluateRunCapabilities, type RunCapabilityProbes } from '../capabilities/evaluate-run';
 import { assembleFlowSystemContext } from '../context/assemblers';
 import { renderSystemSegments } from '../context/segments';
+import { SECRET_CREDENTIAL_RE } from '../policy/redact';
 import { consumeRunDeliverableAttachments } from './attach-file-tool';
 import { consumeRunGuardrailNotices } from './run-guardrails';
 import { allocateFlowRunOutputDir, cleanupFlowRunOutputDir, collectFallbackFlowRunOutputs } from './flow-run-sandbox';
@@ -1512,8 +1513,7 @@ export function createFlows(
       }),
     'flows.exportFile': (input) => {
       const flow = get(text(input.id ?? input.flowId, 'flowId', 200));
-      const secretPattern =
-        /\b(?:sk-[a-zA-Z0-9_-]{16,}|gh[pousr]_[a-zA-Z0-9]{20,}|xox[baprs]-[a-zA-Z0-9-]{10,}|AIza[0-9A-Za-z_-]{20,}|Bearer\s+[a-zA-Z0-9._-]{16,})\b/;
+      const secretPattern = SECRET_CREDENTIAL_RE;
       // Strip machine-local directory field defaults and presets alongside workspacePath/selection/browserProfile.
       const dirFieldNames = new Set(flow.inputFields.filter((f) => f.type === 'directory').map((f) => f.name));
       const sanitizedFields = flow.inputFields.map((field) => {

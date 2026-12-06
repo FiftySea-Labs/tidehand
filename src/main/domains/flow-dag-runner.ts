@@ -12,7 +12,7 @@
  * - Live step status persistence onto `runs` so the SolidJS visual canvas highlights nodes in real time
  */
 
-import { renderSystemSegments } from '../context/segments';
+import { createSystemSegments, promptBlock, renderSystemSegments } from '../context/segments';
 import { redactInlineSecrets } from '../policy/redact';
 import {
   FLOW_DEFAULT_LOOP_ITERATIONS,
@@ -336,16 +336,20 @@ async function executeStepNode(params: {
       ...(Object.keys(values).length > 0 ? [`Structured fields:\n${JSON.stringify(values, null, 2)}`] : []),
     ].join('\n\n');
 
+    const conditionSystemPrompt =
+      'You are evaluating a boolean branch condition inside a Flow. Respond ONLY with JSON: {"branch":"yes"|"no","reason":"..."}.';
     const subPrepared: PreparedRun = {
       ...execution.prepared,
       messages: [
         {
           role: 'system',
-          content:
-            'You are evaluating a boolean branch condition inside a Flow. Respond ONLY with JSON: {"branch":"yes"|"no","reason":"..."}.',
+          content: conditionSystemPrompt,
         },
         { role: 'user', content: rulePrompt },
       ],
+      systemSegments: createSystemSegments({
+        stable: [promptBlock('flow:condition', 'anchor', conditionSystemPrompt)],
+      }),
       tools: [],
     };
     const subExec = makeSubExecution(execution, subPrepared);

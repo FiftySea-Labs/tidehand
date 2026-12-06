@@ -132,7 +132,7 @@ export const SETTINGS_PLACES: readonly SettingsPlace[] = [
     summaryKey: 'presets.settingsPlace.models.summary',
     keywordsKey: 'presets.settingsPlace.models.keywords',
     policy: 'secret_handoff',
-    aiSections: ['models', 'bot_model'],
+    aiSections: ['models'],
   },
   {
     id: 'routes',

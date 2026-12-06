@@ -54,7 +54,8 @@ import {
   listRunGrants,
   type Receipt,
 } from '../tools/grant-handlers';
-import { destructiveToolPattern, executeMcpTool } from '../tools/mcp-runner';
+import { isDestructiveMcpTool } from '../policy/tool-risk';
+import { executeMcpTool } from '../tools/mcp-runner';
 import {
   BUILTIN_MEMORY_TOOL_NAMES,
   executeMemoryOrHistoryTool,
@@ -217,6 +218,7 @@ import {
   DISCOVERY_TOOL_NAMES,
   executeToolDescribe,
   executeToolSearch,
+  MAX_LIFECYCLE_INPUT_CHARS,
   normalizeDomainPrefixedToolName,
   normalizeToolCallInput,
   parseToolArguments,
@@ -273,7 +275,6 @@ type PreparedToolIndex = {
 const ledger = LEDGER_TABLE;
 
 const MAX_WRITE_INPUT_CHARS = 2_100_000;
-const MAX_LIFECYCLE_INPUT_CHARS = 256_000;
 export const MCP_PROGRESSIVE_DISCOVERY_THRESHOLD = 12;
 
 function wrapStaticSpec(
@@ -327,18 +328,6 @@ const INVOKE_BOT_SPEC = wrapStaticSpec(flowCallTool, 'flow_bot', 'L2_confirm', '
 const workspaceReadTools = new Set(WORKSPACE_READ_SPECS.map((spec) => spec.name));
 const workspaceWriteTools = new Set(WORKSPACE_WRITE_SPECS.map((spec) => spec.name));
 const crossTools = new Set(['create_flow', 'invoke_flow', 'invoke_bot', 'delegate_to_bot']);
-const LARGE_LIFECYCLE_TOOLS = new Set([
-  CREATE_BOT_SPEC.name,
-  UPDATE_BOT_SPEC.name,
-  CREATE_SKILL_SPEC.name,
-  UPDATE_SKILL_SPEC.name,
-  HTTP_REQUEST_SPEC.name,
-  'create_flow',
-  UPDATE_FLOW_SPEC.name,
-  DOCS_MAKE_XLSX_SPEC.name,
-  DOCS_MAKE_DOCX_SPEC.name,
-  DOCS_MAKE_PPTX_SPEC.name,
-]);
 const toolCallInputSchema = advertisedJsonSchema(toolCallSchema);
 
 export function createTools(
@@ -778,7 +767,9 @@ export function createTools(
           .filter(
             (item) =>
               !isMcpServerOptedOut(run.request.executor, item.server.id) &&
-              (!isReadOnlyHeartbeat || item.tool.annotations?.readOnlyHint === true),
+              (!isReadOnlyHeartbeat ||
+                (item.tool.annotations?.readOnlyHint === true &&
+                  !isDestructiveMcpTool(item.tool.name, item.tool.annotations))),
           );
         const autoDeferMcp = authorizedMcp.length > MCP_PROGRESSIVE_DISCOVERY_THRESHOLD;
         for (const item of authorizedMcp) {
@@ -788,8 +779,7 @@ export function createTools(
           trackedToolsByServer.set(item.server.id, tracked);
           const mode = item.server.progressiveDiscovery ?? 'auto';
           const shouldDefer = mode === 'always' || (mode !== 'never' && autoDeferMcp);
-          const destructive =
-            item.tool.annotations?.destructiveHint === true || destructiveToolPattern.test(item.tool.name);
+          const destructive = isDestructiveMcpTool(item.tool.name, item.tool.annotations);
           if (shouldDefer) {
             const mcpSpec: BuiltinToolSpec = {
               name: item.tool.qualifiedName,
@@ -1077,7 +1067,9 @@ export function createTools(
         DISCOVERY_TOOL_NAMES.has(name) ||
         name === PROACTIVE_EMIT_FEEDBACK_SPEC.name ||
         name === PROACTIVE_STAY_SILENT_SPEC.name ||
-        (mcpFound !== undefined && mcpFound.tool.annotations?.readOnlyHint === true) ||
+        (mcpFound !== undefined &&
+          mcpFound.tool.annotations?.readOnlyHint === true &&
+          !isDestructiveMcpTool(mcpFound.tool.name, mcpFound.tool.annotations)) ||
         (spec !== undefined &&
           spec.annotations.readOnlyHint === true &&
           name !== INVOKE_FLOW_SPEC.name &&
@@ -1377,6 +1369,9 @@ export function createTools(
         typeof execution.prepared.metadata?.runOutputDir === 'string'
           ? execution.prepared.metadata.runOutputDir
           : undefined;
+      const runDirectoryPaths = Array.isArray(execution.prepared.metadata?.runDirectoryPaths)
+        ? (execution.prepared.metadata.runDirectoryPaths as string[])
+        : undefined;
       const capabilitySnapshot =
         name === APP_CAPABILITIES_SPEC.name
           ? evaluateRunCapabilities({
@@ -1385,6 +1380,7 @@ export function createTools(
               principalPolicy: runPolicy,
               planMode: execution.prepared.metadata?.planMode === true,
               runOutputDir,
+              runDirectoryPaths,
               probes: {
                 browser,
                 computer,
@@ -1538,8 +1534,20 @@ export function createTools(
           'bots',
           execution.run.request.executor.id,
         );
-        if (!isShellAllowed('bot', entity) && Array.isArray(execution.prepared.tools)) {
-          execution.prepared.tools = execution.prepared.tools.filter((tool) => tool.name !== RUN_SHELL_SPEC.name);
+        if (!isShellAllowed('bot', entity)) {
+          if (Array.isArray(execution.prepared.tools)) {
+            execution.prepared.tools = execution.prepared.tools.filter((tool) => tool.name !== RUN_SHELL_SPEC.name);
+          }
+          const currentIndex = preparedIndices.get(execution.prepared);
+          if (currentIndex?.byName.has(RUN_SHELL_SPEC.name)) {
+            const nextByName = new Map(currentIndex.byName);
+            nextByName.delete(RUN_SHELL_SPEC.name);
+            preparedIndices.set(execution.prepared, {
+              deferred: currentIndex.deferred.filter((spec) => spec.name !== RUN_SHELL_SPEC.name),
+              all: currentIndex.all.filter((spec) => spec.name !== RUN_SHELL_SPEC.name),
+              byName: nextByName,
+            });
+          }
         }
         execution.prepared.metadata = {
           ...execution.prepared.metadata,
@@ -1973,9 +1981,7 @@ export function createTools(
         ? MAX_HTML_PREVIEW_BYTES + 4096
         : workspaceWriteTools.has(effectiveName)
           ? MAX_WRITE_INPUT_CHARS
-          : LARGE_LIFECYCLE_TOOLS.has(effectiveName)
-            ? MAX_LIFECYCLE_INPUT_CHARS
-            : 32_000);
+          : 32_000);
     if (callId.length > 200 || JSON.stringify(input).length > maxInputChars) throw new HostError('INVALID_TOOL_INPUT');
     const key = digest([attemptId, callId]);
     const fingerprint = digest([name, input]);

@@ -8,6 +8,7 @@ import type { FileDiffPreview } from '@tidehand/remote-protocol';
 import { structuredPatch } from 'diff';
 import { z } from 'zod';
 import { HostError, type Data, type Execution, type Item, type Run, type Store } from '../../shared/host';
+import { redactInlineSecrets } from '../policy/redact';
 import { getBotGrantMode, type PrincipalAclPolicy } from '../remote/acl';
 import { isDefaultBotWorkspace } from './bot-workspace';
 import {
@@ -67,11 +68,8 @@ const IGNORED_DIRS = new Set([
   'coverage',
 ]);
 
-const SECRET_TOKEN_PATTERN =
-  /\b(?:sk-[a-zA-Z0-9_-]{16,}|gh[pousr]_[a-zA-Z0-9]{20,}|xox[baprs]-[a-zA-Z0-9-]{10,}|AIza[0-9A-Za-z_-]{20,}|Bearer\s+[a-zA-Z0-9._-]{16,})\b/g;
-
 function redactLine(line: string): string {
-  return line.replace(SECRET_TOKEN_PATTERN, '[REDACTED]');
+  return redactInlineSecrets(line, '[REDACTED]');
 }
 
 export type WorkspacePolicyInfo = {

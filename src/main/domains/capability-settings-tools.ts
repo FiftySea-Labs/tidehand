@@ -612,7 +612,7 @@ export async function executeSkillSettingsUpdate(params: ExecuteCapabilitySettin
     });
   }
 
-  const allowedKeys = new Set(['skillId', 'action', 'enabled', 'required']);
+  const allowedKeys = new Set(['skillId', 'action', 'enabled']);
   for (const key of Object.keys(patch)) {
     if (!allowedKeys.has(key)) {
       throw new HostError('INVALID_FIELD', { field: `patch.${key}` });
@@ -635,7 +635,7 @@ export async function executeSkillSettingsUpdate(params: ExecuteCapabilitySettin
     if (skill.origin === 'workspace') {
       throw new HostError('INVALID_FIELD', {
         field: 'patch.action',
-        reason: 'Workspace skills cannot be globally toggled; use bind or unbind.',
+        reason: 'Workspace skills cannot be globally toggled; use bind_skill instead.',
       });
     }
     if (typeof patch.enabled !== 'boolean') {

@@ -12,11 +12,12 @@ import { HOST_CORE_ANCHOR_PROMPT } from '../capabilities/prompt-blocks';
 import { toPromptMemories } from '../context/memory-helpers';
 import { estimateTokens } from '../context/tokens';
 import { readBoundedFile } from '../platform/safe-fs';
-import { INLINE_SECRET_RE } from '../policy/redact';
+import { redactInlineSecrets } from '../policy/redact';
 import { id } from './common';
 import { localDateString } from './memory-model';
 import { fitMemoriesToWindow } from './memory-prompt';
 import { BOT_RICH_OUTPUT_PROMPT } from './rich-output-prompt';
+import { discoverWorkspaceSkills } from './skill-files';
 import { SYSTEM_SKILL_MANIFEST } from './system-skills';
 
 export { estimateTokens };
@@ -29,7 +30,6 @@ const BASELINE_EAGER_BUILTIN_TOOL_TOKENS = 1_100;
 const MAX_COMPACTION_SUMMARY_CHARS = 6_000;
 const MAX_COMPACTION_TRANSCRIPT_BYTES = 48 * 1024;
 const MIN_SEMANTIC_SUMMARY_CHARS = 24;
-const COMPACTION_SECRET_RE = INLINE_SECRET_RE;
 
 export type SessionCompaction = Item & {
   botId: string;
@@ -277,12 +277,18 @@ export function inspectSessionContext(
   );
   const memoryTokens = fittedMemories.selected.reduce((sum, item) => sum + estimateTokens(item.text), 0);
 
-  // Estimate active skills (compact catalog index: built-in system skills + enabled user skills)
-  // and tool definitions (eager built-in baseline + active MCP grants) for this BOT.
+  // Estimate active skills (compact catalog index + full text for required skills + workspace skills)
+  // and tool definitions (eager built-in baseline + active non-opted-out MCP servers) for this BOT.
   const skillOptOuts = new Set(
     store
       .list<Item & { skillId: string; executor: { kind: string; id: string } }>('skill_optouts')
       .filter((row) => row.executor?.kind === 'bot' && row.executor?.id === params.botId)
+      .map((row) => row.skillId),
+  );
+  const requiredSkillIds = new Set(
+    store
+      .list<Item & { skillId: string; required?: boolean; executor: { kind: string; id: string } }>('capability_refs')
+      .filter((row) => row.required === true && row.executor?.kind === 'bot' && row.executor?.id === params.botId)
       .map((row) => row.skillId),
   );
   const activeSystemSkillCount = SYSTEM_SKILL_MANIFEST.filter(
@@ -290,20 +296,55 @@ export function inspectSessionContext(
       (!entry.platforms || entry.platforms.includes(process.platform)) && !skillOptOuts.has(`system:${entry.slug}`),
   ).length;
   const activeSkills = store
-    .list<Item & { enabled?: boolean; status?: string; name?: string; description?: string }>('skills')
+    .list<
+      Item & {
+        enabled?: boolean;
+        status?: string;
+        name?: string;
+        description?: string;
+        path?: string;
+        root?: string;
+      }
+    >('skills')
     .filter((row) => row.enabled === true && row.status === 'ready' && !skillOptOuts.has(row.id));
-  const totalActiveSkills = activeSystemSkillCount + activeSkills.length;
+  const activeWorkspaceSkills = params.workspacePath
+    ? discoverWorkspaceSkills(params.workspacePath).filter((entry) => !skillOptOuts.has(entry.id))
+    : [];
+  const totalActiveSkills = activeSystemSkillCount + activeSkills.length + activeWorkspaceSkills.length;
   const skillsTokens =
     activeSystemSkillCount * 24 +
     activeSkills.reduce(
-      (sum, row) => sum + estimateTokens(`- [${row.id}] ${row.name ?? ''}: ${row.description ?? ''}`),
+      (sum, row) => {
+        if (requiredSkillIds.has(row.id) && row.path && row.root) {
+          try {
+            const fullText = readBoundedFile(row.path, row.root, 64_000);
+            return sum + estimateTokens(fullText);
+          } catch {
+            // Fall back to catalog summary estimate if the manifest cannot be read.
+          }
+        }
+        return sum + estimateTokens(`- [${row.id}] ${row.name ?? ''}: ${row.description ?? ''}`);
+      },
       totalActiveSkills > 0 ? 24 : 0,
+    ) +
+    activeWorkspaceSkills.reduce(
+      (sum, entry) => sum + estimateTokens(`- [${entry.id}] ${entry.name}: ${entry.description ?? ''}`),
+      0,
     );
 
-  const toolGrants = store
-    .list<Item & { revoked?: boolean; executor: { kind: string; id: string } }>('grants')
-    .filter((g) => !g.revoked && g.executor?.kind === 'bot' && g.executor?.id === params.botId);
-  const toolsTokens = BASELINE_EAGER_BUILTIN_TOOL_TOKENS + toolGrants.length * 160;
+  const optedOutMcpIds = new Set(
+    store
+      .list<Item & { serverId?: string; executor?: { kind?: string; id?: string } }>('mcp_server_optouts')
+      .filter(
+        (row) => row.executor?.kind === 'bot' && row.executor?.id === params.botId && typeof row.serverId === 'string',
+      )
+      .map((row) => row.serverId!),
+  );
+  const activeMcpToolCount = store
+    .list<Item & { enabled?: boolean; status?: string; tools?: unknown[] }>('mcp_servers')
+    .filter((srv) => srv.enabled !== false && srv.status !== 'removed' && !optedOutMcpIds.has(srv.id))
+    .reduce((sum, srv) => sum + (Array.isArray(srv.tools) ? srv.tools.length : 0), 0);
+  const toolsTokens = BASELINE_EAGER_BUILTIN_TOOL_TOKENS + activeMcpToolCount * 160;
 
   const compaction = params.sessionId ? latestCompaction(store, params.botId, params.sessionId) : undefined;
   const conversational = params.messages.filter((m) => m.role === 'user' || m.role === 'assistant');
@@ -369,7 +410,7 @@ export function buildCompactionPrompt(messages: ContextMessage[], instructions?:
     const msg = messages[i]!;
     if (msg.role !== 'user' && msg.role !== 'assistant') continue;
     const roleLabel = msg.role === 'user' ? 'User' : 'Assistant';
-    const clean = msg.text.replace(COMPACTION_SECRET_RE, '[REDACTED]').trim();
+    const clean = redactInlineSecrets(msg.text, '[REDACTED]').trim();
     if (!clean) continue;
     const clipped = clean.length > 3_000 ? `${clean.slice(0, 2_400)}\n…\n${clean.slice(-400)}` : clean;
     const entry = `[${roleLabel} #${msg.seq}]\n${clipped}`;
@@ -402,7 +443,7 @@ export function buildCompactionPrompt(messages: ContextMessage[], instructions?:
  * Validates and normalizes an LLM-generated compaction summary, ensuring a stable heading and character cap.
  */
 export function normalizeSemanticCompactionSummary(raw: string | undefined, instructions?: string): string | undefined {
-  const cleaned = typeof raw === 'string' ? raw.replace(COMPACTION_SECRET_RE, '[REDACTED]').trim() : '';
+  const cleaned = typeof raw === 'string' ? redactInlineSecrets(raw, '[REDACTED]').trim() : '';
   if (cleaned.length < MIN_SEMANTIC_SUMMARY_CHARS) return undefined;
   const header = instructions?.trim()
     ? `Compacted conversation summary (focus: ${instructions.trim().slice(0, 200)}):`

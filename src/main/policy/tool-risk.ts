@@ -2,14 +2,16 @@ import type { ToolAnnotations } from '../../shared/host';
 
 /**
  * Shared heuristic matching destructive tool names across MCP tools, Flow tool
- * steps, and MCP App iframe tool invocations.
+ * steps, and MCP App iframe tool invocations. Uses separator/word boundaries so
+ * non-destructive prefixes like `dropbox` or `dropdown` are never misclassified.
  */
-export const destructiveToolPattern = /(?:delete|remove|unlink|rmdir|trash|erase|drop|destroy|purge)/i;
+export const destructiveToolPattern =
+  /(?:^|[_.\-/])(?:delete|remove|unlink|rmdir|trash|erase|drop|destroy|purge)(?:$|[_.\-/])/i;
 
-export function isDestructiveMcpTool(toolName: string, annotations?: ToolAnnotations, qualifiedName?: string): boolean {
-  return (
-    annotations?.destructiveHint === true ||
-    destructiveToolPattern.test(toolName) ||
-    (typeof qualifiedName === 'string' && destructiveToolPattern.test(qualifiedName))
-  );
+function normalizeIdentifierWords(name: string): string {
+  return name.replace(/([a-z0-9])([A-Z])/g, '$1_$2');
+}
+
+export function isDestructiveMcpTool(toolName: string, annotations?: ToolAnnotations): boolean {
+  return annotations?.destructiveHint === true || destructiveToolPattern.test(normalizeIdentifierWords(toolName));
 }

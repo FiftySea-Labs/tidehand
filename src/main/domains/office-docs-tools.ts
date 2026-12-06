@@ -18,7 +18,12 @@ import type { PrincipalAclPolicy } from '../remote/acl';
 import { DEFAULT_FS_READ_TIMEOUT_MS, withFsTimeout } from './fs-async-guard';
 import { extractPdfText } from './pdf-extract';
 import { within } from './skills';
-import { defineBuiltinTool, parseToolArguments, type BuiltinToolSpec } from './tool-registry';
+import {
+  defineBuiltinTool,
+  MAX_LIFECYCLE_INPUT_CHARS,
+  parseToolArguments,
+  type BuiltinToolSpec,
+} from './tool-registry';
 import { isSensitiveWorkspacePath, type TurnChanges } from './turn-changes';
 import {
   getRunReadFilePaths,
@@ -726,6 +731,7 @@ export const DOCS_READ_SHEET_SPEC: BuiltinToolSpec = defineBuiltinTool({
   annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   approvalTier: 'L0_auto',
   exposure: 'deferred',
+  spillEligible: true,
 });
 
 export const DOCS_MAKE_XLSX_SPEC: BuiltinToolSpec = defineBuiltinTool({
@@ -738,6 +744,7 @@ export const DOCS_MAKE_XLSX_SPEC: BuiltinToolSpec = defineBuiltinTool({
   annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
   approvalTier: 'L1_policy',
   exposure: 'deferred',
+  maxInputChars: MAX_LIFECYCLE_INPUT_CHARS,
 });
 
 export const DOCS_MAKE_DOCX_SPEC: BuiltinToolSpec = defineBuiltinTool({
@@ -750,6 +757,7 @@ export const DOCS_MAKE_DOCX_SPEC: BuiltinToolSpec = defineBuiltinTool({
   annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
   approvalTier: 'L1_policy',
   exposure: 'deferred',
+  maxInputChars: MAX_LIFECYCLE_INPUT_CHARS,
 });
 
 export const DOCS_MAKE_PPTX_SPEC: BuiltinToolSpec = defineBuiltinTool({
@@ -762,6 +770,7 @@ export const DOCS_MAKE_PPTX_SPEC: BuiltinToolSpec = defineBuiltinTool({
   annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
   approvalTier: 'L1_policy',
   exposure: 'deferred',
+  maxInputChars: MAX_LIFECYCLE_INPUT_CHARS,
 });
 
 export const OFFICE_DOCS_TOOL_SPECS: readonly BuiltinToolSpec[] = [

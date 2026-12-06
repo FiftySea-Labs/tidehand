@@ -34,6 +34,7 @@ import { evaluateRunCapabilities, type RunCapabilityProbes } from '../capabiliti
 import { assembleGroupSystemContext } from '../context/assemblers';
 import { toPromptMemories, type MemorySnapshot } from '../context/memory-helpers';
 import { renderSystemSegments } from '../context/segments';
+import { renderTurnContextBlock } from '../context/turn-context';
 import type { Bot, Message as BotMessage, Session as BotSession } from './bots';
 import { digest, heading, integer, optionalText, requestId, terminal, text, version } from './common';
 import { estimateTokens, readWorkspaceInstructions, resolveContextWindow } from './context';
@@ -610,8 +611,9 @@ export function createGroupChats(
         memoryAllowed,
         profileAllowed: false,
       });
-      if (memDelta.lines.length > 0) {
-        userSections.push(`<turn-context>\n${memDelta.lines.join('\n')}\n</turn-context>`);
+      const turnContextBlock = renderTurnContextBlock([{ kind: 'memory_delta', lines: memDelta.lines }]);
+      if (turnContextBlock) {
+        userSections.push(turnContextBlock);
       }
       touchMemorySnapshotDelta(store, frozenGroupMemory.snapshot, memDelta.deltaCount, nowMs);
     }
@@ -683,8 +685,8 @@ export function createGroupChats(
         nextCursorSeq,
         ...(memoryAllowed ? { memoryEpoch: remembered.epoch, memoryDate: localToday } : {}),
         ...(bot.workspacePath ? { workspacePath: bot.workspacePath } : {}),
-        permissionPolicy: bot.permissionPolicy ?? 'workspace_auto',
-        allowShell: bot.allowShell !== false,
+        permissionPolicy: groupCapabilitySnapshot.permissionPolicy,
+        allowShell: groupCapabilitySnapshot.allowShell,
         computerUseEnabled: groupCapabilitySnapshot.byId.computer_use?.ready === true,
         capabilityFingerprint: groupCapabilitySnapshot.fingerprint,
         ...(nonOwnerRun ? { nonOwner: true } : {}),

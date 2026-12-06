@@ -271,7 +271,7 @@ export function createMcpApps(store: Store, mcp: McpApi) {
       const approvedGrants = matchingGrants(executor, found).map((g) => [g.id, g.version]);
 
       const policy = record.permissionPolicy ?? 'ask';
-      const destructive = isDestructiveMcpTool(found.tool.name, found.tool.annotations, found.tool.qualifiedName);
+      const destructive = isDestructiveMcpTool(found.tool.name, found.tool.annotations);
       // Never allow an embedded MCP App iframe to bypass F10: only explicitly granted non-destructive tools
       // under `trusted` policy may execute directly; all others fail closed with APPROVAL_REQUIRED so the
       // host routes the action through the user's audited F10 approval loop.
