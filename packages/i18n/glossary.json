@@ -40,9 +40,11 @@
         "奴才",
         "主奴",
         "主子",
-        "机主"
+        "效忠",
+        "侍奉",
+        "伺候"
       ],
-      "forbiddenPatterns": ["(?<![默确])认主"],
+      "forbiddenPatterns": ["(?<![默确])认主", "(?<![随])机主(?![人目页题控进备摄屏干路板])"],
       "description": "Never use master-servant or 机主/认主 wording in Simplified Chinese UI copy; use 本人 / 主机管理员 / 绑定管理员 by context."
     },
     {

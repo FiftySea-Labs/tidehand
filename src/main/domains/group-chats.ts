@@ -202,14 +202,13 @@ const GENERIC_OWNER_DISPLAY_NAMES = new Set(['owner', 'you']);
  */
 export function resolveGroupUserDisplayName(callerPolicy: PrincipalAclPolicy | undefined, origin: Data): string {
   if (callerPolicy && !isOwnerPolicy(callerPolicy)) {
-    const memberName = callerPolicy.displayName.trim();
-    if (memberName) return memberName;
+    return callerPolicy.displayName.trim().slice(0, 64) || 'User';
   }
   const explicitOriginName =
     typeof origin.senderDisplayName === 'string' ? origin.senderDisplayName.trim().slice(0, 64) : '';
   if (explicitOriginName) return explicitOriginName;
 
-  const ownerName = callerPolicy?.displayName?.trim() ?? '';
+  const ownerName = callerPolicy?.displayName?.trim().slice(0, 64) ?? '';
   if (ownerName && !GENERIC_OWNER_DISPLAY_NAMES.has(ownerName.toLocaleLowerCase())) {
     return ownerName;
   }

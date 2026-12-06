@@ -37,35 +37,48 @@
     {
       "id": "ui-master-detail-layout",
       "reason": "Standard Master-Detail split-pane UI architecture and tablet shell identifiers",
-      "pattern": "Master[-_/ ]Detail|Master\\s+(?:column|drawer|pane|list|sidebar|width|&\\s*Detail|\\+\\s*Detail)|Rail,\\s*Master,\\s*and\\s*Detail|docked\\s+Master|Tablet\\s+(?:Flows|Schedules)\\s+Master|showDockedMaster|canDockMaster|splitMaster|masterWidth|MasterPane|masterDomain|effectiveMasterCollapsed|MasterSelectNavigationMode|resolveMasterSelectNavigationMode|clampMasterWidth|masterInner|master-slot|masterResizeHandle|MasterRow|masterRowKeyExtractor|tabletMaster|Master-pane|master list"
+      "pattern": "Master[-_/ ]Detail|Master\\s+(?:column|drawer|pane|list|sidebar|width|&\\s*Detail|\\+\\s*Detail)|Rail,\\s*Master,\\s*and\\s*Detail|docked\\s+Master|Tablet\\s+(?:Flows|Schedules)\\s+Master|TABLET_MASTER_(?:DEFAULT|MIN|MAX)_WIDTH|showDockedMaster|canDockMaster|splitMaster|masterWidth|MasterPane|masterColumn|masterDomain|effectiveMasterCollapsed|MasterSelectNavigationMode|resolveMasterSelectNavigationMode|clampMasterWidth|masterInner|master-slot|masterResizeHandle|MasterRow|masterRowKeyExtractor|tabletMaster|Master-pane|master list"
     },
     {
       "id": "crypto-master-key",
       "reason": "Cryptographic master key APIs (Android Jetpack MasterKey, Keychain/Keystore, headless file secret master.key)",
-      "pattern": "\\bMasterKey\\b|\\bmasterKey\\b|masterKeyRaw|parseMasterKey|loadOrCreateMasterKey|resolveMasterKey|TIDEHAND_MASTER_KEY|master\\.key|master\\s+key|masterKeyEnv"
+      "pattern": "\\bMasterKey\\b|\\bmasterKey\\b|masterKeyRaw|parseMasterKey|loadOrCreateMasterKey|resolveMasterKey|TIDEHAND_MASTER_KEY|HEADLESS_MASTER_KEY_UNAVAILABLE|prevMasterEnv|master\\.key|master\\s+key|masterKeyEnv"
     },
     {
       "id": "brand-design-master-assets",
       "reason": "Authoritative design source vectors and splash screen masters under design/",
-      "pattern": "master\\s+(?:brand|vector|svg|asset|art|splash|source|lockup|icon|design|files?)|(?:splash\\s+screen|icon|design|brand)\\s+masters?|icon-master|design/\\s*master|MASTER_[A-Z0-9_]+|Master\\s+SVGs?|masterSvg|masterIconSvg|masterOpaque1024|FromMasterSvg|sources\\.length\\}\\s+masters"
+      "pattern": "master\\s+(?:brand|vector|svg|asset|art|splash|source|lockup|icon|design|files?)|(?:splash\\s+screen|icon|design|brand)\\s+masters?|icon-master|design/\\s*master|Master\\s+SVGs?|masterSvg|masterIconSvg|masterOpaque1024|FromMasterSvg|sources\\.length\\}\\s+masters"
     },
     {
       "id": "master-switch-control",
       "reason": "Hardware/service master kill switch phrasing in remote gateway and dictation tests",
       "pattern": "master\\s+(?:kill\\s+)?switch"
-    },
-    {
-      "id": "github-legacy-branch-fallback",
-      "reason": "Upstream GitHub repository raw URL fallback for legacy 'master' default branches",
-      "pattern": "'master'|/master/"
     }
   ],
   "masterAllowFileLinePatterns": [
     {
+      "id": "github-skill-registry-legacy-branch",
+      "file": "src/main/domains/skill-registry.ts",
+      "reason": "Upstream GitHub repository raw URL fallback for legacy 'master' default branches",
+      "pattern": "\\['main',\\s*'master'\\]"
+    },
+    {
+      "id": "github-skills-legacy-branch-url",
+      "file": "src/main/domains/skills.ts",
+      "reason": "Upstream GitHub repository raw URL fallback for legacy 'master' default branches",
+      "pattern": "raw\\.githubusercontent\\.com/[^\\s'\"]*/master/"
+    },
+    {
+      "id": "github-oauth-test-fixture-token",
+      "file": "src/main/models/onboarding-phase2.test.ts",
+      "reason": "Mock GitHub OAuth long-lived token fixture in onboarding test",
+      "pattern": "gho_long_lived_master_token"
+    },
+    {
       "id": "agents-terminology-policy-doc",
       "file": "AGENTS.md",
-      "reason": "Policy section explicitly documenting forbidden master/servant terminology",
-      "pattern": "master-servant|person-referring `master`|`master`/`servant`/`slave`"
+      "reason": "Policy section explicitly documenting forbidden master-servant terminology and technical allowlist examples",
+      "pattern": "master-servant|subservient|`master`/`servant`/`slave`|for master/servant/device-master/TOFU-master-claiming|person-referring `master`|occurrences of `master`|design `master`|GitHub `'master'`"
     }
   ]
 }

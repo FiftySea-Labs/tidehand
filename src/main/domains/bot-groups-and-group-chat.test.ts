@@ -542,12 +542,21 @@ test('M18 ACL & Remote Gateway: hides empty groups, blocks Confused Deputy & enf
 
 test('resolveGroupUserDisplayName uses real names for members and customized owners without generic role placeholders', () => {
   const defaultOwner = buildPresetPrincipalPolicy('owner', OWNER_PRINCIPAL_ID, 'Owner', 0, 1);
+  const upperPlaceholderOwner = buildPresetPrincipalPolicy('owner', OWNER_PRINCIPAL_ID, 'YOU', 0, 1);
   const namedOwner = buildPresetPrincipalPolicy('owner', OWNER_PRINCIPAL_ID, 'Alex Chen', 0, 2);
+  const longNamedOwner = buildPresetPrincipalPolicy('owner', OWNER_PRINCIPAL_ID, 'A'.repeat(80), 0, 3);
   const member = buildPresetPrincipalPolicy('family', 'member:1', 'Lin', 0, 1);
+  const blankMember = buildPresetPrincipalPolicy('family', 'member:2', '   ', 0, 1);
 
   equal(resolveGroupUserDisplayName(defaultOwner, { kind: 'desktop' }), 'You');
+  equal(resolveGroupUserDisplayName(upperPlaceholderOwner, { kind: 'desktop' }), 'You');
   equal(resolveGroupUserDisplayName(namedOwner, { kind: 'desktop' }), 'Alex Chen');
+  equal(resolveGroupUserDisplayName(longNamedOwner, { kind: 'desktop' }).length, 64);
   equal(resolveGroupUserDisplayName(defaultOwner, { kind: 'desktop', senderDisplayName: 'Sam' }), 'Sam');
+  equal(resolveGroupUserDisplayName(defaultOwner, { kind: 'desktop', senderDisplayName: '   ' }), 'You');
   equal(resolveGroupUserDisplayName(member, { kind: 'remote', senderDisplayName: 'Ignored' }), 'Lin');
+  // Blank-name non-owner must NEVER fall through to spoofed origin.senderDisplayName or 'You'.
+  equal(resolveGroupUserDisplayName(blankMember, { kind: 'desktop', senderDisplayName: 'SpoofedAdmin' }), 'User');
+  equal(resolveGroupUserDisplayName(blankMember, { kind: 'remote' }), 'User');
   equal(resolveGroupUserDisplayName(undefined, { kind: 'desktop' }), 'You');
 });

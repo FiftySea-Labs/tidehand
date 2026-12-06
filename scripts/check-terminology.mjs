@@ -5,9 +5,14 @@
  * Enforces:
  * 1. Zero master-servant / subservient phrasing in Chinese or English across
  *    UI catalogs, prompts, source code, comments, tests, landing page, and docs.
- * 2. Contextual enforcement on `master`: only verified technical usages declared
- *    in `scripts/terminology-allowlist.json` are permitted, and zero-exemption
- *    paths (i18n catalogs, prompts, landing page) never allow unapproved usages.
+ *    English checks tokenize underscores and camelCase boundaries so identifiers
+ *    such as `slave_mode`, `master_slave`, and `botServant` are always caught.
+ * 2. Contextual enforcement on `master`: only verified technical spans declared
+ *    in `scripts/terminology-allowlist.json` are masked out per match; any
+ *    remaining unallowlisted `master` token on the same line fails. Zero-exemption
+ *    paths (`packages/i18n/src/catalogs/` and core LLM prompt/group files) never
+ *    allow any `master` match; landing page copy only permits verified technical
+ *    terms (`master-detail` and brand asset build scripts).
  * 3. Stale allowlist detection in `--all` mode so exemptions stay minimal.
  *
  * Usage:
@@ -27,7 +32,7 @@ const DEFAULT_ALLOWLIST_PATH = join(__dirname, 'terminology-allowlist.json');
 
 // Construct forbidden literals programmatically so self-scans stay unambiguous
 // even if this script is ever moved outside `ruleDefinitionFiles`.
-const UNCONDITIONAL_RULES = [
+const UNCONDITIONAL_ZH_RULES = [
   {
     id: 'zh-subservient-role',
     re: new RegExp(
@@ -48,7 +53,8 @@ const UNCONDITIONAL_RULES = [
         '效' + '忠',
         '侍' + '奉',
         '伺' + '候',
-        '机' + '主(?!人)',
+        // Exclude neutral compounds like 本机主目录 / 随机主题 / 手机主页 / 主机主板
+        '(?<![随])' + '机' + '主(?![人目页题控进备摄屏干路板])',
       ].join('|'),
       'g',
     ),
@@ -60,17 +66,32 @@ const UNCONDITIONAL_RULES = [
     re: new RegExp('(?<![默确])' + '认' + '主', 'g'),
     hint: 'Avoid subservient TOFU binding phrasing; use 绑定管理员 / 首次私聊绑定 instead.',
   },
-  {
-    id: 'en-subservient-role',
-    re: new RegExp(
-      '\\b(?:' + ['ser' + 'vants?', 'sla' + 'ves?', 'min' + 'ions?', 'subser' + 'vient'].join('|') + ')\\b',
-      'gi',
-    ),
-    hint: 'Avoid subservient role terminology; use user, member, or host owner/admin by context.',
-  },
 ];
 
+const EN_SUBSERVIENT_WORD_RE = new RegExp(
+  '^(?:' + ['ser' + 'vants?', 'sla' + 'ves?', 'min' + 'ions?', 'subser' + 'vient'].join('|') + ')$',
+  'i',
+);
+
 const MASTER_TOKEN_RE = new RegExp('\\b[a-z0-9_]*' + 'mas' + 'ter' + '[a-z0-9_]*\\b', 'gi');
+
+function findEnglishSubservientTokens(line) {
+  const normalized = line.replace(/([a-z0-9])([A-Z])/g, '$1 $2').replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2');
+  const words = normalized.split(/[^A-Za-z0-9]+/).filter(Boolean);
+  const hits = [];
+  for (const w of words) {
+    if (EN_SUBSERVIENT_WORD_RE.test(w)) {
+      hits.push(w);
+    }
+  }
+  return hits;
+}
+
+export function resolveAllowlistPath(cwd = DEFAULT_ROOT, explicitPath) {
+  if (explicitPath) return explicitPath;
+  const cwdCandidate = join(cwd, 'scripts', 'terminology-allowlist.json');
+  return existsSync(cwdCandidate) ? cwdCandidate : DEFAULT_ALLOWLIST_PATH;
+}
 
 export function loadAllowlist(allowlistPath = DEFAULT_ALLOWLIST_PATH) {
   const raw = JSON.parse(readFileSync(allowlistPath, 'utf8'));
@@ -82,13 +103,13 @@ export function loadAllowlist(allowlistPath = DEFAULT_ALLOWLIST_PATH) {
     masterAllowLinePatterns: (raw.masterAllowLinePatterns ?? []).map((entry) => ({
       id: entry.id,
       reason: entry.reason,
-      re: new RegExp(entry.pattern, 'i'),
+      re: new RegExp(entry.pattern, 'gi'),
     })),
     masterAllowFileLinePatterns: (raw.masterAllowFileLinePatterns ?? []).map((entry) => ({
       id: entry.id,
       file: entry.file,
       reason: entry.reason,
-      re: new RegExp(entry.pattern, 'i'),
+      re: new RegExp(entry.pattern, 'gi'),
     })),
   };
 }
@@ -100,7 +121,23 @@ function isZeroExemptionPath(relPath, allowlist) {
 }
 
 /**
- * Scans a single file's UTF-8 content and appends violations.
+ * Masks only the matched allowlist spans (never the whole line) so a valid
+ * technical term on the same line cannot smuggle an unallowlisted `master` token.
+ */
+function maskAllowlistedSpans(line, patterns, matchedAllowIds) {
+  let masked = line;
+  for (const entry of patterns) {
+    entry.re.lastIndex = 0;
+    if (!entry.re.test(masked)) continue;
+    matchedAllowIds?.add(entry.id);
+    entry.re.lastIndex = 0;
+    masked = masked.replace(entry.re, (m) => ' '.repeat(m.length));
+  }
+  return masked;
+}
+
+/**
+ * Scans a single file's UTF-8 content and returns any terminology violations.
  * Optionally tracks which allowlist rule IDs matched (for stale-rule checks).
  */
 export function scanFileContent(relPath, content, allowlist, { matchedAllowIds = null } = {}) {
@@ -116,30 +153,18 @@ export function scanFileContent(relPath, content, allowlist, { matchedAllowIds =
 
   const violations = [];
   const zeroExemption = isZeroExemptionPath(normalizedPath, allowlist);
+  const fileLineRules = allowlist.masterAllowFileLinePatterns.filter((entry) => entry.file === normalizedPath);
   const lines = content.split(/\r?\n/);
 
   for (let idx = 0; idx < lines.length; idx += 1) {
     const line = lines[idx];
     const lineNumber = idx + 1;
 
-    // 1. Unconditional banned terms (zero exceptions outside rule definition files)
-    for (const rule of UNCONDITIONAL_RULES) {
+    // 1. Unconditional banned Chinese terms (zero exceptions outside rule definition files)
+    for (const rule of UNCONDITIONAL_ZH_RULES) {
       rule.re.lastIndex = 0;
       const matches = line.match(rule.re);
       if (!matches) continue;
-      // Allow policy doc in AGENTS.md when explicitly naming forbidden English terms
-      const policyAllowed =
-        rule.id === 'en-subservient-role' &&
-        !zeroExemption &&
-        allowlist.masterAllowFileLinePatterns.some((entry) => {
-          if (entry.file === normalizedPath && entry.re.test(line)) {
-            matchedAllowIds?.add(entry.id);
-            return true;
-          }
-          return false;
-        });
-      if (policyAllowed) continue;
-
       violations.push({
         ruleId: rule.id,
         file: normalizedPath,
@@ -150,37 +175,38 @@ export function scanFileContent(relPath, content, allowlist, { matchedAllowIds =
       });
     }
 
-    // 2. Contextual `master` token check
-    MASTER_TOKEN_RE.lastIndex = 0;
-    const masterMatches = line.match(MASTER_TOKEN_RE);
-    if (!masterMatches) continue;
-
-    let allowed = false;
-    if (!zeroExemption) {
-      for (const entry of allowlist.masterAllowFileLinePatterns) {
-        if (entry.file === normalizedPath && entry.re.test(line)) {
-          matchedAllowIds?.add(entry.id);
-          allowed = true;
-          break;
-        }
-      }
-      if (!allowed) {
-        for (const entry of allowlist.masterAllowLinePatterns) {
-          if (entry.re.test(line)) {
-            matchedAllowIds?.add(entry.id);
-            allowed = true;
-            break;
-          }
-        }
-      }
+    // 2. English subservient words (tokenizing underscores and camelCase)
+    const maskedForPolicy = zeroExemption ? line : maskAllowlistedSpans(line, fileLineRules, matchedAllowIds);
+    const enHits = findEnglishSubservientTokens(maskedForPolicy);
+    if (enHits.length > 0) {
+      violations.push({
+        ruleId: 'en-subservient-role',
+        file: normalizedPath,
+        line: lineNumber,
+        matched: [...new Set(enHits)].join(', '),
+        snippet: line.trim().slice(0, 140),
+        hint: 'Avoid subservient role terminology; use user, member, or host owner/admin by context.',
+      });
     }
 
-    if (!allowed) {
+    // 3. Contextual `master` check (per-span masking prevents same-line smuggling)
+    MASTER_TOKEN_RE.lastIndex = 0;
+    if (!MASTER_TOKEN_RE.test(line)) continue;
+
+    let remainder = line;
+    if (!zeroExemption) {
+      remainder = maskAllowlistedSpans(remainder, fileLineRules, matchedAllowIds);
+      remainder = maskAllowlistedSpans(remainder, allowlist.masterAllowLinePatterns, matchedAllowIds);
+    }
+
+    MASTER_TOKEN_RE.lastIndex = 0;
+    const unallowedMasterMatches = remainder.match(MASTER_TOKEN_RE);
+    if (unallowedMasterMatches) {
       violations.push({
         ruleId: 'en-master-context',
         file: normalizedPath,
         line: lineNumber,
-        matched: [...new Set(masterMatches)].join(', '),
+        matched: [...new Set(unallowedMasterMatches)].join(', '),
         snippet: line.trim().slice(0, 140),
         hint: zeroExemption
           ? 'Zero-exemption UI/prompt path: do not use "master" here; use "user", display name, or neutral wording.'
@@ -194,7 +220,7 @@ export function scanFileContent(relPath, content, allowlist, { matchedAllowIds =
 
 function git(args, { cwd, allowFail = false, buffer = false } = {}) {
   try {
-    return execFileSync('git', args, {
+    return execFileSync('git', ['-c', 'core.quotepath=false', ...args], {
       cwd,
       encoding: buffer ? undefined : 'utf8',
       maxBuffer: 64 * 1024 * 1024,
@@ -211,9 +237,10 @@ export function runTerminologyCheck({
   mode = 'all',
   pushRange = '',
   pushCommit = '',
-  allowlistPath = DEFAULT_ALLOWLIST_PATH,
+  allowlistPath,
 } = {}) {
-  const allowlist = loadAllowlist(allowlistPath);
+  const resolvedAllowlistPath = resolveAllowlistPath(cwd, allowlistPath);
+  const allowlist = loadAllowlist(resolvedAllowlistPath);
   const matchedAllowIds = new Set();
   const violations = [];
   let files = [];
@@ -224,20 +251,20 @@ export function runTerminologyCheck({
   } else if (mode === 'staged') {
     const raw = git(['diff', '--cached', '--name-only', '--diff-filter=ACMR', '-z'], {
       cwd,
-      allowFail: true,
       buffer: true,
     });
     files = raw.toString('utf8').split('\0').filter(Boolean);
   } else if (mode === 'push') {
+    if (!pushRange && !pushCommit) {
+      throw new Error('push mode requires --push-range or --push-commit');
+    }
     const raw = pushRange.includes('..')
       ? git(['diff', '--name-only', '--diff-filter=ACMR', '-z', pushRange], {
           cwd,
-          allowFail: true,
           buffer: true,
         })
       : git(['ls-tree', '-r', '--name-only', '-z', pushCommit || pushRange], {
           cwd,
-          allowFail: true,
           buffer: true,
         });
     files = raw.toString('utf8').split('\0').filter(Boolean);
@@ -252,7 +279,7 @@ export function runTerminologyCheck({
     if (mode === 'staged') {
       buf = git(['show', `:${relPath}`], { cwd, allowFail: true, buffer: true });
     } else if (mode === 'push') {
-      buf = git(['show', `${pushCommit || 'HEAD'}:${relPath}`], { cwd, allowFail: true, buffer: true });
+      buf = git(['show', `${pushCommit || pushRange || 'HEAD'}:${relPath}`], { cwd, allowFail: true, buffer: true });
     } else {
       const abs = join(cwd, relPath);
       if (!existsSync(abs)) continue;
