@@ -1,0 +1,319 @@
+import { renderMentionDisplayText } from '@tidehand/composer-kit';
+import {
+  HostError,
+  type Data,
+  type RewindCommitResult,
+  type RewindPreview,
+  type Runs,
+  type Store,
+} from '../../../shared/host';
+import { OWNER_PRINCIPAL_ID, type RemoteAclStore } from '../../remote/acl';
+import { heading, id, optionalText, text } from '../common';
+import { invalidateCompactions, latestCompaction } from '../context';
+import type { TurnChanges } from '../turn-changes';
+import { isGenericOwnerPlaceholder, sanitizeMemberPromptDisplayName } from '../user-profile';
+import type { Bot, Message, Session } from './types';
+
+export interface ConversationOpsDeps {
+  store: Store;
+  runs: Runs;
+  getBot: (botId: string) => Bot;
+  getActiveBot: (botId: string) => Bot;
+  getSession: (botId: string, sessionId: string, requireActive?: boolean) => Session;
+  sessionMessages: (botId: string, sessionId: string) => Message[];
+  ensureNoActiveRunForSession: (sessionId: string) => void;
+  invalidateSources: (botId: string, sourceIds: string[]) => void;
+  previewMemoryRemoval?: (botId: string, sourceIds: string[]) => { memoryIds: string[]; candidateIds: string[] };
+  turnChanges?: TurnChanges;
+  aclStore?: RemoteAclStore;
+  getUserProfile?: () => { version: number; displayName?: string; text: string };
+}
+
+export function formatConversationExportSlug(title: string): string {
+  return (
+    title
+      .replace(/[^a-zA-Z0-9\u4e00-\u9fa5_-]+/g, '-')
+      .replace(/^-|-$/g, '')
+      .slice(0, 48) || 'conversation'
+  );
+}
+
+export function forkBotConversation(deps: ConversationOpsDeps, input: Data): Session {
+  const { store, getActiveBot, getSession, sessionMessages } = deps;
+  return store.transaction(() => {
+    const botId = text(input.botId, 'botId', 200);
+    const sourceSessionId = text(input.sessionId, 'sessionId', 200);
+    const fromMessageId = text(input.fromMessageId, 'fromMessageId', 200);
+    getActiveBot(botId);
+    const source = getSession(botId, sourceSessionId);
+    const messages = sessionMessages(botId, sourceSessionId);
+    const target = messages.find((msg) => msg.id === fromMessageId);
+    if (!target) throw new HostError('MESSAGE_NOT_FOUND');
+
+    const title = optionalText(input.title, 'title', 120) ?? heading(`${source.title} (Fork)`, 'Forked conversation');
+    const now = Date.now();
+    const slice = messages.filter((msg) => msg.seq <= target.seq);
+    const forkedId = id();
+    const idMap = new Map<string, string>();
+    const seqMap = new Map<number, number>();
+    let completedSeq = 0;
+    let nextSeq = 1;
+
+    for (const msg of slice) {
+      const clonedId = id();
+      idMap.set(msg.id, clonedId);
+      seqMap.set(msg.seq, nextSeq);
+      const mappedReplyTo = msg.replyToMessageId ? idMap.get(msg.replyToMessageId) : undefined;
+      const mappedUserMsg = msg.userMessageId ? idMap.get(msg.userMessageId) : undefined;
+      const nextCompleted = msg.completedSeq !== undefined ? ++completedSeq : undefined;
+      store.put<Message>('messages', {
+        id: clonedId,
+        botId,
+        sessionId: forkedId,
+        seq: nextSeq,
+        role: msg.role,
+        text: msg.text,
+        createdAt: msg.createdAt,
+        ...(nextCompleted !== undefined ? { completedSeq: nextCompleted } : {}),
+        ...(mappedUserMsg ? { userMessageId: mappedUserMsg } : {}),
+        ...(msg.attachments?.length ? { attachments: msg.attachments } : {}),
+        ...(mappedReplyTo ? { replyToMessageId: mappedReplyTo, replyPreview: msg.replyPreview } : {}),
+        ...(msg.uiBlocks?.length ? { uiBlocks: msg.uiBlocks } : {}),
+        ...(msg.kind ? { kind: msg.kind } : {}),
+        ...(msg.compaction
+          ? {
+              compaction: {
+                ...msg.compaction,
+                coveredUntilSeq: seqMap.get(msg.compaction.coveredUntilSeq) ?? nextSeq - 1,
+              },
+            }
+          : {}),
+      });
+      nextSeq++;
+    }
+
+    const priorCompaction = latestCompaction(store, botId, sourceSessionId);
+    if (priorCompaction && priorCompaction.coveredUntilSeq <= target.seq) {
+      const mappedBoundary = seqMap.get(priorCompaction.coveredUntilSeq) ?? 0;
+      if (mappedBoundary > 0) {
+        store.put('session_compactions', {
+          ...priorCompaction,
+          id: id(),
+          sessionId: forkedId,
+          coveredUntilSeq: mappedBoundary,
+          sourceIds: [
+            forkedId,
+            ...priorCompaction.sourceIds.map((ref) => idMap.get(ref)).filter((v): v is string => !!v),
+          ],
+          createdAt: now,
+        });
+      }
+    }
+
+    const forkOrigin =
+      input.origin && typeof input.origin === 'object' && !Array.isArray(input.origin)
+        ? (input.origin as Data)
+        : undefined;
+    const forkOwner =
+      typeof forkOrigin?.principalId === 'string' && forkOrigin.principalId.trim()
+        ? forkOrigin.principalId.trim()
+        : OWNER_PRINCIPAL_ID;
+    return store.put<Session>('bot_sessions', {
+      id: forkedId,
+      version: 1,
+      botId,
+      title,
+      purpose: 'chat',
+      ownerPrincipalId: forkOwner,
+      visibility: 'private',
+      forkedFromSessionId: sourceSessionId,
+      forkedFromMessageId: fromMessageId,
+      archived: false,
+      createdAt: now,
+      updatedAt: now,
+      nextSeq,
+      completedSeq,
+    });
+  });
+}
+
+export function exportBotConversationMarkdown(deps: ConversationOpsDeps, input: Data) {
+  const { runs, getBot, getSession, sessionMessages, getUserProfile, aclStore } = deps;
+  const botId = text(input.botId, 'botId', 200);
+  const sessionId = text(input.sessionId, 'sessionId', 200);
+  const includeSteps = input.includeSteps === true;
+  const bot = getBot(botId);
+  const session = getSession(botId, sessionId);
+  const messages = sessionMessages(botId, sessionId);
+  const lines: string[] = [
+    `# ${session.title}`,
+    '',
+    `- **BOT**: ${bot.name}`,
+    `- **Exported**: ${new Date().toISOString()}`,
+    ...(session.forkedFromSessionId ? [`- **Forked from session**: \`${session.forkedFromSessionId}\``] : []),
+    '',
+    '---',
+    '',
+  ];
+  const callerOrigin =
+    input.origin && typeof input.origin === 'object' ? (input.origin as { principalId?: unknown }) : undefined;
+  const callerPrincipalId =
+    typeof callerOrigin?.principalId === 'string' && callerOrigin.principalId.trim()
+      ? callerOrigin.principalId.trim()
+      : undefined;
+  const isNonOwnerCaller = Boolean(callerPrincipalId && callerPrincipalId !== OWNER_PRINCIPAL_ID);
+  const isOwnerSession = !session.ownerPrincipalId || session.ownerPrincipalId === OWNER_PRINCIPAL_ID;
+  const ownerExportName = isOwnerSession
+    ? isNonOwnerCaller
+      ? 'User'
+      : (() => {
+          const safeName = sanitizeMemberPromptDisplayName(getUserProfile?.()?.displayName);
+          return safeName && !isGenericOwnerPlaceholder(safeName) ? safeName : 'User';
+        })()
+    : sanitizeMemberPromptDisplayName(aclStore?.resolvePolicy(session.ownerPrincipalId).displayName) || 'User';
+
+  for (const msg of messages) {
+    if (msg.kind === 'compaction') {
+      lines.push(
+        `> *Context compacted (${msg.compaction?.beforeTokens ?? 0} → ${msg.compaction?.afterTokens ?? 0} tokens)*`,
+        '',
+      );
+      continue;
+    }
+    const speaker = msg.role === 'user' ? ownerExportName : msg.role === 'assistant' ? bot.name : 'System';
+    lines.push(`## ${speaker} (${new Date(msg.createdAt).toLocaleString()})`, '');
+    if (msg.attachments?.length) {
+      lines.push(`*Attachments*: ${msg.attachments.map((a) => `\`${a.name}\``).join(', ')}`, '');
+    }
+    if (includeSteps && msg.runId) {
+      const run = runs.get(msg.runId);
+      if (run?.reasoning) {
+        lines.push('<details><summary>Reasoning</summary>', '', run.reasoning, '', '</details>', '');
+      }
+      if (run?.steps?.length) {
+        lines.push('**Steps**:', ...run.steps.map((s) => `- [${s.status}] ${s.label}`), '');
+      }
+    }
+    lines.push(renderMentionDisplayText(msg.text), '');
+  }
+
+  return {
+    fileName: `${formatConversationExportSlug(session.title)}.md`,
+    markdown: lines.join('\n'),
+  };
+}
+
+export function previewBotConversationRewind(deps: ConversationOpsDeps, input: Data): RewindPreview {
+  const { getActiveBot, getSession, ensureNoActiveRunForSession, sessionMessages, turnChanges, previewMemoryRemoval } =
+    deps;
+  const botId = text(input.botId, 'botId', 200);
+  const sessionId = text(input.sessionId, 'sessionId', 200);
+  const targetMessageId = text(input.targetMessageId ?? input.messageId, 'targetMessageId', 200);
+  getActiveBot(botId);
+  getSession(botId, sessionId, true);
+  ensureNoActiveRunForSession(sessionId);
+  const messages = sessionMessages(botId, sessionId);
+  const target = messages.find((msg) => msg.id === targetMessageId);
+  if (!target) throw new HostError('MESSAGE_NOT_FOUND');
+  if (target.role !== 'user') throw new HostError('REWIND_TARGET_MUST_BE_USER_MESSAGE');
+
+  const toRemove = messages.filter((msg) => msg.seq >= target.seq);
+  const removedIds = toRemove.map((msg) => msg.id);
+  const removedSet = new Set(removedIds);
+  const filePreview = turnChanges
+    ? turnChanges.previewRewindFiles(botId, sessionId, removedSet)
+    : { affectedChangeSets: [], filesToRevert: [], hasConflicts: false };
+  const memoryPreview = previewMemoryRemoval
+    ? previewMemoryRemoval(botId, removedIds)
+    : { memoryIds: [], candidateIds: [] };
+
+  return {
+    botId,
+    sessionId,
+    targetMessageId: target.id,
+    targetMessageSeq: target.seq,
+    targetMessageText: target.text,
+    removedMessageCount: toRemove.length,
+    removedUserTurns: toRemove.filter((msg) => msg.role === 'user').length,
+    affectedChangeSets: filePreview.affectedChangeSets,
+    filesToRevert: filePreview.filesToRevert,
+    hasConflicts: filePreview.hasConflicts,
+    affectedMemoryIds: memoryPreview.memoryIds,
+    affectedCandidateIds: memoryPreview.candidateIds,
+  } satisfies RewindPreview;
+}
+
+export function commitBotConversationRewind(deps: ConversationOpsDeps, input: Data): RewindCommitResult {
+  const {
+    store,
+    getBot,
+    getActiveBot,
+    getSession,
+    ensureNoActiveRunForSession,
+    sessionMessages,
+    invalidateSources,
+    previewMemoryRemoval,
+    turnChanges,
+  } = deps;
+  const botId = text(input.botId, 'botId', 200);
+  const sessionId = text(input.sessionId, 'sessionId', 200);
+  const targetMessageId = text(input.targetMessageId ?? input.messageId, 'targetMessageId', 200);
+  const restoreFiles = input.restoreFiles !== false;
+  getActiveBot(botId);
+  getSession(botId, sessionId, true);
+  ensureNoActiveRunForSession(sessionId);
+
+  const initialMessages = sessionMessages(botId, sessionId);
+  const target = initialMessages.find((msg) => msg.id === targetMessageId);
+  if (!target) throw new HostError('MESSAGE_NOT_FOUND');
+  if (target.role !== 'user') throw new HostError('REWIND_TARGET_MUST_BE_USER_MESSAGE');
+  const toRemove = initialMessages.filter((msg) => msg.seq >= target.seq);
+  const removedIds = toRemove.map((msg) => msg.id);
+  const removedSet = new Set(removedIds);
+
+  // Revert workspace files first (outside SQLite transaction) with pre-rollback safety snapshot.
+  const fileOutcome =
+    restoreFiles && turnChanges
+      ? turnChanges.revertForRewind(botId, sessionId, removedSet)
+      : { revertedChangeSetCount: 0, revertedFileCount: 0, preRollbackSnapshotId: undefined };
+
+  return store.transaction(() => {
+    ensureNoActiveRunForSession(sessionId);
+    const session = getSession(botId, sessionId, true);
+    const currentMessages = sessionMessages(botId, sessionId);
+    const currentRemove = currentMessages.filter((msg) => msg.seq >= target.seq);
+    const currentIds = currentRemove.map((msg) => msg.id);
+    const currentSet = new Set(currentIds);
+    const memPreview = previewMemoryRemoval
+      ? previewMemoryRemoval(botId, currentIds)
+      : { memoryIds: [], candidateIds: [] };
+
+    invalidateSources(botId, currentIds);
+    invalidateCompactions(store, botId, currentIds);
+    turnChanges?.removeForMessages(botId, sessionId, currentSet);
+    for (const msg of currentRemove) store.remove('messages', msg.id);
+
+    const remaining = currentMessages.filter((msg) => msg.seq < target.seq);
+    const maxSeq = remaining.at(-1)?.seq ?? 0;
+    const maxCompleted = remaining.reduce((max, msg) => Math.max(max, msg.completedSeq ?? 0), 0);
+    store.put<Session>('bot_sessions', {
+      ...session,
+      nextSeq: maxSeq + 1,
+      completedSeq: maxCompleted,
+      updatedAt: Date.now(),
+    });
+    const bot = getBot(botId);
+    store.put<Bot>('bots', { ...bot, historyEpoch: bot.historyEpoch + 1, updatedAt: Date.now() });
+
+    return {
+      sessionId,
+      targetMessageId: target.id,
+      targetMessageText: target.text,
+      removedMessageCount: currentRemove.length,
+      revertedChangeSetCount: fileOutcome.revertedChangeSetCount,
+      revertedFileCount: fileOutcome.revertedFileCount,
+      invalidatedMemoryCount: memPreview.memoryIds.length,
+      ...(fileOutcome.preRollbackSnapshotId ? { preRollbackSnapshotId: fileOutcome.preRollbackSnapshotId } : {}),
+    } satisfies RewindCommitResult;
+  });
+}

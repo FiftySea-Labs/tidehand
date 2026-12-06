@@ -1,0 +1,688 @@
+import { existsSync } from 'node:fs';
+import { renderMentionDisplayText } from '@tidehand/composer-kit';
+import type { ProactiveFeedbackUiBlock } from '@tidehand/remote-protocol';
+import type { Item, PreparedRun, PromptPart, Run, Store } from '../../../shared/host';
+import { evaluateRunCapabilities, type RunCapabilityProbes } from '../../capabilities/evaluate-run';
+import { assembleBotSystemContext, formatCapabilityTurnDelta } from '../../context/assemblers';
+import { toPromptMemories, type MemorySnapshot } from '../../context/memory-helpers';
+import { appendSystemBlocks, promptBlock, renderSystemSegments } from '../../context/segments';
+import { prependTurnContext, renderTurnContextBlock, type TurnContextSection } from '../../context/turn-context';
+import { canAccessBotMemory, isOwnerPolicy, resolveRunPrincipalId, type RemoteAclStore } from '../../remote/acl';
+import { consumeRunDeliverableAttachments } from '../attach-file-tool';
+import type { Attachments } from '../attachments';
+import { ensureDefaultBotWorkspace, isDefaultBotWorkspace } from '../bot-workspace';
+import { digest, text } from '../common';
+import {
+  estimateTokens,
+  latestCompaction,
+  readWorkspaceInstructions,
+  resolveContextWindow,
+  selectHistoryWithinBudget,
+} from '../context';
+import {
+  clearEphemeralRunClientContext,
+  formatMobileTurnContextLines,
+  getEphemeralRunClientContext,
+} from '../device-location-tool';
+import { recordGuardBaseline } from '../flow-guard';
+import { localDateString } from '../memory-model';
+import {
+  computeMemoryTurnDelta,
+  fitMemoriesToWindow,
+  getOrFreezeSessionMemorySnapshot,
+  renderFrozenMemoryBlock,
+  touchMemorySnapshotDelta,
+} from '../memory-prompt';
+import { formatWorkspaceRosterPrompt } from '../object-calls';
+import { BOT_SCHEDULE_RICH_OUTPUT_PROMPT } from '../rich-output-prompt';
+import { consumeRunGuardrailNotices } from '../run-guardrails';
+import { formatUserProfilePromptText, sanitizeMemberPromptDisplayName } from '../user-profile';
+import type { createBotAutoCompactor } from './auto-compaction';
+import type { createScheduleDigestStore } from './schedule-digests';
+import {
+  formatRuntimeEnvironmentContext,
+  type Bot,
+  type Message,
+  type Session,
+  type SessionSyncWatermark,
+} from './types';
+
+export interface BotRunLifecycleDeps {
+  store: Store;
+  memory: (botId: string) => MemorySnapshot;
+  attachments?: Attachments;
+  getActiveBot: (botId: string) => Bot;
+  getSession: (botId: string, sessionId: string, requireActive?: boolean) => Session;
+  sessionMessages: (botId: string, sessionId: string) => Message[];
+  writeMessage: (session: Session, role: Message['role'], body: string, fields?: Partial<Message>) => Message;
+  autoCompactor: ReturnType<typeof createBotAutoCompactor>;
+  scheduleDigests: ReturnType<typeof createScheduleDigestStore>;
+  dataRoot?: string;
+  aclStore?: RemoteAclStore;
+  getUserProfile?: () => { version: number; displayName?: string; text: string };
+  onTurnSettled?: (botId: string, sessionId: string) => void;
+  onProactiveSettle?: (run: Run) => {
+    suppressChatMessage?: boolean;
+    deferredToBriefing?: boolean;
+    feedbackBlock?: ProactiveFeedbackUiBlock;
+    urgent?: boolean;
+  };
+  getCapabilityProbes?: () => RunCapabilityProbes | undefined;
+}
+
+export function createBotRunLifecycle(deps: BotRunLifecycleDeps) {
+  const {
+    store,
+    memory,
+    attachments,
+    getActiveBot,
+    getSession,
+    sessionMessages,
+    writeMessage,
+    autoCompactor,
+    scheduleDigests,
+    dataRoot,
+    aclStore,
+    getUserProfile,
+    onTurnSettled,
+    onProactiveSettle,
+    getCapabilityProbes,
+  } = deps;
+
+  async function prepare(run: Run): Promise<PreparedRun> {
+    let bot = getActiveBot(run.request.executor.id);
+    const session = getSession(bot.id, text(run.request.target.sessionId, 'sessionId', 200), true);
+    if (await autoCompactor.awaitInFlight(session.id)) {
+      bot = getActiveBot(run.request.executor.id);
+    }
+    const input = run.request.input ?? {};
+    const instruction = input.text ?? input.instruction ?? input.request;
+    let current =
+      typeof instruction === 'string'
+        ? renderMentionDisplayText(text(instruction, 'instruction'))
+        : JSON.stringify(input);
+    if (typeof input.replyPreview === 'string' && input.replyPreview.trim()) {
+      current = `Replying to earlier message: "${renderMentionDisplayText(input.replyPreview.trim())}"\n\n${current}`;
+    }
+
+    const isSchedule = run.request.trigger === 'schedule' || run.request.trigger === 'schedule_trial';
+    const historyScope = input.historyScope;
+
+    // Pre-turn budget guard: compact earlier turns before sending if current input would exceed the threshold.
+    if (run.request.trigger === 'bot_message' && historyScope !== 'none') {
+      const preMessages = sessionMessages(bot.id, session.id);
+      const preOwn = preMessages.find((message) => message.id === input.messageId);
+      const incomingTokens = estimateTokens(current);
+      await autoCompactor.runAutoCompactAsync(bot.id, session.id, {
+        incomingInputTokens: incomingTokens,
+        excludeFromSeq: preOwn?.seq,
+        selectionOverride: run.request.modelOverride,
+      });
+      bot = getActiveBot(run.request.executor.id);
+    }
+
+    const remembered = memory(bot.id);
+    const messages = sessionMessages(bot.id, session.id);
+    const ownMessage = messages.find((message) => message.id === input.messageId);
+    const attemptTime = run.createdAt;
+    const maxMessages =
+      historyScope === 'none'
+        ? 0
+        : typeof historyScope === 'number'
+          ? Math.max(0, Math.min(80, Math.trunc(historyScope)))
+          : undefined;
+
+    const byId = new Map(messages.map((message) => [message.id, message]));
+    const answered = new Set(messages.flatMap((message) => (message.userMessageId ? [message.userMessageId] : [])));
+    const prior = messages.filter((message) => {
+      if (message.role === 'system') return false;
+      const authorMessage = message.userMessageId ? byId.get(message.userMessageId) : undefined;
+      const position = authorMessage ?? message;
+      if (ownMessage && position.seq >= ownMessage.seq) return false;
+      if (!ownMessage && position.createdAt > attemptTime) return false;
+      return message.role === 'assistant' || answered.has(message.id);
+    });
+
+    const openItem =
+      isSchedule && typeof run.request.origin?.scheduleId === 'string'
+        ? store.get<Item & { text: string }>('schedule_open_items', session.id + ':' + run.request.origin.scheduleId)
+        : undefined;
+
+    // Self-heal if this BOT's default managed workspace folder was removed externally.
+    if (
+      bot.workspacePath &&
+      dataRoot &&
+      !existsSync(bot.workspacePath) &&
+      isDefaultBotWorkspace(dataRoot, bot.id, bot.workspacePath)
+    ) {
+      ensureDefaultBotWorkspace(dataRoot, bot.id);
+    }
+
+    const workspaceDoc = readWorkspaceInstructions(bot.workspacePath);
+    const callerPolicy = aclStore?.resolvePolicy(resolveRunPrincipalId(run));
+    const memoryAllowed = !callerPolicy || canAccessBotMemory(callerPolicy, bot.id);
+    const isNonOwnerChannel = run.request.origin?.kind === 'channel' && run.request.origin?.isOwner !== true;
+    const nonOwnerRun = Boolean((callerPolicy && !isOwnerPolicy(callerPolicy)) || isNonOwnerChannel);
+    const isGroupChannel = run.request.origin?.kind === 'channel' && run.request.origin?.chatType === 'group';
+    const isNativeGroupChat = run.request.origin?.isGroupChat === true || Boolean(run.request.target.groupChatId);
+    const isOwnerInteractive1on1 = !nonOwnerRun && !isGroupChannel && !isNativeGroupChat;
+    const profileAllowed = isOwnerInteractive1on1 && run.request.trigger !== 'follow_up';
+    const userProfile = profileAllowed ? getUserProfile?.() : undefined;
+    const activeSelection = run.request.modelOverride ?? bot.selection;
+    const windowTokens = resolveContextWindow(store, activeSelection);
+    const compaction = historyScope === 'none' ? undefined : latestCompaction(store, bot.id, session.id);
+    const sessionMode =
+      isSchedule || run.request.trigger === 'follow_up' || run.request.trigger === 'proactive'
+        ? 'new_ephemeral'
+        : 'resume_owned';
+    const localToday = localDateString(attemptTime);
+    const essentialPool = memoryAllowed
+      ? toPromptMemories(
+          bot.id,
+          remembered.essentialItems ?? remembered.items.filter((item) => item.tier !== 'searchable'),
+          attemptTime,
+        )
+      : [];
+    const searchableCount = remembered.searchableCount ?? 0;
+
+    const compactionKey = compaction?.id ?? 'root';
+    // Prefix-cache-friendly memory injection: freeze the segment's initial essential memories,
+    // global user profile, and local date in `memory_session_snapshots` for `resume_owned` sessions
+    // (strictly scoped by permission bits so non-owner shared-session turns never poison owner snapshots).
+    const frozenResult =
+      sessionMode === 'resume_owned' && (memoryAllowed || profileAllowed)
+        ? getOrFreezeSessionMemorySnapshot({
+            store,
+            scopeKind: 'bot_chat',
+            botId: bot.id,
+            sessionId: session.id,
+            compactionKey,
+            memoryEpoch: remembered.epoch,
+            activeEssentials: essentialPool,
+            searchableCount,
+            windowTokens,
+            memoryAllowed,
+            profileAllowed,
+            userProfile,
+            nowMs: attemptTime,
+          })
+        : undefined;
+
+    const ephemeralFit =
+      sessionMode === 'new_ephemeral' && memoryAllowed
+        ? fitMemoriesToWindow(essentialPool, windowTokens, localToday)
+        : undefined;
+    const frozenMemoryBlock =
+      sessionMode === 'resume_owned'
+        ? (frozenResult?.snapshot.renderedBlock ?? '')
+        : ephemeralFit
+          ? renderFrozenMemoryBlock(ephemeralFit.selected, searchableCount, ephemeralFit.omittedCount)
+          : '';
+    const frozenProfileText = profileAllowed
+      ? sessionMode === 'resume_owned'
+        ? frozenResult?.snapshot.renderedProfile
+        : formatUserProfilePromptText(userProfile)
+      : undefined;
+    const participantDisplayName =
+      !profileAllowed &&
+      callerPolicy &&
+      !isOwnerPolicy(callerPolicy) &&
+      !isGroupChannel &&
+      !isNativeGroupChat &&
+      run.request.trigger !== 'follow_up'
+        ? sanitizeMemberPromptDisplayName(callerPolicy.displayName)
+        : undefined;
+    const selectedMemoryIds =
+      sessionMode === 'resume_owned'
+        ? (frozenResult?.snapshot.frozenItems.map((item) => item.id) ?? [])
+        : (ephemeralFit?.selected.map((item) => item.id) ?? []);
+
+    const handoffSystem = ['You are ' + bot.name + '.', bot.role].join('\n');
+    const readGrants = nonOwnerRun
+      ? []
+      : store
+          .list<
+            Item & {
+              executor?: { kind?: string; id?: string };
+              toolName?: string;
+              resourcePath?: string;
+              revoked?: boolean;
+              expiresAt?: number;
+            }
+          >('grants')
+          .filter(
+            (grant) =>
+              !grant.revoked &&
+              (!grant.expiresAt || grant.expiresAt > attemptTime) &&
+              grant.executor?.kind === 'bot' &&
+              grant.executor?.id === bot.id &&
+              grant.toolName === 'read_file' &&
+              typeof grant.resourcePath === 'string' &&
+              grant.resourcePath.length > 0,
+          );
+    const uniqueReadGrantDirs =
+      readGrants.length > 0 ? [...new Set(readGrants.map((grant) => grant.resourcePath!))] : [];
+
+    const capabilitySnapshot = evaluateRunCapabilities({
+      store,
+      run,
+      principalPolicy: callerPolicy,
+      planMode: session.planMode === true,
+      probes: {
+        dataRoot,
+        ...(getCapabilityProbes?.() ?? {}),
+      },
+    });
+    const runtimeEnvLines =
+      run.request.trigger !== 'follow_up'
+        ? formatRuntimeEnvironmentContext(run, attemptTime, frozenResult?.snapshot.frozenDate)
+        : [];
+    const workspaceRoster =
+      run.request.trigger !== 'follow_up'
+        ? formatWorkspaceRosterPrompt(store, bot.id, callerPolicy)
+        : { fingerprint: 'follow_up' };
+    const handoffNotes = messages.filter((message) => message.kind === 'handoff' && message.text.trim()).slice(-2);
+    const watermark = session.syncWatermark;
+    const recentDelegations =
+      historyScope === 'none'
+        ? []
+        : messages
+            .filter(
+              (message) =>
+                message.kind === 'delegation_result' &&
+                message.delegation &&
+                message.createdAt <= attemptTime &&
+                (!compaction || message.seq > compaction.coveredUntilSeq),
+            )
+            .slice(-5);
+    const recentDelegationLines =
+      recentDelegations.length > 0 && !(sessionMode === 'resume_owned' && watermark)
+        ? recentDelegations.map((message) => {
+            const d = message.delegation!;
+            const outcome = d.resultExcerpt || d.error || d.requestSummary;
+            return `- ${d.targetBotName} (${d.status}): ${outcome.slice(0, 800)}`;
+          })
+        : [];
+
+    const assembledSystem = assembleBotSystemContext({
+      botName: bot.name,
+      botRole: bot.role,
+      trigger: run.request.trigger,
+      planMode: session.planMode === true,
+      snapshot: capabilitySnapshot,
+      workspacePath: bot.workspacePath,
+      authorizedReadDirs: uniqueReadGrantDirs,
+      workspaceDoc,
+      runtimeEnvLines,
+      workspaceRosterText: workspaceRoster.text,
+      openItemText: openItem?.text,
+      handoffNotes: handoffNotes.map((message) => message.text),
+      scheduleRichOutputPrompt: isSchedule ? BOT_SCHEDULE_RICH_OUTPUT_PROMPT : undefined,
+      userProfileText: frozenProfileText,
+      participantDisplayName,
+      frozenMemoryBlock: memoryAllowed ? frozenMemoryBlock : undefined,
+      memoryAllowed,
+      searchableMemoryCount: searchableCount,
+    });
+    let systemSegments = assembledSystem.segments;
+
+    const turnContextSections: TurnContextSection[] = [];
+    if (recentDelegationLines.length > 0) {
+      turnContextSections.push({
+        kind: 'delegations',
+        lines: ['Recent background delegation results in this conversation:', ...recentDelegationLines],
+      });
+    }
+    if (sessionMode === 'resume_owned' && watermark) {
+      const sameCompactionSegment = (watermark.compactionId ?? 'root') === compactionKey;
+      if (frozenResult && sameCompactionSegment) {
+        const memDelta = computeMemoryTurnDelta({
+          store,
+          botId: bot.id,
+          snapshot: frozenResult.snapshot,
+          watermarkEpoch: watermark.memoryEpoch,
+          watermarkDate: watermark.memoryDate ?? frozenResult.snapshot.frozenDate,
+          currentEpoch: remembered.epoch,
+          localToday,
+          liveActiveEssentials: essentialPool,
+          liveSearchableCount: searchableCount,
+          memoryAllowed,
+          profileAllowed,
+          watermarkProfileVersion: watermark.profileVersion,
+          userProfile,
+        });
+        if (memDelta.lines.length > 0) {
+          turnContextSections.push({ kind: 'memory_delta', lines: memDelta.lines });
+        }
+        // Always refresh `lastUsedAt` on every resumed turn (even with 0 deltas) so active sessions
+        // never falsely trigger idle TTL refreeze while KV cache is still warm.
+        touchMemorySnapshotDelta(store, frozenResult.snapshot, memDelta.deltaCount, attemptTime);
+      }
+      if (workspaceRoster.fingerprint !== watermark.rosterFingerprint && workspaceRoster.text) {
+        turnContextSections.push({ kind: 'roster_delta', lines: [workspaceRoster.text.slice(0, 1000)] });
+      }
+      const capDelta = formatCapabilityTurnDelta(capabilitySnapshot, watermark.capabilityFingerprint);
+      if (capDelta) {
+        turnContextSections.push({ kind: 'capability_delta', lines: [capDelta] });
+      }
+      const newDelegations = recentDelegations.filter((m) => m.seq > (watermark.lastDelegationSeq ?? 0));
+      if (newDelegations.length > 0) {
+        turnContextSections.push({
+          kind: 'delegations',
+          lines: [
+            'New background task results:',
+            ...newDelegations.map((message) => {
+              const d = message.delegation!;
+              const outcome = d.resultExcerpt || d.error || d.requestSummary;
+              return `- ${d.targetBotName} (${d.status}): ${outcome.slice(0, 600)}`;
+            }),
+          ],
+        });
+      }
+    }
+    const unreadDigests =
+      isOwnerInteractive1on1 && session.purpose === 'chat' && run.request.trigger === 'bot_message'
+        ? scheduleDigests.listUnreadScheduleDigests(bot.id)
+        : [];
+    if (unreadDigests.length > 0) {
+      turnContextSections.push({
+        kind: 'schedule_digests',
+        lines: [
+          'Recent standalone schedule updates since your last turn:',
+          ...unreadDigests.map((row) => `- [${row.title}] ${row.summary.slice(0, 600)}`),
+        ],
+      });
+    }
+    const mobileClientContext = getEphemeralRunClientContext(run.id);
+    if (mobileClientContext) {
+      turnContextSections.push({ kind: 'mobile_context', lines: formatMobileTurnContextLines(mobileClientContext) });
+    }
+    current = prependTurnContext(current, renderTurnContextBlock(turnContextSections));
+
+    const attachmentIds = run.request.inputRefs ?? ownMessage?.attachments?.map((a) => a.id) ?? [];
+    const sessionAttachmentIds: string[] = [...attachmentIds];
+    const seenSessionAttIds = new Set(sessionAttachmentIds);
+    for (let i = messages.length - 1; i >= 0 && sessionAttachmentIds.length < 24; i--) {
+      const msgAtts = messages[i]?.attachments;
+      if (!msgAtts?.length) continue;
+      for (const att of msgAtts) {
+        if (att?.id && !seenSessionAttIds.has(att.id)) {
+          seenSessionAttIds.add(att.id);
+          sessionAttachmentIds.push(att.id);
+          if (sessionAttachmentIds.length >= 24) break;
+        }
+      }
+    }
+    const resolvedAttachments = attachments
+      ? attachments.resolveForPrompt(bot.id, attachmentIds)
+      : { parts: [] as PromptPart[], hasImages: false, textSummary: '' };
+    const runReadFilePaths = attachments ? attachments.resolveFilePaths(bot.id, sessionAttachmentIds) : [];
+    const currentAttachmentIdSet = new Set(attachmentIds);
+    const priorSessionAttachmentIds = sessionAttachmentIds.filter((attId) => !currentAttachmentIdSet.has(attId));
+    const priorSessionViews =
+      attachments && priorSessionAttachmentIds.length
+        ? attachments.resolveSessionAttachmentViews(bot.id, priorSessionAttachmentIds.slice(0, 12))
+        : [];
+    if (priorSessionViews.length > 0) {
+      const priorLines = priorSessionViews.map((item) => {
+        const isZip = item.name.toLowerCase().endsWith('.zip') || item.mimeType === 'application/zip';
+        return isZip
+          ? `- ${item.name} (${item.mimeType}, ${item.bytes} bytes, read-only path: ${item.path} — accessible in run_shell e.g. unzip into workspace, or pass to create_skill({ sourcePath }) for skill packages)`
+          : `- ${item.name} (${item.mimeType}, ${item.bytes} bytes, read-only path: ${item.path})`;
+      });
+      current = `${current}\n\nEarlier attachments in this session (read-only paths):\n${priorLines.join('\n')}`;
+    }
+    if (resolvedAttachments.textSummary) {
+      current = `${current}\n\n${resolvedAttachments.textSummary}`;
+    }
+    const currentParts: PromptPart[] | undefined = resolvedAttachments.parts.length
+      ? [{ type: 'text', text: current }, ...resolvedAttachments.parts]
+      : undefined;
+
+    const fixedTokens = estimateTokens(renderSystemSegments(systemSegments)) + estimateTokens(current);
+    const selectedHistory = selectHistoryWithinBudget(prior, compaction, windowTokens, fixedTokens, maxMessages);
+    if (selectedHistory.summary) {
+      systemSegments = appendSystemBlocks(systemSegments, 'context', [
+        promptBlock('bot:compaction_summary', 'compaction_summary', selectedHistory.summary),
+      ]);
+    }
+
+    const coalescedHistory: Array<{ role: 'user' | 'assistant'; content: string }> = [];
+    for (const message of selectedHistory.history) {
+      const role = message.role as 'user' | 'assistant';
+      const content = renderMentionDisplayText(message.text);
+      const prev = coalescedHistory[coalescedHistory.length - 1];
+      if (prev && prev.role === role) {
+        prev.content = `${prev.content}\n\n${content}`;
+      } else {
+        coalescedHistory.push({ role, content });
+      }
+    }
+
+    const syncSnapshot: SessionSyncWatermark = {
+      memoryEpoch: memoryAllowed ? remembered.epoch : watermark?.memoryEpoch,
+      memoryDate: memoryAllowed ? localToday : watermark?.memoryDate,
+      compactionId: compactionKey,
+      rosterFingerprint: workspaceRoster.fingerprint,
+      profileVersion: profileAllowed ? (userProfile?.version ?? 0) : watermark?.profileVersion,
+      lastDelegationSeq: recentDelegations.at(-1)?.seq ?? watermark?.lastDelegationSeq ?? 0,
+      capabilityFingerprint: capabilitySnapshot.fingerprint,
+    };
+
+    return {
+      messages: [
+        { role: 'system', content: renderSystemSegments(systemSegments) },
+        ...coalescedHistory,
+        { role: 'user', content: current, ...(currentParts ? { parts: currentParts } : {}) },
+      ],
+      systemSegments,
+      selection: activeSelection,
+      sessionMode,
+      sessionRef: session.id,
+      contextFingerprint: digest({
+        botId: bot.id,
+        version: bot.version,
+        history: bot.historyEpoch,
+        compaction: compaction?.id,
+        planMode: session.planMode === true,
+      }),
+      metadata: {
+        botId: bot.id,
+        botVersion: bot.version,
+        historyEpoch: bot.historyEpoch,
+        sessionId: session.id,
+        handoffSystem,
+        userMessageId: ownMessage?.id,
+        historyIds: selectedHistory.history.map((message) => message.id),
+        memoryIds: selectedMemoryIds,
+        memoryEpoch: remembered.epoch,
+        syncSnapshot,
+        ...(unreadDigests.length > 0 ? { consumedDigestIds: unreadDigests.map((row) => row.id) } : {}),
+        ...(session.planMode === true ? { planMode: true } : {}),
+        ...(bot.workspacePath ? { workspacePath: bot.workspacePath } : {}),
+        permissionPolicy: bot.permissionPolicy ?? 'workspace_auto',
+        allowShell: bot.allowShell !== false,
+        computerUseEnabled: capabilitySnapshot.byId.computer_use?.ready === true,
+        capabilityFingerprint: capabilitySnapshot.fingerprint,
+        ...(nonOwnerRun ? { nonOwner: true } : {}),
+        ...(dataRoot ? { dataRoot } : {}),
+        // Web search is a foundational default-on capability for normal BOT runs
+        // and disabled only for non-interactive follow-up evaluations.
+        ...(run.request.trigger !== 'follow_up' ? { allowWebSearch: true } : {}),
+        ...(run.request.trigger === 'bot_message' && activeSelection?.kind === 'direct'
+          ? { explicitModelSwitch: true }
+          : {}),
+        ...(resolvedAttachments.hasImages ? { hasImages: true } : {}),
+        ...(runReadFilePaths.length ? { runReadFilePaths } : {}),
+        ...(compaction ? { compactionId: compaction.id } : {}),
+      },
+    };
+  }
+
+  function settle(run: Run, prepared: PreparedRun | undefined) {
+    clearEphemeralRunClientContext(run.id);
+    const guardrailNotices = consumeRunGuardrailNotices(store, run.id);
+    const hasGuardrailNotice = Boolean(guardrailNotices.unattendedBlocked || guardrailNotices.browserAuthRequired);
+    const noUpdateStage = store.get<Item & { reason?: string; nextDigest?: string }>('flow_no_update_stage', run.id);
+    if (noUpdateStage) {
+      store.remove('flow_no_update_stage', run.id);
+    }
+    if (hasGuardrailNotice) {
+      store.put<Run>('runs', {
+        ...run,
+        result: {
+          ...(run.result ?? {}),
+          ...(guardrailNotices.unattendedBlocked ? { unattendedBlocked: guardrailNotices.unattendedBlocked } : {}),
+          ...(guardrailNotices.browserAuthRequired
+            ? { browserAuthRequired: guardrailNotices.browserAuthRequired }
+            : {}),
+        },
+      });
+    } else if (
+      noUpdateStage &&
+      (run.request.trigger === 'schedule' ||
+        run.request.trigger === 'proactive' ||
+        run.request.origin?.kind === 'webhook') &&
+      run.status === 'succeeded'
+    ) {
+      run = store.put<Run>('runs', {
+        ...run,
+        result: {
+          ...(run.result ?? {}),
+          noUpdate: true,
+          ...(noUpdateStage.reason ? { noUpdateReason: noUpdateStage.reason } : {}),
+          ...(noUpdateStage.nextDigest ? { nextDigest: noUpdateStage.nextDigest } : {}),
+        },
+      });
+      onProactiveSettle?.(run);
+      return;
+    }
+
+    const proactiveOutcome = onProactiveSettle?.(run);
+    if (!hasGuardrailNotice && proactiveOutcome?.suppressChatMessage) {
+      store.put<Run>('runs', {
+        ...run,
+        result: {
+          ...(run.result ?? {}),
+          ...(proactiveOutcome.deferredToBriefing ? { deferredToBriefing: true } : { noUpdate: true }),
+        },
+      });
+      return;
+    }
+    if (proactiveOutcome?.feedbackBlock || proactiveOutcome?.urgent) {
+      run = store.put<Run>('runs', {
+        ...run,
+        ...(proactiveOutcome.feedbackBlock
+          ? { uiBlocks: [...(run.uiBlocks ?? []), proactiveOutcome.feedbackBlock] }
+          : {}),
+        result: {
+          ...(run.result ?? {}),
+          proactiveEmitted: true,
+          ...(proactiveOutcome.urgent ? { proactiveUrgent: true } : {}),
+        },
+      });
+    }
+    // Update BOT schedule zero-token pre-run guard baseline on successful completion.
+    if (
+      run.request.trigger === 'schedule' &&
+      run.status === 'succeeded' &&
+      typeof run.request.origin?.scheduleId === 'string' &&
+      typeof run.request.origin?.preRunGuardFingerprint === 'string'
+    ) {
+      recordGuardBaseline(
+        store,
+        `schedule:${run.request.origin.scheduleId}`,
+        run.request.origin.preRunGuardFingerprint,
+      );
+    }
+    const sessionId = run.request.target.sessionId;
+    const session = sessionId ? store.get<Session>('bot_sessions', sessionId) : undefined;
+    const stagedAttachments = consumeRunDeliverableAttachments(store, run.id);
+    if (
+      !session ||
+      session.botId !== run.request.executor.id ||
+      (!run.text && !run.uiBlocks?.length && !stagedAttachments.length) ||
+      store.get('messages', 'run:' + run.id)
+    )
+      return;
+    const messageId = prepared?.metadata?.userMessageId ?? run.request.input?.messageId;
+    const isDelegationWakeup = run.request.origin?.delegationWakeup === true;
+    const isWaitWake = run.request.origin?.kind === 'wait_wake';
+    const completed =
+      run.request.trigger === 'bot_message' &&
+      run.status === 'succeeded' &&
+      (typeof messageId === 'string' || isDelegationWakeup || isWaitWake);
+    const shouldMarkSessionUnread =
+      (completed ||
+        ((run.request.trigger === 'schedule' ||
+          run.request.trigger === 'schedule_trial' ||
+          run.request.trigger === 'proactive') &&
+          (run.status === 'succeeded' || run.status === 'partial') &&
+          session.purpose === 'chat')) &&
+      run.result?.noUpdate !== true &&
+      run.result?.deferredToBriefing !== true;
+    const assistantMessageId = 'run:' + run.id;
+    if (stagedAttachments.length && attachments) {
+      for (const att of stagedAttachments) {
+        attachments.updateMetadata(att.id, {
+          sessionId: session.id,
+          messageId: assistantMessageId,
+          origin: att.origin ?? 'deliverable',
+        });
+      }
+    }
+    writeMessage(session, 'assistant', run.text, {
+      id: assistantMessageId,
+      runId: run.id,
+      userMessageId: typeof messageId === 'string' ? messageId : undefined,
+      completedSeq: completed ? session.completedSeq + 1 : undefined,
+      ...(run.uiBlocks?.length ? { uiBlocks: run.uiBlocks } : {}),
+      ...(stagedAttachments.length ? { attachments: stagedAttachments } : {}),
+    });
+    if (completed || shouldMarkSessionUnread) {
+      const freshSession = store.get<Session>('bot_sessions', session.id) ?? session;
+      const syncSnap = completed ? (prepared?.metadata?.syncSnapshot as SessionSyncWatermark | undefined) : undefined;
+      store.put<Session>('bot_sessions', {
+        ...freshSession,
+        lastAssistantMessageAt: Date.now(),
+        ...(syncSnap && typeof syncSnap === 'object' ? { syncWatermark: syncSnap } : {}),
+      });
+      if (completed) {
+        const consumedDigestIds = prepared?.metadata?.consumedDigestIds;
+        if (Array.isArray(consumedDigestIds) && consumedDigestIds.length > 0) {
+          scheduleDigests.markScheduleDigestsConsumed(
+            consumedDigestIds.filter((v): v is string => typeof v === 'string'),
+          );
+        }
+        const bot = store.get<Bot>('bots', session.botId);
+        if (bot && !bot.archived) {
+          autoCompactor.maybeAutoCompact(bot, freshSession, run);
+          onTurnSettled?.(bot.id, freshSession.id);
+        }
+      }
+    }
+    const scheduleId = run.request.origin?.scheduleId;
+    const openItem = run.result?.openItem;
+    if (
+      (run.request.trigger === 'schedule' || run.request.trigger === 'schedule_trial') &&
+      typeof scheduleId === 'string' &&
+      run.status === 'succeeded'
+    ) {
+      const key = session.id + ':' + scheduleId;
+      if (typeof openItem === 'string' && openItem.trim()) {
+        store.put('schedule_open_items', { id: key, text: openItem.slice(0, 4000), runId: run.id });
+      } else if (openItem === null) store.remove('schedule_open_items', key);
+      if (run.request.trigger === 'schedule' && session.purpose === 'schedule' && run.text?.trim()) {
+        scheduleDigests.appendScheduleDigest({
+          botId: session.botId,
+          scheduleId,
+          title: session.title || 'Scheduled run',
+          summary: run.text,
+          runId: run.id,
+        });
+      }
+    }
+  }
+
+  return { prepare, settle };
+}
