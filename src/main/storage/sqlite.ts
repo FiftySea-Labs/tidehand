@@ -465,7 +465,7 @@ export function openWorkspace(
         body: JSON.parse(String(row.body)) as Item,
       }));
     },
-    put(scope, item) {
+    put<T extends Item>(scope: string, item: T): T {
       put.run(scope, item.id, JSON.stringify(item));
       changed(scope === 'attention_requests', scope);
       return item;

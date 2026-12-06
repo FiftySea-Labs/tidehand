@@ -1,12 +1,12 @@
 import {
+  buildPresenceEnvelope,
+  buildRegisteredEnvelope,
   MAX_FRAME_BYTES,
   RELAY_CLOSE_CONGESTED,
   RELAY_CLOSE_DEVICE_REMOVED,
   RELAY_CLOSE_REPLACED,
   RELAY_CLOSE_TOO_MANY_CONNECTIONS,
-  RELAY_CLOSE_VERSION_MISMATCH,
-  REMOTE_PROTOCOL_VERSION,
-  validateWebhookSyncReply,
+  routeRelayInboundFrame,
   type RelayEnvelope,
   type WebhookSyncReply,
 } from '@tidehand/remote-protocol';
@@ -82,18 +82,16 @@ export class RelayHub {
 
     const pendingWebhookCount = peer.role === 'host' ? this.hooks?.getPendingWebhookCount?.(peer.hostId) : undefined;
 
-    this.sendEnvelope(entry, {
-      v: 1,
-      kind: 'registered',
-      payload: {
+    this.sendEnvelope(
+      entry,
+      buildRegisteredEnvelope({
         peerId: peer.peerId,
         hostId: peer.hostId,
         role: peer.role,
-        protocolVersion: REMOTE_PROTOCOL_VERSION,
         hostOnline: this.activeByPeer.has(peer.hostId),
-        ...(pendingWebhookCount !== undefined ? { pendingWebhookCount } : {}),
-      },
-    });
+        pendingWebhookCount,
+      }),
+    );
 
     this.broadcastPresence(peer.hostId, peer.peerId, true);
 
@@ -104,43 +102,27 @@ export class RelayHub {
         : Array.isArray(raw)
           ? raw.reduce((sum, b) => sum + b.byteLength, 0)
           : raw.byteLength;
-      if (byteLength > MAX_FRAME_BYTES) {
-        this.sendEnvelope(entry, {
-          v: 1,
-          kind: 'error',
-          payload: { code: 'PAYLOAD_TOO_LARGE', maxBytes: MAX_FRAME_BYTES },
-        });
-        return;
-      }
-
-      let env: RelayEnvelope;
-      try {
-        env = JSON.parse(raw.toString('utf8')) as RelayEnvelope;
-      } catch {
-        this.sendEnvelope(entry, { v: 1, kind: 'error', payload: { code: 'BAD_REQUEST' } });
-        return;
-      }
-
-      if (!env || typeof env !== 'object' || env.v !== 1 || typeof env.kind !== 'string') {
-        ws.close(RELAY_CLOSE_VERSION_MISMATCH, 'unsupported protocol version');
-        return;
-      }
-
-      if (env.kind === 'ping') {
-        this.sendEnvelope(entry, { v: 1, kind: 'pong', msgId: env.msgId });
-        return;
-      }
-
-      if (env.kind === 'webhook.reply' && peer.role === 'host') {
-        const reply = validateWebhookSyncReply(env.payload);
-        if (reply) {
-          this.hooks?.onHostWebhookReply?.(peer.hostId, reply);
-        }
-        return;
-      }
-
-      if (env.kind === 'forward') {
-        this.forward(entry, env);
+      const decision = routeRelayInboundFrame({
+        sender: { peerId: peer.peerId, hostId: peer.hostId, role: peer.role },
+        byteLength,
+        rawText: byteLength <= MAX_FRAME_BYTES ? raw.toString('utf8') : '',
+        resolveTarget: (targetId) => {
+          const target = this.activeByPeer.get(targetId);
+          if (!target || target.peer.hostId !== peer.hostId) return { exists: false };
+          return { exists: true, bulkCongested: target.ws.bufferedAmount > this.limits.maxBulkBufferedBytes };
+        },
+      });
+      if (decision.action === 'reply') {
+        this.sendEnvelope(entry, decision.envelope);
+      } else if (decision.action === 'close') {
+        ws.close(decision.code, decision.reason);
+      } else if (decision.action === 'webhook_reply') {
+        this.hooks?.onHostWebhookReply?.(peer.hostId, decision.reply);
+      } else if (decision.action === 'forward') {
+        const target = this.activeByPeer.get(decision.targetId);
+        if (!target) return;
+        this.onForwardAudit?.(decision.envelope);
+        this.sendEnvelope(target, decision.envelope);
       }
     });
 
@@ -185,69 +167,11 @@ export class RelayHub {
     this.activeByPeer.clear();
   }
 
-  private forward(sender: ActiveSocket, env: RelayEnvelope): void {
-    const targetId = typeof env.to === 'string' ? env.to : '';
-    const target = targetId ? this.activeByPeer.get(targetId) : undefined;
-    if (!target || target.peer.hostId !== sender.peer.hostId) {
-      this.sendEnvelope(sender, {
-        v: 1,
-        kind: 'error',
-        msgId: env.msgId,
-        to: targetId || undefined,
-        payload: { code: 'PEER_OFFLINE' },
-      });
-      return;
-    }
-
-    if (typeof env.ciphertext !== 'string' || env.ciphertext.length === 0) {
-      this.sendEnvelope(sender, {
-        v: 1,
-        kind: 'error',
-        msgId: env.msgId,
-        payload: { code: 'BAD_REQUEST' },
-      });
-      return;
-    }
-
-    const lane = env.lane === 'bulk' ? 'bulk' : 'control';
-    if (lane === 'bulk' && target.ws.bufferedAmount > this.limits.maxBulkBufferedBytes) {
-      this.sendEnvelope(sender, {
-        v: 1,
-        kind: 'error',
-        msgId: env.msgId,
-        to: targetId,
-        payload: { code: 'BULK_CONGESTED' },
-      });
-      return;
-    }
-
-    // Authoritatively overwrite `from` so peers cannot spoof sender identity.
-    const outbound: RelayEnvelope = {
-      v: 1,
-      kind: 'forward',
-      from: sender.peer.peerId,
-      to: targetId,
-      ...(env.msgId ? { msgId: env.msgId } : {}),
-      lane,
-      ciphertext: env.ciphertext,
-    };
-
-    this.onForwardAudit?.(outbound);
-    this.sendEnvelope(target, outbound);
-  }
-
   private broadcastPresence(hostId: string, changedPeerId: string, online: boolean, reason?: string): void {
+    const envelope = buildPresenceEnvelope({ peerId: changedPeerId, online, reason });
     for (const entry of this.activeByPeer.values()) {
       if (entry.peer.hostId !== hostId || entry.peer.peerId === changedPeerId) continue;
-      this.sendEnvelope(entry, {
-        v: 1,
-        kind: 'presence',
-        payload: {
-          peerId: changedPeerId,
-          online,
-          ...(reason ? { reason } : {}),
-        },
-      });
+      this.sendEnvelope(entry, envelope);
     }
   }
 

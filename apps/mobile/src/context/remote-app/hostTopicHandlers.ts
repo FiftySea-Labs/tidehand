@@ -1,0 +1,273 @@
+import type React from 'react';
+import type { EffectiveAclView, RemoteRpcClient, WorkspaceFrameCache } from '@tidehand/remote-protocol';
+import type { createAttentionController, MobileAttentionItem } from '../../features/attention/attentionStore';
+import type {
+  createBotChatController,
+  MobileActiveRunStream,
+  MobileBotSummary,
+  MobileChatMessage,
+  MobileConversationItem,
+} from '../../features/bots/botChatStore';
+import { toCacheableGroupMessages } from '../../features/cache/workspaceCacheBridge';
+import type {
+  createFlowController,
+  MobileFlowGroup,
+  MobileFlowSummary,
+  MobileScheduleSummary,
+} from '../../features/flows/flowStore';
+import type {
+  MobileBotGroup,
+  MobileGroupChat,
+  MobileGroupMessage,
+  MobileGroupSession,
+  MobileSidebarPrefs,
+} from '../../features/groups/groupChatStore';
+import type { createMultiHostPool } from '../../features/hosts/hostPool';
+import { useRunStreamStore } from '../../stores/remoteStores';
+import type { PairedHostCredential } from '../../transport/secureStore';
+import { toCacheableMessages } from './helpers';
+import type { HostSummarySnapshot, RunTarget } from './types';
+
+export interface HostTopicEventContext {
+  hostId: string;
+  rpc: RemoteRpcClient;
+  chatCtrl: ReturnType<typeof createBotChatController>;
+  flowCtrl: ReturnType<typeof createFlowController>;
+  attCtrl: ReturnType<typeof createAttentionController> | undefined;
+  activeHostRef: { current: PairedHostCredential | null };
+  poolRef: { current: ReturnType<typeof createMultiHostPool> | null };
+  activeGroupSessionRef: { current: Map<string, string> };
+  pageEtagBySessionRef: { current: Map<string, string> };
+  nextBeforeSeqRef: { current: Record<string, number | undefined> };
+  workspaceCache: WorkspaceFrameCache;
+  setEffectiveAcl: (v: EffectiveAclView | null) => void;
+  setConversationsByBot: React.Dispatch<React.SetStateAction<Record<string, MobileConversationItem[]>>>;
+  setBots: (v: MobileBotSummary[]) => void;
+  setFlows: (v: MobileFlowSummary[]) => void;
+  setSchedules: (v: MobileScheduleSummary[]) => void;
+  setAttentions: (v: MobileAttentionItem[]) => void;
+  setHostSummary: (v: HostSummarySnapshot | null) => void;
+  setBotGroups: (v: MobileBotGroup[]) => void;
+  setFlowGroups: (v: MobileFlowGroup[]) => void;
+  setSidebarPrefs: (v: MobileSidebarPrefs | null) => void;
+  setGroupChats: (v: MobileGroupChat[]) => void;
+  setProjectedGroupSessions: (groupChatId: string, incoming: MobileGroupSession[]) => void;
+  setProjectedGroupMessages: (sessionId: string, incoming: readonly MobileGroupMessage[]) => void;
+  setProjectedSessionMessages: (sessionId: string, incoming: readonly MobileChatMessage[]) => void;
+  setHasMoreBySession: React.Dispatch<React.SetStateAction<Record<string, boolean>>>;
+  runPageCacheWrite: (hostId: string, write: () => Promise<void>) => void;
+}
+
+export function handleHostStatusTopicEvent(
+  ctx: HostTopicEventContext,
+  ev: { topic: string; type: string; payload: Record<string, unknown> },
+): boolean {
+  if (ev.topic === 'host:status' && ev.type === 'acl.updated') {
+    const nextAcl = (ev.payload as { effectiveAcl?: EffectiveAclView }).effectiveAcl;
+    if (nextAcl && typeof nextAcl === 'object') {
+      ctx.setEffectiveAcl(nextAcl);
+      const allowedBotIds = new Set(Object.keys(nextAcl.botModes ?? {}));
+      if (!nextAcl.isOwner) {
+        ctx.setConversationsByBot((prev) => {
+          const pruned: Record<string, MobileConversationItem[]> = {};
+          for (const [bid, list] of Object.entries(prev)) {
+            if (allowedBotIds.has(bid)) pruned[bid] = list;
+          }
+          return pruned;
+        });
+      }
+    }
+    void Promise.all([
+      ctx.chatCtrl.listBots().catch(() => null),
+      ctx.flowCtrl.listOverview().catch(() => null),
+      ctx.attCtrl ? ctx.attCtrl.sync().catch(() => null) : Promise.resolve(null),
+      ctx.rpc.invoke<HostSummarySnapshot>('remote.hostSummary', {}).catch(() => null),
+    ]).then(([nextBots, nextOverview, nextAtt, nextSummary]) => {
+      if (ctx.activeHostRef.current?.hostId !== ctx.hostId) return;
+      if (nextBots !== null) ctx.setBots(nextBots);
+      if (nextOverview !== null) {
+        ctx.setFlows(nextOverview.flows);
+        ctx.setSchedules(nextOverview.schedules);
+      }
+      if (nextAtt !== null) {
+        ctx.setAttentions(nextAtt);
+        ctx.poolRef.current?.updateHostAttentions(ctx.hostId, nextAtt);
+      }
+      if (nextSummary) ctx.setHostSummary(nextSummary);
+    });
+    return true;
+  }
+
+  if (ev.topic === 'host:status' && ev.type === 'sidebar.changed') {
+    void Promise.all([
+      ctx.rpc.invoke<MobileBotGroup[]>('botGroups.list', {}).catch(() => null),
+      ctx.rpc.invoke<MobileSidebarPrefs>('sidebarPrefs.get', {}).catch(() => null),
+      ctx.chatCtrl.listBots().catch(() => null),
+      ctx.rpc.invoke<MobileGroupChat[]>('groupChats.list', {}).catch(() => null),
+      ctx.rpc.hasNegotiatedCapability('flow-groups-v1')
+        ? ctx.rpc.invoke<MobileFlowGroup[]>('flowGroups.list', {}).catch(() => null)
+        : Promise.resolve(null),
+      ctx.flowCtrl.listOverview().catch(() => null),
+    ]).then(([nextGroups, nextPrefs, nextBots, nextGroupChats, nextFlowGroups, nextOverview]) => {
+      if (ctx.activeHostRef.current?.hostId !== ctx.hostId) return;
+      if (Array.isArray(nextGroups)) ctx.setBotGroups(nextGroups);
+      if (nextPrefs) ctx.setSidebarPrefs(nextPrefs);
+      if (nextBots !== null) ctx.setBots(nextBots);
+      if (Array.isArray(nextGroupChats)) ctx.setGroupChats(nextGroupChats);
+      if (Array.isArray(nextFlowGroups)) ctx.setFlowGroups(nextFlowGroups);
+      if (nextOverview) {
+        ctx.setFlows(nextOverview.flows);
+        ctx.setSchedules(nextOverview.schedules);
+      }
+    });
+    return true;
+  }
+
+  return false;
+}
+
+export function handleGroupSessionsChangedTopicEvent(
+  ctx: HostTopicEventContext,
+  ev: { topic: string; type: string; payload: Record<string, unknown> },
+): void {
+  const payloadGroupId =
+    typeof ev.payload.groupChatId === 'string' && ev.payload.groupChatId
+      ? ev.payload.groupChatId
+      : (ev.topic.split(':')[1] ?? '');
+  if (!payloadGroupId) return;
+  const payloadSessionIds = Array.isArray(ev.payload.sessionIds)
+    ? ev.payload.sessionIds.filter((s): s is string => typeof s === 'string' && s.length > 0)
+    : [];
+  const trackedSid = ctx.activeGroupSessionRef.current.get(payloadGroupId);
+  const sessionIdsToReload = new Set<string>(payloadSessionIds);
+  if (trackedSid) sessionIdsToReload.add(trackedSid);
+
+  void Promise.all([
+    ctx.rpc.invoke<MobileGroupChat[]>('groupChats.list', {}).catch(() => null),
+    ctx.rpc.invoke<MobileGroupSession[]>('groupChats.sessions.list', { groupChatId: payloadGroupId }).catch(() => null),
+  ]).then(([nextGroupChats, nextSessions]) => {
+    if (ctx.activeHostRef.current?.hostId !== ctx.hostId) return;
+    if (Array.isArray(nextGroupChats)) ctx.setGroupChats(nextGroupChats);
+    if (Array.isArray(nextSessions)) {
+      ctx.setProjectedGroupSessions(payloadGroupId, nextSessions);
+      if (sessionIdsToReload.size === 0 && nextSessions[0]) {
+        sessionIdsToReload.add(nextSessions[0].id);
+      }
+    }
+    for (const sid of sessionIdsToReload) {
+      void ctx.rpc
+        .invoke<{ items: MobileGroupMessage[] }>('groupChats.messages.page', {
+          groupChatId: payloadGroupId,
+          groupSessionId: sid,
+          limit: 80,
+        })
+        .then((page) => {
+          if (ctx.activeHostRef.current?.hostId !== ctx.hostId) return;
+          if (page?.items) {
+            ctx.setProjectedGroupMessages(sid, page.items);
+            const matchedSession = nextSessions?.find((s) => s.id === sid);
+            ctx.runPageCacheWrite(ctx.hostId, () =>
+              ctx.workspaceCache.saveGroupSessionSnapshot(ctx.hostId, {
+                groupChatId: payloadGroupId,
+                sessionId: sid,
+                title: matchedSession?.title,
+                updatedAt: Date.now(),
+                messages: toCacheableGroupMessages(page.items),
+              }),
+            );
+          }
+        })
+        .catch(() => {});
+    }
+  });
+}
+
+export function handleSettledRunTargetRefresh(params: {
+  ctx: HostTopicEventContext;
+  runId: string;
+  target: RunTarget;
+  payload: Record<string, unknown>;
+  snap: MobileActiveRunStream | undefined;
+  clearRunTarget: (runId: string) => void;
+}): void {
+  const { ctx, runId, target, payload, snap, clearRunTarget } = params;
+  if (target.kind === 'bot') {
+    const settledStatus = typeof payload.status === 'string' ? payload.status : (snap?.status ?? 'succeeded');
+    if (settledStatus === 'failed' || settledStatus === 'interrupted') {
+      const errCode =
+        typeof payload.error === 'string' && payload.error.trim()
+          ? payload.error.trim()
+          : snap?.error || 'EXECUTION_FAILED';
+      const errDetail =
+        payload.errorDetail && typeof payload.errorDetail === 'object' && !Array.isArray(payload.errorDetail)
+          ? (payload.errorDetail as Record<string, unknown>)
+          : snap?.errorDetail;
+      useRunStreamStore.getState().setSessionFailedRun(target.sessionId, {
+        runId,
+        status: settledStatus,
+        error: errCode,
+        ...(errDetail ? { errorDetail: errDetail } : {}),
+        endedAt: snap?.endedAt ?? Date.now(),
+        ...(snap?.reasoningText ? { reasoningText: snap.reasoningText } : {}),
+        ...(snap?.steps?.length ? { steps: snap.steps } : {}),
+        retryable: true,
+        source: 'live',
+      });
+    } else if (settledStatus === 'succeeded') {
+      useRunStreamStore.getState().setSessionFailedRun(target.sessionId, null);
+    }
+  }
+  clearRunTarget(runId);
+  if (target.kind === 'bot') {
+    const prevEtag = ctx.pageEtagBySessionRef.current.get(target.sessionId);
+    void ctx.chatCtrl
+      .loadPage(target.botId, target.sessionId, undefined, 30, prevEtag)
+      .then((page) => {
+        if (page.etag) ctx.pageEtagBySessionRef.current.set(target.sessionId, page.etag);
+        if (page.unchanged) return;
+        ctx.nextBeforeSeqRef.current[target.sessionId] = page.nextBeforeSeq;
+        ctx.setHasMoreBySession((prev) => ({ ...prev, [target.sessionId]: page.hasMore }));
+        ctx.setProjectedSessionMessages(target.sessionId, page.messages);
+        ctx.runPageCacheWrite(ctx.hostId, () =>
+          ctx.workspaceCache.saveSessionSnapshot(ctx.hostId, {
+            botId: target.botId,
+            sessionId: target.sessionId,
+            lastSeq: snap?.lastSeq ?? 0,
+            updatedAt: Date.now(),
+            messages: toCacheableMessages(page.messages),
+          }),
+        );
+      })
+      .catch(() => {});
+  } else if (target.kind === 'group') {
+    void ctx.rpc
+      .invoke<{ items: MobileGroupMessage[] }>('groupChats.messages.page', {
+        groupChatId: target.groupChatId,
+        groupSessionId: target.groupSessionId,
+        limit: 80,
+      })
+      .then((page) => {
+        if (ctx.activeHostRef.current?.hostId !== ctx.hostId) return;
+        if (page?.items) {
+          ctx.setProjectedGroupMessages(target.groupSessionId, page.items);
+          ctx.runPageCacheWrite(ctx.hostId, () =>
+            ctx.workspaceCache.saveGroupSessionSnapshot(ctx.hostId, {
+              groupChatId: target.groupChatId,
+              sessionId: target.groupSessionId,
+              updatedAt: Date.now(),
+              messages: toCacheableGroupMessages(page.items),
+            }),
+          );
+        }
+      })
+      .catch(() => {});
+  } else {
+    void ctx.flowCtrl
+      .listOverview()
+      .then((overview) => {
+        ctx.setFlows(overview.flows);
+        ctx.setSchedules(overview.schedules);
+      })
+      .catch(() => {});
+  }
+}

@@ -1,7 +1,7 @@
 import { readFileSync, realpathSync } from 'node:fs';
 import { extname, resolve, sep } from 'node:path';
 import type { Data, ImageGenerationAspectRatio } from '../../shared/host';
-import { MAX_ATTACHMENT_BYTES } from '../domains/attachments';
+import { MAX_ATTACHMENT_BYTES } from '../../shared/attachments';
 import { record, str } from './types';
 
 const IMAGE_MIME_BY_EXT: Record<string, string> = {

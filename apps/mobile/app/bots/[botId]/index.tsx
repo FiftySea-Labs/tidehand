@@ -1,65 +1,45 @@
 import type React from 'react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  Keyboard,
   Platform,
   Pressable,
-  ScrollView,
-  Share,
   StyleSheet,
   Text,
-  TextInput,
+  type TextInput,
   View,
   type NativeScrollEvent,
   type NativeSyntheticEvent,
 } from 'react-native';
 import type { LegendListRef } from '@legendapp/list';
-import * as Clipboard from 'expo-clipboard';
-import * as FileSystem from 'expo-file-system';
-import { requireNativeViewManager } from 'expo-modules-core';
 import * as Haptics from 'expo-haptics';
+import { requireNativeViewManager } from 'expo-modules-core';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useIsFocused } from '@react-navigation/native';
 import { KeyboardStickyView } from 'react-native-keyboard-controller';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useShallow } from 'zustand/react/shallow';
 import { resolveClientConnectionIndicator } from '@tidehand/remote-protocol';
-import { renderMentionDisplayText, type MentionCandidate, type SlashCommandSpec } from '@tidehand/composer-kit';
+import type { MentionCandidate } from '@tidehand/composer-kit';
 import { useSplitDetailRoot, useTabletShell } from '../../../src/components/AdaptiveTabletShell';
 import { AnchoredHeaderMenu } from '../../../src/components/AnchoredHeaderMenu';
 import type { MobileArtifactPreviewPayload } from '../../../src/components/ArtifactPreviewModal';
 import { BotChatMessageList } from '../../../src/components/BotChatStreamView';
-import {
-  BotChatComposerAttachmentsBar,
-  type BotChatComposerQuote,
-} from '../../../src/components/bot-chat/BotChatComposerAttachmentsBar';
+import type { BotChatComposerQuote } from '../../../src/components/bot-chat/BotChatComposerAttachmentsBar';
 import { BotChatScreenModals } from '../../../src/components/bot-chat/BotChatScreenModals';
 import { ChatNavigationSheet } from '../../../src/components/ChatNavigationSheet';
 import { ConnectionDot } from '../../../src/components/ConnectionDot';
 import { createInitialBottomScrollTracker } from '../../../src/features/bots/initialScrollBottom';
 import { useMobileChatNavigation } from '../../../src/features/bots/useMobileChatNavigation';
 import { MobileChatNavPill } from '../../../src/components/MobileChatNavPill';
-import {
-  cacheAttachmentThumbnailUri,
-  getCachedAttachmentThumbnailUri,
-  isImageAttachment,
-} from '../../../src/components/ChatAttachmentGallery';
-import { ContextRing } from '../../../src/components/ContextRing';
 import { useKeyboardHeight } from '../../../src/components/KeyboardAwareBottomSheet';
 import { LiquidGlassSurface } from '../../../src/components/LiquidGlassSurface';
-import { MobileComposerMentionStrip } from '../../../src/components/MobileComposerMentionStrip';
-import { MobileMentionPalette } from '../../../src/components/MobileMentionPalette';
 import { Reicon } from '../../../src/components/Reicon';
 import { useAdaptiveLayout } from '../../../src/components/ResponsiveLayout';
 import { useRetainedModalValue } from '../../../src/components/SafeModal';
 import { useRemoteActions } from '../../../src/context/RemoteAppContext';
-import {
-  resolveComposerInputMetrics,
-  resolveComposerMentionSegmentColors,
-} from '../../../src/features/composer/composerInputMetrics';
+import { resolveComposerInputMetrics } from '../../../src/features/composer/composerInputMetrics';
 import { makeBotDraftKey } from '../../../src/features/composer/draftStore';
 import { usePersistedDraft } from '../../../src/features/composer/usePersistedDraft';
-import { getHostArtifactsDir } from '../../../src/features/media/hostMediaCache';
 import { useMobileComposerKit } from '../../../src/features/composer/useMobileComposerKit';
 import { useKeyCommand } from '../../../src/features/keyboard/useKeyCommand';
 import { createModalTransitionController } from '../../../src/features/ui/modalTransition';
@@ -78,7 +58,6 @@ import type {
   MobileChatAttachment,
   MobileChatMessage,
   MobileConversationItem,
-  MobileFailedRunSummary,
   MobileModelCatalog,
 } from '../../../src/features/bots/botChatStore';
 import type {
@@ -87,23 +66,20 @@ import type {
   MobileRunInspectDetail,
   MobileSessionContextSnapshot,
 } from '../../../src/features/bots/controlAndInsightsStore';
-import {
-  formatCompactTokens,
-  formatEffortLabel,
-  resolveEffectiveModelSelection,
-} from '../../../src/features/bots/modelSelection';
+import { formatEffortLabel, resolveEffectiveModelSelection } from '../../../src/features/bots/modelSelection';
 import { createSessionSwitchGuard, type SessionSwitchGuard } from '../../../src/features/bots/sessionSwitchGuard';
-import { buildQuotedMessagePrefix, computeBotHeaderRunSummary } from '../../../src/features/bots/bot-chat-helpers';
+import { computeBotHeaderRunSummary } from '../../../src/features/bots/bot-chat-helpers';
 import { useBotAttachmentMedia } from '../../../src/features/bots/useBotAttachmentMedia';
+import { BotChatFloatingComposerBody } from '../../../src/features/bots/BotChatFloatingComposerBody';
+import { useBotChatResourceActions } from '../../../src/features/bots/useBotChatResourceActions';
+import { useBotChatSlashAndSend } from '../../../src/features/bots/useBotChatSlashAndSend';
 import type {
   MobileArtifactRecord,
   MobileTurnChangeSetDetail,
   MobileTurnChangeSetSummary,
 } from '../../../src/features/files/diffAndFilesStore';
 import type { MobileScheduleSummary } from '../../../src/features/flows/flowStore';
-import { classifyArtifactPreviewKind, uint8ArrayToBase64 } from '../../../src/features/media/binaryUtils';
 import {
-  canBrowseWorkspaceTreeOnHost,
   canChatWithBot,
   canCreateBotSession,
   canDownloadAttachmentsOnHost,
@@ -118,9 +94,8 @@ import {
   formatRemoteErrorMessage,
   isOwnerAcl,
 } from '../../../src/features/security/aclPermissions';
-import { tMobile, translateMobile } from '../../../src/i18n';
+import { tMobile } from '../../../src/i18n';
 import { useMobileTheme } from '../../../src/theme/ThemeProvider';
-import { BotDelegationsBanner } from '../../../src/features/bots/BotDelegationsBanner';
 import {
   botChatScreenStyles as styles,
   type NativeProgressiveBlurProps,
@@ -602,83 +577,6 @@ export default function BotChatScreen() {
     };
   }, [botId, resolvedSessionId, connectionState.kind, messages.length, isStreaming, getConversationContext]);
 
-  const handleListWorkspaceFiles = useCallback(
-    async (q?: string) => {
-      if (!botId) return [];
-      if (canBrowseWorkspaceTreeOnHost(effectiveAcl, hostCapabilities)) {
-        const tree = await listWorkspaceTree(botId, q).catch(() => null);
-        if (tree !== null) {
-          return tree.items
-            .filter((entry) => entry.kind === 'file')
-            .map((entry) => ({
-              path: entry.displayPath,
-              displayPath: entry.displayPath,
-              name: entry.name,
-              size: entry.size,
-              kind: 'file' as const,
-            }));
-        }
-      }
-      return listWorkspaceFiles(botId, q);
-    },
-    [botId, effectiveAcl, hostCapabilities, listWorkspaceFiles, listWorkspaceTree],
-  );
-
-  const handleReadWorkspaceFile = useCallback(
-    (relPath: string) => readWorkspaceFile(botId ?? '', relPath),
-    [botId, readWorkspaceFile],
-  );
-
-  const handleResolveAttachmentImageUri = useCallback(
-    async (att: MobileChatAttachment): Promise<string | undefined> => {
-      if (att.localUri) return att.localUri;
-      const cached = getCachedAttachmentThumbnailUri(att.id, activeHostId);
-      if (cached) return cached;
-      if (!botId || !allowDownloadAttach) return undefined;
-      const res = await downloadAttachment(att.id, { kind: 'bot', id: botId });
-      if (res.localUri) {
-        cacheAttachmentThumbnailUri(att.id, res.localUri, activeHostId);
-      }
-      return res.localUri;
-    },
-    [activeHostId, allowDownloadAttach, botId, downloadAttachment],
-  );
-
-  const handleOpenMessageAttachment = useCallback(
-    async (att: MobileChatAttachment, resolvedUri?: string) => {
-      if (!botId) return;
-      if (isImageAttachment(att) && (resolvedUri || att.localUri)) {
-        const uri = resolvedUri ?? att.localUri!;
-        setArtifactPreview({
-          name: att.name,
-          mimeType: att.mimeType ?? 'image/jpeg',
-          kind: 'image',
-          localUri: uri,
-        });
-        return;
-      }
-      if (!allowDownloadAttach) return;
-      try {
-        const res = await downloadAttachment(att.id, { kind: 'bot', id: botId });
-        if (res.localUri && isImageAttachment(att)) {
-          cacheAttachmentThumbnailUri(att.id, res.localUri, activeHostId);
-        }
-        const kind = classifyArtifactPreviewKind(res.name, res.mimeType);
-        const text = kind === 'text' || kind === 'html' ? new TextDecoder().decode(res.bytes) : undefined;
-        setArtifactPreview({
-          name: res.name,
-          mimeType: res.mimeType,
-          kind,
-          text,
-          localUri: res.localUri,
-        });
-      } catch (err) {
-        flashNotice(formatRemoteErrorMessage(err, language));
-      }
-    },
-    [allowDownloadAttach, botId, downloadAttachment, language],
-  );
-
   useEffect(() => {
     if (!botId) return;
     const guard = sessionGuardRef.current!;
@@ -703,145 +601,62 @@ export default function BotChatScreen() {
     };
   }, [botId, initialSessionParam, loadBotConversation]);
 
-  // Load turn file-change summaries and AI control-plane receipts for active BOT session (M12 + Phase 0 BUG-6).
-  useEffect(() => {
-    if (!botId || !resolvedSessionId) {
-      setTurnChanges([]);
-      setControlActions([]);
-      return;
-    }
-    let cancelled = false;
-    void Promise.all([
-      listTurnChanges({ botId, sessionId: resolvedSessionId }).catch(() => []),
-      listControlActions({ botId, sessionId: resolvedSessionId }).catch(() => []),
-    ]).then(([changesList, actionsList]) => {
-      if (cancelled) return;
-      setTurnChanges(changesList);
-      setControlActions(actionsList);
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [botId, resolvedSessionId, messages.length, isStreaming, listTurnChanges, listControlActions]);
-
-  const actionsByRunId = useMemo(() => {
-    const map = new Map<string, MobileControlActionRecord[]>();
-    for (const act of controlActions) {
-      map.set(act.runId, [...(map.get(act.runId) ?? []), act]);
-    }
-    return map;
-  }, [controlActions]);
-
-  const handleUndoControlAction = useCallback(
-    async (actionId: string) => {
-      await undoControlAction(actionId);
-      if (botId && resolvedSessionId) {
-        const refreshed = await listControlActions({ botId, sessionId: resolvedSessionId }).catch(() => null);
-        if (refreshed) setControlActions(refreshed);
-      }
-    },
-    [botId, listControlActions, resolvedSessionId, undoControlAction],
-  );
-
-  async function handleOpenInspector() {
-    setShowInspector(true);
-    if (botId) {
-      const archived = await listArchivedConversations(botId).catch(() => []);
-      setArchivedConversations(archived);
-    }
-  }
-
-  async function handleInspectRun(runId: string) {
-    setShowRunDetail(true);
-    setLoadingRunDetail(true);
-    setRunDetail(null);
-    try {
-      const detail = await inspectRunDetail(runId);
-      setRunDetail(detail);
-    } finally {
-      setLoadingRunDetail(false);
-    }
-  }
-
-  const changesByMessageId = useMemo(() => {
-    const map = new Map<string, MobileTurnChangeSetSummary[]>();
-    for (const cs of turnChanges) {
-      const key = cs.anchorMessageId ?? '__tail__';
-      map.set(key, [...(map.get(key) ?? []), cs]);
-    }
-    return map;
-  }, [turnChanges]);
-
-  const handleOpenDiff = useCallback(
-    async (changeSetId: string) => {
-      if (!botId || !resolvedSessionId) return;
-      setShowDiffModal(true);
-      setLoadingDiff(true);
-      setDiffDetail(null);
-      try {
-        const detail = await getTurnChangeDetail({ botId, sessionId: resolvedSessionId, changeSetId });
-        setDiffDetail(detail);
-      } catch {
-        setDiffDetail(null);
-      } finally {
-        setLoadingDiff(false);
-      }
-    },
-    [botId, getTurnChangeDetail, resolvedSessionId],
-  );
-
-  async function handleUndoDiff(changeSetId: string) {
-    if (!botId || !resolvedSessionId || !canUndoDiff) return { ok: false };
-    const res = await applyTurnChangeAction({
-      botId,
-      sessionId: resolvedSessionId,
-      changeSetId,
-      action: 'undo',
-      confirmedHighRisk: true,
-    });
-    const refreshed = await listTurnChanges({ botId, sessionId: resolvedSessionId }).catch(() => null);
-    if (refreshed) setTurnChanges(refreshed);
-    return res;
-  }
-
-  async function handleReapplyDiff(changeSetId: string) {
-    if (!botId || !resolvedSessionId || !canUndoDiff) return { ok: false };
-    const res = await applyTurnChangeAction({
-      botId,
-      sessionId: resolvedSessionId,
-      changeSetId,
-      action: 'reapply',
-      confirmedHighRisk: true,
-    });
-    const refreshed = await listTurnChanges({ botId, sessionId: resolvedSessionId }).catch(() => null);
-    if (refreshed) setTurnChanges(refreshed);
-    return res;
-  }
-
-  // Lazily fetch artifact list for settled assistant messages that carry a runId (M12 / P1-2).
-  useEffect(() => {
-    const runIds = [...new Set(messages.filter((m) => m.role === 'assistant' && m.runId).map((m) => m.runId!))];
-    const missing = runIds.filter((rid) => !requestedArtifactRunIdsRef.current.has(rid)).slice(-6);
-    if (missing.length === 0) return;
-    for (const rid of missing) requestedArtifactRunIdsRef.current.add(rid);
-    let cancelled = false;
-    void Promise.all(
-      missing.map(async (rid) => {
-        const list = await listRunArtifacts(rid).catch(() => []);
-        return [rid, list] as const;
-      }),
-    ).then((pairs) => {
-      if (cancelled) return;
-      setArtifactsByRun((prev) => {
-        const next = { ...prev };
-        for (const [rid, list] of pairs) next[rid] = list;
-        return next;
-      });
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [listRunArtifacts, messages]);
+  const {
+    handleListWorkspaceFiles,
+    handleReadWorkspaceFile,
+    handleResolveAttachmentImageUri,
+    handleOpenMessageAttachment,
+    actionsByRunId,
+    handleUndoControlAction,
+    handleOpenInspector,
+    handleInspectRun,
+    changesByMessageId,
+    handleOpenDiff,
+    handleUndoDiff,
+    handleReapplyDiff,
+    handlePreviewArtifact,
+  } = useBotChatResourceActions({
+    botId: botId ?? '',
+    resolvedSessionId,
+    activeHostId,
+    language,
+    effectiveAcl,
+    hostCapabilities,
+    allowDownloadAttach,
+    canUndoDiff,
+    messages,
+    isStreaming,
+    turnChanges,
+    controlActions,
+    requestedArtifactRunIdsRef,
+    flashNotice,
+    setTurnChanges,
+    setControlActions,
+    setArtifactsByRun,
+    setArtifactPreview,
+    setArtifactDownloadProgress,
+    setShowInspector,
+    setArchivedConversations,
+    setShowRunDetail,
+    setLoadingRunDetail,
+    setRunDetail,
+    setShowDiffModal,
+    setLoadingDiff,
+    setDiffDetail,
+    listWorkspaceFiles,
+    listWorkspaceTree,
+    readWorkspaceFile,
+    downloadAttachment,
+    listTurnChanges,
+    listControlActions,
+    undoControlAction,
+    listArchivedConversations,
+    inspectRunDetail,
+    getTurnChangeDetail,
+    applyTurnChangeAction,
+    listRunArtifacts,
+    downloadArtifact,
+  });
 
   const openInspectorSection = useCallback(
     (section: string) => {
@@ -885,41 +700,6 @@ export default function BotChatScreen() {
     openInspectorSection(inspectorParam);
     router.setParams({ inspector: undefined });
   }, [inspectorParam, openInspectorSection, router]);
-
-  const handlePreviewArtifact = useCallback(
-    async (runId: string, artifact: MobileArtifactRecord) => {
-      setArtifactDownloadProgress({ artifactId: artifact.id, percent: 0 });
-      try {
-        const downloaded = await downloadArtifact(runId, artifact.id, (pct) =>
-          setArtifactDownloadProgress({ artifactId: artifact.id, percent: pct }),
-        );
-        const kind = classifyArtifactPreviewKind(downloaded.name, downloaded.mimeType);
-        const dir = getHostArtifactsDir(activeHostId);
-        let targetUri: string | undefined;
-        if (dir) {
-          await FileSystem.makeDirectoryAsync(dir, { intermediates: true }).catch(() => {});
-          const safeName = downloaded.name.replace(/[^a-zA-Z0-9._-]/g, '_');
-          targetUri = `${dir}${Date.now()}-${safeName}`;
-          await FileSystem.writeAsStringAsync(targetUri, uint8ArrayToBase64(downloaded.bytes), {
-            encoding: FileSystem.EncodingType.Base64,
-          }).catch(() => {});
-        }
-        const text = kind === 'text' || kind === 'html' ? new TextDecoder().decode(downloaded.bytes) : undefined;
-        setArtifactPreview({
-          name: downloaded.name,
-          mimeType: downloaded.mimeType,
-          kind,
-          text,
-          localUri: targetUri,
-        });
-      } catch (err) {
-        flashNotice(formatRemoteErrorMessage(err, language));
-      } finally {
-        setArtifactDownloadProgress(null);
-      }
-    },
-    [activeHostId, downloadArtifact, flashNotice, language],
-  );
 
   useEffect(() => {
     if (!__DEV__ || !botId || !resolvedSessionId || !initialSend) return;
@@ -1122,223 +902,67 @@ export default function BotChatScreen() {
     }
   }, [botId, effectiveAcl, openFilesParam]);
 
-  async function executeSlashCommand(cmdId: SlashCommandSpec['id'], arg = '') {
-    if (!botId) return;
-    if (cmdId === 'new') {
-      setDraft('');
-      composerKit.clearComposerState();
-      const created = await createBotConversation(botId).catch(() => undefined);
-      if (created?.id) setSessionId(created.id);
-      return;
-    }
-    if (cmdId === 'model') {
-      setDraft('');
-      composerKit.clearComposerState();
-      Keyboard.dismiss();
-      void handleOpenModelPicker();
-      return;
-    }
-    if (cmdId === 'compact') {
-      if (!resolvedSessionId) return;
-      setDraft('');
-      composerKit.clearComposerState();
-      await compactConversation(botId, resolvedSessionId);
-      flashNotice(tMobile(language, 'mobile.bots.contextCompacted'));
-      return;
-    }
-    if (cmdId === 'plan') {
-      if (!resolvedSessionId) return;
-      setDraft('');
-      composerKit.clearComposerState();
-      const nextEnabled = !activeConversation?.planMode;
-      await setConversationPlanMode(botId, resolvedSessionId, nextEnabled);
-      flashNotice(tMobile(language, nextEnabled ? 'common.session.planModeOn' : 'common.session.planModeOff'));
-      return;
-    }
-    if (cmdId === 'export') {
-      if (!resolvedSessionId) return;
-      setDraft('');
-      composerKit.clearComposerState();
-      const exported = await exportConversationMarkdown(botId, resolvedSessionId).catch(() => undefined);
-      if (exported?.markdown) {
-        await Share.share({ message: exported.markdown, title: exported.fileName }).catch(async () => {
-          await Clipboard.setStringAsync(exported.markdown).catch(() => {});
-          flashNotice(tMobile(language, 'mobile.bots.messageCopied'));
-        });
+  const {
+    handleSelectSlashCommand,
+    handleSend,
+    retryingFailedRunId,
+    handleRetryFailedRun,
+    handleEditLastUserMessage,
+    handleInspectFailedRun,
+    handleDismissFailedRun,
+  } = useBotChatSlashAndSend({
+    botId: botId ?? '',
+    bot,
+    resolvedSessionId,
+    activeConversation,
+    messages,
+    language,
+    canChat,
+    canSend,
+    isStreaming,
+    activeStreamRunId,
+    quotedMessage,
+    editingMessageId,
+    readyAttachmentIds,
+    attachments,
+    attachedLocation,
+    composerKit,
+    nearBottomRef,
+    inputRef,
+    ensureActiveSessionId: async () => {
+      if (resolvedSessionId) return resolvedSessionId;
+      if (!botId) return undefined;
+      const guard = sessionGuardRef.current!;
+      const seq = guard.beginManualSwitch();
+      const created = await createBotConversation(botId);
+      const nextSid = created?.id;
+      if (nextSid && guard.isCurrent(seq)) {
+        setSessionId(nextSid);
       }
-      return;
-    }
-    if (cmdId === 'side') {
-      setDraft('');
-      composerKit.clearComposerState();
-      const anchor = messages[messages.length - 1] ?? {
-        id: 'side-anchor',
-        role: 'assistant' as const,
-        text: activeConversation?.title ?? bot?.name ?? '',
-        createdAt: Date.now(),
-      };
-      setSideQuestionAnchor(anchor);
-      setSideQuestionInput(arg);
-      setSideQuestionAnswer(null);
-      return;
-    }
-    if (cmdId === 'to-flow') {
-      setDraft(tMobile(language, 'common.composer.slash.toFlowPrompt'));
-      return;
-    }
-    if (cmdId === 'help') {
-      setDraft('');
-      composerKit.clearComposerState();
-      flashNotice('/new · /compact · /model · /plan · /export · /side · /to-flow · @');
-    }
-  }
-
-  function handleSelectSlashCommand(cmd: SlashCommandSpec) {
-    if (cmd.id === 'compact' || cmd.id === 'side') {
-      // Execute immediately on tap (with optional argument when typed directly).
-      void executeSlashCommand(cmd.id).catch((err) => flashNotice(formatRemoteErrorMessage(err, language)));
-      return;
-    }
-    void executeSlashCommand(cmd.id).catch((err) => flashNotice(formatRemoteErrorMessage(err, language)));
-  }
-
-  async function handleSend() {
-    if (!botId) return;
-    if (!canChat) {
-      flashNotice(tMobile(language, 'mobile.bots.yourSharedAccessRoleIs'));
-      return;
-    }
-    try {
-      const { wireText, contextRefs, slashInvocation } = composerKit.serializeForSend();
-      if (slashInvocation && readyAttachmentIds.length === 0) {
-        await executeSlashCommand(slashInvocation.id, slashInvocation.arg);
-        return;
-      }
-
-      let targetSessionId: string | undefined = resolvedSessionId;
-      if (!targetSessionId) {
-        const guard = sessionGuardRef.current!;
-        const seq = guard.beginManualSwitch();
-        const created = await createBotConversation(botId);
-        targetSessionId = created?.id;
-        if (targetSessionId && guard.isCurrent(seq)) {
-          setSessionId(targetSessionId);
-        }
-      }
-      if (!targetSessionId) return;
-
-      if (isStreaming && !canSend && activeStreamRunId) {
-        await cancelRun(activeStreamRunId);
-        return;
-      }
-      if (!canSend) return;
-
-      if (Platform.OS === 'ios') {
-        void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
-      }
-
-      const rawText = wireText;
-      const quoteLabel = buildQuotedMessagePrefix(
-        quotedMessage,
-        tMobile(language, 'mobile.bots.image'),
-        renderMentionDisplayText,
-      );
-      const text = quoteLabel ? `> ${quoteLabel}\n\n${rawText}` : rawText;
-      const attachmentIds = [...readyAttachmentIds];
-      const attachmentPreviews: MobileChatAttachment[] = attachments
-        .filter((a) => a.status === 'ready' && a.attachmentId)
-        .map((a) => ({
-          id: a.attachmentId!,
-          name: a.name,
-          mimeType: a.sourceAsset?.mimeType ?? (a.isImage ? 'image/jpeg' : undefined),
-          kind: a.isImage ? 'image' : 'file',
-          localUri: a.uri,
-        }));
-      const editTargetId = editingMessageId;
-      const locationToSend = attachedLocation ?? undefined;
-      setDraft('');
-      composerKit.clearComposerState();
-      setAttachments([]);
-      setAttachedLocation(null);
-      setQuotedMessage(null);
-      setEditingMessageId(null);
-      nearBottomRef.current = true;
-
-      if (editTargetId && rawText.trim()) {
-        await editAndResendBotMessage(botId, targetSessionId, editTargetId, rawText.trim());
-        flashNotice(tMobile(language, 'mobile.bots.editedAndResent'));
-        return;
-      }
-
-      if (isStreaming && attachmentIds.length === 0 && !locationToSend && contextRefs.length === 0 && text.trim()) {
-        const res = await steerOrQueueBotMessage(botId, targetSessionId, activeStreamRunId, text);
-        flashNotice(translateMobile(language, res.delivery === 'steered' ? 'chatSteeredHint' : 'chatQueuedHint'));
-        return;
-      }
-
-      await sendBotMessage(
-        botId,
-        targetSessionId,
-        text,
-        attachmentIds.length ? attachmentIds : undefined,
-        attachmentPreviews.length ? attachmentPreviews : undefined,
-        locationToSend,
-        contextRefs.length ? contextRefs : undefined,
-      );
-    } catch (err) {
-      flashNotice(formatRemoteErrorMessage(err, language));
-    }
-  }
-
-  const [retryingFailedRunId, setRetryingFailedRunId] = useState<string | null>(null);
-  const retryingFailedRunRef = useRef<string | null>(null);
-
-  const handleRetryFailedRun = useCallback(
-    (failed: MobileFailedRunSummary) => {
-      if (!canChat || !resolvedSessionId) return;
-      if (retryingFailedRunRef.current === failed.runId) return;
-      retryingFailedRunRef.current = failed.runId;
-      setRetryingFailedRunId(failed.runId);
-      void retryBotMessage(botId, resolvedSessionId, failed.userMessageId, failed.runId)
-        .catch((err) => {
-          flashNotice(formatRemoteErrorMessage(err, language));
-        })
-        .finally(() => {
-          if (retryingFailedRunRef.current === failed.runId) {
-            retryingFailedRunRef.current = null;
-            setRetryingFailedRunId(null);
-          }
-        });
+      return nextSid;
     },
-    [botId, canChat, flashNotice, language, resolvedSessionId, retryBotMessage],
-  );
-
-  const handleEditLastUserMessage = useCallback(() => {
-    for (let i = messages.length - 1; i >= 0; i--) {
-      const item = messages[i];
-      if (item && item.role === 'user' && item.text.trim()) {
-        setDraft(item.text);
-        setTimeout(() => inputRef.current?.focus(), 60);
-        return;
-      }
-    }
-  }, [messages]);
-
-  const handleInspectFailedRun = useCallback(
-    (runId: string) => {
-      void handleInspectRun(runId);
-    },
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [inspectRunDetail],
-  );
-
-  const handleDismissFailedRun = useCallback(
-    (runId: string) => {
-      if (!resolvedSessionId) return;
-      useRunStreamStore.getState().dismissSessionFailedRun(resolvedSessionId, runId);
-    },
-    [resolvedSessionId],
-  );
+    handleOpenModelPicker,
+    handleInspectRun,
+    flashNotice,
+    setDraft,
+    setSessionId,
+    setAttachments,
+    setAttachedLocation,
+    setQuotedMessage,
+    setEditingMessageId,
+    setSideQuestionAnchor,
+    setSideQuestionInput,
+    setSideQuestionAnswer,
+    createBotConversation,
+    compactConversation,
+    setConversationPlanMode,
+    exportConversationMarkdown,
+    cancelRun,
+    editAndResendBotMessage,
+    steerOrQueueBotMessage,
+    sendBotMessage,
+    retryBotMessage,
+  });
 
   useKeyCommand(
     'send',
@@ -1610,356 +1234,58 @@ export default function BotChatScreen() {
                 },
               ]}
             >
-              <View
-                style={{
-                  width: '100%',
-                  maxWidth: adaptive.isWide ? adaptive.readingMaxWidth : undefined,
-                  gap: 8,
+              <BotChatFloatingComposerBody
+                maxWidth={adaptive.isWide ? adaptive.readingMaxWidth : undefined}
+                language={language}
+                canChat={canChat}
+                canSend={canSend}
+                canUploadAttach={canUploadAttach}
+                canSwitchModel={canSwitchModel}
+                isStreaming={isStreaming}
+                draft={draft}
+                inputRef={inputRef}
+                composerInputMetrics={composerInputMetrics}
+                composerKit={composerKit}
+                stagedAttachmentMimeById={stagedAttachmentMimeById}
+                quotedMessage={quotedMessage}
+                editingMessageId={editingMessageId}
+                feedbackNotice={feedbackNotice}
+                voiceListening={voiceListening}
+                showScreenshotPill={showScreenshotPill}
+                attachedLocation={attachedLocation}
+                attachments={attachments}
+                activeDelegations={activeDelegations}
+                delegationsExpanded={delegationsExpanded}
+                showComposerStatusStrip={showComposerStatusStrip}
+                resolvedModelUnavailable={resolvedModelSelection.unavailable}
+                composerModelLabel={composerModelLabel}
+                sessionContextSnap={sessionContextSnap}
+                composerCtxPct={composerCtxPct}
+                onClearQuoteOrEdit={() => {
+                  setQuotedMessage(null);
+                  setEditingMessageId(null);
                 }}
-              >
-                <BotChatComposerAttachmentsBar
-                  language={language}
-                  quotedMessage={quotedMessage}
-                  editingMessageId={editingMessageId}
-                  feedbackNotice={feedbackNotice}
-                  voiceListening={voiceListening}
-                  showScreenshotPill={showScreenshotPill}
-                  attachedLocation={attachedLocation}
-                  attachments={attachments}
-                  onClearQuoteOrEdit={() => {
-                    setQuotedMessage(null);
-                    setEditingMessageId(null);
-                  }}
-                  onToggleVoice={() => void handleVoiceToggle()}
-                  onAttachRecentScreenshot={() => void handleAttachRecentScreenshot()}
-                  onDismissScreenshotPill={dismissScreenshotPill}
-                  onClearLocation={() => setAttachedLocation(null)}
-                  onInsertAttachmentRef={(att) => {
-                    composerKit.insertAttachmentRef(att);
-                    inputRef.current?.focus();
-                  }}
-                  onRetryAttachment={retryAttachment}
-                  onRemoveAttachment={removeAttachment}
-                />
-
-                {/* Compact active background delegations pill above composer */}
-                <BotDelegationsBanner
-                  activeDelegations={activeDelegations}
-                  expanded={delegationsExpanded}
-                  language={language}
-                  onToggleExpanded={() => setDelegationsExpanded((v) => !v)}
-                  onCancelTask={(taskId) => {
-                    void cancelBotTask(taskId)
-                      .then(() => {
-                        setActiveDelegations((prev) => prev.filter((t) => t.id !== taskId));
-                      })
-                      .catch(() => {});
-                  }}
-                />
-
-                {canChat && composerKit.trigger ? (
-                  <MobileMentionPalette
-                    mode={composerKit.trigger.mode}
-                    isGroupChat={false}
-                    hasWorkspace={composerKit.hasWorkspace}
-                    language={language}
-                    category={composerKit.category}
-                    onCategoryChange={composerKit.setCategory}
-                    drillDir={composerKit.drillDir}
-                    onStepBackDir={composerKit.stepBackDir}
-                    onDrillDir={composerKit.setDrillDir}
-                    mentionItems={composerKit.mentionItems}
-                    slashItems={composerKit.slashItems}
-                    slashSkills={composerKit.slashSkills}
-                    loading={composerKit.loading}
-                    onSelectMention={composerKit.selectMention}
-                    onSelectSlash={handleSelectSlashCommand}
-                    onSelectSlashSkill={composerKit.selectSlashSkill}
-                    onDismiss={composerKit.dismissPalette}
-                  />
-                ) : null}
-
-                {canChat && composerKit.trackedMentions.length > 0 ? (
-                  <MobileComposerMentionStrip
-                    mentions={composerKit.trackedMentions}
-                    attachmentMimeById={stagedAttachmentMimeById}
-                  />
-                ) : null}
-
-                {canChat && composerKit.trayContextRefs.length > 0 ? (
-                  <ScrollView
-                    horizontal
-                    showsHorizontalScrollIndicator={false}
-                    keyboardShouldPersistTaps="always"
-                    contentContainerStyle={styles.contextTray}
-                  >
-                    {composerKit.trayContextRefs.map((ctx) => (
-                      <View
-                        key={`${ctx.kind}:${ctx.id}`}
-                        style={[
-                          styles.contextTrayChip,
-                          { backgroundColor: theme.colors.surface, borderColor: theme.colors.border },
-                        ]}
-                      >
-                        <Reicon
-                          name={ctx.kind === 'skill' ? 'sparkles' : 'fileText'}
-                          color={theme.colors.textSecondary}
-                          size={13}
-                          boxSize={16}
-                        />
-                        <Text
-                          style={{ color: theme.colors.text, fontSize: 12, fontWeight: '500', maxWidth: 160 }}
-                          numberOfLines={1}
-                        >
-                          {ctx.kind === 'skill' ? `/${ctx.label}` : ctx.label}
-                        </Text>
-                        <Pressable onPress={() => composerKit.removeTrayRef(ctx.kind, ctx.id)} hitSlop={6}>
-                          <Reicon name="x" color={theme.colors.muted} size={12} boxSize={14} />
-                        </Pressable>
-                      </View>
-                    ))}
-                  </ScrollView>
-                ) : null}
-
-                {/* Slim model & context status strip shown directly above the active composer */}
-                {showComposerStatusStrip ? (
-                  <View style={styles.composerStatusRow} testID="bot.composerModelContextStrip">
-                    <Pressable
-                      disabled={!canSwitchModel}
-                      onPress={() => {
-                        Keyboard.dismiss();
-                        setComposerFocused(false);
-                        void handleOpenModelPicker();
-                      }}
-                      testID="bot.composerModelPill"
-                      style={[
-                        styles.composerStatusPill,
-                        {
-                          backgroundColor: resolvedModelSelection.unavailable
-                            ? theme.colors.dangerBg
-                            : theme.colors.surface,
-                          borderColor: resolvedModelSelection.unavailable ? theme.colors.danger : theme.colors.border,
-                          flexShrink: 1,
-                        },
-                      ]}
-                    >
-                      <Reicon
-                        name="sparkles"
-                        color={resolvedModelSelection.unavailable ? theme.colors.dangerFg : theme.colors.muted}
-                        size={13}
-                        boxSize={15}
-                      />
-                      <Text
-                        style={{
-                          color: resolvedModelSelection.unavailable
-                            ? theme.colors.dangerFg
-                            : theme.colors.textSecondary,
-                          fontSize: 11.5,
-                          fontWeight: '600',
-                          flexShrink: 1,
-                        }}
-                        numberOfLines={1}
-                      >
-                        {composerModelLabel}
-                      </Text>
-                      {canSwitchModel ? (
-                        <Reicon name="chevronDown" color={theme.colors.muted} size={11} boxSize={13} />
-                      ) : null}
-                    </Pressable>
-
-                    {sessionContextSnap ? (
-                      <Pressable
-                        onPress={() => {
-                          Keyboard.dismiss();
-                          setComposerFocused(false);
-                          void handleOpenInspector();
-                        }}
-                        testID="bot.composerContextPill"
-                        style={[
-                          styles.composerStatusPill,
-                          { backgroundColor: theme.colors.surface, borderColor: theme.colors.border },
-                        ]}
-                      >
-                        <ContextRing percent={composerCtxPct} size={13} strokeWidth={2} />
-                        <Text
-                          style={{
-                            color:
-                              composerCtxPct >= 90
-                                ? theme.colors.dangerFg
-                                : composerCtxPct >= 75
-                                  ? theme.colors.warningFg
-                                  : theme.colors.textSecondary,
-                            fontSize: 11.5,
-                            fontWeight: '600',
-                          }}
-                          numberOfLines={1}
-                        >
-                          {composerCtxPct}% · {formatCompactTokens(sessionContextSnap.usedTokens)}
-                        </Text>
-                      </Pressable>
-                    ) : null}
-                  </View>
-                ) : null}
-
-                {!canChat ? (
-                  <LiquidGlassSurface
-                    cornerRadius={24}
-                    glassStyle="regular"
-                    contentStyle={{
-                      paddingHorizontal: 18,
-                      paddingVertical: 14,
-                      flexDirection: 'row',
-                      alignItems: 'center',
-                      gap: 8,
-                    }}
-                  >
-                    <Reicon name="lock" color={theme.colors.muted} size={15} boxSize={18} />
-                    <Text style={{ color: theme.colors.textSecondary, fontSize: 13.5, flex: 1 }}>
-                      {tMobile(language, 'mobile.bots.readOnlyAccessToThis')}
-                    </Text>
-                  </LiquidGlassSurface>
-                ) : (
-                  <LiquidGlassSurface
-                    cornerRadius={28}
-                    glassStyle="regular"
-                    interactive
-                    contentStyle={styles.composerInner}
-                  >
-                    {canUploadAttach ? (
-                      <Pressable
-                        testID="bot.attachButton"
-                        accessibilityLabel={translateMobile(language, 'chatAttach')}
-                        onPress={() => {
-                          if (Platform.OS === 'ios') {
-                            void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
-                          }
-                          setShowAttachSheet(true);
-                        }}
-                        style={[styles.attachBtn, { backgroundColor: theme.colors.quiet }]}
-                      >
-                        <Reicon name="plus" color={theme.colors.textSecondary} size={17} boxSize={22} />
-                      </Pressable>
-                    ) : null}
-
-                    <Pressable
-                      testID="bot.mentionButton"
-                      accessibilityLabel={tMobile(language, 'common.composer.mention.title')}
-                      onPress={() => {
-                        void Haptics.selectionAsync().catch(() => {});
-                        composerKit.insertAtTrigger();
-                        inputRef.current?.focus();
-                      }}
-                      style={[styles.attachBtn, { backgroundColor: theme.colors.quiet }]}
-                    >
-                      <Text allowFontScaling={false} style={[styles.mentionBtnText, { color: theme.colors.accent }]}>
-                        @
-                      </Text>
-                    </Pressable>
-
-                    <TextInput
-                      testID="bot.composerInput"
-                      ref={inputRef}
-                      value={composerKit.trackedMentions.length === 0 ? draft : undefined}
-                      onChangeText={composerKit.onChangeText}
-                      onSelectionChange={(e) => {
-                        const { start, end } = e.nativeEvent.selection;
-                        composerKit.onSelectionChange(start, end);
-                      }}
-                      onFocus={() => setComposerFocused(true)}
-                      onBlur={() => setComposerFocused(false)}
-                      multiline
-                      placeholder={
-                        voiceListening
-                          ? translateMobile(language, 'chatVoiceListening')
-                          : translateMobile(language, 'chatPlaceholder')
-                      }
-                      placeholderTextColor={voiceListening ? theme.colors.accent : theme.colors.muted}
-                      style={[styles.input, composerInputMetrics, { color: theme.colors.text }]}
-                    >
-                      {composerKit.trackedMentions.length > 0
-                        ? composerKit.draftSegments.map((seg, idx) =>
-                            seg.kind === 'mention' ? (
-                              <Text
-                                key={idx}
-                                style={{
-                                  fontSize: composerInputMetrics.fontSize,
-                                  lineHeight: composerInputMetrics.lineHeight,
-                                  ...resolveComposerMentionSegmentColors(seg.mention.kind, theme),
-                                  fontWeight: '600',
-                                }}
-                              >
-                                {seg.text}
-                              </Text>
-                            ) : (
-                              <Text
-                                key={idx}
-                                style={{
-                                  color: theme.colors.text,
-                                  fontSize: composerInputMetrics.fontSize,
-                                  lineHeight: composerInputMetrics.lineHeight,
-                                }}
-                              >
-                                {seg.text}
-                              </Text>
-                            ),
-                          )
-                        : null}
-                    </TextInput>
-
-                    <Pressable
-                      testID="bot.voiceButton"
-                      accessibilityLabel={translateMobile(language, 'chatVoice')}
-                      onPress={() => void handleVoiceToggle()}
-                      style={[
-                        styles.attachBtn,
-                        { backgroundColor: voiceListening ? theme.colors.selected : 'transparent' },
-                      ]}
-                    >
-                      <Reicon
-                        name="mic"
-                        color={voiceListening ? theme.colors.accent : theme.colors.textSecondary}
-                        size={17}
-                        boxSize={22}
-                      />
-                    </Pressable>
-
-                    <Pressable
-                      accessibilityLabel={
-                        isStreaming && !canSend
-                          ? translateMobile(language, 'chatStop')
-                          : isStreaming && canSend
-                            ? translateMobile(language, 'chatSteer')
-                            : translateMobile(language, 'chatSend')
-                      }
-                      onPress={() => void handleSend()}
-                      style={[
-                        styles.sendCircle,
-                        {
-                          backgroundColor:
-                            isStreaming && !canSend
-                              ? theme.colors.text
-                              : canSend
-                                ? theme.colors.action
-                                : theme.colors.quiet,
-                        },
-                      ]}
-                    >
-                      <Reicon
-                        name={isStreaming && !canSend ? 'stop' : 'arrowUp'}
-                        color={
-                          isStreaming && !canSend
-                            ? theme.colors.background
-                            : canSend
-                              ? theme.colors.onAction
-                              : theme.colors.muted
-                        }
-                        size={16}
-                        boxSize={20}
-                      />
-                    </Pressable>
-                  </LiquidGlassSurface>
-                )}
-              </View>
+                onToggleVoice={() => void handleVoiceToggle()}
+                onAttachRecentScreenshot={() => void handleAttachRecentScreenshot()}
+                onDismissScreenshotPill={dismissScreenshotPill}
+                onClearLocation={() => setAttachedLocation(null)}
+                onRetryAttachment={retryAttachment}
+                onRemoveAttachment={removeAttachment}
+                onToggleDelegationsExpanded={() => setDelegationsExpanded((v) => !v)}
+                onCancelDelegationTask={(taskId) => {
+                  void cancelBotTask(taskId)
+                    .then(() => {
+                      setActiveDelegations((prev) => prev.filter((t) => t.id !== taskId));
+                    })
+                    .catch(() => {});
+                }}
+                onSelectSlashCommand={handleSelectSlashCommand}
+                onOpenModelPicker={() => void handleOpenModelPicker()}
+                onOpenInspector={() => void handleOpenInspector()}
+                onOpenAttachSheet={() => setShowAttachSheet(true)}
+                onComposerFocusChange={setComposerFocused}
+                onSend={() => void handleSend()}
+              />
             </KeyboardStickyView>
           );
         })()}

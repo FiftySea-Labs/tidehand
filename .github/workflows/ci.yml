@@ -190,6 +190,9 @@ jobs:
       - name: Code health & architecture ratchet guard
         run: pnpm check:code-health
 
+      - name: Agent context determinism & byte-budget guard
+        run: pnpm check:agent-context
+
       - name: E2E script anti-rot guard
         run: pnpm check:e2e
 

@@ -29,7 +29,7 @@ import {
   type ObjectRef,
   type Store,
 } from '../../shared/host';
-import { isSensitivePath } from '../models/execution-profile';
+import { isSensitivePath } from '../policy/sensitive-paths';
 import type { PrincipalAclPolicy } from '../remote/acl';
 import { DEFAULT_FS_READ_TIMEOUT_MS, withFsTimeout } from './fs-async-guard';
 import { assertNoSecretFields, assertOwnerSettingsWrite } from './settings-tools';

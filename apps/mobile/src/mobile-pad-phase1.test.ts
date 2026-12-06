@@ -238,7 +238,12 @@ test('Pad Phase 1 (AC-4): Android large-screen rotation and optional-features pl
   const rotationPlugin = require(path.join(mobileRoot, 'plugins', 'with-android-large-screen-rotation.js'));
   const optionalPlugin = require(path.join(mobileRoot, 'plugins', 'with-android-optional-features.js'));
 
-  const manifest: Record<string, any> = {
+  const manifest: {
+    manifest: {
+      application: Array<{ activity: Array<{ $: Record<string, string | undefined> }> }>;
+      'uses-feature': Array<{ $: Record<string, string> }>;
+    };
+  } = {
     manifest: {
       application: [
         {

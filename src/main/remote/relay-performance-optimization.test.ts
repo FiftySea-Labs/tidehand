@@ -229,9 +229,9 @@ test('AC-RP-2 & AC-RP-3: no-redundant-ack-v1 eliminates wire ACKs, runs.list tri
   let getCallsOnDevices = 0;
   const instrumentedStore: Store = {
     ...store,
-    get(scope, id) {
+    get<T extends Item = Item>(scope: string, id: string): T | undefined {
       if (scope === 'remote_devices') getCallsOnDevices++;
-      return store.get(scope, id);
+      return store.get<T>(scope, id);
     },
   };
 

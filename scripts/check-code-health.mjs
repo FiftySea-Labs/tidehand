@@ -104,6 +104,18 @@ export function checkCrossLayerTarget(sourceRelPath, targetRelPath) {
   ) {
     return 'Mobile client (`apps/mobile/**`) must not import from desktop `src/main/**` or `src/renderer/**`. Share code via `packages/*`.';
   }
+  if (src.startsWith('src/main/models/') && (target === 'src/main/domains' || target.startsWith('src/main/domains/'))) {
+    return 'Model harnesses (`src/main/models/**`) must not import from `src/main/domains/**`. Move shared helpers to `src/main/policy/` or `src/shared/`.';
+  }
+  if (
+    src.startsWith('src/main/runtime/') &&
+    (target === 'src/main/domains' ||
+      target.startsWith('src/main/domains/') ||
+      target === 'src/main/models' ||
+      target.startsWith('src/main/models/'))
+  ) {
+    return 'Runtime kernel (`src/main/runtime/**`) must not import from `src/main/domains/**` or `src/main/models/**`. Depend on interfaces in `src/shared/host.ts`.';
+  }
   return null;
 }
 
