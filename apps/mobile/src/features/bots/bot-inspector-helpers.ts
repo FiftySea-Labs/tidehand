@@ -1,0 +1,135 @@
+import type { BotEventWaitPublic } from '@tidehand/remote-protocol';
+import { tMobile, type MobileLanguage } from '../../i18n';
+import type { MobileScheduleSummary } from '../flows/flowStore';
+import type { MobileFollowUpRecord } from './controlAndInsightsStore';
+import { formatEffortLabel, type ResolvedMobileModelSelection } from './modelSelection';
+
+export type ContextMeterTone = 'danger' | 'warning' | 'accent';
+
+export function computeContextMeter(percent?: number | null): { percent: number; tone: ContextMeterTone } {
+  const clamped =
+    typeof percent === 'number' && Number.isFinite(percent) ? Math.max(0, Math.min(100, Math.round(percent))) : 0;
+  const tone: ContextMeterTone = clamped >= 90 ? 'danger' : clamped >= 75 ? 'warning' : 'accent';
+  return { percent: clamped, tone };
+}
+
+export function buildBotModelMetaParts(
+  resolvedModel: ResolvedMobileModelSelection | undefined,
+  language: MobileLanguage,
+): string[] {
+  if (!resolvedModel) return [];
+  const parts: string[] = [];
+  if (resolvedModel.providerName) parts.push(resolvedModel.providerName);
+  if (resolvedModel.isAcpPlugin && !/\bacp\b/iu.test(resolvedModel.providerName ?? '')) {
+    parts.push(tMobile(language, 'mobile.bots.acpAgentTag'));
+  }
+  if (resolvedModel.streamingMode === 'step-committed') {
+    parts.push(tMobile(language, 'mobile.bots.stepCommittedOutput'));
+  }
+  const effortLabel = formatEffortLabel(resolvedModel.effort, language, false);
+  if (effortLabel) parts.push(effortLabel);
+  if (resolvedModel.fast) parts.push(tMobile(language, 'mobile.bots.fast'));
+  if (resolvedModel.source === 'workspace') {
+    parts.push(tMobile(language, 'mobile.bots.default'));
+  }
+  return parts;
+}
+
+export type BotInspectorActivityEntry =
+  | { kind: 'proactive' }
+  | { kind: 'webhooks' }
+  | { kind: 'wait'; item: BotEventWaitPublic }
+  | { kind: 'followup'; item: MobileFollowUpRecord }
+  | { kind: 'schedule'; item: MobileScheduleSummary }
+  | { kind: 'schedule_actions' }
+  | { kind: 'empty_followups' };
+
+export interface BotInspectorActivitySection {
+  key: string;
+  title: string;
+  data: BotInspectorActivityEntry[];
+}
+
+export function buildBotInspectorActivitySections(params: {
+  language: MobileLanguage;
+  proactiveSupported?: boolean;
+  webhookCount: number;
+  activeWaits: readonly BotEventWaitPublic[];
+  openFollowUps: readonly MobileFollowUpRecord[];
+  botSchedules: readonly MobileScheduleSummary[];
+  canCreateSchedule?: boolean;
+  hasViewAllSchedules?: boolean;
+}): BotInspectorActivitySection[] {
+  const {
+    language,
+    proactiveSupported,
+    webhookCount,
+    activeWaits,
+    openFollowUps,
+    botSchedules,
+    canCreateSchedule,
+    hasViewAllSchedules,
+  } = params;
+  const sections: BotInspectorActivitySection[] = [];
+  if (proactiveSupported) {
+    sections.push({
+      key: 'proactive',
+      title: tMobile(language, 'mobile.bots.proactiveCheckin'),
+      data: [{ kind: 'proactive' }],
+    });
+  }
+  if (webhookCount > 0) {
+    sections.push({
+      key: 'webhooks',
+      title: tMobile(language, 'mobile.bots.webhooks'),
+      data: [{ kind: 'webhooks' }],
+    });
+  }
+  if (activeWaits.length > 0) {
+    sections.push({
+      key: 'waits',
+      title: tMobile(language, 'mobile.bots.proactiveWaits'),
+      data: activeWaits.map((item) => ({ kind: 'wait', item })),
+    });
+  }
+  if (openFollowUps.length > 0) {
+    sections.push({
+      key: 'followups',
+      title: tMobile(language, 'mobile.bots.legacyFollowUps'),
+      data: openFollowUps.map((item) => ({ kind: 'followup', item })),
+    });
+  }
+  if (botSchedules.length > 0 || canCreateSchedule || hasViewAllSchedules) {
+    sections.push({
+      key: 'schedules',
+      title: tMobile(language, 'mobile.bots.linkedSchedules'),
+      data: [
+        ...botSchedules.map((item) => ({ kind: 'schedule' as const, item })),
+        ...(canCreateSchedule || hasViewAllSchedules ? [{ kind: 'schedule_actions' as const }] : []),
+      ],
+    });
+  }
+  if (sections.length === 0) {
+    sections.push({
+      key: 'empty',
+      title: tMobile(language, 'mobile.bots.activity2'),
+      data: [{ kind: 'empty_followups' }],
+    });
+  }
+  return sections;
+}
+
+export function botInspectorActivityEntryKey(entry: BotInspectorActivityEntry): string {
+  switch (entry.kind) {
+    case 'empty_followups':
+      return 'empty-followups';
+    case 'proactive':
+      return 'proactive-config';
+    case 'webhooks':
+      return 'bot-webhooks';
+    case 'schedule_actions':
+      return 'bot-schedule-actions';
+    default:
+      return `${entry.kind}-${entry.item.id}`;
+  }
+}

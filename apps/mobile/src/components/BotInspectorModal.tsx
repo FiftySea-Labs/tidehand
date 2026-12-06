@@ -1,5 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Pressable, ScrollView, SectionList, StyleSheet, Switch, Text, TextInput, View } from 'react-native';
+import { Pressable, Text, View } from 'react-native';
+import type {
+  BotEventWaitPublic,
+  BotNotificationLevel,
+  InboundWebhookSummary,
+  ProactiveConfigPublic,
+  WebhookRelayStatusSummary,
+} from '@tidehand/remote-protocol';
 import type { MobileBotSummary, MobileConversationItem } from '../features/bots/botChatStore';
 import type {
   MobileFollowUpRecord,
@@ -8,35 +15,22 @@ import type {
   MobileMemoryItem,
   MobileMemoryUndoPreview,
   MobileMemoryUndoResult,
-  MobileRewindPreview,
-  MobileRunInspectDetail,
   MobileSessionContextSnapshot,
 } from '../features/bots/controlAndInsightsStore';
-import {
-  formatCompactTokens,
-  formatEffortLabel,
-  type ResolvedMobileModelSelection,
-} from '../features/bots/modelSelection';
+import { MobileMemoryTab, type MobileMemoryFilter } from '../features/bots/memory/MobileMemoryTab';
+import type { ResolvedMobileModelSelection } from '../features/bots/modelSelection';
 import type { MobileScheduleSummary } from '../features/flows/flowStore';
 import { formatRemoteErrorMessage } from '../features/security/aclPermissions';
-import {
-  formatRemoteScheduleHuman,
-  type BotEventWaitPublic,
-  type BotNotificationLevel,
-  type InboundWebhookSummary,
-  type ProactiveConfigPublic,
-  type WebhookRelayStatusSummary,
-} from '@tidehand/remote-protocol';
 import { tMobile, type MobileLanguage } from '../i18n';
-import { MOBILE_OVERLAY_COLORS } from '../theme/tokens';
 import { useMobileTheme } from '../theme/ThemeProvider';
-import { ContextRing } from './ContextRing';
+import { BotInspectorActivityTab } from './bot-inspector/BotInspectorActivityTab';
+import { BotInspectorOverviewTab, type BotInspectorActionRow } from './bot-inspector/BotInspectorOverviewTab';
+import { botInspectorStyles as styles } from './bot-inspector/botInspectorStyles';
 import { KeyboardAwareBottomSheet } from './KeyboardAwareBottomSheet';
 import { Reicon } from './Reicon';
-import { RunActivityPanel } from './RunActivityPanel';
-import { useRetainedModalValue } from './SafeModal';
-import { WebhookSummarySection } from './WebhookSummarySection';
-import { MobileMemoryTab, type MobileMemoryFilter } from '../features/bots/memory/MobileMemoryTab';
+
+export { RewindPreviewModal } from './bot-inspector/RewindPreviewModal';
+export { RunDetailInspectModal } from './bot-inspector/RunDetailInspectModal';
 
 /**
  * Mobile BOT Inspector Sheet surfacing already-allowlisted Host capabilities:
@@ -287,33 +281,7 @@ export function BotInspectorModal(props: {
     }
   }
 
-  const modelEffortLabel = props.resolvedModel
-    ? formatEffortLabel(props.resolvedModel.effort, props.language, false)
-    : null;
-  const modelMetaParts: string[] = [];
-  if (props.resolvedModel?.providerName) modelMetaParts.push(props.resolvedModel.providerName);
-  if (props.resolvedModel?.isAcpPlugin && !/\bacp\b/iu.test(props.resolvedModel.providerName ?? '')) {
-    modelMetaParts.push(tMobile(props.language, 'mobile.bots.acpAgentTag'));
-  }
-  if (props.resolvedModel?.streamingMode === 'step-committed') {
-    modelMetaParts.push(tMobile(props.language, 'mobile.bots.stepCommittedOutput'));
-  }
-  if (modelEffortLabel) modelMetaParts.push(modelEffortLabel);
-  if (props.resolvedModel?.fast) modelMetaParts.push(tMobile(props.language, 'mobile.bots.fast'));
-  if (props.resolvedModel?.source === 'workspace') {
-    modelMetaParts.push(tMobile(props.language, 'mobile.bots.default'));
-  }
-  const contextPercent = contextSnap ? Math.max(0, Math.min(100, Math.round(contextSnap.percent))) : 0;
-  const contextBarColor =
-    contextPercent >= 90 ? theme.colors.danger : contextPercent >= 75 ? theme.colors.warning : theme.colors.accent;
-
-  const actionRows: Array<{
-    key: string;
-    label: string;
-    accent?: boolean;
-    testID?: string;
-    onPress: () => void;
-  }> = [];
+  const actionRows: BotInspectorActionRow[] = [];
   if (bot?.hasWorkspace && props.canReadWorkspace) {
     actionRows.push({
       key: 'files',
@@ -448,195 +416,40 @@ export function BotInspectorModal(props: {
       ) : null}
 
       {bot && tab === 'overview' ? (
-        <ScrollView
-          contentContainerStyle={{ padding: 16, gap: 14 }}
-          style={{ maxHeight: 470 }}
-          keyboardShouldPersistTaps="handled"
-        >
-          {/* Top unified Model + Context summary block (aligned with Desktop BotInspector) */}
-          <View
-            testID="botInspector.modelContextSummary"
-            style={[styles.panel, { borderColor: theme.colors.border, backgroundColor: theme.colors.background }]}
-          >
-            <Pressable
-              disabled={!props.canSwitchModel}
-              onPress={() => {
-                props.onClose();
-                props.onOpenModelPicker();
-              }}
-              testID="botInspector.modelRow"
-              style={styles.summaryModelRow}
-            >
-              <View style={{ flex: 1, gap: 2 }}>
-                <Text style={{ color: theme.colors.muted, fontSize: 11.5, fontWeight: '600' }}>
-                  {tMobile(props.language, 'mobile.bots.model')}
-                </Text>
-                <Text
-                  style={{
-                    color: props.resolvedModel?.unavailable ? theme.colors.dangerFg : theme.colors.text,
-                    fontSize: 15,
-                    fontWeight: '600',
-                  }}
-                  numberOfLines={1}
-                >
-                  {props.resolvedModel?.label ?? tMobile(props.language, 'mobile.bots.loading')}
-                </Text>
-                {props.resolvedModel?.unavailable ? (
-                  <Text style={{ color: theme.colors.dangerFg, fontSize: 12 }} numberOfLines={1}>
-                    {tMobile(props.language, 'mobile.bots.removedOnMacTapTo')}
-                  </Text>
-                ) : modelMetaParts.length > 0 ? (
-                  <Text style={{ color: theme.colors.muted, fontSize: 12 }} numberOfLines={1}>
-                    {modelMetaParts.join(' · ')}
-                  </Text>
-                ) : null}
-              </View>
-              {props.canSwitchModel ? (
-                <Reicon name="chevronRight" color={theme.colors.muted} size={15} boxSize={18} />
-              ) : null}
-            </Pressable>
-
-            {contextSnap && props.sessionId ? (
-              <View
-                style={[
-                  styles.summaryContextRow,
-                  { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: theme.colors.border },
-                ]}
-              >
-                <View style={styles.rowBetween}>
-                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flex: 1 }}>
-                    <ContextRing percent={contextPercent} size={16} strokeWidth={2.1} />
-                    <View style={{ flex: 1 }}>
-                      <Text style={{ color: theme.colors.muted, fontSize: 11.5, fontWeight: '600' }}>
-                        {tMobile(props.language, 'mobile.bots.sessionContext')}
-                      </Text>
-                      <Text style={{ color: theme.colors.text, fontSize: 13, fontWeight: '600' }} numberOfLines={1}>
-                        {formatCompactTokens(contextSnap.usedTokens)} / {formatCompactTokens(contextSnap.windowTokens)}{' '}
-                        · {contextPercent}%
-                      </Text>
-                    </View>
-                  </View>
-                  {props.canChat ? (
-                    <Pressable
-                      disabled={busy}
-                      onPress={() =>
-                        void run(
-                          async () => {
-                            await props.onCompactContext(bot.id, props.sessionId!);
-                            const next = await props.onLoadContext(bot.id, props.sessionId);
-                            setContextSnap(next);
-                            props.onContextUpdated?.(next);
-                          },
-                          tMobile(props.language, 'mobile.bots.conversationCompacted'),
-                        )
-                      }
-                      style={[
-                        styles.compactPill,
-                        { backgroundColor: theme.colors.quiet, borderColor: theme.colors.border },
-                      ]}
-                    >
-                      <Text style={{ color: theme.colors.text, fontSize: 12, fontWeight: '600' }}>
-                        {busy ? '…' : tMobile(props.language, 'mobile.bots.compact')}
-                      </Text>
-                    </Pressable>
-                  ) : null}
-                </View>
-                <View style={[styles.barTrack, { backgroundColor: theme.colors.quiet }]}>
-                  {contextPercent > 0 ? (
-                    <View
-                      style={[
-                        styles.barFill,
-                        {
-                          width: `${contextPercent}%`,
-                          backgroundColor: contextBarColor,
-                        },
-                      ]}
-                    />
-                  ) : null}
-                </View>
-              </View>
-            ) : null}
-          </View>
-
-          {actionRows.length > 0 ? (
-            <View
-              style={[styles.panel, { borderColor: theme.colors.border, backgroundColor: theme.colors.background }]}
-            >
-              {actionRows.map((row, idx) => (
-                <Pressable
-                  key={row.key}
-                  onPress={row.onPress}
-                  testID={row.testID}
-                  style={[
-                    styles.actionRow,
-                    idx > 0
-                      ? { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: theme.colors.border }
-                      : undefined,
-                  ]}
-                >
-                  <Text
-                    style={{
-                      color: row.accent ? theme.colors.accent : theme.colors.text,
-                      fontSize: 14.5,
-                      fontWeight: row.accent ? '600' : '500',
-                    }}
-                  >
-                    {row.label}
-                  </Text>
-                  <Reicon
-                    name="chevronRight"
-                    color={row.accent ? theme.colors.accent : theme.colors.muted}
-                    size={15}
-                    boxSize={18}
-                  />
-                </Pressable>
-              ))}
-            </View>
-          ) : null}
-
-          {/* Archived sessions restore */}
-          {props.archivedConversations.length > 0 && props.canChat ? (
-            <View style={{ gap: 8 }}>
-              <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '600' }}>
-                {tMobile(props.language, 'mobile.bots.archivedConversations')}
-              </Text>
-              <View
-                style={[styles.panel, { borderColor: theme.colors.border, backgroundColor: theme.colors.background }]}
-              >
-                {props.archivedConversations.map((conv, idx) => (
-                  <View
-                    key={conv.id}
-                    style={[
-                      styles.actionRow,
-                      {
-                        borderTopWidth: idx === 0 ? 0 : StyleSheet.hairlineWidth,
-                        borderTopColor: theme.colors.border,
-                      },
-                    ]}
-                  >
-                    <Text style={{ color: theme.colors.textSecondary, fontSize: 13.5, flex: 1 }} numberOfLines={1}>
-                      {conv.title || conv.id}
-                    </Text>
-                    <Pressable
-                      disabled={busy}
-                      onPress={() =>
-                        void run(
-                          () => props.onRestoreConversation(bot.id, conv.id, conv.version),
-                          tMobile(props.language, 'mobile.bots.conversationRestored'),
-                        )
-                      }
-                      hitSlop={6}
-                    >
-                      <Text style={{ color: theme.colors.accent, fontSize: 12.5, fontWeight: '600' }}>
-                        {tMobile(props.language, 'common.action.restore')}
-                      </Text>
-                    </Pressable>
-                  </View>
-                ))}
-              </View>
-            </View>
-          ) : null}
-        </ScrollView>
+        <BotInspectorOverviewTab
+          language={props.language}
+          botId={bot.id}
+          sessionId={props.sessionId}
+          resolvedModel={props.resolvedModel}
+          contextSnap={contextSnap}
+          canSwitchModel={props.canSwitchModel}
+          canChat={props.canChat}
+          busy={busy}
+          actionRows={actionRows}
+          archivedConversations={props.archivedConversations}
+          onOpenModelPicker={() => {
+            props.onClose();
+            props.onOpenModelPicker();
+          }}
+          onCompactContext={() => {
+            if (!props.sessionId) return;
+            void run(
+              async () => {
+                await props.onCompactContext(bot.id, props.sessionId!);
+                const next = await props.onLoadContext(bot.id, props.sessionId);
+                setContextSnap(next);
+                props.onContextUpdated?.(next);
+              },
+              tMobile(props.language, 'mobile.bots.conversationCompacted'),
+            );
+          }}
+          onRestoreConversation={(conv) =>
+            void run(
+              () => props.onRestoreConversation(bot.id, conv.id, conv.version),
+              tMobile(props.language, 'mobile.bots.conversationRestored'),
+            )
+          }
+        />
       ) : null}
 
       {bot && tab === 'memory' ? (
@@ -686,809 +499,116 @@ export function BotInspectorModal(props: {
       ) : null}
 
       {bot && tab === 'activity' ? (
-        <SectionList<
-          | { kind: 'proactive' }
-          | { kind: 'webhooks' }
-          | { kind: 'wait'; item: BotEventWaitPublic }
-          | { kind: 'followup'; item: MobileFollowUpRecord }
-          | { kind: 'schedule'; item: MobileScheduleSummary }
-          | { kind: 'schedule_actions' }
-          | { kind: 'empty_followups' },
-          { title: string; key: string }
-        >
-          style={{ maxHeight: 470 }}
-          contentContainerStyle={{ padding: 16, gap: 8 }}
-          keyboardShouldPersistTaps="handled"
-          stickySectionHeadersEnabled={false}
-          initialNumToRender={16}
-          maxToRenderPerBatch={12}
-          windowSize={7}
-          sections={[
-            ...(props.proactiveSupported
-              ? [
-                  {
-                    key: 'proactive',
-                    title: tMobile(props.language, 'mobile.bots.proactiveCheckin'),
-                    data: [{ kind: 'proactive' as const }],
-                  },
-                ]
-              : []),
-            ...(botWebhooks.length > 0
-              ? [
-                  {
-                    key: 'webhooks',
-                    title: tMobile(props.language, 'mobile.bots.webhooks'),
-                    data: [{ kind: 'webhooks' as const }],
-                  },
-                ]
-              : []),
-            ...(activeWaits.length > 0
-              ? [
-                  {
-                    key: 'waits',
-                    title: tMobile(props.language, 'mobile.bots.proactiveWaits'),
-                    data: activeWaits.map((item) => ({ kind: 'wait' as const, item })),
-                  },
-                ]
-              : []),
-            ...(openFollowUps.length > 0
-              ? [
-                  {
-                    key: 'followups',
-                    title: tMobile(props.language, 'mobile.bots.legacyFollowUps'),
-                    data: openFollowUps.map((item) => ({ kind: 'followup' as const, item })),
-                  },
-                ]
-              : []),
-            ...(botSchedules.length > 0 || props.canCreateSchedule || props.onViewAllSchedules
-              ? [
-                  {
-                    key: 'schedules',
-                    title: tMobile(props.language, 'mobile.bots.linkedSchedules'),
-                    data: [
-                      ...botSchedules.map((item) => ({ kind: 'schedule' as const, item })),
-                      ...(props.canCreateSchedule || props.onViewAllSchedules
-                        ? [{ kind: 'schedule_actions' as const }]
-                        : []),
-                    ],
-                  },
-                ]
-              : []),
-            ...(!props.proactiveSupported &&
-            botWebhooks.length === 0 &&
-            activeWaits.length === 0 &&
-            openFollowUps.length === 0 &&
-            botSchedules.length === 0 &&
-            !props.canCreateSchedule &&
-            !props.onViewAllSchedules
-              ? [
-                  {
-                    key: 'empty',
-                    title: tMobile(props.language, 'mobile.bots.activity2'),
-                    data: [{ kind: 'empty_followups' as const }],
-                  },
-                ]
-              : []),
-          ]}
-          keyExtractor={(entry) =>
-            entry.kind === 'empty_followups'
-              ? 'empty-followups'
-              : entry.kind === 'proactive'
-                ? 'proactive-config'
-                : entry.kind === 'webhooks'
-                  ? 'bot-webhooks'
-                  : entry.kind === 'schedule_actions'
-                    ? 'bot-schedule-actions'
-                    : `${entry.kind}-${entry.item.id}`
-          }
-          renderSectionHeader={({ section }) => (
-            <Text
-              style={{
-                color: theme.colors.muted,
-                fontSize: 12,
-                fontWeight: '600',
-                marginTop: section.key === 'proactive' ? 0 : 8,
-              }}
-            >
-              {section.title}
-            </Text>
-          )}
-          renderItem={({ item: entry }) => {
-            if (entry.kind === 'proactive') {
-              const enabled = Boolean(proactiveConfig?.enabled);
-              const cadence = proactiveConfig?.cadence ?? '2h';
-              return (
-                <View
-                  style={[
-                    styles.memoryRow,
-                    { borderColor: theme.colors.border, backgroundColor: theme.colors.background, gap: 10 },
-                  ]}
-                >
-                  <View style={styles.rowBetween}>
-                    <Text style={{ color: theme.colors.text, fontSize: 13.5, fontWeight: '600' }}>
-                      {enabled
-                        ? `${tMobile(props.language, 'mobile.bots.proactiveOn')} · ${cadence}`
-                        : tMobile(props.language, 'mobile.bots.proactiveOff')}
-                    </Text>
-                    {props.canEditBot && props.onSaveProactiveConfig ? (
-                      <Pressable
-                        disabled={busy}
-                        onPress={() =>
-                          void run(async () => {
-                            const updated = await props.onSaveProactiveConfig!({
-                              botId: bot.id,
-                              enabled: !enabled,
-                            });
-                            if (updated) setProactiveConfig(updated);
-                          })
-                        }
-                        style={[
-                          styles.pillBtn,
-                          {
-                            backgroundColor: enabled ? theme.colors.selected : theme.colors.quiet,
-                            borderColor: enabled ? theme.colors.accent : theme.colors.border,
-                          },
-                        ]}
-                      >
-                        <Text
-                          style={{
-                            color: enabled ? theme.colors.accent : theme.colors.textSecondary,
-                            fontSize: 12,
-                            fontWeight: '600',
-                          }}
-                        >
-                          {tMobile(props.language, enabled ? 'common.state.on' : 'common.state.off')}
-                        </Text>
-                      </Pressable>
-                    ) : null}
-                  </View>
-                  {props.canEditBot && props.onSetBotNotificationLevel ? (
-                    <View style={{ gap: 6 }}>
-                      <Text style={{ color: theme.colors.muted, fontSize: 11.5 }}>
-                        {tMobile(props.language, 'mobile.bots.proactiveNotifyLevel')}
-                      </Text>
-                      <View style={{ flexDirection: 'row', gap: 6, flexWrap: 'wrap' }}>
-                        {(
-                          [
-                            ['inherit', tMobile(props.language, 'mobile.bots.default')],
-                            ['all', tMobile(props.language, 'mobile.inbox.all')],
-                            ['needs_me', tMobile(props.language, 'mobile.settings.needsMe')],
-                            ['muted', tMobile(props.language, 'common.state.off')],
-                          ] as const
-                        ).map(([lvl, label]) => {
-                          const active = botNotifyLevel === lvl;
-                          return (
-                            <Pressable
-                              key={lvl}
-                              disabled={busy}
-                              onPress={() =>
-                                void run(async () => {
-                                  await props.onSetBotNotificationLevel!(bot.id, lvl === 'inherit' ? null : lvl);
-                                  setBotNotifyLevel(lvl);
-                                })
-                              }
-                              style={[
-                                styles.pillBtn,
-                                {
-                                  backgroundColor: active ? theme.colors.selected : theme.colors.quiet,
-                                  borderColor: active ? theme.colors.accent : theme.colors.border,
-                                },
-                              ]}
-                            >
-                              <Text
-                                style={{
-                                  color: active ? theme.colors.accent : theme.colors.textSecondary,
-                                  fontSize: 11.5,
-                                  fontWeight: active ? '600' : '500',
-                                }}
-                              >
-                                {label}
-                              </Text>
-                            </Pressable>
-                          );
-                        })}
-                      </View>
-                    </View>
-                  ) : null}
-                </View>
-              );
-            }
-            if (entry.kind === 'webhooks') {
-              return (
-                <WebhookSummarySection
-                  language={props.language}
-                  webhooks={botWebhooks}
-                  relayStatus={webhookRelayStatus}
-                  canManage={Boolean(props.ownerAccess && props.webhooksSupported)}
-                  busy={busy}
-                  onToggleEnabled={
-                    props.onToggleWebhookEnabled
-                      ? async (id, enabled) => {
-                          const updated = await props.onToggleWebhookEnabled!(id, enabled);
-                          if (updated) {
-                            setAllWebhooks((prev) => prev.map((w) => (w.id === id ? updated : w)));
-                          }
-                        }
-                      : undefined
-                  }
-                  onRotateUrl={
-                    props.onRotateWebhookUrl
-                      ? async (id) => {
-                          const updated = await props.onRotateWebhookUrl!(id);
-                          if (updated) {
-                            setAllWebhooks((prev) => prev.map((w) => (w.id === id ? updated : w)));
-                          }
-                        }
-                      : undefined
-                  }
-                  onNotice={(msg) => setNotice(msg)}
-                />
-              );
-            }
-            if (entry.kind === 'wait') {
-              const wait = entry.item;
-              return (
-                <View
-                  style={[
-                    styles.memoryRow,
-                    { borderColor: theme.colors.border, backgroundColor: theme.colors.background },
-                  ]}
-                >
-                  <View style={styles.rowBetween}>
-                    <Text style={{ color: theme.colors.text, fontSize: 13.5, fontWeight: '600', flex: 1 }}>
-                      {wait.label}
-                    </Text>
-                    {props.canEditBot && props.onCloseWait ? (
-                      <Pressable
-                        disabled={busy}
-                        onPress={() =>
-                          void run(async () => {
-                            await props.onCloseWait!(wait.id);
-                            setActiveWaits((prev) => prev.filter((w) => w.id !== wait.id));
-                          })
-                        }
-                        hitSlop={6}
-                      >
-                        <Text style={{ color: theme.colors.muted, fontSize: 11.5 }}>
-                          {tMobile(props.language, 'common.action.cancel')}
-                        </Text>
-                      </Pressable>
-                    ) : null}
-                  </View>
-                  <Text style={{ color: theme.colors.muted, fontSize: 11.5 }}>{wait.sourceKind}</Text>
-                </View>
-              );
-            }
-            if (entry.kind === 'empty_followups') {
-              return (
-                <Text style={{ color: theme.colors.muted, fontSize: 13 }}>
-                  {tMobile(props.language, 'mobile.bots.noOpenFollowUps')}
-                </Text>
-              );
-            }
-            if (entry.kind === 'schedule_actions') {
-              return (
-                <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
-                  {props.canCreateSchedule && props.onCreateSchedule ? (
-                    <Pressable
-                      onPress={() => {
-                        props.onClose();
-                        props.onCreateSchedule?.();
-                      }}
-                      testID="botInspector.addScheduleButton"
-                      style={[
-                        styles.pillBtn,
-                        { backgroundColor: theme.colors.quiet, borderColor: theme.colors.border },
-                      ]}
-                    >
-                      <Text style={{ color: theme.colors.text, fontSize: 12.5, fontWeight: '600' }}>
-                        + {tMobile(props.language, 'mobile.flows.newSchedule')}
-                      </Text>
-                    </Pressable>
-                  ) : null}
-                  {props.onViewAllSchedules ? (
-                    <Pressable
-                      onPress={() => {
-                        props.onClose();
-                        props.onViewAllSchedules?.();
-                      }}
-                      testID="botInspector.viewAllSchedulesButton"
-                      style={[
-                        styles.pillBtn,
-                        { backgroundColor: theme.colors.background, borderColor: theme.colors.border },
-                      ]}
-                    >
-                      <Text style={{ color: theme.colors.accent, fontSize: 12.5, fontWeight: '600' }}>
-                        {tMobile(props.language, 'mobile.flows.scheduleViewAll')} ›
-                      </Text>
-                    </Pressable>
-                  ) : null}
-                </View>
-              );
-            }
-            if (entry.kind === 'schedule') {
-              const rule = entry.item;
-              const deliveryTag = tMobile(
-                props.language,
-                rule.sessionId
-                  ? 'mobile.flows.scheduleDeliveryConversation'
-                  : 'mobile.flows.scheduleDeliveryBackground',
-              );
-              const handlePressRule = () => {
-                if (props.onOpenScheduleDetail) {
-                  props.onClose();
-                  props.onOpenScheduleDetail(rule);
-                } else if (props.onEditSchedule) {
-                  props.onClose();
-                  props.onEditSchedule(rule);
-                }
-              };
-              return (
-                <View
-                  style={[
-                    styles.memoryRow,
-                    styles.rowBetween,
-                    { borderColor: theme.colors.border, backgroundColor: theme.colors.background },
-                  ]}
-                >
-                  <Pressable
-                    onPress={handlePressRule}
-                    disabled={!props.onOpenScheduleDetail && !props.onEditSchedule}
-                    style={{ flex: 1, minWidth: 0, gap: 3 }}
-                  >
-                    <Text
-                      style={{
-                        color: rule.enabled ? theme.colors.text : theme.colors.muted,
-                        fontSize: 13.5,
-                        fontWeight: '600',
-                      }}
-                      numberOfLines={1}
-                    >
-                      {rule.name}
-                    </Text>
-                    <Text style={{ color: theme.colors.muted, fontSize: 12 }} numberOfLines={1}>
-                      {`${formatRemoteScheduleHuman(rule, props.language)} · ${deliveryTag}`}
-                    </Text>
-                  </Pressable>
-                  {props.canManageSchedules && props.onToggleSchedule ? (
-                    <Switch
-                      value={rule.enabled}
-                      disabled={busy}
-                      onValueChange={() => void run(() => props.onToggleSchedule!(rule))}
-                      trackColor={{ false: theme.colors.quiet, true: theme.colors.action }}
-                    />
-                  ) : (
-                    <Text style={{ color: theme.colors.muted, fontSize: 12 }}>
-                      {rule.enabled
-                        ? tMobile(props.language, 'mobile.bots.enabled')
-                        : tMobile(props.language, 'common.state.paused')}
-                    </Text>
-                  )}
-                </View>
-              );
-            }
-            const fu = entry.item;
-            return (
-              <View
-                style={[
-                  styles.memoryRow,
-                  { borderColor: theme.colors.border, backgroundColor: theme.colors.background },
-                ]}
-              >
-                <View style={styles.rowBetween}>
-                  <Text style={{ color: theme.colors.text, fontSize: 14, fontWeight: '600', flex: 1 }}>{fu.title}</Text>
-                  <Text style={{ color: theme.colors.accent, fontSize: 11.5, fontWeight: '600' }}>{fu.status}</Text>
-                </View>
-                {fu.reason ? (
-                  <Text style={{ color: theme.colors.textSecondary, fontSize: 12.5, lineHeight: 18 }}>{fu.reason}</Text>
-                ) : null}
-
-                {replyTargetId === fu.id ? (
-                  <View style={{ gap: 8, marginTop: 4 }}>
-                    <TextInput
-                      autoFocus
-                      value={replyDraft}
-                      onChangeText={setReplyDraft}
-                      placeholder={tMobile(props.language, 'mobile.bots.typeReply')}
-                      placeholderTextColor={theme.colors.muted}
-                      style={[
-                        styles.input,
-                        {
-                          backgroundColor: theme.colors.surface,
-                          borderColor: theme.colors.accent,
-                          color: theme.colors.text,
-                        },
-                      ]}
-                    />
-                    <View style={{ flexDirection: 'row', gap: 8 }}>
-                      <Pressable
-                        disabled={busy || !replyDraft.trim()}
-                        onPress={() =>
-                          void run(async () => {
-                            await props.onRespondFollowUp(bot.id, fu, replyDraft.trim());
-                            setReplyTargetId(null);
-                            setReplyDraft('');
-                            setFollowUps(await props.onLoadFollowUps(bot.id));
-                          })
-                        }
-                        style={[
-                          styles.pillBtn,
-                          { backgroundColor: theme.colors.action, borderColor: theme.colors.action },
-                        ]}
-                      >
-                        <Text style={{ color: theme.colors.onAction, fontSize: 12.5, fontWeight: '600' }}>
-                          {tMobile(props.language, 'mobile.bots.sendReply')}
-                        </Text>
-                      </Pressable>
-                      <Pressable
-                        onPress={() => {
-                          setReplyTargetId(null);
-                          setReplyDraft('');
-                        }}
-                        style={[
-                          styles.pillBtn,
-                          { backgroundColor: theme.colors.quiet, borderColor: theme.colors.border },
-                        ]}
-                      >
-                        <Text style={{ color: theme.colors.textSecondary, fontSize: 12.5 }}>
-                          {tMobile(props.language, 'common.action.cancel')}
-                        </Text>
-                      </Pressable>
-                    </View>
-                  </View>
-                ) : props.canChat ? (
-                  <View style={{ flexDirection: 'row', gap: 8, marginTop: 4 }}>
-                    {fu.status === 'awaiting' ? (
-                      <Pressable
-                        onPress={() => {
-                          setReplyTargetId(fu.id);
-                          setReplyDraft('');
-                        }}
-                        style={[
-                          styles.pillBtn,
-                          { backgroundColor: theme.colors.action, borderColor: theme.colors.action },
-                        ]}
-                      >
-                        <Text style={{ color: theme.colors.onAction, fontSize: 12, fontWeight: '600' }}>
-                          {tMobile(props.language, 'mobile.inbox.respond')}
-                        </Text>
-                      </Pressable>
-                    ) : null}
-                    <Pressable
-                      disabled={busy}
-                      onPress={() =>
-                        void run(async () => {
-                          await props.onIgnoreFollowUp(bot.id, fu);
-                          setFollowUps(await props.onLoadFollowUps(bot.id));
-                        })
-                      }
-                      style={[
-                        styles.pillBtn,
-                        { backgroundColor: theme.colors.quiet, borderColor: theme.colors.border },
-                      ]}
-                    >
-                      <Text style={{ color: theme.colors.textSecondary, fontSize: 12 }}>
-                        {tMobile(props.language, 'mobile.inbox.ignore')}
-                      </Text>
-                    </Pressable>
-                    <Pressable
-                      disabled={busy}
-                      onPress={() =>
-                        void run(async () => {
-                          await props.onCloseFollowUp(bot.id, fu);
-                          setFollowUps(await props.onLoadFollowUps(bot.id));
-                        })
-                      }
-                      style={[
-                        styles.pillBtn,
-                        { backgroundColor: theme.colors.quiet, borderColor: theme.colors.border },
-                      ]}
-                    >
-                      <Text style={{ color: theme.colors.textSecondary, fontSize: 12 }}>
-                        {tMobile(props.language, 'common.action.close')}
-                      </Text>
-                    </Pressable>
-                  </View>
-                ) : null}
-              </View>
-            );
+        <BotInspectorActivityTab
+          language={props.language}
+          busy={busy}
+          canChat={props.canChat}
+          canEditBot={props.canEditBot}
+          canCreateSchedule={props.canCreateSchedule}
+          canManageSchedules={props.canManageSchedules}
+          proactiveSupported={props.proactiveSupported}
+          proactiveConfig={proactiveConfig}
+          botNotifyLevel={botNotifyLevel}
+          botWebhooks={botWebhooks}
+          webhookRelayStatus={webhookRelayStatus}
+          canManageWebhooks={Boolean(props.ownerAccess && props.webhooksSupported)}
+          activeWaits={activeWaits}
+          openFollowUps={openFollowUps}
+          botSchedules={botSchedules}
+          replyTargetId={replyTargetId}
+          replyDraft={replyDraft}
+          addScheduleTestID="botInspector.addScheduleButton"
+          viewAllSchedulesTestID="botInspector.viewAllSchedulesButton"
+          onChangeReplyDraft={setReplyDraft}
+          onStartReply={(id) => {
+            setReplyTargetId(id);
+            setReplyDraft('');
           }}
+          onCancelReply={() => {
+            setReplyTargetId(null);
+            setReplyDraft('');
+          }}
+          onToggleProactive={
+            props.onSaveProactiveConfig
+              ? (nextEnabled) =>
+                  void run(async () => {
+                    const updated = await props.onSaveProactiveConfig!({
+                      botId: bot.id,
+                      enabled: nextEnabled,
+                    });
+                    if (updated) setProactiveConfig(updated);
+                  })
+              : undefined
+          }
+          onChangeBotNotifyLevel={
+            props.onSetBotNotificationLevel
+              ? (lvl) =>
+                  void run(async () => {
+                    await props.onSetBotNotificationLevel!(bot.id, lvl === 'inherit' ? null : lvl);
+                    setBotNotifyLevel(lvl);
+                  })
+              : undefined
+          }
+          onToggleWebhookEnabled={
+            props.onToggleWebhookEnabled
+              ? async (id, enabled) => {
+                  const updated = await props.onToggleWebhookEnabled!(id, enabled);
+                  if (updated) {
+                    setAllWebhooks((prev) => prev.map((w) => (w.id === id ? updated : w)));
+                  }
+                }
+              : undefined
+          }
+          onRotateWebhookUrl={
+            props.onRotateWebhookUrl
+              ? async (id) => {
+                  const updated = await props.onRotateWebhookUrl!(id);
+                  if (updated) {
+                    setAllWebhooks((prev) => prev.map((w) => (w.id === id ? updated : w)));
+                  }
+                }
+              : undefined
+          }
+          onNotice={setNotice}
+          onCloseWait={
+            props.onCloseWait
+              ? (waitId) =>
+                  void run(async () => {
+                    await props.onCloseWait!(waitId);
+                    setActiveWaits((prev) => prev.filter((w) => w.id !== waitId));
+                  })
+              : undefined
+          }
+          onCreateSchedule={props.onCreateSchedule}
+          onViewAllSchedules={props.onViewAllSchedules}
+          onOpenScheduleDetail={props.onOpenScheduleDetail}
+          onEditSchedule={props.onEditSchedule}
+          onToggleSchedule={
+            props.onToggleSchedule ? (rule) => void run(() => props.onToggleSchedule!(rule)) : undefined
+          }
+          onRespondFollowUp={(fu, text) =>
+            void run(async () => {
+              await props.onRespondFollowUp(bot.id, fu, text);
+              setReplyTargetId(null);
+              setReplyDraft('');
+              setFollowUps(await props.onLoadFollowUps(bot.id));
+            })
+          }
+          onIgnoreFollowUp={(fu) =>
+            void run(async () => {
+              await props.onIgnoreFollowUp(bot.id, fu);
+              setFollowUps(await props.onLoadFollowUps(bot.id));
+            })
+          }
+          onCloseFollowUp={(fu) =>
+            void run(async () => {
+              await props.onCloseFollowUp(bot.id, fu);
+              setFollowUps(await props.onLoadFollowUps(bot.id));
+            })
+          }
+          onClose={props.onClose}
         />
       ) : null}
     </KeyboardAwareBottomSheet>
   );
 }
-
-/**
- * Confirmation sheet for `conversations.rewindPreview` -> `conversations.rewindCommit`.
- */
-export function RewindPreviewModal(props: {
-  preview: MobileRewindPreview | null;
-  language: MobileLanguage;
-  committing: boolean;
-  onConfirm: () => Promise<void>;
-  onClose: () => void;
-  onDismiss?: () => void;
-}) {
-  const { theme } = useMobileTheme();
-  const [preview, clearRetainedPreview] = useRetainedModalValue(props.preview);
-
-  return (
-    <KeyboardAwareBottomSheet
-      visible={Boolean(props.preview)}
-      onClose={props.onClose}
-      onDismiss={() => {
-        clearRetainedPreview();
-        props.onDismiss?.();
-      }}
-      maxHeightRatio={0.78}
-    >
-      <View style={[styles.sheetHead, { borderBottomColor: theme.colors.border }]}>
-        <Text style={{ color: theme.colors.text, fontSize: 16, fontWeight: '700', flex: 1 }}>
-          {tMobile(props.language, 'mobile.bots.confirmConversationRewind')}
-        </Text>
-        <Pressable onPress={props.onClose} hitSlop={8}>
-          <Reicon name="x" color={theme.colors.muted} size={17} />
-        </Pressable>
-      </View>
-
-      {preview ? (
-        <ScrollView style={{ flexShrink: 1 }} contentContainerStyle={{ padding: 18, gap: 14 }} nestedScrollEnabled>
-          <Text style={{ color: theme.colors.text, fontSize: 14, lineHeight: 20 }}>
-            {tMobile(props.language, 'mobile.bots.thisWillRemoveLaterMessages', {
-              removedMessageCount: preview.removedMessageCount,
-              removedUserTurns: preview.removedUserTurns,
-            })}
-          </Text>
-
-          {preview.filesToRevert.length > 0 ? (
-            <View style={{ gap: 6 }}>
-              <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '600' }}>
-                {tMobile(props.language, 'mobile.bots.filesToRevert', { count: preview.filesToRevert.length })}
-              </Text>
-              {preview.filesToRevert.slice(0, 12).map((f) => (
-                <Text
-                  key={f.path}
-                  style={{
-                    color: f.conflict ? theme.colors.dangerFg : theme.colors.textSecondary,
-                    fontSize: 12.5,
-                    fontFamily: theme.typography.fontMono,
-                  }}
-                >
-                  [{f.status}] {f.path}
-                  {f.conflict ? ' (!)' : ''}
-                </Text>
-              ))}
-            </View>
-          ) : null}
-
-          {preview.hasConflicts ? (
-            <View style={[styles.noticeBar, { backgroundColor: theme.colors.dangerBg, borderRadius: 12 }]}>
-              <Text style={{ color: theme.colors.dangerFg, fontSize: 12.5, lineHeight: 18 }}>
-                {tMobile(props.language, 'mobile.bots.someWorkspaceFilesWereModified')}
-              </Text>
-            </View>
-          ) : null}
-
-          <View style={{ flexDirection: 'row', gap: 10 }}>
-            <Pressable
-              onPress={props.onClose}
-              style={[
-                styles.secondaryBtn,
-                { flex: 1, backgroundColor: theme.colors.quiet, borderColor: theme.colors.border },
-              ]}
-            >
-              <Text style={{ color: theme.colors.text, fontSize: 14, fontWeight: '600' }}>
-                {tMobile(props.language, 'common.action.cancel')}
-              </Text>
-            </Pressable>
-            <Pressable
-              disabled={props.committing}
-              onPress={() => void props.onConfirm()}
-              style={[
-                styles.secondaryBtn,
-                { flex: 1, backgroundColor: theme.colors.danger, borderColor: theme.colors.danger },
-              ]}
-            >
-              <Text style={{ color: theme.colors.onAction, fontSize: 14, fontWeight: '600' }}>
-                {props.committing ? '…' : tMobile(props.language, 'mobile.bots.confirmRewind')}
-              </Text>
-            </Pressable>
-          </View>
-        </ScrollView>
-      ) : null}
-    </KeyboardAwareBottomSheet>
-  );
-}
-
-/**
- * Historical Run reasoning & tool-step inspector consuming `runs.get`.
- */
-export function RunDetailInspectModal(props: {
-  detail: MobileRunInspectDetail | null;
-  loading: boolean;
-  visible: boolean;
-  language: MobileLanguage;
-  onClose: () => void;
-  onDismiss?: () => void;
-}) {
-  const { theme } = useMobileTheme();
-  const steps = (props.detail?.steps ?? []).map((s, idx) => ({
-    id: s.id || `step-${idx}`,
-    title: s.label ?? s.title ?? s.name ?? 'Step',
-    status: s.status,
-    summary: s.summary ?? s.error,
-  }));
-
-  return (
-    <KeyboardAwareBottomSheet visible={props.visible} onClose={props.onClose} onDismiss={props.onDismiss}>
-      <View style={[styles.sheetHead, { borderBottomColor: theme.colors.border }]}>
-        <Text style={{ color: theme.colors.text, fontSize: 16, fontWeight: '700', flex: 1 }}>
-          {tMobile(props.language, 'mobile.bots.reasoningToolSteps')}
-        </Text>
-        <Pressable onPress={props.onClose} hitSlop={8}>
-          <Reicon name="x" color={theme.colors.muted} size={17} />
-        </Pressable>
-      </View>
-
-      <ScrollView contentContainerStyle={{ padding: 16, gap: 12 }} style={{ maxHeight: 460 }}>
-        {props.loading ? (
-          <Text style={{ color: theme.colors.muted, fontSize: 13.5 }}>
-            {tMobile(props.language, 'mobile.bots.loadingRunDetails')}
-          </Text>
-        ) : !props.detail ? (
-          <Text style={{ color: theme.colors.muted, fontSize: 13.5 }}>
-            {tMobile(props.language, 'mobile.bots.noExecutionDetailsAvailable')}
-          </Text>
-        ) : (
-          <>
-            {props.detail.usage?.totalTokens || props.detail.timing?.durationMs ? (
-              <Text style={{ color: theme.colors.muted, fontSize: 12 }}>
-                {[
-                  props.detail.timing?.durationMs ? `${(props.detail.timing.durationMs / 1000).toFixed(1)}s` : null,
-                  props.detail.usage?.totalTokens ? `${props.detail.usage.totalTokens.toLocaleString()} tokens` : null,
-                  typeof props.detail.usage?.reportedCostUsd === 'number'
-                    ? `$${props.detail.usage.reportedCostUsd.toFixed(4)}`
-                    : null,
-                ]
-                  .filter(Boolean)
-                  .join(' · ')}
-              </Text>
-            ) : null}
-
-            {props.detail.reasoning || steps.length > 0 ? (
-              <RunActivityPanel language={props.language} reasoningText={props.detail.reasoning ?? ''} steps={steps} />
-            ) : (
-              <Text style={{ color: theme.colors.muted, fontSize: 13.5 }}>
-                {tMobile(props.language, 'mobile.bots.noToolCallsOrReasoning')}
-              </Text>
-            )}
-          </>
-        )}
-      </ScrollView>
-    </KeyboardAwareBottomSheet>
-  );
-}
-
-const styles = StyleSheet.create({
-  backdrop: {
-    flex: 1,
-    backgroundColor: MOBILE_OVERLAY_COLORS.scrim,
-    justifyContent: 'flex-end',
-    padding: 16,
-  },
-  sheet: {
-    borderRadius: 22,
-    borderCurve: 'continuous',
-    borderWidth: StyleSheet.hairlineWidth,
-    overflow: 'hidden',
-  },
-  sheetHead: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    paddingHorizontal: 18,
-    paddingVertical: 14,
-    borderBottomWidth: StyleSheet.hairlineWidth,
-    gap: 10,
-  },
-  segTrack: {
-    flexDirection: 'row',
-    padding: 4,
-    borderRadius: 999,
-  },
-  segBtn: {
-    flex: 1,
-    paddingVertical: 8,
-    borderRadius: 999,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  noticeBar: {
-    marginHorizontal: 16,
-    marginTop: 10,
-    paddingHorizontal: 12,
-    paddingVertical: 8,
-    borderRadius: 12,
-  },
-  panel: {
-    borderWidth: StyleSheet.hairlineWidth,
-    borderRadius: 16,
-    overflow: 'hidden',
-  },
-  actionRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    paddingHorizontal: 14,
-    paddingVertical: 14,
-    gap: 10,
-  },
-  summaryModelRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    paddingHorizontal: 14,
-    paddingVertical: 13,
-    gap: 10,
-  },
-  summaryContextRow: {
-    paddingHorizontal: 14,
-    paddingVertical: 12,
-    gap: 8,
-  },
-  compactPill: {
-    paddingHorizontal: 11,
-    paddingVertical: 6,
-    borderRadius: 999,
-    borderWidth: StyleSheet.hairlineWidth,
-  },
-  metricBox: {
-    borderWidth: StyleSheet.hairlineWidth,
-    borderRadius: 16,
-    padding: 14,
-    gap: 10,
-  },
-  rowBetween: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: 10,
-  },
-  barTrack: {
-    height: 6,
-    borderRadius: 999,
-    overflow: 'hidden',
-  },
-  barFill: {
-    height: '100%',
-    borderRadius: 999,
-  },
-  pillBtn: {
-    alignSelf: 'flex-start',
-    paddingHorizontal: 12,
-    paddingVertical: 7,
-    borderRadius: 999,
-    borderWidth: StyleSheet.hairlineWidth,
-  },
-  input: {
-    borderWidth: StyleSheet.hairlineWidth,
-    borderRadius: 12,
-    paddingHorizontal: 12,
-    paddingVertical: 9,
-    fontSize: 14,
-  },
-  memoryRow: {
-    borderWidth: StyleSheet.hairlineWidth,
-    borderRadius: 14,
-    padding: 12,
-    gap: 6,
-  },
-  secondaryBtn: {
-    paddingVertical: 12,
-    borderRadius: 999,
-    borderWidth: StyleSheet.hairlineWidth,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-});
