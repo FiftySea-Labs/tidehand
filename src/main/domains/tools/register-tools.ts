@@ -1,0 +1,681 @@
+import { z } from 'zod';
+import {
+  HostError,
+  type Data,
+  type Item,
+  type PreparedRun,
+  type Run,
+  type Store,
+  type ToolDefinition,
+} from '../../../shared/host';
+import { evaluateRunCapabilities } from '../../capabilities/evaluate-run';
+import {
+  BROWSER_HANDOFF_SPEC,
+  BROWSER_OPEN_SPEC,
+  BUILTIN_BROWSER_SPECS,
+  isAnyBrowserToolName,
+  LEGACY_BROWSER_TOOL_NAMES,
+  type createControlledBrowser,
+} from '../../integrations/browser';
+import { COMPUTER_USE_GRANT_NAME, isComputerToolName, type createComputerUse } from '../../integrations/computer-use';
+import { isDestructiveMcpTool } from '../../policy/tool-risk';
+import { canAccessBotMemory, type PrincipalAclPolicy } from '../../remote/acl';
+import {
+  buildFlowToolDefinition,
+  FLOW_NO_UPDATE_SPEC,
+  SCHEDULE_NO_UPDATE_SPEC,
+  SCHEDULE_OPEN_ITEM_SPEC,
+} from '../../tools/flow-runtime-tools';
+import type { listRunGrants } from '../../tools/grant-handlers';
+import {
+  FORGET_MEMORY_SPEC,
+  MEMORY_LIST_SPEC,
+  MEMORY_SEARCH_SPEC,
+  PROPOSE_MEMORY_SPEC,
+  SESSION_HISTORY_READ_SPEC,
+  SESSION_HISTORY_SEARCH_SPEC,
+} from '../../tools/memory-tools';
+import {
+  RENDER_HTML_PREVIEW_SPEC,
+  RENDER_INTERACTIVE_CARD_SPEC,
+  supportsInteractiveCard,
+} from '../../tools/presentation-tools';
+import type { createSecurityStampValidator } from '../../tools/security-stamps';
+import { ASK_USER_SPEC } from '../ask-user-tool';
+import { ATTACH_FILE_SPEC } from '../attach-file-tool';
+import {
+  CANCEL_BOT_TASK_SPEC,
+  GET_BOT_TASK_SPEC,
+  MANAGE_GROUP_CHAT_SPEC,
+  START_BOT_TASK_SPEC,
+  START_SIDE_TASK_SPEC,
+} from '../bot-collab-tools';
+import {
+  ARCHIVE_BOT_SPEC,
+  CREATE_BOT_SPEC,
+  GET_BOT_SPEC,
+  MANAGE_BOT_GROUP_SPEC,
+  UPDATE_BOT_SPEC,
+} from '../bot-lifecycle-tools';
+import {
+  CHANNEL_LIST_TARGETS_SPEC,
+  CHANNEL_OUTBOUND_TOOL_NAMES,
+  CHANNEL_SEND_MESSAGE_SPEC,
+} from '../channel-outbound-tools';
+import { digest } from '../common';
+import { REQUEST_USER_LOCATION_SPEC } from '../device-location-tool';
+import { ANDROID_TOOL_SPECS, CODE_NAV_SPECS, SSH_TOOL_SPECS } from '../engineering-tools';
+import { GET_FLOW_RUN_SPEC, LIST_FLOW_RUNS_SPEC, UPDATE_FLOW_SPEC } from '../flow-lifecycle-tools';
+import type { FlowStep } from '../flows';
+import { HTTP_REQUEST_SPEC } from '../http-request-tool';
+import type { createMcp, McpServerRecord } from '../mcp';
+import { OFFER_MOBILE_ACTIONS_SPEC } from '../mobile-action-tools';
+import {
+  DELEGATE_TO_BOT_SPEC,
+  DELETE_FLOW_SPEC,
+  FLOW_REQUEST_APPROVAL_SPEC,
+  LIST_BOTS_SPEC,
+  OBJECT_DISCOVERY_SPECS,
+} from '../object-calls';
+import {
+  DOCS_INSPECT_PDF_SPEC,
+  DOCS_MAKE_DOCX_SPEC,
+  DOCS_MAKE_PPTX_SPEC,
+  DOCS_MAKE_XLSX_SPEC,
+  DOCS_READ_SHEET_SPEC,
+  OFFICE_DOCS_TOOL_NAMES,
+} from '../office-docs-tools';
+import {
+  isBackgroundProactiveEligibleRun,
+  PROACTIVE_CHECKLIST_MANAGE_SPEC,
+  PROACTIVE_EMIT_FEEDBACK_SPEC,
+  PROACTIVE_RECENT_ACTIVITY_SPEC,
+  PROACTIVE_STAY_SILENT_SPEC,
+} from '../proactive-tools';
+import { scheduleSpecsForRun } from '../schedule-tools';
+import { REQUEST_MCP_SETUP_SPEC, REQUEST_SECRET_HANDOFF_SPEC, VAULT_LIST_SPEC } from '../secret-handoff-tools';
+import { SESSION_LIFECYCLE_TOOL_SPECS } from '../session-tools';
+import { SETTINGS_TOOL_SPECS } from '../settings-tools';
+import { RUN_SHELL_SPEC } from '../shell-tool';
+import {
+  BIND_SKILL_SPEC,
+  CREATE_SKILL_SPEC,
+  READ_SKILL_FILE_SPEC,
+  READ_SKILL_SPEC,
+  UPDATE_SKILL_SPEC,
+} from '../skill-lifecycle-tools';
+import { buildDiscoveryTools, TOOL_CALL_NAME, toToolDefinition, type BuiltinToolSpec } from '../tool-registry';
+import { READ_TOOL_RESULT_SPEC } from '../tool-result-cache';
+import {
+  isExternalGroupChannel,
+  isInteractiveBotMessage,
+  isInteractiveOwnerTurn,
+  isNonOwnerRun,
+  isUnattendedFailClosedRun,
+} from '../trusted-policy';
+import { WAIT_TOOL_SPECS } from '../waits';
+import { WATCHER_TOOL_SPECS } from '../watchers';
+import { WEB_FETCH_SPEC } from '../web-fetch';
+import { WEB_SEARCH_SPEC } from '../web-search';
+import { WEBHOOK_TOOL_SPECS } from '../webhooks';
+import {
+  hasWorkspaceReadAccess,
+  READ_FILE_SPEC,
+  READ_IMAGE_SPEC,
+  resolveExecutorWorkspace,
+  WORKSPACE_READ_SPECS,
+  WORKSPACE_WRITE_SPECS,
+} from '../workspace-tools';
+import {
+  CREATE_FLOW_SPEC,
+  INVOKE_BOT_SPEC,
+  INVOKE_FLOW_SPEC,
+  MCP_PROGRESSIVE_DISCOVERY_THRESHOLD,
+  workspaceReadTools,
+  workspaceWriteTools,
+  type PreparedToolIndex,
+  type ToolsExtras,
+} from './types';
+
+export interface AssembleRunToolsDeps {
+  store: Store;
+  mcp: ReturnType<typeof createMcp>;
+  browser?: ReturnType<typeof createControlledBrowser>;
+  computer?: ReturnType<typeof createComputerUse>;
+  extras?: ToolsExtras;
+  preparedIndices: WeakMap<PreparedRun, PreparedToolIndex>;
+  resolveRunPolicy: (run: Run) => PrincipalAclPolicy | undefined;
+  grants: (run: Run) => ReturnType<typeof listRunGrants>;
+  isMcpServerOptedOut: (executor: Run['request']['executor'], serverId: string) => boolean;
+  isComputerUseOptedOut: (executor: Run['request']['executor']) => boolean;
+  buildAuthorizationMetadata: ReturnType<typeof createSecurityStampValidator>['buildAuthorizationMetadata'];
+  mcpServerSecurityStamp: ReturnType<typeof createSecurityStampValidator>['mcpServerSecurityStamp'];
+}
+
+export function assembleRunTools(deps: AssembleRunToolsDeps, run: Run, prepared: PreparedRun): void {
+  const {
+    store,
+    mcp,
+    browser,
+    computer,
+    extras,
+    preparedIndices,
+    resolveRunPolicy,
+    grants,
+    isMcpServerOptedOut,
+    isComputerUseOptedOut,
+    buildAuthorizationMetadata,
+    mcpServerSecurityStamp,
+  } = deps;
+
+  const policy = resolveRunPolicy(run);
+  const nonOwner = isNonOwnerRun(run, policy);
+  const allowHostMcpAndCua = !nonOwner || policy?.capabilities.allowHostMcpAndCua === true;
+  const available = grants(run);
+  const used = new Set(available.map((row) => row.toolName));
+  const tools: ToolDefinition[] = [];
+  const deferredSpecs: BuiltinToolSpec[] = [];
+  const allBuiltinSpecs: BuiltinToolSpec[] = [];
+  const mcpToolServerMap: Record<string, string> = {};
+  const trackedToolsByServer = new Map<string, string[]>();
+
+  const runOutputDir = typeof prepared.metadata?.runOutputDir === 'string' ? prepared.metadata.runOutputDir : undefined;
+  const runDirs = Array.isArray(prepared.metadata?.runDirectoryPaths)
+    ? (prepared.metadata.runDirectoryPaths as string[])
+    : [];
+  const runReadFilePaths = Array.isArray(prepared.metadata?.runReadFilePaths)
+    ? (prepared.metadata.runReadFilePaths as string[]).filter((p): p is string => typeof p === 'string')
+    : [];
+  const planMode = prepared.metadata?.planMode === true;
+
+  // Single authoritative CapabilitySnapshot evaluated once per run.
+  const capSnapshot = evaluateRunCapabilities({
+    store,
+    run,
+    principalPolicy: policy,
+    planMode,
+    runOutputDir,
+    runDirectoryPaths: runDirs,
+    probes: {
+      browser,
+      computer,
+      getEngineeringCapabilities: extras?.getEngineeringCapabilities,
+      dataRoot: extras?.dataRoot,
+    },
+  });
+
+  const registerSpec = (spec: BuiltinToolSpec) => {
+    allBuiltinSpecs.push(spec);
+    if (spec.exposure === 'deferred') {
+      deferredSpecs.push(spec);
+    } else {
+      tools.push(toToolDefinition(spec));
+    }
+  };
+
+  if (run.request.trigger !== 'follow_up') {
+    if (extras?.webSearch) {
+      registerSpec(WEB_SEARCH_SPEC);
+    }
+    registerSpec(WEB_FETCH_SPEC);
+    registerSpec(HTTP_REQUEST_SPEC);
+    if (extras?.vault && !nonOwner && !isExternalGroupChannel(run)) {
+      registerSpec(VAULT_LIST_SPEC);
+    }
+    registerSpec(READ_TOOL_RESULT_SPEC);
+    if (extras?.stageRunAttachment) {
+      registerSpec(ATTACH_FILE_SPEC);
+    }
+    registerSpec(RENDER_HTML_PREVIEW_SPEC);
+    const isReadOnlyHeartbeat = run.request.trigger === 'proactive' && run.request.origin?.readOnlyOnly === true;
+    const interactiveBotMessage = isInteractiveBotMessage(run);
+    const interactiveOwner = isInteractiveOwnerTurn(run, policy);
+    if (run.request.executor.kind === 'bot') {
+      if (interactiveBotMessage && !nonOwner) {
+        registerSpec(CREATE_FLOW_SPEC);
+        if (extras?.flows) {
+          registerSpec(UPDATE_FLOW_SPEC);
+          registerSpec(DELETE_FLOW_SPEC);
+        }
+      }
+      if (!isReadOnlyHeartbeat) {
+        registerSpec(INVOKE_FLOW_SPEC);
+      }
+      if (
+        extras?.flows &&
+        (run.request.trigger === 'bot_message' ||
+          run.request.trigger === 'group_message' ||
+          run.request.trigger === 'schedule' ||
+          run.request.trigger === 'schedule_trial' ||
+          run.request.trigger === 'object_call')
+      ) {
+        for (const spec of OBJECT_DISCOVERY_SPECS) registerSpec(spec);
+        registerSpec(LIST_FLOW_RUNS_SPEC);
+        registerSpec(GET_FLOW_RUN_SPEC);
+      }
+      if (supportsInteractiveCard(run)) {
+        registerSpec(RENDER_INTERACTIVE_CARD_SPEC);
+      }
+      if (interactiveBotMessage) {
+        const isExternalChannel = run.request.origin?.kind === 'channel';
+        const isGroupChannel = isExternalChannel && run.request.origin?.chatType === 'group';
+        const isNativeGroupChat = run.request.origin?.isGroupChat === true;
+        if (!isExternalChannel) {
+          registerSpec(OFFER_MOBILE_ACTIONS_SPEC);
+        }
+        for (const spec of SETTINGS_TOOL_SPECS) registerSpec(spec);
+        if (!isGroupChannel && !isNativeGroupChat) {
+          registerSpec(ASK_USER_SPEC);
+          const targetSessionId = typeof run.request.target?.sessionId === 'string' ? run.request.target.sessionId : '';
+          const targetSession = targetSessionId
+            ? store.get<Item & { visibility?: 'private' | 'shared' }>('bot_sessions', targetSessionId)
+            : undefined;
+          if (!isExternalChannel && targetSession?.visibility !== 'shared') {
+            registerSpec(REQUEST_USER_LOCATION_SPEC);
+          }
+          if (!nonOwner) {
+            if (extras?.vault) registerSpec(REQUEST_SECRET_HANDOFF_SPEC);
+            registerSpec(REQUEST_MCP_SETUP_SPEC);
+          }
+        }
+        if (extras?.bots) {
+          if (interactiveOwner) {
+            registerSpec(START_SIDE_TASK_SPEC);
+            for (const spec of SESSION_LIFECYCLE_TOOL_SPECS) registerSpec(spec);
+          }
+          if (!nonOwner) {
+            registerSpec(CREATE_BOT_SPEC);
+            registerSpec(UPDATE_BOT_SPEC);
+            registerSpec(ARCHIVE_BOT_SPEC);
+            if (extras?.botGroups) registerSpec(MANAGE_BOT_GROUP_SPEC);
+            if (extras?.groupChats) registerSpec(MANAGE_GROUP_CHAT_SPEC);
+          }
+        }
+        if (extras?.skills && !nonOwner) {
+          registerSpec(CREATE_SKILL_SPEC);
+          registerSpec(UPDATE_SKILL_SPEC);
+          if (!extras.skills.hasActiveSkillsFor(run.request.executor)) {
+            registerSpec(READ_SKILL_SPEC);
+            registerSpec(READ_SKILL_FILE_SPEC);
+          }
+          registerSpec(BIND_SKILL_SPEC);
+        }
+        if (!nonOwner && extras?.getChannelBridge?.()) {
+          registerSpec(CHANNEL_LIST_TARGETS_SPEC);
+          registerSpec(CHANNEL_SEND_MESSAGE_SPEC);
+        }
+        if (interactiveOwner) {
+          if (capSnapshot.byId.ssh.ready) {
+            for (const spec of SSH_TOOL_SPECS) registerSpec(spec);
+          }
+          if (capSnapshot.byId.android.ready) {
+            for (const spec of ANDROID_TOOL_SPECS) registerSpec(spec);
+          }
+          if (extras?.proactive) {
+            registerSpec(PROACTIVE_RECENT_ACTIVITY_SPEC);
+            registerSpec(PROACTIVE_CHECKLIST_MANAGE_SPEC);
+          }
+          if (extras?.waits) {
+            for (const spec of WAIT_TOOL_SPECS) registerSpec(spec);
+          }
+          if (extras?.watchers) {
+            for (const spec of WATCHER_TOOL_SPECS) registerSpec(spec);
+          }
+          if (extras?.webhooks) {
+            for (const spec of WEBHOOK_TOOL_SPECS) registerSpec(spec);
+          }
+        }
+      }
+      if (
+        extras?.bots &&
+        !isReadOnlyHeartbeat &&
+        (run.request.trigger === 'bot_message' ||
+          run.request.trigger === 'object_call' ||
+          run.request.trigger === 'schedule' ||
+          run.request.trigger === 'schedule_trial')
+      ) {
+        registerSpec(GET_BOT_SPEC);
+        registerSpec(DELEGATE_TO_BOT_SPEC);
+      }
+      if (extras?.bots && !isReadOnlyHeartbeat && run.request.trigger === 'bot_message') {
+        registerSpec(START_BOT_TASK_SPEC);
+        registerSpec(GET_BOT_TASK_SPEC);
+        registerSpec(CANCEL_BOT_TASK_SPEC);
+      }
+      if (extras?.proactive && isBackgroundProactiveEligibleRun(run)) {
+        registerSpec(PROACTIVE_EMIT_FEEDBACK_SPEC);
+        registerSpec(PROACTIVE_STAY_SILENT_SPEC);
+      }
+      if (run.request.trigger === 'schedule' || run.request.trigger === 'schedule_trial') {
+        if (!nonOwner && extras?.getChannelBridge?.()) {
+          registerSpec(CHANNEL_LIST_TARGETS_SPEC);
+          registerSpec(CHANNEL_SEND_MESSAGE_SPEC);
+        }
+      }
+      if (run.request.trigger === 'schedule') {
+        registerSpec(SCHEDULE_NO_UPDATE_SPEC);
+      }
+      const memoryAllowed = !policy || canAccessBotMemory(policy, run.request.executor.id);
+      if (extras?.memory && memoryAllowed) {
+        registerSpec(MEMORY_SEARCH_SPEC);
+        registerSpec(MEMORY_LIST_SPEC);
+        if (interactiveBotMessage) {
+          registerSpec(PROPOSE_MEMORY_SPEC);
+          registerSpec(FORGET_MEMORY_SPEC);
+        }
+      }
+      if (extras?.bots && run.request.trigger !== 'object_call') {
+        registerSpec(SESSION_HISTORY_SEARCH_SPEC);
+        registerSpec(SESSION_HISTORY_READ_SPEC);
+      }
+    }
+
+    const steps = prepared.metadata?.steps;
+    if (run.request.executor.kind === 'flow') {
+      registerSpec(LIST_BOTS_SPEC);
+      if (Array.isArray(steps) && steps.some((step) => step?.kind === 'object_call')) {
+        registerSpec(INVOKE_BOT_SPEC);
+      }
+      if (Array.isArray(steps) && steps.some((step) => step?.kind === 'approval')) {
+        registerSpec(FLOW_REQUEST_APPROVAL_SPEC);
+      }
+      if (Array.isArray(steps) && steps.some((step) => step?.kind === 'flow_call')) {
+        registerSpec(INVOKE_FLOW_SPEC);
+      }
+      if (!nonOwner && extras?.getChannelBridge?.()) {
+        registerSpec(CHANNEL_LIST_TARGETS_SPEC);
+        registerSpec(CHANNEL_SEND_MESSAGE_SPEC);
+      }
+    }
+
+    if (extras?.flows) {
+      for (const spec of scheduleSpecsForRun(run, policy)) {
+        registerSpec(spec);
+      }
+    }
+
+    const ws = resolveExecutorWorkspace(store, run, policy, extras?.dataRoot, runOutputDir);
+    const hasWsRead = hasWorkspaceReadAccess(
+      run,
+      ws,
+      !nonOwner && used.has(READ_FILE_SPEC.name),
+      runDirs,
+      runReadFilePaths,
+      policy,
+    );
+    const hasRunBrowserAccess = capSnapshot.byId.browser.ready;
+    if (hasWsRead) {
+      for (const spec of WORKSPACE_READ_SPECS) registerSpec(spec);
+      registerSpec(DOCS_INSPECT_PDF_SPEC);
+      registerSpec(DOCS_READ_SHEET_SPEC);
+      for (const spec of CODE_NAV_SPECS) registerSpec(spec);
+    } else if (runOutputDir || hasRunBrowserAccess) {
+      registerSpec(READ_IMAGE_SPEC);
+    }
+    if (ws.allowWorkspaceWrite && !isReadOnlyHeartbeat) {
+      for (const spec of WORKSPACE_WRITE_SPECS) registerSpec(spec);
+      registerSpec(DOCS_MAKE_XLSX_SPEC);
+      registerSpec(DOCS_MAKE_DOCX_SPEC);
+      registerSpec(DOCS_MAKE_PPTX_SPEC);
+    }
+    if (!nonOwner && extras?.skills && extras.skills.hasActiveSkillsFor(run.request.executor)) {
+      if (extras.skills.hasActiveUserSkillsFor(run.request.executor)) {
+        registerSpec({ ...READ_SKILL_SPEC, exposure: 'direct' });
+      } else {
+        registerSpec(READ_SKILL_SPEC);
+      }
+      registerSpec(READ_SKILL_FILE_SPEC);
+    }
+    // Shell visibility is gated by the unified CapabilitySnapshot (including Plan Mode).
+    if (capSnapshot.byId.shell.ready) {
+      registerSpec(RUN_SHELL_SPEC);
+    }
+    if (run.request.executor.kind === 'flow') {
+      registerSpec(FLOW_NO_UPDATE_SPEC);
+    }
+    if (allowHostMcpAndCua) {
+      if (capSnapshot.byId.browser.ready) {
+        const isGroupChannel = run.request.origin?.kind === 'channel' && run.request.origin?.chatType === 'group';
+        const isNativeGroupChat = run.request.trigger === 'group_message' || run.request.origin?.isGroupChat === true;
+        const unattended =
+          run.request.executor.kind === 'flow' ||
+          isUnattendedFailClosedRun(run) ||
+          isGroupChannel ||
+          isNativeGroupChat ||
+          nonOwner;
+        for (const spec of BUILTIN_BROWSER_SPECS) {
+          if (unattended && spec.name === BROWSER_HANDOFF_SPEC.name) continue;
+          if (isReadOnlyHeartbeat && spec.annotations.readOnlyHint !== true) continue;
+          registerSpec(spec);
+        }
+      }
+      if (computer?.isReady() && !isReadOnlyHeartbeat) {
+        const hasWildcard = used.has(COMPUTER_USE_GRANT_NAME);
+        const botDefaultComputerUse =
+          run.request.executor.kind === 'bot' && !isComputerUseOptedOut(run.request.executor);
+        for (const item of computer.listToolDefinitions()) {
+          if (botDefaultComputerUse || hasWildcard || used.has(item.name)) tools.push(item);
+        }
+      }
+      const authorizedMcp = mcp
+        .listTools()
+        .filter(
+          (item) =>
+            !isMcpServerOptedOut(run.request.executor, item.server.id) &&
+            (!isReadOnlyHeartbeat ||
+              (item.tool.annotations?.readOnlyHint === true &&
+                !isDestructiveMcpTool(item.tool.name, item.tool.annotations))),
+        );
+      const autoDeferMcp = authorizedMcp.length > MCP_PROGRESSIVE_DISCOVERY_THRESHOLD;
+      for (const item of authorizedMcp) {
+        mcpToolServerMap[item.tool.qualifiedName] = item.server.id;
+        const tracked = trackedToolsByServer.get(item.server.id) ?? [];
+        tracked.push(item.tool.qualifiedName);
+        trackedToolsByServer.set(item.server.id, tracked);
+        const mode = item.server.progressiveDiscovery ?? 'auto';
+        const shouldDefer = mode === 'always' || (mode !== 'never' && autoDeferMcp);
+        const destructive = isDestructiveMcpTool(item.tool.name, item.tool.annotations);
+        if (shouldDefer) {
+          const mcpSpec: BuiltinToolSpec = {
+            name: item.tool.qualifiedName,
+            domain: 'mcp',
+            description: `[${item.server.name} · ${item.tool.name}] ${item.tool.description ?? item.tool.name}`,
+            guidance: `MCP app "${item.server.name}" tool "${item.tool.name}". Invoke via ${TOOL_CALL_NAME}({ name: "${item.tool.qualifiedName}", arguments: ... }).`,
+            searchAlias: `${item.server.name} ${item.tool.name}`,
+            schema: z.record(z.string(), z.unknown()),
+            inputSchema: item.tool.inputSchema ?? { type: 'object', properties: {} },
+            annotations: item.tool.annotations ?? {
+              readOnlyHint: false,
+              destructiveHint: destructive,
+              openWorldHint: true,
+            },
+            approvalTier: destructive ? 'L3_destructive' : 'L2_confirm',
+            exposure: 'deferred',
+            spillEligible: true,
+          };
+          registerSpec(mcpSpec);
+        } else {
+          tools.push({
+            name: item.tool.qualifiedName,
+            description: item.tool.description,
+            inputSchema: item.tool.inputSchema,
+            ...(item.tool.annotations ? { annotations: item.tool.annotations } : {}),
+          });
+        }
+      }
+    }
+  }
+
+  if (
+    (run.request.trigger === 'schedule' || run.request.trigger === 'schedule_trial') &&
+    run.request.executor.kind === 'bot' &&
+    typeof run.request.origin?.scheduleId === 'string'
+  ) {
+    registerSpec(SCHEDULE_OPEN_ITEM_SPEC);
+  }
+
+  const steps = prepared.metadata?.steps;
+  if (Array.isArray(steps)) {
+    const explicit = (steps as FlowStep[]).filter((step) => step.kind === 'tool');
+    const allAuthorizedToolNames = new Set([...tools.map((t) => t.name), ...deferredSpecs.map((s) => s.name)]);
+    const supported = [...allAuthorizedToolNames].filter(
+      (toolName) =>
+        workspaceReadTools.has(toolName) ||
+        workspaceWriteTools.has(toolName) ||
+        OFFICE_DOCS_TOOL_NAMES.has(toolName) ||
+        CHANNEL_OUTBOUND_TOOL_NAMES.has(toolName) ||
+        toolName === 'code_outline' ||
+        toolName === 'code_references' ||
+        toolName === RUN_SHELL_SPEC.name ||
+        toolName === WEB_SEARCH_SPEC.name ||
+        toolName === WEB_FETCH_SPEC.name ||
+        toolName === HTTP_REQUEST_SPEC.name ||
+        toolName === VAULT_LIST_SPEC.name ||
+        toolName.startsWith('mcp_') ||
+        isAnyBrowserToolName(toolName) ||
+        isComputerToolName(toolName),
+    );
+    const missing = explicit.find(
+      (step) =>
+        step.required &&
+        !supported.some(
+          (toolName) =>
+            !step.toolName ||
+            toolName === step.toolName ||
+            (LEGACY_BROWSER_TOOL_NAMES.has(step.toolName) && toolName === BROWSER_OPEN_SPEC.name),
+        ),
+    );
+    if (missing) {
+      let details: Data = { stepId: missing.id };
+      if (missing.toolName) {
+        details.toolName = missing.toolName;
+        if (missing.toolName.startsWith('mcp_')) {
+          const ownerServer = store
+            .list<McpServerRecord>('mcp_servers')
+            .find(
+              (srv) => srv.status !== 'removed' && srv.tools.some((tool) => tool.qualifiedName === missing.toolName),
+            );
+          if (ownerServer) {
+            const matchedTool = ownerServer.tools.find((tool) => tool.qualifiedName === missing.toolName);
+            const label = matchedTool ? `"${matchedTool.name}" from "${ownerServer.name}"` : `"${ownerServer.name}"`;
+            details = {
+              ...details,
+              serverName: ownerServer.name,
+              serverStatus: ownerServer.enabled ? ownerServer.status : 'paused',
+              ...(matchedTool ? { toolDisplayName: matchedTool.name } : {}),
+              reason: !ownerServer.enabled
+                ? `Tool ${label} is unavailable because MCP app "${ownerServer.name}" is paused.`
+                : isMcpServerOptedOut(run.request.executor, ownerServer.id)
+                  ? `Tool ${label} is unavailable because MCP app "${ownerServer.name}" is turned off for this Flow.`
+                  : matchedTool && ownerServer.disabledTools?.includes(matchedTool.name)
+                    ? `Tool ${label} is disabled in Settings.`
+                    : `Tool ${label} is unavailable because MCP app "${ownerServer.name}" is not ready (status: ${ownerServer.status}).`,
+            };
+          } else {
+            const unreadyServers = store
+              .list<McpServerRecord>('mcp_servers')
+              .filter(
+                (srv) =>
+                  srv.status !== 'removed' &&
+                  (!srv.enabled ||
+                    srv.status !== 'ready' ||
+                    srv.tools.length === 0 ||
+                    isMcpServerOptedOut(run.request.executor, srv.id)),
+              );
+            if (unreadyServers.length > 0) {
+              const summary = unreadyServers
+                .map((srv) => {
+                  const effectiveStatus = !srv.enabled
+                    ? 'paused'
+                    : isMcpServerOptedOut(run.request.executor, srv.id)
+                      ? 'opted_out'
+                      : srv.status;
+                  return `"${srv.name}" (${effectiveStatus})`;
+                })
+                .join(', ');
+              details = {
+                ...details,
+                unreadyServers: unreadyServers.map((srv) => srv.name),
+                reason: `Required MCP tool is unavailable; unready or disconnected MCP app(s): ${summary}. Please reconnect or enable the app in Settings → Apps.`,
+              };
+            } else {
+              details = {
+                ...details,
+                reason:
+                  'Required MCP tool is unavailable; please verify the MCP app is connected and enabled in Settings → Apps.',
+              };
+            }
+          }
+        }
+      }
+      throw new HostError('FLOW_REQUIRED_TOOL_UNAVAILABLE', details);
+    }
+    const supportedExplicit = explicit.filter((step) =>
+      supported.some(
+        (toolName) =>
+          !step.toolName ||
+          toolName === step.toolName ||
+          (LEGACY_BROWSER_TOOL_NAMES.has(step.toolName) && toolName === BROWSER_OPEN_SPEC.name),
+      ),
+    );
+    if (supportedExplicit.length && supported.length) tools.push(buildFlowToolDefinition(supportedExplicit));
+  }
+
+  if (deferredSpecs.length > 0) {
+    tools.push(...buildDiscoveryTools(deferredSpecs));
+  }
+
+  preparedIndices.set(prepared, {
+    deferred: deferredSpecs,
+    all: allBuiltinSpecs,
+    byName: new Map(allBuiltinSpecs.map((spec) => [spec.name, spec])),
+  });
+  prepared.tools = tools;
+  (prepared as PreparedRun & { requiresTools?: boolean }).requiresTools =
+    Array.isArray(steps) &&
+    steps.some(
+      (step) =>
+        step?.required &&
+        (step.kind === 'tool' || step.kind === 'object_call' || step.kind === 'flow_call' || step.kind === 'approval'),
+    );
+  prepared.resourceKeys = available.flatMap((row) =>
+    row.resourcePath ? [{ path: row.resourcePath, write: row.access === 'write' }] : [],
+  );
+  const authMeta = buildAuthorizationMetadata(run);
+  const mcpServerStamps: Record<string, string> = {};
+  for (const serverId of [...trackedToolsByServer.keys()].sort()) {
+    mcpServerStamps[serverId] = mcpServerSecurityStamp(run, serverId, trackedToolsByServer.get(serverId) ?? []);
+  }
+  const deferredToolNames = deferredSpecs.map((spec) => spec.name);
+  const isReadOnlyProactive = run.request.trigger === 'proactive' && run.request.origin?.readOnlyOnly === true;
+  const runtimeComputerReady =
+    allowHostMcpAndCua &&
+    !isReadOnlyProactive &&
+    Boolean(
+      computer?.isReady() &&
+        (run.request.executor.kind === 'bot'
+          ? !isComputerUseOptedOut(run.request.executor)
+          : used.has(COMPUTER_USE_GRANT_NAME)),
+    );
+  const computerUseEnabledForRun =
+    typeof prepared.metadata?.computerUseEnabled === 'boolean'
+      ? prepared.metadata.computerUseEnabled && runtimeComputerReady
+      : runtimeComputerReady;
+  prepared.metadata = {
+    ...prepared.metadata,
+    ...authMeta,
+    mcpServerStamps,
+    mcpToolServerMap,
+    deferredToolNames,
+    computerUseEnabled: computerUseEnabledForRun,
+  };
+  prepared.contextFingerprint = digest([
+    prepared.contextFingerprint,
+    tools.map((tool) => tool.name),
+    deferredToolNames,
+    authMeta.authorizationStamp,
+    Object.entries(authMeta.nonMcpGrantsSnapshot).sort(),
+    authMeta.capabilityStamps.browserProfileDigest,
+    mcpServerStamps,
+  ]);
+}
