@@ -1,0 +1,42 @@
+import type { Data, HostResponse, Store } from '../../../shared/host';
+import type { PrincipalAclPolicy, PrincipalUsageReader, RemoteAclEnforcer, RemoteAclStore } from '../acl';
+import type { RemoteClientKind } from '../devices';
+import type { RemoteEventBus } from '../event-bus';
+import type { RemotePushService } from '../push';
+import type { RemoteTransferManager } from '../transfer';
+
+export interface RemoteDeviceContext {
+  deviceId: string;
+  deviceName: string;
+  platform: string;
+  clientKind?: RemoteClientKind;
+  principalId?: string;
+  transportMode?: 'lan' | 'overlay' | 'relay';
+  capabilities?: ReadonlySet<string>;
+}
+
+export interface GatewayNativeActionContext {
+  store: Store;
+  aclStore: RemoteAclStore;
+  aclEnforcer: RemoteAclEnforcer;
+  eventBus: RemoteEventBus;
+  transferManager: RemoteTransferManager;
+  pushService?: RemotePushService;
+  readPrincipalUsage?: PrincipalUsageReader;
+  now: () => number;
+  getSyncRevision: () => number;
+  invokeHostAction: (action: string, input?: Data) => Promise<HostResponse>;
+  buildEnrichedHostSummary: (policy: PrincipalAclPolicy) => Record<string, unknown>;
+  buildAuthoritativeOrigin: (device: RemoteDeviceContext, policy: PrincipalAclPolicy) => Data;
+  computePayloadEtag: (value: unknown) => string;
+  negotiatedCapabilities: (deviceId: string) => Set<string>;
+  notifyAclChanged: (principalId?: string) => void;
+}
+
+export type GatewayNativeActionHandler = (
+  ctx: GatewayNativeActionContext,
+  input: Data,
+  device: RemoteDeviceContext,
+  policy: PrincipalAclPolicy,
+  action: string,
+) => Promise<HostResponse | undefined>;

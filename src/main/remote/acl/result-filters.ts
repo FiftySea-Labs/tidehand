@@ -1,0 +1,633 @@
+import {
+  computeUnifiedInboxCounts,
+  type UnifiedInboxItem,
+  type UnifiedInboxSnapshot,
+  type UnreadConversationItem,
+} from '@tidehand/remote-protocol';
+import type { Data, Item, Run, Store } from '../../../shared/host';
+import {
+  canAccessGroupSession,
+  canAccessSession,
+  filterAuthorizedGroupMembers,
+  getBotGrantMode,
+  getFlowGrantMode,
+  getGroupGrantMode,
+  isBotReadable,
+  isGroupReadable,
+  isOwnerPolicy,
+  resolveRunAccess,
+} from './grants';
+import type { PrincipalAclPolicy } from './types';
+
+export interface RpcResultFilterContext {
+  store: Store;
+  readBotId: (input: Data) => string;
+  readGroupChatId: (input: Data) => string;
+  isScheduleReadable: (policy: PrincipalAclPolicy, rule: Data) => boolean;
+  decorateAttentionForPolicy: (
+    policy: PrincipalAclPolicy,
+    record: Record<string, unknown>,
+  ) => Record<string, unknown> | undefined;
+}
+
+export interface RpcResultFilterSpec {
+  /** When true, runs even for Owner policies (e.g. requesterOnly privacy & host_local_only stripping). */
+  applyToOwner?: boolean;
+  filter: (ctx: RpcResultFilterContext, policy: PrincipalAclPolicy, input: Data, value: unknown) => unknown;
+}
+
+const RPC_RESULT_FILTERS: Readonly<Record<string, RpcResultFilterSpec>> = {
+  'attention.list': {
+    applyToOwner: true,
+    filter: (ctx, policy, _input, value) => {
+      if (!Array.isArray(value)) return value;
+      const out: unknown[] = [];
+      for (const item of value) {
+        if (!item || typeof item !== 'object') continue;
+        const decorated = ctx.decorateAttentionForPolicy(policy, item as Record<string, unknown>);
+        if (decorated) out.push(decorated);
+      }
+      return out;
+    },
+  },
+
+  'inbox.snapshot': {
+    applyToOwner: true,
+    filter: (ctx, policy, _input, value) => {
+      if (!value || typeof value !== 'object' || Array.isArray(value)) return value;
+      const snapshot = value as UnifiedInboxSnapshot;
+      const owner = isOwnerPolicy(policy);
+      const isEntityVisible = (entity: { kind: string; id: string; sessionId?: string }): boolean => {
+        if (entity.kind === 'system') return owner;
+        if (entity.kind === 'bot') {
+          if (owner) return true;
+          const mode = getBotGrantMode(policy, entity.id);
+          if (!isBotReadable(mode)) return false;
+          if (entity.sessionId) {
+            const sess = ctx.store.get<Item & { ownerPrincipalId?: string; visibility?: 'private' | 'shared' }>(
+              'bot_sessions',
+              entity.sessionId,
+            );
+            return Boolean(sess && canAccessSession(policy, mode, sess));
+          }
+          return true;
+        }
+        if (entity.kind === 'flow') return owner || getFlowGrantMode(policy, entity.id) !== 'none';
+        if (entity.kind === 'group') {
+          if (owner) return true;
+          const mode = getGroupGrantMode(policy, entity.id);
+          if (!isGroupReadable(mode)) return false;
+          const gc = ctx.store.get<Item & { memberBotIds?: string[] }>('group_chats', entity.id);
+          if (gc && filterAuthorizedGroupMembers(policy, gc.memberBotIds ?? [], false).length === 0) return false;
+          if (entity.sessionId) {
+            const sess = ctx.store.get<Item & { ownerPrincipalId?: string; visibility?: 'private' | 'shared' }>(
+              'group_sessions',
+              entity.sessionId,
+            );
+            return Boolean(sess && canAccessGroupSession(policy, mode, sess));
+          }
+          return true;
+        }
+        return false;
+      };
+
+      const filteredItems: UnifiedInboxItem[] = [];
+      for (const item of Array.isArray(snapshot.items) ? snapshot.items : []) {
+        // Tier D invariant: host-local-only items (pairing, local browser locks, macOS TCC) never leave the host.
+        if (item.availability === 'host_local_only') continue;
+        if (!isEntityVisible(item.entity)) continue;
+        if (!owner && (item.kind === 'memory_candidate' || item.kind === 'flow_optimization')) continue;
+        if (
+          !owner &&
+          item.kind === 'failed_flow_run' &&
+          item.payload &&
+          ('optimizationSuggestionId' in item.payload || 'optimizationTitle' in item.payload)
+        ) {
+          const { optimizationSuggestionId: _dropId, optimizationTitle: _dropTitle, ...safePayload } = item.payload;
+          filteredItems.push({ ...item, payload: safePayload });
+          continue;
+        }
+        if (
+          (item.kind === 'attention_approval' || item.kind === 'attention_input' || item.kind === 'browser_handoff') &&
+          item.payload?.attention &&
+          typeof item.payload.attention === 'object'
+        ) {
+          const decorated = ctx.decorateAttentionForPolicy(policy, item.payload.attention as Record<string, unknown>);
+          if (!decorated) continue;
+          filteredItems.push({
+            ...item,
+            payload: { ...item.payload, attention: decorated },
+          });
+          continue;
+        }
+        filteredItems.push(item);
+      }
+
+      const filteredUnread: UnreadConversationItem[] = (
+        Array.isArray(snapshot.unreadConversations) ? snapshot.unreadConversations : []
+      ).filter((entry) =>
+        isEntityVisible({
+          kind: entry.entityKind,
+          id: entry.entityId,
+          sessionId: entry.sessionId,
+        }),
+      );
+
+      const filteredResolved = (Array.isArray(snapshot.resolved) ? snapshot.resolved : []).filter((entry) => {
+        if (!owner && (entry.kind === 'memory_candidate' || entry.kind === 'flow_optimization')) return false;
+        return isEntityVisible(entry.entity);
+      });
+
+      return {
+        ...snapshot,
+        items: filteredItems,
+        unreadConversations: filteredUnread,
+        resolved: filteredResolved,
+        counts: computeUnifiedInboxCounts(filteredItems, filteredUnread),
+      };
+    },
+  },
+
+  'bots.list': {
+    filter: (_ctx, policy, _input, value) => {
+      if (!Array.isArray(value)) return value;
+      return value
+        .filter((item): item is Record<string, unknown> => {
+          if (!item || typeof item !== 'object') return false;
+          const id = (item as { id?: unknown }).id;
+          return typeof id === 'string' && isBotReadable(getBotGrantMode(policy, id));
+        })
+        .map((item) => ({
+          ...item,
+          remoteGrantMode: getBotGrantMode(policy, String(item.id)),
+        }));
+    },
+  },
+
+  'bots.get': {
+    filter: (_ctx, policy, _input, value) => {
+      if (!value || typeof value !== 'object' || Array.isArray(value)) return value;
+      const bot = value as Record<string, unknown>;
+      return {
+        ...bot,
+        remoteGrantMode: typeof bot.id === 'string' ? getBotGrantMode(policy, bot.id) : 'none',
+      };
+    },
+  },
+
+  'botGroups.list': {
+    filter: (ctx, policy, _input, value) => {
+      if (!Array.isArray(value)) return value;
+      // Never expose empty groups that would leak private owner BOTs or groups.
+      const visibleGroupIds = new Set<string>();
+      for (const bot of ctx.store.list<Item & { archived?: boolean; groupId?: string }>('bots')) {
+        if (!bot.archived && bot.groupId && isBotReadable(getBotGrantMode(policy, bot.id))) {
+          visibleGroupIds.add(bot.groupId);
+        }
+      }
+      for (const gc of ctx.store.list<Item & { archived?: boolean; groupId?: string; memberBotIds?: string[] }>(
+        'group_chats',
+      )) {
+        if (
+          !gc.archived &&
+          gc.groupId &&
+          isGroupReadable(getGroupGrantMode(policy, gc.id)) &&
+          filterAuthorizedGroupMembers(policy, gc.memberBotIds ?? [], false).length > 0
+        ) {
+          visibleGroupIds.add(gc.groupId);
+        }
+      }
+      return value.filter((item) => {
+        if (!item || typeof item !== 'object') return false;
+        const id = (item as { id?: unknown }).id;
+        return typeof id === 'string' && visibleGroupIds.has(id);
+      });
+    },
+  },
+
+  'flowGroups.list': {
+    filter: (ctx, policy, _input, value) => {
+      if (!Array.isArray(value)) return value;
+      const visibleFlowGroupIds = new Set<string>();
+      for (const flow of ctx.store.list<Item & { archived?: boolean; groupId?: string }>('flows')) {
+        if (!flow.archived && flow.groupId && getFlowGrantMode(policy, flow.id) !== 'none') {
+          visibleFlowGroupIds.add(flow.groupId);
+        }
+      }
+      return value.filter((item) => {
+        if (!item || typeof item !== 'object') return false;
+        const id = (item as { id?: unknown }).id;
+        return typeof id === 'string' && visibleFlowGroupIds.has(id);
+      });
+    },
+  },
+
+  'groupChats.list': {
+    filter: (_ctx, policy, _input, value) => {
+      if (!Array.isArray(value)) return value;
+      const out: Record<string, unknown>[] = [];
+      for (const item of value) {
+        if (!item || typeof item !== 'object') continue;
+        const gc = item as Record<string, unknown> & { id?: string; memberBotIds?: string[]; leadBotId?: string };
+        if (typeof gc.id !== 'string') continue;
+        const mode = getGroupGrantMode(policy, gc.id);
+        if (!isGroupReadable(mode)) continue;
+        const visibleMembers = filterAuthorizedGroupMembers(
+          policy,
+          Array.isArray(gc.memberBotIds) ? gc.memberBotIds : [],
+          false,
+        );
+        if (visibleMembers.length === 0) continue;
+        const leadBotId =
+          typeof gc.leadBotId === 'string' && visibleMembers.includes(gc.leadBotId) ? gc.leadBotId : visibleMembers[0];
+        out.push({
+          ...gc,
+          memberBotIds: visibleMembers,
+          leadBotId,
+          remoteGrantMode: mode,
+        });
+      }
+      return out;
+    },
+  },
+
+  'groupChats.get': {
+    filter: (_ctx, policy, _input, value) => {
+      if (!value || typeof value !== 'object' || Array.isArray(value)) return value;
+      const gc = value as Record<string, unknown> & { id?: string; memberBotIds?: string[]; leadBotId?: string };
+      const mode = typeof gc.id === 'string' ? getGroupGrantMode(policy, gc.id) : 'none';
+      const visibleMembers = filterAuthorizedGroupMembers(
+        policy,
+        Array.isArray(gc.memberBotIds) ? gc.memberBotIds : [],
+        false,
+      );
+      const leadBotId =
+        typeof gc.leadBotId === 'string' && visibleMembers.includes(gc.leadBotId) ? gc.leadBotId : visibleMembers[0];
+      return {
+        ...gc,
+        memberBotIds: visibleMembers,
+        leadBotId,
+        remoteGrantMode: mode,
+      };
+    },
+  },
+
+  'groupChats.sessions.list': {
+    filter: (ctx, policy, input, value) => {
+      if (!Array.isArray(value)) return value;
+      const groupChatId = ctx.readGroupChatId(input);
+      const groupMode = getGroupGrantMode(policy, groupChatId);
+      return value.filter((item) => {
+        if (!item || typeof item !== 'object') return false;
+        const sess = item as { ownerPrincipalId?: string; visibility?: 'private' | 'shared' };
+        return canAccessGroupSession(policy, groupMode, sess);
+      });
+    },
+  },
+
+  'groupChats.messages.page': {
+    filter: (_ctx, policy, _input, value) => {
+      if (!value || typeof value !== 'object' || Array.isArray(value)) return value;
+      const page = value as { items?: unknown[]; nextBeforeSeq?: number };
+      const filteredItems = Array.isArray(page.items)
+        ? page.items.filter((entry) => {
+            if (!entry || typeof entry !== 'object') return false;
+            const sender = (entry as { sender?: { kind?: string; botId?: string } }).sender;
+            if (sender?.kind === 'bot' && sender.botId && !isBotReadable(getBotGrantMode(policy, sender.botId))) {
+              return false;
+            }
+            return true;
+          })
+        : [];
+      return { ...page, items: filteredItems };
+    },
+  },
+
+  'conversations.list': {
+    filter: (ctx, policy, input, value) => {
+      if (!Array.isArray(value)) return value;
+      const botId = ctx.readBotId(input);
+      const botMode = getBotGrantMode(policy, botId);
+      return value.filter((item) => {
+        if (!item || typeof item !== 'object') return false;
+        const sess = item as { ownerPrincipalId?: string; visibility?: 'private' | 'shared' };
+        return canAccessSession(policy, botMode, sess);
+      });
+    },
+  },
+
+  'conversations.search': {
+    filter: (ctx, policy, input, value) => {
+      if (!Array.isArray(value)) return value;
+      const botId = ctx.readBotId(input);
+      const botMode = getBotGrantMode(policy, botId);
+      return value.filter((entry) => {
+        if (!entry || typeof entry !== 'object') return false;
+        const sess = (entry as { session?: { ownerPrincipalId?: string; visibility?: 'private' | 'shared' } }).session;
+        return Boolean(sess && canAccessSession(policy, botMode, sess));
+      });
+    },
+  },
+
+  'flows.list': {
+    filter: (_ctx, policy, _input, value) => {
+      if (!Array.isArray(value)) return value;
+      return value
+        .filter((item): item is Record<string, unknown> => {
+          if (!item || typeof item !== 'object') return false;
+          const id = (item as { id?: unknown }).id;
+          return typeof id === 'string' && getFlowGrantMode(policy, id) !== 'none';
+        })
+        .map((item) => ({
+          ...item,
+          remoteGrantMode: getFlowGrantMode(policy, String(item.id)),
+        }));
+    },
+  },
+
+  'schedules.list': {
+    filter: (ctx, policy, _input, value) => {
+      if (Array.isArray(value)) {
+        return value.filter((item) => item && typeof item === 'object' && ctx.isScheduleReadable(policy, item as Data));
+      }
+      if (value && typeof value === 'object' && Array.isArray((value as { rules?: unknown }).rules)) {
+        const obj = value as { rules: unknown[]; occurrences?: unknown[] };
+        const readableRules = obj.rules.filter(
+          (item) => item && typeof item === 'object' && ctx.isScheduleReadable(policy, item as Data),
+        );
+        const readableIds = new Set(
+          readableRules
+            .map((item) => (item as { id?: unknown }).id)
+            .filter((id): id is string => typeof id === 'string'),
+        );
+        const readableOccurrences = Array.isArray(obj.occurrences)
+          ? obj.occurrences.filter((occ) => {
+              if (!occ || typeof occ !== 'object') return false;
+              const sid = (occ as { scheduleId?: unknown }).scheduleId;
+              return typeof sid === 'string' && readableIds.has(sid);
+            })
+          : [];
+        return {
+          ...obj,
+          rules: readableRules,
+          occurrences: readableOccurrences,
+        };
+      }
+      return value;
+    },
+  },
+
+  'runs.list': {
+    filter: (ctx, policy, _input, value) => {
+      if (!Array.isArray(value)) return value;
+      return value.filter((item) => {
+        if (!item || typeof item !== 'object') return false;
+        return resolveRunAccess(ctx.store, policy, item as Run).readable;
+      });
+    },
+  },
+
+  'runs.children': {
+    filter: (ctx, policy, _input, value) => {
+      if (!Array.isArray(value)) return value;
+      return value.filter((item) => {
+        if (!item || typeof item !== 'object') return false;
+        const row = item as { childRunId?: string; target?: { kind?: string; id?: string } };
+        if (row.target?.kind === 'bot' && typeof row.target.id === 'string') {
+          if (!isBotReadable(getBotGrantMode(policy, row.target.id))) return false;
+        } else if (row.target?.kind === 'flow' && typeof row.target.id === 'string') {
+          if (getFlowGrantMode(policy, row.target.id) === 'none') return false;
+        } else {
+          return false;
+        }
+        if (typeof row.childRunId === 'string' && row.childRunId) {
+          const childRun = ctx.store.get<Run>('runs', row.childRunId);
+          if (childRun && !resolveRunAccess(ctx.store, policy, childRun).readable) return false;
+        }
+        return true;
+      });
+    },
+  },
+
+  'followUps.list': {
+    filter: (ctx, policy, _input, value) => {
+      if (!Array.isArray(value)) return value;
+      return value.filter((item) => {
+        if (!item || typeof item !== 'object') return false;
+        const row = item as { botId?: string; sessionId?: string };
+        if (!row.botId) return false;
+        const mode = getBotGrantMode(policy, row.botId);
+        if (!isBotReadable(mode)) return false;
+        if (row.sessionId) {
+          const sess = ctx.store.get<Item & { ownerPrincipalId?: string; visibility?: 'private' | 'shared' }>(
+            'bot_sessions',
+            row.sessionId,
+          );
+          return Boolean(sess && canAccessSession(policy, mode, sess));
+        }
+        return true;
+      });
+    },
+  },
+
+  'botTasks.list': {
+    filter: (ctx, policy, _input, value) => {
+      if (!Array.isArray(value)) return value;
+      return value.filter((item) => {
+        if (!item || typeof item !== 'object') return false;
+        const row = item as {
+          parentBotId?: string;
+          parentSessionId?: string;
+          parentRunId?: string;
+          childRunId?: string;
+        };
+        if (!row.parentBotId) return false;
+        const mode = getBotGrantMode(policy, row.parentBotId);
+        if (!isBotReadable(mode)) return false;
+        if (row.parentSessionId) {
+          const sess = ctx.store.get<Item & { ownerPrincipalId?: string; visibility?: 'private' | 'shared' }>(
+            'bot_sessions',
+            row.parentSessionId,
+          );
+          return Boolean(sess && canAccessSession(policy, mode, sess));
+        }
+        // Fail-closed when parentSessionId is absent: verify ownership via parentRunId or childRunId.
+        if (row.parentRunId) {
+          const parentRun = ctx.store.get<Run>('runs', row.parentRunId);
+          if (parentRun) return resolveRunAccess(ctx.store, policy, parentRun).readable;
+        }
+        if (row.childRunId) {
+          const childRun = ctx.store.get<Run>('runs', row.childRunId);
+          if (childRun) return resolveRunAccess(ctx.store, policy, childRun).readable;
+        }
+        return false;
+      });
+    },
+  },
+
+  'attachments.list': {
+    filter: (ctx, policy, input, value) => {
+      if (!Array.isArray(value)) return value;
+      const botId = ctx.readBotId(input);
+      const mode = botId ? getBotGrantMode(policy, botId) : 'none';
+      return value.filter((item) => {
+        if (!item || typeof item !== 'object') return false;
+        const meta = item as { sessionId?: string; uploadedByPrincipalId?: string };
+        if (meta.sessionId) {
+          const sess = ctx.store.get<Item & { ownerPrincipalId?: string; visibility?: 'private' | 'shared' }>(
+            'bot_sessions',
+            meta.sessionId,
+          );
+          return Boolean(sess && canAccessSession(policy, mode, sess));
+        }
+        return !meta.uploadedByPrincipalId || meta.uploadedByPrincipalId === policy.id;
+      });
+    },
+  },
+
+  'models.list': {
+    filter: (ctx, policy, _input, value) => {
+      if (!value || typeof value !== 'object' || Array.isArray(value)) return value;
+      // Never expose owner provider connections, credentials, or subscription quotas to non-owners.
+      const raw = value as Record<string, unknown>;
+      const rawConnections = Array.isArray(raw.connections) ? raw.connections : [];
+      const activeConnectionIds = new Set<string>();
+      const stepCommittedConnectionIds = new Set<string>();
+      for (const conn of rawConnections) {
+        if (!conn || typeof conn !== 'object') continue;
+        const item = conn as Record<string, unknown>;
+        if (item.removed === true || item.disconnected === true || item.enabled === false) continue;
+        if (typeof item.id === 'string' && item.id) {
+          activeConnectionIds.add(item.id);
+          const caps =
+            item.pluginCapabilities && typeof item.pluginCapabilities === 'object'
+              ? (item.pluginCapabilities as Record<string, unknown>)
+              : undefined;
+          if (caps?.streamingMode === 'step-committed') {
+            stepCommittedConnectionIds.add(item.id);
+          }
+        }
+      }
+      const authorizedBots = ctx.store
+        .list<Item & { archived?: boolean; selection?: { modelId?: string; connectionId?: string } }>('bots')
+        .filter((b) => !b.archived && isBotReadable(getBotGrantMode(policy, b.id)));
+      const usedModelIds = new Set(
+        authorizedBots.map((b) => b.selection?.modelId).filter((id): id is string => typeof id === 'string'),
+      );
+      const rawModels = (Array.isArray(raw.models) ? raw.models : []).filter((m) => {
+        if (!m || typeof m !== 'object') return false;
+        const item = m as Record<string, unknown>;
+        if (item.disabled === true || item.hidden === true || item.available === false) return false;
+        if (
+          rawConnections.length > 0 &&
+          (typeof item.connectionId !== 'string' || !activeConnectionIds.has(item.connectionId))
+        ) {
+          return false;
+        }
+        return true;
+      });
+      const stepModeFor = (item: Record<string, unknown>) =>
+        typeof item.connectionId === 'string' && stepCommittedConnectionIds.has(item.connectionId)
+          ? { streamingMode: 'step-committed' as const }
+          : {};
+      const filteredModels = policy.capabilities.canSelectBotModel
+        ? rawModels.map((m) => {
+            const item = m as Record<string, unknown>;
+            return {
+              id: item.id,
+              name: item.name,
+              modelId: item.modelId,
+              connectionId: item.connectionId,
+              ...stepModeFor(item),
+            };
+          })
+        : rawModels
+            .filter((m) =>
+              usedModelIds.has(
+                String((m as Record<string, unknown>).modelId ?? (m as Record<string, unknown>).id ?? ''),
+              ),
+            )
+            .map((m) => {
+              const item = m as Record<string, unknown>;
+              return { id: item.id, name: item.name, modelId: item.modelId, ...stepModeFor(item) };
+            });
+      return {
+        connections: [],
+        models: filteredModels,
+        routes: [],
+      };
+    },
+  },
+
+  'usage.summary': {
+    filter: (_ctx, _policy, _input, value) => {
+      if (!value || typeof value !== 'object' || Array.isArray(value)) return value;
+      // Strip owner host-wide budget thresholds and internal pricing catalog details for non-owners.
+      const raw = value as Record<string, unknown>;
+      const prefs =
+        raw.preferences && typeof raw.preferences === 'object' ? (raw.preferences as Record<string, unknown>) : {};
+      return {
+        todayKey: raw.todayKey,
+        generatedAt: raw.generatedAt,
+        range: raw.range,
+        metric: raw.metric,
+        groupBy: raw.groupBy,
+        bucketKind: raw.bucketKind,
+        totals: raw.totals,
+        heatmap: raw.heatmap,
+        series: raw.series,
+        preferences: { currency: prefs.currency === 'CNY' ? 'CNY' : 'USD' },
+      };
+    },
+  },
+
+  'usage.breakdown': {
+    filter: (_ctx, policy, input, value) => {
+      const sanitizeModelRows = (rows: unknown) =>
+        Array.isArray(rows)
+          ? rows.map((row) => {
+              if (!row || typeof row !== 'object') return row;
+              const { secondary: _privateConnName, ...safe } = row as Record<string, unknown>;
+              return safe;
+            })
+          : [];
+      const filterExecutorRows = (rows: unknown) =>
+        Array.isArray(rows)
+          ? rows.filter((row) => {
+              if (!row || typeof row !== 'object') return false;
+              const key = String((row as { key?: unknown }).key ?? '');
+              if (key.startsWith('bot:')) return isBotReadable(getBotGrantMode(policy, key.slice(4)));
+              if (key.startsWith('flow:')) return getFlowGrantMode(policy, key.slice(5)) !== 'none';
+              return false;
+            })
+          : [];
+      if (Array.isArray(value)) {
+        const dim = typeof input.dimension === 'string' ? input.dimension : '';
+        if (dim === 'executor') return filterExecutorRows(value);
+        if (dim === 'model') return sanitizeModelRows(value);
+        return [];
+      }
+      if (value && typeof value === 'object') {
+        const raw = value as Record<string, unknown>;
+        return {
+          model: sanitizeModelRows(raw.model),
+          executor: filterExecutorRows(raw.executor),
+        };
+      }
+      return { model: [], executor: [] };
+    },
+  },
+};
+
+export function applyRpcResultFilter(
+  ctx: RpcResultFilterContext,
+  policy: PrincipalAclPolicy,
+  action: string,
+  input: Data,
+  value: unknown,
+): unknown {
+  const spec = RPC_RESULT_FILTERS[action];
+  if (!spec) return value;
+  if (!spec.applyToOwner && isOwnerPolicy(policy)) return value;
+  return spec.filter(ctx, policy, input, value);
+}
