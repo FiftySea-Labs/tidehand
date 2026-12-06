@@ -1,14 +1,12 @@
 import { resolveBotAvatar, resolveEntityAvatarState, type EntityAvatarConfig } from '@tidehand/avatar-kit';
 import { deriveTurnNavEntries, type StructuredContextRef } from '@tidehand/composer-kit';
-import { createEffect, createMemo, createSignal, createUniqueId, For, onCleanup, Show } from 'solid-js';
+import { createEffect, createMemo, createSignal, createUniqueId, onCleanup, Show } from 'solid-js';
 import { createKeyedEffect } from '../../ui/reactivity';
 import type { ControlActionRecord, Run } from '../../../shared/host';
-import { EntityActionMenu } from '../../app/EntityActionMenu';
 import {
   activeRunStatuses,
   createHostAction,
   createHostQuery,
-  desktopBridge,
   HostFailure,
   invoke,
   refreshHostViews,
@@ -19,24 +17,14 @@ import { useRemoteContext } from '../../app/remote-context';
 import { matchesAppShortcut } from '../../app/shortcuts';
 import { WorkspaceLayout, type WorkspacePanel } from '../../app/workspace/WorkspaceLayout';
 import { usePreferences } from '../../i18n/preferences';
-import { Action, Empty, IconButton, Modal } from '../../ui/components';
+import { IconButton } from '../../ui/components';
 import { Icon } from '../../ui/icons';
-import { CommandButton, ErrorNotice, Loading, Status } from '../../ui/live';
-import { StreamingIndicator } from '../../ui/StreamingIndicator';
 import type { ModelDirectory } from '../settings/model-types';
-import { formatA2uiActionMessage, type A2uiUserAction } from '../../shared/execution/a2ui';
-import { A2uiCard } from '../../shared/execution/A2uiCard';
-import { ChatTurnErrorCard } from '../../shared/execution/ChatTurnErrorCard';
-import { MobileActionsCard } from '../../shared/execution/MobileActionsCard';
-import { ProactiveFeedbackCard } from '../../shared/execution/ProactiveFeedbackCard';
-import { AttachmentPreviewModal } from '../../shared/execution/AttachmentPreviewModal';
-import { annotatedFileName, burnAnnotationsToPng } from '../../shared/execution/annotation-burn-in';
+import type { A2uiUserAction } from '../../shared/execution/a2ui';
 import { createChatScrollController } from '../../shared/execution/chat-scroll';
 import { createConversationNavGuide } from '../../shared/execution/createConversationNavGuide';
 import { ConversationNavOverlay } from '../../shared/execution/TurnNavRail';
-import { HtmlArtifactFrame } from '../../shared/execution/HtmlArtifactFrame';
-import { ImageGenerationBlock } from '../../shared/execution/ImageGenerationBlock';
-import { summarizeAnnotationRegions, type ImageAnnotationItem } from '../../../shared/image-annotation';
+import type { ImageAnnotationItem } from '../../../shared/image-annotation';
 import { AvatarPickerPopover } from '../../shared/avatar/AvatarPicker';
 import { runToAvatarSnapshot } from '../../shared/avatar/live-state';
 import { Avatar } from './Avatar';
@@ -47,25 +35,26 @@ import {
   consumeJumpMessageIf,
   OPEN_INSPECTOR_FILES_STORAGE_KEY,
 } from '../library/library-helpers';
-import { BotEditor, DeleteBotModal } from './BotEditor';
-import { BotInspector, type BotInspectorSubpage } from './BotInspector';
+import type { BotInspectorSubpage } from './BotInspector';
 import { consumeInspectorSectionFromHash, highlightInspectorTarget } from '../../shared/inspector/inspector-anchor';
-import { GroupCreateForm } from '../groups/GroupCreateModal';
 import type { BotGroup } from '../groups/live-types';
 import { InlineAttentionCard } from '../../shared/execution/InlineAttentionCard';
-import { MarkdownContent } from '../../shared/execution/MarkdownContent';
-import { McpAppFrame } from '../../shared/execution/McpAppFrame';
-import { MessageItem } from './MessageItem';
 import { isUserQueuedMessageRun } from './queued-run-utils';
 import { fileToBase64 } from './file-helpers';
 import { BotDelegationsStrip } from './page/BotDelegationsStrip';
 import { BotFindBar } from './page/BotFindBar';
-import { MessageSteps } from '../../shared/execution/MessageSteps';
-import { RewindPreviewModal } from './RewindPreviewModal';
+import { BotInspectorActions, BotInspectorLeading, BotInspectorRailContent } from './page/BotInspectorChrome';
+import { BotPageModals } from './page/BotPageModals';
+import { BotTranscriptBody } from './page/BotTranscriptBody';
+import {
+  dispatchBotA2uiAction,
+  exportBotSessionMarkdown,
+  resolveAttachmentsWithBurnIn as resolveBurnedAttachments,
+} from './page/bot-page-actions';
+import { createRemoteBotRunOverlay, mergeRemoteRunOverlay } from './page/createRemoteRunOverlay';
 import { SecondarySessionPane } from './SecondarySessionPane';
 import { SessionPopover } from './SessionPopover';
-import { SideQuestionView, type SideQuestionEntry } from './SideQuestionView';
-import { TurnDiffModal } from '../../shared/execution/TurnDiffModal';
+import type { SideQuestionEntry } from './SideQuestionView';
 import { consumeBotDraft } from '../../shared/execution/run-detail/run-detail-utils';
 import { stopSpeechTts, useSpeechTtsState } from './useSpeechTts';
 import type {
@@ -307,82 +296,12 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
     },
   });
 
-  const [remoteLiveByRun, setRemoteLiveByRun] = createSignal<
-    Record<string, { text?: string; reasoning?: string; status?: Run['status'] }>
-  >({});
-
-  // Subscribe to remote BOT session & active run streaming topics when viewing a remote host.
-  createEffect(
-    () => ({
-      isRemote: remote.isRemote(),
-      hostId: remote.activeHost()?.hostId,
-      botId: props.bot.id,
-      activeRunIds: (runs.data() ?? [])
-        .filter((r) => activeRunStatuses.has(r.status))
-        .slice(0, 4)
-        .map((r) => r.id),
-    }),
-    ({ isRemote, botId, activeRunIds }) => {
-      if (!isRemote || !desktopBridge()) return;
-      const topics = [`bot:${botId}:sessions`, ...activeRunIds.map((id) => `run:${id}`)];
-      void invoke('remoteClients.setViewedTopics', { topics }).catch(() => {});
-    },
-  );
-
-  onCleanup(() => {
-    if (remote.isRemote() && desktopBridge()) {
-      void invoke('remoteClients.setViewedTopics', { topics: [] }).catch(() => {});
-    }
+  const { remoteLiveByRun } = createRemoteBotRunOverlay({
+    botId: () => props.bot.id,
+    runs: () => runs.data() ?? [],
+    isRemote: () => remote.isRemote(),
+    activeHostId: () => remote.activeHost()?.hostId,
   });
-
-  // Merge ephemeral remote streaming run deltas into UI state without triggering full `runs.list` refetches.
-  const unsubRemoteRunStream = desktopBridge()?.subscribe((event) => {
-    const rt = event.runtime as
-      | {
-          kind?: string;
-          hostId?: string;
-          type?: string;
-          payload?: Record<string, unknown>;
-        }
-      | undefined;
-    if (rt?.kind !== 'remote_run_event') return;
-    if (rt.hostId && rt.hostId !== remote.activeHost()?.hostId) return;
-    const runId = typeof rt.payload?.runId === 'string' ? rt.payload.runId : '';
-    if (!runId) return;
-    if (rt.type === 'run.settled') {
-      setRemoteLiveByRun((prev) => {
-        if (!prev[runId]) return prev;
-        const next = { ...prev };
-        delete next[runId];
-        return next;
-      });
-      return;
-    }
-    if (rt.type === 'run.delta' && typeof rt.payload?.text === 'string') {
-      const deltaText = rt.payload.text;
-      setRemoteLiveByRun((prev) => {
-        const cur = prev[runId] ?? {};
-        return { ...prev, [runId]: { ...cur, text: (cur.text ?? '') + deltaText } };
-      });
-      return;
-    }
-    if (rt.type === 'run.reasoning' && typeof rt.payload?.text === 'string') {
-      const deltaReasoning = rt.payload.text;
-      setRemoteLiveByRun((prev) => {
-        const cur = prev[runId] ?? {};
-        return { ...prev, [runId]: { ...cur, reasoning: (cur.reasoning ?? '') + deltaReasoning } };
-      });
-      return;
-    }
-    if (rt.type === 'run.status' && typeof rt.payload?.status === 'string') {
-      const nextStatus = rt.payload.status as Run['status'];
-      setRemoteLiveByRun((prev) => {
-        const cur = prev[runId] ?? {};
-        return { ...prev, [runId]: { ...cur, status: nextStatus } };
-      });
-    }
-  });
-  onCleanup(() => unsubRemoteRunStream?.());
 
   const sessionRuns = createMemo(() => {
     const id = selected();
@@ -395,26 +314,7 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
           item.request.executor.id === props.bot.id &&
           item.request.target.sessionId === id,
       )
-      .map((item) => {
-        const overlay = liveOverlay[item.id];
-        if (!overlay) return item;
-        const mergedText = overlay.text
-          ? item.text && overlay.text.startsWith(item.text)
-            ? overlay.text
-            : `${item.text ?? ''}${overlay.text}`
-          : item.text;
-        const mergedReasoning = overlay.reasoning
-          ? item.reasoning && overlay.reasoning.startsWith(item.reasoning)
-            ? overlay.reasoning
-            : `${item.reasoning ?? ''}${overlay.reasoning}`
-          : item.reasoning;
-        return {
-          ...item,
-          ...(overlay.status ? { status: overlay.status } : {}),
-          text: mergedText,
-          ...(mergedReasoning ? { reasoning: mergedReasoning } : {}),
-        };
-      })
+      .map((item) => mergeRemoteRunOverlay(item, liveOverlay[item.id]))
       .sort((a, b) => b.createdAt - a.createdAt);
   });
 
@@ -739,42 +639,17 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
     });
   }
 
-  /**
-   * Atomically burns vector annotations into natural-resolution PNG copies before sending.
-   * Enforces `burnFailure: 'abort'`: if any annotated image fails to burn or stage,
-   * throws immediately so the message is NOT sent and all user draft/strokes stay intact.
-   */
   async function resolveAttachmentsWithBurnIn(attachmentIds: string[]): Promise<string[]> {
     const annMap = stagedAnnotations();
-    const needsBurn = attachmentIds.some((id) => (annMap[id]?.length ?? 0) > 0);
-    if (!needsBurn) return attachmentIds;
+    if (!attachmentIds.some((id) => (annMap[id]?.length ?? 0) > 0)) return attachmentIds;
     setBurningAnnotations(true);
     try {
-      const resolved: string[] = [];
-      for (const attId of attachmentIds) {
-        const marks = annMap[attId];
-        if (!marks?.length) {
-          resolved.push(attId);
-          continue;
-        }
-        const payload = await invoke<{ meta: AttachmentMeta; dataUrl?: string }>('attachments.read', {
-          botId: props.bot.id,
-          attachmentId: attId,
-        });
-        if (!payload.dataUrl) throw new Error('BURN_IN_SOURCE_UNAVAILABLE');
-        const burned = await burnAnnotationsToPng(payload.dataUrl, marks);
-        const summary = summarizeAnnotationRegions(marks);
-        const staged = await invoke<AttachmentMeta>('attachments.stageFromData', {
-          botId: props.bot.id,
-          name: annotatedFileName(payload.meta.name),
-          mimeType: 'image/png',
-          base64: burned.base64,
-          annotationSummary: summary,
-          originalAttachmentId: attId,
-        });
-        resolved.push(staged.id);
-      }
-      return resolved;
+      return await resolveBurnedAttachments({
+        botId: props.bot.id,
+        attachmentIds,
+        annotationsByAttachmentId: annMap,
+        invoke,
+      });
     } finally {
       setBurningAnnotations(false);
     }
@@ -1010,19 +885,15 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
     const sid = targetSessionId ?? selected();
     if (!sid) return;
     void action.execute(async () => {
-      const data = await invoke<{ fileName: string; markdown: string }>('conversations.exportMarkdown', {
+      const outcome = await exportBotSessionMarkdown({
         botId: props.bot.id,
         sessionId: sid,
-        includeSteps: true,
+        invoke,
+        writeClipboard: (text) => navigator.clipboard?.writeText(text) ?? Promise.resolve(),
       });
-      const saved = await invoke<{ saved: boolean; path?: string }>('files.saveText', {
-        defaultName: data.fileName,
-        content: data.markdown,
-      }).catch(() => ({ saved: false }));
-      if (saved.saved) {
-        showNotice(t('desktop.bots.exported', { fileName: data.fileName }));
+      if (outcome.destination === 'file') {
+        showNotice(t('desktop.bots.exported', { fileName: outcome.fileName }));
       } else {
-        await navigator.clipboard?.writeText(data.markdown).catch(() => {});
         showNotice(t('desktop.bots.copiedMarkdownTranscriptToClipboard'));
       }
     });
@@ -1031,28 +902,19 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
   async function handleA2uiAction(messageId: string, act: A2uiUserAction, summary: string, blockId: string) {
     if (props.bot.archived) throw new HostFailure('BOT_ARCHIVED');
     if (session()?.archived) throw new HostFailure('CONVERSATION_ARCHIVED');
-    const sid = selected();
-    const payload = formatA2uiActionMessage(summary, act);
-    const result = await invoke<{ sessionId: string; runId: string }>('conversations.send', {
+    const result = await dispatchBotA2uiAction({
       botId: props.bot.id,
-      sessionId: sid,
+      sessionId: selected(),
+      messageId,
+      act,
+      summary,
+      blockId,
       requestId: requestId(),
-      text: payload,
+      invoke,
     });
     scrollController.pinToBottom();
     if (result.sessionId !== selected() || !props.sessionId) {
       go(`bots/${props.bot.id}/${result.sessionId}`);
-    }
-    if (sid && !blockId.startsWith('md-a2ui-')) {
-      await invoke('mcpApps.recordA2uiAction', {
-        botId: props.bot.id,
-        sessionId: sid,
-        messageId,
-        blockId,
-        actionName: act.name,
-        summary,
-        values: act.context,
-      }).catch(() => {});
     }
     refreshHostViews();
   }
@@ -1213,209 +1075,69 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
         }}
       />
 
-      <div class={['transcript', { 'split-transcript': splitActive() }]}>
-        <ErrorNotice
-          error={messages.error() ?? sessions.error() ?? runs.error()}
-          onRetry={() => {
-            messages.refresh();
-            sessions.refresh();
-            runs.refresh();
-          }}
-        />
-        <Loading active={messages.loading() || sessions.loading()} />
-        <Show when={cursor() !== undefined}>
-          <Action disabled={loadOlder.pending()} onClick={showOlder}>
-            {t('desktop.bots.loadOlderMessages')}
-          </Action>
-        </Show>
-        <ErrorNotice error={loadOlder.error()} />
-
-        <Show
-          when={transcript().length || interim() || inProgress()}
-          fallback={
-            <Show when={!messages.loading() && !sessions.loading()}>
-              <Show
-                when={(props.bot.starterPrompts?.length ?? 0) > 0 && !props.bot.archived}
-                fallback={<Empty icon="chat" label={t('desktop.base.noConversation')} />}
-              >
-                <div class="starter-empty">
-                  <Avatar bot={props.bot} size="large" state={botLiveState()} alive />
-                  <h2>{props.bot.name}</h2>
-                  <div class="starter-prompts" role="group" aria-label={t('desktop.bots.starterPrompts')}>
-                    <For each={props.bot.starterPrompts}>
-                      {(prompt) => (
-                        <button
-                          type="button"
-                          class="starter-pill"
-                          disabled={starterSending() || action.pending()}
-                          onClick={() => sendStarterPrompt(prompt)}
-                        >
-                          {prompt}
-                        </button>
-                      )}
-                    </For>
-                  </div>
-                </div>
-              </Show>
-            </Show>
+      <BotTranscriptBody
+        bot={props.bot}
+        botsById={botsById()}
+        session={session()}
+        sessionId={selected()}
+        splitActive={splitActive()}
+        queryError={messages.error() ?? sessions.error() ?? runs.error()}
+        loading={messages.loading() || sessions.loading()}
+        hasOlder={cursor() !== undefined}
+        loadOlderPending={loadOlder.pending()}
+        loadOlderError={loadOlder.error()}
+        onRetryQueries={() => {
+          messages.refresh();
+          sessions.refresh();
+          runs.refresh();
+        }}
+        onLoadOlder={showOlder}
+        transcript={transcript()}
+        runsById={runsById()}
+        changeSetsByRunId={changeSetsByRunId()}
+        controlActionsByRunId={controlActionsByRunId()}
+        lastUserMessageId={lastUserMessageId()}
+        lastAssistantMessageId={lastAssistantMessageId()}
+        inProgress={inProgress()}
+        interim={interim()}
+        activeRun={activeRun()}
+        latestRun={latestRun()}
+        dismissedFailedRunId={dismissedFailedRunId()}
+        botLiveState={botLiveState()}
+        isStepCommittedConnection={isStepCommittedConnection()}
+        starterSending={starterSending()}
+        actionPending={action.pending()}
+        findMatchSet={findMatchSet()}
+        activeMatchId={activeMatchId()}
+        onSendStarterPrompt={sendStarterPrompt}
+        onReply={(msg) => {
+          setReplyTo(msg);
+          queueMicrotask(() => input?.focus());
+        }}
+        onFork={forkMessage}
+        onRewind={(msg) => setRewindTarget(msg)}
+        onRetryRun={retryRun}
+        onEditResend={editAndResend}
+        onEditLastUserDraft={() => {
+          const previous = transcript().findLast((item) => item.role === 'user' && !!item.text)?.text;
+          if (previous) {
+            setDraft(previous);
+            input?.focus();
           }
-        >
-          <For each={transcript()}>
-            {(message) => (
-              <MessageItem
-                bot={props.bot}
-                botsById={botsById()}
-                sessionId={selected()}
-                message={message}
-                run={message.runId ? runsById().get(message.runId) : undefined}
-                turnChangeSet={
-                  message.role === 'assistant' && message.runId ? changeSetsByRunId().get(message.runId) : undefined
-                }
-                controlActions={
-                  message.role === 'assistant' && message.runId ? controlActionsByRunId().get(message.runId) : undefined
-                }
-                isLastUser={message.id === lastUserMessageId()}
-                isLatestAssistant={message.id === lastAssistantMessageId()}
-                busy={inProgress()}
-                archived={props.bot.archived || session()?.archived}
-                searchHit={findMatchSet().has(message.id)}
-                searchActive={activeMatchId() === message.id}
-                onReply={(msg) => {
-                  setReplyTo(msg);
-                  queueMicrotask(() => input?.focus());
-                }}
-                onFork={forkMessage}
-                onRewind={(msg) => setRewindTarget(msg)}
-                onRetry={retryRun}
-                onEditResend={editAndResend}
-                onDelete={deleteMessage}
-                onPreviewAttachment={(att) => setPreviewTarget({ attachment: att })}
-                onInspectDiff={(cs, initialFile) => setInspectDiff({ changeSet: cs, initialFile })}
-                onSideQuestion={(quote) => openSideQuestion(quote ? { quote } : undefined)}
-                onA2uiAction={handleA2uiAction}
-                onMcpAppMessage={(text) => send(text, [])}
-                onReadyContinue={(text) => send(text, [])}
-                onInsertDraft={(text) => {
-                  setDraft((prev) => (prev ? `${prev}\n${text}` : text));
-                  queueMicrotask(() => input?.focus());
-                }}
-                onSelectSession={(targetSessionId) => go(`bots/${props.bot.id}/${targetSessionId}`)}
-                onNotice={showNotice}
-              />
-            )}
-          </For>
-
-          <Show when={interim() || inProgress()}>
-            <article class="message-bot is-streaming">
-              <div class="message-copy">
-                <div class="message-author">
-                  <Avatar bot={props.bot} size="small" state={botLiveState()} />
-                  <strong>{props.bot.name}</strong>
-                  <Show when={activeRun()}>{(value) => <Status value={value().status} />}</Show>
-                </div>
-                <MessageSteps run={activeRun()} active hasFinalText={Boolean(interim().trim())} />
-                <Show
-                  when={interim()}
-                  fallback={
-                    <Show
-                      when={
-                        !activeRun()?.uiBlocks?.some((block) => block.kind === 'image_generation') &&
-                        !activeRun()?.reasoning?.trim() &&
-                        !(activeRun()?.steps?.length ?? 0)
-                      }
-                    >
-                      <div class="message-streaming-wait">
-                        <StreamingIndicator
-                          label={
-                            isStepCommittedConnection() ? t('desktop.settingsModels.stepCommittedWaiting') : undefined
-                          }
-                        />
-                      </div>
-                    </Show>
-                  }
-                >
-                  <div class="message-bubble">
-                    <MarkdownContent text={interim()} streaming />
-                  </div>
-                </Show>
-                <Show when={(activeRun()?.uiBlocks?.length ?? 0) > 0}>
-                  <div class="message-ui-blocks">
-                    <For each={activeRun()?.uiBlocks}>
-                      {(block) =>
-                        block.kind === 'mcp_app' ? (
-                          <McpAppFrame
-                            botId={props.bot.id}
-                            sessionId={selected()}
-                            block={block}
-                            onUserMessage={(text) => send(text, [])}
-                          />
-                        ) : block.kind === 'html_artifact' ? (
-                          <HtmlArtifactFrame
-                            title={block.title}
-                            html={block.html}
-                            initialHeight={block.height}
-                            defaultView="preview"
-                            onSendMessage={(text) => send(text, [])}
-                            onInsertDraft={(text) => {
-                              setDraft((prev) => (prev ? `${prev}\n${text}` : text));
-                              queueMicrotask(() => input?.focus());
-                            }}
-                            onNotice={showNotice}
-                          />
-                        ) : block.kind === 'image_generation' ? (
-                          <ImageGenerationBlock
-                            block={block}
-                            botId={props.bot.id}
-                            onPreviewAttachment={(att) => setPreviewTarget({ attachment: att })}
-                          />
-                        ) : block.kind === 'mobile_actions' ? (
-                          <MobileActionsCard block={block} onNotice={showNotice} />
-                        ) : block.kind === 'proactive_feedback' ? (
-                          <ProactiveFeedbackCard block={block} disabled onNotice={showNotice} />
-                        ) : (
-                          <A2uiCard block={block} disabled />
-                        )
-                      }
-                    </For>
-                  </div>
-                </Show>
-                <Show when={activeRun()}>
-                  {(value) => (
-                    <a class="message-meta-link" href={href(`runs/${value().id}`)}>
-                      {t('desktop.base.runDetails')}
-                    </a>
-                  )}
-                </Show>
-              </div>
-            </article>
-          </Show>
-        </Show>
-
-        <Show when={latestRun()?.error && !inProgress() && dismissedFailedRunId() !== latestRun()?.id}>
-          <Show when={latestRun()}>
-            {(failed) => (
-              <ChatTurnErrorCard
-                run={failed()}
-                retrying={action.pending()}
-                onRetry={props.bot.archived || session()?.archived ? undefined : () => retryRun(failed().id)}
-                onEditAndResend={
-                  props.bot.archived || session()?.archived
-                    ? undefined
-                    : () => {
-                        const previous = transcript().findLast((item) => item.role === 'user' && !!item.text)?.text;
-                        if (previous) {
-                          setDraft(previous);
-                          input?.focus();
-                        }
-                      }
-                }
-                onDismiss={() => setDismissedFailedRunId(failed().id)}
-                onSwitched={refreshHostViews}
-              />
-            )}
-          </Show>
-        </Show>
-      </div>
+        }}
+        onDelete={deleteMessage}
+        onPreviewAttachment={(att) => setPreviewTarget({ attachment: att })}
+        onInspectDiff={(cs, initialFile) => setInspectDiff({ changeSet: cs, initialFile })}
+        onSideQuestion={(quote) => openSideQuestion(quote ? { quote } : undefined)}
+        onA2uiAction={handleA2uiAction}
+        onSendMessage={(text) => send(text, [])}
+        onInsertDraft={(text) => {
+          setDraft((prev) => (prev ? `${prev}\n${text}` : text));
+          queueMicrotask(() => input?.focus());
+        }}
+        onDismissFailedRun={(runId) => setDismissedFailedRunId(runId)}
+        onNotice={showNotice}
+      />
     </>
   );
 
@@ -1449,34 +1171,17 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
             rightRailMode() === 'inspector' && inspectorSubpage() === 'none' ? () => setEditing(true) : undefined
           }
           inspectorLeading={
-            rightRailMode() === 'side_question' ? (
-              <button
-                type="button"
-                class="inspector-header-back"
-                onClick={() => {
+            rightRailMode() === 'side_question' || inspectorSubpage() !== 'none' ? (
+              <BotInspectorLeading
+                rightRailMode={rightRailMode()}
+                inspectorSubpage={inspectorSubpage()}
+                onExitSideQuestion={() => {
                   setRightRailMode('inspector');
                   setSideEntries([]);
                   setSideQuote(undefined);
                 }}
-              >
-                <Icon name="back" />
-                <span>{t('desktop.nav.backToDetails')}</span>
-              </button>
-            ) : inspectorSubpage() !== 'none' ? (
-              <button
-                type="button"
-                class="inspector-header-back is-subpage-title"
-                onClick={() => setInspectorSubpage('none')}
-              >
-                <Icon name="back" />
-                <span>
-                  {inspectorSubpage() === 'capabilities'
-                    ? t('desktop.execution.appsSkills')
-                    : inspectorSubpage() === 'proactive'
-                      ? t('desktop.operations.proactiveCheckin')
-                      : t('desktop.execution.workspaceFolders')}
-                </span>
-              </button>
+                onExitSubpage={() => setInspectorSubpage('none')}
+              />
             ) : undefined
           }
           inspectorMark={
@@ -1557,99 +1262,44 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
             </>
           }
           inspectorActions={
-            <Show when={rightRailMode() === 'inspector'}>
-              <Show
-                when={inspectorSubpage() === 'none'}
-                fallback={
-                  <Show when={inspectorSubpage() === 'capabilities'}>
-                    <a
-                      class="icon-button inspector-chrome-btn"
-                      href={href('settings/mcp')}
-                      title={t('desktop.execution.openGlobalCapabilities')}
-                      aria-label={t('desktop.execution.openGlobalCapabilities')}
-                    >
-                      <Icon name="settings" />
-                    </a>
-                  </Show>
-                }
-              >
-                <div class="inspector-more-wrap">
-                  <button
-                    type="button"
-                    class="icon-button inspector-chrome-btn"
-                    aria-haspopup="menu"
-                    aria-expanded={inspectorMenuAnchor() ? 'true' : 'false'}
-                    aria-label={t('common.action.moreActions')}
-                    title={t('common.action.moreActions')}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      if (inspectorMenuAnchor()) {
-                        setInspectorMenuAnchor(undefined);
-                        return;
-                      }
-                      const rect = e.currentTarget.getBoundingClientRect();
-                      setInspectorMenuAnchor({ x: rect.right - 216, y: rect.bottom + 6 });
-                    }}
-                  >
-                    <Icon name="more" />
-                  </button>
-                  <Show when={inspectorMenuAnchor()}>
-                    {(anchor) => (
-                      <EntityActionMenu
-                        target={{
-                          kind: 'bot',
-                          id: props.bot.id,
-                          groupId: props.bot.groupId,
-                          archived: props.bot.archived,
-                        }}
-                        anchor={anchor()}
-                        sourceSessionId={session()?.id}
-                        onClose={() => setInspectorMenuAnchor(undefined)}
-                      />
-                    )}
-                  </Show>
-                </div>
-              </Show>
-            </Show>
+            <BotInspectorActions
+              bot={props.bot}
+              sessionId={session()?.id}
+              rightRailMode={rightRailMode()}
+              inspectorSubpage={inspectorSubpage()}
+              menuAnchor={inspectorMenuAnchor()}
+              onMenuAnchorChange={setInspectorMenuAnchor}
+            />
           }
           inspector={
-            <Show when={props.panel.open}>
-              <Show
-                when={rightRailMode() === 'side_question'}
-                fallback={
-                  <BotInspector
-                    bot={props.bot}
-                    session={session()}
-                    liveState={botLiveState()}
-                    subpage={inspectorSubpage()}
-                    onSubpageChange={setInspectorSubpage}
-                  />
-                }
-              >
-                <SideQuestionView
-                  bot={props.bot}
-                  sessionId={selected()}
-                  entries={sideEntries()}
-                  setEntries={setSideEntries}
-                  quote={sideQuote()}
-                  onClearQuote={() => setSideQuote(undefined)}
-                  pendingQuestion={sidePendingQuestion()}
-                  onConsumePendingQuestion={() => setSidePendingQuestion(undefined)}
-                  onQuoteToMain={(answerText) => {
-                    const snippet = answerText.trim().slice(0, 600);
-                    setDraft((prev) =>
-                      prev ? `${prev}\n> ${snippet.replace(/\n/g, '\n> ')}\n` : `> ${snippet.replace(/\n/g, '\n> ')}\n`,
-                    );
-                    queueMicrotask(() => input?.focus());
-                  }}
-                  onBackToInspector={() => {
-                    setRightRailMode('inspector');
-                    setSideEntries([]);
-                    setSideQuote(undefined);
-                  }}
-                />
-              </Show>
-            </Show>
+            <BotInspectorRailContent
+              open={props.panel.open}
+              rightRailMode={rightRailMode()}
+              bot={props.bot}
+              session={session()}
+              sessionId={selected()}
+              liveState={botLiveState()}
+              inspectorSubpage={inspectorSubpage()}
+              onSubpageChange={setInspectorSubpage}
+              sideEntries={sideEntries()}
+              setSideEntries={setSideEntries}
+              sideQuote={sideQuote()}
+              onClearQuote={() => setSideQuote(undefined)}
+              sidePendingQuestion={sidePendingQuestion()}
+              onConsumePendingQuestion={() => setSidePendingQuestion(undefined)}
+              onQuoteToMain={(answerText) => {
+                const snippet = answerText.trim().slice(0, 600);
+                setDraft((prev) =>
+                  prev ? `${prev}\n> ${snippet.replace(/\n/g, '\n> ')}\n` : `> ${snippet.replace(/\n/g, '\n> ')}\n`,
+                );
+                queueMicrotask(() => input?.focus());
+              }}
+              onBackToInspector={() => {
+                setRightRailMode('inspector');
+                setSideEntries([]);
+                setSideQuote(undefined);
+              }}
+            />
           }
           scrollStageRef={(element) => {
             outerStage = element;
@@ -1757,141 +1407,53 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
         </Show>
       </div>
 
-      <Show when={previewTarget()} keyed>
-        {(target) => {
-          const isDraft = stagedAttachments().some((item) => item.id === target.attachment.id);
-          return (
-            <AttachmentPreviewModal
-              botId={props.bot.id}
-              attachment={target.attachment}
-              initialAnnotate={target.annotate}
-              isDraftAttachment={isDraft}
-              initialAnnotations={isDraft ? stagedAnnotations()[target.attachment.id] : undefined}
-              onSaveDraftAnnotations={(attId, items) => {
-                saveDraftAnnotations(attId, items);
-                if (items.length) showNotice(t('desktop.bots.savedAnnotationMarks', { count: items.length }));
-              }}
-              onQuoteAnnotatedAttachment={(annotatedMeta) => {
-                setStagedAttachments((list) => [...list, annotatedMeta]);
-                showNotice(t('desktop.bots.annotatedCopyAttachedToComposer'));
-                queueMicrotask(() => input?.focus());
-              }}
-              onClose={() => setPreviewTarget(undefined)}
-            />
+      <BotPageModals
+        bot={props.bot}
+        sessionId={selected()}
+        allBots={allBots.data() ?? []}
+        botGroups={botGroups.data() ?? []}
+        stagedAttachments={stagedAttachments()}
+        stagedAnnotations={stagedAnnotations()}
+        previewTarget={previewTarget()}
+        onClosePreview={() => setPreviewTarget(undefined)}
+        onSaveDraftAnnotations={(attId, items) => {
+          saveDraftAnnotations(attId, items);
+          if (items.length) showNotice(t('desktop.bots.savedAnnotationMarks', { count: items.length }));
+        }}
+        onQuoteAnnotatedAttachment={(annotatedMeta) => {
+          setStagedAttachments((list) => [...list, annotatedMeta]);
+          showNotice(t('desktop.bots.annotatedCopyAttachedToComposer'));
+          queueMicrotask(() => input?.focus());
+        }}
+        inspectDiff={inspectDiff()}
+        onCloseInspectDiff={() => setInspectDiff(undefined)}
+        rewindTarget={rewindTarget()}
+        onCloseRewind={() => setRewindTarget(undefined)}
+        onRewindCompleted={(result) => {
+          if (useSpeechTtsState()().sessionId === selected()) stopSpeechTts();
+          setRewindTarget(undefined);
+          setDraft(result.targetMessageText);
+          queueMicrotask(() => input?.focus());
+          showNotice(
+            result.revertedFileCount > 0
+              ? t('desktop.bots.rewoundMessageSAndReverted', {
+                  removedMessageCount: result.removedMessageCount,
+                  revertedFileCount: result.revertedFileCount,
+                })
+              : t('desktop.bots.rewoundMessageS', { removedMessageCount: result.removedMessageCount }),
           );
         }}
-      </Show>
-
-      <Show when={inspectDiff()} keyed>
-        {(target) => (
-          <TurnDiffModal
-            botId={props.bot.id}
-            sessionId={selected()!}
-            changeSet={target.changeSet}
-            initialFile={target.initialFile}
-            onClose={() => setInspectDiff(undefined)}
-          />
-        )}
-      </Show>
-
-      <Show when={rewindTarget()} keyed>
-        {(target) => (
-          <RewindPreviewModal
-            botId={props.bot.id}
-            sessionId={selected()!}
-            message={target}
-            onClose={() => setRewindTarget(undefined)}
-            onCompleted={(result) => {
-              if (useSpeechTtsState()().sessionId === selected()) stopSpeechTts();
-              setRewindTarget(undefined);
-              setDraft(result.targetMessageText);
-              queueMicrotask(() => input?.focus());
-              showNotice(
-                result.revertedFileCount > 0
-                  ? t('desktop.bots.rewoundMessageSAndReverted', {
-                      removedMessageCount: result.removedMessageCount,
-                      revertedFileCount: result.revertedFileCount,
-                    })
-                  : t('desktop.bots.rewoundMessageS', { removedMessageCount: result.removedMessageCount }),
-              );
-            }}
-          />
-        )}
-      </Show>
-
-      <Show when={inviteOpen()}>
-        <Modal title={t('desktop.bots.startGroupChat')} onClose={() => setInviteOpen(false)}>
-          <GroupCreateForm
-            bots={allBots.data() ?? []}
-            botGroups={botGroups.data() ?? []}
-            sourceBotId={props.bot.id}
-            sourceSessionId={session()?.id}
-            onCancel={() => setInviteOpen(false)}
-            onCreated={(gc) => {
-              setInviteOpen(false);
-              go(`groups/${gc.id}`);
-            }}
-          />
-        </Modal>
-      </Show>
-
-      <Show when={editing()}>
-        <Modal title={t('desktop.base.configure')} onClose={() => setEditing(false)}>
-          <BotEditor
-            bot={props.bot}
-            onSave={() => {
-              setEditing(false);
-              refreshHostViews();
-            }}
-          />
-        </Modal>
-      </Show>
-
-      <Show when={archiveConfirm()}>
-        <Modal
-          title={props.bot.archived ? t('desktop.bots.restoreBot') : t('desktop.bots.archiveBot')}
-          onClose={() => setArchiveConfirm(false)}
-        >
-          <div class="live-stack">
-            <p>
-              {props.bot.archived ? t('desktop.bots.restoreThisBotToActive') : t('desktop.bots.archiveThisBotAndStop')}
-            </p>
-            <ErrorNotice error={archiveError()} />
-            <div class="dialog-footer-actions">
-              <Action
-                onClick={() => {
-                  setArchiveError(undefined);
-                  setArchiveConfirm(false);
-                }}
-              >
-                {t('desktop.base.cancel')}
-              </Action>
-              <CommandButton
-                primary
-                suppressInlineError
-                onError={setArchiveError}
-                action={props.bot.archived ? 'bots.restore' : 'bots.archive'}
-                label={props.bot.archived ? t('desktop.bots.restoreBot') : t('desktop.bots.archiveBot')}
-                input={() => ({ id: props.bot.id, expectedVersion: props.bot.version })}
-                onSuccess={() => {
-                  setArchiveConfirm(false);
-                  if (props.bot.archived) go('bots/archived');
-                }}
-              />
-            </div>
-          </div>
-        </Modal>
-      </Show>
-      <Show when={deleteConfirm()}>
-        <DeleteBotModal
-          bot={props.bot}
-          onClose={() => setDeleteConfirm(false)}
-          onDeleted={() => {
-            setDeleteConfirm(false);
-            go('');
-          }}
-        />
-      </Show>
+        inviteOpen={inviteOpen()}
+        onCloseInvite={() => setInviteOpen(false)}
+        editing={editing()}
+        onCloseEditing={() => setEditing(false)}
+        archiveConfirm={archiveConfirm()}
+        archiveError={archiveError()}
+        onArchiveError={setArchiveError}
+        onCloseArchiveConfirm={() => setArchiveConfirm(false)}
+        deleteConfirm={deleteConfirm()}
+        onCloseDeleteConfirm={() => setDeleteConfirm(false)}
+      />
     </>
   );
 }
