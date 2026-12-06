@@ -377,6 +377,11 @@ export interface RunStreamStoreState extends DerivedRunIndexes {
   failedRunBySession: Record<string, MobileFailedRunSummary>;
   dismissedFailedRunIds: ReadonlySet<string>;
   syncRuns: (activeRuns: Record<string, MobileActiveRunStream>, runTargets: Record<string, RemoteRunTarget>) => void;
+  updateActiveRuns: (
+    updater: (prev: Record<string, MobileActiveRunStream>) => Record<string, MobileActiveRunStream>,
+  ) => void;
+  updateRunTargets: (updater: (prev: Record<string, RemoteRunTarget>) => Record<string, RemoteRunTarget>) => void;
+  clearActiveRuns: () => void;
   setSessionFailedRun: (sessionId: string, failed: MobileFailedRunSummary | null) => void;
   dismissSessionFailedRun: (sessionId: string, runId: string) => void;
   clearAllFailedRuns: () => void;
@@ -399,6 +404,40 @@ export const useRunStreamStore = create<RunStreamStoreState>((set) => ({
         activeRuns,
         runTargets,
         ...derived,
+      };
+    }),
+  updateActiveRuns: (updater) =>
+    set((state) => {
+      const nextActiveRuns = updater(state.activeRuns);
+      if (nextActiveRuns === state.activeRuns) return state;
+      const derived = deriveRunIndexes(nextActiveRuns, state.runTargets, state);
+      return {
+        activeRuns: nextActiveRuns,
+        ...derived,
+      };
+    }),
+  updateRunTargets: (updater) =>
+    set((state) => {
+      const nextRunTargets = updater(state.runTargets);
+      if (nextRunTargets === state.runTargets) return state;
+      const derived = deriveRunIndexes(state.activeRuns, nextRunTargets, state);
+      return {
+        runTargets: nextRunTargets,
+        ...derived,
+      };
+    }),
+  clearActiveRuns: () =>
+    set((state) => {
+      if (Object.keys(state.activeRuns).length === 0 && Object.keys(state.runTargets).length === 0) {
+        return state;
+      }
+      return {
+        activeRuns: {},
+        runTargets: {},
+        activeRunsBySession: {},
+        activeRunsByGroupSession: {},
+        activeRunByFlow: {},
+        activeBotIds: new Set<string>(),
       };
     }),
   setSessionFailedRun: (sessionId, failed) =>

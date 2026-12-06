@@ -78,6 +78,15 @@ export function parseNotificationResponseAction(
 }
 
 interface OptionalNotificationsRuntime {
+  setNotificationHandler?: (handler: {
+    handleNotification: () => Promise<{
+      shouldShowAlert: boolean;
+      shouldShowBanner: boolean;
+      shouldShowList: boolean;
+      shouldPlaySound: boolean;
+      shouldSetBadge: boolean;
+    }>;
+  }) => void;
   setNotificationCategoryAsync?: (
     identifier: string,
     actions: Array<{
@@ -115,11 +124,44 @@ function loadNotificationsRuntime(): OptionalNotificationsRuntime | null {
   }
 }
 
+let foregroundHandlerRegistered = false;
+
+/**
+ * Registers the app-wide foreground notification presentation policy once at
+ * startup so local reminders and foreground notifications display consistently
+ * without lazy mutation from feature executors.
+ */
+export function ensureForegroundNotificationHandler(): boolean {
+  if (foregroundHandlerRegistered) return true;
+  const mod = loadNotificationsRuntime();
+  if (!mod?.setNotificationHandler) return false;
+  try {
+    mod.setNotificationHandler({
+      handleNotification: async () => ({
+        shouldShowAlert: true,
+        shouldShowBanner: true,
+        shouldShowList: true,
+        shouldPlaySound: true,
+        shouldSetBadge: false,
+      }),
+    });
+    foregroundHandlerRegistered = true;
+    return true;
+  } catch (err) {
+    console.warn(
+      '[notifications] failed to register foreground handler:',
+      err instanceof Error ? err.message : String(err),
+    );
+    return false;
+  }
+}
+
 /**
  * Registers the `TIDEHAND_APPROVAL_L2` interactive notification category for
  * low-risk approvals (high-risk L1 approvals never attach this category).
  */
 export async function registerNotificationCategories(language: 'en' | 'zh-CN' = 'en'): Promise<boolean> {
+  ensureForegroundNotificationHandler();
   const mod = loadNotificationsRuntime();
   if (!mod?.setNotificationCategoryAsync) return false;
   try {
@@ -151,6 +193,7 @@ export async function registerNotificationCategories(language: 'en' | 'zh-CN' = 
  * Attaches live + cold-start OS notification response listeners safely.
  */
 export function startNotificationResponseListener(onAction: (action: ParsedNotificationAction) => void): () => void {
+  ensureForegroundNotificationHandler();
   const mod = loadNotificationsRuntime();
   if (!mod?.addNotificationResponseReceivedListener) return () => {};
   const seen = new Set<string>();

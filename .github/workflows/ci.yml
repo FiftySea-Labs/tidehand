@@ -81,7 +81,7 @@ jobs:
                 ;;
             esac
             case "$file" in
-              apps/mobile/*|packages/i18n/*|packages/remote-protocol/*|packages/remote-client/*|packages/telemetry/*|design/*|biome.json|package.json|pnpm-lock.yaml|.github/workflows/ci.yml)
+              apps/mobile/*|packages/avatar-kit/*|packages/composer-kit/*|packages/i18n/*|packages/remote-protocol/*|packages/remote-client/*|packages/telemetry/*|design/*|biome.json|package.json|pnpm-lock.yaml|.github/workflows/ci.yml)
                 mobile=true
                 ;;
             esac

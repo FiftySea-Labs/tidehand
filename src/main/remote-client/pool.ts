@@ -14,6 +14,7 @@ import {
   type WorkspaceFrameDocument,
 } from '@tidehand/remote-protocol';
 import { nodeCompressionProvider, nodeCryptoProvider } from '@tidehand/remote-protocol/node';
+import { createLogger } from '../diagnostics/logger';
 import { createRelayProxyAgent, resolveSystemProxyForUrl, type RelayProxyMode } from '../remote/proxy-agent';
 import {
   connectPairedHost,
@@ -37,6 +38,8 @@ import {
   type MdnsLanBrowser,
 } from './mdns-browser';
 import type { DesktopRemoteClientStorage, RemoteStartupTarget, StoredRemoteHostIndexEntry } from './storage';
+
+const poolLog = createLogger('remote-client:pool');
 
 export interface RemoteHostPublicEntry {
   hostId: string;
@@ -396,8 +399,11 @@ export function createDesktopRemoteClientPool(options: DesktopRemoteClientPoolOp
         mode = 'full';
         try {
           await syncFullSessionState(hostId, session);
-        } catch {
-          // Best-effort; transport close callback handles recovery.
+        } catch (err) {
+          poolLog.warn('Failed to sync full remote session state on promote', {
+            hostId,
+            error: err instanceof Error ? err.message : String(err),
+          });
         }
       },
       async demoteToPresence() {
@@ -408,8 +414,11 @@ export function createDesktopRemoteClientPool(options: DesktopRemoteClientPoolOp
           const toUnsub: RemoteTopic[] = ['flows:overview', ...extras];
           await session.rpc.unsubscribe(toUnsub, 3_000);
           await session.rpc.subscribe([...PRESENCE_TOPICS], 3_000);
-        } catch {
-          // Ignore close or timeout races when demoting to presence.
+        } catch (err) {
+          poolLog.debug('Failed to demote remote session subscriptions to presence', {
+            hostId,
+            error: err instanceof Error ? err.message : String(err),
+          });
         }
       },
       close(reason?: string) {
@@ -481,8 +490,11 @@ export function createDesktopRemoteClientPool(options: DesktopRemoteClientPoolOp
         session.rpc.invoke<Array<Record<string, unknown>>>('flows.list').catch(() => []),
       ]);
       await saveSkeletonFromLists(hostId, bots, flows);
-    } catch {
-      // Offline cache updates are best-effort.
+    } catch (err) {
+      poolLog.debug('Failed to persist remote offline skeleton cache', {
+        hostId,
+        error: err instanceof Error ? err.message : String(err),
+      });
     }
   }
 
@@ -585,8 +597,11 @@ export function createDesktopRemoteClientPool(options: DesktopRemoteClientPoolOp
       if (reconciled.acl) {
         aclByHost.set(hostId, reconciled.acl);
       }
-    } catch {
-      // Subscription errors are handled by transport lifecycle or responsiveness recovery.
+    } catch (err) {
+      poolLog.warn('Failed to sync presence session state for remote host', {
+        hostId,
+        error: err instanceof Error ? err.message : String(err),
+      });
     }
   }
 
@@ -798,8 +813,11 @@ export function createDesktopRemoteClientPool(options: DesktopRemoteClientPoolOp
 
       pool.replaceHostHandle(hostId, nextHandle);
       emit();
-    } catch {
-      // LAN probe failed; keep existing Relay session undisturbed.
+    } catch (err) {
+      poolLog.debug('LAN upgrade probe failed; keeping existing relay session', {
+        hostId,
+        error: err instanceof Error ? err.message : String(err),
+      });
     } finally {
       upgradingLanHosts.delete(hostId);
     }

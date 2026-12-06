@@ -136,6 +136,15 @@ export function createFileKeyValueStorage(): KeyValueStorage {
   };
 }
 
+/** Legacy encrypted cache key prefixes sharing `th-cache/` that plaintext prefs `clearAll()` must preserve. */
+export const LEGACY_ENCRYPTED_CACHE_PREFIXES: readonly string[] = [
+  'tidehand:workspace-meta:',
+  'tidehand:workspace-pages:',
+  'tidehand:workspace-frame:',
+  'tidehand:host-ui-prefs:',
+  'tidehand:drafts:',
+];
+
 let sharedPrefsStorage: MobileKeyValueStorage | null = null;
 let sharedEncryptedMetaStorage: MobileKeyValueStorage | null = null;
 
@@ -148,6 +157,7 @@ export function getSharedMobilePrefsStorage(): MobileKeyValueStorage {
     sharedPrefsStorage = createPlainMmkvStorage({
       id: 'tidehand.prefs.v1',
       legacyFallback: createFileKeyValueStorage(),
+      preservedLegacyPrefixes: LEGACY_ENCRYPTED_CACHE_PREFIXES,
     });
   }
   return sharedPrefsStorage;

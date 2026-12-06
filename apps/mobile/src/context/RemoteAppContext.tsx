@@ -104,7 +104,6 @@ import {
 import { projectGroupMessages, projectStreamMessages } from '../features/bots/streamProjection';
 import {
   createStreamBatcher,
-  deriveRunIndexes,
   isRunStatusActive,
   resetAllRemoteStores,
   shouldApplyRunSnapshot,
@@ -926,7 +925,6 @@ export type RemoteAppActionsValue = Omit<
   | 'pendingAttentionCount'
 >;
 
-const RemoteAppContext = createContext<RemoteAppContextValue | null>(null);
 const RemoteActionsContext = createContext<RemoteAppActionsValue | null>(null);
 
 const secretStorage = createMobileSecretStorage();
@@ -1053,8 +1051,6 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
   const [conversationsByBot, setConversationsByBot] = useState<Record<string, MobileConversationItem[]>>({});
   const [messagesBySession, setMessagesBySession] = useState<Record<string, MobileChatMessage[]>>({});
   const [hasMoreBySession, setHasMoreBySession] = useState<Record<string, boolean>>({});
-  const [activeRuns, setActiveRuns] = useState<Record<string, MobileActiveRunStream>>({});
-  const [runTargets, setRunTargets] = useState<Record<string, RunTarget>>({});
   const [queuedBySession, setQueuedBySession] = useState<Record<string, QueuedSessionRun[]>>({});
   const [flows, setFlows] = useState<MobileFlowSummary[]>([]);
   const syncCursorByHostRef = useRef<Map<string, { revision: number; aclVersion: number }>>(new Map());
@@ -1092,8 +1088,6 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
   botsRef.current = bots;
   const conversationsByBotRef = useRef<Record<string, MobileConversationItem[]>>(conversationsByBot);
   conversationsByBotRef.current = conversationsByBot;
-  const activeRunsRef = useRef<Record<string, MobileActiveRunStream>>(activeRuns);
-  activeRunsRef.current = activeRuns;
   const foregroundCatchUpRef = useRef<(() => void) | null>(null);
   const activeHostRef = useRef<PairedHostCredential | null>(activeHost);
   activeHostRef.current = activeHost;
@@ -1134,7 +1128,7 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
   const streamBatcherRef = useRef<ReturnType<typeof createStreamBatcher<MobileActiveRunStream>> | null>(null);
   if (!streamBatcherRef.current) {
     streamBatcherRef.current = createStreamBatcher<MobileActiveRunStream>((batch) => {
-      setActiveRuns((prev) => {
+      useRunStreamStore.getState().updateActiveRuns((prev) => {
         let changed = false;
         const next = { ...prev };
         for (const [runId, snap] of batch) {
@@ -1256,12 +1250,12 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
 
   const registerRunTarget = useCallback((runId: string, target: RunTarget) => {
     runTargetRef.current.set(runId, target);
-    setRunTargets((prev) => ({ ...prev, [runId]: target }));
+    useRunStreamStore.getState().updateRunTargets((prev) => ({ ...prev, [runId]: target }));
   }, []);
 
   const clearRunTarget = useCallback((runId: string) => {
     runTargetRef.current.delete(runId);
-    setRunTargets((prev) => {
+    useRunStreamStore.getState().updateRunTargets((prev) => {
       if (!(runId in prev)) return prev;
       const next = { ...prev };
       delete next[runId];
@@ -1371,7 +1365,7 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
     activeGroupSessionRef.current.clear();
     nextBeforeSeqRef.current = {};
     pageEtagBySessionRef.current.clear();
-    setRunTargets({});
+    useRunStreamStore.getState().clearActiveRuns();
     setBots([]);
     setBotGroups([]);
     setFlowGroups([]);
@@ -1382,7 +1376,6 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
     setConversationsByBot({});
     setMessagesBySession({});
     setHasMoreBySession({});
-    setActiveRuns({});
     setQueuedBySession({});
     useRunStreamStore.getState().clearAllFailedRuns();
     setFlows([]);
@@ -1617,7 +1610,7 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
         topicsToSubscribe.push(`run:${item.runId}` as RemoteTopic);
       }
       if (seeded.length > 0) {
-        setActiveRuns((prev) => {
+        useRunStreamStore.getState().updateActiveRuns((prev) => {
           let changed = false;
           const next = { ...prev };
           for (const snap of seeded) {
@@ -1993,7 +1986,7 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
 
       // Capture in-flight run cursors so reconnects catch up missed delta events via `afterSeq` (M15 P0-3).
       const activeRunCursors = new Map<string, number>();
-      for (const [runId, stream] of Object.entries(activeRunsRef.current)) {
+      for (const [runId, stream] of Object.entries(useRunStreamStore.getState().activeRuns)) {
         if (isActiveStatus(stream.status) || runTargetRef.current.has(runId)) {
           activeRunCursors.set(runId, stream.lastSeq ?? 0);
         }
@@ -2097,9 +2090,11 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
               const caught = await chatCtrl.catchUpRun(runId);
               if (caught && activeHostRef.current?.hostId === hostId) {
                 streamBatcherRef.current?.delete(runId);
-                setActiveRuns((prev) =>
-                  shouldApplyRunSnapshot(prev[runId], caught) ? { ...prev, [runId]: caught } : prev,
-                );
+                useRunStreamStore
+                  .getState()
+                  .updateActiveRuns((prev) =>
+                    shouldApplyRunSnapshot(prev[runId], caught) ? { ...prev, [runId]: caught } : prev,
+                  );
                 reconcileCaughtTerminalRun(hostId, rpc, chatCtrl, flowCtrl, runId, caught);
               }
             } catch {
@@ -3480,7 +3475,7 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
       }
       if (res.runId) {
         registerRunTarget(res.runId, { kind: 'bot', botId, sessionId });
-        setActiveRuns((prev) => ({
+        useRunStreamStore.getState().updateActiveRuns((prev) => ({
           ...prev,
           [res.runId!]: prev[res.runId!] ?? {
             runId: res.runId!,
@@ -3564,7 +3559,7 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
       });
       if (res.runId) {
         registerRunTarget(res.runId, { kind: 'bot', botId, sessionId });
-        setActiveRuns((prev) => ({
+        useRunStreamStore.getState().updateActiveRuns((prev) => ({
           ...prev,
           [res.runId!]: prev[res.runId!] ?? {
             runId: res.runId!,
@@ -3780,7 +3775,7 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
       if (!runId || isRunStatusActive(snapshot.status)) return;
       const merged = chatCtrlRef.current?.reconcileRunSnapshot(runId, snapshot as Record<string, unknown>);
       streamBatcherRef.current?.delete(runId);
-      setActiveRuns((prev) => {
+      useRunStreamStore.getState().updateActiveRuns((prev) => {
         const existing = prev[runId];
         const nextSnap: MobileActiveRunStream = merged ?? {
           ...(existing ?? {
@@ -3821,7 +3816,7 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
       const chatCtrl = chatCtrlRef.current;
       const flowCtrl = flowCtrlRef.current;
       if (!hostId || !rpc || !chatCtrl) return;
-      const trackedIds = Object.entries(activeRunsRef.current)
+      const trackedIds = Object.entries(useRunStreamStore.getState().activeRuns)
         .filter(([runId, stream]) => isRunStatusActive(stream.status) || runTargetRef.current.has(runId))
         .map(([runId]) => runId);
       if (trackedIds.length === 0) return;
@@ -3831,9 +3826,11 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
           .then((caught) => {
             if (!caught || activeHostRef.current?.hostId !== hostId) return;
             streamBatcherRef.current?.delete(runId);
-            setActiveRuns((prev) =>
-              shouldApplyRunSnapshot(prev[runId], caught) ? { ...prev, [runId]: caught } : prev,
-            );
+            useRunStreamStore
+              .getState()
+              .updateActiveRuns((prev) =>
+                shouldApplyRunSnapshot(prev[runId], caught) ? { ...prev, [runId]: caught } : prev,
+              );
             if (isRunStatusActive(caught.status)) return;
             reconcileCaughtTerminalRun(hostId, rpc, chatCtrl, flowCtrl, runId, caught);
           })
@@ -3854,7 +3851,7 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
       const rpc = getActiveRpc();
       if (!rpc || !runId) return;
       registerRunTarget(runId, { kind: 'flow', flowId });
-      setActiveRuns((prev) => ({
+      useRunStreamStore.getState().updateActiveRuns((prev) => ({
         ...prev,
         [runId]: prev[runId] ?? {
           runId,
@@ -3888,7 +3885,7 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
       });
       if (res.runId) {
         registerRunTarget(res.runId, { kind: 'flow', flowId });
-        setActiveRuns((prev) => ({
+        useRunStreamStore.getState().updateActiveRuns((prev) => ({
           ...prev,
           [res.runId]: prev[res.runId] ?? {
             runId: res.runId,
@@ -3920,7 +3917,7 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
       const res = await flowCtrlRef.current.rerun(runId, options);
       if (res?.runId) {
         registerRunTarget(res.runId, { kind: 'flow', flowId });
-        setActiveRuns((prev) => ({
+        useRunStreamStore.getState().updateActiveRuns((prev) => ({
           ...prev,
           [res.runId]: prev[res.runId] ?? {
             runId: res.runId,
@@ -4019,7 +4016,7 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
         activeTopics.push(`run:${rid}` as RemoteTopic);
       }
       if (seeded.length > 0) {
-        setActiveRuns((prev) => {
+        useRunStreamStore.getState().updateActiveRuns((prev) => {
           let changed = false;
           const next = { ...prev };
           for (const snap of seeded) {
@@ -5232,21 +5229,6 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
     }
   }, [removeHost]);
 
-  const pendingAttentionCount = useMemo(
-    () =>
-      allPendingAttentions.length > 0
-        ? allPendingAttentions.length
-        : attentions.filter((a) => a.status === 'pending').length,
-    [allPendingAttentions.length, attentions],
-  );
-
-  const derivedRunsRef = useRef<ReturnType<typeof deriveRunIndexes> | undefined>(undefined);
-  const { activeRunsBySession, activeRunsByGroupSession, activeRunByFlow, activeBotIds } = useMemo(() => {
-    const next = deriveRunIndexes(activeRuns, runTargets, derivedRunsRef.current);
-    derivedRunsRef.current = next;
-    return next;
-  }, [activeRuns, runTargets]);
-
   // Synchronize fine-grained Zustand stores per domain slice so screens using
   // selectors only re-render when their exact subscribed fields change.
   useEffect(() => {
@@ -5310,10 +5292,6 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
     groupSessionsByChat,
     groupMessagesBySession,
   ]);
-
-  useEffect(() => {
-    useRunStreamStore.getState().syncRuns(activeRuns, runTargets);
-  }, [activeRuns, runTargets]);
 
   useEffect(() => {
     useFlowStore.getState().patch({ flows, flowGroups, schedules });
@@ -7028,98 +7006,7 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
     ],
   );
 
-  const value = useMemo<RemoteAppContextValue>(
-    () => ({
-      ...actionsValue,
-      bootReady,
-      language,
-      testEntryEnabled,
-      relayEnv,
-      connectionState,
-      pairingState,
-      activeHost,
-      hostPoolEntries,
-      pushStatus,
-      gmsAvailable,
-      nonGmsKeepaliveMode,
-      hostSummary,
-      effectiveAcl,
-      hostCapabilities,
-      securityEvents,
-      bots,
-      botGroups,
-      flowGroups,
-      sidebarPrefs,
-      groupChats,
-      groupSessionsByChat,
-      groupMessagesBySession,
-      conversationsByBot,
-      messagesBySession,
-      hasMoreBySession,
-      activeRuns,
-      activeRunsBySession,
-      activeRunsByGroupSession,
-      activeRunByFlow,
-      activeBotIds,
-      queuedBySession,
-      flows,
-      schedules,
-      attentions,
-      allPendingAttentions,
-      pendingAttentionCount,
-    }),
-    [
-      actionsValue,
-      bootReady,
-      language,
-      testEntryEnabled,
-      relayEnv,
-      connectionState,
-      pairingState,
-      activeHost,
-      hostPoolEntries,
-      pushStatus,
-      gmsAvailable,
-      nonGmsKeepaliveMode,
-      hostSummary,
-      effectiveAcl,
-      hostCapabilities,
-      securityEvents,
-      bots,
-      botGroups,
-      flowGroups,
-      sidebarPrefs,
-      groupChats,
-      groupSessionsByChat,
-      groupMessagesBySession,
-      conversationsByBot,
-      messagesBySession,
-      hasMoreBySession,
-      activeRuns,
-      activeRunsBySession,
-      activeRunsByGroupSession,
-      activeRunByFlow,
-      activeBotIds,
-      queuedBySession,
-      flows,
-      schedules,
-      attentions,
-      allPendingAttentions,
-      pendingAttentionCount,
-    ],
-  );
-
-  return (
-    <RemoteActionsContext.Provider value={actionsValue}>
-      <RemoteAppContext.Provider value={value}>{props.children}</RemoteAppContext.Provider>
-    </RemoteActionsContext.Provider>
-  );
-}
-
-export function useRemoteApp(): RemoteAppContextValue {
-  const ctx = useContext(RemoteAppContext);
-  if (!ctx) throw new Error('useRemoteApp must be called inside RemoteAppProvider');
-  return ctx;
+  return <RemoteActionsContext.Provider value={actionsValue}>{props.children}</RemoteActionsContext.Provider>;
 }
 
 export function useRemoteActions(): RemoteAppActionsValue {

@@ -3,7 +3,7 @@ import { AppState, Linking, Pressable, ScrollView, StyleSheet, Text, View } from
 import * as Clipboard from 'expo-clipboard';
 import { KeyboardAwareBottomSheet } from '../../components/KeyboardAwareBottomSheet';
 import { Reicon } from '../../components/Reicon';
-import { useRemoteApp } from '../../context/RemoteAppContext';
+import { useRemoteActions } from '../../context/RemoteAppContext';
 import { tMobile, type MobileLanguage } from '../../i18n';
 import { useMobileTheme } from '../../theme/ThemeProvider';
 import { formatRemoteErrorMessage } from '../security/aclPermissions';
@@ -27,7 +27,7 @@ export function MobileDeviceOAuthSheet(props: {
   onConnected?: (providerName: string) => void;
 }) {
   const { theme } = useMobileTheme();
-  const { startRemoteDeviceOAuth, getRemoteOAuthStatus, cancelRemoteOAuth, commitRemoteOAuth } = useRemoteApp();
+  const { startRemoteDeviceOAuth, getRemoteOAuthStatus, cancelRemoteOAuth, commitRemoteOAuth } = useRemoteActions();
 
   const [selectedProvider, setSelectedProvider] = useState<MobileDeviceOAuthProvider | null>(null);
   const [session, setSession] = useState<MobileDeviceOAuthStatus | null>(null);

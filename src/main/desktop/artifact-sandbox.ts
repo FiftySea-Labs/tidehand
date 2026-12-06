@@ -1,62 +1,19 @@
 import { randomUUID } from 'node:crypto';
+import { ARTIFACT_EGRESS_GUARD_BODY, ARTIFACT_SANDBOX_CSP } from '@tidehand/remote-protocol';
 import { HostError } from '../../shared/host';
 
+export { ARTIFACT_SANDBOX_CSP };
 export const ARTIFACT_SCHEME = 'tidehand-artifact';
 export const MAX_ARTIFACT_BYTES = 512_000;
 const MAX_STORED_ARTIFACTS = 64;
 
 /**
- * Strict zero-egress CSP for untrusted model-generated HTML/SVG previews.
- * Blocks all network requests (including external images, fetch, XHR, workers, frames, and WebRTC)
- * so prompt-injected markup can never exfiltrate conversation data.
- */
-export const ARTIFACT_SANDBOX_CSP = [
-  "default-src 'none'",
-  "script-src 'unsafe-inline'",
-  "style-src 'unsafe-inline' data:",
-  'img-src data:',
-  'font-src data:',
-  'media-src data:',
-  "connect-src 'none'",
-  "worker-src 'none'",
-  "frame-src 'none'",
-  "object-src 'none'",
-  "form-action 'none'",
-  "base-uri 'none'",
-  "webrtc 'block'",
-].join('; ');
-
-/**
- * Neutralizes WebRTC, media device probing, and nested document backdoors before any
- * model-authored script executes.
+ * Neutralizes network egress, WebRTC, media device probing, and nested document
+ * backdoors (via `@tidehand/remote-protocol`) and attaches the Desktop iframe
+ * resize/theme/user-activated link bridge before any model-authored script runs.
  */
 export const DEVICE_SURFACE_GUARD_SCRIPT = `(function(){
-  'use strict';
-  var freezeProp = function(obj, key) {
-    if (!obj) return;
-    try {
-      Object.defineProperty(obj, key, { value: undefined, writable: false, configurable: false });
-    } catch (_) {}
-  };
-  ['RTCPeerConnection','webkitRTCPeerConnection','mozRTCPeerConnection','RTCDataChannel','RTCSessionDescription','RTCIceCandidate'].forEach(function(k){
-    freezeProp(window, k);
-  });
-  if (typeof navigator !== 'undefined') {
-    ['mediaDevices','getUserMedia','webkitGetUserMedia','mozGetUserMedia','sendBeacon','bluetooth','usb','hid','serial','geolocation'].forEach(function(k){
-      freezeProp(navigator, k);
-    });
-  }
-  if (typeof HTMLIFrameElement !== 'undefined') {
-    freezeProp(HTMLIFrameElement.prototype, 'contentWindow');
-    freezeProp(HTMLIFrameElement.prototype, 'contentDocument');
-  }
-  if (typeof HTMLObjectElement !== 'undefined') {
-    freezeProp(HTMLObjectElement.prototype, 'contentDocument');
-    freezeProp(HTMLObjectElement.prototype, 'contentWindow');
-  }
-  if (typeof HTMLEmbedElement !== 'undefined') {
-    freezeProp(HTMLEmbedElement.prototype, 'getSVGDocument');
-  }
+  'use strict';${ARTIFACT_EGRESS_GUARD_BODY}
   var post = function(payload) {
     try { window.parent.postMessage(payload, '*'); } catch (_) {}
   };

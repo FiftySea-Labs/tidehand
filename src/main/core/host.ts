@@ -261,6 +261,7 @@ export function createCoreHost(
 ) {
   const platform = adapters.platform;
   const fetchRuntime = platform.fetchRuntimeAsset ?? fetchRuntimeAssetNode;
+  const hostLog = createLogger('lifecycle');
 
   let updateTimer: ReturnType<typeof setTimeout> | undefined;
   let closed = false;
@@ -333,8 +334,10 @@ export function createCoreHost(
       if (unifiedInbox && (!detail?.scopes || detail.scopes.some((s) => INBOX_WATCHED_SCOPES.has(s)))) {
         try {
           inboxCounts = unifiedInbox.notifyChanged();
-        } catch {
-          /* isolate inbox diff errors */
+        } catch (err) {
+          hostLog.warn('Unified inbox diff notification failed', {
+            error: err instanceof Error ? err.message : String(err),
+          });
         }
       }
       if (platform.setBadgeCount && (!detail?.scopes || detail.scopes.some((s) => INBOX_WATCHED_SCOPES.has(s)))) {
@@ -356,7 +359,6 @@ export function createCoreHost(
 
   const eventLoop = monitorEventLoopDelay({ resolution: 20 });
   eventLoop.enable();
-  const hostLog = createLogger('lifecycle');
 
   const buildCommit = resolveMainBuildCommit({
     override: adapters.diagnostics?.gitCommit,

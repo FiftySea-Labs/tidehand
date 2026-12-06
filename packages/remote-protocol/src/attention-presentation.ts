@@ -482,3 +482,115 @@ export function buildFallbackAttentionPresentation(item: {
     },
   };
 }
+
+/** Fallback tool/keyword matcher for legacy attention payloads without explicit host `riskLevel`. */
+export const HIGH_RISK_ATTENTION_TOOL_RE =
+  /(?:delete|remove|rm|exec|shell|bash|terminal|write|overwrite|patch|deploy|publish|transfer|pay|sudo|outside_workspace)/i;
+
+/**
+ * Authoritative cross-platform classifier deciding whether an approval's `details`
+ * require L1 strong/two-step confirmation.
+ */
+export function isHighRiskAttentionDetails(details: Record<string, unknown> | undefined): boolean {
+  if (!details) return false;
+  if (
+    details.destructive === true ||
+    details.riskLevel === 'high' ||
+    details.shellRisk === 'dangerous_blocked' ||
+    details.risk === 'high' ||
+    details.highRisk === true ||
+    details.outsideWorkspace === true
+  ) {
+    return true;
+  }
+  // Trust authoritative low/medium classification emitted by host tool gates so benign
+  // workspace writes and safe read-only commands are not misclassified as L1 high-risk.
+  if (details.riskLevel === 'low' || details.riskLevel === 'medium') {
+    return false;
+  }
+  const toolName =
+    typeof details.toolName === 'string' ? details.toolName : typeof details.tool === 'string' ? details.tool : '';
+  const summary =
+    typeof details.summary === 'string' ? details.summary : typeof details.scope === 'string' ? details.scope : '';
+  return HIGH_RISK_ATTENTION_TOOL_RE.test(toolName) || HIGH_RISK_ATTENTION_TOOL_RE.test(summary);
+}
+
+export interface AskUserOption {
+  value: string;
+  label: string;
+  description?: string;
+}
+
+export interface AskUserQuestion {
+  id: string;
+  header?: string;
+  question: string;
+  type: 'single_select' | 'multi_select' | 'text';
+  options?: AskUserOption[];
+  required: boolean;
+  allowOther?: boolean;
+}
+
+/**
+ * Normalizes untrusted `ask_user` question definitions shared by Desktop and Mobile
+ * structured-input cards.
+ */
+export function parseAskUserQuestions(raw: unknown): AskUserQuestion[] {
+  if (!Array.isArray(raw)) return [];
+  const out: AskUserQuestion[] = [];
+  for (let i = 0; i < raw.length; i++) {
+    const q = raw[i];
+    if (!q || typeof q !== 'object' || Array.isArray(q)) continue;
+    const rec = q as Record<string, unknown>;
+    const question = typeof rec.question === 'string' ? rec.question.trim() : '';
+    if (!question) continue;
+    const rawOptions = Array.isArray(rec.options)
+      ? rec.options
+          .filter((o): o is Record<string, unknown> => Boolean(o && typeof o === 'object' && !Array.isArray(o)))
+          .map((o) => ({
+            value: typeof o.value === 'string' ? o.value : '',
+            label: typeof o.label === 'string' ? o.label : '',
+            ...(typeof o.description === 'string' && o.description ? { description: o.description } : {}),
+          }))
+          .filter((o) => o.value && o.label)
+      : undefined;
+    const type: AskUserQuestion['type'] =
+      rec.type === 'multi_select'
+        ? 'multi_select'
+        : rec.type === 'single_select'
+          ? 'single_select'
+          : rec.type === 'text'
+            ? 'text'
+            : rawOptions && rawOptions.length > 0
+              ? 'single_select'
+              : 'text';
+    out.push({
+      id: typeof rec.id === 'string' && rec.id ? rec.id : `q${i + 1}`,
+      ...(typeof rec.header === 'string' && rec.header ? { header: rec.header } : {}),
+      question,
+      type,
+      ...(rawOptions && rawOptions.length > 0 ? { options: rawOptions } : {}),
+      required: rec.required !== false,
+      allowOther: rec.allowOther === true,
+    });
+  }
+  return out;
+}
+
+/** Maps a `BrowserSensitiveKind` to its canonical i18n badge key across Desktop and Mobile. */
+export function sensitiveBadgeKey(kind: BrowserSensitiveKind): string {
+  switch (kind) {
+    case 'password':
+      return 'attention.ui.sensitivePassword';
+    case 'payment':
+      return 'attention.ui.sensitivePayment';
+    case 'oauth':
+      return 'attention.ui.sensitiveOAuth';
+    case 'upload':
+      return 'attention.ui.sensitiveUpload';
+    case 'vault_secret':
+      return 'attention.ui.sensitiveVault';
+    case 'localhost':
+      return 'attention.ui.sensitiveLocalhost';
+  }
+}

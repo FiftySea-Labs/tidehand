@@ -10,7 +10,7 @@
     "android": "expo run:android",
     "postinstall": "node ./plugins/with-ios-rnscreens-fabric-fix.js --apply-project .",
     "typecheck": "tsc --noEmit",
-    "test": "node --import tsx --test src/*.test.ts",
+    "test": "node --import tsx --test 'src/**/*.test.ts'",
     "test:maestro:lint": "node scripts/validate-maestro-flows.mjs"
   },
   "dependencies": {

@@ -1,5 +1,15 @@
 import {
+  ARTIFACT_SANDBOX_CSP,
+  buildA2uiSurface,
+  buildSandboxedArtifactDocument,
+  extractBindingPath,
+  formatA2uiActionMessage,
+  getPointer,
+  isHighRiskAttentionDetails,
+  orderedSurfaceComponents,
   RemoteProtocolError,
+  resolveBoundValue,
+  type A2uiRecord,
   type AttentionFullPayloadResponse,
   type RemoteRpcClient,
 } from '@tidehand/remote-protocol';
@@ -43,6 +53,8 @@ export interface MobileA2uiOption {
 
 export interface MobileA2uiField {
   id: string;
+  /** Original A2UI JSON Pointer path when bound to the surface data model (e.g. `/form/email`). */
+  bindingPath?: string;
   kind: 'single_select' | 'multi_select' | 'text' | 'textarea' | 'number' | 'toggle' | 'date';
   label: string;
   placeholder?: string;
@@ -56,6 +68,8 @@ export interface MobileA2uiAction {
   sourceComponentId: string;
   style: 'primary' | 'secondary' | 'danger';
   validates: boolean;
+  /** Original A2UI action spec (preserving `action.context` bindings when present). */
+  rawActionSpec?: Record<string, unknown>;
 }
 
 export interface MobileA2uiCardSpec {
@@ -65,6 +79,8 @@ export interface MobileA2uiCardSpec {
   fields: MobileA2uiField[];
   actions: MobileA2uiAction[];
   initialValues: Record<string, unknown>;
+  /** Initial folded A2UI surface data model for pointer-aware action context evaluation. */
+  dataModel?: Record<string, unknown>;
   isStructured: boolean;
 }
 
@@ -84,39 +100,30 @@ export function formatMobileA2uiActionMessage(input: A2uiSurfaceActionInput): st
         .map(([k, v]) => `${k}=${Array.isArray(v) ? v.join(', ') : typeof v === 'string' ? v : JSON.stringify(v)}`);
       return entries.length ? `${actionName} (${entries.join(', ')})` : actionName;
     })();
-  const actionObj = {
+  return formatA2uiActionMessage(summary, {
     name: actionName,
     surfaceId: input.surfaceId ?? input.blockId ?? 'surface-1',
     sourceComponentId: input.sourceComponentId ?? actionName,
     timestamp: new Date().toISOString(),
     context,
-  };
-  return `[A2UI Action] ${summary}\n\`\`\`json\n${JSON.stringify(actionObj, null, 2)}\n\`\`\``;
+  });
 }
 
-function resolveA2uiString(raw: unknown, dataFields: Record<string, unknown>): string {
-  if (typeof raw === 'string') return raw;
-  if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
-    const obj = raw as Record<string, unknown>;
-    if (typeof obj.literalString === 'string') return obj.literalString;
-    if (typeof obj.path === 'string' && obj.path.startsWith('/fields/')) {
-      const key = obj.path.slice('/fields/'.length);
-      const val = dataFields[key];
-      if (typeof val === 'string') return val;
-    }
-  }
+function resolveA2uiString(raw: unknown, model: Record<string, unknown>): string {
+  const resolved = resolveBoundValue(raw, model);
+  if (typeof resolved === 'string') return resolved;
+  if (typeof resolved === 'number' || typeof resolved === 'boolean') return String(resolved);
   return '';
 }
 
-function extractFieldId(spec: unknown, fallbackId: string): string {
-  if (spec && typeof spec === 'object' && !Array.isArray(spec)) {
-    const path = (spec as Record<string, unknown>).path;
-    if (typeof path === 'string' && path.startsWith('/fields/')) {
-      const key = path.slice('/fields/'.length).trim();
-      if (key) return key;
-    }
+function fieldIdFromBinding(bindingPath: string | undefined, fallbackId: string): string {
+  if (!bindingPath) return fallbackId;
+  if (bindingPath.startsWith('/fields/')) {
+    const key = bindingPath.slice('/fields/'.length).trim();
+    if (key) return key;
   }
-  return fallbackId;
+  const clean = bindingPath.startsWith('/') ? bindingPath.slice(1).trim() : bindingPath.trim();
+  return clean || fallbackId;
 }
 
 /**
@@ -135,83 +142,56 @@ export function extractMobileA2uiCardSpec(
         ? block.id.trim()
         : 'surface-1';
 
-  const rawMessages = Array.isArray(block.messages) ? block.messages : [];
+  const rawMessages = Array.isArray(block.messages)
+    ? block.messages.filter((m): m is A2uiRecord => Boolean(m && typeof m === 'object' && !Array.isArray(m)))
+    : [];
   if (rawMessages.length > 0) {
-    let surfaceId = defaultSurfaceId;
-    let title = defaultTitle;
-    const componentsById = new Map<string, { id: string; type: string; props: Record<string, unknown> }>();
-    const dataFields: Record<string, unknown> = {};
-
-    for (const rawMsg of rawMessages) {
-      if (!rawMsg || typeof rawMsg !== 'object' || Array.isArray(rawMsg)) continue;
-      const msg = rawMsg as Record<string, unknown>;
-      if (msg.createSurface && typeof msg.createSurface === 'object') {
-        const cs = msg.createSurface as Record<string, unknown>;
-        if (typeof cs.surfaceId === 'string' && cs.surfaceId.trim()) surfaceId = cs.surfaceId.trim();
-        if (typeof cs.title === 'string' && cs.title.trim()) title = cs.title.trim();
-      }
-      const compEnv = (msg.updateComponents ?? msg.surfaceUpdate) as Record<string, unknown> | undefined;
-      if (compEnv && typeof compEnv === 'object' && Array.isArray(compEnv.components)) {
-        if (typeof compEnv.surfaceId === 'string' && compEnv.surfaceId.trim()) surfaceId = compEnv.surfaceId.trim();
-        for (const rawComp of compEnv.components) {
-          if (!rawComp || typeof rawComp !== 'object' || Array.isArray(rawComp)) continue;
-          const c = rawComp as Record<string, unknown>;
-          const id = typeof c.id === 'string' ? c.id : '';
-          if (!id) continue;
-          if (typeof c.component === 'string') {
-            const { id: _id, component: _comp, ...rest } = c;
-            componentsById.set(id, { id, type: c.component, props: rest });
-          } else if (c.component && typeof c.component === 'object' && !Array.isArray(c.component)) {
-            const entries = Object.entries(c.component as Record<string, unknown>);
-            if (entries.length > 0) {
-              const [type, inner] = entries[0]!;
-              componentsById.set(id, {
-                id,
-                type,
-                props:
-                  inner && typeof inner === 'object' && !Array.isArray(inner) ? (inner as Record<string, unknown>) : {},
-              });
-            }
-          }
-        }
-      }
-      const dataEnv = (msg.updateDataModel ?? msg.dataModelUpdate) as Record<string, unknown> | undefined;
-      if (dataEnv && typeof dataEnv === 'object') {
-        const path = typeof dataEnv.path === 'string' ? dataEnv.path : '/';
-        if (path === '/fields' && dataEnv.value && typeof dataEnv.value === 'object' && !Array.isArray(dataEnv.value)) {
-          Object.assign(dataFields, dataEnv.value as Record<string, unknown>);
-        } else if (path.startsWith('/fields/')) {
-          const key = path.slice('/fields/'.length);
-          if (key) dataFields[key] = dataEnv.value;
-        } else if (dataEnv.value && typeof dataEnv.value === 'object' && !Array.isArray(dataEnv.value)) {
-          const valObj = dataEnv.value as Record<string, unknown>;
-          if (valObj.fields && typeof valObj.fields === 'object' && !Array.isArray(valObj.fields)) {
-            Object.assign(dataFields, valObj.fields as Record<string, unknown>);
-          }
-        }
-      }
-    }
-
+    const surface = buildA2uiSurface(rawMessages, defaultSurfaceId);
+    const title = surface.title?.trim() || defaultTitle;
+    const orderedNodes = orderedSurfaceComponents(surface);
     const descriptionParts: string[] = [];
     const fields: MobileA2uiField[] = [];
     const actions: MobileA2uiAction[] = [];
+    const initialValues: Record<string, unknown> = {};
 
-    for (const node of componentsById.values()) {
+    // Preserve legacy `/fields` flat keys so callers inspecting initialValues for `/fields/*` keep exact parity.
+    const legacyFieldsBucket = surface.dataModel.fields;
+    if (legacyFieldsBucket && typeof legacyFieldsBucket === 'object' && !Array.isArray(legacyFieldsBucket)) {
+      Object.assign(initialValues, legacyFieldsBucket as Record<string, unknown>);
+    }
+
+    const recordInitialFieldValue = (fieldId: string, bindingPath: string | undefined, rawSpec: unknown) => {
+      if (bindingPath) {
+        const fromModel = getPointer(surface.dataModel, bindingPath);
+        if (fromModel !== undefined) {
+          initialValues[fieldId] = fromModel;
+          return;
+        }
+      }
+      const bound = resolveBoundValue(rawSpec, surface.dataModel);
+      if (bound !== undefined) {
+        initialValues[fieldId] = bound;
+      }
+    };
+
+    for (const node of orderedNodes) {
       const p = node.props;
       if (node.type === 'Text') {
-        const text = resolveA2uiString(p.text ?? p.value, dataFields).trim();
+        const text = resolveA2uiString(p.text ?? p.value, surface.dataModel).trim();
         if (text) descriptionParts.push(text);
       } else if (node.type === 'ChoicePicker' || node.type === 'MultipleChoice') {
-        const fieldId = extractFieldId(p.selections ?? p.value, node.id);
-        const label = resolveA2uiString(p.label, dataFields) || fieldId;
+        const bindingSpec = p.selections ?? p.value;
+        const bindingPath = extractBindingPath(bindingSpec);
+        const fieldId = fieldIdFromBinding(bindingPath, node.id);
+        const label = resolveA2uiString(p.label, surface.dataModel) || fieldId;
         const rawOpts = Array.isArray(p.options) ? p.options : [];
         const options: MobileA2uiOption[] = rawOpts
           .map((opt) => {
             if (typeof opt === 'string') return { value: opt, label: opt };
             if (opt && typeof opt === 'object' && !Array.isArray(opt)) {
               const o = opt as Record<string, unknown>;
-              const value = typeof o.value === 'string' ? o.value : resolveA2uiString(o.label, dataFields);
-              const optLabel = resolveA2uiString(o.label, dataFields) || value;
+              const value = typeof o.value === 'string' ? o.value : resolveA2uiString(o.label, surface.dataModel);
+              const optLabel = resolveA2uiString(o.label, surface.dataModel) || value;
               if (value) return { value, label: optLabel };
             }
             return null;
@@ -220,32 +200,54 @@ export function extractMobileA2uiCardSpec(
         const isMulti =
           p.variant === 'multipleSelection' ||
           (typeof p.maxAllowedSelections === 'number' && p.maxAllowedSelections > 1);
+        recordInitialFieldValue(fieldId, bindingPath, bindingSpec);
         fields.push({
           id: fieldId,
+          ...(bindingPath ? { bindingPath } : {}),
           kind: isMulti ? 'multi_select' : 'single_select',
           label,
           required: p.required === true,
           options,
         });
       } else if (node.type === 'TextField') {
-        const fieldId = extractFieldId(p.text ?? p.value, node.id);
-        const label = resolveA2uiString(p.label, dataFields) || fieldId;
-        const placeholder = resolveA2uiString(p.placeholder, dataFields) || undefined;
+        const bindingSpec = p.text ?? p.value;
+        const bindingPath = extractBindingPath(bindingSpec);
+        const fieldId = fieldIdFromBinding(bindingPath, node.id);
+        const label = resolveA2uiString(p.label, surface.dataModel) || fieldId;
+        const placeholder = resolveA2uiString(p.placeholder, surface.dataModel) || undefined;
         const kind: MobileA2uiField['kind'] =
           p.textFieldType === 'longText' || p.multiline === true
             ? 'textarea'
             : p.textFieldType === 'number'
               ? 'number'
               : 'text';
-        fields.push({ id: fieldId, kind, label, placeholder, required: p.required === true });
+        recordInitialFieldValue(fieldId, bindingPath, bindingSpec);
+        fields.push({
+          id: fieldId,
+          ...(bindingPath ? { bindingPath } : {}),
+          kind,
+          label,
+          placeholder,
+          required: p.required === true,
+        });
       } else if (node.type === 'CheckBox') {
-        const fieldId = extractFieldId(p.value, node.id);
-        const label = resolveA2uiString(p.label, dataFields) || fieldId;
-        fields.push({ id: fieldId, kind: 'toggle', label });
+        const bindingPath = extractBindingPath(p.value);
+        const fieldId = fieldIdFromBinding(bindingPath, node.id);
+        const label = resolveA2uiString(p.label, surface.dataModel) || fieldId;
+        recordInitialFieldValue(fieldId, bindingPath, p.value);
+        fields.push({ id: fieldId, ...(bindingPath ? { bindingPath } : {}), kind: 'toggle', label });
       } else if (node.type === 'DateTimeInput') {
-        const fieldId = extractFieldId(p.value, node.id);
-        const label = resolveA2uiString(p.label, dataFields) || fieldId;
-        fields.push({ id: fieldId, kind: 'date', label, required: p.required === true });
+        const bindingPath = extractBindingPath(p.value);
+        const fieldId = fieldIdFromBinding(bindingPath, node.id);
+        const label = resolveA2uiString(p.label, surface.dataModel) || fieldId;
+        recordInitialFieldValue(fieldId, bindingPath, p.value);
+        fields.push({
+          id: fieldId,
+          ...(bindingPath ? { bindingPath } : {}),
+          kind: 'date',
+          label,
+          required: p.required === true,
+        });
       } else if (node.type === 'Button') {
         const rawAction =
           p.action && typeof p.action === 'object' && !Array.isArray(p.action)
@@ -257,7 +259,7 @@ export function extractMobileA2uiCardSpec(
             : typeof p.action === 'string' && p.action.trim()
               ? p.action.trim()
               : node.id;
-        const label = resolveA2uiString(p.label ?? p.text, dataFields) || actionName;
+        const label = resolveA2uiString(p.label ?? p.text, surface.dataModel) || actionName;
         const style: MobileA2uiAction['style'] =
           p.variant === 'danger' ? 'danger' : p.primary === true || p.variant === 'primary' ? 'primary' : 'secondary';
         actions.push({
@@ -266,18 +268,18 @@ export function extractMobileA2uiCardSpec(
           sourceComponentId: node.id,
           style,
           validates: p.validates === true,
+          ...(rawAction ? { rawActionSpec: rawAction } : {}),
         });
       }
     }
 
     if (descriptionParts.length > 0 || fields.length > 0 || actions.length > 0) {
-      const initialValues: Record<string, unknown> = { ...dataFields };
       const submittedValues = (block.submittedAction as { values?: unknown } | undefined)?.values;
       if (submittedValues && typeof submittedValues === 'object' && !Array.isArray(submittedValues)) {
         Object.assign(initialValues, submittedValues as Record<string, unknown>);
       }
       return {
-        surfaceId,
+        surfaceId: surface.surfaceId,
         title,
         description: descriptionParts.join('\n'),
         fields,
@@ -294,6 +296,7 @@ export function extractMobileA2uiCardSpec(
                 },
               ],
         initialValues,
+        dataModel: surface.dataModel,
         isStructured: true,
       };
     }
@@ -356,36 +359,15 @@ export function extractMobileA2uiCardSpec(
   };
 }
 
-const HIGH_RISK_RE =
-  /(?:delete|remove|rm|exec|shell|bash|terminal|write|overwrite|patch|deploy|publish|transfer|pay|sudo|outside_workspace)/i;
-
-/** Strict zero-egress CSP matching Mac desktop `artifact-sandbox.ts` (M10 §3). */
-export const MOBILE_ARTIFACT_CSP =
-  "default-src 'none'; img-src data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'";
-
-const DEVICE_SURFACE_GUARD_SCRIPT = `<script>
-(function(){
-  var block = function(){ return Promise.reject(new Error('SANDBOX_EGRESS_BLOCKED')); };
-  try { Object.defineProperty(window, 'fetch', { value: block, configurable: false }); } catch(e) {}
-  try { Object.defineProperty(window, 'XMLHttpRequest', { value: function(){ throw new Error('SANDBOX_EGRESS_BLOCKED'); }, configurable: false }); } catch(e) {}
-  try { Object.defineProperty(window, 'WebSocket', { value: function(){ throw new Error('SANDBOX_EGRESS_BLOCKED'); }, configurable: false }); } catch(e) {}
-  try { Object.defineProperty(window, 'EventSource', { value: function(){ throw new Error('SANDBOX_EGRESS_BLOCKED'); }, configurable: false }); } catch(e) {}
-  try { Object.defineProperty(window, 'RTCPeerConnection', { value: undefined, configurable: false }); } catch(e) {}
-  try { Object.defineProperty(window, 'open', { value: function(){ return null; }, configurable: false }); } catch(e) {}
-})();
-</script>`;
+/** Strict zero-egress CSP shared with Desktop `artifact-sandbox.ts` via `@tidehand/remote-protocol`. */
+export const MOBILE_ARTIFACT_CSP = ARTIFACT_SANDBOX_CSP;
 
 /**
  * Wraps an untrusted HTML Artifact in a zero-egress offline WebView document
- * enforcing CSP + network/RTC/window.open lockdown (`AC-M10-4`).
+ * enforcing the unified CSP + network/RTC/device-surface lockdown (`AC-M10-4`).
  */
 export function buildSandboxedArtifactHtml(rawHtml: string): string {
-  const metaTag = `<meta http-equiv="Content-Security-Policy" content="${MOBILE_ARTIFACT_CSP}">`;
-  const headInjection = `${metaTag}\n${DEVICE_SURFACE_GUARD_SCRIPT}`;
-  if (/<head[^>]*>/i.test(rawHtml)) {
-    return rawHtml.replace(/<head[^>]*>/i, (m) => `${m}\n${headInjection}`);
-  }
-  return `<!doctype html><html><head><meta charset="utf-8">${headInjection}</head><body>${rawHtml}</body></html>`;
+  return buildSandboxedArtifactDocument(rawHtml);
 }
 
 /** WebView `onShouldStartLoadWithRequest` guard: blocks every external navigation. */
@@ -396,23 +378,7 @@ export function isArtifactNavigationAllowed(url: string): boolean {
 
 export function isHighRiskAttention(item: MobileAttentionItem): boolean {
   if (item.kind !== 'approval') return false;
-  const d = item.details ?? {};
-  if (
-    d.destructive === true ||
-    d.riskLevel === 'high' ||
-    d.shellRisk === 'dangerous_blocked' ||
-    d.risk === 'high' ||
-    d.highRisk === true ||
-    d.outsideWorkspace === true
-  ) {
-    return true;
-  }
-  if (d.riskLevel === 'low' || d.riskLevel === 'medium') {
-    return false;
-  }
-  const tool = typeof d.toolName === 'string' ? d.toolName : typeof d.tool === 'string' ? d.tool : '';
-  const summary = typeof d.summary === 'string' ? d.summary : typeof d.scope === 'string' ? d.scope : '';
-  return HIGH_RISK_RE.test(tool) || HIGH_RISK_RE.test(summary);
+  return isHighRiskAttentionDetails(item.details);
 }
 
 /**

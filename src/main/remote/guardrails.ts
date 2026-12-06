@@ -1,5 +1,8 @@
+import { isHighRiskAttentionDetails } from '@tidehand/remote-protocol';
 import type { Data, Item, Store } from '../../shared/host';
 import type { RemoteDeviceContext } from './gateway';
+
+export { isHighRiskAttentionDetails };
 
 export type GuardrailResult =
   | { allowed: true; normalizedInput: Data }
@@ -16,34 +19,6 @@ const FORBIDDEN_PRIVILEGE_KEYS = [
 ] as const;
 
 const POLICY_TIGHTENING_ACTIONS = new Set(['remote.botCreate', 'remote.botUpdate', 'remote.flowSave']);
-
-/** Fallback tool/keyword matcher for legacy attention payloads without explicit host `riskLevel`. */
-const HIGH_RISK_TOOL_RE =
-  /(?:delete|remove|rm|exec|shell|bash|terminal|write|overwrite|patch|deploy|publish|transfer|pay|sudo|outside_workspace)/i;
-
-export function isHighRiskAttentionDetails(details: Data | undefined): boolean {
-  if (!details) return false;
-  if (
-    details.destructive === true ||
-    details.riskLevel === 'high' ||
-    details.shellRisk === 'dangerous_blocked' ||
-    details.risk === 'high' ||
-    details.highRisk === true ||
-    details.outsideWorkspace === true
-  ) {
-    return true;
-  }
-  // Trust authoritative low/medium classification emitted by host tool gates so benign
-  // workspace writes and safe read-only commands are not misclassified as L1 high-risk.
-  if (details.riskLevel === 'low' || details.riskLevel === 'medium') {
-    return false;
-  }
-  const toolName =
-    typeof details.toolName === 'string' ? details.toolName : typeof details.tool === 'string' ? details.tool : '';
-  const summary =
-    typeof details.summary === 'string' ? details.summary : typeof details.scope === 'string' ? details.scope : '';
-  return HIGH_RISK_TOOL_RE.test(toolName) || HIGH_RISK_TOOL_RE.test(summary);
-}
 
 /**
  * Authoritative host-side remote privilege and anti-misclick guardrail (M16 §2).

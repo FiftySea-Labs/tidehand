@@ -18,6 +18,8 @@ export interface MmkvInstanceLike {
 
 export type MmkvFactory = (config: { id: string; encryptionKey?: string }) => MmkvInstanceLike | null;
 
+export type MmkvErrorReporter = (op: string, error: unknown) => void;
+
 export interface MobileKeyValueStorage extends KeyValueStorage {
   /** Synchronous frame-0 read when backed by native MMKV; returns `null` when unavailable. */
   getItemSync(key: string): string | null;
@@ -35,20 +37,38 @@ const MMKV_ENCRYPTION_KEY_SECRET_ID = 'tidehand.mobile.mmkvKey.v1';
 /** MMKV C++ AES-CFB accepts encryption keys up to 16 bytes; 12 random bytes in base64url = exact 16 ASCII bytes. */
 const MMKV_KEY_RAW_BYTES = 12;
 const MMKV_MAX_KEY_LEN = 16;
+const ERROR_LOG_THROTTLE_MS = 30_000;
 
 let cachedNativeFactory: MmkvFactory | null | undefined;
+const lastErrorLogByKey = new Map<string, number>();
+
+function isReactNativeRuntime(): boolean {
+  return typeof navigator !== 'undefined' && (navigator as { product?: string }).product === 'ReactNative';
+}
+
+function createDefaultErrorReporter(storageId: string): MmkvErrorReporter {
+  return (op, error) => {
+    if (!isReactNativeRuntime()) return;
+    const throttleKey = `${storageId}:${op}`;
+    const now = Date.now();
+    const prev = lastErrorLogByKey.get(throttleKey) ?? 0;
+    if (now - prev < ERROR_LOG_THROTTLE_MS) return;
+    lastErrorLogByKey.set(throttleKey, now);
+    const msg = error instanceof Error ? error.message : String(error ?? 'unknown');
+    console.warn(`[mmkv:${storageId}] ${op} failed:`, msg);
+  };
+}
 
 function defaultNativeMmkvFactory(config: { id: string; encryptionKey?: string }): MmkvInstanceLike | null {
   if (cachedNativeFactory !== undefined) {
     return cachedNativeFactory ? cachedNativeFactory(config) : null;
   }
   // Skip native TurboModule resolution in pure Node test environments where RN globals are absent.
-  const isReactNativeRuntime =
-    typeof navigator !== 'undefined' && (navigator as { product?: string }).product === 'ReactNative';
-  if (!isReactNativeRuntime) {
+  if (!isReactNativeRuntime()) {
     cachedNativeFactory = null;
     return null;
   }
+  const report = createDefaultErrorReporter(config.id);
   try {
     // eslint-disable-next-line @typescript-eslint/no-require-imports
     const mod = require('react-native-mmkv') as {
@@ -62,12 +82,14 @@ function defaultNativeMmkvFactory(config: { id: string; encryptionKey?: string }
     cachedNativeFactory = (cfg) => {
       try {
         return new MmkvCtor(cfg);
-      } catch {
+      } catch (err) {
+        report('open', err);
         return null;
       }
     };
     return cachedNativeFactory(config);
-  } catch {
+  } catch (err) {
+    report('loadModule', err);
     cachedNativeFactory = null;
     return null;
   }
@@ -80,6 +102,256 @@ function normalizeMmkvEncryptionKey(raw: string | null | undefined): string | nu
   return trimmed;
 }
 
+interface MigratingMmkvAdapterConfig {
+  id: string;
+  resolveSync: () => MmkvInstanceLike | null;
+  resolveAsync: () => Promise<MmkvInstanceLike | null>;
+  legacyFallback?: KeyValueStorage;
+  /** Keep an in-memory mirror for plaintext preferences when native MMKV is unavailable. */
+  useMemoryMirror?: boolean;
+  /** Legacy key prefixes owned by other storage instances sharing the same `legacyFallback`. */
+  preservedLegacyPrefixes?: readonly string[];
+  onError?: MmkvErrorReporter;
+}
+
+/**
+ * Shared migrating MMKV storage core uniting plaintext and encrypted adapters
+ * with bounded diagnostic reporting and caller-supplied legacy prefix isolation.
+ */
+function createMigratingMmkvStorage(config: MigratingMmkvAdapterConfig): MobileKeyValueStorage {
+  const report = config.onError ?? createDefaultErrorReporter(config.id);
+  const memoryMirror = config.useMemoryMirror ? new Map<string, string>() : null;
+  const preservedPrefixes = config.preservedLegacyPrefixes ?? [];
+
+  function shouldDeleteLegacyKey(key: string): boolean {
+    return !preservedPrefixes.some((prefix) => key.startsWith(prefix));
+  }
+
+  return {
+    isNativeMmkvActive(): boolean {
+      return config.resolveSync() !== null;
+    },
+
+    getItemSync(key: string): string | null {
+      const mmkv = config.resolveSync();
+      if (mmkv) {
+        try {
+          const val = mmkv.getString(key);
+          if (typeof val === 'string') return val;
+        } catch (err) {
+          report('getItemSync', err);
+        }
+      }
+      return memoryMirror?.get(key) ?? null;
+    },
+
+    getItem(key: string): Promise<string | null> | string | null {
+      const fast = config.resolveSync();
+      if (fast) {
+        try {
+          const val = fast.getString(key);
+          if (typeof val === 'string') return val;
+        } catch (err) {
+          report('getItem.sync', err);
+        }
+        if (!config.legacyFallback) return null;
+        return Promise.resolve(config.legacyFallback.getItem(key))
+          .then((legacy) => {
+            if (typeof legacy === 'string') {
+              try {
+                fast.set(key, legacy);
+                void Promise.resolve(config.legacyFallback?.removeItem(key)).catch((err) =>
+                  report('migrate.removeLegacy', err),
+                );
+              } catch (err) {
+                report('migrate.setMmkv', err);
+              }
+              return legacy;
+            }
+            return null;
+          })
+          .catch((err) => {
+            report('getItem.legacy', err);
+            return null;
+          });
+      }
+
+      return (async () => {
+        const mmkv = await config.resolveAsync();
+        if (mmkv) {
+          try {
+            const val = mmkv.getString(key);
+            if (typeof val === 'string') return val;
+          } catch (err) {
+            report('getItem.async', err);
+          }
+          if (!config.legacyFallback) return null;
+          const legacy = await Promise.resolve(config.legacyFallback.getItem(key)).catch((err) => {
+            report('getItem.legacy', err);
+            return null;
+          });
+          if (typeof legacy === 'string') {
+            try {
+              mmkv.set(key, legacy);
+              void Promise.resolve(config.legacyFallback.removeItem(key)).catch((err) =>
+                report('migrate.removeLegacy', err),
+              );
+            } catch (err) {
+              report('migrate.setMmkv', err);
+            }
+            return legacy;
+          }
+          return null;
+        }
+        if (config.legacyFallback) {
+          return Promise.resolve(config.legacyFallback.getItem(key))
+            .then((val) => {
+              if (memoryMirror && typeof val === 'string') memoryMirror.set(key, val);
+              return val;
+            })
+            .catch((err) => {
+              report('getItem.fallback', err);
+              return null;
+            });
+        }
+        return memoryMirror?.get(key) ?? null;
+      })();
+    },
+
+    setItem(key: string, value: string): Promise<void> | void {
+      memoryMirror?.set(key, value);
+      const fast = config.resolveSync();
+      if (fast) {
+        try {
+          fast.set(key, value);
+          if (config.legacyFallback) {
+            void Promise.resolve(config.legacyFallback.removeItem(key)).catch((err) =>
+              report('setItem.removeLegacy', err),
+            );
+          }
+          return;
+        } catch (err) {
+          report('setItem.sync', err);
+        }
+      }
+      return (async () => {
+        const mmkv = await config.resolveAsync();
+        if (mmkv) {
+          try {
+            mmkv.set(key, value);
+            if (config.legacyFallback) {
+              void Promise.resolve(config.legacyFallback.removeItem(key)).catch((err) =>
+                report('setItem.removeLegacy', err),
+              );
+            }
+            return;
+          } catch (err) {
+            report('setItem.async', err);
+          }
+        }
+        if (config.legacyFallback) {
+          await Promise.resolve(config.legacyFallback.setItem(key, value));
+        }
+      })();
+    },
+
+    async removeItem(key: string): Promise<void> {
+      memoryMirror?.delete(key);
+      const mmkv = config.resolveSync() ?? (await config.resolveAsync());
+      if (mmkv) {
+        try {
+          mmkv.delete(key);
+        } catch (err) {
+          report('removeItem.mmkv', err);
+        }
+      }
+      if (config.legacyFallback) {
+        await Promise.resolve(config.legacyFallback.removeItem(key)).catch((err) => report('removeItem.legacy', err));
+      }
+    },
+
+    async listKeys(): Promise<string[]> {
+      const keys = new Set<string>(memoryMirror ? memoryMirror.keys() : []);
+      const mmkv = config.resolveSync() ?? (await config.resolveAsync());
+      if (mmkv) {
+        try {
+          for (const k of mmkv.getAllKeys()) keys.add(k);
+        } catch (err) {
+          report('listKeys.mmkv', err);
+        }
+      }
+      if (config.legacyFallback?.listKeys) {
+        const legacy = await Promise.resolve(config.legacyFallback.listKeys()).catch((err) => {
+          report('listKeys.legacy', err);
+          return [];
+        });
+        for (const k of legacy) keys.add(k);
+      }
+      return [...keys];
+    },
+
+    async removeByPrefix(prefix: string): Promise<void> {
+      if (memoryMirror) {
+        for (const k of [...memoryMirror.keys()]) {
+          if (k.startsWith(prefix)) memoryMirror.delete(k);
+        }
+      }
+      const mmkv = config.resolveSync() ?? (await config.resolveAsync());
+      if (mmkv) {
+        try {
+          for (const k of mmkv.getAllKeys()) {
+            if (k.startsWith(prefix)) mmkv.delete(k);
+          }
+        } catch (err) {
+          report('removeByPrefix.mmkv', err);
+        }
+      }
+      if (config.legacyFallback?.listKeys) {
+        const legacy = await Promise.resolve(config.legacyFallback.listKeys()).catch((err) => {
+          report('removeByPrefix.listLegacy', err);
+          return [];
+        });
+        await Promise.all(
+          legacy
+            .filter((k) => k.startsWith(prefix))
+            .map((k) =>
+              Promise.resolve(config.legacyFallback!.removeItem(k)).catch((err) =>
+                report('removeByPrefix.removeLegacy', err),
+              ),
+            ),
+        );
+      }
+    },
+
+    async clearAll(): Promise<void> {
+      memoryMirror?.clear();
+      const mmkv = config.resolveSync() ?? (await config.resolveAsync());
+      if (mmkv) {
+        try {
+          mmkv.clearAll();
+        } catch (err) {
+          report('clearAll.mmkv', err);
+        }
+      }
+      if (config.legacyFallback?.listKeys) {
+        const legacy = await Promise.resolve(config.legacyFallback.listKeys()).catch((err) => {
+          report('clearAll.listLegacy', err);
+          return [];
+        });
+        await Promise.all(
+          legacy
+            .filter(shouldDeleteLegacyKey)
+            .map((k) =>
+              Promise.resolve(config.legacyFallback!.removeItem(k)).catch((err) =>
+                report('clearAll.removeLegacy', err),
+              ),
+            ),
+        );
+      }
+    },
+  };
+}
+
 /**
  * Plaintext JSI-synchronous MMKV storage for non-sensitive UI preferences
  * (theme, language, density, per-host collapsed groups, tablet layout).
@@ -90,10 +362,11 @@ export function createPlainMmkvStorage(options: {
   id: string;
   legacyFallback?: KeyValueStorage;
   factory?: MmkvFactory;
+  preservedLegacyPrefixes?: readonly string[];
+  onError?: MmkvErrorReporter;
 }): MobileKeyValueStorage {
   const createInstance = options.factory ?? defaultNativeMmkvFactory;
   let instance: MmkvInstanceLike | null | undefined;
-  const memoryMirror = new Map<string, string>();
 
   function getInstance(): MmkvInstanceLike | null {
     if (instance === undefined) {
@@ -102,161 +375,15 @@ export function createPlainMmkvStorage(options: {
     return instance;
   }
 
-  return {
-    isNativeMmkvActive(): boolean {
-      return getInstance() !== null;
-    },
-
-    getItemSync(key: string): string | null {
-      const mmkv = getInstance();
-      if (mmkv) {
-        try {
-          const val = mmkv.getString(key);
-          if (typeof val === 'string') return val;
-        } catch {
-          // Fall through.
-        }
-      }
-      return memoryMirror.get(key) ?? null;
-    },
-
-    getItem(key: string): Promise<string | null> | string | null {
-      const mmkv = getInstance();
-      if (mmkv) {
-        try {
-          const val = mmkv.getString(key);
-          if (typeof val === 'string') return val;
-        } catch {
-          // Fall through to legacy migration.
-        }
-        if (!options.legacyFallback) return null;
-        return Promise.resolve(options.legacyFallback.getItem(key))
-          .then((legacy) => {
-            if (typeof legacy === 'string') {
-              try {
-                mmkv.set(key, legacy);
-                void Promise.resolve(options.legacyFallback?.removeItem(key)).catch(() => {});
-              } catch {
-                // Keep legacy readable if MMKV write fails.
-              }
-              return legacy;
-            }
-            return null;
-          })
-          .catch(() => null);
-      }
-      if (options.legacyFallback) {
-        return Promise.resolve(options.legacyFallback.getItem(key)).then((val) => {
-          if (typeof val === 'string') memoryMirror.set(key, val);
-          return val;
-        });
-      }
-      return memoryMirror.get(key) ?? null;
-    },
-
-    setItem(key: string, value: string): Promise<void> | void {
-      memoryMirror.set(key, value);
-      const mmkv = getInstance();
-      if (mmkv) {
-        try {
-          mmkv.set(key, value);
-          if (options.legacyFallback) {
-            void Promise.resolve(options.legacyFallback.removeItem(key)).catch(() => {});
-          }
-          return;
-        } catch {
-          // Fall back below.
-        }
-      }
-      if (options.legacyFallback) {
-        return options.legacyFallback.setItem(key, value);
-      }
-    },
-
-    removeItem(key: string): Promise<void> | void {
-      memoryMirror.delete(key);
-      const mmkv = getInstance();
-      if (mmkv) {
-        try {
-          mmkv.delete(key);
-        } catch {
-          // Best-effort.
-        }
-      }
-      if (options.legacyFallback) {
-        return options.legacyFallback.removeItem(key);
-      }
-    },
-
-    async listKeys(): Promise<string[]> {
-      const keys = new Set<string>(memoryMirror.keys());
-      const mmkv = getInstance();
-      if (mmkv) {
-        try {
-          for (const k of mmkv.getAllKeys()) keys.add(k);
-        } catch {
-          // Ignore.
-        }
-      }
-      if (options.legacyFallback?.listKeys) {
-        const legacy = await Promise.resolve(options.legacyFallback.listKeys()).catch(() => []);
-        for (const k of legacy) keys.add(k);
-      }
-      return [...keys];
-    },
-
-    async removeByPrefix(prefix: string): Promise<void> {
-      for (const k of [...memoryMirror.keys()]) {
-        if (k.startsWith(prefix)) memoryMirror.delete(k);
-      }
-      const mmkv = getInstance();
-      if (mmkv) {
-        try {
-          for (const k of mmkv.getAllKeys()) {
-            if (k.startsWith(prefix)) mmkv.delete(k);
-          }
-        } catch {
-          // Ignore.
-        }
-      }
-      if (options.legacyFallback?.listKeys) {
-        const legacy = await Promise.resolve(options.legacyFallback.listKeys()).catch(() => []);
-        await Promise.all(
-          legacy
-            .filter((k) => k.startsWith(prefix))
-            .map((k) => Promise.resolve(options.legacyFallback!.removeItem(k)).catch(() => {})),
-        );
-      }
-    },
-
-    async clearAll(): Promise<void> {
-      memoryMirror.clear();
-      const mmkv = getInstance();
-      if (mmkv) {
-        try {
-          mmkv.clearAll();
-        } catch {
-          // Ignore.
-        }
-      }
-      if (options.legacyFallback?.listKeys) {
-        const legacy = await Promise.resolve(options.legacyFallback.listKeys()).catch(() => []);
-        // Never touch encrypted offline cache files that may coexist in legacy `th-cache/`.
-        const encryptedCachePrefixes = [
-          'tidehand:workspace-meta:',
-          'tidehand:workspace-pages:',
-          'tidehand:workspace-frame:',
-          'tidehand:host-ui-prefs:',
-          'tidehand:drafts:',
-        ];
-        await Promise.all(
-          legacy
-            .filter((k) => !encryptedCachePrefixes.some((p) => k.startsWith(p)))
-            .map((k) => Promise.resolve(options.legacyFallback!.removeItem(k)).catch(() => {})),
-        );
-      }
-    },
-  };
+  return createMigratingMmkvStorage({
+    id: options.id,
+    resolveSync: getInstance,
+    resolveAsync: async () => getInstance(),
+    legacyFallback: options.legacyFallback,
+    useMemoryMirror: true,
+    preservedLegacyPrefixes: options.preservedLegacyPrefixes,
+    onError: options.onError,
+  });
 }
 
 /**
@@ -273,9 +400,11 @@ export function createEncryptedMmkvStorage(options: {
   legacyFallback: KeyValueStorage;
   factory?: MmkvFactory;
   crypto?: RemoteCryptoProvider;
+  onError?: MmkvErrorReporter;
 }): MobileKeyValueStorage {
   const createInstance = options.factory ?? defaultNativeMmkvFactory;
   const crypto = options.crypto ?? mobileCryptoProvider;
+  const report = options.onError ?? createDefaultErrorReporter(options.id);
   let syncInstance: MmkvInstanceLike | null = null;
   let instancePromise: Promise<MmkvInstanceLike | null> | null = null;
 
@@ -288,7 +417,8 @@ export function createEncryptedMmkvStorage(options: {
       const opened = createInstance({ id: options.id, encryptionKey: existingKey });
       if (opened) syncInstance = opened;
       return syncInstance;
-    } catch {
+    } catch (err) {
+      report('openEncrypted.sync', err);
       return null;
     }
   }
@@ -307,7 +437,8 @@ export function createEncryptedMmkvStorage(options: {
           const opened = createInstance({ id: options.id, encryptionKey: key });
           if (opened) syncInstance = opened;
           return opened;
-        } catch {
+        } catch (err) {
+          report('openEncrypted.async', err);
           return null;
         }
       })();
@@ -317,134 +448,12 @@ export function createEncryptedMmkvStorage(options: {
     return resolved;
   }
 
-  return {
-    isNativeMmkvActive(): boolean {
-      return tryOpenSync() !== null;
-    },
-
-    getItemSync(key: string): string | null {
-      const mmkv = tryOpenSync();
-      if (!mmkv) return null;
-      try {
-        const val = mmkv.getString(key);
-        return typeof val === 'string' ? val : null;
-      } catch {
-        return null;
-      }
-    },
-
-    getItem(key: string): Promise<string | null> | string | null {
-      const fast = tryOpenSync();
-      if (fast) {
-        try {
-          const val = fast.getString(key);
-          if (typeof val === 'string') return val;
-        } catch {
-          // Fall through to async migration.
-        }
-      }
-      return (async () => {
-        const mmkv = await resolveInstance();
-        if (mmkv) {
-          try {
-            const val = mmkv.getString(key);
-            if (typeof val === 'string') return val;
-          } catch {
-            // Fall through to legacy migration.
-          }
-          const legacy = await Promise.resolve(options.legacyFallback.getItem(key)).catch(() => null);
-          if (typeof legacy === 'string') {
-            try {
-              mmkv.set(key, legacy);
-              void Promise.resolve(options.legacyFallback.removeItem(key)).catch(() => {});
-            } catch {
-              // Preserve legacy copy if MMKV write fails.
-            }
-            return legacy;
-          }
-          return null;
-        }
-        return Promise.resolve(options.legacyFallback.getItem(key)).catch(() => null);
-      })();
-    },
-
-    async setItem(key: string, value: string): Promise<void> {
-      const mmkv = await resolveInstance();
-      if (mmkv) {
-        try {
-          mmkv.set(key, value);
-          void Promise.resolve(options.legacyFallback.removeItem(key)).catch(() => {});
-          return;
-        } catch {
-          // Fall back to encrypted file storage if MMKV throws.
-        }
-      }
-      await Promise.resolve(options.legacyFallback.setItem(key, value));
-    },
-
-    async removeItem(key: string): Promise<void> {
-      const mmkv = await resolveInstance();
-      if (mmkv) {
-        try {
-          mmkv.delete(key);
-        } catch {
-          // Best-effort.
-        }
-      }
-      await Promise.resolve(options.legacyFallback.removeItem(key)).catch(() => {});
-    },
-
-    async listKeys(): Promise<string[]> {
-      const keys = new Set<string>();
-      const mmkv = await resolveInstance();
-      if (mmkv) {
-        try {
-          for (const k of mmkv.getAllKeys()) keys.add(k);
-        } catch {
-          // Ignore.
-        }
-      }
-      if (options.legacyFallback.listKeys) {
-        const legacy = await Promise.resolve(options.legacyFallback.listKeys()).catch(() => []);
-        for (const k of legacy) keys.add(k);
-      }
-      return [...keys];
-    },
-
-    async removeByPrefix(prefix: string): Promise<void> {
-      const mmkv = await resolveInstance();
-      if (mmkv) {
-        try {
-          for (const k of mmkv.getAllKeys()) {
-            if (k.startsWith(prefix)) mmkv.delete(k);
-          }
-        } catch {
-          // Ignore.
-        }
-      }
-      if (options.legacyFallback.listKeys) {
-        const legacy = await Promise.resolve(options.legacyFallback.listKeys()).catch(() => []);
-        await Promise.all(
-          legacy
-            .filter((k) => k.startsWith(prefix))
-            .map((k) => Promise.resolve(options.legacyFallback.removeItem(k)).catch(() => {})),
-        );
-      }
-    },
-
-    async clearAll(): Promise<void> {
-      const mmkv = await resolveInstance();
-      if (mmkv) {
-        try {
-          mmkv.clearAll();
-        } catch {
-          // Ignore.
-        }
-      }
-      if (options.legacyFallback.listKeys) {
-        const legacy = await Promise.resolve(options.legacyFallback.listKeys()).catch(() => []);
-        await Promise.all(legacy.map((k) => Promise.resolve(options.legacyFallback.removeItem(k)).catch(() => {})));
-      }
-    },
-  };
+  return createMigratingMmkvStorage({
+    id: options.id,
+    resolveSync: tryOpenSync,
+    resolveAsync: resolveInstance,
+    legacyFallback: options.legacyFallback,
+    useMemoryMirror: false,
+    onError: report,
+  });
 }
