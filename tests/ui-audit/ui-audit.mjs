@@ -6,7 +6,7 @@
  *
  * Usage:
  *   node tests/ui-audit/ui-audit.mjs
- *   node tests/ui-audit/ui-audit.mjs --screenshots /tmp/tidehand-ui-audit
+ *   node tests/ui-audit/ui-audit.mjs --screenshots-dir /tmp/tidehand-ui-audit
  */
 
 import assert from 'node:assert/strict';
@@ -19,12 +19,21 @@ import { createServer } from 'vite';
 const SCRIPT_DIR = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(SCRIPT_DIR, '../..');
 
-const RAW_I18N_KEY_RE = /\b(?:desktop|common|errors|inbox|attention)\.[a-z][a-zA-Z0-9]*\.[a-zA-Z0-9_]+\b/;
+const RAW_I18N_KEY_RE =
+  /\b(?:desktop|common|errors|inbox|attention|domain|presets|schedule|format|onboarding)\.[a-z][a-zA-Z0-9]*\.[a-zA-Z0-9_.]+\b/;
+
+const ROUTE_READY = {
+  '#/bots/bot-1': { selector: '[role="textbox"]', text: 'Release Assistant' },
+  '#/flows/flow-1': { text: 'Nightly Regression Check' },
+  '#/inbox': { selector: '.uinbox-title-group' },
+  '#/settings/general': { selector: '.settings-nav' },
+  '#/settings/appearance': { selector: '.appearance-settings' },
+};
 
 function parseArgs(argv) {
   let screenshotDir;
   for (let i = 0; i < argv.length; i += 1) {
-    if (argv[i] === '--screenshots' && argv[i + 1]) {
+    if ((argv[i] === '--screenshots-dir' || argv[i] === '--screenshots') && argv[i + 1]) {
       screenshotDir = resolve(argv[i + 1]);
       i += 1;
     }
@@ -421,10 +430,21 @@ async function runAudit() {
         await page.evaluate((nextHash) => {
           window.location.hash = nextHash;
         }, route);
+        const readiness = ROUTE_READY[route] ?? {};
         await page.waitForFunction(
-          (expectedLang) =>
-            document.documentElement.lang === expectedLang && (document.body.textContent ?? '').trim().length > 0,
-          scenario.language,
+          ({ expectedLang, expectedHash, selector, text }) => {
+            if (window.location.hash !== expectedHash) return false;
+            if (document.documentElement.lang !== expectedLang) return false;
+            if (selector && !document.querySelector(selector)) return false;
+            if (text && !(document.body.textContent ?? '').includes(text)) return false;
+            return (document.body.textContent ?? '').trim().length > 0;
+          },
+          {
+            expectedLang: scenario.language,
+            expectedHash: route,
+            selector: readiness.selector ?? null,
+            text: readiness.text ?? null,
+          },
           { timeout: 10_000 },
         );
         // Allow Solid effects & micro-animations to settle on the target route.
@@ -449,6 +469,7 @@ async function runAudit() {
                   top: toggleRect.top,
                   width: toggleRect.width,
                   height: toggleRect.height,
+                  transform: getComputedStyle(toggle).transform,
                 }
               : null,
           };
@@ -472,6 +493,9 @@ async function runAudit() {
           failures.push(`${label}: untranslated i18n key visible in DOM: ${leakedKey[0]}`);
         }
         if (metrics.toggleRect && metrics.toggleRect.width > 0) {
+          if (metrics.toggleRect.transform !== 'none') {
+            failures.push(`${label}: sidebar toggle must not use CSS transform (${metrics.toggleRect.transform})`);
+          }
           if (
             metrics.toggleRect.left < 0 ||
             metrics.toggleRect.top < 0 ||
@@ -479,6 +503,51 @@ async function runAudit() {
           ) {
             failures.push(`${label}: sidebar toggle escaped viewport (${JSON.stringify(metrics.toggleRect)})`);
           }
+        }
+
+        // Exercise actual sidebar collapse & re-expand interaction on primary desktop BOT view.
+        if (route === '#/bots/bot-1' && scenario.viewport.width >= 1000 && metrics.toggleRect) {
+          const beforeLeft = metrics.toggleRect.left;
+          await page.locator('.workspace-sidebar-toggle').click();
+          await page.waitForFunction(
+            (prevLeft) => {
+              const el = document.querySelector('.workspace-sidebar-toggle');
+              return Boolean(el && Math.abs(el.getBoundingClientRect().left - prevLeft) > 40);
+            },
+            beforeLeft,
+            { timeout: 5_000 },
+          );
+          const collapsedToggle = await page.evaluate(() => {
+            const el = document.querySelector('.workspace-sidebar-toggle');
+            if (!el) return null;
+            const r = el.getBoundingClientRect();
+            return {
+              left: r.left,
+              top: r.top,
+              width: r.width,
+              height: r.height,
+              transform: getComputedStyle(el).transform,
+            };
+          });
+          if (collapsedToggle?.transform !== 'none') {
+            failures.push(`${label}: collapsed sidebar toggle used CSS transform (${JSON.stringify(collapsedToggle)})`);
+          } else if (
+            collapsedToggle.left < 0 ||
+            collapsedToggle.top < 0 ||
+            collapsedToggle.left + collapsedToggle.width > scenario.viewport.width + 1
+          ) {
+            failures.push(`${label}: collapsed sidebar toggle escaped viewport (${JSON.stringify(collapsedToggle)})`);
+          }
+          // Restore expanded state for subsequent routes.
+          await page.locator('.workspace-sidebar-toggle').click();
+          await page.waitForFunction(
+            (prevLeft) => {
+              const el = document.querySelector('.workspace-sidebar-toggle');
+              return Boolean(el && Math.abs(el.getBoundingClientRect().left - prevLeft) < 10);
+            },
+            beforeLeft,
+            { timeout: 5_000 },
+          );
         }
 
         if (screenshotDir) {

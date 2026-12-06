@@ -1,3 +1,4 @@
+import { createSignal } from 'solid-js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ChatTurnErrorCard } from '../../src/renderer/shared/execution/ChatTurnErrorCard';
 import type { Run } from '../../src/shared/host';
@@ -7,14 +8,16 @@ function makeFailedRun(overrides: Partial<Run> = {}): Run {
   return {
     id: 'run-err-1',
     version: 1,
-    object: { kind: 'bot', id: 'bot-1' },
     status: 'failed',
+    lastSeq: 1,
+    text: '',
     createdAt: Date.now(),
     updatedAt: Date.now(),
     request: {
+      requestId: 'req-err-1',
       trigger: 'bot_message',
-      prompt: 'Check workspace status',
-      sessionId: 'sess-1',
+      executor: { kind: 'bot', id: 'bot-1' },
+      target: { sessionId: 'sess-1' },
     },
     error: 'MODEL_AUTH_FAILED',
     errorDetail: {
@@ -37,10 +40,21 @@ function makeFailedRun(overrides: Partial<Run> = {}): Run {
 
 describe('ChatTurnErrorCard', () => {
   let view: RenderedView | undefined;
+  let originalClipboard: PropertyDescriptor | undefined;
+  let clipboardPatched = false;
 
   afterEach(() => {
     view?.unmount();
     view = undefined;
+    if (clipboardPatched) {
+      if (originalClipboard) {
+        Object.defineProperty(navigator, 'clipboard', originalClipboard);
+      } else {
+        delete (navigator as unknown as { clipboard?: unknown }).clipboard;
+      }
+      clipboardPatched = false;
+      originalClipboard = undefined;
+    }
   });
 
   it('renders model settings CTA for model config errors and wires retry/edit/dismiss callbacks', async () => {
@@ -83,14 +97,17 @@ describe('ChatTurnErrorCard', () => {
     expect(onDismiss).toHaveBeenCalledTimes(1);
   });
 
-  it('toggles technical details disclosure and copies diagnostic summary to clipboard', async () => {
-    const writeText = vi.fn(async () => {});
+  it('toggles technical details disclosure, auto-collapses when run.id changes, and copies diagnostic summary', async () => {
+    const writeText = vi.fn<(text: string) => Promise<void>>(async () => {});
+    originalClipboard = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
+    clipboardPatched = true;
     Object.defineProperty(navigator, 'clipboard', {
       configurable: true,
       value: { writeText },
     });
 
-    view = renderWithProviders(() => <ChatTurnErrorCard run={makeFailedRun()} />);
+    const [activeRun, setActiveRun] = createSignal(makeFailedRun({ id: 'run-err-1' }));
+    view = renderWithProviders(() => <ChatTurnErrorCard run={activeRun()} />);
     await flushUi();
 
     const toggleBtn = view.container.querySelector('button.chat-error-disclosure-btn') as HTMLButtonElement;
@@ -114,6 +131,12 @@ describe('ChatTurnErrorCard', () => {
 
     expect(writeText).toHaveBeenCalledTimes(1);
     expect(String(writeText.mock.calls[0]?.[0] ?? '')).toContain('MODEL_AUTH_FAILED');
+
+    // Switching to another failed run must auto-collapse technical details.
+    setActiveRun(makeFailedRun({ id: 'run-err-2' }));
+    await flushUi();
+    expect(toggleBtn.getAttribute('aria-expanded')).toBe('false');
+    expect(collapse.classList.contains('is-open')).toBe(false);
   });
 
   it('hides retry button for remote-restricted errors and supports zh-CN localization', async () => {

@@ -1,12 +1,16 @@
 #!/usr/bin/env node
 /**
- * Anti-rot static guard for Desktop E2E, UI Audit, and historical smoke scripts.
+ * AST-backed anti-rot static guard for Desktop E2E, UI Audit, and historical smoke scripts.
  *
- * Ensures standalone `.mjs` E2E scripts never silently rot even when not executed on
- * every Linux PR runner:
- *  1. Syntax-checks every `.mjs` script under `tests/`, `tests/e2e/`, and `tests/ui-audit/` via `node --check`.
- *  2. Verifies all relative ES module imports resolve to existing files on disk.
- *  3. Blocks retired Electron Forge binary paths (`out/TideHand-darwin-arm64`) in favor of
+ * Ensures standalone `.mjs` scripts under `tests/` never silently rot even when not
+ * executed on every Linux PR runner:
+ *  1. Recursively discovers every `.mjs` script under `tests/` and syntax-checks it via `node --check`.
+ *  2. Parses the module AST via TypeScript (`ts.createSourceFile`) to verify only real
+ *     `ImportDeclaration`, `ExportDeclaration`, and dynamic `import()` relative specifiers
+ *     resolve to real files on disk (never fooled by imports inside template literals).
+ *  3. Verifies any script calling `resolvePackagedAppExecutable` or `resolveElectronLaunchSpec`
+ *     actually binds that identifier via a top-level AST import.
+ *  4. Blocks retired Electron Forge binary paths (`out/TideHand-<platform>-*`) in favor of
  *     `tests/e2e/resolve-app.mjs` (`dist/` / `out/main/index.cjs`).
  */
 
@@ -14,27 +18,33 @@ import { spawnSync } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import ts from 'typescript';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(__dirname, '..');
 
-const TARGET_DIRS = ['tests', 'tests/e2e', 'tests/ui-audit'];
-const RETIRED_FORGE_PATH = 'out/TideHand-darwin-arm64';
-const RELATIVE_IMPORT_RE =
-  /(?:import|export)\s+(?:[^'"]*?\s+from\s+)?['"](\.\.?\/[^'"]+)['"]|import\(\s*['"](\.\.?\/[^'"]+)['"]\s*\)/g;
+const RETIRED_FORGE_PATH_RE = /out\/TideHand-(?:darwin|win32|linux)-/;
+const RESOLVER_HELPERS = new Set(['resolvePackagedAppExecutable', 'resolveElectronLaunchSpec']);
 
-const scripts = [];
-for (const dir of TARGET_DIRS) {
-  const fullDir = join(repoRoot, dir);
-  if (!existsSync(fullDir)) continue;
-  for (const entry of readdirSync(fullDir)) {
-    const full = join(fullDir, entry);
-    if (statSync(full).isFile() && entry.endsWith('.mjs')) {
-      scripts.push(full);
+function collectMjsFiles(dir, out = []) {
+  if (!existsSync(dir)) return out;
+  for (const entry of readdirSync(dir)) {
+    const full = join(dir, entry);
+    const stat = statSync(full);
+    if (stat.isDirectory()) {
+      collectMjsFiles(full, out);
+    } else if (stat.isFile() && entry.endsWith('.mjs')) {
+      out.push(full);
     }
   }
+  return out;
 }
-scripts.sort();
+
+function isFile(filePath) {
+  return existsSync(filePath) && statSync(filePath).isFile();
+}
+
+const scripts = collectMjsFiles(join(repoRoot, 'tests')).sort();
 
 if (scripts.length === 0) {
   console.error('ERROR: No E2E/smoke .mjs scripts found under tests/.');
@@ -51,15 +61,75 @@ for (const scriptPath of scripts) {
   }
 
   const content = readFileSync(scriptPath, 'utf8');
-  if (content.includes(RETIRED_FORGE_PATH)) {
+  const retiredMatch = content.match(RETIRED_FORGE_PATH_RE);
+  if (retiredMatch) {
     errors.push(
-      `[retired-path] ${rel}: references retired path "${RETIRED_FORGE_PATH}". Use resolvePackagedAppExecutable() from tests/e2e/resolve-app.mjs instead.`,
+      `[retired-path] ${rel}: references retired path "${retiredMatch[0]}". Use resolvePackagedAppExecutable() from tests/e2e/resolve-app.mjs instead.`,
     );
   }
 
-  for (const match of content.matchAll(RELATIVE_IMPORT_RE)) {
-    const specifier = match[1] ?? match[2];
-    if (!specifier) continue;
+  const sourceFile = ts.createSourceFile(scriptPath, content, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS);
+  const relativeSpecifiers = [];
+  const topLevelBindings = new Set();
+  const calledHelpers = new Set();
+
+  for (const stmt of sourceFile.statements) {
+    if (ts.isImportDeclaration(stmt) && ts.isStringLiteral(stmt.moduleSpecifier)) {
+      const spec = stmt.moduleSpecifier.text;
+      if (spec.startsWith('./') || spec.startsWith('../')) {
+        relativeSpecifiers.push(spec);
+      }
+      const clause = stmt.importClause;
+      if (clause?.name) topLevelBindings.add(clause.name.text);
+      if (clause?.namedBindings) {
+        if (ts.isNamespaceImport(clause.namedBindings)) {
+          topLevelBindings.add(clause.namedBindings.name.text);
+        } else if (ts.isNamedImports(clause.namedBindings)) {
+          for (const el of clause.namedBindings.elements) {
+            topLevelBindings.add(el.name.text);
+          }
+        }
+      }
+    } else if (ts.isExportDeclaration(stmt) && stmt.moduleSpecifier && ts.isStringLiteral(stmt.moduleSpecifier)) {
+      const spec = stmt.moduleSpecifier.text;
+      if (spec.startsWith('./') || spec.startsWith('../')) {
+        relativeSpecifiers.push(spec);
+      }
+    } else if (ts.isFunctionDeclaration(stmt) && stmt.name) {
+      topLevelBindings.add(stmt.name.text);
+    } else if (ts.isVariableStatement(stmt)) {
+      for (const decl of stmt.declarationList.declarations) {
+        if (ts.isIdentifier(decl.name)) topLevelBindings.add(decl.name.text);
+      }
+    }
+  }
+
+  const visit = (node) => {
+    if (
+      ts.isCallExpression(node) &&
+      node.expression.kind === ts.SyntaxKind.ImportKeyword &&
+      node.arguments.length >= 1 &&
+      ts.isStringLiteral(node.arguments[0])
+    ) {
+      const spec = node.arguments[0].text;
+      if (spec.startsWith('./') || spec.startsWith('../')) {
+        relativeSpecifiers.push(spec);
+      }
+    }
+    if (ts.isCallExpression(node) && ts.isIdentifier(node.expression) && RESOLVER_HELPERS.has(node.expression.text)) {
+      calledHelpers.add(node.expression.text);
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(sourceFile);
+
+  for (const helper of calledHelpers) {
+    if (!topLevelBindings.has(helper)) {
+      errors.push(`[missing-import] ${rel}: calls ${helper}() without a top-level import or declaration.`);
+    }
+  }
+
+  for (const specifier of relativeSpecifiers) {
     const base = resolve(dirname(scriptPath), specifier);
     const candidates = [
       base,
@@ -69,7 +139,7 @@ for (const scriptPath of scripts) {
       join(base, 'index.mjs'),
       join(base, 'index.js'),
     ];
-    if (!candidates.some((c) => existsSync(c))) {
+    if (!candidates.some((c) => isFile(c))) {
       errors.push(`[broken-import] ${rel}: relative import "${specifier}" does not resolve to an existing file.`);
     }
   }
@@ -82,5 +152,5 @@ if (errors.length > 0) {
 }
 
 console.log(
-  `OK check:e2e: ${scripts.length} E2E/smoke scripts verified (syntax, relative imports, current dist/ path).`,
+  `OK check:e2e: ${scripts.length} E2E/smoke scripts verified via AST (syntax, relative imports, bindings, current dist/ path).`,
 );

@@ -44,10 +44,10 @@ export function resolveElectronLaunchSpec(options = {}) {
   const repoRoot = options.repoRoot ?? REPO_ROOT;
   const env = options.env ?? process.env;
   const packaged =
-    options.packaged === true ||
-    env.TIDEHAND_E2E_PACKAGED === '1' ||
-    Boolean(env.TIDEHAND_APP_EXECUTABLE?.trim()) ||
-    process.argv.includes('--packaged');
+    options.packaged ??
+    (env.TIDEHAND_E2E_PACKAGED === '1' ||
+      Boolean(env.TIDEHAND_APP_EXECUTABLE?.trim()) ||
+      process.argv.includes('--packaged'));
 
   if (packaged) {
     const executablePath = resolvePackagedAppExecutable(repoRoot, env);

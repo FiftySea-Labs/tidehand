@@ -85,8 +85,7 @@ export async function launchElectronApp(options = {}) {
   const launchSpec = resolveElectronLaunchSpec(options);
   const ownsProfile = !options.profileDir;
   const profileDir = options.profileDir ?? (await mkdtemp(join(tmpdir(), 'tidehand-e2e-profile-')));
-  const evidenceDir = options.evidenceDir ?? (await mkdtemp(join(tmpdir(), 'tidehand-e2e-evidence-')));
-  await mkdir(evidenceDir, { recursive: true });
+  let evidenceDir = options.evidenceDir;
 
   const env = { ...process.env, ...(options.env ?? {}) };
   delete env.ELECTRON_RUN_AS_NODE;
@@ -95,7 +94,7 @@ export async function launchElectronApp(options = {}) {
   const app = await electron.launch({
     executablePath: launchSpec.executablePath,
     env,
-    args: [...launchSpec.baseArgs, ...extraLinuxArgs, `--tidehand-test-data=${profileDir}`],
+    args: [...launchSpec.baseArgs, ...extraLinuxArgs, `--tidehand-test-data=${profileDir}`, '--use-mock-keychain'],
   });
 
   const pageErrors = [];
@@ -120,6 +119,11 @@ export async function launchElectronApp(options = {}) {
   }
 
   async function capture(name) {
+    if (!evidenceDir) {
+      evidenceDir = await mkdtemp(join(tmpdir(), 'tidehand-e2e-evidence-'));
+    } else {
+      await mkdir(evidenceDir, { recursive: true });
+    }
     const out = join(evidenceDir, name);
     await page.screenshot({ path: out, animations: 'disabled' });
     return out;
@@ -140,7 +144,9 @@ export async function launchElectronApp(options = {}) {
     page,
     mode: launchSpec.mode,
     profileDir,
-    evidenceDir,
+    get evidenceDir() {
+      return evidenceDir;
+    },
     pageErrors,
     invoke,
     invokeRaw,

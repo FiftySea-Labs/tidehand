@@ -4,18 +4,20 @@ import type { AttentionItem } from '../../src/renderer/features/operations/live-
 import { AttentionCardView } from '../../src/renderer/shared/execution/AttentionCardView';
 import { flushUi, renderWithProviders, type RenderedView } from './render-helper';
 
-function makeShellApproval(options: { highRisk?: boolean; truncated?: boolean } = {}): AttentionItem {
+function makeShellApproval(
+  options: { highRisk?: boolean; truncated?: boolean; withRememberScopes?: boolean } = {},
+): AttentionItem {
   const highRisk = options.highRisk ?? false;
   const truncated = options.truncated ?? false;
   const presentation: AttentionPresentation = {
     schemaVersion: 1,
     category: 'shell',
     icon: 'terminal',
-    intentTitle: { fallback: highRisk ? 'Delete workspace artifacts' : 'Run unit tests' },
+    intentTitle: { key: '', fallback: highRisk ? 'Delete workspace artifacts' : 'Run unit tests' },
     actorLabel: 'Builder BOT',
     risk: {
       level: highRisk ? 'high' : 'low',
-      reasons: highRisk ? [{ fallback: 'Recursive deletion outside temp folder' }] : [],
+      reasons: highRisk ? [{ key: '', fallback: 'Recursive deletion outside temp folder' }] : [],
     },
     preview: {
       kind: 'shell',
@@ -26,6 +28,22 @@ function makeShellApproval(options: { highRisk?: boolean; truncated?: boolean } 
     },
     capabilities: {
       requireStrongConfirm: highRisk,
+      ...(options.withRememberScopes
+        ? {
+            sessionScope: {
+              scopeKey: 'shell:pnpm-test',
+              label: { key: '', fallback: 'pnpm test' },
+              detail: { key: '', fallback: 'Allow pnpm test in this session' },
+            },
+            permanentRule: {
+              scopeKey: 'shell:pnpm-test',
+              label: { key: '', fallback: 'pnpm test' },
+              detail: { key: '', fallback: 'Always allow pnpm test for Builder BOT' },
+              executorKind: 'bot',
+              executorName: 'Builder BOT',
+            },
+          }
+        : {}),
     },
     technical: {
       toolName: 'exec_command',
@@ -33,15 +51,18 @@ function makeShellApproval(options: { highRisk?: boolean; truncated?: boolean } 
       truncated,
       fullByteLength: truncated ? 48_000 : 24,
     },
+    notification: {
+      title: { key: '', fallback: highRisk ? 'Delete workspace artifacts' : 'Run unit tests' },
+      body: { key: '', fallback: highRisk ? 'rm -rf ./dist' : 'pnpm test' },
+      canQuickApprove: !highRisk && !truncated,
+    },
   };
   return {
     id: 'att-shell-1',
     version: 1,
     runId: 'run-1',
-    object: { kind: 'bot', id: 'bot-1' },
     kind: 'approval',
     status: 'pending',
-    summary: 'Execute shell command',
     createdAt: Date.now(),
     expiresAt: Date.now() + 10 * 60_000,
     details: {
@@ -95,6 +116,51 @@ describe('AttentionCardView', () => {
     expect(onRespond).toHaveBeenCalledWith(item, 'allow', { answer: undefined });
   });
 
+  it('supports Enter approve, Escape deny, Deny click, and session/permanent rule options on low-risk approvals', async () => {
+    const onRespond = vi.fn();
+    const item = makeShellApproval({ highRisk: false, withRememberScopes: true });
+
+    view = renderWithProviders(() => (
+      <AttentionCardView item={item} surface="inline" pending={true} onRespond={onRespond} />
+    ));
+    await flushUi();
+
+    const card = view.container.querySelector('section.sem-attention-card') as HTMLElement;
+    expect(card.classList.contains('is-danger')).toBe(false);
+
+    // Positive control for keyboard listener: Enter instant-approves low-risk non-truncated cards.
+    card.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    await flushUi();
+    expect(onRespond).toHaveBeenNthCalledWith(1, item, 'allow', { answer: undefined });
+
+    // Escape denies non-flat cards.
+    card.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    await flushUi();
+    expect(onRespond).toHaveBeenNthCalledWith(2, item, 'deny');
+
+    // Explicit Deny button click and session-scope button click.
+    const actionButtons = Array.from(
+      view.container.querySelectorAll('.inline-attention-actions button'),
+    ) as HTMLButtonElement[];
+    const denyBtn = actionButtons[0]!;
+    const sessionScopeBtn = actionButtons[1]!;
+    denyBtn.click();
+    sessionScopeBtn.click();
+    await flushUi();
+    expect(onRespond).toHaveBeenNthCalledWith(3, item, 'deny');
+    expect(onRespond).toHaveBeenNthCalledWith(4, item, 'allow', { rememberForSession: true });
+
+    // Permanent rule link triggers rememberForSession + rememberRule.
+    const permanentRuleBtn = view.container.querySelector('button.inline-attention-upgrade') as HTMLButtonElement;
+    expect(permanentRuleBtn).not.toBeNull();
+    permanentRuleBtn.click();
+    await flushUi();
+    expect(onRespond).toHaveBeenNthCalledWith(5, item, 'allow', {
+      rememberForSession: true,
+      rememberRule: true,
+    });
+  });
+
   it('locks truncated approval payloads until full arguments are loaded via host IPC', async () => {
     const onRespond = vi.fn();
     const item = makeShellApproval({ truncated: true });
@@ -138,10 +204,8 @@ describe('AttentionCardView', () => {
       id: 'att-input-1',
       version: 1,
       runId: 'run-2',
-      object: { kind: 'bot', id: 'bot-1' },
       kind: 'input',
       status: 'pending',
-      summary: 'Need release note summary',
       createdAt: Date.now(),
       details: {
         prompt: 'What headline should we use?',

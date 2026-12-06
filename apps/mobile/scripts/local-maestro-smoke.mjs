@@ -26,11 +26,38 @@ if (lint.status !== 0) {
   process.exit(lint.status ?? 1);
 }
 
-// Step 2: Check local maestro CLI presence.
+function detectBootedTargets() {
+  const targets = [];
+  if (process.platform === 'darwin') {
+    const sim = spawnSync('xcrun', ['simctl', 'list', 'devices', 'booted'], { encoding: 'utf8' });
+    if (!sim.error && sim.status === 0) {
+      const bootedIos = (sim.stdout || '')
+        .split('\n')
+        .map((line) => line.trim())
+        .filter((line) => line.includes('(Booted)'));
+      for (const line of bootedIos) targets.push(`iOS: ${line}`);
+    }
+  }
+  const adb = spawnSync('adb', ['devices'], { encoding: 'utf8' });
+  if (!adb.error && adb.status === 0) {
+    const bootedAndroid = (adb.stdout || '')
+      .split('\n')
+      .slice(1)
+      .map((line) => line.trim())
+      .filter((line) => /\bdevice$/.test(line));
+    for (const line of bootedAndroid) targets.push(`Android: ${line.split(/\s+/)[0]}`);
+  }
+  return targets;
+}
+
+// Step 2: Check local maestro CLI presence and booted simulator/emulator targets.
 const probe = spawnSync('maestro', ['--version'], { encoding: 'utf8' });
+const targets = detectBootedTargets();
 if (probe.error || probe.status !== 0) {
   if (dryRun) {
-    console.log('INFO: `maestro` CLI not installed locally (dry-run validation passed).');
+    console.log(
+      `INFO: \`maestro\` CLI not installed locally (dry-run validation passed; booted targets: ${targets.length}).`,
+    );
     process.exit(0);
   }
   console.error(
@@ -41,8 +68,18 @@ if (probe.error || probe.status !== 0) {
 }
 
 if (dryRun) {
-  console.log(`OK local Maestro ready (${(probe.stdout || '').trim()}).`);
+  console.log(
+    `OK local Maestro ready (${(probe.stdout || '').trim()}; booted targets: ${targets.length > 0 ? targets.join(', ') : 'none'}).`,
+  );
   process.exit(0);
+}
+
+if (targets.length === 0) {
+  console.error(
+    'ERROR: No booted iOS Simulator or Android Emulator detected.\n' +
+      'Boot a simulator (`open -a Simulator`) or start an Android AVD, then re-run `pnpm test:e2e:mobile:local`.',
+  );
+  process.exit(1);
 }
 
 const run = spawnSync('maestro', ['test', maestroDir], {

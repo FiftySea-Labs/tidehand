@@ -11,6 +11,8 @@ function makeBot(overrides: Partial<Bot> = {}): Bot {
     name: 'Reviewer',
     role: 'Code review assistant',
     permissionPolicy: 'workspace_auto',
+    archived: false,
+    updatedAt: Date.now(),
     ...overrides,
   };
 }
@@ -66,13 +68,20 @@ describe('PermissionPolicyPill and ContextGauge', () => {
   });
 
   it('blocks trusted policy upgrade over remote relay sessions and shows read-only toast', async () => {
+    const now = Date.now();
     view = renderWithProviders(() => <PermissionPolicyPill bot={makeBot()} sessionId="sess-1" />, {
       remoteHost: {
-        id: 'host-remote-1',
+        hostId: 'host-remote-1',
         alias: 'Office Mac',
-        status: 'connected',
-        transport: 'relay',
-      } as never,
+        hostName: 'Office Mac',
+        fingerprint: 'a9f4c2e8b10d',
+        relayUrl: 'https://relay.tidehand.app',
+        pairedAt: now - 60_000,
+        connectionState: { kind: 'online', route: 'relay', connectedAt: now - 10_000 },
+        route: 'relay',
+        subscriptionMode: 'full',
+        pendingAttentionCount: 0,
+      },
     });
     await flushUi();
 
@@ -97,6 +106,7 @@ describe('PermissionPolicyPill and ContextGauge', () => {
       windowTokens: 100_000,
       estimated: false,
       messageCount: 8,
+      compactedCount: 0,
       categories: {
         system: 8_000,
         memory: 4_000,

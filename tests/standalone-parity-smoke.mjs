@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { _electron as electron } from 'playwright';
+import { resolvePackagedAppExecutable } from './e2e/resolve-app.mjs';
 
 const app = resolvePackagedAppExecutable();
 const evidence = process.env.TIDEHAND_EVIDENCE ?? (await mkdtemp(join(tmpdir(), 'tidehand-standalone-parity-')));
@@ -87,7 +88,6 @@ await writeFile(
   fakePluginExe,
   `#!/usr/bin/env node
 import { createInterface } from 'node:readline';
-import { resolvePackagedAppExecutable } from './e2e/resolve-app.mjs';
 const lines = createInterface({ input: process.stdin });
 const send = m => process.stdout.write(JSON.stringify(m) + '\\n');
 lines.on('line', line => {

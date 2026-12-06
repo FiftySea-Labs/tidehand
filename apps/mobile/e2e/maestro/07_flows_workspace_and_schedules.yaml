@@ -18,3 +18,9 @@ appId: ${APP_ID:-app.tidehand.mobile}
     timeout: 8000
 - takeScreenshot:
     path: visual-flows-workspace-tools-menu
+- tapOn:
+    id: "flows.workspaceToolsMenu.backdrop"
+- extendedWaitUntil:
+    visible:
+      id: "flows.screen"
+    timeout: 5000

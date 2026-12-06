@@ -78,6 +78,10 @@ export function installMockBridge(options?: {
 }): MockBridgeController {
   ensureDomPolyfills();
   const previousBridge = window.tidehand;
+  const previousPrefs = localStorage.getItem('tidehand.preferences');
+  const previousLang = document.documentElement.lang;
+  const previousTheme = document.documentElement.dataset.theme;
+  const previousTitle = document.title;
   const language = options?.language ?? 'en';
   const calls: Array<{ action: string; input: Data | undefined }> = [];
   const listeners = new Set<Parameters<TideHandBridge['subscribe']>[0]>();
@@ -143,6 +147,18 @@ export function installMockBridge(options?: {
       } else {
         window.tidehand = previousBridge;
       }
+      if (previousPrefs === null) {
+        localStorage.removeItem('tidehand.preferences');
+      } else {
+        localStorage.setItem('tidehand.preferences', previousPrefs);
+      }
+      document.documentElement.lang = previousLang;
+      if (previousTheme === undefined) {
+        delete document.documentElement.dataset.theme;
+      } else {
+        document.documentElement.dataset.theme = previousTheme;
+      }
+      document.title = previousTitle;
     },
   };
 }
