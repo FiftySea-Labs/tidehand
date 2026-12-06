@@ -626,7 +626,7 @@ export function applyRpcResultFilter(
   input: Data,
   value: unknown,
 ): unknown {
-  const spec = RPC_RESULT_FILTERS[action];
+  const spec = Object.hasOwn(RPC_RESULT_FILTERS, action) ? RPC_RESULT_FILTERS[action] : undefined;
   if (!spec) return value;
   if (!spec.applyToOwner && isOwnerPolicy(policy)) return value;
   return spec.filter(ctx, policy, input, value);

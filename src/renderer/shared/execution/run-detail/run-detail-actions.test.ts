@@ -118,4 +118,31 @@ test('dispatchRunA2uiAction routes group runs, bot runs, and standalone flow run
     assert.equal(bRes.receipt.followUpRunId, 'run-next');
   }
   assert.deepEqual(calls, ['conversations.send']);
+
+  calls.length = 0;
+  const flowRun = {
+    id: 'r-flow',
+    request: {
+      trigger: 'manual',
+      executor: { kind: 'flow', id: 'f-1' },
+      target: {},
+    },
+  } as unknown as Run;
+  const fRes = await dispatchRunA2uiAction({
+    run: flowRun,
+    executorName: 'Release Flow',
+    act: {
+      name: 'ack',
+      surfaceId: 'surf-f',
+      sourceComponentId: 'btn-f',
+      timestamp: '2026-12-06T00:00:00Z',
+      context: { ok: true },
+    },
+    summary: 'Acknowledged',
+    blockId: 'blk-flow-1',
+    requestId: 'req-3',
+    invoke,
+  });
+  assert.deepEqual(fRes, { kind: 'recorded' });
+  assert.deepEqual(calls, ['mcpApps.recordA2uiAction']);
 });

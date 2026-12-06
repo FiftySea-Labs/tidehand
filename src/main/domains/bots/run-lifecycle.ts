@@ -528,7 +528,7 @@ export function createBotRunLifecycle(deps: BotRunLifecycleDeps) {
       store.remove('flow_no_update_stage', run.id);
     }
     if (hasGuardrailNotice) {
-      store.put<Run>('runs', {
+      run = store.put<Run>('runs', {
         ...run,
         result: {
           ...(run.result ?? {}),

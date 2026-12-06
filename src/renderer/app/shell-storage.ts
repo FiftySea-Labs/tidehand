@@ -28,7 +28,7 @@ export function writeStoredSidebarWidth(next: number | null, storage?: Pick<Stor
     const store = storage ?? (typeof window !== 'undefined' ? window.localStorage : undefined);
     if (!store) return;
     if (next === null) store.removeItem(SIDEBAR_WIDTH_STORAGE_KEY);
-    else store.setItem(SIDEBAR_WIDTH_STORAGE_KEY, String(next));
+    else store.setItem(SIDEBAR_WIDTH_STORAGE_KEY, String(clampSidebarWidth(next)));
   } catch {
     // Ignore storage quota / privacy mode errors.
   }
@@ -58,10 +58,11 @@ export function readPersistedAvatarSeenAt(
     const store = storage ?? (typeof window !== 'undefined' ? window.localStorage : undefined);
     const raw = store?.getItem(AVATAR_SEEN_STORAGE_KEY);
     if (!raw) return new Map();
-    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return new Map();
     const cutoff = nowMs - AVATAR_SEEN_TTL_MS;
     const map = new Map<string, number>();
-    for (const [k, v] of Object.entries(parsed)) {
+    for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
       if (typeof v === 'number' && Number.isFinite(v) && v >= cutoff) map.set(k, v);
     }
     return map;

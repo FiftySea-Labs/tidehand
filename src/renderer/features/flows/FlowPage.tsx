@@ -2,7 +2,7 @@ import { resolveEntityAvatarState, resolveFlowAvatar, type EntityAvatarConfig } 
 import { createEffect, createMemo, createSignal, Show } from 'solid-js';
 import { createKeyedEffect } from '../../ui/reactivity';
 import type { FlowStepExecutionState } from '../../../shared/flow-graph';
-import type { Data, Run } from '../../../shared/host';
+import type { Run } from '../../../shared/host';
 import {
   activeRunStatuses,
   createHostAction,
@@ -104,10 +104,6 @@ export function FlowPage(props: {
   const [handoffTarget, setHandoffTarget] = createSignal<Run>();
   const [inspectorMenuAnchor, setInspectorMenuAnchor] = createSignal<{ x: number; y: number }>();
   const [editing, setEditing] = createSignal(false);
-  const [importing, setImporting] = createSignal(false);
-  const [importText, setImportText] = createSignal('');
-  const [archiveConfirm, setArchiveConfirm] = createSignal(false);
-  const [archiveError, setArchiveError] = createSignal<unknown>();
   const [notice, setNotice] = createSignal<string>();
   const [retroExpanded, setRetroExpanded] = createSignal(false);
   const [graphSaveError, setGraphSaveError] = createSignal<unknown>();
@@ -298,26 +294,6 @@ export function FlowPage(props: {
       (res) => {
         focusRun(res.runId, false);
         showNotice(t('desktop.flows.runningStepSolo', { stepId }));
-      },
-    );
-  }
-
-  function submitImport() {
-    let parsed: Data;
-    try {
-      parsed = JSON.parse(importText()) as Data;
-    } catch {
-      showNotice(t('desktop.flows.invalidJsonFormat'));
-      return;
-    }
-    void quickAction.execute(
-      () => invoke<{ flow: Flow }>('flows.importFile', { payload: parsed }),
-      (res) => {
-        setImporting(false);
-        setImportText('');
-        refreshHostViews();
-        go(`flows/${res.flow.id}`);
-        showNotice(t('desktop.flows.importedFlowPausedByDefault'));
       },
     );
   }
@@ -784,12 +760,6 @@ export function FlowPage(props: {
         flow={props.flow}
         flowPath={flowPath()}
         surface={surface()}
-        quickActionPending={quickAction.pending()}
-        importing={importing()}
-        importText={importText()}
-        onImportTextChange={setImportText}
-        onCloseImport={() => setImporting(false)}
-        onSubmitImport={submitImport}
         starting={starting()}
         startStepOptions={startStepOptions()}
         initialShowOverride={startWithModelOverride()}
@@ -808,10 +778,6 @@ export function FlowPage(props: {
         onCloseHandoff={() => setHandoffTarget(undefined)}
         editing={editing()}
         onCloseEdit={() => setEditing(false)}
-        archiveConfirm={archiveConfirm()}
-        archiveError={archiveError()}
-        onSetArchiveError={setArchiveError}
-        onCloseArchiveConfirm={() => setArchiveConfirm(false)}
       />
     </>
   );

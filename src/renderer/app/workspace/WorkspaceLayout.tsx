@@ -249,7 +249,7 @@ export function WorkspaceLayout(
                   </div>
                 }
               >
-                {props.inspectorLeading}
+                {(leading) => leading()}
               </Show>
             </div>
             <div class="inspector-header-actions">

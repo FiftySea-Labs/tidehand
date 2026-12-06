@@ -66,11 +66,17 @@ export function LocalCapabilitiesSettings() {
   const [copiedId, setCopiedId] = createSignal('');
 
   function refreshScope(scope: LocalCapabilityScope, broadcastHostViews = false) {
+    if (broadcastHostViews) {
+      refreshHostViews();
+      return;
+    }
     if (scope === 'search') webSearch.refresh();
     else if (scope === 'browser') browser.refresh();
     else if (scope === 'localApi') localApi.refresh();
-    else if (scope === 'computer') computer.refresh();
-    if (broadcastHostViews) refreshHostViews();
+    else if (scope === 'computer') {
+      computer.refresh();
+      cuaRuntimeInventory.refresh();
+    }
   }
 
   async function runBusy(
@@ -970,8 +976,7 @@ export function LocalCapabilitiesSettings() {
           <BrowserProfileModal
             profile={target === 'new' ? undefined : target}
             onSaved={() => {
-              refreshHostViews();
-              browser.refresh();
+              refreshScope('browser', true);
             }}
             onClose={() => setProfileModalTarget(undefined)}
           />
@@ -984,8 +989,7 @@ export function LocalCapabilitiesSettings() {
             profileKey={target.profileKey}
             profileName={target.profileName}
             onImported={() => {
-              refreshHostViews();
-              browser.refresh();
+              refreshScope('browser');
             }}
             onClose={() => setCookieImportTarget(undefined)}
           />
@@ -996,8 +1000,7 @@ export function LocalCapabilitiesSettings() {
         <CreateLocalTokenModal
           baseUrl={localApi.data()?.baseUrl}
           onCreated={() => {
-            refreshHostViews();
-            localApi.refresh();
+            refreshScope('localApi');
           }}
           onClose={() => setTokenModalOpen(false)}
         />

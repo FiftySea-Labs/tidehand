@@ -1,6 +1,7 @@
 import { HostError, type Data, type Item, type Run, type Store } from '../../../shared/host';
 import { isDefaultBotWorkspace, rollbackCreatedBotWorkspace } from '../bot-workspace';
 import { terminal, text, version } from '../common';
+import { SCHEDULE_DIGESTS_TABLE } from './schedule-digests';
 import type { Bot, Message, Session } from './types';
 
 export interface BotDeletionDeps {
@@ -29,6 +30,7 @@ const BOT_OWNED_TABLES = [
   'proactive_feedback_stats',
   'bot_event_waits',
   'workspace_watchers',
+  SCHEDULE_DIGESTS_TABLE,
 ] as const;
 
 const BOT_KEYED_TABLES = [

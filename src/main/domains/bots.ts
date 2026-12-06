@@ -895,7 +895,11 @@ export function createBots(
           readByPrincipal,
         });
       }),
-    'conversations.archive': (input) => changeSession(input, () => ({ archived: true, pinned: false })),
+    'conversations.archive': (input) => {
+      const updated = changeSession(input, () => ({ archived: true, pinned: false }));
+      autoCompactor.resetSessionFailures(updated.id);
+      return updated;
+    },
     'conversations.restore': (input) =>
       changeSession(input, (row) => {
         active(row.botId);
@@ -972,6 +976,7 @@ export function createBots(
         const bot = get(botId);
         store.put<Bot>('bots', { ...bot, historyEpoch: bot.historyEpoch + 1 });
         store.remove('bot_sessions', row.id);
+        autoCompactor.resetSessionFailures(row.id);
         return { sessionId: row.id };
       }),
     'conversations.setPlanMode': (input) =>
@@ -1072,7 +1077,11 @@ export function createBots(
       const botId = text(input.botId, 'botId', 200);
       const bot = get(botId);
       const sessionId = optionalText(input.sessionId, 'sessionId', 200);
-      const messages = sessionId ? (getSession(botId, sessionId), sessionMessages(botId, sessionId)) : [];
+      let messages: Message[] = [];
+      if (sessionId) {
+        getSession(botId, sessionId);
+        messages = sessionMessages(botId, sessionId);
+      }
       const remembered = memory(botId);
       return inspectSessionContext(store, {
         botId,

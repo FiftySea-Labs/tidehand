@@ -16,6 +16,7 @@ import type { AttachmentMeta, Bot, ConversationMessage, TurnChangeSetSummary } f
 export interface BotPageModalsProps {
   bot: Bot;
   sessionId?: string;
+  resolvedSessionId?: string;
   allBots: Bot[];
   botGroups: BotGroup[];
   stagedAttachments: AttachmentMeta[];
@@ -98,7 +99,7 @@ export function BotPageModals(props: BotPageModalsProps) {
             bots={props.allBots}
             botGroups={props.botGroups}
             sourceBotId={props.bot.id}
-            sourceSessionId={props.sessionId}
+            sourceSessionId={props.resolvedSessionId}
             onCancel={props.onCloseInvite}
             onCreated={(gc) => {
               props.onCloseInvite();

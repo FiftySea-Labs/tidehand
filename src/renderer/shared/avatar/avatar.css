@@ -530,20 +530,6 @@
   }
 }
 
-/* Unified 8-tone swatches in editors */
-.tone-swatch-cobalt {
-  background: var(--tone-cobalt-swatch);
-}
-.tone-swatch-violet {
-  background: var(--tone-violet-swatch);
-}
-.tone-swatch-teal {
-  background: var(--tone-teal-swatch);
-}
-.tone-swatch-rose {
-  background: var(--tone-rose-swatch);
-}
-
 /* Unified Avatar Picker (Editor inline + Inspector popover) */
 .avatar-popover-anchor {
   position: relative;

@@ -1,5 +1,7 @@
-import { HostError, type Data, type Item, type Store } from '../../../shared/host';
+import { HostError, type Data, type Item } from '../../../shared/host';
 import { getBotGrantMode, getFlowGrantMode, isOwnerPolicy } from '../acl';
+import { defaultReadUsageFromStore } from '../acl/store';
+import { localDayKey } from '../acl/types';
 import type { GatewayNativeActionHandler } from './types';
 
 const handleInboxAction: GatewayNativeActionHandler = async (ctx, input, device, policy, action) => {
@@ -176,37 +178,13 @@ export const TRANSFERS_AND_SCOPED_HANDLERS: Readonly<Record<string, GatewayNativ
 
   'usage.quotas': async (ctx, input, _device, policy) => {
     if (!isOwnerPolicy(policy)) {
-      const ts = ctx.now();
-      const date = new Date(ts);
-      const localDay = `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
+      const localDay = localDayKey(ctx.now());
       const monthPrefix = localDay.slice(0, 7);
-      let dailyTokensUsed = 0;
-      let monthlyUsdSpent = 0;
-      if (ctx.readPrincipalUsage) {
-        const snap = ctx.readPrincipalUsage(policy.id, localDay, monthPrefix);
-        dailyTokensUsed = snap.dailyTokens;
-        monthlyUsdSpent = snap.monthlyUsd;
-      } else {
-        const db = (ctx.store as Store & { db?: import('node:sqlite').DatabaseSync }).db;
-        if (db) {
-          try {
-            const dayRow = db
-              .prepare(
-                'SELECT COALESCE(SUM(total_tokens), 0) AS total FROM usage_ledger WHERE principal_id = ? AND local_day = ?',
-              )
-              .get(policy.id, localDay) as { total?: number } | undefined;
-            const monthRow = db
-              .prepare(
-                "SELECT COALESCE(SUM(cost_usd), 0) AS total FROM usage_ledger WHERE principal_id = ? AND local_day LIKE ? AND cost_kind = 'actual_estimate'",
-              )
-              .get(policy.id, `${monthPrefix}%`) as { total?: number } | undefined;
-            dailyTokensUsed = Number(dayRow?.total ?? 0);
-            monthlyUsdSpent = Number(monthRow?.total ?? 0);
-          } catch {
-            // Ignore if ledger table is unavailable in minimal unit tests.
-          }
-        }
-      }
+      const snap = ctx.readPrincipalUsage
+        ? ctx.readPrincipalUsage(policy.id, localDay, monthPrefix)
+        : defaultReadUsageFromStore(ctx.store, policy.id, localDay, monthPrefix);
+      const dailyTokensUsed = snap.dailyTokens;
+      const monthlyUsdSpent = snap.monthlyUsd;
       return {
         ok: true,
         value: {

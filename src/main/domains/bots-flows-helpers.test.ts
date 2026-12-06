@@ -90,15 +90,31 @@ test('bots/auto-compaction serializes concurrent in-flight compactions per sessi
 
   const second = compactor.trackManualCompaction('sess-1', async () => {
     events.push('second:start');
+    await Promise.resolve();
+    events.push('second:end');
     return 'ok-2';
+  });
+
+  const third = compactor.trackManualCompaction('sess-1', async () => {
+    events.push('third:start');
+    events.push('third:end');
+    return 'ok-3';
   });
 
   releaseFirst();
   assert.equal(await first, 'ok-1');
-  assert.equal(await waiter, true);
   assert.equal(await second, 'ok-2');
-  assert.deepEqual(events.slice(0, 2), ['first:start', 'first:end']);
-  assert.ok(events.indexOf('first:end') < events.indexOf('second:start'));
+  assert.equal(await third, 'ok-3');
+  assert.equal(await waiter, true);
+  assert.deepEqual(events, [
+    'first:start',
+    'first:end',
+    'second:start',
+    'second:end',
+    'third:start',
+    'third:end',
+    'waited:true',
+  ]);
   assert.equal(await compactor.awaitInFlight('sess-1'), false);
 });
 

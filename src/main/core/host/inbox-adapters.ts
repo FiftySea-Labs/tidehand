@@ -24,7 +24,7 @@ export interface HostInboxAdapterDeps {
   store: Store;
   domains: Domains;
   remoteAcl: RemoteAclStore;
-  getRemoteService: () => ReturnType<typeof createRemoteService>;
+  getRemoteService: () => ReturnType<typeof createRemoteService> | undefined;
   invokeAction: (
     action: string,
     input: Data,
@@ -86,15 +86,15 @@ export function createHostInboxAdapters(deps: HostInboxAdapterDeps): InboxRuntim
 
     getPendingPairings: (): PendingPairingSnapshot[] => {
       try {
-        const pending = getRemoteService().listPendingPairings?.();
+        const pending = getRemoteService()?.listPendingPairings?.();
         return Array.isArray(pending) ? (pending as PendingPairingSnapshot[]) : [];
       } catch {
         return [];
       }
     },
 
-    authorize: {
-      canReadItem(principalId, item) {
+    authorize: (() => {
+      const canReadItem: NonNullable<InboxRuntimeAdapters['authorize']>['canReadItem'] = (principalId, item) => {
         if (principalId === OWNER_PRINCIPAL_ID) return true;
         const policy = remoteAcl.resolvePolicy(principalId);
         if (isOwnerPolicy(policy)) return true;
@@ -131,69 +131,73 @@ export function createHostInboxAdapters(deps: HostInboxAdapterDeps): InboxRuntim
           return true;
         }
         return false;
-      },
+      };
 
-      canActOnItem(principalId, action, item) {
-        if (principalId === OWNER_PRINCIPAL_ID) return true;
-        const policy = remoteAcl.resolvePolicy(principalId);
-        if (isOwnerPolicy(policy)) return true;
-        if (!this.canReadItem(principalId, item)) return false;
-        if (action === 'apply_memory' || action === 'reject_memory') return false;
-        if (action === 'dismiss') return true;
-        if (action === 'retry_run') {
-          if (item.kind === 'failed_flow_run') {
-            return getFlowGrantMode(policy, item.entity.id) === 'run';
+      return {
+        canReadItem,
+
+        canActOnItem(principalId, action, item) {
+          if (principalId === OWNER_PRINCIPAL_ID) return true;
+          const policy = remoteAcl.resolvePolicy(principalId);
+          if (isOwnerPolicy(policy)) return true;
+          if (!canReadItem(principalId, item)) return false;
+          if (action === 'apply_memory' || action === 'reject_memory') return false;
+          if (action === 'dismiss') return true;
+          if (action === 'retry_run') {
+            if (item.kind === 'failed_flow_run') {
+              return getFlowGrantMode(policy, item.entity.id) === 'run';
+            }
+            if (item.kind === 'failed_bot_turn') {
+              const mode = getBotGrantMode(policy, item.entity.id);
+              if (!isBotWritable(mode)) return false;
+              const sess = item.entity.sessionId
+                ? store.get<Item & { ownerPrincipalId?: string; visibility?: 'private' | 'shared' }>(
+                    'bot_sessions',
+                    item.entity.sessionId,
+                  )
+                : undefined;
+              return Boolean(sess && canWriteSession(policy, mode, sess));
+            }
+            return false;
           }
-          if (item.kind === 'failed_bot_turn') {
+          if (action === 'close_follow_up' || action === 'dismiss_proactive') {
             const mode = getBotGrantMode(policy, item.entity.id);
             if (!isBotWritable(mode)) return false;
-            const sess = item.entity.sessionId
-              ? store.get<Item & { ownerPrincipalId?: string; visibility?: 'private' | 'shared' }>(
-                  'bot_sessions',
-                  item.entity.sessionId,
-                )
-              : undefined;
-            return Boolean(sess && canWriteSession(policy, mode, sess));
+            if (item.entity.sessionId) {
+              const sess = store.get<Item & { ownerPrincipalId?: string; visibility?: 'private' | 'shared' }>(
+                'bot_sessions',
+                item.entity.sessionId,
+              );
+              return Boolean(sess && canWriteSession(policy, mode, sess));
+            }
+            return true;
           }
           return false;
-        }
-        if (action === 'close_follow_up' || action === 'dismiss_proactive') {
-          const mode = getBotGrantMode(policy, item.entity.id);
-          if (!isBotWritable(mode)) return false;
-          if (item.entity.sessionId) {
-            const sess = store.get<Item & { ownerPrincipalId?: string; visibility?: 'private' | 'shared' }>(
-              'bot_sessions',
-              item.entity.sessionId,
-            );
-            return Boolean(sess && canWriteSession(policy, mode, sess));
-          }
-          return true;
-        }
-        return false;
-      },
+        },
 
-      canAccessUnreadSession(principalId, entityKind, entityId, sessionId) {
-        if (principalId === OWNER_PRINCIPAL_ID) return true;
-        const policy = remoteAcl.resolvePolicy(principalId);
-        if (isOwnerPolicy(policy)) return true;
-        if (entityKind === 'bot') {
-          const mode = getBotGrantMode(policy, entityId);
-          if (!isBotReadable(mode)) return false;
+        canAccessUnreadSession(principalId, entityKind, entityId, sessionId) {
+          if (principalId === OWNER_PRINCIPAL_ID) return true;
+          const policy = remoteAcl.resolvePolicy(principalId);
+          if (isOwnerPolicy(policy)) return true;
+          if (entityKind === 'bot') {
+            const mode = getBotGrantMode(policy, entityId);
+            if (!isBotReadable(mode)) return false;
+            const sess = store.get<
+              Item & { botId?: string; ownerPrincipalId?: string; visibility?: 'private' | 'shared' }
+            >('bot_sessions', sessionId);
+            return Boolean(sess && sess.botId === entityId && canAccessSession(policy, mode, sess));
+          }
+          const mode = getGroupGrantMode(policy, entityId);
+          if (!isGroupReadable(mode)) return false;
+          const gc = store.get<Item & { memberBotIds?: string[] }>('group_chats', entityId);
+          if (gc && filterAuthorizedGroupMembers(policy, gc.memberBotIds ?? [], false).length === 0) return false;
           const sess = store.get<
-            Item & { botId?: string; ownerPrincipalId?: string; visibility?: 'private' | 'shared' }
-          >('bot_sessions', sessionId);
-          return Boolean(sess && sess.botId === entityId && canAccessSession(policy, mode, sess));
-        }
-        const mode = getGroupGrantMode(policy, entityId);
-        if (!isGroupReadable(mode)) return false;
-        const gc = store.get<Item & { memberBotIds?: string[] }>('group_chats', entityId);
-        if (gc && filterAuthorizedGroupMembers(policy, gc.memberBotIds ?? [], false).length === 0) return false;
-        const sess = store.get<
-          Item & { groupChatId?: string; ownerPrincipalId?: string; visibility?: 'private' | 'shared' }
-        >('group_sessions', sessionId);
-        return Boolean(sess && sess.groupChatId === entityId && canAccessGroupSession(policy, mode, sess));
-      },
-    },
+            Item & { groupChatId?: string; ownerPrincipalId?: string; visibility?: 'private' | 'shared' }
+          >('group_sessions', sessionId);
+          return Boolean(sess && sess.groupChatId === entityId && canAccessGroupSession(policy, mode, sess));
+        },
+      };
+    })(),
 
     invokeAction: async (action, input) => {
       const res = await invokeAction(action, input);

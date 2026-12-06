@@ -229,12 +229,18 @@ export function isWizardRuntimeKind(value: unknown): value is WizardRuntimeKind 
   return typeof value === 'string' && (WIZARD_RUNTIME_KINDS as readonly string[]).includes(value);
 }
 
+function lookupRuntimeDescriptor(kind: unknown): RuntimeDescriptor | undefined {
+  return isModelRuntimeKind(kind) ? RUNTIME_DESCRIPTORS[kind] : undefined;
+}
+
 export function getRuntimeDescriptor(kind: ModelRuntimeKind): RuntimeDescriptor {
   return RUNTIME_DESCRIPTORS[kind];
 }
 
 export function getPresetOnboardingDescriptor(presetId?: string): PresetOnboardingDescriptor | undefined {
-  return presetId ? PRESET_ONBOARDING_DESCRIPTORS[presetId] : undefined;
+  return presetId && Object.hasOwn(PRESET_ONBOARDING_DESCRIPTORS, presetId)
+    ? PRESET_ONBOARDING_DESCRIPTORS[presetId]
+    : undefined;
 }
 
 export function isOfficialPresetId(presetId?: string): boolean {
@@ -255,9 +261,11 @@ export function isSubscriptionConnection(connection: {
   subscription?: boolean;
 }): boolean {
   if (connection.subscription === true) return true;
-  const descriptor = RUNTIME_DESCRIPTORS[connection.kind];
-  if (descriptor.subscriptionAuthModes === 'always') return true;
-  if (connection.authMode && descriptor.subscriptionAuthModes.includes(connection.authMode)) return true;
+  const descriptor = lookupRuntimeDescriptor(connection.kind);
+  if (descriptor) {
+    if (descriptor.subscriptionAuthModes === 'always') return true;
+    if (connection.authMode && descriptor.subscriptionAuthModes.includes(connection.authMode)) return true;
+  }
   if (connection.authMode === 'oauth') return true;
   if (connection.authMode === 'subscription' && connection.presetId && providerOAuthDescriptor(connection.presetId)) {
     return true;
@@ -277,16 +285,16 @@ export function classifyConnectionBilling(
 ): BillingKind {
   if (!connection) return 'unknown';
   if (isLocal) return 'local';
-  const descriptor = RUNTIME_DESCRIPTORS[connection.kind];
-  if (descriptor.billingPolicy === 'always_subscription') return 'subscription';
+  const descriptor = lookupRuntimeDescriptor(connection.kind);
+  if (descriptor?.billingPolicy === 'always_subscription') return 'subscription';
   if (connection.authMode === 'subscription' || connection.authMode === 'oauth') return 'subscription';
   if (
-    descriptor.billingPolicy === 'local_or_secretless_subscription' &&
+    descriptor?.billingPolicy === 'local_or_secretless_subscription' &&
     (connection.authMode === 'local' || !connection.secretId)
   ) {
     return 'subscription';
   }
-  if (connection.authMode === 'api-key' || descriptor.billingPolicy === 'always_api' || connection.secretId) {
+  if (connection.authMode === 'api-key' || descriptor?.billingPolicy === 'always_api' || connection.secretId) {
     return 'api';
   }
   return 'unknown';
@@ -298,11 +306,11 @@ export function computeDefaultConnectionRank(connection: {
   accountFingerprint?: string;
   presetId?: string;
 }): number {
-  const descriptor = RUNTIME_DESCRIPTORS[connection.kind];
-  if (connection.authMode === 'free' && descriptor.freeTierFallbackRank !== undefined) {
+  const descriptor = lookupRuntimeDescriptor(connection.kind);
+  if (connection.authMode === 'free' && descriptor?.freeTierFallbackRank !== undefined) {
     return descriptor.freeTierFallbackRank;
   }
-  if (connection.accountFingerprint && descriptor.authenticatedDefaultRank !== undefined) {
+  if (connection.accountFingerprint && descriptor?.authenticatedDefaultRank !== undefined) {
     return descriptor.authenticatedDefaultRank;
   }
   const presetRank = getPresetOnboardingDescriptor(connection.presetId)?.defaultPriorityRank;
@@ -311,15 +319,15 @@ export function computeDefaultConnectionRank(connection: {
 }
 
 export function findRecommendedModelId(kind: ModelRuntimeKind): string | undefined {
-  return RUNTIME_DESCRIPTORS[kind].recommendedModelId;
+  return lookupRuntimeDescriptor(kind)?.recommendedModelId;
 }
 
 export function resolveConnectionProviderKey(connection: { kind: ModelRuntimeKind; presetId?: string }): string {
-  return connection.presetId ?? RUNTIME_DESCRIPTORS[connection.kind].defaultProviderKey;
+  return connection.presetId ?? lookupRuntimeDescriptor(connection.kind)?.defaultProviderKey ?? connection.kind;
 }
 
 export function supportsAccountFingerprintDedupe(kind: ModelRuntimeKind): boolean {
-  return RUNTIME_DESCRIPTORS[kind].supportsAccountFingerprintDedupe;
+  return lookupRuntimeDescriptor(kind)?.supportsAccountFingerprintDedupe ?? false;
 }
 
 export function supportsQuotaByDescriptor(connection: {
@@ -329,7 +337,8 @@ export function supportsQuotaByDescriptor(connection: {
   secretId?: string;
   baseUrl?: string;
 }): boolean {
-  const descriptor = RUNTIME_DESCRIPTORS[connection.kind];
+  const descriptor = lookupRuntimeDescriptor(connection.kind);
+  if (!descriptor) return false;
   switch (descriptor.quotaPolicy) {
     case 'always':
       return true;
@@ -347,7 +356,7 @@ export function canRenewSubscriptionConnection(connection: {
   kind: ModelRuntimeKind;
   authMode?: ConnectionAuthMode;
 }): boolean {
-  const spec = RUNTIME_DESCRIPTORS[connection.kind].renewSignIn;
+  const spec = lookupRuntimeDescriptor(connection.kind)?.renewSignIn;
   if (!spec) return false;
   if (spec.authModes && (!connection.authMode || !spec.authModes.includes(connection.authMode))) {
     return false;

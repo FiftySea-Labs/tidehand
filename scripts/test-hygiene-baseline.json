@@ -10,7 +10,7 @@
       "realWaits": 0
     },
     "apps/mobile/src/mobile-capability-system-skills.test.ts": {
-      "sourceReads": 8,
+      "sourceReads": 7,
       "realWaits": 0
     },
     "apps/mobile/src/mobile-conversation-nav.test.ts": {
@@ -190,7 +190,7 @@
       "realWaits": 0
     },
     "tests/reduced-motion-contract.test.ts": {
-      "sourceReads": 4,
+      "sourceReads": 3,
       "realWaits": 0
     },
     "tests/release-automation.test.ts": {
@@ -210,11 +210,11 @@
       "realWaits": 0
     },
     "tests/session-popover.test.ts": {
-      "sourceReads": 2,
+      "sourceReads": 1,
       "realWaits": 0
     },
     "tests/shell-drag-layout.test.ts": {
-      "sourceReads": 4,
+      "sourceReads": 3,
       "realWaits": 0
     },
     "tests/sidebar-animation-stability.test.ts": {
@@ -230,7 +230,7 @@
       "realWaits": 0
     },
     "tests/stability-governance-batch2.test.ts": {
-      "sourceReads": 8,
+      "sourceReads": 7,
       "realWaits": 0
     }
   },

@@ -36,7 +36,7 @@
     "sync:assets": "node scripts/sync-design-assets.mjs",
     "check:assets": "node scripts/sync-design-assets.mjs --check && node scripts/check-image-assets.mjs",
     "logs:tail": "node scripts/tail-logs.mjs",
-    "test": "node --import tsx --test 'tests/**/*.test.ts' 'src/main/**/*.test.ts' 'packages/*/src/**/*.test.ts'",
+    "test": "node --import tsx --test 'tests/**/*.test.ts' 'src/main/**/*.test.ts' 'src/renderer/**/*.test.ts' 'packages/*/src/**/*.test.ts'",
     "test:ui": "vitest run --config vitest.renderer.config.mts",
     "test:ui:audit": "node tests/ui-audit/ui-audit.mjs",
     "test:e2e:desktop": "node tests/e2e/desktop-golden-paths.e2e.mjs",
