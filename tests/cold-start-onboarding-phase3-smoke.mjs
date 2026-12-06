@@ -1,13 +1,12 @@
 import assert from 'node:assert/strict';
 import { mkdir, mkdtemp } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { join } from 'node:path';
 import { _electron as electron } from 'playwright';
+import { resolvePackagedAppExecutable } from './e2e/resolve-app.mjs';
 
 const useDevElectron = process.env.TIDEHAND_APP_EXECUTABLE === 'dev';
-const executable = useDevElectron
-  ? undefined
-  : resolve(process.env.TIDEHAND_APP_EXECUTABLE ?? 'out/TideHand-darwin-arm64/TideHand.app/Contents/MacOS/TideHand');
+const executable = useDevElectron ? undefined : resolvePackagedAppExecutable();
 const evidence =
   process.env.TIDEHAND_EVIDENCE ?? (await mkdtemp(join(tmpdir(), 'tidehand-onboarding-phase3-evidence-')));
 const profile = await mkdtemp(join(tmpdir(), 'tidehand-onboarding-phase3-profile-'));

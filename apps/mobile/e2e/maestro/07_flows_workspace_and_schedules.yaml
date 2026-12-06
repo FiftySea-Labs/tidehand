@@ -1,0 +1,20 @@
+appId: ${APP_ID:-app.tidehand.mobile}
+---
+- tapOn:
+    id: "tab.flows"
+- extendedWaitUntil:
+    visible:
+      id: "flows.screen"
+    timeout: 10000
+- assertVisible:
+    id: "flows.headerCreateButton"
+- assertVisible:
+    id: "flows.headerWorkspaceButton"
+- tapOn:
+    id: "flows.headerWorkspaceButton"
+- extendedWaitUntil:
+    visible:
+      id: "flows.workspaceToolsMenu"
+    timeout: 8000
+- takeScreenshot:
+    path: visual-flows-workspace-tools-menu

@@ -1,0 +1,142 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { ChatTurnErrorCard } from '../../src/renderer/shared/execution/ChatTurnErrorCard';
+import type { Run } from '../../src/shared/host';
+import { flushUi, renderWithProviders, type RenderedView } from './render-helper';
+
+function makeFailedRun(overrides: Partial<Run> = {}): Run {
+  return {
+    id: 'run-err-1',
+    version: 1,
+    object: { kind: 'bot', id: 'bot-1' },
+    status: 'failed',
+    createdAt: Date.now(),
+    updatedAt: Date.now(),
+    request: {
+      trigger: 'bot_message',
+      prompt: 'Check workspace status',
+      sessionId: 'sess-1',
+    },
+    error: 'MODEL_AUTH_FAILED',
+    errorDetail: {
+      errRef: 'ERR-401-AUTH',
+      protocolMessage: 'Invalid API key provided',
+      stderrTail: ['HTTP 401 Unauthorized'],
+    },
+    actualModel: {
+      connectionId: 'conn-1',
+      connectionName: 'OpenAI',
+      modelId: 'gpt-5',
+      harness: 'direct',
+    },
+    timing: {
+      durationMs: 420,
+    },
+    ...overrides,
+  };
+}
+
+describe('ChatTurnErrorCard', () => {
+  let view: RenderedView | undefined;
+
+  afterEach(() => {
+    view?.unmount();
+    view = undefined;
+  });
+
+  it('renders model settings CTA for model config errors and wires retry/edit/dismiss callbacks', async () => {
+    const onRetry = vi.fn();
+    const onEditAndResend = vi.fn();
+    const onDismiss = vi.fn();
+
+    view = renderWithProviders(() => (
+      <ChatTurnErrorCard
+        run={makeFailedRun()}
+        onRetry={onRetry}
+        onEditAndResend={onEditAndResend}
+        onDismiss={onDismiss}
+      />
+    ));
+    await flushUi();
+
+    const alert = view.container.querySelector('[role="alert"]');
+    expect(alert).not.toBeNull();
+
+    const modelSettingsLink = view.container.querySelector('a.chat-error-btn.is-primary') as HTMLAnchorElement | null;
+    expect(modelSettingsLink).not.toBeNull();
+    expect(modelSettingsLink?.getAttribute('href')).toContain('settings/models');
+
+    const buttons = Array.from(view.container.querySelectorAll('button'));
+    const retryBtn = buttons.find((btn) => btn.textContent?.includes('Retry'));
+    const editBtn = buttons.find((btn) => btn.textContent?.includes('Edit'));
+    const dismissBtn = view.container.querySelector('button.chat-error-dismiss') as HTMLButtonElement | null;
+
+    expect(retryBtn).toBeDefined();
+    expect(editBtn).toBeDefined();
+    expect(dismissBtn).not.toBeNull();
+
+    retryBtn?.click();
+    editBtn?.click();
+    dismissBtn?.click();
+
+    expect(onRetry).toHaveBeenCalledTimes(1);
+    expect(onEditAndResend).toHaveBeenCalledTimes(1);
+    expect(onDismiss).toHaveBeenCalledTimes(1);
+  });
+
+  it('toggles technical details disclosure and copies diagnostic summary to clipboard', async () => {
+    const writeText = vi.fn(async () => {});
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText },
+    });
+
+    view = renderWithProviders(() => <ChatTurnErrorCard run={makeFailedRun()} />);
+    await flushUi();
+
+    const toggleBtn = view.container.querySelector('button.chat-error-disclosure-btn') as HTMLButtonElement;
+    const collapse = view.container.querySelector('.chat-error-tech-collapse') as HTMLElement;
+
+    expect(toggleBtn.getAttribute('aria-expanded')).toBe('false');
+    expect(collapse.classList.contains('is-open')).toBe(false);
+
+    toggleBtn.click();
+    await flushUi();
+
+    expect(toggleBtn.getAttribute('aria-expanded')).toBe('true');
+    expect(collapse.classList.contains('is-open')).toBe(true);
+    expect(view.container.textContent).toContain('OpenAI · gpt-5');
+    expect(view.container.textContent).toContain('ERR-401-AUTH');
+    expect(view.container.textContent).toContain('HTTP 401 Unauthorized');
+
+    const copyBtn = view.container.querySelector('button.chat-error-copy-btn') as HTMLButtonElement;
+    copyBtn.click();
+    await flushUi();
+
+    expect(writeText).toHaveBeenCalledTimes(1);
+    expect(String(writeText.mock.calls[0]?.[0] ?? '')).toContain('MODEL_AUTH_FAILED');
+  });
+
+  it('hides retry button for remote-restricted errors and supports zh-CN localization', async () => {
+    const onRetry = vi.fn();
+    view = renderWithProviders(
+      () => (
+        <ChatTurnErrorCard
+          run={makeFailedRun({
+            status: 'interrupted',
+            error: 'REMOTE_HOST_ACTION_LOCAL_ONLY',
+          })}
+          onRetry={onRetry}
+        />
+      ),
+      { language: 'zh-CN' },
+    );
+    await flushUi();
+
+    expect(document.documentElement.lang).toBe('zh-CN');
+    expect(document.title).toBe('搭把手');
+    const retryButtons = Array.from(view.container.querySelectorAll('button.chat-error-btn')).filter((btn) =>
+      btn.textContent?.includes('重试'),
+    );
+    expect(retryButtons).toHaveLength(0);
+  });
+});

@@ -4,10 +4,9 @@ import { access, mkdtemp, mkdir, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { _electron as electron } from 'playwright';
+import { resolvePackagedAppExecutable } from './e2e/resolve-app.mjs';
 
-const app = resolve(
-  process.env.TIDEHAND_APP_EXECUTABLE ?? 'out/TideHand-darwin-arm64/TideHand.app/Contents/MacOS/TideHand',
-);
+const app = resolvePackagedAppExecutable();
 const evidence = process.env.TIDEHAND_EVIDENCE ?? (await mkdtemp(join(tmpdir(), 'tidehand-provider-evidence-')));
 const profile = await mkdtemp(join(tmpdir(), 'tidehand-provider-profile-'));
 const localCodex = await mkdtemp(join(tmpdir(), 'tidehand-provider-codex-'));

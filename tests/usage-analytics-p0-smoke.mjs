@@ -6,10 +6,9 @@ import { _electron as electron } from 'playwright';
 import { openWorkspace } from '../src/main/storage/sqlite.ts';
 import { TABLE, writeQuota } from '../src/main/models/routes.ts';
 import { localDayKey } from '../src/main/usage/ledger.ts';
+import { resolvePackagedAppExecutable } from './e2e/resolve-app.mjs';
 
-const executablePath = resolve(
-  process.env.TIDEHAND_APP_EXECUTABLE ?? 'out/TideHand-darwin-arm64/TideHand.app/Contents/MacOS/TideHand',
-);
+const executablePath = resolvePackagedAppExecutable();
 const evidenceDir = resolve(process.env.TIDEHAND_EVIDENCE ?? 'out/acceptance/usage-analytics-p0');
 mkdirSync(evidenceDir, { recursive: true });
 

@@ -187,6 +187,9 @@ jobs:
       - name: Test hygiene & ratchet guard
         run: pnpm check:test-hygiene
 
+      - name: E2E script anti-rot guard
+        run: pnpm check:e2e
+
   test-desktop:
     name: Desktop & packages tests + build
     needs: detect
@@ -215,6 +218,9 @@ jobs:
 
       - name: Run desktop & workspace unit tests
         run: pnpm test
+
+      - name: Run SolidJS renderer UI component tests
+        run: pnpm test:ui
 
       - name: Build desktop bundle
         run: pnpm build:desktop

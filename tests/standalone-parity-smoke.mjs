@@ -6,9 +6,7 @@ import { join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { _electron as electron } from 'playwright';
 
-const app = resolve(
-  process.env.TIDEHAND_APP_EXECUTABLE ?? 'out/TideHand-darwin-arm64/TideHand.app/Contents/MacOS/TideHand',
-);
+const app = resolvePackagedAppExecutable();
 const evidence = process.env.TIDEHAND_EVIDENCE ?? (await mkdtemp(join(tmpdir(), 'tidehand-standalone-parity-')));
 const profile = await mkdtemp(join(tmpdir(), 'tidehand-standalone-profile-'));
 const fakeHome = await mkdtemp(join(tmpdir(), 'tidehand-standalone-home-'));
@@ -89,6 +87,7 @@ await writeFile(
   fakePluginExe,
   `#!/usr/bin/env node
 import { createInterface } from 'node:readline';
+import { resolvePackagedAppExecutable } from './e2e/resolve-app.mjs';
 const lines = createInterface({ input: process.stdin });
 const send = m => process.stdout.write(JSON.stringify(m) + '\\n');
 lines.on('line', line => {
