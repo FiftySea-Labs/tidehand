@@ -1,7 +1,7 @@
 import { type AvatarToneId, type EntityAvatarConfig, resolveBotAvatar } from '@tidehand/avatar-kit';
 import { useEffect, useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, View } from 'react-native';
-import { useRemoteApp } from '../context/RemoteAppContext';
+import { useRemoteActions } from '../context/RemoteAppContext';
 import type { MobileBotSummary } from '../features/bots/botChatStore';
 import type { MobileBotGroup } from '../features/groups/groupChatStore';
 import {
@@ -75,7 +75,7 @@ export function BotEditorModal(props: {
   onClose: () => void;
 }) {
   const { theme } = useMobileTheme();
-  const { uploadAvatar } = useRemoteApp();
+  const { uploadAvatar } = useRemoteActions();
   const isEdit = props.mode === 'edit' && Boolean(props.bot);
   const [name, setName] = useState('');
   const [role, setRole] = useState('');

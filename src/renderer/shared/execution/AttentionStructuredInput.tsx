@@ -1,28 +1,22 @@
 import type { DesktopTranslate } from '@tidehand/i18n/desktop';
+import {
+  DEVICE_LOCATION_REQUEST_TYPE,
+  parseAskUserQuestions,
+  type AskUserOption,
+  type AskUserQuestion,
+} from '@tidehand/remote-protocol';
 import { createEffect, createSignal, For, Show } from 'solid-js';
 import { createKeyedEffect } from '../../ui/reactivity';
 import type { AttentionItem } from '../../features/operations/live-types';
 import { usePreferences } from '../../i18n/preferences';
 
-export interface AskUserOption {
-  value: string;
-  label: string;
-  description?: string;
-}
-
-export interface AskUserQuestion {
-  id: string;
-  header?: string;
-  question: string;
-  type: 'single_select' | 'multi_select' | 'text';
-  options?: AskUserOption[];
-  required: boolean;
-  allowOther?: boolean;
-}
+export type { AskUserOption, AskUserQuestion };
 
 export function isStructuredInputAttention(item: AttentionItem): boolean {
   const kind = item.details.type;
-  return kind === 'ask_user' || kind === 'secret_handoff' || kind === 'mcp_setup' || kind === 'device_location_request';
+  return (
+    kind === 'ask_user' || kind === 'secret_handoff' || kind === 'mcp_setup' || kind === DEVICE_LOCATION_REQUEST_TYPE
+  );
 }
 
 export function formatAttentionToolLabel(value: unknown, t: DesktopTranslate): string | undefined {
@@ -98,48 +92,6 @@ export function formatAttentionToolLabel(value: unknown, t: DesktopTranslate): s
   }
 }
 
-function parseQuestions(raw: unknown): AskUserQuestion[] {
-  if (!Array.isArray(raw)) return [];
-  const out: AskUserQuestion[] = [];
-  for (let i = 0; i < raw.length; i++) {
-    const q = raw[i];
-    if (!q || typeof q !== 'object' || Array.isArray(q)) continue;
-    const rec = q as Record<string, unknown>;
-    const question = typeof rec.question === 'string' ? rec.question.trim() : '';
-    if (!question) continue;
-    const rawOptions = Array.isArray(rec.options)
-      ? rec.options
-          .filter((o): o is Record<string, unknown> => Boolean(o && typeof o === 'object' && !Array.isArray(o)))
-          .map((o) => ({
-            value: typeof o.value === 'string' ? o.value : '',
-            label: typeof o.label === 'string' ? o.label : '',
-            ...(typeof o.description === 'string' && o.description ? { description: o.description } : {}),
-          }))
-          .filter((o) => o.value && o.label)
-      : undefined;
-    const type: AskUserQuestion['type'] =
-      rec.type === 'multi_select'
-        ? 'multi_select'
-        : rec.type === 'single_select'
-          ? 'single_select'
-          : rec.type === 'text'
-            ? 'text'
-            : rawOptions && rawOptions.length > 0
-              ? 'single_select'
-              : 'text';
-    out.push({
-      id: typeof rec.id === 'string' && rec.id ? rec.id : `q${i + 1}`,
-      ...(typeof rec.header === 'string' && rec.header ? { header: rec.header } : {}),
-      question,
-      type,
-      ...(rawOptions && rawOptions.length > 0 ? { options: rawOptions } : {}),
-      required: rec.required !== false,
-      allowOther: rec.allowOther === true,
-    });
-  }
-  return out;
-}
-
 /**
  * Shared structured input renderer for P2 interactive attention cards
  * (`ask_user`, `secret_handoff`, and `mcp_setup`) used by both inline
@@ -153,7 +105,7 @@ export function AttentionStructuredInput(props: {
   const type = () => props.item.details.type;
 
   // ask_user state
-  const questions = () => parseQuestions(props.item.details.questions);
+  const questions = () => parseAskUserQuestions(props.item.details.questions);
   const [singleValues, setSingleValues] = createSignal<Record<string, string>>({});
   const [multiValues, setMultiValues] = createSignal<Record<string, string[]>>({});
   const [otherText, setOtherText] = createSignal<Record<string, string>>({});
@@ -179,7 +131,7 @@ export function AttentionStructuredInput(props: {
   createEffect(
     () => {
       const kind = type();
-      if (kind === 'device_location_request') {
+      if (kind === DEVICE_LOCATION_REQUEST_TYPE) {
         const place = locationText().trim();
         return { answer: place, canSubmit: place.length > 0 };
       }
@@ -421,7 +373,7 @@ export function AttentionStructuredInput(props: {
         </div>
       </Show>
 
-      <Show when={type() === 'device_location_request'}>
+      <Show when={type() === DEVICE_LOCATION_REQUEST_TYPE}>
         <div class="attention-secret-block">
           <input
             class="attention-text-input"

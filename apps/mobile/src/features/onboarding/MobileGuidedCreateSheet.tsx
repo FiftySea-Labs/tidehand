@@ -4,7 +4,7 @@ import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-
 import { useRouter } from 'expo-router';
 import { KeyboardAwareBottomSheet } from '../../components/KeyboardAwareBottomSheet';
 import { Reicon } from '../../components/Reicon';
-import { useRemoteApp } from '../../context/RemoteAppContext';
+import { useRemoteActions } from '../../context/RemoteAppContext';
 import { formatRemoteErrorMessage } from '../security/aclPermissions';
 import { tMobile, type MobileLanguage } from '../../i18n';
 import { useMobileTheme } from '../../theme/ThemeProvider';
@@ -21,7 +21,7 @@ export function MobileGuidedCreateSheet(props: {
 }) {
   const router = useRouter();
   const { theme } = useMobileTheme();
-  const { fetchOnboardingTemplates, planOnboardingBlueprint, commitOnboardingBlueprint } = useRemoteApp();
+  const { fetchOnboardingTemplates, planOnboardingBlueprint, commitOnboardingBlueprint } = useRemoteActions();
 
   const [prompt, setPrompt] = useState('');
   const [templates, setTemplates] = useState<MobileBotTemplate[]>(() => fallbackMobileBotTemplates(props.language));

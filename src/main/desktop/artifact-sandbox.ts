@@ -1,62 +1,24 @@
 import { randomUUID } from 'node:crypto';
+import {
+  ARTIFACT_EGRESS_GUARD_BODY,
+  ARTIFACT_SANDBOX_CSP,
+  buildSandboxedArtifactDocument as buildSharedSandboxedArtifactDocument,
+  stripResourceHints,
+} from '@tidehand/remote-protocol';
 import { HostError } from '../../shared/host';
 
+export { ARTIFACT_SANDBOX_CSP, stripResourceHints };
 export const ARTIFACT_SCHEME = 'tidehand-artifact';
 export const MAX_ARTIFACT_BYTES = 512_000;
 const MAX_STORED_ARTIFACTS = 64;
 
 /**
- * Strict zero-egress CSP for untrusted model-generated HTML/SVG previews.
- * Blocks all network requests (including external images, fetch, XHR, workers, frames, and WebRTC)
- * so prompt-injected markup can never exfiltrate conversation data.
- */
-export const ARTIFACT_SANDBOX_CSP = [
-  "default-src 'none'",
-  "script-src 'unsafe-inline'",
-  "style-src 'unsafe-inline' data:",
-  'img-src data:',
-  'font-src data:',
-  'media-src data:',
-  "connect-src 'none'",
-  "worker-src 'none'",
-  "frame-src 'none'",
-  "object-src 'none'",
-  "form-action 'none'",
-  "base-uri 'none'",
-  "webrtc 'block'",
-].join('; ');
-
-/**
- * Neutralizes WebRTC, media device probing, and nested document backdoors before any
- * model-authored script executes.
+ * Neutralizes network egress, WebRTC, media device probing, and nested document
+ * backdoors (via `@tidehand/remote-protocol`) and attaches the Desktop iframe
+ * resize/theme/user-activated link bridge before any model-authored script runs.
  */
 export const DEVICE_SURFACE_GUARD_SCRIPT = `(function(){
-  'use strict';
-  var freezeProp = function(obj, key) {
-    if (!obj) return;
-    try {
-      Object.defineProperty(obj, key, { value: undefined, writable: false, configurable: false });
-    } catch (_) {}
-  };
-  ['RTCPeerConnection','webkitRTCPeerConnection','mozRTCPeerConnection','RTCDataChannel','RTCSessionDescription','RTCIceCandidate'].forEach(function(k){
-    freezeProp(window, k);
-  });
-  if (typeof navigator !== 'undefined') {
-    ['mediaDevices','getUserMedia','webkitGetUserMedia','mozGetUserMedia','sendBeacon','bluetooth','usb','hid','serial','geolocation'].forEach(function(k){
-      freezeProp(navigator, k);
-    });
-  }
-  if (typeof HTMLIFrameElement !== 'undefined') {
-    freezeProp(HTMLIFrameElement.prototype, 'contentWindow');
-    freezeProp(HTMLIFrameElement.prototype, 'contentDocument');
-  }
-  if (typeof HTMLObjectElement !== 'undefined') {
-    freezeProp(HTMLObjectElement.prototype, 'contentDocument');
-    freezeProp(HTMLObjectElement.prototype, 'contentWindow');
-  }
-  if (typeof HTMLEmbedElement !== 'undefined') {
-    freezeProp(HTMLEmbedElement.prototype, 'getSVGDocument');
-  }
+  'use strict';${ARTIFACT_EGRESS_GUARD_BODY}
   var post = function(payload) {
     try { window.parent.postMessage(payload, '*'); } catch (_) {}
   };
@@ -134,53 +96,17 @@ export const DEVICE_SURFACE_GUARD_SCRIPT = `(function(){
 
 const views = new Map<string, string>();
 
-function sanitizeThemeCss(rawCss?: string): string {
-  if (!rawCss || typeof rawCss !== 'string') return '';
-  if (rawCss.length > 16_000) return '';
-  // Prevent closing the <style> tag or injecting @import external URLs.
-  if (/<\/style|@import|url\s*\(\s*['"]?\s*https?:/i.test(rawCss)) return '';
-  return rawCss;
-}
-
-function isStandaloneSvg(trimmed: string): boolean {
-  return /^<svg[\s>]/i.test(trimmed) && !/<html[\s>]|<!doctype/i.test(trimmed);
-}
-
-/**
- * Strips resource-hint `<link>` tags (`dns-prefetch`, `preconnect`, `prefetch`,
- * `prerender`, `preload`, `modulepreload`) so sandboxed HTML previews never leak
- * DNS or preconnect probes before explicit user interaction.
- */
-export function stripResourceHints(html: string): string {
-  return html.replace(
-    /<link\b[^>]*\brel\s*=\s*(?:"[^"]*\b(?:dns-prefetch|preconnect|prefetch|prerender|preload|modulepreload)\b[^"]*"|'[^']*\b(?:dns-prefetch|preconnect|prefetch|prerender|preload|modulepreload)\b[^']*'|\b(?:dns-prefetch|preconnect|prefetch|prerender|preload|modulepreload)\b)[^>]*\/?>/gi,
-    '',
-  );
-}
-
 /**
  * Unconditionally prepends `<!doctype html>`, strict zero-egress CSP `<meta>`,
- * host theme CSS variables, and `DEVICE_SURFACE_GUARD` before any model HTML/SVG.
- * Never relies on regex-locating `<head>` (which can be spoofed inside comments).
+ * host theme CSS variables, and `DEVICE_SURFACE_GUARD` before any model HTML/SVG
+ * via the shared `@tidehand/remote-protocol` sandbox builder.
  */
 export function buildSandboxedArtifactDocument(rawHtml: string, themeCss?: string): string {
-  const safeTheme = sanitizeThemeCss(themeCss);
-  const trimmed = stripResourceHints(rawHtml.trim());
-  const strippedDoctype = trimmed.replace(/^<!doctype\s+html[^>]*>/i, '').trim();
-  const bodyContent = isStandaloneSvg(strippedDoctype)
-    ? `<div style="display:grid;place-items:center;min-height:100%;padding:16px;box-sizing:border-box;">${strippedDoctype}</div>`
-    : strippedDoctype;
-
-  return [
-    '<!doctype html>',
-    '<meta charset="utf-8">',
-    '<meta http-equiv="x-dns-prefetch-control" content="off">',
-    `<meta http-equiv="Content-Security-Policy" content="${ARTIFACT_SANDBOX_CSP}">`,
-    '<meta name="referrer" content="no-referrer">',
-    `<style id="tidehand-artifact-theme">*,*::before,*::after{box-sizing:border-box;}html,body{margin:0;padding:0;}svg{max-width:100%;height:auto;}${safeTheme}</style>`,
-    `<script>${DEVICE_SURFACE_GUARD_SCRIPT}</script>`,
-    bodyContent,
-  ].join('\n');
+  return buildSharedSandboxedArtifactDocument(rawHtml, {
+    themeCss,
+    guardScript: DEVICE_SURFACE_GUARD_SCRIPT,
+    includeBaseStyle: true,
+  });
 }
 
 /**

@@ -21,18 +21,21 @@ import {
   formatBytesCompact,
   normalizeMobileActionCard,
   normalizeProactiveFeedbackBlock,
+  parseAskUserQuestions,
   resolveLocalizedText,
+  sensitiveBadgeKey,
   type AttentionIconName,
-  type BrowserSensitiveKind,
   type LocalizedText,
   type MobileLocationPrecision,
 } from '@tidehand/remote-protocol';
 import {
+  buildMobileA2uiSubmission,
   buildSandboxedArtifactHtml,
   extractMobileA2uiCardSpec,
   isArtifactNavigationAllowed,
   isHighRiskAttention,
   type A2uiSurfaceActionInput,
+  type MobileA2uiAction,
   type MobileAttentionItem,
 } from '../features/attention/attentionStore';
 import { readCurrentDeviceLocation } from '../features/location/locationClient';
@@ -49,58 +52,6 @@ import { MobileImageGenerationBlock, type MobileImageGenerationBlockData } from 
 import { MobileActionsBlockCard } from './MobileActionsBlockCard';
 import { ProactiveFeedbackBlockCard } from './ProactiveFeedbackBlockCard';
 import { Reicon, type ReiconName } from './Reicon';
-
-interface MobileAskQuestion {
-  id: string;
-  header?: string;
-  question: string;
-  type: 'single_select' | 'multi_select' | 'text';
-  options?: Array<{ value: string; label: string; description?: string }>;
-  required: boolean;
-  allowOther?: boolean;
-}
-
-function parseAskQuestions(raw: unknown): MobileAskQuestion[] {
-  if (!Array.isArray(raw)) return [];
-  const out: MobileAskQuestion[] = [];
-  for (let i = 0; i < raw.length; i++) {
-    const q = raw[i];
-    if (!q || typeof q !== 'object' || Array.isArray(q)) continue;
-    const rec = q as Record<string, unknown>;
-    const question = typeof rec.question === 'string' ? rec.question.trim() : '';
-    if (!question) continue;
-    const rawOpts = Array.isArray(rec.options)
-      ? rec.options
-          .filter((o): o is Record<string, unknown> => Boolean(o && typeof o === 'object' && !Array.isArray(o)))
-          .map((o) => ({
-            value: typeof o.value === 'string' ? o.value : '',
-            label: typeof o.label === 'string' ? o.label : '',
-            ...(typeof o.description === 'string' && o.description ? { description: o.description } : {}),
-          }))
-          .filter((o) => o.value && o.label)
-      : undefined;
-    const type: MobileAskQuestion['type'] =
-      rec.type === 'multi_select'
-        ? 'multi_select'
-        : rec.type === 'single_select'
-          ? 'single_select'
-          : rec.type === 'text'
-            ? 'text'
-            : rawOpts && rawOpts.length > 0
-              ? 'single_select'
-              : 'text';
-    out.push({
-      id: typeof rec.id === 'string' && rec.id ? rec.id : `q${i + 1}`,
-      ...(typeof rec.header === 'string' && rec.header ? { header: rec.header } : {}),
-      question,
-      type,
-      ...(rawOpts && rawOpts.length > 0 ? { options: rawOpts } : {}),
-      required: rec.required !== false,
-      allowOther: rec.allowOther === true,
-    });
-  }
-  return out;
-}
 
 function extractLegacyOptions(details?: Record<string, unknown>): string[] {
   const raw = details?.options ?? details?.choices;
@@ -119,8 +70,20 @@ function extractLegacyOptions(details?: Record<string, unknown>): string[] {
 function mapMobileAttentionIcon(icon: AttentionIconName, highRisk: boolean): ReiconName {
   if (highRisk) return 'shieldAlert';
   switch (icon) {
+    case 'terminal':
+      return 'fileCode';
     case 'file':
       return 'fileText';
+    case 'plug':
+      return 'layers';
+    case 'globe':
+      return 'globe';
+    case 'monitor':
+      return 'sidebar';
+    case 'send':
+      return 'send';
+    case 'server':
+      return 'database';
     case 'key':
       return 'lock';
     case 'sliders':
@@ -129,25 +92,10 @@ function mapMobileAttentionIcon(icon: AttentionIconName, highRisk: boolean): Rei
       return 'bots';
     case 'swap':
       return 'flows';
+    case 'help':
+      return 'alertCircle';
     default:
       return 'shieldCheck';
-  }
-}
-
-function sensitiveBadgeKey(kind: BrowserSensitiveKind): string {
-  switch (kind) {
-    case 'password':
-      return 'attention.ui.sensitivePassword';
-    case 'payment':
-      return 'attention.ui.sensitivePayment';
-    case 'oauth':
-      return 'attention.ui.sensitiveOAuth';
-    case 'upload':
-      return 'attention.ui.sensitiveUpload';
-    case 'vault_secret':
-      return 'attention.ui.sensitiveVault';
-    case 'localhost':
-      return 'attention.ui.sensitiveLocalhost';
   }
 }
 
@@ -252,7 +200,7 @@ export const AttentionCard = React.memo(function AttentionCard(props: {
     isInput && (details.type === 'secret_handoff' || (details.secretHandoff === true && details.type !== 'mcp_setup'));
   const isMcpSetup = isInput && details.type === 'mcp_setup';
   const askQuestions = useMemo(
-    () => (isInput && details.type === 'ask_user' ? parseAskQuestions(details.questions) : []),
+    () => (isInput && details.type === 'ask_user' ? parseAskUserQuestions(details.questions) : []),
     [details.questions, details.type, isInput],
   );
   const isAskUser = askQuestions.length > 0;
@@ -1827,7 +1775,7 @@ export const InteractiveUiBlockCard = React.memo(function InteractiveUiBlockCard
     setFieldValues((prev) => ({ ...prev, [fieldId]: value }));
   }
 
-  async function fireAction(act: { name: string; label: string; sourceComponentId: string; validates: boolean }) {
+  async function fireAction(act: MobileA2uiAction) {
     if (locked || !a2uiSpec) return;
     if (act.validates) {
       const missing = a2uiSpec.fields
@@ -1846,18 +1794,7 @@ export const InteractiveUiBlockCard = React.memo(function InteractiveUiBlockCard
       }
     }
 
-    const values: Record<string, unknown> = {};
-    for (const f of a2uiSpec.fields) {
-      const v = fieldValues[f.id];
-      if (v === undefined || v === null) continue;
-      if (typeof v === 'string' && !v.trim()) continue;
-      if (Array.isArray(v) && v.length === 0) continue;
-      values[f.id] = typeof v === 'string' ? v.trim() : v;
-    }
-    const entries = Object.entries(values)
-      .slice(0, 6)
-      .map(([k, v]) => `${k}=${Array.isArray(v) ? v.join(', ') : typeof v === 'string' ? v : JSON.stringify(v)}`);
-    const summary = entries.length ? `${act.name} (${entries.join(', ')})` : act.label || act.name;
+    const { values: resolvedContext, summary } = buildMobileA2uiSubmission(a2uiSpec, act, fieldValues);
 
     const activeBlockKey = blockIdKey;
     setSubmitError(null);
@@ -1868,7 +1805,7 @@ export const InteractiveUiBlockCard = React.memo(function InteractiveUiBlockCard
         surfaceId: a2uiSpec.surfaceId,
         sourceComponentId: act.sourceComponentId,
         actionName: act.name,
-        values,
+        values: resolvedContext,
         summary,
         runId: props.runId,
         messageId: props.messageId,

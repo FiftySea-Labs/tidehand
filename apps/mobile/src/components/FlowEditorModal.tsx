@@ -2,7 +2,7 @@ import { type EntityAvatarConfig, resolveFlowAvatar } from '@tidehand/avatar-kit
 import { useEffect, useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, View } from 'react-native';
 import type { FlowInputFieldType } from '@tidehand/remote-protocol';
-import { useRemoteApp } from '../context/RemoteAppContext';
+import { useRemoteActions } from '../context/RemoteAppContext';
 import type { MobileFlowTemplate } from '../features/bots/controlAndInsightsStore';
 import {
   changeEditableFlowFieldType,
@@ -53,7 +53,7 @@ export function FlowEditorModal(props: {
   onClose: () => void;
 }) {
   const { theme } = useMobileTheme();
-  const { uploadAvatar } = useRemoteApp();
+  const { uploadAvatar } = useRemoteActions();
   const isEdit = props.mode === 'edit' && Boolean(props.flow);
   const [templates, setTemplates] = useState<MobileFlowTemplate[]>([]);
   const [name, setName] = useState('');

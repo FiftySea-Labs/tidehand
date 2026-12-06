@@ -20,10 +20,16 @@ import {
   type MobileReminderAction,
   type MobileShareTextAction,
 } from '@tidehand/remote-protocol';
+import { ensureForegroundNotificationHandler } from '../notifications/notificationRuntime';
 
 export const LOCAL_REMINDER_CHANNEL_ID = 'tidehand_reminders';
 
-let reminderNotificationSetupDone = false;
+let reminderChannelSetupDone = false;
+
+function formatActionErrorCause(error: unknown): string {
+  const raw = error instanceof Error ? error.message : String(error ?? 'unknown');
+  return raw.replace(/\s+/g, ' ').trim().slice(0, 160) || 'unknown';
+}
 
 function loadReactNative(): typeof import('react-native') | null {
   try {
@@ -40,7 +46,11 @@ function loadReactNative(): typeof import('react-native') | null {
 
 export type MobileActionExecutionResult =
   | { ok: true; kind: MobileHandoffAction['kind'] }
-  | { ok: false; code: 'PERMISSION_DENIED' | 'INVALID_TIME' | 'UNAVAILABLE' | 'CANCELED' | 'FAILED' };
+  | {
+      ok: false;
+      code: 'PERMISSION_DENIED' | 'INVALID_TIME' | 'UNAVAILABLE' | 'CANCELED' | 'FAILED';
+      cause?: string;
+    };
 
 /**
  * Pure helper computing future local reminder delay in seconds for testing and
@@ -57,25 +67,15 @@ export function resolveLocalReminderDelaySeconds(
 }
 
 /**
- * Ensures local reminders surface visibly while the app is foregrounded and
- * creates a high-priority Android notification channel. Idempotent and safe in
+ * Ensures the foreground notification handler is registered and creates the
+ * dedicated Android high-priority reminder channel. Idempotent and safe in
  * non-native test runtimes.
  */
 export async function ensureLocalReminderNotificationSetup(): Promise<void> {
-  if (reminderNotificationSetupDone) return;
+  ensureForegroundNotificationHandler();
+  if (reminderChannelSetupDone) return;
   try {
     const Notifications = await import('expo-notifications');
-    if (typeof Notifications.setNotificationHandler === 'function') {
-      Notifications.setNotificationHandler({
-        handleNotification: async () => ({
-          shouldShowAlert: true,
-          shouldShowBanner: true,
-          shouldShowList: true,
-          shouldPlaySound: true,
-          shouldSetBadge: false,
-        }),
-      });
-    }
     const rn = loadReactNative();
     if (rn?.Platform.OS === 'android' && typeof Notifications.setNotificationChannelAsync === 'function') {
       await Notifications.setNotificationChannelAsync(LOCAL_REMINDER_CHANNEL_ID, {
@@ -83,9 +83,11 @@ export async function ensureLocalReminderNotificationSetup(): Promise<void> {
         importance: Notifications.AndroidImportance.HIGH,
         sound: 'default',
         vibrationPattern: [0, 200, 150, 200],
-      }).catch(() => {});
+      }).catch((err: unknown) => {
+        console.warn('[mobile-actions] failed to configure Android reminder channel:', formatActionErrorCause(err));
+      });
     }
-    reminderNotificationSetupDone = true;
+    reminderChannelSetupDone = true;
   } catch {
     // Non-native runtime (unit tests / web).
   }
@@ -107,8 +109,10 @@ async function executeOpenMaps(action: MobileMapsAction): Promise<MobileActionEx
       const fallbackUrl = buildSafeMapsUrl(action, Platform.OS === 'android' ? 'google_web' : 'web');
       await Linking.openURL(fallbackUrl);
       return { ok: true, kind: 'open_maps' };
-    } catch {
-      return { ok: false, code: 'FAILED' };
+    } catch (err) {
+      const cause = formatActionErrorCause(err);
+      console.warn('[mobile-actions] open_maps failed:', cause);
+      return { ok: false, code: 'FAILED', cause };
     }
   }
 }
@@ -181,8 +185,10 @@ async function executeAddCalendarEvent(action: MobileCalendarAction): Promise<Mo
 
     await Calendar.createEventAsync(calendarId, eventPayload);
     return { ok: true, kind: 'add_calendar_event' };
-  } catch {
-    return { ok: false, code: 'FAILED' };
+  } catch (err) {
+    const cause = formatActionErrorCause(err);
+    console.warn('[mobile-actions] add_calendar_event failed:', cause);
+    return { ok: false, code: 'FAILED', cause };
   }
 }
 
@@ -228,8 +234,10 @@ async function executeScheduleLocalReminder(action: MobileReminderAction): Promi
       },
     });
     return { ok: true, kind: 'schedule_local_reminder' };
-  } catch {
-    return { ok: false, code: 'FAILED' };
+  } catch (err) {
+    const cause = formatActionErrorCause(err);
+    console.warn('[mobile-actions] schedule_local_reminder failed:', cause);
+    return { ok: false, code: 'FAILED', cause };
   }
 }
 
@@ -243,8 +251,10 @@ async function executeShareText(action: MobileShareTextAction): Promise<MobileAc
       message: action.text,
     });
     return { ok: true, kind: 'share_text' };
-  } catch {
-    return { ok: false, code: 'FAILED' };
+  } catch (err) {
+    const cause = formatActionErrorCause(err);
+    console.warn('[mobile-actions] share_text failed:', cause);
+    return { ok: false, code: 'FAILED', cause };
   }
 }
 

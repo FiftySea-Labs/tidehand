@@ -3,10 +3,10 @@ import {
   extractAttentionPresentation,
   formatBytesCompact,
   resolveLocalizedText,
+  sensitiveBadgeKey,
   type AttentionFullPayloadResponse,
   type AttentionIconName,
   type AttentionPresentation,
-  type BrowserSensitiveKind,
   type LocalizedText,
 } from '@tidehand/remote-protocol';
 import { createEffect, createMemo, createSignal, For, Show } from 'solid-js';
@@ -49,23 +49,6 @@ function mapAttentionIcon(icon: AttentionIconName): IconName {
       return 'help';
     default:
       return 'shield';
-  }
-}
-
-function sensitiveBadgeKey(kind: BrowserSensitiveKind): string {
-  switch (kind) {
-    case 'password':
-      return 'attention.ui.sensitivePassword';
-    case 'payment':
-      return 'attention.ui.sensitivePayment';
-    case 'oauth':
-      return 'attention.ui.sensitiveOAuth';
-    case 'upload':
-      return 'attention.ui.sensitiveUpload';
-    case 'vault_secret':
-      return 'attention.ui.sensitiveVault';
-    case 'localhost':
-      return 'attention.ui.sensitiveLocalhost';
   }
 }
 

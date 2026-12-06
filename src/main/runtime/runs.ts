@@ -177,8 +177,12 @@ export function createRuntime(store: WorkspaceStore, now = Date.now, parallelism
     for (const listener of eventListeners) {
       try {
         listener(event, next);
-      } catch {
-        /* ignore listener errors */
+      } catch (err) {
+        runLog.warn('Run delta event listener failed', {
+          runId: id,
+          eventType: event.type,
+          error: err instanceof Error ? err.message : String(err),
+        });
       }
     }
     return next;
@@ -203,8 +207,12 @@ export function createRuntime(store: WorkspaceStore, now = Date.now, parallelism
     for (const listener of eventListeners) {
       try {
         listener(event, next);
-      } catch {
-        /* ignore listener errors */
+      } catch (err) {
+        runLog.warn('Run update event listener failed', {
+          runId: id,
+          eventType: type,
+          error: err instanceof Error ? err.message : String(err),
+        });
       }
     }
     return next;
@@ -300,8 +308,12 @@ export function createRuntime(store: WorkspaceStore, now = Date.now, parallelism
       for (const listener of settledListeners) {
         try {
           listener(settled);
-        } catch {
-          /* ignore listener errors */
+        } catch (err) {
+          runLog.warn('Run settled listener failed', {
+            runId: settled.id,
+            status: settled.status,
+            error: err instanceof Error ? err.message : String(err),
+          });
         }
       }
     }
@@ -1046,8 +1058,11 @@ export function createRuntime(store: WorkspaceStore, now = Date.now, parallelism
       for (const listener of eventListeners) {
         try {
           listener(queuedEvent, run);
-        } catch {
-          /* ignore listener errors */
+        } catch (err) {
+          runLog.warn('Run queued event listener failed', {
+            runId: run.id,
+            error: err instanceof Error ? err.message : String(err),
+          });
         }
       }
       pump();
@@ -1480,8 +1495,11 @@ export function createRuntime(store: WorkspaceStore, now = Date.now, parallelism
         for (const id of [...liveRuns.keys()]) {
           try {
             flushLiveRunToStore(id);
-          } catch {
-            /* ignore shutdown flush errors */
+          } catch (err) {
+            runLog.warn('Failed to flush live run during runtime shutdown', {
+              runId: id,
+              error: err instanceof Error ? err.message : String(err),
+            });
           }
         }
         liveRuns.clear();

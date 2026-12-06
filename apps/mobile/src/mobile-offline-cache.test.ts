@@ -510,14 +510,51 @@ test('Offline projection strips transient Flow running statuses, PlainMmkv clear
   assert.equal(projected.flows.find((f) => f.id === 'f-prep')?.latestRunStatus, undefined);
   assert.equal(projected.flows.find((f) => f.id === 'f-done')?.latestRunStatus, 'succeeded');
 
-  // PlainMmkv clearAll must not delete encrypted offline cache keys sharing legacyFallback.
+  // PlainMmkv clearAll preserves caller-specified encrypted offline cache prefixes sharing legacyFallback
+  // and reports adapter errors through `onError` instead of silently swallowing them.
   const sharedLegacy = createMemoryKv();
   await sharedLegacy.setItem('tidehand:workspace-meta:v2:host-1', '{"enc":"aes-256-gcm"}');
   await sharedLegacy.setItem('tidehand.theme.v1', 'dark');
-  const plainPrefs = createPlainMmkvStorage({ id: 'tidehand.prefs.v1', legacyFallback: sharedLegacy });
+  const plainPrefs = createPlainMmkvStorage({
+    id: 'tidehand.prefs.v1',
+    legacyFallback: sharedLegacy,
+    preservedLegacyPrefixes: ['tidehand:workspace-meta:', 'tidehand:workspace-pages:'],
+  });
   await plainPrefs.clearAll();
   assert.equal(await sharedLegacy.getItem('tidehand:workspace-meta:v2:host-1'), '{"enc":"aes-256-gcm"}');
   assert.equal(await sharedLegacy.getItem('tidehand.theme.v1'), null);
+
+  const reportedOps: string[] = [];
+  let mmkvSetAttempts = 0;
+  const fallbackKv = createMemoryKv();
+  const brokenMmkv = createPlainMmkvStorage({
+    id: 'tidehand.broken.v1',
+    legacyFallback: fallbackKv,
+    factory: () => ({
+      getString() {
+        throw new Error('disk read failure');
+      },
+      set() {
+        mmkvSetAttempts += 1;
+        throw new Error('disk full');
+      },
+      delete() {},
+      getAllKeys() {
+        return [];
+      },
+      clearAll() {},
+    }),
+    onError: (op) => {
+      reportedOps.push(op);
+    },
+  });
+  assert.equal(brokenMmkv.getItemSync('k'), null);
+  await brokenMmkv.setItem('k', 'v');
+  assert.equal(mmkvSetAttempts, 1, 'setItem must not retry broken sync MMKV instance via resolveAsync');
+  assert.equal(await fallbackKv.getItem('k'), 'v');
+  assert.ok(reportedOps.includes('getItemSync'));
+  assert.ok(reportedOps.includes('setItem.sync'));
+  assert.equal(reportedOps.includes('setItem.async'), false);
 
   // AttentionStore revocation & full clear leave zero stale entries or badge count.
   resetAllRemoteStores();

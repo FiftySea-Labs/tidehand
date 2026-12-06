@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -259,16 +259,33 @@ test('Perf-6: Structural optimization contracts stay wired across RN navigation,
   assert.match(swiftGlass, /reduceTransparencyStatusDidChangeNotification/);
   assert.match(swiftGlass, /Prop\("backgroundColor"\)/);
 
-  // Remaining pages must not fall back to monolithic useRemoteApp()
-  for (const relPath of ['app/index.tsx', 'app/incoming-share.tsx', 'app/pair/index.tsx']) {
-    const src = readFileSync(join(mobileRoot, relPath), 'utf8');
-    assert.doesNotMatch(src, /useRemoteApp\(/, `${relPath} must use granular stores instead of useRemoteApp()`);
+  // Every production file across app/ and src/ must use granular Zustand stores + useRemoteActions(),
+  // never monolithic useRemoteApp().
+  const walkTsFiles = (dir: string): string[] => {
+    const out: string[] = [];
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const full = join(dir, entry.name);
+      if (entry.isDirectory()) {
+        out.push(...walkTsFiles(full));
+      } else if ((entry.name.endsWith('.ts') || entry.name.endsWith('.tsx')) && !entry.name.endsWith('.test.ts')) {
+        out.push(full);
+      }
+    }
+    return out;
+  };
+  for (const filePath of [...walkTsFiles(join(mobileRoot, 'app')), ...walkTsFiles(join(mobileRoot, 'src'))]) {
+    const src = readFileSync(filePath, 'utf8');
+    assert.doesNotMatch(src, /useRemoteApp\(/, `${filePath} must use granular stores instead of useRemoteApp()`);
   }
 
-  // Bot & Group conversation loaders must NOT depend on conversation/session state maps (prevents infinite RPC loop)
+  // Bot & Group conversation loaders must NOT depend on conversation/session state maps (prevents infinite RPC loop),
+  // and hot-path activeRuns/runTargets streaming must write directly to useRunStreamStore without React useState mirroring.
   const remoteCtx = readFileSync(join(mobileRoot, 'src/context/RemoteAppContext.tsx'), 'utf8');
   assert.doesNotMatch(remoteCtx, /\[getActiveRpc,\s*groupSessionsByChat\]/);
   assert.doesNotMatch(remoteCtx, /loadBotConversation[\s\S]{0,2200}\[conversationsByBot\]/);
+  assert.doesNotMatch(remoteCtx, /useState<Record<string,\s*MobileActiveRunStream>>/);
+  assert.doesNotMatch(remoteCtx, /useState<Record<string,\s*RunTarget>>/);
+  assert.doesNotMatch(remoteCtx, /RemoteAppContext\.Provider/);
 });
 
 test('Perf-7: RichContentCache LRU eviction drops oldest unreferenced keys while keeping hot keys cached', () => {

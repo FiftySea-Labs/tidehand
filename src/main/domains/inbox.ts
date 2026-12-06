@@ -19,6 +19,7 @@ import {
   type UnifiedInboxSnapshot,
 } from '@tidehand/remote-protocol';
 import { HostError, type Data, type Handlers, type Item, type Run, type Store } from '../../shared/host';
+import { createLogger } from '../diagnostics/logger';
 import { OWNER_PRINCIPAL_ID } from '../remote/acl';
 import { queryInboxTriageRecords } from '../storage/indexed-queries';
 import { BUILTIN_INBOX_SOURCES, collectResolvedHistory, collectUnreadConversations } from './inbox-sources';
@@ -34,6 +35,8 @@ import {
   type UnifiedInboxDomain,
   type UnifiedInboxListener,
 } from './inbox-types';
+
+const inboxLog = createLogger('domains:inbox');
 
 type UndoEntry =
   | {
@@ -326,8 +329,11 @@ export function createUnifiedInbox(options: CreateUnifiedInboxOptions): UnifiedI
         for (const listener of listeners) {
           try {
             listener.onItemAdded?.(item);
-          } catch {
-            /* isolate listener errors */
+          } catch (err) {
+            inboxLog.warn('Unified inbox onItemAdded listener failed', {
+              itemId: item.id,
+              error: err instanceof Error ? err.message : String(err),
+            });
           }
         }
       }
@@ -336,8 +342,11 @@ export function createUnifiedInbox(options: CreateUnifiedInboxOptions): UnifiedI
       for (const listener of listeners) {
         try {
           listener.onItemSettled?.(removedId);
-        } catch {
-          /* isolate listener errors */
+        } catch (err) {
+          inboxLog.warn('Unified inbox onItemSettled listener failed', {
+            itemId: removedId,
+            error: err instanceof Error ? err.message : String(err),
+          });
         }
       }
     }
@@ -350,8 +359,11 @@ export function createUnifiedInbox(options: CreateUnifiedInboxOptions): UnifiedI
     for (const listener of listeners) {
       try {
         listener.onChanged?.(event);
-      } catch {
-        /* isolate listener errors */
+      } catch (err) {
+        inboxLog.warn('Unified inbox onChanged listener failed', {
+          revision,
+          error: err instanceof Error ? err.message : String(err),
+        });
       }
     }
     return snapshot.counts;
@@ -902,8 +914,10 @@ export function createUnifiedInbox(options: CreateUnifiedInboxOptions): UnifiedI
               try {
                 await adapters.invokeAction!('flows.retrospective.undo', { undoToken: retroToken });
                 restoredCount += 1;
-              } catch {
-                // Ignore expired or already-superseded retrospective undo entries.
+              } catch (err) {
+                inboxLog.warn('Flow retrospective undo skipped or failed during inbox undo', {
+                  error: err instanceof Error ? err.message : String(err),
+                });
               }
             }
             if (restoredCount > 0) revision += 1;

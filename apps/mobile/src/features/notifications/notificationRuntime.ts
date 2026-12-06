@@ -77,7 +77,46 @@ export function parseNotificationResponseAction(
   return null;
 }
 
+export interface IncomingNotificationLike {
+  request?: {
+    content?: {
+      data?: Record<string, unknown>;
+    };
+  };
+}
+
+export interface ForegroundNotificationBehavior {
+  shouldShowAlert: boolean;
+  shouldShowBanner: boolean;
+  shouldShowList: boolean;
+  shouldPlaySound: boolean;
+  shouldSetBadge: boolean;
+}
+
+/**
+ * Resolves foreground OS presentation behavior for an incoming notification.
+ * Only scheduled local reminders (`source === 'tidehand_local_reminder'`) force
+ * a foreground banner & sound; remote pushes stay quiet while the user is
+ * already active inside the foregrounded app.
+ */
+export function resolveForegroundNotificationBehavior(
+  notification: IncomingNotificationLike | null | undefined,
+): ForegroundNotificationBehavior {
+  const source = notification?.request?.content?.data?.source;
+  const isLocalReminder = source === 'tidehand_local_reminder';
+  return {
+    shouldShowAlert: isLocalReminder,
+    shouldShowBanner: isLocalReminder,
+    shouldShowList: isLocalReminder,
+    shouldPlaySound: isLocalReminder,
+    shouldSetBadge: false,
+  };
+}
+
 interface OptionalNotificationsRuntime {
+  setNotificationHandler?: (handler: {
+    handleNotification: (notification?: IncomingNotificationLike) => Promise<ForegroundNotificationBehavior>;
+  }) => void;
   setNotificationCategoryAsync?: (
     identifier: string,
     actions: Array<{
@@ -115,11 +154,38 @@ function loadNotificationsRuntime(): OptionalNotificationsRuntime | null {
   }
 }
 
+let foregroundHandlerRegistered = false;
+
+/**
+ * Registers the app-wide foreground notification presentation policy once at
+ * startup so local reminders display visibly while foregrounded without
+ * disrupting active in-app sessions with redundant remote push banners.
+ */
+export function ensureForegroundNotificationHandler(): boolean {
+  if (foregroundHandlerRegistered) return true;
+  const mod = loadNotificationsRuntime();
+  if (!mod?.setNotificationHandler) return false;
+  try {
+    mod.setNotificationHandler({
+      handleNotification: async (notification) => resolveForegroundNotificationBehavior(notification),
+    });
+    foregroundHandlerRegistered = true;
+    return true;
+  } catch (err) {
+    console.warn(
+      '[notifications] failed to register foreground handler:',
+      err instanceof Error ? err.message : String(err),
+    );
+    return false;
+  }
+}
+
 /**
  * Registers the `TIDEHAND_APPROVAL_L2` interactive notification category for
  * low-risk approvals (high-risk L1 approvals never attach this category).
  */
 export async function registerNotificationCategories(language: 'en' | 'zh-CN' = 'en'): Promise<boolean> {
+  ensureForegroundNotificationHandler();
   const mod = loadNotificationsRuntime();
   if (!mod?.setNotificationCategoryAsync) return false;
   try {
@@ -151,6 +217,7 @@ export async function registerNotificationCategories(language: 'en' | 'zh-CN' = 
  * Attaches live + cold-start OS notification response listeners safely.
  */
 export function startNotificationResponseListener(onAction: (action: ParsedNotificationAction) => void): () => void {
+  ensureForegroundNotificationHandler();
   const mod = loadNotificationsRuntime();
   if (!mod?.addNotificationResponseReceivedListener) return () => {};
   const seen = new Set<string>();
