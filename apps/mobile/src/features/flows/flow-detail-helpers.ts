@@ -1,3 +1,4 @@
+import { formatCompactDuration } from '@tidehand/i18n';
 import type { FlowEdge, FlowGraphOp, FlowStepExecutionState, FlowStepKindShared } from '@tidehand/remote-protocol';
 import { tMobile, type MobileLanguage } from '../../i18n';
 import type { MobileFlowRunRecord, MobileFlowStepSummary } from './flowStore';
@@ -31,10 +32,7 @@ export function formatTriggerLabel(trigger: string | undefined, language: Mobile
 }
 
 export function formatDuration(startedAt?: number, endedAt?: number, now = Date.now()): string {
-  if (!startedAt) return '';
-  const seconds = Math.max(1, Math.round(((endedAt ?? now) - startedAt) / 1000));
-  if (seconds < 60) return `${seconds}s`;
-  return `${Math.floor(seconds / 60)}m ${seconds % 60}s`;
+  return formatCompactDuration(startedAt, endedAt, { now });
 }
 
 export function summarizeInput(input: Record<string, unknown> | undefined): string {

@@ -1,3 +1,4 @@
+import { formatCompactDuration } from '@tidehand/i18n';
 import { createMemo, createSignal, For, Show } from 'solid-js';
 import type { Data, Run } from '../../../shared/host';
 import { activeRunStatuses } from '../../app/host';
@@ -11,13 +12,7 @@ import { Status, timestamp } from '../../ui/live';
 type StatusFilter = 'all' | 'live' | 'attention';
 type TriggerFilter = 'all' | 'flow_manual' | 'schedule' | 'object_call';
 
-function formatDuration(startedAt?: number, endedAt?: number): string {
-  if (!startedAt) return '';
-  const end = endedAt ?? Date.now();
-  const seconds = Math.max(1, Math.round((end - startedAt) / 1000));
-  if (seconds < 60) return `${seconds}s`;
-  return `${Math.floor(seconds / 60)}m ${seconds % 60}s`;
-}
+const formatDuration = (startedAt?: number, endedAt?: number): string => formatCompactDuration(startedAt, endedAt);
 
 function summarizeInput(input: Data | undefined): string {
   if (!input) return '';

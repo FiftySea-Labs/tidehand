@@ -1,3 +1,4 @@
+import { formatCompactTokens } from '@tidehand/i18n';
 import { createMemo, createSignal, For, Show } from 'solid-js';
 import { createHostAction, invoke } from '../../app/host';
 import { usePreferences } from '../../i18n/preferences';
@@ -9,10 +10,8 @@ import { ModelDetailModal } from './ModelDetailModal';
 import type { ModelChoice, ModelConnection } from './model-types';
 
 function formatTokens(count?: number): string | undefined {
-  if (!count || count <= 0) return undefined;
-  if (count >= 1_000_000) return `${(count / 1_000_000).toFixed(count % 1_000_000 === 0 ? 0 : 1)}M`;
-  if (count >= 1_000) return `${Math.round(count / 1_000)}K`;
-  return String(count);
+  if (!count || !Number.isFinite(count) || count <= 0) return undefined;
+  return formatCompactTokens(count, { millionDecimals: 'auto', thousandDecimals: 0 });
 }
 
 /**
