@@ -11,7 +11,8 @@
     "postinstall": "node ./plugins/with-ios-rnscreens-fabric-fix.js --apply-project .",
     "typecheck": "tsc --noEmit",
     "test": "node --import tsx --test 'src/**/*.test.ts'",
-    "test:maestro:lint": "node scripts/validate-maestro-flows.mjs"
+    "test:maestro:lint": "node scripts/validate-maestro-flows.mjs",
+    "test:maestro:local": "node scripts/local-maestro-smoke.mjs"
   },
   "dependencies": {
     "@legendapp/list": "^2.0.19",

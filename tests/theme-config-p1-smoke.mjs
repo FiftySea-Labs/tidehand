@@ -3,10 +3,9 @@ import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { _electron as electron } from 'playwright';
+import { resolvePackagedAppExecutable } from './e2e/resolve-app.mjs';
 
-const executablePath = resolve(
-  process.env.TIDEHAND_APP_EXECUTABLE ?? 'out/TideHand-darwin-arm64/TideHand.app/Contents/MacOS/TideHand',
-);
+const executablePath = resolvePackagedAppExecutable();
 const evidenceDir = resolve(process.env.TIDEHAND_EVIDENCE ?? 'out/acceptance/theme-config-p1');
 const profileDir = mkdtempSync(join(tmpdir(), 'tidehand-theme-p1-profile-'));
 mkdirSync(evidenceDir, { recursive: true });

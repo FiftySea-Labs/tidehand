@@ -41,6 +41,8 @@
     "packages/remote-client/src",
     "packages/remote-relay/src",
     "packages/telemetry/src",
-    "vite.*.mts"
+    "tests/renderer",
+    "vite.*.mts",
+    "vitest.renderer.config.mts"
   ]
 }

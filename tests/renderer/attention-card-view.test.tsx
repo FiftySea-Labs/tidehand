@@ -1,0 +1,235 @@
+import type { AttentionPresentation } from '@tidehand/remote-protocol';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { AttentionItem } from '../../src/renderer/features/operations/live-types';
+import { AttentionCardView } from '../../src/renderer/shared/execution/AttentionCardView';
+import { flushUi, renderWithProviders, type RenderedView } from './render-helper';
+
+function makeShellApproval(
+  options: { highRisk?: boolean; truncated?: boolean; withRememberScopes?: boolean } = {},
+): AttentionItem {
+  const highRisk = options.highRisk ?? false;
+  const truncated = options.truncated ?? false;
+  const presentation: AttentionPresentation = {
+    schemaVersion: 1,
+    category: 'shell',
+    icon: 'terminal',
+    intentTitle: { key: '', fallback: highRisk ? 'Delete workspace artifacts' : 'Run unit tests' },
+    actorLabel: 'Builder BOT',
+    risk: {
+      level: highRisk ? 'high' : 'low',
+      reasons: highRisk ? [{ key: '', fallback: 'Recursive deletion outside temp folder' }] : [],
+    },
+    preview: {
+      kind: 'shell',
+      command: highRisk ? 'rm -rf ./dist' : 'pnpm test',
+      directory: '/workspace/app',
+      sandboxed: !highRisk,
+      allowNetwork: false,
+    },
+    capabilities: {
+      requireStrongConfirm: highRisk,
+      ...(options.withRememberScopes
+        ? {
+            sessionScope: {
+              scopeKey: 'shell:pnpm-test',
+              label: { key: '', fallback: 'pnpm test' },
+              detail: { key: '', fallback: 'Allow pnpm test in this session' },
+            },
+            permanentRule: {
+              scopeKey: 'shell:pnpm-test',
+              label: { key: '', fallback: 'pnpm test' },
+              detail: { key: '', fallback: 'Always allow pnpm test for Builder BOT' },
+              executorKind: 'bot',
+              executorName: 'Builder BOT',
+            },
+          }
+        : {}),
+    },
+    technical: {
+      toolName: 'exec_command',
+      rawArguments: '{"command":"pnpm test"}',
+      truncated,
+      fullByteLength: truncated ? 48_000 : 24,
+    },
+    notification: {
+      title: { key: '', fallback: highRisk ? 'Delete workspace artifacts' : 'Run unit tests' },
+      body: { key: '', fallback: highRisk ? 'rm -rf ./dist' : 'pnpm test' },
+      canQuickApprove: !highRisk && !truncated,
+    },
+  };
+  return {
+    id: 'att-shell-1',
+    version: 1,
+    runId: 'run-1',
+    kind: 'approval',
+    status: 'pending',
+    createdAt: Date.now(),
+    expiresAt: Date.now() + 10 * 60_000,
+    details: {
+      toolName: 'exec_command',
+      presentation,
+    },
+  };
+}
+
+describe('AttentionCardView', () => {
+  let view: RenderedView | undefined;
+
+  afterEach(() => {
+    view?.unmount();
+    view = undefined;
+  });
+
+  it('enforces two-step arming for high-risk approvals and blocks Enter instant-approve', async () => {
+    const onRespond = vi.fn();
+    const item = makeShellApproval({ highRisk: true });
+
+    view = renderWithProviders(() => (
+      <AttentionCardView item={item} surface="inline" pending={true} onRespond={onRespond} />
+    ));
+    await flushUi();
+
+    const card = view.container.querySelector('section.sem-attention-card') as HTMLElement;
+    expect(card.classList.contains('is-danger')).toBe(true);
+    expect(view.container.textContent).toContain('rm -rf ./dist');
+
+    // Safety invariant: pressing Enter on a high-risk card must never trigger allow.
+    card.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    await flushUi();
+    expect(onRespond).not.toHaveBeenCalled();
+
+    // First click arms the dangerous action instead of immediately submitting.
+    const actionButtons = Array.from(view.container.querySelectorAll('.inline-attention-actions button'));
+    const primaryBtn = actionButtons.at(-1) as HTMLButtonElement;
+    const step1Label = primaryBtn.textContent;
+    primaryBtn.click();
+    await flushUi();
+
+    expect(onRespond).not.toHaveBeenCalled();
+    expect(primaryBtn.textContent).not.toBe(step1Label);
+
+    // Second click confirms and invokes onRespond('allow').
+    primaryBtn.click();
+    await flushUi();
+
+    expect(onRespond).toHaveBeenCalledTimes(1);
+    expect(onRespond).toHaveBeenCalledWith(item, 'allow', { answer: undefined });
+  });
+
+  it('supports Enter approve, Escape deny, Deny click, and session/permanent rule options on low-risk approvals', async () => {
+    const onRespond = vi.fn();
+    const item = makeShellApproval({ highRisk: false, withRememberScopes: true });
+
+    view = renderWithProviders(() => (
+      <AttentionCardView item={item} surface="inline" pending={true} onRespond={onRespond} />
+    ));
+    await flushUi();
+
+    const card = view.container.querySelector('section.sem-attention-card') as HTMLElement;
+    expect(card.classList.contains('is-danger')).toBe(false);
+
+    // Positive control for keyboard listener: Enter instant-approves low-risk non-truncated cards.
+    card.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    await flushUi();
+    expect(onRespond).toHaveBeenNthCalledWith(1, item, 'allow', { answer: undefined });
+
+    // Escape denies non-flat cards.
+    card.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    await flushUi();
+    expect(onRespond).toHaveBeenNthCalledWith(2, item, 'deny');
+
+    // Explicit Deny button click and session-scope button click.
+    const actionButtons = Array.from(
+      view.container.querySelectorAll('.inline-attention-actions button'),
+    ) as HTMLButtonElement[];
+    const denyBtn = actionButtons[0]!;
+    const sessionScopeBtn = actionButtons[1]!;
+    denyBtn.click();
+    sessionScopeBtn.click();
+    await flushUi();
+    expect(onRespond).toHaveBeenNthCalledWith(3, item, 'deny');
+    expect(onRespond).toHaveBeenNthCalledWith(4, item, 'allow', { rememberForSession: true });
+
+    // Permanent rule link triggers rememberForSession + rememberRule.
+    const permanentRuleBtn = view.container.querySelector('button.inline-attention-upgrade') as HTMLButtonElement;
+    expect(permanentRuleBtn).not.toBeNull();
+    permanentRuleBtn.click();
+    await flushUi();
+    expect(onRespond).toHaveBeenNthCalledWith(5, item, 'allow', {
+      rememberForSession: true,
+      rememberRule: true,
+    });
+  });
+
+  it('locks truncated approval payloads until full arguments are loaded via host IPC', async () => {
+    const onRespond = vi.fn();
+    const item = makeShellApproval({ truncated: true });
+
+    view = renderWithProviders(
+      () => <AttentionCardView item={item} surface="inline" pending={true} onRespond={onRespond} />,
+      {
+        handlers: {
+          'attention.getFullPayload': () => ({
+            rawArguments: '{"command":"pnpm test --full-arguments"}',
+            truncated: false,
+            capped: false,
+          }),
+        },
+      },
+    );
+    await flushUi();
+
+    const actionButtons = Array.from(view.container.querySelectorAll('.inline-attention-actions button'));
+    const primaryBtn = actionButtons.at(-1) as HTMLButtonElement;
+    expect(primaryBtn.disabled).toBe(true);
+
+    const loadFullBtn = view.container.querySelector('button.sem-truncate-btn') as HTMLButtonElement;
+    expect(loadFullBtn).not.toBeNull();
+    loadFullBtn.click();
+    await flushUi();
+
+    expect(view.bridge.calls.some((call) => call.action === 'attention.getFullPayload')).toBe(true);
+    expect(view.container.querySelector('pre.sem-tech-json')?.textContent).toContain('--full-arguments');
+    expect(primaryBtn.disabled).toBe(false);
+
+    primaryBtn.click();
+    await flushUi();
+    expect(onRespond).toHaveBeenCalledTimes(1);
+    expect(onRespond).toHaveBeenCalledWith(item, 'allow', { answer: undefined });
+  });
+
+  it('requires non-empty input answer before submitting free-text input requests', async () => {
+    const onRespond = vi.fn();
+    const item: AttentionItem = {
+      id: 'att-input-1',
+      version: 1,
+      runId: 'run-2',
+      kind: 'input',
+      status: 'pending',
+      createdAt: Date.now(),
+      details: {
+        prompt: 'What headline should we use?',
+      },
+    };
+
+    view = renderWithProviders(() => (
+      <AttentionCardView item={item} surface="inbox" pending={true} onRespond={onRespond} />
+    ));
+    await flushUi();
+
+    const actionButtons = Array.from(view.container.querySelectorAll('.inline-attention-actions button'));
+    const submitBtn = actionButtons.at(-1) as HTMLButtonElement;
+    expect(submitBtn.disabled).toBe(true);
+
+    const textarea = view.container.querySelector('textarea') as HTMLTextAreaElement;
+    textarea.value = 'v0.2.0 reliability milestone';
+    textarea.dispatchEvent(new Event('input', { bubbles: true }));
+    await flushUi();
+
+    expect(submitBtn.disabled).toBe(false);
+    submitBtn.click();
+    await flushUi();
+
+    expect(onRespond).toHaveBeenCalledWith(item, 'allow', { answer: 'v0.2.0 reliability milestone' });
+  });
+});

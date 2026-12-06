@@ -1,0 +1,32 @@
+appId: ${APP_ID:-app.tidehand.mobile}
+---
+- tapOn:
+    id: "tab.settings"
+- extendedWaitUntil:
+    visible:
+      id: "settings.screen"
+    timeout: 10000
+- tapOn:
+    id: "settings.nav.host"
+- extendedWaitUntil:
+    visible:
+      id: "settings.host.screen"
+    timeout: 8000
+- takeScreenshot:
+    path: visual-settings-host
+- tapOn:
+    id: "settings.subScreen.back"
+- extendedWaitUntil:
+    visible:
+      id: "settings.screen"
+    timeout: 8000
+- tapOn:
+    id: "settings.nav.diagnostics"
+- extendedWaitUntil:
+    visible:
+      id: "settings.diagnostics.screen"
+    timeout: 8000
+- takeScreenshot:
+    path: visual-settings-diagnostics
+- tapOn:
+    id: "settings.subScreen.back"

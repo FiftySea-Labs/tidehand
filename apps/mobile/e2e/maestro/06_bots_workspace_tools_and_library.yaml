@@ -1,0 +1,26 @@
+appId: ${APP_ID:-app.tidehand.mobile}
+---
+- tapOn:
+    id: "tab.bots"
+- extendedWaitUntil:
+    visible:
+      id: "bots.screen"
+    timeout: 15000
+- assertVisible:
+    id: "bots.headerSearchButton"
+- assertVisible:
+    id: "bots.headerWorkspaceButton"
+- tapOn:
+    id: "bots.headerWorkspaceButton"
+- extendedWaitUntil:
+    visible:
+      id: "bots.workspaceToolsMenu"
+    timeout: 8000
+- takeScreenshot:
+    path: visual-bots-workspace-tools-menu
+- tapOn:
+    id: "bots.workspaceToolsMenu.backdrop"
+- extendedWaitUntil:
+    visible:
+      id: "bots.screen"
+    timeout: 5000

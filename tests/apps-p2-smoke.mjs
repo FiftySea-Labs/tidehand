@@ -2,12 +2,11 @@ import assert from 'node:assert/strict';
 import { chmodSync, existsSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { mkdir, mkdtemp, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { join } from 'node:path';
 import { _electron as electron } from 'playwright';
+import { resolvePackagedAppExecutable } from './e2e/resolve-app.mjs';
 
-const executable = resolve(
-  process.env.TIDEHAND_APP_EXECUTABLE ?? 'out/TideHand-darwin-arm64/TideHand.app/Contents/MacOS/TideHand',
-);
+const executable = resolvePackagedAppExecutable();
 const evidence = process.env.TIDEHAND_EVIDENCE ?? (await mkdtemp(join(tmpdir(), 'tidehand-p2-evidence-')));
 const profile = await mkdtemp(join(tmpdir(), 'tidehand-p2-profile-'));
 const driverDir = await mkdtemp(join(tmpdir(), 'tidehand-cua-smoke-'));

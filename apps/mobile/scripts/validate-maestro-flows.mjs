@@ -25,6 +25,7 @@ function walkFiles(dir, out = []) {
 const sourceFiles = [...walkFiles(join(mobileRoot, 'app')), ...walkFiles(join(mobileRoot, 'src'))];
 const staticTestIds = new Set();
 const dynamicPrefixes = [];
+const dynamicSuffixes = new Set();
 
 for (const file of sourceFiles) {
   const src = readFileSync(file, 'utf8');
@@ -34,11 +35,20 @@ for (const file of sourceFiles) {
   for (const m of src.matchAll(/testID=\{`([^`$]+)\$\{[^}]+\}`\}/g)) {
     dynamicPrefixes.push(m[1]);
   }
+  for (const m of src.matchAll(/testID=\{[^}]*`\$\{[^}]+\}(\.[A-Za-z0-9_.-]+)`/g)) {
+    dynamicSuffixes.add(m[1]);
+  }
 }
 
 function isKnownTestId(id) {
   if (staticTestIds.has(id)) return true;
-  return dynamicPrefixes.some((prefix) => id.startsWith(prefix));
+  if (dynamicPrefixes.some((prefix) => id.startsWith(prefix))) return true;
+  for (const suffix of dynamicSuffixes) {
+    if (id.endsWith(suffix) && staticTestIds.has(id.slice(0, -suffix.length))) {
+      return true;
+    }
+  }
+  return false;
 }
 
 const yamlFiles = readdirSync(maestroDir)

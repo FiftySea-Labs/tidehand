@@ -217,17 +217,24 @@ export function BotPage(props: { bot: Bot; sessionId?: string; panel: WorkspaceP
   );
 
   // Measure available workspace width so split view strictly enforces the >= 1040px gate.
+  let mainHostObserver: ResizeObserver | undefined;
+  onCleanup(() => {
+    mainHostObserver?.disconnect();
+    mainHostObserver = undefined;
+  });
+
   function bindMainHost(el: HTMLElement) {
     _mainHostEl = el;
+    mainHostObserver?.disconnect();
+    mainHostObserver = undefined;
     const target = el.parentElement ?? el;
     setWorkspaceWidth(target.clientWidth);
     if (typeof ResizeObserver === 'undefined') return;
-    const ro = new ResizeObserver((entries) => {
+    mainHostObserver = new ResizeObserver((entries) => {
       const width = entries[0]?.contentRect.width ?? target.clientWidth;
       setWorkspaceWidth(Math.round(width));
     });
-    ro.observe(target);
-    onCleanup(() => ro.disconnect());
+    mainHostObserver.observe(target);
   }
 
   // Consume any diagnosis draft staged from Run Detail when opening or switching to this BOT.
