@@ -1,0 +1,493 @@
+import type React from 'react';
+import { useCallback } from 'react';
+import { RemoteProtocolError, type RemoteRpcClient } from '@tidehand/remote-protocol';
+import type {
+  createBotChatController,
+  MobileAsyncBotTask,
+  MobileConversationItem,
+} from '../../features/bots/botChatStore';
+import type {
+  MobileControlActionRecord,
+  MobileFollowUpRecord,
+  MobileMemoryBudget,
+  MobileMemoryCandidate,
+  MobileMemoryItem,
+  MobileMemoryUndoPreview,
+  MobileMemoryUndoResult,
+  MobileRewindPreview,
+  MobileSessionContextSnapshot,
+  MobileSideQuestionResult,
+} from '../../features/bots/controlAndInsightsStore';
+import type { RunTarget } from './types';
+
+export interface BotMemoryAndFollowUpDeps {
+  getActiveRpc: () => RemoteRpcClient | null;
+  refreshWorkspace: () => Promise<void>;
+  loadBotConversation: (
+    botId: string,
+    sessionId?: string,
+    options?: { loadOlder?: boolean },
+  ) => Promise<string | undefined>;
+  registerRunTarget: (runId: string, target: RunTarget) => void;
+  setConversationsByBot: React.Dispatch<React.SetStateAction<Record<string, MobileConversationItem[]>>>;
+  chatCtrlRef: React.MutableRefObject<ReturnType<typeof createBotChatController> | null>;
+}
+
+export function useBotMemoryAndFollowUpActions(deps: BotMemoryAndFollowUpDeps) {
+  const { getActiveRpc, refreshWorkspace, loadBotConversation, registerRunTarget, setConversationsByBot, chatCtrlRef } =
+    deps;
+
+  const saveBotMemory = useCallback(
+    async (input: {
+      botId: string;
+      id?: string;
+      expectedVersion?: number;
+      text: string;
+      tier?: 'essential' | 'searchable';
+      pinned?: boolean;
+      until?: string | null;
+    }): Promise<MobileMemoryItem | undefined> => {
+      const rpc = getActiveRpc();
+      if (!rpc) throw new RemoteProtocolError('HOST_OFFLINE');
+      return rpc.invoke<MobileMemoryItem>('memory.save', input);
+    },
+    [getActiveRpc],
+  );
+
+  const deleteBotMemory = useCallback(
+    async (botId: string, id: string, expectedVersion: number) => {
+      const rpc = getActiveRpc();
+      if (!rpc) throw new RemoteProtocolError('HOST_OFFLINE');
+      await rpc.invoke('memory.delete', { botId, id, expectedVersion });
+    },
+    [getActiveRpc],
+  );
+
+  const setBotMemoryTier = useCallback(
+    async (botId: string, id: string, expectedVersion: number, tier: 'essential' | 'searchable') => {
+      const rpc = getActiveRpc();
+      if (!rpc) throw new RemoteProtocolError('HOST_OFFLINE');
+      return rpc.invoke<MobileMemoryItem>('memory.setTier', { botId, id, expectedVersion, tier });
+    },
+    [getActiveRpc],
+  );
+
+  const setBotMemoryPinned = useCallback(
+    async (botId: string, id: string, expectedVersion: number, pinned: boolean) => {
+      const rpc = getActiveRpc();
+      if (!rpc) throw new RemoteProtocolError('HOST_OFFLINE');
+      return rpc.invoke<MobileMemoryItem>('memory.setPinned', { botId, id, expectedVersion, pinned });
+    },
+    [getActiveRpc],
+  );
+
+  const setBotMemoryExpiry = useCallback(
+    async (botId: string, id: string, expectedVersion: number, until: string | null) => {
+      const rpc = getActiveRpc();
+      if (!rpc) throw new RemoteProtocolError('HOST_OFFLINE');
+      return rpc.invoke<MobileMemoryItem>('memory.setExpiry', { botId, id, expectedVersion, until });
+    },
+    [getActiveRpc],
+  );
+
+  const restoreRetiredBotMemory = useCallback(
+    async (botId: string, id: string, expectedVersion: number) => {
+      const rpc = getActiveRpc();
+      if (!rpc) throw new RemoteProtocolError('HOST_OFFLINE');
+      return rpc.invoke<MobileMemoryItem>('memory.restoreRetired', { botId, id, expectedVersion });
+    },
+    [getActiveRpc],
+  );
+
+  const curateBotMemoryNow = useCallback(
+    async (botId: string) => {
+      const rpc = getActiveRpc();
+      if (!rpc) throw new RemoteProtocolError('HOST_OFFLINE');
+      return rpc.invoke<{ queued?: boolean; expiryOnly?: boolean }>('memory.curateNow', { botId });
+    },
+    [getActiveRpc],
+  );
+
+  const previewUndoMemoryCuration = useCallback(
+    async (botId: string, batchId: string) => {
+      const rpc = getActiveRpc();
+      if (!rpc) throw new RemoteProtocolError('HOST_OFFLINE');
+      return rpc.invoke<MobileMemoryUndoPreview>('memory.previewUndoCurationBatch', { botId, batchId });
+    },
+    [getActiveRpc],
+  );
+
+  const undoMemoryCurationBatch = useCallback(
+    async (botId: string, batchId: string, mode: 'strict' | 'skip_conflicts' = 'strict') => {
+      const rpc = getActiveRpc();
+      if (!rpc) throw new RemoteProtocolError('HOST_OFFLINE');
+      return rpc.invoke<MobileMemoryUndoResult>('memory.undoCurationBatch', { botId, batchId, mode });
+    },
+    [getActiveRpc],
+  );
+
+  const listMemoryCandidates = useCallback(
+    async (botId: string): Promise<MobileMemoryCandidate[]> => {
+      const rpc = getActiveRpc();
+      if (!rpc) return [];
+      const rows = await rpc.invoke<MobileMemoryCandidate[]>('memory.candidates', { botId }).catch(() => []);
+      return Array.isArray(rows) ? rows.filter((c) => c.status === 'pending') : [];
+    },
+    [getActiveRpc],
+  );
+
+  const applyMemoryCandidate = useCallback(
+    async (botId: string, candidateId: string, expectedVersion: number, editedText?: string) => {
+      const rpc = getActiveRpc();
+      if (!rpc) throw new RemoteProtocolError('HOST_OFFLINE');
+      await rpc.invoke('memory.applyCandidate', {
+        botId,
+        id: candidateId,
+        expectedVersion,
+        ...(editedText ? { editedText } : {}),
+      });
+    },
+    [getActiveRpc],
+  );
+
+  const rejectMemoryCandidate = useCallback(
+    async (botId: string, candidateId: string, expectedVersion: number) => {
+      const rpc = getActiveRpc();
+      if (!rpc) throw new RemoteProtocolError('HOST_OFFLINE');
+      await rpc.invoke('memory.rejectCandidate', {
+        botId,
+        id: candidateId,
+        expectedVersion,
+      });
+    },
+    [getActiveRpc],
+  );
+
+  const askSideQuestion = useCallback(
+    async (
+      botId: string,
+      sessionId: string,
+      question: string,
+      anchorMessageId?: string,
+    ): Promise<MobileSideQuestionResult | null> => {
+      const rpc = getActiveRpc();
+      if (!rpc) throw new RemoteProtocolError('HOST_OFFLINE');
+      return rpc.invoke<MobileSideQuestionResult>('conversations.askSideQuestion', {
+        botId,
+        sessionId,
+        question,
+        ...(anchorMessageId ? { anchorMessageId } : {}),
+      });
+    },
+    [getActiveRpc],
+  );
+
+  const deleteConversationMessage = useCallback(
+    async (botId: string, sessionId: string, messageId: string) => {
+      const rpc = getActiveRpc();
+      if (!rpc) throw new RemoteProtocolError('HOST_OFFLINE');
+      await rpc.invoke('conversations.deleteMessage', {
+        botId,
+        sessionId,
+        messageId,
+        confirmedHighRisk: true,
+      });
+      await loadBotConversation(botId, sessionId).catch(() => {});
+    },
+    [getActiveRpc, loadBotConversation],
+  );
+
+  const listBotTasks = useCallback(
+    async (botId: string, sessionId?: string, includeTerminal = false): Promise<MobileAsyncBotTask[]> => {
+      const rpc = getActiveRpc();
+      if (!rpc) return [];
+      try {
+        const rows = await rpc.invoke<MobileAsyncBotTask[]>('botTasks.list', {
+          botId,
+          ...(sessionId ? { sessionId } : {}),
+          includeTerminal,
+        });
+        return Array.isArray(rows) ? rows : [];
+      } catch {
+        return [];
+      }
+    },
+    [getActiveRpc],
+  );
+
+  const cancelBotTask = useCallback(
+    async (taskId: string) => {
+      const rpc = getActiveRpc();
+      if (!rpc) throw new RemoteProtocolError('HOST_OFFLINE');
+      await rpc.invoke('botTasks.cancel', { taskId });
+    },
+    [getActiveRpc],
+  );
+
+  const listControlActions = useCallback(
+    async (params: { botId?: string; sessionId?: string; runId?: string }): Promise<MobileControlActionRecord[]> => {
+      const rpc = getActiveRpc();
+      if (!rpc) return [];
+      const res = await rpc.invoke<MobileControlActionRecord[]>('controlActions.list', params).catch(() => []);
+      return Array.isArray(res) ? res : [];
+    },
+    [getActiveRpc],
+  );
+
+  const undoControlAction = useCallback(
+    async (actionId: string) => {
+      const rpc = getActiveRpc();
+      if (!rpc) throw new RemoteProtocolError('HOST_OFFLINE');
+      await rpc.invoke('controlActions.undo', { actionId });
+      void refreshWorkspace().catch(() => {});
+    },
+    [getActiveRpc, refreshWorkspace],
+  );
+
+  const listBotMemory = useCallback(
+    async (
+      botId: string,
+      query?: string,
+      statusFilter?: 'active' | 'paused' | 'retired' | 'all',
+    ): Promise<{ items: MobileMemoryItem[]; budget: MobileMemoryBudget | null }> => {
+      const rpc = getActiveRpc();
+      if (!rpc) return { items: [], budget: null };
+      const listInput = statusFilter
+        ? { botId, ...(query ? { query } : {}), statusFilter }
+        : { botId, ...(query ? { query } : {}) };
+      const [items, budget] = await Promise.all([
+        query
+          ? rpc.invoke<MobileMemoryItem[]>('memory.search', listInput)
+          : rpc.invoke<MobileMemoryItem[]>('memory.list', listInput),
+        rpc.invoke<MobileMemoryBudget>('memory.budget', { botId }).catch(() => null),
+      ]);
+      return {
+        items: Array.isArray(items) ? items : [],
+        budget,
+      };
+    },
+    [getActiveRpc],
+  );
+
+  const listBotFollowUps = useCallback(
+    async (botId: string): Promise<MobileFollowUpRecord[]> => {
+      const rpc = getActiveRpc();
+      if (!rpc) return [];
+      const res = await rpc.invoke<MobileFollowUpRecord[]>('followUps.list', { botId }).catch(() => []);
+      return Array.isArray(res) ? res : [];
+    },
+    [getActiveRpc],
+  );
+
+  const respondFollowUp = useCallback(
+    async (botId: string, followUp: MobileFollowUpRecord, text: string) => {
+      const rpc = getActiveRpc();
+      if (!rpc) return;
+      const reqId = `mob_fu_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+      const res = await rpc.invoke<{ runId?: string }>('followUps.respond', {
+        botId,
+        id: followUp.id,
+        expectedVersion: followUp.version,
+        requestId: reqId,
+        text,
+      });
+      if (res?.runId) {
+        registerRunTarget(res.runId, { kind: 'bot', botId, sessionId: followUp.sessionId });
+        void rpc.subscribe([`run:${res.runId}`]).catch(() => {});
+      }
+    },
+    [getActiveRpc, registerRunTarget],
+  );
+
+  const ignoreFollowUp = useCallback(
+    async (botId: string, followUp: MobileFollowUpRecord) => {
+      const rpc = getActiveRpc();
+      if (!rpc) return;
+      await rpc.invoke('followUps.ignore', {
+        botId,
+        id: followUp.id,
+        expectedVersion: followUp.version,
+      });
+    },
+    [getActiveRpc],
+  );
+
+  const closeFollowUp = useCallback(
+    async (botId: string, followUp: MobileFollowUpRecord) => {
+      const rpc = getActiveRpc();
+      if (!rpc) return;
+      await rpc.invoke('followUps.close', {
+        botId,
+        id: followUp.id,
+        expectedVersion: followUp.version,
+      });
+    },
+    [getActiveRpc],
+  );
+
+  const getConversationContext = useCallback(
+    async (botId: string, sessionId?: string): Promise<MobileSessionContextSnapshot | null> => {
+      const rpc = getActiveRpc();
+      if (!rpc) return null;
+      const raw = await rpc
+        .invoke<Record<string, unknown>>('conversations.context', {
+          botId,
+          ...(sessionId ? { sessionId } : {}),
+        })
+        .catch(() => null);
+      if (!raw || typeof raw !== 'object') return null;
+      const usedTokens = typeof raw.usedTokens === 'number' ? raw.usedTokens : 0;
+      const windowTokens = typeof raw.windowTokens === 'number' ? raw.windowTokens : 0;
+      const percent =
+        typeof raw.percent === 'number'
+          ? Math.round(raw.percent)
+          : windowTokens > 0
+            ? Math.min(100, Math.round((usedTokens / windowTokens) * 100))
+            : 0;
+      return {
+        usedTokens,
+        windowTokens,
+        percent,
+        messageCount: typeof raw.messageCount === 'number' ? raw.messageCount : undefined,
+        compactionCount: typeof raw.compactionCount === 'number' ? raw.compactionCount : undefined,
+        recommendedCompact: Boolean(raw.recommendedCompact),
+      };
+    },
+    [getActiveRpc],
+  );
+
+  const compactConversation = useCallback(
+    async (botId: string, sessionId: string) => {
+      const rpc = getActiveRpc();
+      if (!rpc) return;
+      await rpc.invoke('conversations.compact', { botId, sessionId });
+      await loadBotConversation(botId, sessionId).catch(() => {});
+    },
+    [getActiveRpc, loadBotConversation],
+  );
+
+  const forkConversation = useCallback(
+    async (
+      botId: string,
+      sessionId: string,
+      fromMessageId: string,
+      title?: string,
+    ): Promise<MobileConversationItem | undefined> => {
+      const rpc = getActiveRpc();
+      if (!rpc) return undefined;
+      const created = await rpc.invoke<MobileConversationItem>('conversations.fork', {
+        botId,
+        sessionId,
+        fromMessageId,
+        ...(title ? { title } : {}),
+      });
+      if (created) {
+        setConversationsByBot((prev) => ({
+          ...prev,
+          [botId]: [created, ...(prev[botId] ?? []).filter((c) => c.id !== created.id)],
+        }));
+      }
+      return created;
+    },
+    [getActiveRpc, setConversationsByBot],
+  );
+
+  const listArchivedConversations = useCallback(
+    async (botId: string): Promise<MobileConversationItem[]> => {
+      const rpc = getActiveRpc();
+      if (!rpc) return [];
+      const rows = await rpc
+        .invoke<MobileConversationItem[]>('conversations.list', { botId, includeArchived: true })
+        .catch(() => []);
+      return Array.isArray(rows) ? rows.filter((c) => c.archived) : [];
+    },
+    [getActiveRpc],
+  );
+
+  const restoreConversation = useCallback(
+    async (botId: string, sessionId: string, expectedVersion?: number) => {
+      const rpc = getActiveRpc();
+      if (!rpc) return;
+      let version = expectedVersion;
+      if (typeof version !== 'number') {
+        const archived = await rpc
+          .invoke<MobileConversationItem[]>('conversations.list', { botId, includeArchived: true })
+          .catch(() => []);
+        const match = Array.isArray(archived) ? archived.find((c) => c.id === sessionId) : undefined;
+        if (typeof match?.version === 'number') version = match.version;
+      }
+      await rpc.invoke('conversations.restore', {
+        botId,
+        sessionId,
+        ...(typeof version === 'number' ? { expectedVersion: version } : {}),
+      });
+      const convs = await chatCtrlRef.current?.listConversations(botId).catch(() => null);
+      if (convs) {
+        setConversationsByBot((prev) => ({ ...prev, [botId]: convs }));
+      }
+    },
+    [chatCtrlRef, getActiveRpc, setConversationsByBot],
+  );
+
+  const previewRewind = useCallback(
+    async (botId: string, sessionId: string, targetMessageId: string): Promise<MobileRewindPreview | null> => {
+      const rpc = getActiveRpc();
+      if (!rpc) return null;
+      return rpc.invoke<MobileRewindPreview>('conversations.rewindPreview', {
+        botId,
+        sessionId,
+        targetMessageId,
+      });
+    },
+    [getActiveRpc],
+  );
+
+  const commitRewind = useCallback(
+    async (botId: string, sessionId: string, targetMessageId: string) => {
+      const rpc = getActiveRpc();
+      if (!rpc) return;
+      await rpc.invoke('conversations.rewindCommit', {
+        botId,
+        sessionId,
+        targetMessageId,
+        restoreFiles: true,
+        confirmedHighRisk: true,
+      });
+      await loadBotConversation(botId, sessionId).catch(() => {});
+    },
+    [getActiveRpc, loadBotConversation],
+  );
+
+  return {
+    saveBotMemory,
+    deleteBotMemory,
+    setBotMemoryTier,
+    setBotMemoryPinned,
+    setBotMemoryExpiry,
+    restoreRetiredBotMemory,
+    curateBotMemoryNow,
+    previewUndoMemoryCuration,
+    undoMemoryCurationBatch,
+    listMemoryCandidates,
+    applyMemoryCandidate,
+    rejectMemoryCandidate,
+    askSideQuestion,
+    deleteConversationMessage,
+    listBotTasks,
+    cancelBotTask,
+    listControlActions,
+    undoControlAction,
+    listBotMemory,
+    listBotFollowUps,
+    respondFollowUp,
+    ignoreFollowUp,
+    closeFollowUp,
+    getConversationContext,
+    compactConversation,
+    forkConversation,
+    listArchivedConversations,
+    restoreConversation,
+    previewRewind,
+    commitRewind,
+  };
+}

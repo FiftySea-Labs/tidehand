@@ -1,0 +1,788 @@
+import type { EntityAvatarConfig } from '@tidehand/avatar-kit';
+import type { MentionCandidate, StructuredContextRef } from '@tidehand/composer-kit';
+import type {
+  BotEventWaitPublic,
+  BotNotificationLevel,
+  ConnectionState,
+  EffectiveAclView,
+  FlowGraphOp,
+  InboundWebhookSummary,
+  InboxBatchActionResponse,
+  InboxBatchActionType,
+  InboxBatchTarget,
+  InboxDismissResponse,
+  InboxMarkAllReadResponse,
+  InboxUndoResponse,
+  MobileLocationSnapshot,
+  PairUriPayload,
+  ProactiveConfigPublic,
+  QuietHoursConfig,
+  RelayEnvironment,
+  RemoteSettingsOverviewSnapshot,
+  UnifiedInboxSnapshot,
+  WebhookDeliveryLogPublic,
+  WebhookRelayStatusSummary,
+} from '@tidehand/remote-protocol';
+import type { A2uiSurfaceActionInput, MobileAttentionItem } from '../../features/attention/attentionStore';
+import type {
+  MobileActiveRunStream,
+  MobileAsyncBotTask,
+  MobileBotSummary,
+  MobileChatAttachment,
+  MobileChatMessage,
+  MobileConversationItem,
+  MobileModelCatalog,
+} from '../../features/bots/botChatStore';
+import type {
+  MobileChannelSummary,
+  MobileControlActionRecord,
+  MobileExecutorSkillsPayload,
+  MobileFlowTemplate,
+  MobileFollowUpRecord,
+  MobileGlobalSearchHit,
+  MobileMcpOptOut,
+  MobileMcpServerSummary,
+  MobileMemoryBudget,
+  MobileMemoryCandidate,
+  MobileMemoryItem,
+  MobileMemoryUndoPreview,
+  MobileMemoryUndoResult,
+  MobileRewindPreview,
+  MobileRunInspectDetail,
+  MobileSessionContextSnapshot,
+  MobileSideQuestionResult,
+  MobileSkillDetail,
+  MobileSkillSummary,
+  MobileUsageBreakdownRow,
+  MobileUsageQuotasResult,
+  MobileUsageSummary,
+  MobileWorkspaceTreeEntry,
+} from '../../features/bots/controlAndInsightsStore';
+import type {
+  MobileArtifactRecord,
+  MobileTurnChangeSetDetail,
+  MobileTurnChangeSetSummary,
+  MobileWorkspaceFileEntry,
+} from '../../features/files/diffAndFilesStore';
+import type { MobileFlowRetrospectiveListResponse } from '../../features/flows/flowRetrospective';
+import type {
+  MobileFlowGroup,
+  MobileFlowInputField,
+  MobileFlowRunRecord,
+  MobileFlowSummary,
+  MobileScheduleOccurrence,
+  MobileScheduleSummary,
+} from '../../features/flows/flowStore';
+import type {
+  MobileBotGroup,
+  MobileGroupChat,
+  MobileGroupMessage,
+  MobileGroupRound,
+  MobileGroupSession,
+  MobileSidebarItemRef,
+  MobileSidebarPrefs,
+} from '../../features/groups/groupChatStore';
+import type { HostPoolEntryState } from '../../features/hosts/hostPool';
+import type {
+  MobileLibraryItem,
+  MobileLibraryListParams,
+  MobileLibraryListResponse,
+  MobileLibraryPreviewPayload,
+  MobileLibraryStageToTargetResult,
+} from '../../features/library/libraryClient';
+import type { NonGmsKeepaliveMode } from '../../features/notifications/nonGmsKeepalive';
+import type { PushRegistrationStatus } from '../../features/notifications/pushRegistration';
+import type {
+  MobileBotTemplate,
+  MobileDeviceOAuthStatus,
+  MobileModelReadinessSummary,
+  MobileOnboardingBlueprint,
+  MobileOnboardingCommitResult,
+} from '../../features/onboarding/onboardingTypes';
+import type { MobileRelayProbeResult } from '../../features/testing/testEnvironment';
+import type { MobileLanguage } from '../../i18n';
+import type { PairedHostCredential } from '../../transport/secureStore';
+
+export type RunTarget =
+  | { kind: 'bot'; botId: string; sessionId: string }
+  | { kind: 'flow'; flowId: string }
+  | { kind: 'group'; groupChatId: string; groupSessionId: string; botId?: string; roundId?: string };
+
+export interface MobileActiveGroupRunEntry {
+  stream: MobileActiveRunStream;
+  botId?: string;
+  roundId?: string;
+}
+
+export interface QueuedSessionRun {
+  runId: string;
+  text: string;
+}
+
+export interface PairingProgressState {
+  phase: 'idle' | 'submitting' | 'awaiting_approval' | 'connecting' | 'connected' | 'error';
+  verifyCode?: string;
+  hostHint?: string;
+  errorCode?: string;
+  expiresAt?: number;
+}
+
+export interface HostSummarySnapshot {
+  botCount: number;
+  flowCount: number;
+  activeRunCount: number;
+  pendingAttentionCount: number;
+  serverTime: number;
+  hostVersion?: string;
+  hostCommit?: string;
+  syncRevision?: number;
+  onlineDeviceCount?: number;
+  uptimeSec?: number;
+  platform?: string;
+}
+
+export interface UploadedMobileAttachment {
+  id: string;
+  name: string;
+  mimeType: string;
+  bytes: number;
+  kind: string;
+}
+
+export type CrossHostAttentionItem = MobileAttentionItem & {
+  hostId: string;
+  hostAlias: string;
+};
+
+export interface MobileConnectionSecurityEvent {
+  at: number;
+  hostId: string;
+  route: string;
+  event: string;
+}
+
+export interface RemoteAppContextValue {
+  bootReady: boolean;
+  language: MobileLanguage;
+  setLanguage: (lang: MobileLanguage) => void;
+  testEntryEnabled: boolean;
+  relayEnv: RelayEnvironment;
+  setRelayEnv: (env: RelayEnvironment) => Promise<void>;
+  probeRelayEnv: (env?: RelayEnvironment) => Promise<MobileRelayProbeResult>;
+  connectionState: ConnectionState;
+  pairingState: PairingProgressState;
+  activeHost: PairedHostCredential | null;
+  hostPoolEntries: HostPoolEntryState[];
+  pushStatus: PushRegistrationStatus | null;
+  gmsAvailable: boolean;
+  nonGmsKeepaliveMode: NonGmsKeepaliveMode;
+  setNonGmsKeepaliveMode: (mode: NonGmsKeepaliveMode) => void;
+  hostSummary: HostSummarySnapshot | null;
+  effectiveAcl: EffectiveAclView | null;
+  hostCapabilities: ReadonlySet<string>;
+  securityEvents: MobileConnectionSecurityEvent[];
+  bots: MobileBotSummary[];
+  botGroups: MobileBotGroup[];
+  flowGroups: MobileFlowGroup[];
+  sidebarPrefs: MobileSidebarPrefs | null;
+  groupChats: MobileGroupChat[];
+  groupSessionsByChat: Record<string, MobileGroupSession[]>;
+  groupMessagesBySession: Record<string, MobileGroupMessage[]>;
+  conversationsByBot: Record<string, MobileConversationItem[]>;
+  messagesBySession: Record<string, MobileChatMessage[]>;
+  hasMoreBySession: Record<string, boolean>;
+  activeRuns: Record<string, MobileActiveRunStream>;
+  activeRunsBySession: Record<string, MobileActiveRunStream>;
+  activeRunsByGroupSession: Record<string, MobileActiveGroupRunEntry[]>;
+  activeRunByFlow: Record<string, MobileActiveRunStream>;
+  activeBotIds: ReadonlySet<string>;
+  queuedBySession: Record<string, QueuedSessionRun[]>;
+  flows: MobileFlowSummary[];
+  schedules: MobileScheduleSummary[];
+  attentions: MobileAttentionItem[];
+  allPendingAttentions: CrossHostAttentionItem[];
+  pendingAttentionCount: number;
+  pairWithPayload: (payload: PairUriPayload, options?: { method?: 'qr' | 'manual' }) => Promise<boolean>;
+  cancelPairing: () => void;
+  switchHost: (hostId: string) => Promise<void>;
+  renameHost: (hostId: string, alias: string) => Promise<void>;
+  removeHost: (hostId: string) => Promise<boolean>;
+  refreshWorkspace: () => Promise<void>;
+  loadBotConversation: (
+    botId: string,
+    sessionId?: string,
+    options?: { loadOlder?: boolean },
+  ) => Promise<string | undefined>;
+  createBotConversation: (botId: string, title?: string) => Promise<MobileConversationItem | undefined>;
+  renameBotConversation: (botId: string, sessionId: string, title: string) => Promise<void>;
+  archiveBotConversation: (botId: string, sessionId: string) => Promise<void>;
+  setConversationPinned: (botId: string, sessionId: string, pinned: boolean) => Promise<void>;
+  markConversationRead: (botId: string, sessionId: string) => Promise<void>;
+  setConversationPlanMode: (botId: string, sessionId: string, enabled: boolean) => Promise<void>;
+  exportConversationMarkdown: (
+    botId: string,
+    sessionId: string,
+  ) => Promise<{ fileName: string; markdown: string } | undefined>;
+  deleteConversationPreview: (
+    botId: string,
+    sessionId: string,
+  ) => Promise<{ messageCount?: number; runCount?: number; activeRunCount?: number } | undefined>;
+  deleteConversation: (botId: string, sessionId: string) => Promise<void>;
+  getMentionCatalog: (params: {
+    botId?: string;
+    groupChatId?: string;
+    query?: string;
+    fileLimit?: number;
+  }) => Promise<{ hasWorkspace: boolean; truncatedFiles: boolean; items: MentionCandidate[] }>;
+  searchBotConversations: (
+    botId: string,
+    query: string,
+  ) => Promise<Array<{ sessionId: string; messageId?: string; snippet: string; title?: string }>>;
+  sendBotMessage: (
+    botId: string,
+    sessionId: string,
+    text: string,
+    attachmentIds?: string[],
+    attachmentPreviews?: MobileChatAttachment[],
+    location?: MobileLocationSnapshot,
+    contextRefs?: StructuredContextRef[],
+  ) => Promise<void>;
+  retryBotMessage: (botId: string, sessionId: string, messageId?: string, runId?: string) => Promise<void>;
+  editAndResendBotMessage: (botId: string, sessionId: string, messageId: string, text: string) => Promise<void>;
+  steerOrQueueBotMessage: (
+    botId: string,
+    sessionId: string,
+    runId: string | undefined,
+    text: string,
+  ) => Promise<{ delivery: 'steered' | 'queued'; runId?: string }>;
+  updateQueuedMessage: (sessionId: string, runId: string, text: string) => Promise<void>;
+  reorderQueuedMessages: (sessionId: string, runIds: string[]) => Promise<void>;
+  promoteQueuedToSteer: (sessionId: string, runId: string) => Promise<void>;
+  cancelRun: (runId: string) => Promise<void>;
+  toggleSidebarPin: (kind: 'bot' | 'group' | 'flow', id: string) => Promise<void>;
+  assignBotGroup: (ref: { kind: 'bot' | 'group'; id: string }, groupId: string | null) => Promise<void>;
+  createBotGroup: (
+    name: string,
+    initialMembers?: Array<{ kind: 'bot' | 'group'; id: string }>,
+  ) => Promise<MobileBotGroup | undefined>;
+  renameBotGroup: (id: string, name: string, expectedVersion: number) => Promise<void>;
+  reorderBotGroups: (orderedIds: string[]) => Promise<void>;
+  deleteBotGroup: (id: string, expectedVersion: number) => Promise<void>;
+  assignFlowGroup: (flowId: string, groupId: string | null) => Promise<void>;
+  createFlowGroup: (name: string, initialFlowIds?: string[]) => Promise<MobileFlowGroup | undefined>;
+  renameFlowGroup: (groupId: string, name: string, expectedVersion: number) => Promise<void>;
+  reorderFlowGroups: (groupIds: string[]) => Promise<void>;
+  deleteFlowGroup: (groupId: string, expectedVersion?: number) => Promise<void>;
+  setSidebarSortMode: (mode: 'recent' | 'manual') => Promise<void>;
+  reorderSidebarItems: (itemOrder: MobileSidebarItemRef[]) => Promise<void>;
+  loadGroupConversation: (groupChatId: string, sessionId?: string) => Promise<string | undefined>;
+  sendGroupMessage: (
+    groupChatId: string,
+    sessionId: string | undefined,
+    text: string,
+    replyToMessageId?: string,
+    contextRefs?: StructuredContextRef[],
+  ) => Promise<void>;
+  cancelGroupRound: (roundId: string) => Promise<void>;
+  cancelGroupMemberRun: (runId: string) => Promise<void>;
+  createGroupChat: (input: {
+    name: string;
+    memberBotIds: string[];
+    leadBotId?: string;
+    defaultResponder: 'lead' | 'mentions_only';
+    groupId?: string;
+    instructions?: string;
+  }) => Promise<MobileGroupChat | undefined>;
+  createGroupChatFromBot: (input: {
+    sourceBotId: string;
+    sourceSessionId?: string;
+    memberBotIds: string[];
+    name: string;
+    defaultResponder: 'lead' | 'mentions_only';
+    groupId?: string;
+    instructions?: string;
+    includeRecentSummary: boolean;
+  }) => Promise<MobileGroupChat | undefined>;
+  updateGroupChat: (
+    groupChatId: string,
+    expectedVersion: number,
+    patch: {
+      name?: string;
+      instructions?: string;
+      defaultResponder?: 'lead' | 'mentions_only';
+      groupId?: string | null;
+    },
+  ) => Promise<void>;
+  updateGroupChatMembers: (
+    groupChatId: string,
+    expectedVersion: number,
+    patch: { addBotIds?: string[]; removeBotIds?: string[]; leadBotId?: string },
+  ) => Promise<void>;
+  archiveGroupChat: (groupChatId: string, expectedVersion: number) => Promise<void>;
+  restoreGroupChat: (groupChatId: string, expectedVersion: number) => Promise<void>;
+  createGroupSession: (groupChatId: string, title?: string) => Promise<MobileGroupSession | undefined>;
+  renameGroupSession: (groupChatId: string, groupSessionId: string, title: string) => Promise<void>;
+  setGroupSessionPinned: (groupChatId: string, groupSessionId: string, pinned: boolean) => Promise<void>;
+  markGroupSessionRead: (groupChatId: string, groupSessionId: string) => Promise<void>;
+  archiveGroupSession: (groupChatId: string, groupSessionId: string) => Promise<void>;
+  restoreGroupSession: (groupChatId: string, groupSessionId: string) => Promise<void>;
+  deleteGroupSession: (groupChatId: string, groupSessionId: string) => Promise<void>;
+  retryGroupMemberRun: (runId: string) => Promise<void>;
+  getGroupRound: (roundId: string) => Promise<MobileGroupRound | null>;
+  listModels: () => Promise<MobileModelCatalog>;
+  selectBotModel: (botId: string, selection: Record<string, unknown>) => Promise<void>;
+  listControlActions: (params: {
+    botId?: string;
+    sessionId?: string;
+    runId?: string;
+  }) => Promise<MobileControlActionRecord[]>;
+  undoControlAction: (actionId: string) => Promise<void>;
+  listBotMemory: (
+    botId: string,
+    query?: string,
+    statusFilter?: 'active' | 'paused' | 'retired' | 'all',
+  ) => Promise<{ items: MobileMemoryItem[]; budget: MobileMemoryBudget | null }>;
+  listBotFollowUps: (botId: string) => Promise<MobileFollowUpRecord[]>;
+  respondFollowUp: (botId: string, followUp: MobileFollowUpRecord, text: string) => Promise<void>;
+  ignoreFollowUp: (botId: string, followUp: MobileFollowUpRecord) => Promise<void>;
+  closeFollowUp: (botId: string, followUp: MobileFollowUpRecord) => Promise<void>;
+  getConversationContext: (botId: string, sessionId?: string) => Promise<MobileSessionContextSnapshot | null>;
+  compactConversation: (botId: string, sessionId: string) => Promise<void>;
+  forkConversation: (
+    botId: string,
+    sessionId: string,
+    fromMessageId: string,
+    title?: string,
+  ) => Promise<MobileConversationItem | undefined>;
+  listArchivedConversations: (botId: string) => Promise<MobileConversationItem[]>;
+  restoreConversation: (botId: string, sessionId: string, expectedVersion?: number) => Promise<void>;
+  previewRewind: (botId: string, sessionId: string, targetMessageId: string) => Promise<MobileRewindPreview | null>;
+  commitRewind: (botId: string, sessionId: string, targetMessageId: string) => Promise<void>;
+  inspectRunDetail: (runId: string, options?: { throwOnError?: boolean }) => Promise<MobileRunInspectDetail | null>;
+  respondAttention: (
+    attentionId: string,
+    decision: 'allow' | 'deny',
+    options?: { answer?: string; confirmedHighRisk?: boolean; rememberForSession?: boolean },
+  ) => Promise<void>;
+  respondHostAttention: (
+    hostId: string,
+    attentionId: string,
+    decision: 'allow' | 'deny',
+    options?: { answer?: string; confirmedHighRisk?: boolean; rememberForSession?: boolean },
+  ) => Promise<void>;
+  getAttentionFullPayload: (
+    attentionId: string,
+    hostId?: string,
+  ) => Promise<{
+    attentionId: string;
+    rawArguments: string;
+    fullByteLength: number;
+    truncated: boolean;
+    capped?: boolean;
+  } | null>;
+  submitA2uiAction: (input: A2uiSurfaceActionInput) => Promise<void>;
+  respondSwitchOffer: (params: { runId: string; accept: boolean; candidateIndex?: number }) => Promise<void>;
+  fetchUnifiedInbox: (hostId?: string) => Promise<UnifiedInboxSnapshot | null>;
+  dismissInboxItems: (itemIds: string[], hostId?: string) => Promise<InboxDismissResponse>;
+  undismissInboxItems: (itemIds: string[], hostId?: string) => Promise<{ restoredCount: number }>;
+  runInboxBatchAction: (
+    action: InboxBatchActionType,
+    targets: InboxBatchTarget[],
+    hostId?: string,
+  ) => Promise<InboxBatchActionResponse>;
+  markAllInboxRead: (scope?: 'all' | 'bots' | 'groups', hostId?: string) => Promise<InboxMarkAllReadResponse>;
+  undoInboxAction: (undoToken: string, hostId?: string) => Promise<InboxUndoResponse>;
+  listFlowRetrospective: (
+    flowId: string,
+    options?: { includeHistory?: boolean; limit?: number },
+    hostId?: string,
+  ) => Promise<MobileFlowRetrospectiveListResponse>;
+  triggerFlowRetrospective: (
+    flowId: string,
+    hostId?: string,
+  ) => Promise<{ kind?: 'stage_a' | 'queued'; suggestion?: { id: string }; run?: { id: string } }>;
+  applyFlowOptimization: (
+    params: { suggestionId: string; expectedFlowVersion: number; rerunAfterApply?: boolean },
+    hostId?: string,
+  ) => Promise<{
+    flow: MobileFlowSummary;
+    undoToken?: string;
+    rerunId?: string;
+  }>;
+  rollbackFlowOptimization: (
+    params: { suggestionId: string; force?: boolean },
+    hostId?: string,
+  ) => Promise<{ flow: MobileFlowSummary }>;
+  dismissFlowOptimization: (suggestionId: string, hostId?: string) => Promise<{ undoToken?: string }>;
+  undoFlowOptimization: (
+    undoToken: string,
+    hostId?: string,
+  ) => Promise<{ kind: 'apply' | 'dismiss'; flow?: MobileFlowSummary }>;
+  handoffFlowOptimizationToBot: (
+    params: { suggestionId: string; botId?: string; sessionMode?: 'new' | 'latest'; note?: string },
+    hostId?: string,
+  ) => Promise<{ botId: string; sessionId: string; runId?: string }>;
+  rollbackFlowVersion: (
+    params: { flowId: string; targetVersion: number; expectedVersion: number },
+    hostId?: string,
+  ) => Promise<MobileFlowSummary>;
+  getFlow: (flowId: string) => Promise<MobileFlowSummary | null>;
+  getFlowDetail: (
+    flowId: string,
+  ) => Promise<{ flow: MobileFlowSummary; history: MobileFlowRunRecord[]; historyError?: unknown } | null>;
+  getFlowVersion: (flowId: string, version: number) => Promise<MobileFlowSummary | null>;
+  attachFlowRun: (
+    runId: string,
+    flowId: string,
+    snapshot?: { status?: string; text?: string; stepResults?: Record<string, unknown> },
+  ) => Promise<void>;
+  reconcileTerminalRun: (
+    runId: string,
+    snapshot: {
+      status: string;
+      text?: string;
+      reasoning?: string;
+      error?: string;
+      errorDetail?: string | Record<string, unknown>;
+      endedAt?: number;
+      lastSeq?: number;
+      result?: Record<string, unknown>;
+      steps?: unknown[];
+    },
+  ) => void;
+  startFlow: (
+    flowId: string,
+    input?: Record<string, unknown>,
+    fields?: readonly MobileFlowInputField[],
+    options?: { fromStepId?: string; onlyStepId?: string },
+  ) => Promise<string | undefined>;
+  rerunFlow: (
+    runId: string,
+    flowId: string,
+    options?: { fromStepId?: string; onlyStepId?: string },
+  ) => Promise<string | undefined>;
+  setFlowPaused: (flowId: string, expectedVersion: number, paused: boolean) => Promise<MobileFlowSummary | undefined>;
+  applyFlowOps: (
+    flowId: string,
+    expectedVersion: number,
+    ops: readonly FlowGraphOp[],
+  ) => Promise<MobileFlowSummary | undefined>;
+  exportFlowFile: (
+    flowId: string,
+  ) => Promise<{ formatVersion: number; exportedAt: string; flow: Record<string, unknown> } | undefined>;
+  importFlowFile: (
+    payload: Record<string, unknown>,
+    name?: string,
+  ) => Promise<{ flow: MobileFlowSummary | null; pausedByDefault: boolean } | undefined>;
+  handoffFlowToBot: (
+    runId: string,
+    botId: string,
+    options?: {
+      targetKind?: 'bot' | 'group';
+      groupChatId?: string;
+      sessionMode?: 'new' | 'latest';
+      note?: string;
+    },
+  ) => Promise<
+    | {
+        targetKind?: 'bot' | 'group';
+        botId?: string;
+        groupChatId?: string;
+        sessionId?: string;
+        groupSessionId?: string;
+        roundId?: string;
+        runId?: string;
+        runIds?: string[];
+      }
+    | undefined
+  >;
+  toggleSchedule: (rule: MobileScheduleSummary) => Promise<void>;
+  runScheduleNow: (scheduleId: string, expectedVersion?: number) => Promise<string | undefined>;
+  triggerScheduleNow: (
+    scheduleId: string,
+    expectedVersion?: number,
+  ) => Promise<{ runId?: string; sessionId?: string } | undefined>;
+  listScheduleOccurrences: (scheduleId: string, limit?: number) => Promise<MobileScheduleOccurrence[]>;
+  uploadAttachment: (
+    owner: { kind: 'bot' | 'flow'; id: string },
+    file: { name: string; mimeType: string; bytes: Uint8Array },
+    options?: {
+      signal?: AbortSignal;
+      onProgress?: (progress: { sentChunks: number; totalChunks: number; percent: number; transferId: string }) => void;
+    },
+  ) => Promise<UploadedMobileAttachment>;
+  listWorkspaceFiles: (botId: string, query?: string) => Promise<MobileWorkspaceFileEntry[]>;
+  readWorkspaceFile: (
+    botId: string,
+    relativePath: string,
+  ) => Promise<{ relativePath: string; bytes: number; text: string; truncated: boolean }>;
+  listTurnChanges: (
+    params: { botId: string; sessionId: string } | { flowId: string; runId?: string },
+  ) => Promise<MobileTurnChangeSetSummary[]>;
+  getTurnChangeDetail: (
+    params: ({ botId: string; sessionId: string } | { flowId: string }) & { changeSetId: string },
+  ) => Promise<MobileTurnChangeSetDetail>;
+  applyTurnChangeAction: (
+    params: ({ botId: string; sessionId: string } | { flowId: string }) & {
+      changeSetId: string;
+      action: 'undo' | 'reapply';
+      confirmedHighRisk: boolean;
+    },
+  ) => Promise<{ ok?: boolean; status?: string; conflicts?: Array<{ path: string; reason?: string }> }>;
+  listRunArtifacts: (runId: string) => Promise<MobileArtifactRecord[]>;
+  downloadArtifact: (
+    runId: string,
+    artifactId: string,
+    onProgress?: (percent: number) => void,
+  ) => Promise<{ name: string; mimeType: string; bytes: Uint8Array; sha256: string }>;
+  downloadAttachment: (
+    attachmentId: string,
+    owner?: { kind: 'bot' | 'flow'; id: string },
+    onProgress?: (percent: number) => void,
+  ) => Promise<{ name: string; mimeType: string; bytes: Uint8Array; sha256: string; localUri?: string }>;
+  createBot: (input: {
+    name: string;
+    role: string;
+    summary?: string;
+    avatarColor?: string;
+    avatar?: EntityAvatarConfig;
+    starterPrompts?: string[];
+    selection?: Record<string, unknown>;
+    groupId?: string;
+    allowWebSearch?: boolean;
+    permissionPolicy?: 'ask' | 'workspace_auto';
+  }) => Promise<MobileBotSummary | undefined>;
+  updateBot: (
+    botId: string,
+    expectedVersion: number,
+    patch: {
+      name?: string;
+      role?: string;
+      summary?: string;
+      avatarColor?: string;
+      avatar?: EntityAvatarConfig;
+      starterPrompts?: string[];
+      selection?: Record<string, unknown>;
+      groupId?: string | null;
+      allowWebSearch?: boolean;
+      allowShell?: false;
+      permissionPolicy?: 'ask' | 'workspace_auto';
+    },
+  ) => Promise<MobileBotSummary | undefined>;
+  uploadAvatar: (
+    dataBase64: string,
+    mimeType?: string,
+  ) => Promise<{ assetId: string; mimeType: string; bytes: number }>;
+  archiveBot: (botId: string, expectedVersion: number) => Promise<void>;
+  restoreBot: (botId: string, expectedVersion: number) => Promise<void>;
+  deleteBot: (botId: string, expectedVersion: number, deleteDefaultWorkspace?: boolean) => Promise<void>;
+  listArchivedBots: () => Promise<MobileBotSummary[]>;
+  listArchivedGroupChats: () => Promise<MobileGroupChat[]>;
+  deleteGroupChat: (groupChatId: string, expectedVersion: number) => Promise<void>;
+  getPushPreferences: () => Promise<{
+    pushNotificationLevel: 'needs_me' | 'all' | 'off';
+    pushDeliveryMode: string;
+  } | null>;
+  setPushNotificationLevel: (level: 'needs_me' | 'all' | 'off') => Promise<void>;
+  getQuietHours: () => Promise<QuietHoursConfig | null>;
+  setQuietHours: (patch: Partial<QuietHoursConfig>) => Promise<QuietHoursConfig | null>;
+  getSettingsOverview: (includeUsage7d?: boolean) => Promise<RemoteSettingsOverviewSnapshot | null>;
+  getProactiveConfig: (botId: string) => Promise<ProactiveConfigPublic | null>;
+  saveProactiveConfig: (input: {
+    botId: string;
+    enabled?: boolean;
+    cadence?: ProactiveConfigPublic['cadence'];
+    checklistItems?: ProactiveConfigPublic['checklistItems'];
+    dailyTokenBudget?: number;
+    dailyNotificationCap?: number;
+    activeHoursOverride?: ProactiveConfigPublic['activeHoursOverride'];
+  }) => Promise<ProactiveConfigPublic | null>;
+  sendProactiveFeedbackAction: (input: {
+    botId: string;
+    sessionId?: string;
+    messageId?: string;
+    blockId: string;
+    action: 'act' | 'dismiss' | 'throttle' | 'pause';
+    actionId?: string;
+    prompt?: string;
+  }) => Promise<void>;
+  listBotWaits: (botId: string) => Promise<BotEventWaitPublic[]>;
+  closeBotWait: (waitId: string) => Promise<void>;
+  setBotNotificationLevel: (botId: string, level: BotNotificationLevel | null) => Promise<void>;
+  listWebhooks: () => Promise<InboundWebhookSummary[]>;
+  getWebhookRelayStatus: () => Promise<WebhookRelayStatusSummary | null>;
+  setWebhookEnabled: (id: string, enabled: boolean) => Promise<InboundWebhookSummary | null>;
+  rotateWebhookUrl: (id: string) => Promise<InboundWebhookSummary | null>;
+  listWebhookDeliveries: (id: string, limit?: number) => Promise<WebhookDeliveryLogPublic[]>;
+  sendTestPush: () => Promise<{
+    attempted: number;
+    sent: number;
+    forwarded: number;
+    results: Array<{
+      deviceId: string;
+      platform: string;
+      ok: boolean;
+      forwarded: boolean;
+      outcome?: string;
+      error?: string;
+    }>;
+  }>;
+  listFlowTemplates: () => Promise<MobileFlowTemplate[]>;
+  saveFlow: (input: Record<string, unknown>) => Promise<MobileFlowSummary | undefined>;
+  archiveFlow: (flowId: string, expectedVersion: number) => Promise<void>;
+  restoreFlow: (flowId: string, expectedVersion: number) => Promise<void>;
+  deleteFlow: (flowId: string, expectedVersion: number) => Promise<void>;
+  previewSchedule: (timing: Record<string, unknown>) => Promise<{ nextAt?: number; next: number[] }>;
+  saveSchedule: (input: Record<string, unknown>) => Promise<MobileScheduleSummary | undefined>;
+  deleteSchedule: (id: string, expectedVersion: number) => Promise<void>;
+  saveBotMemory: (input: {
+    botId: string;
+    id?: string;
+    expectedVersion?: number;
+    text: string;
+    tier?: 'essential' | 'searchable';
+    pinned?: boolean;
+    until?: string | null;
+  }) => Promise<MobileMemoryItem | undefined>;
+  deleteBotMemory: (botId: string, id: string, expectedVersion: number) => Promise<void>;
+  setBotMemoryTier: (
+    botId: string,
+    id: string,
+    expectedVersion: number,
+    tier: 'essential' | 'searchable',
+  ) => Promise<MobileMemoryItem | undefined>;
+  setBotMemoryPinned: (
+    botId: string,
+    id: string,
+    expectedVersion: number,
+    pinned: boolean,
+  ) => Promise<MobileMemoryItem | undefined>;
+  setBotMemoryExpiry: (
+    botId: string,
+    id: string,
+    expectedVersion: number,
+    until: string | null,
+  ) => Promise<MobileMemoryItem | undefined>;
+  restoreRetiredBotMemory: (
+    botId: string,
+    id: string,
+    expectedVersion: number,
+  ) => Promise<MobileMemoryItem | undefined>;
+  curateBotMemoryNow: (botId: string) => Promise<{ queued?: boolean; expiryOnly?: boolean }>;
+  previewUndoMemoryCuration: (botId: string, batchId: string) => Promise<MobileMemoryUndoPreview>;
+  undoMemoryCurationBatch: (
+    botId: string,
+    batchId: string,
+    mode?: 'strict' | 'skip_conflicts',
+  ) => Promise<MobileMemoryUndoResult>;
+  listMemoryCandidates: (botId: string) => Promise<MobileMemoryCandidate[]>;
+  applyMemoryCandidate: (
+    botId: string,
+    candidateId: string,
+    expectedVersion: number,
+    editedText?: string,
+  ) => Promise<void>;
+  rejectMemoryCandidate: (botId: string, candidateId: string, expectedVersion: number) => Promise<void>;
+  askSideQuestion: (
+    botId: string,
+    sessionId: string,
+    question: string,
+    anchorMessageId?: string,
+  ) => Promise<MobileSideQuestionResult | null>;
+  deleteConversationMessage: (botId: string, sessionId: string, messageId: string) => Promise<void>;
+  listBotTasks: (botId: string, sessionId?: string, includeTerminal?: boolean) => Promise<MobileAsyncBotTask[]>;
+  cancelBotTask: (taskId: string) => Promise<void>;
+  searchGlobal: (query: string, limit?: number) => Promise<MobileGlobalSearchHit[]>;
+  listLibrary: (params?: MobileLibraryListParams) => Promise<MobileLibraryListResponse>;
+  getLibraryItem: (itemId: string) => Promise<MobileLibraryItem>;
+  previewLibraryItem: (itemId: string, sheet?: string) => Promise<MobileLibraryPreviewPayload>;
+  stageLibraryItemToBot: (itemId: string, botId: string) => Promise<MobileLibraryStageToTargetResult>;
+  getUsageSummary: (range?: 'today' | '7d' | '30d' | 'all') => Promise<MobileUsageSummary | null>;
+  getUsageBreakdown: (
+    range?: 'today' | '7d' | '30d' | 'all',
+  ) => Promise<{ model: MobileUsageBreakdownRow[]; executor: MobileUsageBreakdownRow[] }>;
+  getUsageQuotas: (forceRefresh?: boolean) => Promise<MobileUsageQuotasResult | null>;
+  listMcpServers: () => Promise<MobileMcpServerSummary[]>;
+  listChannels: () => Promise<MobileChannelSummary[]>;
+  listMcpOptOuts: (botId?: string) => Promise<MobileMcpOptOut[]>;
+  setMcpServerEnabled: (
+    serverId: string,
+    enabled: boolean,
+    expectedVersion: number,
+  ) => Promise<MobileMcpServerSummary | undefined>;
+  bindMcpServerToBot: (botId: string, serverId: string) => Promise<void>;
+  unbindMcpServerFromBot: (botId: string, serverId: string) => Promise<void>;
+  listSkills: () => Promise<MobileSkillSummary[]>;
+  listSystemSkills: () => Promise<MobileSkillSummary[]>;
+  listSkillsForExecutor: (botId: string) => Promise<MobileExecutorSkillsPayload>;
+  inspectSkill: (skillId: string, executor?: { kind: 'bot' | 'flow'; id: string }) => Promise<MobileSkillDetail | null>;
+  setSkillEnabled: (
+    skillId: string,
+    enabled: boolean,
+    expectedVersion: number,
+  ) => Promise<MobileSkillSummary | undefined>;
+  bindSkillToBot: (botId: string, skillId: string) => Promise<void>;
+  unbindSkillFromBot: (botId: string, skillId: string) => Promise<void>;
+  listWorkspaceTree: (
+    botId: string,
+    query?: string,
+  ) => Promise<{ roots: string[]; items: MobileWorkspaceTreeEntry[]; truncated: boolean }>;
+  fetchModelReadiness: () => Promise<MobileModelReadinessSummary | null>;
+  fetchOnboardingTemplates: () => Promise<MobileBotTemplate[]>;
+  connectHostFreeOpenCode: () => Promise<void>;
+  openDesktopSettings: (route?: string) => Promise<void>;
+  planOnboardingBlueprint: (input: {
+    prompt: string;
+    preferredKind?: 'auto' | 'bot' | 'flow';
+  }) => Promise<{ blueprint: MobileOnboardingBlueprint; fallbackReason?: string } | null>;
+  commitOnboardingBlueprint: (input: {
+    blueprint: MobileOnboardingBlueprint;
+    runInitialTask?: boolean;
+  }) => Promise<MobileOnboardingCommitResult | null>;
+  startRemoteDeviceOAuth: (presetId: string) => Promise<MobileDeviceOAuthStatus | null>;
+  getRemoteOAuthStatus: (sessionId: string) => Promise<MobileDeviceOAuthStatus | null>;
+  cancelRemoteOAuth: (sessionId: string) => Promise<void>;
+  commitRemoteOAuth: (sessionId: string, poolMode?: 'pooled' | 'standalone') => Promise<void>;
+  clearLocalOfflineCache: () => Promise<void>;
+  disconnectAndReset: () => Promise<void>;
+}
+
+export type RemoteAppActionsValue = Omit<
+  RemoteAppContextValue,
+  | 'bootReady'
+  | 'language'
+  | 'testEntryEnabled'
+  | 'relayEnv'
+  | 'connectionState'
+  | 'pairingState'
+  | 'activeHost'
+  | 'hostPoolEntries'
+  | 'pushStatus'
+  | 'gmsAvailable'
+  | 'nonGmsKeepaliveMode'
+  | 'hostSummary'
+  | 'effectiveAcl'
+  | 'hostCapabilities'
+  | 'securityEvents'
+  | 'bots'
+  | 'botGroups'
+  | 'flowGroups'
+  | 'sidebarPrefs'
+  | 'groupChats'
+  | 'groupSessionsByChat'
+  | 'groupMessagesBySession'
+  | 'conversationsByBot'
+  | 'messagesBySession'
+  | 'hasMoreBySession'
+  | 'activeRuns'
+  | 'activeRunsBySession'
+  | 'activeRunsByGroupSession'
+  | 'activeRunByFlow'
+  | 'activeBotIds'
+  | 'queuedBySession'
+  | 'flows'
+  | 'schedules'
+  | 'attentions'
+  | 'allPendingAttentions'
+  | 'pendingAttentionCount'
+>;
