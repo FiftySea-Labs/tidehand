@@ -187,6 +187,9 @@ jobs:
       - name: Test hygiene & ratchet guard
         run: pnpm check:test-hygiene
 
+      - name: Code health & architecture ratchet guard
+        run: pnpm check:code-health
+
       - name: E2E script anti-rot guard
         run: pnpm check:e2e
 
