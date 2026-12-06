@@ -1,12 +1,7 @@
 import { normalizeLocale } from '@tidehand/i18n';
-import { isLoopbackHostname, MIN_SUPPORTED_MOBILE_VERSION, signBlindPushDispatch } from '@tidehand/remote-protocol';
-import { nodeCryptoProvider } from '@tidehand/remote-protocol/node';
-import { findAppCatalogEntry } from '../../shared/app-catalog';
-import { providerPreset } from '../../shared/provider-presets';
-import { oauthAllowedHosts } from '../../shared/provider-oauth';
-import { mkdirSync } from 'node:fs';
+import { MIN_SUPPORTED_MOBILE_VERSION } from '@tidehand/remote-protocol';
 import { writeFile } from 'node:fs/promises';
-import { basename, join, resolve } from 'node:path';
+import { join } from 'node:path';
 import { monitorEventLoopDelay } from 'node:perf_hooks';
 import {
   HostError,
@@ -33,12 +28,7 @@ import { createLogger } from '../diagnostics/logger';
 import { classifyAttachment } from '../domains/attachments';
 import { createDictation } from '../domains/dictation';
 import { createUnifiedInbox } from '../domains/inbox';
-import type {
-  BrowserTakeoverSnapshot,
-  CuaPermissionSnapshot,
-  PendingPairingSnapshot,
-  UnifiedInboxDomain,
-} from '../domains/inbox-types';
+import type { UnifiedInboxDomain } from '../domains/inbox-types';
 import { buildCompactionPrompt, type CompactionSummarizer } from '../domains/context';
 import { createOnboardingDomain } from '../domains/onboarding';
 import { createSideQuestion } from '../domains/side-question';
@@ -75,25 +65,14 @@ import type { AppearanceService } from '../appearance';
 import type { RedactedModelSummary, SettingsBridge } from '../domains/settings-tools';
 import type { ChannelBridge } from '../domains/channel-outbound-tools';
 import type { EngineeringCapabilities } from '../domains/engineering-tools';
-import { registerArtifactView } from '../desktop/artifact-sandbox';
 import type { LoginItemService } from '../desktop/login-item';
-import { registerMcpAppView } from '../desktop/mcp-sandbox';
 import { evaluateRunNotification, isProactiveRun, type FlowNotifyPolicy } from '../desktop/notification-policy';
 import { createUpdateService, type UpdateBackend } from '../desktop/updater';
+import { createHostInboxAdapters } from './host/inbox-adapters';
+import { createHostLocalHandlers } from './host/local-handlers';
+import { createHostModelAndAuthWrappers } from './host/model-auth-wrappers';
+import { createHostPushDeliverer } from './host/push-delivery';
 import { createCoreSecrets, type SecretBackend } from './secrets';
-import {
-  canAccessGroupSession,
-  canAccessSession,
-  canWriteSession,
-  filterAuthorizedGroupMembers,
-  getBotGrantMode,
-  getFlowGrantMode,
-  getGroupGrantMode,
-  isBotReadable,
-  isBotWritable,
-  isGroupReadable,
-  OWNER_PRINCIPAL_ID,
-} from '../remote/acl';
 import { createCoreSettings, type CoreSettingsHooks, type DesktopBehavior } from './settings';
 import { createSettingsOverviewService } from './settings-overview';
 
@@ -600,147 +579,12 @@ export function createCoreHost(
     return { hostId: id.hostId, hostName: configuredName || id.hostName };
   };
 
-  const PUSH_GATEWAY_TIMEOUT_MS = 12_000;
-
-  const deliverSealedPush = async (
-    payload: OutboundPushDispatch,
-  ): Promise<{ unregistered?: boolean; forwarded?: boolean; outcome?: string; error?: string } | void> => {
-    if (adapters.pushGatewayDeliver) {
-      return await adapters.pushGatewayDeliver(payload);
-    }
-    const remoteSettings = remoteService?.devices.getSettings();
-    if (remoteSettings && (!remoteSettings.enabled || (remoteSettings.pushDeliveryMode ?? 'auto') === 'disabled')) {
-      return { forwarded: false, outcome: 'disabled' };
-    }
-
-    const configuredGateway = process.env.TIDEHAND_PUSH_GATEWAY_URL?.trim();
-    try {
-      let endpoint: URL;
-      const headers: Record<string, string> = { 'content-type': 'application/json' };
-      let requestBody: Record<string, unknown>;
-
-      if (configuredGateway) {
-        if (remoteSettings?.relayMode === 'lan_only' && (remoteSettings.pushDeliveryMode ?? 'auto') === 'auto') {
-          return { forwarded: false, outcome: 'lan_only_disabled' };
-        }
-        endpoint = new URL(configuredGateway);
-        requestBody = {
-          deviceId: payload.deviceId,
-          platform: payload.platform,
-          pushToken: payload.pushToken,
-          ...(payload.apnsEnvironment ? { apnsEnvironment: payload.apnsEnvironment } : {}),
-          collapseId: payload.collapseId,
-          sealedPayload: payload.sealedPayload,
-        };
-      } else {
-        const target = await remoteService?.resolvePushDeliveryTarget();
-        if (!target || target.mode === 'disabled') return { forwarded: false, outcome: 'disabled' };
-        if (target.mode === 'blind_proxy') {
-          endpoint = new URL(target.endpointUrl);
-          const identity = await remoteIdentity.ensure();
-          const seed = await identity.getSeed();
-          try {
-            requestBody = signBlindPushDispatch(nodeCryptoProvider, seed, {
-              hostId: identity.hostId,
-              hostPubKey: identity.hostPubKeyB64u,
-              ts: Date.now(),
-              deviceId: payload.deviceId,
-              platform: payload.platform,
-              pushToken: payload.pushToken,
-              ...(payload.apnsEnvironment ? { apnsEnvironment: payload.apnsEnvironment } : {}),
-              collapseId: payload.collapseId,
-              sealedPayload: payload.sealedPayload,
-            }) as unknown as Record<string, unknown>;
-          } finally {
-            seed.fill(0);
-          }
-        } else {
-          endpoint = new URL('/v1/push/dispatch', target.httpUrl);
-          if (target.hostToken) {
-            headers.authorization = `Bearer ${target.hostToken}`;
-          }
-          requestBody = {
-            deviceId: payload.deviceId,
-            platform: payload.platform,
-            pushToken: payload.pushToken,
-            ...(payload.apnsEnvironment ? { apnsEnvironment: payload.apnsEnvironment } : {}),
-            collapseId: payload.collapseId,
-            sealedPayload: payload.sealedPayload,
-          };
-        }
-      }
-
-      const isLoopback = isLoopbackHostname(endpoint.hostname);
-      if (endpoint.protocol !== 'https:' && !(endpoint.protocol === 'http:' && isLoopback)) {
-        return { forwarded: false, outcome: 'invalid_endpoint' };
-      }
-
-      const serializedBody = JSON.stringify(requestBody);
-      let res: Response | undefined;
-      let lastError: unknown;
-      for (let attempt = 0; attempt < 2; attempt += 1) {
-        try {
-          res = await fetch(endpoint, {
-            method: 'POST',
-            headers,
-            body: serializedBody,
-            signal: AbortSignal.timeout(PUSH_GATEWAY_TIMEOUT_MS),
-          });
-          break;
-        } catch (err) {
-          lastError = err;
-          if (attempt === 0) {
-            await new Promise((resolve) => setTimeout(resolve, 500));
-          }
-        }
-      }
-      if (!res) {
-        remoteLog.warn('Sealed push gateway delivery failed', {
-          deviceId: payload.deviceId,
-          endpoint: endpoint.origin + endpoint.pathname,
-          error: lastError,
-        });
-        return {
-          forwarded: false,
-          error: lastError instanceof Error ? lastError.message : 'PUSH_GATEWAY_TIMEOUT',
-        };
-      }
-      if (!res.ok) {
-        remoteLog.warn('Sealed push gateway rejected dispatch', {
-          status: res.status,
-          deviceId: payload.deviceId,
-          endpoint: endpoint.origin + endpoint.pathname,
-        });
-        return { forwarded: false, error: `HTTP_${res.status}` };
-      }
-      const body = (await res.json().catch(() => null)) as {
-        unregistered?: boolean;
-        forwarded?: boolean;
-        outcome?: string;
-      } | null;
-      if (body?.unregistered === true) {
-        remoteLog.info('Pruned unregistered mobile push token', { deviceId: payload.deviceId });
-        return { unregistered: true, forwarded: false, outcome: 'unregistered' };
-      }
-      if (body?.forwarded === false) {
-        remoteLog.warn('Sealed push gateway accepted dispatch but did not forward to APNs/FCM', {
-          deviceId: payload.deviceId,
-          outcome: body.outcome ?? 'unforwarded',
-          endpoint: endpoint.origin + endpoint.pathname,
-        });
-      }
-      return {
-        forwarded: body?.forwarded !== false,
-        ...(body?.outcome ? { outcome: body.outcome } : {}),
-      };
-    } catch (error) {
-      remoteLog.warn('Sealed push gateway delivery failed', { deviceId: payload.deviceId, error });
-      return {
-        forwarded: false,
-        error: error instanceof Error ? error.message : 'PUSH_DELIVERY_FAILED',
-      };
-    }
-  };
+  const deliverSealedPush = createHostPushDeliverer({
+    customDeliver: adapters.pushGatewayDeliver,
+    getRemoteService: () => remoteService,
+    remoteIdentity,
+    logger: remoteLog,
+  });
 
   const remotePush = createRemotePushService({
     store,
@@ -1234,197 +1078,17 @@ export function createCoreHost(
 
   let session: Promise<void> | undefined;
   let awakeEpoch = 0;
-  const pendingLoginUrls = new Map<string, { expiresAt: number; kind: 'model' | 'mcp' }>();
-
-  function rememberExternalAuthUrl(url: unknown, kind: 'model' | 'mcp') {
-    if (typeof url !== 'string') return;
-    const now = Date.now();
-    for (const [key, entry] of pendingLoginUrls) if (entry.expiresAt <= now) pendingLoginUrls.delete(key);
-    pendingLoginUrls.set(url, { expiresAt: now + (kind === 'mcp' ? 600_000 : 300_000), kind });
-  }
-  async function login(input: Data) {
-    const result = (await models.handlers['models.login']?.(input)) as Data | undefined;
-    rememberExternalAuthUrl(result?.authUrl, 'model');
-    return result;
-  }
-  async function startOAuth(input: Data) {
-    const result = (await models.handlers['models.startOAuth']?.(input)) as Data | undefined;
-    rememberExternalAuthUrl(result?.authUrl, 'model');
-    rememberExternalAuthUrl(result?.verificationUrl, 'model');
-    return result;
-  }
-  async function oauthStatus(input: Data) {
-    const result = (await models.handlers['models.oauthStatus']?.(input)) as Data | undefined;
-    rememberExternalAuthUrl(result?.authUrl, 'model');
-    rememberExternalAuthUrl(result?.verificationUrl, 'model');
-    return result;
-  }
-  async function startMcpOAuth(input: Data) {
-    const result = (await domains.handlers['tools.oauthStart']?.(input)) as Data | undefined;
-    rememberExternalAuthUrl(result?.authorizeUrl, 'mcp');
-    return result;
-  }
 
   unifiedInbox = createUnifiedInbox({
     store,
-    adapters: {
-      getBrowserTakeovers: (): BrowserTakeoverSnapshot[] => {
-        try {
-          const list = domains.handlers['browser.profiles.list']?.({});
-          if (!Array.isArray(list)) return [];
-          const out: BrowserTakeoverSnapshot[] = [];
-          for (const entry of list as Array<Record<string, unknown>>) {
-            if (entry?.humanTakeover !== true) continue;
-            const profileKey =
-              typeof entry.key === 'string' && entry.key
-                ? entry.key
-                : entry.isDefault === true
-                  ? 'default'
-                  : typeof entry.id === 'string' && entry.id
-                    ? `named:${entry.id}`
-                    : '';
-            if (!profileKey) continue;
-            out.push({
-              profileKey,
-              profileName: typeof entry.name === 'string' && entry.name ? entry.name : profileKey,
-              by: 'user',
-              updatedAt: typeof entry.updatedAt === 'number' ? entry.updatedAt : undefined,
-            });
-          }
-          return out;
-        } catch {
-          return [];
-        }
-      },
-      getCuaPermissions: (): CuaPermissionSnapshot | undefined => {
-        try {
-          const view = domains.handlers['computer.settings']?.({}) as
-            | { enabled?: boolean; permissions?: { screenRecording?: string; accessibility?: string } }
-            | undefined;
-          if (!view || view.enabled !== true) return undefined;
-          return {
-            enabled: true,
-            screenRecording: view.permissions?.screenRecording,
-            accessibility: view.permissions?.accessibility,
-          };
-        } catch {
-          return undefined;
-        }
-      },
-      getPendingPairings: (): PendingPairingSnapshot[] => {
-        try {
-          const pending = remoteService.listPendingPairings?.();
-          return Array.isArray(pending) ? (pending as PendingPairingSnapshot[]) : [];
-        } catch {
-          return [];
-        }
-      },
-      authorize: {
-        canReadItem(principalId, item) {
-          if (principalId === OWNER_PRINCIPAL_ID) return true;
-          const policy = remoteAcl.resolvePolicy(principalId);
-          if (isOwnerPolicy(policy)) return true;
-          if (item.availability === 'host_local_only') return false;
-          if (item.kind === 'memory_candidate' || item.kind === 'flow_optimization') return false;
-          if (item.entity.kind === 'system') return false;
-          if (item.entity.kind === 'bot') {
-            const mode = getBotGrantMode(policy, item.entity.id);
-            if (!isBotReadable(mode)) return false;
-            if (item.entity.sessionId) {
-              const sess = store.get<Item & { ownerPrincipalId?: string; visibility?: 'private' | 'shared' }>(
-                'bot_sessions',
-                item.entity.sessionId,
-              );
-              return Boolean(sess && canAccessSession(policy, mode, sess));
-            }
-            return true;
-          }
-          if (item.entity.kind === 'flow') {
-            return getFlowGrantMode(policy, item.entity.id) !== 'none';
-          }
-          if (item.entity.kind === 'group') {
-            const mode = getGroupGrantMode(policy, item.entity.id);
-            if (!isGroupReadable(mode)) return false;
-            const gc = store.get<Item & { memberBotIds?: string[] }>('group_chats', item.entity.id);
-            if (gc && filterAuthorizedGroupMembers(policy, gc.memberBotIds ?? [], false).length === 0) return false;
-            if (item.entity.sessionId) {
-              const sess = store.get<Item & { ownerPrincipalId?: string; visibility?: 'private' | 'shared' }>(
-                'group_sessions',
-                item.entity.sessionId,
-              );
-              return Boolean(sess && canAccessGroupSession(policy, mode, sess));
-            }
-            return true;
-          }
-          return false;
-        },
-        canActOnItem(principalId, action, item) {
-          if (principalId === OWNER_PRINCIPAL_ID) return true;
-          const policy = remoteAcl.resolvePolicy(principalId);
-          if (isOwnerPolicy(policy)) return true;
-          if (!this.canReadItem(principalId, item)) return false;
-          if (action === 'apply_memory' || action === 'reject_memory') return false;
-          if (action === 'dismiss') return true;
-          if (action === 'retry_run') {
-            if (item.kind === 'failed_flow_run') {
-              return getFlowGrantMode(policy, item.entity.id) === 'run';
-            }
-            if (item.kind === 'failed_bot_turn') {
-              const mode = getBotGrantMode(policy, item.entity.id);
-              if (!isBotWritable(mode)) return false;
-              const sess = item.entity.sessionId
-                ? store.get<Item & { ownerPrincipalId?: string; visibility?: 'private' | 'shared' }>(
-                    'bot_sessions',
-                    item.entity.sessionId,
-                  )
-                : undefined;
-              return Boolean(sess && canWriteSession(policy, mode, sess));
-            }
-            return false;
-          }
-          if (action === 'close_follow_up' || action === 'dismiss_proactive') {
-            const mode = getBotGrantMode(policy, item.entity.id);
-            if (!isBotWritable(mode)) return false;
-            if (item.entity.sessionId) {
-              const sess = store.get<Item & { ownerPrincipalId?: string; visibility?: 'private' | 'shared' }>(
-                'bot_sessions',
-                item.entity.sessionId,
-              );
-              return Boolean(sess && canWriteSession(policy, mode, sess));
-            }
-            return true;
-          }
-          return false;
-        },
-        canAccessUnreadSession(principalId, entityKind, entityId, sessionId) {
-          if (principalId === OWNER_PRINCIPAL_ID) return true;
-          const policy = remoteAcl.resolvePolicy(principalId);
-          if (isOwnerPolicy(policy)) return true;
-          if (entityKind === 'bot') {
-            const mode = getBotGrantMode(policy, entityId);
-            if (!isBotReadable(mode)) return false;
-            const sess = store.get<
-              Item & { botId?: string; ownerPrincipalId?: string; visibility?: 'private' | 'shared' }
-            >('bot_sessions', sessionId);
-            return Boolean(sess && sess.botId === entityId && canAccessSession(policy, mode, sess));
-          }
-          const mode = getGroupGrantMode(policy, entityId);
-          if (!isGroupReadable(mode)) return false;
-          const gc = store.get<Item & { memberBotIds?: string[] }>('group_chats', entityId);
-          if (gc && filterAuthorizedGroupMembers(policy, gc.memberBotIds ?? [], false).length === 0) return false;
-          const sess = store.get<
-            Item & { groupChatId?: string; ownerPrincipalId?: string; visibility?: 'private' | 'shared' }
-          >('group_sessions', sessionId);
-          return Boolean(sess && sess.groupChatId === entityId && canAccessGroupSession(policy, mode, sess));
-        },
-      },
-      invokeAction: async (action, input) => {
-        const res = await invoke(action, input);
-        if (!res.ok) throw new HostError(res.error.code, res.error.details);
-        return res.value;
-      },
+    adapters: createHostInboxAdapters({
+      store,
+      domains,
+      remoteAcl,
+      getRemoteService: () => remoteService,
+      invokeAction: (action, input) => invoke(action, input),
       warn: (message, details) => hostLog.warn(message, details),
-    },
+    }),
   });
 
   unifiedInbox.subscribe({
@@ -1481,6 +1145,22 @@ export function createCoreHost(
     },
   });
 
+  const modelAndAuthWrappers = createHostModelAndAuthWrappers({
+    models,
+    domains,
+    platform,
+    recordModelConfigured: () => telemetry.recordOnboardingStep('model_configured'),
+  });
+  const localHandlers = createHostLocalHandlers({
+    root,
+    store,
+    domains,
+    runs: runtime.runs,
+    artifacts,
+    platform,
+    eventLoop,
+  });
+
   invoke = createActions(
     {
       ...runtime.handlers,
@@ -1495,53 +1175,7 @@ export function createCoreHost(
       ...remoteService.handlers,
       ...updates.handlers,
       ...models.handlers,
-      'models.saveConnection': async (input) => {
-        const saved = await models.handlers['models.saveConnection']!(input);
-        models.invalidateColdStartProbe?.();
-        telemetry.recordOnboardingStep('model_configured');
-        return saved;
-      },
-      'models.connectFreeOpenCode': async (input) => {
-        const saved = await models.handlers['models.connectFreeOpenCode']!(input);
-        models.invalidateColdStartProbe?.();
-        telemetry.recordOnboardingStep('model_configured');
-        return saved;
-      },
-      'models.connectLocalCodex': async (input) => {
-        const saved = await models.handlers['models.connectLocalCodex']!(input);
-        models.invalidateColdStartProbe?.();
-        telemetry.recordOnboardingStep('model_configured');
-        return saved;
-      },
-      'models.connectLocalClaude': async (input) => {
-        const saved = await models.handlers['models.connectLocalClaude']!(input);
-        models.invalidateColdStartProbe?.();
-        telemetry.recordOnboardingStep('model_configured');
-        return saved;
-      },
-      'models.connectLocalAntigravity': async (input) => {
-        const saved = await models.handlers['models.connectLocalAntigravity']!(input);
-        models.invalidateColdStartProbe?.();
-        telemetry.recordOnboardingStep('model_configured');
-        return saved;
-      },
-      'models.disconnect': async (input) => {
-        const result = await models.handlers['models.disconnect']!(input);
-        models.invalidateColdStartProbe?.();
-        return result;
-      },
-      'models.commitOAuthConnection': async (input) => {
-        const saved = await models.handlers['models.commitOAuthConnection']!(input);
-        models.invalidateColdStartProbe?.();
-        telemetry.recordOnboardingStep('model_configured');
-        return saved;
-      },
-      'models.connectClaudeSetupToken': async (input) => {
-        const saved = await models.handlers['models.connectClaudeSetupToken']!(input);
-        models.invalidateColdStartProbe?.();
-        telemetry.recordOnboardingStep('model_configured');
-        return saved;
-      },
+      ...modelAndAuthWrappers,
       'remote.openDesktopSettings': (input) => {
         const route =
           typeof input.route === 'string' && input.route.startsWith('settings/') ? input.route : 'settings/models';
@@ -1572,279 +1206,7 @@ export function createCoreHost(
       ...settingsOverview.handlers,
       ...(adapters.appearance?.handlers ?? {}),
       'settings.get': (input) => ({ ...(settings.handlers['settings.get'](input) as Data), recoveryPending }),
-      'models.login': login,
-      'models.startOAuth': startOAuth,
-      'models.oauthStatus': oauthStatus,
-      'tools.oauthStart': startMcpOAuth,
-      'apps.openDocs': async (input) => {
-        const link = typeof input.id === 'string' ? findAppCatalogEntry(input.id)?.docsUrl : undefined;
-        if (!link || new URL(link).protocol !== 'https:') throw new HostError('LINK_NOT_ALLOWED');
-        if (!platform.openExternalUrl) throw new HostError('ACTION_UNSUPPORTED');
-        await platform.openExternalUrl(link);
-      },
-      'apps.openMacAutomation': async () => {
-        if (process.platform !== 'darwin' || !platform.openExternalUrl) throw new HostError('ACTION_UNSUPPORTED');
-        await platform.openExternalUrl('x-apple.systempreferences:com.apple.preference.security?Privacy_Automation');
-        return { opened: true };
-      },
-      'apps.openMacPrivacy': async (input) => {
-        if (process.platform !== 'darwin' || !platform.openExternalUrl) throw new HostError('ACTION_UNSUPPORTED');
-        const area = typeof input.area === 'string' ? input.area : 'automation';
-        const paneMap: Record<string, string> = {
-          automation: 'Privacy_Automation',
-          screen: 'Privacy_ScreenCapture',
-          accessibility: 'Privacy_Accessibility',
-          microphone: 'Privacy_Microphone',
-        };
-        const pane = paneMap[area];
-        if (!pane) throw new HostError('INVALID_FIELD', { field: 'area' });
-        await platform.openExternalUrl(`x-apple.systempreferences:com.apple.preference.security?${pane}`);
-        return { opened: true, area };
-      },
-      'models.openProviderDocs': async (input) => {
-        const link = typeof input.id === 'string' ? providerPreset(input.id)?.docsUrl : undefined;
-        if (!link || new URL(link).protocol !== 'https:') throw new HostError('LINK_NOT_ALLOWED');
-        if (!platform.openExternalUrl) throw new HostError('ACTION_UNSUPPORTED');
-        await platform.openExternalUrl(link);
-      },
-      'links.open': async (input) => {
-        const entry = typeof input.url === 'string' ? pendingLoginUrls.get(input.url) : undefined;
-        if (!entry || entry.expiresAt <= Date.now()) {
-          throw new HostError('LINK_NOT_ALLOWED');
-        }
-        const url = new URL(input.url as string);
-        if (entry.kind === 'mcp') {
-          const loopback = url.hostname === '127.0.0.1' || url.hostname === 'localhost';
-          if (url.username || url.password || (url.protocol !== 'https:' && !(url.protocol === 'http:' && loopback))) {
-            throw new HostError('LINK_NOT_ALLOWED');
-          }
-        } else if (
-          url.protocol !== 'https:' ||
-          url.port ||
-          url.username ||
-          url.password ||
-          !oauthAllowedHosts.has(url.hostname)
-        ) {
-          throw new HostError('LINK_NOT_ALLOWED');
-        }
-        if (!platform.openExternalUrl) throw new HostError('ACTION_UNSUPPORTED');
-        await platform.openExternalUrl(url.href);
-      },
-      'settings.diagnostics': () => ({
-        version: process.versions.electron ?? 'headless',
-        node: process.versions.node,
-        architecture: process.arch,
-        eventLoopP95Ms: Math.round(eventLoop.percentile(95) / 1e6),
-        eventLoopMaxMs: Math.round(eventLoop.max / 1e6),
-      }),
-      'files.select': async (input) => {
-        if (!platform.showOpenDialog) throw new HostError('ACTION_UNSUPPORTED');
-        const paths = await platform.showOpenDialog({
-          kind: input.kind === 'directory' ? 'directory' : 'file',
-        });
-        return paths?.[0];
-      },
-      'bots.revealWorkspace': async (input) => {
-        if (!platform.openPath) throw new HostError('ACTION_UNSUPPORTED');
-        if (typeof input.botId !== 'string' || !input.botId.trim()) throw new HostError('INVALID_INPUT');
-        const bot = store.get<{ id: string; workspacePath?: string }>('bots', input.botId.trim());
-        if (!bot) throw new HostError('BOT_NOT_FOUND');
-        if (!bot.workspacePath) throw new HostError('WORKSPACE_NOT_BOUND');
-        const { existsSync, statSync } = await import('node:fs');
-        if (!existsSync(bot.workspacePath) || !statSync(bot.workspacePath).isDirectory()) {
-          throw new HostError('INVALID_DIRECTORY');
-        }
-        await platform.openPath(bot.workspacePath);
-        return { revealed: true };
-      },
-      'files.selectMultiple': async () => {
-        if (!platform.showOpenDialog) throw new HostError('ACTION_UNSUPPORTED');
-        return (await platform.showOpenDialog({ kind: 'file', multiSelections: true })) ?? [];
-      },
-      'files.saveText': async (input) => {
-        if (!platform.showSaveDialog) throw new HostError('ACTION_UNSUPPORTED');
-        const rawName = typeof input.defaultName === 'string' ? input.defaultName : 'export.md';
-        const safeName = rawName.replace(/[/\\\0]/g, '_').slice(0, 120) || 'export.md';
-        const content = typeof input.content === 'string' ? input.content : '';
-        if (Buffer.byteLength(content, 'utf8') > 20_000_000) throw new HostError('FILE_TOO_LARGE');
-        const filePath = await platform.showSaveDialog({ defaultPath: safeName });
-        if (!filePath) return { saved: false };
-        await writeFile(filePath, content, { encoding: 'utf8', mode: 0o600 });
-        return { saved: true, path: filePath };
-      },
-      'mcpApps.registerView': (input) => {
-        if (typeof input.html !== 'string') throw new HostError('MCP_RESOURCE_UNAVAILABLE');
-        return registerMcpAppView(input.html);
-      },
-      'artifactSandbox.registerView': (input) => {
-        if (typeof input.html !== 'string') throw new HostError('ARTIFACT_UNAVAILABLE');
-        const themeCss = typeof input.themeCss === 'string' ? input.themeCss : undefined;
-        return registerArtifactView(input.html, themeCss);
-      },
-      'artifactSandbox.openLink': async (input) => {
-        if (typeof input.url !== 'string') throw new HostError('LINK_NOT_ALLOWED');
-        let parsed: URL;
-        try {
-          parsed = new URL(input.url);
-        } catch {
-          throw new HostError('LINK_NOT_ALLOWED');
-        }
-        if ((parsed.protocol !== 'https:' && parsed.protocol !== 'http:') || parsed.username || parsed.password) {
-          throw new HostError('LINK_NOT_ALLOWED');
-        }
-        if (!platform.openExternalUrl) throw new HostError('ACTION_UNSUPPORTED');
-        await platform.openExternalUrl(parsed.href);
-        return { opened: true };
-      },
-      'mcpApps.openLink': async (input) => {
-        if (typeof input.url !== 'string') throw new HostError('LINK_NOT_ALLOWED');
-        let parsed: URL;
-        try {
-          parsed = new URL(input.url);
-        } catch {
-          throw new HostError('LINK_NOT_ALLOWED');
-        }
-        if ((parsed.protocol !== 'https:' && parsed.protocol !== 'http:') || parsed.username || parsed.password) {
-          throw new HostError('LINK_NOT_ALLOWED');
-        }
-        if (!platform.openExternalUrl) throw new HostError('ACTION_UNSUPPORTED');
-        await platform.openExternalUrl(parsed.href);
-        return { opened: true };
-      },
-      'attachments.reveal': async (input) => {
-        if (!platform.showItemInFolder) throw new HostError('ACTION_UNSUPPORTED');
-        if (typeof input.attachmentId !== 'string') throw new HostError('INVALID_INPUT');
-        let owner: ObjectRef | string | undefined;
-        if (input.owner && typeof input.owner === 'object' && !Array.isArray(input.owner)) {
-          const raw = input.owner as Data;
-          if ((raw.kind === 'bot' || raw.kind === 'flow') && typeof raw.id === 'string') {
-            owner = { kind: raw.kind, id: raw.id };
-          }
-        } else if (typeof input.botId === 'string') {
-          owner = input.botId;
-        }
-        if (!owner) throw new HostError('INVALID_INPUT');
-        const resolved = domains.attachmentPath?.(owner, input.attachmentId);
-        if (!resolved?.path) throw new HostError('ATTACHMENT_UNAVAILABLE');
-        platform.showItemInFolder(resolved.path);
-        return { revealed: true };
-      },
-      'artifacts.list': (input) => {
-        if (typeof input.runId !== 'string' || !runtime.runs.get(input.runId)) throw new HostError('NOT_FOUND');
-        return store.list('artifacts').filter((artifact) => artifact.runId === input.runId);
-      },
-      'artifacts.read': (input) => {
-        if (typeof input.artifactId !== 'string' || typeof input.runId !== 'string' || !runtime.runs.get(input.runId)) {
-          throw new HostError('INVALID_INPUT');
-        }
-        const { artifact, bytes } = artifacts.read(input.artifactId, input.runId);
-        const { kind, mimeType, dangerous } = classifyAttachment(artifact.name);
-        const meta = {
-          id: artifact.id,
-          botId: '',
-          runId: artifact.runId,
-          name: artifact.name,
-          mimeType,
-          bytes: artifact.bytes,
-          kind,
-          ...(dangerous ? { dangerous: true } : {}),
-          sha256: artifact.sha256,
-          createdAt: Date.now(),
-        };
-        const maxTextPreview = 128_000;
-        const maxBinaryPreview = 15 * 1024 * 1024;
-        if (kind === 'text') {
-          const truncated = bytes.length > maxTextPreview;
-          return {
-            meta,
-            text: bytes.subarray(0, maxTextPreview).toString('utf8'),
-            truncated,
-          };
-        }
-        if ((kind === 'image' || kind === 'pdf') && bytes.length <= maxBinaryPreview) {
-          return {
-            meta,
-            base64: bytes.toString('base64'),
-            dataUrl: `data:${mimeType};base64,${bytes.toString('base64')}`,
-          };
-        }
-        return { meta };
-      },
-      'artifacts.saveResult': (input) => {
-        if (typeof input.runId !== 'string') throw new HostError('INVALID_INPUT');
-        const run = runtime.runs.get(input.runId);
-        if (!run || (run.status !== 'succeeded' && run.status !== 'partial') || !run.text)
-          throw new HostError('RESULT_UNAVAILABLE');
-        const existing = store.list('artifacts').find((item) => item.runId === run.id && item.name === 'result.txt');
-        if (existing) return existing;
-        return artifacts.publish(run.id, 'result.txt', Buffer.from(run.text));
-      },
-      'artifacts.export': async (input) => {
-        if (!platform.showSaveDialog) throw new HostError('ACTION_UNSUPPORTED');
-        if (typeof input.artifactId !== 'string' || typeof input.runId !== 'string' || !runtime.runs.get(input.runId)) {
-          throw new HostError('INVALID_INPUT');
-        }
-        const { artifact, bytes } = artifacts.read(input.artifactId, input.runId);
-        const safeName = artifact.name.replace(/[/\\\0]/g, '_');
-        const filePath = await platform.showSaveDialog({ defaultPath: safeName });
-        if (!filePath) return false;
-        await writeFile(filePath, bytes, { mode: 0o600 });
-        return true;
-      },
-      'library.revealOrOpen': async (input) => {
-        if (typeof input.itemId !== 'string' || !input.itemId.trim()) throw new HostError('INVALID_INPUT');
-        const mode = input.mode === 'export' || input.mode === 'openSystem' ? input.mode : 'reveal';
-        if (!domains.resolveLibraryItemForLocalAction) throw new HostError('ACTION_UNSUPPORTED');
-        const resolved = domains.resolveLibraryItemForLocalAction(input.itemId.trim());
-        const rawLeaf = basename(resolved.item.name.replace(/\\/g, '/'))
-          .replace(/[\0-\x1f\x7f/\\]/g, '_')
-          .trim()
-          .slice(0, 180);
-        const safeName = !rawLeaf || rawLeaf === '.' || rawLeaf === '..' ? 'document' : rawLeaf;
-
-        const materializeReadableCopy = async (): Promise<string> => {
-          const shaPrefix = (resolved.item.sha256 || '').replace(/[^0-9a-f]/gi, '').slice(0, 16) || 'item';
-          const copyDir = resolve(root, 'tmp-open', shaPrefix);
-          mkdirSync(copyDir, { recursive: true, mode: 0o700 });
-          const targetPath = resolve(copyDir, safeName);
-          if (!targetPath.startsWith(`${copyDir}/`) && targetPath !== copyDir) {
-            throw new HostError('RESOURCE_OUT_OF_SCOPE');
-          }
-          await writeFile(targetPath, resolved.bytes, { mode: 0o600 });
-          return targetPath;
-        };
-
-        if (mode === 'export') {
-          if (!platform.showSaveDialog) throw new HostError('ACTION_UNSUPPORTED');
-          const filePath = await platform.showSaveDialog({ defaultPath: safeName });
-          if (!filePath) return { ok: false, cancelled: true };
-          await writeFile(filePath, resolved.bytes, { mode: 0o600 });
-          platform.showItemInFolder?.(filePath);
-          return { ok: true, exported: true };
-        }
-
-        if (mode === 'openSystem') {
-          if (resolved.item.dangerous) throw new HostError('DANGEROUS_FILE_BLOCKED');
-          if (!platform.openPath) throw new HostError('ACTION_UNSUPPORTED');
-          const targetPath =
-            resolved.item.entryKind === 'workspace_doc' && resolved.localPath
-              ? resolved.localPath
-              : await materializeReadableCopy();
-          await platform.openPath(targetPath);
-          return { ok: true, opened: true };
-        }
-
-        // reveal
-        if (!platform.showItemInFolder) throw new HostError('ACTION_UNSUPPORTED');
-        if (resolved.item.entryKind === 'workspace_doc' && resolved.localPath) {
-          platform.showItemInFolder(resolved.localPath);
-          return { ok: true, revealed: true };
-        }
-        // For managed UUID blobs, materialize a readable private copy with its semantic filename before revealing.
-        const readablePath = await materializeReadableCopy();
-        platform.showItemInFolder(readablePath);
-        return { ok: true, revealed: true };
-      },
+      ...localHandlers,
       'remote.getPushPreferences': () => {
         const s = remoteService.devices.getSettings();
         return {
