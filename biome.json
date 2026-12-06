@@ -284,7 +284,17 @@
               "options": {
                 "patterns": [
                   {
-                    "group": ["../main/*", "../../main/*", "../../../main/*", "../../../../main/*"],
+                    "group": [
+                      "../main/**",
+                      "../../main/**",
+                      "../../../main/**",
+                      "../../../../main/**",
+                      "../../../../../main/**",
+                      "../main",
+                      "../../main",
+                      "../../../main",
+                      "../../../../main"
+                    ],
                     "message": "Desktop renderer modules must not import from src/main/**. Move shared contracts to src/shared/."
                   }
                 ]
@@ -304,7 +314,16 @@
               "options": {
                 "patterns": [
                   {
-                    "group": ["../main/*", "../../main/*", "../renderer/*", "../../renderer/*"],
+                    "group": [
+                      "../main/**",
+                      "../../main/**",
+                      "../renderer/**",
+                      "../../renderer/**",
+                      "../main",
+                      "../../main",
+                      "../renderer",
+                      "../../renderer"
+                    ],
                     "message": "Shared contract modules (src/shared/) must not depend on src/main/** or src/renderer/**."
                   }
                 ]
@@ -324,8 +343,42 @@
               "options": {
                 "patterns": [
                   {
-                    "group": ["../../../src/*", "../../../../src/*", "../../../apps/*", "../../../../apps/*"],
+                    "group": [
+                      "../../../src/**",
+                      "../../../../src/**",
+                      "../../../../../src/**",
+                      "../../../apps/**",
+                      "../../../../apps/**",
+                      "../../../../../apps/**"
+                    ],
                     "message": "Shared packages (packages/*) must stay platform-agnostic and never import from src/** or apps/**."
+                  }
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "includes": ["services/*/src/**/*.ts", "services/*/src/**/*.tsx", "!services/*/src/**/*.test.ts"],
+      "linter": {
+        "rules": {
+          "style": {
+            "noRestrictedImports": {
+              "level": "error",
+              "options": {
+                "patterns": [
+                  {
+                    "group": [
+                      "../../../src/**",
+                      "../../../../src/**",
+                      "../../../../../src/**",
+                      "../../../apps/**",
+                      "../../../../apps/**",
+                      "../../../../../apps/**"
+                    ],
+                    "message": "Cloud worker services (services/*) must stay decoupled from desktop/mobile app code (`src/**`, `apps/**`). Share contracts via `packages/*`."
                   }
                 ]
               }
@@ -351,12 +404,7 @@
               "options": {
                 "patterns": [
                   {
-                    "group": [
-                      "../../../src/main/*",
-                      "../../../../src/main/*",
-                      "../../../src/renderer/*",
-                      "../../../../src/renderer/*"
-                    ],
+                    "group": ["**/src/main/**", "**/src/renderer/**"],
                     "message": "Mobile modules must not import from desktop src/main/** or src/renderer/**. Share code via @tidehand/* packages."
                   }
                 ]

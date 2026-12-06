@@ -33,7 +33,7 @@ export const DEFAULT_BASELINE_PATH = join(REPO_ROOT, 'scripts', 'code-health-bas
 export const MONOLITH_LINE_THRESHOLD = 1200;
 export const HARD_LINE_CEILING = 2200;
 
-const SCAN_ROOTS = ['src', 'apps/mobile/src', 'apps/mobile/app', 'packages'];
+const SCAN_ROOTS = ['src', 'apps/mobile/src', 'apps/mobile/app', 'packages', 'services'];
 const EXCLUDED_DIRS = new Set([
   'node_modules',
   '.git',
@@ -90,6 +90,12 @@ export function checkCrossLayerTarget(sourceRelPath, targetRelPath) {
     return 'Workspace packages (`packages/**`) must stay platform-agnostic and never import from `src/**` or `apps/**`.';
   }
   if (
+    src.startsWith('services/') &&
+    (target === 'src' || target.startsWith('src/') || target === 'apps' || target.startsWith('apps/'))
+  ) {
+    return 'Cloud worker services (`services/**`) must stay decoupled from `src/**` and `apps/**`. Share contracts via `packages/*`.';
+  }
+  if (
     src.startsWith('apps/mobile/') &&
     (target === 'src/main' ||
       target.startsWith('src/main/') ||
@@ -136,18 +142,32 @@ export function analyzeSourceFile(relPath, content, repoRoot = REPO_ROOT) {
   }
 
   function visit(node) {
-    if (ts.isImportDeclaration(node) && ts.isStringLiteral(node.moduleSpecifier)) {
+    if (ts.isImportDeclaration(node) && ts.isStringLiteralLike(node.moduleSpecifier)) {
       inspectSpecifier(node.moduleSpecifier.text, node);
-    } else if (ts.isExportDeclaration(node) && node.moduleSpecifier && ts.isStringLiteral(node.moduleSpecifier)) {
+    } else if (ts.isExportDeclaration(node) && node.moduleSpecifier && ts.isStringLiteralLike(node.moduleSpecifier)) {
       inspectSpecifier(node.moduleSpecifier.text, node);
     } else if (
+      ts.isImportEqualsDeclaration(node) &&
+      ts.isExternalModuleReference(node.moduleReference) &&
+      node.moduleReference.expression &&
+      ts.isStringLiteralLike(node.moduleReference.expression)
+    ) {
+      inspectSpecifier(node.moduleReference.expression.text, node);
+    } else if (
+      ts.isImportTypeNode(node) &&
+      ts.isLiteralTypeNode(node.argument) &&
+      ts.isStringLiteralLike(node.argument.literal)
+    ) {
+      inspectSpecifier(node.argument.literal.text, node);
+    } else if (
       ts.isCallExpression(node) &&
-      node.expression.kind === ts.SyntaxKind.ImportKeyword &&
       node.arguments.length >= 1 &&
-      ts.isStringLiteral(node.arguments[0])
+      ts.isStringLiteralLike(node.arguments[0]) &&
+      (node.expression.kind === ts.SyntaxKind.ImportKeyword ||
+        (ts.isIdentifier(node.expression) && node.expression.text === 'require'))
     ) {
       inspectSpecifier(node.arguments[0].text, node);
-    } else if (ts.isCatchClause(node) && node.block.statements.length === 0) {
+    } else if (ts.isCatchClause(node) && node.block.statements.every(ts.isEmptyStatement)) {
       const inner = content.slice(node.block.getStart(sourceFile) + 1, node.block.getEnd() - 1);
       const hasComment = inner.includes('//') || inner.includes('/*');
       if (!hasComment) {
@@ -327,6 +347,18 @@ function runCli() {
       );
       for (const v of crossLayerViolations) {
         console.error(`  - ${v.relPath}:${v.line}: ${v.specifier} -> ${v.target} (${v.reason})`);
+      }
+      process.exit(1);
+    }
+    const hardCeilingBreaches = Object.entries(snapshot.oversizedFiles).filter(
+      ([, lines]) => lines > HARD_LINE_CEILING,
+    );
+    if (hardCeilingBreaches.length > 0) {
+      console.error(
+        `ERROR: Cannot update baseline while ${hardCeilingBreaches.length} file(s) exceed HARD_LINE_CEILING (${HARD_LINE_CEILING} lines):`,
+      );
+      for (const [relPath, lines] of hardCeilingBreaches) {
+        console.error(`  - ${relPath}: ${lines} lines > ${HARD_LINE_CEILING}`);
       }
       process.exit(1);
     }

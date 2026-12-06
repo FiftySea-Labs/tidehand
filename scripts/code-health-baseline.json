@@ -10,6 +10,7 @@
     "apps/mobile/src/components/BotChatStreamView.tsx": 1211,
     "apps/mobile/src/context/RemoteAppContext.tsx": 1993,
     "apps/mobile/src/features/bots/botChatStore.ts": 1474,
+    "services/relay-cf/src/hub-do.ts": 1212,
     "src/main/browser/electron-views.ts": 1407,
     "src/main/channels/index.ts": 1542,
     "src/main/core/host.ts": 1372,

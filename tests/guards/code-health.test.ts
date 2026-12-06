@@ -21,7 +21,7 @@ describe('check-code-health mechanical anti-regression gate', () => {
     assert.equal(countSourceLines('a\r\nb\r\nc'), 3);
   });
 
-  it('detects all four forbidden cross-layer import boundaries across static, export, and dynamic imports', () => {
+  it('detects all five forbidden cross-layer import boundaries across static, export, dynamic, require, and type-import syntaxes', () => {
     const rendererBad = analyzeSourceFile(
       'src/renderer/features/demo/Demo.tsx',
       "import { secret } from '../../../main/domains/bots';\nexport const x = 1;\n",
@@ -34,15 +34,25 @@ describe('check-code-health mechanical anti-regression gate', () => {
 
     const pkgBad = analyzeSourceFile(
       'packages/i18n/src/bad.ts',
-      "const m = import('../../../src/main/core/host');\nexport { m };\n",
+      'const m = import(`../../../src/main/core/host`);\nexport { m };\n',
     );
     assert.equal(pkgBad.crossLayerViolations.length, 1);
 
-    const mobileBad = analyzeSourceFile(
-      'apps/mobile/src/features/bad.ts',
-      "import type { X } from '../../../../src/renderer/shared/icons/web-brand-icons';\nexport type Y = X;\n",
+    const serviceBad = analyzeSourceFile(
+      'services/relay-cf/src/bad.ts',
+      "type HostRef = import('../../../src/main/core/host').Host;\nexport type R = HostRef;\n",
     );
-    assert.equal(mobileBad.crossLayerViolations.length, 1);
+    assert.equal(serviceBad.crossLayerViolations.length, 1);
+
+    const mobileReqBad = analyzeSourceFile(
+      'apps/mobile/src/features/bots/bad.ts',
+      [
+        "const a = require('../../../../../src/main/core/host');",
+        "import b = require('../../../../../src/renderer/app/host');",
+        'export { a, b };',
+      ].join('\n'),
+    );
+    assert.equal(mobileReqBad.crossLayerViolations.length, 2);
 
     const validShared = analyzeSourceFile(
       'src/renderer/features/demo/Demo.tsx',
@@ -51,11 +61,12 @@ describe('check-code-health mechanical anti-regression gate', () => {
     assert.equal(validShared.crossLayerViolations.length, 0);
   });
 
-  it('flags undocumented bare empty catch blocks while permitting commented no-op catches', () => {
+  it('flags undocumented bare empty catch blocks (including semicolon-only) while permitting commented no-op catches', () => {
     const sample = [
       'export function run(fn: () => void) {',
       '  try { fn(); } catch {}',
       '  try { fn(); } catch (err) {   }',
+      '  try { fn(); } catch { ; }',
       '  try { fn(); } catch { /* best-effort cleanup */ }',
       '  try { fn(); } catch {',
       '    // Intentionally ignored when socket is already closed.',
@@ -65,7 +76,7 @@ describe('check-code-health mechanical anti-regression gate', () => {
     ].join('\n');
 
     const res = analyzeSourceFile('src/main/demo.ts', sample);
-    assert.deepEqual(res.emptyCatchLines, [2, 3]);
+    assert.deepEqual(res.emptyCatchLines, [2, 3, 4]);
   });
 
   it('enforces monolith ratchet, hard line ceiling, empty-catch ratchet, and surfaces tightening tips', () => {
