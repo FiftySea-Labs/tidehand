@@ -4,6 +4,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'no
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
+import { readCssBundle } from './helpers/read-css';
 import { computeMarkdownTableLayout } from '../apps/mobile/src/features/bots/tableLayout';
 import { evaluateFlowCheck, parseFlowCheck, renderFlowTemplate } from '../packages/remote-protocol/src/flow-graph';
 import { createRuntime } from '../src/main/runtime/runs';
@@ -755,7 +756,7 @@ test('Issue #18: horizontal-scroll tab bars inside flex columns declare flex: no
   assert.ok(inspectorTabsBlock.includes('flex: none'), '.inspector-tabs must declare flex: none');
   assert.ok(inspectorTabsBlock.includes('overflow-y: hidden'), '.inspector-tabs should set overflow-y: hidden');
 
-  const botsCss = readFileSync(join(process.cwd(), 'src/renderer/features/bots/bots.css'), 'utf8');
+  const botsCss = readCssBundle(join(process.cwd(), 'src/renderer/features/bots/bots.css'));
   for (const selector of ['.session-filter-tabs', '.palette-tabs']) {
     const escaped = selector.replace('.', '\\.');
     const block = botsCss.match(new RegExp(`${escaped}\\s*\\{[^}]+\\}`))?.[0] ?? '';

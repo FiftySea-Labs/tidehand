@@ -1,0 +1,264 @@
+/* Multi-Host Switcher Capsule & Remote Context (M19) */
+.sidebar-host-switcher {
+  flex: none;
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
+}
+.host-switcher-pill {
+  anchor-name: --host-switcher;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+  min-height: 36px;
+  padding: 4px 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-pill);
+  background: var(--raised);
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 500;
+  text-align: start;
+}
+.host-switcher-pill:hover {
+  background: var(--quiet);
+  border-color: var(--field-line);
+}
+.host-switcher-pill > .icon {
+  color: var(--muted);
+  flex: none;
+}
+.host-switcher-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.host-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex: 0 0 8px;
+}
+.host-dot-local {
+  background: var(--muted);
+}
+.host-switcher-menu {
+  position-anchor: --host-switcher;
+  position-area: top span-right;
+  justify-self: start;
+  min-width: min(244px, calc(100vw - 24px));
+  max-width: min(290px, calc(100vw - 24px));
+}
+.host-option {
+  align-items: center;
+}
+.host-option:hover {
+  background: var(--quiet);
+}
+.host-option[aria-current="true"] {
+  background: transparent;
+}
+.host-option[aria-current="true"]:hover {
+  background: var(--quiet);
+}
+.host-option[aria-current="true"] > .icon:last-child {
+  color: var(--accent);
+}
+.host-option-copy {
+  display: grid;
+  flex: 1;
+  min-width: 0;
+  gap: 1px;
+}
+.host-option-copy strong {
+  font-size: 13.5px;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.host-option-copy span {
+  font-size: 12px;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.host-switcher-divider {
+  height: 1px;
+  margin: 4px 8px;
+  background: var(--line);
+}
+
+.host-switcher-state {
+  font-size: 11.5px;
+  color: var(--muted);
+  flex: none;
+  white-space: nowrap;
+}
+
+/* Remote/relay read-only lock affordances & calm hint toast */
+.is-remote-locked {
+  opacity: 0.48;
+  cursor: not-allowed;
+}
+.is-remote-locked:hover {
+  opacity: 0.58;
+}
+.remote-locked-panel {
+  position: relative;
+  opacity: 0.54;
+  cursor: not-allowed;
+}
+.remote-locked-panel :is(button, input, select, textarea, a, [role="switch"]) {
+  cursor: not-allowed;
+}
+.remote-locked-toast {
+  position: fixed;
+  left: 50%;
+  bottom: 24px;
+  transform: translateX(-50%);
+  z-index: 90;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  max-width: min(460px, calc(100vw - 32px));
+  padding: 10px 16px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--line);
+  background: var(--raised);
+  color: var(--text);
+  box-shadow: var(--shadow-float);
+  font-size: 13px;
+  font-weight: 500;
+  pointer-events: none;
+}
+.remote-locked-toast > .icon {
+  color: var(--muted);
+  flex: none;
+}
+
+/* Connect Remote Computer Modal (M19) */
+.remote-connect-modal {
+  width: min(500px, calc(100vw - 32px));
+}
+.remote-connect-form {
+  display: grid;
+  gap: 16px;
+}
+.remote-connect-field {
+  display: grid;
+  gap: 6px;
+}
+.remote-connect-field .setting-input {
+  width: 100%;
+}
+.remote-connect-field label {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+}
+.setting-textarea {
+  width: 100%;
+  min-height: 76px;
+  padding: 10px 12px;
+  border: 1px solid var(--field-line);
+  border-radius: 12px;
+  background: var(--raised);
+  color: var(--text);
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  line-height: 1.45;
+  resize: vertical;
+}
+.setting-textarea:focus {
+  outline: none;
+  border-color: var(--accent-outline);
+  box-shadow: 0 0 0 2px var(--accent-wash);
+}
+.remote-connect-check {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13.5px;
+  color: var(--text);
+  cursor: pointer;
+}
+.remote-nearby-list {
+  display: grid;
+  gap: 8px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+}
+.remote-nearby-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--muted);
+}
+.remote-nearby-rows {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 6px;
+}
+.remote-nearby-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+}
+.remote-nearby-hint {
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  color: var(--text);
+}
+.remote-verify-box {
+  display: grid;
+  gap: 6px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: var(--quiet);
+}
+.remote-connect-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
+}
+
+/* Batch 3: Global FTS5 search hits, sidebar pins & shortcut pills */
+.search-section-label {
+  padding: 8px 12px 4px;
+  font-size: 12px;
+  font-weight: 500;
+}
+.sidebar-group-label {
+  padding: 10px 10px 4px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--muted);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+.sidebar-row-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+.sidebar-row-wrap > .sidebar-row {
+  flex: 1 1 auto;
+  min-width: 0;
+  transition: padding-right 140ms ease;
+}
+.sidebar-row-wrap:has(.sidebar-row-actions):is(:hover, :focus-within, .is-menu-open) > .sidebar-row {
+  padding-right: 38px;
+}

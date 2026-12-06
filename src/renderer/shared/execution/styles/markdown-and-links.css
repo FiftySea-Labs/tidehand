@@ -1,0 +1,489 @@
+/* Shared execution rendering, inline F10 approval, A2UI/MCP Apps, attachment preview, and inspector styles.
+ * Used by both BOT and Flow workspaces without feature cross-imports. All colors use semantic CSS tokens. */
+
+.message-meta-link {
+  font-size: 12px;
+  color: var(--muted);
+  padding-inline: 6px;
+  font-weight: 500;
+}
+.message-meta-link:hover {
+  color: var(--accent);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.mini-icon-btn {
+  display: inline-grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 8px;
+  color: var(--muted);
+}
+.mini-icon-btn .icon {
+  width: 15px;
+  height: 15px;
+}
+.mini-icon-btn:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+.mini-icon-btn.danger:hover {
+  color: var(--accent);
+  background: var(--accent-wash);
+}
+
+/* Shared Inspector folder & inline rows */
+.inspector-path-label {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+}
+.inspector-path-copy {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 13px;
+  min-width: 0;
+}
+.inspector-path-link {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 13px;
+  min-width: 0;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.inspector-path-link:hover {
+  color: var(--accent);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.inspector-path-tag {
+  flex: none;
+  font-size: 11px;
+  line-height: 1;
+  padding: 3px 6px;
+  border-radius: 6px;
+  background: var(--quiet);
+  color: var(--muted);
+}
+.inspector-inline-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+}
+
+/* Toast feedback pill */
+.chat-toast {
+  width: fit-content;
+  margin: 0 auto 6px;
+  padding: 6px 14px;
+  border-radius: var(--radius-pill);
+  background: var(--text);
+  color: var(--surface);
+  font-size: 12.5px;
+  font-weight: 500;
+  box-shadow: var(--shadow-float);
+}
+
+/* Rich Markdown rendering */
+.md-content {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+  max-width: 100%;
+  font-size: var(--text-chat);
+  line-height: 1.68;
+}
+.md-prose {
+  min-width: 0;
+}
+.md-prose.is-streaming-tail > :last-child::after {
+  content: "";
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  margin-left: 6px;
+  vertical-align: middle;
+  border-radius: 50%;
+  background: var(--accent);
+  animation: stepPulse 1.1s ease-in-out infinite;
+}
+.md-prose > * + * {
+  margin-top: 10px;
+}
+.md-prose h1,
+.md-prose h2,
+.md-prose h3,
+.md-prose h4 {
+  font-weight: 600;
+  line-height: 1.35;
+  margin-top: 16px;
+  margin-bottom: 4px;
+}
+.md-prose h1 {
+  font-size: 18px;
+}
+.md-prose h2 {
+  font-size: 16px;
+}
+.md-prose h3 {
+  font-size: 15px;
+}
+.md-prose ul,
+.md-prose ol {
+  padding-left: 20px;
+}
+.md-prose li + li {
+  margin-top: 4px;
+}
+.md-prose blockquote {
+  margin: 8px 0;
+  padding: 4px 12px;
+  border-left: 2px solid var(--field-line);
+  color: var(--muted);
+}
+.md-prose code {
+  font-family: var(--font-mono);
+  font-size: 0.88em;
+  padding: 1.5px 5.5px;
+  border-radius: 5px;
+  background: var(--quiet);
+  color: var(--text);
+}
+/* Hybrid Layered Inline Article Links (Style A):
+ * - Prose web/mail links keep inherited ink with a leading 1.5px icon and subtle persistent underline.
+ * - Structured entity/file/bare-URL links render as compact clipboard-safe micro-chips. */
+.md-prose a {
+  color: var(--text);
+  text-decoration: underline;
+  text-decoration-color: var(--field-line-focus);
+  text-decoration-thickness: 1px;
+  text-underline-offset: 3px;
+  cursor: pointer;
+  transition:
+    color var(--motion-fast) var(--ease-out),
+    text-decoration-color var(--motion-fast) var(--ease-out),
+    background-color var(--motion-fast) var(--ease-out),
+    border-color var(--motion-fast) var(--ease-out);
+}
+.md-prose a:hover {
+  color: var(--text);
+  text-decoration-color: var(--text);
+}
+.md-prose .md-link-icon {
+  display: inline-block;
+  width: 13px;
+  height: 13px;
+  flex: none;
+  color: var(--muted);
+  transition: color var(--motion-fast) var(--ease-out);
+}
+.md-prose a.md-link-prose {
+  display: inline;
+  text-decoration: none;
+}
+.md-prose a.md-link-prose .md-link-icon {
+  vertical-align: -2px;
+  margin-right: 4px;
+}
+.md-prose a.md-link-prose .md-link-prose-label {
+  text-decoration: underline;
+  text-decoration-color: var(--field-line-focus);
+  text-decoration-thickness: 1px;
+  text-underline-offset: 3px;
+  transition: text-decoration-color var(--motion-fast) var(--ease-out);
+}
+.md-prose a.md-link-prose:hover .md-link-prose-label {
+  text-decoration-color: var(--text);
+}
+.md-prose a.md-link-prose:hover .md-link-icon {
+  color: var(--text);
+}
+.md-prose .md-link-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  vertical-align: -0.14em;
+  max-width: 100%;
+  min-width: 0;
+  padding: 1px 7px 1px 5px;
+  margin-inline: 1.5px;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  background: var(--surface-l2);
+  color: var(--text);
+  font-size: 0.9em;
+  font-weight: 500;
+  line-height: 1.42;
+  text-decoration: none;
+  cursor: pointer;
+}
+.md-prose .md-link-chip:hover,
+.md-prose .md-link-chip:focus-visible {
+  background: var(--hover);
+  border-color: var(--field-line-focus);
+  color: var(--text);
+  text-decoration: none;
+}
+.md-prose .md-link-chip-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+.md-prose .md-link-chip.is-code_file .md-link-chip-label,
+.md-prose .md-link-chip.is-doc_file .md-link-chip-label,
+.md-prose .md-link-chip.is-pdf_file .md-link-chip-label,
+.md-prose .md-link-chip.is-folder .md-link-chip-label {
+  font-family: var(--font-mono);
+  font-size: 0.92em;
+}
+.md-prose .md-link-suffix {
+  flex: none;
+  font-family: var(--font-mono);
+  font-size: 0.9em;
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+}
+.md-prose .md-link-suffix.is-line {
+  margin-left: -3px;
+}
+.md-prose .md-link.is-github_pr .md-link-icon {
+  color: var(--status-success);
+}
+.md-prose .md-link.is-github_issue .md-link-icon {
+  color: var(--status-info);
+}
+.md-prose .md-link.is-pdf_file .md-link-icon,
+.md-prose .md-link.is-file-pdf .md-link-icon {
+  color: var(--status-danger);
+}
+.md-prose .md-link.is-file-sheet .md-link-icon {
+  color: var(--status-success);
+}
+.md-prose .md-link.is-file-slide .md-link-icon {
+  color: var(--status-warning);
+}
+.md-prose .md-link.is-file-image .md-link-icon,
+.md-prose .md-link.is-file-video .md-link-icon,
+.md-prose .md-link.is-file-audio .md-link-icon {
+  color: var(--status-info);
+}
+.md-prose .md-link.is-flow_entity .md-link-icon {
+  color: var(--accent);
+}
+.md-prose .md-link.is-brand-notion .md-link-icon,
+.md-prose .md-link.is-brand-github:not(.is-github_pr):not(.is-github_issue):not(.is-gh-file) .md-link-icon,
+.md-prose .md-link.is-brand-vercel .md-link-icon,
+.md-prose .md-link.is-brand-x .md-link-icon {
+  color: var(--text);
+}
+.md-prose .md-link.is-brand-feishu .md-link-icon,
+.md-prose .md-link.is-brand-google_docs .md-link-icon,
+.md-prose .md-link.is-brand-jira .md-link-icon,
+.md-prose .md-link.is-brand-confluence .md-link-icon,
+.md-prose .md-link.is-brand-dingtalk .md-link-icon,
+.md-prose .md-link.is-brand-zhihu .md-link-icon,
+.md-prose .md-link.is-brand-bilibili .md-link-icon {
+  color: var(--status-info);
+}
+.md-prose .md-link.is-brand-google_sheets .md-link-icon,
+.md-prose .md-link.is-brand-yuque .md-link-icon,
+.md-prose .md-link.is-brand-wechat_mp .md-link-icon {
+  color: var(--status-success);
+}
+.md-prose .md-link.is-brand-youtube .md-link-icon,
+.md-prose .md-link.is-brand-xiaohongshu .md-link-icon,
+.md-prose .md-link.is-brand-npm .md-link-icon,
+.md-prose .md-link.is-brand-gmail .md-link-icon {
+  color: var(--status-danger);
+}
+.md-prose .md-link.is-brand-gitlab .md-link-icon,
+.md-prose .md-link.is-brand-cloudflare .md-link-icon,
+.md-prose .md-link.is-brand-stackoverflow .md-link-icon,
+.md-prose .md-link.is-brand-google_slides .md-link-icon,
+.md-prose .md-link.is-brand-huggingface .md-link-icon,
+.md-prose .md-link.is-brand-reddit .md-link-icon {
+  color: var(--status-warning);
+}
+.md-prose .md-link.is-brand-linear .md-link-icon,
+.md-prose .md-link.is-brand-figma .md-link-icon,
+.md-prose .md-link.is-brand-discord .md-link-icon,
+.md-prose .md-link.is-brand-slack .md-link-icon,
+.md-prose .md-link.is-brand-sentry .md-link-icon {
+  color: var(--tone-violet-fg);
+}
+.md-prose hr {
+  border: 0;
+  border-top: 1px solid var(--line);
+  margin: 12px 0;
+}
+.md-table-wrap {
+  overflow-x: auto;
+  max-width: 100%;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--raised);
+}
+.md-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13.5px;
+}
+.md-table th,
+.md-table td {
+  padding: 8px 12px;
+  text-align: left;
+  border-bottom: 1px solid var(--line);
+}
+.md-table th {
+  font-weight: 600;
+  background: var(--quiet);
+}
+.md-table tr:last-child td {
+  border-bottom: 0;
+}
+.md-expand-btn {
+  justify-self: start;
+  font-size: 13px;
+}
+
+.md-code-block,
+.md-mermaid-block {
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  overflow: hidden;
+  background: var(--code-bg);
+  max-width: 100%;
+}
+.md-code-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px 6px 14px;
+  border-bottom: 1px solid var(--line);
+  background: transparent;
+  font-size: 12px;
+  color: var(--muted);
+}
+.md-code-lang {
+  font-family: var(--font-mono);
+  font-weight: 500;
+}
+.md-mermaid-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.md-code-copy {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 8px;
+  border-radius: 7px;
+  font-size: 12px;
+  color: var(--muted);
+  transition:
+    background-color var(--motion-fast) var(--ease-out),
+    color var(--motion-fast) var(--ease-out);
+}
+.md-code-copy .icon {
+  width: 14px;
+  height: 14px;
+}
+.md-code-copy:hover,
+.md-code-copy[aria-pressed="true"] {
+  background: var(--hover);
+  color: var(--text);
+}
+.md-code-pre {
+  margin: 0;
+  padding: 12px 14px;
+  overflow-x: auto;
+  font-family: var(--font-mono);
+  font-size: var(--text-code);
+  line-height: 1.58;
+  color: var(--code-text);
+}
+.md-code-fold-btn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  width: 100%;
+  padding: 8px 12px;
+  border-top: 1px solid var(--line);
+  background: var(--code-header-bg);
+  color: var(--accent);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color var(--motion-fast) var(--ease-out);
+}
+.md-code-fold-btn:hover {
+  background: var(--hover);
+}
+.md-code-fold-btn .icon {
+  width: 14px;
+  height: 14px;
+}
+.shj-code .shj-syn-kwd {
+  color: var(--syntax-keyword);
+  font-weight: 500;
+}
+.shj-code .shj-syn-str {
+  color: var(--syntax-string);
+}
+.shj-code .shj-syn-cmnt {
+  color: var(--syntax-comment);
+  font-style: italic;
+}
+.shj-code .shj-syn-num,
+.shj-code .shj-syn-bool {
+  color: var(--syntax-number);
+}
+.shj-code .shj-syn-func {
+  color: var(--syntax-function);
+}
+.shj-code .shj-syn-type {
+  color: var(--syntax-type);
+}
+.shj-code .shj-syn-oper {
+  color: var(--syntax-operator);
+}
+
+.md-mermaid-canvas {
+  padding: 16px;
+  display: grid;
+  place-items: center;
+  overflow-x: auto;
+  cursor: zoom-in;
+  background: var(--raised);
+}
+.md-mermaid-canvas svg {
+  max-width: 100%;
+  height: auto;
+}
+.md-mermaid-zoom {
+  padding: 12px;
+  display: grid;
+  place-items: center;
+  overflow: auto;
+}
+.md-mermaid-zoom svg {
+  max-width: 100%;
+  height: auto;
+}
+.md-mermaid-fallback {
+  display: grid;
+  gap: 6px;
+  padding: 10px 12px;
+}

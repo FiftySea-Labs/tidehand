@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
+import { readCssBundle } from './helpers/read-css';
 import { formatCompactSessionTime, groupSessionsByRecency } from '../src/renderer/features/bots/session-grouping.ts';
 
 test('groupSessionsByRecency buckets conversations into today, last7Days, and earlier without empty buckets', () => {
@@ -45,7 +46,7 @@ test('formatCompactSessionTime formats just now, same-day HH:mm, yesterday, MM/D
 
 test('SessionPopover implements Proposal A Quiet Command layout with hover-overlay actions and labeled footer', () => {
   const tsx = readFileSync(join(process.cwd(), 'src/renderer/features/bots/SessionPopover.tsx'), 'utf8');
-  const css = readFileSync(join(process.cwd(), 'src/renderer/features/bots/bots.css'), 'utf8');
+  const css = readCssBundle(join(process.cwd(), 'src/renderer/features/bots/bots.css'));
 
   assert.match(tsx, /class="session-popover-head"/);
   assert.match(tsx, /class="session-popover-footer"/);
@@ -84,7 +85,7 @@ test('desktop dropdowns and sub-lists keep active rows transparent to prevent st
     ],
   ];
   for (const [rel, pattern] of checks) {
-    const content = readFileSync(join(process.cwd(), rel), 'utf8');
+    const content = readCssBundle(join(process.cwd(), rel));
     assert.match(content, pattern, `${rel} active row must use transparent background`);
   }
 });

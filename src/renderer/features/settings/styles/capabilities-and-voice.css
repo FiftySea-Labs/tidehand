@@ -1,0 +1,521 @@
+/* Apps catalog, custom MCP forms & inspector capabilities */
+.apps-catalog-panel,
+.apps-connected-panel {
+  display: grid;
+  gap: 16px;
+  margin-top: 20px;
+  min-width: 0;
+}
+.apps-catalog-grid {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+}
+.apps-catalog-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px 16px;
+  min-height: 64px;
+  padding: 12px 4px;
+}
+.apps-catalog-row + .apps-catalog-row {
+  border-top: 1px solid var(--line);
+}
+.apps-catalog-main {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+  flex: 1;
+}
+.apps-catalog-title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+  min-width: 0;
+}
+.apps-catalog-title strong {
+  font-weight: 600;
+}
+.apps-catalog-main p {
+  margin: 0;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.apps-catalog-actions {
+  flex: none;
+}
+.app-server-target {
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.app-tools-disclosure {
+  margin-top: 8px;
+}
+.app-tools-mode-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 0;
+  border-bottom: 1px solid var(--line);
+  font-size: 13px;
+}
+.app-tools-mode-select {
+  width: auto;
+  min-width: 180px;
+  min-height: 32px;
+  padding: 4px 10px;
+  font-size: 13px;
+}
+.app-tool-item {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px 16px;
+}
+.app-tool-item-main {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+.app-tool-item-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+  min-width: 0;
+}
+.app-tool-name {
+  font-weight: 500;
+  font-family: var(--font-mono);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.app-tool-disabled .app-tool-name,
+.app-tool-disabled p.muted {
+  color: var(--text-disabled);
+}
+.app-tools-disclosure .live-row p.muted {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  font-size: 13px;
+}
+.app-connect-body {
+  display: grid;
+  gap: 14px;
+  min-width: 0;
+  max-width: 100%;
+}
+.app-connect-body > p {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.app-connect-note {
+  display: grid;
+  gap: 10px;
+  padding: 12px 14px;
+  border-radius: var(--radius-row);
+  background: var(--inspector);
+  min-width: 0;
+}
+.app-connect-note p {
+  margin: 0;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+.app-connect-note .action {
+  justify-self: start;
+}
+.runtime-command-field {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 8px;
+  align-items: end;
+}
+.runtime-resolved {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.kv-editor {
+  display: grid;
+  gap: 8px;
+  margin-top: 8px;
+}
+.kv-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr) auto auto;
+  gap: 8px;
+  align-items: center;
+}
+.kv-row .setting-input {
+  width: 100%;
+}
+.kv-secret-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+.inspector-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 2px;
+}
+.inspector-section-head h3 {
+  margin: 0;
+  font-size: 11.5px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: var(--muted);
+}
+.setting-inline-control {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+}
+.setting-inline-control .action {
+  white-space: nowrap;
+  flex: none;
+}
+.setting-inline-control .setting-input {
+  width: min(220px, 100%);
+}
+.local-cap-filters {
+  margin-bottom: 12px;
+}
+.local-cap-section + .local-cap-section {
+  margin-top: 16px;
+  padding-top: 20px;
+  border-top: 1px solid var(--line);
+}
+.local-cap-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 8px;
+}
+.local-cap-section-head h3 {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--text);
+}
+.local-cap-chip-group {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+}
+.local-cap-feedback {
+  display: flex;
+  align-items: center;
+  padding: 8px 12px;
+  border-radius: var(--radius-row);
+  background: var(--inspector);
+  font-size: 13px;
+  color: var(--text);
+}
+.local-takeover-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 12px;
+  padding: 10px 14px;
+  border: 1px solid var(--warn-line, var(--line));
+  border-radius: var(--radius-row);
+  background: var(--inspector);
+}
+.local-takeover-banner p {
+  margin: 0;
+  font-size: 13px;
+  color: var(--text);
+}
+.setting-row-stacked {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 12px;
+}
+.setting-row-stacked-top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+.local-api-subsection {
+  display: grid;
+  gap: 10px;
+  padding: 12px 0;
+  border-top: 1px solid var(--line);
+}
+.local-api-subsection h4 {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--muted);
+}
+.app-server-row .live-step-head > .action,
+.app-server-row .live-step-head > .live-actions {
+  flex: none;
+}
+.app-server-row .live-step-head .action {
+  white-space: nowrap;
+}
+.mcp-discovery-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px 16px;
+  padding: 12px 16px;
+  border-radius: var(--radius-row);
+  background: var(--inspector);
+  border: 1px solid var(--line);
+}
+.mcp-discovery-banner p {
+  margin: 0;
+  font-size: 13px;
+}
+.mcp-diagnostic-detail {
+  margin-top: 8px;
+}
+.mcp-diagnostic-pre,
+.mcp-export-pre {
+  margin: 8px 0 0;
+  padding: 12px;
+  border-radius: var(--radius-row);
+  background: var(--inspector);
+  border: 1px solid var(--line);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 280px;
+  overflow: auto;
+}
+.mcp-import-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  max-height: 320px;
+  overflow: auto;
+}
+.mcp-import-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 10px 4px;
+}
+.mcp-import-row + .mcp-import-row {
+  border-top: 1px solid var(--line);
+}
+.mcp-import-row input[type="checkbox"] {
+  margin-top: 4px;
+  flex: none;
+  accent-color: var(--accent);
+}
+.mcp-import-row-body {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+  flex: 1;
+}
+.mcp-import-row-body p {
+  margin: 0;
+  font-size: 12.5px;
+  overflow-wrap: anywhere;
+}
+@media (max-width: 640px) {
+  .kv-row {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .apps-catalog-row {
+    flex-wrap: wrap;
+  }
+  .setting-inline-control {
+    width: 100%;
+    flex-wrap: wrap;
+  }
+  .setting-inline-control .setting-input {
+    flex: 1 1 160px;
+    width: auto;
+  }
+}
+
+/* Batch C: Dual-track Voice Input settings */
+.dictation-settings {
+  display: grid;
+  gap: 16px;
+}
+.dictation-stack {
+  display: grid;
+  gap: 12px;
+}
+.dictation-saved-pill {
+  font-size: 12px;
+  font-weight: 500;
+  padding: 3px 10px;
+  border-radius: 99px;
+  background: var(--status-success-bg);
+  color: var(--status-success-fg);
+}
+.dictation-row-copy {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+.dictation-row-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+}
+.dictation-panel {
+  display: grid;
+  gap: 14px;
+  padding-top: 16px;
+  border-top: 1px solid var(--line);
+}
+.dictation-panel h3 {
+  margin: 0;
+  font-size: 14.5px;
+  font-weight: 600;
+}
+.dictation-panel-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.dictation-panel-head > div {
+  display: grid;
+  gap: 4px;
+  max-width: 560px;
+}
+.dictation-select {
+  min-width: 240px;
+  max-width: 100%;
+  font-size: 13px;
+}
+.dictation-form {
+  display: grid;
+  gap: 12px;
+  max-width: 560px;
+}
+.dictation-key-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.dictation-key-row input {
+  flex: 1;
+}
+.dictation-form-actions {
+  display: flex;
+  justify-content: flex-start;
+}
+.dictation-note {
+  margin: 0;
+  font-size: 13px;
+}
+.dictation-runtime-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.dictation-status-pill {
+  font-size: 11.5px;
+  font-weight: 500;
+  padding: 2px 10px;
+  border-radius: 99px;
+  background: var(--quiet);
+  color: var(--muted);
+  border: 1px solid var(--line);
+}
+.dictation-status-pill.is-ready {
+  background: var(--status-success-bg);
+  color: var(--status-success-fg);
+  border-color: transparent;
+}
+.dictation-model-list {
+  display: grid;
+  border-top: 1px solid var(--line);
+}
+.dictation-model-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  flex-wrap: wrap;
+  padding: 14px 4px;
+  border-bottom: 1px solid var(--line);
+}
+.dictation-model-row.is-selected {
+  background: var(--quiet);
+  padding-inline: 12px;
+  border-radius: 12px;
+}
+.dictation-model-copy {
+  display: grid;
+  gap: 4px;
+  flex: 1;
+  min-width: 220px;
+}
+.dictation-model-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 13.5px;
+}
+.dictation-rec-badge {
+  font-size: 11px;
+  font-weight: 600;
+  padding: 1px 8px;
+  border-radius: 99px;
+  background: var(--accent-wash);
+  color: var(--accent);
+}
+.dictation-progress-block {
+  display: grid;
+  gap: 6px;
+  margin-top: 8px;
+  max-width: 420px;
+}
+.dictation-progress-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.dictation-progress-bar {
+  width: 100%;
+  height: 6px;
+  accent-color: var(--accent);
+}
+.dictation-model-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+}
