@@ -358,7 +358,7 @@ test('Schedules IA (AC-8): top-bar parity, pure Flows tab, zero sidebar modals, 
   const tabletSchedulesSrc = readMobileSource('src/components/TabletSchedulesMasterPane.tsx');
   const editorSrc = readMobileSource('src/components/ScheduleEditorModal.tsx');
   const inspectorSrc = readMobileSource('src/components/BotInspectorModal.tsx');
-  const remoteCtxSrc = readMobileSource('src/context/RemoteAppContext.tsx');
+  const flowScheduleActionsSrc = readMobileSource('src/context/remote-app/useFlowAndScheduleActions.ts');
   const flowStructuredSrc = readMobileSource('src/components/FlowStructuredResult.tsx');
 
   // Symmetric phone header Workspace Tools button on both BOTs and Flows tabs (hidden when tablet Rail is visible)
@@ -385,9 +385,9 @@ test('Schedules IA (AC-8): top-bar parity, pure Flows tab, zero sidebar modals, 
   // ScheduleDetailView guards rapid switching with loadSeqRef
   assert.match(scheduleDetailViewSrc, /loadSeqRef/);
 
-  // RemoteAppContext parses request.target.sessionId and passes expectedVersion
-  assert.match(remoteCtxSrc, /res\.request\?\.target\?\.sessionId/);
-  assert.match(remoteCtxSrc, /runScheduleNow\(scheduleId,\s*resolvedVersion\)/);
+  // useFlowAndScheduleActions parses request.target.sessionId and passes expectedVersion
+  assert.match(flowScheduleActionsSrc, /res\.request\?\.target\?\.sessionId/);
+  assert.match(flowScheduleActionsSrc, /runScheduleNow\(scheduleId,\s*resolvedVersion\)/);
 
   // ScheduleEditorModal guards init-once, preserves BOT instruction, and preserves sessionId even when other sessions are loaded
   assert.match(editorSrc, /initializedKeyRef/);

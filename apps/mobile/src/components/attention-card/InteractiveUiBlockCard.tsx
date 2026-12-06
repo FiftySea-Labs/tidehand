@@ -1,0 +1,450 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { Pressable, Text, TextInput, View } from 'react-native';
+import { WebView } from 'react-native-webview';
+import { normalizeMobileActionCard, normalizeProactiveFeedbackBlock } from '@tidehand/remote-protocol';
+import {
+  buildMobileA2uiSubmission,
+  buildSandboxedArtifactHtml,
+  extractMobileA2uiCardSpec,
+  isArtifactNavigationAllowed,
+  type A2uiSurfaceActionInput,
+  type MobileA2uiAction,
+} from '../../features/attention/attentionStore';
+import { formatRemoteErrorMessage } from '../../features/security/aclPermissions';
+import { tMobile, translateMobile, type MobileLanguage } from '../../i18n';
+import { useMobileTheme } from '../../theme/ThemeProvider';
+import { ArtifactPreviewModal, type MobileArtifactPreviewPayload } from '../ArtifactPreviewModal';
+import { MobileImageGenerationBlock, type MobileImageGenerationBlockData } from '../ImageGenerationBlock';
+import { MobileActionsBlockCard } from '../MobileActionsBlockCard';
+import { ProactiveFeedbackBlockCard } from '../ProactiveFeedbackBlockCard';
+import { attentionCardStyles as styles } from './styles';
+
+/**
+ * Interactive A2UI declarative card & zero-egress HTML Artifact fallback renderer (M10).
+ */
+export const InteractiveUiBlockCard = React.memo(function InteractiveUiBlockCard(props: {
+  block: Record<string, unknown>;
+  language: MobileLanguage;
+  runId?: string;
+  messageId?: string;
+  botId?: string;
+  sessionId?: string;
+  groupChatId?: string;
+  groupSessionId?: string;
+  disabled?: boolean;
+  canDownloadAttachments?: boolean;
+  onDownloadAttachment?: (
+    attachmentId: string,
+    owner?: { kind: 'bot' | 'flow'; id: string },
+    onProgress?: (percent: number) => void,
+  ) => Promise<{ name: string; mimeType: string; bytes: Uint8Array; sha256: string; localUri?: string }>;
+  onSubmitA2ui: (input: A2uiSurfaceActionInput) => Promise<void>;
+  onProactiveFeedbackAction?: (input: {
+    blockId: string;
+    messageId?: string;
+    action: 'act' | 'dismiss' | 'throttle' | 'pause';
+    actionId?: string;
+    prompt?: string;
+  }) => Promise<void>;
+}) {
+  const { theme } = useMobileTheme();
+  const { block, language } = props;
+  const fallbackSubmitLabel = translateMobile(language, 'attentionSubmit');
+  const a2uiSpec = useMemo(
+    () => (String(block.kind ?? '') === 'a2ui' ? extractMobileA2uiCardSpec(block, fallbackSubmitLabel) : null),
+    [block, fallbackSubmitLabel],
+  );
+  const blockIdKey = typeof block.id === 'string' ? block.id : '';
+  const persistedSubmittedAction = block.submittedAction as { name?: unknown; summary?: unknown } | undefined;
+  const persistedSubmittedLabel =
+    typeof persistedSubmittedAction?.summary === 'string' && persistedSubmittedAction.summary.trim()
+      ? persistedSubmittedAction.summary.trim()
+      : typeof persistedSubmittedAction?.name === 'string' && persistedSubmittedAction.name.trim()
+        ? persistedSubmittedAction.name.trim()
+        : null;
+
+  const [fieldValues, setFieldValues] = useState<Record<string, unknown>>(() => ({
+    ...(a2uiSpec?.initialValues ?? {}),
+  }));
+  const [submittedLabel, setSubmittedLabel] = useState<string | null>(persistedSubmittedLabel);
+  const [submitting, setSubmitting] = useState(false);
+  const [submitError, setSubmitError] = useState<string | null>(null);
+  const [showHtmlSource, setShowHtmlSource] = useState(false);
+  const [fullscreenArtifact, setFullscreenArtifact] = useState<MobileArtifactPreviewPayload | null>(null);
+  const prevBlockIdRef = useRef<string>(blockIdKey);
+
+  useEffect(() => {
+    if (prevBlockIdRef.current !== blockIdKey) {
+      prevBlockIdRef.current = blockIdKey;
+      setFieldValues({ ...(a2uiSpec?.initialValues ?? {}) });
+      setSubmittedLabel(persistedSubmittedLabel);
+      setSubmitting(false);
+      setSubmitError(null);
+      return;
+    }
+    if (persistedSubmittedLabel) {
+      setSubmittedLabel(persistedSubmittedLabel);
+    }
+  }, [a2uiSpec?.initialValues, blockIdKey, persistedSubmittedLabel]);
+
+  const kind = String(block.kind ?? '');
+  const title =
+    typeof block.title === 'string' ? block.title : kind === 'artifact' ? 'HTML Artifact' : 'Interactive card';
+
+  if (kind === 'image_generation' && props.onDownloadAttachment) {
+    return (
+      <MobileImageGenerationBlock
+        block={block as unknown as MobileImageGenerationBlockData}
+        language={language}
+        canDownload={props.canDownloadAttachments !== false}
+        onDownloadAttachment={props.onDownloadAttachment}
+      />
+    );
+  }
+
+  if (kind === 'artifact' || typeof block.html === 'string') {
+    const rawHtml = typeof block.html === 'string' ? block.html : '';
+    const sandboxed = buildSandboxedArtifactHtml(rawHtml);
+    return (
+      <>
+        <View
+          style={[
+            styles.card,
+            { backgroundColor: theme.colors.surfaceL3, borderColor: theme.colors.border, borderRadius: 16 },
+          ]}
+        >
+          <View
+            style={[styles.banner, { backgroundColor: theme.colors.surfaceL2, borderBottomColor: theme.colors.border }]}
+          >
+            <Text
+              style={{ color: theme.colors.textSecondary, fontSize: 12.5, fontWeight: '600', flex: 1 }}
+              numberOfLines={1}
+            >
+              {title}
+            </Text>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
+              <Pressable
+                onPress={() =>
+                  setFullscreenArtifact({
+                    name: `${title}.html`,
+                    mimeType: 'text/html',
+                    kind: 'html',
+                    text: rawHtml,
+                  })
+                }
+                hitSlop={8}
+              >
+                <Text style={{ color: theme.colors.accent, fontSize: 12, fontWeight: '600' }}>
+                  {tMobile(language, 'mobile.inbox.expand')}
+                </Text>
+              </Pressable>
+              <Pressable onPress={() => setShowHtmlSource((v) => !v)} hitSlop={8}>
+                <Text style={{ color: theme.colors.muted, fontSize: 12, fontWeight: '600' }}>
+                  {showHtmlSource
+                    ? tMobile(language, 'mobile.inbox.preview')
+                    : tMobile(language, 'mobile.inbox.source')}
+                </Text>
+              </Pressable>
+            </View>
+          </View>
+          {showHtmlSource ? (
+            <View style={styles.body}>
+              <View
+                style={[styles.commandBox, { backgroundColor: theme.colors.codeBg, borderColor: theme.colors.border }]}
+              >
+                <Text
+                  selectable
+                  style={{ color: theme.colors.codeText, fontSize: 11.5, fontFamily: theme.typography.fontMono }}
+                  numberOfLines={18}
+                >
+                  {sandboxed}
+                </Text>
+              </View>
+            </View>
+          ) : (
+            <View style={{ height: 220, backgroundColor: '#ffffff' }}>
+              <WebView
+                originWhitelist={['about:blank', 'data:*']}
+                source={{ html: sandboxed }}
+                javaScriptEnabled
+                domStorageEnabled={false}
+                mixedContentMode="never"
+                allowFileAccess={false}
+                onShouldStartLoadWithRequest={(req) => isArtifactNavigationAllowed(req.url)}
+                style={{ flex: 1, backgroundColor: '#ffffff' }}
+              />
+            </View>
+          )}
+        </View>
+        <ArtifactPreviewModal
+          payload={fullscreenArtifact}
+          language={language}
+          onClose={() => setFullscreenArtifact(null)}
+        />
+      </>
+    );
+  }
+
+  if (kind === 'mobile_actions') {
+    const parsedCard = normalizeMobileActionCard(block);
+    if (!parsedCard) return null;
+    return <MobileActionsBlockCard block={parsedCard} language={language} />;
+  }
+
+  if (kind === 'proactive_feedback') {
+    const parsedProactive = normalizeProactiveFeedbackBlock(block);
+    if (!parsedProactive) return null;
+    return (
+      <ProactiveFeedbackBlockCard
+        block={parsedProactive}
+        language={language}
+        onFeedbackAction={
+          props.onProactiveFeedbackAction
+            ? (act) => props.onProactiveFeedbackAction!({ ...act, messageId: props.messageId })
+            : undefined
+        }
+      />
+    );
+  }
+
+  if (kind !== 'a2ui' || !a2uiSpec) return null;
+
+  const blockId = typeof block.id === 'string' ? block.id : `a2ui-${Date.now()}`;
+  const locked = props.disabled === true || submitting || Boolean(submittedLabel);
+
+  function setFieldValue(fieldId: string, value: unknown) {
+    if (locked) return;
+    setSubmitError(null);
+    setFieldValues((prev) => ({ ...prev, [fieldId]: value }));
+  }
+
+  async function fireAction(act: MobileA2uiAction) {
+    if (locked || !a2uiSpec) return;
+    if (act.validates) {
+      const missing = a2uiSpec.fields
+        .filter((f) => {
+          if (!f.required) return false;
+          const v = fieldValues[f.id];
+          if (v === undefined || v === null) return true;
+          if (typeof v === 'string') return v.trim().length === 0;
+          if (Array.isArray(v)) return v.length === 0;
+          return false;
+        })
+        .map((f) => f.label || f.id);
+      if (missing.length > 0) {
+        setSubmitError(tMobile(language, 'mobile.inbox.completeRequiredFields', { fields: missing.join(', ') }));
+        return;
+      }
+    }
+
+    const { values: resolvedContext, summary } = buildMobileA2uiSubmission(a2uiSpec, act, fieldValues);
+
+    const activeBlockKey = blockIdKey;
+    setSubmitError(null);
+    setSubmitting(true);
+    try {
+      await props.onSubmitA2ui({
+        blockId,
+        surfaceId: a2uiSpec.surfaceId,
+        sourceComponentId: act.sourceComponentId,
+        actionName: act.name,
+        values: resolvedContext,
+        summary,
+        runId: props.runId,
+        messageId: props.messageId,
+        botId: props.botId,
+        sessionId: props.sessionId,
+        groupChatId: props.groupChatId,
+        groupSessionId: props.groupSessionId,
+      });
+      if (prevBlockIdRef.current === activeBlockKey) {
+        setSubmittedLabel(summary);
+      }
+    } catch (err) {
+      if (prevBlockIdRef.current === activeBlockKey) {
+        setSubmitError(formatRemoteErrorMessage(err, language));
+      }
+    } finally {
+      if (prevBlockIdRef.current === activeBlockKey) {
+        setSubmitting(false);
+      }
+    }
+  }
+
+  return (
+    <View
+      style={[
+        styles.card,
+        { backgroundColor: theme.colors.surfaceL3, borderColor: theme.colors.border, borderRadius: 18 },
+      ]}
+    >
+      <View
+        style={[styles.banner, { backgroundColor: theme.colors.surfaceL2, borderBottomColor: theme.colors.border }]}
+      >
+        <Text style={{ color: theme.colors.text, fontSize: 13, fontWeight: '600', flex: 1 }} numberOfLines={1}>
+          {a2uiSpec.title}
+        </Text>
+        {submittedLabel ? (
+          <Text style={{ color: theme.colors.successFg, fontSize: 11.5, fontWeight: '600' }}>✓ {submittedLabel}</Text>
+        ) : null}
+      </View>
+      <View style={styles.body}>
+        {a2uiSpec.description ? (
+          <Text style={{ color: theme.colors.textSecondary, fontSize: 13.5, lineHeight: 20 }}>
+            {a2uiSpec.description}
+          </Text>
+        ) : null}
+
+        {submittedLabel ? null : (
+          <>
+            {a2uiSpec.fields.map((field) => {
+              const rawVal = fieldValues[field.id];
+              if (field.kind === 'single_select' || field.kind === 'multi_select') {
+                const selectedList = Array.isArray(rawVal)
+                  ? rawVal.map(String)
+                  : typeof rawVal === 'string' && rawVal
+                    ? [rawVal]
+                    : [];
+                return (
+                  <View key={field.id} style={{ gap: 6 }}>
+                    {field.label ? (
+                      <Text style={{ color: theme.colors.textSecondary, fontSize: 12.5, fontWeight: '600' }}>
+                        {field.label}
+                        {field.required ? ' *' : ''}
+                      </Text>
+                    ) : null}
+                    <View style={styles.optionRow}>
+                      {(field.options ?? []).map((opt) => {
+                        const active = selectedList.includes(opt.value);
+                        return (
+                          <Pressable
+                            key={opt.value}
+                            disabled={locked}
+                            onPress={() => {
+                              if (field.kind === 'single_select') {
+                                setFieldValue(field.id, a2uiSpec.isStructured ? [opt.value] : opt.value);
+                              } else {
+                                const next = active
+                                  ? selectedList.filter((item) => item !== opt.value)
+                                  : [...selectedList, opt.value];
+                                setFieldValue(field.id, next);
+                              }
+                            }}
+                            style={[
+                              styles.optionChip,
+                              {
+                                backgroundColor: active ? theme.colors.selected : theme.colors.quiet,
+                                borderColor: active ? theme.colors.accent : theme.colors.border,
+                              },
+                            ]}
+                          >
+                            <Text style={{ color: active ? theme.colors.accent : theme.colors.text, fontSize: 13 }}>
+                              {active ? `✓ ${opt.label}` : opt.label}
+                            </Text>
+                          </Pressable>
+                        );
+                      })}
+                    </View>
+                  </View>
+                );
+              }
+              if (field.kind === 'toggle') {
+                const checked = rawVal === true;
+                return (
+                  <Pressable
+                    key={field.id}
+                    disabled={locked}
+                    onPress={() => setFieldValue(field.id, !checked)}
+                    style={[
+                      styles.optionChip,
+                      {
+                        alignSelf: 'flex-start',
+                        backgroundColor: checked ? theme.colors.selected : theme.colors.quiet,
+                        borderColor: checked ? theme.colors.accent : theme.colors.border,
+                      },
+                    ]}
+                  >
+                    <Text style={{ color: checked ? theme.colors.accent : theme.colors.text, fontSize: 13 }}>
+                      {checked ? `✓ ${field.label}` : field.label}
+                    </Text>
+                  </Pressable>
+                );
+              }
+              const strVal = typeof rawVal === 'string' ? rawVal : typeof rawVal === 'number' ? String(rawVal) : '';
+              return (
+                <View key={field.id} style={{ gap: 6 }}>
+                  {field.label ? (
+                    <Text style={{ color: theme.colors.textSecondary, fontSize: 12.5, fontWeight: '600' }}>
+                      {field.label}
+                      {field.required ? ' *' : ''}
+                    </Text>
+                  ) : null}
+                  <TextInput
+                    value={strVal}
+                    editable={!locked}
+                    multiline={field.kind === 'textarea'}
+                    keyboardType={field.kind === 'number' ? 'numeric' : 'default'}
+                    onChangeText={(txt) => setFieldValue(field.id, txt)}
+                    placeholder={field.placeholder || translateMobile(language, 'attentionInputPlaceholder')}
+                    placeholderTextColor={theme.colors.muted}
+                    style={[
+                      styles.inputBox,
+                      {
+                        backgroundColor: theme.colors.background,
+                        borderColor: theme.colors.fieldBorder,
+                        color: theme.colors.text,
+                        fontSize: theme.typography.base,
+                        ...(field.kind === 'textarea' ? { minHeight: 72, textAlignVertical: 'top' } : {}),
+                      },
+                    ]}
+                  />
+                </View>
+              );
+            })}
+
+            {submitError ? <Text style={{ color: theme.colors.dangerFg, fontSize: 12.5 }}>{submitError}</Text> : null}
+
+            <View style={styles.actions}>
+              {a2uiSpec.actions.map((act) => (
+                <Pressable
+                  key={act.sourceComponentId}
+                  disabled={locked}
+                  onPress={() => void fireAction(act)}
+                  style={[
+                    styles.btn,
+                    {
+                      backgroundColor:
+                        act.style === 'danger'
+                          ? theme.colors.dangerBg
+                          : act.style === 'primary'
+                            ? theme.colors.ctaNeutral
+                            : theme.colors.quiet,
+                      borderRadius: theme.radius.pill,
+                      opacity: locked ? 0.6 : 1,
+                      flex: 1,
+                    },
+                  ]}
+                >
+                  <Text
+                    style={{
+                      color:
+                        act.style === 'danger'
+                          ? theme.colors.dangerFg
+                          : act.style === 'primary'
+                            ? theme.colors.onCtaNeutral
+                            : theme.colors.text,
+                      fontSize: 13.5,
+                      fontWeight: '600',
+                    }}
+                  >
+                    {act.label}
+                  </Text>
+                </Pressable>
+              ))}
+            </View>
+          </>
+        )}
+      </View>
+    </View>
+  );
+});

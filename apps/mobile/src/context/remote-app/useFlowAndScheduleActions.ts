@@ -1,0 +1,349 @@
+import type React from 'react';
+import { useCallback } from 'react';
+import { RemoteProtocolError, type FlowGraphOp, type RemoteRpcClient } from '@tidehand/remote-protocol';
+import type { MobileFlowTemplate } from '../../features/bots/controlAndInsightsStore';
+import {
+  normalizeMobileFlowList,
+  type createFlowController,
+  type MobileFlowInputField,
+  type MobileFlowSummary,
+  type MobileScheduleOccurrence,
+  type MobileScheduleSummary,
+} from '../../features/flows/flowStore';
+import { useFlowStore, useRunStreamStore } from '../../stores/remoteStores';
+import type { HostSummarySnapshot, RunTarget } from './types';
+
+export interface FlowAndScheduleActionDeps {
+  getActiveRpc: () => RemoteRpcClient | null;
+  flowCtrlRef: React.MutableRefObject<ReturnType<typeof createFlowController> | null>;
+  registerRunTarget: (runId: string, target: RunTarget) => void;
+  setFlows: React.Dispatch<React.SetStateAction<MobileFlowSummary[]>>;
+  setSchedules: React.Dispatch<React.SetStateAction<MobileScheduleSummary[]>>;
+  setHostSummary: React.Dispatch<React.SetStateAction<HostSummarySnapshot | null>>;
+}
+
+export function useFlowAndScheduleActions(deps: FlowAndScheduleActionDeps) {
+  const { getActiveRpc, flowCtrlRef, registerRunTarget, setFlows, setSchedules, setHostSummary } = deps;
+
+  const getFlow = useCallback(
+    async (flowId: string) => {
+      if (!flowCtrlRef.current) return null;
+      return flowCtrlRef.current.getFlow(flowId);
+    },
+    [flowCtrlRef],
+  );
+
+  const getFlowDetail = useCallback(
+    async (flowId: string) => {
+      if (!flowCtrlRef.current) return null;
+      return flowCtrlRef.current.getFlowDetail(flowId);
+    },
+    [flowCtrlRef],
+  );
+
+  const getFlowVersion = useCallback(
+    async (flowId: string, version: number): Promise<MobileFlowSummary | null> => {
+      if (!flowCtrlRef.current) return null;
+      return flowCtrlRef.current.getFlowVersion(flowId, version);
+    },
+    [flowCtrlRef],
+  );
+
+  const attachFlowRun = useCallback(
+    async (
+      runId: string,
+      flowId: string,
+      snapshot?: { status?: string; text?: string; stepResults?: Record<string, unknown> },
+    ): Promise<void> => {
+      const rpc = getActiveRpc();
+      if (!rpc || !runId) return;
+      registerRunTarget(runId, { kind: 'flow', flowId });
+      useRunStreamStore.getState().updateActiveRuns((prev) => ({
+        ...prev,
+        [runId]: prev[runId] ?? {
+          runId,
+          status: snapshot?.status ?? 'running',
+          text: snapshot?.text ?? '',
+          reasoningText: '',
+          steps: [],
+          ...(snapshot?.stepResults ? { stepResults: snapshot.stepResults as never } : {}),
+          lastSeq: 0,
+        },
+      }));
+      await rpc.subscribe([`run:${runId}`]).catch(() => {});
+    },
+    [getActiveRpc, registerRunTarget],
+  );
+
+  const startFlow = useCallback(
+    async (
+      flowId: string,
+      input: Record<string, unknown> = {},
+      fields?: readonly MobileFlowInputField[],
+      options?: { fromStepId?: string; onlyStepId?: string },
+    ): Promise<string | undefined> => {
+      if (!flowCtrlRef.current) return undefined;
+      const res = await flowCtrlRef.current.startFlow({
+        flowId,
+        input,
+        fields,
+        fromStepId: options?.fromStepId,
+        onlyStepId: options?.onlyStepId,
+      });
+      if (res.runId) {
+        registerRunTarget(res.runId, { kind: 'flow', flowId });
+        useRunStreamStore.getState().updateActiveRuns((prev) => ({
+          ...prev,
+          [res.runId]: prev[res.runId] ?? {
+            runId: res.runId,
+            status: 'running',
+            text: '',
+            reasoningText: '',
+            steps: [],
+            lastSeq: 0,
+          },
+        }));
+      }
+      const rpc = getActiveRpc();
+      if (rpc) {
+        const sum = await rpc.invoke<HostSummarySnapshot>('remote.hostSummary', {}).catch(() => null);
+        if (sum) setHostSummary(sum);
+      }
+      return res.runId;
+    },
+    [flowCtrlRef, getActiveRpc, registerRunTarget, setHostSummary],
+  );
+
+  const rerunFlow = useCallback(
+    async (
+      runId: string,
+      flowId: string,
+      options?: { fromStepId?: string; onlyStepId?: string },
+    ): Promise<string | undefined> => {
+      if (!flowCtrlRef.current) return undefined;
+      const res = await flowCtrlRef.current.rerun(runId, options);
+      if (res?.runId) {
+        registerRunTarget(res.runId, { kind: 'flow', flowId });
+        useRunStreamStore.getState().updateActiveRuns((prev) => ({
+          ...prev,
+          [res.runId]: prev[res.runId] ?? {
+            runId: res.runId,
+            status: 'running',
+            text: '',
+            reasoningText: '',
+            steps: [],
+            lastSeq: 0,
+          },
+        }));
+      }
+      return res?.runId;
+    },
+    [flowCtrlRef, registerRunTarget],
+  );
+
+  const setFlowPaused = useCallback(
+    async (flowId: string, expectedVersion: number, paused: boolean): Promise<MobileFlowSummary | undefined> => {
+      if (!flowCtrlRef.current) throw new RemoteProtocolError('HOST_OFFLINE');
+      const updated = await flowCtrlRef.current.setPaused(flowId, expectedVersion, paused);
+      const overview = await flowCtrlRef.current.listOverview().catch(() => null);
+      if (overview) setFlows(overview.flows);
+      return updated ?? undefined;
+    },
+    [flowCtrlRef, setFlows],
+  );
+
+  const applyFlowOps = useCallback(
+    async (
+      flowId: string,
+      expectedVersion: number,
+      ops: readonly FlowGraphOp[],
+    ): Promise<MobileFlowSummary | undefined> => {
+      if (!flowCtrlRef.current) throw new RemoteProtocolError('HOST_OFFLINE');
+      const updated = await flowCtrlRef.current.applyOps(flowId, expectedVersion, ops);
+      const overview = await flowCtrlRef.current.listOverview().catch(() => null);
+      if (overview) setFlows(overview.flows);
+      return updated ?? undefined;
+    },
+    [flowCtrlRef, setFlows],
+  );
+
+  const exportFlowFile = useCallback(
+    async (flowId: string) => {
+      if (!flowCtrlRef.current) throw new RemoteProtocolError('HOST_OFFLINE');
+      return flowCtrlRef.current.exportFile(flowId);
+    },
+    [flowCtrlRef],
+  );
+
+  const importFlowFile = useCallback(
+    async (payload: Record<string, unknown>, name?: string) => {
+      if (!flowCtrlRef.current) throw new RemoteProtocolError('HOST_OFFLINE');
+      const res = await flowCtrlRef.current.importFile(payload, name);
+      const overview = await flowCtrlRef.current.listOverview().catch(() => null);
+      if (overview) setFlows(overview.flows);
+      return res;
+    },
+    [flowCtrlRef, setFlows],
+  );
+
+  const toggleSchedule = useCallback(
+    async (rule: MobileScheduleSummary) => {
+      if (!flowCtrlRef.current) return;
+      await flowCtrlRef.current.setScheduleEnabled(rule.id, !rule.enabled, rule.version);
+      const overview = await flowCtrlRef.current.listOverview();
+      setSchedules(overview.schedules);
+    },
+    [flowCtrlRef, setSchedules],
+  );
+
+  const triggerScheduleNow = useCallback(
+    async (
+      scheduleId: string,
+      expectedVersion?: number,
+    ): Promise<{ runId?: string; sessionId?: string } | undefined> => {
+      if (!flowCtrlRef.current) return undefined;
+      const resolvedVersion =
+        typeof expectedVersion === 'number'
+          ? expectedVersion
+          : useFlowStore.getState().schedules.find((item) => item.id === scheduleId)?.version;
+      const res = await flowCtrlRef.current.runScheduleNow(scheduleId, resolvedVersion);
+      if (!res) return undefined;
+      const runId = res.runId ?? res.id;
+      const sessionId = res.sessionId ?? res.request?.target?.sessionId ?? res.request?.sessionId;
+      return { runId, sessionId };
+    },
+    [flowCtrlRef],
+  );
+
+  const runScheduleNow = useCallback(
+    async (scheduleId: string, expectedVersion?: number): Promise<string | undefined> => {
+      const res = await triggerScheduleNow(scheduleId, expectedVersion);
+      return res?.runId;
+    },
+    [triggerScheduleNow],
+  );
+
+  const listScheduleOccurrences = useCallback(
+    async (scheduleId: string, limit?: number): Promise<MobileScheduleOccurrence[]> => {
+      if (!flowCtrlRef.current) return [];
+      return flowCtrlRef.current.listScheduleOccurrences(scheduleId, limit);
+    },
+    [flowCtrlRef],
+  );
+
+  const listFlowTemplates = useCallback(async (): Promise<MobileFlowTemplate[]> => {
+    const rpc = getActiveRpc();
+    if (!rpc) return [];
+    const rows = await rpc.invoke<MobileFlowTemplate[]>('flows.templates', {}).catch(() => []);
+    return Array.isArray(rows) ? rows : [];
+  }, [getActiveRpc]);
+
+  const saveFlow = useCallback(
+    async (input: Record<string, unknown>): Promise<MobileFlowSummary | undefined> => {
+      const rpc = getActiveRpc();
+      if (!rpc) throw new RemoteProtocolError('HOST_OFFLINE');
+      const saved = await rpc.invoke<MobileFlowSummary>('remote.flowSave', input);
+      const overview = await flowCtrlRef.current?.listOverview().catch(() => null);
+      if (overview) {
+        setFlows(overview.flows);
+        setSchedules(overview.schedules);
+      }
+      return saved ? (normalizeMobileFlowList([saved])[0] ?? saved) : undefined;
+    },
+    [flowCtrlRef, getActiveRpc, setFlows, setSchedules],
+  );
+
+  const archiveFlow = useCallback(
+    async (flowId: string, expectedVersion: number) => {
+      const rpc = getActiveRpc();
+      if (!rpc) throw new RemoteProtocolError('HOST_OFFLINE');
+      await rpc.invoke('remote.flowArchive', { flowId, expectedVersion });
+      const overview = await flowCtrlRef.current?.listOverview().catch(() => null);
+      if (overview) setFlows(overview.flows);
+    },
+    [flowCtrlRef, getActiveRpc, setFlows],
+  );
+
+  const restoreFlow = useCallback(
+    async (flowId: string, expectedVersion: number) => {
+      const rpc = getActiveRpc();
+      if (!rpc) throw new RemoteProtocolError('HOST_OFFLINE');
+      await rpc.invoke('remote.flowRestore', { flowId, expectedVersion });
+      const overview = await flowCtrlRef.current?.listOverview().catch(() => null);
+      if (overview) setFlows(overview.flows);
+    },
+    [flowCtrlRef, getActiveRpc, setFlows],
+  );
+
+  const deleteFlow = useCallback(
+    async (flowId: string, expectedVersion: number) => {
+      const rpc = getActiveRpc();
+      if (!rpc) throw new RemoteProtocolError('HOST_OFFLINE');
+      await rpc.invoke('remote.flowDelete', { flowId, expectedVersion });
+      const overview = await flowCtrlRef.current?.listOverview().catch(() => null);
+      if (overview) setFlows(overview.flows);
+    },
+    [flowCtrlRef, getActiveRpc, setFlows],
+  );
+
+  const previewSchedule = useCallback(
+    async (timing: Record<string, unknown>): Promise<{ nextAt?: number; next: number[] }> => {
+      const rpc = getActiveRpc();
+      if (!rpc) return { next: [] };
+      const res = await rpc.invoke<{ nextAt?: number; next?: number[] }>('schedules.preview', timing);
+      return {
+        nextAt: res?.nextAt,
+        next: Array.isArray(res?.next) ? res.next : [],
+      };
+    },
+    [getActiveRpc],
+  );
+
+  const saveSchedule = useCallback(
+    async (input: Record<string, unknown>): Promise<MobileScheduleSummary | undefined> => {
+      const rpc = getActiveRpc();
+      if (!rpc) throw new RemoteProtocolError('HOST_OFFLINE');
+      const saved = await rpc.invoke<MobileScheduleSummary>('remote.scheduleSave', input);
+      const overview = await flowCtrlRef.current?.listOverview().catch(() => null);
+      if (overview) setSchedules(overview.schedules);
+      return saved;
+    },
+    [flowCtrlRef, getActiveRpc, setSchedules],
+  );
+
+  const deleteSchedule = useCallback(
+    async (id: string, expectedVersion: number) => {
+      const rpc = getActiveRpc();
+      if (!rpc) throw new RemoteProtocolError('HOST_OFFLINE');
+      await rpc.invoke('remote.scheduleDelete', { id, expectedVersion });
+      const overview = await flowCtrlRef.current?.listOverview().catch(() => null);
+      if (overview) setSchedules(overview.schedules);
+    },
+    [flowCtrlRef, getActiveRpc, setSchedules],
+  );
+
+  return {
+    getFlow,
+    getFlowDetail,
+    getFlowVersion,
+    attachFlowRun,
+    startFlow,
+    rerunFlow,
+    setFlowPaused,
+    applyFlowOps,
+    exportFlowFile,
+    importFlowFile,
+    toggleSchedule,
+    triggerScheduleNow,
+    runScheduleNow,
+    listScheduleOccurrences,
+    listFlowTemplates,
+    saveFlow,
+    archiveFlow,
+    restoreFlow,
+    deleteFlow,
+    previewSchedule,
+    saveSchedule,
+    deleteSchedule,
+  };
+}
