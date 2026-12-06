@@ -1,0 +1,218 @@
+import { For, Match, Show, Switch } from 'solid-js';
+import { BotEditor } from '../features/bots/BotEditor';
+import { BotForm } from '../features/bots/BotForm';
+import type { Bot } from '../features/bots/live-types';
+import { FlowEditor } from '../features/flows/FlowEditor';
+import { FlowForm } from '../features/flows/Flows';
+import type { Flow, FlowGroup } from '../features/flows/live-types';
+import { GroupCreateForm } from '../features/groups/GroupCreateModal';
+import { GroupManageForm } from '../features/groups/GroupManageModal';
+import type { BotGroup, GroupChat } from '../features/groups/live-types';
+import { WorkspaceLaunchpad } from '../features/onboarding/WorkspaceLaunchpad';
+import { ScheduleEditor } from '../features/operations/ScheduleEditor';
+import { ScheduleForm } from '../features/operations/Schedules';
+import { ConnectRemoteHostModal } from '../features/remote/ConnectRemoteHostModal';
+import type { RemoteClientsPublicState } from '../features/remote/remote-clients-types';
+import { usePreferences } from '../i18n/preferences';
+import { Modal } from '../ui/components';
+import { Icon } from '../ui/icons';
+import { go } from './navigation';
+import { SearchDialog } from './SearchDialog';
+
+export type AppNewItemDialog = 'newGuided' | 'newBot' | 'newGroupChat' | 'newGroup' | 'newFlow' | 'newSchedule';
+export type AppDialogKind = 'search' | AppNewItemDialog | 'new';
+
+export interface AppConnectModalState {
+  open: boolean;
+  initialUri?: string;
+  defaultStartup?: boolean;
+}
+
+export interface AppDialogsProps {
+  desktop: boolean;
+  examples: boolean;
+  page: string;
+  canManage: boolean;
+  remoteActive: boolean;
+  connectModal: AppConnectModalState;
+  onCloseConnectModal: () => void;
+  onPairedRemoteHost: (hostId: string) => void;
+  remoteClientsState: RemoteClientsPublicState | undefined;
+  dialog: AppDialogKind | undefined;
+  fromPicker: boolean;
+  onSetDialog: (dialog: AppDialogKind | undefined) => void;
+  onCloseDialog: () => void;
+  navigationBots: Array<{ id: string; name: string; title: string }>;
+  navigationFlows: Array<{ id: string; name: string; goal: string }>;
+  activeGroupChats: GroupChat[];
+  liveBots: Bot[];
+  liveBotGroups: BotGroup[];
+  liveGroupChats: GroupChat[];
+  liveFlows: Flow[];
+  renamingGroup: BotGroup | undefined;
+  onCloseRenamingGroup: () => void;
+  creatingFlowGroup: boolean;
+  onCloseCreatingFlowGroup: () => void;
+  renamingFlowGroup: FlowGroup | undefined;
+  onCloseRenamingFlowGroup: () => void;
+}
+
+export function AppDialogs(props: AppDialogsProps) {
+  const { t } = usePreferences();
+  const newItem = () => {
+    const current = props.dialog;
+    return current && current !== 'search' ? current : undefined;
+  };
+
+  return (
+    <>
+      <Show when={props.connectModal.open}>
+        <ConnectRemoteHostModal
+          desktop={props.desktop}
+          initialUri={props.connectModal.initialUri}
+          defaultStartupTarget={props.connectModal.defaultStartup}
+          discoveredLanHosts={props.remoteClientsState?.discoveredLanHosts ?? []}
+          pendingPairing={props.remoteClientsState?.pendingPairing}
+          onPaired={props.onPairedRemoteHost}
+          onClose={props.onCloseConnectModal}
+        />
+      </Show>
+
+      <Show when={props.dialog === 'search'}>
+        <SearchDialog
+          bots={props.navigationBots}
+          flows={props.navigationFlows}
+          groupChats={props.activeGroupChats}
+          currentPage={props.page}
+          canManage={props.canManage}
+          onNew={(kind) => props.onSetDialog(kind)}
+          onOpenGuidedCreate={() => props.onSetDialog('newGuided')}
+          onClose={props.onCloseDialog}
+        />
+      </Show>
+
+      <Show when={props.renamingGroup}>
+        {(grp) => (
+          <Modal title={t('desktop.nav.renameGroup')} onClose={props.onCloseRenamingGroup}>
+            <GroupManageForm
+              existing={grp()}
+              onCancel={props.onCloseRenamingGroup}
+              onDone={props.onCloseRenamingGroup}
+            />
+          </Modal>
+        )}
+      </Show>
+
+      <Show when={props.creatingFlowGroup}>
+        <Modal title={t('desktop.nav.newFlowGroup')} onClose={props.onCloseCreatingFlowGroup}>
+          <GroupManageForm
+            entityKind="flow"
+            flows={props.liveFlows}
+            onCancel={props.onCloseCreatingFlowGroup}
+            onDone={props.onCloseCreatingFlowGroup}
+          />
+        </Modal>
+      </Show>
+
+      <Show when={props.renamingFlowGroup}>
+        {(grp) => (
+          <Modal title={t('desktop.nav.renameFlowGroup')} onClose={props.onCloseRenamingFlowGroup}>
+            <GroupManageForm
+              entityKind="flow"
+              existing={grp()}
+              onCancel={props.onCloseRenamingFlowGroup}
+              onDone={props.onCloseRenamingFlowGroup}
+            />
+          </Modal>
+        )}
+      </Show>
+
+      <Show when={newItem()}>
+        {(item) => (
+          <Modal title={t(`desktop.base.${item()}`)} onClose={props.onCloseDialog}>
+            <Show when={props.fromPicker && props.dialog !== 'new'}>
+              <button type="button" class="breadcrumb" onClick={() => props.onSetDialog('new')}>
+                <Icon name="back" />
+                {t('desktop.base.back')}
+              </button>
+            </Show>
+            <Switch>
+              <Match when={props.dialog === 'new'}>
+                <div class="entry-list dialog-list">
+                  <For
+                    each={
+                      [
+                        { key: 'newGuided', icon: 'sparkles' },
+                        { key: 'newBot', icon: 'chat' },
+                        { key: 'newGroupChat', icon: 'user' },
+                        { key: 'newGroup', icon: 'folder' },
+                        { key: 'newFlow', icon: 'checklist' },
+                        { key: 'newSchedule', icon: 'calendar' },
+                      ] as const
+                    }
+                  >
+                    {(entry) => (
+                      <button type="button" class="entry" onClick={() => props.onSetDialog(entry.key)}>
+                        <Icon name={entry.icon} />
+                        <strong>{t(`desktop.base.${entry.key}`)}</strong>
+                        <Icon name="next" />
+                      </button>
+                    )}
+                  </For>
+                </div>
+              </Match>
+              <Match when={props.dialog === 'newGuided'}>
+                <WorkspaceLaunchpad
+                  desktop={props.desktop}
+                  remoteActive={props.remoteActive}
+                  modalMode
+                  onNewManualBot={() => props.onSetDialog('newBot')}
+                  onNewManualFlow={() => props.onSetDialog('newFlow')}
+                  onDone={props.onCloseDialog}
+                />
+              </Match>
+              <Match when={props.dialog === 'newBot'}>
+                <Show when={props.desktop} fallback={<BotForm />}>
+                  <BotEditor onSave={(saved) => go(`bots/${saved.id}`)} />
+                </Show>
+              </Match>
+              <Match when={props.dialog === 'newGroupChat'}>
+                <GroupCreateForm
+                  bots={props.liveBots}
+                  botGroups={props.liveBotGroups}
+                  onCancel={props.onCloseDialog}
+                  onCreated={(gc) => {
+                    props.onCloseDialog();
+                    go(`groups/${gc.id}`);
+                  }}
+                />
+              </Match>
+              <Match when={props.dialog === 'newGroup'}>
+                <GroupManageForm
+                  bots={props.liveBots}
+                  groupChats={props.liveGroupChats}
+                  onCancel={props.onCloseDialog}
+                  onDone={props.onCloseDialog}
+                />
+              </Match>
+              <Match when={props.dialog === 'newFlow'}>
+                <Show when={props.desktop} fallback={<FlowForm />}>
+                  <FlowEditor onSave={(saved) => go(`flows/${saved.id}`)} />
+                </Show>
+              </Match>
+              <Match when={props.dialog === 'newSchedule'}>
+                <Show when={props.desktop} fallback={<ScheduleForm examples={props.examples} />}>
+                  <ScheduleEditor
+                    bots={props.liveBots}
+                    flows={props.liveFlows}
+                    onSave={(saved) => go(`schedules/${saved.id}`)}
+                  />
+                </Show>
+              </Match>
+            </Switch>
+          </Modal>
+        )}
+      </Show>
+    </>
+  );
+}
