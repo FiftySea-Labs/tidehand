@@ -42,8 +42,9 @@ import {
   type RemoteAclStore,
 } from '../remote/acl';
 import { queryFlowHistory } from '../storage/indexed-queries';
-import { assembleFlowSystemContext } from '../capabilities/context-assembler';
 import { evaluateRunCapabilities, type RunCapabilityProbes } from '../capabilities/evaluate-run';
+import { assembleFlowSystemContext } from '../context/assemblers';
+import { renderSystemSegments } from '../context/segments';
 import { consumeRunDeliverableAttachments } from './attach-file-tool';
 import { consumeRunGuardrailNotices } from './run-guardrails';
 import { allocateFlowRunOutputDir, cleanupFlowRunOutputDir, collectFallbackFlowRunOutputs } from './flow-run-sandbox';
@@ -2122,10 +2123,11 @@ export function createFlows(
       messages: [
         {
           role: 'system',
-          content: assembledFlowSystem.allBlocks.join('\n'),
+          content: renderSystemSegments(assembledFlowSystem.segments),
         },
         { role: 'user', content: userContent, ...(userParts ? { parts: userParts } : {}) },
       ],
+      systemSegments: assembledFlowSystem.segments,
       selection: run.request.modelOverride ?? flow.selection,
       sessionMode: 'new_ephemeral',
       contextFingerprint: digest({

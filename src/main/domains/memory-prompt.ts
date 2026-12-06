@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import type { Store } from '../../shared/host';
-import { estimateTokens } from './context';
+import { estimateTokens } from '../context/tokens';
 import {
   effectiveStatus,
   effectiveTier,

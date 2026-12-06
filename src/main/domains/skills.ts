@@ -26,6 +26,7 @@ import {
   type Run,
   type Store,
 } from '../../shared/host';
+import { appendSystemBlocks, promptBlock, syncPrimarySystemMessage } from '../context/segments';
 import { resolveRuntimeFetch } from '../platform/runtime-fetch';
 import { readBoundedFile, within } from '../platform/safe-fs';
 import { isOwnerPolicy, resolveRunPrincipalId, type RemoteAclStore } from '../remote/acl';
@@ -1501,7 +1502,9 @@ export function createSkills(store: Store, flows: Flows, options?: CreateSkillsO
     const active: Array<{ id: string; version: number; digest: string; mode: 'inline' | 'catalog' }> = [];
     const diagnostics: Data[] = [];
 
-    // Tier 3: Explicitly required pinned skills (e.g. deterministic Flow definitions) are inlined directly.
+    const requiredSkillBlocks: Array<ReturnType<typeof promptBlock>> = [];
+    // Tier 2 (Context): Explicitly required pinned skills (e.g. deterministic Flow definitions)
+    // are placed directly into `systemSegments.context` ahead of volatile blocks.
     let requiredBudget = MAX_REQUIRED_SKILL_CHARS;
     for (const pin of requiredPins) {
       const skill = get(pin.skillId);
@@ -1524,14 +1527,19 @@ export function createSkills(store: Store, flows: Flows, options?: CreateSkillsO
         digest: snapshot.skill.contentDigest,
         mode: 'inline',
       });
-      prepared.messages.splice(1, 0, {
-        role: 'system',
-        content:
-          'Selected local Skill: ' +
-          skill.name +
-          '\nIts instructions can guide this request. Tool access requires current authorization.\n' +
-          snapshot.content,
-      });
+      const requiredContent =
+        'Selected local Skill: ' +
+        skill.name +
+        '\nIts instructions can guide this request. Tool access requires current authorization.\n' +
+        snapshot.content;
+      if (prepared.systemSegments) {
+        requiredSkillBlocks.push(promptBlock(`skill:required:${skill.id}`, 'skill_required', requiredContent));
+      } else {
+        prepared.messages.splice(1, 0, {
+          role: 'system',
+          content: requiredContent,
+        });
+      }
     }
 
     // Tier 1: Built-in System Skills (`[system]`), workspace skills (`[workspace]`),
@@ -1609,39 +1617,28 @@ export function createSkills(store: Store, flows: Flows, options?: CreateSkillsO
         mode: 'catalog',
       });
     }
+    const skillContextBlocks = [...requiredSkillBlocks];
     if (catalogLines.length > 0) {
       const catalogBlock =
         'Available local Skills (enabled by default; call read_skill({ skillId }) when a task matches to load full instructions, and read_skill_file({ skillId, path }) for companion files; use tool_call if deferred):\n' +
         catalogLines.join('\n');
-      const primarySystem = prepared.messages[0];
-      if (primarySystem && primarySystem.role === 'system' && typeof primarySystem.content === 'string') {
-        // Insert strictly BEFORE the Tier-3 volatile tail so KV prefix caching stays intact
-        // across turns and Flow runs without adding a second system message.
-        const volatileMarkers = [
-          '\nExecutor state:',
-          '\nFlow runtime state:',
-          '\nIsolated run output directory:',
-          '\nCurrent host local time:',
-          '\nHost clock at run start:',
-          '\n<turn-context>',
-        ];
-        let insertAt = -1;
-        for (const marker of volatileMarkers) {
-          const idx = primarySystem.content.indexOf(marker);
-          if (idx !== -1 && (insertAt === -1 || idx < insertAt)) {
-            insertAt = idx;
-          }
-        }
-        primarySystem.content =
-          insertAt !== -1
-            ? `${primarySystem.content.slice(0, insertAt)}\n${catalogBlock}${primarySystem.content.slice(insertAt)}`
-            : `${primarySystem.content}\n${catalogBlock}`;
+      if (prepared.systemSegments) {
+        skillContextBlocks.push(promptBlock('skill:catalog', 'skill_catalog', catalogBlock));
       } else {
-        prepared.messages.splice(1, 0, {
-          role: 'system',
-          content: catalogBlock,
-        });
+        const primarySystem = prepared.messages[0];
+        if (primarySystem && primarySystem.role === 'system' && typeof primarySystem.content === 'string') {
+          primarySystem.content = `${primarySystem.content}\n${catalogBlock}`;
+        } else {
+          prepared.messages.splice(1, 0, {
+            role: 'system',
+            content: catalogBlock,
+          });
+        }
       }
+    }
+    if (prepared.systemSegments && skillContextBlocks.length > 0) {
+      prepared.systemSegments = appendSystemBlocks(prepared.systemSegments, 'context', skillContextBlocks);
+      syncPrimarySystemMessage(prepared);
     }
 
     const skillBindingDigest = computeSkillBindingDigest(executor, prepared);

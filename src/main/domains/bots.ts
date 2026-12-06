@@ -81,14 +81,17 @@ import {
   type ConversationRuntimeSummary,
   type StructuredContextRef,
 } from '@tidehand/composer-kit';
-import { assembleBotSystemContext, formatCapabilityTurnDelta } from '../capabilities/context-assembler';
 import { evaluateRunCapabilities, type RunCapabilityProbes } from '../capabilities/evaluate-run';
+import { assembleBotSystemContext, formatCapabilityTurnDelta } from '../context/assemblers';
+import { toPromptMemories, type MemorySnapshot } from '../context/memory-helpers';
+import { appendSystemBlocks, promptBlock, renderSystemSegments } from '../context/segments';
+import { prependTurnContext, renderTurnContextBlock, type TurnContextSection } from '../context/turn-context';
 import { BOT_SCHEDULE_RICH_OUTPUT_PROMPT } from './rich-output-prompt';
 import { formatWorkspaceRosterPrompt } from './object-calls';
 import type { ProactiveFeedbackUiBlock } from '@tidehand/remote-protocol';
 import { consumeRunDeliverableAttachments } from './attach-file-tool';
 import { recordGuardBaseline } from './flow-guard';
-import { localDateString, type Memory } from './memory-model';
+import { localDateString } from './memory-model';
 import {
   computeMemoryTurnDelta,
   fitMemoriesToWindow,
@@ -217,44 +220,6 @@ export type Message = Item & {
 };
 
 type ConversationRequest = Item & { fingerprint: string; sessionId: string; messageId: string; runId: string };
-type MemorySnapshotItem = {
-  id: string;
-  version?: number;
-  botId?: string;
-  text: string;
-  tier?: 'essential' | 'searchable';
-  enabled?: boolean;
-  status?: 'active' | 'paused' | 'retired';
-  pinned?: boolean;
-  until?: string;
-  createdAt?: number;
-  updatedAt?: number;
-};
-
-type MemorySnapshot = {
-  epoch: number;
-  items: MemorySnapshotItem[];
-  essentialItems?: MemorySnapshotItem[];
-  searchableCount?: number;
-};
-
-function toPromptMemories(botId: string, items: readonly MemorySnapshotItem[], fallbackNow: number): Memory[] {
-  return items.map((item) => ({
-    id: item.id,
-    version: item.version ?? 1,
-    botId: item.botId ?? botId,
-    text: item.text,
-    tier: item.tier === 'searchable' ? 'searchable' : 'essential',
-    enabled: item.enabled ?? true,
-    status: item.status ?? 'active',
-    ...(item.pinned ? { pinned: true } : {}),
-    ...(item.until ? { until: item.until } : {}),
-    sourceRefs: [],
-    createdAt: item.createdAt ?? item.updatedAt ?? fallbackNow,
-    updatedAt: item.updatedAt ?? fallbackNow,
-  }));
-}
-
 function normalizeWorkspacePath(value: unknown): string | undefined {
   if (value === undefined || value === null || value === '') return undefined;
   const raw = text(value, 'workspacePath', 4096);
@@ -2264,9 +2229,9 @@ export function createBots(
       memoryAllowed,
       searchableMemoryCount: searchableCount,
     });
-    const system = [...assembledSystem.allBlocks];
+    let systemSegments = assembledSystem.segments;
 
-    const turnDeltaLines: string[] = [];
+    const turnContextSections: TurnContextSection[] = [];
     if (sessionMode === 'resume_owned' && watermark) {
       const sameCompactionSegment = (watermark.compactionId ?? 'root') === compactionKey;
       if (frozenResult && sameCompactionSegment) {
@@ -2286,29 +2251,32 @@ export function createBots(
           userProfile,
         });
         if (memDelta.lines.length > 0) {
-          turnDeltaLines.push(...memDelta.lines);
+          turnContextSections.push({ kind: 'memory_delta', lines: memDelta.lines });
         }
         // Always refresh `lastUsedAt` on every resumed turn (even with 0 deltas) so active sessions
         // never falsely trigger idle TTL refreeze while KV cache is still warm.
         touchMemorySnapshotDelta(store, frozenResult.snapshot, memDelta.deltaCount, attemptTime);
       }
       if (workspaceRoster.fingerprint !== watermark.rosterFingerprint && workspaceRoster.text) {
-        turnDeltaLines.push(workspaceRoster.text.slice(0, 1000));
+        turnContextSections.push({ kind: 'roster_delta', lines: [workspaceRoster.text.slice(0, 1000)] });
       }
       const capDelta = formatCapabilityTurnDelta(capabilitySnapshot, watermark.capabilityFingerprint);
       if (capDelta) {
-        turnDeltaLines.push(capDelta);
+        turnContextSections.push({ kind: 'capability_delta', lines: [capDelta] });
       }
       const newDelegations = recentDelegations.filter((m) => m.seq > (watermark.lastDelegationSeq ?? 0));
       if (newDelegations.length > 0) {
-        turnDeltaLines.push(
-          'New background task results:',
-          ...newDelegations.map((message) => {
-            const d = message.delegation!;
-            const outcome = d.resultExcerpt || d.error || d.requestSummary;
-            return `- ${d.targetBotName} (${d.status}): ${outcome.slice(0, 600)}`;
-          }),
-        );
+        turnContextSections.push({
+          kind: 'delegations',
+          lines: [
+            'New background task results:',
+            ...newDelegations.map((message) => {
+              const d = message.delegation!;
+              const outcome = d.resultExcerpt || d.error || d.requestSummary;
+              return `- ${d.targetBotName} (${d.status}): ${outcome.slice(0, 600)}`;
+            }),
+          ],
+        });
       }
     }
     const unreadDigests =
@@ -2316,19 +2284,19 @@ export function createBots(
         ? listUnreadScheduleDigests(bot.id)
         : [];
     if (unreadDigests.length > 0) {
-      turnDeltaLines.push(
-        'Recent standalone schedule updates since your last turn:',
-        ...unreadDigests.map((row) => `- [${row.title}] ${row.summary.slice(0, 600)}`),
-      );
+      turnContextSections.push({
+        kind: 'schedule_digests',
+        lines: [
+          'Recent standalone schedule updates since your last turn:',
+          ...unreadDigests.map((row) => `- [${row.title}] ${row.summary.slice(0, 600)}`),
+        ],
+      });
     }
     const mobileClientContext = getEphemeralRunClientContext(run.id);
     if (mobileClientContext) {
-      turnDeltaLines.push(...formatMobileTurnContextLines(mobileClientContext));
+      turnContextSections.push({ kind: 'mobile_context', lines: formatMobileTurnContextLines(mobileClientContext) });
     }
-    if (turnDeltaLines.length > 0) {
-      const deltaBlock = `<turn-context>\n${turnDeltaLines.join('\n').slice(0, 4000)}\n</turn-context>`;
-      current = `${deltaBlock}\n\n${current}`;
-    }
+    current = prependTurnContext(current, renderTurnContextBlock(turnContextSections));
 
     const attachmentIds = run.request.inputRefs ?? ownMessage?.attachments?.map((a) => a.id) ?? [];
     const sessionAttachmentIds: string[] = [...attachmentIds];
@@ -2370,10 +2338,12 @@ export function createBots(
       ? [{ type: 'text', text: current }, ...resolvedAttachments.parts]
       : undefined;
 
-    const fixedTokens = estimateTokens(system.join('\n')) + estimateTokens(current);
+    const fixedTokens = estimateTokens(renderSystemSegments(systemSegments)) + estimateTokens(current);
     const selectedHistory = selectHistoryWithinBudget(prior, compaction, windowTokens, fixedTokens, maxMessages);
     if (selectedHistory.summary) {
-      system.push(selectedHistory.summary);
+      systemSegments = appendSystemBlocks(systemSegments, 'volatile', [
+        promptBlock('bot:compaction_summary', 'compaction_summary', selectedHistory.summary),
+      ]);
     }
 
     const coalescedHistory: Array<{ role: 'user' | 'assistant'; content: string }> = [];
@@ -2400,10 +2370,11 @@ export function createBots(
 
     return {
       messages: [
-        { role: 'system', content: system.join('\n') },
+        { role: 'system', content: renderSystemSegments(systemSegments) },
         ...coalescedHistory,
         { role: 'user', content: current, ...(currentParts ? { parts: currentParts } : {}) },
       ],
+      systemSegments,
       selection: activeSelection,
       sessionMode,
       sessionRef: session.id,

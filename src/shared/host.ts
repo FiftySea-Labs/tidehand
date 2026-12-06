@@ -503,8 +503,44 @@ export type ToolDefinition = {
   inputSchema: Data;
   annotations?: ToolAnnotations;
 };
+export type PromptBlockSource =
+  | 'identity'
+  | 'anchor'
+  | 'capability'
+  | 'memory_guidance'
+  | 'group_rules'
+  | 'plan_mode'
+  | 'workspace'
+  | 'workspace_instructions'
+  | 'runtime_env'
+  | 'runtime_state'
+  | 'roster'
+  | 'handoff'
+  | 'delegations'
+  | 'flow_spec'
+  | 'skill_required'
+  | 'skill_catalog'
+  | 'user_profile'
+  | 'memory'
+  | 'compaction_summary'
+  | 'volatile_output_dir'
+  | 'volatile_clock';
+
+export interface PromptSegmentBlock {
+  readonly id: string;
+  readonly source: PromptBlockSource;
+  readonly content: string;
+}
+
+export interface SystemSegments {
+  readonly stable: readonly PromptSegmentBlock[];
+  readonly context: readonly PromptSegmentBlock[];
+  readonly volatile: readonly PromptSegmentBlock[];
+}
+
 export type PreparedRun = {
   messages: PromptMessage[];
+  systemSegments?: SystemSegments;
   selection?: ModelSelection;
   sessionMode: 'new_owned' | 'resume_owned' | 'new_ephemeral';
   sessionRef?: string;
