@@ -134,13 +134,13 @@ export function MobileGuidedCreateSheet(props: {
               style={[
                 styles.primaryBtn,
                 {
-                  backgroundColor: theme.colors.accent,
+                  backgroundColor: theme.colors.action,
                   opacity: !prompt.trim() || planning ? 0.45 : 1,
                 },
               ]}
             >
-              <Reicon name="sparkles" color="#FFFFFF" size={15} boxSize={18} />
-              <Text style={styles.primaryBtnText}>
+              <Reicon name="sparkles" color={theme.colors.onAction} size={15} boxSize={18} />
+              <Text style={[styles.primaryBtnText, { color: theme.colors.onAction }]}>
                 {planning
                   ? tMobile(props.language, 'mobile.onboarding.planning')
                   : tMobile(props.language, 'mobile.onboarding.generateBtn')}
@@ -246,10 +246,10 @@ export function MobileGuidedCreateSheet(props: {
                 onPress={() => void handleCommit()}
                 style={[
                   styles.primaryBtn,
-                  { flex: 1, backgroundColor: theme.colors.accent, opacity: committing ? 0.5 : 1 },
+                  { flex: 1, backgroundColor: theme.colors.action, opacity: committing ? 0.5 : 1 },
                 ]}
               >
-                <Text style={styles.primaryBtnText}>
+                <Text style={[styles.primaryBtnText, { color: theme.colors.onAction }]}>
                   {committing
                     ? tMobile(props.language, 'mobile.onboarding.creating')
                     : tMobile(props.language, 'mobile.onboarding.createAndOpen')}
@@ -306,7 +306,6 @@ const styles = StyleSheet.create({
     paddingHorizontal: 16,
   },
   primaryBtnText: {
-    color: '#FFFFFF',
     fontSize: 14,
     fontWeight: '600',
   },

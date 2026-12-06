@@ -5,6 +5,7 @@ import * as Haptics from 'expo-haptics';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { parsePairUri, type PairUriPayload } from '@tidehand/remote-protocol';
 import { translateMobile, type MobileLanguage } from '../i18n';
+import { MOBILE_OVERLAY_COLORS } from '../theme/tokens';
 import { useMobileTheme } from '../theme/ThemeProvider';
 import { Reicon } from './Reicon';
 import { useAdaptiveLayout } from './ResponsiveLayout';
@@ -184,7 +185,7 @@ export function PairQrScanner({ language, onScanned, onClose, onSwitchToPaste }:
       >
         <View style={styles.topBar}>
           <Pressable onPress={onClose} hitSlop={10} style={styles.cameraCloseBtn}>
-            <Reicon name="back" color="#FFFFFF" size={18} />
+            <Reicon name="back" color={MOBILE_OVERLAY_COLORS.onCameraOverlay} size={18} />
           </Pressable>
         </View>
 
@@ -236,7 +237,7 @@ const styles = StyleSheet.create({
   },
   cameraRoot: {
     flex: 1,
-    backgroundColor: '#000000',
+    backgroundColor: MOBILE_OVERLAY_COLORS.cameraBackdrop,
   },
   overlay: {
     flex: 1,
@@ -259,7 +260,7 @@ const styles = StyleSheet.create({
     width: 42,
     height: 42,
     borderRadius: 21,
-    backgroundColor: 'rgba(24, 24, 24, 0.56)',
+    backgroundColor: MOBILE_OVERLAY_COLORS.cameraOverlaySurface,
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -273,7 +274,7 @@ const styles = StyleSheet.create({
     borderRadius: 28,
     borderCurve: 'continuous',
     borderWidth: 2,
-    borderColor: 'rgba(255, 255, 255, 0.88)',
+    borderColor: MOBILE_OVERLAY_COLORS.cameraFrameBorder,
     backgroundColor: 'transparent',
   },
   bottomGuide: {
@@ -282,11 +283,11 @@ const styles = StyleSheet.create({
     paddingHorizontal: 12,
   },
   guideText: {
-    color: '#FFFFFF',
+    color: MOBILE_OVERLAY_COLORS.onCameraOverlay,
     fontSize: 14,
     lineHeight: 20,
     textAlign: 'center',
-    backgroundColor: 'rgba(24, 24, 24, 0.62)',
+    backgroundColor: MOBILE_OVERLAY_COLORS.cameraOverlayStrong,
     paddingHorizontal: 16,
     paddingVertical: 10,
     borderRadius: 16,
@@ -296,10 +297,10 @@ const styles = StyleSheet.create({
     paddingHorizontal: 18,
     paddingVertical: 10,
     borderRadius: 999,
-    backgroundColor: 'rgba(255, 255, 255, 0.18)',
+    backgroundColor: MOBILE_OVERLAY_COLORS.cameraControlBg,
   },
   pasteFallbackText: {
-    color: '#FFFFFF',
+    color: MOBILE_OVERLAY_COLORS.onCameraOverlay,
     fontSize: 13.5,
     fontWeight: '600',
   },

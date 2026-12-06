@@ -14,6 +14,7 @@ import {
 import { currentMobileLanguage, tMobile } from '../i18n';
 import { enterModalKeyScope } from '../features/keyboard/keyCommands';
 import { useKeyCommand } from '../features/keyboard/useKeyCommand';
+import { MOBILE_OVERLAY_COLORS } from '../theme/tokens';
 import { useMobileTheme } from '../theme/ThemeProvider';
 import { Reicon, type ReiconName } from './Reicon';
 
@@ -208,7 +209,7 @@ const styles = StyleSheet.create({
   },
   backdrop: {
     ...StyleSheet.absoluteFillObject,
-    backgroundColor: 'rgba(0, 0, 0, 0.14)',
+    backgroundColor: MOBILE_OVERLAY_COLORS.scrimSubtle,
   },
   popover: {
     position: 'absolute',
@@ -217,7 +218,7 @@ const styles = StyleSheet.create({
     borderCurve: 'continuous',
     borderWidth: StyleSheet.hairlineWidth,
     overflow: 'hidden',
-    shadowColor: '#000',
+    shadowColor: MOBILE_OVERLAY_COLORS.shadow,
     shadowOpacity: 0.14,
     shadowRadius: 16,
     shadowOffset: { width: 0, height: 6 },

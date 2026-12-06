@@ -114,18 +114,6 @@ export const flowDetailStyles = StyleSheet.create({
     padding: 18,
     alignItems: 'center',
   },
-  backdrop: {
-    flex: 1,
-    backgroundColor: 'rgba(0, 0, 0, 0.36)',
-    justifyContent: 'flex-end',
-    padding: 16,
-  },
-  sheet: {
-    borderRadius: 22,
-    borderCurve: 'continuous',
-    borderWidth: StyleSheet.hairlineWidth,
-    overflow: 'hidden',
-  },
   sheetHead: {
     flexDirection: 'row',
     alignItems: 'center',

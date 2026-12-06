@@ -53,11 +53,7 @@ export const LiquidGlassSurface = React.memo(function LiquidGlassSurface({
   elevated = true,
 }: LiquidGlassSurfaceProps) {
   const { theme } = useMobileTheme();
-  const isDark = theme.scheme === 'dark';
-
-  const fallbackBg = isDark ? 'rgba(28, 27, 26, 0.88)' : 'rgba(255, 255, 255, 0.88)';
-  const subtleRim = isDark ? 'rgba(255, 255, 255, 0.14)' : 'rgba(255, 255, 255, 0.72)';
-  const outerHairline = isDark ? 'rgba(255, 255, 255, 0.08)' : 'rgba(24, 24, 24, 0.07)';
+  const { fallbackBg, subtleRim, outerHairline } = theme.glass;
 
   return (
     <View

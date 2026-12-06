@@ -1494,7 +1494,7 @@ export default function BotChatScreen() {
             <LiquidGlassSurface
               cornerRadius={22}
               glassStyle="regular"
-              tintColor={theme.scheme === 'dark' ? 'rgba(28, 27, 26, 0.72)' : 'rgba(255, 255, 255, 0.74)'}
+              tintColor={theme.glass.tint}
               contentStyle={styles.circleGlassBtn}
             >
               <Reicon name={shell.geometry.showRail ? 'sidebar' : 'back'} color={theme.colors.text} size={18} />
@@ -1506,7 +1506,7 @@ export default function BotChatScreen() {
               <LiquidGlassSurface
                 cornerRadius={999}
                 glassStyle="regular"
-                tintColor={theme.scheme === 'dark' ? 'rgba(28, 27, 26, 0.78)' : 'rgba(255, 255, 255, 0.82)'}
+                tintColor={theme.glass.tintStrong}
                 contentStyle={styles.titlePillContent}
               >
                 {(() => {
@@ -1565,7 +1565,7 @@ export default function BotChatScreen() {
               <LiquidGlassSurface
                 cornerRadius={20}
                 glassStyle="regular"
-                tintColor={theme.scheme === 'dark' ? 'rgba(28, 27, 26, 0.72)' : 'rgba(255, 255, 255, 0.74)'}
+                tintColor={theme.glass.tint}
                 contentStyle={styles.circleGlassBtn}
               >
                 <Reicon name="moreHorizontal" color={theme.colors.text} size={18} />

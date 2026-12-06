@@ -21,6 +21,7 @@ import {
   updateTrackedFullHeight,
 } from '../features/ui/keyboardGeometry';
 import { MOBILE_EASE_OUT, MOBILE_MOTION, MOBILE_SPRING_SHEET } from '../theme/motion';
+import { MOBILE_OVERLAY_COLORS } from '../theme/tokens';
 import { useMobileTheme } from '../theme/ThemeProvider';
 import { SafeModal } from './SafeModal';
 
@@ -253,7 +254,7 @@ const styles = StyleSheet.create({
   },
   backdrop: {
     ...StyleSheet.absoluteFillObject,
-    backgroundColor: 'rgba(0,0,0,0.34)',
+    backgroundColor: MOBILE_OVERLAY_COLORS.scrimSheet,
   },
   sheetHost: {
     flex: 1,

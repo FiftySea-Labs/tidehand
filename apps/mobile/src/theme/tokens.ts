@@ -70,6 +70,92 @@ export interface MobileConversationTokens {
   dangerBorderSoft: string;
 }
 
+export interface MobileGlassTokens {
+  fallbackBg: string;
+  subtleRim: string;
+  outerHairline: string;
+  tint: string;
+  tintStrong: string;
+  activePillBg: string;
+  tabBorder: string;
+  badgeCutout: string;
+}
+
+export interface MobileSyntaxTokens {
+  keyword: string;
+  string: string;
+  comment: string;
+  number: string;
+  type: string;
+}
+
+/**
+ * Scheme-invariant brand mark constants exported from the authoritative theme token module.
+ */
+export const MOBILE_BRAND_COLORS = {
+  coral: '#E35A42',
+} as const;
+
+/**
+ * Scheme-invariant overlay, shadow, document canvas, and camera viewfinder colors
+ * exported from the authoritative theme token module so static `StyleSheet.create` definitions
+ * never embed raw hex/rgba literals.
+ */
+export const MOBILE_OVERLAY_COLORS = {
+  scrim: 'rgba(0, 0, 0, 0.36)',
+  scrimSheet: 'rgba(0, 0, 0, 0.34)',
+  scrimLight: 'rgba(0, 0, 0, 0.24)',
+  scrimSubtle: 'rgba(0, 0, 0, 0.14)',
+  shadow: '#000',
+  documentCanvas: '#ffffff',
+  cameraBackdrop: '#000000',
+  cameraOverlaySurface: 'rgba(24, 24, 24, 0.56)',
+  cameraOverlayStrong: 'rgba(24, 24, 24, 0.62)',
+  cameraControlBg: 'rgba(255, 255, 255, 0.18)',
+  cameraFrameBorder: 'rgba(255, 255, 255, 0.88)',
+  onCameraOverlay: '#ffffff',
+} as const;
+
+export const MOBILE_GLASS_COLORS: Readonly<Record<MobileColorScheme, MobileGlassTokens>> = {
+  light: {
+    fallbackBg: 'rgba(255, 255, 255, 0.88)',
+    subtleRim: 'rgba(255, 255, 255, 0.72)',
+    outerHairline: 'rgba(24, 24, 24, 0.07)',
+    tint: 'rgba(255, 255, 255, 0.74)',
+    tintStrong: 'rgba(255, 255, 255, 0.82)',
+    activePillBg: 'rgba(24, 24, 24, 0.065)',
+    tabBorder: 'rgba(255, 255, 255, 0.55)',
+    badgeCutout: '#ffffff',
+  },
+  dark: {
+    fallbackBg: 'rgba(28, 27, 26, 0.88)',
+    subtleRim: 'rgba(255, 255, 255, 0.14)',
+    outerHairline: 'rgba(255, 255, 255, 0.08)',
+    tint: 'rgba(28, 27, 26, 0.72)',
+    tintStrong: 'rgba(28, 27, 26, 0.78)',
+    activePillBg: 'rgba(255, 255, 255, 0.13)',
+    tabBorder: 'rgba(255, 255, 255, 0.10)',
+    badgeCutout: '#1c1b1a',
+  },
+};
+
+export const MOBILE_SYNTAX_COLORS: Readonly<Record<MobileColorScheme, MobileSyntaxTokens>> = {
+  light: {
+    keyword: '#B93E28',
+    string: '#1F6B46',
+    comment: '#7A7874',
+    number: '#8F5512',
+    type: '#2556A6',
+  },
+  dark: {
+    keyword: '#FF8E7B',
+    string: '#8CD4A5',
+    comment: '#8B8986',
+    number: '#E8BE74',
+    type: '#8EB9F5',
+  },
+};
+
 export interface MobileTheme {
   scheme: MobileColorScheme;
   presetId: MobileThemePresetId;
@@ -78,6 +164,8 @@ export interface MobileTheme {
   highContrastBoost: boolean;
   reduceMotion: boolean;
   colors: MobileSurfaceTokens & MobileAccentTokens & MobileStatusTokens & MobileConversationTokens;
+  glass: MobileGlassTokens;
+  syntax: MobileSyntaxTokens;
   avatarTones: Readonly<Record<AvatarToneId, AvatarTonePalette>>;
   avatarRings: {
     thinking: string;
@@ -428,6 +516,8 @@ export function resolveMobileTheme(options: {
       ...statusColors,
       ...conversationTokens,
     },
+    glass: MOBILE_GLASS_COLORS[scheme],
+    syntax: MOBILE_SYNTAX_COLORS[scheme],
     avatarTones: AVATAR_TONE_PALETTES[scheme],
     avatarRings:
       scheme === 'dark'

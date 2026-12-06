@@ -89,12 +89,14 @@ export function HostModelReadinessStrip(props: {
                 style={[
                   styles.btn,
                   {
-                    backgroundColor: theme.colors.accent,
+                    backgroundColor: theme.colors.action,
                     opacity: busy ? 0.6 : 1,
                   },
                 ]}
               >
-                <Text style={styles.primaryBtnText}>{tMobile(props.language, 'mobile.onboarding.startFreeBtn')}</Text>
+                <Text style={[styles.primaryBtnText, { color: theme.colors.onAction }]}>
+                  {tMobile(props.language, 'mobile.onboarding.startFreeBtn')}
+                </Text>
               </Pressable>
               <Pressable
                 disabled={busy !== null}
@@ -191,7 +193,6 @@ const styles = StyleSheet.create({
     borderRadius: 999,
   },
   primaryBtnText: {
-    color: '#FFFFFF',
     fontSize: 12.5,
     fontWeight: '600',
   },

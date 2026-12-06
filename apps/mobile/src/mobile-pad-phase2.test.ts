@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
+import { MOBILE_BRAND_COLORS } from './theme/tokens';
 import {
   clampMasterWidth,
   computeTabletShellGeometry,
@@ -326,7 +327,8 @@ test('Pad Phase 2 (AC-P2-2/3/4/6): shell tree stability, sidebar toggles, DAG au
   assert.ok(shellSrc.includes('<TabletSchedulesMasterPane'));
 
   const markSrc = fs.readFileSync(path.join(mobileRoot, 'src/components/ClaspTideMark.tsx'), 'utf8');
-  assert.ok(markSrc.includes('#E35A42'));
+  assert.ok(markSrc.includes('MOBILE_BRAND_COLORS.coral'));
+  assert.equal(MOBILE_BRAND_COLORS.coral, '#E35A42');
   assert.ok(markSrc.includes('theme.colors.text'));
 
   const tabBarSrc = fs.readFileSync(path.join(mobileRoot, 'src/components/FloatingGlassTabBar.tsx'), 'utf8');

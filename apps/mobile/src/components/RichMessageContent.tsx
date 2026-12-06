@@ -87,34 +87,9 @@ export {
   tokenizeCodeLineCached,
 };
 
-function resolveCodeTokenColor(kind: CodeTokenKind, scheme: 'light' | 'dark', fallback: string): string {
+function resolveCodeTokenColor(kind: CodeTokenKind, syntax: MobileTheme['syntax'], fallback: string): string {
   if (kind === 'plain') return fallback;
-  if (scheme === 'dark') {
-    switch (kind) {
-      case 'keyword':
-        return '#FF8E7B';
-      case 'string':
-        return '#8CD4A5';
-      case 'comment':
-        return '#8B8986';
-      case 'number':
-        return '#E8BE74';
-      case 'type':
-        return '#8EB9F5';
-    }
-  }
-  switch (kind) {
-    case 'keyword':
-      return '#B93E28';
-    case 'string':
-      return '#1F6B46';
-    case 'comment':
-      return '#7A7874';
-    case 'number':
-      return '#8F5512';
-    case 'type':
-      return '#2556A6';
-  }
+  return syntax[kind];
 }
 
 export const HighlightedCodeText = React.memo(function HighlightedCodeText(props: {
@@ -147,7 +122,7 @@ export const HighlightedCodeText = React.memo(function HighlightedCodeText(props
             <Text
               key={tIdx}
               style={{
-                color: resolveCodeTokenColor(tok.kind, theme.scheme, theme.colors.codeText),
+                color: resolveCodeTokenColor(tok.kind, theme.syntax, theme.colors.codeText),
                 fontStyle: tok.kind === 'comment' ? 'italic' : 'normal',
               }}
             >

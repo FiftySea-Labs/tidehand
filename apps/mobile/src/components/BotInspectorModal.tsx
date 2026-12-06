@@ -28,6 +28,7 @@ import {
   type WebhookRelayStatusSummary,
 } from '@tidehand/remote-protocol';
 import { tMobile, type MobileLanguage } from '../i18n';
+import { MOBILE_OVERLAY_COLORS } from '../theme/tokens';
 import { useMobileTheme } from '../theme/ThemeProvider';
 import { ContextRing } from './ContextRing';
 import { KeyboardAwareBottomSheet } from './KeyboardAwareBottomSheet';
@@ -1372,7 +1373,7 @@ export function RunDetailInspectModal(props: {
 const styles = StyleSheet.create({
   backdrop: {
     flex: 1,
-    backgroundColor: 'rgba(0, 0, 0, 0.36)',
+    backgroundColor: MOBILE_OVERLAY_COLORS.scrim,
     justifyContent: 'flex-end',
     padding: 16,
   },
