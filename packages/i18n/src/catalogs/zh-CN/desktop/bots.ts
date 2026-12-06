@@ -238,7 +238,7 @@ export const zhCNDesktopBots = defineTranslation(enDesktopBots, {
   'desktop.bots.truncateResend': '截断后续并重发',
   'desktop.bots.trusted': '高信任',
   'desktop.bots.trustedModeAllowsThisBot':
-    '高信任模式在本机机主单聊下默认免确认执行工具操作（含脱离沙箱的宿主直跑 Shell（支持联网与本机 SSH）、受控 SSH、已启用 MCP、内置浏览器操作、桌面控制、外部 IM 发消息与对象管理）。仅对毁灭性系统命令与敏感凭据桌面应用保留强制确认；外部群聊与非机主触发不会继承高信任。',
+    '高信任模式在本机本人单聊下默认免确认执行工具操作（含脱离沙箱的宿主直跑 Shell（支持联网与本机 SSH）、受控 SSH、已启用 MCP、内置浏览器操作、桌面控制、外部 IM 发消息与对象管理）。仅对毁灭性系统命令与敏感凭据桌面应用保留强制确认；外部群聊与非本人触发不会继承高信任。',
   'desktop.bots.trustedPermissionModeCanOnly': '高信任权限策略仅支持在被控主机本机开启。',
   'desktop.bots.versions': '版本',
   'desktop.bots.viewDetails': '查看详情',

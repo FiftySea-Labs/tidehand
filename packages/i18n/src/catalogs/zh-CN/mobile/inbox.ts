@@ -7,7 +7,7 @@ export const zhCNMobileInbox = defineTranslation(enMobileInbox, {
   'mobile.inbox.alreadyHandledOnAnotherDevice': '该审批已在其他设备处理或已过期',
   'mobile.inbox.approvals': '待审批 ({count})',
   'mobile.inbox.approvedOnceFromNotification': '已在锁屏完成本次批准',
-  'mobile.inbox.awaitingHostOwnerApproval': '等待主机主人审批',
+  'mobile.inbox.awaitingHostOwnerApproval': '等待主机管理员审批',
   'mobile.inbox.completeRequiredFields': '请先填写必填项：{fields}',
   'mobile.inbox.couldNotReachMacIn': '后台未能连上 Mac，请打开搭把手完成审批',
   'mobile.inbox.couldNotSubmitApprovalOpen': '锁屏审批未完成，请打开搭把手确认',
@@ -46,9 +46,9 @@ export const zhCNMobileInbox = defineTranslation(enMobileInbox, {
   'mobile.inbox.respond': '回复',
   'mobile.inbox.source': '源码',
   'mobile.inbox.thisActionRequiresConfirmationFrom':
-    '此操作需要主机主人确认，已发送提醒给主人。主人批准后将自动继续执行。',
+    '此操作需要主机管理员确认，已发送提醒给主机管理员。批准后将自动继续执行。',
   'mobile.inbox.tidehandHasANewPending': '搭把手有新的待处理提醒',
   'mobile.inbox.toolConfirmation': '工具审批确认',
   'mobile.inbox.unlockTidehandToConfirmThis': '高危操作需解锁并打开搭把手确认',
-  'mobile.inbox.waitingForHostOwner': '等待主机主人确认',
+  'mobile.inbox.waitingForHostOwner': '等待主机管理员确认',
 });

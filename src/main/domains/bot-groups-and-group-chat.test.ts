@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { test } from 'node:test';
 import { isValidRemoteTopic } from '@tidehand/remote-protocol';
 import { HostError, type Data, type HostResponse, type Item, type Run, type Runs, type Store } from '../../shared/host';
-import { createRemoteAclStore, OWNER_PRINCIPAL_ID } from '../remote/acl';
+import { createRemoteAclStore, OWNER_PRINCIPAL_ID, buildPresetPrincipalPolicy } from '../remote/acl';
 import { createRemoteDeviceStore, REMOTE_DEVICES_TABLE } from '../remote/devices';
 import { createRemoteGateway, type RemoteDeviceContext } from '../remote/gateway';
 import { createDomains } from './index';
@@ -14,7 +14,13 @@ import {
   renderMentionDisplayText,
 } from './group-mentions';
 import type { BotGroup, SidebarPreferences } from './bot-groups';
-import type { GroupChat, GroupMessage, GroupRound, GroupSession } from './group-chats';
+import {
+  resolveGroupUserDisplayName,
+  type GroupChat,
+  type GroupMessage,
+  type GroupRound,
+  type GroupSession,
+} from './group-chats';
 
 type GroupMessagePage = { items: GroupMessage[]; nextBeforeSeq?: number };
 
@@ -532,4 +538,16 @@ test('M18 ACL & Remote Gateway: hides empty groups, blocks Confused Deputy & enf
     );
     equal(snap.sidebarPrefs.id, mom.id);
   }
+});
+
+test('resolveGroupUserDisplayName uses real names for members and customized owners without generic role placeholders', () => {
+  const defaultOwner = buildPresetPrincipalPolicy('owner', OWNER_PRINCIPAL_ID, 'Owner', 0, 1);
+  const namedOwner = buildPresetPrincipalPolicy('owner', OWNER_PRINCIPAL_ID, 'Alex Chen', 0, 2);
+  const member = buildPresetPrincipalPolicy('family', 'member:1', 'Lin', 0, 1);
+
+  equal(resolveGroupUserDisplayName(defaultOwner, { kind: 'desktop' }), 'You');
+  equal(resolveGroupUserDisplayName(namedOwner, { kind: 'desktop' }), 'Alex Chen');
+  equal(resolveGroupUserDisplayName(defaultOwner, { kind: 'desktop', senderDisplayName: 'Sam' }), 'Sam');
+  equal(resolveGroupUserDisplayName(member, { kind: 'remote', senderDisplayName: 'Ignored' }), 'Lin');
+  equal(resolveGroupUserDisplayName(undefined, { kind: 'desktop' }), 'You');
 });

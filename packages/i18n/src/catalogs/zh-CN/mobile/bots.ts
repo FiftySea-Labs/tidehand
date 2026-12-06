@@ -198,7 +198,7 @@ export const zhCNMobileBots = defineTranslation(enMobileBots, {
   'mobile.bots.quoteReply': '引用回复',
   'mobile.bots.quoting': '引用：',
   'mobile.bots.readOnlyAccess': '当前为只读权限',
-  'mobile.bots.readOnlyAccessToThis': '主机主人已将你对此助手的权限设为只读',
+  'mobile.bots.readOnlyAccessToThis': '主机管理员已将你对此助手的权限设为只读',
   'mobile.bots.reasoningEffort': '思考力度',
   'mobile.bots.reasoningToolSteps': '推理与工具执行明细',
   'mobile.bots.recent': '最近活跃',

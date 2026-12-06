@@ -304,7 +304,7 @@ test('AC-M04-1 & AC-M04-2 & AC-M04-3 & AC-M02-4: end-to-end QR pairing over rela
     assert.equal(pendingList.length, 1);
     assert.equal(pendingList[0]!.verifyCode, mobileVerifyCode);
 
-    // Master approves on Mac -> mobile polls once and verifies host-signed cert.
+    // Host owner approves on Mac -> mobile polls once and verifies host-signed cert.
     const pollPromise = fetch(new URL(`/v1/pair/poll/${submitted.requestId}?waitMs=5000`, parsedQr.relayUrl), {
       headers: { 'x-tidehand-poll-token': submitted.pollToken },
     });

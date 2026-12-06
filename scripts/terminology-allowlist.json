@@ -1,0 +1,71 @@
+{
+  "schemaVersion": 1,
+  "description": "Explicit technical allowlist for scripts/check-terminology.mjs. Never add blanket exemptions for UI catalogs or LLM prompts. Any unused rule fails --all so this file stays minimal and auditable.",
+  "skipExtensions": [
+    ".png",
+    ".jpg",
+    ".jpeg",
+    ".webp",
+    ".icns",
+    ".ico",
+    ".woff2",
+    ".ttf",
+    ".pdf",
+    ".zip",
+    ".dmg",
+    ".gif",
+    ".mp4",
+    ".svg"
+  ],
+  "skipBasenames": ["pnpm-lock.yaml", "package-lock.json"],
+  "ruleDefinitionFiles": [
+    "packages/i18n/glossary.json",
+    "scripts/check-terminology.mjs",
+    "scripts/terminology-allowlist.json",
+    "tests/check-terminology.test.ts"
+  ],
+  "zeroExemptionPathPrefixes": [
+    "packages/i18n/src/catalogs/",
+    "src/main/context/",
+    "src/main/capabilities/prompt-blocks.ts",
+    "src/main/domains/group-chats.ts",
+    "src/main/domains/group-mentions.ts",
+    "src/main/domains/memory-prompt.ts",
+    "src/main/domains/rich-output-prompt.ts"
+  ],
+  "masterAllowLinePatterns": [
+    {
+      "id": "ui-master-detail-layout",
+      "reason": "Standard Master-Detail split-pane UI architecture and tablet shell identifiers",
+      "pattern": "Master[-_/ ]Detail|Master\\s+(?:column|drawer|pane|list|sidebar|width|&\\s*Detail|\\+\\s*Detail)|Rail,\\s*Master,\\s*and\\s*Detail|docked\\s+Master|Tablet\\s+(?:Flows|Schedules)\\s+Master|showDockedMaster|canDockMaster|splitMaster|masterWidth|MasterPane|masterDomain|effectiveMasterCollapsed|MasterSelectNavigationMode|resolveMasterSelectNavigationMode|clampMasterWidth|masterInner|master-slot|masterResizeHandle|MasterRow|masterRowKeyExtractor|tabletMaster|Master-pane|master list"
+    },
+    {
+      "id": "crypto-master-key",
+      "reason": "Cryptographic master key APIs (Android Jetpack MasterKey, Keychain/Keystore, headless file secret master.key)",
+      "pattern": "\\bMasterKey\\b|\\bmasterKey\\b|masterKeyRaw|parseMasterKey|loadOrCreateMasterKey|resolveMasterKey|TIDEHAND_MASTER_KEY|master\\.key|master\\s+key|masterKeyEnv"
+    },
+    {
+      "id": "brand-design-master-assets",
+      "reason": "Authoritative design source vectors and splash screen masters under design/",
+      "pattern": "master\\s+(?:brand|vector|svg|asset|art|splash|source|lockup|icon|design|files?)|(?:splash\\s+screen|icon|design|brand)\\s+masters?|icon-master|design/\\s*master|MASTER_[A-Z0-9_]+|Master\\s+SVGs?|masterSvg|masterIconSvg|masterOpaque1024|FromMasterSvg|sources\\.length\\}\\s+masters"
+    },
+    {
+      "id": "master-switch-control",
+      "reason": "Hardware/service master kill switch phrasing in remote gateway and dictation tests",
+      "pattern": "master\\s+(?:kill\\s+)?switch"
+    },
+    {
+      "id": "github-legacy-branch-fallback",
+      "reason": "Upstream GitHub repository raw URL fallback for legacy 'master' default branches",
+      "pattern": "'master'|/master/"
+    }
+  ],
+  "masterAllowFileLinePatterns": [
+    {
+      "id": "agents-terminology-policy-doc",
+      "file": "AGENTS.md",
+      "reason": "Policy section explicitly documenting forbidden master/servant terminology",
+      "pattern": "master-servant|person-referring `master`|`master`/`servant`/`slave`"
+    }
+  ]
+}

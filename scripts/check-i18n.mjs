@@ -137,7 +137,15 @@ async function checkCatalogs() {
   }
 
   const glossary = existsSync(GLOSSARY_PATH) ? JSON.parse(readFileSync(GLOSSARY_PATH, 'utf8')) : { rules: [] };
-  const zhGlossaryRules = (glossary.rules ?? []).filter((r) => r.locale === 'zh-CN');
+  const compileGlossaryRules = (locale) =>
+    (glossary.rules ?? [])
+      .filter((r) => r.locale === locale)
+      .map((r) => ({
+        ...r,
+        compiledPatterns: (r.forbiddenPatterns ?? []).map((p) => new RegExp(p, locale === 'en' ? 'i' : '')),
+      }));
+  const zhGlossaryRules = compileGlossaryRules('zh-CN');
+  const enGlossaryRules = compileGlossaryRules('en');
 
   for (const rel of enFiles) {
     if (!zhFileSet.has(rel)) continue;
@@ -201,19 +209,32 @@ async function checkCatalogs() {
         }
       }
 
-      // Glossary check on zh-CN strings
-      const zhTexts = typeof zhVal === 'string' ? [zhVal] : Object.values(zhVal).filter((v) => typeof v === 'string');
-      for (const text of zhTexts) {
-        for (const rule of zhGlossaryRules) {
-          for (const bad of rule.forbidden ?? []) {
-            if (text.includes(bad)) {
-              errors.push(
-                `Glossary violation [${rule.id}] in zh-CN/${rel} ("${key}"): found "${bad}", use "${rule.preferred}" instead.`,
-              );
+      // Glossary checks on en and zh-CN strings
+      const runGlossaryRules = (localeLabel, catalogRel, rawVal, rules) => {
+        const texts =
+          typeof rawVal === 'string' ? [rawVal] : Object.values(rawVal).filter((v) => typeof v === 'string');
+        for (const text of texts) {
+          for (const rule of rules) {
+            for (const bad of rule.forbidden ?? []) {
+              if (text.includes(bad)) {
+                errors.push(
+                  `Glossary violation [${rule.id}] in ${localeLabel}/${catalogRel} ("${key}"): found "${bad}", use "${rule.preferred}" instead.`,
+                );
+              }
+            }
+            for (const re of rule.compiledPatterns ?? []) {
+              const m = re.exec(text);
+              if (m) {
+                errors.push(
+                  `Glossary violation [${rule.id}] in ${localeLabel}/${catalogRel} ("${key}"): matched "${m[0]}", use "${rule.preferred}" instead.`,
+                );
+              }
             }
           }
         }
-      }
+      };
+      runGlossaryRules('en', rel, enVal, enGlossaryRules);
+      runGlossaryRules('zh-CN', rel, zhVal, zhGlossaryRules);
     }
 
     for (const key of zhKeys) {

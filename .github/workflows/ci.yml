@@ -9,8 +9,10 @@ name: CI
 #
 # Checks:
 #   - Conventional Commit PR title validation (`pr-hygiene`).
+#   - Unconditional repository-wide terminology & addressing guard (`terminology-guard`),
+#     including docs-only PRs.
 #   - Quality gates: Biome lint/format, TypeScript typecheck, CSS theme tokens,
-#     and brand design asset manifest integrity (`quality-gates`).
+#     brand design asset manifest integrity, i18n, and terminology (`quality-gates`).
 #   - Unit tests & builds across Desktop/packages, Mobile, and Cloudflare Workers.
 #   - Aggregated branch-protection status check (`ci-summary`).
 
@@ -122,6 +124,24 @@ jobs:
           fi
           echo "OK PR title: $PR_TITLE"
 
+  terminology-guard:
+    name: Terminology & addressing guard
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+
+      - name: Enforce repository-wide terminology rules
+        run: node scripts/check-terminology.mjs
+
   quality-gates:
     name: Quality gates (lint, typecheck, theme, assets, test hygiene)
     needs: detect
@@ -160,6 +180,9 @@ jobs:
 
       - name: i18n catalog & anti-regression guard
         run: pnpm check:i18n
+
+      - name: Repository terminology guard
+        run: pnpm check:terminology
 
       - name: Test hygiene & ratchet guard
         run: pnpm check:test-hygiene
@@ -310,7 +333,7 @@ jobs:
 
   ci-summary:
     name: ci-summary
-    needs: [detect, pr-hygiene, quality-gates, test-desktop, test-mobile, test-workers, test-site]
+    needs: [detect, pr-hygiene, terminology-guard, quality-gates, test-desktop, test-mobile, test-workers, test-site]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -320,14 +343,15 @@ jobs:
         env:
           R_DETECT: ${{ needs.detect.result }}
           R_HYGIENE: ${{ needs.pr-hygiene.result }}
+          R_TERMINOLOGY: ${{ needs.terminology-guard.result }}
           R_GATES: ${{ needs.quality-gates.result }}
           R_DESKTOP: ${{ needs.test-desktop.result }}
           R_MOBILE: ${{ needs.test-mobile.result }}
           R_WORKERS: ${{ needs.test-workers.result }}
           R_SITE: ${{ needs.test-site.result }}
         run: |
-          echo "detect=$R_DETECT pr-hygiene=$R_HYGIENE quality-gates=$R_GATES test-desktop=$R_DESKTOP test-mobile=$R_MOBILE test-workers=$R_WORKERS test-site=$R_SITE"
-          for res in "$R_DETECT" "$R_HYGIENE" "$R_GATES" "$R_DESKTOP" "$R_MOBILE" "$R_WORKERS" "$R_SITE"; do
+          echo "detect=$R_DETECT pr-hygiene=$R_HYGIENE terminology-guard=$R_TERMINOLOGY quality-gates=$R_GATES test-desktop=$R_DESKTOP test-mobile=$R_MOBILE test-workers=$R_WORKERS test-site=$R_SITE"
+          for res in "$R_DETECT" "$R_HYGIENE" "$R_TERMINOLOGY" "$R_GATES" "$R_DESKTOP" "$R_MOBILE" "$R_WORKERS" "$R_SITE"; do
             if [ "$res" != "success" ] && [ "$res" != "skipped" ]; then
               echo "::error::One or more CI jobs failed or were cancelled."
               exit 1

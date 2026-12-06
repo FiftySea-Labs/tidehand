@@ -27,7 +27,7 @@ export default function EverywhereFamilyLab(props: Props) {
     const m = member();
     if (m === 'owner') {
       return {
-        badge: isZh() ? 'Owner（本机主人）' : 'Owner (Host Admin)',
+        badge: isZh() ? 'Owner（本机管理员）' : 'Owner (Host Admin)',
         bots: isZh()
           ? ['图谱架构师（私密）', '港湾 PR 审查（私密）', '家庭旅行助手（共享）', '长辈健康助手（专属）']
           : [
@@ -58,9 +58,9 @@ export default function EverywhereFamilyLab(props: Props) {
           : ['Home Concierge (Isolated chats)', 'Writing Partner (Dedicated BOT)'],
         acl: isZh()
           ? [
-              '主人私密 BOT、私密记忆与本机文件完全隐藏',
+              '本机管理员的私密 BOT、私密记忆与本机文件完全隐藏',
               '共享 BOT 对话记录按成员严格隔离',
-              '工具高危审批自动转交主人把关，屏蔽宿主 MCP/CUA',
+              '工具高危审批自动转交本机管理员把关，屏蔽宿主 MCP/CUA',
             ]
           : [
               'Owner private BOTs, memories & local files strictly hidden',
@@ -79,7 +79,7 @@ export default function EverywhereFamilyLab(props: Props) {
         ? [
             '扫码 30 秒直接开聊，无需懂 API Key 或云端账号',
             '极简界面仅展示 2 个已授权助手，零误操作风险',
-            '不推送主人开发/工作类定时通知，安静无打扰',
+            '不推送本机管理员的开发/工作类定时通知，安静无打扰',
           ]
         : [
             '30-second QR pair — zero API keys or accounts required',

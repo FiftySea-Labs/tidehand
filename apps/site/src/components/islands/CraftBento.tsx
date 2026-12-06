@@ -325,7 +325,7 @@ export default function CraftBento(props: Props) {
             </strong>
             <p style={{ margin: 0, 'font-size': '13px', color: 'var(--text-secondary)' }}>
               {isZh()
-                ? '仅在显式授权下操作指定本机应用，默认屏蔽密码管理器、系统设置与银行类窗口，家庭共享非主人设备永久禁用。'
+                ? '仅在显式授权下操作指定本机应用，默认屏蔽密码管理器、系统设置与银行类窗口，家庭共享成员设备永久禁用。'
                 : 'Operates authorized local apps only, automatically blocking password managers and sensitive windows, and permanently disabled for non-owner family devices.'}
             </p>
           </Show>
