@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { resolve } from 'node:path';
 import { readCssBundle } from '../helpers/read-css';
@@ -40,15 +41,27 @@ test('modularized desktop CSS entrypoints resolve cleanly without dead legacy co
     /@media\s*\(max-width:\s*900px\)\s*\{[^@]*\.settings-nav\s*\{[^}]*display:\s*grid/s,
   );
 
-  // Settings styles must only reference defined semantic CSS tokens (no --ink / --line-strong / --accent-soft).
-  assert.doesNotMatch(settingsCss, /var\(--ink\)|var\(--line-strong\)|var\(--accent-soft\)/);
+  // Settings, bots, library, and groups styles must only reference defined semantic CSS tokens (no --ink / --line-strong / --accent-soft / --danger).
+  const libraryCss = readCssBundle(resolve(ROOT, 'src/renderer/features/library/library.css'));
+  assert.doesNotMatch(settingsCss, /var\(--ink\)|var\(--line-strong\)|var\(--accent-soft\)|var\(--danger\)/);
+  assert.doesNotMatch(botsCss, /var\(--danger\)/);
+  assert.doesNotMatch(libraryCss, /var\(--danger\)/);
 
   // Rich composer suppresses inner focus-visible ring (outer dock halo handles focus) and uses muted disabled placeholder.
   const richComposerCss = readCssBundle(resolve(ROOT, 'src/renderer/shared/composer/rich-composer.css'));
   assert.match(richComposerCss, /\.rich-composer-editor:focus-visible\s*\{[^}]*outline:\s*none;/s);
   assert.match(richComposerCss, /\.rich-composer-editor\.is-empty::before\s*\{[^}]*color:\s*var\(--text-disabled\);/s);
 
-  // Sidebar folder action buttons keep icons bounded inside the 22x22 control.
+  // Sidebar folder action buttons keep icons bounded inside the 22x22 control and use defined --status-danger.
   const groupsCss = readCssBundle(resolve(ROOT, 'src/renderer/features/groups/groups.css'));
   assert.match(groupsCss, /\.sidebar-folder-action-btn\s+\.icon\s*\{[^}]*width:\s*14px;[^}]*height:\s*14px;/s);
+  assert.doesNotMatch(groupsCss, /var\(--danger\)/);
+
+  // Renderer entrypoint must import base.css before App so component stylesheets win cascade order.
+  const rendererEntry = readFileSync(resolve(ROOT, 'src/renderer/index.tsx'), 'utf8');
+  const baseCssIdx = rendererEntry.indexOf("import './ui/base.css';");
+  const appImportIdx = rendererEntry.indexOf("import { App } from './app/App';");
+  assert.ok(baseCssIdx !== -1, 'src/renderer/index.tsx must import ./ui/base.css');
+  assert.ok(appImportIdx !== -1, 'src/renderer/index.tsx must import App');
+  assert.ok(baseCssIdx < appImportIdx, './ui/base.css must be imported before App in src/renderer/index.tsx');
 });

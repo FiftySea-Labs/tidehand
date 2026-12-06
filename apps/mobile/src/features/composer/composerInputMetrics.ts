@@ -32,10 +32,12 @@ export function resolveComposerMentionSegmentColors(
  * optical center aligns with the `34pt` flanking circular icons (`17pt` from the bottom edge of
  * `composerInner` under `alignItems: 'flex-end'`) across all 4 font-size presets on iOS & Android.
  *
- * On iOS Fabric (`RCTUITextView`), `paddingTop` and `paddingBottom` map directly to
- * `textContainerInset`. Lifting `paddingTop` by 1pt relative to `paddingBottom` compensates for
- * iOS CJK/Latin baseline optical weight and keeps both single-line and last-line multiline text
- * centered against the 34pt controls.
+ * Uses `1.4 × fontSize` line height to match PingFang SC intrinsic height (`19.6–23.8pt` across
+ * `14–17pt` font sizes) without cramping multiline CJK/mixed-script input. On iOS Fabric
+ * (`RCTUITextView`), `paddingTop` and `paddingBottom` map directly to `textContainerInset`; setting
+ * `paddingBottom - paddingTop` to `2–3pt` shifts the line box center upward by `1–1.5pt` to
+ * compensate for iOS glyph baseline optical weight while keeping single-line and multiline last-line
+ * text centered against the 34pt controls.
  */
 export function resolveComposerInputMetrics(
   baseFontSize: number,
@@ -43,7 +45,7 @@ export function resolveComposerInputMetrics(
 ): ComposerInputMetrics {
   const safeBase = Number.isFinite(baseFontSize) && baseFontSize > 0 ? baseFontSize : 14;
   const fontSize = safeBase + 1;
-  const lineHeight = Math.round(fontSize * 1.33);
+  const lineHeight = Math.round(fontSize * 1.4);
   const slack = Math.max(8, COMPOSER_CONTROL_HEIGHT - lineHeight);
 
   if (platform === 'ios') {

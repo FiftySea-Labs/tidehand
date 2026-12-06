@@ -1851,7 +1851,9 @@ export default function BotChatScreen() {
                       }}
                       style={[styles.attachBtn, { backgroundColor: theme.colors.quiet }]}
                     >
-                      <Text style={[styles.mentionBtnText, { color: theme.colors.accent }]}>@</Text>
+                      <Text allowFontScaling={false} style={[styles.mentionBtnText, { color: theme.colors.accent }]}>
+                        @
+                      </Text>
                     </Pressable>
 
                     <TextInput

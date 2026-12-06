@@ -905,7 +905,9 @@ export default function GroupChatScreen() {
                   accessibilityLabel={tMobile(language, 'common.composer.mention.title')}
                   style={[styles.iconBtn, { backgroundColor: theme.colors.quiet }]}
                 >
-                  <Text style={[styles.mentionBtnText, { color: theme.colors.accent }]}>@</Text>
+                  <Text allowFontScaling={false} style={[styles.mentionBtnText, { color: theme.colors.accent }]}>
+                    @
+                  </Text>
                 </Pressable>
 
                 <TextInput

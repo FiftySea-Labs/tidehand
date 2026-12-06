@@ -553,7 +553,9 @@ async function runAudit() {
         // Verify focused rich composer suppresses inner :focus-visible outline (outer dock halo handles focus).
         if (route === '#/bots/bot-1') {
           const editor = page.locator('.rich-composer-editor').first();
-          if ((await editor.count()) > 0) {
+          if ((await editor.count()) === 0) {
+            failures.push(`${label}: expected .rich-composer-editor to be present on primary BOT view`);
+          } else {
             await editor.click();
             const outlineStyle = await editor.evaluate((el) => getComputedStyle(el).outlineStyle);
             if (outlineStyle !== 'none') {

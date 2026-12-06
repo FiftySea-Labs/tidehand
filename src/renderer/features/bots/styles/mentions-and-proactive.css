@@ -1049,7 +1049,7 @@
 }
 
 .proactive-audit-row[data-outcome="failed"] .proactive-audit-outcome {
-  color: var(--danger);
+  color: var(--status-danger);
 }
 
 .proactive-audit-row[data-outcome="emitted"] .proactive-audit-outcome {
