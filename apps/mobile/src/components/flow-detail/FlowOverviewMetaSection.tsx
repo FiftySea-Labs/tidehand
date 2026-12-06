@@ -107,7 +107,7 @@ export function FlowOverviewMetaSection({
           </Text>
           <WebhookSummarySection
             language={language}
-            webhooks={[...webhooks]}
+            webhooks={webhooks}
             relayStatus={webhookRelayStatus}
             canManage={canManageWebhooks}
             onToggleEnabled={onToggleWebhookEnabled}
