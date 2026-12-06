@@ -1,0 +1,323 @@
+{
+  "schemaVersion": 1,
+  "files": {
+    "apps/mobile/src/appIcon.test.ts": {
+      "sourceReads": 2,
+      "realWaits": 0
+    },
+    "apps/mobile/src/mobile-attention-semantic.test.ts": {
+      "sourceReads": 1,
+      "realWaits": 0
+    },
+    "apps/mobile/src/mobile-capability-system-skills.test.ts": {
+      "sourceReads": 8,
+      "realWaits": 0
+    },
+    "apps/mobile/src/mobile-conversation-nav.test.ts": {
+      "sourceReads": 6,
+      "realWaits": 0
+    },
+    "apps/mobile/src/mobile-crypto-polyfill.test.ts": {
+      "sourceReads": 2,
+      "realWaits": 0
+    },
+    "apps/mobile/src/mobile-flow-retrospective.test.ts": {
+      "sourceReads": 6,
+      "realWaits": 0
+    },
+    "apps/mobile/src/mobile-flow-run-sync.test.ts": {
+      "sourceReads": 4,
+      "realWaits": 0
+    },
+    "apps/mobile/src/mobile-initial-scroll-bottom.test.ts": {
+      "sourceReads": 3,
+      "realWaits": 0
+    },
+    "apps/mobile/src/mobile-ipad-navigation-stability.test.ts": {
+      "sourceReads": 8,
+      "realWaits": 0
+    },
+    "apps/mobile/src/mobile-list-perf.test.ts": {
+      "sourceReads": 10,
+      "realWaits": 0
+    },
+    "apps/mobile/src/mobile-modal-lifecycle.test.ts": {
+      "sourceReads": 8,
+      "realWaits": 0
+    },
+    "apps/mobile/src/mobile-native-capabilities.test.ts": {
+      "sourceReads": 1,
+      "realWaits": 0
+    },
+    "apps/mobile/src/mobile-nongms-android.test.ts": {
+      "sourceReads": 1,
+      "realWaits": 0
+    },
+    "apps/mobile/src/mobile-p0-closure.test.ts": {
+      "sourceReads": 9,
+      "realWaits": 0
+    },
+    "apps/mobile/src/mobile-p1-experience.test.ts": {
+      "sourceReads": 2,
+      "realWaits": 0
+    },
+    "apps/mobile/src/mobile-p2.test.ts": {
+      "sourceReads": 2,
+      "realWaits": 0
+    },
+    "apps/mobile/src/mobile-pad-phase1.test.ts": {
+      "sourceReads": 3,
+      "realWaits": 0
+    },
+    "apps/mobile/src/mobile-pad-phase2.test.ts": {
+      "sourceReads": 7,
+      "realWaits": 0
+    },
+    "apps/mobile/src/mobile-run-activity-panel.test.ts": {
+      "sourceReads": 2,
+      "realWaits": 0
+    },
+    "apps/mobile/src/mobile-session-switch.test.ts": {
+      "sourceReads": 6,
+      "realWaits": 0
+    },
+    "apps/mobile/src/mobile-settings-hierarchy.test.ts": {
+      "sourceReads": 19,
+      "realWaits": 0
+    },
+    "packages/remote-protocol/src/route-selector.test.ts": {
+      "sourceReads": 0,
+      "realWaits": 2
+    },
+    "src/main/channels/weixin.test.ts": {
+      "sourceReads": 0,
+      "realWaits": 1
+    },
+    "src/main/desktop/desktop-p0-hardening.test.ts": {
+      "sourceReads": 0,
+      "realWaits": 1
+    },
+    "src/main/domains/bot-flow-capabilities-p2.test.ts": {
+      "sourceReads": 0,
+      "realWaits": 1
+    },
+    "src/main/domains/bot-flow-lifecycle-p0-p1.test.ts": {
+      "sourceReads": 2,
+      "realWaits": 0
+    },
+    "src/main/domains/inbox.test.ts": {
+      "sourceReads": 0,
+      "realWaits": 2
+    },
+    "src/main/domains/mcp-compat.test.ts": {
+      "sourceReads": 0,
+      "realWaits": 1
+    },
+    "src/main/domains/single-bot-batch-c.test.ts": {
+      "sourceReads": 0,
+      "realWaits": 1
+    },
+    "src/main/models/models-phase1.test.ts": {
+      "sourceReads": 3,
+      "realWaits": 0
+    },
+    "src/main/models/models.test.ts": {
+      "sourceReads": 0,
+      "realWaits": 6
+    },
+    "src/main/models/opencode-free.test.ts": {
+      "sourceReads": 0,
+      "realWaits": 1
+    },
+    "src/main/remote/relay-performance-optimization.test.ts": {
+      "sourceReads": 0,
+      "realWaits": 1
+    },
+    "src/main/remote/relay-resilience.test.ts": {
+      "sourceReads": 0,
+      "realWaits": 7
+    },
+    "src/main/remote/remote-phase2-alignment.test.ts": {
+      "sourceReads": 0,
+      "realWaits": 2
+    },
+    "src/main/remote/remote-wave4.test.ts": {
+      "sourceReads": 0,
+      "realWaits": 1
+    },
+    "tests/apple-developer-readiness.test.ts": {
+      "sourceReads": 1,
+      "realWaits": 0
+    },
+    "tests/chat-scroll-and-webhook-modal.test.ts": {
+      "sourceReads": 6,
+      "realWaits": 0
+    },
+    "tests/conversation-nav-dom.test.ts": {
+      "sourceReads": 9,
+      "realWaits": 0
+    },
+    "tests/design-assets.test.ts": {
+      "sourceReads": 3,
+      "realWaits": 0
+    },
+    "tests/desktop-flow-retrospective-ui.test.ts": {
+      "sourceReads": 5,
+      "realWaits": 0
+    },
+    "tests/desktop-performance.test.ts": {
+      "sourceReads": 6,
+      "realWaits": 0
+    },
+    "tests/license-notice-compliance.test.ts": {
+      "sourceReads": 7,
+      "realWaits": 0
+    },
+    "tests/live-steps-collapse-state.test.ts": {
+      "sourceReads": 1,
+      "realWaits": 0
+    },
+    "tests/markdown-inline-links.test.ts": {
+      "sourceReads": 1,
+      "realWaits": 0
+    },
+    "tests/quiet-inspector-layout.test.ts": {
+      "sourceReads": 1,
+      "realWaits": 0
+    },
+    "tests/read-aloud-stop-controls.test.ts": {
+      "sourceReads": 8,
+      "realWaits": 0
+    },
+    "tests/reduced-motion-contract.test.ts": {
+      "sourceReads": 4,
+      "realWaits": 0
+    },
+    "tests/release-automation.test.ts": {
+      "sourceReads": 5,
+      "realWaits": 0
+    },
+    "tests/remote-high-risk-parity.test.ts": {
+      "sourceReads": 1,
+      "realWaits": 0
+    },
+    "tests/run-detail-redesign.test.ts": {
+      "sourceReads": 9,
+      "realWaits": 0
+    },
+    "tests/select-menu.test.ts": {
+      "sourceReads": 2,
+      "realWaits": 0
+    },
+    "tests/session-popover.test.ts": {
+      "sourceReads": 2,
+      "realWaits": 0
+    },
+    "tests/shell-drag-layout.test.ts": {
+      "sourceReads": 4,
+      "realWaits": 0
+    },
+    "tests/sidebar-animation-stability.test.ts": {
+      "sourceReads": 4,
+      "realWaits": 0
+    },
+    "tests/site-release-resolver.test.ts": {
+      "sourceReads": 2,
+      "realWaits": 0
+    },
+    "tests/solid2-createeffect-guards.test.ts": {
+      "sourceReads": 1,
+      "realWaits": 0
+    },
+    "tests/stability-governance-batch2.test.ts": {
+      "sourceReads": 8,
+      "realWaits": 0
+    }
+  },
+  "batchNamedFiles": [
+    "apps/mobile/src/mobile-alignment-phase0.test.ts",
+    "apps/mobile/src/mobile-alignment-phase1.test.ts",
+    "apps/mobile/src/mobile-alignment-phase2.test.ts",
+    "apps/mobile/src/mobile-onboarding-phase3.test.ts",
+    "apps/mobile/src/mobile-p0-closure.test.ts",
+    "apps/mobile/src/mobile-p0b.test.ts",
+    "apps/mobile/src/mobile-p1-experience.test.ts",
+    "apps/mobile/src/mobile-p1.test.ts",
+    "apps/mobile/src/mobile-p2-ecosystem.test.ts",
+    "apps/mobile/src/mobile-p2.test.ts",
+    "apps/mobile/src/mobile-pad-phase1.test.ts",
+    "apps/mobile/src/mobile-pad-phase2.test.ts",
+    "apps/mobile/src/mobile-wave3.test.ts",
+    "apps/mobile/src/wave0-safety-a2ui.test.ts",
+    "packages/remote-protocol/src/wave0-shared-contracts.test.ts",
+    "src/main/appearance/appearance-p1.test.ts",
+    "src/main/browser/browser-p0.test.ts",
+    "src/main/browser/browser-p1-p15.test.ts",
+    "src/main/capabilities/capabilities-phase1.test.ts",
+    "src/main/channels/channels-p1.test.ts",
+    "src/main/context/phase1-context-engine.test.ts",
+    "src/main/desktop/desktop-batch1.test.ts",
+    "src/main/desktop/desktop-batch2.test.ts",
+    "src/main/desktop/desktop-batch3.test.ts",
+    "src/main/desktop/desktop-batch4.test.ts",
+    "src/main/desktop/desktop-batch5.test.ts",
+    "src/main/desktop/desktop-batch6-7.test.ts",
+    "src/main/desktop/desktop-p0-hardening.test.ts",
+    "src/main/domains/apps-tools-phase1.test.ts",
+    "src/main/domains/apps-tools-phase2.test.ts",
+    "src/main/domains/apps-tools-phase3.test.ts",
+    "src/main/domains/bot-conversation-p0.test.ts",
+    "src/main/domains/bot-conversation-p1a.test.ts",
+    "src/main/domains/bot-flow-capabilities-p2.test.ts",
+    "src/main/domains/bot-flow-lifecycle-p0-p1.test.ts",
+    "src/main/domains/builtin-tools-p0.test.ts",
+    "src/main/domains/cr-phase0-3-followups.test.ts",
+    "src/main/domains/dogfood-1129.test.ts",
+    "src/main/domains/dogfood-1130.test.ts",
+    "src/main/domains/flow-optimization-p0.test.ts",
+    "src/main/domains/flow-optimization-p1.test.ts",
+    "src/main/domains/flow-optimization-p2.test.ts",
+    "src/main/domains/mcp-p0.test.ts",
+    "src/main/domains/onboarding-phase1.test.ts",
+    "src/main/domains/phase3-mcp-harness-architecture.test.ts",
+    "src/main/domains/single-bot-batch-a.test.ts",
+    "src/main/domains/single-bot-batch-b.test.ts",
+    "src/main/domains/single-bot-batch-c.test.ts",
+    "src/main/domains/single-bot-chat-p1.test.ts",
+    "src/main/integrations/browser-p1.test.ts",
+    "src/main/integrations/computer-use-p2.test.ts",
+    "src/main/local-agent/local-agent-p2.test.ts",
+    "src/main/models/bot-conversation-p1b.test.ts",
+    "src/main/models/models-phase1.test.ts",
+    "src/main/models/models-phase2.test.ts",
+    "src/main/models/models-phase3.test.ts",
+    "src/main/models/onboarding-phase2.test.ts",
+    "src/main/models/onboarding-phase3.test.ts",
+    "src/main/remote-client/remote-m19-resilience.test.ts",
+    "src/main/remote-client/remote-m19.test.ts",
+    "src/main/remote/dogfood-fixes.test.ts",
+    "src/main/remote/remote-m17.test.ts",
+    "src/main/remote/remote-m18.test.ts",
+    "src/main/remote/remote-p0-closure.test.ts",
+    "src/main/remote/remote-p0a.test.ts",
+    "src/main/remote/remote-p0b.test.ts",
+    "src/main/remote/remote-p1-closure.test.ts",
+    "src/main/remote/remote-p1-voice.test.ts",
+    "src/main/remote/remote-p1.test.ts",
+    "src/main/remote/remote-p2-native.test.ts",
+    "src/main/remote/remote-p2-sync.test.ts",
+    "src/main/remote/remote-p2.test.ts",
+    "src/main/remote/remote-phase1-alignment.test.ts",
+    "src/main/remote/remote-phase2-alignment.test.ts",
+    "src/main/remote/remote-wave1.test.ts",
+    "src/main/remote/remote-wave2.test.ts",
+    "src/main/remote/remote-wave3.test.ts",
+    "src/main/remote/remote-wave4.test.ts",
+    "src/main/skills/phase0-architecture-fixes.test.ts",
+    "src/main/tools/phase2-tools-architecture.test.ts",
+    "tests/cr-t106-remediation.test.ts",
+    "tests/stability-governance-batch2.test.ts",
+    "tests/upstream-p0-p1-followup.test.ts",
+    "tests/ux-governance-batch2.test.ts"
+  ]
+}
