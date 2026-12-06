@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import type { Store } from '../../shared/host';
-import { providerOAuthDescriptor } from '../../shared/provider-oauth';
+import { isSubscriptionConnection as isSharedSubscriptionConnection } from '../../shared/runtime-descriptors';
 import type { Connection, Model, Route } from './types';
 
 const officialEndpoints: Record<string, { key: string; name: string }> = {
@@ -35,18 +35,7 @@ export function providerFamily(connection: Connection): { key: string; name: str
 }
 
 export function isSubscriptionConnection(connection: Connection): boolean {
-  if (connection.kind === 'codex') return true;
-  if (connection.kind === 'claude' && (connection.authMode === 'local' || connection.authMode === 'subscription'))
-    return true;
-  if (connection.kind === 'antigravity' && (connection.authMode === 'local' || connection.authMode === 'subscription'))
-    return true;
-  if (
-    connection.authMode === 'oauth' ||
-    (connection.presetId && providerOAuthDescriptor(connection.presetId) && connection.authMode === 'subscription')
-  ) {
-    return true;
-  }
-  return false;
+  return isSharedSubscriptionConnection(connection);
 }
 
 export function providerIdentity(connection: Connection): string {

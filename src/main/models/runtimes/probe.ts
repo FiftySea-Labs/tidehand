@@ -10,20 +10,12 @@ import { compareSemver, parseSemverString, type ManagedRuntime } from '../../../
 import { assertCodexThreadPermissions, codexThreadPermissions } from '../codex-permissions';
 import { type ChildProcesses, processEnv, ProtocolClient, workspace } from '../process';
 import type { RuntimeAsset } from './assets';
+import { MANAGED_RUNTIME_PROBE_SPECS, MIN_SUPPORTED_RUNTIME_VERSIONS, piRpcArguments } from './probe-specs';
+
+export { MIN_SUPPORTED_RUNTIME_VERSIONS, piRpcArguments };
 
 const execute = promisify(execFile);
 const shellPaths = ['/opt/homebrew/bin', '/usr/local/bin', '/usr/bin', '/bin'];
-export const piRpcArguments = [
-  '--mode',
-  'rpc',
-  '--no-extensions',
-  '--no-builtin-tools',
-  '--no-skills',
-  '--no-prompt-templates',
-  '--no-context-files',
-  '--no-mcp',
-  '--offline',
-];
 
 export async function fileDigest(file: string) {
   const hash = createHash('sha256');
@@ -102,18 +94,12 @@ async function verifyCodexLayout(executable: string, asset: RuntimeAsset, strict
   );
 }
 
-export const MIN_SUPPORTED_RUNTIME_VERSIONS: Readonly<Record<ManagedRuntime, string>> = {
-  codex: '0.145.0',
-  pi: '1.5.0',
-  antigravity: '1.5.0',
-  opencode: '2.0.0',
-};
-
 export function parseRuntimeVersionOutput(kind: ManagedRuntime, raw: string): string | undefined {
   const trimmed = raw.trim();
   if (!trimmed) return undefined;
-  if (kind === 'codex') {
-    const match = trimmed.match(/codex-cli\s+v?(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)/iu);
+  const pattern = MANAGED_RUNTIME_PROBE_SPECS[kind].versionPattern;
+  if (pattern) {
+    const match = trimmed.match(pattern);
     if (match?.[1]) return match[1];
   }
   return parseSemverString(trimmed);
@@ -128,23 +114,21 @@ export async function probeRuntime(
   managed: boolean,
 ): Promise<string> {
   signal.throwIfAborted();
+  const spec = MANAGED_RUNTIME_PROBE_SPECS[kind];
   if (managed) {
     if (!asset) throw new HostError('MODEL_RUNTIME_PLATFORM_UNSUPPORTED');
     await verifyNative(executable, signal, asset.team);
-    if (kind === 'codex') {
+    if (spec.layoutVerification === 'codex_bundle') {
       await verifyCodexLayout(executable, asset, true);
-    } else if (kind === 'antigravity' || kind === 'opencode') {
-      const expectedHash = asset.executables[asset.entry];
-      if (expectedHash && (await fileDigest(executable)) !== expectedHash) {
-        throw new HostError('MODEL_RUNTIME_INCOMPATIBLE');
-      }
     } else {
       const expectedHash = asset.executables[asset.entry];
       if (expectedHash && (await fileDigest(executable)) !== expectedHash) {
         throw new HostError('MODEL_RUNTIME_INCOMPATIBLE');
       }
-      const assets = await lstat(join(dirname(executable), 'assets'));
-      if (!assets.isDirectory()) throw new HostError('MODEL_RUNTIME_INCOMPATIBLE');
+      if (spec.layoutVerification === 'binary_hash_and_assets_dir') {
+        const assets = await lstat(join(dirname(executable), 'assets'));
+        if (!assets.isDirectory()) throw new HostError('MODEL_RUNTIME_INCOMPATIBLE');
+      }
     }
   } else {
     // Local system binaries are validated by regular executable permissions, native architecture
@@ -160,68 +144,35 @@ export async function probeRuntime(
   await workspace(async (dir) => {
     const profile = join(dir, kind);
     await mkdir(profile, { mode: 0o700 });
-    const env = processEnv(
-      dir,
-      executable,
-      kind === 'codex'
-        ? { CODEX_HOME: profile }
-        : kind === 'antigravity'
-          ? { AGY_CLI_DISABLE_AUTO_UPDATE: 'true', GEMINI_HOME: profile }
-          : kind === 'opencode'
-            ? {
-                OPENCODE_DISABLE_AUTOUPDATE: 'true',
-                OPENCODE_DISABLE_PROJECT_CONFIG: 'true',
-                OPENCODE_DISABLE_PLUGINS: 'true',
-                OPENCODE_DISABLE_EXTERNAL_SKILLS: 'true',
-                OPENCODE_DISABLE_MODELS_FETCH: '1',
-                XDG_CONFIG_HOME: join(profile, 'config'),
-                XDG_DATA_HOME: join(profile, 'data'),
-                XDG_CACHE_HOME: join(profile, 'cache'),
-              }
-            : { PI_CODING_AGENT_DIR: profile },
-    );
+    const env = processEnv(dir, executable, spec.buildProbeEnv(profile));
     const cwd = join(dir, 'work');
     const { stdout } = await execute(executable, ['--version'], {
       cwd,
       env,
       signal,
-      timeout: kind === 'antigravity' || kind === 'opencode' ? 30_000 : 8_000,
+      timeout: spec.versionTimeoutMs,
     });
     const trimmedVersion = stdout.trim();
     const parsedVersion = parseRuntimeVersionOutput(kind, trimmedVersion);
     if (managed && asset) {
-      const versionMatches =
-        kind === 'codex'
-          ? trimmedVersion === 'codex-cli ' + asset.version || parsedVersion === asset.version
-          : kind === 'opencode'
-            ? trimmedVersion === asset.version ||
-              trimmedVersion.endsWith(' ' + asset.version) ||
-              parsedVersion === asset.version
-            : trimmedVersion === asset.version || parsedVersion === asset.version;
-      if (!versionMatches) throw new HostError('MODEL_RUNTIME_INCOMPATIBLE');
+      if (!spec.matchManagedVersion(trimmedVersion, parsedVersion, asset.version)) {
+        throw new HostError('MODEL_RUNTIME_INCOMPATIBLE');
+      }
       detectedVersion = parsedVersion ?? asset.version;
     } else {
-      const minVersion = MIN_SUPPORTED_RUNTIME_VERSIONS[kind];
-      const cmp = compareSemver(parsedVersion, minVersion);
+      const cmp = compareSemver(parsedVersion, spec.minSupportedVersion);
       if (!parsedVersion || cmp === undefined || cmp < 0) {
         throw new HostError('MODEL_RUNTIME_INCOMPATIBLE');
       }
       detectedVersion = parsedVersion;
     }
     signal.throwIfAborted();
-    const args =
-      kind === 'codex'
-        ? ['app-server']
-        : kind === 'antigravity'
-          ? ['acp', `--gemini-dir=${profile}`, '--app-data-dir=antigravity-acp']
-          : kind === 'opencode'
-            ? ['acp']
-            : [...piRpcArguments, '--no-session'];
-    const client = new ProtocolClient(processes.start(executable, args, cwd, env), kind === 'pi' ? 'pi' : 'jsonrpc');
+    const args = spec.buildProbeArgs(profile);
+    const client = new ProtocolClient(processes.start(executable, args, cwd, env), spec.protocolFraming);
     const abort = () => client.close();
     signal.addEventListener('abort', abort, { once: true });
     try {
-      if (kind === 'codex') {
+      if (spec.wireProtocol === 'codex_app_server') {
         await client.call(
           'initialize',
           { clientInfo: { name: 'tidehand-probe', version: '0.1.0' }, capabilities: { experimentalApi: true } },
@@ -234,7 +185,7 @@ export async function probeRuntime(
           8_000,
         );
         assertCodexThreadPermissions(thread);
-      } else if (kind === 'antigravity' || kind === 'opencode') {
+      } else if (spec.wireProtocol === 'acp') {
         const hello = await client.call(
           'initialize',
           {
@@ -298,15 +249,11 @@ export async function localCandidates(
   homeDirectory: string = homedir(),
   platform: NodeJS.Platform = process.platform,
 ) {
+  const spec = MANAGED_RUNTIME_PROBE_SPECS[kind];
   const candidates = new Set<string>();
   const home = homeDirectory;
-  const names = kind === 'antigravity' ? ['antigravity', 'agy'] : [kind];
-  const searchDirs =
-    kind === 'antigravity'
-      ? [join(home, '.gemini', 'antigravity-cli', 'bin'), ...paths]
-      : kind === 'opencode'
-        ? [join(home, '.opencode', 'bin'), ...paths]
-        : paths;
+  const names = spec.binaryNames;
+  const searchDirs = [...spec.extraSearchDirs(home), ...paths];
   for (const directory of searchDirs) {
     for (const binaryName of names) {
       try {

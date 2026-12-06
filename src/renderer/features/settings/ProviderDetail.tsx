@@ -9,6 +9,11 @@ import {
 } from '../../../shared/model-runtimes';
 import { providerOAuthDescriptor } from '../../../shared/provider-oauth';
 import { providerPreset } from '../../../shared/provider-presets';
+import {
+  canRenewSubscriptionConnection,
+  getRuntimeDescriptor,
+  isSubscriptionConnection,
+} from '../../../shared/runtime-descriptors';
 import { createHostAction, createHostQuery, invoke, refreshHostViews } from '../../app/host';
 import { href } from '../../app/navigation';
 import { RemoteLockBox } from '../../app/remote-context';
@@ -27,20 +32,7 @@ import type { ModelConnection, ModelDirectory } from './model-types';
 type LifecycleAction = 'pause' | 'disconnect' | 'remove';
 
 function providerName(kind: ModelConnection['kind'], t: DesktopTranslate) {
-  switch (kind) {
-    case 'codex':
-      return t('desktop.base.codex');
-    case 'pi':
-      return t('desktop.base.pi');
-    case 'opencode':
-      return t('desktop.settingsModels.opencodeAcp');
-    case 'claude':
-      return t('desktop.settingsModels.claudeCode');
-    case 'antigravity':
-      return t('desktop.settingsModels.antigravity');
-    case 'acp-plugin':
-      return t('desktop.settingsModels.acpPluginEngine');
-  }
+  return t(getRuntimeDescriptor(kind).displayNameKey);
 }
 
 /**
@@ -92,10 +84,10 @@ export function ProviderDetail(props: {
     onCleanup(() => window.removeEventListener('focus', onWindowFocus));
   }
 
+  const runtimeDescriptor = () => getRuntimeDescriptor(props.connection.kind);
+
   function completeRenewCommand() {
-    if (props.connection.kind === 'claude') return 'models.completeClaudeLogin';
-    if (props.connection.kind === 'antigravity') return 'models.completeAntigravityLogin';
-    return 'models.completeCodexLogin';
+    return runtimeDescriptor().completeLoginAction ?? 'models.completeCodexLogin';
   }
 
   function pollRenewLogin(attempt: number, remaining: number) {
@@ -166,14 +158,7 @@ export function ProviderDetail(props: {
   const isFirst = () => activeConnections()[0]?.id === props.connection.id;
   const isLast = () => activeConnections().at(-1)?.id === props.connection.id;
 
-  const isSubscription = () =>
-    props.connection.subscription === true ||
-    props.connection.kind === 'codex' ||
-    (props.connection.kind === 'claude' &&
-      (props.connection.authMode === 'local' || props.connection.authMode === 'subscription')) ||
-    (props.connection.kind === 'antigravity' &&
-      (props.connection.authMode === 'local' || props.connection.authMode === 'subscription')) ||
-    props.connection.authMode === 'oauth';
+  const isSubscription = () => isSubscriptionConnection(props.connection);
 
   const oauthPreset = () => (props.connection.presetId ? providerPreset(props.connection.presetId) : undefined);
   const oauthDescriptor = () =>
@@ -185,11 +170,7 @@ export function ProviderDetail(props: {
         !row.removed &&
         row.id !== props.connection.id &&
         row.providerKey === props.connection.providerKey &&
-        (row.subscription === true ||
-          row.kind === 'codex' ||
-          row.authMode === 'oauth' ||
-          row.authMode === 'subscription' ||
-          row.authMode === 'local'),
+        isSubscriptionConnection(row),
     );
 
   const isStandalone = () => props.connection.poolMode === 'standalone';
@@ -198,9 +179,7 @@ export function ProviderDetail(props: {
     const preset = props.connection.presetId && providerPreset(props.connection.presetId);
     const vendor = preset
       ? presetLabel(preset, language())
-      : props.connection.kind === 'codex'
-        ? 'OpenAI'
-        : providerName(props.connection.kind, t);
+      : (runtimeDescriptor().defaultVendorName ?? providerName(props.connection.kind, t));
     return [vendor, props.connection.accountLabel, props.connection.protocol].filter(Boolean).join(' · ');
   };
 
@@ -589,80 +568,30 @@ export function ProviderDetail(props: {
               <div class="provider-section-head">
                 <h4>{t('desktop.settingsModels.accountPoolPolicy')}</h4>
                 <div class="actions">
-                  <Show when={props.connection.kind === 'codex' && props.connection.authMode !== 'local'}>
+                  <Show when={canRenewSubscriptionConnection(props.connection)}>
                     <Action
                       disabled={action.pending() || (!props.connection.enabled && !props.connection.disconnected)}
-                      onClick={() => startRenewSignIn()}
+                      onClick={() => startRenewSignIn(runtimeDescriptor().renewSignIn?.fallbackUrl)}
                     >
                       {t('desktop.settingsModels.renewSignIn')}
                     </Action>
                   </Show>
                   <Show
                     when={
-                      props.connection.kind === 'codex' &&
                       props.connection.disconnected &&
-                      props.connection.authMode === 'local'
+                      props.connection.authMode === 'local' &&
+                      runtimeDescriptor().localReconnect
                     }
                   >
-                    <Action
-                      primary
-                      disabled={action.pending()}
-                      onClick={() =>
-                        run('models.connectLocalCodex', { poolMode: isStandalone() ? 'standalone' : 'pooled' })
-                      }
-                    >
-                      {t('desktop.settingsModels.reconnectLocalCodex')}
-                    </Action>
-                  </Show>
-                  <Show when={props.connection.kind === 'claude' && props.connection.authMode === 'subscription'}>
-                    <Action
-                      disabled={action.pending() || (!props.connection.enabled && !props.connection.disconnected)}
-                      onClick={() => startRenewSignIn('https://claude.ai/login')}
-                    >
-                      {t('desktop.settingsModels.renewSignIn')}
-                    </Action>
-                  </Show>
-                  <Show
-                    when={
-                      props.connection.kind === 'claude' &&
-                      props.connection.disconnected &&
-                      props.connection.authMode === 'local'
-                    }
-                  >
-                    <Action
-                      primary
-                      disabled={action.pending()}
-                      onClick={() =>
-                        run('models.connectLocalClaude', { poolMode: isStandalone() ? 'standalone' : 'pooled' })
-                      }
-                    >
-                      {t('desktop.settingsModels.reconnectLocalClaudeCode')}
-                    </Action>
-                  </Show>
-                  <Show when={props.connection.kind === 'antigravity' && props.connection.authMode === 'subscription'}>
-                    <Action
-                      disabled={action.pending() || (!props.connection.enabled && !props.connection.disconnected)}
-                      onClick={() => startRenewSignIn()}
-                    >
-                      {t('desktop.settingsModels.renewSignIn')}
-                    </Action>
-                  </Show>
-                  <Show
-                    when={
-                      props.connection.kind === 'antigravity' &&
-                      props.connection.disconnected &&
-                      props.connection.authMode === 'local'
-                    }
-                  >
-                    <Action
-                      primary
-                      disabled={action.pending()}
-                      onClick={() =>
-                        run('models.connectLocalAntigravity', { poolMode: isStandalone() ? 'standalone' : 'pooled' })
-                      }
-                    >
-                      {t('desktop.settingsModels.reconnectLocalAntigravity')}
-                    </Action>
+                    {(reconnect) => (
+                      <Action
+                        primary
+                        disabled={action.pending()}
+                        onClick={() => run(reconnect().action, { poolMode: isStandalone() ? 'standalone' : 'pooled' })}
+                      >
+                        {t(reconnect().labelKey)}
+                      </Action>
+                    )}
                   </Show>
                   <Show when={props.connection.authMode === 'oauth' && oauthDescriptor()}>
                     <Action disabled={action.pending()} onClick={() => setRenewOAuth(true)}>
@@ -717,14 +646,9 @@ export function ProviderDetail(props: {
                       onClick={() =>
                         void action.execute(
                           () =>
-                            invoke<{ ready: boolean }>(
-                              props.connection.kind === 'claude'
-                                ? 'models.completeClaudeLogin'
-                                : props.connection.kind === 'antigravity'
-                                  ? 'models.completeAntigravityLogin'
-                                  : 'models.completeCodexLogin',
-                              { connectionId: props.connection.id },
-                            ),
+                            invoke<{ ready: boolean }>(completeRenewCommand(), {
+                              connectionId: props.connection.id,
+                            }),
                           (result) =>
                             setFeedback(
                               result.ready

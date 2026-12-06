@@ -11,6 +11,12 @@ import {
 } from '../../shared/host';
 import type { ModelPrice } from '../../shared/model-routing';
 import { isManagedRuntime, type ManagedRuntime, type RuntimeStatus } from '../../shared/model-runtimes';
+import {
+  computeDefaultConnectionRank,
+  findRecommendedModelId,
+  isModelRuntimeKind,
+  MODEL_RUNTIME_KINDS,
+} from '../../shared/runtime-descriptors';
 import { refreshAccountQuota } from './account-quota';
 import { stableExposedToolName } from './acp';
 import { readExternalConnectionQuota, supportsConnectionQuota } from './quota-providers';
@@ -57,9 +63,6 @@ import {
   type Secrets,
 } from './types';
 
-const kinds: Kind[] = ['codex', 'pi', 'opencode', 'claude', 'antigravity', 'acp-plugin'];
-const SECOND_BATCH: Kind[] = [];
-
 function key(connectionId: string, id: string): string {
   return createHash('sha256')
     .update(JSON.stringify([connectionId, id]))
@@ -78,19 +81,12 @@ function automaticDefault(store: Store): ModelSelection | undefined {
   const connections = store
     .list<Connection>(TABLE.connection)
     .filter((item) => item.enabled && !item.removed && !item.disconnected && item.authStatus !== 'failed');
-  // Keep anonymous free-tier OpenCode strictly as the lowest-priority fallback so
+  // Keep anonymous free-tier connections strictly as the lowest-priority fallback so
   // any user-configured paid, subscription, or local model always takes precedence.
-  const rank = (item: Connection) =>
-    item.kind === 'opencode' && item.authMode === 'free'
-      ? 99
-      : item.kind === 'codex' && item.accountFingerprint
-        ? 0
-        : item.presetId === 'anthropic-api'
-          ? 1
-          : item.presetId === 'xai-api'
-            ? 2
-            : 3;
-  connections.sort((a, b) => rank(a) - rank(b) || (a.createdAt ?? 0) - (b.createdAt ?? 0));
+  connections.sort(
+    (a, b) =>
+      computeDefaultConnectionRank(a) - computeDefaultConnectionRank(b) || (a.createdAt ?? 0) - (b.createdAt ?? 0),
+  );
   const models = store.list<Model>(TABLE.model);
   for (const item of connections) {
     const options = models.filter(
@@ -102,7 +98,8 @@ function automaticDefault(store: Store): ModelSelection | undefined {
         !model.hidden &&
         (model.configured || model.verified),
     );
-    const recommended = item.kind === 'codex' ? options.find((model) => model.modelId === 'gpt-6.2-sol') : undefined;
+    const preferredModelId = findRecommendedModelId(item.kind);
+    const recommended = preferredModelId ? options.find((model) => model.modelId === preferredModelId) : undefined;
     const model = recommended ?? options[0];
     if (model) return { kind: 'direct', connectionId: item.id, modelId: model.modelId };
   }
@@ -438,10 +435,10 @@ export function modelSettings(
         selection: selected(store),
         botSelection: selected(store, 'bot'),
         botInheritsFlow: !store.get(TABLE.settings, 'bot-default'),
-        runtimes: kinds.map((kind) => ({
+        runtimes: MODEL_RUNTIME_KINDS.map((kind) => ({
           kind,
           tools: runtime[kind].tools,
-          secondBatch: SECOND_BATCH.includes(kind),
+          secondBatch: false,
           status: isManagedRuntime(kind) ? runtimeStatus?.(kind) : undefined,
         })),
       };
@@ -466,8 +463,8 @@ export function modelSettings(
       const previous = input.id == null ? undefined : connectionOf(input.id);
       checkVersion(previous, input.expectedVersion ?? input.version);
       const kind = input.kind ?? previous?.kind;
-      if (!kinds.includes(kind as Kind)) throw new HostError('INVALID_MODEL_RUNTIME');
-      const currentKind = kind as Kind;
+      if (!isModelRuntimeKind(kind)) throw new HostError('INVALID_MODEL_RUNTIME');
+      const currentKind = kind;
       const name = asText(input.name ?? previous?.name, 128);
       const preset = typeof input.presetId === 'string' ? providerPreset(input.presetId) : undefined;
       if (typeof input.presetId === 'string' && !preset?.available) throw new HostError('INVALID_MODEL_INPUT');
@@ -758,11 +755,7 @@ export function modelSettings(
       if (connection.secretId) await secrets.remove(connection.secretId).catch(() => {});
       if (removed) await removeConnectionEnvVars(secrets, connection.id);
       runtime[connection.kind]?.evictConnection?.(connection.id);
-      if (connection.kind === 'codex') await runtime.codex.forgetProfile?.(connection).catch(() => {});
-      if (connection.kind === 'claude') await runtime.claude.forgetProfile?.(connection).catch(() => {});
-      if (connection.kind === 'antigravity') await runtime.antigravity.forgetProfile?.(connection).catch(() => {});
-      if (connection.kind === 'opencode') await runtime.opencode.forgetProfile?.(connection).catch(() => {});
-      if (connection.kind === 'acp-plugin') await runtime['acp-plugin'].forgetProfile?.(connection).catch(() => {});
+      await runtime[connection.kind]?.forgetProfile?.(connection).catch(() => {});
       return { affected, removed };
     },
     'models.editModel': (input) => {

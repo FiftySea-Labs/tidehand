@@ -5,6 +5,7 @@ import type { Data, RunUsage, Store } from '../../shared/host';
 import type { ModelPrice, PriceCurrency } from '../../shared/model-routing';
 import type { BillingKind, CostKind, PricingSource } from '../../shared/usage';
 import { providerPreset } from '../../shared/provider-presets';
+import { classifyConnectionBilling, resolveDefaultCacheRateMultipliers } from '../../shared/runtime-descriptors';
 import type { Connection, Model } from '../models/types';
 import { TABLE } from '../models/routes';
 
@@ -137,23 +138,9 @@ function getBundledIndex(): Map<string, ResolvedPrice> {
 }
 
 function defaultCacheRates(modelId: string, base: { input: number; cacheRead?: number; cacheWrite?: number }) {
-  const lower = modelId.toLowerCase();
-  const isAnthropic = lower.includes('claude');
-  const isOpenAi = lower.includes('gpt-') || /^o[134]/.test(lower) || lower.includes('codex');
-  const isDeepSeek = lower.includes('deepseek');
-  const isGemini = lower.includes('gemini');
-  const cacheRead =
-    base.cacheRead ??
-    (isAnthropic
-      ? base.input * 0.1
-      : isOpenAi
-        ? base.input * 0.1
-        : isDeepSeek
-          ? base.input * 0.25
-          : isGemini
-            ? base.input * 0.25
-            : base.input * 0.5);
-  const cacheWrite = base.cacheWrite ?? (isAnthropic ? base.input * 1.25 : base.input);
+  const { cacheReadMultiplier, cacheWriteMultiplier } = resolveDefaultCacheRateMultipliers(modelId);
+  const cacheRead = base.cacheRead ?? base.input * cacheReadMultiplier;
+  const cacheWrite = base.cacheWrite ?? base.input * cacheWriteMultiplier;
   return { cacheRead, cacheWrite };
 }
 
@@ -174,16 +161,8 @@ function isLoopbackUrl(raw?: string): boolean {
 export function classifyBillingKind(connection?: Connection): BillingKind {
   if (!connection) return 'unknown';
   const preset = connection.presetId ? providerPreset(connection.presetId) : undefined;
-  if (preset?.local || isLoopbackUrl(connection.baseUrl)) return 'local';
-  if (connection.kind === 'codex') return 'subscription';
-  if (connection.authMode === 'subscription' || connection.authMode === 'oauth') return 'subscription';
-  if (
-    (connection.kind === 'claude' || connection.kind === 'antigravity') &&
-    (connection.authMode === 'local' || !connection.secretId)
-  )
-    return 'subscription';
-  if (connection.authMode === 'api-key' || connection.kind === 'pi' || connection.secretId) return 'api';
-  return 'unknown';
+  const isLocal = Boolean(preset?.local || isLoopbackUrl(connection.baseUrl));
+  return classifyConnectionBilling(connection, isLocal);
 }
 
 /**

@@ -22,6 +22,7 @@ import type {
   UsageSeriesPoint,
   UsageTotalsView,
 } from '../../shared/usage';
+import { resolveConnectionProviderKey, supportsAccountFingerprintDedupe } from '../../shared/runtime-descriptors';
 import { readQuota, TABLE } from '../models/routes';
 import { supportsConnectionQuota } from '../models/quota-providers';
 import type { Connection } from '../models/types';
@@ -266,7 +267,7 @@ export function queryUsageQuotas(
     if (!reportsQuota && !quota) continue;
     // Skip incomplete subscription accounts that have never completed sign-in and have no cached quota.
     if (
-      (conn.kind === 'codex' || conn.kind === 'antigravity') &&
+      supportsAccountFingerprintDedupe(conn.kind) &&
       !conn.accountFingerprint &&
       conn.authStatus !== 'passed' &&
       !quota
@@ -289,7 +290,7 @@ export function queryUsageQuotas(
         connectionId: conn.id,
         connectionName: conn.name,
         harness: conn.kind,
-        providerKey: conn.presetId ?? (conn.kind === 'codex' ? 'openai' : conn.kind),
+        providerKey: resolveConnectionProviderKey(conn),
         accountLabel: conn.accountLabel,
         reportsQuota,
         observedAt: quota?.observedAt,
@@ -304,7 +305,7 @@ export function queryUsageQuotas(
   // (keeps the healthiest / freshest entry so the same subscription never appears twice).
   const bestByFingerprint = new Map<string, Candidate>();
   for (const cand of candidates) {
-    if ((cand.conn.kind === 'codex' || cand.conn.kind === 'antigravity') && cand.conn.accountFingerprint) {
+    if (supportsAccountFingerprintDedupe(cand.conn.kind) && cand.conn.accountFingerprint) {
       const key = `${cand.conn.kind}:${cand.conn.accountFingerprint}`;
       const prev = bestByFingerprint.get(key);
       if (
@@ -323,7 +324,7 @@ export function queryUsageQuotas(
   const emittedFingerprints = new Set<string>();
   const result: UsageQuotaConnectionView[] = [];
   for (const cand of candidates) {
-    if ((cand.conn.kind === 'codex' || cand.conn.kind === 'antigravity') && cand.conn.accountFingerprint) {
+    if (supportsAccountFingerprintDedupe(cand.conn.kind) && cand.conn.accountFingerprint) {
       const key = `${cand.conn.kind}:${cand.conn.accountFingerprint}`;
       if (emittedFingerprints.has(key)) continue;
       emittedFingerprints.add(key);
