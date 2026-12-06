@@ -81,12 +81,12 @@ jobs:
                 ;;
             esac
             case "$file" in
-              apps/mobile/*|packages/avatar-kit/*|packages/composer-kit/*|packages/i18n/*|packages/remote-protocol/*|packages/remote-client/*|packages/telemetry/*|design/*|biome.json|package.json|pnpm-lock.yaml|.github/workflows/ci.yml)
+              apps/mobile/*|src/main/remote/*|packages/avatar-kit/*|packages/composer-kit/*|packages/i18n/*|packages/remote-protocol/*|packages/remote-client/*|packages/telemetry/*|design/*|biome.json|package.json|pnpm-lock.yaml|.github/workflows/ci.yml)
                 mobile=true
                 ;;
             esac
             case "$file" in
-              services/*|packages/remote-protocol/*|packages/mobile-updates-worker/*|packages/telemetry/*|biome.json|package.json|pnpm-lock.yaml|.github/workflows/ci.yml)
+              services/*|packages/remote-protocol/*|packages/remote-relay/*|packages/mobile-updates-worker/*|packages/telemetry/*|biome.json|package.json|pnpm-lock.yaml|.github/workflows/ci.yml)
                 workers=true
                 ;;
             esac
@@ -123,7 +123,7 @@ jobs:
           echo "OK PR title: $PR_TITLE"
 
   quality-gates:
-    name: Quality gates (lint, typecheck, theme, assets)
+    name: Quality gates (lint, typecheck, theme, assets, test hygiene)
     needs: detect
     if: needs.detect.outputs.code == 'true'
     runs-on: ubuntu-latest
@@ -161,6 +161,9 @@ jobs:
       - name: i18n catalog & anti-regression guard
         run: pnpm check:i18n
 
+      - name: Test hygiene & ratchet guard
+        run: pnpm check:test-hygiene
+
   test-desktop:
     name: Desktop & packages tests + build
     needs: detect
@@ -193,6 +196,9 @@ jobs:
       - name: Build desktop bundle
         run: pnpm build:desktop
 
+      - name: Build standalone server bundle
+        run: pnpm build:server
+
   test-mobile:
     name: Mobile tests
     needs: detect
@@ -223,6 +229,7 @@ jobs:
         run: |
           npm --prefix apps/mobile run typecheck
           npm --prefix apps/mobile test
+          npm --prefix apps/mobile run test:maestro:lint
 
   test-workers:
     name: Cloudflare Workers tests

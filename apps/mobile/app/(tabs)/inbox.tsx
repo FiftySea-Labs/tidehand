@@ -1117,6 +1117,7 @@ export default function InboxTab() {
 
   return (
     <SafeAreaView
+      testID="inbox.screen"
       edges={shell.geometry.showRail ? ['top', 'right', 'bottom'] : ['top']}
       style={[styles.safe, { backgroundColor: theme.colors.background }]}
     >

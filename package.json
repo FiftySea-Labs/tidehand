@@ -24,14 +24,19 @@
     "verify:updates": "node scripts/verify-update-artifacts.mjs",
     "lint": "biome check .",
     "format": "biome format --write .",
-    "check": "pnpm lint && pnpm typecheck && pnpm check:theme && pnpm check:assets && pnpm check:i18n && pnpm test",
+    "check": "pnpm lint && pnpm typecheck && pnpm check:theme && pnpm check:assets && pnpm check:i18n && pnpm check:test-hygiene && pnpm test",
+    "check:all": "pnpm check && pnpm test:mobile && pnpm test:workers && pnpm build:desktop && pnpm build:server",
     "typecheck": "tsc --noEmit",
     "check:theme": "node scripts/check-theme-tokens.mjs",
     "check:i18n": "node --import tsx scripts/check-i18n.mjs",
+    "check:test-hygiene": "node scripts/check-test-hygiene.mjs",
     "sync:assets": "node scripts/sync-design-assets.mjs",
     "check:assets": "node scripts/sync-design-assets.mjs --check && node scripts/check-image-assets.mjs",
     "logs:tail": "node scripts/tail-logs.mjs",
-    "test": "node --import tsx --test 'tests/*.test.ts' 'src/main/**/*.test.ts' 'packages/*/src/**/*.test.ts'"
+    "test": "node --import tsx --test 'tests/**/*.test.ts' 'src/main/**/*.test.ts' 'packages/*/src/**/*.test.ts'",
+    "test:mobile": "npm --prefix apps/mobile run typecheck && npm --prefix apps/mobile test && npm --prefix apps/mobile run test:maestro:lint",
+    "test:workers": "node scripts/run-worker-tests.mjs",
+    "test:all": "pnpm test && pnpm test:mobile && pnpm test:workers"
   },
   "dependencies": {
     "@fontsource-variable/geist": "5.3.0",
