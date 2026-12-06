@@ -1,0 +1,334 @@
+import type { BotGrantMode, EffectiveAclView, FlowGrantMode, GroupGrantMode } from '@tidehand/remote-protocol';
+import type { Data, Item, Run, Store } from '../../../shared/host';
+import { isHighRiskAttentionDetails } from '../guardrails';
+import {
+  OWNER_PRINCIPAL_ID,
+  type PrincipalAclPolicy,
+  VALID_BOT_MODES,
+  VALID_FLOW_MODES,
+  VALID_GROUP_MODES,
+} from './types';
+
+export function isOwnerPolicy(policy: PrincipalAclPolicy): boolean {
+  return policy.id === OWNER_PRINCIPAL_ID && policy.preset === 'owner';
+}
+
+export function getBotGrantMode(policy: PrincipalAclPolicy, botId: string): BotGrantMode {
+  if (isOwnerPolicy(policy)) return 'chat_shared';
+  const explicit = policy.bots.grants[botId];
+  if (explicit && VALID_BOT_MODES.has(explicit)) return explicit;
+  return policy.bots.defaultMode;
+}
+
+export function isBotReadable(mode: BotGrantMode): boolean {
+  return mode !== 'none';
+}
+
+export function isBotWritable(mode: BotGrantMode): boolean {
+  return mode === 'chat_isolated' || mode === 'chat_shared' || mode === 'dedicated';
+}
+
+export function getGroupGrantMode(policy: PrincipalAclPolicy, groupChatId: string): GroupGrantMode {
+  if (isOwnerPolicy(policy)) return 'chat_shared';
+  const explicit = policy.groups?.grants?.[groupChatId];
+  if (explicit && VALID_GROUP_MODES.has(explicit)) return explicit;
+  return policy.groups?.defaultMode ?? 'none';
+}
+
+export function isGroupReadable(mode: GroupGrantMode): boolean {
+  return mode !== 'none';
+}
+
+export function isGroupWritable(mode: GroupGrantMode): boolean {
+  return mode === 'chat_isolated' || mode === 'chat_shared';
+}
+
+export function canAccessGroupSession(
+  policy: PrincipalAclPolicy,
+  groupMode: GroupGrantMode,
+  session: { ownerPrincipalId?: string; visibility?: 'private' | 'shared' },
+): boolean {
+  if (isOwnerPolicy(policy)) return true;
+  if (!isGroupReadable(groupMode)) return false;
+  const sessionOwner = session.ownerPrincipalId || OWNER_PRINCIPAL_ID;
+  if (sessionOwner === policy.id) return true;
+  if ((groupMode === 'chat_shared' || groupMode === 'read_only') && session.visibility === 'shared') {
+    return true;
+  }
+  return false;
+}
+
+export function canWriteGroupSession(
+  policy: PrincipalAclPolicy,
+  groupMode: GroupGrantMode,
+  session: { ownerPrincipalId?: string; visibility?: 'private' | 'shared' },
+): boolean {
+  return isGroupWritable(groupMode) && canAccessGroupSession(policy, groupMode, session);
+}
+
+/**
+ * Enforces Confused-Deputy defense inside multi-BOT group chats:
+ * filters member BOTs strictly to those the principal is independently authorized to read/chat with.
+ */
+export function filterAuthorizedGroupMembers(
+  policy: PrincipalAclPolicy,
+  memberBotIds: readonly string[],
+  requireWrite = false,
+): string[] {
+  if (isOwnerPolicy(policy)) return [...memberBotIds];
+  return memberBotIds.filter((botId) => {
+    const mode = getBotGrantMode(policy, botId);
+    return requireWrite ? isBotWritable(mode) : isBotReadable(mode);
+  });
+}
+
+export function getFlowGrantMode(policy: PrincipalAclPolicy, flowId: string): FlowGrantMode {
+  if (isOwnerPolicy(policy)) return 'run';
+  const explicit = policy.flows.grants[flowId];
+  if (explicit && VALID_FLOW_MODES.has(explicit)) return explicit;
+  return policy.flows.defaultMode;
+}
+
+export function canAccessSession(
+  policy: PrincipalAclPolicy,
+  botMode: BotGrantMode,
+  session: { ownerPrincipalId?: string; visibility?: 'private' | 'shared' },
+): boolean {
+  if (isOwnerPolicy(policy)) return true;
+  if (!isBotReadable(botMode)) return false;
+  const sessionOwner = session.ownerPrincipalId || OWNER_PRINCIPAL_ID;
+  if (sessionOwner === policy.id) return true;
+  if ((botMode === 'chat_shared' || botMode === 'read_only') && session.visibility === 'shared') {
+    return true;
+  }
+  return false;
+}
+
+export function canWriteSession(
+  policy: PrincipalAclPolicy,
+  botMode: BotGrantMode,
+  session: { ownerPrincipalId?: string; visibility?: 'private' | 'shared' },
+): boolean {
+  return isBotWritable(botMode) && canAccessSession(policy, botMode, session);
+}
+
+export function canAccessBotMemory(policy: PrincipalAclPolicy, botId: string): boolean {
+  if (isOwnerPolicy(policy)) return true;
+  const mode = getBotGrantMode(policy, botId);
+  if (!isBotReadable(mode)) return false;
+  if (policy.capabilities.memoryAccess === 'none') return false;
+  if (policy.capabilities.memoryAccess === 'dedicated_only') return mode === 'dedicated';
+  return true;
+}
+
+export function canApproveAttention(policy: PrincipalAclPolicy, record: { kind?: string; details?: Data }): boolean {
+  if (record.kind !== 'approval') return true;
+  if (isOwnerPolicy(policy) || policy.capabilities.approvalAuthority === 'owner_full') return true;
+  if (
+    policy.capabilities.approvalAuthority === 'none' ||
+    policy.capabilities.approvalAuthority === 'delegate_to_owner'
+  ) {
+    return false;
+  }
+  if (policy.capabilities.approvalAuthority === 'low_risk_self_only') {
+    if (isHighRiskAttentionDetails(record.details)) return false;
+    if (record.details?.hostOwnedConfirmation === true) return false;
+    return true;
+  }
+  return false;
+}
+
+export function resolveRunPrincipalId(run: Run): string {
+  const fromOrigin = run.request.origin?.principalId;
+  if (typeof fromOrigin === 'string' && fromOrigin.trim()) return fromOrigin.trim();
+  return OWNER_PRINCIPAL_ID;
+}
+
+export function resolveRunAccess(
+  store: Store,
+  policy: PrincipalAclPolicy,
+  run: Run,
+): { readable: boolean; writable: boolean; ownerPrincipalId: string } {
+  const originPrincipal = resolveRunPrincipalId(run);
+  if (isOwnerPolicy(policy)) {
+    return { readable: true, writable: true, ownerPrincipalId: originPrincipal };
+  }
+
+  if (run.request.executor.kind === 'bot') {
+    const botId = run.request.executor.id;
+    const botMode = getBotGrantMode(policy, botId);
+    if (!isBotReadable(botMode)) {
+      return { readable: false, writable: false, ownerPrincipalId: originPrincipal };
+    }
+    if (run.request.trigger === 'group_message' && run.request.target.groupChatId) {
+      const groupChatId = run.request.target.groupChatId;
+      const groupMode = getGroupGrantMode(policy, groupChatId);
+      if (!isGroupReadable(groupMode)) {
+        return { readable: false, writable: false, ownerPrincipalId: originPrincipal };
+      }
+      const gSessId = run.request.target.groupSessionId ?? run.request.target.sessionId;
+      if (typeof gSessId === 'string' && gSessId) {
+        const gSess = store.get<
+          Item & { groupChatId?: string; ownerPrincipalId?: string; visibility?: 'private' | 'shared' }
+        >('group_sessions', gSessId);
+        if (gSess && gSess.groupChatId === groupChatId) {
+          const readable = canAccessGroupSession(policy, groupMode, gSess);
+          const writable = canWriteGroupSession(policy, groupMode, gSess) && isBotWritable(botMode);
+          return {
+            readable,
+            writable,
+            ownerPrincipalId: gSess.ownerPrincipalId || originPrincipal,
+          };
+        }
+      }
+      const readable = originPrincipal === policy.id;
+      return {
+        readable,
+        writable: readable && isGroupWritable(groupMode) && isBotWritable(botMode),
+        ownerPrincipalId: originPrincipal,
+      };
+    }
+    const sessionId = run.request.target.sessionId;
+    if (typeof sessionId === 'string' && sessionId) {
+      const session = store.get<
+        Item & { botId?: string; purpose?: string; ownerPrincipalId?: string; visibility?: 'private' | 'shared' }
+      >('bot_sessions', sessionId);
+      if (session && session.botId === botId) {
+        // Delegated object_call runs execute inside a shared system `purpose: 'call'` session whose
+        // ownerPrincipalId defaults to 'owner'; authorize by caller principal + target BOT + parent session.
+        if (run.request.trigger === 'object_call' && session.purpose === 'call') {
+          if (originPrincipal !== policy.id) {
+            return { readable: false, writable: false, ownerPrincipalId: originPrincipal };
+          }
+          let parentReadable = true;
+          let parentWritable = true;
+          const callerRef = run.request.origin?.caller as { kind?: unknown; id?: unknown } | undefined;
+          const parentSessionId =
+            typeof run.request.origin?.parentSessionId === 'string' && run.request.origin.parentSessionId.trim()
+              ? run.request.origin.parentSessionId.trim()
+              : undefined;
+          if (parentSessionId && callerRef?.kind === 'bot' && typeof callerRef.id === 'string' && callerRef.id) {
+            const parentBotMode = getBotGrantMode(policy, callerRef.id);
+            const parentSession = store.get<
+              Item & { botId?: string; ownerPrincipalId?: string; visibility?: 'private' | 'shared' }
+            >('bot_sessions', parentSessionId);
+            if (!parentSession || parentSession.botId !== callerRef.id) {
+              parentReadable = false;
+              parentWritable = false;
+            } else {
+              parentReadable = canAccessSession(policy, parentBotMode, parentSession);
+              parentWritable = canWriteSession(policy, parentBotMode, parentSession);
+            }
+          }
+          const readable = isBotReadable(botMode) && parentReadable;
+          const writable = readable && isBotWritable(botMode) && parentWritable;
+          return {
+            readable,
+            writable,
+            ownerPrincipalId: originPrincipal,
+          };
+        }
+        const readable = canAccessSession(policy, botMode, session);
+        const writable = canWriteSession(policy, botMode, session);
+        return {
+          readable,
+          writable,
+          ownerPrincipalId: session.ownerPrincipalId || originPrincipal,
+        };
+      }
+    }
+    const readable = originPrincipal === policy.id;
+    return { readable, writable: readable && isBotWritable(botMode), ownerPrincipalId: originPrincipal };
+  }
+
+  // Flow run
+  const flowMode = getFlowGrantMode(policy, run.request.executor.id);
+  if (flowMode === 'none') {
+    return { readable: false, writable: false, ownerPrincipalId: originPrincipal };
+  }
+  return {
+    readable: true,
+    writable: flowMode === 'run' && originPrincipal === policy.id,
+    ownerPrincipalId: originPrincipal,
+  };
+}
+
+export function projectEffectiveAcl(policy: PrincipalAclPolicy, store: Store): EffectiveAclView {
+  const owner = isOwnerPolicy(policy);
+  const botModes: Record<string, Exclude<BotGrantMode, 'none'>> = {};
+  const groupModes: Record<string, Exclude<GroupGrantMode, 'none'>> = {};
+  const flowModes: Record<string, Exclude<FlowGrantMode, 'none'>> = {};
+
+  const bots = store.list<Item & { archived?: boolean }>('bots').filter((b) => !b.archived);
+  for (const bot of bots) {
+    const mode = getBotGrantMode(policy, bot.id);
+    if (mode !== 'none') botModes[bot.id] = mode;
+  }
+
+  const groupChats = store
+    .list<Item & { archived?: boolean; memberBotIds?: string[] }>('group_chats')
+    .filter((g) => !g.archived);
+  for (const gc of groupChats) {
+    const mode = getGroupGrantMode(policy, gc.id);
+    if (mode === 'none') continue;
+    const visibleMembers = filterAuthorizedGroupMembers(policy, gc.memberBotIds ?? [], false);
+    if (owner || visibleMembers.length > 0) {
+      groupModes[gc.id] = mode;
+    }
+  }
+
+  const flows = store.list<Item & { archived?: boolean }>('flows').filter((t) => !t.archived);
+  for (const flow of flows) {
+    const mode = getFlowGrantMode(policy, flow.id);
+    if (mode !== 'none') flowModes[flow.id] = mode;
+  }
+
+  const canApproveTools: EffectiveAclView['capabilities']['canApproveTools'] =
+    owner || policy.capabilities.approvalAuthority === 'owner_full'
+      ? 'full'
+      : policy.capabilities.approvalAuthority === 'low_risk_self_only'
+        ? 'low_risk_only'
+        : policy.capabilities.approvalAuthority === 'delegate_to_owner'
+          ? 'delegate_to_owner'
+          : 'none';
+
+  const activeDedicatedCount = owner
+    ? 0
+    : store
+        .list<Item & { dedicatedPrincipalId?: string; archived?: boolean }>('bots')
+        .filter((b) => !b.archived && b.dedicatedPrincipalId === policy.id).length;
+  const maxDedicated = policy.bots.maxDedicatedBots ?? 3;
+
+  return {
+    principalId: policy.id,
+    displayName: policy.displayName,
+    preset: policy.preset,
+    aclVersion: policy.version,
+    isOwner: owner,
+    botModes,
+    groupModes,
+    flowModes,
+    capabilities: {
+      canApproveTools,
+      workspaceBrowseAndDiff: policy.capabilities.workspaceBrowseAndDiff,
+      workspaceApplyUndo: policy.capabilities.workspaceApplyUndo,
+      artifactDownload: policy.capabilities.artifactDownload,
+      attachmentUpload: policy.capabilities.attachmentUpload,
+      canSelectBotModel: policy.capabilities.canSelectBotModel,
+      canToggleSchedules: policy.flows.canToggleSchedules,
+      canCreateDedicatedBot: owner ? true : policy.bots.canCreateDedicatedBot,
+      ...(!owner
+        ? {
+            remainingDedicatedBotSlots: policy.bots.canCreateDedicatedBot
+              ? Math.max(0, maxDedicated - activeDedicatedCount)
+              : 0,
+          }
+        : {}),
+      canManageBots: owner,
+      canManageFlows: owner,
+      canManageGroups: owner,
+      canManageSchedules: owner,
+      memoryAccess: policy.capabilities.memoryAccess,
+    },
+  };
+}

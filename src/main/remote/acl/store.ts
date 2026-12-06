@@ -1,0 +1,307 @@
+import { randomUUID } from 'node:crypto';
+import type { DatabaseSync } from 'node:sqlite';
+import type { ApprovalAuthority, BotGrantMode, FlowGrantMode, GroupGrantMode } from '@tidehand/remote-protocol';
+import { HostError, type Item, type Store } from '../../../shared/host';
+import {
+  buildFailClosedPolicy,
+  buildPresetPrincipalPolicy,
+  isValidPrincipalPolicy,
+  OWNER_PRINCIPAL_ID,
+  type PrincipalAclPolicy,
+  type PrincipalUsageSnapshot,
+  REMOTE_PRINCIPALS_TABLE,
+  type SavePrincipalInput,
+  VALID_APPROVAL_AUTHORITIES,
+  VALID_BOT_MODES,
+  VALID_FLOW_MODES,
+  VALID_GROUP_MODES,
+  VALID_MEMORY_ACCESS,
+  VALID_PRESETS,
+} from './types';
+
+export function defaultReadUsageFromStore(
+  store: Store,
+  principalId: string,
+  localDay: string,
+  monthPrefix: string,
+): PrincipalUsageSnapshot {
+  const db = (store as Store & { db?: DatabaseSync }).db;
+  if (!db) return { dailyTokens: 0, monthlyUsd: 0 };
+  try {
+    const dayRow = db
+      .prepare(
+        'SELECT COALESCE(SUM(total_tokens), 0) AS total FROM usage_ledger WHERE principal_id = ? AND local_day = ?',
+      )
+      .get(principalId, localDay) as { total?: number } | undefined;
+    const monthRow = db
+      .prepare(
+        "SELECT COALESCE(SUM(cost_usd), 0) AS total FROM usage_ledger WHERE principal_id = ? AND local_day LIKE ? AND cost_kind = 'actual_estimate'",
+      )
+      .get(principalId, `${monthPrefix}%`) as { total?: number } | undefined;
+    return {
+      dailyTokens: Number(dayRow?.total ?? 0),
+      monthlyUsd: Number(monthRow?.total ?? 0),
+    };
+  } catch {
+    return { dailyTokens: 0, monthlyUsd: 0 };
+  }
+}
+
+/**
+ * Persistent Host ACL policy store (`remote_principals`) with optimistic locking
+ * and strict Fail-Closed resolution for non-owner principals.
+ */
+export function createRemoteAclStore(store: Store, now: () => number = Date.now) {
+  function ensureOwnerPrincipal(): PrincipalAclPolicy {
+    const existing = store.get<PrincipalAclPolicy>(REMOTE_PRINCIPALS_TABLE, OWNER_PRINCIPAL_ID);
+    if (existing && isValidPrincipalPolicy(existing) && existing.preset === 'owner') {
+      return existing;
+    }
+    const created = buildPresetPrincipalPolicy('owner', OWNER_PRINCIPAL_ID, 'Owner', now(), 1);
+    return store.put<PrincipalAclPolicy>(REMOTE_PRINCIPALS_TABLE, created);
+  }
+
+  function resolvePolicy(principalId?: string): PrincipalAclPolicy {
+    if (!principalId || principalId === OWNER_PRINCIPAL_ID) {
+      const existing = store.get<PrincipalAclPolicy>(REMOTE_PRINCIPALS_TABLE, OWNER_PRINCIPAL_ID);
+      if (existing && isValidPrincipalPolicy(existing) && existing.preset === 'owner') {
+        return existing;
+      }
+      return buildPresetPrincipalPolicy('owner', OWNER_PRINCIPAL_ID, 'Owner', 0, 1);
+    }
+    const raw = store.get<Item>(REMOTE_PRINCIPALS_TABLE, principalId);
+    if (!isValidPrincipalPolicy(raw)) {
+      return buildFailClosedPolicy(principalId);
+    }
+    // Non-owner IDs may never elevate themselves to 'owner' preset even if DB row was edited.
+    if (raw.preset === 'owner') {
+      return buildFailClosedPolicy(principalId);
+    }
+    return raw;
+  }
+
+  function getPrincipal(principalId: string): PrincipalAclPolicy | undefined {
+    const raw = store.get<Item>(REMOTE_PRINCIPALS_TABLE, principalId);
+    if (!isValidPrincipalPolicy(raw)) return undefined;
+    return raw;
+  }
+
+  function listPrincipals(): PrincipalAclPolicy[] {
+    const owner = ensureOwnerPrincipal();
+    const rows = store
+      .list<Item>(REMOTE_PRINCIPALS_TABLE)
+      .filter(isValidPrincipalPolicy)
+      .filter((row) => row.id !== OWNER_PRINCIPAL_ID)
+      .sort((a, b) => a.createdAt - b.createdAt);
+    return [owner, ...rows];
+  }
+
+  function savePrincipal(input: SavePrincipalInput): PrincipalAclPolicy {
+    const displayName = typeof input.displayName === 'string' ? input.displayName.trim().slice(0, 64) : '';
+    if (!displayName) throw new HostError('INVALID_INPUT', { field: 'displayName' });
+    if (!VALID_PRESETS.has(input.preset)) throw new HostError('INVALID_INPUT', { field: 'preset' });
+
+    return store.transaction(() => {
+      const requestedId = typeof input.id === 'string' && input.id.trim() ? input.id.trim() : undefined;
+      if (requestedId === OWNER_PRINCIPAL_ID || input.preset === 'owner') {
+        if (requestedId && requestedId !== OWNER_PRINCIPAL_ID) {
+          throw new HostError('INVALID_INPUT', { field: 'preset' });
+        }
+        const existing = ensureOwnerPrincipal();
+        if (input.expectedVersion !== undefined && existing.version !== input.expectedVersion) {
+          throw new HostError('VERSION_CONFLICT');
+        }
+        const next: PrincipalAclPolicy = {
+          ...existing,
+          displayName,
+          version: existing.version + 1,
+          updatedAt: now(),
+        };
+        return store.put<PrincipalAclPolicy>(REMOTE_PRINCIPALS_TABLE, next);
+      }
+
+      const existing = requestedId ? store.get<PrincipalAclPolicy>(REMOTE_PRINCIPALS_TABLE, requestedId) : undefined;
+      if (requestedId && existing && !isValidPrincipalPolicy(existing)) {
+        throw new HostError('INVALID_INPUT');
+      }
+      if (existing && input.expectedVersion !== undefined && existing.version !== input.expectedVersion) {
+        throw new HostError('VERSION_CONFLICT');
+      }
+
+      const ts = now();
+      const targetId = existing?.id ?? requestedId ?? `member:${randomUUID()}`;
+      const base = buildPresetPrincipalPolicy(input.preset, targetId, displayName, existing?.createdAt ?? ts);
+
+      const botGrants: Record<string, BotGrantMode> = {};
+      const rawBotGrants = input.bots?.grants ?? existing?.bots.grants ?? {};
+      for (const [botId, mode] of Object.entries(rawBotGrants)) {
+        if (typeof botId === 'string' && botId.trim() && VALID_BOT_MODES.has(mode) && mode !== 'none') {
+          botGrants[botId.trim()] = mode;
+        }
+      }
+
+      const flowGrants: Record<string, FlowGrantMode> = {};
+      const rawFlowGrants = input.flows?.grants ?? existing?.flows.grants ?? {};
+      for (const [flowId, mode] of Object.entries(rawFlowGrants)) {
+        if (typeof flowId === 'string' && flowId.trim() && VALID_FLOW_MODES.has(mode) && mode !== 'none') {
+          flowGrants[flowId.trim()] = mode;
+        }
+      }
+
+      const groupGrants: Record<string, GroupGrantMode> = {};
+      const rawGroupGrants = input.groups?.grants ?? existing?.groups?.grants ?? {};
+      for (const [groupChatId, mode] of Object.entries(rawGroupGrants)) {
+        if (typeof groupChatId === 'string' && groupChatId.trim() && VALID_GROUP_MODES.has(mode) && mode !== 'none') {
+          groupGrants[groupChatId.trim()] = mode;
+        }
+      }
+
+      const rawCaps = input.capabilities ?? {};
+      const approvalAuthority: ApprovalAuthority =
+        rawCaps.approvalAuthority &&
+        VALID_APPROVAL_AUTHORITIES.has(rawCaps.approvalAuthority) &&
+        rawCaps.approvalAuthority !== 'owner_full'
+          ? rawCaps.approvalAuthority
+          : existing && input.preset === existing.preset && !input.capabilities
+            ? existing.capabilities.approvalAuthority
+            : base.capabilities.approvalAuthority;
+
+      const memoryAccess: PrincipalAclPolicy['capabilities']['memoryAccess'] =
+        rawCaps.memoryAccess && VALID_MEMORY_ACCESS.has(rawCaps.memoryAccess)
+          ? rawCaps.memoryAccess
+          : existing && input.preset === existing.preset && !input.capabilities
+            ? existing.capabilities.memoryAccess
+            : base.capabilities.memoryAccess;
+
+      const resolveBoolCap = (
+        key:
+          | 'workspaceBrowseAndDiff'
+          | 'workspaceApplyUndo'
+          | 'artifactDownload'
+          | 'attachmentUpload'
+          | 'canSelectBotModel'
+          | 'allowHostMcpAndCua',
+      ): boolean =>
+        rawCaps[key] ??
+        (input.capabilities ? base.capabilities[key] : (existing?.capabilities[key] ?? base.capabilities[key]));
+
+      const capabilities: PrincipalAclPolicy['capabilities'] = {
+        approvalAuthority,
+        workspaceBrowseAndDiff: resolveBoolCap('workspaceBrowseAndDiff'),
+        workspaceApplyUndo: resolveBoolCap('workspaceApplyUndo'),
+        artifactDownload: resolveBoolCap('artifactDownload'),
+        attachmentUpload: resolveBoolCap('attachmentUpload'),
+        canSelectBotModel: resolveBoolCap('canSelectBotModel'),
+        memoryAccess,
+        allowHostMcpAndCua: resolveBoolCap('allowHostMcpAndCua'),
+      };
+
+      const rawNotifs = input.notifications ?? {};
+      const notifications: PrincipalAclPolicy['notifications'] = {
+        receiveOwnRunResults:
+          rawNotifs.receiveOwnRunResults ??
+          existing?.notifications.receiveOwnRunResults ??
+          base.notifications.receiveOwnRunResults,
+        receiveAuthorizedFlowResults:
+          rawNotifs.receiveAuthorizedFlowResults ??
+          existing?.notifications.receiveAuthorizedFlowResults ??
+          base.notifications.receiveAuthorizedFlowResults,
+        receiveApprovals:
+          (rawNotifs.receiveApprovals ??
+            existing?.notifications.receiveApprovals ??
+            base.notifications.receiveApprovals) &&
+          approvalAuthority === 'low_risk_self_only',
+      };
+
+      let quota: PrincipalAclPolicy['quota'] | undefined = existing?.quota;
+      if (input.quota === null) {
+        quota = undefined;
+      } else if (input.quota !== undefined) {
+        const cleaned: NonNullable<PrincipalAclPolicy['quota']> = {};
+        if (
+          typeof input.quota.dailyTokenLimit === 'number' &&
+          Number.isFinite(input.quota.dailyTokenLimit) &&
+          input.quota.dailyTokenLimit > 0
+        ) {
+          cleaned.dailyTokenLimit = Math.trunc(input.quota.dailyTokenLimit);
+        }
+        if (
+          typeof input.quota.monthlyUsdSoftCap === 'number' &&
+          Number.isFinite(input.quota.monthlyUsdSoftCap) &&
+          input.quota.monthlyUsdSoftCap > 0
+        ) {
+          cleaned.monthlyUsdSoftCap = Math.round(input.quota.monthlyUsdSoftCap * 100) / 100;
+        }
+        if (
+          typeof input.quota.monthlyUsdHardCap === 'number' &&
+          Number.isFinite(input.quota.monthlyUsdHardCap) &&
+          input.quota.monthlyUsdHardCap > 0
+        ) {
+          cleaned.monthlyUsdHardCap = Math.round(input.quota.monthlyUsdHardCap * 100) / 100;
+        }
+        quota = Object.keys(cleaned).length > 0 ? cleaned : undefined;
+      }
+
+      const next: PrincipalAclPolicy = {
+        id: targetId,
+        version: (existing?.version ?? 0) + 1,
+        displayName,
+        preset: input.preset,
+        bots: {
+          // Non-owner principals ALWAYS stay strictly Default-Deny (`defaultMode = 'none'`).
+          defaultMode: 'none',
+          grants: botGrants,
+          canCreateDedicatedBot: input.bots?.canCreateDedicatedBot ?? existing?.bots.canCreateDedicatedBot ?? false,
+          ...(typeof (input.bots?.maxDedicatedBots ?? existing?.bots.maxDedicatedBots) === 'number'
+            ? { maxDedicatedBots: input.bots?.maxDedicatedBots ?? existing?.bots.maxDedicatedBots }
+            : {}),
+        },
+        groups: {
+          defaultMode: 'none',
+          grants: groupGrants,
+        },
+        flows: {
+          defaultMode: 'none',
+          grants: flowGrants,
+          canToggleSchedules: input.flows?.canToggleSchedules ?? existing?.flows.canToggleSchedules ?? false,
+        },
+        capabilities,
+        notifications,
+        ...(quota ? { quota } : {}),
+        createdAt: existing?.createdAt ?? ts,
+        updatedAt: ts,
+      };
+
+      return store.put<PrincipalAclPolicy>(REMOTE_PRINCIPALS_TABLE, next);
+    });
+  }
+
+  function deletePrincipal(principalId: string): { deleted: true; id: string } {
+    if (principalId === OWNER_PRINCIPAL_ID) {
+      throw new HostError('OWNER_CANNOT_DELETE');
+    }
+    return store.transaction(() => {
+      const existing = store.get<PrincipalAclPolicy>(REMOTE_PRINCIPALS_TABLE, principalId);
+      if (!existing) throw new HostError('PRINCIPAL_NOT_FOUND');
+      const boundDevices = store
+        .list<Item & { status?: string; principalId?: string }>('remote_devices')
+        .filter((d) => d.status !== 'revoked' && d.principalId === principalId);
+      if (boundDevices.length > 0) {
+        throw new HostError('PRINCIPAL_IN_USE', { deviceCount: boundDevices.length });
+      }
+      store.remove(REMOTE_PRINCIPALS_TABLE, principalId);
+      return { deleted: true, id: principalId };
+    });
+  }
+
+  return {
+    ensureOwnerPrincipal,
+    resolvePolicy,
+    getPrincipal,
+    listPrincipals,
+    savePrincipal,
+    deletePrincipal,
+  };
+}
+
+export type RemoteAclStore = ReturnType<typeof createRemoteAclStore>;

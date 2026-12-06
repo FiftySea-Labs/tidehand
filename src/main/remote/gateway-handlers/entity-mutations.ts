@@ -1,0 +1,458 @@
+import { HostError, type Data, type Item } from '../../../shared/host';
+import { isOwnerPolicy } from '../acl';
+import { readSafeWorkspaceFile } from '../workspace-read';
+import type { GatewayNativeActionHandler } from './types';
+
+function policyRank(policy?: string): number {
+  return policy === 'trusted' ? 2 : policy === 'workspace_auto' ? 1 : 0;
+}
+
+const handleBotLifecycle: GatewayNativeActionHandler = async (ctx, input, _device, _policy, action) => {
+  const botId =
+    typeof input.botId === 'string' ? input.botId.trim() : typeof input.id === 'string' ? input.id.trim() : '';
+  if (!botId) return { ok: false, error: { code: 'INVALID_INPUT', details: { field: 'botId' } } };
+  const hostAct = action === 'remote.botArchive' ? 'bots.archive' : 'bots.restore';
+  return ctx.invokeHostAction(hostAct, {
+    botId,
+    expectedVersion: input.expectedVersion,
+  });
+};
+
+const handleFlowLifecycle: GatewayNativeActionHandler = async (ctx, input, _device, _policy, action) => {
+  const flowId =
+    typeof input.flowId === 'string' ? input.flowId.trim() : typeof input.id === 'string' ? input.id.trim() : '';
+  if (!flowId) return { ok: false, error: { code: 'INVALID_INPUT', details: { field: 'flowId' } } };
+  const hostAct =
+    action === 'remote.flowArchive'
+      ? 'flows.archive'
+      : action === 'remote.flowRestore'
+        ? 'flows.restore'
+        : 'flows.delete';
+  const res = await ctx.invokeHostAction(hostAct, {
+    flowId,
+    expectedVersion: input.expectedVersion,
+  });
+  if (res.ok) ctx.eventBus.emitFlowsOverview('flow.run.changed', { flowId });
+  return res;
+};
+
+export const ENTITY_MUTATION_HANDLERS: Readonly<Record<string, GatewayNativeActionHandler>> = {
+  'remote.botSelectModel': async (ctx, input) => {
+    const botId = typeof input.botId === 'string' ? input.botId.trim() : '';
+    if (!botId) return { ok: false, error: { code: 'INVALID_INPUT' } };
+    const existing = ctx.store.get<
+      Item & {
+        name: string;
+        role: string;
+        summary?: string;
+        avatarColor?: string;
+        avatar?: unknown;
+        workspacePath?: string;
+        permissionPolicy?: string;
+        autoCompactThreshold?: number;
+        starterPrompts?: string[];
+        version: number;
+      }
+    >('bots', botId);
+    if (!existing) return { ok: false, error: { code: 'BOT_NOT_FOUND' } };
+    // Only update model selection; preserve existing permissionPolicy and workspacePath.
+    return ctx.invokeHostAction('bots.save', {
+      id: existing.id,
+      expectedVersion: input.expectedVersion ?? existing.version,
+      name: existing.name,
+      role: existing.role,
+      selection: input.selection,
+    });
+  },
+
+  'remote.botCreate': async (ctx, input, _device, policy) => {
+    if (
+      Object.hasOwn(input, 'workspacePath') ||
+      Object.hasOwn(input, 'dedicatedPrincipalId') ||
+      input.allowShell === true ||
+      input.permissionPolicy === 'trusted'
+    ) {
+      return { ok: false, error: { code: 'REMOTE_PRIVILEGE_REQUIRED' } };
+    }
+    const owner = isOwnerPolicy(policy);
+    const safePolicy = owner ? (input.permissionPolicy === 'ask' ? 'ask' : 'workspace_auto') : 'ask';
+    const payload: Data = {
+      name: input.name,
+      role: input.role,
+      permissionPolicy: safePolicy,
+      allowShell: false,
+    };
+    if (typeof input.summary === 'string') payload.summary = input.summary;
+    if (typeof input.avatarColor === 'string') payload.avatarColor = input.avatarColor;
+    if (input.avatar !== undefined) payload.avatar = input.avatar;
+    if (Array.isArray(input.starterPrompts)) payload.starterPrompts = input.starterPrompts;
+    if (typeof input.allowWebSearch === 'boolean') payload.allowWebSearch = input.allowWebSearch;
+    if (typeof input.autoCompactThreshold === 'number') payload.autoCompactThreshold = input.autoCompactThreshold;
+    if (owner && typeof input.groupId === 'string' && input.groupId.trim()) payload.groupId = input.groupId.trim();
+    if (Object.hasOwn(input, 'selection') && (owner || policy.capabilities.canSelectBotModel)) {
+      payload.selection = input.selection;
+    }
+    if (!owner) {
+      payload.dedicatedPrincipalId = policy.id;
+    }
+
+    const saved = await ctx.invokeHostAction('bots.save', payload);
+    if (!saved.ok) return saved;
+    const created = saved.value as { id?: string; version?: number; workspacePath?: string } | undefined;
+    let finalBot: unknown = saved.value;
+    if (created?.id) {
+      const wsRes = await ctx.invokeHostAction('bots.ensureDefaultWorkspace', { botId: created.id }).catch(() => null);
+      if (wsRes?.ok && wsRes.value) finalBot = wsRes.value;
+      if (!owner) {
+        let granted = false;
+        let lastError: unknown;
+        for (let attempt = 0; attempt < 3; attempt++) {
+          try {
+            const latestPolicy = ctx.aclStore.resolvePolicy(policy.id);
+            ctx.aclStore.savePrincipal({
+              id: latestPolicy.id,
+              expectedVersion: latestPolicy.version,
+              displayName: latestPolicy.displayName,
+              preset: latestPolicy.preset,
+              bots: {
+                ...latestPolicy.bots,
+                grants: {
+                  ...latestPolicy.bots.grants,
+                  [created.id]: 'dedicated',
+                },
+              },
+            });
+            granted = true;
+            break;
+          } catch (error) {
+            lastError = error;
+            if (error instanceof HostError && error.code === 'VERSION_CONFLICT') {
+              continue;
+            }
+            break;
+          }
+        }
+        if (!granted) {
+          // Compensate by removing the newly created BOT so failed ACL writes never leave an orphan BOT.
+          try {
+            ctx.store.remove('bots', created.id);
+          } catch {
+            // Best-effort compensation rollback.
+          }
+          throw lastError instanceof Error ? lastError : new HostError('ACL_GRANT_FAILED');
+        }
+        ctx.notifyAclChanged(policy.id);
+      }
+    }
+    return { ok: true, value: finalBot };
+  },
+
+  'remote.botUpdate': async (ctx, input, _device, policy) => {
+    const botId =
+      typeof input.botId === 'string' ? input.botId.trim() : typeof input.id === 'string' ? input.id.trim() : '';
+    if (!botId) return { ok: false, error: { code: 'INVALID_INPUT', details: { field: 'botId' } } };
+    if (
+      Object.hasOwn(input, 'workspacePath') ||
+      Object.hasOwn(input, 'dedicatedPrincipalId') ||
+      input.allowShell === true ||
+      input.permissionPolicy === 'trusted'
+    ) {
+      return { ok: false, error: { code: 'REMOTE_PRIVILEGE_REQUIRED' } };
+    }
+    const existing = ctx.store.get<
+      Item & {
+        name: string;
+        role: string;
+        summary?: string;
+        avatarColor?: string;
+        avatar?: unknown;
+        workspacePath?: string;
+        permissionPolicy?: string;
+        allowShell?: boolean;
+        allowWebSearch?: boolean;
+        autoCompactThreshold?: number;
+        starterPrompts?: string[];
+        selection?: unknown;
+        groupId?: string;
+        dedicatedPrincipalId?: string;
+        version: number;
+      }
+    >('bots', botId);
+    if (!existing) return { ok: false, error: { code: 'BOT_NOT_FOUND' } };
+
+    let nextPermissionPolicy = existing.permissionPolicy ?? 'workspace_auto';
+    if (Object.hasOwn(input, 'permissionPolicy') && typeof input.permissionPolicy === 'string') {
+      const requested = input.permissionPolicy;
+      if (policyRank(requested) > policyRank(nextPermissionPolicy)) {
+        return { ok: false, error: { code: 'REMOTE_PRIVILEGE_REQUIRED', details: { field: 'permissionPolicy' } } };
+      }
+      nextPermissionPolicy = requested;
+    }
+
+    const nextAllowShell =
+      Object.hasOwn(input, 'allowShell') && input.allowShell === false ? false : existing.allowShell !== false;
+
+    const owner = isOwnerPolicy(policy);
+    const saveInput: Data = {
+      id: existing.id,
+      expectedVersion: input.expectedVersion ?? existing.version,
+      name: Object.hasOwn(input, 'name') ? input.name : existing.name,
+      role: Object.hasOwn(input, 'role') ? input.role : existing.role,
+      summary: Object.hasOwn(input, 'summary') ? input.summary : existing.summary,
+      avatarColor: Object.hasOwn(input, 'avatarColor') ? input.avatarColor : existing.avatarColor,
+      ...(Object.hasOwn(input, 'avatar')
+        ? { avatar: input.avatar }
+        : existing.avatar !== undefined
+          ? { avatar: existing.avatar }
+          : {}),
+      starterPrompts: Object.hasOwn(input, 'starterPrompts') ? input.starterPrompts : existing.starterPrompts,
+      allowWebSearch: Object.hasOwn(input, 'allowWebSearch')
+        ? input.allowWebSearch === true
+        : (existing.allowWebSearch ?? false),
+      allowShell: nextAllowShell,
+      permissionPolicy: nextPermissionPolicy,
+      autoCompactThreshold: Object.hasOwn(input, 'autoCompactThreshold')
+        ? input.autoCompactThreshold
+        : existing.autoCompactThreshold,
+      selection:
+        Object.hasOwn(input, 'selection') && (owner || policy.capabilities.canSelectBotModel)
+          ? input.selection
+          : existing.selection,
+      groupId: owner && Object.hasOwn(input, 'groupId') ? input.groupId : existing.groupId,
+      ...(existing.workspacePath !== undefined ? { workspacePath: existing.workspacePath } : {}),
+      ...(existing.dedicatedPrincipalId !== undefined ? { dedicatedPrincipalId: existing.dedicatedPrincipalId } : {}),
+    };
+    return ctx.invokeHostAction('bots.save', saveInput);
+  },
+
+  'remote.botArchive': handleBotLifecycle,
+  'remote.botRestore': handleBotLifecycle,
+
+  'remote.botDeletePreview': async (ctx, input) => {
+    const botId =
+      typeof input.botId === 'string' ? input.botId.trim() : typeof input.id === 'string' ? input.id.trim() : '';
+    if (!botId) return { ok: false, error: { code: 'INVALID_INPUT', details: { field: 'botId' } } };
+    return ctx.invokeHostAction('bots.deletePreview', { botId });
+  },
+
+  'remote.botDelete': async (ctx, input) => {
+    const botId =
+      typeof input.botId === 'string' ? input.botId.trim() : typeof input.id === 'string' ? input.id.trim() : '';
+    if (!botId) return { ok: false, error: { code: 'INVALID_INPUT', details: { field: 'botId' } } };
+    return ctx.invokeHostAction('bots.delete', {
+      botId,
+      expectedVersion: input.expectedVersion,
+      deleteDefaultWorkspace: input.deleteDefaultWorkspace === true,
+    });
+  },
+
+  'remote.flowSave': async (ctx, input) => {
+    if (
+      Object.hasOwn(input, 'workspacePath') ||
+      input.allowShell === true ||
+      input.allowWorkspaceWrite === true ||
+      input.permissionPolicy === 'trusted'
+    ) {
+      return { ok: false, error: { code: 'REMOTE_PRIVILEGE_REQUIRED' } };
+    }
+    const existingId =
+      typeof input.id === 'string' && input.id.trim()
+        ? input.id.trim()
+        : typeof input.flowId === 'string' && input.flowId.trim()
+          ? input.flowId.trim()
+          : undefined;
+    const existing = existingId
+      ? ctx.store.get<
+          Item & {
+            workspacePath?: string;
+            permissionPolicy?: string;
+            allowShell?: boolean;
+            allowWorkspaceWrite?: boolean;
+            edges?: unknown;
+            layout?: unknown;
+            executionMode?: string;
+            paused?: boolean;
+            avatar?: unknown;
+            version: number;
+          }
+        >('flows', existingId)
+      : undefined;
+
+    let nextPermissionPolicy = existing?.permissionPolicy ?? 'workspace_auto';
+    if (Object.hasOwn(input, 'permissionPolicy') && typeof input.permissionPolicy === 'string') {
+      if (existing && policyRank(input.permissionPolicy) > policyRank(nextPermissionPolicy)) {
+        return { ok: false, error: { code: 'REMOTE_PRIVILEGE_REQUIRED', details: { field: 'permissionPolicy' } } };
+      }
+      nextPermissionPolicy = input.permissionPolicy;
+    }
+
+    const payload: Data = {
+      ...(existingId ? { id: existingId } : {}),
+      ...(input.expectedVersion !== undefined ? { expectedVersion: input.expectedVersion } : {}),
+      name: input.name,
+      goal: input.goal,
+      steps: input.steps,
+      inputFields: input.inputFields ?? [],
+      output: input.output,
+      completion: input.completion,
+      ...(Object.hasOwn(input, 'outputMode') ? { outputMode: input.outputMode } : {}),
+      ...(Object.hasOwn(input, 'inputPresets') ? { inputPresets: input.inputPresets } : {}),
+      ...(Object.hasOwn(input, 'notifyPolicy') ? { notifyPolicy: input.notifyPolicy } : {}),
+      ...(Object.hasOwn(input, 'silentWhenNoUpdate') ? { silentWhenNoUpdate: input.silentWhenNoUpdate === true } : {}),
+      ...(Object.hasOwn(input, 'allowWebSearch') ? { allowWebSearch: input.allowWebSearch === true } : {}),
+      ...(Object.hasOwn(input, 'selection') ? { selection: input.selection } : {}),
+      ...(Object.hasOwn(input, 'edges')
+        ? { edges: input.edges }
+        : existing?.edges !== undefined
+          ? { edges: existing.edges }
+          : {}),
+      ...(Object.hasOwn(input, 'layout')
+        ? { layout: input.layout }
+        : existing?.layout !== undefined
+          ? { layout: existing.layout }
+          : {}),
+      ...(Object.hasOwn(input, 'executionMode')
+        ? { executionMode: input.executionMode }
+        : existing?.executionMode !== undefined
+          ? { executionMode: existing.executionMode }
+          : {}),
+      ...(Object.hasOwn(input, 'paused')
+        ? { paused: input.paused === true }
+        : existing?.paused !== undefined
+          ? { paused: existing.paused }
+          : {}),
+      ...(Object.hasOwn(input, 'avatar')
+        ? { avatar: input.avatar }
+        : existing?.avatar !== undefined
+          ? { avatar: existing.avatar }
+          : {}),
+      permissionPolicy: nextPermissionPolicy,
+      allowShell: existing
+        ? Object.hasOwn(input, 'allowShell') && input.allowShell === false
+          ? false
+          : (existing.allowShell ?? false)
+        : false,
+      allowWorkspaceWrite: existing
+        ? Object.hasOwn(input, 'allowWorkspaceWrite') && input.allowWorkspaceWrite === false
+          ? false
+          : (existing.allowWorkspaceWrite ?? false)
+        : false,
+      ...(existing?.workspacePath !== undefined ? { workspacePath: existing.workspacePath } : {}),
+    };
+    const res = await ctx.invokeHostAction('flows.save', payload);
+    if (res.ok) {
+      const flow = res.value as { id?: string } | undefined;
+      ctx.eventBus.emitFlowsOverview('flow.run.changed', { ...(flow?.id ? { flowId: flow.id } : {}) });
+    }
+    return res;
+  },
+
+  'remote.flowArchive': handleFlowLifecycle,
+  'remote.flowRestore': handleFlowLifecycle,
+  'remote.flowDelete': handleFlowLifecycle,
+
+  'remote.scheduleSave': async (ctx, input) => {
+    const res = await ctx.invokeHostAction('schedules.save', input);
+    if (res.ok) {
+      const rule = res.value as { id?: string } | undefined;
+      ctx.eventBus.emitFlowsOverview('schedule.changed', { ...(rule?.id ? { scheduleId: rule.id } : {}) });
+    }
+    return res;
+  },
+
+  'remote.scheduleDelete': async (ctx, input) => {
+    const id =
+      typeof input.id === 'string'
+        ? input.id.trim()
+        : typeof input.scheduleId === 'string'
+          ? input.scheduleId.trim()
+          : '';
+    if (!id) return { ok: false, error: { code: 'INVALID_INPUT', details: { field: 'id' } } };
+    const res = await ctx.invokeHostAction('schedules.delete', {
+      id,
+      expectedVersion: input.expectedVersion,
+    });
+    if (res.ok) ctx.eventBus.emitFlowsOverview('schedule.changed', { scheduleId: id });
+    return res;
+  },
+
+  'remote.workspaceReadFile': async (ctx, input) => {
+    const botId = typeof input.botId === 'string' ? input.botId : '';
+    const relativePath = typeof input.relativePath === 'string' ? input.relativePath : '';
+    try {
+      return { ok: true, value: readSafeWorkspaceFile(ctx.store, botId, relativePath) };
+    } catch (error) {
+      if (error instanceof HostError) return { ok: false, error: { code: error.code, details: error.details } };
+      return { ok: false, error: { code: 'WORKSPACE_PATH_BLOCKED' } };
+    }
+  },
+
+  'tools.setEnabled': async (ctx, input) => {
+    if (input.enabled !== true) return undefined;
+    const serverId =
+      typeof input.id === 'string' && input.id.trim()
+        ? input.id.trim()
+        : typeof input.serverId === 'string' && input.serverId.trim()
+          ? input.serverId.trim()
+          : '';
+    const beforeRow = serverId
+      ? ctx.store.get<Item & { enabled?: boolean; environmentIdentity?: string }>('mcp_servers', serverId)
+      : undefined;
+    const wasEnabled = beforeRow?.enabled === true;
+    const beforeIdentity = beforeRow?.environmentIdentity;
+
+    const enabledRes = await ctx.invokeHostAction('tools.setEnabled', input);
+    if (!enabledRes.ok) return enabledRes;
+    const enabledRow = enabledRes.value as { id?: string; version?: number } | undefined;
+    const resolvedId = enabledRow?.id ?? serverId;
+    const enabledVersion = enabledRow?.version;
+    const probeRes = await ctx.invokeHostAction('tools.testConnection', {
+      id: resolvedId,
+      ...(typeof enabledVersion === 'number' ? { expectedVersion: enabledVersion } : {}),
+    });
+    if (!probeRes.ok) {
+      let rolledBack = false;
+      if (!wasEnabled && probeRes.error.code !== 'MCP_SERVER_CHANGED') {
+        const latestRow = ctx.store.get<Item & { enabled?: boolean; version?: number; environmentIdentity?: string }>(
+          'mcp_servers',
+          resolvedId,
+        );
+        if (
+          latestRow &&
+          latestRow.enabled === true &&
+          (!beforeIdentity || latestRow.environmentIdentity === beforeIdentity)
+        ) {
+          const rollbackRes = await ctx.invokeHostAction('tools.setEnabled', {
+            id: resolvedId,
+            enabled: false,
+            ...(typeof latestRow.version === 'number' ? { expectedVersion: latestRow.version } : {}),
+          });
+          rolledBack = rollbackRes.ok === true;
+        }
+      }
+      return {
+        ok: false,
+        error: {
+          code: 'MCP_PROBE_FAILED',
+          details: {
+            serverId: resolvedId,
+            cause: probeRes.error.code,
+            rolledBack,
+          },
+        },
+      };
+    }
+    return probeRes;
+  },
+
+  'remote.switchOfferRespond': async (ctx, input, device, policy) => {
+    const runId = typeof input.runId === 'string' ? input.runId.trim() : '';
+    if (!runId || typeof input.accept !== 'boolean') {
+      return { ok: false, error: { code: 'INVALID_INPUT' } };
+    }
+    return ctx.invokeHostAction('runs.respondSwitchOffer', {
+      ...input,
+      origin: ctx.buildAuthoritativeOrigin(device, policy),
+    });
+  },
+};
