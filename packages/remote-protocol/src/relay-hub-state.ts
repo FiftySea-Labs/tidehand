@@ -248,12 +248,22 @@ export function createWebhookReplyTracker(): WebhookReplyTracker {
     string,
     { resolve: (reply: WebhookSyncReply | null) => void; timer: ReturnType<typeof setTimeout> }
   >();
+  const cancel = (deliveryId: string) => {
+    const entry = waiters.get(deliveryId);
+    if (!entry) return;
+    waiters.delete(deliveryId);
+    clearTimeout(entry.timer);
+    entry.resolve(null);
+  };
   return {
     wait(deliveryId, timeoutMs) {
+      cancel(deliveryId);
       return new Promise<WebhookSyncReply | null>((resolve) => {
         const timer = setTimeout(() => {
-          waiters.delete(deliveryId);
-          resolve(null);
+          if (waiters.get(deliveryId)?.timer === timer) {
+            waiters.delete(deliveryId);
+            resolve(null);
+          }
         }, timeoutMs);
         waiters.set(deliveryId, { resolve, timer });
       });
@@ -266,13 +276,7 @@ export function createWebhookReplyTracker(): WebhookReplyTracker {
       entry.resolve(reply);
       return true;
     },
-    cancel(deliveryId) {
-      const entry = waiters.get(deliveryId);
-      if (!entry) return;
-      waiters.delete(deliveryId);
-      clearTimeout(entry.timer);
-      entry.resolve(null);
-    },
+    cancel,
     clear() {
       for (const entry of waiters.values()) {
         clearTimeout(entry.timer);

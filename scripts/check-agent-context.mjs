@@ -6,8 +6,8 @@
  *  1. Prefix determinism: repeated assemblies of identical BOT, Flow, and Group Chat
  *     inputs produce byte-identical `stable` and `context` prompt tiers so wire-level
  *     prompt caches never churn unexpectedly.
- *  2. Byte/token budget ceilings: system prompt tiers and direct-exposed tool schemas
- *     stay within explicit budgets so accidental prompt bloat is caught in CI.
+ *  2. Byte/token budget ceilings: system prompt tiers and core direct-exposed tool
+ *     schemas stay within ~2x baseline budgets so accidental prompt bloat fails CI.
  */
 import { pathToFileURL } from 'node:url';
 import { evaluateCapabilities } from '../src/main/capabilities/registry.ts';
@@ -16,15 +16,19 @@ import {
   assembleFlowSystemContext,
   assembleGroupSystemContext,
 } from '../src/main/context/assemblers.ts';
+import { ASK_USER_SPEC } from '../src/main/domains/ask-user-tool.ts';
+import { ATTACH_FILE_SPEC } from '../src/main/domains/attach-file-tool.ts';
+import { MEMORY_LIST_SPEC, MEMORY_SEARCH_SPEC } from '../src/main/tools/memory-tools.ts';
+import { RUN_SHELL_SPEC } from '../src/main/domains/shell-tool.ts';
 import { buildDiscoveryTools, toToolDefinition } from '../src/main/domains/tool-registry.ts';
 import { WORKSPACE_READ_SPECS, WORKSPACE_WRITE_SPECS } from '../src/main/domains/workspace-tools.ts';
 
 export const CONTEXT_BUDGETS_BYTES = Object.freeze({
-  botMinimalStable: 18 * 1024,
-  botFullStable: 32 * 1024,
-  flowStable: 18 * 1024,
-  groupStable: 16 * 1024,
-  coreDirectToolsJson: 48 * 1024,
+  botMinimalStable: 8 * 1024,
+  botFullStable: 12 * 1024,
+  flowStable: 5 * 1024,
+  groupStable: 12 * 1024,
+  coreDirectToolsJson: 16 * 1024,
 });
 
 function utf8Bytes(text) {
@@ -33,6 +37,15 @@ function utf8Bytes(text) {
 
 function joinBlocks(blocks) {
   return blocks.join('\n\n');
+}
+
+function assertDeterministicTiers(label, a, b, failures) {
+  if (joinBlocks(a.stableTier) !== joinBlocks(b.stableTier)) {
+    failures.push(`${label} stableTier is non-deterministic across repeated assemblies.`);
+  }
+  if (joinBlocks(a.contextTier) !== joinBlocks(b.contextTier)) {
+    failures.push(`${label} contextTier is non-deterministic across repeated assemblies.`);
+  }
 }
 
 export function evaluateAgentContextBudgets() {
@@ -128,10 +141,7 @@ export function evaluateAgentContextBudgets() {
   };
   const botMinA = assembleBotSystemContext(botMinInput);
   const botMinB = assembleBotSystemContext(botMinInput);
-  const botMinStableText = joinBlocks(botMinA.stableTier);
-  if (botMinStableText !== joinBlocks(botMinB.stableTier)) {
-    failures.push('BOT minimal stableTier is non-deterministic across repeated assemblies.');
-  }
+  assertDeterministicTiers('BOT minimal', botMinA, botMinB, failures);
 
   const botFullInput = {
     botName: 'Full Capability BOT',
@@ -146,10 +156,7 @@ export function evaluateAgentContextBudgets() {
   };
   const botFullA = assembleBotSystemContext(botFullInput);
   const botFullB = assembleBotSystemContext(botFullInput);
-  const botFullStableText = joinBlocks(botFullA.stableTier);
-  if (botFullStableText !== joinBlocks(botFullB.stableTier)) {
-    failures.push('BOT full stableTier is non-deterministic across repeated assemblies.');
-  }
+  assertDeterministicTiers('BOT full', botFullA, botFullB, failures);
 
   const flowInput = {
     flowName: 'Budget Flow',
@@ -165,10 +172,7 @@ export function evaluateAgentContextBudgets() {
   };
   const flowA = assembleFlowSystemContext(flowInput);
   const flowB = assembleFlowSystemContext(flowInput);
-  const flowStableText = joinBlocks(flowA.stableTier);
-  if (flowStableText !== joinBlocks(flowB.stableTier)) {
-    failures.push('Flow stableTier is non-deterministic across repeated assemblies.');
-  }
+  assertDeterministicTiers('Flow', flowA, flowB, failures);
 
   const groupInput = {
     botName: 'Group BOT',
@@ -179,23 +183,25 @@ export function evaluateAgentContextBudgets() {
   };
   const groupA = assembleGroupSystemContext(groupInput);
   const groupB = assembleGroupSystemContext(groupInput);
-  const groupStableText = joinBlocks(groupA.stableTier);
-  if (groupStableText !== joinBlocks(groupB.stableTier)) {
-    failures.push('Group Chat stableTier is non-deterministic across repeated assemblies.');
-  }
+  assertDeterministicTiers('Group Chat', groupA, groupB, failures);
 
   const coreDirectTools = [
     ...WORKSPACE_READ_SPECS.map(toToolDefinition),
     ...WORKSPACE_WRITE_SPECS.map(toToolDefinition),
+    toToolDefinition(RUN_SHELL_SPEC),
+    toToolDefinition(MEMORY_SEARCH_SPEC),
+    toToolDefinition(MEMORY_LIST_SPEC),
+    toToolDefinition(ASK_USER_SPEC),
+    toToolDefinition(ATTACH_FILE_SPEC),
     ...buildDiscoveryTools([]),
   ];
   const coreDirectToolsJson = JSON.stringify(coreDirectTools);
 
   const measurements = {
-    botMinimalStable: utf8Bytes(botMinStableText),
-    botFullStable: utf8Bytes(botFullStableText),
-    flowStable: utf8Bytes(flowStableText),
-    groupStable: utf8Bytes(groupStableText),
+    botMinimalStable: utf8Bytes(joinBlocks(botMinA.stableTier)),
+    botFullStable: utf8Bytes(joinBlocks(botFullA.stableTier)),
+    flowStable: utf8Bytes(joinBlocks(flowA.stableTier)),
+    groupStable: utf8Bytes(joinBlocks(groupA.stableTier)),
     coreDirectToolsJson: utf8Bytes(coreDirectToolsJson),
   };
 

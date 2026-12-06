@@ -87,43 +87,96 @@ export const REMOTE_ACTION_CONTRACTS: Readonly<Record<string, ActionContract>> =
  * while listed actions receive strict compile-time inference on `bridge.invoke(...)`.
  */
 export interface CoreHostActionSchemaMap {
-  'bots.list': { input: Record<string, never>; output: Array<Record<string, unknown>> };
-  'bots.get': { input: { id?: string; botId?: string }; output: Record<string, unknown> | undefined };
-  'conversations.list': { input: { botId: string }; output: Array<Record<string, unknown>> };
+  'bots.list': { input: { includeArchived?: boolean }; output: Array<Record<string, unknown>> };
+  'bots.get': { input: { id?: string; botId?: string }; output: Record<string, unknown> };
+  'conversations.list': {
+    input: { botId: string; includeArchived?: boolean; origin?: Record<string, unknown> };
+    output: Array<Record<string, unknown>>;
+  };
   'conversations.send': {
     input: {
       botId: string;
-      sessionId: string;
-      requestId: string;
-      text: string;
+      sessionId?: string;
+      requestId?: string;
+      text?: string;
       attachmentIds?: string[];
+      contextRefs?: unknown[];
       replyToMessageId?: string;
-      modelRouteId?: string;
+      modelOverride?: Record<string, unknown>;
+      sessionTitle?: string;
+      visibility?: 'private' | 'shared';
+      origin?: Record<string, unknown>;
     };
-    output: { runId: string; sessionId?: string; messageId?: string; queued?: boolean };
+    output: { sessionId: string; messageId: string; runId: string };
   };
   'conversations.compact': {
-    input: { botId: string; sessionId: string };
-    output: { ok: boolean; compacted?: boolean; summaryId?: string };
+    input: { botId: string; sessionId: string; instructions?: string };
+    output: {
+      id: string;
+      botId: string;
+      sessionId: string;
+      summary: string;
+      coveredUntilSeq: number;
+      beforeTokens: number;
+      afterTokens: number;
+      createdAt: number;
+    };
   };
-  'flows.list': { input: Record<string, never>; output: Array<Record<string, unknown>> };
-  'flows.get': { input: { id?: string; flowId?: string }; output: Record<string, unknown> | undefined };
+  'flows.list': { input: { includeArchived?: boolean }; output: Array<Record<string, unknown>> };
+  'flows.get': { input: { id?: string; flowId?: string }; output: Record<string, unknown> };
   'flows.start': {
-    input: { flowId: string; requestId?: string; inputs?: Record<string, unknown>; trigger?: string };
+    input: {
+      id?: string;
+      flowId?: string;
+      requestId: string;
+      input?: Record<string, unknown>;
+      fromStepId?: string;
+      onlyStepId?: string;
+      modelOverride?: Record<string, unknown>;
+      origin?: Record<string, unknown>;
+    };
     output: { runId: string };
   };
-  'runs.list': { input: { limit?: number; status?: string }; output: Array<Record<string, unknown>> };
-  'runs.get': { input: { id?: string; runId?: string }; output: Record<string, unknown> | undefined };
-  'runs.cancel': { input: { id?: string; runId?: string }; output: { ok: boolean } };
-  'attention.list': { input: { status?: string }; output: Array<Record<string, unknown>> };
-  'attention.respond': {
-    input: { id?: string; attentionId?: string; decision?: string; response?: Record<string, unknown> };
-    output: Record<string, unknown>;
+  'runs.list': {
+    input: { botId?: string; flowId?: string; sessionId?: string; status?: string; limit?: number };
+    output: Array<Record<string, unknown>>;
   };
-  'schedules.list': { input: Record<string, never>; output: Array<Record<string, unknown>> };
-  'models.list': { input: Record<string, never>; output: Array<Record<string, unknown>> };
-  'controlActions.list': { input: { botId?: string; limit?: number }; output: Array<Record<string, unknown>> };
-  'controlActions.undo': { input: { id: string }; output: { ok: true; alreadyUndone?: boolean } };
+  'runs.get': { input: { id?: string; runId?: string }; output: Record<string, unknown> };
+  'runs.cancel': { input: { id?: string; runId?: string }; output: Record<string, unknown> };
+  'attention.list': { input: Record<string, unknown>; output: Array<Record<string, unknown>> };
+  'attention.respond': {
+    input: {
+      attentionId: string;
+      requestId: string;
+      decision?: string;
+      answer?: unknown;
+      expectedVersion?: number;
+      rememberForSession?: boolean;
+      rememberRule?: boolean;
+    };
+    output: { id: string; version: number };
+  };
+  'schedules.list': {
+    input: Record<string, unknown>;
+    output: { rules: Array<Record<string, unknown>>; occurrences: Array<Record<string, unknown>> };
+  };
+  'models.list': {
+    input: Record<string, unknown>;
+    output: {
+      connections: Array<Record<string, unknown>>;
+      models: Array<Record<string, unknown>>;
+      routes: Record<string, unknown>;
+      [key: string]: unknown;
+    };
+  };
+  'controlActions.list': {
+    input: { botId?: string; sessionId?: string; runId?: string };
+    output: Array<Record<string, unknown>>;
+  };
+  'controlActions.undo': {
+    input: { actionId?: string; id?: string };
+    output: { ok: true; alreadyUndone?: boolean; action: Record<string, unknown> };
+  };
 }
 
 export type CoreHostActionName = keyof CoreHostActionSchemaMap;

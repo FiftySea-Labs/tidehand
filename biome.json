@@ -424,7 +424,14 @@
               "options": {
                 "patterns": [
                   {
-                    "group": ["../domains", "../domains/*", "../../domains", "../../domains/*"],
+                    "group": [
+                      "../domains",
+                      "../domains/**",
+                      "../../domains",
+                      "../../domains/**",
+                      "../../../domains",
+                      "../../../domains/**"
+                    ],
                     "message": "Model harnesses (src/main/models/**) must not import from src/main/domains/**. Place shared policy/prompt helpers in src/main/policy/ or src/shared/."
                   }
                 ]
@@ -446,13 +453,17 @@
                   {
                     "group": [
                       "../domains",
-                      "../domains/*",
+                      "../domains/**",
                       "../../domains",
-                      "../../domains/*",
+                      "../../domains/**",
+                      "../../../domains",
+                      "../../../domains/**",
                       "../models",
-                      "../models/*",
+                      "../models/**",
                       "../../models",
-                      "../../models/*"
+                      "../../models/**",
+                      "../../../models",
+                      "../../../models/**"
                     ],
                     "message": "Core runtime kernel (src/main/runtime/**) must not import from src/main/domains/** or src/main/models/**. Invert dependencies through interfaces in src/shared/host.ts."
                   }

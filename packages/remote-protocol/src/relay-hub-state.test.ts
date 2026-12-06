@@ -111,5 +111,13 @@ test('evaluateRelayBurstWindow, envelope builders, and webhook reply tracker beh
   assert.equal(tracker.resolve({ deliveryId: 'whd_1', status: 200, body: 'ok' }), true);
   const reply = await pending;
   assert.equal(reply?.status, 200);
+
+  // Duplicate deliveryId cancels prior waiter cleanly without letting an old timer evict the new entry.
+  const firstDup = tracker.wait('whd_dup', 10);
+  const secondDup = tracker.wait('whd_dup', 500);
+  assert.equal(await firstDup, null);
+  assert.equal(tracker.resolve({ deliveryId: 'whd_dup', status: 202, body: 'second' }), true);
+  const secondReply = await secondDup;
+  assert.equal(secondReply?.status, 202);
   tracker.clear();
 });

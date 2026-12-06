@@ -19,7 +19,7 @@ export interface Store {
   list<T extends Item = Item>(table: string): T[];
   search?<T extends Item = Item>(table: string, ownerId: string, query: string): T[];
   searchGlobal?(query: string, limit?: number): Array<{ scope: string; id: string; ownerId?: string; body: Item }>;
-  put<K extends KnownStoreTable>(table: K, item: StoreTableRecordMap[K]): StoreTableRecordMap[K];
+  put<K extends KnownStoreTable, T extends StoreTableRecordMap[K]>(table: K, item: T): T;
   put<T extends Item>(table: string, item: T): T;
   remove(table: KnownStoreTable | (string & {}), id: string): void;
   redactRunEvents?(runId: string): void;
