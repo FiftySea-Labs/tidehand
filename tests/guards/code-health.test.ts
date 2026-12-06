@@ -1,0 +1,117 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { describe, it } from 'node:test';
+import {
+  analyzeSourceFile,
+  compareAgainstBaseline,
+  countSourceLines,
+  DEFAULT_BASELINE_PATH,
+  HARD_LINE_CEILING,
+  MONOLITH_LINE_THRESHOLD,
+  REPO_ROOT,
+  scanRepository,
+} from '../../scripts/check-code-health.mjs';
+
+describe('check-code-health mechanical anti-regression gate', () => {
+  it('counts physical lines consistently with and without trailing newline', () => {
+    assert.equal(countSourceLines(''), 0);
+    assert.equal(countSourceLines('const a = 1;'), 1);
+    assert.equal(countSourceLines('const a = 1;\n'), 1);
+    assert.equal(countSourceLines('a\nb\nc\n'), 3);
+    assert.equal(countSourceLines('a\r\nb\r\nc'), 3);
+  });
+
+  it('detects all four forbidden cross-layer import boundaries across static, export, and dynamic imports', () => {
+    const rendererBad = analyzeSourceFile(
+      'src/renderer/features/demo/Demo.tsx',
+      "import { secret } from '../../../main/domains/bots';\nexport const x = 1;\n",
+    );
+    assert.equal(rendererBad.crossLayerViolations.length, 1);
+    assert.match(rendererBad.crossLayerViolations[0]!.target, /^src\/main\//);
+
+    const sharedBad = analyzeSourceFile('src/shared/demo.ts', "export { foo } from '../renderer/app/host';\n");
+    assert.equal(sharedBad.crossLayerViolations.length, 1);
+
+    const pkgBad = analyzeSourceFile(
+      'packages/i18n/src/bad.ts',
+      "const m = import('../../../src/main/core/host');\nexport { m };\n",
+    );
+    assert.equal(pkgBad.crossLayerViolations.length, 1);
+
+    const mobileBad = analyzeSourceFile(
+      'apps/mobile/src/features/bad.ts',
+      "import type { X } from '../../../../src/renderer/shared/icons/web-brand-icons';\nexport type Y = X;\n",
+    );
+    assert.equal(mobileBad.crossLayerViolations.length, 1);
+
+    const validShared = analyzeSourceFile(
+      'src/renderer/features/demo/Demo.tsx',
+      "import { HostError } from '../../../shared/host';\nexport { HostError };\n",
+    );
+    assert.equal(validShared.crossLayerViolations.length, 0);
+  });
+
+  it('flags undocumented bare empty catch blocks while permitting commented no-op catches', () => {
+    const sample = [
+      'export function run(fn: () => void) {',
+      '  try { fn(); } catch {}',
+      '  try { fn(); } catch (err) {   }',
+      '  try { fn(); } catch { /* best-effort cleanup */ }',
+      '  try { fn(); } catch {',
+      '    // Intentionally ignored when socket is already closed.',
+      '  }',
+      '  try { fn(); } catch (err) { console.error(err); }',
+      '}',
+    ].join('\n');
+
+    const res = analyzeSourceFile('src/main/demo.ts', sample);
+    assert.deepEqual(res.emptyCatchLines, [2, 3]);
+  });
+
+  it('enforces monolith ratchet, hard line ceiling, empty-catch ratchet, and surfaces tightening tips', () => {
+    const baseline = {
+      schemaVersion: 1,
+      monolithThreshold: MONOLITH_LINE_THRESHOLD,
+      hardLineCeiling: HARD_LINE_CEILING,
+      oversizedFiles: {
+        'src/main/existing.ts': 1400,
+        'src/main/shrank.ts': 1350,
+      },
+      emptyCatches: {
+        'src/main/legacy.ts': 2,
+      },
+    };
+
+    const current = {
+      schemaVersion: 1,
+      monolithThreshold: MONOLITH_LINE_THRESHOLD,
+      hardLineCeiling: HARD_LINE_CEILING,
+      oversizedFiles: {
+        'src/main/existing.ts': 1405, // grew beyond baseline
+        'src/main/new-monolith.ts': 1250, // new file > 1200
+        'src/main/huge.ts': HARD_LINE_CEILING + 1, // exceeds hard ceiling
+      },
+      emptyCatches: {
+        'src/main/legacy.ts': 1, // improved!
+        'src/main/new-silent.ts': 1, // regressed!
+      },
+    };
+
+    const { violations, improvements } = compareAgainstBaseline(current, baseline, []);
+    assert.ok(violations.some((v) => v.includes('[monolithRatchet]') && v.includes('src/main/existing.ts')));
+    assert.ok(violations.some((v) => v.includes('[monolithRatchet]') && v.includes('src/main/new-monolith.ts')));
+    assert.ok(violations.some((v) => v.includes('[hardLineCeiling]') && v.includes('src/main/huge.ts')));
+    assert.ok(violations.some((v) => v.includes('[emptyCatch]') && v.includes('src/main/new-silent.ts')));
+    assert.equal(violations.length, 4);
+    assert.ok(improvements.some((i) => i.includes('src/main/shrank.ts')));
+    assert.ok(improvements.some((i) => i.includes('src/main/legacy.ts')));
+  });
+
+  it('passes cleanly on the current TideHand repository with zero cross-layer violations', () => {
+    const { crossLayerViolations, snapshot } = scanRepository(REPO_ROOT);
+    assert.deepEqual(crossLayerViolations, []);
+    const baseline = JSON.parse(readFileSync(DEFAULT_BASELINE_PATH, 'utf8'));
+    const { violations } = compareAgainstBaseline(snapshot, baseline, crossLayerViolations);
+    assert.deepEqual(violations, []);
+  });
+});

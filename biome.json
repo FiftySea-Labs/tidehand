@@ -268,6 +268,103 @@
           }
         }
       }
+    },
+    {
+      "includes": [
+        "src/renderer/**/*.ts",
+        "src/renderer/**/*.tsx",
+        "!src/renderer/**/*.test.ts",
+        "!src/renderer/**/*.test.tsx"
+      ],
+      "linter": {
+        "rules": {
+          "style": {
+            "noRestrictedImports": {
+              "level": "error",
+              "options": {
+                "patterns": [
+                  {
+                    "group": ["../main/*", "../../main/*", "../../../main/*", "../../../../main/*"],
+                    "message": "Desktop renderer modules must not import from src/main/**. Move shared contracts to src/shared/."
+                  }
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "includes": ["src/shared/**/*.ts", "!src/shared/**/*.test.ts"],
+      "linter": {
+        "rules": {
+          "style": {
+            "noRestrictedImports": {
+              "level": "error",
+              "options": {
+                "patterns": [
+                  {
+                    "group": ["../main/*", "../../main/*", "../renderer/*", "../../renderer/*"],
+                    "message": "Shared contract modules (src/shared/) must not depend on src/main/** or src/renderer/**."
+                  }
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "includes": ["packages/*/src/**/*.ts", "packages/*/src/**/*.tsx", "!packages/*/src/**/*.test.ts"],
+      "linter": {
+        "rules": {
+          "style": {
+            "noRestrictedImports": {
+              "level": "error",
+              "options": {
+                "patterns": [
+                  {
+                    "group": ["../../../src/*", "../../../../src/*", "../../../apps/*", "../../../../apps/*"],
+                    "message": "Shared packages (packages/*) must stay platform-agnostic and never import from src/** or apps/**."
+                  }
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "includes": [
+        "apps/mobile/src/**/*.ts",
+        "apps/mobile/src/**/*.tsx",
+        "apps/mobile/app/**/*.ts",
+        "apps/mobile/app/**/*.tsx",
+        "!apps/mobile/src/**/*.test.ts",
+        "!apps/mobile/src/**/*.test.tsx"
+      ],
+      "linter": {
+        "rules": {
+          "style": {
+            "noRestrictedImports": {
+              "level": "error",
+              "options": {
+                "patterns": [
+                  {
+                    "group": [
+                      "../../../src/main/*",
+                      "../../../../src/main/*",
+                      "../../../src/renderer/*",
+                      "../../../../src/renderer/*"
+                    ],
+                    "message": "Mobile modules must not import from desktop src/main/** or src/renderer/**. Share code via @tidehand/* packages."
+                  }
+                ]
+              }
+            }
+          }
+        }
+      }
     }
   ],
   "assist": {

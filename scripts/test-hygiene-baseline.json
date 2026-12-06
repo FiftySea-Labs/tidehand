@@ -78,7 +78,7 @@
       "realWaits": 0
     },
     "apps/mobile/src/mobile-session-switch.test.ts": {
-      "sourceReads": 6,
+      "sourceReads": 5,
       "realWaits": 0
     },
     "apps/mobile/src/mobile-settings-hierarchy.test.ts": {
