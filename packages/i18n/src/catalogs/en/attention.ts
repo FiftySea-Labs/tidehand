@@ -99,6 +99,8 @@ export const enAttention = {
   'attention.reason.externalChannelDm': 'Sends an outbound message to an external chat recipient.',
   'attention.reason.sshExec': 'Executes a command on a remote SSH server.',
   'attention.reason.androidAct': 'Performs a direct control action on a connected Android device.',
+  'attention.reason.skillExternalLocalInstall':
+    'Installs a local Skill from outside the bound workspace into TideHand managed storage.',
   'attention.reason.destructiveMcp': 'External MCP tool is marked as destructive or mutating.',
   'attention.reason.modelHandoff':
     'Current model is unavailable; proposed handoff sends selected context to a fallback provider.',

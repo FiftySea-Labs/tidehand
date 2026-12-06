@@ -54,6 +54,7 @@ module.exports = {
     { from: 'build/icons/tray', to: 'tray' },
     { from: 'build/icons/app-icons', to: 'app-icons' },
     { from: 'public/tidehand.png', to: 'tidehand.png' },
+    { from: 'resources/system-skills', to: 'system-skills' },
   ],
   mac: {
     category: 'public.app-category.productivity',

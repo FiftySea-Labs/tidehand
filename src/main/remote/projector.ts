@@ -157,6 +157,7 @@ function projectSkill(raw: unknown): unknown {
     name: typeof item.name === 'string' ? sanitizeFreeText(item.name) : item.name,
     ...(typeof item.description === 'string' ? { description: sanitizeFreeText(item.description.slice(0, 200)) } : {}),
     ...(typeof item.origin === 'string' ? { origin: item.origin } : {}),
+    ...(typeof item.capabilityId === 'string' ? { capabilityId: item.capabilityId } : {}),
     ...(typeof item.sourceLabel === 'string' ? { sourceLabel: sanitizeFreeText(item.sourceLabel) } : {}),
     ...(typeof item.slug === 'string' ? { slug: sanitizeFreeText(item.slug) } : {}),
     ...(typeof item.fileCount === 'number' ? { fileCount: item.fileCount } : {}),
@@ -685,7 +686,7 @@ export function projectRemoteResult(action: string, value: unknown): unknown {
   if (action === 'tools.setEnabled' && value && typeof value === 'object' && !Array.isArray(value)) {
     return projectMcpServer(value);
   }
-  if (action === 'skills.list' && Array.isArray(value)) {
+  if ((action === 'skills.list' || action === 'skills.listSystem') && Array.isArray(value)) {
     return value.map(projectSkill);
   }
   if (action === 'skills.listForExecutor' && value && typeof value === 'object' && !Array.isArray(value)) {
@@ -693,6 +694,7 @@ export function projectRemoteResult(action: string, value: unknown): unknown {
     return {
       globalSkills: Array.isArray(obj.globalSkills) ? obj.globalSkills.map(projectSkill) : [],
       workspaceSkills: Array.isArray(obj.workspaceSkills) ? obj.workspaceSkills.map(projectSkill) : [],
+      ...(Array.isArray(obj.systemSkills) ? { systemSkills: obj.systemSkills.map(projectSkill) } : {}),
     };
   }
   if (action === 'skills.inspect' && value && typeof value === 'object' && !Array.isArray(value)) {

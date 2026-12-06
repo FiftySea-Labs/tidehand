@@ -65,8 +65,8 @@ import { searchControlCatalog } from '../capabilities/control-search';
 import {
   findProductCapability,
   findProductHelp,
+  listAllProductHelpDocs,
   PRODUCT_CAPABILITIES,
-  PRODUCT_HELP_DOCS,
   searchProductHelp,
 } from '../capabilities/product-catalog';
 import { toSuggestedCapabilityLink, type CapabilitySnapshot } from '../capabilities/registry';
@@ -1064,7 +1064,7 @@ export async function executeSettingsTool(deps: ExecuteSettingsToolDeps): Promis
         return {
           scope: 'help',
           guide: exact ?? null,
-          ...(exact ? {} : { availableIds: PRODUCT_HELP_DOCS.map((item) => item.key) }),
+          ...(exact ? {} : { availableIds: listAllProductHelpDocs().map((item) => item.key) }),
         };
       }
       return {

@@ -1,0 +1,26 @@
+---
+
+name: TideHand Computer Use
+description: macOS desktop GUI automation best practices, accessibility-first control, safety gates, and permission troubleshooting.
+---
+
+# TideHand Computer Use
+
+Use this Skill when operating native macOS desktop applications through TideHand's `cua_*` tools or diagnosing why Computer Use is unavailable.
+
+## Before Acting: Check Live Readiness
+
+1. If `cua_*` tools are missing or fail with `COMPUTER_DISABLED` / `CUA_OS_PERMISSION_MISSING` / `DESKTOP_INPUT_SHELL_BLOCKED`:
+   - Call `app_capabilities({ scope: "runtime", capabilityId: "computer_use" })` to inspect the exact blocker (`disabled_globally`, `driver_not_installed`, `driver_not_running`, `missing_os_permission`, or `opted_out_for_executor`).
+   - If globally disabled, missing driver, or missing macOS Screen Recording / Accessibility permissions, call:
+     `open_settings_link({ scope: "settings", page: "browser", target: "local.computerUse", reason: "Enable Computer Use and grant macOS permissions" })`
+   - If opted out for the current BOT/Flow only, call:
+     `open_settings_link({ scope: "executor_inspector", section: "capabilities", reason: "Re-enable Computer Use for this executor" })`
+2. **Never bypass disabled Computer Use via shell**: do not use `osascript` (`System Events` keystroke/click), `cliclick`, `CGEvent`, or Python GUI automation in `run_shell` when Computer Use is off — TideHand blocks those attempts.
+
+## Operating Discipline (When Ready)
+
+- **Accessibility tree first**: inspect UI elements via accessibility/window read tools before issuing coordinate clicks.
+- **Verify state after mutations**: re-read the focused window or take a fresh capture after clicking or typing instead of firing blind click chains.
+- **Respect sensitive-app gates**: Keychain Access, password managers (1Password, Bitwarden, Passwords), and System Settings always require explicit owner approval even in Trusted mode.
+- **Yield cleanly**: if the user moves the mouse or interrupts automation (`CUA_USER_YIELDED`), pause immediately and confirm before resuming.

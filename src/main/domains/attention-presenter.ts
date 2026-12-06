@@ -251,6 +251,11 @@ function mapReasonCode(code: string | undefined, chatType?: string): LocalizedTe
       return loc('attention.reason.sshExec', 'Executes a command on a remote SSH server.');
     case 'ANDROID_DEVICE_ACTION_CONFIRMATION':
       return loc('attention.reason.androidAct', 'Performs a direct control action on a connected Android device.');
+    case 'SKILL_EXTERNAL_LOCAL_INSTALL':
+      return loc(
+        'attention.reason.skillExternalLocalInstall',
+        'Installs a local Skill from outside the bound workspace into TideHand managed storage.',
+      );
     default:
       return undefined;
   }

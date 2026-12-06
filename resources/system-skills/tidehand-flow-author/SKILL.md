@@ -1,0 +1,23 @@
+---
+
+name: TideHand Flow Author
+description: Design and update reusable visual DAG Flows with typed inputs, parallel branches, loop edges, conditionExpr, and answerSpec.
+---
+
+# TideHand Flow Author
+
+Use this Skill when designing a new reusable Flow (`create_flow`) or editing an existing Flow (`update_flow`, `list_flows`, `get_flow`, `list_flow_runs`, `get_flow_run`).
+
+## When to Create a Flow vs a Schedule
+
+- For simple recurring checks, digests, or reminders for a BOT, prefer `schedule_create(mode="bot")`.
+- Use `create_flow` when the user wants a **reusable, parameterized, multi-step workflow** with visual DAG steps, typed inputs, deterministic branching, or structured outputs.
+- Always call `list_flows` / `get_flow` before creating a new Flow so you update existing Flows in place via `update_flow` instead of creating duplicates.
+
+## Authoring Rules
+
+1. **Incremental visual graph edits**: use `update_flow` graph operations (`add_step`, `update_step`, `move_step`, `remove_step`, `connect`, `disconnect`, `tidy`) rather than rewriting the entire step list blindly.
+2. **Use zero-token deterministic conditions**: whenever a branch depends on a structured field or upstream result, use `kind: "condition"` with a deterministic `conditionExpr` + `onTrueStepId` / `onFalseStepId` instead of spending an LLM turn on routing.
+3. **Declare typed `answerSpec` outputs** on upstream steps whose fields feed downstream conditions or loops.
+4. **Unattended safety**: design Flows to handle empty/no-update runs gracefully (`silentWhenNoUpdate: true` + `flow_report_no_update`), and remember Flows default to `allowShell: false` and cannot pause for interactive `browser_handoff`.
+5. **Detailed DAG & expression reference**: call `read_skill_file({ skillId: "system:tidehand-flow-author", path: "references/dag-and-expressions.md" })` before constructing complex parallel branches or loop back-edges.

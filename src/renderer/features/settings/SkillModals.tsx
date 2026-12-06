@@ -16,6 +16,7 @@ export function SkillDetailModal(props: { skill: Skill; onClose: () => void }) {
   const detail = createHostQuery<SkillDetail>('skills.inspect', () => ({ id: props.skill.id }));
 
   function originLabel(origin?: Skill['origin']): string {
+    if (origin === 'system') return t('desktop.settingsCapabilities.skillOriginSystem');
     if (origin === 'managed') return t('desktop.settingsCapabilities.skillOriginManaged');
     if (origin === 'shared_home') return t('desktop.settingsCapabilities.skillOriginSharedHome');
     if (origin === 'workspace') return t('desktop.settingsCapabilities.skillOriginWorkspace');
@@ -34,7 +35,11 @@ export function SkillDetailModal(props: { skill: Skill; onClose: () => void }) {
                 <span>{originLabel(info().origin)}</span>
                 <Show when={info().files.length > 0}>
                   <span>·</span>
-                  <span>{t('desktop.settingsCapabilities.skillFilesCount', { count: info().files.length })}</span>
+                  <span>
+                    {info().files.length === 1
+                      ? t('desktop.settingsCapabilities.skillFileCountSingular')
+                      : t('desktop.settingsCapabilities.skillFilesCount', { count: info().files.length })}
+                  </span>
                 </Show>
                 <Show when={info().sourceUrl}>
                   <span>·</span>

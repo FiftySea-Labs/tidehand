@@ -1645,12 +1645,17 @@ export function createTools(
         registerSpec(DOCS_MAKE_DOCX_SPEC);
         registerSpec(DOCS_MAKE_PPTX_SPEC);
       }
-      // Expose read_skill and read_skill_file directly for owner runs whenever this executor has
-      // active global or workspace Skills so models can load full SKILL.md and companion files cleanly.
-      // SEC-03: Never expose local or workspace host skills to non-owner principals.
+      // Expose read_skill directly when user/workspace Skills are active; when only built-in
+      // System Skills are active, keep read_skill and read_skill_file deferred (0 eager bytes,
+      // callable via tool_call or directly by name) to protect the <12 KB eager tool budget.
+      // SEC-03: Never expose local, system, or workspace host skills to non-owner principals.
       if (!nonOwner && extras?.skills && extras.skills.hasActiveSkillsFor(run.request.executor)) {
-        registerSpec({ ...READ_SKILL_SPEC, exposure: 'direct' });
-        registerSpec({ ...READ_SKILL_FILE_SPEC, exposure: 'direct' });
+        if (extras.skills.hasActiveUserSkillsFor(run.request.executor)) {
+          registerSpec({ ...READ_SKILL_SPEC, exposure: 'direct' });
+        } else {
+          registerSpec(READ_SKILL_SPEC);
+        }
+        registerSpec(READ_SKILL_FILE_SPEC);
       }
       // Controlled run_shell: default ON (opt-out) for interactive BOTs with a workspace;
       // default OFF (opt-in) for unattended Flows; ALWAYS disabled for read-only proactive heartbeats.

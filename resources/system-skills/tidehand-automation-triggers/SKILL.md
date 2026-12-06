@@ -1,0 +1,23 @@
+---
+
+name: TideHand Automation Triggers
+description: Choose and manage schedules, event waits, file/web watchers, inbound webhooks, and proactive check-ins cleanly.
+---
+
+# TideHand Automation Triggers
+
+Use this Skill when setting up recurring checks, reminders, event-driven triggers, file/URL monitors, or inbound webhooks in TideHand.
+
+## Choosing the Right Trigger
+
+1. **Time-based reminder, daily digest, or recurring check** → `schedule_create` (defaults to `mode="bot"` with `bindToCurrentSession=true`; pass `targetBotId` in owner 1:1 chat to schedule another BOT). Use `schedule_list` / `schedule_get` / `schedule_update` / `schedule_set_enabled` / `schedule_delete` / `schedule_run_now` to manage existing schedules in place.
+2. **Pause until a future time or external event wakes this BOT** → `wait_create` / `wait_list` / `wait_cancel`.
+3. **Monitor local file changes or periodic condition triggers** → `watcher_create` / `watcher_list` / `watcher_set_enabled` / `watcher_delete`.
+4. **Receive HTTP POST callbacks from external services** → `webhook_create` / `webhook_list` / `webhook_set_enabled` / `webhook_delete`.
+5. **Periodic low-noise proactive checklist** → `proactive_checklist_manage` / `proactive_recent_activity`.
+
+## Quiet & Safe Unattended Discipline
+
+- Always inspect existing schedules/watchers/webhooks first so you update in place instead of creating duplicates.
+- During scheduled or proactive background runs, call `schedule_no_update` or `proactive_stay_silent` whenever there are no actionable findings so the user is never spammed.
+- For automation inspection or manual toggles, guide the owner via `open_settings_link({ scope: "executor_inspector", section: "automation" })`.

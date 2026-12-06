@@ -1,0 +1,30 @@
+---
+
+name: TideHand Skill Manager
+description: Install local/ZIP/GitHub Skills, author or update managed Skills, and manage per-BOT bindings cleanly.
+---
+
+# TideHand Skill Manager
+
+Use this Skill whenever the user asks to install, inspect, create, update, bind, or troubleshoot TideHand Skills.
+
+## Core Workflows
+
+1. **Inspect existing Skills first**
+   - Call `app_capabilities({ scope: "control", section: "skills" })` (via `tool_call`) to see existing user Skills, built-in System Skills, and opt-out bindings before creating a duplicate.
+   - Use `read_skill({ skillId })` and `read_skill_file({ skillId, path })` to inspect an active Skill's full instructions or companion files.
+
+2. **Install a Skill from a local folder or `.zip` archive**
+   - Call `create_skill({ sourcePath })` directly with the absolute path to a `.zip` archive or a directory containing `SKILL.md`.
+   - In `ask` or `workspace_auto` mode, TideHand safely inspects non-sensitive local paths and presents an explicit **F10 confirmation card** to the host owner — you do **not** need to ask the user to switch to Trusted mode just to install a local Skill.
+   - Never attempt to copy files directly into TideHand's internal data root using `run_shell`. Always use `create_skill`.
+
+3. **Author or update a managed Skill inline**
+   - Call `create_skill({ slug, name, content, files?, bindTo? })` to create a new managed Skill with optional pure-text companion reference files (`.md`, `.txt`, `.json`, `.yaml`, etc.).
+   - Call `update_skill({ skillId, content, files? })` to update an existing managed Skill. Built-in `system:*` Skills are read-only and cannot be edited or deleted.
+
+4. **Online registries, GitHub installs, or deletions**
+   - For GitHub URLs, marketplace browsing, or deleting Skills, call `open_settings_link({ scope: "settings", page: "skills" })` so the user can complete the action directly in **Settings → Skills**.
+
+5. **Per-BOT / Flow opt-out and bindings**
+   - Enabled Skills apply to all BOTs by default (opt-out model). Use `bind_skill({ skillId, executor, bound: false })` to opt out on a specific BOT/Flow, or `bound: true` to re-enable.

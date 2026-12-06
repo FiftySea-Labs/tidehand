@@ -155,19 +155,41 @@ export function buildSkillsDiscovery(store: Store, botId: string, skills?: Retur
   const rows = (skills?.handlers['skills.list']?.({}) ?? []) as Array<
     SkillRow & { description?: string; optOuts?: ObjectRef[] }
   >;
+  const sysRows = (skills?.handlers['skills.listSystem']?.({}) ?? []) as Array<{
+    id: string;
+    slug: string;
+    name: string;
+    description?: string;
+    capabilityId: string;
+    optOuts?: ObjectRef[];
+  }>;
   return {
     section: 'skills',
     tier: 'confirm',
     effective: 'next_turn',
     settingsPath: 'settings/skills',
     available: Boolean(skills),
-    note: 'Enabled local Skills are active for all BOTs by default unless explicitly opted out. Use unbind/set_enabled(false) (Tier 1 Direct-Apply+Undo) to disable, or bind/set_enabled(true) (Tier 2 confirmation) to re-enable. Installing or deleting Skills requires open_settings_link(page="skills").',
+    note: 'Built-in system Skills and enabled local Skills are active for all BOTs by default unless explicitly opted out. Use create_skill({ sourcePath }) with F10 confirmation to install a local Skill folder or ZIP, unbind/set_enabled(false) to disable, or open_settings_link(page="skills") for marketplace/GitHub installs.',
     allowed: {
-      skillId: 'existing Skill ID',
+      skillId: 'existing Skill ID (or system:<slug> for per-BOT opt-out)',
       action: ['bind', 'unbind', 'set_enabled'],
-      enabled: 'boolean (required for set_enabled)',
+      enabled: 'boolean (required for set_enabled, user Skills only)',
       required: 'boolean (optional for bind, default false)',
     },
+    systemSkills: sysRows.map((row) => {
+      const optedOut = Array.isArray(row.optOuts)
+        ? row.optOuts.some((ref) => ref.kind === 'bot' && ref.id === botId)
+        : Boolean(store.get('skill_optouts', `bot:${botId}:${row.id}`));
+      return {
+        id: row.id,
+        slug: row.slug,
+        name: row.name,
+        ...(row.description ? { description: row.description } : {}),
+        capabilityId: row.capabilityId,
+        readonly: true,
+        boundToCurrentBot: !optedOut,
+      };
+    }),
     skills: rows.map((row) => {
       const optedOut = Array.isArray(row.optOuts)
         ? row.optOuts.some((ref) => ref.kind === 'bot' && ref.id === botId)
