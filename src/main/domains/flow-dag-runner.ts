@@ -12,6 +12,7 @@
  * - Live step status persistence onto `runs` so the SolidJS visual canvas highlights nodes in real time
  */
 
+import { redactInlineSecrets } from '../policy/redact';
 import {
   FLOW_DEFAULT_LOOP_ITERATIONS,
   FLOW_MAX_LOOP_ITERATIONS,
@@ -55,12 +56,7 @@ const MAX_STEP_OUTPUT_CHARS = 32_000;
 
 function redactErrorText(raw: string | undefined): string {
   if (!raw) return 'Step failed';
-  return raw
-    .replace(
-      /\b(?:sk-[a-zA-Z0-9_-]{16,}|gh[pousr]_[a-zA-Z0-9]{20,}|xox[baprs]-[a-zA-Z0-9-]{10,}|Bearer\s+[a-zA-Z0-9._-]{16,})\b/g,
-      '[REDACTED]',
-    )
-    .slice(0, 300);
+  return redactInlineSecrets(raw, '[REDACTED]').slice(0, 300);
 }
 
 function isStepDone(status: FlowStepExecutionState['status'] | undefined): boolean {
@@ -480,7 +476,10 @@ async function executeStepNode(params: {
   // -------------------------------------------------------------------------
   // 4. Instruction / Tool Model Step (with optional Typed Answer validation + 1 retry)
   // -------------------------------------------------------------------------
-  const baseSystem = execution.prepared.messages.find((m) => m.role === 'system')?.content ?? '';
+  const baseSystem = execution.prepared.messages
+    .filter((m) => m.role === 'system')
+    .map((m) => m.content)
+    .join('\n\n');
   const stepPromptLines = [
     `Execute Flow step "${step.title || step.id}" (id=${step.id}${iteration > 1 ? `, iteration ${iteration}` : ''}).`,
     `Step instruction:\n${renderedInstruction.text}`,

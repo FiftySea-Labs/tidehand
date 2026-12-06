@@ -3,7 +3,7 @@ import { HostError, type Data, type Handlers, type ModelSelection, type Store } 
 import { routeStrategy } from '../../shared/model-routing';
 import { catalogIdentity, modelRoutes, providerIdentity } from './provider-pools';
 import { candidateSummary, parseSelection, resolve, TABLE } from './routes';
-import { readCrossProviderHandoffPolicy } from './settings';
+import { readCrossProviderHandoffPolicy } from './handoff-policy';
 import { parseWindows } from './time-rules';
 import { asText, checkVersion, record, str, validModelId, type Connection, type Model, type Route } from './types';
 

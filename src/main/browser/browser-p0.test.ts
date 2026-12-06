@@ -212,7 +212,7 @@ test('3-tier Browser Profile CRUD, binding, deletion cascade, ephemeral non-owne
   }
 });
 
-test('Flow capability alignment: default workspace_auto read access, FLOW_CAPABILITY_PROMPT, and browser_handoff hidden/blocked in Flow', async () => {
+test('Flow capability alignment: default workspace_auto read access, signal-gated Flow prompt, and browser_handoff hidden/blocked in Flow', async () => {
   const root = mkdtempSync(join(tmpdir(), 'tidehand-flow-align-'));
   const wsDir = join(root, 'workspace');
   mkdirSync(wsDir, { recursive: true });

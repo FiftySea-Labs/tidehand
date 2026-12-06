@@ -4,41 +4,11 @@ import type { MentionCandidate } from '@tidehand/composer-kit';
 import { RemoteProtocolError } from '@tidehand/remote-protocol';
 import type { Data, HostResponse, ObjectRef } from '../../shared/host';
 import { classifyAttachment } from '../domains/attachments';
-import {
-  downloadArtifactFromRemoteHost,
-  downloadAttachmentFromRemoteHost,
-  type DesktopRemoteClientPool,
-} from '../remote-client';
+import { DESKTOP_REMOTE_CAPABILITIES, DESKTOP_REMOTE_CAPABILITY_LIST } from '../remote-client/capabilities';
+import type { DesktopRemoteClientPool } from '../remote-client/pool';
+import { downloadArtifactFromRemoteHost, downloadAttachmentFromRemoteHost } from '../remote-client/transfers';
 
-/**
- * Full capability set advertised by the Desktop Remote Client during E2EE session
- * negotiation and enforced by `HostRouter` fast-fail allowlist checks.
- */
-export const DESKTOP_REMOTE_CAPABILITY_LIST = [
-  'diff-v1',
-  'sync-v1',
-  'compress-v1',
-  'no-redundant-ack-v1',
-  'delta-sync-v1',
-  'bot-groups-v1',
-  'flow-groups-v1',
-  'group-chat-v1',
-  'mobile-manage-v1',
-  'attachment-download-v1',
-  'search-v1',
-  'usage-v1',
-  'capabilities-manage-v1',
-  'composer-ux-v1',
-  'library-v1',
-  'proactive-v1',
-  'webhook-remote-v1',
-  'memory-lifecycle-v1',
-  'unified-inbox-v1',
-  'onboarding-v1',
-  'device-oauth-v1',
-] as const;
-
-export const DESKTOP_REMOTE_CAPABILITIES: ReadonlySet<string> = new Set(DESKTOP_REMOTE_CAPABILITY_LIST);
+export { DESKTOP_REMOTE_CAPABILITIES, DESKTOP_REMOTE_CAPABILITY_LIST };
 
 const BRIDGED_REMOTE_ACTIONS: ReadonlySet<string> = new Set([
   'attachments.read',

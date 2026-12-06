@@ -24,7 +24,9 @@ import { formatToolStepErrorDetail } from '../../shared/tool-errors';
 import { redactOutboundText, redactValue } from '../diagnostics/redact';
 import { buildAttentionPresentation, truncateUtf8Safe } from './attention-presenter';
 import { digest, id, integer, object, optionalText, terminal, text, version } from './common';
+import { isWorkspaceSkillId } from './skill-files';
 import { checkExecutor, executorRef, type createSkills } from './skills';
+import { isSystemSkillId } from './system-skills';
 import {
   botCallTools,
   type createCalls,
@@ -2972,15 +2974,20 @@ export function createTools(
         }
         let nextSkillMeta: Data = {};
         if (result.section === 'skills') {
+          const executor = execution.run.request.executor;
           const activeSkills = Array.isArray(execution.prepared.metadata?.skills)
             ? (execution.prepared.metadata.skills as Array<{ id: string; version: number; digest: string }>).filter(
                 (item) => {
+                  if (isSystemSkillId(item.id) || isWorkspaceSkillId(item.id)) {
+                    return !extras?.skills?.isOptedOut(executor, item.id);
+                  }
                   const row = store.get<Item & { enabled?: boolean; status?: string }>('skills', item.id);
-                  return Boolean(row && row.enabled && row.status !== 'removed');
+                  return Boolean(
+                    row && row.enabled && row.status !== 'removed' && !extras?.skills?.isOptedOut(executor, item.id),
+                  );
                 },
               )
             : undefined;
-          const executor = execution.run.request.executor;
           nextSkillMeta = {
             ...(extras?.skills
               ? {
@@ -3117,12 +3124,15 @@ export function createTools(
         recordControlAction: extras?.controlActions ? (entry) => extras.controlActions!.record(entry) : undefined,
       });
       if (result.updatedSelf === true || name === CREATE_SKILL_SPEC.name || name === UPDATE_SKILL_SPEC.name) {
-        const bindings = store
-          .list<Item & { skillId: string; executor: ObjectRef; required: boolean }>('capability_refs')
-          .filter((row) => row.executor.kind === 'bot' && row.executor.id === execution.run.request.executor.id);
+        const executor = execution.run.request.executor;
         execution.prepared.metadata = {
           ...execution.prepared.metadata,
-          skillBindingDigest: digest(bindings.map((ref) => [ref.skillId, ref.required]).sort()),
+          ...(extras?.skills
+            ? {
+                skillBindingDigest: extras.skills.computeSkillBindingDigest(executor, execution.prepared),
+                requiredSkillDigest: extras.skills.computeRequiredSkillDigest(executor, execution.prepared),
+              }
+            : {}),
           ...buildAuthorizationMetadata(execution.run),
         };
       }

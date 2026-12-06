@@ -60,7 +60,7 @@
         "useExhaustiveDependencies": "off"
       },
       "suspicious": {
-        "noImportCycles": "warn",
+        "noImportCycles": "error",
         "noExplicitAny": "off",
         "noControlCharactersInRegex": "off",
         "noAssignInExpressions": "off",
@@ -84,6 +84,41 @@
       }
     }
   },
+  "overrides": [
+    {
+      "includes": ["src/main/platform/**/*.ts", "src/main/policy/**/*.ts", "src/main/skills/frontmatter.ts"],
+      "linter": {
+        "rules": {
+          "style": {
+            "noRestrictedImports": {
+              "level": "error",
+              "options": {
+                "patterns": [
+                  {
+                    "group": [
+                      "../domains/*",
+                      "../domains",
+                      "../models/*",
+                      "../models",
+                      "../capabilities/*",
+                      "../capabilities",
+                      "../remote/*",
+                      "../remote",
+                      "../browser/*",
+                      "../browser",
+                      "../integrations/*",
+                      "../integrations"
+                    ],
+                    "message": "Foundation leaf modules (platform/policy/frontmatter) must not import higher-level domain, model, or capability layers."
+                  }
+                ]
+              }
+            }
+          }
+        }
+      }
+    }
+  ],
   "assist": {
     "enabled": true,
     "actions": {

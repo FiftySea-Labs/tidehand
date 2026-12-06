@@ -1,4 +1,7 @@
 import { HostError, type Item, type MemoryTier } from '../../shared/host';
+import { SECRET_CREDENTIAL_RE } from '../policy/redact';
+
+export { SECRET_CREDENTIAL_RE };
 
 export const ESSENTIAL_MEMORY_BUDGET_BYTES = 8_192;
 /** Hard cap for pinned essential memories (75% of budget), always reserving >= 2 KB for dynamic essential writes. */
@@ -17,9 +20,6 @@ export const MEMORY_CHANGE_LOG_MAX_PER_BOT = 200;
 export const MEMORY_READD_GUARD_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 export const MEMORY_READD_SIMILARITY_THRESHOLD = 0.8;
 export const MEMORY_READD_MIN_SHARED_TOKENS = 2;
-
-export const SECRET_CREDENTIAL_RE =
-  /\b(?:sk-[a-zA-Z0-9_-]{16,}|gh[pousr]_[a-zA-Z0-9]{20,}|xox[baprs]-[a-zA-Z0-9-]{10,}|AIza[0-9A-Za-z_-]{20,}|Bearer\s+[a-zA-Z0-9._-]{16,})\b/;
 
 export type MemoryStatus = 'active' | 'paused' | 'retired';
 export type MemoryDemoteReason = 'overflow' | 'curation' | 'user';

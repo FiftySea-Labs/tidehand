@@ -1,16 +1,11 @@
 import { randomUUID } from 'node:crypto';
 import {
   chmodSync,
-  constants,
-  closeSync,
   existsSync,
-  fstatSync,
   lstatSync,
   mkdirSync,
-  openSync,
   readdirSync,
   readFileSync,
-  readSync,
   realpathSync,
   renameSync,
   rmSync,
@@ -20,7 +15,7 @@ import {
   type FSWatcher,
 } from 'node:fs';
 import { homedir } from 'node:os';
-import { basename, dirname, extname, isAbsolute, join, relative, resolve } from 'node:path';
+import { basename, dirname, extname, isAbsolute, join, resolve } from 'node:path';
 import {
   HostError,
   type Data,
@@ -31,7 +26,10 @@ import {
   type Run,
   type Store,
 } from '../../shared/host';
+import { resolveRuntimeFetch } from '../platform/runtime-fetch';
+import { readBoundedFile, within } from '../platform/safe-fs';
 import { isOwnerPolicy, resolveRunPrincipalId, type RemoteAclStore } from '../remote/acl';
+import { parseSkillFrontmatter } from '../skills/frontmatter';
 import { bool, digest, id, object, optionalText, text, version } from './common';
 import type { Flows, FlowSkill } from './flows';
 import {
@@ -50,12 +48,7 @@ import {
   readSkillArchive,
   slugifySkillName,
 } from './skill-package';
-import {
-  fetchGitHubSkillCompanionFiles,
-  fetchRemoteSkillPreview,
-  resolveRuntimeFetch,
-  type SkillRegistrySource,
-} from './skill-registry';
+import { fetchGitHubSkillCompanionFiles, fetchRemoteSkillPreview, type SkillRegistrySource } from './skill-registry';
 import {
   isSystemSkillEligible,
   isSystemSkillId,
@@ -63,44 +56,11 @@ import {
   type MaterializedSystemSkill,
 } from './system-skills';
 
+export { readBoundedFile, within };
+
 const MAX_SKILL_BYTES = 24_000;
 const MAX_REQUIRED_SKILL_CHARS = 16_000;
 const MAX_SKILL_CATALOG_CHARS = 8_000;
-
-export function within(root: string, target: string) {
-  const path = relative(root, target);
-  return path !== '..' && !path.startsWith('../') && !isAbsolute(path);
-}
-
-export function readBoundedFile(path: string, approvedRoot: string, limit: number) {
-  try {
-    const real = realpathSync(path);
-    if (!within(approvedRoot, real)) throw new HostError('RESOURCE_OUT_OF_SCOPE');
-    const handle = openSync(real, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
-    try {
-      const file = fstatSync(handle, { bigint: true });
-      const named = statSync(real, { bigint: true });
-      if (!file.isFile() || file.dev !== named.dev || file.ino !== named.ino || realpathSync(real) !== real) {
-        throw new HostError('RESOURCE_CHANGED');
-      }
-      if (file.size > BigInt(limit)) throw new HostError('RESOURCE_TOO_LARGE');
-      const data = Buffer.allocUnsafe(limit + 1);
-      let length = 0;
-      while (length < data.length) {
-        const count = readSync(handle, data, length, data.length - length, null);
-        if (!count) break;
-        length += count;
-      }
-      if (length > limit) throw new HostError('RESOURCE_TOO_LARGE');
-      return new TextDecoder('utf-8', { fatal: true }).decode(data.subarray(0, length));
-    } finally {
-      closeSync(handle);
-    }
-  } catch (error) {
-    if (error instanceof HostError) throw error;
-    throw new HostError('RESOURCE_UNREADABLE');
-  }
-}
 
 export function executorRef(value: unknown): ObjectRef {
   const input = object(value, 'executor');
@@ -282,26 +242,11 @@ function selectedFile(value: unknown) {
 }
 
 function title(content: string, root: string) {
-  return (
-    content.match(/^name:\s*([^\r\n]{1,120})/m)?.[1]?.trim() ??
-    content.match(/^#\s+([^\r\n]{1,120})/m)?.[1]?.trim() ??
-    basename(root)
-  );
+  return parseSkillFrontmatter(content, { fallbackName: basename(root), maxNameChars: 120 }).name ?? basename(root);
 }
 
 function description(content: string) {
-  const block = content.match(/^description:\s*[>|]-?\s*\r?\n((?:[ \t]+[^\r\n]+\r?\n?)+)/m)?.[1];
-  const raw = block
-    ? block
-        .split(/\r?\n/)
-        .map((line) => line.trim())
-        .filter(Boolean)
-        .join(' ')
-    : content.match(/^description:\s*([^\r\n]+)/m)?.[1]?.trim();
-  if (!raw) return undefined;
-  const cleaned = raw.replace(/^['"]|['"]$/g, '').trim();
-  if (!cleaned || cleaned === '>' || cleaned === '|') return undefined;
-  return cleaned.length > 160 ? `${cleaned.slice(0, 157).trimEnd()}…` : cleaned;
+  return parseSkillFrontmatter(content, { maxDescriptionChars: 160 }).description;
 }
 
 function discoverLocalSkills(extraDirs: string[], existingPaths: Set<string>, dataRoot?: string, homeDir = homedir()) {
@@ -385,7 +330,6 @@ export function createSkills(store: Store, flows: Flows, options?: CreateSkillsO
   const bound = 'capability_refs';
   const optOutsTable = 'skill_optouts';
   const settingsTable = 'skill_settings';
-  const _fetchImpl = options?.fetchImpl ?? fetch;
   const watchEnabled = options?.watchEnabled !== false;
   const sharedHomeDir = options?.sharedHomeDir ?? defaultSharedHomeSkillsDir(options?.homeDir ?? homedir());
   const materializedSystem = materializeSystemSkills({
@@ -900,6 +844,60 @@ export function createSkills(store: Store, flows: Flows, options?: CreateSkillsO
     const fallbackName = basename(realZip, extname(realZip));
     const inspected = inspectSkillPackage(pkg.files, pkg.executable, fallbackName);
     return { pkg, inspected };
+  }
+
+  function resolveSkillTarget(
+    skillId: string,
+    executor?: ObjectRef,
+  ):
+    | {
+        id: string;
+        version: number;
+        name: string;
+        origin: SkillOrigin;
+        enabled: boolean;
+        status: string;
+        readOnly: boolean;
+      }
+    | undefined {
+    if (isSystemSkillId(skillId)) {
+      const sysSkill = systemSkills.find((entry) => entry.id === skillId);
+      if (!sysSkill) return undefined;
+      return {
+        id: sysSkill.id,
+        version: 1,
+        name: sysSkill.name,
+        origin: 'system',
+        enabled: true,
+        status: 'ready',
+        readOnly: true,
+      };
+    }
+    if (isWorkspaceSkillId(skillId)) {
+      if (!executor) return undefined;
+      const wsSkill = workspaceSkillsFor(executor).find((entry) => entry.id === skillId);
+      if (!wsSkill) return undefined;
+      return {
+        id: wsSkill.id,
+        version: 1,
+        name: wsSkill.name,
+        origin: 'workspace',
+        enabled: true,
+        status: 'ready',
+        readOnly: false,
+      };
+    }
+    const row = store.get<Skill>(skills, skillId);
+    if (!row || row.status === 'removed') return undefined;
+    return {
+      id: row.id,
+      version: row.version,
+      name: row.name,
+      origin: resolveOrigin(row),
+      enabled: row.enabled,
+      status: row.status,
+      readOnly: false,
+    };
   }
 
   function resolveSkillForExecutor(
@@ -1708,6 +1706,7 @@ export function createSkills(store: Store, flows: Flows, options?: CreateSkillsO
     decorate,
     validatePrepared,
     readActiveSkillContent,
+    resolveSkillTarget,
     resolveSkillForExecutor,
     systemSkillsFor,
     activeSystemSkillsFor,

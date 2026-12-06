@@ -27,7 +27,7 @@ import {
 import { McpOAuthManager, McpOAuthProxy } from './mcp-oauth';
 import { buildTrustedRuntimePath, probeLocalRuntimes, resolveExecutableBinary } from './mcp-runtime';
 import { normalizeToolDescription, normalizeToolInputSchema, validateToolArguments } from './mcp-schema';
-import { getRegisteredRuntimeFetch } from './skill-registry';
+import { getRegisteredRuntimeFetch } from '../platform/runtime-fetch';
 import { StdioConnection } from './stdio';
 
 export type McpToolEntry = ToolDefinition & {
@@ -716,21 +716,6 @@ export function createMcp(store: Store, secrets?: DomainSecrets, track?: TrackPr
     return server;
   };
 
-  const view = ({
-    secretRef: _secretRef,
-    oauthRef: _oauthRef,
-    commandFingerprint: _commandFingerprint,
-    environmentIdentity: _environmentIdentity,
-    ...server
-  }: McpServerRecord) =>
-    normalizeServerRow({
-      ...server,
-      secretRef: undefined,
-      oauthRef: undefined,
-      commandFingerprint: '',
-      environmentIdentity: '',
-    });
-
   function countOptedOutExecutors(serverId: string): number {
     const optOuts = store.list<Item & { serverId?: string; executor?: { kind?: string; id?: string } }>(
       'mcp_server_optouts',
@@ -1411,12 +1396,6 @@ export function createMcp(store: Store, secrets?: DomainSecrets, track?: TrackPr
     return get(serverId);
   }
 
-  async function proxyEndpoint(serverId: string, executorKey: string) {
-    const server = get(serverId);
-    if (server.transport !== 'http' || !server.accountKey) throw new HostError('MCP_PROXY_UNAVAILABLE');
-    return proxy.endpointFor(server.id, server.accountKey, executorKey);
-  }
-
   async function withServerRefreshLock<T>(serverId: string, fn: () => Promise<T> | T): Promise<T> {
     const prev = serverRefreshLocks.get(serverId) ?? Promise.resolve();
     let release!: () => void;
@@ -1666,8 +1645,5 @@ export function createMcp(store: Store, secrets?: DomainSecrets, track?: TrackPr
     proxy.close();
   }
 
-  // Keep view helper unused-free for type clarity.
-  void view;
-
-  return { handlers, listTools, find, getServer, proxyEndpoint, invoke, readResource, close };
+  return { handlers, listTools, find, getServer, invoke, readResource, close };
 }
