@@ -18,7 +18,7 @@ import { useAdaptiveLayout } from '../ResponsiveLayout';
 import { RichMessageContent } from '../RichMessageContent';
 import { groupChatScreenStyles as styles } from './groupChatScreenStyles';
 
-type GroupFooterActions = ReturnType<typeof useRemoteActions>;
+type GroupRowActions = Pick<ReturnType<typeof useRemoteActions>, 'downloadAttachment' | 'submitA2uiAction'>;
 
 export const GroupChatMessageRow = React.memo(function GroupChatMessageRow(props: {
   msg: MobileGroupMessage;
@@ -27,11 +27,8 @@ export const GroupChatMessageRow = React.memo(function GroupChatMessageRow(props
   language: MobileLanguage;
   allowDownloadAttach: boolean;
   onLongPress: (msg: MobileGroupMessage) => void;
-  onDownloadAttachment: (
-    attachmentId: string,
-    owner?: { kind: 'bot' | 'flow'; id: string },
-  ) => Promise<{ name: string; mimeType: string; bytes: Uint8Array; sha256: string; localUri?: string }>;
-  onSubmitA2ui: GroupFooterActions['submitA2uiAction'];
+  onDownloadAttachment: GroupRowActions['downloadAttachment'];
+  onSubmitA2ui: GroupRowActions['submitA2uiAction'];
   trackOutline?: boolean;
   onContentTopLayout?: (messageId: string, y: number) => void;
   onHeadingLayout?: (messageId: string, blockIndex: number, y: number) => void;

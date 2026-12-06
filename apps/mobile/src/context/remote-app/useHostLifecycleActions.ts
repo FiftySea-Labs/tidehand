@@ -190,6 +190,7 @@ export function useHostLifecycleActions(deps: HostLifecycleActionDeps) {
       hostSwitchEpochRef.current += 1;
       const switchEpoch = hostSwitchEpochRef.current;
       await hostManager.switchActiveHost(hostId).catch(() => {});
+      if (hostSwitchEpochRef.current !== switchEpoch) return;
       setActiveHost(cred);
       activeHostRef.current = cred;
       useAttentionStore.getState().setActiveHostUnifiedInbox(cred.hostId);
@@ -391,6 +392,7 @@ export function useHostLifecycleActions(deps: HostLifecycleActionDeps) {
           sinceAclVersion: prevCursor?.aclVersion ?? -1,
         });
         if (delta && typeof delta.revision === 'number') {
+          if (activeHostRef.current?.hostId !== hostId) return;
           syncCursorByHostRef.current.set(hostId, {
             revision: delta.revision,
             aclVersion: typeof delta.aclVersion === 'number' ? delta.aclVersion : (prevCursor?.aclVersion ?? 0),
@@ -426,6 +428,7 @@ export function useHostLifecycleActions(deps: HostLifecycleActionDeps) {
         attCtrl.sync(),
         flowCtrl.listOverview(),
       ]);
+      if (activeHostRef.current?.hostId !== hostId) return;
       setHostSummary(summary);
       setBots(botList);
       reconcileAttentionNotifications(hostId, attList);
@@ -482,7 +485,7 @@ export function useHostLifecycleActions(deps: HostLifecycleActionDeps) {
         const rpc = connectionsByHostRef.current.get(hostId)?.rpc;
         if (rpc) {
           const sum = await rpc.invoke<HostSummarySnapshot>('remote.hostSummary', {}).catch(() => null);
-          if (sum) setHostSummary(sum);
+          if (sum && activeHostRef.current?.hostId === hostId) setHostSummary(sum);
         }
       }
     },

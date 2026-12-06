@@ -19,7 +19,7 @@ import {
 } from '../media/pickerClient';
 import { fetchMostRecentScreenshotAsset, useScreenshotQuickAttachEnabled } from '../media/screenshotQuickAttach';
 import { startSystemVoiceDictation, type VoiceDictationSession } from '../media/voiceInput';
-import { canCreateBotSession } from '../security/aclPermissions';
+import { canCreateBotSession, canUploadBotAttachment } from '../security/aclPermissions';
 import {
   consumeIncomingShareForBot,
   formatIncomingShareText,
@@ -71,11 +71,21 @@ export function useBotAttachmentMedia(options: UseBotAttachmentMediaOptions) {
   const screenshotTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const screenshotCapturedAtRef = useRef<number>(0);
   const voiceSessionRef = useRef<VoiceDictationSession | null>(null);
+  const voiceStartingRef = useRef(false);
+  const mountedRef = useRef(true);
+  const activeBotIdRef = useRef<string | undefined>(botId);
+  const attachmentsRef = useRef<ComposerAttachmentItem[]>(attachments);
+  attachmentsRef.current = attachments;
   const locationPrefs = useLocationPreferences();
   const screenshotQuickAttachEnabled = useScreenshotQuickAttachEnabled();
 
   useEffect(() => {
+    mountedRef.current = true;
     return () => {
+      mountedRef.current = false;
+      for (const item of attachmentsRef.current) {
+        item.abort?.abort();
+      }
       voiceSessionRef.current?.stop();
       voiceSessionRef.current = null;
       if (screenshotTimerRef.current) {
@@ -85,30 +95,47 @@ export function useBotAttachmentMedia(options: UseBotAttachmentMediaOptions) {
     };
   }, []);
 
+  // Abort in-flight uploads and reset draft attachment/location/voice state when switching BOTs.
+  useEffect(() => {
+    if (activeBotIdRef.current === botId) return;
+    for (const item of attachmentsRef.current) {
+      item.abort?.abort();
+    }
+    activeBotIdRef.current = botId;
+    setAttachments([]);
+    setAttachedLocation(null);
+    voiceSessionRef.current?.stop();
+    voiceSessionRef.current = null;
+    setVoiceListening(false);
+  }, [botId]);
+
   const uploadAssetForItem = useCallback(
     async (localId: string, asset: PickedMobileAssetMeta, abort: AbortController) => {
-      if (!botId) return;
+      const targetBotId = botId;
+      if (!targetBotId) return;
+      const isStale = () => abort.signal.aborted || !mountedRef.current || activeBotIdRef.current !== targetBotId;
       try {
         const bytes = await readPickedFileBytes(asset.uri);
-        if (abort.signal.aborted) return;
+        if (isStale()) return;
         setAttachments((prev) =>
           prev.map((item) =>
             item.localId === localId ? { ...item, status: 'uploading', percent: 0, errorMessage: undefined } : item,
           ),
         );
         const uploaded = await uploadAttachment(
-          { kind: 'bot', id: botId },
+          { kind: 'bot', id: targetBotId },
           { name: asset.name, mimeType: asset.mimeType, bytes },
           {
             signal: abort.signal,
             onProgress: (p) => {
+              if (isStale()) return;
               setAttachments((prev) =>
                 prev.map((item) => (item.localId === localId ? { ...item, percent: p.percent } : item)),
               );
             },
           },
         );
-        if (abort.signal.aborted) return;
+        if (isStale()) return;
         if (!uploaded?.id) {
           throw new Error('UPLOAD_COMMIT_EMPTY');
         }
@@ -130,7 +157,7 @@ export function useBotAttachmentMedia(options: UseBotAttachmentMediaOptions) {
           ),
         );
       } catch (err) {
-        if (abort.signal.aborted) return;
+        if (isStale()) return;
         const reason =
           err instanceof Error && err.message ? err.message : translateMobile(language, 'chatUploadFailed');
         setAttachments((prev) =>
@@ -146,7 +173,9 @@ export function useBotAttachmentMedia(options: UseBotAttachmentMediaOptions) {
 
   const enqueuePickedAssets = useCallback(
     async (assets: readonly PickedMobileAssetMeta[]) => {
-      const remaining = computeRemainingAttachmentSlots(attachments.length);
+      const targetBotId = botId;
+      if (!targetBotId || !mountedRef.current) return;
+      const remaining = computeRemainingAttachmentSlots(attachmentsRef.current.length);
       if (remaining <= 0) {
         flashNotice(tMobile(language, 'mobile.bots.attachmentLimitReached', { max: MAX_DRAFT_ATTACHMENTS }));
         return;
@@ -181,6 +210,7 @@ export function useBotAttachmentMedia(options: UseBotAttachmentMediaOptions) {
       let cursor = 0;
       const workers = Array.from({ length: Math.min(ATTACHMENT_UPLOAD_CONCURRENCY, queued.length) }, async () => {
         while (cursor < queued.length) {
+          if (!mountedRef.current || activeBotIdRef.current !== targetBotId) break;
           const current = queued[cursor++];
           if (!current) break;
           await uploadAssetForItem(current.localId, current.picked, current.abort);
@@ -188,7 +218,7 @@ export function useBotAttachmentMedia(options: UseBotAttachmentMediaOptions) {
       });
       await Promise.all(workers);
     },
-    [attachments.length, flashNotice, language, uploadAssetForItem],
+    [botId, flashNotice, language, uploadAssetForItem],
   );
 
   const handleAttachLocation = useCallback(
@@ -334,44 +364,50 @@ export function useBotAttachmentMedia(options: UseBotAttachmentMediaOptions) {
     [attachments.length, botId, enqueuePickedAssets, flashNotice, language, setShowAttachSheet],
   );
 
+  const latestRef = useRef({
+    effectiveAcl,
+    language,
+    flashNotice,
+    setDraft,
+    setSessionId,
+    createBotConversation,
+    loadBotConversation,
+    enqueuePickedAssets,
+  });
+  latestRef.current = {
+    effectiveAcl,
+    language,
+    flashNotice,
+    setDraft,
+    setSessionId,
+    createBotConversation,
+    loadBotConversation,
+    enqueuePickedAssets,
+  };
+
   // Claim any incoming OS share batch destined for this BOT (P2-1).
   useEffect(() => {
     if (!botId) return;
     const claim = () => {
       const batch = consumeIncomingShareForBot(botId);
       if (!batch) return;
+      const latest = latestRef.current;
       const sharedText = formatIncomingShareText(batch);
       if (sharedText) {
-        setDraft((prev) => appendDraftLine(prev, sharedText));
+        latest.setDraft((prev) => appendDraftLine(prev, sharedText));
       }
-      for (const file of batch.files) {
-        const localId = `share-${file.id}`;
-        const abort = new AbortController();
-        const asset: PickedMobileAssetMeta = {
+      if (batch.files.length > 0 && canUploadBotAttachment(latest.effectiveAcl, botId)) {
+        const assets: PickedMobileAssetMeta[] = batch.files.map((file) => ({
           name: file.name,
           mimeType: file.mimeType,
           uri: file.uri,
           isImage: file.isImage,
-        };
-        setAttachments((prev) => [
-          ...prev,
-          {
-            localId,
-            name: asset.name,
-            status: 'preparing',
-            percent: 0,
-            uri: asset.uri,
-            isImage: asset.isImage,
-            sourceAsset: asset,
-            abort,
-          },
-        ]);
-        void uploadAssetForItem(localId, asset, abort);
+        }));
+        void latest.enqueuePickedAssets(assets);
       }
     };
     claim();
     return subscribeIncomingShare(claim);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [botId]);
 
   // Claim any pre-staged Workspace Library handoff destined for this BOT (Phase 2).
@@ -380,24 +416,32 @@ export function useBotAttachmentMedia(options: UseBotAttachmentMediaOptions) {
     const claimLibrary = () => {
       const handoff = consumeLibraryComposerHandoffForBot(botId);
       if (!handoff) return;
-      if (handoff.sessionMode === 'new' && canCreateBotSession(effectiveAcl, botId)) {
-        void createBotConversation(botId)
+      const latest = latestRef.current;
+      if (handoff.sessionMode === 'new' && canCreateBotSession(latest.effectiveAcl, botId)) {
+        void latest
+          .createBotConversation(botId)
           .then((created) => {
+            if (!mountedRef.current || activeBotIdRef.current !== botId) return;
             if (created?.id) {
-              setSessionId(created.id);
-              void loadBotConversation(botId, created.id);
+              latestRef.current.setSessionId(created.id);
+              void latestRef.current.loadBotConversation(botId, created.id);
             }
           })
           .catch(() => {});
       }
       if (handoff.note?.trim()) {
         const noteText = handoff.note.trim();
-        setDraft((prev) => appendDraftLine(prev, noteText));
+        latest.setDraft((prev) => appendDraftLine(prev, noteText));
       }
       const att = handoff.attachment;
       const isImg = isImageAttachmentDescriptor({ kind: att.kind, mimeType: att.mimeType });
+      let limitHit = false;
       setAttachments((prev) => {
         if (prev.some((existing) => existing.attachmentId === att.id)) return prev;
+        if (prev.length >= MAX_DRAFT_ATTACHMENTS) {
+          limitHit = true;
+          return prev;
+        }
         return [
           ...prev,
           {
@@ -410,10 +454,14 @@ export function useBotAttachmentMedia(options: UseBotAttachmentMediaOptions) {
           },
         ];
       });
+      if (limitHit) {
+        latest.flashNotice(
+          tMobile(latest.language, 'mobile.bots.attachmentLimitReached', { max: MAX_DRAFT_ATTACHMENTS }),
+        );
+      }
     };
     claimLibrary();
     return subscribeLibraryComposerHandoff(claimLibrary);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [botId]);
 
   const retryAttachment = useCallback(
@@ -448,15 +496,25 @@ export function useBotAttachmentMedia(options: UseBotAttachmentMediaOptions) {
       setVoiceListening(false);
       return;
     }
+    if (voiceStartingRef.current) return;
+    voiceStartingRef.current = true;
+    const targetBotId = activeBotIdRef.current;
     try {
       const session = await startSystemVoiceDictation({
         language,
-        onTranscript: (text) => setDraft(text),
+        onTranscript: (text) => {
+          if (!mountedRef.current || activeBotIdRef.current !== targetBotId) return;
+          setDraft(text);
+        },
         onEnd: () => {
           voiceSessionRef.current = null;
-          setVoiceListening(false);
+          if (mountedRef.current) setVoiceListening(false);
         },
       });
+      if (!mountedRef.current || activeBotIdRef.current !== targetBotId) {
+        session.stop();
+        return;
+      }
       if (session.mode === 'keyboard_fallback') {
         inputRef.current?.focus();
         flashNotice(translateMobile(language, 'chatVoiceKeyboardHint'));
@@ -465,7 +523,11 @@ export function useBotAttachmentMedia(options: UseBotAttachmentMediaOptions) {
       voiceSessionRef.current = session;
       setVoiceListening(true);
     } catch (err) {
-      flashNotice(err instanceof Error ? err.message : translateMobile(language, 'chatVoiceKeyboardHint'));
+      if (mountedRef.current) {
+        flashNotice(err instanceof Error ? err.message : translateMobile(language, 'chatVoiceKeyboardHint'));
+      }
+    } finally {
+      voiceStartingRef.current = false;
     }
   }, [flashNotice, inputRef, language, setDraft, voiceListening]);
 

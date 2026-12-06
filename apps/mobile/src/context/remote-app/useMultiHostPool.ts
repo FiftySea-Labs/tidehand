@@ -1,5 +1,5 @@
 import type React from 'react';
-import { useCallback } from 'react';
+import { useCallback, useEffect, useRef } from 'react';
 import { Platform } from 'react-native';
 import * as Network from 'expo-network';
 import {
@@ -117,8 +117,16 @@ export function useMultiHostPool(deps: MultiHostPoolDeps) {
     appendSecurityEvent,
   } = deps;
 
+  const poolBuildEpochRef = useRef(0);
+  useEffect(() => {
+    return () => {
+      poolBuildEpochRef.current += 1;
+    };
+  }, []);
+
   const rebuildMultiHostPool = useCallback(
     async (preferredHostId?: string) => {
+      const buildEpoch = ++poolBuildEpochRef.current;
       poolRef.current?.stopAll();
       for (const conn of connectionsByHostRef.current.values()) {
         conn.close(1000, 'pool_restart');
@@ -131,6 +139,7 @@ export function useMultiHostPool(deps: MultiHostPoolDeps) {
 
       if (!relayEnvHydratedRef.current) {
         const persistedEnv = await loadMobileTestRelayEnv(cacheStorage, testEntryEnabled);
+        if (poolBuildEpochRef.current !== buildEpoch) return;
         relayEnvHydratedRef.current = true;
         relayEnvRef.current = persistedEnv;
         setRelayEnvState(persistedEnv);
@@ -148,11 +157,13 @@ export function useMultiHostPool(deps: MultiHostPoolDeps) {
       ]);
 
       const hosts = await hostsPromise;
+      if (poolBuildEpochRef.current !== buildEpoch) return;
       credsByHostRef.current.clear();
       for (const h of hosts) credsByHostRef.current.set(h.hostId, h);
 
       if (hosts.length === 0) {
         poolRef.current = null;
+        activeHostRef.current = null;
         setActiveHost(null);
         clearActiveWorkspaceView();
         syncPoolView();
@@ -170,16 +181,19 @@ export function useMultiHostPool(deps: MultiHostPoolDeps) {
       void draftStore.retainHosts(validHostIds).catch(() => {});
 
       const storedActive = await hostManager.getActiveHost().catch(() => null);
+      if (poolBuildEpochRef.current !== buildEpoch) return;
       const targetCred =
         (preferredHostId ? credsByHostRef.current.get(preferredHostId) : undefined) ?? storedActive ?? hosts[0]!;
 
       await hostManager.switchActiveHost(targetCred.hostId).catch(() => {});
+      if (poolBuildEpochRef.current !== buildEpoch) return;
       hostSwitchEpochRef.current += 1;
       const bootEpoch = hostSwitchEpochRef.current;
       setActiveHost(targetCred);
       activeHostRef.current = targetCred;
       // Hydrate fast workspace metadata (groups, BOTs, Flows, pins, ACL, Inbox) before flipping `bootReady`.
       await Promise.all([hydrateOfflineSkeleton(targetCred.hostId, bootEpoch), networkReadyPromise]);
+      if (poolBuildEpochRef.current !== buildEpoch) return;
       setBootReady(true);
       // Lazily restore heavier conversation & group message pages in the background without blocking first frame.
       void hydrateOfflinePagesLazy(targetCred.hostId, bootEpoch);
@@ -189,7 +203,12 @@ export function useMultiHostPool(deps: MultiHostPoolDeps) {
         profile: HostPoolProfile,
         conn: ConnectedHostSession,
         mode: 'full' | 'presence',
+        signal?: AbortSignal,
       ): Promise<HostPoolConnectionHandle> => {
+        if (poolRef.current !== poolInstance || signal?.aborted) {
+          conn.close(1000, 'connect_aborted');
+          throw new Error('TRANSPORT_ABORTED');
+        }
         const cred = credsByHostRef.current.get(profile.hostId);
         connectionsByHostRef.current.set(profile.hostId, conn);
 
@@ -358,7 +377,7 @@ export function useMultiHostPool(deps: MultiHostPoolDeps) {
               if (lanConnRef) probeHostResponsivenessAfterTimeout(hostId, lanConnRef);
             },
             onClosed: (code, reason) => {
-              if (connectionsByHostRef.current.get(hostId) === lanConn) {
+              if (lanConnRef && connectionsByHostRef.current.get(hostId) === lanConnRef) {
                 connectionsByHostRef.current.delete(hostId);
                 poolInstance.reportHostClosed(hostId, code, reason);
               }
@@ -413,7 +432,7 @@ export function useMultiHostPool(deps: MultiHostPoolDeps) {
               if (overlayConnRef) probeHostResponsivenessAfterTimeout(hostId, overlayConnRef);
             },
             onClosed: (code, reason) => {
-              if (connectionsByHostRef.current.get(hostId) === overlayConn) {
+              if (overlayConnRef && connectionsByHostRef.current.get(hostId) === overlayConnRef) {
                 connectionsByHostRef.current.delete(hostId);
                 poolInstance.reportHostClosed(hostId, code, reason);
               }
@@ -479,7 +498,10 @@ export function useMultiHostPool(deps: MultiHostPoolDeps) {
           }
           syncPoolView();
         },
-        connectHost: async (profile, mode) => {
+        connectHost: async (profile, mode, _reason, signal) => {
+          if (poolRef.current !== pool || signal?.aborted) {
+            throw new Error('TRANSPORT_ABORTED');
+          }
           const cred = credsByHostRef.current.get(profile.hostId);
           if (!cred) throw new RemoteProtocolError('HOST_NOT_FOUND');
           const effectiveCred: PairedHostCredential = {
@@ -513,16 +535,24 @@ export function useMultiHostPool(deps: MultiHostPoolDeps) {
               }
             },
             onClosed: (code, reason) => {
-              if (connectionsByHostRef.current.get(profile.hostId) === conn) {
+              if (connRef && connectionsByHostRef.current.get(profile.hostId) === connRef) {
                 connectionsByHostRef.current.delete(profile.hostId);
-                appendSecurityEvent(profile.hostId, conn.route, `closed:${code}:${reason || 'eof'}`);
+                appendSecurityEvent(profile.hostId, connRef.route, `closed:${code}:${reason || 'eof'}`);
                 pool.reportHostClosed(profile.hostId, code, reason);
               }
             },
           });
           connRef = conn;
+          if (poolRef.current !== pool || signal?.aborted) {
+            conn.close(1000, 'connect_aborted');
+            throw new Error('TRANSPORT_ABORTED');
+          }
 
-          const handle = await attachConnectedSession(pool, profile, conn, mode);
+          const handle = await attachConnectedSession(pool, profile, conn, mode, signal);
+          if (poolRef.current !== pool || signal?.aborted) {
+            handle.close('connect_aborted');
+            throw new Error('TRANSPORT_ABORTED');
+          }
 
           // If we connected over relay while on Wi-Fi and learned a fresh LAN address, silently upgrade to LAN (P7).
           if (

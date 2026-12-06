@@ -1,3 +1,4 @@
+import React from 'react';
 import * as Clipboard from 'expo-clipboard';
 import { Pressable, ScrollView, StyleSheet, Text } from 'react-native';
 import { renderMobileMentionText, type MobileGroupMessage } from '../../features/groups/groupChatStore';
@@ -18,7 +19,9 @@ export interface GroupMessageActionSheetProps {
   onRetryBotReply: (runId: string) => void;
 }
 
-export function GroupMessageActionSheet(props: GroupMessageActionSheetProps) {
+export const GroupMessageActionSheet = React.memo(function GroupMessageActionSheet(
+  props: GroupMessageActionSheetProps,
+) {
   const { theme } = useMobileTheme();
   const { visible, message, language, writable, onClose, onDismiss, onCopied, onQuoteReply, onRetryBotReply } = props;
 
@@ -33,11 +36,16 @@ export function GroupMessageActionSheet(props: GroupMessageActionSheetProps) {
       <ScrollView style={{ flexShrink: 1 }} nestedScrollEnabled>
         <Pressable
           onPress={async () => {
-            if (message?.text) {
-              await Clipboard.setStringAsync(renderMobileMentionText(message.text)).catch(() => {});
-              onCopied();
+            try {
+              if (message?.text) {
+                await Clipboard.setStringAsync(renderMobileMentionText(message.text));
+                onCopied();
+              }
+            } catch {
+              // Ignore clipboard write errors so sheet always dismisses cleanly.
+            } finally {
+              onClose();
             }
-            onClose();
           }}
           style={styles.sheetRow}
         >
@@ -47,7 +55,10 @@ export function GroupMessageActionSheet(props: GroupMessageActionSheetProps) {
         </Pressable>
         {writable && message ? (
           <Pressable
-            onPress={() => onQuoteReply(message)}
+            onPress={() => {
+              onClose();
+              onQuoteReply(message);
+            }}
             style={[styles.sheetRow, { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: theme.colors.border }]}
           >
             <Text style={{ color: theme.colors.text, fontSize: 15, fontWeight: '500' }}>
@@ -57,7 +68,10 @@ export function GroupMessageActionSheet(props: GroupMessageActionSheetProps) {
         ) : null}
         {writable && message?.sender.kind === 'bot' && message.runId ? (
           <Pressable
-            onPress={() => onRetryBotReply(message.runId!)}
+            onPress={() => {
+              onClose();
+              onRetryBotReply(message.runId!);
+            }}
             style={[styles.sheetRow, { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: theme.colors.border }]}
           >
             <Text style={{ color: theme.colors.text, fontSize: 15, fontWeight: '500' }}>
@@ -68,4 +82,4 @@ export function GroupMessageActionSheet(props: GroupMessageActionSheetProps) {
       </ScrollView>
     </KeyboardAwareBottomSheet>
   );
-}
+});

@@ -37,7 +37,7 @@ export interface GovernanceAndInboxDeps {
 
 export function useGovernanceAndInboxActions(deps: GovernanceAndInboxDeps) {
   const { getActiveRpc, resolveHostRpc, activeHostRef, setFlows } = deps;
-  const quietHoursVersionRef = useRef<number | undefined>(undefined);
+  const quietHoursVersionByHostRef = useRef<Map<string, number>>(new Map());
 
   const getPushPreferences = useCallback(async (): Promise<{
     pushNotificationLevel: 'needs_me' | 'all' | 'off';
@@ -71,15 +71,16 @@ export function useGovernanceAndInboxActions(deps: GovernanceAndInboxDeps) {
   const getQuietHours = useCallback(async (): Promise<QuietHoursConfig | null> => {
     const rpc = getActiveRpc();
     if (!rpc) return null;
+    const hostKey = activeHostRef.current?.hostId ?? 'none';
     try {
       const res = await rpc.invoke<unknown>('settings.getQuietHours', {});
       const unwrapped = unwrapQuietHoursResponse(res);
-      if (unwrapped?.version !== undefined) quietHoursVersionRef.current = unwrapped.version;
+      if (unwrapped?.version !== undefined) quietHoursVersionByHostRef.current.set(hostKey, unwrapped.version);
       return unwrapped?.quietHours ?? null;
     } catch {
       return null;
     }
-  }, [getActiveRpc]);
+  }, [activeHostRef, getActiveRpc]);
 
   const getSettingsOverview = useCallback(
     async (includeUsage7d = true): Promise<RemoteSettingsOverviewSnapshot | null> => {
@@ -99,15 +100,17 @@ export function useGovernanceAndInboxActions(deps: GovernanceAndInboxDeps) {
     async (patch: Partial<QuietHoursConfig>): Promise<QuietHoursConfig | null> => {
       const rpc = getActiveRpc();
       if (!rpc) throw new RemoteProtocolError('HOST_OFFLINE');
+      const hostKey = activeHostRef.current?.hostId ?? 'none';
+      const expectedVersion = quietHoursVersionByHostRef.current.get(hostKey);
       const res = await rpc.invoke<unknown>('settings.setQuietHours', {
         ...patch,
-        ...(quietHoursVersionRef.current !== undefined ? { expectedVersion: quietHoursVersionRef.current } : {}),
+        ...(expectedVersion !== undefined ? { expectedVersion } : {}),
       });
       const unwrapped = unwrapQuietHoursResponse(res);
-      if (unwrapped?.version !== undefined) quietHoursVersionRef.current = unwrapped.version;
+      if (unwrapped?.version !== undefined) quietHoursVersionByHostRef.current.set(hostKey, unwrapped.version);
       return unwrapped?.quietHours ?? null;
     },
-    [getActiveRpc],
+    [activeHostRef, getActiveRpc],
   );
 
   const getProactiveConfig = useCallback(

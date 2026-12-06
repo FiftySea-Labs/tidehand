@@ -29,7 +29,7 @@ export function formatGroupHeaderTitle(params: {
   memberCount: number;
 }): string {
   if (params.activeSessionTitle && params.sessionCount > 1) {
-    return `${params.groupName ?? 'Group'} · ${params.activeSessionTitle}`;
+    return `${params.groupName ?? params.fallbackGroupLabel} · ${params.activeSessionTitle}`;
   }
   return `${params.groupName ?? params.fallbackGroupLabel} (${params.memberCount})`;
 }

@@ -24,7 +24,7 @@ export interface OfflineCacheHydrationDeps {
   activeHostRef: React.MutableRefObject<PairedHostCredential | null>;
   hostSwitchEpochRef: React.MutableRefObject<number>;
   hydrationStateRef: React.MutableRefObject<WorkspaceHydrationState>;
-  pageRestoreLockRef: React.MutableRefObject<Set<string>>;
+  pageRestoreLockRef: React.MutableRefObject<Map<string, number>>;
   deferredPageWritesRef: React.MutableRefObject<Map<string, Array<() => Promise<void>>>>;
   setBots: React.Dispatch<React.SetStateAction<MobileBotSummary[]>>;
   setBotGroups: React.Dispatch<React.SetStateAction<MobileBotGroup[]>>;
@@ -73,7 +73,7 @@ export function useOfflineCacheHydration(deps: OfflineCacheHydrationDeps) {
 
   const runPageCacheWrite = useCallback(
     (hostId: string, operation: () => Promise<void>) => {
-      if (pageRestoreLockRef.current.has(hostId)) {
+      if ((pageRestoreLockRef.current.get(hostId) ?? 0) > 0) {
         const queue = deferredPageWritesRef.current.get(hostId) ?? [];
         if (queue.length < 16) {
           queue.push(operation);
@@ -135,7 +135,7 @@ export function useOfflineCacheHydration(deps: OfflineCacheHydrationDeps) {
 
   const hydrateOfflinePagesLazy = useCallback(
     async (hostId: string, epoch: number) => {
-      pageRestoreLockRef.current.add(hostId);
+      pageRestoreLockRef.current.set(hostId, (pageRestoreLockRef.current.get(hostId) ?? 0) + 1);
       try {
         const pages = await workspaceCache.readPages(hostId).catch(() => null);
         if (!pages || activeHostRef.current?.hostId !== hostId || hostSwitchEpochRef.current !== epoch) return;
@@ -222,12 +222,17 @@ export function useOfflineCacheHydration(deps: OfflineCacheHydrationDeps) {
           });
         }
       } finally {
-        pageRestoreLockRef.current.delete(hostId);
-        const pendingWrites = deferredPageWritesRef.current.get(hostId);
-        deferredPageWritesRef.current.delete(hostId);
-        if (pendingWrites && pendingWrites.length > 0) {
-          for (const op of pendingWrites) {
-            void op().catch(() => {});
+        const remaining = (pageRestoreLockRef.current.get(hostId) ?? 1) - 1;
+        if (remaining > 0) {
+          pageRestoreLockRef.current.set(hostId, remaining);
+        } else {
+          pageRestoreLockRef.current.delete(hostId);
+          const pendingWrites = deferredPageWritesRef.current.get(hostId);
+          deferredPageWritesRef.current.delete(hostId);
+          if (pendingWrites && pendingWrites.length > 0) {
+            for (const op of pendingWrites) {
+              void op().catch(() => {});
+            }
           }
         }
       }
