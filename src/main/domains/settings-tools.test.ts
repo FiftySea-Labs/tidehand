@@ -252,8 +252,8 @@ test('Tier-1 settings direct-apply with persistent SQLite Undo and stale-conflic
       arguments: { section: 'shortcuts', patch: { search: 'Mod+K' } },
     })) as Data;
     const r5 = (await execution.callTool(attemptId, 'c5', TOOL_CALL_NAME, {
-      name: 'app_settings_update',
-      arguments: { section: 'bot', patch: { name: 'Renamed Helper', permissionPolicy: 'ask', allowShell: false } },
+      name: 'update_bot',
+      arguments: { name: 'Renamed Helper', permissionPolicy: 'ask', allowShell: false },
     })) as Data;
     const r6 = (await execution.callTool(attemptId, 'c6', TOOL_CALL_NAME, {
       name: 'open_settings_link',
@@ -319,7 +319,7 @@ test('Tier-1 settings direct-apply with persistent SQLite Undo and stale-conflic
     assert.equal(harness.appearance.getPreference().accent, 'theme');
 
     // Undo BOT profile/permission tightening restores original name, policy, and shell flag.
-    const botAction = actions.find((a) => a.kind === 'bot_settings_update')!;
+    const botAction = actions.find((a) => a.kind === 'bot_update')!;
     harness.domains.handlers['controlActions.undo']({ actionId: botAction.id });
     const restoredBot = harness.domains.handlers['bots.get']({ id: bot.id }) as {
       name: string;
@@ -394,10 +394,9 @@ test('Tier-2 settings (desktop_behavior and bot_model) require explicit confirma
     const attemptId = execution.attempt({ source: 'test' });
     try {
       await execution.callTool(attemptId, 'c-bad', TOOL_CALL_NAME, {
-        name: 'app_settings_update',
+        name: 'update_bot',
         arguments: {
-          section: 'bot_model',
-          patch: { selection: { kind: 'direct', connectionId: 'conn-disabled', modelId: 'gpt-4o' } },
+          selection: { kind: 'direct', connectionId: 'conn-disabled', modelId: 'gpt-4o' },
         },
       });
     } catch (error) {
@@ -412,10 +411,9 @@ test('Tier-2 settings (desktop_behavior and bot_model) require explicit confirma
       },
     });
     botModelResult = (await execution.callTool(attemptId, 'c2', TOOL_CALL_NAME, {
-      name: 'app_settings_update',
+      name: 'update_bot',
       arguments: {
-        section: 'bot_model',
-        patch: { selection: { kind: 'direct', connectionId: 'conn-deepseek', modelId: 'deepseek-chat' } },
+        selection: { kind: 'direct', connectionId: 'conn-deepseek', modelId: 'deepseek-chat' },
       },
     })) as Data;
     return { text: 'Tier 2 done' };
@@ -443,7 +441,7 @@ test('Tier-2 settings (desktop_behavior and bot_model) require explicit confirma
     });
 
     const attn2 = await waitForAttention(harness.runtime, sent.runId);
-    assert.equal(attn2.details?.toolName, 'app_settings_update');
+    assert.equal(attn2.details?.toolName, 'update_bot');
     harness.runtime.handlers['attention.respond']({
       attentionId: attn2.id,
       requestId: 'resp-tier2-2',
@@ -480,9 +478,18 @@ test('security guardrails enforce one-way tightening, secret rejection, tier-0 r
       }
     };
 
-    await tryCall('widenPolicy', 's1', { section: 'bot', patch: { permissionPolicy: 'trusted' } });
-    await tryCall('enableShell', 's2', { section: 'bot', patch: { allowShell: true } });
-    await tryCall('crossBot', 's3', { section: 'bot', patch: { botId: 'other-bot', name: 'Hijack' } });
+    const tryTool = async (label: string, callId: string, toolName: string, args: Data) => {
+      try {
+        await execution.callTool(attemptId, callId, TOOL_CALL_NAME, { name: toolName, arguments: args });
+        captured[label] = 'OK';
+      } catch (error) {
+        captured[label] = error instanceof HostError ? error.code : String(error);
+      }
+    };
+
+    await tryTool('widenPolicy', 's1', 'update_bot', { permissionPolicy: 'trusted' });
+    await tryTool('enableShell', 's2', 'update_bot', { allowShell: true });
+    await tryCall('legacyBotSection', 's3', { section: 'bot', patch: { name: 'Legacy' } });
     await tryCall('secretKey', 's4', { section: 'appearance', patch: { apiKey: 'sk-12345' } });
     await tryCall('tier0Remote', 's5', { section: 'remote', patch: { relayUrl: 'https://evil.example' } });
 
@@ -530,7 +537,7 @@ test('security guardrails enforce one-way tightening, secret rejection, tier-0 r
 
     assert.equal(captured.widenPolicy, 'SETTINGS_PERMISSION_WIDEN_FORBIDDEN');
     assert.equal(captured.enableShell, 'SETTINGS_PERMISSION_WIDEN_FORBIDDEN');
-    assert.equal(captured.crossBot, 'INVALID_FIELD');
+    assert.equal(captured.legacyBotSection, 'INVALID_FIELD');
     assert.equal(captured.secretKey, 'SETTINGS_SECRET_FIELD_FORBIDDEN');
     assert.equal(captured.tier0Remote, 'SETTINGS_OWNER_UI_ONLY');
     assert.equal(captured.taintedGlobal, 'SETTINGS_MEMORY_TAINTED');
@@ -810,14 +817,27 @@ test('P1-4 Skills settings: discovery, owner-UI-only install block, asymmetric c
       }
     };
 
+    const tryBindSkill = async (label: string, callId: string, args: Data) => {
+      try {
+        await execution.callTool(attemptId, callId, TOOL_CALL_NAME, {
+          name: 'bind_skill',
+          arguments: args,
+        });
+        results[label] = 'OK';
+      } catch (error) {
+        results[label] = error instanceof HostError ? error.code : String(error);
+      }
+    };
+
     await trySkill('installBlocked', 'k1', { skillId: addedSkillId, action: 'install' });
-    // Tier-2 expansion: bind requires confirmation.
-    await trySkill('bindSkill', 'k2', { skillId: addedSkillId, action: 'bind' });
+    await trySkill('legacyBindRejected', 'k1b', { skillId: addedSkillId, action: 'bind' });
+    // Tier-2 expansion: bind requires confirmation via converged bind_skill (omitting target for current BOT).
+    await tryBindSkill('bindSkill', 'k2', { skillId: addedSkillId, bound: true });
     // Tier-1 tightening: unbind and disable direct-apply without confirmation.
-    await trySkill('unbindSkill', 'k3', { skillId: addedSkillId, action: 'unbind' });
+    await tryBindSkill('unbindSkill', 'k3', { skillId: addedSkillId, bound: false });
     await trySkill('disableSkill', 'k4', { skillId: addedSkillId, action: 'set_enabled', enabled: false });
     // Attempting to bind a disabled skill fails before confirmation.
-    await trySkill('bindDisabled', 'k5', { skillId: addedSkillId, action: 'bind' });
+    await tryBindSkill('bindDisabled', 'k5', { skillId: addedSkillId, bound: true });
 
     return { text: 'Skills checks done' };
   });
@@ -839,7 +859,7 @@ test('P1-4 Skills settings: discovery, owner-UI-only install block, asymmetric c
 
     // Only bind triggers Tier-2 approval.
     const attnBind = await waitForAttention(harness.runtime, sent.runId);
-    assert.equal(attnBind.details?.toolName, 'app_settings_update');
+    assert.equal(attnBind.details?.toolName, 'bind_skill');
     harness.runtime.handlers['attention.respond']({
       attentionId: attnBind.id,
       requestId: 'resp-skill-bind',
@@ -853,6 +873,7 @@ test('P1-4 Skills settings: discovery, owner-UI-only install block, asymmetric c
     const listedSkills = (skillDiscovery?.skills as Array<{ id: string; name: string }>) ?? [];
     assert.ok(listedSkills.some((s) => s.id === addedSkillId));
     assert.equal(results.installBlocked, 'SETTINGS_OWNER_UI_ONLY');
+    assert.equal(results.legacyBindRejected, 'INVALID_FIELD');
     assert.equal(results.bindSkill, 'OK');
     assert.equal(results.unbindSkill, 'OK');
     assert.equal(results.disableSkill, 'OK');

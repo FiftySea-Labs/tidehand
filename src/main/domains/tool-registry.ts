@@ -36,6 +36,12 @@ export interface BuiltinToolSpec {
   annotations: ToolAnnotations;
   approvalTier: ToolApprovalTier;
   exposure: ToolExposureTier;
+  /** Optional per-tool input payload cap (defaults to 32_000 chars when omitted). */
+  maxInputChars?: number;
+  /** Whether oversized tool outputs (>24 KB) should spill into the per-run paginated result cache. */
+  spillEligible?: boolean;
+  /** Marks a tool as a clean turn-terminating hook for CLI runtimes that support terminal MCP tools. */
+  terminalHint?: boolean;
 }
 
 export const TOOL_SEARCH_NAME = 'tool_search';
@@ -209,6 +215,9 @@ export function defineBuiltinTool(config: {
   annotations: ToolAnnotations;
   approvalTier: ToolApprovalTier;
   exposure: ToolExposureTier;
+  maxInputChars?: number;
+  spillEligible?: boolean;
+  terminalHint?: boolean;
 }): BuiltinToolSpec {
   return {
     ...config,
@@ -266,6 +275,7 @@ export function toToolDefinition(spec: BuiltinToolSpec): ToolDefinition {
     description: spec.description,
     inputSchema: compactEagerSchema(spec.inputSchema, stripDescriptions) as Data,
     ...(annotations ? { annotations } : {}),
+    ...(spec.terminalHint === true ? { terminalHint: true } : {}),
   };
 }
 

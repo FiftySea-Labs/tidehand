@@ -502,6 +502,8 @@ export type ToolDefinition = {
   description?: string;
   inputSchema: Data;
   annotations?: ToolAnnotations;
+  /** Marks a tool that terminates a turn cleanly (e.g. stay-silent / no-update hooks). */
+  terminalHint?: boolean;
 };
 export type PromptBlockSource =
   | 'identity'

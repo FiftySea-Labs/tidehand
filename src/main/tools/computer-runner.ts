@@ -1,0 +1,72 @@
+import { HostError, type Data, type Execution, type Store } from '../../shared/host';
+import { COMPUTER_USE_GRANT_NAME, type createComputerUse } from '../integrations/computer-use';
+import { isComputerUseOptedOut, listRunGrants } from './grant-handlers';
+import type { ApproveToolFn, ToolExecutionContext } from './types';
+
+export async function executeComputerUseTool(params: {
+  store: Store;
+  computer?: ReturnType<typeof createComputerUse>;
+  execution: Execution;
+  ctx: ToolExecutionContext;
+  name: string;
+  input: Data;
+  intent: () => void;
+  approve: ApproveToolFn;
+}): Promise<unknown> {
+  const { store, computer, execution, ctx, name, input, intent, approve } = params;
+  if (!ctx.allowHostMcpAndCua) throw new HostError('TOOL_NOT_AVAILABLE', { toolName: name });
+  if (!computer?.isEnabled()) {
+    throw new HostError('COMPUTER_DISABLED', {
+      currentState: { computerUseEnabled: false },
+      requiredState: { computerUseEnabled: true },
+      reason: 'Computer Use is disabled in TideHand Settings.',
+      next: 'Call open_settings_link({ scope: "settings", page: "browser", target: "local.computerUse" }) so the user can enable Computer Use.',
+      suggestedLink: {
+        scope: 'settings',
+        page: 'browser',
+        target: 'local.computerUse',
+        reason: 'Enable Computer Use in Settings → Local Capabilities.',
+      },
+    });
+  }
+  const botDefaultComputerUse =
+    execution.run.request.executor.kind === 'bot' && !isComputerUseOptedOut(store, execution.run.request.executor);
+  const hasGrant =
+    botDefaultComputerUse ||
+    listRunGrants(store, execution.run).some(
+      (grant) => grant.toolName === COMPUTER_USE_GRANT_NAME || grant.toolName === name,
+    );
+  if (!hasGrant) {
+    throw new HostError('TOOL_PERMISSION_REQUIRED', {
+      toolName: name,
+      currentState: { computerUseForExecutor: 'disabled' },
+      requiredState: { computerUseForExecutor: 'enabled' },
+      reason: 'Computer Use is turned off for this executor.',
+      next: 'Call open_settings_link({ scope: "executor_inspector", section: "capabilities" }) so the user can re-enable Computer Use for this executor.',
+      suggestedLink: {
+        scope: 'executor_inspector',
+        section: 'capabilities',
+        reason: 'Enable Computer Use in the inspector.',
+      },
+    });
+  }
+  const inspection = computer.inspectToolCall(name, input);
+  if (
+    ctx.nonOwnerRun ||
+    ctx.isGroupChannel ||
+    inspection.sensitive ||
+    (!inspection.readOnly && !ctx.trustedAutoApprove)
+  ) {
+    await approve(execution, name, input, undefined, {
+      sensitiveReason: inspection.reason,
+      redactText: inspection.sensitive,
+      destructive: inspection.sensitive,
+      riskLevel: inspection.sensitive ? 'high' : 'medium',
+      destinationOverride: inspection.targetApp ? `cua-driver (${inspection.targetApp})` : 'cua-driver (macOS Desktop)',
+      sessionScopeKey: inspection.sensitive ? undefined : `cua:${(inspection.targetApp ?? 'desktop').toLowerCase()}`,
+      sessionScopeLabel: inspection.sensitive ? undefined : `Desktop control (${inspection.targetApp ?? 'macOS'})`,
+    });
+  }
+  intent();
+  return computer.executeTool(name, input);
+}

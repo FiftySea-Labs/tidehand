@@ -153,12 +153,9 @@ test('B2: app_settings_update(section="skills"), bind_skill, and controlActions.
     let bindWsRes: Data | undefined;
 
     h.setOnExecute(async (execution, attemptId) => {
-      unbindSysRes = (await execution.callTool(attemptId, 'call-unbind-sys', 'app_settings_update', {
-        section: 'skills',
-        patch: {
-          skillId: 'system:tidehand-skill-manager',
-          action: 'unbind',
-        },
+      unbindSysRes = (await execution.callTool(attemptId, 'call-unbind-sys', 'bind_skill', {
+        skillId: 'system:tidehand-skill-manager',
+        bound: false,
       })) as Data;
 
       try {
@@ -292,12 +289,9 @@ test('B4 & B5: mid-run create_skill and app_settings_update keep skillBindingDig
       });
 
       // Immediately run another tool in the same turn; validatePrepared must NOT throw TOOL_GRANT_CHANGED
-      await execution.callTool(attemptId, 'call-unbind-another', 'app_settings_update', {
-        section: 'skills',
-        patch: {
-          skillId: 'system:tidehand-flow-author',
-          action: 'unbind',
-        },
+      await execution.callTool(attemptId, 'call-unbind-another', 'bind_skill', {
+        skillId: 'system:tidehand-flow-author',
+        bound: false,
       });
       secondCallSucceeded = true;
 

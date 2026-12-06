@@ -1183,6 +1183,7 @@ export async function* query() {
               name: 'schedule_report_no_update',
               description: 'silent exit',
               inputSchema: { type: 'object', properties: {} },
+              terminalHint: true,
             },
           ],
           sessionMode: 'resume_owned',

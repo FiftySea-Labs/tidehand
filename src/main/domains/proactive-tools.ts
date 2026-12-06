@@ -87,6 +87,7 @@ export const PROACTIVE_STAY_SILENT_SPEC: BuiltinToolSpec = defineBuiltinTool({
   annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   approvalTier: 'L0_auto',
   exposure: 'direct',
+  terminalHint: true,
 });
 
 export const PROACTIVE_RECENT_ACTIVITY_SPEC: BuiltinToolSpec = defineBuiltinTool({

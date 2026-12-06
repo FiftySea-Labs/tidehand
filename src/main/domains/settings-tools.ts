@@ -108,8 +108,6 @@ export type WritableSettingsSection =
   | 'notifications'
   | 'shortcuts'
   | 'desktop_behavior'
-  | 'bot'
-  | 'bot_model'
   | 'user_profile'
   | 'mcp'
   | 'skills';
@@ -187,12 +185,6 @@ type MemoryCandidateRecord = Item & {
 };
 
 const SECRET_KEY_PATTERN = /token|password|secret|api.?key|authorization|credential|cookie|private.?key/i;
-
-const POLICY_RANK: Record<ExecutorPermissionPolicy, number> = {
-  ask: 0,
-  workspace_auto: 1,
-  trusted: 2,
-};
 
 const TIER0_OWNER_UI_SECTIONS: Record<string, SettingsPlaceId> = {
   remote: 'remote',
@@ -282,7 +274,7 @@ const updateSchema = z.strictObject({
     .min(1)
     .max(64)
     .describe(
-      'Settings section to update: appearance, language, notifications, shortcuts, desktop_behavior, bot, bot_model, user_profile, mcp, or skills.',
+      'Settings section to update: appearance, language, notifications, shortcuts, desktop_behavior, user_profile, mcp, or skills (use update_bot for BOT settings/model and bind_skill for per-executor skill bindings).',
     ),
   patch: z
     .record(z.string(), z.unknown())
@@ -361,11 +353,11 @@ export const APP_SETTINGS_UPDATE_SPEC: BuiltinToolSpec = defineBuiltinTool({
   name: 'app_settings_update',
   domain: 'settings',
   description:
-    'Update safe TideHand product settings (appearance, language, notifications, shortcuts, current BOT profile/one-way tightening, desktop behavior, current BOT model, or existing MCP/Skill bindings & enablement).',
+    'Update safe global TideHand product settings (appearance, language, notifications, shortcuts, desktop behavior, global user profile, MCP server bindings/enablement, or global Skill enablement).',
   guidance:
-    'Always inspect allowed values via app_capabilities(scope="control", section=...) first. Tier-1 changes (appearance, language, notifications, shortcuts, current BOT name/summary/tightening, unbinding/disabling MCP or Skills) apply directly with one-click Undo in Standard/Trusted mode. Tier-2 changes (desktop_behavior, bot_model, binding/enabling MCP or Skills) ask for user confirmation. Never pass secrets, move credentialed MCP endpoints, or attempt to widen permissions.',
+    'Always inspect allowed values via app_capabilities(scope="control", section=...) first. Use update_bot for BOT profile/model/permissions/compaction/memory-review changes, and bind_skill for per-executor Skill bindings. Tier-1 changes (appearance, language, notifications, shortcuts, global user_profile, unbinding/disabling MCP or Skills) apply directly with one-click Undo in Standard/Trusted mode. Tier-2 changes (desktop_behavior, binding/enabling MCP or Skills) ask for user confirmation. Never pass secrets or move credentialed MCP endpoints.',
   searchAlias:
-    'update setting change theme dark light accent font size icon language chinese english notifications shortcuts rename bot tighten permission switch model mcp skill bind unbind enable disable',
+    'update setting change theme dark light accent font size icon language chinese english notifications shortcuts mcp skill enable disable user profile',
   schema: updateSchema,
   annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
   approvalTier: 'L1_policy',
@@ -505,68 +497,6 @@ function summarizePatchKeys(section: string, patch: Data): string {
   return `${section}: ${entries.join(', ')}${suffix}`;
 }
 
-function validateModelSelection(raw: unknown, models: RedactedModelSummary | undefined): ModelSelection | null {
-  if (raw === null) return null;
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
-    throw new HostError('INVALID_FIELD', {
-      field: 'selection',
-      reason: 'Must be a valid ModelSelection object or null.',
-    });
-  }
-  const obj = raw as Record<string, unknown>;
-  const kind = obj.kind;
-  const effort = typeof obj.effort === 'string' && obj.effort.trim() ? obj.effort.trim() : undefined;
-  const fast = typeof obj.fast === 'boolean' ? obj.fast : undefined;
-  const common = {
-    ...(effort ? { effort } : {}),
-    ...(fast !== undefined ? { fast } : {}),
-  };
-  if (kind === 'direct') {
-    const connectionId = typeof obj.connectionId === 'string' ? obj.connectionId.trim() : '';
-    const modelId = typeof obj.modelId === 'string' ? obj.modelId.trim() : '';
-    if (!connectionId || !modelId) {
-      throw new HostError('INVALID_FIELD', {
-        field: 'selection',
-        reason: 'direct selection requires connectionId and modelId.',
-      });
-    }
-    if (models) {
-      const conn = models.connections.find((c) => c.id === connectionId);
-      if (!conn) throw new HostError('MODEL_CONNECTION_NOT_FOUND', { connectionId });
-      if (!conn.enabled) throw new HostError('MODEL_CONNECTION_DISABLED', { connectionId });
-    }
-    return { kind: 'direct', connectionId, modelId, ...common };
-  }
-  if (kind === 'modelRoute') {
-    const routeId = typeof obj.routeId === 'string' ? obj.routeId.trim() : '';
-    if (!routeId) {
-      throw new HostError('INVALID_FIELD', { field: 'selection', reason: 'modelRoute selection requires routeId.' });
-    }
-    if (models && !models.routes.some((r) => r.id === routeId)) {
-      throw new HostError('MODEL_ROUTE_NOT_FOUND', { routeId });
-    }
-    return { kind: 'modelRoute', routeId, ...common };
-  }
-  if (kind === 'providerRoute') {
-    const routeId = typeof obj.routeId === 'string' ? obj.routeId.trim() : '';
-    const modelKey = typeof obj.modelKey === 'string' ? obj.modelKey.trim() : '';
-    if (!routeId || !modelKey) {
-      throw new HostError('INVALID_FIELD', {
-        field: 'selection',
-        reason: 'providerRoute selection requires routeId and modelKey.',
-      });
-    }
-    if (models && !models.routes.some((r) => r.id === routeId)) {
-      throw new HostError('MODEL_ROUTE_NOT_FOUND', { routeId });
-    }
-    return { kind: 'providerRoute', routeId, modelKey, ...common };
-  }
-  throw new HostError('INVALID_FIELD', {
-    field: 'selection.kind',
-    reason: 'Expected one of: direct, modelRoute, providerRoute (or null to inherit default).',
-  });
-}
-
 function buildSectionDiscovery(
   store: Store,
   run: Run,
@@ -696,7 +626,8 @@ function buildSectionDiscovery(
         memoryReviewEnabled: 'boolean',
         memoryReviewCadence: 'daily | weekly | biweekly | monthly | off',
       },
-      modelSwitchSection: 'bot_model (Tier 2 confirmation required; accepts selection or null)',
+      updateTool:
+        'update_bot (omit botId to update the current BOT; supports profile, tightening, compaction, memory review, and model selection)',
     };
   }
   if (section === 'user_profile') {
@@ -970,7 +901,6 @@ export async function executeSettingsTool(deps: ExecuteSettingsToolDeps): Promis
     countConfirmedSettingsWrites,
     approve,
     bridge,
-    bots,
     capabilities,
     capabilitySnapshot,
     recordControlAction,
@@ -1386,14 +1316,22 @@ export async function executeSettingsTool(deps: ExecuteSettingsToolDeps): Promis
     });
   }
 
+  if (normalizedSection === 'bot' || normalizedSection === 'bot_model') {
+    throw new HostError('INVALID_FIELD', {
+      field: 'section',
+      value: normalizedSection,
+      reason:
+        'BOT profile, permissions, compaction, memory review, and model selection have been converged into update_bot. Call update_bot (omitting botId for the current BOT) instead.',
+      next: 'Call update_bot with the fields you want to change (omit botId to target the current BOT).',
+    });
+  }
+
   const writableSections: ReadonlySet<string> = new Set<WritableSettingsSection>([
     'appearance',
     'language',
     'notifications',
     'shortcuts',
     'desktop_behavior',
-    'bot',
-    'bot_model',
     'user_profile',
     'mcp',
     'skills',
@@ -1403,7 +1341,7 @@ export async function executeSettingsTool(deps: ExecuteSettingsToolDeps): Promis
       field: 'section',
       value: normalizedSection,
       reason:
-        'Expected one of: appearance, language, notifications, shortcuts, desktop_behavior, bot, bot_model, user_profile, mcp, skills.',
+        'Expected one of: appearance, language, notifications, shortcuts, desktop_behavior, user_profile, mcp, skills (use update_bot for BOT configuration).',
     });
   }
 
@@ -1778,309 +1716,9 @@ export async function executeSettingsTool(deps: ExecuteSettingsToolDeps): Promis
     };
   }
 
-  // BOT-scoped settings (`bot` or `bot_model`): strictly scoped to the current BOT only.
-  if (!bots) throw new HostError('TOOL_NOT_AVAILABLE', { toolName: name, section });
-  const currentBot = store.get<StoredBot>('bots', botId);
-  if (!currentBot || currentBot.archived) {
-    throw new HostError('BOT_NOT_FOUND', { botId });
-  }
-  if (Object.hasOwn(patch, 'botId') || Object.hasOwn(patch, 'id')) {
-    throw new HostError('INVALID_FIELD', {
-      field: 'patch.botId',
-      reason: 'Settings changes are strictly scoped to the current BOT; targeting another BOT is not allowed.',
-    });
-  }
-
-  if (section === 'bot') {
-    const allowedKeys = new Set([
-      'name',
-      'summary',
-      'permissionPolicy',
-      'allowShell',
-      'autoCompactThreshold',
-      'memoryReviewEnabled',
-      'memoryReviewCadence',
-    ]);
-    for (const key of Object.keys(patch)) {
-      if (!allowedKeys.has(key)) {
-        throw new HostError('INVALID_FIELD', {
-          field: `patch.${key}`,
-          reason:
-            'Allowed bot fields: name, summary, permissionPolicy (tighten only), allowShell (false only), autoCompactThreshold (0.60..0.90), memoryReviewEnabled, memoryReviewCadence.',
-        });
-      }
-    }
-    const currentPolicy: ExecutorPermissionPolicy = currentBot.permissionPolicy ?? 'workspace_auto';
-    let nextName = currentBot.name;
-    let nextSummary: string | undefined = currentBot.summary;
-    let nextPolicy: ExecutorPermissionPolicy = currentPolicy;
-    let nextAllowShell = currentBot.allowShell !== false;
-    let nextAutoCompactThreshold: number | undefined = currentBot.autoCompactThreshold;
-    const validCadences = new Set(['daily', 'weekly', 'biweekly', 'monthly', 'off']);
-    const existingReviewSettings = store.get<
-      Item & {
-        botId?: string;
-        enabled?: boolean;
-        version?: number;
-        hour?: number;
-        minute?: number;
-        timezone?: string;
-        sessionIds?: string[];
-        autoAllChatSessions?: boolean;
-        eventDriven?: boolean;
-        cadence?: string;
-        useBacklogGate?: boolean;
-      }
-    >('memory_review_settings', currentBot.id);
-    let nextMemoryReviewEnabled = existingReviewSettings?.enabled ?? false;
-    let nextMemoryReviewCadence = existingReviewSettings?.cadence ?? 'daily';
-    const hasReviewPatch = Object.hasOwn(patch, 'memoryReviewEnabled') || Object.hasOwn(patch, 'memoryReviewCadence');
-
-    if (Object.hasOwn(patch, 'name')) {
-      if (typeof patch.name !== 'string' || !patch.name.trim() || patch.name.trim().length > 120) {
-        throw new HostError('INVALID_FIELD', {
-          field: 'patch.name',
-          reason: 'Expected non-empty string (<=120 chars).',
-        });
-      }
-      nextName = patch.name.trim();
-    }
-    if (Object.hasOwn(patch, 'summary')) {
-      if (patch.summary === null || patch.summary === '') {
-        nextSummary = undefined;
-      } else if (typeof patch.summary === 'string' && patch.summary.trim().length <= 240) {
-        nextSummary = patch.summary.trim();
-      } else {
-        throw new HostError('INVALID_FIELD', {
-          field: 'patch.summary',
-          reason: 'Expected string (<=240 chars) or null.',
-        });
-      }
-    }
-    if (Object.hasOwn(patch, 'permissionPolicy')) {
-      const target = patch.permissionPolicy;
-      if (target !== 'ask' && target !== 'workspace_auto' && target !== 'trusted') {
-        throw new HostError('INVALID_FIELD', {
-          field: 'patch.permissionPolicy',
-          reason: 'Expected ask, workspace_auto, or trusted.',
-        });
-      }
-      // One-way ratchet invariant: AI may only tighten permissions, never widen them.
-      if (POLICY_RANK[target] > POLICY_RANK[currentPolicy]) {
-        throw new HostError('SETTINGS_PERMISSION_WIDEN_FORBIDDEN', {
-          current: currentPolicy,
-          requested: target,
-          currentState: { permissionPolicy: currentPolicy },
-          requiredState: { permissionPolicy: target },
-          reason: 'AI cannot widen its own permission policy.',
-          next: 'Call open_settings_link({ scope: "executor_inspector", section: "permissions" }) so the user can change this BOT permission policy.',
-          suggestedLink: {
-            scope: 'executor_inspector',
-            section: 'permissions',
-            reason: `Switch permission policy to ${target} in BOT Inspector.`,
-          },
-        });
-      }
-      nextPolicy = target;
-    }
-    if (Object.hasOwn(patch, 'allowShell')) {
-      if (typeof patch.allowShell !== 'boolean') {
-        throw new HostError('INVALID_FIELD', { field: 'patch.allowShell', reason: 'Expected boolean.' });
-      }
-      if (patch.allowShell === true && currentBot.allowShell === false) {
-        throw new HostError('SETTINGS_PERMISSION_WIDEN_FORBIDDEN', {
-          field: 'allowShell',
-          currentState: { allowShell: false },
-          requiredState: { allowShell: true },
-          reason: 'AI cannot enable shell execution for itself.',
-          next: 'Call open_settings_link({ scope: "executor_inspector", section: "shell" }) so the user can enable Shell Execution.',
-          suggestedLink: {
-            scope: 'executor_inspector',
-            section: 'shell',
-            reason: 'Enable Shell Execution in BOT Inspector.',
-          },
-        });
-      }
-      nextAllowShell = patch.allowShell;
-    }
-    if (Object.hasOwn(patch, 'autoCompactThreshold')) {
-      if (patch.autoCompactThreshold === null) {
-        nextAutoCompactThreshold = undefined;
-      } else if (
-        typeof patch.autoCompactThreshold === 'number' &&
-        Number.isFinite(patch.autoCompactThreshold) &&
-        patch.autoCompactThreshold >= 0.6 &&
-        patch.autoCompactThreshold <= 0.9
-      ) {
-        nextAutoCompactThreshold = Math.round(patch.autoCompactThreshold * 100) / 100;
-      } else {
-        throw new HostError('INVALID_FIELD', {
-          field: 'patch.autoCompactThreshold',
-          reason: 'Expected number between 0.60 and 0.90, or null.',
-        });
-      }
-    }
-    if (Object.hasOwn(patch, 'memoryReviewEnabled')) {
-      if (typeof patch.memoryReviewEnabled !== 'boolean') {
-        throw new HostError('INVALID_FIELD', { field: 'patch.memoryReviewEnabled', reason: 'Expected boolean.' });
-      }
-      nextMemoryReviewEnabled = patch.memoryReviewEnabled;
-    }
-    if (Object.hasOwn(patch, 'memoryReviewCadence')) {
-      if (typeof patch.memoryReviewCadence !== 'string' || !validCadences.has(patch.memoryReviewCadence)) {
-        throw new HostError('INVALID_FIELD', {
-          field: 'patch.memoryReviewCadence',
-          reason: 'Expected one of: daily, weekly, biweekly, monthly, off.',
-        });
-      }
-      nextMemoryReviewCadence = patch.memoryReviewCadence;
-    }
-
-    if (!directApplyAllowed) {
-      await approve(
-        name,
-        { section, botName: currentBot.name, patch },
-        {
-          destinationOverride: `BOT · ${currentBot.name}`,
-          riskLevel: 'low',
-          approvalType: 'settings_action',
-        },
-      );
-    }
-    intent();
-    const beforeSnapshot: Data = {
-      name: currentBot.name,
-      summary: currentBot.summary ?? null,
-      permissionPolicy: currentPolicy,
-      allowShell: currentBot.allowShell !== false,
-      autoCompactThreshold: currentBot.autoCompactThreshold ?? null,
-      ...(hasReviewPatch
-        ? {
-            memoryReviewEnabled: existingReviewSettings?.enabled ?? false,
-            memoryReviewCadence: existingReviewSettings?.cadence ?? 'daily',
-          }
-        : {}),
-    };
-    const saved = bots().handlers['bots.save']({
-      id: currentBot.id,
-      expectedVersion: currentBot.version,
-      name: nextName,
-      role: currentBot.role,
-      summary: nextSummary ?? '',
-      permissionPolicy: nextPolicy,
-      allowShell: nextAllowShell,
-      ...(Object.hasOwn(patch, 'autoCompactThreshold')
-        ? { autoCompactThreshold: nextAutoCompactThreshold ?? null }
-        : {}),
-    }) as StoredBot;
-    if (hasReviewPatch) {
-      store.put('memory_review_settings', {
-        id: currentBot.id,
-        botId: currentBot.id,
-        version: (existingReviewSettings?.version ?? 0) + 1,
-        enabled: nextMemoryReviewEnabled,
-        hour: existingReviewSettings?.hour ?? 2,
-        minute: existingReviewSettings?.minute ?? 0,
-        timezone: existingReviewSettings?.timezone ?? (Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'),
-        sessionIds: existingReviewSettings?.sessionIds ?? [],
-        autoAllChatSessions: existingReviewSettings?.autoAllChatSessions ?? true,
-        eventDriven: existingReviewSettings?.eventDriven ?? true,
-        cadence: nextMemoryReviewCadence,
-        useBacklogGate: existingReviewSettings?.useBacklogGate ?? true,
-      });
-    }
-    const controlAction = recordControlAction?.({
-      runId: run.id,
-      botId,
-      sessionId,
-      kind: 'bot_settings_update',
-      targetId: currentBot.id,
-      targetName: saved.name,
-      summary: `Updated BOT "${saved.name}" (${Object.keys(patch).join(', ')})`,
-      beforeSnapshot,
-      afterVersion: saved.version,
-    });
-    return {
-      ok: true,
-      section,
-      effective: 'next_turn' satisfies SettingsEffectiveTiming,
-      applied: patch,
-      current: {
-        id: saved.id,
-        name: saved.name,
-        summary: saved.summary ?? null,
-        permissionPolicy: saved.permissionPolicy ?? 'workspace_auto',
-        allowShell: saved.allowShell !== false,
-        autoCompactThreshold: saved.autoCompactThreshold ?? 0.8,
-        memoryReviewEnabled: nextMemoryReviewEnabled,
-        memoryReviewCadence: nextMemoryReviewCadence,
-      },
-      ...(controlAction ? { controlActionId: controlAction.id, directApplied: directApplyAllowed } : {}),
-    };
-  }
-
-  // section === 'bot_model' (Tier 2: always asks for explicit user confirmation)
-  const allowedModelKeys = new Set(['selection']);
-  for (const key of Object.keys(patch)) {
-    if (!allowedModelKeys.has(key)) {
-      throw new HostError('INVALID_FIELD', { field: `patch.${key}`, reason: 'bot_model accepts only { selection }.' });
-    }
-  }
-  const validatedSelection = validateModelSelection(patch.selection, bridge?.listModelsRedacted?.());
-  if (!trustedAutoApprove) {
-    await approve(
-      name,
-      {
-        section: 'bot_model',
-        botName: currentBot.name,
-        selection: validatedSelection,
-      },
-      {
-        destinationOverride: `BOT Model · ${currentBot.name}`,
-        riskLevel: 'medium',
-        approvalType: 'settings_action',
-      },
-    );
-  }
-  intent();
-  const beforeSnapshot: Data = {
-    selection: currentBot.selection ?? null,
-  };
-  const saved = bots().handlers['bots.save']({
-    id: currentBot.id,
-    expectedVersion: currentBot.version,
-    name: currentBot.name,
-    role: currentBot.role,
-    selection: validatedSelection ?? undefined,
-  }) as StoredBot;
-  const controlAction = recordControlAction?.({
-    runId: run.id,
-    botId,
-    sessionId,
-    kind: 'bot_settings_update',
-    targetId: currentBot.id,
-    targetName: saved.name,
-    summary: validatedSelection
-      ? `Updated model for BOT "${saved.name}"`
-      : `Reset model for BOT "${saved.name}" to workspace default`,
-    settingsPath: 'settings/models',
-    beforeSnapshot,
-    afterVersion: saved.version,
+  throw new HostError('INVALID_FIELD', {
+    field: 'section',
+    value: section,
+    reason: 'Unsupported settings section.',
   });
-  const queuedRunCount = store
-    .list<Run>('runs')
-    .filter(
-      (row) =>
-        row.status === 'queued' && row.request.executor.kind === 'bot' && row.request.executor.id === currentBot.id,
-    ).length;
-  return {
-    ok: true,
-    section: 'bot_model',
-    effective: 'next_turn' satisfies SettingsEffectiveTiming,
-    deferredUntilTurnEnd: true,
-    ...(queuedRunCount > 0 ? { queuedRunCount } : {}),
-    settingsPath: 'settings/models',
-    applied: { selection: validatedSelection },
-    ...(controlAction ? { controlActionId: controlAction.id } : {}),
-  };
 }

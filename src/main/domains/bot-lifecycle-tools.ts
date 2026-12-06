@@ -70,6 +70,19 @@ const SHALLOW_SELF_PROFILE_FIELDS = new Set<string>([
   'starterPrompts',
 ]);
 
+// Non-widening self-tuning fields that can direct-apply with one-click Undo under
+// `workspace_auto` and `trusted` (matching the former `app_settings_update(section="bot")` tier).
+const SELF_DIRECT_TUNING_FIELDS = new Set<string>([
+  ...SHALLOW_SELF_PROFILE_FIELDS,
+  'permissionPolicy',
+  'allowShell',
+  'autoCompactThreshold',
+  'memoryReviewEnabled',
+  'memoryReviewCadence',
+]);
+
+const memoryReviewCadenceSchema = z.enum(['daily', 'weekly', 'biweekly', 'monthly', 'off']);
+
 const POLICY_RANK: Record<ExecutorPermissionPolicy, number> = {
   ask: 0,
   workspace_auto: 1,
@@ -260,6 +273,17 @@ export const updateBotSchema = z.strictObject({
     .describe('Updated model/route selection, or null to inherit workspace default.'),
   permissionPolicy: permissionPolicySchema.optional(),
   allowShell: z.boolean().optional(),
+  autoCompactThreshold: z
+    .number()
+    .min(0.6)
+    .max(0.9)
+    .nullable()
+    .optional()
+    .describe('Context auto-compact threshold (0.60..0.90), or null to reset to default 0.80.'),
+  memoryReviewEnabled: z.boolean().optional().describe('Enable or disable periodic memory review for this BOT.'),
+  memoryReviewCadence: memoryReviewCadenceSchema
+    .optional()
+    .describe('Memory review cadence: daily, weekly, biweekly, monthly, or off.'),
   browserProfile: browserProfileSchema.nullable().optional(),
   starterPrompts: z.array(z.string().trim().min(1).max(120)).max(4).nullable().optional(),
   workspaceAgentsMd: z
@@ -949,6 +973,9 @@ export async function executeBotLifecycleTool(deps: ExecuteBotLifecycleDeps): Pr
       'selection',
       'permissionPolicy',
       'allowShell',
+      'autoCompactThreshold',
+      'memoryReviewEnabled',
+      'memoryReviewCadence',
       'browserProfile',
       'starterPrompts',
       'workspaceAgentsMd',
@@ -990,27 +1017,47 @@ export async function executeBotLifecycleTool(deps: ExecuteBotLifecycleDeps): Pr
     const permissionWidened =
       POLICY_RANK[nextPolicy] > POLICY_RANK[currentPolicy] || (nextAllowShell === true && !currentAllowShell);
 
-    // One-way anti-self-escalation ratchet (matching `settings-tools.ts`):
+    // One-way anti-self-escalation ratchet:
     // a BOT may never widen its own permissionPolicy or enable allowShell for itself.
     if (existing.id === callerBotId && permissionWidened) {
+      const widenedPolicy = POLICY_RANK[nextPolicy] > POLICY_RANK[currentPolicy];
+      const section = widenedPolicy ? 'permissions' : 'shell';
       throw new HostError('SETTINGS_PERMISSION_WIDEN_FORBIDDEN', {
         botId: existing.id,
         currentPolicy,
         requestedPolicy: nextPolicy,
         currentAllowShell,
         requestedAllowShell: nextAllowShell,
-        reason:
-          'A BOT cannot widen its own permission policy or enable shell access for itself. Ask the user to change permissions in the BOT inspector.',
+        currentState: widenedPolicy ? { permissionPolicy: currentPolicy } : { allowShell: currentAllowShell },
+        requiredState: widenedPolicy ? { permissionPolicy: nextPolicy } : { allowShell: nextAllowShell },
+        reason: widenedPolicy
+          ? 'A BOT cannot widen its own permission policy. Ask the user to change permissions in the BOT inspector.'
+          : 'A BOT cannot enable shell execution for itself. Ask the user to enable Shell Execution in the BOT inspector.',
+        next: `Call open_settings_link({ scope: "executor_inspector", section: "${section}" }) so the user can update this BOT setting.`,
+        suggestedLink: {
+          scope: 'executor_inspector',
+          section,
+          reason: widenedPolicy
+            ? `Switch permission policy to ${nextPolicy} in BOT Inspector.`
+            : 'Enable Shell Execution in BOT Inspector.',
+        },
       });
     }
 
-    // D1 Tiered self-profile policy:
-    // - Updating own shallow profile fields (avatar, avatarImagePath, avatarColor, name, summary, starterPrompts)
+    // D1 Tiered self-profile & one-way tuning policy:
+    // - Updating own shallow profile fields, tightening own permissions, or tuning compaction/memory review
     //   applies directly with one-click Undo under `workspace_auto` and `trusted` (`ask` still confirms).
-    // - Updating `role`, another BOT, workspace AGENTS.md, or widening permissions always requires confirmation.
+    // - Updating `role`, `selection`, another BOT, workspace AGENTS.md, or widening permissions requires confirmation.
     const isShallowSelfProfileUpdate =
       existing.id === callerBotId && changedFields.every((field) => SHALLOW_SELF_PROFILE_FIELDS.has(field));
-    const canAutoApply = !permissionWidened && isShallowSelfProfileUpdate && directApplyAllowed;
+    const isSelfDirectTuningUpdate =
+      existing.id === callerBotId && changedFields.every((field) => SELF_DIRECT_TUNING_FIELDS.has(field));
+    const isTrustedSelfModelSwitch =
+      existing.id === callerBotId &&
+      trustedAutoApprove === true &&
+      changedFields.every((field) => field === 'selection' || SELF_DIRECT_TUNING_FIELDS.has(field));
+    const canAutoApply =
+      !permissionWidened && ((isSelfDirectTuningUpdate && directApplyAllowed) || isTrustedSelfModelSwitch);
 
     if (!canAutoApply) {
       await approve(
@@ -1026,6 +1073,11 @@ export async function executeBotLifecycleTool(deps: ExecuteBotLifecycleDeps): Pr
           ...(parsed.role !== undefined ? { rolePreview: parsed.role.slice(0, 360) } : {}),
           ...(parsed.permissionPolicy !== undefined ? { permissionPolicy: nextPolicy } : {}),
           ...(parsed.allowShell !== undefined ? { allowShell: nextAllowShell } : {}),
+          ...(Object.hasOwn(parsed, 'autoCompactThreshold')
+            ? { autoCompactThreshold: parsed.autoCompactThreshold }
+            : {}),
+          ...(parsed.memoryReviewEnabled !== undefined ? { memoryReviewEnabled: parsed.memoryReviewEnabled } : {}),
+          ...(parsed.memoryReviewCadence !== undefined ? { memoryReviewCadence: parsed.memoryReviewCadence } : {}),
           ...(parsed.workspaceAgentsMd !== undefined ? { updatesAgentsMd: parsed.workspaceAgentsMd !== null } : {}),
           ...(permissionWidened ? { warning: 'Permission widening requested.' } : {}),
         },
@@ -1033,7 +1085,7 @@ export async function executeBotLifecycleTool(deps: ExecuteBotLifecycleDeps): Pr
           destinationOverride: `Update BOT · ${existing.name}`,
           sensitiveReason: permissionWidened ? 'BOT_PERMISSION_WIDEN_CONFIRMATION' : 'BOT_UPDATE_CONFIRMATION',
           destructive: permissionWidened,
-          riskLevel: permissionWidened ? 'high' : isShallowSelfProfileUpdate ? 'low' : 'medium',
+          riskLevel: permissionWidened ? 'high' : isSelfDirectTuningUpdate ? 'low' : 'medium',
           approvalType: 'bot_lifecycle',
         },
       );
@@ -1048,6 +1100,31 @@ export async function executeBotLifecycleTool(deps: ExecuteBotLifecycleDeps): Pr
       ? importAvatarImageFromWorkspace(latest.workspacePath, parsed.avatarImagePath, resolvedFallbackTone, avatars)
       : normalizedAvatar;
 
+    const hasReviewPatch = Object.hasOwn(parsed, 'memoryReviewEnabled') || Object.hasOwn(parsed, 'memoryReviewCadence');
+    const existingReviewSettings = hasReviewPatch
+      ? store.get<
+          Item & {
+            botId?: string;
+            enabled?: boolean;
+            version?: number;
+            hour?: number;
+            minute?: number;
+            timezone?: string;
+            sessionIds?: string[];
+            autoAllChatSessions?: boolean;
+            eventDriven?: boolean;
+            cadence?: string;
+            useBacklogGate?: boolean;
+          }
+        >('memory_review_settings', latest.id)
+      : undefined;
+    const nextAutoCompactThreshold =
+      parsed.autoCompactThreshold === null
+        ? null
+        : typeof parsed.autoCompactThreshold === 'number'
+          ? Math.round(parsed.autoCompactThreshold * 100) / 100
+          : undefined;
+
     const priorAgents =
       parsed.workspaceAgentsMd !== undefined ? readWorkspaceAgentsMd(latest.workspacePath) : undefined;
     const beforeSnapshot: Data = {
@@ -1059,9 +1136,16 @@ export async function executeBotLifecycleTool(deps: ExecuteBotLifecycleDeps): Pr
       groupId: latest.groupId ?? null,
       permissionPolicy: latest.permissionPolicy ?? 'workspace_auto',
       allowShell: isShellAllowed('bot', latest),
+      autoCompactThreshold: latest.autoCompactThreshold ?? null,
       browserProfile: latest.browserProfile ?? null,
       selection: latest.selection ?? null,
       starterPrompts: latest.starterPrompts ?? null,
+      ...(hasReviewPatch
+        ? {
+            memoryReviewEnabled: existingReviewSettings?.enabled ?? false,
+            memoryReviewCadence: existingReviewSettings?.cadence ?? 'daily',
+          }
+        : {}),
       ...(priorAgents !== undefined
         ? {
             agentsMdChanged: true,
@@ -1083,10 +1167,28 @@ export async function executeBotLifecycleTool(deps: ExecuteBotLifecycleDeps): Pr
       ...(Object.hasOwn(parsed, 'selection') ? { selection: validatedSelection ?? undefined } : {}),
       ...(Object.hasOwn(parsed, 'permissionPolicy') ? { permissionPolicy: nextPolicy } : {}),
       ...(Object.hasOwn(parsed, 'allowShell') ? { allowShell: nextAllowShell } : {}),
+      ...(Object.hasOwn(parsed, 'autoCompactThreshold') ? { autoCompactThreshold: nextAutoCompactThreshold } : {}),
       ...(Object.hasOwn(parsed, 'browserProfile') ? { browserProfile: parsed.browserProfile } : {}),
       ...(Object.hasOwn(parsed, 'starterPrompts') ? { starterPrompts: parsed.starterPrompts ?? [] } : {}),
     };
     const saved = bots().handlers['bots.save'](savePayload) as Bot;
+
+    if (hasReviewPatch) {
+      store.put('memory_review_settings', {
+        id: latest.id,
+        botId: latest.id,
+        version: (existingReviewSettings?.version ?? 0) + 1,
+        enabled: parsed.memoryReviewEnabled ?? existingReviewSettings?.enabled ?? false,
+        hour: existingReviewSettings?.hour ?? 2,
+        minute: existingReviewSettings?.minute ?? 0,
+        timezone: existingReviewSettings?.timezone ?? (Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'),
+        sessionIds: existingReviewSettings?.sessionIds ?? [],
+        autoAllChatSessions: existingReviewSettings?.autoAllChatSessions ?? true,
+        eventDriven: existingReviewSettings?.eventDriven ?? true,
+        cadence: parsed.memoryReviewCadence ?? existingReviewSettings?.cadence ?? 'daily',
+        useBacklogGate: existingReviewSettings?.useBacklogGate ?? true,
+      });
+    }
 
     if (parsed.workspaceAgentsMd !== undefined && saved.workspacePath) {
       try {
@@ -1144,6 +1246,16 @@ export async function executeBotLifecycleTool(deps: ExecuteBotLifecycleDeps): Pr
       updatedSelf: saved.id === callerBotId,
       directApplied: canAutoApply,
       effective: isShallowSelfProfileUpdate ? 'immediate' : 'next_turn',
+      ...(Object.hasOwn(parsed, 'selection') ? { deferredUntilTurnEnd: true } : {}),
+      ...(Object.hasOwn(parsed, 'autoCompactThreshold')
+        ? { autoCompactThreshold: saved.autoCompactThreshold ?? 0.8 }
+        : {}),
+      ...(hasReviewPatch
+        ? {
+            memoryReviewEnabled: parsed.memoryReviewEnabled ?? existingReviewSettings?.enabled ?? false,
+            memoryReviewCadence: parsed.memoryReviewCadence ?? existingReviewSettings?.cadence ?? 'daily',
+          }
+        : {}),
       route: `bots/${saved.id}`,
       ...(controlAction ? { controlActionId: controlAction.id } : {}),
     };
@@ -1500,11 +1612,35 @@ export function restoreBotLifecycleControlAction(deps: {
       allowShell: isShellAllowed('bot', {
         allowShell: typeof beforeSnapshot.allowShell === 'boolean' ? beforeSnapshot.allowShell : undefined,
       }),
+      ...(Object.hasOwn(beforeSnapshot, 'autoCompactThreshold')
+        ? {
+            autoCompactThreshold:
+              typeof beforeSnapshot.autoCompactThreshold === 'number' ? beforeSnapshot.autoCompactThreshold : null,
+          }
+        : {}),
       browserProfile: beforeSnapshot.browserProfile ?? null,
       selection: beforeSnapshot.selection ?? undefined,
       starterPrompts: Array.isArray(beforeSnapshot.starterPrompts) ? beforeSnapshot.starterPrompts : [],
     };
     bots.handlers['bots.save'](savePayload);
+    if (Object.hasOwn(beforeSnapshot, 'memoryReviewEnabled') || Object.hasOwn(beforeSnapshot, 'memoryReviewCadence')) {
+      const currentReview = store.get<Item & { version?: number; enabled?: boolean; cadence?: string }>(
+        'memory_review_settings',
+        current.id,
+      );
+      if (currentReview) {
+        store.put('memory_review_settings', {
+          ...currentReview,
+          version: (currentReview.version ?? 0) + 1,
+          ...(typeof beforeSnapshot.memoryReviewEnabled === 'boolean'
+            ? { enabled: beforeSnapshot.memoryReviewEnabled }
+            : {}),
+          ...(typeof beforeSnapshot.memoryReviewCadence === 'string'
+            ? { cadence: beforeSnapshot.memoryReviewCadence }
+            : {}),
+        });
+      }
+    }
     if (beforeSnapshot.agentsMdChanged === true && current.workspacePath) {
       const prevContent = typeof beforeSnapshot.previousAgentsMd === 'string' ? beforeSnapshot.previousAgentsMd : null;
       writeWorkspaceAgentsMd(current.workspacePath, prevContent);
@@ -1514,7 +1650,7 @@ export function restoreBotLifecycleControlAction(deps: {
 
   if (kind === 'bot_archive') {
     const current = store.get<Bot>('bots', targetId);
-    if (!current || !current.archived || current.version !== afterVersion) {
+    if (!current?.archived || current.version !== afterVersion) {
       throw new HostError('CONTROL_ACTION_STALE', {
         reason: 'This BOT was modified after archiving and cannot be restored here.',
       });

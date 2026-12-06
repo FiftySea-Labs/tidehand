@@ -484,8 +484,8 @@ test('P1-4: app_capabilities serves diagnostics/usage/quota/user_profile, bot tu
         arguments: { section: 'user_profile', patch: { text: 'Likes terse engineering notes.' } },
       })) as Data;
       botUpdateRes = (await execution.callTool('att-d', 'c-bot', 'tool_call', {
-        name: 'app_settings_update',
-        arguments: { section: 'bot', patch: { autoCompactThreshold: 0.7 } },
+        name: 'update_bot',
+        arguments: { autoCompactThreshold: 0.7 },
       })) as Data;
       return { text: 'Checked diagnostics and updated settings.' };
     });
@@ -501,7 +501,7 @@ test('P1-4: app_capabilities serves diagnostics/usage/quota/user_profile, bot tu
     assert.equal(usageRes.section, 'usage');
     assert.equal(quotaRes.section, 'quota');
     assert.equal(profileUpdateRes.ok, true);
-    assert.equal((botUpdateRes.current as Data).autoCompactThreshold, 0.7);
+    assert.equal(botUpdateRes.autoCompactThreshold, 0.7);
 
     // Undo user_profile update and bot threshold update cleanly.
     h.domains.handlers['controlActions.undo']({ actionId: String(profileUpdateRes.controlActionId) });
@@ -648,12 +648,12 @@ test('CR regression: blocks non-owner IM DM profile leak, user_profile secrets, 
         targetMemoryId: manualMem.id,
         text: 'AI tried to overwrite user-edited rule',
       })) as Data;
-      const revUpdated = (await execution.callTool('att-o1', 'c-rev', 'app_settings_update', {
-        section: 'bot',
-        patch: { memoryReviewEnabled: true, memoryReviewCadence: 'weekly' },
-      })) as { controlActionId: string; current: { memoryReviewEnabled: boolean; memoryReviewCadence: string } };
-      assert.equal(revUpdated.current.memoryReviewEnabled, true);
-      assert.equal(revUpdated.current.memoryReviewCadence, 'weekly');
+      const revUpdated = (await execution.callTool('att-o1', 'c-rev', 'update_bot', {
+        memoryReviewEnabled: true,
+        memoryReviewCadence: 'weekly',
+      })) as { controlActionId: string; memoryReviewEnabled: boolean; memoryReviewCadence: string };
+      assert.equal(revUpdated.memoryReviewEnabled, true);
+      assert.equal(revUpdated.memoryReviewCadence, 'weekly');
       reviewActionId = revUpdated.controlActionId;
       return { text: 'done' };
     });
