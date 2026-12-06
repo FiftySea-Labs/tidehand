@@ -1,9 +1,7 @@
 import type React from 'react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  Alert,
   Keyboard,
-  Linking,
   Platform,
   Pressable,
   ScrollView,
@@ -18,55 +16,42 @@ import {
 import type { LegendListRef } from '@legendapp/list';
 import * as Clipboard from 'expo-clipboard';
 import * as FileSystem from 'expo-file-system';
-import { Image as ExpoImage } from 'expo-image';
 import { requireNativeViewManager } from 'expo-modules-core';
 import * as Haptics from 'expo-haptics';
-import { type Href, useLocalSearchParams, useRouter } from 'expo-router';
+import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useIsFocused } from '@react-navigation/native';
 import { KeyboardStickyView } from 'react-native-keyboard-controller';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useShallow } from 'zustand/react/shallow';
 import { resolveClientConnectionIndicator } from '@tidehand/remote-protocol';
-import {
-  getFileVisualKind,
-  renderMentionDisplayText,
-  type MentionCandidate,
-  type SlashCommandSpec,
-} from '@tidehand/composer-kit';
+import { renderMentionDisplayText, type MentionCandidate, type SlashCommandSpec } from '@tidehand/composer-kit';
 import { useSplitDetailRoot, useTabletShell } from '../../../src/components/AdaptiveTabletShell';
 import { AnchoredHeaderMenu } from '../../../src/components/AnchoredHeaderMenu';
-import { ArtifactPreviewModal, type MobileArtifactPreviewPayload } from '../../../src/components/ArtifactPreviewModal';
+import type { MobileArtifactPreviewPayload } from '../../../src/components/ArtifactPreviewModal';
 import { BotChatMessageList } from '../../../src/components/BotChatStreamView';
+import {
+  BotChatComposerAttachmentsBar,
+  type BotChatComposerQuote,
+} from '../../../src/components/bot-chat/BotChatComposerAttachmentsBar';
+import { BotChatScreenModals } from '../../../src/components/bot-chat/BotChatScreenModals';
 import { ChatNavigationSheet } from '../../../src/components/ChatNavigationSheet';
 import { ConnectionDot } from '../../../src/components/ConnectionDot';
 import { createInitialBottomScrollTracker } from '../../../src/features/bots/initialScrollBottom';
 import { useMobileChatNavigation } from '../../../src/features/bots/useMobileChatNavigation';
 import { MobileChatNavPill } from '../../../src/components/MobileChatNavPill';
-import { BotEditorModal } from '../../../src/components/BotEditorModal';
-import {
-  BotInspectorModal,
-  RewindPreviewModal,
-  RunDetailInspectModal,
-} from '../../../src/components/BotInspectorModal';
-import { ModelPickerModal, SessionSwitcherModal } from '../../../src/components/BotModals';
-import { CapabilitiesOverviewModal } from '../../../src/components/CapabilitiesOverviewModal';
 import {
   cacheAttachmentThumbnailUri,
   getCachedAttachmentThumbnailUri,
   isImageAttachment,
 } from '../../../src/components/ChatAttachmentGallery';
 import { ContextRing } from '../../../src/components/ContextRing';
-import { GroupCreateModal } from '../../../src/components/GroupChatModals';
 import { useKeyboardHeight } from '../../../src/components/KeyboardAwareBottomSheet';
 import { LiquidGlassSurface } from '../../../src/components/LiquidGlassSurface';
 import { MobileComposerMentionStrip } from '../../../src/components/MobileComposerMentionStrip';
 import { MobileMentionPalette } from '../../../src/components/MobileMentionPalette';
 import { Reicon } from '../../../src/components/Reicon';
-import { fileVisualMobileColor, fileVisualToMobileIcon } from '../../../src/components/WebBrandIcon';
 import { useAdaptiveLayout } from '../../../src/components/ResponsiveLayout';
 import { useRetainedModalValue } from '../../../src/components/SafeModal';
-import { ScheduleEditorModal } from '../../../src/components/ScheduleEditorModal';
-import { UnifiedDiffModal, WorkspaceFilesModal } from '../../../src/components/TurnChangesAndDiff';
 import { useRemoteActions } from '../../../src/context/RemoteAppContext';
 import { makeBotDraftKey } from '../../../src/features/composer/draftStore';
 import { usePersistedDraft } from '../../../src/features/composer/usePersistedDraft';
@@ -104,6 +89,8 @@ import {
   resolveEffectiveModelSelection,
 } from '../../../src/features/bots/modelSelection';
 import { createSessionSwitchGuard, type SessionSwitchGuard } from '../../../src/features/bots/sessionSwitchGuard';
+import { buildQuotedMessagePrefix, computeBotHeaderRunSummary } from '../../../src/features/bots/bot-chat-helpers';
+import { useBotAttachmentMedia } from '../../../src/features/bots/useBotAttachmentMedia';
 import type {
   MobileArtifactRecord,
   MobileTurnChangeSetDetail,
@@ -111,31 +98,6 @@ import type {
 } from '../../../src/features/files/diffAndFilesStore';
 import type { MobileScheduleSummary } from '../../../src/features/flows/flowStore';
 import { classifyArtifactPreviewKind, uint8ArrayToBase64 } from '../../../src/features/media/binaryUtils';
-import type { MobileLocationPrecision, MobileLocationSnapshot } from '@tidehand/remote-protocol';
-import { readCurrentDeviceLocation } from '../../../src/features/location/locationClient';
-import { useLocationPreferences } from '../../../src/features/location/locationPreferences';
-import { selectImageFromClipboard } from '../../../src/features/media/clipboardImage';
-import {
-  consumeLibraryComposerHandoffForBot,
-  subscribeLibraryComposerHandoff,
-} from '../../../src/features/library/libraryHandoffStore';
-import {
-  fetchMostRecentScreenshotAsset,
-  useScreenshotQuickAttachEnabled,
-} from '../../../src/features/media/screenshotQuickAttach';
-import {
-  consumeIncomingShareForBot,
-  formatIncomingShareText,
-  subscribeIncomingShare,
-} from '../../../src/features/share/incomingShareStore';
-import {
-  readPickedFileBytes,
-  selectDocumentFile,
-  selectPhotoFromCamera,
-  selectPhotosFromLibrary,
-  type PickedMobileAssetMeta,
-} from '../../../src/features/media/pickerClient';
-import { startSystemVoiceDictation, type VoiceDictationSession } from '../../../src/features/media/voiceInput';
 import {
   canBrowseWorkspaceTreeOnHost,
   canChatWithBot,
@@ -143,9 +105,7 @@ import {
   canDownloadAttachmentsOnHost,
   canEditBotOnHost,
   canEditSchedulesOnHost,
-  canManageSchedules,
   canInspectCapabilitiesOnHost,
-  canManageCapabilitiesOnHost,
   canReadBotWorkspace,
   canSwitchBotModel,
   canUndoBotTurnChanges,
@@ -156,14 +116,9 @@ import {
 } from '../../../src/features/security/aclPermissions';
 import { tMobile, translateMobile } from '../../../src/i18n';
 import { useMobileTheme } from '../../../src/theme/ThemeProvider';
-import { BotAttachSheet } from '../../../src/features/bots/BotAttachSheet';
 import { BotDelegationsBanner } from '../../../src/features/bots/BotDelegationsBanner';
-import { BotMessageActionSheet } from '../../../src/features/bots/BotMessageActionSheet';
-import { BotSearchModal } from '../../../src/features/bots/BotSearchModal';
-import { BotSideQuestionSheet } from '../../../src/features/bots/BotSideQuestionSheet';
 import {
   botChatScreenStyles as styles,
-  type ComposerAttachmentItem,
   type NativeProgressiveBlurProps,
 } from '../../../src/features/bots/botChatScreenStyles';
 
@@ -224,13 +179,9 @@ export default function BotChatScreen() {
   const {
     loadBotConversation,
     createBotConversation,
-    renameBotConversation,
-    archiveBotConversation,
-    setConversationPinned,
     markConversationRead,
     setConversationPlanMode,
     exportConversationMarkdown,
-    deleteConversation,
     getMentionCatalog,
     searchBotConversations,
     sendBotMessage,
@@ -242,76 +193,24 @@ export default function BotChatScreen() {
     promoteQueuedToSteer,
     cancelRun,
     listModels,
-    selectBotModel,
     listControlActions,
     undoControlAction,
-    listBotMemory,
-    saveBotMemory,
-    deleteBotMemory,
-    setBotMemoryTier,
-    setBotMemoryPinned,
-    setBotMemoryExpiry,
-    restoreRetiredBotMemory,
-    curateBotMemoryNow,
-    previewUndoMemoryCuration,
-    undoMemoryCurationBatch,
-    listMemoryCandidates,
-    applyMemoryCandidate,
-    rejectMemoryCandidate,
-    listBotFollowUps,
-    respondFollowUp,
-    ignoreFollowUp,
-    closeFollowUp,
-    getProactiveConfig,
-    saveProactiveConfig,
     sendProactiveFeedbackAction,
-    listBotWaits,
-    closeBotWait,
-    setBotNotificationLevel,
-    listWebhooks,
-    getWebhookRelayStatus,
-    setWebhookEnabled,
-    rotateWebhookUrl,
     getConversationContext,
     compactConversation,
-    forkConversation,
     listArchivedConversations,
-    restoreConversation,
-    previewRewind,
-    commitRewind,
     inspectRunDetail,
-    createBot,
-    updateBot,
-    archiveBot,
-    previewSchedule,
-    saveSchedule,
-    deleteSchedule,
-    toggleSchedule,
-    askSideQuestion,
-    deleteConversationMessage,
     listBotTasks,
     cancelBotTask,
-    createGroupChatFromBot,
     respondAttention,
     getAttentionFullPayload,
     submitA2uiAction,
     respondSwitchOffer,
-    uploadAttachment,
     listWorkspaceFiles,
     listWorkspaceTree,
     readWorkspaceFile,
-    listMcpServers,
-    listMcpOptOuts,
-    setMcpServerEnabled,
-    bindMcpServerToBot,
-    unbindMcpServerFromBot,
-    listSkills,
     listSystemSkills,
-    listSkillsForExecutor,
     inspectSkill,
-    setSkillEnabled,
-    bindSkillToBot,
-    unbindSkillFromBot,
     listTurnChanges,
     getTurnChangeDetail,
     applyTurnChangeAction,
@@ -354,23 +253,9 @@ export default function BotChatScreen() {
   const [sessionContextSnap, setSessionContextSnap] = useState<MobileSessionContextSnapshot | null>(null);
   const [composerFocused, setComposerFocused] = useState(false);
   const [showAttachSheet, setShowAttachSheet] = useState(false);
-  const [attachments, setAttachments] = useState<ComposerAttachmentItem[]>([]);
-  const [attachedLocation, setAttachedLocation] = useState<MobileLocationSnapshot | null>(null);
-  const [locatingAttachment, setLocatingAttachment] = useState(false);
-  const [showScreenshotPill, setShowScreenshotPill] = useState(false);
-  const screenshotTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const screenshotCapturedAtRef = useRef<number>(0);
-  const locationPrefs = useLocationPreferences();
-  const screenshotQuickAttachEnabled = useScreenshotQuickAttachEnabled();
   const [feedbackNotice, setFeedbackNotice] = useState<string | null>(null);
-  const [voiceListening, setVoiceListening] = useState(false);
   const [selectedModelKey, setSelectedModelKey] = useState<string | undefined>(undefined);
-  const [quotedMessage, setQuotedMessage] = useState<{
-    id: string;
-    text: string;
-    imageUri?: string;
-    imageName?: string;
-  } | null>(null);
+  const [quotedMessage, setQuotedMessage] = useState<BotChatComposerQuote | null>(null);
   const [editingMessageId, setEditingMessageId] = useState<string | null>(null);
   const [actionMenuMsg, setActionMenuMsg] = useState<MobileChatMessage | null>(null);
   const [showSearchModal, setShowSearchModal] = useState(false);
@@ -390,7 +275,6 @@ export default function BotChatScreen() {
   const inputRef = useRef<TextInput | null>(null);
   const nearBottomRef = useRef(true);
   const initialScrollRef = useRef(createInitialBottomScrollTracker());
-  const voiceSessionRef = useRef<VoiceDictationSession | null>(null);
   const requestedArtifactRunIdsRef = useRef<Set<string>>(new Set());
   const searchDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const searchSeqRef = useRef(0);
@@ -413,8 +297,6 @@ export default function BotChatScreen() {
     return () => {
       sessionGuardRef.current?.invalidate();
       modalTransitionRef.current.cancel();
-      voiceSessionRef.current?.stop();
-      voiceSessionRef.current = null;
       if (searchDebounceRef.current) {
         clearTimeout(searchDebounceRef.current);
         searchDebounceRef.current = null;
@@ -530,22 +412,42 @@ export default function BotChatScreen() {
     [botId, editingSchedule],
   );
 
-  const stagedMentionAttachments = useMemo(
-    () =>
-      attachments
-        .filter((a) => a.status === 'ready' && a.attachmentId)
-        .map((a) => ({
-          id: a.attachmentId!,
-          name: a.name,
-          mimeType: a.sourceAsset?.mimeType,
-          kind: (a.isImage ? 'image' : 'file') as 'image' | 'file',
-        })),
-    [attachments],
-  );
-  const stagedAttachmentMimeById = useMemo(
-    () => new Map(stagedMentionAttachments.map((a) => [a.id, a.mimeType ?? ''])),
-    [stagedMentionAttachments],
-  );
+  const flashNotice = useCallback((text: string) => {
+    setFeedbackNotice(text);
+    setTimeout(() => setFeedbackNotice((cur) => (cur === text ? null : cur)), 2_400);
+  }, []);
+
+  const {
+    attachments,
+    setAttachments,
+    attachedLocation,
+    setAttachedLocation,
+    locationEnabled,
+    showScreenshotPill,
+    dismissScreenshotPill,
+    voiceListening,
+    stagedMentionAttachments,
+    stagedAttachmentMimeById,
+    readyAttachmentIds,
+    hasUploadingAttachment,
+    handleAttachLocation,
+    handleAttachRecentScreenshot,
+    handlePickAndUpload,
+    retryAttachment,
+    removeAttachment,
+    handleVoiceToggle,
+  } = useBotAttachmentMedia({
+    botId,
+    activeHostId,
+    language,
+    canChat,
+    effectiveAcl,
+    inputRef,
+    setDraft,
+    setSessionId,
+    setShowAttachSheet,
+    flashNotice,
+  });
 
   const composerKit = useMobileComposerKit({
     hostId: activeHostId ?? undefined,
@@ -578,11 +480,6 @@ export default function BotChatScreen() {
     };
   }, [showSessions, botId, listArchivedConversations]);
 
-  const readyAttachmentIds = useMemo(
-    () => attachments.filter((a) => a.status === 'ready' && a.attachmentId).map((a) => a.attachmentId!),
-    [attachments],
-  );
-  const hasUploadingAttachment = attachments.some((a) => a.status === 'preparing' || a.status === 'uploading');
   const canSend =
     (draft.trim().length > 0 || readyAttachmentIds.length > 0 || composerKit.trayContextRefs.length > 0) &&
     !hasUploadingAttachment;
@@ -938,11 +835,6 @@ export default function BotChatScreen() {
     };
   }, [listRunArtifacts, messages]);
 
-  const flashNotice = useCallback((text: string) => {
-    setFeedbackNotice(text);
-    setTimeout(() => setFeedbackNotice((cur) => (cur === text ? null : cur)), 2_400);
-  }, []);
-
   const openInspectorSection = useCallback(
     (section: string) => {
       if (section === 'shell') {
@@ -1213,323 +1105,6 @@ export default function BotChatScreen() {
     setModelCatalog(catalog);
   }
 
-  async function uploadAssetForItem(localId: string, asset: PickedMobileAssetMeta, abort: AbortController) {
-    if (!botId) return;
-    try {
-      const bytes = await readPickedFileBytes(asset.uri);
-      if (abort.signal.aborted) return;
-      setAttachments((prev) =>
-        prev.map((item) =>
-          item.localId === localId ? { ...item, status: 'uploading', percent: 0, errorMessage: undefined } : item,
-        ),
-      );
-      const uploaded = await uploadAttachment(
-        { kind: 'bot', id: botId },
-        { name: asset.name, mimeType: asset.mimeType, bytes },
-        {
-          signal: abort.signal,
-          onProgress: (p) => {
-            setAttachments((prev) =>
-              prev.map((item) => (item.localId === localId ? { ...item, percent: p.percent } : item)),
-            );
-          },
-        },
-      );
-      if (abort.signal.aborted) return;
-      if (!uploaded?.id) {
-        throw new Error('UPLOAD_COMMIT_EMPTY');
-      }
-      if (asset.mimeType?.startsWith('image/') && asset.uri) {
-        cacheAttachmentThumbnailUri(uploaded.id, asset.uri, activeHostId);
-      }
-      setAttachments((prev) =>
-        prev.map((item) =>
-          item.localId === localId
-            ? {
-                ...item,
-                status: 'ready',
-                percent: 100,
-                attachmentId: uploaded.id,
-                errorMessage: undefined,
-                abort: undefined,
-              }
-            : item,
-        ),
-      );
-    } catch (err) {
-      if (abort.signal.aborted) return;
-      const reason = err instanceof Error && err.message ? err.message : translateMobile(language, 'chatUploadFailed');
-      setAttachments((prev) =>
-        prev.map((item) =>
-          item.localId === localId ? { ...item, status: 'error', errorMessage: reason, abort: undefined } : item,
-        ),
-      );
-      flashNotice(`${translateMobile(language, 'chatUploadFailed')}: ${reason}`);
-    }
-  }
-
-  async function handleAttachLocation(precision: MobileLocationPrecision) {
-    setShowAttachSheet(false);
-    if (!locationPrefs.enabled) {
-      flashNotice(tMobile(language, 'mobile.bots.locationDisabledInSettings'));
-      return;
-    }
-    if (locatingAttachment) return;
-    setLocatingAttachment(true);
-    try {
-      const reading = await readCurrentDeviceLocation({ precision, mayAskPermission: true });
-      if (reading.status === 'found') {
-        setAttachedLocation(reading.snapshot);
-        return;
-      }
-      if (reading.status === 'blocked') {
-        Alert.alert(
-          tMobile(language, 'mobile.inbox.locationBlockedTitle'),
-          tMobile(language, 'mobile.inbox.locationBlockedMessage'),
-          [
-            { text: tMobile(language, 'mobile.inbox.decline'), style: 'cancel' },
-            {
-              text: tMobile(language, 'mobile.inbox.locationOpenSettings'),
-              onPress: () => void Linking.openSettings().catch(() => {}),
-            },
-          ],
-        );
-        return;
-      }
-      flashNotice(tMobile(language, 'mobile.bots.locationFailed'));
-    } finally {
-      setLocatingAttachment(false);
-    }
-  }
-
-  const MAX_DRAFT_ATTACHMENTS = 8;
-
-  async function enqueuePickedAssets(assets: readonly PickedMobileAssetMeta[]) {
-    const remaining = Math.max(0, MAX_DRAFT_ATTACHMENTS - attachments.length);
-    if (remaining <= 0) {
-      flashNotice(tMobile(language, 'mobile.bots.attachmentLimitReached', { max: MAX_DRAFT_ATTACHMENTS }));
-      return;
-    }
-    const batch = assets.slice(0, remaining);
-    if (assets.length > remaining) {
-      flashNotice(tMobile(language, 'mobile.bots.attachmentLimitReached', { max: MAX_DRAFT_ATTACHMENTS }));
-    }
-
-    const queued = batch.map((picked) => ({
-      localId: `att-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-      picked,
-      abort: new AbortController(),
-    }));
-
-    // Show optimistic chips + thumbnails immediately before reading & hashing bytes (P5).
-    setAttachments((prev) => [
-      ...prev,
-      ...queued.map(({ localId, picked, abort }) => ({
-        localId,
-        name: picked.name,
-        status: 'preparing' as const,
-        percent: 0,
-        uri: picked.uri,
-        isImage: picked.isImage,
-        sourceAsset: picked,
-        abort,
-      })),
-    ]);
-
-    // Upload at most 2 attachments concurrently to avoid saturating mobile bandwidth/memory.
-    const concurrency = 2;
-    let cursor = 0;
-    const workers = Array.from({ length: Math.min(concurrency, queued.length) }, async () => {
-      while (cursor < queued.length) {
-        const current = queued[cursor++];
-        if (!current) break;
-        await uploadAssetForItem(current.localId, current.picked, current.abort);
-      }
-    });
-    await Promise.all(workers);
-  }
-
-  async function handleAttachRecentScreenshot() {
-    if (screenshotTimerRef.current) {
-      clearTimeout(screenshotTimerRef.current);
-      screenshotTimerRef.current = null;
-    }
-    setShowScreenshotPill(false);
-    if (!botId) return;
-    const result = await fetchMostRecentScreenshotAsset(screenshotCapturedAtRef.current);
-    if (!result.ok) {
-      if (result.code === 'PERMISSION_DENIED') {
-        Alert.alert(
-          tMobile(language, 'mobile.bots.screenshotPermissionDeniedTitle'),
-          tMobile(language, 'mobile.bots.screenshotPermissionDeniedBody'),
-          [
-            { text: tMobile(language, 'mobile.inbox.decline'), style: 'cancel' },
-            {
-              text: tMobile(language, 'mobile.inbox.locationOpenSettings'),
-              onPress: () => void Linking.openSettings().catch(() => {}),
-            },
-          ],
-        );
-        return;
-      }
-      if (result.code === 'LIMITED_LIBRARY') {
-        flashNotice(tMobile(language, 'mobile.bots.screenshotLimitedLibraryHint'));
-        return;
-      }
-      flashNotice(tMobile(language, 'mobile.bots.screenshotAttachFailed'));
-      return;
-    }
-    await enqueuePickedAssets([result.asset]);
-  }
-
-  // Foreground screenshot quick-attach listener (P1-2): never reads photos until user taps the pill.
-  useEffect(() => {
-    if (!canChat || !screenshotQuickAttachEnabled || Platform.OS === 'web') {
-      setShowScreenshotPill(false);
-      return;
-    }
-    let sub: { remove(): void } | undefined;
-    let active = true;
-    void import('expo-screen-capture')
-      .then((ScreenCapture) => {
-        if (!active || typeof ScreenCapture.addScreenshotListener !== 'function') return;
-        sub = ScreenCapture.addScreenshotListener(() => {
-          screenshotCapturedAtRef.current = Date.now();
-          setShowScreenshotPill(true);
-          if (screenshotTimerRef.current) clearTimeout(screenshotTimerRef.current);
-          screenshotTimerRef.current = setTimeout(() => {
-            screenshotTimerRef.current = null;
-            setShowScreenshotPill(false);
-          }, 6_000);
-        });
-      })
-      .catch(() => {});
-    return () => {
-      active = false;
-      sub?.remove();
-      if (screenshotTimerRef.current) {
-        clearTimeout(screenshotTimerRef.current);
-        screenshotTimerRef.current = null;
-      }
-    };
-  }, [canChat, screenshotQuickAttachEnabled]);
-
-  async function handlePickAndUpload(kind: 'camera' | 'library' | 'file' | 'clipboard') {
-    setShowAttachSheet(false);
-    if (!botId) return;
-    const remaining = Math.max(0, MAX_DRAFT_ATTACHMENTS - attachments.length);
-    if (remaining <= 0) {
-      flashNotice(tMobile(language, 'mobile.bots.attachmentLimitReached', { max: MAX_DRAFT_ATTACHMENTS }));
-      return;
-    }
-    let pickedList: PickedMobileAssetMeta[] = [];
-    try {
-      if (kind === 'library') {
-        pickedList = await selectPhotosFromLibrary(Math.min(4, remaining));
-      } else {
-        const single =
-          kind === 'camera'
-            ? await selectPhotoFromCamera()
-            : kind === 'clipboard'
-              ? await selectImageFromClipboard()
-              : await selectDocumentFile();
-        if (single) pickedList = [single];
-      }
-    } catch (err) {
-      const code = err instanceof Error ? err.message : '';
-      if (code === 'CLIPBOARD_NO_IMAGE') {
-        flashNotice(tMobile(language, 'mobile.bots.noImageFoundInClipboard'));
-      } else {
-        flashNotice(code || translateMobile(language, 'chatUploadFailed'));
-      }
-      return;
-    }
-    if (pickedList.length === 0) return;
-    await enqueuePickedAssets(pickedList);
-  }
-
-  // Claim any incoming OS share batch destined for this BOT (P2-1).
-  useEffect(() => {
-    if (!botId) return;
-    const claim = () => {
-      const batch = consumeIncomingShareForBot(botId);
-      if (!batch) return;
-      const sharedText = formatIncomingShareText(batch);
-      if (sharedText) {
-        setDraft((prev) => (prev.trim() ? `${prev.trim()}\n${sharedText}` : sharedText));
-      }
-      for (const file of batch.files) {
-        const localId = `share-${file.id}`;
-        const abort = new AbortController();
-        const asset: PickedMobileAssetMeta = {
-          name: file.name,
-          mimeType: file.mimeType,
-          uri: file.uri,
-          isImage: file.isImage,
-        };
-        setAttachments((prev) => [
-          ...prev,
-          {
-            localId,
-            name: asset.name,
-            status: 'preparing',
-            percent: 0,
-            uri: asset.uri,
-            isImage: asset.isImage,
-            sourceAsset: asset,
-            abort,
-          },
-        ]);
-        void uploadAssetForItem(localId, asset, abort);
-      }
-    };
-    claim();
-    return subscribeIncomingShare(claim);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [botId]);
-
-  // Claim any pre-staged Workspace Library handoff destined for this BOT (Phase 2).
-  useEffect(() => {
-    if (!botId) return;
-    const claimLibrary = () => {
-      const handoff = consumeLibraryComposerHandoffForBot(botId);
-      if (!handoff) return;
-      if (handoff.sessionMode === 'new' && canCreateBotSession(effectiveAcl, botId)) {
-        void createBotConversation(botId)
-          .then((created) => {
-            if (created?.id) {
-              setSessionId(created.id);
-              void loadBotConversation(botId, created.id);
-            }
-          })
-          .catch(() => {});
-      }
-      if (handoff.note?.trim()) {
-        const noteText = handoff.note.trim();
-        setDraft((prev) => (prev.trim() ? `${prev.trim()}\n${noteText}` : noteText));
-      }
-      const att = handoff.attachment;
-      const isImg = att.kind === 'image' || att.mimeType.toLowerCase().startsWith('image/');
-      setAttachments((prev) => {
-        if (prev.some((existing) => existing.attachmentId === att.id)) return prev;
-        return [
-          ...prev,
-          {
-            localId: `lib-${handoff.id}`,
-            name: att.name,
-            status: 'ready',
-            percent: 100,
-            isImage: isImg,
-            attachmentId: att.id,
-          },
-        ];
-      });
-    };
-    claimLibrary();
-    return subscribeLibraryComposerHandoff(claimLibrary);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [botId]);
-
   // Open workspace files sheet once when navigated from Library L2 provenance.
   const openFilesHandledRef = useRef(false);
   useEffect(() => {
@@ -1538,54 +1113,6 @@ export default function BotChatScreen() {
       setShowWorkspaceFiles(true);
     }
   }, [botId, effectiveAcl, openFilesParam]);
-
-  function retryAttachment(localId: string) {
-    const target = attachments.find((a) => a.localId === localId);
-    if (!target?.sourceAsset) return;
-    const abort = new AbortController();
-    setAttachments((prev) =>
-      prev.map((item) =>
-        item.localId === localId ? { ...item, status: 'preparing', percent: 0, errorMessage: undefined, abort } : item,
-      ),
-    );
-    void uploadAssetForItem(localId, target.sourceAsset, abort);
-  }
-
-  function removeAttachment(localId: string) {
-    setAttachments((prev) => {
-      const target = prev.find((a) => a.localId === localId);
-      target?.abort?.abort();
-      return prev.filter((a) => a.localId !== localId);
-    });
-  }
-
-  async function handleVoiceToggle() {
-    if (voiceListening) {
-      voiceSessionRef.current?.stop();
-      voiceSessionRef.current = null;
-      setVoiceListening(false);
-      return;
-    }
-    try {
-      const session = await startSystemVoiceDictation({
-        language,
-        onTranscript: (text) => setDraft(text),
-        onEnd: () => {
-          voiceSessionRef.current = null;
-          setVoiceListening(false);
-        },
-      });
-      if (session.mode === 'keyboard_fallback') {
-        inputRef.current?.focus();
-        flashNotice(translateMobile(language, 'chatVoiceKeyboardHint'));
-        return;
-      }
-      voiceSessionRef.current = session;
-      setVoiceListening(true);
-    } catch (err) {
-      flashNotice(err instanceof Error ? err.message : translateMobile(language, 'chatVoiceKeyboardHint'));
-    }
-  }
 
   async function executeSlashCommand(cmdId: SlashCommandSpec['id'], arg = '') {
     if (!botId) return;
@@ -1703,13 +1230,11 @@ export default function BotChatScreen() {
       }
 
       const rawText = wireText;
-      const quoteLabel = quotedMessage
-        ? quotedMessage.text.trim()
-          ? renderMentionDisplayText(quotedMessage.text).split('\n')[0]!.slice(0, 160)
-          : quotedMessage.imageName
-            ? `[${tMobile(language, 'mobile.bots.image')}: ${quotedMessage.imageName}]`
-            : ''
-        : '';
+      const quoteLabel = buildQuotedMessagePrefix(
+        quotedMessage,
+        tMobile(language, 'mobile.bots.image'),
+        renderMentionDisplayText,
+      );
       const text = quoteLabel ? `> ${quoteLabel}\n\n${rawText}` : rawText;
       const attachmentIds = [...readyAttachmentIds];
       const attachmentPreviews: MobileChatAttachment[] = attachments
@@ -1985,17 +1510,7 @@ export default function BotChatScreen() {
                 contentStyle={styles.titlePillContent}
               >
                 {(() => {
-                  let runningCount = 0;
-                  let hasAwaiting = false;
-                  let hasErr = false;
-                  for (const c of conversations) {
-                    if (c.archived) continue;
-                    const st = c.runtimeSummary?.state;
-                    if (st === 'awaiting') hasAwaiting = true;
-                    else if (st === 'error') hasErr = true;
-                    else if (st === 'running') runningCount += 1;
-                  }
-                  if (isStreaming && runningCount === 0) runningCount = 1;
+                  const { runningCount, hasAwaiting, hasErr } = computeBotHeaderRunSummary(conversations, isStreaming);
                   const connIndicator = resolveClientConnectionIndicator(connectionState);
                   const dotBg = hasAwaiting
                     ? theme.colors.warning
@@ -2094,234 +1609,30 @@ export default function BotChatScreen() {
                   gap: 8,
                 }}
               >
-                {quotedMessage || editingMessageId ? (
-                  <View
-                    style={[
-                      styles.noticePill,
-                      {
-                        backgroundColor: theme.colors.surface,
-                        borderColor: theme.colors.border,
-                        flexDirection: 'row',
-                        alignItems: 'center',
-                        gap: 8,
-                      },
-                    ]}
-                  >
-                    {!editingMessageId && quotedMessage?.imageUri ? (
-                      <ExpoImage
-                        source={{ uri: quotedMessage.imageUri }}
-                        style={styles.quoteThumb}
-                        contentFit="cover"
-                        cachePolicy="memory-disk"
-                      />
-                    ) : null}
-                    <Text style={{ color: theme.colors.textSecondary, fontSize: 12, flex: 1 }} numberOfLines={1}>
-                      {editingMessageId
-                        ? tMobile(language, 'mobile.bots.editingMessageToResend')
-                        : `${tMobile(language, 'mobile.bots.quoting')}${
-                            quotedMessage?.text.trim()
-                              ? quotedMessage.text
-                              : (quotedMessage?.imageName ?? tMobile(language, 'mobile.bots.image2'))
-                          }`}
-                    </Text>
-                    <Pressable
-                      onPress={() => {
-                        setQuotedMessage(null);
-                        setEditingMessageId(null);
-                      }}
-                      hitSlop={6}
-                    >
-                      <Reicon name="x" color={theme.colors.muted} size={13} boxSize={16} />
-                    </Pressable>
-                  </View>
-                ) : null}
-
-                {feedbackNotice ? (
-                  <View
-                    style={[
-                      styles.noticePill,
-                      { backgroundColor: theme.colors.surface, borderColor: theme.colors.border },
-                    ]}
-                  >
-                    <Text style={{ color: theme.colors.textSecondary, fontSize: 12, fontWeight: '500' }}>
-                      {feedbackNotice}
-                    </Text>
-                  </View>
-                ) : null}
-
-                {attachments.length > 0 || attachedLocation || showScreenshotPill || voiceListening ? (
-                  <View style={styles.attachChipsRow}>
-                    {voiceListening ? (
-                      <Pressable
-                        onPress={() => void handleVoiceToggle()}
-                        style={[
-                          styles.attachChip,
-                          {
-                            backgroundColor: theme.colors.selected,
-                            borderColor: theme.colors.accent,
-                          },
-                        ]}
-                      >
-                        <Reicon name="mic" color={theme.colors.accent} size={13} boxSize={16} />
-                        <Text style={{ color: theme.colors.accent, fontSize: 12, fontWeight: '600' }}>
-                          {tMobile(language, 'mobile.bots.voiceListeningHint')}
-                        </Text>
-                      </Pressable>
-                    ) : null}
-                    {showScreenshotPill ? (
-                      <View
-                        style={[
-                          styles.attachChip,
-                          {
-                            backgroundColor: theme.colors.selected,
-                            borderColor: theme.colors.accent,
-                          },
-                        ]}
-                      >
-                        <Pressable
-                          onPress={() => void handleAttachRecentScreenshot()}
-                          style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}
-                        >
-                          <Reicon name="image" color={theme.colors.accent} size={13} boxSize={16} />
-                          <Text style={{ color: theme.colors.accent, fontSize: 12, fontWeight: '600' }}>
-                            {tMobile(language, 'mobile.bots.screenshotAttachPrompt')}
-                          </Text>
-                        </Pressable>
-                        <Pressable
-                          onPress={() => {
-                            if (screenshotTimerRef.current) {
-                              clearTimeout(screenshotTimerRef.current);
-                              screenshotTimerRef.current = null;
-                            }
-                            setShowScreenshotPill(false);
-                          }}
-                          hitSlop={8}
-                        >
-                          <Reicon name="x" color={theme.colors.accent} size={12} boxSize={14} />
-                        </Pressable>
-                      </View>
-                    ) : null}
-                    {attachedLocation ? (
-                      <View
-                        style={[
-                          styles.attachChip,
-                          {
-                            backgroundColor: theme.colors.selected,
-                            borderColor: theme.colors.accent,
-                          },
-                        ]}
-                      >
-                        <Reicon name="mapPin" color={theme.colors.accent} size={13} boxSize={16} />
-                        <Text
-                          style={{
-                            color: theme.colors.accent,
-                            fontSize: 12,
-                            fontWeight: '600',
-                            maxWidth: 180,
-                          }}
-                          numberOfLines={1}
-                        >
-                          {tMobile(
-                            language,
-                            attachedLocation.precision === 'precise'
-                              ? 'mobile.bots.locationAttachedPrecise'
-                              : 'mobile.bots.locationAttachedCity',
-                            { label: attachedLocation.label },
-                          )}
-                        </Text>
-                        <Pressable onPress={() => setAttachedLocation(null)} hitSlop={8}>
-                          <Reicon name="x" color={theme.colors.accent} size={12} boxSize={14} />
-                        </Pressable>
-                      </View>
-                    ) : null}
-                    {attachments.map((att) => (
-                      <View
-                        key={att.localId}
-                        style={[
-                          styles.attachChip,
-                          {
-                            backgroundColor: att.status === 'error' ? theme.colors.dangerBg : theme.colors.surface,
-                            borderColor: att.status === 'error' ? theme.colors.danger : theme.colors.border,
-                          },
-                        ]}
-                      >
-                        {att.isImage && att.uri ? (
-                          <ExpoImage
-                            source={{ uri: att.uri }}
-                            style={styles.attachThumb}
-                            contentFit="cover"
-                            cachePolicy="memory-disk"
-                          />
-                        ) : (
-                          <Reicon
-                            name={fileVisualToMobileIcon(
-                              getFileVisualKind({ name: att.name, mimeType: att.sourceAsset?.mimeType }),
-                            )}
-                            color={fileVisualMobileColor(
-                              getFileVisualKind({ name: att.name, mimeType: att.sourceAsset?.mimeType }),
-                              theme,
-                            )}
-                            size={13}
-                            boxSize={16}
-                          />
-                        )}
-                        <Text
-                          style={{
-                            color: att.status === 'error' ? theme.colors.dangerFg : theme.colors.text,
-                            fontSize: 12,
-                            maxWidth: 132,
-                          }}
-                          numberOfLines={1}
-                        >
-                          {att.name}
-                        </Text>
-                        {att.status === 'ready' && att.attachmentId ? (
-                          <Pressable
-                            accessibilityLabel={tMobile(language, 'common.composer.mention.insertRef')}
-                            onPress={() => {
-                              void Haptics.selectionAsync().catch(() => {});
-                              composerKit.insertAttachmentRef({
-                                id: att.attachmentId!,
-                                name: att.name,
-                                mimeType: att.sourceAsset?.mimeType,
-                                kind: att.isImage ? 'image' : 'file',
-                              });
-                              inputRef.current?.focus();
-                            }}
-                            hitSlop={6}
-                          >
-                            <Text style={{ color: theme.colors.accent, fontSize: 12, fontWeight: '700' }}>@</Text>
-                          </Pressable>
-                        ) : null}
-                        {att.status === 'preparing' ? (
-                          <Text style={{ color: theme.colors.muted, fontSize: 11, fontWeight: '500' }}>
-                            {translateMobile(language, 'chatPreparing')}
-                          </Text>
-                        ) : att.status === 'uploading' ? (
-                          <Text style={{ color: theme.colors.accent, fontSize: 11.5, fontWeight: '600' }}>
-                            {att.percent}%
-                          </Text>
-                        ) : att.status === 'ready' ? (
-                          <Reicon name="check" color={theme.colors.successFg} size={12} boxSize={14} />
-                        ) : (
-                          <Pressable onPress={() => retryAttachment(att.localId)} hitSlop={6}>
-                            <Text style={{ color: theme.colors.dangerFg, fontSize: 11.5, fontWeight: '600' }}>
-                              {translateMobile(language, 'chatRetry')}
-                            </Text>
-                          </Pressable>
-                        )}
-                        <Pressable onPress={() => removeAttachment(att.localId)} hitSlop={6}>
-                          <Reicon
-                            name="x"
-                            color={att.status === 'error' ? theme.colors.dangerFg : theme.colors.muted}
-                            size={13}
-                            boxSize={16}
-                          />
-                        </Pressable>
-                      </View>
-                    ))}
-                  </View>
-                ) : null}
+                <BotChatComposerAttachmentsBar
+                  language={language}
+                  quotedMessage={quotedMessage}
+                  editingMessageId={editingMessageId}
+                  feedbackNotice={feedbackNotice}
+                  voiceListening={voiceListening}
+                  showScreenshotPill={showScreenshotPill}
+                  attachedLocation={attachedLocation}
+                  attachments={attachments}
+                  onClearQuoteOrEdit={() => {
+                    setQuotedMessage(null);
+                    setEditingMessageId(null);
+                  }}
+                  onToggleVoice={() => void handleVoiceToggle()}
+                  onAttachRecentScreenshot={() => void handleAttachRecentScreenshot()}
+                  onDismissScreenshotPill={dismissScreenshotPill}
+                  onClearLocation={() => setAttachedLocation(null)}
+                  onInsertAttachmentRef={(att) => {
+                    composerKit.insertAttachmentRef(att);
+                    inputRef.current?.focus();
+                  }}
+                  onRetryAttachment={retryAttachment}
+                  onRemoveAttachment={removeAttachment}
+                />
 
                 {/* Compact active background delegations pill above composer */}
                 <BotDelegationsBanner
@@ -2707,447 +2018,119 @@ export default function BotChatScreen() {
         testID="chat.headerMoreMenu"
       />
 
-      <SessionSwitcherModal
-        visible={showSessions}
-        language={language}
+      <BotChatScreenModals
+        botId={botId}
+        bot={bot}
+        bots={bots}
+        botGroups={botGroups}
+        activeFlowsForSchedule={activeFlowsForSchedule}
+        schedules={schedules}
+        scheduleDefaultTarget={scheduleDefaultTarget}
         conversations={conversations}
         archivedConversations={archivedConversations}
-        activeSessionId={resolvedSessionId}
-        draftSessionId={draft.trim() ? resolvedSessionId : undefined}
-        allowCreate={canCreateSession}
-        onSelect={(sid) => void handleSelectSession(sid)}
-        onCreateNew={() => void handleCreateSession()}
-        onStop={async (sid) => {
-          const stream = useRunStreamStore.getState().activeRunsBySession[sid];
-          if (stream?.runId) {
-            await cancelRun(stream.runId);
-          }
-        }}
-        onTogglePin={async (sid, nextPinned) => {
-          if (!botId) return;
-          await setConversationPinned(botId, sid, nextPinned);
-        }}
-        onRename={(sid, title) => (botId ? renameBotConversation(botId, sid, title) : undefined)}
-        onCompact={async (sid) => {
-          if (!botId) return;
-          await compactConversation(botId, sid);
-          flashNotice(tMobile(language, 'mobile.bots.contextCompacted'));
-        }}
-        onExport={async (sid) => {
-          if (!botId) return;
-          const exported = await exportConversationMarkdown(botId, sid);
-          if (exported?.markdown) {
-            await Share.share({ message: exported.markdown, title: exported.fileName }).catch(async () => {
-              await Clipboard.setStringAsync(exported.markdown).catch(() => {});
-              flashNotice(tMobile(language, 'mobile.bots.messageCopied'));
-            });
-          }
-        }}
-        onSaveAsFlow={() => {
-          setShowSessions(false);
-          setDraft(tMobile(language, 'common.composer.slash.toFlowPrompt'));
-        }}
-        onArchive={async (sid) => {
-          if (!botId) return;
-          await archiveBotConversation(botId, sid);
-          if (sid === resolvedSessionId) {
-            const nextConv = conversations.find((c) => c.id !== sid);
-            if (nextConv) {
-              void handleSelectSession(nextConv.id);
-            } else {
-              sessionGuardRef.current?.beginManualSwitch();
-              setSessionId(undefined);
-            }
-          }
-        }}
-        onRestore={async (sid) => {
-          if (!botId) return;
-          await restoreConversation(botId, sid);
-          setArchivedConversations((prev) => prev.filter((c) => c.id !== sid));
-        }}
-        onDelete={async (sid) => {
-          if (!botId) return;
-          await deleteConversation(botId, sid);
-          setArchivedConversations((prev) => prev.filter((c) => c.id !== sid));
-          if (sid === resolvedSessionId) {
-            const nextConv = conversations.find((c) => c.id !== sid);
-            if (nextConv) {
-              void handleSelectSession(nextConv.id);
-            } else {
-              sessionGuardRef.current?.beginManualSwitch();
-              setSessionId(undefined);
-            }
-          }
-        }}
-        onClose={() => setShowSessions(false)}
-      />
-
-      <ModelPickerModal
-        visible={showModels}
-        language={language}
-        catalog={modelCatalog}
-        botSelection={bot?.selection}
-        resolvedSelection={resolvedModelSelection}
-        activeSelectionKey={selectedModelKey}
-        onSelect={(selection) => {
-          setShowModels(false);
-          const key =
-            selection.kind === 'direct'
-              ? `direct:${String(selection.connectionId)}:${String(selection.modelId)}`
-              : `route:${String(selection.routeId)}`;
-          setSelectedModelKey(key);
-          if (botId) {
-            void selectBotModel(botId, selection).catch((err) => flashNotice(formatRemoteErrorMessage(err, language)));
-          }
-        }}
-        onClose={() => setShowModels(false)}
-      />
-
-      <UnifiedDiffModal
-        visible={showDiffModal}
-        language={language}
-        detail={diffDetail}
-        loading={loadingDiff}
-        onUndo={handleUndoDiff}
-        onReapply={canUndoDiff ? handleReapplyDiff : undefined}
-        onClose={() => setShowDiffModal(false)}
-      />
-
-      <ArtifactPreviewModal payload={artifactPreview} language={language} onClose={() => setArtifactPreview(null)} />
-
-      {/* Message long-press action menu (M09 / P1-3) */}
-      <BotMessageActionSheet
-        visible={Boolean(actionMenuMsg)}
-        message={retainedActionMenuMsg}
+        setArchivedConversations={setArchivedConversations}
+        resolvedSessionId={resolvedSessionId}
+        setSessionId={setSessionId}
+        draft={draft}
+        setDraft={setDraft}
         language={language}
         activeHostId={activeHostId}
+        hostKey={activeHostId ?? 'none'}
+        isOnline={isOnline}
+        onListSystemSkills={listSystemSkills}
+        onInspectSkill={inspectSkill}
+        effectiveAcl={effectiveAcl}
+        hostCapabilities={hostCapabilities}
+        ownerAccess={ownerAccess}
         canChat={canChat}
         canCreateSession={canCreateSession}
+        canSwitchModel={canSwitchModel}
+        canReadWorkspace={canReadWorkspace}
+        canUndoDiff={canUndoDiff}
+        allowEditBot={allowEditBot}
+        allowCreateSchedule={allowCreateSchedule}
+        allowWriteMemory={allowWriteMemory}
         allowManageV1={allowManageV1}
         isStreaming={isStreaming}
-        hasBotAndSession={Boolean(botId && resolvedSessionId)}
-        onClose={() => setActionMenuMsg(null)}
-        onDismiss={() => {
-          clearRetainedActionMenuMsg();
-          handleModalDismissed();
-        }}
-        onCopied={() => flashNotice(tMobile(language, 'mobile.bots.messageCopied'))}
-        onQuoteReply={(payload) => {
-          setQuotedMessage(payload);
-          setActionMenuMsg(null);
-          queueModalAfterDismiss(() => inputRef.current?.focus());
-        }}
-        onEditResend={(menuMsg) => {
-          setEditingMessageId(menuMsg.id);
-          setDraft(menuMsg.text);
-          setActionMenuMsg(null);
-          queueModalAfterDismiss(() => inputRef.current?.focus());
-        }}
-        onRegenerate={(mid) => {
-          setActionMenuMsg(null);
-          if (!botId || !resolvedSessionId) return;
-          void retryBotMessage(botId, resolvedSessionId, mid).catch((err) =>
-            flashNotice(formatRemoteErrorMessage(err, language)),
-          );
-        }}
-        onInspectRun={(rid) => {
-          setActionMenuMsg(null);
-          queueModalAfterDismiss(() => void handleInspectRun(rid));
-        }}
-        onForkHere={(mid) => {
-          setActionMenuMsg(null);
-          if (!botId || !resolvedSessionId) return;
-          const guard = sessionGuardRef.current!;
-          const seq = guard.beginManualSwitch();
-          void forkConversation(botId, resolvedSessionId, mid)
-            .then((created) => {
-              if (!guard.isCurrent(seq)) return;
-              if (created) {
-                setSessionId(created.id);
-                nearBottomRef.current = true;
-                void loadBotConversation(botId, created.id)
-                  .then((resolved) => {
-                    if (!guard.isCurrent(seq)) return;
-                    if (resolved && resolved !== created.id) {
-                      setSessionId(resolved);
-                    }
-                  })
-                  .catch(() => {});
-                flashNotice(tMobile(language, 'mobile.bots.forkedIntoNewConversation'));
-              }
-            })
-            .catch((err) => {
-              if (!guard.isCurrent(seq)) return;
-              flashNotice(formatRemoteErrorMessage(err, language));
-            });
-        }}
-        onAskSideQuestion={(anchor) => {
-          setSideQuestionInput('');
-          setSideQuestionAnswer(null);
-          setActionMenuMsg(null);
-          queueModalAfterDismiss(() => setSideQuestionAnchor(anchor));
-        }}
-        onRewind={(mid) => {
-          setActionMenuMsg(null);
-          if (!botId || !resolvedSessionId) return;
-          queueModalAfterDismiss(() => {
-            void previewRewind(botId, resolvedSessionId, mid)
-              .then((preview) => {
-                if (preview) setRewindPreview(preview);
-              })
-              .catch((err) => flashNotice(formatRemoteErrorMessage(err, language)));
-          });
-        }}
-        onDeleteMessage={(mid) => {
-          setActionMenuMsg(null);
-          if (!botId || !resolvedSessionId) return;
-          void deleteConversationMessage(botId, resolvedSessionId, mid)
-            .then(() => flashNotice(tMobile(language, 'mobile.bots.messageDeleted')))
-            .catch((err) => flashNotice(formatRemoteErrorMessage(err, language)));
-        }}
-      />
-
-      {/* Top-anchored conversation search modal (pageSheet on iOS, centered card on Android tablet) */}
-      <BotSearchModal
-        visible={showSearchModal}
-        language={language}
-        query={searchQuery}
-        results={searchResults}
-        onChangeQuery={handleSearchQueryChange}
+        router={router}
+        inputRef={inputRef}
+        nearBottomRef={nearBottomRef}
+        sessionGuardRef={sessionGuardRef}
+        flashNotice={flashNotice}
+        queueModalAfterDismiss={queueModalAfterDismiss}
+        handleModalDismissed={handleModalDismissed}
+        showSessions={showSessions}
+        setShowSessions={setShowSessions}
         onSelectSession={(sid) => void handleSelectSession(sid)}
-        onClose={() => setShowSearchModal(false)}
-      />
-
-      <WorkspaceFilesModal
-        visible={showWorkspaceFiles}
-        language={language}
-        onListFiles={handleListWorkspaceFiles}
-        onReadFile={handleReadWorkspaceFile}
-        onClose={() => setShowWorkspaceFiles(false)}
-      />
-
-      <BotInspectorModal
-        visible={showInspector}
-        language={language}
-        bot={bot}
-        sessionId={resolvedSessionId}
-        resolvedModel={resolvedModelSelection}
-        initialContext={sessionContextSnap}
-        canChat={canChat}
-        canSwitchModel={canSwitchModel}
-        canReadWorkspace={Boolean(bot?.hasWorkspace && canReadWorkspace)}
-        canStartGroupChat={ownerAccess && bots.length > 1}
-        canEditBot={allowEditBot}
-        canCreateSchedule={allowCreateSchedule}
-        canManageSchedules={canManageSchedules(effectiveAcl)}
-        canInspectCapabilities={canInspectCapabilitiesOnHost(effectiveAcl, hostCapabilities)}
-        canWriteMemory={allowWriteMemory}
-        canReviewMemoryCandidates={ownerAccess && allowManageV1}
-        archivedConversations={archivedConversations}
-        schedules={schedules}
-        onLoadContext={getConversationContext}
-        onContextUpdated={setSessionContextSnap}
-        onCompactContext={compactConversation}
-        onRestoreConversation={async (bid, sid, expectedVersion) => {
-          await restoreConversation(bid, sid, expectedVersion);
-          const refreshed = await listArchivedConversations(bid).catch(() => []);
-          setArchivedConversations(refreshed);
-        }}
-        onLoadMemory={listBotMemory}
-        onSaveMemory={saveBotMemory}
-        onDeleteMemory={deleteBotMemory}
-        memoryLifecycleSupported={hostCapabilities.has('memory-lifecycle-v1')}
-        onSetMemoryTier={setBotMemoryTier}
-        onSetMemoryPinned={setBotMemoryPinned}
-        onSetMemoryExpiry={setBotMemoryExpiry}
-        onRestoreRetiredMemory={restoreRetiredBotMemory}
-        onCurateMemoryNow={curateBotMemoryNow}
-        onPreviewUndoCuration={previewUndoMemoryCuration}
-        onUndoCurationBatch={undoMemoryCurationBatch}
-        onLoadCandidates={listMemoryCandidates}
-        onApproveCandidate={applyMemoryCandidate}
-        onRejectCandidate={rejectMemoryCandidate}
-        onLoadFollowUps={listBotFollowUps}
-        onRespondFollowUp={respondFollowUp}
-        onIgnoreFollowUp={ignoreFollowUp}
-        onCloseFollowUp={closeFollowUp}
-        proactiveSupported={hostCapabilities.has('proactive-v1')}
-        ownerAccess={ownerAccess}
-        webhooksSupported={hostCapabilities.has('webhook-remote-v1')}
-        onLoadProactiveConfig={getProactiveConfig}
-        onSaveProactiveConfig={saveProactiveConfig}
-        onLoadWaits={listBotWaits}
-        onCloseWait={closeBotWait}
-        onSetBotNotificationLevel={setBotNotificationLevel}
-        onLoadWebhooks={listWebhooks}
-        onLoadWebhookRelayStatus={getWebhookRelayStatus}
-        onToggleWebhookEnabled={setWebhookEnabled}
-        onRotateWebhookUrl={rotateWebhookUrl}
-        onOpenModelPicker={() => queueModalAfterDismiss(() => void handleOpenModelPicker())}
-        onOpenWorkspaceFiles={() => queueModalAfterDismiss(() => setShowWorkspaceFiles(true))}
-        onOpenCapabilities={() => queueModalAfterDismiss(() => setShowCapabilities(true))}
-        onEditBot={() => queueModalAfterDismiss(() => setShowEditBot(true))}
-        onCreateSchedule={() =>
-          queueModalAfterDismiss(() => {
-            setEditingSchedule(null);
-            setShowAddSchedule(true);
-          })
-        }
-        onToggleSchedule={toggleSchedule}
-        onEditSchedule={(rule) =>
-          queueModalAfterDismiss(() => {
-            setEditingSchedule(rule);
-            setShowAddSchedule(true);
-          })
-        }
-        onOpenScheduleDetail={(rule) =>
-          queueModalAfterDismiss(() => {
-            router.push(`/schedules/${encodeURIComponent(rule.id)}` as Href);
-          })
-        }
-        onViewAllSchedules={() =>
-          queueModalAfterDismiss(() => {
-            router.push('/schedules?mode=bot' as Href);
-          })
-        }
-        onStartGroupChat={() => queueModalAfterDismiss(() => setShowCreateGroupFromBot(true))}
-        onClose={() => setShowInspector(false)}
-        onDismiss={handleModalDismissed}
-      />
-
-      <BotEditorModal
-        visible={showEditBot}
-        language={language}
-        mode="edit"
-        bot={bot}
-        ownerAccess={ownerAccess}
-        botGroups={botGroups}
-        onSaveCreate={createBot}
-        onSaveUpdate={updateBot}
-        onArchive={archiveBot}
-        onArchived={() => router.back()}
-        onClose={() => setShowEditBot(false)}
-      />
-
-      <CapabilitiesOverviewModal
-        visible={showCapabilities}
-        language={language}
-        botId={botId}
-        botName={bot?.name}
-        initialTab={capabilitiesInitialTab}
-        canManage={canManageCapabilitiesOnHost(effectiveAcl, hostCapabilities)}
-        hostKey={activeHostId ?? 'none'}
-        isOnline={connectionState.kind === 'online'}
-        onListMcpServers={listMcpServers}
-        onListMcpOptOuts={listMcpOptOuts}
-        onSetMcpEnabled={setMcpServerEnabled}
-        onBindMcpToBot={bindMcpServerToBot}
-        onUnbindMcpFromBot={unbindMcpServerFromBot}
-        onListSkills={listSkills}
-        onListSystemSkills={listSystemSkills}
-        onListExecutorSkills={listSkillsForExecutor}
-        onInspectSkill={inspectSkill}
-        onSetSkillEnabled={setSkillEnabled}
-        onBindSkillToBot={bindSkillToBot}
-        onUnbindSkillFromBot={unbindSkillFromBot}
-        onClose={() => {
-          setShowCapabilities(false);
-          setCapabilitiesInitialTab(undefined);
-        }}
-      />
-
-      <ScheduleEditorModal
-        visible={showAddSchedule}
-        language={language}
-        rule={editingSchedule}
-        bots={bots}
-        flows={activeFlowsForSchedule}
-        sessions={conversations}
-        defaultSessionId={resolvedSessionId}
-        defaultTarget={scheduleDefaultTarget}
-        onPreview={previewSchedule}
-        onSave={saveSchedule}
-        onDelete={deleteSchedule}
-        onClose={() => {
-          setShowAddSchedule(false);
-          setEditingSchedule(null);
-        }}
-      />
-
-      <BotSideQuestionSheet
-        visible={Boolean(sideQuestionAnchor)}
-        language={language}
-        input={sideQuestionInput}
-        busy={sideQuestionBusy}
-        answer={sideQuestionAnswer}
-        onChangeInput={setSideQuestionInput}
-        onSubmit={async () => {
-          if (!botId || !resolvedSessionId || !sideQuestionInput.trim()) return;
-          setSideQuestionBusy(true);
-          try {
-            const res = await askSideQuestion(
-              botId,
-              resolvedSessionId,
-              sideQuestionInput.trim(),
-              retainedSideQuestionAnchor?.id,
-            );
-            setSideQuestionAnswer(res?.answer ?? '');
-          } catch (err) {
-            setSideQuestionAnswer(formatRemoteErrorMessage(err, language));
-          } finally {
-            setSideQuestionBusy(false);
-          }
-        }}
-        onClose={() => setSideQuestionAnchor(null)}
-        onDismiss={clearRetainedSideQuestionAnchor}
-      />
-
-      <GroupCreateModal
-        visible={showCreateGroupFromBot}
-        language={language}
-        bots={bots}
-        botGroups={botGroups}
-        sourceBotId={botId}
-        sourceSessionId={resolvedSessionId}
-        onCreateStandalone={async () => undefined}
-        onCreateFromBot={createGroupChatFromBot}
-        onCreated={(gc) => router.push(`/groups/${encodeURIComponent(gc.id)}` as never)}
-        onClose={() => setShowCreateGroupFromBot(false)}
-      />
-
-      <RewindPreviewModal
-        preview={rewindPreview}
-        language={language}
-        committing={committingRewind}
-        onConfirm={async () => {
-          if (!rewindPreview) return;
-          setCommittingRewind(true);
-          try {
-            await commitRewind(rewindPreview.botId, rewindPreview.sessionId, rewindPreview.targetMessageId);
-            setRewindPreview(null);
-            flashNotice(tMobile(language, 'mobile.bots.rewoundConversationWorkspaceChanges'));
-          } catch (err) {
-            flashNotice(formatRemoteErrorMessage(err, language));
-          } finally {
-            setCommittingRewind(false);
-          }
-        }}
-        onClose={() => setRewindPreview(null)}
-      />
-
-      <RunDetailInspectModal
-        visible={showRunDetail}
-        loading={loadingRunDetail}
-        detail={runDetail}
-        language={language}
-        onClose={() => setShowRunDetail(false)}
-      />
-
-      <BotAttachSheet
-        visible={showAttachSheet}
-        language={language}
-        locationEnabled={locationPrefs.enabled}
-        onClose={() => setShowAttachSheet(false)}
+        onCreateSession={() => void handleCreateSession()}
+        showModels={showModels}
+        setShowModels={setShowModels}
+        modelCatalog={modelCatalog}
+        resolvedModelSelection={resolvedModelSelection}
+        selectedModelKey={selectedModelKey}
+        setSelectedModelKey={setSelectedModelKey}
+        onOpenModelPicker={() => void handleOpenModelPicker()}
+        showDiffModal={showDiffModal}
+        setShowDiffModal={setShowDiffModal}
+        diffDetail={diffDetail}
+        loadingDiff={loadingDiff}
+        onUndoDiff={handleUndoDiff}
+        onReapplyDiff={handleReapplyDiff}
+        artifactPreview={artifactPreview}
+        setArtifactPreview={setArtifactPreview}
+        actionMenuMsg={actionMenuMsg}
+        retainedActionMenuMsg={retainedActionMenuMsg}
+        setActionMenuMsg={setActionMenuMsg}
+        clearRetainedActionMenuMsg={clearRetainedActionMenuMsg}
+        setQuotedMessage={setQuotedMessage}
+        setEditingMessageId={setEditingMessageId}
+        onInspectRun={(rid) => void handleInspectRun(rid)}
+        showSearchModal={showSearchModal}
+        setShowSearchModal={setShowSearchModal}
+        searchQuery={searchQuery}
+        searchResults={searchResults}
+        onSearchQueryChange={handleSearchQueryChange}
+        showWorkspaceFiles={showWorkspaceFiles}
+        setShowWorkspaceFiles={setShowWorkspaceFiles}
+        onListWorkspaceFiles={handleListWorkspaceFiles}
+        onReadWorkspaceFile={handleReadWorkspaceFile}
+        showInspector={showInspector}
+        setShowInspector={setShowInspector}
+        sessionContextSnap={sessionContextSnap}
+        setSessionContextSnap={setSessionContextSnap}
+        showEditBot={showEditBot}
+        setShowEditBot={setShowEditBot}
+        showCapabilities={showCapabilities}
+        setShowCapabilities={setShowCapabilities}
+        capabilitiesInitialTab={capabilitiesInitialTab}
+        setCapabilitiesInitialTab={setCapabilitiesInitialTab}
+        showAddSchedule={showAddSchedule}
+        setShowAddSchedule={setShowAddSchedule}
+        editingSchedule={editingSchedule}
+        setEditingSchedule={setEditingSchedule}
+        sideQuestionAnchor={sideQuestionAnchor}
+        retainedSideQuestionAnchor={retainedSideQuestionAnchor}
+        setSideQuestionAnchor={setSideQuestionAnchor}
+        clearRetainedSideQuestionAnchor={clearRetainedSideQuestionAnchor}
+        sideQuestionInput={sideQuestionInput}
+        setSideQuestionInput={setSideQuestionInput}
+        sideQuestionAnswer={sideQuestionAnswer}
+        setSideQuestionAnswer={setSideQuestionAnswer}
+        sideQuestionBusy={sideQuestionBusy}
+        setSideQuestionBusy={setSideQuestionBusy}
+        showCreateGroupFromBot={showCreateGroupFromBot}
+        setShowCreateGroupFromBot={setShowCreateGroupFromBot}
+        rewindPreview={rewindPreview}
+        setRewindPreview={setRewindPreview}
+        committingRewind={committingRewind}
+        setCommittingRewind={setCommittingRewind}
+        showRunDetail={showRunDetail}
+        setShowRunDetail={setShowRunDetail}
+        loadingRunDetail={loadingRunDetail}
+        runDetail={runDetail}
+        showAttachSheet={showAttachSheet}
+        setShowAttachSheet={setShowAttachSheet}
+        locationEnabled={locationEnabled}
         onPickAttachment={(kind) => void handlePickAndUpload(kind)}
         onAttachLocation={(precision) => void handleAttachLocation(precision)}
       />

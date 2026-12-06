@@ -1,0 +1,514 @@
+import type React from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Alert, Linking, Platform, type TextInput } from 'react-native';
+import type { EffectiveAclView, MobileLocationPrecision, MobileLocationSnapshot } from '@tidehand/remote-protocol';
+import { cacheAttachmentThumbnailUri } from '../../components/ChatAttachmentGallery';
+import { useRemoteActions } from '../../context/RemoteAppContext';
+import type { MobileLanguage } from '../../i18n';
+import { tMobile, translateMobile } from '../../i18n';
+import { consumeLibraryComposerHandoffForBot, subscribeLibraryComposerHandoff } from '../library/libraryHandoffStore';
+import { readCurrentDeviceLocation } from '../location/locationClient';
+import { useLocationPreferences } from '../location/locationPreferences';
+import { selectImageFromClipboard } from '../media/clipboardImage';
+import {
+  readPickedFileBytes,
+  selectDocumentFile,
+  selectPhotoFromCamera,
+  selectPhotosFromLibrary,
+  type PickedMobileAssetMeta,
+} from '../media/pickerClient';
+import { fetchMostRecentScreenshotAsset, useScreenshotQuickAttachEnabled } from '../media/screenshotQuickAttach';
+import { startSystemVoiceDictation, type VoiceDictationSession } from '../media/voiceInput';
+import { canCreateBotSession } from '../security/aclPermissions';
+import {
+  consumeIncomingShareForBot,
+  formatIncomingShareText,
+  subscribeIncomingShare,
+} from '../share/incomingShareStore';
+import {
+  ATTACHMENT_UPLOAD_CONCURRENCY,
+  MAX_DRAFT_ATTACHMENTS,
+  appendDraftLine,
+  computeRemainingAttachmentSlots,
+  isImageAttachmentDescriptor,
+} from './bot-chat-helpers';
+import type { ComposerAttachmentItem } from './botChatScreenStyles';
+
+export interface UseBotAttachmentMediaOptions {
+  botId: string | undefined;
+  activeHostId: string | undefined;
+  language: MobileLanguage;
+  canChat: boolean;
+  effectiveAcl: EffectiveAclView | null;
+  inputRef: React.RefObject<TextInput | null>;
+  setDraft: React.Dispatch<React.SetStateAction<string>>;
+  setSessionId: React.Dispatch<React.SetStateAction<string | undefined>>;
+  setShowAttachSheet: React.Dispatch<React.SetStateAction<boolean>>;
+  flashNotice: (text: string) => void;
+}
+
+export function useBotAttachmentMedia(options: UseBotAttachmentMediaOptions) {
+  const {
+    botId,
+    activeHostId,
+    language,
+    canChat,
+    effectiveAcl,
+    inputRef,
+    setDraft,
+    setSessionId,
+    setShowAttachSheet,
+    flashNotice,
+  } = options;
+  const { uploadAttachment, createBotConversation, loadBotConversation } = useRemoteActions();
+
+  const [attachments, setAttachments] = useState<ComposerAttachmentItem[]>([]);
+  const [attachedLocation, setAttachedLocation] = useState<MobileLocationSnapshot | null>(null);
+  const [locatingAttachment, setLocatingAttachment] = useState(false);
+  const [showScreenshotPill, setShowScreenshotPill] = useState(false);
+  const [voiceListening, setVoiceListening] = useState(false);
+
+  const screenshotTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const screenshotCapturedAtRef = useRef<number>(0);
+  const voiceSessionRef = useRef<VoiceDictationSession | null>(null);
+  const locationPrefs = useLocationPreferences();
+  const screenshotQuickAttachEnabled = useScreenshotQuickAttachEnabled();
+
+  useEffect(() => {
+    return () => {
+      voiceSessionRef.current?.stop();
+      voiceSessionRef.current = null;
+      if (screenshotTimerRef.current) {
+        clearTimeout(screenshotTimerRef.current);
+        screenshotTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  const uploadAssetForItem = useCallback(
+    async (localId: string, asset: PickedMobileAssetMeta, abort: AbortController) => {
+      if (!botId) return;
+      try {
+        const bytes = await readPickedFileBytes(asset.uri);
+        if (abort.signal.aborted) return;
+        setAttachments((prev) =>
+          prev.map((item) =>
+            item.localId === localId ? { ...item, status: 'uploading', percent: 0, errorMessage: undefined } : item,
+          ),
+        );
+        const uploaded = await uploadAttachment(
+          { kind: 'bot', id: botId },
+          { name: asset.name, mimeType: asset.mimeType, bytes },
+          {
+            signal: abort.signal,
+            onProgress: (p) => {
+              setAttachments((prev) =>
+                prev.map((item) => (item.localId === localId ? { ...item, percent: p.percent } : item)),
+              );
+            },
+          },
+        );
+        if (abort.signal.aborted) return;
+        if (!uploaded?.id) {
+          throw new Error('UPLOAD_COMMIT_EMPTY');
+        }
+        if (asset.mimeType?.startsWith('image/') && asset.uri) {
+          cacheAttachmentThumbnailUri(uploaded.id, asset.uri, activeHostId);
+        }
+        setAttachments((prev) =>
+          prev.map((item) =>
+            item.localId === localId
+              ? {
+                  ...item,
+                  status: 'ready',
+                  percent: 100,
+                  attachmentId: uploaded.id,
+                  errorMessage: undefined,
+                  abort: undefined,
+                }
+              : item,
+          ),
+        );
+      } catch (err) {
+        if (abort.signal.aborted) return;
+        const reason =
+          err instanceof Error && err.message ? err.message : translateMobile(language, 'chatUploadFailed');
+        setAttachments((prev) =>
+          prev.map((item) =>
+            item.localId === localId ? { ...item, status: 'error', errorMessage: reason, abort: undefined } : item,
+          ),
+        );
+        flashNotice(`${translateMobile(language, 'chatUploadFailed')}: ${reason}`);
+      }
+    },
+    [activeHostId, botId, flashNotice, language, uploadAttachment],
+  );
+
+  const enqueuePickedAssets = useCallback(
+    async (assets: readonly PickedMobileAssetMeta[]) => {
+      const remaining = computeRemainingAttachmentSlots(attachments.length);
+      if (remaining <= 0) {
+        flashNotice(tMobile(language, 'mobile.bots.attachmentLimitReached', { max: MAX_DRAFT_ATTACHMENTS }));
+        return;
+      }
+      const batch = assets.slice(0, remaining);
+      if (assets.length > remaining) {
+        flashNotice(tMobile(language, 'mobile.bots.attachmentLimitReached', { max: MAX_DRAFT_ATTACHMENTS }));
+      }
+
+      const queued = batch.map((picked) => ({
+        localId: `att-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        picked,
+        abort: new AbortController(),
+      }));
+
+      // Show optimistic chips + thumbnails immediately before reading & hashing bytes (P5).
+      setAttachments((prev) => [
+        ...prev,
+        ...queued.map(({ localId, picked, abort }) => ({
+          localId,
+          name: picked.name,
+          status: 'preparing' as const,
+          percent: 0,
+          uri: picked.uri,
+          isImage: picked.isImage,
+          sourceAsset: picked,
+          abort,
+        })),
+      ]);
+
+      // Upload at most 2 attachments concurrently to avoid saturating mobile bandwidth/memory.
+      let cursor = 0;
+      const workers = Array.from({ length: Math.min(ATTACHMENT_UPLOAD_CONCURRENCY, queued.length) }, async () => {
+        while (cursor < queued.length) {
+          const current = queued[cursor++];
+          if (!current) break;
+          await uploadAssetForItem(current.localId, current.picked, current.abort);
+        }
+      });
+      await Promise.all(workers);
+    },
+    [attachments.length, flashNotice, language, uploadAssetForItem],
+  );
+
+  const handleAttachLocation = useCallback(
+    async (precision: MobileLocationPrecision) => {
+      setShowAttachSheet(false);
+      if (!locationPrefs.enabled) {
+        flashNotice(tMobile(language, 'mobile.bots.locationDisabledInSettings'));
+        return;
+      }
+      if (locatingAttachment) return;
+      setLocatingAttachment(true);
+      try {
+        const reading = await readCurrentDeviceLocation({ precision, mayAskPermission: true });
+        if (reading.status === 'found') {
+          setAttachedLocation(reading.snapshot);
+          return;
+        }
+        if (reading.status === 'blocked') {
+          Alert.alert(
+            tMobile(language, 'mobile.inbox.locationBlockedTitle'),
+            tMobile(language, 'mobile.inbox.locationBlockedMessage'),
+            [
+              { text: tMobile(language, 'mobile.inbox.decline'), style: 'cancel' },
+              {
+                text: tMobile(language, 'mobile.inbox.locationOpenSettings'),
+                onPress: () => void Linking.openSettings().catch(() => {}),
+              },
+            ],
+          );
+          return;
+        }
+        flashNotice(tMobile(language, 'mobile.bots.locationFailed'));
+      } finally {
+        setLocatingAttachment(false);
+      }
+    },
+    [flashNotice, language, locatingAttachment, locationPrefs.enabled, setShowAttachSheet],
+  );
+
+  const dismissScreenshotPill = useCallback(() => {
+    if (screenshotTimerRef.current) {
+      clearTimeout(screenshotTimerRef.current);
+      screenshotTimerRef.current = null;
+    }
+    setShowScreenshotPill(false);
+  }, []);
+
+  const handleAttachRecentScreenshot = useCallback(async () => {
+    dismissScreenshotPill();
+    if (!botId) return;
+    const result = await fetchMostRecentScreenshotAsset(screenshotCapturedAtRef.current);
+    if (!result.ok) {
+      if (result.code === 'PERMISSION_DENIED') {
+        Alert.alert(
+          tMobile(language, 'mobile.bots.screenshotPermissionDeniedTitle'),
+          tMobile(language, 'mobile.bots.screenshotPermissionDeniedBody'),
+          [
+            { text: tMobile(language, 'mobile.inbox.decline'), style: 'cancel' },
+            {
+              text: tMobile(language, 'mobile.inbox.locationOpenSettings'),
+              onPress: () => void Linking.openSettings().catch(() => {}),
+            },
+          ],
+        );
+        return;
+      }
+      if (result.code === 'LIMITED_LIBRARY') {
+        flashNotice(tMobile(language, 'mobile.bots.screenshotLimitedLibraryHint'));
+        return;
+      }
+      flashNotice(tMobile(language, 'mobile.bots.screenshotAttachFailed'));
+      return;
+    }
+    await enqueuePickedAssets([result.asset]);
+  }, [botId, dismissScreenshotPill, enqueuePickedAssets, flashNotice, language]);
+
+  // Foreground screenshot quick-attach listener (P1-2): never reads photos until user taps the pill.
+  useEffect(() => {
+    if (!canChat || !screenshotQuickAttachEnabled || Platform.OS === 'web') {
+      setShowScreenshotPill(false);
+      return;
+    }
+    let sub: { remove(): void } | undefined;
+    let active = true;
+    void import('expo-screen-capture')
+      .then((ScreenCapture) => {
+        if (!active || typeof ScreenCapture.addScreenshotListener !== 'function') return;
+        sub = ScreenCapture.addScreenshotListener(() => {
+          screenshotCapturedAtRef.current = Date.now();
+          setShowScreenshotPill(true);
+          if (screenshotTimerRef.current) clearTimeout(screenshotTimerRef.current);
+          screenshotTimerRef.current = setTimeout(() => {
+            screenshotTimerRef.current = null;
+            setShowScreenshotPill(false);
+          }, 6_000);
+        });
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+      sub?.remove();
+      if (screenshotTimerRef.current) {
+        clearTimeout(screenshotTimerRef.current);
+        screenshotTimerRef.current = null;
+      }
+    };
+  }, [canChat, screenshotQuickAttachEnabled]);
+
+  const handlePickAndUpload = useCallback(
+    async (kind: 'camera' | 'library' | 'file' | 'clipboard') => {
+      setShowAttachSheet(false);
+      if (!botId) return;
+      const remaining = computeRemainingAttachmentSlots(attachments.length);
+      if (remaining <= 0) {
+        flashNotice(tMobile(language, 'mobile.bots.attachmentLimitReached', { max: MAX_DRAFT_ATTACHMENTS }));
+        return;
+      }
+      let pickedList: PickedMobileAssetMeta[] = [];
+      try {
+        if (kind === 'library') {
+          pickedList = await selectPhotosFromLibrary(Math.min(4, remaining));
+        } else {
+          const single =
+            kind === 'camera'
+              ? await selectPhotoFromCamera()
+              : kind === 'clipboard'
+                ? await selectImageFromClipboard()
+                : await selectDocumentFile();
+          if (single) pickedList = [single];
+        }
+      } catch (err) {
+        const code = err instanceof Error ? err.message : '';
+        if (code === 'CLIPBOARD_NO_IMAGE') {
+          flashNotice(tMobile(language, 'mobile.bots.noImageFoundInClipboard'));
+        } else {
+          flashNotice(code || translateMobile(language, 'chatUploadFailed'));
+        }
+        return;
+      }
+      if (pickedList.length === 0) return;
+      await enqueuePickedAssets(pickedList);
+    },
+    [attachments.length, botId, enqueuePickedAssets, flashNotice, language, setShowAttachSheet],
+  );
+
+  // Claim any incoming OS share batch destined for this BOT (P2-1).
+  useEffect(() => {
+    if (!botId) return;
+    const claim = () => {
+      const batch = consumeIncomingShareForBot(botId);
+      if (!batch) return;
+      const sharedText = formatIncomingShareText(batch);
+      if (sharedText) {
+        setDraft((prev) => appendDraftLine(prev, sharedText));
+      }
+      for (const file of batch.files) {
+        const localId = `share-${file.id}`;
+        const abort = new AbortController();
+        const asset: PickedMobileAssetMeta = {
+          name: file.name,
+          mimeType: file.mimeType,
+          uri: file.uri,
+          isImage: file.isImage,
+        };
+        setAttachments((prev) => [
+          ...prev,
+          {
+            localId,
+            name: asset.name,
+            status: 'preparing',
+            percent: 0,
+            uri: asset.uri,
+            isImage: asset.isImage,
+            sourceAsset: asset,
+            abort,
+          },
+        ]);
+        void uploadAssetForItem(localId, asset, abort);
+      }
+    };
+    claim();
+    return subscribeIncomingShare(claim);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [botId]);
+
+  // Claim any pre-staged Workspace Library handoff destined for this BOT (Phase 2).
+  useEffect(() => {
+    if (!botId) return;
+    const claimLibrary = () => {
+      const handoff = consumeLibraryComposerHandoffForBot(botId);
+      if (!handoff) return;
+      if (handoff.sessionMode === 'new' && canCreateBotSession(effectiveAcl, botId)) {
+        void createBotConversation(botId)
+          .then((created) => {
+            if (created?.id) {
+              setSessionId(created.id);
+              void loadBotConversation(botId, created.id);
+            }
+          })
+          .catch(() => {});
+      }
+      if (handoff.note?.trim()) {
+        const noteText = handoff.note.trim();
+        setDraft((prev) => appendDraftLine(prev, noteText));
+      }
+      const att = handoff.attachment;
+      const isImg = isImageAttachmentDescriptor({ kind: att.kind, mimeType: att.mimeType });
+      setAttachments((prev) => {
+        if (prev.some((existing) => existing.attachmentId === att.id)) return prev;
+        return [
+          ...prev,
+          {
+            localId: `lib-${handoff.id}`,
+            name: att.name,
+            status: 'ready',
+            percent: 100,
+            isImage: isImg,
+            attachmentId: att.id,
+          },
+        ];
+      });
+    };
+    claimLibrary();
+    return subscribeLibraryComposerHandoff(claimLibrary);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [botId]);
+
+  const retryAttachment = useCallback(
+    (localId: string) => {
+      const target = attachments.find((a) => a.localId === localId);
+      if (!target?.sourceAsset) return;
+      const abort = new AbortController();
+      setAttachments((prev) =>
+        prev.map((item) =>
+          item.localId === localId
+            ? { ...item, status: 'preparing', percent: 0, errorMessage: undefined, abort }
+            : item,
+        ),
+      );
+      void uploadAssetForItem(localId, target.sourceAsset, abort);
+    },
+    [attachments, uploadAssetForItem],
+  );
+
+  const removeAttachment = useCallback((localId: string) => {
+    setAttachments((prev) => {
+      const target = prev.find((a) => a.localId === localId);
+      target?.abort?.abort();
+      return prev.filter((a) => a.localId !== localId);
+    });
+  }, []);
+
+  const handleVoiceToggle = useCallback(async () => {
+    if (voiceListening) {
+      voiceSessionRef.current?.stop();
+      voiceSessionRef.current = null;
+      setVoiceListening(false);
+      return;
+    }
+    try {
+      const session = await startSystemVoiceDictation({
+        language,
+        onTranscript: (text) => setDraft(text),
+        onEnd: () => {
+          voiceSessionRef.current = null;
+          setVoiceListening(false);
+        },
+      });
+      if (session.mode === 'keyboard_fallback') {
+        inputRef.current?.focus();
+        flashNotice(translateMobile(language, 'chatVoiceKeyboardHint'));
+        return;
+      }
+      voiceSessionRef.current = session;
+      setVoiceListening(true);
+    } catch (err) {
+      flashNotice(err instanceof Error ? err.message : translateMobile(language, 'chatVoiceKeyboardHint'));
+    }
+  }, [flashNotice, inputRef, language, setDraft, voiceListening]);
+
+  const stagedMentionAttachments = useMemo(
+    () =>
+      attachments
+        .filter((a) => a.status === 'ready' && a.attachmentId)
+        .map((a) => ({
+          id: a.attachmentId!,
+          name: a.name,
+          mimeType: a.sourceAsset?.mimeType,
+          kind: (a.isImage ? 'image' : 'file') as 'image' | 'file',
+        })),
+    [attachments],
+  );
+  const stagedAttachmentMimeById = useMemo(
+    () => new Map(stagedMentionAttachments.map((a) => [a.id, a.mimeType ?? ''])),
+    [stagedMentionAttachments],
+  );
+  const readyAttachmentIds = useMemo(
+    () => attachments.filter((a) => a.status === 'ready' && a.attachmentId).map((a) => a.attachmentId!),
+    [attachments],
+  );
+  const hasUploadingAttachment = attachments.some((a) => a.status === 'preparing' || a.status === 'uploading');
+
+  return {
+    attachments,
+    setAttachments,
+    attachedLocation,
+    setAttachedLocation,
+    locationEnabled: locationPrefs.enabled,
+    showScreenshotPill,
+    dismissScreenshotPill,
+    voiceListening,
+    stagedMentionAttachments,
+    stagedAttachmentMimeById,
+    readyAttachmentIds,
+    hasUploadingAttachment,
+    handleAttachLocation,
+    handleAttachRecentScreenshot,
+    handlePickAndUpload,
+    retryAttachment,
+    removeAttachment,
+    handleVoiceToggle,
+  };
+}
