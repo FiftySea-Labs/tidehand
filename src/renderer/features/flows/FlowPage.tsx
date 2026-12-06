@@ -1,17 +1,8 @@
 import { resolveEntityAvatarState, resolveFlowAvatar, type EntityAvatarConfig } from '@tidehand/avatar-kit';
-import { createEffect, createMemo, createSignal, createUniqueId, For, Show } from 'solid-js';
+import { createEffect, createMemo, createSignal, Show } from 'solid-js';
 import { createKeyedEffect } from '../../ui/reactivity';
-import {
-  makeEdgeId,
-  resolveFlowGraph,
-  type FlowBranch,
-  type FlowEdge,
-  type FlowPoint,
-  type FlowStepExecutionState,
-  type FlowViewport,
-} from '../../../shared/flow-graph';
+import type { FlowStepExecutionState } from '../../../shared/flow-graph';
 import type { Data, Run } from '../../../shared/host';
-import { EntityActionMenu } from '../../app/EntityActionMenu';
 import {
   activeRunStatuses,
   createHostAction,
@@ -20,13 +11,13 @@ import {
   refreshHostViews,
   requestId,
 } from '../../app/host';
-import { go, href } from '../../app/navigation';
+import { go } from '../../app/navigation';
 import { WorkspaceLayout, type WorkspacePanel } from '../../app/workspace/WorkspaceLayout';
 import { usePreferences } from '../../i18n/preferences';
-import { Action, ChoiceGroup, Empty, Field, IconButton, Modal, PageHead } from '../../ui/components';
+import { Action, ChoiceGroup, Empty } from '../../ui/components';
 import { AnchoredMenuPortal } from '../../ui/AnchoredMenuPortal';
 import { Icon } from '../../ui/icons';
-import { CommandButton, ErrorNotice, Loading } from '../../ui/live';
+import { ErrorNotice, Loading } from '../../ui/live';
 import { AvatarPickerPopover } from '../../shared/avatar/AvatarPicker';
 import { runToAvatarSnapshot } from '../../shared/avatar/live-state';
 import { InlineAttentionCard } from '../../shared/execution/InlineAttentionCard';
@@ -38,67 +29,23 @@ import {
 } from '../operations/inbox/FlowOptimizationBody';
 import { FlowAvatar } from './FlowAvatar';
 import { FlowCanvas } from './canvas/FlowCanvas';
-import { FlowEditor } from './FlowEditor';
-import { FlowHandoffModal } from './FlowHandoffModal';
 import { FlowInspector, type FlowInspectorSubpage } from './FlowInspector';
 import { consumeInspectorSectionFromHash, highlightInspectorTarget } from '../../shared/inspector/inspector-anchor';
 import { FlowRunList } from './FlowRunList';
 import { FlowRunViewport } from './FlowRunViewport';
-import { FlowStartModal } from './FlowStartModal';
-import type { Flow, FlowStep } from './live-types';
+import type { Flow } from './live-types';
+import { createFlowGraphController } from './page/flow-graph-controller';
+import {
+  computeActiveRunProgress,
+  hasFlowRetrospectiveCandidate,
+  needsRequiredFlowInputPrompt,
+} from './page/flow-page-helpers';
+import { FlowInspectorActions, FlowInspectorLeading } from './page/FlowInspectorChrome';
+import { FlowPageModals } from './page/FlowPageModals';
 import '../../shared/execution/execution.css';
 import './flows.css';
 
-export function DesktopFlowCatalog(props: { flows: Flow[]; onNew: () => void; initial?: 'active' | 'archived' }) {
-  const { t } = usePreferences();
-  const [view, setView] = createSignal<'active' | 'archived'>(props.initial ?? 'active');
-  const visible = () => props.flows.filter((flow) => flow.archived === (view() === 'archived'));
-  return (
-    <section class="page">
-      <PageHead
-        title={t('desktop.base.flows')}
-        actions={
-          <Action primary icon="plus" onClick={props.onNew}>
-            {t('desktop.base.newFlow')}
-          </Action>
-        }
-      />
-      <ChoiceGroup
-        label={t('desktop.base.flows')}
-        items={[
-          { value: 'active', label: t('desktop.base.active') },
-          { value: 'archived', label: t('desktop.base.archived') },
-        ]}
-        value={view()}
-        onChange={setView}
-      />
-      <Show
-        when={visible().length}
-        fallback={
-          <Empty
-            icon="checklist"
-            label={t(view() === 'archived' ? 'desktop.base.noArchivedFlows' : 'desktop.base.noFlows')}
-          />
-        }
-      >
-        <div class="entry-list">
-          <For each={visible()}>
-            {(flow) => (
-              <a class="entry" href={href(`flows/${flow.id}`)}>
-                <FlowAvatar flow={flow} size="medium" state={flow.paused ? 'offline' : 'idle'} />
-                <span class="entry-copy">
-                  <strong>{flow.name}</strong>
-                  <span>{flow.goal}</span>
-                </span>
-                <Icon name="next" />
-              </a>
-            )}
-          </For>
-        </div>
-      </Show>
-    </section>
-  );
-}
+export { DesktopFlowCatalog } from './page/DesktopFlowCatalog';
 
 export function FlowPage(props: {
   flow: Flow;
@@ -199,13 +146,12 @@ export function FlowPage(props: {
       setRetroExpanded(false);
     },
   );
-  let commitChain: Promise<void> = Promise.resolve();
-  let queuedGraphState:
-    | { flowId: string; version: number; steps: FlowStep[]; edges: FlowEdge[]; layout?: Flow['layout'] }
-    | undefined;
-  let canvasDeleteStep: ((stepId: string) => void) | undefined;
-  const moreMenuId = createUniqueId();
-  let moreMenuRef: HTMLDivElement | undefined;
+  const graphController = createFlowGraphController({
+    getFlow: () => props.flow,
+    getSurface: surface,
+    onError: setGraphSaveError,
+    onClearSelectedStep: () => setSelectedStepId(undefined),
+  });
 
   // Keep viewed run & surface reactive when navigating between `/flows/:id` and `/flows/:id/runs/:runId`
   createEffect(
@@ -253,14 +199,8 @@ export function FlowPage(props: {
   const activeProgress = createMemo(() => {
     const running = activeRun();
     if (!running) return undefined;
-    const total = props.flow.steps.length;
     const results = running.result?.stepResults as Record<string, FlowStepExecutionState> | undefined;
-    if (!results) return { done: 0, total };
-    let done = 0;
-    for (const st of Object.values(results)) {
-      if (st.status === 'succeeded' || st.status === 'cached' || st.status === 'skipped') done += 1;
-    }
-    return { done, total };
+    return computeActiveRunProgress(results, props.flow.steps.length);
   });
 
   function showNotice(text: string) {
@@ -318,164 +258,9 @@ export function FlowPage(props: {
     }
   }
 
-  function currentGraph(): { steps: FlowStep[]; edges: FlowEdge[] } {
-    if (
-      queuedGraphState &&
-      queuedGraphState.flowId === props.flow.id &&
-      queuedGraphState.version >= props.flow.version
-    ) {
-      return { steps: queuedGraphState.steps, edges: queuedGraphState.edges };
-    }
-    const resolved = resolveFlowGraph(
-      props.flow.steps.map((s) => ({ ...s, kind: s.kind ?? 'instruction' })),
-      props.flow.edges,
-    );
-    return { steps: resolved.steps, edges: resolved.edges };
-  }
-
-  function commitGraph(next: { steps: FlowStep[]; edges: FlowEdge[]; layout?: { viewport: FlowViewport } }) {
-    if (props.flow.archived) return;
-    const flowId = props.flow.id;
-    const layout =
-      next.layout ?? (queuedGraphState?.flowId === flowId ? queuedGraphState.layout : undefined) ?? props.flow.layout;
-    const baseVersion =
-      queuedGraphState && queuedGraphState.flowId === flowId
-        ? Math.max(queuedGraphState.version, props.flow.version)
-        : props.flow.version;
-    queuedGraphState = { flowId, version: baseVersion, steps: next.steps, edges: next.edges, layout };
-
-    commitChain = commitChain
-      .catch(() => {})
-      .then(async () => {
-        setGraphSaveError(undefined);
-        const expectedVersion =
-          queuedGraphState && queuedGraphState.flowId === flowId
-            ? Math.max(queuedGraphState.version, props.flow.version)
-            : props.flow.version;
-        try {
-          const saved = await invoke<Flow>('flows.save', {
-            id: flowId,
-            expectedVersion,
-            name: props.flow.name,
-            goal: props.flow.goal,
-            steps: next.steps,
-            edges: next.edges,
-            ...(layout ? { layout } : {}),
-            executionMode: 'dag',
-            inputFields: props.flow.inputFields,
-            output: props.flow.output,
-            completion: props.flow.completion,
-          });
-          if (queuedGraphState && queuedGraphState.flowId === flowId) {
-            queuedGraphState = { ...queuedGraphState, version: saved.version };
-          }
-          refreshHostViews();
-        } catch (err) {
-          if (queuedGraphState && queuedGraphState.flowId === flowId) {
-            queuedGraphState = undefined;
-          }
-          setGraphSaveError(err);
-        }
-      });
-  }
-
-  function commitLayout(next: { positions: Record<string, FlowPoint>; layout: { viewport: FlowViewport } }) {
-    if (props.flow.archived) return;
-    const flowId = props.flow.id;
-    // Synchronously stage updated positions into queuedGraphState so an immediate
-    // subsequent inspector edit never reverts the dragged node to stale coordinates.
-    const base = currentGraph();
-    const baseVersion =
-      queuedGraphState && queuedGraphState.flowId === flowId
-        ? Math.max(queuedGraphState.version, props.flow.version)
-        : props.flow.version;
-    queuedGraphState = {
-      flowId,
-      version: baseVersion,
-      steps: base.steps.map((s) => (next.positions[s.id] ? { ...s, position: next.positions[s.id] } : s)),
-      edges: base.edges,
-      layout: next.layout,
-    };
-
-    commitChain = commitChain
-      .catch(() => {})
-      .then(async () => {
-        setGraphSaveError(undefined);
-        try {
-          const saved = await invoke<Flow>('flows.saveLayout', {
-            flowId,
-            positions: next.positions,
-            layout: next.layout,
-          });
-          if (queuedGraphState && queuedGraphState.flowId === flowId) {
-            queuedGraphState = {
-              ...queuedGraphState,
-              version: Math.max(queuedGraphState.version, saved.version),
-              steps: queuedGraphState.steps.map((s) =>
-                next.positions[s.id] ? { ...s, position: next.positions[s.id] } : s,
-              ),
-              layout: next.layout,
-            };
-          }
-          refreshHostViews();
-        } catch (err) {
-          setGraphSaveError(err);
-        }
-      });
-  }
-
-  function updateSelectedStep(stepId: string, patch: Partial<FlowStep>) {
-    if (props.flow.archived) return;
-    const graph = currentGraph();
-    const nextSteps = graph.steps.map((s) => (s.id === stepId ? { ...s, ...patch } : s));
-    commitGraph({ steps: nextSteps, edges: graph.edges });
-  }
-
-  function setStepConnection(fromStepId: string, targetStepId: string | undefined, branch?: FlowBranch) {
-    if (props.flow.archived) return;
-    const graph = currentGraph();
-    const nextEdges = graph.edges.filter((e) => !(e.from === fromStepId && (e.branch ?? undefined) === branch));
-    if (targetStepId && targetStepId !== fromStepId) {
-      nextEdges.push({
-        id: makeEdgeId(fromStepId, targetStepId, branch),
-        from: fromStepId,
-        to: targetStepId,
-        ...(branch ? { branch } : {}),
-      });
-    }
-    commitGraph({ steps: graph.steps, edges: nextEdges });
-  }
-
-  function deleteSelectedStep(stepId: string) {
-    if (props.flow.archived) return;
-    if (surface() === 'canvas' && canvasDeleteStep) {
-      canvasDeleteStep(stepId);
-      return;
-    }
-    const graph = currentGraph();
-    if (graph.steps.length <= 1) return;
-    setSelectedStepId(undefined);
-    const nextSteps = graph.steps.filter((s) => s.id !== stepId);
-    const nextEdges = graph.edges.filter((e) => e.from !== stepId && e.to !== stepId);
-    commitGraph({ steps: nextSteps, edges: nextEdges });
-  }
-
-  function needsRequiredInputPrompt(): boolean {
-    const priorInput = selected()?.request.input;
-    return props.flow.inputFields.some((f) => {
-      if (!f.required) return false;
-      const hasDefault = f.defaultValue !== undefined && f.defaultValue !== '';
-      if (hasDefault) return false;
-      const priorVal = priorInput?.[f.name];
-      if (priorVal === undefined || priorVal === null || priorVal === '') return true;
-      if (Array.isArray(priorVal) && priorVal.length === 0) return true;
-      return false;
-    });
-  }
-
   function runFromStep(stepId: string) {
     if (props.flow.archived) return;
-    if (needsRequiredInputPrompt()) {
+    if (needsRequiredFlowInputPrompt(props.flow.inputFields, selected()?.request.input)) {
       setStartStepOptions({ fromStepId: stepId });
       setStarting(true);
       return;
@@ -497,7 +282,7 @@ export function FlowPage(props: {
 
   function runSoloStep(stepId: string) {
     if (props.flow.archived) return;
-    if (needsRequiredInputPrompt()) {
+    if (needsRequiredFlowInputPrompt(props.flow.inputFields, selected()?.request.input)) {
       setStartStepOptions({ onlyStepId: stepId });
       setStarting(true);
       return;
@@ -513,44 +298,6 @@ export function FlowPage(props: {
       (res) => {
         focusRun(res.runId, false);
         showNotice(t('desktop.flows.runningStepSolo', { stepId }));
-      },
-    );
-  }
-
-  function togglePaused() {
-    if (props.flow.archived) return;
-    void quickAction.execute(
-      () =>
-        invoke('flows.setPaused', {
-          flowId: props.flow.id,
-          expectedVersion: props.flow.version,
-          paused: !props.flow.paused,
-        }),
-      () => {
-        refreshHostViews();
-        showNotice(props.flow.paused ? t('desktop.flows.flowResumed') : t('desktop.flows.flowPaused'));
-      },
-    );
-  }
-
-  function exportFlowFile() {
-    void quickAction.execute(
-      () => invoke<Data>('flows.exportFile', { flowId: props.flow.id }),
-      (bundle) => {
-        const json = JSON.stringify(bundle, null, 2);
-        void navigator.clipboard?.writeText(json).catch(() => {});
-        try {
-          const blob = new Blob([json], { type: 'application/json' });
-          const url = URL.createObjectURL(blob);
-          const a = document.createElement('a');
-          a.href = url;
-          a.download = `${props.flow.name.replace(/[^a-zA-Z0-9_-]+/g, '-').toLowerCase() || 'flow'}.flow.json`;
-          a.click();
-          URL.revokeObjectURL(url);
-        } catch {
-          // Clipboard fallback already succeeded.
-        }
-        showNotice(t('desktop.flows.exportedFlowJsonSecretsChecked'));
       },
     );
   }
@@ -720,42 +467,14 @@ export function FlowPage(props: {
           </div>
         }
         inspectorLeading={
-          selectedStepId() ? (
-            (() => {
-              const idx = props.flow.steps.findIndex((s) => s.id === selectedStepId());
-              const step = idx >= 0 ? props.flow.steps[idx] : undefined;
-              const label = step
-                ? `${idx + 1}. ${step.title?.trim() || step.instruction}`
-                : t('desktop.flows.flowOverview');
-              return (
-                <button
-                  type="button"
-                  class="inspector-header-back is-subpage-title"
-                  title={label}
-                  onClick={() => setSelectedStepId(undefined)}
-                >
-                  <Icon name="back" />
-                  <span>{label}</span>
-                </button>
-              );
-            })()
-          ) : inspectorSubpage() !== 'none' ? (
-            <button
-              type="button"
-              class="inspector-header-back is-subpage-title"
-              onClick={() => setInspectorSubpage('none')}
-            >
-              <Icon name="back" />
-              <span>
-                {inspectorSubpage() === 'definition'
-                  ? t('desktop.flows.stepsAndDefinition')
-                  : inspectorSubpage() === 'workspace'
-                    ? t('desktop.execution.workspaceFolders')
-                    : inspectorSubpage() === 'guard'
-                      ? t('desktop.flows.notificationsAndGuard')
-                      : t('desktop.execution.appsSkills')}
-              </span>
-            </button>
+          selectedStepId() || inspectorSubpage() !== 'none' ? (
+            <FlowInspectorLeading
+              flow={props.flow}
+              selectedStepId={selectedStepId()}
+              inspectorSubpage={inspectorSubpage()}
+              onClearSelectedStep={() => setSelectedStepId(undefined)}
+              onClearSubpage={() => setInspectorSubpage('none')}
+            />
           ) : undefined
         }
         inspectorMark={
@@ -794,84 +513,15 @@ export function FlowPage(props: {
         }
         mark={<FlowAvatar flow={props.flow} size="small" state={flowLiveState()} />}
         inspectorActions={
-          <Show
-            when={selectedStepId()}
-            fallback={
-              <Show
-                when={inspectorSubpage() === 'none'}
-                fallback={
-                  <>
-                    <Show when={inspectorSubpage() === 'capabilities'}>
-                      <a
-                        class="icon-button inspector-chrome-btn"
-                        href={href('settings/mcp')}
-                        title={t('desktop.execution.openGlobalCapabilities')}
-                        aria-label={t('desktop.execution.openGlobalCapabilities')}
-                      >
-                        <Icon name="settings" />
-                      </a>
-                    </Show>
-                    <Show when={inspectorSubpage() === 'definition' && !props.flow.archived}>
-                      <IconButton
-                        class="inspector-chrome-btn"
-                        icon="edit"
-                        label={t('desktop.flows.editBasics')}
-                        onClick={() => setEditing(true)}
-                      />
-                    </Show>
-                  </>
-                }
-              >
-                <div class="inspector-more-wrap">
-                  <button
-                    type="button"
-                    class="icon-button inspector-chrome-btn"
-                    aria-haspopup="menu"
-                    aria-expanded={inspectorMenuAnchor() ? 'true' : 'false'}
-                    aria-label={t('common.action.moreActions')}
-                    title={t('common.action.moreActions')}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      if (inspectorMenuAnchor()) {
-                        setInspectorMenuAnchor(undefined);
-                        return;
-                      }
-                      const rect = e.currentTarget.getBoundingClientRect();
-                      setInspectorMenuAnchor({ x: rect.right - 216, y: rect.bottom + 6 });
-                    }}
-                  >
-                    <Icon name="more" />
-                  </button>
-                  <Show when={inspectorMenuAnchor()}>
-                    {(anchor) => (
-                      <EntityActionMenu
-                        target={{
-                          kind: 'flow',
-                          id: props.flow.id,
-                          groupId: props.flow.groupId,
-                          archived: props.flow.archived,
-                          paused: props.flow.paused,
-                        }}
-                        anchor={anchor()}
-                        onClose={() => setInspectorMenuAnchor(undefined)}
-                      />
-                    )}
-                  </Show>
-                </div>
-              </Show>
-            }
-          >
-            {(stepId) => (
-              <Show when={!props.flow.archived && props.flow.steps.length > 1}>
-                <IconButton
-                  class="inspector-chrome-btn"
-                  icon="trash"
-                  label={t('desktop.flows.deleteStep')}
-                  onClick={() => deleteSelectedStep(stepId())}
-                />
-              </Show>
-            )}
-          </Show>
+          <FlowInspectorActions
+            flow={props.flow}
+            selectedStepId={selectedStepId()}
+            inspectorSubpage={inspectorSubpage()}
+            inspectorMenuAnchor={inspectorMenuAnchor()}
+            onSetInspectorMenuAnchor={setInspectorMenuAnchor}
+            onEditBasics={() => setEditing(true)}
+            onDeleteStep={graphController.deleteSelectedStep}
+          />
         }
         inspector={
           <Show when={props.panel.open}>
@@ -884,8 +534,8 @@ export function FlowPage(props: {
               stepResults={stepResults()}
               onSelectStep={handleSelectStep}
               onEditBasics={() => setEditing(true)}
-              onUpdateStep={updateSelectedStep}
-              onSetConnection={setStepConnection}
+              onUpdateStep={graphController.updateSelectedStep}
+              onSetConnection={graphController.setStepConnection}
               onRunFromStep={runFromStep}
               onRunSoloStep={runSoloStep}
             />
@@ -926,12 +576,10 @@ export function FlowPage(props: {
               onSelectRun={(runId) => setViewedRunId(runId)}
               onOpenRunResult={openRunInRunsPane}
               onEditBasics={!props.flow.archived ? () => setEditing(true) : undefined}
-              onCommitGraph={commitGraph}
-              onCommitLayout={commitLayout}
+              onCommitGraph={graphController.commitGraph}
+              onCommitLayout={graphController.commitLayout}
               onRunFromStep={runFromStep}
-              onRegisterDeleteStep={(fn) => {
-                canvasDeleteStep = fn;
-              }}
+              onRegisterDeleteStep={graphController.registerCanvasDeleteStep}
             />
           </Show>
 
@@ -965,16 +613,7 @@ export function FlowPage(props: {
                           when={
                             !props.flow.archived &&
                             !retroForbidden() &&
-                            (retroInFlight() ||
-                              (history.data() ?? []).some(
-                                (r) =>
-                                  (r.result?.definitionVersion ?? props.flow.version) === props.flow.version &&
-                                  (r.status === 'failed' ||
-                                    r.status === 'partial' ||
-                                    r.status === 'interrupted' ||
-                                    Boolean(r.result?.browserAuthRequired) ||
-                                    Boolean(r.result?.unattendedBlocked)),
-                              ))
+                            (retroInFlight() || hasFlowRetrospectiveCandidate(history.data() ?? [], props.flow.version))
                           }
                         >
                           <div class="flow-retro-strip is-subtle">
@@ -1141,110 +780,39 @@ export function FlowPage(props: {
         </div>
       </WorkspaceLayout>
 
-      <Show when={importing()}>
-        <Modal title={t('desktop.flows.importFlowFlowJson')} onClose={() => setImporting(false)}>
-          <div class="live-stack">
-            <Field
-              label={t('desktop.flows.pasteExportedFlowJson')}
-              multiline
-              value={importText()}
-              onInput={setImportText}
-            />
-            <div class="dialog-footer-actions">
-              <Action onClick={() => setImporting(false)}>{t('desktop.base.cancel')}</Action>
-              <Action primary disabled={!importText().trim() || quickAction.pending()} onClick={submitImport}>
-                {t('desktop.flows.importPaused')}
-              </Action>
-            </div>
-          </div>
-        </Modal>
-      </Show>
-
-      <Show when={starting()}>
-        <FlowStartModal
-          flow={props.flow}
-          fromStepId={startStepOptions()?.fromStepId}
-          onlyStepId={startStepOptions()?.onlyStepId}
-          initialShowOverride={startWithModelOverride()}
-          onClose={() => {
-            setStarting(false);
-            setStartWithModelOverride(false);
-            setStartStepOptions(undefined);
-          }}
-          onStart={(runId) => focusRun(runId, surface() === 'runs')}
-        />
-      </Show>
-      <Show when={rerunTarget()}>
-        {(target) => (
-          <FlowStartModal
-            flow={props.flow}
-            previousRunId={target().id}
-            previousInput={target().request.input}
-            onClose={() => setRerunTarget(undefined)}
-            onStart={(runId) => focusRun(runId, true)}
-          />
-        )}
-      </Show>
-      <Show when={props.reuseRunId && !props.flow.archived && owns(prior.data())}>
-        <FlowStartModal
-          flow={props.flow}
-          previousRunId={props.reuseRunId}
-          previousInput={prior.data()?.request.input}
-          onClose={() => go(flowPath())}
-          onStart={(runId) => focusRun(runId, true)}
-        />
-      </Show>
-      <Show when={handoffTarget()}>
-        {(target) => <FlowHandoffModal flow={props.flow} run={target()} onClose={() => setHandoffTarget(undefined)} />}
-      </Show>
-      <Show when={editing()}>
-        <Modal title={t('desktop.flows.editBasics')} onClose={() => setEditing(false)}>
-          <FlowEditor
-            flow={props.flow}
-            onSave={() => {
-              setEditing(false);
-              refreshHostViews();
-            }}
-          />
-        </Modal>
-      </Show>
-      <Show when={archiveConfirm()}>
-        <Modal
-          title={props.flow.archived ? t('desktop.flows.restoreFlow') : t('desktop.flows.archiveFlow')}
-          onClose={() => setArchiveConfirm(false)}
-        >
-          <div class="live-stack">
-            <p>
-              {props.flow.archived
-                ? t('desktop.flows.restoreThisFlowToActive')
-                : t('desktop.flows.archiveThisFlowAndStop')}
-            </p>
-            <ErrorNotice error={archiveError()} />
-            <div class="dialog-footer-actions">
-              <Action
-                onClick={() => {
-                  setArchiveError(undefined);
-                  setArchiveConfirm(false);
-                }}
-              >
-                {t('desktop.base.cancel')}
-              </Action>
-              <CommandButton
-                primary
-                suppressInlineError
-                onError={setArchiveError}
-                action={props.flow.archived ? 'flows.restore' : 'flows.archive'}
-                label={props.flow.archived ? t('desktop.flows.restoreFlow') : t('desktop.flows.archiveFlow')}
-                input={() => ({ id: props.flow.id, expectedVersion: props.flow.version })}
-                onSuccess={() => {
-                  setArchiveConfirm(false);
-                  if (props.flow.archived) go('flows/archived');
-                }}
-              />
-            </div>
-          </div>
-        </Modal>
-      </Show>
+      <FlowPageModals
+        flow={props.flow}
+        flowPath={flowPath()}
+        surface={surface()}
+        quickActionPending={quickAction.pending()}
+        importing={importing()}
+        importText={importText()}
+        onImportTextChange={setImportText}
+        onCloseImport={() => setImporting(false)}
+        onSubmitImport={submitImport}
+        starting={starting()}
+        startStepOptions={startStepOptions()}
+        initialShowOverride={startWithModelOverride()}
+        onCloseStart={() => {
+          setStarting(false);
+          setStartWithModelOverride(false);
+          setStartStepOptions(undefined);
+        }}
+        onFocusRun={focusRun}
+        rerunTarget={rerunTarget()}
+        onCloseRerun={() => setRerunTarget(undefined)}
+        reuseRunId={props.reuseRunId}
+        priorRun={prior.data()}
+        ownsPriorRun={owns(prior.data())}
+        handoffTarget={handoffTarget()}
+        onCloseHandoff={() => setHandoffTarget(undefined)}
+        editing={editing()}
+        onCloseEdit={() => setEditing(false)}
+        archiveConfirm={archiveConfirm()}
+        archiveError={archiveError()}
+        onSetArchiveError={setArchiveError}
+        onCloseArchiveConfirm={() => setArchiveConfirm(false)}
+      />
     </>
   );
 }
