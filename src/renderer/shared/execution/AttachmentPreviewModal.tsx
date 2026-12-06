@@ -1,3 +1,4 @@
+import { formatCompactBytes } from '@tidehand/i18n';
 import { createSignal, Show } from 'solid-js';
 import { createKeyedEffect } from '../../ui/reactivity';
 import type { AttachmentMeta, ObjectRef } from '../../../shared/host';
@@ -25,9 +26,7 @@ export type ArtifactPreviewTarget = {
 };
 
 export function formatBytes(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  return formatCompactBytes(bytes);
 }
 
 /**

@@ -28,6 +28,7 @@ export {
 } from './message';
 export { type PluralCategory, pluralCategory } from './plural';
 export { type AppFormat, clearFormatCaches, createFormat } from './format';
+export { formatCompactBytes, formatCompactDuration, formatCompactTokens } from './compact-format';
 export {
   type ErrorCatalogKey,
   extractErrorCode,

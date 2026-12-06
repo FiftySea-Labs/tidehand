@@ -1,3 +1,4 @@
+import { formatCompactBytes } from '@tidehand/i18n';
 import { resolveClientConnectionIndicator } from '@tidehand/remote-protocol';
 import { createSignal, Show } from 'solid-js';
 import type { JSX } from '@solidjs/web';
@@ -26,9 +27,7 @@ import { LiveLogViewer } from './LiveLogViewer';
 import './diagnostics.css';
 
 function formatBytes(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+  return formatCompactBytes(bytes, { mbDecimals: 2 });
 }
 
 export function DiagnosticsSettings(props: { desktop?: boolean }) {

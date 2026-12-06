@@ -8,4 +8,5 @@ export * from './session-status';
 export * from './slash-commands';
 export * from './trigger';
 export * from './web-brands';
+export * from './web-brand-vectors';
 export * from './wire';

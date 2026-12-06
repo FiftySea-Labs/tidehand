@@ -1,3 +1,4 @@
+import { formatCompactTokens } from '@tidehand/i18n';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import type {
@@ -24,10 +25,7 @@ type UsageRangeKey = 'today' | '7d' | '30d' | 'all';
 const RANGES: readonly UsageRangeKey[] = ['today', '7d', '30d', 'all'];
 
 function formatTokens(n?: number | null): string {
-  const value = typeof n === 'number' && Number.isFinite(n) ? n : 0;
-  if (value >= 1_000_000) return `${(value / 1_000_000).toFixed(2)}M`;
-  if (value >= 1_000) return `${(value / 1_000).toFixed(1)}K`;
-  return String(Math.round(value));
+  return formatCompactTokens(n, { millionDecimals: 2, thousandDecimals: 1, zeroFallback: '0' });
 }
 
 function formatUsd(n?: number | null): string {

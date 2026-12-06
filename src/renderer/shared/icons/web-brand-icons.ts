@@ -8,12 +8,14 @@
  * - Keeps all SVG markup strictly static and parameter-free to prevent XSS.
  */
 
-import type {
-  ClassifiedInlineLink,
-  FileVisualKind,
-  GithubLinkSubkind,
-  MentionKind,
-  WebBrandKind,
+import {
+  WEB_BRAND_VECTORS,
+  type ClassifiedInlineLink,
+  type FileVisualKind,
+  type GithubLinkSubkind,
+  type MentionKind,
+  type WebBrandKind,
+  type WebBrandVectorPrimitive,
 } from '@tidehand/composer-kit';
 import type { IconName } from '../../ui/icons';
 
@@ -77,8 +79,18 @@ function wrapStrokeSvg(className: string, body: string): string {
   return `<svg class="${className}" ${STROKE_ATTRS}>${body}</svg>`;
 }
 
-function wrapFillSvg(className: string, body: string): string {
-  return `<svg class="${className}" ${FILL_ATTRS}>${body}</svg>`;
+function serializeBrandPrimitive(prim: WebBrandVectorPrimitive, defaultFilled: boolean): string {
+  const fillAttrs = prim.fill ? (defaultFilled ? '' : ' fill="currentColor" stroke="none"') : '';
+  const strokeWidthAttr = !prim.fill && prim.strokeWidth !== undefined ? ` stroke-width="${prim.strokeWidth}"` : '';
+  if (prim.tag === 'path') {
+    const ruleAttrs = prim.fillRule ? ` fill-rule="${prim.fillRule}" clip-rule="${prim.fillRule}"` : '';
+    return `<path${ruleAttrs} d="${prim.d}"${fillAttrs}${strokeWidthAttr}/>`;
+  }
+  if (prim.tag === 'rect') {
+    const rxAttr = prim.rx !== undefined ? ` rx="${prim.rx}"` : '';
+    return `<rect x="${prim.x}" y="${prim.y}" width="${prim.width}" height="${prim.height}"${rxAttr}${fillAttrs}${strokeWidthAttr}/>`;
+  }
+  return `<circle cx="${prim.cx}" cy="${prim.cy}" r="${prim.r}"${fillAttrs}${strokeWidthAttr}/>`;
 }
 
 /** Pure 16×16 stroke icon bodies for all 12 file visual kinds. */
@@ -193,163 +205,13 @@ export function githubSubkindSvg(
 
 /**
  * Crisp 16×16 local brand mark SVGs for ~34 high-frequency websites/platforms.
- * Designed for optical clarity at 13px–14px in both Light and Dark themes.
+ * Rendered directly from `@tidehand/composer-kit`'s shared `WEB_BRAND_VECTORS` table.
  */
 export function webBrandSvg(brand: WebBrandKind, className = 'md-link-icon'): string {
-  switch (brand) {
-    case 'notion':
-      return wrapStrokeSvg(
-        className,
-        '<rect x="2.25" y="2.25" width="11.5" height="11.5" rx="2.25"/><path d="M5.5 11V5l5 6V5"/>',
-      );
-    case 'feishu':
-      return wrapStrokeSvg(
-        className,
-        '<path d="M3.25 4.25L12.75 2.75 9.25 13.25 6.75 9.25z"/><path d="M6.75 9.25l6-6.5"/>',
-      );
-    case 'google_docs':
-      return wrapStrokeSvg(
-        className,
-        '<path d="M9.5 2H4.5A1.5 1.5 0 0 0 3 3.5v9A1.5 1.5 0 0 0 4.5 14h7a1.5 1.5 0 0 0 1.5-1.5V5.5L9.5 2z"/><path d="M5.5 7.25h5M5.5 9.5h5M5.5 11.75h3"/>',
-      );
-    case 'google_sheets':
-      return wrapStrokeSvg(
-        className,
-        '<rect x="2.5" y="2.5" width="11" height="11" rx="1.75"/><path d="M2.5 6.25h11M2.5 9.75h11M6.75 6.25v7.25"/>',
-      );
-    case 'google_slides':
-      return wrapStrokeSvg(
-        className,
-        '<rect x="2.25" y="3" width="11.5" height="10" rx="1.75"/><rect x="4.75" y="5.5" width="6.5" height="5" rx="0.75"/>',
-      );
-    case 'google_drive':
-      return wrapStrokeSvg(
-        className,
-        '<path d="M5.75 2.75h4.5l3.5 6.25-2.25 3.75h-7L2.25 9z"/><path d="M5.75 2.75L10.25 12.75M2.25 9h11.5"/>',
-      );
-    case 'google_calendar':
-      return wrapStrokeSvg(
-        className,
-        '<rect x="2.25" y="3.25" width="11.5" height="10.25" rx="1.75"/><path d="M2.25 6.5h11.5M5.5 2v2.25M10.5 2v2.25M6.25 9.75h3.5"/>',
-      );
-    case 'gmail':
-      return wrapStrokeSvg(
-        className,
-        '<rect x="2" y="3.5" width="12" height="9" rx="1.5"/><path d="M2.5 4.25L8 8.5l5.5-4.25"/>',
-      );
-    case 'yuque':
-      return wrapStrokeSvg(
-        className,
-        '<path d="M4 12.5c1.5-5.5 4.5-8.5 8.75-9.25-.5 4.5-3.25 7.5-7.75 8.75"/><path d="M4.25 12.25l3.25-3.25"/>',
-      );
-    case 'dingtalk':
-      return wrapStrokeSvg(
-        className,
-        '<circle cx="8" cy="8" r="5.75"/><path d="M6.25 5.25l4.5 1.75-2.5 2h2l-3.25 3.25.75-2.5h-1.75z"/>',
-      );
-    case 'confluence':
-      return wrapStrokeSvg(
-        className,
-        '<path d="M3 10.75c2.25-1.5 4.5-1.5 7 0l2.5 1.5M13 5.25c-2.25 1.5-4.5 1.5-7 0L3.5 3.75"/>',
-      );
-    case 'github':
-      return wrapFillSvg(
-        className,
-        '<path fill-rule="evenodd" clip-rule="evenodd" d="M8 1.75a6.25 6.25 0 0 0-1.98 12.18c.31.06.43-.14.43-.3v-1.1c-1.74.38-2.1-.84-2.1-.84-.28-.72-.7-.91-.7-.91-.57-.39.04-.38.04-.38.63.04.96.65.96.65.56.96 1.47.68 1.83.52.06-.41.22-.68.4-.84-1.39-.16-2.85-.7-2.85-3.1 0-.68.24-1.24.65-1.68-.07-.16-.28-.8.06-1.66 0 0 .53-.17 1.72.64a6 6 0 0 1 3.14 0c1.19-.81 1.72-.64 1.72-.64.34.86.13 1.5.06 1.66.41.44.65 1 .65 1.68 0 2.41-1.46 2.94-2.86 3.1.23.2.43.58.43 1.17v1.73c0 .16.12.36.43.3A6.25 6.25 0 0 0 8 1.75Z"/>',
-      );
-    case 'gitlab':
-      return wrapStrokeSvg(className, '<path d="M8 13.5L2.5 9.25 4.25 3l1.75 4.5h4L11.75 3 13.5 9.25z"/>');
-    case 'linear':
-      return wrapStrokeSvg(
-        className,
-        '<circle cx="8" cy="8" r="5.75"/><path d="M3.4 9.6l3 3M2.8 7.2l6 6M4.7 4.7l6.6 6.6"/>',
-      );
-    case 'jira':
-      return wrapStrokeSvg(
-        className,
-        '<path d="M8 2.25L13.25 7.5 8 12.75 2.75 7.5z"/><path d="M5.5 7.5L8 10l2.5-2.5"/>',
-      );
-    case 'figma':
-      return wrapStrokeSvg(
-        className,
-        '<path d="M6.25 2.25h3.5a1.75 1.75 0 0 1 0 3.5h-3.5a1.75 1.75 0 0 1 0-3.5zM6.25 5.75H8v3.5H6.25a1.75 1.75 0 0 1 0-3.5zM6.25 9.25H8v1.75a1.75 1.75 0 1 1-1.75-1.75z"/><circle cx="9.75" cy="7.5" r="1.75"/>',
-      );
-    case 'vercel':
-      return wrapFillSvg(className, '<path d="M8 2.5L14 13H2L8 2.5z"/>');
-    case 'cloudflare':
-      return wrapStrokeSvg(
-        className,
-        '<path d="M4.25 11.75h7.75a2.25 2.25 0 0 0 .35-4.47A3.5 3.5 0 0 0 5.6 6.1a2.75 2.75 0 0 0-1.35 5.65z"/>',
-      );
-    case 'huggingface':
-      return wrapStrokeSvg(
-        className,
-        '<circle cx="8" cy="8" r="5.75"/><circle cx="6.1" cy="6.8" r="0.65" fill="currentColor" stroke="none"/><circle cx="9.9" cy="6.8" r="0.65" fill="currentColor" stroke="none"/><path d="M5.75 9.5c.6.9 1.35 1.35 2.25 1.35s1.65-.45 2.25-1.35"/>',
-      );
-    case 'sentry':
-      return wrapStrokeSvg(
-        className,
-        '<path d="M8 2.5L13.5 12h-2.4M8 2.5L5.25 7.25M3.5 10.25L2.5 12h5.25c0-2-1.15-3.8-2.9-4.7"/>',
-      );
-    case 'stackoverflow':
-      return wrapStrokeSvg(
-        className,
-        '<path d="M3.25 9.75v3.5h9.5v-3.5M5.25 11.25h5.5M5.5 8.75l5.35.9M6.25 6.3l5 1.95M7.5 4l4.2 3.25"/>',
-      );
-    case 'npm':
-      return wrapStrokeSvg(
-        className,
-        '<rect x="2" y="4.25" width="12" height="7.5" rx="1.25"/><path d="M5.25 11.75V7h2v4.75M9.5 7v2.75"/>',
-      );
-    case 'pypi':
-      return wrapStrokeSvg(
-        className,
-        '<path d="M8 2L13 4.75v6.5L8 14l-5-2.75v-6.5z"/><path d="M8 8l5-3.25M8 8L3 4.75M8 8v6"/>',
-      );
-    case 'slack':
-      return wrapStrokeSvg(className, '<path d="M6.25 2.75v10.5M9.75 2.75v10.5M2.75 6.25h10.5M2.75 9.75h10.5"/>');
-    case 'discord':
-      return wrapStrokeSvg(
-        className,
-        '<path d="M4.2 4.2c2.4-.9 5.2-.9 7.6 0 .8 2.1 1.2 4.4 1.1 6.7-1.1.8-2.2 1.2-3.4 1.4l-.6-1.1M11.8 4.2M4.2 4.2c-.8 2.1-1.2 4.4-1.1 6.7 1.1.8 2.2 1.2 3.4 1.4l.6-1.1"/><circle cx="6.1" cy="8.4" r="0.8" fill="currentColor" stroke="none"/><circle cx="9.9" cy="8.4" r="0.8" fill="currentColor" stroke="none"/>',
-      );
-    case 'x':
-      return wrapStrokeSvg(className, '<path d="M3 2.75L13 13.25M13 2.75L3 13.25"/>');
-    case 'youtube':
-      return wrapStrokeSvg(
-        className,
-        '<rect x="1.75" y="3.5" width="12.5" height="9" rx="2.5"/><path d="M6.75 6.25L10.5 8l-3.75 1.75z" fill="currentColor" stroke="none"/>',
-      );
-    case 'bilibili':
-      return wrapStrokeSvg(
-        className,
-        '<rect x="2.25" y="4.5" width="11.5" height="8.5" rx="2"/><path d="M5.5 2.5L7 4.5M10.5 2.5L9 4.5M6 8v1.5M10 8v1.5"/>',
-      );
-    case 'wechat_mp':
-      return wrapStrokeSvg(
-        className,
-        '<path d="M6.5 11.25c-2.5 0-4.25-1.6-4.25-3.65S4 3.95 6.5 3.95s4.25 1.6 4.25 3.65c0 .75-.25 1.45-.7 2.05l.6 1.7-1.75-.6c-.7.3-1.5.5-2.4.5z"/><circle cx="5.2" cy="7.2" r="0.65" fill="currentColor" stroke="none"/><circle cx="7.8" cy="7.2" r="0.65" fill="currentColor" stroke="none"/>',
-      );
-    case 'zhihu':
-      return wrapStrokeSvg(
-        className,
-        '<rect x="2.25" y="2.25" width="11.5" height="11.5" rx="2.5"/><path d="M5.25 5.5h5.5l-5.5 5h5.5"/>',
-      );
-    case 'xiaohongshu':
-      return wrapStrokeSvg(
-        className,
-        '<rect x="2.25" y="2.25" width="11.5" height="11.5" rx="2.5"/><path d="M5.25 6h5.5M5.25 8.5h5.5M5.25 11h3.5"/>',
-      );
-    case 'reddit':
-      return wrapStrokeSvg(
-        className,
-        '<circle cx="8" cy="9.25" r="4.25"/><path d="M8 5l.9-2.25 2.35.5"/><circle cx="12" cy="3.5" r="0.8"/><circle cx="6.5" cy="9" r="0.65" fill="currentColor" stroke="none"/><circle cx="9.5" cy="9" r="0.65" fill="currentColor" stroke="none"/>',
-      );
-    case 'arxiv':
-      return wrapStrokeSvg(className, '<path d="M4.25 12.75L11.75 3.25M4.25 3.25L11.75 12.75M6 3.25h4"/>');
-    case 'wikipedia':
-      return wrapStrokeSvg(className, '<path d="M2.25 4.25L5.25 12l2.75-6 2.75 6 3-7.75"/>');
-  }
+  const spec = WEB_BRAND_VECTORS[brand];
+  const allFilled = spec.primitives.every((p) => p.fill === true);
+  const body = spec.primitives.map((p) => serializeBrandPrimitive(p, allFilled)).join('');
+  return allFilled ? `<svg class="${className}" ${FILL_ATTRS}>${body}</svg>` : wrapStrokeSvg(className, body);
 }
 
 /** Pure 16×16 stroke SVG for any `@` mention kind (used in rich composer DOM nodes & Markdown mentions). */

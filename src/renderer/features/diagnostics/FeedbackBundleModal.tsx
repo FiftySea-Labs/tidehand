@@ -1,3 +1,4 @@
+import { formatCompactBytes } from '@tidehand/i18n';
 import { createEffect, createSignal, For, Show } from 'solid-js';
 import { getInjectedAppVersion, getInjectedGitCommit, UNKNOWN_GIT_COMMIT } from '../../../shared/build-info';
 import type {
@@ -14,9 +15,7 @@ import { CheckField, ErrorNotice, Loading } from '../../ui/live';
 import './diagnostics.css';
 
 function formatBytes(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+  return formatCompactBytes(bytes, { mbDecimals: 2 });
 }
 
 export function FeedbackBundleModal(props: {

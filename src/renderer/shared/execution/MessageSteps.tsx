@@ -1,3 +1,4 @@
+import { formatCompactDuration } from '@tidehand/i18n';
 import type { DesktopTranslate } from '@tidehand/i18n/desktop';
 import { createEffect, createMemo, createSignal, For, onCleanup, Show } from 'solid-js';
 import type { FlowStepKindShared } from '../../../shared/flow-graph';
@@ -28,14 +29,7 @@ export interface StepOutcomeRecord {
   error?: string;
 }
 
-function formatDuration(startedAt?: number, endedAt?: number): string {
-  if (!startedAt) return '';
-  const seconds = Math.max(1, Math.round(((endedAt ?? Date.now()) - startedAt) / 1000));
-  if (seconds < 60) return `${seconds}s`;
-  const mins = Math.floor(seconds / 60);
-  const rem = seconds % 60;
-  return `${mins}m ${rem}s`;
-}
+const formatDuration = (startedAt?: number, endedAt?: number): string => formatCompactDuration(startedAt, endedAt);
 
 function declaredStepDotClass(status?: string): string {
   if (status === 'succeeded') return 'is-confirmed';
