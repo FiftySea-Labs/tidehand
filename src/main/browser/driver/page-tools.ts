@@ -1,0 +1,462 @@
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import type { BrowserContext, Locator, Page } from 'playwright-core';
+import { HostError, type Data } from '../../../shared/host';
+import { id } from '../../domains/common';
+import {
+  describeBrowserActionError,
+  ensureBackgroundFocusEmulation,
+  normalizeBrowserKey,
+  waitTwoAnimationFrames,
+} from '../background-input';
+import { detectPageSignals, inspectNavigationUrl, type SecretTaintTracker } from '../safety';
+import type { BrowserActAction, BrowserRunContext, ResolvedBrowserProfile } from '../types';
+import {
+  probeElement,
+  probeVisibleSensitiveForms,
+  resolvePdfPaperSize,
+  rewriteRefsWithRevision,
+  sanitizeBrowserExportPdfName,
+} from './chromium-detect';
+import { ACTION_TIMEOUT_MS, MAX_SNAPSHOT_CHARS, NAV_TIMEOUT_MS, type ProfileRuntimeSession } from './session-types';
+
+export interface BrowserPageToolsDeps {
+  profileRoot: string;
+  focusEmulatedPages: WeakSet<object>;
+  taint: SecretTaintTracker;
+  effectiveAllowlist: (profile: ResolvedBrowserProfile) => string[];
+  trackPage: (sess: ProfileRuntimeSession, page: Page) => string;
+  resolvePage: (sess: ProfileRuntimeSession, requestedTabId?: string) => Promise<{ tabId: string; page: Page }>;
+  resolveLocator: (
+    sess: ProfileRuntimeSession,
+    page: Page,
+    input: Data,
+  ) => Promise<{ locator: Locator; displayTarget: string }>;
+  advanceSessionRevision: (sess: ProfileRuntimeSession) => number;
+}
+
+export async function executeBrowserSnapshot(
+  deps: BrowserPageToolsDeps,
+  sess: ProfileRuntimeSession,
+  input: Data,
+  ctx: BrowserRunContext,
+): Promise<Data> {
+  const { tabId, page } = await deps.resolvePage(sess, typeof input.tabId === 'string' ? input.tabId : undefined);
+  const rev = deps.advanceSessionRevision(sess);
+  const maxChars = typeof input.maxChars === 'number' ? Math.min(MAX_SNAPSHOT_CHARS, input.maxChars) : 16_000;
+
+  // Capture Playwright's native AI ARIA snapshot (crosses shadow DOM and iframes cleanly).
+  let aiTree = '';
+  try {
+    const maybePageAria = page as Page & {
+      ariaSnapshot?: (opts?: { mode?: string }) => Promise<string>;
+      _snapshotForAI?: () => Promise<{ full?: string } | string>;
+    };
+    if (typeof maybePageAria.ariaSnapshot === 'function') {
+      const rawAria = await maybePageAria.ariaSnapshot({ mode: 'ai' });
+      aiTree = rewriteRefsWithRevision(rawAria, rev);
+    } else if (typeof maybePageAria._snapshotForAI === 'function') {
+      const rawRes = await maybePageAria._snapshotForAI();
+      const rawAria = typeof rawRes === 'string' ? rawRes : (rawRes?.full ?? '');
+      aiTree = rewriteRefsWithRevision(rawAria, rev);
+    } else {
+      aiTree = await page.locator(':root').ariaSnapshot();
+    }
+  } catch {
+    try {
+      aiTree = await page.locator(':root').ariaSnapshot();
+    } catch {
+      aiTree = '';
+    }
+  }
+
+  // Collect bounded redacted text, password redaction check, and legacy selector list.
+  const domInfo = await page.evaluate((revNum: number) => {
+    const rawText = (document.body?.innerText || '').replace(/\s+/g, ' ').trim().slice(0, 10_000);
+    const pwdValues: string[] = [];
+    const nodes = Array.from(
+      document.querySelectorAll(
+        'a, button, input, textarea, select, [role="button"], [role="link"], [role="textbox"], [contenteditable="true"]',
+      ),
+    ).slice(0, 80);
+    const elements = nodes.map((el, idx) => {
+      const ref = `r${revNum}:e${idx + 1}`;
+      el.setAttribute('data-tidehand-ref', ref);
+      const tag = el.tagName.toLowerCase();
+      const role =
+        el.getAttribute('role') ||
+        (tag === 'a' ? 'link' : tag === 'button' ? 'button' : tag === 'select' ? 'combobox' : 'textbox');
+      const type = (el.getAttribute('type') || '').toLowerCase();
+      const ac = (el.getAttribute('autocomplete') || '').toLowerCase();
+      const isSecret = type === 'password' || ac.startsWith('cc-') || ac.includes('password');
+      const idAttr = el.getAttribute('id');
+      const nameAttr = el.getAttribute('name');
+      const selector = idAttr
+        ? `#${CSS.escape(idAttr)}`
+        : nameAttr
+          ? `${tag}[name=${JSON.stringify(nameAttr)}]`
+          : `[data-tidehand-ref="${ref}"]`;
+      const rawVal = 'value' in el ? String((el as HTMLInputElement).value || '') : undefined;
+      if (isSecret && rawVal && rawVal.length >= 2) pwdValues.push(rawVal);
+      return {
+        ref,
+        role,
+        tag,
+        type: type || undefined,
+        selector,
+        label: (el.textContent || el.getAttribute('aria-label') || el.getAttribute('placeholder') || '')
+          .trim()
+          .slice(0, 120),
+        value: isSecret ? '[REDACTED]' : rawVal?.slice(0, 120),
+      };
+    });
+    return {
+      url: location.href,
+      title: document.title,
+      text: rawText,
+      elements,
+      pwdValues,
+    };
+  }, rev);
+
+  // Guarantee password values never leak into ARIA tree text either.
+  let safeTree = aiTree;
+  for (const secretVal of domInfo.pwdValues) {
+    if (secretVal) safeTree = safeTree.split(secretVal).join('[REDACTED]');
+  }
+  const truncated = safeTree.length > maxChars;
+  if (truncated) safeTree = safeTree.slice(0, maxChars);
+
+  const visibleForms = await probeVisibleSensitiveForms(page);
+  const signals = detectPageSignals({
+    url: domInfo.url,
+    title: domInfo.title,
+    text: domInfo.text,
+    hasPasswordInput: visibleForms.hasVisiblePasswordInput,
+  });
+
+  return {
+    revision: rev,
+    tabId,
+    profileName: ctx.profile.name,
+    url: domInfo.url,
+    title: domInfo.title,
+    tree: safeTree,
+    truncated,
+    text: domInfo.text,
+    elements: domInfo.elements,
+    ...(Object.keys(signals).length > 0 ? { signals } : {}),
+  };
+}
+
+export async function executeBrowserInteraction(
+  deps: BrowserPageToolsDeps,
+  sess: ProfileRuntimeSession,
+  toolName: string,
+  input: Data,
+): Promise<Data> {
+  const action: BrowserActAction =
+    toolName === 'browser_click'
+      ? 'click'
+      : toolName === 'browser_type'
+        ? 'type'
+        : (String(input.action ?? '') as BrowserActAction);
+  const { tabId, page } = await deps.resolvePage(sess, typeof input.tabId === 'string' ? input.tabId : undefined);
+
+  if (action === 'scroll') {
+    await ensureBackgroundFocusEmulation(page, deps.focusEmulatedPages);
+    const dir = typeof input.direction === 'string' ? input.direction : 'down';
+    const amount = typeof input.amount === 'number' ? input.amount : 700;
+    await page.evaluate(
+      ({ d, amt }) => {
+        if (d === 'top') window.scrollTo(0, 0);
+        else if (d === 'bottom') window.scrollTo(0, document.body.scrollHeight);
+        else window.scrollBy(0, d === 'up' ? -amt : amt);
+      },
+      { d: dir, amt: amount },
+    );
+    const pos = await waitTwoAnimationFrames(page).catch(() => ({ scrollX: 0, scrollY: 0 }));
+    return {
+      ok: true,
+      action,
+      tabId,
+      scrollX: pos.scrollX,
+      scrollY: pos.scrollY,
+      url: page.url(),
+      title: await page.title().catch(() => ''),
+    };
+  }
+
+  if (action === 'wait') {
+    if (typeof input.waitForText === 'string' && input.waitForText.trim()) {
+      await page
+        .getByText(input.waitForText.trim())
+        .first()
+        .waitFor({
+          state: 'visible',
+          timeout: typeof input.waitMs === 'number' ? input.waitMs : 5000,
+        });
+    } else {
+      await page.waitForTimeout(typeof input.waitMs === 'number' ? input.waitMs : 1000);
+    }
+    return { ok: true, action, tabId, url: page.url(), title: await page.title().catch(() => '') };
+  }
+
+  if (action === 'press' && !input.ref && !input.selector) {
+    await ensureBackgroundFocusEmulation(page, deps.focusEmulatedPages);
+    const key = normalizeBrowserKey(String(input.key ?? 'Enter'));
+    try {
+      await page.keyboard.press(key);
+    } catch (err) {
+      throw new HostError('BROWSER_ACTION_FAILED', { action, reason: describeBrowserActionError(action, err) });
+    }
+    await page.waitForTimeout(150);
+    return { ok: true, action, key, tabId, url: page.url(), title: await page.title().catch(() => '') };
+  }
+
+  const { locator, displayTarget } = await deps.resolveLocator(sess, page, input);
+  const probe = await probeElement(locator, page.url());
+  if (probe.type === 'password' || probe.autocomplete?.includes('password')) {
+    deps.taint.mark(tabId, page.url());
+  }
+
+  if (action !== 'hover') {
+    await ensureBackgroundFocusEmulation(page, deps.focusEmulatedPages);
+  }
+
+  try {
+    if (action === 'click') {
+      await locator.click({ timeout: ACTION_TIMEOUT_MS });
+    } else if (action === 'hover') {
+      await locator.hover({ timeout: ACTION_TIMEOUT_MS });
+    } else if (action === 'fill') {
+      await locator.fill(String(input.text ?? ''), { timeout: ACTION_TIMEOUT_MS });
+    } else if (action === 'type') {
+      const value = String(input.text ?? '');
+      // Use Playwright's trusted fill first for inputs/textareas/contenteditable, fallback to click + keyboard.type.
+      try {
+        await locator.fill(value, { timeout: ACTION_TIMEOUT_MS });
+      } catch {
+        await locator.click({ timeout: ACTION_TIMEOUT_MS });
+        await page.keyboard.type(value, { delay: 12 });
+      }
+    } else if (action === 'press') {
+      await locator.press(normalizeBrowserKey(String(input.key ?? 'Enter')), { timeout: ACTION_TIMEOUT_MS });
+    } else if (action === 'select') {
+      await locator.selectOption(String(input.value ?? ''), { timeout: ACTION_TIMEOUT_MS });
+    } else if (action === 'check') {
+      if (input.checked === false) await locator.uncheck({ timeout: ACTION_TIMEOUT_MS });
+      else await locator.check({ timeout: ACTION_TIMEOUT_MS });
+    } else {
+      throw new HostError('INVALID_TOOL_ARGUMENTS', {
+        field: 'action',
+        reason: `Unsupported browser action: ${action}`,
+      });
+    }
+  } catch (err) {
+    if (err instanceof HostError) throw err;
+    throw new HostError('BROWSER_ACTION_FAILED', {
+      action,
+      target: displayTarget,
+      reason: describeBrowserActionError(action, err),
+    });
+  }
+
+  await page.waitForTimeout(150);
+  const title = await page.title().catch(() => '');
+  return {
+    ok: true,
+    action,
+    target: displayTarget,
+    tabId,
+    url: page.url(),
+    title,
+  };
+}
+
+export async function executeBrowserRead(
+  deps: BrowserPageToolsDeps,
+  sess: ProfileRuntimeSession,
+  input: Data,
+): Promise<Data> {
+  const { tabId, page } = await deps.resolvePage(sess, typeof input.tabId === 'string' ? input.tabId : undefined);
+  const offset = typeof input.offset === 'number' ? input.offset : 0;
+  const maxChars = typeof input.maxChars === 'number' ? Math.min(32_000, input.maxChars) : 16_000;
+  const extracted = await page.evaluate(() => {
+    const root = document.querySelector('main, article, [role="main"]') ?? document.body;
+    const text = ((root as HTMLElement | null)?.innerText || root?.textContent || '').replace(/\n{3,}/g, '\n\n').trim();
+    return { url: location.href, title: document.title, text };
+  });
+  const totalChars = extracted.text.length;
+  const safeOffset = Math.min(offset, totalChars);
+  const end = Math.min(safeOffset + maxChars, totalChars);
+  const hasMore = end < totalChars;
+  return {
+    tabId,
+    url: extracted.url,
+    title: extracted.title,
+    content: extracted.text.slice(safeOffset, end),
+    offset: safeOffset,
+    endOffset: end,
+    totalChars,
+    hasMore,
+    ...(hasMore ? { nextOffset: end } : {}),
+  };
+}
+
+export async function executeBrowserScreenshot(
+  deps: BrowserPageToolsDeps,
+  sess: ProfileRuntimeSession,
+  input: Data,
+  ctx: BrowserRunContext,
+): Promise<Data> {
+  const { tabId, page } = await deps.resolvePage(sess, typeof input.tabId === 'string' ? input.tabId : undefined);
+  const fullPage = input.fullPage === true;
+  const png = await page.screenshot({ type: 'png', fullPage });
+  const title = await page.title().catch(() => '');
+  const url = page.url();
+
+  const outDir = join(deps.profileRoot, 'browser-screenshots');
+  mkdirSync(outDir, { recursive: true, mode: 0o700 });
+  const fileName = `browser-shot-${id().slice(0, 8)}.png`;
+  const filePath = join(outDir, fileName);
+  writeFileSync(filePath, png, { mode: 0o600 });
+
+  const staged = ctx.stageAttachment?.({ name: fileName, mimeType: 'image/png', bytes: png });
+  if (staged) ctx.recordDeliverableAttachment?.(staged);
+  return {
+    tabId,
+    url,
+    title,
+    bytes: png.byteLength,
+    path: filePath,
+    ...(staged ? { attachmentId: staged.id, attachmentName: staged.name, mimeType: staged.mimeType } : {}),
+  };
+}
+
+export async function executeBrowserTabs(
+  deps: BrowserPageToolsDeps,
+  sess: ProfileRuntimeSession,
+  input: Data,
+  ctx: BrowserRunContext,
+): Promise<Data> {
+  const action = String(input.action ?? 'list');
+  if (action === 'list') {
+    const tabs = await Promise.all(
+      [...sess.pagesById.entries()]
+        .filter(([, p]) => !p.isClosed())
+        .map(async ([tid, p]) => ({
+          tabId: tid,
+          url: p.url(),
+          title: await p.title().catch(() => ''),
+          active: tid === sess.activeTabId,
+        })),
+    );
+    return { profileName: ctx.profile.name, tabs };
+  }
+  if (action === 'new') {
+    const page = await sess.context.newPage();
+    const tid = deps.trackPage(sess, page);
+    sess.activeTabId = tid;
+    if (typeof input.url === 'string' && input.url.trim()) {
+      const check = inspectNavigationUrl(input.url, {
+        allowedDomains: deps.effectiveAllowlist(ctx.profile),
+        allowLocalhost: true,
+      });
+      await page.goto(check.url, { waitUntil: 'domcontentloaded', timeout: NAV_TIMEOUT_MS });
+    }
+    return { tabId: tid, url: page.url(), title: await page.title().catch(() => '') };
+  }
+  if (action === 'select') {
+    const tid = String(input.tabId ?? '');
+    const page = sess.pagesById.get(tid);
+    if (!page || page.isClosed()) throw new HostError('BROWSER_TAB_NOT_FOUND', { tabId: tid });
+    sess.activeTabId = tid;
+    await page.bringToFront().catch(() => {});
+    return { tabId: tid, url: page.url(), title: await page.title().catch(() => '') };
+  }
+  if (action === 'close') {
+    const { tabId, page } = await deps.resolvePage(sess, typeof input.tabId === 'string' ? input.tabId : undefined);
+    await page.close();
+    return { closed: true, tabId };
+  }
+  const { tabId, page } = await deps.resolvePage(sess, typeof input.tabId === 'string' ? input.tabId : undefined);
+  if (action === 'back') await page.goBack({ waitUntil: 'domcontentloaded' }).catch(() => null);
+  else if (action === 'forward') await page.goForward({ waitUntil: 'domcontentloaded' }).catch(() => null);
+  else if (action === 'reload') await page.reload({ waitUntil: 'domcontentloaded' });
+  else throw new HostError('INVALID_TOOL_ARGUMENTS', { field: 'action' });
+  sess.snapshotRevision++;
+  return {
+    action,
+    tabId,
+    url: page.url(),
+    title: await page.title().catch(() => ''),
+    revision: sess.snapshotRevision,
+  };
+}
+
+export async function executeBrowserExportPdf(
+  deps: BrowserPageToolsDeps,
+  sess: ProfileRuntimeSession,
+  input: Data,
+  ctx: BrowserRunContext,
+): Promise<Data> {
+  const { tabId, page } = await deps.resolvePage(sess, typeof input.tabId === 'string' ? input.tabId : undefined);
+  const landscape = input.landscape === true;
+  const printBackground = input.printBackground !== false;
+  const format = typeof input.format === 'string' ? input.format : 'A4';
+  const paper = resolvePdfPaperSize(format);
+
+  let pdfBytes: Buffer;
+  // Prefer CDP Page.printToPDF so PDF export works identically in Electron WebContentsView
+  // AND headed/headless Chromium contexts (Playwright's page.pdf only runs in headless Chromium).
+  let cdp: Awaited<ReturnType<BrowserContext['newCDPSession']>> | undefined;
+  try {
+    cdp = await sess.context.newCDPSession(page);
+    const printed = (await cdp.send('Page.printToPDF', {
+      landscape,
+      printBackground,
+      paperWidth: paper.w,
+      paperHeight: paper.h,
+      preferCSSPageSize: true,
+    })) as { data?: string };
+    if (!printed?.data) throw new Error('Empty PDF payload');
+    pdfBytes = Buffer.from(printed.data, 'base64');
+  } catch {
+    pdfBytes = await page.pdf({
+      format: format as 'A4' | 'Letter' | 'Legal',
+      landscape,
+      printBackground,
+    });
+  } finally {
+    await cdp?.detach().catch(() => {});
+  }
+
+  const title = await page.title().catch(() => '');
+  const url = page.url();
+  const rawFileName =
+    typeof input.fileName === 'string' && input.fileName.trim()
+      ? input.fileName.trim()
+      : typeof input.filename === 'string' && input.filename.trim()
+        ? input.filename.trim()
+        : '';
+  const cleanName = sanitizeBrowserExportPdfName(rawFileName, id().slice(0, 8));
+
+  const outDir = join(deps.profileRoot, 'browser-exports');
+  mkdirSync(outDir, { recursive: true, mode: 0o700 });
+  const filePath = join(outDir, `${id().slice(0, 8)}-${cleanName}`);
+  writeFileSync(filePath, pdfBytes, { mode: 0o600 });
+
+  const staged = ctx.stageAttachment?.({ name: cleanName, mimeType: 'application/pdf', bytes: pdfBytes });
+  if (staged) ctx.recordDeliverableAttachment?.(staged);
+
+  return {
+    tabId,
+    url,
+    title,
+    name: cleanName,
+    bytes: pdfBytes.byteLength,
+    path: filePath,
+    ...(staged ? { attachmentId: staged.id, attachmentName: staged.name, mimeType: staged.mimeType } : {}),
+  };
+}
