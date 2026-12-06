@@ -1,16 +1,12 @@
-import { existsSync, realpathSync, statSync } from 'node:fs';
-import { isAbsolute } from 'node:path';
-import { type EntityAvatarConfig, normalizeAvatarTone, normalizeEntityAvatarConfig } from '@tidehand/avatar-kit';
+import { existsSync } from 'node:fs';
+import { normalizeAvatarTone, type EntityAvatarConfig } from '@tidehand/avatar-kit';
 import { normalizeMobileClientContext } from '@tidehand/remote-protocol';
-import { normalizeBrowserProfileBinding, type BrowserProfileBinding } from '../../shared/browser';
+import { normalizeBrowserProfileBinding } from '../../shared/browser';
 import {
   HostError,
-  type AttachmentMeta,
-  type BotPermissionPolicy,
   type Data,
   type Handlers,
   type Item,
-  type ModelSelection,
   type PreparedRun,
   type PromptPart,
   type RewindCommitResult,
@@ -18,7 +14,6 @@ import {
   type Run,
   type Runs,
   type Store,
-  type UiBlock,
 } from '../../shared/host';
 import type { Attachments } from './attachments';
 import { ensureDefaultBotWorkspace, isDefaultBotWorkspace, rollbackCreatedBotWorkspace } from './bot-workspace';
@@ -31,8 +26,6 @@ import {
 } from './device-location-tool';
 import {
   canAccessBotMemory,
-  canAccessSession,
-  getBotGrantMode,
   isOwnerPolicy,
   OWNER_PRINCIPAL_ID,
   resolveRunPrincipalId,
@@ -79,14 +72,12 @@ import {
   renderMentionDisplayText,
   resolveConversationRuntimeState,
   type ConversationRuntimeSummary,
-  type StructuredContextRef,
 } from '@tidehand/composer-kit';
 import { evaluateRunCapabilities, type RunCapabilityProbes } from '../capabilities/evaluate-run';
 import { assembleBotSystemContext, formatCapabilityTurnDelta } from '../context/assemblers';
 import { toPromptMemories, type MemorySnapshot } from '../context/memory-helpers';
 import { appendSystemBlocks, promptBlock, renderSystemSegments } from '../context/segments';
 import { prependTurnContext, renderTurnContextBlock, type TurnContextSection } from '../context/turn-context';
-import { redactInlineSecrets } from '../policy/redact';
 import { BOT_SCHEDULE_RICH_OUTPUT_PROMPT } from './rich-output-prompt';
 import { formatWorkspaceRosterPrompt } from './object-calls';
 import type { ProactiveFeedbackUiBlock } from '@tidehand/remote-protocol';
@@ -101,253 +92,28 @@ import {
   renderFrozenMemoryBlock,
   touchMemorySnapshotDelta,
 } from './memory-prompt';
+import { createBotAutoCompactor } from './bots/auto-compaction';
+import { readBotSessionHistory, searchBotSessionHistory } from './bots/session-history';
+import {
+  formatRuntimeEnvironmentContext,
+  normalizeAutoCompactThreshold,
+  normalizeAvatarColor,
+  normalizeBotAvatar,
+  normalizePermissionPolicy,
+  normalizeStarterPrompts,
+  normalizeWorkspacePath,
+  redactSecretTokens,
+  sanitizeContextRefsInput,
+  type Bot,
+  type ConversationRequest,
+  type DelegationResultMeta,
+  type Message,
+  type ScheduleDigestRecord,
+  type Session,
+  type SessionSyncWatermark,
+} from './bots/types';
 
-const PERMISSION_POLICIES = new Set<BotPermissionPolicy>(['ask', 'workspace_auto', 'trusted']);
-
-export type Bot = Item & {
-  version: number;
-  name: string;
-  role: string;
-  summary?: string;
-  avatarColor?: string;
-  avatar?: EntityAvatarConfig;
-  workspacePath?: string;
-  permissionPolicy?: BotPermissionPolicy;
-  permissionPolicyExplicit?: boolean;
-  allowWebSearch?: boolean;
-  allowShell?: boolean;
-  notificationLevel?: 'all' | 'needs_me' | 'muted';
-  browserProfile?: BrowserProfileBinding;
-  autoCompactThreshold?: number;
-  starterPrompts?: string[];
-  dedicatedPrincipalId?: string;
-  groupId?: string;
-  archived: boolean;
-  selection?: ModelSelection;
-  createdAt: number;
-  updatedAt: number;
-  historyEpoch: number;
-};
-
-export type SessionSyncWatermark = {
-  memoryEpoch?: number;
-  memoryDate?: string;
-  compactionId?: string;
-  rosterFingerprint?: string;
-  profileVersion?: number;
-  lastDelegationSeq?: number;
-  capabilityFingerprint?: string;
-};
-
-export type ScheduleDigestRecord = Item & {
-  id: string;
-  botId: string;
-  scheduleId?: string;
-  title: string;
-  summary: string;
-  runId: string;
-  createdAt: number;
-  consumedAt?: number;
-};
-
-export type Session = Item & {
-  version: number;
-  botId: string;
-  title: string;
-  purpose: 'chat' | 'schedule' | 'call' | 'channel';
-  purposeRef?: string;
-  ownerPrincipalId?: string;
-  visibility?: 'private' | 'shared';
-  forkedFromSessionId?: string;
-  forkedFromMessageId?: string;
-  planMode?: boolean;
-  pinned?: boolean;
-  lastReadAt?: number;
-  readByPrincipal?: Record<string, number>;
-  lastAssistantMessageAt?: number;
-  syncWatermark?: SessionSyncWatermark;
-  archived: boolean;
-  createdAt: number;
-  updatedAt: number;
-  nextSeq: number;
-  completedSeq: number;
-};
-
-function sanitizeContextRefsInput(raw: unknown): StructuredContextRef[] {
-  if (!Array.isArray(raw)) return [];
-  const validKinds = new Set(['bot', 'file', 'dir', 'skill', 'flow', 'session']);
-  const out: StructuredContextRef[] = [];
-  for (const entry of raw.slice(0, 32)) {
-    if (!entry || typeof entry !== 'object') continue;
-    const rec = entry as Record<string, unknown>;
-    if (typeof rec.kind !== 'string' || !validKinds.has(rec.kind)) continue;
-    if (typeof rec.id !== 'string' || !rec.id.trim() || rec.id.length > 512) continue;
-    const label = typeof rec.label === 'string' && rec.label.trim() ? rec.label.trim().slice(0, 200) : rec.id.trim();
-    out.push({ kind: rec.kind as StructuredContextRef['kind'], id: rec.id.trim(), label });
-  }
-  return out;
-}
-
-export type DelegationResultMeta = {
-  taskId: string;
-  childRunId: string;
-  targetBotId: string;
-  targetBotName: string;
-  status: string;
-  requestSummary: string;
-  resultExcerpt?: string;
-  durationMs?: number;
-  error?: string;
-};
-
-export type Message = Item & {
-  botId: string;
-  sessionId: string;
-  seq: number;
-  role: 'user' | 'assistant' | 'system';
-  text: string;
-  runId?: string;
-  createdAt: number;
-  completedSeq?: number;
-  userMessageId?: string;
-  steered?: boolean;
-  attachments?: AttachmentMeta[];
-  replyToMessageId?: string;
-  replyPreview?: string;
-  uiBlocks?: UiBlock[];
-  kind?: 'compaction' | 'delegation_result' | 'handoff';
-  compaction?: { beforeTokens: number; afterTokens: number; coveredUntilSeq: number; auto?: boolean };
-  delegation?: DelegationResultMeta;
-};
-
-type ConversationRequest = Item & { fingerprint: string; sessionId: string; messageId: string; runId: string };
-function normalizeWorkspacePath(value: unknown): string | undefined {
-  if (value === undefined || value === null || value === '') return undefined;
-  const raw = text(value, 'workspacePath', 4096);
-  if (!isAbsolute(raw)) throw new HostError('INVALID_FIELD', { field: 'workspacePath' });
-  try {
-    const resolved = realpathSync(raw);
-    if (!statSync(resolved).isDirectory()) throw new HostError('INVALID_DIRECTORY');
-    return resolved;
-  } catch (error) {
-    if (error instanceof HostError) throw error;
-    throw new HostError('INVALID_DIRECTORY');
-  }
-}
-
-function normalizePermissionPolicy(value: unknown): BotPermissionPolicy {
-  if (value === undefined || value === null || value === '') return 'workspace_auto';
-  if (typeof value === 'string' && PERMISSION_POLICIES.has(value as BotPermissionPolicy)) {
-    return value as BotPermissionPolicy;
-  }
-  throw new HostError('INVALID_FIELD', { field: 'permissionPolicy' });
-}
-
-function normalizeAvatarColor(value: unknown): string | undefined {
-  if (value === undefined || value === null || value === '') return undefined;
-  const normalized = normalizeAvatarTone(value);
-  if (normalized) return normalized;
-  throw new HostError('INVALID_FIELD', { field: 'avatarColor' });
-}
-
-function normalizeBotAvatar(value: unknown): EntityAvatarConfig | undefined {
-  if (value === undefined || value === null) return undefined;
-  try {
-    return normalizeEntityAvatarConfig(value, 'bot');
-  } catch {
-    throw new HostError('INVALID_FIELD', { field: 'avatar' });
-  }
-}
-
-function normalizeAutoCompactThreshold(value: unknown): number | undefined {
-  if (value === undefined || value === null || value === '') return undefined;
-  if (typeof value === 'number' && Number.isFinite(value) && value >= 0.6 && value <= 0.9) {
-    return Math.round(value * 100) / 100;
-  }
-  throw new HostError('INVALID_FIELD', { field: 'autoCompactThreshold' });
-}
-
-function normalizeStarterPrompts(value: unknown): string[] | undefined {
-  if (value === undefined || value === null) return undefined;
-  if (!Array.isArray(value)) throw new HostError('INVALID_FIELD', { field: 'starterPrompts' });
-  const cleaned: string[] = [];
-  const seen = new Set<string>();
-  for (const raw of value) {
-    if (typeof raw !== 'string') throw new HostError('INVALID_FIELD', { field: 'starterPrompts' });
-    const trimmed = raw.trim();
-    if (!trimmed) continue;
-    if (trimmed.length > 120) throw new HostError('INVALID_FIELD', { field: 'starterPrompts' });
-    if (seen.has(trimmed)) continue;
-    seen.add(trimmed);
-    cleaned.push(trimmed);
-    if (cleaned.length >= 4) break;
-  }
-  return cleaned.length ? cleaned : undefined;
-}
-
-function parseHistoryAfterBound(raw?: string): number | undefined {
-  if (!raw) return undefined;
-  const trimmed = raw.trim();
-  const rel = /^(\d{1,4})([mhdw])$/i.exec(trimmed);
-  if (rel) {
-    const amount = Number.parseInt(rel[1]!, 10);
-    const unit = rel[2]!.toLowerCase();
-    const mult = unit === 'm' ? 60_000 : unit === 'h' ? 3_600_000 : unit === 'd' ? 86_400_000 : 604_800_000;
-    return Date.now() - amount * mult;
-  }
-  const parsed = Date.parse(trimmed);
-  return Number.isFinite(parsed) ? parsed : undefined;
-}
-
-function redactSecretTokens(raw: string): string {
-  return redactInlineSecrets(raw, '[REDACTED]');
-}
-
-/**
- * Formats cache-friendly runtime environment metadata (local date, weekday, IANA timezone, OS)
- * plus optional external IM channel framing for interactive BOT turns.
- */
-function formatRuntimeEnvironmentContext(run: Run, nowMs = Date.now(), frozenDateOverride?: string): string[] {
-  const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
-  const dateObj = frozenDateOverride ? new Date(`${frozenDateOverride}T12:00:00Z`) : new Date(nowMs);
-  let dateLabel = frozenDateOverride ?? dateObj.toISOString().slice(0, 10);
-  let weekday = '';
-  try {
-    if (!frozenDateOverride) {
-      const parts = new Intl.DateTimeFormat('en-CA', {
-        timeZone: tz,
-        year: 'numeric',
-        month: '2-digit',
-        day: '2-digit',
-      }).formatToParts(dateObj);
-      const part = (kind: string) => parts.find((p) => p.type === kind)?.value ?? '';
-      const built = `${part('year')}-${part('month')}-${part('day')}`;
-      if (/^\d{4}-\d{2}-\d{2}$/.test(built)) dateLabel = built;
-    }
-    weekday = new Intl.DateTimeFormat('en-US', { timeZone: tz, weekday: 'long' }).format(dateObj);
-  } catch {
-    // Fall back to UTC ISO date when Intl timezone formatting is unavailable.
-  }
-  const osLabel = process.platform === 'darwin' ? 'macOS' : process.platform === 'win32' ? 'Windows' : 'Linux';
-  const lines = [
-    `Runtime context: Local date ${dateLabel}${weekday ? ` (${weekday})` : ''}, timezone ${tz}, OS ${osLabel}.`,
-  ];
-  if (run.request.origin?.kind === 'channel') {
-    const provider =
-      (typeof run.request.origin.platform === 'string' && run.request.origin.platform.trim()
-        ? run.request.origin.platform.trim()
-        : undefined) ??
-      (typeof run.request.origin.provider === 'string' && run.request.origin.provider.trim()
-        ? run.request.origin.provider.trim()
-        : undefined) ??
-      'external IM';
-    const chatType = run.request.origin.chatType === 'group' ? 'group' : 'direct';
-    lines.push(
-      `Channel context: External IM channel (${provider}, ${chatType} chat). Keep replies concise and readable on mobile chat clients.`,
-    );
-  }
-  return lines;
-}
+export type { Bot, DelegationResultMeta, Message, ScheduleDigestRecord, Session, SessionSyncWatermark };
 
 export function createBots(
   store: Store,
@@ -376,8 +142,6 @@ export function createBots(
     getCapabilityProbes?: () => RunCapabilityProbes | undefined;
   },
 ) {
-  const autoCompactFailures = new Map<string, number>();
-  const inFlightCompactions = new Map<string, Promise<void>>();
   const SCHEDULE_DIGESTS_TABLE = 'schedule_digests';
   const SCHEDULE_DIGEST_MAX_ENTRY_CHARS = 1_500;
   const SCHEDULE_DIGEST_MAX_UNREAD_BYTES = 6_144;
@@ -1632,12 +1396,7 @@ export function createBots(
       const botId = text(input.botId, 'botId', 200);
       const sessionId = text(input.sessionId, 'sessionId', 200);
       const instructions = optionalText(input.instructions, 'instructions', 500);
-      const existingCompact = inFlightCompactions.get(sessionId);
-      if (existingCompact) {
-        await existingCompact.catch(() => {});
-      }
-
-      const work = (async () => {
+      return autoCompactor.trackManualCompaction(sessionId, async () => {
         const botSnapshot = active(botId);
         getSession(botId, sessionId, true);
         ensureNoActiveRunForSession(sessionId);
@@ -1717,23 +1476,10 @@ export function createBots(
             },
           });
           store.put<Bot>('bots', { ...bot, historyEpoch: bot.historyEpoch + 1, updatedAt: Date.now() });
-          autoCompactFailures.delete(sessionId);
+          autoCompactor.resetSessionFailures(sessionId);
           return compaction;
         });
-      })();
-
-      const settledMarker = work.then(
-        () => {},
-        () => {},
-      );
-      inFlightCompactions.set(sessionId, settledMarker);
-      try {
-        return await work;
-      } finally {
-        if (inFlightCompactions.get(sessionId) === settledMarker) {
-          inFlightCompactions.delete(sessionId);
-        }
-      }
+      });
     },
     'conversations.fork': (input) =>
       store.transaction(() => {
@@ -2002,9 +1748,7 @@ export function createBots(
   async function prepare(run: Run): Promise<PreparedRun> {
     let bot = active(run.request.executor.id);
     const session = getSession(bot.id, text(run.request.target.sessionId, 'sessionId', 200), true);
-    const pendingCompact = inFlightCompactions.get(session.id);
-    if (pendingCompact) {
-      await pendingCompact.catch(() => {});
+    if (await autoCompactor.awaitInFlight(session.id)) {
       bot = active(run.request.executor.id);
     }
     const input = run.request.input ?? {};
@@ -2025,7 +1769,7 @@ export function createBots(
       const preMessages = sessionMessages(bot.id, session.id);
       const preOwn = preMessages.find((message) => message.id === input.messageId);
       const incomingTokens = estimateTokens(current);
-      await runAutoCompactAsync(bot.id, session.id, {
+      await autoCompactor.runAutoCompactAsync(bot.id, session.id, {
         incomingInputTokens: incomingTokens,
         excludeFromSeq: preOwn?.seq,
         selectionOverride: run.request.modelOverride,
@@ -2429,197 +2173,15 @@ export function createBots(
       throw new HostError('BOT_CONTEXT_CHANGED');
   }
 
-  function commitAutoCompaction(
-    botId: string,
-    sessionId: string,
-    uncompacted: Message[],
-    beforeTokens: number,
-    summaryOverride?: string,
-    keepRecent = 2,
-  ): void {
-    const bot = store.get<Bot>('bots', botId);
-    const session = store.get<Session>('bot_sessions', sessionId);
-    if (!bot || bot.archived || !session || session.botId !== botId || session.archived) return;
-    extras?.onPreCompaction?.(bot.id);
-    const compaction = persistCompaction(store, {
-      botId: bot.id,
-      sessionId: session.id,
-      messages: uncompacted,
-      beforeTokens,
-      keepRecent,
-      minReductionRatio: 0.15,
-      summaryOverride,
-    });
-    const freshSession = store.get<Session>('bot_sessions', session.id) ?? session;
-    writeMessage(freshSession, 'system', compaction.summary, {
-      kind: 'compaction',
-      compaction: {
-        beforeTokens: compaction.beforeTokens,
-        afterTokens: compaction.afterTokens,
-        coveredUntilSeq: compaction.coveredUntilSeq,
-        auto: true,
-      },
-    });
-    store.put<Bot>('bots', { ...bot, historyEpoch: bot.historyEpoch + 1, updatedAt: Date.now() });
-    autoCompactFailures.delete(session.id);
-  }
-
-  async function runAutoCompactAsync(
-    botId: string,
-    sessionId: string,
-    options?: {
-      completedRun?: Run;
-      incomingInputTokens?: number;
-      excludeFromSeq?: number;
-      selectionOverride?: ModelSelection;
-    },
-  ): Promise<void> {
-    const existing = inFlightCompactions.get(sessionId);
-    if (existing) {
-      await existing.catch(() => {});
-      return;
-    }
-    const failures = autoCompactFailures.get(sessionId) ?? 0;
-    if (failures >= 3) return;
-
-    const work = (async () => {
-      try {
-        const bot = store.get<Bot>('bots', botId);
-        const session = store.get<Session>('bot_sessions', sessionId);
-        if (!bot || bot.archived || !session || session.botId !== botId || session.archived) return;
-        const allMessages = sessionMessages(bot.id, session.id);
-        const messages =
-          typeof options?.excludeFromSeq === 'number'
-            ? allMessages.filter((m) => m.seq < options.excludeFromSeq!)
-            : allMessages;
-        const remembered = memory(bot.id);
-        const reported =
-          extractReportedContextTokens(
-            options?.completedRun?.usage ?? (options?.completedRun?.result?.usage as Data | undefined),
-          ) ?? latestSessionReportedTokens(bot.id, session.id);
-        const selectionUsed = options?.selectionOverride ?? bot.selection;
-        const breakdown = inspectSessionContext(store, {
-          botId: bot.id,
-          sessionId: session.id,
-          botName: bot.name,
-          botRole: bot.role,
-          workspacePath: bot.workspacePath,
-          selection: selectionUsed,
-          memories: remembered.essentialItems ?? remembered.items,
-          messages,
-          lastReportedContextTokens: reported,
-        });
-        const threshold = bot.autoCompactThreshold ?? 0.8;
-        if (breakdown.windowTokens <= 0) return;
-        const projectedTokens = breakdown.usedTokens + Math.max(0, options?.incomingInputTokens ?? 0);
-        if (projectedTokens / breakdown.windowTokens < threshold) return;
-        if (breakdown.messageCount < 6) return;
-
-        const latest = latestCompaction(store, bot.id, session.id);
-        const uncompacted = latest ? messages.filter((m) => m.seq > latest.coveredUntilSeq) : messages;
-        const eligible = selectEligibleCompactionMessages(uncompacted, 2);
-        if (eligible.length < 2) return;
-        const beforeHistoryEpoch = bot.historyEpoch;
-        const beforeCompactionId = latest?.id;
-        const targetMaxSeq = eligible[eligible.length - 1]!.seq;
-        const eligibleIds = eligible.map((m) => m.id);
-
-        let summaryOverride: string | undefined;
-        const summarizer = extras?.getCompactionSummarizer?.();
-        if (summarizer) {
-          try {
-            summaryOverride = await summarizer({
-              botId: bot.id,
-              botName: bot.name,
-              selection: selectionUsed,
-              messages: eligible,
-            });
-          } catch {
-            summaryOverride = undefined;
-          }
-        }
-        store.transaction(() => {
-          const freshBot = store.get<Bot>('bots', bot.id);
-          const freshSession = store.get<Session>('bot_sessions', session.id);
-          if (
-            !freshBot ||
-            freshBot.archived ||
-            !freshSession ||
-            freshSession.botId !== bot.id ||
-            freshSession.archived
-          ) {
-            return;
-          }
-          const latestNow = latestCompaction(store, bot.id, session.id);
-          const liveMessages = sessionMessages(bot.id, session.id);
-          const liveIds = new Set(liveMessages.map((m) => m.id));
-          // Discard stale compaction if rewind, delete, or another compaction changed session history while summarizing.
-          if (
-            freshBot.historyEpoch !== beforeHistoryEpoch ||
-            latestNow?.id !== beforeCompactionId ||
-            eligibleIds.some((idVal) => !liveIds.has(idVal))
-          ) {
-            return;
-          }
-          const targetMessages = liveMessages.filter(
-            (m) => (!latestNow || m.seq > latestNow.coveredUntilSeq) && m.seq <= targetMaxSeq,
-          );
-          if (targetMessages.length < 2) return;
-          commitAutoCompaction(bot.id, session.id, targetMessages, breakdown.usedTokens, summaryOverride, 0);
-        });
-      } catch {
-        autoCompactFailures.set(sessionId, failures + 1);
-      }
-    })();
-
-    inFlightCompactions.set(sessionId, work);
-    try {
-      await work;
-    } finally {
-      if (inFlightCompactions.get(sessionId) === work) {
-        inFlightCompactions.delete(sessionId);
-      }
-    }
-  }
-
-  function maybeAutoCompact(bot: Bot, session: Session, completedRun?: Run) {
-    if (extras?.getCompactionSummarizer?.()) {
-      queueMicrotask(() => {
-        void runAutoCompactAsync(bot.id, session.id, { completedRun });
-      });
-      return;
-    }
-    const failures = autoCompactFailures.get(session.id) ?? 0;
-    if (failures >= 3) return;
-    try {
-      const messages = sessionMessages(bot.id, session.id);
-      const remembered = memory(bot.id);
-      const reported =
-        extractReportedContextTokens(completedRun?.usage ?? (completedRun?.result?.usage as Data | undefined)) ??
-        latestSessionReportedTokens(bot.id, session.id);
-      const breakdown = inspectSessionContext(store, {
-        botId: bot.id,
-        sessionId: session.id,
-        botName: bot.name,
-        botRole: bot.role,
-        workspacePath: bot.workspacePath,
-        selection: bot.selection,
-        memories: remembered.essentialItems ?? remembered.items,
-        messages,
-        lastReportedContextTokens: reported,
-      });
-      const threshold = bot.autoCompactThreshold ?? 0.8;
-      if (breakdown.windowTokens <= 0) return;
-      if (breakdown.usedTokens / breakdown.windowTokens < threshold) return;
-      if (breakdown.messageCount < 6) return;
-
-      const latest = latestCompaction(store, bot.id, session.id);
-      const uncompacted = latest ? messages.filter((m) => m.seq > latest.coveredUntilSeq) : messages;
-      commitAutoCompaction(bot.id, session.id, uncompacted, breakdown.usedTokens);
-    } catch {
-      autoCompactFailures.set(session.id, failures + 1);
-    }
-  }
+  const autoCompactor = createBotAutoCompactor({
+    store,
+    memory,
+    sessionMessages,
+    latestSessionReportedTokens,
+    writeMessage,
+    onPreCompaction: extras?.onPreCompaction,
+    getCompactionSummarizer: extras?.getCompactionSummarizer,
+  });
 
   function settle(run: Run, prepared: PreparedRun | undefined) {
     clearEphemeralRunClientContext(run.id);
@@ -2756,7 +2318,7 @@ export function createBots(
         }
         const bot = store.get<Bot>('bots', session.botId);
         if (bot && !bot.archived) {
-          maybeAutoCompact(bot, freshSession, run);
+          autoCompactor.maybeAutoCompact(bot, freshSession, run);
           extras?.onTurnSettled?.(bot.id, freshSession.id);
         }
       }
@@ -2784,10 +2346,8 @@ export function createBots(
     }
   }
 
-  /**
-   * Read-only FTS5 history search across a BOT's conversations, strictly enforcing botId isolation,
-   * excluding deleted messages and compaction markers, redacting tokens, and capping response bytes.
-   */
+  const historyDeps = { store, assertBotExists: get, sessionMessages };
+
   function searchSessionHistory(
     botId: string,
     query: string,
@@ -2799,67 +2359,9 @@ export function createBots(
       principalPolicy?: PrincipalAclPolicy;
     },
   ) {
-    get(botId);
-    const needle = query.trim().slice(0, 200);
-    if (!needle) return { matches: [], hasMore: false };
-    const cap = Math.max(1, Math.min(10, Math.trunc(options?.limit ?? 6)));
-    const afterMs = parseHistoryAfterBound(options?.after);
-    const principalPolicy = options?.principalPolicy;
-    const botMode = principalPolicy ? getBotGrantMode(principalPolicy, botId) : 'chat_shared';
-    const sessions = new Map(
-      store
-        .list<Session>('bot_sessions')
-        .filter((row) => row.botId === botId && !row.archived)
-        .filter((row) => !principalPolicy || canAccessSession(principalPolicy, botMode, row))
-        .map((row) => [row.id, row]),
-    );
-    const hits = lookupText<Message>(store, 'messages', botId, needle, 'text')
-      .filter((msg) => {
-        if (msg.botId !== botId || msg.kind === 'compaction' || msg.role === 'system') return false;
-        if (!sessions.has(msg.sessionId)) return false;
-        if (options?.sessionId && msg.sessionId !== options.sessionId) return false;
-        if (options?.excludeSessionId && msg.sessionId === options.excludeSessionId) return false;
-        if (afterMs !== undefined && msg.createdAt < afterMs) return false;
-        return true;
-      })
-      .sort((a, b) => b.createdAt - a.createdAt || b.seq - a.seq);
-
-    const results: Array<{
-      sessionId: string;
-      sessionTitle: string;
-      messageId: string;
-      role: 'user' | 'assistant';
-      createdAt: number;
-      excerpt: string;
-    }> = [];
-    let hasMore = hits.length > cap;
-    const lowerNeedle = needle.toLowerCase();
-    for (const msg of hits.slice(0, cap)) {
-      const clean = redactSecretTokens(msg.text);
-      const pos = clean.toLowerCase().indexOf(lowerNeedle);
-      const start = pos >= 0 ? Math.max(0, pos - 120) : 0;
-      const excerpt = clean.slice(start, start + 420);
-      const item = {
-        sessionId: msg.sessionId,
-        sessionTitle: sessions.get(msg.sessionId)?.title ?? 'Conversation',
-        messageId: msg.id,
-        role: msg.role as 'user' | 'assistant',
-        createdAt: msg.createdAt,
-        excerpt,
-      };
-      if (Buffer.byteLength(JSON.stringify({ matches: [...results, item], hasMore: true }), 'utf8') > 8_192) {
-        hasMore = true;
-        break;
-      }
-      results.push(item);
-    }
-    return { matches: results, hasMore };
+    return searchBotSessionHistory(historyDeps, botId, query, options);
   }
 
-  /**
-   * Read-only paginated reader for a specific conversation of this BOT.
-   * Enforces botId + SEC-02 principal isolation, redacts secrets, and caps payload at 16 KB.
-   */
   function readSessionHistory(
     botId: string,
     sessionId: string,
@@ -2870,64 +2372,7 @@ export function createBots(
       principalPolicy?: PrincipalAclPolicy;
     },
   ) {
-    get(botId);
-    const session = store.get<Session>('bot_sessions', sessionId);
-    if (!session || session.botId !== botId || session.archived) {
-      throw new HostError('SESSION_NOT_FOUND');
-    }
-    if (options?.principalPolicy) {
-      const botMode = getBotGrantMode(options.principalPolicy, botId);
-      if (!canAccessSession(options.principalPolicy, botMode, session)) {
-        throw new HostError('SESSION_NOT_FOUND');
-      }
-    }
-    const all = sessionMessages(botId, sessionId).filter(
-      (msg) => msg.kind !== 'compaction' && (msg.role === 'user' || msg.role === 'assistant'),
-    );
-    const limit = Math.max(1, Math.min(30, Math.trunc(options?.limit ?? 12)));
-    let start = Math.max(0, Math.trunc(options?.offset ?? Math.max(0, all.length - limit)));
-    if (options?.aroundMessageId) {
-      const idx = all.findIndex((msg) => msg.id === options.aroundMessageId);
-      if (idx >= 0) {
-        start = Math.max(0, idx - Math.floor(limit / 2));
-      }
-    }
-    const slice = all.slice(start, start + limit);
-    const messages: Array<{
-      id: string;
-      seq: number;
-      role: 'user' | 'assistant';
-      createdAt: number;
-      text: string;
-    }> = [];
-    let truncated = false;
-    for (const msg of slice) {
-      const clean = redactSecretTokens(msg.text).slice(0, 4_000);
-      const item = {
-        id: msg.id,
-        seq: msg.seq,
-        role: msg.role as 'user' | 'assistant',
-        createdAt: msg.createdAt,
-        text: clean,
-      };
-      if (
-        Buffer.byteLength(JSON.stringify({ messages: [...messages, item] }), 'utf8') > 16_384 &&
-        messages.length > 0
-      ) {
-        truncated = true;
-        break;
-      }
-      messages.push(item);
-    }
-    const hasMore = truncated || start + messages.length < all.length;
-    return {
-      sessionId: session.id,
-      sessionTitle: session.title,
-      total: all.length,
-      offset: start,
-      hasMore,
-      messages,
-    };
+    return readBotSessionHistory(historyDeps, botId, sessionId, options);
   }
 
   /**

@@ -4,94 +4,31 @@ import { createHostQuery, invoke, refreshHostViews } from '../../app/host';
 import { href } from '../../app/navigation';
 import { RemoteLockBox, useRemoteContext } from '../../app/remote-context';
 import { usePreferences } from '../../i18n/preferences';
-import { Action, ChoiceGroup, Field, Modal } from '../../ui/components';
+import { Action } from '../../ui/components';
 import { ErrorNotice, SwitchField } from '../../ui/live';
 import { SelectMenu } from '../../ui/SelectMenu';
 import { BrowserProfileModal, ConfirmActionModal } from './LocalCapabilityModals';
+import { CreateLocalTokenModal } from './local-capabilities/CreateLocalTokenModal';
+import { ImportBrowserCookiesModal } from './local-capabilities/ImportBrowserCookiesModal';
+import {
+  formatCompactTimestamp,
+  formatDetectedSourceLabel,
+  redactProxyUrlForTitle,
+  WEB_SEARCH_PROVIDERS,
+  type LocalApiHealthResult,
+  type LocalCapabilityScope,
+  type LocalSectionFilter,
+  type PendingConfirm,
+  type WebSearchTestResult,
+} from './local-capabilities/types';
 import type {
   BrowserProfileSummary,
   BrowserSettingsState,
   ComputerUseSettingsState,
-  LocalApiScope,
   LocalApiStatusState,
   WebSearchProviderOption,
   WebSearchSettingsState,
 } from './capability-types';
-
-type LocalSectionFilter = 'all' | 'search' | 'browser' | 'localApi' | 'computer';
-
-interface WebSearchTestResult {
-  ok: true;
-  provider: string;
-  resultCount: number;
-  latencyMs: number;
-  sampleTitle?: string;
-}
-
-interface LocalApiHealthResult {
-  ok: boolean;
-  running: boolean;
-  statusCode?: number;
-  latencyMs?: number;
-  baseUrl?: string;
-}
-
-interface PendingConfirm {
-  title: string;
-  body: string;
-  confirmLabel: string;
-  danger?: boolean;
-  onConfirm: () => Promise<void>;
-}
-
-const WEB_SEARCH_PROVIDERS = [
-  { value: 'auto' as WebSearchProviderOption, labelKey: 'desktop.settingsCapabilities.webSearch.auto' as const },
-  { value: 'tavily' as WebSearchProviderOption, labelKey: 'desktop.settingsCapabilities.webSearch.tavily' as const },
-  { value: 'brave' as WebSearchProviderOption, labelKey: 'desktop.settingsCapabilities.webSearch.brave' as const },
-  { value: 'exa' as WebSearchProviderOption, labelKey: 'desktop.settingsCapabilities.webSearch.exa' as const },
-  {
-    value: 'firecrawl' as WebSearchProviderOption,
-    labelKey: 'desktop.settingsCapabilities.webSearch.firecrawl' as const,
-  },
-  { value: 'searxng' as WebSearchProviderOption, labelKey: 'desktop.settingsCapabilities.webSearch.searxng' as const },
-] as const;
-
-const ALL_SCOPES = [
-  { value: 'bots:read' as LocalApiScope, labelKey: 'desktop.settingsCapabilities.scope.botsRead' as const },
-  { value: 'flows:read' as LocalApiScope, labelKey: 'desktop.settingsCapabilities.scope.flowsRead' as const },
-  { value: 'runs:write' as LocalApiScope, labelKey: 'desktop.settingsCapabilities.scope.runsWrite' as const },
-] as const;
-
-function formatDetectedSourceLabel(source: string): string {
-  if (source === 'deepseek') return 'DeepSeek';
-  if (source === 'exa_keyless') return 'Exa Keyless';
-  if (source === 'codex') return 'Codex';
-  return source;
-}
-
-function redactProxyUrlForTitle(raw?: string): string {
-  if (!raw) return '';
-  try {
-    const parsed = new URL(raw);
-    return `${parsed.protocol}//${parsed.host}`;
-  } catch {
-    return raw.replace(/\/\/[^/@]+@/u, '//***@');
-  }
-}
-
-function formatCompactTimestamp(ts: number | undefined, locale?: string): string {
-  if (!ts) return '';
-  try {
-    return new Intl.DateTimeFormat(locale || undefined, {
-      month: 'short',
-      day: 'numeric',
-      hour: '2-digit',
-      minute: '2-digit',
-    }).format(new Date(ts));
-  } catch {
-    return new Date(ts).toISOString().slice(0, 16);
-  }
-}
 
 /**
  * Local Mac capabilities panel rendered under Settings -> Apps -> Local:
@@ -128,16 +65,25 @@ export function LocalCapabilitiesSettings() {
   const [confirmModal, setConfirmModal] = createSignal<PendingConfirm>();
   const [copiedId, setCopiedId] = createSignal('');
 
-  async function runBusy(key: string, fn: () => Promise<unknown>) {
+  function refreshScope(scope: LocalCapabilityScope, broadcastHostViews = false) {
+    if (scope === 'search') webSearch.refresh();
+    else if (scope === 'browser') browser.refresh();
+    else if (scope === 'localApi') localApi.refresh();
+    else if (scope === 'computer') computer.refresh();
+    if (broadcastHostViews) refreshHostViews();
+  }
+
+  async function runBusy(
+    scope: LocalCapabilityScope,
+    key: string,
+    fn: () => Promise<unknown>,
+    options?: { broadcastHostViews?: boolean },
+  ) {
     setError(undefined);
     setBusyKey(key);
     try {
       await fn();
-      refreshHostViews();
-      webSearch.refresh();
-      browser.refresh();
-      localApi.refresh();
-      computer.refresh();
+      refreshScope(scope, options?.broadcastHostViews === true);
     } catch (err) {
       setError(err);
     } finally {
@@ -146,15 +92,11 @@ export function LocalCapabilitiesSettings() {
   }
 
   /** Variant for confirmation modals that propagates errors so the modal stays open and displays them inline. */
-  async function runConfirmedAction(key: string, fn: () => Promise<unknown>) {
+  async function runConfirmedAction(scope: LocalCapabilityScope, key: string, fn: () => Promise<unknown>) {
     setBusyKey(key);
     try {
       await fn();
-      refreshHostViews();
-      webSearch.refresh();
-      browser.refresh();
-      localApi.refresh();
-      computer.refresh();
+      refreshScope(scope);
     } finally {
       setBusyKey('');
     }
@@ -321,7 +263,9 @@ export function LocalCapabilitiesSettings() {
                     const provider = next as WebSearchProviderOption;
                     setSearchTestResult(undefined);
                     setSearchTestError(undefined);
-                    void runBusy('web-search', () => invoke('webSearch.saveSettings', { provider }));
+                    void runBusy('search', 'web-search', () => invoke('webSearch.saveSettings', { provider }), {
+                      broadcastHostViews: true,
+                    });
                   }}
                 />
                 <Action disabled={busyKey() === 'web-search-test'} onClick={() => void runWebSearchTest()}>
@@ -377,7 +321,7 @@ export function LocalCapabilitiesSettings() {
                   <Action
                     disabled={busyKey() === 'web-search-url'}
                     onClick={() =>
-                      void runBusy('web-search-url', async () => {
+                      void runBusy('search', 'web-search-url', async () => {
                         const baseUrl = (searchUrlDraft() ?? webSearch.data()?.baseUrl ?? '').trim();
                         await invoke('webSearch.saveSettings', { provider: 'searxng', baseUrl });
                         setSearchUrlDraft(undefined);
@@ -408,7 +352,7 @@ export function LocalCapabilitiesSettings() {
                   <Action
                     disabled={busyKey() === 'web-search-key' || !searchKeyDraft().trim()}
                     onClick={() =>
-                      void runBusy('web-search-key', async () => {
+                      void runBusy('search', 'web-search-key', async () => {
                         await invoke('webSearch.saveSettings', {
                           provider: currentSearchProvider(),
                           apiKey: searchKeyDraft().trim(),
@@ -423,7 +367,9 @@ export function LocalCapabilitiesSettings() {
                     <Action
                       disabled={busyKey() === 'web-search-clear'}
                       onClick={() =>
-                        void runBusy('web-search-clear', () => invoke('webSearch.saveSettings', { clearApiKey: true }))
+                        void runBusy('search', 'web-search-clear', () =>
+                          invoke('webSearch.saveSettings', { clearApiKey: true }),
+                        )
                       }
                     >
                       {t('desktop.flows.clear')}
@@ -452,7 +398,9 @@ export function LocalCapabilitiesSettings() {
               <Action
                 disabled={busyKey() === 'browser-resume-all'}
                 onClick={() =>
-                  void runBusy('browser-resume-all', () => invoke('browser.setHumanTakeover', { active: false }))
+                  void runBusy('browser', 'browser-resume-all', () =>
+                    invoke('browser.setHumanTakeover', { active: false }),
+                  )
                 }
               >
                 {t('desktop.settingsCapabilities.resumeAutomation')}
@@ -476,7 +424,9 @@ export function LocalCapabilitiesSettings() {
                 checked={browser.data()?.enabled !== false}
                 disabled={busyKey() === 'browser'}
                 onChange={(checked) =>
-                  void runBusy('browser', () => invoke('browser.saveSettings', { enabled: checked }))
+                  void runBusy('browser', 'browser', () => invoke('browser.saveSettings', { enabled: checked }), {
+                    broadcastHostViews: true,
+                  })
                 }
               />
             </div>
@@ -528,7 +478,9 @@ export function LocalCapabilitiesSettings() {
                             <Action
                               disabled={busyKey() === `open:${key()}`}
                               onClick={() =>
-                                void runBusy(`open:${key()}`, () => invoke('browser.openWindow', { profileKey: key() }))
+                                void runBusy('browser', `open:${key()}`, () =>
+                                  invoke('browser.openWindow', { profileKey: key() }),
+                                )
                               }
                             >
                               {t('desktop.settingsCapabilities.openWindow')}
@@ -537,7 +489,7 @@ export function LocalCapabilitiesSettings() {
                             <Action
                               disabled={busyKey() === `takeover:${key()}`}
                               onClick={() =>
-                                void runBusy(`takeover:${key()}`, () =>
+                                void runBusy('browser', `takeover:${key()}`, () =>
                                   invoke('browser.setHumanTakeover', {
                                     profileKey: key(),
                                     active: !profile.humanTakeover,
@@ -568,7 +520,7 @@ export function LocalCapabilitiesSettings() {
                                   confirmLabel: t('desktop.settingsCapabilities.clearData'),
                                   danger: true,
                                   onConfirm: () =>
-                                    runConfirmedAction(`clear:${key()}`, () =>
+                                    runConfirmedAction('browser', `clear:${key()}`, () =>
                                       invoke('browser.profiles.clearData', { profileKey: key() }),
                                     ),
                                 })
@@ -586,7 +538,7 @@ export function LocalCapabilitiesSettings() {
                                     confirmLabel: t('common.action.delete'),
                                     danger: true,
                                     onConfirm: () =>
-                                      runConfirmedAction(`delete:${profile.id}`, () =>
+                                      runConfirmedAction('browser', `delete:${profile.id}`, () =>
                                         invoke('browser.profiles.delete', { id: profile.id }),
                                       ),
                                   })
@@ -610,7 +562,9 @@ export function LocalCapabilitiesSettings() {
                   checked={Boolean(browser.data()?.allowLocalhost)}
                   disabled={busyKey() === 'browser-localhost'}
                   onChange={(checked) =>
-                    void runBusy('browser-localhost', () => invoke('browser.saveSettings', { allowLocalhost: checked }))
+                    void runBusy('browser', 'browser-localhost', () =>
+                      invoke('browser.saveSettings', { allowLocalhost: checked }),
+                    )
                   }
                 />
               </div>
@@ -622,7 +576,9 @@ export function LocalCapabilitiesSettings() {
                   checked={Boolean(browser.data()?.humanTakeover)}
                   disabled={busyKey() === 'browser-takeover'}
                   onChange={(checked) =>
-                    void runBusy('browser-takeover', () => invoke('browser.setHumanTakeover', { active: checked }))
+                    void runBusy('browser', 'browser-takeover', () =>
+                      invoke('browser.setHumanTakeover', { active: checked }),
+                    )
                   }
                 />
               </div>
@@ -641,7 +597,7 @@ export function LocalCapabilitiesSettings() {
                   <Action
                     disabled={busyKey() === 'browser-domains'}
                     onClick={() =>
-                      void runBusy('browser-domains', async () => {
+                      void runBusy('browser', 'browser-domains', async () => {
                         const raw = domainsDraft() ?? (browser.data()?.allowedDomains ?? []).join(', ');
                         const allowedDomains = raw
                           .split(',')
@@ -686,7 +642,9 @@ export function LocalCapabilitiesSettings() {
                 disabled={busyKey() === 'local-api'}
                 onChange={(checked) => {
                   setHealthResult(undefined);
-                  void runBusy('local-api', () => invoke('localApi.setEnabled', { enabled: checked }));
+                  void runBusy('localApi', 'local-api', () => invoke('localApi.setEnabled', { enabled: checked }), {
+                    broadcastHostViews: true,
+                  });
                 }}
               />
             </div>
@@ -747,7 +705,7 @@ export function LocalCapabilitiesSettings() {
                               <Action
                                 disabled={busyKey() === `req:${req.requestId}`}
                                 onClick={() =>
-                                  void runBusy(`req:${req.requestId}`, () =>
+                                  void runBusy('localApi', `req:${req.requestId}`, () =>
                                     invoke('localApi.decideRequest', { requestId: req.requestId, decision: 'deny' }),
                                   )
                                 }
@@ -758,7 +716,7 @@ export function LocalCapabilitiesSettings() {
                                 primary
                                 disabled={busyKey() === `req:${req.requestId}`}
                                 onClick={() =>
-                                  void runBusy(`req:${req.requestId}`, () =>
+                                  void runBusy('localApi', `req:${req.requestId}`, () =>
                                     invoke('localApi.decideRequest', { requestId: req.requestId, decision: 'allow' }),
                                   )
                                 }
@@ -788,7 +746,8 @@ export function LocalCapabilitiesSettings() {
                           }),
                           confirmLabel: t('desktop.settingsCapabilities.revokeAll'),
                           danger: true,
-                          onConfirm: () => runConfirmedAction('revoke-all', () => invoke('localApi.revokeAll')),
+                          onConfirm: () =>
+                            runConfirmedAction('localApi', 'revoke-all', () => invoke('localApi.revokeAll')),
                         })
                       }
                     >
@@ -825,7 +784,7 @@ export function LocalCapabilitiesSettings() {
                                   confirmLabel: t('desktop.settingsCapabilities.revoke'),
                                   danger: true,
                                   onConfirm: () =>
-                                    runConfirmedAction(`revoke:${client.id}`, () =>
+                                    runConfirmedAction('localApi', `revoke:${client.id}`, () =>
                                       invoke('localApi.revokeClient', {
                                         clientId: client.id,
                                         expectedVersion: client.version,
@@ -870,7 +829,9 @@ export function LocalCapabilitiesSettings() {
                 checked={Boolean(computer.data()?.enabled)}
                 disabled={busyKey() === 'computer' || driver()?.status === 'downloading'}
                 onChange={(checked) =>
-                  void runBusy('computer', () => invoke('computer.saveSettings', { enabled: checked }))
+                  void runBusy('computer', 'computer', () => invoke('computer.saveSettings', { enabled: checked }), {
+                    broadcastHostViews: true,
+                  })
                 }
               />
             </div>
@@ -910,7 +871,7 @@ export function LocalCapabilitiesSettings() {
                 <Show when={driver()?.status === 'downloading'}>
                   <Action
                     disabled={busyKey() === 'computer-cancel'}
-                    onClick={() => void runBusy('computer-cancel', () => invoke('computer.cancelInstall'))}
+                    onClick={() => void runBusy('computer', 'computer-cancel', () => invoke('computer.cancelInstall'))}
                   >
                     {t('desktop.settingsCapabilities.cancelDownload')}
                   </Action>
@@ -933,7 +894,7 @@ export function LocalCapabilitiesSettings() {
                     <Show when={computer.data()?.enabled && driver()?.status !== 'downloading'}>
                       <Action
                         disabled={busyKey() === 'computer-refresh'}
-                        onClick={() => void runBusy('computer-refresh', () => invoke('computer.refresh'))}
+                        onClick={() => void runBusy('computer', 'computer-refresh', () => invoke('computer.refresh'))}
                       >
                         {t('desktop.settingsCapabilities.refresh')}
                       </Action>
@@ -943,7 +904,7 @@ export function LocalCapabilitiesSettings() {
                   <Action
                     primary
                     disabled={busyKey() === 'computer-install' || driver()?.status === 'downloading'}
-                    onClick={() => void runBusy('computer-install', () => invoke('computer.installDriver'))}
+                    onClick={() => void runBusy('computer', 'computer-install', () => invoke('computer.installDriver'))}
                   >
                     {driver()?.status === 'downloading'
                       ? t('desktop.settingsCapabilities.installing')
@@ -1055,288 +1016,5 @@ export function LocalCapabilitiesSettings() {
         )}
       </Show>
     </RemoteLockBox>
-  );
-}
-
-type HostCookieSourceOption = {
-  id: string;
-  browser: string;
-  profileName: string;
-};
-
-type CookieImportResponse = {
-  ok: true;
-  site: string;
-  source: string;
-  imported: number;
-  skipped: number;
-  refused: number;
-};
-
-function ImportBrowserCookiesModal(props: {
-  profileKey: string;
-  profileName: string;
-  onImported: () => void;
-  onClose: () => void;
-}) {
-  const { t } = usePreferences();
-  const sourcesQuery = createHostQuery<{ sources: HostCookieSourceOption[] }>(
-    'browser.cookies.sources',
-    () => ({}),
-    true,
-  );
-  const [mode, setMode] = createSignal<'browser' | 'paste'>('browser');
-  const [site, setSite] = createSignal('');
-  const [sourceId, setSourceId] = createSignal('');
-  const [payload, setPayload] = createSignal('');
-  const [busy, setBusy] = createSignal(false);
-  const [error, setError] = createSignal<unknown>();
-  const [result, setResult] = createSignal<CookieImportResponse>();
-
-  const sources = () => sourcesQuery.data()?.sources ?? [];
-
-  createEffect(
-    () => ({ data: sourcesQuery.data(), loading: sourcesQuery.loading() }),
-    ({ data, loading }) => {
-      const list = data?.sources ?? [];
-      if (list.length > 0 && !sourceId()) {
-        setSourceId(list[0]!.id);
-      } else if (data !== undefined && !loading && list.length === 0 && mode() === 'browser') {
-        setMode('paste');
-      }
-    },
-  );
-
-  const canSubmit = () => {
-    if (busy() || !site().trim()) return false;
-    if (mode() === 'browser') return Boolean(sourceId());
-    return Boolean(payload().trim());
-  };
-
-  async function submit() {
-    setError(undefined);
-    setBusy(true);
-    try {
-      const res = await invoke<CookieImportResponse>('browser.cookies.import', {
-        profileKey: props.profileKey,
-        site: site().trim(),
-        ...(mode() === 'browser' ? { sourceId: sourceId() } : { payload: payload() }),
-      });
-      setResult(res);
-      setPayload('');
-      props.onImported();
-    } catch (err) {
-      setError(err);
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  return (
-    <Modal
-      title={t('desktop.settingsCapabilities.importCookies2', { profileName: props.profileName })}
-      onClose={props.onClose}
-    >
-      <div class="app-connect-body">
-        <ErrorNotice error={error()} />
-        <Show
-          when={result()}
-          fallback={
-            <>
-              <Field
-                label={t('desktop.settingsCapabilities.siteDomain')}
-                required
-                value={site()}
-                onInput={setSite}
-                placeholder="x.com"
-              />
-              <ChoiceGroup
-                label={t('desktop.settingsCapabilities.source')}
-                items={[
-                  { value: 'browser', label: t('desktop.settingsCapabilities.localBrowser') },
-                  { value: 'paste', label: t('desktop.settingsCapabilities.pasteJsonCookiesTxt') },
-                ]}
-                value={mode()}
-                onChange={setMode}
-              />
-              <Show
-                when={mode() === 'browser'}
-                fallback={
-                  <Field
-                    label={t('desktop.settingsCapabilities.cookiePayload')}
-                    required
-                    multiline
-                    value={payload()}
-                    onInput={setPayload}
-                    placeholder='[{"name":"auth_token","value":"...","domain":".x.com"}]'
-                  />
-                }
-              >
-                <div class="field">
-                  <span>{t('desktop.settingsCapabilities.browserProfile')}</span>
-                  <Show
-                    when={sources().length > 0}
-                    fallback={<p class="muted">{t('desktop.settingsCapabilities.noLocalChromiumProfileDetected')}</p>}
-                  >
-                    <SelectMenu
-                      variant="field"
-                      ariaLabel={t('desktop.settingsCapabilities.browserProfile')}
-                      value={sourceId()}
-                      options={sources().map((src) => ({
-                        value: src.id,
-                        label: `${src.browser} · ${src.profileName}`,
-                      }))}
-                      onChange={(next) => setSourceId(next)}
-                    />
-                  </Show>
-                </div>
-              </Show>
-              <div class="dialog-footer-actions">
-                <Action onClick={props.onClose}>{t('common.action.cancel')}</Action>
-                <Action primary disabled={!canSubmit()} onClick={() => void submit()}>
-                  {t('common.action.import')}
-                </Action>
-              </div>
-            </>
-          }
-        >
-          {(summary) => (
-            <>
-              <div class="app-connect-note">
-                <strong>
-                  {t('desktop.settingsCapabilities.importedCookiesFor', {
-                    imported: summary().imported,
-                    site: summary().site,
-                  })}
-                </strong>
-                <Show when={summary().skipped > 0 || summary().refused > 0}>
-                  <p class="muted">
-                    {t('desktop.settingsCapabilities.skippedRefused', {
-                      skipped: summary().skipped,
-                      refused: summary().refused,
-                    })}
-                  </p>
-                </Show>
-              </div>
-              <div class="dialog-footer-actions">
-                <Action
-                  onClick={() => {
-                    setResult(undefined);
-                    setSite('');
-                  }}
-                >
-                  {t('desktop.settingsCapabilities.importAnother')}
-                </Action>
-                <Action primary onClick={props.onClose}>
-                  {t('common.action.done')}
-                </Action>
-              </div>
-            </>
-          )}
-        </Show>
-      </div>
-    </Modal>
-  );
-}
-
-function CreateLocalTokenModal(props: { baseUrl?: string; onCreated: () => void; onClose: () => void }) {
-  const { t } = usePreferences();
-  const [appName, setAppName] = createSignal('Local CLI');
-  const [scopes, setScopes] = createSignal<LocalApiScope[]>(['bots:read', 'flows:read', 'runs:write']);
-  const [createdToken, setCreatedToken] = createSignal('');
-  const [busy, setBusy] = createSignal(false);
-  const [error, setError] = createSignal<unknown>();
-  const [copied, setCopied] = createSignal(false);
-
-  function toggleScope(scope: LocalApiScope) {
-    const current = scopes();
-    setScopes(current.includes(scope) ? current.filter((item) => item !== scope) : [...current, scope]);
-  }
-
-  async function submit() {
-    setError(undefined);
-    setBusy(true);
-    try {
-      const res = await invoke<{ token: string }>('localApi.createToken', {
-        appName: appName().trim(),
-        scopes: scopes(),
-      });
-      setCreatedToken(res.token);
-      props.onCreated();
-    } catch (err) {
-      setError(err);
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  const curlSnippet = () =>
-    `curl -H "Authorization: Bearer ${createdToken()}" "${props.baseUrl ?? 'http://127.0.0.1:<port>'}/v1/bots"`;
-
-  return (
-    <Modal title={t('desktop.settingsCapabilities.newLocalCliToken')} onClose={props.onClose}>
-      <div class="app-connect-body">
-        <ErrorNotice error={error()} />
-        <Show
-          when={createdToken()}
-          fallback={
-            <>
-              <Field
-                label={t('desktop.settingsCapabilities.applicationOrScriptName')}
-                required
-                value={appName()}
-                onInput={setAppName}
-                placeholder="Raycast / Shell CLI"
-              />
-              <div class="field">
-                <span>{t('desktop.settingsCapabilities.allowedScopes')}</span>
-                <div class="route-day-pills">
-                  <For each={ALL_SCOPES}>
-                    {(item) => (
-                      <button
-                        type="button"
-                        class="day-pill"
-                        aria-pressed={scopes().includes(item.value) ? 'true' : 'false'}
-                        onClick={() => toggleScope(item.value)}
-                      >
-                        {t(item.labelKey)}
-                      </button>
-                    )}
-                  </For>
-                </div>
-              </div>
-              <div class="dialog-footer-actions">
-                <Action onClick={props.onClose}>{t('common.action.cancel')}</Action>
-                <Action
-                  primary
-                  disabled={busy() || !appName().trim() || scopes().length === 0}
-                  onClick={() => void submit()}
-                >
-                  {t('desktop.settingsCapabilities.createToken')}
-                </Action>
-              </div>
-            </>
-          }
-        >
-          <p class="muted">{t('desktop.settingsCapabilities.copyThisTokenNowTidehand')}</p>
-          <div class="app-connect-note">
-            <p class="runtime-resolved">{createdToken()}</p>
-            <p class="muted runtime-resolved">{curlSnippet()}</p>
-            <div class="live-actions">
-              <Action
-                primary
-                onClick={() => {
-                  void navigator.clipboard?.writeText(createdToken()).catch(() => {});
-                  setCopied(true);
-                }}
-              >
-                {copied() ? t('desktop.settingsCapabilities.copiedToken') : t('desktop.settingsCapabilities.copyToken')}
-              </Action>
-              <Action onClick={props.onClose}>{t('common.action.done')}</Action>
-            </div>
-          </div>
-        </Show>
-      </div>
-    </Modal>
   );
 }
