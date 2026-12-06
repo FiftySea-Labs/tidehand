@@ -244,12 +244,27 @@ export function failureCode(error: unknown, fallback = 'MODEL_RUNTIME_FAILED'): 
 const REFUSED_SESSION_RE =
   /\bsession_turn_limit_exceeded\b|\b(?:invalid|unknown|expired|missing)[ _-]?(?:session|thread)(?:[ _-]?id)?\b|\b(?:session|thread|conversation)[ _-]?(?:not[ _-]?found|expired|invalid|closed|missing)\b|\b(?:prompt is too long|context_length_exceeded|context_too_long|maximum context length)\b|\b(?:unreadable|corrupt(?:ed)?)\s+(?:session|history|thread)\b/iu;
 
+const CONTEXT_OVERFLOW_RE =
+  /\b(?:context_length_exceeded|context_too_long|maximum\s+context\s+length|prompt\s+is\s+too\s+long|input\s+is\s+too\s+long|too\s+many\s+tokens|exceeds?\s+(?:the\s+)?(?:maximum\s+)?(?:context|token)\s*(?:length|limit|window)|input\s+length(?:\s+and\s+`?max_tokens`?)?\s+exceed)/iu;
+
 /**
  * Identifies upstream provider errors indicating that a persisted native session handle
  * can no longer accept turns and should be rotated to a fresh session with history replay.
  */
 export function isRefusedSessionMessage(raw?: string): boolean {
   return typeof raw === 'string' && raw.length > 0 && REFUSED_SESSION_RE.test(raw);
+}
+
+/**
+ * Identifies upstream provider error messages indicating that the request exceeded the
+ * model's context window and should trigger bounded emergency compaction / handoff recovery.
+ */
+export function isContextOverflowErrorMessage(raw?: string): boolean {
+  return (
+    typeof raw === 'string' &&
+    raw.length > 0 &&
+    (CONTEXT_OVERFLOW_RE.test(raw) || /上下文(?:长度)?超出|超出(?:最大)?上下文/u.test(raw))
+  );
 }
 
 export function validModelId(value: unknown): string {

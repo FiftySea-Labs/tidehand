@@ -22,6 +22,12 @@ import {
 } from '../../shared/host';
 import type { Attachments } from './attachments';
 import { ensureDefaultBotWorkspace, isDefaultBotWorkspace, rollbackCreatedBotWorkspace } from './bot-workspace';
+import {
+  evaluateAutoCompactionGuard,
+  recordAutoCompactionFailure,
+  recordAutoCompactionSuccess,
+  resetCompactionGuard,
+} from './compaction-guard';
 import { consumeRunGuardrailNotices } from './run-guardrails';
 import {
   clearEphemeralRunClientContext,
@@ -381,7 +387,6 @@ export function createBots(
     getCapabilityProbes?: () => RunCapabilityProbes | undefined;
   },
 ) {
-  const autoCompactFailures = new Map<string, number>();
   const inFlightCompactions = new Map<string, Promise<void>>();
 
   const cacheExpiryCompaction = new CacheExpiryCompactionScheduler({
@@ -1148,6 +1153,7 @@ export function createBots(
         for (const sess of store.list<Session>('bot_sessions')) {
           if (sess.botId === botId) {
             removedSessionIds.add(sess.id);
+            resetCompactionGuard(store, sess.id);
             store.remove('bot_sessions', sess.id);
           }
         }
@@ -1554,6 +1560,7 @@ export function createBots(
             store.remove('schedule_open_items', item.id);
         }
         removeSessionMemorySnapshots(store, row.id);
+        resetCompactionGuard(store, row.id);
         const bot = get(botId);
         store.put<Bot>('bots', { ...bot, historyEpoch: bot.historyEpoch + 1 });
         store.remove('bot_sessions', row.id);
@@ -1760,7 +1767,7 @@ export function createBots(
             },
           });
           store.put<Bot>('bots', { ...bot, historyEpoch: bot.historyEpoch + 1, updatedAt: Date.now() });
-          autoCompactFailures.delete(sessionId);
+          resetCompactionGuard(store, sessionId);
           return compaction;
         });
       })();
@@ -2501,6 +2508,7 @@ export function createBots(
     beforeTokens: number,
     summaryOverride?: string,
     keepRecent = 2,
+    guardMeta?: { windowTokens: number; threshold: number },
   ): void {
     const bot = store.get<Bot>('bots', botId);
     const session = store.get<Session>('bot_sessions', sessionId);
@@ -2526,7 +2534,16 @@ export function createBots(
       },
     });
     store.put<Bot>('bots', { ...bot, historyEpoch: bot.historyEpoch + 1, updatedAt: Date.now() });
-    autoCompactFailures.delete(session.id);
+    if (guardMeta) {
+      recordAutoCompactionSuccess(store, session.id, {
+        beforeTokens: compaction.beforeTokens,
+        afterTokens: compaction.afterTokens,
+        windowTokens: guardMeta.windowTokens,
+        threshold: guardMeta.threshold,
+      });
+    } else {
+      resetCompactionGuard(store, session.id);
+    }
   }
 
   async function runAutoCompactAsync(
@@ -2545,10 +2562,10 @@ export function createBots(
       await existing.catch(() => {});
       return;
     }
-    const failures = autoCompactFailures.get(sessionId) ?? 0;
-    if (failures >= 3) return;
 
     const work = (async () => {
+      let lastBreakdown: { usedTokens: number; windowTokens: number } | undefined;
+      let lastThreshold = 0.8;
       try {
         const bot = store.get<Bot>('bots', botId);
         const session = store.get<Session>('bot_sessions', sessionId);
@@ -2576,9 +2593,17 @@ export function createBots(
           lastReportedContextTokens: reported,
         });
         const threshold = bot.autoCompactThreshold ?? 0.8;
+        lastBreakdown = { usedTokens: breakdown.usedTokens, windowTokens: breakdown.windowTokens };
+        lastThreshold = threshold;
         if (breakdown.windowTokens <= 0) return;
         const projectedTokens = breakdown.usedTokens + Math.max(0, options?.incomingInputTokens ?? 0);
+        const guardCheck = evaluateAutoCompactionGuard(store, session.id, {
+          usedTokens: projectedTokens,
+          windowTokens: breakdown.windowTokens,
+          threshold,
+        });
         if (!options?.preExpiry && projectedTokens / breakdown.windowTokens < threshold) return;
+        if (!guardCheck.allowed) return;
         if (breakdown.messageCount < 6) return;
 
         const latest = latestCompaction(store, bot.id, session.id);
@@ -2631,10 +2656,22 @@ export function createBots(
             (m) => (!latestNow || m.seq > latestNow.coveredUntilSeq) && m.seq <= targetMaxSeq,
           );
           if (targetMessages.length < 2) return;
-          commitAutoCompaction(bot.id, session.id, targetMessages, breakdown.usedTokens, summaryOverride, 0);
+          commitAutoCompaction(bot.id, session.id, targetMessages, breakdown.usedTokens, summaryOverride, 0, {
+            windowTokens: breakdown.windowTokens,
+            threshold,
+          });
         });
-      } catch {
-        autoCompactFailures.set(sessionId, failures + 1);
+      } catch (error) {
+        if (error instanceof HostError && error.code === 'COMPACTION_LOW_YIELD' && lastBreakdown) {
+          recordAutoCompactionSuccess(store, sessionId, {
+            beforeTokens: lastBreakdown.usedTokens,
+            afterTokens: lastBreakdown.usedTokens,
+            windowTokens: lastBreakdown.windowTokens,
+            threshold: lastThreshold,
+          });
+        } else {
+          recordAutoCompactionFailure(store, sessionId);
+        }
       }
     })();
 
@@ -2655,8 +2692,8 @@ export function createBots(
       });
       return;
     }
-    const failures = autoCompactFailures.get(session.id) ?? 0;
-    if (failures >= 3) return;
+    let lastBreakdown: { usedTokens: number; windowTokens: number } | undefined;
+    const threshold = bot.autoCompactThreshold ?? 0.8;
     try {
       const messages = sessionMessages(bot.id, session.id);
       const remembered = memory(bot.id);
@@ -2674,16 +2711,34 @@ export function createBots(
         messages,
         lastReportedContextTokens: reported,
       });
-      const threshold = bot.autoCompactThreshold ?? 0.8;
+      lastBreakdown = { usedTokens: breakdown.usedTokens, windowTokens: breakdown.windowTokens };
       if (breakdown.windowTokens <= 0) return;
+      const guardCheck = evaluateAutoCompactionGuard(store, session.id, {
+        usedTokens: breakdown.usedTokens,
+        windowTokens: breakdown.windowTokens,
+        threshold,
+      });
       if (breakdown.usedTokens / breakdown.windowTokens < threshold) return;
+      if (!guardCheck.allowed) return;
       if (breakdown.messageCount < 6) return;
 
       const latest = latestCompaction(store, bot.id, session.id);
       const uncompacted = latest ? messages.filter((m) => m.seq > latest.coveredUntilSeq) : messages;
-      commitAutoCompaction(bot.id, session.id, uncompacted, breakdown.usedTokens);
-    } catch {
-      autoCompactFailures.set(session.id, failures + 1);
+      commitAutoCompaction(bot.id, session.id, uncompacted, breakdown.usedTokens, undefined, 2, {
+        windowTokens: breakdown.windowTokens,
+        threshold,
+      });
+    } catch (error) {
+      if (error instanceof HostError && error.code === 'COMPACTION_LOW_YIELD' && lastBreakdown) {
+        recordAutoCompactionSuccess(store, session.id, {
+          beforeTokens: lastBreakdown.usedTokens,
+          afterTokens: lastBreakdown.usedTokens,
+          windowTokens: lastBreakdown.windowTokens,
+          threshold,
+        });
+      } else {
+        recordAutoCompactionFailure(store, session.id);
+      }
     }
   }
 
