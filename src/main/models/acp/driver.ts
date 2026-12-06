@@ -34,6 +34,7 @@ import {
   ACP_CLIENT_CAPABILITIES,
   ACP_CLIENT_INFO,
   ACP_PROTOCOL_VERSION,
+  matchesAcpModelSelection,
   normalizeAcpUsage,
   parseAcpAgentCapabilities,
   parseAcpSessionOptions,
@@ -394,10 +395,11 @@ export async function executeAcpTurn(
       modelConfigId = parsedOptions.modelConfigId ?? 'model';
       currentModel = parsedOptions.currentModel;
       effortConfigId = parsedOptions.effortConfigId;
+      currentEffort = parsedOptions.currentEffort;
     }
 
     // Apply model selection if not already active on a warm session.
-    if (currentModel !== effectiveModel) {
+    if (!currentModel || !matchesAcpModelSelection(currentModel, currentEffort, effectiveModel)) {
       const targetModelConfigId = modelConfigId ?? 'model';
       try {
         const configured = await client.call(
@@ -411,12 +413,15 @@ export async function executeAcpTurn(
         );
         const parsedAfter = parseAcpSessionOptions(configured);
         if (parsedAfter.effortConfigId) effortConfigId = parsedAfter.effortConfigId;
+        if (parsedAfter.currentEffort) currentEffort = parsedAfter.currentEffort;
         if (
           profile.strictModelCheck !== false &&
-          parsedAfter.currentModel &&
-          parsedAfter.currentModel !== effectiveModel
+          !matchesAcpModelSelection(parsedAfter.currentModel, parsedAfter.currentEffort, effectiveModel)
         ) {
-          throw new HostError('MODEL_NOT_FOUND');
+          throw new HostError('MODEL_NOT_FOUND', {
+            reason: 'ACP_MODEL_MISMATCH',
+            protocolMessage: `Requested model "${effectiveModel}" but ACP session selected "${parsedAfter.currentModel}"`,
+          });
         }
         currentModel = parsedAfter.currentModel ?? effectiveModel;
       } catch (error) {

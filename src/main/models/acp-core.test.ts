@@ -20,7 +20,9 @@ import {
   inspectLocalDeepSeekHarness,
   isNodeVersionSatisfied,
   LeadingThoughtSplitter,
+  matchesAcpModelSelection,
   normalizeAcpUsage,
+  parseAcpSessionOptions,
   stableExposedToolName,
   toolCatalogFingerprint,
 } from './acp/index';
@@ -964,6 +966,234 @@ test('resolveNodeExecutable discovers nvm/version-manager and login-shell node w
     });
     equal(missing, undefined);
   } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('parseAcpSessionOptions treats configOptions as authoritative over legacy availableModels and extracts currentEffort', () => {
+  const dual = parseAcpSessionOptions(
+    {
+      configOptions: [
+        {
+          id: 'model',
+          category: 'model',
+          currentValue: 'gemini-4-neon',
+          options: [
+            { value: 'gemini-4-neon', name: 'Gemini 4 Neon' },
+            { value: 'gemini-4-hydrogen', name: 'Gemini 4 Hydrogen' },
+          ],
+        },
+        {
+          id: 'thought_level',
+          category: 'thought_level',
+          currentValue: 'high',
+          options: [{ value: 'low' }, { value: 'medium' }, { value: 'high' }, { value: 'xhigh' }],
+        },
+      ],
+      models: {
+        currentModelId: 'gemini-4-neon-high',
+        availableModels: [
+          { modelId: 'gemini-4-neon-high', name: 'Gemini 4 Neon (High)' },
+          { modelId: 'gemini-4-hydrogen-high', name: 'Gemini 4 Hydrogen (High)' },
+          { modelId: 'gemini-4-hydrogen-low', name: 'Gemini 4 Hydrogen (Low)' },
+        ],
+      },
+    },
+    { modelKeyPrefix: 'antigravity', tools: true },
+  );
+  deepEqual(
+    dual.models.map((m) => m.modelId),
+    ['gemini-4-neon', 'gemini-4-hydrogen'],
+  );
+  equal(dual.currentModel, 'gemini-4-neon');
+  equal(dual.currentEffort, 'high');
+  deepEqual(dual.efforts, ['low', 'medium', 'high', 'xhigh']);
+
+  // Falls back to models.availableModels when configOptions has no model entries.
+  const legacyOnly = parseAcpSessionOptions({
+    models: {
+      currentModelId: 'gemini-3-flash',
+      availableModels: [{ modelId: 'gemini-3-flash', name: 'Gemini 3 Flash' }],
+    },
+  });
+  deepEqual(
+    legacyOnly.models.map((m) => m.modelId),
+    ['gemini-3-flash'],
+  );
+  equal(legacyOnly.currentModel, 'gemini-3-flash');
+
+  // Normalized model+effort matching accepts exact and effort-suffixed IDs, rejecting unrelated models.
+  equal(matchesAcpModelSelection('gemini-4-hydrogen', 'high', 'gemini-4-hydrogen'), true);
+  equal(matchesAcpModelSelection('gemini-4-hydrogen', 'high', 'gemini-4-hydrogen-high'), true);
+  equal(matchesAcpModelSelection('gemini-4-hydrogen', 'high', 'gemini-4-hydrogen-HIGH'), true);
+  equal(matchesAcpModelSelection('gemini-4-hydrogen', 'medium', 'gemini-4-hydrogen-high'), false);
+  equal(matchesAcpModelSelection('gemini-4-neon', 'high', 'gemini-4-hydrogen-high'), false);
+  equal(matchesAcpModelSelection(undefined, undefined, 'gemini-4-hydrogen-high'), true);
+});
+
+test('executeAcpTurn accepts effort-normalized model switch responses, skips redundant warm resets, and reports real mismatches', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'tidehand-acp-norm-model-'));
+  const processes = new ChildProcesses();
+  const pool = new AcpSessionPool();
+  const fakeAgent = join(dir, 'fake-acp-norm.mjs');
+
+  await writeFile(
+    fakeAgent,
+    `#!/usr/bin/env node
+import { createInterface } from 'node:readline';
+
+const send = (obj) => process.stdout.write(JSON.stringify(obj) + '\\n');
+let setCalls = 0;
+let currentModel = 'gemini-4-neon';
+let currentEffort = 'high';
+
+const rl = createInterface({ input: process.stdin });
+rl.on('line', (line) => {
+  const f = JSON.parse(line);
+  if (f.method === 'initialize') {
+    return send({
+      jsonrpc: '2.0',
+      id: f.id,
+      result: { protocolVersion: 1, agentCapabilities: { sessionCapabilities: { resume: {} } } },
+    });
+  }
+  if (f.method === 'session/new') {
+    return send({
+      jsonrpc: '2.0',
+      id: f.id,
+      result: {
+        sessionId: 'norm-sess-1',
+        configOptions: [
+          {
+            id: 'model',
+            category: 'model',
+            currentValue: currentModel,
+            options: [{ value: 'gemini-4-neon' }, { value: 'gemini-4-hydrogen' }],
+          },
+          {
+            id: 'thought_level',
+            category: 'thought_level',
+            currentValue: currentEffort,
+            options: [{ value: 'low' }, { value: 'high' }],
+          },
+        ],
+      },
+    });
+  }
+  if (f.method === 'session/set_config_option') {
+    setCalls += 1;
+    if (f.params.configId === 'model') {
+      if (f.params.value === 'gemini-4-hydrogen-high') {
+        currentModel = 'gemini-4-hydrogen';
+        currentEffort = 'high';
+      } else if (f.params.value === 'unknown-model') {
+        // Leave currentModel unchanged to simulate an unsupported model refusal.
+      } else {
+        currentModel = f.params.value;
+      }
+    } else if (f.params.configId === 'thought_level') {
+      currentEffort = f.params.value;
+    }
+    return send({
+      jsonrpc: '2.0',
+      id: f.id,
+      result: {
+        configOptions: [
+          { id: 'model', category: 'model', currentValue: currentModel },
+          { id: 'thought_level', category: 'thought_level', currentValue: currentEffort },
+        ],
+      },
+    });
+  }
+  if (f.method === 'session/prompt') {
+    send({
+      jsonrpc: '2.0',
+      method: 'session/update',
+      params: {
+        sessionId: f.params.sessionId,
+        update: {
+          sessionUpdate: 'agent_message_chunk',
+          content: { text: currentModel + ':' + currentEffort + ':sets=' + setCalls },
+        },
+      },
+    });
+    return send({ jsonrpc: '2.0', id: f.id, result: { stopReason: 'end_turn' } });
+  }
+});
+`,
+    { mode: 0o700 },
+  );
+
+  const connection: Connection = {
+    id: 'conn-norm-1',
+    version: 1,
+    name: 'Normalized ACP',
+    kind: 'antigravity',
+    enabled: true,
+    identityEpoch: 1,
+    createdAt: Date.now(),
+    configStatus: 'passed',
+    catalogStatus: 'passed',
+    authStatus: 'passed',
+  };
+
+  try {
+    const runTurn = (modelId: string, handle?: string) =>
+      executeAcpTurn(
+        processes,
+        {
+          connection,
+          modelId,
+          credentials: {},
+          messages: [{ role: 'user', content: 'ping' }],
+          tools: [],
+          handle,
+          sessionMode: handle ? 'resume_owned' : 'new_owned',
+          signal: new AbortController().signal,
+          sent: () => {},
+          accepted: () => {},
+          delta: () => {},
+          callTool: async () => ({}),
+          ask: async () => ({ decision: 'deny' }),
+          askApproval: async () => ({ decision: 'deny' }),
+        },
+        {
+          profileId: 'test-norm',
+          poolable: true,
+          prepareSpawn: async (cwd) => ({
+            command: process.execPath,
+            args: [fakeAgent],
+            cwd,
+            env: processEnv(cwd, process.execPath),
+          }),
+        },
+        pool,
+      );
+
+    // 1. Suffixed model ID succeeds when ACP normalizes it into base model + thought_level.
+    const first = await runTurn('gemini-4-hydrogen-high');
+    equal(first.text, 'gemini-4-hydrogen:high:sets=1');
+    equal(first.handle, 'norm-sess-1');
+
+    // 2. Warm reuse recognizes normalized (base + effort) as already active without re-calling set_config_option.
+    const second = await runTurn('gemini-4-hydrogen-high', first.handle);
+    equal(second.text, 'gemini-4-hydrogen:high:sets=1');
+
+    // 3. Genuine model mismatch still throws MODEL_NOT_FOUND with diagnostic details.
+    await rejects(
+      () => runTurn('unknown-model', first.handle),
+      (error: unknown) => {
+        ok(error instanceof HostError);
+        equal(error.code, 'MODEL_NOT_FOUND');
+        equal(error.details?.reason, 'ACP_MODEL_MISMATCH');
+        ok(String(error.details?.protocolMessage).includes('unknown-model'));
+        ok(String(error.details?.protocolMessage).includes('gemini-4-hydrogen'));
+        return true;
+      },
+    );
+  } finally {
+    pool.close();
+    await processes.close();
     await rm(dir, { recursive: true, force: true });
   }
 });

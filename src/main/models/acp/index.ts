@@ -39,6 +39,7 @@ export {
   extractAcpToolName,
   extractAcpToolPaths,
   flattenAcpConfigValues,
+  matchesAcpModelSelection,
   normalizeAcpUsage,
   parseAcpAgentCapabilities,
   parseAcpSessionOptions,

@@ -18,7 +18,7 @@ import { createModels } from './index';
 import { ChildProcesses, ProtocolClient } from './process';
 import { isSubscriptionConnection, providerFamily } from './provider-pools';
 import { readExternalConnectionQuota, supportsConnectionQuota } from './quota-providers';
-import { destination, readQuota, TABLE, writeQuota } from './routes';
+import { destination, readQuota, resolve as resolveRoute, TABLE, writeQuota } from './routes';
 import { darwinArm64Assets } from './runtimes/assets';
 import type { Connection, Runtime, RuntimeInput, Secrets } from './types';
 
@@ -1024,6 +1024,150 @@ process.exit(1);
     }
   } finally {
     globalThis.fetch = originalFetch;
+    await processes.close();
+    store.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('Antigravity catalog prunes legacy suffixed duplicates on refresh while routes resolve persisted suffixed selections seamlessly', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'tidehand-agy-catalog-prune-'));
+  const fakeHome = join(dir, 'home');
+  const tokenDir = join(fakeHome, 'antigravity-cli');
+  await mkdir(tokenDir, { recursive: true });
+  await writeFile(join(tokenDir, ANTIGRAVITY_TOKEN_FILE), JSON.stringify({ id_token_email: 'dev@example.com' }));
+
+  const fakeCli = join(dir, 'fake-agy-grouped');
+  await writeFile(
+    fakeCli,
+    `#!/usr/bin/env node
+import { createInterface } from 'node:readline';
+const send = (obj) => process.stdout.write(JSON.stringify(obj) + '\\n');
+const rl = createInterface({ input: process.stdin });
+rl.on('line', (line) => {
+  if (!line.trim()) return;
+  const f = JSON.parse(line);
+  if (f.method === 'initialize') {
+    return send({ jsonrpc: '2.0', id: f.id, result: { protocolVersion: 1, authMethods: [{ id: 'oauth-personal' }] } });
+  }
+  if (f.method === 'session/new') {
+    return send({
+      jsonrpc: '2.0',
+      id: f.id,
+      result: {
+        sessionId: 'sess-grouped-1',
+        configOptions: [
+          {
+            id: 'model',
+            category: 'model',
+            currentValue: 'gemini-4-neon',
+            options: [
+              { value: 'gemini-4-neon', name: 'Gemini 4 Neon' },
+              { value: 'gemini-4-hydrogen', name: 'Gemini 4 Hydrogen' },
+            ],
+          },
+          {
+            id: 'thought_level',
+            category: 'thought_level',
+            currentValue: 'high',
+            options: [{ value: 'low' }, { value: 'medium' }, { value: 'high' }, { value: 'xhigh' }],
+          },
+        ],
+        models: {
+          currentModelId: 'gemini-4-neon-high',
+          availableModels: [
+            { modelId: 'gemini-4-neon-high', name: 'Gemini 4 Neon (High)' },
+            { modelId: 'gemini-4-hydrogen-high', name: 'Gemini 4 Hydrogen (High)' },
+            { modelId: 'gemini-4-hydrogen-low', name: 'Gemini 4 Hydrogen (Low)' },
+          ],
+        },
+      },
+    });
+  }
+});
+`,
+    { mode: 0o700 },
+  );
+
+  const store = openWorkspace(dir);
+  const secrets = memorySecrets();
+  const processes = new ChildProcesses();
+  try {
+    const agyRuntime = createAntigravity(processes, join(dir, 'profiles'), fakeHome, async () => fakeCli);
+    const models = createModels(store, secrets, {
+      runtimeRoot: join(dir, 'runtimes'),
+      runtimes: { antigravity: agyRuntime },
+    });
+    try {
+      const connId = 'agy-conn-grouped';
+      store.put<Connection>(TABLE.connection, {
+        id: connId,
+        profileId: '11111111-1111-4111-8111-111111111111',
+        authMode: 'local',
+        version: 1,
+        name: 'Google · Antigravity',
+        kind: 'antigravity',
+        enabled: true,
+        identityEpoch: 1,
+        createdAt: Date.now(),
+        configStatus: 'passed',
+        catalogStatus: 'passed',
+        authStatus: 'passed',
+      });
+      // Seed a stale legacy suffixed catalog item from an earlier version.
+      store.put(TABLE.model, {
+        id: 'stale-suffixed-id',
+        connectionId: connId,
+        identityEpoch: 1,
+        modelId: 'gemini-4-hydrogen-high',
+        name: 'Gemini 4 Hydrogen (High)',
+        modelKey: 'antigravity/gemini-4-hydrogen-high',
+        source: 'catalog',
+        available: true,
+        verified: false,
+        configured: true,
+        tools: true,
+        efforts: ['low', 'medium', 'high', 'xhigh'],
+      });
+
+      const refreshed = (await models.handlers['models.refreshCatalog']({ id: connId })) as Array<{
+        modelId: string;
+        available?: boolean;
+      }>;
+      assert.deepEqual(refreshed.map((m) => m.modelId).sort(), ['gemini-4-hydrogen', 'gemini-4-neon']);
+      const staleRow = store.get<{ id: string; available: boolean }>(TABLE.model, 'stale-suffixed-id');
+      assert.equal(staleRow?.available, false, 'Stale suffixed catalog row must be marked unavailable on refresh');
+
+      // Persisted direct selection pointing to legacy suffixed ID resolves to base model + inferred effort.
+      const resolved = resolveRoute(store, {
+        kind: 'direct',
+        connectionId: connId,
+        modelId: 'gemini-4-hydrogen-high',
+      });
+      assert.equal(resolved.candidates[0]?.status, 'eligible');
+      assert.equal(resolved.candidates[0]?.modelId, 'gemini-4-hydrogen');
+      assert.equal(resolved.candidates[0]?.effort, 'high');
+
+      // Unknown model or invalid effort suffix still fails with MODEL_NOT_FOUND.
+      const invalidSuffix = resolveRoute(store, {
+        kind: 'direct',
+        connectionId: connId,
+        modelId: 'gemini-4-hydrogen-ultra',
+      });
+      assert.equal(invalidSuffix.candidates[0]?.status, 'ineligible');
+      assert.equal(invalidSuffix.candidates[0]?.reason, 'MODEL_NOT_FOUND');
+
+      const unknownBase = resolveRoute(store, {
+        kind: 'direct',
+        connectionId: connId,
+        modelId: 'gemini-9-unknown-high',
+      });
+      assert.equal(unknownBase.candidates[0]?.status, 'ineligible');
+      assert.equal(unknownBase.candidates[0]?.reason, 'MODEL_NOT_FOUND');
+    } finally {
+      await models.close?.();
+    }
+  } finally {
     await processes.close();
     store.close();
     await rm(dir, { recursive: true, force: true });

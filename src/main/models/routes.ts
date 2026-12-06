@@ -144,6 +144,35 @@ export function candidateIdentity(candidate: Candidate): string {
   ]);
 }
 
+function resolveLegacySuffixedAntigravityModel(
+  models: readonly Model[],
+  connection: Connection,
+  requestedModelId: string,
+): { model: Model; effort: string } | undefined {
+  if (connection.kind !== 'antigravity') return undefined;
+  let best: { model: Model; effort: string } | undefined;
+  for (const item of models) {
+    if (
+      item.connectionId !== connection.id ||
+      item.identityEpoch !== connection.identityEpoch ||
+      !item.available ||
+      item.disabled
+    ) {
+      continue;
+    }
+    const prefix = `${item.modelId}-`;
+    if (!requestedModelId.startsWith(prefix)) continue;
+    const suffix = requestedModelId.slice(prefix.length).toLowerCase();
+    if (!suffix) continue;
+    const matchedEffort = item.efforts.find((tier) => tier.toLowerCase() === suffix);
+    if (!matchedEffort) continue;
+    if (!best || item.modelId.length > best.model.modelId.length) {
+      best = { model: item, effort: matchedEffort };
+    }
+  }
+  return best;
+}
+
 export function resolve(store: Store, selection: ModelSelection, options: ResolveOptions = {}): RouteResult {
   const routes = selection.kind === 'direct' ? [] : modelRoutes(store);
   if (options.draft && selection.kind !== 'direct') {
@@ -196,7 +225,7 @@ export function resolve(store: Store, selection: ModelSelection, options: Resolv
   const accountPools = effective?.kind === 'providerRoute' ? routes.filter((row) => row.accountPool) : [];
   const candidates = configs.map((config): Candidate => {
     const connection = store.get<Connection>(TABLE.connection, config.connectionId);
-    const stored = connection
+    const exactStored = connection
       ? models.find(
           (item) =>
             item.connectionId === config.connectionId &&
@@ -206,13 +235,19 @@ export function resolve(store: Store, selection: ModelSelection, options: Resolv
               : item.modelId === config.modelId),
         )
       : undefined;
+    const legacyFallback =
+      connection && selection.kind !== 'providerRoute' && config.modelId && !exactStored?.available
+        ? resolveLegacySuffixedAntigravityModel(models, connection, config.modelId)
+        : undefined;
+    const stored = legacyFallback?.model ?? exactStored;
+    const inferredEffort = config.effort ?? legacyFallback?.effort;
     const model = stored ? { ...stored, ...stored.overrides } : undefined;
     const quota = connection ? readQuota(store, connection, now) : undefined;
     const candidate: Candidate = {
       connectionId: config.connectionId,
       modelId: model?.modelId ?? config.modelId,
       modelKey: model?.modelKey,
-      ...(config.effort ? { effort: config.effort } : {}),
+      ...(inferredEffort ? { effort: inferredEffort } : {}),
       connection,
       model,
       quota,
