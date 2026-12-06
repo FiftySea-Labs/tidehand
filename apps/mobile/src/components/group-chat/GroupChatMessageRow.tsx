@@ -1,0 +1,325 @@
+import React, { useCallback, useState } from 'react';
+import { Pressable, StyleSheet, Text, View } from 'react-native';
+import {
+  buildAssistantFoldSummary,
+  COLLAPSED_USER_LINES_MOBILE,
+  isAssistantMessageCollapsible,
+  LONG_USER_LINES_MOBILE,
+  shouldAutoCollapseUserMessage,
+} from '@tidehand/composer-kit';
+import type { useRemoteActions } from '../../context/RemoteAppContext';
+import { renderMobileMentionText, type MobileGroupMessage } from '../../features/groups/groupChatStore';
+import { tMobile, type MobileLanguage } from '../../i18n';
+import { useMobileTheme } from '../../theme/ThemeProvider';
+import { InteractiveUiBlockCard } from '../AttentionCard';
+import { MobileMentionText } from '../MobileMentionText';
+import { Reicon } from '../Reicon';
+import { useAdaptiveLayout } from '../ResponsiveLayout';
+import { RichMessageContent } from '../RichMessageContent';
+import { groupChatScreenStyles as styles } from './groupChatScreenStyles';
+
+type GroupFooterActions = ReturnType<typeof useRemoteActions>;
+
+export const GroupChatMessageRow = React.memo(function GroupChatMessageRow(props: {
+  msg: MobileGroupMessage;
+  groupChatId: string;
+  groupSessionId: string | undefined;
+  language: MobileLanguage;
+  allowDownloadAttach: boolean;
+  onLongPress: (msg: MobileGroupMessage) => void;
+  onDownloadAttachment: (
+    attachmentId: string,
+    owner?: { kind: 'bot' | 'flow'; id: string },
+  ) => Promise<{ name: string; mimeType: string; bytes: Uint8Array; sha256: string; localUri?: string }>;
+  onSubmitA2ui: GroupFooterActions['submitA2uiAction'];
+  trackOutline?: boolean;
+  onContentTopLayout?: (messageId: string, y: number) => void;
+  onHeadingLayout?: (messageId: string, blockIndex: number, y: number) => void;
+  onFoldChange?: (messageId: string, folded: boolean) => void;
+}) {
+  const { theme } = useMobileTheme();
+  const adaptive = useAdaptiveLayout();
+  const { msg, language, onContentTopLayout, onHeadingLayout, onFoldChange } = props;
+  const [userExpanded, setUserExpanded] = useState(false);
+  const [measuredUserLines, setMeasuredUserLines] = useState<number | undefined>(undefined);
+  const [botFolded, setBotFolded] = useState(false);
+
+  const handleToggleBotFolded = useCallback(
+    (next: boolean) => {
+      setBotFolded(next);
+      onFoldChange?.(msg.id, next);
+    },
+    [msg.id, onFoldChange],
+  );
+
+  const handleContentRootLayout = useCallback(
+    (y: number) => {
+      onContentTopLayout?.(msg.id, y);
+    },
+    [msg.id, onContentTopLayout],
+  );
+
+  const handleHeadingLayout = useCallback(
+    (blockIndex: number, y: number) => {
+      onHeadingLayout?.(msg.id, blockIndex, y);
+    },
+    [msg.id, onHeadingLayout],
+  );
+
+  if (msg.sender.kind === 'system') {
+    return (
+      <View style={styles.systemRow}>
+        <Text style={[styles.systemPill, { backgroundColor: theme.colors.quiet, color: theme.colors.muted }]}>
+          {msg.text}
+        </Text>
+      </View>
+    );
+  }
+  if (msg.sender.kind === 'user') {
+    const plainUserText = renderMobileMentionText(msg.text);
+    const foldInfo = shouldAutoCollapseUserMessage(plainUserText, { platform: 'mobile' });
+    const actualLines =
+      measuredUserLines !== undefined && measuredUserLines > LONG_USER_LINES_MOBILE
+        ? Math.max(measuredUserLines, foldInfo.estimatedLines)
+        : (measuredUserLines ?? foldInfo.estimatedLines);
+    const canFoldUser =
+      measuredUserLines !== undefined ? measuredUserLines > LONG_USER_LINES_MOBILE : foldInfo.shouldCollapse;
+    const isUserCollapsed = canFoldUser && !userExpanded;
+    return (
+      <Pressable onLongPress={() => props.onLongPress(msg)} style={styles.userRow}>
+        <View style={{ flexDirection: 'row', justifyContent: 'flex-end', alignItems: 'flex-start', gap: 6 }}>
+          {adaptive.isWide ? (
+            <Pressable
+              onPress={() => props.onLongPress(msg)}
+              hitSlop={8}
+              accessibilityRole="button"
+              accessibilityLabel={tMobile(language, 'common.action.moreActions')}
+              style={{
+                width: 26,
+                height: 24,
+                marginTop: 8,
+                borderRadius: 999,
+                alignItems: 'center',
+                justifyContent: 'center',
+                backgroundColor: theme.colors.quiet,
+              }}
+            >
+              <Reicon name="moreHorizontal" color={theme.colors.muted} size={14} boxSize={16} />
+            </Pressable>
+          ) : null}
+          <View
+            style={[
+              styles.userBubble,
+              { backgroundColor: theme.colors.selected, maxWidth: adaptive.userBubbleMaxWidth },
+            ]}
+          >
+            {msg.replyPreview ? (
+              <Text style={{ color: theme.colors.muted, fontSize: 12 }} numberOfLines={1}>
+                {msg.replyPreview}
+              </Text>
+            ) : null}
+            <View style={{ position: 'relative' }}>
+              {measuredUserLines === undefined && (foldInfo.shouldCollapse || plainUserText.length > 140) ? (
+                <Text
+                  pointerEvents="none"
+                  accessibilityElementsHidden
+                  importantForAccessibility="no-hide-descendants"
+                  numberOfLines={LONG_USER_LINES_MOBILE + 1}
+                  onTextLayout={(e) => {
+                    const count = e.nativeEvent.lines?.length ?? 0;
+                    if (count > 0) setMeasuredUserLines(count);
+                  }}
+                  style={{
+                    position: 'absolute',
+                    left: 0,
+                    right: 0,
+                    top: 0,
+                    opacity: 0,
+                    fontSize: theme.typography.base + 1,
+                    lineHeight: 22,
+                  }}
+                >
+                  {plainUserText}
+                </Text>
+              ) : null}
+              <MobileMentionText
+                text={msg.text}
+                highlightAllBroadcast
+                numberOfLines={isUserCollapsed ? COLLAPSED_USER_LINES_MOBILE : undefined}
+                style={{ color: theme.colors.text, fontSize: theme.typography.base + 1, lineHeight: 22 }}
+              />
+            </View>
+            {canFoldUser ? (
+              <Pressable
+                onPress={() => setUserExpanded((v) => !v)}
+                hitSlop={6}
+                style={{
+                  alignSelf: 'flex-end',
+                  marginTop: 6,
+                  flexDirection: 'row',
+                  alignItems: 'center',
+                  gap: 4,
+                  paddingHorizontal: 10,
+                  paddingVertical: 4,
+                  borderRadius: 999,
+                  borderWidth: StyleSheet.hairlineWidth,
+                  borderColor: theme.colors.border,
+                  backgroundColor: theme.colors.raised,
+                }}
+              >
+                <Text
+                  style={{ color: theme.colors.textSecondary, fontSize: 11.5, fontWeight: '600' }}
+                  numberOfLines={1}
+                >
+                  {userExpanded
+                    ? tMobile(language, 'common.longMsg.collapse')
+                    : tMobile(language, 'common.longMsg.expandAll', { lines: actualLines })}
+                </Text>
+                <Reicon
+                  name={userExpanded ? 'chevronUp' : 'chevronDown'}
+                  color={theme.colors.textSecondary}
+                  size={12}
+                  boxSize={14}
+                />
+              </Pressable>
+            ) : null}
+          </View>
+        </View>
+      </Pressable>
+    );
+  }
+
+  const uiBlocks = (msg as MobileGroupMessage & { uiBlocks?: Array<Record<string, unknown>> }).uiBlocks ?? [];
+  const canFoldBot = isAssistantMessageCollapsible(msg.text);
+  const botSummary = canFoldBot && botFolded ? buildAssistantFoldSummary(msg.text) : undefined;
+
+  return (
+    <Pressable onLongPress={() => props.onLongPress(msg)} style={styles.botFlow}>
+      {botSummary ? (
+        <Pressable
+          onPress={() => handleToggleBotFolded(false)}
+          onLongPress={() => props.onLongPress(msg)}
+          accessibilityRole="button"
+          style={({ pressed }) => ({
+            flexDirection: 'row',
+            alignItems: 'center',
+            gap: 10,
+            minHeight: 52,
+            paddingHorizontal: 14,
+            paddingVertical: 10,
+            borderRadius: 14,
+            borderWidth: StyleSheet.hairlineWidth,
+            borderColor: theme.colors.border,
+            backgroundColor: pressed ? theme.colors.selected : theme.colors.quiet,
+          })}
+        >
+          <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
+            <Text style={{ color: theme.colors.text, fontSize: 13.5, fontWeight: '600' }} numberOfLines={1}>
+              {msg.sender.displayName} · {botSummary.headline}
+            </Text>
+            <Text style={{ color: theme.colors.muted, fontSize: 11.5 }} numberOfLines={1}>
+              {botSummary.codeBlockCount > 0
+                ? tMobile(language, 'common.longMsg.foldedMetaWithCode', {
+                    chars: botSummary.charCount.toLocaleString(),
+                    blocks: botSummary.codeBlockCount,
+                  })
+                : tMobile(language, 'common.longMsg.foldedMeta', {
+                    chars: botSummary.charCount.toLocaleString(),
+                  })}
+            </Text>
+          </View>
+          <View
+            style={{
+              flexShrink: 0,
+              flexDirection: 'row',
+              alignItems: 'center',
+              gap: 3,
+              paddingHorizontal: 10,
+              paddingVertical: 6,
+              borderRadius: 999,
+              borderWidth: StyleSheet.hairlineWidth,
+              borderColor: theme.colors.border,
+              backgroundColor: theme.colors.raised,
+            }}
+          >
+            <Text style={{ color: theme.colors.text, fontSize: 12, fontWeight: '600' }} numberOfLines={1}>
+              {tMobile(language, 'common.longMsg.expandReply')}
+            </Text>
+            <Reicon name="chevronDown" color={theme.colors.text} size={12} boxSize={14} />
+          </View>
+        </Pressable>
+      ) : (
+        <>
+          <View style={styles.botHeader}>
+            <Text style={{ color: theme.colors.text, fontSize: 13.5, fontWeight: '700' }}>
+              {msg.sender.displayName}
+            </Text>
+            {msg.routingMeta?.reason === 'lead' ? (
+              <Text style={{ color: theme.colors.muted, fontSize: 11.5 }}>{tMobile(language, 'mobile.bots.lead')}</Text>
+            ) : msg.routingMeta?.reason === 'mention' ? (
+              <Text style={{ color: theme.colors.accent, fontSize: 11.5 }}>@</Text>
+            ) : null}
+            <View style={{ marginLeft: 'auto', flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+              {canFoldBot ? (
+                <Pressable
+                  onPress={() => handleToggleBotFolded(true)}
+                  hitSlop={6}
+                  style={{
+                    paddingHorizontal: 9,
+                    paddingVertical: 3,
+                    borderRadius: 999,
+                    borderWidth: StyleSheet.hairlineWidth,
+                    borderColor: theme.colors.border,
+                    backgroundColor: theme.colors.surface,
+                  }}
+                >
+                  <Text style={{ color: theme.colors.muted, fontSize: 11, fontWeight: '600' }}>
+                    {tMobile(language, 'common.longMsg.collapseReply')}
+                  </Text>
+                </Pressable>
+              ) : null}
+              {adaptive.isWide ? (
+                <Pressable
+                  onPress={() => props.onLongPress(msg)}
+                  hitSlop={8}
+                  accessibilityRole="button"
+                  accessibilityLabel={tMobile(language, 'common.action.moreActions')}
+                  style={{
+                    width: 26,
+                    height: 24,
+                    borderRadius: 999,
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    backgroundColor: theme.colors.quiet,
+                  }}
+                >
+                  <Reicon name="moreHorizontal" color={theme.colors.muted} size={14} boxSize={16} />
+                </Pressable>
+              ) : null}
+            </View>
+          </View>
+          <RichMessageContent
+            text={msg.text}
+            language={language}
+            onRootLayout={props.trackOutline ? handleContentRootLayout : undefined}
+            onHeadingLayout={props.trackOutline ? handleHeadingLayout : undefined}
+          />
+        </>
+      )}
+      {uiBlocks.map((block, idx) => (
+        <InteractiveUiBlockCard
+          key={`${msg.id}-ui-${idx}`}
+          block={block}
+          language={language}
+          runId={msg.runId}
+          messageId={msg.id}
+          groupChatId={props.groupChatId}
+          groupSessionId={props.groupSessionId}
+          canDownloadAttachments={props.allowDownloadAttach}
+          onDownloadAttachment={props.onDownloadAttachment}
+          onSubmitA2ui={props.onSubmitA2ui}
+        />
+      ))}
+    </Pressable>
+  );
+});

@@ -1,0 +1,58 @@
+import type { MentionCandidate } from '@tidehand/composer-kit';
+import type { MobileAttentionItem } from '../attention/attentionStore';
+import type { MobileBotSummary } from '../bots/botChatStore';
+import type { MobileGroupMessage, MobileGroupSession } from './groupChatStore';
+
+export function buildGroupFallbackMentionItems(
+  memberBots: readonly MobileBotSummary[],
+  leadBotId: string | undefined,
+): MentionCandidate[] {
+  const out: MentionCandidate[] = [{ kind: 'all', id: '__all__', label: 'all', subtitle: String(memberBots.length) }];
+  for (const bot of memberBots) {
+    out.push({
+      kind: 'bot',
+      id: bot.id,
+      label: bot.name,
+      subtitle: bot.summary || bot.role,
+      groupMember: true,
+      lead: leadBotId === bot.id,
+    });
+  }
+  return out;
+}
+
+export function formatGroupHeaderTitle(params: {
+  groupName: string | undefined;
+  fallbackGroupLabel: string;
+  activeSessionTitle: string | undefined;
+  sessionCount: number;
+  memberCount: number;
+}): string {
+  if (params.activeSessionTitle && params.sessionCount > 1) {
+    return `${params.groupName ?? 'Group'} · ${params.activeSessionTitle}`;
+  }
+  return `${params.groupName ?? params.fallbackGroupLabel} (${params.memberCount})`;
+}
+
+export function selectNextGroupSessionAfterDelete(
+  sessions: readonly MobileGroupSession[],
+  deletedSessionId: string,
+): string | undefined {
+  return sessions.find((s) => s.id !== deletedSessionId && !s.archived)?.id;
+}
+
+export function filterInlineGroupAttentions(params: {
+  attentions: readonly MobileAttentionItem[];
+  groupChatId: string;
+  liveRunIds: readonly string[];
+  messages: readonly Pick<MobileGroupMessage, 'runId'>[];
+}): MobileAttentionItem[] {
+  const runIdSet = new Set<string>(params.liveRunIds);
+  for (const msg of params.messages) {
+    if (msg.runId) runIdSet.add(msg.runId);
+  }
+  return params.attentions.filter(
+    (item) =>
+      item.status === 'pending' && (runIdSet.has(item.runId) || item.details?.groupChatId === params.groupChatId),
+  );
+}
