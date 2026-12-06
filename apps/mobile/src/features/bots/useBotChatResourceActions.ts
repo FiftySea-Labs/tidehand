@@ -1,0 +1,392 @@
+import type React from 'react';
+import { useCallback, useEffect, useMemo } from 'react';
+import * as FileSystem from 'expo-file-system';
+import type { EffectiveAclView } from '@tidehand/remote-protocol';
+import type { MobileArtifactPreviewPayload } from '../../components/ArtifactPreviewModal';
+import {
+  cacheAttachmentThumbnailUri,
+  getCachedAttachmentThumbnailUri,
+  isImageAttachment,
+} from '../../components/ChatAttachmentGallery';
+import type { RemoteAppActionsValue } from '../../context/RemoteAppContext';
+import type { MobileLanguage } from '../../i18n';
+import { classifyArtifactPreviewKind, uint8ArrayToBase64 } from '../media/binaryUtils';
+import { getHostArtifactsDir } from '../media/hostMediaCache';
+import { canBrowseWorkspaceTreeOnHost, formatRemoteErrorMessage } from '../security/aclPermissions';
+import type { MobileChatAttachment, MobileChatMessage, MobileConversationItem } from './botChatStore';
+import type { MobileControlActionRecord, MobileRunInspectDetail } from './controlAndInsightsStore';
+import type {
+  MobileArtifactRecord,
+  MobileTurnChangeSetDetail,
+  MobileTurnChangeSetSummary,
+} from '../files/diffAndFilesStore';
+
+export function useBotChatResourceActions(params: {
+  botId: string;
+  resolvedSessionId: string | undefined;
+  activeHostId: string | undefined;
+  language: MobileLanguage;
+  effectiveAcl: EffectiveAclView | null;
+  hostCapabilities: ReadonlySet<string>;
+  allowDownloadAttach: boolean;
+  canUndoDiff: boolean;
+  messages: readonly MobileChatMessage[];
+  isStreaming: boolean;
+  turnChanges: readonly MobileTurnChangeSetSummary[];
+  controlActions: readonly MobileControlActionRecord[];
+  requestedArtifactRunIdsRef: { current: Set<string> };
+  flashNotice: (msg: string) => void;
+  setTurnChanges: React.Dispatch<React.SetStateAction<MobileTurnChangeSetSummary[]>>;
+  setControlActions: React.Dispatch<React.SetStateAction<MobileControlActionRecord[]>>;
+  setArtifactsByRun: React.Dispatch<React.SetStateAction<Record<string, MobileArtifactRecord[]>>>;
+  setArtifactPreview: (v: MobileArtifactPreviewPayload | null) => void;
+  setArtifactDownloadProgress: (v: { artifactId: string; percent: number } | null) => void;
+  setShowInspector: (v: boolean) => void;
+  setArchivedConversations: (v: MobileConversationItem[]) => void;
+  setShowRunDetail: (v: boolean) => void;
+  setLoadingRunDetail: (v: boolean) => void;
+  setRunDetail: (v: MobileRunInspectDetail | null) => void;
+  setShowDiffModal: (v: boolean) => void;
+  setLoadingDiff: (v: boolean) => void;
+  setDiffDetail: (v: MobileTurnChangeSetDetail | null) => void;
+  listWorkspaceFiles: RemoteAppActionsValue['listWorkspaceFiles'];
+  listWorkspaceTree: RemoteAppActionsValue['listWorkspaceTree'];
+  readWorkspaceFile: RemoteAppActionsValue['readWorkspaceFile'];
+  downloadAttachment: RemoteAppActionsValue['downloadAttachment'];
+  listTurnChanges: RemoteAppActionsValue['listTurnChanges'];
+  listControlActions: RemoteAppActionsValue['listControlActions'];
+  undoControlAction: RemoteAppActionsValue['undoControlAction'];
+  listArchivedConversations: RemoteAppActionsValue['listArchivedConversations'];
+  inspectRunDetail: RemoteAppActionsValue['inspectRunDetail'];
+  getTurnChangeDetail: RemoteAppActionsValue['getTurnChangeDetail'];
+  applyTurnChangeAction: RemoteAppActionsValue['applyTurnChangeAction'];
+  listRunArtifacts: RemoteAppActionsValue['listRunArtifacts'];
+  downloadArtifact: RemoteAppActionsValue['downloadArtifact'];
+}) {
+  const {
+    botId,
+    resolvedSessionId,
+    activeHostId,
+    language,
+    effectiveAcl,
+    hostCapabilities,
+    allowDownloadAttach,
+    canUndoDiff,
+    messages,
+    isStreaming,
+    turnChanges,
+    controlActions,
+    requestedArtifactRunIdsRef,
+    flashNotice,
+    setTurnChanges,
+    setControlActions,
+    setArtifactsByRun,
+    setArtifactPreview,
+    setArtifactDownloadProgress,
+    setShowInspector,
+    setArchivedConversations,
+    setShowRunDetail,
+    setLoadingRunDetail,
+    setRunDetail,
+    setShowDiffModal,
+    setLoadingDiff,
+    setDiffDetail,
+    listWorkspaceFiles,
+    listWorkspaceTree,
+    readWorkspaceFile,
+    downloadAttachment,
+    listTurnChanges,
+    listControlActions,
+    undoControlAction,
+    listArchivedConversations,
+    inspectRunDetail,
+    getTurnChangeDetail,
+    applyTurnChangeAction,
+    listRunArtifacts,
+    downloadArtifact,
+  } = params;
+
+  const handleListWorkspaceFiles = useCallback(
+    async (q?: string) => {
+      if (!botId) return [];
+      if (canBrowseWorkspaceTreeOnHost(effectiveAcl, hostCapabilities)) {
+        const tree = await listWorkspaceTree(botId, q).catch(() => null);
+        if (tree !== null) {
+          return tree.items
+            .filter((entry) => entry.kind === 'file')
+            .map((entry) => ({
+              path: entry.displayPath,
+              displayPath: entry.displayPath,
+              name: entry.name,
+              size: entry.size,
+              kind: 'file' as const,
+            }));
+        }
+      }
+      return listWorkspaceFiles(botId, q);
+    },
+    [botId, effectiveAcl, hostCapabilities, listWorkspaceFiles, listWorkspaceTree],
+  );
+
+  const handleReadWorkspaceFile = useCallback(
+    (relPath: string) => readWorkspaceFile(botId ?? '', relPath),
+    [botId, readWorkspaceFile],
+  );
+
+  const handleResolveAttachmentImageUri = useCallback(
+    async (att: MobileChatAttachment): Promise<string | undefined> => {
+      if (att.localUri) return att.localUri;
+      const cached = getCachedAttachmentThumbnailUri(att.id, activeHostId);
+      if (cached) return cached;
+      if (!botId || !allowDownloadAttach) return undefined;
+      const res = await downloadAttachment(att.id, { kind: 'bot', id: botId });
+      if (res.localUri) {
+        cacheAttachmentThumbnailUri(att.id, res.localUri, activeHostId);
+      }
+      return res.localUri;
+    },
+    [activeHostId, allowDownloadAttach, botId, downloadAttachment],
+  );
+
+  const handleOpenMessageAttachment = useCallback(
+    async (att: MobileChatAttachment, resolvedUri?: string) => {
+      if (!botId) return;
+      if (isImageAttachment(att) && (resolvedUri || att.localUri)) {
+        const uri = resolvedUri ?? att.localUri!;
+        setArtifactPreview({
+          name: att.name,
+          mimeType: att.mimeType ?? 'image/jpeg',
+          kind: 'image',
+          localUri: uri,
+        });
+        return;
+      }
+      if (!allowDownloadAttach) return;
+      try {
+        const res = await downloadAttachment(att.id, { kind: 'bot', id: botId });
+        if (res.localUri && isImageAttachment(att)) {
+          cacheAttachmentThumbnailUri(att.id, res.localUri, activeHostId);
+        }
+        const kind = classifyArtifactPreviewKind(res.name, res.mimeType);
+        const text = kind === 'text' || kind === 'html' ? new TextDecoder().decode(res.bytes) : undefined;
+        setArtifactPreview({
+          name: res.name,
+          mimeType: res.mimeType,
+          kind,
+          text,
+          localUri: res.localUri,
+        });
+      } catch (err) {
+        flashNotice(formatRemoteErrorMessage(err, language));
+      }
+    },
+    [activeHostId, allowDownloadAttach, botId, downloadAttachment, flashNotice, language, setArtifactPreview],
+  );
+
+  useEffect(() => {
+    if (!botId || !resolvedSessionId) {
+      setTurnChanges([]);
+      setControlActions([]);
+      return;
+    }
+    let cancelled = false;
+    void Promise.all([
+      listTurnChanges({ botId, sessionId: resolvedSessionId }).catch(() => []),
+      listControlActions({ botId, sessionId: resolvedSessionId }).catch(() => []),
+    ]).then(([changesList, actionsList]) => {
+      if (cancelled) return;
+      setTurnChanges(changesList);
+      setControlActions(actionsList);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    botId,
+    resolvedSessionId,
+    messages.length,
+    isStreaming,
+    listTurnChanges,
+    listControlActions,
+    setControlActions,
+    setTurnChanges,
+  ]);
+
+  const actionsByRunId = useMemo(() => {
+    const map = new Map<string, MobileControlActionRecord[]>();
+    for (const act of controlActions) {
+      map.set(act.runId, [...(map.get(act.runId) ?? []), act]);
+    }
+    return map;
+  }, [controlActions]);
+
+  const handleUndoControlAction = useCallback(
+    async (actionId: string) => {
+      await undoControlAction(actionId);
+      if (botId && resolvedSessionId) {
+        const refreshed = await listControlActions({ botId, sessionId: resolvedSessionId }).catch(() => null);
+        if (refreshed) setControlActions(refreshed);
+      }
+    },
+    [botId, listControlActions, resolvedSessionId, setControlActions, undoControlAction],
+  );
+
+  const handleOpenInspector = useCallback(async () => {
+    setShowInspector(true);
+    if (botId) {
+      const archived = await listArchivedConversations(botId).catch(() => []);
+      setArchivedConversations(archived);
+    }
+  }, [botId, listArchivedConversations, setArchivedConversations, setShowInspector]);
+
+  const handleInspectRun = useCallback(
+    async (runId: string) => {
+      setShowRunDetail(true);
+      setLoadingRunDetail(true);
+      setRunDetail(null);
+      try {
+        const detail = await inspectRunDetail(runId);
+        setRunDetail(detail);
+      } finally {
+        setLoadingRunDetail(false);
+      }
+    },
+    [inspectRunDetail, setLoadingRunDetail, setRunDetail, setShowRunDetail],
+  );
+
+  const changesByMessageId = useMemo(() => {
+    const map = new Map<string, MobileTurnChangeSetSummary[]>();
+    for (const cs of turnChanges) {
+      const key = cs.anchorMessageId ?? '__tail__';
+      map.set(key, [...(map.get(key) ?? []), cs]);
+    }
+    return map;
+  }, [turnChanges]);
+
+  const handleOpenDiff = useCallback(
+    async (changeSetId: string) => {
+      if (!botId || !resolvedSessionId) return;
+      setShowDiffModal(true);
+      setLoadingDiff(true);
+      setDiffDetail(null);
+      try {
+        const detail = await getTurnChangeDetail({ botId, sessionId: resolvedSessionId, changeSetId });
+        setDiffDetail(detail);
+      } catch {
+        setDiffDetail(null);
+      } finally {
+        setLoadingDiff(false);
+      }
+    },
+    [botId, getTurnChangeDetail, resolvedSessionId, setDiffDetail, setLoadingDiff, setShowDiffModal],
+  );
+
+  const handleUndoDiff = useCallback(
+    async (changeSetId: string) => {
+      if (!botId || !resolvedSessionId || !canUndoDiff) return { ok: false };
+      const res = await applyTurnChangeAction({
+        botId,
+        sessionId: resolvedSessionId,
+        changeSetId,
+        action: 'undo',
+        confirmedHighRisk: true,
+      });
+      const refreshed = await listTurnChanges({ botId, sessionId: resolvedSessionId }).catch(() => null);
+      if (refreshed) setTurnChanges(refreshed);
+      return res;
+    },
+    [applyTurnChangeAction, botId, canUndoDiff, listTurnChanges, resolvedSessionId, setTurnChanges],
+  );
+
+  const handleReapplyDiff = useCallback(
+    async (changeSetId: string) => {
+      if (!botId || !resolvedSessionId || !canUndoDiff) return { ok: false };
+      const res = await applyTurnChangeAction({
+        botId,
+        sessionId: resolvedSessionId,
+        changeSetId,
+        action: 'reapply',
+        confirmedHighRisk: true,
+      });
+      const refreshed = await listTurnChanges({ botId, sessionId: resolvedSessionId }).catch(() => null);
+      if (refreshed) setTurnChanges(refreshed);
+      return res;
+    },
+    [applyTurnChangeAction, botId, canUndoDiff, listTurnChanges, resolvedSessionId, setTurnChanges],
+  );
+
+  useEffect(() => {
+    const runIds = [...new Set(messages.filter((m) => m.role === 'assistant' && m.runId).map((m) => m.runId!))];
+    const missing = runIds.filter((rid) => !requestedArtifactRunIdsRef.current.has(rid)).slice(-6);
+    if (missing.length === 0) return;
+    for (const rid of missing) requestedArtifactRunIdsRef.current.add(rid);
+    let cancelled = false;
+    void Promise.all(
+      missing.map(async (rid) => {
+        const list = await listRunArtifacts(rid).catch(() => []);
+        return [rid, list] as const;
+      }),
+    ).then((pairs) => {
+      if (cancelled) return;
+      setArtifactsByRun((prev) => {
+        const next = { ...prev };
+        for (const [rid, list] of pairs) next[rid] = list;
+        return next;
+      });
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [listRunArtifacts, messages, requestedArtifactRunIdsRef, setArtifactsByRun]);
+
+  const handlePreviewArtifact = useCallback(
+    async (runId: string, artifact: MobileArtifactRecord) => {
+      setArtifactDownloadProgress({ artifactId: artifact.id, percent: 0 });
+      try {
+        const downloaded = await downloadArtifact(runId, artifact.id, (pct) =>
+          setArtifactDownloadProgress({ artifactId: artifact.id, percent: pct }),
+        );
+        const kind = classifyArtifactPreviewKind(downloaded.name, downloaded.mimeType);
+        const dir = getHostArtifactsDir(activeHostId);
+        let targetUri: string | undefined;
+        if (dir) {
+          await FileSystem.makeDirectoryAsync(dir, { intermediates: true }).catch(() => {});
+          const safeName = downloaded.name.replace(/[^a-zA-Z0-9._-]/g, '_');
+          targetUri = `${dir}${Date.now()}-${safeName}`;
+          await FileSystem.writeAsStringAsync(targetUri, uint8ArrayToBase64(downloaded.bytes), {
+            encoding: FileSystem.EncodingType.Base64,
+          }).catch(() => {});
+        }
+        const text = kind === 'text' || kind === 'html' ? new TextDecoder().decode(downloaded.bytes) : undefined;
+        setArtifactPreview({
+          name: downloaded.name,
+          mimeType: downloaded.mimeType,
+          kind,
+          text,
+          localUri: targetUri,
+        });
+      } catch (err) {
+        flashNotice(formatRemoteErrorMessage(err, language));
+      } finally {
+        setArtifactDownloadProgress(null);
+      }
+    },
+    [activeHostId, downloadArtifact, flashNotice, language, setArtifactDownloadProgress, setArtifactPreview],
+  );
+
+  return {
+    handleListWorkspaceFiles,
+    handleReadWorkspaceFile,
+    handleResolveAttachmentImageUri,
+    handleOpenMessageAttachment,
+    actionsByRunId,
+    handleUndoControlAction,
+    handleOpenInspector,
+    handleInspectRun,
+    changesByMessageId,
+    handleOpenDiff,
+    handleUndoDiff,
+    handleReapplyDiff,
+    handlePreviewArtifact,
+  };
+}

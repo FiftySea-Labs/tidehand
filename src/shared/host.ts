@@ -1,17 +1,27 @@
-import type { MobileActionCardBlock, ProactiveFeedbackUiBlock } from '@tidehand/remote-protocol';
+import type {
+  CoreHostActionName,
+  HostActionInput,
+  HostActionOutput,
+  MobileActionCardBlock,
+  ProactiveFeedbackUiBlock,
+} from '@tidehand/remote-protocol';
 import type { ImageAnnotationSummary } from './image-annotation';
+import type { KnownStoreTable, StoreTableRecordMap } from './store-tables';
 
 export type Data = Record<string, unknown>;
 export type Item = Data & { id: string; version?: number };
 export type ObjectRef = { kind: 'bot' | 'flow'; id: string };
 
 export interface Store {
+  get<K extends KnownStoreTable>(table: K, id: string): StoreTableRecordMap[K] | undefined;
   get<T extends Item = Item>(table: string, id: string): T | undefined;
+  list<K extends KnownStoreTable>(table: K): StoreTableRecordMap[K][];
   list<T extends Item = Item>(table: string): T[];
   search?<T extends Item = Item>(table: string, ownerId: string, query: string): T[];
   searchGlobal?(query: string, limit?: number): Array<{ scope: string; id: string; ownerId?: string; body: Item }>;
+  put<K extends KnownStoreTable, T extends StoreTableRecordMap[K]>(table: K, item: T): T;
   put<T extends Item>(table: string, item: T): T;
-  remove(table: string, id: string): void;
+  remove(table: KnownStoreTable | (string & {}), id: string): void;
   redactRunEvents?(runId: string): void;
   emitScopeChange?(scope: string, notify?: boolean): void;
   transaction<T>(write: () => T): T;
@@ -32,6 +42,16 @@ export class HostError extends Error {
 
 export type Handler = (input: Data) => unknown | Promise<unknown>;
 export type Handlers = Record<string, Handler>;
+
+/**
+ * Wraps a typed host action implementation into the standard `Handler` signature
+ * so domain modules can author strongly-typed RPC handlers incrementally.
+ */
+export function defineTypedHandler<TInput extends Data, TOutput>(
+  impl: (input: TInput) => TOutput | Promise<TOutput>,
+): Handler {
+  return (input: Data) => impl(input as TInput);
+}
 
 export type ExecutorPermissionPolicy = 'ask' | 'workspace_auto' | 'trusted';
 export type BotPermissionPolicy = ExecutorPermissionPolicy;
@@ -542,6 +562,33 @@ export interface SystemSegments {
   readonly volatile: readonly PromptSegmentBlock[];
 }
 
+/**
+ * Typed metadata contract carried on `PreparedRun.metadata`.
+ * Preserves index extensibility for domain-specific keys while giving core
+ * lifecycle, cache, compaction, and capability fields compile-time types.
+ */
+export interface PreparedRunMetadata extends Data {
+  botId?: string;
+  flowId?: string;
+  sessionId?: string;
+  groupChatId?: string;
+  groupSessionId?: string;
+  compactionId?: string | null;
+  promptCacheKey?: string;
+  warmCacheReuse?: boolean;
+  promptCacheKeyOverride?: string;
+  capabilityFingerprint?: string;
+  runOutputDir?: string;
+  skillBindingDigest?: string;
+  modelRouteId?: string;
+  providerId?: string;
+  historyEpoch?: number;
+  planMode?: boolean;
+  readOnlyOnly?: boolean;
+  turnContext?: Data;
+  handoff?: Data;
+}
+
 export type PreparedRun = {
   messages: PromptMessage[];
   systemSegments?: SystemSegments;
@@ -552,7 +599,7 @@ export type PreparedRun = {
   tools?: ToolDefinition[];
   requiresTools?: boolean;
   resourceKeys?: Array<{ path: string; write: boolean }>;
-  metadata?: Data;
+  metadata?: PreparedRunMetadata;
 };
 
 export type AttemptPhase = 'prepared' | 'send_intent' | 'accepted' | 'rejected_unexecuted' | 'unknown' | 'terminal';
@@ -644,11 +691,18 @@ export interface Models {
   close?(): void | Promise<void>;
 }
 
-export type HostResponse = { ok: true; value: unknown } | { ok: false; error: { code: string; details?: Data } };
+export type TypedHostResponse<T = unknown> =
+  | { ok: true; value: T }
+  | { ok: false; error: { code: string; details?: Data } };
+export type HostResponse = TypedHostResponse<unknown>;
 
 export interface TideHandBridge {
   setPresentation(language: 'en' | 'zh-CN', theme: 'auto' | 'light' | 'dark'): void;
   getAppearanceBootstrap(): import('./appearance').AppearanceBootstrapSnapshot | undefined;
+  invoke<K extends CoreHostActionName>(
+    action: K,
+    input?: HostActionInput<K>,
+  ): Promise<TypedHostResponse<HostActionOutput<K>>>;
   invoke(action: string, input?: Data): Promise<HostResponse>;
   logBatch?(entries: import('./diagnostics').RendererLogEntry[]): void;
   subscribe(

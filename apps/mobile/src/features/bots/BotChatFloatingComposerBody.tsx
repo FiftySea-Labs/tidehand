@@ -1,0 +1,413 @@
+import type React from 'react';
+import { Keyboard, Platform, Pressable, ScrollView, Text, TextInput, View } from 'react-native';
+import * as Haptics from 'expo-haptics';
+import type { MobileLocationSnapshot } from '@tidehand/remote-protocol';
+import type { SlashCommandSpec } from '@tidehand/composer-kit';
+import {
+  BotChatComposerAttachmentsBar,
+  type BotChatComposerQuote,
+} from '../../components/bot-chat/BotChatComposerAttachmentsBar';
+import { ContextRing } from '../../components/ContextRing';
+import { LiquidGlassSurface } from '../../components/LiquidGlassSurface';
+import { MobileComposerMentionStrip } from '../../components/MobileComposerMentionStrip';
+import { MobileMentionPalette } from '../../components/MobileMentionPalette';
+import { Reicon } from '../../components/Reicon';
+import { tMobile, translateMobile, type MobileLanguage } from '../../i18n';
+import { useMobileTheme } from '../../theme/ThemeProvider';
+import { resolveComposerMentionSegmentColors, type ComposerInputMetrics } from '../composer/composerInputMetrics';
+import type { useMobileComposerKit } from '../composer/useMobileComposerKit';
+import { BotDelegationsBanner } from './BotDelegationsBanner';
+import type { MobileAsyncBotTask } from './botChatStore';
+import { botChatScreenStyles as styles, type ComposerAttachmentItem } from './botChatScreenStyles';
+import type { MobileSessionContextSnapshot } from './controlAndInsightsStore';
+import { formatCompactTokens } from './modelSelection';
+
+export interface BotChatFloatingComposerBodyProps {
+  maxWidth: number | undefined;
+  language: MobileLanguage;
+  canChat: boolean;
+  canSend: boolean;
+  canUploadAttach: boolean;
+  canSwitchModel: boolean;
+  isStreaming: boolean;
+  draft: string;
+  inputRef: React.RefObject<TextInput | null>;
+  composerInputMetrics: ComposerInputMetrics;
+  composerKit: ReturnType<typeof useMobileComposerKit>;
+  stagedAttachmentMimeById: ReadonlyMap<string, string>;
+  quotedMessage: BotChatComposerQuote | null;
+  editingMessageId: string | null;
+  feedbackNotice: string | null;
+  voiceListening: boolean;
+  showScreenshotPill: boolean;
+  attachedLocation: MobileLocationSnapshot | null;
+  attachments: ComposerAttachmentItem[];
+  activeDelegations: MobileAsyncBotTask[];
+  delegationsExpanded: boolean;
+  showComposerStatusStrip: boolean;
+  resolvedModelUnavailable: boolean;
+  composerModelLabel: string;
+  sessionContextSnap: MobileSessionContextSnapshot | null;
+  composerCtxPct: number;
+  onClearQuoteOrEdit: () => void;
+  onToggleVoice: () => void;
+  onAttachRecentScreenshot: () => void;
+  onDismissScreenshotPill: () => void;
+  onClearLocation: () => void;
+  onRetryAttachment: (localId: string) => void;
+  onRemoveAttachment: (localId: string) => void;
+  onToggleDelegationsExpanded: () => void;
+  onCancelDelegationTask: (taskId: string) => void;
+  onSelectSlashCommand: (cmd: SlashCommandSpec) => void;
+  onOpenModelPicker: () => void;
+  onOpenInspector: () => void;
+  onOpenAttachSheet: () => void;
+  onComposerFocusChange: (focused: boolean) => void;
+  onSend: () => void;
+}
+
+export function BotChatFloatingComposerBody(props: BotChatFloatingComposerBodyProps) {
+  const { theme } = useMobileTheme();
+  const {
+    maxWidth,
+    language,
+    canChat,
+    canSend,
+    canUploadAttach,
+    canSwitchModel,
+    isStreaming,
+    draft,
+    inputRef,
+    composerInputMetrics,
+    composerKit,
+    stagedAttachmentMimeById,
+    quotedMessage,
+    editingMessageId,
+    feedbackNotice,
+    voiceListening,
+    showScreenshotPill,
+    attachedLocation,
+    attachments,
+    activeDelegations,
+    delegationsExpanded,
+    showComposerStatusStrip,
+    resolvedModelUnavailable,
+    composerModelLabel,
+    sessionContextSnap,
+    composerCtxPct,
+  } = props;
+
+  return (
+    <View style={{ width: '100%', maxWidth, gap: 8 }}>
+      <BotChatComposerAttachmentsBar
+        language={language}
+        quotedMessage={quotedMessage}
+        editingMessageId={editingMessageId}
+        feedbackNotice={feedbackNotice}
+        voiceListening={voiceListening}
+        showScreenshotPill={showScreenshotPill}
+        attachedLocation={attachedLocation}
+        attachments={attachments}
+        onClearQuoteOrEdit={props.onClearQuoteOrEdit}
+        onToggleVoice={props.onToggleVoice}
+        onAttachRecentScreenshot={props.onAttachRecentScreenshot}
+        onDismissScreenshotPill={props.onDismissScreenshotPill}
+        onClearLocation={props.onClearLocation}
+        onInsertAttachmentRef={(att) => {
+          composerKit.insertAttachmentRef(att);
+          inputRef.current?.focus();
+        }}
+        onRetryAttachment={props.onRetryAttachment}
+        onRemoveAttachment={props.onRemoveAttachment}
+      />
+
+      <BotDelegationsBanner
+        activeDelegations={activeDelegations}
+        expanded={delegationsExpanded}
+        language={language}
+        onToggleExpanded={props.onToggleDelegationsExpanded}
+        onCancelTask={props.onCancelDelegationTask}
+      />
+
+      {canChat && composerKit.trigger ? (
+        <MobileMentionPalette
+          mode={composerKit.trigger.mode}
+          isGroupChat={false}
+          hasWorkspace={composerKit.hasWorkspace}
+          language={language}
+          category={composerKit.category}
+          onCategoryChange={composerKit.setCategory}
+          drillDir={composerKit.drillDir}
+          onStepBackDir={composerKit.stepBackDir}
+          onDrillDir={composerKit.setDrillDir}
+          mentionItems={composerKit.mentionItems}
+          slashItems={composerKit.slashItems}
+          slashSkills={composerKit.slashSkills}
+          loading={composerKit.loading}
+          onSelectMention={composerKit.selectMention}
+          onSelectSlash={props.onSelectSlashCommand}
+          onSelectSlashSkill={composerKit.selectSlashSkill}
+          onDismiss={composerKit.dismissPalette}
+        />
+      ) : null}
+
+      {canChat && composerKit.trackedMentions.length > 0 ? (
+        <MobileComposerMentionStrip
+          mentions={composerKit.trackedMentions}
+          attachmentMimeById={stagedAttachmentMimeById}
+        />
+      ) : null}
+
+      {canChat && composerKit.trayContextRefs.length > 0 ? (
+        <ScrollView
+          horizontal
+          showsHorizontalScrollIndicator={false}
+          keyboardShouldPersistTaps="always"
+          contentContainerStyle={styles.contextTray}
+        >
+          {composerKit.trayContextRefs.map((ctx) => (
+            <View
+              key={`${ctx.kind}:${ctx.id}`}
+              style={[
+                styles.contextTrayChip,
+                { backgroundColor: theme.colors.surface, borderColor: theme.colors.border },
+              ]}
+            >
+              <Reicon
+                name={ctx.kind === 'skill' ? 'sparkles' : 'fileText'}
+                color={theme.colors.textSecondary}
+                size={13}
+                boxSize={16}
+              />
+              <Text
+                style={{ color: theme.colors.text, fontSize: 12, fontWeight: '500', maxWidth: 160 }}
+                numberOfLines={1}
+              >
+                {ctx.kind === 'skill' ? `/${ctx.label}` : ctx.label}
+              </Text>
+              <Pressable onPress={() => composerKit.removeTrayRef(ctx.kind, ctx.id)} hitSlop={6}>
+                <Reicon name="x" color={theme.colors.muted} size={12} boxSize={14} />
+              </Pressable>
+            </View>
+          ))}
+        </ScrollView>
+      ) : null}
+
+      {showComposerStatusStrip ? (
+        <View style={styles.composerStatusRow} testID="bot.composerModelContextStrip">
+          <Pressable
+            disabled={!canSwitchModel}
+            onPress={() => {
+              Keyboard.dismiss();
+              props.onComposerFocusChange(false);
+              props.onOpenModelPicker();
+            }}
+            testID="bot.composerModelPill"
+            style={[
+              styles.composerStatusPill,
+              {
+                backgroundColor: resolvedModelUnavailable ? theme.colors.dangerBg : theme.colors.surface,
+                borderColor: resolvedModelUnavailable ? theme.colors.danger : theme.colors.border,
+                flexShrink: 1,
+              },
+            ]}
+          >
+            <Reicon
+              name="sparkles"
+              color={resolvedModelUnavailable ? theme.colors.dangerFg : theme.colors.muted}
+              size={13}
+              boxSize={15}
+            />
+            <Text
+              style={{
+                color: resolvedModelUnavailable ? theme.colors.dangerFg : theme.colors.textSecondary,
+                fontSize: 11.5,
+                fontWeight: '600',
+                flexShrink: 1,
+              }}
+              numberOfLines={1}
+            >
+              {composerModelLabel}
+            </Text>
+            {canSwitchModel ? <Reicon name="chevronDown" color={theme.colors.muted} size={11} boxSize={13} /> : null}
+          </Pressable>
+
+          {sessionContextSnap ? (
+            <Pressable
+              onPress={() => {
+                Keyboard.dismiss();
+                props.onComposerFocusChange(false);
+                props.onOpenInspector();
+              }}
+              testID="bot.composerContextPill"
+              style={[
+                styles.composerStatusPill,
+                { backgroundColor: theme.colors.surface, borderColor: theme.colors.border },
+              ]}
+            >
+              <ContextRing percent={composerCtxPct} size={13} strokeWidth={2} />
+              <Text
+                style={{
+                  color:
+                    composerCtxPct >= 90
+                      ? theme.colors.dangerFg
+                      : composerCtxPct >= 75
+                        ? theme.colors.warningFg
+                        : theme.colors.textSecondary,
+                  fontSize: 11.5,
+                  fontWeight: '600',
+                }}
+                numberOfLines={1}
+              >
+                {composerCtxPct}% · {formatCompactTokens(sessionContextSnap.usedTokens)}
+              </Text>
+            </Pressable>
+          ) : null}
+        </View>
+      ) : null}
+
+      {!canChat ? (
+        <LiquidGlassSurface
+          cornerRadius={24}
+          glassStyle="regular"
+          contentStyle={{
+            paddingHorizontal: 18,
+            paddingVertical: 14,
+            flexDirection: 'row',
+            alignItems: 'center',
+            gap: 8,
+          }}
+        >
+          <Reicon name="lock" color={theme.colors.muted} size={15} boxSize={18} />
+          <Text style={{ color: theme.colors.textSecondary, fontSize: 13.5, flex: 1 }}>
+            {tMobile(language, 'mobile.bots.readOnlyAccessToThis')}
+          </Text>
+        </LiquidGlassSurface>
+      ) : (
+        <LiquidGlassSurface cornerRadius={28} glassStyle="regular" interactive contentStyle={styles.composerInner}>
+          {canUploadAttach ? (
+            <Pressable
+              testID="bot.attachButton"
+              accessibilityLabel={translateMobile(language, 'chatAttach')}
+              onPress={() => {
+                if (Platform.OS === 'ios') {
+                  void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+                }
+                props.onOpenAttachSheet();
+              }}
+              style={[styles.attachBtn, { backgroundColor: theme.colors.quiet }]}
+            >
+              <Reicon name="plus" color={theme.colors.textSecondary} size={17} boxSize={22} />
+            </Pressable>
+          ) : null}
+
+          <Pressable
+            testID="bot.mentionButton"
+            accessibilityLabel={tMobile(language, 'common.composer.mention.title')}
+            onPress={() => {
+              void Haptics.selectionAsync().catch(() => {});
+              composerKit.insertAtTrigger();
+              inputRef.current?.focus();
+            }}
+            style={[styles.attachBtn, { backgroundColor: theme.colors.quiet }]}
+          >
+            <Text allowFontScaling={false} style={[styles.mentionBtnText, { color: theme.colors.accent }]}>
+              @
+            </Text>
+          </Pressable>
+
+          <TextInput
+            testID="bot.composerInput"
+            ref={inputRef}
+            value={composerKit.trackedMentions.length === 0 ? draft : undefined}
+            onChangeText={composerKit.onChangeText}
+            onSelectionChange={(e) => {
+              const { start, end } = e.nativeEvent.selection;
+              composerKit.onSelectionChange(start, end);
+            }}
+            onFocus={() => props.onComposerFocusChange(true)}
+            onBlur={() => props.onComposerFocusChange(false)}
+            multiline
+            placeholder={
+              voiceListening
+                ? translateMobile(language, 'chatVoiceListening')
+                : translateMobile(language, 'chatPlaceholder')
+            }
+            placeholderTextColor={voiceListening ? theme.colors.accent : theme.colors.muted}
+            style={[styles.input, composerInputMetrics, { color: theme.colors.text }]}
+          >
+            {composerKit.trackedMentions.length > 0
+              ? composerKit.draftSegments.map((seg, idx) =>
+                  seg.kind === 'mention' ? (
+                    <Text
+                      key={idx}
+                      style={{
+                        fontSize: composerInputMetrics.fontSize,
+                        lineHeight: composerInputMetrics.lineHeight,
+                        ...resolveComposerMentionSegmentColors(seg.mention.kind, theme),
+                        fontWeight: '600',
+                      }}
+                    >
+                      {seg.text}
+                    </Text>
+                  ) : (
+                    <Text
+                      key={idx}
+                      style={{
+                        color: theme.colors.text,
+                        fontSize: composerInputMetrics.fontSize,
+                        lineHeight: composerInputMetrics.lineHeight,
+                      }}
+                    >
+                      {seg.text}
+                    </Text>
+                  ),
+                )
+              : null}
+          </TextInput>
+
+          <Pressable
+            testID="bot.voiceButton"
+            accessibilityLabel={translateMobile(language, 'chatVoice')}
+            onPress={props.onToggleVoice}
+            style={[styles.attachBtn, { backgroundColor: voiceListening ? theme.colors.selected : 'transparent' }]}
+          >
+            <Reicon
+              name="mic"
+              color={voiceListening ? theme.colors.accent : theme.colors.textSecondary}
+              size={17}
+              boxSize={22}
+            />
+          </Pressable>
+
+          <Pressable
+            accessibilityLabel={
+              isStreaming && !canSend
+                ? translateMobile(language, 'chatStop')
+                : isStreaming && canSend
+                  ? translateMobile(language, 'chatSteer')
+                  : translateMobile(language, 'chatSend')
+            }
+            onPress={props.onSend}
+            style={[
+              styles.sendCircle,
+              {
+                backgroundColor:
+                  isStreaming && !canSend ? theme.colors.text : canSend ? theme.colors.action : theme.colors.quiet,
+              },
+            ]}
+          >
+            <Reicon
+              name={isStreaming && !canSend ? 'stop' : 'arrowUp'}
+              color={
+                isStreaming && !canSend ? theme.colors.background : canSend ? theme.colors.onAction : theme.colors.muted
+              }
+              size={16}
+              boxSize={20}
+            />
+          </Pressable>
+        </LiquidGlassSurface>
+      )}
+    </View>
+  );
+}

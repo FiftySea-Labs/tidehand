@@ -36,8 +36,8 @@ import {
 import { object, optionalText, text } from './common';
 import { parseImageDimensions } from './image-dimensions';
 
-export const MAX_ATTACHMENT_BYTES = 50 * 1024 * 1024;
-export const MAX_ATTACHMENTS_PER_MESSAGE = 10;
+import { MAX_ATTACHMENT_BYTES, MAX_ATTACHMENTS_PER_MESSAGE } from '../../shared/attachments';
+export { MAX_ATTACHMENT_BYTES, MAX_ATTACHMENTS_PER_MESSAGE };
 const MAX_INLINE_TEXT_PREVIEW = 32_000;
 const MAX_PREVIEW_BYTES = 15 * 1024 * 1024;
 

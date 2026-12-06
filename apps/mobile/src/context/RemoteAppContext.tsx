@@ -1,12 +1,10 @@
 import '../transport/polyfills';
 import type React from 'react';
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
-import { AppState, Platform } from 'react-native';
+import { Platform } from 'react-native';
 import Constants from 'expo-constants';
-import * as Network from 'expo-network';
 import { router, usePathname } from 'expo-router';
 import { isTabRouteHref, resolveTabReturnAction } from '../features/navigation/tabletShell';
-import { reconcileReconnectedHost } from '@tidehand/remote-client';
 import {
   WorkspaceFrameCache,
   type ConnectionState,
@@ -17,17 +15,12 @@ import {
   type RemoteTopic,
   type UnifiedInboxSnapshot,
 } from '@tidehand/remote-protocol';
-import { clearFormatCaches, setCurrentMobileLanguage, type MobileLanguage } from '../i18n';
+import { setCurrentMobileLanguage, type MobileLanguage } from '../i18n';
 import { setMobileAvatarFetcher, type RemoteAvatarBlob } from '../features/media/avatarCache';
 import { wipeHostMediaDir } from '../features/media/hostMediaCache';
-import {
-  buildWorkspaceMetaPatch,
-  createDebouncedMetaPersister,
-  toCacheableConversations,
-  toCacheableGroupMessages,
-} from '../features/cache/workspaceCacheBridge';
+import { createDebouncedMetaPersister, toCacheableConversations } from '../features/cache/workspaceCacheBridge';
 import { bindSharedMobileDraftStore } from '../features/composer/draftStore';
-import { bindRosterPrefsStorage, useRosterPrefsStore } from '../features/groups/rosterPrefsStore';
+import { bindRosterPrefsStorage } from '../features/groups/rosterPrefsStore';
 import type { createAttentionController, MobileAttentionItem } from '../features/attention/attentionStore';
 import {
   createBotChatController,
@@ -44,9 +37,6 @@ import {
   resetAllRemoteStores,
   shouldApplyRunSnapshot,
   useAttentionStore,
-  useFlowStore,
-  useHostSessionStore,
-  useRosterStore,
   useRunStreamStore,
   type WorkspaceHydrationState,
 } from '../stores/remoteStores';
@@ -54,38 +44,24 @@ import type {
   MobileBotGroup,
   MobileGroupChat,
   MobileGroupMessage,
-  MobileGroupRound,
   MobileGroupSession,
   MobileSidebarPrefs,
 } from '../features/groups/groupChatStore';
 import type { createMultiHostPool, HostPoolEntryState } from '../features/hosts/hostPool';
-import {
-  createNativePushSealBridge,
-  resolveNativePushToken,
-  subscribeNativePushTokenChanges,
-} from '../features/notifications/nativePushToken';
+import { createNativePushSealBridge } from '../features/notifications/nativePushToken';
 import type { NonGmsKeepaliveMode } from '../features/notifications/nonGmsKeepalive';
-import {
-  dismissDeliveredAttentionNotifications,
-  presentLocalNotification,
-  registerNotificationCategories,
-  startNotificationResponseListener,
-} from '../features/notifications/notificationRuntime';
+import { dismissDeliveredAttentionNotifications } from '../features/notifications/notificationRuntime';
 import { isAndroidGmsAvailable } from '../features/updates/androidInstallerBridge';
-import { runBackgroundQuickApproval } from '../features/notifications/quickApprovalRunner';
-import { registerHostSealedPush, type PushRegistrationStatus } from '../features/notifications/pushRegistration';
+import type { PushRegistrationStatus } from '../features/notifications/pushRegistration';
 import { createMobileHostManager } from '../features/security/hostManager';
 import {
   createFlowController,
-  normalizeMobileFlowList,
-  normalizeScheduleList,
   type MobileFlowGroup,
   type MobileScheduleSummary,
   type MobileFlowSummary,
 } from '../features/flows/flowStore';
-import { isMobileTestBuild, resolveMobileEffectiveRelayUrl } from '../features/testing/testEnvironment';
-import { connectPairedHost, MOBILE_REMOTE_CAPABILITIES, type ConnectedHostSession } from '../transport/connectHost';
-import { resolveMobileDeviceIdentity } from '../transport/deviceInfo';
+import { isMobileTestBuild } from '../features/testing/testEnvironment';
+import type { ConnectedHostSession } from '../transport/connectHost';
 import {
   consumePendingHostSwitchId,
   interceptIncomingDeepLink,
@@ -99,14 +75,7 @@ import {
   getSharedMobilePrefsStorage,
 } from '../transport/persistentStorage';
 import type { PairedHostCredential } from '../transport/secureStore';
-import {
-  isActiveStatus,
-  LANGUAGE_STORAGE_KEY,
-  mapAppState,
-  mapNetworkState,
-  mergeOlderMessages,
-  toCacheableMessages,
-} from './remote-app/helpers';
+import { isActiveStatus, LANGUAGE_STORAGE_KEY, mergeOlderMessages, toCacheableMessages } from './remote-app/helpers';
 import type {
   CrossHostAttentionItem,
   HostSummarySnapshot,
@@ -130,6 +99,15 @@ import { useLiveMetaPersistence } from './remote-app/useLiveMetaPersistence';
 import { useMultiHostPool } from './remote-app/useMultiHostPool';
 import { useOfflineCacheHydration } from './remote-app/useOfflineCacheHydration';
 import { useRemoteStoreSync } from './remote-app/useRemoteStoreSync';
+import {
+  handleGroupSessionsChangedTopicEvent,
+  handleHostStatusTopicEvent,
+  handleSettledRunTargetRefresh,
+  type HostTopicEventContext,
+} from './remote-app/hostTopicHandlers';
+import { commitHostSnapshotAndOpenFirstBot, fetchHostSnapshotOrLegacy } from './remote-app/hydrateHostSnapshot';
+import { useOsAndPushLifecycle } from './remote-app/useOsAndPushLifecycle';
+import { useRunStreamControllers } from './remote-app/useRunStreamControllers';
 
 export type {
   CrossHostAttentionItem,
@@ -669,6 +647,36 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
         setAttentions(attCtrl.listAll());
       }
 
+      const topicCtx: HostTopicEventContext = {
+        hostId,
+        rpc,
+        chatCtrl,
+        flowCtrl,
+        attCtrl,
+        activeHostRef,
+        poolRef,
+        activeGroupSessionRef,
+        pageEtagBySessionRef,
+        nextBeforeSeqRef,
+        workspaceCache,
+        setEffectiveAcl,
+        setConversationsByBot,
+        setBots,
+        setFlows,
+        setSchedules,
+        setAttentions,
+        setHostSummary,
+        setBotGroups,
+        setFlowGroups,
+        setSidebarPrefs,
+        setGroupChats,
+        setProjectedGroupSessions,
+        setProjectedGroupMessages,
+        setProjectedSessionMessages,
+        setHasMoreBySession,
+        runPageCacheWrite,
+      };
+
       rpc.onTopicEvent((ev) => {
         if (ev.topic === 'attention:inbox' && ev.type === 'inbox.changed') {
           if (rpc.hasNegotiatedCapability('unified-inbox-v1')) {
@@ -684,65 +692,7 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
           return;
         }
         if (activeHostRef.current?.hostId !== hostId) return;
-        if (ev.topic === 'host:status' && ev.type === 'acl.updated') {
-          const nextAcl = (ev.payload as { effectiveAcl?: EffectiveAclView }).effectiveAcl;
-          if (nextAcl && typeof nextAcl === 'object') {
-            setEffectiveAcl(nextAcl);
-            const allowedBotIds = new Set(Object.keys(nextAcl.botModes ?? {}));
-            if (!nextAcl.isOwner) {
-              setConversationsByBot((prev) => {
-                const pruned: Record<string, MobileConversationItem[]> = {};
-                for (const [bid, list] of Object.entries(prev)) {
-                  if (allowedBotIds.has(bid)) pruned[bid] = list;
-                }
-                return pruned;
-              });
-            }
-          }
-          void Promise.all([
-            chatCtrl.listBots().catch(() => null),
-            flowCtrl.listOverview().catch(() => null),
-            attCtrl ? attCtrl.sync().catch(() => null) : Promise.resolve(null),
-            rpc.invoke<HostSummarySnapshot>('remote.hostSummary', {}).catch(() => null),
-          ]).then(([nextBots, nextOverview, nextAtt, nextSummary]) => {
-            if (activeHostRef.current?.hostId !== hostId) return;
-            if (nextBots !== null) setBots(nextBots);
-            if (nextOverview !== null) {
-              setFlows(nextOverview.flows);
-              setSchedules(nextOverview.schedules);
-            }
-            if (nextAtt !== null) {
-              setAttentions(nextAtt);
-              poolRef.current?.updateHostAttentions(hostId, nextAtt);
-            }
-            if (nextSummary) setHostSummary(nextSummary);
-          });
-          return;
-        }
-        if (ev.topic === 'host:status' && ev.type === 'sidebar.changed') {
-          void Promise.all([
-            rpc.invoke<MobileBotGroup[]>('botGroups.list', {}).catch(() => null),
-            rpc.invoke<MobileSidebarPrefs>('sidebarPrefs.get', {}).catch(() => null),
-            chatCtrl.listBots().catch(() => null),
-            rpc.invoke<MobileGroupChat[]>('groupChats.list', {}).catch(() => null),
-            rpc.hasNegotiatedCapability('flow-groups-v1')
-              ? rpc.invoke<MobileFlowGroup[]>('flowGroups.list', {}).catch(() => null)
-              : Promise.resolve(null),
-            flowCtrl.listOverview().catch(() => null),
-          ]).then(([nextGroups, nextPrefs, nextBots, nextGroupChats, nextFlowGroups, nextOverview]) => {
-            if (activeHostRef.current?.hostId !== hostId) return;
-            if (Array.isArray(nextGroups)) setBotGroups(nextGroups);
-            if (nextPrefs) setSidebarPrefs(nextPrefs);
-            if (nextBots !== null) setBots(nextBots);
-            if (Array.isArray(nextGroupChats)) setGroupChats(nextGroupChats);
-            if (Array.isArray(nextFlowGroups)) setFlowGroups(nextFlowGroups);
-            if (nextOverview) {
-              setFlows(nextOverview.flows);
-              setSchedules(nextOverview.schedules);
-            }
-          });
-          return;
-        }
+        if (handleHostStatusTopicEvent(topicCtx, ev)) return;
         if (ev.topic.startsWith('bot:') && ev.type === 'sessions.changed') {
           const payloadBotId =
             typeof ev.payload.botId === 'string' && ev.payload.botId
@@ -829,58 +779,7 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
           return;
         }
         if (ev.topic.startsWith('group:') && ev.type === 'group.sessions.changed') {
-          const payloadGroupId =
-            typeof ev.payload.groupChatId === 'string' && ev.payload.groupChatId
-              ? ev.payload.groupChatId
-              : (ev.topic.split(':')[1] ?? '');
-          if (!payloadGroupId) return;
-          const payloadSessionIds = Array.isArray(ev.payload.sessionIds)
-            ? ev.payload.sessionIds.filter((s): s is string => typeof s === 'string' && s.length > 0)
-            : [];
-          const trackedSid = activeGroupSessionRef.current.get(payloadGroupId);
-          const sessionIdsToReload = new Set<string>(payloadSessionIds);
-          if (trackedSid) sessionIdsToReload.add(trackedSid);
-
-          void Promise.all([
-            rpc.invoke<MobileGroupChat[]>('groupChats.list', {}).catch(() => null),
-            rpc
-              .invoke<MobileGroupSession[]>('groupChats.sessions.list', { groupChatId: payloadGroupId })
-              .catch(() => null),
-          ]).then(([nextGroupChats, nextSessions]) => {
-            if (activeHostRef.current?.hostId !== hostId) return;
-            if (Array.isArray(nextGroupChats)) setGroupChats(nextGroupChats);
-            if (Array.isArray(nextSessions)) {
-              setProjectedGroupSessions(payloadGroupId, nextSessions);
-              if (sessionIdsToReload.size === 0 && nextSessions[0]) {
-                sessionIdsToReload.add(nextSessions[0].id);
-              }
-            }
-            for (const sid of sessionIdsToReload) {
-              void rpc
-                .invoke<{ items: MobileGroupMessage[] }>('groupChats.messages.page', {
-                  groupChatId: payloadGroupId,
-                  groupSessionId: sid,
-                  limit: 80,
-                })
-                .then((page) => {
-                  if (activeHostRef.current?.hostId !== hostId) return;
-                  if (page?.items) {
-                    setProjectedGroupMessages(sid, page.items);
-                    const matchedSession = nextSessions?.find((s) => s.id === sid);
-                    runPageCacheWrite(hostId, () =>
-                      workspaceCache.saveGroupSessionSnapshot(hostId, {
-                        groupChatId: payloadGroupId,
-                        sessionId: sid,
-                        title: matchedSession?.title,
-                        updatedAt: Date.now(),
-                        messages: toCacheableGroupMessages(page.items),
-                      }),
-                    );
-                  }
-                })
-                .catch(() => {});
-            }
-          });
+          handleGroupSessionsChangedTopicEvent(topicCtx, ev);
           return;
         }
         if (ev.topic === 'flows:overview') {
@@ -905,88 +804,7 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
           void rpc.unsubscribe([`run:${runId}` as RemoteTopic]).catch(() => {});
           const target = runTargetRef.current.get(runId);
           if (target) {
-            if (target.kind === 'bot') {
-              const settledStatus =
-                typeof ev.payload.status === 'string' ? ev.payload.status : (snap?.status ?? 'succeeded');
-              if (settledStatus === 'failed' || settledStatus === 'interrupted') {
-                const errCode =
-                  typeof ev.payload.error === 'string' && ev.payload.error.trim()
-                    ? ev.payload.error.trim()
-                    : snap?.error || 'EXECUTION_FAILED';
-                const errDetail =
-                  ev.payload.errorDetail &&
-                  typeof ev.payload.errorDetail === 'object' &&
-                  !Array.isArray(ev.payload.errorDetail)
-                    ? (ev.payload.errorDetail as Record<string, unknown>)
-                    : snap?.errorDetail;
-                useRunStreamStore.getState().setSessionFailedRun(target.sessionId, {
-                  runId,
-                  status: settledStatus,
-                  error: errCode,
-                  ...(errDetail ? { errorDetail: errDetail } : {}),
-                  endedAt: snap?.endedAt ?? Date.now(),
-                  ...(snap?.reasoningText ? { reasoningText: snap.reasoningText } : {}),
-                  ...(snap?.steps?.length ? { steps: snap.steps } : {}),
-                  retryable: true,
-                  source: 'live',
-                });
-              } else if (settledStatus === 'succeeded') {
-                useRunStreamStore.getState().setSessionFailedRun(target.sessionId, null);
-              }
-            }
-            clearRunTarget(runId);
-            if (target.kind === 'bot') {
-              const prevEtag = pageEtagBySessionRef.current.get(target.sessionId);
-              void chatCtrl
-                .loadPage(target.botId, target.sessionId, undefined, 30, prevEtag)
-                .then((page) => {
-                  if (page.etag) pageEtagBySessionRef.current.set(target.sessionId, page.etag);
-                  if (page.unchanged) return;
-                  nextBeforeSeqRef.current[target.sessionId] = page.nextBeforeSeq;
-                  setHasMoreBySession((prev) => ({ ...prev, [target.sessionId]: page.hasMore }));
-                  setProjectedSessionMessages(target.sessionId, page.messages);
-                  runPageCacheWrite(hostId, () =>
-                    workspaceCache.saveSessionSnapshot(hostId, {
-                      botId: target.botId,
-                      sessionId: target.sessionId,
-                      lastSeq: snap?.lastSeq ?? 0,
-                      updatedAt: Date.now(),
-                      messages: toCacheableMessages(page.messages),
-                    }),
-                  );
-                })
-                .catch(() => {});
-            } else if (target.kind === 'group') {
-              void rpc
-                .invoke<{ items: MobileGroupMessage[] }>('groupChats.messages.page', {
-                  groupChatId: target.groupChatId,
-                  groupSessionId: target.groupSessionId,
-                  limit: 80,
-                })
-                .then((page) => {
-                  if (activeHostRef.current?.hostId !== hostId) return;
-                  if (page?.items) {
-                    setProjectedGroupMessages(target.groupSessionId, page.items);
-                    runPageCacheWrite(hostId, () =>
-                      workspaceCache.saveGroupSessionSnapshot(hostId, {
-                        groupChatId: target.groupChatId,
-                        sessionId: target.groupSessionId,
-                        updatedAt: Date.now(),
-                        messages: toCacheableGroupMessages(page.items),
-                      }),
-                    );
-                  }
-                })
-                .catch(() => {});
-            } else {
-              void flowCtrl
-                .listOverview()
-                .then((overview) => {
-                  setFlows(overview.flows);
-                  setSchedules(overview.schedules);
-                })
-                .catch(() => {});
-            }
+            handleSettledRunTargetRefresh({ ctx: topicCtx, runId, target, payload: ev.payload, snap, clearRunTarget });
           }
           void rpc
             .invoke<HostSummarySnapshot>('remote.hostSummary', {})
@@ -1009,90 +827,17 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
         ...[...activeRunCursors.keys()].map((id) => `run:${id}` as const),
       ];
 
-      let summary: HostSummarySnapshot | null = null;
-      let attList: MobileAttentionItem[] | null = null;
-      let botList: MobileBotSummary[] | null = null;
-      let groupList: MobileBotGroup[] | null = null;
-      let flowGroupList: MobileFlowGroup[] | null = null;
-      let prefsRes: MobileSidebarPrefs | null = null;
-      let groupChatList: MobileGroupChat[] | null = null;
-      let overview: { flows: MobileFlowSummary[]; schedules: MobileScheduleSummary[] } | null = null;
-
-      // Round 1: pipeline topic subscription + `remote.syncSnapshot` (1 compressed RTT instead of 7 serial RPCs).
-      const syncPromise = rpc.hasNegotiatedCapability('sync-v1')
-        ? rpc
-            .invoke<{
-              unchanged?: boolean;
-              revision?: number;
-              aclVersion?: number;
-              hostSummary?: HostSummarySnapshot;
-              bots?: MobileBotSummary[];
-              botGroups?: MobileBotGroup[];
-              flowGroups?: MobileFlowGroup[];
-              sidebarPrefs?: MobileSidebarPrefs;
-              groupChats?: MobileGroupChat[];
-              flows?: MobileFlowSummary[];
-              schedules?: MobileScheduleSummary[];
-              attentions?: MobileAttentionItem[];
-              inboxSnapshot?: UnifiedInboxSnapshot;
-            }>('remote.syncSnapshot', { sinceRevision: 0, sinceAclVersion: -1 })
-            .catch(() => null)
-        : Promise.resolve(null);
-
-      const [, snapshot] = await Promise.all([rpc.subscribe(initialTopics).catch(() => {}), syncPromise]);
-
-      if (snapshot && snapshot.unchanged !== true && typeof snapshot.revision === 'number') {
-        syncCursorByHostRef.current.set(hostId, {
-          revision: snapshot.revision,
-          aclVersion: typeof snapshot.aclVersion === 'number' ? snapshot.aclVersion : 0,
-        });
-        summary = snapshot.hostSummary ?? null;
-        botList = Array.isArray(snapshot.bots) ? snapshot.bots : null;
-        groupList = Array.isArray(snapshot.botGroups) ? snapshot.botGroups : null;
-        flowGroupList = Array.isArray(snapshot.flowGroups) ? snapshot.flowGroups : null;
-        prefsRes = snapshot.sidebarPrefs ?? null;
-        groupChatList = Array.isArray(snapshot.groupChats) ? snapshot.groupChats : null;
-        overview = {
-          flows: Array.isArray(snapshot.flows) ? normalizeMobileFlowList(snapshot.flows) : [],
-          schedules: snapshot.schedules !== undefined ? normalizeScheduleList(snapshot.schedules) : [],
-        };
-        if (Array.isArray(snapshot.attentions)) {
-          attList = attCtrl ? attCtrl.hydrate(snapshot.attentions) : snapshot.attentions;
-        }
-        if (snapshot.inboxSnapshot && typeof snapshot.inboxSnapshot === 'object') {
-          useAttentionStore.getState().syncUnifiedInbox(hostId, snapshot.inboxSnapshot, activeHostRef.current?.hostId);
-        } else {
-          useAttentionStore.getState().syncUnifiedInbox(hostId, null, activeHostRef.current?.hostId);
-        }
-      } else {
-        // Legacy host fallback without `sync-v1`: run lists in parallel in a single round.
-        const [reconciled, legacyBots, legacyOverview, legacyGroups, legacyPrefs, legacyGroupChats] = await Promise.all(
-          [
-            reconcileReconnectedHost({
-              rpc,
-              activeRunCursors,
-              onRunEvents: () => {},
-            }).catch(() => null),
-            chatCtrl.listBots().catch(() => null),
-            flowCtrl.listOverview().catch(() => null),
-            rpc.invoke<MobileBotGroup[]>('botGroups.list', {}).catch(() => null),
-            rpc.invoke<MobileSidebarPrefs>('sidebarPrefs.get', {}).catch(() => null),
-            rpc.invoke<MobileGroupChat[]>('groupChats.list', {}).catch(() => null),
-          ],
-        );
-        summary = (reconciled?.hostSummary as HostSummarySnapshot | null) ?? null;
-        botList = legacyBots;
-        overview = legacyOverview;
-        groupList = legacyGroups;
-        prefsRes = legacyPrefs;
-        groupChatList = legacyGroupChats;
-        if (reconciled?.pendingAttentions) {
-          const items = reconciled.pendingAttentions as unknown as MobileAttentionItem[];
-          attList = attCtrl ? attCtrl.hydrate(items) : items;
-        } else if (attCtrl) {
-          attList = await attCtrl.sync().catch(() => null);
-        }
-      }
+      const fetched = await fetchHostSnapshotOrLegacy({
+        hostId,
+        rpc,
+        chatCtrl,
+        flowCtrl,
+        attCtrl,
+        initialTopics,
+        activeRunCursors,
+        activeHostId: () => activeHostRef.current?.hostId,
+        syncCursorByHost: syncCursorByHostRef.current,
+      });
 
       if (activeRunCursors.size > 0 && activeHostRef.current?.hostId === hostId) {
         await Promise.all(
@@ -1115,129 +860,41 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
         );
       }
 
-      if (activeHostRef.current?.hostId !== hostId) return;
-
-      const hasFreshSnapshot =
-        Boolean(snapshot && snapshot.unchanged !== true && typeof snapshot.revision === 'number') ||
-        summary !== null ||
-        botList !== null ||
-        attList !== null ||
-        overview !== null ||
-        Array.isArray(groupList) ||
-        Array.isArray(flowGroupList) ||
-        prefsRes !== null ||
-        Array.isArray(groupChatList);
-      if (!hasFreshSnapshot) {
-        // Every hydration RPC failed (e.g. instant disconnect after handshake): keep cached
-        // state intact without falsely flipping to `live` or overwriting disk cache with empties.
-        return;
-      }
-
-      if (summary) setHostSummary(summary);
-      if (attList !== null) {
-        reconcileAttentionNotifications(hostId, attList);
-        setAttentions(attList);
-        poolRef.current?.updateHostAttentions(hostId, attList);
-      }
-      if (botList !== null) setBots(botList);
-      if (Array.isArray(groupList)) setBotGroups(groupList);
-      if (Array.isArray(flowGroupList)) setFlowGroups(flowGroupList);
-      if (prefsRes) setSidebarPrefs(prefsRes);
-      if (Array.isArray(groupChatList)) setGroupChats(groupChatList);
-      if (overview !== null) {
-        setFlows(overview.flows);
-        setSchedules(overview.schedules);
-      }
-      setHydrationState('live');
-      hydrationStateRef.current = 'live';
-      setQuietStartUntil(0);
-
-      useRosterPrefsStore
-        .getState()
-        .pruneGroups(
-          hostId,
-          Array.isArray(groupList) ? groupList.map((g) => g.id) : undefined,
-          Array.isArray(flowGroupList) ? flowGroupList.map((g) => g.id) : undefined,
-        );
-
-      const { platform } = resolveMobileDeviceIdentity();
-      void registerHostSealedPush({
+      await commitHostSnapshotAndOpenFirstBot({
         hostId,
-        platform,
         rpc,
-        secrets: secretStorage,
-        resolveNativeToken: resolveNativePushToken,
-        nativeSealSync: nativePushSealBridge,
-      })
-        .then((res) => {
-          if (activeHostRef.current?.hostId === hostId) setPushStatus(res);
-        })
-        .catch(() => {});
-
-      const immediatePatch = buildWorkspaceMetaPatch({
-        bots: botList ?? useRosterStore.getState().bots,
-        botGroups: Array.isArray(groupList) ? groupList : useRosterStore.getState().botGroups,
-        flowGroups: Array.isArray(flowGroupList) ? flowGroupList : useFlowStore.getState().flowGroups,
-        sidebarPrefs: prefsRes ?? useRosterStore.getState().sidebarPrefs,
-        groupChats: Array.isArray(groupChatList) ? groupChatList : useRosterStore.getState().groupChats,
-        flows: overview ? overview.flows : useFlowStore.getState().flows,
-        schedules: overview ? overview.schedules : useFlowStore.getState().schedules,
-        effectiveAcl: useHostSessionStore.getState().effectiveAcl,
-        hostCapabilities: useHostSessionStore.getState().hostCapabilities,
-        hostSummary: summary ?? useHostSessionStore.getState().hostSummary,
-        inboxSnapshot: useAttentionStore.getState().unifiedInboxByHost[hostId] ?? null,
-        language: languageRef.current,
+        chatCtrl,
+        fetched,
+        activeHostRef,
+        hydrationStateRef,
+        languageRef,
+        poolRef,
+        activeBotSessionRef,
+        pageEtagBySessionRef,
+        nextBeforeSeqRef,
+        secretStorage,
+        nativePushSealBridge,
+        workspaceCache,
+        metaPersister,
+        reconcileAttentionNotifications,
+        hydrateBotActiveRuns,
+        setHostSummary,
+        setAttentions,
+        setBots,
+        setBotGroups,
+        setFlowGroups,
+        setSidebarPrefs,
+        setGroupChats,
+        setFlows,
+        setSchedules,
+        setHydrationState,
+        setQuietStartUntil,
+        setPushStatus,
+        setConversationsByBot,
+        setHasMoreBySession,
+        setProjectedSessionMessages,
+        runPageCacheWrite,
       });
-      void workspaceCache
-        .saveSkeleton(hostId, immediatePatch)
-        .then((saved) => {
-          if (saved) metaPersister.recordSaved(hostId, immediatePatch);
-        })
-        .catch(() => {});
-
-      // Round 2: open initial BOT in a single composite RPC (`conversations.openBot`).
-      if (botList?.[0]) {
-        const firstBotId = botList[0].id;
-        const opened = await chatCtrl.openBot(firstBotId).catch(() => ({
-          sessions: [] as MobileConversationItem[],
-          activeSessionId: undefined,
-          activeRuns: undefined,
-          page: undefined,
-        }));
-        if (activeHostRef.current?.hostId !== hostId) return;
-        setConversationsByBot((prev) => ({ ...prev, [firstBotId]: opened.sessions }));
-        if (opened.sessions.length > 0) {
-          runPageCacheWrite(hostId, () =>
-            workspaceCache.saveBotConversations(hostId, {
-              [firstBotId]: toCacheableConversations(firstBotId, opened.sessions),
-            }),
-          );
-        }
-        if (opened.activeSessionId) {
-          activeBotSessionRef.current.set(firstBotId, opened.activeSessionId);
-        }
-        if (opened.activeRuns?.length) {
-          hydrateBotActiveRuns(firstBotId, opened.activeRuns, opened.activeSessionId, rpc);
-        }
-        if (opened.activeSessionId && opened.page) {
-          const sid = opened.activeSessionId;
-          const activeConv = opened.sessions.find((c) => c.id === sid);
-          if (opened.page.etag) pageEtagBySessionRef.current.set(sid, opened.page.etag);
-          nextBeforeSeqRef.current[sid] = opened.page.nextBeforeSeq;
-          setHasMoreBySession((prev) => ({ ...prev, [sid]: opened.page!.hasMore }));
-          setProjectedSessionMessages(sid, opened.page.messages);
-          runPageCacheWrite(hostId, () =>
-            workspaceCache.saveSessionSnapshot(hostId, {
-              botId: firstBotId,
-              sessionId: sid,
-              title: activeConv?.title,
-              lastSeq: opened.page!.messages.at(-1)?.seq ?? 0,
-              updatedAt: Date.now(),
-              messages: toCacheableMessages(opened.page!.messages),
-            }),
-          );
-        }
-      }
     },
     [clearRunTarget, hydrateBotActiveRuns, reconcileCaughtTerminalRun, removeQueuedRun, runPageCacheWrite],
   );
@@ -1330,53 +987,46 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
   });
   const { switchHost, refreshWorkspace } = hostLifecycleActions;
 
-  // Observe OS network transitions and AppState lifecycle (M08 + M15).
-  useEffect(() => {
-    let mounted = true;
-    void Network.getNetworkStateAsync()
-      .then((state) => {
-        if (!mounted) return;
-        const kind = mapNetworkState(state);
-        networkKindRef.current = kind;
-        void poolRef.current?.onNetworkChange(kind);
-      })
-      .catch(() => {});
-
-    const netSub = Network.addNetworkStateListener((state) => {
-      const kind = mapNetworkState(state);
-      networkKindRef.current = kind;
-      void poolRef.current?.onNetworkChange(kind);
-      if (kind === 'wifi' && activeHostRef.current) {
-        setTimeout(() => {
-          if (activeHostRef.current) tryUpgradeLanRef.current?.(activeHostRef.current.hostId);
-        }, 300);
+  useOsAndPushLifecycle({
+    language,
+    testEntryEnabled,
+    secretStorage,
+    nativePushSealBridge,
+    metaPersister,
+    draftStore,
+    hostManager,
+    poolRef,
+    connectionsByHostRef,
+    credsByHostRef,
+    activeHostRef,
+    relayEnvRef,
+    networkKindRef,
+    lanHintsByHostRef,
+    tryUpgradeLanRef,
+    languageRef,
+    setPushStatus,
+    onForegroundActive: () => foregroundCatchUpRef.current?.(),
+    onOpenDeepLink: (deepLink) => {
+      const targetRoute = interceptIncomingDeepLink(deepLink);
+      if (!targetRoute) return;
+      try {
+        if (isTabRouteHref(targetRoute)) {
+          const navAction = resolveTabReturnAction(pathnameRef.current, router.canDismiss());
+          if (navAction === 'dismissTo') {
+            router.dismissTo(targetRoute as never);
+          } else if (navAction === 'replace') {
+            router.replace(targetRoute as never);
+          } else {
+            router.navigate(targetRoute as never);
+          }
+        } else {
+          router.push(targetRoute as never);
+        }
+      } catch {
+        // Router may not be mounted yet; pairIntentStore retains host switch.
       }
-    });
-
-    const appSub = AppState.addEventListener('change', (next) => {
-      const mapped = mapAppState(next);
-      if (mapped === 'active') {
-        clearFormatCaches();
-        foregroundCatchUpRef.current?.();
-      } else {
-        // Flush debounced workspace metadata and composer drafts immediately before OS suspends the app.
-        void metaPersister.flushAll().catch(() => {});
-        void draftStore.flushAll().catch(() => {});
-      }
-      void poolRef.current?.onAppStateChange(mapped);
-      if (mapped === 'active' && networkKindRef.current === 'wifi' && activeHostRef.current) {
-        setTimeout(() => {
-          if (activeHostRef.current) tryUpgradeLanRef.current?.(activeHostRef.current.hostId);
-        }, 300);
-      }
-    });
-
-    return () => {
-      mounted = false;
-      netSub.remove();
-      appSub.remove();
-    };
-  }, []);
+    },
+  });
 
   // Boot restore + deep-link multi-host switch listener (M08 + M14).
   useEffect(() => {
@@ -1394,97 +1044,6 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
       connectionsByHostRef.current.clear();
     };
   }, [rebuildMultiHostPool, switchHost]);
-
-  // Register interactive L2 approval categories, push token rotation, and OS notification tap/actions (M14).
-  useEffect(() => {
-    void registerNotificationCategories(language);
-  }, [language]);
-
-  useEffect(() => {
-    const { platform } = resolveMobileDeviceIdentity();
-    const offToken = subscribeNativePushTokenChanges((token, apnsEnvironment) => {
-      for (const [hostId, conn] of connectionsByHostRef.current.entries()) {
-        void registerHostSealedPush({
-          hostId,
-          platform,
-          rpc: conn.rpc,
-          secrets: secretStorage,
-          pushTokenOverride: token,
-          apnsEnvironmentOverride: apnsEnvironment,
-          nativeSealSync: nativePushSealBridge,
-        })
-          .then((res) => {
-            if (activeHostRef.current?.hostId === hostId) setPushStatus(res);
-          })
-          .catch(() => {});
-      }
-    });
-
-    const offResponse = startNotificationResponseListener((action) => {
-      if (action.kind === 'open_deeplink') {
-        const targetRoute = interceptIncomingDeepLink(action.deepLink);
-        if (targetRoute) {
-          try {
-            if (isTabRouteHref(targetRoute)) {
-              const navAction = resolveTabReturnAction(pathnameRef.current, router.canDismiss());
-              if (navAction === 'dismissTo') {
-                router.dismissTo(targetRoute as never);
-              } else if (navAction === 'replace') {
-                router.replace(targetRoute as never);
-              } else {
-                router.navigate(targetRoute as never);
-              }
-            } else {
-              router.push(targetRoute as never);
-            }
-          } catch {
-            // Router may not be mounted yet; pairIntentStore retains host switch.
-          }
-        }
-        return;
-      }
-
-      void runBackgroundQuickApproval({
-        hostId: action.hostId,
-        attentionId: action.attentionId,
-        decision: action.decision,
-        requiresUnlock: action.requiresUnlock,
-        requestId: action.requestId,
-        language: languageRef.current,
-        budgetMs: 12_000,
-        getExistingRpc: (targetHostId) => connectionsByHostRef.current.get(targetHostId)?.rpc ?? null,
-        connectEphemeralHost: async (targetHostId, timeoutMs) => {
-          const cred =
-            credsByHostRef.current.get(targetHostId) ??
-            (await hostManager.listHosts().catch(() => [])).find((h) => h.hostId === targetHostId);
-          if (!cred) return null;
-          const effectiveCred: PairedHostCredential = {
-            ...cred,
-            relayUrl: resolveMobileEffectiveRelayUrl(cred.relayUrl, testEntryEnabled, relayEnvRef.current),
-          };
-          const session = await connectPairedHost({
-            cred: effectiveCred,
-            dynamicLanHints: lanHintsByHostRef.current.get(targetHostId),
-            networkKind: networkKindRef.current,
-            lanTimeoutMs: Math.min(timeoutMs, 1_400),
-            handshakeTimeoutMs: timeoutMs,
-            appVersion: '0.1.0',
-            capabilities: MOBILE_REMOTE_CAPABILITIES,
-          });
-          return {
-            rpc: session.rpc,
-            close: (code, reason) => session.close(code, reason),
-          };
-        },
-        notifyOutcome: (title, body) => presentLocalNotification(title, body),
-      }).catch(() => {});
-    });
-
-    return () => {
-      offToken();
-      offResponse();
-    };
-  }, []);
 
   const loadBotConversation = useCallback(
     async (
@@ -1585,57 +1144,14 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
     setHostSummary,
   });
 
-  const reconcileTerminalRun = useCallback(
-    (
-      runId: string,
-      snapshot: {
-        status: string;
-        text?: string;
-        reasoning?: string;
-        error?: string;
-        errorDetail?: string | Record<string, unknown>;
-        endedAt?: number;
-        lastSeq?: number;
-        result?: Record<string, unknown>;
-        steps?: unknown[];
-      },
-    ) => {
-      if (!runId || isRunStatusActive(snapshot.status)) return;
-      const merged = chatCtrlRef.current?.reconcileRunSnapshot(runId, snapshot as Record<string, unknown>);
-      streamBatcherRef.current?.delete(runId);
-      useRunStreamStore.getState().updateActiveRuns((prev) => {
-        const existing = prev[runId];
-        const nextSnap: MobileActiveRunStream = merged ?? {
-          ...(existing ?? {
-            runId,
-            status: snapshot.status,
-            text: '',
-            reasoningText: '',
-            steps: [],
-            lastSeq: 0,
-          }),
-          status: snapshot.status,
-          ...(typeof snapshot.text === 'string' && snapshot.text.length >= (existing?.text.length ?? 0)
-            ? { text: snapshot.text }
-            : {}),
-          ...(typeof snapshot.reasoning === 'string' &&
-          snapshot.reasoning.length >= (existing?.reasoningText.length ?? 0)
-            ? { reasoningText: snapshot.reasoning }
-            : {}),
-          ...(typeof snapshot.error === 'string' ? { error: snapshot.error } : {}),
-          endedAt: snapshot.endedAt ?? existing?.endedAt ?? Date.now(),
-          lastSeq: Math.max(existing?.lastSeq ?? 0, snapshot.lastSeq ?? 0),
-        };
-        return shouldApplyRunSnapshot(existing, nextSnap) ? { ...prev, [runId]: nextSnap } : prev;
-      });
-      clearRunTarget(runId);
-      const rpc = getActiveRpc();
-      if (rpc) {
-        void rpc.unsubscribe([`run:${runId}` as RemoteTopic]).catch(() => {});
-      }
-    },
-    [clearRunTarget, getActiveRpc],
-  );
+  const { reconcileTerminalRun, registerGroupRunStreams } = useRunStreamControllers({
+    chatCtrlRef,
+    streamBatcherRef,
+    activeGroupSessionRef,
+    getActiveRpc,
+    registerRunTarget,
+    clearRunTarget,
+  });
 
   useEffect(() => {
     foregroundCatchUpRef.current = () => {
@@ -1669,70 +1185,6 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
       foregroundCatchUpRef.current = null;
     };
   }, [getActiveRpc, reconcileCaughtTerminalRun]);
-
-  const registerGroupRunStreams = useCallback(
-    async (rpc: RemoteRpcClient, groupChatId: string, groupSessionId: string, runIds: string[], roundId?: string) => {
-      activeGroupSessionRef.current.set(groupChatId, groupSessionId);
-      const ctrl = chatCtrlRef.current;
-      const botIdByRunId = new Map<string, string>();
-      if (roundId && runIds.length > 0) {
-        const round = await rpc.invoke<MobileGroupRound>('groupChats.rounds.get', { roundId }).catch(() => null);
-        if (round && Array.isArray(round.targetBotIds) && Array.isArray(round.activeRunIds)) {
-          round.activeRunIds.forEach((rid, idx) => {
-            const bid = round.targetBotIds[idx];
-            if (bid) botIdByRunId.set(rid, bid);
-          });
-        }
-      }
-      const activeTopics: RemoteTopic[] = [`group:${groupChatId}:sessions` as RemoteTopic];
-      const terminalTopics: RemoteTopic[] = [];
-      const seeded: MobileActiveRunStream[] = [];
-      for (const rid of runIds) {
-        const snapshot: MobileActiveRunStream = {
-          runId: rid,
-          status: 'running',
-          text: '',
-          reasoningText: '',
-          steps: [],
-          lastSeq: 0,
-        };
-        const merged = ctrl ? ctrl.seedActiveRun(snapshot) : snapshot;
-        if (merged.endedAt !== undefined || !isRunStatusActive(merged.status)) {
-          clearRunTarget(rid);
-          terminalTopics.push(`run:${rid}` as RemoteTopic);
-          continue;
-        }
-        registerRunTarget(rid, {
-          kind: 'group',
-          groupChatId,
-          groupSessionId,
-          roundId,
-          botId: botIdByRunId.get(rid),
-        });
-        seeded.push(merged);
-        activeTopics.push(`run:${rid}` as RemoteTopic);
-      }
-      if (seeded.length > 0) {
-        useRunStreamStore.getState().updateActiveRuns((prev) => {
-          let changed = false;
-          const next = { ...prev };
-          for (const snap of seeded) {
-            const existing = next[snap.runId];
-            if (!existing || shouldApplyRunSnapshot(existing, snap)) {
-              next[snap.runId] = snap;
-              changed = true;
-            }
-          }
-          return changed ? next : prev;
-        });
-      }
-      if (terminalTopics.length > 0) {
-        void rpc.unsubscribe(terminalTopics).catch(() => {});
-      }
-      void rpc.subscribe(activeTopics).catch(() => {});
-    },
-    [clearRunTarget, registerRunTarget],
-  );
 
   const handoffFlowToBot = useCallback(
     async (

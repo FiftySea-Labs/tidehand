@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { extractAttentionPresentation } from '@tidehand/remote-protocol';
 import { HostError, type Data, type Handlers, type Item, type Run, type Store } from '../../shared/host';
-import { buildAttentionPresentation, truncateUtf8Safe } from '../domains/attention-presenter';
+import { buildAttentionPresentation, truncateUtf8Safe } from './attention-presenter';
 import { queryAttentionRecords, queryPendingAttentionRecords } from '../storage/indexed-queries';
 
 const MAX_FULL_PAYLOAD_RPC_BYTES = 512 * 1024;

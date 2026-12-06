@@ -1,0 +1,322 @@
+import type React from 'react';
+import { useCallback, useRef, useState } from 'react';
+import { Keyboard, Platform, Share, type TextInput } from 'react-native';
+import * as Clipboard from 'expo-clipboard';
+import * as Haptics from 'expo-haptics';
+import type { MobileLocationSnapshot } from '@tidehand/remote-protocol';
+import { renderMentionDisplayText, type SlashCommandSpec } from '@tidehand/composer-kit';
+import type { BotChatComposerQuote } from '../../components/bot-chat/BotChatComposerAttachmentsBar';
+import type { RemoteAppActionsValue } from '../../context/RemoteAppContext';
+import { tMobile, translateMobile, type MobileLanguage } from '../../i18n';
+import { useRunStreamStore } from '../../stores/remoteStores';
+import type { useMobileComposerKit } from '../composer/useMobileComposerKit';
+import { formatRemoteErrorMessage } from '../security/aclPermissions';
+import { buildQuotedMessagePrefix } from './bot-chat-helpers';
+import type {
+  MobileBotSummary,
+  MobileChatAttachment,
+  MobileChatMessage,
+  MobileConversationItem,
+  MobileFailedRunSummary,
+} from './botChatStore';
+import type { ComposerAttachmentItem } from './botChatScreenStyles';
+
+export function useBotChatSlashAndSend(params: {
+  botId: string;
+  bot: MobileBotSummary | undefined;
+  resolvedSessionId: string | undefined;
+  activeConversation: MobileConversationItem | undefined;
+  messages: readonly MobileChatMessage[];
+  language: MobileLanguage;
+  canChat: boolean;
+  canSend: boolean;
+  isStreaming: boolean;
+  activeStreamRunId: string | undefined;
+  quotedMessage: BotChatComposerQuote | null;
+  editingMessageId: string | null;
+  readyAttachmentIds: readonly string[];
+  attachments: readonly ComposerAttachmentItem[];
+  attachedLocation: MobileLocationSnapshot | null;
+  composerKit: ReturnType<typeof useMobileComposerKit>;
+  nearBottomRef: { current: boolean };
+  inputRef: React.RefObject<TextInput | null>;
+  ensureActiveSessionId: () => Promise<string | undefined>;
+  handleOpenModelPicker: () => Promise<void>;
+  handleInspectRun: (runId: string) => Promise<void>;
+  flashNotice: (msg: string) => void;
+  setDraft: (value: string) => void;
+  setSessionId: (id: string | undefined) => void;
+  setAttachments: React.Dispatch<React.SetStateAction<ComposerAttachmentItem[]>>;
+  setAttachedLocation: (v: MobileLocationSnapshot | null) => void;
+  setQuotedMessage: (v: BotChatComposerQuote | null) => void;
+  setEditingMessageId: (v: string | null) => void;
+  setSideQuestionAnchor: (v: MobileChatMessage | null) => void;
+  setSideQuestionInput: (v: string) => void;
+  setSideQuestionAnswer: (v: string | null) => void;
+  createBotConversation: RemoteAppActionsValue['createBotConversation'];
+  compactConversation: RemoteAppActionsValue['compactConversation'];
+  setConversationPlanMode: RemoteAppActionsValue['setConversationPlanMode'];
+  exportConversationMarkdown: RemoteAppActionsValue['exportConversationMarkdown'];
+  cancelRun: RemoteAppActionsValue['cancelRun'];
+  editAndResendBotMessage: RemoteAppActionsValue['editAndResendBotMessage'];
+  steerOrQueueBotMessage: RemoteAppActionsValue['steerOrQueueBotMessage'];
+  sendBotMessage: RemoteAppActionsValue['sendBotMessage'];
+  retryBotMessage: RemoteAppActionsValue['retryBotMessage'];
+}) {
+  const {
+    botId,
+    bot,
+    resolvedSessionId,
+    activeConversation,
+    messages,
+    language,
+    canChat,
+    canSend,
+    isStreaming,
+    activeStreamRunId,
+    quotedMessage,
+    editingMessageId,
+    readyAttachmentIds,
+    attachments,
+    attachedLocation,
+    composerKit,
+    nearBottomRef,
+    inputRef,
+    ensureActiveSessionId,
+    handleOpenModelPicker,
+    handleInspectRun,
+    flashNotice,
+    setDraft,
+    setSessionId,
+    setAttachments,
+    setAttachedLocation,
+    setQuotedMessage,
+    setEditingMessageId,
+    setSideQuestionAnchor,
+    setSideQuestionInput,
+    setSideQuestionAnswer,
+    createBotConversation,
+    compactConversation,
+    setConversationPlanMode,
+    exportConversationMarkdown,
+    cancelRun,
+    editAndResendBotMessage,
+    steerOrQueueBotMessage,
+    sendBotMessage,
+    retryBotMessage,
+  } = params;
+
+  async function executeSlashCommand(cmdId: SlashCommandSpec['id'], arg = '') {
+    if (!botId) return;
+    if (cmdId === 'new') {
+      setDraft('');
+      composerKit.clearComposerState();
+      const created = await createBotConversation(botId).catch(() => undefined);
+      if (created?.id) setSessionId(created.id);
+      return;
+    }
+    if (cmdId === 'model') {
+      setDraft('');
+      composerKit.clearComposerState();
+      Keyboard.dismiss();
+      void handleOpenModelPicker();
+      return;
+    }
+    if (cmdId === 'compact') {
+      if (!resolvedSessionId) return;
+      setDraft('');
+      composerKit.clearComposerState();
+      await compactConversation(botId, resolvedSessionId);
+      flashNotice(tMobile(language, 'mobile.bots.contextCompacted'));
+      return;
+    }
+    if (cmdId === 'plan') {
+      if (!resolvedSessionId) return;
+      setDraft('');
+      composerKit.clearComposerState();
+      const nextEnabled = !activeConversation?.planMode;
+      await setConversationPlanMode(botId, resolvedSessionId, nextEnabled);
+      flashNotice(tMobile(language, nextEnabled ? 'common.session.planModeOn' : 'common.session.planModeOff'));
+      return;
+    }
+    if (cmdId === 'export') {
+      if (!resolvedSessionId) return;
+      setDraft('');
+      composerKit.clearComposerState();
+      const exported = await exportConversationMarkdown(botId, resolvedSessionId).catch(() => undefined);
+      if (exported?.markdown) {
+        await Share.share({ message: exported.markdown, title: exported.fileName }).catch(async () => {
+          await Clipboard.setStringAsync(exported.markdown).catch(() => {});
+          flashNotice(tMobile(language, 'mobile.bots.messageCopied'));
+        });
+      }
+      return;
+    }
+    if (cmdId === 'side') {
+      setDraft('');
+      composerKit.clearComposerState();
+      const anchor = messages[messages.length - 1] ?? {
+        id: 'side-anchor',
+        role: 'assistant' as const,
+        text: activeConversation?.title ?? bot?.name ?? '',
+        createdAt: Date.now(),
+      };
+      setSideQuestionAnchor(anchor);
+      setSideQuestionInput(arg);
+      setSideQuestionAnswer(null);
+      return;
+    }
+    if (cmdId === 'to-flow') {
+      setDraft(tMobile(language, 'common.composer.slash.toFlowPrompt'));
+      return;
+    }
+    if (cmdId === 'help') {
+      setDraft('');
+      composerKit.clearComposerState();
+      flashNotice('/new · /compact · /model · /plan · /export · /side · /to-flow · @');
+    }
+  }
+
+  function handleSelectSlashCommand(cmd: SlashCommandSpec) {
+    void executeSlashCommand(cmd.id).catch((err) => flashNotice(formatRemoteErrorMessage(err, language)));
+  }
+
+  async function handleSend() {
+    if (!botId) return;
+    if (!canChat) {
+      flashNotice(tMobile(language, 'mobile.bots.yourSharedAccessRoleIs'));
+      return;
+    }
+    try {
+      const { wireText, contextRefs, slashInvocation } = composerKit.serializeForSend();
+      if (slashInvocation && readyAttachmentIds.length === 0) {
+        await executeSlashCommand(slashInvocation.id, slashInvocation.arg);
+        return;
+      }
+
+      const targetSessionId = await ensureActiveSessionId();
+      if (!targetSessionId) return;
+
+      if (isStreaming && !canSend && activeStreamRunId) {
+        await cancelRun(activeStreamRunId);
+        return;
+      }
+      if (!canSend) return;
+
+      if (Platform.OS === 'ios') {
+        void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+      }
+
+      const rawText = wireText;
+      const quoteLabel = buildQuotedMessagePrefix(
+        quotedMessage,
+        tMobile(language, 'mobile.bots.image'),
+        renderMentionDisplayText,
+      );
+      const text = quoteLabel ? `> ${quoteLabel}\n\n${rawText}` : rawText;
+      const attachmentIds = [...readyAttachmentIds];
+      const attachmentPreviews: MobileChatAttachment[] = attachments
+        .filter((a) => a.status === 'ready' && a.attachmentId)
+        .map((a) => ({
+          id: a.attachmentId!,
+          name: a.name,
+          mimeType: a.sourceAsset?.mimeType ?? (a.isImage ? 'image/jpeg' : undefined),
+          kind: a.isImage ? 'image' : 'file',
+          localUri: a.uri,
+        }));
+      const editTargetId = editingMessageId;
+      const locationToSend = attachedLocation ?? undefined;
+      setDraft('');
+      composerKit.clearComposerState();
+      setAttachments([]);
+      setAttachedLocation(null);
+      setQuotedMessage(null);
+      setEditingMessageId(null);
+      nearBottomRef.current = true;
+
+      if (editTargetId && rawText.trim()) {
+        await editAndResendBotMessage(botId, targetSessionId, editTargetId, rawText.trim());
+        flashNotice(tMobile(language, 'mobile.bots.editedAndResent'));
+        return;
+      }
+
+      if (isStreaming && attachmentIds.length === 0 && !locationToSend && contextRefs.length === 0 && text.trim()) {
+        const res = await steerOrQueueBotMessage(botId, targetSessionId, activeStreamRunId, text);
+        flashNotice(translateMobile(language, res.delivery === 'steered' ? 'chatSteeredHint' : 'chatQueuedHint'));
+        return;
+      }
+
+      await sendBotMessage(
+        botId,
+        targetSessionId,
+        text,
+        attachmentIds.length ? attachmentIds : undefined,
+        attachmentPreviews.length ? attachmentPreviews : undefined,
+        locationToSend,
+        contextRefs.length ? contextRefs : undefined,
+      );
+    } catch (err) {
+      flashNotice(formatRemoteErrorMessage(err, language));
+    }
+  }
+
+  const [retryingFailedRunId, setRetryingFailedRunId] = useState<string | null>(null);
+  const retryingFailedRunRef = useRef<string | null>(null);
+
+  const handleRetryFailedRun = useCallback(
+    (failed: MobileFailedRunSummary) => {
+      if (!canChat || !resolvedSessionId) return;
+      if (retryingFailedRunRef.current === failed.runId) return;
+      retryingFailedRunRef.current = failed.runId;
+      setRetryingFailedRunId(failed.runId);
+      void retryBotMessage(botId, resolvedSessionId, failed.userMessageId, failed.runId)
+        .catch((err) => {
+          flashNotice(formatRemoteErrorMessage(err, language));
+        })
+        .finally(() => {
+          if (retryingFailedRunRef.current === failed.runId) {
+            retryingFailedRunRef.current = null;
+            setRetryingFailedRunId(null);
+          }
+        });
+    },
+    [botId, canChat, flashNotice, language, resolvedSessionId, retryBotMessage],
+  );
+
+  const handleEditLastUserMessage = useCallback(() => {
+    for (let i = messages.length - 1; i >= 0; i--) {
+      const item = messages[i];
+      if (item && item.role === 'user' && item.text.trim()) {
+        setDraft(item.text);
+        setTimeout(() => inputRef.current?.focus(), 60);
+        return;
+      }
+    }
+  }, [inputRef, messages, setDraft]);
+
+  const handleInspectFailedRun = useCallback(
+    (runId: string) => {
+      void handleInspectRun(runId);
+    },
+    [handleInspectRun],
+  );
+
+  const handleDismissFailedRun = useCallback(
+    (runId: string) => {
+      if (!resolvedSessionId) return;
+      useRunStreamStore.getState().dismissSessionFailedRun(resolvedSessionId, runId);
+    },
+    [resolvedSessionId],
+  );
+
+  return {
+    executeSlashCommand,
+    handleSelectSlashCommand,
+    handleSend,
+    retryingFailedRunId,
+    handleRetryFailedRun,
+    handleEditLastUserMessage,
+    handleInspectFailedRun,
+    handleDismissFailedRun,
+  };
+}

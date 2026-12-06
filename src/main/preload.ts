@@ -1,5 +1,5 @@
 import { contextBridge, ipcRenderer } from 'electron';
-import type { TideHandBridge } from '../shared/host';
+import type { Data, TideHandBridge } from '../shared/host';
 
 type ChangeEvent = Parameters<Parameters<TideHandBridge['subscribe']>[0]>[0];
 type ChangeListener = (event: ChangeEvent) => void;
@@ -28,7 +28,8 @@ const bridge: TideHandBridge = {
       return undefined;
     }
   },
-  invoke: (action, input) => ipcRenderer.invoke('tidehand:invoke', action, input),
+  invoke: ((action: string, input?: Data) =>
+    ipcRenderer.invoke('tidehand:invoke', action, input)) as TideHandBridge['invoke'],
   logBatch: (entries) => ipcRenderer.send('tidehand:log', entries),
   subscribe(listener) {
     listeners.add(listener);

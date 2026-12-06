@@ -61,7 +61,7 @@
       },
       "suspicious": {
         "noImportCycles": "error",
-        "noExplicitAny": "off",
+        "noExplicitAny": "error",
         "noControlCharactersInRegex": "off",
         "noAssignInExpressions": "off",
         "noArrayIndexKey": "off",
@@ -406,6 +406,66 @@
                   {
                     "group": ["**/src/main/**", "**/src/renderer/**"],
                     "message": "Mobile modules must not import from desktop src/main/** or src/renderer/**. Share code via @tidehand/* packages."
+                  }
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "includes": ["src/main/models/**/*.ts", "!src/main/models/**/*.test.ts"],
+      "linter": {
+        "rules": {
+          "style": {
+            "noRestrictedImports": {
+              "level": "error",
+              "options": {
+                "patterns": [
+                  {
+                    "group": [
+                      "../domains",
+                      "../domains/**",
+                      "../../domains",
+                      "../../domains/**",
+                      "../../../domains",
+                      "../../../domains/**"
+                    ],
+                    "message": "Model harnesses (src/main/models/**) must not import from src/main/domains/**. Place shared policy/prompt helpers in src/main/policy/ or src/shared/."
+                  }
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "includes": ["src/main/runtime/**/*.ts", "!src/main/runtime/**/*.test.ts"],
+      "linter": {
+        "rules": {
+          "style": {
+            "noRestrictedImports": {
+              "level": "error",
+              "options": {
+                "patterns": [
+                  {
+                    "group": [
+                      "../domains",
+                      "../domains/**",
+                      "../../domains",
+                      "../../domains/**",
+                      "../../../domains",
+                      "../../../domains/**",
+                      "../models",
+                      "../models/**",
+                      "../../models",
+                      "../../models/**",
+                      "../../../models",
+                      "../../../models/**"
+                    ],
+                    "message": "Core runtime kernel (src/main/runtime/**) must not import from src/main/domains/** or src/main/models/**. Invert dependencies through interfaces in src/shared/host.ts."
                   }
                 ]
               }

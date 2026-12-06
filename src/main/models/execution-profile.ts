@@ -1,13 +1,14 @@
-import { existsSync, realpathSync } from 'node:fs';
-import { dirname, isAbsolute, normalize, relative, resolve } from 'node:path';
+import { isAbsolute, normalize, relative, resolve } from 'node:path';
 import type { Data, ExecutorPermissionPolicy, PreparedRun, Run, ToolDefinition } from '../../shared/host';
 import { detectDesktopInputShellBypass } from '../capabilities/desktop-input-guard';
-import { assessShellCommand } from '../domains/shell-guard';
-import { isWorkspaceSkillConfigPath } from '../domains/skill-files';
-import { isUnattendedFailClosedRun } from '../domains/trusted-policy';
-import { isSafeSshConfigOrPublicKeyPath, SENSITIVE_CREDENTIAL_DIR_SEGMENTS } from '../policy/sensitive-paths';
+import { isUnattendedFailClosedRun } from '../policy/run-origin';
+import { isSensitivePath, isWithinWorkspace, resolveRealOrParent } from '../policy/sensitive-paths';
+import { assessShellCommand } from '../policy/shell-guard';
+import { isWorkspaceSkillConfigPath } from '../policy/skill-paths';
 import { listNativeCliAlignedKinds } from './harness-descriptors';
 import type { Kind } from './types';
+
+export { isSensitivePath, isWithinWorkspace };
 
 export type ToolExecutionMode = 'native_owner' | 'native_confined_workspace' | 'host_controlled_strict';
 
@@ -64,109 +65,8 @@ export const NATIVE_REDUNDANT_FILE_TOOLS = new Set([
 
 export const NATIVE_REDUNDANT_SHELL_TOOLS = new Set(['run_shell']);
 
-const SENSITIVE_BASENAMES = new Set([
-  '.env',
-  '.npmrc',
-  '.netrc',
-  '.pypirc',
-  'id_rsa',
-  'id_dsa',
-  'id_ecdsa',
-  'id_ed25519',
-  'tidehand.db',
-  'tidehand.db-wal',
-  'tidehand.db-shm',
-]);
-
-const SENSITIVE_DIR_SEGMENTS = SENSITIVE_CREDENTIAL_DIR_SEGMENTS;
-
 const SENSITIVE_SHELL_RE =
   /(?:~\/|\/|^|\s)(?:\.ssh|\.gnupg|\.aws|\.kube|\.netrc|\.npmrc|\.env(?:\.[a-zA-Z0-9_-]+)?|\.git\/hooks|id_rsa|id_ed25519)\b/u;
-
-function resolveRealOrParent(targetPath: string): string {
-  const normalized = normalize(resolve(targetPath));
-  try {
-    if (existsSync(normalized)) return realpathSync(normalized);
-    let cursor = dirname(normalized);
-    const tail: string[] = [normalized.slice(cursor.length).replace(/^[/\\]+/, '')];
-    while (cursor && cursor !== dirname(cursor)) {
-      if (existsSync(cursor)) {
-        return normalize(resolve(realpathSync(cursor), ...tail));
-      }
-      const next = dirname(cursor);
-      tail.unshift(cursor.slice(next.length).replace(/^[/\\]+/, ''));
-      cursor = next;
-    }
-  } catch {
-    // Fall back to normalized absolute path if filesystem inspection fails.
-  }
-  return normalized;
-}
-
-/**
- * Checks whether a path resides strictly inside the bound workspace directory,
- * resolving symlinks to prevent workspace escape.
- */
-export function isWithinWorkspace(targetPath: string, workspacePath: string): boolean {
-  const resolvedTarget = resolveRealOrParent(targetPath);
-  const resolvedRoot = resolveRealOrParent(workspacePath);
-  const rel = relative(resolvedRoot, resolvedTarget);
-  return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel));
-}
-
-/**
- * Hard-denies paths touching OS credentials, SSH/GPG keys, dotenv secrets,
- * Git hooks, or TideHand's own application data internals (while permitting
- * normal project files inside the BOT's own managed workspace directory).
- */
-export function isSensitivePath(
-  targetPath: string,
-  dataRoot?: string,
-  workspacePath?: string,
-  allowedReadFiles?: readonly string[],
-  options?: { allowSafeSshConfig?: boolean },
-): boolean {
-  const resolved = resolveRealOrParent(targetPath);
-  if (allowedReadFiles?.length) {
-    for (const allowed of allowedReadFiles) {
-      if (resolveRealOrParent(allowed) === resolved) return false;
-    }
-  }
-  const inOwnWorkspace = workspacePath ? isWithinWorkspace(resolved, workspacePath) : false;
-  if (dataRoot && isWithinWorkspace(resolved, dataRoot) && !inOwnWorkspace) return true;
-
-  const segments = resolved.split(/[/\\]+/u).filter(Boolean);
-  for (let i = 0; i < segments.length - 1; i += 1) {
-    if (segments[i]!.toLowerCase() === 'library' && segments[i + 1]!.toLowerCase() === 'keychains') {
-      return true;
-    }
-  }
-
-  if (options?.allowSafeSshConfig && isSafeSshConfigOrPublicKeyPath(resolved)) {
-    return false;
-  }
-
-  const base = segments[segments.length - 1] ?? '';
-  const lowerBase = base.toLowerCase();
-
-  if (SENSITIVE_BASENAMES.has(lowerBase)) return true;
-  if (lowerBase.startsWith('.env.') && !lowerBase.endsWith('.example') && !lowerBase.endsWith('.template')) {
-    return true;
-  }
-  if (lowerBase.endsWith('.pem') || lowerBase.endsWith('.key') || lowerBase.endsWith('.p12')) {
-    return true;
-  }
-
-  for (let i = 0; i < segments.length; i += 1) {
-    const lowerSeg = segments[i]!.toLowerCase();
-    const lowerNext = segments[i + 1]?.toLowerCase();
-    if (SENSITIVE_DIR_SEGMENTS.has(lowerSeg)) return true;
-    if (lowerSeg === '.docker' && lowerNext === 'config.json') return true;
-    if (lowerSeg === '.git' && lowerNext === 'hooks') return true;
-  }
-
-  return false;
-}
 
 /**
  * Returns `SSH_AUTH_SOCK` from the host environment exclusively for interactive

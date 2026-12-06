@@ -1,8 +1,12 @@
 import { DurableObject } from 'cloudflare:workers';
 import {
+  buildPresenceEnvelope,
+  buildRegisteredEnvelope,
+  createWebhookReplyTracker,
   CUSTOM_WEBHOOK_HEADER_PATTERN,
   decodeBase64Url,
   encodeStandardBase64,
+  evaluateRelayBurstWindow,
   filterWebhookHeaders,
   filterWebhookQuery,
   formatSelfRoutingRequestId,
@@ -20,19 +24,17 @@ import {
   RELAY_CLOSE_DEVICE_REMOVED,
   RELAY_CLOSE_REPLACED,
   RELAY_CLOSE_TOO_MANY_CONNECTIONS,
-  RELAY_CLOSE_VERSION_MISMATCH,
   RELAY_PING_FRAME,
   RELAY_PONG_FRAME,
   RELAY_TOKEN_HASH_PATTERN,
-  REMOTE_PROTOCOL_VERSION,
+  routeRelayInboundFrame,
   sealWebhookEnvelopeWebCrypto,
   validatePushDispatchBody,
-  validateWebhookSyncReply,
   WEBHOOK_SYNC_REPLY_TIMEOUT_MS,
   type DeviceCert,
+  type RelayBurstBucket,
   type RelayEnvelope,
   type WebhookEndpointSyncEntry,
-  type WebhookSyncReply,
 } from '@tidehand/remote-protocol';
 import {
   extractBearerToken,
@@ -152,9 +154,9 @@ export class RelayHostHub extends DurableObject<Env> {
   /** Ephemeral in-memory long-poll wakeups (pairing state itself lives in SQLite). */
   private readonly pollWaiters = new Map<string, Set<() => void>>();
   /** Ephemeral in-memory waiters for short (<=3.5s) synchronous online webhook replies. */
-  private readonly webhookReplyWaiters = new Map<string, (reply: WebhookSyncReply) => void>();
+  private readonly webhookReplies = createWebhookReplyTracker();
   /** Ephemeral active-window frame rate buckets (cleared naturally on hibernation). */
-  private readonly burstBuckets = new Map<string, { windowStart: number; count: number; bulkCount: number }>();
+  private readonly burstBuckets = new Map<string, RelayBurstBucket>();
   /** Non-production diagnostic counters used to verify zero-wakeup auto-responses. */
   private messageHandledCount = 0;
 
@@ -254,12 +256,7 @@ export class RelayHostHub extends DurableObject<Env> {
   }
 
   private broadcastPresence(changedPeerId: string, online: boolean, reason?: string, excludeConnId?: string): void {
-    const payload: Record<string, unknown> = {
-      peerId: changedPeerId,
-      online,
-      ...(reason ? { reason } : {}),
-    };
-    const envelope: RelayEnvelope = { v: 1, kind: 'presence', payload };
+    const envelope = buildPresenceEnvelope({ peerId: changedPeerId, online, reason });
     for (const socket of this.ctx.getWebSockets()) {
       const att = this.getAttachment(socket);
       if (!att || att.replaced) continue;
@@ -865,18 +862,16 @@ export class RelayHostHub extends DurableObject<Env> {
     const hostOnline = this.ctx.getWebSockets(roleTag('host')).some((s) => !this.getAttachment(s)?.replaced);
     const pendingWebhookCount = peer.role === 'host' ? this.storage.getInboxStats(Date.now()).count : undefined;
 
-    this.sendEnvelope(server, {
-      v: 1,
-      kind: 'registered',
-      payload: {
+    this.sendEnvelope(
+      server,
+      buildRegisteredEnvelope({
         peerId: peer.peerId,
         hostId,
         role: peer.role,
-        protocolVersion: REMOTE_PROTOCOL_VERSION,
         hostOnline,
-        ...(pendingWebhookCount !== undefined ? { pendingWebhookCount } : {}),
-      },
-    });
+        pendingWebhookCount,
+      }),
+    );
 
     this.broadcastPresence(peer.peerId, true, undefined, connId);
     return new Response(null, { status: 101, webSocket: client });
@@ -893,119 +888,39 @@ export class RelayHostHub extends DurableObject<Env> {
     if (!sender || sender.replaced) return;
 
     const byteLength = typeof message === 'string' ? encoder.encode(message).byteLength : message.byteLength;
-    if (byteLength > MAX_FRAME_BYTES) {
-      this.sendEnvelope(ws, {
-        v: 1,
-        kind: 'error',
-        payload: { code: 'PAYLOAD_TOO_LARGE', maxBytes: MAX_FRAME_BYTES },
-      });
-      return;
-    }
+    const rawText =
+      byteLength <= MAX_FRAME_BYTES ? (typeof message === 'string' ? message : decoder.decode(message)) : '';
+    let resolvedTargetSocket: WebSocket | undefined;
 
-    const text = typeof message === 'string' ? message : decoder.decode(message);
-    let env: RelayEnvelope;
-    try {
-      env = JSON.parse(text) as RelayEnvelope;
-    } catch {
-      this.sendEnvelope(ws, { v: 1, kind: 'error', payload: { code: 'BAD_REQUEST' } });
-      return;
-    }
-
-    if (!env || typeof env !== 'object' || env.v !== 1 || typeof env.kind !== 'string') {
-      ws.close(RELAY_CLOSE_VERSION_MISMATCH, 'unsupported protocol version');
-      return;
-    }
-
-    // Legacy compatibility for older clients sending dynamic `msgId` pings.
-    if (env.kind === 'ping') {
-      this.sendEnvelope(ws, {
-        v: 1,
-        kind: 'pong',
-        ...(env.msgId ? { msgId: env.msgId } : {}),
-      });
-      return;
-    }
-
-    if (env.kind === 'webhook.reply' && sender.role === 'host') {
-      const reply = validateWebhookSyncReply(env.payload);
-      if (reply) {
-        const waiter = this.webhookReplyWaiters.get(reply.deliveryId);
-        if (waiter) {
-          this.webhookReplyWaiters.delete(reply.deliveryId);
-          waiter(reply);
-        }
-      }
-      return;
-    }
-
-    if (env.kind !== 'forward') return;
-
-    const lane = env.lane === 'bulk' ? 'bulk' : 'control';
-    const now = Date.now();
-    let bucket = this.burstBuckets.get(sender.connId);
-    if (!bucket || now - bucket.windowStart >= BURST_WINDOW_MS) {
-      bucket = { windowStart: now, count: 0, bulkCount: 0 };
-      this.burstBuckets.set(sender.connId, bucket);
-    }
-    bucket.count++;
-    if (lane === 'bulk') bucket.bulkCount++;
-    if (bucket.count > MAX_HARD_FRAMES_PER_SEC) {
-      ws.close(RELAY_CLOSE_CONGESTED, 'relay congested');
-      return;
-    }
-    if (lane === 'bulk' && bucket.bulkCount > MAX_BULK_FRAMES_PER_SEC) {
-      this.sendEnvelope(ws, {
-        v: 1,
-        kind: 'error',
-        msgId: env.msgId,
-        to: typeof env.to === 'string' ? env.to : undefined,
-        payload: { code: 'BULK_CONGESTED' },
-      });
-      return;
-    }
-
-    const targetId = typeof env.to === 'string' ? env.to : '';
-    const targetSocket = targetId
-      ? this.ctx.getWebSockets(peerTag(targetId)).find((s) => {
+    const decision = routeRelayInboundFrame({
+      sender: { peerId: sender.peerId, hostId: sender.hostId, role: sender.role },
+      byteLength,
+      rawText,
+      checkBurst: (lane) =>
+        evaluateRelayBurstWindow(this.burstBuckets, sender.connId, lane, Date.now(), {
+          windowMs: BURST_WINDOW_MS,
+          maxBulkFramesPerWindow: MAX_BULK_FRAMES_PER_SEC,
+          maxHardFramesPerWindow: MAX_HARD_FRAMES_PER_SEC,
+        }),
+      resolveTarget: (targetId) => {
+        resolvedTargetSocket = this.ctx.getWebSockets(peerTag(targetId)).find((s) => {
           const att = this.getAttachment(s);
           return Boolean(att && !att.replaced && att.hostId === sender.hostId);
-        })
-      : undefined;
+        });
+        return { exists: Boolean(resolvedTargetSocket) };
+      },
+    });
 
-    if (!targetSocket) {
-      this.sendEnvelope(ws, {
-        v: 1,
-        kind: 'error',
-        msgId: env.msgId,
-        to: targetId || undefined,
-        payload: { code: 'PEER_OFFLINE' },
-      });
-      return;
-    }
-
-    if (typeof env.ciphertext !== 'string' || env.ciphertext.length === 0) {
-      this.sendEnvelope(ws, {
-        v: 1,
-        kind: 'error',
-        msgId: env.msgId,
-        payload: { code: 'BAD_REQUEST' },
-      });
-      return;
-    }
-
-    // Authoritatively overwrite `from` from the authenticated socket attachment.
-    const outbound: RelayEnvelope = {
-      v: 1,
-      kind: 'forward',
-      from: sender.peerId,
-      to: targetId,
-      ...(env.msgId ? { msgId: env.msgId } : {}),
-      lane,
-      ciphertext: env.ciphertext,
-    };
-
-    if (!this.sendEnvelope(targetSocket, outbound)) {
-      targetSocket.close(RELAY_CLOSE_CONGESTED, 'relay congested');
+    if (decision.action === 'reply') {
+      this.sendEnvelope(ws, decision.envelope);
+    } else if (decision.action === 'close') {
+      ws.close(decision.code, decision.reason);
+    } else if (decision.action === 'webhook_reply') {
+      this.webhookReplies.resolve(decision.reply);
+    } else if (decision.action === 'forward' && resolvedTargetSocket) {
+      if (!this.sendEnvelope(resolvedTargetSocket, decision.envelope)) {
+        resolvedTargetSocket.close(RELAY_CLOSE_CONGESTED, 'relay congested');
+      }
     }
   }
 
@@ -1141,16 +1056,7 @@ export class RelayHostHub extends DurableObject<Env> {
 
     const hostSockets = this.ctx.getWebSockets(roleTag('host')).filter((s) => !this.getAttachment(s)?.replaced);
     if (hostSockets.length > 0 && endpoint.allowSyncReply) {
-      const replyPromise = new Promise<WebhookSyncReply | null>((resolve) => {
-        const timer = setTimeout(() => {
-          this.webhookReplyWaiters.delete(deliveryId);
-          resolve(null);
-        }, limits.syncTimeoutMs);
-        this.webhookReplyWaiters.set(deliveryId, (reply) => {
-          clearTimeout(timer);
-          resolve(reply);
-        });
-      });
+      const replyPromise = this.webhookReplies.wait(deliveryId, limits.syncTimeoutMs);
 
       const delivered = this.sendHostEnvelope({
         v: 1,
@@ -1177,7 +1083,7 @@ export class RelayHostHub extends DurableObject<Env> {
           });
         }
       } else {
-        this.webhookReplyWaiters.delete(deliveryId);
+        this.webhookReplies.cancel(deliveryId);
       }
     }
 

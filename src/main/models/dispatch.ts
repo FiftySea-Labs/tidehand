@@ -13,7 +13,7 @@ import {
   type SystemSegments,
 } from '../../shared/host';
 import { routeStrategy } from '../../shared/model-routing';
-import { isUnattendedFailClosedRun } from '../domains/trusted-policy';
+import { isUnattendedFailClosedRun } from '../policy/run-origin';
 import { refreshRoutingQuota } from './account-quota';
 import { createCacheCompatPort, readPromptCachePreferences } from './cache-compat';
 import type { ChatGptSiwcService } from './chatgpt-siwc';
@@ -40,7 +40,7 @@ import { redactInlineSecrets } from '../policy/redact';
 import { appendSystemBlocks, promptBlock, renderSystemSegments } from '../context/segments';
 import { estimateTokens } from '../context/tokens';
 import { isWorkspaceInstructionsReadByCli } from '../context/workspace-instructions-snapshot';
-import { applyNoUiToolsFallback, HARNESS_NO_UI_TOOLS_FALLBACK_NOTE } from '../domains/rich-output-prompt';
+import { applyNoUiToolsFallback, HARNESS_NO_UI_TOOLS_FALLBACK_NOTE } from '../policy/rich-output-prompt';
 import {
   filterRedundantHostTools,
   isNonOwnerChannelOrigin,

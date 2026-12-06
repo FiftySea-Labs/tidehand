@@ -498,7 +498,16 @@ test('AC-FLOW-2: automatically and losslessly migrates legacy SQLite v5 Task wor
       equal(store.get<Item & { stepId: string }>('flow_tool_steps', 'step-key-1')?.stepId, 's1');
 
       // Verify migrated run history & artifacts.
-      const run = store.get<Item & { request: Record<string, any> }>('runs', 'run-legacy-1');
+      const run = store.get<
+        Item & {
+          request: {
+            trigger: string;
+            executor: { kind: string; id: string };
+            target: { flowId?: string; taskId?: string };
+            origin: { kind: string; handoffFromFlowId?: string; caller: { kind: string }; creator: { kind: string } };
+          };
+        }
+      >('runs', 'run-legacy-1');
       equal(run?.request.trigger, 'flow_manual');
       deepEqual(run?.request.executor, { kind: 'flow', id: 'task-daily-digest' });
       equal(run?.request.target.flowId, 'task-daily-digest');
@@ -565,7 +574,19 @@ test('AC-FLOW-2: automatically and losslessly migrates legacy SQLite v5 Task wor
       equal(caSched?.beforeSnapshot.owner.kind, 'flow');
       equal(caSched?.beforeSnapshot.mode, 'flow');
 
-      const attReq = store.get<Item & { details: Record<string, any> }>('attention_requests', 'att-req-1');
+      const attReq = store.get<
+        Item & {
+          details: {
+            flowId?: string;
+            taskId?: string;
+            toolName?: string;
+            toolLabel?: string;
+            executor: { kind: string };
+            target: { kind: string };
+            data: { categories: string[] };
+          };
+        }
+      >('attention_requests', 'att-req-1');
       equal(attReq?.details.flowId, 'task-daily-digest');
       equal(attReq?.details.taskId, undefined);
       equal(attReq?.details.toolName, 'create_flow');
