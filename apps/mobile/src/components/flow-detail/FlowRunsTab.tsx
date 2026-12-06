@@ -1,5 +1,15 @@
 import { useCallback } from 'react';
-import { FlatList, Pressable, RefreshControl, StyleSheet, Text, View, type ListRenderItemInfo } from 'react-native';
+import {
+  FlatList,
+  Pressable,
+  RefreshControl,
+  StyleSheet,
+  Text,
+  View,
+  type ListRenderItemInfo,
+  type StyleProp,
+  type ViewStyle,
+} from 'react-native';
 import {
   formatDuration,
   formatRunStatusLabel,
@@ -27,7 +37,7 @@ interface FlowRunsTabProps {
   refreshing: boolean;
   onRefresh: () => void;
   onOpenRunDetail: (runId: string) => void;
-  wideContainerStyle: object | null;
+  wideContainerStyle: StyleProp<ViewStyle>;
 }
 
 export function FlowRunsTab({
