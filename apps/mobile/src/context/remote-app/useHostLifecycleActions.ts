@@ -1,0 +1,613 @@
+import type React from 'react';
+import { useCallback, useMemo } from 'react';
+import {
+  RemoteProtocolError,
+  type PairUriPayload,
+  type RelayEnvironment,
+  type RemoteRpcClient,
+  type UnifiedInboxSnapshot,
+  type WorkspaceFrameCache,
+} from '@tidehand/remote-protocol';
+import { clearAttachmentThumbnailCache } from '../../components/ChatAttachmentGallery';
+import type { createAttentionController, MobileAttentionItem } from '../../features/attention/attentionStore';
+import type { createBotChatController, MobileBotSummary } from '../../features/bots/botChatStore';
+import type { createDebouncedMetaPersister } from '../../features/cache/workspaceCacheBridge';
+import type { bindSharedMobileDraftStore } from '../../features/composer/draftStore';
+import {
+  normalizeMobileFlowList,
+  normalizeScheduleList,
+  type createFlowController,
+  type MobileFlowGroup,
+  type MobileFlowSummary,
+  type MobileScheduleSummary,
+} from '../../features/flows/flowStore';
+import type { MobileBotGroup, MobileGroupChat, MobileSidebarPrefs } from '../../features/groups/groupChatStore';
+import { useRosterPrefsStore } from '../../features/groups/rosterPrefsStore';
+import type { createMultiHostPool } from '../../features/hosts/hostPool';
+import { clearSessionLocationGrantsForHost } from '../../features/location/locationPreferences';
+import { clearMobileAvatarMemoryCache } from '../../features/media/avatarCache';
+import { clearAllOfflineMediaDirs } from '../../features/media/hostMediaCache';
+import type { createNativePushSealBridge } from '../../features/notifications/nativePushToken';
+import {
+  NON_GMS_KEEPALIVE_STORAGE_KEY,
+  normalizeKeepaliveMode,
+  type NonGmsKeepaliveMode,
+} from '../../features/notifications/nonGmsKeepalive';
+import { dismissDeliveredNotificationsForHost } from '../../features/notifications/notificationRuntime';
+import { unregisterHostSealedPush } from '../../features/notifications/pushRegistration';
+import type { createMobileHostManager } from '../../features/security/hostManager';
+import {
+  probeMobileOfficialRelay,
+  resolveMobileEffectiveRelayUrl,
+  saveMobileTestRelayEnv,
+  type MobileRelayProbeResult,
+} from '../../features/testing/testEnvironment';
+import { useAttentionStore } from '../../stores/remoteStores';
+import type { ConnectedHostSession } from '../../transport/connectHost';
+import { resolveMobileDeviceIdentity } from '../../transport/deviceInfo';
+import { executePairingSubmission } from '../../transport/pairingClient';
+import type { createMobileSecretStorage, getSharedMobilePrefsStorage } from '../../transport/persistentStorage';
+import type { PairedHostCredential } from '../../transport/secureStore';
+import type { HostSummarySnapshot, PairingProgressState } from './types';
+
+export interface HostLifecycleActionDeps {
+  testEntryEnabled: boolean;
+  cacheStorage: ReturnType<typeof getSharedMobilePrefsStorage>;
+  secretStorage: ReturnType<typeof createMobileSecretStorage>;
+  nativePushSealBridge: ReturnType<typeof createNativePushSealBridge>;
+  workspaceCache: WorkspaceFrameCache;
+  draftStore: ReturnType<typeof bindSharedMobileDraftStore>;
+  metaPersister: ReturnType<typeof createDebouncedMetaPersister>;
+  hostManager: ReturnType<typeof createMobileHostManager>;
+  poolRef: React.MutableRefObject<ReturnType<typeof createMultiHostPool> | null>;
+  connectionsByHostRef: React.MutableRefObject<Map<string, ConnectedHostSession>>;
+  attentionCtrlsByHostRef: React.MutableRefObject<Map<string, ReturnType<typeof createAttentionController>>>;
+  chatCtrlRef: React.MutableRefObject<ReturnType<typeof createBotChatController> | null>;
+  flowCtrlRef: React.MutableRefObject<ReturnType<typeof createFlowController> | null>;
+  credsByHostRef: React.MutableRefObject<Map<string, PairedHostCredential>>;
+  activeHostRef: React.MutableRefObject<PairedHostCredential | null>;
+  hostSwitchEpochRef: React.MutableRefObject<number>;
+  relayEnvRef: React.MutableRefObject<RelayEnvironment>;
+  relayEnvHydratedRef: React.MutableRefObject<boolean>;
+  pairingAbortRef: React.MutableRefObject<AbortController | null>;
+  deferredPageWritesRef: React.MutableRefObject<Map<string, Array<() => Promise<void>>>>;
+  syncCursorByHostRef: React.MutableRefObject<Map<string, { revision: number; aclVersion: number }>>;
+  pendingAttentionIdsByHostRef: React.MutableRefObject<Map<string, Set<string>>>;
+  getActiveRpc: () => RemoteRpcClient | null;
+  rebuildMultiHostPool: (preferredHostId?: string) => Promise<void>;
+  clearActiveWorkspaceView: () => void;
+  syncPoolView: () => void;
+  hydrateOfflineSkeleton: (hostId: string, epoch: number) => Promise<void>;
+  hydrateOfflinePagesLazy: (hostId: string, epoch: number) => Promise<void>;
+  reconcileAttentionNotifications: (hostId: string, list: readonly MobileAttentionItem[]) => void;
+  setRelayEnvState: React.Dispatch<React.SetStateAction<RelayEnvironment>>;
+  setNonGmsKeepaliveModeState: React.Dispatch<React.SetStateAction<NonGmsKeepaliveMode>>;
+  setActiveHost: React.Dispatch<React.SetStateAction<PairedHostCredential | null>>;
+  setPairingState: React.Dispatch<React.SetStateAction<PairingProgressState>>;
+  setHostSummary: React.Dispatch<React.SetStateAction<HostSummarySnapshot | null>>;
+  setBots: React.Dispatch<React.SetStateAction<MobileBotSummary[]>>;
+  setBotGroups: React.Dispatch<React.SetStateAction<MobileBotGroup[]>>;
+  setFlowGroups: React.Dispatch<React.SetStateAction<MobileFlowGroup[]>>;
+  setSidebarPrefs: React.Dispatch<React.SetStateAction<MobileSidebarPrefs | null>>;
+  setGroupChats: React.Dispatch<React.SetStateAction<MobileGroupChat[]>>;
+  setFlows: React.Dispatch<React.SetStateAction<MobileFlowSummary[]>>;
+  setSchedules: React.Dispatch<React.SetStateAction<MobileScheduleSummary[]>>;
+  setAttentions: React.Dispatch<React.SetStateAction<MobileAttentionItem[]>>;
+}
+
+export function useHostLifecycleActions(deps: HostLifecycleActionDeps) {
+  const {
+    testEntryEnabled,
+    cacheStorage,
+    secretStorage,
+    nativePushSealBridge,
+    workspaceCache,
+    draftStore,
+    metaPersister,
+    hostManager,
+    poolRef,
+    connectionsByHostRef,
+    attentionCtrlsByHostRef,
+    chatCtrlRef,
+    flowCtrlRef,
+    credsByHostRef,
+    activeHostRef,
+    hostSwitchEpochRef,
+    relayEnvRef,
+    relayEnvHydratedRef,
+    pairingAbortRef,
+    deferredPageWritesRef,
+    syncCursorByHostRef,
+    pendingAttentionIdsByHostRef,
+    getActiveRpc,
+    rebuildMultiHostPool,
+    clearActiveWorkspaceView,
+    syncPoolView,
+    hydrateOfflineSkeleton,
+    hydrateOfflinePagesLazy,
+    reconcileAttentionNotifications,
+    setRelayEnvState,
+    setNonGmsKeepaliveModeState,
+    setActiveHost,
+    setPairingState,
+    setHostSummary,
+    setBots,
+    setBotGroups,
+    setFlowGroups,
+    setSidebarPrefs,
+    setGroupChats,
+    setFlows,
+    setSchedules,
+    setAttentions,
+  } = deps;
+
+  const setRelayEnv = useCallback(
+    async (nextEnv: RelayEnvironment) => {
+      if (!testEntryEnabled) return;
+      relayEnvHydratedRef.current = true;
+      relayEnvRef.current = nextEnv;
+      setRelayEnvState(nextEnv);
+      await saveMobileTestRelayEnv(cacheStorage, nextEnv).catch(() => {});
+      await rebuildMultiHostPool(activeHostRef.current?.hostId);
+    },
+    [
+      activeHostRef,
+      cacheStorage,
+      rebuildMultiHostPool,
+      relayEnvHydratedRef,
+      relayEnvRef,
+      setRelayEnvState,
+      testEntryEnabled,
+    ],
+  );
+
+  const probeRelayEnv = useCallback(
+    async (env?: RelayEnvironment): Promise<MobileRelayProbeResult> => {
+      const target = env ?? relayEnvRef.current;
+      return probeMobileOfficialRelay(testEntryEnabled ? target : 'production');
+    },
+    [relayEnvRef, testEntryEnabled],
+  );
+
+  const setNonGmsKeepaliveMode = useCallback(
+    (next: NonGmsKeepaliveMode) => {
+      const normalized = normalizeKeepaliveMode(next);
+      setNonGmsKeepaliveModeState(normalized);
+      void Promise.resolve(cacheStorage.setItem(NON_GMS_KEEPALIVE_STORAGE_KEY, normalized)).catch(() => {});
+    },
+    [cacheStorage, setNonGmsKeepaliveModeState],
+  );
+
+  const switchHost = useCallback(
+    async (hostId: string) => {
+      const cred = credsByHostRef.current.get(hostId);
+      if (!cred) return;
+      const prevHostId = activeHostRef.current?.hostId;
+      if (prevHostId && prevHostId !== hostId) {
+        void metaPersister.flushHost(prevHostId).catch(() => {});
+        void draftStore.flushAll().catch(() => {});
+      }
+      hostSwitchEpochRef.current += 1;
+      const switchEpoch = hostSwitchEpochRef.current;
+      await hostManager.switchActiveHost(hostId).catch(() => {});
+      setActiveHost(cred);
+      activeHostRef.current = cred;
+      useAttentionStore.getState().setActiveHostUnifiedInbox(cred.hostId);
+      clearActiveWorkspaceView();
+      void hydrateOfflineSkeleton(hostId, switchEpoch).then(() => {
+        void hydrateOfflinePagesLazy(hostId, switchEpoch);
+      });
+      await poolRef.current?.switchActiveHost(hostId).catch(() => {});
+      syncPoolView();
+    },
+    [
+      activeHostRef,
+      clearActiveWorkspaceView,
+      credsByHostRef,
+      draftStore,
+      hostManager,
+      hostSwitchEpochRef,
+      hydrateOfflinePagesLazy,
+      hydrateOfflineSkeleton,
+      metaPersister,
+      poolRef,
+      setActiveHost,
+      syncPoolView,
+    ],
+  );
+
+  const cancelPairing = useCallback(() => {
+    pairingAbortRef.current?.abort();
+    pairingAbortRef.current = null;
+    setPairingState({ phase: 'idle' });
+  }, [pairingAbortRef, setPairingState]);
+
+  const pairWithPayload = useCallback(
+    async (payload: PairUriPayload, options?: { method?: 'qr' | 'manual' }): Promise<boolean> => {
+      pairingAbortRef.current?.abort();
+      const abort = new AbortController();
+      pairingAbortRef.current = abort;
+
+      const effectivePayload: PairUriPayload = {
+        ...payload,
+        relayUrl: resolveMobileEffectiveRelayUrl(payload.relayUrl, testEntryEnabled, relayEnvRef.current),
+      };
+      const { deviceName, platform } = resolveMobileDeviceIdentity();
+      const pairExpiresAt = effectivePayload.expiresAt;
+      const defaultHostHint = effectivePayload.lanHint || effectivePayload.directUrl || effectivePayload.relayUrl;
+      setPairingState({
+        phase: 'submitting',
+        hostHint: defaultHostHint,
+        expiresAt: pairExpiresAt,
+      });
+
+      try {
+        const result = await executePairingSubmission({
+          payload: effectivePayload,
+          deviceName,
+          platform,
+          method: options?.method ?? 'qr',
+          signal: abort.signal,
+          onPhase: (phase, info) => {
+            setPairingState({ phase, verifyCode: info.verifyCode, hostHint: info.endpoint, expiresAt: pairExpiresAt });
+          },
+        });
+
+        setPairingState({
+          phase: 'connecting',
+          verifyCode: result.verifyCode,
+          hostHint: defaultHostHint,
+        });
+
+        await hostManager.registerPairedHost(result.credential);
+        await rebuildMultiHostPool(result.credential.hostId);
+        setPairingState({
+          phase: 'connected',
+          verifyCode: result.verifyCode,
+          hostHint: defaultHostHint,
+        });
+        return true;
+      } catch (err) {
+        if (err instanceof RemoteProtocolError && err.code === 'PAIR_CANCELLED') {
+          setPairingState({ phase: 'idle' });
+          return false;
+        }
+        const code = err instanceof RemoteProtocolError ? err.code : err instanceof Error ? err.message : 'PAIR_FAILED';
+        setPairingState({ phase: 'error', errorCode: code });
+        return false;
+      } finally {
+        if (pairingAbortRef.current === abort) pairingAbortRef.current = null;
+      }
+    },
+    [hostManager, pairingAbortRef, rebuildMultiHostPool, relayEnvRef, setPairingState, testEntryEnabled],
+  );
+
+  const renameHost = useCallback(
+    async (hostId: string, alias: string) => {
+      const updated = await hostManager.renameHost(hostId, alias);
+      if (!updated) return;
+      credsByHostRef.current.set(hostId, updated);
+      if (activeHostRef.current?.hostId === hostId) setActiveHost(updated);
+      await rebuildMultiHostPool(activeHostRef.current?.hostId ?? hostId);
+    },
+    [activeHostRef, credsByHostRef, hostManager, rebuildMultiHostPool, setActiveHost],
+  );
+
+  const removeHost = useCallback(
+    async (hostId: string): Promise<boolean> => {
+      metaPersister.cancelHost(hostId);
+      workspaceCache.invalidateHost(hostId);
+      deferredPageWritesRef.current.delete(hostId);
+      clearSessionLocationGrantsForHost(hostId);
+      const conn = connectionsByHostRef.current.get(hostId);
+      await unregisterHostSealedPush({
+        hostId,
+        rpc: conn?.rpc,
+        secrets: secretStorage,
+        nativeSealSync: nativePushSealBridge,
+      });
+      conn?.close(1000, 'user_unpair');
+      connectionsByHostRef.current.delete(hostId);
+      attentionCtrlsByHostRef.current.get(hostId)?.dispose();
+      attentionCtrlsByHostRef.current.delete(hostId);
+      syncCursorByHostRef.current.delete(hostId);
+      pendingAttentionIdsByHostRef.current.delete(hostId);
+      useAttentionStore.getState().syncUnifiedInbox(hostId, null, activeHostRef.current?.hostId);
+      clearAttachmentThumbnailCache(hostId);
+      void dismissDeliveredNotificationsForHost(hostId).catch(() => {});
+      await Promise.all([
+        hostManager.wipeRevokedHost(hostId),
+        useRosterPrefsStore.getState().wipeHost(hostId),
+        draftStore.wipeHost(hostId),
+      ]);
+      const remaining = await hostManager.listHosts().catch(() => []);
+      if (remaining.length === 0) {
+        await clearAllOfflineMediaDirs().catch(() => {});
+        clearMobileAvatarMemoryCache();
+        clearAttachmentThumbnailCache();
+        useAttentionStore.getState().clearAllUnifiedInbox();
+        poolRef.current?.stopAll();
+        poolRef.current = null;
+        setActiveHost(null);
+        activeHostRef.current = null;
+        clearActiveWorkspaceView();
+        syncPoolView();
+        setPairingState({ phase: 'idle' });
+        return true;
+      }
+      await rebuildMultiHostPool(
+        activeHostRef.current?.hostId === hostId ? remaining[0]!.hostId : activeHostRef.current?.hostId,
+      );
+      return false;
+    },
+    [
+      activeHostRef,
+      attentionCtrlsByHostRef,
+      clearActiveWorkspaceView,
+      connectionsByHostRef,
+      deferredPageWritesRef,
+      draftStore,
+      hostManager,
+      metaPersister,
+      nativePushSealBridge,
+      pendingAttentionIdsByHostRef,
+      poolRef,
+      rebuildMultiHostPool,
+      secretStorage,
+      setActiveHost,
+      setPairingState,
+      syncCursorByHostRef,
+      syncPoolView,
+      workspaceCache,
+    ],
+  );
+
+  const refreshWorkspace = useCallback(async () => {
+    const hostId = activeHostRef.current?.hostId;
+    const rpc = getActiveRpc();
+    const chatCtrl = chatCtrlRef.current;
+    const attCtrl = hostId ? attentionCtrlsByHostRef.current.get(hostId) : undefined;
+    const flowCtrl = flowCtrlRef.current;
+    if (hostId && rpc && chatCtrl && attCtrl && flowCtrl) {
+      // Fast-path incremental revision sync (`sync-v1`, P2-2): 1 RTT or 304-like no-op.
+      const prevCursor = syncCursorByHostRef.current.get(hostId);
+      try {
+        const delta = await rpc.invoke<{
+          unchanged?: boolean;
+          revision?: number;
+          aclVersion?: number;
+          hostSummary?: HostSummarySnapshot;
+          bots?: MobileBotSummary[];
+          botGroups?: MobileBotGroup[];
+          flowGroups?: MobileFlowGroup[];
+          sidebarPrefs?: MobileSidebarPrefs;
+          groupChats?: MobileGroupChat[];
+          flows?: MobileFlowSummary[];
+          schedules?: MobileScheduleSummary[];
+          attentions?: MobileAttentionItem[];
+          inboxSnapshot?: UnifiedInboxSnapshot;
+        }>('remote.syncSnapshot', {
+          sinceRevision: prevCursor?.revision ?? 0,
+          sinceAclVersion: prevCursor?.aclVersion ?? -1,
+        });
+        if (delta && typeof delta.revision === 'number') {
+          syncCursorByHostRef.current.set(hostId, {
+            revision: delta.revision,
+            aclVersion: typeof delta.aclVersion === 'number' ? delta.aclVersion : (prevCursor?.aclVersion ?? 0),
+          });
+          if (delta.unchanged) return;
+          if (delta.hostSummary) setHostSummary(delta.hostSummary);
+          if (Array.isArray(delta.bots)) setBots(delta.bots);
+          if (Array.isArray(delta.botGroups)) setBotGroups(delta.botGroups);
+          if (Array.isArray(delta.flowGroups)) setFlowGroups(delta.flowGroups);
+          if (delta.sidebarPrefs) setSidebarPrefs(delta.sidebarPrefs);
+          if (Array.isArray(delta.groupChats)) setGroupChats(delta.groupChats);
+          if (Array.isArray(delta.flows)) setFlows(normalizeMobileFlowList(delta.flows));
+          if (delta.schedules !== undefined) setSchedules(normalizeScheduleList(delta.schedules));
+          if (Array.isArray(delta.attentions)) {
+            attCtrl.hydrate(delta.attentions);
+            reconcileAttentionNotifications(hostId, delta.attentions);
+            setAttentions(delta.attentions);
+            poolRef.current?.updateHostAttentions(hostId, delta.attentions);
+          }
+          if (delta.inboxSnapshot && typeof delta.inboxSnapshot === 'object') {
+            useAttentionStore.getState().syncUnifiedInbox(hostId, delta.inboxSnapshot, activeHostRef.current?.hostId);
+          } else if (delta.inboxSnapshot === null) {
+            useAttentionStore.getState().syncUnifiedInbox(hostId, null, activeHostRef.current?.hostId);
+          }
+          return;
+        }
+      } catch {
+        // Older host without `sync-v1` capability: fall back seamlessly to parallel list calls.
+      }
+      const [summary, botList, attList, overview] = await Promise.all([
+        rpc.invoke<HostSummarySnapshot>('remote.hostSummary', {}),
+        chatCtrl.listBots(),
+        attCtrl.sync(),
+        flowCtrl.listOverview(),
+      ]);
+      setHostSummary(summary);
+      setBots(botList);
+      reconcileAttentionNotifications(hostId, attList);
+      setAttentions(attList);
+      poolRef.current?.updateHostAttentions(hostId, attList);
+      setFlows(overview.flows);
+      setSchedules(overview.schedules);
+      return;
+    }
+    if (hostId) {
+      await rebuildMultiHostPool(hostId);
+    }
+  }, [
+    activeHostRef,
+    attentionCtrlsByHostRef,
+    chatCtrlRef,
+    flowCtrlRef,
+    getActiveRpc,
+    poolRef,
+    rebuildMultiHostPool,
+    reconcileAttentionNotifications,
+    setAttentions,
+    setBotGroups,
+    setBots,
+    setFlowGroups,
+    setFlows,
+    setGroupChats,
+    setHostSummary,
+    setSchedules,
+    setSidebarPrefs,
+    syncCursorByHostRef,
+  ]);
+
+  const respondHostAttention = useCallback(
+    async (
+      hostId: string,
+      attentionId: string,
+      decision: 'allow' | 'deny',
+      options?: { answer?: string; confirmedHighRisk?: boolean; rememberForSession?: boolean },
+    ) => {
+      const attCtrl = attentionCtrlsByHostRef.current.get(hostId);
+      if (!attCtrl) return;
+      await attCtrl.respond({
+        attentionId,
+        decision,
+        answer: options?.answer,
+        confirmedHighRisk: options?.confirmedHighRisk ?? false,
+        ...(options?.rememberForSession === true ? { rememberForSession: true } : {}),
+      });
+      const all = attCtrl.listAll();
+      poolRef.current?.updateHostAttentions(hostId, all);
+      if (activeHostRef.current?.hostId === hostId) {
+        setAttentions(all);
+        const rpc = connectionsByHostRef.current.get(hostId)?.rpc;
+        if (rpc) {
+          const sum = await rpc.invoke<HostSummarySnapshot>('remote.hostSummary', {}).catch(() => null);
+          if (sum) setHostSummary(sum);
+        }
+      }
+    },
+    [activeHostRef, attentionCtrlsByHostRef, connectionsByHostRef, poolRef, setAttentions, setHostSummary],
+  );
+
+  const respondAttention = useCallback(
+    async (
+      attentionId: string,
+      decision: 'allow' | 'deny',
+      options?: { answer?: string; confirmedHighRisk?: boolean; rememberForSession?: boolean },
+    ) => {
+      const hostId = activeHostRef.current?.hostId;
+      if (!hostId) return;
+      await respondHostAttention(hostId, attentionId, decision, options);
+    },
+    [activeHostRef, respondHostAttention],
+  );
+
+  const getAttentionFullPayload = useCallback(
+    async (attentionId: string, hostId?: string) => {
+      const resolvedHostId = hostId ?? activeHostRef.current?.hostId;
+      if (!resolvedHostId) return null;
+      const attCtrl = attentionCtrlsByHostRef.current.get(resolvedHostId);
+      if (!attCtrl) return null;
+      return attCtrl.getFullPayload(attentionId).catch(() => null);
+    },
+    [activeHostRef, attentionCtrlsByHostRef],
+  );
+
+  const respondSwitchOffer = useCallback(
+    async (params: { runId: string; accept: boolean; candidateIndex?: number }) => {
+      const hostId = activeHostRef.current?.hostId;
+      const attCtrl = hostId ? attentionCtrlsByHostRef.current.get(hostId) : undefined;
+      if (!attCtrl) return;
+      await attCtrl.respondSwitchOffer(params);
+      await attCtrl.sync().catch(() => {});
+    },
+    [activeHostRef, attentionCtrlsByHostRef],
+  );
+
+  const clearLocalOfflineCache = useCallback(async () => {
+    const knownHostIds = new Set<string>(credsByHostRef.current.keys());
+    if (activeHostRef.current?.hostId) knownHostIds.add(activeHostRef.current.hostId);
+    for (const hid of knownHostIds) {
+      metaPersister.cancelHost(hid);
+      deferredPageWritesRef.current.delete(hid);
+    }
+    metaPersister.resetSignatures();
+    await Promise.all([
+      ...[...knownHostIds].map((hid) => workspaceCache.wipeHost(hid).catch(() => {})),
+      useRosterPrefsStore
+        .getState()
+        .clearAll()
+        .catch(() => {}),
+      draftStore.clearAll().catch(() => {}),
+      clearAllOfflineMediaDirs().catch(() => {}),
+    ]);
+    clearMobileAvatarMemoryCache();
+    clearAttachmentThumbnailCache();
+    useAttentionStore.getState().clearAllUnifiedInbox();
+    const activeId = activeHostRef.current?.hostId;
+    if (activeId && connectionsByHostRef.current.has(activeId)) {
+      syncCursorByHostRef.current.delete(activeId);
+      await refreshWorkspace().catch(() => {});
+    } else {
+      useAttentionStore.getState().syncAttentions([], []);
+      if (activeId) {
+        clearActiveWorkspaceView();
+      }
+    }
+  }, [
+    activeHostRef,
+    clearActiveWorkspaceView,
+    connectionsByHostRef,
+    credsByHostRef,
+    deferredPageWritesRef,
+    draftStore,
+    metaPersister,
+    refreshWorkspace,
+    syncCursorByHostRef,
+    workspaceCache,
+  ]);
+
+  const disconnectAndReset = useCallback(async () => {
+    const activeId = activeHostRef.current?.hostId;
+    if (activeId) {
+      await removeHost(activeId);
+    }
+  }, [activeHostRef, removeHost]);
+
+  return useMemo(
+    () => ({
+      setRelayEnv,
+      probeRelayEnv,
+      setNonGmsKeepaliveMode,
+      switchHost,
+      cancelPairing,
+      pairWithPayload,
+      renameHost,
+      removeHost,
+      refreshWorkspace,
+      respondHostAttention,
+      respondAttention,
+      getAttentionFullPayload,
+      respondSwitchOffer,
+      clearLocalOfflineCache,
+      disconnectAndReset,
+    }),
+    [
+      cancelPairing,
+      clearLocalOfflineCache,
+      disconnectAndReset,
+      getAttentionFullPayload,
+      pairWithPayload,
+      probeRelayEnv,
+      refreshWorkspace,
+      removeHost,
+      renameHost,
+      respondAttention,
+      respondHostAttention,
+      respondSwitchOffer,
+      setNonGmsKeepaliveMode,
+      setRelayEnv,
+      switchHost,
+    ],
+  );
+}

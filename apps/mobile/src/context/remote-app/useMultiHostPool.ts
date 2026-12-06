@@ -1,0 +1,609 @@
+import type React from 'react';
+import { useCallback } from 'react';
+import { Platform } from 'react-native';
+import * as Network from 'expo-network';
+import {
+  isIosAtsSafeDirectEndpoint,
+  RemoteProtocolError,
+  type EffectiveAclView,
+  type MobileNetworkKind,
+  type RelayEnvironment,
+  type RemoteRpcClient,
+  type WorkspaceFrameCache,
+} from '@tidehand/remote-protocol';
+import { clearAttachmentThumbnailCache } from '../../components/ChatAttachmentGallery';
+import { createAttentionController, type MobileAttentionItem } from '../../features/attention/attentionStore';
+import type { createDebouncedMetaPersister } from '../../features/cache/workspaceCacheBridge';
+import type { bindSharedMobileDraftStore } from '../../features/composer/draftStore';
+import { useRosterPrefsStore } from '../../features/groups/rosterPrefsStore';
+import {
+  createMultiHostPool,
+  type HostPoolConnectionHandle,
+  type HostPoolProfile,
+} from '../../features/hosts/hostPool';
+import type { createNativePushSealBridge } from '../../features/notifications/nativePushToken';
+import { dismissDeliveredNotificationsForHost } from '../../features/notifications/notificationRuntime';
+import { unregisterHostSealedPush } from '../../features/notifications/pushRegistration';
+import type { createMobileHostManager } from '../../features/security/hostManager';
+import { loadMobileTestRelayEnv, resolveMobileEffectiveRelayUrl } from '../../features/testing/testEnvironment';
+import { useAttentionStore } from '../../stores/remoteStores';
+import { connectPairedHost, MOBILE_REMOTE_CAPABILITIES, type ConnectedHostSession } from '../../transport/connectHost';
+import type { createMobileSecretStorage, getSharedMobilePrefsStorage } from '../../transport/persistentStorage';
+import type { PairedHostCredential } from '../../transport/secureStore';
+import { credToProfile, mapNetworkState } from './helpers';
+
+export interface MultiHostPoolDeps {
+  testEntryEnabled: boolean;
+  cacheStorage: ReturnType<typeof getSharedMobilePrefsStorage>;
+  secretStorage: ReturnType<typeof createMobileSecretStorage>;
+  nativePushSealBridge: ReturnType<typeof createNativePushSealBridge>;
+  workspaceCache: WorkspaceFrameCache;
+  draftStore: ReturnType<typeof bindSharedMobileDraftStore>;
+  metaPersister: ReturnType<typeof createDebouncedMetaPersister>;
+  hostManager: ReturnType<typeof createMobileHostManager>;
+  poolRef: React.MutableRefObject<ReturnType<typeof createMultiHostPool> | null>;
+  connectionsByHostRef: React.MutableRefObject<Map<string, ConnectedHostSession>>;
+  attentionCtrlsByHostRef: React.MutableRefObject<Map<string, ReturnType<typeof createAttentionController>>>;
+  credsByHostRef: React.MutableRefObject<Map<string, PairedHostCredential>>;
+  activeHostRef: React.MutableRefObject<PairedHostCredential | null>;
+  hostSwitchEpochRef: React.MutableRefObject<number>;
+  relayEnvRef: React.MutableRefObject<RelayEnvironment>;
+  relayEnvHydratedRef: React.MutableRefObject<boolean>;
+  networkKindRef: React.MutableRefObject<MobileNetworkKind>;
+  lanHintsByHostRef: React.MutableRefObject<Map<string, string[]>>;
+  overlayHintsByHostRef: React.MutableRefObject<Map<string, string[]>>;
+  probingTimeoutHostsRef: React.MutableRefObject<Set<string>>;
+  lanUpgradeInFlightRef: React.MutableRefObject<Set<string>>;
+  overlayUpgradeInFlightRef: React.MutableRefObject<Set<string>>;
+  deferredPageWritesRef: React.MutableRefObject<Map<string, Array<() => Promise<void>>>>;
+  syncCursorByHostRef: React.MutableRefObject<Map<string, { revision: number; aclVersion: number }>>;
+  pendingAttentionIdsByHostRef: React.MutableRefObject<Map<string, Set<string>>>;
+  tryUpgradeLanRef: React.MutableRefObject<((hostId: string) => void) | null>;
+  setRelayEnvState: React.Dispatch<React.SetStateAction<RelayEnvironment>>;
+  setActiveHost: React.Dispatch<React.SetStateAction<PairedHostCredential | null>>;
+  setBootReady: React.Dispatch<React.SetStateAction<boolean>>;
+  setAttentions: React.Dispatch<React.SetStateAction<MobileAttentionItem[]>>;
+  setEffectiveAcl: React.Dispatch<React.SetStateAction<EffectiveAclView | null>>;
+  setHostCapabilities: React.Dispatch<React.SetStateAction<ReadonlySet<string>>>;
+  clearActiveWorkspaceView: () => void;
+  syncPoolView: () => void;
+  hydrateOfflineSkeleton: (hostId: string, epoch: number) => Promise<void>;
+  hydrateOfflinePagesLazy: (hostId: string, epoch: number) => Promise<void>;
+  hydrateActiveHostFull: (hostId: string, rpc: RemoteRpcClient) => Promise<void>;
+  reconcileAttentionNotifications: (hostId: string, list: readonly MobileAttentionItem[]) => void;
+  appendSecurityEvent: (hostId: string, route: string, event: string) => void;
+}
+
+export function useMultiHostPool(deps: MultiHostPoolDeps) {
+  const {
+    testEntryEnabled,
+    cacheStorage,
+    secretStorage,
+    nativePushSealBridge,
+    workspaceCache,
+    draftStore,
+    metaPersister,
+    hostManager,
+    poolRef,
+    connectionsByHostRef,
+    attentionCtrlsByHostRef,
+    credsByHostRef,
+    activeHostRef,
+    hostSwitchEpochRef,
+    relayEnvRef,
+    relayEnvHydratedRef,
+    networkKindRef,
+    lanHintsByHostRef,
+    overlayHintsByHostRef,
+    probingTimeoutHostsRef,
+    lanUpgradeInFlightRef,
+    overlayUpgradeInFlightRef,
+    deferredPageWritesRef,
+    syncCursorByHostRef,
+    pendingAttentionIdsByHostRef,
+    tryUpgradeLanRef,
+    setRelayEnvState,
+    setActiveHost,
+    setBootReady,
+    setAttentions,
+    setEffectiveAcl,
+    setHostCapabilities,
+    clearActiveWorkspaceView,
+    syncPoolView,
+    hydrateOfflineSkeleton,
+    hydrateOfflinePagesLazy,
+    hydrateActiveHostFull,
+    reconcileAttentionNotifications,
+    appendSecurityEvent,
+  } = deps;
+
+  const rebuildMultiHostPool = useCallback(
+    async (preferredHostId?: string) => {
+      poolRef.current?.stopAll();
+      for (const conn of connectionsByHostRef.current.values()) {
+        conn.close(1000, 'pool_restart');
+      }
+      connectionsByHostRef.current.clear();
+      for (const att of attentionCtrlsByHostRef.current.values()) {
+        att.dispose();
+      }
+      attentionCtrlsByHostRef.current.clear();
+
+      if (!relayEnvHydratedRef.current) {
+        const persistedEnv = await loadMobileTestRelayEnv(cacheStorage, testEntryEnabled);
+        relayEnvHydratedRef.current = true;
+        relayEnvRef.current = persistedEnv;
+        setRelayEnvState(persistedEnv);
+      }
+
+      const hostsPromise = hostManager.listHosts().catch(() => []);
+      // Start OS network state lookup in parallel with SecureStore/MMKV boot reads so cold start never stalls 400ms.
+      const networkReadyPromise = Promise.race([
+        Network.getNetworkStateAsync()
+          .then((netState) => {
+            networkKindRef.current = mapNetworkState(netState);
+          })
+          .catch(() => {}),
+        new Promise<void>((resolve) => setTimeout(resolve, 400)),
+      ]);
+
+      const hosts = await hostsPromise;
+      credsByHostRef.current.clear();
+      for (const h of hosts) credsByHostRef.current.set(h.hostId, h);
+
+      if (hosts.length === 0) {
+        poolRef.current = null;
+        setActiveHost(null);
+        clearActiveWorkspaceView();
+        syncPoolView();
+        setBootReady(true);
+        return;
+      }
+
+      // Clean up any orphaned cache entries (meta/pages, collapse prefs, drafts) left behind by hosts no longer paired.
+      const validHostIds = hosts.map((h) => h.hostId);
+      void workspaceCache.retainHosts(validHostIds).catch(() => {});
+      void useRosterPrefsStore
+        .getState()
+        .retainHosts(validHostIds)
+        .catch(() => {});
+      void draftStore.retainHosts(validHostIds).catch(() => {});
+
+      const storedActive = await hostManager.getActiveHost().catch(() => null);
+      const targetCred =
+        (preferredHostId ? credsByHostRef.current.get(preferredHostId) : undefined) ?? storedActive ?? hosts[0]!;
+
+      await hostManager.switchActiveHost(targetCred.hostId).catch(() => {});
+      hostSwitchEpochRef.current += 1;
+      const bootEpoch = hostSwitchEpochRef.current;
+      setActiveHost(targetCred);
+      activeHostRef.current = targetCred;
+      // Hydrate fast workspace metadata (groups, BOTs, Flows, pins, ACL, Inbox) before flipping `bootReady`.
+      await Promise.all([hydrateOfflineSkeleton(targetCred.hostId, bootEpoch), networkReadyPromise]);
+      setBootReady(true);
+      // Lazily restore heavier conversation & group message pages in the background without blocking first frame.
+      void hydrateOfflinePagesLazy(targetCred.hostId, bootEpoch);
+
+      const attachConnectedSession = async (
+        poolInstance: ReturnType<typeof createMultiHostPool>,
+        profile: HostPoolProfile,
+        conn: ConnectedHostSession,
+        mode: 'full' | 'presence',
+      ): Promise<HostPoolConnectionHandle> => {
+        const cred = credsByHostRef.current.get(profile.hostId);
+        connectionsByHostRef.current.set(profile.hostId, conn);
+
+        // Sync fresh LAN endpoints advertised inside encrypted `session.ready` (P7).
+        const freshLanHints = (
+          conn.ready.lanHints?.length ? conn.ready.lanHints : conn.ready.lanHint ? [conn.ready.lanHint] : []
+        ).filter((h) => typeof h === 'string' && h.trim().length > 0);
+        if (freshLanHints.length > 0) {
+          lanHintsByHostRef.current.set(profile.hostId, freshLanHints);
+          poolInstance.updateHostLanHint(profile.hostId, freshLanHints[0]!);
+          if (cred && cred.lanHint !== freshLanHints[0]) {
+            void hostManager
+              .updateHostLanHint(cred.hostId, freshLanHints[0]!)
+              .then((updated) => {
+                if (!updated) return;
+                credsByHostRef.current.set(cred.hostId, updated);
+                if (activeHostRef.current?.hostId === cred.hostId) setActiveHost(updated);
+              })
+              .catch(() => {});
+          }
+        }
+
+        // Sync owner-scoped virtual LAN / overlay endpoints advertised inside encrypted `session.ready` (M02 §11).
+        const freshOverlayHints = (conn.ready.overlayHints ?? []).filter(
+          (h) => typeof h === 'string' && h.trim().length > 0,
+        );
+        if (freshOverlayHints.length > 0) {
+          overlayHintsByHostRef.current.set(profile.hostId, freshOverlayHints);
+          poolInstance.updateHostOverlayHints(profile.hostId, freshOverlayHints);
+          if (cred) {
+            void hostManager
+              .updateHostOverlayHints(cred.hostId, freshOverlayHints)
+              .then((updated) => {
+                if (!updated) return;
+                credsByHostRef.current.set(cred.hostId, updated);
+                if (activeHostRef.current?.hostId === cred.hostId) setActiveHost(updated);
+              })
+              .catch(() => {});
+          }
+        } else if (conn.ready.effectiveAcl && !conn.ready.effectiveAcl.isOwner) {
+          overlayHintsByHostRef.current.delete(profile.hostId);
+        }
+
+        if (
+          cred &&
+          conn.ready.hostName &&
+          conn.ready.hostName !== cred.hostName &&
+          (!cred.hostName ||
+            cred.hostName === cred.hostId ||
+            cred.hostName === 'TideHand Mac' ||
+            cred.hostName === 'TideHand Host' ||
+            /^\d{1,3}(?:\.\d{1,3}){3}(?::\d+)?$/.test(cred.hostName.trim()))
+        ) {
+          const renamed = await hostManager.renameHost(cred.hostId, conn.ready.hostName).catch(() => null);
+          if (renamed) {
+            credsByHostRef.current.set(cred.hostId, renamed);
+            profile.alias = renamed.hostName;
+            if (activeHostRef.current?.hostId === cred.hostId) setActiveHost(renamed);
+            syncPoolView();
+          }
+        }
+
+        // Every online host maintains lightweight attention listener for presence badges & cross-host inbox.
+        attentionCtrlsByHostRef.current.get(profile.hostId)?.dispose();
+        const attCtrl = createAttentionController(conn.rpc);
+        attentionCtrlsByHostRef.current.set(profile.hostId, attCtrl);
+        attCtrl.subscribe(() => {
+          const all = attCtrl.listAll();
+          reconcileAttentionNotifications(profile.hostId, all);
+          poolInstance.updateHostAttentions(profile.hostId, all);
+          if (activeHostRef.current?.hostId === profile.hostId) {
+            setAttentions(all);
+          }
+        });
+
+        let currentMode: 'full' | 'presence' = mode;
+        if (currentMode === 'full') {
+          setEffectiveAcl(conn.ready.effectiveAcl ?? null);
+          setHostCapabilities(new Set(conn.ready.capabilities ?? []));
+          // Full mode subscribes & hydrates via `remote.syncSnapshot` in parallel without redundant presence RPCs.
+          void hydrateActiveHostFull(profile.hostId, conn.rpc);
+        } else {
+          const [, attList] = await Promise.all([
+            conn.rpc.subscribe(['host:status', 'attention:inbox']).catch(() => {}),
+            conn.rpc.invoke<MobileAttentionItem[]>('attention.list', {}).catch(() => [] as MobileAttentionItem[]),
+          ]);
+          attCtrl.hydrate(attList);
+          reconcileAttentionNotifications(profile.hostId, attList);
+          poolInstance.updateHostAttentions(profile.hostId, attList);
+        }
+
+        const handle: HostPoolConnectionHandle = {
+          get mode() {
+            return currentMode;
+          },
+          route: conn.route,
+          endpoint: conn.endpoint,
+          probeAlive: (timeoutMs) => conn.probeAlive(timeoutMs),
+          async promoteToFull() {
+            currentMode = 'full';
+            setEffectiveAcl(conn.ready.effectiveAcl ?? null);
+            setHostCapabilities(new Set(conn.ready.capabilities ?? []));
+            await hydrateActiveHostFull(profile.hostId, conn.rpc);
+          },
+          async demoteToPresence() {
+            currentMode = 'presence';
+          },
+          close(reason) {
+            conn.close(1000, reason ?? 'pool_close');
+          },
+        };
+        appendSecurityEvent(profile.hostId, conn.route, `connected:${mode}`);
+        return handle;
+      };
+
+      const probeHostResponsivenessAfterTimeout = (hostId: string, connRef: ConnectedHostSession) => {
+        if (connectionsByHostRef.current.get(hostId) !== connRef || probingTimeoutHostsRef.current.has(hostId)) {
+          return;
+        }
+        probingTimeoutHostsRef.current.add(hostId);
+        // Single-flight 5s liveness probe on RPC_TIMEOUT: tears down half-open Relay sockets fast.
+        void connRef.rpc
+          .invoke('remote.hostSummary', {}, 5_000)
+          .catch(() => {
+            if (connectionsByHostRef.current.get(hostId) === connRef) {
+              appendSecurityEvent(hostId, connRef.route, 'rpc_timeout_probe_failed');
+              connRef.close(1001, 'rpc_timeout_recovery');
+            }
+          })
+          .finally(() => {
+            probingTimeoutHostsRef.current.delete(hostId);
+          });
+      };
+
+      const tryUpgradeRelayToLan = async (poolInstance: ReturnType<typeof createMultiHostPool>, hostId: string) => {
+        if (poolRef.current !== poolInstance) return;
+        if (networkKindRef.current !== 'wifi') return;
+        if (lanUpgradeInFlightRef.current.has(hostId)) return;
+        const currentConn = connectionsByHostRef.current.get(hostId);
+        if (currentConn?.route !== 'relay') return;
+        const cred = credsByHostRef.current.get(hostId);
+        if (!cred) return;
+        const dynamicLanHints = lanHintsByHostRef.current.get(hostId);
+        const entry = poolInstance.getSnapshot().find((e) => e.profile.hostId === hostId);
+        if (!entry) return;
+        const primaryHint = dynamicLanHints?.[0] ?? entry.profile.dynamicLanHint ?? cred.lanHint;
+        if (!primaryHint) return;
+
+        lanUpgradeInFlightRef.current.add(hostId);
+        try {
+          const effectiveCred: PairedHostCredential = {
+            ...cred,
+            relayUrl: resolveMobileEffectiveRelayUrl(cred.relayUrl, testEntryEnabled, relayEnvRef.current),
+          };
+          let lanConnRef: ConnectedHostSession | undefined;
+          const lanConn = await connectPairedHost({
+            cred: effectiveCred,
+            dynamicLanHint: primaryHint,
+            dynamicLanHints,
+            networkKind: 'wifi',
+            forceLanOnly: true,
+            lanTimeoutMs: 1_500,
+            appVersion: '0.1.0',
+            capabilities: MOBILE_REMOTE_CAPABILITIES,
+            onRpcTimeout: () => {
+              if (lanConnRef) probeHostResponsivenessAfterTimeout(hostId, lanConnRef);
+            },
+            onClosed: (code, reason) => {
+              if (connectionsByHostRef.current.get(hostId) === lanConn) {
+                connectionsByHostRef.current.delete(hostId);
+                poolInstance.reportHostClosed(hostId, code, reason);
+              }
+            },
+          });
+          lanConnRef = lanConn;
+          if (poolRef.current !== poolInstance || connectionsByHostRef.current.get(hostId) !== currentConn) {
+            lanConn.close(1000, 'upgrade_superseded');
+            return;
+          }
+          const mode: 'full' | 'presence' = poolInstance.activeHostId === hostId ? 'full' : 'presence';
+          const upgradedHandle = await attachConnectedSession(poolInstance, entry.profile, lanConn, mode);
+          poolInstance.replaceHostHandle(hostId, upgradedHandle);
+          syncPoolView();
+        } catch {
+          // LAN still unreachable (e.g. different subnet or iOS Local Network denied) — stay smoothly on relay.
+        } finally {
+          lanUpgradeInFlightRef.current.delete(hostId);
+        }
+      };
+
+      const tryUpgradeRelayToOverlay = async (poolInstance: ReturnType<typeof createMultiHostPool>, hostId: string) => {
+        if (poolRef.current !== poolInstance) return;
+        if (networkKindRef.current === 'none') return;
+        if (overlayUpgradeInFlightRef.current.has(hostId)) return;
+        const currentConn = connectionsByHostRef.current.get(hostId);
+        if (currentConn?.route !== 'relay') return;
+        const cred = credsByHostRef.current.get(hostId);
+        if (!cred) return;
+        const dynamicOverlayHints = overlayHintsByHostRef.current.get(hostId) ?? cred.overlayHints;
+        if (!dynamicOverlayHints?.length) return;
+        const entry = poolInstance.getSnapshot().find((e) => e.profile.hostId === hostId);
+        if (!entry) return;
+
+        overlayUpgradeInFlightRef.current.add(hostId);
+        try {
+          const effectiveCred: PairedHostCredential = {
+            ...cred,
+            relayUrl: resolveMobileEffectiveRelayUrl(cred.relayUrl, testEntryEnabled, relayEnvRef.current),
+          };
+          let overlayConnRef: ConnectedHostSession | undefined;
+          const overlayConn = await connectPairedHost({
+            cred: effectiveCred,
+            dynamicOverlayHints,
+            filterOverlayHint: Platform.OS === 'ios' ? isIosAtsSafeDirectEndpoint : undefined,
+            networkKind: networkKindRef.current,
+            forceOverlayOnly: true,
+            overlayTimeoutMs: 1_500,
+            appVersion: '0.1.0',
+            capabilities: MOBILE_REMOTE_CAPABILITIES,
+            onRpcTimeout: () => {
+              if (overlayConnRef) probeHostResponsivenessAfterTimeout(hostId, overlayConnRef);
+            },
+            onClosed: (code, reason) => {
+              if (connectionsByHostRef.current.get(hostId) === overlayConn) {
+                connectionsByHostRef.current.delete(hostId);
+                poolInstance.reportHostClosed(hostId, code, reason);
+              }
+            },
+          });
+          overlayConnRef = overlayConn;
+          if (poolRef.current !== poolInstance || connectionsByHostRef.current.get(hostId) !== currentConn) {
+            overlayConn.close(1000, 'upgrade_superseded');
+            return;
+          }
+          const mode: 'full' | 'presence' = poolInstance.activeHostId === hostId ? 'full' : 'presence';
+          const upgradedHandle = await attachConnectedSession(poolInstance, entry.profile, overlayConn, mode);
+          poolInstance.replaceHostHandle(hostId, upgradedHandle);
+          syncPoolView();
+        } catch {
+          // Overlay virtual LAN unreachable (e.g. Tailscale/WireGuard not active on phone) — stay smoothly on relay.
+        } finally {
+          overlayUpgradeInFlightRef.current.delete(hostId);
+        }
+      };
+
+      const pool = createMultiHostPool({
+        workspaceCache,
+        onChange: () => syncPoolView(),
+        onHostRevoked: async (revokedHostId) => {
+          metaPersister.cancelHost(revokedHostId);
+          workspaceCache.invalidateHost(revokedHostId);
+          deferredPageWritesRef.current.delete(revokedHostId);
+          connectionsByHostRef.current.get(revokedHostId)?.close(1000, 'revoked');
+          connectionsByHostRef.current.delete(revokedHostId);
+          attentionCtrlsByHostRef.current.get(revokedHostId)?.dispose();
+          attentionCtrlsByHostRef.current.delete(revokedHostId);
+          credsByHostRef.current.delete(revokedHostId);
+          syncCursorByHostRef.current.delete(revokedHostId);
+          pendingAttentionIdsByHostRef.current.delete(revokedHostId);
+          useAttentionStore.getState().syncUnifiedInbox(revokedHostId, null, activeHostRef.current?.hostId);
+          clearAttachmentThumbnailCache(revokedHostId);
+          void dismissDeliveredNotificationsForHost(revokedHostId).catch(() => {});
+          await Promise.all([
+            hostManager.wipeRevokedHost(revokedHostId),
+            useRosterPrefsStore.getState().wipeHost(revokedHostId),
+            draftStore.wipeHost(revokedHostId),
+          ]);
+          await unregisterHostSealedPush({
+            hostId: revokedHostId,
+            secrets: secretStorage,
+            nativeSealSync: nativePushSealBridge,
+          });
+          if (activeHostRef.current?.hostId === revokedHostId) {
+            const nextCred = await hostManager.getActiveHost().catch(() => null);
+            hostSwitchEpochRef.current += 1;
+            const nextEpoch = hostSwitchEpochRef.current;
+            setActiveHost(nextCred);
+            activeHostRef.current = nextCred;
+            clearActiveWorkspaceView();
+            useAttentionStore.getState().setActiveHostUnifiedInbox(nextCred?.hostId ?? null);
+            if (nextCred) {
+              void hydrateOfflineSkeleton(nextCred.hostId, nextEpoch).then(() => {
+                void hydrateOfflinePagesLazy(nextCred.hostId, nextEpoch);
+              });
+              void pool.switchActiveHost(nextCred.hostId).catch(() => {});
+            }
+          }
+          syncPoolView();
+        },
+        connectHost: async (profile, mode) => {
+          const cred = credsByHostRef.current.get(profile.hostId);
+          if (!cred) throw new RemoteProtocolError('HOST_NOT_FOUND');
+          const effectiveCred: PairedHostCredential = {
+            ...cred,
+            relayUrl: resolveMobileEffectiveRelayUrl(cred.relayUrl, testEntryEnabled, relayEnvRef.current),
+          };
+          const knownLanHints = lanHintsByHostRef.current.get(profile.hostId);
+          const knownOverlayHints = overlayHintsByHostRef.current.get(profile.hostId);
+
+          connectionsByHostRef.current.get(profile.hostId)?.close(1000, 'replacing');
+          let connRef: ConnectedHostSession | undefined;
+          const conn = await connectPairedHost({
+            cred: effectiveCred,
+            dynamicLanHint: profile.dynamicLanHint,
+            dynamicLanHints: knownLanHints,
+            dynamicOverlayHints: knownOverlayHints,
+            filterOverlayHint: Platform.OS === 'ios' ? isIosAtsSafeDirectEndpoint : undefined,
+            networkKind: networkKindRef.current,
+            appVersion: '0.1.0',
+            capabilities: MOBILE_REMOTE_CAPABILITIES,
+            onRetryAfter: (delayMs) => {
+              pool.reportHostRetryAfter(profile.hostId, delayMs);
+              appendSecurityEvent(profile.hostId, 'relay', `rate_limited:${Math.ceil(delayMs / 1000)}s`);
+            },
+            onHostOfflineStandby: (standby) => {
+              pool.attachHostStandby(profile.hostId, standby);
+            },
+            onRpcTimeout: () => {
+              if (connRef) {
+                probeHostResponsivenessAfterTimeout(profile.hostId, connRef);
+              }
+            },
+            onClosed: (code, reason) => {
+              if (connectionsByHostRef.current.get(profile.hostId) === conn) {
+                connectionsByHostRef.current.delete(profile.hostId);
+                appendSecurityEvent(profile.hostId, conn.route, `closed:${code}:${reason || 'eof'}`);
+                pool.reportHostClosed(profile.hostId, code, reason);
+              }
+            },
+          });
+          connRef = conn;
+
+          const handle = await attachConnectedSession(pool, profile, conn, mode);
+
+          // If we connected over relay while on Wi-Fi and learned a fresh LAN address, silently upgrade to LAN (P7).
+          if (
+            conn.route === 'relay' &&
+            networkKindRef.current === 'wifi' &&
+            (conn.ready.lanHint || conn.ready.lanHints?.length)
+          ) {
+            setTimeout(() => {
+              void tryUpgradeRelayToLan(pool, profile.hostId);
+            }, 150);
+          } else if (conn.route === 'relay' && conn.ready.overlayHints?.length) {
+            setTimeout(() => {
+              void tryUpgradeRelayToOverlay(pool, profile.hostId);
+            }, 150);
+          }
+
+          return handle;
+        },
+      });
+
+      for (let idx = 0; idx < hosts.length; idx += 1) {
+        const cred = hosts[idx]!;
+        pool.addHost(
+          credToProfile(
+            {
+              ...cred,
+              relayUrl: resolveMobileEffectiveRelayUrl(cred.relayUrl, testEntryEnabled, relayEnvRef.current),
+            },
+            idx,
+          ),
+        );
+      }
+      poolRef.current = pool;
+      tryUpgradeLanRef.current = (hostId: string) => {
+        void tryUpgradeRelayToLan(pool, hostId);
+      };
+      pool.start(targetCred.hostId);
+      syncPoolView();
+    },
+    [
+      activeHostRef,
+      appendSecurityEvent,
+      attentionCtrlsByHostRef,
+      cacheStorage,
+      clearActiveWorkspaceView,
+      connectionsByHostRef,
+      credsByHostRef,
+      deferredPageWritesRef,
+      draftStore,
+      hostManager,
+      hostSwitchEpochRef,
+      hydrateActiveHostFull,
+      hydrateOfflinePagesLazy,
+      hydrateOfflineSkeleton,
+      lanHintsByHostRef,
+      lanUpgradeInFlightRef,
+      metaPersister,
+      nativePushSealBridge,
+      networkKindRef,
+      overlayHintsByHostRef,
+      overlayUpgradeInFlightRef,
+      pendingAttentionIdsByHostRef,
+      poolRef,
+      probingTimeoutHostsRef,
+      reconcileAttentionNotifications,
+      relayEnvHydratedRef,
+      relayEnvRef,
+      secretStorage,
+      setActiveHost,
+      setAttentions,
+      setBootReady,
+      setEffectiveAcl,
+      setHostCapabilities,
+      setRelayEnvState,
+      syncCursorByHostRef,
+      syncPoolView,
+      testEntryEnabled,
+      tryUpgradeLanRef,
+      workspaceCache,
+    ],
+  );
+
+  return { rebuildMultiHostPool };
+}
