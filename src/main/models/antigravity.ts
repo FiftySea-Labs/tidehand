@@ -125,11 +125,6 @@ const DEFAULT_ANTIGRAVITY_MODELS: ListedModel[] = [
   },
 ];
 
-function extractToolName(params: Record<string, unknown>): string | undefined {
-  const toolCall = record(params.toolCall);
-  return str(toolCall.title) ?? str(toolCall.name) ?? str(params.toolName) ?? str(params.name);
-}
-
 function withGoogleAccountChooser(rawUrl: string): string | undefined {
   let url: URL;
   try {

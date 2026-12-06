@@ -16,7 +16,7 @@ import { createAntigravity } from './antigravity';
 import { antigravityProfiles, ANTIGRAVITY_TOKEN_FILE } from './antigravity-profile';
 import { createModels } from './index';
 import { ChildProcesses, ProtocolClient } from './process';
-import { isSubscriptionConnection, providerFamily } from './provider-pools';
+import { isSubscriptionConnection, modelRoutes, providerFamily } from './provider-pools';
 import { readExternalConnectionQuota, supportsConnectionQuota } from './quota-providers';
 import { destination, readQuota, resolve as resolveRoute, TABLE, writeQuota } from './routes';
 import { darwinArm64Assets } from './runtimes/assets';
@@ -1164,6 +1164,51 @@ rl.on('line', (line) => {
       });
       assert.equal(unknownBase.candidates[0]?.status, 'ineligible');
       assert.equal(unknownBase.candidates[0]?.reason, 'MODEL_NOT_FOUND');
+
+      // Multi-account Antigravity automatic providerRoute pool also resolves persisted legacy suffixed modelKey.
+      const connId2 = 'agy-conn-grouped-2';
+      store.put<Connection>(TABLE.connection, {
+        id: connId2,
+        profileId: '22222222-2222-4222-8222-222222222222',
+        authMode: 'subscription',
+        poolMode: 'pooled',
+        version: 1,
+        name: 'Google · Antigravity #2',
+        kind: 'antigravity',
+        enabled: true,
+        identityEpoch: 1,
+        createdAt: Date.now() + 1,
+        configStatus: 'passed',
+        catalogStatus: 'passed',
+        authStatus: 'passed',
+      });
+      store.put(TABLE.model, {
+        id: 'conn2-hydrogen-base',
+        connectionId: connId2,
+        identityEpoch: 1,
+        modelId: 'gemini-4-hydrogen',
+        name: 'Gemini 4 Hydrogen',
+        modelKey: 'antigravity/gemini-4-hydrogen',
+        source: 'catalog',
+        available: true,
+        verified: false,
+        configured: true,
+        tools: true,
+        efforts: ['low', 'medium', 'high', 'xhigh'],
+      });
+      const autoPool = modelRoutes(store).find((route) => route.kind === 'providerRoute' && !route.accountPool);
+      assert.ok(autoPool, 'Two pooled Antigravity connections should synthesize an automatic providerRoute');
+      const poolResolved = resolveRoute(store, {
+        kind: 'providerRoute',
+        routeId: autoPool.id,
+        modelKey: 'antigravity/gemini-4-hydrogen-high',
+      });
+      assert.equal(poolResolved.candidates.length, 2);
+      for (const candidate of poolResolved.candidates) {
+        assert.equal(candidate.status, 'eligible');
+        assert.equal(candidate.modelId, 'gemini-4-hydrogen');
+        assert.equal(candidate.effort, 'high');
+      }
     } finally {
       await models.close?.();
     }

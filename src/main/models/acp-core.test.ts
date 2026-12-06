@@ -1188,9 +1188,168 @@ rl.on('line', (line) => {
         equal(error.details?.reason, 'ACP_MODEL_MISMATCH');
         ok(String(error.details?.protocolMessage).includes('unknown-model'));
         ok(String(error.details?.protocolMessage).includes('gemini-4-hydrogen'));
+        ok(String(error.details?.protocolMessage).includes('effort: high'));
         return true;
       },
     );
+  } finally {
+    pool.close();
+    await processes.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('executeAcpTurn clears stale effort state when switching to a model without thought_level and adopts server-returned effort', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'tidehand-acp-effort-clear-'));
+  const processes = new ChildProcesses();
+  const pool = new AcpSessionPool();
+  const fakeAgent = join(dir, 'fake-acp-effort-clear.mjs');
+
+  await writeFile(
+    fakeAgent,
+    `#!/usr/bin/env node
+import { createInterface } from 'node:readline';
+
+const send = (obj) => process.stdout.write(JSON.stringify(obj) + '\\n');
+const setHistory = [];
+let currentModel = 'gemini-4-neon';
+let currentEffort = 'high';
+
+const buildOptions = () => {
+  const opts = [
+    {
+      id: 'model',
+      category: 'model',
+      currentValue: currentModel,
+      options: [{ value: 'gemini-4-neon' }, { value: 'gemini-pro-orchestrator' }],
+    },
+  ];
+  if (currentModel !== 'gemini-pro-orchestrator') {
+    opts.push({
+      id: 'thought_level',
+      category: 'thought_level',
+      currentValue: currentEffort,
+      options: [{ value: 'low' }, { value: 'medium' }, { value: 'high' }],
+    });
+  }
+  return opts;
+};
+
+const rl = createInterface({ input: process.stdin });
+rl.on('line', (line) => {
+  const f = JSON.parse(line);
+  if (f.method === 'initialize') {
+    return send({
+      jsonrpc: '2.0',
+      id: f.id,
+      result: { protocolVersion: 1, agentCapabilities: { sessionCapabilities: { resume: {} } } },
+    });
+  }
+  if (f.method === 'session/new') {
+    return send({
+      jsonrpc: '2.0',
+      id: f.id,
+      result: { sessionId: 'clear-sess-1', configOptions: buildOptions() },
+    });
+  }
+  if (f.method === 'session/set_config_option') {
+    setHistory.push(f.params.configId + '=' + f.params.value);
+    if (f.params.configId === 'model') {
+      if (f.params.value === 'gemini-pro-orchestrator' || f.params.value === 'gemini-4-neon') {
+        currentModel = f.params.value;
+      }
+    } else if (f.params.configId === 'thought_level') {
+      // Simulate server clamping unsupported 'xhigh' down to 'high'.
+      currentEffort = f.params.value === 'xhigh' ? 'high' : f.params.value;
+    }
+    return send({ jsonrpc: '2.0', id: f.id, result: { configOptions: buildOptions() } });
+  }
+  if (f.method === 'session/prompt') {
+    send({
+      jsonrpc: '2.0',
+      method: 'session/update',
+      params: {
+        sessionId: f.params.sessionId,
+        update: {
+          sessionUpdate: 'agent_message_chunk',
+          content: { text: currentModel + '|' + setHistory.join(',') },
+        },
+      },
+    });
+    return send({ jsonrpc: '2.0', id: f.id, result: { stopReason: 'end_turn' } });
+  }
+});
+`,
+    { mode: 0o700 },
+  );
+
+  const connection: Connection = {
+    id: 'conn-clear-1',
+    version: 1,
+    name: 'Clear Effort ACP',
+    kind: 'antigravity',
+    enabled: true,
+    identityEpoch: 1,
+    createdAt: Date.now(),
+    configStatus: 'passed',
+    catalogStatus: 'passed',
+    authStatus: 'passed',
+  };
+
+  try {
+    const runTurn = (modelId: string, effort?: string, handle?: string) =>
+      executeAcpTurn(
+        processes,
+        {
+          connection,
+          modelId,
+          effort,
+          credentials: {},
+          messages: [{ role: 'user', content: 'ping' }],
+          tools: [],
+          handle,
+          sessionMode: handle ? 'resume_owned' : 'new_owned',
+          signal: new AbortController().signal,
+          sent: () => {},
+          accepted: () => {},
+          delta: () => {},
+          callTool: async () => ({}),
+          ask: async () => ({ decision: 'deny' }),
+          askApproval: async () => ({ decision: 'deny' }),
+        },
+        {
+          profileId: 'test-clear',
+          poolable: true,
+          prepareSpawn: async (cwd) => ({
+            command: process.execPath,
+            args: [fakeAgent],
+            cwd,
+            env: processEnv(cwd, process.execPath),
+          }),
+        },
+        pool,
+      );
+
+    // 1. Switch to orchestrator (no thought_level) with an effort requested: must NOT send thought_level RPC.
+    const first = await runTurn('gemini-pro-orchestrator', 'low');
+    equal(first.text, 'gemini-pro-orchestrator|model=gemini-pro-orchestrator');
+
+    // 2. Warm reuse requesting bogus suffixed orchestrator-high must NOT falsely match stale effort; throws MODEL_NOT_FOUND.
+    await rejects(
+      () => runTurn('gemini-pro-orchestrator-high', undefined, first.handle),
+      (error: unknown) => {
+        ok(error instanceof HostError);
+        equal(error.code, 'MODEL_NOT_FOUND');
+        equal(error.details?.reason, 'ACP_MODEL_MISMATCH');
+        return true;
+      },
+    );
+
+    // 3. Effort setter adopts server-returned clamped effort ('xhigh' -> 'high') so a subsequent turn with 'high' skips redundant RPC.
+    const third = await runTurn('gemini-4-neon', 'xhigh');
+    equal(third.text, 'gemini-4-neon|thought_level=xhigh');
+    const fourth = await runTurn('gemini-4-neon', 'high', third.handle);
+    equal(fourth.text, 'gemini-4-neon|thought_level=xhigh');
   } finally {
     pool.close();
     await processes.close();

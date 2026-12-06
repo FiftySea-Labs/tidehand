@@ -235,9 +235,13 @@ export function resolve(store: Store, selection: ModelSelection, options: Resolv
               : item.modelId === config.modelId),
         )
       : undefined;
+    const fallbackModelId =
+      selection.kind === 'providerRoute'
+        ? (exactStored?.modelId ?? (modelKey ?? selection.modelKey).replace(/^antigravity\//u, ''))
+        : config.modelId;
     const legacyFallback =
-      connection && selection.kind !== 'providerRoute' && config.modelId && !exactStored?.available
-        ? resolveLegacySuffixedAntigravityModel(models, connection, config.modelId)
+      connection && fallbackModelId && !exactStored?.available
+        ? resolveLegacySuffixedAntigravityModel(models, connection, fallbackModelId)
         : undefined;
     const stored = legacyFallback?.model ?? exactStored;
     const inferredEffort = config.effort ?? legacyFallback?.effort;

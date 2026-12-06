@@ -412,15 +412,23 @@ export async function executeAcpTurn(
           15_000,
         );
         const parsedAfter = parseAcpSessionOptions(configured);
-        if (parsedAfter.effortConfigId) effortConfigId = parsedAfter.effortConfigId;
-        if (parsedAfter.currentEffort) currentEffort = parsedAfter.currentEffort;
+        if (Array.isArray(configured.configOptions)) {
+          effortConfigId = parsedAfter.effortConfigId;
+          currentEffort = parsedAfter.currentEffort;
+        } else {
+          if (parsedAfter.effortConfigId) effortConfigId = parsedAfter.effortConfigId;
+          if (parsedAfter.currentEffort) currentEffort = parsedAfter.currentEffort;
+        }
         if (
           profile.strictModelCheck !== false &&
           !matchesAcpModelSelection(parsedAfter.currentModel, parsedAfter.currentEffort, effectiveModel)
         ) {
+          const actualDesc = parsedAfter.currentEffort
+            ? `${parsedAfter.currentModel} (effort: ${parsedAfter.currentEffort})`
+            : String(parsedAfter.currentModel);
           throw new HostError('MODEL_NOT_FOUND', {
             reason: 'ACP_MODEL_MISMATCH',
-            protocolMessage: `Requested model "${effectiveModel}" but ACP session selected "${parsedAfter.currentModel}"`,
+            protocolMessage: `Requested model "${effectiveModel}" but ACP session selected "${actualDesc}"`,
           });
         }
         currentModel = parsedAfter.currentModel ?? effectiveModel;
@@ -452,8 +460,8 @@ export async function executeAcpTurn(
           },
           10_000,
         )
-        .then(() => {
-          currentEffort = input.effort;
+        .then((res) => {
+          currentEffort = parseAcpSessionOptions(res).currentEffort ?? input.effort;
         })
         .catch(() => {});
     }
