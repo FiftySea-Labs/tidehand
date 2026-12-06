@@ -344,37 +344,6 @@ export default function BotChatScreen() {
   const [showCapabilities, setShowCapabilities] = useState(false);
   const [capabilitiesInitialTab, setCapabilitiesInitialTab] = useState<'mcp' | 'skills' | undefined>(undefined);
   const [showEditBot, setShowEditBot] = useState(false);
-
-  const openInspectorSection = useCallback((section: string) => {
-    if (section === 'capabilities' || section === 'shell') {
-      setCapabilitiesInitialTab('skills');
-      setShowCapabilities(true);
-    } else {
-      setShowInspector(true);
-    }
-  }, []);
-
-  const handleOpenExecutorInspector = useCallback(
-    (target: { entityKind: 'bot' | 'flow'; entityId: string; section: string }) => {
-      if (target.entityKind === 'bot' && target.entityId === botId) {
-        openInspectorSection(target.section);
-        return;
-      }
-      if (target.entityKind === 'bot') {
-        router.push(
-          `/bots/${encodeURIComponent(target.entityId)}?inspector=${encodeURIComponent(target.section)}` as never,
-        );
-      } else {
-        router.push(`/flows/${encodeURIComponent(target.entityId)}` as never);
-      }
-    },
-    [botId, openInspectorSection, router],
-  );
-
-  useEffect(() => {
-    if (!inspectorParam) return;
-    openInspectorSection(inspectorParam);
-  }, [inspectorParam, openInspectorSection]);
   const [showAddSchedule, setShowAddSchedule] = useState(false);
   const [editingSchedule, setEditingSchedule] = useState<MobileScheduleSummary | null>(null);
   const [sideQuestionAnchor, setSideQuestionAnchor] = useState<MobileChatMessage | null>(null);
@@ -985,6 +954,49 @@ export default function BotChatScreen() {
     setFeedbackNotice(text);
     setTimeout(() => setFeedbackNotice((cur) => (cur === text ? null : cur)), 2_400);
   }, []);
+
+  const openInspectorSection = useCallback(
+    (section: string) => {
+      if (section === 'shell') {
+        flashNotice(tMobile(language, 'mobile.bots.hostOnlySettingOpenSettings'));
+        return;
+      }
+      if (section === 'capabilities') {
+        if (canInspectCapabilitiesOnHost(effectiveAcl, hostCapabilities)) {
+          setCapabilitiesInitialTab('skills');
+          setShowCapabilities(true);
+        } else {
+          setShowInspector(true);
+        }
+        return;
+      }
+      setShowInspector(true);
+    },
+    [effectiveAcl, flashNotice, hostCapabilities, language],
+  );
+
+  const handleOpenExecutorInspector = useCallback(
+    (target: { entityKind: 'bot' | 'flow'; entityId: string; section: string }) => {
+      if (target.entityKind === 'bot' && target.entityId === botId) {
+        openInspectorSection(target.section);
+        return;
+      }
+      if (target.entityKind === 'bot') {
+        router.push(
+          `/bots/${encodeURIComponent(target.entityId)}?inspector=${encodeURIComponent(target.section)}` as never,
+        );
+      } else {
+        router.push(`/flows/${encodeURIComponent(target.entityId)}` as never);
+      }
+    },
+    [botId, openInspectorSection, router],
+  );
+
+  useEffect(() => {
+    if (!inspectorParam) return;
+    openInspectorSection(inspectorParam);
+    router.setParams({ inspector: undefined });
+  }, [inspectorParam, openInspectorSection, router]);
 
   const handlePreviewArtifact = useCallback(
     async (runId: string, artifact: MobileArtifactRecord) => {
@@ -3304,6 +3316,8 @@ export default function BotChatScreen() {
         botName={bot?.name}
         initialTab={capabilitiesInitialTab}
         canManage={canManageCapabilitiesOnHost(effectiveAcl, hostCapabilities)}
+        hostKey={activeHostId ?? 'none'}
+        isOnline={connectionState.kind === 'online'}
         onListMcpServers={listMcpServers}
         onListMcpOptOuts={listMcpOptOuts}
         onSetMcpEnabled={setMcpServerEnabled}

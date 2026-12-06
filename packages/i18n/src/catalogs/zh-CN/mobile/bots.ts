@@ -336,6 +336,7 @@ export const zhCNMobileBots = defineTranslation(enMobileBots, {
   'mobile.bots.readOnly': '只读',
   'mobile.bots.showMoreSkills': '展开其余 {count} 项',
   'mobile.bots.companionFiles': '伴随文件',
+  'mobile.bots.skillDetailsUnavailable': '暂时无法加载技能详情。',
   'mobile.bots.openBotSettings': '助手设置',
   'mobile.bots.openFlowSettings': '流程设置',
 });

@@ -95,3 +95,24 @@ test('Mobile settings, BOT inspector, and AppliedActionList wire Built-in System
   assert.ok(appliedSrc.includes("tMobile(props.language, 'mobile.bots.openBotSettings')"));
   assert.ok(appliedSrc.includes("tMobile(props.language, 'mobile.bots.openFlowSettings')"));
 });
+
+test('CR regressions: opted-out system skill inspect, race guards, ACL gate, shell notice, and route param clear', () => {
+  const capsSrc = readFileSync(join(srcDir, 'components', 'CapabilitiesOverviewModal.tsx'), 'utf8');
+  // 1. Built-in system skills must NOT pass executor so opted-out (Off) skills still preview cleanly.
+  assert.ok(capsSrc.includes("skill.origin === 'workspace' && props.botId"));
+  // 2. Null/failed inspect renders a calm fallback label rather than an empty box.
+  assert.ok(capsSrc.includes("tMobile(props.language, 'mobile.bots.skillDetailsUnavailable')"));
+  assert.ok(capsSrc.includes('failedSkillIds'));
+  // 3. In-flight inspect race guard + host/bot switch reset + hostKey passthrough.
+  assert.ok(capsSrc.includes('inspectSeqRef'));
+  assert.ok(capsSrc.includes('lastBotIdRef'));
+  assert.ok(capsSrc.includes('hostKey={props.hostKey}'));
+
+  const botScreenSrc = readFileSync(join(mobileRoot, 'app', 'bots', '[botId]', 'index.tsx'), 'utf8');
+  // 4. Shell section keeps desktop-only notice; capabilities section enforces ACL gate; param cleared on consume.
+  assert.ok(botScreenSrc.includes("if (section === 'shell')"));
+  assert.ok(botScreenSrc.includes("tMobile(language, 'mobile.bots.hostOnlySettingOpenSettings')"));
+  assert.ok(botScreenSrc.includes('if (canInspectCapabilitiesOnHost(effectiveAcl, hostCapabilities))'));
+  assert.ok(botScreenSrc.includes('router.setParams({ inspector: undefined })'));
+  assert.ok(botScreenSrc.includes("hostKey={activeHostId ?? 'none'}"));
+});

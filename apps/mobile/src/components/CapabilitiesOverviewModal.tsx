@@ -89,9 +89,12 @@ export function CapabilitiesOverviewContent(props: CapabilitiesOverviewContentPr
   const [expandedSkillId, setExpandedSkillId] = useState<string | null>(null);
   const [inspectingSkillId, setInspectingSkillId] = useState<string | null>(null);
   const [skillDetailsById, setSkillDetailsById] = useState<Record<string, MobileSkillDetail>>({});
+  const [failedSkillIds, setFailedSkillIds] = useState<Record<string, boolean>>({});
   const [notice, setNotice] = useState<{ kind: 'error' | 'info'; text: string } | null>(null);
   const reqSeqRef = useRef(0);
+  const inspectSeqRef = useRef(0);
   const lastHostKeyRef = useRef<string | undefined>(props.hostKey);
+  const lastBotIdRef = useRef<string | undefined>(props.botId);
 
   useEffect(() => {
     if (props.initialTab) {
@@ -144,10 +147,13 @@ export function CapabilitiesOverviewContent(props: CapabilitiesOverviewContentPr
 
   useEffect(() => {
     const hostChanged = lastHostKeyRef.current !== props.hostKey;
+    const botChanged = lastBotIdRef.current !== props.botId;
     lastHostKeyRef.current = props.hostKey;
+    lastBotIdRef.current = props.botId;
 
-    if (!props.active || hostChanged) {
+    if (!props.active || hostChanged || botChanged) {
       reqSeqRef.current += 1;
+      inspectSeqRef.current += 1;
       setServers([]);
       setOptOuts([]);
       setSkills([]);
@@ -155,7 +161,9 @@ export function CapabilitiesOverviewContent(props: CapabilitiesOverviewContentPr
       setSystemSkills([]);
       setSystemSkillsExpanded(false);
       setExpandedSkillId(null);
+      setInspectingSkillId(null);
       setSkillDetailsById({});
+      setFailedSkillIds({});
       setBusyKey(null);
       setNotice(null);
       if (!props.active) return;
@@ -165,7 +173,7 @@ export function CapabilitiesOverviewContent(props: CapabilitiesOverviewContentPr
       return;
     }
     void reload();
-  }, [props.active, props.hostKey, props.isOnline, props.refreshSignal, reload]);
+  }, [props.active, props.botId, props.hostKey, props.isOnline, props.refreshSignal, reload]);
 
   const optedOutServerIds = new Set(optOuts.map((o) => o.serverId));
 
@@ -275,14 +283,35 @@ export function CapabilitiesOverviewContent(props: CapabilitiesOverviewContentPr
     }
     setExpandedSkillId(skill.id);
     if (skillDetailsById[skill.id] || !props.onInspectSkill) return;
+    const inspectSeq = ++inspectSeqRef.current;
+    const activeReqSeq = reqSeqRef.current;
     setInspectingSkillId(skill.id);
+    setFailedSkillIds((prev) => {
+      if (!prev[skill.id]) return prev;
+      const next = { ...prev };
+      delete next[skill.id];
+      return next;
+    });
     try {
-      const detail = await props.onInspectSkill(skill.id, props.botId ? { kind: 'bot', id: props.botId } : undefined);
+      // Built-in system skills are inspected without an executor scope so users
+      // can still read SKILL.md after toggling a system skill Off for a BOT.
+      const detail = await props.onInspectSkill(
+        skill.id,
+        skill.origin === 'workspace' && props.botId ? { kind: 'bot', id: props.botId } : undefined,
+      );
+      if (inspectSeqRef.current !== inspectSeq || reqSeqRef.current !== activeReqSeq) return;
       if (detail) {
         setSkillDetailsById((prev) => ({ ...prev, [skill.id]: detail }));
+      } else {
+        setFailedSkillIds((prev) => ({ ...prev, [skill.id]: true }));
       }
+    } catch {
+      if (inspectSeqRef.current !== inspectSeq || reqSeqRef.current !== activeReqSeq) return;
+      setFailedSkillIds((prev) => ({ ...prev, [skill.id]: true }));
     } finally {
-      setInspectingSkillId((curr) => (curr === skill.id ? null : curr));
+      if (inspectSeqRef.current === inspectSeq) {
+        setInspectingSkillId((curr) => (curr === skill.id ? null : curr));
+      }
     }
   }
 
@@ -708,6 +737,10 @@ export function CapabilitiesOverviewContent(props: CapabilitiesOverviewContentPr
                                 {detail.content}
                               </Text>
                             </View>
+                          ) : failedSkillIds[skill.id] || !props.onInspectSkill ? (
+                            <Text style={{ color: theme.colors.muted, fontSize: 12, lineHeight: 18 }}>
+                              {tMobile(props.language, 'mobile.bots.skillDetailsUnavailable')}
+                            </Text>
                           ) : null}
                         </View>
                       ) : null}
@@ -757,6 +790,8 @@ export function CapabilitiesOverviewModal(props: {
   botName?: string;
   initialTab?: 'mcp' | 'skills';
   canManage: boolean;
+  hostKey?: string;
+  isOnline?: boolean;
   onListMcpServers: () => Promise<MobileMcpServerSummary[]>;
   onListMcpOptOuts: (botId?: string) => Promise<MobileMcpOptOut[]>;
   onSetMcpEnabled: (
@@ -814,6 +849,8 @@ export function CapabilitiesOverviewModal(props: {
           botId={props.botId}
           initialTab={props.initialTab}
           canManage={props.canManage}
+          hostKey={props.hostKey}
+          isOnline={props.isOnline}
           refreshSignal={refreshSignal}
           onListMcpServers={props.onListMcpServers}
           onListMcpOptOuts={props.onListMcpOptOuts}

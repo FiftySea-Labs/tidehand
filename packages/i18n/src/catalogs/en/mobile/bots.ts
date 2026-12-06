@@ -342,6 +342,7 @@ export const enMobileBots = defineMessages('mobile.bots', {
   'mobile.bots.readOnly': 'Read-only',
   'mobile.bots.showMoreSkills': 'Show {count} more',
   'mobile.bots.companionFiles': 'Companion files',
+  'mobile.bots.skillDetailsUnavailable': 'Unable to load skill details right now.',
   'mobile.bots.openBotSettings': 'BOT settings',
   'mobile.bots.openFlowSettings': 'Flow settings',
 });
