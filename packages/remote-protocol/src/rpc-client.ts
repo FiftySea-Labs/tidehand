@@ -278,8 +278,10 @@ export class RemoteRpcClient {
   ): Promise<T> {
     if (this.closed) throw new RemoteProtocolError('TRANSPORT_CLOSED');
     const id = `rpc-${this.nextId++}`;
-    const timeoutMs =
-      timeoutOverrideMs ?? REMOTE_ACTION_CONTRACTS[action]?.timeoutMs ?? getRemoteActionTimeoutMs(action);
+    const contractTimeout = Object.hasOwn(REMOTE_ACTION_CONTRACTS, action)
+      ? REMOTE_ACTION_CONTRACTS[action]?.timeoutMs
+      : undefined;
+    const timeoutMs = timeoutOverrideMs ?? contractTimeout ?? getRemoteActionTimeoutMs(action);
 
     return new Promise<T>((resolve, reject) => {
       const timer = setTimeout(() => {

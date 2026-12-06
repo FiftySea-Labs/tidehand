@@ -366,8 +366,8 @@ export async function createAcpToolBridge(
     deferredByOriginal = new Map(deferred.map((item) => [item.originalName, item]));
     exposedNames = new Set(exposedToOriginal.keys());
     if (deferred.length > 0 && !usesCanonicalDiscovery) {
-      exposedNames.add(DESCRIBE_TOOL_NAME);
-      exposedNames.add(RUN_TOOL_NAME);
+      exposedNames.add('tool_describe');
+      exposedNames.add('tool_call');
     }
   }
 
@@ -670,8 +670,10 @@ export async function createAcpToolBridge(
     const bridgeConfig = {
       endpoint: toolUrl,
       token,
-      describeToolName: DESCRIBE_TOOL_NAME,
-      runToolName: RUN_TOOL_NAME,
+      describeToolName: 'tool_describe',
+      runToolName: 'tool_call',
+      legacyDescribeToolName: DESCRIBE_TOOL_NAME,
+      legacyRunToolName: RUN_TOOL_NAME,
       ...(usesCanonicalDiscovery
         ? {
             canonicalDescribeToolName: originalToExposed.get('tool_describe'),

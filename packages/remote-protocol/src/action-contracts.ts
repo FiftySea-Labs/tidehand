@@ -89,6 +89,7 @@ export function resolveRemoteActionContract(
   action: string,
   enabledCapabilities?: ReadonlySet<string>,
 ): ActionContract | undefined {
+  if (!Object.hasOwn(REMOTE_ACTION_CONTRACTS, action)) return undefined;
   const contract = REMOTE_ACTION_CONTRACTS[action];
   if (!contract) return undefined;
   if (contract.access === 'remote_capability') {

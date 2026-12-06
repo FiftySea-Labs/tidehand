@@ -13,7 +13,7 @@ import { createReviews } from '../domains/memory-reviews';
 import { createCalls } from '../domains/object-calls';
 import { extractPdfText } from '../domains/pdf-extract';
 import { buildMacosSeatbeltProfile, canUseMacosSandbox, wrapWithProcessSandbox } from '../domains/process-sandbox';
-import { assessShellCommand } from '../domains/shell-guard';
+import { assessShellCommand } from '../policy/shell-guard';
 import { RUN_SHELL_SPEC } from '../domains/shell-tool';
 import { createFlows } from '../domains/flows';
 import { TOOL_CALL_NAME, TOOL_DESCRIBE_NAME, TOOL_SEARCH_NAME } from '../domains/tool-registry';
@@ -559,8 +559,10 @@ EOF
         name: purgeEntry.qualifiedName,
         arguments: { repo: 'tidehand' },
       });
-      // Under owner `trusted` mode, enabled MCP tools (including destructive ones) execute without per-call prompts.
-      assert.equal(approvals.length, 0);
+      // Destructive MCP tools ALWAYS hit the non-bypassable safety floor even under owner `trusted` mode.
+      assert.equal(approvals.length, 1);
+      assert.equal(approvals[0]!.destructive, true);
+      assert.notEqual(approvals[0]!.sessionApprovalEligible, true);
       assert.equal(invokedCalls[1]?.name, 'purge_repository');
 
       // Under `workspace_auto`, destructive MCP tools remain strictly gated with no session remember.
@@ -575,9 +577,9 @@ EOF
         name: purgeEntry.qualifiedName,
         arguments: { repo: 'tidehand' },
       });
-      assert.equal(approvals.length, 1);
-      assert.equal(approvals[0]!.destructive, true);
-      assert.notEqual(approvals[0]!.sessionApprovalEligible, true);
+      assert.equal(approvals.length, 2);
+      assert.equal(approvals[1]!.destructive, true);
+      assert.notEqual(approvals[1]!.sessionApprovalEligible, true);
       assert.equal(invokedCalls[2]?.name, 'purge_repository');
 
       const afterDisable = mcp.handlers['tools.setToolDisabled']!({
