@@ -144,43 +144,47 @@ export function findProductCapability(key: string): ProductCapabilityEntry | und
   return PRODUCT_CAPABILITIES.find((entry) => entry.key === clean);
 }
 
+function loadSharedSystemHelpDocs(): ProductHelpEntry[] {
+  const shared: ProductHelpEntry[] = [];
+  const flowDagContent = readSystemSkillReference('tidehand-flow-author', 'references/dag-and-expressions.md');
+  if (flowDagContent) {
+    shared.push({
+      key: 'flow_dag',
+      title: 'Flow Visual DAG, Conditions & Typed Answers',
+      summary: 'Authoritative schema reference for Flow DAG edges, loops, conditionExpr, and answerSpec.',
+      aliases: ['flow', 'dag', 'conditionExpr', 'answerSpec', 'loop', '流程', '分支'],
+      content: flowDagContent,
+    });
+  }
+  const themeTokensContent = readSystemSkillReference('tidehand-theme-author', 'references/theme-tokens.md');
+  if (themeTokensContent) {
+    shared.push({
+      key: 'theme_tokens',
+      title: 'TideHand Semantic Theme Tokens & Appearance Guide',
+      summary: 'Authoritative reference for TideHand dual-mode themes, accents, and WCAG contrast tokens.',
+      aliases: ['theme', 'token', 'custom_theme', 'appearance', 'color', 'contrast', '主题', '外观'],
+      content: themeTokensContent,
+    });
+  }
+  return shared;
+}
+
+export function listAllProductHelpDocs(): ProductHelpEntry[] {
+  return [...PRODUCT_HELP_DOCS, ...loadSharedSystemHelpDocs()];
+}
+
 export function findProductHelp(key: string): ProductHelpEntry | undefined {
   const clean = key.trim().toLowerCase();
-  const base = PRODUCT_HELP_DOCS.find((entry) => entry.key === clean);
-  if (base) return base;
-  // Shared single-source lookup into built-in System Skill reference documents (zero double-write).
-  if (clean === 'flow_dag' || clean === 'dag') {
-    const content = readSystemSkillReference('tidehand-flow-author', 'references/dag-and-expressions.md');
-    if (content) {
-      return {
-        key: 'flow_dag',
-        title: 'Flow Visual DAG, Conditions & Typed Answers',
-        summary: 'Authoritative schema reference for Flow DAG edges, loops, conditionExpr, and answerSpec.',
-        aliases: ['flow', 'dag', 'conditionExpr', 'answerSpec', 'loop'],
-        content,
-      };
-    }
-  }
-  if (clean === 'theme_tokens' || clean === 'custom_theme') {
-    const content = readSystemSkillReference('tidehand-theme-author', 'references/theme-tokens.md');
-    if (content) {
-      return {
-        key: 'theme_tokens',
-        title: 'TideHand Semantic Theme Tokens & Appearance Guide',
-        summary: 'Authoritative reference for TideHand dual-mode themes, accents, and WCAG contrast tokens.',
-        aliases: ['theme', 'token', 'appearance', 'color', 'contrast'],
-        content,
-      };
-    }
-  }
-  return undefined;
+  const normalized = clean === 'dag' ? 'flow_dag' : clean === 'custom_theme' ? 'theme_tokens' : clean;
+  return listAllProductHelpDocs().find((entry) => entry.key === normalized);
 }
 
 export function searchProductHelp(query?: string): ProductHelpEntry[] {
+  const allDocs = listAllProductHelpDocs();
   const clean = query?.trim().toLowerCase() ?? '';
-  if (!clean) return [...PRODUCT_HELP_DOCS];
+  if (!clean) return allDocs;
   const tokens = clean.split(/[\s,，、/]+/).filter(Boolean);
-  return PRODUCT_HELP_DOCS.filter((doc) => {
+  return allDocs.filter((doc) => {
     const hay = `${doc.key} ${doc.title} ${doc.summary} ${doc.aliases.join(' ')}`.toLowerCase();
     return tokens.some((tok) => hay.includes(tok));
   });

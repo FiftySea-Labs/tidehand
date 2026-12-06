@@ -1,4 +1,5 @@
 ---
+
 name: TideHand Skill Manager
 description: Install local/ZIP/GitHub Skills, author or update managed Skills, and manage per-BOT bindings cleanly.
 ---

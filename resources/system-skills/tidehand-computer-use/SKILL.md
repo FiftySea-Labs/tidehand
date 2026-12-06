@@ -1,4 +1,5 @@
 ---
+
 name: TideHand Computer Use
 description: macOS desktop GUI automation best practices, accessibility-first control, safety gates, and permission troubleshooting.
 ---

@@ -1,4 +1,5 @@
 ---
+
 name: TideHand Secrets & Integrations
 description: Zero-touch encrypted Vault secret handoffs, authenticated HTTPS APIs, Vault shell env injection, public MCP setup, and IM channels.
 ---

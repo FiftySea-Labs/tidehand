@@ -1,4 +1,5 @@
 ---
+
 name: TideHand Browser Automation
 description: Built-in persistent-profile Chromium workflow using snapshot refs, login handoffs, Vault autofill, and unattended Flow rules.
 ---

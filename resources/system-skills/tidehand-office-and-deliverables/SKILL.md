@@ -1,4 +1,5 @@
 ---
+
 name: TideHand Office & Deliverables
 description: Inspect PDFs and spreadsheets, generate verified Excel/Word/PowerPoint documents, and deliver files cleanly via attach_file.
 ---

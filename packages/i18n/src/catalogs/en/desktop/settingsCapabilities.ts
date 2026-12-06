@@ -294,6 +294,7 @@ export const enDesktopSettingsCapabilities = defineMessages('desktop.settingsCap
   'desktop.settingsCapabilities.skillOriginSystem': 'Built-in',
   'desktop.settingsCapabilities.systemSkillsHeading': 'Built-in System Skills',
   'desktop.settingsCapabilities.systemSkillsReadonly': 'Read-only',
+  'desktop.settingsCapabilities.skillFileCountSingular': '1 companion file',
   'desktop.settingsCapabilities.skillFilesCount': '{count} companion files',
   'desktop.settingsCapabilities.skillCompanionFiles': 'Companion files',
   'desktop.settingsCapabilities.skillViewDetails': 'View details',

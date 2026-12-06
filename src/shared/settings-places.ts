@@ -314,7 +314,7 @@ export const SETTINGS_PLACE_ANCHORS: Readonly<Record<SettingsPlaceId, readonly s
   runtimes: ['runtimes.list', 'runtimes.autoCheck', 'runtimes.autoUpdate'],
   voice: ['voice.root', 'voice.hotwords', 'voice.microphone'],
   usage: ['usage.summary', 'usage.budget'],
-  skills: ['skills.root'],
+  skills: ['skills.root', 'skills.system'],
   mcp: ['mcp.root'],
   browser: ['local.browser', 'local.webSearch', 'local.computerUse'],
   channels: ['channels.list', 'channels.webhooks'],

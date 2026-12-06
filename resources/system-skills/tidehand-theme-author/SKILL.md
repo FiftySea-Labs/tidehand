@@ -1,4 +1,5 @@
 ---
+
 name: TideHand Theme & Appearance Author
 description: Inspect and adjust TideHand appearance, dual-mode presets, accent colors, app icons, typography, density, and custom themes with Undo.
 ---

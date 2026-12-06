@@ -11,7 +11,7 @@ import {
   statSync,
   writeFileSync,
 } from 'node:fs';
-import { dirname, join, relative, resolve } from 'node:path';
+import { dirname, join, relative, resolve, sep } from 'node:path';
 import type { CapabilityId } from '../capabilities/registry';
 
 export const SYSTEM_SKILL_PREFIX = 'system:';
@@ -319,8 +319,9 @@ export function readSystemSkillReference(slug: string, relPath: string, sourceDi
   if (!resolvedSource) return undefined;
   const cleanRel = relPath.replace(/^\/+/, '');
   if (cleanRel.includes('..')) return undefined;
-  const full = resolve(resolvedSource, slug, cleanRel);
-  if (!full.startsWith(resolve(resolvedSource, slug) + '/')) return undefined;
+  const baseDir = resolve(resolvedSource, slug);
+  const full = resolve(baseDir, cleanRel);
+  if (!full.startsWith(baseDir + sep)) return undefined;
   if (!existsSync(full)) return undefined;
   try {
     return readFileSync(full, 'utf8');

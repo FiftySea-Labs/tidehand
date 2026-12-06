@@ -93,6 +93,7 @@ export const zhCNAttention = {
   'attention.reason.externalChannelDm': '将向外部聊天对象发送消息。',
   'attention.reason.sshExec': '将在远程 SSH 服务器上直接执行命令。',
   'attention.reason.androidAct': '将对已连接的 Android 设备执行直接控制操作。',
+  'attention.reason.skillExternalLocalInstall': '将绑定工作区外的本地技能安装至搭把手托管目录。',
   'attention.reason.destructiveMcp': '该外部 MCP 工具被标记为破坏性或会修改远端数据。',
   'attention.reason.modelHandoff': '当前首选模型暂不可用，路由建议将必要上下文移交至备用模型继续。',
 

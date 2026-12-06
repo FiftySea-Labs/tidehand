@@ -254,7 +254,13 @@ export function SkillSettings() {
                         <span class="muted skill-row-origin">
                           {originLabel(skill.origin)}
                           <Show when={(skill.fileCount ?? 1) > 1}>
-                            {` · ${t('desktop.settingsCapabilities.skillFilesCount', { count: Math.max(1, (skill.fileCount ?? 1) - 1) })}`}
+                            {` · ${
+                              Math.max(1, (skill.fileCount ?? 1) - 1) === 1
+                                ? t('desktop.settingsCapabilities.skillFileCountSingular')
+                                : t('desktop.settingsCapabilities.skillFilesCount', {
+                                    count: Math.max(1, (skill.fileCount ?? 1) - 1),
+                                  })
+                            }`}
                           </Show>
                         </span>
                         <Show when={skill.enabled && !isHealthy()}>
@@ -331,7 +337,7 @@ export function SkillSettings() {
         </ul>
       </Show>
       <Show when={(systemSkills.data()?.length ?? 0) > 0}>
-        <section class="system-skills-section" data-testid="system-skills-section">
+        <section class="system-skills-section" data-setting-target="skills.system" data-testid="system-skills-section">
           <div class="system-skills-head">
             <h3>{t('desktop.settingsCapabilities.systemSkillsHeading')}</h3>
             <span class="muted">{systemSkills.data()?.length ?? 0}</span>
@@ -350,7 +356,13 @@ export function SkillSettings() {
                         <span class="muted skill-row-origin">
                           {originLabel('system')}
                           <Show when={(skill.fileCount ?? 1) > 1}>
-                            {` · ${t('desktop.settingsCapabilities.skillFilesCount', { count: Math.max(1, (skill.fileCount ?? 1) - 1) })}`}
+                            {` · ${
+                              Math.max(1, (skill.fileCount ?? 1) - 1) === 1
+                                ? t('desktop.settingsCapabilities.skillFileCountSingular')
+                                : t('desktop.settingsCapabilities.skillFilesCount', {
+                                    count: Math.max(1, (skill.fileCount ?? 1) - 1),
+                                  })
+                            }`}
                           </Show>
                         </span>
                         <Show when={(skill.optOuts?.length ?? 0) > 0}>

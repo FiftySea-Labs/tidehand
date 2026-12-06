@@ -1,4 +1,5 @@
 ---
+
 name: TideHand BOT Orchestrator
 description: Manage BOT lifecycle, avatars, groups, synchronous delegation, async background tasks, side threads, and multi-BOT group chats.
 ---

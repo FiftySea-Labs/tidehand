@@ -925,6 +925,13 @@ export function createSkills(store: Store, flows: Flows, options?: CreateSkillsO
     if (isSystemSkillId(skillId)) {
       const sysSkill = systemSkills.find((entry) => entry.id === skillId);
       if (!sysSkill) return undefined;
+      if (
+        executor &&
+        (!isSystemSkillEligible(sysSkill, { platform: options?.platform, executorKind: executor.kind }) ||
+          isOptedOut(executor, skillId))
+      ) {
+        return undefined;
+      }
       try {
         const content = readBoundedFile(sysSkill.path, sysSkill.root, MAX_SKILL_BYTES);
         if (!content.trim()) return undefined;
@@ -1616,6 +1623,7 @@ export function createSkills(store: Store, flows: Flows, options?: CreateSkillsO
           '\nExecutor state:',
           '\nFlow runtime state:',
           '\nIsolated run output directory:',
+          '\nCurrent host local time:',
           '\nHost clock at run start:',
           '\n<turn-context>',
         ];

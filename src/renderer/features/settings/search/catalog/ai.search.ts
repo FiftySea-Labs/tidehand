@@ -133,6 +133,14 @@ const entries = defineSettingsSearch([
     sectionKey: 'desktop.base.settingsGroupAi',
     synonymKeys: ['desktop.search.synonyms.capabilities'],
   },
+  {
+    id: 'skills.system',
+    placeId: 'skills',
+    anchorId: 'skills.system',
+    titleKey: 'desktop.settingsCapabilities.systemSkillsHeading',
+    sectionKey: 'desktop.base.skills',
+    synonymKeys: ['desktop.search.synonyms.capabilities'],
+  },
   // Apps & Tools (MCP + Local Capabilities)
   {
     id: 'mcp.servers',

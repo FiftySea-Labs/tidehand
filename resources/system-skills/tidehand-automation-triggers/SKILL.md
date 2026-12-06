@@ -1,4 +1,5 @@
 ---
+
 name: TideHand Automation Triggers
 description: Choose and manage schedules, event waits, file/web watchers, inbound webhooks, and proactive check-ins cleanly.
 ---

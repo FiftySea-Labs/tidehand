@@ -288,6 +288,7 @@ export const zhCNDesktopSettingsCapabilities = defineTranslation(enDesktopSettin
   'desktop.settingsCapabilities.skillOriginSystem': '内置',
   'desktop.settingsCapabilities.systemSkillsHeading': '内置系统技能',
   'desktop.settingsCapabilities.systemSkillsReadonly': '只读',
+  'desktop.settingsCapabilities.skillFileCountSingular': '1 个伴随文件',
   'desktop.settingsCapabilities.skillFilesCount': '{count} 个伴随文件',
   'desktop.settingsCapabilities.skillCompanionFiles': '伴随文件',
   'desktop.settingsCapabilities.skillViewDetails': '查看详情',

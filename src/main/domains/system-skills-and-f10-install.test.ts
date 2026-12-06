@@ -3,13 +3,26 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
+import { getRemoteActionKind } from '@tidehand/remote-protocol';
 import { zipSync } from 'fflate';
-import type { Data, Execution, Models, PreparedRun } from '../../shared/host';
+import {
+  HostError,
+  type Data,
+  type Execution,
+  type HostResponse,
+  type Models,
+  type PreparedRun,
+} from '../../shared/host';
+import { listAllProductHelpDocs, searchProductHelp } from '../capabilities/product-catalog';
 import { CAPABILITY_SPECS } from '../capabilities/registry';
+import { DESKTOP_REMOTE_CAPABILITIES } from '../desktop/remote-action-bridge';
+import { createRemoteAclStore } from '../remote/acl';
+import { createRemoteGateway, type RemoteDeviceContext } from '../remote/gateway';
 import { projectRemoteResult } from '../remote/projector';
 import type { AttentionRecord } from '../runtime/attention';
 import { createRuntime } from '../runtime/runs';
 import { openWorkspace } from '../storage/sqlite';
+import { buildAttentionPresentation } from './attention-presenter';
 import type { Flows } from './flows';
 import { createDomains } from './index';
 import { createSkills } from './skills';
@@ -523,5 +536,125 @@ test('Non-trusted external local-path skill install succeeds via F10 confirmatio
   } finally {
     await h.cleanup();
     rmSync(externalRoot, { recursive: true, force: true });
+  }
+});
+
+test('CR regressions: remote allowlist & gateway skills.listSystem, resolveSkillForExecutor opt-out/platform guard, help search & localized external install reason', async () => {
+  // 1. Remote allowlist exposes skills.listSystem as read-only under DESKTOP_REMOTE_CAPABILITIES.
+  assert.equal(getRemoteActionKind('skills.listSystem', DESKTOP_REMOTE_CAPABILITIES), 'read');
+
+  // 2. Shared system references (flow_dag, theme_tokens) are discoverable via searchProductHelp and listAllProductHelpDocs.
+  const dagHits = searchProductHelp('DAG');
+  assert.ok(dagHits.some((doc) => doc.key === 'flow_dag'));
+  const themeHits = searchProductHelp('theme_tokens');
+  assert.ok(themeHits.some((doc) => doc.key === 'theme_tokens'));
+  const allIds = listAllProductHelpDocs().map((doc) => doc.key);
+  assert.ok(allIds.includes('flow_dag') && allIds.includes('theme_tokens'));
+
+  // 3. SKILL_EXTERNAL_LOCAL_INSTALL has a localized attention reason.
+  const presented = buildAttentionPresentation(
+    {
+      type: 'settings_action',
+      toolName: 'create_skill',
+      reason: 'SKILL_EXTERNAL_LOCAL_INSTALL',
+      riskLevel: 'medium',
+      destination: 'Install Local Skill · Demo',
+    },
+    'approval',
+  );
+  assert.ok(
+    presented.presentation.risk.reasons.some((r) => r.key === 'attention.reason.skillExternalLocalInstall'),
+    'Expected SKILL_EXTERNAL_LOCAL_INSTALL to map to localized reason key',
+  );
+
+  // 4. resolveSkillForExecutor respects platform eligibility and per-executor opt-out.
+  const tmpRoot = mkdtempSync(join(tmpdir(), 'tidehand-p23-cr-'));
+  const store = openWorkspace(tmpRoot);
+  const runtime = createRuntime(store);
+  const aclStore = createRemoteAclStore(store);
+  const domains = createDomains(store, runtime.runs, undefined, undefined, { root: tmpRoot, aclStore });
+
+  try {
+    const bot = domains.handlers['bots.save']({ name: 'CR Bot', role: 'Tester' }) as { id: string };
+    const executor = { kind: 'bot' as const, id: bot.id };
+
+    const linuxStore = openWorkspace(join(tmpRoot, 'linux-resolve'));
+    try {
+      linuxStore.put('bots', { id: bot.id, version: 1, name: 'Linux Bot', role: 'Tester', status: 'active' });
+      const linuxSkills = createSkills(linuxStore, {} as Flows, {
+        dataRoot: join(tmpRoot, 'linux-resolve-data'),
+        platform: 'linux',
+      });
+      assert.equal(
+        linuxSkills.resolveSkillForExecutor('system:tidehand-computer-use', executor),
+        undefined,
+        'Linux executor must not resolve macOS-only system:tidehand-computer-use',
+      );
+      linuxSkills.handlers['skills.unbind']({ skillId: 'system:tidehand-skill-manager', executor });
+      assert.equal(
+        linuxSkills.resolveSkillForExecutor('system:tidehand-skill-manager', executor),
+        undefined,
+        'Opted-out executor must not resolve system:tidehand-skill-manager',
+      );
+    } finally {
+      linuxStore.close();
+    }
+
+    // 5. End-to-end RemoteGateway dispatchInvoke for skills.listSystem: owner allowed & path-stripped, guest denied.
+    const handlers: Record<string, (input: Data) => unknown> = {
+      ...runtime.handlers,
+      ...domains.handlers,
+    };
+    const gateway = createRemoteGateway({
+      store,
+      aclStore,
+      hostVersion: '0.1.0',
+      stagingRoot: tmpRoot,
+      getHostIdentity: async () => ({ hostId: 'host_cr', hostName: 'CR Mac' }),
+      isEnabled: () => true,
+      invokeHostAction: async (action: string, input: Data = {}): Promise<HostResponse> => {
+        const fn = handlers[action];
+        if (!fn) return { ok: false, error: { code: 'ACTION_UNSUPPORTED' } };
+        try {
+          return { ok: true, value: await fn(input) };
+        } catch (error) {
+          if (error instanceof HostError) {
+            return { ok: false, error: { code: error.code, details: error.details } };
+          }
+          return { ok: false, error: { code: 'APPLICATION_ERROR' } };
+        }
+      },
+      readAttachmentBytes: (attachmentId, owner) => domains.readAttachmentBytes(attachmentId, owner),
+    });
+
+    const ownerDevice: RemoteDeviceContext = {
+      deviceId: 'dev_owner_cr',
+      deviceName: 'Owner Desktop',
+      platform: 'macos',
+      principalId: 'owner',
+      capabilities: new Set(DESKTOP_REMOTE_CAPABILITIES),
+    };
+    const guestDevice: RemoteDeviceContext = {
+      deviceId: 'dev_guest_cr',
+      deviceName: 'Guest Device',
+      platform: 'ios',
+      principalId: 'guest-1',
+      capabilities: new Set(DESKTOP_REMOTE_CAPABILITIES),
+    };
+
+    const ownerRes = await gateway.dispatchInvoke(ownerDevice, 'skills.listSystem', {});
+    assert.equal(ownerRes.ok, true);
+    const list = (ownerRes as { ok: true; value: Array<Record<string, unknown>> }).value;
+    assert.ok(list.length >= 8);
+    assert.equal(list[0]?.path, undefined);
+    assert.equal(list[0]?.origin, 'system');
+
+    const guestRes = await gateway.dispatchInvoke(guestDevice, 'skills.listSystem', {});
+    assert.equal(guestRes.ok, false);
+  } finally {
+    await runtime.shutdown();
+    await domains.close();
+    store.close();
+    rmSync(tmpRoot, { recursive: true, force: true });
   }
 });
