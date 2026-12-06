@@ -121,10 +121,8 @@ export const groupChatScreenStyles = StyleSheet.create({
   },
   input: {
     flex: 1,
-    minHeight: 36,
     maxHeight: 110,
     paddingHorizontal: 6,
-    paddingVertical: 7,
   },
   iconBtn: {
     width: 34,
@@ -132,6 +130,12 @@ export const groupChatScreenStyles = StyleSheet.create({
     borderRadius: 17,
     alignItems: 'center',
     justifyContent: 'center',
+  },
+  mentionBtnText: {
+    fontSize: 15,
+    lineHeight: 18,
+    fontWeight: '700',
+    includeFontPadding: false,
   },
   sendCircle: {
     width: 34,

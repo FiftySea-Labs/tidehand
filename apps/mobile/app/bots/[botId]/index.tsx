@@ -53,6 +53,10 @@ import { Reicon } from '../../../src/components/Reicon';
 import { useAdaptiveLayout } from '../../../src/components/ResponsiveLayout';
 import { useRetainedModalValue } from '../../../src/components/SafeModal';
 import { useRemoteActions } from '../../../src/context/RemoteAppContext';
+import {
+  resolveComposerInputMetrics,
+  resolveComposerMentionSegmentColors,
+} from '../../../src/features/composer/composerInputMetrics';
 import { makeBotDraftKey } from '../../../src/features/composer/draftStore';
 import { usePersistedDraft } from '../../../src/features/composer/usePersistedDraft';
 import { getHostArtifactsDir } from '../../../src/features/media/hostMediaCache';
@@ -252,6 +256,10 @@ export default function BotChatScreen() {
   const [modelCatalog, setModelCatalog] = useState<MobileModelCatalog | null>(null);
   const [sessionContextSnap, setSessionContextSnap] = useState<MobileSessionContextSnapshot | null>(null);
   const [composerFocused, setComposerFocused] = useState(false);
+  const composerInputMetrics = useMemo(
+    () => resolveComposerInputMetrics(theme.typography.base, Platform.OS),
+    [theme.typography.base],
+  );
   const [showAttachSheet, setShowAttachSheet] = useState(false);
   const [feedbackNotice, setFeedbackNotice] = useState<string | null>(null);
   const [selectedModelKey, setSelectedModelKey] = useState<string | undefined>(undefined);
@@ -1843,7 +1851,7 @@ export default function BotChatScreen() {
                       }}
                       style={[styles.attachBtn, { backgroundColor: theme.colors.quiet }]}
                     >
-                      <Text style={{ color: theme.colors.accent, fontSize: 15, fontWeight: '700' }}>@</Text>
+                      <Text style={[styles.mentionBtnText, { color: theme.colors.accent }]}>@</Text>
                     </Pressable>
 
                     <TextInput
@@ -1864,7 +1872,7 @@ export default function BotChatScreen() {
                           : translateMobile(language, 'chatPlaceholder')
                       }
                       placeholderTextColor={voiceListening ? theme.colors.accent : theme.colors.muted}
-                      style={[styles.input, { color: theme.colors.text, fontSize: theme.typography.base + 1 }]}
+                      style={[styles.input, composerInputMetrics, { color: theme.colors.text }]}
                     >
                       {composerKit.trackedMentions.length > 0
                         ? composerKit.draftSegments.map((seg, idx) =>
@@ -1872,37 +1880,23 @@ export default function BotChatScreen() {
                               <Text
                                 key={idx}
                                 style={{
-                                  color:
-                                    seg.mention.kind === 'skill'
-                                      ? theme.avatarTones.violet.fg
-                                      : seg.mention.kind === 'flow'
-                                        ? theme.avatarTones.amber.fg
-                                        : seg.mention.kind === 'session'
-                                          ? theme.avatarTones.teal.fg
-                                          : seg.mention.kind === 'file' ||
-                                              seg.mention.kind === 'dir' ||
-                                              seg.mention.kind === 'attachment'
-                                            ? theme.colors.text
-                                            : theme.colors.accent,
-                                  backgroundColor:
-                                    seg.mention.kind === 'skill'
-                                      ? theme.avatarTones.violet.bg
-                                      : seg.mention.kind === 'flow'
-                                        ? theme.avatarTones.amber.bg
-                                        : seg.mention.kind === 'session'
-                                          ? theme.avatarTones.teal.bg
-                                          : seg.mention.kind === 'file' ||
-                                              seg.mention.kind === 'dir' ||
-                                              seg.mention.kind === 'attachment'
-                                            ? theme.colors.surfaceL2
-                                            : theme.colors.accentWash,
+                                  fontSize: composerInputMetrics.fontSize,
+                                  lineHeight: composerInputMetrics.lineHeight,
+                                  ...resolveComposerMentionSegmentColors(seg.mention.kind, theme),
                                   fontWeight: '600',
                                 }}
                               >
                                 {seg.text}
                               </Text>
                             ) : (
-                              <Text key={idx} style={{ color: theme.colors.text }}>
+                              <Text
+                                key={idx}
+                                style={{
+                                  color: theme.colors.text,
+                                  fontSize: composerInputMetrics.fontSize,
+                                  lineHeight: composerInputMetrics.lineHeight,
+                                }}
+                              >
                                 {seg.text}
                               </Text>
                             ),

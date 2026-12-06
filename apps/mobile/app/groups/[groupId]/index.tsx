@@ -39,6 +39,10 @@ import { useRetainedModalValue } from '../../../src/components/SafeModal';
 import { useRemoteActions } from '../../../src/context/RemoteAppContext';
 import { createModalTransitionController } from '../../../src/features/ui/modalTransition';
 import type { MobileBotSummary } from '../../../src/features/bots/botChatStore';
+import {
+  resolveComposerInputMetrics,
+  resolveComposerMentionSegmentColors,
+} from '../../../src/features/composer/composerInputMetrics';
 import { makeGroupDraftKey } from '../../../src/features/composer/draftStore';
 import { usePersistedDraft } from '../../../src/features/composer/usePersistedDraft';
 import { useMobileComposerKit } from '../../../src/features/composer/useMobileComposerKit';
@@ -144,6 +148,10 @@ export default function GroupChatScreen() {
   const [notice, setNotice] = useState<string | null>(null);
   const [voiceListening, setVoiceListening] = useState(false);
   const [composerFocused, setComposerFocused] = useState(false);
+  const composerInputMetrics = useMemo(
+    () => resolveComposerInputMetrics(theme.typography.base, Platform.OS),
+    [theme.typography.base],
+  );
 
   const listRef = useRef<LegendListRef | null>(null);
   const inputRef = useRef<TextInput | null>(null);
@@ -897,13 +905,13 @@ export default function GroupChatScreen() {
                   accessibilityLabel={tMobile(language, 'common.composer.mention.title')}
                   style={[styles.iconBtn, { backgroundColor: theme.colors.quiet }]}
                 >
-                  <Text style={{ color: theme.colors.accent, fontSize: 15, fontWeight: '700' }}>@</Text>
+                  <Text style={[styles.mentionBtnText, { color: theme.colors.accent }]}>@</Text>
                 </Pressable>
 
                 <TextInput
                   ref={inputRef}
                   value={composerKit.trackedMentions.length === 0 ? draft : undefined}
-                  style={[styles.input, { color: theme.colors.text, fontSize: theme.typography.base + 1 }]}
+                  style={[styles.input, composerInputMetrics, { color: theme.colors.text }]}
                   onFocus={() => setComposerFocused(true)}
                   onBlur={() => setComposerFocused(false)}
                   onChangeText={composerKit.onChangeText}
@@ -925,37 +933,23 @@ export default function GroupChatScreen() {
                           <Text
                             key={idx}
                             style={{
-                              color:
-                                seg.mention.kind === 'skill'
-                                  ? theme.avatarTones.violet.fg
-                                  : seg.mention.kind === 'flow'
-                                    ? theme.avatarTones.amber.fg
-                                    : seg.mention.kind === 'session'
-                                      ? theme.avatarTones.teal.fg
-                                      : seg.mention.kind === 'file' ||
-                                          seg.mention.kind === 'dir' ||
-                                          seg.mention.kind === 'attachment'
-                                        ? theme.colors.text
-                                        : theme.colors.accent,
-                              backgroundColor:
-                                seg.mention.kind === 'skill'
-                                  ? theme.avatarTones.violet.bg
-                                  : seg.mention.kind === 'flow'
-                                    ? theme.avatarTones.amber.bg
-                                    : seg.mention.kind === 'session'
-                                      ? theme.avatarTones.teal.bg
-                                      : seg.mention.kind === 'file' ||
-                                          seg.mention.kind === 'dir' ||
-                                          seg.mention.kind === 'attachment'
-                                        ? theme.colors.surfaceL2
-                                        : theme.colors.accentWash,
+                              fontSize: composerInputMetrics.fontSize,
+                              lineHeight: composerInputMetrics.lineHeight,
+                              ...resolveComposerMentionSegmentColors(seg.mention.kind, theme),
                               fontWeight: '600',
                             }}
                           >
                             {seg.text}
                           </Text>
                         ) : (
-                          <Text key={idx} style={{ color: theme.colors.text }}>
+                          <Text
+                            key={idx}
+                            style={{
+                              color: theme.colors.text,
+                              fontSize: composerInputMetrics.fontSize,
+                              lineHeight: composerInputMetrics.lineHeight,
+                            }}
+                          >
                             {seg.text}
                           </Text>
                         ),

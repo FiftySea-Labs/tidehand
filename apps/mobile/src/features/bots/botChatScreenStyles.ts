@@ -257,10 +257,15 @@ export const botChatScreenStyles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
+  mentionBtnText: {
+    fontSize: 15,
+    lineHeight: 18,
+    fontWeight: '700',
+    includeFontPadding: false,
+  },
   input: {
     flex: 1,
     maxHeight: 110,
-    paddingVertical: 6,
     paddingHorizontal: 2,
   },
   sendCircle: {
