@@ -14,6 +14,7 @@ import {
   type MemoryChangeLogEntry,
   type MemorySessionSnapshot,
 } from './memory-model';
+import { formatUserProfilePromptText } from './user-profile';
 
 const WINDOW_MEMORY_SHARE = 0.02;
 const MIN_WINDOW_MEMORY_TOKENS = 512;
@@ -135,7 +136,7 @@ export interface FreezeMemorySnapshotParams {
   windowTokens: number;
   memoryAllowed?: boolean;
   profileAllowed: boolean;
-  userProfile?: { version: number; text: string };
+  userProfile?: { version: number; displayName?: string; text: string };
   nowMs?: number;
   forceRefreeze?: boolean;
 }
@@ -171,7 +172,7 @@ export function getOrFreezeSessionMemorySnapshot(params: FreezeMemorySnapshotPar
     textHash: shortHash(item.text),
   }));
 
-  const renderedProfile = params.profileAllowed && params.userProfile?.text ? params.userProfile.text : undefined;
+  const renderedProfile = params.profileAllowed ? formatUserProfilePromptText(params.userProfile) : undefined;
   const created: MemorySessionSnapshot = {
     id: key,
     botId: params.botId,
@@ -221,7 +222,7 @@ export interface MemoryTurnDeltaParams {
   memoryAllowed: boolean;
   profileAllowed: boolean;
   watermarkProfileVersion?: number;
-  userProfile?: { version: number; text: string };
+  userProfile?: { version: number; displayName?: string; text: string };
 }
 
 export interface MemoryTurnDeltaResult {
@@ -422,8 +423,9 @@ export function computeMemoryTurnDelta(params: MemoryTurnDeltaParams): MemoryTur
     params.userProfile &&
     params.userProfile.version !== (params.watermarkProfileVersion ?? 0)
   ) {
-    if (params.userProfile.text) {
-      lines.push(`Updated global user profile:\n${params.userProfile.text.slice(0, 1000)}`);
+    const renderedUpdate = formatUserProfilePromptText(params.userProfile);
+    if (renderedUpdate) {
+      lines.push(`Updated global user profile:\n${renderedUpdate.slice(0, 1000)}`);
     } else {
       lines.push('Updated global user profile: cleared (disregard previously injected global user profile).');
     }

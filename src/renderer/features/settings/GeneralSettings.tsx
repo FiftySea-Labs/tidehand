@@ -1,4 +1,4 @@
-import { Show } from 'solid-js';
+import { createEffect, createSignal, onCleanup, Show } from 'solid-js';
 import { createHostAction, createHostQuery, invoke } from '../../app/host';
 import { type Language, usePreferences } from '../../i18n/preferences';
 import { Action, ChoiceGroup } from '../../ui/components';
@@ -10,10 +10,124 @@ const LANGUAGE_OPTIONS = [
   { value: 'zh-CN' as Language, labelKey: 'common.language.zhCN' as const },
 ] as const;
 
+interface UserProfileResponse {
+  id: 'owner';
+  version: number;
+  displayName?: string;
+  suggestedDisplayName?: string;
+  text: string;
+  updatedAt: number;
+  bytes: number;
+  maxBytes: number;
+}
+
+const MAX_DISPLAY_NAME_CHARS = 64;
+const DEFAULT_MAX_PROFILE_BYTES = 2_048;
+
+function utf8Bytes(value: string): number {
+  return new TextEncoder().encode(value).length;
+}
+
 export function GeneralSettings(props: { desktop?: boolean }) {
   const { t, language, setLanguage } = usePreferences();
   const data = createHostQuery<DesktopSettingsData>('settings.get', () => (props.desktop ? {} : undefined), true);
+  const profileQuery = createHostQuery<UserProfileResponse>(
+    'profile.get',
+    () => (props.desktop ? {} : undefined),
+    true,
+  );
   const action = createHostAction();
+  const profileAction = createHostAction();
+
+  const [nameDraft, setNameDraft] = createSignal('');
+  const [textDraft, setTextDraft] = createSignal('');
+  const [nameSavedFlash, setNameSavedFlash] = createSignal(false);
+  const [textSavedFlash, setTextSavedFlash] = createSignal(false);
+  const [previewName, setPreviewName] = createSignal('');
+  const [previewText, setPreviewText] = createSignal('');
+
+  let nameTimer: ReturnType<typeof setTimeout> | undefined;
+  let textTimer: ReturnType<typeof setTimeout> | undefined;
+  onCleanup(() => {
+    clearTimeout(nameTimer);
+    clearTimeout(textTimer);
+  });
+
+  createEffect(
+    () => profileQuery.data(),
+    (record) => {
+      if (!record) return;
+      setNameDraft(record.displayName ?? '');
+      setTextDraft(record.text ?? '');
+    },
+  );
+
+  const savedDisplayName = () => (props.desktop ? (profileQuery.data()?.displayName ?? '') : previewName());
+  const savedProfileText = () => (props.desktop ? (profileQuery.data()?.text ?? '') : previewText());
+  const suggestedDisplayName = () => (props.desktop ? profileQuery.data()?.suggestedDisplayName : 'Alex Chen');
+  const maxProfileBytes = () => profileQuery.data()?.maxBytes ?? DEFAULT_MAX_PROFILE_BYTES;
+  const currentProfileBytes = () => utf8Bytes(textDraft().trim());
+  const isTextDirty = () => textDraft().trim() !== savedProfileText().trim();
+
+  function flashSaved(kind: 'name' | 'text') {
+    if (kind === 'name') {
+      setNameSavedFlash(true);
+      clearTimeout(nameTimer);
+      nameTimer = setTimeout(() => setNameSavedFlash(false), 1_800);
+    } else {
+      setTextSavedFlash(true);
+      clearTimeout(textTimer);
+      textTimer = setTimeout(() => setTextSavedFlash(false), 1_800);
+    }
+  }
+
+  function commitDisplayName(rawValue = nameDraft()) {
+    const trimmed = rawValue.trim();
+    if (trimmed === savedDisplayName().trim()) return;
+    if (!props.desktop) {
+      setPreviewName(trimmed);
+      setNameDraft(trimmed);
+      flashSaved('name');
+      return;
+    }
+    const expectedVersion = profileQuery.data()?.version ?? 0;
+    void profileAction.execute(
+      () =>
+        invoke<UserProfileResponse>('profile.save', {
+          displayName: trimmed,
+          expectedVersion,
+        }),
+      (saved) => {
+        setNameDraft(saved.displayName ?? '');
+        profileQuery.refresh();
+        flashSaved('name');
+      },
+    );
+  }
+
+  function commitProfileText() {
+    const trimmed = textDraft().trim();
+    if (trimmed === savedProfileText().trim()) return;
+    if (!props.desktop) {
+      setPreviewText(trimmed);
+      setTextDraft(trimmed);
+      flashSaved('text');
+      return;
+    }
+    const expectedVersion = profileQuery.data()?.version ?? 0;
+    void profileAction.execute(
+      () =>
+        invoke<UserProfileResponse>('profile.save', {
+          text: trimmed,
+          expectedVersion,
+        }),
+      (saved) => {
+        setTextDraft(saved.text ?? '');
+        profileQuery.refresh();
+        flashSaved('text');
+      },
+    );
+  }
 
   function updateBehavior(patch: Partial<{ keepRunningInBackground: boolean; preventSleepDuringRuns: boolean }>) {
     const current = data.data();
@@ -56,6 +170,99 @@ export function GeneralSettings(props: { desktop?: boolean }) {
             value={language()}
             onChange={setLanguage}
           />
+        </div>
+      </div>
+
+      <div class="settings-rows" data-setting-target="general.profile">
+        <h3>{t('desktop.settingsGeneral.profileSection')}</h3>
+        <ErrorNotice error={profileQuery.error() ?? profileAction.error()} onRetry={profileQuery.refresh} />
+
+        <div class="setting-row setting-profile-name-row" data-setting-target="general.displayName">
+          <div class="setting-label">
+            <span>{t('desktop.settingsGeneral.yourName')}</span>
+          </div>
+          <div class="setting-profile-name-stack">
+            <div class="setting-profile-name-control">
+              <Show when={nameSavedFlash()}>
+                <span class="setting-profile-saved">{t('desktop.settingsGeneral.profileSaved')}</span>
+              </Show>
+              <input
+                type="text"
+                class="setting-input"
+                maxlength={MAX_DISPLAY_NAME_CHARS}
+                aria-label={t('desktop.settingsGeneral.yourName')}
+                placeholder={t('desktop.settingsGeneral.yourNamePlaceholder')}
+                value={nameDraft()}
+                disabled={profileAction.pending()}
+                onInput={(e) => {
+                  profileAction.clearError();
+                  setNameDraft(e.currentTarget.value);
+                }}
+                onBlur={() => commitDisplayName()}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    e.currentTarget.blur();
+                  }
+                }}
+              />
+            </div>
+            <Show when={!nameDraft().trim() && suggestedDisplayName()}>
+              {(suggested) => (
+                <div class="setting-profile-suggest-row">
+                  <button
+                    type="button"
+                    class="setting-profile-suggest-pill"
+                    disabled={profileAction.pending()}
+                    onClick={() => {
+                      setNameDraft(suggested());
+                      commitDisplayName(suggested());
+                    }}
+                  >
+                    {t('desktop.settingsGeneral.useSuggestedName', { name: suggested() })}
+                  </button>
+                </div>
+              )}
+            </Show>
+          </div>
+        </div>
+
+        <div class="setting-row setting-row-stacked" data-setting-target="general.userProfile">
+          <div class="setting-row-stacked-top">
+            <div class="setting-label">
+              <span>{t('desktop.settingsGeneral.aboutYou')}</span>
+            </div>
+          </div>
+          <textarea
+            class="setting-profile-textarea"
+            rows={3}
+            aria-label={t('desktop.settingsGeneral.aboutYou')}
+            placeholder={t('desktop.settingsGeneral.aboutYouPlaceholder')}
+            value={textDraft()}
+            disabled={profileAction.pending()}
+            onInput={(e) => {
+              profileAction.clearError();
+              setTextDraft(e.currentTarget.value);
+            }}
+          />
+          <div class="setting-profile-footer">
+            <div class="setting-profile-meta">
+              <span>
+                {t('desktop.settingsGeneral.profileBytes', {
+                  bytes: currentProfileBytes(),
+                  maxBytes: maxProfileBytes(),
+                })}
+              </span>
+              <Show when={textSavedFlash()}>
+                <span class="setting-profile-saved">{t('desktop.settingsGeneral.profileSaved')}</span>
+              </Show>
+            </div>
+            <Show when={isTextDirty()}>
+              <Action primary disabled={profileAction.pending()} onClick={commitProfileText}>
+                {t('common.action.save')}
+              </Action>
+            </Show>
+          </div>
         </div>
       </div>
 

@@ -26,6 +26,7 @@ import {
   type AppearanceSnapshot,
 } from '../../shared/appearance';
 import type { BrowserSettingsState } from '../../shared/browser';
+import { sanitizeUserDisplayName, syncOwnerPrincipalDisplayName } from './user-profile';
 import {
   HostError,
   type ControlActionKind,
@@ -631,10 +632,11 @@ function buildSectionDiscovery(
     };
   }
   if (section === 'user_profile') {
-    const profile = store.get<Item & { version?: number; text?: string; updatedAt?: number }>(
+    const profile = store.get<Item & { version?: number; displayName?: string; text?: string; updatedAt?: number }>(
       'global_user_profile',
       'owner',
     );
+    const displayName = typeof profile?.displayName === 'string' ? profile.displayName : '';
     const text = typeof profile?.text === 'string' ? profile.text : '';
     return {
       section: 'user_profile',
@@ -643,12 +645,14 @@ function buildSectionDiscovery(
       available: true,
       current: {
         version: profile?.version ?? 0,
+        displayName,
         text,
         bytes: Buffer.byteLength(text, 'utf8'),
         maxBytes: 2048,
         updatedAt: profile?.updatedAt ?? 0,
       },
       allowed: {
+        displayName: 'string (<= 64 single-line chars, empty clears; synced to owner group chat display name)',
         text: 'string (UTF-8 <= 2048 bytes, owner-only cross-BOT preferences, never include secrets)',
       },
     };
@@ -852,8 +856,9 @@ export interface ExecuteSettingsToolDeps {
   nonOwnerRun: boolean;
   directApplyAllowed: boolean;
   trustedAutoApprove?: boolean;
-  saveUserProfile?: (input: { text: string; expectedVersion?: number }) => {
+  saveUserProfile?: (input: { displayName?: string; text?: string; expectedVersion?: number }) => {
     version: number;
+    displayName?: string;
     text: string;
     bytes: number;
     maxBytes: number;
@@ -1355,33 +1360,57 @@ export async function executeSettingsTool(deps: ExecuteSettingsToolDeps): Promis
   }
 
   if (section === 'user_profile') {
-    const allowedKeys = new Set(['text']);
+    const allowedKeys = new Set(['displayName', 'text']);
     for (const key of Object.keys(patch)) {
       if (!allowedKeys.has(key)) throw new HostError('INVALID_FIELD', { field: `patch.${key}` });
     }
-    if (typeof patch.text !== 'string') {
-      throw new HostError('INVALID_FIELD', { field: 'patch.text', reason: 'Expected string.' });
+    const hasDisplayName = Object.hasOwn(patch, 'displayName') && patch.displayName !== undefined;
+    const hasText = Object.hasOwn(patch, 'text') && patch.text !== undefined;
+    if (!hasDisplayName && !hasText) {
+      throw new HostError('INVALID_FIELD', { field: 'patch', reason: 'Expected displayName or text.' });
     }
-    const trimmed = patch.text.trim();
-    const bytes = Buffer.byteLength(trimmed, 'utf8');
-    if (bytes > 2048) {
-      throw new HostError('USER_PROFILE_BUDGET_EXCEEDED', { bytes, maxBytes: 2048 });
-    }
-    const PROFILE_SECRET_GUARD_RE =
-      /\b(?:sk-[a-zA-Z0-9_-]{16,}|gh[pousr]_[a-zA-Z0-9]{20,}|xox[baprs]-[a-zA-Z0-9-]{10,}|AIza[0-9A-Za-z_-]{20,}|AKIA[0-9A-Z]{16}|Bearer\s+[a-zA-Z0-9._-]{16,})\b|-----BEGIN\s+(?:[A-Z]+\s+)?PRIVATE\s+KEY-----/i;
-    if (PROFILE_SECRET_GUARD_RE.test(trimmed)) {
-      throw new HostError('SETTINGS_SECRET_FIELD_FORBIDDEN', {
-        field: 'patch.text',
-        reason: 'Global user profile must not contain API keys, tokens, or credentials.',
-      });
-    }
-    const existing = store.get<Item & { version?: number; text?: string }>('global_user_profile', 'owner');
+
+    const existing = store.get<Item & { version?: number; displayName?: string; text?: string }>(
+      'global_user_profile',
+      'owner',
+    );
     const prevVersion = existing?.version ?? 0;
+    const prevDisplayName = typeof existing?.displayName === 'string' ? existing.displayName : '';
     const prevText = typeof existing?.text === 'string' ? existing.text : '';
+
+    const nextDisplayName = hasDisplayName
+      ? sanitizeUserDisplayName(patch.displayName, { field: 'patch.displayName', allowEmpty: true })
+      : prevDisplayName;
+
+    let nextText = prevText;
+    if (hasText) {
+      if (typeof patch.text !== 'string') {
+        throw new HostError('INVALID_FIELD', { field: 'patch.text', reason: 'Expected string.' });
+      }
+      nextText = patch.text.trim();
+      const bytes = Buffer.byteLength(nextText, 'utf8');
+      if (bytes > 2048) {
+        throw new HostError('USER_PROFILE_BUDGET_EXCEEDED', { bytes, maxBytes: 2048 });
+      }
+      const PROFILE_SECRET_GUARD_RE =
+        /\b(?:sk-[a-zA-Z0-9_-]{16,}|gh[pousr]_[a-zA-Z0-9]{20,}|xox[baprs]-[a-zA-Z0-9-]{10,}|AIza[0-9A-Za-z_-]{20,}|AKIA[0-9A-Z]{16}|Bearer\s+[a-zA-Z0-9._-]{16,})\b|-----BEGIN\s+(?:[A-Z]+\s+)?PRIVATE\s+KEY-----/i;
+      if (PROFILE_SECRET_GUARD_RE.test(nextText)) {
+        throw new HostError('SETTINGS_SECRET_FIELD_FORBIDDEN', {
+          field: 'patch.text',
+          reason: 'Global user profile must not contain API keys, tokens, or credentials.',
+        });
+      }
+    }
+
+    const bytes = Buffer.byteLength(nextText, 'utf8');
     if (!directApplyAllowed) {
       await approve(
         name,
-        { section, textPreview: trimmed.slice(0, 240) },
+        {
+          section,
+          ...(hasDisplayName ? { displayName: nextDisplayName } : {}),
+          ...(hasText ? { textPreview: nextText.slice(0, 240) } : {}),
+        },
         {
           destinationOverride: 'Global User Profile',
           riskLevel: 'low',
@@ -1390,14 +1419,37 @@ export async function executeSettingsTool(deps: ExecuteSettingsToolDeps): Promis
       );
     }
     intent();
+    const savePayload: { displayName?: string; text?: string; expectedVersion?: number } = {
+      expectedVersion: prevVersion,
+      ...(hasDisplayName ? { displayName: nextDisplayName } : {}),
+      ...(hasText ? { text: nextText } : {}),
+    };
     const saved = saveUserProfile
-      ? saveUserProfile({ text: trimmed, expectedVersion: prevVersion })
-      : store.put<Item & { id: 'owner'; version: number; text: string; updatedAt: number }>('global_user_profile', {
-          id: 'owner',
-          version: prevVersion + 1,
-          text: trimmed,
-          updatedAt: Date.now(),
+      ? saveUserProfile(savePayload)
+      : store.transaction(() => {
+          const ts = Date.now();
+          const put = store.put<
+            Item & { id: 'owner'; version: number; displayName: string; text: string; updatedAt: number }
+          >('global_user_profile', {
+            id: 'owner',
+            version: prevVersion + 1,
+            displayName: nextDisplayName,
+            text: nextText,
+            updatedAt: ts,
+          });
+          if (hasDisplayName) {
+            syncOwnerPrincipalDisplayName(store, nextDisplayName, ts);
+          }
+          return put;
         });
+    const summary =
+      hasDisplayName && !hasText
+        ? nextDisplayName
+          ? `Updated display name to "${nextDisplayName}"`
+          : 'Cleared display name'
+        : nextText
+          ? `Updated global user profile (${bytes} B)`
+          : 'Cleared global user profile';
     const controlAction = recordControlAction?.({
       runId: run.id,
       botId,
@@ -1405,16 +1457,16 @@ export async function executeSettingsTool(deps: ExecuteSettingsToolDeps): Promis
       kind: 'user_profile_update',
       targetId: 'owner',
       targetName: 'Global User Profile',
-      summary: trimmed ? `Updated global user profile (${bytes} B)` : 'Cleared global user profile',
-      beforeSnapshot: { text: prevText },
-      afterSnapshot: { text: trimmed },
+      summary,
+      beforeSnapshot: { displayName: prevDisplayName, text: prevText },
+      afterSnapshot: { displayName: nextDisplayName, text: nextText },
       afterVersion: saved.version,
     });
     return {
       ok: true,
       section,
       effective: 'next_turn' satisfies SettingsEffectiveTiming,
-      applied: { text: trimmed, bytes },
+      applied: { displayName: nextDisplayName, text: nextText, bytes },
       ...(controlAction ? { controlActionId: controlAction.id, directApplied: directApplyAllowed } : {}),
     };
   }

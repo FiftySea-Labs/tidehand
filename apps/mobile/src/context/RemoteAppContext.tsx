@@ -2845,6 +2845,8 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
   });
 
   const {
+    getUserProfile,
+    saveUserProfile,
     saveBotMemory,
     deleteBotMemory,
     setBotMemoryTier,
@@ -3235,6 +3237,8 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
       listControlActions,
       undoControlAction,
       listBotMemory,
+      getUserProfile,
+      saveUserProfile,
       listBotFollowUps,
       respondFollowUp,
       ignoreFollowUp,
@@ -3444,6 +3448,8 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
       listControlActions,
       undoControlAction,
       listBotMemory,
+      getUserProfile,
+      saveUserProfile,
       listBotFollowUps,
       respondFollowUp,
       ignoreFollowUp,

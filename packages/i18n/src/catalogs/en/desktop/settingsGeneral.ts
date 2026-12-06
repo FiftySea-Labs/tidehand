@@ -294,4 +294,13 @@ export const enDesktopSettingsGeneral = defineMessages('desktop.settingsGeneral'
     'Allow owner 1:1 chats to discover ~/.ssh/config aliases and run remote commands via ssh_exec (requires approval unless Trusted).',
   'desktop.settingsGeneral.sshHostsSummary': '{configCount} from ~/.ssh/config · {managedCount} saved in TideHand',
   'desktop.settingsGeneral.sshHostsSummaryEmpty': 'No hosts found in ~/.ssh/config or TideHand yet',
+  'desktop.settingsGeneral.profileSection': 'Profile',
+  'desktop.settingsGeneral.yourName': 'Your name',
+  'desktop.settingsGeneral.yourNamePlaceholder': 'How BOTs should address you (optional)',
+  'desktop.settingsGeneral.useSuggestedName': 'Use "{name}"',
+  'desktop.settingsGeneral.aboutYou': 'About you',
+  'desktop.settingsGeneral.aboutYouPlaceholder':
+    'Role, preferences, or context shared across your 1:1 chats (optional, never paste keys or passwords)',
+  'desktop.settingsGeneral.profileSaved': 'Saved',
+  'desktop.settingsGeneral.profileBytes': '{bytes} / {maxBytes} B',
 });

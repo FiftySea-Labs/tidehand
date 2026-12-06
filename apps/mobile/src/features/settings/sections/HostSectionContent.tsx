@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Alert, StyleSheet, Text, View } from 'react-native';
+import { Alert, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import { resolveClientConnectionIndicator } from '@tidehand/remote-protocol';
 import {
   ConnectionDot,
@@ -48,10 +48,19 @@ export function HostSectionContent({ onOpenHostSwitcher, onOpenUsage, onOpenCapa
   const hostOverviewLoading = useSettingsRemoteDataStore((s) => s.hostOverviewLoading);
   const weixinChannels = useSettingsRemoteDataStore((s) => s.weixinChannels);
   const { refreshOverview } = useSyncHostSettingsRemoteData();
-  const { clearLocalOfflineCache } = useRemoteActions();
+  const { clearLocalOfflineCache, getUserProfile, saveUserProfile } = useRemoteActions();
   const [cacheBytes, setCacheBytes] = useState<number | null>(null);
   const [clearingCache, setClearingCache] = useState(false);
   const [cacheNotice, setCacheNotice] = useState<string | null>(null);
+  const [profileState, setProfileState] = useState<{
+    version: number;
+    displayName: string;
+    supportsDisplayName: boolean;
+  } | null>(null);
+  const [editingName, setEditingName] = useState(false);
+  const [nameDraft, setNameDraft] = useState('');
+  const [savingName, setSavingName] = useState(false);
+  const [profileNotice, setProfileNotice] = useState<{ text: string; tone: 'success' | 'danger' } | null>(null);
 
   useEffect(() => {
     let active = true;
@@ -101,6 +110,62 @@ export function HostSectionContent({ onOpenHostSwitcher, onOpenUsage, onOpenCapa
 
   const isOnline = connectionState.kind === 'online';
   const ownerAccess = isOwnerAcl(effectiveAcl);
+
+  useEffect(() => {
+    setEditingName(false);
+    setProfileNotice(null);
+    if (!activeHost?.hostId || !isOnline || !ownerAccess) {
+      setProfileState(null);
+      return;
+    }
+    let active = true;
+    void getUserProfile().then((res) => {
+      if (!active) return;
+      if (res?.supportsDisplayName) {
+        setProfileState({
+          version: res.version,
+          displayName: res.displayName,
+          supportsDisplayName: true,
+        });
+        setNameDraft(res.displayName);
+      } else {
+        setProfileState(null);
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, [activeHost?.hostId, getUserProfile, isOnline, ownerAccess]);
+
+  const handleSaveDisplayName = () => {
+    if (!profileState || savingName) return;
+    const trimmed = nameDraft.trim();
+    if (trimmed === profileState.displayName.trim()) {
+      setEditingName(false);
+      return;
+    }
+    setSavingName(true);
+    setProfileNotice(null);
+    void saveUserProfile({ displayName: trimmed, expectedVersion: profileState.version })
+      .then((saved) => {
+        if (saved) {
+          setProfileState({
+            version: saved.version,
+            displayName: saved.displayName,
+            supportsDisplayName: true,
+          });
+          setNameDraft(saved.displayName);
+          setEditingName(false);
+          setProfileNotice({ text: tMobile(language, 'mobile.settings.yourNameSaved'), tone: 'success' });
+        }
+      })
+      .catch(() => {
+        setProfileNotice({ text: tMobile(language, 'mobile.settings.yourNameSaveFailed'), tone: 'danger' });
+      })
+      .finally(() => {
+        setSavingName(false);
+      });
+  };
   const allowViewUsage = canViewUsageOnHost(hostCapabilities);
   const allowInspectCaps = canInspectCapabilitiesOnHost(effectiveAcl, hostCapabilities);
   const indicator = resolveClientConnectionIndicator(connectionState);
@@ -275,6 +340,93 @@ export function HostSectionContent({ onOpenHostSwitcher, onOpenUsage, onOpenCapa
         </SettingsSection>
       ) : null}
 
+      {activeHost &&
+      ((ownerAccess && isOnline && profileState?.supportsDisplayName) ||
+        (!ownerAccess && effectiveAcl?.displayName)) ? (
+        <SettingsSection
+          title={tMobile(language, 'mobile.settings.sectionProfile')}
+          footer={ownerAccess ? tMobile(language, 'mobile.settings.yourNameFooter') : null}
+          messages={profileNotice ? [{ text: profileNotice.text, tone: profileNotice.tone }] : []}
+        >
+          {ownerAccess && profileState ? (
+            editingName ? (
+              <View style={styles.profileEditWrap}>
+                <TextInput
+                  style={[
+                    styles.profileInput,
+                    {
+                      color: theme.colors.text,
+                      backgroundColor: theme.colors.quiet,
+                      borderColor: theme.colors.border,
+                      borderRadius: theme.radius.md,
+                    },
+                  ]}
+                  value={nameDraft}
+                  onChangeText={setNameDraft}
+                  placeholder={tMobile(language, 'mobile.settings.yourNamePlaceholder')}
+                  placeholderTextColor={theme.colors.muted}
+                  maxLength={64}
+                  autoFocus
+                  returnKeyType="done"
+                  editable={!savingName}
+                  onSubmitEditing={handleSaveDisplayName}
+                  testID="settings.profile.nameInput"
+                />
+                <View style={styles.profileActionsRow}>
+                  <Pressable
+                    style={[
+                      styles.profileBtn,
+                      { backgroundColor: theme.colors.quiet, borderRadius: theme.radius.pill },
+                    ]}
+                    disabled={savingName}
+                    onPress={() => {
+                      setNameDraft(profileState.displayName);
+                      setEditingName(false);
+                    }}
+                  >
+                    <Text style={[styles.profileBtnText, { color: theme.colors.textSecondary }]}>
+                      {tMobile(language, 'common.action.cancel')}
+                    </Text>
+                  </Pressable>
+                  <Pressable
+                    style={[
+                      styles.profileBtn,
+                      { backgroundColor: theme.colors.ctaNeutral, borderRadius: theme.radius.pill },
+                    ]}
+                    disabled={savingName}
+                    onPress={handleSaveDisplayName}
+                    testID="settings.profile.saveName"
+                  >
+                    <Text style={[styles.profileBtnText, { color: theme.colors.onCtaNeutral }]}>
+                      {tMobile(language, 'common.action.save')}
+                    </Text>
+                  </Pressable>
+                </View>
+              </View>
+            ) : (
+              <SettingsActionRow
+                icon="users"
+                title={tMobile(language, 'mobile.settings.yourNameLabel')}
+                value={profileState.displayName || tMobile(language, 'mobile.settings.yourNameNotSet')}
+                onPress={() => {
+                  setNameDraft(profileState.displayName);
+                  setProfileNotice(null);
+                  setEditingName(true);
+                }}
+                testID="settings.profile.editName"
+              />
+            )
+          ) : (
+            <SettingsInfoRow
+              icon="users"
+              label={tMobile(language, 'mobile.settings.yourNameLabel')}
+              value={effectiveAcl?.displayName ?? ''}
+              valueTone="text"
+            />
+          )}
+        </SettingsSection>
+      ) : null}
+
       {activeHost ? (
         <SettingsSection
           title={tMobile(language, 'mobile.settings.accessRolePermissions')}
@@ -368,4 +520,28 @@ const styles = StyleSheet.create({
     borderRadius: 999,
   },
   aclPillText: { fontSize: 12, fontWeight: '500' },
+  profileEditWrap: {
+    paddingHorizontal: 16,
+    paddingVertical: 12,
+    gap: 10,
+  },
+  profileInput: {
+    borderWidth: StyleSheet.hairlineWidth,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    fontSize: 15,
+  },
+  profileActionsRow: {
+    flexDirection: 'row',
+    justifyContent: 'flex-end',
+    gap: 8,
+  },
+  profileBtn: {
+    paddingHorizontal: 14,
+    paddingVertical: 7,
+  },
+  profileBtnText: {
+    fontSize: 13,
+    fontWeight: '600',
+  },
 });

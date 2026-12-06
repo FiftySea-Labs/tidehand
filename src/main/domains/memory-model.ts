@@ -31,6 +31,7 @@ export type MemoryCurationBatchStatus = 'applied' | 'undone' | 'partially_undone
 export type GlobalUserProfileRecord = Item & {
   id: 'owner';
   version: number;
+  displayName?: string;
   text: string;
   updatedAt: number;
 };

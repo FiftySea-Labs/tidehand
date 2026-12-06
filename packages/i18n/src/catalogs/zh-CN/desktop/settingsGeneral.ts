@@ -279,4 +279,13 @@ export const zhCNDesktopSettingsGeneral = defineTranslation(enDesktopSettingsGen
     '允许本机本人单聊自动发现 ~/.ssh/config 主机别名并通过 ssh_exec 执行远程命令（常规模式需审批，高信任免打扰）。',
   'desktop.settingsGeneral.sshHostsSummary': '~/.ssh/config 发现 {configCount} 台 · 搭把手自管 {managedCount} 台',
   'desktop.settingsGeneral.sshHostsSummaryEmpty': '暂未在 ~/.ssh/config 或搭把手中发现 SSH 主机',
+  'desktop.settingsGeneral.profileSection': '个人资料',
+  'desktop.settingsGeneral.yourName': '你的称呼',
+  'desktop.settingsGeneral.yourNamePlaceholder': '助手如何称呼你（可选）',
+  'desktop.settingsGeneral.useSuggestedName': '使用「{name}」',
+  'desktop.settingsGeneral.aboutYou': '全局偏好与背景',
+  'desktop.settingsGeneral.aboutYouPlaceholder':
+    '职业、沟通偏好或背景信息，仅用于你本人的 1v1 对话（可选，切勿填写密钥或密码）',
+  'desktop.settingsGeneral.profileSaved': '已保存',
+  'desktop.settingsGeneral.profileBytes': '{bytes} / {maxBytes} B',
 });

@@ -165,6 +165,9 @@ export function inferWatchedScopes(action: string): readonly string[] | null {
   if (action.startsWith('worktrees.')) {
     return ['turn_change_sets', 'workspace_files', 'bots', 'runs'];
   }
+  if (action.startsWith('profile.')) {
+    return ['global_user_profile', 'remote_principals'];
+  }
   if (action.startsWith('memory.')) {
     return [
       'memories',

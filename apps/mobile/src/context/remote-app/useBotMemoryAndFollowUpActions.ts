@@ -458,7 +458,49 @@ export function useBotMemoryAndFollowUpActions(deps: BotMemoryAndFollowUpDeps) {
     [getActiveRpc, loadBotConversation],
   );
 
+  const getUserProfile = useCallback(async () => {
+    const rpc = getActiveRpc();
+    if (!rpc) return null;
+    try {
+      const res = await rpc.invoke<Record<string, unknown>>('profile.get', {});
+      const supportsDisplayName = typeof res?.displayName === 'string';
+      return {
+        id: 'owner' as const,
+        version: typeof res?.version === 'number' ? res.version : 0,
+        displayName: supportsDisplayName ? String(res.displayName) : '',
+        supportsDisplayName,
+        ...(typeof res?.suggestedDisplayName === 'string' ? { suggestedDisplayName: res.suggestedDisplayName } : {}),
+        text: typeof res?.text === 'string' ? res.text : '',
+        updatedAt: typeof res?.updatedAt === 'number' ? res.updatedAt : 0,
+        bytes: typeof res?.bytes === 'number' ? res.bytes : 0,
+        maxBytes: typeof res?.maxBytes === 'number' ? res.maxBytes : 2_048,
+      };
+    } catch {
+      return null;
+    }
+  }, [getActiveRpc]);
+
+  const saveUserProfile = useCallback(
+    async (input: { displayName?: string; text?: string; expectedVersion?: number }) => {
+      const rpc = getActiveRpc();
+      if (!rpc) return null;
+      const res = await rpc.invoke<Record<string, unknown>>('profile.save', input);
+      return {
+        id: 'owner' as const,
+        version: typeof res?.version === 'number' ? res.version : 0,
+        displayName: typeof res?.displayName === 'string' ? res.displayName : '',
+        text: typeof res?.text === 'string' ? res.text : '',
+        updatedAt: typeof res?.updatedAt === 'number' ? res.updatedAt : 0,
+        bytes: typeof res?.bytes === 'number' ? res.bytes : 0,
+        maxBytes: typeof res?.maxBytes === 'number' ? res.maxBytes : 2_048,
+      };
+    },
+    [getActiveRpc],
+  );
+
   return {
+    getUserProfile,
+    saveUserProfile,
     saveBotMemory,
     deleteBotMemory,
     setBotMemoryTier,
