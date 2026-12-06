@@ -1,3 +1,4 @@
+import { useMemo } from 'react';
 import { Pressable, SectionList, Switch, Text, TextInput, View } from 'react-native';
 import {
   formatRemoteScheduleHuman,
@@ -59,16 +60,30 @@ export function BotInspectorActivityTab(props: {
   onClose: () => void;
 }) {
   const { theme } = useMobileTheme();
-  const sections = buildBotInspectorActivitySections({
-    language: props.language,
-    proactiveSupported: props.proactiveSupported,
-    webhookCount: props.botWebhooks.length,
-    activeWaits: props.activeWaits,
-    openFollowUps: props.openFollowUps,
-    botSchedules: props.botSchedules,
-    canCreateSchedule: props.canCreateSchedule,
-    hasViewAllSchedules: Boolean(props.onViewAllSchedules),
-  });
+  const hasViewAllSchedules = Boolean(props.onViewAllSchedules);
+  const sections = useMemo(
+    () =>
+      buildBotInspectorActivitySections({
+        language: props.language,
+        proactiveSupported: props.proactiveSupported,
+        webhookCount: props.botWebhooks.length,
+        activeWaits: props.activeWaits,
+        openFollowUps: props.openFollowUps,
+        botSchedules: props.botSchedules,
+        canCreateSchedule: props.canCreateSchedule,
+        hasViewAllSchedules,
+      }),
+    [
+      props.language,
+      props.proactiveSupported,
+      props.botWebhooks.length,
+      props.activeWaits,
+      props.openFollowUps,
+      props.botSchedules,
+      props.canCreateSchedule,
+      hasViewAllSchedules,
+    ],
+  );
 
   return (
     <SectionList<BotInspectorActivityEntry, { title: string; key: string }>
