@@ -50,6 +50,8 @@ describe('chromium-detect driver helpers', () => {
     assert.deepEqual(resolvePdfPaperSize('Letter'), { w: 8.5, h: 11 });
     assert.deepEqual(resolvePdfPaperSize('Legal'), { w: 8.5, h: 14 });
     assert.deepEqual(resolvePdfPaperSize('CustomUnknown'), { w: 8.27, h: 11.69 });
+    assert.deepEqual(resolvePdfPaperSize('constructor'), { w: 8.27, h: 11.69 });
+    assert.deepEqual(resolvePdfPaperSize('toString'), { w: 8.27, h: 11.69 });
   });
 
   it('sanitizes exported PDF filenames safely while preserving CJK characters', () => {

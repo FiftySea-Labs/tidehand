@@ -385,13 +385,13 @@ export async function executeBrowserTabs(
   else if (action === 'forward') await page.goForward({ waitUntil: 'domcontentloaded' }).catch(() => null);
   else if (action === 'reload') await page.reload({ waitUntil: 'domcontentloaded' });
   else throw new HostError('INVALID_TOOL_ARGUMENTS', { field: 'action' });
-  sess.snapshotRevision++;
+  const revision = deps.advanceSessionRevision(sess);
   return {
     action,
     tabId,
     url: page.url(),
     title: await page.title().catch(() => ''),
-    revision: sess.snapshotRevision,
+    revision,
   };
 }
 

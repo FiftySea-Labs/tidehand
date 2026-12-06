@@ -114,7 +114,7 @@ const PDF_PAPER_SIZES: Record<string, { w: number; h: number }> = {
 };
 
 export function resolvePdfPaperSize(format: string): { w: number; h: number } {
-  return PDF_PAPER_SIZES[format] ?? PDF_PAPER_SIZES.A4!;
+  return Object.hasOwn(PDF_PAPER_SIZES, format) ? PDF_PAPER_SIZES[format]! : PDF_PAPER_SIZES.A4!;
 }
 
 export function sanitizeBrowserExportPdfName(rawFileName: string | undefined, fallbackId: string): string {

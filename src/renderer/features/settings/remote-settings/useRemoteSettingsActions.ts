@@ -2,6 +2,7 @@ import QRCode from 'qrcode';
 import type { Accessor, Setter } from 'solid-js';
 import type { createHostAction } from '../../../app/host';
 import { invoke, refreshHostViews } from '../../../app/host';
+import type { usePreferences } from '../../../i18n/preferences';
 import type { PrincipalAclPolicyView, PrincipalSavePayload } from '../PrincipalAclDrawer';
 import {
   applyPreviewDecidePairing,
@@ -12,6 +13,7 @@ import {
 import {
   OFFICIAL_RELAY_URLS,
   type ActiveQrModal,
+  type FeedbackMessage,
   type PairingRoleDraft,
   type PushDeliveryMode,
   type PushNotificationLevel,
@@ -22,14 +24,11 @@ import {
   type RemoteDeviceView,
 } from './types';
 
-export interface FeedbackState {
-  ok: boolean;
-  text: string;
-}
+export type RemoteSettingsTranslateFn = ReturnType<typeof usePreferences>['t'];
 
 export interface RemoteSettingsActionDeps {
   desktop: () => boolean | undefined;
-  t: (key: string, params?: Record<string, string | number>) => string;
+  t: RemoteSettingsTranslateFn;
   state: Accessor<RemoteDesktopState | undefined>;
   action: ReturnType<typeof createHostAction>;
   setPreviewState: Setter<RemoteDesktopState>;
@@ -39,10 +38,10 @@ export interface RemoteSettingsActionDeps {
   customRelayDraft: Accessor<string>;
   customDirectDraft: Accessor<string>;
   setCustomDirectDirty: Setter<boolean>;
-  setDirectFeedback: Setter<FeedbackState | undefined>;
-  setProbeFeedback: Setter<FeedbackState | undefined>;
-  setEnvProbeFeedback: Setter<FeedbackState | undefined>;
-  setTestPushFeedback: Setter<FeedbackState | undefined>;
+  setDirectFeedback: Setter<FeedbackMessage | undefined>;
+  setProbeFeedback: Setter<FeedbackMessage | undefined>;
+  setEnvProbeFeedback: Setter<FeedbackMessage | undefined>;
+  setTestPushFeedback: Setter<FeedbackMessage | undefined>;
   qrModal: Accessor<ActiveQrModal | undefined>;
   setQrModal: Setter<ActiveQrModal | undefined>;
   setCopiedLink: Setter<boolean>;
@@ -146,10 +145,10 @@ export function createRemoteSettingsActions(deps: RemoteSettingsActionDeps) {
           ...(version !== undefined ? { expectedVersion: version } : {}),
         }),
       () => {
-        setRelayModeDraft(undefined);
         refreshHostViews();
       },
     );
+    setRelayModeDraft(undefined);
   }
 
   async function changeRelayProxyMode(relayProxyMode: RelayProxyMode) {

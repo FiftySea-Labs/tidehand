@@ -4,6 +4,7 @@ import { Action, ChoiceGroup } from '../../../ui/components';
 import { SwitchField } from '../../../ui/live';
 import {
   OFFICIAL_RELAY_URLS,
+  type FeedbackMessage,
   type PushNotificationLevel,
   type RelayEnvironment,
   type RelayMode,
@@ -11,13 +12,7 @@ import {
   type RemoteDesktopState,
 } from './types';
 
-export interface FeedbackMessage {
-  ok: boolean;
-  text: string;
-}
-
 export function RemoteHostTransportSection(props: {
-  desktop?: boolean;
   current: RemoteDesktopState;
   pending: boolean;
   hostNameDraft: string;
