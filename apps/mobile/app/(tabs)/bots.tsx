@@ -904,7 +904,7 @@ export default function BotsTab() {
                     paddingHorizontal: 16,
                     paddingVertical: 10,
                     borderRadius: 999,
-                    backgroundColor: theme.colors.accent,
+                    backgroundColor: theme.colors.action,
                   }}
                 >
                   <Reicon name="sparkles" color={theme.colors.onAction} size={14} boxSize={16} />

@@ -134,7 +134,7 @@ export function MobileGuidedCreateSheet(props: {
               style={[
                 styles.primaryBtn,
                 {
-                  backgroundColor: theme.colors.accent,
+                  backgroundColor: theme.colors.action,
                   opacity: !prompt.trim() || planning ? 0.45 : 1,
                 },
               ]}
@@ -246,7 +246,7 @@ export function MobileGuidedCreateSheet(props: {
                 onPress={() => void handleCommit()}
                 style={[
                   styles.primaryBtn,
-                  { flex: 1, backgroundColor: theme.colors.accent, opacity: committing ? 0.5 : 1 },
+                  { flex: 1, backgroundColor: theme.colors.action, opacity: committing ? 0.5 : 1 },
                 ]}
               >
                 <Text style={[styles.primaryBtnText, { color: theme.colors.onAction }]}>

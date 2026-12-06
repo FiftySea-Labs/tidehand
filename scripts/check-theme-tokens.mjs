@@ -29,10 +29,31 @@ function walk(dir, extensions, out = []) {
 
 const violations = [];
 
+function stripLineComment(line) {
+  let quote = null;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (quote) {
+      if (ch === '\\') {
+        i++;
+      } else if (ch === quote) {
+        quote = null;
+      }
+      continue;
+    }
+    if (ch === '"' || ch === "'" || ch === '`') {
+      quote = ch;
+    } else if (ch === '/' && line[i + 1] === '/') {
+      return line.slice(0, i);
+    }
+  }
+  return line;
+}
+
 function scanFile(file, displayPath) {
   const lines = readFileSync(file, 'utf8').split('\n');
   lines.forEach((line, index) => {
-    const stripped = line.replace(/\/\*.*?\*\//g, '').replace(/\/\/.*$/, '');
+    const stripped = stripLineComment(line.replace(/\/\*.*?\*\//g, ''));
     // Ignore URL hash fragments like href="#/settings" or SVG url(#id)
     const cleaned = stripped.replace(/href\s*=\s*["']#[^"']*["']/g, '').replace(/url\(\s*["']?#[^"')]*["']?\s*\)/g, '');
     const matches = cleaned.match(COLOR_LITERAL_RE);
@@ -57,7 +78,14 @@ for (const sub of ['src', 'app']) {
   for (const file of walk(join(mobileRoot, sub), ['.ts', '.tsx'])) {
     const rel = relative(mobileRoot, file).replace(/\\/g, '/');
     if (rel.startsWith('src/theme/')) continue;
-    if (rel.endsWith('.test.ts') || rel.endsWith('.test.tsx') || rel.endsWith('.spec.ts')) continue;
+    if (
+      rel.endsWith('.test.ts') ||
+      rel.endsWith('.test.tsx') ||
+      rel.endsWith('.spec.ts') ||
+      rel.endsWith('.spec.tsx')
+    ) {
+      continue;
+    }
     scanFile(file, `apps/mobile/${rel}`);
   }
 }

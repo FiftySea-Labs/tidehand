@@ -23,7 +23,7 @@ function RecoveryFallback(props: { language: MobileLanguage; onReset: () => void
       <Text style={[styles.desc, { color: theme.colors.textSecondary }]}>
         {tMobile(props.language, 'mobile.settings.crashRecoveryDesc')}
       </Text>
-      <Pressable onPress={props.onReset} style={[styles.button, { backgroundColor: theme.colors.accent }]}>
+      <Pressable onPress={props.onReset} style={[styles.button, { backgroundColor: theme.colors.action }]}>
         <Text style={[styles.buttonText, { color: theme.colors.onAction }]}>
           {tMobile(props.language, 'mobile.settings.crashRecoveryReload')}
         </Text>

@@ -1,5 +1,4 @@
 import { StyleSheet } from 'react-native';
-import { MOBILE_OVERLAY_COLORS } from '../../theme/tokens';
 
 export const flowDetailStyles = StyleSheet.create({
   screen: { flex: 1 },
@@ -114,18 +113,6 @@ export const flowDetailStyles = StyleSheet.create({
     borderRadius: 18,
     padding: 18,
     alignItems: 'center',
-  },
-  backdrop: {
-    flex: 1,
-    backgroundColor: MOBILE_OVERLAY_COLORS.scrim,
-    justifyContent: 'flex-end',
-    padding: 16,
-  },
-  sheet: {
-    borderRadius: 22,
-    borderCurve: 'continuous',
-    borderWidth: StyleSheet.hairlineWidth,
-    overflow: 'hidden',
   },
   sheetHead: {
     flexDirection: 'row',

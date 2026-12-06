@@ -89,7 +89,7 @@ export function HostModelReadinessStrip(props: {
                 style={[
                   styles.btn,
                   {
-                    backgroundColor: theme.colors.accent,
+                    backgroundColor: theme.colors.action,
                     opacity: busy ? 0.6 : 1,
                   },
                 ]}

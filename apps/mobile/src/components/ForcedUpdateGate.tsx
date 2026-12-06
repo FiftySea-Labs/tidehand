@@ -41,7 +41,7 @@ export function ForcedUpdateGate(props: { language: MobileLanguage; children: Re
 
         <Pressable
           onPress={() => void Linking.openURL(target.installUrl)}
-          style={[styles.primaryBtn, { backgroundColor: theme.colors.accent, borderRadius: theme.radius.pill }]}
+          style={[styles.primaryBtn, { backgroundColor: theme.colors.action, borderRadius: theme.radius.pill }]}
         >
           <Text style={[styles.primaryBtnText, { color: theme.colors.onAction }]}>
             {translateMobile(props.language, 'updateNowAction')}

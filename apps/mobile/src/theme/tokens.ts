@@ -90,7 +90,14 @@ export interface MobileSyntaxTokens {
 }
 
 /**
- * Scheme-invariant overlay, shadow, document canvas, camera viewfinder, and brand mark colors
+ * Scheme-invariant brand mark constants exported from the authoritative theme token module.
+ */
+export const MOBILE_BRAND_COLORS = {
+  coral: '#E35A42',
+} as const;
+
+/**
+ * Scheme-invariant overlay, shadow, document canvas, and camera viewfinder colors
  * exported from the authoritative theme token module so static `StyleSheet.create` definitions
  * never embed raw hex/rgba literals.
  */
@@ -107,7 +114,6 @@ export const MOBILE_OVERLAY_COLORS = {
   cameraControlBg: 'rgba(255, 255, 255, 0.18)',
   cameraFrameBorder: 'rgba(255, 255, 255, 0.88)',
   onCameraOverlay: '#ffffff',
-  brandCoral: '#E35A42',
 } as const;
 
 export const MOBILE_GLASS_COLORS: Readonly<Record<MobileColorScheme, MobileGlassTokens>> = {

@@ -1,6 +1,6 @@
 import React from 'react';
 import Svg, { G, Path } from 'react-native-svg';
-import { MOBILE_OVERLAY_COLORS } from '../theme/tokens';
+import { MOBILE_BRAND_COLORS } from '../theme/tokens';
 import { useMobileTheme } from '../theme/ThemeProvider';
 
 /**
@@ -15,7 +15,7 @@ export const ClaspTideMark = React.memo(function ClaspTideMark(props: { size?: n
   return (
     <Svg width={size} height={size} viewBox="0 0 1024 1024" fill="none">
       <G fill="none" strokeWidth={84} strokeLinecap="round" strokeLinejoin="round">
-        <Path d="M 272 592 L 272 432 A 160 160 0 0 1 592 432 L 592 592" stroke={MOBILE_OVERLAY_COLORS.brandCoral} />
+        <Path d="M 272 592 L 272 432 A 160 160 0 0 1 592 432 L 592 592" stroke={MOBILE_BRAND_COLORS.coral} />
         <Path d="M 752 432 L 752 592 A 160 160 0 0 1 432 592 L 432 432" stroke={theme.colors.text} />
       </G>
     </Svg>
