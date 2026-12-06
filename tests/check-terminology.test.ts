@@ -81,7 +81,10 @@ test('terminology guard allows declared technical master usages outside zero-exe
     ['src/main/server/file-secrets.ts', 'const keyPath = join(options.dataDir, "master.key");'],
     ['design/README.md', 'Authoritative master brand vectors and splash screen masters.'],
     ['src/main/domains/skill-registry.ts', "for (const branch of ['main', 'master']) {"],
-    ['src/main/domains/skills.ts', "fallbackRawUrl: 'https://raw.githubusercontent.com/a/b/master/SKILL.md'"],
+    [
+      'src/main/domains/skill-github-source.ts',
+      "fallbackRawUrl: 'https://raw.githubusercontent.com/a/b/master/SKILL.md'",
+    ],
     ['src/main/remote/service.ts', '// Master kill switch managing LAN server'],
   ];
 
