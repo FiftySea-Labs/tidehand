@@ -1,0 +1,511 @@
+/* Batch 4: Schedules list & calendar view & local model server discovery */
+.schedule-list-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+.schedule-entry-list {
+  margin-top: 8px;
+}
+.schedule-entry {
+  padding: 0;
+  gap: 0;
+}
+.schedule-entry.is-paused .schedule-entry-main {
+  opacity: 0.72;
+}
+.schedule-entry-main {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex: 1;
+  min-width: 0;
+  padding: 12px 12px;
+  text-decoration: none;
+  color: inherit;
+}
+.schedule-fallback-bot {
+  border-radius: 50%;
+}
+.schedule-fallback-flow {
+  border-radius: 11px;
+  border: 1px solid var(--line);
+}
+.schedule-entry-copy {
+  gap: 4px;
+}
+.schedule-entry-title-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.schedule-entry-title-row > strong {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.schedule-target-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: 0 1 auto;
+  max-width: 240px;
+  padding: 1px 8px;
+  border-radius: var(--radius-pill);
+  font-size: 11.5px;
+  font-weight: 500;
+  line-height: 1.4;
+  background: var(--quiet);
+  color: var(--muted);
+  border: 1px solid var(--line);
+}
+.schedule-target-pill.is-flow {
+  background: var(--accent-wash);
+  color: var(--accent);
+  border-color: var(--accent-outline);
+}
+.schedule-target-pill > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.schedule-entry-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  font-size: 12.5px;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.schedule-meta-sep {
+  opacity: 0.5;
+  flex: none;
+}
+.schedule-issue-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 6px;
+  border-radius: var(--radius-pill);
+  font-size: 11px;
+  font-weight: 500;
+  flex: none;
+}
+.schedule-issue-pill.is-danger {
+  background: var(--status-danger-bg);
+  color: var(--status-danger-fg);
+}
+.schedule-issue-pill.is-warning {
+  background: var(--status-warning-bg);
+  color: var(--status-warning-fg);
+}
+.schedule-entry-end {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding-right: 12px;
+  flex: none;
+}
+.schedule-row-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity var(--motion-fast) var(--ease-out);
+}
+.schedule-entry:is(:hover, :focus-within) .schedule-row-actions {
+  opacity: 1;
+  pointer-events: auto;
+}
+.schedule-status-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--muted);
+  white-space: nowrap;
+}
+.schedule-status-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--muted);
+  opacity: 0.45;
+  flex: none;
+}
+.schedule-status-badge.is-enabled {
+  color: var(--text);
+}
+.schedule-status-badge.is-enabled .schedule-status-dot {
+  background: var(--status-success);
+  opacity: 1;
+}
+.schedule-entry-chevron {
+  opacity: 0;
+  color: var(--muted);
+  transition: opacity var(--motion-fast) var(--ease-out);
+}
+.schedule-entry:is(:hover, :focus-within) .schedule-entry-chevron {
+  opacity: 1;
+}
+
+.schedule-calendar {
+  display: grid;
+  gap: 12px;
+}
+.schedule-cal-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.schedule-cal-month {
+  font-size: 16px;
+  font-weight: 600;
+  color: var(--text);
+}
+.schedule-cal-nav {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+.schedule-cal-grid {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  border-top: 1px solid var(--line);
+  border-left: 1px solid var(--line);
+  border-radius: 12px;
+  overflow: hidden;
+  background: var(--surface);
+}
+.schedule-cal-weekday {
+  padding: 8px 10px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--muted);
+  background: var(--quiet);
+  border-right: 1px solid var(--line);
+  border-bottom: 1px solid var(--line);
+}
+.schedule-cal-cell {
+  min-height: 92px;
+  padding: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  border-right: 1px solid var(--line);
+  border-bottom: 1px solid var(--line);
+  background: var(--surface);
+}
+.schedule-cal-cell.is-outside {
+  background: var(--quiet);
+  color: var(--muted);
+}
+.schedule-cal-day {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--muted);
+  line-height: 1;
+}
+.schedule-cal-cell.is-today .schedule-cal-day {
+  color: var(--accent);
+}
+.schedule-cal-items {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+.schedule-cal-pill {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 6px;
+  border-radius: 6px;
+  background: var(--accent-wash);
+  color: var(--text);
+  font-size: 11.5px;
+  line-height: 1.3;
+  text-decoration: none;
+  min-width: 0;
+  overflow: hidden;
+}
+.schedule-cal-pill:hover {
+  background: var(--hover);
+}
+.schedule-cal-pill.is-paused {
+  background: var(--quiet);
+  color: var(--muted);
+}
+.schedule-cal-time {
+  flex: none;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--muted);
+}
+.schedule-cal-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.schedule-cal-more {
+  font-size: 11px;
+  color: var(--muted);
+  padding-left: 4px;
+}
+
+.local-server-list {
+  display: grid;
+  gap: 12px;
+}
+.local-server-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 12px 0;
+  border-bottom: 1px solid var(--line);
+}
+.local-server-row:last-child {
+  border-bottom: 0;
+}
+.local-server-copy {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+.local-server-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.local-server-status {
+  font-size: 12px;
+  color: var(--muted);
+}
+.local-server-url {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.local-server-models {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 4px;
+}
+.local-server-chip {
+  padding: 2px 8px;
+  border-radius: var(--radius-pill);
+  background: var(--quiet);
+  color: var(--text);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+}
+.local-server-action {
+  flex: none;
+  display: flex;
+  align-items: center;
+}
+
+/* Batch 5: Inline native SVG charts & per-hunk revert action */
+.md-code-lines {
+  color: var(--muted);
+  font-weight: 400;
+}
+.md-chart-block {
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  overflow: hidden;
+  background: var(--surface);
+  margin: 12px 0;
+}
+.md-chart-body {
+  padding: 16px;
+  display: grid;
+  gap: 12px;
+}
+.md-chart-svg {
+  width: 100%;
+  height: auto;
+  display: block;
+}
+.md-chart-grid {
+  stroke: var(--line);
+  stroke-width: 1;
+}
+.md-chart-axis-text {
+  fill: var(--muted);
+  font-size: 11px;
+  font-family: var(--font-mono);
+}
+.md-chart-area {
+  opacity: 0.16;
+}
+.md-chart-bar,
+.md-chart-dot,
+.md-chart-slice {
+  transition: opacity 0.15s ease;
+}
+.md-chart-bar:hover,
+.md-chart-dot:hover,
+.md-chart-slice:hover {
+  opacity: 0.85;
+}
+.md-chart-pie-wrap {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 24px;
+}
+.md-chart-pie-svg {
+  width: 180px;
+  height: 180px;
+  flex: none;
+}
+.md-chart-legend {
+  display: grid;
+  gap: 8px;
+  min-width: 160px;
+}
+.md-chart-series-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 16px;
+  justify-content: center;
+  font-size: 12px;
+  color: var(--muted);
+}
+.md-chart-legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12.5px;
+  color: var(--text);
+}
+.md-chart-swatch {
+  width: 10px;
+  height: 10px;
+  border-radius: 3px;
+  flex: none;
+}
+.md-chart-legend-label {
+  flex: 1 1 auto;
+}
+.md-chart-legend-val {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--muted);
+}
+
+/* Batch 6: MCP Registry modal layout */
+.registry-search-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.registry-search-bar > .search-field {
+  flex: 1 1 260px;
+}
+.registry-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+}
+.registry-copy {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+/* UI closure: Vault/Webhook subsections, Git worktree strip & Win/Linux window controls */
+.settings-subsection-head {
+  margin-top: 28px;
+  padding-top: 20px;
+  border-top: 1px solid var(--line);
+}
+.worktree-strip {
+  margin-top: 16px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+  display: grid;
+  gap: 8px;
+}
+.worktree-empty {
+  font-size: 12px;
+  margin: 0;
+}
+.worktree-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 6px;
+}
+.worktree-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12.5px;
+}
+.worktree-branch {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+.desktop-window-controls {
+  position: fixed;
+  top: 8px;
+  right: 12px;
+  z-index: 40;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  -webkit-app-region: no-drag;
+}
+.desktop-win-btn {
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--muted);
+  background: transparent;
+  border: 0;
+  font-size: 13px;
+  cursor: pointer;
+}
+.desktop-win-btn:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+.desktop-win-btn.is-close:hover {
+  background: var(--status-danger-bg);
+  color: var(--status-danger);
+}
+.app-shell.has-window-controls .inspector-header,
+.app-shell.has-window-controls .workspace-header {
+  padding-top: 40px;
+}

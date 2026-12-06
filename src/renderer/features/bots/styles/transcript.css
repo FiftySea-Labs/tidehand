@@ -1,0 +1,527 @@
+.avatar {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: 38px;
+  height: 38px;
+  border-radius: 12px;
+  background: var(--quiet);
+  color: var(--text);
+}
+.avatar-small {
+  width: 28px;
+  height: 28px;
+  border-radius: 9px;
+}
+.entity-title .avatar {
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+}
+.avatar-large {
+  width: 68px;
+  height: 68px;
+  border-radius: 20px;
+}
+.avatar-large .tide-mark {
+  scale: 1.65;
+}
+
+.bot-drop-host {
+  position: relative;
+  display: contents;
+}
+.drop-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  pointer-events: none;
+  display: grid;
+  place-items: center;
+  background: var(--overlay);
+}
+.drop-overlay-card {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 18px 28px;
+  border-radius: 20px;
+  background: var(--raised);
+  border: 1px solid var(--field-line);
+  box-shadow: var(--shadow-float);
+  font-size: 15px;
+}
+
+/* Transcript — Editorial Canvas rhythm */
+.transcript {
+  padding: 16px 0 36px;
+  width: min(var(--workspace-measure), calc(100% - 2 * var(--workspace-inset)));
+  margin-inline: auto;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 14px;
+}
+/* Breathing space between consecutive conversation turns */
+.message-bot + .message-user-row,
+.compaction-marker + .message-user-row,
+.compaction-marker + .message-bot {
+  margin-top: 12px;
+}
+.transcript > .action {
+  align-self: flex-start;
+}
+.message-date {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  color: var(--muted);
+  font-size: 12.5px;
+  white-space: nowrap;
+}
+.message-date::before,
+.message-date::after {
+  content: "";
+  flex: 1;
+  border-top: 1px solid var(--line);
+}
+
+.message-user-row {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 4px;
+  content-visibility: auto;
+  contain-intrinsic-size: auto 72px;
+}
+.message-user-row.is-fresh {
+  animation: messageEnter var(--motion-enter) var(--ease-out) both;
+}
+.message-user {
+  align-self: flex-end;
+  max-width: min(74%, 540px);
+  padding: 10px 15px;
+  font-size: var(--text-chat);
+  line-height: 1.56;
+  background: var(--quiet);
+  border: 1px solid var(--line);
+  color: var(--text);
+  border-radius: 18px;
+  overflow-wrap: anywhere;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
+  gap: 8px;
+}
+.message-quote-ref {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 10px;
+  min-width: 0;
+  max-width: 100%;
+  border-radius: 10px;
+  background: var(--surface);
+  border-left: 2px solid var(--field-line);
+  font-size: 12.5px;
+  color: var(--muted);
+}
+.message-quote-ref .icon {
+  width: 14px;
+  height: 14px;
+  flex: none;
+}
+.message-quote-ref span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.message-attachments {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.message-bot {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  max-width: 100%;
+}
+.message-bot.is-fresh,
+.message-bot.is-streaming {
+  animation: messageEnter var(--motion-enter) var(--ease-out) both;
+}
+.message-bot:not(.is-streaming) {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 128px;
+}
+.message-copy {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  justify-items: start;
+  gap: 8px;
+  min-width: 0;
+  width: 100%;
+}
+.message-author {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 8px;
+  align-items: center;
+  width: 100%;
+  min-width: 0;
+}
+.message-author .avatar-small {
+  width: 22px;
+  height: 22px;
+  border-radius: 7px;
+  font-size: 11px;
+}
+.message-author .avatar-small .tide-mark {
+  scale: 0.72;
+}
+.message-author strong {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+}
+.message-author time {
+  color: var(--text-disabled);
+  font-size: 11.5px;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.msg-speaking-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--muted);
+  font-size: 11.5px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+.msg-speaking-dot {
+  width: 6px;
+  height: 6px;
+  flex: none;
+  border-radius: 50%;
+  background: var(--accent);
+  animation: speechTtsPulse 1.4s ease-in-out infinite;
+}
+.msg-speaking-badge.is-paused .msg-speaking-dot {
+  background: var(--muted);
+  animation: none;
+}
+:root[data-motion="reduce"] .msg-speaking-dot {
+  animation: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  .msg-speaking-dot {
+    animation: none;
+  }
+}
+/* Editorial document-first assistant prose breathing directly on --surface */
+.message-bubble {
+  padding: 0;
+  background: transparent;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.message-copy {
+  max-width: 100%;
+}
+.message-bubble > p,
+.message-copy > p {
+  font-size: var(--text-chat);
+  line-height: 1.68;
+}
+.message-streaming-wait {
+  padding: 4px 2px;
+}
+
+/* Curated hover-revealed message actions (AGENTS.md §4) */
+.message-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  opacity: 0;
+  transform: translateY(3px);
+  pointer-events: none;
+  transition:
+    opacity var(--motion-fast) var(--ease-out),
+    transform var(--motion-fast) var(--ease-out);
+}
+.message-user-row:is(:hover, :focus-within, .is-menu-open) .message-actions,
+.message-bot:is(:hover, :focus-within, .is-menu-open, .is-speaking) .message-actions {
+  opacity: 1;
+  transform: translateY(0);
+  pointer-events: auto;
+}
+.msg-speaking-stop-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 26px;
+  margin-inline: 2px;
+  padding: 0 10px 0 8px;
+  border-radius: var(--radius-pill);
+  background: var(--cta-neutral);
+  color: var(--on-cta-neutral);
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+  transition:
+    background-color var(--motion-fast) var(--ease-out),
+    transform var(--motion-instant) var(--ease-out);
+}
+.msg-speaking-stop-btn:hover {
+  background: var(--cta-neutral-hover);
+}
+.msg-speaking-stop-btn:active {
+  transform: scale(0.96);
+}
+.msg-action-btn {
+  display: inline-grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  color: var(--muted);
+  transition:
+    background-color var(--motion-fast) var(--ease-out),
+    color var(--motion-fast) var(--ease-out),
+    transform var(--motion-instant) var(--ease-out);
+}
+.msg-action-btn .icon {
+  width: 16px;
+  height: 16px;
+}
+.msg-action-btn:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+.msg-action-btn:active {
+  transform: scale(0.94);
+}
+.msg-action-btn.danger:hover {
+  color: var(--accent);
+  background: var(--accent-wash);
+}
+.message-user-row.is-menu-open,
+.message-bot.is-menu-open {
+  content-visibility: visible;
+  position: relative;
+  z-index: 30;
+}
+.msg-more-wrap {
+  position: relative;
+  display: inline-flex;
+}
+.action-popover.msg-more-menu {
+  position: absolute;
+  top: auto;
+  bottom: calc(100% + 6px);
+  left: 0;
+  right: auto;
+  z-index: 42;
+  margin: 0;
+  min-width: 184px;
+  padding: 5px;
+  display: grid;
+  gap: 2px;
+  animation: popoverFloatIn var(--motion-fast) var(--ease-out) both;
+}
+.action-popover.msg-more-menu-end {
+  left: auto;
+  right: 0;
+}
+.msg-more-divider {
+  height: 1px;
+  background: var(--line);
+  margin: 4px 6px;
+}
+
+.message-edit-form {
+  width: min(100%, 560px);
+  display: grid;
+  gap: 8px;
+  padding: 12px;
+  background: var(--raised);
+  border: 1px solid var(--field-line);
+  border-radius: 16px;
+}
+.message-edit-form textarea {
+  width: 100%;
+  border: 0;
+  outline: none;
+  resize: vertical;
+  background: transparent;
+  font-size: 14.5px;
+  line-height: 1.55;
+}
+.message-edit-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+.failed-turn-actions {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+
+/* Compaction boundary divider */
+.compaction-marker {
+  display: grid;
+  gap: 8px;
+  justify-items: center;
+}
+.compaction-marker-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 12px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--line);
+  background: var(--raised);
+  font-size: 12px;
+  color: var(--muted);
+}
+.compaction-marker-btn:hover {
+  background: var(--quiet);
+  color: var(--text);
+}
+.compaction-marker-btn .icon {
+  width: 14px;
+  height: 14px;
+}
+.compaction-summary-box {
+  width: 100%;
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: var(--quiet);
+  font-size: 13px;
+  color: var(--muted);
+  line-height: 1.55;
+}
+
+/* Inline background delegation result block (L1 quiet left-rail) */
+.delegation-result-card {
+  width: min(var(--workspace-measure), 100%);
+  margin-inline: auto;
+  padding: 4px 0 4px 14px;
+  border: 0;
+  border-left: 2px solid var(--field-line);
+  border-radius: 0;
+  background: transparent;
+  display: grid;
+  gap: 6px;
+}
+.delegation-result-card.is-error {
+  border-left-color: var(--status-danger);
+}
+.delegation-result-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: 13px;
+}
+.delegation-result-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.delegation-result-title .icon {
+  width: 15px;
+  height: 15px;
+  color: var(--muted);
+}
+.delegation-result-link {
+  font-size: 12px;
+  color: var(--muted);
+  text-decoration: none;
+  flex: none;
+}
+.delegation-result-link:hover {
+  color: var(--text);
+}
+.delegation-result-body {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--text-secondary);
+}
+.delegation-result-body.is-error {
+  color: var(--status-danger-fg);
+}
+.delegation-result-toggle {
+  justify-self: start;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  font-size: 12px;
+  color: var(--muted);
+  cursor: pointer;
+}
+.delegation-result-toggle:hover {
+  color: var(--text);
+}
+
+/* Compact active background delegations pill above composer */
+.delegations-strip {
+  position: relative;
+  z-index: 2;
+  width: min(var(--workspace-measure), calc(100% - 2 * var(--workspace-inset)));
+  margin: 0 auto 8px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 6px;
+  min-width: 0;
+}
+.delegations-strip-pill {
+  justify-self: start;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 12px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--line);
+  background: var(--raised);
+  color: var(--text);
+  font-size: 12px;
+  cursor: pointer;
+}
+.delegations-strip-pill:hover {
+  background: var(--quiet);
+}
+.delegations-strip-pill .icon {
+  width: 14px;
+  height: 14px;
+  color: var(--muted);
+}
+.delegations-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: var(--radius-pill);
+  background: var(--accent);
+}
+.delegations-list {
+  padding: 6px 12px;
+  border-radius: 14px;
+  border: 1px solid var(--line);
+  background: var(--quiet);
+  max-height: 112px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+}

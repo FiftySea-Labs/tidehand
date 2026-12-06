@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, it } from 'node:test';
+import { readCssBundle } from './helpers/read-css';
 
 const ROOT = resolve(import.meta.dirname, '..');
 
@@ -14,7 +15,7 @@ describe('Cross-platform motion & reduced-motion contract', () => {
   });
 
   it('has no stale data-reduce-motion selectors or undefined popoverReveal keyframes in Desktop CSS', () => {
-    const executionCss = readFileSync(resolve(ROOT, 'src/renderer/shared/execution/execution.css'), 'utf8');
+    const executionCss = readCssBundle(resolve(ROOT, 'src/renderer/shared/execution/execution.css'));
     assert.doesNotMatch(executionCss, /data-reduce-motion/);
     assert.match(executionCss, /:root\[data-motion="reduce"\]/);
 

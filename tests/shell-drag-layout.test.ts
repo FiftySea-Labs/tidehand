@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { test } from 'node:test';
+import { readCssBundle } from './helpers/read-css';
 
 test('desktop shell places drag strip first and sidebar toggle after workspace content', async () => {
   const appSource = await readFile(resolve('src/renderer/app/App.tsx'), 'utf8');
@@ -20,11 +21,11 @@ test('desktop shell places drag strip first and sidebar toggle after workspace c
 });
 
 test('sidebar toggle animates layout coordinates without transform and aligns to brand emblem below traffic lights', async () => {
-  const [appCss, mainSource, workspaceCss] = await Promise.all([
-    readFile(resolve('src/renderer/app/app.css'), 'utf8'),
+  const [mainSource, workspaceCss] = await Promise.all([
     readFile(resolve('src/main/index.ts'), 'utf8'),
     readFile(resolve('src/renderer/app/workspace/workspace.css'), 'utf8'),
   ]);
+  const appCss = readCssBundle(resolve('src/renderer/app/app.css'));
 
   assert.match(mainSource, /trafficLightPosition:\s*\{\s*x:\s*14,\s*y:\s*19\s*\}/);
   assert.match(appCss, /\.window-drag-strip\s*\{[\s\S]*pointer-events:\s*none;[\s\S]*-webkit-app-region:\s*drag;/);
