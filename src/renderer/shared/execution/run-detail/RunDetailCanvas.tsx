@@ -1,7 +1,7 @@
 import { resolveBotAvatar, resolveFlowAvatar } from '@tidehand/avatar-kit';
 import type { HostErrorDetails } from '@tidehand/i18n';
 import { Portal } from '@solidjs/web';
-import { createEffect, createMemo, createSignal, For, Show } from 'solid-js';
+import { createEffect, createMemo, createSignal, Show } from 'solid-js';
 import type { RunLogsResponse } from '../../../../shared/diagnostics';
 import type { FlowStepExecutionState } from '../../../../shared/flow-graph';
 import type { AttachmentMeta, ChildRunSummary, Run, TurnChangeSetSummary } from '../../../../shared/host';
@@ -17,36 +17,31 @@ import {
 import { go, href } from '../../../app/navigation';
 import { useRemoteContext } from '../../../app/remote-context';
 import type { Bot } from '../../../features/bots/live-types';
-import { FeedbackBundleModal } from '../../../features/diagnostics/FeedbackBundleModal';
-import { FlowHandoffModal } from '../../../features/flows/FlowHandoffModal';
 import type { Flow } from '../../../features/flows/live-types';
 import { formatCompactTokens } from '../../../features/usage/usage-format';
 import { useI18n } from '../../../i18n/preferences';
-import { Action, IconButton } from '../../../ui/components';
 import { Icon } from '../../../ui/icons';
 import { ErrorNotice, Status, timestamp } from '../../../ui/live';
 import { EntityAvatar } from '../../avatar/EntityAvatar';
 import { runToAvatarSnapshot } from '../../avatar/live-state';
-import { formatA2uiActionMessage, type A2uiUserAction } from '../a2ui';
-import { A2uiCard } from '../A2uiCard';
-import { MobileActionsCard } from '../MobileActionsCard';
-import { ProactiveFeedbackCard } from '../ProactiveFeedbackCard';
-import { AttachmentPreviewModal, formatBytes, type ArtifactPreviewTarget } from '../AttachmentPreviewModal';
-import { HtmlArtifactFrame } from '../HtmlArtifactFrame';
-import { ImageGenerationBlock } from '../ImageGenerationBlock';
+import type { A2uiUserAction } from '../a2ui';
+import type { ArtifactPreviewTarget } from '../AttachmentPreviewModal';
 import { InlineAttentionCard } from '../InlineAttentionCard';
-import { MarkdownContent } from '../MarkdownContent';
-import { McpAppFrame } from '../McpAppFrame';
-import { StructuredResultView } from '../StructuredResultView';
 import { createSingleDocumentNavAdapter } from '../conversation-nav-adapter';
 import { createConversationNavGuide } from '../createConversationNavGuide';
 import { ReplyReadingCapsule } from '../ReplyReadingCapsule';
-import { TurnChangesCard } from '../TurnChangesCard';
-import { TurnDiffModal } from '../TurnDiffModal';
 import { RunAuditDrawer } from './RunAuditDrawer';
-import { RunDiagnoseModal } from './RunDiagnoseModal';
+import { RunDetailActionBar } from './RunDetailActionBar';
+import { RunDetailModals } from './RunDetailModals';
+import { RunDetailResultStage, type RunArtifactRow, type RunHandoffLink } from './RunDetailResultStage';
 import { RunExecutionTimeline, type ToolReceiptRecord } from './RunExecutionTimeline';
 import { RunFailureDiagnosis } from './RunFailureDiagnosis';
+import {
+  dispatchRunA2uiAction,
+  exportRunMarkdownReport,
+  resolveRunAvatarLiveState,
+  type DispatchedRunA2uiReceipt,
+} from './run-detail-actions';
 import {
   buildFailureDiagnosisPrompt,
   findFailedStepAnchor,
@@ -59,15 +54,8 @@ import {
 import '../execution.css';
 import './run-detail.css';
 
-type Artifact = { id: string; runId: string; name?: string; fileName?: string; label?: string; bytes?: number };
-
-type HandoffLink = {
-  targetKind: 'bot' | 'group';
-  targetId: string;
-  targetName: string;
-  sessionId: string;
-  createdAt: number;
-};
+type Artifact = RunArtifactRow;
+type HandoffLink = RunHandoffLink;
 
 /**
  * Single-source-of-truth Editorial Run Detail canvas shared by standalone DesktopRuns
@@ -105,13 +93,7 @@ export function RunDetailCanvas(props: {
   const [logFilter, setLogFilter] = createSignal<'all' | 'errors'>('all');
   const [focusAnchor, setFocusAnchor] = createSignal<{ key: string; nonce: number }>();
   const [localNotice, setLocalNotice] = createSignal<string>();
-  const [dispatchedA2ui, setDispatchedA2ui] = createSignal<{
-    runId: string;
-    targetPath: string;
-    targetName: string;
-    followUpRunId?: string;
-    summary: string;
-  }>();
+  const [dispatchedA2ui, setDispatchedA2ui] = createSignal<DispatchedRunA2uiReceipt>();
   const activeDispatchedA2ui = () => {
     const d = dispatchedA2ui();
     return d && d.runId === props.run.id ? d : undefined;
@@ -418,43 +400,19 @@ export function RunDetailCanvas(props: {
   function handleExportMarkdown() {
     setMoreOpen(false);
     void action.execute(async () => {
-      if (isFlowRun()) {
-        const data = await invoke<{ fileName: string; markdown: string }>('flows.exportMarkdown', {
-          runId: props.run.id,
-          includeSteps: true,
-        });
-        const saved = await invoke<{ saved: boolean }>('files.saveText', {
-          defaultName: data.fileName,
-          content: data.markdown,
-        }).catch(() => ({ saved: false }));
-        if (saved.saved) {
-          emitNotice(t('desktop.bots.exported', { fileName: data.fileName }));
-        } else {
-          await navigator.clipboard?.writeText(data.markdown).catch(() => {});
-          emitNotice(t('desktop.flows.copiedMarkdownReportToClipboard'));
-        }
-        return;
-      }
-      const markdown = [
-        `# ${props.executorName}`,
-        '',
-        `- Status: ${props.run.status}`,
-        `- Started: ${timestamp(props.run.startedAt ?? props.run.createdAt, language())}`,
-        ...(durationText() ? [`- Duration: ${durationText()}`] : []),
-        ...(modelCompact() ? [`- Model: ${modelCompact()}`] : []),
-        '',
-        props.run.text?.trim() ||
-          (props.run.result ? `\`\`\`json\n${JSON.stringify(props.run.result, null, 2)}\n\`\`\`` : ''),
-      ].join('\n');
-      const fileName = `run-${props.run.id.slice(0, 12)}.md`;
-      const saved = await invoke<{ saved: boolean }>('files.saveText', {
-        defaultName: fileName,
-        content: markdown,
-      }).catch(() => ({ saved: false }));
-      if (saved.saved) {
-        emitNotice(t('desktop.bots.exported', { fileName }));
+      const outcome = await exportRunMarkdownReport({
+        run: props.run,
+        isFlowRun: isFlowRun(),
+        executorName: props.executorName,
+        startedAtLabel: timestamp(props.run.startedAt ?? props.run.createdAt, language()),
+        durationText: durationText(),
+        modelCompact: modelCompact(),
+        invoke,
+        writeClipboard: (text) => navigator.clipboard?.writeText(text) ?? Promise.resolve(),
+      });
+      if (outcome.destination === 'file') {
+        emitNotice(t('desktop.bots.exported', { fileName: outcome.fileName }));
       } else {
-        await navigator.clipboard?.writeText(markdown).catch(() => {});
         emitNotice(t('desktop.flows.copiedMarkdownReportToClipboard'));
       }
     });
@@ -472,87 +430,30 @@ export function RunDetailCanvas(props: {
   }
 
   async function handleA2uiAction(act: A2uiUserAction, summary: string, blockId: string) {
-    const payload = formatA2uiActionMessage(summary, act);
-    const req = props.run.request;
-
-    if (req.trigger === 'group_message' && req.target.groupChatId) {
-      const groupChatId = req.target.groupChatId;
-      const groupSessionId = req.target.groupSessionId;
-      const sent = await invoke<{ groupSessionId?: string }>('groupChats.send', {
-        groupChatId,
-        ...(groupSessionId ? { groupSessionId } : {}),
-        requestId: requestId(),
-        text: payload,
-      });
-      if (!blockId.startsWith('md-a2ui-')) {
-        await invoke('mcpApps.recordA2uiAction', {
-          runId: props.run.id,
-          blockId,
-          actionName: act.name,
-          summary,
-          values: act.context,
-        }).catch(() => {});
-      }
-      const resolvedGroupSessionId = sent?.groupSessionId ?? groupSessionId;
-      const groupTargetName = props.targetNamesById?.get(groupChatId) ?? props.executorName;
-      setDispatchedA2ui({
-        runId: props.run.id,
-        targetPath: resolvedGroupSessionId
-          ? `groups/${groupChatId}/${resolvedGroupSessionId}`
-          : `groups/${groupChatId}`,
-        targetName: groupTargetName,
-        summary,
-      });
-      refreshHostViews();
-      props.onNotice?.(t('desktop.execution.cardSentToSession', { name: groupTargetName }));
-      return;
+    if (
+      props.run.request.trigger !== 'group_message' &&
+      props.run.request.executor.kind === 'bot' &&
+      props.bot?.archived
+    ) {
+      throw new HostFailure('BOT_ARCHIVED');
     }
-
-    if (req.executor.kind === 'bot') {
-      if (props.bot?.archived) {
-        throw new HostFailure('BOT_ARCHIVED');
-      }
-      const botId = req.executor.id;
-      const targetSessionId = req.target.sessionId;
-      const sent = await invoke<{ sessionId?: string; runId?: string }>('conversations.send', {
-        botId,
-        ...(targetSessionId ? { sessionId: targetSessionId } : {}),
-        requestId: requestId(),
-        text: payload,
-      });
-      if (!blockId.startsWith('md-a2ui-')) {
-        await invoke('mcpApps.recordA2uiAction', {
-          runId: props.run.id,
-          blockId,
-          actionName: act.name,
-          summary,
-          values: act.context,
-        }).catch(() => {});
-      }
-      const resolvedSessionId = sent?.sessionId ?? targetSessionId;
-      setDispatchedA2ui({
-        runId: props.run.id,
-        targetPath: resolvedSessionId ? `bots/${botId}/${resolvedSessionId}` : `bots/${botId}`,
-        targetName: props.executorName,
-        followUpRunId: sent?.runId,
-        summary,
-      });
-      refreshHostViews();
-      props.onNotice?.(t('desktop.execution.cardSentToSession', { name: props.executorName }));
-      return;
-    }
-
-    if (!blockId.startsWith('md-a2ui-')) {
-      await invoke('mcpApps.recordA2uiAction', {
-        runId: props.run.id,
-        blockId,
-        actionName: act.name,
-        summary,
-        values: act.context,
-      });
-    }
+    const outcome = await dispatchRunA2uiAction({
+      run: props.run,
+      executorName: props.executorName,
+      targetNamesById: props.targetNamesById,
+      act,
+      summary,
+      blockId,
+      requestId: requestId(),
+      invoke,
+    });
     refreshHostViews();
-    emitNotice(t('desktop.flows.recordedAction', { summary }));
+    if (outcome.kind === 'recorded') {
+      emitNotice(t('desktop.flows.recordedAction', { summary }));
+      return;
+    }
+    setDispatchedA2ui(outcome.receipt);
+    props.onNotice?.(t('desktop.execution.cardSentToSession', { name: outcome.receipt.targetName }));
   }
 
   function handleLocateFailedStep(key: string) {
@@ -569,13 +470,7 @@ export function RunDetailCanvas(props: {
   }
 
   const avatarState = () => runToAvatarSnapshot(props.run, { selected: true }).status;
-  const avatarLiveState = () => {
-    const s = avatarState();
-    if (s === 'running' || s === 'preparing' || s === 'dispatching') return 'working' as const;
-    if (s === 'waiting_approval' || s === 'waiting_input') return 'waiting' as const;
-    if (s === 'failed' || s === 'interrupted') return 'error' as const;
-    return 'idle' as const;
-  };
+  const avatarLiveState = () => resolveRunAvatarLiveState(avatarState());
 
   const canSaveResultArtifact = () =>
     !isActive() &&
@@ -584,336 +479,59 @@ export function RunDetailCanvas(props: {
     !(artifacts.data() ?? []).some((a) => a.name === 'result.txt');
 
   const resultSection = () => (
-    <Show when={props.run.result?.preRunSkipped !== true || Boolean(props.run.text?.trim())}>
-      <Show when={!isFailed() || hasResultOutput()}>
-        <div ref={setResultEl} class="run-editorial-result">
-          <Show when={isFailed() && hasResultOutput()}>
-            <div class="run-partial-label muted">{t('desktop.operations.partialOutputBeforeFailure')}</div>
-          </Show>
-
-          <Show
-            when={
-              props.run.text?.trim() ||
-              props.run.result?.structured !== undefined ||
-              uiBlocks().length > 0 ||
-              (!isFlowRun() && props.run.result && Object.keys(props.run.result).length > 0)
-            }
-            fallback={
-              <Show when={isActive()}>
-                <div class="run-result-placeholder">
-                  <Status value={props.run.status} />
-                  <span class="muted">{t('desktop.flows.runningWithIsolatedContext')}</span>
-                </div>
-              </Show>
-            }
-          >
-            <Show
-              when={props.run.result?.structured !== undefined && !isActive()}
-              fallback={
-                <>
-                  <Show when={props.run.text?.trim()}>
-                    <MarkdownContent
-                      text={props.run.text}
-                      scopeKey={props.run.id}
-                      streaming={isActive()}
-                      disabled={Boolean(props.flow?.archived || props.bot?.archived) || isActive()}
-                      onA2uiAction={handleA2uiAction}
-                    />
-                  </Show>
-                  <Show when={!props.run.text?.trim() && props.run.result && !isActive()}>
-                    <pre class="run-code-mini run-code-bounded">{JSON.stringify(props.run.result, null, 2)}</pre>
-                  </Show>
-                </>
-              }
-            >
-              <StructuredResultView
-                data={props.run.result!.structured}
-                rawText={props.run.text}
-                preferredView={props.flow?.outputMode === 'json' ? 'json' : 'table'}
-                filePrefix={props.executorName}
-                scopeKey={props.run.id}
-                disabled={Boolean(props.flow?.archived || props.bot?.archived) || isActive()}
-                onA2uiAction={handleA2uiAction}
-                onNotice={emitNotice}
-              />
-            </Show>
-
-            <Show when={uiBlocks().length > 0}>
-              <div class="message-ui-blocks run-ui-blocks">
-                <For each={uiBlocks()}>
-                  {(block) =>
-                    block.kind === 'mcp_app' ? (
-                      <McpAppFrame executor={props.run.request.executor} runId={props.run.id} block={block} />
-                    ) : block.kind === 'html_artifact' ? (
-                      <HtmlArtifactFrame
-                        title={block.title}
-                        html={block.html}
-                        initialHeight={block.height}
-                        defaultView="preview"
-                      />
-                    ) : block.kind === 'image_generation' ? (
-                      <ImageGenerationBlock block={block} owner={props.run.request.executor} />
-                    ) : block.kind === 'mobile_actions' ? (
-                      <MobileActionsCard block={block} onNotice={emitNotice} />
-                    ) : block.kind === 'proactive_feedback' ? (
-                      <ProactiveFeedbackCard block={block} disabled onNotice={emitNotice} />
-                    ) : (
-                      <A2uiCard
-                        block={block}
-                        scopeKey={props.run.id}
-                        disabled={Boolean(props.flow?.archived || props.bot?.archived) || isActive()}
-                        onAction={handleA2uiAction}
-                      />
-                    )
-                  }
-                </For>
-              </div>
-            </Show>
-
-            <Show when={activeDispatchedA2ui()}>
-              {(receipt) => (
-                <div class="run-a2ui-dispatched" role="status" data-testid="run-a2ui-dispatched">
-                  <span class="run-a2ui-dispatched-copy">
-                    <Icon name="check" size="sm" />
-                    <span>{t('desktop.execution.cardSentToSession', { name: receipt().targetName })}</span>
-                  </span>
-                  <span class="run-a2ui-dispatched-links">
-                    <a class="run-ctx-chip" href={href(receipt().targetPath)}>
-                      <span>{t('desktop.execution.openSession')}</span>
-                      <Icon name="next" size="xs" />
-                    </a>
-                    <Show when={receipt().followUpRunId}>
-                      {(nextRunId) => (
-                        <a
-                          class="run-ctx-chip"
-                          href={href(`runs/${nextRunId()}`)}
-                          onClick={(e) => {
-                            if (props.onSelectRun) {
-                              e.preventDefault();
-                              props.onSelectRun(nextRunId());
-                            }
-                          }}
-                        >
-                          <span>{t('desktop.execution.openFollowUpRun')}</span>
-                          <Icon name="next" size="xs" />
-                        </a>
-                      )}
-                    </Show>
-                  </span>
-                </div>
-              )}
-            </Show>
-          </Show>
-
-          <Show when={matchingChanges().length > 0}>
-            <For each={matchingChanges()}>
-              {(changeSet) => (
-                <TurnChangesCard
-                  flowId={isFlowRun() ? executorId() : undefined}
-                  botId={!isFlowRun() ? executorId() : undefined}
-                  changeSet={changeSet}
-                  disabled={Boolean(props.flow?.archived || props.bot?.archived) || isActive()}
-                  onInspectDiff={(cs, initialFile) => setInspectDiff({ changeSet: cs, initialFile })}
-                />
-              )}
-            </For>
-          </Show>
-
-          <Show when={(artifacts.data()?.length ?? 0) > 0 || resultAttachments().length > 0}>
-            <div class="run-chips-bar">
-              <For each={resultAttachments()}>
-                {(att) => (
-                  <button type="button" class="attachment-chip" onClick={() => setPreviewAttachment(att)}>
-                    <Icon name={att.kind === 'image' ? 'eye' : 'file'} />
-                    <span class="attachment-chip-name">{att.name}</span>
-                    <small class="muted">{formatBytes(att.bytes)}</small>
-                  </button>
-                )}
-              </For>
-              <For each={artifacts.data()}>
-                {(artifact) => {
-                  const label = () => artifact.name ?? artifact.fileName ?? artifact.label ?? artifact.id;
-                  return (
-                    <button
-                      type="button"
-                      class="attachment-chip"
-                      onClick={() =>
-                        setPreviewArtifact({
-                          id: artifact.id,
-                          runId: props.run.id,
-                          name: label(),
-                          bytes: artifact.bytes,
-                        })
-                      }
-                    >
-                      <Icon name="file" />
-                      <span class="attachment-chip-name">{label()}</span>
-                      <Show when={typeof artifact.bytes === 'number'}>
-                        <small class="muted">{formatBytes(artifact.bytes!)}</small>
-                      </Show>
-                    </button>
-                  );
-                }}
-              </For>
-            </div>
-          </Show>
-
-          <Show when={handoffLinks().length > 0}>
-            <div class="run-chips-bar">
-              <For each={handoffLinks()}>
-                {(link) => (
-                  <a
-                    class="attachment-chip"
-                    href={href(
-                      link.targetKind === 'group'
-                        ? `groups/${link.targetId}/${link.sessionId}`
-                        : `bots/${link.targetId}/${link.sessionId}`,
-                    )}
-                  >
-                    <Icon name="chat" />
-                    <span class="attachment-chip-name">
-                      {t('desktop.flows.continuedIn', { targetName: link.targetName })}
-                    </span>
-                    <Icon name="next" />
-                  </a>
-                )}
-              </For>
-            </div>
-          </Show>
-        </div>
-      </Show>
-    </Show>
+    <RunDetailResultStage
+      run={props.run}
+      flow={props.flow}
+      bot={props.bot}
+      isFlowRun={isFlowRun()}
+      executorId={executorId()}
+      executorName={props.executorName}
+      isActive={isActive()}
+      isFailed={isFailed()}
+      hasResultOutput={hasResultOutput()}
+      uiBlocks={uiBlocks()}
+      activeDispatchedA2ui={activeDispatchedA2ui()}
+      matchingChanges={matchingChanges()}
+      resultAttachments={resultAttachments()}
+      artifacts={artifacts.data() ?? []}
+      handoffLinks={handoffLinks()}
+      onResultRef={setResultEl}
+      onA2uiAction={handleA2uiAction}
+      onSelectRun={props.onSelectRun}
+      onInspectDiff={(cs, initialFile) => setInspectDiff({ changeSet: cs, initialFile })}
+      onPreviewAttachment={setPreviewAttachment}
+      onPreviewArtifact={setPreviewArtifact}
+      onNotice={emitNotice}
+    />
   );
 
   const actionsCluster = () => (
-    <div class="run-head-actions">
-      <Show
-        when={!isActive()}
-        fallback={
-          <Action icon="close" disabled={props.run.status === 'cancelling' || action.pending()} onClick={handleStop}>
-            {props.run.status === 'cancelling' ? t('desktop.flows.stopping') : t('desktop.flows.stopRun')}
-          </Action>
-        }
-      >
-        <Show
-          when={isFailed()}
-          fallback={
-            <>
-              <Action
-                icon={copied() ? 'check' : 'copy'}
-                disabled={!props.run.text && !props.run.result}
-                onClick={() => void copyContent()}
-              >
-                {copied() ? t('common.action.copied') : t('common.action.copy')}
-              </Action>
-              <Show
-                when={canHandoffToBot()}
-                fallback={
-                  <Show when={canRetryDirectly()}>
-                    <Action icon="refresh" disabled={action.pending()} onClick={handleRetry}>
-                      {action.pending() ? t('desktop.operations.retrying') : t('desktop.flows.runAgain')}
-                    </Action>
-                  </Show>
-                }
-              >
-                <Action primary icon="chat" onClick={handleHandoffClick}>
-                  {t('desktop.flows.continueInBot')}
-                </Action>
-              </Show>
-            </>
-          }
-        >
-          <Show when={canRetryDirectly()}>
-            <Action primary icon="refresh" disabled={action.pending()} onClick={handleRetry}>
-              {action.pending() ? t('desktop.operations.retrying') : t('desktop.operations.retryRun')}
-            </Action>
-          </Show>
-          <Action icon="chat" onClick={() => setDiagnoseModalOpen(true)}>
-            {t('desktop.operations.diagnoseWithBot')}
-          </Action>
-        </Show>
-      </Show>
-
-      <div ref={moreMenuRef} class="run-more-wrap">
-        <IconButton
-          class="outlined"
-          icon="more"
-          label={t('desktop.operations.moreActions')}
-          aria-expanded={moreOpen() ? 'true' : 'false'}
-          onClick={() => setMoreOpen((v) => !v)}
-        />
-        <Show when={moreOpen()}>
-          <div class="run-more-menu" role="menu">
-            <Show when={!isActive() && canRetryDirectly() && !isFailed() && canHandoffToBot()}>
-              <button
-                type="button"
-                role="menuitem"
-                class="nav-link"
-                onClick={() => {
-                  setMoreOpen(false);
-                  handleRetry();
-                }}
-              >
-                <Icon name="refresh" />
-                <span>{t('desktop.flows.runAgain')}</span>
-              </button>
-            </Show>
-            <Show when={isFailed() && (props.run.error || props.run.errorDetail?.protocolMessage)}>
-              <button
-                type="button"
-                role="menuitem"
-                class="nav-link"
-                onClick={() => {
-                  setMoreOpen(false);
-                  void copyContent();
-                }}
-              >
-                <Icon name="copy" />
-                <span>{t('desktop.operations.copyErrorDetails')}</span>
-              </button>
-            </Show>
-            <Show when={!isActive() && (props.run.text || props.run.result)}>
-              <button type="button" role="menuitem" class="nav-link" onClick={handleExportMarkdown}>
-                <Icon name="upload" />
-                <span>{t('common.action.export')} Markdown</span>
-              </button>
-            </Show>
-            <Show when={canSaveResultArtifact()}>
-              <button type="button" role="menuitem" class="nav-link" onClick={handleSaveResultFile}>
-                <Icon name="file" />
-                <span>{t('desktop.operations.saveResultFile')}</span>
-              </button>
-            </Show>
-            <Show when={props.mode === 'embedded'}>
-              <a
-                role="menuitem"
-                class="nav-link"
-                href={href(`runs/${props.run.id}`)}
-                onClick={() => setMoreOpen(false)}
-              >
-                <Icon name="terminal" />
-                <span>{t('desktop.operations.openFullRunPage')}</span>
-              </a>
-            </Show>
-            <Show when={!remote.isRemote()}>
-              <div class="run-more-divider" />
-              <button
-                type="button"
-                role="menuitem"
-                class="nav-link"
-                onClick={() => {
-                  setMoreOpen(false);
-                  setDiagBundleOpen(true);
-                }}
-              >
-                <Icon name="shield" />
-                <span>{t('desktop.operations.exportDiagnostics')}</span>
-              </button>
-            </Show>
-          </div>
-        </Show>
-      </div>
-    </div>
+    <RunDetailActionBar
+      run={props.run}
+      mode={props.mode}
+      isActive={isActive()}
+      isFailed={isFailed()}
+      isRemote={remote.isRemote()}
+      actionPending={action.pending()}
+      copied={copied()}
+      canHandoffToBot={canHandoffToBot()}
+      canRetryDirectly={canRetryDirectly()}
+      canSaveResultArtifact={canSaveResultArtifact()}
+      moreOpen={moreOpen()}
+      onMoreMenuRef={(el) => {
+        moreMenuRef = el;
+      }}
+      onToggleMore={() => setMoreOpen((v) => !v)}
+      onCloseMore={() => setMoreOpen(false)}
+      onStop={handleStop}
+      onCopy={() => void copyContent()}
+      onRetry={handleRetry}
+      onHandoff={handleHandoffClick}
+      onDiagnose={() => setDiagnoseModalOpen(true)}
+      onExportMarkdown={handleExportMarkdown}
+      onSaveResultFile={handleSaveResultFile}
+      onExportDiagnostics={() => setDiagBundleOpen(true)}
+    />
   );
 
   return (
@@ -1205,53 +823,25 @@ export function RunDetailCanvas(props: {
         )}
       </Show>
 
-      <Show when={previewArtifact()} keyed>
-        {(item) => <AttachmentPreviewModal artifact={item} onClose={() => setPreviewArtifact(undefined)} />}
-      </Show>
-
-      <Show when={previewAttachment()} keyed>
-        {(att) => (
-          <AttachmentPreviewModal
-            owner={props.run.request.executor}
-            attachment={att}
-            onClose={() => setPreviewAttachment(undefined)}
-          />
-        )}
-      </Show>
-
-      <Show when={inspectDiff()} keyed>
-        {(target) => (
-          <TurnDiffModal
-            flowId={isFlowRun() ? executorId() : undefined}
-            botId={!isFlowRun() ? executorId() : undefined}
-            changeSet={target.changeSet}
-            initialFile={target.initialFile}
-            onClose={() => setInspectDiff(undefined)}
-          />
-        )}
-      </Show>
-
-      <Show when={diagBundleOpen()}>
-        <FeedbackBundleModal
-          mode="run"
-          runId={props.run.id}
-          errorRef={props.run.errorDetail?.errRef}
-          desktop
-          onClose={() => setDiagBundleOpen(false)}
-        />
-      </Show>
-
-      <Show when={diagnoseModalOpen()}>
-        <RunDiagnoseModal
-          defaultBotId={!isFlowRun() ? executorId() : undefined}
-          prompt={diagnosisPrompt()}
-          onClose={() => setDiagnoseModalOpen(false)}
-        />
-      </Show>
-
-      <Show when={handoffModalOpen() && props.flow}>
-        {(flow) => <FlowHandoffModal flow={flow()} run={props.run} onClose={() => setHandoffModalOpen(false)} />}
-      </Show>
+      <RunDetailModals
+        run={props.run}
+        flow={props.flow}
+        isFlowRun={isFlowRun()}
+        executorId={executorId()}
+        previewArtifact={previewArtifact()}
+        onClosePreviewArtifact={() => setPreviewArtifact(undefined)}
+        previewAttachment={previewAttachment()}
+        onClosePreviewAttachment={() => setPreviewAttachment(undefined)}
+        inspectDiff={inspectDiff()}
+        onCloseInspectDiff={() => setInspectDiff(undefined)}
+        diagBundleOpen={diagBundleOpen()}
+        onCloseDiagBundle={() => setDiagBundleOpen(false)}
+        diagnoseModalOpen={diagnoseModalOpen()}
+        diagnosisPrompt={diagnosisPrompt()}
+        onCloseDiagnoseModal={() => setDiagnoseModalOpen(false)}
+        handoffModalOpen={handoffModalOpen()}
+        onCloseHandoffModal={() => setHandoffModalOpen(false)}
+      />
     </>
   );
 }

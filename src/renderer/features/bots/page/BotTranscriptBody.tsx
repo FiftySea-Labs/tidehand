@@ -1,0 +1,181 @@
+import type { AvatarLiveState } from '@tidehand/avatar-kit';
+import { For, Show } from 'solid-js';
+import type { ControlActionRecord, Run } from '../../../../shared/host';
+import { go } from '../../../app/navigation';
+import { refreshHostViews } from '../../../app/host';
+import { usePreferences } from '../../../i18n/preferences';
+import type { A2uiUserAction } from '../../../shared/execution/a2ui';
+import { ChatTurnErrorCard } from '../../../shared/execution/ChatTurnErrorCard';
+import { Action, Empty } from '../../../ui/components';
+import { ErrorNotice, Loading } from '../../../ui/live';
+import { Avatar } from '../Avatar';
+import { MessageItem } from '../MessageItem';
+import type { AttachmentMeta, Bot, Conversation, ConversationMessage, TurnChangeSetSummary } from '../live-types';
+import { BotStreamingTurn } from './BotStreamingTurn';
+
+export interface BotTranscriptBodyProps {
+  bot: Bot;
+  botsById: Map<string, Bot>;
+  session?: Conversation;
+  sessionId?: string;
+  splitActive: boolean;
+  queryError: unknown;
+  loading: boolean;
+  hasOlder: boolean;
+  loadOlderPending: boolean;
+  loadOlderError: unknown;
+  onRetryQueries: () => void;
+  onLoadOlder: () => void;
+  transcript: ConversationMessage[];
+  runsById: Map<string, Run>;
+  changeSetsByRunId: Map<string, TurnChangeSetSummary>;
+  controlActionsByRunId: Map<string, ControlActionRecord[]>;
+  lastUserMessageId?: string;
+  lastAssistantMessageId?: string;
+  inProgress: boolean;
+  interim: string;
+  activeRun?: Run;
+  latestRun?: Run;
+  dismissedFailedRunId: string | null;
+  botLiveState: AvatarLiveState;
+  isStepCommittedConnection: boolean;
+  starterSending: boolean;
+  actionPending: boolean;
+  findMatchSet: Set<string>;
+  activeMatchId?: string;
+  onSendStarterPrompt: (prompt: string) => void;
+  onReply: (message: ConversationMessage) => void;
+  onFork: (message: ConversationMessage) => void;
+  onRewind: (message: ConversationMessage) => void;
+  onRetryRun: (runId: string) => void;
+  onEditResend: (message: ConversationMessage, nextText: string) => void;
+  onEditLastUserDraft: () => void;
+  onDelete: (message: ConversationMessage) => void;
+  onPreviewAttachment: (att: AttachmentMeta) => void;
+  onInspectDiff: (cs: TurnChangeSetSummary, initialFile?: string) => void;
+  onSideQuestion: (quote?: string) => void;
+  onA2uiAction: (messageId: string, act: A2uiUserAction, summary: string, blockId: string) => Promise<void>;
+  onSendMessage: (text: string) => void;
+  onInsertDraft: (text: string) => void;
+  onDismissFailedRun: (runId: string) => void;
+  onNotice: (text: string) => void;
+}
+
+export function BotTranscriptBody(props: BotTranscriptBodyProps) {
+  const { t } = usePreferences();
+
+  return (
+    <div class={['transcript', { 'split-transcript': props.splitActive }]}>
+      <ErrorNotice error={props.queryError} onRetry={props.onRetryQueries} />
+      <Loading active={props.loading} />
+      <Show when={props.hasOlder}>
+        <Action disabled={props.loadOlderPending} onClick={props.onLoadOlder}>
+          {t('desktop.bots.loadOlderMessages')}
+        </Action>
+      </Show>
+      <ErrorNotice error={props.loadOlderError} />
+
+      <Show
+        when={props.transcript.length || props.interim || props.inProgress}
+        fallback={
+          <Show when={!props.loading}>
+            <Show
+              when={(props.bot.starterPrompts?.length ?? 0) > 0 && !props.bot.archived}
+              fallback={<Empty icon="chat" label={t('desktop.base.noConversation')} />}
+            >
+              <div class="starter-empty">
+                <Avatar bot={props.bot} size="large" state={props.botLiveState} alive />
+                <h2>{props.bot.name}</h2>
+                <div class="starter-prompts" role="group" aria-label={t('desktop.bots.starterPrompts')}>
+                  <For each={props.bot.starterPrompts}>
+                    {(prompt) => (
+                      <button
+                        type="button"
+                        class="starter-pill"
+                        disabled={props.starterSending || props.actionPending}
+                        onClick={() => props.onSendStarterPrompt(prompt)}
+                      >
+                        {prompt}
+                      </button>
+                    )}
+                  </For>
+                </div>
+              </div>
+            </Show>
+          </Show>
+        }
+      >
+        <For each={props.transcript}>
+          {(message) => (
+            <MessageItem
+              bot={props.bot}
+              botsById={props.botsById}
+              sessionId={props.sessionId}
+              message={message}
+              run={message.runId ? props.runsById.get(message.runId) : undefined}
+              turnChangeSet={
+                message.role === 'assistant' && message.runId ? props.changeSetsByRunId.get(message.runId) : undefined
+              }
+              controlActions={
+                message.role === 'assistant' && message.runId
+                  ? props.controlActionsByRunId.get(message.runId)
+                  : undefined
+              }
+              isLastUser={message.id === props.lastUserMessageId}
+              isLatestAssistant={message.id === props.lastAssistantMessageId}
+              busy={props.inProgress}
+              archived={props.bot.archived || props.session?.archived}
+              searchHit={props.findMatchSet.has(message.id)}
+              searchActive={props.activeMatchId === message.id}
+              onReply={props.onReply}
+              onFork={props.onFork}
+              onRewind={props.onRewind}
+              onRetry={props.onRetryRun}
+              onEditResend={props.onEditResend}
+              onDelete={props.onDelete}
+              onPreviewAttachment={props.onPreviewAttachment}
+              onInspectDiff={props.onInspectDiff}
+              onSideQuestion={props.onSideQuestion}
+              onA2uiAction={props.onA2uiAction}
+              onMcpAppMessage={props.onSendMessage}
+              onReadyContinue={props.onSendMessage}
+              onInsertDraft={props.onInsertDraft}
+              onSelectSession={(targetSessionId) => go(`bots/${props.bot.id}/${targetSessionId}`)}
+              onNotice={props.onNotice}
+            />
+          )}
+        </For>
+
+        <Show when={props.interim || props.inProgress}>
+          <BotStreamingTurn
+            bot={props.bot}
+            sessionId={props.sessionId}
+            activeRun={props.activeRun}
+            interim={props.interim}
+            botLiveState={props.botLiveState}
+            isStepCommittedConnection={props.isStepCommittedConnection}
+            onSendMessage={props.onSendMessage}
+            onInsertDraft={props.onInsertDraft}
+            onPreviewAttachment={props.onPreviewAttachment}
+            onNotice={props.onNotice}
+          />
+        </Show>
+      </Show>
+
+      <Show when={props.latestRun?.error && !props.inProgress && props.dismissedFailedRunId !== props.latestRun?.id}>
+        <Show when={props.latestRun}>
+          {(failed) => (
+            <ChatTurnErrorCard
+              run={failed()}
+              retrying={props.actionPending}
+              onRetry={props.bot.archived || props.session?.archived ? undefined : () => props.onRetryRun(failed().id)}
+              onEditAndResend={props.bot.archived || props.session?.archived ? undefined : props.onEditLastUserDraft}
+              onDismiss={() => props.onDismissFailedRun(failed().id)}
+              onSwitched={refreshHostViews}
+            />
+          )}
+        </Show>
+      </Show>
+    </div>
+  );
+}
