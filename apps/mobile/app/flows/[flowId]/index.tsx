@@ -173,6 +173,13 @@ export default function FlowDetailScreen() {
   const [showSuggestionSheet, setShowSuggestionSheet] = useState(false);
   const [retroToast, setRetroToast] = useState<FlowRetroToastState | null>(null);
   const retroToastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const clearRetroToast = useCallback(() => {
+    if (retroToastTimerRef.current) {
+      clearTimeout(retroToastTimerRef.current);
+      retroToastTimerRef.current = null;
+    }
+    setRetroToast(null);
+  }, []);
   const showRetroToast = useCallback((message: string, options?: { undoToken?: string; canRerun?: boolean }) => {
     if (retroToastTimerRef.current) clearTimeout(retroToastTimerRef.current);
     setRetroToast({ message, undoToken: options?.undoToken, canRerun: options?.canRerun });
@@ -182,16 +189,19 @@ export default function FlowDetailScreen() {
     }, 5_000);
   }, []);
   const insets = useSafeAreaInsets();
+  const unmountedRef = useRef(false);
+  const loadSeqRef = useRef(0);
   const flowSchedulesTransitionRef = useRef(createModalTransitionController());
   const addStepTransitionRef = useRef(createModalTransitionController());
-  useEffect(
-    () => () => {
+  useEffect(() => {
+    unmountedRef.current = false;
+    return () => {
+      unmountedRef.current = true;
       flowSchedulesTransitionRef.current.cancel();
       addStepTransitionRef.current.cancel();
       if (retroToastTimerRef.current) clearTimeout(retroToastTimerRef.current);
-    },
-    [],
-  );
+    };
+  }, []);
 
   const isLiveRunning =
     liveRun?.status === 'running' || liveRun?.status === 'queued' || liveRun?.status === 'preparing';
@@ -199,12 +209,17 @@ export default function FlowDetailScreen() {
 
   const liveRunIdRef = useRef<string | undefined>(liveRun?.runId);
   liveRunIdRef.current = liveRun?.runId;
+  const flowNameRef = useRef<string | undefined>(flow?.name);
+  flowNameRef.current = flow?.name;
 
   const loadDetail = useCallback(async () => {
     if (!flowId) return;
+    const seq = ++loadSeqRef.current;
+    const isCurrent = () => !unmountedRef.current && loadSeqRef.current === seq;
     setRefreshing(true);
     try {
       const detail = await getFlowDetail(flowId);
+      if (!isCurrent()) return;
       if (detail) {
         setFlow(detail.flow);
         if (detail.historyError) {
@@ -220,12 +235,14 @@ export default function FlowDetailScreen() {
         }
       }
       const changes = await listTurnChanges({ flowId }).catch(() => []);
+      if (!isCurrent()) return;
       setFlowTurnChanges(changes);
       if (webhooksSupported) {
         const [hooksList, relaySt] = await Promise.all([
           listWebhooks().catch(() => []),
           getWebhookRelayStatus().catch(() => null),
         ]);
+        if (!isCurrent()) return;
         setFlowWebhooks(hooksList.filter((w) => w.target.kind === 'flow' && w.target.id === flowId));
         setWebhookRelayStatus(relaySt);
       } else {
@@ -234,11 +251,12 @@ export default function FlowDetailScreen() {
       }
       if (retroSupported) {
         const retro = await listFlowRetrospective(flowId).catch(() => ({ items: [], inFlight: false }));
+        if (!isCurrent()) return;
         const latestPending = retro.items.find((s) => s.status === 'pending');
         setPendingSuggestion(
           latestPending
             ? parseMobileFlowOptimizationFromRecord(latestPending, {
-                flowName: detail?.flow.name ?? flow?.name ?? '',
+                flowName: detail?.flow.name ?? flowNameRef.current ?? '',
               })
             : null,
         );
@@ -248,14 +266,14 @@ export default function FlowDetailScreen() {
         setRetroRunning(false);
       }
     } catch (err) {
+      if (!isCurrent()) return;
       setHistoryError(formatRemoteErrorMessage(err, language));
     } finally {
-      setRefreshing(false);
+      if (isCurrent()) setRefreshing(false);
     }
   }, [
     getFlowDetail,
     flowId,
-    flow?.name,
     language,
     reconcileTerminalRun,
     listTurnChanges,
@@ -421,6 +439,15 @@ export default function FlowDetailScreen() {
   async function handleCreateStepOfKind(kind: FlowStepKindShared) {
     setShowAddStepKind(false);
     if (!flow || canvasBusy) return;
+    let addStepDismissed = false;
+    let pendingCreatedStepId: string | null = null;
+    addStepTransitionRef.current.scheduleAfterDismiss(() => {
+      addStepDismissed = true;
+      if (pendingCreatedStepId && !unmountedRef.current) {
+        setSelectedStepId(pendingCreatedStepId);
+        pendingCreatedStepId = null;
+      }
+    });
     const prevIds = new Set((flow.steps ?? []).map((s) => s.id));
     const ops = buildAddStepGraphOps({
       steps: flow.steps,
@@ -432,17 +459,21 @@ export default function FlowDetailScreen() {
     setErrorBanner(null);
     try {
       const updated = await applyFlowOps(flow.id, flow.version, ops);
-      if (updated) {
+      if (updated && !unmountedRef.current) {
         setFlow(updated);
         const created = (updated.steps ?? []).find((s) => !prevIds.has(s.id));
         if (created) {
-          setSelectedStepId(created.id);
+          if (addStepDismissed) {
+            setSelectedStepId(created.id);
+          } else {
+            pendingCreatedStepId = created.id;
+          }
         }
       }
     } catch (err) {
-      setErrorBanner(formatRemoteErrorMessage(err, language));
+      if (!unmountedRef.current) setErrorBanner(formatRemoteErrorMessage(err, language));
     } finally {
-      setCanvasBusy(false);
+      if (!unmountedRef.current) setCanvasBusy(false);
     }
   }
 
@@ -948,11 +979,11 @@ export default function FlowDetailScreen() {
           language={language}
           bottomInset={insets.bottom}
           onRerun={() => {
-            setRetroToast(null);
+            clearRetroToast();
             void launchRun();
           }}
           onUndo={async (token) => {
-            setRetroToast(null);
+            clearRetroToast();
             try {
               const res = await undoFlowOptimization(token);
               if (res.flow) setFlow(res.flow);
