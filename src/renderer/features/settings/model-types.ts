@@ -1,6 +1,7 @@
 import type { ModelPrice, RouteQuota, RouteStrategy, RouteWindow } from '../../../shared/model-routing';
 import type { ModelProtocol } from '../../../shared/provider-presets';
 import type { ModelSelection } from '../../../shared/host';
+import type { ConnectionAuthMode, ModelRuntimeKind } from '../../../shared/runtime-descriptors';
 
 export interface PluginCapabilitiesView {
   tools?: boolean;
@@ -15,12 +16,12 @@ export interface ModelConnection {
   id: string;
   version: number;
   name: string;
-  kind: 'codex' | 'pi' | 'opencode' | 'claude' | 'antigravity' | 'acp-plugin';
+  kind: ModelRuntimeKind;
   baseUrl?: string;
   protocol?: ModelProtocol;
   executable?: string;
   executableArgs?: string[];
-  authMode?: 'local' | 'subscription' | 'oauth' | 'api-key' | 'free';
+  authMode?: ConnectionAuthMode;
   poolMode?: 'pooled' | 'standalone';
   acceptTasks?: boolean;
   accountLabel?: string;

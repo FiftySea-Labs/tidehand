@@ -1,6 +1,7 @@
 import type { ModelSelection } from '../../../shared/host';
 import type { RuntimesInventoryResponse, ToolRuntimeSnapshot } from '../../../shared/model-runtimes';
 import { modelProtocols, type ModelProtocol } from '../../../shared/provider-presets';
+import { isWizardRuntimeKind, WIZARD_RUNTIME_KINDS, type WizardRuntimeKind } from '../../../shared/runtime-descriptors';
 import { createEffect, createSignal, For, Show } from 'solid-js';
 import { createHostAction, createHostQuery, HostFailure, invoke, refreshHostViews } from '../../app/host';
 import { href } from '../../app/navigation';
@@ -30,8 +31,7 @@ export function ModelConnections(_props: { page?: string }) {
   const catalog = createHostQuery<ModelDirectory>('models.list', undefined, true);
   const runtimes = createHostQuery<RuntimesInventoryResponse>(
     'models.runtimesInventory',
-    () =>
-      remote.isRemote() ? undefined : { checkUpdates: false, ids: ['codex', 'claude', 'antigravity', 'opencode'] },
+    () => (remote.isRemote() ? undefined : { checkUpdates: false, ids: [...WIZARD_RUNTIME_KINDS] }),
     true,
   );
   const defaultAction = createHostAction();
@@ -39,7 +39,7 @@ export function ModelConnections(_props: { page?: string }) {
   const [editor, setEditor] = createSignal<ModelConnection>();
   const [editorFocusCredential, setEditorFocusCredential] = createSignal(false);
   const [adding, setAdding] = createSignal(false);
-  const [addingKind, setAddingKind] = createSignal<'codex' | 'claude' | 'antigravity' | 'opencode' | undefined>();
+  const [addingKind, setAddingKind] = createSignal<WizardRuntimeKind | undefined>();
   const [manual, setManual] = createSignal<ModelConnection>();
   const [query, setQuery] = createSignal('');
   const [active, setActive] = createSignal<string>();
@@ -96,10 +96,7 @@ export function ModelConnections(_props: { page?: string }) {
         .map((row) => row.kind),
     );
     return tools.filter(
-      (tool) =>
-        (tool.id === 'codex' || tool.id === 'claude' || tool.id === 'antigravity' || tool.id === 'opencode') &&
-        tool.source !== 'missing' &&
-        !connectedKinds.has(tool.id),
+      (tool) => isWizardRuntimeKind(tool.id) && tool.source !== 'missing' && !connectedKinds.has(tool.id),
     );
   };
 
@@ -282,7 +279,7 @@ export function ModelConnections(_props: { page?: string }) {
                       </div>
                       <Action
                         onClick={() => {
-                          setAddingKind(tool.id as 'codex' | 'claude' | 'antigravity' | 'opencode');
+                          if (isWizardRuntimeKind(tool.id)) setAddingKind(tool.id);
                           setAdding(true);
                         }}
                       >
@@ -341,7 +338,7 @@ export function ModelConnections(_props: { page?: string }) {
                       type="button"
                       class="detected-cli-nav-row"
                       onClick={() => {
-                        setAddingKind(tool.id as 'codex' | 'claude' | 'antigravity' | 'opencode');
+                        if (isWizardRuntimeKind(tool.id)) setAddingKind(tool.id);
                         setAdding(true);
                       }}
                     >

@@ -2,6 +2,12 @@ import { translateForDesktop } from '@tidehand/i18n/desktop';
 import { createMemo, createSignal, For, Match, Show, Switch } from 'solid-js';
 import { providerOAuthDescriptor } from '../../../shared/provider-oauth';
 import { providerPresets, type ProviderPreset } from '../../../shared/provider-presets';
+import {
+  findPresetIdForWizardKind,
+  getPresetOnboardingDescriptor,
+  isOfficialPresetId,
+  type WizardRuntimeKind,
+} from '../../../shared/runtime-descriptors';
 import { createHostQuery, invoke } from '../../app/host';
 import { useI18n, usePreferences } from '../../i18n/preferences';
 import { Action, Empty, Modal } from '../../ui/components';
@@ -16,12 +22,6 @@ import { ExternalHarnessImportBanner } from './ExternalHarnessImportBanner';
 import { AcpPluginConnect, OpenCodeConnect } from './HarnessConnect';
 import { OAuthConnect } from './OAuthConnect';
 import { presetLabel, ProviderEndpointForm } from './ProviderEndpointForm';
-
-const subscriptions: Record<string, string> = {
-  'openai-api': 'Codex',
-  'anthropic-api': 'Claude Code',
-  'xai-api': 'SuperGrok',
-};
 
 type CloudGuidanceInfo = {
   awsCredentialsDetected: boolean;
@@ -47,10 +47,7 @@ type ActiveChoice =
  * Custom Provider, OpenCode ACP, ACP Plugin Engine, OAuth/Device-Code, and
  * cloud/local guidance flows.
  */
-function initialChoiceForWizard(
-  kind?: 'codex' | 'claude' | 'antigravity' | 'opencode',
-  presetId?: string,
-): ActiveChoice | undefined {
+function initialChoiceForWizard(kind?: WizardRuntimeKind, presetId?: string): ActiveChoice | undefined {
   if (presetId) {
     if (presetId === 'deepseek-harness') return 'deepseek-harness';
     if (presetId === 'antigravity') return 'antigravity';
@@ -59,15 +56,13 @@ function initialChoiceForWizard(
     if (matched) return matched;
   }
   if (!kind) return undefined;
-  if (kind === 'antigravity') return 'antigravity';
-  if (kind === 'opencode') return 'opencode';
-  if (kind === 'codex') return providerPresets.find((item) => item.id === 'openai-api');
-  if (kind === 'claude') return providerPresets.find((item) => item.id === 'anthropic-api');
-  return undefined;
+  if (kind === 'antigravity' || kind === 'opencode') return kind;
+  const linkedPresetId = findPresetIdForWizardKind(kind);
+  return linkedPresetId ? providerPresets.find((item) => item.id === linkedPresetId) : undefined;
 }
 
 export function ProviderWizard(props: {
-  initialKind?: 'codex' | 'claude' | 'antigravity' | 'opencode';
+  initialKind?: WizardRuntimeKind;
   initialPresetId?: string;
   onClose: () => void;
   onConnected?: (connectionId: string) => void;
@@ -82,7 +77,7 @@ export function ProviderWizard(props: {
   const [useCodexCli, setUseCodexCli] = createSignal(props.initialKind === 'codex');
   const guidance = createHostQuery<CloudGuidanceInfo>('models.cloudGuidance');
   const term = () => query().trim().toLocaleLowerCase();
-  const official = (item: ProviderPreset) => Object.hasOwn(subscriptions, item.id);
+  const official = (item: ProviderPreset) => isOfficialPresetId(item.id);
   const antigravitySearchIndex =
     `${translateForDesktop('en')('desktop.settingsModels.antigravitySearchKeywords')} ${translateForDesktop('zh-CN')('desktop.settingsModels.antigravitySearchKeywords')}`.toLocaleLowerCase();
   const opencodeSearchIndex =
@@ -91,7 +86,10 @@ export function ProviderWizard(props: {
     `${translateForDesktop('en')('desktop.settingsModels.deepseekHarnessSearchKeywords')} ${translateForDesktop('zh-CN')('desktop.settingsModels.deepseekHarnessSearchKeywords')}`.toLocaleLowerCase();
   const shown = createMemo(() =>
     providerPresets.filter((item) =>
-      [item.id, item.name, item.englishName, subscriptions[item.id]].join(' ').toLocaleLowerCase().includes(term()),
+      [item.id, item.name, item.englishName, getPresetOnboardingDescriptor(item.id)?.subscriptionName]
+        .join(' ')
+        .toLocaleLowerCase()
+        .includes(term()),
     ),
   );
 
@@ -156,16 +154,11 @@ export function ProviderWizard(props: {
 
   const capabilityBadge = (item: ProviderPreset) => {
     if (!item.available) return t('desktop.settingsModels.guidance');
-    if (item.id === 'openai-api') return t('desktop.settingsModels.codexApiKey');
-    if (item.id === 'anthropic-api') return t('desktop.settingsModels.claudeCodeApiKey');
-    if (item.id === 'xai-api') return t('desktop.settingsModels.supergrokOauthApiKey');
+    const onboarding = getPresetOnboardingDescriptor(item.id);
+    if (onboarding?.capabilityBadgeKey) return t(onboarding.capabilityBadgeKey);
     const oauth = providerOAuthDescriptor(item.id);
     if (oauth?.flow === 'pkce') return t('desktop.settingsModels.oauthApiKey');
-    if (oauth?.flow === 'device-code') {
-      return item.id === 'github-copilot'
-        ? t('desktop.settingsModels.deviceCode')
-        : t('desktop.settingsModels.deviceCodeApiKey');
-    }
+    if (oauth?.flow === 'device-code') return t('desktop.settingsModels.deviceCodeApiKey');
     if (item.local) return t('desktop.settingsModels.local');
     return 'API key';
   };
@@ -444,7 +437,11 @@ export function ProviderWizard(props: {
                 preset={activePreset()!}
                 descriptor={activeOAuth()!}
                 onClose={props.onClose}
-                onApi={activePreset()!.id === 'github-copilot' ? undefined : () => setUseApiKey(true)}
+                onApi={
+                  getPresetOnboardingDescriptor(activePreset()!.id)?.allowApiKeyFallback === false
+                    ? undefined
+                    : () => setUseApiKey(true)
+                }
               />
             </Match>
 

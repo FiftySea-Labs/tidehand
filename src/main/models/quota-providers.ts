@@ -13,6 +13,7 @@
  */
 
 import type { RateWindow, RouteQuota } from '../../shared/model-routing';
+import { supportsQuotaByDescriptor } from '../../shared/runtime-descriptors';
 import type { Connection, Credentials } from './types';
 
 const QUOTA_TIMEOUT_MS = 6_000;
@@ -42,16 +43,7 @@ function parseEpochMs(value: unknown): number | undefined {
 export function supportsConnectionQuota(
   connection: Pick<Connection, 'kind' | 'presetId' | 'authMode'> & { secretId?: string; baseUrl?: string },
 ): boolean {
-  // Antigravity local/subscription accounts report quota strictly via official `agy -p /usage`
-  // (never private HTTP); API-key connections are pay-as-you-go and have no plan quota.
-  if (connection.kind === 'antigravity') return connection.authMode !== 'api-key';
-  if (connection.kind === 'codex') return true;
-  if (connection.kind === 'opencode') {
-    if (connection.baseUrl) return false;
-    return !(connection.authMode === 'free' && !connection.secretId);
-  }
-  const preset = (connection.presetId ?? '').toLowerCase();
-  return preset === 'openrouter' || preset === 'kimi' || preset === 'kimi-coding' || preset === 'opencode';
+  return supportsQuotaByDescriptor(connection);
 }
 
 /**

@@ -2,11 +2,12 @@ import type { ModelProtocol } from '../../shared/provider-presets';
 import type { ModelPrice, RouteQuota, RouteStrategy, RouteWindow } from '../../shared/model-routing';
 import { HostError } from '../../shared/host';
 import type { AttachmentMeta, Data, Execution, Item, PromptMessage, ToolDefinition, UiBlock } from '../../shared/host';
+import type { ConnectionAuthMode, ModelRuntimeKind } from '../../shared/runtime-descriptors';
 import type { ToolExecutionProfile } from './execution-profile';
 
-export type Kind = 'codex' | 'pi' | 'opencode' | 'claude' | 'antigravity' | 'acp-plugin';
+export type Kind = ModelRuntimeKind;
 export type Check = 'unverified' | 'passed' | 'failed';
-export type AuthMode = 'local' | 'subscription' | 'oauth' | 'api-key' | 'free';
+export type AuthMode = ConnectionAuthMode;
 export type PoolMode = 'pooled' | 'standalone';
 
 export type PluginCapabilities = {
