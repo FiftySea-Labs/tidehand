@@ -337,4 +337,11 @@ export const enMobileBots = defineMessages('mobile.bots', {
   'mobile.bots.memoryRetiredReasonObsolete': 'Archived',
   'mobile.bots.workspaceSkills': 'Workspace skills',
   'mobile.bots.workspaceSkillBadge': 'Workspace',
+  'mobile.bots.systemSkills': 'Built-in system skills',
+  'mobile.bots.systemSkillBadge': 'Built-in',
+  'mobile.bots.readOnly': 'Read-only',
+  'mobile.bots.showMoreSkills': 'Show {count} more',
+  'mobile.bots.companionFiles': 'Companion files',
+  'mobile.bots.openBotSettings': 'BOT settings',
+  'mobile.bots.openFlowSettings': 'Flow settings',
 });

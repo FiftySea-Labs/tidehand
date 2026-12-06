@@ -224,6 +224,7 @@ test('resolveMobileSettingsTarget maps mobile-supported settings to exact sub-ro
   assert.deepEqual(resolveMobileSettingsTarget('settings/mcp'), {
     kind: 'mobile_settings',
     route: '/settings/capabilities',
+    initialTab: 'mcp',
   });
   assert.deepEqual(resolveMobileSettingsTarget('settings/updates'), {
     kind: 'mobile_settings',

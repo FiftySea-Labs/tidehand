@@ -135,6 +135,7 @@ import {
   type MobileRunInspectDetail,
   type MobileSessionContextSnapshot,
   type MobileSideQuestionResult,
+  type MobileSkillDetail,
   type MobileSkillSummary,
   type MobileUsageBreakdownRow,
   type MobileUsageQuotasResult,
@@ -851,7 +852,9 @@ interface RemoteAppContextValue {
   bindMcpServerToBot: (botId: string, serverId: string) => Promise<void>;
   unbindMcpServerFromBot: (botId: string, serverId: string) => Promise<void>;
   listSkills: () => Promise<MobileSkillSummary[]>;
+  listSystemSkills: () => Promise<MobileSkillSummary[]>;
   listSkillsForExecutor: (botId: string) => Promise<MobileExecutorSkillsPayload>;
+  inspectSkill: (skillId: string, executor?: { kind: 'bot' | 'flow'; id: string }) => Promise<MobileSkillDetail | null>;
   setSkillEnabled: (
     skillId: string,
     enabled: boolean,
@@ -6377,6 +6380,18 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
     return Array.isArray(res) ? (res as MobileSkillSummary[]) : [];
   }, [getActiveRpc]);
 
+  const listSystemSkills = useCallback(async (): Promise<MobileSkillSummary[]> => {
+    const rpc = getActiveRpc();
+    if (!rpc) return [];
+    try {
+      const res = await rpc.invoke<unknown>('skills.listSystem', {});
+      return Array.isArray(res) ? (res as MobileSkillSummary[]) : [];
+    } catch {
+      // Older hosts without `skills.listSystem` degrade gracefully to an empty built-in list.
+      return [];
+    }
+  }, [getActiveRpc]);
+
   const listSkillsForExecutor = useCallback(
     async (botId: string): Promise<MobileExecutorSkillsPayload> => {
       const rpc = getActiveRpc();
@@ -6390,15 +6405,36 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
           return {
             globalSkills: Array.isArray(payload.globalSkills) ? payload.globalSkills : [],
             workspaceSkills: Array.isArray(payload.workspaceSkills) ? payload.workspaceSkills : [],
+            systemSkills: Array.isArray(payload.systemSkills) ? payload.systemSkills : [],
           };
         }
       } catch {
         // Older host versions without `skills.listForExecutor` gracefully fall back to `skills.list`.
       }
       const globalSkills = await listSkills();
-      return { globalSkills, workspaceSkills: [] };
+      return { globalSkills, workspaceSkills: [], systemSkills: [] };
     },
     [getActiveRpc, listSkills],
+  );
+
+  const inspectSkill = useCallback(
+    async (skillId: string, executor?: { kind: 'bot' | 'flow'; id: string }): Promise<MobileSkillDetail | null> => {
+      const rpc = getActiveRpc();
+      if (!rpc) return null;
+      try {
+        const res = await rpc.invoke<unknown>('skills.inspect', {
+          id: skillId,
+          ...(executor ? { executor } : {}),
+        });
+        if (res && typeof res === 'object' && typeof (res as { content?: unknown }).content === 'string') {
+          return res as MobileSkillDetail;
+        }
+        return null;
+      } catch {
+        return null;
+      }
+    },
+    [getActiveRpc],
   );
 
   const setSkillEnabled = useCallback(
@@ -6761,7 +6797,9 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
       bindMcpServerToBot,
       unbindMcpServerFromBot,
       listSkills,
+      listSystemSkills,
       listSkillsForExecutor,
+      inspectSkill,
       setSkillEnabled,
       bindSkillToBot,
       unbindSkillFromBot,
@@ -6968,7 +7006,9 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
       bindMcpServerToBot,
       unbindMcpServerFromBot,
       listSkills,
+      listSystemSkills,
       listSkillsForExecutor,
+      inspectSkill,
       setSkillEnabled,
       bindSkillToBot,
       unbindSkillFromBot,

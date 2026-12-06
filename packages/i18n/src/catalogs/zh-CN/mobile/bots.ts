@@ -331,4 +331,11 @@ export const zhCNMobileBots = defineTranslation(enMobileBots, {
   'mobile.bots.memoryRetiredReasonObsolete': '已归档',
   'mobile.bots.workspaceSkills': '工作区技能',
   'mobile.bots.workspaceSkillBadge': '工作区',
+  'mobile.bots.systemSkills': '内置系统技能',
+  'mobile.bots.systemSkillBadge': '内置',
+  'mobile.bots.readOnly': '只读',
+  'mobile.bots.showMoreSkills': '展开其余 {count} 项',
+  'mobile.bots.companionFiles': '伴随文件',
+  'mobile.bots.openBotSettings': '助手设置',
+  'mobile.bots.openFlowSettings': '流程设置',
 });

@@ -30,7 +30,7 @@ import { tMobile, translateMobile, type MobileLanguage } from '../i18n';
 import { useSessionFailedRun, useSessionQueued, useSessionStream } from '../stores/remoteStores';
 import { useMobileTheme } from '../theme/ThemeProvider';
 import { useAdaptiveLayout } from './ResponsiveLayout';
-import { AppliedActionList } from './AppliedActionList';
+import { AppliedActionList, type MobileExecutorInspectorTarget } from './AppliedActionList';
 import { AttentionCard, InteractiveUiBlockCard } from './AttentionCard';
 import { ChatAttachmentGallery } from './ChatAttachmentGallery';
 import { ChatTurnErrorCard } from './ChatTurnErrorCard';
@@ -84,6 +84,7 @@ const BotChatMessageRow = React.memo(function BotChatMessageRow(props: {
   onPreviewArtifact: (runId: string, artifact: MobileArtifactRecord) => void;
   onOpenDiff: (changeSetId: string) => void;
   onUndoControlAction: (actionId: string) => Promise<void>;
+  onOpenExecutorInspector?: (target: MobileExecutorInspectorTarget) => void;
   onNotice: (text: string) => void;
   trackOutline?: boolean;
   onContentTopLayout?: (messageId: string, y: number) => void;
@@ -499,6 +500,7 @@ const BotChatMessageRow = React.memo(function BotChatMessageRow(props: {
           language={language}
           canUndo={props.ownerAccess}
           onUndo={props.onUndoControlAction}
+          onOpenExecutorInspector={props.onOpenExecutorInspector}
           onNotice={props.onNotice}
         />
       ) : null}
@@ -867,6 +869,7 @@ export interface BotChatMessageListProps {
   onPreviewArtifact: (runId: string, artifact: MobileArtifactRecord) => void;
   onOpenDiff: (changeSetId: string) => void;
   onUndoControlAction: (actionId: string) => Promise<void>;
+  onOpenExecutorInspector?: (target: MobileExecutorInspectorTarget) => void;
   onRespondAttention: (
     attentionId: string,
     decision: 'allow' | 'deny',
@@ -971,6 +974,7 @@ export const BotChatMessageList = React.memo(function BotChatMessageList(props: 
             onPreviewArtifact={props.onPreviewArtifact}
             onOpenDiff={props.onOpenDiff}
             onUndoControlAction={props.onUndoControlAction}
+            onOpenExecutorInspector={props.onOpenExecutorInspector}
             onNotice={props.onNotice}
             trackOutline={trackOutline}
             onContentTopLayout={navController?.onContentTopLayout}
@@ -1002,6 +1006,7 @@ export const BotChatMessageList = React.memo(function BotChatMessageList(props: 
       props.onResolveImageUri,
       props.onSubmitA2ui,
       props.onUndoControlAction,
+      props.onOpenExecutorInspector,
       props.ownerAccess,
       props.sessionId,
     ],
