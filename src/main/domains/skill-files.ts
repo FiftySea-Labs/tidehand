@@ -11,25 +11,24 @@
 import { createHash } from 'node:crypto';
 import {
   chmodSync,
-  closeSync,
-  constants,
-  fstatSync,
   lstatSync,
   mkdirSync,
-  openSync,
   readdirSync,
   readFileSync,
-  readSync,
   realpathSync,
   rmSync,
   statSync,
   writeFileSync,
 } from 'node:fs';
 import { homedir } from 'node:os';
-import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
+import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { HostError } from '../../shared/host';
+import { readBoundedUtf8File, within } from '../platform/safe-fs';
+import { isSensitiveWorkspacePath } from '../policy/sensitive-paths';
+import { extractSkillMetadata } from '../skills/frontmatter';
 import { isUnsafeSkillArchivePath, slugifySkillName } from './skill-package';
-import { isSensitiveWorkspacePath } from './turn-changes';
+
+export { extractSkillMetadata };
 
 export const MAX_SKILL_MANIFEST_BYTES = 24_000;
 export const MAX_SKILL_COMPANION_READ_BYTES = 64 * 1024;
@@ -82,11 +81,6 @@ export interface ReadSkillCompanionResult {
   truncated: boolean;
 }
 
-function isWithinRoot(root: string, target: string): boolean {
-  const rel = relative(root, target);
-  return rel === '' || (rel !== '..' && !rel.startsWith('../') && !rel.startsWith('..\\') && !isAbsolute(rel));
-}
-
 export function isWorkspaceSkillId(skillId: string): boolean {
   return typeof skillId === 'string' && skillId.startsWith(WORKSPACE_SKILL_ID_PREFIX) && skillId.length > 3;
 }
@@ -103,66 +97,6 @@ export function isWorkspaceSkillConfigPath(rawRelativePath: string): boolean {
     normalized === '.claude/skills' ||
     normalized.startsWith('.claude/skills/')
   );
-}
-
-/**
- * Extracts title and bounded description from `SKILL.md` frontmatter or leading heading.
- */
-export function extractSkillMetadata(content: string, fallbackFolder: string): { name: string; description?: string } {
-  const rawName =
-    content.match(/^name:\s*["']?([^"'\r\n]{1,120})["']?/m)?.[1]?.trim() ??
-    content.match(/^#\s+([^\r\n]{1,120})/m)?.[1]?.trim() ??
-    basename(fallbackFolder);
-  const block = content.match(/^description:\s*[>|]-?\s*\r?\n((?:[ \t]+[^\r\n]+\r?\n?)+)/m)?.[1];
-  const rawDesc = block
-    ? block
-        .split(/\r?\n/)
-        .map((line) => line.trim())
-        .filter(Boolean)
-        .join(' ')
-    : content.match(/^description:\s*([^\r\n]+)/m)?.[1]?.trim();
-  let description: string | undefined;
-  if (rawDesc) {
-    const cleaned = rawDesc.replace(/^['"]|['"]$/g, '').trim();
-    if (cleaned && cleaned !== '>' && cleaned !== '|') {
-      description = cleaned.length > 160 ? `${cleaned.slice(0, 157).trimEnd()}…` : cleaned;
-    }
-  }
-  return { name: rawName.slice(0, 120), ...(description ? { description } : {}) };
-}
-
-function readBoundedUtf8File(filePath: string, approvedRoot: string, limit: number): { text: string; bytes: number } {
-  try {
-    const realRoot = realpathSync(approvedRoot);
-    const realFile = realpathSync(filePath);
-    if (!isWithinRoot(realRoot, realFile)) throw new HostError('RESOURCE_OUT_OF_SCOPE');
-    const handle = openSync(realFile, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
-    try {
-      const file = fstatSync(handle, { bigint: true });
-      const named = statSync(realFile, { bigint: true });
-      if (!file.isFile() || file.dev !== named.dev || file.ino !== named.ino || realpathSync(realFile) !== realFile) {
-        throw new HostError('RESOURCE_CHANGED');
-      }
-      if (file.size > BigInt(limit)) throw new HostError('RESOURCE_TOO_LARGE', { maxBytes: limit });
-      const data = Buffer.allocUnsafe(limit + 1);
-      let length = 0;
-      while (length < data.length) {
-        const count = readSync(handle, data, length, data.length - length, null);
-        if (!count) break;
-        length += count;
-      }
-      if (length > limit) throw new HostError('RESOURCE_TOO_LARGE', { maxBytes: limit });
-      return {
-        text: new TextDecoder('utf-8', { fatal: true }).decode(data.subarray(0, length)),
-        bytes: length,
-      };
-    } finally {
-      closeSync(handle);
-    }
-  } catch (error) {
-    if (error instanceof HostError) throw error;
-    throw new HostError('RESOURCE_UNREADABLE');
-  }
 }
 
 /**
@@ -260,7 +194,7 @@ export function readBoundedSkillCompanionFile(
   }
 
   const target = resolve(realRoot, normalized);
-  if (!isWithinRoot(realRoot, target)) {
+  if (!within(realRoot, target)) {
     throw new HostError('RESOURCE_OUT_OF_SCOPE', { path: normalized });
   }
 
@@ -364,7 +298,7 @@ export function discoverWorkspaceSkills(workspacePath: string | undefined): Work
     try {
       realBase = realpathSync(baseDir);
       if (!statSync(realBase).isDirectory()) continue;
-      if (!isWithinRoot(realWorkspace, realBase)) continue;
+      if (!within(realWorkspace, realBase)) continue;
     } catch {
       continue;
     }
@@ -385,10 +319,10 @@ export function discoverWorkspaceSkills(workspacePath: string | undefined): Work
         const realFolder = realpathSync(folder);
         if (!statSync(realFolder).isDirectory()) continue;
         // Never allow workspace skill symlinks to escape the bound workspace.
-        if (!isWithinRoot(realWorkspace, realFolder)) continue;
+        if (!within(realWorkspace, realFolder)) continue;
         const manifestPath = join(realFolder, 'SKILL.md');
         const realManifest = realpathSync(manifestPath);
-        if (!isWithinRoot(realFolder, realManifest)) continue;
+        if (!within(realFolder, realManifest)) continue;
         if (seenManifestPaths.has(realManifest)) continue;
 
         const { text: content } = readBoundedUtf8File(realManifest, realFolder, MAX_SKILL_MANIFEST_BYTES);
@@ -453,7 +387,7 @@ export function exportSkillDirectoryToSharedHome(params: {
   mkdirSync(sharedBase, { recursive: true, mode: 0o700 });
   const realSharedBase = realpathSync(sharedBase);
   const targetDir = resolve(realSharedBase, safeSlug);
-  if (!isWithinRoot(realSharedBase, targetDir) || targetDir === realSharedBase) {
+  if (!within(realSharedBase, targetDir) || targetDir === realSharedBase) {
     throw new HostError('SKILL_FILE_FORBIDDEN', { slug: safeSlug });
   }
 
@@ -507,7 +441,7 @@ export function exportSkillDirectoryToSharedHome(params: {
   for (const relPath of companionRelPaths) {
     if (isUnsafeSkillArchivePath(relPath)) continue;
     const srcPath = resolve(realSourceRoot, relPath);
-    if (!isWithinRoot(realSourceRoot, srcPath)) continue;
+    if (!within(realSourceRoot, srcPath)) continue;
     const info = lstatSync(srcPath);
     if (info.isSymbolicLink() || !info.isFile()) continue;
     totalBytes += info.size;
@@ -526,13 +460,13 @@ export function exportSkillDirectoryToSharedHome(params: {
   }
   mkdirSync(targetDir, { recursive: true, mode: 0o700 });
   const realTargetDir = realpathSync(targetDir);
-  if (!isWithinRoot(realSharedBase, realTargetDir)) {
+  if (!within(realSharedBase, realTargetDir)) {
     throw new HostError('SKILL_FILE_FORBIDDEN', { slug: safeSlug });
   }
 
   for (const item of filesToCopy) {
     const dest = resolve(realTargetDir, item.relPath);
-    if (!isWithinRoot(realTargetDir, dest)) {
+    if (!within(realTargetDir, dest)) {
       throw new HostError('SKILL_FILE_FORBIDDEN', { path: item.relPath });
     }
     mkdirSync(dirname(dest), { recursive: true, mode: 0o700 });

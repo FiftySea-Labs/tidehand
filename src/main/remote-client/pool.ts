@@ -28,7 +28,7 @@ import {
   type WebSocketFactory,
   type WebSocketLike,
 } from '@tidehand/remote-client';
-import { DESKTOP_REMOTE_CAPABILITY_LIST } from '../desktop/remote-action-bridge';
+import { DESKTOP_REMOTE_CAPABILITY_LIST } from './capabilities';
 import {
   computeHostPubKeyFingerprint,
   createMdnsLanBrowser,

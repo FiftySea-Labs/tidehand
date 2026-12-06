@@ -34,6 +34,7 @@ import {
   providerFamily,
   providerIdentity,
 } from './provider-pools';
+import { HANDOFF_POLICIES, readCrossProviderHandoffPolicy } from './handoff-policy';
 import { routeSettings } from './route-settings';
 import { normalizeBase, readCredentials } from './network';
 import { modelSupportsTools, parseSelection, readQuota, resolve, writeQuota, TABLE } from './routes';
@@ -114,20 +115,7 @@ function selected(store: Store, scope: DefaultScope = 'flow'): ModelSelection | 
   const bot = store.get(TABLE.settings, 'bot-default');
   return bot ? (bot.selection as ModelSelection | undefined) : flow;
 }
-const HANDOFF_POLICIES = new Set<CrossProviderHandoffPolicy>([
-  'ask_on_cross_provider',
-  'trust_configured_routes',
-  'strict_always_ask',
-]);
-
-export function readCrossProviderHandoffPolicy(store: Store): CrossProviderHandoffPolicy {
-  const saved = store.get(TABLE.settings, 'handoff-policy');
-  const raw = saved?.policy;
-  if (typeof raw === 'string' && HANDOFF_POLICIES.has(raw as CrossProviderHandoffPolicy)) {
-    return raw as CrossProviderHandoffPolicy;
-  }
-  return 'ask_on_cross_provider';
-}
+export { readCrossProviderHandoffPolicy };
 
 export function defaultSelection(store: Store, scope?: DefaultScope): ModelSelection | undefined {
   return selected(store, scope);

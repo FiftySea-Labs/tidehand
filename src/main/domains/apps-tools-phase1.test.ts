@@ -7,7 +7,7 @@ import { HostError, type Data, type Item, type Store } from '../../shared/host';
 import { createMcp, type DomainSecrets, type McpServerRecord } from './mcp';
 import { buildTrustedRuntimePath, probeLocalRuntimes, resolveExecutableBinary } from './mcp-runtime';
 import { assertPublicUrl, guardedFetch, isPrivateOrReservedIp, isProxyFakeIp } from './net-guard';
-import { registerRuntimeFetch } from './skill-registry';
+import { registerRuntimeFetch } from '../platform/runtime-fetch';
 import { StdioConnection } from './stdio';
 import { executeWebFetch } from './web-fetch';
 import { createWebSearch } from './web-search';

@@ -8,9 +8,10 @@ import {
   type PromptMessage,
   type Store,
 } from '../../shared/host';
-import { id } from './common';
+import { readBoundedFile } from '../platform/safe-fs';
+import { INLINE_SECRET_RE } from '../policy/redact';
 import { BOT_CAPABILITY_PROMPT } from './capability-prompt';
-import { readBoundedFile } from './skills';
+import { id } from './common';
 
 const DEFAULT_CONTEXT_WINDOW = 128_000;
 const OUTPUT_HEADROOM_RATIO = 0.2;
@@ -20,8 +21,7 @@ const MAX_MEMORY_INJECT_BYTES = 8_192;
 const MAX_COMPACTION_SUMMARY_CHARS = 6_000;
 const MAX_COMPACTION_TRANSCRIPT_BYTES = 48 * 1024;
 const MIN_SEMANTIC_SUMMARY_CHARS = 24;
-const COMPACTION_SECRET_RE =
-  /\b(?:sk-[a-zA-Z0-9_-]{16,}|gh[pousr]_[a-zA-Z0-9]{20,}|xox[baprs]-[a-zA-Z0-9-]{10,}|AIza[0-9A-Za-z_-]{20,}|Bearer\s+[a-zA-Z0-9._-]{16,})\b/g;
+const COMPACTION_SECRET_RE = INLINE_SECRET_RE;
 
 export type SessionCompaction = Item & {
   botId: string;

@@ -1,6 +1,6 @@
 import { HostError, type Handlers } from '../../shared/host';
 import { optionalText } from './common';
-import { resolveRuntimeFetch } from './skill-registry';
+import { resolveRuntimeFetch } from '../platform/runtime-fetch';
 
 export interface RegistryInputFieldHint {
   name: string;

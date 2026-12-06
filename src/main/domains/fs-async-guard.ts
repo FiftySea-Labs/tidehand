@@ -3,7 +3,7 @@ import { open, realpath } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { isAbsolute, join, relative, resolve } from 'node:path';
 import { HostError } from '../../shared/host';
-import { within } from './skills';
+import { within } from '../platform/safe-fs';
 
 export const DEFAULT_FS_READ_TIMEOUT_MS = 10_000;
 export const DEFAULT_FS_SCAN_TIMEOUT_MS = 15_000;

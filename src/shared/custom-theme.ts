@@ -13,7 +13,7 @@ import {
   parseHexColor,
   relativeLuminance,
   type Rgb,
-} from './appearance';
+} from './color-math';
 
 export const CUSTOM_THEME_SCHEMA_VERSION = 1 as const;
 export const CUSTOM_THEME_ID_PREFIX = 'custom:';

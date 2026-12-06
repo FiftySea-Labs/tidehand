@@ -60,7 +60,7 @@ import { createWindowBoundsStore, resolveWindowBounds } from './desktop/window-b
 import { createLogger } from './diagnostics/logger';
 import { buildRemoteConnectHealthEvent, buildStartupHealthEvent } from './telemetry/health-signals';
 import { createDomains } from './domains';
-import { registerRuntimeFetch } from './domains/skill-registry';
+import { registerRuntimeFetch } from './platform/runtime-fetch';
 import { createModels } from './models';
 import { registerModelNetworkFetch, registerModelProxyResolver } from './models/proxy-env';
 import { fetchRuntimeAsset } from './models/runtimes/electron-download';

@@ -632,12 +632,22 @@ export async function executeSkillSettingsUpdate(params: ExecuteCapabilitySettin
   if (!skillId) {
     throw new HostError('INVALID_FIELD', { field: 'patch.skillId', reason: 'Required skillId.' });
   }
-  const skill = store.get<SkillRow>('skills', skillId);
-  if (!skill || skill.status === 'removed') {
+  const targetExecutor: ObjectRef = { kind: 'bot', id: botId };
+  const skill = skills.resolveSkillTarget(skillId, targetExecutor);
+  if (!skill) {
     throw new HostError('SKILL_NOT_FOUND', { skillId });
   }
 
   if (rawAction === 'set_enabled') {
+    if (skill.origin === 'system') {
+      throw new HostError('SYSTEM_SKILL_READ_ONLY', { skillId: skill.id });
+    }
+    if (skill.origin === 'workspace') {
+      throw new HostError('INVALID_FIELD', {
+        field: 'patch.action',
+        reason: 'Workspace skills cannot be globally toggled; use bind or unbind.',
+      });
+    }
     if (typeof patch.enabled !== 'boolean') {
       throw new HostError('INVALID_FIELD', { field: 'patch.enabled', reason: 'Expected boolean.' });
     }
@@ -852,12 +862,21 @@ export function restoreSkillControlAction(
 ): void {
   const { store, skills } = deps;
   if (!skills) throw new HostError('CONTROL_ACTION_UNSUPPORTED');
-  const skill = store.get<SkillRow>('skills', targetId);
-  if (!skill || skill.status === 'removed') {
+  const snapExecutor: ObjectRef | undefined =
+    beforeSnapshot.executor && typeof beforeSnapshot.executor === 'object' && !Array.isArray(beforeSnapshot.executor)
+      ? (beforeSnapshot.executor as ObjectRef)
+      : typeof beforeSnapshot.botId === 'string'
+        ? { kind: 'bot', id: beforeSnapshot.botId }
+        : undefined;
+  const skill = skills.resolveSkillTarget(targetId, snapExecutor);
+  if (!skill) {
     throw new HostError('CONTROL_ACTION_STALE', { reason: 'This Skill no longer exists.' });
   }
   const op = beforeSnapshot.operation;
   if (op === 'set_enabled') {
+    if (skill.origin === 'system' || skill.origin === 'workspace') {
+      throw new HostError('CONTROL_ACTION_UNSUPPORTED');
+    }
     if (skill.version !== expectedVersion || typeof beforeSnapshot.enabled !== 'boolean') {
       throw new HostError('CONTROL_ACTION_STALE', { reason: 'This Skill was modified again.' });
     }
@@ -868,12 +887,6 @@ export function restoreSkillControlAction(
     });
     return;
   }
-  const snapExecutor: ObjectRef | undefined =
-    beforeSnapshot.executor && typeof beforeSnapshot.executor === 'object' && !Array.isArray(beforeSnapshot.executor)
-      ? (beforeSnapshot.executor as ObjectRef)
-      : typeof beforeSnapshot.botId === 'string'
-        ? { kind: 'bot', id: beforeSnapshot.botId }
-        : undefined;
   if (op === 'bind' && snapExecutor) {
     const optOutKey = `${snapExecutor.kind}:${snapExecutor.id}:${skill.id}`;
     if (store.get('skill_optouts', optOutKey)) {

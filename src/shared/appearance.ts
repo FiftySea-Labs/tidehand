@@ -9,6 +9,15 @@
 import { AVATAR_TONE_IDS, AVATAR_TONE_PALETTES } from '@tidehand/avatar-kit';
 import { APP_ICON_CATALOG, APP_ICON_IDS, DEFAULT_APP_ICON_ID, isAppIconId, type AppIconId } from './app-icons';
 import {
+  type AccentPalette,
+  type AppearanceSurfacePalette,
+  type ColorScheme,
+  contrastRatio,
+  parseHexColor,
+  relativeLuminance,
+  type Rgb,
+} from './color-math';
+import {
   type CustomThemeDocumentV1,
   customThemeIdFromSlug,
   deriveCustomThemePalettes,
@@ -16,7 +25,20 @@ import {
   slugFromCustomThemeId,
 } from './custom-theme';
 
-export { APP_ICON_CATALOG, APP_ICON_IDS, DEFAULT_APP_ICON_ID, isAppIconId, type AppIconId };
+export {
+  type AccentPalette,
+  APP_ICON_CATALOG,
+  APP_ICON_IDS,
+  type AppearanceSurfacePalette,
+  type ColorScheme,
+  contrastRatio,
+  DEFAULT_APP_ICON_ID,
+  isAppIconId,
+  parseHexColor,
+  relativeLuminance,
+  type AppIconId,
+  type Rgb,
+};
 
 export const APPEARANCE_MODES = ['auto', 'light', 'dark'] as const;
 export type AppearanceMode = (typeof APPEARANCE_MODES)[number];
@@ -46,8 +68,6 @@ export type ChatWidthPreset = (typeof CHAT_WIDTH_PRESETS)[number];
 
 export const APP_FONT_FAMILY_PATTERN = /^[^\p{Cc}"\\;{}<>]{1,96}$/u;
 
-export type ColorScheme = 'light' | 'dark';
-
 export interface AppearancePreference {
   version: number;
   mode: AppearanceMode;
@@ -70,43 +90,6 @@ export interface SystemAppearanceState {
   dark: boolean;
   highContrast: boolean;
   reducedMotion: boolean;
-}
-
-export interface AppearanceSurfacePalette {
-  surface: string;
-  sidebar: string;
-  inspector: string;
-  raised: string;
-  quiet: string;
-  hover: string;
-  selected: string;
-  line: string;
-  fieldLine: string;
-  fieldLineFocus: string;
-  text: string;
-  textSecondary: string;
-  muted: string;
-  textDisabled: string;
-  overlay: string;
-  shadow: string;
-  shadowSoft: string;
-  shadowFloat: string;
-  codeBg: string;
-  codeHeaderBg: string;
-  codeBorder: string;
-  codeText: string;
-}
-
-export interface AccentPalette {
-  accent: string;
-  accentOutline: string;
-  accentWash: string;
-  action: string;
-  actionHover: string;
-  onAction: string;
-  focus: string;
-  actionShadow: string;
-  swatch: string;
 }
 
 export interface ThemePresetDefinition {
@@ -718,38 +701,6 @@ const SEMANTIC_EXEMPT_TOKENS: Record<ColorScheme, Record<string, string>> = {
     ...buildAvatarToneCssVars('dark'),
   },
 };
-
-export interface Rgb {
-  r: number;
-  g: number;
-  b: number;
-}
-
-export function parseHexColor(raw: string): Rgb | null {
-  const match = /^#([0-9a-fA-F]{6})(?:[0-9a-fA-F]{2})?$/.exec(raw.trim());
-  if (!match) return null;
-  const value = Number.parseInt(match[1], 16);
-  return { r: (value >> 16) & 255, g: (value >> 8) & 255, b: value & 255 };
-}
-
-export function relativeLuminance(rgb: Rgb): number {
-  const channel = (value: number): number => {
-    const normalized = Math.min(255, Math.max(0, value)) / 255;
-    return normalized <= 0.03928 ? normalized / 12.92 : ((normalized + 0.055) / 1.055) ** 2.4;
-  };
-  return 0.2126 * channel(rgb.r) + 0.7152 * channel(rgb.g) + 0.0722 * channel(rgb.b);
-}
-
-export function contrastRatio(foregroundHex: string, backgroundHex: string): number {
-  const fg = parseHexColor(foregroundHex);
-  const bg = parseHexColor(backgroundHex);
-  if (!fg || !bg) return 0;
-  const lumA = relativeLuminance(fg);
-  const lumB = relativeLuminance(bg);
-  const lighter = Math.max(lumA, lumB);
-  const darker = Math.min(lumA, lumB);
-  return (lighter + 0.05) / (darker + 0.05);
-}
 
 /**
  * Linearly blends two 6-digit hex colors in sRGB space (`weightB` in 0..1).

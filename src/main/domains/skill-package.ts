@@ -12,13 +12,15 @@ import { extname, join, relative } from 'node:path';
 import { strFromU8, unzipSync } from 'fflate';
 import { HostError } from '../../shared/host';
 import { DEFAULT_FS_READ_TIMEOUT_MS, DEFAULT_FS_SCAN_TIMEOUT_MS, withFsTimeout } from './fs-async-guard';
-import { isSensitiveWorkspacePath } from './turn-changes';
+import { isSensitiveWorkspacePath } from '../policy/sensitive-paths';
+import { parseSkillFrontmatter } from '../skills/frontmatter';
+
+export { parseSkillFrontmatter };
 
 export const MAX_SKILL_ARCHIVE_BYTES = 10 * 1024 * 1024;
 export const MAX_SKILL_PACKAGE_FILES = 200;
 export const MAX_SKILL_MD_PACKAGE_BYTES = 24_000;
 
-const SKILL_FRONTMATTER_RE = /^---\s*\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/u;
 const FINDER_METADATA_FILE = '.DS_Store';
 const RUNTIME_CACHE_FOLDERS = new Set(['__pycache__', '.pytest_cache', '.mypy_cache', '.ruff_cache']);
 const IGNORED_WRAPPER_ROOTS = new Set(['__MACOSX']);
@@ -360,47 +362,6 @@ export async function collectSkillDirectory(rootDir: string, signal?: AbortSigna
     throw new HostError('SKILL_ARCHIVE_INVALID', { reason: 'Skill folder is empty.' });
   }
   return { files, executable };
-}
-
-function unquoteYamlScalar(raw: string): string {
-  const trimmed = raw.trim();
-  if ((trimmed.startsWith('"') && trimmed.endsWith('"')) || (trimmed.startsWith("'") && trimmed.endsWith("'"))) {
-    return trimmed.slice(1, -1).trim();
-  }
-  return trimmed;
-}
-
-export function parseSkillFrontmatter(markdown: string): { name?: string; description?: string } {
-  const match = markdown.match(SKILL_FRONTMATTER_RE);
-  let name: string | undefined;
-  let description: string | undefined;
-  if (match) {
-    const lines = (match[1] ?? '').split(/\r?\n/);
-    for (let i = 0; i < lines.length; i++) {
-      const line = lines[i]!;
-      const kv = /^([a-zA-Z0-9_-]+)\s*:\s*(.*)$/.exec(line);
-      if (!kv) continue;
-      const key = kv[1]!.toLowerCase();
-      let value = kv[2]!.trim();
-      if (value === '|' || value === '>' || value === '|-' || value === '>-') {
-        const blockLines: string[] = [];
-        while (i + 1 < lines.length && /^\s+/.test(lines[i + 1]!)) {
-          i += 1;
-          blockLines.push(lines[i]!.trim());
-        }
-        value = blockLines.join(value.startsWith('>') ? ' ' : '\n').trim();
-      } else {
-        value = unquoteYamlScalar(value);
-      }
-      if (key === 'name' && value) name = value;
-      if (key === 'description' && value) description = value;
-    }
-  }
-  if (!name) {
-    const heading = markdown.match(/^#\s+(.+)$/m);
-    if (heading?.[1]) name = heading[1].trim();
-  }
-  return { name, description };
 }
 
 export function slugifySkillName(raw: string): string {

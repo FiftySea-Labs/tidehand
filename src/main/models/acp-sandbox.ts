@@ -1,28 +1,16 @@
 import { existsSync, lstatSync, realpathSync } from 'node:fs';
 import { dirname, isAbsolute, relative, resolve } from 'node:path';
+import { isSensitiveCredentialPath } from '../policy/sensitive-paths';
+
+export { isSensitiveCredentialPath };
 
 export const ACP_IDLE_RELEASE_THRESHOLD_MS = 90 * 60_000;
 export const ACP_SHORT_SCHEDULE_EXEMPT_MS = 60 * 60_000;
 const MAX_ANCESTOR_WALK = 64;
 
-const SENSITIVE_PATH_PATTERNS: readonly RegExp[] = [
-  /(^|[\\/])\.ssh([\\/]|$)/i,
-  /(^|[\\/])\.aws([\\/]|$)/i,
-  /(^|[\\/])\.gnupg([\\/]|$)/i,
-  /(^|[\\/])\.kube([\\/]|$)/i,
-  /(^|[\\/])\.netrc$/i,
-  /(^|[\\/])\.env(\.[^\\/]+)?$/i,
-  /(^|[\\/])id_(rsa|ed25519|ecdsa)(\.pub)?$/i,
-  /(^|[\\/])Library[\\/]Keychains([\\/]|$)/i,
-];
-
 function isSubpath(root: string, target: string): boolean {
   const rel = relative(root, target);
   return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel));
-}
-
-export function isSensitiveCredentialPath(filePath: string): boolean {
-  return SENSITIVE_PATH_PATTERNS.some((re) => re.test(filePath));
 }
 
 /**

@@ -5,7 +5,7 @@ import { detectDesktopInputShellBypass } from '../capabilities/desktop-input-gua
 import { assessShellCommand } from '../domains/shell-guard';
 import { isWorkspaceSkillConfigPath } from '../domains/skill-files';
 import { isUnattendedFailClosedRun } from '../domains/trusted-policy';
-import { isSafeSshConfigOrPublicKeyPath } from '../domains/turn-changes';
+import { isSafeSshConfigOrPublicKeyPath, SENSITIVE_CREDENTIAL_DIR_SEGMENTS } from '../policy/sensitive-paths';
 import type { Kind } from './types';
 
 export type ToolExecutionMode = 'native_owner' | 'native_confined_workspace' | 'host_controlled_strict';
@@ -75,7 +75,7 @@ const SENSITIVE_BASENAMES = new Set([
   'tidehand.db-shm',
 ]);
 
-const SENSITIVE_DIR_SEGMENTS = new Set(['.ssh', '.gnupg', '.aws', '.kube']);
+const SENSITIVE_DIR_SEGMENTS = SENSITIVE_CREDENTIAL_DIR_SEGMENTS;
 
 const SENSITIVE_SHELL_RE =
   /(?:~\/|\/|^|\s)(?:\.ssh|\.gnupg|\.aws|\.kube|\.netrc|\.npmrc|\.env(?:\.[a-zA-Z0-9_-]+)?|\.git\/hooks|id_rsa|id_ed25519)\b/u;

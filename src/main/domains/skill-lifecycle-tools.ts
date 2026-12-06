@@ -41,8 +41,10 @@ import {
   readSkillArchive,
   type SkillPackageContent,
 } from './skill-package';
+import { readBoundedFile, within } from '../platform/safe-fs';
+import { ALLOWED_SKILL_COMPANION_EXTENSIONS } from '../skills/frontmatter';
 import { isWorkspaceSkillId, listSkillCompanionFiles, readBoundedSkillCompanionFile } from './skill-files';
-import { checkExecutor, readBoundedFile, within, type createSkills } from './skills';
+import { checkExecutor, type createSkills } from './skills';
 import { isSystemSkillId } from './system-skills';
 import { defineBuiltinTool, parseToolArguments, type BuiltinToolSpec } from './tool-registry';
 import { isSensitiveWorkspacePath } from './turn-changes';
@@ -60,20 +62,7 @@ const MAX_COMPANION_FILE_BYTES = 32_768;
 const MAX_COMPANION_FILES = 8;
 
 const SAFE_SLUG_PATTERN = /^[a-z0-9][a-z0-9-]{0,63}$/;
-const ALLOWED_COMPANION_EXTENSIONS = new Set([
-  '.md',
-  '.txt',
-  '.json',
-  '.yaml',
-  '.yml',
-  '.toml',
-  '.csv',
-  '.xml',
-  '.sql',
-  '.graphql',
-  '.html',
-  '.css',
-]);
+const ALLOWED_COMPANION_EXTENSIONS = ALLOWED_SKILL_COMPANION_EXTENSIONS;
 
 const executorTargetSchema = z.strictObject({
   kind: z.enum(['bot', 'flow']),
@@ -403,13 +392,25 @@ export async function executeSkillLifecycleTool(deps: ExecuteSkillLifecycleDeps)
     const isInteractiveOwnerBot =
       run.request.executor.kind === 'bot' && run.request.trigger === 'bot_message' && !nonOwnerRun;
 
-    if (isWorkspaceSkillId(parsed.skillId)) {
-      const resolved = skills.resolveSkillForExecutor(parsed.skillId, run.request.executor);
-      if (!resolved) {
+    if (isSystemSkillId(parsed.skillId) || isWorkspaceSkillId(parsed.skillId)) {
+      const isSystem = isSystemSkillId(parsed.skillId);
+      const target = skills.resolveSkillTarget(parsed.skillId, run.request.executor);
+      if (!target) {
         throw new HostError('SKILL_NOT_FOUND', { skillId: parsed.skillId });
       }
-      if (!isInteractiveOwnerBot && skills.isOptedOut(run.request.executor, resolved.id)) {
-        throw new HostError('SKILL_UNAVAILABLE', { skillId: resolved.id, reason: 'SKILL_OPTED_OUT' });
+      const optedOut = skills.isOptedOut(run.request.executor, target.id);
+      if (!isInteractiveOwnerBot && optedOut) {
+        throw new HostError('SKILL_UNAVAILABLE', { skillId: target.id, reason: 'SKILL_OPTED_OUT' });
+      }
+      const resolved = skills.resolveSkillForExecutor(
+        parsed.skillId,
+        isSystem && isInteractiveOwnerBot ? undefined : run.request.executor,
+      );
+      if (!resolved) {
+        throw new HostError(optedOut ? 'SKILL_UNAVAILABLE' : 'SKILL_NOT_FOUND', {
+          skillId: parsed.skillId,
+          ...(optedOut ? { reason: 'SKILL_OPTED_OUT' } : {}),
+        });
       }
       intent();
       return {
@@ -417,12 +418,13 @@ export async function executeSkillLifecycleTool(deps: ExecuteSkillLifecycleDeps)
           id: resolved.id,
           version: resolved.version,
           name: resolved.name,
-          origin: 'workspace',
+          origin: resolved.origin,
           sourceLabel: resolved.sourceLabel,
           enabled: true,
           status: 'ready',
           managed: false,
-          activeForCurrentExecutor: !skills.isOptedOut(run.request.executor, resolved.id),
+          ...(isSystem ? { readOnly: true } : {}),
+          activeForCurrentExecutor: !optedOut,
           files: resolved.files,
           ...(resolved.files.length > 0
             ? { companionHint: 'Use read_skill_file({ skillId, path }) to inspect companion files listed in `files`.' }
@@ -1063,16 +1065,17 @@ export async function executeSkillLifecycleTool(deps: ExecuteSkillLifecycleDeps)
   }
 
   // -------------------------------------------------------------------------
-  // bind_skill (cross-executor: any active BOT or Flow)
+  // bind_skill (cross-executor: any active BOT or Flow, including system:* & ws:*)
   // -------------------------------------------------------------------------
   const parsed = parseToolArguments(name, bindSkillSchema, input, BIND_SKILL_SPEC.inputSchema);
-  const skill = store.get<StoredSkill>('skills', parsed.skillId);
-  if (!skill || skill.status === 'removed') {
-    throw new HostError('SKILL_NOT_FOUND', { skillId: parsed.skillId });
-  }
   const targetRef: ObjectRef = { kind: parsed.target.kind, id: parsed.target.id };
   const targetRow = checkExecutor(store, targetRef) as Item & { name?: string };
   const targetName = typeof targetRow.name === 'string' ? targetRow.name : targetRef.id;
+  const skill = skills.resolveSkillTarget(parsed.skillId, targetRef);
+  if (!skill) {
+    throw new HostError('SKILL_NOT_FOUND', { skillId: parsed.skillId });
+  }
+  const isVirtualSkill = skill.origin === 'system' || skill.origin === 'workspace';
 
   const bindingKey = `${skill.id}:${targetRef.kind}:${targetRef.id}`;
   const existingBinding = store.get<StoredBinding>('capability_refs', bindingKey);
@@ -1101,12 +1104,12 @@ export async function executeSkillLifecycleTool(deps: ExecuteSkillLifecycleDeps)
         },
       );
     }
-    const latestSkill = store.get<StoredSkill>('skills', parsed.skillId);
+    const latestSkill = skills.resolveSkillTarget(parsed.skillId, targetRef);
     if (
       !latestSkill ||
       latestSkill.status !== 'ready' ||
       !latestSkill.enabled ||
-      latestSkill.version !== skill.version
+      (!isVirtualSkill && latestSkill.version !== skill.version)
     ) {
       throw new HostError('TOOL_TARGET_CHANGED', { skillId: parsed.skillId });
     }
@@ -1162,8 +1165,8 @@ export async function executeSkillLifecycleTool(deps: ExecuteSkillLifecycleDeps)
         approvalType: 'settings_action',
       },
     );
-    const latestSkill = store.get<StoredSkill>('skills', parsed.skillId);
-    if (!latestSkill || latestSkill.status === 'removed' || latestSkill.version !== skill.version) {
+    const latestSkill = skills.resolveSkillTarget(parsed.skillId, targetRef);
+    if (!latestSkill || (!isVirtualSkill && latestSkill.version !== skill.version)) {
       throw new HostError('TOOL_TARGET_CHANGED', { skillId: parsed.skillId });
     }
   }

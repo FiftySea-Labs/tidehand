@@ -4,7 +4,7 @@ import { detectLocalProxyOrTun } from '../remote/proxy-diagnostics';
 import { optionalText, text } from './common';
 import type { DomainSecrets } from './mcp';
 import { assertPublicUrl, guardedFetch, readBodyLimited, type DnsLookupFn } from './net-guard';
-import { getRegisteredRuntimeFetch } from './skill-registry';
+import { getRegisteredRuntimeFetch } from '../platform/runtime-fetch';
 import { defineBuiltinTool, parseToolArguments } from './tool-registry';
 
 export const WEB_SEARCH_PROVIDERS = ['auto', 'tavily', 'brave', 'exa', 'firecrawl', 'searxng'] as const;

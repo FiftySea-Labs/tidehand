@@ -13,6 +13,7 @@ import {
 } from 'node:fs';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import type { CapabilityId } from '../capabilities/registry';
+import { parseSkillFrontmatter as parseCanonicalSkillFrontmatter } from '../skills/frontmatter';
 
 export const SYSTEM_SKILL_PREFIX = 'system:';
 
@@ -74,26 +75,11 @@ export interface SystemSkillsMaterializationResult {
 }
 
 function parseSkillFrontmatter(content: string, fallbackName: string): { name: string; description?: string } {
-  const match = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(content);
-  if (!match?.[1]) return { name: fallbackName };
-  let name = fallbackName;
-  let description: string | undefined;
-  for (const rawLine of match[1].split(/\r?\n/)) {
-    const line = rawLine.trim();
-    if (!line || line.startsWith('#')) continue;
-    const colon = line.indexOf(':');
-    if (colon <= 0) continue;
-    const key = line.slice(0, colon).trim().toLowerCase();
-    const rawVal = line.slice(colon + 1).trim();
-    const unquoted =
-      (rawVal.startsWith('"') && rawVal.endsWith('"')) || (rawVal.startsWith("'") && rawVal.endsWith("'"))
-        ? rawVal.slice(1, -1).trim()
-        : rawVal;
-    if (!unquoted) continue;
-    if (key === 'name') name = unquoted;
-    else if (key === 'description') description = unquoted;
-  }
-  return { name, ...(description ? { description } : {}) };
+  const parsed = parseCanonicalSkillFrontmatter(content, { fallbackName });
+  return {
+    name: parsed.name ?? fallbackName,
+    ...(parsed.description ? { description: parsed.description } : {}),
+  };
 }
 
 function collectFilesRecursive(rootDir: string): string[] {

@@ -12,13 +12,8 @@ import { createCoreSettings } from '../core/settings';
 import { openWorkspace } from '../storage/sqlite';
 import { createDomains } from './index';
 import { compareSemverDesc, deriveRegistryDisplayName, searchMcpRegistry } from './registry';
-import {
-  buildGitHubSkillCandidateUrls,
-  fetchRemoteSkillPreview,
-  registerRuntimeFetch,
-  resolveRuntimeFetch,
-  searchSkillRegistry,
-} from './skill-registry';
+import { registerRuntimeFetch, resolveRuntimeFetch } from '../platform/runtime-fetch';
+import { buildGitHubSkillCandidateUrls, fetchRemoteSkillPreview, searchSkillRegistry } from './skill-registry';
 import { createRemoteAclStore } from '../remote/acl';
 import { createRemoteDeviceStore } from '../remote/devices';
 import { createRemotePushService, type OutboundPushDispatch } from '../remote/push';

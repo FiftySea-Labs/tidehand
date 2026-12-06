@@ -5,7 +5,7 @@ import { isIP } from 'node:net';
 import { HostError } from '../../shared/host';
 import { getRegisteredProxyResolver } from '../models/proxy-env';
 import { detectLocalProxyOrTun } from '../remote/proxy-diagnostics';
-import { getRegisteredRuntimeFetch } from './skill-registry';
+import { getRegisteredRuntimeFetch } from '../platform/runtime-fetch';
 
 export type DnsLookupFn = (hostname: string) => Promise<Array<{ address: string; family: number }>>;
 

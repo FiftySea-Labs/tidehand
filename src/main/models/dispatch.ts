@@ -32,6 +32,7 @@ import {
 } from './routes';
 import { credentialsFor, defaultSelection, readCrossProviderHandoffPolicy } from './settings';
 import { computeSwitchOffer } from './switch-offer';
+import { INLINE_SECRET_RE } from '../policy/redact';
 import { applyNoUiToolsFallback } from '../domains/rich-output-prompt';
 import { filterRedundantHostTools, isNonOwnerChannelOrigin, resolveExecutionProfile } from './execution-profile';
 import { hasNativeRuntimeWebSearch } from './web-search-native';
@@ -52,8 +53,7 @@ const MAX_DYNAMIC_HANDOFF_TOKENS = 100_000;
 const MAX_DYNAMIC_HANDOFF_CHARS = 250_000;
 const CHARS_PER_TOKEN_ESTIMATE = 4;
 const MAX_SESSION_HANDOFF_BUCKETS = 200;
-const HANDOFF_SECRET_RE =
-  /\b(?:sk-[a-zA-Z0-9_-]{16,}|gh[pousr]_[a-zA-Z0-9]{20,}|xox[baprs]-[a-zA-Z0-9-]{10,}|AIza[0-9A-Za-z_-]{20,}|Bearer\s+[a-zA-Z0-9._-]{16,})\b/g;
+const HANDOFF_SECRET_RE = INLINE_SECRET_RE;
 
 /**
  * Computes bounded history handoff character budget from the target model's

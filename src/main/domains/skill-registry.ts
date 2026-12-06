@@ -1,7 +1,9 @@
 import { HostError, type Handlers } from '../../shared/host';
+import { resolveRuntimeFetch } from '../platform/runtime-fetch';
+import { isSensitiveWorkspacePath } from '../policy/sensitive-paths';
+import { ALLOWED_SKILL_COMPANION_EXTENSIONS, parseSkillFrontmatter } from '../skills/frontmatter';
 import { optionalText, text } from './common';
 import { isUnsafeSkillArchivePath } from './skill-package';
-import { isSensitiveWorkspacePath } from './turn-changes';
 
 export type SkillRegistrySource = 'skills.sh' | 'clawhub' | 'curated';
 export type SkillSearchSourceFilter = 'all' | 'skills.sh' | 'clawhub';
@@ -36,38 +38,6 @@ export const CLAWHUB_SEARCH_URL = 'https://clawhub.ai/api/v1/search';
 export const CLAWHUB_LIST_URL = 'https://clawhub.ai/api/v1/skills';
 const MAX_SKILL_PREVIEW_BYTES = 24_000;
 const SAFE_PATH_SEGMENT = /^[A-Za-z0-9._-]+$/;
-
-let registeredRuntimeFetch: typeof fetch | null = null;
-
-/**
- * Registers the host-provided runtime `fetch` implementation (for example,
- * `electron.net.fetch` wired by the Electron main process) without importing
- * `electron` inside shared domain code bundled by the headless server.
- */
-export function registerRuntimeFetch(fetchImpl: typeof fetch | null): void {
-  registeredRuntimeFetch = fetchImpl;
-}
-
-/**
- * Synchronously returns the host-registered proxy-aware fetch implementation
- * (e.g., Electron `net.fetch`) when available, or `undefined` outside desktop.
- */
-export function getRegisteredRuntimeFetch(): typeof fetch | undefined {
-  return registeredRuntimeFetch ?? undefined;
-}
-
-/**
- * Resolves a runtime-appropriate `fetch` implementation.
- * Inside Electron main process, `src/main/index.ts` registers `electron.net.fetch`
- * so OS system proxies, VPN split-tunnels, and corporate PAC configurations work
- * seamlessly for registry lookups and GitHub `SKILL.md` downloads. Outside Electron
- * (including the headless server bundle), falls back to Node global `fetch`.
- */
-export async function resolveRuntimeFetch(override?: typeof fetch): Promise<typeof fetch> {
-  if (override) return override;
-  if (registeredRuntimeFetch) return registeredRuntimeFetch;
-  return fetch;
-}
 
 export const CURATED_FALLBACK_SKILLS: readonly RegistrySkillEntry[] = [
   {
@@ -139,24 +109,11 @@ export const CURATED_FALLBACK_SKILLS: readonly RegistrySkillEntry[] = [
 ];
 
 function extractSkillTitle(content: string, fallback: string): string {
-  return (
-    content.match(/^name:\s*["']?([^"'\r\n]{1,120})["']?/m)?.[1]?.trim() ??
-    content.match(/^#\s+([^\r\n]{1,120})/m)?.[1]?.trim() ??
-    fallback
-  );
+  return parseSkillFrontmatter(content, { fallbackName: fallback, maxNameChars: 120 }).name ?? fallback;
 }
 
 function extractSkillDescription(content: string): string {
-  const block = content.match(/^description:\s*[>|]-?\s*\r?\n((?:[ \t]+[^\r\n]+\r?\n?)+)/m)?.[1];
-  if (block) {
-    return block
-      .replace(/^[ \t]+/gm, '')
-      .replace(/\s+/g, ' ')
-      .trim()
-      .slice(0, 240);
-  }
-  const inline = content.match(/^description:\s*["']?([^"'\r\n]{1,240})["']?/m)?.[1];
-  return inline ? inline.trim().slice(0, 240) : '';
+  return parseSkillFrontmatter(content, { maxDescriptionChars: 240 }).description ?? '';
 }
 
 function normalizeSkillsShItems(payload: unknown): RegistrySkillEntry[] {
@@ -596,20 +553,7 @@ export async function fetchRemoteSkillPreview(params: {
   throw new HostError('SKILL_MANIFEST_REQUIRED');
 }
 
-const GITHUB_COMPANION_EXTENSIONS = new Set([
-  '.md',
-  '.txt',
-  '.json',
-  '.yaml',
-  '.yml',
-  '.toml',
-  '.csv',
-  '.xml',
-  '.sql',
-  '.graphql',
-  '.html',
-  '.css',
-]);
+const GITHUB_COMPANION_EXTENSIONS = ALLOWED_SKILL_COMPANION_EXTENSIONS;
 const MAX_GITHUB_COMPANION_FILES = 16;
 const MAX_GITHUB_COMPANION_FILE_BYTES = 32_768;
 const MAX_GITHUB_COMPANION_TOTAL_BYTES = 256 * 1024;
