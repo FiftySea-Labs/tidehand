@@ -92,14 +92,35 @@ export type ParsedAcpSessionOptions = {
   modelConfigId?: string;
   currentModel?: string;
   effortConfigId?: string;
+  currentEffort?: string;
   efforts: string[];
 };
 
 const EFFORT_OPTION_IDS = new Set(['thought_level', 'reasoning_effort', 'thinking_level', 'effort']);
 
 /**
+ * Checks whether an ACP server's active `(model, effort)` matches the requested model ID,
+ * accepting both exact matches and normalized effort-suffixed IDs (e.g. `model-high`
+ * reported back as `currentModel: 'model'` + `currentEffort: 'high'`).
+ */
+export function matchesAcpModelSelection(
+  actualModel: string | undefined,
+  actualEffort: string | undefined,
+  requestedModel: string,
+): boolean {
+  if (!actualModel) return true;
+  if (actualModel === requestedModel) return true;
+  if (actualEffort && `${actualModel}-${actualEffort}`.toLowerCase() === requestedModel.toLowerCase()) {
+    return true;
+  }
+  return false;
+}
+
+/**
  * Extracts advertised models and reasoning effort selectors from an ACP
  * `session/new`, `session/resume`, `session/load`, or `session/set_config_option` payload.
+ * Treats `configOptions` as authoritative when it advertises model entries, falling back
+ * to legacy `models.availableModels` only when `configOptions` yields none.
  */
 export function parseAcpSessionOptions(
   payload: Data,
@@ -114,13 +135,15 @@ export function parseAcpSessionOptions(
     (item) => item.category === 'thought_level' || (typeof item.id === 'string' && EFFORT_OPTION_IDS.has(item.id)),
   );
   const effortConfigId = str(effortOption?.id);
+  const currentEffort = str(effortOption?.currentValue);
   const sessionEfforts = flattenAcpConfigValues(effortOption?.options)
     .map((item) => str(item.value) ?? str(item.id))
     .filter((value): value is string => Boolean(value));
 
   const modelOption = configOptions.find((item) => item.category === 'model' || item.id === 'model');
   const modelConfigId = str(modelOption?.id);
-  const currentModel = str(modelOption?.currentValue);
+  const modelsNode = record(payload.models);
+  const currentModel = str(modelOption?.currentValue) ?? str(modelsNode.currentModelId);
 
   const models: ListedModel[] = [];
   const seen = new Set<string>();
@@ -145,12 +168,13 @@ export function parseAcpSessionOptions(
     addEntry(str(item.value) ?? str(item.id), str(item.name), item.efforts);
   }
 
-  // Fallback for ACP servers exposing `models.availableModels`.
-  const modelsNode = record(payload.models);
-  const availableModels = Array.isArray(modelsNode.availableModels) ? modelsNode.availableModels : [];
-  for (const raw of availableModels) {
-    const item = record(raw);
-    addEntry(str(item.modelId) ?? str(item.id) ?? str(item.value), str(item.name), item.efforts);
+  // Fallback for ACP servers exposing only legacy `models.availableModels`.
+  if (models.length === 0) {
+    const availableModels = Array.isArray(modelsNode.availableModels) ? modelsNode.availableModels : [];
+    for (const raw of availableModels) {
+      const item = record(raw);
+      addEntry(str(item.modelId) ?? str(item.id) ?? str(item.value), str(item.name), item.efforts);
+    }
   }
 
   if (models.length === 0 && currentModel) {
@@ -162,6 +186,7 @@ export function parseAcpSessionOptions(
     modelConfigId,
     currentModel,
     effortConfigId,
+    currentEffort,
     efforts: sessionEfforts,
   };
 }

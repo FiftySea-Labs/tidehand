@@ -269,7 +269,7 @@ export function modelSettings(
     const oldById = new Map(existing.map((item) => [item.modelId, item]));
     for (const item of existing) {
       if (
-        (connection.kind === 'codex' || connection.kind === 'opencode') &&
+        (connection.kind === 'codex' || connection.kind === 'opencode' || connection.kind === 'antigravity') &&
         item.source === 'catalog' &&
         !incoming.has(item.modelId)
       ) {

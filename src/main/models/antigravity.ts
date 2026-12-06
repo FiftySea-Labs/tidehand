@@ -3,7 +3,7 @@ import { homedir, tmpdir } from 'node:os';
 import { delimiter, dirname, join } from 'node:path';
 import { HostError, type Data } from '../../shared/host';
 import { redactText } from '../diagnostics/redact';
-import { AcpSessionPool, executeAcpTurn } from './acp';
+import { AcpSessionPool, executeAcpTurn, parseAcpSessionOptions } from './acp';
 import { getHarnessDescriptor } from './harness-descriptors';
 import { antigravityProfiles, ANTIGRAVITY_APP_DATA, type AntigravityProfileOptions } from './antigravity-profile';
 import { ANTIGRAVITY_WSL_ENV_VALUE, createAntigravityQuotaReader, stripAnsi } from './antigravity-quota';
@@ -125,11 +125,6 @@ const DEFAULT_ANTIGRAVITY_MODELS: ListedModel[] = [
   },
 ];
 
-function extractToolName(params: Record<string, unknown>): string | undefined {
-  const toolCall = record(params.toolCall);
-  return str(toolCall.title) ?? str(toolCall.name) ?? str(params.toolName) ?? str(params.name);
-}
-
 function withGoogleAccountChooser(rawUrl: string): string | undefined {
   let url: URL;
   try {
@@ -181,61 +176,6 @@ function classifyAntigravityError(message: string, code?: number): string {
     return 'MODEL_SESSION_REFUSED';
   }
   return 'MODEL_PROVIDER_FAILED';
-}
-
-function parseSessionModels(session: Data): { models: ListedModel[]; effortConfigId?: string } {
-  const options = Array.isArray(session.configOptions) ? session.configOptions.map(record) : [];
-  const effortOpt = options.find(
-    (item) =>
-      item.id === 'reasoning_effort' ||
-      item.id === 'thinking_level' ||
-      item.id === 'effort' ||
-      item.category === 'thought_level',
-  );
-  const sharedEfforts = Array.isArray(effortOpt?.options)
-    ? effortOpt.options
-        .map((entry) => str(record(entry).value) ?? str(record(entry).id))
-        .filter((v): v is string => !!v)
-    : [];
-  const effortConfigId = str(effortOpt?.id);
-
-  const byId = new Map<string, ListedModel>();
-  const modelOpt = options.find((item) => item.id === 'model' || item.category === 'model');
-  const rawConfigModels = Array.isArray(modelOpt?.options) ? modelOpt.options.map(record) : [];
-  for (const item of rawConfigModels) {
-    const id = str(item.value) ?? str(item.id);
-    if (!id) continue;
-    const itemEfforts = Array.isArray(item.efforts)
-      ? item.efforts.filter((value): value is string => typeof value === 'string' && value.length > 0)
-      : sharedEfforts;
-    byId.set(id, {
-      modelId: id,
-      name: str(item.name) ?? id,
-      modelKey: `antigravity/${id}`,
-      efforts: itemEfforts,
-      tools: true,
-    });
-  }
-
-  const rawAvailable = Array.isArray(record(session.models).availableModels)
-    ? (record(session.models).availableModels as unknown[]).map(record)
-    : [];
-  for (const item of rawAvailable) {
-    const id = str(item.modelId) ?? str(item.id);
-    if (!id || byId.has(id)) continue;
-    const itemEfforts = Array.isArray(item.efforts)
-      ? item.efforts.filter((value): value is string => typeof value === 'string' && value.length > 0)
-      : sharedEfforts;
-    byId.set(id, {
-      modelId: id,
-      name: str(item.name) ?? id,
-      modelKey: `antigravity/${id}`,
-      efforts: itemEfforts,
-      tools: true,
-    });
-  }
-
-  return { models: [...byId.values()], effortConfigId };
 }
 
 function buildAcpArgs(geminiDir: string, appDataDir: string): string[] {
@@ -348,7 +288,7 @@ export function createAntigravity(
           },
           25_000,
         );
-        const { models } = parseSessionModels(session);
+        const { models } = parseAcpSessionOptions(session, { modelKeyPrefix: 'antigravity', tools: true });
         const token = await profiles.readTokenFromDir(state.geminiDir, state.appDataDir);
         const meta = record(session._meta);
         const plan = str(meta.planName) ?? str(record(meta.account).plan);
@@ -739,7 +679,7 @@ export function createAntigravity(
             },
             25_000,
           );
-          const { models } = parseSessionModels(session);
+          const { models } = parseAcpSessionOptions(session, { modelKeyPrefix: 'antigravity', tools: true });
           return models.length > 0 ? models : DEFAULT_ANTIGRAVITY_MODELS;
         } catch (error) {
           if (error instanceof ProtocolError) {
