@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs';
+import { readFileSync, statSync } from 'node:fs';
 import { HostError, type Data, type PromptMessage } from '../../shared/host';
 import {
   applyAnthropicPromptCaching,
@@ -62,6 +62,12 @@ const MAX_SINGLE_INLINE_IMAGE_BYTES = 5 * 1024 * 1024;
 
 function readBoundedInlineImageBase64(path: string, name: string): { base64: string } | { omittedNotice: string } {
   try {
+    const size = statSync(path).size;
+    if (size > MAX_SINGLE_INLINE_IMAGE_BYTES) {
+      return {
+        omittedNotice: `[Image omitted: ${name} (${Math.round(size / 1024)} KB) exceeds single-image inline limit. Read local path on demand: ${JSON.stringify(path)}]`,
+      };
+    }
     const raw = readFileSync(path);
     if (raw.byteLength > MAX_SINGLE_INLINE_IMAGE_BYTES) {
       return {

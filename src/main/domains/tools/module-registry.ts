@@ -26,10 +26,23 @@ export interface ToolModuleRegistry<TContext = unknown> {
  */
 export function createToolModuleRegistry<TContext = unknown>(): ToolModuleRegistry<TContext> {
   const modules: ToolModule<TContext>[] = [];
+  const moduleIds = new Set<string>();
   const toolToModule = new Map<string, ToolModule<TContext>>();
 
   return {
     register(module) {
+      if (moduleIds.has(module.id)) {
+        throw new Error(`Duplicate ToolModule id: ${module.id}`);
+      }
+      for (const spec of module.specs) {
+        const existing = toolToModule.get(spec.name);
+        if (existing) {
+          throw new Error(
+            `Duplicate tool "${spec.name}" registered by module "${module.id}" (already owned by "${existing.id}")`,
+          );
+        }
+      }
+      moduleIds.add(module.id);
       modules.push(module);
       for (const spec of module.specs) {
         toolToModule.set(spec.name, module);

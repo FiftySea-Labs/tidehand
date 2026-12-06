@@ -309,7 +309,7 @@ export async function executeSkillUpdateOrLearning(deps: {
     throw new HostError('SKILL_NOT_FOUND', { skillId: latest.id });
   }
   if (!isManagedSkillPath(realTargetPath, dataRoot)) {
-    throw new HostError('SKILL_EXTERNAL_READ_ONLY', { skillId: latest.id });
+    throw new HostError('SKILL_EXTERNAL_READONLY', { skillId: latest.id });
   }
 
   intent();

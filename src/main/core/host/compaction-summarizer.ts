@@ -60,29 +60,9 @@ async function runCompactionCall(
  * `promptCacheKey` to hit 0.1x cache reads) and automatic cold-summary fallback.
  */
 export function createHostCompactionSummarizer(models: Models): CompactionSummarizer {
-  return async ({ botId, sessionId, selection, messages, instructions, preExpiry, warmPrefix, nativeTarget }) => {
-    if (preExpiry && nativeTarget) {
-      try {
-        const nativePrepared: PreparedRun = {
-          selection,
-          messages: [{ role: 'user', content: buildWarmCompactionInstruction(instructions) }],
-          tools: [],
-          sessionMode: 'resume_owned',
-          sessionRef: nativeTarget.sessionRef,
-          contextFingerprint: nativeTarget.contextFingerprint,
-          metadata: {
-            semanticCompaction: true,
-            warmCacheReuse: true,
-            nativeWarmCompaction: true,
-          },
-        };
-        const nativeText = await runCompactionCall(models, botId, nativePrepared, sessionId ?? nativeTarget.sessionRef);
-        if (nativeText && nativeText.length >= 24) return nativeText;
-      } catch {
-        // Fall back transparently to the warm prefix or cold compaction prompt below.
-      }
-    }
-
+  return async ({ botId, sessionId, selection, messages, instructions, preExpiry, warmPrefix }) => {
+    // Note: `native_cli` sessions intentionally avoid injecting ad-hoc user prompts into
+    // live `resume_owned` threads so a fallback never pollutes the active CLI transcript.
     if (preExpiry && warmPrefix && warmPrefix.messages.length > 0) {
       try {
         const coalescedWarm: Array<{ role: 'user' | 'assistant'; content: string }> = [];

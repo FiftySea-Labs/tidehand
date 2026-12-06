@@ -7,6 +7,7 @@ import { formatToolErrorPayload } from '../../../shared/tool-errors';
 import { withoutLogContext } from '../../diagnostics/logger';
 import { executablePath, mergePathEnv } from '../process';
 import { loadModelShim } from '../shims/loader';
+import { encodeToolWireName } from '../tool-wire-names';
 import { record, str, type RuntimeInput } from '../types';
 
 export type AcpMcpBridgeOptions = {
@@ -99,13 +100,7 @@ type DeferredToolSpec = { name: string; originalName: string; description: strin
  * never shifts when tools are added, removed, or reordered between turns.
  */
 export function stableExposedToolName(originalName: string): string {
-  const slug = originalName
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/gu, '_')
-    .replace(/^_+|_+$/gu, '')
-    .slice(0, 32);
-  const digest = createHash('sha256').update(originalName).digest('hex').slice(0, 8);
-  return slug ? `tidehand_${slug}_${digest}` : `tidehand_${digest}`;
+  return encodeToolWireName(originalName, 'acp_hashed');
 }
 
 function stableJson(value: unknown): string {

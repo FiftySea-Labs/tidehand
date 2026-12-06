@@ -488,9 +488,16 @@ export function createBotRunLifecycle(deps: BotRunLifecycleDeps) {
       const prev = coalescedHistory[coalescedHistory.length - 1];
       if (prev && prev.role === role) {
         prev.content = `${prev.content}\n\n${content}`;
-        if (imageParts?.length) {
-          const baseParts: PromptPart[] = prev.parts?.length ? [...prev.parts] : [{ type: 'text', text: prev.content }];
-          prev.parts = [...baseParts, ...imageParts];
+        if (prev.parts?.length) {
+          const updatedParts: PromptPart[] = prev.parts.map((part, idx) =>
+            idx === 0 && part.type === 'text' ? { type: 'text', text: prev.content } : part,
+          );
+          if (updatedParts[0]?.type !== 'text') {
+            updatedParts.unshift({ type: 'text', text: prev.content });
+          }
+          prev.parts = imageParts?.length ? [...updatedParts, ...imageParts] : updatedParts;
+        } else if (imageParts?.length) {
+          prev.parts = [{ type: 'text', text: prev.content }, ...imageParts];
         }
       } else {
         coalescedHistory.push({

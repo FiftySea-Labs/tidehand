@@ -1,3 +1,4 @@
+import { renderMentionDisplayText } from '@tidehand/composer-kit';
 import {
   HostError,
   type Data,
@@ -256,6 +257,7 @@ export function createBotAutoCompactor(deps: BotAutoCompactionDeps) {
         const eligible = selectEligibleCompactionMessages(uncompacted, 2);
         if (eligible.length < 2) return;
         const beforeHistoryEpoch = bot.historyEpoch;
+        const beforeSessionHistoryEpoch = session.historyEpoch ?? 0;
         const beforeCompactionId = latest?.id;
         const targetMaxSeq = eligible[eligible.length - 1]!.seq;
         const eligibleIds = eligible.map((m) => m.id);
@@ -379,11 +381,12 @@ export function createBotAutoCompactor(deps: BotAutoCompactionDeps) {
           const warmMessages: PromptMessage[] = [];
           for (const m of eligible) {
             if (m.role !== 'user' && m.role !== 'assistant') continue;
+            const textContent = renderMentionDisplayText(m.text);
             const prev = warmMessages[warmMessages.length - 1];
             if (prev && prev.role === m.role) {
-              prev.content = `${prev.content}\n\n${m.text}`;
+              prev.content = `${prev.content}\n\n${textContent}`;
             } else {
-              warmMessages.push({ role: m.role, content: m.text });
+              warmMessages.push({ role: m.role, content: textContent });
             }
           }
           if (warmMessages.length > 0) {
@@ -432,6 +435,7 @@ export function createBotAutoCompactor(deps: BotAutoCompactionDeps) {
           // Discard stale compaction if rewind, delete, or another compaction changed session history while summarizing.
           if (
             freshBot.historyEpoch !== beforeHistoryEpoch ||
+            (freshSession.historyEpoch ?? 0) !== beforeSessionHistoryEpoch ||
             latestNow?.id !== beforeCompactionId ||
             eligibleIds.some((idVal) => !liveIds.has(idVal))
           ) {

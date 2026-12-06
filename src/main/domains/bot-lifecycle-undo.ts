@@ -1,4 +1,4 @@
-import { existsSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { HostError, type Data, type Item, type Run, type Store } from '../../shared/host';
 import { nextPoint, type Timing } from '../schedules/calendar';
@@ -19,6 +19,20 @@ export type ScheduleRuleLike = Item & {
   point?: unknown;
   nextAt?: number;
 };
+
+export function readWorkspaceAgentsMd(workspacePath?: string): { exists: boolean; content?: string } {
+  if (!workspacePath) return { exists: false };
+  try {
+    const realWs = realpathSync(workspacePath);
+    const target = resolve(realWs, 'AGENTS.md');
+    if (!within(realWs, target) || !existsSync(target)) return { exists: false };
+    const realTarget = realpathSync(target);
+    if (!within(realWs, realTarget)) return { exists: false };
+    return { exists: true, content: readFileSync(realTarget, 'utf8') };
+  } catch {
+    return { exists: false };
+  }
+}
 
 export function writeWorkspaceAgentsMd(workspacePath: string, content: string | null): void {
   const realWs = realpathSync(workspacePath);

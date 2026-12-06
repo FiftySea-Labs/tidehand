@@ -44,6 +44,7 @@ import {
   buildGroupResumedTurnContextSections,
   composeGroupTurnUserMessage,
   selectGroupDeltaWindow,
+  stripInternalGroupSessionFields,
   type GroupBotCursor,
   type GroupDeliveredTurn,
 } from './group-chat-history';
@@ -1252,7 +1253,7 @@ export function createGroupChats(
             ...(s.pinned ? { pinned: true } : {}),
             ...(hasRecentError && latestRun?.error ? { lastError: latestRun.error } : {}),
           };
-          return { ...s, runtimeSummary };
+          return { ...stripInternalGroupSessionFields(s), runtimeSummary };
         })
         .sort((a, b) => {
           const pinDiff = (b.pinned ? 1 : 0) - (a.pinned ? 1 : 0);
@@ -1275,7 +1276,7 @@ export function createGroupChats(
         });
       });
       extras?.onGroupChanged?.(groupChatId, groupSessionId);
-      return updated;
+      return stripInternalGroupSessionFields(updated);
     },
 
     'groupChats.sessions.setPinned': (input) => {
@@ -1294,28 +1295,24 @@ export function createGroupChats(
         });
       });
       extras?.onGroupChanged?.(groupChatId, groupSessionId);
-      return updated;
+      return stripInternalGroupSessionFields(updated);
     },
 
     'groupChats.sessions.markRead': (input) => {
       const groupChatId = text(input.groupChatId ?? input.id, 'groupChatId', 200);
       const groupSessionId = text(input.groupSessionId ?? input.sessionId, 'groupSessionId', 200);
-      const origin = resolveOriginData(input.origin, {});
-      const callerPrincipalId = resolveOriginPrincipal(origin);
-      return store.transaction(() => {
-        const session = getGroupSession(groupChatId, groupSessionId);
-        const now = Date.now();
-        const watermark = Math.max(now, session.lastBotMessageAt ?? 0);
-        const readByPrincipal = {
-          ...(session.readByPrincipal ?? {}),
-          [callerPrincipalId]: watermark,
-        };
-        return store.put<GroupSession>(GROUP_SESSIONS_TABLE, {
-          ...session,
-          ...(callerPrincipalId === OWNER_PRINCIPAL_ID ? { lastReadAt: watermark } : {}),
-          readByPrincipal,
-        });
-      });
+      const callerPrincipalId = resolveOriginPrincipal(resolveOriginData(input.origin, {}));
+      return stripInternalGroupSessionFields(
+        store.transaction(() => {
+          const session = getGroupSession(groupChatId, groupSessionId);
+          const watermark = Math.max(Date.now(), session.lastBotMessageAt ?? 0);
+          return store.put<GroupSession>(GROUP_SESSIONS_TABLE, {
+            ...session,
+            ...(callerPrincipalId === OWNER_PRINCIPAL_ID ? { lastReadAt: watermark } : {}),
+            readByPrincipal: { ...(session.readByPrincipal ?? {}), [callerPrincipalId]: watermark },
+          });
+        }),
+      );
     },
 
     'groupChats.sessions.archive': (input) => {
@@ -1332,7 +1329,7 @@ export function createGroupChats(
         });
       });
       extras?.onGroupChanged?.(groupChatId, groupSessionId);
-      return updated;
+      return stripInternalGroupSessionFields(updated);
     },
 
     'groupChats.sessions.restore': (input) => {
@@ -1349,7 +1346,7 @@ export function createGroupChats(
         });
       });
       extras?.onGroupChanged?.(groupChatId, groupSessionId);
-      return updated;
+      return stripInternalGroupSessionFields(updated);
     },
 
     'groupChats.sessions.delete': (input) => {
@@ -1398,7 +1395,7 @@ export function createGroupChats(
             : 'private';
       const created = createSessionRecord(groupChatId, title, principalId, visibility);
       extras?.onGroupChanged?.(groupChatId, created.id);
-      return created;
+      return stripInternalGroupSessionFields(created);
     },
 
     'groupChats.messages.page': (input) => {

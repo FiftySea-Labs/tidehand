@@ -47,6 +47,7 @@ import { BOT_GROUPS_TABLE, type BotGroup, type createBotGroups } from './bot-gro
 import {
   isBotBusy,
   MAX_AGENTS_MD_BYTES,
+  readWorkspaceAgentsMd,
   restoreBotLifecycleControlAction,
   type ScheduleRuleLike,
   writeWorkspaceAgentsMd,
@@ -471,20 +472,6 @@ function validateOptionalSelection(
   return { kind: 'providerRoute', routeId: raw.routeId, modelKey: raw.modelKey, ...common };
 }
 
-function readWorkspaceAgentsMd(workspacePath?: string): { exists: boolean; content?: string } {
-  if (!workspacePath) return { exists: false };
-  try {
-    const realWs = realpathSync(workspacePath);
-    const target = resolve(realWs, 'AGENTS.md');
-    if (!within(realWs, target) || !existsSync(target)) return { exists: false };
-    const realTarget = realpathSync(target);
-    if (!within(realWs, realTarget)) return { exists: false };
-    return { exists: true, content: readFileSync(realTarget, 'utf8') };
-  } catch {
-    return { exists: false };
-  }
-}
-
 function compressAvatarBytesIfNeeded(raw: Buffer): Buffer {
   if (raw.byteLength <= MAX_AVATAR_BYTES) return raw;
   if (!process.versions.electron) return raw;
@@ -826,7 +813,14 @@ export async function executeBotLifecycleTool(deps: ExecuteBotLifecycleDeps): Pr
     // Even under `trusted` owner mode, creating a high-privilege BOT (`trusted` policy
     // or `allowShell: true`) requires explicit owner confirmation so a BOT cannot
     // silently mint a shell-enabled or trusted proxy to bypass its own capability limits.
-    if (!trustedAutoApprove || highRisk) {
+    if (
+      shouldRequireToolApproval({
+        approvalTier: CREATE_BOT_SPEC.approvalTier,
+        trustedAutoApprove,
+        destructive: highRisk,
+        ...(highRisk ? { safetyFloorCategory: 'privilege_escalation' as const } : {}),
+      })
+    ) {
       await approve(
         name,
         {
@@ -1055,8 +1049,11 @@ export async function executeBotLifecycleTool(deps: ExecuteBotLifecycleDeps): Pr
       existing.id === callerBotId && changedFields.every((field) => SELF_DIRECT_TUNING_FIELDS.has(field));
     const isTrustedSelfModelSwitch =
       existing.id === callerBotId &&
-      trustedAutoApprove === true &&
-      changedFields.every((field) => field === 'selection' || SELF_DIRECT_TUNING_FIELDS.has(field));
+      changedFields.every((field) => field === 'selection' || SELF_DIRECT_TUNING_FIELDS.has(field)) &&
+      !shouldRequireToolApproval({
+        approvalTier: UPDATE_BOT_SPEC.approvalTier,
+        trustedAutoApprove,
+      });
     const canAutoApply =
       !permissionWidened && ((isSelfDirectTuningUpdate && directApplyAllowed) || isTrustedSelfModelSwitch);
 
@@ -1530,7 +1527,7 @@ export async function executeBotLifecycleTool(deps: ExecuteBotLifecycleDeps): Pr
   if (!parsed.groupId) throw new HostError('INVALID_FIELD', { field: 'groupId', reason: 'Required for delete.' });
   const existing = store.get<BotGroup>(BOT_GROUPS_TABLE, parsed.groupId);
   if (!existing) throw new HostError('BOT_GROUP_NOT_FOUND', { groupId: parsed.groupId });
-  if (!trustedAutoApprove) {
+  if (shouldRequireToolApproval({ approvalTier: MANAGE_BOT_GROUP_SPEC.approvalTier, trustedAutoApprove })) {
     await approve(
       name,
       { action: 'delete', groupId: existing.id, name: existing.name, note: 'Members are ungrouped, never deleted.' },

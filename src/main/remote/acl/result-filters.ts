@@ -277,11 +277,16 @@ const RPC_RESULT_FILTERS: Readonly<Record<string, RpcResultFilterSpec>> = {
       if (!Array.isArray(value)) return value;
       const groupChatId = ctx.readGroupChatId(input);
       const groupMode = getGroupGrantMode(policy, groupChatId);
-      return value.filter((item) => {
-        if (!item || typeof item !== 'object') return false;
-        const sess = item as { ownerPrincipalId?: string; visibility?: 'private' | 'shared' };
-        return canAccessGroupSession(policy, groupMode, sess);
-      });
+      return value
+        .filter((item) => {
+          if (!item || typeof item !== 'object') return false;
+          const sess = item as { ownerPrincipalId?: string; visibility?: 'private' | 'shared' };
+          return canAccessGroupSession(policy, groupMode, sess);
+        })
+        .map((item) => {
+          const { botCursors: _omit, ...rest } = item as Record<string, unknown>;
+          return rest;
+        });
     },
   },
 

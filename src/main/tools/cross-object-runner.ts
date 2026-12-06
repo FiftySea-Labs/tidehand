@@ -31,8 +31,6 @@ export async function executeCrossObjectTool(params: {
       : undefined;
   const createFlowHighRisk =
     name === 'create_flow' && (createFlowDef?.permissionPolicy === 'trusted' || createFlowDef?.allowShell === true);
-  const directApplyCreateFlow =
-    name === 'create_flow' && !createFlowHighRisk && (ctx.directApplyAllowed || ctx.trustedAutoApprove);
   const crossDecision = evaluateToolApprovalPolicy({
     approvalTier: createFlowHighRisk ? 'L3_destructive' : 'L2_confirm',
     ctx,
@@ -40,6 +38,7 @@ export async function executeCrossObjectTool(params: {
     allowDirectApplyWithUndo: name === 'create_flow' && !createFlowHighRisk,
     ...(createFlowHighRisk ? { safetyFloorCategory: 'privilege_escalation' as const } : {}),
   });
+  const directApplyCreateFlow = name === 'create_flow' && !crossDecision.requiresApproval;
   if (crossDecision.requiresApproval) {
     const subject = child ? store.get(child.kind === 'bot' ? 'bots' : 'flows', child.id) : undefined;
     const subjectName = typeof subject?.name === 'string' ? subject.name : child?.id;

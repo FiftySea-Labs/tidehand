@@ -17,11 +17,11 @@ export function encodeToolWireName(canonicalName: string, dialect: WireNameDiale
   }
   const slug = canonicalName
     .toLowerCase()
-    .replace(/[^a-z0-9_]+/gu, '_')
+    .replace(/[^a-z0-9]+/gu, '_')
     .replace(/^_+|_+$/gu, '')
-    .slice(0, 40);
+    .slice(0, 32);
   const hash = createHash('sha256').update(canonicalName).digest('hex').slice(0, 8);
-  return `tidehand_${slug || 'tool'}_${hash}`;
+  return slug ? `tidehand_${slug}_${hash}` : `tidehand_${hash}`;
 }
 
 /**

@@ -3,6 +3,7 @@ import { resolveRuntimeFetch } from '../platform/runtime-fetch';
 import { isSensitiveWorkspacePath } from '../policy/sensitive-paths';
 import { ALLOWED_SKILL_COMPANION_EXTENSIONS, parseSkillFrontmatter } from '../skills/frontmatter';
 import { optionalText, text } from './common';
+import { readBodyLimited } from './net-guard';
 import { isUnsafeSkillArchivePath } from './skill-package';
 
 export type SkillRegistrySource = 'skills.sh' | 'clawhub' | 'curated';
@@ -37,7 +38,27 @@ export const SKILLS_SH_SEARCH_URL = 'https://skills.sh/api/search';
 export const CLAWHUB_SEARCH_URL = 'https://clawhub.ai/api/v1/search';
 export const CLAWHUB_LIST_URL = 'https://clawhub.ai/api/v1/skills';
 const MAX_SKILL_PREVIEW_BYTES = 24_000;
+const MAX_SKILL_METADATA_JSON_BYTES = 2 * 1024 * 1024;
 const SAFE_PATH_SEGMENT = /^[A-Za-z0-9._-]+$/;
+
+/**
+ * Reads an HTTP response body as UTF-8 text with a strict streaming byte cap so
+ * oversized upstream payloads cannot exhaust memory before size validation.
+ */
+export async function readBoundedSkillResponseText(res: Response, maxBytes: number): Promise<string> {
+  if (res.body) {
+    const { buffer, truncated } = await readBodyLimited(res.body, maxBytes);
+    if (truncated) {
+      throw new HostError('RESOURCE_TOO_LARGE', { maxBytes });
+    }
+    return buffer.toString('utf8');
+  }
+  const body = await res.text();
+  if (Buffer.byteLength(body, 'utf8') > maxBytes) {
+    throw new HostError('RESOURCE_TOO_LARGE', { maxBytes });
+  }
+  return body;
+}
 
 export const CURATED_FALLBACK_SKILLS: readonly RegistrySkillEntry[] = [
   {
@@ -363,15 +384,13 @@ async function tryFetchSkillText(url: string, fetchImpl: typeof fetch, timeoutMs
     const res = await fetchImpl(url, {
       method: 'GET',
       headers: { Accept: 'text/plain, text/markdown;q=0.9, */*;q=0.1', 'User-Agent': 'TideHand/0.1.0' },
+      redirect: 'error',
       signal: controller.signal,
     });
     if (res.status === 404) return null;
     if (!res.ok) return null;
-    const body = await res.text();
+    const body = await readBoundedSkillResponseText(res, MAX_SKILL_PREVIEW_BYTES);
     if (!body.trim()) return null;
-    if (Buffer.byteLength(body, 'utf8') > MAX_SKILL_PREVIEW_BYTES) {
-      throw new HostError('RESOURCE_TOO_LARGE', { maxBytes: MAX_SKILL_PREVIEW_BYTES });
-    }
     return body;
   } catch (err) {
     if (err instanceof HostError) throw err;
@@ -397,10 +416,12 @@ async function discoverGitHubSkillUrlViaTree(
     const res = await fetchImpl(`https://api.github.com/repos/${owner}/${repo}/git/trees/HEAD?recursive=1`, {
       method: 'GET',
       headers: { Accept: 'application/vnd.github+json', 'User-Agent': 'TideHand/0.1.0' },
+      redirect: 'error',
       signal: controller.signal,
     });
     if (!res.ok) return null;
-    const data = (await res.json()) as { tree?: Array<{ path?: string; type?: string }> };
+    const rawJson = await readBoundedSkillResponseText(res, MAX_SKILL_METADATA_JSON_BYTES);
+    const data = JSON.parse(rawJson) as { tree?: Array<{ path?: string; type?: string }> };
     const files = (data.tree ?? [])
       .filter(
         (entry) => entry.type === 'blob' && typeof entry.path === 'string' && /(?:^|\/)SKILL\.md$/i.test(entry.path),
@@ -440,10 +461,12 @@ async function fetchClawHubSkillMarkdown(
     const res = await fetchImpl(detailUrl, {
       method: 'GET',
       headers: { Accept: 'application/json', 'User-Agent': 'TideHand/0.1.0' },
+      redirect: 'error',
       signal: controller.signal,
     });
     if (res.ok) {
-      const parsed = (await res.json()) as Record<string, unknown>;
+      const rawJson = await readBoundedSkillResponseText(res, MAX_SKILL_METADATA_JSON_BYTES);
+      const parsed = JSON.parse(rawJson) as Record<string, unknown>;
       detail = parsed;
     }
   } catch {

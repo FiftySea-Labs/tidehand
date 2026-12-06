@@ -93,10 +93,19 @@ export async function resolveSafeMcpEndpointUrl(
   }
   try {
     const proxyResolver = getRegisteredProxyResolver();
+    const registeredFetch = getRegisteredRuntimeFetch();
+    const registeredKind = getRegisteredRuntimeFetchKind();
+    const hasCustomNonElectronFetch =
+      Boolean(registeredFetch && registeredKind !== 'electron-net') || globalThis.fetch !== NATIVE_FETCH;
+    const localProxyActive = detectLocalProxyOrTun();
+    const activeSystemProxy =
+      !localProxyActive && !hasCustomNonElectronFetch && proxyResolver
+        ? hasActiveProxyDirective(await proxyResolver(upstreamUrl).catch(() => undefined))
+        : false;
     const resolved = await resolvePublicUrl(upstreamUrl, {
       allowLoopback,
       requireHttps: !loopback || !allowLoopback,
-      allowProxyFakeIp: detectLocalProxyOrTun(),
+      allowProxyFakeIp: localProxyActive || hasCustomNonElectronFetch || activeSystemProxy,
       proxyResolver,
       lookupImpl: options?.lookupImpl,
     });

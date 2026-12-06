@@ -356,8 +356,16 @@ function evalOne(spec: CapabilitySpec, ctx: CapabilityEvaluationContext): Capabi
     }
 
     case 'bot_collab': {
-      if (ctx.isReadOnlyHeartbeat) {
-        return blocked('blocked_by_origin', 'Cross-BOT orchestration is disabled in read-only heartbeats.');
+      const allowedCollabTrigger =
+        ctx.trigger === 'bot_message' ||
+        ctx.trigger === 'object_call' ||
+        ctx.trigger === 'schedule' ||
+        ctx.trigger === 'schedule_trial';
+      if (ctx.isReadOnlyHeartbeat || !allowedCollabTrigger) {
+        return blocked(
+          'blocked_by_origin',
+          'Cross-BOT orchestration is only available in interactive BOT turns, object calls, and schedules.',
+        );
       }
       return ready();
     }

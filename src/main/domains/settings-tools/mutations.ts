@@ -6,6 +6,7 @@ import {
   type DesktopBehavior,
   type DesktopNotificationPreferences,
 } from '../../../shared/settings-places';
+import { shouldRequireToolApproval } from '../../tools/approval-middleware';
 import { executeMcpSettingsUpdate, executeSkillSettingsUpdate } from '../capability-settings-tools';
 import { containsSecretCredential } from '../memory-model';
 import { parseToolArguments } from '../tool-registry';
@@ -598,7 +599,7 @@ export async function executeAppSettingsUpdate(deps: ExecuteSettingsToolDeps): P
       cleanPatch[key as keyof DesktopBehavior] = val;
     }
     const before = bridge.getDesktopSettings();
-    if (!trustedAutoApprove) {
+    if (shouldRequireToolApproval({ approvalTier: 'L2_confirm', trustedAutoApprove })) {
       await approve(
         name,
         { section, patch: cleanPatch },

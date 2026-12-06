@@ -551,10 +551,25 @@ export async function guardedFetch(
     (registeredFetch && registeredKind !== 'electron-net' ? registeredFetch : undefined) ??
     (globalThis.fetch !== NATIVE_FETCH ? globalThis.fetch : undefined);
   const localProxyActive = detectLocalProxyOrTun();
-  const allowProxyFakeIp = options.allowProxyFakeIp ?? localProxyActive;
   const proxyResolver = options.proxyResolver ?? getRegisteredProxyResolver();
 
   for (let hop = 0; hop <= maxRedirects; hop++) {
+    let proxyDirective: string | undefined;
+    let proxyResolved = false;
+    const resolveHopProxy = async (targetHref: string): Promise<string | undefined> => {
+      if (proxyResolved) return proxyDirective;
+      proxyResolved = true;
+      if (!proxyResolver) return undefined;
+      proxyDirective = await proxyResolver(targetHref).catch(() => undefined);
+      return proxyDirective;
+    };
+    const activeSystemProxy =
+      options.allowProxyFakeIp === undefined && !localProxyActive && !customFetch && proxyResolver
+        ? hasActiveProxyDirective(await resolveHopProxy(currentUrl))
+        : false;
+    const allowProxyFakeIp =
+      options.allowProxyFakeIp ?? (localProxyActive || Boolean(customFetch) || activeSystemProxy);
+
     const validated = await resolvePublicUrl(currentUrl, {
       allowLoopback: options.allowLoopback,
       requireHttps: options.requireHttps,
@@ -568,9 +583,8 @@ export async function guardedFetch(
     }
     visited.add(href);
 
-    let proxyDirective: string | undefined;
-    if (!customFetch && registeredFetch && registeredKind === 'electron-net' && proxyResolver) {
-      proxyDirective = await proxyResolver(href).catch(() => undefined);
+    if (!customFetch && registeredFetch && registeredKind === 'electron-net' && proxyResolver && !proxyResolved) {
+      await resolveHopProxy(href);
     }
     const useElectronProxyFetch =
       !customFetch &&

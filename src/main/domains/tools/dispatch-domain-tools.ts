@@ -67,6 +67,7 @@ import { isWorkspaceSkillId } from '../skill-files';
 import {
   CREATE_SKILL_SPEC,
   executeSkillLifecycleTool,
+  PROPOSE_SKILL_LEARNING_SPEC,
   SKILL_LIFECYCLE_TOOL_NAMES,
   UPDATE_SKILL_SPEC,
 } from '../skill-lifecycle-tools';
@@ -387,18 +388,32 @@ export async function dispatchDomainBuiltinTool(deps: DomainToolDispatchDeps): P
       },
       recordControlAction: extras?.controlActions ? (entry) => extras.controlActions!.record(entry) : undefined,
     });
-    if (result.updatedSelf === true || name === CREATE_SKILL_SPEC.name || name === UPDATE_SKILL_SPEC.name) {
+    if (
+      result.updatedSelf === true ||
+      name === CREATE_SKILL_SPEC.name ||
+      name === UPDATE_SKILL_SPEC.name ||
+      name === PROPOSE_SKILL_LEARNING_SPEC.name
+    ) {
       const executor = execution.run.request.executor;
       const activeSkills = Array.isArray(execution.prepared.metadata?.skills)
-        ? (execution.prepared.metadata.skills as Array<{ id: string; version: number; digest: string }>).filter(
+        ? (execution.prepared.metadata.skills as Array<{ id: string; version: number; digest: string }>).flatMap(
             (item) => {
               if (isSystemSkillId(item.id) || isWorkspaceSkillId(item.id)) {
-                return !extras?.skills?.isOptedOut(executor, item.id);
+                return extras?.skills?.isOptedOut(executor, item.id) ? [] : [item];
               }
-              const row = store.get<Item & { enabled?: boolean; status?: string }>('skills', item.id);
-              return Boolean(
-                row?.enabled && row.status !== 'removed' && !extras?.skills?.isOptedOut(executor, item.id),
-              );
+              const row = store.get<
+                Item & { enabled?: boolean; status?: string; version?: number; contentDigest?: string }
+              >('skills', item.id);
+              if (!row?.enabled || row.status === 'removed' || extras?.skills?.isOptedOut(executor, item.id)) {
+                return [];
+              }
+              return [
+                {
+                  ...item,
+                  version: typeof row.version === 'number' ? row.version : item.version,
+                  digest: typeof row.contentDigest === 'string' && row.contentDigest ? row.contentDigest : item.digest,
+                },
+              ];
             },
           )
         : undefined;
