@@ -4,6 +4,7 @@ import { Action, ChoiceGroup, Modal } from '../../../ui/components';
 import { Icon } from '../../../ui/icons';
 import { SelectMenu } from '../../../ui/SelectMenu';
 import type { AclBotOption, PrincipalAclPolicyView } from '../PrincipalAclDrawer';
+import { hasSensitivePairingBotSelected } from './preview-mutations';
 import { formatCountdown, type ActiveQrModal, type PairingRoleDraft, type PendingPairingView } from './types';
 
 export function RemoteQrPairingModal(props: {
@@ -60,18 +61,7 @@ export function RemoteQrPairingModal(props: {
       >
         {(req) => {
           const draft = () => props.getPairingDraft(req().requestId);
-          const hasSensitiveBotSelected = () =>
-            draft().role !== 'owner' &&
-            draft().targetPrincipalId === '__new__' &&
-            draft().grantedBotIds.some((id) => {
-              const bot = props.availableBots.find((b) => b.id === id);
-              return Boolean(
-                bot &&
-                  (bot.workspacePath ||
-                    bot.permissionPolicy === 'trusted' ||
-                    bot.permissionPolicy === 'workspace_auto'),
-              );
-            });
+          const hasSensitiveBotSelected = () => hasSensitivePairingBotSelected(draft(), props.availableBots);
           return (
             <div class="remote-qr-confirm" data-testid={`qr-inline-confirm-${req().requestId}`}>
               <div class="remote-device-title">

@@ -22,7 +22,20 @@ test('RemoteSettings delegates preview fixtures and extracted sections to remote
   assert.match(source, /from '\.\/remote-settings\/preview-fixtures'/);
   assert.match(source, /import \{ RemoteAuditSection \} from '\.\/remote-settings\/RemoteAuditSection'/);
   assert.match(source, /import \{ RemoteClientHostsSection \} from '\.\/remote-settings\/RemoteClientHostsSection'/);
+  assert.match(
+    source,
+    /import \{ RemoteHostTransportSection \} from '\.\/remote-settings\/RemoteHostTransportSection'/,
+  );
+  assert.match(
+    source,
+    /import \{ RemotePendingPairingsSection \} from '\.\/remote-settings\/RemotePendingPairingsSection'/,
+  );
+  assert.match(
+    source,
+    /import \{ RemotePairedDevicesSection \} from '\.\/remote-settings\/RemotePairedDevicesSection'/,
+  );
   assert.match(source, /import \{ RemoteQrPairingModal \} from '\.\/remote-settings\/RemoteQrPairingModal'/);
+  assert.match(source, /import \{ createRemoteSettingsActions \} from '\.\/remote-settings\/useRemoteSettingsActions'/);
   assert.doesNotMatch(source, /const PREVIEW_BOTS\b/);
   assert.doesNotMatch(source, /function createPreviewState\(/);
 });

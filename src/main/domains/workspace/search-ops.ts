@@ -247,7 +247,7 @@ async function resolveRipgrepBinary(dataRoot?: string, signal?: AbortSignal): Pr
 }
 
 export function compileGitignoreMatcher(content: string): (relPath: string, isDir: boolean) => boolean {
-  const rules: Array<{ negated: boolean; dirOnly: boolean; regex: RegExp }> = [];
+  const rules: Array<{ negated: boolean; dirOnly: boolean; regex: RegExp; descendantRegex?: RegExp }> = [];
   for (const rawLine of content.split(/\r?\n/)) {
     const line = rawLine.trim();
     if (!line || line.startsWith('#')) continue;
@@ -265,9 +265,15 @@ export function compileGitignoreMatcher(content: string): (relPath: string, isDi
       .replace(/\*/g, '[^/]*')
       .replace(/\?/g, '[^/]')
       .replace(/__GLOBSTAR__/g, '.*');
-    const expr = anchored || hasSlash ? `^${escaped}(?:/.*)?$` : `(?:^|/)${escaped}(?:/.*)?$`;
+    const prefix = anchored || hasSlash ? `^${escaped}` : `(?:^|/)${escaped}`;
+    const expr = `${prefix}(?:/.*)?$`;
     try {
-      rules.push({ negated, dirOnly, regex: new RegExp(expr) });
+      rules.push({
+        negated,
+        dirOnly,
+        regex: new RegExp(expr),
+        ...(dirOnly ? { descendantRegex: new RegExp(`${prefix}/.+`) } : {}),
+      });
     } catch {
       // Ignore malformed gitignore patterns.
     }
@@ -277,8 +283,8 @@ export function compileGitignoreMatcher(content: string): (relPath: string, isDi
     const clean = relPath.replace(/\\/g, '/').replace(/^\/+/, '');
     let ignored = false;
     for (const rule of rules) {
-      if (rule.dirOnly && !isDir && !rule.regex.test(`${clean}/`)) continue;
-      if (rule.regex.test(clean)) {
+      const matched = rule.dirOnly && !isDir ? Boolean(rule.descendantRegex?.test(clean)) : rule.regex.test(clean);
+      if (matched) {
         ignored = !rule.negated;
       }
     }

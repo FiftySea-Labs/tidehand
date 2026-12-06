@@ -19,7 +19,7 @@ import {
   executeBrowserTabs,
   type BrowserPageToolsDeps,
 } from './driver/page-tools';
-import { executeBrowserRunScript } from './driver/script-bridge';
+import { executeBrowserRunScript, type BrowserScriptBridgeDeps } from './driver/script-bridge';
 import {
   executeBrowserConsoleNetwork,
   executeBrowserDialog,
@@ -30,7 +30,7 @@ import {
   executeBrowserUpload,
   type BrowserSecureToolsDeps,
 } from './driver/secure-tools';
-import { inspectBrowserToolSensitivity } from './driver/sensitivity';
+import { inspectBrowserToolSensitivity, type BrowserSensitivityDeps } from './driver/sensitivity';
 import {
   ACTION_TIMEOUT_MS,
   IDLE_FALLBACK_TIMEOUT_MS,
@@ -427,23 +427,29 @@ export function createPlaywrightBrowserDriver(options: {
     resolveLocator,
   };
 
+  const sensitivityDeps: BrowserSensitivityDeps = {
+    sessions,
+    taint,
+    scriptedGuard,
+    getSettings: options.getSettings,
+    effectiveAllowlist,
+    currentNavGeneration,
+    ensureSession,
+    resolvePage,
+    resolveLocator,
+  };
+
+  const scriptBridgeDeps: BrowserScriptBridgeDeps = {
+    taint,
+    getSettings: options.getSettings,
+    effectiveAllowlist,
+    resolvePage,
+    resolveLocator,
+    advanceSessionRevision,
+  };
+
   async function inspectSensitivity(toolName: string, input: Data, ctx: BrowserRunContext): Promise<BrowserInspection> {
-    return inspectBrowserToolSensitivity(
-      {
-        sessions,
-        taint,
-        scriptedGuard,
-        getSettings: options.getSettings,
-        effectiveAllowlist,
-        currentNavGeneration,
-        ensureSession,
-        resolvePage,
-        resolveLocator,
-      },
-      toolName,
-      input,
-      ctx,
-    );
+    return inspectBrowserToolSensitivity(sensitivityDeps, toolName, input, ctx);
   }
 
   async function executeTool(toolName: string, input: Data, ctx: BrowserRunContext): Promise<Data> {
@@ -509,19 +515,7 @@ export function createPlaywrightBrowserDriver(options: {
           return executeBrowserFillSecret(secureToolsDeps, sess, input, ctx);
         }
         if (toolName === 'browser_run_script') {
-          return executeBrowserRunScript(
-            {
-              taint,
-              getSettings: options.getSettings,
-              effectiveAllowlist,
-              resolvePage,
-              resolveLocator,
-              advanceSessionRevision,
-            },
-            sess,
-            input,
-            ctx,
-          );
+          return executeBrowserRunScript(scriptBridgeDeps, sess, input, ctx);
         }
         if (toolName === 'browser_export_pdf') {
           return executeBrowserExportPdf(pageToolsDeps, sess, input, ctx);

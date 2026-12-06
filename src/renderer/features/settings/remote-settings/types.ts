@@ -125,6 +125,11 @@ export interface ActiveQrModal {
   initialPendingIds: string[];
 }
 
+export interface FeedbackMessage {
+  ok: boolean;
+  text: string;
+}
+
 export interface RemoteAuditRow {
   id: string;
   ts: number;

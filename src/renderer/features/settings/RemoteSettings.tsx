@@ -29,13 +29,14 @@ import { RemoteQrPairingModal } from './remote-settings/RemoteQrPairingModal';
 import {
   chipClassForConnection,
   type ActiveQrModal,
+  type FeedbackMessage,
   type PairingRoleDraft,
   type RelayMode,
   type RemoteAuditRow,
   type RemoteDesktopState,
   type RemoteDeviceView,
 } from './remote-settings/types';
-import { createRemoteSettingsActions, type FeedbackState } from './remote-settings/useRemoteSettingsActions';
+import { createRemoteSettingsActions } from './remote-settings/useRemoteSettingsActions';
 
 export function RemoteSettings(props: { desktop?: boolean }) {
   const { t } = usePreferences();
@@ -119,10 +120,10 @@ export function RemoteSettings(props: { desktop?: boolean }) {
   const [customRelayDraft, setCustomRelayDraft] = createSignal('');
   const [customDirectDraft, setCustomDirectDraft] = createSignal('');
   const [customDirectDirty, setCustomDirectDirty] = createSignal(false);
-  const [directFeedback, setDirectFeedback] = createSignal<FeedbackState | undefined>();
-  const [probeFeedback, setProbeFeedback] = createSignal<FeedbackState | undefined>();
-  const [envProbeFeedback, setEnvProbeFeedback] = createSignal<FeedbackState | undefined>();
-  const [testPushFeedback, setTestPushFeedback] = createSignal<FeedbackState | undefined>();
+  const [directFeedback, setDirectFeedback] = createSignal<FeedbackMessage | undefined>();
+  const [probeFeedback, setProbeFeedback] = createSignal<FeedbackMessage | undefined>();
+  const [envProbeFeedback, setEnvProbeFeedback] = createSignal<FeedbackMessage | undefined>();
+  const [testPushFeedback, setTestPushFeedback] = createSignal<FeedbackMessage | undefined>();
   const [qrModal, setQrModal] = createSignal<ActiveQrModal | undefined>();
   const [copiedLink, setCopiedLink] = createSignal(false);
   const [nowTick, setNowTick] = createSignal(Date.now());
@@ -204,7 +205,7 @@ export function RemoteSettings(props: { desktop?: boolean }) {
 
   const actions = createRemoteSettingsActions({
     desktop: () => props.desktop,
-    t: (key, params) => t(key as Parameters<typeof t>[0], params as never),
+    t,
     state,
     action,
     setPreviewState,
@@ -267,7 +268,6 @@ export function RemoteSettings(props: { desktop?: boolean }) {
         {(current) => (
           <>
             <RemoteHostTransportSection
-              desktop={props.desktop}
               current={current()}
               pending={action.pending()}
               hostNameDraft={hostNameDraft()}
