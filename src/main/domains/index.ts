@@ -584,6 +584,7 @@ export function createDomains(
     startFlowWithOrigin: flows.start,
     startComputerUseIfEnabled: computer.startIfEnabled,
     async close() {
+      bots.close();
       watchers.close();
       webhooks.close();
       skills.close();

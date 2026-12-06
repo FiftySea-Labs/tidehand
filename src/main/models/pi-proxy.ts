@@ -14,7 +14,9 @@ import {
   applyAnthropicPromptCaching,
   buildAnthropicSystemBlocks,
   stripAnthropicCacheControl,
+  type AnthropicCacheTtl,
 } from './anthropic-prompt-cache';
+import { cacheCompatRouteKey, classifyCacheOptionRejection } from './cache-compat';
 import {
   classifyChatGptUpstreamError,
   createChatGptSseUnwrapper,
@@ -32,6 +34,8 @@ function mergeRunUsage(acc: RunUsage | undefined, next: RunUsage | undefined): R
   const outputTokens = addOpt(acc.outputTokens, next.outputTokens);
   const cacheReadTokens = addOpt(acc.cacheReadTokens, next.cacheReadTokens);
   const cacheWriteTokens = addOpt(acc.cacheWriteTokens, next.cacheWriteTokens);
+  const cacheWrite5mTokens = addOpt(acc.cacheWrite5mTokens, next.cacheWrite5mTokens);
+  const cacheWrite1hTokens = addOpt(acc.cacheWrite1hTokens, next.cacheWrite1hTokens);
   const reasoningTokens = addOpt(acc.reasoningTokens, next.reasoningTokens);
   const reportedCostUsd = addOpt(acc.reportedCostUsd, next.reportedCostUsd);
   const totalTokens =
@@ -45,6 +49,8 @@ function mergeRunUsage(acc: RunUsage | undefined, next: RunUsage | undefined): R
     ...(outputTokens !== undefined ? { outputTokens } : {}),
     ...(cacheReadTokens !== undefined ? { cacheReadTokens, cachedTokens: cacheReadTokens } : {}),
     ...(cacheWriteTokens !== undefined ? { cacheWriteTokens } : {}),
+    ...(cacheWrite5mTokens !== undefined && cacheWrite5mTokens > 0 ? { cacheWrite5mTokens } : {}),
+    ...(cacheWrite1hTokens !== undefined && cacheWrite1hTokens > 0 ? { cacheWrite1hTokens } : {}),
     ...(reasoningTokens !== undefined ? { reasoningTokens } : {}),
     ...(next.contextTokens !== undefined
       ? { contextTokens: next.contextTokens }
@@ -79,6 +85,8 @@ function createUsageTap(
   let anthropicInput: number | undefined;
   let anthropicCacheRead = 0;
   let anthropicCacheWrite = 0;
+  let anthropicCacheWrite5m = 0;
+  let anthropicCacheWrite1h = 0;
   let anthropicOutput: number | undefined;
 
   const flushCapturedUsage = () => {
@@ -101,6 +109,8 @@ function createUsageTap(
             anthropicInput = norm.inputTokens;
             anthropicCacheRead = norm.cacheReadTokens ?? 0;
             anthropicCacheWrite = norm.cacheWriteTokens ?? 0;
+            anthropicCacheWrite5m = norm.cacheWrite5mTokens ?? 0;
+            anthropicCacheWrite1h = norm.cacheWrite1hTokens ?? 0;
             if (norm.outputTokens !== undefined) anthropicOutput = norm.outputTokens;
           }
         } else if (parsed.type === 'message_delta') {
@@ -117,6 +127,14 @@ function createUsageTap(
             output_tokens: anthropicOutput,
             cache_read_input_tokens: anthropicCacheRead,
             cache_creation_input_tokens: anthropicCacheWrite,
+            ...(anthropicCacheWrite5m > 0 || anthropicCacheWrite1h > 0
+              ? {
+                  cache_creation: {
+                    ...(anthropicCacheWrite5m > 0 ? { ephemeral_5m_input_tokens: anthropicCacheWrite5m } : {}),
+                    ...(anthropicCacheWrite1h > 0 ? { ephemeral_1h_input_tokens: anthropicCacheWrite1h } : {}),
+                  },
+                }
+              : {}),
           });
         }
         return;
@@ -805,14 +823,27 @@ export async function piProxy(input: RuntimeInput, options: PiProxyOptions = {})
             : `[${tool.name}] ${rawDescription}`;
         return [{ type: 'function', function: { name, description, parameters: tool.inputSchema } }];
       });
+      const routeKey = cacheCompatRouteKey({
+        connectionId: input.connection.id,
+        destination,
+        protocol,
+        modelId: input.modelId,
+      });
+      const routePolicy = input.cacheCompat?.readPolicy(routeKey) ?? {
+        allowPromptCache: true,
+        allowExtendedTtl: true,
+      };
       const injectedStreamOptions =
         protocol === 'openai-chat' && content.stream === true && content.stream_options === undefined;
-      const promptCacheKey =
+      const rawPromptCacheKey =
         !input.probe && typeof input.promptCacheKey === 'string' && input.promptCacheKey.trim()
           ? input.promptCacheKey.trim().slice(0, 64)
           : undefined;
+      const promptCacheKey = isChatGptSiwc || routePolicy.allowPromptCache ? rawPromptCacheKey : undefined;
       const injectedOpenAiCacheKey =
         protocol === 'openai-chat' && Boolean(promptCacheKey) && content.prompt_cache_key === undefined;
+      const requestedAnthropicTtl: AnthropicCacheTtl =
+        input.promptCacheTtl === '1h' && routePolicy.allowExtendedTtl ? '1h' : '5m';
       const payload: Data = {
         model: content.model,
         messages: [...input.messages.map(encodeOpenAiMessage), ...continuation],
@@ -870,19 +901,23 @@ export async function piProxy(input: RuntimeInput, options: PiProxyOptions = {})
                 : {}),
             };
       let nativePayload: Data;
+      let anthropicBasePayload: Data | undefined;
       let injectedAnthropicCacheControl = false;
+      let usedAnthropic1hTtl = false;
       if (protocol === 'anthropic-messages') {
-        const anthropicBase: Data = {
+        anthropicBasePayload = {
           ...nativePayloadFallbackBase,
           system: anthropicSystem?.blocks ?? (systemText || undefined),
           ...(nativeSearchTool ? { tools: [nativeSearchTool] } : {}),
         };
-        const cached = applyAnthropicPromptCaching(anthropicBase, {
-          enabled: !input.probe,
+        const cached = applyAnthropicPromptCaching(anthropicBasePayload, {
+          enabled: !input.probe && routePolicy.allowPromptCache,
           cacheableSystemBlockIndex: anthropicSystem?.cacheableBlockIndex,
+          ttl: requestedAnthropicTtl,
         });
         nativePayload = cached.payload;
         injectedAnthropicCacheControl = cached.breakpointsApplied > 0;
+        usedAnthropic1hTtl = injectedAnthropicCacheControl && requestedAnthropicTtl === '1h';
       } else {
         const responsesBase: Data = {
           ...nativePayloadFallbackBase,
@@ -928,6 +963,9 @@ export async function piProxy(input: RuntimeInput, options: PiProxyOptions = {})
         extraHeaders = normalized.extraHeaders;
       } else {
         outboundBody = JSON.stringify(protocol === 'openai-chat' ? payload : nativePayload);
+        if (usedAnthropic1hTtl) {
+          extraHeaders = { 'anthropic-beta': 'extended-cache-ttl-2025-04-11' };
+        }
       }
 
       let upstream = await endpoint(destination, path, activeCredentials, {
@@ -956,32 +994,89 @@ export async function piProxy(input: RuntimeInput, options: PiProxyOptions = {})
           }
         }
       }
-      // Fallback cleanly if an OpenAI-compatible local/legacy server rejects stream_options/prompt_cache_key,
-      // or if an upstream Responses/Messages endpoint rejects native web_search or prompt-caching hints.
+      // Stepped HTTP 400 fallback with route-level negative cache learning (explicit 7d / opaque 1d):
+      // never drop native web_search or stream_options before isolating rejected prompt-cache options.
+      const safeCancelBody = (res: Response): void => {
+        if (res.body && !res.body.locked) {
+          void res.body.cancel().catch(() => {});
+        }
+      };
+      const readBounded400Text = async (res: Response): Promise<string> => {
+        if (res.bodyUsed) return '';
+        try {
+          return (await res.text()).slice(0, 16_384);
+        } catch {
+          return '';
+        }
+      };
       if (protocol === 'openai-chat' && (injectedStreamOptions || injectedOpenAiCacheKey) && upstream.status === 400) {
-        void upstream.body?.cancel();
-        const { stream_options: _ignoredStream, prompt_cache_key: _ignoredKey, ...fallbackPayload } = payload;
-        upstream = await endpoint(destination, path, activeCredentials, {
-          body: JSON.stringify(fallbackPayload),
-          signal: upstreamSignal,
-          protocol,
-        });
+        const err400Text = await readBounded400Text(upstream);
+        const rejection = injectedOpenAiCacheKey ? classifyCacheOptionRejection(400, err400Text) : undefined;
+        let retriedWithoutCacheKey = false;
+        if (injectedOpenAiCacheKey && rejection) {
+          retriedWithoutCacheKey = true;
+          const { prompt_cache_key: _ignoredKey, ...withoutCacheKey } = payload;
+          upstream = await endpoint(destination, path, activeCredentials, {
+            body: JSON.stringify(withoutCacheKey),
+            signal: upstreamSignal,
+            protocol,
+          });
+          if (upstream.ok) {
+            input.cacheCompat?.recordRejection(routeKey, 'prompt_cache', rejection.evidence);
+          }
+        }
+        if (upstream.status === 400 && (injectedStreamOptions || (injectedOpenAiCacheKey && !retriedWithoutCacheKey))) {
+          safeCancelBody(upstream);
+          const { stream_options: _ignoredStream, prompt_cache_key: _ignoredKey, ...fallbackPayload } = payload;
+          upstream = await endpoint(destination, path, activeCredentials, {
+            body: JSON.stringify(fallbackPayload),
+            signal: upstreamSignal,
+            protocol,
+          });
+        }
       } else if (
         protocol === 'anthropic-messages' &&
         (injectedAnthropicCacheControl || nativeSearchTool) &&
         upstream.status === 400
       ) {
-        if (injectedAnthropicCacheControl) {
-          void upstream.body?.cancel();
+        let err400Text = await readBounded400Text(upstream);
+        let rejection = injectedAnthropicCacheControl ? classifyCacheOptionRejection(400, err400Text) : undefined;
+        // Tier 1: Step down 1h extended TTL to default 5m ephemeral caching.
+        if (usedAnthropic1hTtl && anthropicBasePayload && rejection) {
+          const cached5m = applyAnthropicPromptCaching(anthropicBasePayload, {
+            enabled: true,
+            cacheableSystemBlockIndex: anthropicSystem?.cacheableBlockIndex,
+            ttl: '5m',
+          });
+          upstream = await endpoint(destination, path, activeCredentials, {
+            body: JSON.stringify(cached5m.payload),
+            signal: upstreamSignal,
+            protocol,
+          });
+          if (upstream.ok) {
+            input.cacheCompat?.recordRejection(routeKey, 'extended_ttl', rejection.evidence);
+          } else if (upstream.status === 400) {
+            err400Text = await readBounded400Text(upstream);
+            rejection = classifyCacheOptionRejection(400, err400Text);
+          }
+        }
+        // Tier 2: Strip cache_control completely while keeping nativeSearchTool intact.
+        if (upstream.status === 400 && injectedAnthropicCacheControl && rejection) {
           const withoutCache = stripAnthropicCacheControl(nativePayload);
           upstream = await endpoint(destination, path, activeCredentials, {
             body: JSON.stringify(withoutCache),
             signal: upstreamSignal,
             protocol,
           });
+          if (upstream.ok) {
+            input.cacheCompat?.recordRejection(routeKey, 'prompt_cache', rejection.evidence);
+          } else if (upstream.status === 400) {
+            safeCancelBody(upstream);
+          }
         }
+        // Tier 3: Final fallback to plain systemText without nativeSearchTool.
         if (upstream.status === 400 && (nativeSearchTool || Array.isArray(nativePayload.system))) {
-          void upstream.body?.cancel();
+          safeCancelBody(upstream);
           upstream = await endpoint(destination, path, activeCredentials, {
             body: JSON.stringify(nativePayloadFallbackBase),
             signal: upstreamSignal,
@@ -994,12 +1089,27 @@ export async function piProxy(input: RuntimeInput, options: PiProxyOptions = {})
         (nativeSearchTool || injectedResponsesCacheKey) &&
         upstream.status === 400
       ) {
-        void upstream.body?.cancel();
-        upstream = await endpoint(destination, path, activeCredentials, {
-          body: JSON.stringify(nativePayloadFallbackBase),
-          signal: upstreamSignal,
-          protocol,
-        });
+        const err400Text = await readBounded400Text(upstream);
+        const rejection = injectedResponsesCacheKey ? classifyCacheOptionRejection(400, err400Text) : undefined;
+        if (injectedResponsesCacheKey && rejection) {
+          const { prompt_cache_key: _ignoredKey, ...withoutCacheKey } = nativePayload;
+          upstream = await endpoint(destination, path, activeCredentials, {
+            body: JSON.stringify(withoutCacheKey),
+            signal: upstreamSignal,
+            protocol,
+          });
+          if (upstream.ok) {
+            input.cacheCompat?.recordRejection(routeKey, 'prompt_cache', rejection.evidence);
+          }
+        }
+        if (upstream.status === 400 && nativeSearchTool) {
+          safeCancelBody(upstream);
+          upstream = await endpoint(destination, path, activeCredentials, {
+            body: JSON.stringify(nativePayloadFallbackBase),
+            signal: upstreamSignal,
+            protocol,
+          });
+        }
       }
       if (!upstream.ok || !upstream.body) {
         let siwcErrorCode: string | undefined;
@@ -1007,7 +1117,7 @@ export async function piProxy(input: RuntimeInput, options: PiProxyOptions = {})
           const errBody = await upstream.text().catch(() => '');
           siwcErrorCode = classifyChatGptUpstreamError(upstream.status, errBody);
         } else {
-          void upstream.body?.cancel();
+          safeCancelBody(upstream);
         }
         providerError =
           siwcErrorCode ??

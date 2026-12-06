@@ -22,6 +22,7 @@ import {
   readConnectionEnvVars,
   removeConnectionEnvVars,
 } from './env-vars';
+import { readPromptCachePreferences, savePromptCachePreferences } from './cache-compat';
 import type { ChatGptSiwcService } from './chatgpt-siwc';
 import type { LocalScanContext } from './local-import';
 import { discoverLocalModelServers, type LocalModelServerProbe } from './local-servers';
@@ -224,8 +225,7 @@ export function modelSettings(
   }
   function modelOf(connection: Connection, id: unknown): Model {
     const model = store.get<Model>(TABLE.model, key(connection.id, modelId(id)));
-    if (!model || !model.available || model.identityEpoch !== connection.identityEpoch)
-      throw new HostError('MODEL_NOT_FOUND');
+    if (!model?.available || model.identityEpoch !== connection.identityEpoch) throw new HostError('MODEL_NOT_FOUND');
     return model;
   }
   function writeProbe(connection: Connection, changes: Partial<Connection>): void {
@@ -1238,6 +1238,21 @@ export function modelSettings(
       const policy = raw as CrossProviderHandoffPolicy;
       store.put(TABLE.settings, { id: 'handoff-policy', policy, updatedAt: Date.now() });
       return { policy };
+    },
+    'models.getPromptCacheSettings': () => readPromptCachePreferences(store),
+    'models.savePromptCacheSettings': (input) => {
+      const ttl = input.ttl;
+      if (ttl !== undefined && ttl !== '5m' && ttl !== '1h') {
+        throw new HostError('INVALID_MODEL_INPUT', { field: 'ttl' });
+      }
+      const expiryCompactionEnabled = input.expiryCompactionEnabled;
+      if (expiryCompactionEnabled !== undefined && typeof expiryCompactionEnabled !== 'boolean') {
+        throw new HostError('INVALID_MODEL_INPUT', { field: 'expiryCompactionEnabled' });
+      }
+      return savePromptCachePreferences(store, {
+        ...(ttl ? { ttl } : {}),
+        ...(expiryCompactionEnabled !== undefined ? { expiryCompactionEnabled } : {}),
+      });
     },
     'models.toggleFavorite': (input) => toggleFavoriteSelection(store, input),
     'models.recordRecent': (input) => recordRecentSelection(store, input),

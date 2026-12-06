@@ -15,6 +15,7 @@ import {
 import { routeStrategy } from '../../shared/model-routing';
 import { isUnattendedFailClosedRun } from '../domains/trusted-policy';
 import { refreshRoutingQuota } from './account-quota';
+import { createCacheCompatPort, readPromptCachePreferences } from './cache-compat';
 import type { ChatGptSiwcService } from './chatgpt-siwc';
 import type { OAuthService } from './oauth';
 import { clearCandidateFailure, recordCandidateFailure, reserveRoutePick, reserve } from './strategy';
@@ -563,6 +564,8 @@ export async function dispatch(
     const messages = deduped.messages;
     const runtimeSystemSegments = deduped.systemSegments;
     const promptCacheKey = resolvePromptCacheKey(run, prepared, sessionId);
+    const promptCachePrefs = readPromptCachePreferences(store);
+    const cacheCompat = createCacheCompatPort(store);
     // Resolve reasoning effort in strict priority:
     // task selection -> candidate override -> route effort -> persisted session effort (cold resume cache stability) -> model default.
     const persistedEffort = wantOwned ? preferred?.effort : undefined;
@@ -674,6 +677,8 @@ export async function dispatch(
         tools,
         handle: wantOwned ? preferred.handle : undefined,
         ...(promptCacheKey ? { promptCacheKey } : {}),
+        promptCacheTtl: promptCachePrefs.ttl,
+        cacheCompat,
         sessionMode: wantOwned ? 'resume_owned' : isOwned ? 'new_owned' : 'new_ephemeral',
         signal: effectiveSignal,
         sent() {

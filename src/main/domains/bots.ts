@@ -91,6 +91,7 @@ import { BOT_SCHEDULE_RICH_OUTPUT_PROMPT } from './rich-output-prompt';
 import { formatWorkspaceRosterPrompt } from './object-calls';
 import type { ProactiveFeedbackUiBlock } from '@tidehand/remote-protocol';
 import { consumeRunDeliverableAttachments } from './attach-file-tool';
+import { CacheExpiryCompactionScheduler } from './cache-expiry-compaction';
 import { recordGuardBaseline } from './flow-guard';
 import { localDateString } from './memory-model';
 import {
@@ -382,6 +383,44 @@ export function createBots(
 ) {
   const autoCompactFailures = new Map<string, number>();
   const inFlightCompactions = new Map<string, Promise<void>>();
+
+  const cacheExpiryCompaction = new CacheExpiryCompactionScheduler({
+    enabled: () => {
+      const pref = store.get<Item & { expiryCompactionEnabled?: unknown }>('model_settings', 'prompt-cache');
+      return pref?.expiryCompactionEnabled !== false;
+    },
+    isSessionBusy: (sessionId) =>
+      inFlightCompactions.has(sessionId) ||
+      store
+        .list<Run>('runs')
+        .some(
+          (r) =>
+            r.request.executor.kind === 'bot' && r.request.target.sessionId === sessionId && !terminal.has(r.status),
+        ),
+    getSessionBudget: (botId, sessionId) => {
+      const bot = store.get<Bot>('bots', botId);
+      const session = store.get<Session>('bot_sessions', sessionId);
+      if (!bot || bot.archived || !session || session.botId !== botId || session.archived) return undefined;
+      const messages = sessionMessages(bot.id, session.id);
+      const remembered = memory(bot.id);
+      const reported = latestSessionReportedTokens(bot.id, session.id);
+      const breakdown = inspectSessionContext(store, {
+        botId: bot.id,
+        sessionId: session.id,
+        botName: bot.name,
+        botRole: bot.role,
+        workspacePath: bot.workspacePath,
+        selection: bot.selection,
+        memories: remembered.essentialItems ?? remembered.items,
+        messages,
+        lastReportedContextTokens: reported,
+      });
+      return { usedTokens: breakdown.usedTokens, windowTokens: breakdown.windowTokens };
+    },
+    onCompact: (botId, sessionId) => {
+      void runAutoCompactAsync(botId, sessionId, { preExpiry: true });
+    },
+  });
   const SCHEDULE_DIGESTS_TABLE = 'schedule_digests';
   const SCHEDULE_DIGEST_MAX_ENTRY_CHARS = 1_500;
   const SCHEDULE_DIGEST_MAX_UNREAD_BYTES = 6_144;
@@ -2006,6 +2045,7 @@ export function createBots(
   async function prepare(run: Run): Promise<PreparedRun> {
     let bot = active(run.request.executor.id);
     const session = getSession(bot.id, text(run.request.target.sessionId, 'sessionId', 200), true);
+    cacheExpiryCompaction.beginTurn(session.id);
     const pendingCompact = inFlightCompactions.get(session.id);
     if (pendingCompact) {
       await pendingCompact.catch(() => {});
@@ -2497,6 +2537,7 @@ export function createBots(
       incomingInputTokens?: number;
       excludeFromSeq?: number;
       selectionOverride?: ModelSelection;
+      preExpiry?: boolean;
     },
   ): Promise<void> {
     const existing = inFlightCompactions.get(sessionId);
@@ -2537,7 +2578,7 @@ export function createBots(
         const threshold = bot.autoCompactThreshold ?? 0.8;
         if (breakdown.windowTokens <= 0) return;
         const projectedTokens = breakdown.usedTokens + Math.max(0, options?.incomingInputTokens ?? 0);
-        if (projectedTokens / breakdown.windowTokens < threshold) return;
+        if (!options?.preExpiry && projectedTokens / breakdown.windowTokens < threshold) return;
         if (breakdown.messageCount < 6) return;
 
         const latest = latestCompaction(store, bot.id, session.id);
@@ -2781,7 +2822,10 @@ export function createBots(
         }
         const bot = store.get<Bot>('bots', session.botId);
         if (bot && !bot.archived) {
+          const observedUsage = run.usage ?? (run.result?.usage as Data | undefined);
+          cacheExpiryCompaction.observeUsage(freshSession.id, observedUsage);
           maybeAutoCompact(bot, freshSession, run);
+          cacheExpiryCompaction.sessionIdle(bot.id, freshSession.id);
           extras?.onTurnSettled?.(bot.id, freshSession.id);
         }
       }
@@ -3012,6 +3056,10 @@ export function createBots(
     });
   }
 
+  function close() {
+    cacheExpiryCompaction.dispose();
+  }
+
   return {
     handlers,
     get,
@@ -3030,6 +3078,7 @@ export function createBots(
     appendDelegationResult,
     appendHandoffMessage,
     listUnreadScheduleDigests,
+    close,
   };
 }
 

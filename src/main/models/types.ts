@@ -11,6 +11,8 @@ import type {
   ToolDefinition,
   UiBlock,
 } from '../../shared/host';
+import type { AnthropicCacheTtl } from './anthropic-prompt-cache';
+import type { CacheCompatPort } from './cache-compat';
 import type { ToolExecutionProfile } from './execution-profile';
 
 export type Kind = 'codex' | 'pi' | 'opencode' | 'claude' | 'antigravity' | 'acp-plugin';
@@ -167,6 +169,8 @@ export type RuntimeInput = {
   tools: ToolDefinition[];
   sessionMode: Execution['prepared']['sessionMode'];
   promptCacheKey?: string;
+  promptCacheTtl?: AnthropicCacheTtl;
+  cacheCompat?: CacheCompatPort;
   handle?: string;
   signal: AbortSignal;
   sent(): void;
