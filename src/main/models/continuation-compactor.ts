@@ -1,0 +1,175 @@
+import type { Data } from '../../shared/host';
+
+const DEFAULT_CONTEXT_WINDOW = 128_000;
+const MAX_TRIGGER_CHARS = 160_000;
+const MIN_TRIGGER_CHARS = 24_000;
+const CONTEXT_WINDOW_TOOL_SHARE = 0.35;
+const CHARS_PER_TOKEN = 4;
+const TARGET_RATIO = 0.45;
+const KEEP_RECENT_TOOL_STEPS = 4;
+const HEAD_PRESERVE_CHARS = 400;
+const TAIL_PRESERVE_CHARS = 400;
+
+export interface ContinuationCompactionPolicy {
+  contextWindow?: number;
+  triggerChars?: number;
+  targetChars?: number;
+  keepRecentTools?: number;
+}
+
+function resolvePolicy(policy?: ContinuationCompactionPolicy) {
+  const windowTokens =
+    typeof policy?.contextWindow === 'number' && Number.isFinite(policy.contextWindow) && policy.contextWindow > 0
+      ? policy.contextWindow
+      : DEFAULT_CONTEXT_WINDOW;
+  const computedTrigger = Math.min(
+    MAX_TRIGGER_CHARS,
+    Math.max(MIN_TRIGGER_CHARS, Math.floor(windowTokens * CONTEXT_WINDOW_TOOL_SHARE * CHARS_PER_TOKEN)),
+  );
+  const triggerChars = policy?.triggerChars ?? computedTrigger;
+  const targetChars = policy?.targetChars ?? Math.floor(triggerChars * TARGET_RATIO);
+  const keepRecentTools = policy?.keepRecentTools ?? KEEP_RECENT_TOOL_STEPS;
+  return { triggerChars, targetChars, keepRecentTools };
+}
+
+function readToolText(raw: unknown): string {
+  if (typeof raw === 'string') return raw;
+  if (Array.isArray(raw)) {
+    return raw
+      .map((part) =>
+        part && typeof part === 'object' && typeof (part as Data).text === 'string' ? (part as Data).text : '',
+      )
+      .join('\n');
+  }
+  if (raw === null || raw === undefined) return '';
+  try {
+    return JSON.stringify(raw);
+  } catch {
+    return String(raw);
+  }
+}
+
+function buildDeterministicToolStub(toolName: string, rawText: string): string {
+  const trimmed = rawText.trim();
+  // Preserve spill pointer cleanly when the result already overflowed into tool-result-cache.
+  if (trimmed.startsWith('{') && trimmed.includes('"overflowTruncated"') && trimmed.includes('"resultId"')) {
+    try {
+      const parsed = JSON.parse(trimmed) as Data;
+      if (parsed.overflowTruncated === true && typeof parsed.resultId === 'string') {
+        return JSON.stringify({
+          toolName: typeof parsed.toolName === 'string' ? parsed.toolName : toolName,
+          compactedInContinuation: true,
+          resultId: parsed.resultId,
+          totalChars: typeof parsed.totalChars === 'number' ? parsed.totalChars : rawText.length,
+          hint: `Earlier tool output compacted; call read_tool_result({ resultId: "${parsed.resultId}" }) if needed.`,
+        });
+      }
+    } catch {
+      // Fall through to generic head/tail deterministic stub.
+    }
+  }
+
+  const byteLen = Buffer.byteLength(rawText, 'utf8');
+  if (rawText.length <= HEAD_PRESERVE_CHARS + TAIL_PRESERVE_CHARS + 160) {
+    return rawText;
+  }
+  const head = rawText.slice(0, HEAD_PRESERVE_CHARS);
+  const tail = rawText.slice(-TAIL_PRESERVE_CHARS);
+  return `[Earlier tool output "${toolName}" compacted in continuation (${byteLen} bytes) to preserve context budget]\n${head}\n...[omitted ${rawText.length - HEAD_PRESERVE_CHARS - TAIL_PRESERVE_CHARS} chars]...\n${tail}`;
+}
+
+/**
+ * Stateful per-proxy hysteresis micro-compactor for multi-step tool continuations.
+ *
+ * Once an older tool call result is compacted into a deterministic stub, its `callId -> stub`
+ * mapping is locked for the remainder of the turn so upstream KV cache prefixes never churn
+ * on subsequent tool steps.
+ */
+export class ContinuationCompactor {
+  readonly #lockedStubs = new Map<string, string>();
+  readonly #policy: { triggerChars: number; targetChars: number; keepRecentTools: number };
+
+  constructor(policy?: ContinuationCompactionPolicy) {
+    this.#policy = resolvePolicy(policy);
+  }
+
+  compactChatContinuation(
+    continuation: readonly Data[],
+    toolNameByCallId: ReadonlyMap<string, string>,
+  ): { items: Data[]; compactedCount: number } {
+    type Entry = { idx: number; callId: string; text: string };
+    const toolEntries: Entry[] = [];
+    const cloned = continuation.map((msg) => ({ ...msg }));
+
+    for (let i = 0; i < cloned.length; i += 1) {
+      const msg = cloned[i]!;
+      if (msg.role !== 'tool' || typeof msg.tool_call_id !== 'string') continue;
+      const callId = msg.tool_call_id;
+      const locked = this.#lockedStubs.get(callId);
+      if (locked !== undefined) {
+        msg.content = locked;
+      }
+      toolEntries.push({ idx: i, callId, text: readToolText(msg.content) });
+    }
+
+    let totalChars = toolEntries.reduce((sum, entry) => sum + entry.text.length, 0);
+    if (totalChars <= this.#policy.triggerChars) {
+      return { items: cloned, compactedCount: this.#lockedStubs.size };
+    }
+
+    const evictableCount = Math.max(0, toolEntries.length - this.#policy.keepRecentTools);
+    for (let i = 0; i < evictableCount && totalChars > this.#policy.targetChars; i += 1) {
+      const entry = toolEntries[i]!;
+      if (this.#lockedStubs.has(entry.callId)) continue;
+      const toolName = toolNameByCallId.get(entry.callId) ?? 'tool';
+      const stub = buildDeterministicToolStub(toolName, entry.text);
+      if (stub.length < entry.text.length) {
+        this.#lockedStubs.set(entry.callId, stub);
+        cloned[entry.idx]!.content = stub;
+        totalChars -= entry.text.length - stub.length;
+      }
+    }
+
+    return { items: cloned, compactedCount: this.#lockedStubs.size };
+  }
+
+  compactResponsesContinuation(
+    continuation: readonly Data[],
+    toolNameByCallId: ReadonlyMap<string, string>,
+  ): { items: Data[]; compactedCount: number } {
+    type Entry = { idx: number; callId: string; text: string };
+    const toolEntries: Entry[] = [];
+    const cloned = continuation.map((item) => ({ ...item }));
+
+    for (let i = 0; i < cloned.length; i += 1) {
+      const item = cloned[i]!;
+      if (item.type !== 'function_call_output' || typeof item.call_id !== 'string') continue;
+      const callId = item.call_id;
+      const locked = this.#lockedStubs.get(callId);
+      if (locked !== undefined) {
+        item.output = locked;
+      }
+      toolEntries.push({ idx: i, callId, text: readToolText(item.output) });
+    }
+
+    let totalChars = toolEntries.reduce((sum, entry) => sum + entry.text.length, 0);
+    if (totalChars <= this.#policy.triggerChars) {
+      return { items: cloned, compactedCount: this.#lockedStubs.size };
+    }
+
+    const evictableCount = Math.max(0, toolEntries.length - this.#policy.keepRecentTools);
+    for (let i = 0; i < evictableCount && totalChars > this.#policy.targetChars; i += 1) {
+      const entry = toolEntries[i]!;
+      if (this.#lockedStubs.has(entry.callId)) continue;
+      const toolName = toolNameByCallId.get(entry.callId) ?? 'tool';
+      const stub = buildDeterministicToolStub(toolName, entry.text);
+      if (stub.length < entry.text.length) {
+        this.#lockedStubs.set(entry.callId, stub);
+        cloned[entry.idx]!.output = stub;
+        totalChars -= entry.text.length - stub.length;
+      }
+    }
+
+    return { items: cloned, compactedCount: this.#lockedStubs.size };
+  }
+}

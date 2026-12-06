@@ -355,6 +355,8 @@ export type RunUsage = {
   outputTokens?: number;
   cacheReadTokens?: number;
   cacheWriteTokens?: number;
+  cacheWrite5mTokens?: number;
+  cacheWrite1hTokens?: number;
   reasoningTokens?: number;
   cachedTokens?: number;
   totalTokens?: number;

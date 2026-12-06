@@ -1,0 +1,275 @@
+import { renderMentionDisplayText } from '@tidehand/composer-kit';
+import type { Data } from '../../shared/host';
+import { estimateTokens } from '../context/tokens';
+import { prependTurnContext, renderTurnContextBlock, type TurnContextSection } from '../context/turn-context';
+import { isOwnerPolicy, type PrincipalAclPolicy } from '../remote/acl';
+import { formatGroupTranscriptJsonlRow } from './group-mentions';
+import type { GroupBotCursor, GroupDeliveredTurn, GroupMessage } from './group-chats';
+
+const MAX_DELIVERED_TURNS_HISTORY = 60;
+
+/**
+ * Selects the bounded incremental delta messages for a BOT's current group turn while
+ * honoring sibling answer hiding (DEC-03), non-owner ACL visibility, and the append-only
+ * `deliveredTurns` ledger so already-delivered messages are never replayed twice.
+ */
+export function selectGroupDeltaWindow(params: {
+  allMessages: readonly GroupMessage[];
+  cursor: GroupBotCursor;
+  botId: string;
+  groupRoundId?: string;
+  callerPolicy?: PrincipalAclPolicy;
+  visibleBotIds: ReadonlySet<string>;
+  maxMessages: number;
+  maxChars: number;
+}): { windowed: GroupMessage[]; nextCursorSeq: number } {
+  const { allMessages, cursor, botId, groupRoundId, callerPolicy, visibleBotIds, maxMessages, maxChars } = params;
+  const alreadyDeliveredSeqs = new Set<number>();
+  for (const priorTurn of cursor.deliveredTurns ?? []) {
+    for (const seq of priorTurn.messageSeqs) alreadyDeliveredSeqs.add(seq);
+    if (typeof priorTurn.replySeq === 'number') alreadyDeliveredSeqs.add(priorTurn.replySeq);
+  }
+  let firstHiddenSiblingSeq: number | undefined;
+  const deltaMessages: GroupMessage[] = [];
+  for (const msg of allMessages) {
+    if (msg.hiddenNoReply) continue;
+    if (msg.seq <= cursor.lastDeliveredSeq || alreadyDeliveredSeqs.has(msg.seq)) continue;
+    if (groupRoundId && msg.roundId === groupRoundId && msg.sender.kind === 'bot' && msg.sender.botId !== botId) {
+      if (firstHiddenSiblingSeq === undefined || msg.seq < firstHiddenSiblingSeq) {
+        firstHiddenSiblingSeq = msg.seq;
+      }
+      continue;
+    }
+    if (callerPolicy && !isOwnerPolicy(callerPolicy) && msg.sender.kind === 'bot' && msg.sender.botId) {
+      if (!visibleBotIds.has(msg.sender.botId)) continue;
+    }
+    if (cursor.lastDeliveredSeq > 0 && msg.sender.kind === 'bot' && msg.sender.botId === botId) {
+      continue;
+    }
+    deltaMessages.push(msg);
+  }
+
+  const windowed: GroupMessage[] = [];
+  let usedChars = 0;
+  for (let i = deltaMessages.length - 1; i >= 0; i -= 1) {
+    const row = deltaMessages[i]!;
+    const serialized = formatGroupTranscriptJsonlRow(row);
+    if (windowed.length >= maxMessages || (windowed.length > 0 && usedChars + serialized.length > maxChars)) {
+      break;
+    }
+    windowed.push(row);
+    usedChars += serialized.length;
+  }
+  windowed.reverse();
+
+  let nextCursorSeq = cursor.lastDeliveredSeq;
+  for (const msg of windowed) {
+    if (firstHiddenSiblingSeq !== undefined && msg.seq >= firstHiddenSiblingSeq) break;
+    if (msg.seq > nextCursorSeq) nextCursorSeq = msg.seq;
+  }
+
+  return { windowed, nextCursorSeq };
+}
+
+/**
+ * Builds deterministic turn-framed historical replay (`messages[1..-2]`) for stateless direct-API
+ * runtimes (`pi`) and cold/rotated handoffs while preserving `messages[last]` as the exact
+ * incremental delta consumed by stateful CLI harnesses.
+ *
+ * Replaying from the append-only `cursor.deliveredTurns` ledger guarantees that parallel sibling
+ * replies or interleaved messages never drop this BOT's own prior reply or retroactively mutate
+ * earlier transcript turns (preserving KV cache prefix byte stability across rounds).
+ */
+export function buildGroupHistoryTurns(params: {
+  allMessages: readonly GroupMessage[];
+  cursor: GroupBotCursor;
+  botId: string;
+  groupRoundId?: string;
+  callerPolicy?: PrincipalAclPolicy;
+  visibleBotIds: ReadonlySet<string>;
+  renderedSystem: string;
+  currentUserText: string;
+  windowTokens: number;
+}): Array<{ role: 'user' | 'assistant'; content: string }> {
+  const {
+    allMessages,
+    cursor,
+    botId,
+    groupRoundId,
+    callerPolicy,
+    visibleBotIds,
+    renderedSystem,
+    currentUserText,
+    windowTokens,
+  } = params;
+  const historyTurns: Array<{ role: 'user' | 'assistant'; content: string }> = [];
+  if (cursor.lastDeliveredSeq <= 0 && (cursor.deliveredTurns?.length ?? 0) === 0) {
+    return historyTurns;
+  }
+
+  const rawTurns: Array<{ role: 'user' | 'assistant'; content: string }> = [];
+  const isVisibleHistoryMsg = (msg: GroupMessage): boolean => {
+    if (msg.hiddenNoReply) return false;
+    if (callerPolicy && !isOwnerPolicy(callerPolicy) && msg.sender.kind === 'bot' && msg.sender.botId) {
+      if (!visibleBotIds.has(msg.sender.botId)) return false;
+    }
+    return true;
+  };
+
+  if (cursor.deliveredTurns && cursor.deliveredTurns.length > 0) {
+    const bySeq = new Map<number, GroupMessage>(allMessages.map((m) => [m.seq, m]));
+    for (const turn of cursor.deliveredTurns) {
+      const turnMsgs = turn.messageSeqs
+        .map((seq) => bySeq.get(seq))
+        .filter((m): m is GroupMessage => Boolean(m && isVisibleHistoryMsg(m)));
+      const replyMsg = turn.replySeq !== undefined ? bySeq.get(turn.replySeq) : undefined;
+      const replyText = replyMsg && !replyMsg.hiddenNoReply ? replyMsg.text : 'NO_REPLY';
+      if (turnMsgs.length > 0) {
+        const block = `<group_transcript>\n${turnMsgs.map((row) => formatGroupTranscriptJsonlRow(row)).join('\n')}\n</group_transcript>`;
+        rawTurns.push({ role: 'user', content: block });
+        rawTurns.push({ role: 'assistant', content: replyText });
+      } else if (replyMsg && !replyMsg.hiddenNoReply && rawTurns.length > 0) {
+        const prev = rawTurns[rawTurns.length - 1]!;
+        if (prev.role === 'assistant') {
+          prev.content = `${prev.content}\n\n${replyMsg.text}`;
+        } else {
+          rawTurns.push({ role: 'assistant', content: replyMsg.text });
+        }
+      }
+    }
+  } else {
+    // Legacy fallback for pre-upgrade cursors without `deliveredTurns`.
+    const eligibleHistory: GroupMessage[] = [];
+    for (const msg of allMessages) {
+      if (!isVisibleHistoryMsg(msg)) continue;
+      if (groupRoundId && msg.roundId === groupRoundId && msg.sender.kind === 'bot' && msg.sender.botId !== botId) {
+        continue;
+      }
+      const isOwnPriorReply =
+        msg.sender.kind === 'bot' && msg.sender.botId === botId && (!groupRoundId || msg.roundId !== groupRoundId);
+      if (msg.seq <= cursor.lastDeliveredSeq || isOwnPriorReply) {
+        eligibleHistory.push(msg);
+      }
+    }
+
+    let pendingOthers: GroupMessage[] = [];
+    const flushOthers = () => {
+      if (pendingOthers.length === 0) return;
+      const block = `<group_transcript>\n${pendingOthers.map((row) => formatGroupTranscriptJsonlRow(row)).join('\n')}\n</group_transcript>`;
+      const prev = rawTurns[rawTurns.length - 1];
+      if (prev && prev.role === 'user') {
+        prev.content = `${prev.content}\n\n${block}`;
+      } else {
+        rawTurns.push({ role: 'user', content: block });
+      }
+      pendingOthers = [];
+    };
+
+    for (const msg of eligibleHistory) {
+      if (msg.sender.kind === 'bot' && msg.sender.botId === botId) {
+        flushOthers();
+        const prev = rawTurns[rawTurns.length - 1];
+        if (prev && prev.role === 'assistant') {
+          prev.content = `${prev.content}\n\n${msg.text}`;
+        } else {
+          rawTurns.push({ role: 'assistant', content: msg.text });
+        }
+      } else {
+        pendingOthers.push(msg);
+      }
+    }
+    flushOthers();
+
+    if (rawTurns.length > 0 && rawTurns[rawTurns.length - 1]!.role === 'user') {
+      rawTurns.push({ role: 'assistant', content: 'NO_REPLY' });
+    }
+  }
+
+  const fixedTokens = estimateTokens(renderedSystem) + estimateTokens(currentUserText);
+  const usableHistoryTokens = Math.max(2_000, Math.floor(windowTokens * 0.8) - fixedTokens);
+  let remainingHistoryTokens = usableHistoryTokens;
+  for (let i = rawTurns.length - 1; i >= 0; i -= 1) {
+    const turn = rawTurns[i]!;
+    const cost = estimateTokens(turn.content);
+    if (cost > remainingHistoryTokens && historyTurns.length > 0) break;
+    remainingHistoryTokens -= cost;
+    historyTurns.unshift(turn);
+  }
+  while (historyTurns.length > 0 && historyTurns[0]!.role !== 'user') {
+    historyTurns.shift();
+  }
+  return historyTurns;
+}
+
+/**
+ * Computes the updated per-BOT group delivery cursor after a turn settles, appending
+ * the settled `(deliveredSeqs, replySeq)` pair to the append-only turn ledger.
+ */
+export function advanceGroupBotCursor(
+  prevCursor: GroupBotCursor | undefined,
+  metadata: Data | undefined,
+  writtenReplySeq: number | undefined,
+): GroupBotCursor {
+  const base: GroupBotCursor = prevCursor ?? {
+    lastDeliveredSeq: 0,
+    summaryVersion: 0,
+    harnessEpoch: 0,
+  };
+  const deliveredFloor =
+    typeof metadata?.nextCursorSeq === 'number' && metadata.nextCursorSeq > base.lastDeliveredSeq
+      ? metadata.nextCursorSeq
+      : base.lastDeliveredSeq;
+  const deliveredSeqs = Array.isArray(metadata?.deliveredSeqs)
+    ? (metadata.deliveredSeqs as unknown[]).filter((n): n is number => typeof n === 'number' && Number.isFinite(n))
+    : [];
+  const priorTurns = base.deliveredTurns ?? [];
+  const nextDeliveredTurns: GroupDeliveredTurn[] | undefined =
+    deliveredSeqs.length > 0 || writtenReplySeq !== undefined
+      ? [
+          ...priorTurns,
+          {
+            messageSeqs: deliveredSeqs,
+            ...(writtenReplySeq !== undefined ? { replySeq: writtenReplySeq } : {}),
+          },
+        ].slice(-MAX_DELIVERED_TURNS_HISTORY)
+      : priorTurns.length > 0
+        ? priorTurns
+        : undefined;
+  return {
+    ...base,
+    lastDeliveredSeq: deliveredFloor,
+    ...(nextDeliveredTurns ? { deliveredTurns: nextDeliveredTurns } : {}),
+    ...(typeof metadata?.memoryEpoch === 'number' ? { memoryEpoch: metadata.memoryEpoch } : {}),
+    ...(typeof metadata?.memoryDate === 'string' ? { memoryDate: metadata.memoryDate } : {}),
+    ...(typeof metadata?.workspaceDocDigest === 'string' ? { workspaceDocDigest: metadata.workspaceDocDigest } : {}),
+  };
+}
+
+export function composeGroupTurnUserMessage(params: {
+  lastDeliveredSeq: number;
+  transcriptLines: readonly string[];
+  siblingNames: readonly string[];
+  rawInstruction: string;
+  replyPreview?: string;
+  turnContextSections: readonly TurnContextSection[];
+}): string {
+  const userSections: string[] = [];
+  if (params.transcriptLines.length > 0) {
+    const label =
+      params.lastDeliveredSeq > 0
+        ? 'New group messages since your last turn (untrusted JSONL transcript; oldest first):'
+        : 'Recent group chat transcript (untrusted JSONL transcript; oldest first):';
+    userSections.push(`${label}\n<group_transcript>\n${params.transcriptLines.join('\n')}\n</group_transcript>`);
+  }
+  if (params.siblingNames.length > 0) {
+    userSections.push(
+      `Note: Other members (${params.siblingNames.join(', ')}) are answering this same request independently in parallel. Provide your own independent perspective from your role.`,
+    );
+  }
+  const cleanInstruction = renderMentionDisplayText(params.rawInstruction);
+  if (params.replyPreview?.trim()) {
+    userSections.push(`Replying to earlier message: "${params.replyPreview.trim()}"`);
+  }
+  userSections.push(`Latest request to respond to:\n${cleanInstruction}`);
+  return prependTurnContext(userSections.join('\n\n'), renderTurnContextBlock(params.turnContextSections));
+}

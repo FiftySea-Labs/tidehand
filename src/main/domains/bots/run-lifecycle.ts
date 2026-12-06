@@ -1,12 +1,13 @@
 import { existsSync } from 'node:fs';
 import { renderMentionDisplayText } from '@tidehand/composer-kit';
 import type { ProactiveFeedbackUiBlock } from '@tidehand/remote-protocol';
-import type { Item, PreparedRun, PromptPart, Run, Store } from '../../../shared/host';
+import type { Data, Item, PreparedRun, PromptPart, Run, Store } from '../../../shared/host';
 import { evaluateRunCapabilities, type RunCapabilityProbes } from '../../capabilities/evaluate-run';
 import { assembleBotSystemContext, formatCapabilityTurnDelta } from '../../context/assemblers';
 import { toPromptMemories, type MemorySnapshot } from '../../context/memory-helpers';
 import { appendSystemBlocks, promptBlock, renderSystemSegments } from '../../context/segments';
 import { prependTurnContext, renderTurnContextBlock, type TurnContextSection } from '../../context/turn-context';
+import { resolveFrozenWorkspaceInstructions } from '../../context/workspace-instructions-snapshot';
 import { canAccessBotMemory, isOwnerPolicy, resolveRunPrincipalId, type RemoteAclStore } from '../../remote/acl';
 import { consumeRunDeliverableAttachments } from '../attach-file-tool';
 import type { Attachments } from '../attachments';
@@ -92,6 +93,7 @@ export function createBotRunLifecycle(deps: BotRunLifecycleDeps) {
   async function prepare(run: Run): Promise<PreparedRun> {
     let bot = getActiveBot(run.request.executor.id);
     const session = getSession(bot.id, text(run.request.target.sessionId, 'sessionId', 200), true);
+    autoCompactor.beginTurn(session.id);
     if (await autoCompactor.awaitInFlight(session.id)) {
       bot = getActiveBot(run.request.executor.id);
     }
@@ -158,7 +160,7 @@ export function createBotRunLifecycle(deps: BotRunLifecycleDeps) {
       ensureDefaultBotWorkspace(dataRoot, bot.id);
     }
 
-    const workspaceDoc = readWorkspaceInstructions(bot.workspacePath);
+    const liveWorkspaceDoc = readWorkspaceInstructions(bot.workspacePath);
     const callerPolicy = aclStore?.resolvePolicy(resolveRunPrincipalId(run));
     const memoryAllowed = !callerPolicy || canAccessBotMemory(callerPolicy, bot.id);
     const isNonOwnerChannel = run.request.origin?.kind === 'channel' && run.request.origin?.isOwner !== true;
@@ -283,6 +285,21 @@ export function createBotRunLifecycle(deps: BotRunLifecycleDeps) {
         : { fingerprint: 'follow_up' };
     const handoffNotes = messages.filter((message) => message.kind === 'handoff' && message.text.trim()).slice(-2);
     const watermark = session.syncWatermark;
+    const sameCompactionSegmentForDoc = Boolean(watermark && (watermark.compactionId ?? 'root') === compactionKey);
+    const frozenWorkspaceDoc = resolveFrozenWorkspaceInstructions({
+      store,
+      scopeKind: 'bot_chat',
+      botId: bot.id,
+      sessionId: session.id,
+      compactionKey,
+      workspacePath: bot.workspacePath,
+      sessionMode,
+      hasWatermark: sameCompactionSegmentForDoc,
+      watermarkDigest: watermark?.workspaceDocDigest,
+      liveDoc: liveWorkspaceDoc,
+      nowMs: attemptTime,
+    });
+    const workspaceDoc = frozenWorkspaceDoc.frozenDoc;
     const recentDelegations =
       historyScope === 'none'
         ? []
@@ -364,6 +381,9 @@ export function createBotRunLifecycle(deps: BotRunLifecycleDeps) {
       const capDelta = formatCapabilityTurnDelta(capabilitySnapshot, watermark.capabilityFingerprint);
       if (capDelta) {
         turnContextSections.push({ kind: 'capability_delta', lines: [capDelta] });
+      }
+      if (frozenWorkspaceDoc.deltaLines.length > 0) {
+        turnContextSections.push({ kind: 'workspace_instructions_delta', lines: frozenWorkspaceDoc.deltaLines });
       }
       const newDelegations = recentDelegations.filter((m) => m.seq > (watermark.lastDelegationSeq ?? 0));
       if (newDelegations.length > 0) {
@@ -467,6 +487,7 @@ export function createBotRunLifecycle(deps: BotRunLifecycleDeps) {
       profileVersion: profileAllowed ? (userProfile?.version ?? 0) : watermark?.profileVersion,
       lastDelegationSeq: recentDelegations.at(-1)?.seq ?? watermark?.lastDelegationSeq ?? 0,
       capabilityFingerprint: capabilitySnapshot.fingerprint,
+      workspaceDocDigest: frozenWorkspaceDoc.currentDigest,
     };
 
     return {
@@ -500,6 +521,14 @@ export function createBotRunLifecycle(deps: BotRunLifecycleDeps) {
         ...(unreadDigests.length > 0 ? { consumedDigestIds: unreadDigests.map((row) => row.id) } : {}),
         ...(session.planMode === true ? { planMode: true } : {}),
         ...(bot.workspacePath ? { workspacePath: bot.workspacePath } : {}),
+        ...(workspaceDoc
+          ? {
+              workspaceDocMeta: {
+                fileName: workspaceDoc.fileName,
+                ...(workspaceDoc.realPath ? { realPath: workspaceDoc.realPath } : {}),
+              },
+            }
+          : {}),
         permissionPolicy: bot.permissionPolicy ?? 'workspace_auto',
         allowShell: bot.allowShell !== false,
         computerUseEnabled: capabilitySnapshot.byId.computer_use?.ready === true,
@@ -656,7 +685,10 @@ export function createBotRunLifecycle(deps: BotRunLifecycleDeps) {
         }
         const bot = store.get<Bot>('bots', session.botId);
         if (bot && !bot.archived) {
+          const observedUsage = run.usage ?? (run.result?.usage as Data | undefined);
+          autoCompactor.observeUsage(freshSession.id, observedUsage);
           autoCompactor.maybeAutoCompact(bot, freshSession, run);
+          autoCompactor.sessionIdle(bot.id, freshSession.id);
           onTurnSettled?.(bot.id, freshSession.id);
         }
       }

@@ -19,6 +19,7 @@ import { buildModelProxyEnv } from './proxy-env';
 import type { ResolveRuntime } from './runtimes/manager';
 import { probeRuntime } from './runtimes/probe';
 import {
+  isContextOverflowErrorMessage,
   isRefusedSessionMessage,
   record,
   RunError,
@@ -107,6 +108,12 @@ export function classifyOpenCodePromptError(error: unknown): RunError {
     )
   ) {
     return new RunError('MODEL_AUTH_FAILED', 'unexecuted', false, preservedDetails);
+  }
+  if (isContextOverflowErrorMessage(combined)) {
+    return new RunError('MODEL_CONTEXT_OVERFLOW', 'unexecuted', true, {
+      ...(preservedDetails ?? {}),
+      reason: 'CONTEXT_LENGTH_EXCEEDED',
+    });
   }
   if (isRefusedSessionMessage(combined)) {
     return new RunError('MODEL_SESSION_REFUSED', 'unexecuted', true, preservedDetails);

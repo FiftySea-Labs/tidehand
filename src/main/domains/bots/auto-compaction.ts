@@ -1,5 +1,14 @@
-import type { Data, ModelSelection, Run, Store } from '../../../shared/host';
+import { HostError, type Data, type Item, type ModelSelection, type Run, type Store } from '../../../shared/host';
 import type { MemorySnapshot } from '../../context/memory-helpers';
+import { removeSessionWorkspaceDocSnapshots } from '../../context/workspace-instructions-snapshot';
+import { CacheExpiryCompactionScheduler } from '../cache-expiry-compaction';
+import { terminal } from '../common';
+import {
+  evaluateAutoCompactionGuard,
+  recordAutoCompactionFailure,
+  recordAutoCompactionSuccess,
+  resetCompactionGuard,
+} from '../compaction-guard';
 import {
   extractReportedContextTokens,
   inspectSessionContext,
@@ -21,8 +30,45 @@ export interface BotAutoCompactionDeps {
 }
 
 export function createBotAutoCompactor(deps: BotAutoCompactionDeps) {
-  const autoCompactFailures = new Map<string, number>();
   const inFlightCompactions = new Map<string, Promise<void>>();
+
+  const cacheExpiryCompaction = new CacheExpiryCompactionScheduler({
+    enabled: () => {
+      const pref = deps.store.get<Item & { expiryCompactionEnabled?: unknown }>('model_settings', 'prompt-cache');
+      return pref?.expiryCompactionEnabled !== false;
+    },
+    isSessionBusy: (sessionId) =>
+      inFlightCompactions.has(sessionId) ||
+      deps.store
+        .list<Run>('runs')
+        .some(
+          (r) =>
+            r.request.executor.kind === 'bot' && r.request.target.sessionId === sessionId && !terminal.has(r.status),
+        ),
+    getSessionBudget: (botId, sessionId) => {
+      const bot = deps.store.get<Bot>('bots', botId);
+      const session = deps.store.get<Session>('bot_sessions', sessionId);
+      if (!bot || bot.archived || !session || session.botId !== botId || session.archived) return undefined;
+      const messages = deps.sessionMessages(bot.id, session.id);
+      const remembered = deps.memory(bot.id);
+      const reported = deps.latestSessionReportedTokens(bot.id, session.id);
+      const breakdown = inspectSessionContext(deps.store, {
+        botId: bot.id,
+        sessionId: session.id,
+        botName: bot.name,
+        botRole: bot.role,
+        workspacePath: bot.workspacePath,
+        selection: bot.selection,
+        memories: remembered.essentialItems ?? remembered.items,
+        messages,
+        lastReportedContextTokens: reported,
+      });
+      return { usedTokens: breakdown.usedTokens, windowTokens: breakdown.windowTokens };
+    },
+    onCompact: (botId, sessionId) => {
+      void runAutoCompactAsync(botId, sessionId, { preExpiry: true });
+    },
+  });
 
   function commitAutoCompaction(
     botId: string,
@@ -31,6 +77,7 @@ export function createBotAutoCompactor(deps: BotAutoCompactionDeps) {
     beforeTokens: number,
     summaryOverride?: string,
     keepRecent = 2,
+    guardMeta?: { windowTokens: number; threshold: number },
   ): void {
     const bot = deps.store.get<Bot>('bots', botId);
     const session = deps.store.get<Session>('bot_sessions', sessionId);
@@ -56,7 +103,16 @@ export function createBotAutoCompactor(deps: BotAutoCompactionDeps) {
       },
     });
     deps.store.put<Bot>('bots', { ...bot, historyEpoch: bot.historyEpoch + 1, updatedAt: Date.now() });
-    autoCompactFailures.delete(session.id);
+    if (guardMeta) {
+      recordAutoCompactionSuccess(deps.store, session.id, {
+        beforeTokens: compaction.beforeTokens,
+        afterTokens: compaction.afterTokens,
+        windowTokens: guardMeta.windowTokens,
+        threshold: guardMeta.threshold,
+      });
+    } else {
+      resetCompactionGuard(deps.store, session.id);
+    }
   }
 
   async function runAutoCompactAsync(
@@ -67,6 +123,7 @@ export function createBotAutoCompactor(deps: BotAutoCompactionDeps) {
       incomingInputTokens?: number;
       excludeFromSeq?: number;
       selectionOverride?: ModelSelection;
+      preExpiry?: boolean;
     },
   ): Promise<void> {
     const existing = inFlightCompactions.get(sessionId);
@@ -74,10 +131,10 @@ export function createBotAutoCompactor(deps: BotAutoCompactionDeps) {
       await existing.catch(() => {});
       return;
     }
-    const failures = autoCompactFailures.get(sessionId) ?? 0;
-    if (failures >= 3) return;
 
     const work = (async () => {
+      let lastBreakdown: { usedTokens: number; windowTokens: number } | undefined;
+      let lastThreshold = 0.8;
       try {
         const bot = deps.store.get<Bot>('bots', botId);
         const session = deps.store.get<Session>('bot_sessions', sessionId);
@@ -105,9 +162,17 @@ export function createBotAutoCompactor(deps: BotAutoCompactionDeps) {
           lastReportedContextTokens: reported,
         });
         const threshold = bot.autoCompactThreshold ?? 0.8;
+        lastBreakdown = { usedTokens: breakdown.usedTokens, windowTokens: breakdown.windowTokens };
+        lastThreshold = threshold;
         if (breakdown.windowTokens <= 0) return;
         const projectedTokens = breakdown.usedTokens + Math.max(0, options?.incomingInputTokens ?? 0);
-        if (projectedTokens / breakdown.windowTokens < threshold) return;
+        const guardCheck = evaluateAutoCompactionGuard(deps.store, session.id, {
+          usedTokens: projectedTokens,
+          windowTokens: breakdown.windowTokens,
+          threshold,
+        });
+        if (!options?.preExpiry && projectedTokens / breakdown.windowTokens < threshold) return;
+        if (!guardCheck.allowed) return;
         if (breakdown.messageCount < 6) return;
 
         const latest = latestCompaction(deps.store, bot.id, session.id);
@@ -160,10 +225,22 @@ export function createBotAutoCompactor(deps: BotAutoCompactionDeps) {
             (m) => (!latestNow || m.seq > latestNow.coveredUntilSeq) && m.seq <= targetMaxSeq,
           );
           if (targetMessages.length < 2) return;
-          commitAutoCompaction(bot.id, session.id, targetMessages, breakdown.usedTokens, summaryOverride, 0);
+          commitAutoCompaction(bot.id, session.id, targetMessages, breakdown.usedTokens, summaryOverride, 0, {
+            windowTokens: breakdown.windowTokens,
+            threshold,
+          });
         });
-      } catch {
-        autoCompactFailures.set(sessionId, failures + 1);
+      } catch (error) {
+        if (error instanceof HostError && error.code === 'COMPACTION_LOW_YIELD' && lastBreakdown) {
+          recordAutoCompactionSuccess(deps.store, sessionId, {
+            beforeTokens: lastBreakdown.usedTokens,
+            afterTokens: lastBreakdown.usedTokens,
+            windowTokens: lastBreakdown.windowTokens,
+            threshold: lastThreshold,
+          });
+        } else {
+          recordAutoCompactionFailure(deps.store, sessionId);
+        }
       }
     })();
 
@@ -184,8 +261,8 @@ export function createBotAutoCompactor(deps: BotAutoCompactionDeps) {
       });
       return;
     }
-    const failures = autoCompactFailures.get(session.id) ?? 0;
-    if (failures >= 3) return;
+    let lastBreakdown: { usedTokens: number; windowTokens: number } | undefined;
+    const threshold = bot.autoCompactThreshold ?? 0.8;
     try {
       const messages = deps.sessionMessages(bot.id, session.id);
       const remembered = deps.memory(bot.id);
@@ -203,16 +280,34 @@ export function createBotAutoCompactor(deps: BotAutoCompactionDeps) {
         messages,
         lastReportedContextTokens: reported,
       });
-      const threshold = bot.autoCompactThreshold ?? 0.8;
+      lastBreakdown = { usedTokens: breakdown.usedTokens, windowTokens: breakdown.windowTokens };
       if (breakdown.windowTokens <= 0) return;
+      const guardCheck = evaluateAutoCompactionGuard(deps.store, session.id, {
+        usedTokens: breakdown.usedTokens,
+        windowTokens: breakdown.windowTokens,
+        threshold,
+      });
       if (breakdown.usedTokens / breakdown.windowTokens < threshold) return;
+      if (!guardCheck.allowed) return;
       if (breakdown.messageCount < 6) return;
 
       const latest = latestCompaction(deps.store, bot.id, session.id);
       const uncompacted = latest ? messages.filter((m) => m.seq > latest.coveredUntilSeq) : messages;
-      commitAutoCompaction(bot.id, session.id, uncompacted, breakdown.usedTokens);
-    } catch {
-      autoCompactFailures.set(session.id, failures + 1);
+      commitAutoCompaction(bot.id, session.id, uncompacted, breakdown.usedTokens, undefined, 2, {
+        windowTokens: breakdown.windowTokens,
+        threshold,
+      });
+    } catch (error) {
+      if (error instanceof HostError && error.code === 'COMPACTION_LOW_YIELD' && lastBreakdown) {
+        recordAutoCompactionSuccess(deps.store, session.id, {
+          beforeTokens: lastBreakdown.usedTokens,
+          afterTokens: lastBreakdown.usedTokens,
+          windowTokens: lastBreakdown.windowTokens,
+          threshold,
+        });
+      } else {
+        recordAutoCompactionFailure(deps.store, session.id);
+      }
     }
   }
 
@@ -253,7 +348,18 @@ export function createBotAutoCompactor(deps: BotAutoCompactionDeps) {
   return {
     awaitInFlight,
     trackManualCompaction,
-    resetSessionFailures: (sessionId: string) => autoCompactFailures.delete(sessionId),
+    resetSessionFailures: (sessionId: string, opts?: { removeWorkspaceDocSnapshots?: boolean }) => {
+      resetCompactionGuard(deps.store, sessionId);
+      cacheExpiryCompaction.cancel(sessionId);
+      if (opts?.removeWorkspaceDocSnapshots) {
+        removeSessionWorkspaceDocSnapshots(deps.store, sessionId);
+      }
+    },
+    beginTurn: (sessionId: string) => cacheExpiryCompaction.beginTurn(sessionId),
+    observeUsage: (sessionId: string, usage?: Data) => cacheExpiryCompaction.observeUsage(sessionId, usage),
+    sessionIdle: (botId: string, sessionId: string) => cacheExpiryCompaction.sessionIdle(botId, sessionId),
+    forgetBot: (botId: string) => cacheExpiryCompaction.forgetBot(botId),
+    dispose: () => cacheExpiryCompaction.dispose(),
     runAutoCompactAsync,
     maybeAutoCompact,
   };

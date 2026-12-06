@@ -34,7 +34,17 @@ import { evaluateRunCapabilities, type RunCapabilityProbes } from '../capabiliti
 import { assembleGroupSystemContext } from '../context/assemblers';
 import { toPromptMemories, type MemorySnapshot } from '../context/memory-helpers';
 import { renderSystemSegments } from '../context/segments';
-import { renderTurnContextBlock } from '../context/turn-context';
+import type { TurnContextSection } from '../context/turn-context';
+import {
+  removeSessionWorkspaceDocSnapshots,
+  resolveFrozenWorkspaceInstructions,
+} from '../context/workspace-instructions-snapshot';
+import {
+  advanceGroupBotCursor,
+  buildGroupHistoryTurns,
+  composeGroupTurnUserMessage,
+  selectGroupDeltaWindow,
+} from './group-chat-history';
 import type { Bot, Message as BotMessage, Session as BotSession } from './bots';
 import { digest, heading, integer, optionalText, requestId, terminal, text, version } from './common';
 import { estimateTokens, readWorkspaceInstructions, resolveContextWindow } from './context';
@@ -90,12 +100,19 @@ export interface GroupChat extends Item {
   lastActivityAt: number;
 }
 
+export interface GroupDeliveredTurn {
+  messageSeqs: number[];
+  replySeq?: number;
+}
+
 export interface GroupBotCursor {
   lastDeliveredSeq: number;
   summaryVersion: number;
   harnessEpoch: number;
   memoryEpoch?: number;
   memoryDate?: string;
+  workspaceDocDigest?: string;
+  deliveredTurns?: GroupDeliveredTurn[];
 }
 
 export interface GroupSession extends Item {
@@ -509,10 +526,24 @@ export function createGroupChats(
       principalPolicy: callerPolicy,
       probes: groupProbes,
     });
-    const workspaceDoc = readWorkspaceInstructions(bot.workspacePath);
+    const liveWorkspaceDoc = readWorkspaceInstructions(bot.workspacePath);
+    const nowMs = run.createdAt || Date.now();
+    const frozenWorkspaceDoc = resolveFrozenWorkspaceInstructions({
+      store,
+      scopeKind: 'group_chat',
+      botId: bot.id,
+      sessionId: groupSessionId,
+      compactionKey: String(cursor.harnessEpoch),
+      workspacePath: bot.workspacePath,
+      sessionMode: 'resume_owned',
+      hasWatermark: cursor.lastDeliveredSeq > 0,
+      watermarkDigest: cursor.workspaceDocDigest,
+      liveDoc: liveWorkspaceDoc,
+      nowMs,
+    });
+    const workspaceDoc = frozenWorkspaceDoc.frozenDoc;
 
     // Memory isolation: only owner runs may read this BOT's own essential memory.
-    const nowMs = run.createdAt || Date.now();
     const localToday = localDateString(nowMs);
     const activeSelection = run.request.modelOverride ?? bot.selection;
     const windowTokens = resolveContextWindow(store, activeSelection);
@@ -568,56 +599,20 @@ export function createGroupChats(
     const triggerMessageId = typeof run.request.input?.messageId === 'string' ? run.request.input.messageId : undefined;
     const triggerMessage = triggerMessageId ? allMessages.find((m) => m.id === triggerMessageId) : undefined;
 
-    // Sibling Answer Hiding (DEC-03): hide concurrent sibling BOT replies from the exact same roundId
-    // so parallel responders form independent opinions without parroting each other.
-    let firstHiddenSiblingSeq: number | undefined;
-    const deltaMessages: GroupMessage[] = [];
-    for (const msg of allMessages) {
-      if (msg.hiddenNoReply) continue;
-      if (msg.seq <= cursor.lastDeliveredSeq) continue;
-      if (groupRoundId && msg.roundId === groupRoundId && msg.sender.kind === 'bot' && msg.sender.botId !== bot.id) {
-        if (firstHiddenSiblingSeq === undefined || msg.seq < firstHiddenSiblingSeq) {
-          firstHiddenSiblingSeq = msg.seq;
-        }
-        continue;
-      }
-      // If a non-owner is running, never leak messages from unauthorized BOTs.
-      if (callerPolicy && !isOwnerPolicy(callerPolicy) && msg.sender.kind === 'bot' && msg.sender.botId) {
-        if (!visibleMemberBots.some((b) => b.id === msg.sender.botId)) continue;
-      }
-      // On subsequent turns of an existing harness session, skip our own prior assistant replies.
-      if (cursor.lastDeliveredSeq > 0 && msg.sender.kind === 'bot' && msg.sender.botId === bot.id) {
-        continue;
-      }
-      deltaMessages.push(msg);
-    }
-
-    // Bound window to latest 30 messages & 30,000 chars.
-    const windowed: GroupMessage[] = [];
-    let usedChars = 0;
-    for (let i = deltaMessages.length - 1; i >= 0; i--) {
-      const row = deltaMessages[i]!;
-      const serialized = formatGroupTranscriptJsonlRow(row);
-      if (
-        windowed.length >= MAX_TRANSCRIPT_MESSAGES ||
-        (windowed.length > 0 && usedChars + serialized.length > MAX_TRANSCRIPT_CHARS)
-      ) {
-        break;
-      }
-      windowed.push(row);
-      usedChars += serialized.length;
-    }
-    windowed.reverse();
-
-    // Calculate safe cursor floor: advance up to the highest seq strictly before any hidden sibling reply.
-    let nextCursorSeq = cursor.lastDeliveredSeq;
-    for (const msg of windowed) {
-      if (firstHiddenSiblingSeq !== undefined && msg.seq >= firstHiddenSiblingSeq) break;
-      if (msg.seq > nextCursorSeq) nextCursorSeq = msg.seq;
-    }
+    const visibleBotIds = new Set(visibleMemberBots.map((b) => b.id));
+    const { windowed, nextCursorSeq } = selectGroupDeltaWindow({
+      allMessages,
+      cursor,
+      botId: bot.id,
+      groupRoundId,
+      callerPolicy,
+      visibleBotIds,
+      maxMessages: MAX_TRANSCRIPT_MESSAGES,
+      maxChars: MAX_TRANSCRIPT_CHARS,
+    });
 
     const transcriptLines = windowed.map((m) => formatGroupTranscriptJsonlRow(m));
-    const userSections: string[] = [];
+    const turnContextSections: TurnContextSection[] = [];
     if (frozenGroupMemory && cursor.lastDeliveredSeq > 0) {
       const memDelta = computeMemoryTurnDelta({
         store,
@@ -632,35 +627,24 @@ export function createGroupChats(
         memoryAllowed,
         profileAllowed: false,
       });
-      const turnContextBlock = renderTurnContextBlock([{ kind: 'memory_delta', lines: memDelta.lines }]);
-      if (turnContextBlock) {
-        userSections.push(turnContextBlock);
+      if (memDelta.lines.length > 0) {
+        turnContextSections.push({ kind: 'memory_delta', lines: memDelta.lines });
       }
       touchMemorySnapshotDelta(store, frozenGroupMemory.snapshot, memDelta.deltaCount, nowMs);
     }
-    if (transcriptLines.length > 0) {
-      const label =
-        cursor.lastDeliveredSeq > 0
-          ? 'New group messages since your last turn (untrusted JSONL transcript; oldest first):'
-          : 'Recent group chat transcript (untrusted JSONL transcript; oldest first):';
-      userSections.push(`${label}\n<group_transcript>\n${transcriptLines.join('\n')}\n</group_transcript>`);
+    if (frozenWorkspaceDoc.deltaLines.length > 0) {
+      turnContextSections.push({ kind: 'workspace_instructions_delta', lines: frozenWorkspaceDoc.deltaLines });
     }
-
-    if (siblingNames.length > 0) {
-      userSections.push(
-        `Note: Other members (${siblingNames.join(', ')}) are answering this same request independently in parallel. Provide your own independent perspective from your role.`,
-      );
-    }
-
     const rawInstruction =
       typeof run.request.input?.text === 'string' ? run.request.input.text : (triggerMessage?.text ?? '');
-    const cleanInstruction = renderMentionDisplayText(rawInstruction);
-    if (typeof run.request.input?.replyPreview === 'string' && run.request.input.replyPreview.trim()) {
-      userSections.push(`Replying to earlier message: "${run.request.input.replyPreview.trim()}"`);
-    }
-    userSections.push(`Latest request to respond to:\n${cleanInstruction}`);
-
-    let current = userSections.join('\n\n');
+    let current = composeGroupTurnUserMessage({
+      lastDeliveredSeq: cursor.lastDeliveredSeq,
+      transcriptLines,
+      siblingNames,
+      rawInstruction,
+      replyPreview: typeof run.request.input?.replyPreview === 'string' ? run.request.input.replyPreview : undefined,
+      turnContextSections,
+    });
     const attachmentIds = run.request.inputRefs ?? [];
     const resolvedAttachments =
       attachments && attachmentIds.length > 0
@@ -675,11 +659,23 @@ export function createGroupChats(
       ? [{ type: 'text', text: current }, ...resolvedAttachments.parts]
       : undefined;
 
+    const historyTurns = buildGroupHistoryTurns({
+      allMessages,
+      cursor,
+      botId: bot.id,
+      groupRoundId,
+      callerPolicy,
+      visibleBotIds,
+      renderedSystem,
+      currentUserText: current,
+      windowTokens,
+    });
     const sessionRef = `group:${groupSessionId}:${cursor.harnessEpoch}`;
 
     return {
       messages: [
         { role: 'system', content: renderedSystem },
+        ...historyTurns,
         { role: 'user', content: current, ...(currentParts ? { parts: currentParts } : {}) },
       ],
       systemSegments,
@@ -704,15 +700,27 @@ export function createGroupChats(
         handoffSystem,
         triggerMessageId,
         nextCursorSeq,
+        deliveredSeqs: windowed.map((m) => m.seq),
         ...(memoryAllowed ? { memoryEpoch: remembered.epoch, memoryDate: localToday } : {}),
+        workspaceDocDigest: frozenWorkspaceDoc.currentDigest,
         ...(bot.workspacePath ? { workspacePath: bot.workspacePath } : {}),
+        ...(workspaceDoc
+          ? {
+              workspaceDocMeta: {
+                fileName: workspaceDoc.fileName,
+                ...(workspaceDoc.realPath ? { realPath: workspaceDoc.realPath } : {}),
+              },
+            }
+          : {}),
         permissionPolicy: groupCapabilitySnapshot.permissionPolicy,
         allowShell: groupCapabilitySnapshot.allowShell,
         computerUseEnabled: groupCapabilitySnapshot.byId.computer_use?.ready === true,
         capabilityFingerprint: groupCapabilitySnapshot.fingerprint,
         ...(nonOwnerRun ? { nonOwner: true } : {}),
         ...(groupProbes?.dataRoot ? { dataRoot: groupProbes.dataRoot } : {}),
-        estimatedTokens: estimateTokens(renderedSystem + current),
+        estimatedTokens:
+          estimateTokens(renderedSystem + current) +
+          historyTurns.reduce((sum, turn) => sum + estimateTokens(turn.content), 0),
         routingReason: run.request.input?.routingReason,
         allowWebSearch: true,
         ...(resolvedAttachments.hasImages ? { hasImages: true } : {}),
@@ -751,6 +759,7 @@ export function createGroupChats(
     const msgId = `run:${run.id}`;
     const stagedAttachments = consumeRunDeliverableAttachments(store, run.id);
     const hasContent = Boolean(run.text?.trim() || (run.uiBlocks?.length ?? 0) > 0 || stagedAttachments.length > 0);
+    let writtenReplySeq: number | undefined;
     if (hasContent && !store.get<GroupMessage>(GROUP_MESSAGES_TABLE, msgId)) {
       const silent = Boolean(run.text && isNoReplyText(run.text) && !run.uiBlocks?.length && !stagedAttachments.length);
       const routingReason = (prepared?.metadata?.routingReason ??
@@ -766,44 +775,33 @@ export function createGroupChats(
           });
         }
       }
-      writeGroupMessage(session, { kind: 'bot', botId: bot.id, displayName: bot.name }, silent ? '' : run.text, {
-        id: msgId,
-        roundId: groupRoundId,
-        runId: run.id,
-        routingMeta: { reason: routingReason },
-        ...(run.uiBlocks?.length ? { uiBlocks: run.uiBlocks } : {}),
-        ...(stagedAttachments.length ? { attachments: stagedAttachments } : {}),
-        ...(silent ? { hiddenNoReply: true } : {}),
-      });
+      const written = writeGroupMessage(
+        session,
+        { kind: 'bot', botId: bot.id, displayName: bot.name },
+        silent ? '' : run.text,
+        {
+          id: msgId,
+          roundId: groupRoundId,
+          runId: run.id,
+          routingMeta: { reason: routingReason },
+          ...(run.uiBlocks?.length ? { uiBlocks: run.uiBlocks } : {}),
+          ...(stagedAttachments.length ? { attachments: stagedAttachments } : {}),
+          ...(silent ? { hiddenNoReply: true } : {}),
+        },
+      );
+      if (!silent) writtenReplySeq = written.seq;
     }
 
     // Advance this BOT's incremental delivery cursor safely (never past hidden sibling replies).
     const freshSession = store.get<GroupSession>(GROUP_SESSIONS_TABLE, groupSessionId);
     if (freshSession) {
-      const prevCursor = freshSession.botCursors?.[bot.id] ?? {
-        lastDeliveredSeq: 0,
-        summaryVersion: 0,
-        harnessEpoch: 0,
-      };
-      const deliveredFloor =
-        typeof prepared?.metadata?.nextCursorSeq === 'number' &&
-        prepared.metadata.nextCursorSeq > prevCursor.lastDeliveredSeq
-          ? prepared.metadata.nextCursorSeq
-          : prevCursor.lastDeliveredSeq;
       const silentReply = Boolean(run.text && isNoReplyText(run.text) && !run.uiBlocks?.length);
       store.put<GroupSession>(GROUP_SESSIONS_TABLE, {
         ...freshSession,
         ...(hasContent && !silentReply ? { lastBotMessageAt: Date.now() } : {}),
         botCursors: {
           ...(freshSession.botCursors ?? {}),
-          [bot.id]: {
-            ...prevCursor,
-            lastDeliveredSeq: deliveredFloor,
-            ...(typeof prepared?.metadata?.memoryEpoch === 'number'
-              ? { memoryEpoch: prepared.metadata.memoryEpoch }
-              : {}),
-            ...(typeof prepared?.metadata?.memoryDate === 'string' ? { memoryDate: prepared.metadata.memoryDate } : {}),
-          },
+          [bot.id]: advanceGroupBotCursor(freshSession.botCursors?.[bot.id], prepared?.metadata, writtenReplySeq),
         },
       });
     }
@@ -1180,6 +1178,7 @@ export function createGroupChats(
         for (const sess of store.list<GroupSession>(GROUP_SESSIONS_TABLE)) {
           if (sess.groupChatId === groupChatId) {
             removeSessionMemorySnapshots(store, sess.id);
+            removeSessionWorkspaceDocSnapshots(store, sess.id);
             store.remove(GROUP_SESSIONS_TABLE, sess.id);
           }
         }

@@ -351,6 +351,12 @@ async function executeStepNode(params: {
         stable: [promptBlock('flow:condition', 'anchor', conditionSystemPrompt)],
       }),
       tools: [],
+      metadata: {
+        ...execution.prepared.metadata,
+        dagStepKind: 'condition',
+        activeDagStepId: step.id,
+        activeDagIteration: iteration,
+      },
     };
     const subExec = makeSubExecution(execution, subPrepared);
     const res = await executeModelStep(subExec);
