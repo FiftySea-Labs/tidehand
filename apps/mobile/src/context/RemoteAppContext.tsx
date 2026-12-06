@@ -1,7 +1,7 @@
 import '../transport/polyfills';
 import type React from 'react';
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
-import { AppState, Platform, type AppStateStatus } from 'react-native';
+import { AppState, Platform } from 'react-native';
 import Constants from 'expo-constants';
 import * as FileSystem from 'expo-file-system';
 import * as Localization from 'expo-localization';
@@ -9,63 +9,24 @@ import * as Network from 'expo-network';
 import { router, usePathname } from 'expo-router';
 import { isTabRouteHref, resolveTabReturnAction } from '../features/navigation/tabletShell';
 import type { EntityAvatarConfig } from '@tidehand/avatar-kit';
-import {
-  fallbackMobileBotTemplates,
-  type MobileBotTemplate,
-  type MobileDeviceOAuthStatus,
-  type MobileModelReadinessSummary,
-  type MobileOnboardingBlueprint,
-  type MobileOnboardingCommitResult,
-} from '../features/onboarding/onboardingTypes';
 import type { MentionCandidate, StructuredContextRef } from '@tidehand/composer-kit';
 import { reconcileReconnectedHost } from '@tidehand/remote-client';
 import {
-  buildLegacyInboxSnapshot,
   isIosAtsSafeDirectEndpoint,
-  parseRemoteSettingsOverview,
   RemoteProtocolError,
-  unwrapQuietHoursResponse,
   WorkspaceFrameCache,
-  type BotEventWaitPublic,
-  type BotNotificationLevel,
   type ConnectionState,
   type EffectiveAclView,
   type FlowGraphOp,
-  type InboundWebhookSummary,
-  type InboxBatchActionResponse,
-  type InboxBatchActionType,
-  type InboxBatchTarget,
-  type InboxDismissResponse,
-  type InboxMarkAllReadResponse,
-  type InboxUndoResponse,
-  type LegacyAttentionInput,
-  type MobileAppState,
   type MobileLocationSnapshot,
   type MobileNetworkKind,
   type PairUriPayload,
-  type ProactiveConfigPublic,
-  type QuietHoursConfig,
   type RelayEnvironment,
   type RemoteRpcClient,
-  type RemoteSettingsOverviewSnapshot,
   type RemoteTopic,
   type UnifiedInboxSnapshot,
-  type WebhookDeliveryLogPublic,
-  type WebhookRelayStatusSummary,
 } from '@tidehand/remote-protocol';
 import { clearFormatCaches, setCurrentMobileLanguage, type MobileLanguage } from '../i18n';
-import type { MobileFlowRetrospectiveListResponse } from '../features/flows/flowRetrospective';
-import {
-  getRemoteLibraryItem,
-  listRemoteLibrary,
-  previewRemoteLibraryItem,
-  stageRemoteLibraryToBot,
-  type MobileLibraryItem,
-  type MobileLibraryListParams,
-  type MobileLibraryListResponse,
-  type MobileLibraryPreviewPayload,
-  type MobileLibraryStageToTargetResult,
-} from '../features/library/libraryClient';
 import { buildMobileClientContext } from '../features/location/locationClient';
 import { clearSessionLocationGrantsForHost } from '../features/location/locationPreferences';
 import {
@@ -115,32 +76,7 @@ import {
   useRunStreamStore,
   type WorkspaceHydrationState,
 } from '../stores/remoteStores';
-import {
-  normalizeUsageBreakdownRows,
-  type MobileControlActionRecord,
-  type MobileExecutorSkillsPayload,
-  type MobileFlowTemplate,
-  type MobileFollowUpRecord,
-  type MobileGlobalSearchHit,
-  type MobileMcpOptOut,
-  type MobileChannelSummary,
-  type MobileMcpServerSummary,
-  type MobileMemoryBudget,
-  type MobileMemoryCandidate,
-  type MobileMemoryItem,
-  type MobileMemoryUndoPreview,
-  type MobileMemoryUndoResult,
-  type MobileRewindPreview,
-  type MobileRunInspectDetail,
-  type MobileSessionContextSnapshot,
-  type MobileSideQuestionResult,
-  type MobileSkillDetail,
-  type MobileSkillSummary,
-  type MobileUsageBreakdownRow,
-  type MobileUsageQuotasResult,
-  type MobileUsageSummary,
-  type MobileWorkspaceTreeEntry,
-} from '../features/bots/controlAndInsightsStore';
+import type { MobileFlowTemplate, MobileRunInspectDetail } from '../features/bots/controlAndInsightsStore';
 import type {
   MobileBotGroup,
   MobileGroupChat,
@@ -159,9 +95,6 @@ import {
   listRemoteTurnChanges,
   listRemoteWorkspaceFiles,
   readRemoteWorkspaceFile,
-  type MobileArtifactRecord,
-  type MobileTurnChangeSetDetail,
-  type MobileTurnChangeSetSummary,
   type MobileWorkspaceFileEntry,
 } from '../features/files/diffAndFilesStore';
 import {
@@ -207,7 +140,6 @@ import {
   type MobileScheduleOccurrence,
   type MobileScheduleSummary,
   type MobileFlowInputField,
-  type MobileFlowRunRecord,
   type MobileFlowSummary,
 } from '../features/flows/flowStore';
 import {
@@ -234,696 +166,43 @@ import {
   getSharedMobilePrefsStorage,
 } from '../transport/persistentStorage';
 import type { PairedHostCredential } from '../transport/secureStore';
+import {
+  COLD_START_META_TIMEOUT_MS,
+  credToProfile,
+  isActiveStatus,
+  LANGUAGE_STORAGE_KEY,
+  mapAppState,
+  mapNetworkState,
+  mergeOlderMessages,
+  QUIET_START_GRACE_MS,
+  toCacheableMessages,
+} from './remote-app/helpers';
+import type {
+  CrossHostAttentionItem,
+  HostSummarySnapshot,
+  MobileActiveGroupRunEntry,
+  MobileConnectionSecurityEvent,
+  PairingProgressState,
+  QueuedSessionRun,
+  RemoteAppActionsValue,
+  RunTarget,
+  UploadedMobileAttachment,
+} from './remote-app/types';
+import { useBotMemoryAndFollowUpActions } from './remote-app/useBotMemoryAndFollowUpActions';
+import { useCapabilitiesAndOnboardingActions } from './remote-app/useCapabilitiesAndOnboardingActions';
+import { useGovernanceAndInboxActions } from './remote-app/useGovernanceAndInboxActions';
 
-const LANGUAGE_STORAGE_KEY = 'tidehand.mobile.language.v1';
-
-export type RunTarget =
-  | { kind: 'bot'; botId: string; sessionId: string }
-  | { kind: 'flow'; flowId: string }
-  | { kind: 'group'; groupChatId: string; groupSessionId: string; botId?: string; roundId?: string };
-
-export interface MobileActiveGroupRunEntry {
-  stream: MobileActiveRunStream;
-  botId?: string;
-  roundId?: string;
-}
-
-export interface QueuedSessionRun {
-  runId: string;
-  text: string;
-}
-
-export interface PairingProgressState {
-  phase: 'idle' | 'submitting' | 'awaiting_approval' | 'connecting' | 'connected' | 'error';
-  verifyCode?: string;
-  hostHint?: string;
-  errorCode?: string;
-  expiresAt?: number;
-}
-
-export interface HostSummarySnapshot {
-  botCount: number;
-  flowCount: number;
-  activeRunCount: number;
-  pendingAttentionCount: number;
-  serverTime: number;
-  hostVersion?: string;
-  hostCommit?: string;
-  syncRevision?: number;
-  onlineDeviceCount?: number;
-  uptimeSec?: number;
-  platform?: string;
-}
-
-export interface UploadedMobileAttachment {
-  id: string;
-  name: string;
-  mimeType: string;
-  bytes: number;
-  kind: string;
-}
-
-export type CrossHostAttentionItem = MobileAttentionItem & {
-  hostId: string;
-  hostAlias: string;
+export type {
+  CrossHostAttentionItem,
+  HostSummarySnapshot,
+  MobileActiveGroupRunEntry,
+  MobileConnectionSecurityEvent,
+  PairingProgressState,
+  QueuedSessionRun,
+  RemoteAppActionsValue,
+  RunTarget,
+  UploadedMobileAttachment,
 };
-
-export interface MobileConnectionSecurityEvent {
-  at: number;
-  hostId: string;
-  route: string;
-  event: string;
-}
-
-interface RemoteAppContextValue {
-  bootReady: boolean;
-  language: MobileLanguage;
-  setLanguage: (lang: MobileLanguage) => void;
-  testEntryEnabled: boolean;
-  relayEnv: RelayEnvironment;
-  setRelayEnv: (env: RelayEnvironment) => Promise<void>;
-  probeRelayEnv: (env?: RelayEnvironment) => Promise<MobileRelayProbeResult>;
-  connectionState: ConnectionState;
-  pairingState: PairingProgressState;
-  activeHost: PairedHostCredential | null;
-  hostPoolEntries: HostPoolEntryState[];
-  pushStatus: PushRegistrationStatus | null;
-  gmsAvailable: boolean;
-  nonGmsKeepaliveMode: NonGmsKeepaliveMode;
-  setNonGmsKeepaliveMode: (mode: NonGmsKeepaliveMode) => void;
-  hostSummary: HostSummarySnapshot | null;
-  effectiveAcl: EffectiveAclView | null;
-  hostCapabilities: ReadonlySet<string>;
-  securityEvents: MobileConnectionSecurityEvent[];
-  bots: MobileBotSummary[];
-  botGroups: MobileBotGroup[];
-  flowGroups: MobileFlowGroup[];
-  sidebarPrefs: MobileSidebarPrefs | null;
-  groupChats: MobileGroupChat[];
-  groupSessionsByChat: Record<string, MobileGroupSession[]>;
-  groupMessagesBySession: Record<string, MobileGroupMessage[]>;
-  conversationsByBot: Record<string, MobileConversationItem[]>;
-  messagesBySession: Record<string, MobileChatMessage[]>;
-  hasMoreBySession: Record<string, boolean>;
-  activeRuns: Record<string, MobileActiveRunStream>;
-  activeRunsBySession: Record<string, MobileActiveRunStream>;
-  activeRunsByGroupSession: Record<string, MobileActiveGroupRunEntry[]>;
-  activeRunByFlow: Record<string, MobileActiveRunStream>;
-  activeBotIds: ReadonlySet<string>;
-  queuedBySession: Record<string, QueuedSessionRun[]>;
-  flows: MobileFlowSummary[];
-  schedules: MobileScheduleSummary[];
-  attentions: MobileAttentionItem[];
-  allPendingAttentions: CrossHostAttentionItem[];
-  pendingAttentionCount: number;
-  pairWithPayload: (payload: PairUriPayload, options?: { method?: 'qr' | 'manual' }) => Promise<boolean>;
-  cancelPairing: () => void;
-  switchHost: (hostId: string) => Promise<void>;
-  renameHost: (hostId: string, alias: string) => Promise<void>;
-  removeHost: (hostId: string) => Promise<boolean>;
-  refreshWorkspace: () => Promise<void>;
-  loadBotConversation: (
-    botId: string,
-    sessionId?: string,
-    options?: { loadOlder?: boolean },
-  ) => Promise<string | undefined>;
-  createBotConversation: (botId: string, title?: string) => Promise<MobileConversationItem | undefined>;
-  renameBotConversation: (botId: string, sessionId: string, title: string) => Promise<void>;
-  archiveBotConversation: (botId: string, sessionId: string) => Promise<void>;
-  setConversationPinned: (botId: string, sessionId: string, pinned: boolean) => Promise<void>;
-  markConversationRead: (botId: string, sessionId: string) => Promise<void>;
-  setConversationPlanMode: (botId: string, sessionId: string, enabled: boolean) => Promise<void>;
-  exportConversationMarkdown: (
-    botId: string,
-    sessionId: string,
-  ) => Promise<{ fileName: string; markdown: string } | undefined>;
-  deleteConversationPreview: (
-    botId: string,
-    sessionId: string,
-  ) => Promise<{ messageCount?: number; runCount?: number; activeRunCount?: number } | undefined>;
-  deleteConversation: (botId: string, sessionId: string) => Promise<void>;
-  getMentionCatalog: (params: {
-    botId?: string;
-    groupChatId?: string;
-    query?: string;
-    fileLimit?: number;
-  }) => Promise<{ hasWorkspace: boolean; truncatedFiles: boolean; items: MentionCandidate[] }>;
-  searchBotConversations: (
-    botId: string,
-    query: string,
-  ) => Promise<Array<{ sessionId: string; messageId?: string; snippet: string; title?: string }>>;
-  sendBotMessage: (
-    botId: string,
-    sessionId: string,
-    text: string,
-    attachmentIds?: string[],
-    attachmentPreviews?: MobileChatAttachment[],
-    location?: MobileLocationSnapshot,
-    contextRefs?: StructuredContextRef[],
-  ) => Promise<void>;
-  retryBotMessage: (botId: string, sessionId: string, messageId?: string, runId?: string) => Promise<void>;
-  editAndResendBotMessage: (botId: string, sessionId: string, messageId: string, text: string) => Promise<void>;
-  steerOrQueueBotMessage: (
-    botId: string,
-    sessionId: string,
-    runId: string | undefined,
-    text: string,
-  ) => Promise<{ delivery: 'steered' | 'queued'; runId?: string }>;
-  updateQueuedMessage: (sessionId: string, runId: string, text: string) => Promise<void>;
-  reorderQueuedMessages: (sessionId: string, runIds: string[]) => Promise<void>;
-  promoteQueuedToSteer: (sessionId: string, runId: string) => Promise<void>;
-  cancelRun: (runId: string) => Promise<void>;
-  toggleSidebarPin: (kind: 'bot' | 'group' | 'flow', id: string) => Promise<void>;
-  assignBotGroup: (ref: { kind: 'bot' | 'group'; id: string }, groupId: string | null) => Promise<void>;
-  createBotGroup: (
-    name: string,
-    initialMembers?: Array<{ kind: 'bot' | 'group'; id: string }>,
-  ) => Promise<MobileBotGroup | undefined>;
-  renameBotGroup: (id: string, name: string, expectedVersion: number) => Promise<void>;
-  reorderBotGroups: (orderedIds: string[]) => Promise<void>;
-  deleteBotGroup: (id: string, expectedVersion: number) => Promise<void>;
-  assignFlowGroup: (flowId: string, groupId: string | null) => Promise<void>;
-  createFlowGroup: (name: string, initialFlowIds?: string[]) => Promise<MobileFlowGroup | undefined>;
-  renameFlowGroup: (groupId: string, name: string, expectedVersion: number) => Promise<void>;
-  reorderFlowGroups: (groupIds: string[]) => Promise<void>;
-  deleteFlowGroup: (groupId: string, expectedVersion?: number) => Promise<void>;
-  setSidebarSortMode: (mode: 'recent' | 'manual') => Promise<void>;
-  reorderSidebarItems: (itemOrder: MobileSidebarItemRef[]) => Promise<void>;
-  loadGroupConversation: (groupChatId: string, sessionId?: string) => Promise<string | undefined>;
-  sendGroupMessage: (
-    groupChatId: string,
-    sessionId: string | undefined,
-    text: string,
-    replyToMessageId?: string,
-    contextRefs?: StructuredContextRef[],
-  ) => Promise<void>;
-  cancelGroupRound: (roundId: string) => Promise<void>;
-  cancelGroupMemberRun: (runId: string) => Promise<void>;
-  createGroupChat: (input: {
-    name: string;
-    memberBotIds: string[];
-    leadBotId?: string;
-    defaultResponder: 'lead' | 'mentions_only';
-    groupId?: string;
-    instructions?: string;
-  }) => Promise<MobileGroupChat | undefined>;
-  createGroupChatFromBot: (input: {
-    sourceBotId: string;
-    sourceSessionId?: string;
-    memberBotIds: string[];
-    name: string;
-    defaultResponder: 'lead' | 'mentions_only';
-    groupId?: string;
-    instructions?: string;
-    includeRecentSummary: boolean;
-  }) => Promise<MobileGroupChat | undefined>;
-  updateGroupChat: (
-    groupChatId: string,
-    expectedVersion: number,
-    patch: {
-      name?: string;
-      instructions?: string;
-      defaultResponder?: 'lead' | 'mentions_only';
-      groupId?: string | null;
-    },
-  ) => Promise<void>;
-  updateGroupChatMembers: (
-    groupChatId: string,
-    expectedVersion: number,
-    patch: { addBotIds?: string[]; removeBotIds?: string[]; leadBotId?: string },
-  ) => Promise<void>;
-  archiveGroupChat: (groupChatId: string, expectedVersion: number) => Promise<void>;
-  restoreGroupChat: (groupChatId: string, expectedVersion: number) => Promise<void>;
-  createGroupSession: (groupChatId: string, title?: string) => Promise<MobileGroupSession | undefined>;
-  renameGroupSession: (groupChatId: string, groupSessionId: string, title: string) => Promise<void>;
-  setGroupSessionPinned: (groupChatId: string, groupSessionId: string, pinned: boolean) => Promise<void>;
-  markGroupSessionRead: (groupChatId: string, groupSessionId: string) => Promise<void>;
-  archiveGroupSession: (groupChatId: string, groupSessionId: string) => Promise<void>;
-  restoreGroupSession: (groupChatId: string, groupSessionId: string) => Promise<void>;
-  deleteGroupSession: (groupChatId: string, groupSessionId: string) => Promise<void>;
-  retryGroupMemberRun: (runId: string) => Promise<void>;
-  getGroupRound: (roundId: string) => Promise<MobileGroupRound | null>;
-  listModels: () => Promise<MobileModelCatalog>;
-  selectBotModel: (botId: string, selection: Record<string, unknown>) => Promise<void>;
-  listControlActions: (params: {
-    botId?: string;
-    sessionId?: string;
-    runId?: string;
-  }) => Promise<MobileControlActionRecord[]>;
-  undoControlAction: (actionId: string) => Promise<void>;
-  listBotMemory: (
-    botId: string,
-    query?: string,
-    statusFilter?: 'active' | 'paused' | 'retired' | 'all',
-  ) => Promise<{ items: MobileMemoryItem[]; budget: MobileMemoryBudget | null }>;
-  listBotFollowUps: (botId: string) => Promise<MobileFollowUpRecord[]>;
-  respondFollowUp: (botId: string, followUp: MobileFollowUpRecord, text: string) => Promise<void>;
-  ignoreFollowUp: (botId: string, followUp: MobileFollowUpRecord) => Promise<void>;
-  closeFollowUp: (botId: string, followUp: MobileFollowUpRecord) => Promise<void>;
-  getConversationContext: (botId: string, sessionId?: string) => Promise<MobileSessionContextSnapshot | null>;
-  compactConversation: (botId: string, sessionId: string) => Promise<void>;
-  forkConversation: (
-    botId: string,
-    sessionId: string,
-    fromMessageId: string,
-    title?: string,
-  ) => Promise<MobileConversationItem | undefined>;
-  listArchivedConversations: (botId: string) => Promise<MobileConversationItem[]>;
-  restoreConversation: (botId: string, sessionId: string, expectedVersion?: number) => Promise<void>;
-  previewRewind: (botId: string, sessionId: string, targetMessageId: string) => Promise<MobileRewindPreview | null>;
-  commitRewind: (botId: string, sessionId: string, targetMessageId: string) => Promise<void>;
-  inspectRunDetail: (runId: string, options?: { throwOnError?: boolean }) => Promise<MobileRunInspectDetail | null>;
-  respondAttention: (
-    attentionId: string,
-    decision: 'allow' | 'deny',
-    options?: { answer?: string; confirmedHighRisk?: boolean; rememberForSession?: boolean },
-  ) => Promise<void>;
-  respondHostAttention: (
-    hostId: string,
-    attentionId: string,
-    decision: 'allow' | 'deny',
-    options?: { answer?: string; confirmedHighRisk?: boolean; rememberForSession?: boolean },
-  ) => Promise<void>;
-  getAttentionFullPayload: (
-    attentionId: string,
-    hostId?: string,
-  ) => Promise<{
-    attentionId: string;
-    rawArguments: string;
-    fullByteLength: number;
-    truncated: boolean;
-    capped?: boolean;
-  } | null>;
-  submitA2uiAction: (input: A2uiSurfaceActionInput) => Promise<void>;
-  respondSwitchOffer: (params: { runId: string; accept: boolean; candidateIndex?: number }) => Promise<void>;
-  fetchUnifiedInbox: (hostId?: string) => Promise<UnifiedInboxSnapshot | null>;
-  dismissInboxItems: (itemIds: string[], hostId?: string) => Promise<InboxDismissResponse>;
-  undismissInboxItems: (itemIds: string[], hostId?: string) => Promise<{ restoredCount: number }>;
-  runInboxBatchAction: (
-    action: InboxBatchActionType,
-    targets: InboxBatchTarget[],
-    hostId?: string,
-  ) => Promise<InboxBatchActionResponse>;
-  markAllInboxRead: (scope?: 'all' | 'bots' | 'groups', hostId?: string) => Promise<InboxMarkAllReadResponse>;
-  undoInboxAction: (undoToken: string, hostId?: string) => Promise<InboxUndoResponse>;
-  listFlowRetrospective: (
-    flowId: string,
-    options?: { includeHistory?: boolean; limit?: number },
-    hostId?: string,
-  ) => Promise<MobileFlowRetrospectiveListResponse>;
-  triggerFlowRetrospective: (
-    flowId: string,
-    hostId?: string,
-  ) => Promise<{ kind?: 'stage_a' | 'queued'; suggestion?: { id: string }; run?: { id: string } }>;
-  applyFlowOptimization: (
-    params: { suggestionId: string; expectedFlowVersion: number; rerunAfterApply?: boolean },
-    hostId?: string,
-  ) => Promise<{
-    flow: MobileFlowSummary;
-    undoToken?: string;
-    rerunId?: string;
-  }>;
-  rollbackFlowOptimization: (
-    params: { suggestionId: string; force?: boolean },
-    hostId?: string,
-  ) => Promise<{ flow: MobileFlowSummary }>;
-  dismissFlowOptimization: (suggestionId: string, hostId?: string) => Promise<{ undoToken?: string }>;
-  undoFlowOptimization: (
-    undoToken: string,
-    hostId?: string,
-  ) => Promise<{ kind: 'apply' | 'dismiss'; flow?: MobileFlowSummary }>;
-  handoffFlowOptimizationToBot: (
-    params: { suggestionId: string; botId?: string; sessionMode?: 'new' | 'latest'; note?: string },
-    hostId?: string,
-  ) => Promise<{ botId: string; sessionId: string; runId?: string }>;
-  rollbackFlowVersion: (
-    params: { flowId: string; targetVersion: number; expectedVersion: number },
-    hostId?: string,
-  ) => Promise<MobileFlowSummary>;
-  getFlow: (flowId: string) => Promise<MobileFlowSummary | null>;
-  getFlowDetail: (
-    flowId: string,
-  ) => Promise<{ flow: MobileFlowSummary; history: MobileFlowRunRecord[]; historyError?: unknown } | null>;
-  getFlowVersion: (flowId: string, version: number) => Promise<MobileFlowSummary | null>;
-  attachFlowRun: (
-    runId: string,
-    flowId: string,
-    snapshot?: { status?: string; text?: string; stepResults?: Record<string, unknown> },
-  ) => Promise<void>;
-  reconcileTerminalRun: (
-    runId: string,
-    snapshot: {
-      status: string;
-      text?: string;
-      reasoning?: string;
-      error?: string;
-      errorDetail?: string | Record<string, unknown>;
-      endedAt?: number;
-      lastSeq?: number;
-      result?: Record<string, unknown>;
-      steps?: unknown[];
-    },
-  ) => void;
-  startFlow: (
-    flowId: string,
-    input?: Record<string, unknown>,
-    fields?: readonly MobileFlowInputField[],
-    options?: { fromStepId?: string; onlyStepId?: string },
-  ) => Promise<string | undefined>;
-  rerunFlow: (
-    runId: string,
-    flowId: string,
-    options?: { fromStepId?: string; onlyStepId?: string },
-  ) => Promise<string | undefined>;
-  setFlowPaused: (flowId: string, expectedVersion: number, paused: boolean) => Promise<MobileFlowSummary | undefined>;
-  applyFlowOps: (
-    flowId: string,
-    expectedVersion: number,
-    ops: readonly FlowGraphOp[],
-  ) => Promise<MobileFlowSummary | undefined>;
-  exportFlowFile: (
-    flowId: string,
-  ) => Promise<{ formatVersion: number; exportedAt: string; flow: Record<string, unknown> } | undefined>;
-  importFlowFile: (
-    payload: Record<string, unknown>,
-    name?: string,
-  ) => Promise<{ flow: MobileFlowSummary | null; pausedByDefault: boolean } | undefined>;
-  handoffFlowToBot: (
-    runId: string,
-    botId: string,
-    options?: {
-      targetKind?: 'bot' | 'group';
-      groupChatId?: string;
-      sessionMode?: 'new' | 'latest';
-      note?: string;
-    },
-  ) => Promise<
-    | {
-        targetKind?: 'bot' | 'group';
-        botId?: string;
-        groupChatId?: string;
-        sessionId?: string;
-        groupSessionId?: string;
-        roundId?: string;
-        runId?: string;
-        runIds?: string[];
-      }
-    | undefined
-  >;
-  toggleSchedule: (rule: MobileScheduleSummary) => Promise<void>;
-  runScheduleNow: (scheduleId: string, expectedVersion?: number) => Promise<string | undefined>;
-  triggerScheduleNow: (
-    scheduleId: string,
-    expectedVersion?: number,
-  ) => Promise<{ runId?: string; sessionId?: string } | undefined>;
-  listScheduleOccurrences: (scheduleId: string, limit?: number) => Promise<MobileScheduleOccurrence[]>;
-  uploadAttachment: (
-    owner: { kind: 'bot' | 'flow'; id: string },
-    file: { name: string; mimeType: string; bytes: Uint8Array },
-    options?: {
-      signal?: AbortSignal;
-      onProgress?: (progress: { sentChunks: number; totalChunks: number; percent: number; transferId: string }) => void;
-    },
-  ) => Promise<UploadedMobileAttachment>;
-  listWorkspaceFiles: (botId: string, query?: string) => Promise<MobileWorkspaceFileEntry[]>;
-  readWorkspaceFile: (
-    botId: string,
-    relativePath: string,
-  ) => Promise<{ relativePath: string; bytes: number; text: string; truncated: boolean }>;
-  listTurnChanges: (
-    params: { botId: string; sessionId: string } | { flowId: string; runId?: string },
-  ) => Promise<MobileTurnChangeSetSummary[]>;
-  getTurnChangeDetail: (
-    params: ({ botId: string; sessionId: string } | { flowId: string }) & { changeSetId: string },
-  ) => Promise<MobileTurnChangeSetDetail>;
-  applyTurnChangeAction: (
-    params: ({ botId: string; sessionId: string } | { flowId: string }) & {
-      changeSetId: string;
-      action: 'undo' | 'reapply';
-      confirmedHighRisk: boolean;
-    },
-  ) => Promise<{ ok?: boolean; status?: string; conflicts?: Array<{ path: string; reason?: string }> }>;
-  listRunArtifacts: (runId: string) => Promise<MobileArtifactRecord[]>;
-  downloadArtifact: (
-    runId: string,
-    artifactId: string,
-    onProgress?: (percent: number) => void,
-  ) => Promise<{ name: string; mimeType: string; bytes: Uint8Array; sha256: string }>;
-  downloadAttachment: (
-    attachmentId: string,
-    owner?: { kind: 'bot' | 'flow'; id: string },
-    onProgress?: (percent: number) => void,
-  ) => Promise<{ name: string; mimeType: string; bytes: Uint8Array; sha256: string; localUri?: string }>;
-  createBot: (input: {
-    name: string;
-    role: string;
-    summary?: string;
-    avatarColor?: string;
-    avatar?: EntityAvatarConfig;
-    starterPrompts?: string[];
-    selection?: Record<string, unknown>;
-    groupId?: string;
-    allowWebSearch?: boolean;
-    permissionPolicy?: 'ask' | 'workspace_auto';
-  }) => Promise<MobileBotSummary | undefined>;
-  updateBot: (
-    botId: string,
-    expectedVersion: number,
-    patch: {
-      name?: string;
-      role?: string;
-      summary?: string;
-      avatarColor?: string;
-      avatar?: EntityAvatarConfig;
-      starterPrompts?: string[];
-      selection?: Record<string, unknown>;
-      groupId?: string | null;
-      allowWebSearch?: boolean;
-      allowShell?: false;
-      permissionPolicy?: 'ask' | 'workspace_auto';
-    },
-  ) => Promise<MobileBotSummary | undefined>;
-  uploadAvatar: (
-    dataBase64: string,
-    mimeType?: string,
-  ) => Promise<{ assetId: string; mimeType: string; bytes: number }>;
-  archiveBot: (botId: string, expectedVersion: number) => Promise<void>;
-  restoreBot: (botId: string, expectedVersion: number) => Promise<void>;
-  deleteBot: (botId: string, expectedVersion: number, deleteDefaultWorkspace?: boolean) => Promise<void>;
-  listArchivedBots: () => Promise<MobileBotSummary[]>;
-  listArchivedGroupChats: () => Promise<MobileGroupChat[]>;
-  deleteGroupChat: (groupChatId: string, expectedVersion: number) => Promise<void>;
-  getPushPreferences: () => Promise<{
-    pushNotificationLevel: 'needs_me' | 'all' | 'off';
-    pushDeliveryMode: string;
-  } | null>;
-  setPushNotificationLevel: (level: 'needs_me' | 'all' | 'off') => Promise<void>;
-  getQuietHours: () => Promise<QuietHoursConfig | null>;
-  setQuietHours: (patch: Partial<QuietHoursConfig>) => Promise<QuietHoursConfig | null>;
-  getSettingsOverview: (includeUsage7d?: boolean) => Promise<RemoteSettingsOverviewSnapshot | null>;
-  getProactiveConfig: (botId: string) => Promise<ProactiveConfigPublic | null>;
-  saveProactiveConfig: (input: {
-    botId: string;
-    enabled?: boolean;
-    cadence?: ProactiveConfigPublic['cadence'];
-    checklistItems?: ProactiveConfigPublic['checklistItems'];
-    dailyTokenBudget?: number;
-    dailyNotificationCap?: number;
-    activeHoursOverride?: ProactiveConfigPublic['activeHoursOverride'];
-  }) => Promise<ProactiveConfigPublic | null>;
-  sendProactiveFeedbackAction: (input: {
-    botId: string;
-    sessionId?: string;
-    messageId?: string;
-    blockId: string;
-    action: 'act' | 'dismiss' | 'throttle' | 'pause';
-    actionId?: string;
-    prompt?: string;
-  }) => Promise<void>;
-  listBotWaits: (botId: string) => Promise<BotEventWaitPublic[]>;
-  closeBotWait: (waitId: string) => Promise<void>;
-  setBotNotificationLevel: (botId: string, level: BotNotificationLevel | null) => Promise<void>;
-  listWebhooks: () => Promise<InboundWebhookSummary[]>;
-  getWebhookRelayStatus: () => Promise<WebhookRelayStatusSummary | null>;
-  setWebhookEnabled: (id: string, enabled: boolean) => Promise<InboundWebhookSummary | null>;
-  rotateWebhookUrl: (id: string) => Promise<InboundWebhookSummary | null>;
-  listWebhookDeliveries: (id: string, limit?: number) => Promise<WebhookDeliveryLogPublic[]>;
-  sendTestPush: () => Promise<{
-    attempted: number;
-    sent: number;
-    forwarded: number;
-    results: Array<{
-      deviceId: string;
-      platform: string;
-      ok: boolean;
-      forwarded: boolean;
-      outcome?: string;
-      error?: string;
-    }>;
-  }>;
-  listFlowTemplates: () => Promise<MobileFlowTemplate[]>;
-  saveFlow: (input: Record<string, unknown>) => Promise<MobileFlowSummary | undefined>;
-  archiveFlow: (flowId: string, expectedVersion: number) => Promise<void>;
-  restoreFlow: (flowId: string, expectedVersion: number) => Promise<void>;
-  deleteFlow: (flowId: string, expectedVersion: number) => Promise<void>;
-  previewSchedule: (timing: Record<string, unknown>) => Promise<{ nextAt?: number; next: number[] }>;
-  saveSchedule: (input: Record<string, unknown>) => Promise<MobileScheduleSummary | undefined>;
-  deleteSchedule: (id: string, expectedVersion: number) => Promise<void>;
-  saveBotMemory: (input: {
-    botId: string;
-    id?: string;
-    expectedVersion?: number;
-    text: string;
-    tier?: 'essential' | 'searchable';
-    pinned?: boolean;
-    until?: string | null;
-  }) => Promise<MobileMemoryItem | undefined>;
-  deleteBotMemory: (botId: string, id: string, expectedVersion: number) => Promise<void>;
-  setBotMemoryTier: (
-    botId: string,
-    id: string,
-    expectedVersion: number,
-    tier: 'essential' | 'searchable',
-  ) => Promise<MobileMemoryItem | undefined>;
-  setBotMemoryPinned: (
-    botId: string,
-    id: string,
-    expectedVersion: number,
-    pinned: boolean,
-  ) => Promise<MobileMemoryItem | undefined>;
-  setBotMemoryExpiry: (
-    botId: string,
-    id: string,
-    expectedVersion: number,
-    until: string | null,
-  ) => Promise<MobileMemoryItem | undefined>;
-  restoreRetiredBotMemory: (
-    botId: string,
-    id: string,
-    expectedVersion: number,
-  ) => Promise<MobileMemoryItem | undefined>;
-  curateBotMemoryNow: (botId: string) => Promise<{ queued?: boolean; expiryOnly?: boolean }>;
-  previewUndoMemoryCuration: (botId: string, batchId: string) => Promise<MobileMemoryUndoPreview>;
-  undoMemoryCurationBatch: (
-    botId: string,
-    batchId: string,
-    mode?: 'strict' | 'skip_conflicts',
-  ) => Promise<MobileMemoryUndoResult>;
-  listMemoryCandidates: (botId: string) => Promise<MobileMemoryCandidate[]>;
-  applyMemoryCandidate: (
-    botId: string,
-    candidateId: string,
-    expectedVersion: number,
-    editedText?: string,
-  ) => Promise<void>;
-  rejectMemoryCandidate: (botId: string, candidateId: string, expectedVersion: number) => Promise<void>;
-  askSideQuestion: (
-    botId: string,
-    sessionId: string,
-    question: string,
-    anchorMessageId?: string,
-  ) => Promise<MobileSideQuestionResult | null>;
-  deleteConversationMessage: (botId: string, sessionId: string, messageId: string) => Promise<void>;
-  listBotTasks: (
-    botId: string,
-    sessionId?: string,
-    includeTerminal?: boolean,
-  ) => Promise<import('../features/bots/botChatStore').MobileAsyncBotTask[]>;
-  cancelBotTask: (taskId: string) => Promise<void>;
-  searchGlobal: (query: string, limit?: number) => Promise<MobileGlobalSearchHit[]>;
-  listLibrary: (params?: MobileLibraryListParams) => Promise<MobileLibraryListResponse>;
-  getLibraryItem: (itemId: string) => Promise<MobileLibraryItem>;
-  previewLibraryItem: (itemId: string, sheet?: string) => Promise<MobileLibraryPreviewPayload>;
-  stageLibraryItemToBot: (itemId: string, botId: string) => Promise<MobileLibraryStageToTargetResult>;
-  getUsageSummary: (range?: 'today' | '7d' | '30d' | 'all') => Promise<MobileUsageSummary | null>;
-  getUsageBreakdown: (
-    range?: 'today' | '7d' | '30d' | 'all',
-  ) => Promise<{ model: MobileUsageBreakdownRow[]; executor: MobileUsageBreakdownRow[] }>;
-  getUsageQuotas: (forceRefresh?: boolean) => Promise<MobileUsageQuotasResult | null>;
-  listMcpServers: () => Promise<MobileMcpServerSummary[]>;
-  listChannels: () => Promise<MobileChannelSummary[]>;
-  listMcpOptOuts: (botId?: string) => Promise<MobileMcpOptOut[]>;
-  setMcpServerEnabled: (
-    serverId: string,
-    enabled: boolean,
-    expectedVersion: number,
-  ) => Promise<MobileMcpServerSummary | undefined>;
-  bindMcpServerToBot: (botId: string, serverId: string) => Promise<void>;
-  unbindMcpServerFromBot: (botId: string, serverId: string) => Promise<void>;
-  listSkills: () => Promise<MobileSkillSummary[]>;
-  listSystemSkills: () => Promise<MobileSkillSummary[]>;
-  listSkillsForExecutor: (botId: string) => Promise<MobileExecutorSkillsPayload>;
-  inspectSkill: (skillId: string, executor?: { kind: 'bot' | 'flow'; id: string }) => Promise<MobileSkillDetail | null>;
-  setSkillEnabled: (
-    skillId: string,
-    enabled: boolean,
-    expectedVersion: number,
-  ) => Promise<MobileSkillSummary | undefined>;
-  bindSkillToBot: (botId: string, skillId: string) => Promise<void>;
-  unbindSkillFromBot: (botId: string, skillId: string) => Promise<void>;
-  listWorkspaceTree: (
-    botId: string,
-    query?: string,
-  ) => Promise<{ roots: string[]; items: MobileWorkspaceTreeEntry[]; truncated: boolean }>;
-  fetchModelReadiness: () => Promise<MobileModelReadinessSummary | null>;
-  fetchOnboardingTemplates: () => Promise<MobileBotTemplate[]>;
-  connectHostFreeOpenCode: () => Promise<void>;
-  openDesktopSettings: (route?: string) => Promise<void>;
-  planOnboardingBlueprint: (input: {
-    prompt: string;
-    preferredKind?: 'auto' | 'bot' | 'flow';
-  }) => Promise<{ blueprint: MobileOnboardingBlueprint; fallbackReason?: string } | null>;
-  commitOnboardingBlueprint: (input: {
-    blueprint: MobileOnboardingBlueprint;
-    runInitialTask?: boolean;
-  }) => Promise<MobileOnboardingCommitResult | null>;
-  startRemoteDeviceOAuth: (presetId: string) => Promise<MobileDeviceOAuthStatus | null>;
-  getRemoteOAuthStatus: (sessionId: string) => Promise<MobileDeviceOAuthStatus | null>;
-  cancelRemoteOAuth: (sessionId: string) => Promise<void>;
-  commitRemoteOAuth: (sessionId: string, poolMode?: 'pooled' | 'standalone') => Promise<void>;
-  clearLocalOfflineCache: () => Promise<void>;
-  disconnectAndReset: () => Promise<void>;
-}
-
-export type RemoteAppActionsValue = Omit<
-  RemoteAppContextValue,
-  | 'bootReady'
-  | 'language'
-  | 'testEntryEnabled'
-  | 'relayEnv'
-  | 'connectionState'
-  | 'pairingState'
-  | 'activeHost'
-  | 'hostPoolEntries'
-  | 'pushStatus'
-  | 'gmsAvailable'
-  | 'nonGmsKeepaliveMode'
-  | 'hostSummary'
-  | 'effectiveAcl'
-  | 'hostCapabilities'
-  | 'securityEvents'
-  | 'bots'
-  | 'botGroups'
-  | 'flowGroups'
-  | 'sidebarPrefs'
-  | 'groupChats'
-  | 'groupSessionsByChat'
-  | 'groupMessagesBySession'
-  | 'conversationsByBot'
-  | 'messagesBySession'
-  | 'hasMoreBySession'
-  | 'activeRuns'
-  | 'activeRunsBySession'
-  | 'activeRunsByGroupSession'
-  | 'activeRunByFlow'
-  | 'activeBotIds'
-  | 'queuedBySession'
-  | 'flows'
-  | 'schedules'
-  | 'attentions'
-  | 'allPendingAttentions'
-  | 'pendingAttentionCount'
->;
 
 const RemoteActionsContext = createContext<RemoteAppActionsValue | null>(null);
 
@@ -948,64 +227,6 @@ const hostManager = createMobileHostManager({
     },
   },
 });
-
-const COLD_START_META_TIMEOUT_MS = 1_500;
-const QUIET_START_GRACE_MS = 3_500;
-
-function mapNetworkState(state: Network.NetworkState): MobileNetworkKind {
-  if (state.isConnected === false || state.type === Network.NetworkStateType.NONE) {
-    return 'none';
-  }
-  if (state.type === Network.NetworkStateType.WIFI || state.type === Network.NetworkStateType.ETHERNET) {
-    return 'wifi';
-  }
-  if (state.type === Network.NetworkStateType.CELLULAR) {
-    return 'cellular';
-  }
-  return 'wifi';
-}
-
-function toCacheableMessages(
-  messages: readonly MobileChatMessage[],
-): Array<{ id: string; role: 'user' | 'assistant'; text: string; createdAt: number }> {
-  const out: Array<{ id: string; role: 'user' | 'assistant'; text: string; createdAt: number }> = [];
-  for (const m of messages) {
-    if (m.role === 'user' || m.role === 'assistant') {
-      out.push({ id: m.id, role: m.role, text: m.text, createdAt: m.createdAt });
-    }
-  }
-  return out;
-}
-
-function mergeOlderMessages(
-  older: readonly MobileChatMessage[],
-  existing: readonly MobileChatMessage[],
-): MobileChatMessage[] {
-  const seen = new Set(existing.map((m) => m.id));
-  const prefix = older.filter((m) => !seen.has(m.id));
-  return [...prefix, ...existing];
-}
-
-function isActiveStatus(status: string | undefined): boolean {
-  return status === 'running' || status === 'queued' || status === 'preparing';
-}
-
-function mapAppState(state: AppStateStatus): MobileAppState {
-  if (state === 'active') return 'active';
-  if (state === 'inactive') return 'inactive';
-  return 'background';
-}
-
-function credToProfile(cred: PairedHostCredential, order: number): HostPoolProfile {
-  return {
-    hostId: cred.hostId,
-    alias: cred.hostName || cred.hostId,
-    hostPubKey: cred.hostPubKey,
-    relayUrl: cred.relayUrl,
-    lanHint: cred.lanHint,
-    order,
-  };
-}
 
 export function RemoteAppProvider(props: { children: React.ReactNode }) {
   const pathname = usePathname();
@@ -4432,126 +3653,6 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
     [getActiveRpc],
   );
 
-  const getPushPreferences = useCallback(async (): Promise<{
-    pushNotificationLevel: 'needs_me' | 'all' | 'off';
-    pushDeliveryMode: string;
-  } | null> => {
-    const rpc = getActiveRpc();
-    if (!rpc) return null;
-    try {
-      const res = await rpc.invoke<{ pushNotificationLevel?: 'needs_me' | 'all' | 'off'; pushDeliveryMode?: string }>(
-        'remote.getPushPreferences',
-        {},
-      );
-      return {
-        pushNotificationLevel: res?.pushNotificationLevel ?? 'needs_me',
-        pushDeliveryMode: res?.pushDeliveryMode ?? 'auto',
-      };
-    } catch {
-      return null;
-    }
-  }, [getActiveRpc]);
-
-  const setPushNotificationLevel = useCallback(
-    async (level: 'needs_me' | 'all' | 'off') => {
-      const rpc = getActiveRpc();
-      if (!rpc) throw new RemoteProtocolError('HOST_OFFLINE');
-      await rpc.invoke('remote.setPushNotificationLevel', { pushNotificationLevel: level });
-    },
-    [getActiveRpc],
-  );
-
-  const quietHoursVersionRef = useRef<number | undefined>(undefined);
-
-  const getQuietHours = useCallback(async (): Promise<QuietHoursConfig | null> => {
-    const rpc = getActiveRpc();
-    if (!rpc) return null;
-    try {
-      const res = await rpc.invoke<unknown>('settings.getQuietHours', {});
-      const unwrapped = unwrapQuietHoursResponse(res);
-      if (unwrapped?.version !== undefined) quietHoursVersionRef.current = unwrapped.version;
-      return unwrapped?.quietHours ?? null;
-    } catch {
-      return null;
-    }
-  }, [getActiveRpc]);
-
-  const getSettingsOverview = useCallback(
-    async (includeUsage7d = true): Promise<RemoteSettingsOverviewSnapshot | null> => {
-      const rpc = getActiveRpc();
-      if (!rpc) return null;
-      try {
-        const res = await rpc.invoke<unknown>('settings.getOverview', { includeUsage7d });
-        return parseRemoteSettingsOverview(res);
-      } catch {
-        return null;
-      }
-    },
-    [getActiveRpc],
-  );
-
-  const setQuietHours = useCallback(
-    async (patch: Partial<QuietHoursConfig>): Promise<QuietHoursConfig | null> => {
-      const rpc = getActiveRpc();
-      if (!rpc) throw new RemoteProtocolError('HOST_OFFLINE');
-      const res = await rpc.invoke<unknown>('settings.setQuietHours', {
-        ...patch,
-        ...(quietHoursVersionRef.current !== undefined ? { expectedVersion: quietHoursVersionRef.current } : {}),
-      });
-      const unwrapped = unwrapQuietHoursResponse(res);
-      if (unwrapped?.version !== undefined) quietHoursVersionRef.current = unwrapped.version;
-      return unwrapped?.quietHours ?? null;
-    },
-    [getActiveRpc],
-  );
-
-  const getProactiveConfig = useCallback(
-    async (botId: string): Promise<ProactiveConfigPublic | null> => {
-      const rpc = getActiveRpc();
-      if (!rpc) return null;
-      try {
-        return await rpc.invoke<ProactiveConfigPublic>('proactive.getConfig', { botId });
-      } catch {
-        return null;
-      }
-    },
-    [getActiveRpc],
-  );
-
-  const saveProactiveConfig = useCallback(
-    async (input: {
-      botId: string;
-      enabled?: boolean;
-      cadence?: ProactiveConfigPublic['cadence'];
-      checklistItems?: ProactiveConfigPublic['checklistItems'];
-      dailyTokenBudget?: number;
-      dailyNotificationCap?: number;
-      activeHoursOverride?: ProactiveConfigPublic['activeHoursOverride'];
-    }): Promise<ProactiveConfigPublic | null> => {
-      const rpc = getActiveRpc();
-      if (!rpc) throw new RemoteProtocolError('HOST_OFFLINE');
-      return rpc.invoke<ProactiveConfigPublic>('proactive.saveConfig', input);
-    },
-    [getActiveRpc],
-  );
-
-  const sendProactiveFeedbackAction = useCallback(
-    async (input: {
-      botId: string;
-      sessionId?: string;
-      messageId?: string;
-      blockId: string;
-      action: 'act' | 'dismiss' | 'throttle' | 'pause';
-      actionId?: string;
-      prompt?: string;
-    }) => {
-      const rpc = getActiveRpc();
-      if (!rpc) throw new RemoteProtocolError('HOST_OFFLINE');
-      await rpc.invoke('proactive.feedbackAction', input);
-    },
-    [getActiveRpc],
-  );
-
   const resolveHostRpc = useCallback(
     (targetHostId?: string): { rpc: RemoteRpcClient; resolvedHostId: string } | null => {
       const resolvedHostId = targetHostId || activeHostRef.current?.hostId;
@@ -4567,346 +3668,44 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
     [getActiveRpc],
   );
 
-  const fetchUnifiedInbox = useCallback(
-    async (targetHostId?: string): Promise<UnifiedInboxSnapshot | null> => {
-      const resolved = resolveHostRpc(targetHostId);
-      if (!resolved) return null;
-      const { rpc, resolvedHostId } = resolved;
-      if (rpc.hasNegotiatedCapability('unified-inbox-v1')) {
-        try {
-          const snap = await rpc.invoke<UnifiedInboxSnapshot>('inbox.snapshot', { includeResolved: true });
-          useAttentionStore.getState().syncUnifiedInbox(resolvedHostId, snap, activeHostRef.current?.hostId);
-          return snap;
-        } catch {
-          return null;
-        }
-      }
-      // Graceful legacy host fallback without `unified-inbox-v1`.
-      const rawAttentions = useAttentionStore.getState().attentions as unknown as LegacyAttentionInput[];
-      const roster = useRosterStore.getState();
-      const flowState = useFlowStore.getState();
-      const botNames = new Map(roster.bots.map((b) => [b.id, b.name]));
-      const flowNames = new Map(flowState.flows.map((f) => [f.id, f.name]));
-      return buildLegacyInboxSnapshot({ attentions: rawAttentions, botNames, flowNames });
-    },
-    [resolveHostRpc],
-  );
-
-  const dismissInboxItems = useCallback(
-    async (itemIds: string[], targetHostId?: string): Promise<InboxDismissResponse> => {
-      const resolved = resolveHostRpc(targetHostId);
-      if (!resolved) throw new RemoteProtocolError('HOST_OFFLINE');
-      const res = await resolved.rpc.invoke<InboxDismissResponse>('inbox.dismiss', { itemIds });
-      void fetchUnifiedInbox(resolved.resolvedHostId);
-      return res;
-    },
-    [fetchUnifiedInbox, resolveHostRpc],
-  );
-
-  const undismissInboxItems = useCallback(
-    async (itemIds: string[], targetHostId?: string): Promise<{ restoredCount: number }> => {
-      const resolved = resolveHostRpc(targetHostId);
-      if (!resolved) throw new RemoteProtocolError('HOST_OFFLINE');
-      const res = await resolved.rpc.invoke<{ restoredCount: number }>('inbox.undismiss', { itemIds });
-      void fetchUnifiedInbox(resolved.resolvedHostId);
-      return res;
-    },
-    [fetchUnifiedInbox, resolveHostRpc],
-  );
-
-  const runInboxBatchAction = useCallback(
-    async (
-      action: InboxBatchActionType,
-      targets: InboxBatchTarget[],
-      targetHostId?: string,
-    ): Promise<InboxBatchActionResponse> => {
-      const resolved = resolveHostRpc(targetHostId);
-      if (!resolved) throw new RemoteProtocolError('HOST_OFFLINE');
-      const res = await resolved.rpc.invoke<InboxBatchActionResponse>('inbox.batchAction', { action, targets });
-      void fetchUnifiedInbox(resolved.resolvedHostId);
-      return res;
-    },
-    [fetchUnifiedInbox, resolveHostRpc],
-  );
-
-  const markAllInboxRead = useCallback(
-    async (scope: 'all' | 'bots' | 'groups' = 'all', targetHostId?: string): Promise<InboxMarkAllReadResponse> => {
-      const resolved = resolveHostRpc(targetHostId);
-      if (!resolved) throw new RemoteProtocolError('HOST_OFFLINE');
-      const res = await resolved.rpc.invoke<InboxMarkAllReadResponse>('inbox.markAllRead', { scope });
-      void fetchUnifiedInbox(resolved.resolvedHostId);
-      return res;
-    },
-    [fetchUnifiedInbox, resolveHostRpc],
-  );
-
-  const undoInboxAction = useCallback(
-    async (undoToken: string, targetHostId?: string): Promise<InboxUndoResponse> => {
-      const resolved = resolveHostRpc(targetHostId);
-      if (!resolved) throw new RemoteProtocolError('HOST_OFFLINE');
-      const res = await resolved.rpc.invoke<InboxUndoResponse>('inbox.undo', { undoToken });
-      void fetchUnifiedInbox(resolved.resolvedHostId);
-      return res;
-    },
-    [fetchUnifiedInbox, resolveHostRpc],
-  );
-
-  const listFlowRetrospective = useCallback(
-    async (
-      flowId: string,
-      options?: { includeHistory?: boolean; limit?: number },
-      targetHostId?: string,
-    ): Promise<MobileFlowRetrospectiveListResponse> => {
-      const resolved = resolveHostRpc(targetHostId);
-      if (!resolved) return { items: [], inFlight: false };
-      try {
-        const res = await resolved.rpc.invoke<MobileFlowRetrospectiveListResponse>('flows.retrospective.list', {
-          flowId,
-          ...(options ?? {}),
-        });
-        return {
-          flowId: res?.flowId ?? flowId,
-          items: Array.isArray(res?.items) ? res.items : [],
-          inFlight: Boolean(res?.inFlight),
-          cooldownUntil: res?.cooldownUntil,
-          backoffUntil: res?.backoffUntil,
-        };
-      } catch {
-        return { items: [], inFlight: false };
-      }
-    },
-    [resolveHostRpc],
-  );
-
-  const triggerFlowRetrospective = useCallback(
-    async (
-      flowId: string,
-      targetHostId?: string,
-    ): Promise<{ kind?: 'stage_a' | 'queued'; suggestion?: { id: string }; run?: { id: string } }> => {
-      const resolved = resolveHostRpc(targetHostId);
-      if (!resolved) throw new RemoteProtocolError('HOST_OFFLINE');
-      const res = await resolved.rpc.invoke<{
-        kind?: 'stage_a' | 'queued';
-        suggestion?: { id: string };
-        run?: { id: string };
-      }>('flows.retrospective.trigger', { flowId });
-      void fetchUnifiedInbox(resolved.resolvedHostId);
-      return res ?? {};
-    },
-    [fetchUnifiedInbox, resolveHostRpc],
-  );
-
-  const applyFlowOptimization = useCallback(
-    async (
-      params: { suggestionId: string; expectedFlowVersion: number; rerunAfterApply?: boolean },
-      targetHostId?: string,
-    ): Promise<{ flow: MobileFlowSummary; undoToken?: string; rerunId?: string }> => {
-      const resolved = resolveHostRpc(targetHostId);
-      if (!resolved) throw new RemoteProtocolError('HOST_OFFLINE');
-      const res = await resolved.rpc.invoke<{ flow: MobileFlowSummary; undoToken?: string; rerunId?: string }>(
-        'flows.retrospective.apply',
-        params,
-      );
-      if (res?.flow && resolved.resolvedHostId === useHostSessionStore.getState().activeHost?.hostId) {
-        const normalized = normalizeMobileFlowList([res.flow])[0] ?? res.flow;
-        setFlows((prev) => prev.map((f) => (f.id === normalized.id ? normalized : f)));
-      }
-      void fetchUnifiedInbox(resolved.resolvedHostId);
-      return res;
-    },
-    [fetchUnifiedInbox, resolveHostRpc],
-  );
-
-  const rollbackFlowOptimization = useCallback(
-    async (
-      params: { suggestionId: string; force?: boolean },
-      targetHostId?: string,
-    ): Promise<{ flow: MobileFlowSummary }> => {
-      const resolved = resolveHostRpc(targetHostId);
-      if (!resolved) throw new RemoteProtocolError('HOST_OFFLINE');
-      const res = await resolved.rpc.invoke<{ flow: MobileFlowSummary }>('flows.retrospective.rollback', params);
-      if (res?.flow && resolved.resolvedHostId === useHostSessionStore.getState().activeHost?.hostId) {
-        const normalized = normalizeMobileFlowList([res.flow])[0] ?? res.flow;
-        setFlows((prev) => prev.map((f) => (f.id === normalized.id ? normalized : f)));
-      }
-      void fetchUnifiedInbox(resolved.resolvedHostId);
-      return res;
-    },
-    [fetchUnifiedInbox, resolveHostRpc],
-  );
-
-  const dismissFlowOptimization = useCallback(
-    async (suggestionId: string, targetHostId?: string): Promise<{ undoToken?: string }> => {
-      const resolved = resolveHostRpc(targetHostId);
-      if (!resolved) throw new RemoteProtocolError('HOST_OFFLINE');
-      const res = await resolved.rpc.invoke<{ undoToken?: string }>('flows.retrospective.dismiss', { suggestionId });
-      void fetchUnifiedInbox(resolved.resolvedHostId);
-      return res ?? {};
-    },
-    [fetchUnifiedInbox, resolveHostRpc],
-  );
-
-  const undoFlowOptimization = useCallback(
-    async (
-      undoToken: string,
-      targetHostId?: string,
-    ): Promise<{ kind: 'apply' | 'dismiss'; flow?: MobileFlowSummary }> => {
-      const resolved = resolveHostRpc(targetHostId);
-      if (!resolved) throw new RemoteProtocolError('HOST_OFFLINE');
-      const res = await resolved.rpc.invoke<{ kind: 'apply' | 'dismiss'; flow?: MobileFlowSummary }>(
-        'flows.retrospective.undo',
-        { undoToken },
-      );
-      if (res?.flow && resolved.resolvedHostId === useHostSessionStore.getState().activeHost?.hostId) {
-        const normalized = normalizeMobileFlowList([res.flow])[0] ?? res.flow;
-        setFlows((prev) => prev.map((f) => (f.id === normalized.id ? normalized : f)));
-      }
-      void fetchUnifiedInbox(resolved.resolvedHostId);
-      return res;
-    },
-    [fetchUnifiedInbox, resolveHostRpc],
-  );
-
-  const handoffFlowOptimizationToBot = useCallback(
-    async (
-      params: { suggestionId: string; botId?: string; sessionMode?: 'new' | 'latest'; note?: string },
-      targetHostId?: string,
-    ): Promise<{ botId: string; sessionId: string; runId?: string }> => {
-      const resolved = resolveHostRpc(targetHostId);
-      if (!resolved) throw new RemoteProtocolError('HOST_OFFLINE');
-      const res = await resolved.rpc.invoke<{ botId: string; sessionId: string; runId?: string }>(
-        'flows.retrospective.handoffToBot',
-        params,
-      );
-      void fetchUnifiedInbox(resolved.resolvedHostId);
-      return res;
-    },
-    [fetchUnifiedInbox, resolveHostRpc],
-  );
-
-  const rollbackFlowVersion = useCallback(
-    async (
-      params: { flowId: string; targetVersion: number; expectedVersion: number },
-      targetHostId?: string,
-    ): Promise<MobileFlowSummary> => {
-      const resolved = resolveHostRpc(targetHostId);
-      if (!resolved) throw new RemoteProtocolError('HOST_OFFLINE');
-      const updated = await resolved.rpc.invoke<MobileFlowSummary>('flows.rollbackVersion', params);
-      if (updated) {
-        const normalized = normalizeMobileFlowList([updated])[0] ?? updated;
-        if (resolved.resolvedHostId === useHostSessionStore.getState().activeHost?.hostId) {
-          setFlows((prev) => prev.map((f) => (f.id === normalized.id ? normalized : f)));
-        }
-        return normalized;
-      }
-      return updated;
-    },
-    [resolveHostRpc],
-  );
-
-  const listBotWaits = useCallback(
-    async (botId: string): Promise<BotEventWaitPublic[]> => {
-      const rpc = getActiveRpc();
-      if (!rpc) return [];
-      try {
-        const rows = await rpc.invoke<BotEventWaitPublic[]>('waits.list', { botId, status: 'waiting' });
-        return Array.isArray(rows) ? rows : [];
-      } catch {
-        return [];
-      }
-    },
-    [getActiveRpc],
-  );
-
-  const closeBotWait = useCallback(
-    async (waitId: string) => {
-      const rpc = getActiveRpc();
-      if (!rpc) throw new RemoteProtocolError('HOST_OFFLINE');
-      await rpc.invoke('waits.close', { id: waitId });
-    },
-    [getActiveRpc],
-  );
-
-  const setBotNotificationLevel = useCallback(
-    async (botId: string, level: BotNotificationLevel | null) => {
-      const rpc = getActiveRpc();
-      if (!rpc) throw new RemoteProtocolError('HOST_OFFLINE');
-      await rpc.invoke('bots.setNotificationLevel', { id: botId, notificationLevel: level });
-    },
-    [getActiveRpc],
-  );
-
-  const listWebhooks = useCallback(async (): Promise<InboundWebhookSummary[]> => {
-    const rpc = getActiveRpc();
-    if (!rpc) return [];
-    try {
-      const rows = await rpc.invoke<InboundWebhookSummary[]>('webhooks.list', {});
-      return Array.isArray(rows) ? rows : [];
-    } catch {
-      return [];
-    }
-  }, [getActiveRpc]);
-
-  const getWebhookRelayStatus = useCallback(async (): Promise<WebhookRelayStatusSummary | null> => {
-    const rpc = getActiveRpc();
-    if (!rpc) return null;
-    try {
-      return await rpc.invoke<WebhookRelayStatusSummary>('webhooks.getRelayStatus', {});
-    } catch {
-      return null;
-    }
-  }, [getActiveRpc]);
-
-  const setWebhookEnabled = useCallback(
-    async (id: string, enabled: boolean): Promise<InboundWebhookSummary | null> => {
-      const rpc = getActiveRpc();
-      if (!rpc) throw new RemoteProtocolError('HOST_OFFLINE');
-      return rpc.invoke<InboundWebhookSummary>('webhooks.setEnabled', { id, enabled });
-    },
-    [getActiveRpc],
-  );
-
-  const rotateWebhookUrl = useCallback(
-    async (id: string): Promise<InboundWebhookSummary | null> => {
-      const rpc = getActiveRpc();
-      if (!rpc) throw new RemoteProtocolError('HOST_OFFLINE');
-      const res = await rpc.invoke<{ webhook?: InboundWebhookSummary }>('webhooks.rotateUrl', { id });
-      return res?.webhook ?? null;
-    },
-    [getActiveRpc],
-  );
-
-  const listWebhookDeliveries = useCallback(
-    async (id: string, limit = 20): Promise<WebhookDeliveryLogPublic[]> => {
-      const rpc = getActiveRpc();
-      if (!rpc) return [];
-      try {
-        const rows = await rpc.invoke<WebhookDeliveryLogPublic[]>('webhooks.listDeliveries', { id, limit });
-        return Array.isArray(rows) ? rows : [];
-      } catch {
-        return [];
-      }
-    },
-    [getActiveRpc],
-  );
-
-  const sendTestPush = useCallback(async () => {
-    const rpc = getActiveRpc();
-    if (!rpc) throw new RemoteProtocolError('HOST_OFFLINE');
-    return rpc.invoke<{
-      attempted: number;
-      sent: number;
-      forwarded: number;
-      results: Array<{
-        deviceId: string;
-        platform: string;
-        ok: boolean;
-        forwarded: boolean;
-        outcome?: string;
-        error?: string;
-      }>;
-    }>('remote.testPush', {});
-  }, [getActiveRpc]);
+  const {
+    getPushPreferences,
+    setPushNotificationLevel,
+    getQuietHours,
+    getSettingsOverview,
+    setQuietHours,
+    getProactiveConfig,
+    saveProactiveConfig,
+    sendProactiveFeedbackAction,
+    fetchUnifiedInbox,
+    dismissInboxItems,
+    undismissInboxItems,
+    runInboxBatchAction,
+    markAllInboxRead,
+    undoInboxAction,
+    listFlowRetrospective,
+    triggerFlowRetrospective,
+    applyFlowOptimization,
+    rollbackFlowOptimization,
+    dismissFlowOptimization,
+    undoFlowOptimization,
+    handoffFlowOptimizationToBot,
+    rollbackFlowVersion,
+    listBotWaits,
+    closeBotWait,
+    setBotNotificationLevel,
+    listWebhooks,
+    getWebhookRelayStatus,
+    setWebhookEnabled,
+    rotateWebhookUrl,
+    listWebhookDeliveries,
+    sendTestPush,
+  } = useGovernanceAndInboxActions({
+    getActiveRpc,
+    resolveHostRpc,
+    activeHostRef,
+    setFlows,
+  });
 
   const listFlowTemplates = useCallback(async (): Promise<MobileFlowTemplate[]> => {
     const rpc = getActiveRpc();
@@ -4999,196 +3798,45 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
     [getActiveRpc],
   );
 
-  const saveBotMemory = useCallback(
-    async (input: {
-      botId: string;
-      id?: string;
-      expectedVersion?: number;
-      text: string;
-      tier?: 'essential' | 'searchable';
-      pinned?: boolean;
-      until?: string | null;
-    }): Promise<MobileMemoryItem | undefined> => {
-      const rpc = getActiveRpc();
-      if (!rpc) throw new RemoteProtocolError('HOST_OFFLINE');
-      return rpc.invoke<MobileMemoryItem>('memory.save', input);
-    },
-    [getActiveRpc],
-  );
-
-  const deleteBotMemory = useCallback(
-    async (botId: string, id: string, expectedVersion: number) => {
-      const rpc = getActiveRpc();
-      if (!rpc) throw new RemoteProtocolError('HOST_OFFLINE');
-      await rpc.invoke('memory.delete', { botId, id, expectedVersion });
-    },
-    [getActiveRpc],
-  );
-
-  const setBotMemoryTier = useCallback(
-    async (botId: string, id: string, expectedVersion: number, tier: 'essential' | 'searchable') => {
-      const rpc = getActiveRpc();
-      if (!rpc) throw new RemoteProtocolError('HOST_OFFLINE');
-      return rpc.invoke<MobileMemoryItem>('memory.setTier', { botId, id, expectedVersion, tier });
-    },
-    [getActiveRpc],
-  );
-
-  const setBotMemoryPinned = useCallback(
-    async (botId: string, id: string, expectedVersion: number, pinned: boolean) => {
-      const rpc = getActiveRpc();
-      if (!rpc) throw new RemoteProtocolError('HOST_OFFLINE');
-      return rpc.invoke<MobileMemoryItem>('memory.setPinned', { botId, id, expectedVersion, pinned });
-    },
-    [getActiveRpc],
-  );
-
-  const setBotMemoryExpiry = useCallback(
-    async (botId: string, id: string, expectedVersion: number, until: string | null) => {
-      const rpc = getActiveRpc();
-      if (!rpc) throw new RemoteProtocolError('HOST_OFFLINE');
-      return rpc.invoke<MobileMemoryItem>('memory.setExpiry', { botId, id, expectedVersion, until });
-    },
-    [getActiveRpc],
-  );
-
-  const restoreRetiredBotMemory = useCallback(
-    async (botId: string, id: string, expectedVersion: number) => {
-      const rpc = getActiveRpc();
-      if (!rpc) throw new RemoteProtocolError('HOST_OFFLINE');
-      return rpc.invoke<MobileMemoryItem>('memory.restoreRetired', { botId, id, expectedVersion });
-    },
-    [getActiveRpc],
-  );
-
-  const curateBotMemoryNow = useCallback(
-    async (botId: string) => {
-      const rpc = getActiveRpc();
-      if (!rpc) throw new RemoteProtocolError('HOST_OFFLINE');
-      return rpc.invoke<{ queued?: boolean; expiryOnly?: boolean }>('memory.curateNow', { botId });
-    },
-    [getActiveRpc],
-  );
-
-  const previewUndoMemoryCuration = useCallback(
-    async (botId: string, batchId: string) => {
-      const rpc = getActiveRpc();
-      if (!rpc) throw new RemoteProtocolError('HOST_OFFLINE');
-      return rpc.invoke<MobileMemoryUndoPreview>('memory.previewUndoCurationBatch', { botId, batchId });
-    },
-    [getActiveRpc],
-  );
-
-  const undoMemoryCurationBatch = useCallback(
-    async (botId: string, batchId: string, mode: 'strict' | 'skip_conflicts' = 'strict') => {
-      const rpc = getActiveRpc();
-      if (!rpc) throw new RemoteProtocolError('HOST_OFFLINE');
-      return rpc.invoke<MobileMemoryUndoResult>('memory.undoCurationBatch', { botId, batchId, mode });
-    },
-    [getActiveRpc],
-  );
-
-  const listMemoryCandidates = useCallback(
-    async (botId: string): Promise<MobileMemoryCandidate[]> => {
-      const rpc = getActiveRpc();
-      if (!rpc) return [];
-      const rows = await rpc.invoke<MobileMemoryCandidate[]>('memory.candidates', { botId }).catch(() => []);
-      return Array.isArray(rows) ? rows.filter((c) => c.status === 'pending') : [];
-    },
-    [getActiveRpc],
-  );
-
-  const applyMemoryCandidate = useCallback(
-    async (botId: string, candidateId: string, expectedVersion: number, editedText?: string) => {
-      const rpc = getActiveRpc();
-      if (!rpc) throw new RemoteProtocolError('HOST_OFFLINE');
-      await rpc.invoke('memory.applyCandidate', {
-        botId,
-        id: candidateId,
-        expectedVersion,
-        ...(editedText ? { editedText } : {}),
-      });
-    },
-    [getActiveRpc],
-  );
-
-  const rejectMemoryCandidate = useCallback(
-    async (botId: string, candidateId: string, expectedVersion: number) => {
-      const rpc = getActiveRpc();
-      if (!rpc) throw new RemoteProtocolError('HOST_OFFLINE');
-      await rpc.invoke('memory.rejectCandidate', {
-        botId,
-        id: candidateId,
-        expectedVersion,
-      });
-    },
-    [getActiveRpc],
-  );
-
-  const askSideQuestion = useCallback(
-    async (
-      botId: string,
-      sessionId: string,
-      question: string,
-      anchorMessageId?: string,
-    ): Promise<MobileSideQuestionResult | null> => {
-      const rpc = getActiveRpc();
-      if (!rpc) throw new RemoteProtocolError('HOST_OFFLINE');
-      return rpc.invoke<MobileSideQuestionResult>('conversations.askSideQuestion', {
-        botId,
-        sessionId,
-        question,
-        ...(anchorMessageId ? { anchorMessageId } : {}),
-      });
-    },
-    [getActiveRpc],
-  );
-
-  const deleteConversationMessage = useCallback(
-    async (botId: string, sessionId: string, messageId: string) => {
-      const rpc = getActiveRpc();
-      if (!rpc) throw new RemoteProtocolError('HOST_OFFLINE');
-      await rpc.invoke('conversations.deleteMessage', {
-        botId,
-        sessionId,
-        messageId,
-        confirmedHighRisk: true,
-      });
-      await loadBotConversation(botId, sessionId).catch(() => {});
-    },
-    [getActiveRpc, loadBotConversation],
-  );
-
-  const listBotTasks = useCallback(
-    async (
-      botId: string,
-      sessionId?: string,
-      includeTerminal = false,
-    ): Promise<import('../features/bots/botChatStore').MobileAsyncBotTask[]> => {
-      const rpc = getActiveRpc();
-      if (!rpc) return [];
-      try {
-        const rows = await rpc.invoke<import('../features/bots/botChatStore').MobileAsyncBotTask[]>('botTasks.list', {
-          botId,
-          ...(sessionId ? { sessionId } : {}),
-          includeTerminal,
-        });
-        return Array.isArray(rows) ? rows : [];
-      } catch {
-        return [];
-      }
-    },
-    [getActiveRpc],
-  );
-
-  const cancelBotTask = useCallback(
-    async (taskId: string) => {
-      const rpc = getActiveRpc();
-      if (!rpc) throw new RemoteProtocolError('HOST_OFFLINE');
-      await rpc.invoke('botTasks.cancel', { taskId });
-    },
-    [getActiveRpc],
-  );
+  const {
+    saveBotMemory,
+    deleteBotMemory,
+    setBotMemoryTier,
+    setBotMemoryPinned,
+    setBotMemoryExpiry,
+    restoreRetiredBotMemory,
+    curateBotMemoryNow,
+    previewUndoMemoryCuration,
+    undoMemoryCurationBatch,
+    listMemoryCandidates,
+    applyMemoryCandidate,
+    rejectMemoryCandidate,
+    askSideQuestion,
+    deleteConversationMessage,
+    listBotTasks,
+    cancelBotTask,
+    listControlActions,
+    undoControlAction,
+    listBotMemory,
+    listBotFollowUps,
+    respondFollowUp,
+    ignoreFollowUp,
+    closeFollowUp,
+    getConversationContext,
+    compactConversation,
+    forkConversation,
+    listArchivedConversations,
+    restoreConversation,
+    previewRewind,
+    commitRewind,
+  } = useBotMemoryAndFollowUpActions({
+    getActiveRpc,
+    refreshWorkspace,
+    loadBotConversation,
+    registerRunTarget,
+    setConversationsByBot,
+    chatCtrlRef,
+  });
 
   const clearLocalOfflineCache = useCallback(async () => {
     const knownHostIds = new Set<string>(credsByHostRef.current.keys());
@@ -5948,642 +4596,45 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
     [getActiveRpc],
   );
 
-  const listControlActions = useCallback(
-    async (params: { botId?: string; sessionId?: string; runId?: string }): Promise<MobileControlActionRecord[]> => {
-      const rpc = getActiveRpc();
-      if (!rpc) return [];
-      const res = await rpc.invoke<MobileControlActionRecord[]>('controlActions.list', params).catch(() => []);
-      return Array.isArray(res) ? res : [];
-    },
-    [getActiveRpc],
-  );
-
-  const undoControlAction = useCallback(
-    async (actionId: string) => {
-      const rpc = getActiveRpc();
-      if (!rpc) throw new RemoteProtocolError('HOST_OFFLINE');
-      await rpc.invoke('controlActions.undo', { actionId });
-      void refreshWorkspace().catch(() => {});
-    },
-    [getActiveRpc, refreshWorkspace],
-  );
-
-  const listBotMemory = useCallback(
-    async (
-      botId: string,
-      query?: string,
-      statusFilter?: 'active' | 'paused' | 'retired' | 'all',
-    ): Promise<{ items: MobileMemoryItem[]; budget: MobileMemoryBudget | null }> => {
-      const rpc = getActiveRpc();
-      if (!rpc) return { items: [], budget: null };
-      const listInput = statusFilter
-        ? { botId, ...(query ? { query } : {}), statusFilter }
-        : { botId, ...(query ? { query } : {}) };
-      const [items, budget] = await Promise.all([
-        query
-          ? rpc.invoke<MobileMemoryItem[]>('memory.search', listInput)
-          : rpc.invoke<MobileMemoryItem[]>('memory.list', listInput),
-        rpc.invoke<MobileMemoryBudget>('memory.budget', { botId }).catch(() => null),
-      ]);
-      return {
-        items: Array.isArray(items) ? items : [],
-        budget,
-      };
-    },
-    [getActiveRpc],
-  );
-
-  const listBotFollowUps = useCallback(
-    async (botId: string): Promise<MobileFollowUpRecord[]> => {
-      const rpc = getActiveRpc();
-      if (!rpc) return [];
-      const res = await rpc.invoke<MobileFollowUpRecord[]>('followUps.list', { botId }).catch(() => []);
-      return Array.isArray(res) ? res : [];
-    },
-    [getActiveRpc],
-  );
-
-  const respondFollowUp = useCallback(
-    async (botId: string, followUp: MobileFollowUpRecord, text: string) => {
-      const rpc = getActiveRpc();
-      if (!rpc) return;
-      const reqId = `mob_fu_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
-      const res = await rpc.invoke<{ runId?: string }>('followUps.respond', {
-        botId,
-        id: followUp.id,
-        expectedVersion: followUp.version,
-        requestId: reqId,
-        text,
-      });
-      if (res?.runId) {
-        registerRunTarget(res.runId, { kind: 'bot', botId, sessionId: followUp.sessionId });
-        void rpc.subscribe([`run:${res.runId}`]).catch(() => {});
-      }
-    },
-    [getActiveRpc, registerRunTarget],
-  );
-
-  const ignoreFollowUp = useCallback(
-    async (botId: string, followUp: MobileFollowUpRecord) => {
-      const rpc = getActiveRpc();
-      if (!rpc) return;
-      await rpc.invoke('followUps.ignore', {
-        botId,
-        id: followUp.id,
-        expectedVersion: followUp.version,
-      });
-    },
-    [getActiveRpc],
-  );
-
-  const closeFollowUp = useCallback(
-    async (botId: string, followUp: MobileFollowUpRecord) => {
-      const rpc = getActiveRpc();
-      if (!rpc) return;
-      await rpc.invoke('followUps.close', {
-        botId,
-        id: followUp.id,
-        expectedVersion: followUp.version,
-      });
-    },
-    [getActiveRpc],
-  );
-
-  const getConversationContext = useCallback(
-    async (botId: string, sessionId?: string): Promise<MobileSessionContextSnapshot | null> => {
-      const rpc = getActiveRpc();
-      if (!rpc) return null;
-      const raw = await rpc
-        .invoke<Record<string, unknown>>('conversations.context', {
-          botId,
-          ...(sessionId ? { sessionId } : {}),
-        })
-        .catch(() => null);
-      if (!raw || typeof raw !== 'object') return null;
-      const usedTokens = typeof raw.usedTokens === 'number' ? raw.usedTokens : 0;
-      const windowTokens = typeof raw.windowTokens === 'number' ? raw.windowTokens : 0;
-      const percent =
-        typeof raw.percent === 'number'
-          ? Math.round(raw.percent)
-          : windowTokens > 0
-            ? Math.min(100, Math.round((usedTokens / windowTokens) * 100))
-            : 0;
-      return {
-        usedTokens,
-        windowTokens,
-        percent,
-        messageCount: typeof raw.messageCount === 'number' ? raw.messageCount : undefined,
-        compactionCount: typeof raw.compactionCount === 'number' ? raw.compactionCount : undefined,
-        recommendedCompact: Boolean(raw.recommendedCompact),
-      };
-    },
-    [getActiveRpc],
-  );
-
-  const compactConversation = useCallback(
-    async (botId: string, sessionId: string) => {
-      const rpc = getActiveRpc();
-      if (!rpc) return;
-      await rpc.invoke('conversations.compact', { botId, sessionId });
-      await loadBotConversation(botId, sessionId).catch(() => {});
-    },
-    [getActiveRpc, loadBotConversation],
-  );
-
-  const forkConversation = useCallback(
-    async (
-      botId: string,
-      sessionId: string,
-      fromMessageId: string,
-      title?: string,
-    ): Promise<MobileConversationItem | undefined> => {
-      const rpc = getActiveRpc();
-      if (!rpc) return undefined;
-      const created = await rpc.invoke<MobileConversationItem>('conversations.fork', {
-        botId,
-        sessionId,
-        fromMessageId,
-        ...(title ? { title } : {}),
-      });
-      if (created) {
-        setConversationsByBot((prev) => ({
-          ...prev,
-          [botId]: [created, ...(prev[botId] ?? []).filter((c) => c.id !== created.id)],
-        }));
-      }
-      return created;
-    },
-    [getActiveRpc],
-  );
-
-  const listArchivedConversations = useCallback(
-    async (botId: string): Promise<MobileConversationItem[]> => {
-      const rpc = getActiveRpc();
-      if (!rpc) return [];
-      const rows = await rpc
-        .invoke<MobileConversationItem[]>('conversations.list', { botId, includeArchived: true })
-        .catch(() => []);
-      return Array.isArray(rows) ? rows.filter((c) => c.archived) : [];
-    },
-    [getActiveRpc],
-  );
-
-  const restoreConversation = useCallback(
-    async (botId: string, sessionId: string, expectedVersion?: number) => {
-      const rpc = getActiveRpc();
-      if (!rpc) return;
-      let version = expectedVersion;
-      if (typeof version !== 'number') {
-        const archived = await rpc
-          .invoke<MobileConversationItem[]>('conversations.list', { botId, includeArchived: true })
-          .catch(() => []);
-        const match = Array.isArray(archived) ? archived.find((c) => c.id === sessionId) : undefined;
-        if (typeof match?.version === 'number') version = match.version;
-      }
-      await rpc.invoke('conversations.restore', {
-        botId,
-        sessionId,
-        ...(typeof version === 'number' ? { expectedVersion: version } : {}),
-      });
-      const convs = await chatCtrlRef.current?.listConversations(botId).catch(() => null);
-      if (convs) {
-        setConversationsByBot((prev) => ({ ...prev, [botId]: convs }));
-      }
-    },
-    [getActiveRpc],
-  );
-
-  const previewRewind = useCallback(
-    async (botId: string, sessionId: string, targetMessageId: string): Promise<MobileRewindPreview | null> => {
-      const rpc = getActiveRpc();
-      if (!rpc) return null;
-      return rpc.invoke<MobileRewindPreview>('conversations.rewindPreview', {
-        botId,
-        sessionId,
-        targetMessageId,
-      });
-    },
-    [getActiveRpc],
-  );
-
-  const commitRewind = useCallback(
-    async (botId: string, sessionId: string, targetMessageId: string) => {
-      const rpc = getActiveRpc();
-      if (!rpc) return;
-      await rpc.invoke('conversations.rewindCommit', {
-        botId,
-        sessionId,
-        targetMessageId,
-        restoreFiles: true,
-        confirmedHighRisk: true,
-      });
-      await loadBotConversation(botId, sessionId).catch(() => {});
-    },
-    [getActiveRpc, loadBotConversation],
-  );
-
-  const inspectRunDetail = useCallback(
-    async (runId: string, options?: { throwOnError?: boolean }): Promise<MobileRunInspectDetail | null> => {
-      const rpc = getActiveRpc();
-      if (!rpc) {
-        if (options?.throwOnError) {
-          throw new Error('NOT_CONNECTED');
-        }
-        return null;
-      }
-      if (options?.throwOnError) {
-        return rpc.invoke<MobileRunInspectDetail>('runs.get', { runId });
-      }
-      return rpc.invoke<MobileRunInspectDetail>('runs.get', { runId }).catch(() => null);
-    },
-    [getActiveRpc],
-  );
-
-  const searchGlobal = useCallback(
-    async (query: string, limit = 30): Promise<MobileGlobalSearchHit[]> => {
-      const rpc = getActiveRpc();
-      const q = query.trim();
-      if (!rpc || !q) return [];
-      const res = await rpc.invoke<unknown>('search.global', { query: q, limit });
-      if (Array.isArray(res)) return res as MobileGlobalSearchHit[];
-      if (res && typeof res === 'object' && Array.isArray((res as { items?: unknown }).items)) {
-        return (res as { items: MobileGlobalSearchHit[] }).items;
-      }
-      return [];
-    },
-    [getActiveRpc],
-  );
-
-  const listLibrary = useCallback(
-    async (params: MobileLibraryListParams = {}): Promise<MobileLibraryListResponse> => {
-      const rpc = getActiveRpc();
-      if (!rpc) throw new RemoteProtocolError('HOST_OFFLINE');
-      return listRemoteLibrary(rpc, params);
-    },
-    [getActiveRpc],
-  );
-
-  const getLibraryItem = useCallback(
-    async (itemId: string): Promise<MobileLibraryItem> => {
-      const rpc = getActiveRpc();
-      if (!rpc) throw new RemoteProtocolError('HOST_OFFLINE');
-      return getRemoteLibraryItem(rpc, itemId);
-    },
-    [getActiveRpc],
-  );
-
-  const previewLibraryItem = useCallback(
-    async (itemId: string, sheet?: string): Promise<MobileLibraryPreviewPayload> => {
-      const rpc = getActiveRpc();
-      if (!rpc) throw new RemoteProtocolError('HOST_OFFLINE');
-      return previewRemoteLibraryItem(rpc, itemId, sheet);
-    },
-    [getActiveRpc],
-  );
-
-  const stageLibraryItemToBot = useCallback(
-    async (itemId: string, botId: string): Promise<MobileLibraryStageToTargetResult> => {
-      const rpc = getActiveRpc();
-      if (!rpc) throw new RemoteProtocolError('HOST_OFFLINE');
-      return stageRemoteLibraryToBot(rpc, itemId, botId);
-    },
-    [getActiveRpc],
-  );
-
-  const getUsageSummary = useCallback(
-    async (range: 'today' | '7d' | '30d' | 'all' = '7d'): Promise<MobileUsageSummary | null> => {
-      const rpc = getActiveRpc();
-      if (!rpc) throw new RemoteProtocolError('HOST_OFFLINE');
-      return rpc.invoke<MobileUsageSummary>('usage.summary', { range });
-    },
-    [getActiveRpc],
-  );
-
-  const getUsageBreakdown = useCallback(
-    async (
-      range: 'today' | '7d' | '30d' | 'all' = '7d',
-    ): Promise<{ model: MobileUsageBreakdownRow[]; executor: MobileUsageBreakdownRow[] }> => {
-      const rpc = getActiveRpc();
-      if (!rpc) throw new RemoteProtocolError('HOST_OFFLINE');
-      const raw = await rpc.invoke<Record<string, unknown>>('usage.breakdown', { range });
-      return {
-        model: normalizeUsageBreakdownRows(raw?.model),
-        executor: normalizeUsageBreakdownRows(raw?.executor),
-      };
-    },
-    [getActiveRpc],
-  );
-
-  const getUsageQuotas = useCallback(
-    async (forceRefresh = false): Promise<MobileUsageQuotasResult | null> => {
-      const rpc = getActiveRpc();
-      if (!rpc) throw new RemoteProtocolError('HOST_OFFLINE');
-      return rpc.invoke<MobileUsageQuotasResult>('usage.quotas', { forceRefresh });
-    },
-    [getActiveRpc],
-  );
-
-  const listMcpServers = useCallback(async (): Promise<MobileMcpServerSummary[]> => {
-    const rpc = getActiveRpc();
-    if (!rpc) throw new RemoteProtocolError('HOST_OFFLINE');
-    const res = await rpc.invoke<unknown>('tools.list', {});
-    return Array.isArray(res) ? (res as MobileMcpServerSummary[]) : [];
-  }, [getActiveRpc]);
-
-  const listChannels = useCallback(async (): Promise<MobileChannelSummary[]> => {
-    const rpc = getActiveRpc();
-    if (!rpc) throw new RemoteProtocolError('HOST_OFFLINE');
-    const res = await rpc.invoke<unknown>('channels.list', {});
-    return Array.isArray(res) ? (res as MobileChannelSummary[]) : [];
-  }, [getActiveRpc]);
-
-  const listMcpOptOuts = useCallback(
-    async (botId?: string): Promise<MobileMcpOptOut[]> => {
-      const rpc = getActiveRpc();
-      if (!rpc) throw new RemoteProtocolError('HOST_OFFLINE');
-      const res = await rpc.invoke<unknown>('tools.listOptOuts', botId ? { executor: { kind: 'bot', id: botId } } : {});
-      return Array.isArray(res) ? (res as MobileMcpOptOut[]) : [];
-    },
-    [getActiveRpc],
-  );
-
-  const setMcpServerEnabled = useCallback(
-    async (
-      serverId: string,
-      enabled: boolean,
-      expectedVersion: number,
-    ): Promise<MobileMcpServerSummary | undefined> => {
-      const rpc = getActiveRpc();
-      if (!rpc) throw new RemoteProtocolError('HOST_OFFLINE');
-      return rpc.invoke<MobileMcpServerSummary>('tools.setEnabled', {
-        id: serverId,
-        enabled,
-        expectedVersion,
-        confirmedHighRisk: true,
-      });
-    },
-    [getActiveRpc],
-  );
-
-  const bindMcpServerToBot = useCallback(
-    async (botId: string, serverId: string) => {
-      const rpc = getActiveRpc();
-      if (!rpc) throw new RemoteProtocolError('HOST_OFFLINE');
-      await rpc.invoke('tools.bindServer', {
-        executor: { kind: 'bot', id: botId },
-        serverId,
-        confirmedHighRisk: true,
-      });
-    },
-    [getActiveRpc],
-  );
-
-  const unbindMcpServerFromBot = useCallback(
-    async (botId: string, serverId: string) => {
-      const rpc = getActiveRpc();
-      if (!rpc) throw new RemoteProtocolError('HOST_OFFLINE');
-      await rpc.invoke('tools.unbindServer', {
-        executor: { kind: 'bot', id: botId },
-        serverId,
-        confirmedHighRisk: true,
-      });
-    },
-    [getActiveRpc],
-  );
-
-  const listSkills = useCallback(async (): Promise<MobileSkillSummary[]> => {
-    const rpc = getActiveRpc();
-    if (!rpc) throw new RemoteProtocolError('HOST_OFFLINE');
-    const res = await rpc.invoke<unknown>('skills.list', {});
-    return Array.isArray(res) ? (res as MobileSkillSummary[]) : [];
-  }, [getActiveRpc]);
-
-  const listSystemSkills = useCallback(async (): Promise<MobileSkillSummary[]> => {
-    const rpc = getActiveRpc();
-    if (!rpc) return [];
-    try {
-      const res = await rpc.invoke<unknown>('skills.listSystem', {});
-      return Array.isArray(res) ? (res as MobileSkillSummary[]) : [];
-    } catch {
-      // Older hosts without `skills.listSystem` degrade gracefully to an empty built-in list.
-      return [];
-    }
-  }, [getActiveRpc]);
-
-  const listSkillsForExecutor = useCallback(
-    async (botId: string): Promise<MobileExecutorSkillsPayload> => {
-      const rpc = getActiveRpc();
-      if (!rpc) throw new RemoteProtocolError('HOST_OFFLINE');
-      try {
-        const res = await rpc.invoke<unknown>('skills.listForExecutor', {
-          executor: { kind: 'bot', id: botId },
-        });
-        if (res && typeof res === 'object' && 'globalSkills' in res) {
-          const payload = res as Partial<MobileExecutorSkillsPayload>;
-          return {
-            globalSkills: Array.isArray(payload.globalSkills) ? payload.globalSkills : [],
-            workspaceSkills: Array.isArray(payload.workspaceSkills) ? payload.workspaceSkills : [],
-            systemSkills: Array.isArray(payload.systemSkills) ? payload.systemSkills : [],
-          };
-        }
-      } catch {
-        // Older host versions without `skills.listForExecutor` gracefully fall back to `skills.list`.
-      }
-      const globalSkills = await listSkills();
-      return { globalSkills, workspaceSkills: [], systemSkills: [] };
-    },
-    [getActiveRpc, listSkills],
-  );
-
-  const inspectSkill = useCallback(
-    async (skillId: string, executor?: { kind: 'bot' | 'flow'; id: string }): Promise<MobileSkillDetail | null> => {
-      const rpc = getActiveRpc();
-      if (!rpc) return null;
-      try {
-        const res = await rpc.invoke<unknown>('skills.inspect', {
-          id: skillId,
-          ...(executor ? { executor } : {}),
-        });
-        if (res && typeof res === 'object' && typeof (res as { content?: unknown }).content === 'string') {
-          return res as MobileSkillDetail;
-        }
-        return null;
-      } catch {
-        return null;
-      }
-    },
-    [getActiveRpc],
-  );
-
-  const setSkillEnabled = useCallback(
-    async (skillId: string, enabled: boolean, expectedVersion: number): Promise<MobileSkillSummary | undefined> => {
-      const rpc = getActiveRpc();
-      if (!rpc) throw new RemoteProtocolError('HOST_OFFLINE');
-      return rpc.invoke<MobileSkillSummary>('skills.setEnabled', {
-        id: skillId,
-        enabled,
-        expectedVersion,
-        confirmedHighRisk: true,
-      });
-    },
-    [getActiveRpc],
-  );
-
-  const bindSkillToBot = useCallback(
-    async (botId: string, skillId: string) => {
-      const rpc = getActiveRpc();
-      if (!rpc) throw new RemoteProtocolError('HOST_OFFLINE');
-      await rpc.invoke('skills.bind', {
-        skillId,
-        executor: { kind: 'bot', id: botId },
-        confirmedHighRisk: true,
-      });
-    },
-    [getActiveRpc],
-  );
-
-  const unbindSkillFromBot = useCallback(
-    async (botId: string, skillId: string) => {
-      const rpc = getActiveRpc();
-      if (!rpc) throw new RemoteProtocolError('HOST_OFFLINE');
-      await rpc.invoke('skills.unbind', {
-        skillId,
-        executor: { kind: 'bot', id: botId },
-        confirmedHighRisk: true,
-      });
-    },
-    [getActiveRpc],
-  );
-
-  const listWorkspaceTree = useCallback(
-    async (
-      botId: string,
-      query?: string,
-    ): Promise<{ roots: string[]; items: MobileWorkspaceTreeEntry[]; truncated: boolean }> => {
-      const rpc = getActiveRpc();
-      if (!rpc) return { roots: [], items: [], truncated: false };
-      const res = await rpc.invoke<{ roots?: string[]; items?: MobileWorkspaceTreeEntry[]; truncated?: boolean }>(
-        'workspace.tree',
-        { botId, ...(query?.trim() ? { query: query.trim() } : {}) },
-      );
-      return {
-        roots: Array.isArray(res?.roots) ? res.roots : [],
-        items: Array.isArray(res?.items) ? res.items : [],
-        truncated: res?.truncated === true,
-      };
-    },
-    [getActiveRpc],
-  );
-
-  const fetchModelReadiness = useCallback(async (): Promise<MobileModelReadinessSummary | null> => {
-    const rpc = getActiveRpc();
-    if (!rpc) return null;
-    try {
-      return await rpc.invoke<MobileModelReadinessSummary>('models.readinessSummary', {
-        language: languageRef.current,
-      });
-    } catch {
-      return null;
-    }
-  }, [getActiveRpc]);
-
-  const fetchOnboardingTemplates = useCallback(async (): Promise<MobileBotTemplate[]> => {
-    const rpc = getActiveRpc();
-    const lang = languageRef.current;
-    if (!rpc) return fallbackMobileBotTemplates(lang);
-    try {
-      const res = await rpc.invoke<{ bots?: MobileBotTemplate[] }>('onboarding.templates', { language: lang });
-      return Array.isArray(res?.bots) && res.bots.length > 0 ? res.bots : fallbackMobileBotTemplates(lang);
-    } catch {
-      return fallbackMobileBotTemplates(lang);
-    }
-  }, [getActiveRpc]);
-
-  const connectHostFreeOpenCode = useCallback(async (): Promise<void> => {
-    const rpc = getActiveRpc();
-    if (!rpc) return;
-    await rpc.invoke('models.connectFreeOpenCode', {});
-    await refreshWorkspace();
-  }, [getActiveRpc, refreshWorkspace]);
-
-  const openDesktopSettings = useCallback(
-    async (route = 'settings/models'): Promise<void> => {
-      const rpc = getActiveRpc();
-      if (!rpc) return;
-      await rpc.invoke('remote.openDesktopSettings', { route });
-    },
-    [getActiveRpc],
-  );
-
-  const planOnboardingBlueprint = useCallback(
-    async (input: {
-      prompt: string;
-      preferredKind?: 'auto' | 'bot' | 'flow';
-    }): Promise<{ blueprint: MobileOnboardingBlueprint; fallbackReason?: string } | null> => {
-      const rpc = getActiveRpc();
-      if (!rpc) return null;
-      return rpc.invoke<{ blueprint: MobileOnboardingBlueprint; fallbackReason?: string }>('onboarding.planBlueprint', {
-        prompt: input.prompt,
-        preferredKind: input.preferredKind ?? 'auto',
-        language: languageRef.current,
-      });
-    },
-    [getActiveRpc],
-  );
-
-  const commitOnboardingBlueprint = useCallback(
-    async (input: {
-      blueprint: MobileOnboardingBlueprint;
-      runInitialTask?: boolean;
-    }): Promise<MobileOnboardingCommitResult | null> => {
-      const rpc = getActiveRpc();
-      if (!rpc) return null;
-      const result = await rpc.invoke<MobileOnboardingCommitResult>('onboarding.commitBlueprint', {
-        blueprint: input.blueprint,
-        runInitialTask: input.runInitialTask === true,
-      });
-      await refreshWorkspace();
-      return result;
-    },
-    [getActiveRpc, refreshWorkspace],
-  );
-
-  const startRemoteDeviceOAuth = useCallback(
-    async (presetId: string): Promise<MobileDeviceOAuthStatus | null> => {
-      const rpc = getActiveRpc();
-      if (!rpc) return null;
-      return rpc.invoke<MobileDeviceOAuthStatus>('models.startRemoteDeviceOAuth', { presetId });
-    },
-    [getActiveRpc],
-  );
-
-  const getRemoteOAuthStatus = useCallback(
-    async (sessionId: string): Promise<MobileDeviceOAuthStatus | null> => {
-      const rpc = getActiveRpc();
-      if (!rpc) return null;
-      return rpc.invoke<MobileDeviceOAuthStatus>('models.oauthStatus', { sessionId });
-    },
-    [getActiveRpc],
-  );
-
-  const cancelRemoteOAuth = useCallback(
-    async (sessionId: string): Promise<void> => {
-      const rpc = getActiveRpc();
-      if (!rpc) return;
-      await rpc.invoke('models.cancelOAuth', { sessionId }).catch(() => {});
-    },
-    [getActiveRpc],
-  );
-
-  const commitRemoteOAuth = useCallback(
-    async (sessionId: string, poolMode: 'pooled' | 'standalone' = 'pooled'): Promise<void> => {
-      const rpc = getActiveRpc();
-      if (!rpc) return;
-      await rpc.invoke('models.commitOAuthConnection', { sessionId, poolMode });
-      await refreshWorkspace();
-    },
-    [getActiveRpc, refreshWorkspace],
-  );
+  const {
+    inspectRunDetail,
+    searchGlobal,
+    listLibrary,
+    getLibraryItem,
+    previewLibraryItem,
+    stageLibraryItemToBot,
+    getUsageSummary,
+    getUsageBreakdown,
+    getUsageQuotas,
+    listMcpServers,
+    listChannels,
+    listMcpOptOuts,
+    setMcpServerEnabled,
+    bindMcpServerToBot,
+    unbindMcpServerFromBot,
+    listSkills,
+    listSystemSkills,
+    listSkillsForExecutor,
+    inspectSkill,
+    setSkillEnabled,
+    bindSkillToBot,
+    unbindSkillFromBot,
+    listWorkspaceTree,
+    fetchModelReadiness,
+    fetchOnboardingTemplates,
+    connectHostFreeOpenCode,
+    openDesktopSettings,
+    planOnboardingBlueprint,
+    commitOnboardingBlueprint,
+    startRemoteDeviceOAuth,
+    getRemoteOAuthStatus,
+    cancelRemoteOAuth,
+    commitRemoteOAuth,
+  } = useCapabilitiesAndOnboardingActions({
+    getActiveRpc,
+    refreshWorkspace,
+    languageRef,
+  });
 
   const actionsValue = useMemo<RemoteAppActionsValue>(
     () => ({

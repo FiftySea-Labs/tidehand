@@ -1,0 +1,534 @@
+import type React from 'react';
+import { useCallback, useRef } from 'react';
+import {
+  buildLegacyInboxSnapshot,
+  parseRemoteSettingsOverview,
+  RemoteProtocolError,
+  unwrapQuietHoursResponse,
+  type BotEventWaitPublic,
+  type BotNotificationLevel,
+  type InboundWebhookSummary,
+  type InboxBatchActionResponse,
+  type InboxBatchActionType,
+  type InboxBatchTarget,
+  type InboxDismissResponse,
+  type InboxMarkAllReadResponse,
+  type InboxUndoResponse,
+  type LegacyAttentionInput,
+  type ProactiveConfigPublic,
+  type QuietHoursConfig,
+  type RemoteRpcClient,
+  type RemoteSettingsOverviewSnapshot,
+  type UnifiedInboxSnapshot,
+  type WebhookDeliveryLogPublic,
+  type WebhookRelayStatusSummary,
+} from '@tidehand/remote-protocol';
+import type { MobileFlowRetrospectiveListResponse } from '../../features/flows/flowRetrospective';
+import { normalizeMobileFlowList, type MobileFlowSummary } from '../../features/flows/flowStore';
+import { useAttentionStore, useFlowStore, useHostSessionStore, useRosterStore } from '../../stores/remoteStores';
+import type { PairedHostCredential } from '../../transport/secureStore';
+
+export interface GovernanceAndInboxDeps {
+  getActiveRpc: () => RemoteRpcClient | null;
+  resolveHostRpc: (targetHostId?: string) => { rpc: RemoteRpcClient; resolvedHostId: string } | null;
+  activeHostRef: React.MutableRefObject<PairedHostCredential | null>;
+  setFlows: React.Dispatch<React.SetStateAction<MobileFlowSummary[]>>;
+}
+
+export function useGovernanceAndInboxActions(deps: GovernanceAndInboxDeps) {
+  const { getActiveRpc, resolveHostRpc, activeHostRef, setFlows } = deps;
+  const quietHoursVersionRef = useRef<number | undefined>(undefined);
+
+  const getPushPreferences = useCallback(async (): Promise<{
+    pushNotificationLevel: 'needs_me' | 'all' | 'off';
+    pushDeliveryMode: string;
+  } | null> => {
+    const rpc = getActiveRpc();
+    if (!rpc) return null;
+    try {
+      const res = await rpc.invoke<{ pushNotificationLevel?: 'needs_me' | 'all' | 'off'; pushDeliveryMode?: string }>(
+        'remote.getPushPreferences',
+        {},
+      );
+      return {
+        pushNotificationLevel: res?.pushNotificationLevel ?? 'needs_me',
+        pushDeliveryMode: res?.pushDeliveryMode ?? 'auto',
+      };
+    } catch {
+      return null;
+    }
+  }, [getActiveRpc]);
+
+  const setPushNotificationLevel = useCallback(
+    async (level: 'needs_me' | 'all' | 'off') => {
+      const rpc = getActiveRpc();
+      if (!rpc) throw new RemoteProtocolError('HOST_OFFLINE');
+      await rpc.invoke('remote.setPushNotificationLevel', { pushNotificationLevel: level });
+    },
+    [getActiveRpc],
+  );
+
+  const getQuietHours = useCallback(async (): Promise<QuietHoursConfig | null> => {
+    const rpc = getActiveRpc();
+    if (!rpc) return null;
+    try {
+      const res = await rpc.invoke<unknown>('settings.getQuietHours', {});
+      const unwrapped = unwrapQuietHoursResponse(res);
+      if (unwrapped?.version !== undefined) quietHoursVersionRef.current = unwrapped.version;
+      return unwrapped?.quietHours ?? null;
+    } catch {
+      return null;
+    }
+  }, [getActiveRpc]);
+
+  const getSettingsOverview = useCallback(
+    async (includeUsage7d = true): Promise<RemoteSettingsOverviewSnapshot | null> => {
+      const rpc = getActiveRpc();
+      if (!rpc) return null;
+      try {
+        const res = await rpc.invoke<unknown>('settings.getOverview', { includeUsage7d });
+        return parseRemoteSettingsOverview(res);
+      } catch {
+        return null;
+      }
+    },
+    [getActiveRpc],
+  );
+
+  const setQuietHours = useCallback(
+    async (patch: Partial<QuietHoursConfig>): Promise<QuietHoursConfig | null> => {
+      const rpc = getActiveRpc();
+      if (!rpc) throw new RemoteProtocolError('HOST_OFFLINE');
+      const res = await rpc.invoke<unknown>('settings.setQuietHours', {
+        ...patch,
+        ...(quietHoursVersionRef.current !== undefined ? { expectedVersion: quietHoursVersionRef.current } : {}),
+      });
+      const unwrapped = unwrapQuietHoursResponse(res);
+      if (unwrapped?.version !== undefined) quietHoursVersionRef.current = unwrapped.version;
+      return unwrapped?.quietHours ?? null;
+    },
+    [getActiveRpc],
+  );
+
+  const getProactiveConfig = useCallback(
+    async (botId: string): Promise<ProactiveConfigPublic | null> => {
+      const rpc = getActiveRpc();
+      if (!rpc) return null;
+      try {
+        return await rpc.invoke<ProactiveConfigPublic>('proactive.getConfig', { botId });
+      } catch {
+        return null;
+      }
+    },
+    [getActiveRpc],
+  );
+
+  const saveProactiveConfig = useCallback(
+    async (input: {
+      botId: string;
+      enabled?: boolean;
+      cadence?: ProactiveConfigPublic['cadence'];
+      checklistItems?: ProactiveConfigPublic['checklistItems'];
+      dailyTokenBudget?: number;
+      dailyNotificationCap?: number;
+      activeHoursOverride?: ProactiveConfigPublic['activeHoursOverride'];
+    }): Promise<ProactiveConfigPublic | null> => {
+      const rpc = getActiveRpc();
+      if (!rpc) throw new RemoteProtocolError('HOST_OFFLINE');
+      return rpc.invoke<ProactiveConfigPublic>('proactive.saveConfig', input);
+    },
+    [getActiveRpc],
+  );
+
+  const sendProactiveFeedbackAction = useCallback(
+    async (input: {
+      botId: string;
+      sessionId?: string;
+      messageId?: string;
+      blockId: string;
+      action: 'act' | 'dismiss' | 'throttle' | 'pause';
+      actionId?: string;
+      prompt?: string;
+    }) => {
+      const rpc = getActiveRpc();
+      if (!rpc) throw new RemoteProtocolError('HOST_OFFLINE');
+      await rpc.invoke('proactive.feedbackAction', input);
+    },
+    [getActiveRpc],
+  );
+
+  const fetchUnifiedInbox = useCallback(
+    async (targetHostId?: string): Promise<UnifiedInboxSnapshot | null> => {
+      const resolved = resolveHostRpc(targetHostId);
+      if (!resolved) return null;
+      const { rpc, resolvedHostId } = resolved;
+      if (rpc.hasNegotiatedCapability('unified-inbox-v1')) {
+        try {
+          const snap = await rpc.invoke<UnifiedInboxSnapshot>('inbox.snapshot', { includeResolved: true });
+          useAttentionStore.getState().syncUnifiedInbox(resolvedHostId, snap, activeHostRef.current?.hostId);
+          return snap;
+        } catch {
+          return null;
+        }
+      }
+      // Graceful legacy host fallback without `unified-inbox-v1`.
+      const rawAttentions = useAttentionStore.getState().attentions as unknown as LegacyAttentionInput[];
+      const roster = useRosterStore.getState();
+      const flowState = useFlowStore.getState();
+      const botNames = new Map(roster.bots.map((b) => [b.id, b.name]));
+      const flowNames = new Map(flowState.flows.map((f) => [f.id, f.name]));
+      return buildLegacyInboxSnapshot({ attentions: rawAttentions, botNames, flowNames });
+    },
+    [activeHostRef, resolveHostRpc],
+  );
+
+  const dismissInboxItems = useCallback(
+    async (itemIds: string[], targetHostId?: string): Promise<InboxDismissResponse> => {
+      const resolved = resolveHostRpc(targetHostId);
+      if (!resolved) throw new RemoteProtocolError('HOST_OFFLINE');
+      const res = await resolved.rpc.invoke<InboxDismissResponse>('inbox.dismiss', { itemIds });
+      void fetchUnifiedInbox(resolved.resolvedHostId);
+      return res;
+    },
+    [fetchUnifiedInbox, resolveHostRpc],
+  );
+
+  const undismissInboxItems = useCallback(
+    async (itemIds: string[], targetHostId?: string): Promise<{ restoredCount: number }> => {
+      const resolved = resolveHostRpc(targetHostId);
+      if (!resolved) throw new RemoteProtocolError('HOST_OFFLINE');
+      const res = await resolved.rpc.invoke<{ restoredCount: number }>('inbox.undismiss', { itemIds });
+      void fetchUnifiedInbox(resolved.resolvedHostId);
+      return res;
+    },
+    [fetchUnifiedInbox, resolveHostRpc],
+  );
+
+  const runInboxBatchAction = useCallback(
+    async (
+      action: InboxBatchActionType,
+      targets: InboxBatchTarget[],
+      targetHostId?: string,
+    ): Promise<InboxBatchActionResponse> => {
+      const resolved = resolveHostRpc(targetHostId);
+      if (!resolved) throw new RemoteProtocolError('HOST_OFFLINE');
+      const res = await resolved.rpc.invoke<InboxBatchActionResponse>('inbox.batchAction', { action, targets });
+      void fetchUnifiedInbox(resolved.resolvedHostId);
+      return res;
+    },
+    [fetchUnifiedInbox, resolveHostRpc],
+  );
+
+  const markAllInboxRead = useCallback(
+    async (scope: 'all' | 'bots' | 'groups' = 'all', targetHostId?: string): Promise<InboxMarkAllReadResponse> => {
+      const resolved = resolveHostRpc(targetHostId);
+      if (!resolved) throw new RemoteProtocolError('HOST_OFFLINE');
+      const res = await resolved.rpc.invoke<InboxMarkAllReadResponse>('inbox.markAllRead', { scope });
+      void fetchUnifiedInbox(resolved.resolvedHostId);
+      return res;
+    },
+    [fetchUnifiedInbox, resolveHostRpc],
+  );
+
+  const undoInboxAction = useCallback(
+    async (undoToken: string, targetHostId?: string): Promise<InboxUndoResponse> => {
+      const resolved = resolveHostRpc(targetHostId);
+      if (!resolved) throw new RemoteProtocolError('HOST_OFFLINE');
+      const res = await resolved.rpc.invoke<InboxUndoResponse>('inbox.undo', { undoToken });
+      void fetchUnifiedInbox(resolved.resolvedHostId);
+      return res;
+    },
+    [fetchUnifiedInbox, resolveHostRpc],
+  );
+
+  const listFlowRetrospective = useCallback(
+    async (
+      flowId: string,
+      options?: { includeHistory?: boolean; limit?: number },
+      targetHostId?: string,
+    ): Promise<MobileFlowRetrospectiveListResponse> => {
+      const resolved = resolveHostRpc(targetHostId);
+      if (!resolved) return { items: [], inFlight: false };
+      try {
+        const res = await resolved.rpc.invoke<MobileFlowRetrospectiveListResponse>('flows.retrospective.list', {
+          flowId,
+          ...(options ?? {}),
+        });
+        return {
+          flowId: res?.flowId ?? flowId,
+          items: Array.isArray(res?.items) ? res.items : [],
+          inFlight: Boolean(res?.inFlight),
+          cooldownUntil: res?.cooldownUntil,
+          backoffUntil: res?.backoffUntil,
+        };
+      } catch {
+        return { items: [], inFlight: false };
+      }
+    },
+    [resolveHostRpc],
+  );
+
+  const triggerFlowRetrospective = useCallback(
+    async (
+      flowId: string,
+      targetHostId?: string,
+    ): Promise<{ kind?: 'stage_a' | 'queued'; suggestion?: { id: string }; run?: { id: string } }> => {
+      const resolved = resolveHostRpc(targetHostId);
+      if (!resolved) throw new RemoteProtocolError('HOST_OFFLINE');
+      const res = await resolved.rpc.invoke<{
+        kind?: 'stage_a' | 'queued';
+        suggestion?: { id: string };
+        run?: { id: string };
+      }>('flows.retrospective.trigger', { flowId });
+      void fetchUnifiedInbox(resolved.resolvedHostId);
+      return res ?? {};
+    },
+    [fetchUnifiedInbox, resolveHostRpc],
+  );
+
+  const applyFlowOptimization = useCallback(
+    async (
+      params: { suggestionId: string; expectedFlowVersion: number; rerunAfterApply?: boolean },
+      targetHostId?: string,
+    ): Promise<{ flow: MobileFlowSummary; undoToken?: string; rerunId?: string }> => {
+      const resolved = resolveHostRpc(targetHostId);
+      if (!resolved) throw new RemoteProtocolError('HOST_OFFLINE');
+      const res = await resolved.rpc.invoke<{ flow: MobileFlowSummary; undoToken?: string; rerunId?: string }>(
+        'flows.retrospective.apply',
+        params,
+      );
+      if (res?.flow && resolved.resolvedHostId === useHostSessionStore.getState().activeHost?.hostId) {
+        const normalized = normalizeMobileFlowList([res.flow])[0] ?? res.flow;
+        setFlows((prev) => prev.map((f) => (f.id === normalized.id ? normalized : f)));
+      }
+      void fetchUnifiedInbox(resolved.resolvedHostId);
+      return res;
+    },
+    [fetchUnifiedInbox, resolveHostRpc, setFlows],
+  );
+
+  const rollbackFlowOptimization = useCallback(
+    async (
+      params: { suggestionId: string; force?: boolean },
+      targetHostId?: string,
+    ): Promise<{ flow: MobileFlowSummary }> => {
+      const resolved = resolveHostRpc(targetHostId);
+      if (!resolved) throw new RemoteProtocolError('HOST_OFFLINE');
+      const res = await resolved.rpc.invoke<{ flow: MobileFlowSummary }>('flows.retrospective.rollback', params);
+      if (res?.flow && resolved.resolvedHostId === useHostSessionStore.getState().activeHost?.hostId) {
+        const normalized = normalizeMobileFlowList([res.flow])[0] ?? res.flow;
+        setFlows((prev) => prev.map((f) => (f.id === normalized.id ? normalized : f)));
+      }
+      void fetchUnifiedInbox(resolved.resolvedHostId);
+      return res;
+    },
+    [fetchUnifiedInbox, resolveHostRpc, setFlows],
+  );
+
+  const dismissFlowOptimization = useCallback(
+    async (suggestionId: string, targetHostId?: string): Promise<{ undoToken?: string }> => {
+      const resolved = resolveHostRpc(targetHostId);
+      if (!resolved) throw new RemoteProtocolError('HOST_OFFLINE');
+      const res = await resolved.rpc.invoke<{ undoToken?: string }>('flows.retrospective.dismiss', { suggestionId });
+      void fetchUnifiedInbox(resolved.resolvedHostId);
+      return res ?? {};
+    },
+    [fetchUnifiedInbox, resolveHostRpc],
+  );
+
+  const undoFlowOptimization = useCallback(
+    async (
+      undoToken: string,
+      targetHostId?: string,
+    ): Promise<{ kind: 'apply' | 'dismiss'; flow?: MobileFlowSummary }> => {
+      const resolved = resolveHostRpc(targetHostId);
+      if (!resolved) throw new RemoteProtocolError('HOST_OFFLINE');
+      const res = await resolved.rpc.invoke<{ kind: 'apply' | 'dismiss'; flow?: MobileFlowSummary }>(
+        'flows.retrospective.undo',
+        { undoToken },
+      );
+      if (res?.flow && resolved.resolvedHostId === useHostSessionStore.getState().activeHost?.hostId) {
+        const normalized = normalizeMobileFlowList([res.flow])[0] ?? res.flow;
+        setFlows((prev) => prev.map((f) => (f.id === normalized.id ? normalized : f)));
+      }
+      void fetchUnifiedInbox(resolved.resolvedHostId);
+      return res;
+    },
+    [fetchUnifiedInbox, resolveHostRpc, setFlows],
+  );
+
+  const handoffFlowOptimizationToBot = useCallback(
+    async (
+      params: { suggestionId: string; botId?: string; sessionMode?: 'new' | 'latest'; note?: string },
+      targetHostId?: string,
+    ): Promise<{ botId: string; sessionId: string; runId?: string }> => {
+      const resolved = resolveHostRpc(targetHostId);
+      if (!resolved) throw new RemoteProtocolError('HOST_OFFLINE');
+      const res = await resolved.rpc.invoke<{ botId: string; sessionId: string; runId?: string }>(
+        'flows.retrospective.handoffToBot',
+        params,
+      );
+      void fetchUnifiedInbox(resolved.resolvedHostId);
+      return res;
+    },
+    [fetchUnifiedInbox, resolveHostRpc],
+  );
+
+  const rollbackFlowVersion = useCallback(
+    async (
+      params: { flowId: string; targetVersion: number; expectedVersion: number },
+      targetHostId?: string,
+    ): Promise<MobileFlowSummary> => {
+      const resolved = resolveHostRpc(targetHostId);
+      if (!resolved) throw new RemoteProtocolError('HOST_OFFLINE');
+      const updated = await resolved.rpc.invoke<MobileFlowSummary>('flows.rollbackVersion', params);
+      if (updated) {
+        const normalized = normalizeMobileFlowList([updated])[0] ?? updated;
+        if (resolved.resolvedHostId === useHostSessionStore.getState().activeHost?.hostId) {
+          setFlows((prev) => prev.map((f) => (f.id === normalized.id ? normalized : f)));
+        }
+        return normalized;
+      }
+      return updated;
+    },
+    [resolveHostRpc, setFlows],
+  );
+
+  const listBotWaits = useCallback(
+    async (botId: string): Promise<BotEventWaitPublic[]> => {
+      const rpc = getActiveRpc();
+      if (!rpc) return [];
+      try {
+        const rows = await rpc.invoke<BotEventWaitPublic[]>('waits.list', { botId, status: 'waiting' });
+        return Array.isArray(rows) ? rows : [];
+      } catch {
+        return [];
+      }
+    },
+    [getActiveRpc],
+  );
+
+  const closeBotWait = useCallback(
+    async (waitId: string) => {
+      const rpc = getActiveRpc();
+      if (!rpc) throw new RemoteProtocolError('HOST_OFFLINE');
+      await rpc.invoke('waits.close', { id: waitId });
+    },
+    [getActiveRpc],
+  );
+
+  const setBotNotificationLevel = useCallback(
+    async (botId: string, level: BotNotificationLevel | null) => {
+      const rpc = getActiveRpc();
+      if (!rpc) throw new RemoteProtocolError('HOST_OFFLINE');
+      await rpc.invoke('bots.setNotificationLevel', { id: botId, notificationLevel: level });
+    },
+    [getActiveRpc],
+  );
+
+  const listWebhooks = useCallback(async (): Promise<InboundWebhookSummary[]> => {
+    const rpc = getActiveRpc();
+    if (!rpc) return [];
+    try {
+      const rows = await rpc.invoke<InboundWebhookSummary[]>('webhooks.list', {});
+      return Array.isArray(rows) ? rows : [];
+    } catch {
+      return [];
+    }
+  }, [getActiveRpc]);
+
+  const getWebhookRelayStatus = useCallback(async (): Promise<WebhookRelayStatusSummary | null> => {
+    const rpc = getActiveRpc();
+    if (!rpc) return null;
+    try {
+      return await rpc.invoke<WebhookRelayStatusSummary>('webhooks.getRelayStatus', {});
+    } catch {
+      return null;
+    }
+  }, [getActiveRpc]);
+
+  const setWebhookEnabled = useCallback(
+    async (id: string, enabled: boolean): Promise<InboundWebhookSummary | null> => {
+      const rpc = getActiveRpc();
+      if (!rpc) throw new RemoteProtocolError('HOST_OFFLINE');
+      return rpc.invoke<InboundWebhookSummary>('webhooks.setEnabled', { id, enabled });
+    },
+    [getActiveRpc],
+  );
+
+  const rotateWebhookUrl = useCallback(
+    async (id: string): Promise<InboundWebhookSummary | null> => {
+      const rpc = getActiveRpc();
+      if (!rpc) throw new RemoteProtocolError('HOST_OFFLINE');
+      const res = await rpc.invoke<{ webhook?: InboundWebhookSummary }>('webhooks.rotateUrl', { id });
+      return res?.webhook ?? null;
+    },
+    [getActiveRpc],
+  );
+
+  const listWebhookDeliveries = useCallback(
+    async (id: string, limit = 20): Promise<WebhookDeliveryLogPublic[]> => {
+      const rpc = getActiveRpc();
+      if (!rpc) return [];
+      try {
+        const rows = await rpc.invoke<WebhookDeliveryLogPublic[]>('webhooks.listDeliveries', { id, limit });
+        return Array.isArray(rows) ? rows : [];
+      } catch {
+        return [];
+      }
+    },
+    [getActiveRpc],
+  );
+
+  const sendTestPush = useCallback(async () => {
+    const rpc = getActiveRpc();
+    if (!rpc) throw new RemoteProtocolError('HOST_OFFLINE');
+    return rpc.invoke<{
+      attempted: number;
+      sent: number;
+      forwarded: number;
+      results: Array<{
+        deviceId: string;
+        platform: string;
+        ok: boolean;
+        forwarded: boolean;
+        outcome?: string;
+        error?: string;
+      }>;
+    }>('remote.testPush', {});
+  }, [getActiveRpc]);
+
+  return {
+    getPushPreferences,
+    setPushNotificationLevel,
+    getQuietHours,
+    getSettingsOverview,
+    setQuietHours,
+    getProactiveConfig,
+    saveProactiveConfig,
+    sendProactiveFeedbackAction,
+    fetchUnifiedInbox,
+    dismissInboxItems,
+    undismissInboxItems,
+    runInboxBatchAction,
+    markAllInboxRead,
+    undoInboxAction,
+    listFlowRetrospective,
+    triggerFlowRetrospective,
+    applyFlowOptimization,
+    rollbackFlowOptimization,
+    dismissFlowOptimization,
+    undoFlowOptimization,
+    handoffFlowOptimizationToBot,
+    rollbackFlowVersion,
+    listBotWaits,
+    closeBotWait,
+    setBotNotificationLevel,
+    listWebhooks,
+    getWebhookRelayStatus,
+    setWebhookEnabled,
+    rotateWebhookUrl,
+    listWebhookDeliveries,
+    sendTestPush,
+  };
+}

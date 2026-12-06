@@ -70,7 +70,10 @@ test('Mobile settings, BOT inspector, and AppliedActionList wire Built-in System
   assert.equal(contentBody.includes('<AdaptiveSheetModal'), false);
   assert.equal(contentBody.includes('<SafeModal'), false);
 
-  const remoteCtxSrc = readFileSync(join(srcDir, 'context', 'RemoteAppContext.tsx'), 'utf8');
+  const remoteCtxSrc = readFileSync(
+    join(srcDir, 'context', 'remote-app', 'useCapabilitiesAndOnboardingActions.ts'),
+    'utf8',
+  );
   assert.ok(remoteCtxSrc.includes("rpc.invoke<unknown>('skills.listSystem'"));
   assert.ok(remoteCtxSrc.includes("rpc.invoke<unknown>('skills.inspect'"));
   assert.ok(remoteCtxSrc.includes('Array.isArray(payload.systemSkills)'));

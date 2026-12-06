@@ -85,7 +85,7 @@ test('Mobile Phase 3: flowRetrospective parsers normalize inbox payloads, list r
 
 test('Mobile Phase 3: RemoteAppContext, Inbox, FlowSuggestionReviewSheet, Flow Detail, and FlowDefinitionModal wire all retrospective & rollback paths', () => {
   const root = process.cwd();
-  const remoteCtx = readFileSync(join(root, 'src/context/RemoteAppContext.tsx'), 'utf8');
+  const remoteCtx = readFileSync(join(root, 'src/context/remote-app/useGovernanceAndInboxActions.ts'), 'utf8');
   const triageCard = readFileSync(join(root, 'src/components/MobileInboxTriageCard.tsx'), 'utf8');
   const reviewSheet = readFileSync(join(root, 'src/components/FlowSuggestionReviewSheet.tsx'), 'utf8');
   const inboxScreen = readFileSync(join(root, 'app/(tabs)/inbox.tsx'), 'utf8');
