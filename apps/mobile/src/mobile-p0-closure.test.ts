@@ -248,7 +248,7 @@ test('RemoteAppContext advertises full MOBILE_REMOTE_CAPABILITIES including bot-
   for (const cap of ['diff-v1', 'push-seal-v1', 'voice-host-stt-v1', 'sync-v1', 'bot-groups-v1', 'group-chat-v1']) {
     assert.ok(connectHostSrc.includes(`'${cap}'`), `MOBILE_REMOTE_CAPABILITIES missing ${cap}`);
   }
-  const ctxSrc = readFileSync(join(mobileRoot, 'src', 'context', 'RemoteAppContext.tsx'), 'utf8');
+  const ctxSrc = readFileSync(join(mobileRoot, 'src', 'context', 'remote-app', 'useMultiHostPool.ts'), 'utf8');
   assert.ok(ctxSrc.includes('capabilities: MOBILE_REMOTE_CAPABILITIES'));
   assert.equal(
     ctxSrc.includes("capabilities: ['diff-v1', 'push-seal-v1', 'voice-host-stt-v1', 'sync-v1']"),
@@ -263,7 +263,7 @@ test('AC-M02-9: iOS ATS configures ts.net exception and mobile filters raw 100.6
   assert.ok(appConfigSrc.includes('NSIncludesSubdomains: true'));
   assert.ok(appConfigSrc.includes('NSExceptionAllowsInsecureHTTPLoads: true'));
 
-  const ctxSrc = readFileSync(join(mobileRoot, 'src', 'context', 'RemoteAppContext.tsx'), 'utf8');
+  const ctxSrc = readFileSync(join(mobileRoot, 'src', 'context', 'remote-app', 'useMultiHostPool.ts'), 'utf8');
   assert.ok(ctxSrc.includes('isIosAtsSafeDirectEndpoint'));
   assert.ok(ctxSrc.includes('tryUpgradeRelayToOverlay'));
   assert.ok(ctxSrc.includes('updateHostOverlayHints'));

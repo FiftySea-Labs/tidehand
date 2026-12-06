@@ -1,5 +1,5 @@
 import type React from 'react';
-import { useCallback } from 'react';
+import { useCallback, useMemo } from 'react';
 import { RemoteProtocolError, type FlowGraphOp, type RemoteRpcClient } from '@tidehand/remote-protocol';
 import type { MobileFlowTemplate } from '../../features/bots/controlAndInsightsStore';
 import {
@@ -322,28 +322,54 @@ export function useFlowAndScheduleActions(deps: FlowAndScheduleActionDeps) {
     [flowCtrlRef, getActiveRpc, setSchedules],
   );
 
-  return {
-    getFlow,
-    getFlowDetail,
-    getFlowVersion,
-    attachFlowRun,
-    startFlow,
-    rerunFlow,
-    setFlowPaused,
-    applyFlowOps,
-    exportFlowFile,
-    importFlowFile,
-    toggleSchedule,
-    triggerScheduleNow,
-    runScheduleNow,
-    listScheduleOccurrences,
-    listFlowTemplates,
-    saveFlow,
-    archiveFlow,
-    restoreFlow,
-    deleteFlow,
-    previewSchedule,
-    saveSchedule,
-    deleteSchedule,
-  };
+  return useMemo(
+    () => ({
+      getFlow,
+      getFlowDetail,
+      getFlowVersion,
+      attachFlowRun,
+      startFlow,
+      rerunFlow,
+      setFlowPaused,
+      applyFlowOps,
+      exportFlowFile,
+      importFlowFile,
+      toggleSchedule,
+      triggerScheduleNow,
+      runScheduleNow,
+      listScheduleOccurrences,
+      listFlowTemplates,
+      saveFlow,
+      archiveFlow,
+      restoreFlow,
+      deleteFlow,
+      previewSchedule,
+      saveSchedule,
+      deleteSchedule,
+    }),
+    [
+      getFlow,
+      getFlowDetail,
+      getFlowVersion,
+      attachFlowRun,
+      startFlow,
+      rerunFlow,
+      setFlowPaused,
+      applyFlowOps,
+      exportFlowFile,
+      importFlowFile,
+      toggleSchedule,
+      triggerScheduleNow,
+      runScheduleNow,
+      listScheduleOccurrences,
+      listFlowTemplates,
+      saveFlow,
+      archiveFlow,
+      restoreFlow,
+      deleteFlow,
+      previewSchedule,
+      saveSchedule,
+      deleteSchedule,
+    ],
+  );
 }

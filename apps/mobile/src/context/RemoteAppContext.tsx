@@ -8,31 +8,21 @@ import { router, usePathname } from 'expo-router';
 import { isTabRouteHref, resolveTabReturnAction } from '../features/navigation/tabletShell';
 import { reconcileReconnectedHost } from '@tidehand/remote-client';
 import {
-  isIosAtsSafeDirectEndpoint,
-  RemoteProtocolError,
   WorkspaceFrameCache,
   type ConnectionState,
   type EffectiveAclView,
   type MobileNetworkKind,
-  type PairUriPayload,
   type RelayEnvironment,
   type RemoteRpcClient,
   type RemoteTopic,
   type UnifiedInboxSnapshot,
 } from '@tidehand/remote-protocol';
 import { clearFormatCaches, setCurrentMobileLanguage, type MobileLanguage } from '../i18n';
-import { clearSessionLocationGrantsForHost } from '../features/location/locationPreferences';
-import {
-  clearMobileAvatarMemoryCache,
-  setMobileAvatarFetcher,
-  type RemoteAvatarBlob,
-} from '../features/media/avatarCache';
-import { clearAttachmentThumbnailCache } from '../components/ChatAttachmentGallery';
-import { clearAllOfflineMediaDirs, wipeHostMediaDir } from '../features/media/hostMediaCache';
+import { setMobileAvatarFetcher, type RemoteAvatarBlob } from '../features/media/avatarCache';
+import { wipeHostMediaDir } from '../features/media/hostMediaCache';
 import {
   buildWorkspaceMetaPatch,
   createDebouncedMetaPersister,
-  projectMetaSnapshotToMobileState,
   toCacheableConversations,
   toCacheableGroupMessages,
 } from '../features/cache/workspaceCacheBridge';
@@ -54,7 +44,6 @@ import {
   resetAllRemoteStores,
   shouldApplyRunSnapshot,
   useAttentionStore,
-  useChatStore,
   useFlowStore,
   useHostSessionStore,
   useRosterStore,
@@ -69,38 +58,22 @@ import type {
   MobileGroupSession,
   MobileSidebarPrefs,
 } from '../features/groups/groupChatStore';
-import {
-  createMultiHostPool,
-  type HostPoolConnectionHandle,
-  type HostPoolEntryState,
-  type HostPoolProfile,
-} from '../features/hosts/hostPool';
+import { createMultiHostPool, type HostPoolEntryState } from '../features/hosts/hostPool';
 import {
   createNativePushSealBridge,
   resolveNativePushToken,
   subscribeNativePushTokenChanges,
 } from '../features/notifications/nativePushToken';
-import {
-  formatKeepaliveNotificationCopy,
-  NON_GMS_KEEPALIVE_STORAGE_KEY,
-  normalizeKeepaliveMode,
-  shouldRunNonGmsKeepalive,
-  type NonGmsKeepaliveMode,
-} from '../features/notifications/nonGmsKeepalive';
+import { type NonGmsKeepaliveMode } from '../features/notifications/nonGmsKeepalive';
 import {
   dismissDeliveredAttentionNotifications,
-  dismissDeliveredNotificationsForHost,
   presentLocalNotification,
   registerNotificationCategories,
   startNotificationResponseListener,
 } from '../features/notifications/notificationRuntime';
-import { isAndroidGmsAvailable, syncNativeKeepaliveService } from '../features/updates/androidInstallerBridge';
+import { isAndroidGmsAvailable } from '../features/updates/androidInstallerBridge';
 import { runBackgroundQuickApproval } from '../features/notifications/quickApprovalRunner';
-import {
-  registerHostSealedPush,
-  unregisterHostSealedPush,
-  type PushRegistrationStatus,
-} from '../features/notifications/pushRegistration';
+import { registerHostSealedPush, type PushRegistrationStatus } from '../features/notifications/pushRegistration';
 import { createMobileHostManager } from '../features/security/hostManager';
 import {
   createFlowController,
@@ -110,17 +83,9 @@ import {
   type MobileScheduleSummary,
   type MobileFlowSummary,
 } from '../features/flows/flowStore';
-import {
-  isMobileTestBuild,
-  loadMobileTestRelayEnv,
-  probeMobileOfficialRelay,
-  resolveMobileEffectiveRelayUrl,
-  saveMobileTestRelayEnv,
-  type MobileRelayProbeResult,
-} from '../features/testing/testEnvironment';
+import { isMobileTestBuild, resolveMobileEffectiveRelayUrl } from '../features/testing/testEnvironment';
 import { connectPairedHost, MOBILE_REMOTE_CAPABILITIES, type ConnectedHostSession } from '../transport/connectHost';
 import { resolveMobileDeviceIdentity } from '../transport/deviceInfo';
-import { executePairingSubmission } from '../transport/pairingClient';
 import {
   consumePendingHostSwitchId,
   interceptIncomingDeepLink,
@@ -135,14 +100,11 @@ import {
 } from '../transport/persistentStorage';
 import type { PairedHostCredential } from '../transport/secureStore';
 import {
-  COLD_START_META_TIMEOUT_MS,
-  credToProfile,
   isActiveStatus,
   LANGUAGE_STORAGE_KEY,
   mapAppState,
   mapNetworkState,
   mergeOlderMessages,
-  QUIET_START_GRACE_MS,
   toCacheableMessages,
 } from './remote-app/helpers';
 import type {
@@ -163,6 +125,11 @@ import { useFilesAndBotLifecycleActions } from './remote-app/useFilesAndBotLifec
 import { useFlowAndScheduleActions } from './remote-app/useFlowAndScheduleActions';
 import { useGovernanceAndInboxActions } from './remote-app/useGovernanceAndInboxActions';
 import { useGroupChatAndRosterActions } from './remote-app/useGroupChatAndRosterActions';
+import { useHostLifecycleActions } from './remote-app/useHostLifecycleActions';
+import { useLiveMetaPersistence } from './remote-app/useLiveMetaPersistence';
+import { useMultiHostPool } from './remote-app/useMultiHostPool';
+import { useOfflineCacheHydration } from './remote-app/useOfflineCacheHydration';
+import { useRemoteStoreSync } from './remote-app/useRemoteStoreSync';
 
 export type {
   CrossHostAttentionItem,
@@ -583,180 +550,31 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
     setQuietStartUntil(0);
   }, []);
 
-  const runPageCacheWrite = useCallback((hostId: string, operation: () => Promise<void>) => {
-    if (pageRestoreLockRef.current.has(hostId)) {
-      const queue = deferredPageWritesRef.current.get(hostId) ?? [];
-      if (queue.length < 16) {
-        queue.push(operation);
-        deferredPageWritesRef.current.set(hostId, queue);
-      }
-      return;
-    }
-    void operation().catch(() => {});
-  }, []);
-
-  const applyCachedMetaSnapshot = useCallback(
-    (
-      hostId: string,
-      epoch: number,
-      cached: NonNullable<Awaited<ReturnType<typeof workspaceCache.readSkeletonFast>>>,
-    ) => {
-      if (activeHostRef.current?.hostId !== hostId) return;
-      if (hostSwitchEpochRef.current !== epoch) return;
-      if (hydrationStateRef.current === 'live') return;
-
-      const hydrated = projectMetaSnapshotToMobileState(cached);
-      setBots(hydrated.bots);
-      setBotGroups(hydrated.botGroups);
-      setFlowGroups(hydrated.flowGroups);
-      setSidebarPrefs(hydrated.sidebarPrefs);
-      setGroupChats(hydrated.groupChats);
-      setFlows(hydrated.flows);
-      setSchedules(hydrated.schedules);
-      if (hydrated.effectiveAcl) setEffectiveAcl(hydrated.effectiveAcl);
-      if (hydrated.hostCapabilities.size > 0) setHostCapabilities(hydrated.hostCapabilities);
-      if (hydrated.hostSummary) setHostSummary(hydrated.hostSummary);
-      if (hydrated.inboxSnapshot) {
-        useAttentionStore.getState().syncUnifiedInbox(hostId, hydrated.inboxSnapshot, hostId);
-      }
-      setHydrationState('cached');
-      hydrationStateRef.current = 'cached';
-      setQuietStartUntil(Date.now() + QUIET_START_GRACE_MS);
-    },
-    [],
-  );
-
-  const hydrateOfflinePagesLazy = useCallback(async (hostId: string, epoch: number) => {
-    pageRestoreLockRef.current.add(hostId);
-    try {
-      const pages = await workspaceCache.readPages(hostId).catch(() => null);
-      if (!pages || activeHostRef.current?.hostId !== hostId || hostSwitchEpochRef.current !== epoch) return;
-
-      if (Object.keys(pages.conversationsByBot).length > 0 || pages.recentSessions.length > 0) {
-        setConversationsByBot((prev) => {
-          const next = { ...prev };
-          for (const [botId, list] of Object.entries(pages.conversationsByBot)) {
-            if (!next[botId]?.length && list.length > 0) {
-              next[botId] = list.map((c) => ({
-                id: c.id,
-                botId: c.botId,
-                title: c.title,
-                updatedAt: c.updatedAt,
-                pinned: c.pinned,
-                archived: c.archived,
-              }));
-            }
-          }
-          for (const snap of pages.recentSessions) {
-            if (!next[snap.botId]?.length) {
-              next[snap.botId] = [
-                {
-                  id: snap.sessionId,
-                  botId: snap.botId,
-                  title: snap.title ?? 'Session',
-                  updatedAt: snap.updatedAt,
-                },
-              ];
-            }
-          }
-          return next;
-        });
-      }
-
-      if (pages.recentSessions.length > 0) {
-        setMessagesBySession((prev) => {
-          const next = { ...prev };
-          for (const snap of pages.recentSessions) {
-            if (!next[snap.sessionId]?.length) {
-              next[snap.sessionId] = snap.messages.map((m) => ({
-                id: m.id,
-                role: m.role,
-                text: m.text,
-                createdAt: m.createdAt,
-              }));
-            }
-          }
-          return next;
-        });
-      }
-
-      if (pages.recentGroupSessions.length > 0) {
-        setGroupSessionsByChat((prev) => {
-          const next = { ...prev };
-          for (const snap of pages.recentGroupSessions) {
-            if (!next[snap.groupChatId]?.length) {
-              next[snap.groupChatId] = [
-                {
-                  id: snap.sessionId,
-                  groupChatId: snap.groupChatId,
-                  title: snap.title ?? 'Session',
-                  updatedAt: snap.updatedAt,
-                },
-              ];
-            }
-          }
-          return next;
-        });
-        setGroupMessagesBySession((prev) => {
-          const next = { ...prev };
-          for (const snap of pages.recentGroupSessions) {
-            if (!next[snap.sessionId]?.length) {
-              next[snap.sessionId] = snap.messages.map((m) => ({
-                id: m.id,
-                seq: m.seq,
-                sender: m.sender,
-                text: m.text,
-                createdAt: m.createdAt,
-              }));
-            }
-          }
-          return next;
-        });
-      }
-    } finally {
-      pageRestoreLockRef.current.delete(hostId);
-      const pendingWrites = deferredPageWritesRef.current.get(hostId);
-      deferredPageWritesRef.current.delete(hostId);
-      if (pendingWrites && pendingWrites.length > 0) {
-        for (const op of pendingWrites) {
-          void op().catch(() => {});
-        }
-      }
-    }
-  }, []);
-
-  const hydrateOfflineSkeleton = useCallback(
-    async (hostId: string, epoch: number) => {
-      // Hydrate per-host collapsed groups & drafts (sync via MMKV when available).
-      const prefsSyncHit = useRosterPrefsStore.getState().hydrateHostSync(hostId);
-      const prefsPromise = prefsSyncHit ? Promise.resolve() : useRosterPrefsStore.getState().hydrateHost(hostId);
-      const draftsPromise = draftStore.hydrateHost(hostId).catch(() => {});
-
-      // Fast-path synchronous MMKV metadata read (<1ms) before falling back to bounded async read.
-      const syncMeta = workspaceCache.readSkeletonFastSync(hostId);
-      if (syncMeta) {
-        applyCachedMetaSnapshot(hostId, epoch, syncMeta);
-        await Promise.race([Promise.all([prefsPromise, draftsPromise]), new Promise<void>((r) => setTimeout(r, 200))]);
-        return;
-      }
-
-      const metaPromise = workspaceCache.readSkeletonFast(hostId).catch(() => null);
-      const cached = await Promise.race([
-        metaPromise,
-        new Promise<null>((resolve) => setTimeout(() => resolve(null), COLD_START_META_TIMEOUT_MS)),
-      ]);
-      if (cached) {
-        applyCachedMetaSnapshot(hostId, epoch, cached);
-      } else {
-        // If slow storage finishes before live sync settles, still apply safely.
-        void metaPromise.then((late) => {
-          if (late) applyCachedMetaSnapshot(hostId, epoch, late);
-        });
-      }
-      await Promise.race([Promise.all([prefsPromise, draftsPromise]), new Promise<void>((r) => setTimeout(r, 250))]);
-    },
-    [applyCachedMetaSnapshot],
-  );
+  const { runPageCacheWrite, hydrateOfflinePagesLazy, hydrateOfflineSkeleton } = useOfflineCacheHydration({
+    workspaceCache,
+    draftStore,
+    activeHostRef,
+    hostSwitchEpochRef,
+    hydrationStateRef,
+    pageRestoreLockRef,
+    deferredPageWritesRef,
+    setBots,
+    setBotGroups,
+    setFlowGroups,
+    setSidebarPrefs,
+    setGroupChats,
+    setFlows,
+    setSchedules,
+    setEffectiveAcl,
+    setHostCapabilities,
+    setHostSummary,
+    setHydrationState,
+    setQuietStartUntil,
+    setConversationsByBot,
+    setMessagesBySession,
+    setGroupSessionsByChat,
+    setGroupMessagesBySession,
+  });
 
   const getActiveRpc = useCallback((): RemoteRpcClient | null => {
     const hostId = activeHostRef.current?.hostId;
@@ -1424,517 +1242,93 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
     [clearRunTarget, hydrateBotActiveRuns, reconcileCaughtTerminalRun, removeQueuedRun, runPageCacheWrite],
   );
 
-  const rebuildMultiHostPool = useCallback(
-    async (preferredHostId?: string) => {
-      poolRef.current?.stopAll();
-      for (const conn of connectionsByHostRef.current.values()) {
-        conn.close(1000, 'pool_restart');
-      }
-      connectionsByHostRef.current.clear();
-      for (const att of attentionCtrlsByHostRef.current.values()) {
-        att.dispose();
-      }
-      attentionCtrlsByHostRef.current.clear();
+  const { rebuildMultiHostPool } = useMultiHostPool({
+    testEntryEnabled,
+    cacheStorage,
+    secretStorage,
+    nativePushSealBridge,
+    workspaceCache,
+    draftStore,
+    metaPersister,
+    hostManager,
+    poolRef,
+    connectionsByHostRef,
+    attentionCtrlsByHostRef,
+    credsByHostRef,
+    activeHostRef,
+    hostSwitchEpochRef,
+    relayEnvRef,
+    relayEnvHydratedRef,
+    networkKindRef,
+    lanHintsByHostRef,
+    overlayHintsByHostRef,
+    probingTimeoutHostsRef,
+    lanUpgradeInFlightRef,
+    overlayUpgradeInFlightRef,
+    deferredPageWritesRef,
+    syncCursorByHostRef,
+    pendingAttentionIdsByHostRef,
+    tryUpgradeLanRef,
+    setRelayEnvState,
+    setActiveHost,
+    setBootReady,
+    setAttentions,
+    setEffectiveAcl,
+    setHostCapabilities,
+    clearActiveWorkspaceView,
+    syncPoolView,
+    hydrateOfflineSkeleton,
+    hydrateOfflinePagesLazy,
+    hydrateActiveHostFull,
+    reconcileAttentionNotifications,
+    appendSecurityEvent,
+  });
 
-      if (!relayEnvHydratedRef.current) {
-        const persistedEnv = await loadMobileTestRelayEnv(cacheStorage, testEntryEnabled);
-        relayEnvHydratedRef.current = true;
-        relayEnvRef.current = persistedEnv;
-        setRelayEnvState(persistedEnv);
-      }
-
-      const hostsPromise = hostManager.listHosts().catch(() => []);
-      // Start OS network state lookup in parallel with SecureStore/MMKV boot reads so cold start never stalls 400ms.
-      const networkReadyPromise = Promise.race([
-        Network.getNetworkStateAsync()
-          .then((netState) => {
-            networkKindRef.current = mapNetworkState(netState);
-          })
-          .catch(() => {}),
-        new Promise<void>((resolve) => setTimeout(resolve, 400)),
-      ]);
-
-      const hosts = await hostsPromise;
-      credsByHostRef.current.clear();
-      for (const h of hosts) credsByHostRef.current.set(h.hostId, h);
-
-      if (hosts.length === 0) {
-        poolRef.current = null;
-        setActiveHost(null);
-        clearActiveWorkspaceView();
-        syncPoolView();
-        setBootReady(true);
-        return;
-      }
-
-      // Clean up any orphaned cache entries (meta/pages, collapse prefs, drafts) left behind by hosts no longer paired.
-      const validHostIds = hosts.map((h) => h.hostId);
-      void workspaceCache.retainHosts(validHostIds).catch(() => {});
-      void useRosterPrefsStore
-        .getState()
-        .retainHosts(validHostIds)
-        .catch(() => {});
-      void draftStore.retainHosts(validHostIds).catch(() => {});
-
-      const storedActive = await hostManager.getActiveHost().catch(() => null);
-      const targetCred =
-        (preferredHostId ? credsByHostRef.current.get(preferredHostId) : undefined) ?? storedActive ?? hosts[0]!;
-
-      await hostManager.switchActiveHost(targetCred.hostId).catch(() => {});
-      hostSwitchEpochRef.current += 1;
-      const bootEpoch = hostSwitchEpochRef.current;
-      setActiveHost(targetCred);
-      activeHostRef.current = targetCred;
-      // Hydrate fast workspace metadata (groups, BOTs, Flows, pins, ACL, Inbox) before flipping `bootReady`.
-      await Promise.all([hydrateOfflineSkeleton(targetCred.hostId, bootEpoch), networkReadyPromise]);
-      setBootReady(true);
-      // Lazily restore heavier conversation & group message pages in the background without blocking first frame.
-      void hydrateOfflinePagesLazy(targetCred.hostId, bootEpoch);
-
-      const attachConnectedSession = async (
-        poolInstance: ReturnType<typeof createMultiHostPool>,
-        profile: HostPoolProfile,
-        conn: ConnectedHostSession,
-        mode: 'full' | 'presence',
-      ): Promise<HostPoolConnectionHandle> => {
-        const cred = credsByHostRef.current.get(profile.hostId);
-        connectionsByHostRef.current.set(profile.hostId, conn);
-
-        // Sync fresh LAN endpoints advertised inside encrypted `session.ready` (P7).
-        const freshLanHints = (
-          conn.ready.lanHints?.length ? conn.ready.lanHints : conn.ready.lanHint ? [conn.ready.lanHint] : []
-        ).filter((h) => typeof h === 'string' && h.trim().length > 0);
-        if (freshLanHints.length > 0) {
-          lanHintsByHostRef.current.set(profile.hostId, freshLanHints);
-          poolInstance.updateHostLanHint(profile.hostId, freshLanHints[0]!);
-          if (cred && cred.lanHint !== freshLanHints[0]) {
-            void hostManager
-              .updateHostLanHint(cred.hostId, freshLanHints[0]!)
-              .then((updated) => {
-                if (!updated) return;
-                credsByHostRef.current.set(cred.hostId, updated);
-                if (activeHostRef.current?.hostId === cred.hostId) setActiveHost(updated);
-              })
-              .catch(() => {});
-          }
-        }
-
-        // Sync owner-scoped virtual LAN / overlay endpoints advertised inside encrypted `session.ready` (M02 §11).
-        const freshOverlayHints = (conn.ready.overlayHints ?? []).filter(
-          (h) => typeof h === 'string' && h.trim().length > 0,
-        );
-        if (freshOverlayHints.length > 0) {
-          overlayHintsByHostRef.current.set(profile.hostId, freshOverlayHints);
-          poolInstance.updateHostOverlayHints(profile.hostId, freshOverlayHints);
-          if (cred) {
-            void hostManager
-              .updateHostOverlayHints(cred.hostId, freshOverlayHints)
-              .then((updated) => {
-                if (!updated) return;
-                credsByHostRef.current.set(cred.hostId, updated);
-                if (activeHostRef.current?.hostId === cred.hostId) setActiveHost(updated);
-              })
-              .catch(() => {});
-          }
-        } else if (conn.ready.effectiveAcl && !conn.ready.effectiveAcl.isOwner) {
-          overlayHintsByHostRef.current.delete(profile.hostId);
-        }
-
-        if (
-          cred &&
-          conn.ready.hostName &&
-          conn.ready.hostName !== cred.hostName &&
-          (!cred.hostName ||
-            cred.hostName === cred.hostId ||
-            cred.hostName === 'TideHand Mac' ||
-            cred.hostName === 'TideHand Host' ||
-            /^\d{1,3}(?:\.\d{1,3}){3}(?::\d+)?$/.test(cred.hostName.trim()))
-        ) {
-          const renamed = await hostManager.renameHost(cred.hostId, conn.ready.hostName).catch(() => null);
-          if (renamed) {
-            credsByHostRef.current.set(cred.hostId, renamed);
-            profile.alias = renamed.hostName;
-            if (activeHostRef.current?.hostId === cred.hostId) setActiveHost(renamed);
-            syncPoolView();
-          }
-        }
-
-        // Every online host maintains lightweight attention listener for presence badges & cross-host inbox.
-        attentionCtrlsByHostRef.current.get(profile.hostId)?.dispose();
-        const attCtrl = createAttentionController(conn.rpc);
-        attentionCtrlsByHostRef.current.set(profile.hostId, attCtrl);
-        attCtrl.subscribe(() => {
-          const all = attCtrl.listAll();
-          reconcileAttentionNotifications(profile.hostId, all);
-          poolInstance.updateHostAttentions(profile.hostId, all);
-          if (activeHostRef.current?.hostId === profile.hostId) {
-            setAttentions(all);
-          }
-        });
-
-        let currentMode: 'full' | 'presence' = mode;
-        if (currentMode === 'full') {
-          setEffectiveAcl(conn.ready.effectiveAcl ?? null);
-          setHostCapabilities(new Set(conn.ready.capabilities ?? []));
-          // Full mode subscribes & hydrates via `remote.syncSnapshot` in parallel without redundant presence RPCs.
-          void hydrateActiveHostFull(profile.hostId, conn.rpc);
-        } else {
-          const [, attList] = await Promise.all([
-            conn.rpc.subscribe(['host:status', 'attention:inbox']).catch(() => {}),
-            conn.rpc.invoke<MobileAttentionItem[]>('attention.list', {}).catch(() => [] as MobileAttentionItem[]),
-          ]);
-          attCtrl.hydrate(attList);
-          reconcileAttentionNotifications(profile.hostId, attList);
-          poolInstance.updateHostAttentions(profile.hostId, attList);
-        }
-
-        const handle: HostPoolConnectionHandle = {
-          get mode() {
-            return currentMode;
-          },
-          route: conn.route,
-          endpoint: conn.endpoint,
-          probeAlive: (timeoutMs) => conn.probeAlive(timeoutMs),
-          async promoteToFull() {
-            currentMode = 'full';
-            setEffectiveAcl(conn.ready.effectiveAcl ?? null);
-            setHostCapabilities(new Set(conn.ready.capabilities ?? []));
-            await hydrateActiveHostFull(profile.hostId, conn.rpc);
-          },
-          async demoteToPresence() {
-            currentMode = 'presence';
-          },
-          close(reason) {
-            conn.close(1000, reason ?? 'pool_close');
-          },
-        };
-        appendSecurityEvent(profile.hostId, conn.route, `connected:${mode}`);
-        return handle;
-      };
-
-      const probeHostResponsivenessAfterTimeout = (hostId: string, connRef: ConnectedHostSession) => {
-        if (connectionsByHostRef.current.get(hostId) !== connRef || probingTimeoutHostsRef.current.has(hostId)) {
-          return;
-        }
-        probingTimeoutHostsRef.current.add(hostId);
-        // Single-flight 5s liveness probe on RPC_TIMEOUT: tears down half-open Relay sockets fast.
-        void connRef.rpc
-          .invoke('remote.hostSummary', {}, 5_000)
-          .catch(() => {
-            if (connectionsByHostRef.current.get(hostId) === connRef) {
-              appendSecurityEvent(hostId, connRef.route, 'rpc_timeout_probe_failed');
-              connRef.close(1001, 'rpc_timeout_recovery');
-            }
-          })
-          .finally(() => {
-            probingTimeoutHostsRef.current.delete(hostId);
-          });
-      };
-
-      const tryUpgradeRelayToLan = async (poolInstance: ReturnType<typeof createMultiHostPool>, hostId: string) => {
-        if (poolRef.current !== poolInstance) return;
-        if (networkKindRef.current !== 'wifi') return;
-        if (lanUpgradeInFlightRef.current.has(hostId)) return;
-        const currentConn = connectionsByHostRef.current.get(hostId);
-        if (currentConn?.route !== 'relay') return;
-        const cred = credsByHostRef.current.get(hostId);
-        if (!cred) return;
-        const dynamicLanHints = lanHintsByHostRef.current.get(hostId);
-        const entry = poolInstance.getSnapshot().find((e) => e.profile.hostId === hostId);
-        if (!entry) return;
-        const primaryHint = dynamicLanHints?.[0] ?? entry.profile.dynamicLanHint ?? cred.lanHint;
-        if (!primaryHint) return;
-
-        lanUpgradeInFlightRef.current.add(hostId);
-        try {
-          const effectiveCred: PairedHostCredential = {
-            ...cred,
-            relayUrl: resolveMobileEffectiveRelayUrl(cred.relayUrl, testEntryEnabled, relayEnvRef.current),
-          };
-          let lanConnRef: ConnectedHostSession | undefined;
-          const lanConn = await connectPairedHost({
-            cred: effectiveCred,
-            dynamicLanHint: primaryHint,
-            dynamicLanHints,
-            networkKind: 'wifi',
-            forceLanOnly: true,
-            lanTimeoutMs: 1_500,
-            appVersion: '0.1.0',
-            capabilities: MOBILE_REMOTE_CAPABILITIES,
-            onRpcTimeout: () => {
-              if (lanConnRef) probeHostResponsivenessAfterTimeout(hostId, lanConnRef);
-            },
-            onClosed: (code, reason) => {
-              if (connectionsByHostRef.current.get(hostId) === lanConn) {
-                connectionsByHostRef.current.delete(hostId);
-                poolInstance.reportHostClosed(hostId, code, reason);
-              }
-            },
-          });
-          lanConnRef = lanConn;
-          if (poolRef.current !== poolInstance || connectionsByHostRef.current.get(hostId) !== currentConn) {
-            lanConn.close(1000, 'upgrade_superseded');
-            return;
-          }
-          const mode: 'full' | 'presence' = poolInstance.activeHostId === hostId ? 'full' : 'presence';
-          const upgradedHandle = await attachConnectedSession(poolInstance, entry.profile, lanConn, mode);
-          poolInstance.replaceHostHandle(hostId, upgradedHandle);
-          syncPoolView();
-        } catch {
-          // LAN still unreachable (e.g. different subnet or iOS Local Network denied) — stay smoothly on relay.
-        } finally {
-          lanUpgradeInFlightRef.current.delete(hostId);
-        }
-      };
-
-      const tryUpgradeRelayToOverlay = async (poolInstance: ReturnType<typeof createMultiHostPool>, hostId: string) => {
-        if (poolRef.current !== poolInstance) return;
-        if (networkKindRef.current === 'none') return;
-        if (overlayUpgradeInFlightRef.current.has(hostId)) return;
-        const currentConn = connectionsByHostRef.current.get(hostId);
-        if (currentConn?.route !== 'relay') return;
-        const cred = credsByHostRef.current.get(hostId);
-        if (!cred) return;
-        const dynamicOverlayHints = overlayHintsByHostRef.current.get(hostId) ?? cred.overlayHints;
-        if (!dynamicOverlayHints?.length) return;
-        const entry = poolInstance.getSnapshot().find((e) => e.profile.hostId === hostId);
-        if (!entry) return;
-
-        overlayUpgradeInFlightRef.current.add(hostId);
-        try {
-          const effectiveCred: PairedHostCredential = {
-            ...cred,
-            relayUrl: resolveMobileEffectiveRelayUrl(cred.relayUrl, testEntryEnabled, relayEnvRef.current),
-          };
-          let overlayConnRef: ConnectedHostSession | undefined;
-          const overlayConn = await connectPairedHost({
-            cred: effectiveCred,
-            dynamicOverlayHints,
-            filterOverlayHint: Platform.OS === 'ios' ? isIosAtsSafeDirectEndpoint : undefined,
-            networkKind: networkKindRef.current,
-            forceOverlayOnly: true,
-            overlayTimeoutMs: 1_500,
-            appVersion: '0.1.0',
-            capabilities: MOBILE_REMOTE_CAPABILITIES,
-            onRpcTimeout: () => {
-              if (overlayConnRef) probeHostResponsivenessAfterTimeout(hostId, overlayConnRef);
-            },
-            onClosed: (code, reason) => {
-              if (connectionsByHostRef.current.get(hostId) === overlayConn) {
-                connectionsByHostRef.current.delete(hostId);
-                poolInstance.reportHostClosed(hostId, code, reason);
-              }
-            },
-          });
-          overlayConnRef = overlayConn;
-          if (poolRef.current !== poolInstance || connectionsByHostRef.current.get(hostId) !== currentConn) {
-            overlayConn.close(1000, 'upgrade_superseded');
-            return;
-          }
-          const mode: 'full' | 'presence' = poolInstance.activeHostId === hostId ? 'full' : 'presence';
-          const upgradedHandle = await attachConnectedSession(poolInstance, entry.profile, overlayConn, mode);
-          poolInstance.replaceHostHandle(hostId, upgradedHandle);
-          syncPoolView();
-        } catch {
-          // Overlay virtual LAN unreachable (e.g. Tailscale/WireGuard not active on phone) — stay smoothly on relay.
-        } finally {
-          overlayUpgradeInFlightRef.current.delete(hostId);
-        }
-      };
-
-      const pool = createMultiHostPool({
-        workspaceCache,
-        onChange: () => syncPoolView(),
-        onHostRevoked: async (revokedHostId) => {
-          metaPersister.cancelHost(revokedHostId);
-          workspaceCache.invalidateHost(revokedHostId);
-          deferredPageWritesRef.current.delete(revokedHostId);
-          connectionsByHostRef.current.get(revokedHostId)?.close(1000, 'revoked');
-          connectionsByHostRef.current.delete(revokedHostId);
-          attentionCtrlsByHostRef.current.get(revokedHostId)?.dispose();
-          attentionCtrlsByHostRef.current.delete(revokedHostId);
-          credsByHostRef.current.delete(revokedHostId);
-          syncCursorByHostRef.current.delete(revokedHostId);
-          pendingAttentionIdsByHostRef.current.delete(revokedHostId);
-          useAttentionStore.getState().syncUnifiedInbox(revokedHostId, null, activeHostRef.current?.hostId);
-          clearAttachmentThumbnailCache(revokedHostId);
-          void dismissDeliveredNotificationsForHost(revokedHostId).catch(() => {});
-          await Promise.all([
-            hostManager.wipeRevokedHost(revokedHostId),
-            useRosterPrefsStore.getState().wipeHost(revokedHostId),
-            draftStore.wipeHost(revokedHostId),
-          ]);
-          await unregisterHostSealedPush({
-            hostId: revokedHostId,
-            secrets: secretStorage,
-            nativeSealSync: nativePushSealBridge,
-          });
-          if (activeHostRef.current?.hostId === revokedHostId) {
-            const nextCred = await hostManager.getActiveHost().catch(() => null);
-            hostSwitchEpochRef.current += 1;
-            const nextEpoch = hostSwitchEpochRef.current;
-            setActiveHost(nextCred);
-            activeHostRef.current = nextCred;
-            clearActiveWorkspaceView();
-            useAttentionStore.getState().setActiveHostUnifiedInbox(nextCred?.hostId ?? null);
-            if (nextCred) {
-              void hydrateOfflineSkeleton(nextCred.hostId, nextEpoch).then(() => {
-                void hydrateOfflinePagesLazy(nextCred.hostId, nextEpoch);
-              });
-              void pool.switchActiveHost(nextCred.hostId).catch(() => {});
-            }
-          }
-          syncPoolView();
-        },
-        connectHost: async (profile, mode) => {
-          const cred = credsByHostRef.current.get(profile.hostId);
-          if (!cred) throw new RemoteProtocolError('HOST_NOT_FOUND');
-          const effectiveCred: PairedHostCredential = {
-            ...cred,
-            relayUrl: resolveMobileEffectiveRelayUrl(cred.relayUrl, testEntryEnabled, relayEnvRef.current),
-          };
-          const knownLanHints = lanHintsByHostRef.current.get(profile.hostId);
-          const knownOverlayHints = overlayHintsByHostRef.current.get(profile.hostId);
-
-          connectionsByHostRef.current.get(profile.hostId)?.close(1000, 'replacing');
-          let connRef: ConnectedHostSession | undefined;
-          const conn = await connectPairedHost({
-            cred: effectiveCred,
-            dynamicLanHint: profile.dynamicLanHint,
-            dynamicLanHints: knownLanHints,
-            dynamicOverlayHints: knownOverlayHints,
-            filterOverlayHint: Platform.OS === 'ios' ? isIosAtsSafeDirectEndpoint : undefined,
-            networkKind: networkKindRef.current,
-            appVersion: '0.1.0',
-            capabilities: MOBILE_REMOTE_CAPABILITIES,
-            onRetryAfter: (delayMs) => {
-              pool.reportHostRetryAfter(profile.hostId, delayMs);
-              appendSecurityEvent(profile.hostId, 'relay', `rate_limited:${Math.ceil(delayMs / 1000)}s`);
-            },
-            onHostOfflineStandby: (standby) => {
-              pool.attachHostStandby(profile.hostId, standby);
-            },
-            onRpcTimeout: () => {
-              if (connRef) {
-                probeHostResponsivenessAfterTimeout(profile.hostId, connRef);
-              }
-            },
-            onClosed: (code, reason) => {
-              if (connectionsByHostRef.current.get(profile.hostId) === conn) {
-                connectionsByHostRef.current.delete(profile.hostId);
-                appendSecurityEvent(profile.hostId, conn.route, `closed:${code}:${reason || 'eof'}`);
-                pool.reportHostClosed(profile.hostId, code, reason);
-              }
-            },
-          });
-          connRef = conn;
-
-          const handle = await attachConnectedSession(pool, profile, conn, mode);
-
-          // If we connected over relay while on Wi-Fi and learned a fresh LAN address, silently upgrade to LAN (P7).
-          if (
-            conn.route === 'relay' &&
-            networkKindRef.current === 'wifi' &&
-            (conn.ready.lanHint || conn.ready.lanHints?.length)
-          ) {
-            setTimeout(() => {
-              void tryUpgradeRelayToLan(pool, profile.hostId);
-            }, 150);
-          } else if (conn.route === 'relay' && conn.ready.overlayHints?.length) {
-            setTimeout(() => {
-              void tryUpgradeRelayToOverlay(pool, profile.hostId);
-            }, 150);
-          }
-
-          return handle;
-        },
-      });
-
-      hosts.forEach((cred, idx) =>
-        pool.addHost(
-          credToProfile(
-            {
-              ...cred,
-              relayUrl: resolveMobileEffectiveRelayUrl(cred.relayUrl, testEntryEnabled, relayEnvRef.current),
-            },
-            idx,
-          ),
-        ),
-      );
-      poolRef.current = pool;
-      tryUpgradeLanRef.current = (hostId: string) => {
-        void tryUpgradeRelayToLan(pool, hostId);
-      };
-      pool.start(targetCred.hostId);
-      syncPoolView();
-    },
-    [
-      appendSecurityEvent,
-      clearActiveWorkspaceView,
-      hydrateActiveHostFull,
-      hydrateOfflinePagesLazy,
-      hydrateOfflineSkeleton,
-      syncPoolView,
-      testEntryEnabled,
-    ],
-  );
-
-  const setRelayEnv = useCallback(
-    async (nextEnv: RelayEnvironment) => {
-      if (!testEntryEnabled) return;
-      relayEnvHydratedRef.current = true;
-      relayEnvRef.current = nextEnv;
-      setRelayEnvState(nextEnv);
-      await saveMobileTestRelayEnv(cacheStorage, nextEnv).catch(() => {});
-      await rebuildMultiHostPool(activeHostRef.current?.hostId);
-    },
-    [rebuildMultiHostPool, testEntryEnabled],
-  );
-
-  const probeRelayEnv = useCallback(
-    async (env?: RelayEnvironment): Promise<MobileRelayProbeResult> => {
-      const target = env ?? relayEnvRef.current;
-      return probeMobileOfficialRelay(testEntryEnabled ? target : 'production');
-    },
-    [testEntryEnabled],
-  );
-
-  // Hydrate and sync domestic non-GMS Android foreground keepalive service.
-  useEffect(() => {
-    if (Platform.OS !== 'android') return;
-    let active = true;
-    void Promise.resolve(cacheStorage.getItem(NON_GMS_KEEPALIVE_STORAGE_KEY))
-      .then((raw) => {
-        if (active && raw) setNonGmsKeepaliveModeState(normalizeKeepaliveMode(raw));
-      })
-      .catch(() => {});
-    return () => {
-      active = false;
-    };
-  }, []);
-
-  const setNonGmsKeepaliveMode = useCallback((next: NonGmsKeepaliveMode) => {
-    const normalized = normalizeKeepaliveMode(next);
-    setNonGmsKeepaliveModeState(normalized);
-    void Promise.resolve(cacheStorage.setItem(NON_GMS_KEEPALIVE_STORAGE_KEY, normalized)).catch(() => {});
-  }, []);
-
-  useEffect(() => {
-    if (Platform.OS !== 'android') return;
-    const onlineCount = hostPoolEntries.filter((e) => e.connectionState.kind === 'online').length;
-    const shouldRun = shouldRunNonGmsKeepalive({
-      platform: 'android',
-      gmsAvailable,
-      mode: nonGmsKeepaliveMode,
-      hasPairedHosts: hostPoolEntries.length > 0,
-    });
-    const copy = formatKeepaliveNotificationCopy(language, activeHost?.hostName, onlineCount);
-    void syncNativeKeepaliveService({
-      shouldRun,
-      title: copy.title,
-      body: copy.body,
-    });
-  }, [activeHost?.hostName, gmsAvailable, hostPoolEntries, language, nonGmsKeepaliveMode]);
+  const hostLifecycleActions = useHostLifecycleActions({
+    testEntryEnabled,
+    cacheStorage,
+    secretStorage,
+    nativePushSealBridge,
+    workspaceCache,
+    draftStore,
+    metaPersister,
+    hostManager,
+    poolRef,
+    connectionsByHostRef,
+    attentionCtrlsByHostRef,
+    chatCtrlRef,
+    flowCtrlRef,
+    credsByHostRef,
+    activeHostRef,
+    hostSwitchEpochRef,
+    relayEnvRef,
+    relayEnvHydratedRef,
+    pairingAbortRef,
+    deferredPageWritesRef,
+    syncCursorByHostRef,
+    pendingAttentionIdsByHostRef,
+    getActiveRpc,
+    rebuildMultiHostPool,
+    clearActiveWorkspaceView,
+    syncPoolView,
+    hydrateOfflineSkeleton,
+    hydrateOfflinePagesLazy,
+    reconcileAttentionNotifications,
+    setRelayEnvState,
+    setNonGmsKeepaliveModeState,
+    setActiveHost,
+    setPairingState,
+    setHostSummary,
+    setBots,
+    setBotGroups,
+    setFlowGroups,
+    setSidebarPrefs,
+    setGroupChats,
+    setFlows,
+    setSchedules,
+    setAttentions,
+  });
+  const { switchHost, refreshWorkspace } = hostLifecycleActions;
 
   // Observe OS network transitions and AppState lifecycle (M08 + M15).
   useEffect(() => {
@@ -1983,31 +1377,6 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
       appSub.remove();
     };
   }, []);
-
-  const switchHost = useCallback(
-    async (hostId: string) => {
-      const cred = credsByHostRef.current.get(hostId);
-      if (!cred) return;
-      const prevHostId = activeHostRef.current?.hostId;
-      if (prevHostId && prevHostId !== hostId) {
-        void metaPersister.flushHost(prevHostId).catch(() => {});
-        void draftStore.flushAll().catch(() => {});
-      }
-      hostSwitchEpochRef.current += 1;
-      const switchEpoch = hostSwitchEpochRef.current;
-      await hostManager.switchActiveHost(hostId).catch(() => {});
-      setActiveHost(cred);
-      activeHostRef.current = cred;
-      useAttentionStore.getState().setActiveHostUnifiedInbox(cred.hostId);
-      clearActiveWorkspaceView();
-      void hydrateOfflineSkeleton(hostId, switchEpoch).then(() => {
-        void hydrateOfflinePagesLazy(hostId, switchEpoch);
-      });
-      await poolRef.current?.switchActiveHost(hostId).catch(() => {});
-      syncPoolView();
-    },
-    [clearActiveWorkspaceView, hydrateOfflinePagesLazy, hydrateOfflineSkeleton, syncPoolView],
-  );
 
   // Boot restore + deep-link multi-host switch listener (M08 + M14).
   useEffect(() => {
@@ -2117,211 +1486,6 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
     };
   }, []);
 
-  const cancelPairing = useCallback(() => {
-    pairingAbortRef.current?.abort();
-    pairingAbortRef.current = null;
-    setPairingState({ phase: 'idle' });
-  }, []);
-
-  const pairWithPayload = useCallback(
-    async (payload: PairUriPayload, options?: { method?: 'qr' | 'manual' }): Promise<boolean> => {
-      pairingAbortRef.current?.abort();
-      const abort = new AbortController();
-      pairingAbortRef.current = abort;
-
-      const effectivePayload: PairUriPayload = {
-        ...payload,
-        relayUrl: resolveMobileEffectiveRelayUrl(payload.relayUrl, testEntryEnabled, relayEnvRef.current),
-      };
-      const { deviceName, platform } = resolveMobileDeviceIdentity();
-      const pairExpiresAt = effectivePayload.expiresAt;
-      const defaultHostHint = effectivePayload.lanHint || effectivePayload.directUrl || effectivePayload.relayUrl;
-      setPairingState({
-        phase: 'submitting',
-        hostHint: defaultHostHint,
-        expiresAt: pairExpiresAt,
-      });
-
-      try {
-        const result = await executePairingSubmission({
-          payload: effectivePayload,
-          deviceName,
-          platform,
-          method: options?.method ?? 'qr',
-          signal: abort.signal,
-          onPhase: (phase, info) => {
-            setPairingState({ phase, verifyCode: info.verifyCode, hostHint: info.endpoint, expiresAt: pairExpiresAt });
-          },
-        });
-
-        setPairingState({
-          phase: 'connecting',
-          verifyCode: result.verifyCode,
-          hostHint: defaultHostHint,
-        });
-
-        await hostManager.registerPairedHost(result.credential);
-        await rebuildMultiHostPool(result.credential.hostId);
-        setPairingState({
-          phase: 'connected',
-          verifyCode: result.verifyCode,
-          hostHint: defaultHostHint,
-        });
-        return true;
-      } catch (err) {
-        if (err instanceof RemoteProtocolError && err.code === 'PAIR_CANCELLED') {
-          setPairingState({ phase: 'idle' });
-          return false;
-        }
-        const code = err instanceof RemoteProtocolError ? err.code : err instanceof Error ? err.message : 'PAIR_FAILED';
-        setPairingState({ phase: 'error', errorCode: code });
-        return false;
-      } finally {
-        if (pairingAbortRef.current === abort) pairingAbortRef.current = null;
-      }
-    },
-    [rebuildMultiHostPool, testEntryEnabled],
-  );
-
-  const renameHost = useCallback(
-    async (hostId: string, alias: string) => {
-      const updated = await hostManager.renameHost(hostId, alias);
-      if (!updated) return;
-      credsByHostRef.current.set(hostId, updated);
-      if (activeHostRef.current?.hostId === hostId) setActiveHost(updated);
-      await rebuildMultiHostPool(activeHostRef.current?.hostId ?? hostId);
-    },
-    [rebuildMultiHostPool],
-  );
-
-  const removeHost = useCallback(
-    async (hostId: string): Promise<boolean> => {
-      metaPersister.cancelHost(hostId);
-      workspaceCache.invalidateHost(hostId);
-      deferredPageWritesRef.current.delete(hostId);
-      clearSessionLocationGrantsForHost(hostId);
-      const conn = connectionsByHostRef.current.get(hostId);
-      await unregisterHostSealedPush({
-        hostId,
-        rpc: conn?.rpc,
-        secrets: secretStorage,
-        nativeSealSync: nativePushSealBridge,
-      });
-      conn?.close(1000, 'user_unpair');
-      connectionsByHostRef.current.delete(hostId);
-      attentionCtrlsByHostRef.current.get(hostId)?.dispose();
-      attentionCtrlsByHostRef.current.delete(hostId);
-      syncCursorByHostRef.current.delete(hostId);
-      pendingAttentionIdsByHostRef.current.delete(hostId);
-      useAttentionStore.getState().syncUnifiedInbox(hostId, null, activeHostRef.current?.hostId);
-      clearAttachmentThumbnailCache(hostId);
-      void dismissDeliveredNotificationsForHost(hostId).catch(() => {});
-      await Promise.all([
-        hostManager.wipeRevokedHost(hostId),
-        useRosterPrefsStore.getState().wipeHost(hostId),
-        draftStore.wipeHost(hostId),
-      ]);
-      const remaining = await hostManager.listHosts().catch(() => []);
-      if (remaining.length === 0) {
-        await clearAllOfflineMediaDirs().catch(() => {});
-        clearMobileAvatarMemoryCache();
-        clearAttachmentThumbnailCache();
-        useAttentionStore.getState().clearAllUnifiedInbox();
-        poolRef.current?.stopAll();
-        poolRef.current = null;
-        setActiveHost(null);
-        activeHostRef.current = null;
-        clearActiveWorkspaceView();
-        syncPoolView();
-        setPairingState({ phase: 'idle' });
-        return true;
-      }
-      await rebuildMultiHostPool(
-        activeHostRef.current?.hostId === hostId ? remaining[0]!.hostId : activeHostRef.current?.hostId,
-      );
-      return false;
-    },
-    [clearActiveWorkspaceView, rebuildMultiHostPool, syncPoolView],
-  );
-
-  const refreshWorkspace = useCallback(async () => {
-    const hostId = activeHostRef.current?.hostId;
-    const rpc = getActiveRpc();
-    const chatCtrl = chatCtrlRef.current;
-    const attCtrl = hostId ? attentionCtrlsByHostRef.current.get(hostId) : undefined;
-    const flowCtrl = flowCtrlRef.current;
-    if (hostId && rpc && chatCtrl && attCtrl && flowCtrl) {
-      // Fast-path incremental revision sync (`sync-v1`, P2-2): 1 RTT or 304-like no-op.
-      const prevCursor = syncCursorByHostRef.current.get(hostId);
-      try {
-        const delta = await rpc.invoke<{
-          unchanged?: boolean;
-          revision?: number;
-          aclVersion?: number;
-          hostSummary?: HostSummarySnapshot;
-          bots?: MobileBotSummary[];
-          botGroups?: MobileBotGroup[];
-          flowGroups?: MobileFlowGroup[];
-          sidebarPrefs?: MobileSidebarPrefs;
-          groupChats?: MobileGroupChat[];
-          flows?: MobileFlowSummary[];
-          schedules?: MobileScheduleSummary[];
-          attentions?: MobileAttentionItem[];
-          inboxSnapshot?: UnifiedInboxSnapshot;
-        }>('remote.syncSnapshot', {
-          sinceRevision: prevCursor?.revision ?? 0,
-          sinceAclVersion: prevCursor?.aclVersion ?? -1,
-        });
-        if (delta && typeof delta.revision === 'number') {
-          syncCursorByHostRef.current.set(hostId, {
-            revision: delta.revision,
-            aclVersion: typeof delta.aclVersion === 'number' ? delta.aclVersion : (prevCursor?.aclVersion ?? 0),
-          });
-          if (delta.unchanged) return;
-          if (delta.hostSummary) setHostSummary(delta.hostSummary);
-          if (Array.isArray(delta.bots)) setBots(delta.bots);
-          if (Array.isArray(delta.botGroups)) setBotGroups(delta.botGroups);
-          if (Array.isArray(delta.flowGroups)) setFlowGroups(delta.flowGroups);
-          if (delta.sidebarPrefs) setSidebarPrefs(delta.sidebarPrefs);
-          if (Array.isArray(delta.groupChats)) setGroupChats(delta.groupChats);
-          if (Array.isArray(delta.flows)) setFlows(normalizeMobileFlowList(delta.flows));
-          if (delta.schedules !== undefined) setSchedules(normalizeScheduleList(delta.schedules));
-          if (Array.isArray(delta.attentions)) {
-            attCtrl.hydrate(delta.attentions);
-            reconcileAttentionNotifications(hostId, delta.attentions);
-            setAttentions(delta.attentions);
-            poolRef.current?.updateHostAttentions(hostId, delta.attentions);
-          }
-          if (delta.inboxSnapshot && typeof delta.inboxSnapshot === 'object') {
-            useAttentionStore.getState().syncUnifiedInbox(hostId, delta.inboxSnapshot, activeHostRef.current?.hostId);
-          } else if (delta.inboxSnapshot === null) {
-            useAttentionStore.getState().syncUnifiedInbox(hostId, null, activeHostRef.current?.hostId);
-          }
-          return;
-        }
-      } catch {
-        // Older host without `sync-v1` capability: fall back seamlessly to parallel list calls.
-      }
-      const [summary, botList, attList, overview] = await Promise.all([
-        rpc.invoke<HostSummarySnapshot>('remote.hostSummary', {}),
-        chatCtrl.listBots(),
-        attCtrl.sync(),
-        flowCtrl.listOverview(),
-      ]);
-      setHostSummary(summary);
-      setBots(botList);
-      reconcileAttentionNotifications(hostId, attList);
-      setAttentions(attList);
-      poolRef.current?.updateHostAttentions(hostId, attList);
-      setFlows(overview.flows);
-      setSchedules(overview.schedules);
-      return;
-    }
-    if (hostId) {
-      await rebuildMultiHostPool(hostId);
-    }
-  }, [getActiveRpc, rebuildMultiHostPool, reconcileAttentionNotifications]);
-
   const loadBotConversation = useCallback(
     async (
       botId: string,
@@ -2396,29 +1560,7 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
     [hydrateBotActiveRuns, runPageCacheWrite, setProjectedBotConversations, setProjectedSessionMessages],
   );
 
-  const {
-    createBotConversation,
-    renameBotConversation,
-    archiveBotConversation,
-    setConversationPinned,
-    markConversationRead,
-    setConversationPlanMode,
-    exportConversationMarkdown,
-    deleteConversationPreview,
-    deleteConversation,
-    getMentionCatalog,
-    searchBotConversations,
-    retryBotMessage,
-    editAndResendBotMessage,
-    sendBotMessage,
-    steerOrQueueBotMessage,
-    cancelRun,
-    updateQueuedMessage,
-    reorderQueuedMessages,
-    promoteQueuedToSteer,
-    listModels,
-    selectBotModel,
-  } = useBotConversationActions({
+  const botConversationActions = useBotConversationActions({
     getActiveRpc,
     chatCtrlRef,
     botsRef,
@@ -2434,92 +1576,7 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
     setQueuedBySession,
   });
 
-  const respondHostAttention = useCallback(
-    async (
-      hostId: string,
-      attentionId: string,
-      decision: 'allow' | 'deny',
-      options?: { answer?: string; confirmedHighRisk?: boolean; rememberForSession?: boolean },
-    ) => {
-      const attCtrl = attentionCtrlsByHostRef.current.get(hostId);
-      if (!attCtrl) return;
-      await attCtrl.respond({
-        attentionId,
-        decision,
-        answer: options?.answer,
-        confirmedHighRisk: options?.confirmedHighRisk ?? false,
-        ...(options?.rememberForSession === true ? { rememberForSession: true } : {}),
-      });
-      const all = attCtrl.listAll();
-      poolRef.current?.updateHostAttentions(hostId, all);
-      if (activeHostRef.current?.hostId === hostId) {
-        setAttentions(all);
-        const rpc = connectionsByHostRef.current.get(hostId)?.rpc;
-        if (rpc) {
-          const sum = await rpc.invoke<HostSummarySnapshot>('remote.hostSummary', {}).catch(() => null);
-          if (sum) setHostSummary(sum);
-        }
-      }
-    },
-    [],
-  );
-
-  const respondAttention = useCallback(
-    async (
-      attentionId: string,
-      decision: 'allow' | 'deny',
-      options?: { answer?: string; confirmedHighRisk?: boolean; rememberForSession?: boolean },
-    ) => {
-      const hostId = activeHostRef.current?.hostId;
-      if (!hostId) return;
-      await respondHostAttention(hostId, attentionId, decision, options);
-    },
-    [respondHostAttention],
-  );
-
-  const getAttentionFullPayload = useCallback(async (attentionId: string, hostId?: string) => {
-    const resolvedHostId = hostId ?? activeHostRef.current?.hostId;
-    if (!resolvedHostId) return null;
-    const attCtrl = attentionCtrlsByHostRef.current.get(resolvedHostId);
-    if (!attCtrl) return null;
-    return attCtrl.getFullPayload(attentionId).catch(() => null);
-  }, []);
-
-  const respondSwitchOffer = useCallback(
-    async (params: { runId: string; accept: boolean; candidateIndex?: number }) => {
-      const hostId = activeHostRef.current?.hostId;
-      const attCtrl = hostId ? attentionCtrlsByHostRef.current.get(hostId) : undefined;
-      if (!attCtrl) return;
-      await attCtrl.respondSwitchOffer(params);
-      await attCtrl.sync().catch(() => {});
-    },
-    [],
-  );
-
-  const {
-    getFlow,
-    getFlowDetail,
-    getFlowVersion,
-    attachFlowRun,
-    startFlow,
-    rerunFlow,
-    setFlowPaused,
-    applyFlowOps,
-    exportFlowFile,
-    importFlowFile,
-    toggleSchedule,
-    triggerScheduleNow,
-    runScheduleNow,
-    listScheduleOccurrences,
-    listFlowTemplates,
-    saveFlow,
-    archiveFlow,
-    restoreFlow,
-    deleteFlow,
-    previewSchedule,
-    saveSchedule,
-    deleteSchedule,
-  } = useFlowAndScheduleActions({
+  const flowAndScheduleActions = useFlowAndScheduleActions({
     getActiveRpc,
     flowCtrlRef,
     registerRunTarget,
@@ -2752,26 +1809,7 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
     [getActiveRpc, hydrateBotActiveRuns, registerGroupRunStreams],
   );
 
-  const {
-    uploadAttachment,
-    listWorkspaceFiles,
-    readWorkspaceFile,
-    listTurnChanges,
-    getTurnChangeDetail,
-    applyTurnChangeAction,
-    listRunArtifacts,
-    downloadArtifact,
-    downloadAttachment,
-    uploadAvatar,
-    createBot,
-    updateBot,
-    archiveBot,
-    restoreBot,
-    deleteBot,
-    listArchivedBots,
-    listArchivedGroupChats,
-    deleteGroupChat,
-  } = useFilesAndBotLifecycleActions({
+  const filesAndBotLifecycleActions = useFilesAndBotLifecycleActions({
     getActiveRpc,
     activeHostRef,
     chatCtrlRef,
@@ -2805,79 +1843,14 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
     [getActiveRpc],
   );
 
-  const {
-    getPushPreferences,
-    setPushNotificationLevel,
-    getQuietHours,
-    getSettingsOverview,
-    setQuietHours,
-    getProactiveConfig,
-    saveProactiveConfig,
-    sendProactiveFeedbackAction,
-    fetchUnifiedInbox,
-    dismissInboxItems,
-    undismissInboxItems,
-    runInboxBatchAction,
-    markAllInboxRead,
-    undoInboxAction,
-    listFlowRetrospective,
-    triggerFlowRetrospective,
-    applyFlowOptimization,
-    rollbackFlowOptimization,
-    dismissFlowOptimization,
-    undoFlowOptimization,
-    handoffFlowOptimizationToBot,
-    rollbackFlowVersion,
-    listBotWaits,
-    closeBotWait,
-    setBotNotificationLevel,
-    listWebhooks,
-    getWebhookRelayStatus,
-    setWebhookEnabled,
-    rotateWebhookUrl,
-    listWebhookDeliveries,
-    sendTestPush,
-  } = useGovernanceAndInboxActions({
+  const governanceAndInboxActions = useGovernanceAndInboxActions({
     getActiveRpc,
     resolveHostRpc,
     activeHostRef,
     setFlows,
   });
 
-  const {
-    getUserProfile,
-    saveUserProfile,
-    saveBotMemory,
-    deleteBotMemory,
-    setBotMemoryTier,
-    setBotMemoryPinned,
-    setBotMemoryExpiry,
-    restoreRetiredBotMemory,
-    curateBotMemoryNow,
-    previewUndoMemoryCuration,
-    undoMemoryCurationBatch,
-    listMemoryCandidates,
-    applyMemoryCandidate,
-    rejectMemoryCandidate,
-    askSideQuestion,
-    deleteConversationMessage,
-    listBotTasks,
-    cancelBotTask,
-    listControlActions,
-    undoControlAction,
-    listBotMemory,
-    listBotFollowUps,
-    respondFollowUp,
-    ignoreFollowUp,
-    closeFollowUp,
-    getConversationContext,
-    compactConversation,
-    forkConversation,
-    listArchivedConversations,
-    restoreConversation,
-    previewRewind,
-    commitRewind,
-  } = useBotMemoryAndFollowUpActions({
+  const botMemoryAndFollowUpActions = useBotMemoryAndFollowUpActions({
     getActiveRpc,
     refreshWorkspace,
     loadBotConversation,
@@ -2886,68 +1859,9 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
     chatCtrlRef,
   });
 
-  const clearLocalOfflineCache = useCallback(async () => {
-    const knownHostIds = new Set<string>(credsByHostRef.current.keys());
-    if (activeHostRef.current?.hostId) knownHostIds.add(activeHostRef.current.hostId);
-    for (const hid of knownHostIds) {
-      metaPersister.cancelHost(hid);
-      deferredPageWritesRef.current.delete(hid);
-    }
-    metaPersister.resetSignatures();
-    await Promise.all([
-      ...[...knownHostIds].map((hid) => workspaceCache.wipeHost(hid).catch(() => {})),
-      useRosterPrefsStore
-        .getState()
-        .clearAll()
-        .catch(() => {}),
-      draftStore.clearAll().catch(() => {}),
-      clearAllOfflineMediaDirs().catch(() => {}),
-    ]);
-    clearMobileAvatarMemoryCache();
-    clearAttachmentThumbnailCache();
-    useAttentionStore.getState().clearAllUnifiedInbox();
-    const activeId = activeHostRef.current?.hostId;
-    if (activeId && connectionsByHostRef.current.has(activeId)) {
-      syncCursorByHostRef.current.delete(activeId);
-      await refreshWorkspace().catch(() => {});
-    } else {
-      useAttentionStore.getState().syncAttentions([], []);
-      if (activeId) {
-        clearActiveWorkspaceView();
-      }
-    }
-  }, [clearActiveWorkspaceView, refreshWorkspace]);
-
-  const disconnectAndReset = useCallback(async () => {
-    const activeId = activeHostRef.current?.hostId;
-    if (activeId) {
-      await removeHost(activeId);
-    }
-  }, [removeHost]);
-
-  // Synchronize fine-grained Zustand stores per domain slice so screens using
-  // selectors only re-render when their exact subscribed fields change.
-  useEffect(() => {
-    useHostSessionStore.getState().patch({
-      bootReady,
-      hydrationState,
-      quietStartUntil,
-      language,
-      testEntryEnabled,
-      relayEnv,
-      connectionState,
-      pairingState,
-      activeHost,
-      hostPoolEntries,
-      pushStatus,
-      gmsAvailable,
-      nonGmsKeepaliveMode,
-      hostSummary,
-      effectiveAcl,
-      hostCapabilities,
-      securityEvents,
-    });
-  }, [
+  useRemoteStoreSync({
+    cacheStorage,
+    setNonGmsKeepaliveModeState,
     bootReady,
     hydrationState,
     quietStartUntil,
@@ -2965,68 +1879,32 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
     effectiveAcl,
     hostCapabilities,
     securityEvents,
-  ]);
-
-  useEffect(() => {
-    useRosterStore.getState().patch({ bots, botGroups, sidebarPrefs, groupChats });
-  }, [bots, botGroups, sidebarPrefs, groupChats]);
-
-  useEffect(() => {
-    useChatStore.getState().patch({
-      conversationsByBot,
-      messagesBySession,
-      hasMoreBySession,
-      queuedBySession,
-      groupSessionsByChat,
-      groupMessagesBySession,
-    });
-  }, [
+    bots,
+    botGroups,
+    sidebarPrefs,
+    groupChats,
     conversationsByBot,
     messagesBySession,
     hasMoreBySession,
     queuedBySession,
     groupSessionsByChat,
     groupMessagesBySession,
-  ]);
-
-  useEffect(() => {
-    useFlowStore.getState().patch({ flows, flowGroups, schedules });
-  }, [flows, flowGroups, schedules]);
-
-  useEffect(() => {
-    useAttentionStore.getState().syncAttentions(attentions, allPendingAttentions);
-  }, [attentions, allPendingAttentions]);
+    flows,
+    flowGroups,
+    schedules,
+    attentions,
+    allPendingAttentions,
+  });
 
   // Single debounced write-back trigger for ALL live workspace metadata mutations
   // (groups, group chats, sidebar pins/order, BOTs, Flows, schedules, ACL, capabilities, and Inbox).
-  useEffect(() => {
-    const hostId = activeHost?.hostId;
-    if (!hostId || hydrationState !== 'live') return;
-    useRosterPrefsStore.getState().pruneGroups(
-      hostId,
-      botGroups.map((g) => g.id),
-      flowGroups.map((g) => g.id),
-    );
-    metaPersister.schedule(hostId, () => {
-      if (activeHostRef.current?.hostId !== hostId || hydrationStateRef.current !== 'live') return null;
-      return buildWorkspaceMetaPatch({
-        bots: useRosterStore.getState().bots,
-        botGroups: useRosterStore.getState().botGroups,
-        flowGroups: useFlowStore.getState().flowGroups,
-        sidebarPrefs: useRosterStore.getState().sidebarPrefs,
-        groupChats: useRosterStore.getState().groupChats,
-        flows: useFlowStore.getState().flows,
-        schedules: useFlowStore.getState().schedules,
-        effectiveAcl: useHostSessionStore.getState().effectiveAcl,
-        hostCapabilities: useHostSessionStore.getState().hostCapabilities,
-        hostSummary: useHostSessionStore.getState().hostSummary,
-        inboxSnapshot: useAttentionStore.getState().unifiedInboxByHost[hostId] ?? null,
-        language: languageRef.current,
-      });
-    });
-  }, [
-    activeHost?.hostId,
+  useLiveMetaPersistence({
+    metaPersister,
+    activeHostId: activeHost?.hostId,
     hydrationState,
+    activeHostRef,
+    hydrationStateRef,
+    languageRef,
     bots,
     botGroups,
     flowGroups,
@@ -3038,73 +1916,13 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
     hostCapabilities,
     hostSummary,
     language,
-  ]);
+  });
 
-  // Also persist redacted Unified Inbox updates when inbox.changed arrives while live.
-  useEffect(() => {
-    return useAttentionStore.subscribe((state, prev) => {
-      const hostId = activeHostRef.current?.hostId;
-      if (!hostId || hydrationStateRef.current !== 'live') return;
-      if (state.unifiedInboxByHost[hostId] === prev.unifiedInboxByHost[hostId]) return;
-      metaPersister.schedule(hostId, () => {
-        if (activeHostRef.current?.hostId !== hostId || hydrationStateRef.current !== 'live') return null;
-        return buildWorkspaceMetaPatch({
-          bots: useRosterStore.getState().bots,
-          botGroups: useRosterStore.getState().botGroups,
-          flowGroups: useFlowStore.getState().flowGroups,
-          sidebarPrefs: useRosterStore.getState().sidebarPrefs,
-          groupChats: useRosterStore.getState().groupChats,
-          flows: useFlowStore.getState().flows,
-          schedules: useFlowStore.getState().schedules,
-          effectiveAcl: useHostSessionStore.getState().effectiveAcl,
-          hostCapabilities: useHostSessionStore.getState().hostCapabilities,
-          hostSummary: useHostSessionStore.getState().hostSummary,
-          inboxSnapshot: useAttentionStore.getState().unifiedInboxByHost[hostId] ?? null,
-          language: languageRef.current,
-        });
-      });
-    });
-  }, []);
-
-  const {
-    toggleSidebarPin,
-    setSidebarSortMode,
-    reorderSidebarItems,
-    assignBotGroup,
-    createBotGroup,
-    renameBotGroup,
-    reorderBotGroups,
-    deleteBotGroup,
-    assignFlowGroup,
-    createFlowGroup,
-    renameFlowGroup,
-    reorderFlowGroups,
-    deleteFlowGroup,
-    loadGroupConversation,
-    sendGroupMessage,
-    submitA2uiAction,
-    cancelGroupRound,
-    cancelGroupMemberRun,
-    createGroupChat,
-    createGroupChatFromBot,
-    updateGroupChat,
-    updateGroupChatMembers,
-    archiveGroupChat,
-    restoreGroupChat,
-    createGroupSession,
-    renameGroupSession,
-    setGroupSessionPinned,
-    markGroupSessionRead,
-    archiveGroupSession,
-    restoreGroupSession,
-    deleteGroupSession,
-    retryGroupMemberRun,
-    getGroupRound,
-  } = useGroupChatAndRosterActions({
+  const groupChatAndRosterActions = useGroupChatAndRosterActions({
     getActiveRpc,
     refreshWorkspace,
     loadBotConversation,
-    sendBotMessage,
+    sendBotMessage: botConversationActions.sendBotMessage,
     registerGroupRunStreams,
     clearRunTarget,
     runPageCacheWrite,
@@ -3128,41 +1946,7 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
     setGroupMessagesBySession,
   });
 
-  const {
-    inspectRunDetail,
-    searchGlobal,
-    listLibrary,
-    getLibraryItem,
-    previewLibraryItem,
-    stageLibraryItemToBot,
-    getUsageSummary,
-    getUsageBreakdown,
-    getUsageQuotas,
-    listMcpServers,
-    listChannels,
-    listMcpOptOuts,
-    setMcpServerEnabled,
-    bindMcpServerToBot,
-    unbindMcpServerFromBot,
-    listSkills,
-    listSystemSkills,
-    listSkillsForExecutor,
-    inspectSkill,
-    setSkillEnabled,
-    bindSkillToBot,
-    unbindSkillFromBot,
-    listWorkspaceTree,
-    fetchModelReadiness,
-    fetchOnboardingTemplates,
-    connectHostFreeOpenCode,
-    openDesktopSettings,
-    planOnboardingBlueprint,
-    commitOnboardingBlueprint,
-    startRemoteDeviceOAuth,
-    getRemoteOAuthStatus,
-    cancelRemoteOAuth,
-    commitRemoteOAuth,
-  } = useCapabilitiesAndOnboardingActions({
+  const capabilitiesAndOnboardingActions = useCapabilitiesAndOnboardingActions({
     getActiveRpc,
     refreshWorkspace,
     languageRef,
@@ -3171,425 +1955,31 @@ export function RemoteAppProvider(props: { children: React.ReactNode }) {
   const actionsValue = useMemo<RemoteAppActionsValue>(
     () => ({
       setLanguage,
-      setRelayEnv,
-      probeRelayEnv,
-      setNonGmsKeepaliveMode,
-      pairWithPayload,
-      cancelPairing,
-      switchHost,
-      renameHost,
-      removeHost,
-      refreshWorkspace,
       loadBotConversation,
-      createBotConversation,
-      renameBotConversation,
-      archiveBotConversation,
-      setConversationPinned,
-      markConversationRead,
-      setConversationPlanMode,
-      exportConversationMarkdown,
-      deleteConversationPreview,
-      deleteConversation,
-      getMentionCatalog,
-      searchBotConversations,
-      sendBotMessage,
-      retryBotMessage,
-      editAndResendBotMessage,
-      steerOrQueueBotMessage,
-      updateQueuedMessage,
-      reorderQueuedMessages,
-      promoteQueuedToSteer,
-      cancelRun,
-      toggleSidebarPin,
-      assignBotGroup,
-      createBotGroup,
-      renameBotGroup,
-      reorderBotGroups,
-      deleteBotGroup,
-      assignFlowGroup,
-      createFlowGroup,
-      renameFlowGroup,
-      reorderFlowGroups,
-      deleteFlowGroup,
-      setSidebarSortMode,
-      reorderSidebarItems,
-      loadGroupConversation,
-      sendGroupMessage,
-      cancelGroupRound,
-      cancelGroupMemberRun,
-      createGroupChat,
-      createGroupChatFromBot,
-      updateGroupChat,
-      updateGroupChatMembers,
-      archiveGroupChat,
-      restoreGroupChat,
-      createGroupSession,
-      renameGroupSession,
-      setGroupSessionPinned,
-      markGroupSessionRead,
-      archiveGroupSession,
-      restoreGroupSession,
-      deleteGroupSession,
-      retryGroupMemberRun,
-      getGroupRound,
-      listModels,
-      selectBotModel,
-      listControlActions,
-      undoControlAction,
-      listBotMemory,
-      getUserProfile,
-      saveUserProfile,
-      listBotFollowUps,
-      respondFollowUp,
-      ignoreFollowUp,
-      closeFollowUp,
-      getConversationContext,
-      compactConversation,
-      forkConversation,
-      listArchivedConversations,
-      restoreConversation,
-      previewRewind,
-      commitRewind,
-      inspectRunDetail,
-      respondAttention,
-      respondHostAttention,
-      getAttentionFullPayload,
-      submitA2uiAction,
-      respondSwitchOffer,
-      fetchUnifiedInbox,
-      dismissInboxItems,
-      undismissInboxItems,
-      runInboxBatchAction,
-      markAllInboxRead,
-      undoInboxAction,
-      listFlowRetrospective,
-      triggerFlowRetrospective,
-      applyFlowOptimization,
-      rollbackFlowOptimization,
-      dismissFlowOptimization,
-      undoFlowOptimization,
-      handoffFlowOptimizationToBot,
-      rollbackFlowVersion,
-      getFlow,
-      getFlowDetail,
-      getFlowVersion,
-      attachFlowRun,
       reconcileTerminalRun,
-      startFlow,
-      rerunFlow,
-      setFlowPaused,
-      applyFlowOps,
-      exportFlowFile,
-      importFlowFile,
       handoffFlowToBot,
-      toggleSchedule,
-      runScheduleNow,
-      triggerScheduleNow,
-      listScheduleOccurrences,
-      uploadAttachment,
-      listWorkspaceFiles,
-      readWorkspaceFile,
-      listTurnChanges,
-      getTurnChangeDetail,
-      applyTurnChangeAction,
-      listRunArtifacts,
-      downloadArtifact,
-      downloadAttachment,
-      createBot,
-      updateBot,
-      uploadAvatar,
-      archiveBot,
-      restoreBot,
-      deleteBot,
-      listArchivedBots,
-      listArchivedGroupChats,
-      deleteGroupChat,
-      getPushPreferences,
-      setPushNotificationLevel,
-      getQuietHours,
-      setQuietHours,
-      getSettingsOverview,
-      getProactiveConfig,
-      saveProactiveConfig,
-      sendProactiveFeedbackAction,
-      listBotWaits,
-      closeBotWait,
-      setBotNotificationLevel,
-      listWebhooks,
-      getWebhookRelayStatus,
-      setWebhookEnabled,
-      rotateWebhookUrl,
-      listWebhookDeliveries,
-      sendTestPush,
-      listFlowTemplates,
-      saveFlow,
-      archiveFlow,
-      restoreFlow,
-      deleteFlow,
-      previewSchedule,
-      saveSchedule,
-      deleteSchedule,
-      saveBotMemory,
-      deleteBotMemory,
-      setBotMemoryTier,
-      setBotMemoryPinned,
-      setBotMemoryExpiry,
-      restoreRetiredBotMemory,
-      curateBotMemoryNow,
-      previewUndoMemoryCuration,
-      undoMemoryCurationBatch,
-      listMemoryCandidates,
-      applyMemoryCandidate,
-      rejectMemoryCandidate,
-      askSideQuestion,
-      deleteConversationMessage,
-      listBotTasks,
-      cancelBotTask,
-      searchGlobal,
-      listLibrary,
-      getLibraryItem,
-      previewLibraryItem,
-      stageLibraryItemToBot,
-      getUsageSummary,
-      getUsageBreakdown,
-      getUsageQuotas,
-      listMcpServers,
-      listChannels,
-      listMcpOptOuts,
-      setMcpServerEnabled,
-      bindMcpServerToBot,
-      unbindMcpServerFromBot,
-      listSkills,
-      listSystemSkills,
-      listSkillsForExecutor,
-      inspectSkill,
-      setSkillEnabled,
-      bindSkillToBot,
-      unbindSkillFromBot,
-      listWorkspaceTree,
-      fetchModelReadiness,
-      fetchOnboardingTemplates,
-      connectHostFreeOpenCode,
-      openDesktopSettings,
-      planOnboardingBlueprint,
-      commitOnboardingBlueprint,
-      startRemoteDeviceOAuth,
-      getRemoteOAuthStatus,
-      cancelRemoteOAuth,
-      commitRemoteOAuth,
-      clearLocalOfflineCache,
-      disconnectAndReset,
+      ...hostLifecycleActions,
+      ...botConversationActions,
+      ...flowAndScheduleActions,
+      ...filesAndBotLifecycleActions,
+      ...groupChatAndRosterActions,
+      ...botMemoryAndFollowUpActions,
+      ...governanceAndInboxActions,
+      ...capabilitiesAndOnboardingActions,
     }),
     [
       setLanguage,
-      setRelayEnv,
-      probeRelayEnv,
-      setNonGmsKeepaliveMode,
-      pairWithPayload,
-      cancelPairing,
-      switchHost,
-      renameHost,
-      removeHost,
-      refreshWorkspace,
       loadBotConversation,
-      createBotConversation,
-      renameBotConversation,
-      archiveBotConversation,
-      setConversationPinned,
-      markConversationRead,
-      setConversationPlanMode,
-      exportConversationMarkdown,
-      deleteConversationPreview,
-      deleteConversation,
-      getMentionCatalog,
-      searchBotConversations,
-      sendBotMessage,
-      retryBotMessage,
-      editAndResendBotMessage,
-      steerOrQueueBotMessage,
-      updateQueuedMessage,
-      reorderQueuedMessages,
-      promoteQueuedToSteer,
-      cancelRun,
-      toggleSidebarPin,
-      assignBotGroup,
-      createBotGroup,
-      renameBotGroup,
-      reorderBotGroups,
-      deleteBotGroup,
-      assignFlowGroup,
-      createFlowGroup,
-      renameFlowGroup,
-      reorderFlowGroups,
-      deleteFlowGroup,
-      setSidebarSortMode,
-      reorderSidebarItems,
-      loadGroupConversation,
-      sendGroupMessage,
-      cancelGroupRound,
-      cancelGroupMemberRun,
-      createGroupChat,
-      createGroupChatFromBot,
-      updateGroupChat,
-      updateGroupChatMembers,
-      archiveGroupChat,
-      restoreGroupChat,
-      createGroupSession,
-      renameGroupSession,
-      setGroupSessionPinned,
-      markGroupSessionRead,
-      archiveGroupSession,
-      restoreGroupSession,
-      deleteGroupSession,
-      retryGroupMemberRun,
-      getGroupRound,
-      listModels,
-      selectBotModel,
-      listControlActions,
-      undoControlAction,
-      listBotMemory,
-      getUserProfile,
-      saveUserProfile,
-      listBotFollowUps,
-      respondFollowUp,
-      ignoreFollowUp,
-      closeFollowUp,
-      getConversationContext,
-      compactConversation,
-      forkConversation,
-      listArchivedConversations,
-      restoreConversation,
-      previewRewind,
-      commitRewind,
-      inspectRunDetail,
-      respondAttention,
-      respondHostAttention,
-      getAttentionFullPayload,
-      submitA2uiAction,
-      respondSwitchOffer,
-      fetchUnifiedInbox,
-      dismissInboxItems,
-      undismissInboxItems,
-      runInboxBatchAction,
-      markAllInboxRead,
-      undoInboxAction,
-      listFlowRetrospective,
-      triggerFlowRetrospective,
-      applyFlowOptimization,
-      rollbackFlowOptimization,
-      dismissFlowOptimization,
-      undoFlowOptimization,
-      handoffFlowOptimizationToBot,
-      rollbackFlowVersion,
-      getFlow,
-      getFlowDetail,
-      getFlowVersion,
-      attachFlowRun,
       reconcileTerminalRun,
-      startFlow,
-      rerunFlow,
-      setFlowPaused,
-      applyFlowOps,
-      exportFlowFile,
-      importFlowFile,
       handoffFlowToBot,
-      toggleSchedule,
-      runScheduleNow,
-      triggerScheduleNow,
-      listScheduleOccurrences,
-      uploadAttachment,
-      listWorkspaceFiles,
-      readWorkspaceFile,
-      listTurnChanges,
-      getTurnChangeDetail,
-      applyTurnChangeAction,
-      listRunArtifacts,
-      downloadArtifact,
-      downloadAttachment,
-      createBot,
-      updateBot,
-      uploadAvatar,
-      archiveBot,
-      restoreBot,
-      deleteBot,
-      listArchivedBots,
-      listArchivedGroupChats,
-      deleteGroupChat,
-      getPushPreferences,
-      setPushNotificationLevel,
-      getQuietHours,
-      setQuietHours,
-      getSettingsOverview,
-      getProactiveConfig,
-      saveProactiveConfig,
-      sendProactiveFeedbackAction,
-      listBotWaits,
-      closeBotWait,
-      setBotNotificationLevel,
-      listWebhooks,
-      getWebhookRelayStatus,
-      setWebhookEnabled,
-      rotateWebhookUrl,
-      listWebhookDeliveries,
-      sendTestPush,
-      listFlowTemplates,
-      saveFlow,
-      archiveFlow,
-      restoreFlow,
-      deleteFlow,
-      previewSchedule,
-      saveSchedule,
-      deleteSchedule,
-      saveBotMemory,
-      deleteBotMemory,
-      setBotMemoryTier,
-      setBotMemoryPinned,
-      setBotMemoryExpiry,
-      restoreRetiredBotMemory,
-      curateBotMemoryNow,
-      previewUndoMemoryCuration,
-      undoMemoryCurationBatch,
-      listMemoryCandidates,
-      applyMemoryCandidate,
-      rejectMemoryCandidate,
-      askSideQuestion,
-      deleteConversationMessage,
-      listBotTasks,
-      cancelBotTask,
-      searchGlobal,
-      listLibrary,
-      getLibraryItem,
-      previewLibraryItem,
-      stageLibraryItemToBot,
-      getUsageSummary,
-      getUsageBreakdown,
-      getUsageQuotas,
-      listMcpServers,
-      listChannels,
-      listMcpOptOuts,
-      setMcpServerEnabled,
-      bindMcpServerToBot,
-      unbindMcpServerFromBot,
-      listSkills,
-      listSystemSkills,
-      listSkillsForExecutor,
-      inspectSkill,
-      setSkillEnabled,
-      bindSkillToBot,
-      unbindSkillFromBot,
-      listWorkspaceTree,
-      fetchModelReadiness,
-      fetchOnboardingTemplates,
-      connectHostFreeOpenCode,
-      openDesktopSettings,
-      planOnboardingBlueprint,
-      commitOnboardingBlueprint,
-      startRemoteDeviceOAuth,
-      getRemoteOAuthStatus,
-      cancelRemoteOAuth,
-      commitRemoteOAuth,
-      clearLocalOfflineCache,
-      disconnectAndReset,
+      hostLifecycleActions,
+      botConversationActions,
+      flowAndScheduleActions,
+      filesAndBotLifecycleActions,
+      groupChatAndRosterActions,
+      botMemoryAndFollowUpActions,
+      governanceAndInboxActions,
+      capabilitiesAndOnboardingActions,
     ],
   );
 

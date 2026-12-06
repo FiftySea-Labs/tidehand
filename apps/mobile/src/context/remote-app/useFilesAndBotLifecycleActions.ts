@@ -1,5 +1,5 @@
 import type React from 'react';
-import { useCallback } from 'react';
+import { useCallback, useMemo } from 'react';
 import * as FileSystem from 'expo-file-system';
 import type { EntityAvatarConfig } from '@tidehand/avatar-kit';
 import { RemoteProtocolError, type RemoteRpcClient } from '@tidehand/remote-protocol';
@@ -301,24 +301,46 @@ export function useFilesAndBotLifecycleActions(deps: FilesAndBotLifecycleActionD
     [getActiveRpc, setGroupChats],
   );
 
-  return {
-    uploadAttachment,
-    listWorkspaceFiles,
-    readWorkspaceFile,
-    listTurnChanges,
-    getTurnChangeDetail,
-    applyTurnChangeAction,
-    listRunArtifacts,
-    downloadArtifact,
-    downloadAttachment,
-    uploadAvatar,
-    createBot,
-    updateBot,
-    archiveBot,
-    restoreBot,
-    deleteBot,
-    listArchivedBots,
-    listArchivedGroupChats,
-    deleteGroupChat,
-  };
+  return useMemo(
+    () => ({
+      uploadAttachment,
+      listWorkspaceFiles,
+      readWorkspaceFile,
+      listTurnChanges,
+      getTurnChangeDetail,
+      applyTurnChangeAction,
+      listRunArtifacts,
+      downloadArtifact,
+      downloadAttachment,
+      uploadAvatar,
+      createBot,
+      updateBot,
+      archiveBot,
+      restoreBot,
+      deleteBot,
+      listArchivedBots,
+      listArchivedGroupChats,
+      deleteGroupChat,
+    }),
+    [
+      uploadAttachment,
+      listWorkspaceFiles,
+      readWorkspaceFile,
+      listTurnChanges,
+      getTurnChangeDetail,
+      applyTurnChangeAction,
+      listRunArtifacts,
+      downloadArtifact,
+      downloadAttachment,
+      uploadAvatar,
+      createBot,
+      updateBot,
+      archiveBot,
+      restoreBot,
+      deleteBot,
+      listArchivedBots,
+      listArchivedGroupChats,
+      deleteGroupChat,
+    ],
+  );
 }

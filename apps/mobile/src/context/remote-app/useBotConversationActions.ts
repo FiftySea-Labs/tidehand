@@ -1,5 +1,5 @@
 import type React from 'react';
-import { useCallback } from 'react';
+import { useCallback, useMemo } from 'react';
 import { Platform } from 'react-native';
 import * as Localization from 'expo-localization';
 import type { MentionCandidate, StructuredContextRef } from '@tidehand/composer-kit';
@@ -571,27 +571,52 @@ export function useBotConversationActions(deps: BotConversationActionDeps) {
     [botsRef, chatCtrlRef, setBots],
   );
 
-  return {
-    createBotConversation,
-    renameBotConversation,
-    archiveBotConversation,
-    setConversationPinned,
-    markConversationRead,
-    setConversationPlanMode,
-    exportConversationMarkdown,
-    deleteConversationPreview,
-    deleteConversation,
-    getMentionCatalog,
-    searchBotConversations,
-    retryBotMessage,
-    editAndResendBotMessage,
-    sendBotMessage,
-    steerOrQueueBotMessage,
-    cancelRun,
-    updateQueuedMessage,
-    reorderQueuedMessages,
-    promoteQueuedToSteer,
-    listModels,
-    selectBotModel,
-  };
+  return useMemo(
+    () => ({
+      createBotConversation,
+      renameBotConversation,
+      archiveBotConversation,
+      setConversationPinned,
+      markConversationRead,
+      setConversationPlanMode,
+      exportConversationMarkdown,
+      deleteConversationPreview,
+      deleteConversation,
+      getMentionCatalog,
+      searchBotConversations,
+      retryBotMessage,
+      editAndResendBotMessage,
+      sendBotMessage,
+      steerOrQueueBotMessage,
+      cancelRun,
+      updateQueuedMessage,
+      reorderQueuedMessages,
+      promoteQueuedToSteer,
+      listModels,
+      selectBotModel,
+    }),
+    [
+      createBotConversation,
+      renameBotConversation,
+      archiveBotConversation,
+      setConversationPinned,
+      markConversationRead,
+      setConversationPlanMode,
+      exportConversationMarkdown,
+      deleteConversationPreview,
+      deleteConversation,
+      getMentionCatalog,
+      searchBotConversations,
+      retryBotMessage,
+      editAndResendBotMessage,
+      sendBotMessage,
+      steerOrQueueBotMessage,
+      cancelRun,
+      updateQueuedMessage,
+      reorderQueuedMessages,
+      promoteQueuedToSteer,
+      listModels,
+      selectBotModel,
+    ],
+  );
 }
